@@ -4,9 +4,11 @@ Riesame del 30 ottobre 2026, dopo l'unificazione su `main`. Questo indice raccog
 
 ## Elica su una faccia di rivoluzione
 
-Seleziona la faccia nella vista e apri **Elica e spirale**, oppure
-sceglila dalla vista durante il comando. Per una fascia completa di
-rivoluzione, il raggio dell’elica segue il meridiano alla quota
+Apri **Elica e spirale**, premi **Scegli nella vista** e clicca sulla
+faccia. Il pannello resta aperto, aggiorna l’anteprima e permette di
+confermare o cambiare base. Una faccia già selezionata viene proposta
+all’apertura. Per una fascia completa di rivoluzione, il raggio
+dell’elica segue il meridiano alla quota
 richiesta dal passo assiale. L’altezza si ricava dai due anelli
 in tutti i modi di definizione. **Altezza e giri** conserva i giri
 inseriti e ricava il passo. **Passo e giri** e **Altezza e passo**
@@ -30,6 +32,13 @@ esempio è stato salvato e riaperto con rigenerazione e
 riferimento associativo a F1.
 Build Release completa. Superate sei prove mirate su eliche e
 sweep, inclusa la regressione su raggio variabile, passo e versi.
+
+Il nuovo flusso del pannello è verificato dal comando di menu
+senza preselezione. Il test Qt prova il clic sulla faccia nella
+vista, l’anteprima, l’altezza automatica, Esc, Annulla e Conferma.
+Build Release Linux, tre suite GUI mirate e regressione kernel
+dell’elica a raggio variabile superate. Mappa aggiornata e verificata dal
+comando di menu al pannello e dal pannello alla selezione.
 
 ## Review del codice — stato del 20 novembre 2026
 

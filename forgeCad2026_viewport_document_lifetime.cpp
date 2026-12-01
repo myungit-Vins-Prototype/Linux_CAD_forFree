@@ -33,6 +33,7 @@ void CadViewport::resetDocumentForLoad() {
     clearFeatureHighlights();
     clearShapeAnalysis();
     clearExportMeshPreview();
+    clearLatticeTrialPreview();
     clearDatumPreview();
     setTrimPartPickCallback({}, {}, {});
     raySelectionCache_.clear();

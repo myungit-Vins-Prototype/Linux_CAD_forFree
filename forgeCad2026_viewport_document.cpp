@@ -3,6 +3,7 @@
 #include "cad_history_chain.h"
 #include "cad_loft_diagnostics.h"
 #include "cad_sketch_reference_usage.h"
+#include "fk_precision.h"
 
 #include <utility>
 
@@ -1158,7 +1159,6 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input) {
         candidate.error.clear();
         candidate.buildDiagnostic = {};
     } else {
-        // La stessa definizione dell'anteprima (guscio, offset...): il suo risultato.
         QString previewError;
         if (candidate.feature != BodyFeature::Pattern && takePreviewResult(candidate, index, &previewError)) {
             if (!previewError.isEmpty()) return previewError;
@@ -1364,9 +1364,8 @@ QString CadViewport::createExtrusion(const ExtrusionObject &definition, const QS
     const QString positionError = sketchPositionError(*this, extrusion);
     if (!positionError.isEmpty()) return presentBuildFailure(extrusion, -1, positionError);
     extrusion.plane = sketches_.at(sketch).plane;
-    // I limiti geometrici aggiornano la definizione durante il calcolo.
-    // Una fusione automatica deve inoltre pubblicare i corpi coinvolti.
-    const bool reuse = extrusion.extent == 0 && !extrusion.mergeProbe && !extrusion.suppressed
+    // La ricerca degli operandi della fusione automatica resta nel calcolo di conferma.
+    const bool reuse = !extrusion.mergeProbe && !extrusion.suppressed
         && extrusion.featureId == 0 && !extrusion.cachedGeometry && preview_.valid && preview_.geometry
         && !preview_.definition.suppressed && preview_.definition.featureId == 0
         && takePreviewResult(extrusion, -1, nullptr);
@@ -1376,7 +1375,7 @@ QString CadViewport::createExtrusion(const ExtrusionObject &definition, const QS
         extrusion.curves.clear();
         extrusion.curveReferenceKeys.clear();
         extrusion.datumValid = false;
-        extrusion.referenceResolutions.clear();
+        if (extrusion.extent == 0) extrusion.referenceResolutions.clear();
     } else {
         rebuildBody(extrusion, int(extrusions_.size()));
     }
@@ -1504,12 +1503,9 @@ QString CadViewport::createSheetTrim(const ExtrusionObject &definition, const QS
     body.trimProject = definition.trimProject && tool < 0 && definition.sketchIndex >= 0;
     body.projectionMode = definition.projectionMode;
     body.projectionReverse = definition.projectionReverse;
-    const QString key = previewKey(body, -1);
-    if (preview_.key == key && preview_.valid && preview_.geometry) {
-        body.forgeBody = preview_.geometry;
-        body.display = preview_.display;
-        body.solid = !preview_.geometry->isSheet();
-        body.notice = preview_.notice;
+    QString previewError;
+    if (takePreviewResult(body, -1, &previewError)) {
+        if (!previewError.isEmpty()) return previewError;
     } else {
         rebuildBody(body, int(extrusions_.size()));
     }
@@ -1527,6 +1523,7 @@ QString CadViewport::createSheetTrim(const ExtrusionObject &definition, const QS
 
 QVector<SheetPiece> CadViewport::sheetPieces(int sheet, int tool, int plane, int sketch, QString *error) const {
     ScopedWork work(workCallback_, QStringLiteral("Calcolo delle parti della superficie..."));
+    const ForgeCad::Kernel::PrecisionScope precision(calculationAccuracy_);
     if (sheet < 0 || sheet >= extrusions_.size() || tool >= extrusions_.size() || tool == sheet) {
         if (error) *error = QStringLiteral("Superficie o strumento non validi.");
         return {};
@@ -1560,24 +1557,15 @@ QString CadViewport::createSheetExtend(int sheet, const QVector<EdgePoint> &edge
     body.blendEdges = edges;
     body.blendSize = distance;
     body.extendLinear = linear;
-    // Se il pannello sta mostrando proprio questa estensione, promuove il
-    // B-rep e la mesh dell'anteprima. In questo modo non resta un fotogramma
-    // in cui la sorgente e' gia' nascosta ma il risultato e' ancora escluso
-    // dal disegno perche' appartiene all'anteprima attiva.
-    const QString key = previewKey(body, -1);
-    if (preview_.key == key) {
-        if (!preview_.valid || !preview_.geometry)
-            return preview_.error.isEmpty() ? QStringLiteral("Attendi che l'anteprima sia pronta.") : preview_.error;
-        body.forgeBody = preview_.geometry;
-        body.display = preview_.display;
-        body.solid = false;
+    QString previewError;
+    if (takePreviewResult(body, -1, &previewError)) {
+        if (!previewError.isEmpty()) return previewError;
         if (body.display.vertices.isEmpty() && body.display.edges.isEmpty())
             ForgeCad::tessellateGeometry(body, tessellationQuality_, body.display);
     } else {
         rebuildBody(body, int(extrusions_.size()));
     }
     if (!ForgeCad::hasGeometry(body)) return body.error;
-    clearPreview();
     recordUndo();
     extrusions_[sheet].visible = false;
     extrusions_.append(body);

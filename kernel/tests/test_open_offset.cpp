@@ -6,10 +6,12 @@
 #include "fk_mass.h"
 #include "fk_offset.h"
 #include "fk_open_offset.h"
+#include "fk_surface_mapping_bounds.h"
 #include "fk_profile.h"
 #include "fk_primitives.h"
 #include "fk_revolve.h"
 #include "fk_thicken.h"
+#include "fk_transform.h"
 #include "fk_offset_support.h"
 #include "fk_exchange.h"
 #include "fk_tessellate.h"
@@ -26,7 +28,7 @@ Body groove() {
             {std::make_shared<Line<2>>(points[i - 1], points[i] - points[i - 1]), {0., distance(points[i - 1], points[i])}});
     return makeSheetRevolution(Frame3{}, {chain}, kTwoPi);
 }
-Body perforatedTray(double excursion = 0.) {
+Body perforatedTray(double excursion = 0., int openingDegree = 3) {
     // Il fondo bicubico resta coincidente con i lati sul perimetro.
     // Il rilievo asimmetrico rende non planari i tre contorni interni.
     const auto box = makeBox(Frame3{}, 30., 30., 12.);
@@ -77,10 +79,14 @@ Body perforatedTray(double excursion = 0.) {
                 const Interval range{0., distance(a, b)};
                 CurvePtr<2> uv = std::make_shared<Line<2>>(a, b - a);
                 if (x == 2.4 && i == 3) {
-                    uv = std::make_shared<BSplineCurve<2>>(3,
-                        std::vector<double>{0., 0., 0., 0., range.hi, range.hi, range.hi, range.hi},
-                        std::vector<Vec2>{a, a + (b - a) / 3. - Vec2{excursion / 6., 0.},
-                            a + 2. * (b - a) / 3. + Vec2{excursion / 6., 0.}, b});
+                    std::vector<double> uvKnots(openingDegree + 1, 0.);
+                    uvKnots.insert(uvKnots.end(), openingDegree + 1, range.hi);
+                    std::vector<Vec2> uvPoles;
+                    for (int k = 0; k <= openingDegree; ++k)
+                        uvPoles.push_back(a + (b - a) * (double(k) / openingDegree));
+                    uvPoles[1][0] -= excursion / 6.;
+                    uvPoles[openingDegree - 1][0] += excursion / 6.;
+                    uv = std::make_shared<BSplineCurve<2>>(openingDegree, std::move(uvKnots), std::move(uvPoles));
                 }
                 const auto edge = fitCurve([&](double t) {
                     const auto p = uv->point(t);
@@ -359,6 +365,33 @@ FK_TEST(OpenOffsetTrimExcursion) {
     FK_CHECK(rejectedAtTrim);
 }
 
+FK_TEST(OpenOffsetThickenMirroredFloorWithSexticOpening) {
+    const double reflection[3][3]{{-1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}};
+    const auto placement = Transform3::fromParts(reflection, Vec3(.125, -.25, .5));
+    const auto sheet = transformBody(perforatedTray(4., 6), placement);
+    FK_CHECK(checkBody(sheet, {true, true}).empty());
+
+    ThickenOptions options;
+    options.thickness = 2.;
+    options.side = ThickenSide::Backward;
+    const auto solid = thickenSheet(sheet, {}, options);
+    valid(solid, true);
+    FK_CHECK(solid.shells().size() == 1);
+    FK_CHECK(checkBody(solid, {true, true}).empty());
+    int sexticFins = 0;
+    for (FinId id : solid.fins()) {
+        const auto *uv = dynamic_cast<const BSplineCurve<2> *>(solid.fin(id).pcurve.get());
+        if (uv && uv->degree() == 6) ++sexticFins;
+    }
+    FK_CHECK(sexticFins == 2);
+
+    const SolidClassifier classify(solid, linearResolution());
+    for (double x : {4.4, 14., 21.})
+        FK_CHECK(classify.classify(placement.applyToPoint({x, 15., 1.})) == PointLocation::Outside);
+    for (double x : {8., 10., 17., 26.})
+        FK_CHECK(classify.classify(placement.applyToPoint({x, 15., 1.})) == PointLocation::Inside);
+}
+
 FK_TEST(OpenOffsetOpeningSkinResidualBetweenSamples) {
     const auto skin = [](bool varyingU, double offset, double bump) {
         const std::vector<double> plain{0., 0., 0., 0., 3., 3., 3., 3.};
@@ -376,8 +409,8 @@ FK_TEST(OpenOffsetOpeningSkinResidualBetweenSamples) {
     };
 
     constexpr double budget = 1e-6;
-    const auto verify = [&](bool varyingU, const Curve<2> &uv, Interval range, double hidden) {
-        const auto source = skin(varyingU, 0., 0.);
+    const auto verify = [&](const BSplineSurface &source, bool varyingU, const Curve<2> &uv,
+                            Interval range, double hidden, double sampleBudget = 1e-13) {
         for (double offset : {-1., 1.}) {
             const auto validImage = skin(varyingU, offset, 2.5e-7);
             detail::requireOpeningOffset(source, validImage, uv, range, offset, budget);
@@ -388,7 +421,7 @@ FK_TEST(OpenOffsetOpeningSkinResidualBetweenSamples) {
                 return distance(badImage.point(p.x(), p.y()), expected);
             };
             for (double t : {0., .25, .5, .75, 1.})
-                FK_CHECK(gap(t) < 1e-13);
+                FK_CHECK(gap(t) < sampleBudget);
             FK_CHECK(gap(hidden) > budget);
 
             bool rejected = false;
@@ -401,17 +434,138 @@ FK_TEST(OpenOffsetOpeningSkinResidualBetweenSamples) {
             FK_CHECK(rejected);
         }
     };
+    const double reflection[3][3]{{-2., 0., 0.}, {0., 2., 0.}, {0., 0., 2.}};
+    const Vec3 translation(.125, -.25, .5);
+    const auto placement = Transform3::fromParts(reflection, translation);
+    const auto instance = [&](const BSplineSurface &published) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < published.uPoleCount(); ++i)
+            for (int j = 0; j < published.vPoleCount(); ++j) {
+                const Vec3 p = published.pole(i, j) - translation;
+                poles.emplace_back(-.5 * p.x(), .5 * p.y(), .5 * p.z());
+                weights.push_back(published.weight(i, j));
+            }
+        auto base = std::make_shared<BSplineSurface>(published.uDegree(), published.vDegree(),
+            published.uKnots(), published.vKnots(), published.uPoleCount(), published.vPoleCount(),
+            std::move(poles), std::move(weights));
+        return BSplineSurface(std::move(base), placement);
+    };
+    const auto source = skin(true, 0., 0.);
     const Line<2> alongU({1., 1.}, {1., 0.}), alongV({1., 2.}, {0., -1.});
-    verify(true, alongU, {0., 1.}, .14);
-    verify(false, alongV, {0., 1.}, .86);
+    verify(source, true, alongU, {0., 1.}, .14);
+    verify(source, false, alongV, {0., 1.}, .86);
     const Line<2> oblique({2., 2.}, {-1., -1.});
-    verify(true, oblique, {0., std::sqrt(2.)}, .86);
+    verify(source, true, oblique, {0., std::sqrt(2.)}, .86);
     const BSplineCurve<2> curved(3, {0., 0., 0., 0., 1., 1., 1., 1.},
                                  {{1., 1.}, {4. / 3., 1.}, {5. / 3., 4. / 3.}, {2., 2.}});
-    verify(true, curved, {0., 1.}, .14);
+    verify(source, true, curved, {0., 1.}, .14);
     const BSplineCurve<2> rational(2, {0., 0., 0., 1., 1., 1.},
                                    {{1., 1.}, {1.5, 1.}, {2., 2.}}, {16., 12., 9.});
-    verify(true, rational, {0., 1.}, .56 / 3.14);
+    verify(source, true, rational, {0., 1.}, .56 / 3.14);
+    const std::vector<double> quarticKnots{0., 0., 0., 0., 0., 1., 1., 1., 1., 1.};
+    const std::vector<Vec2> quarticPoles{{1., 1.}, {1.25, 1.}, {1.5, 1.}, {1.75, 1.}, {2., 2.}};
+    const BSplineCurve<2> quartic(4, quarticKnots, quarticPoles);
+    verify(source, true, quartic, {0., 1.}, .14);
+    const BSplineCurve<2> quarticRational(4, quarticKnots, quarticPoles, {1., 1., 1., 1., 2.});
+    verify(source, true, quarticRational, {0., 1.}, .14);
+    const std::vector<double> quinticKnots{0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1.};
+    const std::vector<double> quinticWeights{1., 1., 1., 1., 1., 2.};
+    const BSplineCurve<2> quintic(5, quinticKnots,
+        {{1., 1.}, {1.2, 1.}, {1.4, 1.}, {1.6, 1.}, {1.8, 1.}, {2., 2.}});
+    verify(source, true, quintic, {0., 1.}, .14);
+    const auto placedSource = instance(source);
+    FK_CHECK(placedSource.normal(1.14, 1.).z() > .99);
+    FK_CHECK(placedSource.basis()->normal(1.14, 1.).z() < -.99);
+    verify(placedSource, true, quintic, {0., 1.}, .14);
+
+    // X=(u+2uv/3)/(1+(u+v)/3), with Y symmetric. Along u=v the
+    // physical parameters agree with the image, despite the source weights.
+    const std::vector<double> linearKnots{0., 0., 3., 3.};
+    const BSplineSurface rationalSource(1, 1, linearKnots, linearKnots, 2, 2,
+        {{0., 0., 0.}, {0., 1.5, 0.}, {1.5, 0., 0.}, {3., 3., 0.}}, {1., 2., 2., 3.});
+    FK_CHECK(distance(rationalSource.point(1., 2.), Vec3(1., 2., 0.)) > .1);
+    verify(rationalSource, true, oblique, {0., std::sqrt(2.)}, .86);
+    const BSplineCurve<2> rationalDiagonal(4, quarticKnots,
+        {{1., 1.}, {1.25, 1.25}, {1.5, 1.5}, {1.75, 1.75}, {2., 2.}}, {1., 1., 1., 1., 2.});
+    verify(rationalSource, true, rationalDiagonal, {0., 1.}, .14);
+
+    // Add a rational quadratic relief proportional to (u-v)^2. Its
+    // value and gradient vanish on the diagonal, where the offset is exact.
+    const std::vector<double> quadraticKnots{0., 0., 0., 3., 3., 3.};
+    std::vector<Vec3> curvedPoles;
+    std::vector<double> curvedWeights;
+    for (int i = 0; i <= 2; ++i) for (int j = 0; j <= 2; ++j) {
+        const double u = .5 * i, v = .5 * j;
+        const double w = 1. + u + v;
+        curvedPoles.emplace_back(3. * u * (1. + 2. * v) / w, 3. * v * (1. + 2. * u) / w,
+                                 (double(i == 2) + double(j == 2) - 2. * u * v) / w);
+        curvedWeights.push_back(w);
+    }
+    const BSplineSurface curvedSource(2, 2, quadraticKnots, quadraticKnots, 3, 3,
+                                     std::move(curvedPoles), std::move(curvedWeights));
+    FK_CHECK(curvedSource.point(1., 2.).z() > .05);
+    const BSplineCurve<2> quadraticDiagonal(2, {0., 0., 0., 1., 1., 1.},
+        {{1., 1.}, {1.5, 1.5}, {2., 2.}}, {16., 12., 9.});
+    verify(curvedSource, true, quadraticDiagonal, {0., 1.}, .56 / 3.14);
+    const BSplineCurve<2> cubicDiagonal(3, {0., 0., 0., 0., 1., 1., 1., 1.},
+        {{1., 1.}, {4. / 3., 4. / 3.}, {5. / 3., 5. / 3.}, {2., 2.}}, {1., 1., 1., 2.});
+    verify(curvedSource, true, cubicDiagonal, {0., 1.}, .14);
+
+    // A true (2,1) support with extra u(u-v) in the X numerator.
+    // This changes the surface coordinates away from the diagonal.
+    std::vector<Vec3> mixedPoles;
+    std::vector<double> mixedWeights;
+    for (int i = 0; i <= 2; ++i) for (int j = 0; j <= 1; ++j) {
+        const double u = .5 * i, v = double(j);
+        const double w = 1. + u + v;
+        const double x = 3. * u * (1. + 2. * v) + double(i == 2) - u * v;
+        mixedPoles.emplace_back(x / w, 3. * v * (1. + 2. * u) / w, 0.);
+        mixedWeights.push_back(w);
+    }
+    const BSplineSurface mixedSource(2, 1, quadraticKnots, linearKnots, 3, 2,
+                                    std::move(mixedPoles), std::move(mixedWeights));
+    FK_CHECK(distance(mixedSource.point(1., 2.), rationalSource.point(1., 2.)) > .05);
+    verify(mixedSource, true, rationalDiagonal, {0., 1.}, .14);
+
+    // Genuine bicubic relief H_z=(u-v)^2(0.5+uv) in normalized UV.
+    const std::vector<double> cubicKnots{0., 0., 0., 0., 3., 3., 3., 3.};
+    const auto bicubic = [&](double slope) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i <= 3; ++i) for (int j = 0; j <= 3; ++j) {
+            const double u = i / 3., v = j / 3.;
+            const double uu = i * (i - 1) / 6., vv = j * (j - 1) / 6.;
+            const double w = 1. + u + v;
+            const double relief = .5 * (uu + vv - 2. * u * v)
+                                + double(i == 3) * v + u * double(j == 3) - 2. * uu * vv;
+            poles.emplace_back(3. * u * (1. + 2. * v) / w, 3. * v * (1. + 2. * u) / w,
+                               (relief + slope * (uu - vv)) / w);
+            weights.push_back(w);
+        }
+        return BSplineSurface(3, 3, cubicKnots, cubicKnots, 4, 4, std::move(poles), std::move(weights));
+    };
+    const auto bicubicSource = bicubic(0.);
+    FK_CHECK(bicubicSource.point(1., 2.).z() > .035);
+    verify(bicubicSource, true, quadraticDiagonal, {0., 1.}, .56 / 3.14);
+    verify(bicubicSource, true, cubicDiagonal, {0., 1.}, .14);
+    verify(bicubicSource, true, rationalDiagonal, {0., 1.}, .14);
+    const BSplineCurve<2> quinticDiagonal(5, quinticKnots,
+        {{1., 1.}, {1.2, 1.2}, {1.4, 1.4}, {1.6, 1.6}, {1.8, 1.8}, {2., 2.}}, quinticWeights);
+    verify(bicubicSource, true, quinticDiagonal, {0., 1.}, .14);
+    const std::vector<double> sexticKnots{0., 0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1., 1.};
+    std::vector<Vec2> sexticPoles;
+    for (int i = 0; i <= 6; ++i) {
+        const double u = 1. + i / 6.;
+        sexticPoles.emplace_back(u, u);
+    }
+    const BSplineCurve<2> sexticDiagonal(6, sexticKnots, std::move(sexticPoles), {1., 1., 1., 1., 1., 1., 2.});
+    verify(bicubicSource, true, sexticDiagonal, {0., 1.}, .14);
+    verify(instance(bicubicSource), true, sexticDiagonal, {0., 1.}, .14);
+
+    const auto sloped = bicubic(2e-7);
+    FK_CHECK(distance(sloped.normal(1.2, 1.2), sloped.normal(1.8, 1.8)) > 1e-9);
+    verify(sloped, true, rationalDiagonal, {0., 1.}, .14, 4e-7);
 }
 
 FK_TEST(OpenOffsetOpeningTraceIgnoresAwayFromCurve) {
@@ -449,6 +603,79 @@ FK_TEST(OpenOffsetOpeningTraceIgnoresAwayFromCurve) {
         quadraticPoles.emplace_back(u, v, 0.);
     const BSplineSurface quadraticSource(2, 2, quadraticKnots, quadraticKnots, 3, 3, std::move(quadraticPoles));
     detail::requireOpeningOffset(quadraticSource, skin(1., .1, true), rational, {.1, .9}, 1., budget);
+    // The same parabola with s=(t/(2-t))^2 gives a true rational quartic.
+    const BSplineCurve<2> quartic(4, {0., 0., 0., 0., 0., 1., 1., 1., 1., 1.},
+                                  {{1., 1.}, {1., 1.}, {1.5, 1.}, {2.5, 1.}, {4., 4.}}, {16., 8., 4., 2., 1.});
+    detail::requireOpeningOffset(quadraticSource, skin(1., .1, true), quartic, {.1, .9}, 1., budget);
+}
+
+FK_TEST(OpenOffsetOpeningTraceAtSupportBoundary) {
+    const std::vector<double> knots{2., 2., 2., 2., 5., 5., 5., 5.};
+    const auto skin = [&](double z) {
+        std::vector<Vec3> poles;
+        for (double u : {2., 3., 4., 5.}) for (double v : {2., 3., 4., 5.})
+            poles.emplace_back(u, v, z);
+        return BSplineSurface(3, 3, knots, knots, 4, 4, std::move(poles));
+    };
+    const auto source = skin(0.), image = skin(1.);
+    const std::vector<double> traceKnots{0., 0., 0., 1., 1., 1.};
+    const std::vector<Vec2> tracePoles{{2., 3.}, {3., 4.}, {5., 5.}};
+    const Interval range{0., 1.};
+    constexpr double budget = 1e-6;
+    for (const auto &weights : {std::vector<double>{}, std::vector<double>{1., 3., 2.}}) {
+        const BSplineCurve<2> trace(2, traceKnots, tracePoles, weights);
+        detail::requireOpeningOffset(source, image, trace, range, 1., budget);
+        auto outsidePoles = tracePoles;
+        outsidePoles.back()[0] += 1e-8;
+        const BSplineCurve<2> outside(2, traceKnots, outsidePoles, weights);
+        detail::requireOpeningOffset(source, image, outside, {.1, .9}, 1., budget);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, image, outside, range, 1., budget));
+    }
+}
+
+FK_TEST(OpenOffsetLineTraceAtSupportBoundary) {
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    const auto skin = [&](double z) {
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            poles.emplace_back(-1. + 2. * i / 3., -1. + 2. * j / 3., z);
+        return BSplineSurface(3, 3, knots, knots, 4, 4, std::move(poles));
+    };
+    const auto source = skin(0.), image = skin(1.);
+    constexpr double budget = 1e-6;
+    const double start = 1. - normalized(Vec2(3., 4.)).y();
+    for (double sign : {-1., 1.}) {
+        const Line<2> trace({0., sign * start}, {3., sign * 4.});
+        FK_CHECK(trace.point(1.).y() == sign);
+        detail::requireOpeningOffset(source, image, trace, {0., 1.}, 1., budget);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, image, trace, {0., 1. + 1e-8}, 1., budget));
+
+        // The rounded endpoint still lands on the support boundary.
+        const Line<2> beyond({0., sign * std::nextafter(start, 1.)}, {3., sign * 4.});
+        FK_CHECK(beyond.point(1.).y() == sign);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, image, beyond, {0., 1.}, 1., budget));
+    }
+
+    for (int axis : {0, 1}) for (double sign : {-1., 1.}) {
+        Vec2 origin, direction;
+        origin[axis] = .25 * sign;
+        origin[1 - axis] = axis == 0 ? .5 : 1.;
+        direction[axis] = sign;
+        const Line<2> trace(origin, direction);
+        const Interval range{-.25, .75};
+        FK_CHECK(trace.point(range.hi)[axis] == sign);
+        detail::requireOpeningOffset(source, image, trace, range, 1., budget);
+
+        origin[axis] = sign * std::nextafter(.25, 0.);
+        const Line<2> within(origin, direction);
+        FK_CHECK(within.point(range.hi)[axis] == sign);
+        detail::requireOpeningOffset(source, image, within, range, 1., budget);
+
+        origin[axis] = sign * std::nextafter(.25, 1.);
+        const Line<2> beyond(origin, direction);
+        FK_CHECK(beyond.point(range.hi)[axis] == sign);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, image, beyond, range, 1., budget));
+    }
 }
 
 FK_TEST(OpenOffsetOpeningTraceAcrossManyKnotSpans) {
@@ -466,4 +693,431 @@ FK_TEST(OpenOffsetOpeningTraceAcrossManyKnotSpans) {
     const BSplineSurface image(3, 3, u, v, int(u.size()) - 4, 4, std::move(poles));
     const Line<2> trace({.5, .5}, {1., 1.});
     detail::requireOpeningOffset(source, image, trace, {0., 299. * std::sqrt(2.)}, 1., 1e-6);
+}
+
+FK_TEST(OpenOffsetOpeningTraceWithTurningNormal) {
+    const std::vector<double> knots{0., 0., 0., 0., 1., 1., 1., 1.};
+    constexpr double halfAngleSlope = .02;
+    // The native bicubic support is a rational circular cylinder arc.
+    // A cubic Taylor polynomial approximates its exact offset on the trim.
+    const auto skin = [&](double distance, bool rational, double defect = 0.) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 4; ++i) {
+            const double u = i / 3., uu = i * (i - 1) / 6.;
+            const double a2u2 = halfAngleSlope * halfAngleSlope * uu;
+            const double weight = 1. + a2u2;
+            for (int j = 0; j < 4; ++j) {
+                if (rational) {
+                    poles.emplace_back((1. - a2u2) / weight, 2. * halfAngleSlope * u / weight, j / 3.);
+                    weights.push_back(weight);
+                } else {
+                    const double cube = i == 3 ? 1. : 0.;
+                    poles.emplace_back((1. + distance) * (1. - 2. * a2u2) + defect,
+                        (1. + distance) * (2. * halfAngleSlope * u - 2. * halfAngleSlope * halfAngleSlope * halfAngleSlope * cube),
+                        j / 3.);
+                }
+            }
+        }
+        return BSplineSurface(3, 3, knots, knots, 4, 4, std::move(poles), std::move(weights));
+    };
+    const auto source = skin(0., true);
+    const BSplineCurve<2> trace(4, {0., 0., 0., 0., 0., 1., 1., 1., 1., 1.},
+        {{.05, .1}, {.25, .2}, {.5, .4}, {.7, .6}, {.95, .9}}, {1., 1., 1., 1., 2.});
+    const Interval range{0., 1.};
+    constexpr double budget = 1e-6;
+    FK_CHECK(distance(source.normal(.05, .1), source.normal(.95, .9)) > .035);
+    for (double offset : {-.5, .5}) {
+        const auto valid = skin(offset, false);
+        const auto bad = skin(offset, false, 3e-6);
+        for (int i = 0; i <= 100; ++i) {
+            const auto uv = trace.point(i / 100.);
+            const auto expected = source.point(uv.x(), uv.y()) + offset * source.normal(uv.x(), uv.y());
+            FK_CHECK(distance(valid.point(uv.x(), uv.y()), expected) < .5 * budget);
+            FK_CHECK(distance(bad.point(uv.x(), uv.y()), expected) > budget);
+        }
+        detail::requireOpeningOffset(source, valid, trace, range, offset, budget);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, bad, trace, range, offset, budget));
+    }
+}
+
+FK_TEST(OpenOffsetOpeningTraceWithLargerTurn) {
+    const std::vector<double> knots{0., 0., 0., 0., 1., 1., 1., 1.};
+    constexpr double a = .034;
+    constexpr double a2 = a * a;
+    // Rational circular arc at tangent of half-angle a(2u-1). The
+    // polynomial skin approximates its cosine with a Chebyshev correction.
+    const auto skin = [&](double distance, bool rational, double defect = 0.) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 4; ++i) {
+            const double u = i / 3., uu = i * (i - 1) / 6.;
+            const double t = 2. * u - 1., tt = 4. * uu - 4. * u + 1.;
+            const double ttt = 8. * double(i == 3) - 12. * uu + 6. * u - 1.;
+            const double weight = 1. + a2 * tt;
+            for (int j = 0; j < 4; ++j) {
+                if (rational) {
+                    poles.emplace_back((1. - a2 * tt) / weight, 2. * a * t / weight, j / 3.);
+                    weights.push_back(weight);
+                } else {
+                    const double cosine = 1. - 2. * a2 * tt + 2. * a2 * a2 * (tt - .125);
+                    const double sine = 2. * a * (t - a2 * ttt);
+                    poles.emplace_back((1. + distance) * cosine + defect, (1. + distance) * sine, j / 3.);
+                }
+            }
+        }
+        return BSplineSurface(3, 3, knots, knots, 4, 4, std::move(poles), std::move(weights));
+    };
+    const auto source = skin(0., true);
+    const std::vector<double> traceKnots{0., 0., 0., 0., 0., 1., 1., 1., 1., 1.};
+    const std::vector<Vec2> tracePoles{{.05, .1}, {.25, .2}, {.5, .4}, {.7, .6}, {.95, .9}};
+    const BSplineCurve<2> trace(4, traceKnots, tracePoles, {1., 1., 1., 1., 2.});
+    // Multiply each weight by r^i to trace the same locus at r*t/(1-t+r*t).
+    constexpr double r = 16.;
+    const BSplineCurve<2> reparameterized(4, traceKnots, tracePoles,
+        {1., r, r * r, r * r * r, 2. * r * r * r * r});
+    for (double t : {.1, .25, .5, .75, .9})
+        FK_CHECK(distance(reparameterized.point(t), trace.point(r * t / (1. - t + r * t))) < 1e-12);
+    const BSplineCurve<2> sextic(6, {0., 0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1., 1.},
+        {{.05, .1}, {.18, .25}, {.35, .3}, {.5, .45}, {.65, .6}, {.8, .7}, {.95, .9}},
+        {1., 2., 4., 8., 16., 32., 128.});
+    const Interval range{0., 1.};
+    constexpr double budget = 1e-6;
+    FK_CHECK(distance(source.normal(.05, .1), source.normal(.95, .9)) > .12);
+    for (double offset : {-.5, .5}) {
+        const auto valid = skin(offset, false);
+        const auto bad = skin(offset, false, 3e-6);
+        for (int i = 0; i <= 100; ++i) {
+            const auto uv = trace.point(i / 100.);
+            const auto expected = source.point(uv.x(), uv.y()) + offset * source.normal(uv.x(), uv.y());
+            FK_CHECK(distance(valid.point(uv.x(), uv.y()), expected) < .65 * budget);
+            FK_CHECK(distance(bad.point(uv.x(), uv.y()), expected) > budget);
+        }
+        detail::requireOpeningOffset(source, valid, trace, range, offset, budget);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, bad, trace, range, offset, budget));
+        detail::requireOpeningOffset(source, valid, reparameterized, range, offset, budget);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, bad, reparameterized, range, offset, budget));
+        detail::requireOpeningOffset(source, valid, sextic, range, offset, budget);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, bad, sextic, range, offset, budget));
+        const auto reversed = skin(-offset, false);
+        FK_CHECK_THROWS(detail::requireOpeningOffset(source, reversed, trace, range, offset, budget));
+    }
+}
+
+FK_TEST(OpenOffsetQuinticSkinRejectsHiddenLinearTraceResidual) {
+    constexpr double budget = 1e-6;
+    const BSplineSurface support(1, 1, {0.,0.,1.,1.}, {0.,0.,1.,1.}, 2, 2,
+        {{0.,0.,0.}, {0.,1.,0.}, {1.,0.,0.}, {1.,1.,0.}});
+    // Bernstein coefficients of u(u-1/4)(u-1/2)(u-3/4)(u-1).
+    const std::array<double, 6> bump{0., 3. / 160., -13. / 320., 13. / 320., -3. / 160., 0.};
+    const auto skin = [&](double height, double amplitude) {
+        std::vector<Vec3> poles;
+        for (int i = 0; i <= 5; ++i) for (double v : {0., .5, 1.})
+            poles.emplace_back(i / 5., v, height + amplitude * bump[i]);
+        return BSplineSurface(5, 2, {0.,0.,0.,0.,0.,0.,1.,1.,1.,1.,1.,1.}, {0.,0.,0.,1.,1.,1.}, 6, 3, poles);
+    };
+    for (bool oblique : {false, true}) {
+        const Line<2> trace(Vec2(0., .125), oblique ? Vec2(.8, .6) : Vec2(1., 0.));
+        const double end = oblique ? std::nextafter(1. / trace.direction().x(), 0.) : 1.;
+        const Interval range{0., end};
+        for (double height : {-1., 1.}) {
+            const auto bad = skin(height, .01);
+            const auto residual = [&](double position) {
+                const auto uv = trace.point(position * end);
+                return bad.point(uv.x(), uv.y()).z() - height;
+            };
+            for (double f : {0., .25, .5, .75, 1.})
+                FK_CHECK_NEAR(residual(f), 0., 1e-14);
+            FK_CHECK(std::abs(residual(.125)) > budget);
+            detail::requireOpeningOffset(support, skin(height, 1e-6), trace, range, height, budget);
+            FK_CHECK_THROWS(detail::requireOpeningOffset(support, bad, trace, range, height, budget));
+        }
+    }
+}
+
+FK_TEST(OpenOffsetRationalSkinRejectsHiddenLinearTraceResidual) {
+    constexpr double budget = 1e-6;
+    const BSplineSurface support(1, 1, {0.,0.,1.,1.}, {0.,0.,1.,1.}, 2, 2,
+        {{0.,0.,0.}, {0.,1.,0.}, {1.,0.,0.}, {1.,1.,0.}});
+    const BSplineSurface rationalSupport(1, 2, {0.,0.,1.,1.}, {0.,0.,0.,1.,1.,1.}, 2, 3,
+        {{0.,0.,0.}, {0.,.4,0.}, {0.,1.,0.}, {1.,0.,0.}, {1.,.4,0.}, {1.,1.,0.}},
+        {1.,1.25,1.5,1.,1.25,1.5});
+    const std::array<double, 6> bump{0., 3. / 160., -13. / 320., 13. / 320., -3. / 160., 0.};
+    const auto skin = [&](double height, double amplitude) {
+        const std::array<double, 3> v{0., .4, 1.};
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 6; ++i) for (int j = 0; j < 3; ++j) {
+            poles.emplace_back(i / 5., v[j], height + amplitude * bump[i]);
+            weights.push_back(1. + .25 * j);
+        }
+        return BSplineSurface(5, 2, {0.,0.,0.,0.,0.,0.,1.,1.,1.,1.,1.,1.}, {0.,0.,0.,1.,1.,1.}, 6, 3, poles, weights);
+    };
+    for (const auto *base : {&support, &rationalSupport}) for (bool oblique : {false, true}) {
+        const Line<2> trace(Vec2(0., .125), oblique ? Vec2(.8, .6) : Vec2(1., 0.));
+        const double end = oblique ? std::nextafter(1. / trace.direction().x(), 0.) : 1.;
+        const Interval range{0., end};
+        for (double distance : {-1., 1.}) {
+            const auto bad = skin(distance, .01);
+            for (double f : {0., .25, .5, .75, 1.}) {
+                const auto uv = trace.point(f * end);
+                FK_CHECK_NEAR(bad.point(uv.x(), uv.y()).z(), distance, 1e-14);
+            }
+            const auto uv = trace.point(.125 * end);
+            FK_CHECK(std::abs(bad.point(uv.x(), uv.y()).z() - distance) > budget);
+            detail::requireOpeningOffset(*base, skin(distance, 1e-6), trace, range, distance, budget);
+            FK_CHECK_THROWS(detail::requireOpeningOffset(*base, bad, trace, range, distance, budget));
+        }
+    }
+}
+
+FK_TEST(OpenOffsetRationalBicubicSkinRejectsHiddenCurvedTraceResidual) {
+    constexpr double cap = 1e-7;
+    const BSplineSurface support(1, 1, {0., 0., 1., 1.}, {0., 0., 1., 1.}, 2, 2,
+        {{0., 0., 0.}, {0., 1., 0.}, {1., 0., 0.}, {1., 1., 0.}});
+    const std::vector<double> knots{0., 0., 0., 0., 1., 1., 1., 1.};
+    const BSplineCurve<2> polynomialTrace(2, {0., 0., 0., 1., 1., 1.},
+        {{0., 0.}, {.5, 0.}, {1., 1.}});
+    const BSplineCurve<2> rationalTrace(2, {0., 0., 0., 1., 1., 1.},
+        {{0., 0.}, {.5, 0.}, {1., 1.}}, {1., 2., 4.});
+    for (const auto *trace : {&polynomialTrace, &rationalTrace}) {
+        // Both traces follow V=U². Build the product of five linear
+        // factors in U that vanishes at the production sampling points.
+        std::array<double, 6> bump{};
+        bump[0] = 1.;
+        int degree = 0;
+        for (double t : {0., .25, .5, .75, 1.}) {
+            const double x = trace->point(t).x();
+            for (int i = ++degree; i > 0; --i) bump[i] = bump[i - 1] - x * bump[i];
+            bump[0] *= -x;
+        }
+        const auto skin = [&](double height, double amplitude) {
+            std::vector<Vec3> poles;
+            std::vector<double> weights;
+            for (int i = 0; i <= 3; ++i) for (int j = 0; j <= 3; ++j) {
+                const double u = i / 3.;
+                const std::array<double, 4> vPowers{1., j / 3., j * (j - 1) / 6.,
+                                                   j == 3 ? 1. : 0.};
+                // Each even power U^(2k) becomes V^k on the trace.
+                // The homogeneous image adds the factor 1+V/4.
+                double numerator = 0.;
+                for (int k = 0; k <= 2; ++k)
+                    numerator += (bump[2 * k] + u * bump[2 * k + 1])
+                               * (vPowers[k] + .25 * vPowers[k + 1]);
+                const double w = 1. + .25 * vPowers[1];
+                poles.emplace_back(u, (vPowers[1] + .25 * vPowers[2]) / w,
+                                   height + amplitude * numerator / w);
+                weights.push_back(w);
+            }
+            return BSplineSurface(3, 3, knots, knots, 4, 4, poles, weights);
+        };
+        const auto rationalSupport = skin(0., 0.);
+        for (const auto *base : {&support, &rationalSupport}) for (double height : {-1., 1.}) {
+            const auto valid = skin(height, 0.), invalid = skin(height, .02);
+            const auto result = detail::offsetTraceResidualBound(*base, valid, *trace, {0., 1.}, height, cap);
+            FK_CHECK(result.status == detail::SurfaceMappingBoundStatus::Certified);
+            FK_CHECK(result.upperBound <= cap);
+            for (double t : {0., .25, .5, .75, 1.}) {
+                const auto uv = trace->point(t);
+                FK_CHECK_NEAR(invalid.point(uv.x(), uv.y()).z(), height, 1e-14);
+            }
+            const auto witness = trace->point(.125);
+            FK_CHECK(std::abs(invalid.point(witness.x(), witness.y()).z() - height) > cap);
+            detail::requireOpeningOffset(*base, valid, *trace, {0., 1.}, height, cap);
+            FK_CHECK_THROWS(detail::requireOpeningOffset(*base, invalid, *trace, {0., 1.}, height, cap));
+        }
+    }
+}
+
+FK_TEST(OpenOffsetInstancedSkinKeepsRelativePoseAlongRationalTrace) {
+    constexpr double cap = 2e-8;
+    constexpr double defect = 0x1p-20;
+    constexpr double worldZ = 0x1p44;
+    const std::vector<double> knots{0.,0.,0.,0.,1.,1.,1.,1.};
+    const auto plane = [&](bool rational, double height) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+            const double v = j / 3.;
+            const double weight = rational ? 1. + v / 4. : 1.;
+            const double numerator = v + (rational ? j * (j - 1) / 24. : 0.);
+            poles.emplace_back(i / 3., numerator / weight, height);
+            if (rational) weights.push_back(weight);
+        }
+        return std::make_shared<BSplineSurface>(3, 3, knots, knots, 4, 4, poles, weights);
+    };
+    const Line<2> line({.125, .25}, {1., .5});
+    const BSplineCurve<2> rationalTrace(2, {0.,0.,0.,1.,1.,1.},
+        {{.125,.25}, {.375,.25}, {.625,.75}}, {1.,2.,4.});
+    const auto scaledReflection = Transform3::scaling({}, 2.) * Transform3::reflection({}, {1., 0., 0.});
+    const auto origin = Transform3::translation({32., -64., worldZ});
+    const auto pose = origin * scaledReflection;
+    constexpr Interval range{0., .5};
+    using Status = detail::SurfaceMappingBoundStatus;
+    for (bool rationalSupport : {false, true}) {
+        const BSplineSurface support(plane(rationalSupport, .125), pose);
+        for (bool rationalImage : {false, true}) {
+            for (double offset : {-.25, .25}) {
+                // Reflecting X reverses the natural normal. The relative
+                // translation has to survive even at the large world origin.
+                const auto shift = Transform3::translation({0., 0., .25 - offset});
+                const BSplineSurface intermediate(plane(rationalImage, 0.), pose);
+                const BSplineSurface valid(std::make_shared<BSplineSurface>(intermediate), shift);
+                const BSplineSurface invalid(plane(rationalImage, defect), shift * pose);
+                for (const Curve<2> *trace : {static_cast<const Curve<2> *>(&line),
+                                              static_cast<const Curve<2> *>(&rationalTrace)}) {
+                    const auto result = detail::offsetTraceResidualBound(support, valid, *trace, range, offset, cap);
+                    FK_CHECK(result.status == Status::Certified && result.upperBound <= cap);
+                    FK_CHECK(detail::offsetTraceResidualBound(support, invalid, *trace, range, offset, cap)
+                                 .status == Status::Failed);
+                }
+            }
+        }
+    }
+    const BSplineSurface support(plane(false, .125), origin);
+    const auto shift = Transform3::translation({32., -64., worldZ + .1875});
+    const BSplineSurface invalid(plane(true, defect), shift);
+    for (double fraction : {0., .25, .5, .75, 1.}) {
+        const auto uv = rationalTrace.point(fraction * range.hi);
+        FK_CHECK(invalid.point(uv.x(), uv.y()).z() == worldZ + .1875);
+    }
+    FK_CHECK_THROWS(detail::requireOpeningOffset(support, invalid, rationalTrace, range, .0625, cap));
+
+    // The original case has a native support and a translated image.
+    detail::requireOpeningOffset(*plane(false, 0.), BSplineSurface(plane(false, 0.),
+        Transform3::translation({0., 0., .0625})), rationalTrace, range, .0625, cap);
+}
+
+FK_TEST(OpenOffsetNestedTrimTraceChecksEveryDomain) {
+    constexpr double distance = .0625, cap = 2e-8;
+    const BSplineSurface support(1, 1, {0,0,1,1}, {0,0,1,1}, 2, 2,
+        {{0.,0.,0.}, {0.,1.,0.}, {1.,0.,0.}, {1.,1.,0.}});
+    const std::vector<double> k{0,0,0,0,1,1,1,1};
+    std::vector<Vec3> poles;
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+        poles.emplace_back(i / 3., j / 3., distance);
+    const BSplineSurface image(3, 3, k, k, 4, 4, poles);
+    const auto line = std::make_shared<Line<2>>(Vec2{.125,.25}, Vec2{1.,.5});
+    constexpr Interval range{0., .375};
+    // A surrounding trim can extend past an inner trim by the
+    // construction slack. The certificate must still check all domains.
+    constexpr double overhang = -1e-14;
+    CurvePtr<2> trim = std::make_shared<TrimmedCurve<2>>(line, range.lo, range.hi);
+    using Status = detail::SurfaceMappingBoundStatus;
+    for (int depth = 2; depth <= 96; ++depth) {
+        trim = std::make_shared<TrimmedCurve<2>>(trim, overhang, range.hi);
+        if (depth == 32 || depth == 33 || depth == 96) {
+            const auto result = detail::offsetTraceResidualBound(support, image, *trim, range, distance, cap);
+            FK_CHECK(result.status == Status::Certified && result.upperBound <= cap);
+            FK_CHECK(detail::offsetTraceResidualBound(support, image, *trim, {overhang, range.hi}, distance, cap)
+                         .status == Status::Failed);
+        }
+    }
+    detail::requireOpeningOffset(support, image, *trim, range, distance, cap);
+}
+
+FK_TEST(OpenOffsetHighDegreeTracesFollowTurningNormals) {
+    const double w = std::sqrt(.5);
+    const std::vector<double> qu{0.,0.,0.,1.,1.,1.}, lv{0.,0.,1.,1.};
+    const BSplineSurface support(2, 1, qu, lv, 3, 2,
+        {{1.,0.,0.},{1.,0.,1.},{1.,1.,0.},{1.,1.,1.},{0.,1.,0.},{0.,1.,1.}},
+        {1.,1.,w,w,1.,1.});
+
+    const auto skin = [&](double radius) {
+        const std::vector<double> knots{0.,0.,0.,0.,1.,1.,1.,1.};
+        const double mid = 2. * w / (1. + 2. * w);
+        const std::array<Vec2, 4> p{{{1.,0.},{1.,mid},{mid,1.},{0.,1.}}};
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+            poles.emplace_back(radius * p[i].x(), radius * p[i].y(), j / 3.);
+            weights.push_back(i == 0 || i == 3 ? 1. : (1. + 2. * w) / 3.);
+        }
+        return BSplineSurface(3, 3, knots, knots, 4, 4, poles, weights);
+    };
+    const auto trace = [](int degree, bool rational) {
+        std::vector<double> knots(degree + 1, 0.);
+        knots.insert(knots.end(), degree + 1, 1.);
+        std::vector<Vec2> poles;
+        std::vector<double> weights;
+        for (int i = 0; i <= degree; ++i) {
+            poles.emplace_back(.25 + i / 32., .125 + i / 16. + (i == degree / 2 ? .125 : 0.));
+            if (rational) weights.push_back(i % 2 ? 1.25 : 1.);
+        }
+        return BSplineCurve<2>(degree, knots, poles, weights);
+    };
+    constexpr double cap = 2e-8;
+    using Status = detail::SurfaceMappingBoundStatus;
+    for (int degree : {7, 8}) for (bool rational : {false, true}) {
+        const auto path = trace(degree, rational);
+        FK_CHECK(std::abs(path.point(.5).y() - .5 * (path.point(0.).y() + path.point(1.).y())) > .01);
+        for (double offset : {-.0625, .0625}) {
+            const auto valid = skin(1. + offset);
+            const auto proof = detail::offsetTraceResidualBound(support, valid, path, {0.,1.}, offset, cap);
+            FK_CHECK(proof.status == Status::Certified && proof.upperBound <= cap);
+        }
+    }
+    const auto valid = skin(1.0625), wrong = skin(1.0625 + .0001);
+    FK_CHECK(detail::offsetTraceResidualBound(support, wrong, trace(8, true), {0.,1.}, .0625, cap)
+                 .status == Status::Failed);
+    FK_CHECK(detail::offsetTraceResidualBound(support, valid, trace(9, true), {0.,1.}, .0625, cap)
+                 .status == Status::Unsupported);
+}
+
+FK_TEST(OpenOffsetHigherDegreeSkinsKeepRationalTraceWeight) {
+    const auto plane = [](int degree, bool rational, double height) {
+        std::vector<double> knots(degree + 1, 0.);
+        knots.insert(knots.end(), degree + 1, 1.);
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i <= degree; ++i) for (int j = 0; j <= degree; ++j) {
+            const double v = double(j) / degree;
+            const double w = rational ? 1. + v / 4. : 1.;
+            const double y = v + (rational ? .25 * j * (j - 1) / (degree * (degree - 1)) : 0.);
+            poles.emplace_back(double(i) / degree, y / w, height);
+            if (rational) weights.push_back(w);
+        }
+        return std::make_shared<BSplineSurface>(degree, degree, knots, knots, degree + 1, degree + 1, poles, weights);
+    };
+    const auto trace = [](int degree) {
+        std::vector<double> knots(degree + 1, 0.);
+        knots.insert(knots.end(), degree + 1, 1.);
+        std::vector<Vec2> poles;
+        std::vector<double> weights;
+        for (int i = 0; i <= degree; ++i) {
+            poles.emplace_back(.125 + i / 16., .25 + i / 16. + (i == degree / 2 ? .0625 : 0.));
+            weights.push_back(i % 2 ? 1.25 : 1.);
+        }
+        return BSplineCurve<2>(degree, knots, poles, weights);
+    };
+    const auto path = trace(3);
+    constexpr double offset = .0625, cap = 2e-8;
+    using Status = detail::SurfaceMappingBoundStatus;
+    const auto support = plane(4, false, 0.);
+    const auto location = Transform3::translation({0.,0.,offset});
+    for (int degree : {2, 4, 5}) for (bool rational : {false, true}) {
+        const BSplineSurface image(plane(degree, rational, 0.), location);
+        const auto proof = detail::offsetTraceResidualBound(*support, image, path, {0.,1.}, offset, cap);
+        FK_CHECK(proof.status == Status::Certified && proof.upperBound <= cap);
+    }
+    const auto highSupport = plane(5, true, 0.);
+    const BSplineSurface quartic(plane(4, false, 0.), location);
+    FK_CHECK(detail::offsetTraceResidualBound(*highSupport, quartic, path, {0.,1.}, offset, cap)
+                 .status == Status::Certified);
+
+    // A rational cubic support at trace degree eight can exceed the
+    // wide projection limit even though its constant normal is bounded.
+    const auto wideTrace = trace(8);
+    for (bool rational : {false, true}) {
+        const auto cubicSupport = plane(3, rational, 0.);
+        const BSplineSurface cubic(plane(3, rational, 0.), location);
+        FK_CHECK(detail::offsetTraceResidualBound(*cubicSupport, cubic, wideTrace, {0.,1.}, offset, cap)
+                     .status == Status::Certified);
+    }
+    const auto correct = plane(5, true, offset);
+    const auto wrong = plane(5, true, offset + .0001);
+    FK_CHECK(detail::offsetTraceResidualBound(*support, *wrong, path, {0.,1.}, offset, cap)
+                 .status == Status::Failed);
+    FK_CHECK(detail::offsetTraceResidualBound(*support, *correct, trace(6), {0.,1.}, offset, cap)
+                 .status == Status::Unsupported);
 }

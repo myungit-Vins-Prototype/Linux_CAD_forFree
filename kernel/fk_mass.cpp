@@ -525,6 +525,23 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
             dv = (a * rv - b * ru) / det;
             // u' vale ~ |C'| / |Su| anche quando si annulla (edge lungo v).
             duMagnitude = std::fabs(du) + norm(c[1]) / std::sqrt(a);
+            if (surface_->type() == SurfaceType::BSpline) {
+                // L'inversione perturba u e v di alcuni ulp. Su una campata
+                // stretta il Jacobiano varia anche per uno spostamento così
+                // piccolo: stima l'effetto su u' con le derivate del carrier.
+                Vec3 second[9];
+                surface_->evaluate(uv[0], uv[1], 2, second);
+                const Vec3 &suu = second[Surface::derivativeIndex(2, 0, 2)];
+                const Vec3 &suv = second[Surface::derivativeIndex(1, 1, 2)];
+                const Vec3 &svv = second[Surface::derivativeIndex(0, 2, 2)];
+                const Vec3 inverseU = (cc * su - b * sv) / det;
+                const Vec3 inverseV = (a * sv - b * su) / det;
+                const double positionMagnitude = norm(c[0]) + scale_;
+                const double uMagnitude = std::fabs(uv[0]) + positionMagnitude * norm(inverseU);
+                const double vMagnitude = std::fabs(uv[1]) + positionMagnitude * norm(inverseV);
+                duMagnitude += std::fabs(dot(inverseU, du * suu + dv * suv)) * uMagnitude
+                             + std::fabs(dot(inverseU, du * suv + dv * svv)) * vMagnitude;
+            }
         }
         const FaceEvaluation g = inner(uv[0], uv[1]);
         // v e' noto a meno dell'arrotondamento delle coordinate: G ha quindi
@@ -822,6 +839,8 @@ double detail::shellSignedVolume(const Body &body, ShellId shell, double sewingT
 }
 
 MassProperties massProperties(const Body &body, double relativeTolerance) {
+    if (!std::isfinite(relativeTolerance) || relativeTolerance < 0.)
+        throw std::domain_error("massProperties: tolleranza relativa non valida");
     Vec3 reference;
     const FaceValues flux = bodyIntegrals(body, relativeTolerance, reference);
     MassProperties result;
@@ -842,6 +861,8 @@ MassProperties massProperties(const Body &body, double relativeTolerance) {
 }
 
 double faceArea(const Body &body, FaceId face, double relativeTolerance) {
+    if (!std::isfinite(relativeTolerance) || relativeTolerance < 0.)
+        throw std::domain_error("faceArea: tolleranza relativa non valida");
     Vec3 reference;
     double scale;
     referenceFrame(body, reference, scale);

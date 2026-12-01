@@ -9,10 +9,18 @@ struct SurfaceMappingBoundResult {
     double upperBound = std::numeric_limits<double>::infinity();
 };
 // Continuous position bound over the WHOLE source UV rectangle. Recognizes
-// Plane source with affine height and affine target UV. Supports separable
+// Plane sources with affine height, or spline sources with partitioning
+// at the source and emitted knots, including translated periodic cells. Native and instanced
+// polynomial or positive-weight splines use their full projection onto
+// B-spline, plane, cylinder, cone, sphere, torus, spline or conic
+// extrusions and revolutions with the meridians listed below. Supports separable
 // layouts, both coordinates varying along one source axis, and oblique layouts
 // including a zero determinant or an interval containing zero.
-// Requires a native nonperiodic polynomial bicubic image. Targets may be
+// Requires a B-spline image of degree 1 through 5 per axis. The image can be
+// periodic or instanced by a similarity.
+// Variable positive image weights are supported on planes, B-splines, cylinders,
+// extrusions and revolutions in the target families below.
+// Targets may be
 // native or instanced B-splines with positive weights, or extrusions
 // of positive-weight B-splines, circles and ellipses, including nested affine
 // placements and trims. Only the generating curve follows its placements.
@@ -33,9 +41,12 @@ SurfaceMappingBoundResult planarMappingResidualBound(
     const Surface &source, const Surface &target, const SurfaceWrapOptions &options,
     double scaleU, double scaleV, const Surface &image, Interval u, Interval v, double budget);
 // Continuous signed normal-offset residual along one UV trace. Native
-// polynomial B-splines up to bicubic on the source, native polynomial
-// bicubic image, and a line or UV spline of degree at most 3 with positive
-// weights. Rational traces retain their homogeneous denominator.
+// or instanced polynomial or positive-weight B-splines up to bicubic on the
+// source and a native nonperiodic image. Line traces support image degrees
+// 1 through 5 per axis with positive weights. Spline traces of degree at
+// most 6 use bicubic images with polynomial or positive rational weights.
+// A normal cone is tried first for wide products. When insufficient, the
+// projected trace residual can use a bounded product up to degree 168.
 // Positive-width knot spans, bounded work and all applicable closed cells.
 // Both surfaces are composed with the same trace parameter.
 SurfaceMappingBoundResult offsetTraceResidualBound(

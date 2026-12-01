@@ -16,7 +16,7 @@ enum class GeometryRefFamily {
     LoftStartFaces, LoftEndFaces, LoftSections, LoftEdgeGuides,
     Extent, MoveAxis, RevolveAxis, DraftNeutral, ThickenDirection,
     SweepProfile, SweepPath, ExtractedSource, ExtractedSources, ExtractedTool,
-    LoftGuideSupports, SurfaceSources, Count
+    LoftGuideSupports, SurfaceSources, SpatialBridgeSources, Count
 };
 
 template<class Feature, class Visit>
@@ -49,6 +49,16 @@ void visitGeometryRefs(Feature &feature, GeometryRefFamily family, Visit &&visit
     case GeometryRefFamily::ExtractedSource: visit(feature.curveExtraction.source, family, 0); break;
     case GeometryRefFamily::ExtractedSources: list(feature.curveExtraction.sources); break;
     case GeometryRefFamily::ExtractedTool: visit(feature.curveExtraction.tool, family, 0); break;
+    case GeometryRefFamily::SpatialBridgeSources:
+        for (int i = 0; i < feature.spatialSketch.entities.size(); ++i) {
+            auto &entity = feature.spatialSketch.entities[i];
+            if (!entity.bridge) continue;
+            for (int side = 0; side < 2; ++side) {
+                auto &end = (*entity.bridge)[side];
+                if (end.source.kind >= 0) visit(end.source, family, 2 * i + side);
+            }
+        }
+        break;
     case GeometryRefFamily::Count: break;
     }
 }

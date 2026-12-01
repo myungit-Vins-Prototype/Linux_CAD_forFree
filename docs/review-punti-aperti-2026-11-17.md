@@ -1,6 +1,63 @@
 # Punti ancora aperti della review — 17 novembre 2026
 
-## Stato al 26 novembre 2026
+## Stato al 30 novembre 2026
+
+**Dieci punti su appoggi cubici, inversione e quadratura.** Otto
+correzioni, una verifica di rifiuto geometrico e un limite riprodotto
+sulle campate quadratiche in V. [Esiti e riproduttori](#dieci-punti-su-appoggi-cubici-inversione-e-quadratura).
+
+**K10.6, appoggi densi.** Verificati il grado due in U oltre 256
+celle e gli appoggi inclinati con 1.025 campate a pesi non fattorizzabili.
+[Prove e limiti](#k106--appoggi-quadratici-e-quote-affini-su-griglie-dense).
+
+**Dieci punti su Wrap, inversione e quadratura.** Cinque correzioni,
+tre verifiche di rifiuto geometrico e due limiti riprodotti.
+[Esiti e perimetro](#dieci-punti-su-wrap-inversione-e-quadratura).
+
+**Wrap, K10.6 e K10.2.** La prova di regolarità accetta le carte
+bilineari razionali accoppiate oltre 256 campate quando i pesi sono
+fattorizzabili. Il certificatore fra piani copre le immagini di grado
+sette. [Prove e limiti](#k106-e-k102--carte-accoppiate-e-grado-sette-fra-piani).
+
+**Dieci passi su Spessore, Wrap, quadratura e anteprime.** Sette
+correzioni e tre verifiche di perimetro, comprese le chiavi
+genealogiche di Raccordo, Elica e Filettatura.
+[Riscontri](#dieci-passi-su-spessore-wrap-quadratura-e-anteprime).
+
+
+**K10.5, ritagli e grado in Spessore.** La prova dei bordi supera 32
+ritagli e accetta tracce curve fino al grado otto entro il limite di
+composizione. [Verifiche](#k105--ritagli-annidati-e-gradi-di-spessore).
+
+
+**K10.5, pelle di Spessore istanziata.** Il controllo continuo del foro
+usa la posa relativa al supporto anche con pelli trasformate.
+[Verifica e perimetro](#k105--pelle-istanziata-di-spessore).
+
+
+**K10.6 e altri dieci punti.** Il Wrap su due appoggi razionali da
+257 campate passa con una prova globale della regolarità. Seguono
+sette correzioni e tre verifiche di perimetro su Wrap, Spessore,
+quadratura e inversione periodica.
+[Dettagli](#k106--carte-razionali-a-257-celle-e-dieci-punti-successivi).
+
+
+**Dieci verifiche su quote, periodi e limiti numerici.** Correzioni nel
+modello di quota, nella tangenza multifaccia, nel Wrap periodico, nei
+pesi razionali e nelle tolleranze di massa e area.
+[Esiti e limiti](#dieci-verifiche-su-quote-periodi-e-limiti-numerici).
+
+**Popup, picker, cache e risorse transitorie.** Il checkpoint aggiorna i
+menu contestuali delle schede e dei pannelli, il picker di Ripetizione,
+la chiave dell’estrusione associativa e il rilascio di anteprime e
+reticolo. Per K10.3 sono verificate una giunzione tra basi spline
+diverse e una tangenza sestica con quoziente a segni misti.
+[Interfaccia e viewport](#popup-picker-anteprime-e-durata-del-viewport) ·
+[Wrap multifaccia](#k103-con-basi-spline-diverse-e-quoziente-di-tangenza).
+
+**Nove punti di review.** Curve UV periodiche, verifica dei contorni,
+quadratura e corrispondenza delle pelli razionali sono trattate nel
+[checkpoint seguente](#nove-punti-su-fasi-uv-contorni-quadratura-e-spessore).
 
 **K10.6.** Il Wrap riusa la certificazione delle curve UV dopo aver
 verificato che l'assemblaggio conservi le stesse fin e gli stessi
@@ -16,15 +73,28 @@ Nelle immagini con dominio più ampio, conta i soli
 [poli attivi nella finestra UV](#k106--poli-attivi-nella-finestra-uv).
 La [scansione lineare dei poli](#k106--scansione-lineare-delle-griglie-attive)
 estende la prova alle finestre più fitte del budget adattivo.
+Il percorso per sorgente piana copre anche le
+[quote sestiche su carte razionali adiacenti](#k106--quote-sestiche-su-carte-razionali-adiacenti).
+Sulle carte polinomiali con ordinate monotone la visita restringe
+la fascia di campate V anche con X accoppiata a V.
+[Prove sul Wrap completo](#k106--selezione-delle-campate-su-carte-accoppiate).
 
 **Raccordo e storyboard.** Il nuovo comando apre sul risultato attivo.
 Il riordino ricalcola le dipendenze cambiate fino alla maniglia.
 [Causa e prove](#raccordo-e-riordino-della-storyboard).
 
 **K10.5.** Spessore verifica il residuo della pelle anche lungo
-rette UV oblique e spline UV polinomiali o razionali fino al terzo
-grado sui supporti compatibili.
+rette UV oblique e spline UV polinomiali o razionali fino al sesto
+grado sui supporti B-spline nativi o trasformati, anche a pesi
+variabili fino al bicubico. Gli estremi sul bordo del dominio
+sono verificati dai poli attivi sulle spline e con limiti numerici
+diretti sulle rette oblique e isoparametriche supportate.
 [Prove e limiti](#spessore-lungo-tracce-uv-oblique-e-curve).
+La Cucitura conserva le SP-curve fino al grado dodici nelle mappe
+sestiche provate. Il residuo usa prodotti fino al grado 84 e
+recupera un caso a pesi variabili che esauriva il budget.
+[Checkpoint di Cucitura](#k105--mappa-sestica-cucitura-razionale-e-recupero-del-budget) ·
+[Dieci riscontri successivi](#dieci-verifiche-dopo-il-checkpoint-sestico).
 
 **K10.5.** Spessore verifica lungo i bordi isoparametrici supportati
 la corrispondenza con la superficie originale spostata lungo la
@@ -101,8 +171,23 @@ inserito o con elevazione di grado. [Criteri e limiti](#correzione-del-contatto-
    oltre il cubico e le proiezioni generiche per cui la copertura o il residuo
    sono inconcludenti. [Copertura e casi residui](#copertura-k103-su-trim-e-appoggi-di-grado-superiore).
 2. **Resto di K10.** K10.1 riguarda rappresentabilità e quadrature difficili.
-   K10.2 riguarda il residuo all'interno dei carrier ancora controllati per
-   campioni. K10.4 ha corretto la ricerca del minimo sui piccoli
+   K10.2 certifica la proiezione di sorgenti B-spline a più campate,
+   polinomiali e razionali, anche inclinate, non cartesiane o collocate
+   per similitudine. Gli appoggi verificati comprendono B-spline,
+   piani, cilindri, coni, sfere, tori, estrusioni di spline o coniche
+   e rivoluzioni con meridiani rettilinei, conici o spline. Il Wrap singolo
+   include anche le sorgenti periodiche in U e V. Certifica risultati
+   di grado misto fino al quinto per asse. Verifica i risultati razionali
+   su piani, B-spline, cilindri, estrusioni coniche e spline, rivoluzioni
+   canoniche e con meridiano esplicito. Certifica anche risultati
+   periodici o istanziati per similitudine e ritaglia le campate di
+   estrusioni spline con proiezioni di grado superiore. Restano le
+   composizioni oltre il budget. La suddivisione segue i vincoli di
+   ritaglio, le cuciture con identico dominio condividono il riporto e
+   il residuo canonico razionale ammette il grado 21 nel prodotto finale.
+   [Ritagli, cuciture e grado](#ritagli-tangenti-cuciture-coincidenti-e-residuo-di-grado-21).
+   [Rilievo sorgente nel Wrap](#k102--rilievo-sorgente-nel-wrap-a-faccia-singola).
+   K10.4 ha corretto la ricerca del minimo sui piccoli
    paralleli e la perdita degli UV già esatti nella singolarità.
    Recupera anche il ramo vicino dopo la proiezione globale o Newton
    nei casi verificati. Il fit vicino ai poli è corretto sui casi
@@ -112,40 +197,2035 @@ inserito o con elevazione di grado. [Criteri e limiti](#correzione-del-contatto-
    usa inviluppi UV conservativi per i tipi supportati. Rimangono le
    intersezioni fra curve generiche, le fasi dei contorni con più
    avvolgimenti. La corrispondenza dei bordi dei fori di Spessore
-   ha una prova continua per rette e spline UV polinomiali sui
-   carrier supportati. Restano i tracciati razionali e i supporti
-   non coperti dal certificato.
+   ha una prova continua per rette e spline UV polinomiali e
+   razionali fino al grado sei sui supporti B-spline nativi o
+   trasformati, anche a pesi variabili fino al bicubico. Sui casi
+   di grado elevato usa un cono orientato e un prodotto fino al
+   grado 168 quando serve conservare la correlazione con la normale.
+   Mantiene anche la correlazione con i denominatori della SP-curva
+   quando i pesi variano lungo la stessa geometria. Anche la prova
+   bordo/carrier della cucitura copre rette e spline UV fino al sesto
+   grado per i bordi cubici e i supporti compatibili. Il residuo
+   razionale di cucitura conserva la correlazione fra i denominatori
+   del bordo e della traccia UV. La suddivisione si adatta
+   quando una traccia razionale con pesi sbilanciati attraversa
+   campate diverse vicino a un estremo. La prova può restringere
+   la controimmagine di ciascuna campata con formule affini o
+   inviluppi Bernstein per tracce curve polinomiali e razionali.
+   La composizione per differenze dei poli certifica anche i casi
+   riprodotti su campate UV molto strette, con supporti polinomiali
+   e a pesi variabili. La prova può anche delimitare la distanza
+   con i poli attivi o, sui supporti razionali, con le curve
+   di controllo trasversali. Copre i casi riprodotti con campate
+   strette contemporaneamente in U e V. Restano aperti i gradi
+   superiori, le altre famiglie di supporti e le verifiche
+   inconcludenti entro il budget quando gli inviluppi dei poli
+   e delle curve trasversali risultano troppo larghi.
    K10.6 elimina la doppia verifica delle fin NURBS, salta le campate V
    disgiunte quando Y = V e riusa una quota affine o quadratica comune.
    Il limite dai poli copre le immagini dense su appoggi complanari
    con carte affini o non lineari, anche oltre il budget adattivo.
    La prova è estesa ad appoggi con quote polinomiali distinte
-   fino al quinto grado, impronte rettangolari che coprono la
-   sorgente e raccordi con quota e gradiente continui. Restano le giunzioni e le griglie
-   per cui le stime del residuo sono inconcludenti.
+   fino al sesto grado nei casi verificati, con impronte rettangolari
+   che coprono la sorgente e giunzioni a quota e gradiente continui.
+   Restano le giunzioni e le griglie per cui la copertura, la
+   cancellazione esatta o il residuo sono inconcludenti.
    [Griglia densa](#k106--scansione-lineare-delle-griglie-attive),
    [giunzioni quadratiche](#k106--quote-quadratiche-distinte-su-appoggi-adiacenti),
    [giunzioni cubiche](#k106--quote-cubiche-su-carte-razionali-adiacenti),
    [giunzioni quartiche](#k106--quote-quartiche-su-carte-razionali-adiacenti),
    [giunzioni quintiche](#k106--quote-quintiche-e-grado-effettivo).
-3. **Pannelli, anteprime e temi.** Ricontrollare Taglia, Estendi, Pattern e le
-   estrusioni associative per gli stati del picker, la forma mostrata e il
-   riuso alla conferma. Il popup contestuale delle schede e quello di aggancio
-   dei pannelli usano tuttora QMenu direttamente. Il confronto visivo
-   chiaro/scuro è aperto. [Schede](../cad_document_tabs.cpp#L50), [aggancio](../forgeCad2026_dialogs_common.cpp#L434).
+3. **Pannelli, anteprime e temi.** I popup delle schede e dell’aggancio
+   usano il menu comune. Corretti il picker di direzione di Ripetizione
+   al cambio sorgente e la chiave del riferimento nell’estrusione associativa.
+   Taglia ed Estendi condividono il controllo dello snapshot alla conferma.
+   In Ripetizione la variazione su un corpo unito usa gli antenati della
+   sorgente anche nel pannello. Nell’editor del cartiglio un errore già visibile
+   segue ora il tema. Restano le altre politiche di avvio e riuso da confrontare.
+   [Verifiche dei pannelli e del PDF](#interfaccia--ripetizione-variabile-cartiglio-ed-esportazione-multifoglio).
 4. **Memoria e GPU.** Misurare apertura e chiusura ripetuta di più documenti,
    annullamento di preview, cache di B-rep e risorse GPU. Distinguere memoria
-   trattenuta e perdite effettive. M1 e M2 hanno già correzioni mirate.
-5. **Orfane e analisi statica.** Il wrapper `boundSweepSurfaceProjection`
-   ricompare solo nella dichiarazione e nella definizione attuali. Le
-   calotte chiamano `SweepSurfaceQuery::projection`. Prima della rimozione
-   resta da verificare il contratto API. Continua la validazione manuale
+   trattenuta e perdite effettive. In Wayland con Quadro RTX 3000 si è verificato
+   il rilascio dei B-rep e dei VBO. È ancora da attribuire la crescita di RSS
+   su 192 cicli di rendering rispetto al controllo Qt. M1 e M2 hanno correzioni mirate.
+5. **Orfane e analisi statica.** Rimosso il wrapper interno
+   `boundSweepSurfaceProjection`, assente dai chiamanti correnti.
+   Il progetto distribuisce l'applicazione e il target kernel è
+   statico, con questa dichiarazione nel namespace `detail`.
+   Le calotte usano `SweepSurfaceQuery::projection`. Continua la validazione manuale
    delle segnalazioni Cppcheck. [Triage](review-generale-2026-11-20.md#copertura-e-interpretazione-delle-prove).
 6. **Modellazione libera e configurazioni.** Restano i limiti nelle
    famiglie generali di raccordo, sformo, guscio e contorno apparente. La
    verifica visiva nativa macOS e i carichi prolungati su backend GPU sono
    campagne distinte. I riscontri su Cesto e Supporto si riferiscono agli
    esemplari identificati nei rapporti. Windows è lavoro di porting.
+
+### Riepilogo review del 28 novembre
+
+I difetti riprodotti sulle campate UV strette di K10.5
+dispongono di regressioni. Il collasso di un intervallo
+a un solo parametro rappresentabile resta un limite numerico.
+K10.5 rimane aperto per contorni generici, avvolgimenti
+multipli e famiglie fuori dalla verifica continua.
+
+Per K10.2 sono verificate la proiezione inclinata delle sorgenti
+polinomiali a più campate e cinque estensioni del Wrap a faccia
+singola, oltre a sei appoggi di rivoluzione verificati nel
+seguito. Restano le famiglie di appoggi e immagini escluse e le
+verifiche che eccedono i limiti di composizione o suddivisione. Nel
+Wrap multifaccia restano le giunzioni e le coperture dei trim
+senza prova, oltre alle composizioni fuori dai limiti attuali.
+Le sorgenti periodiche sono verificate con tredici suite Linux.
+I risultati di grado misto aggiungono un ciclo di sette suite,
+con entrambi i casi Shower Head. Tra le verifiche trasversali
+restano le anteprime dei comandi elencati sopra, i popup
+delle schede e dei pannelli, la profilazione della memoria/GPU,
+il triage statico e le verifiche visive native su macOS.
+
+### K10.2 — Rilievo sorgente nel Wrap a faccia singola
+
+Una lamina spline con contorno piano aveva un rilievo interno
+di 45/131072 mm nel punto verificato. La quota della sorgente
+si annulla sui campioni usati per controllare il fit bicubico.
+Nel riproduttore il Wrap a faccia singola pubblicava una lamina
+che perdeva il rilievo con una tolleranza di 0,000001 mm.
+
+La verifica continua riconosce sorgenti Bézier polinomiali con
+coordinate X e Y identiche ai parametri, fino al grado otto per
+asse. Usa il rilievo della sorgente nella quota lungo la normale
+del supporto e mantiene la mappa UV affine. Si applica a una
+faccia B-spline di destinazione con piano sorgente allineato
+all'asse del rilievo. La verifica delle coordinate usa fino a
+sedici termini esatti. Il riconoscimento condiviso con il Wrap
+multifaccia conserva il limite di grado cinque per la sorgente
+in quel percorso.
+
+Il test usa il punto analitico e i campioni del fit come riscontri
+indipendenti. La perdita del rilievo viene respinta prima della
+pubblicazione della genealogia o della deviazione. Il controllo
+positivo con rilievo biquadratico produce una lamina valida e
+certificata con la normale sorgente nei due versi.
+Passa anche la prova esplorativa su un appoggio B-spline
+parabolico. Le regressioni mirate di mappatura su una faccia
+e su più facce passano con ASan, UBSan e LeakSanitizer.
+ForgeCAD Release Linux ricompilato. Passano sei suite CTest,
+compresa Spessore con entrambi i casi Shower Head. Mappa
+architetturale aggiornata e verificata.
+
+#### Sorgente a più campate
+
+Il nuovo riproduttore confina lo stesso rilievo alla cella
+centrale di una sorgente con tre campate in ciascuna
+direzione. Il Wrap precedente pubblicava una deviazione
+di circa 2,68e-10 mm e perdeva 0,000343 mm di rilievo nel
+punto analitico. Il nuovo controllo respinge il risultato
+prima di aggiornare genealogia e deviazione.
+
+Il certificatore usa l'unione dei nodi sorgente ed emessi,
+limitata alla finestra di prova. Su ciascun rettangolo
+compone il rilievo dai poli attivi della campata sorgente,
+compresi gli estremi condivisi. Si usano i limiti di lavoro
+e la tolleranza della verifica esistente. Le sorgenti sono
+B-spline polinomiali native non periodiche e cartesiane,
+fino al grado otto per asse. La prova riguarda il Wrap a
+faccia singola quando il rilievo modifica la quota normale.
+
+La regressione verifica nodi ripetuti nel caso negativo e
+nodi semplici nel controllo positivo. Il controllo positivo
+passa sia nel Wrap sia con una superficie emessa avente una
+griglia diversa e con una finestra interna. Il tratto piatto
+che termina sul nodo d'ingresso del rilievo viene certificato.
+Passano tre regressioni sul rilievo con ASan, UBSan e
+LeakSanitizer. ForgeCAD Release Linux ricompilato. Passano
+sei suite CTest, compresa Spessore con entrambi i casi
+Shower Head. Mappa architetturale aggiornata e verificata.
+
+[Certificatore](../kernel/fk_surface_mapping_bounds.cpp),
+[regressioni del Wrap](../kernel/tests/test_mapping_global_validation.cpp).
+
+#### Sorgenti razionali a una o più campate
+
+Due riproduttori con pesi variabili perdono circa 0,000343 mm
+di rilievo. Il Wrap precedente dichiarava una deviazione di circa
+1,35e-10 mm su una campata e 2,68e-10 mm su tre campate per asse.
+La prova continua ora respinge entrambi prima di aggiornare
+genealogia e deviazione.
+
+La prova estende il caso cartesiano a B-spline native non periodiche
+a pesi positivi, entro il grado otto per asse. Su ogni campata verifica
+l'identità omogenea XW=UW e YW=VW sui coefficienti originali.
+Usa i nodi della sorgente e dell'immagine per isolare i poli attivi.
+Nel residuo compone i denominatori della sorgente e della faccia di
+destinazione. Può usare il residuo proiettato per seguire una normale
+variabile. La proiezione inclinata con contributo del rilievo alle
+UV è descritta nella sezione seguente.
+
+I controlli positivi usano un rilievo razionale, pesi variabili
+in entrambi gli assi e destinazioni B-spline piana, razionale e
+parabolica. Un caso con coordinate alterate resta fuori dal
+certificatore cartesiano. Nella Release Linux passano sei suite
+CTest, compreso Spessore con entrambi i casi Shower Head.
+Passano anche le tre regressioni mirate sul rilievo con il
+certificatore compilato con ASan e UBSan e con LeakSanitizer
+attivo. Mappa architetturale aggiornata e verificata.
+
+#### Proiezione inclinata di sorgenti razionali
+
+Il riproduttore su tre campate per asse perde circa 0,000343 mm
+di rilievo con il solo fit campionato. Con il piano sorgente
+inclinato e ruotato, la perdita produce uno scarto superiore a
+0,00001 in ciascuna delle due UV al punto di controllo. Il Wrap ora
+respinge il risultato prima di aggiornare genealogia e deviazione.
+
+La verifica proietta i poli omogenei attivi, centrati sul piano
+sorgente, nelle due coordinate UV e nella quota normale. Usa
+i rapporti Bernstein per individuare tutte le campate di
+destinazione interessate e compone le funzioni Cox con lo stesso
+denominatore della sorgente. La prova combina il residuo con la
+normale naturale dell'appoggio. Vale anche quando i parametri
+della sorgente differiscono dalle coordinate cartesiane.
+
+I controlli positivi coprono uno spostamento e una rotazione
+del piano di riferimento, nodi interni nella sorgente e
+nell'appoggio piano, e appoggi parabolico e razionale. La prova
+richiede sorgenti B-spline native non periodiche a pesi positivi
+e un appoggio B-spline. Il limite di grado dei prodotti e il
+budget di suddivisione possono lasciare inconcludente una
+composizione. Il seguito aggiunge le sorgenti polinomiali inclinate
+e altre famiglie di appoggi.
+
+ForgeCAD Release Linux ricompilato. Passano le sei suite CTest,
+inclusi entrambi i casi Shower Head. Le quattro regressioni sul
+rilievo passano con il certificatore compilato con ASan e UBSan e
+LeakSanitizer attivo. Mappa architetturale aggiornata e verificata.
+
+#### Sorgenti polinomiali inclinate e cinque estensioni
+
+Il riproduttore polinomiale confina un rilievo di circa 0,000343 mm
+alla campata centrale di una griglia con tre campate per asse. Il piano
+inclinato fa cambiare anche entrambe le UV. Il Wrap precedente accettava
+il risultato del fit, mentre la prova continua ora lo respinge prima di
+aggiornare genealogia e deviazione. Passa il controllo con un rilievo
+biquadratico su nodi semplici e con la proiezione che attraversa le
+campate dell'appoggio.
+
+La prova usa lo stesso reticolo per le due UV e la quota. Per le
+sorgenti polinomiali il denominatore è uno. Le sorgenti razionali
+conservano i pesi positivi. I rettangoli della prova seguono i nodi
+della sorgente e dell'immagine. La normale usata è quella naturale
+dell'appoggio.
+
+| Punto successivo | Verifica |
+| --- | --- |
+| Carte non cartesiane con piano allineato | Il Wrap certifica la proiezione dei poli, sia con pesi unitari sia con pesi variabili. Una vecchia immagine con poli sorgente spostati è respinta. |
+| Sorgenti collocate per similitudine | La prova legge i poli della base e applica il collocamento in intervalli. Passano sorgenti polinomiali e razionali riflesse, ruotate, traslate e scalate. |
+| Appoggio piano analitico | Passano sorgenti polinomiali e razionali con piano inclinato e destinazione ruotata. Il residuo conserva la quota normale. |
+| Cilindro | Una sorgente polinomiale inclinata attraversa la giunzione a 2π. La posizione del risultato è confrontata con la formula del cilindro. |
+| Estrusione con generatrice spline | Una sorgente polinomiale inclinata attraversa un nodo della generatrice quadratica. La posizione è confrontata con la formula della generatrice e con la quota normale. |
+
+Restano aperte le sorgenti periodiche e le sorgenti razionali su
+cilindri ed estrusioni. Il seguito tratta le sorgenti polinomiali
+su appoggi di rivoluzione. I prodotti Bernstein e il budget di suddivisione
+limitano le combinazioni certificabili. La prova della posizione
+è distinta dalla verifica topologica del corpo.
+
+ForgeCAD Release Linux ricompilato. Passano le sei suite CTest
+mirate, incluse le cinque suite di mappatura e Spessore con
+entrambi i casi Shower Head. Le dieci regressioni sul Wrap a
+faccia singola passano con il certificatore compilato con ASan
+e UBSan e LeakSanitizer attivo. Mappa architetturale verificata.
+
+#### Sei appoggi di rivoluzione nel Wrap a faccia singola
+
+La prova usa le due coordinate UV ottenute dai poli della sorgente
+polinomiale inclinata. Adatta l'ordine dello sviluppo di seno e coseno
+per rispettare il limite di grado dei prodotti Bernstein e mantiene un
+resto intervallare a ogni ordine. Per cono, sfera e toro fattorizza il
+raggio con segno nella normale naturale. Quando l'asse è esattamente
+unitario può ruotare il prodotto vettoriale calcolato sul meridiano e
+conservare un solo fattore angolare. La prova controlla la regolarità
+rispetto alle derivate naturali nelle due rappresentazioni.
+
+| Appoggio | Nuova verifica |
+| --- | --- |
+| Cono | Passano i due lati dell'apice, su finestre regolari con raggio di segno opposto. |
+| Sfera | Passa il confronto con posizione e normale a latitudine diversa da zero. |
+| Toro | Passa una sorgente che attraversa entrambe le giunzioni con parametri da negativi a positivi. |
+| Meridiano rettilineo | Passa la rivoluzione di una retta inclinata rispetto all'asse. |
+| Meridiano ellittico | Passa un arco ritagliato, con confronto indipendente delle derivate del meridiano. |
+| Meridiano spline | Passa la transizione attraverso il nodo interno del meridiano quadratico. |
+
+Nei sei casi i controlli valutano l'operazione pubblica, confrontano
+un punto con la formula geometrica e richiedono la prova continua su
+una finestra interna. Nel percorso precedente mancava la prova su
+queste sorgenti. Una variante del toro con fase prossima a 2π
+restava aperta. Il massimo misurato sulle sonde era circa 1,974e-8 mm
+con budget 2e-8 mm, mentre il limite continuo era inconcludente
+e il fit di recupero esauriva la griglia. La correzione è descritta
+nella sezione seguente.
+
+ForgeCAD Release Linux ricompilato. Passano le sei suite CTest
+mirate, incluse le cinque suite di mappatura e Spessore con
+entrambi i casi Shower Head. Le 16 regressioni sul Wrap a faccia
+singola passano con il certificatore compilato con ASan e UBSan
+e LeakSanitizer attivo. Mappa architetturale aggiornata e verificata.
+
+#### Fasi del toro e sorgenti razionali su estrusione
+
+Il riproduttore riapre il Wrap sul toro con entrambe le fasi
+prossime a 2π. Lo stesso appoggio con fasi prossime a zero
+riusciva, mentre vicino a 2π il fit di recupero esauriva la
+griglia. Una prova a fase fissa con differenze finite meno
+ravvicinate recupera il risultato. Il Wrap sul toro usa ora il
+passo dello 0,5% della campata per le derivate del fit, con gli
+stessi budget del fit e della verifica continua. La regressione
+passa con la fase iniziale prossima a 2π e con un riscontro
+geometrico indipendente oltre entrambe le giunzioni.
+
+Per una sorgente B-spline razionale su un'estrusione con generatrice
+B-spline, la prova compone le basi Cox con il numeratore e il peso
+della UV sorgente. Posizione, coordinata assiale e quota normale
+condividono il denominatore composto nel residuo. La direzione
+d'estrusione è costante. La prova usa il suo prodotto vettoriale
+con la tangente della generatrice e conserva il fattore positivo
+nella verifica della regolarità.
+
+Passano le generatrici quadratiche a pesi unitari e variabili,
+con curvatura e attraversamento di un nodo interno. Entrambi i
+controlli confrontano il punto prodotto con un calcolo indipendente
+sui poli e richiedono il limite continuo. Il seguito tratta le
+sorgenti razionali su cilindri ed estrusioni di coniche.
+Continuano ad applicarsi i limiti di grado e suddivisione.
+
+ForgeCAD Release Linux ricompilato. Passano tutte le sei suite CTest
+mirate, inclusi entrambi i casi Shower Head. Le 18 regressioni sul
+Wrap a faccia singola passano con ASan e UBSan sui due moduli
+modificati e LeakSanitizer attivo. Mappa architetturale verificata.
+
+#### Sorgenti razionali su cilindri ed estrusioni di coniche
+
+Con una fase razionale A/W, la prova sviluppa seno e coseno
+attorno al centro di ciascun intervallo e porta i termini e il
+resto intervallare a una potenza comune di W. La coordinata
+assiale e la quota sono portate allo stesso denominatore.
+Per la normale naturale usa la tangente della generatrice
+e la direzione d'estrusione. Il fattore positivo del peso
+rientra nella verifica della regolarità.
+
+Passano il cilindro con attraversamento della giunzione per
+fasi prossime a zero e a 2π, e un'estrusione ellittica riflessa
+con direzione obliqua. L'ellisse è ritagliata su un periodo
+e la proiezione lo attraversa con pesi che variano nelle due
+direzioni della sorgente. I controlli confrontano il risultato
+con una formula indipendente e richiedono la prova continua
+anche su una finestra interna. Nel percorso precedente le
+geometrie erano prodotte con il solo controllo campionato
+del fit interno.
+
+Il seguito tratta le sorgenti razionali su cono, sfera e toro.
+Continuano ad applicarsi i limiti di grado e di suddivisione.
+
+ForgeCAD Release Linux ricompilato. Passano tutte le sei suite CTest
+mirate, inclusi entrambi i casi Shower Head. Le 20 regressioni sul
+Wrap a faccia singola passano con il certificatore compilato con
+ASan e UBSan e LeakSanitizer attivo. Mappa architetturale verificata.
+
+#### Sorgenti razionali su cono, sfera e toro
+
+Il certificatore compone le coordinate angolari con i pesi
+della sorgente e porta posizione, quota e tangenti naturali
+allo stesso denominatore positivo. La formula fattorizzata della
+normale conserva il segno del raggio, così verifica anche i
+rami a raggio radiale negativo. Il peso delle tangenti rientra
+nel controllo di regolarità senza alzare il limite di grado.
+
+Passano entrambi i lati regolari del cono, la sfera a latitudine
+non nulla e l'attraversamento delle due giunzioni del toro
+con fasi prossime a zero e a 2π. Passa anche il ramo interno
+del toro fusiforme. Le regressioni confrontano il risultato
+con formule geometriche indipendenti e richiedono la prova
+continua su una finestra interna. Il percorso precedente
+produceva queste geometrie con il controllo campionato del
+fit interno.
+
+Il riproduttore sul ramo del cono a raggio negativo metteva in
+difficoltà il fit di recupero. Estendere al cono lo stesso passo
+di differenziazione dello 0,5% già verificato sul toro recupera
+il risultato al budget originale. Il caso delle rivoluzioni con
+meridiano è trattato nel seguito.
+
+ForgeCAD Release Linux ricompilato. Passano tutte le sei suite
+mirate, inclusi entrambi i casi Shower Head. Le 24 regressioni
+del Wrap a faccia singola passano con ASan e UBSan sui due moduli
+modificati e LeakSanitizer attivo. Mappa architetturale verificata.
+
+#### Sorgenti razionali su rivoluzioni con meridiano
+
+Il certificatore porta rotazione, meridiano, quota e residuo a un
+denominatore positivo comune. Compone ciascuna campata del meridiano
+spline con la proiezione razionale e controlla le tangenti naturali
+con la stessa scala positiva. Con asse esattamente unitario usa la
+normale fattorizzata del meridiano. Per gli altri assi usa il prodotto
+delle tangenti sul residuo omogeneo, con il cono come ripiego.
+
+Le regressioni verificano un meridiano rettilineo oltre la giunzione
+angolare a 2π, un meridiano ellittico ritagliato, un meridiano
+spline con attraversamento di un nodo interno e uno rettilineo
+trasformato attorno a un asse inclinato. Il meridiano spline è
+provato con pesi unitari e variabili. Le prove confrontano posizioni
+e normali con formule indipendenti e richiedono il certificato
+continuo entro il budget originale del Wrap.
+
+I casi di sorgente periodica sono trattati nel seguito. Restano le
+composizioni per cui il grado o la suddivisione superano il budget di prova.
+
+ForgeCAD Release Linux ricompilato. Passano le sei suite mirate,
+inclusi entrambi i casi Shower Head. Le 28 regressioni del Wrap
+a faccia singola passano con ASan e UBSan sul certificatore
+modificato e LeakSanitizer attivo. Mappa architetturale verificata.
+
+#### Sorgenti periodiche nel Wrap a faccia singola
+
+Il certificatore compone il reticolo omogeneo della sorgente anche
+con periodicità in U, in V o su entrambi gli assi. Usa la partizione
+comune di sorgente e immagine e mantiene gli estremi esatti del
+dominio nativo. Fuori dominio include l'errore di arrotondamento
+del riporto e valuta ciascuna campata sul suo intervallo raggiungibile.
+Il limite fisico del residuo e il budget adattivo restano quelli
+del Wrap a faccia singola.
+
+Il riproduttore pubblico su un cilindro, con una sorgente razionale
+e periodo iniziale di 0,7, falliva con «campata numericamente degenere».
+Il fit riceveva due rappresentanti della stessa giunzione, calcolati
+dagli estremi opposti di due periodi e separati da un ULP. La griglia
+usa ora un solo rappresentante per giunzione, conserva l'estremo nativo
+e distingue i nodi interni effettivamente diversi. Un secondo riproduttore
+rifiutava una superficie corretta al nodo interno di una campata
+traslata. Valutare il residuo separatamente sulla porzione raggiungibile
+di ciascuna campata elimina quello scarto artificiale.
+
+| Punto esaminato dopo l'estensione del certificatore | Esito |
+| --- | --- |
+| 1. Partizione passata al fit | Corretta la doppia giunzione per periodi non binari, anche a fase negativa. |
+| 2. Nodi interni e molteplicità | Conservati i nodi distinti anche se adiacenti nella rappresentazione double. Corretto il rifiuto sulla campata interna traslata. |
+| 3. Intervalli chiusi e discontinuità | Verificati entrambi gli estremi nativi. Un salto presente solo al primo parametro richiesto provoca il rifiuto. |
+| 4. Selezione del ramo | Verificate le traslazioni positive e negative, il periodo non binario e una base ciclica a nodi non clamped. |
+| 5. Assi e partizione tensoriale | Verificati U, V e l'incrocio di due giunzioni a fasi diverse. |
+| 6. Pesi e composizione | Verificati pesi variabili e proiezione effettivamente razionale su appoggio B-spline. |
+| 7. Collocamento | Verificata un'istanza razionale riflessa, ruotata, scalata e traslata. |
+| 8. Residuo e topologia nel comando | Lamina riaperta dal codec e avvolta sul cilindro oltre la giunzione del target, con quota non nulla. Confronto analitico, B-rep e genealogia validi, sorgente intatta. Una candidata fuori tolleranza è rifiutata. |
+| 9. Limiti di calcolo e rappresentabilità | Le fasi senza indice distinguibile e un intervallo con troppi periodi restituiscono `Failed`. Il costo della partizione è controllato prima di generare i nodi. |
+| 10. Annullamento | L'eccezione di annullamento arriva al chiamante e la stessa prova riesce alla ripetizione. |
+
+ForgeCAD Release Linux ricompilato. Passano 13 suite mirate,
+compresi entrambi i casi Shower Head. I 45 test del Wrap a
+faccia singola e la regressione della griglia periodica passano
+con ASan e UBSan sui due moduli modificati e LeakSanitizer attivo.
+Mappa architetturale verificata.
+
+Rimangono aperte le composizioni fuori dal limite Bernstein e la
+periodicità della sorgente nel Wrap multifaccia. Le immagini con
+gradi diversi dal bicubico sono trattate nel seguito. Le prove del
+residuo del carrier restano distinte dalla verifica topologica del corpo.
+
+#### Risultati polinomiali di grado misto nel Wrap e in Spessore
+
+Il certificatore del Wrap singolo accetta risultati B-spline polinomiali
+nativi e non periodici con grado da uno a cinque per asse. Cerca le
+campate con i nodi e i gradi effettivi del risultato. Per le rivoluzioni
+usa lo stesso limite di grado dei prodotti Bernstein e include il
+grado effettivo del risultato nella scelta del resto angolare.
+Il Wrap singolo continua a produrre una bicubica nel percorso ordinario.
+La regressione quintica usa l'uscita del fit Hermite del kernel.
+
+La verifica di Spessore su una traccia rettilinea usa lo stesso
+perimetro di gradi, sia lungo una coordinata UV sia in direzione
+obliqua. Prima una pelle di grado 5×2 rientrava nella verifica
+campionata e poteva passare con uno scarto di circa 0,000032 mm tra
+i cinque punti usati. Il riproduttore ora viene rifiutato in entrambi
+i versi e per entrambe le direzioni. Passa la pelle entro tolleranza.
+
+Verificati anche domini traslati ed estremi, campate su nodi interni
+diversi nei due assi, pesi costanti, il limite al quinto grado e una
+candidata quintica attraverso la giunzione del cilindro con quota
+normale. Restano aperti i risultati con pesi variabili, quelli periodici
+o istanziati, le tracce spline con risultati non bicubici e le immagini
+del Wrap multifaccia diverse dalle bicubiche polinomiali.
+
+ForgeCAD Release Linux ricompilato. Passano tutte le sette suite
+mirate, inclusi entrambi i casi Shower Head. Passano 95 test del
+residuo con ASan, UBSan e LeakSanitizer sul certificatore.
+Mappa architetturale verificata.
+
+#### Risultati a pesi variabili su piani e B-spline
+
+Su un piano o un appoggio B-spline, il certificatore del Wrap singolo
+esprime il risultato razionale attraverso i suoi poli omogenei.
+Porta il residuo e la quota normale a un denominatore positivo comune
+alla candidata, all'appoggio e alla proiezione sorgente. Il controllo
+usa i gradi e le campate effettive del risultato, con le stesse soglie
+fisiche e gli stessi limiti sui prodotti.
+
+Passano una candidata quadratica con pesi che variano in U e V,
+una candidata con scala dei pesi diversa dall'appoggio e una
+composizione con tutti e tre i denominatori variabili. Passa anche
+il controllo dell'offset su una porzione cilindrica rappresentata
+da una B-spline razionale, dove la normale cambia direzione.
+Le candidate con uno scarto oltre la soglia vengono rifiutate.
+
+Spessore usa il denominatore nativo della pelle sulle tracce
+rettilinee. La regressione di grado 5×2 nascondeva uno scarto tra
+i cinque campioni su appoggi polinomiali e razionali, nei due versi
+dello spessore e su tracce isoparametriche oppure oblique.
+Il controllo continuo respinge lo scarto in tutte le otto combinazioni
+e accetta la pelle entro tolleranza.
+
+Gli appoggi analitici curvi e i risultati periodici o istanziati
+sono trattati nel seguito. Restano aperti il Wrap multifaccia con
+immagini razionali e la composizione lungo tracce UV spline. Il fit ordinario
+del Wrap produce una bicubica polinomiale.
+
+ForgeCAD Release Linux ricompilato. Passano sette suite mirate,
+inclusi entrambi i casi Shower Head, e 100 test con ASan, UBSan
+e LeakSanitizer sul certificatore.
+Mappa architetturale verificata.
+
+#### Risultati razionali su cilindri e rivoluzioni canoniche
+
+Il certificatore incorpora il peso della superficie risultante nella
+posizione attesa e nella quota normale. Il numeratore del risultato
+viene portato allo stesso denominatore dei termini angolari, con
+resti intervallari. La scala delle tangenti naturali dipende solo
+dall'appoggio e dalla sua parametrizzazione. Il bilancio dei gradi
+tiene conto della candidata, della posizione e della normale.
+
+Verificati il cilindro con quota, l'estrusione ellittica a quota zero,
+il cono con proiezione sorgente razionale, la sfera ruotata e il ramo
+interno del toro fusiforme con raggio radiale negativo. Su cilindro
+ed ellisse gli archi NURBS hanno gli estremi esatti e una
+parametrizzazione interna diversa da quella angolare. Passano entro
+il limite di 10⁻⁷ mm e vengono respinti quando il limite scende a
+10⁻⁸ mm. Il caso cilindrico è verificato alle fasi zero e 2π e
+respinge la quota con segno invertito.
+
+Le estrusioni a generatrice B-spline e le rivoluzioni con meridiano
+esplicito sono trattate nel seguito. Restano aperte le composizioni
+oltre il limite Bernstein e il Wrap multifaccia con risultati
+razionali. Le immagini periodiche o istanziate sono trattate nel seguito.
+Nel caso di sfera e toro
+con due angoli accoppiati di grado quattro e candidata di grado cinque,
+il prodotto con la normale può raggiungere il grado 21, appena oltre
+il limite 20 del certificatore.
+
+ForgeCAD Release Linux ricompilato. Passano sette suite mirate,
+inclusi i due casi Shower Head, e 103 test con ASan, UBSan
+e LeakSanitizer sul certificatore.
+Mappa architetturale verificata.
+
+#### Risultati razionali con generatrice B-spline o meridiano esplicito
+
+Il peso del risultato si combina con quello della generatrice,
+della proiezione sorgente e della rotazione. Nelle estrusioni
+anche la componente assiale viene portata al denominatore comune.
+La scala delle tangenti naturali è determinata dal solo appoggio,
+compreso il quadrato del peso del meridiano spline dove necessario.
+
+Il riproduttore di estrusione attraversa un nodo C0 della generatrice
+razionale. La prova precedente estendeva entrambi i tratti oltre il
+nodo, producendo uno scarto artificiale anche se la normale coincideva.
+Nell'estrusione non periodica con candidata razionale il certificatore
+restringe ora le valutazioni alle controimmagini dei tratti. Usa i
+vincoli omogenei lineari lungo un asse della sorgente e restringe con
+de Casteljau posizione, pesi e quota sullo stesso rettangolo. Mantiene
+entrambi i limiti al nodo, anche quando la porzione raggiungibile si
+riduce a una linea. Passano i due segni dello spessore su carta
+piana e razionale. Una perturbazione interna e il segno opposto
+vengono respinti.
+
+Nella rivoluzione passano una retta inclinata e ritagliata, un
+meridiano ellittico ritagliato con fase oltre la giunzione a 2π e
+un meridiano B-spline a pesi variabili con nodo interno assente
+nella candidata. Vengono respinti un errore di quota interno e
+una finestra oltre il meridiano ritagliato.
+
+Il ritaglio per proiezioni di grado superiore e i risultati periodici
+o istanziati sono trattati nel seguito. Restano le composizioni oltre
+il limite Bernstein, il Wrap multifaccia con risultati razionali e le
+tracce UV spline di Spessore con risultati razionali.
+
+ForgeCAD Release Linux ricompilato. Passano sette suite mirate,
+inclusi i due casi Shower Head, e 107 test con ASan, UBSan
+e LeakSanitizer sul certificatore.
+Mappa architetturale verificata.
+
+#### Ritaglio di grado superiore e risultati periodici o istanziati
+
+Nelle estrusioni con generatrice B-spline non periodica e risultato
+razionale, i vincoli omogenei che delimitano ogni campata accettano
+anche proiezioni di grado superiore. Per ogni asse il certificatore
+proietta la parte non negativa dell'inviluppo convesso dei coefficienti
+di Bernstein. La proiezione racchiude i parametri raggiungibili e
+conserva i contatti al nodo. Posizione, pesi e quota vengono ristretti
+allo stesso rettangolo. Le regressioni attraversano
+un nodo C0 con proiezioni quadratiche polinomiali e razionali e
+respingono uno scarto interno oltre la tolleranza.
+
+Nel Wrap singolo si certificano immagini B-spline periodiche anche
+quando la sorgente è periodica. Si combinano i nodi di sorgente e
+immagine in U e V e si verificano tutte le campate raggiungibili con
+il riporto, inclusi gli estremi esatti del dominio nativo. Le immagini
+istanziate per similitudine conservano i pesi e i poli nativi.
+Il confronto usa numeratori centrati e conserva scarti locali persi
+quando i poli si arrotondano nelle coordinate globali. Le regressioni
+coprono periodi negativi e positivi, riporto sui due assi con immagine
+razionale istanziata, riflessione, scala e quota normale.
+
+Restano le composizioni oltre i limiti di grado, le controimmagini
+non rettangolari per cui l'inviluppo risulta troppo largo e le
+cuciture discontinue coincidenti per cui la prova può confrontare
+campate incompatibili. Il Wrap multifaccia con risultati razionali
+resta aperto. La verifica di Spessore sulle tracce UV spline con
+pelle razionale è trattata nel checkpoint successivo.
+Il fit ordinario del Wrap continua a produrre una bicubica
+polinomiale.
+
+ForgeCAD Release Linux ricompilato. Passano sette suite mirate,
+inclusi i due casi Shower Head, e 129 test con ASan, UBSan e
+LeakSanitizer. Mappa architetturale verificata.
+
+#### Ritagli tangenti, cuciture coincidenti e residuo di grado 21
+
+Il ritaglio delle campate di un'estrusione non periodica si applica
+anche ai risultati polinomiali. Se il limite di errore resta
+inconcludente e il rettangolo attivo si estende fuori campata, le
+differenze dei coefficienti di Bernstein dei vincoli guidano la
+suddivisione lungo la direzione che li fa variare di più. La prova
+mantiene la suddivisione ordinaria ogni quattro livelli e gli stessi
+limiti di lavoro e profondità. Il riproduttore tocca un nodo C0 a
+parametro 1/3. Passa con un limite di 2 × 10⁻¹¹ mm per immagini
+polinomiali e razionali e respinge sia una perturbazione interna
+sia la prosecuzione della campata sbagliata oltre il nodo.
+
+Quando sorgente e immagine sono periodiche e gli estremi dei domini
+nativi coincidono esattamente sull'asse esaminato, il riporto è comune.
+La prova associa solo le campate compatibili nel parametro nativo e
+conserva il valore all'estremo chiuso. Passano domini identici con
+nodi interni diversi e periodi non binari. Le regressioni respingono
+scarti reali sulla giunzione e un caso con domini nativi diversi.
+
+Nelle rivoluzioni canoniche razionali il prodotto finale del residuo
+proiettato sulla normale ammette il grado 21 per asse. Il limite
+generale e quello dei prodotti intermedi restano 20. La regressione
+combina proiezioni angolari quartiche accoppiate e immagine razionale
+quintica. Passa su una sfera ruotata e sul ramo a raggio negativo
+del toro fusiforme. Entrambi respingono una quota dal verso errato
+e uno scarto interno.
+
+Restano le controimmagini per cui la suddivisione esaurisce il budget,
+i riporti con domini diversi per i quali la prova rimane inconcludente
+e le composizioni oltre i limiti locali di grado.
+
+ForgeCAD Release Linux ricompilato. Passano sette suite del kernel,
+inclusi i due casi Shower Head, e 134 test con ASan, UBSan e
+LeakSanitizer. Mappa architetturale aggiornata e verificata.
+
+### Nove punti su fasi UV, contorni, quadratura e Spessore
+
+1. **K10.4, estrazione affine.** Una retta equivalente alla SP-curva
+   perdeva la fase per cancellazione dell'origine su ritagli a ±10⁸.
+   Se il controllo di deviazione respinge quella retta, il segmento
+   B-spline affine ancorato ai due estremi viene verificato con lo
+   stesso budget.
+2. **K10.4, avvolgimento del fit.** Il margine agli estremi della
+   partizione assorbiva interi quadranti. Sul parallelo sferico a
+   fase 10¹⁴ il fit passa da 6,867 a 32 radianti di escursione.
+   Passa anche il tratto di 256 radianti in fase negativa.
+3. **K10.4, ramo dopo proiezione.** La ricerca per metà dominio
+   poteva cambiare ramo quando la stessa stima veniva traslata di
+   periodi interi. Le regressioni sulla B-spline periodica piegata
+   mantengono U = 0,4 più il numero di periodi della stima.
+4. **K10.5, contorni avvolti.** Si considerano tutte le traslazioni
+   intere compatibili con gli inviluppi delle SP-curve entro il
+   budget della coppia. La prova sul cilindro rileva gli incroci
+   di una striscia elicoidale di dieci giri anche a ±20 periodi.
+   Il controllo con un'apertura disgiunta resta libero.
+5. **K10.5, intersezione inconcludente.** Quando la verifica
+   opzionale esaurisce la ricerca, segnala il contatto non
+   verificabile. Nel riproduttore a tangenza quartica il solver
+   resta inconcludente. Una separazione reale rimane chiara e
+   un attraversamento viene segnalato come incrocio.
+6. **K10.1, riscalamento.** I termini subnormali residui in somme
+   dello stesso segno erano respinti benché non incidessero alla
+   risoluzione del valore accumulato. Riprodotto su una cubica
+   nativa di lunghezza 2 mm, anche usando la cache. La guardia
+   resta attiva per somme di segno misto.
+7. **K10.1, larghezza subnormale.** Per larghezze di tre, cinque
+   e sette minimi subnormali la semiampiezza arrotondata alterava
+   la misura anche con integrando costante. Il dimezzamento
+   nell'esponente conserva la larghezza nel prodotto scalato.
+8. **K10.1, pannello indivisibile.** Un tratto razionale fra due
+   parametri adiacenti restituiva 0,5 mm anziché 1 mm. La regola
+   usa i due estremi e rifiuta la stima se la variazione risulta
+   inconcludente. Per il tratto rettilineo di controllo le
+   derivate valutate dal lato interno danno 1 mm.
+9. **K10.5, pelle razionale.** Il certificatore compone il peso
+   nativo della pelle bicubica con la traccia UV, anche a pesi
+   variabili. Il test accetta la pelle corretta e respinge lo
+   scarto nascosto tra i cinque campioni, nei due versi dello
+   spessore e con supporto polinomiale o razionale.
+
+Le quadrature sui pannelli indivisibili restano stime numeriche.
+Le coppie di contorni oltre il budget o con traslazione troppo
+incerta sono segnalate come inconcludenti. La prova continua per
+le tracce spline conserva i suoi limiti di grado.
+
+ForgeCAD Release Linux ricompilato. Passano 17 suite del kernel,
+inclusi i due casi Shower Head e le tre pose di Svuotamento.
+Passano 50 test mirati con ASan, UBSan e LeakSanitizer, oltre
+al runner dei contorni. Mappa architetturale aggiornata e verificata.
+
+### Popup, picker, anteprime e durata del viewport
+
+1. **Menu delle schede.** Il clic contestuale usa il popup comune con
+   la palette dell’applicazione. Le due azioni conservano lo spostamento
+   delle schede e la relativa preferenza.
+2. **Menu dei pannelli.** L’aggancio laterale e l’altezza intera usano
+   il medesimo popup. Rimane selezionata una sola posizione di aggancio.
+3. **Ripetizione.** Il cambio sorgente dall’elenco annulla il picker di
+   direzione. Nel riproduttore il pannello avanzava ai parametri mentre
+   la vista continuava a intercettare la selezione.
+4. **Estrusione associativa.** La chiave dell’anteprima comprende il
+   nome genealogico del riferimento. Cambiare il solo nome passa
+   correttamente dalla faccia a Z = 4 mm a quella a Z = 6 mm, come la
+   conferma.
+5. **Anteprima annullata in coda.** Il viewport possiede i dati in
+   attesa e il worker acquisisce il riferimento al dispatch. Con il
+   pool bloccato, annullare o chiudere il documento libera il B-rep
+   senza attendere lo sblocco. Se il worker è già in calcolo, conserva
+   i dati immutabili fino al checkpoint di cancellazione.
+6. **Reticolo tra documenti.** Il caricamento scarta il contorno e
+   le due mesh del test reticolo. Il riproduttore riutilizza lo stesso
+   indice corpo nel nuovo file.
+
+ForgeCAD Release Linux ricompilato. Passano 18 suite mirate,
+incluse le verifiche di Taglia ed Estendi. Il runner tema conta
+1.679 controlli per schede 3D/2D e 1.008 per le sole tavole.
+Su Wayland isolato con Mesa software passano i 1.008 controlli,
+il ciclo di rilascio OpenGL e la sostituzione del documento a
+viewport nascosto.
+
+Sul modello congelato con SHA256 95bdb2d2d27f il ciclo di qualità
+riporta la mesh a 333.656 byte, con B-rep e firma della mesh
+identici al punto iniziale. Dopo il ritorno all’impostazione
+iniziale, lo svuotamento delle pagine libere riduce l’RSS da
+53,71 a 49,53 MB con heap in uso stabile a circa 5,35 MB.
+Il dato riguarda la memoria dell’allocatore per quel campione.
+Restano aperte la misura prolungata delle perdite dell’app e la
+verifica della VRAM su un dispositivo fisico.
+
+### K10.3 con basi spline diverse e quoziente di tangenza
+
+7. **Giunzioni spline con basi diverse.** Quando la prova diretta
+   dai dati nativi è inconcludente, si confrontano i coefficienti
+   polari omogenei ricavati sui tratti ristretti, conservandone i
+   denominatori esatti. Passa la stessa quadratica su una campata
+   ritagliata a parametro non binario e sulla base con nodo semplice
+   inserito. Il confronto conserva il rifiuto della fessura.
+8. **Tangenza con quoziente a segni misti.** Dopo aver diviso il
+   polinomio per il quadrato del fattore di contatto, il certificatore
+   può suddividere i coefficienti Bernstein del quoziente. Passa
+   una distanza sestica il cui quoziente quartico ha segni misti
+   sull’intervallo intero e coefficienti positivi su ciascuna metà.
+   Una perturbazione apre una fessura e la copertura viene respinta.
+
+I due riproduttori positivi producono corpi Wrap validi. Restano
+inconcludenti i prodotti omogenei non dimostrabili con l’aritmetica
+disponibile e le tangenze oltre il limite di suddivisione.
+
+La suite Wrap passa con ASan, UBSan e LeakSanitizer. Mappa
+architetturale aggiornata e verificata per tutti gli interventi.
+
+### Anteprime di Taglia ed Estendi, contorni UV e controlli statici
+
+1. **Taglia, cucitura fallita.** Le regioni restano selezionabili,
+   il messaggio riporta l’errore del kernel e Conferma si riattiva
+   quando le parti scelte producono un risultato valido.
+2. **Taglia, precisione.** Suddivisione e cucitura usano la precisione
+   del documento. La verifica della fascia larga 0,0000005 mm vede
+   una regione a 10⁻⁷ mm e due a 10⁻⁹ mm.
+3. **Taglia, conferma.** La funzione riusa il B-rep mostrato quando
+   definizione e snapshot coincidono. Un cambio di contesto scarta
+   l’anteprima superata. Confermare il taglio multiplo evita di
+   ripetere una cucitura già calcolata.
+4. **Estendi, picking.** Hover, selezione dello spigolo e scelta
+   del contorno usano i bordi liberi. Le cuciture interne non
+   diventano riferimenti dell’estensione.
+5. **Estendi, annullamento.** Esc e chiusura del pannello mantengono
+   distanza e modalità proposte all’apertura successiva. I nuovi
+   valori diventano predefiniti dopo una conferma riuscita.
+6. **Estendi, conferma.** Usa lo stesso controllo dello snapshot
+   delle altre funzioni e registra la genealogia. Il test verifica
+   l’identità del B-rep in creazione e modifica, oltre a Undo/Redo.
+7. **K10.5, SP-curve mancanti.** Il controllo richiesto degli
+   incroci dei contorni dichiara l’esito inconcludente se manca
+   una SP-curva. Gli incroci provati conservano precedenza.
+8. **K10.5, tratti rettilinei coincidenti.** Il controllo rileva
+   una sovrapposizione di lunghezza positiva su un appoggio
+   periodico anche quando entrambe le estremità sono comuni.
+   Il singolo vertice legittimo resta ammesso.
+9. **Funzioni orfane.** Rimossi `modelBodyFeatures` e il getter
+   `constraintsVisible`, privi di chiamanti. Resta il setter
+   usato dall’interfaccia.
+10. **Ripetizione, robustezza numerica.** Il costruttore rifiuta
+    passi attivi e angoli non finiti o posizioni in overflow.
+    Nessuna trasformazione parziale esce dall’operazione. Il passo
+    della seconda direzione è ininfluente con una sola riga.
+
+Eseguibile Release Linux ricompilato. CTest 16/16 sui percorsi
+interessati. Taglia ed Estendi verificati anche in Wayland isolato,
+inclusi picking, conferma, annullamento e Undo/Redo. Il runner mirato
+per i contorni K10.5 passa con ASan, UBSan e LeakSanitizer sui file
+del controllo e del test. La mappa architetturale è aggiornata e
+verificata con 837 file e 12.488 collegamenti.
+
+[Aggiornamento K10.5](#k105--sovrapposizioni-spline-e-raffinamento-in-cucitura)
+sulle sovrapposizioni NURBS e sul raffinamento della cucitura piana.
+Per memoria e GPU resta la misura prolungata dell’intera applicazione.
+
+### K10.5 — Sovrapposizioni spline e raffinamento in Cucitura
+
+Il controllo stretto poteva ignorare un arco NURBS comune a due
+contorni quando i loro due vertici erano condivisi. Le proiezioni
+propongono la corrispondenza affine fra parametri. Il controllo
+verifica la distanza UV su tutto il tratto candidato, allineando
+le campate in base di Bernstein e limitando il residuo omogeneo
+con pesi positivi. Per contorni periodici riserva parte della
+tolleranza all’errore di traslazione. Un tratto provato fra punti
+distinti produce `LoopsCross`. La segnalazione campionata priva di
+prova produce `LoopCrossingUnresolved` in assenza di un incrocio
+rilevato. Il comportamento ordinario di `intersectCurves` è
+conservato.
+
+Le regressioni coprono la stessa NURBS razionale con nodo aggiunto,
+intervallo e verso diversi, elevazione di grado e fase a cinque
+periodi sul cilindro. Il caso con una deviazione concentrata fra
+due campioni resta inconcludente. Passano i controlli con i soli
+estremi condivisi. Il [passo successivo](#k105--contorni-chiusi-corrispondenze-proiettive-e-cucitura-rifilata)
+tratta le corrispondenze proiettive e i contorni chiusi.
+
+Due lamine piane con una giunzione NURBS e rapporto fra pesi pari
+a un milione esaurivano il raffinamento cubico in entrambi gli
+ordini. Se il fit arriva a quel limite, il kernel prova una
+SP-curva con gli stessi grado, nodi, pesi e parametro del bordo
+razionale nativo. Per la base comune, i residui di posizione
+sono combinazioni convesse dei residui dei poli. Il kernel misura
+con limiti intervallari lo scarto dalla proiezione e quello
+dall’effettivo bordo 3D, in millimetri. L’assemblaggio verifica
+di nuovo la SP-curva emessa con il budget già assegnato.
+Restano inconcludenti le famiglie non supportate dalla base
+comune e i ritagli per i quali l’inviluppo di tutti i poli è
+troppo largo.
+
+La regressione produce una shell con due facce e sei bordi liberi
+nei due ordini. Verifica anche un piano con assi scalati e obliqui,
+rifiuta la modifica di poli e pesi e conserva il rifiuto del
+residuo oltre il budget.
+
+Le due nuove regressioni falliscono prima delle correzioni e
+passano dopo. Eseguibile ForgeCAD Release Linux ricompilato.
+Passano nove suite CTest del kernel, comprese Cucitura,
+contorni rifilati, Wrap, giunzioni e validazione delle SP-curve.
+I runner mirati passano con ASan, UBSan e LeakSanitizer sui
+moduli modificati, con 91 casi di Cucitura superati. La mappa
+architetturale è verificata con 837 file e 12.490 relazioni.
+
+### K10.5 — Contorni chiusi, corrispondenze proiettive e cucitura rifilata
+
+Alle corrispondenze affini si aggiungono le mappe proiettive
+monotone del parametro. La proiezione interna propone la mappa.
+Il certificato restringe le campate sulla griglia allineata,
+compone i coefficienti omogenei con il denominatore della mappa
+e verifica il residuo lungo tutto il tratto, nel budget UV
+esistente. Le regressioni includono inversione e inserimento di
+un nodo. Una deviazione superiore a 0,004 in UV sfugge alle nove
+proiezioni ma lascia l’esito inconcludente anche dopo
+riparametrizzazione.
+
+Su una curva chiusa le due proiezioni possono selezionare lo
+stesso parametro di giuntura. Il kernel prova gli estremi
+dell’altra curva in entrambi i versi. Un punto interno di
+campata, con distanza dal vertice dimostrata, attesta
+l’estensione del tratto anche con estremi coincidenti. Il
+residuo resta verificato su tutta la corrispondenza. Due contorni
+chiusi sovrapposti in senso opposto producono `LoopsCross`.
+Due contorni che condividono il solo vertice di giuntura
+superano il controllo.
+
+Per la cucitura piana il recupero dopo il limite del fit cubico
+mantiene la base NURBS anche sotto rifilo e trasformazioni
+affini. Il certificato applica le matrici originali verso
+l’esterno e usa solo i poli la cui base può contribuire
+all’intervallo dell’edge. Conserva i contatti agli estremi
+del ritaglio. Nella regressione le due lamine si cuciono in
+entrambi gli ordini anche con una campata fuori piano a 0,01
+mm oltre il ritaglio. La verifica della SP-curva emessa
+respinge i poli attivi alterati e mantiene il budget fisico
+già assegnato.
+
+Eseguibile Release Linux ricompilato. Passano nove suite CTest
+del kernel, tra cui contorni rifilati, Cucitura, Wrap e giunzioni.
+La versione precedente fallisce le regressioni per sovrapposizione
+proiettiva, contorno chiuso e cucitura con bordo trasformato.
+Passano ASan, UBSan e LeakSanitizer sui moduli modificati e sui
+runner mirati, con 92 casi di Cucitura superati. Mappa verificata
+con 837 file e 12.490 relazioni.
+
+Il [passo successivo](#k105--corrispondenze-quadratiche-ritorni-alla-giuntura-e-cucitura-curva)
+estende le corrispondenze e verifica una famiglia di appoggi curvi.
+
+### K10.5 — Corrispondenze quadratiche, ritorni alla giuntura e cucitura curva
+
+Il controllo dei contorni prova anche la corrispondenza
+quadratica monotona `q(x) = x + r x(1−x)`, con `|r| ≤ 1`
+e destinazione in una sola campata. Un punto interno propone
+il coefficiente. La composizione Cox in coordinate omogenee
+e i rapporti tra coefficienti Bernstein limitano il residuo
+su tutta la corrispondenza. Il kernel prova anche a scambiare
+le due curve, poiché l’inversa in generale non è quadratica.
+La soglia UV e il limite di tentativi restano invariati.
+Passano archi polinomiali e razionali, ruoli scambiati e
+verso inverso. Un rilievo concentrato fra due campioni
+lascia il risultato inconcludente.
+
+Per i contorni chiusi il numero di punti interni candidati
+dipende dal grado delle campate. Le sonde precedenti a
+1/4, 1/2 e 3/4 possono ricadere tutte sulla giuntura.
+Solo una distanza dal vertice dimostrata per intervalli
+attesta l’estensione. Un contorno di grado sei che torna
+alla giuntura in tutti e tre i parametri ora produce
+una sovrapposizione certificata. Il budget di lavoro resta
+quello precedente.
+
+Per la Cucitura su supporti NURBS curvi, una generatrice
+isoparametrica rettilinea permette di proporre una SP-curva
+riusando grado, nodi, pesi e parametro del bordo cubico
+rappresentativo. Il limite continuo sul residuo fisico
+decide se usare il candidato. Il kernel controlla di nuovo
+la fin emessa e il budget assegnato dopo l’assemblaggio.
+Nel riproduttore le due lamine si cuciono in entrambi gli
+ordini. La curva più compressa conserva quattro poli.
+Con una parametrizzazione del supporto che rende inadeguata
+la proposta, la costruzione precedente resta disponibile.
+
+La Release Linux è ricompilata. Passano nove suite CTest
+del kernel. Sul kernel precedente falliscono le regressioni
+per corrispondenza quadratica, ritorno alla giuntura e forte
+compressione del bordo su appoggio curvo. Il residuo massimo
+verificato sulla fin curva emessa è 1,98 × 10⁻¹⁴ mm nei
+quattro abbinamenti di verso e ordine, con budget 10⁻⁷ mm.
+Passano ASan, UBSan e LeakSanitizer sui moduli modificati
+e sui runner mirati, con 97 casi di Cucitura superati. La
+mappa è verificata con 837 file e 12.498 relazioni.
+
+Il controllo può restare inconcludente con corrispondenze
+oltre le famiglie provate, tratti più piccoli della soglia
+o con lavoro esaurito. La cucitura certificata di questa
+estensione riguarda le generatrici e le famiglie NURBS
+supportate dal limite continuo. Il
+[passo successivo](#k105--corrispondenze-cubiche-e-cucitura-su-isoparametriche-curve)
+estende queste due prove.
+
+### K10.5 — Corrispondenze cubiche e cucitura su isoparametriche curve
+
+Due punti interni propongono i coefficienti di una
+corrispondenza cubica monotona in base di Bernstein.
+Il certificato restringe la mappa alla campata attiva e usa
+la composizione omogenea già usata per il caso quadratico.
+L’accettazione richiede l’inviluppo del residuo su tutto il
+tratto. Si possono scambiare le due curve o invertire il
+verso, con la stessa tolleranza e lo stesso limite di tentativi.
+La prova cubica copre la destinazione su una sola campata.
+Le regressioni usano archi polinomiali e razionali. Una
+deviazione di oltre 0,006 in UV fra le sonde resta inconcludente.
+
+Su un’isoparametrica curva, il rapporto tra le velocità 3D
+normalizzate all’estremo orientato propone una mappa proiettiva.
+Il candidato mantiene fissa la coordinata UV ereditata e
+rappresenta quella variabile con una SP-curva razionale di
+grado uno. Il controllo continuo verifica l’effettivo bordo
+cubico sul supporto NURBS prima e dopo l’assemblaggio. La
+tolleranza fisica resta 10⁻⁷ mm nel riproduttore. Sono
+verificati entrambi i versi del bordo e gli ordini delle
+lamine, conservando la geometria e la genealogia delle facce.
+Nel verso inverso la derivata iniziale è presa dal lato
+interno al ritaglio quando l’estremo è un nodo C0.
+
+Con compressione 10⁻⁶ il fit precedente falliva per limite di
+raffinamento. Il nuovo risultato ha due poli e il residuo
+certificato resta sotto 9,4 × 10⁻¹⁵ mm. Sul riproduttore con
+compressione 10⁻⁵ la SP-curva passa da 1.183 a due poli.
+
+Release Linux ricompilata e nove suite CTest del kernel
+superate. Con il kernel precedente falliscono la
+regressione cubica e i quattro abbinamenti della cucitura
+curva a forte compressione. ASan, UBSan e LeakSanitizer
+passano sui moduli modificati e sui runner mirati, con
+101 casi di Cucitura superati. Mappa architetturale
+verificata con 837 file e 12.498 relazioni.
+
+Il blocco successivo estende queste prove alle mappe
+quartiche, alle destinazioni multicampata e a una classe
+di isoparametriche con corrispondenza non proiettiva.
+
+### K10.5 — Mappe quartiche, destinazioni multicampata e cuciture non proiettive
+
+Le sovrapposizioni spline ammettono una mappa monotona
+di quarto grado. Tre proiezioni interne propongono i
+coefficienti in base di Bernstein e il limite continuo
+sul residuo decide l’esito. La prova copre pesi razionali
+positivi e versi opposti con lo stesso limite di grado
+per la composizione. Una deviazione interna di oltre
+0,006 in UV fra le sonde resta inconcludente.
+
+Per le destinazioni multicampata, il certificatore
+delimita la controimmagine di ogni nodo con bisezioni
+intervallari. Verifica le estensioni delle campate
+adiacenti attraverso gli intervalli che contengono
+il passaggio, nelle due direzioni. Passano una mappa
+quartica con nodo interno a controimmagine non diadica
+e un bersaglio a due campate con cambio di pendenza.
+La perturbazione di una sola campata viene respinta.
+
+Per la Cucitura di isoparametriche curve su supporti
+NURBS non periodici di grado 2 o 3 in ciascuna direzione,
+il rapporto delle velocità orientate propone una SP-curva
+quadratica di tre poli per il bordo rappresentativo di
+quarto grado. La coordinata UV fissa e il parametro del
+bordo sono conservati. La verifica usa il residuo continuo
+sulla fin prima e dopo l’assemblaggio. La tolleranza del
+riproduttore resta 10⁻⁷ mm. Il residuo certificato massimo
+è 1,16 × 10⁻¹⁴ mm nei quattro abbinamenti fra versi del
+bordo e ordini delle lamine. Il fit precedente usava
+quattro poli senza questo certificato. Una perturbazione
+interna di 10⁻⁵ mm su un polo del bordo, a estremi e
+derivata iniziale invariati, viene respinta. L’abilitazione
+del bordo quartico è esplicita nelle chiamate di Cucitura.
+
+ForgeCAD Release Linux ricompilato, nove suite CTest
+del kernel superate. ASan, UBSan e LeakSanitizer passano
+nei riproduttori di contorni e Cucitura con i moduli
+modificati strumentati. La suite Cucitura copre 105 casi.
+Mappa architetturale verificata con 837 file e
+12.498 relazioni.
+
+Il blocco successivo estende la prova al quinto grado,
+riduce il costo dei nodi e copre tracce UV affini oblique.
+
+### K10.5 — Mappe quintiche, budget dei nodi e cuciture oblique
+
+Quattro proiezioni interne propongono i coefficienti di una
+mappa monotona di quinto grado. I candidati cubici, quartici
+e quintici condividono il sistema di Bernstein con pivot
+parziale. L’accettazione richiede il limite continuo del
+residuo, entro i limiti preesistenti di grado della composizione,
+tolleranza e lavoro. Il controllo dei contorni riconosce la mappa
+quintica in entrambi i versi, a ruoli scambiati e con pesi
+razionali su una destinazione con nodo interno. Una deviazione
+di oltre 0,008 in UV fra le sonde resta inconcludente.
+
+Nella prova multicampata si ordinano gli inviluppi esterni dei
+tagli e si visitano solo le coppie che possono sovrapporsi.
+Le due bisezioni che racchiudono la controimmagine di ogni
+nodo riusano la valutazione quando il punto medio coincide.
+La prova conserva entrambe le campate quando l’ordine dei
+tagli è incerto. La regressione con 4.352 campate e cambi di
+pendenza si conclude entro il budget in entrambi i versi.
+L’applicazione isolata di ciascuna ottimizzazione rimane
+insufficiente nel riproduttore. La variante con 4.608 campate
+raggiunge ancora il limite di lavoro. Una campata perturbata viene
+respinta. I limiti di lavoro e la tolleranza restano invariati.
+
+Cucitura conserva anche segmenti UV obliqui di supporti NURBS
+non periodici di grado 2 o 3 in entrambe le direzioni. A partire
+dagli estremi della traccia affine, il rapporto delle velocità
+orientate propone una SP-curva proiettiva per un bordo cubico
+o quadratica per un bordo quartico. Il residuo continuo va verificato
+prima della fusione e sulla stessa fin assemblata. Nei quattro
+casi proiettivi a forte compressione il fit precedente esauriva
+il raffinamento. Nei quattro casi quadratici emetteva una
+SP-curva generica. I nuovi risultati usano due o tre poli,
+rispettivamente. Nei due versi e ordini delle lamine il residuo
+certificato massimo è 1,35 × 10⁻¹⁴ mm su un budget di
+10⁻⁷ mm. La perturbazione di un polo interno viene respinta.
+
+ForgeCAD Release Linux ricompilato, dieci suite CTest del
+kernel superate. Il runner di Cucitura passa 113 casi.
+ASan, UBSan e LeakSanitizer passano sui runner di contorni,
+limiti continui e Cucitura con i moduli modificati strumentati.
+Mappa architetturale verificata con 837 file e
+12.498 relazioni.
+
+Il passaggio successivo estende la prova oltre il quinto
+grado, riprende le 4.608 campate e affronta una traccia curva in UV.
+
+### K10.5 — Mappe fino all’ottavo grado, 4.608 campate e cucitura curva in UV
+
+Il controllo dei contorni propone mappe polinomiali
+monotone di grado sei, sette e otto con il sistema di
+Bernstein già usato per i gradi inferiori. L’accettazione
+richiede il limite continuo del residuo. Il caso di ottavo
+grado passa anche nel verso inverso e con pesi razionali
+su una destinazione multicampata. Una deviazione di oltre
+0,007 in UV fra le sonde resta inconcludente. Restano
+invariati il limite di grado della composizione, la
+tolleranza e il numero massimo di prove.
+
+Le bisezioni riusano le valutazioni identiche sui nodi
+consecutivi, conservando al massimo due valori per livello.
+Nel riproduttore da 4.608 campate il riuso risparmia 182.703
+unità del contatore di lavoro in entrambi i versi. Il
+certificatore conclude con 181.706 unità ancora disponibili.
+Nel caso perturbato raggiunge l’ultima campata e respinge lo
+scarto per residuo, con budget disponibile. Restano invariati
+gli intervalli certificati e il limite di 48 iterazioni.
+
+Cucitura conserva anche una traccia curva in UV, nel caso
+di una Bézier quadratica polinomiale sull’intero intervallo
+e un bordo rappresentativo cubico. I poli UV ereditati
+mantengono la traccia. Il rapporto tra le velocità orientate
+propone i pesi della riparametrizzazione proiettiva. Il
+certificatore verifica il residuo sul supporto NURBS non
+periodico di grado due o tre per direzione, prima della fusione
+e sulla stessa fin assemblata. Il fit precedente
+esauriva il raffinamento nei quattro casi. Con il nuovo
+percorso passano entrambi i versi e ordini delle lamine con
+tre poli e residuo massimo di 2,05 × 10⁻¹⁴ mm su un budget
+di 10⁻⁷ mm. La prova respinge una perturbazione interna
+che lascia invariati estremi e derivata iniziale.
+
+ForgeCAD Release Linux ricompilato, dieci suite CTest
+del kernel superate. Il runner di Cucitura passa 117 casi.
+ASan, UBSan e LeakSanitizer passano sui tre runner mirati,
+con i moduli modificati strumentati. Mappa architetturale
+verificata con 837 file e 12.498 relazioni.
+
+Il passaggio seguente usa il limite di composizione per le
+mappe di grado più alto, riduce il costo sulle campate curve e
+estende Cucitura alle tracce UV quadratiche rifilate.
+
+### K10.5 — Limite di composizione, campate curve e cucitura con traccia rifilata
+
+Il grado massimo della mappa polinomiale dipende dai gradi
+delle due curve. Il prodotto omogeneo del residuo resta
+limitato al grado 39. Durante la ricerca, i candidati oltre
+l’ottavo grado si fermano anche al grado della sorgente. È il
+limite utile per un riparametrizzazione polinomiale esatta di una
+destinazione non costante. Le regressioni del controllo dei
+contorni passano con mappe di nono grado anche nel verso
+inverso, a ruoli scambiati e con pesi razionali su più campate.
+Il certificatore accetta una mappa di grado 19 con residuo
+di grado 39 e respinge una perturbazione interna. Un altro
+caso esatto con residuo di grado 40 supera il limite di
+composizione.
+
+Nella sovrapposizione multicampata si riusano i controlli
+Bernstein di tre campate della destinazione. Le controimmagini
+incerte possono richiedere di verificare la stessa campata
+in celle adiacenti. Il costo della conversione viene addebitato
+quando viene eseguita. Il riproduttore con 2.144 campate
+quadratiche di curvatura alternata ora passa in entrambi i versi
+entro il budget originale. Si arriva fino alla campata finale
+anche con una perturbazione interna, respinta con residuo
+5,71 × 10⁻⁴ in UV su tolleranza 10⁻⁸.
+
+Prima di costruire i pesi proiettivi di una traccia curva in UV,
+Cucitura ricava i poli della Bézier quadratica polinomiale sul
+solo intervallo effettivo della fin. Si riusano inserimento dei
+nodi ed estrazione delle campate. Il controllo continuo prima
+e dopo l’assemblaggio usa lo stesso budget fisico. Nei quattro
+casi di regressione, con due versi e due ordini delle lamine,
+il fit precedente esauriva il raffinamento. Ora la fin conserva
+tre poli e il residuo massimo certificato è 2,05 × 10⁻¹⁴ mm
+entro 10⁻⁷ mm. La perturbazione interna del bordo cubico resta
+respinta e le sorgenti e la genealogia sono preservate.
+
+ForgeCAD Release Linux ricompilato e dieci suite CTest del
+kernel superate. Il runner di Cucitura passa 121 casi. Le prove
+mirate dei contorni, del limite continuo e di Cucitura passano
+con ASan, UBSan e LeakSanitizer sui moduli modificati. La mappa
+architetturale è verificata con 837 file e
+12.515 relazioni.
+
+Le composizioni oltre il grado residuo 39, le ricerche inconcludenti
+entro il budget e la cucitura con tracce UV curve razionali o con più
+campate sono riprese nel checkpoint seguente.
+
+### K10.5 — Residuo UV fino al grado 78, preimmagini dei nodi e cucitura razionale
+
+Il limite del prodotto Bernstein per sovrapposizioni UV è ora 78,
+pari alla somma di due gradi 39. Il certificatore riusa i coefficienti
+binomiali racchiusi in intervalli anche sopra il grado 48 e addebita
+le composizioni più larghe al budget esistente. Il limite della
+verifica fisica fra bordo e supporto resta distinto. Nel controllo
+dei contorni, una mappa di decimo grado fra archi razionali su più
+campate viene ora riconosciuta come sovrapposizione. La prova
+diretta passa al grado residuo 40 e al grado 78 con una
+rappresentazione composta di grado 52. La perturbazione interna
+viene respinta e il caso di grado 80 supera il limite.
+
+Se i numeri di campate coincidono, i nodi sorgente propongono un
+intervallo iniziale più stretto per l'inversione dei nodi di
+destinazione. Due valutazioni intervallari verificano che il nodo
+sia racchiuso tra le immagini degli estremi. La bisezione mantiene
+la griglia di 48 bit e riparte dall'intero intervallo quando
+la proposta fallisce. Nel caso a 2.600 campate di curvatura alternata
+la versione precedente esauriva il budget. La verifica lascia
+37.517 unità in entrambi i versi e respinge la deformazione finale
+con residuo UV superiore a 5,71 × 10⁻⁴ su una soglia di 10⁻⁸.
+Verificato anche il ripiego con lo stesso numero di campate e nodi
+senza corrispondenza. Il riproduttore a 2.700 campate esaurisce ancora
+il budget.
+
+Cucitura ritaglia la spline UV quadratica sulla fin e rimappa nodi
+e pesi nel parametro del bordo cubico rappresentativo. Il rapporto
+delle velocità 3D orientate propone la trasformazione proiettiva.
+La fin viene certificata prima e dopo l'assemblaggio con il budget
+fisico esistente. Passano 12 casi che fallivano nella baseline, fra
+tracce razionali a una campata, multicampata e multicampata con
+continuazione C0 fuori rifilo, in entrambi i versi e ordini delle
+lamine. Il massimo certificato è 3,58 × 10⁻¹² mm con soglia 10⁻⁷ mm.
+Le prove verificano anche i nodi interni rimappati, il rifiuto di
+un bordo perturbato e l'immutabilità delle sorgenti.
+
+ForgeCAD Release Linux ricompilato e dieci suite CTest del kernel
+superate. Cucitura passa 133 casi. Le verifiche mirate su contorni,
+residui continui e cucitura passano con ASan, UBSan e LeakSanitizer sui
+tre moduli del kernel modificati. Mappa architetturale verificata
+con 837 file, 12.515 relazioni e zero unità con diagnostica.
+Le chiamate a `insertKnot` dipendenti dal tipo nel template di
+rifilatura sono state verificate nell'oggetto compilato.
+
+Il caso da 2.700 campate, i residui oltre il grado 78 e le
+corrispondenze non proiettive sono ripresi nel checkpoint seguente.
+
+### K10.5 — Budget delle campate, residui UV fino a 168 e cucitura non proiettiva
+
+Per due curve polinomiali senza mappa proiettiva, entrambi i
+denominatori valgono uno. Il certificatore confronta i coefficienti
+Bernstein delle coordinate per differenza, con elevazione al grado
+comune quando serve. Mantiene il calcolo omogeneo quando
+l’elevazione costa più dei prodotti. La regressione a 2.700
+campate di curvatura alternata passa in entrambi i versi e
+lascia 812.307 unità sul budget di 2 milioni. Arriva alla campata
+finale anche nel negativo e respinge la perturbazione interna.
+Il riproduttore con 4.000 campate passa nei due versi, con 240.307
+unità residue. Anche lì viene respinta la perturbazione finale.
+
+Il confronto omogeneo delle sovrapposizioni UV può usare prodotti
+Bernstein fino al grado 168. Le composizioni più larghe addebitano
+al budget anche il costo delle elevazioni e delle somme dei
+coefficienti. Il controllo dei contorni riconosce una sovrapposizione
+razionale multicampata con residuo di grado 80. Le prove dirette
+raggiungono 168 nei due versi e rifiutano un bordo perturbato e
+una rappresentazione da 183. A parità di grado 168, una costruzione
+della base di Cox più costosa viene fermata dal budget. La stessa
+geometria è certificabile usando la rappresentazione di grado
+inferiore.
+
+Cucitura può comporre una traccia UV quadratica con una mappa
+polinomiale quadratica monotona proposta dal rapporto delle
+velocità orientate. Viene usata una sola campata attiva, anche
+rifilata. La traccia ottenuta è quartica e resta associata al bordo
+quartico rappresentativo. Le otto prove sui versi, sugli ordini
+delle lamine e sugli intervalli rifilati verificano la fin emessa
+prima e dopo l’assemblaggio. Nella versione precedente la fin aveva
+una rappresentazione diversa. Il massimo residuo certificato è
+2,65 × 10⁻¹⁴ mm sul budget di 10⁻⁷ mm. Una perturbazione interna che
+conserva posizioni e tangenti agli estremi viene respinta. Le
+cuciture di regressione usano tracce polinomiali. La composizione
+dei pesi positivi è verificata separatamente con 204 identità
+razionali esatte.
+
+ForgeCAD Release Linux ricompilato. Passano dieci suite CTest
+del kernel, con 77 prove sui residui e 141 prove di Cucitura.
+Contorni, residui e Cucitura passano le prove mirate con ASan,
+UBSan e LeakSanitizer sui moduli coinvolti. La mappa architetturale
+è verificata con 837 file, 12.515 relazioni e zero unità con
+diagnostica.
+
+Le cuciture non proiettive con più campate attive e con mappe
+di grado superiore sono riprese nel checkpoint seguente.
+
+### K10.5 — Cucitura non proiettiva multicampata e mappa cubica
+
+La rimappatura ritaglia la traccia UV quadratica sul tratto della
+fin ed estrae le campate Bézier attive. Per ogni nodo interno cerca
+la controimmagine nella mappa monotona. Restringe la derivata della
+mappa con il blossom e integra i coefficienti Bernstein per ricavare
+la mappa sul singolo tratto. La composizione usa coordinate omogenee
+e le campate condividono il polo e il peso di giunzione. Il risultato
+mantiene un nodo per ciascuna campata attiva, anche quando la
+molteplicità usata per assemblare i tratti è maggiore di quella minima.
+
+Con la mappa quadratica passano le quattro combinazioni di verso e
+ordine delle lamine su due campate con forme diverse e tangenti
+distinte al nodo. Il massimo residuo certificato è 2,90 × 10⁻¹⁴ mm.
+La perturbazione interna della seconda campata viene respinta.
+
+Per il bordo sestico, le velocità orientate ai due estremi propongono
+i controlli interni della mappa cubica. È richiesta una sequenza
+monotona dei controlli. La composizione di una traccia UV quadratica
+produce una fin sestica. Le 16 regressioni includono una e due
+campate attive, versi e ordini diversi, tracce intere e rifilate.
+Il massimo residuo certificato è 4,08 × 10⁻¹⁴ mm. Le verifiche
+geometriche usano tracce polinomiali e supporti biquadratici.
+Un controllo separato verifica 714 identità omogenee esatte
+per i due gradi di mappa su tre campate con pesi variabili.
+
+Le fin assemblate vengono ricontrollate sul budget fisico di
+10⁻⁷ mm. I 20 casi nuovi fallivano la verifica della rappresentazione
+emessa dalla versione precedente. Il limite di grado 39 del
+certificatore fisico si applica anche alla composizione sestica,
+a cui viene addebitato il costo degli ordini più alti.
+
+ForgeCAD Release Linux ricompilato. Passano dieci suite CTest
+del kernel, con 161 prove di Cucitura e 77 prove sui residui.
+Le verifiche mirate su contorni, residui e Cucitura passano con
+ASan, UBSan e LeakSanitizer sui moduli coinvolti. La mappa
+architetturale è verificata con 837 file, 12.517 relazioni
+e zero unità con diagnostica.
+
+La mappa di quarto grado e le combinazioni razionali oltre il
+limite fisico sono riprese nel checkpoint seguente.
+
+### K10.5 — Mappa quartica di Cucitura e residuo fisico fino a 56
+
+Le velocità orientate agli estremi determinano i due controlli
+Bernstein interni più vicini agli estremi della mappa quartica.
+La regola della catena al secondo ordine fornisce una stima del
+controllo centrale dalla componente tangenziale. Una sequenza
+monotona propone la mappa. Il certificatore decide sulla fin
+effettiva lungo tutto il bordo rappresentativo. La composizione
+con la traccia UV quadratica emette una SP-curva di grado otto.
+
+Le 16 regressioni coprono una e due campate, rifili, versi e ordini
+delle lamine. Verificano la posizione del nodo rimappato, il ramo
+UV e la fin assemblata. Il massimo residuo certificato è
+5,50 × 10⁻¹⁴ mm sul budget fisico di 10⁻⁷ mm. La perturbazione
+interna del bordo è respinta.
+
+Il certificatore fisico gestisce prodotti fino al grado 56, dato
+da 6 × 8 per un supporto bicubico lungo una traccia di grado otto,
+più il grado otto del bordo razionale. Le convoluzioni oltre il
+vecchio limite 39 consumano unità del budget esistente. La coppia
+di grado otto è abilitata esplicitamente per la Cucitura. Una
+prova indipendente con bordo, traccia UV e supporto bicubico
+tutti razionali certifica i casi che raggiungono i gradi 42 e 56
+e respinge le perturbazioni interne. Il test razionale esercita
+il certificatore fisico direttamente. Le regressioni di Cucitura
+quartica esercitano tracce polinomiali su supporti biquadratici.
+Sulla baseline i 16 casi non conservavano la rappresentazione
+della fin e il test razionale non certificava le nuove combinazioni.
+
+ForgeCAD Release Linux ricompilato. Passano dieci suite CTest
+del kernel, con 177 prove di Cucitura e 78 sui residui.
+Contorni, residui razionali e Cucitura passano le verifiche
+mirate con ASan, UBSan e LeakSanitizer sui moduli coinvolti.
+La mappa architetturale è verificata con 837 file,
+12.517 relazioni e zero unità con diagnostica.
+
+Il checkpoint seguente affronta la mappa quintica. Restano le
+sovrapposizioni UV che superano il grado 168 o il relativo budget.
+
+### K10.5 — Mappa quintica di Cucitura e residuo fisico fino a 70
+
+Le velocità e le accelerazioni orientate ai due estremi
+determinano i quattro controlli interni della mappa quintica.
+Si richiede una sequenza monotona. La composizione ritaglia
+la traccia UV quadratica sulle campate attive, rimappa i nodi
+nel parametro del bordo rappresentativo ed emette una
+SP-curva di grado dieci. Il residuo fisico continuo è
+ricontrollato dopo l’assemblaggio.
+
+La Cucitura abilita esplicitamente la coppia bordo/SP-curva
+di grado dieci. I prodotti raggiungono il grado 70 con un
+supporto bicubico razionale, una traccia di grado dieci e un
+bordo razionale di grado dieci. Il costo continua a consumare
+lo stesso budget di lavoro. Le tolleranze geometriche sono
+invariate.
+
+Nel riproduttore le derivate seconde della mappa sono
+`1/2` e `8`, confermate con frazioni esatte. Il kernel
+precedente cuciva usando la riproiezione nelle 16 combinazioni
+di verso, ordine, rifilo e numero di campate. Falliva anche
+la prova diretta del residuo per la coppia razionale di grado
+dieci. Le regressioni comprendono perturbazioni interne
+che conservano le derivate ai due estremi. Le 16 fin emesse
+rispettano il budget di 10⁻⁷ mm, con limite massimo certificato
+di 6,99 × 10⁻¹⁴ mm.
+
+ForgeCAD Release Linux ricompilato. Passano dieci suite CTest
+del kernel, incluse 193 prove di Cucitura e 78 sui residui.
+Le due suite mirate passano anche con ASan, UBSan e
+LeakSanitizer sui moduli di Cucitura e del residuo.
+Mappa architetturale verificata con 837 file, 12.517 relazioni
+e zero unità con diagnostica.
+
+Il checkpoint seguente affronta le mappe sestiche,
+le tracce quintiche razionali e il budget del residuo.
+
+### K10.5 — Mappa sestica, cucitura razionale e recupero del budget
+
+La mappa sestica completa le velocità e accelerazioni orientate agli
+estremi con la derivata terza iniziale. La proposta richiede controlli
+di Bernstein monotoni. La composizione della traccia UV quadratica
+emette una SP-curva di grado dodici. La verifica dopo l'assemblaggio
+abilita esplicitamente la coppia bordo/SP-curva di grado dodici e
+i prodotti fino al grado 84 su un supporto bicubico razionale.
+
+Sedici riproduttori sestici comprendono una e due campate, rifili
+e inversioni di bordo e operandi. Sul kernel precedente usavano la
+riproiezione e fallivano il controllo della traccia ereditata. Otto
+casi quintici con bordo e SP-curva razionali su due campate attive
+passano già sulla versione precedente. Includono un prolungamento
+inattivo oltre il rifilo, nodi rimappati e uno scarto interno oltre
+tolleranza che lascia intatte le derivate agli estremi. Gli appoggi
+di queste otto prove sono biquadratici polinomiali.
+
+Con una SP-curva polinomiale il limite separato del numeratore e
+dei pesi poteva consumare quasi tutto il budget in suddivisioni.
+Quando quel limite è inconcludente, il certificatore forma il
+denominatore comune e confronta le coppie di coefficienti Bernstein.
+Il rapporto richiede coefficienti di peso positivi. Le stime di costo
+già comprendono il prodotto aggiuntivo. Il riproduttore ha un bordo
+razionale di grado dieci a otto campate, pesi alternati da 1 a 256
+e un supporto bicubico razionale. Il prototipo strumentato passa da
+16.381 unità esaurite a 800 unità e certifica uno scarto di
+4 × 10⁻⁸ mm entro 10⁻⁷ mm. Lo scarto di 1,01 × 10⁻⁷ mm
+rimane respinto con lo stesso budget.
+
+Passano 217 varianti di Cucitura e 79 prove sui residui, per un
+totale di dieci suite kernel. ForgeCAD Release Linux ricompilato.
+I residui certificati arrivano a 8,39 × 10⁻¹⁴ mm per le sestiche
+e a 4,10 × 10⁻¹⁴ mm per le quintiche razionali.
+
+Il limite esatto di esclusione delle campate adiacenti resta
+di grado otto in questo checkpoint. Restano le mappe di grado
+superiore al sesto e i casi ancora inconcludenti entro budget.
+
+### Dieci verifiche dopo il checkpoint sestico
+
+| Punto | Riscontro e perimetro |
+| --- | --- |
+| 1. K10.5, esclusione esatta delle celle | La separazione esatta si fermava al grado otto anche con campate compatibili. Usa ora il blossom con un limite di grado dodici per l’esclusione. Le regressioni sui gradi dieci e dodici controllano entrambi i segni e il contatto con il nodo. Restano i limiti sugli esponenti e sul costo. [Predicato](../kernel/fk_predicates.cpp), [regressioni](../kernel/tests/test_surface_curve_rational_pcurves.cpp). |
+| 2. K10.1, intervallo subnormale minimo | Il calcolo della semiampiezza precedeva il trattamento dei pannelli indivisibili e rifiutava un integrale finito di 2⁻⁵¹. Il kernel ora tratta prima gli estremi, nelle versioni scalare e vettoriale. Una variazione irrisolvibile nel pannello continua a essere respinta. [Quadratura](../kernel/fk_quadrature.h), [regressioni](../kernel/tests/test_quadrature_validation.cpp). |
+| 3. K10.3, tangenza di un rientro | Un contorno con distanza `b(5t³−2)²` e coordinata trasversa `0,5+5t³/8` tocca esattamente a `t³=2/5`. La copertura risulta inconcludente nei due ordini degli appoggi. La distanza quadratica arriva al grado 12, oltre il limite 8 del riconoscimento del fattore ripetuto. [Certificatore dei contatti](../kernel/fk_mapping_trim_witness.cpp). [Verifica successiva](#dieci-verifiche-su-quote-periodi-e-limiti-numerici). |
+| 4. K10.4, ramo entro mezzo periodo | Due rami UV coincidono in 3D a U=0,4 e U=0,9. Con stima 0,75 il ripiego globale sceglieva 0,4. Cerca ora rami fisicamente ammissibili in finestre vicine alla stima e conserva la scelta originale in caso di parità. Le prove traslano la stima di periodi interi. [Inversione](../kernel/fk_surface_algo.cpp), [regressione](../kernel/tests/test_invert_point_validation.cpp). |
+| 5. K10.2, immagini periodiche con molti giri | Sorgente e immagine condividono la stessa spline periodica su appoggio piano. Il certificato passa a 90 giri e termina senza prova a 256 e 300. L’enumerazione delle celle traslate raggiunge il limite anche per immagini coincidenti. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp). [Verifica successiva](#dieci-verifiche-su-quote-periodi-e-limiti-numerici). |
+| 6. K10.6, campate attive con Y diverso da V | La visita può ora escludere in anticipo le campate fuori dalla fascia sorgente sulle carte polinomiali con ordinate monotone comuni. Il caso con X accoppiata a V passa anche tramite il comando Wrap. [Prove e limiti](#k106--selezione-delle-campate-su-carte-accoppiate). |
+| 7. K10.6, origine nella ricerca della quota | Con `X=2⁻⁵⁴+u/4`, `Y=v/2`, `Z=u²/1024`, la legge di quota locale è esattamente rappresentabile. La somma esatta `2⁻⁵⁴+1` usata per creare il riferimento non è rappresentabile e blocca la proposta prima delle equazioni. Il caso originale ha motivato la separazione fra origine e scala. [Modello di quota](../kernel/fk_surface_mapping_bounds.cpp). [Verifica successiva](#dieci-verifiche-su-quote-periodi-e-limiti-numerici). |
+| 8. Chiave anteprima delle facce | Due riferimenti con campi geometrici identici e nomi genealogici diversi potevano risolvere facce diverse con la stessa chiave. Le facce di Offset, Sformo, Spessore e Guscio includono ora il nome in chiave. La prova verifica due facce distinte sullo stesso corpo. [Generatore della chiave](../forgeCad2026_feature_preview.cpp). |
+| 9. Durata delle evidenziazioni in coda | I lavori di selezione storica trattenevano B-rep e mesh dopo una richiesta superata. Il viewport possiede i dati in attesa e li libera al cambio di selezione, sostituzione o chiusura. Il worker che ha già iniziato mantiene i dati fino a un checkpoint di cancellazione. La prova blocca il pool e controlla le tre modalità. [Selezione](../forgeCad2026_viewport_selection.cpp), [prova di durata](../tests/test_document_lifetime.h). |
+| 10. Cppcheck e corrispondenze Loft | Il test di rilettura accedeva alla seconda riga anche se una regressione del codec avesse restituito meno dati pur dichiarando successo. Ora valida le cardinalità prima di leggere la riga. [Regressione Loft](../tests/test_loft_correspondence.h). |
+
+Passano quattro suite CTest kernel nel secondo passaggio, con
+217 prove di Cucitura, 80 sui residui, 13 sull’inversione e 21
+sulla quadratura. I quattro runner strumentati passano con
+ASan, UBSan e LeakSanitizer nei moduli kernel modificati.
+Le tre prove viewport passano offscreen con il runner collegato
+agli oggetti della Release Linux. La prova di durata riproduce
+il rilascio delle richieste in coda con il pool bloccato. Questo
+perimetro misura la durata dei dati del viewport durante le azioni
+testate. La mappa architetturale è aggiornata e verificata con
+837 file, 12.520 relazioni e zero unità con diagnostica.
+
+### K10.6 — Selezione delle campate su carte accoppiate
+
+Quando le ordinate di controllo sono crescenti e condivise da
+tutte le righe U, ciascuna campata V resta nell'inviluppo dei
+propri poli. Due ricerche binarie restringono la visita usando
+l'intervallo chiuso della sorgente in coordinate fisiche. Le
+disuguaglianze strette mantengono i contatti ai nodi. Il residuo,
+il testimone interno e la copertura conservano i budget precedenti.
+
+La regressione usa due appoggi polinomiali con `X=U+V/4`,
+`Y=3V/2+1/8` e `Z=V²/2²⁸`, ciascuno con due campate U e
+9.004 campate V. L'aritmetica razionale conferma che il filtro
+conserva quattro campate V per appoggio. La visita completa
+avrebbe richiesto almeno 36.016 unità, contro 16.384 disponibili
+per la prova adattiva. Sulla baseline il certificato continuo
+restava inconcludente in entrambi gli ordini degli appoggi.
+
+La prova accetta l'immagine corretta e respinge la quota
+perturbata oltre 2 × 10⁻⁸ mm. Il comando Wrap restituisce
+una lamina valida e il residuo della superficie emessa è
+certificato nel riferimento fisico del suo ancoraggio.
+
+ForgeCAD Release Linux ricompilato. Passano cinque suite
+CTest del kernel, inclusi 209 test di mapping globale.
+Il nuovo riproduttore passa con ASan, UBSan e LeakSanitizer
+sul modulo del certificatore. Mappa architetturale verificata
+con 837 file, 12.520 relazioni e zero unità con diagnostica.
+
+Restano le carte razionali con troppe celle per la prova di regolarità.
+Il riferimento locale di quota è trattato nel
+[checkpoint successivo](#dieci-verifiche-su-quote-periodi-e-limiti-numerici).
+
+[Certificatore](../kernel/fk_surface_mapping_bounds.cpp),
+[regressione](../kernel/tests/test_mapping_global_validation.cpp).
+
+### Dieci verifiche su quote, periodi e limiti numerici
+
+| Punto | Riscontro e perimetro |
+| --- | --- |
+| 1. K10.6, riferimento della quota | **Corretto.** L’origine fisica e la scala vengono conservate separatamente. Il riferimento unitario con origine 2⁻⁵⁴ non richiede più la somma non rappresentabile 1 + 2⁻⁵⁴. Il certificatore accetta la quota comune su due appoggi e respinge un’immagine perturbata oltre 2 × 10⁻⁸ mm. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp), [regressione](../kernel/tests/test_mapping_global_validation.cpp). |
+| 2. K10.2, Wrap periodico su piano | **Corretto.** Quando collocazione e dati spline coincidono esattamente, la prova di residuo nullo verifica le fasi agli estremi senza visitare tutti i periodi. La regressione copre 360 giri con spline polinomiali e razionali, anche con una discontinuità identica alla cucitura. Continua a respingere la fase irrisolvibile, la cucitura modificata e la mappa spostata. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp), [regressione](../kernel/tests/test_mapping_global_validation.cpp). |
+| 3. K10.3, tangenza al trim sestico | **Corretto.** La distanza quadratica fino al grado dodici può riconoscere un fattore cubico ripetuto. La divisione esatta e il segno Bernstein del quoziente restano obbligatori. La regressione copre il contatto rientrante in entrambi gli ordini degli appoggi e un punto oltre un varco reale. [Certificatore](../kernel/fk_mapping_trim_witness.cpp), [regressione](../kernel/tests/test_surface_mapping.cpp). |
+| 4. K10.6, regolarità della proiezione razionale | **Aperto.** Due carte razionali con Y diverso da V passano a 256 celle di verifica della regolarità e risultano inconcludenti a 257 anche con una finestra sorgente piccola. Serve separare la verifica globale della proiezione dal costo di visita delle celle attive. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp). [Verifica successiva](#k106--carte-razionali-a-257-celle-e-dieci-punti-successivi). |
+| 5. K10.2, grado nominale dell’immagine nativa | **Limite riprodotto.** Lo stesso piano espresso con una spline immagine di grado cinque passa. Con grado nominale sei il percorso restituisce `Unsupported`. Estendere la famiglia richiede una prova sul grado effettivo o sul residuo continuo. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp). [Verifica successiva](#k106--carte-razionali-a-257-celle-e-dieci-punti-successivi). |
+| 6. K10.5, grado nominale della traccia di Spessore | **Limite riprodotto.** Su una pelle bicubica parallela a distanza 1/16 mm, la stessa retta UV obliqua passa con grado nominale sei e restituisce `Unsupported` al grado sette. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp). [Verifica successiva](#k106--carte-razionali-a-257-celle-e-dieci-punti-successivi). |
+| 7. K10.4, parità esatta fra rami periodici | **Verificato.** Due rami coincidenti nello spazio restano equidistanti dalla stima. La scelta canonica è identica con traslazioni di 0, ±32 e ±1.024 periodi, con errore fisico entro 10⁻¹⁰ mm. [Inversione](../kernel/fk_surface_algo.cpp). |
+| 8. K10.1, tolleranze di massa e area | **Corretto.** Entrambe le API respingono tolleranze relative negative, infinite o NaN prima dei percorsi analitici e numerici. La prova controlla anche massa e area con tolleranza zero. [Massa e area](../kernel/fk_mass.cpp), [regressione](../kernel/tests/test_quadrature_validation.cpp). |
+| 9. K10.5, scala comune dei pesi | **Corretto.** Il blossom esatto normalizza i pesi piccoli con una potenza di due. Per le campate razionali di grado dieci e dodici, la separazione e il contatto danno lo stesso esito con pesi alternati 1 e 2 e con la riscalatura comune di 2⁻⁹⁰⁰. [Predicato](../kernel/fk_predicates.cpp), [regressione](../kernel/tests/test_surface_curve_rational_pcurves.cpp). |
+| 10. Cache della mappa architetturale | **Costo riprodotto.** In una configurazione isolata con due unità, aggiungere o rimuovere un log nella directory di build causa 0 riusi su 2 con grafo identico. La cache conserva la regola prudente sulle modifiche dei percorsi, che protegge gli include condizionali e i file generati. Passa anche il test completo di cache isolata. [Generatore](../tools/generate_architecture.py), [test](../tests/test_architecture_cache.py). |
+
+ForgeCAD Release Linux ricompilato e avviato per il controllo
+di collegamento. Passano sei suite CTest del kernel, con
+211 prove di mapping globale, 80 sui residui bordo-superficie,
+22 su quadratura e massa e 13 sull’inversione. Il Wrap multifaccia
+restituisce una lamina con B-rep valida nella prova di tangenza.
+La prova sul riferimento di quota verifica direttamente il
+certificatore del residuo continuo. Le cinque regressioni mirate
+passano con ASan, UBSan e LeakSanitizer sui quattro moduli modificati.
+I cinque riproduttori numerici di audit passano con la Release ricompilata.
+La mappa verifica 837 file e 12.527 relazioni, senza diagnostica
+C++ e con i collegamenti dei percorsi cambiati controllati nei due versi.
+
+### K10.6 — Carte razionali a 257 celle e dieci punti successivi
+
+**Caso iniziale.** La verifica della regolarità esauriva a 257 celle
+il limite del certificatore generale, prima ancora di confrontare
+l'immagine con gli appoggi. Per carte lineari in U e V con pesi
+indipendenti da U, X funzione di U e Y/Z funzioni di V, ora verifica
+in separata sede ogni tratto U e V. I pesi positivi riparametrizzano
+ciascun segmento V con una funzione frazionaria lineare. Il kernel
+certifica la pendenza, la normale e il verso anche nelle campate
+esterne alla finestra del Wrap. Con poli Y condivisi e ordinati
+il successivo controllo del residuo visita solo le campate il cui
+inviluppo interseca la finestra sorgente. Il caso a 257 campate per
+appoggio passa nei due ordini e il comando completo restituisce una
+lamina valida. Il certificatore respinge l'immagine perturbata oltre
+2 × 10⁻⁸ mm e non certifica la carta con una piega lontana
+dall'impronta. Il budget da 256 celle si applica
+ancora alla prova generale per le carte fuori da questa famiglia.
+[Certificatore](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Regressione](../kernel/tests/test_mapping_global_validation.cpp).
+
+| Punto | Esito e verifica |
+| --- | --- |
+| 1. K10.6, contatto vicino al bordo di una carta | **Corretto.** Con X=U dimostrato, restringe anche la campata U al proiettato della sorgente. Nel caso con un rialzo lontano dall'impronta, le sonde interne al contatto ora possono dimostrare l'esistenza della sovrapposizione. La prova per campate certifica il residuo entro 2 × 10⁻⁸ mm. [Regressione](../kernel/tests/test_mapping_global_validation.cpp). |
+| 2. K10.2, immagine di grado sei fra piani | **Corretto.** Il caso piano-piano ammette un'immagine sestica. Passano sia la spline polinomiale sia quella razionale a pesi variabili con offset 1/16 mm. Entrambe respingono un rilievo interno fuori tolleranza. [Regressione](../kernel/tests/test_mapping_global_validation.cpp). |
+| 3. K10.2, riscalatura dei pesi periodici | **Corretto.** Quando i pesi differiscono per una potenza di due esatta e reversibile, la stessa superficie periodica su piano conserva la prova a 360 giri nei due versi del confronto. Modificando un peso solo, il certificato non passa. [Regressione](../kernel/tests/test_mapping_global_validation.cpp). |
+| 4. K10.5, traccia affine oltre il sesto grado | **Corretto.** Una singola Bézier polinomiale di grado sette o otto con poli esattamente affini si riduce al primo grado mantenendo il parametro. Rileva la pelle spostata e non riduce una traccia perturbata di un ULP. [Regressione](../kernel/tests/test_surface_mapping_bounds.cpp). |
+| 5. K10.1, tolleranze vettoriali assolute e relative | **Corretto.** Un budget negativo o non finito è respinto prima di invocare l'integrando, anche nel percorso relativo su partizione vuota. La prova include il budget zero. [Regressione](../kernel/tests/test_quadrature_validation.cpp). |
+| 6. K10.1, coefficiente di arrotondamento | **Corretto.** I tre ingressi vettoriali respingono coefficienti negativi o non finiti prima del campionamento. Un coefficiente zero resta valido. [Regressione](../kernel/tests/test_quadrature_validation.cpp). |
+| 7. K10.1, overflow nel budget delle componenti | **Corretto.** Il prodotto della tolleranza relativa per l'integrale della grandezza può eccedere il massimo double. Il percorso vettoriale singolo respinge l'overflow in una componente controllata. Le componenti passive restano valutate senza applicare quel budget. [Regressione](../kernel/tests/test_quadrature_validation.cpp). |
+| 8. K10.5, ritagli annidati di una traccia | **Verificato.** La misura su una pelle bicubica parallela viene certificata con 32 ritagli della stessa retta. Il 33º e una richiesta fuori intervallo producono `Failed`. Era il limite della versione in prova. [Correzione successiva](#k105--ritagli-annidati-e-gradi-di-spessore). |
+| 9. K10.5, pelle di Spessore istanziata | **Aperto.** Una pelle bicubica traslata ha la stessa geometria della versione con poli già traslati. Il certificatore accetta quella nativa e restituisce `Unsupported` per l'istanza. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp). [Correzione successiva](#k105--pelle-istanziata-di-spessore). |
+| 10. K10.4, inversione ad alte fasi su due assi | **Verificato.** Su una spline biperiodica i due UV in fase vengono recuperati a ±2⁴⁸ periodi. A ±2⁵¹ il passo del double non rappresenta le coordinate richieste e l'API segnala il fallimento, con riproduttori per entrambe le polarità. [Inversione](../kernel/fk_surface_algo.cpp). |
+
+ForgeCAD Release Linux ricompilato e avviato per il controllo di
+collegamento. Passano tutte le sette suite CTest mirate, incluse
+215 prove di mapping globale, 25 di quadratura, 80 sui residui
+bordo-superficie e 13 sull'inversione. Le sette nuove regressioni
+passano con ASan, UBSan e LeakSanitizer nel certificatore e nel
+runner della quadratura. I tre audit di perimetro sono confermati
+contro la Release finale. La mappa architetturale è verificata
+con 837 file, 12.527 relazioni e 424 unità senza diagnostica C++.
+
+### K10.5 — Pelle istanziata di Spessore
+
+Il certificatore per tracce UV oblique e spline legge i nodi,
+i pesi e i poli della base della pelle, quindi confronta la sua posa
+con quella del supporto. Sottrae le traslazioni comuni prima di
+applicare le coordinate locali. Con una traccia razionale, anche il
+termine di traslazione di una pelle polinomiale è moltiplicato per
+il denominatore composto. La normale orientata è quella del supporto.
+
+Sulla versione precedente la pelle istanziata restituiva
+`Unsupported`. In un caso riprodotto il ripiego accettava tutti
+i cinque campioni perché il difetto nativo di 2⁻²⁰ mm era più piccolo
+dell'ULP della coordinata mondo a 2⁴⁴ mm. Il difetto eccedeva il
+budget di 2 × 10⁻⁸ mm. Ora il percorso del foro rifiuta quella pelle.
+La regressione verifica anche pelli e supporti polinomiali o
+razionali, composizione delle istanze, riflessione, scala uniforme,
+offset di entrambi i segni e tracce rettilinee oblique e razionali.
+
+L'estensione usa le similitudini supportate dalle istanze B-spline.
+A quel checkpoint restavano i limiti di grado e di lavoro,
+inclusa la profondità dei ritagli annidati.
+[Estensione successiva](#k105--ritagli-annidati-e-gradi-di-spessore).
+[Certificatore](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Regressione](../kernel/tests/test_open_offset.cpp).
+
+La Release Linux è stata ricompilata e avviata per il controllo
+di collegamento. Passano quattro suite CTest mirate. Le 19 prove
+di Offset e Spessore includono entrambi i casi Shower Head, la
+lamina con tre asole e la nuova regressione. Passano anche le
+215 prove di mapping globale, le 6 di Offset e le 6 di Spessore planare.
+La nuova regressione passa con ASan, UBSan e LeakSanitizer sul
+certificatore strumentato. Mappa verificata con 837 file, 12.527
+relazioni e zero unità con diagnostica.
+
+### K10.5 — Ritagli annidati e gradi di Spessore
+
+Il certificatore percorre i `TrimmedCurve` senza ricorsione e
+confronta l'intervallo richiesto con ciascun dominio. Ogni
+passaggio consuma un'unità del budget di verifica esistente.
+La regressione certifica la stessa traccia con 32, 33 e 96
+ritagli. Un estremo tollerato dal costruttore del ritaglio
+esterno rimane escluso se cade fuori dal dominio interno.
+La verifica con 96 ritagli passa anche dal percorso del foro di Spessore.
+
+La composizione Bernstein usa il limite appropriato per le basi
+di supporto e pelle. Per una traccia di grado p e un supporto o
+una pelle di gradi U e V, richiede p × (U + V) ≤ 48 per entrambe
+le superfici. Accetta tracce curve di grado sette e otto e
+superfici fino al quinto grado per asse nel relativo perimetro.
+Le tracce affini esatte continuano a poter essere ridotte.
+Sulle tracce razionali il peso della pelle polinomiale viene
+elevato al suo grado complessivo. Se i denominatori hanno gradi
+diversi, il residuo usa la promozione esatta oppure il prodotto
+incrociato. Oltre il grado 168 dei prodotti proiettati il ramo
+razionale usa il limite a cono e può suddividere la traccia
+entro il budget esistente.
+
+Le prove coprono tracce di grado sette e otto, polinomiali e
+razionali, sulla pelle di un cilindro a normale variabile e nei
+due versi di Spessore. Verificati supporti quartici e quintici,
+pelli di grado due, quattro e cinque e pelli istanziate. Una
+pelle fuori tolleranza viene respinta. Una traccia realmente
+di grado nove e la combinazione di traccia sestica con pelle
+biquintica restano fuori dal perimetro.
+[Certificatore](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Regressioni](../kernel/tests/test_open_offset.cpp).
+
+Passano quattro suite CTest della Release, con 22 prove di Offset
+e Spessore, comprese le tre nuove regressioni ed entrambi i casi
+Shower Head, 6 prove di Offset, 6 di Spessore planare e 215 di
+mapping globale. La Release Linux finale è stata ricollegata alla
+libreria verificata e avviata. Le tre regressioni passano anche con
+ASan, UBSan e LeakSanitizer sul certificatore strumentato. La mappa
+architetturale è aggiornata con 837 file e 12.527 relazioni,
+senza diagnostica.
+
+### Dieci passi su Spessore, Wrap, quadratura e anteprime
+
+| Punto | Esito e prova |
+| --- | --- |
+| 1. K10.5, traccia polinomiale affine di grado 16 | **Corretto.** Una Bézier a campata singola con parametrizzazione esattamente affine può ora essere ridotta oltre il grado otto. Il grado dichiarato resta irrilevante dopo aver provato l'identità dei coefficienti. Il test certifica lo spessore corretto, respinge la pelle spostata e lascia fuori una traccia con un polo alterato. [Regressione](../kernel/tests/test_surface_mapping_bounds.cpp). |
+| 2. K10.5, traccia affine di grado 9 a pesi variabili | **Corretto.** Il prodotto della legge affine per il denominatore viene confrontato con il numeratore omogeneo elevato di grado. Il test usa pesi 2 agli estremi e 1 all'interno. Cambiare un peso elimina l'identità. L'aritmetica e il budget possono ancora rendere la riduzione inconcludente. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp). |
+| 3. K10.2, riferimenti cartesiani coincidenti nel Wrap periodico | **Corretto.** La prova di identità su 360 giri ammette un sistema traslato e un sistema cartesiano verticale con asse negativo. Il confronto richiede la stessa origine e gli stessi assi esatti. Un riferimento spostato e una fase irrisolvibile restano esclusi. [Regressione](../kernel/tests/test_mapping_global_validation.cpp). |
+| 4. K10.1, tolleranza assoluta scalare non finita | **Corretto.** NaN e le due infinità vengono respinti prima di valutare l'integrando. Verificati anche lo zero e il valore legacy −1. [Regressione](../kernel/tests/test_quadrature_validation.cpp). |
+| 5. Anteprima Raccordo e Smusso | **Corretto.** Il nome genealogico dello spigolo o della faccia entra nella chiave. La prova confronta due spigoli con la stessa firma geometrica e indicizzazione salvata, risolti da nomi diversi. [Chiave](../forgeCad2026_feature_preview.cpp) · [regressione](../tests/test_viewport.cpp). |
+| 6. Anteprima Elica | **Corretto.** Cambiare il nome della faccia di riferimento invalida l'anteprima anche se punto, indice e tipo sono uguali. La prova riproduceva la collisione con la chiave precedente. [Chiave](../forgeCad2026_feature_preview.cpp). |
+| 7. Anteprima Filettatura | **Corretto.** La chiave comprende il nome genealogico della faccia selezionata. La prova distingue due riferimenti differenti con tutti gli altri campi uguali. [Chiave](../forgeCad2026_feature_preview.cpp). |
+| 8. K10.6, regolarità con carte accoppiate | **Corretto per pesi fattorizzabili.** Il certificatore generale restituiva `Unsupported` a 257 campate per appoggio. [Estensione e perimetro](#k106-e-k102--carte-accoppiate-e-grado-sette-fra-piani). |
+| 9. K10.4, periodo non diadico | **Verificato.** Su una spline periodica con dominio U da 0,2 a 0,9, l'inversione conserva il residuo entro 10⁻⁸ mm a ±2¹⁸ giri. A ±2⁵⁰ respinge la fase irrisolvibile in entrambi i versi. [Inversione](../kernel/fk_surface_algo.cpp). |
+| 10. K10.2, immagine nominale di grado sette fra piani | **Corretto.** La certificazione di grado sette ora copre immagini polinomiali e razionali. [Verifiche](#k106-e-k102--carte-accoppiate-e-grado-sette-fra-piani). |
+
+La Release Linux è ricompilata e si avvia con il profilo Qt offscreen
+di CTest. Passano tutte le otto suite mirate. Le quattro suite del
+kernel comprendono 22 prove Offset/Spessore, 13 di inversione, 26 di
+quadratura e 217 di mapping globale. Le quattro suite Qt verificano
+selezione facce, Smusso, Elica e Filettatura. La chiave aggiornata
+viene usata anche nelle prove con riferimenti risolti sul modello.
+Le nuove regressioni numeriche e i tre audit isolati passano
+anche con ASan, UBSan e LeakSanitizer sui percorsi strumentati.
+Mappa aggiornata e verificata con 837 file, 12.527 relazioni
+e zero unità con diagnostica.
+
+Nel caso accoppiato K10.6 il bordo comune resta a X=0. Sul bordo
+esterno di ciascuna carta X varia di V/16. Le ordinate dei poli
+sono 3V/2 + 1/8 e i pesi alternano 1 e 1,125 lungo V, con fattore
+1,0625 sul bordo esterno. La finestra sorgente è [−1/8, 1/8] per asse.
+Il passaggio da 256 a 257 campate divide l'ultimo intervallo del
+supporto e lascia la modifica lontana dalla finestra.
+
+### K10.6 e K10.2 — carte accoppiate e grado sette fra piani
+
+In K10.6 i prodotti incrociati dei pesi devono coincidere esattamente
+su ogni cella bilineare. I parametri locali si separano in due leggi
+razionali monotone. Con Y condivisa tra le colonne, i limiti intervallari
+sui lati della cella provano la monotonia di Y in V e di X in U,
+oltre ai limiti di regolarità e orientamento della normale. La scansione
+include le campate fuori dalla finestra del Wrap e resta lineare nel
+numero di poli. In questo checkpoint le carte con fattorizzazione
+inconcludente conservavano il budget della prova generale.
+[Estensione successiva](#dieci-punti-su-wrap-inversione-e-quadratura).
+
+La regressione certifica due appoggi a 257 campate ciascuno in entrambi
+gli ordini e due appoggi a 1.025 campate ciascuno entro 2 × 10⁻⁸ mm.
+Controlla anche la lamina del Wrap completo a 257 campate, il rifiuto
+di un'immagine spostata e l'esclusione di una piega e di pesi non
+fattorizzabili lontani dalla sorgente.
+
+In K10.2 l'immagine sino al grado sette entra nella prova quando
+sorgente e destinazione sono piani analitici. Il residuo omogeneo
+raggiunge al massimo il grado otto prima della norma. La prova
+regressiva verifica immagini polinomiali e razionali ai gradi sei e
+sette con scostamento normale di 0,0625 mm e respinge la perturbazione
+di un polo in entrambi i casi.
+
+La Release Linux è stata ricompilata e avviata in modalità offscreen.
+Sono passate cinque suite mirate del kernel, inclusi i 218 casi del
+mapping globale. Le due regressioni passano con ASan, UBSan e
+LeakSanitizer sul modulo e sul runner strumentati. La mappa è
+aggiornata e verificata con 837 file, 12.527 relazioni e zero unità
+con diagnostica.
+
+### Dieci punti su Wrap, inversione e quadratura
+
+| Punto | Riscontro |
+| --- | --- |
+| 1. K10.6, pesi bilineari non fattorizzabili | **Corretto.** Nella prova continua si usa Y fisica per interpolare le due curve razionali lungo U, mantenendo la derivata incrociata nel limite sulle tangenti. Una variazione di peso fuori finestra a 257 campate bloccava il certificato. Passa ora anche la variazione dei rapporti dei pesi dentro la finestra, con 1.025 campate per appoggio, nei due ordini e con scarto certificato entro 2 × 10⁻⁸ mm. |
+| 2. K10.6, piega con pesi non fattorizzabili | **Verificato.** Invertire il verso X di una campata fuori dall’impronta impedisce la certificazione anche con rapporti dei pesi variabili. |
+| 3. K10.6, livello Y duplicato | **Verificato.** Una campata con le due ordinate uguali perde il rango della proiezione e continua a essere respinta, anche se è fuori dalla finestra. |
+| 4. K10.6, proiezione quasi tangente | **Verificato.** Un rialzo locale sul bordo esterno porta la normale quasi perpendicolare alla direzione del Wrap. La prova continua resta inconcludente anche se il rialzo è lontano dalla finestra. |
+| 5. K10.6, grado due in U | **Corretto per U quadratico e V lineare a livelli Y condivisi.** Verificati il caso a 257 campate e due campate U per 257 V. [Correzione](#k106--appoggi-quadratici-e-quote-affini-su-griglie-dense). |
+| 6. K10.6, appoggi inclinati con griglia densa | **Corretto per quota affine comune.** Verificati i due appoggi da 1.025 campate e i pesi non fattorizzabili. [Correzione](#k106--appoggi-quadratici-e-quote-affini-su-griglie-dense). |
+| 7. K10.2, immagini oltre il grado sette tra piani | **Corretto.** L’immagine di grado otto o nove, polinomiale o razionale, passa con offset 0,0625 mm e respinge un polo perturbato. Il limite di grado deriva dal prodotto massimo ammesso nel certificatore e mantiene il grado dieci fuori dal perimetro verificato. |
+| 8. K10.4, ramo periodico dopo Newton | **Corretto.** Partendo da 0,1875, Newton arrivava al ramo 0,875 anziché al più vicino 1/3. Dopo un salto maggiore di un quarto di periodo si riproietta nella finestra vicina alla stima, riportata nel dominio nativo. Verificati il periodo centrale e gli spostamenti di ±3 giri. Su una seconda spline chiusa lungo V con periodo 0,67, le fasi a ±2¹⁸ mantengono il residuo entro 10⁻⁸ mm, mentre quelle a ±2⁵⁰ sono respinte. |
+| 9. K10.1, riscalamento con contributi quasi opposti | **Corretto.** La divisione per il campione massimo alterava di circa l’11% la differenza fra due valori adiacenti in double dopo il ripiego per overflow. La scala binaria conserva la differenza nella prova scalare e vettoriale. |
+| 10. K10.1, cancellazione della quadratura | **Corretto.** Un’operazione già annullata non invoca l’integrando. Se il token cambia mentre il pannello è in corso, la decisione adattiva interrompe il calcolo prima di accettare il risultato, sia in scalare sia in vettoriale. |
+
+[Wrap](../kernel/tests/test_mapping_global_validation.cpp) ·
+[Inversione](../kernel/tests/test_invert_point_validation.cpp) ·
+[Quadratura](../kernel/tests/test_quadrature_validation.cpp).
+
+La Release Linux è stata ricompilata e avviata in modalità offscreen.
+Passano nove suite CTest del kernel, incluse 218 prove di mapping globale,
+15 di inversione e 28 di quadratura. I sei riproduttori passano con
+ASan, UBSan e LeakSanitizer nei percorsi strumentati. Mappa aggiornata e
+verificata con 837 file, 12.528 relazioni e zero unità con diagnostica.
+
+### K10.6 — Appoggi quadratici e quote affini su griglie dense
+
+Per supporti razionali di grado due in U e uno in V con livelli Y
+allineati, la prova estrae i coefficienti omogenei univariati per
+campata U e confronta coppie di righe adiacenti. A Y fisica costante
+verifica monotonia, regolarità e orientamento anche fuori dall’impronta.
+La scansione è lineare nella griglia dei poli. Restano applicabili il
+controllo generale entro 256 celle per carte fuori da questa famiglia
+e i controlli ordinari di contatto e copertura.
+
+Il riproduttore da 257 campate V certifica in entrambi gli ordini
+lo scarto entro 2 × 10⁻⁸ mm e respinge l’immagine spostata. La variante
+realmente quadratica con un nodo semplice in U verifica 514 celle,
+produce una lamina valida con il comando Wrap e respinge una piega
+aggiunta fuori dall’impronta.
+
+Per gli appoggi inclinati il modello affine candidato viene verificato
+con un’identità esatta su tutti i poli cartesiani. La relazione passa
+alla superficie razionale attraverso la combinazione dei poli e
+fornisce anche la normale del grafico. La stessa verifica determina
+la coincidenza nelle zone proiettate sovrapposte.
+
+Passano in entrambi gli ordini gli appoggi da 1.025 campate ciascuno
+con Z=Y/16 e pesi non fattorizzabili, entro 2 × 10⁻⁸ mm. Passano il
+comando Wrap completo e la sovrapposizione con la stessa quota.
+Una quota diversa nella sovrapposizione e uno scarto eccessivo
+dell’immagine sono respinti. Le quote non affini e le identità che
+l’aritmetica esatta non riesce a stabilire usano le prove generali.
+
+Release Linux ricompilata e avviata offscreen. Passano sei suite
+mirate del kernel e la regressione K10.6 con ASan, UBSan e
+LeakSanitizer sul modulo e sul runner strumentati. La mappa è
+aggiornata e verificata con 837 file,
+12.528 relazioni e zero unità con diagnostica.
+
+### Dieci punti su appoggi cubici, inversione e quadratura
+
+| Punto | Esito e prova |
+| --- | --- |
+| 1. K10.6, U cubico su griglia densa | **Corretto.** Su U cubico e V lineare con livelli Y condivisi, la prova riusa le derivate Bernstein univariate. Due campate U per 513 V danno 1.026 celle per appoggio. Passano entrambi gli ordini entro 2 × 10⁻⁸ mm, con una lamina valida dal comando completo. L’immagine spostata oltre tolleranza viene respinta. |
+| 2. K10.6, appoggi cubici inclinati e sovrapposti | **Corretto.** La verifica dai poli della quota affine ora copre anche la sovrapposizione di carte cubiche con pesi non fattorizzabili. Entrambi gli ordini passano con Z=X/32+Y/16. Una quota diversa nella sovrapposizione impedisce la certificazione. |
+| 3. K10.6, piega in una campata cubica lontana | **Verificato.** Un polo di U nella penultima riga V inverte la derivata X fuori dall’impronta del Wrap. La scansione globale continua a impedire la certificazione. |
+| 4. K10.6, V quadratico | **Superato nel passo successivo.** Il confronto iniziale passava a 34 celle e restituiva `Unsupported` a 514. [Correzione e limiti](#k106-carte-quadratiche-e-cubiche-in-v-e-misura-con-nodi-ripetuti). |
+| 5. K10.4, ingressi non validi dell’inversione | **Corretto.** Un budget infinito consentiva un risultato distante 100 mm dalla superficie. Punto, stima, tolleranza e scala sono ora controllati prima della valutazione. Restano ammessi tolleranza e scala zero per una soluzione esatta. |
+| 6. K10.4, cancellazione prima di Newton | **Corretto.** Con il token già annullato il vecchio percorso poteva invocare la superficie prima di fermarsi. La nuova verifica interrompe prima della prima valutazione e controlla il token anche durante le iterazioni e prima del risultato. |
+| 7. K10.1, quadratura di un intervallo puntuale | **Corretto.** La versione scalare e quella vettoriale restituiscono zero senza invocare l’integrando, anche con un estremo finito al massimo double. |
+| 8. K10.1, nodi duplicati e budget di quadratura | **Corretto.** I tratti di ampiezza zero non diluiscono più il budget. La prova con un ultimo intervallo indivisibile restituisce lo stesso valore e la stessa grandezza con o senza nodi duplicati. |
+| 9. K10.1, nodi non finiti della partizione | **Corretto.** Tutti gli estremi vengono controllati prima di qualsiasi campionamento. Il caso di una partizione percorsa a ritroso conserva il segno atteso. |
+| 10. K10.1, tolleranza della lunghezza puntuale | **Corretto.** NaN e le due infinità vengono rifiutati prima dell’integrazione e dell’accesso alla cache. La tolleranza finita legacy −1 conserva il comportamento precedente. |
+
+[Wrap](../kernel/tests/test_mapping_global_validation.cpp) ·
+[Inversione](../kernel/tests/test_invert_point_validation.cpp) ·
+[Quadratura](../kernel/tests/test_quadrature_validation.cpp) ·
+[Lunghezza](../kernel/tests/test_arc_length_validation.cpp).
+
+La Release Linux è stata ricompilata e avviata offscreen. Passano dieci
+suite mirate del kernel. Passano anche le sette regressioni con ASan,
+UBSan e LeakSanitizer sui moduli e sul runner strumentati. La mappa è
+aggiornata e verificata con 837 file, 12.530 relazioni e zero unità
+con diagnostica.
+
+Tre revisioni indipendenti hanno ricontrollato Wrap, inversione e
+quadratura. Nel percorso di lunghezza d’arco e nella relativa cache,
+i nodi ripetuti entrano ancora nel divisore del budget, anche se i
+tratti nulli vengono saltati. Il rilievo viene dalla lettura del codice
+ed è stato poi riprodotto e corretto con due curve di prova.
+[Lunghezza diretta](../kernel/fk_curve_algo.cpp) ·
+[Cache](../kernel/fk_curve_length_cache.h).
+
+### K10.6, carte quadratiche e cubiche in V e misura con nodi ripetuti
+
+Sulla versione precedente, gli appoggi razionali U3/V2 con 2 × 257 celle danno una prova inconcludente su due carte piane e inclinate. Il comando pubblico riesce già a costruire la lamina nel riproduttore. Sulla curva a velocità esponenziale i nodi ripetuti cambiano il numero di valutazioni e impediscono il riuso dei due intervalli in cache.
+
+La correzione verifica cella per cella le due derivate della superficie razionale e il determinante della proiezione. Con Y costante lungo ciascuno dei due bordi in V e derivata Y positiva, ogni colonna incontra una sola volta un dato livello Y. Su quel livello il determinante positivo garantisce che X cresca lungo U. Il kernel usa prima intervalli sulle derivate omogenee centrate nella cella, poi i coefficienti Bernstein. La verifica completa conserva il limite di 256 celle. La scansione meno costosa ha un proprio budget e addebita di più le celle cubiche.
+
+Su due appoggi U3/V2, poi U3/V3, di 2 × 257 celle ciascuno, la prova passa nei due ordini con errore massimo certificato entro 2 × 10⁻⁸ mm. Il comando pubblico restituisce una lamina valida a una faccia per ciascun grado. Passa anche la variazione di un polo interno di Y. Una piega con determinante negativo lontano dalla sorgente impedisce la certificazione. Un'immagine traslata di quattro volte il budget viene respinta. La sovrapposizione U3/V2 inclinata con Z=X/32+Y/16 passa nei due ordini e la quota incompatibile viene respinta. Alla prima verifica la variazione di un polo del bordo esterno in Y restava inconcludente. [Correzione sul bordo a 514 celle](#k106-wrap-con-bordi-esterni-a-y-variabile).
+
+Lunghezza d’arco e cache del Loft condividono ora la validazione dei nodi e la ripartizione del budget sui soli intervalli di ampiezza positiva. La regressione esponenziale controlla l’oracolo analitico, il risultato bit per bit, il numero di valutazioni e il riuso dei due integrali. Una seconda curva con ultimo intervallo indivisibile veniva respinta per una duplicazione del nodo. Ora misura 3 con la tolleranza ammessa e rifiuta ancora la richiesta più stretta. Entrambe le riproduzioni usano il contratto virtuale delle curve. La lettura dei tipi nativi non ha individuato un documento CAD valido che produca lo stesso difetto.
+
+Passano sette suite Release del kernel, comprese Loft, quadratura, lunghezza e le verifiche locali e globali del Wrap. Le tre regressioni sono passate anche con ASan, UBSan e LeakSanitizer sui moduli modificati e sul runner. La Release Linux è stata ricollegata e avviata offscreen. Mappa verificata su 837 file e 12.531 relazioni, senza diagnostica.
+
+### K10.6, Wrap con bordi esterni a Y variabile
+
+Sulla versione precedente la regressione con due campate in U e 257 in V resta inconcludente per V quadratico e cubico nei due ordini delle facce. La prova più economica era riservata ai bordi a Y costante e il percorso generale esauriva il limite di 256 celle.
+
+A quota Y fissata, il certificatore segue il livello nella colonna parametrica. Dove il livello esce dalla colonna, prosegue lungo il bordo esterno. Nel primo tratto dimostra che X cresce dal determinante della proiezione e dalla derivata di Y rispetto a V. Nel secondo verifica la crescita di X sul bordo interessato. Per la verifica più stretta usa solo la riga dei coefficienti Bernstein che descrive quel bordo. Restano il budget della scansione e il limite di 256 verifiche complete.
+
+La regressione copre U3/V2 e U3/V3, entrambe da 514 celle per appoggio, nei due ordini di selezione. L’errore massimo certificato rientra in 2 × 10⁻⁸ mm e il comando pubblico produce una lamina valida a una faccia. Un’immagine spostata di quattro volte la tolleranza viene respinta. Anche con forte inclinazione trasversale, dove il criterio precedente sulla parte simmetrica del Jacobiano è inconcludente, passa la prova di regolarità. Una piega fuori dalla finestra impedisce la certificazione. Con la sorgente dentro il rettangolo d’ingombro ma parzialmente oltre il bordo effettivo, il comando pubblico rifiuta il Wrap per mancato contatto.
+
+Una prova interna verifica anche una carta con due punti coincidenti e determinante strettamente positivo. Le coordinate, a meno di un fattore di scala 3, sono X=u−2u³+3ut e Y=1−u²+t, con t=2v/(1+v). A u=±3/4 e t=1/24 i due punti coincidono. La prova rifiuta la carta e accetta il controllo iniettivo con X proporzionale a u, a parità di Y e pesi.
+
+Passano le quattro suite Release di Wrap, UV, sorgenti non piane e validazione globale. La regressione passa sul modulo e sul runner strumentati con ASan, UBSan e LeakSanitizer. La Release Linux è stata ricompilata e avviata offscreen. Verificati descrizione e collegamenti della mappa aggiornata. Il prossimo limite distinto per K10.6 riguarda la certificazione del residuo su appoggi non affini rifilati. La richiesta di dominio rettangolare completo esclude anche un foro lontano dalla finestra. Nella prova su due appoggi, la carta integra riceve il certificato. Con un foro centrato a X=1,65402 mm oltre la finestra sorgente [−1,1] mm il Wrap produce una lamina valida e riporta una deviazione di 5,39 × 10⁻¹⁰ mm, mentre la prova continua del residuo restituisce Unsupported. Spostando il foro a X=0,5625 mm il Wrap rifiuta la costruzione e localizza il contatto mancante. La verifica successiva del foro lontano è riportata qui sotto.
+
+### Dieci verifiche su fori nel Wrap, curve proiettate e quadratura
+
+Prove sulla versione precedente: il certificatore restituiva Unsupported con un foro esterno all’area sorgente. La catena di schizzo restituiva giunzioni inesistenti in un intervallo esteso. Nella quadratura vettoriale, una variazione quartica locale di integrale esatto 1/60 produceva circa 0,002327 sia nella componente che comandava la suddivisione sia in una seconda componente controllata.
+
+| Punto | Esito della revisione |
+| --- | --- |
+| 1 | Su un appoggio B-spline razionale a proiezione non affine, il residuo del Wrap si può certificare anche con un foro rettangolare UV esterno all’impronta. Si limita la proiezione dell’intera regione forata con i coefficienti omogenei. I lati possono essere segmenti nativi o B-spline non razionali rettilinee di grado uno a campata singola. In entrambe le rappresentazioni, per il foro centrato a X=1,65402 mm, la prova diretta sul piano restituisce lo stesso limite superiore di 2,54 × 10⁻¹⁴ mm. |
+| 2 | Più fori possono essere esclusi lungo assi diversi. La regressione combina tre fori, uno dei quali dista circa 0,00176 mm dal bordo della sorgente. |
+| 3 | La ricerca delle campate incidenti al foro comprende entrambi i lati dei nodi estremi. La prova supera il caso da 16.385 campate senza aumentare il budget. |
+| 4 | Un foro tangente all’impronta lascia inconcludente il certificatore. Quando manca materiale all’interno, il comando rifiuta il Wrap e conserva i valori in uscita precedenti all’errore. |
+| 5 | Su due appoggi scambiati d’ordine, una superficie traslata di quattro volte la tolleranza della verifica viene respinta. Il Wrap valido produce una lamina con genealogia corretta. |
+| 6 | Una catena proiettata restituisce solo le giunzioni vere. Il lavoro resta limitato al numero di tratti anche per richieste oltre il dominio e intervalli in cui sommare uno non cambia più il parametro. |
+| 7 | L’indice del tratto viene limitato prima della conversione intera. I parametri non finiti vengono respinti e l’estrapolazione continua sul tratto terminale. |
+| 8 | La valutazione dei tratti diretti e inversi e l’intersezione con un piano usano gli estremi originali esatti. Una regressione verifica le derivate unilaterali in corrispondenza di una giunzione. |
+| 9 | La quadratura riconsidera anche una componente inizialmente accettata quando un’altra richiede di suddividere l’intervallo. Recupera l’integrale 1/60 nella prova a due componenti. |
+| 10 | Quando il primo intervallo mostra solo rumore ma una metà rivela una variazione reale nella stessa componente, la quadratura continua a suddividere. Il criterio di arresto sul rumore richiede errori compatibili anche dopo la suddivisione. |
+
+Il nuovo certificato richiede il contorno esterno rettangolare coincidente col dominio nativo, fori rettangolari interni con lati isoparametrici e separazione stretta dimostrabile nelle coordinate proiettate. Rimangono aperti i fori con lati obliqui o spline curve e quelli geometricamente esterni per cui gli intervalli proiettati non dimostrano la separazione.
+
+La Release Linux ricompilata si avvia fuori schermo. Superate le 11 suite mirate di Wrap, proiezione, Loft, isolinee, lunghezza e quadratura, più 11 prove di massa, una di area e una di arresto sul rumore. I moduli modificati e i relativi test sono stati eseguiti anche con ASan e UBSan, inclusi il controllo delle conversioni in intero e il rilevamento delle perdite. Superati due casi sul Wrap, uno sulla quadratura e tutti i 22 gruppi di proiezione. Verificati la mappa architetturale rigenerata, le descrizioni e i collegamenti tra le funzioni modificate.
+
+### K10.6 — Fori obliqui e curvi a contatto con l’impronta
+
+Nel kernel di partenza il Wrap produceva una lamina sui casi validi, ma la prova continua restituiva `Unsupported` anche con il foro interamente esterno. Riprodotto con due facce, una delle quali a proiezione non affine, usando un triangolo, un rombo e una parabola. La sola esclusione degli inviluppi chiusi non distingueva il contatto esatto dallo sconfinamento. Il caso razionale con la stessa parabola riparametrizzata ha mostrato anche il limite di una suddivisione a metà del parametro.
+
+| Punto | Esito sul kernel |
+| --- | --- |
+| 1 | Nel triangolo con un segmento UV obliquo nativo si usano gli estremi dimostrati della retta. Il foro esterno lascia invariato il residuo ammissibile del Wrap. |
+| 2 | Per i poligoni con lati Bézier lineari si controllano chiusura, verso e separazione tra i lati. Il rombo è stato provato nei due ordini degli appoggi. |
+| 3 | Per un arco Bézier polinomiale l’inviluppo usa anche la suddivisione della curva. La parabola distante 1/256 mm dall’impronta viene certificata anche se il suo polo centrale entra nella zona sorgente. |
+| 4 | I pesi positivi entrano nell’inviluppo dei lati razionali. La stessa parabola riparametrizzata con pesi 1, 2, 4 conserva la geometria e riceve lo stesso esito. |
+| 5 | Sul foro rettangolare il contatto lungo un lato intero lascia disponibile il bordo. L’identità locale della coordinata consente di verificarlo anche all’interno di una campata razionale. |
+| 6 | Sul rombo il solo vertice inferiore tocca l’impronta. Il certificatore accetta il contatto puntuale dopo aver escluso l’intero interno del foro. |
+| 7 | Sulla parabola il contatto avviene in mezzo all’arco. È certificato sia per il parametro polinomiale 1/2 sia per il parametro razionale 1/3 della stessa geometria. |
+| 8 | Uno sconfinamento di 1/512 mm dei bordi rettilinei o parabolici lascia la prova continua inconcludente. Il comando pubblico rifiuta i casi verificati e conserva la genealogia e la deviazione in uscita precedenti all’errore. |
+| 9 | Sul supporto a 16.385 campate il contatto esatto su un nodo passa; spostare il foro di un solo valore rappresentabile verso l’interno lascia il certificatore inconcludente. Budget di calcolo invariato. |
+| 10 | Nei due ordini degli appoggi il Wrap valido restituisce una lamina con genealogia coerente. Il certificatore respinge la superficie traslata di quattro volte il budget di errore. Le verifiche dei fori e il ritaglio delle campate riusano lo stesso inviluppo proiettato della sorgente. |
+
+La prova riguarda contorni semplici con almeno tre lati rettilinei o Bézier a campata singola. Richiede una coordinata monotona per lato, chiusura e verso dimostrabili e, sul supporto non affine, la separazione dell’interno del foro lungo X o Y in ciascuna campata attraversata. I contatti sono decisi sulle parti aperte delle campate e sui nodi interni senza allargare la tolleranza. Il certificato del residuo e la verifica pubblica di copertura restano distinti.
+
+Resta riprodotto un foro triangolare oltre l’angolo della sorgente. Tutto il triangolo soddisfa X+Y ≥ 2,25 mm, mentre l’impronta quadrata soddisfa X+Y ≤ 2 mm. I rettangoli che li contengono si sovrappongono in entrambe le coordinate. Il Wrap pubblico produce una lamina valida in entrambi gli ordini degli appoggi. In entrambi la prova continua è ancora inconcludente. Restano fuori anche i contorni generici multicampata privi di una scomposizione certificata.
+
+Verifica integrata Linux: sei suite Release su Wrap, carte UV, supporti, diagonali, sorgenti non piane e validazione globale. Le tre regressioni sui fori passano anche col certificatore e i test strumentati con ASan, UBSan e controllo perdite. Release collegata e avviata fuori schermo. Verificata la mappa rigenerata delle chiamate e delle dipendenze.
+
+### K10.6 — Separazione obliqua dei fori agli angoli dell’impronta
+
+Caso iniziale riprodotto su due appoggi, con una carta a proiezione non affine. Su tutto il triangolo vale X+Y ≥ 2,25 mm. La sorgente soddisfa X+Y ≤ 2 mm e gli intervalli delle due coordinate si sovrappongono. Il Wrap produceva già la lamina, mentre la prova del residuo restava inconcludente. Le nuove regressioni sulla libreria di partenza riproducono il limite in entrambi gli ordini.
+
+| Punto | Esito |
+| --- | --- |
+| 1 | Il triangolo originale ottiene il certificato lungo X+Y. La prova racchiude l’intera regione del foro e valuta le celle rimanenti del supporto. |
+| 2 | Un triangolo presso l’angolo opposto richiede una pendenza diversa da 45°. Le normali delle corde forniscono direzioni candidate e il segno viene verificato con limiti omogenei di Bernstein. |
+| 3 | La riparametrizzazione razionale dei lati del primo triangolo conserva l’esito. Il test usa curve UV e bordi 3D con la stessa trasformazione. |
+| 4 | Un lato obliquo Bézier curvo e interamente esterno conserva il contatto a disposizione della sorgente. |
+| 5 | A parità di vertici, spostando un polo del lato curvo si sottrae materiale. Il comando rifiuta il Wrap e conserva le uscite precedenti. |
+| 6 | Traslando il triangolo diritto di −3/8 sui due assi, il punto UV (13/16, 13/16) cade dentro il foro e l’impronta. La prova resta inconcludente e il comando segnala il contatto mancante. |
+| 7 | Il solo vertice in X=511/512 mm, Y=1 mm tocca l’angolo sorgente. Per la proiezione Bézier separabile e concava, il minimo sui poli del contorno dimostra la separazione stretta dell’interno aperto. |
+| 8 | Lo stesso contatto passa anche con lati razionali di grado uno. Le operazioni esatte sui valori rappresentabili mantengono l’uguaglianza al vertice senza introdurre tolleranza. |
+| 9 | Estendendo l’impronta verso il foro di un passo rappresentabile a partire dal vertice, la prova ritorna inconcludente. Questo caso riguarda il certificatore continuo, con uno spostamento inferiore alla tolleranza del comando pubblico. |
+| 10 | Con gli appoggi invertiti i casi validi conservano genealogia e topologia della lamina. Il certificato respinge anche il risultato traslato di quattro volte il budget. |
+
+La prova usa le proiezioni cartesiane esistenti e aggiunge separatori diagonali e normali alle corde. Le suddivisioni chiuse conservano i bordi interni e usano al massimo 256 celle per foro entro il budget comune. Il controllo a margine zero richiede la concavità di una proiezione Bézier polinomiale separabile e resta inconcludente quando tale proprietà o il segno ai poli non sono dimostrati. Restano aperti in particolare contatti obliqui su appoggi razionali generici e contorni con separazione mascherata dagli inviluppi convessi.
+
+Un secondo riproduttore verifica il triangolo esterno anche su un supporto con pesi variabili 1, 1, 2. L’appoggio razionale passa con margine positivo e la traslazione che porta il triangolo dentro l’impronta resta inconcludente. Il contatto obliquo a margine zero resta aperto e ha un riproduttore distinto. Con t=U/2, X=(t+3t²)/(1+t²), Y=V, il triangolo UV con vertici (1, 1), (11/8, 3/4), (3/4, 3/2) tocca l’angolo in (1, 1). L’identità X−1=(U−1)(1+t)/(1+t²) e il rapporto fra 1 e 5/4 dimostrano che tutto l’interno ha X+Y>2. Il comando pubblico crea la lamina nei due ordini e la prova continua restituisce `Unsupported`.
+
+Linux Release ricompilata e avviata fuori schermo. Passano sei suite mirate del kernel, la regressione obliqua e le tre prove precedenti sui fori con ASan, UBSan e controllo perdite. Le prove sui pesi variabili sono state eseguite separatamente contro la stessa libreria Release. La mappa architetturale rigenerata conferma i collegamenti del certificatore, dei separatori e del test.
+
+### K10.6 — Contatto obliquo razionale e fori con lati multicampata
+
+Il triangolo con vertice UV (1, 1) del checkpoint precedente ora ottiene la prova continua. Per ciascuna direzione diagonale candidata il kernel costruisce il numeratore omogeneo della distanza con segno dall’angolo dell’impronta. Controlla il valore al vertice e limita entrambe le derivate su un rettangolo che contiene tutti i poli del contorno. Il segno della derivata lungo ogni direzione uscente dimostra la separazione su tutto l’interno. Sul riproduttore iniziale due limiti inferiori calcolati indipendentemente con frazioni esatte sono 67/1024 e 1/64.
+
+Per le curve di rifilo con nodi interni il controllo percorre le campate nell’ordine della fin. Un nodo di molteplicità piena espone direttamente i poli Bézier. Per un nodo quadratico semplice si ricostruiscono il punto condiviso e il peso con operazioni controllate in coordinate omogenee. Ogni pezzo entra nelle verifiche di chiusura, verso e separazione del contorno. Tolleranze e budget comuni del kernel sono invariati.
+
+| Caso | Geometria e prova | Esito osservato |
+| --- | --- | --- |
+| 1 | Triangolo su supporto razionale con pesi 1, 1, 2 e contatto esatto all’angolo | Lamina e residuo certificato |
+| 2 | Stesso triangolo spostato verso l’esterno di 1/64 mm in V | Lamina e residuo certificato |
+| 3 | Stesso triangolo spostato verso l’interno di 1/64 mm | Punto interno mancante, comando rifiutato |
+| 4 | Tutti i pesi del supporto moltiplicati per otto | Contatto esatto certificato |
+| 5 | Lato uscente dal vertice incurvato verso l’esterno | Contatto esatto certificato |
+| 6 | Il foro attraversa due campate del supporto e il vertice tocca il nodo V=1 | Contatto esatto certificato |
+| 7 | Nodo V=1/2 e contatto all’interno della campata, al parametro locale 1/3 | Contatto esatto certificato tramite l’identità Y=V della riga |
+| 8 | Carta razionale obliqua con tutti i vertici su o oltre X+Y=2, ma un punto interno al foro proietta in (0,990172; 0,926943) mm | Il supporto pieno passa, il comando con il foro viene rifiutato |
+| 9 | Rombo con lati lineari divisi in due campate e vertice sul bordo | Contatto puntuale certificato |
+| 10 | Parabola con nodo doppio, separazione 1/256 mm | Residuo certificato |
+| 11 | Stessa parabola con minimo esattamente sul bordo | Contatto al nodo certificato |
+| 12 | Stessa parabola con sconfinamento di 1/512 mm | Comando rifiutato |
+| 13 | Parabola riparametrizzata con pesi variabili, nodo doppio, margine di 1/256 mm | Residuo certificato |
+| 14 | Stesso tipo di rifilo razionale con il foro dentro l’impronta | Comando rifiutato |
+| 15 | Parabola con nodo semplice e margine di 1/256 mm | Giunzione ricostruita, residuo certificato |
+| 16 | Stesso nodo semplice sul minimo a contatto | Contatto certificato |
+| 17 | Stesso nodo semplice sul minimo sconfinante di 1/512 mm | Comando rifiutato |
+| 18 | Nodo semplice razionale con ascissa esatta 13/24 nella geometria di riferimento | Il comando crea la lamina. La prova continua resta inconcludente quando la ricostruzione richiede arrotondamenti |
+| 19 | Variante razionale più larga, nodo semplice con ascissa 9/16, foro esterno | Giunzione omogenea ricostruita, residuo certificato |
+| 20 | Stessa variante più larga, foro interno | Comando rifiutato |
+
+Le 20 configurazioni vengono provate anche invertendo gli appoggi. Nei casi di sconfinamento si controllano lo storico e il valore di deviazione lasciati al chiamante. Per i cinque contatti razionali esatti, estendere l’impronta di un solo valore rappresentabile lascia la prova inconcludente. Un’immagine spostata di quattro volte il budget viene respinta nei casi certificati. Sul kernel precedente, a parità di regressioni, i controlli falliti erano 20 per i contatti razionali e 28 per i lati multicampata.
+
+Rimangono aperti la giunzione razionale con arrotondamenti del caso 18, i rifili di grado superiore con nodi di molteplicità parziale e i contatti obliqui su appoggi razionali con più campate in U o con più campate non lineari in V. La prova per derivate richiede ancora un semipiano separatore dimostrabile sull’inviluppo completo dei poli. Nel calcolo della concavità, per gradi superiori al quadratico la verifica ora limita ogni polo all’intervallo sul quale è stato provato il segno della derivata seconda. Il percorso pubblico polinomiale di questo comando arriva già al grado due.
+
+Verifica integrata su Linux Release. Passano le sei suite su Wrap, validazione globale, carte UV, supporti, diagonali e sorgenti non piane. L’eseguibile dell’applicazione è stato ricollegato. I cinque test sui fori e quello sulla separazione diagonale passano anche con il certificatore e le regressioni strumentati con AddressSanitizer, UndefinedBehaviorSanitizer e controllo perdite. La mappa rigenerata comprende i collegamenti del certificatore e delle regressioni.
+
+Il prossimo caso sulle campate del supporto ha un riproduttore. Inserendo nel supporto originario il nodo semplice U=1, i poli X diventano [0, 1/4, 3/2, 2] e i pesi [1, 1, 3/2, 2]. La carta razionale è la stessa. Su questa rappresentazione il comando crea la lamina nei due ordini e il residuo continua a restituire `Unsupported`.
+
+### K10.6 — Contatto obliquo attraverso i nodi del supporto e giunzioni di rifilo arrotondate
+
+Nel Wrap multifaccia l’inserimento del nodo semplice U=1 ora conserva il certificato della stessa carta razionale. La verifica valuta in coordinate omogenee il segno della separazione nel punto di contatto, poi racchiude le derivate su ciascuna campata attiva in U e V. Quando una sola stima sulle derivate è troppo larga, si suddividono le celle. Lungo i segmenti dal contatto all’inviluppo del foro, ogni cella deve avere separazione strettamente positiva oppure crescita dimostrata nella direzione del segmento. La continuità fra campate permette di concludere anche per il contatto all’interno della campata che termina a U=1,25. La suddivisione aggiuntiva dispone di al massimo 128 delle 256 celle già previste per il foro.
+
+Per il caso 18 soprastante il nuovo percorso usa i poli e i pesi della spline memorizzata. Ogni campata contribuisce un inviluppo in coordinate omogenee. La monotonia stretta lungo un asse comune dimostra la semplicità del lato. Si possono così trattare nodi di molteplicità parziale anche quando, nella geometria di riferimento, l’ascissa della giunzione è 13/24. Nel confronto fra due lati adiacenti multicampata si controllano anche i poli intermedi per escludere un tratto iniziale coincidente.
+
+| Casi | Geometria | Esito nei due ordini degli appoggi |
+| --- | --- | --- |
+| 1–3 | Nodo U semplice al vertice del foro, contatto e traslazioni di ±1/64 mm in V | Contatto e foro esterno certificati, sconfinamento respinto dal Wrap |
+| 4–6 | Nodo U doppio, anche con nodo in V, lato curvo e pesi moltiplicati per otto | Due contatti certificati, sconfinamento respinto |
+| 7–9 | Nodo U=1,25 attraversato dal foro, contatto a U=1 all’interno della prima campata, lati con pendenze −2/3 e −2 | Contatto e foro esterno certificati, sconfinamento respinto |
+| 10–12 | Nodo U semplice e campate quadratiche in V con nodo a 0,5 o 1, anche con lato curvo e pesi riscalati | Due contatti certificati, sconfinamento respinto |
+| 13–14 | Rifilo quadratico razionale con nodo semplice, caso 18 e variante sconfinante di 1/512 mm | Foro esterno certificato, sconfinamento respinto |
+| 15–16 | Rifilo cubico polinomiale, margine di 1/256 mm, nodo semplice o doppio | Entrambi certificati |
+| 17–18 | Rifilo cubico razionale, nodo semplice e margine di 1/256 mm, oppure nodo doppio e sconfinamento di 1/512 mm | Foro esterno certificato, sconfinamento respinto |
+| 19–20 | Due lati cubici si separano al vertice oppure condividono tutta la prima campata | Lamina certificata nel primo caso. Sul contorno non semplice il certificatore diretto restituisce `Unsupported` |
+
+Totale di 13 certificati, sei intrusioni con un punto interno mancante rifiutate dal comando e un contorno non semplice escluso dalla prova diretta. Nei sei contatti esatti sui supporti razionali si è allargata l’impronta di un solo valore rappresentabile in X e la verifica ha restituito `Unsupported`.
+
+La prima integrazione è passata sulle sei suite Linux di Wrap e delle carte. Sono passati undici test con il certificatore e le regressioni strumentati per memoria, comportamento indefinito e perdite. Un confronto indipendente con la base di Cox–de Boor calcolata in frazioni esatte ha verificato 1.200 intervalli di valutazione, con gradi da uno a quattro, nodi ripetuti e scale da 10⁻⁸⁰ a 10⁸⁰.
+
+### Interfaccia — Ripetizione variabile, cartiglio ed esportazione multifoglio
+
+- **Ripetizione del corpo intero.** Una serie di un’estrusione unita con distanza variabile presentava «Istanza 1: Schizzo sorgente mancante» già nel pannello. Il calcolo sullo storico completo riusciva. Il job ora acquisisce le definizioni e le geometrie precedenti necessarie alla rigenerazione delle istanze, senza le tassellazioni. Sul riproduttore, anteprima e conferma danno quattro corpi per 1.126,73 mm³ complessivi. Prima di OK lo storico conserva i due elementi iniziali. Un calcolo già in corso può trattenere i B-rep condivisi del prefisso fino al punto di cancellazione. [Anteprima](../forgeCad2026_viewport_preview.cpp)
+- **Editor del cartiglio.** Portare un elemento fuori foglio genera l’errore usato nella prova. Il messaggio visibile ora segue il cambio di tema e torna al colore normale dopo la correzione della posizione. Sulle palette chiara e scura della prova il rapporto di contrasto misurato è rispettivamente 6,45:1 e 7,83:1. Verificato sia in Fusion offscreen sia in una sessione Wayland isolata. [Editor](../cad_drawing_template_editor.cpp)
+- **PDF multifoglio.** L’esportazione prepara, rende e rilascia la scena stampabile pagina per pagina. Anche l’editor temporaneo delle pagine inattive viene rilasciato prima della successiva. Il titolo del documento resta quello del primo foglio. Orientamento e dimensioni seguono ciascuna pagina. Una prova con errore alla terza pagina, dopo il rendering delle prime due, conserva il PDF precedente byte per byte e gli avvisi del chiamante. [Contenitore](../cad_drawing_window.cpp) · [Esportazione](../cad_drawing_editor.cpp)
+- **Durata dei viewport.** In 48 cicli nello stesso processo i due documenti hanno rilasciato i riferimenti ai corpi, l’annullamento ha liberato gli input dell’anteprima e la cache VBO è tornata a zero. Su Wayland isolato il renderer ha identificato la Quadro RTX 3000. Negli otto campioni del PID grafico la VRAM è passata da 50 MiB con il contesto vivo a 1 MiB dopo la distruzione dei due viewport.
+- **RAM ancora da spiegare.** Su 192 cicli, dal quarto all’ultimo, la somma di RSS da `/proc/self/smaps` è aumentata di 7.488 KiB nel percorso CAD e di 212 KiB con due widget OpenGL Qt vuoti sullo stesso renderer. Nel CAD 5.620 KiB della differenza sono nella mappatura `/dev/nvidiactl` e 1.648 KiB nell’heap. La lettura separata da `/proc/self/status` ha registrato +13.104 KiB nel CAD e +148 KiB nel controllo. In un’ulteriore esecuzione il rilascio delle pagine libere dell’allocatore ha restituito 988 KiB al ciclo finale. Il dato delimita il percorso da profilare, ma non attribuisce una perdita al kernel CAD o al driver.
+
+
+### K10.6 — Tangenza dei rifili cubici con nodo interno
+
+Dopo gli interventi sull’interfaccia, il confronto su quattro ulteriori varianti distingue un contatto esatto da una piccola intrusione prodotta dall’arrotondamento dei poli memorizzati. Per una coordinata razionale N/W, il kernel verifica per coefficienti se N′W−NW′ è il prodotto del peso W per una funzione affine. In quel caso si controllano gli estremi della campata e l’unico eventuale punto critico interno, mantenendo il parametro come rapporto di due valori esatti. Se il criterio algebrico è inconcludente resta disponibile il limite precedente.
+
+Sono certificati il trim cubico polinomiale con nodo semplice o doppio e il cubico razionale con nodo semplice. Allargando l’impronta in V di un solo valore rappresentabile, tutti e tre perdono correttamente il certificato. Sul cubico razionale con nodo doppio il certificatore restituisce `Unsupported`. Valutando i poli effettivamente memorizzati con frazioni esatte si ottiene (N−W)(1/3)=0, ma (N−W)′(1/3)=3/2⁵³ e (N−W)(1/3−2⁻⁶⁰)<0. Il diverso esito corrisponde a un attraversamento del bordo. Restano aperti i rifili con estremi interni che la verifica sulle derivate e gli inviluppi di campata non riescono ancora a delimitare entro il budget. [Regressione delle 35 varianti](../kernel/tests/test_mapping_global_validation.cpp)
+
+Le 15 suite di questa integrazione Linux Release passano sul checkout finale, sei per il kernel e nove per l’interfaccia. L’applicazione è ricompilata. Passano anche gli undici controlli strumentati sui fori e sulla separazione diagonale, inclusa la matrice con le quattro nuove varianti cubiche. Nella prova automatica di esportazione la versione precedente fallisce il vincolo di un solo editor temporaneo. La versione aggiornata lo soddisfa. Le tre pagine prodotte prima e dopo sono identiche pixel per pixel a 120 dpi, inclusa la terza con formato diverso. La mappa dei sorgenti è aggiornata e sono verificate le chiamate dei percorsi modificati.
+
+### K10.6 — Fori cubici a contatto interno con il bordo dell’impronta
+
+Il Wrap multifaccia verificava alcuni rifili cubici tramite fattorizzazione della derivata. Su un foro con tangenza interna a un terzo della campata, la costruzione pubblica riusciva ma il controllo continuo del residuo restava inconcludente. Il nuovo controllo prova il segno di N−bW sull’intera campata nativa, dove N/W è la coordinata del rifilo e b è un possibile limite. Esamina gli estremi e l’eventuale minimo interno della cubica. Quando un’operazione intermedia non è esatta o i limiti finali si sovrappongono, resta disponibile l’inviluppo precedente. La mappa del supporto deve comunque dimostrare la separazione fisica. [Certificatore](../kernel/fk_surface_mapping_bounds.cpp)
+
+La matrice comprende dodici configurazioni in entrambi gli ordini degli appoggi. Sette contatti e due fori separati ricevono il certificato. Tre intrusioni restano escluse. Per i sette contatti, traslare l’impronta verso il foro di un ULP in entrambi gli ordini fa perdere il certificato. Sono compresi pesi variabili, nodi semplici e doppi e due casi sul bordo inferiore con senso del rifilo invertito. Nel caso razionale riflesso il punto di contatto è a quattro quinti della campata. Un confronto separato con un oracolo razionale di Sturm su 39.447 polinomi non ha rilevato attestazioni di segno errate. Restano aperti i rifili il cui estremo non si riesce a delimitare con la fattorizzazione, con un limite candidato provabile o con gli inviluppi disponibili entro il budget. [Regressione](../kernel/tests/test_mapping_global_validation.cpp)
+
+### Interfaccia — Conferma dell’estrusione e memoria di visualizzazione
+
+In modifica, un’estrusione «Fino alla faccia» da quota 6 a quota 4 mostrava l’anteprima giusta e confermava un solido alto 4 mm, ma conservava nella definizione la distanza precedente di 6 mm. Ora la conferma di un’estrusione a limite geometrico ricalcola anche i parametri e i riferimenti associativi. La prova verifica il limite del corpo, la distanza registrata e il nuovo nome di faccia risolto. Il costo è un ulteriore calcolo alla conferma di una modifica con limite geometrico. [Conferma](../forgeCad2026_viewport_document.cpp) · [Test del pannello](../tests/test_extrusion_next_body_gui.h)
+
+Su Linux con Qt 6.12.1 e Wayland, le misure di memoria residente qui sotto sono differenze fra i cicli 4 e 192. Il confronto usa un compositore isolato. Con la Quadro RTX 3000 il percorso CAD completo aumenta di 6.040 KiB nella somma delle mappature residenti del processo, di cui 5.616 KiB in `/dev/nvidiactl`. Sostituendo il solo disegno con una cancellazione dello schermo, la crescita totale scende a 520 KiB, di cui 4 nella mappatura NVIDIA. Sugli assi isolati le sole linee producono +12 KiB nella mappatura NVIDIA, le sole punte triangolate +1.520 KiB. Una sonda Qt separata, con linee e triangoli senza documenti CAD, riproduce parte del fenomeno (+496 KiB). Anche riusando lo stesso viewport CAD, con ricarica del corpo e due ridisegni per ciclo, la mappatura può crescere (+12.784 KiB). Il diverso carico di quest’ultima prova impedisce un confronto diretto fra i due totali.
+
+In una scena vuota senza antialias multisample e senza testo, la memoria residente cresce di 5.952 KiB con NVIDIA e di 28.848 KiB con Mesa llvmpipe. Con Mesa, l’aumento dei blocchi indicati come in uso da glibc è di circa 248 KiB. Le misure circoscrivono il problema al percorso grafico e mostrano un comportamento diverso dei due backend. Estendendo la prova NVIDIA a 1.024 cicli con un viewport vuoto, la mappatura passa da 6.276 KiB al ciclo 4 a 15.988 KiB al ciclo 384 e conserva questo valore fino alla fine. Negli ultimi 640 cicli la memoria residente complessiva cresce di 28 KiB. I blocchi segnalati in uso da glibc continuano a crescere di circa 5,9 kB per ciclo, nella stessa arena. Una seconda esecuzione con profilazione degli stack e allocatore tcmalloc registra 525.602 byte netti in più fra i cicli 4 e 1.024. Di questi, 282.588 sono attribuiti a NVIDIA e 243.006 a Qt. Due degli stack Qt provengono dalla cache dei glifi usata per disegnare le etichette del viewport. Gli stack che allocano direttamente nel CAD non hanno una crescita netta nella seconda prova. Il diverso allocatore ha cambiato l’entità del fenomeno. Resta aperta l’attribuzione dei circa 5,96 MB netti segnalati da glibc nella prima prova.
+
+Nel disegno degli assi, i contesti OpenGL Core *forward compatible* di NVIDIA e Mesa annunciavano una larghezza massima maggiore di un pixel ma rifiutavano la richiesta di due pixel con `GL_INVALID_VALUE`. Gli steli ora usano il disegno nativo quando supportato, altrimenti il renderer espande i tre segmenti colorati in un’unica passata. Nelle quattro combinazioni di renderer e profilo, il confronto sul framebuffer conferma steli larghi due pixel. Nei due contesti che già li supportavano, le immagini prima e dopo sono identiche pixel per pixel. La sonda di 192 creazioni di viewport vuoti NVIDIA, con MSAA ed etichette attivi, dà la stessa crescita di 5.616 KiB in `/dev/nvidiactl` prima e dopo questa correzione grafica. [Renderer](../cad_overlay_renderer.cpp) · [Assi](../forgeCad2026_scene_renderer.cpp)
+
+Il test generale del Guscio confrontava il corpo con un’anteprima già chiusa dalla pubblicazione. Ora cattura il B-rep ricevuto al termine del calcolo, verifica che sia quello confermato e controlla che il viewport abbia rilasciato l’anteprima. La prova mirata ha riprodotto il vecchio fallimento con e senza la correzione dell’estrusione. In entrambi i casi il B-rep pubblicato è quello atteso e il volume è 10,128 mm³. [Test del viewport](../tests/test_viewport.cpp)
+
+La prova generale di tassellazione di Applicatore assumeva che la lettura del file restituisse già il B-rep finale. Il modello di prova in formato 50 contiene una cache versione 7, con hash della definizione valido, e lavorazioni di Ripetizione e Raccordo che richiedono la rigenerazione secondo le regole del lettore. Il test esegue ora l’apertura ordinaria. Su una copia identica al modello, le nove funzioni si rigenerano e la verifica conserva i controlli UV originali: 33 facce, zero facce non tassellate e 1.033 campioni interni validi. [Test del modello](../tests/test_viewport.cpp)
+
+Le sei suite Linux di Wrap e delle carte sono passate. La suite globale è stata rieseguita dopo l’aggiunta dei due casi inferiori. Passano undici test sui fori e uno sulla separazione diagonale con il certificatore e il file delle regressioni strumentati per gli accessi alla memoria, il comportamento indefinito e le perdite.
+
+### Raccordo congiunto del Flacone e calcolo delle curve UV
+
+La prova generale del viewport arrivava al raccordo da 0,3 mm fra l’elica e il termine del filetto del Flacone. Sulla geometria fissa di *Differenza 19* il raccordo singolo, i bordi inferiore e superiore e la cucitura del collo riuscivano. Le due selezioni congiunte fallivano anche escludendo la modifica al Wrap. Il bordo E47 appartiene alla pezza triangolare che chiude il raccordo. Dal lato F32 coincide con il bordo della superficie. Su F31 la vecchia stima, basata su campioni, dichiarava 0,000114991 mm. Il massimo misurato sulla traccia è circa 0,000121 mm. Un punto del bordo supera la vecchia stima anche cercando la proiezione migliore su F31.
+
+Il kernel conserva la traccia UV usata per costruire i due lati nuovi di questa pezza. Se manca una sola delle due curve sulla superficie, tenta la verifica continua su entrambe le facce. Controlla gli estremi del bordo e la somma delle tolleranze di bordo e fin prima di pubblicare il risultato. Il tentativo resta entro il minore fra due volte la stima precedente e il limite originario della costruzione, pari a 0,003 mm sul modello di prova. Il limite continuo pubblicato sul bordo è 0,000218 mm arrotondato. Una traccia volutamente incompatibile viene ancora respinta. Il recupero conserva i poli della pezza e riguarda i soli lati creati da questa chiusura. [Costruzione e verifica](../kernel/fk_blend_surface.cpp)
+
+Entrambi i raccordi congiunti danno un solido con 35 facce e 50 bordi. La prova verifica la posizione dello spigolo, le due curve UV, lo scarto sul tratto critico e una triangolazione non vuota per tutte le 35 facce. Nelle prove comparative un raffinamento dei nodi sul lato difettoso migliorava l’aderenza locale, ma la variante che manteneva la precisione sugli altri lati richiedeva 49 × 49 poli contro 25 × 25. [Regressione del Flacone](../tests/test_viewport.cpp)
+
+La validazione ha fatto emergere anche un errore indipendente in `fitPCurve`. Un limite esterno positivo infinito arrivava all’inversione numerica dei punti, che richiede una tolleranza finita, e impediva di ricostruire perfino curve esatte su un piano. In questo caso il fit ora usa la precisione numerica ordinaria e controlla che lo scarto finale misurato sia finito. Se la misura trabocca, il fit fallisce e conserva il valore di uscita del chiamante. Il confronto con il programma di test ricompilato passa da 9/10 a 10/10. [Fit](../kernel/fk_pcurve.cpp) · [Test numerico](../kernel/tests/test_pcurve_deviation_validation.cpp)
+
+Sulla build Linux integrata sono passate tutte le 28 suite selezionate, 10 del CAD e 18 del kernel. In esecuzioni separate sono passati 28 casi con i moduli interessati strumentati per controllare memoria e comportamento indefinito. Sotto Wayland sono passate anche le verifiche degli assi con NVIDIA e Mesa e della conferma dell’estrusione in modifica. La mappa dei sorgenti è stata rigenerata e sono state controllate 19 chiamate nei punti modificati.
+
+### K10.6 — Arrotondamento nel confronto finale dei rifili e conferma delle estrusioni
+
+Nei fori cubici del Wrap multifaccia, due prodotti distinti possono arrotondarsi allo stesso valore proprio nel confronto che distingue un contatto interno da un attraversamento. Se gli intervalli finiti si sovrappongono, il kernel recupera le parti arrotondate dei prodotti con FMA e verifica il segno della loro differenza. Accetta lo zero esatto e un residuo positivo dimostrabile. Per quest’ultimo confronta la componente positiva con un limite superiore alla somma delle altre in valore assoluto. I limiti di lavoro e di tolleranza restano quelli della funzione. Quando la base o un coefficiente intermedio non sono rappresentabili esattamente il controllo può ancora restare inconcludente. [Calcolo dei limiti](../kernel/fk_surface_mapping_bounds.cpp)
+
+La matrice passa da 12 a 19 configurazioni, ciascuna provata in entrambi gli ordini delle facce. Prima della correzione cinque nuovi contatti fallivano sia la verifica del risultato piano sia il controllo del risultato volutamente spostato. Passano anche un nuovo distacco e una nuova intrusione. In una seconda geometria la differenza tra i prodotti è positiva e vale circa 0,0011 unità dell’ultima cifra binaria del confronto. Abbassare di una unità il termine costante del polinomio, prima della scalatura, porta il foro dentro l’impronta. Il controllo distingue le due geometrie in entrambi gli ordini. Un confronto indipendente con frazioni e sequenze di Sturm su 49.264 polinomi non ha rilevato falsi certificati. In 347 casi il segno strettamente positivo è dimostrabile anche dove la sola uguaglianza era inconcludente. [Regressioni](../kernel/tests/test_mapping_global_validation.cpp)
+
+Il pannello di estrusione dispone ora, assieme al B-rep pronto, della distanza risolta, del piano dello schizzo, dei corpi candidati al limite e dell’esito dei riferimenti. La chiave continua a identificare la richiesta originale. In creazione e modifica il risultato passa al documento solo se corrispondono richiesta, contesto e dati risolti. La conferma anticipata e la ricerca automatica dei corpi da unire conservano la costruzione ordinaria. Quando uno stadio soppresso condivide il corpo del predecessore, la provenienza registrata alla conferma coincide con quella di una rigenerazione sul documento completo. [Anteprima](../forgeCad2026_viewport_preview.cpp) · [Conferma](../forgeCad2026_viewport_document.cpp) · [Prova dal pannello](../tests/test_extrusion_next_body_gui.h)
+
+### K10.6 — Coefficienti dei rifili e contatti quartici, 1 dicembre
+
+Il certificatore ora prova il segno del numeratore omogeneo del rifilo rispetto al bordo dell’impronta anche quando i coefficienti intermedi o i rapporti fra nodi non sono rappresentabili in binary64. Quando il percorso cubico già disponibile non riesce a costruire i coefficienti esatti, si tenta una prova continua in base Bernstein con arrotondamento verso l’esterno e al massimo 16 inviluppi condivisi fra i due limiti. Se il segno resta incerto, de Boor costruisce i poli omogenei della campata usando lo stesso denominatore positivo per tutti i coefficienti. Le espansioni di double conservano i termini che si perderebbero in un singolo valore. La prova finale verifica il segno all’estremo interno per le cubiche e l’identità con un quadrato per i numeratori quartici. I polinomi rappresentati al quarto grado ma di grado effettivo inferiore riusano il criterio cubico. La prova tramite espansioni è addebitata al budget esistente e ha guardie per gli esponenti. [Rifili](../kernel/fk_surface_mapping_bounds.cpp) · [Predicati](../kernel/fk_predicates.cpp)
+
+Sono state aggiunte 26 configurazioni geometriche, ciascuna provata nei due ordini delle facce. La matrice cubica sale a 30 casi, con 11 nuovi fra cui il nodo a 2 su un dominio da 0 a 3, coefficienti omogenei razionali non rappresentabili e tangenze riflesse. La matrice quartica copre 15 configurazioni con contatti interni, nodi semplici e multipli, pesi razionali, grado elevato, distacchi e intrusioni. Nei casi tangenti l’impronta più estesa di un solo incremento rappresentabile perde correttamente il certificato. Nei casi positivi si verifica anche che un risultato deliberatamente spostato fuori tolleranza venga respinto. Con frazioni esatte e sequenze di Sturm sono state confrontate 20.511 campate cubiche per ciascuna via di prova e 4.755 campate quartiche, comprese 471 tangenti di grado effettivo inferiore. Nessun falso certificato è emerso in questi confronti. [Regressioni](../kernel/tests/test_mapping_global_validation.cpp)
+
+Restano aperte le tangenze quartiche con numeratore non riconducibile a un quadrato e senza un segno dimostrabile tramite gli inviluppi, le curve di grado superiore, le restrizioni che terminano all’interno di campate senza una prova del contorno e i casi che eccedono il budget. Il kernel conserva il suo esito inconcludente in questi casi.
+
+Sulla versione precedente, con le stesse geometrie, falliscono 32 controlli della matrice cubica e 44 di quella quartica. La build Linux Release finale include l’applicazione. Passano tutte le otto suite CTest del kernel selezionate e 14 prove con i due moduli modificati strumentati per memoria, perdite e comportamento indefinito. La vista architetturale è aggiornata e comprende i collegamenti verificati tra inviluppi, estrazione omogenea e prova del segno.
+
+### K10.6 — Dieci verifiche su tangenze, rifili parziali e contorni suddivisi
+
+| Punto | Esito |
+| --- | --- |
+| 1. Quartica non quadrata con contatto interno | Il kernel propone una radice doppia con pseudo-resti e verifica esattamente il fattore al quadrato e il segno del cofattore quadratico su tutta la campata. Passano contatti interni a 1/3 e 1/2. |
+| 2. Contatto simultaneo all’estremo e all’interno | Il cofattore della quartica si annulla all’estremo. Entrambi i contatti sono certificati dopo l’inserimento di un nodo. |
+| 3. Quartica razionale riflessa con nodo | La prova vale sul numeratore omogeneo delle due campate. La riflessione inverte il lato dell’impronta senza cambiare il segno fisico del distacco. |
+| 4. Contatto apparente che lascia un’intrusione | Il cofattore negativo fa perdere il certificato anche se la radice doppia resta esatta. Un controllo distinto sposta un solo polo di un incremento rappresentabile e distingue la penetrazione dal distacco di un ULP. |
+| 5. Quintica con due contatti irrazionali | Il kernel verifica il quadrato di un fattore quadratico e il segno del cofattore affine. Passano polinomiale e razionale con nodo in entrambi gli ordini. Se il cofattore cambia segno, il certificato viene rifiutato. |
+| 6. Due estremi del rifilo dentro una campata | Il kernel ricava i controlli Bézier dall’intervallo attivo, con identità omogenee esatte. Si accetta il tratto che lascia fuori entrambe le intrusioni e si rifiuta quello che ne conserva una. |
+| 7. Rifilo parziale attraverso un nodo | Passano la restrizione attraverso un nodo semplice, la restrizione allineata al nodo e il caso con nodo di molteplicità piena e verso invertito. |
+| 8. Estremi sulle curve razionali | La restrizione passa nei due versi quando coordinate e pesi locali sono rappresentabili. Se l’estremo cartesiano vale esattamente 11/12, resta inconcludente. |
+| 9. Foro esteso su 16.385 campate | La prova riusa X=U stabilito per la carta. Salta le celle del foro sia al distacco sia al contatto sul bordo e non certifica l’intrusione di un ULP. |
+| 10. Rettangoli con lati divisi | Il perimetro esterno, con o senza fori, accetta più spigoli collineari consecutivi. I fori usano la stessa verifica di quattro svolte, verso e chiusura esatta. Una fessura di un ULP nel perimetro resta esclusa. |
+
+Le matrici aggiungono nove casi quartici, cinque quintici e nove restrizioni parziali. In baseline falliscono rispettivamente 16, 12 e 28 controlli. Nei riproduttori sui fori estesi e sui lati divisi la baseline fallisce otto controlli per ciascuna famiglia, compresi i perimetri esterni divisi con e senza fori. I casi positivi conservano anche il rifiuto dell’immagine di prova spostata fuori tolleranza. Il confronto indipendente con frazioni e sequenze di Sturm non ha trovato falsi certificati su 7.719 campate quartiche e 8.877 quintiche. [Predicati](../kernel/fk_predicates.cpp) · [Rifili degli appoggi](../kernel/fk_surface_mapping_bounds.cpp) · [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+La restrizione a estremi interni arriva al grado quattro e richiede coefficienti, pesi ed estremi verificabili esattamente, entro il budget. Restano aperti gli estremi non rappresentabili, le restrizioni di grado superiore, le quintiche senza un fattore quadratico al quadrato dimostrabile e i distacchi troppo piccoli per gli inviluppi disponibili quando manca un fattore esatto.
+
+Sullo stesso insieme di prove la versione precedente fallisce 72 controlli. ForgeCAD Release Linux è stato ricompilato e supera le otto suite CTest selezionate. Il runner di mapping passa 236 test. I due moduli modificati, strumentati per controllare memoria, perdite e comportamento indefinito, superano 17 prove mirate. La mappa dei sorgenti è aggiornata e sono verificate le chiamate delle operazioni modificate.
+
+### Memoria del viewport su Wayland e cambi di scheda
+
+Sulla Quadro RTX 3000 con Qt 6.12.1, l’interposizione su glibc attribuisce 5.998.352 dei 6.030.112 byte di crescita tra il quarto e il 1.024° ciclo di creazione e distruzione di un viewport in una finestra indipendente. Sono 5.552.240 byte netti nelle librerie Qt e 446.160 nel driver NVIDIA. Restano 31.760 byte al di fuori della contabilità del tracciatore. Il principale sito Qt coincide con il percorso della cache dei glifi usata per il testo OpenGL. Un widget Qt indipendente con i due font delle etichette riproduce una crescita di 5.892.624 byte. La tabella di tracciamento occupa 8 MiB fissi. Queste misure descrivono blocchi ancora allocati nel processo. Non misurano la raggiungibilità dopo la chiusura dell’applicazione.
+
+Le schede 3D caricano i documenti sul medesimo viewport. La prova ha alternato due documenti in memoria con un parallelepipedo (12 triangoli) e una sfera (4.360 triangoli). In 1.024 cambi di documento sono rimasti lo stesso contesto OpenGL e una sola voce nella cache di disegno. Dopo i due fotogrammi di avvio è stato verificato un fotogramma per cambio. Tra i cambi 384 e 1.024 la mappatura NVIDIA residente resta a 24.204 KiB. Due esecuzioni danno rispettivamente +1.640 e +412 KiB di memoria residente del processo e +523.072 e +559.584 byte di blocchi glibc in uso. Il principale sito di allocazione in Wayland pesa circa 440 kB in entrambe, seguito dal driver. Nella replica due secondi di normale ciclo eventi senza ridisegni lasciano invariata la memoria residente e liberano 272 byte dell’heap. La durata del residuo oltre la vita del viewport e il comportamento su altri driver restano da verificare. [Gestione delle schede](../forgeCad2026_gui.cpp)
+
+Sono state provate due alternative nello stesso ambiente. Disegnare le sei etichette di assi e piani da immagini raster porta la crescita dell’heap da 5.941.968 a 312.976 byte, ma la memoria residente finale passa da 240.816 a 242.456 KiB e alcune lettere si spostano di circa un pixel. La condivisione globale dei contesti conserva l’immagine nei confronti al 100% e al 150%, ma nelle finestre indipendenti al ciclo 1.024 la VRAM residua passa da 1 a 13 MiB. L’applicazione mantiene la modalità di disegno precedente. [Etichette del viewport](../forgeCad2026_viewport_render.cpp)
+
+La build Linux Release finale comprende applicazione e test. Sono passate tutte le 16 suite selezionate, dieci del CAD e sei del kernel, e 13 prove mirate con i moduli del Wrap strumentati per controllare memoria, perdite e comportamento indefinito. Il pannello è stato esercitato anche su Wayland con OpenGL. Il confronto con la versione precedente riproduce quattro ricostruzioni evitabili del B-rep e la differenza di provenienza fra due stadi che condividono la geometria. Nella versione integrata l’identità del solido, la risoluzione e i nomi delle facce coincidono con gli esiti attesi. La mappa dei sorgenti è aggiornata e sono state verificate 16 chiamate dei percorsi interessati.
 
 ### Aggiornamento tavola 2D con schizzi associativi
 
@@ -588,12 +2668,37 @@ superficie emessa è 8,8e−10 mm, entro il budget di
 2e−08 mm, con 20 unità adattive.
 ForgeCAD Release Linux ricompilato. Passano 5 suite CTest del kernel.
 
-Restano le quote di sesto grado su sorgente piana, le carte che
-superano il limite dei prodotti effettivi e le giunzioni la cui
-copertura o il cui scarto rimangono inconcludenti.
+Rimane il limite dei prodotti effettivi e possono restare
+inconcludenti la copertura o lo scarto delle giunzioni. Per il
+caso successivo, vedere la [prova sestica](#k106--quote-sestiche-su-carte-razionali-adiacenti).
 
 [Certificatore](../kernel/fk_surface_mapping_bounds.cpp),
 [regressione](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Quote sestiche su carte razionali adiacenti
+
+Il limite diretto per la sorgente piana ora usa lo stesso massimo
+algebrico del modello di quota. Nelle carte Möbius cubiche
+`X`, `Y` e `W` possono condividere il fattore positivo
+`F = w₀(1+kt)²`, mentre la quota omogenea `Z` può non contenerlo.
+La divisione polinomiale verifica esattamente i resti. La prova
+riduce solo la proiezione e reinserisce `F` nell'identità di
+quota verificata su ogni campata. Il limite dei prodotti omogenei
+resta 12 per asse e il budget fisico della prova resta 2e−8 mm
+nel riproduttore.
+
+Due appoggi razionali adiacenti hanno leggi distinte proporzionali
+a X³Y³ e 256 campate per appoggio. Prima della correzione la
+regressione falliva sei verifiche. Ora certifica la superficie
+corretta in entrambi gli ordini e rifiuta la perturbazione
+oltre il budget. Con una campata per appoggio il comando
+genera una lamina valida a faccia unica, con residuo certificato
+entro la tolleranza. La Release Linux è ricompilata. Passano
+le cinque suite mirate: mapping globale, UV, diagonale, non piano
+e Sweep. La mappa conferma la chiamata attiva delle calotte a
+`SweepSurfaceQuery::projection` dopo la rimozione del wrapper.
+Restano le carte senza divisione esatta e le giunzioni fuori dal
+perimetro di copertura.
 
 ### Spessore lungo tracce UV oblique e curve
 
@@ -607,7 +2712,8 @@ La pelle e il supporto originale sono composti con la stessa
 traccia UV. Le derivate naturali del supporto forniscono la
 normale. La stima proiettata conserva la correlazione fra le
 coordinate e limita il residuo con prodotti Bernstein univariati
-fino al grado 48. Il limite di grado dei prodotti del certificato
+fino al grado 48 per le cubiche e 64 per le quartiche. Il limite
+di grado dei prodotti del certificato
 di Wrap resta a 20. La regressione accetta una retta rifilata e
 una spline rifilata corrette sul bordo pur con uno scarto di
 oltre `0,09 mm` fuori traccia.
@@ -623,9 +2729,459 @@ denominatore durante la composizione e usa un limite inferiore per
 riportare lo scarto nelle coordinate fisiche. Riprodotto lo stesso
 picco nascosto con una SP-curva quadratica a pesi disuguali. Verificata
 anche una riparametrizzazione razionale esatta con supporto biquadratico
-e pelle bicubica. Restano i supporti a pesi variabili, le SP-curve oltre
-il grado tre e i casi in cui la prova esaurisce il budget. Per le
+e pelle bicubica. Restano le SP-curve oltre il grado quattro,
+i supporti fuori dalla famiglia e le prove che esauriscono il budget. Per le
 famiglie non supportate rimane operativo il controllo campionato.
+
+Una quartica UV polinomiale e una razionale lasciavano passare un
+errore della pelle superiore a `1e-6 mm` fra i cinque campioni per
+entrambi i segni dell'offset. La prova continua ora compone fino al
+grado 24 e limita il residuo proiettato fino al grado 64. Il costo
+per coppia di campate delle quartiche è doppio rispetto alle cubiche
+entro il budget esistente. Il controllo riporta i coefficienti
+binomiali oltre la precisione esatta di binary64 in intervalli.
+La regressione respinge entrambi gli scarti e conserva i risultati
+entro la tolleranza. Passa anche un offset esatto lungo una quartica
+razionale rifilata con supporto biquadratico e pelle bicubica.
+Un oracolo a frazioni esatte ha verificato 2.145 coefficienti
+binomiali e 65 coefficienti di un prodotto Bernstein di grado 64,
+con la sonda C++ compilata con UBSan. Superate le quattro suite
+CTest di Spessore, riporto UV, limiti curva-superficie e Wrap.
+ForgeCAD Release Linux ricompilato.
+
+Su supporti a pesi variabili, il controllo campionato lasciava
+passare lo stesso scarto fra campioni. Il certificatore mantiene
+sia il denominatore della superficie di origine sia quello della
+SP-curva. Compone la differenza in coordinate omogenee e ricava
+la normale dalle derivate naturali con la regola del quoziente.
+La prova richiede un limite positivo per i denominatori su
+ciascun sottointervallo esaminato. La prima estensione richiedeva
+un grado massimo `(4 + 5s)p`, con `s` somma dei gradi UV del
+supporto e `p` grado della traccia. Entro il limite di 64 rientravano
+rette su supporti fino al bicubico, quadratiche con `s <= 5`,
+cubiche con `s <= 3` e quartiche su supporti bilineari.
+
+La regressione verifica un supporto bilineare razionale con
+retta obliqua e quartica razionale e un supporto biquadratico
+curvo con traccia quadratica razionale. Nei due segni dell'offset
+accetta i risultati entro la tolleranza e respinge lo scarto
+nascosto ai cinque campioni. Superate quattro suite CTest su
+Spessore, riporto UV, limiti curva-superficie e Wrap. ForgeCAD
+Release Linux ricompilato.
+
+Il prodotto vettoriale dei numeratori delle due derivate contiene
+un fattore positivo pari al denominatore del supporto. La normale
+usa il prodotto senza tale fattore. Il controllo di regolarità
+applica comunque il limite inferiore del fattore al confronto con
+le derivate naturali. Per uno spessore non nullo il grado massimo
+scende a `(4 + 4s)p` per il prodotto proiettato. Questo prodotto
+rientra nel limite di 64 per quadratiche fino al supporto bicubico,
+cubiche con `s <= 4` e quartiche con `s <= 3`.
+
+Nuove regressioni con tracce razionali su un biquadratico curvo
+e una cubica UV, un supporto 2×1 e una quartica UV e un bicubico
+curvo con una quadratica UV. Nei due versi lo scarto nascosto
+viene respinto e passano gli offset entro tolleranza. L'identità
+del prodotto vettoriale è stata verificata anche su 1.000 insiemi
+di coefficienti razionali esatti. Passano quattro suite CTest
+su Spessore, riporto UV, limiti curva-superficie e Wrap. ForgeCAD
+Release Linux ricompilato.
+
+Per le combinazioni in cui il prodotto proiettato supera 64,
+il certificatore prova prima a racchiudere la normale in un cono orientato.
+Mantiene la differenza fra pelle e supporto composta lungo la
+stessa traccia e aggiunge una stima della variazione della normale
+nell'intervallo. Il residuo e la normale richiedono separatamente
+gradi al più 48 e 64. Rientrano quindi cubiche e quartiche anche
+su supporti bicubici nativi non periodici a pesi positivi, con
+pelle bicubica polinomiale. L'ampiezza del cono può richiedere
+ulteriori suddivisioni quando la normale varia lungo il bordo.
+
+Il vecchio controllo accettava scarti fra campioni per una cubica
+e una quartica razionali su un supporto bicubico curvo. La nuova
+regressione respinge gli scarti in entrambi i versi dello spessore,
+conserva gli offset entro la tolleranza e include una normale
+variabile lungo una quartica. Superate quattro suite CTest su
+Spessore, riporto UV, limiti curva-superficie e Wrap. ForgeCAD
+Release Linux ricompilato.
+
+Con una quartica razionale sul supporto bicubico di un arco
+cilindrico, la normale ruota di circa 2° lungo il bordo. La
+versione con il solo cono respingeva una pelle entro tolleranza.
+Quando il cono è insufficiente, la proiezione conserva la
+correlazione fra pelle e normale e limita il residuo con
+un prodotto fino al grado 112. I coefficienti binomiali sopra
+grado 64 usano la ricorrenza di Pascal con arrotondamento verso
+l'esterno. Il prodotto esteso è riservato a questa fase di
+Spessore e viene addebitato al budget di lavoro esistente.
+Restano possibili prove inconcludenti entro il budget.
+
+La regressione accetta gli offset di +0,5 e −0,5 mm con
+tolleranza di `1e-6 mm` e respinge la pelle perturbata.
+La verifica con frazioni esatte e UBSan ha controllato 6.441
+coefficienti binomiali e i 113 coefficienti di un prodotto
+Bernstein di grado 112. Passano quattro suite CTest di Spessore,
+riporto UV, limiti curva-superficie e Wrap. ForgeCAD Release
+Linux ricompilato.
+
+Con una quartica razionale su un arco cilindrico più ampio, la
+normale ruota di circa 7°. Il limite proiettato precedente non
+riusciva a dimostrare una pelle conforme. Il kernel verifica il
+verso dell'offset con il prodotto scalare e separa lo scarto
+trasversale da quello lungo la normale. Il primo è limitato
+dal prodotto vettoriale fra spostamento e normale. Il secondo
+usa il residuo tra le lunghezze al quadrato e un limite inferiore
+alla proiezione assiale. Entrambi i prodotti restano entro il
+grado 112 e usano il budget di lavoro esistente. La proiezione
+precedente rimane disponibile nei casi inconcludenti.
+
+La prova da circa 7° accetta gli offset di +0,5 e −0,5 mm con
+tolleranza di `1e-6 mm` e rifiuta la pelle perturbata o nel verso
+opposto. L'identità e il limite delle due componenti sono stati
+verificati anche su 3.000 casi con frazioni esatte. Superate quattro
+suite CTest di Spessore, riporto UV, limiti curva-superficie e Wrap,
+oltre al controllo mirato del verso. ForgeCAD Release Linux
+ricompilato.
+
+La stessa quartica da circa 7° può essere percorsa con una
+riparametrizzazione frazionaria che porta il rapporto fra i pesi
+estremi a 131.072. Il limite precedente respingeva la stessa pelle
+conforme in entrambi i versi. La nuova prova racchiude i rapporti
+fra coefficienti di Bernstein dello stesso grado. Usa il
+denominatore dello spostamento e una componente positiva della
+normale per limitare lo scarto trasversale e il quadrato del
+denominatore per lo scarto delle lunghezze. Gradi massimi e budget
+restano quelli della prova precedente.
+
+La regressione verifica la coincidenza del percorso in UV e
+accetta gli offset di +0,5 e −0,5 mm a tolleranza di `1e-6 mm`.
+Rifiuta la pelle perturbata anche con la parametrizzazione a pesi
+molto diversi. Una prova esplorativa sullo stesso arco ruotato
+conferma entrambi i versi anche con pesi più estremi. Un controllo
+indipendente con frazioni esatte ha verificato verso e limiti
+delle componenti su 2.720 punti. Superate quattro suite CTest del
+kernel. ForgeCAD Release Linux ricompilato.
+
+La verifica continua copre ora anche tracce di quinto e sesto
+grado su supporti B-spline nativi fino al bicubico e pelle
+bicubica polinomiale. La composizione per asse richiede grado
+al più `3p` per una traccia di grado `p`, entro il limite 20
+della base di Cox usata qui. Il residuo e la normale usano
+prodotti fino al grado 96, la verifica finale fino al grado 168.
+I prodotti più grandi hanno un costo crescente nel budget
+esistente. La tolleranza geometrica resta quella del chiamante.
+
+Il percorso precedente accettava una deformazione locale
+tra i cinque campioni sulla quintica polinomiale e su quella
+razionale. Le regressioni respingono lo scarto intermedio sulle
+quintiche e sulla sestica razionale e accettano le pelli entro
+`1e-6 mm` in entrambi i versi. La sestica razionale verifica
+anche gli offset di ±0,5 mm con normale che ruota di circa 7°.
+Il controllo con frazioni esatte e UBSan copre 14.365 coefficienti
+binomiali e tutti i 169 coefficienti di un prodotto di grado 168.
+Superate le quattro suite CTest di Spessore, riporto UV,
+limiti curva-superficie e Wrap. ForgeCAD Release Linux ricompilato.
+
+Il certificatore ricadeva sui cinque campioni per le copie
+B-spline trasformate. Il percorso di Spessore escludeva inoltre
+questi supporti ancora prima, durante il riconoscimento dei fori,
+e la lamina riflessa si fermava con l'errore di spigolo vivo.
+La prova continua riusa la base nativa e applica la trasformazione
+ai coefficienti centrati e alle derivate con aritmetica intervallare.
+Il prodotto vettoriale delle tangenti nel sistema finale mantiene
+il verso naturale anche dopo una riflessione. Per il supporto
+razionale la trasformazione agisce sulle componenti spaziali del
+numeratore e delle derivate omogenee.
+
+Le regressioni combinano riflessione, scala uniforme e traslazione
+su un supporto polinomiale e uno razionale. Nei due versi
+dello spessore accettano la pelle conforme e respingono lo scarto
+tra i campioni, a tolleranza di `1e-6 mm`. La prova riguarda la
+pelle risultante bicubica polinomiale nativa e i supporti
+B-spline non periodici già coperti. Il riconoscimento delle
+aperture accetta ora il supporto originale trasformato. La
+regressione completa a 2 mm su una lamina riflessa con un bordo
+UV cubico produce un solo solido a 23 facce, con tre aperture
+passanti e controlli topologici e geometrici superati. Passano
+quattro suite CTest del kernel. Eseguibile ForgeCAD Release Linux
+ricompilato con il riconoscimento e il certificatore aggiornati.
+
+Il ripristino dei fori richiede anche il limite continuo sul
+residuo fra il bordo 3D e il supporto percorso lungo la SP-curva.
+Prima il comando si fermava con un errore di cucitura su una
+lamina riflessa anche con una traccia sestica conforme. Il
+certificatore bordo/carrier ora copre tutti i gradi UV da uno
+a sei, con prodotti di grado massimo 39, anche con bordo
+cubico, traccia UV o supporto a pesi positivi. Il costo per
+intervallo e per campata cresce oltre il terzo grado entro il
+budget esistente. La costruzione privata del candidato conserva
+le famiglie precedenti. Le nuove tracce sono verificate nella
+parametrizzazione originale.
+
+Le prove mirate accettano le tracce razionali conformi di grado
+due, quattro, cinque e sei con un bordo cubico razionale e
+respingono le tracce perturbate. La lamina riflessa con un
+bordo UV sestico si ispessisce a 2 mm in un unico solido, conserva
+la traccia sestica sulle due pelli e mantiene le tre aperture
+passanti. Passano sette suite CTest, comprese Spessore, Cucitura,
+giunzioni e Wrap. Eseguibile ForgeCAD Release Linux ricompilato.
+
+Una riparametrizzazione frazionaria comune al bordo 3D e alla
+SP-curva lasciava invariata la loro coincidenza ma poteva
+esaurire le suddivisioni della prova di cucitura. Il residuo
+usava un massimo per il numeratore e un minimo indipendente
+per il denominatore. Il nuovo limite racchiude i rapporti
+fra coefficienti omogenei corrispondenti nella stessa base di
+Bernstein. Il calcolo per la selezione delle campate interseca
+anche i rapporti UV con gli inviluppi già provati. In assenza
+di coefficienti del denominatore strettamente positivi sul
+sottointervallo, resta disponibile la stima della campata attiva.
+
+Il riproduttore accetta lo stesso bordo riparametrizzato con
+rapporto di pesi estremi pari a `2^121`, anche su un supporto
+con più campate. La regressione respinge una deviazione
+concentrata vicino all'estremo, invisibile ai cinque campioni
+e superiore di oltre dieci volte alla tolleranza di
+`8e-8 mm`. I limiti di lavoro e la tolleranza restano quelli
+del chiamante. Passano sette suite CTest di Spessore, Cucitura,
+riporto UV, giunzioni, limiti curva-superficie e Wrap. ForgeCAD
+Release Linux ricompilato.
+
+Con campate del supporto che hanno polinomi diversi, una
+SP-curva razionale può attraversare la giunzione in un intervallo
+di parametro troppo stretto per la suddivisione a metà. Sul
+riproduttore conforme la bisezione si fermava alla profondità
+24, pur spendendo soltanto 50 e 98 unità di lavoro nei due versi.
+Il nuovo tentativo ricava dai pesi agli estremi una stima della
+lunghezza parametrica in cui la curva lascia l'estremo meno
+pesato. La stima sceglie il taglio. Entrambi gli intervalli
+devono ancora superare il controllo continuo, con la stessa
+tolleranza, profondità massima e dotazione di lavoro.
+
+Con due campate quadratiche distinte e una traccia razionale
+cubica, la prova raggiunge profondità 6 e usa 27 unità
+di lavoro in ciascun verso. La regressione certifica lo
+scarto entro `8e-8 mm` e respinge quello oltre il limite
+anche quando i cinque campioni non lo rilevano. Passano sette
+suite CTest mirate e ForgeCAD Release Linux è stato ricompilato.
+
+Una campata stretta poteva far esaurire la suddivisione
+anche per una SP-curva affine. Il suo polinomio veniva esteso
+all'intero intervallo di parametro, molto più largo della
+controimmagine della campata. Se quella prova è inconcludente,
+il kernel inverte con intervalli le coordinate affini con
+pendenza di segno dimostrato. Interseca i due limiti con
+l'intervallo corrente e verifica il bordo, i suoi pesi e
+la SP-curva sullo stesso intervallo ridotto. Scarta solo le
+controimmagini dimostrate vuote e conserva i contatti puntuali.
+Le sottrazioni esatte evitano di allargare inutilmente le
+campate nel verso di percorrenza inverso.
+
+Sul riproduttore con una campata di larghezza UV `2^-36`,
+la bisezione arrivava alla profondità 24 dopo 119 unità di
+lavoro e si fermava. Il ritaglio certifica in entrambi i versi
+con 5 unità di lavoro e senza suddividere il tratto. La regressione
+copre il bordo cubico polinomiale e razionale e respinge un
+rilievo oltre la tolleranza di `1e-6 mm` anche quando i cinque
+campioni lo mancano. Passano sette suite CTest del kernel e
+ForgeCAD Release Linux è stato ricompilato.
+
+Per le tracce UV non affini, il limite per campata usa le
+disuguaglianze di ciascuna coordinata, moltiplicate per il
+denominatore positivo nel caso razionale. L'inviluppo dei
+coefficienti Bernstein delimita i parametri compatibili con
+ciascuna disuguaglianza. Il loro intervallo comune racchiude
+tutti gli attraversamenti, anche quando il tratto torna sulla
+stessa campata. Il kernel restringe il parametro del bordo
+e della traccia prima di ripetere la verifica del residuo. Se
+l'intervallo resta troppo largo, la suddivisione separa i
+passaggi. Il lavoro dei restringimenti viene addebitato al
+budget esistente.
+
+Su una campata larga `2^-26` in UV, passano nei due versi
+una cubica polinomiale, una con due attraversamenti e una
+razionale. La prova termina a profondità zero o uno e usa
+da 12 a 33 unità di lavoro. La bisezione precedente arrivava
+a profondità 24 dopo 97–119 unità. La regressione respinge
+anche un rilievo oltre `1e-6 mm` soltanto al secondo passaggio,
+invisibile ai cinque campioni. Su questi riproduttori passa
+anche la larghezza `2^-27`. Con `2^-28` restano inconcludenti
+la razionale e la traccia con due attraversamenti. Verificati
+anche 23.760 punti con frazioni esatte per l'inclusione
+nell'inviluppo. Passano sette suite mirate del kernel. ForgeCAD
+Release Linux ricompilato.
+
+Su supporti polinomiali con campate molto strette, i grandi
+termini comuni dei poli si cancellavano troppo tardi nella
+composizione e allargavano il limite del residuo. La composizione
+ora usa la partizione di unità su ciascun asse. In omogenee la
+somma delle basi è la potenza del denominatore UV. Il contributo
+dei poli di riferimento si calcola con queste somme, mentre
+le basi della singola campata moltiplicano le differenze dei
+poli. Questo primo intervento riguardava i supporti polinomiali.
+
+La regressione a larghezza UV `2^-36` respingeva tutti e sei
+i casi conformi prima della correzione. Ora passano le tracce
+polinomiali a uno e due attraversamenti e la razionale, ciascuna
+nei due versi. Gli scarti oltre `1e-6 mm` restano respinti,
+anche se compaiono solo al secondo passaggio e sfuggono ai cinque
+campioni. La prova esplorativa sugli stessi casi passa anche a
+`2^-48`. A `2^-50` le tracce razionali e quelle con due
+attraversamenti restano inconcludenti in entrambi i versi.
+Passano sette suite CTest, comprese le verifiche di Cucitura,
+Wrap, booleane e Spessore con entrambi i casi Shower Head.
+ForgeCAD Release Linux ricompilato e mappa architetturale verificata.
+
+Per i supporti razionali si usa la stessa espansione anche
+per il denominatore del supporto. Si calcolano le differenze
+sulle coordinate omogenee e sui pesi originali. La positività
+del denominatore nella campata attiva continua a seguire
+dal minimo dei pesi originali. Nella regressione a larghezza
+UV `2^-36` la verifica precedente rifiutava il bordo conforme
+in entrambi i versi, con SP-curva cubica polinomiale e razionale.
+Le quattro combinazioni ora passano. Il controllo rifiuta anche
+un rilievo oltre `1e-6 mm` sulla campata attiva, verificato
+sulla traccia e invisibile ai cinque campioni. La prova
+esplorativa passa sullo stesso supporto anche a `2^-50`
+e su un supporto con pesi non separabili a `2^-36`.
+La variante in cui il fattore del peso lungo U passa da 5
+a 2 entro la campata larga `2^-36` restava inconcludente in
+tutti e quattro i casi conformi. L'identità algebrica è stata
+verificata con frazioni esatte su 4.096 componenti omogenee.
+Passano sette suite CTest, inclusi entrambi i casi Shower Head.
+ForgeCAD Release Linux ricompilato e mappa architetturale verificata.
+
+Sulla controimmagine ritagliata di una campata razionale,
+se il residuo diretto è inconcludente, il kernel prova a
+limitarlo sulle curve di controllo trasversali. Il punto
+della superficie è una combinazione convessa di queste curve
+sulla campata attiva. Le basi non negative dell'asse stretto,
+moltiplicate per i denominatori positivi delle curve, danno
+i coefficienti prima della normalizzazione. Se tutti i limiti
+rispettano la tolleranza, la combinazione la rispetta. Ogni
+curva usa aritmetica intervallare ed è addebitata al budget
+esistente. Se il limite non basta, resta la suddivisione.
+
+Il riproduttore con passaggio da 5 a 2 entro `2^-36` passa
+sia lungo U sia lungo V, con SP-curve polinomiali e razionali
+e nei due versi. Le otto perturbazioni oltre `1e-6 mm` restano
+respinte anche quando i cinque campioni le mancano. Il caso
+conforme usa da 14 a 16 unità di lavoro e le prove esplorative
+passano anche con larghezza UV `2^-50`. Con il passaggio di
+peso su entrambe le campate larghe `2^-36` e una traccia
+diagonale che le attraversa simultaneamente, il certificato
+restava inconcludente. Verificate con frazioni esatte 1.024
+combinazioni convesse nei due assi. Le due regressioni mirate
+passano con ASan, UBSan e LeakSanitizer sul modulo modificato.
+Passano sette suite CTest, inclusi entrambi i casi Shower Head.
+ForgeCAD Release Linux ricompilato e mappa architetturale verificata.
+
+Quando entrambe le direzioni della campata sono strette, anche
+la valutazione trasversale può amplificare gli arrotondamenti.
+Il nuovo tentativo usa l'inviluppo cartesiano dei poli attivi.
+Sulla campata il punto del supporto è una loro combinazione
+convessa, anche con pesi variabili positivi. Il kernel confronta
+quell'inviluppo con l'intervallo del bordo, conservando il
+rapporto tra numeratore e denominatore per i bordi razionali.
+Si usa il parametro ritagliato quando disponibile. Il tentativo
+è addebitato al budget esistente.
+
+Passano il riproduttore diagonale che attraversa le due campate
+larghe `2^-36` e il tratto interamente interno alla loro
+intersezione, con SP-curva polinomiale e razionale nei due
+versi. Il rilievo oltre `1e-6 mm` all'incrocio, invisibile
+ai cinque campioni sul bordo intero, resta respinto anche
+sul sottointervallo. Passano le prove esplorative con campate
+di larghezze diverse su una traccia obliqua e con due campate
+di larghezza `2^-46` sulla diagonale. A `2^-50` restava
+inconcludente il solo sottointervallo della traccia razionale
+nei due versi. Il calcolo con frazioni esatte conferma che i
+suoi estremi sono interni, con margini ai nodi di circa 4–6 ULP.
+Le 12 prove sui supporti razionali passano con ASan, UBSan
+e LeakSanitizer sul modulo modificato.
+Passano sette suite CTest, inclusi entrambi i casi Shower Head.
+ForgeCAD Release Linux ricompilato e mappa architetturale verificata.
+
+Il ritaglio di un tratto dipende da interpolazioni di intervalli.
+Quando il parametro è in `[0,1]`, gli estremi dell'interpolazione
+usano gli estremi corrispondenti dei due coefficienti. Il segno
+della pendenza sceglie un estremo del parametro per ciascun limite.
+La valutazione combina il prodotto e la somma in una FMA e
+arrotonda verso l'esterno. Le differenze della normalizzazione
+del parametro conservano gli scarti esatti quando rappresentabili.
+Le due operazioni servono anche all'estrazione delle campate
+spline. Per un intervallo del parametro esteso oltre `[0,1]`
+si usa l'aritmetica intervallare generale.
+
+Ora passa il sottointervallo razionale sulla diagonale a larghezza
+UV `2^-50` nei due versi. L'intervallo UV iniziale è più stretto
+e continua a includere le celle adiacenti in questo riproduttore.
+La verifica completa certifica il caso conforme e respinge
+il rilievo oltre `1e-6 mm`. Verificati con frazioni esatte
+128.000 vertici degli intervalli di interpolazione. Le 12 prove
+sui supporti razionali passano anche con Clang su Linux.
+Le 12 prove e la regressione sulla spline con nodi non serrati
+passano con ASan, UBSan e LeakSanitizer sul modulo modificato.
+A `2^-51` e `2^-52` alcuni tratti conformi restavano
+inconcludenti e il campione sul rilievo non misurava sempre
+uno scarto oltre tolleranza.
+Passano sette suite CTest, inclusi entrambi i casi Shower Head.
+ForgeCAD Release Linux ricompilato e mappa architetturale verificata.
+
+Quando la prova intervallare lascia una cella adiacente
+inconcludente, il confronto esatto può dimostrare che l'intero
+sottointervallo della SP-curva è strettamente da un lato del
+nodo. La valutazione polare di de Boor usa le espansioni
+binarie già disponibili e conserva il denominatore comune
+positivo. Il segno di ogni polo omogeneo rispetto al nodo
+deve concordare. Il contatto partecipa alla verifica della
+cella. Si tenta il confronto esatto entro il budget esistente,
+quando un coefficiente intervallare non ha già escluso la
+possibilità di separazione.
+
+Nello stress precedente alcuni intervalli inversi collassavano
+a un solo parametro rappresentabile. La nuova regressione usa
+estremi distinti, verificati con frazioni esatte. Passano il
+tratto razionale diretto a `2^-52` e quello inverso a
+`2^-51`. In entrambi i casi una superficie perturbata
+produce uno scarto oltre `1e-6 mm` confermato dalla
+valutazione analitica del rilievo, e il certificatore la respinge.
+Confrontate con frazioni esatte 512 sottocampate di grado
+1–6, inclusi contatti con il nodo. Coincidono i 339 segni
+dimostrati e 79 lati stretti restano inconcludenti. Passano
+18 prove sui predicati e sui supporti razionali con ASan,
+UBSan e LeakSanitizer. Passano nove suite CTest, inclusi
+entrambi i casi Shower Head. ForgeCAD Release Linux
+ricompilato e mappa architetturale verificata.
+
+Una traccia conforme poteva risultare fuori dal dominio quando un
+suo estremo coincideva con il bordo del supporto. Lo scarto in UV
+era dovuto all'arrotondamento verso l'esterno dell'intervallo.
+La selezione delle campate ora interseca tale intervallo con
+l'inviluppo dei poli della campata della SP-curva. I pesi positivi
+garantiscono questo secondo limite anche per le razionali.
+Il certificato mantiene la tolleranza originale e la verifica del
+residuo su tutta la traccia. La regressione usa un offset esatto
+di 1 mm e controlla anche un estremo spostato di `1e-8` in UV
+oltre il supporto e il sottointervallo valido della stessa curva.
+Il test falliva con il kernel precedente. Passano la regressione e
+quattro suite CTest, incluse Spessore con entrambi i casi Shower Head,
+validazione Offset, riporto delle curve UV e certificazione Wrap.
+ForgeCAD Release Linux ricompilato con il certificatore aggiornato.
+
+Il caso rettilineo obliquo usava intervalli arrotondati verso
+l'esterno anche quando prodotto e somma dell'estremo UV erano
+esatti. Ora i due coefficienti di Bernstein della retta mantengono
+un valore puntuale solo se entrambe le operazioni sono dimostrate
+esatte. Se il prodotto è esatto, il segno del residuo della somma
+determina da quale lato estendere l'intervallo. Negli altri casi una
+moltiplicazione-addizione fusa e l'arrotondamento verso l'esterno
+delimitano il valore reale.
+La regressione passa sui due lati del dominio, falliva prima
+della correzione e respinge anche un estremo appena fuori che il
+calcolo arrotondato fa coincidere con il bordo. Passano tre suite
+CTest su Spessore, riporto delle curve UV e certificazione Wrap.
+Build Release Linux ricompilata.
 
 ForgeCAD Release Linux ricompilato. Per le tracce polinomiali
 superate cinque suite CTest, inclusi Shower Head, il fondo curvo
@@ -660,6 +3216,20 @@ la costruzione prima del fit del bordo. Le verifiche sui trim e
 sul residuo bordo/carrier restano attive. Il
 [checkpoint successivo](#spessore-lungo-tracce-uv-oblique-e-curve)
 estende la prova alle rette oblique e alle spline polinomiali.
+
+Il calcolo del rettangolo isoparametrico espandeva per arrotondamento
+anche l'estremo variabile esattamente sul bordo del dominio. Il
+certificatore respingeva così un offset esatto di 1 mm. Ora la somma
+dell'origine e dello spostamento estende il limite solo dal lato
+indicato dall'errore di arrotondamento. La stessa aritmetica è usata
+per le rette oblique quando il prodotto è esatto. La regressione
+copre U e V, percorsi nei due versi e un parametro fisso sul bordo.
+Accetta gli estremi esatti e appena interni e respinge quelli
+appena esterni, anche quando il valore arrotondato è identico
+nei tre casi. Il confronto indipendente con frazioni esatte
+ha verificato l'intervallo su 24.004 somme binarie. Passano quattro
+suite CTest su Spessore, riporto UV, limiti delle curve sulla
+superficie e certificazione Wrap. Build Release Linux ricompilata.
 
 Nella prova sul fondo curvo con tre asole, tutti i dodici bordi
 isoparametrici sono verificati e le tre aperture sono preservate.
@@ -1156,13 +3726,13 @@ Il conteggio passa a **35 rilievi funzionali corretti**. Ai 34 del 17 novembre s
 
 Fonti aggiornate: [quadratura](review-k10-quadratura-2026-11-17.md), [fit finito](review-k10-mapping-fit-finiti-2026-11-17.md), [wrapper e perimetro attuale](review-k10-wrapper-curve-2026-11-17.md), [Mapping nonPlane](review-k10-mapping-nonplane-2026-11-17.md), [inversione periodica](review-k10-inversione-periodica-2026-11-17.md), [lunghezza delle estensioni](review-k10-estensione-lunghezza-2026-11-17.md).
 
-Già incluse nel perimetro riconosciuto: curve E cubiche e Q lineari/cubiche a pesi positivi variabili; carrier B-spline a pesi positivi, periodici o aperti, nativi o istanziati, entro i limiti di grado e di suddivisione; Trim E/Q e trasformazioni affini E fino al limite documentato 32. Non vanno rimessi nell’elenco generico «razionali, istanze e wrapper da implementare».
+Il certificatore bordo/carrier copre bordi cubici e SP-curve fino al sesto grado a pesi positivi variabili. I supporti sono B-spline non periodici di grado due o tre per asse, nativi o istanziati, con ritagli di bordo e SP-curva e trasformazioni affini del bordo fino al limite di 32 collegamenti. Il certificatore di mapping copre anche supporti periodici nelle famiglie documentate.
 
 ## Altri punti della review
 
 | Punto | Cosa rimane | Classificazione |
 | --- | --- | --- |
-| Pannelli e anteprime | Completare il confronto fra funzioni per patch/corpo completo, avvio manuale/automatico e riuso alla conferma; rendere esplicite le differenze giustificate dal costo. PRE1–9 e i runner già migrati coprono i rispettivi perimetri. PRE9 sincronizza pulsanti, picker e messaggi al cambio modalità in Proiezione. | Uniformazione residua; non una nuova lista di bug dimostrati. |
+| Pannelli e anteprime | Completare il confronto fra funzioni per patch/corpo completo, avvio manuale/automatico e riuso alla conferma; rendere esplicite le differenze giustificate dal costo. PRE1–9 e i runner già migrati coprono i rispettivi perimetri. PRE9 sincronizza pulsanti, picker e messaggi al cambio modalità in Proiezione. [Taglia ed Estendi](#anteprime-di-taglia-ed-estendi-contorni-uv-e-controlli-statici) verificano lo snapshot alla conferma. | Uniformazione residua; non una nuova lista di bug dimostrati. |
 | Stili e menu | Corretto UI11 in questo intervento: sottomenu cache e overflow ribbon usano CadMenu. Resta il confronto complessivo dei pannelli e degli altri stili, senza presumere altre regressioni. | Segnalazione concreta dell’utente; altre incoerenze richiedono riscontro prima di essere dichiarate bug. |
 | Memoria e GPU | Profilazione prolungata con apertura/chiusura di documenti, annullamenti e carichi GPU; verifica delle perdite dell’intera app. M1/M2 sono corretti e i sanitizer mirati non sostituiscono questa campagna. | Lacuna di verifica: nessun leak permanente dell’app dimostrato. |
 | Modellazione libera | Restano limitati ai casi verificati raccordi liberi, sformo generale, collasso dei raccordi nello svuotamento e alcune geometrie di contorno apparente. Le reti U/V sono Coons G0, non Gordon globale G1/G2. | Limiti funzionali generali, distinti dai riproduttori già corretti. |
@@ -1172,6 +3742,236 @@ Già incluse nel perimetro riconosciuto: curve E cubiche e Q lineari/cubiche a p
 Fonti: [pannelli e anteprime](review-preview-unification-2026-11-16.md), [UI9/UI10](review-ui-colori-api-2026-11-16.md), [memoria e copertura](code-review-2026-11-15.md#funzioni-orfane-e-memoria), [Supporto](supporto-booleana-2026-11-16.md), [booleane e tema](review-boolean-order-tabs-2026-11-17.md), [registro](../CLAUDE.md).
 
 La creazione di Booleana dal menu reale è verificata: una costruzione in anteprima, riuso alla conferma e ricalcolo dopo la modifica di un operando. Verificati anche Parallelepipedo e Scala; per Estrusione la promozione riguarda i casi a distanza con operandi espliciti. [Prove e genealogia](review-generale-2026-11-20.md#k103-aperture-di-spessore-e-conferma-della-booleana-21-novembre)
+
+### Unione dei corpi 3, 4 e 5 in Senza nome.prt
+
+La copia di diagnosi del 27 novembre (SHA-256 `22e46059…`) contiene
+Loft 6, Specchio 8 e Spostamento 10. I tre solidi superano i controlli
+geometrici. Loft 6 e Specchio 8 condividono una faccia piana con area
+positiva. Le facce interne vengono scartate correttamente. La cucitura
+del Loft divide però il contorno a `1,31e-6 mm` dal vertice del secondo
+corpo. La preparazione degli archi può fondere i due punti prima del
+montaggio degli spigoli.
+Il risultato aperto fa fallire la coppia in entrambi gli ordini.
+
+Se la costruzione dell'Unione resta aperta dopo aver trovato archi
+su supporti coincidenti, il kernel riparte dagli operandi originali.
+Nel secondo calcolo conserva i tagli distinti oltre la tolleranza
+della booleana ed esclude gli archi coincidenti dall'accorpamento
+usato per le intersezioni tangenti. Verifica anche gli incroci dei loop
+del risultato. Il recupero opera sulla geometria B-rep esistente.
+
+L'Unione del file originale completa la storia con un solido chiuso
+di otto facce, senza bordi liberi e con volume di 3458,2482815 mm³.
+La copia con la funzione Unione si riapre e riproduce la stessa B-rep
+rigenerando tutta la storia senza cache. È stata verificata anche una
+copia parametrica con rimozione delle facce interne e Cucitura a
+`1e-7 mm`. Il file sul Desktop è rimasto identico. La regressione
+sintetica fallisce con il kernel precedente. Ora passa nei due ordini
+e con uno e quattro thread, verificando anche volume e genealogia.
+Cinque suite mirate superate e ForgeCAD Release Linux ricompilato.
+
+### Massa e raccordi dopo Unione 12 in Senza nome.prt
+
+Il successivo documento del Desktop (SHA-256 `73256602…`) contiene
+quattro coppie di corrispondenze nel Loft 6 e le operazioni Unione 11
+e Unione 12. Il corpo finale ha dieci facce e 22 spigoli. Il ricalcolo
+senza cache riproduceva la stessa B-rep e lo stesso errore di quadratura.
+Il problema nasce già nel Loft 6. Una campata del bordo è larga
+`7,95e-8` in parametro. L'arrotondamento dell'inversione UV entra
+nella derivata del bordo attraverso il Jacobiano del supporto.
+
+Il kernel include questa sensibilità nel termine di arrotondamento
+della quadratura sulle B-spline con inversione UV. Sul corpo unito
+il calcolo predefinito restituisce 3458,2459739 mm³ e 1812,3029630 mm².
+Il budget relativo richiesto resta `1e-12`. Una regressione sintetica
+riproduce lo stesso errore precedente e verifica la misura sulle
+campate strette di un giunto analogo. Sul Loft 6 isolato la quadratura
+stretta resta inconcludente.
+
+Verificato R0,5 sui due archi semicircolari della testata verso
+X positivo (E20 e E21 della diagnosi) nella stessa operazione.
+Il risultato è un unico solido chiuso da 3455,7552242 mm³.
+Sull'arco E1 della testata opposta passa R0,5 disattivando la
+propagazione. L'altro arco E3 e i bordi longitudinali E11/E12
+restano aperti. I giunti tra facce tangenti non richiedono raccordo.
+La copia parametrica con R0,5 sui due archi conserva il Loft e le
+due Unioni, si riapre e rigenera senza cache la stessa B-rep.
+Verificati anche il raccordo locale E1 dal comando e le proprietà
+di massa prima e dopo il raccordo. ForgeCAD Release Linux
+ricompilato. Passano tre suite mirate e tredici test di massa,
+area e quadratura.
+
+### Raccordi longitudinali in Senza nome.prt
+
+Sullo stesso documento (SHA-256 `73256602…`) i due bordi
+raccordabili del Loft isolato fallivano dopo la seconda Unione. Il
+rifilo finale incontrava microspigoli sui giunti. Le due altre
+cuciture erano già tangenti. Una corrispondenza nel Loft era a
+0,0666287 mm dal vertice e altre erano spostate di pochi milionesimi
+di millimetro.
+
+Allineando ai quattro vertici esatti di ciascun profilo, la booleana
+falliva leggendo il jet del tratto adiacente all'estremo alto di una
+curva spline. Quando la direzione proiettata è nulla, il kernel rifà
+l'ordinamento angolare della sola faccia usando la derivata unilaterale
+interna ai tratti. Il recupero sistematico in entrambi i versi era
+regressivo sul caso delle campate strette e resta condizionato. La
+prova sintetica con il centro e una testata prima falliva in entrambi
+gli ordini e con la correzione produce un unico solido.
+
+La copia parametrica conserva i due profili e le due Unioni. I
+riferimenti del Loft sono riallineati ai vertici. Dopo Unione 12 il
+solido ha 10 facce e 16 spigoli. I quattro longitudinali accettano
+R0,5 e il raccordo si propaga anche sui semicerchi delle testate.
+Il risultato ha 18 facce e 32 spigoli, un'unica shell chiusa e volume
+3445,9462911 mm³. La copia è stata riaperta e ricalcolata senza cache
+confrontando la B-rep esatta con ForgeCAD Release ricompilato.
+Sui riferimenti iniziali è stato riprodotto il fallimento del
+raccordo anche con il nuovo kernel. I cinque gruppi di test mirati
+passano. L'originale sul Desktop è rimasto identico.
+
+### Snap dei punti di allineamento del Loft
+
+Il file corrente del Desktop (SHA-256 `35177474…`) usa una sola
+Unione con tre corpi. Quattro valori delle corrispondenze erano
+ancora a uno o due milionesimi di millimetro dai vertici, invisibili
+nell'arrotondamento del pannello. Lo snap del viewport cerca entro
+10 pixel gli estremi del profilo e gli angoli interni delle spline
+estratte sulla sola sezione in modifica. Registra la loro ascissa
+sulla geometria esatta e mostra un quadrato sul punto agganciato.
+Alt all'avvio del trascinamento esclude lo snap per quel gesto.
+Esc ripristina il valore di partenza.
+
+Sul documento reale i quattro drag hanno memorizzato esattamente
+`0,875` a sinistra e `0,375`, `0,875` e `0,5` a destra.
+La modifica di Loft 6 ha rigenerato Unione 11. Il volume è
+3458,2482585 mm³. Un solo raccordo da 0,5 mm sui quattro bordi
+longitudinali produce un unico solido valido da 3445,9462911 mm³.
+La copia risultante è stata riaperta e ricalcolata senza cache
+con la stessa B-rep. Passano le due suite dei controlli Loft e delle
+sezioni puntuali. Verificato il bypass con Alt anche sul file reale.
+ForgeCAD Release Linux ricompilato.
+
+### Propagazione tangente dello Smusso
+
+Il pannello espone «Propaga lungo i bordi tangenti» per distanza
+uguale, due distanze e distanza con angolo. L'opzione è attiva
+per impostazione predefinita. La chiave di anteprima e la costruzione
+usano la stessa impostazione, persistita nel flag già presente
+nel formato 58. Il kernel limita la catena alla selezione esplicita
+quando l'utente disattiva la propagazione.
+
+Su un prisma estruso con angoli arrotondati, lo smusso singolo
+di 0,5 mm toglie 0,875 mm³ con la propagazione disattivata e
+3,5471976 mm³ con la propagazione attiva. Con due distanze da
+0,5 e 0,3 mm toglie rispettivamente 0,525 e 2,1283185 mm³.
+Le quattro varianti superano il controllo topologico e geometrico.
+Passano tre regressioni mirate del kernel. Nel pannello reale, 114
+controlli superati su tre modalità, compresi aggiornamento
+dell'anteprima, conferma e rilettura del flag dal documento.
+ForgeCAD Release Linux ricompilato.
+
+Su «Senza nome.prt» (SHA-256 `15e1ddf6…`), lo smusso locale degli
+spigoli longitudinali di Loft 6 falliva dopo Unione 11. A ciascuna
+estremità i due fianchi incontrano due facce terminali distinte.
+Il kernel ora usa le due cuciture complanari per definire il piano
+di arresto, rifila lo smusso e conserva i tratti di cucitura fino al
+vertice originale. Le facce di chiusura riusano quei bordi con
+genealogia dichiarata. Il percorso riguarda gli spigoli convessi
+con propagazione disattivata. Le giunzioni lisce eventualmente
+incluse nella selezione non vengono trattate come spigoli da smussare.
+
+Sulla copia rigenerata del file, ciascuno dei quattro spigoli
+longitudinali accetta uno smusso simmetrico di 0,5 mm. La conferma
+simultanea dei quattro spigoli riesce con distanza uguale di 1 mm,
+con due distanze di 0,5 e 0,3 mm e con distanza di 0,5 mm e angolo
+di 35°. In tutti e tre i casi si ottiene un solido chiuso con 22 facce
+triangolabili e le quattro continuazioni curve sono conservate.
+Verificata la rilettura senza cache e la rigenerazione con lo stesso
+volume. Sette test mirati del kernel superati e Release Linux
+ricompilata. Il file originale è identico alla copia in ingresso.
+
+### Chiusura tangente dello Smusso
+
+Con la propagazione disattivata si può attivare «Chiusura tangente
+alle estremità». Il tratto selezionato conserva le quote nominali.
+Su un arco tangente fra un piano e un cilindro convesso, lo smusso
+prosegue fino alla stazione in cui la freccia dell'arco rispetto
+alla tangente iniziale uguaglia la distanza nominale sul piano.
+Sul tratto aggiunto le due larghezze si riducono con una cubica
+a derivata nulla agli estremi. Al termine i due contorni incontrano
+il bordo originale con la sua tangente e il resto dell'arco rimane
+disponibile. Funziona sia con piano comune sia con due fianchi
+suddivisi da una coppia di cuciture tangenti. Il kernel rifiuta
+gli archi troppo corti e le chiusure sovrapposte.
+
+Il pannello mantiene distinte propagazione a quota costante, arresto
+locale e chiusura tangente. La nuova scelta parte disattivata, entra
+nella chiave di anteprima e si salva nel formato 77. I documenti
+precedenti conservano la configurazione originale. Le tavole senza
+questa opzione mantengono l'impronta 76.
+
+Verifica geometrica su «Senza nome.prt» (SHA-256 `15e1ddf6…`).
+Quattro spigoli longitudinali insieme, distanza uguale 0,5 mm:
+un solido chiuso da 22 facce, senza rilievi topologici e interamente
+triangolabile. I giunti tra il tratto nominale e le chiusure hanno
+scarto nullo e differenza delle normali al centro sotto 0,000002°.
+Una regressione su una piastra arrotondata verifica al punto di
+chiusura la tangente di entrambi i contorni e del bordo residuo.
+Sette test mirati del kernel superati. Nel pannello reale Qt
+offscreen, avviare la chiusura sui quattro spigoli di Unione 11
+riesce con 0,5 mm, con 0,5 × 0,3 mm e con 0,5 mm a 35°. Per
+tutti e tre: un solido da 22 facce, anteprima, conferma e
+rigenerazione senza cache verificate. L'impronta delle tavole
+usa il formato 76 prima dell'aggiunta e il 77 quando la
+chiusura entra nella definizione. Originale intatto. Release
+Linux ricompilata. Passano i CTest di anteprima Smusso, lettura
+documento e tavole collegate. Il test multifoglio falliva anche
+con il formato 76: la fixture retrodatava l'intestazione della
+cache a 15 e lasciava il contatore introdotto dalla cache 19.
+La fixture ora verifica che il contatore delle feature soppresse
+sia zero e lo rimuove prima di scrivere la versione 15.
+L'intera prova multifoglio riesce in Qt offscreen con gli oggetti
+della Release, inclusi migrazione selettiva, impronte, revisioni,
+annullamenti e PDF. Il lettore di produzione è lo stesso.
+
+### Chiusura tangente su spline e raccordi
+
+Smusso e Raccordo costante condividono il calcolo della chiusura
+tangente. La misura nominale resta sullo spigolo selezionato.
+Sul tratto aggiunto la distanza o il raggio scende a zero con
+derivata nulla ai due estremi. Le sezioni generiche usano gli
+appoggi esatti, anche se il bordo tangente è una B-spline.
+Lo smusso generico risolve la distanza orientata verso l'interno
+del supporto, evitando il salto sull'altro lato dello spigolo.
+Nel raccordo il peso della sezione circolare usa le normali per
+evitare perdita di precisione a raggio quasi nullo.
+
+Per spline, rette tangenti e raccordi il tratto automatico
+ha lunghezza pari a quattro misure nominali, limitata al 45%
+del bordo adiacente. Lo smusso circolare piano/cilindro conserva
+la regola della freccia. Il punto di chiusura deve essere regolare
+con una tangente comune sui due lati. Il formato 78 salva anche
+l'opzione di Raccordo costante. Le impronte delle tavole
+continuano a usare 76 o 77 quando bastano a rappresentare
+la definizione.
+
+Le regressioni verificano raggio costante, smusso simmetrico e
+smusso a due distanze su un profilo con raccordi spline.
+Le due tracce e il bordo residuo condividono la tangente nel
+punto finale, e la quota nominale rimane sul tratto selezionato.
+Una prova aggiuntiva seleziona una parte di una spline e controlla
+le transizioni verso l'altra parte e la retta tangente.
+
+Sei regressioni mirate del kernel superate. Sul profilo spline
+importato da STEP, i pannelli reali in Qt offscreen confermano
+Raccordo costante e le tre modalità di Smusso. Ciascun risultato
+è un unico solido, con anteprima, salvataggio FCAD78 e
+rigenerazione senza cache verificati. Su «Senza nome.prt»,
+stadio Unione 11, Raccordo a raggio 0,4 mm sui quattro
+longitudinali verificato con lo stesso flusso. Release Linux
+ricompilata e mappa aggiornata.
 
 ## Punti da non considerare ancora da correggere
 

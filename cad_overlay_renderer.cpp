@@ -4,8 +4,27 @@
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
 #include <cstddef>
+#include <limits>
 
 namespace ForgeCad {
+namespace {
+GLushort nativeLineWidthMax() {
+    auto *context = QOpenGLContext::currentContext();
+    auto *gl = context->functions();
+    if (!context->isOpenGLES() && context->format().majorVersion() >= 3) {
+        GLint flags = 0;
+        gl->glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+        // Il range puo' includere 2 anche se il profilo forward compatible lo rifiuta.
+        if (flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT) return 1;
+    }
+
+    GLfloat range[] = {1.0f, 1.0f};
+    gl->glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, range);
+    // Le linee aliased usano larghezze intere, con 1 sempre disponibile.
+    return GLushort(qBound(1.0f, range[1], float(std::numeric_limits<GLushort>::max())));
+}
+}
+
 void OverlayRenderer::clear() {
     if (array_.isCreated()) array_.destroy();
     if (texturedArray_.isCreated()) texturedArray_.destroy();
@@ -14,12 +33,14 @@ void OverlayRenderer::clear() {
     wideShader_.reset();
     tried_ = false;
     triedWide_ = false;
+    nativeLineWidthMax_ = 1;
 }
 
 bool OverlayRenderer::ensureReady() {
     if (tried_) return shader_ && array_.isCreated() && buffer_.isCreated();
     tried_ = true;
     if (!QOpenGLContext::currentContext()) return false;
+    nativeLineWidthMax_ = nativeLineWidthMax();
     shader_ = std::make_unique<QOpenGLShaderProgram>();
     static const char *vertex = R"(
 #version 330 core
@@ -201,15 +222,23 @@ void OverlayRenderer::draw(GLenum primitive, const QVector<QVector3D> &positions
 
 void OverlayRenderer::drawWideLineStrip(const QVector<QVector3D> &positions, const QVector4D &color,
                                         float widthPixels) {
-    if (positions.size() < 2) return;
-    if (!ensureWideReady()) {
-        glLineWidth(widthPixels);
-        draw(GL_LINE_STRIP, positions, color);
-        return;
-    }
     QVector<OverlayVertex> vertices;
     vertices.reserve(positions.size());
     for (const QVector3D &position : positions) vertices.push_back({position, color});
+    drawWideLines(GL_LINE_STRIP, vertices, widthPixels);
+}
+
+void OverlayRenderer::drawWideLines(GLenum primitive, const QVector<OverlayVertex> &vertices, float widthPixels) {
+    if (vertices.size() < 2 || !QOpenGLContext::currentContext() || !ensureReady()) return;
+    const float nativeWidth = qBound(1.0f, widthPixels, float(nativeLineWidthMax_));
+    if ((primitive == GL_LINES && widthPixels == nativeWidth) || !ensureWideReady()) {
+        GLfloat previousWidth = 1.0f;
+        glGetFloatv(GL_LINE_WIDTH, &previousWidth);
+        glLineWidth(nativeWidth);
+        draw(primitive, vertices);
+        glLineWidth(previousWidth);
+        return;
+    }
     GLint viewport[4] = {0, 0, 1, 1};
     glGetIntegerv(GL_VIEWPORT, viewport);
     wideShader_->bind();
@@ -222,7 +251,7 @@ void OverlayRenderer::drawWideLineStrip(const QVector<QVector3D> &positions, con
     buffer_.bind();
     buffer_.setUsagePattern(QOpenGLBuffer::DynamicDraw);
     buffer_.allocate(vertices.constData(), int(vertices.size() * sizeof(OverlayVertex)));
-    QOpenGLContext::currentContext()->functions()->glDrawArrays(GL_LINE_STRIP, 0, vertices.size());
+    QOpenGLContext::currentContext()->functions()->glDrawArrays(primitive, 0, vertices.size());
     buffer_.release();
     wideShader_->release();
 }

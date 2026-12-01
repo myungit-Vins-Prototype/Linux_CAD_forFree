@@ -112,8 +112,14 @@ struct Piece {
         const Vec3 d = curve->derivative(t);
         return forward ? d : -d;
     }
-    Vec3 startTangent() const { return tangentAt(forward ? range.lo : range.hi); }
-    Vec3 endTangent() const { return tangentAt(forward ? range.hi : range.lo); }
+    Vec3 upperTangent(bool useInteriorTangents) const {
+        if (!useInteriorTangents) return curve->derivative(range.hi);
+        Vec3 jet[2];
+        curve->evaluateLeft(range.hi, 1, jet);
+        return jet[1];
+    }
+    Vec3 startTangent(bool useInteriorTangents) const { return forward ? curve->derivative(range.lo) : -upperTangent(useInteriorTangents); }
+    Vec3 endTangent(bool useInteriorTangents) const { return forward ? upperTangent(useInteriorTangents) : -curve->derivative(range.lo); }
     // Punto a una frazione del tratto dall'inizio, nel verso di percorrenza.
     Vec3 pointAt(double fraction) const {
         return curve->point(forward ? range.lo + fraction * range.length() : range.hi - fraction * range.length());
@@ -135,6 +141,8 @@ struct Piece {
         return p;
     }
 };
+
+struct UndefinedBoundaryDirection {};
 
 enum class Location { In, Out, OnSame, OnOpposite };
 
@@ -242,13 +250,14 @@ private:
     std::vector<Node> nodes_;
 };
 
+enum class BooleanPass { Standard, BoundarySubstitution, PreserveCoincidentEnds };
+
 class BooleanBuilder {
 public:
     BooleanBuilder(const Body &a, const Body &b, BooleanOperation operation, const BooleanOptions &options,
-                   bool enableBoundary = false)
-        : operation_(operation), tolerance_(options.tolerance), unify_(options.unifySameDomain), threads_(options.threads),
-          refineToolFaceBounds_(options.refineToolFaceBounds && operation == BooleanOperation::Subtract) {
-        enableBoundary_ = enableBoundary;
+                   BooleanPass pass = BooleanPass::Standard)
+        : pass_(pass), operation_(operation), tolerance_(options.tolerance), unify_(options.unifySameDomain),
+          threads_(options.threads), refineToolFaceBounds_(options.refineToolFaceBounds && operation == BooleanOperation::Subtract) {
         bodies_[0] = a;
         bodies_[1] = b;
         Box all;
@@ -282,6 +291,7 @@ public:
 
     Body run(BodyHistory *history);
     bool usedBoundarySubstitution() const { return usedBoundary_; }
+    bool failedCoincidentAssembly() const { return failedCoincidentAssembly_; }
     Body clipFace(bool positive, BodyHistory *history);
     Body adjacentRun(BodyHistory *history) { adjacentOnly_ = true; return run(history); }
     std::vector<BodySectionCurve> section(bool preserveFacePairs = false);
@@ -298,8 +308,12 @@ private:
     // I contatti di area sono su carrier coincidenti: nessun attraversamento
     // trasversale va ricercato sui supporti estesi fuori dalle facce.
     bool adjacentOnly_ = false;
-    bool enableBoundary_ = false;
+    BooleanPass pass_;
     bool usedBoundary_ = false;
+    bool failedCoincidentAssembly_ = false;
+    double splitEndpointTolerance() const {
+        return pass_ == BooleanPass::PreserveCoincidentEnds ? tolerance_ : 2.0 * tolerance_;
+    }
     unsigned workers(std::size_t count) const {
         // I piccoli lavori fra piani non ammortizzano il lancio dei thread.
         // Le richieste esplicite e le superfici curve conservano il parallelismo.
@@ -353,7 +367,7 @@ private:
     std::vector<Interval> splitRange(const Curve<3> &curve, const Interval &range, std::vector<double> parameters) const;
     std::vector<Interval> splitAtPoints(const Curve<3> &curve, const Interval &range) const;
     std::vector<SubFace> buildSubFaces(int k, FaceId f, const std::vector<Piece> &cuts) const;
-    std::vector<SubFace> buildSubFacesOnce(int k, FaceId f, const std::vector<Piece> &cuts, int polygonSamples) const;
+    std::vector<SubFace> buildSubFacesOnce(int k, FaceId f, const std::vector<Piece> &cuts, int polygonSamples, bool useInteriorTangents = false) const;
     void finishCycle(const Surface &surface, bool sense, Cycle &cycle, int polygonSamples) const;
     bool insideSubFace(const SubFace &subFace, const Vec2 &uv) const;
     Location classify(const SubFace &subFace, const SolidClassifier &other, std::vector<FaceId> *coincidentFaces = nullptr) const;
@@ -412,8 +426,11 @@ std::vector<Interval> BooleanBuilder::splitRange(const Curve<3> &curve, const In
     std::sort(parameters.begin(), parameters.end());
     // Stesso punto se anche la curva tra i due parametri resta li' (una curva
     // che torna nello stesso punto dopo un giro va divisa in entrambi).
+    const double endpointTolerance = splitEndpointTolerance();
     auto samePoint = [&](double s, double t) {
-        return distance(curve.point(s), curve.point(t)) <= 2.0 * tolerance_ && distance(curve.point(0.5 * (s + t)), curve.point(s)) <= 2.0 * tolerance_;
+        const Vec3 origin = curve.point(s);
+        return distance(origin, curve.point(t)) <= endpointTolerance
+            && distance(origin, curve.point(0.5 * (s + t))) <= endpointTolerance;
     };
     std::vector<double> unique;
     for (double t : parameters)
@@ -512,7 +529,7 @@ void BooleanBuilder::pairArcs(FaceId fa, FaceId fb, PairResult &out, bool includ
                 for (const CurveCurvePoint &p :
                      intersectCurves(*planar, range, *bp.fin(f).pcurve, edge.range, tolerance_).points) {
                     parameters.push_back(p.s);
-                    if (enableBoundary_ && anchorBudget && curve->type() == CurveType::Line &&
+                    if (pass_ == BooleanPass::BoundarySubstitution && anchorBudget && curve->type() == CurveType::Line &&
                         edge.curve->type() == CurveType::Ellipse) {
                         if (boundaryAnchors.size() == 4096) {
                             boundaryAnchors.clear();
@@ -986,12 +1003,13 @@ void BooleanBuilder::coincidentArcs(FaceId fa, FaceId fb, PairResult &out, bool 
 std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const Interval &range) const {
     const Box box = curveBox(curve, range).padded(tolerance_);
     const Vec3 a = curve.point(range.lo), b = curve.point(range.hi);
+    const double endpointTolerance = splitEndpointTolerance();
     std::vector<double> parameters;
     for (const Vec3 &x : vertexPoints_) {
         cancellationPoint();
         bool inBox = true;
         for (int i = 0; i < 3; ++i) inBox = inBox && x[i] >= box.lo[i] && x[i] <= box.hi[i];
-        if (!inBox || distance(x, a) <= 2.0 * tolerance_ || distance(x, b) <= 2.0 * tolerance_) continue;
+        if (!inBox || distance(x, a) <= endpointTolerance || distance(x, b) <= endpointTolerance) continue;
         // Per dividere basta sapere se esiste una proiezione entro tolleranza.
         // Scartare prima i tratti lontani evita di cercarne inutilmente il
         // minimo globale. Per i candidati vicini resta la proiezione originale,
@@ -1006,7 +1024,8 @@ std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const
     double start = range.lo;
     for (double t : parameters) {
         cancellationPoint();
-        if (distance(curve.point(t), curve.point(start)) <= 2.0 * tolerance_ || distance(curve.point(t), b) <= 2.0 * tolerance_) continue;
+        const Vec3 point = curve.point(t);
+        if (distance(point, curve.point(start)) <= endpointTolerance || distance(point, b) <= endpointTolerance) continue;
         result.push_back({start, t});
         start = t;
     }
@@ -1221,7 +1240,15 @@ std::vector<SubFace> BooleanBuilder::buildSubFaces(int k, FaceId f, const std::v
     for (int samples : {24, 96, 384, 1536}) {
         cancellationPoint();
         try {
-            auto result = buildSubFacesOnce(k, f, cuts, samples);
+            auto result = [&] {
+                try {
+                    return buildSubFacesOnce(k, f, cuts, samples);
+                } catch (const UndefinedBoundaryDirection &) {
+                    // Al limite superiore di un trim il jet usuale può
+                    // appartenere alla campata successiva ed essere nullo.
+                    return buildSubFacesOnce(k, f, cuts, samples, true);
+                }
+            }();
             if (recordHistory_ && result.size() == 1) {
                 // Il bordo resta esattamente quello originale: identita' degli
                 // edge, verso e intervalli noti durante il taglio, senza
@@ -1248,7 +1275,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFaces(int k, FaceId f, const std::v
     return {};
 }
 
-std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const std::vector<Piece> &cuts, int polygonSamples) const {
+std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const std::vector<Piece> &cuts, int polygonSamples, bool useInteriorTangents) const {
     const Body &body = bodies_[k];
     const Face &face = body.face(f);
     const Surface &surface = *face.surface;
@@ -1380,13 +1407,15 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
         if (outgoing[v].empty()) continue;
         const Vec3 toward = halfEdges[outgoing[v].front()].pointAt(0.01);
         normals[v] = faceNormal(surface, face.sense, nodes[v], tolerance_, &toward);
-        references[v] = normalized(project(halfEdges[outgoing[v].front()].startTangent(), normals[v]));
+        const Vec3 reference = project(halfEdges[outgoing[v].front()].startTangent(useInteriorTangents), normals[v]);
+        if (!useInteriorTangents && squaredNorm(reference) == 0.0) throw UndefinedBoundaryDirection{};
+        references[v] = normalized(reference);
         // Direzioni uscenti e (girate) entranti dal bordo: se due coincidono (tratti
         // tangenti nel nodo) l'ordine si decide con le corde.
         std::vector<double> angles;
-        for (int h : outgoing[v]) angles.push_back(angleOf(int(v), halfEdges[h].startTangent()));
+        for (int h : outgoing[v]) angles.push_back(angleOf(int(v), halfEdges[h].startTangent(useInteriorTangents)));
         for (std::size_t h = 0; h < count; ++h)  // i tagli entranti hanno il gemello tra gli uscenti
-            if (to[h] == int(v) && !halfEdges[h].cut) angles.push_back(angleOf(int(v), -halfEdges[h].endTangent()));
+            if (to[h] == int(v) && !halfEdges[h].cut) angles.push_back(angleOf(int(v), -halfEdges[h].endTangent(useInteriorTangents)));
         for (std::size_t i = 0; i < angles.size(); ++i)
             for (std::size_t j = i + 1; j < angles.size(); ++j) {
                 const double gap = std::fabs(std::remainder(angles[i] - angles[j], kTwoPi));
@@ -1419,12 +1448,12 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
         }
     auto startDirection = [&](int h) {
         const Piece &piece = halfEdges[h];
-        if (!useChords[from[h]]) return piece.startTangent();
+        if (!useChords[from[h]]) return piece.startTangent(useInteriorTangents);
         return piece.pointAt(reach[from[h]] / lengths[h]) - piece.start();
     };
     auto endDirection = [&](int h) {
         const Piece &piece = halfEdges[h];
-        if (!useChords[to[h]]) return -piece.endTangent();
+        if (!useChords[to[h]]) return -piece.endTangent(useInteriorTangents);
         return piece.pointAt(1.0 - reach[to[h]] / lengths[h]) - piece.end();
     };
     for (std::size_t h = 0; h < count; ++h) startAngle[h] = angleOf(from[h], startDirection(int(h)));
@@ -2340,7 +2369,7 @@ void BooleanBuilder::collectCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
             const PointLocation locations[2]={in0,in1};
             bool substituted = false;
             for (int boundary = 0; boundary < 2; ++boundary)
-                if (enableBoundary_ && locations[boundary] == PointLocation::Boundary &&
+                if (pass_ == BooleanPass::BoundarySubstitution && locations[boundary] == PointLocation::Boundary &&
                     locations[1 - boundary] == PointLocation::Inside) {
                     std::vector<Piece> chain;
                     if (boundaryChain(arc, range, boundary, chain)) {
@@ -2432,6 +2461,9 @@ void BooleanBuilder::snapNearEnds() {
     for (std::size_t i = 0; i < n; ++i) {
         cancellationPoint();
         const Arc &arc = arcs_[i];
+        // I bordi di appoggi coincidenti possono contenere suddivisioni reali
+        // fra vertici separati di poco piu' della tolleranza di unione.
+        if (pass_ == BooleanPass::PreserveCoincidentEnds && arc.coplanar) continue;
         ends.push_back({i, false, arc.loTolerance > 0.0 ? arc.loPoint : arc.curve->point(arc.range.lo)});
         ends.push_back({i, true, arc.hiTolerance > 0.0 ? arc.hiPoint : arc.curve->point(arc.range.hi)});
     }
@@ -3053,6 +3085,8 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     try {
         result = sheetResult ? Body::buildSheet(vertices, edges, faces) : Body::build(vertices, edges, faces);
     } catch (const std::invalid_argument &error) {
+        failedCoincidentAssembly_ = !sheetResult && operation_ == BooleanOperation::Unite
+            && std::any_of(arcs_.begin(), arcs_.end(), [](const Arc &arc) { return arc.coplanar; });
         throw std::domain_error(std::string("booleanOperation: risultato non chiuso (") + error.what() + ")");
     }
     // Il mapping nasce dalla fin realmente montata. Body::build conserva
@@ -3201,7 +3235,7 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     }
     installBoundaryPCurves(result);
     tolerantEnds(result);
-    const std::vector<CheckIssue> issues = checkBody(result);
+    const std::vector<CheckIssue> issues = checkBody(result, {true, pass_ == BooleanPass::PreserveCoincidentEnds});
     if (!issues.empty())
         throw std::domain_error("booleanOperation: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     if (history) *history = std::move(declared);
@@ -3219,21 +3253,23 @@ std::vector<BodySectionCurve> bodySectionCurvesWithOrigins(const Body &a, const 
 }
 
 Body booleanOperation(const Body &a, const Body &b, BooleanOperation operation, const BooleanOptions &options, BodyHistory *history) {
-    if (history) *history = BodyHistory();
-    BooleanBuilder builder(a, b, operation, options, true);
-    try {
-        return builder.run(history);
-    } catch (const OperationCancelled &) {
-        throw;
-    } catch (const std::domain_error &) {
-        if (!builder.usedBoundarySubstitution())
+    BooleanPass pass = BooleanPass::BoundarySubstitution;
+    for (;;) {
+        if (history) *history = BodyHistory();
+        BooleanBuilder builder(a, b, operation, options, pass);
+        try {
+            return builder.run(history);
+        } catch (const OperationCancelled &) {
             throw;
-        // La sostituzione e' transazionale: se l'output reale non conserva il
-        // certificato, riprova il percorso precedente su nuove copie, con le
-        // medesime opzioni. Cancellazioni e logic_error non sono recuperati.
-        if (history)
-            *history = BodyHistory();
-        return BooleanBuilder(a, b, operation, options).run(history);
+        } catch (const std::domain_error &) {
+            // Ogni prova ricostruisce l'output e la genealogia dagli operandi originali.
+            if (pass == BooleanPass::BoundarySubstitution && builder.usedBoundarySubstitution())
+                pass = BooleanPass::Standard;
+            else if (pass != BooleanPass::PreserveCoincidentEnds && builder.failedCoincidentAssembly())
+                pass = BooleanPass::PreserveCoincidentEnds;
+            else
+                throw;
+        }
     }
 }
 

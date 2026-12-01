@@ -431,7 +431,7 @@ QToolButton *FunctionDialogPanel::createDockButton(QWidget *parent) {
     button->setFocusPolicy(Qt::NoFocus);
     button->setToolTip(QStringLiteral("Aggancio e altezza del pannello"));
     button->setPopupMode(QToolButton::InstantPopup);
-    auto *menu = new QMenu(button);
+    auto *menu = new CadMenu(button);
     auto *group = new QActionGroup(menu);
     const QStringList labels{QStringLiteral("Pannello libero"), QStringLiteral("Aggancia a sinistra"), QStringLiteral("Aggancia a destra")};
     const QStringList names{"functionPanelDockFree", "functionPanelDockLeft", "functionPanelDockRight"};

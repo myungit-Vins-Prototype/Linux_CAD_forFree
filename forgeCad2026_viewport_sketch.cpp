@@ -1,3 +1,5 @@
+#include "cad_datum.h"
+#include "fk_precision.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_geometry_refs.h"
 #include "cad_ellipse.h"
@@ -1373,8 +1375,6 @@ bool CadViewport::spatialPointAt(const QPoint &position,SpatialPoint &point,bool
     if(!std::isfinite(norm(q)))return false;
     point={q.x(),q.y(),q.z()};return true;
 }
-
-bool CadViewport::constraintsVisible() const { return constraintsVisible_; }
 
 void CadViewport::setConstraintPanelCallback(std::function<void()> callback) { constraintPanelCallback_ = std::move(callback); }
 
@@ -3504,9 +3504,12 @@ bool CadViewport::allowedSketchReference(const GeometryRef &ref) const {
     if (!body && !sourceSketch) return true;
     const int source = ForgeCad::sketchReferenceSourceIndex(ref, sketches_, extrusions_);
     if (source < 0 || (sourceSketch && source == activeSketch_)) return false;
+    // A derived pattern body shares the parent's story step. Only the
+    // ordering check uses the parent; the reference keeps the derived body.
+    const int storySource = sourceSketch ? source : ForgeCad::patternSourceIndex(extrusions_, source);
     for (const auto &step : ForgeCad::modelStory(sketches_, extrusions_)) {
         if (step.sketch && step.index == activeSketch_) return false;
-        if (step.sketch == sourceSketch && step.index == source) return true;
+        if (step.sketch == sourceSketch && step.index == storySource) return true;
     }
     return false;
 }
@@ -3585,4 +3588,302 @@ void CadViewport::pruneActiveSketchReferences(bool keepSelection) {
     sketchHover_ = {}; dimensionHover_ = {}; dimensionPreviewValid_ = false;
     selectedConstraints_.clear(); constraintHover_ = -1;
     sketchReferenceCacheValid_ = false; sceneBoundsDirty_ = true;
+}
+
+namespace {
+QVector3D bridgeDisplayPoint(const ForgeCad::Kernel::Vec3 &p) {
+    return QVector3D(float(p.x()), float(p.y()), float(p.z()));
+}
+}
+
+void CadViewport::setSpatialBridgeSources(const ForgeCad::SpatialBridgeSources *sources, bool vertexAtEnd,
+                                         const std::optional<SpatialBridgeEnd> &vertex, int owner) {
+    using namespace ForgeCad;
+    spatialBridgePicking_ = sources != nullptr;
+    spatialBridgeVertexAtEnd_ = vertexAtEnd;
+    spatialBridgeSources_ = sources ? *sources : SpatialBridgeSources{};
+    spatialBridgeVertex_.reset();
+    if (sources && vertex) {
+        std::array<Kernel::Vec3, 3> jet;
+        if (spatialBridgeJet(*vertex, owner, sketches_, extrusions_, *sources, jet)) {
+            const auto &ref = vertex->source;
+            Kernel::VertexId id;
+            if (ref.kind == 3 && ref.index >= 0 && ref.index < extrusions_.size()) {
+                const auto &body = extrusions_.at(ref.index).forgeBody;
+                if (body) id = resolveVertexReference(*body, ref.point, std::numeric_limits<double>::max());
+            }
+            spatialBridgeVertex_ = SpatialBridgeVertex{ref, jet[0], id};
+        }
+    }
+    update();
+}
+
+QVector<QVector3D> CadViewport::spatialBridgeReferenceTrace(const SpatialBridgeEnd &end, int owner,
+    const ForgeCad::SpatialBridgeSources &sources) const {
+    if (!ForgeCad::spatialBridgeUsesCurve(end)) return {};
+    std::vector<ForgeCad::Kernel::PathSegment> path;
+    if (!ForgeCad::spatialBridgePath(end, owner, sketches_, extrusions_, sources, path)
+        || end.piece < 0 || std::size_t(end.piece) >= path.size()) return {};
+    const auto &piece = path[end.piece];
+    QVector<QVector3D> points;
+    constexpr int segments = 64;
+    points.reserve(segments + 1);
+    for (int i = 0; i <= segments; ++i) {
+        const double t = i == segments ? piece.range.hi
+            : std::fma(double(i) / segments, piece.range.length(), piece.range.lo);
+        points.append(bridgeDisplayPoint(piece.curve->point(t)));
+    }
+    return points;
+}
+
+void CadViewport::setSpatialBridgeReferences(const SpatialBridge *bridge, int owner,
+    const ForgeCad::SpatialBridgeSources &sources) {
+    for (int i = 0; i < 2; ++i)
+        spatialBridgeReferences_[i] = bridge ? spatialBridgeReferenceTrace((*bridge)[i], owner, sources)
+                                            : QVector<QVector3D>{};
+    update();
+}
+
+double CadViewport::spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &piece,
+                                                QPointF cursor, double &distance, bool snap) const {
+    constexpr int divisions = 32;
+    const auto distanceAt = [&](double fraction) {
+        const double t = fraction == 1. ? piece.range.hi : std::fma(fraction, piece.range.length(), piece.range.lo);
+        return QLineF(projectWorldPoint(bridgeDisplayPoint(piece.curve->point(t))), cursor).length();
+    };
+    double position = 0.;
+    distance = distanceAt(0.);
+    const double atEnd = distanceAt(1.);
+    if (atEnd < distance) { position = 1.; distance = atEnd; }
+    const double nodeDistance = distance;
+    const double nodePosition = position;
+    for (int i = 1; i < divisions; ++i) {
+        const double fraction = double(i) / divisions;
+        const double d = distanceAt(fraction);
+        if (d < distance) { distance = d; position = fraction; }
+    }
+    double lo = std::max(0., position - 1. / divisions);
+    double hi = std::min(1., position + 1. / divisions);
+    for (int i = 0; i < 18; ++i) {
+        const double a = lo + (hi - lo) / 3., b = hi - (hi - lo) / 3.;
+        if (distanceAt(a) < distanceAt(b)) hi = b;
+        else lo = a;
+    }
+    const double interior = (lo + hi) / 2.;
+    const double d = distanceAt(interior);
+    if (d < distance) { distance = d; position = interior; }
+    if (snap && nodeDistance < 7. && nodeDistance <= distance + 4.) {
+        distance = nodeDistance;
+        return nodePosition;
+    }
+    return position;
+}
+
+bool CadViewport::pickLocalSpatialBridge(const QPoint &position, GeometryRef &ref) const {
+    if (!spatialBridgePicking_) return false;
+    const bool nodes = refPickRoles_ & ForgeCad::DatumRolePoint;
+    double best = nodes ? 10. : 8.;
+    bool found = false;
+    const auto offer = [&](double distance, int id, int node) {
+        if (distance > best || (distance == best && (!found || id >= ref.index))) return;
+        found = true;
+        best = distance;
+        ref = {};
+        ref.index = id;
+        ref.element.point = node;
+    };
+    for (auto it = spatialBridgeSources_.cbegin(); it != spatialBridgeSources_.cend(); ++it) {
+        if (nodes) {
+            for (int i = 0; i < it->nodes.size(); ++i) {
+                const auto &p = it->nodes[i];
+                offer(QLineF(projectWorldPoint(QVector3D(float(p.x), float(p.y), float(p.z))), position).length(),
+                      it.key(), i);
+            }
+        } else if (it->curve) {
+            double d;
+            spatialBridgeParameter({it->curve, it->curve->domain()}, position, d, false);
+            if (d <= best && spatialBridgeVertex_) {
+                GeometryRef candidate;
+                candidate.index = it.key();
+                SpatialBridgeEnd end;
+                if (!spatialBridgeEndFromPickAt(candidate, refPickOwner_, false, position, end, nullptr)) continue;
+            }
+            offer(d, it.key(), -1);
+        }
+    }
+    return found;
+}
+
+bool CadViewport::spatialBridgeEndFromPick(const GeometryRef &ref, int owner, bool snap,
+                                           SpatialBridgeEnd &end, QString *error) const {
+    return spatialBridgeEndFromPickAt(ref, owner, snap, lastMousePosition_, end, error);
+}
+
+bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, bool snap, QPointF cursor,
+                                             SpatialBridgeEnd &end, QString *error) const {
+    using namespace ForgeCad;
+    if (ref.kind < 0) {
+        if (!spatialBridgeSources_.contains(ref.index)) return false;
+        end.localCurve = ref.index;
+        end.localNode = ref.element.point;
+        end.source = {};
+    } else {
+        end.source = ref;
+        end.localCurve = 0;
+        end.localNode = -1;
+    }
+    end.piece = 0;
+    end.position = 0.;
+    end.tangent = spatialBridgeUsesCurve(end);
+    end.curvature = false;
+    end.reverse = false;
+    if (!end.tangent) return validSpatialBridgeEnd(end);
+    std::vector<Kernel::PathSegment> path;
+    if (!spatialBridgePath(end, owner, sketches_, extrusions_, spatialBridgeSources_, path, error)) return false;
+    // A B-rep vertex is incident only to edges of the same body that actually
+    // use it. Coincident vertices of unrelated edges must not steal the pick.
+    const auto &anchor = spatialBridgeVertex_;
+    int topologicalEnd = -1;
+    if (anchor && anchor->source.kind == 3) {
+        if (ref.kind != 4 || anchor->source.index != ref.index || ref.index < 0 || ref.index >= extrusions_.size()
+            || !anchor->bodyVertex.valid()) return false;
+        const auto &body = extrusions_.at(ref.index).forgeBody;
+        if (!body) return false;
+        const auto edge = resolveEdgeReference(*body, ref.point, std::numeric_limits<double>::max());
+        if (!edge.valid()) return false;
+        if (body->edgeStart(edge) == anchor->bodyVertex) topologicalEnd = 0;
+        else if (body->edgeEnd(edge) == anchor->bodyVertex) topologicalEnd = 1;
+        else return false;
+    }
+
+    double best = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < int(path.size()); ++i) {
+        const auto &piece = path[i];
+        const auto start = piece.curve->point(piece.range.lo);
+        const auto finish = piece.curve->point(piece.range.hi);
+        int fixedEnd = topologicalEnd;
+        if (anchor && fixedEnd < 0) {
+            const double a = Kernel::distance(start, anchor->point), b = Kernel::distance(finish, anchor->point);
+            if (std::min(a, b) > Kernel::booleanConnectionTolerance()) continue;
+            fixedEnd = a <= b ? 0 : 1;
+        }
+        double d;
+        double fraction = spatialBridgeParameter(piece, cursor, d, snap && !spatialBridgeVertexAtEnd_ && !anchor);
+        if (d >= best) continue;
+        if (fixedEnd >= 0) fraction = fixedEnd;
+        else if (spatialBridgeVertexAtEnd_) {
+            const double a = QLineF(projectWorldPoint(bridgeDisplayPoint(start)), cursor).length();
+            const double b = QLineF(projectWorldPoint(bridgeDisplayPoint(finish)), cursor).length();
+            fraction = a <= b ? 0. : 1.;
+        }
+        best = d;
+        end.piece = i;
+        end.position = fraction;
+    }
+    if (!std::isfinite(best) && error)
+        *error = QStringLiteral("Scegli un bordo che termina sul vertice selezionato.");
+    return std::isfinite(best);
+}
+
+void CadViewport::setSpatialBridgeHandles(const std::optional<std::array<ForgeCad::SpatialBridgeHandle, 2>> &handles,
+    const std::array<double, 2> &influences, std::function<void(int, double, bool)> changed) {
+    spatialBridgeHandles_ = handles;
+    spatialBridgeInfluences_ = influences;
+    spatialBridgeChanged_ = std::move(changed);
+    if (!handles && spatialBridgeDrag_ >= 0) {
+        spatialBridgeDrag_ = -1;
+        unsetCursor();
+    }
+    update();
+}
+
+bool CadViewport::beginSpatialBridgeDrag(QPointF position) {
+    if (!spatialBridgeHandles_ || !spatialBridgeChanged_ || refPicking_) return false;
+    double best = 10.;
+    for (int i = 0; i < 2; ++i) {
+        const auto &h = (*spatialBridgeHandles_)[i];
+        const QPointF tip = projectWorldPoint(bridgeDisplayPoint(h.tip));
+        const QPointF axis = tip - projectWorldPoint(bridgeDisplayPoint(h.base));
+        const double d = QLineF(tip, position).length();
+        if (d >= best || QPointF::dotProduct(axis, axis) < 4.) continue;
+        spatialBridgeDrag_ = i;
+        spatialBridgeDragAxis_ = axis;
+        best = d;
+    }
+    if (spatialBridgeDrag_ < 0) return false;
+    spatialBridgeDragStart_ = position;
+    spatialBridgeDragInfluence_ = spatialBridgeInfluences_[spatialBridgeDrag_];
+    setCursor(Qt::ClosedHandCursor);
+    return true;
+}
+
+void CadViewport::dragSpatialBridgeHandle(QPointF position, bool finished) {
+    const int side = spatialBridgeDrag_;
+    if (side < 0) return;
+    const double delta = QPointF::dotProduct(position - spatialBridgeDragStart_, spatialBridgeDragAxis_)
+                       / QPointF::dotProduct(spatialBridgeDragAxis_, spatialBridgeDragAxis_);
+    const double influence = std::clamp(spatialBridgeDragInfluence_ * (1. + delta), .005, 4.);
+    if (finished) {
+        spatialBridgeDrag_ = -1;
+        unsetCursor();
+    }
+    const auto callback = spatialBridgeChanged_;
+    if (callback) callback(side, influence, finished);
+}
+
+void CadViewport::drawSpatialBridgeControls(QPainter &painter) const {
+    using namespace ForgeCad;
+    if (!spatialBridgeHandles_ && spatialBridgeReferences_[0].isEmpty() && spatialBridgeReferences_[1].isEmpty()
+        && !spatialBridgePicking_) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QColor outline(14, 22, 27);
+    const QColor reference(255, 218, 76);
+    const auto drawReference = [&](const QVector<QVector3D> &trace, bool hover) {
+        if (trace.size() < 2) return;
+        QPolygonF points;
+        points.reserve(trace.size());
+        for (const auto &p : trace) points.append(projectWorldPoint(p));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(outline, hover ? 8. : 6., Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(points);
+        painter.setPen(QPen(reference, hover ? 4. : 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(points);
+    };
+    for (const auto &trace : spatialBridgeReferences_) drawReference(trace, false);
+    const auto drawVertex = [&](const Kernel::Vec3 &point, bool locked) {
+        painter.setPen(QPen(outline, 3.));
+        painter.setBrush(locked ? QColor(247, 251, 255) : reference);
+        const double radius = locked ? 6.5 : 5.5;
+        painter.drawEllipse(projectWorldPoint(bridgeDisplayPoint(point)), radius, radius);
+    };
+    if (spatialBridgePicking_ && refHoverValid_) {
+        SpatialBridgeEnd end;
+        std::array<Kernel::Vec3, 3> jet;
+        if (spatialBridgeEndFromPickAt(refHover_, refPickOwner_, spatialSnap_, lastMousePosition_, end, nullptr)
+            && spatialBridgeJet(end, refPickOwner_, sketches_, extrusions_, spatialBridgeSources_, jet)) {
+            drawReference(spatialBridgeReferenceTrace(end, refPickOwner_, spatialBridgeSources_), true);
+            drawVertex(jet[0], false);
+        }
+    }
+    if (spatialBridgeVertex_) drawVertex(spatialBridgeVertex_->point, true);
+    if (spatialBridgeHandles_) for (int i = 0; i < 2; ++i) {
+        const auto &handle = (*spatialBridgeHandles_)[i];
+        const QPointF base = projectWorldPoint(bridgeDisplayPoint(handle.base));
+        const QPointF tip = projectWorldPoint(bridgeDisplayPoint(handle.tip));
+        const QColor color = i == 0 ? QColor(91, 210, 255) : QColor(255, 180, 84);
+        painter.setPen(QPen(QColor(16, 34, 46), 4., Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(base, tip);
+        painter.setPen(QPen(color, 2., Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(base, tip);
+        painter.setBrush(QColor(16, 34, 46));
+        painter.drawEllipse(base, 4.5, 4.5);
+        const auto head = arrowHead(tip, base);
+        painter.setPen(QPen(outline, 3., Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(color);
+        painter.drawPolygon(head);
+        painter.setPen(Qt::NoPen);
+        painter.drawPolygon(head);
+    }
+    painter.restore();
 }

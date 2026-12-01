@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QMap>
 #include <functional>
+#include <optional>
 class CadViewport;
 class QCheckBox;
 class QComboBox;
@@ -43,9 +44,11 @@ private:
     QMap<int,LoftSectionCorrespondence> values_;
     std::vector<Kernel::LoftSection> sections_;
     std::vector<std::vector<Kernel::PathSegment>> paths_;
-    std::vector<std::vector<Kernel::Vec3>> points_;
+    std::vector<std::vector<Kernel::Vec3>> points_, snapVertices_;
+    std::optional<Kernel::Vec3> snappedVertex_;
     std::vector<bool> directions_;
     bool closed_ = false, updating_ = false, dragging_ = false, stopped_ = false;
+    bool bypassSnap_ = false;
     int dragSection_ = -1, dragColumn_ = -1;
     double dragOriginal_ = 0;
 };

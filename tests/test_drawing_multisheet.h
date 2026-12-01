@@ -17,8 +17,23 @@ QByteArray drawingLegacyPatternCache(const QByteArray &bytes){
  const auto offset=11+qsizetype(size);QByteArray cache;
  require(DocumentReadDetail::uncompress(bytes.mid(offset),256*1024*1024,cache,quint8(bytes[6])),"decompressione cache della fixture");
  QDataStream input(cache);QByteArray sourceHash,payloadHash;quint32 marker=0;input>>sourceHash>>payloadHash>>marker;
- const auto versionOffset=input.device()->pos();QByteArray oldVersion;QDataStream version(&oldVersion,QIODevice::WriteOnly);version<<quint32(15);
- cache.replace(versionOffset,4,oldVersion);
+ const auto versionOffset = input.device()->pos();
+ quint32 currentVersion = 0;
+ input >> currentVersion;
+ require(input.status() == QDataStream::Ok && currentVersion >= 15, "versione cache della fixture");
+ if (currentVersion >= 19) {
+     // Questa fixture contiene solo feature attive. Il formato 15 termina
+     // prima del contatore dei risultati delle feature soppresse.
+     quint32 suppressedCount = 0;
+     QDataStream footer(cache.right(4));
+     footer >> suppressedCount;
+     require(footer.status() == QDataStream::Ok && suppressedCount == 0, "footer cache delle feature soppresse");
+     cache.chop(4);
+ }
+ QByteArray oldVersion;
+ QDataStream version(&oldVersion, QIODevice::WriteOnly);
+ version << quint32(15);
+ cache.replace(versionOffset, 4, oldVersion);
  return bytes.left(offset)+DocumentReadDetail::compress(cache,quint8(bytes[6]));
 }
 void drawingPatternCacheIdentityReview(){
@@ -45,13 +60,13 @@ void drawingPatternCacheIdentityReview(){
  require(writeBodyBinary(*old.extrusions[4].forgeBody)==geometry&&restored->faces==names->faces&&restored->edges==names->edges&&restored->vertices==names->vertices,
      "migrazione ripristina gli stessi nomi sul B-rep identico");
  clientOk(encodeDocument(old,bytes));DocumentState current;clientOk(decodeDocument(bytes,current));
- for(const auto &feature:current.extrusions)require(feature.forgeBody&&feature.cachedGeometry,"cache16 conserva tutti i B-rep alla riapertura");
+ for(const auto &feature:current.extrusions)require(feature.forgeBody&&feature.cachedGeometry,"cache corrente conserva tutti i B-rep alla riapertura");
  DrawingEditorModel reopened;clientOk(prepareDrawingEditorModel(current,reopened));
  const auto persisted=elementNamesOf(*current.extrusions[4].forgeBody);
  require(persisted->faces==names->faces&&persisted->edges==names->edges&&persisted->vertices==names->vertices,"nomi persistiti identici dopo salvataggio e nuova lettura");
  source.version.checkinId=QUuid::createUuid();clientOk(encodeDocument(source,bytes));DocumentState archived;clientOk(decodeDocument(drawingLegacyPatternCache(bytes),archived));
  for(const auto &feature:archived.extrusions)require(feature.forgeBody&&feature.cachedGeometry,"check-in storico conserva la cache15 senza migrazione");
- std::cout<<"PASS pattern cache identity: selective migration, geometry/names invariant, cache16 and archived snapshots\n";
+ std::cout<<"PASS pattern cache identity: selective migration, geometry/names invariant, current cache and archived snapshots\n";
 }
 void drawingPresentationIdentityReview(){
  using namespace ForgeCad;using namespace ForgeCad::Kernel;
@@ -189,7 +204,28 @@ void multisheetTests(){
  const auto object=QJsonDocument::fromJson(encoded(reopened)).object();auto bad=object;bad["schema"]=1;reject(bad);bad=object;bad["schema"]=2.5;reject(bad);bad=object;bad["sheets"]=QJsonArray{};reject(bad);bad=object;auto entries=bad["sheets"].toArray();auto item=entries[1].toObject();item["id"]=entries[0].toObject()["id"];entries[1]=item;bad["sheets"]=entries;reject(bad);bad=object;entries=bad["sheets"].toArray();item=entries[1].toObject();item["future"]=true;entries[1]=item;bad["sheets"]=entries;reject(bad);
  auto invalidFile=reopened;invalidFile.otherSheets[0].drawing.model.documentId=QUuid::createUuid();QByteArray intact="intatto";require(!encodeDrawingFile(invalidFile,intact).isEmpty()&&intact=="intatto","modelli discordanti rifiutati");invalidFile=reopened;invalidFile.otherSheets[0].drawing.views[0].id=view.id;invalidFile.otherSheets[0].views[0].viewId=view.id;require(!encodeDrawingFile(invalidFile,intact).isEmpty(),"collisioni UUID tra fogli rifiutate");
  DrawingFile limit=reopened;limit.otherSheets.clear();limit.sheetIds={first};for(int i=1;i<64;++i){DrawingSheet empty;empty.drawing.version=limit.sheet.drawing.version;empty.drawing.model=limit.sheet.drawing.model;limit.otherSheets.append(empty);limit.sheetIds.append(QUuid::createUuid());}clientOk(encodeDrawingFile(limit,intact));limit.otherSheets.append(limit.otherSheets.back());limit.sheetIds.append(QUuid::createUuid());require(!encodeDrawingFile(limit,intact).isEmpty(),"limite64fogli verificato");
- const auto qa=QStringLiteral("/tmp/forgecad-multisheet-native-qa");QDir().mkpath(qa);DrawingPdfReport report;clientOk(window.exportPdfPath(qa+"/tutti.pdf",report));clientOk(window.setActiveSheet(2));clientOk(window.exportPdfPath(qa+"/attivo.pdf",report,false));require(clientRead(sourcePath)==originalModel,"esportazione non riscrive modello");
+ const auto qa=QStringLiteral("/tmp/forgecad-multisheet-native-qa");QDir().mkpath(qa);DrawingPdfReport report;
+ struct PdfEditors : QObject {
+     static int count() {
+         int editors = 0;
+         for (auto *widget : QApplication::topLevelWidgets())
+             if (dynamic_cast<DrawingSheetEditor *>(widget)) ++editors;
+         return editors;
+     }
+     int peak = count();
+     bool eventFilter(QObject *watched, QEvent *event) override {
+         if (event->type() == QEvent::ChildAdded && dynamic_cast<DrawingSheetEditor *>(watched))
+             peak = std::max(peak, count());
+         return false;
+     }
+ } pdfEditors;
+ const int existing = pdfEditors.peak;
+ qApp->installEventFilter(&pdfEditors);
+ clientOk(window.exportPdfPath(qa+"/tutti.pdf",report));
+ qApp->removeEventFilter(&pdfEditors);
+ require(pdfEditors.peak == existing + 1 && PdfEditors::count() == existing,
+         "il PDF multipagina crea un solo editor temporaneo alla volta e lo rilascia");
+ clientOk(window.setActiveSheet(2));clientOk(window.exportPdfPath(qa+"/attivo.pdf",report,false));require(clientRead(sourcePath)==originalModel,"esportazione non riscrive modello");
  const auto pageCount=[](const QByteArray &pdf){auto matches=QRegularExpression(QStringLiteral("/Type\\s*/Page\\b")).globalMatch(QString::fromLatin1(pdf));int count=0;while(matches.hasNext()){matches.next();++count;}return count;};require(pageCount(clientRead(qa+"/tutti.pdf"))==3&&pageCount(clientRead(qa+"/attivo.pdf"))==1,"PDF tutte/attiva hanno3/1pagine");require(!clientRead(qa+"/tutti.pdf").contains("/Subtype /Image"),"PDF multifoglio vettoriale");
  clientOk(window.setActiveSheet(0));QApplication::processEvents();window.editor()->fitSheet();window.grab().save(qa+"/editor.png");
  const auto beforeManager=encoded(window.document());

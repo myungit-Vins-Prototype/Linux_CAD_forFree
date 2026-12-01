@@ -29,6 +29,68 @@ std::shared_ptr<BSplineCurve<3>> corner3() {
                           {3, 1, 0}, {3, 2, 0}, {3, 4, 0}},
         std::vector<double>{1, 2, 3, 1, 3, 2, 1});
 }
+class ExponentialLengthCurve final : public Curve<3> {
+public:
+    explicit ExponentialLengthCurve(bool repeatBreaks) : repeatBreaks_(repeatBreaks) {}
+    CurveType type() const override { return CurveType::Other; }
+    Interval domain() const override { return {0., 1.}; }
+    void evaluate(double t, int order, Vec3 *out) const override {
+        ++evaluations;
+        const double speed = std::exp(8. * t);
+        out[0] = Vec3(speed / 8., 0., 0.);
+        for (int i = 1; i <= order; ++i)
+            out[i] = Vec3(std::ldexp(speed, 3 * (i - 1)), 0., 0.);
+    }
+    std::vector<double> breakpoints(const Interval &range) const override {
+        std::vector<double> breaks{range.lo};
+        if (range.lo < .5 && .5 < range.hi) {
+            if (repeatBreaks_) breaks.insert(breaks.end(), {range.lo, .5, .5});
+            breaks.push_back(.5);
+        }
+        breaks.push_back(range.hi);
+        if (repeatBreaks_) breaks.push_back(range.hi);
+        return breaks;
+    }
+    mutable std::size_t evaluations = 0;
+
+private:
+    bool repeatBreaks_;
+};
+class AdjacentLengthCurve final : public Curve<3> {
+public:
+    CurveType type() const override { return CurveType::Other; }
+    Interval domain() const override { return {0., std::nextafter(1., 2.)}; }
+    std::vector<double> breakpoints(const Interval &range) const override {
+        if (range.lo < 1. && 1. < range.hi) return {range.lo, 1., 1., range.hi};
+        return {range.lo, range.hi};
+    }
+    void evaluate(double t, int order, Vec3 *out) const override {
+        evaluateOnSide(t, order, out, false);
+    }
+    void evaluateLeft(double t, int order, Vec3 *out) const override {
+        evaluateOnSide(t, order, out, true);
+    }
+
+private:
+    void evaluateOnSide(double t, int order, Vec3 *out, bool fromLeft) const {
+        const double end = domain().hi;
+        const double scale = 1. / (end - 1.);
+        double value = t, speed = 1., acceleration = 0.;
+        if (t > end || (t == end && !fromLeft)) {
+            speed = 5. * scale;
+            value = 3. + speed * (t - end);
+        } else if (t > 1. || (t == 1. && !fromLeft)) {
+            const double u = (t - 1.) * scale;
+            value = 1. + u + u * u;
+            speed = (1. + 2. * u) * scale;
+            acceleration = 2. * scale * scale;
+        }
+        out[0] = Vec3(value, 0., 0.);
+        if (order >= 1) out[1] = Vec3(speed, 0., 0.);
+        if (order >= 2) out[2] = Vec3(acceleration, 0., 0.);
+        for (int i = 3; i <= order; ++i) out[i] = Vec3();
+    }
+};
 template <int N>
 void expectCancelled(const Curve<N> &curve, const Interval &range) {
     bool cancelled = false;
@@ -189,4 +251,60 @@ FK_TEST(ArcLengthCachedFailuresDoNotPoisonFiniteEntries) {
         FK_CHECK(bitEqual(cache.get(good, {0, 2}, 1e-10), expected));
         FK_CHECK(cache.statistics().hits > hits);
     }
+}
+
+FK_TEST(ArcLengthRejectsNonfiniteToleranceOnPointRangesAndCache) {
+    const Line<3> line(Vec3(), Vec3(1., 0., 0.));
+    const Interval range{.5, .5};
+    detail::CurveLengthCache cache;
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    for (double bad : {inf, -inf, nan}) {
+        bool direct = false, cached = false;
+        try { (void)arcLength(line, range, bad); } catch (const std::domain_error &) { direct = true; }
+        try { (void)cache.get(line, range, bad); } catch (const std::domain_error &) { cached = true; }
+        FK_CHECK(direct && cached);
+    }
+    FK_CHECK(cache.statistics().peak == 0);
+    FK_CHECK(arcLength(line, range, -1.) == 0.);
+    FK_CHECK(cache.get(line, range, -1.) == 0.);
+}
+
+FK_TEST(ArcLengthDuplicateBreakpointsPreserveToleranceBudget) {
+    const ExponentialLengthCurve unique(false), repeated(true);
+    const Interval range = unique.domain();
+    // Il pannello destro accetta 5e-9 ma si suddivide con 1e-8 / 6.
+    const double tolerance = 1e-8;
+    const double expected = arcLength(unique, range, tolerance);
+    FK_CHECK_NEAR(expected, std::expm1(8.) / 8., tolerance);
+    FK_CHECK(bitEqual(arcLength(repeated, range, tolerance), expected));
+    FK_CHECK(repeated.evaluations == unique.evaluations);
+
+    detail::CurveLengthCache cache;
+    (void)cache.get(repeated, {range.lo, .5}, tolerance / 2.);
+    (void)cache.get(repeated, {.5, range.hi}, tolerance / 2.);
+    const auto integrations = cache.statistics().integrations;
+    FK_CHECK(bitEqual(cache.get(repeated, range, tolerance), expected));
+    FK_CHECK(cache.statistics().integrations == integrations);
+    FK_CHECK(cache.statistics().hits == 2);
+}
+
+FK_TEST(ArcLengthDuplicateBreakpointDoesNotRejectIndivisibleSpan) {
+    const AdjacentLengthCurve curve;
+    const Interval range = curve.domain();
+    // La curva monotona percorre esattamente 1 + 2. Nel tratto indivisibile
+    // le velocità interne, moltiplicate per l'ampiezza, valgono 1 e 3.
+    // L'errore stimato 2 è accettabile con 5/2, ma non con 5/3.
+    const double expected = 3.;
+    FK_CHECK_NEAR(distance(curve.point(range.lo), curve.point(range.hi)), expected, 0.);
+    detail::CurveLengthCache cache;
+    FK_CHECK_NEAR(arcLength(curve, range, 5.), expected, 1e-14);
+    FK_CHECK_NEAR(cache.get(curve, range, 5.), expected, 1e-14);
+
+    // Il limite resta applicato quando il budget per tratto scende sotto 2.
+    bool directRejected = false, cacheRejected = false;
+    try { (void)arcLength(curve, range, 3.); }
+    catch (const std::domain_error &) { directRejected = true; }
+    try { (void)cache.get(curve, range, 3.); }
+    catch (const std::domain_error &) { cacheRejected = true; }
+    FK_CHECK(directRejected && cacheRejected);
 }

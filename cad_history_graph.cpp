@@ -369,6 +369,9 @@ QVector<Dependency> dependencies(int index, const DocumentState &document) {
     addRefs(Family::LoftStartFaces, QStringLiteral("faccia tangente iniziale %1"), true);
     addRefs(Family::LoftEndFaces, QStringLiteral("faccia tangente finale %1"), true);
     switch (feature.feature) {
+    case BodyFeature::SpatialSketch:
+        addRefs(Family::SpatialBridgeSources, QStringLiteral("riferimento spline ponte"));
+        break;
     case BodyFeature::Extrusion:
         addSketchDependency(result, sketches, index, feature.sketchIndex, QStringLiteral("profilo"));
         if (feature.mergeOperation != 0)

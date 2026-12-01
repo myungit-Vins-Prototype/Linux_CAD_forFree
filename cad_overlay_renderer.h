@@ -35,9 +35,9 @@ public:
     void setHatch(bool enabled) { hatchEnabled_ = enabled; }
     void draw(GLenum primitive, const QVector<OverlayVertex> &vertices);
     void draw(GLenum primitive, const QVector<QVector3D> &positions, const QVector4D &color);
-    // Disegna una polilinea con spessore reale in pixel. Nel profilo Core i
-    // driver possono limitare glLineWidth a 1, quindi i segmenti vengono
-    // espansi in triangoli da un geometry shader.
+    // GL_LINES e GL_LINE_STRIP con spessore in pixel fisici, espansi in
+    // triangoli dal geometry shader anche dove glLineWidth si ferma a 1.
+    void drawWideLines(GLenum primitive, const QVector<OverlayVertex> &vertices, float widthPixels);
     void drawWideLineStrip(const QVector<QVector3D> &positions, const QVector4D &color, float widthPixels);
     void drawInstanced(GLenum primitive, const QVector<QVector3D> &positions, const QVector4D &color,
                        const QVector<QMatrix4x4> &transforms);
@@ -53,6 +53,7 @@ private:
     std::unique_ptr<QOpenGLShaderProgram> wideShader_;
     bool tried_ = false;
     bool triedWide_ = false;
+    GLushort nativeLineWidthMax_ = 1;
     QMatrix4x4 projection_, modelView_;
     QVector4D clipPlane_;
     quint16 stipplePattern_ = 0xFFFF;

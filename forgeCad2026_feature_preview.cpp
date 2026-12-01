@@ -12,6 +12,9 @@ bool FeaturePreviewBuilder::localMergePreview(const ExtrusionObject &body) {
 
 QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     const auto n = [](double v) { return QString::number(v, 'g', 17); };
+    const auto topologyName = [](const EdgePoint &point) {
+        return QString::fromLatin1(point.name.toUtf8().toHex());
+    };
     QStringList parts{QString::number(index), QString::number(d.operation), QString::number(int(d.feature)), QString::number(d.sketchIndex),
                       n(d.distance), QString::number(d.revolveAxis), n(d.revolveAngle), QString::number(d.firstBody),
                       QString::number(d.secondBody), QString::number(d.deleteComponent), n(d.blendSize), QString::number(d.blendChamfer), QString::number(d.trimPlane),
@@ -31,7 +34,8 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     }
     if (!d.blendChamfer) {
         const auto &f = d.chamferSpec.fillet;
-        parts << QString::number(f.mode) << QString::number(f.propagate);
+        parts << QString::number(f.mode) << QString::number(f.propagate)
+              << QString::number(f.mode == 0 && d.chamferSpec.tangentRunout);
         if (f.mode == 1) parts << QString::number(f.conicType) << QString::number(f.conicControl) << n(f.rho) << n(f.conicRadius);
         if (f.mode == 2) { parts << QString::number(f.smooth) << QString::number(f.reverse); for (double r : f.radii) parts << n(r); }
         if (f.mode == 2) for(const auto &path:f.paths) {
@@ -40,18 +44,21 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
             parts << QStringLiteral("radii"); for(double radius:path.radii)parts << n(radius);
         }
         parts << QStringLiteral("fillet-end");
+    } else {
+        parts << QString::number(d.chamferSpec.fillet.propagate) << QString::number(d.chamferSpec.tangentRunout);
     }
     const PrimitiveParameters &p = d.primitive;
     parts << QString::number(int(p.kind)) << QString::number(p.plane);
     for (int k = 0; k < 3; ++k) parts << n(p.origin[k]) << n(p.size[k]);
     for (const EdgePoint &e : d.blendEdges)
         parts << n(e.x) << n(e.y) << n(e.z) << QString::number(e.subshape) << QString::number(e.geometry) << QString::number(e.context)
-              << QString::number(e.role);
+              << QString::number(e.role) << topologyName(e);
     const HelixParameters &h = d.helix;
     parts << QString::number(h.spiral) << QString::number(h.mode) << n(h.pitch) << n(h.turns) << n(h.height) << n(h.taper) << n(h.startAngle)
           << QString::number(h.leftHanded) << QString::number(h.reverse) << QString::number(h.source) << QString::number(h.curve)
           << n(h.reference.x) << n(h.reference.y) << n(h.reference.z) << QString::number(h.reference.subshape)
-          << QString::number(h.reference.geometry) << QString::number(h.reference.context) << QString::number(d.sweepPath) << QString::number(d.pathSketch)
+          << QString::number(h.reference.geometry) << QString::number(h.reference.context) << topologyName(h.reference)
+          << QString::number(d.sweepPath) << QString::number(d.pathSketch)
           << QString::number(d.sweepMode) << QString::number(d.loftRuled) << QStringLiteral("|");
     for (int segment : d.pathSegments) parts << QStringLiteral("ps%1").arg(segment);
     for (int curve : d.pathCurves) parts << QStringLiteral("pc%1").arg(curve);
@@ -73,7 +80,8 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     const auto ref = [&](const GeometryRef &r) {
         parts << QString::number(r.kind) << QString::number(r.index) << QString::number(r.element.kind) << QString::number(r.element.element)
               << QString::number(r.element.point) << n(r.point.x) << n(r.point.y) << n(r.point.z) << QString::number(r.featureId)
-              << QString::number(r.point.subshape) << QString::number(r.point.geometry) << QString::number(r.point.context);
+              << QString::number(r.point.subshape) << QString::number(r.point.geometry) << QString::number(r.point.context)
+              << topologyName(r.point);
     };
     parts << QStringLiteral("D") << QString::number(d.datum.mode) << n(d.datum.distance) << n(d.datum.angle) << QString::number(d.datum.flip)
           << QString::number(d.datum.onCurve) << n(d.datum.size);
@@ -127,7 +135,8 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     // Offset e cucitura; loft e sweep di superficie, rigata e planare.
     parts << QStringLiteral("O") << QString::number(d.offsetSew);
     for (const EdgePoint &e : d.offsetFaces)
-        parts << n(e.x) << n(e.y) << n(e.z) << QString::number(e.subshape) << QString::number(e.geometry) << QString::number(e.context);
+        parts << n(e.x) << n(e.y) << n(e.z) << QString::number(e.subshape) << QString::number(e.geometry) << QString::number(e.context)
+              << topologyName(e);
     parts << n(d.sewTolerance) << QString::number(d.sewSolid) << QString::number(d.loftSurface) << QString::number(d.sweepSurface);
     parts << QStringLiteral("FS") << QString::number(d.fillContinuity) << n(d.fillInfluence) << n(d.fillGuideWeight);
     for(int value:d.fillFaceContinuities)parts << QStringLiteral("FC") << QString::number(value);
@@ -182,19 +191,21 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     parts << QStringLiteral("TH") << QString::number(thread.standard) << thread.designation << n(thread.pitch) << n(thread.length)
           << QString::number(thread.leftHanded) << QString::number(thread.reverse)
           << n(thread.face.x) << n(thread.face.y) << n(thread.face.z)
-          << QString::number(thread.face.subshape) << QString::number(thread.face.geometry) << QString::number(thread.face.context);
+          << QString::number(thread.face.subshape) << QString::number(thread.face.geometry) << QString::number(thread.face.context)
+          << topologyName(thread.face);
     return parts.join(QLatin1Char(','));
 }
 
 bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
                                BodyDisplay &resultDisplay, ForgeCad::ForgeBody &geometry,
-                               QString &error, BuildDiagnostic &diagnostic, QVector<int> *merged, QString *notice,
-                               QVector<BodyDisplay> *additionalDisplays) {
+                               QString &error, BuildDiagnostic &diagnostic, std::optional<ResolvedExtrusion> &resolvedExtrusion,
+                               QVector<int> *merged, QString *notice, QVector<BodyDisplay> *additionalDisplays) {
     diagnostic = {};
     ForgeCad::Kernel::PrecisionScope precision(in.calculationAccuracy);
     retainedDisplay = {};
     resultDisplay = {};
     if (additionalDisplays) additionalDisplays->clear();
+    resolvedExtrusion.reset();
     ExtrusionObject body = in.definition;
     if (in.reuse) {
         if (in.existingResults.isEmpty()) return false;
@@ -221,6 +232,11 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
         return false;
     }
     geometry = body.forgeBody;
+    if (geometry && body.operation < 0 && body.feature == BodyFeature::Extrusion
+        && body.extent != 0 && !body.mergeProbe && !body.suppressed) {
+        resolvedExtrusion = ResolvedExtrusion{body.distance, body.plane,
+            body.extent == 4 ? std::move(body.booleanTools) : QVector<int>{}, std::move(body.referenceResolutions)};
+    }
     const bool blend = in.definition.operation < 0 && in.definition.feature == BodyFeature::Blend && body.forgeBody
         && in.definition.firstBody >= 0 && in.definition.firstBody < in.bodies.size()
         && in.bodies.at(in.definition.firstBody).forgeBody;

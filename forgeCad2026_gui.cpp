@@ -2313,49 +2313,20 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
             return viewport->createBody(body, {d.firstBody});
         });
     });
-    // Elica e spirale: la base da un cerchio di uno schizzo nella finestra, o da
-    // uno spigolo o una faccia scelti con un clic ("Scegli nella vista...").
-    auto pendingHelix = std::make_shared<ExtrusionObject>();
-    auto openHelix = std::make_shared<std::function<void(const ExtrusionObject &)>>();
-    *openHelix = [this, viewport, pendingHelix](const ExtrusionObject &definition) {
-        const HelixDialogResult result = helixDialog(this, viewport, QStringLiteral("Elica e spirale"), -1, definition, true, [viewport](const ExtrusionObject &d) {
-            ExtrusionObject body = d;
-            body.name = QStringLiteral("%1 %2").arg(d.helix.spiral ? QStringLiteral("Spirale") : QStringLiteral("Elica")).arg(viewport->extrusions().size() + 1);
-            return viewport->createBody(body);
-        });
-        if (!result.reselect) return;
-        *pendingHelix = result.definition;
-        const QString error = viewport->beginHelixPick();
-        if (!error.isEmpty()) QMessageBox::information(this, QStringLiteral("Elica e spirale"), error);
-    };
-    viewport->setHelixPickCallback([pendingHelix, openHelix](int body, int source, EdgePoint point) {
-        ExtrusionObject definition = *pendingHelix;
-        definition.firstBody = body;
-        definition.helix.source = source;
-        definition.helix.reference = point;
-        (*openHelix)(definition);
-    });
-    connect(helixAction, &QAction::triggered, this, [this, viewport, openHelix, pendingHelix] {
+    connect(helixAction, &QAction::triggered, this, [this, viewport] {
         ExtrusionObject definition;
         definition.feature = BodyFeature::Helix;
         if (viewport->selectedFaceReference(definition.firstBody, definition.helix.reference)) {
             definition.helix.source = 2;
-            (*openHelix)(definition);
-            return;
+        } else {
+            const SceneSelection selection = viewport->selection();
+            definition.sketchIndex = selection.kind == SceneObjectKind::Sketch ? selection.index : viewport->activeSketchIndex();
         }
-        const SceneSelection selection = viewport->selection();
-        definition.sketchIndex = selection.kind == SceneObjectKind::Sketch ? selection.index : viewport->activeSketchIndex();
-        bool circles = false;
-        for (const SketchObject &sketch : viewport->sketches())
-            for (const CurveObject &curve : sketch.curves) circles = circles || curve.tool == DrawingTool::Circle || curve.tool == DrawingTool::Arc;
-        if (circles) {
-            (*openHelix)(definition);
-            return;
-        }
-        // Nessun cerchio negli schizzi: la base si sceglie subito nella vista.
-        *pendingHelix = definition;
-        const QString error = viewport->beginHelixPick();
-        if (!error.isEmpty()) QMessageBox::information(this, QStringLiteral("Elica e spirale"), error + QStringLiteral("\nOppure disegna un cerchio in uno schizzo."));
+        helixDialog(this, viewport, QStringLiteral("Elica e spirale"), -1, definition, true, [viewport](const ExtrusionObject &d) {
+            ExtrusionObject body = d;
+            body.name = QStringLiteral("%1 %2").arg(d.helix.spiral ? QStringLiteral("Spirale") : QStringLiteral("Elica")).arg(viewport->extrusions().size() + 1);
+            return viewport->createBody(body);
+        });
     });
     connect(sweepAction, &QAction::triggered, this, [this, viewport] {
         ExtrusionObject definition;
@@ -2466,9 +2437,11 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
             [viewport, name](int body, const QVector<EdgePoint> &selected, double distance, bool linear) {
                 return viewport->createSheetExtend(body, selected, distance, linear, name);
             });
-        *extendLinear = result.linear;
-        viewport->setEdgePickSize(result.distance);
-        if (pickSizeBox_) pickSizeBox_->setValue(result.distance);
+        if (result.applied) {
+            *extendLinear = result.linear;
+            viewport->setEdgePickSize(result.distance);
+            if (pickSizeBox_) pickSizeBox_->setValue(result.distance);
+        }
     });
     for (QAction *action : {copyFacesAction, offsetSurfaceAction}) {
         connect(action, &QAction::triggered, this, [this, viewport, action, copyFacesAction] {
@@ -5148,7 +5121,10 @@ void PdfWindow::rebuildModelTree() {
                 else if(body.surfaceTool.mode==1){for(const auto &ref:body.ruledFirst)children.append(QStringLiteral("U: ")+ForgeCad::geometryRefText(ref,sketches,extrusions));for(const auto &ref:body.ruledSecond)children.append(QStringLiteral("V: ")+ForgeCad::geometryRefText(ref,sketches,extrusions));}
                 else children.append(QStringLiteral("Poli modificati: %1").arg(body.surfaceTool.edits.size()));
             } else if (body.feature == BodyFeature::SpatialSketch) {
-                for(const auto &e:body.spatialSketch.entities)children.append(QStringLiteral("%1 %2: %3 punti%4").arg(e.spline?QStringLiteral("Spline"):QStringLiteral("Polilinea")).arg(e.id).arg(e.points.size()).arg(e.closed?QStringLiteral(" (chiusa)"):QString()));
+                for(const auto &e:body.spatialSketch.entities) {
+                    if (e.bridge) children.append(QStringLiteral("Spline ponte %1").arg(e.id));
+                    else children.append(QStringLiteral("%1 %2: %3 punti%4").arg(e.spline?QStringLiteral("Spline"):QStringLiteral("Polilinea")).arg(e.id).arg(e.points.size()).arg(e.closed?QStringLiteral(" (chiusa)"):QString()));
+                }
             } else if (body.feature == BodyFeature::ExtractedCurve) {
                 children.append(QStringLiteral("Sorgente: ") + ForgeCad::geometryRefText(body.curveExtraction.source, sketches, extrusions));
                 if(!body.curveExtraction.sources.isEmpty())for(const auto &ref:body.curveExtraction.sources)children.append(QStringLiteral("Bordo unificato: ")+ForgeCad::geometryRefText(ref,sketches,extrusions));

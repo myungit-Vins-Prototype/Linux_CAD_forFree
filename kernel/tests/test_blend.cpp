@@ -369,6 +369,24 @@ FK_TEST(BlendTangentChains) {
     FK_CHECK_NEAR(occtBlended(slab.shape, top, r, false), vSlab - waste * straight - ringVolume(R, r, true), 1e-6);
     const double chamferRing = kTwoPi * (R - r / 3.0) * r * r / 2.0;
     blended(slab.body, top, r, true, vSlab - 0.5 * r * r * straight - chamferRing);
+    const auto side = nearestEdge(slab.body, Vec3(w / 2, 0, h), 1e-6);
+    FK_CHECK(side.valid());
+    const auto local = blendEdges(slab.body, {side}, r, true, nullptr, false);
+    const auto propagated = blendEdges(slab.body, {side}, r, true);
+    FK_CHECK(checkBody(local).empty());
+    FK_CHECK_NEAR(massProperties(local).volume, vSlab - 0.5 * r * r * (w - 2.0 * R), 1e-6);
+    const EdgeId smoothJoin = nearestEdge(slab.body, Vec3(w - R, 0, h / 2), 1e-6);
+    FK_CHECK(smoothJoin.valid());
+    if (smoothJoin.valid()) {
+        const auto localWithSmoothJoin = blendEdges(slab.body, {smoothJoin, side}, r, true, nullptr, false);
+        FK_CHECK_NEAR(massProperties(localWithSmoothJoin).volume, massProperties(local).volume, 1e-9);
+    }
+    FK_CHECK_NEAR(massProperties(propagated).volume, vSlab - 0.5 * r * r * straight - chamferRing, 1e-6);
+    const double other = .3;
+    const std::vector<ChamferSides> asymmetric{{Vec3(0, 0, 1), r, other}};
+    const auto localAsymmetric = chamferEdges(slab.body, {side}, asymmetric, nullptr, false);
+    FK_CHECK(checkBody(localAsymmetric).empty());
+    FK_CHECK_NEAR(massProperties(localAsymmetric).volume, vSlab - 0.5 * r * other * (w - 2.0 * R), 1e-6);
     // Un solo arco: il raccordo prosegue per tangenza su tutto il bordo (come nei CAD e in OCCT).
     blended(slab.body, {Vec3(w - R + R * std::cos(0.25 * kPi), d - R + R * std::sin(0.25 * kPi), h)}, r, false, vSlab - waste * straight - ringVolume(R, r, true));
 
@@ -387,6 +405,148 @@ FK_TEST(BlendTangentChains) {
     FK_CHECK(rim.size() == 8 && floor.size() == 8);
     blended(pocket, rim, r, false, vPocket - waste * straight - ringVolume(R, r, false));
     blended(pocket, floor, r, false, vPocket + waste * straight + ringVolume(R, r, true));
+}
+
+FK_TEST(ChamferTangentRunout) {
+    const double width = 10.0, depth = 6.0, radius = 1.5, height = 3.0, size = 0.5;
+    const auto profile = buildProfile(roundedRectangle(Vec2(), width, depth, radius), 1e-9);
+    const Body body = makeExtrusion(Frame3(), profile.regions.front(), height);
+    const EdgeId edge = nearestEdge(body, Vec3(width / 2, 0, height), 1e-6);
+    FK_CHECK(edge.valid());
+    if (!edge.valid()) return;
+
+    const double sweep = 2.0 * std::asin(std::sqrt(size / (2.0 * radius)));
+    const Vec3 tip(radius - radius * std::sin(sweep), radius - radius * std::cos(sweep), height);
+    const Vec3 tangent(-std::cos(sweep), std::sin(sweep), 0);
+    const Body local = blendEdges(body, {edge}, size, true, nullptr, false);
+    const Body full = blendEdges(body, {edge}, size, true);
+    for (bool asymmetric : {false, true}) {
+        BodyHistory history;
+        const Body result = asymmetric
+            ? chamferEdges(body, {edge}, {{Vec3(0,0,1), size, 0.3}}, &history, false, true)
+            : blendEdges(body, {edge}, size, true, &history, false, true);
+        FK_CHECK(!result.isSheet());
+        FK_CHECK(result.shells().size() == 1);
+        FK_CHECK(checkBody(result, {true, true}).empty());
+        FK_CHECK(tessellate(result, {}).failedFaces == 0);
+        const double volume = massProperties(result).volume;
+        FK_CHECK(volume > massProperties(full).volume);
+        FK_CHECK(volume < (asymmetric
+            ? massProperties(chamferEdges(body, {edge}, {{Vec3(0,0,1), size, 0.3}}, nullptr, false)).volume
+            : massProperties(local).volume));
+        FK_CHECK(nearestEdge(result, Vec3(width / 2, depth, height), 1e-7).valid());
+        int atTip = 0;
+        for (EdgeId id : result.edges()) {
+            const auto &e = result.edge(id);
+            for (double t : {e.range.lo, e.range.hi}) {
+                if (distance(e.curve->point(t), tip) > 1e-7) continue;
+                const Vec3 direction = normalized(e.curve->derivative(t));
+                FK_CHECK(std::fabs(dot(direction, tangent)) > 1.0 - 1e-10);
+                ++atTip;
+            }
+        }
+        FK_CHECK(atTip == 3);
+    }
+}
+
+FK_TEST(BlendTangentRunoutOnSplines) {
+    const double width = 10.0, depth = 6.0, corner = 1.5, height = 3.0, size = 0.4;
+    auto profile = roundedRectangle(Vec2(), width, depth, corner);
+    const auto spline = [](Vec2 a, Vec2 b, Vec2 c) {
+        return ProfileSegment{std::make_shared<BSplineCurve<2>>(2, std::vector<double>{0,0,0,1,1,1},
+            std::vector<Vec2>{a,b,c}), {0,1}};
+    };
+    profile[1] = spline(Vec2(width-corner,0), Vec2(width,0), Vec2(width,corner));
+    profile[7] = spline(Vec2(0,corner), Vec2(0,0), Vec2(corner,0));
+    const Body body = makeExtrusion(Frame3(), buildProfile(profile, 1e-9).regions.front(), height);
+    const EdgeId straight = nearestEdge(body, Vec3(width/2,0,height), 1e-6);
+    const EdgeId adjacent = nearestEdge(body, Vec3(width-corner/4,corner/4,height), 1e-6);
+    FK_CHECK(straight.valid() && adjacent.valid());
+    if (!straight.valid() || !adjacent.valid()) return;
+    const auto &rim = body.edge(adjacent);
+    FK_CHECK(rim.curve->type() == CurveType::BSpline);
+    const double sourceVolume = massProperties(body).volume;
+    for (int mode : {0,1,2}) {
+        BodyHistory history;
+        const Body result = mode == 2
+            ? chamferEdges(body, {straight}, {{Vec3(0,0,1), size, 0.25}}, &history, false, true)
+            : blendEdges(body, {straight}, size, mode == 1, &history, false, true);
+        FK_CHECK(!result.isSheet() && result.shells().size() == 1);
+        FK_CHECK(checkBody(result, {true,true}).empty());
+        FK_CHECK(tessellate(result, {}).failedFaces == 0);
+        FK_CHECK(massProperties(result).volume < sourceVolume);
+        FK_CHECK(nearestEdge(result, Vec3(width/2,depth,height), 1e-7).valid());
+        int tips = 0;
+        for (EdgeId edge : result.edges()) {
+            const auto &rest = result.edge(edge);
+            if (rest.curve != rim.curve) continue;
+            for (double end : {rest.range.lo, rest.range.hi}) {
+                if (!(end > rim.range.lo && end < rim.range.hi)) continue;
+                const Vec3 point = rim.curve->point(end), tangent = normalized(rim.curve->derivative(end));
+                int incident = 0;
+                for (EdgeId id : result.edges()) {
+                    const auto &trace = result.edge(id);
+                    for (double t : {trace.range.lo, trace.range.hi}) {
+                        if (distance(trace.curve->point(t), point) > 1e-7) continue;
+                        FK_CHECK(std::fabs(dot(normalized(trace.curve->derivative(t)), tangent)) > 1.0 - 1e-10);
+                        ++incident;
+                    }
+                }
+                FK_CHECK(incident == 3);
+                ++tips;
+            }
+        }
+        FK_CHECK(tips == 1);
+        const double wallMeasure = mode == 2 ? 0.25 : size;
+        FK_CHECK(nearestEdge(result, Vec3(width/2,0,height-wallMeasure), 1e-7).valid());
+    }
+}
+
+FK_TEST(ChamferStopsAtLoftSeams) {
+    // Il bordo del loft ha due facce terminali distinte in ogni estremo.
+    // I due bordi trasversali giacciono nel piano della sezione del loft.
+    std::vector<LoftSection> sections;
+    for (double z : {0.0, 4.0, 8.0}) {
+        const double h = z == 4.0 ? 4.0 : 3.0;
+        const std::vector<Vec2> corners{{-h,-h}, {h,-h}, {h,h}, {-h,h}};
+        std::vector<ProfileSegment> profile;
+        for (std::size_t i = 0; i < corners.size(); ++i)
+            profile.push_back(lineSegment(corners[i], corners[(i + 1) % corners.size()]));
+        LoftSection section;
+        section.frame = Frame3(Vec3(0,0,z), Vec3(0,0,1), Vec3(1,0,0));
+        section.loop = buildProfile(profile, 1e-9).regions.front().outer;
+        sections.push_back(std::move(section));
+    }
+    Body body = loftSolid(sections);
+    for (double z : {-4.0, 8.0}) {
+        const Body extension = makeBox(Frame3(Vec3(-3,-3,z), Vec3(0,0,1), Vec3(1,0,0)), 6, 6, 4);
+        body = booleanOperation(body, extension, BooleanOperation::Unite);
+    }
+
+    const EdgeId selected = nearestEdge(body, Vec3(3.75,-3.75,2), 1e-6);
+    FK_CHECK(selected.valid());
+    if (!selected.valid()) return;
+    const double size = 0.5;
+    const auto symmetric = blendEdges(body, {selected}, size, true, nullptr, false);
+    const auto asymmetric = chamferEdges(body, {selected}, {{Vec3(0,-1,0), size, 0.3}}, nullptr, false);
+    FK_CHECK(massProperties(symmetric).volume < massProperties(asymmetric).volume);
+    FK_CHECK(massProperties(asymmetric).volume < massProperties(body).volume);
+    for (const Body *result : {&symmetric, &asymmetric}) {
+        FK_CHECK(!result->isSheet());
+        FK_CHECK(result->shells().size() == 1);
+        FK_CHECK(checkBody(*result, {true, true}).empty());
+        FK_CHECK(tessellate(*result, {}).failedFaces == 0);
+        FK_CHECK(nearestEdge(*result, Vec3(3,-3,-2), 1e-6).valid());
+        FK_CHECK(nearestEdge(*result, Vec3(3,-3,10), 1e-6).valid());
+        int caps = 0;
+        for (FaceId face : result->faces()) {
+            const auto *plane = dynamic_cast<const Plane *>(result->face(face).surface.get());
+            if (!plane || std::fabs(plane->frame().zDir().z()) < 1.0 - 1e-9) continue;
+            const double z = plane->frame().origin().z();
+            if (std::fabs(z) < 1e-9 || std::fabs(z - 8.0) < 1e-9) ++caps;
+        }
+        FK_CHECK(caps == 2);
+    }
 }
 
 FK_TEST(BlendRoundedPlateWithPolygonalHoles) {

@@ -502,6 +502,16 @@ BlendDialogResult filletDialog(
   propagate->setObjectName("filletPropagate");
   propagate->setChecked(values.propagate);
   root->addWidget(propagate);
+  auto *runout = new QCheckBox(QStringLiteral("Chiusura tangente alle estremità"), &dialog);
+  runout->setObjectName("filletTangentRunout");
+  runout->setChecked(initialSpec.tangentRunout);
+  runout->setToolTip(QStringLiteral("Con la propagazione disattivata, riduce il raggio a zero sui bordi tangenti adiacenti."));
+  root->addWidget(runout);
+  const auto syncRunout = [&] {
+    runout->setVisible(tabs->currentIndex() == 0);
+    runout->setEnabled(!propagate->isChecked());
+  };
+  syncRunout();
   auto *previewRow = new QHBoxLayout;
   auto *automatic =
       new QCheckBox(QStringLiteral("Anteprima automatica"), &dialog);
@@ -543,6 +553,7 @@ BlendDialogResult filletDialog(
     f.smooth = legacy.smooth;
     f.reverse = legacy.reverse;
     f.propagate = f.mode == 2 ? false : propagate->isChecked();
+    spec.tangentRunout = f.mode == 0 && !f.propagate && runout->isChecked();
     return spec;
   };
   const auto currentEdges = [&] {
@@ -930,8 +941,11 @@ BlendDialogResult filletDialog(
                          break;
                        }
                    });
-  QObject::connect(propagate, &QCheckBox::toggled, &dialog,
-                   [&] { refresh(false); });
+  QObject::connect(propagate, &QCheckBox::toggled, &dialog, [&] {
+    syncRunout();
+    refresh(false);
+  });
+  QObject::connect(runout, &QCheckBox::toggled, &dialog, [&] { refresh(false); });
   QObject::connect(automatic, &QCheckBox::toggled, &dialog,
                    [&] { refresh(false); });
   QObject::connect(calculate, &QPushButton::clicked, &dialog,
@@ -948,6 +962,7 @@ BlendDialogResult filletDialog(
       propagate->setChecked(ordinaryPropagation);
     }
     propagate->setEnabled(mode != 2);
+    syncRunout();
     propagate->setToolTip(
         mode == 2 ? QStringLiteral("I percorsi variabili usano solo i bordi "
                                    "selezionati, unendo quelli tangenti.")

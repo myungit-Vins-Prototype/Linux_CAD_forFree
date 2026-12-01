@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,16 @@ inline I whole() { return {-infinity, infinity}; }
 inline I outward(double lo, double hi) {
     if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) return whole();
     return {std::nextafter(lo, -infinity), std::nextafter(hi, infinity)};
+}
+// FastTwoSum recovers the exact addition error for finite binary64
+// operands in round-to-nearest, with the larger magnitude first.
+inline I pointSum(double a, double b) {
+    if (std::abs(a) < std::abs(b)) std::swap(a, b);
+    const double sum = a + b;
+    if (!std::isfinite(sum)) return whole();
+    const double error = b - (sum - a);
+    return {error < 0. ? std::nextafter(sum, -infinity) : sum,
+            error > 0. ? std::nextafter(sum, infinity) : sum};
 }
 inline I operator+(I a, I b) {
     if (!finite(a) || !finite(b)) return whole();
@@ -94,15 +105,56 @@ inline double choose(int n, int k) {
 inline I bernsteinProductFactor(int m, int n, int i, int j) {
     return I(choose(m, i)) * I(choose(n, j)) / I(choose(m + n, i + j));
 }
+inline constexpr int maxUnivariateProductDegree = 168;
+inline I binomialBound(int n, int k) {
+    constexpr int integerDegree = 64;
+    // Pascal addition is exact in uint64_t through row 64, including
+    // the central coefficient. Multiplicative recurrences can overflow
+    // an intermediate even when the final coefficient fits.
+    static constexpr auto binomials = [] {
+        std::array<std::array<std::uint64_t, integerDegree + 1>, integerDegree + 1> table{};
+        table[0][0] = 1;
+        for (int row = 1; row <= integerDegree; ++row) {
+            table[row][0] = table[row][row] = 1;
+            for (int col = 1; col < row; ++col)
+                table[row][col] = table[row - 1][col - 1] + table[row - 1][col];
+        }
+        return table;
+    }();
+    const auto encloseInteger = [](std::uint64_t value) {
+        const double rounded = double(value);
+        return value <= (std::uint64_t{1} << 53) ? I(rounded) : outward(rounded, rounded);
+    };
+    if (n <= integerDegree) return encloseInteger(binomials[n][k]);
+
+    // Wider projected products use Pascal addition on outward intervals.
+    static const auto wide = [encloseInteger] {
+        std::array<std::array<I, maxUnivariateProductDegree + 1>,
+                   maxUnivariateProductDegree - integerDegree + 1> table{};
+        for (int col = 0; col <= integerDegree; ++col)
+            table[0][col] = encloseInteger(binomials[integerDegree][col]);
+        for (int n = integerDegree + 1; n <= maxUnivariateProductDegree; ++n) {
+            const auto &previous = table[n - integerDegree - 1];
+            auto &row = table[n - integerDegree];
+            row[0] = row[n] = I(1);
+            for (int col = 1; col < n; ++col)
+                row[col] = previous[col - 1] + previous[col];
+        }
+        return table;
+    }();
+    return wide[n - integerDegree][k];
+}
 template<int MaxDegree, class ProofFailed>
 P product(const P &a, const P &b) {
     const int m = int(a.size()) - 1, n = int(b.size()) - 1;
-    static_assert(MaxDegree <= 48);
+    static_assert(MaxDegree <= maxUnivariateProductDegree);
     if (m + n > MaxDegree) throw ProofFailed{};
     P values(std::size_t(m + n + 1));
     for (int i = 0; i <= m; ++i)
         for (int j = 0; j <= n; ++j) {
-            const I factor = bernsteinProductFactor(m, n, i, j);
+            const I factor = MaxDegree > 48 && m + n > 48
+                ? binomialBound(m, i) * binomialBound(n, j) / binomialBound(m + n, i + j)
+                : bernsteinProductFactor(m, n, i, j);
             values[std::size_t(i + j)] = values[std::size_t(i + j)] + a[std::size_t(i)] * b[std::size_t(j)] * factor;
         }
     return values;
@@ -114,5 +166,18 @@ inline I hull(const P &values) {
         result.lo = std::min(result.lo, value.lo); result.hi = std::max(result.hi, value.hi);
     }
     return result;
+}
+// In a common Bernstein basis with positive denominator coefficients,
+// N/W is a convex combination of the individual coefficient ratios.
+inline I coefficientRatioHull(const P &numerator, const P &denominator) {
+    if (numerator.size() != denominator.size() || denominator.empty()) return whole();
+    I bounds(infinity, -infinity);
+    for (std::size_t i = 0; i < denominator.size(); ++i) {
+        const I ratio = numerator[i] / denominator[i];
+        if (!finite(ratio)) return whole();
+        bounds.lo = std::min(bounds.lo, ratio.lo);
+        bounds.hi = std::max(bounds.hi, ratio.hi);
+    }
+    return bounds;
 }
 } // namespace ForgeCad::Kernel::detail::surface_bounds

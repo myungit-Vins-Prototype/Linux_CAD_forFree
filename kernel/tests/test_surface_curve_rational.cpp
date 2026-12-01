@@ -54,7 +54,7 @@ std::shared_ptr<BSplineCurve<2>> mapUV(Interval domain = {0, 1}) {
 std::shared_ptr<BSplineCurve<3>> mappedEdge(const BSplineCurve<2> &uv, double scale = 1, Vec3 shift = Vec3()) {
     std::vector<Vec3> poles;
     for (const auto &q : uv.poles()) poles.push_back(shift + scale * Vec3(q.x(), q.y(), 0));
-    return std::make_shared<BSplineCurve<3>>(3, uv.knots(), poles);
+    return std::make_shared<BSplineCurve<3>>(3, uv.knots(), poles, uv.weights());
 }
 void expect(const CurvePtr<3> &e, const SurfacePtr &s, const CurvePtr<2> &q,
             SurfaceCurveBoundStatus status, Interval range = {0, 1}, double budget = 1e-8) {
@@ -153,4 +153,124 @@ FK_TEST(RationalCarrierFixedOriginalScalarLimitFailsClosed) {
     FK_CHECK(size_t(surface->uPoleCount())*surface->vPoleCount()>500000);
     auto uv=mapUV();
     expect(mappedEdge(*uv),surface,uv,SurfaceCurveBoundStatus::Failed);
+}
+
+namespace {
+enum class NarrowAxes { U, V, UV };
+
+std::shared_ptr<BSplineSurface> raiseNarrowCell(const std::shared_ptr<BSplineSurface> &source,
+                                              bool narrowU, bool narrowV, double height) {
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i = 0; i < source->uPoleCount(); ++i)
+        for (int j = 0; j < source->vPoleCount(); ++j) {
+            auto point = source->pole(i, j);
+            const bool inNarrowU = !narrowU || i == 3;
+            const bool inNarrowV = !narrowV || j == 3;
+            if (inNarrowU && inNarrowV) point[2] = height;
+            poles.push_back(point);
+            weights.push_back(source->weight(i, j));
+        }
+    return std::make_shared<BSplineSurface>(2, 2, source->uKnots(), source->vKnots(),
+        source->uPoleCount(), source->vPoleCount(), poles, weights);
+}
+
+void checkNarrowRationalCarrier(const std::vector<double> &narrowWeights, NarrowAxes axes,
+                                double width = 0x1p-36) {
+    constexpr double a = .375, budget = 1e-6;
+    const double b = a + width;
+    const std::vector<double> narrowKnots{0., a, b, 1.};
+    const std::vector<double> unitKnots{0., 1.}, unitWeights{1., 3.};
+    const bool narrowU = axes != NarrowAxes::V;
+    const bool narrowV = axes != NarrowAxes::U;
+    const auto source = identityCarrier(2, 2,
+        narrowU ? narrowKnots : unitKnots, narrowU ? narrowWeights : unitWeights,
+        narrowV ? narrowKnots : unitKnots, narrowV ? narrowWeights : unitWeights);
+    const auto peak = raiseNarrowCell(source, narrowU, narrowV, 8. * budget);
+    const auto original = mapUV();
+    for (bool rational : {false, true}) {
+        for (bool reverse : {false, true}) {
+            auto uvPoles = original->poles();
+            if (axes == NarrowAxes::V)
+                for (auto &pole : uvPoles) std::swap(pole[0], pole[1]);
+            if (axes == NarrowAxes::UV)
+                for (auto &pole : uvPoles) pole[1] = pole[0];
+            auto traceWeights = rational ? std::vector<double>{1., 2., 4., 8.} : std::vector<double>{};
+            if (reverse) {
+                std::reverse(uvPoles.begin(), uvPoles.end());
+                std::reverse(traceWeights.begin(), traceWeights.end());
+            }
+            const auto q = std::make_shared<BSplineCurve<2>>(3, original->knots(), uvPoles, traceWeights);
+            const auto e = mappedEdge(*q);
+            expect(e, source, q, SurfaceCurveBoundStatus::Certified, {0., 1.}, budget);
+            for (double t : {0., .25, .5, .75, 1.}) {
+                const auto uv = q->point(t);
+                FK_CHECK(norm(e->point(t) - peak->point(uv.x(), uv.y())) < budget);
+            }
+            // Locate the hidden peak on the trace, whose narrow-axis
+            // coordinate is monotone in either orientation.
+            const double center = a + .5 * width;
+            double lo = 0., hi = 1.;
+            for (int i = 0; i < 53; ++i) {
+                const double mid = lo + .5 * (hi - lo);
+                if ((q->point(mid)[narrowU ? 0 : 1] < center) != reverse) lo = mid;
+                else hi = mid;
+            }
+            const double t = lo + .5 * (hi - lo);
+            const auto uv = q->point(t);
+            if (axes == NarrowAxes::UV) {
+                // Exercise the proof with only one active cell as well.
+                const Interval inside{t - .125 * width, t + .125 * width};
+                for (double sample : {inside.lo, inside.hi})
+                    FK_CHECK(a < q->point(sample).x() && q->point(sample).x() < b);
+                expect(e, source, q, SurfaceCurveBoundStatus::Certified, inside, budget);
+                expect(e, peak, q, SurfaceCurveBoundStatus::Failed, inside, budget);
+            }
+            FK_CHECK(norm(e->point(t) - peak->point(uv.x(), uv.y())) > budget);
+            expect(e, peak, q, SurfaceCurveBoundStatus::Failed, {0., 1.}, budget);
+        }
+    }
+}
+} // namespace
+
+FK_TEST(RationalCarrierNarrowCellWithCurvedTrace) {
+    constexpr double a = .375, b = a + 0x1p-36;
+    checkNarrowRationalCarrier({1., 1. + a, 1. + b, 2.}, NarrowAxes::U);
+}
+
+FK_TEST(RationalCarrierNarrowCellWithSteepWeightChange) {
+    for (auto axis : {NarrowAxes::U, NarrowAxes::V})
+        checkNarrowRationalCarrier({1., 5., 2., 3.}, axis);
+}
+
+FK_TEST(RationalCarrierDiagonalAcrossTwoNarrowCells) {
+    checkNarrowRationalCarrier({1., 5., 2., 3.}, NarrowAxes::UV, 0x1p-50);
+}
+
+FK_TEST(RationalCarrierTrimWithSubUlpKnotMargin) {
+    constexpr double a = .375, budget = 1e-6;
+    struct Case { double width; bool reverse; Interval range; };
+    const Case cases[]{
+        {0x1p-52, false, {0x1.f82003776dbb9p-3, 0x1.f82003776dbbbp-3}},
+        {0x1p-51, true, {0x1.81f7ff2224911p-1, 0x1.81f7ff2224912p-1}}
+    };
+    auto original = mapUV();
+    for (const auto &test : cases) {
+        const std::vector<double> knots{0., a, a + test.width, 1.}, weights{1., 5., 2., 3.};
+        const auto surface = identityCarrier(2, 2, knots, weights, knots, weights);
+        const auto peak = raiseNarrowCell(surface, true, true, 128. * budget);
+        auto uvPoles = original->poles();
+        for (auto &pole : uvPoles) pole[1] = pole[0];
+        std::vector<double> traceWeights{1., 2., 4., 8.};
+        if (test.reverse) {
+            std::reverse(uvPoles.begin(), uvPoles.end());
+            std::reverse(traceWeights.begin(), traceWeights.end());
+        }
+        const auto q = std::make_shared<BSplineCurve<2>>(3, original->knots(), uvPoles, traceWeights);
+        const auto e = mappedEdge(*q);
+        // Exact evaluation places both ends strictly inside the cell.
+        // The raised central control produces a gap above budget there.
+        expect(e, surface, q, SurfaceCurveBoundStatus::Certified, test.range, budget);
+        expect(e, peak, q, SurfaceCurveBoundStatus::Failed, test.range, budget);
+    }
 }

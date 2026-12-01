@@ -8,6 +8,7 @@
 #include "fk_helix.h"
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 
@@ -59,6 +60,41 @@ int main() {
             Vec3 jet[4]; implicit[0]->evaluate(implicit[0]->domain().hi * fraction, 3, jet);
             for (const auto &v : jet) require(std::isfinite(norm(v)), "derivate implicite finite");
         } ++passed;
+
+        const auto backward = bezier({Vec3(4,0,1), Vec3(3,0,4), Vec3(0,0,2)});
+        const auto reversedChain = projectSketchOnSketch(span(a),n1,span(backward),n2);
+        require(reversedChain.size() == 1 && isImplicitSketchProjection(*reversedChain[0]),
+                "catena implicita con tratto invertito");
+        const auto &chain = *reversedChain[0];
+        require(chain.domain().lo == 0 && chain.domain().hi == 2, "due tratti impliciti contigui");
+        require(chain.breakpoints({-2,4}) == std::vector<double>{-2,1,4},
+                "la catena restituisce solo le sue giunzioni fra gli estremi richiesti");
+        const double far = std::ldexp(1.0, 60);
+        require(chain.breakpoints({-far,far}) == std::vector<double>{-far,1,far},
+                "range oltre la risoluzione unitaria del parametro");
+        require(chain.breakpoints({far,2*far}) == std::vector<double>{far,2*far},
+                "nessuna giunzione nel range completamente esterno");
+        Vec3 before[2], after[2];
+        chain.evaluateLeft(1, 1, before);
+        chain.evaluate(1, 1, after);
+        const double step = 1e-6;
+        require(distance(before[0],after[0]) < 1e-12 && distance(before[1],after[1]) > .1,
+                "giunzione continua con derivate unilaterali diverse");
+        require(distance(before[1], (before[0]-chain.point(1-step))/step) < 1e-5
+                && distance(after[1], (chain.point(1+step)-after[0])/step) < 1e-5,
+                "i due lati della giunzione seguono il verso della catena");
+        chain.evaluateLeft(2, 1, before);
+        chain.evaluate(2, 1, after);
+        require(distance(before[0], Vec3(0,0,2)) < 1e-12 && distance(before[0],after[0]) < 1e-12
+                && distance(before[1],Vec3(0,-std::sqrt(8.0),0)) < 1e-12
+                && distance(before[1],after[1]) < 1e-12,
+                "il termine del tratto invertito usa l'estremo sorgente e il verso corretti");
+        // In questa catena l'estrapolazione quadratica esce dal range della curva dipendente.
+        for (double outside : {-far, far})
+            rejects([&]{chain.point(outside);}, "estrapolazione senza coordinata comune");
+        for (double invalid : {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+            rejects([&]{chain.point(invalid);}, "parametro non finito");
+        ++passed;
 
         // Cambio di piani e origine: nessuna ipotesi XY/XZ o ortogonalita'.
         const Frame3 tilted(Vec3(12,-8,3), normalized(Vec3(.2,.8,.55)), Vec3(1,.1,.2));

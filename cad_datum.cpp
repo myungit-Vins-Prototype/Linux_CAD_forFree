@@ -367,6 +367,19 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
             }
             const ForgeCurve curve = bodyCurveForReference(bodies.at(bodyIndex), ref);
             if(!curve)return setError(error,QStringLiteral("il ramo della curva di riferimento non esiste piu': verificare le sorgenti")),false;
+            const auto &body = bodies.at(bodyIndex);
+            if (body.feature == BodyFeature::SpatialSketch && ref.point.geometry == kSpatialCurveReference
+                && ref.element.element >= 0) {
+                for (const auto &entity : body.spatialSketch.entities)
+                    if (entity.id == ref.point.subshape && ref.element.element < entity.points.size()) {
+                        const auto &p = entity.points.at(ref.element.element);
+                        r.hasPoint = true;
+                        r.point = Vec3(p.x, p.y, p.z);
+                        return true;
+                    }
+                setError(error, QStringLiteral("il nodo dello schizzo 3D non esiste più"));
+                return false;
+            }
             const Interval domain = curve->domain();
             const double parameter = ref.element.point == 1 ? domain.hi : domain.lo;
             r.hasPoint = true;
@@ -591,7 +604,10 @@ QString geometryRefText(const GeometryRef &ref, const QVector<SketchObject> &ske
         return (ref.element.kind == 0 ? QStringLiteral("Segmento %1 di %2") : QStringLiteral("Curva %1 di %2")).arg(ref.element.element + 1).arg(sketchName(ref.index));
     case 8: return bodyName(ref.index);
     case 9: return bodyName(ref.index);
-    case 10: return QStringLiteral("%1 di %2").arg(ref.element.point == 1 ? QStringLiteral("Fine") : QStringLiteral("Inizio"), bodyName(ref.index));
+    case 10:
+        if (ref.point.geometry == kSpatialCurveReference && ref.element.element >= 0)
+            return QStringLiteral("Nodo %1 di %2").arg(ref.element.element + 1).arg(bodyName(ref.index));
+        return QStringLiteral("%1 di %2").arg(ref.element.point == 1 ? QStringLiteral("Fine") : QStringLiteral("Inizio"), bodyName(ref.index));
     default: return QStringLiteral("(da scegliere)");
     }
 }

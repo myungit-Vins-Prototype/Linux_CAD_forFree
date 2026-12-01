@@ -489,7 +489,7 @@ public:
     // Installa direttamente quella scelta, annullando il job che rifarebbe la
     // stessa intersezione solo per l'anteprima.
     void showTrimPreview(const ExtrusionObject &definition, const ForgeCad::ForgeBody &geometry,
-                         const BodyDisplay &display, int index = -1);
+                         const BodyDisplay &display, int index = -1, const QString &error = {});
     // Raccordo o smusso degli spigoli `edges` del corpo `base` (al posto del raccordo `hidden`, se c'e').
     void requestBlendPreview(int base, const QVector<EdgePoint> &edges, double size, bool chamfer, int hidden = -1, const ChamferSpec &spec = {});
     void clearPreview();
@@ -792,12 +792,31 @@ public:
     void setSpatialDrawing(std::function<void(SpatialPoint)> add, std::function<void()> finish, int owner=-1);
     void configureSpatialDrawing(int plane,double depth,const SpatialPoint &anchor,const QVector<SpatialPoint> &nodes,bool snap);
     bool spatialPointAt(const QPoint &position,SpatialPoint &point,bool allowSnap=true) const;
+    void setSpatialBridgeSources(const ForgeCad::SpatialBridgeSources *sources, bool vertexAtEnd = false,
+                                 const std::optional<SpatialBridgeEnd> &vertex = {}, int owner = -1);
+    void setSpatialBridgeReferences(const SpatialBridge *bridge, int owner, const ForgeCad::SpatialBridgeSources &sources);
+    bool spatialBridgeEndFromPick(const GeometryRef &ref, int owner, bool snap,
+                                  SpatialBridgeEnd &end, QString *error) const;
+    void setSpatialBridgeHandles(const std::optional<std::array<ForgeCad::SpatialBridgeHandle, 2>> &handles,
+        const std::array<double, 2> &influences = {},
+        std::function<void(int, double, bool)> changed = {});
+private:
+    bool pickLocalSpatialBridge(const QPoint &position, GeometryRef &ref) const;
+    QVector<QVector3D> spatialBridgeReferenceTrace(const SpatialBridgeEnd &end, int owner,
+                                                  const ForgeCad::SpatialBridgeSources &sources) const;
+    double spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &piece, QPointF cursor,
+                                  double &distance, bool snap) const;
+    bool spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, bool snap, QPointF cursor,
+                                    SpatialBridgeEnd &end, QString *error) const;
+    bool beginSpatialBridgeDrag(QPointF position);
+    void dragSpatialBridgeHandle(QPointF position, bool finished);
+    void drawSpatialBridgeControls(QPainter &painter) const;
+public:
 
     // Chiamato quando il documento cambia (il piano della sezione puo' essersi spostato).
     void setSectionRefreshCallback(std::function<void()> callback);
     // Estensione della geometria visibile lungo `normal` dal punto `point` (per il cursore della posizione).
     void sceneRangeAlong(const QVector3D &point, const QVector3D &normal, double &lo, double &hi) const;
-    bool constraintsVisible() const;
     // La finestra dei vincoli si aggiorna (selezione, vincoli, schizzo attivo cambiati).
     void setConstraintPanelCallback(std::function<void()> callback);
 
@@ -1458,6 +1477,8 @@ private:
     int pickEdge(const QPoint &position, int *body = nullptr) const;
     // Corpo adatto sotto il puntatore per il clic su una faccia (quello in scelta, se c'e').
     int edgePickFaceBody(const QPoint &position) const;
+    bool edgePickDisplayEdgeEligible(int body, int displayEdge) const;
+    QVector<int> edgePickFaceEdges(int body, const FaceHit &face) const;
     struct RaySelectionCache {
         ForgeCad::ForgeBody body;
         QVector3D origin, direction;
@@ -1476,6 +1497,7 @@ private:
     // B-rep esatto) si ridisegnano in magenta con i loro bordi. Il calcolo e'
     // in un thread; vale solo l'ultima richiesta (`featureHighlightGeneration_`).
     QSet<int> operandClosure(int body) const;
+    void cancelFeatureHighlightJobs();
     void clearFeatureHighlights();
     void setBodyHighlight(int body);
     void setFeatureHighlights(const QVector<int> &features);
@@ -1551,11 +1573,7 @@ private:
     // pool non tocca il documento (i body del kernel sono immutabili e
     // condivisi, gli schizzi sono copie).
     using PreviewInputs = ForgeCad::Gui::FeaturePreviewBuilder::PreviewInputs;
-    // La geometria dell'anteprima, come rebuildBody, e la sua tassellazione.
-    static bool computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
-                               BodyDisplay &resultDisplay, ForgeCad::ForgeBody &geometry,
-                               QString &error, ForgeCad::BuildDiagnostic &diagnostic, QVector<int> *merged = nullptr, QString *notice = nullptr,
-                               QVector<BodyDisplay> *additionalDisplays = nullptr);
+    using ResolvedExtrusion = ForgeCad::Gui::FeaturePreviewBuilder::ResolvedExtrusion;
 
     // Calcolo dell'anteprima in un thread del pool. Il risultato arriva nel
     // thread dell'interfaccia e vale solo se nel frattempo non e' arrivata
@@ -1563,6 +1581,7 @@ private:
     QVector<ExtrusionObject> existingPreviewResults(const ExtrusionObject &definition, int index) const;
     void useExistingPreviewResults();
     void startPreviewJob();
+    void cancelPreviewJob();
     QString preparePreviewError(QString error);
 
     QString presentBuildFailure(const ExtrusionObject &definition, int index, QString error,
@@ -1643,7 +1662,14 @@ private:
         int body = -1;          // corpo visibile su cui si disegna
         BodyDisplay display;    // le sue facce create dalla feature, con i bordi
     };
+    struct FeatureHighlightInputs {
+        ForgeCad::ForgeBody result;
+        BodyDisplay display;
+        std::vector<std::pair<int, ForgeCad::ForgeBody>> chain;
+    };
     QVector<FeatureHighlight> featureHighlights_;
+    QVector<std::shared_ptr<const FeatureHighlightInputs>> featureHighlightJobs_;
+    ForgeCad::Kernel::CancellationToken featureHighlightCancellation_;
     QColor featureHighlightColor_ = ForgeCad::Gui::kSelectionColor;  // view/featureHighlightColor
     quint64 featureHighlightGeneration_ = 0;
     int bodyHighlight_ = -1;  // corpo scelto (vista o voce "Corpi"): evidenziato tutto
@@ -1749,6 +1775,21 @@ private:
     QVector<SpatialPoint> spatialNodes_;
     bool spatialSnap_=true,spatialPressed_=false,spatialDragged_=false,spatialHoverValid_=false;
     QPoint spatialPress_;
+    ForgeCad::SpatialBridgeSources spatialBridgeSources_;
+    bool spatialBridgePicking_ = false, spatialBridgeVertexAtEnd_ = false;
+    struct SpatialBridgeVertex {
+        GeometryRef source;
+        ForgeCad::Kernel::Vec3 point;
+        ForgeCad::Kernel::VertexId bodyVertex;
+    };
+    std::optional<SpatialBridgeVertex> spatialBridgeVertex_;
+    std::array<QVector<QVector3D>, 2> spatialBridgeReferences_;
+    std::optional<std::array<ForgeCad::SpatialBridgeHandle, 2>> spatialBridgeHandles_;
+    std::array<double, 2> spatialBridgeInfluences_{};
+    std::function<void(int, double, bool)> spatialBridgeChanged_;
+    int spatialBridgeDrag_ = -1;
+    QPointF spatialBridgeDragStart_, spatialBridgeDragAxis_;
+    double spatialBridgeDragInfluence_ = 0.;
     bool refPicking_ = false;
     QSet<int> refPickContextBodies_;  // risultati/operandi prima della feature in riparazione
     QVector<int> pickBodies_;
@@ -1824,6 +1865,7 @@ private:
         ForgeCad::BuildDiagnostic diagnostic;
         QString notice;  // esito non bloccante (ExtrusionObject::notice)
         ForgeCad::ForgeBody geometry;
+        std::optional<ResolvedExtrusion> resolvedExtrusion;
         BodyDisplay display;        // cio' che si disegna (per un raccordo, solo la patch)
         BodyDisplay retainedDisplay; // sottrazione: facce conservate del risultato, opache e gia' tagliate
         BodyDisplay resultDisplay;  // corpo esistente; per una nuova patch la mesh completa nasce con OK
@@ -1865,6 +1907,7 @@ private:
     int previewErrorSketch_ = -1;  // sezione della loft evidenziata quando una guida non la incontra
     QTimer *previewTimer_ = nullptr;
     ForgeCad::Kernel::CancellationToken previewCancellation_;
+    std::shared_ptr<const PreviewInputs> previewJobInputs_;
     bool previewRunning_ = false, previewRerun_ = false;
     bool previewHandlePending_ = false;
     ExtrusionObject previewHandleDefinition_;

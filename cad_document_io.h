@@ -54,7 +54,7 @@
 namespace ForgeCad {
 
 inline constexpr const char *kDocumentSuffix = "prt";
-inline constexpr quint16 kDocumentFormatVersion = 76;
+inline constexpr quint16 kDocumentFormatVersion = 79;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.
@@ -86,6 +86,8 @@ QString encodeDocument(const DocumentState &state, QByteArray &bytes, bool bodie
 // Firma storica 60: rifiuta inversioni G1/G2 che quel formato non rappresenta.
 // Firma storica 61: rifiuta condizioni trasversali alle guide.
 // Firma storica 69: conserva precisione e riferimenti, rifiuta EllipseExtremes.
+// Usa il formato più vecchio delle impronte correnti che rappresenta la chiusura tangente.
+QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArray &bytes);
 QString encodeDocumentDefinition70ForHash(const DocumentState &state, QByteArray &bytes);
 QString encodeDocumentDefinition69ForHash(const DocumentState &state, QByteArray &bytes);
 QString encodeDocumentDefinition66ForHash(const DocumentState &state, QByteArray &bytes);

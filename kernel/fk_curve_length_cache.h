@@ -65,20 +65,12 @@ public:
         if (!range.isFinite() || !(range.lo <= range.hi))
             throw std::invalid_argument("intervallo non finito o vuoto");
         if (!std::isfinite(range.length())) throw std::domain_error("arcLength: ampiezza non finita");
+        if (!std::isfinite(tolerance)) throw std::domain_error("arcLength: tolleranza non finita");
         const Key whole = key(curve, range, tolerance);
         const auto cached = values_.find(whole);
         if (cached != values_.end()) { ++statistics_.hits; return cached->second; }
-        const auto speed = [&curve](double t) { return arcLengthSpeed(curve, t); };
         const auto breaks = curve.breakpoints(range);
-        if (breaks.empty() || breaks.front() != range.lo || breaks.back() != range.hi)
-            throw std::domain_error("arcLength: estremi dei tratti non validi");
-        for (std::size_t i = 0; i < breaks.size(); ++i) {
-            cancellationPoint();
-            if (!std::isfinite(breaks[i]) || breaks[i] < range.lo || breaks[i] > range.hi
-                || (i > 0 && breaks[i] < breaks[i - 1]))
-                throw std::domain_error("arcLength: suddivisione non valida");
-        }
-        const double spanTolerance = tolerance / std::max<std::size_t>(1, breaks.size() - 1);
+        const double spanTolerance = arcLengthSpanTolerance(breaks, range, tolerance);
         double length = 0.0;
         // Stessi tratti, stessa tolleranza per tratto, stesso ordine di somme
         // di arcLength. Un prefisso nuovo riusa soltanto i tratti identici.
@@ -89,7 +81,9 @@ public:
             const auto found = values_.find(local);
             if (found != values_.end()) { ++statistics_.hits; length += found->second; }
             else {
-                const double value = integrate(speed, breaks[span], breaks[span + 1], spanTolerance);
+                const double end = breaks[span + 1];
+                const auto speed = [&curve, end](double t) { return arcLengthSpeed(curve, t, t == end); };
+                const double value = integrate(speed, breaks[span], end, spanTolerance);
                 if (!std::isfinite(value)) throw std::domain_error("arcLength: integrale non finito");
                 ++statistics_.integrations; put(local, value); length += value;
             }

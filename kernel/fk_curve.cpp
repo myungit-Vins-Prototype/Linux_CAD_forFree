@@ -44,11 +44,12 @@ std::vector<double> quadrantBreakpoints(const Interval &range) {
     if (!range.isFinite() || range.lo > range.hi)
         throw std::invalid_argument("quadrantBreakpoints: intervallo non valido");
     std::vector<double> result{range.lo};
-    const double tolerance = 1.0e-12 * std::max(1.0, std::fabs(range.hi));
+    // At large phases the endpoint slack must not consume whole quadrants.
+    const double tolerance = std::min(1.0e-12 * std::max(1.0, std::fabs(range.hi)), 0.25 * kHalfPi);
     for (double k = std::ceil(range.lo / kHalfPi); k * kHalfPi < range.hi - tolerance;) {
         cancellationPoint();
         const double t = k * kHalfPi;
-        if (t > range.lo + tolerance) result.push_back(t);
+        if (t > range.lo + tolerance && t > result.back()) result.push_back(t);
         const double next = k + 1.0;
         if (!std::isfinite(next) || !(next > k))
             throw std::domain_error("quadrantBreakpoints: indice non rappresentabile");

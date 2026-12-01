@@ -110,7 +110,9 @@ private:
     QString loadSheet(DrawingSheet sheet);
     void installPreparedModel(PreparedDrawingSheet prepared);
     void setDocumentHistory(std::function<QString(bool)> handler,bool undo,bool redo,QString undoLabel={},QString redoLabel={});
-    static QString exportPdfPages(const QString &path,const QVector<const DrawingSheetEditor *> &pages,DrawingPdfReport &report);
+    static QString exportPdfPages(const QString &path, int pageCount,
+                                  const std::function<const DrawingSheetEditor &(int)> &pageAt,
+                                  DrawingPdfReport &report);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -48,6 +48,11 @@ QVector<int> bodyOperands(const ExtrusionObject &body) {
         if (body.revolveAxis == kRevolveAxisReference) appendRefs(bodies, {Family::RevolveAxis}, false);
         return bodies;
     }
+    case BodyFeature::SpatialSketch: {
+        QVector<int> result;
+        appendRefs(result, {Family::SpatialBridgeSources});
+        return result;
+    }
     case BodyFeature::ExtractedCurve: {
         QVector<int> result;
         const auto &p = body.curveExtraction;
@@ -145,6 +150,11 @@ QVector<int> sketchesOf(const ExtrusionObject &body) {
         QVector<int> refs{body.sketchIndex};
         if (body.revolveAxis == kRevolveAxisReference) appendRefs(refs, {Family::RevolveAxis});
         return refs;
+    }
+    case BodyFeature::SpatialSketch: {
+        QVector<int> result;
+        appendRefs(result, {Family::SpatialBridgeSources});
+        return result;
     }
     case BodyFeature::ExtractedCurve: {
         QVector<int> result;

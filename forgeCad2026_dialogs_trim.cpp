@@ -287,6 +287,15 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         form->setRowVisible(focusBox, !bodies.isEmpty());
         updateRegionView();
     };
+    const auto sewRegions = [&](const QVector<ForgeCad::ForgeBody> &regions, QString &error) {
+        const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
+        return ForgeCad::forgeSew(regions, ForgeCad::Kernel::scaledAccuracy(1e-6), false, &error);
+    };
+    const auto publishRegionPreview = [&](const ExtrusionObject &d, const ForgeCad::ForgeBody &geometry,
+                                          const BodyDisplay &display, const QString &error = {}) {
+        ok->setEnabled(bool(geometry));
+        viewport->showTrimPreview(d, geometry, display, replaced, error);
+    };
     const auto refreshPreview = [&] {
         if (betweenSurfaces() || multipleSurfaces()) return;
         updateRegionView();
@@ -295,26 +304,25 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         const int secondPart = toolPartBox->currentIndex();
         const bool divided = pieces.size() >= 2 && (!d.trimBoth || toolPieces.size() >= 2);
         const bool selected = firstPart >= 0 && (!d.trimBoth || secondPart >= 0);
-        ok->setEnabled(divided && selected);
-        if (!divided) return;
+        if (!divided) {
+            ok->setEnabled(false);
+            return;
+        }
         if (!selected) {
-            viewport->showTrimPreview(d, {}, {}, replaced);
+            publishRegionPreview(d, {}, {});
             scope.label->setText(d.trimBoth ? QStringLiteral("Scegli una parte da conservare per ciascun corpo.")
                                            : QStringLiteral("Scegli la parte da conservare nella vista o nell’elenco."));
             return;
         }
         ForgeCad::ForgeBody geometry = pieces.at(firstPart).geometry;
         BodyDisplay display = pieces.at(firstPart).display;
+        QString error;
         if (d.trimBoth) {
-            QString error;
-            geometry = ForgeCad::forgeSew({geometry, toolPieces.at(secondPart).geometry}, 1e-6, false, &error);
-            if (!geometry) {
-                scope.label->setText(error);
-                return;
-            }
-            ForgeCad::forgeTessellate(*geometry, 0, display);
+            geometry = sewRegions({geometry, toolPieces.at(secondPart).geometry}, error);
+            display = {};
+            if (geometry) ForgeCad::forgeTessellate(*geometry, 0, display);
         }
-        viewport->showTrimPreview(d, geometry, display, replaced);
+        publishRegionPreview(d, geometry, display, error);
     };
     const auto refreshMultiplePreview = [&] {
         if (!multipleSurfaces() || sheetPicker.active() || multiPicker.active() || !multiError.isEmpty()) return;
@@ -325,23 +333,16 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             for (int j = 0; j < group->childCount(); ++j)
                 if (group->child(j)->checkState(0) == Qt::Checked) kept.append(multiPieces[i][j].geometry);
         }
-        ok->setEnabled(!kept.isEmpty());
         if (kept.isEmpty()) {
-            viewport->showTrimPreview(current(), {}, {}, replaced);
+            publishRegionPreview(current(), {}, {});
             scope.label->setText(QStringLiteral("Spunta almeno una regione da conservare."));
             return;
         }
         QString error;
-        const auto geometry = kept.size() == 1 ? kept.front() : ForgeCad::forgeSew(kept,
-            ForgeCad::Kernel::scaledAccuracy(1e-6), false, &error);
-        if (!geometry) {
-            viewport->showTrimPreview(current(), {}, {}, replaced);
-            scope.label->setText(error);
-            return;
-        }
+        const auto geometry = kept.size() == 1 ? kept.front() : sewRegions(kept, error);
         BodyDisplay display;
-        ForgeCad::forgeTessellate(*geometry, 0, display);
-        viewport->showTrimPreview(current(), geometry, display, replaced);
+        if (geometry) ForgeCad::forgeTessellate(*geometry, 0, display);
+        publishRegionPreview(current(), geometry, display, error);
     };
     const auto refreshMultiple = [&] {
         const auto bodies = selectedBodies();
@@ -370,7 +371,10 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                 QVector<ForgeCad::ForgeBody> operands;
                 for (int body : bodies) operands.append(viewport->extrusions().at(body).forgeBody);
                 QApplication::setOverrideCursor(Qt::WaitCursor);
-                multiPieces = ForgeCad::forgeTrimSurfacePieces(operands, reciprocal, &multiError);
+                {
+                    const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
+                    multiPieces = ForgeCad::forgeTrimSurfacePieces(operands, reciprocal, &multiError);
+                }
                 QApplication::restoreOverrideCursor();
             }
             for (int i = 0; i < multiPieces.size(); ++i) {
@@ -392,9 +396,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             }
         }
         if (!multiError.isEmpty()) {
-            ok->setEnabled(false);
-            viewport->showTrimPreview(current(), {}, {}, replaced);
-            scope.label->setText(multiError);
+            publishRegionPreview(current(), {}, {}, multiError);
             return;
         }
         form->setRowVisible(regionTree, true);
@@ -557,9 +559,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                   restore && definition.trimBoth ? &definition.trimToolKeep : nullptr);
         installPartPicker();
         if (!errors.isEmpty()) {
-            ok->setEnabled(false);
-            viewport->showTrimPreview(current(), {}, {}, replaced);
-            scope.label->setText(errors.join(QLatin1Char('\n')));
+            publishRegionPreview(current(), {}, {}, errors.join(QLatin1Char('\n')));
             choiceHelp->setText(QStringLiteral("Taglio non pronto: verifica che i corpi si intersechino e che l'intersezione divida ciascuno in almeno due regioni. Le eventuali regioni disponibili restano selezionabili."));
             return;
         }
@@ -689,12 +689,13 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             return apply(current());
         }
         if (multipleSurfaces()) {
-            refreshPieces();
+            if (multiBodies != selectedBodies() || multiReciprocal != bothBox->isChecked()) refreshPieces();
             if (!multiError.isEmpty()) return multiError;
             const auto d = current();
             if (std::all_of(d.trimRegions.cbegin(), d.trimRegions.cend(), [](const auto &group) { return group.isEmpty(); }))
                 return QStringLiteral("Spunta almeno una regione da conservare.");
-            return apply(d);
+            const QString error = viewport->previewError();
+            return error.isEmpty() ? apply(d) : error;
         }
         if (current().trimProject) return apply(current());
         if (pieces.size() < 2) return QStringLiteral("Lo strumento non divide la superficie: scegline un altro.");
@@ -702,7 +703,8 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             return QStringLiteral("L'intersezione non divide il secondo corpo: non si puo' rifilare da entrambi i lati.");
         if (partBox->currentIndex() < 0 || (current().trimBoth && toolPartBox->currentIndex() < 0))
             return QStringLiteral("Scegli le regioni da conservare.");
-        return apply(current());
+        const QString error = viewport->previewError();
+        return error.isEmpty() ? apply(current()) : error;
     };
     bool applied = false;
     if (auto *window = qobject_cast<QMainWindow *>(parent)) applied = runUntilAppliedModeless(window, viewport, dialog, form, buttons, run);

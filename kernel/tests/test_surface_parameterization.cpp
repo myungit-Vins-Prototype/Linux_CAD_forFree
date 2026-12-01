@@ -130,3 +130,21 @@ FK_TEST(ClosedExtrusionBreakpointsTerminateAtLargePeriodicIndices) {
     FK_CHECK_THROWS(surface.uBreakpoints({0, 100001}));
     FK_CHECK_THROWS(surface.uBreakpoints({2, 1}));
 }
+
+FK_TEST(BSplinePeriodicBreakpointsKeepOneSeamAndDistinctInteriorKnots) {
+    constexpr double low = .2, high = .2 + .7, interior = .3;
+    const double nextInterior = std::nextafter(interior, high);
+    const std::vector<double> polesKnots{low, low, interior, nextInterior, high, high};
+    const BSplineSurface surface(1, 1, polesKnots, polesKnots, 4, 4, std::vector<Vec3>(16), {}, true, true);
+    const double period = high - low;
+    for (int tile : {-2, 1, 5}) {
+        const double seam = tile == 1 ? high : low + tile * period;
+        const Interval range{seam - .01, seam + .01};
+        const std::vector<double> expected{range.lo, seam, range.hi};
+        FK_CHECK(surface.uBreakpoints(range) == expected);
+        FK_CHECK(surface.vBreakpoints(range) == expected);
+    }
+    FK_CHECK(surface.uBreakpoints(surface.uDomain()) == std::vector<double>({low, interior, nextInterior, high}));
+    FK_CHECK(surface.vBreakpoints({high, high}) == std::vector<double>{high});
+    FK_CHECK_THROWS(surface.uBreakpoints({0x1p53, 0x1p53 + 2.}));
+}

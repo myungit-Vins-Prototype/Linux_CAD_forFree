@@ -27,6 +27,8 @@
 #endif
 
 #include "fk_body_check.h"
+#include "fk_bspline_basis.h"
+#include "fk_bspline_surface.h"
 #include "fk_nurbs.h"
 #include "fk_curve_algo.h"
 #include "fk_curve_ops.h"
@@ -36,6 +38,7 @@
 #include "fk_curve_fit_bounds.h"
 #include "fk_surface_algo.h"
 #include "fk_surface_distance.h"
+#include "fk_surface_curve_bounds.h"
 #include "fk_timing.h"
 
 namespace ForgeCad::Kernel::detail {
@@ -325,9 +328,11 @@ static int repairFaceSenses(Body &body) {
     return flipped;
 }
 
+namespace {
 // Limita la spline al tratto effettivamente usato, mediante inserimento
 // esatto dei nodi: conserva parametro, pesi e continuita' dei nodi interni.
-BSplineCurve<3> boundedExchangeSpline(const BSplineCurve<3> &spline, const Interval &range) {
+template<int N>
+BSplineCurve<N> restrictExchangeSpline(const BSplineCurve<N> &spline, const Interval &range) {
     const Interval domain = spline.domain();
     if (!range.isFinite() || !(range.hi > range.lo) || range.lo < domain.lo || range.hi > domain.hi
         || (range.lo == domain.lo && range.hi == domain.hi)) return spline;
@@ -343,14 +348,19 @@ BSplineCurve<3> boundedExchangeSpline(const BSplineCurve<3> &spline, const Inter
     boundedKnots.insert(boundedKnots.end(), missingLast, range.hi);
     const int start = first - missingFirst;
     const int count = int(boundedKnots.size()) - p - 1;
-    std::vector<Vec3> poles(refined.poles().begin() + start, refined.poles().begin() + start + count);
+    std::vector<Vec<N>> poles(refined.poles().begin() + start, refined.poles().begin() + start + count);
     std::vector<double> weights;
     if (refined.isRational()) weights.assign(refined.weights().begin() + start, refined.weights().begin() + start + count);
-    return BSplineCurve<3>(p, std::move(boundedKnots), std::move(poles), std::move(weights));
+    return BSplineCurve<N>(p, std::move(boundedKnots), std::move(poles), std::move(weights));
+}
+}
+
+BSplineCurve<3> boundedExchangeSpline(const BSplineCurve<3> &spline, const Interval &range) {
+    return restrictExchangeSpline(spline, range);
 }
 
 namespace {
-void requireSewnPlanePCurves(const RawModel &model,const Body &body,const AssemblyMap &map) {
+void requireSewnPCurves(const RawModel &model,const Body &body,const AssemblyMap &map) {
     using Key=std::pair<int,int>;
     using Budgets=std::vector<std::pair<double,double>>;
     // Shared pcurve object identity is explicit fin provenance through assembly.
@@ -359,9 +369,9 @@ void requireSewnPlanePCurves(const RawModel &model,const Body &body,const Assemb
     std::map<Key,std::map<const Curve<2> *,Budgets>> groups;
     for(std::size_t face=0;face<model.faces.size();++face)for(const auto &loop:model.faces[face].loops)for(const auto &fin:loop) {
         cancellationPoint();
-        if(fin.certifiedPlanePCurve) {
+        if(fin.certifiedPCurve) {
             if(!fin.pcurve)throw std::domain_error("cucitura: SP-curve certificata assente");
-            groups[{int(face),fin.edge}][fin.pcurve.get()].push_back({fin.pcurveTolerance,fin.certifiedPlaneBudget});
+            groups[{int(face),fin.edge}][fin.pcurve.get()].push_back({fin.pcurveTolerance,fin.certifiedPCurveBudget});
         }
     }
     for(auto &[key,identities]:groups) {
@@ -377,7 +387,15 @@ void requireSewnPlanePCurves(const RawModel &model,const Body &body,const Assemb
         for(auto loop:face.loops)for(auto id:body.loopFins(loop)) {
             cancellationPoint();const auto &fin=body.fin(id);if(fin.edge!=map.edges[rawEdge])continue;
             auto identity=identities.find(fin.pcurve.get());if(identity==identities.end())continue;
-            requirePCurveOnPlane(edge.curve,face.surface,fin.pcurve,edge.range,fin.pcurveTolerance);
+            if (model.faces[rawFace].surface->type() == SurfaceType::Plane) {
+                requirePCurveOnPlane(edge.curve,face.surface,fin.pcurve,edge.range,fin.pcurveTolerance);
+            } else {
+                const auto proof = surfaceCurveResidualBound(edge.curve, face.surface, fin.pcurve,
+                                                             edge.range, fin.pcurveTolerance,
+                                                             SurfaceCurveEdgeDegree::Sewing);
+                if (proof.status != SurfaceCurveBoundStatus::Certified)
+                    throw std::domain_error("cucitura: SP-curve NURBS emessa fuori dal budget continuo");
+            }
             actualBudgets[identity->first].push_back(fin.pcurveTolerance);
         }
         for(const auto &[identity,expected]:identities) {
@@ -709,23 +727,374 @@ Body assembleBody(const RawModel &input, bool solid, std::vector<std::string> *n
         issues = checkBody(body);
     }
     if (!issues.empty()) throw std::domain_error("corpo non valido: " + describe(issues.front().code) + " (" + issues.front().message + ")");
-    bool certifiedPlane=false;
+    bool hasCertifiedPCurve=false;
     for(const auto &face:input.faces)for(const auto &loop:face.loops)for(const auto &fin:loop) {
-        cancellationPoint();certifiedPlane=certifiedPlane||fin.certifiedPlanePCurve;
+        cancellationPoint();hasCertifiedPCurve=hasCertifiedPCurve||fin.certifiedPCurve;
     }
-    if(map || certifiedPlane) {
+    if(map || hasCertifiedPCurve) {
         AssemblyMap emitted;emitted.points.resize(input.points.size());emitted.edges.resize(input.edges.size());
         const auto vs=body.vertices();const auto es=body.edges();
         for(std::size_t i=0;i<pointIndex.size();++i)if(pointIndex[i]>=0)emitted.points[i]=vs.at(std::size_t(pointIndex[i]));
         for(std::size_t i=0;i<edgeIndex.size();++i)if(edgeIndex[i]>=0)emitted.edges[i]=es.at(std::size_t(edgeIndex[i]));
         emitted.faces=body.faces();
-        if(certifiedPlane)requireSewnPlanePCurves(input,body,emitted);
+        if(hasCertifiedPCurve)requireSewnPCurves(input,body,emitted);
         if(map)*map=std::move(emitted);
     }
     return body;
 }
 
 namespace {
+
+// Una SP-curve affine identifica tutto il segmento UV ereditato.
+bool hasAffineUVTrace(const Curve<2> &pcurve, const Interval &range) {
+    if (dynamic_cast<const Line<2> *>(&pcurve)) return true;
+    const auto *spline = dynamic_cast<const BSplineCurve<2> *>(&pcurve);
+    return spline && spline->degree() == 1 && spline->poleCount() == 2 && !spline->isRational()
+        && range.lo >= spline->domain().lo && range.hi <= spline->domain().hi;
+}
+
+CurvePtr<2> chordIsoPCurve(const BSplineCurve<3> &spline, const BSplineSurface &carrier,
+                           const Vec2 &a, const Vec2 &b, int varying) {
+    const Vec3 start = carrier.point(a[0], a[1]);
+    const Vec3 chord = carrier.point(b[0], b[1]) - start;
+    const double squaredLength = dot(chord, chord);
+    if (!(squaredLength > 0) || !std::isfinite(squaredLength)) return nullptr;
+    // La proiezione dei poli sulla corda propone il parametro della
+    // generatrice rettilinea con grado, pesi e nodi del bordo.
+    std::vector<Vec2> poles;
+    poles.reserve(spline.poles().size());
+    double previousFraction = 0.0;
+    for (const Vec3 &pole : spline.poles()) {
+        cancellationPoint();
+        const double fraction = dot(pole - start, chord) / squaredLength;
+        if (!(fraction >= previousFraction && fraction <= 1.0)) return nullptr;
+        previousFraction = fraction;
+        Vec2 uv = a;
+        uv[varying] += fraction * (b[varying] - a[varying]);
+        if (!isFinite(uv)) return nullptr;
+        poles.push_back(uv);
+    }
+    return std::make_shared<BSplineCurve<2>>(spline.degree(), spline.knots(),
+                                             std::move(poles), spline.weights());
+}
+
+std::array<Vec3, 4> seamEndpointJet(const RawEdge &edge, bool reverse, bool terminal, int order) {
+    const bool upper = reverse != terminal;
+    std::array<Vec3, 4> jet;
+    if (upper)
+        edge.curve->evaluateLeft(edge.range.hi, order, jet.data());
+    else
+        edge.curve->evaluate(edge.range.lo, order, jet.data());
+    const double step = reverse ? -edge.range.length() : edge.range.length();
+    jet[1] *= step;
+    if (order >= 2) jet[2] = (jet[2] * step) * step;
+    if (order == 3) jet[3] = ((jet[3] * step) * step) * step;
+    return jet;
+}
+
+double seamInitialSpeedRatio(const RawEdge &source, const RawEdge &target, bool reverse) {
+    const double sourceSpeed = norm(seamEndpointJet(source, reverse, false, 1)[1]);
+    if (!(sourceSpeed > 0.) || !std::isfinite(sourceSpeed)) return 0.;
+    return norm(seamEndpointJet(target, false, false, 1)[1]) / sourceSpeed;
+}
+
+CurvePtr<2> projectiveTracePCurve(const RawEdge &source, const RawEdge &target,
+                                std::vector<Vec2> poles, bool reverse) {
+    // q(x) = k x / (1 - x + k x), con k proposto dal rapporto
+    // delle velocita' 3D. I poli Bernstein restano invariati: ogni
+    // peso riceve il fattore k^i, a meno di una scala comune.
+    const double scale = seamInitialSpeedRatio(source, target, reverse);
+    if (!(scale > 0) || !std::isfinite(scale)) return nullptr;
+    const double first = scale > 1 ? 1 / scale : 1;
+    const double last = scale > 1 ? 1 : scale;
+    std::vector<double> weights{first, last};
+    if (!(weights.front() > 0 && weights.back() > 0)) return nullptr;
+    std::vector<double> knots{target.range.lo, target.range.lo, target.range.hi, target.range.hi};
+    return std::make_shared<BSplineCurve<2>>(1, std::move(knots),
+                                             std::move(poles), std::move(weights));
+}
+
+CurvePtr<2> projectiveQuadraticTracePCurve(const RawEdge &source, const RawEdge &target,
+                                         const Curve<2> &pcurve, bool reverse) {
+    const auto *spline = dynamic_cast<const BSplineCurve<2> *>(&pcurve);
+    if (!spline || spline->degree() != 2 || !spline->isClamped()
+        || source.range.lo < spline->domain().lo || source.range.hi > spline->domain().hi
+        || !std::isfinite(source.range.length()) || !std::isfinite(target.range.length())) return nullptr;
+
+    const double scale = seamInitialSpeedRatio(source, target, reverse);
+    if (!(scale > 0) || !std::isfinite(scale)) return nullptr;
+    const double first = scale > 1 ? 1 / scale : 1;
+    const double last = scale > 1 ? 1 : scale;
+    // Prima del cambio di parametro si conserva solo il tratto ereditato.
+    const auto piece = restrictExchangeSpline(*spline, source.range);
+    const auto &sourceKnots = piece.knots();
+    std::vector<double> knots, homogeneousFactors;
+    knots.reserve(sourceKnots.size());
+    homogeneousFactors.reserve(sourceKnots.size());
+    double previousKnot = sourceKnots[reverse ? sourceKnots.size() - 1 : 0];
+    for (std::size_t i = 0; i < sourceKnots.size(); ++i) {
+        cancellationPoint();
+        const double knot = sourceKnots[reverse ? sourceKnots.size() - 1 - i : i];
+        const double fromStart = (reverse ? source.range.hi - knot : knot - source.range.lo)
+                                 / source.range.length();
+        const double toEnd = (reverse ? knot - source.range.lo : source.range.hi - knot)
+                             / source.range.length();
+        const double inverseDenominator = first * fromStart + last * toEnd;
+        if (!(inverseDenominator > 0)) return nullptr;
+        const double fraction = first * fromStart / inverseDenominator;
+        double mapped = target.range.lo + fraction * target.range.length();
+        if (fromStart == 0) mapped = target.range.lo;
+        if (toEnd == 0) mapped = target.range.hi;
+        if (!std::isfinite(mapped) || (!knots.empty() && knot != previousKnot && mapped <= knots.back()))
+            return nullptr;
+        knots.push_back(mapped);
+        homogeneousFactors.push_back(first * last / inverseDenominator);
+        previousKnot = knot;
+    }
+
+    // Il blossom omogeneo moltiplica ciascun polo per il denominatore
+    // proiettivo valutato nei due nodi interni del relativo supporto.
+    auto poles = piece.poles();
+    if (reverse) std::reverse(poles.begin(), poles.end());
+    std::vector<double> weights;
+    weights.reserve(poles.size());
+    for (int i = 0; i < piece.poleCount(); ++i) {
+        cancellationPoint();
+        const double weight = piece.weight(reverse ? piece.poleCount() - 1 - i : i)
+                              * homogeneousFactors[i + 1] * homogeneousFactors[i + 2];
+        if (!(weight > 0) || !std::isfinite(weight) || !isFinite(poles[i])) return nullptr;
+        weights.push_back(weight);
+    }
+    return std::make_shared<BSplineCurve<2>>(2, std::move(knots), std::move(poles), std::move(weights));
+}
+
+constexpr int maxSeamMapDegree = 6;
+
+double seamMapBlossom(const std::vector<double> &controls, double first, double last, int lastCount) {
+    std::array<double, maxSeamMapDegree + 1> work{};
+    std::copy(controls.begin(), controls.end(), work.begin());
+    for (int remaining = int(controls.size()) - 1; remaining > 0; --remaining) {
+        const double t = remaining <= lastCount ? last : first;
+        for (int j = 0; j < remaining; ++j)
+            work[j] = (1. - t) * work[j] + t * work[j + 1];
+    }
+    return work[0];
+}
+
+CurvePtr<2> polynomialCurvedTracePCurve(const RawEdge &source, const RawEdge &target,
+                                         const Curve<2> &pcurve, bool reverse, const std::vector<double> &map) {
+    const auto *spline = dynamic_cast<const BSplineCurve<2> *>(&pcurve);
+    if (!spline || spline->degree() != 2 || !spline->isClamped()
+        || source.range.lo < spline->domain().lo || source.range.hi > spline->domain().hi
+        || !std::isfinite(source.range.length()) || !std::isfinite(target.range.length())
+        || map.size() < 3 || map.size() > maxSeamMapDegree + 1 || map.front() != 0. || map.back() != 1.
+        || !std::all_of(map.begin(), map.end(), [](double x) { return std::isfinite(x); })
+        || !std::is_sorted(map.begin(), map.end())) return nullptr;
+
+    const int mapDegree = int(map.size()) - 1;
+    const int degree = 2 * mapDegree;
+    const auto cuts = spline->breakpoints(source.range);
+    // The physical residual proof caps the number of poles at 100000.
+    if (cuts.size() < 2 || cuts.size() - 1 > std::size_t((100000 - 1) / degree)) return nullptr;
+    std::vector<BSplineCurve<2>> spans;
+    double weightScale = 1.;
+    const bool rational = spline->isRational();
+    try {
+        const auto piece = restrictExchangeSpline(*spline, source.range);
+        if (rational) weightScale = *std::max_element(piece.weights().begin(), piece.weights().end());
+        spans = piece.bezierSegments();
+    } catch (const std::invalid_argument &) {
+        return nullptr; // This candidate may be unrepresentable after knot insertion.
+    }
+    if (spans.size() != cuts.size() - 1) return nullptr;
+    if (reverse) std::reverse(spans.begin(), spans.end());
+    std::vector<double> mappedKnots(degree + 1, target.range.lo);
+    std::vector<Vec2> poles;
+    std::vector<double> weights;
+    poles.reserve(degree * spans.size() + 1);
+    if (rational) weights.reserve(poles.capacity());
+
+    // Constant factors in the derivative cancel when normalizing each span.
+    std::vector<double> differences;
+    for (int i = 0; i < mapDegree; ++i) differences.push_back(map[i + 1] - map[i]);
+    double start = 0.;
+    for (std::size_t index = 0; index < spans.size(); ++index) {
+        cancellationPoint();
+        const auto &span = spans[index];
+        const bool last = index + 1 == spans.size();
+        double end = 1., mappedEnd = target.range.hi;
+        if (!last) {
+            const double offset = reverse ? source.range.hi - span.domain().lo : span.domain().hi - source.range.lo;
+            const double fraction = offset / source.range.length();
+            double lo = start, hi = 1.;
+            for (int i = 0; i < 64; ++i) {
+                const double middle = lo + .5 * (hi - lo);
+                if (!(lo < middle && middle < hi)) break;
+                if (seamMapBlossom(map, middle, middle, 0) < fraction) lo = middle;
+                else hi = middle;
+            }
+            end = lo + .5 * (hi - lo);
+            mappedEnd = std::fma(end, target.range.length(), target.range.lo);
+            if (!(mappedEnd < target.range.hi)) return nullptr;
+        }
+        if (!(start < end && mappedKnots.back() < mappedEnd)) return nullptr;
+        mappedKnots.insert(mappedKnots.end(), degree + int(last), mappedEnd);
+
+        // Restrict q' by its blossom, then integrate and normalize its
+        // Bernstein coefficients. This avoids subtracting nearly equal q values.
+        std::array<double, maxSeamMapDegree + 1> local{};
+        for (int i = 0; i < mapDegree; ++i)
+            local[i + 1] = local[i] + seamMapBlossom(differences, start, end, i);
+        if (!(local[mapDegree] > 0.)) return nullptr;
+        for (int i = 1; i < mapDegree; ++i) local[i] /= local[mapDegree];
+        local[mapDegree] = 1.;
+        start = end;
+
+        std::array<Vec3, 3> h;
+        for (int i = 0; i < 3; ++i) {
+            const int j = reverse ? 2 - i : i;
+            const double w = span.weight(j) / weightScale;
+            const auto &p = span.poles()[j];
+            if (!(w > 0.) || !isFinite(p)) return nullptr;
+            h[i] = Vec3(w * p.x(), w * p.y(), w);
+        }
+        // Combine the quadratic blossom with pairs of map controls in
+        // each Bernstein product coefficient. Adjacent pieces share a pole
+        // and a homogeneous weight, with a full interior knot multiplicity.
+        for (int k = index ? 1 : 0; k <= degree; ++k) {
+            Vec3 value;
+            for (int i = std::max(0, k - mapDegree); i <= std::min(k, mapDegree); ++i) {
+                const int j = k - i;
+                const Vec3 a = (1. - local[i]) * h[0] + local[i] * h[1];
+                const Vec3 b = (1. - local[i]) * h[1] + local[i] * h[2];
+                const double factor = binomial(mapDegree, i) * binomial(mapDegree, j) / binomial(degree, k);
+                value += factor * ((1. - local[j]) * a + local[j] * b);
+            }
+            if (!(value.z() > 0.) || !isFinite(value)) return nullptr;
+            const Vec2 uv(value.x() / value.z(), value.y() / value.z());
+            if (!isFinite(uv)) return nullptr;
+            poles.push_back(uv);
+            if (rational) weights.push_back(value.z());
+        }
+    }
+    return std::make_shared<BSplineCurve<2>>(degree, std::move(mappedKnots), std::move(poles), std::move(weights));
+}
+
+CurvePtr<2> quadraticCurvedTracePCurve(const RawEdge &source, const RawEdge &target,
+                                       const Curve<2> &pcurve, bool reverse) {
+    const double middle = seamInitialSpeedRatio(source, target, reverse) / 2.;
+    if (!(middle > 0.)) return nullptr;
+    return polynomialCurvedTracePCurve(source, target, pcurve, reverse, {0., middle, 1.});
+}
+
+CurvePtr<2> quadraticTracePCurve(const RawEdge &source, const RawEdge &target,
+                              const Vec2 &a, const Vec2 &b, bool reverse) {
+    // Per la mappa di Bernstein (0, c, 1), q'(0) = 2c.
+    const double middle = seamInitialSpeedRatio(source, target, reverse) / 2;
+    if (!(middle > 0 && middle <= 1)) return nullptr;
+    const Vec2 middlePole = a + middle * (b - a);
+    if (!isFinite(middlePole)) return nullptr;
+    return std::make_shared<BSplineCurve<2>>(2,
+        std::vector<double>{target.range.lo, target.range.lo, target.range.lo,
+                            target.range.hi, target.range.hi, target.range.hi},
+        std::vector<Vec2>{a, middlePole, b});
+}
+
+std::vector<double> higherDegreeSeamMap(const RawEdge &source, const RawEdge &target,
+                                        bool reverse, int degree) {
+    const int startOrder = degree == 6 ? 3 : degree >= 4 ? 2 : 1;
+    const int endOrder = degree >= 5 ? 2 : 1;
+    const auto sourceStart = seamEndpointJet(source, reverse, false, startOrder);
+    const auto targetStart = seamEndpointJet(target, false, false, startOrder);
+    const auto sourceEnd = seamEndpointJet(source, reverse, true, endOrder);
+    const auto targetEnd = seamEndpointJet(target, false, true, endOrder);
+    const double sourceSpeed = norm(sourceStart[1]);
+    const double sourceEndSpeed = norm(sourceEnd[1]);
+    if (!(sourceSpeed > 0.) || !std::isfinite(sourceSpeed) ||
+        !(sourceEndSpeed > 0.) || !std::isfinite(sourceEndSpeed)) return {};
+
+    // The endpoint derivatives fix the first and last interior controls.
+    const double initial = norm(targetStart[1]) / sourceSpeed;
+    const double terminal = norm(targetEnd[1]) / sourceEndSpeed;
+    const double first = initial / degree, last = 1. - terminal / degree;
+    if (!(0. < first && first <= last && last < 1.)) return {};
+    if (degree == 3) return {0., first, last, 1.};
+
+    // T'' = S'' q'^2 + S' q''. Project onto the oriented source tangent to
+    // propose q''. The whole-range physical residual checks the result.
+    const auto acceleration = [](const auto &sourceJet, const auto &targetJet, double speed, double slope) {
+        return dot((targetJet[2] - (sourceJet[2] * slope) * slope) / speed, sourceJet[1] / speed);
+    };
+    const double derivativeFactor = degree * (degree - 1);
+    const double initialAcceleration = acceleration(sourceStart, targetStart, sourceSpeed, initial);
+    const double second = 2. * first + initialAcceleration / derivativeFactor;
+    if (!(first <= second && second <= last)) return {};
+    if (degree == 4) return {0., first, second, last, 1.};
+
+    // At x=1 the second difference is 1 - 2*c[n-1] + c[n-2].
+    const double penultimate = 2. * last - 1. +
+        acceleration(sourceEnd, targetEnd, sourceEndSpeed, terminal) / derivativeFactor;
+    if (!(second <= penultimate && penultimate <= last)) return {};
+    if (degree == 5) return {0., first, second, penultimate, last, 1.};
+
+    // The third-order chain rule and the forward difference at zero
+    // fix the central sextic control.
+    const Vec3 thirdResidual = targetStart[3] - ((sourceStart[3] * initial) * initial) * initial
+                              - ((3. * sourceStart[2]) * initial) * initialAcceleration;
+    const double thirdDerivative = dot(thirdResidual / sourceSpeed, sourceStart[1] / sourceSpeed);
+    const double middle = 3. * (second - first) + thirdDerivative / (derivativeFactor * (degree - 2));
+    if (!(second <= middle && middle <= penultimate)) return {};
+    return {0., first, second, middle, penultimate, last, 1.};
+}
+
+CurvePtr<2> certifiedSewnTracePCurve(const RawEdge &source, const RawEdge &target,
+                                  const RawFace &face, RawFin &fin, bool reverse, double budget) {
+    const auto *spline = dynamic_cast<const BSplineCurve<3> *>(target.curve.get());
+    const auto *carrier = dynamic_cast<const BSplineSurface *>(face.surface.get());
+    if (!spline || (spline->degree() != 3 && spline->degree() != 4 && spline->degree() != 6 &&
+                    spline->degree() != 8 && spline->degree() != 10 && spline->degree() != 2 * maxSeamMapDegree)
+        || !carrier || carrier->isUPeriodic() || carrier->isVPeriodic()
+        || (carrier->uDegree() != 2 && carrier->uDegree() != 3)
+        || (carrier->vDegree() != 2 && carrier->vDegree() != 3)) return nullptr;
+    const auto certify = [&](const CurvePtr<2> &candidate) {
+        if (!candidate) return false;
+        const auto proof = surfaceCurveResidualBound(target.curve, face.surface, candidate,
+                                                     target.range, budget, SurfaceCurveEdgeDegree::Sewing);
+        if (proof.status != SurfaceCurveBoundStatus::Certified) return false;
+        fin.pcurveTolerance = std::max(proof.upperBound, std::numeric_limits<double>::min());
+        fin.certifiedPCurve = true;
+        fin.certifiedPCurveBudget = budget;
+        return true;
+    };
+    if (spline->degree() >= 6) {
+        const auto map = higherDegreeSeamMap(source, target, reverse, spline->degree() / 2);
+        if (map.empty()) return nullptr;
+        const auto candidate = polynomialCurvedTracePCurve(source, target, *fin.pcurve, reverse, map);
+        return certify(candidate) ? candidate : nullptr;
+    }
+    if (!hasAffineUVTrace(*fin.pcurve, source.range)) {
+        const auto candidate = spline->degree() == 3
+            ? projectiveQuadraticTracePCurve(source, target, *fin.pcurve, reverse)
+            : quadraticCurvedTracePCurve(source, target, *fin.pcurve, reverse);
+        return certify(candidate) ? candidate : nullptr;
+    }
+    const Vec2 a = fin.pcurve->point(reverse ? source.range.hi : source.range.lo);
+    const Vec2 b = fin.pcurve->point(reverse ? source.range.lo : source.range.hi);
+    if (!isFinite(a) || !isFinite(b) || (a[0] == b[0] && a[1] == b[1])) return nullptr;
+    if (spline->degree() == 4) {
+        const auto candidate = quadraticTracePCurve(source, target, a, b, reverse);
+        return certify(candidate) ? candidate : nullptr;
+    }
+    // La proiezione sulla corda rimane una proposta per le isoparametriche.
+    if (a[0] == b[0] || a[1] == b[1]) {
+        const int varying = a[0] == b[0] ? 1 : 0;
+        if (const auto candidate = chordIsoPCurve(*spline, *carrier, a, b, varying); certify(candidate))
+            return candidate;
+    }
+    if (const auto candidate = projectiveTracePCurve(source, target, {a, b}, reverse); certify(candidate))
+        return candidate;
+    return nullptr;
+}
 
 // La fin deve usare il parametro della curva rappresentativa dopo l'unione.
 // Conservare il ramo UV originale evita una nuova inversione della superficie.
@@ -745,8 +1114,8 @@ CurvePtr<2> sewnPCurve(const RawEdge &source, const RawEdge &target,
             // Neither sampled original residual nor this cap is a certificate
             // for the source fin; the proof concerns the actual target/Plane.
             fin.pcurveTolerance=deviation;
-            fin.certifiedPlanePCurve=true;
-            fin.certifiedPlaneBudget=budget;
+            fin.certifiedPCurve=true;
+            fin.certifiedPCurveBudget=budget;
             return pcurve;
         }
     }
@@ -775,6 +1144,7 @@ CurvePtr<2> sewnPCurve(const RawEdge &source, const RawEdge &target,
             std::vector<Vec2>{fin.pcurve->point(first),fin.pcurve->point(first+slope*target.range.length())});
     }
     if (affine && acceptable(affine)) return affine;
+    if (auto remapped = certifiedSewnTracePCurve(source, target, face, fin, reverse, budget)) return remapped;
 
     // Parametrizzazioni non affini: proiezione sulla curva 3D sorgente,
     // composizione con la sua SP-curve, poi verifica indipendente in 3D.

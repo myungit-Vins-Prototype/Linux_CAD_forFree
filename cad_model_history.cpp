@@ -73,14 +73,6 @@ quint64 inheritedModelBody(const QVector<ExtrusionObject> &features, const Extru
     return inheritedBody(features, feature);
 }
 
-QVector<int> modelBodyFeatures(const DocumentState &state, quint64 bodyId) {
-    QVector<int> result;
-    if (bodyId == 0) return result;
-    for (int index = 0; index < state.extrusions.size(); ++index)
-        if (state.extrusions.at(index).modelBodyId == bodyId) result.append(index);
-    return result;
-}
-
 int modelBodyTipIndex(const DocumentState &state, quint64 bodyId) {
     for (int index = state.extrusions.size() - 1; index >= 0; --index)
         if (state.extrusions.at(index).modelBodyId == bodyId && isValidHistoryStage(state.extrusions.at(index))) return index;

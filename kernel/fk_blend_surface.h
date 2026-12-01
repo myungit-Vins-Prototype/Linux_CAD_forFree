@@ -68,6 +68,10 @@ SurfacePtr polarBlendPatch(const Body &body, EdgeId edge, const Interval &range,
 Body blendSurfaceChains(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides = nullptr, BodyHistory *history = nullptr,
                         const BlendProfileSpec *profile = nullptr, bool propagate = true);
 
+// Raccordo o smusso locale con chiusure a zero sui bordi tangenti.
+Body blendRunouts(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
+                        const std::vector<ChamferSides> *sides, BodyHistory *history);
+
 // Edge di `selected` nelle catene (tratti lisci tra le stesse due facce) che
 // contengono un edge di `seeds`.
 std::vector<EdgeId> surfaceChainRuns(const Body &body, const std::vector<EdgeId> &selected, const std::vector<EdgeId> &seeds);

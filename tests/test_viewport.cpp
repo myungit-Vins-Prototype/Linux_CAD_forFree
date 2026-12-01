@@ -747,6 +747,33 @@ static void solidTrims() {
         "rifilo multiplo unidirezionale consuma solo il sorgente");
     require(bodyOperands(view.extrusions().last()) == QVector<int>({0,1,2}), "dipendenze di tutti gli strumenti");
 
+    CadViewport tight;
+    tight.extrusions_ = sheets.extrusions.mid(0, 2);
+    tight.extrusions_[0].forgeBody = std::make_shared<Body>(makePlaneSheet(Frame3(), 5.));
+    tight.extrusions_[1].forgeBody = std::make_shared<Body>(
+        makePlaneSheet(Frame3({5. - 5e-7, 0, 0}, {1,0,0}, {0,1,0}), 10.));
+    tight.calculationAccuracy_ = 1e-7;
+    require(tight.sheetPieces(0, 1, 0, -1, nullptr).size() == 1, "la fascia è sotto la tolleranza ordinaria");
+    tight.calculationAccuracy_ = 1e-9;
+    require(tight.sheetPieces(0, 1, 0, -1, nullptr).size() == 2, "Taglia usa la precisione del documento per la fascia sottile");
+
+    view.loadDocument(sheets);
+    view.setTessellationQuality(0);
+    const auto previewPieces = view.sheetPieces(0, 1, 0, -1, nullptr);
+    require(previewPieces.size() == 2, "due parti per verificare il riuso di Taglia");
+    ExtrusionObject cached;
+    cached.feature = BodyFeature::SheetTrim;
+    cached.firstBody = 0;
+    cached.secondBody = 1;
+    cached.trimKeep = previewPieces.front().point;
+    view.showTrimPreview(cached, previewPieces.front().geometry, previewPieces.front().display);
+    view.setTessellationQuality(2);
+    require(view.preview_.geometry == previewPieces.front().geometry, "anteprima pronta sul vecchio contesto");
+    clientOk(view.createSheetTrim(cached, QStringLiteral("Rifilo con qualità aggiornata")));
+    require(view.extrusions().last().forgeBody != previewPieces.front().geometry &&
+        view.extrusions().last().display.quality == 2, "la conferma scarta lo snapshot superato");
+    checkTrimArea(view.extrusions().last(), 50.);
+
     gui->loadDocument(sheets);
     gui->selection_ = {SceneObjectKind::Extrusion, 0, -1};
     QVector<ForgeBody> operands;
@@ -757,6 +784,7 @@ static void solidTrims() {
     require(regions.size() == 3 && std::all_of(regions.begin(), regions.end(),
         [](const auto &parts) { return parts.size() == 4; }), "tre corpi suddivisi in quattro regioni ciascuno");
     const std::array<SpatialPoint,3> keeps{{{2.,2.,0.}, {0.,2.,2.}, {2.,0.,2.}}};
+    ForgeBody shownTrim;
     nextPanel([&](QDialog *panel) {
         panel->findChild<QComboBox *>("trimMode")->setCurrentIndex(2);
         auto *tools = panel->findChild<QListWidget *>("trimMultipleTools");
@@ -826,11 +854,25 @@ static void solidTrims() {
             "Esc mostra la stessa suddivisione e ripristina le tre spunte esplicite");
         require(!gui->isBodyVisibleInScene(0) && !gui->isBodyVisibleInScene(1) && !gui->isBodyVisibleInScene(2),
             "le superfici intere non si sovrappongono alle regioni mantenute");
-        panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok)->click();
+        QVector<ForgeBody> baseRegions;
+        for (const auto &piece : regions[0]) baseRegions.append(piece.geometry);
+        const int extra = forgeTrimRegionIndices(baseRegions, {{-2.,2.,0.}}).front();
+        auto *incompatible = parts->topLevelItem(0)->child(extra);
+        incompatible->setCheckState(0, Qt::Checked);
+        require(!ok->isEnabled() && !gui->preview_.valid && !gui->preview_.geometry
+            && gui->previewError().contains(QStringLiteral("Body::build"))
+            && gui->trimPartKept_.count(true) == 4, "la cucitura fallita lascia selezionabili le regioni e blocca Conferma");
+        ok->click();
+        require(panel->isVisible() && gui->extrusions().size() == 3, "la selezione incompatibile non crea una feature");
+        incompatible->setCheckState(0, Qt::Unchecked);
+        require(ok->isEnabled() && gui->preview_.valid && gui->preview_.geometry, "la correzione delle spunte ripristina il risultato");
+        shownTrim = gui->preview_.geometry;
+        ok->click();
     });
     action->trigger();
     clientOk(interactionError);
     require(gui->extrusions().size() == 4 && gui->extrusions().last().trimBoth, "rifilo reciproco multiplo confermato");
+    require(gui->extrusions().last().forgeBody == shownTrim, "Conferma applica la cucitura vista, senza ricalcolarla");
     require(!gui->isBodyVisibleInScene(0) && !gui->isBodyVisibleInScene(1) && !gui->isBodyVisibleInScene(2),
         "rifilo reciproco consuma tutti i partecipanti");
     checkTrimArea(gui->extrusions().last(), 75.);
@@ -1990,6 +2032,88 @@ static void solidTrims() {
             require(window.grab().save(output+QStringLiteral(".result.png")),"screenshot istanze variabili");
         }
         std::cout<<"Variable pattern panel, regeneration, no-cache roundtrip, Undo/Redo and atomic failure PASS\n";
+    }
+
+    static void variableWholePatternWithMergedSourcePreview() {
+        using namespace ForgeCad::Kernel;
+        DocumentState document;
+        ExtrusionObject plate;
+        plate.feature = BodyFeature::Primitive;
+        plate.name = QStringLiteral("Piastra corta");
+        plate.primitive.origin[0] = 5.;
+        plate.primitive.origin[2] = -1.;
+        plate.primitive.size[0] = 10.;
+        plate.primitive.size[1] = 20.;
+        plate.primitive.size[2] = 1.;
+        SketchObject sketch;
+        CurveObject circle;
+        circle.tool = DrawingTool::Circle;
+        circle.controlPoints = {{10,10},{12,10}};
+        sketch.curves = {circle};
+        document.sketches = {sketch};
+        ExtrusionObject boss;
+        boss.name = QStringLiteral("Estrusione unita");
+        boss.sketchIndex = 0;
+        boss.distance = 5.;
+        boss.mergeOperation = 1;
+        boss.mergeBodies = {0};
+        document.extrusions = {plate, boss};
+
+        QMainWindow window;
+        auto *view = new CadViewport(&window);
+        window.setCentralWidget(view);
+        view->loadDocument(document);
+        window.show();
+        require(view->extrusions_.at(1).forgeBody && view->extrusions_.at(1).error.isEmpty(),
+                "sorgente unita valida");
+        ExtrusionObject pattern;
+        pattern.feature = BodyFeature::Pattern;
+        pattern.firstBody = 1;
+        pattern.pattern.count = 4;
+        pattern.pattern.spacing = 15.;
+        pattern.pattern.refs = {{2,0,{},{}}};
+        const double expected = 4. * 200. + (5. + 6. + 7. + 8.) * 4. * M_PI;
+        std::exception_ptr failure;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>();
+            try {
+                require(dialog, "pannello ripetizione del corpo unito aperto");
+                auto *add = dialog->findChild<QPushButton *>("patternVariationAdd");
+                require(add && add->isEnabled(), "distanza dell'estrusione disponibile per la variazione");
+                add->click();
+                auto *increment = dialog->findChild<QDoubleSpinBox *>("patternVariationIncrement0");
+                require(increment, "incremento della distanza aggiunto alla tabella");
+                increment->setValue(1.);
+                QElapsedTimer wait;
+                wait.start();
+                while ((view->previewPending() || view->previewRunning_) && wait.elapsed() < 15000)
+                    QApplication::processEvents(QEventLoop::AllEvents, 25);
+                require(view->preview_.valid && view->preview_.geometry && view->previewError().isEmpty(),
+                        qPrintable(QStringLiteral("anteprima del corpo unito: %1").arg(view->previewError())));
+                require(view->preview_.geometry->shells().size() == 4
+                        && std::abs(massProperties(*view->preview_.geometry).volume - expected) < 1e-7,
+                        "anteprima di quattro corpi interi con altezze diverse");
+                require(view->extrusions_.size() == 2, "anteprima mantiene intatto lo storico");
+                dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                require(dialog->result() == QDialog::Accepted, "conferma della ripetizione del corpo unito");
+            } catch (...) {
+                failure = std::current_exception();
+                if (dialog) dialog->reject();
+            }
+        });
+        const bool accepted = patternDialog(&window, view, QStringLiteral("Ripetizione del corpo unito"), -1, pattern,
+            [&](const ExtrusionObject &definition) { return view->createBody(definition, {definition.firstBody}); });
+        if (failure) std::rethrow_exception(failure);
+        require(accepted, "pannello ripetizione del corpo unito completato");
+        double volume = 0.;
+        const auto bodies = view->resultBodiesBefore(-1);
+        for (int index : bodies) {
+            const auto &body = view->extrusions_.at(index);
+            require(body.forgeBody && body.error.isEmpty(), "istanza pubblicata valida");
+            volume += massProperties(*body.forgeBody).volume;
+        }
+        require(bodies.size() == 4 && std::abs(volume - expected) < 1e-7,
+                "la conferma conserva il numero e il volume di tutte le istanze");
     }
 
     static void surfacePatterns() {
@@ -4117,6 +4241,43 @@ static void solidTrims() {
 
     static void sketchReferenceWorkflow() {
         using namespace ForgeCad;
+        {
+            using namespace Kernel;
+            CadViewport view;
+            ExtrusionObject root;
+            root.feature = BodyFeature::Pattern;
+            root.featureId = 1;
+            root.patternComponent = 0;
+            ExtrusionObject part = root;
+            part.featureId = 2;
+            part.firstBody = 0;
+            part.patternComponent = 1;
+            part.visible = true;
+            part.forgeBody = std::make_shared<const Body>(makePlaneSheet(Frame3(), 6));
+            forgeTessellate(*part.forgeBody, 1, part.display);
+            view.extrusions_ = {root, part};
+            SketchObject sketch;
+            sketch.storyId = 1;
+            sketch.plane = 0;
+            view.sketches_ = {sketch};
+            view.activeSketch_ = 0;
+            view.sketchMode_ = true;
+            view.resize(800, 600);
+            view.setViewNormal(0);
+            view.fitAll();
+            const EdgeId id = part.forgeBody->edges().front();
+            const auto &edge = part.forgeBody->edge(id);
+            const Vec3 mid = edge.curve->point(edge.range.lo + .5 * edge.range.length());
+            const QPoint click = view.projectWorldPoint(QVector3D(mid.x(), mid.y(), mid.z())).toPoint();
+            auto work = sketch;
+            require(view.appendReferenceAt(click, work, true).isEmpty() && work.linkedReferences.size() == 1,
+                    "proiezione di un bordo del corpo derivato dopo la ripetizione");
+            const auto &ref = work.linkedReferences.front()->source;
+            require(ref.index == 1 && ref.featureId == part.featureId && ref.point.subshape == id.index,
+                    "la proiezione conserva l'identità del corpo derivato e dello spigolo");
+            view.sketches_.front().beforeFeatureId = root.featureId;
+            require(!view.allowedSketchReference(ref), "una ripetizione successiva non è una sorgente valida");
+        }
         {
             using namespace Kernel;
             auto profile=std::make_shared<BSplineCurve<2>>(3,std::vector<double>{0,0,0,0,1,1,1,1},
@@ -7214,7 +7375,60 @@ static void solidTrims() {
         require(result.applied && appliedEdges == 4 && result.edges.size() == 4,
                 "conferma e riselezione usano il contorno completo");
         extensionPanelPicking();
+        extensionFreeEdgesAndPreviewContext();
         std::cout << "Estensione: scelta del contorno completo OK" << std::endl;
+    }
+    static void extensionFreeEdgesAndPreviewContext() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto plate = [](double x) {
+            return std::make_shared<const Body>(makePlaneSheet(
+                Frame3({x, 0, 0}, {0, 0, 1}, {1, 0, 0}), 5));
+        };
+        QString error;
+        const ForgeBody joined = forgeSew({plate(-5), plate(5)}, 1e-6, false, &error);
+        require(joined && joined->faces().size() == 2, "due facce con giunzione interna per Estendi");
+        ExtrusionObject source;
+        source.forgeBody = joined;
+        source.solid = false;
+        source.featureId = 1;
+        forgeTessellate(*joined, 1, source.display);
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.zoom_ = 20;
+        view.hiddenEdgesVisible_ = true;
+        view.extrusions_ = {source};
+        require(view.beginExtendPick(false, true).isEmpty(), "picker Estendi su superficie cucita");
+        int seams = 0;
+        EdgePoint freeEdge;
+        for (auto edge : joined->edges()) {
+            const auto &e = joined->edge(edge);
+            const auto midpoint = e.curve->point(0.5 * (e.range.lo + e.range.hi));
+            if (joined->isLaminar(edge)) {
+                freeEdge = edgeReference(*joined, edge, midpoint);
+                continue;
+            }
+            ++seams;
+            const QPoint pixel = view.projectWorldPoint(
+                QVector3D(float(midpoint.x()), float(midpoint.y()), float(midpoint.z()))).toPoint();
+            require(view.pickEdge(pixel) < 0, "il picker della vista esclude la giunzione interna");
+        }
+        require(seams == 1 && freeEdge.subshape >= 0, "giunzione e bordo libero presenti");
+        view.endEdgePick();
+
+        view.requestExtendPreview(0, {freeEdge}, 1, true);
+        QElapsedTimer timeout;
+        timeout.start();
+        while (view.previewPending() && timeout.elapsed() < 5000)
+            QApplication::processEvents(QEventLoop::AllEvents, 50);
+        const ForgeBody oldPreview = view.preview_.geometry;
+        require(view.preview_.valid && oldPreview, "anteprima su bordo libero della superficie cucita");
+        ++view.tessellationQuality_;
+        require(view.createSheetExtend(0, {freeEdge}, 1, true, "Estensione").isEmpty(),
+                "conferma con qualità cambiata");
+        require(view.extrusions_.last().forgeBody != oldPreview && !view.previewPending(),
+                "conferma scarta il risultato di uno snapshot obsoleto");
     }
     static void extensionPanelPicking() {
         using namespace ForgeCad;
@@ -7241,6 +7455,8 @@ static void solidTrims() {
             do {QApplication::processEvents();QThread::msleep(1);}while(view.previewPending()&&timer.elapsed()<5000);
             require(!view.previewPending()&&view.previewError().isEmpty()&&view.preview_.valid,"anteprima estensione pronta");
         };
+        const double initialDistance = window.pickSizeBox_->value();
+        ForgeBody previewGeometry;
         for(int mode=0;mode<3;++mode) {
             view.selection_=mode==1?SceneSelection{SceneObjectKind::Extrusion,0,-1}:SceneSelection{};
             view.selectedFace_={};
@@ -7256,6 +7472,8 @@ static void solidTrims() {
                     auto *distance=panel->findChild<QDoubleSpinBox *>("extendDistance");
                     auto *type=panel->findChild<QComboBox *>("extendType");
                     require(edges&&complete&&distance&&type&&edges->count()==0&&!view.previewPending(),"avvio senza bordi e senza calcolo anticipato");
+                    require(distance->value() == (mode < 2 ? initialDistance : 2) && type->currentIndex() == (mode < 2 ? 0 : 1),
+                            "Annulla conserva i valori proposti e Conferma li aggiorna");
                     QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);view.keyPressEvent(&enter);
                     require(panel->isVisible()&&panel->findChild<QWidget *>("functionApplyError")->isVisible()&&view.extrusions_.size()==1,
                         "Invio senza bordi mantiene il pannello aperto e informa");
@@ -7275,8 +7493,10 @@ static void solidTrims() {
                     complete->setChecked(true);require(edges->count()==4,"contorno completo aggiornato dopo il primo clic");
                     click();require(edges->count()==0&&!complete->isEnabled()&&!complete->isChecked(),"rimozione dell'ultimo bordo azzera anche il contorno completo");
                     click();require(edges->count()==1&&complete->isEnabled(),"nuova selezione nello stesso pannello dopo rimozione");
-                    distance->setValue(2);type->setCurrentIndex(mode==1?1:0);
+                    distance->setValue(mode == 1 ? 2 : 3);
+                    type->setCurrentIndex(mode < 2 ? 1 : 0);
                     waitPreview();
+                    previewGeometry = view.preview_.geometry;
                     auto *scroll=panel->findChild<QScrollArea *>("functionDialogScroll");
                     require(scroll&&distance->isVisibleTo(panel)&&type->isVisibleTo(panel)&&edges->isVisibleTo(panel),
                         "controlli del pannello visibili nel form scorrevole");
@@ -7300,7 +7520,42 @@ static void solidTrims() {
             if(mode==1){
                 require(view.extrusions_.size()==2&&view.extrusions_[1].feature==BodyFeature::SheetExtend
                     &&view.extrusions_[1].blendEdges.size()==1&&view.extrusions_[1].blendSize==2&&view.extrusions_[1].extendLinear
-                    &&view.extrusions_[1].forgeBody&&!view.extrusions_[0].visible,"Invio crea l'estensione con i valori del pannello");
+                    &&view.extrusions_[1].forgeBody == previewGeometry && !view.extrusions_[0].visible,
+                    "Invio promuove il B-rep mostrato con i valori del pannello");
+                const quint64 featureId = view.extrusions_[1].featureId;
+                for (bool confirm : {false, true}) {
+                    ForgeBody editedPreview;
+                    QTimer::singleShot(0, &window, [&] {
+                        QDialog *editPanel = nullptr;
+                        for (auto *candidate : window.findChildren<QDialog *>())
+                            if (candidate->isVisible() && candidate->windowTitle() == QStringLiteral("Modifica estensione")) {
+                                editPanel = candidate;
+                                break;
+                            }
+                        try {
+                            require(editPanel && !view.edgePicking_ && view.preview_.geometry == previewGeometry,
+                                    "riapertura immediata del B-rep di Estendi");
+                            editPanel->findChild<QDoubleSpinBox *>("extendDistance")->setValue(4);
+                            waitPreview();
+                            editedPreview = view.preview_.geometry;
+                            require(editedPreview != previewGeometry, "modifica della distanza mostra la nuova geometria esatta");
+                            editPanel->findChild<QDialogButtonBox *>()->button(
+                                confirm ? QDialogButtonBox::Ok : QDialogButtonBox::Cancel)->click();
+                        } catch (...) {
+                            failure = std::current_exception();
+                            if (editPanel) editPanel->reject();
+                        }
+                    });
+                    view.editBodyCallback_(1);
+                    if (failure) std::rethrow_exception(failure);
+                    require(view.extrusions_[1].featureId == featureId && !view.preview_.valid && !view.previewPending(),
+                            "chiusura di Modifica conserva l'identità della feature e libera l'anteprima");
+                    require(view.extrusions_[1].forgeBody == (confirm ? editedPreview : previewGeometry)
+                            && view.extrusions_[1].blendSize == (confirm ? 4 : 2) && !view.extrusions_[0].visible,
+                            "modifica confermata promuove il B-rep e annullata conserva la feature");
+                }
+                view.undo();
+                require(view.extrusions_[1].forgeBody == previewGeometry, "Undo modifica ripristina l'estensione precedente");
                 view.undo();require(view.extrusions_.size()==1&&view.extrusions_[0].visible,"Undo estensione ripristina la superficie sorgente");
                 view.redo();require(view.extrusions_.size()==2&&view.extrusions_[1].forgeBody,"Redo estensione conserva il risultato");view.undo();
             }else require(view.extrusions_.size()==1&&view.extrusions_[0].visible,"Esc/chiusura senza modificare la superficie");
@@ -7431,6 +7686,52 @@ static void solidTrims() {
         v.setReferencePlanesVisible(true);
         PrimitiveParameters box;
         require(v.createPrimitive(box, QStringLiteral("Box selezione facce")).isEmpty(), "box selezione facce");
+        const auto &shape = *v.extrusions_.first().forgeBody;
+        const auto faces = shape.faces();
+        auto face = faces.begin();
+        const auto firstFace = *face;
+        const auto secondFace = *++face;
+        ExtrusionObject offset;
+        offset.feature = BodyFeature::SurfaceOffset;
+        offset.firstBody = 0;
+        offset.distance = 0.1;
+        offset.offsetFaces = {ForgeCad::faceReference(shape, firstFace, {})};
+        auto otherOffset = offset;
+        otherOffset.offsetFaces[0].name = ForgeCad::faceReference(shape, secondFace, {}).name;
+        require(ForgeCad::resolveFaceReference(shape, offset.offsetFaces.first(), 1e-6) == firstFace
+                && ForgeCad::resolveFaceReference(shape, otherOffset.offsetFaces.first(), 1e-6) == secondFace,
+                "due nomi topologici risolvono facce diverse a parità degli altri campi");
+        require(CadViewport::previewKey(offset, -1) != CadViewport::previewKey(otherOffset, -1),
+                "il nome topologico della faccia invalida l'anteprima di Offset");
+        const auto edges = shape.edges();
+        auto edge = edges.begin();
+        const auto firstEdge = *edge;
+        const auto secondEdge = *++edge;
+        ExtrusionObject blend;
+        blend.feature = BodyFeature::Blend;
+        blend.blendEdges = {ForgeCad::edgeReference(shape, firstEdge, {})};
+        auto otherBlend = blend;
+        otherBlend.blendEdges[0].name = ForgeCad::edgeReference(shape, secondEdge, {}).name;
+        require(ForgeCad::resolveEdgeReference(shape, blend.blendEdges.first(), 1e-6) == firstEdge
+                && ForgeCad::resolveEdgeReference(shape, otherBlend.blendEdges.first(), 1e-6) == secondEdge,
+                "due nomi topologici risolvono spigoli diversi a parita' di firma");
+        require(CadViewport::previewKey(blend, -1) != CadViewport::previewKey(otherBlend, -1),
+                "il nome dello spigolo invalida l'anteprima del raccordo");
+        ExtrusionObject helix;
+        helix.feature = BodyFeature::Helix;
+        helix.helix.source = 2;
+        helix.helix.reference = offset.offsetFaces.first();
+        auto otherHelix = helix;
+        otherHelix.helix.reference.name = otherOffset.offsetFaces.first().name;
+        require(CadViewport::previewKey(helix, -1) != CadViewport::previewKey(otherHelix, -1),
+                "il nome della faccia invalida l'anteprima dell'elica");
+        ExtrusionObject thread;
+        thread.feature = BodyFeature::Thread;
+        thread.thread.face = offset.offsetFaces.first();
+        auto otherThread = thread;
+        otherThread.thread.face.name = otherOffset.offsetFaces.first().name;
+        require(CadViewport::previewKey(thread, -1) != CadViewport::previewKey(otherThread, -1),
+                "il nome della faccia invalida l'anteprima della filettatura");
         ExtrusionObject datum;
         datum.feature = BodyFeature::DatumPlane;
         datum.name = QStringLiteral("Piano davanti al box");
@@ -8733,6 +9034,179 @@ static void solidTrims() {
         DocumentState loaded;require(loadDocumentFile(file,loaded).isEmpty(),"riapertura schizzo 3D");
         require(loaded.extrusions[0].spatialSketch.entities.size()==2 && loaded.extrusions[0].spatialSketch.nextId==3
             && loaded.extrusions[0].spatialSketch.entities[0].points[2].z==-2,"persistenza entita' e coordinate spaziali");
+        // An exact bridge to a line, a model edge and a curved spatial source.
+        SpatialCurve3D bridgeEntity;
+        bridgeEntity.id = 1;
+        bridgeEntity.spline = true;
+        bridgeEntity.bridge.emplace();
+        auto &ends = *bridgeEntity.bridge;
+        ends[0].source = endRef;
+        ends[0].position = .45;
+        ends[0].curvature = true;
+        ends[1].source = ref;
+        ends[1].position = .42;
+        ends[1].curvature = true;
+        ends[1].reverse = true;
+        ExtrusionObject bridgeFeature;
+        bridgeFeature.feature = BodyFeature::SpatialSketch;
+        bridgeFeature.spatialSketch = {2, {bridgeEntity}};
+        buildGeometry(bridgeFeature, 1, {end}, bodies);
+        require(bridgeFeature.curve && bridgeFeature.error.isEmpty(), "spline ponte con riferimenti allo schizzo e alla curva 3D");
+        require(bodyOperands(bridgeFeature) == QVector<int>{0} && sketchesOf(bridgeFeature) == QVector<int>{0},
+                "dipendenze della spline ponte nel grafo");
+        const auto verifyJets = [&](const ExtrusionObject &feature) {
+            const auto &bridge = *feature.spatialSketch.entities.front().bridge;
+            const double chord = distance(feature.curve->point(0.), feature.curve->point(1.));
+            for (int side = 0; side < 2; ++side) {
+                std::array<Vec3, 3> sourceJet, result;
+                require(spatialBridgeJet(bridge[side], 1, {end}, bodies, {}, sourceJet), "jet del riferimento ponte");
+                feature.curve->evaluate(double(side), 2, result.data());
+                const double factor = (bridge[side].reverse ? -1. : 1.) * 5. * chord * bridge[side].influence / norm(sourceJet[1]);
+                require(distance(result[0], sourceJet[0]) < 1e-9 && distance(result[1], sourceJet[1] * factor) < 1e-9
+                        && distance(result[2], sourceJet[2] * factor * factor) < 1e-8,
+                        "posizione, tangente e C2 della spline ponte");
+            }
+        };
+        verifyJets(bridgeFeature);
+        auto box = std::make_shared<const Body>(makeBox(Frame3(), 4., 5., 6.));
+        ExtrusionObject boxFeature;
+        boxFeature.featureId = 702;
+        boxFeature.forgeBody = box;
+        const auto edgeId = box->edges().front();
+        const auto &edge = box->edge(edgeId);
+        auto edgeBridge = bridgeFeature;
+        auto &edgeEnd = (*edgeBridge.spatialSketch.entities[0].bridge)[0];
+        edgeEnd.source.kind = 4; edgeEnd.source.index = 1; edgeEnd.source.featureId = 702;
+        const double edgeParameter = edge.range.lo + edgeEnd.position * edge.range.length();
+        edgeEnd.source.point = edgeReference(*box, edgeId, edge.curve->point(edgeParameter));
+        buildGeometry(edgeBridge, 2, {end}, {sketch, boxFeature});
+        require(edgeBridge.curve && distance(edgeBridge.curve->point(0.), edge.curve->point(edgeParameter)) < 1e-9,
+                "attacco del ponte al parametro esatto dello spigolo");
+        // The nearest vertex and the tangent edge are selected independently.
+        CadViewport picking;
+        picking.resize(800,600);
+        picking.setViewPreset(4);
+        picking.camera_.autoFit_ = false;
+        picking.camera_.zoom_ = 14;
+        picking.extrusions_ = {sketch, boxFeature, boxFeature};
+        picking.extrusions_[2].featureId = 703;
+        const SpatialBridgeSources noLocal;
+        const auto projected = [&](const Vec3 &p) {
+            return picking.projectWorldPoint(QVector3D(float(p.x()), float(p.y()), float(p.z())));
+        };
+        const auto onEdge = [&](const Edge &e, double fraction) {
+            return projected(e.curve->point(e.range.lo + fraction * e.range.length()));
+        };
+        const auto attach = [&](const GeometryRef &candidate, QPointF screen, SpatialBridgeEnd &out) {
+            return picking.spatialBridgeEndFromPickAt(candidate, 3, false, screen, out, nullptr);
+        };
+        SpatialBridgeEnd pickedEnd;
+        picking.setSpatialBridgeSources(&noLocal, true);
+        require(attach(edgeEnd.source, onEdge(edge, .25), pickedEnd) && pickedEnd.position == 0.,
+                "clic interno aggancia il primo vertice del bordo scelto");
+        require(attach(edgeEnd.source, onEdge(edge, .75), pickedEnd) && pickedEnd.position == 1.,
+                "clic interno aggancia il secondo vertice del bordo scelto");
+        picking.setSpatialBridgeSources(&noLocal);
+        require(attach(edgeEnd.source, onEdge(edge, .4), pickedEnd) && std::abs(pickedEnd.position - .4) < 1e-4,
+                "Punto sul bordo conserva la posizione interna");
+        const auto vertex = box->edgeStart(edgeId);
+        SpatialBridgeEnd contact;
+        contact.tangent = false;
+        contact.source.kind = 3;
+        contact.source.index = 1;
+        contact.source.featureId = 702;
+        contact.source.point = vertexReference(*box, vertex);
+        picking.setSpatialBridgeSources(&noLocal, false, contact, 3);
+        require(attach(edgeEnd.source, onEdge(edge, .8), pickedEnd) && pickedEnd.position == 0.,
+                "il vertice scelto prevale sulla vicinanza al secondo estremo");
+        const auto otherReference = [&](EdgeId id) {
+            auto ref = edgeEnd.source;
+            const auto &e = box->edge(id);
+            ref.point = edgeReference(*box, id, e.curve->point(.5 * (e.range.lo + e.range.hi)));
+            return ref;
+        };
+        bool checkedIncident = false, checkedOther = false;
+        for (auto id : box->edges()) {
+            if (id == edgeId) continue;
+            const bool incident = box->edgeStart(id) == vertex || box->edgeEnd(id) == vertex;
+            const auto candidate = otherReference(id);
+            const auto where = onEdge(box->edge(id), .5);
+            if (incident && !checkedIncident) {
+                require(attach(candidate, where, pickedEnd)
+                        && pickedEnd.position == (box->edgeStart(id) == vertex ? 0. : 1.)
+                        && pickedEnd.source.point.subshape == candidate.point.subshape,
+                        "fra bordi incidenti è il clic a scegliere la tangente");
+                checkedIncident = true;
+            }
+            if (!incident && !checkedOther) {
+                require(!attach(candidate, where, pickedEnd), "bordo non incidente rifiutato");
+                checkedOther = true;
+            }
+        }
+        require(checkedIncident && checkedOther, "scatola con bordi incidenti e separati");
+        auto coincident = edgeEnd.source;
+        coincident.index = 2;
+        coincident.featureId = 703;
+        require(!attach(coincident, onEdge(edge, .5), pickedEnd), "bordo coincidente di un altro corpo rifiutato");
+        picking.setSpatialBridgeSources(nullptr);
+
+        // On a one-face sheet adjacent edges can share a topological name.
+        const std::vector<Vec3> corners{{-10,-10,0},{10,-10,0},{10,10,0},{-10,10,0}};
+        std::vector<Body::BuildEdge> sheetEdges;
+        std::vector<Body::BuildFin> sheetFins;
+        for (int i = 0; i < 4; ++i) {
+            const int j = (i + 1) % 4;
+            const Vec3 delta = corners[j] - corners[i];
+            sheetEdges.push_back({i, j, std::make_shared<Line<3>>(corners[i], delta), {0., 20.}, 0.});
+            sheetFins.push_back({i, true, std::make_shared<Line<2>>(
+                Vec2(corners[i].x(), corners[i].y()), Vec2(delta.x(), delta.y())), 0.});
+        }
+        ExtrusionObject namedSheet;
+        namedSheet.feature = BodyFeature::Imported;
+        namedSheet.visible = true;
+        namedSheet.forgeBody = std::make_shared<const Body>(
+            Body::buildSheet(corners, sheetEdges, {{std::make_shared<Plane>(Frame3()), true, {sheetFins}}}));
+        registerFeatureGenealogy(namedSheet, 0, {}, {namedSheet});
+        forgeTessellate(*namedSheet.forgeBody, 1, namedSheet.display);
+        CadViewport selecting;
+        selecting.resize(800, 600);
+        selecting.extrusions_ = {namedSheet};
+        selecting.setViewNormal(0);
+        selecting.fitAll();
+        const EdgeId selectedEdge(3);
+        const auto names = elementNamesOf(*namedSheet.forgeBody);
+        require(names && names->find(EntityKind::Edge, names->primary(EntityKind::Edge, 3)).size() == 4,
+                "bordi della lamina con lo stesso nome topologico");
+        for (int roles : {int(DatumRoleCurve), DatumRoleCurve | DatumRoleLine | DatumRolePoint}) {
+            require(selecting.beginReferencePick(roles, -1).isEmpty(), "selezione della lamina attiva");
+            const auto cursor = selecting.projectWorldPoint(QVector3D(-10, 5, 0)).toPoint();
+            GeometryRef ref;
+            require(selecting.pickReference(cursor, ref) && ref.kind == 4 && ref.point.subshape == selectedEdge.index
+                    && resolveEdgeReference(*namedSheet.forgeBody, ref.point, 1.e-8) == selectedEdge,
+                    "il bordo selezionato resta lo stesso nella risoluzione del riferimento");
+            selecting.cancelReferencePick();
+        }
+
+        DocumentState bridgeDocument;
+        bridgeDocument.sketches = {end};
+        bridgeDocument.extrusions = {sketch, bridgeFeature};
+        const auto bridgePath = dir.filePath("bridge.prt");
+        require(saveDocumentFile(bridgePath, bridgeDocument, false).isEmpty(), "scrittura spline ponte FCAD79");
+        DocumentState bridgeLoaded;
+        require(loadDocumentFile(bridgePath, bridgeLoaded).isEmpty() && bridgeLoaded.extrusions.size() == 2
+                && bridgeLoaded.extrusions[1].spatialSketch.entities[0].bridge,
+                "lettura della definizione spline ponte senza cache");
+        buildGeometry(bridgeLoaded.extrusions[1], 1, bridgeLoaded.sketches, bodies);
+        verifyJets(bridgeLoaded.extrusions[1]);
+        QVector<ExtrusionObject> editedSource = bodies;
+        editedSource[0].spatialSketch.entities[0].points[1].z += 5.;
+        buildBody(editedSource[0], 0, {}, {}, 0);
+        const auto oldEnd = bridgeFeature.curve->point(1.);
+        buildGeometry(bridgeFeature, 1, {end}, editedSource);
+        require(bridgeFeature.curve && distance(oldEnd, bridgeFeature.curve->point(1.)) > .1,
+                "rigenerazione segue la modifica del riferimento");
+        buildGeometry(bridgeFeature, 0, {end}, editedSource);
+        require(!bridgeFeature.curve && !bridgeFeature.error.isEmpty(), "sorgente successiva rifiutata");
         CadViewport view;view.tessellationQuality_=0;view.restoreDocument(loaded);view.regenerateAll();
         require(view.extrusions_[0].curves.size()==2 && view.extrusions_[0].error.isEmpty(),"rigenerazione schizzo 3D senza cache");
         auto invalid=p;invalid.entities[0].points[1]=invalid.entities[0].points[0];
@@ -8777,13 +9251,95 @@ static void solidTrims() {
                 dialog->findChild<QPushButton*>("spatialRedo")->click();require(ForgeCad::evaluateExpression(table->item(1,2)->text(),displayedZ) && std::abs(displayedZ-7.125)<1e-9,"redo locale");
                 dialog->findChild<QPushButton*>("spatialNewSpline")->click();add=editor.spatialAdd_;add({0,10,0});add({5,10,3});add({10,10,0});
                 require(dialog->findChild<QComboBox*>("spatialEntities")->count()==2,"seconda entita' spline");
+                dialog->findChild<QPushButton*>("spatialNewLine")->click();
+                add=editor.spatialAdd_;add({3,2,7.125});add({9,1,6});
+                editor.camera_.autoFit_ = false;
+                editor.camera_.zoom_ = 40;
+                dialog->findChild<QPushButton*>("spatialNewBridge")->click();
+                require(editor.referencePicking() && editor.spatialBridgePicking_, "Spline ponte avvia lo snap sull’inizio");
+                const auto clickAt = [&](QPointF at) {
+                    QMouseEvent press(QEvent::MouseButtonPress, at, at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    editor.mousePressEvent(&press);
+                    QMouseEvent release(QEvent::MouseButtonRelease, at, at, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    editor.mouseReleaseEvent(&release);
+                };
+                clickAt(editor.projectWorldPoint({2.1f,1.4f,4.9875f}));
+                auto *startPosition = dialog->findChild<QDoubleSpinBox*>("spatialBridgePosition0");
+                require(startPosition->value() == 100., "clic lungo il segmento usa il suo estremo vicino");
+                require(editor.referencePicking() && editor.spatialBridgePicking_, "passaggio allo snap finale");
+                auto *startMode = dialog->findChild<QComboBox*>("spatialBridgeMode0");
+                startMode->setCurrentIndex(2);
+                dialog->findChild<QPushButton*>("spatialBridgePick0")->click();
+                clickAt(editor.projectWorldPoint({3,2,7.125f}));
+                require(editor.referencePicking() && editor.spatialBridgeVertex_, "primo clic fissa il vertice");
+                clickAt(editor.projectWorldPoint({5,10,3}));
+                require(editor.referencePicking() && editor.spatialBridgeVertex_, "curva non incidente lascia attiva la scelta");
+                clickAt(editor.projectWorldPoint({6,1.5f,6.5625f}));
+                require(startPosition->value() == 0. && !editor.spatialBridgeVertex_,
+                        "secondo clic usa il bordo scelto al vertice comune");
+                auto *endMode = dialog->findChild<QComboBox*>("spatialBridgeMode1");
+                endMode->setCurrentIndex(1);
+                clickAt(editor.projectWorldPoint({0,10,0}));
+                auto *startC2 = dialog->findChild<QCheckBox*>("spatialBridgeC20");
+                auto *endC2 = dialog->findChild<QCheckBox*>("spatialBridgeC21");
+                require(startC2->isEnabled() && !endC2->isEnabled(), "C2 sul segmento, posizione al nodo");
+                startC2->setChecked(true);
+                require(editor.spatialBridgeHandles_ && !editor.referencePicking(), "maniglie visibili dopo due snap");
+                const auto toScreen = [&](const Vec3 &p) { return editor.projectWorldPoint(QVector3D(float(p.x()), float(p.y()), float(p.z()))); };
+                const auto startHandle = (*editor.spatialBridgeHandles_)[0];
+                const auto at = toScreen(startHandle.tip);
+                QImage handles(editor.size(), QImage::Format_ARGB32_Premultiplied);
+                handles.fill(Qt::transparent);
+                {
+                    QPainter painter(&handles);
+                    editor.drawSpatialBridgeControls(painter);
+                }
+                const auto arrow = editor.arrowHead(at, toScreen(startHandle.base));
+                require(arrow.size() == 3 && handles.rect().contains(at.toPoint())
+                        && handles.pixelColor(at.toPoint()).alpha() == 255,
+                        "la maniglia a freccia è dipinta nell’overlay");
+                const auto &trace = editor.spatialBridgeReferences_[0];
+                require(trace.size() >= 3 && (trace.front() - QVector3D(3,2,7.125f)).length() < 1e-5
+                        && (trace.back() - QVector3D(9,1,6)).length() < 1e-5,
+                        "l’evidenziazione segue il bordo scelto al vertice comune");
+                const QPoint border = editor.projectWorldPoint(trace[trace.size()/2]).toPoint();
+                bool yellow = false;
+                for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx) {
+                    const QPoint pixel = border + QPoint(dx, dy);
+                    if (!handles.rect().contains(pixel)) continue;
+                    const auto ink = handles.pixelColor(pixel);
+                    yellow = yellow || (ink.red() > 240 && ink.green() > 200 && ink.blue() < 100);
+                }
+                require(yellow, "il bordo selezionato resta giallo ad alto contrasto");
+
+                const auto away = at + (at - toScreen(startHandle.base)) * .7;
+                QMouseEvent grip(QEvent::MouseButtonPress, at, at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                editor.mousePressEvent(&grip);
+                require(editor.spatialBridgeDrag_ == 0, "maniglia iniziale selezionabile");
+                QMouseEvent drag(QEvent::MouseMove, away, away, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                editor.mouseMoveEvent(&drag);
+                QMouseEvent finish(QEvent::MouseButtonRelease, away, away, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                editor.mouseReleaseEvent(&finish);
+                auto *influence = dialog->findChild<QDoubleSpinBox*>("spatialBridgeInfluence0");
+                require(std::abs(influence->value() - .34) < .002, "trascinamento aggiorna l’influenza nel pannello");
+                dialog->findChild<QPushButton*>("spatialUndo")->click();
+                require(std::abs(influence->value() - .2) < .001, "undo locale del trascinamento");
+                dialog->findChild<QPushButton*>("spatialRedo")->click();
+                require(std::abs(influence->value() - .34) < .002, "redo locale del trascinamento");
                 dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             }catch(...){failure=std::current_exception();if(dialog)dialog->reject();}
         });
         const bool accepted=spatialSketchDialog(&window,&editor,"Nuovo schizzo 3D",-1,{},[&](const ExtrusionObject &d){applied=true;return editor.createBody(d);});
         if(failure)std::rethrow_exception(failure);
-        require(accepted && applied && editor.extrusions_.size()==1 && editor.extrusions_[0].curves.size()==2,"pannello applica schizzo multientita'");
-        require(!editor.spatialAdd_ && !editor.spatialUndo_ && !editor.spatialRedo_,"chiusura pannello elimina callback");
+        require(accepted && applied && editor.extrusions_.size()==1 && editor.extrusions_[0].curves.size()==4,"pannello applica linee, spline e ponte");
+        require(!editor.spatialAdd_ && !editor.spatialUndo_ && !editor.spatialRedo_
+                && !editor.spatialBridgeHandles_ && !editor.spatialBridgeChanged_ && !editor.spatialBridgePicking_
+                && !editor.spatialBridgeVertex_ && editor.spatialBridgeReferences_[0].isEmpty(),
+                "chiusura pannello elimina maniglie e callback");
+        const auto &appliedBridge = *editor.extrusions_[0].spatialSketch.entities[3].bridge;
+        require(appliedBridge[0].localCurve == 3 && appliedBridge[0].position == 0. && appliedBridge[0].curvature
+                && appliedBridge[1].localCurve == 2 && appliedBridge[1].localNode == 0,
+                "snap al segmento e al nodo con identità locali");
         editor.undo();require(editor.extrusions_.isEmpty(),"undo documento dopo schizzo 3D");editor.redo();require(editor.extrusions_.size()==1,"redo documento dopo schizzo 3D");
         QTimer::singleShot(0,&window,[&]{auto *dialog=window.findChild<QDialog*>("spatialSketchDialog");
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();});
@@ -9195,6 +9751,41 @@ static void solidTrims() {
         close(v.camera_.zoom_,20*factor,"scala finale con timer reale");
         std::cout<<"PASS zoom uniforme al cursore: 120 Qt = 20 punti, fattore "<<factor
                  <<", "<<duration*1000<<"ms senza easing; osservazione "<<elapsed.elapsed()<<"ms; "<<frames<<" aggiornamenti Qt"<<std::endl;
+    }
+
+    static void coreAxesLineWidth() {
+        CadViewport view;
+        view.show();
+        QApplication::processEvents();
+        require(view.isValid(), "contesto GL per il test degli assi");
+        view.makeCurrent();
+        while (glGetError() != GL_NO_ERROR) {}
+        {
+            QOpenGLFramebufferObject framebuffer(160, 160, QOpenGLFramebufferObject::CombinedDepthStencil);
+            require(framebuffer.isValid() && framebuffer.bind(), "framebuffer prova assi");
+            glViewport(0, 0, 160, 160);
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            glDisable(GL_BLEND);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_STENCIL_TEST);
+
+            QMatrix4x4 projection;
+            projection.ortho(-6.0f, 6.0f, -6.0f, 6.0f, -100.0f, 100.0f);
+            view.overlayRenderer_.setMatrices(projection, QMatrix4x4());
+            view.sceneRenderer_.drawAxes(view.overlayRenderer_, 4.0f, {Qt::red, Qt::green, Qt::blue});
+            require(glGetError() == GL_NO_ERROR, "assi Core senza errori GL");
+
+            const QImage axes = framebuffer.toImage();
+            int shaftWidth = 0;
+            for (int y = axes.height() / 2 - 3; y < axes.height() / 2 + 3; ++y) {
+                const QColor pixel = axes.pixelColor(axes.width() * 7 / 10, y);
+                if (pixel.red() > 220 && pixel.green() < 50 && pixel.blue() < 50) ++shaftWidth;
+            }
+            require(shaftWidth == 2, "stelo asse X largo due pixel fisici");
+        }
+        view.doneCurrent();
+        std::cout << "PASS assi Core: stelo da due pixel fisici senza errori GL\n";
     }
 
     static void run(bool render, bool orbitOnly = false) {
@@ -11418,9 +12009,20 @@ static void solidTrims() {
                 // Modifica con un altro spessore mentre l'anteprima e' ancora in corso: si aspetta quella.
                 ExtrusionObject thicker = g.extrusions_.back();
                 thicker.distance = 0.3;
+                ForgeBody thickerPreview;
+                g.setPreviewCallback([&](const QString &error) {
+                    if (error.isEmpty() && g.preview_.valid) thickerPreview = g.preview_.geometry;
+                });
                 g.requestPreview(thicker, 1);
-                require(g.updateBody(1, thicker).isEmpty() && g.preview_.valid && g.extrusions_.at(1).forgeBody == g.preview_.geometry,
+                g.previewTimer_->stop();
+                g.startPreviewJob();
+                require(g.previewRunning_ && !g.preview_.valid, "l'anteprima del guscio e' ancora in corso");
+                require(g.updateBody(1, thicker).isEmpty(), "modifica del guscio con anteprima in corso");
+                g.setPreviewCallback({});
+                require(thickerPreview && g.extrusions_.at(1).forgeBody == thickerPreview,
                         "la modifica aspetta l'anteprima in corso e ne riusa il risultato");
+                require(!g.previewRunning_ && g.preview_.key.isEmpty() && !g.preview_.valid && !g.preview_.geometry,
+                        "la pubblicazione del guscio ripulisce l'anteprima");
                 require(std::fabs(massProperties(*g.extrusions_.at(1).forgeBody).volume - (24.0 - 3.4 * 2.4 * 1.7)) < 1e-8, "guscio piu' spesso");
                 thicker.distance = 0.25;
                 require(g.updateBody(1, thicker).isEmpty(), "spessore di partenza");
@@ -11658,8 +12260,13 @@ static void solidTrims() {
             DocumentState applicator;
             const QString path = exampleDocumentPath("Applicatore.prt");
             require(loadDocumentFile(path, applicator).isEmpty() && !applicator.extrusions.isEmpty(), "lettura di Applicatore.prt");
-            const ForgeBody result = applicator.extrusions.back().forgeBody;
-            require(bool(result), "B-rep finale di Applicatore nello snapshot");
+            CadViewport loaded;
+            loaded.loadDocument(std::move(applicator));
+            require(!loaded.extrusions().isEmpty(), "lavorazioni di Applicatore dopo l'apertura");
+            const auto &last = loaded.extrusions().back();
+            const ForgeBody result = last.forgeBody;
+            require(bool(result) && last.error.isEmpty(),
+                    qPrintable(QStringLiteral("B-rep finale di Applicatore dopo l'apertura: ") + last.error));
             Kernel::TessellationOptions options;
             options.deflection = 0.02;
             options.angle = 0.25;
@@ -11719,13 +12326,57 @@ static void solidTrims() {
                     "raccordo da 0,6 mm sulla cucitura del flacone");
             const Kernel::EdgeId threadEnd = Kernel::nearestEdge(base, Kernel::Vec3(0.0, 13.6, 108.034), 1e-2);
             require(threadEnd.valid(), "bordo del fine-filetto del flacone");
+            const auto checkJoinedBoundary = [](const Kernel::Body &body) {
+                const auto regions = body.regions();
+                require(std::any_of(regions.begin(), regions.end(), [&](Kernel::RegionId region) {
+                            return region != body.exteriorRegion() && body.region(region).solid;
+                        }), "Flacone: il raccordo congiunto resta solido");
+                // Individua il bordo corto sulla cucitura senza usare gli ID generati.
+                const auto edgeId = Kernel::nearestEdge(body, Kernel::Vec3(0., 13.6, 108.4004), 1e-3);
+                require(edgeId.valid(), "Flacone: bordo corto del raccordo sulla cucitura");
+                const auto &edge = body.edge(edgeId);
+                const double z0 = edge.curve->point(edge.range.lo).z();
+                const double z1 = edge.curve->point(edge.range.hi).z();
+                require(std::abs(std::min(z0, z1) - 108.33817) < 1e-3
+                            && std::abs(std::max(z0, z1) - 108.46259) < 1e-3,
+                        "Flacone: identificazione del bordo corto dai suoi estremi");
+                const double eighth = edge.range.length() / 8.;
+                const Kernel::Interval critical = z0 < z1
+                    ? Kernel::Interval{edge.range.hi - eighth, edge.range.hi}
+                    : Kernel::Interval{edge.range.lo, edge.range.lo + eighth};
+                // Il budget di costruzione della pezza e' l'1% del raggio di 0,3 mm.
+                constexpr double constructionBudget = .003;
+                for (Kernel::FinId fin : {edge.forward, edge.backward}) {
+                    require(fin.valid() && bool(body.fin(fin).pcurve),
+                            "Flacone: SP-curve su entrambe le facce del bordo");
+                    const auto &surface = *body.face(body.finFace(fin)).surface;
+                    const auto &data = body.fin(fin);
+                    const auto &pcurve = *data.pcurve;
+                    const double declared = std::max(Kernel::linearResolution(), edge.tolerance) + data.pcurveTolerance;
+                    const double deviation = std::max(
+                        Kernel::pcurveDeviation(surface, *edge.curve, pcurve, critical, 128),
+                        Kernel::pcurveDeviation(surface, *edge.curve, pcurve, edge.range, 32));
+                    require(deviation <= declared && declared <= constructionBudget,
+                            "Flacone: scarto delle SP-curve entro la tolleranza dichiarata e il budget di costruzione");
+                }
+                Kernel::TessellationOptions options;
+                options.deflection = 0.02;
+                options.angle = 0.25;
+                const auto mesh = Kernel::tessellate(body, options);
+                require(mesh.failedFaces == 0 && mesh.faces.size() == body.faces().size()
+                            && std::all_of(mesh.faces.begin(), mesh.faces.end(),
+                                [](const Kernel::FaceMesh &face) { return !face.triangles.empty(); }),
+                        "Flacone: tutte le facce del raccordo sono tassellate");
+            };
             const Kernel::Body joined = Kernel::blendEdges(base, {singular, threadEnd}, 0.3, false);
             require(Kernel::checkBody(joined).empty() && joined.faces().size() == 35 && joined.edges().size() == 50,
                     "raccordo congiunto da 0,3 mm su elica e fine-filetto");
+            checkJoinedBoundary(joined);
             const Kernel::EdgeId otherThreadEnd = Kernel::nearestEdge(base, Kernel::Vec3(0.0, 13.6, 101.678), 1e-2);
             require(otherThreadEnd.valid(), "secondo bordo del fine-filetto del flacone");
             const Kernel::Body joinedEnds = Kernel::blendEdges(base, {singular, threadEnd, otherThreadEnd}, 0.3, false);
             require(Kernel::checkBody(joinedEnds).empty(), "raccordo congiunto sui due estremi del filetto");
+            checkJoinedBoundary(joinedEnds);
             const auto edgeNear = [&](const Kernel::Vec3 &point, const char *message) {
                 const Kernel::EdgeId edge = Kernel::nearestEdge(base, point, 1e-2);
                 require(edge.valid(), message);
@@ -12038,6 +12689,11 @@ int main(int argc, char **argv) {
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }
+    if (app.arguments().contains(QStringLiteral("--axes-line-width"))) {
+        try { ViewportInteractionTest::coreAxesLineWidth(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--gui-3d-review"))) {
         try { ViewportInteractionTest::gui3dReviewRegressions(app.arguments().contains(QStringLiteral("--gl"))); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
@@ -12120,6 +12776,7 @@ int main(int argc, char **argv) {
         try {
             ViewportInteractionTest::variablePatternPanel(false);
             ViewportInteractionTest::variablePatternPanel(true);
+            ViewportInteractionTest::variableWholePatternWithMergedSourcePreview();
         }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
@@ -12381,7 +13038,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--helix-start-angle"))){
-        try{ViewportInteractionTest::helixStartAngleRegressions();}
+        try {
+            ViewportInteractionTest::helixStartAngleRegressions();
+            ViewportInteractionTest::helixPanelSelectionRegressions();
+        }
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }

@@ -382,11 +382,15 @@ CurvePtr<2> exactPCurve(const Surface &surface, const CurvePtr<3> &curve, const 
         const double extent = std::max(norm(hi - lo), 1e-300);
         for (std::size_t i = 0; i < ts.size(); ++i)
             if (distance(uvs[i] + shift, lo + (ts[i] - range.lo) * slope) > 1e-6 * extent) return nullptr;
-        if (std::fabs(norm(slope) - 1.0) <= 1e-12)
-            candidate = std::make_shared<Line<2>>(lo - range.lo * slope, slope);
-        else
-            candidate = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{range.lo, range.lo, range.hi, range.hi},
-                                                          std::vector<Vec2>{lo, hi});
+        if (std::fabs(norm(slope) - 1.0) <= 1e-12) {
+            const auto line = std::make_shared<Line<2>>(lo - range.lo * slope, slope);
+            const double measured = pcurveDeviation(surface, *curve, *line, range);
+            if (std::isfinite(measured) && measured <= tolerance) return line;
+        }
+        // An affine segment anchored on the trim preserves its phase when the
+        // origin of the equivalent unit line suffers cancellation.
+        candidate = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{range.lo, range.lo, range.hi, range.hi},
+                                                      std::vector<Vec2>{lo, hi});
     }
     if (!candidate) return nullptr;
     const double measured = pcurveDeviation(surface, *curve, *candidate, range);
@@ -396,7 +400,8 @@ CurvePtr<2> exactPCurve(const Surface &surface, const CurvePtr<3> &curve, const 
 
 namespace {
 
-CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance, double *deviation) {
+CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range,
+                                 double tolerance, double residualCap, double *deviation) {
     if (!curve || !range.isFinite() || !(range.lo < range.hi)) return nullptr;
     const double scale = modelScale(*curve, range);
     const std::vector<double> ts = sampleParametersOf(*curve, range, 4);
@@ -434,7 +439,7 @@ CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, c
     }
     auto fitted = std::make_shared<BSplineCurve<2>>(3, std::move(knots), std::move(poles));
     const double measured = pcurveDeviation(surface, *curve, *fitted, range);
-    if (!std::isfinite(measured) || !(measured <= tolerance)) return nullptr;
+    if (!std::isfinite(measured) || !(measured <= residualCap)) return nullptr;
     if (deviation) *deviation = measured;
     return fitted;
 }
@@ -450,7 +455,8 @@ CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, c
 // dichiarata dell'SP-curve. I lati degeneri B-spline sono gestiti dai limiti
 // parametrici degli estremi in sampleParameters, senza usare derivate.
 // Restano esclusi i poli delle superfici analitiche.
-CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance, double *deviation) {
+CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range,
+                                double tolerance, double residualCap, double *deviation) {
     if (!surfacePoles(surface).empty()) return nullptr;
     const double scale = modelScale(*curve, range);
     const std::vector<double> ts = sampleParametersOf(*curve, range, 4);
@@ -505,7 +511,7 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
     if (poles.size() < 2) return nullptr;
     auto fitted = std::make_shared<BSplineCurve<2>>(1, std::move(knots), std::move(poles));
     const double measured = pcurveDeviation(surface, *curve, *fitted, range);
-    if (!std::isfinite(measured) || !(measured <= 50.0 * tolerance)) return nullptr;
+    if (!std::isfinite(measured) || !(measured <= 50.0 * residualCap)) return nullptr;
     if (deviation) *deviation = measured;
     return fitted;
 }
@@ -513,9 +519,12 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
 }
 
 CurvePtr<2> fitPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance, double *deviation) {
-    if (CurvePtr<2> fitted = fitHermitePCurve(surface, curve, range, tolerance, deviation)) return fitted;
+    // Un tetto infinito sul residuo non e' una tolleranza numerica
+    // per l'inversione o per distinguere i punti regolari dai poli.
+    const double fitTolerance = tolerance == std::numeric_limits<double>::infinity() ? pCurveTolerance() : tolerance;
+    if (CurvePtr<2> fitted = fitHermitePCurve(surface, curve, range, fitTolerance, tolerance, deviation)) return fitted;
     if (!curve || !range.isFinite() || !(range.lo < range.hi)) return nullptr;
-    return fitLinearPCurve(surface, curve, range, tolerance, deviation);
+    return fitLinearPCurve(surface, curve, range, fitTolerance, tolerance, deviation);
 }
 
 int computePCurves(Body &body, double tolerance) {

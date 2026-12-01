@@ -1,6 +1,8 @@
 #include "fk_body_check.h"
 #include "fk_body_io.h"
+#include "fk_bspline.h"
 #include "fk_bspline_surface.h"
+#include "fk_cancel.h"
 #include "fk_classify_uv.h"
 #include "fk_history.h"
 #include "fk_planar.h"
@@ -379,14 +381,15 @@ FK_TEST(MappingGlobalNonlinearProjectionOnTwoAndThreeCurvedPatches) {
 }
 
 namespace {
-Body rectangularSplinePatch(const std::shared_ptr<BSplineSurface> &surface) {
-    const auto [lo, hi] = surface->uDomain();
-    const auto [bottom, top] = surface->vDomain();
+Body rectangularSplinePatch(const std::shared_ptr<BSplineSurface> &surface, const BSplineSurface *exactChart = nullptr) {
+    const auto &chart = exactChart ? *exactChart : *surface;
+    const auto [lo, hi] = chart.uDomain();
+    const auto [bottom, top] = chart.vDomain();
     const std::vector<Vec3> points{surface->point(lo, bottom), surface->point(hi, bottom),
                                    surface->point(lo, top), surface->point(hi, top)};
     const std::vector<Body::BuildEdge> edges{
-        {0, 1, surface->vIso(bottom), {lo, hi}, 0}, {1, 3, surface->uIso(hi), {bottom, top}, 0},
-        {2, 3, surface->vIso(top), {lo, hi}, 0}, {0, 2, surface->uIso(lo), {bottom, top}, 0}};
+        {0, 1, chart.vIso(bottom), {lo, hi}, 0}, {1, 3, chart.uIso(hi), {bottom, top}, 0},
+        {2, 3, chart.vIso(top), {lo, hi}, 0}, {0, 2, chart.uIso(lo), {bottom, top}, 0}};
     const auto horizontal = [](double y) {
         return std::make_shared<Line<2>>(Vec2(0., y), Vec2(1., 0.));
     };
@@ -462,6 +465,1556 @@ FK_TEST(MappingGlobalRationalTrimmedGraphsWithAffineAndNonlinearProjection) {
         checkFaceOrigins(source, result, history);
         const auto &image = *result.face(result.faces().front()).surface;
         FK_CHECK(distance(expected, image.point(x, -.25)) <= deviation + 1e-12);
+    }
+}
+
+namespace {
+using RectangularTrim = std::array<Interval, 2>;
+
+Body perforatedRationalPanel(const SurfacePtr &surface, const std::vector<RectangularTrim> &holes,
+                             bool splinePCurves = false, bool splitPerimeter = false) {
+    std::vector<Vec3> points;
+    std::vector<Body::BuildEdge> edges;
+    Body::BuildFace face;
+    face.surface = surface;
+    const auto addLoop = [&](Interval u, Interval v, bool hole) {
+        const int base = static_cast<int>(points.size());
+        points.insert(points.end(), {surface->point(u.lo, v.lo), surface->point(u.hi, v.lo),
+                                     surface->point(u.hi, v.hi), surface->point(u.lo, v.hi)});
+        edges.push_back({base, base + 1, surface->vIso(v.lo), u, 0.});
+        edges.push_back({base + 1, base + 2, surface->uIso(u.hi), v, 0.});
+        edges.push_back({base + 3, base + 2, surface->vIso(v.hi), u, 0.});
+        edges.push_back({base, base + 3, surface->uIso(u.lo), v, 0.});
+        const auto horizontal = [](double y) {
+            return std::make_shared<Line<2>>(Vec2(0., y), Vec2(1., 0.));
+        };
+        const auto vertical = [](double x) {
+            return std::make_shared<Line<2>>(Vec2(x, 0.), Vec2(0., 1.));
+        };
+        std::vector<Body::BuildFin> loop{{base, true, horizontal(v.lo), 0.},
+            {base + 1, true, vertical(u.hi), 0.}, {base + 2, false, horizontal(v.hi), 0.},
+            {base + 3, false, vertical(u.lo), 0.}};
+        if (splitPerimeter) {
+            const double mid = u.lo + .5 * u.length();
+            const int vertex = int(points.size()), edge = int(edges.size());
+            points.push_back(surface->point(mid, v.lo));
+            edges[base].end = vertex;
+            edges[base].range.hi = mid;
+            edges.push_back({vertex, base + 1, edges[base].curve, {mid, u.hi}, 0.});
+            // Split the bottom side and place its join at the loop's seam.
+            loop.push_back(loop.front());
+            loop.front().edge = edge;
+        }
+        if (hole) {
+            if (splinePCurves) {
+                for (auto &fin : loop) {
+                    const auto range = edges[fin.edge].range;
+                    fin.pcurve = std::make_shared<BSplineCurve<2>>(1,
+                        std::vector<double>{range.lo, range.lo, range.hi, range.hi},
+                        std::vector<Vec2>{fin.pcurve->point(range.lo), fin.pcurve->point(range.hi)});
+                }
+            }
+            std::reverse(loop.begin(), loop.end());
+            for (auto &fin : loop) fin.sense = !fin.sense;
+        }
+        face.loops.push_back(std::move(loop));
+    };
+    addLoop(surface->uDomain(), surface->vDomain(), false);
+    for (const auto &hole : holes) addLoop(hole[0], hole[1], true);
+    return Body::buildSheet(points, edges, {face});
+}
+}
+
+namespace {
+using HoleSegments = std::vector<std::array<Vec2, 3>>;
+
+Vec3 obliqueHoleCarrierPoint(const Vec2 &uv) {
+    const double u = uv.x();
+    return {u + u * (2. - u) / 8., uv.y(), 0.};
+}
+
+Body panelWithObliqueHole(const SurfacePtr &surface, const HoleSegments &segments, bool rational,
+                         bool nativeFirst, int knotMultiplicity = 0, bool cubic = false) {
+    const auto u = surface->uDomain();
+    const auto v = surface->vDomain();
+    std::vector<Vec3> points{surface->point(u.lo, v.lo), surface->point(u.hi, v.lo),
+                             surface->point(u.hi, v.hi), surface->point(u.lo, v.hi)};
+    std::vector<Body::BuildEdge> edges{
+        {0, 1, surface->vIso(v.lo), u, 0.}, {1, 2, surface->uIso(u.hi), v, 0.},
+        {3, 2, surface->vIso(v.hi), u, 0.}, {0, 3, surface->uIso(u.lo), v, 0.}};
+    Body::BuildFace face;
+    face.surface = surface;
+    face.loops = {{{0, true, std::make_shared<Line<2>>(Vec2(0., v.lo), Vec2(1., 0.)), 0.},
+                   {1, true, std::make_shared<Line<2>>(Vec2(u.hi, 0.), Vec2(0., 1.)), 0.},
+                   {2, false, std::make_shared<Line<2>>(Vec2(0., v.hi), Vec2(1., 0.)), 0.},
+                   {3, false, std::make_shared<Line<2>>(Vec2(u.lo, 0.), Vec2(0., 1.)), 0.}}};
+    std::vector<Body::BuildFin> hole;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const auto &[a, middle, b] = segments[i];
+        const int first = 4 + static_cast<int>(i);
+        const int last = 4 + static_cast<int>((i + 1) % segments.size());
+        const bool straight = distance(middle, .5 * (a + b)) == 0.;
+        const std::vector<double> knots{0., 0., 0., 1., 1., 1.};
+        // The common Möbius change of parameter s=2t/(1+t) multiplies
+        // the degree-n Bernstein coefficients by 2^i in homogeneous form.
+        const std::vector<double> linearWeights = rational ? std::vector<double>{1., 2.} : std::vector<double>{};
+        const std::vector<double> quadraticWeights = rational ? std::vector<double>{1., 2., 4.} : std::vector<double>{};
+        CurvePtr<2> pcurve;
+        if (nativeFirst && i == 0) {
+            const auto line = std::make_shared<Line<2>>(a, Vec2(.6, .8));
+            // Both stored direction components and the endpoint differences
+            // agree exactly in binary64 on the unit parameter interval.
+            FK_CHECK(distance(line->direction(), b - a) == 0.);
+            FK_CHECK(distance(line->point(1.), b) == 0.);
+            pcurve = line;
+        } else if (straight) {
+            pcurve = std::make_shared<BSplineCurve<2>>(1,
+                std::vector<double>{0., 0., 1., 1.}, std::vector<Vec2>{a, b}, linearWeights);
+        } else if (cubic) {
+            // Elevate the polynomial parabola first. Multiplying its degree-three
+            // weights by 2^i then applies the same projective parameter as the edge.
+            const std::vector<Vec2> controls{a, (a + 2. * middle) / 3., (2. * middle + b) / 3., b};
+            pcurve = std::make_shared<BSplineCurve<2>>(3,
+                std::vector<double>{0., 0., 0., 0., 1., 1., 1., 1.}, controls,
+                rational ? std::vector<double>{1., 2., 4., 8.} : std::vector<double>{});
+        } else {
+            pcurve = std::make_shared<BSplineCurve<2>>(2, knots, std::vector<Vec2>{a, middle, b}, quadraticWeights);
+        }
+        if (knotMultiplicity) {
+            const auto &spline = dynamic_cast<const BSplineCurve<2> &>(*pcurve);
+            pcurve = std::make_shared<BSplineCurve<2>>(spline.insertKnot(.5, knotMultiplicity));
+        }
+        const auto p0 = obliqueHoleCarrierPoint(a);
+        const auto p1 = obliqueHoleCarrierPoint(b);
+        const auto pMid = obliqueHoleCarrierPoint(.25 * (a + 2. * middle + b));
+        // U is affine in the edge parameter and the carrier X is quadratic in U.
+        // Thus the lifted curve is exactly the quadratic interpolant.
+        const auto spatial = std::make_shared<BSplineCurve<3>>(2, knots,
+            std::vector<Vec3>{p0, 2. * pMid - .5 * (p0 + p1), p1}, quadraticWeights);
+        for (double t : {.25, .5, .75}) {
+            const double s = rational ? 2. * t / (1. + t) : t;
+            const auto expected = (1. - s) * (1. - s) * a + 2. * s * (1. - s) * middle + s * s * b;
+            const auto uv = pcurve->point(t);
+            FK_CHECK(distance(uv, expected) < 1e-14);
+            FK_CHECK(distance(surface->point(uv.x(), uv.y()), spatial->point(t)) < 1e-14);
+        }
+        points.push_back(p0);
+        edges.push_back({first, last, spatial, {0., 1.}, 0.});
+        hole.push_back({first, false, pcurve, 0.});
+    }
+    std::reverse(hole.begin(), hole.end());
+    face.loops.push_back(std::move(hole));
+    return Body::buildSheet(points, edges, {face});
+}
+
+void checkPublicPerforatedWrap(const Body &source, const std::vector<SurfaceTargetFace> &targets,
+                               double budget, bool hasGap, const Vec3 &probe,
+                               const Frame3 &sourceFrame = Frame3()) {
+    auto history = sameIndexHistory(source, source);
+    const auto originalHistory = historyStamp(history);
+    double deviation = -123.;
+    bool rejected = false;
+    try {
+        const auto result = wrapBodyOnFaces(source, targets, wrapOptions(), &history, &deviation);
+        FK_CHECK(result.isSheet() && result.faces().size() == 1);
+        FK_CHECK(checkBody(result, {true, true}).empty());
+        FK_CHECK(std::isfinite(deviation) && deviation >= 0. && deviation <= budget);
+        checkFaceOrigins(source, result, history);
+        if (result.faces().size() == 1) {
+            const auto &image = *result.face(result.faces().front()).surface;
+            const auto parameter = sourceFrame.toLocal(probe);
+            FK_CHECK(distance(image.point(parameter.x(), parameter.y()), probe) <= deviation + 1e-12);
+        }
+    } catch (const std::domain_error &error) {
+        rejected = true;
+        FK_CHECK(std::string(error.what()).find("un punto non incontra le facce destinazione")
+                 != std::string::npos);
+        FK_CHECK(deviation == -123. && historyStamp(history) == originalHistory);
+    }
+    FK_CHECK(rejected == hasGap);
+}
+}
+
+FK_TEST(MappingGlobalNonlinearTargetWithObliqueAndCurvedHoles) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto sourceFace = source.faces().front();
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+    enum class Side { Diamond, NativeLine, Parabola, RationalParabola, WideRationalParabola, Cubic, RationalCubic };
+    struct Trial {
+        double y;
+        Side side;
+        int knotMultiplicity = 0;
+    };
+    constexpr double contactY = 1.125, near = contactY + 1. / 256., crossing = contactY - 1. / 512.;
+    const std::array<Trial, 35> trials{{
+        {1.5, Side::Diamond}, {near, Side::Diamond}, {contactY, Side::Diamond}, {.5, Side::Diamond},
+        {1.5, Side::Parabola}, {near, Side::Parabola}, {contactY, Side::Parabola},
+        {crossing, Side::Parabola}, {.5, Side::Parabola}, {1.5, Side::RationalParabola},
+        {contactY, Side::RationalParabola}, {crossing, Side::RationalParabola},
+        {.5, Side::RationalParabola}, {1.5, Side::NativeLine},
+        // A single fin now traverses multiple UV spans.
+        {contactY, Side::Diamond, 1}, {near, Side::Parabola, 2},
+        {contactY, Side::Parabola, 2}, {crossing, Side::Parabola, 2},
+        {near, Side::RationalParabola, 2}, {.5, Side::RationalParabola, 2},
+        {near, Side::Parabola, 1}, {contactY, Side::Parabola, 1}, {crossing, Side::Parabola, 1},
+        {near, Side::RationalParabola, 1}, {near, Side::WideRationalParabola, 1}, {.5, Side::WideRationalParabola, 1},
+        {crossing, Side::RationalParabola, 1}, {near, Side::Cubic, 1}, {near, Side::Cubic, 2},
+        {near, Side::RationalCubic, 1}, {crossing, Side::RationalCubic, 2},
+        {contactY, Side::Cubic, 1}, {contactY, Side::Cubic, 2},
+        {contactY, Side::RationalCubic, 1}, {contactY, Side::RationalCubic, 2}}};
+    for (const auto &[y, side, knotMultiplicity] : trials) {
+        const bool nativeFirst = side == Side::NativeLine;
+        const bool curved = side != Side::Diamond && !nativeFirst;
+        const bool cubic = side == Side::Cubic || side == Side::RationalCubic;
+        const bool wide = side == Side::WideRationalParabola || cubic;
+        const bool rational = side == Side::RationalParabola || side == Side::WideRationalParabola ||
+                              side == Side::RationalCubic;
+        const auto low = nativeFirst ? 1.125 : y - .125;
+        HoleSegments segments;
+        if (nativeFirst) {
+            const Vec2 a(.125, low), b(a.x() + .6, a.y() + .8), c(a.x(), b.y());
+            segments = HoleSegments{segment(a, b), segment(b, c), segment(c, a)};
+        } else if (curved) {
+            // The midpoint minimum is exactly low. In the wider rational
+            // fixture the knot and its homogeneous coefficients are dyadic.
+            const double halfWidth = wide ? 3. / 16. : 1. / 8.;
+            const double depth = wide ? 9. / 512. : 1. / 64.;
+            const Vec2 a(.5 - halfWidth, low + depth), b(.5 + halfWidth, low + depth);
+            const Vec2 c(b.x(), y + .125), d(a.x(), y + .125);
+            segments = HoleSegments{{{a, Vec2(.5, low - depth), b}}, segment(b, c), segment(c, d), segment(d, a)};
+        } else {
+            const Vec2 a(.5, low), b(.625, y), c(.5, y + .125), d(.375, y);
+            segments = HoleSegments{segment(a, b), segment(b, c), segment(c, d), segment(d, a)};
+        }
+        const auto panel = panelWithObliqueHole(carrier, segments, rational, nativeFirst, knotMultiplicity, cubic);
+        const auto face = panel.faces().front();
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        FK_CHECK(panel.face(face).loops.size() == 2);
+        const Vec2 deepest(nativeFirst ? .125 : .5, low);
+        const Vec2 holePoint(nativeFirst ? .25 : .5, low < 1. ? .5 * (low + std::min(1., y)) : y);
+        const auto boundary = obliqueHoleCarrierPoint(deepest);
+        const auto witness = obliqueHoleCarrierPoint(holePoint);
+        FK_CHECK_NEAR(boundary.x(), nativeFirst ? .154296875 : .59375, 1e-15);
+        FK_CHECK(FaceParameterClassifier(panel, face, 1e-8).classify(deepest) == PointLocation::Boundary);
+        FK_CHECK(FaceParameterClassifier(panel, face, 1e-8).classify(holePoint) == PointLocation::Outside);
+        const bool hasGap = low < 1.;
+        const FaceParameterClassifier sourceClassifier(source, sourceFace, 1e-8);
+        FK_CHECK(sourceClassifier.classify({witness.x(), witness.y()})
+                 == (hasGap ? PointLocation::Inside : PointLocation::Outside));
+        FK_CHECK(sourceClassifier.classify({boundary.x(), boundary.y()})
+                 == (hasGap ? PointLocation::Inside :
+                    (low == 1. ? PointLocation::Boundary : PointLocation::Outside)));
+
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &image) {
+                return detail::projectedMappingResidualBound(source, sourceFace, targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(flat);
+            if (low == 1. && cubic && rational && knotMultiplicity == 2) {
+                // Stored Cartesian poles after the second insertion perturb
+                // the curve: N-W vanishes at 1/3 but its derivative is 3/2^53.
+                // The native curve crosses inside just to the left of 1/3.
+                FK_CHECK(bound.status == Status::Unsupported);
+                continue;
+            }
+            if (low == 1. && cubic) {
+                const double dy = std::nextafter(1., 2.) - 1.;
+                const auto shifted = makePlaneSheet(Frame3({0., dy, 0.}, {0., 0., 1.}, {1., 0., 0.}), 1.);
+                FK_CHECK(detail::projectedMappingResidualBound(shifted, shifted.faces().front(), targets,
+                    options, Frame3(), flat, domain, domain, budget).status == Status::Unsupported);
+            }
+            if (hasGap) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+            }
+            checkPublicPerforatedWrap(source, targets, budget, hasGap, {witness.x(), .25, 0.});
+        }
+    }
+}
+
+FK_TEST(MappingGlobalGenuineCubicHoleExtremaOnSourceBoundary) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto sourceFace = source.faces().front();
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    struct Trial {
+        double offset;
+        bool rational;
+        int multiplicity;
+        bool below = false;
+        double heightScale = 27. / 8192.;
+        bool roundedCoefficients = false;
+        bool nonDyadicBasis = false;
+    };
+    constexpr double clear = 1. / 512.;
+    constexpr double polynomialScale = 27. * 63. / (1 << 21);
+    constexpr double rationalScale = 27. * 31. / (1 << 21);
+    constexpr double reversedScale = 27. * 7. / (1 << 21);
+    constexpr double wideScale = 27. * 1021. / (1 << 23);
+    const std::array<Trial, 30> trials{{
+        {0., false, 0}, {clear, false, 0}, {-clear, false, 0},
+        {0., false, 1}, {0., false, 2},
+        {0., true, 0}, {clear, true, 1}, {-clear, true, 2},
+        {0., true, 1}, {0., true, 2},
+        // Reflect the hole across the U axis and reverse the cubic to preserve the loop sense.
+        {0., true, 1, true}, {-clear, true, 1, true},
+        // Odd factors leave the stored poles and the intermediate discriminant
+        // terms exact, but the final squared expressions round at contact.
+        {0., false, 0, false, polynomialScale}, {0., false, 2, false, polynomialScale},
+        {clear, false, 0, false, polynomialScale}, {-clear, false, 0, false, polynomialScale},
+        {0., true, 0, false, rationalScale}, {0., true, 1, false, rationalScale},
+        {0., true, 1, true, reversedScale},
+        // The large mantissa rounds the terms used to compare the stationary minimum.
+        {clear, false, 0, false, wideScale, true}, {0., false, 1, false, wideScale, true},
+        {-clear, false, 2, false, wideScale, true},
+        // A common rescaling of the rational weights also rounds the
+        // coefficients when converting from the homogeneous native spans.
+        {clear, true, 0, false, wideScale, true}, {clear, true, 1, false, wideScale, true},
+        {0., true, 1, false, wideScale, true}, {-clear, true, 2, false, wideScale, true},
+        {clear, true, 2, true, wideScale, true},
+        // A node at 2 in a domain of length 3 gives non-dyadic basis ratios.
+        {0., false, 1, false, 27. / 8192., false, true},
+        {clear, false, 1, false, 27. / 8192., false, true},
+        {-clear, false, 1, false, 27. / 8192., false, true}}};
+    const double oneUlp = std::nextafter(1., 2.) - 1.;
+    for (const auto &[offset, rational, multiplicity, below, heightScale, roundedCoefficients, nonDyadicBasis] : trials) {
+        const double side = below ? -1. : 1., parameterEnd = nonDyadicBasis ? 3. : 1.;
+        const std::vector<double> trimKnots{0., 0., 0., 0., parameterEnd, parameterEnd, parameterEnd, parameterEnd};
+        // These widths and heights make the Cartesian poles and weights
+        // after midpoint knot insertion exactly representable.
+        constexpr double u0 = 3. / 16., u1 = 12. / 16., width = u1 - u0;
+        // The Bernstein deviations [3,-2,-4,24] are exactly
+        // 3(3s-1)^2(1+s). The derivative has a nonzero quadratic term.
+        const std::array<double, 4> deviations{{3., -2., -4., 24.}};
+        std::vector<double> weights = rational ? std::vector<double>{1., 2., 4., 8.}
+                                                     : std::vector<double>{};
+        std::vector<Vec2> uv;
+        std::vector<Vec3> xyz;
+        for (int i = 0; i < 4; ++i) {
+            const double u = u0 + width * i / 3.;
+            const double v = side * (1. + offset + heightScale * deviations[i]);
+            // Polar form of the quadratic carrier X(U) after degree elevation.
+            const double squared = u0 * u0 + 2. * u0 * width * i / 3.
+                                 + width * width * (i * (i - 1)) / 6.;
+            uv.emplace_back(u, v);
+            xyz.emplace_back(1.25 * u - squared / 8., v, 0.);
+        }
+        if (below) {
+            std::reverse(uv.begin(), uv.end());
+            std::reverse(xyz.begin(), xyz.end());
+            std::reverse(weights.begin(), weights.end());
+        }
+        const Vec2 a = uv.front(), b = uv.back();
+        const Vec2 c(b.x(), side * 1.25), d(a.x(), side * 1.25);
+        auto panel = panelWithObliqueHole(carrier, {segment(a, b), segment(b, c), segment(c, d), segment(d, a)},
+                                          false, false);
+        const auto face = panel.faces().front();
+        const BSplineCurve<2> cubic(3, trimKnots, uv, weights);
+        auto native = cubic;
+        if (nonDyadicBasis) {
+            // Exact insertion at 2/3 of the original span. Our U slope
+            // and Y amplitude make division by 3 exact in all new poles.
+            std::vector<Vec2> inserted{a};
+            for (int i = 0; i < 3; ++i) inserted.push_back((uv[i] + 2. * uv[i + 1]) / 3.);
+            inserted.push_back(b);
+            native = BSplineCurve<2>(3, {0., 0., 0., 0., 2., 3., 3., 3., 3.}, std::move(inserted));
+        } else if (multiplicity) {
+            native = cubic.insertKnot(.5, multiplicity);
+        }
+        if (roundedCoefficients && rational) {
+            auto nativeWeights = native.weights();
+            for (double &weight : nativeWeights) weight *= 1. + 0x1p-44;
+            native = BSplineCurve<2>(3, native.knots(), native.poles(), std::move(nativeWeights));
+        }
+        const auto refined = std::make_shared<BSplineCurve<2>>(std::move(native));
+        bool replaced = false;
+        for (FinId id : panel.loopFins(panel.face(face).loops.back())) {
+            auto &fin = panel.fin(id);
+            if (distance(fin.pcurve->point(0.), a) != 0.) continue;
+            fin.pcurve = refined;
+            auto &edge = panel.edge(fin.edge);
+            edge.curve = std::make_shared<BSplineCurve<3>>(3, trimKnots, xyz, weights);
+            edge.range = {0., parameterEnd};
+            replaced = true;
+        }
+        FK_CHECK(replaced);
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const double tExtremum = rational ? .2 : 1. / 3.;
+        const Vec2 extremum(u0 + width / 3., side * (1. + offset));
+        FK_CHECK(distance(refined->point(parameterEnd * (below ? 1. - tExtremum : tExtremum)), extremum) < 1e-14);
+        FK_CHECK(FaceParameterClassifier(panel, face, 1e-8).classify(extremum) == PointLocation::Boundary);
+        for (double t : {.125, .25, .625, .875}) {
+            const double p = below ? 1. - t : t;
+            const double s = rational ? 2. * p / (1. + p) : p;
+            const auto trim = refined->point(parameterEnd * t);
+            const Vec2 expected(u0 + width * s,
+                side * (1. + offset + 3. * heightScale * (3. * s - 1.) * (3. * s - 1.) * (1. + s)));
+            FK_CHECK(distance(trim, expected) < 1e-14);
+        }
+
+        const bool hasGap = offset < 0.;
+        const Vec2 holePoint(extremum.x(), side * (1. + (hasGap ? .5 * offset : clear * 2.)));
+        FK_CHECK(FaceParameterClassifier(panel, face, 1e-8).classify(holePoint) == PointLocation::Outside);
+        const auto witness = obliqueHoleCarrierPoint(holePoint);
+        const FaceParameterClassifier sourceClassifier(source, sourceFace, 1e-8);
+        FK_CHECK(sourceClassifier.classify({witness.x(), witness.y()})
+                 == (hasGap ? PointLocation::Inside : PointLocation::Outside));
+
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &image) {
+                return detail::projectedMappingResidualBound(source, sourceFace, targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(flat);
+            if (offset == 0.) {
+                // Translating towards the hole leaves positive-area material inside it.
+                const auto shifted = makePlaneSheet(
+                    Frame3({0., side * oneUlp, 0.}, {0., 0., 1.}, {1., 0., 0.}), 1.);
+                FK_CHECK(detail::projectedMappingResidualBound(shifted, shifted.faces().front(), targets,
+                    options, Frame3(), flat, domain, domain, budget).status == Status::Unsupported);
+            }
+            if (hasGap) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+            }
+            checkPublicPerforatedWrap(source, targets, budget, hasGap, {witness.x(), .25, 0.});
+        }
+    }
+}
+
+namespace {
+enum class HoleContactGroup { QuarticSquares, QuarticQuotients, QuinticQuotients };
+
+void checkHigherDegreeHoleContacts(HoleContactGroup group) {
+    const bool square = group == HoleContactGroup::QuarticSquares;
+    const bool quintic = group == HoleContactGroup::QuinticQuotients;
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    enum class Profile { Square, Elevated, PositiveQuotient, DyadicContact, DyadicIntrusion,
+                         EndpointContact, IntrudingQuotient, QuinticPositive, QuinticIntruding };
+    struct Trial {
+        double offset;
+        int multiplicity;
+        bool below;
+        double scale = 0x1p-10;
+        bool rational = false;
+        Profile profile = Profile::Square;
+    };
+    const std::vector<Trial> trials = square ? std::vector<Trial>{
+        {0., 0, false}, {0., 1, false}, {0., 2, false}, {0., 4, false},
+        {0., 1, true, 3. * 0x1p-10}, {0., 0, true}, {-.001953125, 1, false},
+        {.03125, 1, false},
+        // Möbius parameter s=2t/(1+t). A factor 3 in the heights keeps
+        // the one midpoint insertion exactly representable.
+        {0., 0, false, 0x1p-10, true}, {0., 1, false, 3. * 0x1p-10, true},
+        {0., 0, true, 0x1p-10, true}, {-.001953125, 1, false, 3. * 0x1p-10, true},
+        {.03125, 1, false, 3. * 0x1p-10, true},
+        {0., 0, false, 0x1p-10, false, Profile::Elevated},
+        {0., 1, true, 0x1p-10, false, Profile::Elevated}} : quintic ? std::vector<Trial>{
+        {0., 0, false, 0x1p-12, false, Profile::QuinticPositive},
+        {0., 1, true, 3. * 0x1p-12, true, Profile::QuinticPositive},
+        {-1. / 512., 1, false, 3. * 0x1p-12, true, Profile::QuinticPositive},
+        {1. / 512., 0, false, 0x1p-12, false, Profile::QuinticPositive},
+        {0., 0, false, 0x1p-12, false, Profile::QuinticIntruding}} : std::vector<Trial>{
+        {0., 0, false, 0x1p-12, false, Profile::PositiveQuotient},
+        {0., 0, false, 0x1p-12, false, Profile::DyadicContact},
+        // A one-ULP clearance of the minimum and a one-ULP intrusion
+        // introduced in one stored pole of the exact contact.
+        {0x1p-52, 0, false, 0x1p-12, false, Profile::DyadicContact},
+        {0., 0, false, 0x1p-12, false, Profile::DyadicIntrusion},
+        {0., 1, false, 0x1p-12, false, Profile::EndpointContact},
+        {0., 1, true, 3. * 0x1p-12, true, Profile::PositiveQuotient},
+        {0., 1, false, 3. * 0x1p-12, true, Profile::IntrudingQuotient},
+        {0., 0, true, 0x1p-12, false, Profile::IntrudingQuotient},
+        {1. / 512., 1, false, 3. * 0x1p-12, true, Profile::PositiveQuotient}};
+    const double oneUlp = std::nextafter(1., 2.) - 1.;
+    for (const auto &[offset, multiplicity, below, scale, rational, profile] : trials) {
+        const double side = below ? -1. : 1.;
+        constexpr double u0 = .1875;
+        const double width = quintic ? 15. / 32. : .75;
+        const int degree = quintic ? 5 : 4;
+        std::vector<double> trimKnots(degree + 1, 0.);
+        trimKnots.insert(trimKnots.end(), degree + 1, 1.);
+        // Exact Bernstein ordinates of the factored profiles.
+        const auto heights = [profile = profile]() -> std::vector<double> {
+            switch (profile) {
+            case Profile::Square: return {4., -8., 12., -8., 4.}; // (12s²-12s+2)²
+            case Profile::Elevated: return {6., -3., -3., 6., 24.}; // 6(3s-1)²
+            case Profile::PositiveQuotient: return {12., -3., -10., 0., 144.}; // 12(3s-1)²(1+s+s²)
+            case Profile::DyadicIntrusion:
+            case Profile::DyadicContact: return {12., 3., -4., -9., 36.}; // 12(2s-1)²(1+s+s²)
+            case Profile::EndpointContact: return {0., 3., -4., -12., 96.}; // 12(3s-1)²s(1+s)
+            case Profile::IntrudingQuotient: return {72., -96., 116., -120., 96.}; // 12(3s-1)²(4s-2)(4s-3)
+            case Profile::QuinticPositive: return {40., -48., 8., 112., -120., 80.}; // 10(12s²-12s+2)²(1+s)
+            case Profile::QuinticIntruding: return {120., -200., 248., -168., 88., -40.}; // 10(12s²-12s+2)²(3-4s)
+            }
+            return {};
+        }();
+        std::vector<Vec2> uv;
+        std::vector<Vec3> xyz;
+        for (int i = 0; i <= degree; ++i) {
+            const double u = u0 + width * i / degree;
+            const double height = 1. + offset + scale * heights[i];
+            const double v = side * (profile == Profile::DyadicIntrusion && i == 2
+                ? std::nextafter(height, 0.) : height);
+            const double uSquared = u0 * u0 + 2. * u0 * width * i / degree
+                                  + width * width * (i * (i - 1)) / (degree * (degree - 1));
+            uv.emplace_back(u, v);
+            xyz.emplace_back(1.25 * u - uSquared / 8., v, 0.);
+        }
+        std::vector<double> weights;
+        if (rational)
+            for (int i = 0; i <= degree; ++i) weights.push_back(std::ldexp(1., i));
+        if (below) {
+            std::reverse(uv.begin(), uv.end());
+            std::reverse(xyz.begin(), xyz.end());
+            std::reverse(weights.begin(), weights.end());
+        }
+        const Vec2 a = uv.front(), b = uv.back();
+        const Vec2 c(b.x(), side * 1.25), d(a.x(), side * 1.25);
+        auto panel = panelWithObliqueHole(carrier, {segment(a, b), segment(b, c), segment(c, d), segment(d, a)},
+                                          false, false);
+        const auto face = panel.faces().front();
+        const BSplineCurve<2> bezier(degree, trimKnots, uv, weights);
+        auto trim = std::make_shared<BSplineCurve<2>>(
+            multiplicity ? bezier.insertKnot(.5, multiplicity) : bezier);
+        if (rational && multiplicity == 1) {
+            FK_CHECK(trim->poleCount() == degree + 2);
+            const auto &native = trim->poles();
+            for (int i = 1; i <= degree; ++i) {
+                const double midpointWeight = .5 * (weights[i - 1] + weights[i]);
+                FK_CHECK(trim->weight(i) == midpointWeight);
+                for (int axis = 0; axis < 2; ++axis)
+                    FK_CHECK(midpointWeight * native[i][axis] ==
+                             .5 * (weights[i - 1] * uv[i - 1][axis] + weights[i] * uv[i][axis]));
+            }
+        }
+        bool replaced = false;
+        for (FinId id : panel.loopFins(panel.face(face).loops.back())) {
+            auto &fin = panel.fin(id);
+            if (distance(fin.pcurve->point(0.), a) != 0.) continue;
+            fin.pcurve = trim;
+            panel.edge(fin.edge).curve = std::make_shared<BSplineCurve<3>>(degree, trimKnots, xyz, weights);
+            replaced = true;
+        }
+        FK_CHECK(replaced);
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const auto checkContact = [&trim, rational = rational, below = below,
+                                   expected = side * (1. + offset)](double parameter) {
+            const double t = rational ? parameter / (2. - parameter) : parameter;
+            FK_CHECK(std::abs(trim->point(below ? 1. - t : t).y() - expected) < 1e-14);
+        };
+        if (profile == Profile::Square || quintic) {
+            checkContact((3. - std::sqrt(3.)) / 6.);
+            checkContact((3. + std::sqrt(3.)) / 6.);
+        } else if (profile == Profile::DyadicContact || profile == Profile::DyadicIntrusion) {
+            checkContact(.5);
+        } else {
+            checkContact(1. / 3.);
+            if (profile == Profile::EndpointContact) checkContact(0.);
+        }
+
+        const bool oneUlpIntrusion = profile == Profile::DyadicIntrusion;
+        const bool intrudes = offset < 0. || profile == Profile::IntrudingQuotient
+                            || profile == Profile::QuinticIntruding || oneUlpIntrusion;
+        if (profile == Profile::IntrudingQuotient) {
+            // At s=5/8 the quotient is -1/4 although the double zero at
+            // s=1/3 survives. The signed height is below the footprint limit.
+            const double t = rational ? 5. / 11. : 5. / 8.;
+            FK_CHECK(side * trim->point(below ? 1. - t : t).y() < 1.);
+        }
+        // The quintic still has both irrational double zeros, even
+        // though its remaining linear factor is negative at s=7/8.
+        if (profile == Profile::QuinticIntruding) FK_CHECK(trim->point(7. / 8.).y() < 1.);
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Body &footprint, const Surface &image) {
+                return detail::projectedMappingResidualBound(footprint, footprint.faces().front(), targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(source, flat);
+            if (intrudes) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(source, displaced).status == Status::Failed);
+            }
+            if (offset == 0. && !intrudes) {
+                const auto shifted = makePlaneSheet(
+                    Frame3({0., side * oneUlp, 0.}, {0., 0., 1.}, {1., 0., 0.}), 1.);
+                FK_CHECK(proof(shifted, flat).status == Status::Unsupported);
+            }
+            // The one-ULP intrusion is a certificate check below the
+            // model tolerance of the public coverage search.
+            if (!oneUlpIntrusion)
+                checkPublicPerforatedWrap(source, targets, budget, intrudes, {.25, .25, 0.});
+        }
+    }
+}
+
+}
+
+FK_TEST(MappingGlobalQuarticSquareHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::QuarticSquares);
+}
+
+FK_TEST(MappingGlobalQuarticNonSquareHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::QuarticQuotients);
+}
+
+FK_TEST(MappingGlobalQuinticNonSquareHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::QuinticQuotients);
+}
+
+FK_TEST(MappingGlobalTrimClearanceInsideRoundedComparison) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const Frame3 frame({0., -1., 0.}, {0., 0., 1.}, {1., 0., 0.});
+    const auto source = makePlaneSheet(frame, 1.);
+    const auto sourceFace = source.faces().front();
+    const auto panelSurface = [](std::array<double, 3> xs, double lo, double hi) {
+        std::vector<Vec3> poles;
+        for (double x : xs) for (double y : {-3., 1.}) poles.emplace_back(x, y, 0.);
+        return std::make_shared<BSplineSurface>(2, 1,
+            std::vector<double>{lo, lo, lo, hi, hi, hi}, std::vector<double>{-3., -3., 1., 1.}, 3, 2, poles);
+    };
+    const auto left = rectangularSplinePatch(panelSurface({-2., -1., 0.}, -2., 0.));
+    const auto carrier = panelSurface({0., 1.25, 2.}, 0., 2.);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    std::vector<Vec3> poles;
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y - 1., 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const std::vector<double> trimKnots{0., 0., 0., 0., 1., 1., 1., 1.};
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    for (bool intrudes : {false, true}) {
+        constexpr double u0 = 3. / 16., u1 = 12. / 16., width = u1 - u0;
+        constexpr double k = 32768.;
+        constexpr double quadratic = 2. * k * k + 2. * k + 1.;
+        constexpr double linear = -4. * k * k;
+        const double constant = 2. * k * k - 2. * k + 1. - (intrudes ? 1. : 0.);
+        // Degree elevation of 3 * 2^-40 * (quadratic*t² + linear*t + constant).
+        // Without the intrusion, 4*quadratic*constant - linear² = 4
+        // exactly, less than one ULP of the compared products.
+        const std::array<double, 4> heights{3. * constant, 3. * constant + linear,
+            3. * constant + 2. * linear + quadratic, 3. * (constant + linear + quadratic)};
+        std::vector<Vec2> uv;
+        std::vector<Vec3> xyz;
+        for (int i = 0; i < 4; ++i) {
+            const double u = u0 + width * i / 3., v = 0x1p-40 * heights[i];
+            const double squared = u0 * u0 + 2. * u0 * width * i / 3.
+                                 + width * width * (i * (i - 1)) / 6.;
+            uv.emplace_back(u, v);
+            xyz.emplace_back(1.25 * u - squared / 8., v, 0.);
+        }
+
+        const Vec2 a = uv.front(), b = uv.back(), c(b.x(), .25), d(a.x(), .25);
+        auto panel = panelWithObliqueHole(carrier, {segment(a, b), segment(b, c), segment(c, d), segment(d, a)},
+                                         false, false);
+        const auto face = panel.faces().front();
+        bool replaced = false;
+        for (FinId id : panel.loopFins(panel.face(face).loops.back())) {
+            auto &fin = panel.fin(id);
+            if (distance(fin.pcurve->point(0.), a) != 0.) continue;
+            fin.pcurve = std::make_shared<BSplineCurve<2>>(3, trimKnots, uv);
+            panel.edge(fin.edge).curve = std::make_shared<BSplineCurve<3>>(3, trimKnots, xyz);
+            replaced = true;
+        }
+        FK_CHECK(replaced);
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &image) {
+                return detail::projectedMappingResidualBound(source, sourceFace, targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto result = proof(flat);
+            if (intrudes) {
+                FK_CHECK(result.status == Status::Unsupported);
+            } else {
+                FK_CHECK(result.status == Status::Certified && std::isfinite(result.upperBound)
+                         && result.upperBound >= 0. && result.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+            }
+        }
+    }
+}
+
+FK_TEST(MappingGlobalStrictSubspanHoleTrim) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    struct Trial {
+        Interval range;
+        int multiplicity;
+        bool below;
+        double offset;
+        bool rational = false;
+        bool exactRestriction = true;
+    };
+    const std::array<Trial, 9> trials{{
+        {{.125, .875}, 0, false, 0.},
+        {{.125, .875}, 1, false, 0.},
+        {{0., .5}, 1, false, 0.},
+        {{.125, .875}, 4, true, 0.},
+        {{.375, .625}, 1, false, -0x1p-13},
+        {{.125, .875}, 2, false, -0x1p-13},
+        {{.25, .75}, 0, false, 0., true},
+        {{.25, .75}, 0, true, 0., true},
+        // U(.875)=11/12 is not an exact Cartesian endpoint in binary64.
+        {{.125, .875}, 0, false, 0., true, false}}};
+    for (const auto &[active, multiplicity, below, offset, rational, exactRestriction] : trials) {
+        const double side = below ? -1. : 1.;
+        constexpr double u0 = .1875, u1 = .9375, width = u1 - u0;
+        CurvePtr<2> trim;
+        CurvePtr<3> edge;
+        if (rational) {
+            // At .25 and .75 the native weight is 2 and 4 respectively.
+            // X(U)=1.25U-U²/8 lifts the rational linear pcurve to degree two.
+            std::vector<Vec2> uv{{u0, side}, {u1, side}};
+            std::vector<Vec3> xyz{obliqueHoleCarrierPoint(uv[0]),
+                {1.25 * .5 * (u0 + u1) - u0 * u1 / 8., side, 0.}, obliqueHoleCarrierPoint(uv[1])};
+            std::vector<double> weights{1., 5.}, liftedWeights{1., 5., 25.};
+            if (below) {
+                std::reverse(uv.begin(), uv.end());
+                std::reverse(xyz.begin(), xyz.end());
+                std::reverse(weights.begin(), weights.end());
+                std::reverse(liftedWeights.begin(), liftedWeights.end());
+            }
+            trim = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0., 0., 1., 1.}, uv, weights);
+            edge = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0., 0., 0., 1., 1., 1.}, xyz, liftedWeights);
+        } else {
+            // (12t²-12t+2)² has two interior minima. For the shorter
+            // range both excluded ends penetrate while the used trim stays out.
+            const std::array<double, 5> heights{4., -8., 12., -8., 4.};
+            std::vector<Vec2> uv;
+            std::vector<Vec3> xyz;
+            for (int i = 0; i <= 4; ++i) {
+                const double u = u0 + width * i / 4.;
+                const double v = side * (1. + offset + heights[i] * 0x1p-10);
+                const double uSquared = u0 * u0 + 2. * u0 * width * i / 4.
+                                      + (width * width / 12.) * (i * (i - 1));
+                uv.emplace_back(u, v);
+                xyz.emplace_back(1.25 * u - uSquared / 8., v, 0.);
+            }
+            if (below) {
+                std::reverse(uv.begin(), uv.end());
+                std::reverse(xyz.begin(), xyz.end());
+            }
+            const std::vector<double> trimKnots{0., 0., 0., 0., 0., 1., 1., 1., 1., 1.};
+            const BSplineCurve<2> quartic(4, trimKnots, uv);
+            trim = std::make_shared<BSplineCurve<2>>(multiplicity ? quartic.insertKnot(.5, multiplicity) : quartic);
+            edge = std::make_shared<BSplineCurve<3>>(4, trimKnots, xyz);
+        }
+        const Vec2 a = trim->point(active.lo), b = trim->point(active.hi);
+        const Vec2 c(b.x(), side * 1.25), d(a.x(), side * 1.25);
+        auto panel = panelWithObliqueHole(carrier, {segment(a, b), segment(b, c), segment(c, d), segment(d, a)},
+                                          false, false);
+        const auto face = panel.faces().front();
+        bool replaced = false;
+        for (FinId id : panel.loopFins(panel.face(face).loops.back())) {
+            auto &fin = panel.fin(id);
+            if (distance(fin.pcurve->point(0.), a) != 0.) continue;
+            FK_CHECK(!fin.sense);
+            fin.pcurve = trim;
+            panel.edge(fin.edge).curve = edge;
+            panel.edge(fin.edge).range = active;
+            replaced = true;
+        }
+        FK_CHECK(replaced);
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const bool penetrates = offset < 0. && active.lo < .25;
+        if (offset < 0.) {
+            const double tangent = (3. - std::sqrt(3.))/6.;
+            FK_CHECK(trim->point(tangent).y() < 1.);
+            if (!penetrates) FK_CHECK(tangent < active.lo && trim->point(active.lo).y() > 1.);
+        }
+
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Body &footprint, const Surface &image) {
+                return detail::projectedMappingResidualBound(footprint, footprint.faces().front(), targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(source, flat);
+            if (penetrates || !exactRestriction) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(source, displaced).status == Status::Failed);
+            }
+            if (!penetrates && exactRestriction && offset == 0.) {
+                const double ulp = std::nextafter(1., 2.) - 1.;
+                const auto shifted = makePlaneSheet(Frame3({0., side * ulp, 0.}, {0., 0., 1.}, {1., 0., 0.}), 1.);
+                FK_CHECK(proof(shifted, flat).status == Status::Unsupported);
+            }
+            if (offset >= 0.) checkPublicPerforatedWrap(source, targets, budget, false, {.25, .25, 0.});
+        }
+    }
+}
+
+// The two cubic sides can either leave their shared vertex immediately
+// or trace the same segment through their first knot and then separate.
+FK_TEST(MappingGlobalHoleWithCoincidentFirstCubicSpans) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1, std::vector<double>{0., 0., 0., 2., 2., 2.},
+        std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const Vec2 a(.25, 1.375), b(1., 1.25), c(1., 1.5);
+    const auto segment = [](Vec2 p, Vec2 q) { return std::array<Vec2, 3>{p, .5 * (p + q), q}; };
+    const std::vector<double> knots{0., 0., 0., 0., .5, 1., 1., 1., 1.};
+    const std::vector<double> cubicKnots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1./3., 1./3., 1.}) for (double y : {-1., -1./3., 1./3., 1.})
+        poles.emplace_back(x, y, 0.);
+    const BSplineSurface image(3, 3, cubicKnots, cubicKnots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (bool shared : {false, true}) {
+        auto target = panelWithObliqueHole(carrier, {segment(a, b), segment(b, c), segment(c, a)}, false, false);
+        const auto face = target.faces().front();
+        std::array<Vec2, 2> midpoints;
+        int replaced = 0;
+        for (FinId id : target.loopFins(target.face(face).loops.back())) {
+            auto &fin = target.fin(id);
+            const bool reverse = distance(fin.pcurve->point(1.), a) == 0.;
+            if (!reverse && distance(fin.pcurve->point(0.), a) != 0.) continue;
+            const double rise = (reverse ? c : b).y() - a.y();
+            std::vector<Vec2> uv;
+            std::vector<Vec3> xyz;
+            for (int i = 0; i < 5; ++i) {
+                const double t0 = knots[i + 1], t1 = knots[i + 2], t2 = knots[i + 3];
+                const double t = (t0 + t1 + t2) / 3.;
+                const double u = a.x() + .75 * t;
+                const double v = a.y() + rise * (shared ? (i == 4 ? 1. : 0.) : t);
+                // The degree-three polar form of X(U)=5U/4-U²/8 reproduces the physical edge.
+                const double u0 = a.x() + .75 * t0, u1 = a.x() + .75 * t1, u2 = a.x() + .75 * t2;
+                uv.emplace_back(u, v);
+                xyz.emplace_back(1.25 * u - (u0 * u1 + u0 * u2 + u1 * u2) / 24., v, 0.);
+            }
+            if (reverse) { std::reverse(uv.begin(), uv.end()); std::reverse(xyz.begin(), xyz.end()); }
+            fin.pcurve = std::make_shared<BSplineCurve<2>>(3, knots, uv);
+            target.edge(fin.edge).curve = std::make_shared<BSplineCurve<3>>(3, knots, xyz);
+            const double parameter = reverse ? .75 : .25;
+            const auto point = fin.pcurve->point(parameter);
+            FK_CHECK(distance(carrier->point(point.x(), point.y()), target.edge(fin.edge).curve->point(parameter)) < 1e-14);
+            midpoints[reverse ? 1 : 0] = point;
+            ++replaced;
+        }
+        FK_CHECK(replaced == 2);
+        FK_CHECK((distance(midpoints[0], midpoints[1]) < 1e-14) == shared);
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&target, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto bound = detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+                options, Frame3(), image, {-1., 1.}, {-1., 1.}, budget);
+            FK_CHECK(bound.status == (shared ? Status::Unsupported : Status::Certified));
+            if (!shared) checkPublicPerforatedWrap(source, targets, budget, false, {.5, .5, 0.});
+        }
+    }
+}
+
+FK_TEST(MappingGlobalDiagonalClearanceAroundSourceCorners) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    constexpr double tangentOffset = -1. / 512.;
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> supportPoles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) supportPoles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, supportPoles);
+    const auto edge = [](const Vec2 &a, const Vec2 &b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+
+    struct Trial {
+        std::array<Vec2, 3> vertices;
+        Vec2 holeInterior;
+        Vec2 sourceCorner;
+        Vec2 separatingNormal;
+        bool hasGap = false;
+        bool touches = false;
+        bool rational = false;
+        std::optional<double> middleY{};
+    };
+    const std::array<Trial, 8> trials{{
+        // The UV window overlaps both footprint axes. U+V >= 2.25 on the
+        // triangle, while X >= U and X+Y <= 2 for the source.
+        {{{{.75, 1.5}, {1.5, .75}, {1.5, 1.5}}}, {1.375, 1.375}, {1., 1.}, {1., 1.}},
+        // A reflected and steeper separation uses X-2Y at the bottom corner.
+        {{{{.5, -1.3125}, {1.8125, -1.3125}, {1.8125, -.75}}}, {1.5, -1.125}, {1., -1.}, {1., -2.}},
+        // Translating the first triangle by (-3/8,-3/8) removes material.
+        {{{{.375, 1.125}, {1.125, .375}, {1.125, 1.125}}}, {.8125, .8125}, {1., 1.}, {1., 1.}, true},
+        {{{{.75, 1.5}, {1.5, .75}, {1.5, 1.5}}}, {1.375, 1.375}, {1., 1.}, {1., 1.}, false, false, true},
+        // X(.875)=1-1/512. Only the first hole vertex touches the source.
+        // The concave function X(U)+V attains its minimum there.
+        // The other two vertices have strictly greater X+Y.
+        {{{{.875, 1.}, {1.375, .75}, {.75, 1.5}}}, {1., 1.125}, {1. + tangentOffset, 1.}, {1., 1.}, false, true},
+        {{{{.875, 1.}, {1.375, .75}, {.75, 1.5}}}, {1., 1.125}, {1. + tangentOffset, 1.}, {1., 1.}, false, true, true, {}},
+        // An oblique curved side outside the source.
+        {{{{.75, 1.5}, {1.5, .75}, {1.5, 1.5}}}, {1.375, 1.375}, {1., 1.}, {1., 1.}, false, false, false, 1.25},
+        // Identical vertices, but the oblique curve now cuts into the source.
+        {{{{.75, 1.5}, {1.5, .75}, {1.5, 1.5}}}, {.84375, .975}, {1., 1.}, {1., 1.}, true, false, false, -1.}}};
+
+    for (const auto &trial : trials) {
+        const double sourceOffset = trial.touches ? tangentOffset : 0.;
+        const Frame3 sourceFrame({sourceOffset, 0., 0.}, {0., 0., 1.}, {1., 0., 0.});
+        const auto source = makePlaneSheet(sourceFrame, 1.);
+        const auto sourceFace = source.faces().front();
+        const auto &[a, b, c] = trial.vertices;
+        auto firstSide = edge(a, b);
+        if (trial.middleY) firstSide[1][1] = *trial.middleY;
+        const auto right = panelWithObliqueHole(carrier, {firstSide, edge(b, c), edge(c, a)}, trial.rational, false);
+        const auto face = right.faces().front();
+        FK_CHECK(checkBody(right, {true, true}).empty());
+        const FaceParameterClassifier targetClassifier(right, face, 1e-8);
+        const FaceParameterClassifier sourceClassifier(source, sourceFace, 1e-8);
+        FK_CHECK(targetClassifier.classify(trial.holeInterior) == PointLocation::Outside);
+        const auto witness = obliqueHoleCarrierPoint(trial.holeInterior);
+        const auto sourceUV = sourceFrame.toLocal(witness);
+        FK_CHECK(sourceClassifier.classify({sourceUV.x(), sourceUV.y()})
+                 == (trial.hasGap ? PointLocation::Inside : PointLocation::Outside));
+
+        // In all cases the target UV envelope overlaps each projected
+        // footprint axis, even though the first two holes are disjoint.
+        double minX = 2., minY = 2., maxY = -2.;
+        for (const auto &vertex : trial.vertices) {
+            minX = std::min(minX, obliqueHoleCarrierPoint(vertex).x());
+            minY = std::min(minY, vertex.y());
+            maxY = std::max(maxY, vertex.y());
+        }
+        FK_CHECK(minX < trial.sourceCorner.x() && minY < 1. && maxY > -1.);
+        if (trial.separatingNormal.y() == -2.) {
+            const auto low = obliqueHoleCarrierPoint(a);
+            FK_CHECK(low.x() - low.y() < 2.);
+        }
+        if (trial.touches) {
+            const auto contact = obliqueHoleCarrierPoint(a);
+            const auto uv = sourceFrame.toLocal(contact);
+            FK_CHECK(contact.x() == trial.sourceCorner.x() && contact.y() == trial.sourceCorner.y());
+            FK_CHECK(sourceClassifier.classify({uv.x(), uv.y()}) == PointLocation::Boundary);
+            FK_CHECK(targetClassifier.classify(a) == PointLocation::Boundary);
+            for (const auto &vertex : {b, c}) {
+                const auto point = obliqueHoleCarrierPoint(vertex);
+                FK_CHECK(dot(Vec2(point.x(), point.y()), trial.separatingNormal)
+                         > dot(trial.sourceCorner, trial.separatingNormal));
+            }
+        } else if (!trial.hasGap) {
+            const auto maxSource = dot(trial.sourceCorner, trial.separatingNormal);
+            for (const auto &vertex : trial.vertices) FK_CHECK(dot(vertex, trial.separatingNormal) > maxSource);
+        }
+
+        std::vector<Vec3> flatPoles;
+        for (double x : {-1., -1. / 3., 1. / 3., 1.})
+            for (double y : {-1., -1. / 3., 1. / 3., 1.}) flatPoles.emplace_back(x + sourceOffset, y, 0.);
+        const BSplineSurface image(3, 3, knots, knots, 4, 4, flatPoles);
+        for (auto &pole : flatPoles) pole += Vec3(0., 0., 4. * budget);
+        const BSplineSurface displaced(3, 3, knots, knots, 4, 4, flatPoles);
+
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &fit) {
+                return detail::projectedMappingResidualBound(source, sourceFace, targets,
+                    options, Frame3(), fit, domain, domain, budget);
+            };
+            const auto bound = proof(image);
+            if (trial.hasGap) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+                if (trial.touches) {
+                    // The oblique trim leaves the top edge into the source
+                    // quadrant arbitrarily close to the vertex when max X
+                    // moves inward by one representable value.
+                    const double extendedX = std::nextafter(trial.sourceCorner.x(), 2.);
+                    const auto extended = makePlaneSheet(Frame3({extendedX - 1., 0., 0.},
+                        {0., 0., 1.}, {1., 0., 0.}), 1.);
+                    FK_CHECK(detail::projectedMappingResidualBound(extended, extended.faces().front(),
+                        targets, options, Frame3(), image, domain, domain, budget).status == Status::Unsupported);
+                }
+            }
+            checkPublicPerforatedWrap(source, targets, budget, trial.hasGap,
+                                      {.75 + sourceOffset, .75, 0.}, sourceFrame);
+        }
+    }
+}
+
+namespace {
+Body panelWithRationalCarrierCornerHole(const SurfacePtr &surface,
+                                       const std::array<Vec2, 3> &vertices, bool curved,
+                                       double n1 = 1., double n2 = 3., double w2 = 1., double shear = 0.) {
+    const auto u = surface->uDomain(), v = surface->vDomain();
+    std::vector<Vec3> points{surface->point(u.lo, v.lo), surface->point(u.hi, v.lo),
+                             surface->point(u.hi, v.hi), surface->point(u.lo, v.hi)};
+    for (const auto &uv : vertices) points.push_back(surface->point(uv.x(), uv.y()));
+    std::vector<Body::BuildEdge> edges{
+        {0, 1, surface->vIso(v.lo), u, 0.}, {1, 2, surface->uIso(u.hi), v, 0.},
+        {3, 2, surface->vIso(v.hi), u, 0.}, {0, 3, surface->uIso(u.lo), v, 0.}};
+    Body::BuildFace face;
+    face.surface = surface;
+    face.loops = {{{0, true, std::make_shared<Line<2>>(Vec2(0., v.lo), Vec2(1., 0.)), 0.},
+                   {1, true, std::make_shared<Line<2>>(Vec2(u.hi, 0.), Vec2(0., 1.)), 0.},
+                   {2, false, std::make_shared<Line<2>>(Vec2(0., v.hi), Vec2(1., 0.)), 0.},
+                   {3, false, std::make_shared<Line<2>>(Vec2(u.lo, 0.), Vec2(0., 1.)), 0.}}};
+    std::vector<Body::BuildFin> hole;
+    const int vertexCount = int(vertices.size());
+    for (int i = 0; i < vertexCount; ++i) {
+        const int j = (i + 1) % vertexCount;
+        const Vec2 a = vertices[i], b = vertices[j];
+        const double t0 = a.x() / 2., t1 = b.x() / 2.;
+        // X=N/W + shear*(V-1), with N=n1*t+n2*t², W=1+w2*t²
+        // and t=U/2. U varies linearly along each side.
+        const std::array<double, 3> w{1. + w2 * t0 * t0, 1. + w2 * t0 * t1, 1. + w2 * t1 * t1};
+        const std::array<double, 3> n{n1 * t0 + n2 * t0 * t0,
+                                      .5 * n1 * (t0 + t1) + n2 * t0 * t1,
+                                      n1 * t1 + n2 * t1 * t1};
+        const auto elevate = [](const auto &p) {
+            return std::vector<double>{12. * p[0], 6. * (p[0] + p[1]),
+                2. * (p[0] + 4. * p[1] + p[2]), 6. * (p[1] + p[2]), 12. * p[2]};
+        };
+        Vec2 middle = .5 * (a + b);
+        const bool bendSide = curved && i == 0;
+        if (bendSide) middle[1] += 1. / 32.;
+        const auto weights = elevate(w);
+        const auto nx = elevate(n);
+        // Multiply quadratic V by W. Scale all three homogeneous
+        // coefficients by twelve to keep the construction dyadic.
+        const double y0 = a.y(), ym = middle.y(), y1 = b.y();
+        const std::array<double, 5> ny{
+            12. * y0 * w[0], 6. * (y0 * w[1] + ym * w[0]),
+            2. * (y0 * w[2] + 4. * ym * w[1] + y1 * w[0]),
+            6. * (ym * w[2] + y1 * w[1]), 12. * y1 * w[2]};
+        std::vector<Vec3> poles;
+        for (std::size_t k = 0; k < weights.size(); ++k)
+            poles.emplace_back((nx[k] + shear * (ny[k] - weights[k])) / weights[k], ny[k] / weights[k], 0.);
+        poles.front() = points[4 + i];
+        poles.back() = points[4 + j];
+        const auto curve = std::make_shared<BSplineCurve<3>>(4,
+            std::vector<double>{0., 0., 0., 0., 0., 1., 1., 1., 1., 1.}, poles, weights);
+        const auto pcurve = bendSide
+            ? std::make_shared<BSplineCurve<2>>(2, std::vector<double>{0., 0., 0., 1., 1., 1.},
+                  std::vector<Vec2>{a, middle, b})
+            : std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0., 0., 1., 1.},
+                  std::vector<Vec2>{a, b});
+        for (double p : {.125, .25, .5, .75, .875}) {
+            const auto uv = pcurve->point(p);
+            FK_CHECK(distance(surface->point(uv.x(), uv.y()), curve->point(p)) < 1e-14);
+        }
+        edges.push_back({4 + i, 4 + j, curve, {0., 1.}, 0.});
+        hole.push_back({4 + i, false, pcurve, 0.});
+    }
+    std::reverse(hole.begin(), hole.end());
+    face.loops.push_back(std::move(hole));
+    return Body::buildSheet(points, edges, {face});
+}
+}
+
+namespace {
+enum class RationalCornerUSplit { None, SimpleNode, DoubleNode, SimpleInterior };
+
+struct RationalCornerTrial {
+    double shiftV;
+    double weightScale = 1.;
+    bool curved = false;
+    std::optional<double> knotV{};
+    int degreeV = 1;
+};
+
+void checkRationalObliqueHoleAroundSourceCorner(RationalCornerUSplit split,
+                                               const std::vector<RationalCornerTrial> &trials) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto sourceFace = source.faces().front();
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    std::vector<Vec3> flatPoles;
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) flatPoles.emplace_back(x, y, 0.);
+    const BSplineSurface image(3, 3, knots, knots, 4, 4, flatPoles);
+    for (auto &pole : flatPoles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, flatPoles);
+
+    std::vector<double> x{0., .5, 2.}, weightsU{1., 1., 2.};
+    std::vector<double> uKnots{0., 0., 0., 2., 2., 2.};
+    const bool interiorAnchor = split == RationalCornerUSplit::SimpleInterior;
+    if (interiorAnchor) {
+        // Insert U=5/4 into X=(3t/2+3t²)/(1+2t²), t=U/2.
+        // Every projected pole and homogeneous weight is exactly dyadic.
+        x = {0., 15. / 32., 11. / 8., 3. / 2.};
+        weightsU = {1., 1., 9. / 4., 3.};
+        uKnots.insert(uKnots.begin() + 3, 5. / 4.);
+    } else if (split != RationalCornerUSplit::None) {
+        // Insert U=1 once or twice into X=(t+3t²)/(1+t²).
+        x = {0., .25, 1.5, 2.};
+        weightsU = {1., 1., 1.5, 2.};
+        uKnots.insert(uKnots.begin() + 3, 1.);
+        if (split == RationalCornerUSplit::DoubleNode) {
+            x.insert(x.begin() + 2, 1.);
+            weightsU.insert(weightsU.begin() + 2, 1.25);
+            uKnots.insert(uKnots.begin() + 3, 1.);
+        }
+    }
+    for (const auto &trial : trials) {
+        std::vector<double> vKnots(trial.degreeV + 1, -2.);
+        if (trial.knotV) vKnots.push_back(*trial.knotV);
+        vKnots.insert(vKnots.end(), trial.degreeV + 1, 2.);
+        // Greville ordinates reproduce the identity V exactly in either
+        // degree, independently of the rational basis in U.
+        std::vector<double> y;
+        for (std::size_t j = 0; j + trial.degreeV + 1 < vKnots.size(); ++j) {
+            double sum = 0.;
+            for (int k = 1; k <= trial.degreeV; ++k) sum += vKnots[j + k];
+            y.push_back(sum / trial.degreeV);
+        }
+        std::vector<Vec3> supportPoles;
+        std::vector<double> supportWeights;
+        for (std::size_t i = 0; i < x.size(); ++i) for (double v : y) {
+            supportPoles.emplace_back(x[i], v, 0.);
+            supportWeights.push_back(weightsU[i] * trial.weightScale);
+        }
+        const auto carrier = std::make_shared<BSplineSurface>(2, trial.degreeV,
+            uKnots, vKnots, int(x.size()), int(y.size()), supportPoles, supportWeights);
+        FK_CHECK(carrier->isRational() && carrier->weight(0, 0) != carrier->weight(2, 0));
+
+        // For the unshifted hole, X-1=(U-1) times (1+t)/(1+t²)
+        // or (1+t/2)/(1+2t²). Both factors are strictly between 2/3 and 2
+        // for 3/8 <= t <= 11/16. For the second factor, the lower bound
+        // follows from positivity of the concave 1+3t/2-4t² at the ends.
+        // The sides at A=(1,1) have slopes -2/3 and -2, so X+Y > 2
+        // in the open hole for both charts.
+        // Raising the first side's middle V increases Y.
+        const Vec2 a(1., 1. + trial.shiftV), b(1.375, .75 + trial.shiftV),
+                   c(.75, 1.5 + trial.shiftV);
+        const auto right = panelWithRationalCarrierCornerHole(carrier, {a, b, c}, trial.curved,
+            interiorAnchor ? 1.5 : 1., 3., interiorAnchor ? 2. : 1.);
+        const auto face = right.faces().front();
+        FK_CHECK(checkBody(right, {true, true}).empty());
+        FK_CHECK(carrier->point(c.x(), c.y()).x() < 1. && carrier->point(b.x(), b.y()).y() < 1.);
+        const auto contact = carrier->point(a.x(), a.y());
+        FK_CHECK(distance(contact, Vec3(1., 1. + trial.shiftV, 0.)) <= 1e-15);
+        const FaceParameterClassifier targetClassifier(right, face, 1e-8);
+        const FaceParameterClassifier sourceClassifier(source, sourceFace, 1e-8);
+        FK_CHECK(targetClassifier.classify(a) == PointLocation::Boundary);
+        FK_CHECK(sourceClassifier.classify({contact.x(), contact.y()})
+                  == (trial.shiftV > 0. ? PointLocation::Outside : PointLocation::Boundary));
+        const bool hasGap = trial.shiftV < 0.;
+        const Vec2 insideHole(1. - 1. / 256., 1. + 3. / 256. + trial.shiftV);
+        FK_CHECK(targetClassifier.classify(insideHole) == PointLocation::Outside);
+        const auto witness = carrier->point(insideHole.x(), insideHole.y());
+        FK_CHECK(sourceClassifier.classify({witness.x(), witness.y()})
+                  == (hasGap ? PointLocation::Inside : PointLocation::Outside));
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &fit) {
+                return detail::projectedMappingResidualBound(source, sourceFace, targets,
+                    options, Frame3(), fit, domain, domain, budget);
+            };
+            const auto bound = proof(image);
+            if (hasGap) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+                if (trial.shiftV == 0.) {
+                    // A positive shift of one representable X value puts
+                    // part of the open hole inside the source near A.
+                    const double dx = std::nextafter(1., 2.) - 1.;
+                    const auto extended = makePlaneSheet(
+                        Frame3({dx, 0., 0.}, {0., 0., 1.}, {1., 0., 0.}), 1.);
+                    FK_CHECK(detail::projectedMappingResidualBound(extended, extended.faces().front(), targets,
+                        options, Frame3(), image, domain, domain, budget).status == Status::Unsupported);
+                }
+            }
+            checkPublicPerforatedWrap(source, targets, budget, hasGap, {.75, .75, 0.});
+        }
+    }
+}
+
+}
+
+FK_TEST(MappingGlobalRationalObliqueHoleAroundSourceCorner) {
+    checkRationalObliqueHoleAroundSourceCorner(RationalCornerUSplit::None,
+        {{0.}, {1. / 64.}, {-1. / 64.}, {0., 8.}, {0., 1., true},
+         {0., 1., false, 1.}, {0., 1., false, .5}});
+}
+
+FK_TEST(MappingGlobalRationalObliqueHoleAtSimpleUNode) {
+    checkRationalObliqueHoleAroundSourceCorner(RationalCornerUSplit::SimpleNode,
+        {{0.}, {1. / 64.}, {-1. / 64.}});
+}
+
+FK_TEST(MappingGlobalRationalObliqueHoleAtDoubleUNode) {
+    checkRationalObliqueHoleAroundSourceCorner(RationalCornerUSplit::DoubleNode,
+        {{0.}, {0., 8., true, 1.}, {-1. / 64., 1., false, 1.}});
+}
+
+FK_TEST(MappingGlobalRationalObliqueHoleCrossingUNode) {
+    checkRationalObliqueHoleAroundSourceCorner(RationalCornerUSplit::SimpleInterior,
+        {{0.}, {1. / 64.}, {-1. / 64.}});
+}
+
+FK_TEST(MappingGlobalRationalObliqueHoleCrossingQuadraticVNodes) {
+    checkRationalObliqueHoleAroundSourceCorner(RationalCornerUSplit::SimpleNode,
+        {{0., 1., false, .5, 2}, {0., 8., true, 1., 2}, {-1. / 64., 1., false, 1., 2}});
+}
+
+FK_TEST(MappingGlobalRationalObliqueHoleVertexSeparationIsInsufficient) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    constexpr double shear = 1.375;
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto sourceFace = source.faces().front();
+    const auto left = rationalGraphPanel(-2., .5, 0., false);
+    std::vector<Vec3> supportPoles;
+    for (double x : {0., .75, 4.})
+        for (double y : {-1.0625, 1.25}) supportPoles.emplace_back(x + shear * (y - 1.), y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-1.0625, -1.0625, 1.25, 1.25},
+        3, 2, supportPoles, std::vector<double>{1., 1., 1., 1., .5, .5});
+
+    std::vector<Vec3> flatPoles;
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) flatPoles.emplace_back(x, y, 0.);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    const BSplineSurface image(3, 3, knots, knots, 4, 4, flatPoles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+
+    // All vertices satisfy X+Y >= 2. At A the derivative of N/W with
+    // respect to U is 10/7. The shear and downward V slope on AB
+    // make both X and Y decrease from the source corner.
+    const Vec2 a(1., 1.), b(1.984375, -.1689453125), c(1.5, 1.125);
+    const auto right = panelWithRationalCarrierCornerHole(carrier, {a, b, c}, false, 1.5, .5, -.5, shear);
+    const auto face = right.faces().front();
+    FK_CHECK(checkBody(right, {true, true}).empty());
+    FK_CHECK(distance(carrier->point(a.x(), a.y()), Vec3(1., 1., 0.)) <= 1e-15);
+    const FaceParameterClassifier targetClassifier(right, face, 1e-8);
+    FK_CHECK(targetClassifier.classify(a) == PointLocation::Boundary);
+    for (const auto &uv : {a, b, c}) {
+        const auto point = carrier->point(uv.x(), uv.y());
+        FK_CHECK(point.x() + point.y() >= 2.);
+    }
+    constexpr double alongAB = 1. / 16., alongAC = 1. / 65536.;
+    const Vec2 insideHole = (1. - alongAB - alongAC) * a + alongAB * b + alongAC * c;
+    const Vec3 witness = carrier->point(insideHole.x(), insideHole.y());
+    const FaceParameterClassifier sourceClassifier(source, sourceFace, 1e-8);
+    FK_CHECK(witness.x() > .5 && sourceClassifier.classify({witness.x(), witness.y()}) == PointLocation::Inside);
+    FK_CHECK(targetClassifier.classify(insideHole) == PointLocation::Outside);
+
+    const auto fullRight = rectangularSplinePatch(carrier);
+    const std::vector<SurfaceTargetFace> fullTargets{{&left, left.faces().front()},
+                                                    {&fullRight, fullRight.faces().front()}};
+    const auto proof = [&](const std::vector<SurfaceTargetFace> &targets) {
+        return detail::projectedMappingResidualBound(source, sourceFace, targets,
+            options, Frame3(), image, domain, domain, budget);
+    };
+    FK_CHECK(proof(fullTargets).status == Status::Certified);
+    std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, face}};
+    for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+        FK_CHECK(proof(targets).status == Status::Unsupported);
+        checkPublicPerforatedWrap(source, targets, budget, true, witness);
+    }
+}
+
+FK_TEST(MappingGlobalNonlinearRationalTargetWithHoles) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto sourceFace = source.faces().front();
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    const auto right = rationalGraphPanel(0., 2., 0., true, .125);
+    const auto carrier = right.face(right.faces().front()).surface;
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    std::vector<Vec3> poles;
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const double displacement = 4. * budget;
+    for (auto &pole : poles) pole += Vec3(0., 0., displacement);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto proof = [&](const std::vector<SurfaceTargetFace> &targets, const Surface &image) {
+        return detail::projectedMappingResidualBound(source, sourceFace, targets, options,
+            Frame3(), image, domain, domain, budget);
+    };
+    const auto complete = proof({{&left, left.faces().front()}, {&right, right.faces().front()}}, flat);
+    FK_CHECK(complete.status == Status::Certified && complete.upperBound <= budget);
+
+    constexpr RectangularTrim distant{{{1.5, 1.75}, {.125, .375}}};
+    constexpr RectangularTrim justBeyondX{{{.9375, 1.125}, {-.375, -.125}}};
+    constexpr RectangularTrim beyondY{{{.375, .625}, {1.125, 1.375}}};
+    constexpr RectangularTrim interior{{{.375, .625}, {.125, .375}}};
+    // For this rational chart, Y=v and X is strictly increasing in u, with
+    // X(u) = u + .5 * (u/2) * (1-u/2) / (1+u). Check the facing sides
+    // against the source rectangle independently of the residual code.
+    const auto xAt = [](double u) { return u + .5 * (u / 2.) * (1. - u / 2.) / (1. + u); };
+    FK_CHECK(xAt(distant[0].lo) > 1.);
+    FK_CHECK(xAt(justBeyondX[0].lo) > 1. && xAt(justBeyondX[0].lo) < 1.01);
+    FK_CHECK(beyondY[1].lo > 1. && xAt(beyondY[0].hi) < 1.);
+    const double interiorX = xAt(.5);
+    FK_CHECK_NEAR(carrier->point(.5, .25).x(), interiorX, 1e-14);
+    FK_CHECK(FaceParameterClassifier(source, sourceFace, 1e-8).classify({interiorX, .25})
+             == PointLocation::Inside);
+
+    struct Trial {
+        std::vector<RectangularTrim> holes;
+        bool removesSourceMaterial;
+        bool splinePCurves = false;
+    };
+    const std::array<Trial, 5> trials{{
+        {{distant}, false}, {{distant, justBeyondX, beyondY}, false}, {{distant, interior}, true},
+        {{distant}, false, true}, {{distant, interior}, true, true}}};
+    for (const auto &[holes, removesSourceMaterial, splinePCurves] : trials) {
+        const auto trimmed = perforatedRationalPanel(carrier, holes, splinePCurves);
+        const auto trimmedFace = trimmed.faces().front();
+        FK_CHECK(checkBody(trimmed, {true, true}).empty());
+        FK_CHECK(trimmed.face(trimmedFace).loops.size() == holes.size() + 1);
+        const FaceParameterClassifier classifier(trimmed, trimmedFace, 1e-8);
+        for (const auto &hole : holes) {
+            const Vec2 center(.5 * (hole[0].lo + hole[0].hi), .5 * (hole[1].lo + hole[1].hi));
+            FK_CHECK(classifier.classify(center) == PointLocation::Outside);
+        }
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&trimmed, trimmedFace}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto bound = proof(targets, flat);
+            if (removesSourceMaterial) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(targets, displaced).status == Status::Failed);
+            }
+
+            checkPublicPerforatedWrap(source, targets, budget, removesSourceMaterial, {interiorX, .25, 0.});
+        }
+    }
+
+    // Both positions put the hole's lower edge strictly inside a target knot
+    // span. Only the second places open hole material inside the source.
+    const FaceParameterClassifier sourceClassifier(source, sourceFace, 1e-8);
+    for (double penetration : {0., 1. / 512.}) {
+        const RectangularTrim trim{{{.375, .625}, {1. - penetration, 1.25}}};
+        const auto panel = perforatedRationalPanel(carrier, {trim});
+        const auto face = panel.faces().front();
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const FaceParameterClassifier targetClassifier(panel, face, 1e-8);
+        const double witnessV = 1. - .5 * penetration;
+        const bool hasGap = penetration > 0.;
+        FK_CHECK(targetClassifier.classify({.5, witnessV})
+                 == (hasGap ? PointLocation::Outside : PointLocation::Boundary));
+        FK_CHECK(sourceClassifier.classify({interiorX, witnessV})
+                 == (hasGap ? PointLocation::Inside : PointLocation::Boundary));
+        FK_CHECK(targetClassifier.classify({.5, 1.125}) == PointLocation::Outside);
+        FK_CHECK(sourceClassifier.classify({interiorX, 1.125}) == PointLocation::Outside);
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto bound = proof(targets, flat);
+            if (hasGap) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(targets, displaced).status == Status::Failed);
+            }
+            checkPublicPerforatedWrap(source, targets, budget, hasGap, {interiorX, 1., 0.});
+        }
+    }
+}
+
+FK_TEST(MappingGlobalNonlinearRationalTargetHolesAcrossManySpans) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr int spanCount = 16385;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+
+    // One U span and 16385 V spans. X=U, but alternating weights make
+    // Y fractional linear in every V span. At the integer knots Y=V.
+    // Each remote hole occupies just one open V span.
+    constexpr int firstV = 2 - spanCount;
+    std::vector<double> v{firstV};
+    for (int j = 0; j <= spanCount; ++j) v.push_back(firstV + j);
+    v.push_back(2.);
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (double x : {0., 2.}) for (int j = 0; j <= spanCount; ++j) {
+        poles.emplace_back(x, firstV + j, 0.);
+        weights.push_back(j % 2 == 0 ? 1. : 1.125);
+    }
+    const auto carrier = std::make_shared<BSplineSurface>(1, 1,
+        std::vector<double>{0., 0., 2., 2.}, v, 2, spanCount + 1, poles, weights);
+    const auto full = rectangularSplinePatch(carrier);
+    constexpr RectangularTrim firstHole{{{.25, .75}, {-100., -99.}}};
+    constexpr RectangularTrim secondHole{{{.25, .75}, {-200., -199.}}};
+    const auto perforated = perforatedRationalPanel(carrier, {firstHole, secondHole});
+    FK_CHECK(carrier->isRational() && carrier->vPoleCount() - carrier->vDegree() == spanCount);
+    FK_CHECK_NEAR(carrier->point(.5, -99.5).y(), -100. + 8. / 17., 1e-12);
+    FK_CHECK_NEAR(carrier->point(.5, -100.).y(), -100., 1e-12);
+    FK_CHECK_NEAR(carrier->point(.5, -199.).y(), -199., 1e-12);
+
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto proveImage = [&](const Body &right, const Surface &image, bool reverse) {
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()},
+                                               {&right, right.faces().front()}};
+        if (reverse) std::reverse(targets.begin(), targets.end());
+        return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+            options, Frame3(), image, domain, domain, budget);
+    };
+    const auto prove = [&](const Body &right) {
+        return proveImage(right, flat, false);
+    };
+    const auto filled = prove(full);
+    const auto trimmed = prove(perforated);
+    FK_CHECK(filled.status == Status::Certified && filled.upperBound <= budget);
+    FK_CHECK(trimmed.status == Status::Certified && trimmed.upperBound <= budget);
+
+    // The full outside contour and both holes have five fins. Put the
+    // collinear join at the cyclic seam and reverse it on the holes.
+    const auto split = perforatedRationalPanel(carrier, {firstHole, secondHole}, true, true);
+    const auto splitOuterOnly = perforatedRationalPanel(carrier, {}, true, true);
+    for (const Body *variant : {&split, &splitOuterOnly}) {
+        for (bool reverse : {false, true}) {
+            const auto bound = proveImage(*variant, flat, reverse);
+            FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+            FK_CHECK(proveImage(*variant, displaced, reverse).status == Status::Failed);
+        }
+    }
+
+    auto broken = splitOuterOnly;
+    const auto outer = broken.face(broken.faces().front()).loops.front();
+    auto &fin = broken.fin(broken.loopFins(outer).front());
+    const auto &line = static_cast<const Line<2> &>(*fin.pcurve);
+    fin.pcurve = std::make_shared<Line<2>>(Vec2(line.origin().x(), std::nextafter(line.origin().y(), 0.)),
+                                          line.direction());
+    for (bool reverse : {false, true})
+        FK_CHECK(proveImage(broken, flat, reverse).status == Status::Unsupported);
+
+    // Y=1 at a carrier knot. Both incident rational spans have strictly
+    // increasing Y: moving the hole one representable step inward removes
+    // source material, even when a point classifier uses a larger tolerance.
+    for (double bottom : {1., std::nextafter(1., 0.)}) {
+        const RectangularTrim nearKnot{{{.25, .75}, {bottom, 1.5}}};
+        const auto bound = prove(perforatedRationalPanel(carrier, {firstHole, nearKnot}));
+        if (bottom == 1.) {
+            FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+        } else {
+            FK_CHECK(bound.status == Status::Unsupported);
+        }
+    }
+
+    // A wide hole spans the entire active V partition. Its U bound
+    // separates it even where the rational Y projection meets the source.
+    for (double lowerU : {1.125, 1., std::nextafter(1., 0.)}) {
+        const RectangularTrim wideHole{{{lowerU, 1.5}, {firstV + .5, 1.5}}};
+        const auto panel = perforatedRationalPanel(carrier, {wideHole}, true);
+        for (bool reverse : {false, true}) {
+            const auto bound = proveImage(panel, flat, reverse);
+            if (lowerU < 1.) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+                FK_CHECK(proveImage(panel, displaced, reverse).status == Status::Failed);
+            }
+        }
     }
 }
 
@@ -1504,7 +3057,7 @@ FK_TEST(MappingGlobalCoupledInclinedSourceOnRationalChart) {
             checkFaceOrigins(source, wrapped, history);
             const auto &image = *wrapped.face(wrapped.faces().front()).surface;
             const auto proof = detail::projectedMappingResidualBound(source, face, targets,
-                options, Frame3(), image, {-1.,1.}, {-1.,1.}, budget);
+                options, Frame3(), image, {-1., 1.}, {-1., 1.}, budget);
             FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= budget);
             FK_CHECK(proof.upperBound <= deviation);
             for (double u : {-.875, -.25, .25, .875}) for (double v : {-.75, .375, .75}) {
@@ -1526,11 +3079,11 @@ FK_TEST(MappingGlobalCoupledInclinedSourceOnRationalChart) {
             }
             const BSplineSurface lostShift(3, 3, knots, knots, 4, 4, poles);
             const auto lost = detail::projectedMappingResidualBound(source, face, targets,
-                options, Frame3(), lostShift, {-1.,1.}, {-1.,1.}, budget);
+                options, Frame3(), lostShift, {-1., 1.}, {-1., 1.}, budget);
             FK_CHECK(lost.status == detail::SurfaceMappingBoundStatus::Failed);
             const auto folded = saddle(quadratic, 16.);
             const auto unresolved = detail::projectedMappingResidualBound(folded, folded.faces().front(), targets,
-                options, Frame3(), lostShift, {-1.,1.}, {-1.,1.}, budget);
+                options, Frame3(), lostShift, {-1., 1.}, {-1., 1.}, budget);
             FK_CHECK(unresolved.status == detail::SurfaceMappingBoundStatus::Unsupported);
         }
     }
@@ -1928,6 +3481,497 @@ FK_TEST(MappingGlobalManyInactiveTargetSpans) {
         FK_CHECK(proof(raised, raisedOptions).status == detail::SurfaceMappingBoundStatus::Failed);
         std::reverse(targets.begin(), targets.end());
     }
+}
+
+FK_TEST(MappingGlobalHeightReferenceWithUnrepresentableUnitEndpoint) {
+    constexpr double origin = 0x1p-54;
+    const auto panel = [](double lo, double hi) {
+        std::vector<Vec3> poles;
+        const std::array<double, 3> x{{lo, .5 * (lo + hi), hi}};
+        const std::array<double, 3> xSquared{{lo * lo, lo * hi, hi * hi}};
+        for (int i = 0; i < 3; ++i)
+            for (double y : {-.25, .25})
+                poles.emplace_back(origin + x[i], y, xSquared[i] / 64.);
+        return rectangularSplinePatch(std::make_shared<BSplineSurface>(2, 1,
+            std::vector<double>{lo, lo, lo, hi, hi, hi}, std::vector<double>{-.25, -.25, .25, .25},
+            3, 2, std::move(poles)));
+    };
+    const auto left = panel(0., .125), right = panel(.125, .25);
+    constexpr Interval u{.03125, .21875}, v{-.125, .125};
+    // The degree-four, planar source goes through the same forward
+    // certificate as a high-degree relief, with exact X=U and Y=V.
+    std::vector<Vec3> base;
+    for (int i = 0; i <= 4; ++i)
+        for (double y : {v.lo, v.hi})
+            base.emplace_back(u.lo + u.length() * i / 4., y, 0.);
+    const auto source = rectangularSplinePatch(std::make_shared<BSplineSurface>(4, 1,
+        std::vector<double>{u.lo,u.lo,u.lo,u.lo,u.lo,u.hi,u.hi,u.hi,u.hi,u.hi},
+        std::vector<double>{v.lo,v.lo,v.hi,v.hi}, 5, 2, std::move(base)));
+    const auto options = wrapOptions();
+    const Frame3 chart({origin, 0., 0.}, {0., 0., 1.}, {1., 0., 0.});
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    const auto image = [&](double lift) {
+        std::vector<Vec3> poles;
+        const double a = u.lo, d = u.length();
+        for (int i = 0; i <= 3; ++i) for (int j = 0; j <= 3; ++j) {
+            const double height = (a * a + 2. * a * d * i / 3. + d * d * i * (i - 1) / 6.) / 64.;
+            poles.emplace_back(origin + a + d * i / 3., v.lo + v.length() * j / 3., height + lift);
+        }
+        return BSplineSurface(3, 3, {u.lo,u.lo,u.lo,u.lo,u.hi,u.hi,u.hi,u.hi},
+            {v.lo,v.lo,v.lo,v.lo,v.hi,v.hi,v.hi,v.hi}, 4, 4, std::move(poles));
+    };
+    const auto correct = image(0.), wrong = image(4. * cap);
+    FK_CHECK(distance(correct.point(.125, .0625),
+                      Vec3(origin + .125, .0625, .125 * .125 / 64.)) < 1e-15);
+    FK_CHECK(distance(wrong.point(.125, .0625), correct.point(.125, .0625)) > cap);
+    std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, right.faces().front()}};
+    const auto prove = [&](const Surface &candidate) {
+        return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+            options, chart, candidate, u, v, cap);
+    };
+    const auto accepted = prove(correct);
+    FK_CHECK(accepted.status == detail::SurfaceMappingBoundStatus::Certified && accepted.upperBound <= cap);
+    FK_CHECK(prove(wrong).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalManyRationalLinearProjectionSpans) {
+    constexpr Interval domain{-.125, .125};
+    constexpr double budget = 2e-8;
+    const auto source = makePlaneSheet(Frame3(), domain.hi);
+    const auto chart = [](double lo, double hi, int spans, bool folded = false, bool raised = false) {
+        std::vector<double> v{-1.};
+        for (int j = 0; j < spans; ++j) v.push_back(-1. + 2. * j / 256.);
+        if (spans == 257) v.back() = 1. - 1. / 512.;
+        v.insert(v.end(), 2, 1.);
+        const int nv = int(v.size()) - 2;
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (double x : {lo, hi}) for (int j = 0; j < nv; ++j) {
+            double y = 1.5 * v[j + 1] + .125;
+            // The last two spans are outside the source footprint.
+            if (folded && j == nv - 2) y += .03125;
+            const double z = raised && j == nv - 2 ? .125 : 0.;
+            poles.emplace_back(x, y, z);
+            weights.push_back(j % 2 ? 1.125 : 1.);
+        }
+        return rectangularSplinePatch(std::make_shared<BSplineSurface>(1, 1,
+            std::vector<double>{lo, lo, hi, hi}, v, 2, nv, poles, weights));
+    };
+    const auto proveWith = [&](const Body &left, const Body &right, const Surface &image) {
+        const std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, right.faces().front()}};
+        return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+            wrapOptions(), Frame3(), image, domain, domain, budget);
+    };
+    const auto image = [&](double lift) {
+        const std::vector<double> k{domain.lo,domain.lo,domain.lo,domain.lo,domain.hi,domain.hi,domain.hi,domain.hi};
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            poles.emplace_back(domain.lo + domain.length() * i / 3., domain.lo + domain.length() * j / 3., lift);
+        return BSplineSurface(3, 3, k, k, 4, 4, poles);
+    };
+    const auto valid = image(0.), displaced = image(4. * budget);
+    const auto left = chart(-1., 0., 257), right = chart(0., 1., 257);
+    for (const auto *first : {&left, &right}) {
+        const auto &second = first == &left ? right : left;
+        const auto bound = proveWith(*first, second, valid);
+        FK_CHECK(bound.status == detail::SurfaceMappingBoundStatus::Certified && bound.upperBound <= budget);
+        FK_CHECK(proveWith(*first, second, displaced).status == detail::SurfaceMappingBoundStatus::Failed);
+    }
+    const std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, right.faces().front()}};
+    double deviation = -1.;
+    const auto wrapped = wrapBodyOnFaces(source, targets, wrapOptions(), nullptr, &deviation);
+    FK_CHECK(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty());
+    FK_CHECK(deviation >= 0. && deviation <= budget);
+    const auto folded = chart(-1., 0., 257, true);
+    FK_CHECK(proveWith(folded, right, valid).status != detail::SurfaceMappingBoundStatus::Certified);
+    const auto raised = chart(-1., 0., 257, false, true);
+    const auto locallyFlat = proveWith(raised, right, valid);
+    FK_CHECK(locallyFlat.status == detail::SurfaceMappingBoundStatus::Certified && locallyFlat.upperBound <= budget);
+}
+
+FK_TEST(MappingGlobalManyCoupledBilinearRationalProjectionSpans) {
+    constexpr Interval domain{-.125, .125};
+    constexpr double budget = 2e-8;
+    const auto source = makePlaneSheet(Frame3(), domain.hi);
+    enum class Chart {
+        Regular, Folded, NonseparableWeights, NonseparableDense, NonseparableInclined, InclinedDifferentHeight,
+        FlatY, NearHorizon, QuadraticU, QuadraticMultiU, QuadraticFolded
+    };
+    const auto chart = [](double lo, double hi, int spans, Chart kind = Chart::Regular) {
+        std::vector<double> v{-1.};
+        for (int j = 0; j < spans - 1; ++j) v.push_back(-1. + 2. * j / (spans - 1));
+        v.insert(v.end(), {1. - 1. / (2. * (spans - 1)), 1., 1.});
+        const int nv = int(v.size()) - 2;
+        const bool inclined = kind == Chart::NonseparableInclined || kind == Chart::InclinedDifferentHeight;
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (double x : {lo, hi}) for (int j = 0; j < nv; ++j) {
+            const double y = kind == Chart::FlatY && j == nv - 2 ? v[j] : v[j + 1];
+            double px = x == 0. ? 0. : x + y / 16.;
+            double weight = (j % 2 ? 1.125 : 1.) * (x == 0. ? 1. : 1.0625);
+            const bool varyingRatio = kind == Chart::NonseparableDense || inclined;
+            if (varyingRatio && x != 0. && j % 3 == 0) weight += 1. / 32.;
+            // These changes are outside the source footprint.
+            if (j == nv - 2 && x != 0.) {
+                if (kind == Chart::Folded) px = -px;
+                if (kind == Chart::NonseparableWeights || kind == Chart::Folded) weight += 1. / 1024.;
+            }
+            const double py = 1.5 * y + .125;
+            const double height = inclined ? py / 16. + (kind == Chart::InclinedDifferentHeight ? 1. / 128. : 0.) :
+                kind == Chart::NearHorizon && j == nv - 2 && x != 0. ? 1e6 : 0.;
+            poles.emplace_back(px, py, height);
+            weights.push_back(weight);
+        }
+        if (kind == Chart::QuadraticMultiU || kind == Chart::QuadraticFolded) {
+            // A true second-degree spline across two U spans with a
+            // simple interior knot and different weights on each row.
+            std::vector<Vec3> refinedPoles;
+            std::vector<double> refinedWeights;
+            for (double t : {0., .125, .75, 1.}) for (int j = 0; j < nv; ++j) {
+                auto p = (1. - t) * poles[j] + t * poles[nv + j];
+                if (kind == Chart::QuadraticFolded && t == .125 && j == nv - 2) p[0] -= .5;
+                refinedPoles.push_back(p);
+                refinedWeights.push_back((1. - t) * weights[j] + t * weights[nv + j]);
+            }
+            return rectangularSplinePatch(std::make_shared<BSplineSurface>(2, 1,
+                std::vector<double>{lo, lo, lo, (lo + hi) / 2., hi, hi, hi}, v, 4, nv, refinedPoles, refinedWeights));
+        }
+        if (kind == Chart::QuadraticU) {
+            std::vector<Vec3> middle;
+            std::vector<double> middleWeights;
+            for (int j = 0; j < nv; ++j) {
+                const double sum = weights[j] + weights[nv + j];
+                middle.push_back((weights[j] * poles[j] + weights[nv + j] * poles[nv + j]) / sum);
+                middleWeights.push_back(sum / 2.);
+            }
+            poles.insert(poles.begin() + nv, middle.begin(), middle.end());
+            weights.insert(weights.begin() + nv, middleWeights.begin(), middleWeights.end());
+            return rectangularSplinePatch(std::make_shared<BSplineSurface>(2, 1,
+                std::vector<double>{lo, lo, lo, hi, hi, hi}, v, 3, nv, poles, weights));
+        }
+        return rectangularSplinePatch(std::make_shared<BSplineSurface>(1, 1,
+            std::vector<double>{lo, lo, hi, hi}, v, 2, nv, poles, weights));
+    };
+    const auto image = [&](double lift, double slope = 0.) {
+        const std::vector<double> knots{domain.lo, domain.lo, domain.lo, domain.lo,
+                                        domain.hi, domain.hi, domain.hi, domain.hi};
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+            const double y = domain.lo + domain.length() * j / 3.;
+            poles.emplace_back(domain.lo + domain.length() * i / 3., y, lift + slope * y);
+        }
+        return BSplineSurface(3, 3, knots, knots, 4, 4, poles);
+    };
+    const auto proveWith = [&](const Body &left, const Body &right, const Surface &fit) {
+        const std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, right.faces().front()}};
+        return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+            wrapOptions(), Frame3(), fit, domain, domain, budget);
+    };
+    using Status = detail::SurfaceMappingBoundStatus;
+    const auto left = chart(-1., 0., 257), right = chart(0., 1., 257);
+    const auto valid = image(0.), displaced = image(4. * budget);
+    for (const auto *first : {&left, &right}) {
+        const auto &second = first == &left ? right : left;
+        const auto bound = proveWith(*first, second, valid);
+        FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+        FK_CHECK(proveWith(*first, second, displaced).status == Status::Failed);
+    }
+    const auto checkWrap = [&](const Body &a, const Body &b) {
+        const std::vector<SurfaceTargetFace> targets{{&a, a.faces().front()}, {&b, b.faces().front()}};
+        double deviation = -1.;
+        const auto wrapped = wrapBodyOnFaces(source, targets, wrapOptions(), nullptr, &deviation);
+        FK_CHECK(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty());
+        FK_CHECK(deviation >= 0. && deviation <= budget);
+    };
+    checkWrap(left, right);
+    FK_CHECK(proveWith(chart(-1., 0., 257, Chart::Folded), right, valid).status != Status::Certified);
+    const auto oneWeightChanged = proveWith(chart(-1., 0., 257, Chart::NonseparableWeights), right, valid);
+    FK_CHECK(oneWeightChanged.status == Status::Certified && oneWeightChanged.upperBound <= budget);
+    FK_CHECK(proveWith(chart(-1., 0., 257, Chart::FlatY), right, valid).status != Status::Certified);
+    FK_CHECK(proveWith(chart(-1., 0., 257, Chart::NearHorizon), right, valid).status != Status::Certified);
+    const auto quadratic = chart(-1., 0., 257, Chart::QuadraticU);
+    for (const auto *first : {&quadratic, &right}) {
+        const auto &second = first == &quadratic ? right : quadratic;
+        const auto result = proveWith(*first, second, valid);
+        FK_CHECK(result.status == Status::Certified && result.upperBound <= budget);
+        FK_CHECK(proveWith(*first, second, displaced).status == Status::Failed);
+    }
+    const auto multi = chart(-1., 0., 257, Chart::QuadraticMultiU);
+    const auto multicell = proveWith(multi, right, valid);
+    FK_CHECK(multicell.status == Status::Certified && multicell.upperBound <= budget);
+    checkWrap(multi, right);
+    const auto foldedQuadratic = chart(-1., 0., 257, Chart::QuadraticFolded);
+    FK_CHECK(proveWith(foldedQuadratic, right, valid).status != Status::Certified);
+
+    for (const auto kind : {Chart::Regular, Chart::NonseparableDense}) {
+        const auto denseLeft = chart(-1., 0., 1025, kind), denseRight = chart(0., 1., 1025, kind);
+        for (const auto *first : {&denseLeft, &denseRight}) {
+            const auto &second = first == &denseLeft ? denseRight : denseLeft;
+            const auto dense = proveWith(*first, second, valid);
+            FK_CHECK(dense.status == Status::Certified && dense.upperBound <= budget);
+        }
+    }
+    const auto inclinedLeft = chart(-1., 0., 1025, Chart::NonseparableInclined);
+    const auto inclinedRight = chart(0., 1., 1025, Chart::NonseparableInclined);
+    for (const auto *first : {&inclinedLeft, &inclinedRight}) {
+        const auto &second = first == &inclinedLeft ? inclinedRight : inclinedLeft;
+        const auto inclined = proveWith(*first, second, image(0., 1. / 16.));
+        FK_CHECK(inclined.status == Status::Certified && inclined.upperBound <= budget);
+        FK_CHECK(proveWith(*first, second, image(4. * budget, 1. / 16.)).status == Status::Failed);
+    }
+    checkWrap(inclinedLeft, inclinedRight);
+    const auto overlapping = chart(-1., .125, 1025, Chart::NonseparableInclined);
+    const auto coincident = proveWith(overlapping, inclinedRight, image(0., 1. / 16.));
+    FK_CHECK(coincident.status == Status::Certified && coincident.upperBound <= budget);
+    const auto differentHeight = chart(0., 1., 1025, Chart::InclinedDifferentHeight);
+    FK_CHECK(proveWith(overlapping, differentHeight, image(0., 1. / 16.)).status != Status::Certified);
+}
+
+FK_TEST(MappingGlobalDenseCubicUAndCommonAffineHeight) {
+    constexpr Interval domain{-.125, .125};
+    constexpr double budget = 2e-8;
+    const auto source = makePlaneSheet(Frame3(), domain.hi);
+    const auto chart = [](double lo, double hi, int spans, int pv, bool folded, bool inclined,
+                          double lift = 0., double interiorYShift = 0., double topYShift = 0.,
+                          double transverseShear = 0.) {
+        std::vector<double> v(pv, -1.);
+        for (int j = 0; j < spans - 1; ++j) v.push_back(-1. + 2. * j / (spans - 1));
+        v.push_back(1. - 1. / (2. * (spans - 1)));
+        v.insert(v.end(), pv + 1, 1.);
+        const int nv = int(v.size()) - pv - 1;
+        const std::vector<double> u{lo, lo, lo, lo, (lo + hi) / 2., hi, hi, hi, hi};
+        const std::array<double, 5> fraction{0., .125, .4375, .875, 1.};
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 5; ++i) for (int j = 0; j < nv; ++j) {
+            double y = 0.;
+            for (int k = 1; k <= pv; ++k) y += v[j + k];
+            y /= pv; // Greville level for linear, quadratic and cubic V.
+            const double baseX = lo + (hi - lo) * fraction[i];
+            double py = 1.5 * y + .125;
+            if (i == 3) py += transverseShear;
+            if (i == 1 && j == nv - 3) py += interiorYShift;
+            if (i == 1 && j == nv - 1) py += topYShift;
+            double x = baseX;
+            if (transverseShear == 0. && baseX != 0.) x += baseX * y / 16.;
+            if (folded && i == 1 && j == nv - 2) x = lo - .5;
+            poles.emplace_back(x, py, inclined ? x / 32. + py / 16. + lift : 0.);
+            const double ratio = baseX != 0. && j % 3 == 0 ? i / 64. : 0.;
+            // Isolate strong shear from oscillating weight derivatives,
+            // retaining genuine nonseparability in one interior control.
+            const double weight = transverseShear == 0. ? 1. + (j % 2 ? .125 : 0.) + ratio
+                                                        : (i == 2 && j == 3 ? 1. + 1. / 4096. : 1.);
+            weights.push_back(weight);
+        }
+        return rectangularSplinePatch(std::make_shared<BSplineSurface>(3, pv, u, v, 5, nv, poles, weights));
+    };
+    const auto fit = [&](bool inclined, double lift = 0.) {
+        const std::vector<double> k{domain.lo, domain.lo, domain.lo, domain.lo, domain.hi, domain.hi, domain.hi, domain.hi};
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+            const double x = domain.lo + domain.length() * i / 3.;
+            const double y = domain.lo + domain.length() * j / 3.;
+            poles.emplace_back(x, y, lift + (inclined ? x / 32. + y / 16. : 0.));
+        }
+        return BSplineSurface(3, 3, k, k, 4, 4, poles);
+    };
+    const auto prove = [&](const Body &a, const Body &b, const Surface &image) {
+        const std::vector<SurfaceTargetFace> targets{{&a, a.faces().front()}, {&b, b.faces().front()}};
+        return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+            wrapOptions(), Frame3(), image, domain, domain, budget);
+    };
+    using Status = detail::SurfaceMappingBoundStatus;
+    const auto left = chart(-1., 0., 513, 1, false, false), right = chart(0., 1., 513, 1, false, false);
+    for (const auto *first : {&left, &right}) {
+        const auto &second = first == &left ? right : left;
+        const auto bound = prove(*first, second, fit(false));
+        FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+        FK_CHECK(prove(*first, second, fit(false, 4. * budget)).status == Status::Failed);
+    }
+    const std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, right.faces().front()}};
+    double deviation = -1.;
+    const auto wrapped = wrapBodyOnFaces(source, targets, wrapOptions(), nullptr, &deviation);
+    FK_CHECK(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty());
+    FK_CHECK(deviation >= 0. && deviation <= budget);
+
+    const auto folded = chart(-1., 0., 513, 1, true, false);
+    FK_CHECK(prove(folded, right, fit(false)).status != Status::Certified);
+    const auto sparseV = chart(-1., 0., 17, 2, false, false);
+    FK_CHECK(prove(sparseV, right, fit(false)).status == Status::Certified);
+    const auto projectedJacobian = [](const Body &target) {
+        Vec3 jet[4];
+        target.face(target.faces().front()).surface->evaluate(-1., 1. - 1. / 1024., 1, jet);
+        return jet[2].x() * jet[1].y() - jet[2].y() * jet[1].x();
+    };
+    // Each chart has 2 x 257 cells and positive, nonseparable weights.
+    // The shared clamped edge has identical poles and weights (baseX=0).
+    for (int degreeV : {2, 3}) {
+        const auto denseLeft = chart(-1., 0., 257, degreeV, false, false);
+        const auto denseRight = chart(0., 1., 257, degreeV, false, false);
+        const auto folded = chart(-1., 0., 257, degreeV, true, false);
+        // Change one interior Y control across U, keeping the two V ends
+        // constant. The shared-row shortcut no longer applies to this chart.
+        const auto shifted = chart(-1., 0., 257, degreeV, false, false, 0., 1. / 65536.);
+        // Change one top Y control across U without changing the shared edge.
+        const auto varyingEnd = chart(-1., 0., 257, degreeV, false, false, 0., 0., 1. / 65536.);
+        const auto foldedVaryingEnd = chart(-1., 0., 257, degreeV, true, false, 0., 0., 1. / 65536.);
+        const auto &varyingSurface = *varyingEnd.face(varyingEnd.faces().front()).surface;
+        FK_CHECK(varyingSurface.point(-.5, 1.).y() > varyingSurface.point(0., 1.).y());
+        FK_CHECK(projectedJacobian(denseLeft) > 0. && projectedJacobian(folded) < 0.);
+        FK_CHECK(projectedJacobian(varyingEnd) > 0. && projectedJacobian(foldedVaryingEnd) < 0.);
+        for (bool reverse : {false, true}) {
+            const auto check = [&](const Body &left, const Surface &image) {
+                return reverse ? prove(denseRight, left, image) : prove(left, denseRight, image);
+            };
+            for (const Body *valid : {&denseLeft, &shifted, &varyingEnd}) {
+                const auto bound = check(*valid, fit(false));
+                FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+            }
+            FK_CHECK(check(denseLeft, fit(false, 4. * budget)).status == Status::Failed);
+            FK_CHECK(check(varyingEnd, fit(false, 4. * budget)).status == Status::Failed);
+            FK_CHECK(check(folded, fit(false)).status != Status::Certified);
+            FK_CHECK(check(foldedVaryingEnd, fit(false)).status != Status::Certified);
+
+            const Body &first = reverse ? denseRight : varyingEnd;
+            const Body &second = reverse ? varyingEnd : denseRight;
+            const std::vector<SurfaceTargetFace> faces{{&first, first.faces().front()},
+                                                       {&second, second.faces().front()}};
+            double deviation = -1.;
+            const auto sheet = wrapBodyOnFaces(source, faces, wrapOptions(), nullptr, &deviation);
+            FK_CHECK(sheet.isSheet() && sheet.faces().size() == 1 && checkBody(sheet, {true, true}).empty());
+            FK_CHECK(deviation >= 0. && deviation <= budget);
+        }
+    }
+    for (int degreeV : {2, 3}) {
+        const auto sheared = chart(-1., 0., 257, degreeV, false, false, 0., 0., 0., -.625);
+        const auto right = chart(0., 1., 257, degreeV, false, false);
+        const auto &surface = *sheared.face(sheared.faces().front()).surface;
+        Vec3 jet[4];
+        surface.evaluate(0., 0., 1, jet);
+        const auto &du = jet[2], &dv = jet[1];
+        const double shear = du.y() + dv.x();
+        FK_CHECK(du.x() > 0. && dv.y() > 0. && du.x() * dv.y() - du.y() * dv.x() > 0.);
+        FK_CHECK(4. * du.x() * dv.y() < shear * shear);
+        for (const auto *first : {&sheared, &right}) {
+            const auto &second = first == &sheared ? right : sheared;
+            const auto bound = prove(*first, second, fit(false));
+            FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+        }
+
+        if (degreeV == 2) {
+            // Anchor at the flat right-hand bottom edge and move the source
+            // up within the left chart's box, above its depressed top edge.
+            auto options = wrapOptions();
+            options.anchor = {0., -1.};
+            options.shift = {0., 45. / 16.};
+            const auto top = surface.point(-.125, 1.);
+            FK_CHECK(top.x() > domain.lo && top.x() < 0. && top.y() < 23. / 16.);
+            const std::vector<SurfaceTargetFace> faces{{&right, right.faces().front()},
+                                                       {&sheared, sheared.faces().front()}};
+            double deviation = -1.;
+            bool rejected = false;
+            try {
+                (void)wrapBodyOnFaces(source, faces, options, nullptr, &deviation);
+            } catch (const std::domain_error &error) {
+                rejected = true;
+                FK_CHECK(std::string(error.what()).find("un punto non incontra le facce destinazione")
+                         != std::string::npos);
+            }
+            FK_CHECK(rejected && deviation == -1.);
+        }
+    }
+    const auto denseOverlap = chart(-1., .25, 257, 2, false, true);
+    const auto denseTilt = chart(0., 1., 257, 2, false, true);
+    for (const auto *first : {&denseOverlap, &denseTilt}) {
+        const auto &second = first == &denseOverlap ? denseTilt : denseOverlap;
+        const auto bound = prove(*first, second, fit(true));
+        FK_CHECK(bound.status == Status::Certified && bound.upperBound <= budget);
+        FK_CHECK(prove(*first, second, fit(true, 4. * budget)).status == Status::Failed);
+    }
+    const auto denseDifferent = chart(0., 1., 257, 2, false, true, 1. / 128.);
+    FK_CHECK(prove(denseOverlap, denseDifferent, fit(true)).status != Status::Certified);
+    FK_CHECK(prove(denseDifferent, denseOverlap, fit(true)).status != Status::Certified);
+
+    const auto overlap = chart(-1., .25, 513, 1, false, true);
+    const auto inclined = chart(0., 1., 513, 1, false, true);
+    for (const auto *first : {&overlap, &inclined}) {
+        const auto &second = first == &overlap ? inclined : overlap;
+        const auto common = prove(*first, second, fit(true));
+        FK_CHECK(common.status == Status::Certified && common.upperBound <= budget);
+    }
+    const auto different = chart(0., 1., 513, 1, false, true, 1. / 128.);
+    FK_CHECK(prove(overlap, different, fit(true)).status != Status::Certified);
+}
+
+
+FK_TEST(MappingGlobalCoupledChartsWithManyInactiveTargetSpans) {
+    const auto panel = [](double lo, double hi) {
+        constexpr int firstBreak = -9000;
+        const double inner = lo < 0. ? -.25 : .25;
+        const std::vector<double> u{lo, lo, inner, hi, hi};
+        std::vector<double> v(2, firstBreak);
+        for (int y = firstBreak; y <= 2; ++y) {
+            if (y == 0) v.push_back(-.25);
+            v.push_back(double(y));
+            if (y == 0) v.push_back(.25);
+        }
+        v.insert(v.end(), 2, 2.);
+        const int count = int(v.size()) - 3;
+        std::vector<Vec3> poles;
+        for (double x : {lo, inner, hi}) for (int j = 0; j < count; ++j) {
+            const double a = v[j + 1], b = v[j + 2];
+            const double y = (a + b) / 2.;
+            // The quadratic V coordinate uses the Greville abscissa
+            // for V and the polar product a*b for V².
+            poles.emplace_back(x + y / 4., 1.5 * y + .125, a * b / 0x1p28);
+        }
+        return rectangularSplinePatch(std::make_shared<BSplineSurface>(1, 2, u, v, 3, count, std::move(poles)));
+    };
+    const auto left = panel(-2., 0.), right = panel(0., 2.);
+    const auto source = makePlaneSheet(Frame3(), .5);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    constexpr Interval domain{-.5, .5};
+    const std::vector<double> knots{-.5, -.5, -.5, -.5, .5, .5, .5, .5};
+    const auto image = [&](double lift) {
+        std::vector<Vec3> poles;
+        const double a = (-.5 - .125) / 1.5, b = (.5 - .125) / 1.5;
+        const std::array<double, 4> square{{a*a, (a*a + 2*a*b)/3., (b*b + 2*a*b)/3., b*b}};
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            poles.emplace_back(-.5 + i / 3., -.5 + j / 3., square[j] / 0x1p28 + lift);
+        return BSplineSurface(3, 3, knots, knots, 4, 4, std::move(poles));
+    };
+    const auto correct = image(0.), wrong = image(4. * budget);
+    // Eliminate V from Y = 1.5 V + 1/8 independently of the verifier.
+    constexpr double sampleV = (.2 - .125) / 1.5;
+    FK_CHECK(distance(correct.point(.25, .2), Vec3(.25, .2, sampleV * sampleV / 0x1p28)) < 1e-15);
+    FK_CHECK(distance(wrong.point(.25, .2), correct.point(.25, .2)) > budget);
+
+    std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&right, right.faces().front()}};
+    const auto prove = [&](const Surface &candidate) {
+        return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+            options, Frame3(), candidate, domain, domain, budget);
+    };
+    for (int order = 0; order < 2; ++order) {
+        const auto valid = prove(correct);
+        FK_CHECK(valid.status == detail::SurfaceMappingBoundStatus::Certified && valid.upperBound <= budget);
+        FK_CHECK(prove(wrong).status == detail::SurfaceMappingBoundStatus::Failed);
+        std::reverse(targets.begin(), targets.end());
+    }
+    double deviation = -1.;
+    const auto wrapped = wrapBodyOnFaces(source, targets, options, nullptr, &deviation);
+    FK_CHECK(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty());
+    if (wrapped.faces().size() != 1) return;
+    const auto &carrier = *wrapped.face(wrapped.faces().front()).surface;
+    // The public command anchors on the selected chart at native (0,0),
+    // in the physical tangent frame centered at (0,1/8,0).
+    const Frame3 anchored({0., .125, 0.}, {0., 0., 1.}, {1., 0., 0.});
+    const auto proof = detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+        options, anchored, carrier, domain, domain, budget);
+    FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= budget);
+    FK_CHECK(proof.upperBound <= deviation);
+    constexpr double wrappedV = .2 / 1.5;
+    FK_CHECK(distance(carrier.point(.25, .2), Vec3(.25, .325, wrappedV * wrappedV / 0x1p28)) <= budget);
 }
 
 FK_TEST(MappingGlobalCoplanarChartsWithManyActiveSpans) {
@@ -2425,26 +4469,33 @@ FK_TEST(MappingGlobalPlanarSourceOnJoinedQuarticCharts) {
     FK_CHECK(proof.upperBound <= deviation);
 }
 
-FK_TEST(MappingGlobalPlanarSourceOnJoinedQuinticCharts) {
-    const auto panel = [](double lo, double hi, double coefficient, int uSpans) {
+namespace {
+void checkJoinedHighDegreeCharts(bool sextic) {
+    const auto panel = [sextic](double lo, double hi, double coefficient, int uSpans) {
         std::vector<double> u(4, lo);
         for (int i = 1; i < uSpans; ++i) u.insert(u.end(), 3, lo + (hi - lo) * i / uSpans);
         u.insert(u.end(), 4, hi);
         const int nu = int(u.size()) - 4;
-        const std::vector<double> v{-2., -2., -2., 2., 2., 2.};
-        const std::array<double, 3> ys{-4., -1., 2.}, yy{16., -8., 4.};
+        const int vDegree = sextic ? 3 : 2;
+        std::vector<double> v(vDegree + 1, -2.);
+        v.insert(v.end(), vDegree + 1, 2.);
+        // X³ times Y² or Y³ on the same Möbius chart for Y.
+        const std::vector<double> ys = sextic ? std::vector<double>{-4., -2., 0., 2.}
+                                              : std::vector<double>{-4., -1., 2.};
+        const std::vector<double> yPower = sextic ? std::vector<double>{-64., 32., -16., 8.}
+                                                  : std::vector<double>{16., -8., 4.};
         std::vector<Vec3> poles;
         std::vector<double> weights;
         // The cubic native degree comes from X³. The nonaffine rational
-        // reparameterization of Y depends only on the quadratic axis.
+        // reparameterization of Y depends only on the transverse axis.
         for (int i = 0; i < nu; ++i) {
             const double a = u[i + 1], b = u[i + 2], c = u[i + 3];
-            for (int j = 0; j < 3; ++j) {
-                poles.emplace_back((a + b + c) / 3., ys[j], coefficient * a * b * c * yy[j]);
+            for (int j = 0; j <= vDegree; ++j) {
+                poles.emplace_back((a + b + c) / 3., ys[j], coefficient * a * b * c * yPower[j]);
                 weights.push_back(double(1 << j));
             }
         }
-        return rectangularSplinePatch(std::make_shared<BSplineSurface>(3, 2, u, v, nu, 3,
+        return rectangularSplinePatch(std::make_shared<BSplineSurface>(3, vDegree, u, v, nu, vDegree + 1,
             std::move(poles), std::move(weights)));
     };
     constexpr double leftCoeff = 1. / 4096., rightCoeff = 1. / 2048.;
@@ -2461,7 +4512,7 @@ FK_TEST(MappingGlobalPlanarSourceOnJoinedQuinticCharts) {
             const double a = u[i + 1], b = u[i + 2], c = u[i + 3];
             for (int j = 0; j < 5; ++j) {
                 const double p = v[j + 1], q = v[j + 2], r = v[j + 3];
-                const double yy = (p * q + p * r + q * r) / 3.;
+                const double yy = sextic ? p * q * r : (p * q + p * r + q * r) / 3.;
                 poles.emplace_back((a + b + c) / 3., (p + q + r) / 3.,
                     a * b * c * yy * (i == 0 ? leftCoeff : rightCoeff + lift));
             }
@@ -2471,7 +4522,7 @@ FK_TEST(MappingGlobalPlanarSourceOnJoinedQuinticCharts) {
     const auto correct = image(0.), wrong = image(128. * budget);
     for (double x : {-.75, .75}) {
         constexpr double y = .75;
-        const double z = x * x * x * y * y * (x < 0. ? leftCoeff : rightCoeff);
+        const double z = x * x * x * y * y * (sextic ? y : 1.) * (x < 0. ? leftCoeff : rightCoeff);
         FK_CHECK(distance(correct.point(x, y), Vec3(x, y, z)) < 1e-15);
     }
     FK_CHECK(distance(correct.point(.75, .75), wrong.point(.75, .75)) > budget);
@@ -2498,4 +4549,1439 @@ FK_TEST(MappingGlobalPlanarSourceOnJoinedQuinticCharts) {
         options, Frame3(), carrier, domain, domain, budget);
     FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= budget);
     FK_CHECK(proof.upperBound <= deviation);
+}
+}
+
+FK_TEST(MappingGlobalPlanarSourceOnJoinedQuinticCharts) {
+    checkJoinedHighDegreeCharts(false);
+}
+
+FK_TEST(MappingGlobalPlanarSourceOnJoinedSexticCharts) {
+    checkJoinedHighDegreeCharts(true);
+}
+
+namespace {
+// Z = 32 * u(u-1)(u-1/8)(u-1/4)(u-1/2)(u-3/4)(u-7/8) * v²(1-v)².
+// Its boundary and the U values sampled by the bicubic fit are flat.
+constexpr std::array<double, 9> hiddenShapeU{0., 21./16384., -55./14336., 521./114688., 0., -521./114688., 55./14336., -21./16384., 0.};
+constexpr std::array<double, 5> hiddenShapeV{0., 0., 1./6., 0., 0.};
+}
+
+FK_TEST(MappingGlobalSingleFacePreservesSourceRelief) {
+    const auto knots = [](int degree) {
+        std::vector<double> k(degree + 1, 0.);
+        k.insert(k.end(), degree + 1, 1.);
+        return k;
+    };
+    std::vector<Vec3> reliefPoles;
+    for (std::size_t i = 0; i < hiddenShapeU.size(); ++i)
+        for (std::size_t j = 0; j < hiddenShapeV.size(); ++j)
+            reliefPoles.emplace_back(double(i) / 8., double(j) / 4., 32. * hiddenShapeU[i] * hiddenShapeV[j]);
+    const auto support = std::make_shared<BSplineSurface>(8, 4, knots(8), knots(4), 9, 5, reliefPoles);
+    const auto source = rectangularSplinePatch(support);
+    const auto target = BSplineSurface(1, 1, knots(1), knots(1), 2, 2,
+        {{0.,0.,2.}, {0.,1.,2.}, {1.,0.,2.}, {1.,1.,2.}});
+    const auto options = wrapOptions();
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    const double u = 3./8., v = .5;
+    constexpr double expectedRelief = 45. / 131072.;
+    FK_CHECK_NEAR(support->point(u, v).z(), expectedRelief, 1e-15);
+    FK_CHECK(expectedRelief > options.tolerance);
+    for (double sample : {0., .125, .25, .5, .75, .875, 1.})
+        FK_CHECK_NEAR(support->point(sample, v).z(), 0., 1e-15);
+    const auto sourceBefore = writeBodyBinary(source);
+    auto history = sameIndexHistory(source, source);
+    const auto stamp = historyStamp(history);
+    double deviation = -123.;
+    bool rejected = false;
+    try {
+        (void)wrapBodyOnSurface(source, target, options, &history, &deviation);
+    } catch (const std::domain_error &e) {
+        rejected = std::string(e.what()).find("budget continuo") != std::string::npos;
+    }
+    FK_CHECK(rejected && deviation == -123. && historyStamp(history) == stamp);
+    FK_CHECK(writeBodyBinary(source) == sourceBefore);
+
+    // Smooth tensor-quadratic control. The fit can represent its whole
+    // mapped relief, including when the source normal reverses the height.
+    const std::array<double, 3> control{0., .5, 0.};
+    std::vector<Vec3> smoothPoles;
+    for (std::size_t i = 0; i < control.size(); ++i)
+        for (std::size_t j = 0; j < control.size(); ++j)
+            smoothPoles.emplace_back(.5 * i, .5 * j, control[i] * control[j] / 256.);
+    const auto smoothSurface = std::make_shared<BSplineSurface>(2, 2, knots(2), knots(2), 3, 3, smoothPoles);
+    const auto smooth = rectangularSplinePatch(smoothSurface);
+    for (double sign : {1., -1.}) {
+        auto oriented = options;
+        oriented.sourcePlane = Frame3({0., 0., 0x1p-14}, {0., 0., sign}, {1., 0., 0.});
+        oriented.anchor = Vec2(0., sign < 0. ? 1. : 0.);
+        oriented.normalOffset = 0x1p-15;
+        const auto result = wrapBodyOnSurface(smooth, target, oriented, &history, &deviation);
+        FK_CHECK(result.isSheet() && checkBody(result, {true, true}).empty());
+        checkFaceOrigins(smooth, result, history);
+        const auto &fit = *result.face(result.faces().front()).surface;
+        const auto proof = detail::planarMappingResidualBound(*smoothSurface, target, oriented,
+            1., 1., fit, {0., 1.}, {0., 1.}, cap);
+        FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= cap);
+        FK_CHECK(deviation >= proof.upperBound && deviation <= options.tolerance);
+        const double expected = 2. + oriented.normalOffset + sign *
+            (u * (1. - u) * v * (1. - v) / 256. - oriented.sourcePlane.origin().z());
+        FK_CHECK(std::abs(fit.point(u, v).z() - expected) <= cap);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceMultiSpanSourceRelief) {
+    const auto knots = [](int degree, const std::vector<double> &breaks) {
+        std::vector<double> result{breaks.front()};
+        for (double k : breaks) result.insert(result.end(), degree, k);
+        result.push_back(breaks.back());
+        return result;
+    };
+    const auto greville = [](const std::vector<double> &k, std::size_t i, int degree) {
+        double sum = 0.;
+        for (int j = 1; j <= degree; ++j) sum += k[i + j];
+        return sum / degree;
+    };
+    const auto build = [&](int pu, int pv, const std::vector<double> &ku, const std::vector<double> &kv,
+                           const auto &height) {
+        const int nu = int(ku.size()) - pu - 1, nv = int(kv.size()) - pv - 1;
+        std::vector<Vec3> poles;
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j)
+                poles.emplace_back(greville(ku, i, pu), greville(kv, j, pv), height(i, j));
+        return std::make_shared<BSplineSurface>(pu, pv, ku, kv, nu, nv, poles);
+    };
+    const auto hidden = build(8, 4, knots(8, {0., .25, .75, 1.}), knots(4, {0., .125, .875, 1.}),
+        [](int i, int j) {
+            return i >= 8 && i <= 16 && j >= 4 && j <= 8
+                ? 32. * hiddenShapeU[i - 8] * hiddenShapeV[j - 4] : 0.;
+        });
+    const auto source = rectangularSplinePatch(hidden);
+    const auto sourceBefore = writeBodyBinary(source);
+    const auto target = build(1, 1, knots(1, {0., 1.}), knots(1, {0., 1.}), [](int, int) { return 2.; });
+    const auto options = wrapOptions();
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    constexpr double u = .25 + .5 * (3./8.), v = .5, witness = 45. / 131072.;
+    FK_CHECK_NEAR(hidden->point(u, v).z(), witness, 1e-15);
+    FK_CHECK(witness > options.tolerance);
+    for (double sample : {0., .125, .25, .5, .75, .875, 1.})
+        FK_CHECK_NEAR(hidden->point(.25 + .5 * sample, v).z(), 0., 1e-15);
+
+    auto history = sameIndexHistory(source, source);
+    const auto stamp = historyStamp(history);
+    double deviation = -123.;
+    bool rejected = false;
+    try {
+        (void)wrapBodyOnSurface(source, *target, options, &history, &deviation);
+    } catch (const std::domain_error &e) {
+        rejected = std::string(e.what()).find("budget continuo") != std::string::npos;
+    }
+    FK_CHECK(rejected && deviation == -123. && historyStamp(history) == stamp);
+    FK_CHECK(writeBodyBinary(source) == sourceBefore);
+
+    // The same biquadratic relief represented on two independent grids.
+    const auto parabola = [&](const std::vector<double> &k, int i, int degree) {
+        double square = 0.;
+        for (int a = 1; a <= degree; ++a)
+            for (int b = a + 1; b <= degree; ++b)
+                square += k[i + a] * k[i + b];
+        return greville(k, i, degree) - square / (degree * (degree - 1) / 2);
+    };
+    const std::vector<double> ku{0., 0., 0., .25, .75, 1., 1., 1.}, kv{0., 0., 0., .5, 1., 1., 1.};
+    const auto smooth = build(2, 2, ku, kv, [&](int i, int j) {
+        return parabola(ku, i, 2) * parabola(kv, j, 2) / 256.;
+    });
+    const auto outU = knots(3, {0., .5, 1.}), outV = knots(3, {0., .25, .75, 1.});
+    const auto exactImage = build(3, 3, outU, outV, [&](int i, int j) {
+        return 2. + parabola(outU, i, 3) * parabola(outV, j, 3) / 256.;
+    });
+    const auto flat = build(3, 3, outU, outV, [](int, int) { return 2.; });
+    const auto proof = [&](const BSplineSurface &input, const Surface &image, Interval ur, Interval vr) {
+        return detail::planarMappingResidualBound(input, *target, options, 1., 1., image, ur, vr, cap);
+    };
+    const auto valid = proof(*smooth, *exactImage, {.125, .875}, {.125, .875});
+    FK_CHECK(valid.status == detail::SurfaceMappingBoundStatus::Certified && valid.upperBound <= cap);
+    FK_CHECK(proof(*hidden, *flat, {0., 1.}, {0., 1.}).status == detail::SurfaceMappingBoundStatus::Failed);
+    const auto flatWindow = proof(*hidden, *flat, {0., .25}, {0., 1.});
+    FK_CHECK(flatWindow.status == detail::SurfaceMappingBoundStatus::Certified && flatWindow.upperBound <= cap);
+
+    const auto smoothBody = rectangularSplinePatch(smooth);
+    const auto result = wrapBodyOnSurface(smoothBody, *target, options, &history, &deviation);
+    FK_CHECK(result.isSheet() && checkBody(result, {true, true}).empty());
+    checkFaceOrigins(smoothBody, result, history);
+    const auto &fit = *result.face(result.faces().front()).surface;
+    const auto fitProof = proof(*smooth, fit, {0., 1.}, {0., 1.});
+    FK_CHECK(fitProof.status == detail::SurfaceMappingBoundStatus::Certified && fitProof.upperBound <= cap);
+    FK_CHECK(deviation >= fitProof.upperBound && deviation <= options.tolerance);
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceRelief) {
+    const auto knots = [](int degree, const std::vector<double> &breaks) {
+        std::vector<double> result{breaks.front()};
+        for (double k : breaks) result.insert(result.end(), degree, k);
+        result.push_back(breaks.back());
+        return result;
+    };
+    // These rational quartic rows have the exact affinely parameterized
+    // coordinate a+(b-a)t: H=(a+(b-a)t)W in Bernstein form.
+    static constexpr std::array<double, 5> weights{3., 6., 7., 6., 3.};
+    static constexpr std::array<double, 5> controls{0., .125, .5, .875, 1.};
+    const auto coordinate = [](const std::vector<double> &breaks, int pole) {
+        const int cell = std::min(pole / 4, int(breaks.size()) - 2);
+        const double a = breaks[cell], b = breaks[cell + 1];
+        return a + (b - a) * controls[pole - 4 * cell];
+    };
+    const auto target = BSplineSurface(1, 1, knots(1, {0., 1.}), knots(1, {0., 1.}), 2, 2,
+        {{0., 0., 2.}, {0., 1., 2.}, {1., 0., 2.}, {1., 1., 2.}});
+    const auto options = wrapOptions();
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    for (const std::vector<double> &vBreaks : {std::vector<double>{0., 1.}, std::vector<double>{0., .125, .875, 1.}}) {
+        const int vCells = int(vBreaks.size()) - 1, nv = 4 * vCells + 1, start = vCells == 1 ? 0 : 4;
+        // The U factor vanishes at the fit probes. The V factor is
+        // genuinely rational, with zero first derivatives at its ends.
+        const std::vector<double> uBreaks = vCells == 1 ? std::vector<double>{0., 1.}
+                                                       : std::vector<double>{0., .25, .75, 1.};
+        const auto ku = knots(8, uBreaks), kv = knots(4, vBreaks);
+        const int nu = int(ku.size()) - 9, startU = vCells == 1 ? 0 : 8;
+        std::vector<Vec3> poles;
+        std::vector<double> w;
+        for (int i = 0; i < nu; ++i) {
+            double x = 0.;
+            for (int k = 1; k <= 8; ++k) x += ku[i + k] / 8.;
+            for (int j = 0; j < nv; ++j) {
+                const double wt = weights[j % 4];
+                const double z = i >= startU && i <= startU + 8 && j >= start && j <= start + 4
+                    ? 192. * hiddenShapeU[i - startU] * hiddenShapeV[j - start] / wt : 0.;
+                poles.emplace_back(x, coordinate(vBreaks, j), z);
+                w.push_back(wt);
+            }
+        }
+        const auto hidden = std::make_shared<BSplineSurface>(8, 4, ku, kv, nu, nv, poles, w);
+        const auto source = rectangularSplinePatch(hidden);
+        const auto sourceBefore = writeBodyBinary(source);
+        const double u = vCells == 1 ? 3. / 8. : .25 + .5 * (3. / 8.);
+        constexpr double witness = 45. / 131072.;
+        FK_CHECK_NEAR(hidden->point(u, .5).z(), witness, 1e-15);
+        auto history = sameIndexHistory(source, source);
+        const auto stamp = historyStamp(history);
+        double deviation = -123.;
+        bool rejected = false;
+        try {
+            (void)wrapBodyOnSurface(source, target, options, &history, &deviation);
+        } catch (const std::domain_error &e) {
+            rejected = std::string(e.what()).find("budget continuo") != std::string::npos;
+        }
+        FK_CHECK(rejected && deviation == -123. && historyStamp(history) == stamp);
+        FK_CHECK(writeBodyBinary(source) == sourceBefore);
+    }
+
+    const std::vector<double> uBreaks{0., .25, .75, 1.}, vBreaks{0., .5, 1.};
+    const auto ku = knots(4, uBreaks), kv = knots(4, vBreaks);
+    std::vector<Vec3> poles;
+    std::vector<double> w;
+    for (int i = 0; i < 13; ++i) for (int j = 0; j < 9; ++j) {
+        const double x = coordinate(uBreaks, i), y = coordinate(vBreaks, j);
+        const double localRelief = j == 6 ? .001 / weights[2] : 0.;
+        poles.emplace_back(x, y, x * y / 256. + localRelief);
+        w.push_back(weights[i % 4] * weights[j % 4]);
+    }
+    const auto smooth = std::make_shared<BSplineSurface>(4, 4, ku, kv, 13, 9, poles, w);
+    const auto source = rectangularSplinePatch(smooth);
+    double deviation = -123.;
+    const auto result = wrapBodyOnSurface(source, target, options, nullptr, &deviation);
+    FK_CHECK(result.isSheet() && checkBody(result, {true, true}).empty());
+    const auto &fit = *result.face(result.faces().front()).surface;
+    const auto proof = detail::planarMappingResidualBound(*smooth, target, options, 1., 1., fit,
+        {0., 1.}, {0., 1.}, cap);
+    FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= cap);
+    FK_CHECK(deviation >= proof.upperBound && deviation <= options.tolerance);
+    // At V=.625 the local parameter of the second V span is 1/4.
+    // B_2=54/256 and W=1344/256 in the quartic Bernstein basis.
+    FK_CHECK_NEAR(fit.point(.375, .625).z(), 2. + .375 * .625 / 256. + .001 * 54. / 1344., cap);
+
+    std::vector<Vec3> targetPoles;
+    std::vector<double> targetWeights;
+    for (std::size_t i = 0; i < controls.size(); ++i)
+        for (double y : {0., 1.}) {
+            targetPoles.emplace_back(controls[i], y, 2.);
+            targetWeights.push_back(weights[i]);
+        }
+    const auto rationalTarget = BSplineSurface(4, 1, knots(4, {0., 1.}), knots(1, {0., 1.}),
+        5, 2, targetPoles, targetWeights);
+    const auto combined = detail::planarMappingResidualBound(*smooth, rationalTarget, options,
+        1., 1., fit, {.125, .875}, {.125, .875}, cap);
+    FK_CHECK(combined.status == detail::SurfaceMappingBoundStatus::Certified && combined.upperBound <= cap);
+
+    std::vector<Vec3> curvedPoles;
+    for (int i = 0; i < 3; ++i)
+        for (double y : {0., 1.})
+            curvedPoles.emplace_back(.5 * i, y, 2. + (i == 2 ? 1. / 512. : 0.));
+    const auto curvedTarget = BSplineSurface(2, 1, knots(2, {0., 1.}), knots(1, {0., 1.}),
+        3, 2, curvedPoles);
+    const auto curvedResult = wrapBodyOnSurface(source, curvedTarget, options, nullptr, &deviation);
+    FK_CHECK(curvedResult.isSheet() && checkBody(curvedResult, {true, true}).empty());
+    const auto &curvedFit = *curvedResult.face(curvedResult.faces().front()).surface;
+    const double x = .375, y = .625, height = x * y / 256. + .001 * 54. / 1344.;
+    const auto expected = Vec3(x, y, 2. + x * x / 512.) + height * normalized(Vec3(-x / 256., 0., 1.));
+    FK_CHECK(distance(curvedFit.point(x, y), expected) <= cap);
+    FK_CHECK(deviation >= 0. && deviation <= options.tolerance);
+
+    // The full projection detects the displaced non-Cartesian poles even
+    // when the source frame stays aligned and the old image is reused.
+    auto displaced = poles;
+    displaced[4 * 9 + 4][0] += .001;
+    const auto differentUV = BSplineSurface(4, 4, ku, kv, 13, 9, displaced, w);
+    FK_CHECK(detail::planarMappingResidualBound(differentUV, target, options, 1., 1., fit,
+        {0., 1.}, {0., 1.}, cap).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalSingleFaceInclinedRationalSourceRelief) {
+    const auto knots = [](int degree, std::initializer_list<double> breaks) {
+        std::vector<double> result{*breaks.begin()};
+        for (double k : breaks) result.insert(result.end(), degree, k);
+        result.push_back(*(breaks.end() - 1));
+        return result;
+    };
+    auto options = wrapOptions();
+    options.sourcePlane = Frame3(Vec3(.25, -.125, .0625), Vec3(.25, .125, 1.), Vec3(1., 0., -.25));
+    options.angle = .18;
+    options.shift = {.125, -.25};
+    options.normalOffset = .05;
+    const auto kt = knots(1, {-2., .5, 2.});
+    std::vector<Vec3> tp;
+    for (double u : {-2., .5, 2.}) for (double v : {-2., .5, 2.}) tp.emplace_back(u, v, 2.);
+    const auto target = BSplineSurface(1, 1, kt, kt, 3, 3, tp);
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    const auto expectedOnPlane = [&](const Vec3 &p) {
+        const Vec3 q = options.sourcePlane.toLocal(p);
+        const double c = std::cos(options.angle), s = std::sin(options.angle);
+        return Vec3(c * q.x() - s * q.y() + options.shift.x(), s * q.x() + c * q.y() + options.shift.y(),
+                    2. + q.z() + options.normalOffset);
+    };
+    const auto ku = knots(8, {0., .25, .75, 1.}), kv = knots(4, {0., .125, .875, 1.});
+    const std::array<double, 4> weights{3., 6., 7., 6.};
+    const std::array<double, 5> controls{0., .125, .5, .875, 1.};
+    const std::array<double, 4> vBreaks{0., .125, .875, 1.};
+    std::vector<Vec3> poles;
+    std::vector<double> w;
+    for (int i = 0; i < 25; ++i) {
+        double x = 0.;
+        for (int k = 1; k <= 8; ++k) x += ku[i + k] / 8.;
+        for (int j = 0; j < 13; ++j) {
+            const int cell = std::min(j / 4, 2);
+            const double y = vBreaks[cell] + (vBreaks[cell + 1] - vBreaks[cell]) * controls[j - 4 * cell];
+            const double wt = weights[j % 4];
+            const double z = i >= 8 && i <= 16 && j >= 4 && j <= 8
+                ? 192. * hiddenShapeU[i - 8] * hiddenShapeV[j - 4] / wt : 0.;
+            poles.emplace_back(x, y, z);
+            w.push_back(wt);
+        }
+    }
+    const auto hidden = std::make_shared<BSplineSurface>(8, 4, ku, kv, 25, 13, poles, w);
+    const auto source = rectangularSplinePatch(hidden);
+    const auto before = writeBodyBinary(source);
+    constexpr double u = .25 + .5 * (3. / 8.), v = .5, z = 45. / 131072.;
+    const Vec3 witness = expectedOnPlane({u, v, z});
+    const Vec3 flat = expectedOnPlane({u, v, 0.});
+    FK_CHECK(distance(hidden->point(u, v), Vec3(u, v, z)) <= 1e-15);
+    FK_CHECK(std::abs(witness.x() - flat.x()) > 1e-5 && std::abs(witness.y() - flat.y()) > 1e-5);
+    auto history = sameIndexHistory(source, source);
+    const auto stamp = historyStamp(history);
+    double deviation = -123.;
+    bool rejected = false;
+    try {
+        const auto wrong = wrapBodyOnSurface(source, target, options, &history, &deviation);
+        const auto &fit = *wrong.face(wrong.faces().front()).surface;
+        FK_CHECK(distance(fit.point(u, v), witness) <= cap);
+    } catch (const std::domain_error &e) {
+        rejected = std::string(e.what()).find("budget continuo") != std::string::npos;
+    }
+    FK_CHECK(rejected && deviation == -123. && historyStamp(history) == stamp);
+    FK_CHECK(writeBodyBinary(source) == before);
+
+    // Keep all source spans and weights, but use a rational relief that the
+    // bicubic fit can resolve. The plane target crosses an internal knot in
+    // both projected coordinates.
+    for (int i = 0; i < 25; ++i) for (int j = 0; j < 13; ++j) {
+        auto &p = poles[i * 13 + j];
+        p[2] = p.x() * p.y() / 4096. + (j == 6 ? 1e-4 / weights[2] : 0.);
+    }
+    const auto smooth = std::make_shared<BSplineSurface>(8, 4, ku, kv, 25, 13, poles, w);
+    const auto smoothBody = rectangularSplinePatch(smooth);
+    const auto result = wrapBodyOnSurface(smoothBody, target, options, &history, &deviation);
+    FK_CHECK(result.isSheet() && checkBody(result, {true, true}).empty());
+    checkFaceOrigins(smoothBody, result, history);
+    const auto &fit = *result.face(result.faces().front()).surface;
+    FK_CHECK(distance(fit.point(u, v), expectedOnPlane({u, v, u * v / 4096. + 1e-4 / 16.})) <= cap);
+    const auto proof = detail::planarMappingResidualBound(*smooth, target, options, 1., 1., fit,
+        {.125, .875}, {.1875, .8125}, cap);
+    FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= cap);
+    FK_CHECK(deviation > 0. && deviation <= options.tolerance);
+
+    // The next source has X different from its spline parameter. Use the
+    // original homogeneous control net for the forward projection.
+    const auto k1 = knots(1, {0., 1.});
+    constexpr double midWeight = 1. + 1. / 64., lastVWeight = 1. + 1. / 32., midRelief = .01;
+    const auto nonCartesian = std::make_shared<BSplineSurface>(2, 1, knots(2, {0., 1.}), k1, 3, 2,
+        std::vector<Vec3>{{0.,0.,0.}, {0.,1.,0.}, {.5,0.,midRelief / midWeight},
+                          {.5,1.,midRelief / midWeight}, {1.,0.,0.}, {1.,1.,0.}},
+        std::vector<double>{1., lastVWeight, midWeight, midWeight * lastVWeight, 1., lastVWeight});
+    const auto nonCartesianBody = rectangularSplinePatch(nonCartesian);
+    constexpr double a = 3. / 8., b = 5. / 8.;
+    constexpr double b1 = 2. * a * (1. - a), den = 1. + b1 * (midWeight - 1.);
+    const Vec3 p((.5 * b1 * midWeight + a * a) / den, b * lastVWeight / (1. - b + b * lastVWeight),
+                 b1 * midRelief / den);
+    FK_CHECK(distance(nonCartesian->point(a, b), p) <= 1e-15);
+    const Vec3 q = expectedOnPlane(p);
+    constexpr double curvature = 1. / 1024.;
+    const auto k2 = knots(2, {-2., 2.}), kr = knots(1, {-2., 2.});
+    std::vector<Vec3> curvedPoles;
+    for (int i : {-1, 0, 1}) for (double y : {-2., 2.})
+        curvedPoles.emplace_back(2. * i, y, 2. + (i ? 4. : -4.) * curvature);
+    const auto curved = BSplineSurface(2, 1, k2, kr, 3, 2, curvedPoles);
+    const auto curvedBody = wrapBodyOnSurface(nonCartesianBody, curved, options, nullptr, &deviation);
+    FK_CHECK(curvedBody.isSheet() && checkBody(curvedBody, {true, true}).empty());
+    const Vec3 curving = Vec3(q.x(), q.y(), 2. + curvature * q.x() * q.x())
+        + (q.z() - 2.) * normalized(Vec3(-2. * curvature * q.x(), 0., 1.));
+    FK_CHECK(distance(curvedBody.face(curvedBody.faces().front()).surface->point(a, b), curving) <= cap);
+
+    constexpr double endWeight = 1. + 1. / 1024.;
+    const auto rationalTarget = BSplineSurface(1, 1, kr, kr, 2, 2,
+        {{-2.,-2.,2.}, {-2.,2.,2.}, {2.,-2.,2.}, {2.,2.,2.}}, {1., 1., endWeight, endWeight});
+    const auto rationalBody = wrapBodyOnSurface(nonCartesianBody, rationalTarget, options, nullptr, &deviation);
+    FK_CHECK(rationalBody.isSheet() && checkBody(rationalBody, {true, true}).empty());
+    constexpr double centerWeight = .5 * (1. + endWeight);
+    const double t = .5 + .25 * q.x() * centerWeight * centerWeight / endWeight;
+    const double x = (2. * endWeight * t - 2. * (1. - t)) / (1. - t + endWeight * t);
+    FK_CHECK(distance(rationalBody.face(rationalBody.faces().front()).surface->point(a, b),
+                      Vec3(x, q.y(), q.z())) <= cap);
+}
+
+FK_TEST(MappingGlobalSingleFaceInclinedPolynomialSpans) {
+    const auto knots = [](int degree, const std::vector<double> &breaks) {
+        std::vector<double> result{breaks.front()};
+        for (double k : breaks) result.insert(result.end(), degree, k);
+        result.push_back(breaks.back());
+        return result;
+    };
+    const auto greville = [](const std::vector<double> &k, std::size_t i, int degree) {
+        double sum = 0.;
+        for (int j = 1; j <= degree; ++j) sum += k[i + j];
+        return sum / degree;
+    };
+    const auto build = [&](int pu, int pv, const std::vector<double> &ku, const std::vector<double> &kv,
+                           const auto &height) {
+        const int nu = int(ku.size()) - pu - 1, nv = int(kv.size()) - pv - 1;
+        std::vector<Vec3> poles;
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j)
+                poles.emplace_back(greville(ku, i, pu), greville(kv, j, pv), height(i, j));
+        return std::make_shared<BSplineSurface>(pu, pv, ku, kv, nu, nv, poles);
+    };
+    const auto hidden = build(8, 4, knots(8, {0., .25, .75, 1.}), knots(4, {0., .125, .875, 1.}),
+        [](int i, int j) {
+            return i >= 8 && i <= 16 && j >= 4 && j <= 8
+                ? 32. * hiddenShapeU[i - 8] * hiddenShapeV[j - 4] : 0.;
+        });
+    const auto source = rectangularSplinePatch(hidden);
+    const auto sourceBefore = writeBodyBinary(source);
+    const auto target = build(1, 1, knots(1, {-2., .5, 2.}), knots(1, {-2., .5, 2.}), [](int, int) { return 2.; });
+    auto options = wrapOptions();
+    options.sourcePlane = Frame3(Vec3(.25, -.125, .0625), Vec3(.25, .125, 1.), Vec3(1., 0., -.25));
+    options.angle = .18;
+    options.shift = {.125, -.25};
+    options.normalOffset = .05;
+    const auto mappedPoint = [&](Vec3 p) {
+        const auto q = options.sourcePlane.toLocal(p);
+        const double c = std::cos(options.angle), s = std::sin(options.angle);
+        return Vec3(c * q.x() - s * q.y() + options.shift.x(), s * q.x() + c * q.y() + options.shift.y(),
+                    2. + q.z() + options.normalOffset);
+    };
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    constexpr double u = .25 + .5 * (3./8.), v = .5, witness = 45. / 131072.;
+    FK_CHECK_NEAR(hidden->point(u, v).z(), witness, 1e-15);
+    FK_CHECK(witness > options.tolerance);
+    for (double sample : {0., .125, .25, .5, .75, .875, 1.})
+        FK_CHECK_NEAR(hidden->point(.25 + .5 * sample, v).z(), 0., 1e-15);
+
+    auto history = sameIndexHistory(source, source);
+    const auto stamp = historyStamp(history);
+    double deviation = -123.;
+    bool rejected = false;
+    try {
+        (void)wrapBodyOnSurface(source, *target, options, &history, &deviation);
+    } catch (const std::domain_error &e) {
+        rejected = std::string(e.what()).find("budget continuo") != std::string::npos;
+    }
+    FK_CHECK(rejected && deviation == -123. && historyStamp(history) == stamp);
+    FK_CHECK(writeBodyBinary(source) == sourceBefore);
+
+    // The same biquadratic relief represented on two independent grids.
+    const auto parabola = [&](const std::vector<double> &k, int i, int degree) {
+        double square = 0.;
+        for (int a = 1; a <= degree; ++a)
+            for (int b = a + 1; b <= degree; ++b)
+                square += k[i + a] * k[i + b];
+        return greville(k, i, degree) - square / (degree * (degree - 1) / 2);
+    };
+    const std::vector<double> ku{0., 0., 0., .25, .75, 1., 1., 1.}, kv{0., 0., 0., .5, 1., 1., 1.};
+    const auto smooth = build(2, 2, ku, kv, [&](int i, int j) {
+        return parabola(ku, i, 2) * parabola(kv, j, 2) / 256.;
+    });
+    const auto proof = [&](const BSplineSurface &input, const Surface &image, Interval ur, Interval vr) {
+        return detail::planarMappingResidualBound(input, *target, options, 1., 1., image, ur, vr, cap);
+    };
+    const auto exact = mappedPoint({u, v, witness});
+    const auto missing = mappedPoint({u, v, 0.});
+    FK_CHECK(std::abs(exact.x() - missing.x()) > 1e-5 && std::abs(exact.y() - missing.y()) > 1e-5);
+
+    const auto smoothBody = rectangularSplinePatch(smooth);
+    const auto result = wrapBodyOnSurface(smoothBody, *target, options, &history, &deviation);
+    FK_CHECK(result.isSheet() && checkBody(result, {true, true}).empty());
+    checkFaceOrigins(smoothBody, result, history);
+    const auto &fit = *result.face(result.faces().front()).surface;
+    const auto fitProof = proof(*smooth, fit, {0., 1.}, {0., 1.});
+    FK_CHECK(fitProof.status == detail::SurfaceMappingBoundStatus::Certified && fitProof.upperBound <= cap);
+    FK_CHECK(deviation >= fitProof.upperBound && deviation <= options.tolerance);
+    const auto witnessPoint = mappedPoint({u, v, u * (1. - u) * v * (1. - v) / 256.});
+    FK_CHECK(distance(fit.point(u, v), witnessPoint) <= cap);
+}
+
+namespace {
+constexpr double probeU = 3. / 8.;
+constexpr double probeV = 5. / 8.;
+
+std::shared_ptr<BSplineSurface> nonCartesianSource(double middleWeight = 1., double farVWeight = 1.) {
+    auto weights = middleWeight == 1. && farVWeight == 1. ? std::vector<double>{}
+        : std::vector<double>{1., farVWeight, middleWeight, middleWeight * farVWeight, 1., farVWeight};
+    return std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 1., 1., 1.}, std::vector<double>{0., 0., 1., 1.}, 3, 2,
+        std::vector<Vec3>{{0.,0.,0.}, {0.,.06,0.}, {.043,0.,.002}, {.043,.06,.002}, {.08,0.,0.}, {.08,.06,0.}},
+        std::move(weights));
+}
+
+Vec3 nonCartesianProbe(double middleWeight = 1., double farVWeight = 1.) {
+    const double b = 2. * probeU * (1. - probeU) * middleWeight;
+    const double w = (1. - probeU) * (1. - probeU) + b + probeU * probeU;
+    const double y = .06 * probeV * farVWeight / (1. - probeV + probeV * farVWeight);
+    return {(.043 * b + .08 * probeU * probeU) / w, y, .002 * b / w};
+}
+
+SurfaceWrapOptions inclinedWrapOptions() {
+    auto options = wrapOptions();
+    options.sourcePlane = Frame3({}, Vec3(.1, .07, 1.), Vec3(1., 0., -.1));
+    options.angle = .21;
+    return options;
+}
+
+Vec3 projectedProbe(const SurfaceWrapOptions &options, const Vec3 &p, double scaleU = 1., double scaleV = 1.) {
+    const auto local = options.sourcePlane.toLocal(p);
+    const double c = std::cos(options.angle), s = std::sin(options.angle);
+    return {options.anchor.x() + (c * local.x() - s * local.y()) / scaleU,
+            options.anchor.y() + (s * local.x() + c * local.y()) / scaleV, local.z() + options.normalOffset};
+}
+
+void checkSingleFaceSourceWrap(const std::shared_ptr<BSplineSurface> &input, const Surface &target,
+                               const SurfaceWrapOptions &options, const Vec3 &expected,
+                               double scaleU = 1., double scaleV = 1.) {
+    const auto source = rectangularSplinePatch(input);
+    const double cap = .2 * std::min(options.tolerance, linearResolution());
+    double deviation = -123.;
+    const auto mapped = wrapBodyOnSurface(source, target, options, nullptr, &deviation);
+    FK_CHECK(mapped.isSheet() && checkBody(mapped, {true, true}).empty());
+    const auto &fit = *mapped.face(mapped.faces().front()).surface;
+    FK_CHECK(distance(fit.point(probeU, probeV), expected) <= cap);
+    const auto proof = detail::planarMappingResidualBound(*input, target, options, scaleU, scaleV, fit,
+        {.125, .875}, {.25, .875}, cap);
+    FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound <= cap);
+    FK_CHECK(deviation >= 0. && deviation <= options.tolerance);
+}
+
+BSplineSurface planeSplineTarget() {
+    const std::vector<double> k{-1., -1., 1., 1.};
+    return BSplineSurface(1, 1, k, k, 2, 2, {{-1.,-1.,2.}, {-1.,1.,2.}, {1.,-1.,2.}, {1.,1.,2.}});
+}
+}
+
+FK_TEST(MappingGlobalSingleFaceNonCartesianAlignedSource) {
+    const auto options = wrapOptions();
+    for (double middleWeight : {1., 1. + 1. / 32.}) {
+        const auto predicted = nonCartesianProbe(middleWeight);
+        const auto input = nonCartesianSource(middleWeight);
+        FK_CHECK(std::abs(predicted.x() - probeU) > .1);
+        checkSingleFaceSourceWrap(input, planeSplineTarget(), options, predicted + Vec3(0., 0., 2.));
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceInstancedSource) {
+    const auto options = inclinedWrapOptions();
+    constexpr double scale = 1.5;
+    const auto placement = Transform3::translation(Vec3(.01, .03, .05))
+        * Transform3::rotation({}, Vec3(0., 0., 1.), .23)
+        * Transform3::scaling({}, scale)
+        * Transform3::reflection({}, Vec3(0., 1., 0.));
+    for (double middleWeight : {1., 1. + 1. / 32.}) {
+        const auto input = std::make_shared<BSplineSurface>(nonCartesianSource(middleWeight), placement);
+        const auto q = projectedProbe(options, placement.applyToPoint(nonCartesianProbe(middleWeight)));
+        checkSingleFaceSourceWrap(input, planeSplineTarget(), options, q + Vec3(0., 0., 2.));
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceOntoAnalyticPlane) {
+    const auto options = inclinedWrapOptions();
+    const Frame3 frame(Vec3(3., 4., 5.), Vec3(0., .6, .8), Vec3(1., 0., 0.));
+    const Plane target(frame);
+    for (double middleWeight : {1., 1. + 1. / 32.}) {
+        const auto q = projectedProbe(options, nonCartesianProbe(middleWeight));
+        checkSingleFaceSourceWrap(nonCartesianSource(middleWeight), target, options, frame.toGlobal(q));
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceAcrossCylinderSeam) {
+    constexpr double radius = 32.;
+    auto options = inclinedWrapOptions();
+    options.anchor = {kTwoPi - .0005, 0.};
+    const CylindricalSurface target(Frame3(), radius);
+    const auto q = projectedProbe(options, nonCartesianProbe(), radius);
+    FK_CHECK(q.x() > kTwoPi);
+    const Vec3 expected((radius + q.z()) * std::cos(q.x()), (radius + q.z()) * std::sin(q.x()), q.y());
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, radius);
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceOntoSplineExtrusion) {
+    auto options = inclinedWrapOptions();
+    const BSplineCurve<3> curve(2, {-1., -1., -1., 1., 1., 1.},
+        {{-1. + 1. / 16., 0., 2.}, {-1. / 16., 0., 2.}, {1. + 1. / 16., 0., 2.}});
+    const double seam = 1. / 32.;
+    const ExtrusionSurface target(std::make_shared<BSplineCurve<3>>(curve.insertKnot(seam)), Vec3(0., 1., 0.));
+    const auto q = projectedProbe(options, nonCartesianProbe());
+    const auto edge = projectedProbe(options, nonCartesianSource()->point(1., probeV));
+    FK_CHECK(q.x() < seam && edge.x() > seam);
+    const Vec3 expected(q.x() + q.x() * q.x() / 16., q.y(), 2. + q.z());
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected);
+}
+
+namespace {
+Vec3 radialDirection(double angle) {
+    return {std::cos(angle), std::sin(angle), 0.};
+}
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceOntoCone) {
+    constexpr double radius = 48., inclination = .22;
+    const ConicalSurface target(Frame3(), inclination, radius);
+    const double sinAngle = std::sin(inclination), cosAngle = std::cos(inclination);
+    const Vec3 axis(0., 0., 1.);
+    for (double v : {.3, -(radius + 32.) / sinAngle}) {
+        auto options = inclinedWrapOptions();
+        options.anchor = {kTwoPi - .00035, v};
+        const double scaleU = std::abs(radius + v * sinAngle);
+        const auto q = projectedProbe(options, nonCartesianProbe(), scaleU);
+        const double rho = radius + q.y() * sinAngle;
+        const auto radial = radialDirection(q.x());
+        const auto normal = (rho > 0. ? 1. : -1.) * (cosAngle * radial - sinAngle * axis);
+        const auto expected = rho * radial + q.y() * cosAngle * axis + q.z() * normal;
+        checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, scaleU);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceOntoSphere) {
+    constexpr double radius = 64.;
+    auto options = inclinedWrapOptions();
+    options.anchor = {.6, .24};
+    const SphericalSurface target(Frame3(), radius);
+    const double scaleU = radius * std::cos(options.anchor.y());
+    const auto q = projectedProbe(options, nonCartesianProbe(), scaleU, radius);
+    const auto expected = (radius + q.z()) * (std::cos(q.y()) * radialDirection(q.x())
+        + Vec3(0., 0., std::sin(q.y())));
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, scaleU, radius);
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceAcrossBothTorusSeams) {
+    constexpr double major = 96., minor = 64.;
+    auto options = inclinedWrapOptions();
+    options.anchor = {-.0001, -.00025};
+    const ToroidalSurface target(Frame3(), major, minor);
+    const double scaleU = major + minor * std::cos(options.anchor.y());
+    const auto q = projectedProbe(options, nonCartesianProbe(), scaleU, minor);
+    FK_CHECK(options.anchor.x() < 0. && q.x() > 0. && options.anchor.y() < 0. && q.y() > 0.);
+    const double rho = minor + q.z();
+    const auto expected = (major + rho * std::cos(q.y())) * radialDirection(q.x())
+        + Vec3(0., 0., rho * std::sin(q.y()));
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, scaleU, minor);
+}
+
+FK_TEST(MappingGlobalSingleFaceTorusPhaseNearTwoPi) {
+    constexpr double major = 96., minor = 64.;
+    auto options = inclinedWrapOptions();
+    options.anchor = {kTwoPi - .0001, kTwoPi - .00025};
+    const ToroidalSurface target(Frame3(), major, minor);
+    const double scaleU = major + minor * std::cos(options.anchor.y());
+    const auto q = projectedProbe(options, nonCartesianProbe(), scaleU, minor);
+    FK_CHECK(options.anchor.x() < kTwoPi && q.x() > kTwoPi && options.anchor.y() < kTwoPi && q.y() > kTwoPi);
+    const double rho = minor + q.z();
+    const auto expected = (major + rho * std::cos(q.y())) * radialDirection(q.x())
+        + Vec3(0., 0., rho * std::sin(q.y()));
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, scaleU, minor);
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceOntoLineRevolution) {
+    constexpr double radius = 48., slope = .125;
+    const Vec3 axis(0., 0., 1.);
+    const auto line = std::make_shared<Line<3>>(Vec3(radius, 0., .2), Vec3(slope, 0., 1.));
+    const RevolutionSurface target(line, {}, axis);
+    auto options = inclinedWrapOptions();
+    options.anchor = {.8, .25};
+    const double length = std::sqrt(1. + slope * slope);
+    const double scaleU = radius + options.anchor.y() * slope / length;
+    const auto q = projectedProbe(options, nonCartesianProbe(), scaleU);
+    const auto radial = radialDirection(q.x());
+    const auto expected = (radius + q.y() * slope / length) * radial + (.2 + q.y() / length) * axis
+        + (q.z() / length) * (radial - slope * axis);
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, scaleU);
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceOntoTrimmedEllipticRevolution) {
+    constexpr double middle = 72., radialRadius = 48., axialRadius = 12.;
+    const Vec3 axis(0., 0., 1.);
+    const auto ellipse = std::make_shared<Ellipse<3>>(Vec3(middle, 0., 1.), Vec3(1., 0., 0.), axis, radialRadius, axialRadius);
+    const auto arc = std::make_shared<TrimmedCurve<3>>(ellipse, .25, 1.4);
+    const RevolutionSurface target(arc, {}, axis);
+    auto options = inclinedWrapOptions();
+    options.anchor = {.3, .6};
+    const auto r = [](double v) { return middle + radialRadius * std::cos(v); };
+    const auto dr = [](double v) { return -radialRadius * std::sin(v); };
+    const auto dz = [](double v) { return axialRadius * std::cos(v); };
+    const double scaleU = r(options.anchor.y());
+    const double scaleV = std::hypot(dr(options.anchor.y()), dz(options.anchor.y()));
+    const auto q = projectedProbe(options, nonCartesianProbe(), scaleU, scaleV);
+    const auto radial = radialDirection(q.x());
+    const auto expected = r(q.y()) * radial + (1. + axialRadius * std::sin(q.y())) * axis
+        + q.z() * normalized(dz(q.y()) * radial - dr(q.y()) * axis);
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, scaleU, scaleV);
+}
+
+FK_TEST(MappingGlobalSingleFaceSplineSourceAcrossRevolvedMeridianKnot) {
+    constexpr double radius = 50., curvature = 1. / 16., knot = 1. / 32.;
+    const BSplineCurve<3> meridian(2, {-1., -1., -1., 1., 1., 1.},
+        {{radius + curvature, 0., -1.}, {radius - curvature, 0., 0.}, {radius + curvature, 0., 1.}});
+    const Vec3 axis(0., 0., 1.);
+    const RevolutionSurface target(std::make_shared<BSplineCurve<3>>(meridian.insertKnot(knot)), {}, axis);
+    const auto options = inclinedWrapOptions();
+    const auto q = projectedProbe(options, nonCartesianProbe(), radius);
+    FK_CHECK(q.y() > knot && options.anchor.y() < knot);
+    const auto radial = radialDirection(q.x());
+    const auto expected = (radius + curvature * q.y() * q.y()) * radial + q.y() * axis
+        + q.z() * normalized(radial - 2. * curvature * q.y() * axis);
+    checkSingleFaceSourceWrap(nonCartesianSource(), target, options, expected, radius);
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOntoSplineExtrusion) {
+    const auto options = inclinedWrapOptions();
+    constexpr double sourceWeight = 1. + 1. / 32., bend = 1. / 1024., knot = 1. / 32.;
+    const std::vector<Vec3> poles{{-1. + 1. / 16., 0., 2. + bend}, {-1. / 16., 0., 2. - bend},
+                                 {1. + 1. / 16., 0., 2. + bend}};
+    for (double middle : {1., 1. + 1. / 64.}) {
+        const auto weights = middle == 1. ? std::vector<double>{} : std::vector<double>{1., middle, 1.};
+        const BSplineCurve<3> curve(2, {-1., -1., -1., 1., 1., 1.}, poles, weights);
+        const ExtrusionSurface target(std::make_shared<BSplineCurve<3>>(curve.insertKnot(knot)), Vec3(0., 1., 0.));
+        const auto input = nonCartesianSource(sourceWeight);
+        const double scaleU = 2. / (1. + middle);
+        const auto q = projectedProbe(options, nonCartesianProbe(sourceWeight), scaleU);
+        FK_CHECK(q.x() < knot && projectedProbe(options, input->point(1., probeV), scaleU).x() > knot);
+        const double t = .5 * (1. + q.x()), mt = 1. - t;
+        const std::array<double, 3> terms{mt * mt, 2. * middle * t * mt, t * t};
+        const std::array<double, 3> slopes{-mt, middle * (1. - 2. * t), t};
+        double w = 0., dw = 0.;
+        Vec3 position, tangent;
+        for (int k = 0; k < 3; ++k) {
+            w += terms[k];
+            dw += slopes[k];
+            position += terms[k] * poles[k];
+            tangent += slopes[k] * poles[k];
+        }
+        position = position / w;
+        tangent = (tangent - dw * position) / w;
+        const auto expected = position + Vec3(0., q.y(), 0.)
+            + q.z() * normalized(Vec3(-tangent.z(), 0., tangent.x()));
+        checkSingleFaceSourceWrap(input, target, options, expected, scaleU);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceAcrossCylinderSeam) {
+    constexpr double radius = 32., middleWeight = 1. + 1. / 32.;
+    const CylindricalSurface target(Frame3(), radius);
+    const auto source = nonCartesianSource(middleWeight);
+    for (double seam : {0., kTwoPi}) {
+        auto options = inclinedWrapOptions();
+        options.anchor = {seam - .0005, 0.};
+        const auto q = projectedProbe(options, nonCartesianProbe(middleWeight), radius);
+        FK_CHECK(options.anchor.x() < seam && q.x() > seam);
+        const auto expected = (radius + q.z()) * radialDirection(q.x()) + Vec3(0., 0., q.y());
+        checkSingleFaceSourceWrap(source, target, options, expected, radius);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOnReflectedEllipticExtrusion) {
+    constexpr double middleWeight = 1. + 1. / 32., farVWeight = 1. + 1. / 16.;
+    constexpr double major = 18., minor = 11., first = .35, last = first + kTwoPi;
+    const auto ellipse = std::make_shared<Ellipse<3>>(Vec3{}, Vec3(1., 0., 0.), Vec3(0., 1., 0.), major, minor);
+    const auto placement = Transform3::translation(Vec3(1., -2., 0.))
+        * Transform3::reflection({}, Vec3(1., 0., 0.));
+    const auto reflected = std::make_shared<TransformedCurve>(ellipse, placement);
+    const auto closed = std::make_shared<TrimmedCurve<3>>(reflected, first, last);
+    const Vec3 direction = normalized(Vec3(0., .15, 1.));
+    const ExtrusionSurface target(closed, direction);
+    FK_CHECK(target.isUPeriodic() && target.uDomain().lo == first && target.uDomain().hi == last);
+    const auto source = nonCartesianSource(middleWeight, farVWeight);
+    auto options = inclinedWrapOptions();
+    options.anchor = {last - .0005, 0.};
+    const auto p = nonCartesianProbe(middleWeight, farVWeight);
+    const auto tangent = [](double u) { return Vec3(major * std::sin(u), minor * std::cos(u), 0.); };
+    const double scaleU = norm(tangent(options.anchor.x()));
+    const auto q = projectedProbe(options, p, scaleU);
+    FK_CHECK(options.anchor.x() < last && q.x() > last);
+    const double u = q.x() - (last - first);
+    const Vec3 position(1. - major * std::cos(u), -2. + minor * std::sin(u), 0.);
+    const auto expected = position + q.y() * direction + q.z() * normalized(cross(tangent(u), direction));
+    checkSingleFaceSourceWrap(source, target, options, expected, scaleU);
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOnBothConeNappes) {
+    constexpr double radius = 48., inclination = .22, middleWeight = 1. + 1. / 32.;
+    const ConicalSurface target(Frame3(), inclination, radius);
+    const auto source = nonCartesianSource(middleWeight);
+    const auto position = nonCartesianProbe(middleWeight);
+    const double sinAngle = std::sin(inclination), cosAngle = std::cos(inclination);
+    const Vec3 axis(0., 0., 1.);
+    for (double v : {.3, -(radius + 32.) / sinAngle}) {
+        auto options = inclinedWrapOptions();
+        options.anchor = {kTwoPi - .00035, v};
+        const double scaleU = std::abs(radius + v * sinAngle);
+        const auto q = projectedProbe(options, position, scaleU);
+        const double rho = radius + q.y() * sinAngle;
+        const auto radial = radialDirection(q.x());
+        const auto normal = (rho > 0. ? 1. : -1.) * (cosAngle * radial - sinAngle * axis);
+        const auto expected = rho * radial + q.y() * cosAngle * axis + q.z() * normal;
+        checkSingleFaceSourceWrap(source, target, options, expected, scaleU);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOntoSphere) {
+    constexpr double radius = 64., middleWeight = 1. + 1. / 32., farVWeight = 1. + 1. / 16.;
+    auto options = inclinedWrapOptions();
+    options.anchor = {.6, .24};
+    const SphericalSurface target(Frame3(), radius);
+    const auto source = nonCartesianSource(middleWeight, farVWeight);
+    const double scaleU = radius * std::cos(options.anchor.y());
+    const auto q = projectedProbe(options, nonCartesianProbe(middleWeight, farVWeight), scaleU, radius);
+    const auto expected = (radius + q.z()) * (std::cos(q.y()) * radialDirection(q.x())
+        + Vec3(0., 0., std::sin(q.y())));
+    checkSingleFaceSourceWrap(source, target, options, expected, scaleU, radius);
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceAcrossBothTorusSeams) {
+    constexpr double major = 96., minor = 64., middleWeight = 1. + 1. / 32., farVWeight = 1. + 1. / 16.;
+    const auto source = nonCartesianSource(middleWeight, farVWeight);
+    const auto position = nonCartesianProbe(middleWeight, farVWeight);
+    const ToroidalSurface target(Frame3(), major, minor);
+    for (double seam : {0., kTwoPi}) {
+        auto options = inclinedWrapOptions();
+        options.anchor = {seam - .0001, seam - .00025};
+        const double scaleU = major + minor * std::cos(options.anchor.y());
+        const auto q = projectedProbe(options, position, scaleU, minor);
+        FK_CHECK(options.anchor.x() < seam && q.x() > seam && options.anchor.y() < seam && q.y() > seam);
+        const double rho = minor + q.z();
+        const auto expected = (major + rho * std::cos(q.y())) * radialDirection(q.x())
+            + Vec3(0., 0., rho * std::sin(q.y()));
+        checkSingleFaceSourceWrap(source, target, options, expected, scaleU, minor);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOntoSpindleTorusInnerBranch) {
+    constexpr double major = 16., minor = 64., middleWeight = 1. + 1. / 32.;
+    auto options = inclinedWrapOptions();
+    options.anchor = {kTwoPi - .00035, .5 * kTwoPi - .00025};
+    const auto source = nonCartesianSource(middleWeight);
+    const ToroidalSurface target(Frame3(), major, minor);
+    const double scaleU = -(major + minor * std::cos(options.anchor.y()));
+    const auto q = projectedProbe(options, nonCartesianProbe(middleWeight), scaleU, minor);
+    FK_CHECK(major + minor * std::cos(q.y()) < 0.);
+    const double rho = minor - q.z();
+    const auto expected = (major + rho * std::cos(q.y())) * radialDirection(q.x())
+        + Vec3(0., 0., rho * std::sin(q.y()));
+    checkSingleFaceSourceWrap(source, target, options, expected, scaleU, minor);
+}
+
+namespace {
+const std::vector<Vec3> rationalMeridianSourcePoles{{0., 0., 0.}, {0., .06, .001},
+                                                   {.08, 0., .002}, {.08, .06, -.001}};
+const std::vector<double> rationalMeridianSourceWeights{1., 1. + 1. / 16., 1. + 1. / 32., 1. + 1. / 8.};
+
+std::shared_ptr<BSplineSurface> rationalMeridianSource() {
+    const std::vector<double> knots{0., 0., 1., 1.};
+    return std::make_shared<BSplineSurface>(1, 1, knots, knots, 2, 2,
+        rationalMeridianSourcePoles, rationalMeridianSourceWeights);
+}
+
+Vec3 rationalMeridianProbe() {
+    const std::array<double, 4> basis{(1. - probeU) * (1. - probeV), (1. - probeU) * probeV,
+                                      probeU * (1. - probeV), probeU * probeV};
+    Vec3 numerator;
+    double denominator = 0.;
+    for (std::size_t i = 0; i < basis.size(); ++i) {
+        const double w = basis[i] * rationalMeridianSourceWeights[i];
+        numerator += w * rationalMeridianSourcePoles[i];
+        denominator += w;
+    }
+    return numerator / denominator;
+}
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOntoLineRevolution) {
+    constexpr double radius = 48., slope = .125, middleWeight = 1. + 1. / 32.;
+    const Vec3 axis(0., 0., 1.);
+    const auto line = std::make_shared<Line<3>>(Vec3(radius, 0., .2), Vec3(slope, 0., 1.));
+    const RevolutionSurface target(line, {}, axis);
+    auto options = inclinedWrapOptions();
+    options.anchor = {kTwoPi - .00035, .25};
+    const double length = std::sqrt(1. + slope * slope);
+    const double scaleU = radius + options.anchor.y() * slope / length;
+    const auto q = projectedProbe(options, nonCartesianProbe(middleWeight), scaleU);
+    FK_CHECK(q.x() > kTwoPi);
+    const auto radial = radialDirection(q.x());
+    const auto expected = (radius + q.y() * slope / length) * radial + (.2 + q.y() / length) * axis
+        + (q.z() / length) * (radial - slope * axis);
+    checkSingleFaceSourceWrap(nonCartesianSource(middleWeight), target, options, expected, scaleU);
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOntoTrimmedEllipticRevolution) {
+    constexpr double middle = 72., radialRadius = 48., axialRadius = 12.;
+    const Vec3 axis(0., 0., 1.);
+    const auto ellipse = std::make_shared<Ellipse<3>>(Vec3(middle, 0., 1.), Vec3(1., 0., 0.), axis,
+        radialRadius, axialRadius);
+    const auto arc = std::make_shared<TrimmedCurve<3>>(ellipse, .25, 1.4);
+    const RevolutionSurface target(arc, {}, axis);
+    auto options = inclinedWrapOptions();
+    options.anchor = {.3, .6};
+    const auto r = [](double v) { return middle + radialRadius * std::cos(v); };
+    const auto dr = [](double v) { return -radialRadius * std::sin(v); };
+    const auto dz = [](double v) { return axialRadius * std::cos(v); };
+    const double scaleU = r(options.anchor.y());
+    const double scaleV = std::hypot(dr(options.anchor.y()), dz(options.anchor.y()));
+    const auto q = projectedProbe(options, rationalMeridianProbe(), scaleU, scaleV);
+    const auto radial = radialDirection(q.x());
+    const auto expected = r(q.y()) * radial + (1. + axialRadius * std::sin(q.y())) * axis
+        + q.z() * normalized(dz(q.y()) * radial - dr(q.y()) * axis);
+    checkSingleFaceSourceWrap(rationalMeridianSource(), target, options, expected, scaleU, scaleV);
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceAcrossRevolvedMeridianKnot) {
+    constexpr double radius = 64., curvature = 1. / 16., knot = 1. / 32.;
+    const std::vector<Vec3> poles{{radius + curvature, 0., -1.}, {radius - curvature, 0., 0.},
+                                  {radius + curvature, 0., 1.}};
+    const Vec3 axis(0., 0., 1.);
+    const auto options = inclinedWrapOptions();
+    const auto input = rationalMeridianSource();
+    for (double middle : {1., 1. + 1. / 64.}) {
+        const auto weights = middle == 1. ? std::vector<double>{} : std::vector<double>{1., middle, 1.};
+        const BSplineCurve<3> meridian(2, {-1., -1., -1., 1., 1., 1.}, poles, weights);
+        const RevolutionSurface target(std::make_shared<BSplineCurve<3>>(meridian.insertKnot(knot)), {}, axis);
+        const double scaleU = radius + curvature * (1. - middle) / (1. + middle);
+        const double scaleV = 2. / (1. + middle);
+        const auto q = projectedProbe(options, rationalMeridianProbe(), scaleU, scaleV);
+        FK_CHECK(options.anchor.y() < knot && q.y() > knot);
+        const double t = .5 * (1. + q.y()), mt = 1. - t;
+        const std::array<double, 3> terms{mt * mt, 2. * middle * t * mt, t * t};
+        const std::array<double, 3> slopes{-mt, middle * (1. - 2. * t), t};
+        double w = 0., dw = 0.;
+        Vec3 position, tangent;
+        for (int k = 0; k < 3; ++k) {
+            w += terms[k];
+            dw += slopes[k];
+            position += terms[k] * poles[k];
+            tangent += slopes[k] * poles[k];
+        }
+        position = position / w;
+        tangent = (tangent - dw * position) / w;
+        const auto radial = radialDirection(q.x());
+        const auto normal = normalized(tangent.z() * radial - tangent.x() * axis);
+        const auto expected = position.x() * radial + position.z() * axis + q.z() * normal;
+        checkSingleFaceSourceWrap(input, target, options, expected, scaleU, scaleV);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFaceRationalSourceOntoInclinedAxisRevolution) {
+    constexpr double radius = 64., slope = .125, middleWeight = 1. + 1. / 32., sourceScale = .25;
+    const Vec3 axis(0., 0., 1.);
+    const auto rotation = Transform3::rotation({}, Vec3(1., 2., 3.), .37);
+    const auto line = std::make_shared<Line<3>>(Vec3(radius, 0., .2), Vec3(slope, 0., 1.));
+    const RevolutionSurface target(std::make_shared<TransformedCurve>(line, rotation), {}, rotation.applyToVector(axis));
+    const auto input = std::make_shared<BSplineSurface>(nonCartesianSource(middleWeight),
+        Transform3::scaling({}, sourceScale));
+    auto options = inclinedWrapOptions();
+    options.anchor = {.6, .25};
+    const double length = std::sqrt(1. + slope * slope);
+    const double scaleU = radius + options.anchor.y() * slope / length;
+    const auto q = projectedProbe(options, sourceScale * nonCartesianProbe(middleWeight), scaleU);
+    const auto radial = radialDirection(q.x());
+    const auto expected = (radius + q.y() * slope / length) * radial + (.2 + q.y() / length) * axis
+        + (q.z() / length) * (radial - slope * axis);
+    checkSingleFaceSourceWrap(input, target, options, rotation.applyToPoint(expected), scaleU);
+}
+
+namespace {
+constexpr double periodicSourceBudget = 2e-8;
+
+// At the periodic seam the end spans share (t, t²/8), where t is
+// the signed distance to the seam measured in units of one period.
+std::shared_ptr<BSplineSurface> periodicSource(bool inU, bool inV, double origin, double period,
+                                              bool rational = false, double endpointJump = 0.) {
+    const std::vector<double> shape{0., .125, .25, 0., -.25, -.125, 0.};
+    const std::vector<double> relief{0., 0., 1. / 128., 1. / 128., 1. / 128., 0., 0.};
+    const std::vector<double> native{0., 0., 0., 1., 1., 1.};
+    std::vector<double> periodic{0., 0., 0., .25, .25, .75, .75, 1., 1., 1.};
+    for (double &k : periodic) k = origin + period * k;
+    const int nu = inU ? 7 : 3, nv = inV ? 7 : 3;
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    const auto coordinate = [&](bool wraps, int i) {
+        if (wraps) return shape[i];
+        // With weights (1, 5/4, 3/2), the rational coordinate is still t.
+        return rational && i == 1 ? .4 : .5 * i;
+    };
+    for (int i = 0; i < nu; ++i) for (int j = 0; j < nv; ++j) {
+        const double z = (inU ? relief[i] : 0.) + (inV ? relief[j] : 0.);
+        poles.emplace_back(coordinate(inU, i), coordinate(inV, j),
+            z + ((inU && i == nu - 1) || (inV && j == nv - 1) ? endpointJump : 0.));
+        if (rational) weights.push_back(1. + .25 * (inU ? j : i));
+    }
+    return std::make_shared<BSplineSurface>(2, 2, inU ? periodic : native, inV ? periodic : native,
+        nu, nv, poles, weights, inU, inV);
+}
+
+BSplineSurface periodicSeamImage(Interval u, Interval v, std::optional<double> seamU,
+                                std::optional<double> seamV, double period, double error = 0.) {
+    const auto knots = [](Interval range) {
+        return std::vector<double>{range.lo, range.lo, range.lo, range.lo,
+                                   range.hi, range.hi, range.hi, range.hi};
+    };
+    const auto coordinate = [&](Interval range, std::optional<double> seam, int i) {
+        if (!seam) return std::pair<double, double>{range.lo + range.length() * i / 3., 0.};
+        const double t = (range.lo - *seam) / period, d = range.length() / period;
+        return std::pair<double, double>{t + d * i / 3.,
+            (t * t + 2. * t * d * i / 3. + d * d * i * (i - 1) / 6.) / 8.};
+    };
+    std::vector<Vec3> poles;
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+        const auto [x, dz] = coordinate(u, seamU, i);
+        const auto [y, ez] = coordinate(v, seamV, j);
+        poles.emplace_back(x, y, dz + ez + error);
+    }
+    return {3, 3, knots(u), knots(v), 4, 4, poles};
+}
+
+detail::SurfaceMappingBoundResult periodicSourceBound(const Surface &source, const Surface &image, Interval u, Interval v,
+                                                       bool splineTarget = false) {
+    const SurfaceWrapOptions options;
+    if (splineTarget) {
+        const std::vector<double> k{-1., -1., 1., 1.};
+        const BSplineSurface plane(1, 1, k, k, 2, 2, {{-1.,-1.,0.}, {-1.,1.,0.}, {1.,-1.,0.}, {1.,1.,0.}});
+        return detail::planarMappingResidualBound(source, plane, options, 1., 1., image, u, v, periodicSourceBudget);
+    }
+    return detail::planarMappingResidualBound(source, Plane{Frame3()}, options, 1., 1., image, u, v, periodicSourceBudget);
+}
+
+void checkPeriodicSourceBound(const Surface &source, const Surface &image, Interval u, Interval v,
+                              bool splineTarget = false) {
+    const auto proof = periodicSourceBound(source, image, u, v, splineTarget);
+    FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified);
+    FK_CHECK(proof.upperBound <= periodicSourceBudget);
+    for (double a : {u.lo, .5 * u.lo + .5 * u.hi, u.hi})
+        for (double b : {v.lo, .5 * v.lo + .5 * v.hi, v.hi})
+            FK_CHECK(distance(source.point(a, b), image.point(a, b)) <= periodicSourceBudget);
+}
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceNativeClosedEndpoints) {
+    const auto source = periodicSource(true, false, 2., 1.);
+    const Interval v{.25, .5};
+    for (const auto &u : {Interval{2., 2.125}, Interval{2.875, 3.}}) {
+        const double seam = u.lo == 2. ? 2. : 3.;
+        checkPeriodicSourceBound(*source, periodicSeamImage(u, v, seam, {}, 1.), u, v);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourcePositiveAndNegativeTiles) {
+    const auto source = periodicSource(true, false, 2., 1.);
+    const Interval v{.25, .5};
+    for (double seam : {-4., 2., 3., 7.}) {
+        const Interval u{seam - .125, seam + .125};
+        checkPeriodicSourceBound(*source, periodicSeamImage(u, v, seam, {}, 1.), u, v);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceVOnSplineSupport) {
+    const auto source = periodicSource(false, true, 2., 1.);
+    const Interval u{.25, .5}, v{2.875, 3.125};
+    checkPeriodicSourceBound(*source, periodicSeamImage(u, v, {}, 3., 1.), u, v, true);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceTwoAxesAtDifferentTiles) {
+    const auto source = periodicSource(true, true, 2., 1.);
+    const Interval u{-.125, .125}, v{5.875, 6.125};
+    checkPeriodicSourceBound(*source, periodicSeamImage(u, v, 0., 6., 1.), u, v);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceRationalWeights) {
+    for (bool inU : {true, false}) {
+        const auto source = periodicSource(inU, !inU, 2., 1., true);
+        FK_CHECK(source->isRational());
+        const Interval across{2.875, 3.125}, within{.25, .5};
+        const auto u = inU ? across : within, v = inU ? within : across;
+        const auto seam = std::optional<double>(3.);
+        checkPeriodicSourceBound(*source, periodicSeamImage(u, v, inU ? seam : std::nullopt,
+            inU ? std::nullopt : seam, 1.), u, v, true);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceNonDyadicPhase) {
+    constexpr double start = .2, nominal = .7;
+    const auto source = periodicSource(true, false, start, nominal);
+    const double period = source->uDomain().length();
+    const Interval v{.25, .5};
+    for (double seam : {start - 4. * period, start + 5. * period}) {
+        const Interval u{seam - .1 * period, seam + .1 * period};
+        checkPeriodicSourceBound(*source, periodicSeamImage(u, v, seam, {}, period), u, v);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceDiscontinuousSeamFails) {
+    const auto source = periodicSource(true, false, 2., 1., false, .001);
+    const Interval u{2.875, 3.125}, v{.25, .5};
+    const auto image = periodicSeamImage(u, v, 3., {}, 1.);
+    FK_CHECK(distance(image.point(3., .375), source->point(3., .375)) > periodicSourceBudget);
+    FK_CHECK(periodicSourceBound(*source, image, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalSingleFaceCoincidentPeriodicSeamsWithDifferentKnotGrids) {
+    const auto spline = [](const std::vector<double> &u, const std::vector<double> &v, double jump = 0.) {
+        const auto linearKnots = [](const std::vector<double> &poles) {
+            std::vector<double> knots{poles.front()};
+            knots.insert(knots.end(), poles.begin(), poles.end());
+            knots.push_back(poles.back());
+            return knots;
+        };
+        std::vector<Vec3> poles;
+        for (double a : u) for (double b : v)
+            poles.emplace_back(a - u.front(), b - v.front(),
+                (a == u.back() ? jump : 0.) + (b - v.front()) / 8.);
+        return BSplineSurface(1, 1, linearKnots(u), linearKnots(v), int(u.size()), int(v.size()),
+                            poles, {}, true, true);
+    };
+    const auto source = spline({2., 2.75, 3.}, {-.5, -.125, .25});
+    const auto image = spline({2., 2.625, 3.}, {-.5, .125, .25});
+    const auto wrong = spline({2., 2.625, 3.}, {-.5, .125, .25}, .001);
+    const Interval v{.875, 1.125};
+    FK_CHECK(distance(source.point(3., 1.), source.point(std::nextafter(3., 4.), 1.)) > .5);
+    FK_CHECK(distance(source.point(3., 1. - 1. / 64.), source.point(3., 1.)) > .5);
+    for (Interval u : {Interval{2.875, 3.125}, Interval{3., 3.125}, Interval{6.875, 7.125}}) {
+        checkPeriodicSourceBound(source, image, u, v, true);
+        FK_CHECK(periodicSourceBound(source, wrong, u, v, true).status == detail::SurfaceMappingBoundStatus::Failed);
+    }
+    checkPeriodicSourceBound(source, image, {6.5, 6.875}, {-.25, 0.});
+}
+
+FK_TEST(MappingGlobalSingleFaceCoincidentPeriodicSeamsWithRoundedPeriod) {
+    const auto source = periodicSource(true, false, .2, .7, true, .001);
+    const auto image = periodicSource(true, false, .2, .7, true, .001);
+    const Interval v{.25, .5};
+    const double end = source->uDomain().hi, period = source->uPeriod();
+    for (double seam : {end - 5. * period, end, end + 4. * period}) {
+        const double width = period / 16.;
+        const auto left = source->point(seam - width, .375);
+        const auto right = source->point(seam + width, .375);
+        FK_CHECK(distance(left, right) > periodicSourceBudget);
+        checkPeriodicSourceBound(*source, *image, {seam - width, seam + width}, v);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSeamsWithDifferentNativeDomainsFail) {
+    const auto source = periodicSource(true, false, 2., 1., false, .001);
+    const auto image = periodicSource(true, false, 3., 1., false, .001);
+    const Interval u{3., 3.125}, v{.25, .5};
+    FK_CHECK(distance(source->point(3., .375), image->point(3., .375)) > periodicSourceBudget);
+    FK_CHECK(distance(source->point(3.125, .375), image->point(3.125, .375)) <= periodicSourceBudget);
+    FK_CHECK(periodicSourceBound(*source, *image, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceRejectsWrongImageOnShiftedTile) {
+    const auto source = periodicSource(false, true, 2., 1.);
+    const Interval u{.25, .5}, v{-.125, .125};
+    const auto image = periodicSeamImage(u, v, {}, 0., 1., .001);
+    FK_CHECK(periodicSourceBound(*source, image, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceRejectsUnresolvablePeriodIndex) {
+    const auto source = periodicSource(true, false, 2., 1.);
+    const Interval u{0x1p53, 0x1p53 + 2.}, v{.25, .5};
+    const auto image = periodicSeamImage(u, v, {}, {}, 1.);
+    FK_CHECK(periodicSourceBound(*source, image, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceRejectsTooManyTurns) {
+    const auto source = periodicSource(true, false, 2., 1.);
+    const Interval u{-150., 150.}, v{.25, .5};
+    const auto image = periodicSeamImage(u, v, {}, {}, 1.);
+    FK_CHECK(periodicSourceBound(*source, image, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalPeriodicIdentityAcrossHundredsOfTurns) {
+    constexpr Interval u{-180., 180.}, v{.25, .5};
+    for (bool rational : {false, true}) {
+        const auto source = periodicSource(true, false, .25, 1., rational, .001);
+        const auto same = periodicSource(true, false, .25, 1., rational, .001);
+        const auto wrong = periodicSource(true, false, .25, 1., rational, .002);
+        const auto result = periodicSourceBound(*source, *same, u, v);
+        FK_CHECK(result.status == detail::SurfaceMappingBoundStatus::Certified && result.upperBound == 0.);
+        FK_CHECK(periodicSourceBound(*source, *wrong, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+
+        SurfaceWrapOptions shifted;
+        shifted.shift = {.01, 0.};
+        FK_CHECK(detail::planarMappingResidualBound(*source, Plane{Frame3()}, shifted, 1., 1., *same,
+            u, v, periodicSourceBudget).status == detail::SurfaceMappingBoundStatus::Failed);
+        const Interval unresolved{0x1p53, 0x1p53 + 2.};
+        FK_CHECK(periodicSourceBound(*source, *same, unresolved, v).status ==
+            detail::SurfaceMappingBoundStatus::Failed);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourcePublicWrapAcrossNonDyadicSeam) {
+    constexpr double start = .2;
+    const auto carrier = periodicSource(true, false, start, .7, true);
+    const double period = carrier->uPeriod();
+    const double seam = start - 2. * period;
+    const Interval u{seam - period / 32., seam + period / 32.}, v{.25, .375};
+    const auto chart = periodicSeamImage(u, v, seam, {}, period);
+    const auto original = rectangularSplinePatch(carrier, &chart);
+    const auto sheet = readBodyBinary(writeBodyBinary(original));
+    const auto before = writeBodyBinary(sheet);
+    const auto &restored = *sheet.face(sheet.faces().front()).surface;
+    FK_CHECK(restored.isUPeriodic() && restored.uPeriod() == period);
+    constexpr double radius = 48.;
+    const CylindricalSurface target(Frame3(), radius);
+    SurfaceWrapOptions options;
+    options.anchor = {kTwoPi, .125};
+    options.normalOffset = .002;
+    double deviation = -1.;
+    BodyHistory history;
+    const auto mapped = wrapBodyOnSurface(sheet, target, options, &history, &deviation);
+    FK_CHECK(mapped.isSheet() && checkBody(mapped, {true, true}).empty());
+    FK_CHECK(deviation >= 0. && deviation <= options.tolerance);
+    FK_CHECK(history.operandCount() == 1 && writeBodyBinary(sheet) == before);
+    const auto &fit = *mapped.face(mapped.faces().front()).surface;
+    const auto proof = detail::planarMappingResidualBound(restored, target, options, radius, 1.,
+        fit, u, v, periodicSourceBudget);
+    FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified);
+    for (double t : {-1. / 64., 0., 1. / 64.}) {
+        const double a = options.anchor.x() + t / radius;
+        const double r = radius + options.normalOffset + t * t / 8.;
+        const Vec3 expected(r * std::cos(a), r * std::sin(a), options.anchor.y() + .3125);
+        FK_CHECK(distance(fit.point(seam + t * period, .3125), expected) <= periodicSourceBudget);
+    }
+}
+
+namespace {
+BSplineSurface unclampedPeriodicSource() {
+    const std::vector<double> x{-.5, .5, 1.5, -1.5, -.5, .5};
+    const std::vector<double> z{0., 0., .25, .25, 0., 0.};
+    std::vector<Vec3> poles;
+    for (std::size_t i = 0; i < x.size(); ++i)
+        for (double y : {0., 1.}) poles.emplace_back(x[i], y, z[i]);
+    return {2, 1, {-2., -1., 0., 1., 2., 3., 4., 5., 6.}, {0., 0., 1., 1.},
+            6, 2, poles, {}, true, false};
+}
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceUnclampedCyclicControlNet) {
+    const auto source = unclampedPeriodicSource();
+    const Interval v{.25, .5};
+    for (double seam : {-8., 0., 4., 12.}) {
+        const Interval u{seam - .125, seam + .125};
+        checkPeriodicSourceBound(source, periodicSeamImage(u, v, seam, {}, 1.), u, v);
+    }
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceShiftedInteriorKnot) {
+    const auto source = unclampedPeriodicSource();
+    const Interval u{4.875, 5.125}, v{.25, .5};
+    // To the left of 5, t=U-4 gives X=t and Z=t²/8.
+    // On the right, t=U-5 gives X=1+t-2t² and Z=1/8+t/4-t²/8.
+    const std::array<Vec2, 3> left{{{.875, .875 * .875 / 8.}, {.9375, .875 / 8.}, {1., .125}}};
+    const std::array<Vec2, 3> right{{{1., .125}, {1.0625, .140625}, {1.09375, .154296875}}};
+    std::vector<Vec3> poles;
+    const auto append = [&](const std::array<Vec2, 3> &q, int first) {
+        const std::array<Vec2, 4> cubic{q[0], (q[0] + 2. * q[1]) / 3., (2. * q[1] + q[2]) / 3., q[2]};
+        for (int i = first; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            poles.emplace_back(cubic[i].x(), v.lo + v.length() * j / 3., cubic[i].y());
+    };
+    append(left, 0);
+    append(right, 1);
+    const BSplineSurface image(3, 3,
+        {u.lo,u.lo,u.lo,u.lo,5.,5.,5.,u.hi,u.hi,u.hi,u.hi},
+        {v.lo,v.lo,v.lo,v.lo,v.hi,v.hi,v.hi,v.hi}, 7, 4, poles);
+    checkPeriodicSourceBound(source, image, u, v);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceInstancedAndReflected) {
+    const auto base = periodicSource(true, false, 2., 1., true);
+    const auto placement = Transform3::translation(Vec3(.125, .0625, -.25))
+        * Transform3::rotation({}, Vec3(1., 2., 3.), .3)
+        * Transform3::scaling({}, 1.25) * Transform3::reflection({}, Vec3(0., 1., 0.));
+    const BSplineSurface source(base, placement);
+    const Interval u{6.875, 7.125}, v{.25, .5};
+    const auto chart = periodicSeamImage(u, v, 7., {}, 1.);
+    std::vector<Vec3> poles;
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+        poles.push_back(placement.applyToPoint(chart.pole(i, j)));
+    const BSplineSurface image(3, 3, chart.uKnots(), chart.vKnots(), 4, 4, poles);
+    checkPeriodicSourceBound(source, image, u, v);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceBoundCanBeCancelled) {
+    const auto source = periodicSource(true, true, 2., 1.);
+    const Interval u{2.875, 3.125}, v{-.125, .125};
+    const auto image = periodicSeamImage(u, v, 3., 0., 1.);
+    const auto cancelled = std::make_shared<std::atomic<bool>>(true);
+    bool observed = false;
+    try {
+        const CancellationScope scope(cancelled);
+        (void)periodicSourceBound(*source, image, u, v);
+    } catch (const OperationCancelled &) {
+        observed = true;
+    }
+    FK_CHECK(observed);
+    checkPeriodicSourceBound(*source, image, u, v);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceKeepsNativeEndpointAtOneSidedQuery) {
+    const auto source = periodicSource(true, false, 2., 1., false, .001);
+    const Interval u{3., 3.125}, v{.25, .5};
+    const auto image = periodicSeamImage(u, v, 3., {}, 1.);
+    FK_CHECK(distance(source->point(std::nextafter(3., 4.), .375),
+                      image.point(std::nextafter(3., 4.), .375)) <= periodicSourceBudget);
+    FK_CHECK(distance(source->point(3., .375), image.point(3., .375)) > periodicSourceBudget);
+    FK_CHECK(periodicSourceBound(*source, image, u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalSingleFacePeriodicSourceGenuinelyRationalProjection) {
+    const auto base = periodicSource(true, false, 2., 1., true);
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i = 0; i < base->uPoleCount(); ++i) for (int j = 0; j < base->vPoleCount(); ++j) {
+        const auto p = base->pole(i, j);
+        poles.emplace_back(p.x(), .5 * j, p.z());
+        weights.push_back(base->weight(i, j));
+    }
+    const BSplineSurface source(2, 2, base->uKnots(), base->vKnots(),
+        base->uPoleCount(), base->vPoleCount(), poles, weights, true, false);
+    const Interval u{2.875, 3.125}, v{.25, .265625};
+    const auto chart = periodicSeamImage(u, v, 3., {}, 1.);
+    // The transverse coordinate is v/2+3/2-3/(2+v). Expand the
+    // last term as a cubic geometric series around v.lo.
+    const double d = 2. + v.lo, q = -v.length() / d, amplitude = -3. / d;
+    const double a = .5 * v.lo + 1.5 + amplitude;
+    const double b = .5 * v.length() + amplitude * q;
+    const double c = amplitude * q * q, e = c * q;
+    poles.clear();
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+        const double y = a + b * j / 3. + c * j * (j - 1) / 6. + (j == 3 ? e : 0.);
+        poles.emplace_back(chart.pole(i, j).x(), y, chart.pole(i, j).z());
+    }
+    const BSplineSurface image(3, 3, chart.uKnots(), chart.vKnots(), 4, 4, poles);
+    FK_CHECK(std::abs(source.point(3., v.lo).y() - v.lo) > .01);
+    checkPeriodicSourceBound(source, image, u, v, true);
+}
+
+FK_TEST(MappingGlobalPlaneToPlaneWithHighDegreeImages) {
+    const Plane plane(Frame3{});
+    SurfaceWrapOptions options;
+    options.normalOffset = .0625;
+    const auto prove = [&](const Surface &image) {
+        return detail::planarMappingResidualBound(plane, plane, options, 1., 1., image,
+            {0., 1.}, {0., 1.}, 2e-8);
+    };
+    using Status = detail::SurfaceMappingBoundStatus;
+    for (int degree : {6, 7, 8, 9, 10}) for (bool rational : {false, true}) {
+        const int count = degree + 1;
+        std::vector<double> knots(count, 0.);
+        knots.insert(knots.end(), count, 1.);
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < count; ++i) for (int j = 0; j < count; ++j) {
+            // Homogeneous Bernstein coefficients of v*(1+v/2).
+            const double v = double(j) / degree;
+            const double weight = rational ? 1. + v / 2. : 1.;
+            const double numerator = v + (rational ? j * (j - 1) / (2. * degree * (degree - 1)) : 0.);
+            poles.emplace_back(double(i) / degree, numerator / weight, options.normalOffset);
+            if (rational) weights.push_back(weight);
+        }
+        const BSplineSurface valid(degree, degree, knots, knots, count, count, poles, weights);
+        FK_CHECK(distance(valid.point(.375, .625), Vec3(.375, .625, .0625)) < 1e-15);
+        const auto bound = prove(valid);
+        if (degree == 10) {
+            FK_CHECK(bound.status == Status::Unsupported);
+            continue;
+        }
+        FK_CHECK(bound.status == Status::Certified && bound.upperBound <= 2e-8);
+        poles[(count / 2) * (count + 1)][2] += .0001;
+        const BSplineSurface wrong(degree, degree, knots, knots, count, count, poles, weights);
+        FK_CHECK(distance(valid.point(.5, .5), wrong.point(.5, .5)) > 2e-8);
+        FK_CHECK(prove(wrong).status == Status::Failed);
+    }
+}
+
+FK_TEST(MappingGlobalPeriodicIdentityWithBinaryWeightScale) {
+    constexpr Interval u{-180., 180.}, v{.25, .5};
+    const auto source = periodicSource(true, false, .25, 1., true, .001);
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i = 0; i < source->uPoleCount(); ++i) for (int j = 0; j < source->vPoleCount(); ++j) {
+        poles.push_back(source->pole(i, j));
+        weights.push_back(std::scalbn(source->weight(i, j), -12));
+    }
+    const auto image = [&](const std::vector<double> &w) {
+        return BSplineSurface(source->uDegree(), source->vDegree(), source->uKnots(), source->vKnots(),
+                              source->uPoleCount(), source->vPoleCount(), poles, w, true, false);
+    };
+    const auto same = image(weights);
+    for (bool reversed : {false, true}) {
+        const auto proof = reversed ? periodicSourceBound(same, *source, u, v)
+                                    : periodicSourceBound(*source, same, u, v);
+        FK_CHECK(proof.status == detail::SurfaceMappingBoundStatus::Certified && proof.upperBound == 0.);
+    }
+    weights.back() *= 1.125;
+    FK_CHECK(periodicSourceBound(*source, image(weights), u, v).status == detail::SurfaceMappingBoundStatus::Failed);
+}
+
+FK_TEST(MappingGlobalPeriodicIdentityInTranslatedCartesianFrames) {
+    constexpr Interval u{-180., 180.}, v{.25, .5};
+    const auto source = periodicSource(true, false, .25, 1., true, .001);
+    const auto same = periodicSource(true, false, .25, 1., true, .001);
+    const Vec3 origin(.125, -.25, 1.);
+    using Status = detail::SurfaceMappingBoundStatus;
+    for (const auto &frame : {Frame3(origin, {0.,0.,1.}, {1.,0.,0.}),
+                              Frame3(origin, {-1.,0.,0.}, {0.,1.,0.})}) {
+        SurfaceWrapOptions options;
+        options.sourcePlane = frame;
+        const auto proof = [&](const Plane &plane, Interval window) {
+            return detail::planarMappingResidualBound(*source, plane, options, 1., 1., *same,
+                window, v, 2e-8);
+        };
+        const auto valid = proof(Plane(frame), u);
+        FK_CHECK(valid.status == Status::Certified && valid.upperBound == 0.);
+        const Frame3 displaced(origin + Vec3(.001, 0., .001), frame.zDir(), frame.xDir());
+        FK_CHECK(proof(Plane(displaced), u).status != Status::Certified);
+        FK_CHECK(proof(Plane(frame), {0x1p53, 0x1p53 + 2.}).status == Status::Failed);
+    }
 }

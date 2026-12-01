@@ -340,7 +340,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
         }
         case BodyFeature::SurfaceTools: buildSurfaceTool(body,index,sketches,bodies);return;
         case BodyFeature::SpatialSketch: {
-            body.curves=buildSpatialSketch(body.spatialSketch,&body.error);
+            body.curves=buildSpatialSketch(body.spatialSketch, &body.error, index, sketches, bodies);
             if(!body.curves.isEmpty())body.curve=body.curves.first();
             return;
         }

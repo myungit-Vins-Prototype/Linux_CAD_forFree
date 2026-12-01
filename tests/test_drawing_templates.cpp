@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
@@ -23,10 +24,21 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace ForgeCad;
 namespace {
+double colorContrast(const QColor &first, const QColor &second) {
+    const auto linear = [](double channel) {
+        return channel <= .04045 ? channel / 12.92 : std::pow((channel + .055) / 1.055, 2.4);
+    };
+    const auto luminance = [&](const QColor &color) {
+        return .2126 * linear(color.redF()) + .7152 * linear(color.greenF()) + .0722 * linear(color.blueF());
+    };
+    const double a = luminance(first), b = luminance(second);
+    return (std::max(a, b) + .05) / (std::min(a, b) + .05);
+}
 void require(bool yes, const char *why) {
     if (!yes)
         throw std::runtime_error(why);
@@ -151,6 +163,39 @@ void checks() {
             dialog->findChild<QLineEdit *>("templateItemText")->setText("NOTA {formato}");
             dialog->findChild<QPushButton *>("templateApply")->click();
             QApplication::processEvents();
+            auto *status = dialog->findChild<QLabel *>("templateStatus");
+            auto *itemX = dialog->findChild<QDoubleSpinBox *>("templateItemX");
+            require(status && itemX, "stato e posizione del template disponibili");
+            const auto paletteBefore = QApplication::palette();
+            const auto setThemePalette = [&](bool dark) {
+                auto palette = paletteBefore;
+                palette.setColor(QPalette::Window, QColor(dark ? "#111820" : "#f0f0f0"));
+                palette.setColor(QPalette::WindowText, QColor(dark ? "#d8e4ea" : "#202020"));
+                QApplication::setPalette(palette);
+                QApplication::processEvents();
+            };
+            const auto foreground = [status] { return status->palette().color(status->foregroundRole()); };
+            setThemePalette(false);
+            const double previousX = itemX->value();
+            itemX->setValue(itemX->maximum());
+            const QString error = status->text();
+            const QColor light = foreground();
+            const double lightContrast = colorContrast(light, dialog->palette().color(QPalette::Window));
+            setThemePalette(true);
+            const QColor dark = foreground();
+            const double darkContrast = colorContrast(dark, dialog->palette().color(QPalette::Window));
+            const bool errorPersisted = status->text() == error;
+            setThemePalette(false);
+            const bool lightRestored = foreground() == light;
+            itemX->setValue(previousX);
+            const bool normalRestored = status->text().isEmpty() &&
+                foreground() == dialog->palette().color(QPalette::WindowText);
+            QApplication::setPalette(paletteBefore);
+            QApplication::processEvents();
+            require(error.contains("esterno al foglio") && errorPersisted, "errore reale durante il cambio tema");
+            std::cout << "Contrasto errore template chiaro=" << lightContrast << " scuro=" << darkContrast << '\n';
+            require(lightContrast >= 4.5 && darkContrast >= 4.5, "contrasto leggibile del messaggio template nei due temi");
+            require(light != dark && lightRestored && normalRestored, "colore di errore segue il tema e si ripristina");
             const auto out = qEnvironmentVariable("FORGECAD_TEMPLATE_PREVIEW");
             if (!out.isEmpty())
                 require(dialog->grab().save(out), "anteprima template");

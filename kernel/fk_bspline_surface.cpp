@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "fk_bspline_basis.h"
+#include "fk_cancel.h"
 
 namespace ForgeCad::Kernel {
 namespace {
@@ -17,17 +18,37 @@ double wrapped(double t, Interval domain, bool periodic) {
 }
 std::vector<double> breaks(const std::vector<double> &knots, Interval range, Interval domain, bool periodic) {
     if (!periodic) return detail::knotBreakpoints(knots, range);
-    const double first = std::floor((range.lo - domain.lo) / domain.length());
-    const double last = std::ceil((range.hi - domain.lo) / domain.length());
-    if (!range.isFinite() || !std::isfinite(first) || !std::isfinite(last) || last - first > 100000)
+    if (!range.isFinite() || range.hi < range.lo)
+        throw std::invalid_argument("BSplineSurface: intervallo periodico non valido");
+    if (range.lo == range.hi) return {range.lo};
+    if (domain.lo <= range.lo && range.hi <= domain.hi) return detail::knotBreakpoints(knots, range);
+
+    const double period = domain.length();
+    if (!(period > 0.) || !std::isfinite(period))
+        throw std::invalid_argument("BSplineSurface: periodo non finito");
+    const double first = std::floor((range.lo - domain.lo) / period);
+    const double last = std::ceil((range.hi - domain.lo) / period);
+    constexpr double integerLimit = 0x1p52;
+    if (!std::isfinite(first) || !std::isfinite(last) || first <= -integerLimit
+        || last >= integerLimit || last - first > 100000)
         throw std::invalid_argument("BSplineSurface: intervallo periodico troppo esteso");
+
+    // Shift the half-open native knot set. Shifting both the high end of
+    // one tile and the low end of the next can give distinct rounded
+    // values for a single seam and create a zero-resolution fit span.
+    const auto begin = std::lower_bound(knots.begin(), knots.end(), domain.lo);
+    const auto end = std::lower_bound(begin, knots.end(), domain.hi);
     std::vector<double> result{range.lo, range.hi};
-    for (int k = 0; k <= int(last - first); ++k)
-        for (double t : knots) {
-            const double shifted = t + (first + k) * domain.length();
-            if (t >= domain.lo && t <= domain.hi && shifted > range.lo && shifted < range.hi)
-                result.push_back(shifted);
+    for (int k = 0; k <= int(last - first); ++k) {
+        const double tile = first + k;
+        const double shift = tile * period;
+        for (auto it = begin; it != end; ++it) {
+            cancellationPoint();
+            if (it != begin && *it == *(it - 1)) continue;
+            const double shifted = tile == 1. && it == begin ? domain.hi : *it + shift;
+            if (range.lo < shifted && shifted < range.hi) result.push_back(shifted);
         }
+    }
     std::sort(result.begin(), result.end());
     result.erase(std::unique(result.begin(), result.end()), result.end());
     return result;

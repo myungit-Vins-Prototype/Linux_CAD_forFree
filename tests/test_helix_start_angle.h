@@ -63,3 +63,109 @@
         }
         std::cout<<"PASS helix start angle: "<<cases<<" combinazioni, rigenerazione e Salva/riapertura"<<std::endl;
     }
+
+    static void helixPanelSelectionRegressions() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto meridian = std::make_shared<BSplineCurve<2>>(
+            2, std::vector<double>{0, 0, 0, 1, 1, 1}, std::vector<Vec2>{{2, 0}, {4, 3}, {2.5, 6}});
+        ExchangeBody source;
+        source.body = makeSheetRevolution(Frame3(), {ProfileLoop{{{meridian, {0, 1}}}}}, kTwoPi);
+        ExtrusionObject imported;
+        imported.feature = BodyFeature::Imported;
+        imported.name = QStringLiteral("Superficie di rivoluzione");
+        imported.importData = QByteArray::fromStdString(writeStep({source}));
+        DocumentState document;
+        document.extrusions = {imported};
+
+        PdfWindow window;
+        window.resize(1080, 760);
+        auto *view = window.viewport_;
+        view->loadDocument(document);
+        require(bool(view->extrusions().front().forgeBody), "supporto elica importato");
+        window.show();
+        QApplication::processEvents();
+        view->fitAll();
+        QAction *action = nullptr;
+        for (auto *candidate : window.findChildren<QAction *>())
+            if (candidate->text() == QStringLiteral("Elica e spirale...")) { action = candidate; break; }
+        require(action && action->isEnabled(), "azione Elica disponibile");
+
+        for (bool create : {false, true}) {
+            QString failure;
+            bool checked = false;
+            QTimer::singleShot(0, &window, [&] {
+                QDialog *panel = nullptr;
+                try {
+                    for (auto *candidate : window.findChildren<QDialog *>())
+                        if (candidate->isVisible() && candidate->windowTitle() == QStringLiteral("Elica e spirale")) {
+                            panel = candidate;
+                            break;
+                        }
+                    require(panel && !panel->isModal(), "Elica apre il pannello subito senza preselezione");
+                    auto *base = panel->findChild<QComboBox *>("helixBase");
+                    auto *pick = panel->findChild<QPushButton *>("helixBasePick");
+                    auto *height = panel->findChild<QDoubleSpinBox *>("helixHeight");
+                    auto *buttons = panel->findChild<QDialogButtonBox *>();
+                    require(base && pick && height && buttons, "controlli del pannello Elica");
+                    auto *confirm = buttons->button(QDialogButtonBox::Ok);
+                    require(!view->edgePicking_ && base->currentIndex() == -1 && !confirm->isEnabled(),
+                            "selezione e conferma attendono un'azione dal pannello");
+                    pick->click();
+                    require(panel->isVisible() && view->edgePicking_ && !confirm->isEnabled(),
+                            "il pannello resta aperto durante la scelta");
+                    if (!create) {
+                        panel->reject();
+                        checked = true;
+                        return;
+                    }
+                    QTest::keyClick(view, Qt::Key_Escape);
+                    require(panel->isVisible() && !view->edgePicking_ && !confirm->isEnabled(),
+                            "Esc termina solo la scelta");
+                    pick->click();
+                    QPoint pixel;
+                    const QRect occupied(view->mapFromGlobal(panel->mapToGlobal(QPoint())), panel->size());
+                    for (int x = view->width() / 3; x < view->width() && pixel.isNull(); x += 8)
+                        for (int y = view->height() / 4; y < view->height() * 3 / 4; y += 8) {
+                            const QPoint candidate(x, y);
+                            int edgeBody = -1;
+                            FaceHit hit;
+                            if (!occupied.contains(candidate) && view->pickEdge(candidate, &edgeBody) < 0
+                                && view->edgePickFaceBody(candidate) == 0 && view->pickBodyFace(0, candidate, hit)) {
+                                pixel = candidate;
+                                break;
+                            }
+                        }
+                    require(!pixel.isNull(), "punto interno selezionabile nella vista");
+                    QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, pixel);
+                    require(panel->isVisible() && !view->edgePicking_ && base->currentText().contains(imported.name)
+                            && confirm->isEnabled(), "scelta viewport aggiorna lo stesso pannello");
+                    require(!height->isEnabled() && std::abs(height->value() - 6.0) < 1e-6,
+                            "altezza automatica aggiornata dopo il clic");
+                    QElapsedTimer elapsed;
+                    elapsed.start();
+                    while (!view->preview_.valid && elapsed.elapsed() < 5000)
+                        QTest::qWait(10);
+                    require(view->preview_.valid && view->extrusions().size() == 1,
+                            "anteprima disponibile prima della conferma");
+                    confirm->click();
+                    require(!panel->isVisible(), "la conferma dell’elica chiude il pannello");
+                    checked = true;
+                } catch (const std::exception &error) {
+                    failure = QString::fromUtf8(error.what());
+                    if (panel) panel->reject();
+                }
+            });
+            action->trigger();
+            QApplication::processEvents();
+            require(failure.isEmpty(), failure.toStdString().c_str());
+            require(checked && !view->edgePicking_ && !view->helixPickFinished_ && !view->interactionLocked(),
+                    "chiusura ripulisce picker, callback e blocco della vista");
+            require(view->extrusions().size() == (create ? 2 : 1), "solo conferma crea l'elica");
+        }
+        const auto &helix = view->extrusions().last();
+        require(helix.feature == BodyFeature::Helix && helix.curve && helix.firstBody == 0
+                && helix.helix.source == 2 && std::abs(helix.helix.height - 6.0) < 1e-6,
+                "elica creata con riferimento associativo e altezza della faccia");
+        std::cout << "PASS pannello Elica, selezione nella vista, anteprima, annullamento e conferma" << std::endl;
+    }

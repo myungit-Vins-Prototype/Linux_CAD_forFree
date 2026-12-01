@@ -1,6 +1,7 @@
 #ifndef FORGECAD2026_FEATURE_PREVIEW_H
 #define FORGECAD2026_FEATURE_PREVIEW_H
 #include "cad_types.h"
+#include <optional>
 namespace ForgeCad::Gui {
 // Calcolo su snapshot immutabili: nessun widget, documento o callback GUI.
 class FeaturePreviewBuilder {
@@ -18,12 +19,18 @@ public:
         bool reuse = false;
         QVector<ExtrusionObject> existingResults;
     };
+    struct ResolvedExtrusion {
+        double distance;
+        int plane;
+        QVector<int> nextBodies;
+        QVector<TopologyReferenceResolution> referenceResolutions;
+    };
     static QString previewKey(const ExtrusionObject &d, int index);
     static bool localMergePreview(const ExtrusionObject &body);
     static bool computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
                                BodyDisplay &resultDisplay, ForgeBody &geometry, QString &error, BuildDiagnostic &diagnostic,
-                               QVector<int> *merged = nullptr, QString *notice = nullptr,
-                               QVector<BodyDisplay> *additionalDisplays = nullptr);
+                               std::optional<ResolvedExtrusion> &resolvedExtrusion, QVector<int> *merged = nullptr,
+                               QString *notice = nullptr, QVector<BodyDisplay> *additionalDisplays = nullptr);
 };
 }
 #endif

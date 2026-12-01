@@ -48,9 +48,12 @@ double arcLength(const Curve<N> &curve, double tolerance = 1.0e-10);
 
 namespace detail {
 
+// Valida i nodi e ripartisce la tolleranza fra i tratti di ampiezza positiva.
+double arcLengthSpanTolerance(const std::vector<double> &breaks, const Interval &range, double tolerance);
+
 // Valutazione condivisa dalla lunghezza d'arco e dalla cache del loft.
 template <int N>
-double arcLengthSpeed(const Curve<N> &curve, double parameter);
+double arcLengthSpeed(const Curve<N> &curve, double parameter, bool fromLeft = false);
 
 }
 

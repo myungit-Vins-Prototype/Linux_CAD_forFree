@@ -287,11 +287,11 @@ struct HoleLoop {
     LoopId loop;
 };
 
-bool holeCarrier(const Surface &surface) {
+const BSplineSurface *holeCarrier(const Surface &surface) {
     const auto *spline = dynamic_cast<const BSplineSurface *>(&surface);
-    return spline && !spline->basis() && !spline->isUPeriodic() && !spline->isVPeriodic()
+    return spline && !spline->isUPeriodic() && !spline->isVPeriodic()
         && spline->uDegree() >= 2 && spline->uDegree() <= 3
-        && spline->vDegree() >= 2 && spline->vDegree() <= 3;
+        && spline->vDegree() >= 2 && spline->vDegree() <= 3 ? spline : nullptr;
 }
 
 const BSplineCurve<3> *holeCurve(const Edge &edge) {
@@ -432,7 +432,9 @@ Layer restoreOpenings(const Body &sheet, Layer layer, const std::vector<HoleLoop
     for (const auto &hole : holes) {
         cancellationPoint();
         const auto children = layer.history.descendants(EntityKind::Face, 0, hole.face.index);
-        if (children.size() != 1 || !holeCarrier(*layer.body.face(FaceId{children.front()}).surface))
+        const auto *skin = children.size() == 1
+            ? holeCarrier(*layer.body.face(FaceId{children.front()}).surface) : nullptr;
+        if (!skin || skin->basis())
             throw std::domain_error("spessore: il supporto del foro interno è cambiato");
         auto &face = recipe.faces.at(recipe.faceSlots.at(children.front()));
         const auto &original = sheet.face(hole.face);
@@ -565,7 +567,10 @@ void requireOpeningOffset(const Surface &source, const Surface &image, const Cur
         const std::array<Interval, 2> imageDomains{image.uDomain(), image.vDomain()};
         std::array<Interval, 2> window;
         for (int axis = 0; axis < 2; ++axis) {
-            const I span = I(line->origin()[axis]) + I(line->direction()[axis]) * I(range.lo, range.hi);
+            const double origin = line->origin()[axis];
+            const I displacement = I(line->direction()[axis]) * I(range.lo, range.hi);
+            const I span(surface_bounds::pointSum(origin, displacement.lo).lo,
+                         surface_bounds::pointSum(origin, displacement.hi).hi);
             // Il certificatore lavora su un rettangolo. Sul parametro fisso
             // basta includere la coordinata in una fascia di un ULP per lato.
             window[axis] = {span.lo, span.hi};

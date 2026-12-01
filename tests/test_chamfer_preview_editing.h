@@ -125,6 +125,31 @@ static void chamferPreviewEditingReview() {
                               << " label=" << label->toPlainText().toStdString() << std::endl;
                     check(previewValue() == wanted, "ready preview matches field after Tab");
                     check(label->toPlainText().contains("pronta"), "new result becomes ready");
+                    auto *propagate = owner.findChild<QCheckBox *>("chamferPropagate");
+                    check(propagate && propagate->isChecked(), "tangent propagation is enabled by default");
+                    auto *runout = owner.findChild<QCheckBox *>("chamferTangentRunout");
+                    check(runout && !runout->isEnabled() && !runout->isChecked(),
+                          "tangent runout starts disabled with full propagation");
+                    if (!propagate || !runout) {
+                        close();
+                        return;
+                    }
+                    const auto before = v.preview_.key;
+                    propagate->setChecked(false);
+                    check(!v.preview_.definition.chamferSpec.fillet.propagate && v.preview_.key != before,
+                          "disabling propagation requests a different preview");
+                    check(runout->isEnabled(), "local chamfer offers tangent runout");
+                    const auto localKey = v.preview_.key;
+                    runout->setChecked(true);
+                    check(v.preview_.definition.chamferSpec.tangentRunout && v.preview_.key != localKey,
+                          "tangent runout has its own preview key");
+                    runout->setChecked(false);
+                    check(!v.preview_.definition.chamferSpec.tangentRunout && v.preview_.key == localKey,
+                          "disabling tangent runout restores the local definition");
+                    phase = 12;
+                    return;
+                }
+                if (phase == 12 && v.preview_.valid) {
                     complete = true;
                     phase = 2;
                     auto *buttons = owner.findChild<QDialogButtonBox *>();
@@ -145,6 +170,13 @@ static void chamferPreviewEditingReview() {
                     check(error.isEmpty() && v.extrusions().size() == 2, "real confirmation creates chamfer");
                     if (error.isEmpty() && v.extrusions().size() == 2) {
                         const auto &actual = v.extrusions().back();
+                        check(!actual.chamferSpec.fillet.propagate, "confirmation applies local chamfer");
+                        QByteArray bytes;
+                        DocumentState restored;
+                        check(ForgeCad::encodeDocument(v.documentState(), bytes, false).isEmpty() &&
+                                  ForgeCad::decodeDocument(bytes, restored).isEmpty() &&
+                                  !restored.extrusions.back().chamferSpec.fillet.propagate,
+                              "document restores disabled propagation");
                         check((mode == 0 ? actual.blendSize : actual.chamferSpec.second) == wanted,
                               "confirmation uses updated numeric value");
                         const double actualVolume =

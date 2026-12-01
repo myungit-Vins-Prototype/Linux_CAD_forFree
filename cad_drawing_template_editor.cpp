@@ -11,6 +11,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFontComboBox>
 #include <QFormLayout>
@@ -106,7 +107,8 @@ class TemplateEditor final : public QDialog {
     FramePreview *preview_;
     FrameHandle *handle_ = nullptr;
     QListWidget *items_;
-    QLabel *status_;
+    QLabel *status_ = nullptr;
+    bool statusError_ = false;
     QComboBox *format_, *orientation_, *alignment_, *field_, *arrow_;
     QDoubleSpinBox *paperWidth_, *paperHeight_, *scale_, *x_, *y_, *w_, *h_, *height_, *line_, *dimensionHeight_,
         *arrowLength_;
@@ -147,9 +149,22 @@ class TemplateEditor final : public QDialog {
         connect(b, &QPushButton::clicked, this, std::move(callback));
         return b;
     }
+    void updateStatusColor() {
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        const QString sheet = !statusError_ ? QString() : dark
+            ? QStringLiteral("color: #ff8a80") : QStringLiteral("color: #a32620");
+        if (status_->styleSheet() != sheet)
+            status_->setStyleSheet(sheet);
+    }
+    void changeEvent(QEvent *event) override {
+        QDialog::changeEvent(event);
+        if (event->type() == QEvent::PaletteChange && status_)
+            updateStatusColor();
+    }
     void report(const QString &error, const QString &success = {}) {
-        status_->setText(error.isEmpty() ? success : error);
-        status_->setStyleSheet(error.isEmpty() ? QString() : "color:#c83838");
+        statusError_ = !error.isEmpty();
+        status_->setText(statusError_ ? error : success);
+        updateStatusColor();
     }
     void refresh() {
         preview_->update();

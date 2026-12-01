@@ -50,7 +50,11 @@ static void loftCorrespondenceControls(bool native = false) {
     view.redo();check(view.extrusions()[0].loftCorrespondences[1].positions==edited.loftCorrespondences[1].positions,"Redo ripristina controlli");
     QByteArray bytes;DocumentState loaded;
     check(encodeDocument(view.documentState(),bytes,false).isEmpty()&&decodeDocument(bytes,loaded).isEmpty(),"codec64 corrispondenze");
-    check(loaded.extrusions[0].loftCorrespondences[1].positions==edited.loftCorrespondences[1].positions,"posizioni double conservate");
+    check(loaded.extrusions.size() == 1
+          && loaded.extrusions.first().loftCorrespondences.size() == edited.loftCorrespondences.size(),
+          "il codec conserva il numero delle sezioni con corrispondenze");
+    check(loaded.extrusions.first().loftCorrespondences.at(1).positions == edited.loftCorrespondences.at(1).positions,
+          "posizioni double conservate");
     check(!encodeDocumentDefinition63ForHash(view.documentState(),bytes).isEmpty(),"hash63 non perde silenziosamente controlli64");
     auto invalid=view.documentState();invalid.extrusions[0].loftCorrespondences[1].positions[0]=std::numeric_limits<double>::quiet_NaN();
     check(!encodeDocument(invalid,bytes,false).isEmpty(),"salvataggio rifiuta controlli non finiti");
@@ -104,6 +108,52 @@ static void loftCorrespondenceControls(bool native = false) {
     if(failure)std::rethrow_exception(failure);
     check(view.extrusions()[0].loftCorrespondences[1].positions==saved.loftCorrespondences[1].positions,"Annulla non modifica il documento");
     check(view.extrusions()[0].loftMergeTangentFaces,"Annulla conserva unione facce precedente");
+    // Una sezione a spigoli aggancia il vertice esatto anche se il mouse
+    // si ferma alcuni pixel prima. Alt premuto al clic libera il gesto.
+    DocumentState corners;
+    auto cornerLoft=loft;
+    cornerLoft.loftSections.resize(2);
+    for (int row=0; row<2; ++row) {
+        auto sketch=doc.sketches[row];
+        sketch.curves.clear();
+        const QVector<QPointF> vertices{{-10,-7},{10,-7},{10,7},{-10,7}};
+        for (int i=0; i<vertices.size(); ++i)
+            sketch.segments.append({vertices[i],vertices[(i+1)%vertices.size()]});
+        corners.sketches.append(sketch);
+    }
+    cornerLoft.forgeBody=forgeReferencedLoft(cornerLoft,0,corners.sketches,{},&error);
+    if(!cornerLoft.forgeBody)throw std::runtime_error(error.toStdString());
+    cornerLoft.loftCorrespondences={{false,{0.12}},{false,{0.12}}};
+    corners.extrusions={cornerLoft};
+    normalizeModelHistory(corners);
+    view.loadDocument(corners);
+    view.fitAll();
+    LoftCorrespondenceEditor cornerEditor(&view,0,nullptr);
+    cornerEditor.initialize({11,22},cornerLoft.loftCorrespondences);
+    cornerEditor.synchronize(cornerLoft,{11,22});
+    const auto vertexSections=resolveLoftSections(cornerLoft,0,view.sketches(),{});
+    const auto first=loftSectionPath(vertexSections[0]).front();
+    const double vertex=loftSectionFraction(vertexSections[0],first.curve->point(first.range.hi));
+    const auto onScreen=[&](double t) {
+        const auto p=loftSectionPoint(vertexSections[0],t);
+        return view.loftControlScreen(QVector3D(p.x(),p.y(),p.z()));
+    };
+    const QPointF target=onScreen(vertex)+(onScreen(vertex-0.04)-onScreen(vertex))
+        *(5.0/QLineF(onScreen(vertex-0.04),onScreen(vertex)).length());
+    const auto drag=[&](double start,Qt::KeyboardModifiers modifiers) {
+        const QPointF pick=onScreen(start);
+        QMouseEvent begin(QEvent::MouseButtonPress,pick,pick,Qt::LeftButton,Qt::LeftButton,modifiers);
+        QMouseEvent mid(QEvent::MouseMove,target,target,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent end(QEvent::MouseButtonRelease,target,target,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(&view,&begin);
+        QApplication::sendEvent(&view,&mid);
+        QApplication::sendEvent(&view,&end);
+        cornerEditor.copyTo(cornerLoft,{11,22});
+        return cornerLoft.loftCorrespondences[0].positions[0];
+    };
+    check(drag(0.12,Qt::NoModifier)==vertex,"aggancio al vertice del profilo");
+    check(std::abs(drag(vertex,Qt::AltModifier)-vertex)>1e-5,"Alt esclude l'aggancio per tutto il trascinamento");
+    cornerEditor.stop();
     std::cout<<"PASS corrispondenze: kernel, UI, riordino, codec, Undo/Redo, drag, annulla"<<std::endl;
     (void)original;
 }

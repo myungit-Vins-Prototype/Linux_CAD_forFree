@@ -52,8 +52,40 @@ void patternPlacementTests() {
         p.spacing=2; p.refs[1]=p.refs[0];
         require(!patternPlacements(p,0,{}, {},placements,&error) && placements.empty(), "direzioni parallele rifiutate senza output residuo");
     }
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double maximum = std::numeric_limits<double>::max();
+    const auto rejectsNumeric = [](const PatternParameters &p, const QString &expected) {
+        std::vector<Transform3> placements{Transform3()}; QString error;
+        require(!patternPlacements(p,0,{}, {},placements,&error) && placements.empty() && error==expected,
+                "parametro o posizione non finita rifiutati senza trasformazioni residue");
+    };
+    const auto badStep = QStringLiteral("Il passo deve essere finito.");
+    const auto badPosition = QStringLiteral("Posizione di ripetizione non finita.");
+    {
+        auto p = grid(3);
+        p.spacing = infinity; rejectsNumeric(p,badStep);
+        p.spacing = maximum; rejectsNumeric(p,badPosition);
+        p = grid(2,3);
+        p.spacing2 = nan; rejectsNumeric(p,badStep);
+        p.spacing2 = maximum; rejectsNumeric(p,badPosition);
+        for (double unused : {infinity,nan}) {
+            p = grid(3);
+            p.spacing2 = unused;
+            std::vector<Transform3> placements; QString error;
+            require(patternPlacements(p,0,{}, {},placements,&error) && placements.size()==2
+                    && distance(placements.back().applyToPoint({}),{4,0,0})<1e-12,
+                    "il passo della seconda direzione non influisce su una sola riga");
+        }
+    }
     PatternParameters circular; circular.kind=1; circular.refs={grid(2).refs[0]}; circular.refs[0].index=2;
     circular.count2=std::numeric_limits<int>::max(); // inutilizzato per la ripetizione circolare
+    {
+        auto p = circular;
+        p.count = 3; p.spread = false;
+        p.angle = infinity; rejectsNumeric(p,QStringLiteral("L'angolo deve essere finito."));
+        p.angle = maximum / 4; rejectsNumeric(p,badPosition);
+    }
     for (int count : {2,500,501}) {
         auto p=circular; p.count=count; std::vector<Transform3> placements; QString error;
         require(patternPlacements(p,0,{}, {},placements,&error) && placements.size()==std::size_t(count-1), "limite circolare preservato");
@@ -230,6 +262,16 @@ static void sweepFeaturePatternTests() {
                     what->setCurrentIndex(1);
                     require(what->currentIndex() == 1, "si puo' scegliere modalita funzione prima della sorgente");
                     require(body->findData(1) >= 0, "funzione storica disponibile nel pannello");
+                    body->setCurrentIndex(body->findData(1));
+                    auto *reference = dialog->findChild<QPushButton *>("patternReferenceStep");
+                    auto *parameters = dialog->findChild<QPushButton *>("patternParametersStep");
+                    require(reference && parameters && body->findData(2) >= 0,
+                            "seconda sorgente e passaggi disponibili");
+                    reference->click();
+                    require(view.referencePicking() && reference->isChecked(), "picker della direzione attivo");
+                    body->setCurrentIndex(body->findData(2));
+                    require(!view.referencePicking() && parameters->isChecked(),
+                            "cambiare sorgente dall'elenco termina il picker della direzione");
                     body->setCurrentIndex(body->findData(1));
                     dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
                 } catch (...) { error = std::current_exception(); dialog->reject(); }

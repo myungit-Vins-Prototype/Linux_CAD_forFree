@@ -483,7 +483,11 @@ Body wrapBodyOnSurface(const Body &source, const Surface &target, const SurfaceW
         const auto tangent=(c/scaleU)*derivatives[2]+(s/scaleV)*derivatives[1];
         return Frame3(derivatives[0]+options.normalOffset*normal,normal,tangent);
     },history,deviation);
-    return mapBody(source,map,options.tolerance,history,deviation,{}, {},.001,3,{},[&] {
+    // On cones and tori, very short steps amplify rounding in the
+    // mixed derivative as the fit grid is refined.
+    const auto targetType = target.type();
+    const double derivativeFraction = (targetType == SurfaceType::Torus || targetType == SurfaceType::Cone) ? .005 : .001;
+    return mapBody(source,map,options.tolerance,history,deviation,{}, {},derivativeFraction,3,{},[&] {
         return detail::wrapPlanarBodyOnCarrier(source,target,options,scaleU,scaleV,history,deviation);
     }, [&](FaceId face, const Surface &image, Interval u, Interval v, double budget, double &) {
         return detail::planarMappingResidualBound(*source.face(face).surface,

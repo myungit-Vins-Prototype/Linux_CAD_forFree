@@ -2,6 +2,7 @@
 #define FORGECAD_FK_INTERSECT_H
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "fk_surface.h"
@@ -64,6 +65,17 @@ struct CurveCurveIntersection {
 // due volte per lo stesso punto).
 CurveCurveIntersection intersectCurves(const Curve<2> &a, const Interval &aRange, const Curve<2> &b, const Interval &bRange,
                                        double tolerance, bool distinctParameters = false);
+
+// Le sovrapposizioni suggerite solo dalle proiezioni di spline sono
+// inconcludenti. I loro estremi non vengono aggiunti ai contatti isolati.
+struct LoopCurveIntersection {
+    CurveCurveIntersection hits;
+    std::optional<Vec2> overlapPoint;
+    bool unresolvedOverlap = false;
+};
+LoopCurveIntersection intersectCurvesForLoopCheck(const Curve<2> &a, const Interval &aRange,
+                                                 const Curve<2> &b, const Interval &bRange,
+                                                 double tolerance, double overlapTolerance);
 
 // Curve d'intersezione tra un piano e una superficie. Le rette sono limitate
 // alla parte dentro `bounds`.

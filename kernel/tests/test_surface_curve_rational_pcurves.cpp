@@ -5,7 +5,9 @@
 #include "fk_body_io.h"
 #include "fk_cancel.h"
 #include "fk_test.h"
+#include "fk_predicates.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -159,6 +161,72 @@ FK_TEST(RationalPCurveHiddenPeakIsNotAContinuousSampleProof) {
     expect(e, s, peak, SurfaceCurveBoundStatus::Failed);
 }
 
+FK_TEST(RationalPCurveProjectiveReparameterizationWithLargeWeightRange) {
+    const std::vector<Vec2> poles{{.0625, .125}, {.25, .25}, {.625, .625}, {.9375, .875}};
+    const std::vector<double> originalWeights{1., 1., 1., 2.};
+    const BSplineCurve<2> original(3, cubicKnots, poles, originalWeights);
+    constexpr int shift = 40;
+    const double r = std::ldexp(1., shift);
+    auto weights = originalWeights;
+    // Multiplying the i-th weight by r^i maps t to r*t/(1-t+r*t).
+    for (int i = 0; i <= 3; ++i) weights[i] = std::ldexp(weights[i], shift * i);
+    const auto q = std::make_shared<BSplineCurve<2>>(3, cubicKnots, poles, weights);
+    for (double t : {0., .25 / r, 1. / r, 4. / r, .25, .75, 1.})
+        FK_CHECK(norm(q->point(t) - original.point(r * t / (1. - t + r * t))) < 1e-13);
+
+    const auto e = embedded(*q);
+    const auto s = carrier(false, false, true, 3);
+    expect(e, s, q, SurfaceCurveBoundStatus::Certified);
+
+    auto perturbedPoles = poles;
+    perturbedPoles[1][1] += .01;
+    const auto bad = std::make_shared<BSplineCurve<2>>(3, cubicKnots, perturbedPoles, weights);
+    const auto residual = [&](double t) {
+        const auto uv = bad->point(t);
+        return norm(e->point(t) - s->point(uv.x(), uv.y()));
+    };
+    for (double t : {0., .25, .5, .75, 1.}) FK_CHECK(residual(t) < cap);
+    FK_CHECK(residual(1. / r) > 10 * cap);
+    expect(e, s, bad, SurfaceCurveBoundStatus::Failed);
+}
+
+FK_TEST(RationalPCurveDifferentCarrierSpansNearEitherEndpoint) {
+    constexpr double seam = .125, start = .0625;
+    const auto support = [](double amplitude) {
+        const std::vector<double> uKnots{0., 0., 0., seam, seam, 1., 1., 1.};
+        // z=A*(seam-u)*(u-start) on the first span, and z=0 on the second.
+        const double z[]{-amplitude * seam * start, .5 * amplitude * seam * (seam - start), 0., 0., 0.};
+        const double u[]{0., .5 * seam, seam, .5 * (seam + 1.), 1.};
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 5; ++i)
+            for (double v : {0., .5, 1.}) poles.emplace_back(u[i], v, z[i]);
+        return std::make_shared<BSplineSurface>(2, 2, uKnots, knots(2), 5, 3, poles);
+    };
+    constexpr double amplitude = 0x1p-15;
+    FK_CHECK(amplitude * (seam - start) * (seam - start) / 4. < .5 * cap);
+    const auto valid = support(amplitude), bad = support(8. * amplitude);
+    constexpr double near = 0x1p-44;
+    std::vector<Vec2> poles{{start, .125}, {.25, .25}, {.625, .625}, {.9375, .875}};
+    std::vector<double> weights{1., 0x1p40, 0x1p80, 0x1p121};
+    for (bool reversed : {false, true}) {
+        if (reversed) {
+            std::reverse(poles.begin(), poles.end());
+            std::reverse(weights.begin(), weights.end());
+        }
+        const auto q = std::make_shared<BSplineCurve<2>>(3, cubicKnots, poles, weights);
+        const auto e = embedded(*q);
+        expect(e, valid, q, SurfaceCurveBoundStatus::Certified);
+
+        const auto residual = [&](double t) {
+            const auto uv = q->point(t);
+            return norm(e->point(t) - bad->point(uv.x(), uv.y()));
+        };
+        for (double t : {0., .25, .5, .75, 1.}) FK_CHECK(residual(t) < cap);
+        FK_CHECK(residual(reversed ? 1. - near : near) > cap);
+        expect(e, bad, q, SurfaceCurveBoundStatus::Failed);
+    }
+}
+
 FK_TEST(RationalPCurveLedgerSinglePlannedFinRejectsBeforeAssign) {
     auto good = sheet(false); const auto goodEdge = good.edges().front(); const auto &e = good.edge(goodEdge);
     const auto records = detail::certifySheetJoins(good, {{0, 0, cap, e.curve, e.range}}, {goodEdge});
@@ -189,4 +257,134 @@ FK_TEST(RationalPCurveDomainWrappersAndCancellationStayExplicit) {
     try { (void)detail::surfaceCurveResidualBound(e, carrier(), inside, {0, 1}, cap); }
     catch (const OperationCancelled &) { cancelled = true; }
     FK_CHECK(cancelled);
+}
+
+FK_TEST(RationalPCurveHighDegreeBicubicPhysicalCrossProducts) {
+    std::vector<Vec3> carrierPoles;
+    std::vector<double> carrierWeights;
+    // The full bicubic net represents (2u, v, uv(u-v)) / (1+u).
+    // Along the diagonal its restriction is a projective transform
+    // of the trace, independently of the production composition.
+    for (int i = 0; i <= 3; ++i) {
+        const double u = i / 3., uSquared = i * (i - 1) / 6.;
+        for (int j = 0; j <= 3; ++j) {
+            const double v = j / 3., vSquared = j * (j - 1) / 6.;
+            const double weight = 1. + u;
+            carrierWeights.push_back(weight);
+            carrierPoles.emplace_back(2. * u / weight, v / weight,
+                                      (uSquared * v - u * vSquared) / weight);
+        }
+    }
+    const auto support = std::make_shared<BSplineSurface>(3, 3, cubicKnots, cubicKnots, 4, 4,
+                                                          carrierPoles, carrierWeights);
+    using EdgeDegree = detail::SurfaceCurveEdgeDegree;
+    const std::array policies{EdgeDegree::CubicQuarticOrSextic, EdgeDegree::CubicQuarticSexticOrOctic,
+                              EdgeDegree::CubicQuarticSexticOcticOrDecic, EdgeDegree::Sewing};
+    for (int degree : {6, 8, 10, 12}) {
+        const auto enabled = policies.at((degree - 6) / 2);
+        std::vector<Vec2> uvPoles;
+        std::vector<Vec3> edgePoles;
+        std::vector<double> uvWeights, edgeWeights;
+        for (int i = 0; i <= degree; ++i) {
+            const double u = .125 + .75 * i / degree;
+            const double weight = i == degree / 2 ? 1.5 : 1.;
+            uvPoles.emplace_back(u, u);
+            uvWeights.push_back(weight);
+            edgePoles.emplace_back(2. * u / (1. + u), u / (1. + u), 0.);
+            edgeWeights.push_back(weight * (1. + u));
+        }
+        const auto q = std::make_shared<BSplineCurve<2>>(degree, knots(degree), uvPoles, uvWeights);
+        const auto edge = std::make_shared<BSplineCurve<3>>(degree, knots(degree), edgePoles, edgeWeights);
+        const auto unrestricted = detail::surfaceCurveResidualBound(edge, support, q, {0, 1}, cap);
+        FK_CHECK(unrestricted.status == SurfaceCurveBoundStatus::Unsupported);
+        if (degree >= 10) {
+            const auto previousPolicy = policies.at((degree - 8) / 2);
+            const auto unsupported = detail::surfaceCurveResidualBound(edge, support, q, {0, 1}, cap, previousPolicy);
+            FK_CHECK(unsupported.status == SurfaceCurveBoundStatus::Unsupported);
+        }
+        const auto certified = detail::surfaceCurveResidualBound(edge, support, q, {0, 1}, cap, enabled);
+        FK_CHECK(certified.status == SurfaceCurveBoundStatus::Certified);
+        FK_CHECK(std::isfinite(certified.upperBound) && certified.upperBound >= 0. && certified.upperBound <= cap);
+
+        // An interior pole changes the residual without moving the ends
+        // or their tangents. Use the same original weights for the negative.
+        edgePoles[degree / 2][2] = .01;
+        const auto perturbed = std::make_shared<BSplineCurve<3>>(degree, knots(degree), edgePoles, edgeWeights);
+        const auto rejected = detail::surfaceCurveResidualBound(perturbed, support, q, {0, 1}, cap, enabled);
+        FK_CHECK(rejected.status == SurfaceCurveBoundStatus::Failed);
+        FK_CHECK(!std::isfinite(rejected.upperBound));
+    }
+}
+
+FK_TEST(PolynomialPCurveVariableRationalEdgeWeightWithinWorkBudget) {
+    constexpr int degree = 10;
+    constexpr int spans = 8;
+    constexpr double budget = 1e-7;
+    std::vector<Vec2> tracePoles;
+    for (int i = 0; i <= degree; ++i) tracePoles.emplace_back(double(i) / degree, 0.);
+    const auto trace = std::make_shared<BSplineCurve<2>>(degree, knots(degree), std::move(tracePoles));
+
+    std::vector<Vec3> carrierPoles;
+    std::vector<double> carrierWeights;
+    for (int i = 0; i <= 3; ++i)
+        for (int j = 0; j <= 3; ++j) {
+            carrierPoles.emplace_back(i / 3., j / 3., 0.);
+            carrierWeights.push_back(j + 1.);
+        }
+    const auto support = std::make_shared<BSplineSurface>(3, 3, cubicKnots, cubicKnots, 4, 4,
+        std::move(carrierPoles), std::move(carrierWeights));
+
+    std::vector<double> edgeKnots(degree + 1, 0.);
+    std::vector<double> weights;
+    std::vector<Vec3> poles;
+    for (int span = 0; span < spans; ++span) {
+        const double first = double(span) / spans, last = double(span + 1) / spans;
+        const double delta = last - first;
+        const double initialWeight = span % 2 ? 256. : 1.;
+        const double weightDelta = span % 2 ? -255. : 255.;
+        edgeKnots.insert(edgeKnots.end(), span + 1 == spans ? degree + 1 : degree, last);
+        // The x numerator is (first + delta*t) * (initialWeight + weightDelta*t).
+        for (int i = span == 0 ? 0 : 1; i <= degree; ++i) {
+            const double t = double(i) / degree;
+            const double weight = initialWeight + weightDelta * t;
+            const double numerator = first * initialWeight + (first * weightDelta + delta * initialWeight) * t +
+                delta * weightDelta * i * (i - 1) / (degree * (degree - 1.));
+            weights.push_back(weight);
+            poles.emplace_back(numerator / weight, 0., 4e-8);
+        }
+    }
+    const auto edge = std::make_shared<BSplineCurve<3>>(degree, edgeKnots, poles, weights);
+    const auto policy = detail::SurfaceCurveEdgeDegree::CubicQuarticSexticOcticOrDecic;
+    const auto bound = detail::surfaceCurveResidualBound(edge, support, trace, {0, 1}, budget, policy);
+    FK_CHECK(bound.status == SurfaceCurveBoundStatus::Certified);
+    FK_CHECK(bound.upperBound >= 4e-8 && bound.upperBound <= budget);
+    for (auto &pole : poles) pole[2] = 1.01e-7;
+    const auto displaced = std::make_shared<BSplineCurve<3>>(degree, edgeKnots, poles, weights);
+    const auto rejected = detail::surfaceCurveResidualBound(displaced, support, trace, {0, 1}, budget, policy);
+    FK_CHECK(rejected.status == SurfaceCurveBoundStatus::Failed);
+}
+
+FK_TEST(RationalPCurveHighDegreeExactCellExclusion) {
+    for (int degree : {10, 12}) {
+        std::vector<Vec2> poles;
+        std::vector<double> weights;
+        std::vector<double> activeKnots(degree, 0.);
+        activeKnots.insert(activeKnots.end(), degree, 1.);
+        for (int i = 0; i <= degree; ++i) {
+            poles.emplace_back(i / 16., 0.);
+            weights.push_back(i % 2 ? 2. : 1.);
+        }
+        const auto side = [&](Interval range, double limit) {
+            return detail::exactRationalSplineRangeSide(poles.data(), weights.data(), poles.size(),
+                activeKnots.data(), range, 0, limit);
+        };
+        FK_CHECK(side({.5, .625}, .125) == 1);
+        FK_CHECK(side({0., .125}, .25) == -1);
+        FK_CHECK(side({0., .125}, 0.) == 0);
+        // The exact same controls in a different homogeneous scale.
+        for (double &weight : weights) weight = std::scalbn(weight, -900);
+        FK_CHECK(side({.5, .625}, .125) == 1);
+        FK_CHECK(side({0., .125}, .25) == -1);
+        FK_CHECK(side({0., .125}, 0.) == 0);
+    }
 }

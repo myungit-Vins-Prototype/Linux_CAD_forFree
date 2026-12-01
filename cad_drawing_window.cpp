@@ -399,11 +399,19 @@ QString DrawingWindow::exportPdfPath(const QString &path,DrawingPdfReport &repor
     if(!allSheets||drawingSheetCount(drawing_)==1)return editor_->exportPdf(path,report);
     const QScopedValueRollback<bool> busy(busy_,true);
     struct RestoreAccess {DrawingSheetEditor *editor;bool readOnly;~RestoreAccess(){editor->setReadOnly(readOnly);}} restore{editor_,editor_->isReadOnly()};editor_->setReadOnly(true);
-    try{std::vector<std::unique_ptr<DrawingSheetEditor>> prepared;QVector<const DrawingSheetEditor *> pages;
-        for(int i=0;i<drawingSheetCount(drawing_);++i){if(i==activeSheet_){pages.append(editor_);continue;}
-            auto page=std::make_unique<DrawingSheetEditor>(drawingSheetAt(drawing_,i),model_);auto context=editor_->pageContext();context.sheetNumber=i+1;context.sheetCount=drawingSheetCount(drawing_);page->setPageContext(context);pages.append(page.get());prepared.push_back(std::move(page));}
-        return DrawingSheetEditor::exportPdfPages(path,pages,report);
-    }catch(const std::exception &error){return QString::fromUtf8(error.what());}
+    const int count = drawingSheetCount(drawing_);
+    std::unique_ptr<DrawingSheetEditor> temporary;
+    const auto pageAt = [&](int index) -> const DrawingSheetEditor & {
+        temporary.reset();
+        if (index == activeSheet_) return *editor_;
+        temporary = std::make_unique<DrawingSheetEditor>(drawingSheetAt(drawing_, index), model_);
+        auto context = editor_->pageContext();
+        context.sheetNumber = index + 1;
+        context.sheetCount = count;
+        temporary->setPageContext(context);
+        return *temporary;
+    };
+    return DrawingSheetEditor::exportPdfPages(path, count, pageAt, report);
 }
 bool DrawingWindow::save(bool askPath){
     DrawingFocusReturn focusReturn(this);

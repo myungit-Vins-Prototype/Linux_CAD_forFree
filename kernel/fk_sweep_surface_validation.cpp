@@ -1093,9 +1093,5 @@ SweepSurfaceCapContactResult boundSweepSurfaceCapContact(const SweepSurfaceChart
     return Validator(std::vector<SweepSurfaceChart>{chart}, {}).capContact(plane, boundary, uRange, vRange, tolerance);
 }
 
-SweepSurfaceProjectionBounds boundSweepSurfaceProjection(const SweepSurfaceChart &chart, const Frame3 &plane,
-                                                         Interval ur, Interval vr) {
-    return Validator(std::vector<SweepSurfaceChart>{chart}, {}).projection(plane, ur, vr);
-}
 
 } // namespace ForgeCad::Kernel::detail

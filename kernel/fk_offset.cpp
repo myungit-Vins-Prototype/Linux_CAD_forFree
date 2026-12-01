@@ -1271,6 +1271,10 @@ bool splitTrimmedCreases(const Body &body, const std::vector<FaceId> &faces, dou
 
 }  // namespace
 
+class CurveFitRefinementLimit : public std::domain_error {
+public:
+    using std::domain_error::domain_error;
+};
 static std::shared_ptr<BSplineCurve<3>> fitCurveImpl(const std::function<Vec3(double)> &f, const Interval &range, const std::vector<double> &breaks,
                                           double tolerance, double *deviation, const CurveFitErrorBound *certificate,
                                           bool certificateOwnsMetric = false) {
@@ -1299,7 +1303,7 @@ static std::shared_ptr<BSplineCurve<3>> fitCurveImpl(const std::function<Vec3(do
     std::size_t visited = 0;
     const std::function<void(const Node &, const Node &, int)> piece = [&](const Node &a, const Node &b, int depth) {
         cancellationPoint();
-        if (++visited > 32768) throw std::domain_error("offset: curva a distanza non approssimabile entro il limite di raffinamento");
+        if (++visited > 32768) throw CurveFitRefinementLimit("offset: curva a distanza non approssimabile entro il limite di raffinamento");
         const double span = b.t - a.t;
         const Vec3 p1 = a.p + (span / 3.0) * a.d, p2 = b.p - (span / 3.0) * b.d;
         double error = 0.0;
@@ -1335,7 +1339,7 @@ static std::shared_ptr<BSplineCurve<3>> fitCurveImpl(const std::function<Vec3(do
         }
         const double mid = 0.5 * a.t + 0.5 * b.t;
         if (depth >= 40 || span < 1e-12 * range.length() || !(a.t < mid && mid < b.t))
-            throw std::domain_error("fitCurve: impossibile rispettare la tolleranza entro il limite di raffinamento");
+            throw CurveFitRefinementLimit("fitCurve: impossibile rispettare la tolleranza entro il limite di raffinamento");
         const Node m{mid, checked(mid), derivative(checked, mid, std::min(h, 0.01 * span), 0)};
         piece(a, m, depth + 1);
         piece(m, b, depth + 1);
@@ -1383,12 +1387,41 @@ CurvePtr<2> fitPCurveOnPlane(const CurvePtr<3> &edge, const SurfacePtr &surface,
     const auto x=frame.xDir(),y=frame.yDir(),origin=frame.origin();
     const double aa=dot(x,x),ab=dot(x,y),bb=dot(y,y),det=aa*bb-ab*ab;
     if(!(det>0) || !std::isfinite(det))throw std::domain_error("fit SP-curve piana: inversione non risolta");
-    const auto at=[&](double t) {
-        const Vec3 delta=edge->point(t)-origin;
+    const auto uvAt=[&](const Vec3 &point) {
+        const Vec3 delta=point-origin;
         const double ax=dot(x,delta),by=dot(y,delta);
         return Vec3((bb*ax-ab*by)/det,(aa*by-ab*ax)/det,0);
     };
-    auto fitted=fitPlanePCurveCertified(at,range,data.breaks,fitTolerance,data.projection);
+    std::shared_ptr<BSplineCurve<3>> fitted;
+    try {
+        fitted=fitPlanePCurveCertified([&](double t) { return uvAt(edge->point(t)); },
+                                     range,data.breaks,fitTolerance,data.projection);
+    } catch (const CurveFitRefinementLimit &) {
+        const auto basis = planeSharedRationalBasis(edge, range);
+        const auto *spline = basis.spline;
+        if (!spline) throw;
+        std::vector<Vec2> poles;
+        poles.reserve(spline->poles().size());
+        for (const Vec3 &pole : spline->poles()) {
+            cancellationPoint();
+            Vec3 point = pole;
+            for (auto transform = basis.transforms.rbegin(); transform != basis.transforms.rend(); ++transform) {
+                cancellationPoint();
+                point = transform->applyToPoint(point);
+            }
+            const Vec3 uv = uvAt(point);
+            if (!std::isfinite(uv.x()) || !std::isfinite(uv.y())) throw;
+            poles.emplace_back(uv.x(), uv.y());
+        }
+        auto pcurve = std::make_shared<BSplineCurve<2>>(
+            spline->degree(), spline->knots(), std::move(poles), spline->weights());
+        const auto bounds = planeSharedBasisBounds(edge, surface, pcurve, range);
+        if (!std::isfinite(bounds.projection) || bounds.projection > fitTolerance
+            || !std::isfinite(bounds.residual) || bounds.residual > residualBudget) throw;
+        cancellationPoint();
+        if (deviation) *deviation = bounds.residual;
+        return pcurve;
+    }
     std::vector<Vec2>poles;poles.reserve(fitted->poles().size());
     for(const Vec3 &p:fitted->poles()) {cancellationPoint();poles.emplace_back(p.x(),p.y());}
     auto pcurve=std::make_shared<BSplineCurve<2>>(3,fitted->knots(),std::move(poles));
@@ -1399,6 +1432,13 @@ CurvePtr<2> fitPCurveOnPlane(const CurvePtr<3> &edge, const SurfacePtr &surface,
 }
 double requirePCurveOnPlane(const CurvePtr<3> &edge, const SurfacePtr &surface, const CurvePtr<2> &pcurve,
                             const Interval &range, double residualBudget) {
+    const auto *spline = dynamic_cast<const BSplineCurve<2> *>(pcurve.get());
+    if (spline && spline->isRational()) {
+        const double error = planeSharedBasisBounds(edge, surface, pcurve, range).residual;
+        if (!std::isfinite(error) || !std::isfinite(residualBudget) || error > residualBudget)
+            throw std::domain_error("SP-curve piana razionale oltre il budget continuo");
+        return error;
+    }
     const auto data=planePCurveErrorBound(edge,surface,range);
     if(!data.residual)throw std::domain_error("SP-curve piana certificata: famiglia emessa non riconosciuta");
     return requirePlanePCurve(pcurve,range,data.residual,residualBudget);

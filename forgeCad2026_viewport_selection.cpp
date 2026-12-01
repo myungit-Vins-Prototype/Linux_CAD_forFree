@@ -324,7 +324,7 @@ QString CadViewport::startEdgePick(bool chamfer, bool extend, bool helix, bool d
     hoverFaceEdges_.clear();
     // Con una faccia selezionata del corpo si parte dai suoi bordi.
     if (edgePickBody_ >= 0 && selectedFace_.body == edgePickBody_) {
-        pickedEdges_ = faceDisplayEdges(edgePickBody_, selectedFace_.hit);
+        pickedEdges_ = edgePickFaceEdges(edgePickBody_, selectedFace_.hit);
         ForgeCad::Kernel::Vec3 inside;
         if (!extend && !helix && faceLabelPoint(edgePickBody_, selectedFace_.hit.face, inside))
             pickedFaces_.append({selectedFace_.hit.face, faceBoundaryReference(edgePickBody_, selectedFace_.hit.face, inside), pickedEdges_});
@@ -560,7 +560,7 @@ void CadViewport::updateHover(const QPoint &currentPosition) {
         int hoverBody = edgeBody;
         if (edge < 0) {
             hoverBody = edgePickFaceBody(currentPosition);
-            if (pickBodyFace(hoverBody, currentPosition, face)) faceEdges = faceDisplayEdges(hoverBody, face);
+            if (pickBodyFace(hoverBody, currentPosition, face)) faceEdges = edgePickFaceEdges(hoverBody, face);
         }
         if (edge != hoverEdge_ || faceEdges != hoverFaceEdges_ || hoverBody != hoverEdgeBody_) {
             hoverEdge_ = edge;
@@ -1404,6 +1404,7 @@ bool CadViewport::curveBodyEndpoint(int index, int end, QVector3D &point, int en
 }
 
 bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHit *faceHit , int *faceBody ) const {
+    if (pickLocalSpatialBridge(position, ref)) return true;
     const int roles = refPickRoles_;
     const QPointF cursor(position);
     const int owner = refPickOwner_ < 0 ? int(extrusions_.size()) : refPickOwner_;
@@ -1416,7 +1417,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
         };
         GeometryRef origin;
         origin.kind = 0;
-        consider(QVector3D(), origin);
+        if (!spatialBridgePicking_) consider(QVector3D(), origin);
         for (int s = 0; s < sketches_.size(); ++s) {
             if (!referenceSketchEligible(s)) continue;
             const SketchObject &sketch = sketches_.at(s);
@@ -1442,7 +1443,18 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
             r.kind = 3;
             r.index = b;
             r.featureId = extrusions_.at(b).featureId;
-            for (const QVector<QVector3D> &polyline : extrusions_.at(b).display.edges)
+            const auto &body = extrusions_.at(b);
+            if (spatialBridgePicking_ && body.forgeBody) {
+                for (auto id : body.forgeBody->vertices()) {
+                    const auto &point = body.forgeBody->vertex(id).point;
+                    const QVector3D displayed(float(point.x()), float(point.y()), float(point.z()));
+                    if (pointDistance(projectWorldPoint(displayed), cursor) >= best) continue;
+                    r.point = ForgeCad::vertexReference(*body.forgeBody, id);
+                    consider(displayed, r);
+                }
+                continue;
+            }
+            for (const QVector<QVector3D> &polyline : body.display.edges)
                 for (const QVector3D &p : {polyline.first(), polyline.last()}) {
                     r.point = {p.x(), p.y(), p.z()};
                     if (extrusions_.at(b).forgeBody) {
@@ -1469,6 +1481,26 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                 }
                 consider(point, r);
             }
+        if (spatialBridgePicking_) {
+            for (int i = 0; i < owner && i < extrusions_.size(); ++i) {
+                const auto &body = extrusions_[i];
+                if (body.feature != BodyFeature::SpatialSketch || !isBodyDrawn(i) || !body.curve) continue;
+                for (const auto &entity : body.spatialSketch.entities) {
+                    for (int n = 1; n + 1 < entity.points.size(); ++n) {
+                        const auto &p = entity.points[n];
+                        GeometryRef candidate;
+                        candidate.kind = 10;
+                        candidate.index = i;
+                        candidate.featureId = body.featureId;
+                        candidate.element.element = n;
+                        candidate.point = {p.x, p.y, p.z};
+                        candidate.point.geometry = ForgeCad::kSpatialCurveReference;
+                        candidate.point.subshape = entity.id;
+                        consider(QVector3D(float(p.x), float(p.y), float(p.z)), candidate);
+                    }
+                }
+            }
+        }
         if (roles & ForgeCad::kMeasureSnapRole) {
             // Misura: anche punti medi e centri degli spigoli. A video il punto
             // medio della polilinea; la misura li calcola sulla curva esatta.
@@ -1498,17 +1530,18 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                 }
             }
         }
+        if (spatialBridgePicking_ && !found) consider(QVector3D(), origin);
         if (found) return true;
     }
     if (roles & (ForgeCad::DatumRoleLine | ForgeCad::DatumRoleCurve)) {
         double best = 8.0;
         bool found = false;
         const auto considerPolyline = [&](const QVector<QVector3D> &polyline, GeometryRef candidate, bool withPoint) {
+            bool checkedIncident = false;
             for (int k = 1; k < polyline.size(); ++k) {
                 const QPointF a = projectWorldPoint(polyline.at(k - 1)), b = projectWorldPoint(polyline.at(k));
                 const double d = distanceToSegment(cursor, a, b);
                 if (d >= best) continue;
-                best = d;
                 if (withPoint) {
                     // Un campione della polilinea (sta sulla curva esatta): il piu' vicino al puntatore.
                     const QVector3D p = pointDistance(a, cursor) <= pointDistance(b, cursor) ? polyline.at(k - 1) : polyline.at(k);
@@ -1516,6 +1549,12 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                     candidate.point.y = p.y();
                     candidate.point.z = p.z();
                 }
+                if (spatialBridgeVertex_ && !checkedIncident) {
+                    SpatialBridgeEnd end;
+                    if (!spatialBridgeEndFromPickAt(candidate, owner, false, cursor, end, nullptr)) return;
+                    checkedIncident = true;
+                }
+                best = d;
                 ref = candidate;
                 found = true;
             }
@@ -1530,13 +1569,17 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                 for (int edge = 0; edge < body.display.edges.size(); ++edge) {
                     GeometryRef candidate = r;
                     const QVector<QVector3D> &polyline = body.display.edges.at(edge);
-                    const int edgeId = body.display.edgeIds.value(edge, -1);
-                    if (edgeId >= 0 && body.forgeBody && !polyline.isEmpty()) {
-                        const QVector3D sample = polyline.at(polyline.size() / 2);
-                        candidate.point = ForgeCad::edgeReference(*body.forgeBody, ForgeCad::Kernel::EdgeId(edgeId),
-                                                                   ForgeCad::Kernel::Vec3(sample.x(), sample.y(), sample.z()));
+                    const ForgeCad::Kernel::EdgeId edgeId(body.display.edgeIds.value(edge, -1));
+                    const bool exact = body.forgeBody && body.forgeBody->contains(edgeId) && polyline.size() >= 2;
+                    if (exact) {
+                        // Un vertice condiviso non distingue spigoli con lo
+                        // stesso nome topologico. Salva un punto interno sulla
+                        // curva esatta; il cursore determina l'eventuale snap.
+                        const auto &source = body.forgeBody->edge(edgeId);
+                        const auto witness = source.curve->point(source.range.lo + .5 * source.range.length());
+                        candidate.point = ForgeCad::edgeReference(*body.forgeBody, edgeId, witness);
                     }
-                    considerPolyline(polyline, candidate, true);
+                    considerPolyline(polyline, candidate, !exact);
                 }
             } else if (b < owner && isBodyDrawn(b) && ForgeCad::isCurveBody(body) && body.curve) {
                 r.kind = 9;
@@ -1572,7 +1615,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                 considerPolyline(polyline, r, false);
             }
         }
-        if (axesVisible_)
+        if (axesVisible_ && !spatialBridgePicking_)
             for (int axis = 0; axis < 3; ++axis) {
                 QVector3D tip;
                 tip[axis] = float(axisDisplayLength());
@@ -1811,6 +1854,21 @@ bool CadViewport::edgeOccludedByMesh(const BodyDisplay &display, const QVector3D
     return edgeDistance > double(surfaceDistance) + tolerance;
 }
 
+bool CadViewport::edgePickDisplayEdgeEligible(int body, int displayEdge) const {
+    if (!edgePickExtend_) return true;
+    const auto &source = extrusions_.at(body);
+    const ForgeCad::Kernel::EdgeId edge(source.display.edgeIds.value(displayEdge, -1));
+    return source.forgeBody && source.forgeBody->contains(edge) && source.forgeBody->isLaminar(edge);
+}
+
+QVector<int> CadViewport::edgePickFaceEdges(int body, const FaceHit &face) const {
+    QVector<int> edges = faceDisplayEdges(body, face);
+    edges.erase(std::remove_if(edges.begin(), edges.end(), [&](int edge) {
+        return !edgePickDisplayEdgeEligible(body, edge);
+    }), edges.end());
+    return edges;
+}
+
 int CadViewport::pickEdge(const QPoint &position, int *body ) const {
     int best = -1, bestBody = -1;
     double nearest = 8.0;
@@ -1826,7 +1884,8 @@ int CadViewport::pickEdge(const QPoint &position, int *body ) const {
         const auto &projected = projectedBodyEdges(candidate);
         const auto &edges = projected.lines;
         for (int index = 0; index < edges.size(); ++index) {
-            if (!projected.bounds.at(index).adjusted(-9, -9, 9, 9).contains(position)) continue;
+            if (!projected.bounds.at(index).adjusted(-9, -9, 9, 9).contains(position)
+                || !edgePickDisplayEdgeEligible(candidate, index)) continue;
             const auto &polyline = edges.at(index);
             for (int k = 1; k < polyline.size(); ++k) {
                 const QVector2D screenSegment(polyline.at(k) - polyline.at(k - 1));
@@ -1952,8 +2011,15 @@ QSet<int> CadViewport::operandClosure(int body) const {
     return chain;
 }
 
-void CadViewport::clearFeatureHighlights() {
+void CadViewport::cancelFeatureHighlightJobs() {
     ++featureHighlightGeneration_;
+    if (featureHighlightCancellation_) featureHighlightCancellation_->store(true, std::memory_order_relaxed);
+    featureHighlightCancellation_.reset();
+    featureHighlightJobs_.clear();
+}
+
+void CadViewport::clearFeatureHighlights() {
+    cancelFeatureHighlightJobs();
     if (featureHighlights_.isEmpty() && bodyHighlight_ < 0) return;
     featureHighlights_.clear();
     bodyHighlight_ = -1;
@@ -1971,6 +2037,8 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
     clearFeatureHighlights();
     if (features.isEmpty() || sketchMode_) return;
     const quint64 generation = featureHighlightGeneration_;
+    const auto cancellation = std::make_shared<std::atomic<bool>>(false);
+    featureHighlightCancellation_ = cancellation;
     const QPointer<CadViewport> guard(this);
     // Corpi visibili con la loro catena di operandi (calcolata una volta).
     QVector<QPair<int, QSet<int>>> shown;
@@ -1995,9 +2063,18 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
             const ExtrusionObject &stage = extrusions_.at(body);
             if (!stage.suppressed && ForgeCad::isShapeBody(stage) && stage.forgeBody) chain.push_back({body, stage.forgeBody});
         }
-        const ForgeCad::ForgeBody result = extrusions_.at(target).forgeBody;
-        const BodyDisplay display = extrusions_.at(target).display;
-        QThreadPool::globalInstance()->start([this, guard, generation, feature, target, result, display, chain] {
+        // Il viewport possiede i dati dei lavori in coda e li libera se la
+        // selezione cambia. Un worker attivo li conserva fino all'annullamento.
+        const auto inputs = std::make_shared<const FeatureHighlightInputs>(
+            FeatureHighlightInputs{extrusions_.at(target).forgeBody, extrusions_.at(target).display, std::move(chain)});
+        const qsizetype jobIndex = featureHighlightJobs_.size();
+        featureHighlightJobs_.append(inputs);
+        const std::weak_ptr<const FeatureHighlightInputs> queuedInputs = inputs;
+        QThreadPool::globalInstance()->start([this, guard, generation, feature, target, jobIndex, queuedInputs, cancellation] {
+            const auto inputs = queuedInputs.lock();
+            if (!inputs || cancellation->load(std::memory_order_relaxed)) return;
+            ForgeCad::Kernel::CancellationScope scope(cancellation);
+            const auto &[result, display, chain] = *inputs;
             BodyDisplay highlight;
             BodyDisplay fresh;
             QVector<int> faces;
@@ -2010,6 +2087,7 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
                 const BodyDisplay &mesh = known ? display : fresh;
                 const QSet<int> chosen(faces.begin(), faces.end());
                 for (qsizetype t = 0; t < mesh.triangleFaces.size() && 3 * t + 2 < mesh.vertices.size(); ++t) {
+                    if (t % 1024 == 0) ForgeCad::Kernel::cancellationPoint();
                     if (!chosen.contains(mesh.triangleFaces.at(t))) continue;
                     for (int k = 0; k < 3; ++k) {
                         highlight.vertices.append(mesh.vertices.at(3 * t + k));
@@ -2022,12 +2100,16 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
                 for (int line : lines)
                     if (line >= 0 && line < mesh.edges.size()) highlight.edges.append(mesh.edges.at(line));
                 highlight.quality = display.quality;
+            } catch (const ForgeCad::Kernel::OperationCancelled &) {
+                return;
             } catch (...) {
                 faces.clear();
             }
-            deliverResult(guard, [this, generation, feature, target, faces, previous = display.vertices,
+            if (cancellation->load(std::memory_order_relaxed)) return;
+            deliverResult(guard, [this, generation, feature, target, jobIndex, faces, previous = display.vertices,
                                                  highlight = std::move(highlight), fresh = std::move(fresh)]() mutable {
                 if (generation != featureHighlightGeneration_) return;
+                featureHighlightJobs_[jobIndex].reset();
                 if (target >= extrusions_.size() || feature >= extrusions_.size()) return;
                 // Mesh rifatta (cache senza triangleFaces): il corpo prende la stessa
                 // tassellazione dell'evidenziazione, cosi' le facce coincidono.

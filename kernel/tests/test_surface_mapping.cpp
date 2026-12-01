@@ -843,7 +843,7 @@ void checkIntervalBezierTrimCut(IntervalTrimEndpoint variant) {
     };
     enum class Weights { Scaled, UnitScale, RoundedInterior, ChangedEnd };
     const auto panel = [&](bool left, bool clipped, double perturbation = 0., double trimOffset = 0.,
-                           Weights treatment = Weights::Scaled) {
+                           Weights treatment = Weights::Scaled, bool omitSimpleKnot = false) {
         const Vec3 first = bottom - Vec3(perturbation, 0., 0.);
         const Vec3 middle(scaledWeights ? 1.3125 + 2. * perturbation : 1.0625 + perturbation, bottom.y(), 0.);
         std::vector<double> knots{0., 0., 0., 3., 3., 3.};
@@ -860,7 +860,7 @@ void checkIntervalBezierTrimCut(IntervalTrimEndpoint variant) {
             weights = {scale, .75 * scale, .75 * scale, scale};
             if (treatment == Weights::RoundedInterior) weights[1] = std::nextafter(weights[1], 1.);
             if (treatment == Weights::ChangedEnd) weights.back() = .5;
-        } else if (simpleKnot) {
+        } else if (simpleKnot && !omitSimpleKnot) {
             // An exact insertion preserves the curve, but now the two
             // first-level de Boor factors at t=1 use different denominators.
             knots.insert(knots.begin() + 3, 1.5);
@@ -909,6 +909,20 @@ void checkIntervalBezierTrimCut(IntervalTrimEndpoint variant) {
             certify({target(cutLeft), target(shifted)}) != Coverage::Covered &&
             certify({target(left), target(roundedEnd)}) != Coverage::Covered,
             "estremi comuni o tollerati non dimostrano l’identità della giunzione a 1/3");
+    if (variant == IntervalTrimEndpoint::SimpleKnot) {
+        const auto distinctBasis = panel(false, true, 0., 0., Weights::Scaled, true);
+        const auto shiftedBasis = panel(false, true, .0625, 0., Weights::Scaled, true);
+        for (const auto *leftSupport : {&left, &cutLeft}) {
+            const std::vector<SurfaceTargetFace> mixed{target(*leftSupport), target(distinctBasis)};
+            require(certify(mixed) == Coverage::Covered &&
+                    certify({mixed.back(), mixed.front()}) == Coverage::Covered &&
+                    certify({mixed.front(), target(shiftedBasis)}) != Coverage::Covered,
+                    "il trim non binario distingue l'inserimento esatto del nodo da una fessura tra basi diverse");
+            const auto wrapped = wrapBodyOnFaces(source, mixed, SurfaceWrapOptions());
+            require(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty(),
+                    "Wrap valido sulla restrizione coincidente con basi diverse");
+        }
+    }
     if (scaledWeights) {
         const auto perturbedWeight = panel(false, true, 0., 0., Weights::RoundedInterior);
         require(certify({target(left), target(perturbedWeight)}) != Coverage::Covered,
@@ -1356,6 +1370,29 @@ void checkContinuousReentrantSplineSeam() {
             "una perturbazione del raggio non conserva il fattore doppio certificabile");
     checkTangentWrap(tangentDisk, sexticTargets);
 
+    // X = -1/8 - b*t*(3t-1)^2 and Y = 1/2+3t/4. The quartic
+    // left after removing the double contact has a negative Bernstein
+    // coefficient on [0,1], and strictly positive coefficients on halves.
+    const auto mixedSignWall = [&](double b) {
+        return wallWithBezier({{-.125, .5, 0.}, {-.125 - b / 3., .75, 0.},
+                               {-.125 + 4. * b / 3., 1., 0.}, {-.125 - 4. * b, 1.25, 0.}});
+    };
+    const auto positiveQuotientWall = mixedSignWall(9. / 64.);
+    const auto negativeQuotientWall = mixedSignWall(12. / 64.);
+    const std::vector<SurfaceTargetFace> positiveQuotientTargets{selected(positiveQuotientWall), selected(obliqueRight)};
+    const std::vector<SurfaceTargetFace> negativeQuotientTargets{selected(negativeQuotientWall), selected(obliqueRight)};
+    require(certify(tangentDisk, positiveQuotientTargets) == Coverage::Covered &&
+            certify(tangentDisk, {positiveQuotientTargets.back(), positiveQuotientTargets.front()}) == Coverage::Covered,
+            "la suddivisione del quoziente prova la tangenza sestica con coefficienti di segno misto");
+    const Vec3 quotientGap = placed({-.125 - (12. / 64.) * (5. / 8.) * (49. / 64.) + 0x1p-12, .96875, 0.});
+    require(locate(tangentDisk, quotientGap) == PointLocation::Inside &&
+            locate(negativeQuotientWall, quotientGap) == PointLocation::Outside &&
+            locate(obliqueRight, quotientGap) == PointLocation::Outside &&
+            certify(tangentDisk, negativeQuotientTargets) != Coverage::Covered &&
+            certify(tangentDisk, {negativeQuotientTargets.back(), negativeQuotientTargets.front()}) != Coverage::Covered,
+            "lo stesso fattore doppio non prova la tangenza se il quoziente assume valori negativi");
+    checkTangentWrap(tangentDisk, positiveQuotientTargets);
+
     // Reparametrize a quadratic wall by s=t^2. Its physical contact
     // at s=1/3 is now irrational in the quartic's native parameter.
     const auto reparametrizedWall = [&](double scale) {
@@ -1380,6 +1417,33 @@ void checkContinuousReentrantSplineSeam() {
             certify(tangentDisk, {irrationalTargets.back(), irrationalTargets.front()}) == Coverage::Covered,
             "la distanza di grado otto certifica la tangenza irrazionale");
     checkTangentWrap(tangentDisk, irrationalTargets);
+
+    // The same geometric tangency appears at t³=2/5 with a sextic
+    // parametrization. The squared distance to the disk is degree twelve.
+    const auto sexticReparametrizedWall = [&](double scale) {
+        std::vector<Vec3> poles;
+        for (int i = 0; i <= 6; ++i) {
+            const int choose3 = i >= 3 ? i * (i - 1) * (i - 2) / 6 : 0;
+            poles.emplace_back(-.125 - scale * (4. - choose3 + (i == 6 ? 25. : 0.)),
+                               .5 + choose3 / 32., 0.);
+        }
+        return wallWithBezier(poles);
+    };
+    const auto sexticContact = sexticReparametrizedWall(1. / 512.);
+    const auto sexticGap = sexticReparametrizedWall(3. / 64.);
+    const std::vector<SurfaceTargetFace> sexticContactTargets{selected(sexticContact), selected(obliqueRight)};
+    const std::vector<SurfaceTargetFace> sexticGapTargets{selected(sexticGap), selected(obliqueRight)};
+    require(locate(sexticContact, contact) == PointLocation::Boundary &&
+            locate(sexticGap, contact) == PointLocation::Boundary &&
+            locate(sexticGap, curvedGap) == PointLocation::Outside &&
+            locate(obliqueRight, curvedGap) == PointLocation::Outside &&
+            certify(tangentDisk, sexticGapTargets) != Coverage::Covered &&
+            certify(tangentDisk, {sexticGapTargets.back(), sexticGapTargets.front()}) != Coverage::Covered,
+            "la riparametrizzazione sestica conserva sia il contatto sia la fessura");
+    require(certify(tangentDisk, sexticContactTargets) == Coverage::Covered &&
+            certify(tangentDisk, {sexticContactTargets.back(), sexticContactTargets.front()}) == Coverage::Covered,
+            "la distanza di grado dodici certifica la tangenza sestica");
+    checkTangentWrap(tangentDisk, sexticContactTargets);
 
     // These cubics share the same tangency at t=21/65. The deeper
     // one enters the disk farther along the arc without moving that point.

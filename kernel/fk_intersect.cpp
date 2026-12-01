@@ -7,6 +7,7 @@
 #include "fk_transform.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -17,6 +18,7 @@
 #include "fk_bspline.h"
 #include "fk_curve_algo.h"
 #include "fk_surface_algo.h"
+#include "fk_surface_curve_bounds.h"
 
 namespace ForgeCad::Kernel {
 
@@ -569,10 +571,135 @@ void subdivide(const Curve<2> &a, const Interval &ra, const Curve<2> &b, const I
     }
 }
 
+bool proveSplineOverlap(const BSplineCurve<2> &a, const Interval &piece, const BSplineCurve<2> &b,
+                        const Interval &bRange, double tolerance, double overlapTolerance, int &proofs) {
+    if (proofs <= 0) return false;
+    const Vec2 first = a.point(piece.lo), last = a.point(piece.hi);
+    using detail::SplineOverlapMap;
+    const auto prove = [&](const BSplineCurve<2> &source, Interval range,
+                           const BSplineCurve<2> &target, double t0, double t1,
+                           const SplineOverlapMap &map) {
+        if (proofs <= 0) return false;
+        --proofs;
+        return detail::splineOverlapBound(source, range.lo, range.hi, target, t0, t1,
+                                          overlapTolerance, 2. * tolerance, map);
+    };
+    const auto tryNonlinear = [&](const BSplineCurve<2> &source, Interval range,
+                                  const BSplineCurve<2> &target, double t0, double t1, bool allowProjective) {
+        if (proofs <= 0) return false;
+        // Le proiezioni propongono la mappa. Il certificato confronta
+        // comunque le curve lungo tutto l'intervallo.
+        struct Correspondence { double source, target; };
+        const auto projectPair = [&](double fraction) -> std::optional<Correspondence> {
+            const double s = range.lo + fraction * range.length();
+            if (!(range.lo < s && s < range.hi)) return std::nullopt;
+            const auto projected = projectPoint(target, source.point(s), {std::min(t0, t1), std::max(t0, t1)});
+            if (!(std::min(t0, t1) < projected.parameter && projected.parameter < std::max(t0, t1)))
+                return std::nullopt;
+            return Correspondence{s, projected.parameter};
+        };
+        const auto middle = projectPair(.5);
+        if (middle) {
+            const double left = middle->target - t0;
+            const double right = t1 - middle->target;
+            if (allowProjective) {
+                const double scale = (left / right) * ((range.hi - middle->source) / (middle->source - range.lo));
+                if (scale > 0. && std::isfinite(scale) && scale != 1. &&
+                    prove(source, range, target, t0, t1, detail::ProjectiveSplineOverlapMap{scale})) return true;
+            }
+            const double x = (middle->source - range.lo) / range.length();
+            const double q = left / (t1 - t0);
+            const double curvature = (q - x) / (x * (1. - x));
+            if (curvature != 0. && std::fabs(curvature) <= 1. &&
+                prove(source, range, target, t0, t1,
+                      detail::PolynomialSplineOverlapMap{{0., .5 * (1. + curvature), 1.}})) return true;
+        }
+        const auto tryPolynomial = [&](int degree) {
+            if (proofs <= 0) return false;
+            constexpr int maxInterior = detail::maxSplineOverlapCurveDegree - 1;
+            const int interior = degree - 1;
+            std::array<std::array<double, maxInterior + 1>, maxInterior> system{};
+            for (int row = 0; row < interior; ++row) {
+                const int index = row + 1;
+                const auto sample = index * 2 == degree ? middle : projectPair(double(index) / degree);
+                if (!sample) return false;
+                const double x = (sample->source - range.lo) / range.length();
+                if (!(0. < x && x < 1.)) return false;
+                const double q = (sample->target - t0) / (t1 - t0);
+                system[row][interior] = q - std::pow(x, degree); // Last control is 1.
+                double weight = std::pow(1. - x, degree);
+                for (int col = 1; col < degree; ++col) {
+                    weight *= (double(degree - col + 1) / col) * (x / (1. - x));
+                    system[row][col - 1] = weight;
+                }
+            }
+            // The small interpolating system only proposes coefficients.
+            // Partial pivoting avoids amplifying cancellation before certification.
+            for (int col = 0; col < interior; ++col) {
+                int pivot = col;
+                for (int row = col + 1; row < interior; ++row)
+                    if (std::fabs(system[row][col]) > std::fabs(system[pivot][col])) pivot = row;
+                const double divisor = system[pivot][col];
+                if (divisor == 0. || !std::isfinite(divisor)) return false;
+                std::swap(system[col], system[pivot]);
+                for (int row = col + 1; row < interior; ++row) {
+                    const double factor = system[row][col] / divisor;
+                    for (int k = col + 1; k <= interior; ++k)
+                        system[row][k] = std::fma(-factor, system[col][k], system[row][k]);
+                }
+            }
+            std::vector<double> controls(degree + 1, 0.);
+            for (int row = interior - 1; row >= 0; --row) {
+                double value = system[row][interior];
+                for (int col = row + 1; col < interior; ++col)
+                    value = std::fma(-system[row][col], controls[col + 1], value);
+                controls[row + 1] = value / system[row][row];
+            }
+            controls.back() = 1.;
+            for (int i = 1; i <= degree; ++i)
+                if (!(controls[i - 1] <= controls[i])) return false;
+            return prove(source, range, target, t0, t1, detail::PolynomialSplineOverlapMap{std::move(controls)});
+        };
+        // Keep the existing low-degree proposals. Higher degrees are useful
+        // only up to the source degree for an exact polynomial pullback of a
+        // nonconstant target, and within the residual's composition limit.
+        const int degreeLimit = std::min(std::max(8, source.degree()),
+            detail::splineOverlapMapDegreeLimit(source.degree(), target.degree()));
+        for (int degree = 3; degree <= degreeLimit && proofs > 0; ++degree)
+            if (tryPolynomial(degree)) return true;
+        return false;
+    };
+    const auto tryCorrespondence = [&](double b0, double b1) {
+        if (b0 == b1) return false;
+        if (prove(a, piece, b, b0, b1, detail::ProjectiveSplineOverlapMap{1.}) ||
+            tryNonlinear(a, piece, b, b0, b1, true)) return true;
+        // La mappa polinomiale puo' esistere in un solo verso;
+        // si prova anche scambiando sorgente e destinazione.
+        return b0 < b1 ? tryNonlinear(b, {b0, b1}, a, piece.lo, piece.hi, false) :
+                         tryNonlinear(b, {b1, b0}, a, piece.hi, piece.lo, false);
+    };
+
+    const auto begin = projectPoint(b, first, bRange), end = projectPoint(b, last, bRange);
+    if (begin.distance <= tolerance && end.distance <= tolerance &&
+        tryCorrespondence(begin.parameter, end.parameter)) return true;
+
+    // Sulla giuntura di una curva chiusa entrambe le proiezioni possono
+    // restituire lo stesso parametro. I due estremi di B propongono i
+    // due versi, sempre soggetti alla stessa prova continua.
+    if (proofs <= 0 || distance(first, last) > tolerance) return false;
+    const Vec2 low = b.point(bRange.lo), high = b.point(bRange.hi);
+    return (distance(first, low) <= tolerance && distance(last, high) <= tolerance &&
+            tryCorrespondence(bRange.lo, bRange.hi)) ||
+           (distance(first, high) <= tolerance && distance(last, low) <= tolerance &&
+            tryCorrespondence(bRange.hi, bRange.lo));
 }
 
-CurveCurveIntersection intersectCurves(const Curve<2> &a, const Interval &aRange, const Curve<2> &b, const Interval &bRange,
-                                       double tolerance, bool distinctParameters) {
+}
+
+static CurveCurveIntersection intersectCurvesImpl(const Curve<2> &a, const Interval &aRange,
+                                                   const Curve<2> &b, const Interval &bRange,
+                                                   double tolerance, bool distinctParameters,
+                                                   LoopCurveIntersection *strict, double overlapTolerance) {
     CurveCurveIntersection out;
     const Curve<2> &ua = unwrap(a), &ub = unwrap(b);
     if (ua.type() == CurveType::Line) {
@@ -592,8 +719,10 @@ CurveCurveIntersection intersectCurves(const Curve<2> &a, const Interval &aRange
         // estremo o in un nodo di una delle due curve. Si provano prima gli
         // estremi; se la suddivisione non si esaurisce (curve sovrapposte in
         // un tratto che finisce in un nodo) anche i nodi.
+        int overlapProofs = 32;
         for (int attempt = 0; attempt < 2; ++attempt) {
         out = CurveCurveIntersection();
+        if (strict) strict->unresolvedOverlap = false;
         std::vector<double> candidates{aRange.lo, aRange.hi};
         std::vector<double> ends{bRange.lo, bRange.hi};
         if (attempt == 1) {
@@ -619,11 +748,22 @@ CurveCurveIntersection intersectCurves(const Curve<2> &a, const Interval &aRange
         double start = aRange.lo;
         std::vector<double> commonEnds;
         for (const Interval &piece : common) {
-            out.overlap = true;
-            for (double s : {piece.lo, piece.hi}) {
-                const Vec2 p = a.point(s);
-                addPoint(out, {s, projectPoint(b, p, bRange).parameter, p}, tolerance);
-                commonEnds.push_back(s);
+            if (strict) {
+                if (proveSplineOverlap(static_cast<const BSplineCurve<2> &>(ua), piece,
+                                       static_cast<const BSplineCurve<2> &>(ub), bRange,
+                                       tolerance, overlapTolerance, overlapProofs)) {
+                    strict->overlapPoint = a.point(piece.lo + .5 * piece.length());
+                    out.overlap = true;
+                    return out;
+                }
+                strict->unresolvedOverlap = true;
+            } else {
+                out.overlap = true;
+                for (double s : {piece.lo, piece.hi}) {
+                    const Vec2 p = a.point(s);
+                    addPoint(out, {s, projectPoint(b, p, bRange).parameter, p}, tolerance);
+                    commonEnds.push_back(s);
+                }
             }
             if (piece.lo > start) rest.push_back({start, piece.lo});
             start = piece.hi;
@@ -712,6 +852,19 @@ CurveCurveIntersection intersectCurves(const Curve<2> &a, const Interval &aRange
     out.points = std::move(unique);
     std::sort(out.points.begin(), out.points.end(), [](const CurveCurvePoint &x, const CurveCurvePoint &y) { return x.s < y.s; });
     return out;
+}
+
+CurveCurveIntersection intersectCurves(const Curve<2> &a, const Interval &aRange, const Curve<2> &b, const Interval &bRange,
+                                       double tolerance, bool distinctParameters) {
+    return intersectCurvesImpl(a, aRange, b, bRange, tolerance, distinctParameters, nullptr, 0.);
+}
+
+LoopCurveIntersection intersectCurvesForLoopCheck(const Curve<2> &a, const Interval &aRange,
+                                                 const Curve<2> &b, const Interval &bRange,
+                                                 double tolerance, double overlapTolerance) {
+    LoopCurveIntersection result;
+    result.hits = intersectCurvesImpl(a, aRange, b, bRange, tolerance, false, &result, overlapTolerance);
+    return result;
 }
 
 // --- Piano con superficie -------------------------------------------------------

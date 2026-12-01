@@ -688,12 +688,13 @@ EdgeId nearestEdge(const Body &body, const Vec3 &point, double tolerance) {
 
 namespace {
 
-Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history, bool propagate = true);
+Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history, bool propagate = true,
+                    bool tangentRunout = false);
 Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history);
 
 }
 
-Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, BodyHistory *history, bool propagate) {
+Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = BodyHistory();
     BodyHistory working, atlas;
     std::optional<Body> supports;
@@ -754,7 +755,7 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
         catch (const std::domain_error &) { composedFailure = std::current_exception(); }
     }
     try {
-        Body result = blendEdgesWith(body, edges, size, chamfer, nullptr, history ? &working : nullptr, propagate);
+        Body result = blendEdgesWith(body, edges, size, chamfer, nullptr, history ? &working : nullptr, propagate, tangentRunout);
         if (history) *history = std::move(working);
         return result;
     } catch (const std::domain_error &) {
@@ -769,7 +770,8 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
     }
 }
 
-Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std::vector<ChamferSides> &sides, BodyHistory *history) {
+Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std::vector<ChamferSides> &sides,
+                  BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = BodyHistory();
     if (sides.size() != edges.size()) throw std::invalid_argument("chamferEdges: una coppia di distanze per spigolo");
     double size = 0.0;
@@ -778,7 +780,7 @@ Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std:
         if (!(side.onReference > linearResolution()) || !(side.onOther > linearResolution())) throw std::domain_error("blendEdges: distanze dello smusso non valide");
         size = std::max({size, side.onReference, side.onOther});
     }
-    return blendEdgesWith(body, edges, size, true, &sides, history);
+    return blendEdgesWith(body, edges, size, true, &sides, history, propagate, tangentRunout);
 }
 
 namespace {
@@ -865,7 +867,9 @@ void propagateTangent(const Body &body, std::vector<EdgeId> &edges, std::vector<
     }
 }
 
-Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *selectedSides, BodyHistory *history, bool propagate) {
+Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *selectedSides, BodyHistory *history, bool propagate, bool tangentRunout) {
+    if (tangentRunout && propagate)
+        throw std::invalid_argument("la chiusura tangente richiede la propagazione disattivata");
     for (EdgeId edge : selected)
         if (!body.contains(edge) || body.isLaminar(edge))
             throw std::domain_error("blendEdges: scegli uno spigolo condiviso da due facce cucite, non un bordo libero");
@@ -876,20 +880,11 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
     if (propagate) propagateTangent(body, edges, selectedSides ? &propagatedSides : nullptr,
                                     selectedSides ? 0.0 : size, chamfer);
     const std::vector<ChamferSides> *sides = selectedSides ? &propagatedSides : nullptr;
-    if (!chamfer) if (auto polar = detail::blendPolarEdges(body,edges,size,history)) return std::move(*polar);
-    if (!propagate) {
-        try { return analyticBlend(body, edges, size, chamfer, sides, history); }
-        catch (const std::domain_error &) { return blendSurfaceChains(body, edges, size, chamfer, sides, history, nullptr, false); }
-    }
-    Box box;
-    for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
-    for (FaceId f : body.faces()) box.add(faceBox(body, f));
-    const double scale = std::max(box.diagonal(), 1.0), tolerance = 1e-9 * scale;
-    const double normalTolerance = 1e-9;
-
+    if (!chamfer && !tangentRunout) if (auto polar = detail::blendPolarEdges(body,edges,size,history)) return std::move(*polar);
     // Spigoli tra facce tangenti (lisci): non c'e' niente da raccordare e si
     // lasciano (cliccando una faccia se ne prendono anche questi).
-    {
+    if (propagate || chamfer || tangentRunout) {
+        const double normalTolerance = 1e-9;
         auto smooth = [&](EdgeId e) {
             const Edge &edge = body.edge(e);
             if (!edge.curve || body.isLaminar(e)) return false;
@@ -907,8 +902,18 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
                 if (sides) sharpSides.push_back((*sides)[k]);
             }
         if (sharp.empty()) throw std::domain_error("blendEdges: gli spigoli scelti stanno tra facce tangenti (niente da raccordare)");
-        if (sharp.size() < edges.size()) return blendEdgesWith(body, sharp, size, chamfer, sides ? &sharpSides : nullptr, history);
+        if (sharp.size() < edges.size()) return blendEdgesWith(body, sharp, size, chamfer, sides ? &sharpSides : nullptr, history, propagate, tangentRunout);
     }
+
+    if (tangentRunout) return blendRunouts(body, edges, size, chamfer, sides, history);
+    if (!propagate) {
+        try { return analyticBlend(body, edges, size, chamfer, sides, history); }
+        catch (const std::domain_error &) { return blendSurfaceChains(body, edges, size, chamfer, sides, history, nullptr, false); }
+    }
+    Box box;
+    for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
+    for (FaceId f : body.faces()) box.add(faceBox(body, f));
+    const double scale = std::max(box.diagonal(), 1.0), tolerance = 1e-9 * scale;
 
     // Le superfici aperte usano la chirurgia locale: nessuna booleana di
     // volume e nessun coperchio aggiunto alle frontiere libere.

@@ -2,6 +2,8 @@
 #include "fk_curve_algo.h"
 #include "fk_bspline.h"
 #include "fk_curve_length_cache.h"
+#include "fk_mass.h"
+#include "fk_primitives.h"
 #include "fk_test.h"
 #include <cmath>
 #include <cstring>
@@ -230,11 +232,16 @@ FK_TEST(QuadratureLargeMidpointsAndUnrepresentableIntegrals) {
         return r;
     };
     domainFailure([&] { (void)detail::integrateVector<1>(vector, 0., 4., 1e-12, roundoff); });
-    // The true integral is finite (2^-51), but its nonzero half-span is
-    // unrepresentable. Conservative rejection prevents a spurious zero.
+    // The endpoint rule can use the minimum subnormal width directly,
+    // but an indivisible panel still cannot resolve strong variation.
     const double smallest = std::numeric_limits<double>::denorm_min();
-    domainFailure([&] { (void)detail::integrate([large](double) { return large; }, 0., smallest, 1e-12); });
-    domainFailure([&] { (void)detail::integrateVector<1>(vector, 0., smallest, 1e-12, roundoff); });
+    const auto varying = [large](double t) { return t == 0. ? 0.5 * large : large; };
+    const auto varyingVector = [&](double t) {
+        const double value = varying(t);
+        return detail::Evaluation<1>{{value}, {value}};
+    };
+    domainFailure([&] { (void)detail::integrate(varying, 0., smallest, 1e-30); });
+    domainFailure([&] { (void)detail::integrateVector<1>(varyingVector, 0., smallest, 1e-12, roundoff); });
     // A finite oscillating callback has two finite half-interval integrals,
     // but their full integral is unrepresentable (2.02*2^1023). The check
     // is semantic; it does not prescribe which adaptive panel detects it.
@@ -243,6 +250,31 @@ FK_TEST(QuadratureLargeMidpointsAndUnrepresentableIntegrals) {
         return 1.01 * large * s * s;
     };
     domainFailure([&] { (void)detail::integrate(oscillating, 0., 4., 1e-12); });
+}
+
+FK_TEST(QuadratureOddSubnormalWidthsKeepTheirMeasure) {
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    const double large = std::ldexp(1., 1023);
+    for (double count : {1., 3., 5., 7.}) {
+        const double width = count * smallest, expected = width * large;
+        const auto scalar = [width, large](double t) {
+            FK_CHECK(t >= 0. && t <= width);
+            return large;
+        };
+        const auto vector = [&](double t) {
+            const double value = scalar(t);
+            return detail::Evaluation<1>{{-value}, {value}};
+        };
+        for (bool reverse : {false, true}) {
+            const double a = reverse ? width : 0, b = reverse ? 0 : width;
+            const double signedExpected = reverse ? -expected : expected;
+            const double tolerance = expected * 1e-14;
+            finiteNear(detail::integrate(scalar, a, b, tolerance), signedExpected, tolerance);
+            const auto result = detail::integrateVector<1>(vector, a, b, 1e-14, roundoff);
+            finiteNear(result.value[0], -signedExpected, tolerance);
+            finiteNear(result.magnitude[0], expected, tolerance);
+        }
+    }
 }
 
 FK_TEST(QuadratureScalarWeightedUnderflow) {
@@ -344,6 +376,33 @@ FK_TEST(QuadratureNativeArcLengthAtHugeParameterSpan) {
     }
 }
 
+FK_TEST(QuadratureSameSignMixedScaleConverges) {
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    const auto scalar = [smallest](double t) { return std::fma(t, t, smallest); };
+    finiteNear(detail::integrate(scalar, -1., 1., 1e-12), 2. / 3.);
+    const auto vector = [&](double t) {
+        const double value = scalar(t);
+        return detail::Evaluation<2>{{1., -value}, {value, 1.}};
+    };
+    const auto result = detail::integrateVector<2>(vector, 1., -1., 1e-12, roundoff, 1);
+    finiteNear(result.value[0], -2.);
+    finiteNear(result.value[1], 2. / 3.);
+    finiteNear(result.magnitude[0], 2. / 3.);
+    finiteNear(result.magnitude[1], 2.);
+
+    // x(t) = t^3, y(t) = 3*smallest*t: the length is bounded by 2 and
+    // 2 + 6*smallest. The unit-scale curve has a subnormal midpoint speed.
+    const BSplineCurve<3> curve(3, {-1, -1, -1, -1, 1, 1, 1, 1},
+        {{-1, -3 * smallest, 0}, {1, -smallest, 0}, {-1, smallest, 0}, {1, 3 * smallest, 0}});
+    const auto middle = curve.derivative(0.);
+    FK_CHECK(middle[0] == 0. && middle[1] == 3 * smallest);
+    finiteNear(arcLength(curve, curve.domain(), 1e-12), 2.);
+    detail::CurveLengthCache cache;
+    finiteNear(cache.get(curve, curve.domain(), 1e-12), 2.);
+    finiteNear(cache.get(curve, curve.domain(), 1e-12), 2.);
+    FK_CHECK(cache.statistics().integrations == 1 && cache.statistics().hits >= 1);
+}
+
 FK_TEST(QuadratureUnrecoverableMixedScaleIsRejected) {
     // The same rule samples contain a tiny center and cancelling ordinary
     // pairs. Scaling by max=1 cannot restore the weighted center: reject
@@ -422,6 +481,59 @@ FK_TEST(QuadratureNativeRationalArcReportsDepthExhaustion) {
     }
 }
 
+FK_TEST(QuadratureAdjacentEndpointsStayInsideThePanel) {
+    const double a = 1., b = std::nextafter(a, 2.), width = b - a;
+    const auto constant = [=](double t) {
+        FK_CHECK(t == a || t == b);
+        return 1. / width;
+    };
+    finiteNear(detail::integrate(constant, a, b, 1e-12), 1.);
+    finiteNear(detail::integrate(constant, b, a, 1e-12), -1.);
+    const auto varying = [=](double t) { return constant(t) * (t == a ? 1. : 2.); };
+    const auto vector = [&](double t) {
+        const double value = varying(t);
+        return detail::Evaluation<1>{{value}, {value}};
+    };
+    domainFailure([&] { (void)detail::integrate(varying, a, b, 1e-12); });
+    domainFailure([&] { (void)detail::integrateVector<1>(vector, a, b, 1e-12, roundoff); });
+}
+
+FK_TEST(QuadratureNarrowPanelDoesNotCrossTheBinade) {
+    const double a = 0x1.fffffffffffe8p-1, b = 0x1.000000000000dp+0;
+    const auto constant = [=](double t) {
+        FK_CHECK(t >= a && t <= b);
+        return 1. / (b - a);
+    };
+    const auto vector = [&](double t) {
+        const double value = constant(t);
+        return detail::Evaluation<1>{{value}, {value}};
+    };
+    finiteNear(detail::integrate(constant, a, b, 1e-12), 1.);
+    finiteNear(detail::integrateVector<1>(vector, b, a, 1e-12, roundoff).value[0], -1.);
+}
+
+FK_TEST(QuadratureAdjacentArcLengthsUseInwardDerivatives) {
+    const double a = 1., b = std::nextafter(a, 2.), c = std::nextafter(b, 2.);
+    // The neighboring constant spans must not supply the derivatives
+    // at either end of this straight, unit-length knot span.
+    const BSplineCurve<3> straight(1, {0, 0, a, b, 2, 2},
+        {{0, 0, 0}, {0, 0, 0}, {1, 0, 0}, {1, 0, 0}});
+    const Interval span{a, b};
+    finiteNear(arcLength(straight, span, 1e-12), 1.);
+    detail::CurveLengthCache cache;
+    finiteNear(cache.get(straight, span, 1e-12), 1.);
+    finiteNear(cache.get(straight, span, 1e-12), 1.);
+    FK_CHECK(cache.statistics().integrations == 1 && cache.statistics().hits >= 1);
+
+    // Same exact length, but the rational speed varies across the atomic
+    // interval. Generic quadrature must report that the error is unresolved.
+    const BSplineCurve<3> rational(1, {b, b, c, c}, {{0, 0, 0}, {1, 0, 0}}, {1, 2});
+    finiteNear(distance(rational.point(b), rational.point(c)), 1., 0.);
+    domainFailure([&] { (void)arcLength(rational, rational.domain(), 1e-12); });
+    domainFailure([&] { (void)cache.get(rational, rational.domain(), 1e-12); });
+    domainFailure([&] { (void)cache.get(rational, rational.domain(), 1e-12); });
+}
+
 FK_TEST(QuadraturePartitionKeepsAnIndivisiblePanelWithinTheTotalBudget) {
     const double end = std::nextafter(1.0, 2.0);
     const auto f = [end](double t) {
@@ -440,4 +552,175 @@ FK_TEST(QuadraturePartitionRejectsAnIndivisiblePanelBeyondTheTotalBudget) {
         return detail::Evaluation<1>{{value}, {value}};
     };
     domainFailure([&] { detail::integrateVectorPartition<1>(f, {1.0, end}, 1e-12, roundoff); });
+}
+
+FK_TEST(MassAndFaceAreaRejectInvalidRelativeTolerance) {
+    const auto box = makeBox(Frame3(), 1., 2., 3.);
+    const auto face = box.faces().front();
+    for (double invalid : {-1., std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::quiet_NaN()}) {
+        domainFailure([&] { (void)massProperties(box, invalid); });
+        domainFailure([&] { (void)faceArea(box, face, invalid); });
+    }
+    finiteNear(massProperties(box, 0.).volume, 6.);
+    FK_CHECK(faceArea(box, face, 0.) > 0.);
+}
+
+FK_TEST(QuadratureVectorRejectsInvalidBudgetsBeforeSampling) {
+    int calls = 0;
+    const auto f = [&](double t) {
+        ++calls;
+        return detail::Evaluation<1>{{t}, {1.}};
+    };
+    for (double bad : {-1., std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
+        domainFailure([&] { (void)detail::integrateVector<1>(f, 0., 1., bad, roundoff); });
+        domainFailure([&] { (void)detail::adaptiveIntegral<1>(f, 0., 1., {bad}, roundoff, 0); });
+        domainFailure([&] { (void)detail::integrateVectorPartition<1>(f, {}, bad, roundoff); });
+    }
+    FK_CHECK(calls == 0);
+    finiteNear(detail::integrateVector<1>(f, 0., 1., 0., roundoff).value[0], .5);
+}
+
+FK_TEST(QuadratureVectorRejectsInvalidRoundoffBeforeSampling) {
+    int calls = 0;
+    const auto f = [&](double t) {
+        ++calls;
+        return detail::Evaluation<1>{{t}, {1.}};
+    };
+    for (double bad : {-1., std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
+        domainFailure([&] { (void)detail::integrateVector<1>(f, 0., 1., 1e-12, bad); });
+        domainFailure([&] { (void)detail::integrateVectorPartition<1>(f, {0., 1.}, 1e-12, bad); });
+        domainFailure([&] { (void)detail::adaptiveIntegral<1>(f, 0., 1., {1e-12}, bad, 0); });
+    }
+    FK_CHECK(calls == 0);
+    finiteNear(detail::integrateVector<1>(f, 0., 1., 1e-12, 0.).value[0], .5);
+}
+
+FK_TEST(QuadratureVectorRejectsOverflowedControlledTolerance) {
+    const auto f = [](double) {
+        return detail::Evaluation<2>{{.25, 4.}, {.25, 4.}};
+    };
+    constexpr double relative = std::numeric_limits<double>::max();
+    domainFailure([&] { (void)detail::integrateVector<2>(f, 0., 1., relative, roundoff); });
+    const auto passive = detail::integrateVector<2>(f, 0., 1., relative, roundoff, 1);
+    finiteNear(passive.value[0], .25);
+    finiteNear(passive.value[1], 4.);
+}
+
+FK_TEST(QuadratureScalarRejectsNonfiniteToleranceBeforeSampling) {
+    int calls = 0;
+    const auto f = [&](double t) { ++calls; return t; };
+    for (double bad : {std::numeric_limits<double>::infinity(),
+                       -std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()})
+        domainFailure([&] { (void)detail::integrate(f, 0., 1., bad); });
+    FK_CHECK(calls == 0);
+    finiteNear(detail::integrate(f, 0., 1., -1.), .5);
+    finiteNear(detail::integrate(f, 0., 1., 0.), .5);
+}
+
+FK_TEST(QuadratureBinaryRecoveryKeepsNearlyCancellingDifference) {
+    const double peak = 1.6e308, neighbour = std::nextafter(peak, 0.);
+    const double middle = 1. / 16.;
+    // Put both values at exactly one symmetric pair of GK nodes.
+    const auto pair = [&](double t) {
+        const double distance = std::abs(t - middle);
+        return std::abs(distance / middle - detail::kKronrodNodes[1]) < 1e-14 ? (t < middle ? peak : -neighbour) : 0.;
+    };
+    double error, absolute;
+    const double wanted = (peak - neighbour) * detail::kKronrodWeights[1] * middle;
+    const auto scalar = detail::gaussKronrod(pair, 0., .125, error, absolute);
+    finiteNear(scalar / wanted, 1., 1e-14);
+    const auto vector = [&](double t) {
+        const double sample = pair(t);
+        return detail::Evaluation<1>{{sample}, {std::abs(sample)}};
+    };
+    detail::Evaluation<1> vectorResult;
+    detail::Values<1> vectorError, vectorAbsolute;
+    detail::gaussKronrod<1>(vector, 0., .125, vectorResult, vectorError, vectorAbsolute);
+    finiteNear(vectorResult.value[0] / wanted, 1., 1e-14);
+}
+
+FK_TEST(QuadratureCancellationStopsBeforeFirstSampleAndAfterLastPanel) {
+    const auto token = std::make_shared<std::atomic<bool>>(true);
+    const CancellationScope scope(token);
+    int samples = 0;
+    const auto scalar = [&](double) {
+        ++samples;
+        token->store(true);
+        return 1.;
+    };
+    const auto vector = [&](double t) { return detail::Evaluation<1>{{scalar(t)}, {1.}}; };
+    const auto checkCancellation = [&](const auto &action, int maxSamples) {
+        samples = 0;
+        bool cancelled = false;
+        try { action(); } catch (const OperationCancelled &) { cancelled = true; }
+        FK_CHECK(cancelled && samples <= maxSamples);
+    };
+    checkCancellation([&] { (void)detail::integrate(scalar, 0., 1., 1e-8); }, 0);
+    checkCancellation([&] { (void)detail::integrateVector<1>(vector, 0., 1., 1e-8, roundoff); }, 0);
+    token->store(false);
+    checkCancellation([&] { (void)detail::integrate(scalar, 0., 1., 1e-8); }, 15);
+    token->store(false);
+    checkCancellation([&] { (void)detail::integrateVector<1>(vector, 0., 1., 1e-8, roundoff); }, 15);
+}
+
+FK_TEST(QuadratureZeroWidthSkipsTheIntegrand) {
+    int calls = 0;
+    const auto scalar = [&](double) {
+        ++calls;
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+    const auto vector = [&](double t) { return detail::Evaluation<1>{{scalar(t)}, {1.}}; };
+    const double endpoint = std::numeric_limits<double>::max();
+    try { FK_CHECK(detail::integrate(scalar, endpoint, endpoint, 1e-12) == 0.); }
+    catch (const std::domain_error &) { FK_CHECK(false); }
+    try {
+        const auto out = detail::integrateVector<1>(vector, endpoint, endpoint, 1e-12, roundoff);
+        FK_CHECK(out.value[0] == 0. && out.magnitude[0] == 0.);
+    } catch (const std::domain_error &) { FK_CHECK(false); }
+    FK_CHECK(calls == 0);
+}
+
+FK_TEST(QuadraturePartitionDuplicateKnotsKeepTheSameBudget) {
+    const double end = std::nextafter(1.0, 2.0);
+    const auto f = [end](double t) {
+        const double v = t == end ? 1000. : 1.;
+        return detail::Evaluation<1>{{v}, {v}};
+    };
+    const auto expected = detail::integrateVectorPartition<1>(f, {0., 1., end}, 5e-13, roundoff);
+    try {
+        const auto withDuplicates = detail::integrateVectorPartition<1>(f, {0., 1., 1., 1., end}, 5e-13, roundoff);
+        FK_CHECK(withDuplicates.value[0] == expected.value[0] && expected.value[0] > 1.);
+        FK_CHECK(withDuplicates.magnitude[0] == expected.magnitude[0]);
+    } catch (const std::domain_error &) { FK_CHECK(false); }
+}
+
+FK_TEST(QuadraturePartitionPreflightsAllBreakpointsBeforeSampling) {
+    int calls = 0;
+    const auto f = [&](double) { ++calls; return detail::Evaluation<1>{{1.}, {1.}}; };
+    for (double bad : {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        domainFailure([&] { (void)detail::integrateVectorPartition<1>(f, {0., 1., bad}, 1e-12, roundoff); });
+    }
+    FK_CHECK(calls == 0);
+    const auto reversed = detail::integrateVectorPartition<1>(f, {2., 1., 0.}, 1e-12, roundoff);
+    finiteNear(reversed.value[0], -2.);
+}
+
+FK_TEST(QuadratureRefinementDistinguishesLocalShapeFromNoise) {
+    // The 15 initial nodes miss this compact quartic. A node on the left
+    // child samples it. Its integral is (1/32) * 16 * beta(3,3) = 1/60.
+    for (bool sameComponent : {false, true}) {
+        const auto f = [sameComponent](double t) {
+            const double u = std::clamp(32. * t - 1., 0., 1.);
+            const double pulse = 16. * u * u * (1. - u) * (1. - u);
+            const double noise = 1e-8 * std::cos(16. * kPi * t);
+            return detail::Evaluation<2>{{noise + (sameComponent ? pulse : 0.),
+                                          sameComponent ? 0. : pulse}, {2., pulse}};
+        };
+        const auto integral = detail::adaptiveIntegral<2>(f, 0., 1., {1e-13, 1e-13}, 1e-12, 0);
+        FK_CHECK_NEAR(integral.value[sameComponent ? 0 : 1], 1. / 60., 1e-8);
+    }
 }

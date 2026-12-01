@@ -7,6 +7,10 @@
 void CadViewport::keyPressEvent(QKeyEvent *event) {
     if(spatialUndo_ && event->matches(QKeySequence::Undo)){auto undo=spatialUndo_;undo();return;}
     if(spatialRedo_ && event->matches(QKeySequence::Redo)){auto redo=spatialRedo_;redo();return;}
+    if (spatialBridgeDrag_ >= 0 && event->key() == Qt::Key_Escape) {
+        dragSpatialBridgeHandle(spatialBridgeDragStart_, true);
+        return;
+    }
     if(spatialAdd_ && event->key()==Qt::Key_Escape){auto finish=spatialFinish_;if(finish)finish();return;}
     if (planeResizing_ && event->key() == Qt::Key_Escape) { finishPlaneResize(true); return; }
     if (event->key() == panKey_) {
@@ -151,6 +155,10 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             event->accept();
             return;
         }
+    }
+    if (event->button() == Qt::LeftButton && beginSpatialBridgeDrag(event->position())) {
+        event->accept();
+        return;
     }
     if (event->button() == Qt::LeftButton && beginFilletRadiusDrag(event->position())) {
         event->accept(); return;
@@ -298,7 +306,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
                 pickedEdges_.clear();
                 pickedFaces_.clear();
             }
-            const QVector<int> border = faceDisplayEdges(edgePickBody_, face);
+            const QVector<int> border = edgePickFaceEdges(edgePickBody_, face);
             bool all = !border.isEmpty();
             for (int index : border) all = all && pickedEdges_.contains(index);
             for (int index : border) {
@@ -912,6 +920,11 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
 }
 
 void CadViewport::mouseMoveEvent(QMouseEvent *event) {
+    if (spatialBridgeDrag_ >= 0) {
+        dragSpatialBridgeHandle(event->position(), false);
+        event->accept();
+        return;
+    }
     if (!event->buttons() && !parameterDimensions_.isEmpty()) {
         const int hovered = parameterDimensionAt(event->position());
         if (hovered != parameterDimensionHover_) { parameterDimensionHover_ = hovered; update(); }
@@ -1266,6 +1279,11 @@ void CadViewport::focusOutEvent(QFocusEvent *event) {
 }
 
 void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
+    if (spatialBridgeDrag_ >= 0 && event->button() == Qt::LeftButton) {
+        dragSpatialBridgeHandle(event->position(), true);
+        event->accept();
+        return;
+    }
     if (filletRadiusDrag_ >= 0 && event->button() == Qt::LeftButton) {
         dragFilletRadius(event->position(), true);event->accept();return;
     }

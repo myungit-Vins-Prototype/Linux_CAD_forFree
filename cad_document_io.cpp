@@ -2,6 +2,7 @@
 #include "cad_memory.h"
 #include <QSettings>
 #include "cad_document_io.h"
+#include "cad_spatial_sketch.h"
 #include "cad_sketch_apparent.h"
 #include "cad_surface_tools.h"
 #include "cad_document_read.h"
@@ -578,6 +579,15 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     for(const auto &entity:body.spatialSketch.entities) {
         out << qint32(entity.id) << entity.spline << entity.closed << quint32(entity.points.size());
         for(const auto &point:entity.points)out << point.x << point.y << point.z;
+        if (version >= 79) {
+            out << bool(entity.bridge);
+            if (entity.bridge) for (const auto &end : *entity.bridge) {
+                writeRefs(out, {end.source});
+                out << end.source.point.name << qint32(end.localCurve) << qint32(end.localNode)
+                    << qint32(end.piece) << end.position << end.influence
+                    << end.tangent << end.curvature << end.reverse;
+            }
+        }
     }
     // Formato 46: condizioni per guida loft e influenza per faccia fill.
     out << quint32(body.loftGuideContinuities.size());
@@ -636,6 +646,8 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
             << p.strutWidth << p.filamentWidth << p.amplitude << p.automaticSampling;
         if (version >= 73) out << p.wallThickness;
     }
+    if (version >= 77 && body.feature == BodyFeature::Blend && (version >= 78 || body.blendChamfer))
+        out << body.chamferSpec.tangentRunout;
 }
 
 // `extras` (solo formato 5): i file scritti durante lo sviluppo del formato 5
@@ -911,6 +923,23 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
                 if(!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))return false;
                 entity.points.append(point);
             }
+            if (version >= 79) {
+                bool bridge = false;
+                in >> bridge;
+                if (bridge) {
+                    if (!entity.points.isEmpty() || entity.closed) return false;
+                    entity.bridge.emplace();
+                    for (auto &end : *entity.bridge) {
+                        QVector<GeometryRef> refs;
+                        if (!readRefs(in, refs, version) || refs.size() != 1) return false;
+                        end.source = refs.front();
+                        in >> end.source.point.name >> end.localCurve >> end.localNode
+                           >> end.piece >> end.position >> end.influence
+                           >> end.tangent >> end.curvature >> end.reverse;
+                        if (!validSpatialBridgeEnd(end)) return false;
+                    }
+                }
+            }
             body.spatialSketch.entities.append(entity);
         }
     }
@@ -1052,6 +1081,11 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         if (version < 75 && p.mode == VolumeStructureMode::SplineGyroid) return false;
         if (version < 76 && p.mode == VolumeStructureMode::TrimmedSplineGyroid) return false;
         if (body.operation >= 0 || body.firstBody < 0 || !validVolumetricStructureParameters(p)) return false;
+    }
+    if (version >= 77 && body.feature == BodyFeature::Blend && (version >= 78 || body.blendChamfer)) {
+        in >> body.chamferSpec.tangentRunout;
+        if (body.chamferSpec.tangentRunout
+            && (body.chamferSpec.fillet.propagate || (!body.blendChamfer && body.chamferSpec.fillet.mode != 0))) return false;
     }
     const BodyFeature last = version >= 72 ? BodyFeature::VolumetricStructure : version >= 53 ? BodyFeature::SurfaceTools : version >= 45 ? BodyFeature::SpatialSketch : version >= 44 ? BodyFeature::ExtractedCurve : version >= 39 ? BodyFeature::Thicken : version >= 38 ? BodyFeature::ProjectedCurve : version >= 36 ? BodyFeature::Draft : version >= 35 ? BodyFeature::FillSurface : version >= 27 ? BodyFeature::Thread : version >= 25 ? BodyFeature::Shell : BodyFeature::PlanarSurface;
     if (int(body.feature) < 0 || int(body.feature) > int(last)) return false;
@@ -1734,6 +1768,12 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     if (link && isSketchApparentReference(link->source))
                         return QStringLiteral("I contorni apparenti associativi richiedono il formato 69.");
         for (const auto &body : state.extrusions) {
+            for (const auto &entity : body.spatialSketch.entities) if (entity.bridge) {
+                if (version < 79) return QStringLiteral("La spline ponte richiede il formato 79.");
+                if (!entity.points.isEmpty() || entity.closed ||
+                    !std::all_of(entity.bridge->begin(), entity.bridge->end(), validSpatialBridgeEnd))
+                    return QStringLiteral("Definizione della spline ponte non valida.");
+            }
             if (version < 66 && (body.loftStartContinuity==4 || body.loftEndContinuity==4))
                 return QStringLiteral("La tangenza della loft a un piano richiede il formato 66.");
             if (version < 65 && body.loftMergeTangentFaces)
@@ -1778,6 +1818,14 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 if (!v.ownerId || v.parameter.isEmpty() || v.parameter.size()>256 || !std::isfinite(v.increment)
                     || (v.sketch ? !v.parameterId : v.parameterId != 0))
                     return QStringLiteral("Variazione parametrica non valida.");
+            if (body.chamferSpec.tangentRunout) {
+                const int required = body.blendChamfer ? 77 : 78;
+                if (version < required)
+                    return QStringLiteral("La chiusura tangente richiede il formato %1.").arg(required);
+                if (body.feature != BodyFeature::Blend || body.chamferSpec.fillet.propagate
+                    || (!body.blendChamfer && body.chamferSpec.fillet.mode != 0))
+                    return QStringLiteral("L'opzione di chiusura tangente non è valida.");
+            }
             const auto &f=body.chamferSpec.fillet;
             if(f.mode<0||f.mode>3||f.conicType<0||f.conicType>2||f.conicControl<0||f.conicControl>1
                 ||!std::isfinite(f.rho)||f.rho<=0||f.rho>=1||!std::isfinite(f.conicRadius)||f.conicRadius<=0
@@ -1844,6 +1892,14 @@ QString encodeDocument(const DocumentState &state, QByteArray &bytes, bool bodie
     return encodeDocumentVersion(state, bytes, bodies, compressionLevel, kVersion);
 }
 
+QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArray &bytes) {
+    quint16 version = 76;
+    for (const auto &body : state.extrusions)
+        if (body.chamferSpec.tangentRunout)
+            version = std::max<quint16>(version, body.blendChamfer ? 77 : 78);
+    return encodeDocumentVersion(state, bytes, false, 9, version);
+}
+
 QString encodeDocumentDefinition70ForHash(const DocumentState &state, QByteArray &bytes) {
     return encodeDocumentVersion(state, bytes, false, 9, 70);
 }
@@ -1891,7 +1947,9 @@ QString encodeDocumentDefinition53ForHash(const DocumentState &state, QByteArray
         if (body.loftStartReverse || body.loftEndReverse || !body.loftGuideCrossConditions.isEmpty())
             return QStringLiteral("Il verso del loft non e' rappresentabile nel formato 53.");
     for (const auto &body : state.extrusions)
-        if (body.chamferSpec.fillet.mode != 0 || !body.chamferSpec.fillet.propagate)
+        if (body.blendChamfer && !body.chamferSpec.fillet.propagate)
+            return QStringLiteral("La propagazione dello smusso non e' rappresentabile nel formato 53.");
+        else if (body.chamferSpec.fillet.mode != 0 || !body.chamferSpec.fillet.propagate)
             return QStringLiteral("I nuovi raccordi non sono rappresentabili nel formato 53.");
         else if (body.patternComponent >= 0 || !body.pattern.excluded.isEmpty())
             return QStringLiteral("La ripetizione non e' rappresentabile nel formato 53.");

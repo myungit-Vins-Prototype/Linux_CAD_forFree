@@ -193,7 +193,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         return;
     }
     previewHandlePending_ = false;
-    if (previewCancellation_) previewCancellation_->store(true, std::memory_order_relaxed);
+    cancelPreviewJob();
     preview_.key = key;
     preview_.notice.clear();
     preview_.definition = definition;
@@ -249,6 +249,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     preview_.error.clear();
     preview_.diagnostic = {};
     preview_.geometry.reset();
+    preview_.resolvedExtrusion.reset();
     if (!previewDragVisible_) preview_.retainedDisplay = {};
     preview_.resultDisplay = {};
     ++preview_.generation;
@@ -296,7 +297,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
 }
 
 void CadViewport::showTrimPreview(const ExtrusionObject &definition, const ForgeCad::ForgeBody &geometry,
-                         const BodyDisplay &display, int index ) {
+                         const BodyDisplay &display, int index, const QString &error) {
     requestPreview(definition, index);
     if (previewTimer_) previewTimer_->stop();
     ++preview_.generation;
@@ -305,12 +306,12 @@ void CadViewport::showTrimPreview(const ExtrusionObject &definition, const Forge
     preview_.replaced = ForgeCad::hiddenOperands(definition, extrusions_);
     preview_.diagnostic = {};
     clearBuildFeedback();
-    preview_.error = geometry ? QString() : QStringLiteral("Nessuna regione selezionata.");
+    preview_.error = geometry ? QString() : error.isEmpty() ? QStringLiteral("Nessuna regione selezionata.") : error;
     preview_.geometry = geometry;
     preview_.display = display;
     preview_.retainedDisplay = {};
     preview_.resultDisplay = {};
-    if (geometry && previewCallback_) previewCallback_({});
+    if (previewCallback_ && (geometry || !error.isEmpty())) previewCallback_(preview_.error);
     update();
 }
 
@@ -353,7 +354,7 @@ void CadViewport::resetPreview(bool clearDiagnostic) {
     // Il risultato viene invalidato subito; il worker esce al prossimo
     // checkpoint e solo allora libera previewRunning_ e la barra di lavoro.
     if (previewTimer_) previewTimer_->stop();
-    if (previewCancellation_) previewCancellation_->store(true, std::memory_order_relaxed);
+    cancelPreviewJob();
     previewRerun_ = false;
     previewHandlePending_ = false;
     previewCache_.clear();previewCacheSketches_.clear();previewCacheBodies_.clear();previewCacheContextValid_=false;
@@ -373,6 +374,7 @@ void CadViewport::resetPreview(bool clearDiagnostic) {
     preview_.error.clear();
     preview_.diagnostic = {};
     preview_.geometry.reset();
+    preview_.resolvedExtrusion.reset();
     preview_.definition = {};
     previewHandleDefinition_ = {};
     previewDragDefinition_ = {};
@@ -394,6 +396,12 @@ const QString &CadViewport::previewNotice() const { return preview_.notice; }
 
 bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QString *error) {
     if (body.mergeProbe || preview_.key.isEmpty() || preview_.key != previewKey(body, previewIndex)) return false;
+    const bool associative = body.operation < 0 && body.feature == BodyFeature::Extrusion && body.extent != 0;
+    // Un limite geometrico si puo' pubblicare solo insieme ai dati risolti.
+    // Senza un risultato pronto, la conferma segue il normale calcolo.
+    if (associative && (!preview_.valid || !preview_.geometry || !preview_.resolvedExtrusion
+        || body.suppressed || preview_.definition.suppressed || body.cachedGeometry
+        || body.featureId != preview_.definition.featureId)) return false;
     if (!preview_.valid && preview_.error.isEmpty()) {
         ScopedWork work(workCallback_, QStringLiteral("Completamento del calcolo dell'anteprima..."));
         const quint64 generation = preview_.generation;
@@ -412,6 +420,25 @@ bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QSt
         const QString message = presentBuildFailure(body, previewIndex, preview_.error, body.buildDiagnostic);
         if (error) *error = message;
         return true;
+    }
+    if (associative) {
+        const auto &resolved = *preview_.resolvedExtrusion;
+        body.distance = resolved.distance;
+        body.plane = resolved.plane;
+        if (body.extent == 4) body.booleanTools = resolved.nextBodies;
+        body.referenceResolutions = resolved.referenceResolutions;
+        // Lo snapshot contiene solo gli operandi. Nel documento completo
+        // l'audit identifica il primo stadio che condivide lo stesso B-rep.
+        for (auto &resolution : body.referenceResolutions) {
+            if (resolution.sourceIndex <= 0 || resolution.sourceIndex >= extrusions_.size()) continue;
+            const auto &source = extrusions_.at(resolution.sourceIndex).forgeBody;
+            const auto first = extrusions_.cbegin();
+            const auto end = first + resolution.sourceIndex;
+            const auto owner = std::find_if(first, end, [&](const auto &feature) { return feature.forgeBody == source; });
+            if (owner == end) continue;
+            resolution.sourceIndex = int(owner - first);
+            resolution.sourceFeatureId = owner->featureId;
+        }
     }
     body.forgeBody = preview_.geometry;
     body.solid = !preview_.geometry->isSheet();
@@ -456,14 +483,6 @@ QString CadViewport::previewKey(const ExtrusionObject &d, int index) {
     return ForgeCad::Gui::FeaturePreviewBuilder::previewKey(d, index);
 }
 
-bool CadViewport::computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
-                                 BodyDisplay &resultDisplay, ForgeCad::ForgeBody &geometry,
-                                 QString &error, ForgeCad::BuildDiagnostic &diagnostic, QVector<int> *merged, QString *notice,
-                                 QVector<BodyDisplay> *additionalDisplays) {
-    return ForgeCad::Gui::FeaturePreviewBuilder::computePreview(in, display, retainedDisplay, resultDisplay,
-                                                               geometry, error, diagnostic, merged, notice, additionalDisplays);
-}
-
 QVector<ExtrusionObject> CadViewport::existingPreviewResults(const ExtrusionObject &definition, int index) const {
     if (!unchangedFeature(definition, index) || ForgeCad::isDatumBody(definition)) return {};
     QVector<ExtrusionObject> results{extrusions_.at(index)};
@@ -495,6 +514,11 @@ void CadViewport::useExistingPreviewResults() {
             && extrusions_.at(operand).modelBodyId == existing.modelBodyId
             && !preview_.replaced.contains(operand)) preview_.replaced.append(operand);
     for (int body : preview_.replaced) preview_.restored.remove(body);
+}
+
+void CadViewport::cancelPreviewJob() {
+    if (previewCancellation_) previewCancellation_->store(true, std::memory_order_relaxed);
+    previewJobInputs_.reset();
 }
 
 void CadViewport::startPreviewJob() {
@@ -545,6 +569,13 @@ void CadViewport::startPreviewJob() {
         copy = extrusions_.at(body);
         copy.display = {};
     }
+    // Le copie con variazioni possono rigenerare gli antenati della
+    // sorgente, inclusi appoggi e operandi risolti per identità persistente.
+    if (invalid.isEmpty() && d.operation < 0 && d.feature == BodyFeature::Pattern
+        && !d.pattern.variations.isEmpty() && !in.reuse) {
+        in.bodies = extrusions_.mid(0, in.index);
+        for (auto &body : in.bodies) body.display = {};
+    }
     if (d.operation >= 0 && d.firstBody == d.secondBody) invalid = QStringLiteral("scegli due oggetti diversi");
     if (d.operation < 0 && d.feature == BodyFeature::SheetTrim && d.firstBody == d.secondBody)
         invalid = QStringLiteral("scegli uno strumento diverso dalla superficie");
@@ -562,24 +593,34 @@ void CadViewport::startPreviewJob() {
     previewRunning_ = true;
     const auto cancellation = std::make_shared<std::atomic<bool>>(false);
     previewCancellation_ = cancellation;
-    const QString workText = in.reuse ? QStringLiteral("Preparazione della visualizzazione...") : QStringLiteral("Calcolo dell'anteprima...");
+    const bool reuse = in.reuse;
+    const bool probe = in.definition.mergeProbe;
+    const QString workText = reuse ? QStringLiteral("Preparazione della visualizzazione...") : QStringLiteral("Calcolo dell'anteprima...");
+    // Solo un lavoro già avviato può tenere vivi i dati dopo l'annullamento.
+    previewJobInputs_ = std::make_shared<const PreviewInputs>(std::move(in));
+    const std::weak_ptr<const PreviewInputs> queuedInputs = previewJobInputs_;
     if (workCallback_) workCallback_(true, workText, true);
-    QThreadPool::globalInstance()->start([this, guard, generation, in, workText, cancellation] {
+    QThreadPool::globalInstance()->start([this, guard, generation, queuedInputs, reuse, probe, workText, cancellation] {
         ForgeCad::Kernel::CancellationScope cancellationScope(cancellation);
         BodyDisplay display;
         BodyDisplay retainedDisplay;
         BodyDisplay resultDisplay;
         QVector<BodyDisplay> additionalDisplays;
         ForgeCad::ForgeBody geometry;
+        std::optional<ResolvedExtrusion> resolvedExtrusion;
         QString error, notice;
         ForgeCad::BuildDiagnostic diagnostic;
         bool ok = false;
         QVector<int> merged;
-        const bool probe = in.definition.mergeProbe;
         try {
             ForgeCad::Kernel::cancellationPoint();
-            ok = computePreview(in, display, retainedDisplay, resultDisplay, geometry, error, diagnostic, &merged, &notice, &additionalDisplays);
-            ForgeCad::Kernel::cancellationPoint();
+            if (const auto inputs = queuedInputs.lock()) {
+                ForgeCad::Kernel::cancellationPoint();
+                ok = ForgeCad::Gui::FeaturePreviewBuilder::computePreview(
+                    *inputs, display, retainedDisplay, resultDisplay, geometry, error, diagnostic,
+                    resolvedExtrusion, &merged, &notice, &additionalDisplays);
+                ForgeCad::Kernel::cancellationPoint();
+            }
         } catch (const ForgeCad::Kernel::OperationCancelled &) {
             ok = false;
         } catch (const std::exception &failure) {
@@ -588,13 +629,15 @@ void CadViewport::startPreviewJob() {
             error = QStringLiteral("errore imprevisto");
         }
         if (!ok && error.isEmpty()) error = QStringLiteral("costruzione non riuscita");
-        deliverResult(guard, [this, generation, ok, error, notice, probe, merged, workText, reuse = in.reuse,
+        deliverResult(guard, [this, generation, ok, error, notice, probe, merged, workText, reuse,
                                              diagnostic = std::move(diagnostic),
                                              additionalDisplays = std::move(additionalDisplays), geometry = std::move(geometry), display = std::move(display),
+                                             resolvedExtrusion = std::move(resolvedExtrusion),
                                              retainedDisplay = std::move(retainedDisplay),
                                              resultDisplay = std::move(resultDisplay)]() mutable {
             previewRunning_ = false;
             previewCancellation_.reset();
+            previewJobInputs_.reset();
             if (workCallback_) workCallback_(false, workText, true);
             if (generation == preview_.generation && (ok || !previewHandlePending_)) {
                 if (probe) {
@@ -620,6 +663,7 @@ void CadViewport::startPreviewJob() {
                 else preparePreviewError(error);
                 preview_.notice = ok ? notice : QString();
                 preview_.geometry = std::move(geometry);
+                preview_.resolvedExtrusion = ok ? std::move(resolvedExtrusion) : std::nullopt;
                 preview_.display = std::move(display);
                 previewDragVisible_ = false;
                 refreshPreviewDragSource();

@@ -108,3 +108,15 @@ FK_TEST(QuadrantBreakpointsCancellationPreset) {
         if (!cancelled) fktest::reportFailure(__FILE__, __LINE__, std::string(consumer.name) + ": cancellation swallowed");
     }
 }
+
+FK_TEST(QuadrantBreakpointsKeepLargeRepresentablePhasesPartitioned) {
+    for (const auto &consumer : consumers()) for (double start : {-1e15, 1e14}) {
+        const Interval range{start, start + 32.};
+        const auto breaks = consumer.breaks(range);
+        FK_CHECK(breaks.front() == range.lo && breaks.back() == range.hi);
+        for (std::size_t i = 1; i < breaks.size(); ++i) {
+            if (!(breaks[i] > breaks[i - 1] && breaks[i] - breaks[i - 1] < kPi))
+                fktest::reportFailure(__FILE__, __LINE__, std::string(consumer.name) + ": lost quadrant partition");
+        }
+    }
+}

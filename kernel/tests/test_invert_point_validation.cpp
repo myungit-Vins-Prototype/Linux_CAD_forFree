@@ -1,3 +1,4 @@
+#include "fk_cancel.h"
 #include "fk_surface_algo.h"
 #include "fk_bspline_surface.h"
 #include "fk_nurbs.h"
@@ -293,4 +294,104 @@ FK_TEST(InvertPointRecoversNearbyBranchAfterNewtonConvergesAcrossFold) {
     FK_CHECK(invertPoint(flat, uniquePoint, seed, cap, 1.));
     FK_CHECK_NEAR(seed.x(), .875, cap);
     FK_CHECK(distance(flat.point(seed.x(), seed.y()), uniquePoint) <= cap);
+}
+
+FK_TEST(InvertPointPeriodicSplineKeepsBranchUnderSeedTranslations) {
+    const std::vector<double> knots{0., 0., .2, .3, .4, .625, .7, .8, .9, 1., 1.};
+    std::vector<Vec3> poles;
+    for (double x : {2., 1., 1., 0., 2., 1., 1., 0., 2.}) {
+        poles.emplace_back(x, 0., 0.);
+        poles.emplace_back(x, 1., 0.);
+    }
+    const BSplineSurface surface(1, 1, knots, {0., 0., 1., 1.}, 9, 2, poles, {}, true, false);
+    const Vec3 target(0., .375, 0.);
+    constexpr double cap = 1e-10;
+    // Both singular strips force global projection. From .75 both
+    // exact roots are within half a period, and .9 is the nearer branch.
+    FK_CHECK(distance(surface.point(.4, .375), surface.point(.9, .375)) <= cap);
+    for (int turns : {-3, -1, 0, 1, 3}) {
+        for (const double start : {.25, .75}) {
+            Vec2 guess(start + turns, .375);
+            FK_CHECK(invertPoint(surface, target, guess, cap, 2.));
+            FK_CHECK_NEAR(guess.x(), (start < .5 ? .4 : .9) + turns, cap);
+            FK_CHECK(distance(surface.point(guess.x(), guess.y()), target) <= cap);
+        }
+    }
+}
+
+FK_TEST(InvertPointPeriodicSplineRecoversCloserBranchAfterNewton) {
+    const std::vector<double> knots{0., 0., .125, .25, .5, .875, 1., 1.};
+    std::vector<Vec3> poles;
+    for (double x : {-1., 0., .0625, 1., .375, -1.})
+        for (double y : {0., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface surface(1, 1, knots, {0., 0., 1., 1.}, 6, 2, poles, {}, true, false);
+    constexpr double cap = 1e-10;
+    const Vec3 target(.375, .375, 0.);
+    FK_CHECK(distance(surface.point(.875, .375), target) <= cap);
+    for (int turns : {-3, 0, 3}) {
+        Vec2 guess(turns + .1875, .375);
+        FK_CHECK(invertPoint(surface, target, guess, cap, 2.));
+        FK_CHECK_NEAR(guess.x(), turns + 1. / 3., cap);
+        FK_CHECK(distance(surface.point(guess.x(), guess.y()), target) <= cap);
+    }
+}
+
+FK_TEST(InvertPointNonDyadicPeriodRetainsOnlyRepresentableExtremePhases) {
+    const BSplineSurface surface(1, 1, {0., 0., 1., 1.}, {.15, .15, .4, .64, .82, .82}, 2, 4,
+        {{0.,0.,0.},{.3,0.,0.},{.3,0.,.3},{0.,0.,0.},
+         {0.,1.,0.},{.3,1.,0.},{.3,1.,.3},{0.,1.,0.}}, {}, false, true);
+    const Vec3 point = surface.point(.625, .49);
+    constexpr double cap = 1e-8;
+    for (double sign : {-1., 1.}) {
+        Vec2 seed(.5, .54 + sign * 0x1p18 * surface.vPeriod());
+        FK_CHECK(invertPoint(surface, point, seed, cap, 2.));
+        FK_CHECK(distance(point, surface.point(seed.x(), seed.y())) <= cap);
+        seed = {.5, .54 + sign * 0x1p50 * surface.vPeriod()};
+        FK_CHECK(!invertPoint(surface, point, seed, cap, 2.));
+    }
+}
+
+namespace {
+struct EvaluationCalled {};
+class UnsampledSurface final : public Surface {
+public:
+    SurfaceType type() const override { return SurfaceType::Plane; }
+    Interval uDomain() const override { return {0., 1.}; }
+    Interval vDomain() const override { return {0., 1.}; }
+    void evaluate(double, double, int, Vec3 *) const override { throw EvaluationCalled{}; }
+};
+}
+
+FK_TEST(InvertPointRejectsInvalidInputsBeforeEvaluation) {
+    const UnsampledSurface surface;
+    const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+    const auto rejects = [&](const Vec3 &point, Vec2 guess, double cap, double scale) {
+        try { FK_CHECK(!invertPoint(surface, point, guess, cap, scale)); }
+        catch (const EvaluationCalled &) { FK_CHECK(false); }
+    };
+    for (double invalid : {nan, inf, -inf}) {
+        rejects({invalid, 0., 0.}, {.25, .5}, 1e-8, 1.);
+        rejects({.25, .5, 0.}, {.25, invalid}, 1e-8, 1.);
+        rejects({.25, .5, 0.}, {.25, .5}, invalid, 1.);
+        rejects({.25, .5, 0.}, {.25, .5}, 1e-8, invalid);
+    }
+    rejects({.25, .5, 0.}, {.25, .5}, -1., 1.);
+    rejects({.25, .5, 0.}, {.25, .5}, 1e-8, -1.);
+
+    const Plane plane(Frame3{});
+    Vec2 guess(.25, .5);
+    FK_CHECK(!invertPoint(plane, {.25, .5, 100.}, guess, inf, 1.));
+    FK_CHECK(invertPoint(plane, {.25, .5, 0.}, guess, 0., 0.));
+}
+
+FK_TEST(InvertPointStopsBeforeEvaluatingCancelledRequest) {
+    const UnsampledSurface surface;
+    const CancellationScope scope(std::make_shared<std::atomic<bool>>(true));
+    Vec2 uv(.25, .5);
+    bool cancelled = false;
+    try { (void)invertPoint(surface, {.25, .5, 0.}, uv, 1e-8, 1.); }
+    catch (const OperationCancelled &) { cancelled = true; }
+    catch (const EvaluationCalled &) { FK_CHECK(false); }
+    FK_CHECK(cancelled);
+    FK_CHECK(uv.x() == .25 && uv.y() == .5);
 }

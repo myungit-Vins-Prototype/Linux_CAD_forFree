@@ -20,16 +20,6 @@ struct BlendDialogResult {
     ChamferSpec spec;
 };
 
-// Elica e spirale: base (cerchio o arco di uno schizzo, o lo spigolo / la
-// faccia scelti nella vista), tipo, modo (passo e giri, altezza e giri,
-// altezza e passo), conicita', angolo di partenza, verso, con l'anteprima.
-// "Scegli nella vista..." (se `allowPick`) chiude la finestra con `reselect`:
-// la base si sceglie con un clic e la finestra si riapre con i valori.
-struct HelixDialogResult {
-    bool applied = false, reselect = false;
-    ExtrusionObject definition;
-};
-
 struct ThreadChoice { const char *name; double diameter; double pitch; };
 
 struct ExtendDialogResult {
@@ -63,8 +53,8 @@ BlendDialogResult filletDialog(QWidget *parent, CadViewport *viewport, const QSt
 bool scaleDialog(QWidget *parent, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &definition,
                         const std::function<QString(const ExtrusionObject &)> &apply);
 
-HelixDialogResult helixDialog(QWidget *parent, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
-                                     bool allowPick, const std::function<QString(const ExtrusionObject &)> &apply);
+bool helixDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
+                 bool allowPick, const std::function<QString(const ExtrusionObject &)> &apply);
 
 // Nome di un corpo risultante nelle finestre delle operazioni tra corpi: il
 // corpo logico ("Corpo 2"), non la feature che ne e' l'ultimo stadio, con

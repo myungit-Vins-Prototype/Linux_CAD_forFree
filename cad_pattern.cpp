@@ -136,6 +136,11 @@ bool patternPlacements(const PatternParameters &p, int owner, const QVector<Sket
         d = flip ? -r.direction : r.direction;
         return true;
     };
+    const auto nonFinitePlacement = [&] {
+        placements.clear();
+        setError(error, QStringLiteral("Posizione di ripetizione non finita."));
+        return false;
+    };
     switch (p.kind) {
     case 0: {
         if (p.count < 1 || p.count2 < 1 || (p.count == 1 && p.count2 == 1))
@@ -145,6 +150,8 @@ bool patternPlacements(const PatternParameters &p, int owner, const QVector<Sket
         if (quint64(p.count) > (maximumPlacements + 1) / quint64(p.count2))
             return setError(error, QStringLiteral("Troppe istanze (al massimo 500).")), false;
         const auto copies = std::size_t(p.count) * std::size_t(p.count2) - 1;
+        if ((p.count > 1 && !std::isfinite(p.spacing)) || (p.count2 > 1 && !std::isfinite(p.spacing2)))
+            return setError(error, QStringLiteral("Il passo deve essere finito.")), false;
         if (!(std::fabs(p.spacing) > 1e-9) || (p.count2 > 1 && !(std::fabs(p.spacing2) > 1e-9)))
             return setError(error, QStringLiteral("Il passo deve essere diverso da zero.")), false;
         Vec3 d1, d2;
@@ -152,9 +159,15 @@ bool patternPlacements(const PatternParameters &p, int owner, const QVector<Sket
         if (p.count2 > 1 && !direction(1, p.flip2, d2)) return false;
         if (p.count2 > 1 && norm(cross(d1, d2)) < 1e-9) return setError(error, QStringLiteral("Le due direzioni sono parallele.")), false;
         placements.reserve(copies);
-        for (int j = 0; j < p.count2; ++j)
-            for (int i = 0; i < p.count; ++i)
-                if (i > 0 || j > 0) placements.push_back(Transform3::translation(i * p.spacing * d1 + j * p.spacing2 * d2));
+        for (int j = 0; j < p.count2; ++j) {
+            const Vec3 rowOffset = j > 0 ? j * p.spacing2 * d2 : Vec3{};
+            for (int i = 0; i < p.count; ++i) {
+                if (i == 0 && j == 0) continue;
+                const Vec3 offset = i > 0 ? i * p.spacing * d1 + rowOffset : rowOffset;
+                if (!isFinite(offset)) return nonFinitePlacement();
+                placements.push_back(Transform3::translation(offset));
+            }
+        }
         break;
     }
     case 1: {
@@ -164,12 +177,19 @@ bool patternPlacements(const PatternParameters &p, int owner, const QVector<Sket
         ResolvedRef r;
         if (!resolve(0, r)) return false;
         if (!r.hasLine) return setError(error, QStringLiteral("L'asse deve essere una retta (asse del modello, spigolo rettilineo, faccia cilindrica o conica, segmento).")), false;
+        if (!std::isfinite(p.angle)) return setError(error, QStringLiteral("L'angolo deve essere finito.")), false;
         double step = p.angle;
         if (p.spread) step = std::fabs(std::fabs(p.angle) - 360.0) < 1e-9 ? p.angle / p.count : p.angle / (p.count - 1);
         if (!(std::fabs(step) > 1e-9)) return setError(error, QStringLiteral("L'angolo deve essere diverso da zero.")), false;
         const Vec3 axis = p.flip ? -r.direction : r.direction;
         placements.reserve(std::size_t(p.count) - 1);
-        for (int i = 1; i < p.count; ++i) placements.push_back(Transform3::rotation(r.point, axis, i * step * kPi / 180.0));
+        for (int i = 1; i < p.count; ++i) {
+            const double angle = i * step * kPi / 180.0;
+            if (!std::isfinite(angle)) return nonFinitePlacement();
+            const auto rotation = Transform3::rotation(r.point, axis, angle);
+            if (!isFinite(rotation.translationPart())) return nonFinitePlacement();
+            placements.push_back(rotation);
+        }
         break;
     }
     case 2: {

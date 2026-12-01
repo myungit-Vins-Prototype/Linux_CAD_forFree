@@ -37,9 +37,8 @@ void remapSketchSupports(QVector<SketchObject> &sketches, const std::function<in
 // superficie di una cucitura...), 0 se apre un corpo nuovo.
 quint64 inheritedModelBody(const QVector<ExtrusionObject> &features, const ExtrusionObject &feature);
 
-// Indice dell'ultimo stadio valido e indici delle feature di un corpo, in ordine.
+// Indice dell'ultimo stadio valido di un corpo.
 int modelBodyTipIndex(const DocumentState &state, quint64 bodyId);
-QVector<int> modelBodyFeatures(const DocumentState &state, quint64 bodyId);
 
 }
 

@@ -43,15 +43,44 @@ inline double quadratureHalf(double a, double b) {
     if (half == 0.0 && a != b) throw std::domain_error("quadratura: semiampiezza non rappresentabile");
     return half;
 }
-inline double quadratureProduct(double scale, double half, double sum) {
+inline double quadratureNode(double a, double b, double node, double parameter, bool roundedHalf) {
+    const double lo = std::min(a, b), hi = std::max(a, b);
+    if (!roundedHalf && parameter >= lo && parameter <= hi) return parameter;
+    // Il centro arrotondato può spostare un nodo oltre un estremo.
+    // Ricalcola solo in quel caso o quando la semiampiezza era inesatta.
+    const double fraction = 0.5 * (1.0 + node), width = b - a;
+    const double mapped = std::isfinite(width) ? std::fma(width, fraction, a)
+                                              : std::fma(fraction, b, (1.0 - fraction) * a);
+    return std::clamp(mapped, lo, hi);
+}
+
+inline double quadratureProduct(double scale, double half, double sum, int exponentShift = 0) {
     if (!std::isfinite(scale) || !std::isfinite(half) || !std::isfinite(sum))
         throw std::domain_error("quadratura: fattore non finito");
     int es, eh, ev;
     const double ms = std::frexp(scale, &es), mh = std::frexp(half, &eh), mv = std::frexp(sum, &ev);
-    const double value = std::scalbn((ms * mh) * mv, es + eh + ev);
+    const double value = std::scalbn((ms * mh) * mv, es + eh + ev + exponentShift);
     if (!std::isfinite(value)) throw std::domain_error("quadratura: prodotto non rappresentabile");
     return value;
 }
+// Pannello senza parametri interni rappresentabili. Usa la media degli
+// estremi come stima e conserva la variazione per la decisione adattiva.
+inline bool quadratureAdjacent(double a, double b, double center) {
+    return a != b && (center == a || center == b);
+}
+
+inline double quadratureEndpointIntegral(double left, double right, double width) {
+    const double sum = left + right;
+    if (std::isfinite(sum)) return quadratureProduct(0.5, width, sum);
+    return quadratureProduct(1.0, width, 0.5 * left + 0.5 * right);
+}
+
+inline double quadratureEndpointVariation(double left, double right, double width) {
+    const double difference = left - right;
+    if (std::isfinite(difference)) return std::fabs(quadratureProduct(1.0, width, difference));
+    return std::fabs(quadratureProduct(2.0, width, 0.5 * left - 0.5 * right));
+}
+
 // Un prodotto pesato subnormale perde precisione prima che l'ampiezza
 // possa riportarlo a una grandezza normale. Controllare tutti i termini,
 // anche quelli piccoli accanto a campioni ordinari, senza cambiare le somme.
@@ -70,19 +99,32 @@ inline bool quadratureWeightedUnderflow(const std::array<double, 15> &samples) {
 }
 
 // Il ripiego usa soltanto i 15 campioni memorizzati: nessuna callback
-// ripetuta e nessuna perdita completa accettata nel riscalamento.
+// ripetuta. I termini subnormali non possono nascondere cancellazioni
+// quando tutti i campioni hanno lo stesso segno.
 struct QuadratureSums { double kronrod, gauss, absolute; };
 inline QuadratureSums quadratureScaledSums(const std::array<double, 15> &samples, double &scale) {
     scale = 0.0;
-    for (double value : samples) scale = std::max(scale, std::fabs(value));
+    bool positive = false, negative = false;
+    for (double value : samples) {
+        scale = std::max(scale, std::fabs(value));
+        positive = positive || value > 0.0;
+        negative = negative || value < 0.0;
+    }
     if (scale == 0.0) return {0.0, 0.0, 0.0};
+    // Una scala binaria conserva le differenze tra valori quasi opposti.
+    // Dividere per il picco può alterarle prima dell'integrazione.
+    scale = std::scalbn(1.0, std::ilogb(scale));
+    // Con un solo segno, il campione massimo contribuisce almeno il
+    // peso minimo di Kronrod. I termini subnormali della somma scalata
+    // restano sotto il suo arrotondamento anche dopo il riscalamento.
+    const bool canCancel = positive && negative;
     std::array<double, 15> scaled;
     for (std::size_t i = 0; i < samples.size(); ++i) {
         scaled[i] = samples[i] / scale;
-        if (samples[i] != 0.0 && scaled[i] == 0.0)
+        if (canCancel && samples[i] != 0.0 && scaled[i] == 0.0)
             throw std::domain_error("quadratura: campione perso nel riscalamento");
     }
-    if (quadratureWeightedUnderflow(scaled))
+    if (canCancel && quadratureWeightedUnderflow(scaled))
         throw std::domain_error("quadratura: prodotti pesati persi nel riscalamento");
     QuadratureSums result{scaled[0] * kKronrodWeights[7], scaled[0] * kGaussWeights[3],
                           std::fabs(scaled[0]) * kKronrodWeights[7]};
@@ -99,8 +141,12 @@ inline QuadratureSums quadratureScaledSums(const std::array<double, 15> &samples
 // `absolute` = integrale di |f| (serve a stimare l'errore di arrotondamento).
 template <class F>
 double gaussKronrod(const F &f, double a, double b, double &error, double &absolute) {
+    cancellationPoint();
     const double center = quadratureMiddle(a, b);
-    const double half = quadratureHalf(a, b);
+    if (a == b) {
+        error = absolute = 0.;
+        return 0.;
+    }
     std::array<double, 15> samples;
     const auto checked = [&f](double t) {
         if (!std::isfinite(t)) throw std::domain_error("quadratura: parametro non finito");
@@ -108,19 +154,33 @@ double gaussKronrod(const F &f, double a, double b, double &error, double &absol
         if (!std::isfinite(value)) throw std::domain_error("quadratura: campione non finito");
         return value;
     };
+    if (quadratureAdjacent(a, b, center)) {
+        const double left = checked(a), right = checked(b), width = b - a;
+        error = quadratureEndpointVariation(left, right, width);
+        absolute = quadratureEndpointIntegral(std::fabs(left), std::fabs(right), std::fabs(width));
+        return quadratureEndpointIntegral(left, right, width);
+    }
+    const double half = quadratureHalf(a, b);
+    // Una semiampiezza subnormale può avere già arrotondato la larghezza.
+    // Per il prodotto della regola usa il tratto intero e dimezza in esponente.
+    const bool roundedHalf = std::fpclassify(half) == FP_SUBNORMAL && 2.0 * half != b - a;
+    const double width = roundedHalf ? b - a : half;
+    const int exponentShift = roundedHalf ? -1 : 0;
     const double fc = samples[0] = checked(center);
     double kronrod = fc * kKronrodWeights[7];
     double gauss = fc * kGaussWeights[3];
     absolute = std::fabs(fc) * kKronrodWeights[7];
     for (int j = 0; j < 7; ++j) {
         const double dx = half * kKronrodNodes[j];
-        const double left = samples[1 + 2 * j] = checked(center - dx), right = samples[2 + 2 * j] = checked(center + dx);
+        const double leftParameter = quadratureNode(a, b, -kKronrodNodes[j], center - dx, roundedHalf);
+        const double rightParameter = quadratureNode(a, b, kKronrodNodes[j], center + dx, roundedHalf);
+        const double left = samples[1 + 2 * j] = checked(leftParameter), right = samples[2 + 2 * j] = checked(rightParameter);
         const double sum = left + right;
         kronrod += kKronrodWeights[j] * sum;
         absolute += kKronrodWeights[j] * (std::fabs(left) + std::fabs(right));
         if (j % 2 == 1) gauss += kGaussWeights[j / 2] * sum;
     }
-    const bool recover = !std::isfinite(kronrod) || !std::isfinite(gauss) || !std::isfinite(absolute)
+    const bool recover = roundedHalf || !std::isfinite(kronrod) || !std::isfinite(gauss) || !std::isfinite(absolute)
         || quadratureWeightedUnderflow(samples);
     error = std::fabs((kronrod - gauss) * half);
     absolute *= std::fabs(half);
@@ -128,9 +188,9 @@ double gaussKronrod(const F &f, double a, double b, double &error, double &absol
     if (recover || !std::isfinite(value) || !std::isfinite(error) || !std::isfinite(absolute)) {
         double scale;
         const auto sums = quadratureScaledSums(samples, scale);
-        value = quadratureProduct(scale, half, sums.kronrod);
-        error = std::fabs(quadratureProduct(scale, half, sums.kronrod - sums.gauss));
-        absolute = quadratureProduct(scale, std::fabs(half), sums.absolute);
+        value = quadratureProduct(scale, width, sums.kronrod, exponentShift);
+        error = std::fabs(quadratureProduct(scale, width, sums.kronrod - sums.gauss, exponentShift));
+        absolute = quadratureProduct(scale, std::fabs(width), sums.absolute, exponentShift);
     }
     return value;
 }
@@ -171,6 +231,7 @@ ScalarPanel scalarPanel(const F &f, double a, double b) {
 // l'integrale di |f|, come in QUADPACK).
 template <class F>
 double adaptiveScalarPanel(const F &f, double a, double b, const ScalarPanel &p, double tolerance, int depth) {
+    cancellationPoint();
     if (p.error <= tolerance || p.error <= 50.0 * 2.220446049250313e-16 * p.absolute) return p.value;
     if (depth >= 30) throw std::domain_error("quadratura: profondita massima prima della convergenza");
     const double middle = quadratureMiddle(a, b);
@@ -185,6 +246,8 @@ double adaptiveScalarPanel(const F &f, double a, double b, const ScalarPanel &p,
 
 template <class F>
 double adaptiveIntegral(const F &f, double a, double b, double tolerance, int depth) {
+    if (!std::isfinite(tolerance))
+        throw std::domain_error("quadratura: tolleranza assoluta non finita");
     return adaptiveScalarPanel(f, a, b, scalarPanel(f, a, b), tolerance, depth);
 }
 
@@ -210,8 +273,13 @@ struct Evaluation {
 
 template <std::size_t N, class F>
 void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Values<N> &error, Values<N> &absolute) {
+    cancellationPoint();
     const double center = quadratureMiddle(a, b);
-    const double half = quadratureHalf(a, b);
+    if (a == b) {
+        integral = {};
+        error = absolute = {};
+        return;
+    }
     Values<N> kronrod, gauss;
     std::array<Evaluation<N>, 15> samples;
     const auto checked = [&f](double t) {
@@ -222,6 +290,24 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
                 throw std::domain_error("quadratura: campione vettoriale non valido");
         return value;
     };
+    if (quadratureAdjacent(a, b, center)) {
+        const auto left = checked(a), right = checked(b);
+        const double width = b - a;
+        for (std::size_t k = 0; k < N; ++k) {
+            const double l = left.value[k], r = right.value[k];
+            integral.value[k] = quadratureEndpointIntegral(l, r, width);
+            integral.magnitude[k] = quadratureEndpointIntegral(left.magnitude[k], right.magnitude[k], std::fabs(width));
+            error[k] = quadratureEndpointVariation(l, r, width);
+            absolute[k] = quadratureEndpointIntegral(std::fabs(l), std::fabs(r), std::fabs(width));
+        }
+        return;
+    }
+    const double half = quadratureHalf(a, b);
+    // Una semiampiezza subnormale può avere già arrotondato la larghezza.
+    // Per il prodotto della regola usa il tratto intero e dimezza in esponente.
+    const bool roundedHalf = std::fpclassify(half) == FP_SUBNORMAL && 2.0 * half != b - a;
+    const double width = roundedHalf ? b - a : half;
+    const int exponentShift = roundedHalf ? -1 : 0;
     const Evaluation<N> &fc = samples[0] = checked(center);
     for (std::size_t k = 0; k < N; ++k) {
         kronrod[k] = fc.value[k] * kKronrodWeights[7];
@@ -231,8 +317,10 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
     }
     for (int j = 0; j < 7; ++j) {
         const double dx = half * kKronrodNodes[j];
-        const Evaluation<N> &left = samples[1 + 2 * j] = checked(center - dx),
-                            &right = samples[2 + 2 * j] = checked(center + dx);
+        const double leftParameter = quadratureNode(a, b, -kKronrodNodes[j], center - dx, roundedHalf);
+        const double rightParameter = quadratureNode(a, b, kKronrodNodes[j], center + dx, roundedHalf);
+        const Evaluation<N> &left = samples[1 + 2 * j] = checked(leftParameter),
+                            &right = samples[2 + 2 * j] = checked(rightParameter);
         for (std::size_t k = 0; k < N; ++k) {
             const double sum = left.value[k] + right.value[k];
             kronrod[k] += kKronrodWeights[j] * sum;
@@ -247,9 +335,9 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
             values[i] = samples[i].value[k];
             magnitudes[i] = samples[i].magnitude[k];
         }
-        const bool recover = !std::isfinite(kronrod[k]) || !std::isfinite(gauss[k]) || !std::isfinite(absolute[k])
+        const bool recover = roundedHalf || !std::isfinite(kronrod[k]) || !std::isfinite(gauss[k]) || !std::isfinite(absolute[k])
             || quadratureWeightedUnderflow(values);
-        const bool recoverMagnitude = !std::isfinite(integral.magnitude[k]) || quadratureWeightedUnderflow(magnitudes);
+        const bool recoverMagnitude = roundedHalf || !std::isfinite(integral.magnitude[k]) || quadratureWeightedUnderflow(magnitudes);
         integral.value[k] = kronrod[k] * half;
         integral.magnitude[k] *= std::fabs(half);
         error[k] = std::fabs((kronrod[k] - gauss[k]) * half);
@@ -257,14 +345,14 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
         if (recover || !std::isfinite(integral.value[k]) || !std::isfinite(error[k]) || !std::isfinite(absolute[k])) {
             double scale;
             const auto sums = quadratureScaledSums(values, scale);
-            integral.value[k] = quadratureProduct(scale, half, sums.kronrod);
-            error[k] = std::fabs(quadratureProduct(scale, half, sums.kronrod - sums.gauss));
-            absolute[k] = quadratureProduct(scale, std::fabs(half), sums.absolute);
+            integral.value[k] = quadratureProduct(scale, width, sums.kronrod, exponentShift);
+            error[k] = std::fabs(quadratureProduct(scale, width, sums.kronrod - sums.gauss, exponentShift));
+            absolute[k] = quadratureProduct(scale, std::fabs(width), sums.absolute, exponentShift);
         }
         if (recoverMagnitude || !std::isfinite(integral.magnitude[k])) {
             double scale;
             const auto sums = quadratureScaledSums(magnitudes, scale);
-            integral.magnitude[k] = quadratureProduct(scale, std::fabs(half), sums.kronrod);
+            integral.magnitude[k] = quadratureProduct(scale, std::fabs(width), sums.kronrod, exponentShift);
         }
     }
 }
@@ -302,6 +390,7 @@ Panel<N> panel(const F &f, double a, double b) {
 template <std::size_t N, class F>
 Evaluation<N> adaptivePanel(const F &f, const Panel<N> &p, const Values<N> &tolerance, double roundoff, int depth,
                             std::size_t controlled = N) {
+    cancellationPoint();
     if (controlled > N) throw std::domain_error("quadratura: numero di componenti controllate non valido");
     if (!std::isfinite(p.a) || !std::isfinite(p.b)) throw std::domain_error("quadratura: estremi non finiti");
     for (std::size_t k = 0; k < N; ++k)
@@ -322,11 +411,19 @@ Evaluation<N> adaptivePanel(const F &f, const Panel<N> &p, const Values<N> &tole
     const Panel<N> left = panel<N>(f, p.a, middle), right = panel<N>(f, middle, p.b);
     bool noise = nearRoundoff;
     for (std::size_t k = 0; k < controlled && noise; ++k) {
-        const double floor = roundoff * p.integral.magnitude[k];
-        if (p.error[k] <= tolerance[k] || p.error[k] <= floor) continue;
         const double combinedError = left.error[k] + right.error[k];
-        if (!std::isfinite(combinedError)) throw std::domain_error("quadratura: errore non rappresentabile");
-        noise = combinedError >= 0.75 * p.error[k];
+        const double magnitude = left.integral.magnitude[k] + right.integral.magnitude[k];
+        if (!std::isfinite(combinedError) || !std::isfinite(magnitude)) {
+            noise = false;
+            break;
+        }
+        const double floor = roundoff * magnitude;
+        if (combinedError <= tolerance[k] || combinedError <= floor) continue;
+        // Check every controlled component again: the children can reveal
+        // a feature missed by the parent, even in a previously quiet component.
+        const bool parentNeededRefinement = p.error[k] > tolerance[k]
+            && p.error[k] > roundoff * p.integral.magnitude[k];
+        noise = parentNeededRefinement && combinedError <= 1e4 * floor && combinedError >= 0.75 * p.error[k];
     }
     Evaluation<N> result;
     if (noise) {
@@ -356,8 +453,17 @@ Evaluation<N> adaptivePanel(const F &f, const Panel<N> &p, const Values<N> &tole
     return result;
 }
 
+inline void validateVectorRoundoff(double roundoff) {
+    if (!std::isfinite(roundoff) || roundoff < 0.)
+        throw std::domain_error("quadratura: coefficiente di arrotondamento non valido");
+}
+
 template <std::size_t N, class F>
 Evaluation<N> adaptiveIntegral(const F &f, double a, double b, const Values<N> &tolerance, double roundoff, int depth) {
+    validateVectorRoundoff(roundoff);
+    for (double value : tolerance)
+        if (!std::isfinite(value) || value < 0.)
+            throw std::domain_error("quadratura: tolleranza assoluta non valida");
     return adaptivePanel<N>(f, panel<N>(f, a, b), tolerance, roundoff, depth);
 }
 
@@ -371,12 +477,18 @@ template <std::size_t N, class F>
 Evaluation<N> integrateVector(const F &f, double a, double b, double relativeTolerance, double roundoff,
                               std::size_t controlled = N) {
     if (controlled > N) throw std::domain_error("quadratura: numero di componenti controllate non valido");
+    if (!std::isfinite(relativeTolerance) || relativeTolerance < 0.)
+        throw std::domain_error("quadratura: tolleranza relativa non valida");
+    validateVectorRoundoff(roundoff);
     Panel<N> first;
     first.a = a;
     first.b = b;
-    Values<N> absolute, tolerance;
+    Values<N> absolute, tolerance{};
     gaussKronrod<N>(f, a, b, first.integral, first.error, absolute);
-    for (std::size_t k = 0; k < N; ++k) tolerance[k] = relativeTolerance * absolute[k];
+    for (std::size_t k = 0; k < controlled; ++k) {
+        tolerance[k] = relativeTolerance * absolute[k];
+        if (!std::isfinite(tolerance[k])) throw std::domain_error("quadratura: tolleranza non rappresentabile");
+    }
     return adaptivePanel<N>(f, first, tolerance, roundoff, 0, controlled);
 }
 
@@ -386,43 +498,29 @@ Evaluation<N> integrateVector(const F &f, double a, double b, double relativeTol
 template <std::size_t N, class F>
 Evaluation<N> integrateVectorPartition(const F &f, const std::vector<double> &breaks,
                                        double relativeTolerance, double roundoff) {
-    if (breaks.size() < 2) return {};
-    if (!std::isfinite(relativeTolerance) || relativeTolerance < 0.0)
+    if (!std::isfinite(relativeTolerance) || relativeTolerance < 0.)
         throw std::domain_error("quadratura: tolleranza relativa non valida");
-    const auto spans = breaks.size() - 1;
+    validateVectorRoundoff(roundoff);
+    cancellationPoint();
+    std::size_t spans = 0;
+    for (std::size_t i = 0; i < breaks.size(); ++i) {
+        cancellationPoint();
+        if (!std::isfinite(breaks[i])) throw std::domain_error("quadratura: estremo della partizione non finito");
+        if (i && breaks[i - 1] != breaks[i]) ++spans;
+    }
+    if (!spans) return {};
     const double fraction = relativeTolerance / double(spans);
     std::vector<Panel<N>> panels;
     panels.reserve(spans);
     Values<N> tolerance{};
-    for (std::size_t i = 0; i < spans; ++i) {
+    for (std::size_t i = 1; i < breaks.size(); ++i) {
         cancellationPoint();
+        if (breaks[i - 1] == breaks[i]) continue;
         Panel<N> initial;
-        initial.a = breaks[i];
-        initial.b = breaks[i + 1];
+        initial.a = breaks[i - 1];
+        initial.b = breaks[i];
         Values<N> absolute;
-        const double middle = quadratureMiddle(initial.a, initial.b);
-        if (initial.a != initial.b && (middle == initial.a || middle == initial.b)) {
-            // I nodi arrotondati possono uscire dal pannello e non visitare
-            // uno degli estremi. Usa entrambi i campioni per stimare lo scarto.
-            const double lo = std::min(initial.a, initial.b), hi = std::max(initial.a, initial.b);
-            const auto left = f(lo), right = f(hi);
-            gaussKronrod<N>([&](double t) { return t <= lo ? left : right; },
-                            initial.a, initial.b, initial.integral, initial.error, absolute);
-            const double span = hi - lo;
-            for (std::size_t k = 0; k < N; ++k) {
-                if (!std::isfinite(left.value[k]) || !std::isfinite(right.value[k])
-                    || !std::isfinite(left.magnitude[k]) || left.magnitude[k] < 0.0
-                    || !std::isfinite(right.magnitude[k]) || right.magnitude[k] < 0.0)
-                    throw std::domain_error("quadratura: campione vettoriale non valido");
-                const double difference = left.value[k] - right.value[k];
-                const double variation = std::isfinite(difference)
-                    ? quadratureProduct(1.0, span, difference)
-                    : quadratureProduct(2.0, span, 0.5 * left.value[k] - 0.5 * right.value[k]);
-                initial.error[k] = std::max(initial.error[k], std::fabs(variation));
-            }
-        } else {
-            gaussKronrod<N>(f, initial.a, initial.b, initial.integral, initial.error, absolute);
-        }
+        gaussKronrod<N>(f, initial.a, initial.b, initial.integral, initial.error, absolute);
         panels.push_back(initial);
         for (std::size_t k = 0; k < N; ++k) {
             tolerance[k] += fraction * absolute[k];

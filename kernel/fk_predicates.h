@@ -26,6 +26,16 @@ namespace detail {
 // center. Empty means the point could not be proved in binary64.
 std::optional<Vec2> exactRationalSplinePoint(const Vec2 *poles, const double *weights,
                                             std::size_t count, const double *knots, double parameter);
+// For spline degree up to twelve, -1 or +1 if the subrange is strictly below or above limit in
+// the selected axis. Zero includes boundary contact and inconclusive proof.
+int exactRationalSplineRangeSide(const Vec2 *poles, const double *weights, std::size_t count,
+                                const double *knots, Interval range, std::size_t axis, double limit);
+// Prove the closed half-plane on a cubic cell or a higher-degree cell
+// with a verified square factor and nonnegative cofactor. The quartic
+// cofactor can be quadratic and the quintic proof uses an affine one.
+// Uses active poles, positive weights and 2 * degree knots as above.
+bool exactSplineOnLimitSide(const Vec2 *poles, const double *weights, std::size_t count,
+                          const double *knots, std::size_t axis, double limit, bool above);
 }
 
 }

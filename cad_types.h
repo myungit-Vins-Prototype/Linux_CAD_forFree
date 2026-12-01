@@ -10,7 +10,9 @@
 #include <QVector>
 #include <QVector3D>
 
+#include <array>
 #include <memory>
+#include <optional>
 
 #include "cad_build_diagnostic.h"
 #include "cad_document_version.h"
@@ -661,6 +663,7 @@ struct ChamferSpec {
     double second = 1.0;
     bool flip = false;
     FilletSpec fillet;
+    bool tangentRunout = false;
 };
 
 // Parte gia' calcolata di una superficie divisa: geometria e mesh vengono
@@ -675,10 +678,23 @@ struct SheetPiece {
 // Curva spaziale ricavata da un riferimento persistente. Il taglio mantiene
 // il bordo originale e ricalcola il suo intervallo ad ogni rigenerazione.
 struct SpatialPoint { double x=0, y=0, z=0; };
+struct SpatialBridgeEnd {
+    GeometryRef source;
+    int localCurve = 0;  // ID di una curva anteriore nello stesso schizzo
+    int localNode = -1;  // indice del nodo locale, -1 per un punto sulla curva
+    int piece = 0;
+    double position = 0.;  // frazione del dominio della campata scelta
+    double influence = .2; // lunghezza della maniglia / distanza fra gli estremi
+    bool tangent = true, curvature = false, reverse = false;
+    bool selected() const { return localCurve > 0 || source.kind >= 0; }
+};
+using SpatialBridge = std::array<SpatialBridgeEnd, 2>;
+
 struct SpatialCurve3D {
     int id=0; // persistente anche quando si riordina o elimina un'altra entita'
     bool spline=false, closed=false;
     QVector<SpatialPoint> points;
+    std::optional<SpatialBridge> bridge;
 };
 struct SpatialSketchParameters {
     int nextId=1;

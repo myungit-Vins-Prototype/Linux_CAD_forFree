@@ -574,7 +574,6 @@ void SceneRenderer::drawAnalysisLines(OverlayRenderer &overlay, const QVector<Ov
 void SceneRenderer::drawAxes(OverlayRenderer &overlay, float length, const std::array<QColor, 3> &colors) {
     const float head = 0.09f * length, radius = 0.032f * length;
     glDisable(GL_DEPTH_TEST);
-    glLineWidth(2.0f);
     QVector<ForgeCad::OverlayVertex> shafts, cones;
     for (int axis = 0; axis < 3; ++axis) {
         QVector3D direction, side, up;
@@ -595,9 +594,8 @@ void SceneRenderer::drawAxes(OverlayRenderer &overlay, float length, const std::
             cones.push_back({base, rgba}); cones.push_back({p1, rgba}); cones.push_back({p0, rgba});
         }
     }
-    overlay.draw(GL_LINES, shafts);
+    overlay.drawWideLines(GL_LINES, shafts, 2.0f);
     overlay.draw(GL_TRIANGLES, cones);
-    glLineWidth(1.0f);
     glEnable(GL_DEPTH_TEST);
 }
 

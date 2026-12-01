@@ -581,7 +581,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
             }
             result = blendProfileEdges(*base, edges, reference, profile, f.propagate, &declared);
         } else if (!chamfer || spec.mode == 0) {
-            result = blendEdges(*base, edges, size, chamfer, &declared, chamfer || spec.fillet.propagate);
+            result = blendEdges(*base, edges, size, chamfer, &declared, spec.fillet.propagate, spec.tangentRunout && (chamfer || spec.fillet.mode == 0));
         } else {
             // Smusso asimmetrico: le distanze di ogni spigolo con la stessa regola di buildBlend.
             std::vector<ChamferSides> sides;
@@ -607,7 +607,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
                 if (!chamferDistances(spec, size, normals[0], normals[1], firstIsReference, onReference, onOther, error)) return nullptr;
                 sides.push_back({outward[firstIsReference ? 0 : 1], onReference, onOther});
             }
-            result = chamferEdges(*base, edges, sides, &declared);
+            result = chamferEdges(*base, edges, sides, &declared, spec.fillet.propagate, spec.tangentRunout);
         }
         ForgeBody built = std::make_shared<const Body>(std::move(result));
         if (!forgeBlendHasEffect(base, built)) {

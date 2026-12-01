@@ -114,9 +114,56 @@ static void documentThemeTabsTests() {
             break;
         }
     QMap<QString, QImage> icons;
+    const auto checkPopup = [&](QMenu &menu, bool dark, const QString &label) {
+        check(dynamic_cast<CadMenu *>(&menu) != nullptr, label + " shared popup style");
+        const auto image = menu.grab().toImage();
+        const auto sample = (QPointF(menu.width() / 2.0,
+            menu.actionGeometry(menu.actions().back()).bottom() + 3) * image.devicePixelRatio()).toPoint();
+        check(image.rect().contains(sample) && isDark(image.pixelColor(sample)) == dark,
+              label + " themed popup raster");
+        check(!image.isNull() && image.pixelColor(0, 0).alpha() < 128, label + " transparent margin");
+    };
+    const auto checkWorkspacePopups = [&](bool dark, const QString &phase) {
+        auto *bar = host.documentTabs()->tabBar();
+        const bool originallyBottom = host.tabsAtBottom();
+        QTimer probe;
+        probe.setSingleShot(true);
+        QObject::connect(&probe, &QTimer::timeout, &host, [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu)
+                menu = host.findChild<QMenu *>("documentTabsContextMenu");
+            check(menu && menu->isVisible() && menu->actions().size() == 2, phase + " tab context menu");
+            if (!menu) return;
+            if (menu->actions().size() == 2) {
+                checkPopup(*menu, dark, phase + " tabs");
+                menu->setActiveAction(menu->actions()[originallyBottom ? 0 : 1]);
+                QTest::keyClick(menu, Qt::Key_Return);
+            }
+            if (menu->isVisible()) menu->hide();
+        });
+        probe.start(0);
+        QMetaObject::invokeMethod(bar, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, bar->tabRect(bar->currentIndex()).center()));
+        check(host.tabsAtBottom() != originallyBottom, phase + " tab context action");
+        host.setTabsAtBottom(originallyBottom);
+
+        auto *dock = pages.back().panel->findChild<QToolButton *>("functionPanelDockMenu");
+        auto *menu = dock ? dock->menu() : nullptr;
+        check(menu && !menu->actions().isEmpty(), phase + " panel dock popup");
+        if (!menu || menu->actions().isEmpty()) return;
+        menu->popup(dock->mapToGlobal(QPoint(0, dock->height())));
+        settle();
+        checkPopup(*menu, dark, phase + " panel dock");
+        int checkedDockSide = 0;
+        for (QAction *action : menu->actions())
+            if (action->data().isValid() && action->isChecked()) ++checkedDockSide;
+        check(checkedDockSide == 1, phase + " dock choice is unique");
+        menu->hide();
+    };
     const auto verify = [&](bool dark, const QString &phase) {
         check(isDark(QApplication::palette().color(QPalette::Window)) == dark,
               phase + " application palette");
+        checkWorkspacePopups(dark, phase);
         for (auto &p : pages) {
             // Palette check before reactivation exercises hidden pages as well.
             check(isDark(p.window->palette().color(QPalette::Window)) == dark,

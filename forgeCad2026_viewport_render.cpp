@@ -1117,6 +1117,7 @@ void CadViewport::drawSelectionHighlight() {
         drawInferenceTags(painter);
         return;
     }
+    drawSpatialBridgeControls(painter);
     if(spatialAdd_) {
         painter.save();painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(QColor(130,220,255),2));painter.setBrush(QColor(35,105,145));
@@ -1145,7 +1146,8 @@ void CadViewport::drawSelectionHighlight() {
                     if (curveBodyEndpoint(body, end, point,entity)) painter.drawEllipse(projectWorldPoint(point), 4.5, 4.5);
                 }
         }
-        if (refPicking_ && refHoverValid_) drawGeometryRef(painter, refHover_, kHoverColor, &refHoverFace_, refHoverFaceBody_);
+        if (refPicking_ && refHoverValid_ && !spatialBridgePicking_)
+            drawGeometryRef(painter, refHover_, kHoverColor, &refHoverFace_, refHoverFaceBody_);
         for (const GeometryRef &mark : referenceListMarks_) drawGeometryRef(painter, mark, kHoverColor);
         return;
     }

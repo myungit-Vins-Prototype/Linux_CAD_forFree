@@ -3539,41 +3539,98 @@ void DrawingSheetEditor::setPageContext(DrawingPageContext context){
     impl_->pageContext=std::move(context);for(auto *item:impl_->scene->items())if(auto *page=dynamic_cast<DrawingPageItem *>(item)){page->context=impl_->pageContext;page->update();}
 }
 DrawingPageContext DrawingSheetEditor::pageContext()const{return impl_->pageContext;}
-QString DrawingSheetEditor::exportPdf(const QString &path,DrawingPdfReport &report)const{return exportPdfPages(path,{this},report);}
-QString DrawingSheetEditor::exportPdfPages(const QString &path,const QVector<const DrawingSheetEditor *> &pages,DrawingPdfReport &report){
-    try{
-        if(pages.isEmpty())return QStringLiteral("Nessun foglio da esportare.");
-        const QFileInfo info(path);const auto canonical=info.canonicalFilePath();if(info.suffix().compare("pdf",Qt::CaseInsensitive)!=0||(!canonical.isEmpty()&&QFileInfo(canonical).suffix().compare("pdf",Qt::CaseInsensitive)!=0))return QStringLiteral("La destinazione deve essere un file .pdf distinto dai documenti CAD.");
-        std::vector<std::unique_ptr<QGraphicsScene>> scenes;DrawingPdfReport combined;
-        for(const auto *editor:pages){
-            if(editor->impl_->computing)return QStringLiteral("Attendere il calcolo della vista in corso.");
-        if(editor->impl_->model.snapshot.bodies.empty()&&!editor->impl_->state.drawing.views.empty())return QStringLiteral("Modello non disponibile: impossibile esportare le viste.");
-        DrawingRevisionTableLayout revisionLayout;const auto tableError=layoutDrawingRevisionTable(editor->impl_->state,editor->impl_->pageContext,revisionLayout);if(!tableError.isEmpty())return tableError;
-        auto printable=std::make_unique<QGraphicsScene>();const int missing=editor->impl_->drawSheet(printable.get(),false);DrawingPdfReport prepared;
-        if(std::any_of(editor->impl_->state.views.cbegin(),editor->impl_->state.views.cend(),[](const auto &v){return v.showMesh;}))prepared.warnings.append(QStringLiteral("Facce ombreggiate raster dalla mesh; bordi e quote restano vettoriali."));
-        if(missing){prepared.warnings.append(QStringLiteral("%1 quote da verificare.").arg(missing));auto *label=printable->addSimpleText(QStringLiteral("QUOTE DA VERIFICARE: %1").arg(missing));fontFor(label);label->setBrush(QColor("#c42b32"));label->setPos(14,3);}
-        int missingAxes=0;for(const auto &a:editor->impl_->state.axes)if(editor->impl_->cachedAxis(a).status!=DrawingDimensionStatus::Ready)++missingAxes;if(missingAxes)prepared.warnings.append(QStringLiteral("%1 assi da verificare.").arg(missingAxes));
-        int missingNotes=0;for(const auto &n:editor->impl_->state.annotations)if(editor->impl_->noteResult(n).status!=DrawingDimensionStatus::Ready)++missingNotes;
-        if(missingNotes)prepared.warnings.append(QStringLiteral("%1 richiami da verificare.").arg(missingNotes));
-        const QRectF paper(QPointF(0,0),editor->impl_->state.size);bool outside=false;for(auto *item:printable->items())if(item->data(kindRole).toString()!=QLatin1String("page")&&item->data(kindRole).toString()!=QLatin1String("paper")&&!paper.adjusted(-.1,-.1,.1,.1).contains(item->sceneBoundingRect()))outside=true;
-        if(outside)prepared.warnings.append(QStringLiteral("Parte del disegno e' fuori dal foglio e viene ritagliata nel PDF."));
-        for(const auto &[id,paths]:editor->impl_->silhouettes){(void)id;prepared.warnings.append(paths.warnings);}for(const auto &[id,display]:editor->impl_->visibility){(void)id;prepared.warnings.append(display->warnings);}
+QString DrawingSheetEditor::exportPdf(const QString &path, DrawingPdfReport &report) const {
+    return exportPdfPages(path, 1, [this](int) -> const DrawingSheetEditor & { return *this; }, report);
+}
 
-            for(const auto &warning:prepared.warnings)combined.warnings.append(pages.size()>1?editor->sheet().title+QStringLiteral(": ")+warning:warning);
-            scenes.push_back(std::move(printable));
-        }
-        QSaveFile file(path);if(!file.open(QIODevice::WriteOnly))return QStringLiteral("Impossibile scrivere il PDF: %1").arg(file.errorString());
-        {QPdfWriter writer(&file);writer.setResolution(600);writer.setTitle(pages.front()->sheet().title);writer.setCreator(QStringLiteral("ForgeCAD"));QPainter painter;
-            for(int i=0;i<pages.size();++i){const auto size=pages[i]->sheet().size;const QPageSize page(QSizeF(std::min(size.width(),size.height()),std::max(size.width(),size.height())),QPageSize::Millimeter,QStringLiteral("ForgeCAD"),QPageSize::ExactMatch);
-                if(!writer.setPageSize(page)||!writer.setPageOrientation(size.width()>=size.height()?QPageLayout::Landscape:QPageLayout::Portrait)||!writer.setPageMargins(QMarginsF(0,0,0,0),QPageLayout::Millimeter))return QStringLiteral("Formato del PDF non supportato.");
-                if(i==0){if(!painter.begin(&writer))return QStringLiteral("Impossibile inizializzare il PDF vettoriale.");}else if(!writer.newPage())return QStringLiteral("Impossibile aggiungere una pagina al PDF.");
-                painter.resetTransform();painter.setRenderHint(QPainter::Antialiasing);painter.scale(writer.resolution()/25.4,writer.resolution()/25.4);const QRectF paper(QPointF(0,0),size);scenes[std::size_t(i)]->render(&painter,paper,paper,Qt::IgnoreAspectRatio);
+QString DrawingSheetEditor::exportPdfPages(const QString &path, int pageCount,
+                                          const std::function<const DrawingSheetEditor &(int)> &pageAt,
+                                          DrawingPdfReport &report) {
+    try {
+        if (pageCount <= 0) return QStringLiteral("Nessun foglio da esportare.");
+        const QFileInfo info(path);
+        const auto canonical = info.canonicalFilePath();
+        if (info.suffix().compare("pdf", Qt::CaseInsensitive) != 0 ||
+            (!canonical.isEmpty() && QFileInfo(canonical).suffix().compare("pdf", Qt::CaseInsensitive) != 0))
+            return QStringLiteral("La destinazione deve essere un file .pdf distinto dai documenti CAD.");
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Impossibile scrivere il PDF: %1").arg(file.errorString());
+        DrawingPdfReport combined;
+        {
+            QPdfWriter writer(&file);
+            writer.setResolution(600);
+            writer.setCreator(QStringLiteral("ForgeCAD"));
+            QPainter painter;
+            for (int i = 0; i < pageCount; ++i) {
+                const auto &editor = pageAt(i);
+                if (editor.impl_->computing) return QStringLiteral("Attendere il calcolo della vista in corso.");
+                auto &data = *editor.impl_;
+                if (data.model.snapshot.bodies.empty() && !data.state.drawing.views.empty())
+                    return QStringLiteral("Modello non disponibile: impossibile esportare le viste.");
+                DrawingRevisionTableLayout revisionLayout;
+                const auto tableError = layoutDrawingRevisionTable(data.state, data.pageContext, revisionLayout);
+                if (!tableError.isEmpty()) return tableError;
+                QGraphicsScene printable;
+                const int missing = data.drawSheet(&printable, false);
+                QStringList warnings;
+                if (std::any_of(data.state.views.cbegin(), data.state.views.cend(), [](const auto &v) { return v.showMesh; }))
+                    warnings.append(QStringLiteral("Facce ombreggiate raster dalla mesh; bordi e quote restano vettoriali."));
+                if (missing) {
+                    warnings.append(QStringLiteral("%1 quote da verificare.").arg(missing));
+                    auto *label = printable.addSimpleText(QStringLiteral("QUOTE DA VERIFICARE: %1").arg(missing));
+                    fontFor(label);
+                    label->setBrush(QColor("#c42b32"));
+                    label->setPos(14, 3);
+                }
+                const auto missingAxes = std::count_if(data.state.axes.cbegin(), data.state.axes.cend(), [&](const auto &axis) {
+                    return data.cachedAxis(axis).status != DrawingDimensionStatus::Ready;
+                });
+                if (missingAxes) warnings.append(QStringLiteral("%1 assi da verificare.").arg(missingAxes));
+                const auto missingNotes = std::count_if(data.state.annotations.cbegin(), data.state.annotations.cend(),
+                    [&](const auto &note) { return data.noteResult(note).status != DrawingDimensionStatus::Ready; });
+                if (missingNotes) warnings.append(QStringLiteral("%1 richiami da verificare.").arg(missingNotes));
+                const QRectF paper(QPointF(0, 0), data.state.size);
+                const auto printableArea = paper.adjusted(-.1, -.1, .1, .1);
+                for (auto *item : printable.items()) {
+                    const auto kind = item->data(kindRole).toString();
+                    if (kind != QLatin1String("page") && kind != QLatin1String("paper") &&
+                        !printableArea.contains(item->sceneBoundingRect())) {
+                        warnings.append(QStringLiteral("Parte del disegno e' fuori dal foglio e viene ritagliata nel PDF."));
+                        break;
+                    }
+                }
+                for (const auto &entry : data.silhouettes) warnings.append(entry.second.warnings);
+                for (const auto &entry : data.visibility) warnings.append(entry.second->warnings);
+                for (const auto &warning : warnings)
+                    combined.warnings.append(pageCount > 1 ? editor.sheet().title + QStringLiteral(": ") + warning : warning);
+
+                const auto size = paper.size();
+                const QPageSize page(QSizeF(std::min(size.width(), size.height()), std::max(size.width(), size.height())),
+                                     QPageSize::Millimeter, QStringLiteral("ForgeCAD"), QPageSize::ExactMatch);
+                if (!writer.setPageSize(page) ||
+                    !writer.setPageOrientation(size.width() >= size.height() ? QPageLayout::Landscape : QPageLayout::Portrait) ||
+                    !writer.setPageMargins(QMarginsF(), QPageLayout::Millimeter))
+                    return QStringLiteral("Formato del PDF non supportato.");
+                if (i == 0) {
+                    writer.setTitle(editor.sheet().title);
+                    if (!painter.begin(&writer)) return QStringLiteral("Impossibile inizializzare il PDF vettoriale.");
+                } else if (!writer.newPage()) {
+                    return QStringLiteral("Impossibile aggiungere una pagina al PDF.");
+                }
+                painter.resetTransform();
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.scale(writer.resolution() / 25.4, writer.resolution() / 25.4);
+                printable.render(&painter, paper, paper, Qt::IgnoreAspectRatio);
             }
-            if(!painter.end())return QStringLiteral("Scrittura del PDF non riuscita.");
+            if (!painter.end()) return QStringLiteral("Scrittura del PDF non riuscita.");
         }
-        if(file.error()!=QFileDevice::NoError||file.pos()<100||!file.commit())return QStringLiteral("Impossibile completare il PDF: %1").arg(file.errorString());
-        report=std::move(combined);return {};
-    }catch(const std::exception &error){return QString::fromUtf8(error.what());}
+        if (file.error() != QFileDevice::NoError || file.pos() < 100 || !file.commit())
+            return QStringLiteral("Impossibile completare il PDF: %1").arg(file.errorString());
+        report = std::move(combined);
+        return {};
+    } catch (const std::exception &error) {
+        return QString::fromUtf8(error.what());
+    }
 }
 QString DrawingSheetEditor::loadSheet(DrawingSheet sheet){
     if(impl_->computing)return QStringLiteral("Attendere il calcolo della vista in corso.");

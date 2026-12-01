@@ -38,9 +38,6 @@ struct SweepSurfaceProjectionBounds {
     Vec2 lo, hi;
     Interval height;
 };
-// Ranges nel dominio globale atlas, non parametri locali del carrier.
-SweepSurfaceProjectionBounds boundSweepSurfaceProjection(const SweepSurfaceChart &, const Frame3 &, Interval uRange,
-                                                         Interval vRange);
 enum class SweepSurfaceBoundary { UMin, UMax, VMin, VMax };
 struct SweepSurfaceCapContactResult {
     bool confined = false;
@@ -57,6 +54,7 @@ SweepSurfaceCapContactResult boundSweepSurfaceCapContact(const SweepSurfaceChart
 class SweepSurfaceQuery {
   public:
     explicit SweepSurfaceQuery(const SweepSurfaceChart &);
+    // Ranges nel dominio globale atlas, non parametri locali del carrier.
     SweepSurfaceProjectionBounds projection(const Frame3 &, Interval uRange, Interval vRange) const;
     SweepSurfaceCapContactResult capContact(const Frame3 &, SweepSurfaceBoundary, Interval uRange, Interval vRange,
                                             double tolerance) const;

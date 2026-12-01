@@ -85,13 +85,29 @@ struct PlanePCurveFitData {
 };
 PlanePCurveFitData planePCurveErrorBound(const CurvePtr<3> &edge, const SurfacePtr &surface,
                                         const Interval &range);
+// Trim and affine transform wrappers preserve the spline parameter.
+// The returned spline borrows its lifetime from the input edge.
+struct PlaneSharedRationalBasis {
+    const BSplineCurve<3> *spline = nullptr;
+    std::vector<Transform3> transforms;
+};
+PlaneSharedRationalBasis planeSharedRationalBasis(const CurvePtr<3> &edge, const Interval &range);
+// Continuous bounds for a rational pair with identical basis and weights.
+struct PlaneSharedBasisBounds {
+    double projection;
+    double residual;
+};
+PlaneSharedBasisBounds planeSharedBasisBounds(const CurvePtr<3> &edge, const SurfacePtr &surface,
+                                              const CurvePtr<2> &pcurve, const Interval &range);
 // Targeted Plane construction: the approximation budget and the returned
 // deviation are physical distances in mm. Unsupported source/support returns
-// null; recognized invalid/unresolved data throw. deviation is transactional.
+// null; recognized invalid/unresolved data throw. A rational spline edge can
+// keep its basis when cubic refinement exhausts. deviation is transactional.
 CurvePtr<2> fitPCurveOnPlane(const CurvePtr<3> &edge, const SurfacePtr &surface, const Interval &range,
                             double fitTolerance, double residualBudget, double *deviation = nullptr);
 // Rebuilds the oracle from the actually emitted edge/Plane and checks every
-// ORIGINAL control of a cubic nonrational C0 Bezier pcurve. Throws on unsupported
+// ORIGINAL control of a cubic nonrational C0 Bezier pcurve or of a rational
+// pcurve with the same basis and weights as its edge. Throws on unsupported
 // or invalid representation, unresolved bounds or a residual above budget.
 // The return value is the continuous residual upper bound over the whole range.
 double requirePCurveOnPlane(const CurvePtr<3> &edge, const SurfacePtr &surface, const CurvePtr<2> &pcurve,

@@ -496,3 +496,47 @@ FK_TEST(MappingNormalBoundsInstancedTargetKeepsNativeSubUlpTranslation) {
     const auto coarse = prove(1e-8);
     FK_CHECK(coarse.status == Status::Certified && coarse.upperBound >= shift && coarse.upperBound <= 1e-8);
 }
+
+FK_TEST(MappingNormalBoundsPlacedImageKeepsNativeWeightsAndNormalOffset) {
+    const double matrix[3][3]{{0., -2., 0.}, {-2., 0., 0.}, {0., 0., 2.}};
+    const Vec3 translation(.125, -.375, 2.);
+    const auto placement = Transform3::fromParts(matrix, translation);
+    constexpr double height = .002;
+    const auto source = parallelSource(height, false);
+    for (bool rational : {false, true}) {
+        const auto targetBase = std::make_shared<BSplineSurface>(tiltedTarget(3, rational));
+        const BSplineSurface target(targetBase, placement);
+        for (bool wrongSide : {false, true}) {
+            // The determinant is negative and the scale is two. Apply half
+            // the physical height in the opposite native normal direction.
+            const auto imagePlacement = placement * Transform3::translation(
+                Vec3(-.6, 0., .8) * ((wrongSide ? 1. : -1.) * height / 2.));
+            const BSplineSurface image(targetBase, imagePlacement);
+            const auto proof = normalBound(source, target, image, {}, 1.);
+            if (wrongSide) FK_CHECK(proof.status == Status::Failed);
+            else normalCertified(proof);
+        }
+    }
+}
+
+FK_TEST(MappingNormalBoundsPlacedImageRetainsNativeSubUlpDefect) {
+    const double translation = std::ldexp(1., 18);
+    const double shift = std::ldexp(1., -36);
+    const auto placement = Transform3::translation(Vec3(translation, 0., 0.));
+    auto base = [&](double defect) {
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            poles.emplace_back(i / 3. + defect, j / 3., 0.);
+        return std::make_shared<BSplineSurface>(3, 3, normalKnots(3), normalKnots(3), 4, 4, poles);
+    };
+    const BSplineSurface target(base(0.), placement), image(base(shift), placement);
+    FK_CHECK(image.pole(0, 0).x() == target.pole(0, 0).x());
+    const Plane source{Frame3{}};
+    const auto prove = [&](double cap) {
+        return detail::planarMappingResidualBound(source, target, {}, 1., 1.,
+            image, {0., 1.}, {0., 1.}, cap);
+    };
+    FK_CHECK(prove(.5 * shift).status == Status::Failed);
+    const auto accepted = prove(2. * shift);
+    FK_CHECK(accepted.status == Status::Certified && shift <= accepted.upperBound && accepted.upperBound <= 2. * shift);
+}

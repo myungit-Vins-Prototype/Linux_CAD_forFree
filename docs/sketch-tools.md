@@ -1,5 +1,64 @@
 # Strumenti e riferimenti dello schizzo
 
+## Spline ponte in Schizzo 3D
+
+In **Nuovo schizzo 3D** o **Modifica schizzo 3D**, premi
+**Spline ponte**. Per ogni estremo ci sono quattro modi di selezione.
+
+- **Bordo → vertice vicino**. Clicca sul bordo. Il ponte si attacca
+  al suo vertice più vicino al clic e usa quel bordo per la tangenza.
+- **Vertice → bordo tangente**. Clicca prima sul vertice, poi lungo
+  uno dei bordi che vi terminano. Il vertice resta evidenziato
+  durante la scelta del bordo.
+- **Punto sul bordo**. Clicca lungo il tratto per un attacco
+  interno. **Posizione sul tratto** indica la percentuale del
+  dominio parametrico. Lo snap aggancia un estremo vicino.
+- **Nodo**. Aggancia la posizione di un punto già esistente.
+
+Il bordo di riferimento è evidenziato in giallo con contorno scuro
+durante la scelta e resta marcato nel pannello del ponte.
+
+Per ogni estremo su una curva puoi impostare **Tangenza** e
+**Continuità di curvatura (C2)**. C2 comprende la tangenza e conserva
+i primi due jet dopo una riparametrizzazione affine locale.
+Con **Inverti tangente** cambi il verso della connessione. Trascina
+la freccia azzurra per l’inizio o quella ambra per la fine.
+L’influenza misura la lunghezza della maniglia rispetto alla
+distanza tra gli estremi. Puoi anche modificarla nel pannello.
+
+La spline è una Bézier quintica esatta. Le sorgenti esterne e le
+curve locali precedenti restano associate allo schizzo e vengono
+rilette a ogni rigenerazione. Il formato .prt 79 salva gli
+estremi, la continuità e le maniglie, anche senza cache geometrica.
+Riapri lo schizzo e scegli **Spline ponte** nell’elenco delle entità
+per ritoccare un ponte già creato.
+
+Su Linux Release sono verificati lo snap su segmento e nodo, il
+parametro esatto di uno spigolo, le derivate C2, il trascinamento
+con Undo/Redo, la rigenerazione dai riferimenti e il salvataggio
+senza cache. Su Wayland/OpenGL l’anteprima e i due punti di presa
+sono presenti nel framebuffer. Il controllo preesistente di
+inquadratura delle curve 3D fallisce anche con il runner precedente.
+
+La prova dei bordi incidenti fissa il vertice anche quando il clic
+successivo è più vicino all'altro estremo. Un bordo estraneo, anche
+se appartiene a un corpo coincidente, viene scartato. Sono verificati
+entrambi i flussi nel pannello, il posizionamento interno e il
+trascinamento con Undo/Redo. Su Wayland/OpenGL sono visibili le
+frecce e i bordi gialli sui corpi azzurri.
+
+In una copia di `Ciotola.prt`, il selettore acquisiva lo spigolo
+`B3:E1` ma il riferimento veniva poi risolto come `E2` o `E3`.
+I quattro bordi della lamina condividono lo stesso nome topologico.
+Per un segmento visualizzato con due punti, il vecchio riferimento
+conservava uno dei vertici condivisi. Il selettore comune conserva
+ora un punto interno sulla curva esatta. Il cursore continua a
+determinare l'attacco e l’eventuale snap del ponte. Verificati due
+clic su `B3:E1` in **Punto sul bordo**, **Bordo → vertice vicino**,
+come guida e come sezione di Loft. Il file originale è rimasto
+identico per hash. Superati i runner mirati per Schizzo 3D,
+Loft da bordi, corrispondenze Loft, Sweep ed Estrazione curva.
+
 ## Polilinea, cerchio e arco per tre punti
 
 **Polilinea** sostituisce **Linea** in menu, ribbon e toolbar: ogni clic dopo il primo
@@ -120,6 +179,15 @@ che precedono lo schizzo attivo nella storia. Sono disponibili anche le
 inferenze di parallelo e perpendicolare ai bordi esterni. Non occorre avviare
 Converti prima di disegnare: il collegamento si crea alla conferma del punto.
 Il passaggio del mouse e la semplice selezione non modificano il documento. I riferimenti scelti restano temporanei finché non sono usati da geometria o vincoli confermati; Escape e annullamento non aggiungono Undo. Quando viene eliminato l’ultimo utilizzo, la cache automatica viene rimossa. Le conversioni esplicite e i riferimenti usati da altre funzioni vengono conservati.
+
+I corpi aggiuntivi di una ripetizione sono disponibili se la
+ripetizione precede lo schizzo. La verifica dell’ordine usa la riga
+della funzione, mentre il collegamento conserva il corpo effettivo e
+lo spigolo selezionato. In una copia di `Ciotola.prt`, **Schizzo 4**
+rifiutava `B8:E2` con un falso errore di dipendenza circolare, perché
+**Ripetizione 8 — corpo 2** condivide la riga di **Ripetizione 8**.
+Ora la proiezione associativa si crea e mantiene `B8:E2` dopo la
+riapertura con e senza cache dei corpi.
 
 Per una quota scegli il punto o il bordo esterno con lo strumento **Quota**,
 insieme all'entità dello schizzo da quotare, quindi posiziona la quota. Per

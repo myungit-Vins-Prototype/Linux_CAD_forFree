@@ -337,11 +337,12 @@ CurveProjection<N> projectPoint(const Curve<N> &curve, const Vec<N> &p) {
 }
 
 template <int N>
-double detail::arcLengthSpeed(const Curve<N> &curve, double t) {
+double detail::arcLengthSpeed(const Curve<N> &curve, double t, bool fromLeft) {
     cancellationPoint();
     if (!std::isfinite(t)) throw std::domain_error("arcLength: parametro non finito");
     Vec<N> d[2];
-    curve.evaluate(t, 1, d);
+    if (fromLeft) curve.evaluateLeft(t, 1, d);
+    else curve.evaluate(t, 1, d);
     if (!isFinite(d[1])) throw std::domain_error("arcLength: derivata non finita");
     const double squared = squaredNorm(d[1]);
     double value;
@@ -359,27 +360,35 @@ double detail::arcLengthSpeed(const Curve<N> &curve, double t) {
     return value;
 }
 
-template <int N>
-double arcLength(const Curve<N> &curve, const Interval &range, double tolerance) {
-    cancellationPoint();
-    requireFinite(range);
-    if (!std::isfinite(range.length())) throw std::domain_error("arcLength: ampiezza non finita");
-    const auto speed = [&curve](double t) { return detail::arcLengthSpeed(curve, t); };
-    const std::vector<double> breaks = curve.breakpoints(range);
+double detail::arcLengthSpanTolerance(const std::vector<double> &breaks, const Interval &range, double tolerance) {
     if (breaks.empty() || breaks.front() != range.lo || breaks.back() != range.hi)
         throw std::domain_error("arcLength: estremi dei tratti non validi");
+    std::size_t spanCount = 0;
     for (std::size_t i = 0; i < breaks.size(); ++i) {
         cancellationPoint();
         if (!std::isfinite(breaks[i]) || breaks[i] < range.lo || breaks[i] > range.hi
             || (i > 0 && breaks[i] < breaks[i - 1]))
             throw std::domain_error("arcLength: suddivisione non valida");
+        if (i > 0 && breaks[i] > breaks[i - 1]) ++spanCount;
     }
-    const double spanTolerance = tolerance / std::max<std::size_t>(1, breaks.size() - 1);
+    return tolerance / std::max<std::size_t>(1, spanCount);
+}
+
+template <int N>
+double arcLength(const Curve<N> &curve, const Interval &range, double tolerance) {
+    cancellationPoint();
+    requireFinite(range);
+    if (!std::isfinite(range.length())) throw std::domain_error("arcLength: ampiezza non finita");
+    if (!std::isfinite(tolerance)) throw std::domain_error("arcLength: tolleranza non finita");
+    const std::vector<double> breaks = curve.breakpoints(range);
+    const double spanTolerance = detail::arcLengthSpanTolerance(breaks, range, tolerance);
     double length = 0.0;
     for (std::size_t span = 0; span + 1 < breaks.size(); ++span) {
         cancellationPoint();
         if (breaks[span + 1] > breaks[span]) {
-            const double value = detail::integrate(speed, breaks[span], breaks[span + 1], spanTolerance);
+            const double end = breaks[span + 1];
+            const auto speed = [&curve, end](double t) { return detail::arcLengthSpeed(curve, t, t == end); };
+            const double value = detail::integrate(speed, breaks[span], end, spanTolerance);
             if (!std::isfinite(value)) throw std::domain_error("arcLength: integrale non finito");
             length += value;
             if (!std::isfinite(length)) throw std::domain_error("arcLength: lunghezza non finita");
@@ -403,8 +412,8 @@ template CurveProjection<2> projectPoint<2>(const Curve<2> &, const Vec2 &, cons
 template CurveProjection<3> projectPoint<3>(const Curve<3> &, const Vec3 &, const Interval &);
 template CurveProjection<2> projectPoint<2>(const Curve<2> &, const Vec2 &);
 template CurveProjection<3> projectPoint<3>(const Curve<3> &, const Vec3 &);
-template double detail::arcLengthSpeed<2>(const Curve<2> &, double);
-template double detail::arcLengthSpeed<3>(const Curve<3> &, double);
+template double detail::arcLengthSpeed<2>(const Curve<2> &, double, bool);
+template double detail::arcLengthSpeed<3>(const Curve<3> &, double, bool);
 template double arcLength<2>(const Curve<2> &, const Interval &, double);
 template double arcLength<3>(const Curve<3> &, const Interval &, double);
 template double arcLength<2>(const Curve<2> &, double);

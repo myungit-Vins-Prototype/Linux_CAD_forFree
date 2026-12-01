@@ -58,7 +58,7 @@ class BodyHistory;
 // ciascuna faccia. history facoltativa: facce ereditate e facce generate
 // dagli spigoli/vertici, registrate durante la costruzione.
 Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, BodyHistory *history = nullptr,
-                bool propagate = true);
+                bool propagate = true, bool tangentRunout = false);
 
 // Sezione conica razionale: peso centrale rho/(1-rho); rho=0 conserva il
 // cerchio. conicRadius>0 controlla il raggio di curvatura al centro della
@@ -87,7 +87,8 @@ struct ChamferSides {
 };
 
 // Smusso degli edge con le distanze di ognuno (sides[i] per edges[i]).
-Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std::vector<ChamferSides> &sides, BodyHistory *history = nullptr);
+Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std::vector<ChamferSides> &sides,
+                  BodyHistory *history = nullptr, bool propagate = true, bool tangentRunout = false);
 
 // Edge del body piu' vicino al punto (non valido se nessuno dista meno di `tolerance`).
 EdgeId nearestEdge(const Body &body, const Vec3 &point, double tolerance);

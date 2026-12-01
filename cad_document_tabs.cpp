@@ -47,7 +47,8 @@ DocumentTabsWindow::DocumentTabsWindow(QWidget *parent) : QMainWindow(parent) {
     connect(tabs_, &QTabWidget::currentChanged, this, [this] { activateCurrent(); });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) { closeDocument(tabs_->widget(index)); });
     connect(tabs_->tabBar(), &QWidget::customContextMenuRequested, this, [this](const QPoint &point) {
-        QMenu menu(this);
+        CadMenu menu(this);
+        menu.setObjectName(QStringLiteral("documentTabsContextMenu"));
         auto *top = menu.addAction(QStringLiteral("Schede in alto"));
         auto *bottom = menu.addAction(QStringLiteral("Schede in basso"));
         const auto *chosen = menu.exec(tabs_->tabBar()->mapToGlobal(point));

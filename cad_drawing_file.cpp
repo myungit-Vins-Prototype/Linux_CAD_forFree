@@ -135,7 +135,7 @@ QString drawingModelDefinitionHash(const DocumentState &document,QByteArray &has
         feature.forgeBody.reset();
     }
     for(auto &body:normalized.modelBodies)body.visible=true;
-    QByteArray definition;const auto error=encodeDocument(normalized,definition,false);if(!error.isEmpty())return error;
+    QByteArray definition;const auto error=encodeDocumentDefinitionForDrawing(normalized,definition);if(!error.isEmpty())return error;
     hash=QCryptographicHash::hash(definition,QCryptographicHash::Sha256);return {};
 }
 QString drawingModelDefinitionMatches(const DocumentState &document,const QByteArray &expected,bool &matches){
@@ -149,6 +149,8 @@ QString drawingModelDefinitionMatches(const DocumentState &document,const QByteA
     for(auto &feature:normalized.extrusions)feature.forgeBody.reset();
     const auto legacyMatch=[&](const DocumentState &candidate){
         Kernel::cancellationPoint();QByteArray bytes;
+        if(encodeDocumentDefinitionForDrawing(candidate,bytes).isEmpty()
+            &&QCryptographicHash::hash(bytes,QCryptographicHash::Sha256)==expected)return true;
         if(encodeDocument(candidate,bytes,false).isEmpty()
             &&QCryptographicHash::hash(bytes,QCryptographicHash::Sha256)==expected)return true;
         if (encodeDocumentDefinition70ForHash(candidate,bytes).isEmpty()

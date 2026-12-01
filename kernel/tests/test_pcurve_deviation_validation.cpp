@@ -105,6 +105,10 @@ FK_TEST(PCurveAcceptanceNeedsFiniteDeviationEvenWithInfiniteTolerance) {
         FK_CHECK(finiteFit && std::isfinite(deviation) && deviation >= 0);
     }
     FK_CHECK(!exactPCurve(plane, finitePointsOverflowGap, {0, 1}, inf));
+    double deviation = -123;
+    FK_CHECK(!fitPCurve(plane, overflow, {0, .1}, inf, &deviation));
+    FK_CHECK(!fitPCurve(plane, finitePointsOverflowGap, {0, 1}, inf, &deviation));
+    FK_CHECK(deviation == -123);
 }
 
 FK_TEST(PCurveDeviationAndAcceptancePropagateCancellation) {
@@ -198,5 +202,35 @@ FK_TEST(PCurveFitPreservesManyTurnsNearPole) {
             const double lo = range.lo + i * kTwoPi, hi = range.lo + (i + 1) * kTwoPi;
             FK_CHECK(pcurveDeviation(sphere, *edge, *result, {lo, hi}, 16) <= cap);
         }
+    }
+}
+
+FK_TEST(PCurveExactRetainsPhaseAtLargeTrimParameters) {
+    const SphericalSurface sphere(Frame3(), 1.);
+    const auto edge = sphere.vIso(kHalfPi - .0005);
+    constexpr double cap = 1e-12;
+    for (double start : {-1e8, 1e8}) {
+        const Interval range{start, start + .75};
+        const auto result = exactPCurve(sphere, edge, range, cap);
+        FK_CHECK(bool(result));
+        if (!result) continue;
+        FK_CHECK(sphere.uDomain().contains(result->point(range.lo).x()));
+        FK_CHECK_NEAR(result->point(range.hi).x() - result->point(range.lo).x(), range.length(), 1e-10);
+        FK_CHECK(pcurveDeviation(sphere, *edge, *result, range, 97) <= cap);
+    }
+}
+
+FK_TEST(PCurveFitRetainsWindingAtRoundedPhases) {
+    const SphericalSurface sphere(Frame3(), 1.);
+    const auto edge = sphere.vIso(kHalfPi - .0005);
+    constexpr double cap = 1e-12;
+    for (const Interval range : {Interval{1e14, 1e14 + 32.}, Interval{-1e15, -1e15 + 256.}}) {
+        double deviation = -1.;
+        const auto result = fitPCurve(sphere, edge, range, cap, &deviation);
+        FK_CHECK(bool(result));
+        if (!result) continue;
+        FK_CHECK(deviation >= 0. && deviation <= cap);
+        FK_CHECK_NEAR(result->point(range.hi).x() - result->point(range.lo).x(), range.length(), 1e-8);
+        FK_CHECK(pcurveDeviation(sphere, *edge, *result, range, 97) <= cap);
     }
 }

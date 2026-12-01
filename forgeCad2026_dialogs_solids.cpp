@@ -120,6 +120,16 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
     form->addRow(QStringLiteral("Smusso:"), modeBox);
     form->addRow(secondLabel, secondBox);
     form->addRow(QString(), flipBox);
+    auto *propagateBox = new QCheckBox(QStringLiteral("Propaga lungo i bordi tangenti"), &dialog);
+    propagateBox->setObjectName(QStringLiteral("chamferPropagate"));
+    propagateBox->setChecked(initialSpec.fillet.propagate);
+    form->addRow(QString(), propagateBox);
+    auto *runoutBox = new QCheckBox(QStringLiteral("Chiusura tangente alle estremità"), &dialog);
+    runoutBox->setObjectName(QStringLiteral("chamferTangentRunout"));
+    runoutBox->setChecked(initialSpec.tangentRunout);
+    runoutBox->setEnabled(!propagateBox->isChecked());
+    runoutBox->setToolTip(QStringLiteral("Con la propagazione disattivata, riduce lo smusso a zero sui bordi tangenti adiacenti."));
+    form->addRow(QString(), runoutBox);
     const auto currentChamfer = [chamferBox, chamfer] { return chamferBox ? chamferBox->isChecked() : chamfer; };
     double secondDistance = initialSpec.mode == 1 ? initialSpec.second : size, angle = initialSpec.mode == 2 ? initialSpec.second : 45.0;
     int shownMode = -1;
@@ -147,6 +157,7 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
         form->setRowVisible(modeBox, isChamfer);
         form->setRowVisible(secondBox, isChamfer && mode != 0);
         form->setRowVisible(flipBox, isChamfer && mode != 0);
+        form->setRowVisible(runoutBox, isChamfer);
         dialog.adjustSize();
     };
     const auto currentSpec = [&] {
@@ -154,6 +165,9 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
         spec.mode = modeBox->currentIndex();
         spec.second = secondBox->value();
         spec.flip = flipBox->isChecked();
+        // Raccordi e smussi condividono il flag già salvato dal formato 58.
+        spec.fillet.propagate = propagateBox->isChecked();
+        spec.tangentRunout = currentChamfer() && !spec.fillet.propagate && runoutBox->isChecked();
         return spec;
     };
     describe();
@@ -202,6 +216,11 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
     QObject::connect(sizeBox, &QDoubleSpinBox::editingFinished, &dialog, refresh);
     QObject::connect(secondBox, &QDoubleSpinBox::editingFinished, &dialog, refresh);
     QObject::connect(flipBox, &QCheckBox::toggled, &dialog, refresh);
+    QObject::connect(propagateBox, &QCheckBox::toggled, &dialog, [&](bool checked) {
+        runoutBox->setEnabled(!checked);
+        refresh();
+    });
+    QObject::connect(runoutBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(modeBox, &QComboBox::currentIndexChanged, &dialog, [&] {
         describe();
         refresh();
@@ -723,7 +742,11 @@ bool patternDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
     QObject::connect(bodyBox, &QComboBox::currentIndexChanged, &dialog, [&] {
         for (auto &draft : variationDrafts) draft.clear();
         variations->setVariations({});
-        picker.stop(); active = -1; setStatus({}, false); refresh();
+        picker.stop();
+        if (active >= 0) viewport->cancelReferencePick();
+        active = -1;
+        setStatus({}, false);
+        refresh();
     });
     QObject::connect(whatBox, &QComboBox::currentIndexChanged, &dialog, [&](int mode) {
         variationDrafts[draftMode] = variations->variations();

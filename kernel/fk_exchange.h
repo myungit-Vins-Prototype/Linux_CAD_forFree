@@ -49,8 +49,8 @@ struct RawFin {
     double pcurveTolerance = 0.0;
     // Transient proof obligation carried only through RawModel assembly.
     // It is never persisted and does not establish validity of source pcurves.
-    bool certifiedPlanePCurve = false;
-    double certifiedPlaneBudget = 0.0;
+    bool certifiedPCurve = false;
+    double certifiedPCurveBudget = 0.0;
 };
 
 struct RawFace {

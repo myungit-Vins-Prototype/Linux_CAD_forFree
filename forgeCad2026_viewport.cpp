@@ -35,7 +35,8 @@ CadViewport::CadViewport(QWidget *parent ) : QOpenGLWidget(parent) {
 CadViewport::~CadViewport() {
     stopWheelZoom();
     clearFeatureHandle();
-    if (previewCancellation_) previewCancellation_->store(true, std::memory_order_relaxed);
+    cancelPreviewJob();
+    cancelFeatureHighlightJobs();
     if (pickCacheCancellation_) pickCacheCancellation_->store(true, std::memory_order_relaxed);
     // I pannelli figli si deregistrano dal compositore: devono sparire
     // mentre i membri del viewport esistono ancora, prima della classe base.
@@ -166,6 +167,8 @@ void CadViewport::setLatticeTrialPreview(BodyDisplay lattice, BodyDisplay retain
 }
 
 void CadViewport::clearLatticeTrialPreview() {
+    latticeTrialDisplay_ = {};
+    latticeTrialRetained_ = {};
     setLatticeTrialRegion(-1, {});
 }
 

@@ -159,16 +159,18 @@ I range(const P &a) {
     }
     return {lo, hi};
 }
-double normUpper(const VP &a) {
+double normUpper(const V &a) {
     I r(0);
-    for (const P &p : a) {
-        I x = range(p);
+    for (I x : a) {
         if (!finite(x))
             return inf;
         double q = std::max(std::fabs(x.lo), std::fabs(x.hi));
         r = r + I(q) * I(q);
     }
     return up(std::sqrt(r.hi));
+}
+double normUpper(const VP &a) {
+    return normUpper(V{range(a[0]), range(a[1]), range(a[2])});
 }
 double normLower(const VP &a) {
     I r(0);
@@ -1666,6 +1668,79 @@ SurfaceCurveFitData extrusionEdgeOffsetErrorBound(const CurvePtr<3> &edge, const
                                                   double signedDistance) {
     return edgeOffsetFactory(edge, surface, pcurve, range, signedDistance);
 }
+PlaneSharedRationalBasis planeSharedRationalBasis(const CurvePtr<3> &edge, const Interval &range) {
+    if (!range.isFinite() || !(range.lo < range.hi) || !std::isfinite(range.length()))
+        return {};
+    PlaneSharedRationalBasis result;
+    const Curve<3> *curve = edge.get();
+    constexpr std::size_t maxWrappers = 32;
+    for (std::size_t depth = 0; curve && depth <= maxWrappers; ++depth) {
+        cancellationPoint();
+        if (const auto *trim = dynamic_cast<const TrimmedCurve<3> *>(curve)) {
+            const auto domain = trim->domain();
+            if (!(domain.lo <= range.lo && range.hi <= domain.hi)) return {};
+            curve = trim->basis().get();
+        } else if (const auto *instance = dynamic_cast<const TransformedCurve *>(curve)) {
+            result.transforms.push_back(instance->transform());
+            curve = instance->basis().get();
+        } else {
+            result.spline = dynamic_cast<const BSplineCurve<3> *>(curve);
+            if (!result.spline || !result.spline->isRational()) return {};
+            const auto domain = result.spline->domain();
+            return domain.lo <= range.lo && range.hi <= domain.hi ? result : PlaneSharedRationalBasis{};
+        }
+    }
+    return {};
+}
+PlaneSharedBasisBounds planeSharedBasisBounds(const CurvePtr<3> &edge, const SurfacePtr &surface,
+                                              const CurvePtr<2> &pcurve, const Interval &range) {
+    cancellationPoint();
+    const PlaneSharedBasisBounds unresolved{inf, inf};
+    const auto basis = planeSharedRationalBasis(edge, range);
+    const auto *e = basis.spline;
+    const auto *q = dynamic_cast<const BSplineCurve<2> *>(pcurve.get());
+    const auto *plane = dynamic_cast<const Plane *>(surface.get());
+    if (!e || !q || !plane || e->degree() != q->degree()
+        || e->knots() != q->knots() || e->weights() != q->weights())
+        return unresolved;
+    const auto &frame = plane->frame();
+    const V o = vec(frame.origin()), x = vec(frame.xDir()), y = vec(frame.yDir());
+    const V n{x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]};
+    I n2;
+    for (int axis = 0; axis < 3; ++axis) n2 = n2 + n[axis]*n[axis];
+    if (!finite(n2) || !(n2.lo > 0)) return unresolved;
+    PlaneSharedBasisBounds bounds{0, 0};
+    for (int k = 0; k < e->poleCount(); ++k) {
+        cancellationPoint();
+        // Il supporto della k-esima base e' [U_k,U_{k+p+1}].
+        // Si conservano anche i contatti con gli estremi del ritaglio.
+        if (e->knots()[k + e->degree() + 1] < range.lo || e->knots()[k] > range.hi) continue;
+        V pole = vec(e->poles()[k]);
+        for (auto transform = basis.transforms.rbegin(); transform != basis.transforms.rend(); ++transform) {
+            cancellationPoint();
+            V posed = vec(transform->translationPart());
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    posed[row] = posed[row] + pole[col] * I(transform->matrix(row, col));
+            pole = posed;
+        }
+        const Vec2 uv = q->poles()[k];
+        I height;
+        V residual;
+        for (int axis = 0; axis < 3; ++axis) {
+            const I delta = pole[axis] - o[axis];
+            height = height + n[axis]*delta;
+            residual[axis] = x[axis]*I(uv.x()) + y[axis]*I(uv.y()) - delta;
+        }
+        const V projected = add(residual, mul(n, height/n2));
+        // Both errors are convex combinations of their control residuals.
+        // The same positive rational basis is used on both sides.
+        bounds.projection = std::max(bounds.projection, normUpper(projected));
+        bounds.residual = std::max(bounds.residual, normUpper(residual));
+    }
+    return bounds;
+}
+
 PlanePCurveFitData planePCurveErrorBound(const CurvePtr<3> &edge, const SurfacePtr &surface,
                                         const Interval &requested) {
     cancellationPoint();

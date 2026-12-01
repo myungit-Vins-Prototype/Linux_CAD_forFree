@@ -251,15 +251,31 @@ private:
     bool swapped_ = false;
 };
 
-struct ChainPart {CurvePtr<3> curve; bool reverse = false;};
+struct ChainPart {
+    CurvePtr<3> curve;
+    bool reverse = false;
+
+    double sourceParameter(const Interval &domain, double fraction) const {
+        const double start = reverse ? domain.hi : domain.lo;
+        const double end = reverse ? domain.lo : domain.hi;
+        if (fraction == 0.0) return start;
+        if (fraction == 1.0) return end;
+        return start + fraction * (reverse ? -domain.length() : domain.length());
+    }
+};
 class IntersectionChain final : public ImplicitProjection {
 public:
     explicit IntersectionChain(std::vector<ChainPart> parts) : parts_(std::move(parts)) {}
     Interval domain() const override { return {0.0, double(parts_.size())}; }
     std::vector<double> breakpoints(const Interval &range) const override {
         std::vector<double> values{range.lo};
-        for (double t = std::floor(range.lo) + 1.0; t < range.hi; t += 1.0) values.push_back(t);
-        values.push_back(range.hi); return values;
+        if (range.lo < range.hi) {
+            const auto first = std::size_t(std::clamp(std::floor(range.lo), 0.0, double(parts_.size() - 1))) + 1;
+            for (std::size_t k = first; k < parts_.size() && double(k) < range.hi; ++k)
+                values.push_back(double(k));
+        }
+        values.push_back(range.hi);
+        return values;
     }
     void evaluate(double t, int order, Vec3 *out) const override { evaluateSide(t, order, out, false); }
     void evaluateLeft(double t, int order, Vec3 *out) const override { evaluateSide(t, order, out, true); }
@@ -270,9 +286,8 @@ public:
             const double lo=std::max(range.lo,double(k)),hi=std::min(range.hi,double(k+1));
             if(hi<lo)continue;
             const auto &part=parts_[std::size_t(k)];const auto d=part.curve->domain();
-            const auto source=[&](double t){return part.reverse ? d.hi-(t-k)*d.length() : d.lo+(t-k)*d.length();};
             const auto parameter=[&](double t){return k+(part.reverse ? (d.hi-t) : (t-d.lo))/d.length();};
-            const double a=source(lo),b=source(hi);
+            const double a=part.sourceParameter(d,lo-k),b=part.sourceParameter(d,hi-k);
             const auto roots=planeRoots<3>(*part.curve,{std::min(a,b),std::max(a,b)},normal,offset,tolerance);
             for(double t:roots.parameters)result.parameters.push_back(parameter(t));
             for(const auto &interval:roots.coincident) {
@@ -283,13 +298,17 @@ public:
     }
 private:
     void evaluateSide(double t, int order, Vec3 *out, bool left) const {
-        int k = std::clamp(int(std::floor(t)), 0, int(parts_.size()) - 1);
+        if (!std::isfinite(t)) throw std::domain_error("Parametro non finito della curva proiettata.");
+        // Limita l'indice prima della conversione, conservando il parametro per l'estrapolazione.
+        auto k = std::size_t(std::clamp(std::floor(t), 0.0, double(parts_.size() - 1)));
         if (left && t == double(k) && k > 0) --k;
-        const auto &part = parts_[std::size_t(k)];
+        const auto &part = parts_[k];
         const Interval d = part.curve->domain();
         const double factor = (part.reverse ? -1.0 : 1.0) * d.length();
-        const double u = part.reverse ? d.hi + (t - k) * factor : d.lo + (t - k) * factor;
-        if (left != part.reverse) part.curve->evaluateLeft(u, order, out); else part.curve->evaluate(u, order, out);
+        const double fraction = t - double(k);
+        const double u = part.sourceParameter(d, fraction);
+        if (left != part.reverse) part.curve->evaluateLeft(u, order, out);
+        else part.curve->evaluate(u, order, out);
         double scale = 1.0;
         for (int i = 1; i <= order; ++i) {scale *= factor; out[i] *= scale;}
     }

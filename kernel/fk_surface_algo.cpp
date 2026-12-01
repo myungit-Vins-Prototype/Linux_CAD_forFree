@@ -763,13 +763,82 @@ void unwrapNear(const Surface &surface, Vec2 &uv, const Vec2 &guess) {
     if (surface.isVPeriodic()) uv[1] += surface.vPeriod() * std::round((guess[1] - uv[1]) / surface.vPeriod());
 }
 
+
+// A periodic phase shift cannot select a different geometric branch. On
+// global fallback, retry in the native pieces of the seed-centered window.
+void recoverPeriodicSplineBranch(const Surface &surface, const Vec3 &p, const Vec2 &guess,
+                                 double tolerance, Vec2 &uv) {
+    const std::array<Interval, 2> domains{surface.uDomain(), surface.vDomain()};
+    const std::array<bool, 2> periodic{surface.isUPeriodic(), surface.isVPeriodic()};
+    if ((!periodic[0] && !periodic[1]) || !isFinite(guess)) return;
+
+    const auto seedDistance = [&](const Vec2 &point) {
+        return std::hypot((point[0] - guess[0]) / domains[0].length(),
+                          (point[1] - guess[1]) / domains[1].length());
+    };
+    Vec2 unwrapped = uv;
+    unwrapNear(surface, unwrapped, guess);
+    double best = seedDistance(unwrapped);
+    const double slack = 32. * kMachineEpsilon;
+    if (!(best > slack) || !std::isfinite(best)) return;
+
+    std::array<std::vector<Interval>, 2> windows;
+    for (int axis = 0; axis < 2; ++axis) {
+        const auto domain = domains[axis];
+        windows[axis].push_back(domain);
+        if (!periodic[axis]) continue;
+        const double period = domain.length();
+        // Project in the native tile even when Newton itself ran in an
+        // unwrapped tile several periods from the fundamental domain.
+        double center = guess[axis];
+        if (!domain.contains(center)) {
+            const double phase = std::fmod(center - domain.lo, period);
+            center = domain.lo + (phase < 0. ? phase + period : phase);
+        }
+        const double radius = std::min(best, .5) * period;
+        windows[axis].clear();
+        for (const Interval half : {Interval{center - radius, center}, Interval{center, center + radius}})
+            for (double shift : {-period, 0., period}) {
+                const Interval piece{std::max(domain.lo, half.lo + shift), std::min(domain.hi, half.hi + shift)};
+                if (piece.lo < piece.hi) windows[axis].push_back(piece);
+            }
+    }
+    Vec2 closest = uv, closestUnwrapped = unwrapped;
+    bool tied = false;
+    for (const auto u : windows[0]) for (const auto v : windows[1]) {
+        if (u.lo == domains[0].lo && u.hi == domains[0].hi &&
+            v.lo == domains[1].lo && v.hi == domains[1].hi) continue;
+        const auto hit = projectPoint(surface, p, u, v);
+        if (!(hit.distance <= tolerance)) continue;
+        Vec2 candidate(hit.u, hit.v);
+        unwrapNear(surface, candidate, guess);
+        if (!isFinite(candidate) || !(distance(surface.point(candidate.x(), candidate.y()), p) <= tolerance))
+            continue;
+        const double score = seedDistance(candidate);
+        if (score + slack < best) {
+            best = score;
+            closest = Vec2(hit.u, hit.v);
+            closestUnwrapped = candidate;
+            tied = false;
+        } else if (std::abs(score - best) <= slack &&
+                   (candidate.x() != closestUnwrapped.x() || candidate.y() != closestUnwrapped.y())) {
+            tied = true;
+        }
+    }
+    if (!tied) uv = closest;
+}
+
 }
 
 bool invertPoint(const Surface &surface, const Vec3 &p, Vec2 &uv, double tolerance, double scale) {
+    cancellationPoint();
+    if (!isFinite(p) || !isFinite(uv) || !std::isfinite(tolerance) || tolerance < 0.
+        || !std::isfinite(scale) || scale < 0.) return false;
     const Vec2 guess = uv;
     const Interval uDomain = surface.uDomain(), vDomain = surface.vDomain();
     bool converged = false;
     for (int iteration = 0; iteration < 30; ++iteration) {
+        cancellationPoint();
         Vec3 d[4];
         surface.evaluate(uv[0], uv[1], 1, d);
         const Vec3 &su = d[Surface::derivativeIndex(1, 0, 1)], &sv = d[Surface::derivativeIndex(0, 1, 1)];
@@ -791,13 +860,17 @@ bool invertPoint(const Surface &surface, const Vec3 &p, Vec2 &uv, double toleran
         uv[1] += dv;
         if (!surface.isUPeriodic() && uDomain.isFinite()) uv[0] = uDomain.clamp(uv[0]);
         if (!surface.isVPeriodic() && vDomain.isFinite()) uv[1] = vDomain.clamp(uv[1]);
+        if (!isFinite(uv)) break;
         if (norm(du * su + dv * sv) <= 1e-15 * (scale + norm(p))) {
             converged = true;
             break;
         }
     }
-    if (!converged || !(distance(p, surface.point(uv[0], uv[1])) <= tolerance)) {
+    cancellationPoint();
+    const bool projected = !converged || !(distance(p, surface.point(uv[0], uv[1])) <= tolerance);
+    if (projected) {
         const SurfaceProjection projection = projectPoint(surface, p);
+        cancellationPoint();
         uv = Vec2(projection.u, projection.v);
         if (!(projection.distance <= tolerance)) {
             unwrapNear(surface, uv, guess);
@@ -808,11 +881,23 @@ bool invertPoint(const Surface &surface, const Vec3 &p, Vec2 &uv, double toleran
     // Per un salto grande cerca nella metà del dominio della stima, come
     // per i bordi coincidenti nella costruzione delle SP-curve.
     if (surface.type() == SurfaceType::BSpline) {
+        // Even a converged Newton iteration may cross a fold. Search the
+        // seed's periodic neighborhood after a large jump in phase.
+        const auto crossedQuarterPeriod = [&](int axis, double period) {
+            return period > 0. && std::abs(std::remainder(uv[axis] - guess[axis], period)) > .25 * period;
+        };
+        if (projected ||
+            (surface.isUPeriodic() && crossedQuarterPeriod(0, surface.uPeriod())) ||
+            (surface.isVPeriodic() && crossedQuarterPeriod(1, surface.vPeriod())))
+            recoverPeriodicSplineBranch(surface, p, guess, tolerance, uv);
         for (int axis = 0; axis < 2; ++axis) {
+            const bool periodic = axis == 0 ? surface.isUPeriodic() : surface.isVPeriodic();
+            // An unwrapped periodic seed does not select a half of the
+            // fundamental domain. Compare its representative in unwrapNear.
+            if (periodic) continue;
             const Interval domain = axis == 0 ? uDomain : vDomain;
             if (std::fabs(uv[axis] - guess[axis]) <= 0.5 * domain.length()) continue;
-            const bool periodic = axis == 0 ? surface.isUPeriodic() : surface.isVPeriodic();
-            if (periodic || !domain.contains(guess[axis])) {
+            if (!domain.contains(guess[axis])) {
                 Vec2 low = uv, high = uv;
                 low[axis] = domain.lo;
                 high[axis] = domain.hi;
@@ -833,6 +918,7 @@ bool invertPoint(const Surface &surface, const Vec3 &p, Vec2 &uv, double toleran
     // verifica gli UV effettivamente restituiti, senza cambiare ramo o cap.
     if (!isFinite(uv)) return false;
     const double residual = distance(p, surface.point(uv[0], uv[1]));
+    cancellationPoint();
     return std::isfinite(residual) && residual <= tolerance;
 }
 

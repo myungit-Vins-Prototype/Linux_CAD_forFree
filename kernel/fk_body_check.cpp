@@ -8,11 +8,14 @@
 #include <set>
 #include <sstream>
 
+#include "fk_bspline.h"
+#include "fk_cancel.h"
 #include "fk_classify_uv.h"
 #include "fk_parallel.h"
 #include "fk_pcurve.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
+#include "fk_surface_bound_math.h"
 #include "fk_curve_ops.h"
 #include "fk_intersect.h"
 
@@ -322,28 +325,61 @@ int shellGenus(const Body &body, ShellId s) {
 
 namespace {
 
+using detail::surface_bounds::I;
+
 struct PeriodicShifts {
-    std::array<double, 6> values{};
-    std::size_t count = 1;
-    const double *begin() const { return values.data(); }
-    const double *end() const { return values.data() + count; }
+    long long first = 0;
+    long long last = 0;
+    double period = 0.0;
+
+    long long count() const { return last < first ? 0 : last - first + 1; }
 };
 
-PeriodicShifts loopShifts(const Box &reference, const Box &other, int axis, double period) {
-    PeriodicShifts shifts;
-    if (!(period > 0.0) || !std::isfinite(period)) return shifts;
-    shifts.values = {-period, 0.0, period};
-    shifts.count = 3;
-    const double center = 0.5 * reference.lo[axis] + 0.5 * reference.hi[axis];
-    const double otherCenter = 0.5 * other.lo[axis] + 0.5 * other.hi[axis];
-    const double turns = std::round((center - otherCenter) / period);
-    // Conserva anche gli spostamenti originari per i bordi di piu' giri.
-    for (double candidate : {turns, turns - 1.0, turns + 1.0}) {
-        const double shift = candidate * period;
-        if (std::isfinite(shift) && std::find(shifts.begin(), shifts.end(), shift) == shifts.end())
-            shifts.values[shifts.count++] = shift;
+std::optional<PeriodicShifts> loopShifts(const Box &reference, const Box &other, int axis,
+                                       double period, double tolerance) {
+    if (period == 0.0) return PeriodicShifts{};
+    if (!(period > 0.0) || !std::isfinite(period)) return std::nullopt;
+    // Le proiezioni dei due inviluppi si sovrappongono solo se
+    // reference.lo - other.hi <= k * period <= reference.hi - other.lo.
+    const I delta = I(reference.lo[axis], reference.hi[axis]) - I(other.lo[axis], other.hi[axis]);
+    const I turns = (delta + I(-tolerance, tolerance)) / I(period);
+    constexpr double limit = 0x1p52;
+    if (!finite(turns) || turns.lo <= -limit || turns.hi >= limit)
+        return std::nullopt;
+    return PeriodicShifts{static_cast<long long>(std::ceil(turns.lo)),
+                          static_cast<long long>(std::floor(turns.hi)), period};
+}
+
+double translationScale(const Curve<2> &curve) {
+    const auto magnitude = [](const Vec2 &value) { return std::max(std::fabs(value.x()), std::fabs(value.y())); };
+    switch (curve.type()) {
+    case CurveType::Line:
+        return magnitude(static_cast<const Line<2> &>(curve).origin());
+    case CurveType::Circle: {
+        const auto &circle = static_cast<const Circle<2> &>(curve);
+        return std::max(magnitude(circle.center()), circle.radius());
     }
-    return shifts;
+    case CurveType::Ellipse: {
+        const auto &ellipse = static_cast<const Ellipse<2> &>(curve);
+        return std::max({magnitude(ellipse.center()), ellipse.xRadius(), ellipse.yRadius()});
+    }
+    case CurveType::BSpline: {
+        double scale = 0.0;
+        for (const Vec2 &pole : static_cast<const BSplineCurve<2> &>(curve).poles())
+            scale = std::max(scale, magnitude(pole));
+        return scale;
+    }
+    case CurveType::Trimmed:
+        return translationScale(*static_cast<const TrimmedCurve<2> &>(curve).basis());
+    default:
+        return detail::surface_bounds::infinity;
+    }
+}
+
+bool isLinearPCurve(const Curve<2> &curve) {
+    if (curve.type() == CurveType::Trimmed)
+        return isLinearPCurve(*static_cast<const TrimmedCurve<2> &>(curve).basis());
+    return curve.type() == CurveType::Line;
 }
 
 // Loop della stessa faccia che si toccano o si incrociano: SP-curve di loop
@@ -355,63 +391,125 @@ void checkLoopCrossings(const Body &body, Report &report) {
         struct Piece {
             CurvePtr<2> curve;
             Interval range;
-            Box sampled;
             std::optional<Box> bounds;
+            double translationScale;
             std::array<VertexId, 2> ends;
         };
         std::vector<std::vector<Piece>> loops;
         double size = 0.0;
+        bool missingPCurve = false;
+        const double uPeriod = face.surface->isUPeriodic() ? face.surface->uPeriod() : 0.0;
+        const double vPeriod = face.surface->isVPeriodic() ? face.surface->vPeriod() : 0.0;
+        const bool periodic = face.surface->isUPeriodic() || face.surface->isVPeriodic();
         for (LoopId l : face.loops) {
+            if (!body.loop(l).first.valid()) continue;
             std::vector<Piece> pieces;
             for (FinId fin : body.loopFins(l)) {
                 const Fin &data = body.fin(fin);
                 const Edge &edge = body.edge(data.edge);
-                if (!data.pcurve || !(edge.range.length() > 0.0)) continue;
-                Piece piece{data.pcurve, edge.range, Box(), conservativePCurveBox(data.pcurve, edge.range),
+                if (!data.pcurve) {
+                    missingPCurve = true;
+                    continue;
+                }
+                if (!(edge.range.length() > 0.0)) continue;
+                Piece piece{data.pcurve, edge.range, conservativePCurveBox(data.pcurve, edge.range),
+                            periodic ? translationScale(*data.pcurve) : 0.0,
                             {body.edgeStart(data.edge), body.edgeEnd(data.edge)}};
-                // I campioni mantengono la scala del confronto e la stima della fase.
-                // Solo l'inviluppo della curva puo' escludere una coppia.
+                // I campioni conservano la scala di tolleranza del confronto.
+                Box sampled;
                 for (int k = 0; k <= 16; ++k) {
                     const Vec2 q = data.pcurve->point(edge.range.lo + edge.range.length() * k / 16.0);
-                    piece.sampled.add(Vec3(q.x(), q.y(), 0.0));
+                    sampled.add(Vec3(q.x(), q.y(), 0.0));
                 }
-                size = std::max(size, piece.sampled.diagonal());
+                size = std::max(size, sampled.diagonal());
                 if (piece.bounds) {
                     const double magnitude = std::max(norm(piece.bounds->lo), norm(piece.bounds->hi));
+                    piece.translationScale = std::max(piece.translationScale, magnitude);
                     piece.bounds = piece.bounds->padded(64.0 * kMachineEpsilon * magnitude);
                 }
                 pieces.push_back(std::move(piece));
             }
             loops.push_back(std::move(pieces));
         }
-        const double margin = 0.05 * size + 1e-9;
-        const double uPeriod = face.surface->isUPeriodic() ? face.surface->uPeriod() : 0.0;
-        const double vPeriod = face.surface->isVPeriodic() ? face.surface->vPeriod() : 0.0;
+        if (loops.size() < 2) continue;
+        const double tolerance = 1e-10 * std::max(1.0, size);
+        const double padding = 2.0 * tolerance;
         bool found = false;
+        bool unresolvedPhase = false;
+        bool unresolvedIntersection = false;
         for (std::size_t a = 0; a < loops.size() && !found; ++a)
             for (std::size_t b = a + 1; b < loops.size() && !found; ++b)
                 for (const Piece &p : loops[a])
                     for (const Piece &q : loops[b]) {
                         if (found) break;
-                        const auto uShifts = loopShifts(p.sampled, q.sampled, 0, uPeriod);
-                        const auto vShifts = loopShifts(p.sampled, q.sampled, 1, vPeriod);
-                        for (double u : uShifts) {
-                            if (found) break;
-                            for (double v : vShifts) {
-                                if (found) break;
-                                const Vec2 shift(u, v);
-                                if (p.bounds && q.bounds) {
-                                    const Vec3 delta(u, v, 0.0);
-                                    const Box moved{q.bounds->lo + delta, q.bounds->hi + delta};
-                                    const double rounding = 64.0 * kMachineEpsilon * std::max(std::fabs(u), std::fabs(v));
-                                    if (!p.bounds->padded(margin).overlaps(moved.padded(margin + rounding))) continue;
+                        cancellationPoint();
+                        if (periodic && (!p.bounds || !q.bounds ||
+                                         (face.surface->isUPeriodic() && !(uPeriod > 0.0)) ||
+                                         (face.surface->isVPeriodic() && !(vPeriod > 0.0)))) {
+                            unresolvedPhase = true;
+                            continue;
+                        }
+                        if (p.bounds && q.bounds &&
+                            ((uPeriod == 0.0 && (p.bounds->lo.x() > q.bounds->hi.x() + padding ||
+                                                q.bounds->lo.x() > p.bounds->hi.x() + padding)) ||
+                             (vPeriod == 0.0 && (p.bounds->lo.y() > q.bounds->hi.y() + padding ||
+                                                q.bounds->lo.y() > p.bounds->hi.y() + padding))))
+                            continue;
+                        const auto uShifts = uPeriod == 0.0 ? PeriodicShifts{} :
+                            loopShifts(*p.bounds, *q.bounds, 0, uPeriod, padding);
+                        const auto vShifts = vPeriod == 0.0 ? PeriodicShifts{} :
+                            loopShifts(*p.bounds, *q.bounds, 1, vPeriod, padding);
+                        if ((uShifts && uShifts->count() == 0) || (vShifts && vShifts->count() == 0)) continue;
+                        // Un input con un numero estremo di avvolgimenti non
+                        // deve consumare risorse senza limite ne' passare il controllo.
+                        constexpr long long maxImagesPerPair = 4096;
+                        if (!uShifts || !vShifts || uShifts->count() > maxImagesPerPair / vShifts->count()) {
+                            unresolvedPhase = true;
+                            continue;
+                        }
+                        for (long long i = uShifts->first; i <= uShifts->last && !found; ++i) {
+                            for (long long j = vShifts->first; j <= vShifts->last && !found; ++j) {
+                                cancellationPoint();
+                                const double u = i * uShifts->period, v = j * vShifts->period;
+                                double overlapTolerance = tolerance;
+                                if (periodic) {
+                                    // La traslazione ricostruisce i coefficienti, anche quelli
+                                    // fuori dal ritaglio. Su fasi enormi l'arrotondamento
+                                    // puo' superare la tolleranza dell'intersezione.
+                                    const I scale = I(p.translationScale) + I(q.translationScale)
+                                        + I(std::max(std::fabs(u), std::fabs(v)));
+                                    const I rounding = scale * I(64.0 * kMachineEpsilon);
+                                    if (!finite(rounding) || rounding.hi >= tolerance) {
+                                        unresolvedPhase = true;
+                                        continue;
+                                    }
+                                    if (u != 0.0 || v != 0.0) overlapTolerance = (I(tolerance) - rounding).lo;
                                 }
-                                CurveCurveIntersection hits;
+                                const Vec2 shift(u, v);
+                                LoopCurveIntersection intersection;
                                 try {
                                     const CurvePtr<2> other = u == 0.0 && v == 0.0 ? q.curve : translatedCurve(q.curve, shift);
-                                    hits = intersectCurves(*p.curve, p.range, *other, q.range, 1e-10 * std::max(1.0, size));
-                                } catch (const std::exception &) {
+                                    intersection = intersectCurvesForLoopCheck(*p.curve, p.range, *other, q.range,
+                                                                               tolerance, overlapTolerance);
+                                } catch (const std::logic_error &) {
+                                    unresolvedIntersection = true;
                                     continue;
+                                }
+                                unresolvedIntersection = unresolvedIntersection || intersection.unresolvedOverlap;
+                                const CurveCurveIntersection &hits = intersection.hits;
+                                // Due estremi distinti di rette coincidenti delimitano un
+                                // tratto comune, anche se entrambi sono vertici condivisi.
+                                if (!intersection.overlapPoint && hits.overlap && hits.points.size() > 1 &&
+                                    isLinearPCurve(*p.curve) && isLinearPCurve(*q.curve))
+                                    intersection.overlapPoint = p.curve->point(hits.points[0].s +
+                                        0.5 * (hits.points[1].s - hits.points[0].s));
+                                if (intersection.overlapPoint) {
+                                    const Vec2 middle = *intersection.overlapPoint;
+                                    const Vec3 point = face.surface->point(middle.x(), middle.y());
+                                    report.add(CheckCode::LoopsCross, "faccia ", f.index, ": i loop ", a, " e ", b,
+                                               " si sovrappongono presso (", point.x(), ", ", point.y(), ", ", point.z(), ")");
+                                    found = true;
+                                    break;
                                 }
                                 for (const CurveCurvePoint &hit : hits.points) {
                                     const Vec3 point = face.surface->point(hit.point.x(), hit.point.y());
@@ -430,6 +528,11 @@ void checkLoopCrossings(const Body &body, Report &report) {
                             }
                         }
                     }
+        if (!found && (missingPCurve || unresolvedPhase || unresolvedIntersection))
+            report.add(CheckCode::LoopCrossingUnresolved, "faccia ", f.index,
+                       missingPCurve ? ": SP-curva mancante nel controllo dei contorni" :
+                       unresolvedPhase ? ": fasi periodiche dei contorni non verificabili" :
+                                         ": intersezione UV dei contorni non risolta");
     }
 }
 
@@ -464,6 +567,7 @@ std::string describe(CheckCode code) {
     case CheckCode::PCurveOffEdge: return "SP-curve lontana dall'edge";
     case CheckCode::InvalidTolerance: return "tolleranza locale non valida";
     case CheckCode::LoopsCross: return "loop della faccia che si incrociano";
+    case CheckCode::LoopCrossingUnresolved: return "contatti fra loop non verificabili";
     }
     return "?";
 }

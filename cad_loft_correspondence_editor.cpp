@@ -20,6 +20,37 @@
 #include <cmath>
 namespace ForgeCad {
 using namespace Kernel;
+
+namespace {
+constexpr double kVertexSnapPixels = 10.0;
+
+std::vector<Vec3> sectionSnapVertices(const std::vector<PathSegment> &path) {
+    std::vector<Vec3> vertices;
+    if (path.empty()) return vertices;
+    for (const auto &piece : path) {
+        const auto &curve = *piece.curve;
+        const bool fullPeriod = path.size() == 1 && curve.isPeriodic() && piece.range.length() >= curve.period() - 1e-12;
+        if (!fullPeriod) vertices.push_back(curve.point(piece.range.lo));
+        // Una curva estratta può contenere tutti i lati del profilo. I nodi
+        // interni contano come vertici soltanto dove cambia la tangente.
+        for (double t : curve.breakpoints(piece.range)) {
+            if (!(t > piece.range.lo && t < piece.range.hi)) continue;
+            Vec3 left[2], right[2];
+            curve.evaluateLeft(t, 1, left);
+            curve.evaluate(t, 1, right);
+            const double a = norm(left[1]), b = norm(right[1]);
+            if (a > 0.0 && b > 0.0 && dot(left[1] / a, right[1] / b) < 1.0 - 1e-10)
+                vertices.push_back(curve.point(t));
+        }
+    }
+    const auto &last = path.back();
+    const Vec3 end = last.curve->point(last.range.hi);
+    if (!vertices.empty() && distance(end, path.front().curve->point(path.front().range.lo)) > linearResolution())
+        vertices.push_back(end);
+    return vertices;
+}
+} // namespace
+
 class LoftCorrespondenceOverlay final : public QWidget {
   public:
     explicit LoftCorrespondenceOverlay(LoftCorrespondenceEditor *editor, QWidget *viewport)
@@ -66,6 +97,14 @@ class LoftCorrespondenceOverlay final : public QWidget {
                 p.setPen(Qt::white);
                 p.drawText(point + QPointF(9, -8), QStringLiteral("S%1 · C%2").arg(r + 1).arg(c + 1));
             }
+        }
+        if (editor_->snappedVertex_) {
+            const auto point = editor_->screen(*editor_->snappedVertex_);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Qt::black, 3));
+            p.drawRect(QRectF(point - QPointF(10, 10), QSizeF(20, 20)));
+            p.setPen(QPen(Qt::white, 1.5));
+            p.drawRect(QRectF(point - QPointF(10, 10), QSizeF(20, 20)));
         }
     }
 
@@ -215,6 +254,7 @@ void LoftCorrespondenceEditor::stop() {
     if (dragging_)
         viewport_->releaseMouse();
     dragging_ = false;
+    snappedVertex_.reset();
     viewport_->removeEventFilter(this);
     overlay_->hide();
 }
@@ -253,6 +293,8 @@ void LoftCorrespondenceEditor::rebuild() {
     points_.clear();
     sections_.clear();
     paths_.clear();
+    snapVertices_.clear();
+    snappedVertex_.reset();
     directions_.clear();
     const int selected = section_->currentIndex(), column = connector_->currentIndex();
     section_->clear();
@@ -260,8 +302,10 @@ void LoftCorrespondenceEditor::rebuild() {
     try {
         if (enabled_->isChecked() && keys_.size() >= 2) {
             sections_ = resolveLoftSections(definition_, owner_, viewport_->sketches(), viewport_->extrusions());
-            for (const auto &s : sections_)
-                paths_.push_back(s.point?std::vector<PathSegment>{}:loftSectionPath(s));
+            for (const auto &s : sections_) {
+                paths_.push_back(s.point ? std::vector<PathSegment>{} : loftSectionPath(s));
+                snapVertices_.push_back(sectionSnapVertices(paths_.back()));
+            }
             const auto first=std::find_if(paths_.begin(),paths_.end(),[](const auto &path){return !path.empty();});
             if(first==paths_.end())throw std::domain_error("Serve almeno una sezione curva.");
             closed_ = distance(first->front().curve->point(first->front().range.lo),
@@ -303,8 +347,8 @@ void LoftCorrespondenceEditor::rebuild() {
             connector_->setCurrentIndex(qBound(0, column, connector_->count() - 1));
             updatePoints();
             status_->setText(QStringLiteral(
-                "Trascina i punti S · C sui profili. Ogni colore collega punti corrispondenti. Gli estremi delle "
-                "sezioni aperte restano fissi; Esc annulla il trascinamento; al rilascio si aggiorna l’anteprima."));
+                "Trascina i punti S · C per agganciarli ai vertici del profilo. Alt + clic e trascinamento "
+                "disattiva l’aggancio. Gli estremi delle sezioni aperte restano fissi. Esc annulla il trascinamento."));
         } else
             status_->setText(
                 QStringLiteral("Attiva i collegamenti per correggere cucitura, verso e corrispondenza dei profili."));
@@ -374,6 +418,7 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
     if (event->type() == QEvent::KeyPress && dragging_ && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
         values_[keys_[dragSection_]].positions[dragColumn_] = dragOriginal_;
         dragging_ = false;
+        snappedVertex_.reset();
         viewport_->releaseMouse();
         updatePoints();
         updateWidgets();
@@ -402,6 +447,8 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
         if (locked(section, column))
             return true;
         dragging_ = true;
+        bypassSnap_ = mouse->modifiers().testFlag(Qt::AltModifier);
+        snappedVertex_.reset();
         dragSection_ = section;
         dragColumn_ = column;
         dragOriginal_ = values_[keys_[section]].positions[column];
@@ -409,8 +456,25 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
         return true;
     }
     if (event->type() == QEvent::MouseMove && dragging_) {
-        const auto target = static_cast<QMouseEvent *>(event)->position();
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const auto target = mouse->position();
+        snappedVertex_.reset();
         try {
+            if (!bypassSnap_ && !mouse->modifiers().testFlag(Qt::AltModifier)) {
+                double best = kVertexSnapPixels * kVertexSnapPixels;
+                for (const Vec3 &vertex : snapVertices_[dragSection_]) {
+                    const auto delta = screen(vertex) - target;
+                    const double score = QPointF::dotProduct(delta, delta);
+                    if (score < best) {
+                        best = score;
+                        snappedVertex_ = vertex;
+                    }
+                }
+                if (snappedVertex_) {
+                    setPosition(loftSectionFraction(sections_[dragSection_], *snappedVertex_));
+                    return true;
+                }
+            }
             double best = 1e300;
             Vec3 point;
             for (const auto &piece : paths_[dragSection_]) {
@@ -454,7 +518,9 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
     }
     if (event->type() == QEvent::MouseButtonRelease && dragging_) {
         dragging_ = false;
+        snappedVertex_.reset();
         viewport_->releaseMouse();
+        overlay_->update();
         notifyChange();
         return true;
     }

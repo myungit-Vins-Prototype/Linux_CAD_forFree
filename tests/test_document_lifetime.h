@@ -60,6 +60,18 @@ static void documentLifetimeTests() {
         require(released(previewBody),"chiusura pannello libera il corpo nella definizione transitoria");
     }
 
+    // Un nuovo documento può riutilizzare lo stesso indice del corpo.
+    // Le due mesh e il contorno del test reticolo appartengono al file precedente.
+    BodyDisplay lattice, retained;
+    lattice.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    retained.vertices = {{0, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    first.setLatticeTrialRegion(0, {{0, 0, 0}, {1, 0, 0}});
+    first.setLatticeTrialPreview(std::move(lattice), std::move(retained));
+    first.loadDocument(document());
+    require(first.latticeTrialSource_ == -1 && first.latticeTrialOutline_.isEmpty()
+                && first.latticeTrialDisplay_.vertices.isEmpty() && first.latticeTrialRetained_.vertices.isEmpty(),
+            "sostituzione con lo stesso indice corpo libera le mesh e il contorno del reticolo");
+
     // La sostituzione non e' un Undo: mentre il documento rimane aperto,
     // la sua cronologia deve continuare a tenere vivi i risultati necessari.
     previous=first.extrusions_[0].forgeBody;
@@ -101,5 +113,42 @@ static void documentLifetimeTests() {
     const bool gone=released(previous);
     require(cancelled&&gone,"nuovo file cancella la coda senza trattenere i corpi vecchi");
     require(other.extrusions_[0].forgeBody==otherBody,"cancellazione confinata al viewport sostituito");
+    // Un'anteprima di scala riferisce il B-rep sorgente. Il pool resta
+    // bloccato mentre si annulla e si sostituisce o si chiude il documento.
+    for (bool close : {false, true}) {
+        auto view = std::make_unique<CadViewport>();
+        view->loadDocument(document());
+        std::weak_ptr<const Body> source = view->extrusions_[0].forgeBody;
+        ExtrusionObject scale;
+        scale.feature = BodyFeature::Scale;
+        scale.firstBody = 0;
+        view->requestPreview(scale);
+        view->startPreviewJob();
+        require(view->previewRunning_ && view->previewCancellation_, "anteprima con sorgente in coda");
+        const auto token = view->previewCancellation_;
+        if (close) {
+            view.reset();
+        } else {
+            view->clearPreview();
+            view->loadDocument({});
+        }
+        require(token->load(std::memory_order_relaxed) && source.expired(),
+                "annullamento o chiusura libera il corpo sorgente senza avviare il worker");
+    }
+    for (int action = 0; action < 3; ++action) {
+        auto view = std::make_unique<CadViewport>();
+        view->loadDocument(document());
+        view->setFeatureHighlights({0});
+        require(view->featureHighlightJobs_.size() == 1, "evidenziazione geometrica in coda");
+        const auto token = view->featureHighlightCancellation_;
+        const std::weak_ptr<const CadViewport::FeatureHighlightInputs> queued = view->featureHighlightJobs_.front();
+        const std::weak_ptr<const Body> source = view->extrusions_[0].forgeBody;
+        if (action == 0) view->clearFeatureHighlights();
+        else if (action == 1) view->loadDocument({});
+        else view.reset();
+        require(token && token->load(std::memory_order_relaxed) && queued.expired(),
+                "annullamento, sostituzione o chiusura libera i dati dell'evidenziazione in coda");
+        if (action != 0) require(source.expired(), "l'evidenziazione non trattiene il corpo chiuso");
+    }
     std::cout<<"PASS durata documenti: drag reale, pannelli, Undo/Redo, preview e selezione in coda, secondo viewport"<<std::endl;
 }

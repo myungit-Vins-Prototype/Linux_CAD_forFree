@@ -811,17 +811,15 @@ static std::optional<TrimEndpointValue> blendExactTrimEndpoint(const TrimEndpoin
 }
 
 // Each de Boor entry shares a positive denominator across XW, YW and W.
-// Keep the recurrence exact without dividing through knot intervals, then
-// cancel the final common denominator in the Cartesian ratios.
-static std::optional<Vec2> evaluateExactTrimEnd(const ExactTrimSpan &span, double t,
-    const std::array<TrimHomogeneousPoint, 9> &original, std::size_t count, std::size_t &work) {
+// Retain that denominator so a non-dyadic blossom need not be rounded.
+static std::optional<TrimEndpointValue> exactTrimBlossom(const ExactTrimSpan &span,
+    const std::array<TrimHomogeneousPoint, 9> &original, std::size_t count, Interval range, std::size_t pole) {
     const auto offset = *span.bezierPoleOffset;
     const auto &knots = span.curve->knots();
-    if (work < count * count) return {};
-    work -= count * count;
     std::array<TrimEndpointValue, 9> values;
     for (std::size_t i = 0; i < count; ++i) values[i].numerator = original[i];
     for (std::size_t step = 1; step < count; ++step) {
+        const double t = step < count - pole ? range.lo : range.hi;
         for (std::size_t k = count - 1; k >= step; --k) {
             const double lo = knots[offset + k], hi = knots[offset + count + k - step];
             if (t == lo) values[k] = values[k - 1];
@@ -832,8 +830,21 @@ static std::optional<Vec2> evaluateExactTrimEnd(const ExactTrimSpan &span, doubl
             }
         }
     }
-    const auto &pole = values[count - 1].numerator;
-    if (std::any_of(pole.begin(), pole.end(), [](I coordinate) { return coordinate.lo != coordinate.hi; })) return {};
+    const auto &result = values[count - 1];
+    if (!(result.denominator > 0.) || !(result.numerator[2].lo > 0.) ||
+        std::any_of(result.numerator.begin(), result.numerator.end(), [](I coordinate) {
+            return coordinate.lo != coordinate.hi;
+        })) return {};
+    return result;
+}
+
+static std::optional<Vec2> evaluateExactTrimEnd(const ExactTrimSpan &span, double t,
+    const std::array<TrimHomogeneousPoint, 9> &original, std::size_t count, std::size_t &work) {
+    if (work < count * count) return {};
+    work -= count * count;
+    const auto value = exactTrimBlossom(span, original, count, {t, t}, 0);
+    if (!value) return {};
+    const auto &pole = value->numerator;
     const auto x = exactTrimQuotient(pole[0].lo, pole[2].lo), y = exactTrimQuotient(pole[1].lo, pole[2].lo);
     if (!x || !y) return {};
     return Vec2(*x, *y);
@@ -1390,18 +1401,62 @@ static std::array<TrimPolynomial, 3> trimHomogeneousPolynomials(const ExactTrimS
     return result;
 }
 
+// Recover the restricted coefficients with one common positive scale.
+// Each blossom has its own denominator. Clearing those denominators
+// preserves the relative weights across the entire represented segment.
+static std::optional<std::array<TrimPolynomial, 3>> exactRestrictedTrimPolynomials(
+    const ExactTrimSpan &span, const Frame3 &chart, bool reverse, std::size_t &work) {
+    const auto count = span.poles.size();
+    if (!span.intervalRestriction) return trimHomogeneousPolynomials(span, reverse);
+    const auto cost = count * count * (count + 2);
+    if (count > 9 || work < cost) return {};
+    work -= cost;
+
+    std::array<TrimHomogeneousPoint, 9> original{};
+    const auto offset = *span.bezierPoleOffset;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto pole = exactTrimProjection(span.curve->poles()[offset + i], chart);
+        const I weight(span.curve->weight(int(offset + i)));
+        if (!pole) return {};
+        original[i] = {trimProductBound(I(pole->x()), weight), trimProductBound(I(pole->y()), weight), weight};
+    }
+    std::array<TrimEndpointValue, 9> coefficients;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto value = exactTrimBlossom(span, original, count, span.range, reverse ? count - 1 - i : i);
+        if (!value) return {};
+        coefficients[i] = *value;
+    }
+    const bool common = std::all_of(coefficients.begin(), coefficients.begin() + count, [&](const auto &value) {
+        return value.denominator == coefficients.front().denominator;
+    });
+    std::array<TrimPolynomial, 3> result;
+    for (std::size_t i = 0; i < count; ++i) {
+        cancellationPoint();
+        I scale(surface_bounds::choose(int(count - 1), int(i)));
+        if (!common) for (std::size_t j = 0; j < count; ++j) {
+            if (j != i) scale = trimProductBound(scale, I(coefficients[j].denominator));
+        }
+        if (!(scale.lo > 0.) || !surface_bounds::finite(scale)) return {};
+        for (std::size_t j = 0; j < result.size(); ++j)
+            result[j].push_back(trimProductBound(scale, coefficients[i].numerator[j]));
+    }
+    return result;
+}
+
 // Equality of Cartesian ratios allows any common positive polynomial
 // factor in homogeneous coordinates. Compare both cross products over
 // the aligned unit interval, keeping the native degrees.
-static bool rationalTrimCoincidence(const ExactTrimSpan &a, const ExactTrimSpan &b, bool reverse,
-                                    std::size_t &work) {
+static bool rationalTrimCoincidence(const ExactTrimSpan &a, const ExactTrimSpan &b, const Frame3 &chart,
+                                    bool reverse, std::size_t &work) {
     const auto cost = 4 * a.poles.size() * b.poles.size();
     if (work < cost) return false;
     work -= cost;
-    const auto left = trimHomogeneousPolynomials(a, false), right = trimHomogeneousPolynomials(b, reverse);
+    const auto left = exactRestrictedTrimPolynomials(a, chart, false, work);
+    const auto right = exactRestrictedTrimPolynomials(b, chart, reverse, work);
+    if (!left || !right) return false;
     for (std::size_t axis = 0; axis < 2; ++axis) {
-        if (!equalTrimPolynomials(trimPolynomialProduct(left[axis], right[2]),
-                                  trimPolynomialProduct(right[axis], left[2]))) return false;
+        if (!equalTrimPolynomials(trimPolynomialProduct((*left)[axis], (*right)[2]),
+                                  trimPolynomialProduct((*right)[axis], (*left)[2]))) return false;
     }
     return true;
 }
@@ -1463,7 +1518,7 @@ static bool graphTrimCoincidence(const ExactTrimSpan &a, const ExactTrimSpan &b,
     return false;
 }
 
-static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, std::size_t &work) {
+static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, const Frame3 &chart, std::size_t &work) {
     if (!a.curve || !b.curve || !sameTrimPoint(a.first(), b.last()) || !sameTrimPoint(a.last(), b.first()))
         return false;
     if (!a.bezierPoleOffset || !b.bezierPoleOffset)
@@ -1474,12 +1529,14 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, s
 
     // Identical native data can prove equality even if extracted
     // coefficients are only known through enclosures.
-    if (a.intervalRestriction || b.intervalRestriction)
-        return a.forward != b.forward && sameNativeTrimCell(a, b) &&
-               sameLocalTrimParameter(a.range.lo, b.range.lo, a.bezierDomain(), b.bezierDomain()) &&
-               sameLocalTrimParameter(a.range.hi, b.range.hi, a.bezierDomain(), b.bezierDomain());
-
     const bool reverse = a.forward == b.forward;
+    if (a.intervalRestriction || b.intervalRestriction) {
+        if (!reverse && sameNativeTrimCell(a, b) &&
+            sameLocalTrimParameter(a.range.lo, b.range.lo, a.bezierDomain(), b.bezierDomain()) &&
+            sameLocalTrimParameter(a.range.hi, b.range.hi, a.bezierDomain(), b.bezierDomain())) return true;
+        return rationalTrimCoincidence(a, b, chart, reverse, work);
+    }
+
     if (a.poles.size() == b.poles.size()) {
         bool identical = true;
         for (std::size_t i = 0; i < a.poles.size() && identical; ++i) {
@@ -1511,12 +1568,12 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, s
             proportional = surface_bounds::exact(trimDifferenceBound(lhs, rhs), 0.);
         }
     return proportional || projectiveTrimCoincidence(a, b, reverse, work) ||
-           rationalTrimCoincidence(a, b, reverse, work) ||
+           rationalTrimCoincidence(a, b, chart, reverse, work) ||
            graphTrimCoincidence(a, b, reverse, work) || graphTrimCoincidence(b, a, reverse, work);
 }
 
 static void appendInscribedSplinePair(const std::vector<ExactTrimSpan> &a, const std::vector<ExactTrimSpan> &b,
-                                      bool partial, std::vector<ConvexTrim> &inner,
+                                      const Frame3 &chart, bool partial, std::vector<ConvexTrim> &inner,
                                       std::vector<std::vector<ExactTrimSpan>> &residual, std::size_t &work) {
     for (std::size_t k = 0; k < a.size(); ++k) for (std::size_t m = 0; m < b.size(); ++m) {
         cancellationPoint();
@@ -1531,7 +1588,7 @@ static void appendInscribedSplinePair(const std::vector<ExactTrimSpan> &a, const
                 return;
             }
             work -= cost;
-            if (!oppositeSplineTrim(spanA, spanB, work)) break;
+            if (!oppositeSplineTrim(spanA, spanB, chart, work)) break;
         }
         if (!shared) continue;
         const auto count = a.size() + b.size() - 2 * shared;
@@ -1664,7 +1721,7 @@ static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimS
     std::vector<std::vector<ExactTrimSpan>> &residual, std::size_t &work) {
     for (std::size_t i = 0; i < loops.size() && work; ++i)
         for (std::size_t j = 0; j < i && work; ++j)
-            appendInscribedSplinePair(loops[i], loops[j], false, inner, residual, work);
+            appendInscribedSplinePair(loops[i], loops[j], chart, false, inner, residual, work);
 
     if (loops.size() < 2 || !work) return;
     // Reserve part of the budget for the subsequent strip coverage proof.
@@ -1676,7 +1733,7 @@ static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimS
         for (std::size_t j = 0; j < i && remaining; ++j) {
             if (split[i].empty() && split[j].empty()) continue;
             appendInscribedSplinePair(split[i].empty() ? loops[i] : split[i],
-                                      split[j].empty() ? loops[j] : split[j], true, inner, residual, remaining);
+                                      split[j].empty() ? loops[j] : split[j], chart, true, inner, residual, remaining);
         }
     const auto hasInteriorCut = [](const std::vector<ExactTrimSpan> &loop) {
         return std::any_of(loop.begin(), loop.end(), [](const auto &span) { return !span.restriction.empty(); });
@@ -1695,7 +1752,7 @@ static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimS
             if (!cellsA.empty() || !cellsB.empty() || !alignedA.empty() || !alignedB.empty() ||
                 (hasInteriorCut(a) && hasInteriorCut(b)))
                 appendInscribedSplinePair(alignedA.empty() ? a : alignedA, alignedB.empty() ? b : alignedB,
-                                          true, inner, residual, remaining);
+                                          chart, true, inner, residual, remaining);
         }
     // Different knot layouts may still describe the same curve. Extract
     // the remaining native cells and align their declared parameter cuts.
@@ -1714,7 +1771,7 @@ static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimS
                 const auto alignedB = alignBezierTrim(b, a, chart, remaining, false);
                 if (!alignedA.empty() || !alignedB.empty() || !extracted[i].empty() || !extracted[j].empty())
                     appendInscribedSplinePair(alignedA.empty() ? a : alignedA, alignedB.empty() ? b : alignedB,
-                                              true, inner, residual, remaining);
+                                              chart, true, inner, residual, remaining);
             }
     }
     work -= allowance - remaining;
@@ -2069,7 +2126,30 @@ static std::optional<TrimIntegerPolynomial> trimIntegerLowerPolynomial(const Tri
     return polynomial;
 }
 
-static bool nonnegativeWithTrimFactor(TrimIntegerPolynomial polynomial, const TrimIntegerPolynomial &factor) {
+static bool nonnegativeTrimBernstein(TrimPolynomial coefficients, unsigned depth, std::size_t &work) {
+    cancellationPoint();
+    const auto count = coefficients.size();
+    if (work < count) return false;
+    work -= count;
+    if (std::all_of(coefficients.begin(), coefficients.end(), [](I value) { return value.lo >= 0.; })) return true;
+    if (depth == 0 || coefficients.front().hi < 0. || coefficients.back().hi < 0. ||
+        work < count * count) return false;
+    work -= count * count;
+    TrimPolynomial left(count), right(count);
+    left.front() = coefficients.front();
+    right.back() = coefficients.back();
+    for (std::size_t step = 1; step < count; ++step) {
+        for (std::size_t i = 0; i < count - step; ++i)
+            coefficients[i] = trimProductBound(I(.5), trimSumBound(coefficients[i], coefficients[i + 1]));
+        left[step] = coefficients.front();
+        right[count - 1 - step] = coefficients[count - 1 - step];
+    }
+    return nonnegativeTrimBernstein(std::move(left), depth - 1, work) &&
+           nonnegativeTrimBernstein(std::move(right), depth - 1, work);
+}
+
+static bool nonnegativeWithTrimFactor(TrimIntegerPolynomial polynomial, const TrimIntegerPolynomial &factor,
+                                      std::size_t &work) {
     TrimIntegerPolynomial square(2 * factor.size() - 1), discarded;
     for (std::size_t i = 0; i < factor.size(); ++i)
         for (std::size_t j = 0; j < factor.size(); ++j)
@@ -2078,13 +2158,21 @@ static bool nonnegativeWithTrimFactor(TrimIntegerPolynomial polynomial, const Tr
     TrimIntegerPolynomial quotient(polynomial.size() - square.size() + 1);
     if (!pseudoDivideTrimPolynomial(polynomial, square, quotient) || !polynomial.empty()) return false;
     if (std::all_of(quotient.begin(), quotient.end(), [](auto value) { return value >= 0; })) return true;
-    return quotient.size() == 3 &&
-           quadraticTrimNonnegative(double(quotient[0]), double(quotient[1]), double(quotient[2]));
+    if (quotient.size() == 3)
+        return quadraticTrimNonnegative(double(quotient[0]), double(quotient[1]), double(quotient[2]));
+    if (quotient.size() < 4) return false;
+    // Undo the scaled Bernstein convention after division in z=t/(1-t).
+    // Splitting the quotient avoids reintroducing the proven double root.
+    TrimPolynomial bernstein;
+    const int degree = int(quotient.size()) - 1;
+    for (int i = 0; i <= degree; ++i)
+        bernstein.push_back(trimQuotientBound(I(double(quotient[i])), I(surface_bounds::choose(degree, i))));
+    return nonnegativeTrimBernstein(std::move(bernstein), 4, work);
 }
 
 // The GCD with the derivative can recover rational and irrational
 // contacts without calculating the contact parameter.
-static bool nonnegativeWithRepeatedTrimFactor(const TrimIntegerPolynomial &polynomial) {
+static bool nonnegativeWithRepeatedTrimFactor(const TrimIntegerPolynomial &polynomial, std::size_t &work) {
     TrimIntegerPolynomial discarded;
     auto factor = polynomial;
     TrimIntegerPolynomial derivative;
@@ -2096,13 +2184,13 @@ static bool nonnegativeWithRepeatedTrimFactor(const TrimIntegerPolynomial &polyn
         factor.swap(derivative);
     }
     return derivative.empty() && factor.size() >= 2 && factor.size() <= 4 &&
-           nonnegativeWithTrimFactor(polynomial, factor);
+           nonnegativeWithTrimFactor(polynomial, factor, work);
 }
 
 // The Euclidean remainders can exceed the integer cap on sextics.
 // Continued fractions of stationary points propose rational factors,
 // which still require exact division and a certified quotient sign.
-static bool nonnegativeWithRationalTrimFactor(const TrimIntegerPolynomial &polynomial) {
+static bool nonnegativeWithRationalTrimFactor(const TrimIntegerPolynomial &polynomial, std::size_t &work) {
     std::vector<double> bernstein;
     const int degree = int(polynomial.size()) - 1;
     for (int i = 0; i <= degree; ++i)
@@ -2123,7 +2211,7 @@ static bool nonnegativeWithRationalTrimFactor(const TrimIntegerPolynomial &polyn
             if (q > denominatorLimit) break;
             if (p > 0 && p < q && std::abs(t - double(p) / double(q)) <= 1e-11) {
                 // t = p/q corresponds to z = p/(q-p).
-                if (nonnegativeWithTrimFactor(polynomial, {-p, q - p})) return true;
+                if (nonnegativeWithTrimFactor(polynomial, {-p, q - p}, work)) return true;
                 break;
             }
             const double fraction = rest - integerPart;
@@ -2165,10 +2253,10 @@ static std::optional<std::array<std::int64_t, 2>> reconstructTrimRatio(std::int6
     return std::array<std::int64_t, 2>{d1 < 0 ? -r1 : r1, std::abs(d1)};
 }
 
-// For degree eight the integer Euclidean remainders often outgrow
-// the cap. A modular GCD can propose a small linear or quadratic
-// factor. Exact division and the quotient sign remain mandatory.
-static bool nonnegativeWithModularTrimFactor(const TrimIntegerPolynomial &polynomial) {
+// For larger degrees, exact Euclidean remainders can exceed the cap.
+// A modular GCD can propose a factor of degree at most three. Exact
+// division and certification of the quotient sign remain mandatory.
+static bool nonnegativeWithModularTrimFactor(const TrimIntegerPolynomial &polynomial, std::size_t &work) {
     auto factor = polynomial;
     for (auto &coefficient : factor) coefficient = trimFactorResidue(coefficient);
     if (factor.back() == 0) return false;
@@ -2186,9 +2274,9 @@ static bool nonnegativeWithModularTrimFactor(const TrimIntegerPolynomial &polyno
         }
         factor.swap(derivative);
     }
-    if (!derivative.empty() || factor.size() < 2 || factor.size() > 3) return false;
+    if (!derivative.empty() || factor.size() < 2 || factor.size() > 4) return false;
     const auto inverse = trimFactorInverse(factor.back());
-    std::array<std::array<std::int64_t, 2>, 2> ratios{};
+    std::array<std::array<std::int64_t, 2>, 3> ratios{};
     std::int64_t denominator = 1;
     for (std::size_t i = 0; i + 1 < factor.size(); ++i) {
         const auto ratio = reconstructTrimRatio(trimFactorResidue(factor[i] * inverse));
@@ -2199,19 +2287,19 @@ static bool nonnegativeWithModularTrimFactor(const TrimIntegerPolynomial &polyno
     for (std::size_t i = 0; i + 1 < factor.size(); ++i)
         factor[i] = ratios[i][0] * (denominator / ratios[i][1]);
     factor.back() = denominator;
-    return nonnegativeWithTrimFactor(polynomial, factor);
+    return nonnegativeWithTrimFactor(polynomial, factor, work);
 }
 
 static bool repeatedTrimContactNonnegative(const TrimPolynomial &coefficients, std::size_t &work) {
-    constexpr std::array<std::size_t, 3> costs{128, 320, 512};
+    constexpr std::array<std::size_t, 5> costs{128, 320, 512, 768, 1024};
     const auto cost = costs[(coefficients.size() - 5) / 2];
     if (work < cost) return false;
     work -= cost;
     const auto polynomial = trimIntegerLowerPolynomial(coefficients);
     return polynomial &&
-           ((coefficients.size() == 7 && nonnegativeWithRationalTrimFactor(*polynomial)) ||
-            (coefficients.size() == 9 && nonnegativeWithModularTrimFactor(*polynomial)) ||
-            nonnegativeWithRepeatedTrimFactor(*polynomial));
+           ((coefficients.size() == 7 && nonnegativeWithRationalTrimFactor(*polynomial, work)) ||
+            (coefficients.size() >= 9 && nonnegativeWithModularTrimFactor(*polynomial, work)) ||
+            nonnegativeWithRepeatedTrimFactor(*polynomial, work));
 }
 
 static bool trimBezierOutsideDisk(const TrimBezier &poles, const TrimDisk &disk, bool testRepeatedFactor, std::size_t &work) {
@@ -2237,7 +2325,7 @@ static bool trimBezierOutsideDisk(const TrimBezier &poles, const TrimDisk &disk,
     if (std::all_of(distance.begin(), distance.end(), [](I c) { return c.lo >= 0.; })) return true;
     if (distance.size() == 3)
         return quadraticTrimNonnegative(distance[0].lo, distance[1].lo, distance[2].lo);
-    return testRepeatedFactor && distance.size() >= 5 && distance.size() <= 9 &&
+    return testRepeatedFactor && distance.size() >= 5 && distance.size() <= 13 &&
            repeatedTrimContactNonnegative(distance, work);
 }
 
