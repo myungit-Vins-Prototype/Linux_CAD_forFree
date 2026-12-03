@@ -7,6 +7,7 @@
 #include "fk_predicates.h"
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <optional>
 #include <type_traits>
@@ -539,7 +540,8 @@ template<class Q>
 Polynomial graphZOn(const SourceGraph &graph, const Q &u, const Q &v, const Q *weight = nullptr) {
     const auto &s = *graph.surface;
     const int pu = s.uDegree(), pv = s.vDegree();
-    const auto [cu, cv] = graph.spans.value_or(std::array{pu, pv});
+    const auto spans = graph.spans.value_or(std::array{pu, pv});
+    const int cu = spans[0], cv = spans[1];
     const auto bu = basis(s.uKnots(), cu, u, pu, weight);
     const auto bv = basis(s.vKnots(), cv, v, pv, weight);
     return weightedSurface<1>(bu, bv, UVLayout::Direct, [&](int i, int j) {
@@ -2179,7 +2181,7 @@ void checkProjectedResidualWitness(const TargetSurface &target, const BSplineSur
 HeightPatch rationalSourceHeight(const SourceGraph &graph, const Affine &height, Rectangle box) {
     if (!graph.spans) throw ProofFailed{};
     const auto &source = *graph.surface;
-    const auto [cu, cv] = *graph.spans;
+    const int cu = (*graph.spans)[0], cv = (*graph.spans)[1];
     const int pu = source.uDegree(), pv = source.vDegree();
     const auto pole = homogeneousSpanPoles(source, cu, cv, {});
     const auto u = basis(source.uKnots(), cu, P{I(box.u.lo), I(box.u.hi)}, pu);
@@ -4713,7 +4715,7 @@ bool equalRationalPhysicalHeight(const BSplineSurface &a, const BSplineSurface &
     const int i = firstOverlapSpan(u), j = firstOverlapSpan(v);
     if (i == u.count || j == v.count) return false;
     const auto bounds = overlapPhysicalBounds(a, axisX, axisY);
-    const auto [x, y] = bounds;
+    const auto &x = bounds[0], &y = bounds[1];
     if (!(x.lo < x.hi && y.lo < y.hi)) return false;
     constexpr std::array<RationalHeightOrder, 9> orders{{
         {2,1}, {2,2}, {3,1}, {3,2}, {4,1}, {4,2}, {2,3}, {3,3}, {4,3}
@@ -5991,6 +5993,7 @@ bool quadraticTrimJunction(const BSplineCurve<2> &spline, int knot, Vec2 &pole, 
 }
 
 struct TrimSide {
+    // Control hull vertices, with the exact endpoints first and last.
     std::vector<Vec2> poles;
     bool multipleSpans = false;
 };
@@ -6130,11 +6133,13 @@ bool nonnegativeTrimBernstein(const P &coefficients, unsigned &nodesLeft) {
         && nonnegativeTrimBernstein(bernsteinSide(coefficients, I(.5), true), nodesLeft);
 }
 
+constexpr int maxExactTrimSideDegree = maxExactSplineLimitDegree;
+
 // Test the footprint limits as candidate UV bounds. The check is valid
 // for any candidate: N-bound*W is tested on the entire native span and
 // the denominator is positive.
-void tightenSplineTrimRange(const BSplineCurve<2> &spline, int span, int axis,
-                          I footprint, I &range, Work &work) {
+void tightenSplineTrimRange(const BSplineCurve<2> &spline, int span, Interval active, int axis,
+                            I footprint, I &range, Work &work) {
     const bool lower = range.lo < footprint.hi && footprint.hi <= range.hi;
     const bool upper = range.lo <= footprint.lo && footprint.lo < range.hi;
     const int degree = spline.degree();
@@ -6145,7 +6150,7 @@ void tightenSplineTrimRange(const BSplineCurve<2> &spline, int span, int axis,
     std::optional<OverlapBasis> exactBasis;
     if (degree == 3) {
         try {
-            exactBasis = overlapBasis(knots, span, degree, {knots[span], knots[span + 1]});
+            exactBasis = overlapBasis(knots, span, degree, active);
         } catch (const OverlapArithmeticFailed &) {
             // A non-dyadic knot ratio can still be enclosed in Bernstein form.
         }
@@ -6172,7 +6177,7 @@ void tightenSplineTrimRange(const BSplineCurve<2> &spline, int span, int axis,
             }
         }
         if (!enclosedBasis) {
-            enclosedBasis = basis(knots, span, P{I(knots[span]), I(knots[span + 1])}, degree);
+            enclosedBasis = basis(knots, span, P{I(active.lo), I(active.hi)}, degree);
             for (auto &row : *enclosedBasis) row = elevated(std::move(row), degree);
         }
         P coefficients(degree + 1);
@@ -6188,22 +6193,30 @@ void tightenSplineTrimRange(const BSplineCurve<2> &spline, int span, int axis,
         // When the interval hull straddles zero, keep the exact homogeneous
         // controls. A constant positive scale clears odd knot denominators.
         const std::size_t exactCost = 2 * cost;
-        if (work.left < exactCost) return false;
-        work.visit(exactCost);
         const int first = span - degree;
-        std::array<double, 6> weights;
+        std::array<double, maxExactSplineLimitDegree + 1> weights;
         for (int i = 0; i <= degree; ++i) weights[i] = spline.weight(first + i);
-        return exactSplineOnLimitSide(spline.poles().data() + first, weights.data(), std::size_t(degree + 1),
-                                     knots.data() + first + 1, std::size_t(axis), bound, sign > 0.);
+        const auto exactSide = [&](Interval candidate) {
+            if (work.left < exactCost) return false;
+            work.visit(exactCost);
+            return exactSplineOnLimitSide(spline.poles().data() + first, weights.data(), std::size_t(degree + 1),
+                                         knots.data() + first + 1, candidate, std::size_t(axis), bound, sign > 0.);
+        };
+        if (exactSide(active)) return true;
+        // A restriction can enlarge the exact remainders or remove a
+        // useful endpoint zero. A proof on the native cell also covers it.
+        const Interval native{knots[span], knots[span + 1]};
+        return degree >= 7 && (active.lo != native.lo || active.hi != native.hi)
+            && exactSide(native);
     };
     if (lower && proves(footprint.hi, 1.)) range.lo = footprint.hi;
     if (upper && proves(footprint.lo, -1.)) range.hi = footprint.lo;
 }
 
-// Restrict each native span in homogeneous Bernstein form. The native
-// polygon is retained for separation and exact endpoint connectivity.
 // Continuity at knots and a common strict coordinate direction prove
 // simplicity of the whole fin, including at nonrepresentable junctions.
+// Keep exact ends for loop connectivity. For a partial fin, enclose the
+// interior poles in outward boxes so separation needs no rounded poles.
 bool appendNativeTrimSide(const BSplineCurve<2> &spline, Interval range, bool forward,
                           Rectangle &box, std::vector<TrimSide> &pieces, const std::array<I, 2> &footprint,
                           Work &work) {
@@ -6211,9 +6224,26 @@ bool appendNativeTrimSide(const BSplineCurve<2> &spline, Interval range, bool fo
     const auto &knots = spline.knots();
     const auto &poles = spline.poles();
     const int degree = spline.degree(), count = spline.poleCount();
-    if (range.lo != domain.lo || range.hi != domain.hi || degree > maxPolynomialDegree) return false;
-    const std::array<bool, 2> increasing{poles.front()[0] < poles.back()[0], poles.front()[1] < poles.back()[1]};
-    std::array<bool, 2> monotone{poles.front()[0] != poles.back()[0], poles.front()[1] != poles.back()[1]};
+    const bool partial = range.lo != domain.lo || range.hi != domain.hi;
+    if (degree > (partial ? maxExactTrimSideDegree : maxPolynomialDegree)) return false;
+    const int first = spline.findSpan(range.lo), last = spline.findSpanLeft(range.hi);
+    Vec2 start = poles.front(), end = poles.back();
+    if (partial) {
+        const auto point = [&](int span, double t) {
+            work.visit(std::size_t(degree + 1) * (degree + 1));
+            const int firstPole = span - degree;
+            std::array<double, maxExactTrimSideDegree + 1> weights;
+            for (int i = 0; i <= degree; ++i) weights[i] = spline.weight(firstPole + i);
+            return exactRationalSplinePoint(poles.data() + firstPole, weights.data(), std::size_t(degree + 1),
+                                            knots.data() + firstPole + 1, t);
+        };
+        const auto a = point(first, range.lo), b = point(last, range.hi);
+        if (!a || !b) return false;
+        start = *a;
+        end = *b;
+    }
+    const std::array<bool, 2> increasing{start[0] < end[0], start[1] < end[1]};
+    std::array<bool, 2> monotone{start[0] != end[0], start[1] != end[1]};
     std::array<bool, 2> orderedNative{true, true};
     for (int i = 1; i < count; ++i) {
         work.visit();
@@ -6224,10 +6254,13 @@ bool appendNativeTrimSide(const BSplineCurve<2> &spline, Interval range, bool fo
         }
     }
     std::array<I, 2> limits{I(infinity, -infinity), I(infinity, -infinity)};
-    for (int span = degree; span < count; ++span) {
+    std::vector<Vec2> enclosure;
+    if (partial) enclosure.push_back(start);
+    for (int span = first; span <= last; ++span) {
         if (knots[span] == knots[span + 1]) continue;
+        const Interval active{std::max(range.lo, knots[span]), std::min(range.hi, knots[span + 1])};
         work.visit(std::size_t(degree + 1) * (degree + 1) * (degree + 1));
-        const auto b = basis(knots, span, P{I(knots[span]), I(knots[span + 1])}, degree);
+        const auto b = basis(knots, span, P{I(active.lo), I(active.hi)}, degree);
         std::array<P, 2> numerators{P(degree + 1), P(degree + 1)};
         P weights(degree + 1);
         for (int i = 0; i <= degree; ++i) {
@@ -6243,19 +6276,27 @@ bool appendNativeTrimSide(const BSplineCurve<2> &spline, Interval range, bool fo
         }
         for (I weight : weights)
             if (!finite(weight) || !(weight.lo > 0.)) return false;
+        std::array<std::array<I, 2>, maxExactTrimSideDegree + 1> localPoles;
         for (int axis = 0; axis < 2; ++axis) {
             const auto &n = numerators[axis];
+            const auto coordinate = [&](int i) {
+                if (partial && span == first && i == 0) return I(start[axis]);
+                if (partial && span == last && i == degree) return I(end[axis]);
+                return n[i] / weights[i];
+            };
             I spanRange{infinity, -infinity};
             const auto include = [&](I p) {
                 if (!finite(p)) return false;
                 spanRange = {std::min(spanRange.lo, p.lo), std::max(spanRange.hi, p.hi)};
                 return true;
             };
-            I previous = n.front() / weights.front();
+            I previous = coordinate(0);
             if (!include(previous)) return false;
+            if (partial) localPoles[0][axis] = previous;
             for (int i = 1; i <= degree; ++i) {
-                const I current = n[i] / weights[i];
+                const I current = coordinate(i);
                 if (!finite(current)) return false;
+                if (partial) localPoles[i][axis] = current;
                 monotone[axis] = monotone[axis] &&
                     (increasing[axis] ? previous.hi < current.lo : current.hi < previous.lo);
                 previous = current;
@@ -6264,28 +6305,35 @@ bool appendNativeTrimSide(const BSplineCurve<2> &spline, Interval range, bool fo
                 if (!include((n[i - 1] + n[i]) / (weights[i - 1] + weights[i]))) return false;
             }
             if (!include(previous)) return false;
-            if (degree == 3 && !orderedNative[axis] && work.left >= 2 * 64) {
+            if (!partial && degree == 3 && !orderedNative[axis] && work.left >= 2 * 64) {
                 work.visit(64);
                 if (const auto extrema = affineTrimDerivativeRange(spline, span, axis))
                     spanRange = {extrema->lo, extrema->hi};
             }
-            if (degree >= 3 && degree <= 5 && !orderedNative[axis])
-                tightenSplineTrimRange(spline, span, axis, footprint[axis], spanRange, work);
+            if (degree >= 3 && degree <= maxExactSplineLimitDegree && !orderedNative[axis])
+                tightenSplineTrimRange(spline, span, active, axis, footprint[axis], spanRange, work);
             auto &out = limits[axis];
             out = {std::min(out.lo, spanRange.lo), std::max(out.hi, spanRange.hi)};
         }
         if (!monotone[0] && !monotone[1]) return false;
+        for (int i = 0; partial && i <= degree; ++i) {
+            if ((span == first && i == 0) || (span == last && i == degree)) continue;
+            const auto &[u, v] = localPoles[i];
+            for (double x : {u.lo, u.hi})
+                for (double y : {v.lo, v.hi})
+                    enclosure.emplace_back(x, y);
+        }
     }
     for (int axis = 0; axis < 2; ++axis) {
-        if (monotone[axis]) {
-            const double a = poles.front()[axis], b = poles.back()[axis];
-            limits[axis] = {std::min(a, b), std::max(a, b)};
-        }
+        if (monotone[axis])
+            limits[axis] = {std::min(start[axis], end[axis]), std::max(start[axis], end[axis])};
     }
     box.u = {std::min(box.u.lo, limits[0].lo), std::max(box.u.hi, limits[0].hi)};
     box.v = {std::min(box.v.lo, limits[1].lo), std::max(box.v.hi, limits[1].hi)};
-    work.visit(poles.size());
-    pieces.push_back({poles, true});
+    if (partial) enclosure.push_back(end);
+    else enclosure = poles;
+    work.visit(enclosure.size());
+    pieces.push_back({std::move(enclosure), true});
     if (!forward) std::reverse(pieces.back().poles.begin(), pieces.back().poles.end());
     return true;
 }
@@ -6293,7 +6341,7 @@ bool appendNativeTrimSide(const BSplineCurve<2> &spline, Interval range, bool fo
 // Extract the stored homogeneous polynomial on the restricted interval.
 // Its exact restriction uses the same Cox–de Boor basis as native extraction
 // and never treats rounded knot insertion as an equality.
-using TrimHomogeneousCoefficients = std::array<std::array<double, 5>, 3>;
+using TrimHomogeneousCoefficients = std::array<std::array<double, maxExactTrimSideDegree + 1>, 3>;
 TrimHomogeneousCoefficients trimHomogeneousCoefficients(const BSplineCurve<2> &spline, int span,
                                                         Interval range) {
     const int degree = spline.degree();
@@ -6315,14 +6363,15 @@ TrimHomogeneousCoefficients trimHomogeneousCoefficients(const BSplineCurve<2> &s
 std::optional<BSplineCurve<2>> exactRestrictedTrimSpan(const BSplineCurve<2> &spline, int span,
                                                         Interval range, Work &work) {
     const int degree = spline.degree();
-    if (degree > 4) return {};
+    if (degree > maxExactTrimSideDegree) return {};
     work.visit(2 * std::size_t(degree + 1) * (degree + 1) * (degree + 1));
     try {
         const auto native = trimHomogeneousCoefficients(spline, span, range);
         // Power coefficient j contributes C(i,j)/C(degree,j) to pole i.
         // Clear all small binomial denominators before summing so each
         // final homogeneous pole gets at most one exact division.
-        constexpr std::array<double, 5> bernsteinScale{1., 1., 2., 3., 12.};
+        constexpr std::array bernsteinScale{1., 1., 2., 3., 12., 10., 60., 105., 280., 252., 2520., 2310., 27720.};
+        static_assert(bernsteinScale.size() == maxExactTrimSideDegree + 1);
         const double scale = bernsteinScale[degree];
         std::vector<Vec2> poles;
         std::vector<double> weights;
@@ -6348,30 +6397,40 @@ std::optional<BSplineCurve<2>> exactRestrictedTrimSpan(const BSplineCurve<2> &sp
     }
 }
 
+struct TrimInput {
+    const Curve<2> *curve;
+    Interval range;
+    bool forward;
+};
+
+TrimInput exactTrimInput(const Body &body, FinId id) {
+    const auto &fin = body.fin(id);
+    return {fin.pcurveTolerance == 0. ? fin.pcurve.get() : nullptr, body.edge(fin.edge).range, fin.sense};
+}
+
 // A full-multiplicity internal knot exposes the adjacent Bézier control
 // polygons in the native coefficients. For simple quadratic knots compute
 // the missing end exactly. Preserve fin orientation across the entire chain.
-bool appendTrimPieces(const Body &body, FinId id, Rectangle &box,
-                      std::vector<TrimSide> &pieces, const std::array<I, 2> &footprint, Work &work) {
-    const auto &fin = body.fin(id);
-    const auto range = body.edge(fin.edge).range;
-    if (fin.pcurveTolerance != 0. || !range.isFinite() || !(range.lo < range.hi)) return false;
-    const auto *spline = dynamic_cast<const BSplineCurve<2> *>(fin.pcurve.get());
+bool appendTrimPieces(const TrimInput &trim, Rectangle &box, std::vector<TrimSide> &pieces,
+                      const std::array<I, 2> &footprint, Work &work) {
+    const auto range = trim.range;
+    if (!trim.curve || !range.isFinite() || !(range.lo < range.hi)) return false;
+    const auto *spline = dynamic_cast<const BSplineCurve<2> *>(trim.curve);
     const auto append = [&](std::vector<Vec2> poles, const double *weights,
-                            const BSplineCurve<2> *proof = nullptr, int span = -1) {
+                            const BSplineCurve<2> *proof = nullptr, int span = -1, Interval active = {}) {
         if (!monotoneTrimPiece(poles)) return false;
         auto u = trimSideRange(poles, weights, 0), v = trimSideRange(poles, weights, 1);
-        if (proof && proof->degree() >= 3 && proof->degree() <= 5) {
-            tightenSplineTrimRange(*proof, span, 0, footprint[0], u, work);
-            tightenSplineTrimRange(*proof, span, 1, footprint[1], v, work);
+        if (proof && proof->degree() >= 3 && proof->degree() <= maxExactSplineLimitDegree) {
+            tightenSplineTrimRange(*proof, span, active, 0, footprint[0], u, work);
+            tightenSplineTrimRange(*proof, span, active, 1, footprint[1], v, work);
         }
         box.u = {std::min(box.u.lo, u.lo), std::max(box.u.hi, u.hi)};
         box.v = {std::min(box.v.lo, v.lo), std::max(box.v.hi, v.hi)};
-        if (!fin.sense) std::reverse(poles.begin(), poles.end());
+        if (!trim.forward) std::reverse(poles.begin(), poles.end());
         pieces.push_back({std::move(poles)});
         return true;
     };
-    if (const auto *line = dynamic_cast<const Line<2> *>(fin.pcurve.get())) {
+    if (const auto *line = dynamic_cast<const Line<2> *>(trim.curve)) {
         std::vector<Vec2> poles;
         for (double t : {range.lo, range.hi}) {
             Vec2 end;
@@ -6399,20 +6458,24 @@ bool appendTrimPieces(const Body &body, FinId id, Rectangle &box,
             const auto restriction = exactRestrictedTrimSpan(*spline, span, subspan, work);
             if (!restriction) return false;
             const auto &weights = restriction->weights();
-            if (!append(restriction->poles(), weights.empty() ? nullptr : weights.data(), &*restriction, degree))
+            if (!append(restriction->poles(), weights.empty() ? nullptr : weights.data(), spline, span, subspan))
                 return false;
         }
-        if (!fin.sense) std::reverse(pieces.begin() + initialSize, pieces.end());
+        if (!trim.forward) std::reverse(pieces.begin() + initialSize, pieces.end());
         return pieces.size() > initialSize;
     };
-    if (k[first] != range.lo || k[last + 1] != range.hi) return appendRestricted();
     const Rectangle initialBox = box;
     const auto fallback = [&] {
         box = initialBox;
         pieces.resize(initialSize);
-        if (range.lo != domain.lo || range.hi != domain.hi) return appendRestricted();
-        return appendNativeTrimSide(*spline, range, fin.sense, box, pieces, footprint, work);
+        if (range.lo != domain.lo || range.hi != domain.hi) {
+            if (appendRestricted()) return true;
+            box = initialBox;
+            pieces.resize(initialSize);
+        }
+        return appendNativeTrimSide(*spline, range, trim.forward, box, pieces, footprint, work);
     };
+    if (k[first] != range.lo || k[last + 1] != range.hi) return fallback();
     for (int span = first; span <= last; ++span) {
         if (k[span] == k[span + 1]) continue;
         const bool blendStart = k[span - degree + 1] != k[span];
@@ -6431,9 +6494,9 @@ bool appendTrimPieces(const Body &body, FinId id, Rectangle &box,
                 return fallback();
             weights = quadraticWeights.data();
         }
-        if (!append(std::move(controls), weights, spline, span)) return false;
+        if (!append(std::move(controls), weights, spline, span, {k[span], k[span + 1]})) return false;
     }
-    if (!fin.sense) std::reverse(pieces.begin() + initialSize, pieces.end());
+    if (!trim.forward) std::reverse(pieces.begin() + initialSize, pieces.end());
     return pieces.size() > initialSize;
 }
 
@@ -6501,6 +6564,382 @@ struct TrimHoleEnvelope {
     std::vector<TrimSide> sides;
 };
 
+// Affine correspondence anchored at the directed join. Preserve the
+// ratio of the two widths without rounding the slope.
+struct TrimParameterMap {
+    double joint, entry, widthA, widthB;
+
+    bool matches(double a, double b) const {
+        return overlapMultiply(overlapAdd(a, -joint), widthB)
+            == overlapMultiply(overlapAdd(b, -entry), widthA);
+    }
+    double toFirst(double b) const {
+        return overlapAdd(joint, overlapDivide(overlapMultiply(overlapAdd(b, -entry), widthA), widthB));
+    }
+    double toSecond(double a) const {
+        return overlapAdd(entry, overlapDivide(overlapMultiply(overlapAdd(a, -joint), widthB), widthA));
+    }
+};
+
+TrimParameterMap trimParameterMap(const BSplineCurve<2> &a, const BSplineCurve<2> &b,
+                                  bool reversed, double joint, double entry) {
+    const auto u = a.domain(), v = b.domain();
+    return {joint, entry, overlapAdd(u.hi, -u.lo),
+            reversed ? overlapAdd(v.lo, -v.hi) : overlapAdd(v.hi, -v.lo)};
+}
+
+// Verify an affine knot map anchored at the directed join. Cross products
+// avoid rounding its slope, which can be a rational number such as 1/3.
+std::optional<double> affineTrimEnd(const BSplineCurve<2> &a, const BSplineCurve<2> &b,
+                                    bool reversed, double joint, double entry, double exit) {
+    const auto &ka = a.knots(), &kb = b.knots();
+    try {
+        const auto map = trimParameterMap(a, b, reversed, joint, entry);
+        for (std::size_t i = 0; i < ka.size(); ++i)
+            if (!map.matches(ka[i], kb[reversed ? kb.size() - 1 - i : i])) return {};
+        return map.toFirst(exit);
+    } catch (const OverlapArithmeticFailed &) {
+        return {};
+    }
+}
+
+using TrimCellWeights = std::array<double, maxExactTrimSideDegree + 1>;
+RationalSplineCell2 trimCell(const BSplineCurve<2> &s, int span, Interval range, TrimCellWeights &weights) {
+    const int degree = s.degree(), first = span - degree;
+    for (int i = 0; i <= degree; ++i) weights[i] = s.weight(first + i);
+    return {s.poles().data() + first, weights.data(), std::size_t(degree + 1), s.knots().data() + first + 1, range};
+}
+
+// For a common cell compare the two Cartesian coordinates by cross
+// multiplying their homogeneous polynomials. A decreasing range for B
+// produces its coefficients in the direction of increasing A.
+bool equalTrimCell(const BSplineCurve<2> &a, const BSplineCurve<2> &b, Interval rangeA, Interval directedB,
+                   Work &work, std::size_t cost) {
+    const int degreeA = a.degree(), degreeB = b.degree();
+    const int spanA = a.findSpan(rangeA.lo), spanB = b.findSpan(std::min(directedB.lo, directedB.hi));
+    try {
+        const auto p = trimHomogeneousCoefficients(a, spanA, rangeA);
+        const auto q = trimHomogeneousCoefficients(b, spanB, directedB);
+        for (int axis = 0; axis < 2; ++axis) {
+            for (int k = 0; k <= degreeA + degreeB; ++k) {
+                std::array<double, 2 * (maxExactTrimSideDegree + 1)> terms;
+                std::size_t count = 0;
+                for (int i = std::max(0, k - degreeB); i <= std::min(k, degreeA); ++i) {
+                    terms[count++] = overlapMultiply(p[axis][i], q[2][k - i]);
+                    terms[count++] = -overlapMultiply(p[2][i], q[axis][k - i]);
+                }
+                if (!exactZeroSum(terms.data(), count)) return false;
+            }
+        }
+        return true;
+    } catch (const OverlapArithmeticFailed &) {
+        // Clear the native denominators with the exact spline predicate
+        // when power coefficients would require rounding.
+    }
+    if (work.left < 2 * cost) return false;
+    work.visit(2 * cost);
+    TrimCellWeights weightsA, weightsB;
+    return exactRationalSplineCellTrace(trimCell(a, spanA, rangeA, weightsA),
+                                       trimCell(b, spanB, directedB, weightsB));
+}
+
+// The extension replaces only the active range of B. Prove its equality
+// on every cell of the union of the two knot partitions on that range.
+std::optional<double> refinedTrimEnd(const BSplineCurve<2> &a, const BSplineCurve<2> &b, bool reversed,
+                                     double joint, double entry, double exit, Work &work) {
+    const int degreeA = a.degree(), degreeB = b.degree();
+    if (degreeA > maxExactTrimSideDegree || degreeB > maxExactTrimSideDegree) return {};
+    try {
+        const auto map = trimParameterMap(a, b, reversed, joint, entry);
+        const auto u = a.domain(), v = b.domain();
+        if (!map.matches(u.lo, reversed ? v.hi : v.lo)) return {};
+        const double end = map.toFirst(exit);
+        const Interval rangeA{std::min(joint, end), std::max(joint, end)};
+        const Interval rangeB{std::min(entry, exit), std::max(entry, exit)};
+        if (!(rangeA.lo < rangeA.hi && u.contains(rangeA.lo) && u.contains(rangeA.hi)
+            && v.contains(rangeB.lo) && v.contains(rangeB.hi))) return {};
+        const auto scanCost = a.knots().size() + b.knots().size();
+        if (scanCost > work.left) return {};
+        work.visit(scanCost);
+        auto cuts = a.breakpoints(rangeA);
+        for (double t : b.breakpoints(rangeB)) cuts.push_back(map.toFirst(t));
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        const auto spanCost = [](std::size_t n) { return n * n * n; };
+        const auto cost = spanCost(degreeA + 1) + spanCost(degreeB + 1)
+                        + 4 * std::size_t(degreeA + 1) * (degreeB + 1);
+        for (std::size_t i = 1; i < cuts.size(); ++i) {
+            if (cost > work.left) return {};
+            work.visit(cost);
+            const Interval cell{cuts[i - 1], cuts[i]};
+            if (!equalTrimCell(a, b, cell, {map.toSecond(cell.lo), map.toSecond(cell.hi)}, work, cost)) return {};
+        }
+        return end;
+    } catch (const OverlapArithmeticFailed &) {
+        return {};
+    }
+}
+
+std::optional<double> sameTrimDefinitionEnd(const BSplineCurve<2> &a, const BSplineCurve<2> &b,
+                                             bool reversed, double joint, double entry, double exit, Work &work) {
+    if (a.degree() != b.degree() || a.poleCount() != b.poleCount()) return {};
+    const auto &knots = a.knots();
+    double end = exit;
+    const auto count = a.poleCount();
+    work.visit(knots.size() + std::size_t(count));
+    if (reversed || knots != b.knots()) {
+        const auto mapped = affineTrimEnd(a, b, reversed, joint, entry, exit);
+        if (!mapped) return {};
+        end = *mapped;
+    } else if (joint != entry) return {};
+
+    const double baseA = a.weight(0), baseB = b.weight(reversed ? count - 1 : 0);
+    for (int i = 0; i < count; ++i) {
+        const int j = reversed ? count - 1 - i : i;
+        const auto &x = a.poles()[i], &y = b.poles()[j];
+        if (x[0] != y[0] || x[1] != y[1]) return {};
+        const double weightA = a.weight(i), weightB = b.weight(j);
+        if (baseA == baseB && weightA == weightB) continue;
+        double left, right;
+        if (!exactProduct(weightA, baseB, left) || !exactProduct(weightB, baseA, right) || left != right)
+            return {};
+    }
+    return end;
+}
+
+bool geometricTrimWeights(const BSplineCurve<2> &s) {
+    return s.weights().empty() || exactGeometricWeights(s.weights().data(), s.weights().size());
+}
+
+// Geometric weights turn the native rational Bézier into the polynomial
+// Bézier with the same Cartesian poles, evaluated at a Möbius parameter.
+bool sameProjectiveTrimPolynomial(const BSplineCurve<2> &a, const BSplineCurve<2> &b, bool reversed) {
+    const int degreeA = a.degree(), degreeB = b.degree();
+    if (degreeA == degreeB) {
+        for (int i = 0; i <= degreeA; ++i) {
+            const auto &p = a.poles()[i], &q = b.poles()[reversed ? degreeB - i : i];
+            if (p[0] != q[0] || p[1] != q[1]) return false;
+        }
+        return true;
+    }
+    // Multiply by the unit Bernstein polynomial of the other degree.
+    // The resulting degree-elevated nets have a common binomial divisor.
+    for (int axis = 0; axis < 2; ++axis) {
+        for (int k = 0; k <= degreeA + degreeB; ++k) {
+            std::array<double, 2 * (maxExactTrimSideDegree + 1)> terms;
+            std::size_t count = 0;
+            for (int i = std::max(0, k - degreeB); i <= std::min(k, degreeA); ++i) {
+                const int j = k - i;
+                const double factor = surface_bounds::choose(degreeA, i) * surface_bounds::choose(degreeB, j);
+                terms[count++] = overlapMultiply(factor, a.poles()[i][axis]);
+                terms[count++] = -overlapMultiply(factor, b.poles()[reversed ? degreeB - j : j][axis]);
+            }
+            if (!exactZeroSum(terms.data(), count)) return false;
+        }
+    }
+    return true;
+}
+
+std::optional<double> projectiveTrimEnd(const BSplineCurve<2> &a, const BSplineCurve<2> &b, bool reversed,
+                                        double joint, double entry, double exit, Work &work) {
+    const int degreeA = a.degree(), degreeB = b.degree();
+    if (std::fegetround() != FE_TONEAREST || degreeA > maxExactTrimSideDegree || degreeB > maxExactTrimSideDegree
+        || a.poleCount() != degreeA + 1 || b.poleCount() != degreeB + 1 || !a.isClamped() || !b.isClamped())
+        return {};
+    const auto u = a.domain(), v = b.domain();
+    if (!u.contains(joint) || !v.contains(entry) || !v.contains(exit)) return {};
+    const auto cost = 4 * std::size_t(degreeA + 1) * (degreeB + 1);
+    if (cost > work.left) return {};
+    work.visit(cost);
+    try {
+        if (!geometricTrimWeights(a) || !geometricTrimWeights(b)) return {};
+        // Store the canonical odds as a pair, without rounding the
+        // Möbius ratio or requiring a Cartesian value at the join.
+        const auto oddsB = [&](double t) {
+            const double advance = reversed ? overlapAdd(v.hi, -t) : overlapAdd(t, -v.lo);
+            const double remaining = reversed ? overlapAdd(t, -v.lo) : overlapAdd(v.hi, -t);
+            return std::pair{overlapMultiply(advance, b.weight(reversed ? degreeB - 1 : 1)),
+                             overlapMultiply(remaining, b.weight(reversed ? degreeB : 0))};
+        };
+        const auto [bAdvance, bRemaining] = oddsB(entry);
+        const double aAdvance = overlapMultiply(overlapAdd(joint, -u.lo), a.weight(1));
+        const double aRemaining = overlapMultiply(overlapAdd(u.hi, -joint), a.weight(0));
+        if (overlapMultiply(aAdvance, bRemaining) != overlapMultiply(aRemaining, bAdvance)
+            || !sameProjectiveTrimPolynomial(a, b, reversed)) return {};
+        const auto [lastAdvance, lastRemaining] = oddsB(exit);
+        if (lastAdvance == 0.) return u.lo;
+        if (lastRemaining == 0.) return u.hi;
+        const double numerator = overlapMultiply(lastAdvance, a.weight(0));
+        const double denominator = overlapAdd(numerator, overlapMultiply(lastRemaining, a.weight(1)));
+        const double displacement = overlapMultiply(overlapAdd(u.hi, -u.lo), numerator);
+        return overlapAdd(u.lo, overlapDivide(displacement, denominator));
+    } catch (const OverlapArithmeticFailed &) {
+        return {};
+    }
+}
+
+// Consecutive restrictions of one continuous curve share an exact value
+// at the join even when its Cartesian coordinates cannot be stored.
+bool extendDirectedTrimRestriction(TrimInput &first, const TrimInput &second,
+                                    const BSplineCurve<2> &a, const BSplineCurve<2> &b, Work &work) {
+    const double joint = first.forward ? first.range.hi : first.range.lo;
+    const double entry = second.forward ? second.range.lo : second.range.hi;
+    const double exit = second.forward ? second.range.hi : second.range.lo;
+    const bool reversed = first.forward != second.forward;
+    const auto &knots = a.knots();
+    const auto [lower, upper] = std::equal_range(knots.begin(), knots.end(), joint);
+    if (upper - lower > a.degree()) return false;
+    double end = exit;
+    if (&a == &b) {
+        if (reversed || joint != entry) return false;
+    } else {
+        auto mapped = sameTrimDefinitionEnd(a, b, reversed, joint, entry, exit, work);
+        if (!mapped) mapped = refinedTrimEnd(a, b, reversed, joint, entry, exit, work);
+        if (!mapped) mapped = projectiveTrimEnd(a, b, reversed, joint, entry, exit, work);
+        if (!mapped) return false;
+        end = *mapped;
+    }
+    if (!std::isfinite(end) || (first.forward ? end <= joint : end >= joint)) return false;
+    if (first.forward) first.range.hi = end;
+    else first.range.lo = end;
+    return true;
+}
+
+bool extendAdjacentTrimRestriction(TrimInput &first, const TrimInput &second, Work &work) {
+    if (!first.range.isFinite() || !second.range.isFinite()
+        || !(first.range.lo < first.range.hi && second.range.lo < second.range.hi)) return false;
+    const auto *a = dynamic_cast<const BSplineCurve<2> *>(first.curve);
+    const auto *b = dynamic_cast<const BSplineCurve<2> *>(second.curve);
+    if (!a || !b) return false;
+    // Prefer the less refined representation when it proves the same
+    // restriction. This keeps usable native endpoint and square factors.
+    if (b->degree() == a->degree() && b->poleCount() < a->poleCount()) {
+        TrimInput reversedSecond{second.curve, second.range, !second.forward};
+        const TrimInput reversedFirst{first.curve, first.range, !first.forward};
+        if (extendDirectedTrimRestriction(reversedSecond, reversedFirst, *b, *a, work)) {
+            first = {reversedSecond.curve, reversedSecond.range, second.forward};
+            return true;
+        }
+    }
+    return extendDirectedTrimRestriction(first, second, *a, *b, work);
+}
+
+const BSplineCurve<2> *straightTrimSpline(const TrimInput &trim) {
+    const auto *s = dynamic_cast<const BSplineCurve<2> *>(trim.curve);
+    if (!s || s->degree() > maxExactTrimSideDegree || !trim.range.isFinite() || !(trim.range.lo < trim.range.hi))
+        return nullptr;
+    const auto domain = s->domain();
+    return domain.contains(trim.range.lo) && domain.contains(trim.range.hi) ? s : nullptr;
+}
+
+RationalSplineCell2 straightTrimEndpoint(const TrimInput &trim, const BSplineCurve<2> &s, bool end,
+                                        TrimCellWeights &weights, Work &work) {
+    const auto count = std::size_t(s.degree() + 1);
+    work.visit(count * count * count);
+    const bool high = end == trim.forward;
+    const double t = high ? trim.range.hi : trim.range.lo;
+    return trimCell(s, high ? s.findSpanLeft(t) : s.findSpan(t), {t, t}, weights);
+}
+
+std::optional<Vec2> straightTrimPoint(const TrimInput &trim, const BSplineCurve<2> &s, bool end, Work &work) {
+    TrimCellWeights weights;
+    const auto cell = straightTrimEndpoint(trim, s, end, weights, work);
+    return exactRationalSplinePoint(cell.poles, cell.weights, cell.count, cell.knots, cell.directedRange.lo);
+}
+
+bool straightTrimFollowsChord(const TrimInput &trim, const Vec2 &start, const Vec2 &end, Work &work) {
+    const auto *s = straightTrimSpline(trim);
+    if (!s) return false;
+    const int first = s->findSpan(trim.range.lo), last = s->findSpanLeft(trim.range.hi);
+    const auto &knots = s->knots();
+    const auto count = std::size_t(s->degree() + 1);
+    for (int i = first; i <= last; ++i) {
+        if (knots[i] == knots[i + 1]) continue;
+        work.visit(2 * count * count * count);
+        const double lo = std::max(trim.range.lo, knots[i]), hi = std::min(trim.range.hi, knots[i + 1]);
+        TrimCellWeights weights;
+        const auto cell = trimCell(*s, i, trim.forward ? Interval{lo, hi} : Interval{hi, lo}, weights);
+        if (!exactRationalSplineStraightCell(cell, start, end)) return false;
+    }
+    return true;
+}
+
+// Replace a run of exactly connected, consistently directed straight
+// traces with its chord in the hole proof. The actual fins are untouched.
+bool appendStraightTrimChain(const std::vector<TrimInput> &trims, std::size_t &index,
+                             Rectangle &box, std::vector<TrimSide> &sides, Work &work) {
+    const auto *s = straightTrimSpline(trims[index]);
+    if (!s) return false;
+    const auto start = straightTrimPoint(trims[index], *s, false, work);
+    if (!start) return false;
+    const auto first = index;
+    auto end = straightTrimPoint(trims[index], *s, true, work);
+    while (!end) {
+        if (index + 1 == trims.size()) return false;
+        const auto *next = straightTrimSpline(trims[index + 1]);
+        if (!next) return false;
+        TrimCellWeights aWeights, bWeights;
+        const auto a = straightTrimEndpoint(trims[index], *s, true, aWeights, work);
+        ++index;
+        const auto b = straightTrimEndpoint(trims[index], *next, false, bWeights, work);
+        if (!exactRationalSplineEndpointsMatch(a, b)) return false;
+        s = next;
+        end = straightTrimPoint(trims[index], *s, true, work);
+    }
+    for (std::size_t i = first; i <= index; ++i)
+        if (!straightTrimFollowsChord(trims[i], *start, *end, work)) return false;
+    for (const Vec2 &point : {*start, *end}) {
+        box.u = {std::min(box.u.lo, point[0]), std::max(box.u.hi, point[0])};
+        box.v = {std::min(box.v.lo, point[1]), std::max(box.v.hi, point[1])};
+    }
+    sides.push_back({{*start, *end}});
+    return true;
+}
+
+bool appendJoinedTrimPieces(const Body &body, const std::vector<FinId> &fins, Rectangle &box,
+                            std::vector<TrimSide> &sides, const std::array<I, 2> &footprint, Work &work) {
+    if (fins.size() > work.left) return false;
+    std::vector<TrimInput> joined;
+    joined.reserve(fins.size());
+    for (FinId id : fins) {
+        work.visit();
+        const auto trim = exactTrimInput(body, id);
+        if (joined.empty() || !extendAdjacentTrimRestriction(joined.back(), trim, work))
+            joined.push_back(trim);
+    }
+    if (joined.size() > 1 && extendAdjacentTrimRestriction(joined.back(), joined.front(), work))
+        joined.erase(joined.begin());
+    const Rectangle initialBox = box;
+    const auto initialSize = sides.size();
+    if (joined.size() < fins.size()) {
+        const bool appended = std::all_of(joined.begin(), joined.end(), [&](const TrimInput &trim) {
+            work.visit();
+            return appendTrimPieces(trim, box, sides, footprint, work);
+        });
+        if (appended) return true;
+        box = initialBox;
+        sides.resize(initialSize);
+    }
+    // A chain can cross the stored start of the loop. Start the scan at
+    // an exact outer endpoint when the first spline starts inside a chain.
+    const auto pivot = std::find_if(joined.begin(), joined.end(), [&](const TrimInput &trim) {
+        const auto *s = straightTrimSpline(trim);
+        return !s || bool(straightTrimPoint(trim, *s, false, work));
+    });
+    if (pivot == joined.end()) return false;
+    std::rotate(joined.begin(), pivot, joined.end());
+    for (std::size_t i = 0; i < joined.size(); ++i) {
+        work.visit();
+        const auto before = box;
+        const auto size = sides.size();
+        if (appendTrimPieces(joined[i], box, sides, footprint, work)) continue;
+        box = before;
+        sides.resize(size);
+        if (!appendStraightTrimChain(joined, i, box, sides, work)) return false;
+    }
+    return true;
+}
+
 std::optional<TrimHoleEnvelope> trimHoleEnvelope(const Body &body, LoopId loop, bool counterClockwise,
                                                 const std::array<I, 2> &footprint, Work &work) {
     if (const auto rectangle = linearTrimRectangle(body, loop, counterClockwise, work))
@@ -6509,10 +6948,16 @@ std::optional<TrimHoleEnvelope> trimHoleEnvelope(const Body &body, LoopId loop, 
     if (fins.empty() || fins.size() > work.left) return {};
     std::vector<TrimSide> sides;
     sides.reserve(fins.size());
-    Rectangle box{{infinity, -infinity}, {infinity, -infinity}};
-    for (auto fin : fins) {
+    const Rectangle emptyBox{{infinity, -infinity}, {infinity, -infinity}};
+    Rectangle box = emptyBox;
+    for (FinId fin : fins) {
         work.visit();
-        if (!appendTrimPieces(body, fin, box, sides, footprint, work)) return {};
+        if (appendTrimPieces(exactTrimInput(body, fin), box, sides, footprint, work)) continue;
+        box = emptyBox;
+        sides.clear();
+        // Keep the existing piecewise proof whenever it succeeds.
+        if (!appendJoinedTrimPieces(body, fins, box, sides, footprint, work)) return {};
+        break;
     }
     if (sides.size() < 3) return {};
     I area;
@@ -6720,8 +7165,10 @@ bool increasingTrimProjection(const BSplineSurface &s, const std::vector<Vec2> &
         return trimScale(trimIntervalSum(trimScale(delta[0], direction[0]),
                                          trimScale(delta[1], direction[1])), s.weight(i, j));
     };
-    const auto [firstU, endU] = trimSpanRange(ku, pu, s.uPoleCount(), box.u);
-    const auto [firstV, endV] = trimSpanRange(kv, pv, s.vPoleCount(), box.v);
+    const auto uSpans = trimSpanRange(ku, pu, s.uPoleCount(), box.u);
+    const auto vSpans = trimSpanRange(kv, pv, s.vPoleCount(), box.v);
+    const int firstU = uSpans[0], endU = uSpans[1];
+    const int firstV = vSpans[0], endV = vSpans[1];
     const auto netSize = std::size_t(pu + 1) * std::size_t(pv + 1);
     if (std::size_t(endU - firstU) > work.left / netSize / std::size_t(endV - firstV)) return false;
     const auto cellBounds = [&](int iu, int iv, Rectangle cell) {

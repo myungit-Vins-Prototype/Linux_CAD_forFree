@@ -721,6 +721,13 @@ void checkContinuousSplineSupportTrims() {
             std::vector<double>{1., 1., 4.}));
     };
     checkSeam(original, projective(0.), projective(.0625), rationalGap);
+    const auto cubic = [&](bool mapped, double shift) {
+        return panel(!mapped, std::make_shared<BSplineCurve<3>>(3,
+            std::vector<double>{0., 0., 0., 0., 1., 1., 1., 1.},
+            std::vector<Vec3>{bottom, {.375 + shift, -.25, 0.}, {.375 + shift, .25, 0.}, top},
+            mapped ? std::vector<double>{1., 1., 2., 8.} : std::vector<double>{1., .5, .5, 1.}));
+    };
+    checkSeam(cubic(false, 0.), cubic(true, 0.), cubic(true, .0625), {.2421875, 0., 0.});
 
     const auto factored = [&](double shift) {
         // Multiply the quadratic's homogeneous polynomials by 1+2*t.
@@ -741,6 +748,14 @@ void checkContinuousSplineSupportTrims() {
                               {.28125 * bow, .1875, 0.}, top}));
     };
     checkSeam(graph, nonlinear(1.), nonlinear(1.25), {.203125, 0., 0.});
+    const auto stationary = [&](double bow) {
+        // The same parabola with u = t*t. Its first derivative vanishes
+        // at the start, but the first displaced control has the same ray.
+        return panel(false, std::make_shared<BSplineCurve<3>>(4,
+            std::vector<double>{0., 0., 0., 0., 0., 1., 1., 1., 1., 1.},
+            std::vector<Vec3>{bottom, bottom, {.125 * bow, -.5, 0.}, {.375 * bow, 0., 0.}, top}));
+    };
+    checkSeam(graph, stationary(1.), stationary(1.25), {.203125, 0., 0.});
 }
 
 enum class InteriorTrimCut { Rational, SimpleKnot, RoundedPoles };
@@ -828,6 +843,208 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
     require(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty(),
             "wrap valido su una giunzione parziale interna a una campata Bézier");
 }
+
+
+enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces };
+
+void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot, int unrelatedCount = 0,
+                                  TrimSeamCrowd crowd = TrimSeamCrowd::Disjoint) {
+    using Coverage = detail::MappingTrimCoverage;
+    const auto carrier = [&](bool other, double shift) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i <= degree; ++i) {
+            const int j = 2 * i - degree;
+            const double perturbation = (i == 0 || i == degree) ? 0. : shift * j / 16.;
+            poles.emplace_back(j * j * j / 32768. + perturbation, j / 32., 0.);
+            if (rational) {
+                const double weight = std::abs(j) <= 2 ? .5 : 1.;
+                weights.push_back(other ? 3. * weight : weight);
+            }
+        }
+        std::vector<double> knots(2 * (degree + 1), 0.);
+        std::fill(knots.begin() + degree + 1, knots.end(), 1.);
+        if (other && insertedKnot) {
+            knots.insert(knots.begin() + degree + 1, .5);
+            poles.push_back(poles.back());
+            for (int i = degree; i > 0; --i) poles[i] = .5 * (poles[i - 1] + poles[i]);
+        }
+        return std::make_shared<BSplineCurve<3>>(degree, knots, poles, weights);
+    };
+    const auto panel = [&](bool left, double shift) {
+        const auto seam = carrier(!left, shift);
+        const Vec3 start = left ? seam->poles().front() : Vec3(0., 0., 0.);
+        const Vec3 end = seam->poles().back();
+        const double side = left ? -1. : 1.;
+        const Vec3 outerStart(side, start.y(), 0.), outerEnd(side, end.y(), 0.);
+        const std::vector<Vec3> vertices{start, end, outerStart, outerEnd};
+        std::vector<Body::BuildEdge> edges{{0, 1, seam, {left ? 0. : .5, 1.}, 0.}};
+        const auto line = [&](int a, int b) {
+            const auto &from = vertices[a], &to = vertices[b];
+            const auto direction = to - from;
+            edges.push_back({a, b, std::make_shared<Line<3>>(from, direction), {0., norm(direction)}, 0.});
+        };
+        if (left) {
+            line(1, 3);
+            line(3, 2);
+            line(2, 0);
+        } else {
+            line(0, 2);
+            line(2, 3);
+            line(3, 1);
+        }
+        Body::BuildFace face;
+        face.surface = std::make_shared<Plane>(Frame3());
+        face.loops = {{{0, left, nullptr, 0.}, {1, true, nullptr, 0.},
+                       {2, true, nullptr, 0.}, {3, true, nullptr, 0.}}};
+        auto body = Body::buildSheet(vertices, edges, {face});
+        require(computePCurves(body) == 0 && checkBody(body, {true, true}).empty(),
+                "pezza piana valida con taglio interno alla campata di grado alto");
+        return body;
+    };
+    const auto left = panel(true, 0.), right = panel(false, 0.), separated = panel(false, .125);
+    const Vec3 p = carrier(false, 0.)->point(.75), q = carrier(true, .125)->point(.75);
+    const Vec3 gap = .5 * (p + q);
+    const auto source = makePlaneSheet(Frame3({.015625, .15625, 0.}, {0., 0., 1.}, {1., 0., 0.}), .0625);
+    const auto target = [](const Body &b) { return SurfaceTargetFace{&b, b.faces().front()}; };
+    std::vector<Body> unrelated;
+    unrelated.reserve(unrelatedCount);
+    const auto line = [](Vec2 from, Vec2 to) {
+        return ProfileSegment{std::make_shared<Line<2>>(from, to - from), {0., norm(to - from)}};
+    };
+    for (int i = 0; i < unrelatedCount; ++i) {
+        if (crowd == TrimSeamCrowd::CommonEndpoints || crowd == TrimSeamCrowd::CommonTangents ||
+            crowd == TrimSeamCrowd::CommonCurvature || crowd == TrimSeamCrowd::CommonCurvatureRate ||
+            crowd == TrimSeamCrowd::CommonMidpoint || crowd == TrimSeamCrowd::CloseTraces) {
+            const bool sharedMidpoint = crowd == TrimSeamCrowd::CommonMidpoint;
+            const bool closeTraces = crowd == TrimSeamCrowd::CloseTraces;
+            const bool sharedCurvatureRate = sharedMidpoint || closeTraces || crowd == TrimSeamCrowd::CommonCurvatureRate;
+            const bool sharedCurvature = sharedCurvatureRate || crowd == TrimSeamCrowd::CommonCurvature;
+            const bool sharedTangents = sharedCurvature || crowd == TrimSeamCrowd::CommonTangents;
+            const bool left = i % 2 == 0;
+            const double bow = (left || (sharedTangents && degree != 9) ? 1. : -1.) * (i + 1) / 128.;
+            const Vec2 bottom(5., -1.), top(5., 1.);
+            const double side = left ? 4. : 6.;
+            const Vec2 a(side, -1.), b(side, 1.);
+            const bool stationary = insertedKnot && !sharedTangents;
+            const bool sharedStartTangent = sharedTangents || (degree == 12 && rational);
+            std::vector<Vec2> poles{bottom, stationary ? bottom : Vec2(5. + (sharedStartTangent ? 0. : bow), -.625),
+                {5. + bow, -.25}, {5. + bow, .25}, stationary ? top : Vec2(5. + (sharedTangents ? 0. : bow), .625), top};
+            std::vector<double> weights;
+            if (rational)
+                weights = sharedTangents && !left ? std::vector<double>{1., 1., .75, .75, 1., 1.}
+                                                  : std::vector<double>{1., .5, 1., 1., .5, 1.};
+            if (sharedCurvature) {
+                // Both endpoint two-jets have the same geometric curvature.
+                // With rational weights, scale the second offset inversely
+                // to w0*w2/w1^2. The center control independently varies D³.
+                double offset = degree == 12 ? 1. / 64. : 0.;
+                if (rational && left) offset *= .25;
+                poles = {bottom, {5., -.75}, {5. + offset, -.5}, {5. + bow, 0.},
+                         {5. + offset, .5}, {5., .75}, top};
+                if (rational)
+                    weights = left ? std::vector<double>{1., .5, 1., 1., 1., .5, 1.}
+                                   : std::vector<double>{1., 1., 1., .75, 1., 1., 1.};
+            }
+            if (sharedCurvatureRate) {
+                // With common first and last four controls and weights, the
+                // center changes the trace while preserving the endpoint three-jets.
+                const double offset = degree == 12 ? 1. / 64. : 0.;
+                poles = {bottom, {5., -.75}, {5. + offset, -.5}, {5. + offset, -.25},
+                         {5. + bow, 0.}, {5. + offset, .25}, {5. + offset, .5}, {5., .75}, top};
+                if (rational) weights = std::vector<double>{1., .5, 1., 1., left ? 1. : .75, 1., 1., .5, 1.};
+            }
+            if (sharedMidpoint) {
+                // The two middle Bernstein coefficients are equal at 1/2.
+                // Opposite perturbations preserve that point and all endpoint jets.
+                const double offset = degree == 12 ? 1. / 64. : 0.;
+                const double center = 5.125;
+                poles = {bottom, {5., -.875}, {5. + offset, -.625}, {5. + offset, -.375},
+                         {center + bow, -.125}, {center - bow, .125},
+                         {5. + offset, .375}, {5. + offset, .625}, {5., .875}, top};
+                if (rational) weights = std::vector<double>{1., .5, 1., 1., 1., 1., 1., 1., .5, 1.};
+                if (degree == 12 && rational) {
+                    // The degree-ten Bernstein terms for the perturbation
+                    // are proportional to t^4 (1-t)^4 (4t-1)(2t-1).
+                    const double amplitude = (i + 1) / 4096.;
+                    poles = {bottom, {5., -.875}, {5. + offset, -.625}, {5. + offset, -.375},
+                             {center + 6. * amplitude, -.25}, {center - 20. * amplitude, 0.},
+                             {center + 18. * amplitude, .25}, {5. + offset, .375},
+                             {5. + offset, .625}, {5., .875}, top};
+                    weights = std::vector<double>{1., .5, 1., 1., 1., 1., 1., 1., 1., .5, 1.};
+                }
+            } else if (closeTraces) {
+                // The exact midpoint ordinates agree. The transverse
+                // differences are small dyadic rationals.
+                poles[4] = {5.125 + std::ldexp(double(unrelatedCount - i), -40), 0.};
+                if (rational) weights = std::vector<double>{1., .5, 1., 1., 1., 1., 1., .5, 1.};
+            }
+            if (!left) {
+                std::reverse(poles.begin(), poles.end());
+                std::reverse(weights.begin(), weights.end());
+            }
+            std::vector<double> knots(2 * poles.size(), 0.);
+            std::fill(knots.begin() + poles.size(), knots.end(), 1.);
+            const auto arc = std::make_shared<BSplineCurve<2>>(int(poles.size()) - 1, knots, poles, weights);
+            ProfileRegion profile;
+            if (left)
+                profile.outer.segments = {line(a, bottom), {arc, {0., 1.}}, line(top, b), line(b, a)};
+            else
+                profile.outer.segments = {line(bottom, a), line(a, b), line(b, top), {arc, {0., 1.}}};
+            unrelated.push_back(planarSheet(Frame3(), {profile}));
+            continue;
+        }
+        // The small translation overlaps the control hulls of all the
+        // unrelated curved fins while keeping their exact endpoints distinct.
+        const double step = crowd == TrimSeamCrowd::Overlapping ? 1. / 512. : 2.;
+        const double x = 4. + step * i;
+        const Vec2 a(x, -1.), b(x + 1., -1.), c(x + 1., 1.), d(x, 1.);
+        const auto arc = std::make_shared<BSplineCurve<2>>(2,
+            std::vector<double>{0., 0., 0., 1., 1., 1.},
+            std::vector<Vec2>{b, {x + 1.25, 0.}, c});
+        ProfileRegion profile;
+        profile.outer.segments = {line(a, b), {arc, {0., 1.}}, line(c, d), line(d, a)};
+        unrelated.push_back(planarSheet(Frame3(), {profile}));
+    }
+    std::vector<SurfaceTargetFace> distantTargets;
+    for (const auto &body : unrelated) distantTargets.push_back(target(body));
+    const auto withDistantTargets = [&](std::vector<SurfaceTargetFace> targets, bool distantFirst) {
+        targets.insert(distantFirst ? targets.begin() : targets.end(), distantTargets.begin(), distantTargets.end());
+        return targets;
+    };
+    const auto certify = [&](std::vector<SurfaceTargetFace> targets, bool distantFirst = false) {
+        return detail::certifyMappingTrimCoverage(
+            source, withDistantTargets(std::move(targets), distantFirst), Frame3(), Frame3());
+    };
+    require(certify({target(left), target(right)}) == Coverage::Covered &&
+            certify({target(right), target(left)}, true) == Coverage::Covered &&
+            certify({target(left)}) != Coverage::Covered && certify({target(right)}) != Coverage::Covered,
+            ("copertura continua fra due pezze con trim di grado " + std::to_string(degree) +
+            (rational ? " razionale" : "") + (insertedKnot ? " con nodo inserito" : "") +
+             " con " + std::to_string(unrelatedCount) +
+             (crowd == TrimSeamCrowd::CommonMidpoint ? " appoggi con punto a metà comune" :
+              crowd == TrimSeamCrowd::CloseTraces ? " appoggi con tracce quasi coincidenti" :
+              crowd == TrimSeamCrowd::CommonCurvatureRate ? " appoggi con variazione di curvatura comune" :
+              crowd == TrimSeamCrowd::CommonCurvature ? " appoggi con curvatura comune" :
+              crowd == TrimSeamCrowd::CommonTangents ? " appoggi con tangenti comuni" :
+              crowd == TrimSeamCrowd::CommonEndpoints ? " appoggi a estremi comuni" :
+              crowd == TrimSeamCrowd::Overlapping ? " appoggi a inviluppi sovrapposti" : " appoggi distanti")).c_str());
+    const auto classify = [&](const Body &body) {
+        return classifyPointOnFace(body, body.faces().front(), gap, linearResolution());
+    };
+    require(classify(source) == PointLocation::Inside && classify(left) == PointLocation::Outside &&
+            classify(separated) == PointLocation::Outside &&
+            certify({target(left), target(separated)}) != Coverage::Covered &&
+            certify({target(separated), target(left)}, true) != Coverage::Covered,
+            "la variazione della traccia con estremi fissi lascia scoperta la sorgente");
+    if (degree == 12 && rational) {
+        const auto wrapped = wrapBodyOnFaces(
+            source, withDistantTargets({target(left), target(right)}, true), SurfaceWrapOptions());
+        require(wrapped.isSheet() && wrapped.faces().size() == 1 && checkBody(wrapped, {true, true}).empty(),
+                "wrap pubblico valido sugli appoggi razionali rifilati di grado dodici");
+    }
+}
+
 
 enum class IntervalTrimEndpoint { Saturated, SimpleKnot, ScaledWeights };
 
@@ -1769,6 +1986,45 @@ void checkContinuousSplineOpeningWithoutChordRegion() {
         require(rejected && deviation == -1., "wrap rifiuta il foro senza poligono prima di pubblicare il residuo");
     }
 
+    for (const int degree : {9, 12}) {
+        // Symmetry fixes the interior cut at (.25, .25) even for
+        // variable positive weights. The chord does not bound an area.
+        std::vector<Vec2> highPoles;
+        std::vector<double> weights;
+        for (int i = 0; i <= degree; ++i) {
+            const int j = 2 * i - degree;
+            highPoles.emplace_back(.25 + j / 64., .25 + j * (degree - std::abs(j)) / 2048.);
+            weights.push_back(std::abs(j) <= 2 ? .5 : 1.);
+        }
+        std::vector<double> knots(2 * (degree + 1), 0.);
+        std::fill(knots.begin() + degree + 1, knots.end(), 1.);
+        const auto arc = std::make_shared<BSplineCurve<2>>(degree, knots, highPoles, weights);
+        ProfileLoop hole{{{arc, {.5, 1.}}}};
+        line(hole, highPoles.back(), {.25, .25});
+        profile.holes = {hole};
+        const auto support = planarSheet(Frame3(), {profile});
+        const auto face = support.faces().front();
+        const SurfaceTargetFace target{&support, face}, plug{&complete, complete.faces().front()};
+        Vec2 gap;
+        require(checkBody(support, {true, true}).empty() &&
+                detail::certifyMappingTrimCoverage(source, {target}, Frame3(), Frame3(),
+                                                    linearResolution(), &gap) == Coverage::Uncovered &&
+                FaceParameterClassifier(support, face, linearResolution()).classify(gap) == PointLocation::Outside,
+                ("foro razionale rifilato di grado " + std::to_string(degree) + " trovato con winding").c_str());
+        require(detail::certifyMappingTrimCoverage(source, {target, plug}, Frame3(), Frame3()) == Coverage::Covered,
+                "il tappo copre l'intero foro razionale di grado alto");
+        if (degree == 12) {
+            double deviation = -1.;
+            bool rejected = false;
+            try {
+                (void)wrapBodyOnFaces(source, {target}, SurfaceWrapOptions(), nullptr, &deviation);
+            } catch (const std::domain_error &error) {
+                rejected = std::string(error.what()).find("copertura continua dei trim") != std::string::npos;
+            }
+            require(rejected && deviation == -1., "wrap rifiuta il foro di grado dodici prima del calcolo");
+        }
+    }
+
     // A clipped arc and its closing line force the winding proof to use
     // the restricted controls rather than the native carrier's full range.
     const auto arc = std::make_shared<BSplineCurve<2>>(2,
@@ -2496,6 +2752,51 @@ int main(){try{
     checkRoundedTrimEndpoint(RoundedTrimEndpoint::SimpleKnots);
     checkRoundedTrimEndpoint(RoundedTrimEndpoint::NonBinaryParameter);
     checkRoundedTrimEndpoint(RoundedTrimEndpoint::AffineDomains);
+    checkHighDegreePlanarTrimSeam(9, false, false);
+    checkHighDegreePlanarTrimSeam(10, true, false);
+    checkHighDegreePlanarTrimSeam(11, false, true);
+    checkHighDegreePlanarTrimSeam(12, true, false);
+    checkHighDegreePlanarTrimSeam(12, false, true);
+    checkHighDegreePlanarTrimSeam(9, false, false, 42);
+    checkHighDegreePlanarTrimSeam(10, true, false, 44);
+    checkHighDegreePlanarTrimSeam(11, false, true, 46);
+    checkHighDegreePlanarTrimSeam(12, true, false, 48);
+    checkHighDegreePlanarTrimSeam(12, false, true, 54);
+    checkHighDegreePlanarTrimSeam(9, false, false, 52, TrimSeamCrowd::Overlapping);
+    checkHighDegreePlanarTrimSeam(10, true, false, 53, TrimSeamCrowd::Overlapping);
+    checkHighDegreePlanarTrimSeam(11, false, true, 54, TrimSeamCrowd::Overlapping);
+    checkHighDegreePlanarTrimSeam(12, true, false, 55, TrimSeamCrowd::Overlapping);
+    checkHighDegreePlanarTrimSeam(12, false, true, 56, TrimSeamCrowd::Overlapping);
+    checkHighDegreePlanarTrimSeam(9, false, false, 40, TrimSeamCrowd::CommonEndpoints);
+    checkHighDegreePlanarTrimSeam(10, true, false, 42, TrimSeamCrowd::CommonEndpoints);
+    checkHighDegreePlanarTrimSeam(11, false, true, 44, TrimSeamCrowd::CommonEndpoints);
+    checkHighDegreePlanarTrimSeam(12, true, false, 45, TrimSeamCrowd::CommonEndpoints);
+    checkHighDegreePlanarTrimSeam(12, false, true, 46, TrimSeamCrowd::CommonEndpoints);
+    checkHighDegreePlanarTrimSeam(9, false, false, 40, TrimSeamCrowd::CommonTangents);
+    checkHighDegreePlanarTrimSeam(10, true, false, 42, TrimSeamCrowd::CommonTangents);
+    checkHighDegreePlanarTrimSeam(11, false, true, 44, TrimSeamCrowd::CommonTangents);
+    checkHighDegreePlanarTrimSeam(12, true, false, 45, TrimSeamCrowd::CommonTangents);
+    checkHighDegreePlanarTrimSeam(12, false, true, 46, TrimSeamCrowd::CommonTangents);
+    checkHighDegreePlanarTrimSeam(9, false, false, 36, TrimSeamCrowd::CommonCurvature);
+    checkHighDegreePlanarTrimSeam(10, true, false, 38, TrimSeamCrowd::CommonCurvature);
+    checkHighDegreePlanarTrimSeam(11, false, true, 40, TrimSeamCrowd::CommonCurvature);
+    checkHighDegreePlanarTrimSeam(12, true, false, 41, TrimSeamCrowd::CommonCurvature);
+    checkHighDegreePlanarTrimSeam(12, false, true, 42, TrimSeamCrowd::CommonCurvature);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::CommonCurvatureRate);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::CommonCurvatureRate);
+    checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::CommonCurvatureRate);
+    checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::CommonCurvatureRate);
+    checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::CommonCurvatureRate);
+    checkHighDegreePlanarTrimSeam(9, false, false, 26, TrimSeamCrowd::CommonMidpoint);
+    checkHighDegreePlanarTrimSeam(10, true, false, 28, TrimSeamCrowd::CommonMidpoint);
+    checkHighDegreePlanarTrimSeam(11, false, true, 30, TrimSeamCrowd::CommonMidpoint);
+    checkHighDegreePlanarTrimSeam(12, true, false, 31, TrimSeamCrowd::CommonMidpoint);
+    checkHighDegreePlanarTrimSeam(12, false, true, 32, TrimSeamCrowd::CommonMidpoint);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::CloseTraces);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::CloseTraces);
+    checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::CloseTraces);
+    checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::CloseTraces);
+    checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::CloseTraces);
     checkContinuousPartialSplineSeam();
     checkContinuousReentrantSplineSeam();
     checkContinuousSplineOpeningCoverage();

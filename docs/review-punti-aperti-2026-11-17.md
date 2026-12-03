@@ -1,6 +1,69 @@
 # Punti ancora aperti della review — 17 novembre 2026
 
-## Stato al 30 novembre 2026
+## Stato al 3 dicembre 2026
+
+**K10.6, quarti della campata e separazioni strette.** Il Wrap
+multifaccia distingue tracce che condividono il punto a metà e
+conclude separazioni che esaurivano le suddivisioni.
+[Venti configurazioni](#k106--quarti-della-campata-e-separazioni-strette).
+
+**K10.6, confronto delle tracce con stessi estremi e derivate.**
+Il certificatore può escludere una coppia quando il punto a metà
+di un rifilo cade fuori dall’intera traccia opposta.
+[Dieci configurazioni](#k106--confronto-delle-tracce-con-stessi-estremi-e-derivate).
+
+**K10.6, rifili con curvatura comune nel Wrap multifaccia.** Il
+certificatore confronta la variazione della curvatura lungo
+l’arco agli estremi regolari.
+[Dieci configurazioni](#k106--rifili-con-curvatura-comune-nel-wrap-multifaccia).
+
+**K10.6, rifili con tangenti comuni nel Wrap multifaccia.** Il
+certificatore esclude le coppie con curvatura incompatibile agli
+estremi regolari. [Dieci configurazioni](#k106--rifili-con-tangenti-comuni-nel-wrap-multifaccia).
+
+**K10.6, rifili con estremi comuni nel Wrap multifaccia.** Il
+certificatore esclude le coppie con tangenti incompatibili,
+anche quando la derivata all’estremo è nulla.
+[Configurazioni verificate](#k106--rifili-con-estremi-comuni-nel-wrap-multifaccia).
+
+**K10.6, inviluppi sovrapposti nel Wrap multifaccia.** Il confronto
+spline usa il budget aritmetico dopo aver verificato gli estremi
+opposti. Cinque giunzioni parziali passano con 52–56 appoggi dai
+rifili sovrapposti. [Dieci configurazioni](#k106--inviluppi-sovrapposti-nel-wrap-multifaccia).
+
+**K10.6, appoggi distanti nel Wrap multifaccia.** Il certificatore
+planare conserva il budget per le giunzioni effettive anche con
+54 appoggi distanti. [Dieci configurazioni](#k106--appoggi-distanti-nel-wrap-multifaccia).
+
+**K10.6, copertura continua dei trim piani.** L’estrazione delle
+campate B-spline fino al grado dodici usa il budget aritmetico del
+certificatore. Passano giunzioni parziali e fori con rifili interni.
+[Prove di copertura](#k106--copertura-continua-dei-trim-piani).
+
+**K10.6, rifili dal decimo al dodicesimo grado.** Otto geometrie
+valide sono certificate e due intrusioni respinte. La suddivisione
+esatta di Bernstein recupera un distacco quasi tangente che supera
+il budget dei resti. [Dieci casi e confronto](#k106--rifili-dal-decimo-al-dodicesimo-grado).
+
+**K10.6, rifili di grado nove e ricerca dei vuoti.** Otto geometrie
+valide sono certificate. Due intrusioni sono escluse e il Wrap
+pubblico respinge il foro che prima sfuggiva alla scansione.
+[Dieci casi e confronto](#k106--rifili-di-grado-nove-e-ricerca-dei-vuoti).
+
+**K10.6, rifili di grado otto e crescita dei resti.** Otto geometrie
+valide sono certificate e due intrusioni respinte. La prova riduce
+anche i coefficienti su più componenti quando ne verifica i rapporti
+esatti. [Dieci casi e confronto](#k106--rifili-di-grado-otto-e-crescita-dei-resti).
+
+**K10.6, molteplicità delle radici dei rifili.** Il Wrap multifaccia
+certifica otto ulteriori casi di grado sette con contatti pari
+oppure zeri agli estremi. Due intrusioni con attraversamenti interni
+sono verificate come rifiuti. [Dettagli](#k106--molteplicità-delle-radici-dei-rifili).
+
+**K10.6, dieci casi con rifili di grado sette.** Otto casi validi di
+restrizione, giunzione e fattorizzazione ora ottengono il certificato
+nel Wrap multifaccia. Due intrusioni restano escluse dalla prova.
+[Esiti](#k106--dieci-casi-sui-rifili-di-grado-sette).
 
 **Dieci punti su appoggi cubici, inversione e quadratura.** Otto
 correzioni, una verifica di rifiuto geometrico e un limite riprodotto
@@ -2216,6 +2279,703 @@ Le matrici aggiungono nove casi quartici, cinque quintici e nove restrizioni par
 La restrizione a estremi interni arriva al grado quattro e richiede coefficienti, pesi ed estremi verificabili esattamente, entro il budget. Restano aperti gli estremi non rappresentabili, le restrizioni di grado superiore, le quintiche senza un fattore quadratico al quadrato dimostrabile e i distacchi troppo piccoli per gli inviluppi disponibili quando manca un fattore esatto.
 
 Sullo stesso insieme di prove la versione precedente fallisce 72 controlli. ForgeCAD Release Linux è stato ricompilato e supera le otto suite CTest selezionate. Il runner di mapping passa 236 test. I due moduli modificati, strumentati per controllare memoria, perdite e comportamento indefinito, superano 17 prove mirate. La mappa dei sorgenti è aggiornata e sono verificate le chiamate delle operazioni modificate.
+
+### K10.6 — Rifili quintici con estremi interni
+
+La restrizione esatta di una campata ora comprende il quinto grado. La ricostruzione delle ordinate Bézier omogenee usa il denominatore comune 10 e mantiene la verifica sui coefficienti effettivamente memorizzati. Nella verifica del fattore quadratico doppio, una guardia stimava il bit meno significativo come se tutte le mantisse avessero 53 cifre significative. Questo rifiutava alcune espansioni che avevano zeri finali, fra cui i resti delle quintiche ritagliate. Quando la stima scende sotto il limite, il predicato verifica se il termine è un multiplo intero dell’unità binaria richiesta. Il limite di esponente per i prodotti resta lo stesso. [Rifili](../kernel/fk_surface_mapping_bounds.cpp) · [Predicati](../kernel/fk_predicates.cpp)
+
+Sei configurazioni, ciascuna provata nei due ordini delle facce, coprono due estremi interni, un nodo attraversato, pesi razionali, verso riflesso e una quintica il cui cofattore cambia segno fuori o dentro il tratto attivo. I cinque casi validi sono certificati e una geometria che conserva la parte intrusiva resta inconcludente. Su tutti i positivi si verifica anche il rifiuto dell’immagine spostata fuori tolleranza. Con la stessa regressione la baseline fallisce 20 controlli. Frazioni esatte verificano la rappresentabilità dei sei contorni locali, e una prova indipendente con sequenze di Sturm su 7.719 campate quartiche e 8.877 quintiche non ha rilevato falsi certificati. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Passano quattro suite su una build Linux isolata del kernel, inclusi 237 test nel runner di mapping, e 16 prove con i due moduli interessati strumentati per memoria, perdite e comportamento indefinito. Con CMake, viewport e generatore architetturale in lavorazione nell’altra chat, la verifica si è fermata al kernel isolato. Restano aperti gli estremi che richiedono coordinate non rappresentabili, i rifili parziali oltre il grado cinque e le quintiche senza un fattore dimostrabile dalle prove disponibili.
+
+### K10.6 — Cinque tangenze e un’intrusione nei rifili di grado sei
+
+Nel Wrap multifaccia la verifica del semipiano arriva al grado sei quando il residuo omogeneo è il quadrato esatto di una cubica. Il kernel ricava i coefficienti del possibile quadrato dalle quattro potenze più alte e verifica le tre identità rimanenti con espansioni esatte. Se il termine di grado sei si annulla, si applica la prova di grado inferiore. La conversione dalle ordinate di Bernstein usa un’unica ricorrenza per le differenze finite dal grado tre al sei. Anche le campate di grado sei ritagliate possono essere ristrette esattamente quando pesi e poli locali sono rappresentabili. [Predicati](../kernel/fk_predicates.cpp) · [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+Sono certificati il trim polinomiale con tre contatti, il trim con due estremi interni e un nodo attraversato, il razionale con nodo semplice, il razionale riflesso e ritagliato, e la quintica memorizzata al grado sei. L’intrusione di un foro razionale viene respinta dal comando pubblico. Tutti i casi sono esercitati con entrambi gli ordini delle facce. Nei casi validi il certificatore respinge anche lo spostamento della sorgente di un’unità all’ultima cifra binaria verso il foro e classifica come fuori tolleranza l’immagine spostata in quota. La baseline fallisce 20 controlli. Frazioni esatte verificano fattorizzazioni e dati delle campate. Il confronto indipendente con sequenze di Sturm su 4.856 campate rileva 724 certificazioni e zero falsi positivi. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Passano quattro suite Linux del kernel isolato, inclusi 238 test nel runner di mapping, e 17 prove mirate con i due moduli strumentati per memoria, perdite e comportamento indefinito. Il lavoro concorrente sul rendering ha tenuto fuori da questa verifica l’applicazione e la rigenerazione della vista architetturale condivisa. Restano aperti i rifili con estremi che richiedono coordinate non rappresentabili, i residui sestici senza una fattorizzazione dimostrabile dai predicati disponibili e i gradi superiori.
+
+### K10.6 — Rifili razionali con poli interni non rappresentabili
+
+Nel Wrap multifaccia la costruzione esatta delle campate ritagliate poteva fermarsi alla divisione omogenea di un polo interno. Per questi rifili il kernel prova ora la continuità fra campate e una direzione strettamente monotona comune con intervalli esterni. Le scatole dei poli racchiudono la curva per le verifiche di separazione, mentre i due estremi del fin sono calcolati e verificati esattamente contro i lati vicini. La prova del semipiano usa il residuo omogeneo sulle sole porzioni di campata attive. Il percorso copre i gradi fino al sei e conserva il budget e i punti di cancellazione. [Rifili](../kernel/fk_surface_mapping_bounds.cpp) · [Predicato](../kernel/fk_predicates.cpp)
+
+Sono certificati tre casi prima inconcludenti, nei due ordini delle facce: una campata razionale ritagliata, due campate con nodo interno dalla coordinata esatta 10373/10368 e le stesse campate invertite. Il foro realmente intrusivo viene respinto dal Wrap, e la prova esatta rifiuta l’intrusione di un’unità all’ultima cifra binaria. Il caso preesistente con un estremo esterno coincidente solo dopo arrotondamento resta inconcludente. La regressione precedente alla correzione fallisce 12 controlli. Confrontando 4.856 sottocampate con de Boor e sequenze di Sturm in frazioni esatte si ottengono 721 certificazioni senza falsi positivi. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Passano quattro suite Linux del kernel isolato, inclusi 239 test di mapping e 18 prove mirate con AddressSanitizer, LeakSanitizer e UndefinedBehaviorSanitizer. L’applicazione e la mappa architetturale condivisa restano fuori dalla verifica mentre prosegue il lavoro concorrente sul rendering. La prova sui rifili parziali resta da estendere alle giunzioni esterne che coincidono esattamente in coordinate razionali non rappresentabili in binary64, ai contorni privi di una direzione monotona comune e ai gradi superiori.
+
+### K10.6 — Giunzioni esatte tra tratti contigui di una spline razionale
+
+Un bordo del foro suddiviso in più fin poteva essere respinto quando il punto comune non era rappresentabile in binary64, anche se le fin erano restrizioni della stessa curva. Se la prova per singoli tratti si interrompe, il Wrap multifaccia può ora verificare insieme i tratti consecutivi della stessa spline continua. La prova richiede intervalli contigui nello stesso verso, SP-curve esatte e identità dei nodi e dei poli. I pesi di due copie possono differire per una scala comune dimostrata con prodotti esatti. Il raggruppamento riguarda soltanto la prova e funziona anche attraverso la fine del ciclo. [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+La regressione copre sei configurazioni, ciascuna provata nei due ordini delle facce. Passano la curva condivisa, le copie con pesi triplicati e una catena invertita che attraversa la prima fin del ciclo. Restano respinti il salto di un’unità all’ultima cifra binaria nel parametro, il polo alterato e il foro intrusivo. Un calcolo in frazioni conferma la coordinata esatta 10373/10368 del primo giunto e dimostra che entrambi i controesempi numerici differiscono davvero al punto di giunzione. Il kernel precedente fallisce 12 controlli sulla stessa regressione. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Passano quattro suite Linux del kernel isolato, inclusi 240 test di mapping e 19 prove mirate con i sanitizzatori. La verifica dell’app e la rigenerazione della vista architetturale condivisa restano separate dal lavoro parallelo sul rendering. Restano aperte le giunzioni tra parametrizzazioni diverse e quelle con un estremo esterno coincidente solo in coordinate omogenee.
+
+### K10.6 — Giunzioni tra parametrizzazioni affini
+
+Il Wrap multifaccia riconosce ora le restrizioni contigue di una stessa spline quando i nodi sono riparametrizzati per traslazione, riscalatura o inversione del verso. La prova confronta con prodotti incrociati esatti tutti i nodi nella corrispondenza ancorata alla giunzione. Verifica anche l’identità dei poli, la proporzionalità dei pesi e la rappresentabilità esatta dell’intervallo ricondotto alla parametrizzazione iniziale. Il rapporto fra le larghezze dei domini può quindi essere non rappresentabile, come 1/3, se i prodotti e gli estremi necessari sono esatti. [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+Sono stati verificati sei casi con entrambi gli ordini delle facce. Passano la scala tre con traslazione, la variante a parametro invertito e la catena mista attraverso l’inizio del ciclo. Restano esclusi un salto di un’unità all’ultima cifra binaria, un nodo cambiato della stessa quantità e il foro realmente intrusivo. Un calcolo in frazioni conferma l’identità delle parametrizzazioni al punto comune e la differenza dei due controesempi numerici. Il kernel precedente fallisce 12 controlli sulla stessa regressione. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Quattro dichiarazioni del modulo usavano variabili catturate da lambda dopo una scomposizione strutturata, sintassi standard dal C++20. Sono ora dichiarazioni compatibili con C++17. Clang con `-Werror=c++20-extensions` rilevava 14 errori prima della correzione e accetta entrambi i file finali. Con gli avvisi ordinari, Clang su Linux compila il sorgente precedente con 14 avvisi in C++17 e zero in C++20. Il sorgente corretto compila in C++17 senza avvisi nel modulo. Tre dichiarazioni sono attribuite a `c2f6257` e una a `fd11c13`. I due commit configurano C++17 anche su macOS e il workflow macOS usa la configurazione comune. La cronologia non indica la piattaforma di sviluppo e la verifica non include una compilazione AppleClang.
+
+Passano quattro suite Linux del kernel isolato, inclusi 241 test di mapping e 20 verifiche mirate con i sanitizzatori. La verifica dell’app e la rigenerazione della vista architetturale condivisa restano separate dal lavoro parallelo sul rendering. Restano aperte le giunzioni tra curve con nodi inseriti, gradi diversi o corrispondenza non affine, oltre agli estremi esterni che richiedono una prova omogenea.
+
+### K10.6 — Giunzioni con nodi aggiuntivi o grado diverso
+
+Il Wrap multifaccia può unire due restrizioni della stessa curva anche se le loro spline hanno gradi o numeri di poli diversi. Dopo aver verificato la corrispondenza affine del parametro, suddivide il tratto da sostituire usando i nodi di entrambe le spline. Su ogni campata confronta le coordinate omogenee con le identità (X_A W_B = X_B W_A) e (Y_A W_B = Y_B W_A). I coefficienti sono ricavati dalle spline memorizzate, con calcoli esatti. La prova riguarda il tratto percorso e può trattare la seconda spline in verso inverso. La prova è limitata al grado sei e al budget esistente. [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+Sono stati verificati dieci casi in entrambi gli ordini delle facce.
+
+1. Inserimento di un nodo semplice.
+2. Partizione con due nodi aggiuntivi.
+3. Elevazione dal grado quattro al cinque con un denominatore razionale diverso.
+4. Elevazione al grado sei insieme a una suddivisione in campate.
+5. Suddivisione con traslazione e scala del parametro.
+6. Suddivisione con inversione del parametro attraverso l’inizio del ciclo.
+7. Polo alterato nella prima campata percorsa, con rifiuto.
+8. Prima campata identica e polo alterato nella seconda, con rifiuto.
+9. Polo alterato fuori dal tratto percorso, con certificazione.
+10. Foro che invade l’impronta, con rifiuto anche dal comando Wrap.
+
+Il sorgente precedente fallisce 28 controlli. La prova indipendente in frazioni conferma l’identità delle sei rappresentazioni su ogni intervallo comune, il giunto di ordinata esatta 188683/163840 e la distinzione tra modifiche attive e inattive. Passano quattro suite Linux del kernel isolato, inclusi 242 test di mapping e 21 verifiche con i sanitizzatori. Entrambi i file passano il controllo rigoroso C++17 con Clang. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Restano aperte le riparametrizzazioni non affini, le giunzioni con uguale grado e numero di poli che richiedono un confronto tra basi diverse, le celle che richiedono coefficienti non rappresentabili e gli estremi esterni da confrontare in coordinate omogenee. La verifica dell’app e la rigenerazione della vista architetturale condivisa restano separate dal lavoro parallelo sul rendering.
+
+### K10.6 — Giunzioni fra spline con basi diverse a parità di grado e poli
+
+Il Wrap multifaccia confronta ora anche spline con lo stesso grado e numero di poli quando nodi, pesi o poli memorizzati non dimostrano l’identità direttamente. La prova passa sui tratti attivi, separati dai nodi di entrambe le rappresentazioni. Se i coefficienti in potenze richiedono un’operazione arrotondata, il kernel elimina i denominatori durante de Boor e confronta i prodotti in forma di Bernstein con espansioni esatte. Il fattore omogeneo positivo è comune a tutti i coefficienti di ciascuna curva. Il verso della campata resta parte del confronto. La prova rimane limitata al grado sei, alle guardie di esponente e al budget esistente. [Predicato](../kernel/fk_predicates.cpp) · [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+Sono stati verificati dieci casi con entrambi gli ordini delle facce.
+
+1. Un nodo a metà del dominio contro un nodo a tre quarti.
+2. Un nodo a un quarto contro un nodo a metà, con la rappresentazione opposta come riferimento.
+3. Basi di grado sei con lo stesso numero di poli e nodi in posizioni diverse.
+4. Due suddivisioni distinte con tre nodi nell’unione delle partizioni.
+5. Basi diverse con traslazione e scala del parametro.
+6. Basi diverse con parametro invertito attraverso l’inizio del ciclo.
+7. Polo alterato nella prima campata attiva, con rifiuto.
+8. Prima campata identica e polo alterato nella successiva, con rifiuto.
+9. Polo alterato fuori dal tratto percorso, con certificazione.
+10. Foro intrusivo, con rifiuto anche dal comando Wrap.
+
+Il sorgente precedente fallisce 28 controlli. La prova indipendente con frazioni esatte confronta 1.631 campate. Le 928 coppie equivalenti sono certificate e le 703 coppie perturbate sono respinte. Passano quattro suite Linux del kernel isolato, inclusi 243 test di mapping e 22 verifiche con i sanitizzatori. Il controllo rigoroso C++17 con Clang passa sui file modificati. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Restano aperte le riparametrizzazioni non affini, le corrispondenze fra nodi che non si possono esprimere negli intervalli richiesti dal confronto e le giunzioni esterne da provare in coordinate omogenee. La verifica dell’app e la rigenerazione della vista architetturale condivisa restano separate dal lavoro parallelo sul rendering.
+
+### K10.6 — Giunzioni rettilinee con parametro non affine
+
+Il Wrap multifaccia riconosce sequenze di tratti rettilinei descritti da spline razionali con parametrizzazioni diverse. Quando il confronto delle curve parametrizzate non risolve il bordo, verifica i giunti con prodotti incrociati esatti fra coordinate omogenee. Per ciascuna campata attiva controlla anche la collinearità e l’ordine stretto dei controlli di Bernstein nella direzione del segmento. La prova può così usare la corda fra gli estremi rappresentabili, senza modificare le fin o la topologia del modello. Il percorso copre spline fino al grado sei e usa il budget del certificatore. [Predicato](../kernel/fk_predicates.cpp) · [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+Sono stati verificati dieci casi con entrambi gli ordini delle facce.
+
+1. Due spline lineari razionali con trasformazioni di Möbius diverse.
+2. Due rappresentazioni con gradi due e sei.
+3. Un segmento attivo che attraversa un nodo semplice.
+4. Verso invertito con giunto all’inizio del ciclo.
+5. Traslazione e scala del dominio di una delle due curve.
+6. Tre tratti consecutivi con entrambi i giunti non rappresentabili.
+7. Salto di un’unità all’ultima cifra binaria del parametro, con rifiuto.
+8. Tratto piegato con gli stessi estremi esatti, con rifiuto.
+9. Ritorno all’indietro lungo la retta, con rifiuto.
+10. Foro intrusivo, con rifiuto anche dal comando Wrap.
+
+Il sorgente precedente fallisce 24 controlli. La verifica indipendente in frazioni conferma i giunti esatti `(57/160, 347/320)` e `(291/544, 1277/1088)`. Conferma anche che i controesempi con salto, piega o ritorno sono distinzioni esatte. Passano quattro suite Linux del kernel isolato, inclusi 244 test di mapping e 23 verifiche con i sanitizzatori. Il controllo rigoroso C++17 con Clang passa sui file modificati. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Restano aperte le riparametrizzazioni non affini su tracce curve, le catene senza estremi esterni rappresentabili e le giunzioni che richiedono un certificato di monotonia più generale. La verifica dell’app e la rigenerazione della vista architetturale condivisa restano separate dal lavoro parallelo sul rendering.
+
+### K10.6 — Giunzioni curve con riparametrizzazione di Möbius
+
+Il Wrap multifaccia riconosce le restrizioni contigue di una stessa curva anche quando le spline razionali a campata singola la percorrono con trasformazioni di Möbius diverse. Verifica la progressione geometrica dei pesi e confronta i polinomi Bézier cartesiani per identità di coefficienti, anche a gradi diversi. I rapporti dei parametri al giunto si confrontano per prodotti incrociati esatti. Il tratto viene esteso solo quando si ricava esattamente il nuovo estremo nella parametrizzazione scelta. La prova lavora fino al grado sei, con arrotondamento al più vicino e nei limiti del budget. [Rifili](../kernel/fk_surface_mapping_bounds.cpp)
+
+Sono stati verificati dieci casi con entrambi gli ordini delle facce.
+
+1. Due quadratiche razionali con tangenza esatta all’impronta.
+2. Una quartica e una quadratica.
+3. Una quadratica e una sestica.
+4. Una sestica e una quartica.
+5. Verso invertito con giunto all’inizio del ciclo.
+6. Dominio di una curva traslato e riscalato.
+7. Tre tratti con giunti ai parametri canonici `2/5` e `14/17`.
+8. Salto di un’unità all’ultima cifra binaria del parametro, con rifiuto.
+9. Controlli alterati nel tratto attivo a parità di estremi, con rifiuto.
+10. Foro intrusivo, con rifiuto anche dal comando Wrap.
+
+Il sorgente precedente fallisce 28 controlli. La verifica indipendente in frazioni conferma i due giunti, l’estensione intermedia a `1/8` in un’altra rappresentazione e la differenza effettiva dei controesempi con salto o controlli alterati. Passano quattro suite Linux del kernel isolato, inclusi 245 test di mapping e 24 verifiche con i sanitizzatori. Il controllo rigoroso C++17 con Clang passa sui file modificati. [Prove](../kernel/tests/test_mapping_global_validation.cpp)
+
+Restano aperte le curve razionali con pesi privi della progressione richiesta, le tracce su più campate e le estensioni per cui l’intervallo nativo non si può rappresentare esattamente. La verifica dell’app e la rigenerazione della vista architetturale condivisa restano separate dal lavoro parallelo sul rendering.
+
+### K10.6 — Contatti con rifili di grado sette
+
+Prima della correzione, quattro fori validi restituiscono Unsupported
+nella prova continua. I sedici controlli falliti riguardano il
+certificato del risultato e il rifiuto dell'immagine traslata nei
+due ordini degli appoggi. Il Wrap pubblico costruisce già la lamina
+nei casi validi.
+
+Il certificatore ora usa i coefficienti omogenei della campata al
+settimo grado. Se il coefficiente più alto è esattamente nullo,
+riusa la prova del sestico. Se un estremo è esattamente sul limite
+dell'impronta, divide il numeratore per il fattore parametrico
+dell'estremo. Inverte il parametro per trattare nello stesso modo
+l'estremo finale. Il sestico residuo deve avere segno dimostrabile
+sulla campata chiusa. Il budget resta quello della prova esistente.
+
+Passano quattro configurazioni positive, fra cui il verso riflesso,
+la curva razionale e il sestico elevato di grado. L'intrusione
+geometrica e quella di un ULP sul polo interno restano escluse dalla
+prova. La seconda conserva esattamente il contatto all'estremo.
+Ciascun caso è verificato nei due ordini. Confermati con frazioni
+esatte gli oracoli della fattorizzazione, dell'elevazione e del segno
+negativo in mezzeria con il polo perturbato. Le restrizioni parziali
+di grado sette e i cofattori generici restano aperti.
+
+Build Linux Release completa. Passano il runner globale (246/246),
+la suite UV (21/21) e la suite del comando Wrap. [Predicato](../kernel/fk_predicates.cpp) ·
+[Inviluppi](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Regressione](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Dieci casi sui rifili di grado sette
+
+Sono stati esercitati dieci casi in entrambi gli ordini degli appoggi.
+
+1. Rifilo polinomiale con un estremo iniziale sul limite e un estremo interno. Certificato.
+2. Rifilo riflesso con il contatto all’estremo finale. Certificato.
+3. Rifilo con entrambi gli estremi interni e tre contatti tangenti. Certificato anche usando la campata nativa.
+4. Rifilo razionale con riparametrizzazione di Möbius e dominio parziale. Certificato.
+5. Rifilo a due campate con nodo semplice e grado effettivo sei. Certificato.
+6. Giunzione non rappresentabile in cartesiane fra un rifilo razionale e un suo raffinamento esatto. Certificata con il confronto omogeneo.
+7. Quadrato di una cubica moltiplicato per un fattore affine strettamente positivo. Certificato.
+8. Stesso tipo di fattorizzazione con una restrizione che esclude il tratto in cui il cofattore diventa negativo. Certificata.
+9. Restrizione più ampia che include il tratto a cofattore negativo. Prova rifiutata.
+10. Intrusione di un ULP su un polo, con il contatto all’estremo conservato. Prova rifiutata.
+
+Si conserva il collegamento al tratto nativo anche quando la restrizione
+è rappresentabile esattamente con poli locali. Se la prova sulla
+restrizione è inconcludente, quella sulla campata nativa è sufficiente
+a certificare il sottointervallo. Entrambi i tentativi sono conteggiati
+nel budget esistente. Alle giunzioni si verifica la rappresentazione
+con meno poli prima di usarla. Il controllo dei cofattori affini
+riusa i resti senza divisione del quintico e verifica esattamente
+l’identità dei coefficienti. Le riscalature binarie dei resti e del
+quadrato conservano un margine esplicito sugli esponenti.
+
+Nei casi validi si verifica anche il rifiuto dell’immagine traslata
+oltre tolleranza e della sorgente spostata di un ULP verso il foro.
+Il caso di un ULP sul polo è verificato a livello di certificatore,
+sotto la tolleranza del comando pubblico. Resta aperto il segno dei
+polinomi generici di settimo grado fuori da queste fattorizzazioni o
+dagli intervalli dimostrabili nel budget.
+
+Con i due moduli precedenti, i campioni finali riproducono 32
+controlli falliti sugli otto casi validi. Passano tutte le quattro
+suite selezionate in Linux Release. Il runner globale passa 248/248
+casi. Le identità dei campioni, il raffinamento e l’intrusione di un
+ULP sono stati controllati anche con frazioni esatte. I due moduli
+modificati passano 27 prove sui fori con AddressSanitizer,
+LeakSanitizer e UBSan. La mappa architetturale locale è aggiornata.
+[Predicati](../kernel/fk_predicates.cpp) ·
+[Inviluppi](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Regressioni](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Molteplicità delle radici dei rifili
+
+Dieci configurazioni passano nei due ordini degli appoggi.
+
+1. Due tangenze irrazionali con cofattore cubico positivo.
+2. Lo stesso profilo come razionale riflesso con pesi variabili.
+3. Contatto di ordine quattro con cofattore cubico.
+4. Contatto di ordine sei con cofattore affine.
+5. Zero all’estremo finale e tangenza interna.
+6. Zeri ai due estremi e tangenza interna.
+7. Sestico privo di fattorizzazione come quadrato, memorizzato al grado sette.
+8. Contatto di ordine quattro su due campate con entrambi gli estremi rifilati.
+9. Rifiuto di un’intrusione fra due radici semplici con tangenza interna separata.
+10. Rifiuto di un’intrusione fra una radice tripla e una semplice.
+
+La nuova prova usa resti di Sturm a scala positiva e i segni
+unilateri alle estremità. Ogni catena conta le radici distinte
+nell’intervallo aperto e termina nel massimo comune divisore con
+la derivata. La somma alternata di questi conteggi distingue i
+contatti di ordine pari dagli attraversamenti. Il segno positivo
+dall’interno agli estremi e l’assenza di radici interne di ordine
+dispari certificano il semipiano chiuso. L’eliminazione di un
+fattore intero comune riduce la crescita dei resti quando tutti i
+coefficienti sono esattamente rappresentabili sulla stessa scala.
+I casi troppo estesi per il limite degli esponenti rimangono
+inconcludenti. Il grado massimo resta sette.
+
+Il kernel precedente riproduce 32 controlli falliti sugli otto casi
+validi. Ogni positivo conserva il rifiuto della sorgente spostata
+verso il foro di un ULP e dell’immagine spostata fuori tolleranza.
+Un oracolo indipendente con frazioni esatte e decomposizione in
+fattori a radici semplici trova 3.370 campane valide su 7.500.
+Sul medesimo campione il predicato esatto passa da 723 a 1.763
+certificazioni, senza falsi certificati o certificazioni perse.
+Sono passate quattro suite del kernel in Linux Release, fra cui il
+runner globale con 249 casi. Il modulo dei predicati ha superato 28
+prove sui fori con AddressSanitizer, LeakSanitizer e UBSan. Mappa
+architetturale locale aggiornata e verificata.
+[Predicati](../kernel/fk_predicates.cpp) ·
+[Regressioni](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Rifili di grado otto e crescita dei resti
+
+Dieci configurazioni sono esercitate nei due ordini degli appoggi.
+
+1. Rifilo polinomiale con due tangenze irrazionali e cofattore quartico.
+2. Rifilo razionale riflesso con le stesse due tangenze.
+3. Contatto di ordine quattro con cofattore quartico.
+4. Contatto di ordine otto.
+5. Zeri ai due estremi con tangenza interna.
+6. Rifilo su due campate con un nodo semplice e due estremi interni.
+7. Settimo grado effettivo nella rappresentazione di grado otto.
+8. Rifilo con peso comune a significando lungo e coefficienti omogenei su più componenti.
+9. Rifiuto del tratto intrusivo fra due radici di ordine dispari.
+10. Rifiuto dell’intrusione di un ULP su un polo.
+
+L’estrazione delle restrizioni, il confronto delle tracce e il
+certificato di Sturm arrivano al grado otto. Per contenere la
+crescita dei resti, le frazioni continue propongono rapporti fra
+coefficienti omogenei. Si sostituiscono le espansioni solo se tutti
+i prodotti incrociati coincidono esattamente e il denominatore
+comune non supera 2²². Se la ricostruzione fallisce,
+si continua con le espansioni esatte entro il limite esistente.
+I gradi superiori e i casi oltre i limiti aritmetici rimangono
+inconcludenti.
+
+La baseline riproduce 32 controlli falliti sugli otto casi validi.
+I casi certificati rifiutano anche l’immagine spostata fuori
+tolleranza e l’impronta spostata verso il foro di un ULP. L’oracolo
+a frazioni esatte confronta 9.000 campane, 4.500 per grado.
+Sul settimo grado le certificazioni salgono da 1.000 a 1.091.
+All’ottavo grado, il solo aumento del limite ne ottiene 635,
+che salgono a 976 con la riduzione dei resti. Nel campione non
+si osservano certificazioni errate o perse. Il caso con peso a
+significando lungo richiede questa riduzione anche quando il limite
+di grado è già otto.
+
+Quattro suite del kernel passano in Linux Release. Il runner globale
+passa 250/250 casi. I due moduli modificati passano 29 prove sui fori
+con AddressSanitizer, LeakSanitizer e UBSan. Mappa architetturale
+locale aggiornata e verificata.
+
+[Predicati](../kernel/fk_predicates.cpp) ·
+[Inviluppi](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Regressioni](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Rifili di grado nove e ricerca dei vuoti
+
+Dieci configurazioni sono esercitate nei due ordini degli appoggi.
+
+1. Rifilo polinomiale con due tangenze irrazionali e cofattore di quinto grado.
+2. Rifilo razionale riflesso con pesi geometrici e le stesse tangenze.
+3. Contatto all’estremo finale con due tangenze interne.
+4. Contatti a entrambi gli estremi con tangenza interna.
+5. Tangenza di ordine otto con cofattore affine.
+6. Rifilo su due campate con nodo semplice e due estremi interni.
+7. Ottavo grado effettivo nella rappresentazione di grado nove.
+8. Rifilo con peso comune a significando lungo.
+9. Rifiuto del foro con attraversamento dell’impronta fra due zeri interni, anche nel comando pubblico.
+10. Rifiuto di un’intrusione di un ULP a livello di certificatore.
+
+La prova rimuove i fattori esatti agli estremi prima di contare le
+radici interne, poiché questi fattori sono positivi nell’intervallo
+aperto. Nei resti completi tenta la riduzione del contenuto prima
+di applicare il limite di esponente sul prodotto fra coefficienti.
+Per una Bézier razionale intera con pesi geometrici, la trasformazione
+di Möbius è biunivoca e il segno si prova sui poli cartesiani con
+pesi unitari. Il controllo esatto della progressione è condiviso con
+il confronto delle tracce alle giunzioni. La scansione pubblica dei
+vuoti usa il limite di grado dello stesso certificatore e mantiene
+i limiti di lavoro esistenti.
+
+La baseline aveva 34 controlli falliti, fra cui il rifiuto del foro
+nel Wrap pubblico in entrambi gli ordini. I casi validi continuano a
+rifiutare l’immagine spostata fuori tolleranza e l’impronta spostata
+verso il foro di un ULP. Su 12.000 campane confrontate con un oracolo
+a frazioni esatte non risultano certificazioni errate o perse. Nei
+4.000 casi di grado nove, il solo aumento del limite certifica
+1.223 campane e la versione completa arriva a 1.340. Restano aperti
+i gradi superiori e i casi oltre il budget aritmetico.
+
+Passano quattro suite del kernel in Linux Release. Il runner globale
+passa 251/251 casi e i tre moduli modificati superano 30 prove sui
+fori con AddressSanitizer, LeakSanitizer e UBSan.
+
+[Predicati](../kernel/fk_predicates.cpp) ·
+[Inviluppi](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Ricerca dei vuoti](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Rifili dal decimo al dodicesimo grado
+
+Dieci configurazioni sono esercitate nei due ordini degli appoggi.
+
+1. Rifilo di grado dieci con tangenza doppia e cofattore di grado otto.
+2. Lo stesso profilo come razionale riflesso con pesi geometrici.
+3. Rifilo di grado dieci su due campate con un nodo semplice e due estremi interni.
+4. Rifilo di grado undici con contatti ai due estremi e una tangenza di ordine otto.
+5. Grado nove effettivo nella rappresentazione di grado undici.
+6. Tangenza di ordine dodici.
+7. Tangenza di ordine dodici su rifilo razionale riflesso.
+8. Rifilo di grado dodici con distacco positivo di 2⁻⁴⁴ nella carta.
+9. Rifiuto del foro di grado undici che attraversa l’impronta, anche nel comando pubblico.
+10. Rifiuto dell’intrusione di un ULP su un polo di grado dodici.
+
+Il limite raggiunge il grado dodici, quello già previsto per il
+blossom omogeneo. L’estrazione delle restrizioni, il confronto delle
+tracce e la ricerca pubblica dei vuoti adottano lo stesso limite.
+La nuova prova controlla il segno con suddivisioni esatte di Bernstein
+a metà campata su un massimo di 16 nodi e quattro livelli. Se la
+suddivisione resta inconcludente, si usa Sturm con i limiti aritmetici
+esistenti. Nel caso 8 il solo aumento del grado lascia inconcludente
+il predicato esatto, mentre le sottocampate dimostrano il distacco.
+
+Su 9.000 campane confrontate con un oracolo a frazioni esatte il solo
+aumento del limite certifica 3.828 casi. Con la suddivisione esatta
+si arriva a 5.107, senza perdere certificazioni né produrre falsi
+certificati nel campione. Restano aperti i gradi oltre il limite
+del blossom e le geometrie che superano il budget aritmetico.
+
+Passano quattro suite del kernel in Linux Release. Il runner globale
+passa 252/252 casi. I tre moduli strumentati superano 31 prove sui
+fori con AddressSanitizer, LeakSanitizer e UBSan. Mappa
+architetturale locale aggiornata e verificata.
+
+[Predicati](../kernel/fk_predicates.cpp) ·
+[Inviluppi](../kernel/fk_surface_mapping_bounds.cpp) ·
+[Ricerca dei vuoti](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_mapping_global_validation.cpp).
+
+### K10.6 — Copertura continua dei trim piani
+
+Il certificatore planare aveva ancora un limite di nove poli per
+l’estrazione del trim. La scansione di fin e poli condivideva le
+512 unità con l’estrazione delle campate, che già da dieci poli ne
+richiede 1.000. La regressione con una giunzione rifilata di grado
+nove riproduce il risultato inconcludente prima della correzione.
+
+Estrazione, confronto omogeneo e winding condividono il limite
+impiegato dal predicato esatto, pari a dodici. La scansione di fin
+e poli mantiene il cap di 512 unità. L’estrazione addebita il lavoro
+aritmetico alla prova di copertura, che dispone di 65.536 unità.
+La verifica indipendente degli estremi e i limiti delle prove di
+tangenza a fattori ripetuti restano in vigore.
+
+Le dieci configurazioni di giunzione combinano cinque basi con una
+traccia coincidente e una fessura a estremi comuni per ciascuna.
+
+| Grado | Base della giunzione |
+| --- | --- |
+| 9 | Polinomiale |
+| 10 | Razionale, fattore comune fra i pesi |
+| 11 | Polinomiale, nodo semplice inserito |
+| 12 | Razionale, fattore comune fra i pesi |
+| 12 | Polinomiale, nodo semplice inserito |
+
+La copertura vale nei due ordini degli appoggi. I punti di prova
+delle fessure sono interni alla sorgente e fuori da entrambi gli
+appoggi. Due fori razionali di grado nove e dodici, delimitati da
+un arco rifilato e dalla sua corda, sono identificati dal winding.
+Un appoggio supplementare che li riempie certifica la copertura.
+Il Wrap pubblico emette una pezza valida sugli appoggi razionali
+di grado dodici e segnala il foro dello stesso grado prima di
+pubblicare il residuo.
+
+Passano sei suite del kernel in Linux Release. Il runner di
+Wrap passa anche con il modulo del certificatore strumentato
+con AddressSanitizer, LeakSanitizer e UBSan. Mappa architetturale
+locale aggiornata e verificata.
+
+Restano aperti i gradi oltre il limite del blossom e i casi che
+esauriscono il budget aritmetico.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Appoggi distanti nel Wrap multifaccia
+
+Il caso di grado nove con 42 appoggi distanti restituiva copertura
+inconcludente. Il confronto delle coppie di rifili esauriva il budget
+aritmetico prima di allineare la campata condivisa.
+
+Il certificatore raccoglie gli inviluppi chiusi dai poli nativi o dai
+poli rifilati racchiusi in intervalli. I pesi positivi garantiscono
+l’inclusione della curva nell’inviluppo. Solo le coppie che possono
+incontrarsi passano alla verifica geometrica. Lo stesso elenco guida
+il confronto diretto, la suddivisione e l’allineamento dei rifili.
+La scansione topologica limita il numero di inviluppi.
+
+| Grado | Base | Appoggi distanti |
+| --- | --- | ---: |
+| 9 | Polinomiale | 42 |
+| 10 | Razionale | 44 |
+| 11 | Polinomiale con nodo semplice | 46 |
+| 12 | Razionale | 48 |
+| 12 | Polinomiale con nodo semplice | 54 |
+
+Per ogni riga la giunzione valida certifica la copertura. Nella
+variante con fessura a estremi comuni, il punto di prova cade fuori
+da entrambi gli appoggi attivi e la copertura resta non certificata.
+Le prove invertono
+l’ordine dei due appoggi attivi e spostano gli appoggi distanti
+dall’inizio alla fine dell’elenco. Nel caso da 56 appoggi complessivi
+gli inviluppi lasciano una coppia candidata su 1.540. Il comando
+Wrap pubblico produce una faccia valida nel caso razionale di
+grado dodici con 48 appoggi distanti selezionati.
+
+Passano sei suite del kernel in Linux Release. Il runner globale
+passa 252/252 casi. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperti i gruppi densi con inviluppi sovrapposti che superano il
+budget e i rifili oltre il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Inviluppi sovrapposti nel Wrap multifaccia
+
+I rifili degli appoggi aggiuntivi hanno inviluppi sovrapposti e
+estremi distinti. La prova prima consumava il budget sulle coppie
+di fin anche quando falliva la verifica degli estremi. Il confronto
+addebita il costo dei poli dopo aver accertato che entrambe le fin
+sono spline e che gli estremi corrispondono in ordine inverso.
+La prova successiva verifica l’identità della traccia, anche quando
+gli stessi estremi delimitano curve diverse.
+
+| Grado | Base della giunzione | Appoggi aggiuntivi |
+| --- | --- | ---: |
+| 9 | Polinomiale | 52 |
+| 10 | Razionale | 53 |
+| 11 | Polinomiale con nodo semplice | 54 |
+| 12 | Razionale | 55 |
+| 12 | Polinomiale con nodo semplice | 56 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo, nei due ordini degli appoggi. Le cinque
+varianti con fessura a estremi comuni restano senza certificato.
+Il comando pubblico produce una faccia valida nel caso razionale di
+grado dodici con 55 appoggi aggiuntivi.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperti i gruppi numerosi con molti estremi coincidenti e
+tracce distinte, oltre ai rifili sopra il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Rifili con estremi comuni nel Wrap multifaccia
+
+I rifili degli appoggi aggiuntivi condividono gli estremi in ordine
+inverso, ma seguono archi diversi. Prima delle verifiche omogenee,
+il certificatore calcola la direzione del primo polo cartesiano
+distinto dall’estremo. Con pesi positivi questa è la direzione
+limite della curva anche se la derivata all’estremo è nulla.
+
+La coppia viene esclusa se l’intervallo del determinante delle due
+direzioni è distinto da zero. Per i poli dei rifili estratti si
+usano gli inviluppi cartesiani. Le direzioni compatibili o
+inconcludenti passano alla prova di identità della traccia.
+
+| Grado | Base della giunzione | Appoggi aggiuntivi |
+| --- | --- | ---: |
+| 9 | Polinomiale | 40 |
+| 10 | Razionale | 42 |
+| 11 | Polinomiale con nodo semplice | 44 |
+| 12 | Razionale | 45 |
+| 12 | Polinomiale con nodo semplice | 46 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo, nei due ordini degli appoggi. Le cinque
+varianti con fessura a estremi comuni restano senza certificato.
+Gli appoggi aggiuntivi includono archi a pesi variabili, derivate
+nulle agli estremi e una tangente comune a uno dei due estremi. Il
+Wrap pubblico produce una faccia valida nel caso razionale di grado
+dodici con 45 appoggi aggiuntivi. Una riparametrizzazione quadratica
+con velocità iniziale nulla conserva inoltre la giunzione esatta.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperti i gruppi numerosi con gli stessi estremi e tangenti
+compatibili, oltre ai rifili sopra il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Rifili con tangenti comuni nel Wrap multifaccia
+
+I rifili degli appoggi aggiuntivi condividono estremi e direzioni
+tangenti, con curvature di segno opposto oppure dello stesso segno
+e modulo diverso. Prima del confronto omogeneo, il certificatore
+misura la curvatura orientata verso l’interno di ciascuna campata
+Bézier. Il confronto include i pesi razionali e gli inviluppi
+cartesiani dei poli estratti. Quando i due intervalli sono disgiunti
+si può escludere la coppia. Gli estremi stazionari e gli intervalli
+inconcludenti conservano la prova di coincidenza precedente.
+
+| Grado | Base della giunzione | Appoggi aggiuntivi |
+| --- | --- | ---: |
+| 9 | Polinomiale | 40 |
+| 10 | Razionale | 42 |
+| 11 | Polinomiale con nodo semplice | 44 |
+| 12 | Razionale | 45 |
+| 12 | Polinomiale con nodo semplice | 46 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo, nei due ordini degli appoggi. Le cinque
+varianti con fessura a estremi comuni restano senza certificato.
+Il comando pubblico produce una faccia valida nel caso razionale
+di grado dodici con 45 appoggi aggiuntivi.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperti i gruppi numerosi con gli stessi estremi e intervalli
+di curvatura sovrapposti, oltre ai rifili sopra il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Rifili con curvatura comune nel Wrap multifaccia
+
+I rifili degli appoggi aggiuntivi condividono estremi, direzioni
+tangenti e curvatura. La variazione della curvatura lungo l’arco
+distingue le loro tracce. Il certificatore la racchiude in un
+intervallo usando i primi quattro poli e i pesi della campata Bézier
+regolare. Con intervalli disgiunti esclude la coppia prima della
+prova completa. Le campate di grado inferiore a tre, gli estremi
+stazionari e gli intervalli sovrapposti seguono la prova di
+coincidenza. La formula ridotta coincide con la valutazione diretta
+delle prime tre derivate razionali in 1.496 confronti a frazioni esatte.
+
+| Grado | Base della giunzione | Appoggi aggiuntivi |
+| --- | --- | ---: |
+| 9 | Polinomiale | 36 |
+| 10 | Razionale | 38 |
+| 11 | Polinomiale con nodo semplice | 40 |
+| 12 | Razionale | 41 |
+| 12 | Polinomiale con nodo semplice | 42 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo, nei due ordini degli appoggi. Le cinque
+varianti con fessura a estremi comuni restano senza certificato.
+Il comando pubblico produce una faccia valida nel caso razionale
+di grado dodici con 41 appoggi aggiuntivi nel runner mirato.
+
+Dopo il riavvio passano sei suite del kernel in Linux Release,
+compresa la regressione cubica razionale con riparametrizzazione
+proiettiva. Il runner globale passa 252/252 casi. La suite Wrap
+passa anche con AddressSanitizer, LeakSanitizer e UBSan sul
+certificatore modificato. La mappa architetturale locale è
+aggiornata e verificata dopo l’analisi incrementale di 18 unità.
+
+Restano aperti i gruppi numerosi con gli stessi estremi e intervalli
+sovrapposti anche per la variazione di curvatura, oltre ai rifili
+sopra il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Confronto delle tracce con stessi estremi e derivate
+
+Gli appoggi aggiuntivi condividono estremi, direzioni tangenti,
+curvatura e variazione di curvatura. Il controllo usa un inviluppo
+del punto a metà di una campata Bézier e prova che l’intera campata
+opposta evita quell’inviluppo. Lo fa verificando il segno dei
+numeratori omogenei lungo almeno una coordinata su ogni sottocampata.
+La suddivisione riusa de Casteljau e si ferma dopo un massimo di
+dodici suddivisioni per confronto.
+
+Il controllo certifica soltanto l’esclusione di una coppia.
+L’identità della traccia continua a richiedere la prova completa.
+Il punto può avere un parametro diverso lungo la curva opposta,
+come nelle riparametrizzazioni proiettive e non affini già coperte
+dalle regressioni. Il limite di scansione topologica resta di 512
+unità, ed è distinto dal limite del confronto geometrico.
+
+| Grado | Base della giunzione | Appoggi aggiuntivi |
+| --- | --- | ---: |
+| 9 | Polinomiale | 28 |
+| 10 | Razionale | 30 |
+| 11 | Polinomiale con nodo semplice | 32 |
+| 12 | Razionale | 34 |
+| 12 | Polinomiale con nodo semplice | 35 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo, nei due ordini degli appoggi. Le cinque
+varianti con fessura a estremi comuni restano senza certificato.
+Il comando pubblico produce una faccia valida nel caso razionale
+di grado dodici con 34 appoggi aggiuntivi.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperte le tracce distinte che attraversano l’inviluppo
+del punto a metà o richiedono più suddivisioni e i rifili oltre
+il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Quarti della campata e separazioni strette
+
+Nella prima serie, i rifili degli appoggi aggiuntivi condividono i
+contatti agli estremi e il punto a metà. Il confronto verifica anche
+i punti a un quarto e a tre quarti del parametro. Un caso razionale
+condivide sia la metà sia un quarto, con tracce distinte al terzo
+punto. Ogni tentativo verifica l’intera traccia opposta con un
+massimo di dodici suddivisioni.
+
+Nella seconda serie, le tracce quasi coincidenti hanno scarti
+nei poli centrali a incrementi di 2⁻⁴⁰ mm. Dopo la suddivisione,
+una coordinata può toccare la finestra del testimone all’estremo
+della sottocampata. Un segno debole su tutti i poli e stretto su
+almeno uno esclude il contatto nell’intervallo aperto. I due
+estremi sono verificati separatamente su entrambe le coordinate.
+Questo passaggio conclude la separazione entro il limite esistente.
+
+| Grado | Base della giunzione | Appoggi con metà comune | Appoggi quasi coincidenti |
+| --- | --- | ---: | ---: |
+| 9 | Polinomiale | 26 | 28 |
+| 10 | Razionale | 28 | 30 |
+| 11 | Polinomiale con nodo semplice | 30 | 32 |
+| 12 | Razionale | 31 | 34 |
+| 12 | Polinomiale con nodo semplice | 32 | 35 |
+
+Ciascuna riga esercita due giunzioni valide e due varianti con
+fessura, per venti configurazioni. Le dieci giunzioni valide sono
+inconcludenti prima della modifica e certificate dopo in entrambi
+gli ordini di selezione. Le dieci fessure restano senza certificato
+di copertura. Il comando Wrap pubblico produce una faccia valida
+nei due gruppi razionali di grado dodici.
+
+Passano sei suite del kernel Linux Release sulla copia isolata
+costruita da main con i soli file destinati al commit. Il runner
+globale passa 252/252 casi. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sui tre moduli del certificatore. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperte le tracce distinte che attraversano tutti e tre
+gli inviluppi, i casi oltre il budget di suddivisione e i gradi
+superiori al dodicesimo.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
 
 ### Memoria del viewport su Wayland e cambi di scheda
 

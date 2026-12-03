@@ -1,8 +1,11 @@
 #include "fk_predicates.h"
+#include "fk_bspline_basis.h"
 
 #include <algorithm>
 #include <array>
 #include <cfenv>
+#include <cstdint>
+#include <numeric>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -78,12 +81,18 @@ public:
         return result;
     }
 
+    bool singleComponent() const { return terms_.size() <= 1; }
+
     double leading() const { return terms_.empty() ? 0. : terms_.back(); }
 
-    bool normalizePolynomialCoefficient(int shift) {
+    bool normalizePolynomialCoefficient(int shift, int minimumBit) {
         for (double &term : terms_) {
-            // Reserve enough exponent range for products of six coefficients.
-            if (std::ilogb(std::abs(term)) + shift - 52 < -150) return false;
+            if (std::ilogb(std::abs(term)) + shift - 52 < minimumBit) {
+                // A short binary significand can still be an integer
+                // multiple of the required unit after common scaling.
+                const double units = std::scalbn(term, shift - minimumBit);
+                if (std::abs(units) < 1. || units != std::trunc(units)) return false;
+            }
             term = std::scalbn(term, shift);
         }
         return true;
@@ -112,6 +121,7 @@ bool boundedExpansionInput(double value) {
 }
 
 constexpr std::size_t maxRationalSplineBlossomDegree = 12;
+static_assert(detail::maxExactSplineLimitDegree <= maxRationalSplineBlossomDegree);
 constexpr std::size_t maxRationalSplineBlossomPoles = maxRationalSplineBlossomDegree + 1;
 
 struct RationalSplineValue {
@@ -211,14 +221,39 @@ std::optional<RationalSplineValue> rationalSplineBlossom(
 // Normalize the common positive scale. The smallest retained bit keeps
 // every product of up to six coefficients within the binary64 exponent range.
 template<std::size_t N>
-bool normalizeTrimPolynomial(std::array<Expansion, N> &polynomial) {
+// The default reserves enough exponent range for six factors.
+bool normalizeTrimPolynomial(std::array<Expansion, N> &polynomial, int minimumBit = -150) {
     double largest = 0.;
     for (const auto &coefficient : polynomial) largest = std::max(largest, std::abs(coefficient.leading()));
     if (largest == 0.) return true;
     const int shift = -std::ilogb(largest);
     for (auto &coefficient : polynomial)
-        if (!coefficient.normalizePolynomialCoefficient(shift)) return false;
+        if (!coefficient.normalizePolynomialCoefficient(shift, minimumBit)) return false;
     return true;
+}
+
+constexpr std::size_t maxExactTracePoles = detail::maxExactSplineLimitDegree + 1;
+using HomogeneousBezier2 = std::array<Expansion, 3 * maxExactTracePoles>;
+
+std::optional<HomogeneousBezier2> exactHomogeneousBezier(const detail::RationalSplineCell2 &cell) {
+    const auto count = cell.count;
+    if (count < 2 || count > maxExactTracePoles || !cell.directedRange.isFinite()) return {};
+    const double first = cell.directedRange.lo, last = cell.directedRange.hi;
+    const double lo = std::min(first, last), hi = std::max(first, last);
+    if (!(cell.knots[count - 2] <= lo && lo < hi && hi <= cell.knots[count - 1])) return {};
+    HomogeneousBezier2 coefficients;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::array<double, maxRationalSplineBlossomDegree> parameters;
+        parameters.fill(hi);
+        std::fill_n(parameters.begin(), count - 1 - i, lo);
+        auto value = rationalSplineBlossom(cell.poles, cell.weights, count, cell.knots, parameters, true);
+        if (!value || value->coordinates[2].sign() <= 0) return {};
+        const auto j = first < last ? i : count - 1 - i;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            coefficients[3 * j + axis] = std::move(value->coordinates[axis]);
+    }
+    if (!normalizeTrimPolynomial(coefficients)) return {};
+    return coefficients;
 }
 
 // Compare the exact minimum to zero. Endpoints of the span and the
@@ -306,67 +341,280 @@ bool nonnegativeQuartic(std::array<Expansion, 5> p) {
     return nonnegativeCubic({q0, q1, q2, Expansion{}});
 }
 
-using QuinticPolynomial = std::array<Expansion, 6>;
-
-int trimPolynomialDegree(const QuinticPolynomial &p) {
-    for (int degree = 5; degree >= 0; --degree)
+template<std::size_t N>
+int trimPolynomialDegree(const std::array<Expansion, N> &p) {
+    for (int degree = int(N) - 1; degree >= 0; --degree)
         if (p[degree].sign() != 0) return degree;
     return -1;
 }
 
+// The remainder only multiplies two normalized coefficients at a time.
+constexpr int trimFactorMinimumBit = -400;
+
 // Eliminate one power at a time without division. Common binary
 // rescalings keep each elimination within the exact product range.
-std::optional<QuinticPolynomial> trimPseudoRemainder(QuinticPolynomial numerator,
-                                                    const QuinticPolynomial &divisor,
-                                                    int degree, int divisorDegree) {
+template<std::size_t N>
+std::optional<std::array<Expansion, N>> trimPseudoRemainder(std::array<Expansion, N> numerator,
+                                                         const std::array<Expansion, N> &divisor,
+                                                         int degree, int divisorDegree,
+                                                         bool normalizeLast = true) {
+    const bool negatedDivisor = divisor[divisorDegree].sign() < 0;
+    const auto leading = negatedDivisor ? -divisor[divisorDegree] : divisor[divisorDegree];
     for (int k = degree; k >= divisorDegree; --k) {
         if (numerator[k].sign() == 0) continue;
         const int offset = k - divisorDegree;
+        const auto pivot = negatedDivisor ? -numerator[k] : numerator[k];
         for (int i = 0; i < k; ++i) {
-            numerator[i] = numerator[i] * divisor[divisorDegree];
-            if (i >= offset) numerator[i] = numerator[i] - numerator[k] * divisor[i - offset];
+            numerator[i] = numerator[i] * leading;
+            if (i >= offset) numerator[i] = numerator[i] - pivot * divisor[i - offset];
         }
         numerator[k] = Expansion{};
-        if (!normalizeTrimPolynomial(numerator)) return {};
+        // A final constant is used only for its sign. The Sturm path
+        // tries to reduce the content of other completed remainders first.
+        if (k == 1 || (!normalizeLast && trimPolynomialDegree(numerator) < divisorDegree)) break;
+        if (!normalizeTrimPolynomial(numerator, trimFactorMinimumBit)) return {};
     }
     return numerator;
 }
 
-// Propose the quadratic common factor of P and P'. The candidate
-// authorizes nothing until its squared factorization is verified.
-std::optional<QuinticPolynomial> quinticQuadraticFactor(const QuinticPolynomial &p) {
-    QuinticPolynomial numerator = p, divisor;
-    for (int i = 1; i <= 5; ++i) divisor[i - 1] = Expansion(double(i)) * p[i];
-    if (!normalizeTrimPolynomial(divisor)) return {};
-    int degree = 5, divisorDegree = 4;
-    while (divisorDegree > 2) {
+// Remove a common odd factor when all coefficients fit on one exact
+// binary64 integer lattice. This limits coefficient growth in the
+// remainder chain; wide expansions keep their original exact scale.
+template<std::size_t N>
+bool removeSmallTrimContent(std::array<Expansion, N> &p, int degree) {
+    double largest = 0.;
+    for (int i = 0; i <= degree; ++i) {
+        if (!p[i].singleComponent()) return false;
+        largest = std::max(largest, std::abs(p[i].leading()));
+    }
+    const int shift = 52 - std::ilogb(largest);
+    std::array<std::int64_t, N> integers;
+    std::int64_t content = 0;
+    for (int i = 0; i <= degree; ++i) {
+        const double value = p[i].leading();
+        const double units = std::scalbn(value, shift);
+        if ((units == 0. && value != 0.) || units != std::trunc(units)) return false;
+        integers[i] = static_cast<std::int64_t>(units);
+        content = std::gcd(content, integers[i]);
+    }
+    const int scale = -std::ilogb(double(static_cast<std::int64_t>(std::scalbn(largest, shift)) / content));
+    for (int i = 0; i <= degree; ++i)
+        p[i] = Expansion(std::scalbn(double(integers[i] / content), scale));
+    return true;
+}
+
+constexpr int maxTrimRatioBits = 22;
+constexpr std::int64_t maxTrimRatioTerm = std::int64_t{1} << maxTrimRatioBits;
+
+// Continued fractions propose a compact ratio. Only the exact cross
+// product identity permits replacing the expansion's coefficients.
+std::optional<std::pair<std::int64_t, std::int64_t>> exactTrimRatio(const Expansion &coefficient,
+                                                                   const Expansion &reference) {
+    const int sign = coefficient.sign();
+    if (sign == 0) return std::pair<std::int64_t, std::int64_t>{0, 1};
+    double fraction = std::abs(coefficient.estimate() / reference.estimate());
+    std::int64_t p0 = 0, p1 = 1, q0 = 1, q1 = 0;
+    for (;;) {
+        const double integer = std::floor(fraction);
+        if (!(integer <= maxTrimRatioTerm)) return {};
+        const auto digit = static_cast<std::int64_t>(integer);
+        const auto numerator = digit * p1 + p0, denominator = digit * q1 + q0;
+        if (numerator > maxTrimRatioTerm || denominator > maxTrimRatioTerm) return {};
+        const auto residual = coefficient * Expansion(double(denominator)) -
+                              reference * Expansion(double(sign * numerator));
+        if (residual.sign() == 0) return std::pair{sign * numerator, denominator};
+        if (fraction == integer) return {};
+        fraction = 1. / (fraction - integer);
+        p0 = p1;
+        p1 = numerator;
+        q0 = q1;
+        q1 = denominator;
+    }
+}
+
+using TrimSignPolynomial = std::array<Expansion, detail::maxExactSplineLimitDegree + 1>;
+
+// Exact midpoint subdivision can settle a weak Bernstein hull without
+// converting to power coefficients. The caller normalizes the entire
+// net first, leaving ample exponent range for all the midpoint products.
+bool nonnegativeExactTrimHull(TrimSignPolynomial controls, std::size_t count,
+                              unsigned depth, unsigned &nodes) {
+    if (nodes == 0) return false;
+    --nodes;
+    if (controls.front().sign() < 0 || controls[count - 1].sign() < 0) return false;
+    if (std::all_of(controls.begin(), controls.begin() + count,
+                    [](const Expansion &c) { return c.sign() >= 0; })) return true;
+    if (depth == 0) return false;
+
+    TrimSignPolynomial left, right;
+    left[0] = controls[0];
+    right[count - 1] = controls[count - 1];
+    const Expansion half(.5);
+    for (std::size_t row = 1; row < count; ++row) {
+        for (std::size_t i = 0; i < count - row; ++i)
+            controls[i] = (controls[i] + controls[i + 1]) * half;
+        left[row] = controls[0];
+        right[count - 1 - row] = controls[count - 1 - row];
+    }
+    return nonnegativeExactTrimHull(std::move(left), count, depth - 1, nodes)
+        && nonnegativeExactTrimHull(std::move(right), count, depth - 1, nodes);
+}
+
+
+bool normalizeTrimRootPolynomial(TrimSignPolynomial &polynomial, int degree) {
+    if (removeSmallTrimContent(polynomial, degree)) return true;
+    // Reconstruction only multiplies an expansion by small integers.
+    // The narrower exponent bound is required before multiplying two
+    // coefficients in the next pseudo-remainder.
+    constexpr int trimReconstructionMinimumBit = 2 * trimFactorMinimumBit;
+    if (!normalizeTrimPolynomial(polynomial, trimReconstructionMinimumBit)) return false;
+    int pivot = 0;
+    for (int i = 1; i <= degree; ++i)
+        if (std::abs(polynomial[i].leading()) > std::abs(polynomial[pivot].leading())) pivot = i;
+    const auto &coefficient = polynomial[pivot];
+    const auto reference = coefficient.sign() > 0 ? coefficient : -coefficient;
+    std::array<std::pair<std::int64_t, std::int64_t>, detail::maxExactSplineLimitDegree + 1> ratios;
+    std::int64_t common = 1;
+    // Inconclusive reconstruction leaves the normalized expansions usable.
+    for (int i = 0; i <= degree; ++i) {
+        const auto ratio = exactTrimRatio(polynomial[i], reference);
+        if (!ratio) return normalizeTrimPolynomial(polynomial, trimFactorMinimumBit);
+        common = std::lcm(common, ratio->second);
+        if (common > maxTrimRatioTerm) return normalizeTrimPolynomial(polynomial, trimFactorMinimumBit);
+        ratios[i] = *ratio;
+    }
+    for (int i = 0; i <= degree; ++i) {
+        const auto [numerator, denominator] = ratios[i];
+        polynomial[i] = Expansion(std::scalbn(double(numerator * (common / denominator)), -maxTrimRatioBits));
+    }
+    return true;
+}
+
+// Sturm signs are limits from the interior of [0,1]. At an endpoint
+// zero use the first nonzero Taylor coefficient, including its parity
+// at the right endpoint. All coefficients arrive on a common binary scale.
+template<std::size_t N>
+std::array<int, 2> trimEndpointSigns(const std::array<Expansion, N> &p, int degree) {
+    std::array<int, 2> signs{};
+    for (int order = 0; order <= degree && (!signs[0] || !signs[1]); ++order) {
+        if (!signs[0]) signs[0] = p[order].sign();
+        if (signs[1]) continue;
+        Expansion coefficient;
+        for (int i = order; i <= degree; ++i)
+            coefficient = coefficient + Expansion(detail::binomial(i, order)) * p[i];
+        signs[1] = order % 2 == 0 ? coefficient.sign() : -coefficient.sign();
+    }
+    return signs;
+}
+
+// Exact division by t and (1-t) leaves the sign on (0,1) unchanged.
+// Removing endpoint roots reduces the degree before the Sturm chain.
+int stripTrimEndpointFactors(TrimSignPolynomial &polynomial) {
+    int degree = trimPolynomialDegree(polynomial);
+    if (degree < 0) return degree;
+    const auto first = std::find_if(polynomial.begin(), polynomial.begin() + degree + 1,
+                                    [](const Expansion &c) { return c.sign() != 0; });
+    const auto leadingZeros = first - polynomial.begin();
+    if (leadingZeros != 0) {
+        const auto end = polynomial.begin() + degree + 1;
+        const auto last = std::move(first, end, polynomial.begin());
+        std::fill(last, end, Expansion{});
+        degree -= int(leadingZeros);
+    }
+    while (degree > 0) {
+        Expansion atOne;
+        for (int i = 0; i <= degree; ++i) atOne = atOne + polynomial[i];
+        if (atOne.sign() != 0) break;
+        // The quotient coefficients are the successive partial sums.
+        for (int i = 1; i < degree; ++i) polynomial[i] = polynomial[i] + polynomial[i - 1];
+        polynomial[degree--] = Expansion{};
+    }
+    return degree;
+}
+
+// Each Sturm chain counts distinct interior roots and ends in gcd(P,P').
+// Repeating on that gcd lowers the multiplicity of each root by one.
+// The alternating sum counts exactly those with odd multiplicity.
+bool nonnegativeTrimByRootCount(TrimSignPolynomial p) {
+    int degree = stripTrimEndpointFactors(p);
+    if (degree < 0) return true;
+    if (!normalizeTrimRootPolynomial(p, degree)) return false;
+    const auto endpoints = trimEndpointSigns(p, degree);
+    if (endpoints[0] < 0 || endpoints[1] < 0) return false;
+
+    int oddRoots = 0;
+    for (int sign = 1; degree > 0; sign = -sign) {
+        TrimSignPolynomial divisor;
+        for (int i = 1; i <= degree; ++i) divisor[i - 1] = Expansion(double(i)) * p[i];
+        int divisorDegree = degree - 1;
+        if (!normalizeTrimRootPolynomial(divisor, divisorDegree)) return false;
+        auto previous = trimEndpointSigns(p, degree);
+        int roots = 0;
+        for (;;) {
+            const auto next = trimEndpointSigns(divisor, divisorDegree);
+            roots += int(previous[0] != next[0]) - int(previous[1] != next[1]);
+            if (divisorDegree == 0) break;
+            auto remainder = trimPseudoRemainder(std::move(p), divisor, degree, divisorDegree, false);
+            if (!remainder) return false;
+            const int remainderDegree = trimPolynomialDegree(*remainder);
+            if (remainderDegree < 0) break;
+            if (remainderDegree > 0 && !normalizeTrimRootPolynomial(*remainder, remainderDegree)) return false;
+            p = std::move(divisor);
+            degree = divisorDegree;
+            divisor = std::move(*remainder);
+            for (int i = 0; i <= remainderDegree; ++i) divisor[i] = -divisor[i];
+            divisorDegree = remainderDegree;
+            previous = next;
+        }
+        oddRoots += sign * roots;
+        if (roots == 0) break;
+        p = std::move(divisor);
+        degree = divisorDegree;
+    }
+    return oddRoots == 0;
+}
+
+// Find a candidate common factor of P and P', then certify P = G² L
+// up to a positive scale. The affine L must be nonnegative on [0,1].
+template<std::size_t N>
+bool nonnegativeSquareWithAffineCofactor(std::array<Expansion, N> p) {
+    static_assert(N == 6 || N == 8);
+    constexpr int factorDegree = (N - 2) / 2;
+    if (!normalizeTrimPolynomial(p) || p.front().sign() < 0) return false;
+    auto numerator = p;
+    std::array<Expansion, N> divisor;
+    Expansion end = p.front();
+    for (std::size_t i = 1; i < N; ++i) {
+        divisor[i - 1] = Expansion(double(i)) * p[i];
+        end = end + p[i];
+    }
+    if (end.sign() < 0 || !normalizeTrimPolynomial(divisor)) return false;
+    int degree = int(N) - 1, divisorDegree = degree - 1;
+    while (divisorDegree > factorDegree) {
         auto remainder = trimPseudoRemainder(std::move(numerator), divisor, degree, divisorDegree);
-        if (!remainder) return {};
+        if (!remainder) return false;
         numerator = std::move(divisor);
         degree = divisorDegree;
         divisor = std::move(*remainder);
         divisorDegree = trimPolynomialDegree(divisor);
     }
-    if (divisorDegree != 2) return {};
-    return divisor;
-}
+    if (divisorDegree != factorDegree) return false;
 
-bool nonnegativeQuintic(QuinticPolynomial p) {
-    if (p[5].sign() == 0)
-        return nonnegativeQuartic({std::move(p[0]), std::move(p[1]), std::move(p[2]), std::move(p[3]), std::move(p[4])});
-    if (!normalizeTrimPolynomial(p)) return false;
-    const auto factor = quinticQuadraticFactor(p);
-    if (!factor) return false;
-    const auto &c = (*factor)[0], &b = (*factor)[1], &a = (*factor)[2];
-    const std::array<Expansion, 5> square{c * c, Expansion(2.) * b * c, b * b + Expansion(2.) * a * c,
-                                          Expansion(2.) * a * b, a * a};
-    // a⁴ P = G² L. Determine L from the two leading terms, then
-    // verify the other four terms and its sign on the closed interval.
-    const auto scale = square[4] * square[4];
-    const auto slope = square[4] * p[5];
-    const auto intercept = square[4] * p[4] - square[3] * p[5];
+    std::array<Expansion, N - 1> square;
+    for (int i = 0; i <= factorDegree; ++i)
+        for (int j = 0; j <= factorDegree; ++j)
+            square[i + j] = square[i + j] + divisor[i] * divisor[j];
+
+    // After scaling G², the identity below has at most two square
+    // coefficients and one coefficient of P per product (lowest possible bit at -950).
+    if (!normalizeTrimPolynomial(square, trimFactorMinimumBit)) return false;
+    // Let B be the scaled square. Match the top two coefficients of
+    // B.back()² P = B L, then check every remaining identity.
+    const auto scale = square.back() * square.back();
+    const auto slope = square.back() * p.back();
+    const auto intercept = square.back() * p[N - 2] - square[N - 3] * p.back();
     if (intercept.sign() < 0 || (intercept + slope).sign() < 0) return false;
-    for (std::size_t i = 0; i < 4; ++i) {
+    for (std::size_t i = 0; i < N - 2; ++i) {
         auto coefficient = square[i] * intercept;
         if (i != 0) coefficient = coefficient + square[i - 1] * slope;
         if ((coefficient - scale * p[i]).sign() != 0) return false;
@@ -374,11 +622,35 @@ bool nonnegativeQuintic(QuinticPolynomial p) {
     return true;
 }
 
+bool nonnegativeQuintic(std::array<Expansion, 6> p) {
+    if (p[5].sign() == 0)
+        return nonnegativeQuartic({std::move(p[0]), std::move(p[1]), std::move(p[2]), std::move(p[3]), std::move(p[4])});
+    return nonnegativeSquareWithAffineCofactor(std::move(p));
+}
+
+bool nonnegativeSextic(std::array<Expansion, 7> p) {
+    if (p[6].sign() == 0)
+        return nonnegativeQuintic({std::move(p[0]), std::move(p[1]), std::move(p[2]),
+                                   std::move(p[3]), std::move(p[4]), std::move(p[5])});
+    if (p[6].sign() < 0 || !normalizeTrimPolynomial(p)) return false;
+    const auto &a = p[6], &b = p[5], &c = p[4], &d = p[3];
+    // Match the four highest powers in 256 a⁵ P = (A t³ + B t² + C t + D)².
+    // The remaining three identities certify the square without root isolation.
+    const auto a2 = a * a, a3 = a2 * a, b2 = b * b;
+    const auto B = Expansion(8.) * a2 * b;
+    const auto C = Expansion(8.) * a2 * c - Expansion(2.) * a * b2;
+    const auto D = Expansion(8.) * a2 * d - Expansion(4.) * a * b * c + b2 * b;
+    const auto scale = Expansion(256.) * a3 * a2;
+    return (C * C + Expansion(2.) * B * D - scale * p[2]).sign() == 0
+        && (Expansion(2.) * C * D - scale * p[1]).sign() == 0
+        && (D * D - scale * p[0]).sign() == 0;
+}
+
 }
 
 std::optional<Vec2> detail::exactRationalSplinePoint(const Vec2 *poles, const double *weights,
                                                     std::size_t count, const double *knots, double parameter) {
-    constexpr std::size_t maxPointPoles = 9;
+    constexpr std::size_t maxPointPoles = maxExactSplineLimitDegree + 1;
     if (count > maxPointPoles) return {};
     std::array<double, maxRationalSplineBlossomDegree> parameters;
     parameters.fill(parameter);
@@ -429,14 +701,100 @@ int detail::exactRationalSplineRangeSide(const Vec2 *poles, const double *weight
     return side;
 }
 
-bool detail::exactSplineOnLimitSide(const Vec2 *poles, const double *weights, std::size_t count,
-                                  const double *knots, std::size_t axis, double limit, bool above) {
-    constexpr int minBit = std::numeric_limits<double>::min_exponent - 1;
-    if (count < 4 || count > 6 || axis >= 2 || !boundedExpansionInput(limit)) return false;
-    const double lo = knots[count - 2], hi = knots[count - 1];
-    if (!(lo < hi)) return false;
-    std::array<Expansion, 6> b;
+bool detail::exactRationalSplineCellTrace(const RationalSplineCell2 &a, const RationalSplineCell2 &b) {
+    const auto p = exactHomogeneousBezier(a), q = exactHomogeneousBezier(b);
+    if (!p || !q) return false;
+    const int degreeA = int(a.count) - 1, degreeB = int(b.count) - 1;
+    // The Bernstein product denominator C(degreeA + degreeB, k) is
+    // common to all terms of each residual, so compare only its numerator.
+    for (int k = 0; k <= degreeA + degreeB; ++k) {
+        std::array<Expansion, 2> residual;
+        for (int i = std::max(0, k - degreeB); i <= std::min(k, degreeA); ++i) {
+            const int j = k - i;
+            const Expansion factor(binomial(degreeA, i) * binomial(degreeB, j));
+            for (int axis = 0; axis < 2; ++axis)
+                residual[axis] = residual[axis] + factor * ((*p)[3 * i + axis] * (*q)[3 * j + 2]
+                                                           - (*p)[3 * i + 2] * (*q)[3 * j + axis]);
+        }
+        if (residual[0].sign() != 0 || residual[1].sign() != 0) return false;
+    }
+    return true;
+}
+
+bool detail::exactRationalSplineEndpointsMatch(const RationalSplineCell2 &a, const RationalSplineCell2 &b) {
+    const auto at = [](const RationalSplineCell2 &cell, double t) {
+        std::array<double, maxRationalSplineBlossomDegree> parameters;
+        parameters.fill(t);
+        return rationalSplineBlossom(cell.poles, cell.weights, cell.count, cell.knots, parameters);
+    };
+    auto p = at(a, a.directedRange.hi), q = at(b, b.directedRange.lo);
+    if (!p || !q || p->coordinates[2].sign() <= 0 || q->coordinates[2].sign() <= 0
+        || !normalizeTrimPolynomial(p->coordinates) || !normalizeTrimPolynomial(q->coordinates)) return false;
+    for (std::size_t axis = 0; axis < 2; ++axis)
+        if ((p->coordinates[axis] * q->coordinates[2] - p->coordinates[2] * q->coordinates[axis]).sign() != 0)
+            return false;
+    return true;
+}
+
+bool detail::exactRationalSplineStraightCell(const RationalSplineCell2 &cell, const Vec2 &start, const Vec2 &end) {
+    for (double coordinate : {start.x(), start.y(), end.x(), end.y()})
+        if (!boundedExpansionInput(coordinate) || lowestBit(coordinate) < -150) return false;
+    const auto controls = exactHomogeneousBezier(cell);
+    if (!controls) return false;
+    const auto dx = difference(end.x(), start.x()), dy = difference(end.y(), start.y());
+    const int axis = dx.sign() != 0 ? 0 : 1;
+    const int direction = axis == 0 ? dx.sign() : dy.sign();
+    if (direction == 0) return false;
+    for (std::size_t i = 0; i < cell.count; ++i) {
+        const auto &w = (*controls)[3 * i + 2];
+        const auto x = (*controls)[3 * i] - w * Expansion(start.x());
+        const auto y = (*controls)[3 * i + 1] - w * Expansion(start.y());
+        if ((dx * y - dy * x).sign() != 0) return false;
+        if (i == 0) continue;
+        const auto step = (*controls)[3 * i + axis] * (*controls)[3 * (i - 1) + 2]
+                        - (*controls)[3 * (i - 1) + axis] * w;
+        if (step.sign() != direction) return false;
+    }
+    return true;
+}
+
+bool detail::exactGeometricWeights(const double *weights, std::size_t count) {
+    if (count < 2 || std::fegetround() != FE_TONEAREST) return false;
+    int bit = 0;
     for (std::size_t i = 0; i < count; ++i) {
+        if (!(weights[i] > 0.) || !boundedExpansionInput(weights[i])) return false;
+        bit = std::min(bit, lowestBit(weights[i]));
+    }
+    if (2 * bit < std::numeric_limits<double>::min_exponent - 1) return false;
+    const Expansion first(weights[0]), second(weights[1]);
+    for (std::size_t i = 2; i < count; ++i)
+        if ((first * Expansion(weights[i]) - second * Expansion(weights[i - 1])).sign() != 0)
+            return false;
+    return true;
+}
+
+bool detail::exactSplineOnLimitSide(const Vec2 *poles, const double *weights, std::size_t count,
+                                  const double *knots, Interval range, std::size_t axis, double limit, bool above) {
+    constexpr int minBit = std::numeric_limits<double>::min_exponent - 1;
+    constexpr std::size_t maxControls = maxExactSplineLimitDegree + 1;
+    if (count < 4 || count > maxControls || axis >= 2 || !boundedExpansionInput(limit)) return false;
+    const double lo = range.lo, hi = range.hi;
+    if (!(knots[count - 2] <= lo && lo < hi && hi <= knots[count - 1])) return false;
+    // On the complete clamped cell, geometric weights give a bijective
+    // Möbius parameter change. The sign is that of the unweighted
+    // Bernstein polynomial over the whole interval.
+    const auto middle = knots + count - 1;
+    const bool projective = count >= 8
+        && std::all_of(knots, middle, [lo](double knot) { return knot == lo; })
+        && std::all_of(middle, middle + count - 1, [hi](double knot) { return knot == hi; })
+        && exactGeometricWeights(weights, count);
+    std::array<Expansion, maxControls> b;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (projective) {
+            if (!boundedExpansionInput(poles[i][axis])) return false;
+            b[i] = above ? difference(poles[i][axis], limit) : difference(limit, poles[i][axis]);
+            continue;
+        }
         std::array<double, maxRationalSplineBlossomDegree> parameters;
         parameters.fill(hi);
         std::fill_n(parameters.begin(), count - 1 - i, lo);
@@ -447,20 +805,48 @@ bool detail::exactSplineOnLimitSide(const Vec2 *poles, const double *weights, st
         const auto offset = value->coordinates[axis] - value->coordinates[2] * Expansion(limit);
         b[i] = above ? offset : -offset;
     }
-    const auto first = b[1] - b[0], second = b[2] - b[1], third = b[3] - b[2];
-    const auto difference2 = second - first, difference3 = third - second - difference2;
-    if (count == 4)
-        return nonnegativeCubic({b[0], Expansion(3.) * first, Expansion(3.) * difference2, difference3});
-    const auto fourth = b[4] - b[3];
-    const auto secondDifference3 = fourth - third - (third - second);
-    const auto difference4 = secondDifference3 - difference3;
-    if (count == 5)
-        return nonnegativeQuartic({b[0], Expansion(4.) * first, Expansion(6.) * difference2,
-            Expansion(4.) * difference3, difference4});
-    const auto fifth = b[5] - b[4];
-    const auto thirdDifference3 = fifth - fourth - (fourth - third);
-    return nonnegativeQuintic({b[0], Expansion(5.) * first, Expansion(10.) * difference2,
-        Expansion(10.) * difference3, Expansion(5.) * difference4, thirdDifference3 - secondDifference3 - difference4});
+    if (count > 10) {
+        auto controls = b;
+        unsigned nodes = 16;
+        if (normalizeTrimPolynomial(controls, trimFactorMinimumBit)
+            && nonnegativeExactTrimHull(std::move(controls), count, 4, nodes)) return true;
+    }
+    // With a zero at the last endpoint, reverse the parameter to use
+    // the same division by t as for a zero at the first endpoint.
+    if (count >= 8 && b.front().sign() != 0 && b[count - 1].sign() == 0)
+        std::reverse(b.begin(), b.begin() + count);
+    // Convert the signed Bernstein controls to power coefficients using forward differences.
+    std::array<Expansion, maxControls> p;
+    std::size_t binomial = 1;
+    for (std::size_t order = 0; order < count; ++order) {
+        p[order] = Expansion(double(binomial)) * b[0];
+        for (std::size_t j = 0; j + order + 1 < count; ++j) b[j] = b[j + 1] - b[j];
+        binomial = binomial * (count - 1 - order) / (order + 1);
+    }
+    if (count == 4) return nonnegativeCubic({std::move(p[0]), std::move(p[1]), std::move(p[2]), std::move(p[3])});
+    if (count == 5) return nonnegativeQuartic({std::move(p[0]), std::move(p[1]), std::move(p[2]),
+                                             std::move(p[3]), std::move(p[4])});
+    if (count == 6) return nonnegativeQuintic({std::move(p[0]), std::move(p[1]), std::move(p[2]),
+                                             std::move(p[3]), std::move(p[4]), std::move(p[5])});
+    std::array<Expansion, 7> sextic;
+    if (count == 7) {
+        std::move(p.begin(), p.begin() + sextic.size(), sextic.begin());
+        return nonnegativeSextic(std::move(sextic));
+    }
+    if (trimPolynomialDegree(p) <= 7) {
+        // An exact endpoint factor t preserves the quotient's sign on (0,1].
+        if (p[7].sign() == 0 || p.front().sign() == 0) {
+            const auto first = p[7].sign() == 0 ? p.begin() : p.begin() + 1;
+            std::copy_n(first, sextic.size(), sextic.begin());
+            if (nonnegativeSextic(std::move(sextic))) return true;
+        }
+        if (p[7].sign() != 0) {
+            std::array<Expansion, 8> septic;
+            std::copy_n(p.begin(), septic.size(), septic.begin());
+            if (nonnegativeSquareWithAffineCofactor(std::move(septic))) return true;
+        }
+    }
+    return nonnegativeTrimByRootCount(std::move(p));
 }
 
 int orient2d(const Vec2 &a, const Vec2 &b, const Vec2 &c) {

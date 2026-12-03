@@ -6,6 +6,7 @@
 #include "fk_classify_uv.h"
 #include "fk_history.h"
 #include "fk_planar.h"
+#include "fk_predicates.h"
 #include "fk_primitives.h"
 #include "fk_sheet.h"
 #include "fk_surface_mapping.h"
@@ -924,11 +925,24 @@ FK_TEST(MappingGlobalGenuineCubicHoleExtremaOnSourceBoundary) {
 }
 
 namespace {
-enum class HoleContactGroup { QuarticSquares, QuarticQuotients, QuinticQuotients };
+enum class HoleContactGroup { QuarticSquares, QuarticQuotients, QuinticQuotients, QuinticSubspans, SexticContacts, SexticInexactControls, SexticSplitTrim, SexticAffineJoins, SepticContacts, SepticRestricted, SepticCofactors, SepticRootCounts, OcticTrims, NonicTrims, HighDegreeTrims };
 
 void checkHigherDegreeHoleContacts(HoleContactGroup group) {
     const bool square = group == HoleContactGroup::QuarticSquares;
-    const bool quintic = group == HoleContactGroup::QuinticQuotients;
+    const bool clipped = group == HoleContactGroup::QuinticSubspans;
+    const bool quintic = group == HoleContactGroup::QuinticQuotients || clipped;
+    const bool splitTrim = group == HoleContactGroup::SexticSplitTrim;
+    const bool affineJoins = group == HoleContactGroup::SexticAffineJoins;
+    const bool inexact = group == HoleContactGroup::SexticInexactControls || splitTrim || affineJoins;
+    const bool sextic = group == HoleContactGroup::SexticContacts || inexact;
+    const bool septicRestricted = group == HoleContactGroup::SepticRestricted;
+    const bool septicCofactors = group == HoleContactGroup::SepticCofactors;
+    const bool septicRoots = group == HoleContactGroup::SepticRootCounts;
+    const bool septic = group == HoleContactGroup::SepticContacts || septicRestricted || septicCofactors || septicRoots;
+    const bool octic = group == HoleContactGroup::OcticTrims;
+    const bool nonic = group == HoleContactGroup::NonicTrims;
+    const bool highDegree = group == HoleContactGroup::HighDegreeTrims;
+    const int groupDegree = nonic ? 9 : octic ? 8 : septic ? 7 : sextic ? 6 : quintic ? 5 : 4;
     using Status = detail::SurfaceMappingBoundStatus;
     constexpr Interval domain{-1., 1.};
     const auto source = makePlaneSheet(Frame3(), 1.);
@@ -949,7 +963,17 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
     const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
 
     enum class Profile { Square, Elevated, PositiveQuotient, DyadicContact, DyadicIntrusion,
-                         EndpointContact, IntrudingQuotient, QuinticPositive, QuinticIntruding };
+                         EndpointContact, IntrudingQuotient, QuinticPositive, QuinticIntruding, SexticSquare, SexticElevated, SexticEndpointContacts, SepticEndpoint, SepticElevated, SepticIntrusion, SepticPositive, SepticFalling,
+                         SepticCubicQuotient, SepticFourthOrder, SepticSixthOrder, SepticFinalRoot,
+                         SepticBothEnds, SepticNonsquareSextic, SepticOddRoots, SepticOddTriple,
+                         OcticQuotient, OcticFourth, OcticEighth, OcticEndpoints,
+                         OcticElevated, OcticWide, OcticOdd, OcticUlp,
+                         NonicQuotient, NonicFinalRoot, NonicBothEnds, NonicEighth,
+                         NonicFourth, NonicElevated, NonicWide, NonicOdd, NonicUlp,
+                         DecicDouble, DecicKnot, EleventhEndpoints, EleventhElevated,
+                         EleventhOdd, TwelfthContact, TwelfthMidpoint, TwelfthUlp };
+    enum class Junction { Whole, Shared, Proportional, AcrossLoopStart, Gap, DifferentPole,
+                          Affine, Reversed, AffineChain, AffineGap, DifferentKnot, Refined };
     struct Trial {
         double offset;
         int multiplicity;
@@ -957,8 +981,104 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
         double scale = 0x1p-10;
         bool rational = false;
         Profile profile = Profile::Square;
+        Interval active{0., 1.};
+        Junction junction = Junction::Whole;
+        int nativeDegree = 0;
     };
-    const std::vector<Trial> trials = square ? std::vector<Trial>{
+    const std::vector<Trial> trials = highDegree ? std::vector<Trial>{
+        {0., 0, false, 0x1p-20, false, Profile::DecicDouble, {0., 1.}, Junction::Whole, 10},
+        {0., 0, true, 0x1p-20, true, Profile::DecicDouble, {0., 1.}, Junction::Whole, 10},
+        {0., 1, false, 0x1p-20, false, Profile::DecicKnot, {.25, .75}, Junction::Whole, 10},
+        {0., 0, false, 0x1p-21, false, Profile::EleventhEndpoints, {0., 1.}, Junction::Whole, 11},
+        {0., 0, false, 0x1p-25, false, Profile::EleventhElevated, {0., 1.}, Junction::Whole, 11},
+        {0., 0, false, 0x1p-31, false, Profile::TwelfthContact, {0., 1.}, Junction::Whole, 12},
+        {0., 0, true, 0x1p-31, true, Profile::TwelfthContact, {0., 1.}, Junction::Whole, 12},
+        {0x1p-44, 0, false, 0x1p-22, false, Profile::TwelfthMidpoint, {0., 1.}, Junction::Whole, 12},
+        {0., 0, false, 0x1p-18, false, Profile::EleventhOdd, {0., 1.}, Junction::Whole, 11},
+        {0., 0, false, 0x1p-20, false, Profile::TwelfthUlp, {0., 1.}, Junction::Whole, 12}}
+        : nonic ? std::vector<Trial>{
+        {0., 0, false, 0x1p-19, false, Profile::NonicQuotient},
+        {0., 0, true, 0x1p-19, true, Profile::NonicQuotient},
+        {0., 0, false, 0x1p-19, false, Profile::NonicFinalRoot},
+        {0., 0, false, 0x1p-19, false, Profile::NonicBothEnds},
+        {0., 0, false, 0x1p-23, false, Profile::NonicEighth},
+        {0., 1, false, 0x1p-19, false, Profile::NonicFourth, {.25, .75}},
+        {0., 0, false, 0x1p-19, false, Profile::NonicElevated},
+        {0., 0, false, 0x1p-19, false, Profile::NonicWide},
+        {0., 0, false, 0x1p-15, false, Profile::NonicOdd},
+        {0., 0, false, 0x1p-19, false, Profile::NonicUlp}}
+        : octic ? std::vector<Trial>{
+        {0., 0, false, 0x1p-19, false, Profile::OcticQuotient},
+        {0., 0, true, 0x1p-19, true, Profile::OcticQuotient},
+        {0., 0, false, 0x1p-19, false, Profile::OcticFourth},
+        {0., 0, false, 0x1p-22, false, Profile::OcticEighth},
+        {0., 0, false, 0x1p-19, false, Profile::OcticEndpoints},
+        {0., 1, false, 0x1p-19, false, Profile::OcticFourth, {.25, .75}},
+        {0., 0, false, 0x1p-18, false, Profile::OcticElevated},
+        {0., 0, false, 0x1p-19, false, Profile::OcticWide},
+        {0., 0, false, 0x1p-15, false, Profile::OcticOdd},
+        {0., 0, false, 0x1p-19, false, Profile::OcticUlp}}
+        : septicRoots ? std::vector<Trial>{
+        {0., 0, false, 0x1p-19, false, Profile::SepticCubicQuotient},
+        {0., 0, true, 0x1p-19, true, Profile::SepticCubicQuotient},
+        {0., 0, false, 0x1p-19, false, Profile::SepticFourthOrder},
+        {0., 0, false, 0x1p-19, false, Profile::SepticSixthOrder},
+        {0., 0, false, 0x1p-19, false, Profile::SepticFinalRoot},
+        {0., 0, false, 0x1p-19, false, Profile::SepticBothEnds},
+        {0., 0, false, 0x1p-19, false, Profile::SepticNonsquareSextic},
+        {0., 1, false, 0x1p-19, false, Profile::SepticFourthOrder, {.125, .875}},
+        {0., 0, false, 0x1p-15, false, Profile::SepticOddRoots},
+        {0., 0, false, 0x1p-13, false, Profile::SepticOddTriple}}
+        : septicRestricted ? std::vector<Trial>{
+        {0., 0, false, 0x1p-15, false, Profile::SepticEndpoint, {0., .875}},
+        {0., 0, true, 0x1p-15, false, Profile::SepticEndpoint, {.125, 1.}},
+        {0., 0, false, 0x1p-15, false, Profile::SepticEndpoint, {.125, .875}},
+        // The clipped Möbius endpoint has s=2/3. The 3^7 scale
+        // keeps its Cartesian ordinate exactly representable.
+        {0., 0, false, 2187. * 0x1p-26, true, Profile::SepticEndpoint, {0., .5}},
+        {0., 1, false, 0x1p-15, false, Profile::SepticElevated, {.125, .875}},
+        // Refinement is exact in homogeneous coordinates, but the
+        // Cartesian join is still non-dyadic.
+        {0., 0, false, 21. * 0x1p-19, true, Profile::SepticEndpoint, {0., 1.}, Junction::Refined}}
+        : septicCofactors ? std::vector<Trial>{
+        {0., 0, false, 0x1p-15, false, Profile::SepticPositive},
+        {0., 0, false, 0x1p-15, false, Profile::SepticFalling, {.125, .625}},
+        {0., 0, false, 0x1p-15, false, Profile::SepticFalling, {.125, .875}},
+        {0., 0, false, 0x1p-15, false, Profile::SepticIntrusion, {0., .875}}}
+        : septic ? std::vector<Trial>{
+        {0., 0, false, 0x1p-15, false, Profile::SepticEndpoint},
+        {0., 0, true, 0x1p-15, false, Profile::SepticEndpoint},
+        {0., 0, false, 0x1p-15, true, Profile::SepticEndpoint},
+        {0., 0, false, 0x1p-15, false, Profile::SepticElevated},
+        {0., 0, false, 0x1p-15, false, Profile::SepticIntrusion},
+        {-1. / 512., 0, true, 0x1p-15, false, Profile::SepticEndpoint}}
+        : affineJoins ? std::vector<Trial>{
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Affine},
+        {0., 1, true, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Reversed},
+        {0., 1, true, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::AffineChain},
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::AffineGap},
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::DifferentKnot},
+        {-1. / 512., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Affine}}
+        : splitTrim ? std::vector<Trial>{
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Shared},
+        {0., 0, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Proportional},
+        {0., 1, true, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::AcrossLoopStart},
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Gap},
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::DifferentPole},
+        {-1. / 512., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}, Junction::Shared}}
+        : inexact ? std::vector<Trial>{
+        {0., 0, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}},
+        {0., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}},
+        {0., 1, true, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}},
+        {-1. / 512., 1, false, 3. * 0x1p-17, true, Profile::SexticEndpointContacts, {.25, .75}}} : sextic ? std::vector<Trial>{
+        {0., 0, false, 0x1p-12, false, Profile::SexticSquare},
+        {0., 1, false, 0x1p-12, false, Profile::SexticSquare, {.125, .875}},
+        {0., 1, false, 3. * 0x1p-12, true, Profile::SexticSquare},
+        // The clipped Möbius interval corresponds to s in [0,2/3].
+        // The 3^6 factor keeps the restricted homogeneous heights dyadic after division.
+        {0., 1, true, 729. * 0x1p-22, true, Profile::SexticSquare, {.5, 1.}},
+        {0., 0, false, 0x1p-12, false, Profile::SexticElevated},
+        {-1. / 512., 1, false, 3. * 0x1p-12, true, Profile::SexticSquare}} : square ? std::vector<Trial>{
         {0., 0, false}, {0., 1, false}, {0., 2, false}, {0., 4, false},
         {0., 1, true, 3. * 0x1p-10}, {0., 0, true}, {-.001953125, 1, false},
         {.03125, 1, false},
@@ -968,7 +1088,17 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
         {0., 0, true, 0x1p-10, true}, {-.001953125, 1, false, 3. * 0x1p-10, true},
         {.03125, 1, false, 3. * 0x1p-10, true},
         {0., 0, false, 0x1p-10, false, Profile::Elevated},
-        {0., 1, true, 0x1p-10, false, Profile::Elevated}} : quintic ? std::vector<Trial>{
+        {0., 1, true, 0x1p-10, false, Profile::Elevated}} : clipped ? std::vector<Trial>{
+        {0., 0, false, 0x1p-12, false, Profile::QuinticPositive, {.125, .875}},
+        {0., 1, false, 0x1p-12, false, Profile::QuinticPositive, {.125, .875}},
+        // The positive affine cofactor ends at s=3/4. The restricted
+        // interval either discards or retains the negative part.
+        {0., 1, false, 0x1p-12, false, Profile::QuinticIntruding, {.125, .625}},
+        {0., 1, false, 0x1p-12, false, Profile::QuinticIntruding, {.125, .875}},
+        // Scaling by 3^5 keeps the Bézier ordinates of the restriction
+        // s in [0,2/3] exact after the Möbius change of parameter.
+        {0., 0, false, 243. * 0x1p-20, true, Profile::QuinticPositive, {0., .5}},
+        {0., 1, true, 243. * 0x1p-20, true, Profile::QuinticPositive, {.5, 1.}}} : quintic ? std::vector<Trial>{
         {0., 0, false, 0x1p-12, false, Profile::QuinticPositive},
         {0., 1, true, 3. * 0x1p-12, true, Profile::QuinticPositive},
         {-1. / 512., 1, false, 3. * 0x1p-12, true, Profile::QuinticPositive},
@@ -986,11 +1116,15 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
         {0., 0, true, 0x1p-12, false, Profile::IntrudingQuotient},
         {1. / 512., 1, false, 3. * 0x1p-12, true, Profile::PositiveQuotient}};
     const double oneUlp = std::nextafter(1., 2.) - 1.;
-    for (const auto &[offset, multiplicity, below, scale, rational, profile] : trials) {
+    for (const auto &[offset, multiplicity, below, scale, rational, profile, active, junction, nativeDegree] : trials) {
+        const int degree = nativeDegree ? nativeDegree : groupDegree;
         const double side = below ? -1. : 1.;
         constexpr double u0 = .1875;
-        const double width = quintic ? 15. / 32. : .75;
-        const int degree = quintic ? 5 : 4;
+        // A 7 factor in both axes keeps homogeneous insertion at 3/4 exact.
+        const double width = highDegree ? degree * (degree - 1) / 256.
+                            : junction == Junction::Refined ? 147. / 256. : nonic ? 9. / 16.
+                            : octic ? 7. / 16. : septic ? 21. / 32.
+                            : inexact ? 315. / 1024. : sextic ? 45. / 128. : quintic ? 15. / 32. : .75;
         std::vector<double> trimKnots(degree + 1, 0.);
         trimKnots.insert(trimKnots.end(), degree + 1, 1.);
         // Exact Bernstein ordinates of the factored profiles.
@@ -1005,37 +1139,124 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
             case Profile::IntrudingQuotient: return {72., -96., 116., -120., 96.}; // 12(3s-1)²(4s-2)(4s-3)
             case Profile::QuinticPositive: return {40., -48., 8., 112., -120., 80.}; // 10(12s²-12s+2)²(1+s)
             case Profile::QuinticIntruding: return {120., -200., 248., -168., 88., -40.}; // 10(12s²-12s+2)²(3-4s)
+            case Profile::SepticIntrusion:
+            case Profile::SepticEndpoint: return {0., 240., -800., 1680., -2496., 2800., -2400., 1680.};
+            case Profile::SepticElevated: return {1680., -2160., 2000., -816., -816., 2000., -2160., 1680.};
+            // 420 ((2s-1)(12s²-12s+2))² times (1+s) or (3-4s).
+            case Profile::SepticPositive: return {1680., -1920., 1200., 864., -3312., 4800., -4560., 3360.};
+            case Profile::SepticFalling: return {5040., -7440., 9200., -9168., 7536., -5200., 3120., -1680.};
+            // Integer Bernstein coefficients of the polynomials scaled by 105.
+            case Profile::SepticCubicQuotient: return {420., -240., -180., 324., 420., 360., -1140., 1260.};
+            case Profile::SepticFourthOrder: return {105., -60., -10., 60., 0., -160., -480., 6720.};
+            case Profile::SepticSixthOrder: return {210., -285., 300., -60., -960., 4080., -12480., 33600.};
+            case Profile::SepticFinalRoot: return {210., -60., -10., -12., 36., 0., 240., 0.};
+            case Profile::SepticBothEnds: return {0., 15., 0., -18., -12., 40., 240., 0.};
+            case Profile::SepticNonsquareSextic: return {105., 15., -30., -30., 18., 90., 240., 840.};
+            case Profile::SepticOddRoots: return {840., -90., -275., 102., 189., 235., -960., 1260.};
+            case Profile::SepticOddTriple: return {315., 30., -65., 3., 21., 50., -195., 315.};
+            // Exact Bernstein ordinates for degree eight after scaling by 280.
+            case Profile::OcticWide:
+            case Profile::OcticQuotient: return {1120., -560., -280., 280., 800., 640., 520., -2520., 3360.};
+            case Profile::OcticFourth: return {280., -140., -20., 100., 8., -240., 160., 0., 8960.};
+            case Profile::OcticEighth: return {280., -560., 1120., -2240., 4480., -8960., 17920., -35840., 71680.};
+            case Profile::OcticEndpoints: return {0., 35., 0., -30., -16., 50., 80., 280., 0.};
+            case Profile::OcticElevated: return {280., 140., 40., -20., -40., -15., 30., 105., 560.};
+            case Profile::OcticOdd: return {2240., -210., -470., 20., 392., 0., 260., -1400., 2240.};
+            case Profile::OcticUlp: return {280., 0., -40., 0., 28., -20., 20., -140., 560.};
+            // Exact Bernstein ordinates for degree nine after scaling by 252.
+            case Profile::NonicWide:
+            case Profile::NonicQuotient: return {1008., -224., -448., 48., 688., 904., 288., -56., -1680., 3024.};
+            case Profile::NonicFinalRoot: return {1008., -448., -196., 168., 400., 256., 156., -504., 336., 0.};
+            case Profile::NonicBothEnds: return {0., 28., 7., -18., -20., 10., 66., 84., 224., 0.};
+            case Profile::NonicEighth: return {252., -392., 560., -672., 448., 896., -5376., 17920., -50176., 129024.};
+            case Profile::NonicFourth: return {252., -84., -42., 54., 42., -76., -168., 336., 448., 8064.};
+            case Profile::NonicElevated: return {252., -84., -35., 39., 50., -58., -144., -56., 1344., 12096.};
+            case Profile::NonicOdd: return {2016., 56., -371., -129., 188., 272., -93., 98., -1008., 2016.};
+            case Profile::NonicUlp: return {252., 28., -28., -12., 12., 14., -24., 14., -84., 504.};
+            case Profile::DecicDouble: return {2520., 1008., 0., -504., -504., 0., 1008., 2520., 4592., 6048., 20160.};
+            case Profile::DecicKnot: return {2520., -1512., 784., -336., 168., -280., 672., -1344., 2296., -3528., 5040.};
+            case Profile::EleventhEndpoints: return {0., 210., -588., 1120., -1568., 1120., 2240., -12544.,
+                                                    35840., -75264., 107520., 0.};
+            case Profile::EleventhElevated: return {2310., -2520., 2226., -1092., -1008., 3360., -3360., -4032.,
+                                                   21504., -21504., -161280., 1182720.};
+            case Profile::EleventhOdd: return {16170., 2730., -1848., -1680., 126., 1470., 1260., -539.,
+                                              -3654., -1932., -9240., 18480.};
+            case Profile::TwelfthContact: return {27720., -55440., 110880., -221760., 443520., -887040., 1774080.,
+                                                  -3548160., 7096320., -14192640., 28385280., -56770560., 113541120.};
+            // (2s-1)^2 (1+s^10), with the positive clearance added separately.
+            case Profile::TwelfthMidpoint: return {27720., 18480., 10920., 5040., 840., -1680., -2520.,
+                                                   -1680., 840., 5040., 11340., 13860., 55440.};
+            case Profile::TwelfthUlp: return {27720., -27720., 27720., -27720., 27720., -27720., 27720.,
+                                             -27720., 27720., -27720., 27720., -27720., 27720.};
+            case Profile::SexticSquare: return {240., -400., 560., -624., 560., -400., 240.}; // 60((2s-1)(12s²-12s+2))²
+            case Profile::SexticElevated: return {240., -200., -64., 360., 208., -520., 480.}; // 60(12s²-12s+2)²(1+s)
+            // 60((5s-2)(7s-6)(2s-1))², with exact ends at t=1/4 and t=3/4.
+            case Profile::SexticEndpointContacts: return {8640., -7680., 6304., -4632., 2884., -1380., 540.};
             }
             return {};
         }();
+        const bool wideWeight = profile == Profile::OcticWide || profile == Profile::NonicWide;
+        const bool oneUlpIntrusion = profile == Profile::DyadicIntrusion || profile == Profile::SepticIntrusion
+                                  || profile == Profile::OcticUlp || profile == Profile::NonicUlp || profile == Profile::TwelfthUlp;
         std::vector<Vec2> uv;
         std::vector<Vec3> xyz;
         for (int i = 0; i <= degree; ++i) {
             const double u = u0 + width * i / degree;
             const double height = 1. + offset + scale * heights[i];
-            const double v = side * (profile == Profile::DyadicIntrusion && i == 2
-                ? std::nextafter(height, 0.) : height);
+            const bool perturbed = oneUlpIntrusion && i == (profile == Profile::DyadicIntrusion ? 2 : 4);
+            const double v = side * (perturbed ? std::nextafter(height, 0.) : height);
             const double uSquared = u0 * u0 + 2. * u0 * width * i / degree
                                   + width * width * (i * (i - 1)) / (degree * (degree - 1));
             uv.emplace_back(u, v);
             xyz.emplace_back(1.25 * u - uSquared / 8., v, 0.);
         }
         std::vector<double> weights;
-        if (rational)
+        if (wideWeight)
+            weights.assign(degree + 1, 0x1.fffffffffffcbp+0);
+        else if (rational)
             for (int i = 0; i <= degree; ++i) weights.push_back(std::ldexp(1., i));
         if (below) {
             std::reverse(uv.begin(), uv.end());
             std::reverse(xyz.begin(), xyz.end());
             std::reverse(weights.begin(), weights.end());
         }
-        const Vec2 a = uv.front(), b = uv.back();
-        const Vec2 c(b.x(), side * 1.25), d(a.x(), side * 1.25);
-        auto panel = panelWithObliqueHole(carrier, {segment(a, b), segment(b, c), segment(c, d), segment(d, a)},
-                                          false, false);
-        const auto face = panel.faces().front();
+        if (profile == Profile::TwelfthMidpoint) {
+            std::array<double, 13> uniformWeights;
+            uniformWeights.fill(1.);
+            FK_CHECK(detail::exactSplineOnLimitSide(uv.data(), uniformWeights.data(), uv.size(),
+                                                    trimKnots.data() + 1, active, 1, 1., true));
+        }
         const BSplineCurve<2> bezier(degree, trimKnots, uv, weights);
         auto trim = std::make_shared<BSplineCurve<2>>(
             multiplicity ? bezier.insertKnot(.5, multiplicity) : bezier);
+        Vec2 a = bezier.point(active.lo), b = bezier.point(active.hi);
+        if (wideWeight) {
+            a = uv.front();
+            b = uv.back();
+        }
+        if (septicRestricted && rational && active.hi == .5)
+            b = {u0 + width * 2. / 3., 1. + 30240. * 0x1p-26};
+        if (inexact) {
+            // s=2t/(1+t), so U-u0 at the endpoints is 126/1024 or 270/1024.
+            const Vec2 first(u0 + 126. / 1024., side * (1. + offset));
+            const Vec2 last(u0 + 270. / 1024., side * (1. + offset));
+            a = below ? last : first;
+            b = below ? first : last;
+        }
+        const Vec2 c(b.x(), side * 1.25), d(a.x(), side * 1.25);
+        std::vector<double> breaks{active.lo};
+        const bool spansLoopStart = junction == Junction::AcrossLoopStart || junction == Junction::AffineChain;
+        if (spansLoopStart) breaks.push_back(.375);
+        if (junction != Junction::Whole) breaks.push_back(.5);
+        breaks.push_back(active.hi);
+        std::vector<Vec2> ends{a};
+        for (std::size_t i = 1; i + 1 < breaks.size(); ++i) ends.push_back(trim->point(breaks[i]));
+        ends.push_back(b);
+        HoleSegments segments;
+        for (std::size_t i = 1; i < ends.size(); ++i) segments.push_back(segment(ends[i - 1], ends[i]));
+        segments.insert(segments.end(), {segment(b, c), segment(c, d), segment(d, a)});
+        auto panel = panelWithObliqueHole(carrier, segments, false, false);
+        const auto face = panel.faces().front();
         if (rational && multiplicity == 1) {
             FK_CHECK(trim->poleCount() == degree + 2);
             const auto &native = trim->poles();
@@ -1047,24 +1268,104 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
                              .5 * (weights[i - 1] * uv[i - 1][axis] + weights[i] * uv[i][axis]));
             }
         }
-        bool replaced = false;
-        for (FinId id : panel.loopFins(panel.face(face).loops.back())) {
-            auto &fin = panel.fin(id);
-            if (distance(fin.pcurve->point(0.), a) != 0.) continue;
+        const LoopId hole = panel.face(face).loops.back();
+        const auto fins = panel.loopFins(hole);
+        const auto edgeCurve = std::make_shared<BSplineCurve<3>>(degree, trimKnots, xyz, weights);
+        for (std::size_t i = 0; i + 1 < ends.size(); ++i) {
+            const auto part = std::find_if(fins.begin(), fins.end(), [&](FinId id) {
+                return distance(panel.fin(id).pcurve->point(0.), ends[i]) == 0.;
+            });
+            FK_CHECK(part != fins.end());
+            if (part == fins.end()) continue;
+            auto &fin = panel.fin(*part);
             fin.pcurve = trim;
-            panel.edge(fin.edge).curve = std::make_shared<BSplineCurve<3>>(degree, trimKnots, xyz, weights);
-            replaced = true;
+            auto &edge = panel.edge(fin.edge);
+            edge.curve = edgeCurve;
+            edge.range = {breaks[i], breaks[i + 1]};
+            if (i == 0 && spansLoopStart) panel.loop(hole).first = *part;
+            if (i == 1 && junction == Junction::Gap)
+                edge.range.lo = std::nextafter(edge.range.lo, edge.range.hi);
+            if (i == 1 && affineJoins) {
+                // Both mappings are exact on the stored knots and range.
+                // The reciprocal of the scale 3 is not representable.
+                const auto map = [](double t) { return 4. + 3. * t; };
+                const auto mapKnots = [&](std::vector<double> values) {
+                    for (double &t : values) t = map(t);
+                    return values;
+                };
+                auto uvKnots = mapKnots(trim->knots());
+                if (junction == Junction::DifferentKnot)
+                    uvKnots[degree + 1] = std::nextafter(uvKnots[degree + 1], 6.);
+                auto projectiveWeights = trim->weights();
+                for (double &weight : projectiveWeights) weight *= 3.;
+                fin.pcurve = std::make_shared<BSplineCurve<2>>(degree, std::move(uvKnots),
+                                                              trim->poles(), std::move(projectiveWeights));
+                edge.curve = std::make_shared<BSplineCurve<3>>(degree, mapKnots(trimKnots), xyz, weights);
+                edge.range = {map(edge.range.lo), map(edge.range.hi)};
+                if (junction == Junction::AffineGap)
+                    edge.range.lo = std::nextafter(edge.range.lo, edge.range.hi);
+                if (junction == Junction::Reversed) panel.reverseEdge(fin.edge);
+            }
+            if (i == 1 && junction == Junction::Refined)
+                fin.pcurve = std::make_shared<BSplineCurve<2>>(bezier.insertKnot(.75, 1));
+            if (i == 1 && (junction == Junction::Proportional || junction == Junction::DifferentPole)) {
+                auto controls = trim->poles();
+                auto adjustedWeights = trim->weights();
+                if (junction == Junction::Proportional) {
+                    for (double &weight : adjustedWeights) weight *= 3.;
+                } else {
+                    controls[1][1] = std::nextafter(controls[1][1], 2.);
+                }
+                fin.pcurve = std::make_shared<BSplineCurve<2>>(degree, trim->knots(),
+                                                              std::move(controls), std::move(adjustedWeights));
+            }
         }
-        FK_CHECK(replaced);
         FK_CHECK(checkBody(panel, {true, true}).empty());
         const auto checkContact = [&trim, rational = rational, below = below,
                                    expected = side * (1. + offset)](double parameter) {
             const double t = rational ? parameter / (2. - parameter) : parameter;
             FK_CHECK(std::abs(trim->point(below ? 1. - t : t).y() - expected) < 1e-14);
         };
-        if (profile == Profile::Square || quintic) {
+        if (highDegree) {
+            const bool midpoint = profile == Profile::DecicKnot || profile == Profile::TwelfthMidpoint
+                               || profile == Profile::TwelfthUlp;
+            checkContact(midpoint ? .5 : 1. / 3.);
+            if (profile == Profile::EleventhEndpoints) {
+                checkContact(0.);
+                checkContact(1.);
+            }
+        } else if (nonic || octic) {
+            if (wideWeight || profile == Profile::OcticQuotient || profile == Profile::NonicQuotient
+                || profile == Profile::NonicFinalRoot) {
+                checkContact((3. - std::sqrt(3.)) / 6.);
+                checkContact((3. + std::sqrt(3.)) / 6.);
+            } else {
+                checkContact(profile == Profile::OcticElevated || oneUlpIntrusion ? .5 : 1. / 3.);
+            }
+            if (profile == Profile::OcticEndpoints || profile == Profile::NonicBothEnds) checkContact(0.);
+            if (profile == Profile::OcticEndpoints || profile == Profile::NonicBothEnds
+                || profile == Profile::NonicFinalRoot) checkContact(1.);
+        } else if (septicRoots) {
+            if (profile == Profile::SepticCubicQuotient) {
+                checkContact((3. - std::sqrt(3.)) / 6.);
+                checkContact((3. + std::sqrt(3.)) / 6.);
+            } else if (profile == Profile::SepticOddTriple) {
+                checkContact(.5);
+                checkContact(.75);
+            } else {
+                checkContact(1. / 3.);
+            }
+            if (profile == Profile::SepticFinalRoot || profile == Profile::SepticBothEnds) checkContact(1.);
+            if (profile == Profile::SepticBothEnds) checkContact(0.);
+        } else if (inexact) {
+            checkContact(2. / 5.);
+            checkContact(.5);
+            checkContact(6. / 7.);
+        } else if (profile == Profile::Square || quintic || sextic || septic) {
             checkContact((3. - std::sqrt(3.)) / 6.);
             checkContact((3. + std::sqrt(3.)) / 6.);
+            if (profile == Profile::SexticSquare || septic) checkContact(.5);
+            if (profile == Profile::SepticEndpoint || profile == Profile::SepticIntrusion) checkContact(0.);
         } else if (profile == Profile::DyadicContact || profile == Profile::DyadicIntrusion) {
             checkContact(.5);
         } else {
@@ -1072,18 +1373,27 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
             if (profile == Profile::EndpointContact) checkContact(0.);
         }
 
-        const bool oneUlpIntrusion = profile == Profile::DyadicIntrusion;
+        const bool disconnected = junction == Junction::Gap || junction == Junction::DifferentPole
+                               || junction == Junction::AffineGap || junction == Junction::DifferentKnot;
+        const bool fallingCofactor = profile == Profile::QuinticIntruding || profile == Profile::SepticFalling;
+        const bool keepsNegativeCofactor = fallingCofactor && active.hi > .75;
+        const bool oddRoots = profile == Profile::SepticOddRoots || profile == Profile::SepticOddTriple
+                           || profile == Profile::OcticOdd || profile == Profile::NonicOdd || profile == Profile::EleventhOdd;
+        if (oddRoots) {
+            const double interior = profile == Profile::SepticOddTriple ? .625 : .75;
+            FK_CHECK(trim->point(interior).y() < 1.);
+        }
         const bool intrudes = offset < 0. || profile == Profile::IntrudingQuotient
-                            || profile == Profile::QuinticIntruding || oneUlpIntrusion;
+                            || keepsNegativeCofactor || oneUlpIntrusion || oddRoots;
         if (profile == Profile::IntrudingQuotient) {
             // At s=5/8 the quotient is -1/4 although the double zero at
             // s=1/3 survives. The signed height is below the footprint limit.
             const double t = rational ? 5. / 11. : 5. / 8.;
             FK_CHECK(side * trim->point(below ? 1. - t : t).y() < 1.);
         }
-        // The quintic still has both irrational double zeros, even
-        // though its remaining linear factor is negative at s=7/8.
-        if (profile == Profile::QuinticIntruding) FK_CHECK(trim->point(7. / 8.).y() < 1.);
+        // The double zeros survive even when the remaining linear
+        // factor is negative at s=7/8.
+        if (fallingCofactor) FK_CHECK(trim->point(7. / 8.).y() < 1.);
         std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
         for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
             const auto proof = [&](const Body &footprint, const Surface &image) {
@@ -1091,21 +1401,21 @@ void checkHigherDegreeHoleContacts(HoleContactGroup group) {
                     options, Frame3(), image, domain, domain, budget);
             };
             const auto bound = proof(source, flat);
-            if (intrudes) {
+            if (intrudes || disconnected) {
                 FK_CHECK(bound.status == Status::Unsupported);
             } else {
                 FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
                          && bound.upperBound >= 0. && bound.upperBound <= budget);
                 FK_CHECK(proof(source, displaced).status == Status::Failed);
             }
-            if (offset == 0. && !intrudes) {
+            if (offset == 0. && !intrudes && !disconnected) {
                 const auto shifted = makePlaneSheet(
                     Frame3({0., side * oneUlp, 0.}, {0., 0., 1.}, {1., 0., 0.}), 1.);
                 FK_CHECK(proof(shifted, flat).status == Status::Unsupported);
             }
             // The one-ULP intrusion is a certificate check below the
             // model tolerance of the public coverage search.
-            if (!oneUlpIntrusion)
+            if (!oneUlpIntrusion && !disconnected)
                 checkPublicPerforatedWrap(source, targets, budget, intrudes, {.25, .25, 0.});
         }
     }
@@ -1123,6 +1433,468 @@ FK_TEST(MappingGlobalQuarticNonSquareHoleContacts) {
 
 FK_TEST(MappingGlobalQuinticNonSquareHoleContacts) {
     checkHigherDegreeHoleContacts(HoleContactGroup::QuinticQuotients);
+}
+
+FK_TEST(MappingGlobalQuinticRestrictedHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::QuinticSubspans);
+}
+
+FK_TEST(MappingGlobalSexticHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SexticContacts);
+}
+
+FK_TEST(MappingGlobalSepticHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SepticContacts);
+}
+
+FK_TEST(MappingGlobalSepticRestrictedHoleContacts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SepticRestricted);
+}
+
+FK_TEST(MappingGlobalSepticHoleCofactors) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SepticCofactors);
+}
+
+FK_TEST(MappingGlobalSepticHoleRootCounts) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SepticRootCounts);
+}
+
+FK_TEST(MappingGlobalOcticTrimHoles) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::OcticTrims);
+}
+
+FK_TEST(MappingGlobalNonicTrimHoles) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::NonicTrims);
+}
+
+FK_TEST(MappingGlobalHighDegreeTrimHoles) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::HighDegreeTrims);
+}
+
+FK_TEST(MappingGlobalRationalHoleWithUnrepresentableInteriorPoles) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SexticInexactControls);
+}
+
+FK_TEST(MappingGlobalSplitRationalHoleWithUnrepresentableJunctions) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SexticSplitTrim);
+}
+
+FK_TEST(MappingGlobalRationalHoleWithAffineReparameterizedJoins) {
+    checkHigherDegreeHoleContacts(HoleContactGroup::SexticAffineJoins);
+}
+
+namespace {
+
+void checkRationalHoleSplineJoins(bool equalSize) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto line = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    enum class Refinement { SimpleKnot, TwoKnots, Elevated, ElevatedAndSplit, Affine, Reversed,
+                            ChangedFirstCell, ChangedSecondCell, ChangedInactive, Intrusion };
+    const std::array trials{Refinement::SimpleKnot, Refinement::TwoKnots, Refinement::Elevated,
+        Refinement::ElevatedAndSplit, Refinement::Affine, Refinement::Reversed,
+        Refinement::ChangedFirstCell, Refinement::ChangedSecondCell, Refinement::ChangedInactive,
+        Refinement::Intrusion};
+    constexpr double u0 = 3. / 16., width = 315. / 1024.;
+    const double amplitude = equalSize ? 33075. / 131072. : 6615. / 32768.;
+    struct Endpoint { double t; int numerator, denominator; };
+    constexpr Endpoint start{0., 0, 1}, quarter{.25, 2, 5}, half{.5, 2, 3},
+                       threeQuarters{.75, 6, 7}, finish{1., 1, 1};
+    for (const auto trial : trials) {
+        const double offset = trial == Refinement::Intrusion ? -0x1p-9 : 0.;
+        const auto spline = [&](int degree, const std::vector<Endpoint> &ends) {
+            std::vector<double> localKnots(degree + 1, ends.front().t), weights;
+            std::vector<Vec2> controls;
+            // Under s=2t/(1+t), the normalized Bernstein controls of
+            // U(s)=u0+width*s and V(s)=1+offset+amplitude*(2*s-1)^2
+            // are reweighted by the Bernstein controls of (1+t)^degree.
+            for (std::size_t cell = 1; cell < ends.size(); ++cell) {
+                const auto a = ends[cell - 1], b = ends[cell];
+                const int aNumerator = (2 * a.numerator - a.denominator) * b.denominator;
+                const int bNumerator = (2 * b.numerator - b.denominator) * a.denominator;
+                const int denominator = a.denominator * b.denominator;
+                for (int i = cell == 1 ? 0 : 1; i <= degree; ++i) {
+                    const int j = degree - i;
+                    const int u = j * a.numerator * b.denominator + i * b.numerator * a.denominator;
+                    const int v = j * (j - 1) * aNumerator * aNumerator
+                                + 2 * i * j * aNumerator * bNumerator
+                                + i * (i - 1) * bNumerator * bNumerator;
+                    controls.emplace_back(u0 + width * u / (degree * denominator),
+                        1. + offset + amplitude * v / (degree * (degree - 1) * denominator * denominator));
+                    double weight = 1.;
+                    for (int power = 0; power < j; ++power) weight *= 1. + a.t;
+                    for (int power = 0; power < i; ++power) weight *= 1. + b.t;
+                    weights.push_back(weight);
+                }
+                localKnots.insert(localKnots.end(), degree + (cell + 1 == ends.size()), b.t);
+            }
+            return BSplineCurve<2>(degree, std::move(localKnots), std::move(controls), std::move(weights));
+        };
+        constexpr int degree = 4;
+        const auto coarse = std::make_shared<BSplineCurve<2>>(spline(degree, {start, finish}));
+        const bool elevated = trial == Refinement::Elevated || trial == Refinement::ElevatedAndSplit;
+        const bool inactive = trial == Refinement::ChangedInactive;
+        const int refinedDegree = equalSize ? (trial == Refinement::Elevated ? 6 : degree)
+            : trial == Refinement::ElevatedAndSplit ? 6 : elevated ? 5 : degree;
+        auto native = trial == Refinement::SimpleKnot ? coarse->insertKnot(.5)
+            : trial == Refinement::Elevated ? spline(refinedDegree, {start, finish})
+            : inactive ? spline(refinedDegree, {start, threeQuarters, finish})
+            : spline(refinedDegree, {start, half, threeQuarters, finish});
+        auto reference = coarse;
+        if (equalSize) {
+            const bool twoBreaks = trial == Refinement::ElevatedAndSplit || trial == Refinement::ChangedSecondCell;
+            const bool quarterCase = trial == Refinement::TwoKnots;
+            const std::vector<Endpoint> first = twoBreaks ? std::vector<Endpoint>{start, quarter, half, finish}
+                : std::vector<Endpoint>{start, quarterCase ? quarter : half, finish};
+            const std::vector<Endpoint> second = twoBreaks ? std::vector<Endpoint>{start, half, threeQuarters, finish}
+                : std::vector<Endpoint>{start, quarterCase ? half : threeQuarters, finish};
+            reference = std::make_shared<BSplineCurve<2>>(spline(refinedDegree, first));
+            native = spline(refinedDegree, second);
+            FK_CHECK(reference->degree() == native.degree() && reference->poleCount() == native.poleCount());
+        }
+        const bool affine = trial == Refinement::Affine || trial == Refinement::Reversed;
+        const auto parameter = [affine](double t) { return affine ? 4. + 3. * t : t; };
+        auto refinedKnots = native.knots();
+        for (double &t : refinedKnots) t = parameter(t);
+        auto controls = native.poles();
+        const bool changed = trial == Refinement::ChangedFirstCell || trial == Refinement::ChangedSecondCell;
+        if (changed || inactive) {
+            const std::size_t index = inactive ? controls.size() - 1
+                : trial == Refinement::ChangedFirstCell ? 1 : std::size_t(degree + 1);
+            controls[index][1] = std::nextafter(controls[index][1], 2.);
+        }
+        const auto refined = std::make_shared<BSplineCurve<2>>(refinedDegree, std::move(refinedKnots),
+                                                               std::move(controls), native.weights());
+
+        std::vector<Vec3> xyz;
+        for (int i = 0; i <= degree; ++i) {
+            const Vec2 p = coarse->poles()[i];
+            const double uSquared = u0 * u0 + 2. * u0 * width * i / degree
+                + width * width * (i * (i - 1)) / (degree * (degree - 1));
+            xyz.emplace_back(1.25 * p[0] - uSquared / 8., p[1], 0.);
+        }
+        const double split = inactive ? .375
+            : equalSize ? (trial == Refinement::Elevated ? .4375 : .8125) : .875;
+        const Vec2 a = coarse->poles().front(), b = coarse->poles().back(), mid = coarse->point(split);
+        const Vec2 c(b.x(), 1.375), d(a.x(), 1.375);
+        auto panel = panelWithObliqueHole(carrier, {line(a, mid), line(mid, b), line(b, c), line(c, d), line(d, a)},
+                                         false, false);
+        const auto face = panel.faces().front();
+        const auto hole = panel.face(face).loops.back();
+        const bool refinedOnHighSide = trial == Refinement::TwoKnots || trial == Refinement::Affine;
+        int filled = 0;
+        for (FinId id : panel.loopFins(hole)) {
+            auto &fin = panel.fin(id);
+            const Vec2 p = fin.pcurve->point(0.);
+            const bool low = distance(p, a) == 0.;
+            if (!low && distance(p, mid) != 0.) continue;
+            const bool useRefined = low != refinedOnHighSide;
+            fin.pcurve = useRefined ? refined : reference;
+            auto edgeKnots = coarse->knots();
+            if (useRefined)
+                for (double &t : edgeKnots) t = parameter(t);
+            const double lo = low ? 0. : split, hi = low ? split : 1.;
+            auto &edge = panel.edge(fin.edge);
+            edge.curve = std::make_shared<BSplineCurve<3>>(degree, std::move(edgeKnots), xyz, coarse->weights());
+            edge.range = useRefined ? Interval{parameter(lo), parameter(hi)} : Interval{lo, hi};
+            if (useRefined && trial == Refinement::Reversed) {
+                panel.loop(hole).first = id;
+                panel.reverseEdge(fin.edge);
+            }
+            ++filled;
+        }
+        FK_CHECK(filled == 2);
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const bool intrudes = trial == Refinement::Intrusion;
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Body &footprint, const Surface &image) {
+                return detail::projectedMappingResidualBound(footprint, footprint.faces().front(), targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(source, flat);
+            if (changed || intrudes) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(source, displaced).status == Status::Failed);
+            }
+            if (!changed) checkPublicPerforatedWrap(source, targets, budget, intrudes, {.25, .25, 0.});
+        }
+    }
+}
+
+}
+
+FK_TEST(MappingGlobalRationalHoleWithRefinedSplineJoins) {
+    checkRationalHoleSplineJoins(false);
+}
+
+FK_TEST(MappingGlobalRationalHoleWithDifferentEqualSizeSplineBases) {
+    checkRationalHoleSplineJoins(true);
+}
+
+FK_TEST(MappingGlobalRationalHoleWithNonaffineStraightJoins) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    enum class Trial { Linear, DifferentDegree, MultipleSpans, Reversed, ShiftedDomain, ThreePieces,
+                       Gap, Curved, Backtracking, Intrusion };
+    const std::array trials{Trial::Linear, Trial::DifferentDegree, Trial::MultipleSpans, Trial::Reversed,
+        Trial::ShiftedDomain, Trial::ThreePieces, Trial::Gap, Trial::Curved, Trial::Backtracking, Trial::Intrusion};
+    const auto choose = [](int n, int k) {
+        int result = 1;
+        for (int i = 1; i <= k; ++i) result = result * (n + 1 - i) / i;
+        return result;
+    };
+    constexpr double u0 = 3. / 16., width = 27. / 64.;
+    for (Trial trial : trials) {
+        const bool intrudes = trial == Trial::Intrusion;
+        const double base = 1. - (intrudes ? 0x1p-7 : 0.);
+        const auto position = [base](double s) { return Vec2(u0 + width * s, base + width * s / 2.); };
+        const bool three = trial == Trial::ThreePieces;
+        std::vector<Vec2> ends{position(0.), position(2. / 5.)};
+        if (three) ends.push_back(position(14. / 17.));
+        ends.push_back(position(1.));
+        const auto [a, b] = std::pair{ends.front(), ends.back()};
+        const Vec2 c(b.x(), 1.375), d(a.x(), 1.375);
+        HoleSegments segments;
+        for (std::size_t i = 1; i < ends.size(); ++i) segments.push_back(segment(ends[i - 1], ends[i]));
+        segments.insert(segments.end(), {segment(b, c), segment(c, d), segment(d, a)});
+        auto panel = panelWithObliqueHole(carrier, segments, false, false);
+        const auto face = panel.faces().front();
+        const auto hole = panel.face(face).loops.back();
+        const auto fins = panel.loopFins(hole);
+        for (std::size_t piece = 0; piece + 1 < ends.size(); ++piece) {
+            const bool first = piece == 0;
+            const auto part = std::find_if(fins.begin(), fins.end(), [&](FinId id) {
+                return distance(panel.fin(id).pcurve->point(0.), ends[piece]) == 0.;
+            });
+            FK_CHECK(part != fins.end());
+            if (part == fins.end()) continue;
+            const double w0 = first ? 1. : 3., w1 = piece == 2 ? 14. : 2.;
+            const bool backtracking = first && trial == Trial::Backtracking;
+            const double bend = first && trial == Trial::Curved ? 0x1p-14 : 0.;
+            const int degree = trial == Trial::DifferentDegree ? (first ? 2 : 6)
+                : (backtracking || bend != 0. || trial == Trial::MultipleSpans ? 2 : 1);
+            // Compose the Cartesian polynomial with s=w1*t/(w0*(1-t)+w1*t).
+            // Backtracking and the bend retain the exact join at s=2/5.
+            std::array<double, 5> u{u0, backtracking ? -width : width, backtracking ? 5. * width : 0.};
+            std::array<double, 5> v{base, u[1] / 2. - 2. * bend, u[2] / 2. + 5. * bend};
+            auto x = u;
+            for (double &value : x) value *= 1.25;
+            for (int i = 0; i <= 2; ++i)
+                for (int j = 0; j <= 2; ++j) x[i + j] -= u[i] * u[j] / 8.;
+            const auto control = [&](const std::array<double, 5> &power, int n, int i) {
+                double result = 0.;
+                for (int k = 0; k <= std::min(i, 4); ++k) result += (power[k] * choose(i, k)) / choose(n, k);
+                return result;
+            };
+            const auto weights = [w0, w1](int n) {
+                std::vector<double> result;
+                for (int i = 0; i <= n; ++i) {
+                    double w = 1.;
+                    for (int j = 0; j < n; ++j) w *= (j < i ? w1 : w0);
+                    result.push_back(w);
+                }
+                return result;
+            };
+            const bool shifted = !first && trial == Trial::ShiftedDomain;
+            const auto parameter = [shifted](double t) { return shifted ? 4. + 3. * t : t; };
+            const auto clampedKnots = [&](int n) {
+                std::vector<double> result(n + 1, parameter(0.));
+                result.insert(result.end(), n + 1, parameter(1.));
+                return result;
+            };
+            std::vector<Vec2> uv;
+            for (int i = 0; i <= degree; ++i) uv.emplace_back(control(u, degree, i), control(v, degree, i));
+            const BSplineCurve<2> native(degree, clampedKnots(degree), uv, weights(degree));
+            const int liftedDegree = backtracking ? 4 : 2;
+            std::vector<Vec3> xyz;
+            for (int i = 0; i <= liftedDegree; ++i)
+                xyz.emplace_back(control(x, liftedDegree, i), control(v, liftedDegree, i), 0.);
+            auto &fin = panel.fin(*part);
+            fin.pcurve = std::make_shared<BSplineCurve<2>>(
+                first && trial == Trial::MultipleSpans ? native.insertKnot(.125) : native);
+            auto &edge = panel.edge(fin.edge);
+            edge.curve = std::make_shared<BSplineCurve<3>>(liftedDegree, clampedKnots(liftedDegree),
+                                                          xyz, weights(liftedDegree));
+            edge.range = {parameter(first ? 0. : .5), parameter(first ? .25 : three && piece == 1 ? .875 : 1.)};
+            if (!first && trial == Trial::Gap) edge.range.lo = std::nextafter(edge.range.lo, edge.range.hi);
+            if (trial == Trial::Reversed) {
+                if (first) panel.loop(hole).first = *part;
+                else panel.reverseEdge(fin.edge);
+            }
+        }
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const bool inconclusive = intrudes || trial == Trial::Gap || trial == Trial::Curved || trial == Trial::Backtracking;
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &image) {
+                return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(flat);
+            if (inconclusive) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+            }
+            if (!inconclusive || intrudes)
+                checkPublicPerforatedWrap(source, targets, budget, intrudes, {.25, .25, 0.});
+        }
+    }
+}
+
+FK_TEST(MappingGlobalRationalHoleWithNonaffineCurvedJoins) {
+    using Status = detail::SurfaceMappingBoundStatus;
+    constexpr Interval domain{-1., 1.};
+    const auto source = makePlaneSheet(Frame3(), 1.);
+    const auto left = rationalGraphPanel(-2., 0., 0., false);
+    std::vector<Vec3> poles;
+    for (double x : {0., 1.25, 2.}) for (double y : {-2., 2.}) poles.emplace_back(x, y, 0.);
+    const auto carrier = std::make_shared<BSplineSurface>(2, 1,
+        std::vector<double>{0., 0., 0., 2., 2., 2.}, std::vector<double>{-2., -2., 2., 2.}, 3, 2, poles);
+    const std::vector<double> knots{-1., -1., -1., -1., 1., 1., 1., 1.};
+    poles.clear();
+    for (double x : {-1., -1. / 3., 1. / 3., 1.})
+        for (double y : {-1., -1. / 3., 1. / 3., 1.}) poles.emplace_back(x, y, 0.);
+    const BSplineSurface flat(3, 3, knots, knots, 4, 4, poles);
+    const auto options = wrapOptions();
+    const double budget = .2 * std::min(options.tolerance, linearResolution());
+    for (auto &pole : poles) pole += Vec3(0., 0., 4. * budget);
+    const BSplineSurface displaced(3, 3, knots, knots, 4, 4, poles);
+    const auto segment = [](Vec2 a, Vec2 b) { return std::array<Vec2, 3>{a, .5 * (a + b), b}; };
+
+    enum class Trial { Quadratic, ElevatedFirst, ElevatedSecond, ElevatedBoth, Reversed, ShiftedDomain,
+                       ThreePieces, Gap, Changed, Intrusion };
+    const std::array trials{Trial::Quadratic, Trial::ElevatedFirst, Trial::ElevatedSecond, Trial::ElevatedBoth,
+        Trial::Reversed, Trial::ShiftedDomain, Trial::ThreePieces, Trial::Gap, Trial::Changed, Trial::Intrusion};
+    constexpr double u0 = 3. / 16., width = 45. / 64., h = 15. / 256.;
+    for (Trial trial : trials) {
+        const bool intrudes = trial == Trial::Intrusion;
+        const double base = 1. + (intrudes ? -0x1p-6 : trial == Trial::Quadratic ? 0. : 0x1p-7);
+        const auto position = [base](double s) {
+            const double offset = 2. * s - 1.;
+            return Vec2(u0 + width * s, base + h * offset * offset);
+        };
+        const bool three = trial == Trial::ThreePieces;
+        std::vector<Vec2> ends{position(0.), position(2. / 5.)};
+        if (three) ends.push_back(position(14. / 17.));
+        ends.push_back(position(1.));
+        const auto [a, b] = std::pair{ends.front(), ends.back()};
+        const Vec2 c(b.x(), 1.375), d(a.x(), 1.375);
+        HoleSegments segments;
+        for (std::size_t i = 1; i < ends.size(); ++i) segments.push_back(segment(ends[i - 1], ends[i]));
+        segments.insert(segments.end(), {segment(b, c), segment(c, d), segment(d, a)});
+        auto panel = panelWithObliqueHole(carrier, segments, false, false);
+        const auto face = panel.faces().front();
+        const auto hole = panel.face(face).loops.back();
+        const auto fins = panel.loopFins(hole);
+        for (std::size_t piece = 0; piece + 1 < ends.size(); ++piece) {
+            const bool first = piece == 0;
+            const auto part = std::find_if(fins.begin(), fins.end(), [&](FinId id) {
+                return distance(panel.fin(id).pcurve->point(0.), ends[piece]) == 0.;
+            });
+            FK_CHECK(part != fins.end());
+            if (part == fins.end()) continue;
+
+            const int degree = first
+                ? (trial == Trial::ElevatedBoth ? 6 : trial == Trial::ElevatedFirst ? 4 : 2)
+                : (trial == Trial::ElevatedBoth ? 4 : trial == Trial::ElevatedSecond ? 6 : 2);
+            const double w0 = first ? 1. : 3., w1 = piece == 2 ? 14. : 2.;
+            const bool shifted = !first && trial == Trial::ShiftedDomain;
+            const auto parameter = [shifted](double t) { return shifted ? 4. + 3. * t : t; };
+            std::vector<double> knots(degree + 1, parameter(0.));
+            knots.insert(knots.end(), degree + 1, parameter(1.));
+            std::vector<double> weights;
+            std::vector<Vec2> uv;
+            std::vector<Vec3> xyz;
+            // Each canonical polynomial is quadratic in s=w1*t/(w0*(1-t)+w1*t).
+            // Multiples in width and h make its Bernstein controls exact at degrees 2, 4 and 6.
+            // V at s=2/5 still has a factor 5 in its reduced denominator.
+            const double bend = first && trial == Trial::Changed ? 0x1p-14 : 0.;
+            for (int i = 0; i <= degree; ++i) {
+                const double quadratic = (i * (i - 1));
+                const double quadraticDenominator = degree * (degree - 1);
+                const double u = u0 + (width * i) / degree;
+                const double v = base + h + ((-4. * h - 2. * bend) * i) / degree
+                    + ((4. * h + 5. * bend) * quadratic) / quadraticDenominator;
+                const double x = 1.25 * u - (u0 * u0 + (2. * u0 * width * i) / degree
+                    + (width * width * quadratic) / quadraticDenominator) / 8.;
+                uv.emplace_back(u, v);
+                xyz.emplace_back(x, v, 0.);
+                double weight = 1.;
+                for (int j = 0; j < degree; ++j) weight *= j < i ? w1 : w0;
+                weights.push_back(weight);
+            }
+
+            auto &fin = panel.fin(*part);
+            fin.pcurve = std::make_shared<BSplineCurve<2>>(degree, knots, uv, weights);
+            auto &edge = panel.edge(fin.edge);
+            edge.curve = std::make_shared<BSplineCurve<3>>(degree, knots, xyz, weights);
+            edge.range = {parameter(first ? 0. : .5), parameter(first ? .25 : three && piece == 1 ? .875 : 1.)};
+            if (!first && trial == Trial::Gap) edge.range.lo = std::nextafter(edge.range.lo, edge.range.hi);
+            if (trial == Trial::Reversed) {
+                if (first) panel.loop(hole).first = *part;
+                else panel.reverseEdge(fin.edge);
+            }
+        }
+        FK_CHECK(checkBody(panel, {true, true}).empty());
+        const bool inconclusive = intrudes || trial == Trial::Gap || trial == Trial::Changed;
+        std::vector<SurfaceTargetFace> targets{{&left, left.faces().front()}, {&panel, face}};
+        for (int order = 0; order < 2; ++order, std::reverse(targets.begin(), targets.end())) {
+            const auto proof = [&](const Surface &image) {
+                return detail::projectedMappingResidualBound(source, source.faces().front(), targets,
+                    options, Frame3(), image, domain, domain, budget);
+            };
+            const auto bound = proof(flat);
+            if (inconclusive) {
+                FK_CHECK(bound.status == Status::Unsupported);
+            } else {
+                FK_CHECK(bound.status == Status::Certified && std::isfinite(bound.upperBound)
+                         && bound.upperBound >= 0. && bound.upperBound <= budget);
+                FK_CHECK(proof(displaced).status == Status::Failed);
+            }
+            if (!inconclusive || intrudes)
+                checkPublicPerforatedWrap(source, targets, budget, intrudes, {.25, .25, 0.});
+        }
+    }
 }
 
 FK_TEST(MappingGlobalTrimClearanceInsideRoundedComparison) {

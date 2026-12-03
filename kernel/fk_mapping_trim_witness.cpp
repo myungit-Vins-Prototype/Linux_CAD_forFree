@@ -779,6 +779,7 @@ static I trimProductBound(I a, I b) {
 }
 
 using TrimHomogeneousPoint = std::array<I, 3>;
+constexpr std::size_t maxExactTrimPoles = maxExactSplineLimitDegree + 1;
 
 struct TrimEndpointValue {
     TrimHomogeneousPoint numerator;
@@ -813,10 +814,10 @@ static std::optional<TrimEndpointValue> blendExactTrimEndpoint(const TrimEndpoin
 // Each de Boor entry shares a positive denominator across XW, YW and W.
 // Retain that denominator so a non-dyadic blossom need not be rounded.
 static std::optional<TrimEndpointValue> exactTrimBlossom(const ExactTrimSpan &span,
-    const std::array<TrimHomogeneousPoint, 9> &original, std::size_t count, Interval range, std::size_t pole) {
+    const std::array<TrimHomogeneousPoint, maxExactTrimPoles> &original, std::size_t count, Interval range, std::size_t pole) {
     const auto offset = *span.bezierPoleOffset;
     const auto &knots = span.curve->knots();
-    std::array<TrimEndpointValue, 9> values;
+    std::array<TrimEndpointValue, maxExactTrimPoles> values;
     for (std::size_t i = 0; i < count; ++i) values[i].numerator = original[i];
     for (std::size_t step = 1; step < count; ++step) {
         const double t = step < count - pole ? range.lo : range.hi;
@@ -839,7 +840,7 @@ static std::optional<TrimEndpointValue> exactTrimBlossom(const ExactTrimSpan &sp
 }
 
 static std::optional<Vec2> evaluateExactTrimEnd(const ExactTrimSpan &span, double t,
-    const std::array<TrimHomogeneousPoint, 9> &original, std::size_t count, std::size_t &work) {
+    const std::array<TrimHomogeneousPoint, maxExactTrimPoles> &original, std::size_t count, std::size_t &work) {
     if (work < count * count) return {};
     work -= count * count;
     const auto value = exactTrimBlossom(span, original, count, {t, t}, 0);
@@ -851,7 +852,7 @@ static std::optional<Vec2> evaluateExactTrimEnd(const ExactTrimSpan &span, doubl
 }
 
 static std::optional<Vec2> exactBezierTrimEnd(const ExactTrimSpan &span, const Frame3 &chart, double t,
-    const std::array<TrimHomogeneousPoint, 9> &original, std::size_t count, std::size_t &work) {
+    const std::array<TrimHomogeneousPoint, maxExactTrimPoles> &original, std::size_t count, std::size_t &work) {
     const auto offset = *span.bezierPoleOffset;
     const auto &knots = span.curve->knots();
     const auto domain = span.bezierDomain();
@@ -888,8 +889,8 @@ static std::optional<Vec2> exactBezierTrimEnd(const ExactTrimSpan &span, const F
     // is not saturated or its normalized trim parameter is not binary64.
     if (work < 2 * count * count) return {};
     work -= 2 * count * count;
-    std::array<Vec2, 9> poles;
-    std::array<double, 9> weights;
+    std::array<Vec2, maxExactTrimPoles> poles;
+    std::array<double, maxExactTrimPoles> weights;
     for (std::size_t i = 0; i < count; ++i) {
         const auto projected = exactTrimProjection(span.curve->poles()[offset + i], chart);
         if (!projected) return {};
@@ -905,14 +906,14 @@ static std::optional<Vec2> exactBezierTrimEnd(const ExactTrimSpan &span, const F
 // have an independent proof of exactness.
 static bool extractBezierTrim(ExactTrimSpan &span, Interval range, const Frame3 &chart, std::size_t &work) {
     const auto count = std::size_t(span.curve->degree()) + 1;
-    if (count > 9 || work < count * count * count) return false;
+    if (count > maxExactTrimPoles || work < count * count * count) return false;
     work -= count * count * count;
     const auto domain = span.bezierDomain();
     if (!(domain.lo <= range.lo && range.lo < range.hi && range.hi <= domain.hi)) return false;
     const auto offset = *span.bezierPoleOffset;
     const auto &curve = *span.curve;
     const auto &knots = curve.knots();
-    std::array<TrimHomogeneousPoint, 9> original{};
+    std::array<TrimHomogeneousPoint, maxExactTrimPoles> original{};
     for (std::size_t i = 0; i < count; ++i) {
         const auto pole = exactTrimProjection(curve.poles()[offset + i], chart);
         const auto weight = curve.weight(int(offset + i));
@@ -961,7 +962,8 @@ static bool extractBezierTrim(ExactTrimSpan &span, Interval range, const Frame3 
 }
 
 static bool appendExactTrimCells(const ExactTrimSpan &span, Interval range, const Frame3 &chart,
-                                 std::size_t &work, std::vector<ExactTrimSpan> &pieces) {
+                                 std::size_t &work, std::size_t &arithmeticWork,
+                                 std::vector<ExactTrimSpan> &pieces) {
     const auto &knots = span.curve->knots();
     const auto degree = std::size_t(span.curve->degree()), count = span.poles.size();
     if (work < count) return false;
@@ -977,7 +979,7 @@ static bool appendExactTrimCells(const ExactTrimSpan &span, Interval range, cons
         if (part.lo == domain.lo && part.hi == domain.hi &&
             knots[offset + 1] == domain.lo && knots[cell + degree] == domain.hi) {
             piece.poles.assign(span.poles.begin() + offset, span.poles.begin() + cell + 1);
-        } else if (!extractBezierTrim(piece, part, chart, work)) {
+        } else if (!extractBezierTrim(piece, part, chart, arithmeticWork)) {
             return false;
         }
         pieces.push_back(std::move(piece));
@@ -986,7 +988,8 @@ static bool appendExactTrimCells(const ExactTrimSpan &span, Interval range, cons
 }
 
 static bool collectExactTrimBoundary(const Body &body, FaceId id, LoopId loop, const Frame3 &chart, bool target,
-                                     std::size_t &work, std::vector<ExactTrimSpan> &spans) {
+                                     std::size_t &work, std::size_t &arithmeticWork,
+                                     std::vector<ExactTrimSpan> &spans) {
     const auto &face = body.face(id);
     const auto *plane = dynamic_cast<const Plane *>(face.surface.get());
     if (!plane || !cartesianTrimFrame(plane->frame()) || !body.contains(loop) || body.loop(loop).face != id)
@@ -1045,7 +1048,7 @@ static bool collectExactTrimBoundary(const Body &body, FaceId id, LoopId loop, c
             if (!a || !b || start[axis] != frame.origin()[axis] || end[axis] != frame.origin()[axis]) return false;
             if (edge.range.lo != range.lo || edge.range.hi != range.hi) {
                 const auto begin = spans.size();
-                if (!appendExactTrimCells(span, edge.range, chart, work, spans) || begin == spans.size() ||
+                if (!appendExactTrimCells(span, edge.range, chart, work, arithmeticWork, spans) || begin == spans.size() ||
                     !sameTrimPoint(*a, spans[begin].first()) ||
                     !sameTrimPoint(*b, spans.back().last())) return false;
                 current = fin.next;
@@ -1062,10 +1065,10 @@ static bool collectExactTrimBoundary(const Body &body, FaceId id, LoopId loop, c
 // The source material lies in the convex hull of the outer boundary.
 // The hull of the fin poles encloses that boundary for positive weights.
 static bool collectSourceTrimPoles(const Body &body, FaceId id, const Frame3 &chart,
-                                 std::size_t &work, ConvexTrim &hull) {
+                                 std::size_t &work, std::size_t &arithmeticWork, ConvexTrim &hull) {
     const auto &loops = body.face(id).loops;
     std::vector<ExactTrimSpan> spans;
-    if (loops.empty() || !collectExactTrimBoundary(body, id, loops.front(), chart, false, work, spans) ||
+    if (loops.empty() || !collectExactTrimBoundary(body, id, loops.front(), chart, false, work, arithmeticWork, spans) ||
         std::none_of(spans.begin(), spans.end(), [](const auto &span) { return span.curve; }))
         return false;
     for (const auto &span : spans)
@@ -1272,7 +1275,7 @@ static std::vector<ExactTrimSpan> splitSplineTrim(const std::vector<ExactTrimSpa
             }
         }
         if (chart && span.curve && !span.bezierPoleOffset) {
-            if (!appendExactTrimCells(span, span.range, *chart, work, pieces)) return {};
+            if (!appendExactTrimCells(span, span.range, *chart, work, work, pieces)) return {};
             split = true;
             continue;
         }
@@ -1323,11 +1326,40 @@ static TrimHomogeneousPoint homogeneousTrimPole(const ExactTrimSpan &span, std::
     return {trimProductBound(I(span.poles[i].x()), weight), trimProductBound(I(span.poles[i].y()), weight), weight};
 }
 
-static std::vector<TrimHomogeneousPoint> elevatedTrimBezier(const ExactTrimSpan &span,
-                                                          std::size_t count, bool reverse) {
-    std::vector<TrimHomogeneousPoint> poles;
+using TrimBezier = std::vector<TrimHomogeneousPoint>;
+
+static TrimHomogeneousPoint blendTrimPoles(const TrimHomogeneousPoint &a, const TrimHomogeneousPoint &b, I t) {
+    const I complement = trimDifferenceBound(I(1.), t);
+    TrimHomogeneousPoint point;
+    for (std::size_t i = 0; i < point.size(); ++i)
+        point[i] = trimSumBound(trimProductBound(a[i], complement), trimProductBound(b[i], t));
+    return point;
+}
+
+static std::pair<TrimBezier, TrimBezier> splitTrimBezier(TrimBezier poles) {
+    TrimBezier left(poles.size()), right(poles.size());
+    left.front() = poles.front();
+    right.back() = poles.back();
+    for (std::size_t level = 1; level < poles.size(); ++level) {
+        const auto last = poles.size() - level - 1;
+        for (std::size_t i = 0; i <= last; ++i)
+            poles[i] = blendTrimPoles(poles[i], poles[i + 1], I(.5));
+        left[level] = poles.front();
+        right[last] = poles[last];
+    }
+    return {std::move(left), std::move(right)};
+}
+
+static TrimBezier nativeTrimBezier(const ExactTrimSpan &span, bool reverse) {
+    TrimBezier poles;
+    poles.reserve(span.poles.size());
     for (std::size_t i = 0; i < span.poles.size(); ++i)
         poles.push_back(homogeneousTrimPole(span, reverse ? span.poles.size() - 1 - i : i));
+    return poles;
+}
+
+static TrimBezier elevatedTrimBezier(const ExactTrimSpan &span, std::size_t count, bool reverse) {
+    auto poles = nativeTrimBezier(span, reverse);
     while (poles.size() < count) {
         const auto size = poles.size();
         // Elevation in homogeneous coordinates has one common divisor.
@@ -1409,10 +1441,10 @@ static std::optional<std::array<TrimPolynomial, 3>> exactRestrictedTrimPolynomia
     const auto count = span.poles.size();
     if (!span.intervalRestriction) return trimHomogeneousPolynomials(span, reverse);
     const auto cost = count * count * (count + 2);
-    if (count > 9 || work < cost) return {};
+    if (count > maxExactTrimPoles || work < cost) return {};
     work -= cost;
 
-    std::array<TrimHomogeneousPoint, 9> original{};
+    std::array<TrimHomogeneousPoint, maxExactTrimPoles> original{};
     const auto offset = *span.bezierPoleOffset;
     for (std::size_t i = 0; i < count; ++i) {
         const auto pole = exactTrimProjection(span.curve->poles()[offset + i], chart);
@@ -1420,7 +1452,7 @@ static std::optional<std::array<TrimPolynomial, 3>> exactRestrictedTrimPolynomia
         if (!pole) return {};
         original[i] = {trimProductBound(I(pole->x()), weight), trimProductBound(I(pole->y()), weight), weight};
     }
-    std::array<TrimEndpointValue, 9> coefficients;
+    std::array<TrimEndpointValue, maxExactTrimPoles> coefficients;
     for (std::size_t i = 0; i < count; ++i) {
         const auto value = exactTrimBlossom(span, original, count, span.range, reverse ? count - 1 - i : i);
         if (!value) return {};
@@ -1518,9 +1550,171 @@ static bool graphTrimCoincidence(const ExactTrimSpan &a, const ExactTrimSpan &b,
     return false;
 }
 
+static std::array<I, 2> trimEndpointDisplacement(const ExactTrimSpan &span, std::size_t i, const Vec2 &endpoint) {
+    auto offset = span.restriction.empty() ? std::array<I, 2>{I(span.poles[i].x()), I(span.poles[i].y())}
+                                           : span.restriction[i].cartesian;
+    offset[0] = trimDifferenceBound(offset[0], I(endpoint.x()));
+    offset[1] = trimDifferenceBound(offset[1], I(endpoint.y()));
+    return offset;
+}
+
+static I trimDeterminant(const std::array<I, 2> &a, const std::array<I, 2> &b) {
+    return trimDifferenceBound(trimProductBound(a[0], b[1]), trimProductBound(a[1], b[0]));
+}
+
+struct TrimEndpointDirection {
+    std::array<I, 2> ray;
+    std::size_t step;
+};
+
+// With positive weights, the first Cartesian control displaced from an
+// endpoint supplies its limiting direction even for a stationary parameter.
+static std::optional<TrimEndpointDirection> trimEndpointDirection(const ExactTrimSpan &span, bool atStart) {
+    if (!span.bezierPoleOffset) return {};
+    const auto &endpoint = atStart ? span.first() : span.last();
+    const bool increasing = atStart == span.forward;
+    for (std::size_t step = 1; step < span.poles.size(); ++step) {
+        const auto i = increasing ? step : span.poles.size() - 1 - step;
+        const auto ray = trimEndpointDisplacement(span, i, endpoint);
+        if (!surface_bounds::exact(ray[0], 0.) || !surface_bounds::exact(ray[1], 0.)) return TrimEndpointDirection{ray, step};
+    }
+    return {};
+}
+
+// Signed curvature into the span. For a regular rational Bezier endpoint
+// with offsets a = P1-P0 and b = P2-P0, the tangential terms cancel in
+// det(C', C''). The result is ((n-1) w0 w2 / (n w1^2)) det(a,b) / |a|^3.
+static I trimEndpointCurvature(const ExactTrimSpan &span, bool atStart, const TrimEndpointDirection &direction) {
+    const auto degree = span.poles.size() - 1;
+    if (degree < 2 || direction.step != 1) return surface_bounds::whole();
+    const I lengthSquared = trimSquare(direction.ray[0]) + trimSquare(direction.ray[1]);
+    if (!surface_bounds::finite(lengthSquared) || !(lengthSquared.lo > 0.)) return surface_bounds::whole();
+    const I length = surface_bounds::outward(std::sqrt(lengthSquared.lo), std::sqrt(lengthSquared.hi));
+    const bool increasing = atStart == span.forward;
+    const auto first = increasing ? 0 : degree, next = increasing ? 1 : degree - 1,
+               after = increasing ? 2 : degree - 2;
+    const auto secondOffset = trimEndpointDisplacement(span, after, span.poles[first]);
+    const I numerator = I(double(degree - 1)) * span.weight(first) * span.weight(after) *
+                        trimDeterminant(direction.ray, secondOffset);
+    const I denominator = I(double(degree)) * trimSquare(span.weight(next)) * lengthSquared * length;
+    return numerator / denominator;
+}
+
+// Compare d(curvature)/ds in arc length, independent of the Bezier
+// parameter. With endpoint offsets a, b and c, q = dot(a,a), and factors
+// r = (n-1) w0 w2 / (n w1^2), t = (n-1)(n-2) w0^2 w3 / (n^2 w1^3),
+// the quotient rule gives
+// (t*q*det(a,c) + 3*r*det(a,b)*(q-r*dot(a,b))) / q^3.
+static I trimEndpointCurvatureRate(const ExactTrimSpan &span, bool atStart, const TrimEndpointDirection &direction) {
+    const auto degree = span.poles.size() - 1;
+    if (degree < 3 || direction.step != 1) return surface_bounds::whole();
+    const auto &ray = direction.ray;
+    const I lengthSquared = trimSquare(ray[0]) + trimSquare(ray[1]);
+    if (!surface_bounds::finite(lengthSquared) || !(lengthSquared.lo > 0.)) return surface_bounds::whole();
+    const bool increasing = atStart == span.forward;
+    const auto index = [&](std::size_t step) { return increasing ? step : degree - step; };
+    const auto second = trimEndpointDisplacement(span, index(2), span.poles[index(0)]);
+    const auto third = trimEndpointDisplacement(span, index(3), span.poles[index(0)]);
+    const I w0 = span.weight(index(0)), w1 = span.weight(index(1));
+    const I w2 = span.weight(index(2)), w3 = span.weight(index(3));
+    const I n{double(degree)}, previous{double(degree - 1)};
+    const I secondFactor = (previous * w0 * w2) / (n * trimSquare(w1));
+    const I thirdFactor = (previous * I(double(degree - 2)) * trimSquare(w0) * w3) /
+                          (trimSquare(n) * trimSquare(w1) * w1);
+    const I dotSecond = trimSumBound(trimProductBound(ray[0], second[0]), trimProductBound(ray[1], second[1]));
+    const I bend = trimDifferenceBound(lengthSquared, trimProductBound(secondFactor, dotSecond));
+    const I numerator = trimSumBound(thirdFactor * lengthSquared * trimDeterminant(ray, third),
+                                     I(3.) * secondFactor * trimDeterminant(ray, second) * bend);
+    return numerator / (trimSquare(lengthSquared) * lengthSquared);
+}
+
+static bool incompatibleTrimEndpoints(const ExactTrimSpan &a, const ExactTrimSpan &b) {
+    for (const bool atStart : {true, false}) {
+        const auto left = trimEndpointDirection(a, atStart), right = trimEndpointDirection(b, !atStart);
+        if (!left || !right) continue;
+        const I determinant = trimDeterminant(left->ray, right->ray);
+        if (surface_bounds::finite(determinant) && (determinant.lo > 0. || determinant.hi < 0.)) return true;
+        const I curvatureA = trimEndpointCurvature(a, atStart, *left);
+        const I curvatureB = trimEndpointCurvature(b, !atStart, *right);
+        if (curvatureA.hi < curvatureB.lo || curvatureB.hi < curvatureA.lo) return true;
+        const I rateA = trimEndpointCurvatureRate(a, atStart, *left);
+        const I rateB = trimEndpointCurvatureRate(b, !atStart, *right);
+        if (rateA.hi < rateB.lo || rateB.hi < rateA.lo) return true;
+    }
+    return false;
+}
+
+// These are homogeneous numerators relative to the witness box. The
+// positive Bernstein basis on the open interval makes a weak sign
+// strict there if any pole has a strict sign. Test both endpoints
+// separately, since the nonzero pole may have zero basis at an end.
+static bool trimBezierExcludesOrigin(TrimBezier poles, unsigned &subdivisions) {
+    cancellationPoint();
+    const auto excludes = [](const TrimHomogeneousPoint &pole) {
+        return pole[0].lo > 0. || pole[0].hi < 0. || pole[1].lo > 0. || pole[1].hi < 0.;
+    };
+    if (!excludes(poles.front()) || !excludes(poles.back())) return false;
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+        const auto weakPositive = [&](const auto &pole) { return pole[axis].lo >= 0.; };
+        const auto strictPositive = [&](const auto &pole) { return pole[axis].lo > 0.; };
+        const auto weakNegative = [&](const auto &pole) { return pole[axis].hi <= 0.; };
+        const auto strictNegative = [&](const auto &pole) { return pole[axis].hi < 0.; };
+        if ((std::all_of(poles.begin(), poles.end(), weakPositive) &&
+             std::any_of(poles.begin(), poles.end(), strictPositive)) ||
+            (std::all_of(poles.begin(), poles.end(), weakNegative) &&
+             std::any_of(poles.begin(), poles.end(), strictNegative))) return true;
+    }
+    if (!subdivisions) return false;
+    --subdivisions;
+    auto [left, right] = splitTrimBezier(std::move(poles));
+    return trimBezierExcludesOrigin(std::move(left), subdivisions) &&
+           trimBezierExcludesOrigin(std::move(right), subdivisions);
+}
+
+static bool trimTraceExcludesSample(const ExactTrimSpan &witnessSpan, TrimBezier poles, int complement, bool reverse) {
+    const auto degree = int(witnessSpan.poles.size()) - 1;
+    TrimHomogeneousPoint point{};
+    // At t = 1/(1+complement), all unnormalized Bernstein terms
+    // are integers. The common denominator cancels in Cartesian space.
+    for (int i = degree, power = 1; i >= 0; --i, power *= complement) {
+        const auto pole = homogeneousTrimPole(witnessSpan, std::size_t(reverse ? degree - i : i));
+        const I factor(surface_bounds::choose(degree, i) * power);
+        for (std::size_t axis = 0; axis < point.size(); ++axis)
+            point[axis] = trimSumBound(point[axis], trimProductBound(pole[axis], factor));
+    }
+    const std::array<I, 2> witness{trimQuotientBound(point[0], point[2]),
+                                   trimQuotientBound(point[1], point[2])};
+    if (!surface_bounds::finite(witness[0]) || !surface_bounds::finite(witness[1])) return false;
+
+    for (auto &pole : poles)
+        for (std::size_t axis = 0; axis < witness.size(); ++axis)
+            pole[axis] = trimDifferenceBound(pole[axis], trimProductBound(pole[2], witness[axis]));
+
+    // Each rejection attempt is bounded independently of the exact
+    // coincidence proof that follows.
+    unsigned subdivisions = 12;
+    return trimBezierExcludesOrigin(std::move(poles), subdivisions);
+}
+
+static bool trimTracesDiffer(const ExactTrimSpan &witnessSpan, const ExactTrimSpan &other) {
+    if (witnessSpan.poles.size() > maxExactTrimPoles || other.poles.size() > maxExactTrimPoles) return false;
+    const auto poles = nativeTrimBezier(other, false);
+    return trimTraceExcludesSample(witnessSpan, poles, 1, false) ||
+           trimTraceExcludesSample(witnessSpan, poles, 3, false) ||
+           trimTraceExcludesSample(witnessSpan, poles, 3, true);
+}
+
 static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, const Frame3 &chart, std::size_t &work) {
-    if (!a.curve || !b.curve || !sameTrimPoint(a.first(), b.last()) || !sameTrimPoint(a.last(), b.first()))
+    if (!a.curve || !b.curve || !sameTrimPoint(a.first(), b.last()) || !sameTrimPoint(a.last(), b.first()) ||
+        incompatibleTrimEndpoints(a, b)) return false;
+    // The loop scan is bounded by the collected topology. Charge the
+    // coincidence proof only after ruling out incompatible endpoints.
+    const auto cost = a.poles.size() + b.poles.size();
+    if (work < cost) {
+        work = 0;
         return false;
+    }
+    work -= cost;
     if (!a.bezierPoleOffset || !b.bezierPoleOffset)
         return a.forward != b.forward && a.curve->degree() == b.curve->degree() &&
             a.poles.size() == b.poles.size() && a.curve->knots() == b.curve->knots() &&
@@ -1530,14 +1724,12 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, c
     // Identical native data can prove equality even if extracted
     // coefficients are only known through enclosures.
     const bool reverse = a.forward == b.forward;
-    if (a.intervalRestriction || b.intervalRestriction) {
+    const bool intervalRestriction = a.intervalRestriction || b.intervalRestriction;
+    if (intervalRestriction) {
         if (!reverse && sameNativeTrimCell(a, b) &&
             sameLocalTrimParameter(a.range.lo, b.range.lo, a.bezierDomain(), b.bezierDomain()) &&
             sameLocalTrimParameter(a.range.hi, b.range.hi, a.bezierDomain(), b.bezierDomain())) return true;
-        return rationalTrimCoincidence(a, b, chart, reverse, work);
-    }
-
-    if (a.poles.size() == b.poles.size()) {
+    } else if (a.poles.size() == b.poles.size()) {
         bool identical = true;
         for (std::size_t i = 0; i < a.poles.size() && identical; ++i) {
             const auto j = reverse ? b.poles.size() - 1 - i : i;
@@ -1552,11 +1744,14 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, c
         if (identical) return true;
     }
 
+    if (trimTracesDiffer(a, b)) return false;
+    if (intervalRestriction) return rationalTrimCoincidence(a, b, chart, reverse, work);
+
     const auto count = std::max(a.poles.size(), b.poles.size());
     const auto degreeDifference = count - std::min(a.poles.size(), b.poles.size());
-    const auto cost = 3 * count * (1 + degreeDifference);
-    if (count > 9 || work < cost) return false;
-    work -= cost;
+    const auto elevationCost = 3 * count * (1 + degreeDifference);
+    if (count > maxExactTrimPoles || work < elevationCost) return false;
+    work -= elevationCost;
     const auto first = elevatedTrimBezier(a, count, false);
     const auto second = elevatedTrimBezier(b, count, reverse);
     const I wa = first.front()[2], wb = second.front()[2];
@@ -1576,18 +1771,13 @@ static void appendInscribedSplinePair(const std::vector<ExactTrimSpan> &a, const
                                       const Frame3 &chart, bool partial, std::vector<ConvexTrim> &inner,
                                       std::vector<std::vector<ExactTrimSpan>> &residual, std::size_t &work) {
     for (std::size_t k = 0; k < a.size(); ++k) for (std::size_t m = 0; m < b.size(); ++m) {
+        if (!work) return;
         cancellationPoint();
         const auto limit = partial ? std::min(a.size(), b.size()) : 1;
         std::size_t shared = 0;
         for (; shared < limit; ++shared) {
             const auto &spanA = a[(k + shared) % a.size()];
             const auto &spanB = b[(m + b.size() - shared) % b.size()];
-            const auto cost = spanA.poles.size() + spanB.poles.size();
-            if (work < cost) {
-                work = 0;
-                return;
-            }
-            work -= cost;
             if (!oppositeSplineTrim(spanA, spanB, chart, work)) break;
         }
         if (!shared) continue;
@@ -1628,7 +1818,7 @@ static std::vector<ExactTrimSpan> extractUnsplitTrim(const std::vector<ExactTrim
                 if (work < knots.size()) return {};
                 work -= knots.size();
                 if (knots != other.curve->knots()) continue;
-                if (!appendExactTrimCells(span, span.range, chart, work, result)) return {};
+                if (!appendExactTrimCells(span, span.range, chart, work, work, result)) return {};
                 changed = true;
                 break;
             }
@@ -1719,72 +1909,86 @@ static std::vector<ExactTrimSpan> alignBezierTrim(const std::vector<ExactTrimSpa
 static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimSpan>> &loops,
     const Frame3 &chart, std::vector<ConvexTrim> &inner,
     std::vector<std::vector<ExactTrimSpan>> &residual, std::size_t &work) {
-    for (std::size_t i = 0; i < loops.size() && work; ++i)
-        for (std::size_t j = 0; j < i && work; ++j)
-            appendInscribedSplinePair(loops[i], loops[j], chart, false, inner, residual, work);
-
     if (loops.size() < 2 || !work) return;
+    std::vector<TrimWindow> windows(loops.size());
+    for (std::size_t i = 0; i < loops.size(); ++i)
+        for (const auto &span : loops[i])
+            span.addPoleHull([&](const Vec2 &pole) { windows[i].add(pole); });
+
+    // Positive weights and outward bounds enclose the entire active trim.
+    // A common seam requires closed windows to meet, including at a cut.
+    // Collection already caps the number of loops inspected here.
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    std::vector<bool> hasNeighbor(loops.size());
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        for (std::size_t j = 0; j < i; ++j) {
+            cancellationPoint();
+            if (windows[i].finite() && windows[j].finite() && !windows[i].overlaps(windows[j], 0.)) continue;
+            pairs.emplace_back(i, j);
+            hasNeighbor[i] = hasNeighbor[j] = true;
+        }
+    }
+
+    for (const auto &[i, j] : pairs) {
+        if (!work) return;
+        appendInscribedSplinePair(loops[i], loops[j], chart, false, inner, residual, work);
+    }
+
+    if (pairs.empty() || !work) return;
     // Reserve part of the budget for the subsequent strip coverage proof.
     const auto allowance = work / 2;
     auto remaining = allowance;
-    std::vector<std::vector<ExactTrimSpan>> split;
-    for (const auto &loop : loops) split.push_back(splitSplineTrim(loop, remaining));
+    std::vector<std::vector<ExactTrimSpan>> split(loops.size());
     for (std::size_t i = 0; i < loops.size() && remaining; ++i)
-        for (std::size_t j = 0; j < i && remaining; ++j) {
-            if (split[i].empty() && split[j].empty()) continue;
-            appendInscribedSplinePair(split[i].empty() ? loops[i] : split[i],
-                                      split[j].empty() ? loops[j] : split[j], chart, true, inner, residual, remaining);
-        }
+        if (hasNeighbor[i]) split[i] = splitSplineTrim(loops[i], remaining);
+    const auto splitOrOriginal = [&](std::size_t i) -> const std::vector<ExactTrimSpan> & {
+        return split[i].empty() ? loops[i] : split[i];
+    };
+    for (const auto &[i, j] : pairs) {
+        if (!remaining) break;
+        if (split[i].empty() && split[j].empty()) continue;
+        appendInscribedSplinePair(splitOrOriginal(i), splitOrOriginal(j), chart, true, inner, residual, remaining);
+    }
+
     const auto hasInteriorCut = [](const std::vector<ExactTrimSpan> &loop) {
         return std::any_of(loop.begin(), loop.end(), [](const auto &span) { return !span.restriction.empty(); });
     };
-    for (std::size_t i = 0; i < loops.size() && remaining; ++i)
-        for (std::size_t j = 0; j < i && remaining; ++j) {
-            const auto &baseA = split[i].empty() ? loops[i] : split[i];
-            const auto &baseB = split[j].empty() ? loops[j] : split[j];
-            if (!hasInteriorCut(baseA) && !hasInteriorCut(baseB)) continue;
-            const auto cellsA = extractUnsplitTrim(baseA, baseB, chart, remaining);
-            const auto cellsB = extractUnsplitTrim(baseB, baseA, chart, remaining);
-            const auto &a = cellsA.empty() ? baseA : cellsA;
-            const auto &b = cellsB.empty() ? baseB : cellsB;
-            const auto alignedA = alignBezierTrim(a, b, chart, remaining, true);
-            const auto alignedB = alignBezierTrim(b, a, chart, remaining, true);
-            if (!cellsA.empty() || !cellsB.empty() || !alignedA.empty() || !alignedB.empty() ||
-                (hasInteriorCut(a) && hasInteriorCut(b)))
-                appendInscribedSplinePair(alignedA.empty() ? a : alignedA, alignedB.empty() ? b : alignedB,
-                                          chart, true, inner, residual, remaining);
-        }
+    for (const auto &[i, j] : pairs) {
+        if (!remaining) break;
+        const auto &baseA = splitOrOriginal(i), &baseB = splitOrOriginal(j);
+        if (!hasInteriorCut(baseA) && !hasInteriorCut(baseB)) continue;
+        const auto cellsA = extractUnsplitTrim(baseA, baseB, chart, remaining);
+        const auto cellsB = extractUnsplitTrim(baseB, baseA, chart, remaining);
+        const auto &a = cellsA.empty() ? baseA : cellsA;
+        const auto &b = cellsB.empty() ? baseB : cellsB;
+        const auto alignedA = alignBezierTrim(a, b, chart, remaining, true);
+        const auto alignedB = alignBezierTrim(b, a, chart, remaining, true);
+        if (!cellsA.empty() || !cellsB.empty() || !alignedA.empty() || !alignedB.empty() ||
+            (hasInteriorCut(a) && hasInteriorCut(b)))
+            appendInscribedSplinePair(alignedA.empty() ? a : alignedA, alignedB.empty() ? b : alignedB,
+                                      chart, true, inner, residual, remaining);
+    }
+
     // Different knot layouts may still describe the same curve. Extract
     // the remaining native cells and align their declared parameter cuts.
     if (remaining) {
         std::vector<std::vector<ExactTrimSpan>> extracted(loops.size());
         for (std::size_t i = 0; i < loops.size() && remaining; ++i)
-            extracted[i] = splitSplineTrim(split[i].empty() ? loops[i] : split[i], remaining, &chart);
+            if (hasNeighbor[i]) extracted[i] = splitSplineTrim(splitOrOriginal(i), remaining, &chart);
         const auto cells = [&](std::size_t i) -> const std::vector<ExactTrimSpan> & {
-            if (!extracted[i].empty()) return extracted[i];
-            return split[i].empty() ? loops[i] : split[i];
+            return extracted[i].empty() ? splitOrOriginal(i) : extracted[i];
         };
-        for (std::size_t i = 0; i < loops.size() && remaining; ++i)
-            for (std::size_t j = 0; j < i && remaining; ++j) {
-                const auto &a = cells(i), &b = cells(j);
-                const auto alignedA = alignBezierTrim(a, b, chart, remaining, false);
-                const auto alignedB = alignBezierTrim(b, a, chart, remaining, false);
-                if (!alignedA.empty() || !alignedB.empty() || !extracted[i].empty() || !extracted[j].empty())
-                    appendInscribedSplinePair(alignedA.empty() ? a : alignedA, alignedB.empty() ? b : alignedB,
-                                              chart, true, inner, residual, remaining);
-            }
+        for (const auto &[i, j] : pairs) {
+            if (!remaining) break;
+            const auto &a = cells(i), &b = cells(j);
+            const auto alignedA = alignBezierTrim(a, b, chart, remaining, false);
+            const auto alignedB = alignBezierTrim(b, a, chart, remaining, false);
+            if (!alignedA.empty() || !alignedB.empty() || !extracted[i].empty() || !extracted[j].empty())
+                appendInscribedSplinePair(alignedA.empty() ? a : alignedA, alignedB.empty() ? b : alignedB,
+                                          chart, true, inner, residual, remaining);
+        }
     }
     work -= allowance - remaining;
-}
-
-using TrimBezier = std::vector<TrimHomogeneousPoint>;
-
-static TrimHomogeneousPoint blendTrimPoles(const TrimHomogeneousPoint &a, const TrimHomogeneousPoint &b, I t) {
-    const I complement = trimDifferenceBound(I(1.), t);
-    TrimHomogeneousPoint point;
-    for (std::size_t i = 0; i < point.size(); ++i)
-        point[i] = trimSumBound(trimProductBound(a[i], complement), trimProductBound(b[i], t));
-    return point;
 }
 
 // Polar de Boor extracts the Bernstein coefficients of a closed knot
@@ -1798,19 +2002,15 @@ static bool appendOpeningBezier(const ExactTrimSpan &span, std::vector<TrimBezie
         return true;
     }
     if (span.bezierPoleOffset) {
-        if (span.poles.size() > 9 || work < span.poles.size()) return false;
+        if (span.poles.size() > maxExactTrimPoles || work < span.poles.size()) return false;
         work -= span.poles.size();
-        auto &bezier = out.emplace_back();
-        for (std::size_t i = 0; i < span.poles.size(); ++i) {
-            const auto j = span.forward ? i : span.poles.size() - 1 - i;
-            bezier.push_back(homogeneousTrimPole(span, j));
-        }
+        out.push_back(nativeTrimBezier(span, !span.forward));
         return true;
     }
     const auto &curve = *span.curve;
     const auto &knots = curve.knots();
     const int degree = curve.degree(), count = int(span.poles.size());
-    if (degree > 8 || !curve.isClamped()) return false;
+    if (degree > maxExactSplineLimitDegree || !curve.isClamped()) return false;
     const auto width = std::size_t(degree + 1);
     const auto begin = out.size();
     for (int cell = degree; cell < count; ++cell) {
@@ -1843,20 +2043,6 @@ static bool appendOpeningBezier(const ExactTrimSpan &span, std::vector<TrimBezie
     }
     if (!span.forward) std::reverse(out.begin() + begin, out.end());
     return out.size() > begin;
-}
-
-static std::pair<TrimBezier, TrimBezier> splitTrimBezier(TrimBezier poles) {
-    TrimBezier left(poles.size()), right(poles.size());
-    left.front() = poles.front();
-    right.back() = poles.back();
-    for (std::size_t level = 1; level < poles.size(); ++level) {
-        const auto last = poles.size() - level - 1;
-        for (std::size_t i = 0; i <= last; ++i)
-            poles[i] = blendTrimPoles(poles[i], poles[i + 1], I(.5));
-        left[level] = poles.front();
-        right[last] = poles[last];
-    }
-    return {std::move(left), std::move(right)};
 }
 
 // The rational piece and its endpoint chord both lie in the Cartesian
@@ -2305,7 +2491,7 @@ static bool repeatedTrimContactNonnegative(const TrimPolynomial &coefficients, s
 static bool trimBezierOutsideDisk(const TrimBezier &poles, const TrimDisk &disk, bool testRepeatedFactor, std::size_t &work) {
     const auto count = poles.size();
     const auto cost = 3 * count * count;
-    if (count > 9 || work < cost) return false;
+    if (count > maxExactTrimPoles || work < cost) return false;
     work -= cost;
     TrimPolynomial x(count), y(count), radius(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -2457,10 +2643,10 @@ static bool residualTrimCoversSource(const ConvexTrim &trim, bool enclosed,
     const auto &loops = body.face(face).loops;
     if (loops.empty()) return false;
     std::vector<ExactTrimSpan> spans;
-    const auto allowance = std::min<std::size_t>(512, work);
-    auto extractionWork = allowance;
-    const bool extracted = collectExactTrimBoundary(body, face, loops.front(), chart, false, extractionWork, spans);
-    work -= allowance - extractionWork;
+    auto scanWork = std::min<std::size_t>(512, work);
+    work -= scanWork;
+    const bool extracted = collectExactTrimBoundary(body, face, loops.front(), chart, false, scanWork, work, spans);
+    work += scanWork;
     if (!extracted) return false;
     source.outerBoundary = prepareTrimWindingBoundary(spans, work);
     if (source.outerBoundary.empty()) return false;
@@ -2501,13 +2687,13 @@ static std::optional<PerforatedSplineTrim> collectPerforatedSplineTrim(const Sur
     const auto &loops = body.face(target.face).loops;
     if (loops.size() < 2) return {};
     std::vector<ExactTrimSpan> outer;
-    if (!collectExactTrimBoundary(body, target.face, loops.front(), chart, true, splineWork, outer))
+    if (!collectExactTrimBoundary(body, target.face, loops.front(), chart, true, splineWork, proofWork, outer))
         return {};
     PerforatedSplineTrim result{inscribedTrim(outer, proofWork), {}};
     bool hasSpline = false;
     for (std::size_t i = 1; i < loops.size(); ++i) {
         std::vector<ExactTrimSpan> hole;
-        if (!collectExactTrimBoundary(body, target.face, loops[i], chart, true, splineWork, hole))
+        if (!collectExactTrimBoundary(body, target.face, loops[i], chart, true, splineWork, proofWork, hole))
             return {};
         auto &opening = result.openings.emplace_back();
         for (const auto &span : hole) {
@@ -2615,14 +2801,16 @@ static MappingTrimCoverage certifyConvexTrimCoverage(const Body &source, const s
     std::size_t loops = 128, edges = 512;
     std::vector<ConvexTrim> from, to;
     std::vector<bool> enclosed;
-    std::size_t splineWork = 512;
+    // Geometry traversal and pole storage keep their own cap. Charge
+    // cubic cell extraction to the arithmetic budget shared by the proof.
+    std::size_t splineWork = 512, stripWork = 65536, openingWork = 65536;
     const auto sourceFaces = source.faces();
     for (const auto face : sourceFaces) {
         from.emplace_back();
         bool enclosure = false;
         if (!collectConvexTrim(source, face, sourceChart, false, loops, edges, from.back())) {
             from.back() = {};
-            if (!collectSourceTrimPoles(source, face, sourceChart, splineWork, from.back()))
+            if (!collectSourceTrimPoles(source, face, sourceChart, splineWork, stripWork, from.back()))
                 return Coverage::Inconclusive;
             enclosure = true;
         }
@@ -2633,7 +2821,6 @@ static MappingTrimCoverage certifyConvexTrimCoverage(const Body &source, const s
     std::map<const Body *, std::set<int>> seen;
     std::vector<std::vector<ExactTrimSpan>> splineLoops;
     std::vector<PerforatedSplineTrim> perforated;
-    std::size_t stripWork = 65536, openingWork = 65536;
     bool allTargetsExactOrPerforated = true;
     for (const auto &target : targets) {
         if (!target.body || !target.body->contains(target.face))
@@ -2653,7 +2840,7 @@ static MappingTrimCoverage certifyConvexTrimCoverage(const Body &source, const s
         const auto &boundaries = target.body->face(target.face).loops;
         std::vector<ExactTrimSpan> spans;
         if (boundaries.size() == 1 &&
-            collectExactTrimBoundary(*target.body, target.face, boundaries.front(), targetChart, true, splineWork, spans) &&
+            collectExactTrimBoundary(*target.body, target.face, boundaries.front(), targetChart, true, splineWork, stripWork, spans) &&
             std::any_of(spans.begin(), spans.end(), [](const auto &span) { return span.curve; })) {
             if (auto inner = inscribedTrim(spans, stripWork)) to.push_back(std::move(*inner));
             splineLoops.push_back(std::move(spans));
@@ -2897,7 +3084,7 @@ static bool collectTrimBoundaries(const std::vector<PreparedBoundary> &prepared,
             if (image.curve && image.curve->isPeriodic() && image.range.length() >= image.curve->period())
                 image.range = image.curve->domain();
             if (const auto *spline = dynamic_cast<const BSplineCurve<2> *>(image.curve.get())) {
-                if (spline->poleCount() > 256 || spline->degree() > 8)
+                if (spline->poleCount() > 256 || spline->degree() > maxExactSplineLimitDegree)
                     continue;
                 useStraightProjection(image, *spline);
             }
