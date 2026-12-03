@@ -5,6 +5,7 @@
 
 #include "fk_bspline_surface.h"
 #include "fk_bernstein.h"
+#include "fk_cancel.h"
 #include "fk_curve_ops.h"
 #include "fk_curve_algo.h"
 #include "fk_intersect.h"
@@ -259,9 +260,11 @@ void projectGeneric(const Surface &surface, const Vec3 &p, const Interval &uRang
     constexpr int n = kGridPerPatch;
     double squared[n + 1][n + 1];
     for (std::size_t iu = 0; iu + 1 < uBreaks.size(); ++iu) {
+        cancellationPoint();
         const Interval uBox{uBreaks[iu], uBreaks[iu + 1]};
         if (!(uBox.hi > uBox.lo)) continue;
         for (std::size_t iv = 0; iv + 1 < vBreaks.size(); ++iv) {
+            cancellationPoint();
             const Interval vBox{vBreaks[iv], vBreaks[iv + 1]};
             if (!(vBox.hi > vBox.lo)) continue;
             auto uAt = [&](int i) { return i == n ? uBox.hi : uBox.lo + uBox.length() * i / n; };
@@ -473,6 +476,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
     };
     const double leafDiagonal = std::max(1.0e-4 * rootDiagonal, linearResolution());
     while (!queue.empty()) {
+        cancellationPoint();
         const Node node = queue.top();
         queue.pop();
         const double best = candidates.bestDistance();

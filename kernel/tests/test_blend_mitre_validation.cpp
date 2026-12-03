@@ -2,6 +2,7 @@
 #include "fk_blend_mitre.h"
 #include "fk_bspline.h"
 #include "fk_cancel.h"
+#include "fk_parallel.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
 #include "fk_body_check.h"
@@ -120,6 +121,32 @@ FK_TEST(BlendMitreCancellationDoesNotPublishCut) {
     }
     FK_CHECK(cancelled && !published);
     FK_CHECK(currentCancellation == previous);
+}
+
+FK_TEST(BlendMitreSampledGapMatchesNestedSerialProjection) {
+    // I due supporti si incontrano lungo u^2 = v, dove g = 2v.
+    // Vicino all'origine la continuazione richiede i lotti di ripiego.
+    const BSplineSurface s(1, 1, {0,0,1,1}, {0,0,1,1}, 2, 2,
+        {{0,0,0}, {0,1,0}, {1,0,0}, {1,1,0}});
+    const BSplineSurface t(2, 1, {0,0,0,1,1,1}, {0,0,1,1}, 3, 2,
+        {{0,0,0}, {0,1,-1}, {.5,0,0}, {.5,1,-1}, {1,0,1}, {1,1,0}});
+    const double endpoint[4]{1, 1, 1, 1};
+    const auto trace = [&] { return detail::traceBlendMitre(s, t, 0, 0, endpoint, 2, 1e-12); };
+    const auto parallel = trace();
+    detail::BlendCut serial;
+    parallelFor(2, 2, [&](std::size_t i) {
+        if (i == 0) serial = trace();  // il parallelismo annidato resta seriale
+    });
+    FK_CHECK(parallel.certificateBudget == 0 && serial.certificateBudget == 0);
+    FK_CHECK(parallel.gap > 0 && parallel.gap == serial.gap);
+    FK_CHECK(parallel.range.lo == serial.range.lo && parallel.range.hi == serial.range.hi);
+    const auto *curve = dynamic_cast<const BSplineCurve<3> *>(parallel.curve.get());
+    const auto *reference = dynamic_cast<const BSplineCurve<3> *>(serial.curve.get());
+    FK_CHECK(curve && reference && curve->knots().size() > 200 && curve->knots() == reference->knots());
+    FK_CHECK(curve->poles().size() == reference->poles().size());
+    for (std::size_t i = 0; i < curve->poles().size(); ++i)
+        for (int c = 0; c < 3; ++c)
+            FK_CHECK(curve->poles()[i][c] == reference->poles()[i][c]);
 }
 
 FK_TEST(BlendMitreRevalidatesExactEmittedCoefficients) {

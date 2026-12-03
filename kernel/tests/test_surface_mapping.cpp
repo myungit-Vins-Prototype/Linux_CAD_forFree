@@ -756,6 +756,21 @@ void checkContinuousSplineSupportTrims() {
             std::vector<Vec3>{bottom, bottom, {.125 * bow, -.5, 0.}, {.375 * bow, 0., 0.}, top}));
     };
     checkSeam(graph, stationary(1.), stationary(1.25), {.203125, 0., 0.});
+
+    // A constant coordinate cannot identify a parameter. These different
+    // controls describe the same vertical line with different speeds.
+    const auto vertical = [&](bool left, double y1, double y2) {
+        return panel(left, std::make_shared<BSplineCurve<3>>(3,
+            std::vector<double>{0., 0., 0., 0., 1., 1., 1., 1.},
+            std::vector<Vec3>{bottom, {0., y1, 0.}, {0., y2, 0.}, top}));
+    };
+    const auto uniform = vertical(true, -.25, .25);
+    const auto uneven = vertical(false, -.625, .375);
+    const SurfaceTargetFace verticalLeft{&uniform, uniform.faces().front()};
+    const SurfaceTargetFace verticalRight{&uneven, uneven.faces().front()};
+    require(certify(source, {verticalLeft, verticalRight}) == Coverage::Covered &&
+            certify(source, {verticalRight, verticalLeft}) == Coverage::Covered,
+            "la coordinata costante conserva la giunzione rettilinea riparametrizzata");
 }
 
 enum class InteriorTrimCut { Rational, SimpleKnot, RoundedPoles };
@@ -845,7 +860,7 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
 }
 
 
-enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces };
+enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection };
 
 void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot, int unrelatedCount = 0,
                                   TrimSeamCrowd crowd = TrimSeamCrowd::Disjoint) {
@@ -913,19 +928,65 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
         return ProfileSegment{std::make_shared<Line<2>>(from, to - from), {0., norm(to - from)}};
     };
     for (int i = 0; i < unrelatedCount; ++i) {
+        if (crowd == TrimSeamCrowd::ProjectiveParameters || crowd == TrimSeamCrowd::ReturningProjection) {
+            const bool returning = crowd == TrimSeamCrowd::ReturningProjection;
+            const bool left = i % 2 == 0;
+            const Vec2 bottom(5., -1.), top(5., 1.);
+            const double transverse = 5.125 + std::ldexp(double(unrelatedCount - i), -40);
+            std::vector<Vec2> poles{bottom, {5., returning ? -1.25 : -.75}, {5., -.5}, {5., -.25},
+                {transverse, 0.}, {5., .25}, {5., .5}, {5., returning ? 1.25 : .75}, top};
+            std::vector<double> weights(poles.size(), 1.);
+            if (rational) weights[1] = weights[7] = .5;
+            if (!left) {
+                for (std::size_t j = 0; j < weights.size(); ++j)
+                    weights[j] = std::ldexp(weights[j], (degree == 12 && rational ? -1 : 1) * int(j));
+                std::reverse(poles.begin(), poles.end());
+                std::reverse(weights.begin(), weights.end());
+            }
+            const auto transform = [&](const Vec2 &p) { return insertedKnot ? Vec2(p.y(), -p.x()) : p; };
+            for (auto &point : poles) point = transform(point);
+            std::vector<double> knots(2 * poles.size(), 0.);
+            std::fill(knots.begin() + poles.size(), knots.end(), 1.);
+            const auto arc = std::make_shared<BSplineCurve<2>>(int(poles.size()) - 1, knots, poles, weights);
+            const double side = left ? 4. : 6., height = returning ? 1.5 : 1.;
+            const Vec2 low(side, -height), high(side, height), foot(5., -height), cap(5., height);
+            ProfileRegion profile;
+            auto &segments = profile.outer.segments;
+            const auto addLine = [&](Vec2 a, Vec2 b) { segments.push_back(line(transform(a), transform(b))); };
+            if (left) {
+                addLine(low, foot);
+                if (returning) addLine(foot, bottom);
+                segments.push_back({arc, {0., 1.}});
+                if (returning) addLine(top, cap);
+                addLine(cap, high);
+                addLine(high, low);
+            } else {
+                if (returning) addLine(bottom, foot);
+                addLine(foot, low);
+                addLine(low, high);
+                addLine(high, cap);
+                if (returning) addLine(cap, top);
+                segments.push_back({arc, {0., 1.}});
+            }
+            unrelated.push_back(planarSheet(Frame3(), {profile}));
+            continue;
+        }
         if (crowd == TrimSeamCrowd::CommonEndpoints || crowd == TrimSeamCrowd::CommonTangents ||
             crowd == TrimSeamCrowd::CommonCurvature || crowd == TrimSeamCrowd::CommonCurvatureRate ||
-            crowd == TrimSeamCrowd::CommonMidpoint || crowd == TrimSeamCrowd::CloseTraces) {
-            const bool sharedMidpoint = crowd == TrimSeamCrowd::CommonMidpoint;
+            crowd == TrimSeamCrowd::CommonMidpoint || crowd == TrimSeamCrowd::CloseTraces ||
+            crowd == TrimSeamCrowd::ThreeCommonSamples || crowd == TrimSeamCrowd::DifferentRationalBases) {
+            const bool differentBases = crowd == TrimSeamCrowd::DifferentRationalBases;
+            const bool sharedSamples = crowd == TrimSeamCrowd::ThreeCommonSamples;
+            const bool sharedMidpoint = sharedSamples || crowd == TrimSeamCrowd::CommonMidpoint;
             const bool closeTraces = crowd == TrimSeamCrowd::CloseTraces;
             const bool sharedCurvatureRate = sharedMidpoint || closeTraces || crowd == TrimSeamCrowd::CommonCurvatureRate;
             const bool sharedCurvature = sharedCurvatureRate || crowd == TrimSeamCrowd::CommonCurvature;
             const bool sharedTangents = sharedCurvature || crowd == TrimSeamCrowd::CommonTangents;
             const bool left = i % 2 == 0;
             const double bow = (left || (sharedTangents && degree != 9) ? 1. : -1.) * (i + 1) / 128.;
-            const Vec2 bottom(5., -1.), top(5., 1.);
+            const Vec2 bottom(5., -1.);
+            Vec2 top(5., 1.);
             const double side = left ? 4. : 6.;
-            const Vec2 a(side, -1.), b(side, 1.);
             const bool stationary = insertedKnot && !sharedTangents;
             const bool sharedStartTangent = sharedTangents || (degree == 12 && rational);
             std::vector<Vec2> poles{bottom, stationary ? bottom : Vec2(5. + (sharedStartTangent ? 0. : bow), -.625),
@@ -979,6 +1040,57 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
                 poles[4] = {5.125 + std::ldexp(double(unrelatedCount - i), -40), 0.};
                 if (rational) weights = std::vector<double>{1., .5, 1., 1., 1., 1., 1., .5, 1.};
             }
+            if (sharedSamples) {
+                // In degree eleven the four central Bernstein terms are
+                // proportional to t^4 (1-t)^4 (4t-1)(2t-1)(4t-3).
+                const double amplitude = degree == 12 && rational
+                    ? std::ldexp(double(i + 1), -32) : (i + 1) / 16384.;
+                poles = {bottom, {5., -.875}, {5., -.75}, {5., -.625},
+                         {5.25 - 21. * amplitude, -.375}, {5.25 + 65. * amplitude, -.125},
+                         {5.25 - 65. * amplitude, .125}, {5.25 + 21. * amplitude, .375},
+                         {5., .625}, {5., .75}, {5., .875}, top};
+                if (rational) {
+                    weights = std::vector<double>{1., .5, 1., 1., 1., 1., 1., 1., 1., 1., .5, 1.};
+                    if (!left) for (auto &weight : weights) weight *= 3.;
+                    if (degree == 10) {
+                        poles[2][1] = poles[1][1];
+                        poles[9][1] = poles[10][1];
+                    }
+                }
+            }
+            if (differentBases) {
+                // Both arcs share a strictly ordered polynomial ordinate.
+                // Multiply (X,Y,1) by 1+k*t on one or both sides without
+                // changing either projection's parametrization.
+                std::vector<Vec2> base(12, bottom);
+                for (int j = 1; j < 12; ++j)
+                    base[j][1] = base[j - 1].y() + (12 + j) * (12 + 2 * j) / 4096.;
+                top = base.back();
+                const std::array<int, 4> perturbation{-21, 65, -65, 21};
+                // Multiples of the weight denominators keep the elevated
+                // Cartesian coordinates exactly representable in binary64.
+                const double amplitude = std::ldexp(232792560. * (i + 1), -45);
+                for (std::size_t j = 0; j < perturbation.size(); ++j)
+                    base[j + 4][0] += 560. / 4096. + perturbation[j] * amplitude;
+                const int slope = left ? (degree >= 11 ? 2 : 0) : 1;
+                if (slope == 0) {
+                    poles = base;
+                    weights.clear();
+                } else {
+                    poles.resize(13);
+                    weights.resize(13);
+                    poles.front() = bottom;
+                    poles.back() = top;
+                    for (int j = 0; j <= 12; ++j) weights[j] = 12 + slope * j;
+                    for (int j = 1; j < 12; ++j)
+                        poles[j] = base[j] - ((base[j] - base[j - 1]) / weights[j]) * double((slope + 1) * j);
+                }
+            }
+            const Vec2 a(side, bottom.y()), b(side, top.y());
+            const auto place = [&](const Vec2 &p) {
+                return (sharedSamples || differentBases) && insertedKnot ? Vec2(p.y(), -p.x()) : p;
+            };
+            for (auto &pole : poles) pole = place(pole);
             if (!left) {
                 std::reverse(poles.begin(), poles.end());
                 std::reverse(weights.begin(), weights.end());
@@ -988,9 +1100,11 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
             const auto arc = std::make_shared<BSplineCurve<2>>(int(poles.size()) - 1, knots, poles, weights);
             ProfileRegion profile;
             if (left)
-                profile.outer.segments = {line(a, bottom), {arc, {0., 1.}}, line(top, b), line(b, a)};
+                profile.outer.segments = {line(place(a), place(bottom)), {arc, {0., 1.}},
+                                          line(place(top), place(b)), line(place(b), place(a))};
             else
-                profile.outer.segments = {line(bottom, a), line(a, b), line(b, top), {arc, {0., 1.}}};
+                profile.outer.segments = {line(place(bottom), place(a)), line(place(a), place(b)),
+                                          line(place(b), place(top)), {arc, {0., 1.}}};
             unrelated.push_back(planarSheet(Frame3(), {profile}));
             continue;
         }
@@ -1022,7 +1136,11 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
             ("copertura continua fra due pezze con trim di grado " + std::to_string(degree) +
             (rational ? " razionale" : "") + (insertedKnot ? " con nodo inserito" : "") +
              " con " + std::to_string(unrelatedCount) +
-             (crowd == TrimSeamCrowd::CommonMidpoint ? " appoggi con punto a metà comune" :
+             (crowd == TrimSeamCrowd::ProjectiveParameters ? " appoggi con parametro proiettivo" :
+              crowd == TrimSeamCrowd::ReturningProjection ? " appoggi con ritorni della proiezione" :
+              crowd == TrimSeamCrowd::DifferentRationalBases ? " appoggi con basi razionali diverse" :
+              crowd == TrimSeamCrowd::ThreeCommonSamples ? " appoggi con tre punti in comune" :
+              crowd == TrimSeamCrowd::CommonMidpoint ? " appoggi con punto a metà comune" :
               crowd == TrimSeamCrowd::CloseTraces ? " appoggi con tracce quasi coincidenti" :
               crowd == TrimSeamCrowd::CommonCurvatureRate ? " appoggi con variazione di curvatura comune" :
               crowd == TrimSeamCrowd::CommonCurvature ? " appoggi con curvatura comune" :
@@ -2797,6 +2915,26 @@ int main(){try{
     checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::CloseTraces);
     checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::CloseTraces);
     checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::CloseTraces);
+    checkHighDegreePlanarTrimSeam(9, false, false, 24, TrimSeamCrowd::ThreeCommonSamples);
+    checkHighDegreePlanarTrimSeam(10, true, false, 25, TrimSeamCrowd::ThreeCommonSamples);
+    checkHighDegreePlanarTrimSeam(11, false, true, 26, TrimSeamCrowd::ThreeCommonSamples);
+    checkHighDegreePlanarTrimSeam(12, true, false, 27, TrimSeamCrowd::ThreeCommonSamples);
+    checkHighDegreePlanarTrimSeam(12, false, true, 28, TrimSeamCrowd::ThreeCommonSamples);
+    checkHighDegreePlanarTrimSeam(9, false, false, 24, TrimSeamCrowd::DifferentRationalBases);
+    checkHighDegreePlanarTrimSeam(10, true, false, 25, TrimSeamCrowd::DifferentRationalBases);
+    checkHighDegreePlanarTrimSeam(11, false, true, 26, TrimSeamCrowd::DifferentRationalBases);
+    checkHighDegreePlanarTrimSeam(12, true, false, 27, TrimSeamCrowd::DifferentRationalBases);
+    checkHighDegreePlanarTrimSeam(12, false, true, 27, TrimSeamCrowd::DifferentRationalBases);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::ProjectiveParameters);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::ProjectiveParameters);
+    checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::ProjectiveParameters);
+    checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::ProjectiveParameters);
+    checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::ProjectiveParameters);
+    checkHighDegreePlanarTrimSeam(9, false, false, 26, TrimSeamCrowd::ReturningProjection);
+    checkHighDegreePlanarTrimSeam(10, true, false, 27, TrimSeamCrowd::ReturningProjection);
+    checkHighDegreePlanarTrimSeam(11, false, true, 28, TrimSeamCrowd::ReturningProjection);
+    checkHighDegreePlanarTrimSeam(12, true, false, 29, TrimSeamCrowd::ReturningProjection);
+    checkHighDegreePlanarTrimSeam(12, false, true, 30, TrimSeamCrowd::ReturningProjection);
     checkContinuousPartialSplineSeam();
     checkContinuousReentrantSplineSeam();
     checkContinuousSplineOpeningCoverage();

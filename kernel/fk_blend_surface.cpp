@@ -4110,23 +4110,38 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     // sono approssimate. Registra sul B-rep lo scarto effettivo, come edge
     // tollerante, invece di scartare un raccordo topologicamente valido. Un
     // limite relativo al raggio impedisce di nascondere costruzioni errate.
-    for (EdgeId edgeId : result.edges()) {
-        Edge &edge = result.edge(edgeId);
+    // Leggi il corpo da tutti i worker e applica le tolleranze in sequenza
+    // solo quando sono disponibili gli scarti di tutti gli spigoli.
+    const Body &built = result;
+    std::vector<EdgeId> gapEdges;
+    for (EdgeId edgeId : built.edges()) {
+        const Edge &edge = built.edge(edgeId);
         if (certifiedMitreCurves.count(edge.curve.get()) || std::any_of(boundaryCertificates.begin(), boundaryCertificates.end(),
             [&](const detail::BlendBoundaryUse &use) { return use.curve == edge.curve; })) continue;
-        double gap = std::max(distance(result.vertex(result.edgeStart(edgeId)).point, edge.curve->point(edge.range.lo)),
-                              distance(result.vertex(result.edgeEnd(edgeId)).point, edge.curve->point(edge.range.hi)));
+        gapEdges.push_back(edgeId);
+    }
+    const double admissible = (approximateCross ? 0.05 : 0.01) * size;
+    std::vector<double> gaps(gapEdges.size());
+    const unsigned workers = gapEdges.size() >= 64 ? std::min(threadCount(0), 8u) : 1u;
+    parallelFor(gapEdges.size(), workers, [&](std::size_t k) {
+        const EdgeId edgeId = gapEdges[k];
+        const Edge &edge = built.edge(edgeId);
+        double gap = std::max(distance(built.vertex(built.edgeStart(edgeId)).point, edge.curve->point(edge.range.lo)),
+                              distance(built.vertex(built.edgeEnd(edgeId)).point, edge.curve->point(edge.range.hi)));
         for (FinId fin : {edge.forward, edge.backward}) {
             if (!fin.valid()) continue;
-            const Surface &surface = *result.face(result.finFace(fin)).surface;
+            const Surface &surface = *built.face(built.finFace(fin)).surface;
             for (int sample = 0; sample <= 16; ++sample) {
                 const Vec3 point = edge.curve->point(edge.range.lo + edge.range.length() * sample / 16.0);
                 gap = std::max(gap, projectPoint(surface, point).distance);
             }
         }
-        const double admissible = (approximateCross ? 0.05 : 0.01) * size;
-        if (gap > std::max(linearResolution(), edge.tolerance) && gap <= admissible)
-            edge.tolerance = 1.01 * gap;
+        gaps[k] = gap;
+    });
+    for (std::size_t k = 0; k < gapEdges.size(); ++k) {
+        Edge &edge = result.edge(gapEdges[k]);
+        if (gaps[k] > std::max(linearResolution(), edge.tolerance) && gaps[k] <= admissible)
+            edge.tolerance = 1.01 * gaps[k];
     }
     // Le SP-curve di un contatto approssimato possono essere state rifiutate
     // prima di conoscere lo scarto misurato. Completa quelle mancanti con la

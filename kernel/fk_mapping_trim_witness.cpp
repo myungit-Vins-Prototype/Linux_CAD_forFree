@@ -1550,9 +1550,13 @@ static bool graphTrimCoincidence(const ExactTrimSpan &a, const ExactTrimSpan &b,
     return false;
 }
 
+static std::array<I, 2> trimCartesianPole(const ExactTrimSpan &span, std::size_t i) {
+    return span.restriction.empty() ? std::array<I, 2>{I(span.poles[i].x()), I(span.poles[i].y())}
+                                    : span.restriction[i].cartesian;
+}
+
 static std::array<I, 2> trimEndpointDisplacement(const ExactTrimSpan &span, std::size_t i, const Vec2 &endpoint) {
-    auto offset = span.restriction.empty() ? std::array<I, 2>{I(span.poles[i].x()), I(span.poles[i].y())}
-                                           : span.restriction[i].cartesian;
+    auto offset = trimCartesianPole(span, i);
     offset[0] = trimDifferenceBound(offset[0], I(endpoint.x()));
     offset[1] = trimDifferenceBound(offset[1], I(endpoint.y()));
     return offset;
@@ -1704,6 +1708,154 @@ static bool trimTracesDiffer(const ExactTrimSpan &witnessSpan, const ExactTrimSp
            trimTraceExcludesSample(witnessSpan, poles, 3, true);
 }
 
+// With positive proportional weights, both Beziers use the same
+// rational basis after aligning their directions. In a common ordered
+// coordinate, distinct endpoint controls give strict monotonicity:
+// each pair of controls contributes a derivative with the same sign.
+// That coordinate identifies the parameter, so a separated control
+// interval in the other coordinate proves the two graphs differ.
+static bool trimMonotoneGraphsDiffer(const ExactTrimSpan &a, const ExactTrimSpan &b, bool reverse) {
+    const auto count = a.poles.size();
+    if (count != b.poles.size() || count > maxExactTrimPoles) return false;
+    const auto index = [&](std::size_t i) { return reverse ? count - 1 - i : i; };
+    const I scaleA = a.weight(0), scaleB = b.weight(index(0));
+    if (!(scaleA.lo > 0.) || !(scaleB.lo > 0.)) return false;
+
+    const auto &first = a.poles.front(), &last = a.poles.back();
+    const std::array<bool, 2> increasing{last.x() > first.x(), last.y() > first.y()};
+    std::array<bool, 2> commonMonotone{last.x() != first.x(), last.y() != first.y()};
+    std::array<bool, 2> different{};
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto j = index(i);
+        const I lhs = trimProductBound(a.weight(i), scaleB), rhs = trimProductBound(b.weight(j), scaleA);
+        if (!surface_bounds::exact(trimDifferenceBound(lhs, rhs), 0.)) return false;
+        const auto left = trimCartesianPole(a, i), right = trimCartesianPole(b, j);
+        const auto &previous = a.poles[i > 0 ? i - 1 : 0];
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            const double value = left[axis].lo;
+            commonMonotone[axis] = commonMonotone[axis] && surface_bounds::exact(left[axis], value) &&
+                surface_bounds::exact(right[axis], value) &&
+                (increasing[axis] ? previous[axis] <= value : previous[axis] >= value);
+            different[axis] = different[axis] || left[axis].hi < right[axis].lo || right[axis].hi < left[axis].lo;
+        }
+    }
+    return (commonMonotone[0] && different[1]) || (commonMonotone[1] && different[0]);
+}
+
+static bool trimCoordinateIsMonotone(const ExactTrimSpan &span, std::size_t axis) {
+    const double first = span.poles.front()[axis], last = span.poles.back()[axis];
+    if (first == last) return false;
+    I previous(first);
+    for (std::size_t i = 1; i < span.poles.size(); ++i) {
+        const I current = trimCartesianPole(span, i)[axis];
+        if (first < last ? previous.hi > current.lo : previous.lo < current.hi) return false;
+        previous = current;
+    }
+    return true;
+}
+
+// If B is evaluated at lambda*t/(1-t+lambda*t), its normalized
+// endpoint derivative is multiplied by lambda. Recover a candidate from
+// the two exact projected derivatives at the common first endpoint.
+static std::optional<double> trimProjectiveEndpointScale(const ExactTrimSpan &a, const ExactTrimSpan &b,
+                                                         std::size_t axis, bool reverse) {
+    const auto firstB = reverse ? b.poles.size() - 1 : 0;
+    const auto nextB = reverse ? firstB - 1 : 1;
+    const I deltaA = trimDifferenceBound(trimCartesianPole(a, 1)[axis], I(a.poles.front()[axis]));
+    const I deltaB = trimDifferenceBound(trimCartesianPole(b, nextB)[axis], I(b.poles[firstB][axis]));
+    const I sign(deltaA.hi < 0. ? -1. : 1.);
+    const I numerator = trimProductBound(
+        trimProductBound(I(double(a.poles.size() - 1)), a.weight(1)),
+        trimProductBound(trimProductBound(sign, deltaA), b.weight(firstB)));
+    const I denominator = trimProductBound(
+        trimProductBound(I(double(b.poles.size() - 1)), b.weight(nextB)),
+        trimProductBound(trimProductBound(sign, deltaB), a.weight(0)));
+    const I ratio = trimQuotientBound(numerator, denominator);
+    if (!surface_bounds::finite(ratio) || ratio.lo != ratio.hi || !(ratio.lo > 0.) || ratio.lo == 1.)
+        return {};
+    return ratio.lo;
+}
+
+static I trimPolynomialMidpoint(const TrimPolynomial &numerator, const TrimPolynomial &weight) {
+    const auto sum = [](const TrimPolynomial &polynomial) {
+        return std::accumulate(polynomial.begin(), polynomial.end(), I(), trimSumBound);
+    };
+    return trimQuotientBound(sum(numerator), sum(weight));
+}
+
+// In the Bernstein basis, a single sign variation bounds the number
+// of interior roots by one. Strict endpoint signs exclude endpoint
+// roots. The certified midpoint supplies the root that must exist.
+static bool trimMidpointSectionIsUnique(const TrimPolynomial &coordinate, const TrimPolynomial &weight, I value) {
+    if (!surface_bounds::finite(value)) return false;
+    int previousSign = 0;
+    unsigned variations = 0;
+    for (std::size_t i = 0; i < coordinate.size(); ++i) {
+        const I coefficient = trimDifferenceBound(coordinate[i], trimProductBound(weight[i], value));
+        if (!surface_bounds::finite(coefficient)) return false;
+        const int sign = int(coefficient.lo > 0.) - int(coefficient.hi < 0.);
+        if (sign == 0) {
+            if (i == 0 || i + 1 == coordinate.size() || !surface_bounds::exact(coefficient, 0.)) return false;
+            continue;
+        }
+        if (previousSign != 0 && previousSign != sign && ++variations > 1) return false;
+        previousSign = sign;
+    }
+    return variations == 1;
+}
+
+// A common projection identifies corresponding points where its
+// sections are unique, even if the projection turns elsewhere.
+static bool trimRationalGraphsDiffer(const ExactTrimSpan &a, const ExactTrimSpan &b, bool reverse) {
+    if (a.poles.size() > maxExactTrimPoles || b.poles.size() > maxExactTrimPoles) return false;
+    const auto &first = a.poles.front(), &last = a.poles.back();
+    if (sameTrimPoint(first, last)) return false;
+
+    const auto left = trimHomogeneousPolynomials(a, false), right = trimHomogeneousPolynomials(b, reverse);
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+        if (first[axis] == last[axis]) continue;
+        const bool monotone = trimCoordinateIsMonotone(a, axis) || trimCoordinateIsMonotone(b, axis);
+        const auto compare = [&](const std::array<TrimPolynomial, 3> &candidate) -> std::optional<bool> {
+            if (!equalTrimPolynomials(trimPolynomialProduct(left[axis], candidate[2]),
+                                      trimPolynomialProduct(candidate[axis], left[2]))) return {};
+            if (monotone) {
+                const auto lhs = trimPolynomialProduct(left[1 - axis], candidate[2]);
+                const auto rhs = trimPolynomialProduct(candidate[1 - axis], left[2]);
+                for (std::size_t i = 0; i < lhs.size(); ++i) {
+                    const I difference = trimDifferenceBound(lhs[i], rhs[i]);
+                    if (surface_bounds::finite(difference) && (difference.lo > 0. || difference.hi < 0.)) return true;
+                }
+                return false;
+            }
+
+            const I section = trimPolynomialMidpoint(left[axis], left[2]);
+            if (!trimMidpointSectionIsUnique(left[axis], left[2], section)) return false;
+            const I lhs = trimPolynomialMidpoint(left[1 - axis], left[2]);
+            const I rhs = trimPolynomialMidpoint(candidate[1 - axis], candidate[2]);
+            return lhs.hi < rhs.lo || rhs.hi < lhs.lo;
+        };
+        if (const auto native = compare(right)) {
+            if (*native) return true;
+            continue;
+        }
+        if (!a.curve->isRational() && !b.curve->isRational()) continue;
+        const auto scale = trimProjectiveEndpointScale(a, b, axis, reverse);
+        if (!scale) continue;
+
+        // After substitution the common degree-n denominator cancels,
+        // leaving a multiplication by lambda^i for each Bernstein term.
+        auto aligned = right;
+        I power(1.);
+        for (std::size_t i = 0; i < b.poles.size(); ++i) {
+            for (auto &polynomial : aligned)
+                polynomial[i] = trimProductBound(polynomial[i], power);
+            power = trimProductBound(power, I(*scale));
+        }
+        if (compare(aligned).value_or(false)) return true;
+    }
+    return false;
+}
+
 static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, const Frame3 &chart, std::size_t &work) {
     if (!a.curve || !b.curve || !sameTrimPoint(a.first(), b.last()) || !sameTrimPoint(a.last(), b.first()) ||
         incompatibleTrimEndpoints(a, b)) return false;
@@ -1744,7 +1896,8 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, c
         if (identical) return true;
     }
 
-    if (trimTracesDiffer(a, b)) return false;
+    if (trimMonotoneGraphsDiffer(a, b, reverse) || trimRationalGraphsDiffer(a, b, reverse) ||
+        trimTracesDiffer(a, b)) return false;
     if (intervalRestriction) return rationalTrimCoincidence(a, b, chart, reverse, work);
 
     const auto count = std::max(a.poles.size(), b.poles.size());

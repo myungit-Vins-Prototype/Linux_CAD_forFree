@@ -3,6 +3,7 @@
 #include "fk_offset.h"
 #include "fk_curve_fit_bounds.h"
 #include "fk_curve_algo.h"
+#include "fk_parallel.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
 #include <algorithm>
@@ -394,8 +395,7 @@ BlendCut traceBlendMitre(const Surface &S, const Surface &T, double t0, double s
     };
     // Tratti tra gMin e gX: suddivisi finche' la cubica sta sulla curva vera.
     std::vector<std::pair<double, double>> pending{{gMin, gX}};
-    std::vector<double> breaks;
-    double approximationGap = 0.0;
+    std::vector<Vec3> fallbackSamples;
     int guard = 0;
     while (!pending.empty()) {
         cancellationPoint();
@@ -432,13 +432,28 @@ BlendCut traceBlendMitre(const Surface &S, const Surface &T, double t0, double s
             pending.push_back({ga, gm});
             continue;
         }
-        if (!ok || error > fitTolerance) {
-            for (double f : {0.25, 0.5, 0.75}) {
-                const Vec3 p = hermite(a, b, f);
-                approximationGap = std::max({approximationGap, projectPoint(S, p).distance, projectPoint(T, p).distance});
-            }
-        }
+        if (!ok || error > fitTolerance)
+            for (double f : {0.25, 0.5, 0.75})
+                fallbackSamples.push_back(hermite(a, b, f));
     }
+
+    // Le proiezioni di ripiego partecipano solo al massimo dello scarto.
+    // Misura gli stessi punti su entrambi i supporti, in lotti indipendenti.
+    constexpr std::size_t samplesPerTask = 32;
+    const auto taskCount = (fallbackSamples.size() + samplesPerTask - 1) / samplesPerTask;
+    std::vector<double> gaps(taskCount);
+    parallelFor(taskCount, std::min(threadCount(0), 8u), [&](std::size_t task) {
+        const auto end = std::min(fallbackSamples.size(), (task + 1) * samplesPerTask);
+        double gap = 0.0;
+        for (std::size_t i = task * samplesPerTask; i < end; ++i) {
+            cancellationPoint();
+            const Vec3 &p = fallbackSamples[i];
+            gap = std::max({gap, projectPoint(S, p).distance, projectPoint(T, p).distance});
+        }
+        gaps[task] = gap;
+    });
+    const double approximationGap = gaps.empty() ? 0.0 : *std::max_element(gaps.begin(), gaps.end());
+
     // L'ultimo tratto fino al punto in A: stessa tangente del nodo gMin (la curva vi e' liscia).
     Node start;
     start.g = 0.0;

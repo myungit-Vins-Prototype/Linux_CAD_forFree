@@ -2,6 +2,21 @@
 
 ## Stato al 3 dicembre 2026
 
+**K10.6, riparametrizzazione proiettiva e sezioni uniche.** Il Wrap
+allinea una proiezione comune e distingue i rifili anche quando
+essa cambia verso lontano dalla sezione esaminata.
+[Venti configurazioni](#k106--riparametrizzazione-proiettiva-e-sezioni-uniche).
+
+**K10.6, proiezione monotona su basi razionali diverse.** Il Wrap
+dimostra l’identità di una proiezione monotona e separa le tracce
+anche con gradi diversi o pesi non proporzionali.
+[Dieci configurazioni](#k106--proiezione-monotona-su-basi-razionali-diverse).
+
+**K10.6, coordinata monotona comune.** Il Wrap multifaccia
+distingue rifili che condividono tre punti interni quando i poli
+di una coordinata monotona e la base razionale sono comuni.
+[Dieci configurazioni](#k106--coordinata-monotona-comune).
+
 **K10.6, quarti della campata e separazioni strette.** Il Wrap
 multifaccia distingue tracce che condividono il punto a metà e
 conclude separazioni che esaurivano le suddivisioni.
@@ -2973,6 +2988,139 @@ architetturale locale è aggiornata e verificata.
 Restano aperte le tracce distinte che attraversano tutti e tre
 gli inviluppi, i casi oltre il budget di suddivisione e i gradi
 superiori al dodicesimo.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Coordinata monotona comune
+
+I rifili degli appoggi aggiuntivi condividono estremi, direzioni
+tangenti, curvatura, variazione di curvatura e i tre punti interni
+già usati dal certificatore. La differenza fra i numeratori
+omogenei ha zeri a un quarto, a metà e a tre quarti del parametro,
+anche con pesi razionali e percorsi in verso opposto.
+
+Il filtro allinea le direzioni e verifica i pesi positivi
+proporzionali. Se una coordinata ha gli stessi poli ordinati e
+estremi distinti, è strettamente monotona sull’intera campata anche
+con poli ripetuti. Questa coordinata identifica lo stesso parametro
+su entrambe le curve. Un intervallo cartesiano disgiunto per un
+polo dell’altra coordinata dimostra che le tracce sono distinte.
+I pesi non proporzionali, le coordinate costanti e i confronti
+intervallari inconcludenti seguono le verifiche di coincidenza
+esistenti.
+
+| Grado | Base della giunzione | Appoggi con tre punti in comune |
+| --- | --- | ---: |
+| 9 | Polinomiale | 24 |
+| 10 | Razionale | 25 |
+| 11 | Polinomiale con nodo semplice | 26 |
+| 12 | Razionale | 27 |
+| 12 | Polinomiale con nodo semplice | 28 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo nei due ordini di selezione. Le cinque
+varianti con fessura restano senza certificato di copertura.
+Si esercitano entrambe le coordinate del piano, i pesi scalati
+di un fattore tre e i poli con ordinata ripetuta. Il comando
+pubblico produce una faccia valida nel caso razionale di grado
+dodici con 27 appoggi aggiuntivi. Una giunzione rettilinea con
+coordinata costante e velocità diverse conserva il certificato.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperte le tracce distinte che attraversano i tre campioni
+e hanno basi razionali diverse o proiezioni comuni con ritorni,
+oltre ai gradi superiori al dodicesimo.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Proiezione monotona su basi razionali diverse
+
+Gli appoggi aggiuntivi condividono una proiezione strettamente
+monotona e gli stessi tre punti interni di prova. Il filtro
+confronta i prodotti incrociati tra numeratori e pesi dopo aver
+allineato i versi delle campate. Se il residuo della coordinata
+monotona ha tutti i coefficienti esattamente nulli, la proiezione
+identifica lo stesso parametro in entrambe le rappresentazioni.
+Un coefficiente della coordinata trasversale con intervallo
+separato dallo zero dimostra che le tracce sono distinte.
+
+Le prove costruiscono archi di grado undici e le loro
+rappresentazioni razionali di grado dodici, moltiplicando i
+polinomi omogenei per fattori lineari positivi. Usano anche due
+fattori diversi a grado uguale, entrambi i versi e una rotazione
+nel piano per scambiare le coordinate del controllo.
+
+| Grado | Base della giunzione | Appoggi con basi diverse |
+| --- | --- | ---: |
+| 9 | Polinomiale | 24 |
+| 10 | Razionale | 25 |
+| 11 | Polinomiale con nodo semplice | 26 |
+| 12 | Razionale | 27 |
+| 12 | Polinomiale con nodo semplice | 27 |
+
+Le cinque giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo nei due ordini di selezione. Le cinque
+varianti con fessura restano senza certificato di copertura.
+Il comando pubblico produce una faccia valida nel caso razionale
+di grado dodici con 27 appoggi aggiuntivi.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperte le proiezioni che cambiano verso e le basi che
+descrivono la stessa proiezione con parametri effettivamente
+diversi, oltre ai rifili sopra il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Riparametrizzazione proiettiva e sezioni uniche
+
+Il rapporto delle derivate della proiezione al primo estremo
+fornisce il fattore candidato di una riparametrizzazione di
+Möbius. Il certificatore applica il fattore alle ordinate
+omogenee e verifica l’identità della proiezione con prodotti
+incrociati. In una coordinata monotona, una differenza dimostrata
+nell’altra coordinata esclude l’identità delle tracce.
+
+Nella seconda serie la proiezione cambia verso a entrambi gli
+estremi. Il certificatore controlla la sezione passante per il
+punto a metà del parametro. Una sola variazione di segno nei
+coefficienti omogenei Bernstein e segni stretti ai due estremi
+garantiscono che la sezione incontri ciascun rifilo una sola volta.
+La separazione delle ordinate trasversali sulla sezione prova
+che le tracce differiscono.
+
+| Grado | Base della giunzione | Appoggi con parametro proiettivo | Appoggi con ritorni |
+| --- | --- | ---: | ---: |
+| 9 | Polinomiale | 28 | 26 |
+| 10 | Razionale | 30 | 27 |
+| 11 | Polinomiale con nodo semplice | 32 | 28 |
+| 12 | Razionale | 34 | 29 |
+| 12 | Polinomiale con nodo semplice | 35 | 30 |
+
+Le dieci giunzioni valide sono inconcludenti prima della modifica
+e certificate dopo in entrambi gli ordini di selezione. Le dieci
+varianti con fessura restano senza certificato di copertura.
+Il comando pubblico produce una faccia valida nei due gruppi
+razionali di grado dodici.
+
+Passano sei suite del kernel in Linux Release e 252/252 casi nel
+runner globale. La suite Wrap passa con AddressSanitizer,
+LeakSanitizer e UBSan sul certificatore modificato. La mappa
+architetturale locale è aggiornata e verificata.
+
+Restano aperte le proiezioni con più attraversamenti alla sezione
+esaminata, le riparametrizzazioni non proiettive e i rifili sopra
+il grado dodici.
 
 [Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
 [Regressioni](../kernel/tests/test_surface_mapping.cpp).
