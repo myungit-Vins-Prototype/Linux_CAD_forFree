@@ -336,7 +336,70 @@ void documentInstanceCacheMigrationTests() {
     }
 }
 
+void documentPerforatedCellsTest() {
+    using namespace ForgeCad;
+    DocumentState document;
+    ExtrusionObject source;
+    source.feature = BodyFeature::Primitive;
+    source.primitive.size[0] = 20;
+    source.primitive.size[1] = 20;
+    source.primitive.size[2] = 6;
+    document.extrusions.append(source);
+    ExtrusionObject feature;
+    feature.feature = BodyFeature::VolumetricStructure;
+    feature.firstBody = 0;
+    feature.volumeStructure.mode = VolumeStructureMode::PerforatedCells;
+    feature.volumeStructure.cellPitch = 9.;
+    feature.volumeStructure.cellDiameter = 6.;
+    feature.volumeStructure.poreDiameter = .8;
+    feature.volumeStructure.pocketDepth = 2.;
+    feature.volumeStructure.ligament = .6;
+    document.extrusions.append(feature);
+    QByteArray bytes;
+    require(encodeDocument(document, bytes, false).isEmpty(), "celle curve salvate come definizione");
+    DocumentState restored;
+    require(decodeDocument(bytes, restored).isEmpty() && restored.extrusions.size() == 2,
+            "definizione delle celle curve riaperta");
+    const auto &p = restored.extrusions.at(1).volumeStructure;
+    require(p.mode == VolumeStructureMode::PerforatedCells && p.cellPitch == 9.
+                && p.cellDiameter == 6. && p.poreDiameter == .8 && p.pocketDepth == 2. && p.ligament == .6,
+            "quote delle celle curve conservate nel formato nativo");
+}
+
+void documentRevolvedCellularTest() {
+    using namespace ForgeCad;
+    DocumentState document;
+    ExtrusionObject source;
+    source.feature = BodyFeature::Primitive;
+    source.primitive.kind = PrimitiveKind::Sphere;
+    source.primitive.size[0] = 12.;
+    document.extrusions.append(source);
+    ExtrusionObject feature;
+    feature.feature = BodyFeature::VolumetricStructure;
+    feature.firstBody = 0;
+    feature.volumeStructure.mode = VolumeStructureMode::RevolvedCellular;
+    feature.volumeStructure.cellPitch = 9.;
+    feature.volumeStructure.wallThickness = .65;
+    feature.volumeStructure.poreDiameter = .60;
+    feature.volumeStructure.pocketDepth = 1.65;
+    feature.volumeStructure.cellularLevels = 2;
+    feature.volumeStructure.seamDiameter = .9;
+    document.extrusions.append(feature);
+    QByteArray bytes;
+    require(encodeDocument(document, bytes, false).isEmpty(), "celle su rivoluzione salvate");
+    DocumentState restored;
+    require(decodeDocument(bytes, restored).isEmpty() && restored.extrusions.size() == 2,
+            "definizione delle celle su rivoluzione riaperta");
+    const auto &p = restored.extrusions.at(1).volumeStructure;
+    require(p.mode == VolumeStructureMode::RevolvedCellular && p.cellPitch == 9.
+                && p.wallThickness == .65 && p.poreDiameter == .60 && p.pocketDepth == 1.65
+                && p.cellularLevels == 2 && p.axis == -1 && p.seamDiameter == .9,
+            "quote delle celle multistrato conservate nel formato nativo");
+}
+
 void documentReadTests() {
+    documentPerforatedCellsTest();
+    documentRevolvedCellularTest();
     constexpr quint64 mib=1024*1024;
     require(ForgeCad::documentOpenReadLimits(32*1024*mib,0).cacheBytes==4096*mib,
             "cache automatica limitata a 4 GiB anche su macchine grandi");

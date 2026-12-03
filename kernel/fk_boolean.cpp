@@ -149,6 +149,7 @@ enum class Location { In, Out, OnSame, OnOpposite };
 struct Cycle {
     std::vector<Piece> pieces;
     std::vector<Vec2> polygon;  // nello spazio (u, v), srotolato
+    Vec2 lower{1e300, 1e300}, upper{-1e300, -1e300};
     int wrap = 0;               // giri in u (superfici periodiche in u)
     int wrapV = 0;              // giri in v (superfici periodiche in v, il toro)
     double area = 0.0, meanV = 0.0, meanU = 0.0;  // quota media dei cicli avvolti in u (v) e in v (u)
@@ -196,25 +197,38 @@ Vec3 faceNormal(const Surface &surface, bool sense, const Vec3 &x, double tolera
     return sense ? n : -n;
 }
 
-// Indice immutabile dei box delle facce. Le query restituiscono gli id
+// Indice immutabile dei box. Le query restituiscono gli id
 // nell'ordine storico: il culling non cambia l'ordine di tagli e classificazione.
-class FaceBoxIndex {
+class BoxIndex {
 public:
     void build(const std::map<int, Box> &boxes) {
         entries_.clear(); nodes_.clear();
-        for (const auto &[id, box] : boxes) entries_.push_back({FaceId(id), box});
-        nodes_.reserve(2 * entries_.size());
-        if (!entries_.empty()) buildNode(0, entries_.size());
+        for (const auto &[id, box] : boxes) entries_.push_back({id, box});
+        buildNodes();
     }
-    std::vector<FaceId> query(const Box &box) const {
-        std::vector<FaceId> result;
+    void buildPoints(const std::vector<Vec3> &points) {
+        entries_.clear(); nodes_.clear();
+        entries_.reserve(points.size());
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            cancellationPoint();
+            if (isFinite(points[i]))
+                entries_.push_back({int(i), Box{points[i], points[i]}});
+        }
+        buildNodes();
+    }
+    std::vector<int> query(const Box &box) const {
+        std::vector<int> result;
         if (!nodes_.empty() && !box.isEmpty()) queryNode(0, box, result);
-        std::sort(result.begin(), result.end(), [](FaceId a, FaceId b) { return a.index < b.index; });
+        std::sort(result.begin(), result.end());
         return result;
     }
 private:
-    struct Entry { FaceId id; Box box; };
+    struct Entry { int id; Box box; };
     struct Node { Box box; std::size_t begin = 0, end = 0; int left = -1, right = -1; };
+    void buildNodes() {
+        nodes_.reserve(2 * entries_.size());
+        if (!entries_.empty()) buildNode(0, entries_.size());
+    }
     int buildNode(std::size_t begin, std::size_t end) {
         const int index = int(nodes_.size());
         nodes_.push_back({});
@@ -229,14 +243,14 @@ private:
             std::nth_element(entries_.begin() + std::ptrdiff_t(begin), entries_.begin() + std::ptrdiff_t(middle),
                              entries_.begin() + std::ptrdiff_t(end), [axis](const Entry &a, const Entry &b) {
                 const double ca = a.box.lo[axis] + a.box.hi[axis], cb = b.box.lo[axis] + b.box.hi[axis];
-                return ca == cb ? a.id.index < b.id.index : ca < cb;
+                return ca == cb ? a.id < b.id : ca < cb;
             });
             const int left = buildNode(begin, middle), right = buildNode(middle, end);
             nodes_[index].left = left; nodes_[index].right = right;
         }
         return index;
     }
-    void queryNode(int index, const Box &box, std::vector<FaceId> &result) const {
+    void queryNode(int index, const Box &box, std::vector<int> &result) const {
         const Node &node = nodes_[index];
         if (!node.box.overlaps(box)) return;
         if (node.left >= 0) {
@@ -387,7 +401,7 @@ private:
     std::set<int> possibleToolFaces_;
     std::map<int, Box> boxes_[2];
     Box bounds_[2];
-    FaceBoxIndex faceIndex_[2];
+    BoxIndex faceIndex_[2], contactIndex_;
     bool planarOnly_ = true;
     std::size_t edgeCount_ = 0;
     std::vector<Arc> arcs_;
@@ -1005,11 +1019,10 @@ std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const
     const Vec3 a = curve.point(range.lo), b = curve.point(range.hi);
     const double endpointTolerance = splitEndpointTolerance();
     std::vector<double> parameters;
-    for (const Vec3 &x : vertexPoints_) {
+    for (int candidate : contactIndex_.query(box)) {
         cancellationPoint();
-        bool inBox = true;
-        for (int i = 0; i < 3; ++i) inBox = inBox && x[i] >= box.lo[i] && x[i] <= box.hi[i];
-        if (!inBox || distance(x, a) <= endpointTolerance || distance(x, b) <= endpointTolerance) continue;
+        const Vec3 &x = vertexPoints_[candidate];
+        if (distance(x, a) <= endpointTolerance || distance(x, b) <= endpointTolerance) continue;
         // Per dividere basta sapere se esiste una proiezione entro tolleranza.
         // Scartare prima i tratti lontani evita di cercarne inutilmente il
         // minimo globale. Per i candidati vicini resta la proiezione originale,
@@ -1131,6 +1144,10 @@ void BooleanBuilder::finishCycle(const Surface &surface, bool sense, Cycle &cycl
         cancellationPoint();
         Vec2 a = polygon[i], b = polygon[(i + 1) % polygon.size()];
         if (i + 1 == polygon.size()) b += Vec2(cycle.wrap * period, cycle.wrapV * periodV);  // chiusura di un ciclo avvolto
+        for (int d = 0; d < 2; ++d) {
+            cycle.lower[d] = std::min(cycle.lower[d], a[d]);
+            cycle.upper[d] = std::max(cycle.upper[d], a[d]);
+        }
         area += cross(a, b);
         vdu += 0.5 * (a[1] + b[1]) * (b[0] - a[0]);
         udv += 0.5 * (a[0] + b[0]) * (b[1] - a[1]);
@@ -1157,6 +1174,10 @@ bool rayInside(const std::vector<const Cycle *> &cycles, const Vec2 &uv, const d
         int aboveOrientation = 0, belowOrientation = 0;
         for (const Cycle *cycle : cycles) {
             cancellationPoint();
+            // Fuori dalla proiezione trasversale non può esserci alcun
+            // attraversamento. Mantieni la stessa convenzione aperta a sinistra.
+            if (period == 0. && (uv[across] <= cycle->lower[across] || uv[across] > cycle->upper[across]))
+                continue;
             const std::vector<Vec2> &polygon = cycle->polygon;
             for (std::size_t i = 0; i < polygon.size(); ++i) {
                 Vec2 a = polygon[i], b = polygon[(i + 1) % polygon.size()];
@@ -1822,9 +1843,11 @@ Location BooleanBuilder::classify(const SubFace &subFace, const SolidClassifier 
     // Facce dell'altro body sulla stessa superficie: prima di tutto si guarda
     // se il pezzo ci sta sopra (le regole locali darebbero dentro/fuori a caso).
     std::vector<FaceId> coplanar;
-    for (FaceId g : faceIndex_[1 - subFace.body].query(boxes_[subFace.body].at(subFace.face.index).padded(vertexTolerance_)))
+    for (int candidate : faceIndex_[1 - subFace.body].query(boxes_[subFace.body].at(subFace.face.index).padded(vertexTolerance_))) {
+        const FaceId g(candidate);
         if (coincident(surface, *otherBody.face(g).surface) || partial_.count({&surface, otherBody.face(g).surface.get()}))
             coplanar.push_back(g);
+    }
 
     auto interiorPoints = [&](const std::function<bool(const Vec3 &)> &accept) { return interiorPoint(subFace, accept); };
 
@@ -2155,7 +2178,7 @@ void BooleanBuilder::computeCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
             if(mask[i*b.size()+j] && a[i].overlaps(b[j])) pairs.emplace_back(first[i],second[j]);
     }
     if(!accelerated)for (FaceId fa : first)
-        for (FaceId fb : faceIndex_[1].query(boxes_[0].at(fa.index))) pairs.emplace_back(fa, fb);
+        for (int fb : faceIndex_[1].query(boxes_[0].at(fa.index))) pairs.emplace_back(fa, FaceId(fb));
     if (refineToolFaceBounds_) refineFacePairs(pairs);
     std::vector<PairResult> results(pairs.size());
     const auto compute = [&](std::size_t i) {
@@ -2352,6 +2375,8 @@ void BooleanBuilder::collectCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
         vertexTolerance_ = std::max({vertexTolerance_, arc.loTolerance, arc.hiTolerance});
     }
 
+    contactIndex_.buildPoints(vertexPoints_);
+
     // Dopo la suddivisione globale ogni nuovo tratto va classificato
     // nuovamente: un pezzo sul bordo non e' un taglio interno e un pezzo
     // esterno non appartiene al grafo. La vecchia etichetta del punto
@@ -2470,16 +2495,30 @@ void BooleanBuilder::snapNearEnds() {
     std::vector<std::size_t> parent(ends.size());
     for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
     const std::function<std::size_t(std::size_t)> root = [&](std::size_t i) { return parent[i] == i ? i : parent[i] = root(parent[i]); };
+    std::vector<Vec3> points;
+    points.reserve(ends.size());
+    for (const auto &end : ends) points.push_back(end.point);
+    BoxIndex index;
+    index.buildPoints(points);
     bool spread = false;
-    for (std::size_t i = 0; i < ends.size(); ++i)
-        for (std::size_t j = i + 1; j < ends.size(); ++j) {
+    for (std::size_t i = 0; i < ends.size(); ++i) {
+        cancellationPoint();
+        // Il box serve solo a selezionare i candidati. Allarga gli estremi
+        // per coprire l'arrotondamento; la distanza decide col raggio originale.
+        const auto &p = points[i];
+        const double magnitude = std::max({1., radius, std::abs(p.x()), std::abs(p.y()), std::abs(p.z())});
+        const double margin = 8. * std::numeric_limits<double>::epsilon() * magnitude;
+        const Box box = Box{p, p}.padded(radius + margin);
+        for (int candidate : index.query(box)) {
             cancellationPoint();
-            if (ends[i].arc == ends[j].arc) continue;
+            const auto j = std::size_t(candidate);
+            if (j <= i || ends[i].arc == ends[j].arc) continue;
             const double d = distance(ends[i].point, ends[j].point);
             if (d > radius) continue;
             parent[root(i)] = root(j);
             if (d > tolerance_) spread = true;
         }
+    }
     if (!spread) return;  // gia' tutti entro la tolleranza: niente da fare
     std::map<std::size_t, std::vector<std::size_t>> groups;
     for (std::size_t i = 0; i < ends.size(); ++i) groups[root(i)].push_back(i);
@@ -2528,7 +2567,8 @@ std::vector<BodySectionCurve> BooleanBuilder::section(bool preserveFacePairs) {
     std::vector<BodySectionCurve> result;
     for (FaceId a : bodies_[0].faces()) {
         cancellationPoint();
-        for (FaceId b : faceIndex_[1].query(boxes_[0].at(a.index))) {
+        for (int candidate : faceIndex_[1].query(boxes_[0].at(a.index))) {
+            const FaceId b(candidate);
             cancellationPoint();
             PairResult pair;
             // Un bordo gia' nel piano e' una sezione esatta. Inserirlo prima
@@ -2914,6 +2954,7 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     std::vector<BoundaryOutput> boundaryOutputs;
     std::vector<Body::BuildEdge> edges;
     std::vector<Vec3> edgeMiddles;
+    std::map<std::pair<int, int>, std::vector<int>> edgesByEnds;
     std::vector<std::vector<const Surface *>> edgeSurfaces;
     const auto fitsSurface = [&](const CurvePtr<3> &curve,const Interval &range,const Surface &surface,double budget) {
         Vec2 hint(NAN,NAN);const auto images=pcurves_.equal_range(curve.get());
@@ -2971,11 +3012,11 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                     && distance(piece.start(), middle) <= 2.0 * vertexTolerances[std::size_t(vs)])
                     continue;
                 int index = -1;
-                for (std::size_t e = 0; e < edges.size(); ++e) {
-                    const bool sameEnds = (edges[e].start == vs && edges[e].end == ve) || (edges[e].start == ve && edges[e].end == vs);
-                    if (sameEnds && (distance(edgeMiddles[e], middle) <= 10.0 * tolerance_
-                                     || projectPoint(*edges[e].curve, middle, edges[e].range).distance <= 10.0 * tolerance_)) {
-                        index = int(e);
+                auto &matching = edgesByEnds[std::minmax(vs, ve)];
+                for (int e : matching) {
+                    if (distance(edgeMiddles[e], middle) <= 10.0 * tolerance_
+                        || projectPoint(*edges[e].curve, middle, edges[e].range).distance <= 10.0 * tolerance_) {
+                        index = e;
                         break;
                     }
                 }
@@ -2990,6 +3031,7 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                     edgeMiddles.push_back(middle);
                     edgeSurfaces.push_back({face.surface.get()});
                     index = int(edges.size()) - 1;
+                    matching.push_back(index);
                 } else {
                     auto &existing=edges[std::size_t(index)];
                     const double budget=std::max({linearResolution(),existing.tolerance,piece.tolerance});

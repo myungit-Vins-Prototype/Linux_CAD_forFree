@@ -1,6 +1,8 @@
 #pragma once
 
 #include "cad_types.h"
+#include "fk_cellular_revolution.h"
+#include "fk_perforated_cells.h"
 #include "fk_sheet_gyroid.h"
 
 #include <algorithm>
@@ -21,13 +23,23 @@ inline bool isGyroidMode(VolumeStructureMode mode) {
     return mode == VolumeStructureMode::Gyroid || isInterpolatedGyroid(mode);
 }
 
+inline bool usesCalculatedVolumePreview(VolumeStructureMode mode) {
+    return mode == VolumeStructureMode::PerforatedCells || mode == VolumeStructureMode::RevolvedCellular;
+}
+
 inline bool validVolumetricStructureParameters(const VolumetricStructureParameters &p) {
     const auto positive = [](double value) { return std::isfinite(value) && value > 0; };
-    return p.mode >= VolumeStructureMode::Woven && p.mode <= VolumeStructureMode::TrimmedSplineGyroid
+    return p.mode >= VolumeStructureMode::Woven && p.mode <= VolumeStructureMode::RevolvedCellular
         && p.axis >= -1 && p.axis < 3
         && std::isfinite(p.from) && std::isfinite(p.to) && (p.axis < 0 || p.from < p.to)
         && positive(p.samplingPitch) && positive(p.cellPitch) && positive(p.strutWidth)
-        && positive(p.filamentWidth) && positive(p.amplitude) && positive(p.wallThickness);
+        && positive(p.filamentWidth) && positive(p.amplitude) && positive(p.wallThickness)
+        && (p.mode != VolumeStructureMode::PerforatedCells
+            || (positive(p.cellDiameter) && positive(p.poreDiameter) && positive(p.pocketDepth) && positive(p.ligament)))
+        && (p.mode != VolumeStructureMode::RevolvedCellular
+            || (p.axis == -1 && positive(p.poreDiameter) && positive(p.pocketDepth)
+                && (p.cellularLevels == 2 || p.cellularLevels == 3)
+                && std::isfinite(p.seamDiameter) && p.seamDiameter >= 0.));
 }
 
 inline Kernel::Box volumeStructureRegion(Kernel::Box bounds, int axis, double from, double to) {
@@ -45,6 +57,8 @@ struct PreparedVolumeStructure {
     Kernel::WovenLatticeSettings settings;
     std::vector<Kernel::Box> zones;
     Kernel::SheetGyroid gyroid;
+    Kernel::PerforatedCells cells{};
+    Kernel::RevolvedCellularParameters cellular;
     VolumeStructureMode mode;
     int axis = -1;
     double from = 0;
@@ -69,6 +83,10 @@ struct PreparedVolumeStructure {
         }
         case VolumeStructureMode::TrimmedSplineGyroid:
             return Kernel::trimmedSplineGyroidSolid(source, settings.samplingPitch, gyroid, axis, from, to);
+        case VolumeStructureMode::PerforatedCells:
+            return Kernel::perforatedCellSolid(source, cells, axis, from, to);
+        case VolumeStructureMode::RevolvedCellular:
+            return Kernel::revolvedCellularSolid(source, cellular);
         }
         throw std::invalid_argument("Tipo di struttura volumetrica non valido.");
     }
@@ -117,8 +135,17 @@ inline PreparedVolumeStructure prepareVolumeStructure(const Kernel::Box &bounds,
             Kernel::validateSheetGyroid(prepared.region, p.samplingPitch, prepared.gyroid);
         break;
     }
+    case VolumeStructureMode::PerforatedCells:
+        prepared.cells = {p.cellPitch, p.cellDiameter, p.poreDiameter, p.pocketDepth, p.ligament};
+        Kernel::validatePerforatedCells(prepared.cells);
+        break;
+    case VolumeStructureMode::RevolvedCellular:
+        prepared.cellular = {p.cellPitch, p.wallThickness, p.pocketDepth, p.poreDiameter,
+                             p.cellularLevels, p.seamDiameter};
+        Kernel::validateRevolvedCellularParameters(prepared.cellular);
+        break;
     }
-    if (p.axis >= 0 && !isInterpolatedGyroid(p.mode)) {
+    if (p.axis >= 0 && !isInterpolatedGyroid(p.mode) && p.mode != VolumeStructureMode::PerforatedCells) {
         auto zone = bounds.padded(p.samplingPitch);
         zone.lo[p.axis] = p.from;
         zone.hi[p.axis] = p.to;

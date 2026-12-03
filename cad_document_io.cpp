@@ -645,6 +645,12 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
         out << qint32(p.mode) << qint32(p.axis) << p.from << p.to << p.samplingPitch << p.cellPitch
             << p.strutWidth << p.filamentWidth << p.amplitude << p.automaticSampling;
         if (version >= 73) out << p.wallThickness;
+        if (version >= 80 && p.mode == VolumeStructureMode::PerforatedCells)
+            out << p.cellDiameter << p.poreDiameter << p.pocketDepth << p.ligament;
+        if (version >= 81 && p.mode == VolumeStructureMode::RevolvedCellular) {
+            out << p.poreDiameter << p.pocketDepth << qint32(p.cellularLevels);
+            if (version >= 82) out << p.seamDiameter;
+        }
     }
     if (version >= 77 && body.feature == BodyFeature::Blend && (version >= 78 || body.blendChamfer))
         out << body.chamferSpec.tangentRunout;
@@ -1080,6 +1086,17 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         if (version < 74 && p.mode == VolumeStructureMode::CurvedGyroid) return false;
         if (version < 75 && p.mode == VolumeStructureMode::SplineGyroid) return false;
         if (version < 76 && p.mode == VolumeStructureMode::TrimmedSplineGyroid) return false;
+        if (p.mode == VolumeStructureMode::PerforatedCells) {
+            if (version < 80) return false;
+            in >> p.cellDiameter >> p.poreDiameter >> p.pocketDepth >> p.ligament;
+        }
+        if (p.mode == VolumeStructureMode::RevolvedCellular) {
+            if (version < 81) return false;
+            qint32 levels = 0;
+            in >> p.poreDiameter >> p.pocketDepth >> levels;
+            p.cellularLevels = levels;
+            if (version >= 82) in >> p.seamDiameter;
+        }
         if (body.operation >= 0 || body.firstBody < 0 || !validVolumetricStructureParameters(p)) return false;
     }
     if (version >= 77 && body.feature == BodyFeature::Blend && (version >= 78 || body.blendChamfer)) {
@@ -1792,6 +1809,13 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
 
             if (body.feature == BodyFeature::VolumetricStructure) {
                 if (version < 72) return QStringLiteral("La struttura volumetrica richiede il formato 72.");
+                if (version < 81 && body.volumeStructure.mode == VolumeStructureMode::RevolvedCellular)
+                    return QStringLiteral("Le celle a più livelli richiedono il formato 81.");
+                if (version < 82 && body.volumeStructure.mode == VolumeStructureMode::RevolvedCellular
+                    && body.volumeStructure.seamDiameter > 0.)
+                    return QStringLiteral("Le costole delle celle richiedono il formato 82.");
+                if (version < 80 && body.volumeStructure.mode == VolumeStructureMode::PerforatedCells)
+                    return QStringLiteral("Le celle curve perforate richiedono il formato 80.");
                 if (version < 76 && body.volumeStructure.mode == VolumeStructureMode::TrimmedSplineGyroid)
                     return QStringLiteral("La TPMS con rifilo spline richiede il formato 76.");
                 if (version < 75 && body.volumeStructure.mode == VolumeStructureMode::SplineGyroid)

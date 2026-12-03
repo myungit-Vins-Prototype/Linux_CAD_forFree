@@ -736,7 +736,7 @@ struct SurfaceToolParameters {
     QVector<GeometryRef> sources; // mappature: kind11 corpo intero, kind5 faccia
     QVector<GeometryRef> targets; // mode0: riferimenti finali; vuoto nei file con il solo extentRef
 };
-enum class VolumeStructureMode { Woven = 0, Cubic = 1, Voxel = 2, Gyroid = 3, CurvedGyroid = 4, SplineGyroid = 5, TrimmedSplineGyroid = 6 };
+enum class VolumeStructureMode { Woven = 0, Cubic = 1, Voxel = 2, Gyroid = 3, CurvedGyroid = 4, SplineGyroid = 5, TrimmedSplineGyroid = 6, PerforatedCells = 7, RevolvedCellular = 8 };
 
 // Zona in coordinate del modello; axis -1 usa tutto il solido firstBody.
 struct VolumetricStructureParameters {
@@ -750,6 +750,12 @@ struct VolumetricStructureParameters {
     double filamentWidth = 0.40;
     double amplitude = 0.46;
     double wallThickness = 0.40; // spessore nominale del giroide
+    double cellDiameter = 1.12;
+    double poreDiameter = 0.176;
+    double pocketDepth = 0.384;
+    double ligament = 0.128;
+    int cellularLevels = 3;
+    double seamDiameter = 0.;
     bool automaticSampling = true;
 };
 

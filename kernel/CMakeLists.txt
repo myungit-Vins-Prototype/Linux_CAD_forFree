@@ -75,6 +75,8 @@ add_library(forgekernel STATIC
     fk_quantize.cpp
     fk_sheet_gyroid.h
     fk_sheet_gyroid.cpp
+    fk_perforated_cells.cpp
+    fk_cellular_revolution.cpp
     fk_tpms_spline.h
     fk_tpms_spline.cpp
     fk_tpms_batch.h

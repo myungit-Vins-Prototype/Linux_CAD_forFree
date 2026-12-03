@@ -7,11 +7,16 @@
 #include "fk_body_check.h"
 #include "fk_body_io.h"
 #include "fk_boolean.h"
+#include "fk_bspline_surface.h"
 #include "fk_classify.h"
+#include "fk_cellular_revolution.h"
 #include "fk_mass.h"
+#include "fk_perforated_cells.h"
 #include "fk_primitives.h"
 #include "fk_quantize.h"
+#include "fk_revolve.h"
 #include "fk_sheet_gyroid.h"
+#include "fk_step.h"
 #include "fk_tessellate.h"
 #include "fk_surface.h"
 #include "fk_unify.h"
@@ -384,4 +389,248 @@ FK_TEST(TrimmedSplineGyroidKeepsTheBoxSupportsAndHoles) {
     FK_CHECK(walls > 100);
     FK_CHECK(result.edges().size() > source.edges().size());
     FK_CHECK(checkBody(readBodyBinary(writeBodyBinary(result)), {true, true}).empty());
+}
+
+FK_TEST(PerforatedCellsKeepTheCurvedSourceAndSurviveStep) {
+    const Body source = makeSphere(Frame3(), 14.0);
+    const auto p = suggestPerforatedCells(RayFaceIndex(source).bounds, -1);
+    const Body result = perforatedCellSolid(source, p);
+    const auto faces = result.faces();
+    const auto shells = result.shells();
+    FK_CHECK(shells.size() == 1);
+    FK_CHECK(shellGenus(result, shells.front()) >= 4);
+    // L'esterno conserva il supporto esatto della sfera di partenza.
+    const auto support = source.face(source.faces().front()).surface;
+    FK_CHECK(std::any_of(faces.begin(), faces.end(), [&](FaceId face) {
+        return result.face(face).surface == support;
+    }));
+    FK_CHECK(std::any_of(faces.begin(), faces.end(), [&](FaceId face) {
+        const auto &carrier = result.face(face).surface;
+        return carrier != support && carrier->type() == SurfaceType::Sphere;
+    }));
+    FK_CHECK(massProperties(result, 1e-8).volume < massProperties(source, 1e-8).volume);
+    ExchangeBody exported;
+    exported.name = "Celle curve";
+    exported.body = result;
+    const auto roundTrip = readStep(writeStep({exported}), {1});
+    FK_CHECK(roundTrip.bodies.size() == 1);
+    const Body &restored = roundTrip.bodies.front().body;
+    FK_CHECK(checkBody(restored, {true, true}).empty());
+    FK_CHECK(restored.counts().faces == result.counts().faces);
+    FK_CHECK(shellGenus(restored, restored.shells().front()) == shellGenus(result, shells.front()));
+}
+
+FK_TEST(PerforatedCellsPreserveMaterialBelowTheSelectedInterval) {
+    const Frame3 frame({0, 0, 0}, {0, 1, 0}, {0, 0, 1});
+    const Body source = makeCone(frame, 11., 9., 6.);
+    const PerforatedCells p{11., 7.7, 1.21, 2.4, .88};
+    const Body result = perforatedCellSolid(source, p, 1, 1., 6.);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+    const SolidClassifier classify(result, booleanConnectionTolerance());
+    FK_CHECK(classify.classify({0, .5, 2}) == PointLocation::Inside);
+    FK_CHECK(classify.classify({0, 1.6, 2}) == PointLocation::Outside);
+    FK_CHECK(classify.classify({0, 5, 0}) == PointLocation::Outside);
+    FK_CHECK_THROWS(perforatedCellSolid(source, {5., 4.9, .8, 1., .4}));
+    FK_CHECK_THROWS(perforatedCellSolid(source, p, 1, 7., 8.));
+}
+
+FK_TEST(RevolvedCellularUsesAnalyticSourceAndKeepsAnAxialCore) {
+    const Frame3 frame({3., -5., 2.}, {1., 1., 2.}, {1., 0., 0.});
+    for (const Body &source : {makeSphere(frame, 12.), makeCylinder(frame, 12., 30.),
+                               makeCone(frame, 12., 9., 24.)}) {
+        auto parameters = suggestRevolvedCellular(source);
+        parameters.pitch *= 2.0;
+        parameters.levels = 2;
+        const Body result = revolvedCellularSolid(source, parameters);
+        FK_CHECK(result.shells().size() == 1);
+        FK_CHECK(checkBody(result, {true, true}).empty());
+        FK_CHECK(shellGenus(result, result.shells().front()) > 100);
+        for (auto face : result.faces())
+            FK_CHECK(result.face(face).surface->type() == SurfaceType::BSpline);
+    }
+
+    auto parameters = suggestRevolvedCellular(makeSphere(frame, 12.));
+    parameters.pitch *= 2.;
+    parameters.levels = 2;
+    const auto body = revolvedCellularSolid(makeSphere(frame, 12.), parameters);
+    const SolidClassifier classify(body, booleanConnectionTolerance());
+    FK_CHECK(classify.classify(frame.toGlobal({.8, 0., .14})) == PointLocation::Inside);
+    FK_CHECK(classify.classify(frame.toGlobal({0., 0., .14})) == PointLocation::Outside);
+    FK_CHECK_THROWS(revolvedCellularSolid(makeBox(frame, 12., 12., 12.), parameters));
+
+    ExchangeBody sample;
+    sample.name = "Celle su sfera";
+    sample.body = body;
+    const auto decoded = readStep(writeStep({sample}), {1});
+    FK_CHECK(decoded.bodies.size() == 1);
+    FK_CHECK(checkBody(decoded.bodies.front().body, {true, true}).empty());
+    FK_CHECK(decoded.bodies.front().body.counts().faces == body.counts().faces);
+}
+
+FK_TEST(RevolvedCellularFollowsMultispanRationalMeridianWithWaist) {
+    const Frame3 frame({3., -5., 2.}, {1., 1., 2.}, {1., 0., 0.});
+    const auto spline = std::make_shared<BSplineCurve<2>>(
+        3, std::vector<double>{0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2},
+        std::vector<Vec2>{{3., 0.}, {3.1, 1.3}, {2.5, 2.7}, {2.5, 4.},
+                          {2.5, 5.3}, {3.1, 6.7}, {3., 8.}},
+        std::vector<double>{1., .95, 1.1, 1.2, 1.1, .95, 1.});
+    const auto line = [](Vec2 a, Vec2 b) -> ProfileSegment {
+        return {std::make_shared<Line<2>>(a, b - a), {0., distance(a, b)}};
+    };
+    ProfileRegion region;
+    region.outer.segments = {line({0., 0.}, {3., 0.}), {spline, spline->domain()},
+                             line({3., 8.}, {0., 8.}), line({0., 8.}, {0., 0.})};
+    const Body source = makeRevolution(frame, region);
+    auto parameters = suggestRevolvedCellular(source);
+    parameters.pitch *= 3.;
+    parameters.levels = 2;
+    const Body result = revolvedCellularSolid(source, parameters);
+    FK_CHECK(!result.isSheet());
+    FK_CHECK(result.shells().size() == 1);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+    FK_CHECK(shellGenus(result, result.shells().front()) > 100);
+
+    // La costola esterna della cella sul fianco coincide con il meridiano.
+    // Verifica il punto fuori dagli estremi, dove un tratto a corda divergerebbe.
+    const auto faces = result.faces();
+    const auto side = std::find_if(faces.begin(), faces.end(), [&](FaceId id) {
+        const auto *s = dynamic_cast<const BSplineSurface *>(result.face(id).surface.get());
+        return s && s->uDegree() == 4 && s->vDegree() == 5;
+    });
+    FK_CHECK(side != faces.end());
+    if (side == faces.end())
+        return;
+    const Vec3 local = frame.toLocal(result.face(*side).surface->point(0., .41));
+    double lo = 0., hi = 2.;
+    for (int step = 0; step < 48; ++step) {
+        const double mid = (lo + hi) / 2.;
+        if (spline->point(mid).y() < local.z())
+            lo = mid;
+        else
+            hi = mid;
+    }
+    FK_CHECK_NEAR(std::hypot(local.x(), local.y()), spline->point((lo + hi) / 2.).x(), 1e-8);
+}
+
+FK_TEST(RevolvedCellularFollowsToroidalCaps) {
+    const Frame3 frame({3., -5., 2.}, {1., 1., 2.}, {1., 0., 0.});
+    constexpr double majorRadius = .5, minorRadius = 2., crown = 10.;
+    const auto line = [](Vec2 a, Vec2 b) -> ProfileSegment {
+        return {std::make_shared<Line<2>>(a, b - a), {0., distance(a, b)}};
+    };
+    const auto arc = [](Vec2 center, double from, double to) -> ProfileSegment {
+        return {std::make_shared<Circle<2>>(makeCircle(center, minorRadius)), {from, to}};
+    };
+    ProfileRegion region;
+    region.outer.segments = {line({0., 0.}, {majorRadius, 0.}),
+                             arc({majorRadius, minorRadius}, -kPi / 2., 0.),
+                             line({majorRadius + minorRadius, minorRadius}, {majorRadius + minorRadius, crown}),
+                             arc({majorRadius, crown}, 0., kPi / 2.),
+                             line({majorRadius, crown + minorRadius}, {0., crown + minorRadius}),
+                             line({0., crown + minorRadius}, {0., 0.})};
+    const Body source = makeRevolution(frame, region);
+    int caps = 0;
+    for (auto face : source.faces())
+        caps += source.face(face).surface->type() == SurfaceType::Torus;
+    FK_CHECK(caps == 2);
+    FK_CHECK(!source.isSheet() && checkBody(source, {true, true}).empty());
+
+    const auto parameters = suggestRevolvedCellular(source);
+    FK_CHECK(estimateRevolvedCellularBending(source, parameters).secondMoment > 0.);
+    const Body result = revolvedCellularSolid(source, parameters);
+    FK_CHECK(!result.isSheet() && result.shells().size() == 1);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+
+    bool retainedTop = false, retainedBottom = false;
+    for (auto face : result.faces()) {
+        const auto &surface = *result.face(face).surface;
+        FK_CHECK(surface.type() == SurfaceType::BSpline);
+        const auto point = frame.toLocal(surface.point(0., .41));
+        const double radial = std::hypot(point.x(), point.y()) - majorRadius;
+        const auto isOnArc = [&](double center) {
+            return std::abs(std::hypot(radial, point.z() - center) - minorRadius) < 1e-8;
+        };
+        retainedTop = retainedTop || (point.z() > crown + .1 && point.z() < crown + minorRadius - .1
+                                      && isOnArc(crown));
+        retainedBottom = retainedBottom || (point.z() < minorRadius - .1 && point.z() > .1
+                                             && isOnArc(minorRadius));
+    }
+    FK_CHECK(retainedTop && retainedBottom);
+    FK_CHECK_THROWS(suggestRevolvedCellular(makeTorus(frame, 3., 1.)));
+}
+
+FK_TEST(RevolvedCellularFollowsInnerToroidalMeridian) {
+    constexpr double majorRadius = 4., minorRadius = 1.;
+    const auto line = [](Vec2 a, Vec2 b) -> ProfileSegment {
+        return {std::make_shared<Line<2>>(a, b - a), {0., distance(a, b)}};
+    };
+    const auto circle = std::make_shared<Circle<2>>(Vec2(majorRadius, 0.), Vec2(-1., 0.), Vec2(0., 1.), minorRadius);
+    const Interval range{-kPi / 4., kPi / 4.};
+    const auto a = circle->point(range.lo), b = circle->point(range.hi);
+    ProfileRegion region;
+    region.outer.segments = {line({0., a.y()}, a), {circle, range}, line(b, {0., b.y()}),
+                             line({0., b.y()}, {0., a.y()})};
+    const Body source = makeRevolution(Frame3(), region);
+    FK_CHECK(checkBody(source, {true, true}).empty());
+    const auto estimate = estimateRevolvedCellularBending(source, suggestRevolvedCellular(source));
+    FK_CHECK_NEAR(estimate.secondMoment / estimate.sectionModulus, majorRadius - minorRadius, 1e-9);
+}
+
+FK_TEST(RevolvedCellularEstimatesNominalBendingFromMidplaneRings) {
+    const Frame3 frame({3., -5., 2.}, {1., 1., 2.}, {1., 0., 0.});
+    const Body source = makeSphere(frame, 3.);
+    auto parameters = suggestRevolvedCellular(source);
+    parameters.wall = .3;
+    parameters.levels = 2;
+    const auto estimate = estimateRevolvedCellularBending(source, parameters);
+    const auto fourthPower = [](double radius) { return std::pow(radius, 4); };
+    const double expected = .25 * kPi * (fourthPower(3.) - fourthPower(2.7)
+                                       + fourthPower(1.98) - fourthPower(1.68));
+    FK_CHECK_NEAR(estimate.secondMoment, expected, 1e-10);
+    FK_CHECK_NEAR(estimate.sectionModulus, expected / 3., 1e-10);
+    FK_CHECK_NEAR(estimate.solidFraction, expected / (.25 * kPi * fourthPower(3.)), 1e-12);
+    FK_CHECK(!estimate.meridianProfile.empty());
+    FK_CHECK_NEAR(estimate.meridianProfile.front().y(), -3., 1e-10);
+    FK_CHECK_NEAR(estimate.meridianProfile.back().y(), 3., 1e-10);
+    for (const auto &sample : estimate.meridianProfile)
+        FK_CHECK_NEAR(norm(sample), 3., 1e-10);
+    parameters.levels = 3;
+    FK_CHECK(estimateRevolvedCellularBending(source, parameters).secondMoment > estimate.secondMoment);
+    parameters.wall = .4;
+    FK_CHECK_THROWS(estimateRevolvedCellularBending(source, parameters));
+}
+
+FK_TEST(RevolvedCellularAddsCircularRibsOnBothFamiliesOfSeams) {
+    const Body source = makeSphere(Frame3(), 3.);
+    auto parameters = suggestRevolvedCellular(source);
+    parameters.pitch *= 3.;
+    parameters.levels = 2;
+    parameters.seamDiameter = .22;
+    const Body result = revolvedCellularSolid(source, parameters);
+    FK_CHECK(!result.isSheet() && result.shells().size() == 1);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+
+    bool horizontal = false, meridional = false, lowerCollar = false, upperCollar = false;
+    const double openingRadius = .058 * 3.;
+    for (auto face : result.faces()) {
+        const auto &surface = *result.face(face).surface;
+        if (surface.type() != SurfaceType::Torus)
+            continue;
+        const auto &torus = static_cast<const ToroidalSurface &>(surface);
+        FK_CHECK_NEAR(torus.minorRadius(), .5 * parameters.seamDiameter, 1e-9);
+        if (std::abs(torus.frame().zDir().z()) > .9) {
+            horizontal = true;
+            if (std::abs(torus.majorRadius() - torus.minorRadius() - openingRadius) < 1e-8) {
+                lowerCollar = lowerCollar || torus.frame().origin().z() < -2.8;
+                upperCollar = upperCollar || torus.frame().origin().z() > 2.8;
+            }
+        } else {
+            meridional = true;
+        }
+    }
+    FK_CHECK(horizontal && meridional);
+    FK_CHECK(lowerCollar && upperCollar);
+
+    parameters.seamDiameter = .17 * parameters.pitch;
+    FK_CHECK_THROWS(revolvedCellularSolid(source, parameters));
 }

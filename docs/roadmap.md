@@ -623,6 +623,281 @@ sola componente chiusa alla rilettura indipendente.
 La [verifica FTO](fto-struttura-volumetrica-2026-11-22.md)
 resta applicabile al processo di produzione considerato.
 
+### Celle curve perforate su solidi B-rep
+
+In **Funzioni → Struttura volumetrica → Celle curve perforate** si impostano
+asse, intervallo, passo, diametro delle celle, diametro dei pori, profondità e
+legamento in sezione. Le tasche si aprono verso il verso positivo dell'asse.
+I quattro pori di ogni tasca scendono verso l'estremo inferiore
+dell'intervallo. Se l'intervallo comincia all'interno del corpo, la parte
+precedente rimane piena.
+
+Il kernel usa raggi sulle facce del B-rep per trovare le posizioni compatibili.
+Confronta quattro fasi del reticolo e sottrae prima le tasche sferiche e poi
+i pori cilindrici. Il limite corrente è di 64 celle candidate per fase.
+Il legamento è la distanza minima nelle impronte dei taglienti. La quota
+minima effettiva del pezzo dipende anche dalle superfici del corpo e dai
+vuoti già presenti.
+
+**Calcola** mostra l'anteprima del solido verificato, il numero di facce
+e il tempo di costruzione. **Conferma** registra i parametri nel formato
+FCAD80 e riusa il B-rep già calcolato. Il volume si misura separatamente
+con Proprietà di massa.
+Il posizionamento automatico è geometrico. La verifica sotto carico,
+l'ottimizzazione meccanica e i reticoli a più strati restano aperti.
+
+Verificati 19 casi del runner di quantizzazione del kernel, inclusi
+la rilettura STEP del risultato su una sfera e l'intervallo su Y
+che termina esattamente sul piano del pezzo. Su un tronco di cono,
+il percorso dal pannello al .prt e la rigenerazione senza cache
+hanno prodotto un unico solido di 9 facce.
+Sullo stadio Rivoluzione 1 di Senza nome1, intervallo Z 12,30–15,50 mm,
+lo STEP riletto è un solido di 13 facce. I pori sono ciechi nel pezzo
+per l'intervallo scelto. Su Raccordo 5, il controllo dei gusci
+evita la quadratura del volume nel caso a guscio singolo. Dopo questa
+modifica sono verificati e riletti i .prt con 22 facce sul corpo intero
+e 26 nella fascia alta. La creazione impiega circa 1,4 s in entrambe
+le prove. L'esportatore STEP del pezzo raccordato supera i 25 s
+sia sul sorgente sia sulla variante a fascia.
+
+### Calotta con celle adiacenti e porosità fine
+
+Prova del 2 dicembre dopo il confronto con la calotta di riferimento.
+Il campione da Ø45,50 mm usa 37 celle esagonali concave. I fondi sono
+spline polinomiali e condividono i bordi con le celle confinanti.
+L'inviluppo circolare ritaglia le celle al contorno e segue la loro
+curvatura. I 1.018 pori passanti hanno profili razionali e diametri
+in proiezione tra 0,606 e 0,874 mm. Volume del solido riletto
+672,575264 mm³ su 4.164 facce spline, un guscio, zero bordi liberi.
+Il provino è esterno al comando Celle curve perforate. Restano da
+adattare le carte e la rete di celle al contorno di solidi generici.
+
+### Celle distribuite nel volume di una sfera e di un corpo di rivoluzione
+
+Il riferimento è una sfera intera con celle in tutto il volume. Per i
+corpi di rivoluzione la distribuzione deve seguire asse e meridiano.
+Due provini sperimentali B-rep verificano questa impostazione. Il primo
+è una sfera Ø18,40 mm con 27 cavità disposte in tre direzioni e 54 canali.
+Il secondo è un tronco di cono alto 17,60 mm, diametri 17,50 e 14,80 mm,
+con tre livelli di celle e anelli a raggio variabile. Contiene 21 cavità
+e 50 canali. Entrambi includono cavità sull'asse e canali comunicanti
+con l'esterno.
+
+Verificati in ForgeCAD un solo guscio chiuso per modello, i centri
+delle cavità e le mezzerie dei canali prima dell'export e dopo la
+rilettura STEP AP242. Le sezioni di confronto derivano dal taglio dei
+B-rep riletti. Nei provini la densità della rete è dimostrativa.
+Restano da riprodurre la porosità fine della sfera di riferimento e
+da integrare nel comando l'adattamento a meridiani generici.
+
+### Sfera intera e cilindro a celle adiacenti con pori fini
+
+Provini B-rep a tre livelli concentrici. Le celle quadrangolari sono
+superfici razionali concave che condividono i bordi. Sul cilindro le
+fasce centrali seguono il tratto rettilineo del meridiano e le fasce
+terminali seguono le calotte emisferiche. I pori sono rifili razionali.
+I collari cavi tra i livelli e il condotto assiale dell'ultimo livello
+sono montati nel B-rep con gli stessi bordi, senza unioni su triangoli.
+
+La sfera Ø44 mm nominali ha 60 celle per livello, 2.031 pori e 20
+collari tra livelli. Il cilindro arrotondato Ø44 × 60 mm nominali ha
+80 celle per livello, 2.718 pori e 30 collari. Verificati uno STEP AP242
+con un unico solido e 8.624 facce spline per la sfera e uno con 11.532
+facce spline per il cilindro. In entrambi i modelli riletti, riscontri
+di materiale sul condotto all'asse e sui tre livelli, alternati con
+riscontri nei vuoti interni. I provini sono costruiti su meridiani
+predefiniti.
+
+**Modalità Celle a più livelli su rivoluzione.** Il pannello Struttura
+volumetrica ricava asse, ingombro e meridiano dal B-rep selezionato.
+Sono supportati solidi a giro intero con sfera, cilindro, cono e calotte
+sferiche coassiali con rifili circolari, anche in posizione inclinata.
+Sono ammessi anche meridiani spline razionali fino al grado 5, su più
+campate e con rientri radiali. Il fianco deve corrispondere al dominio
+del meridiano, delimitato da anelli circolari o poli. Il meridiano
+si chiude sull'asse e la monotonia polare certifica la separazione
+dei livelli omotetici rispetto al centro assiale. Sono supportate
+anche le calotte toroidali delimitate da due anelli circolari
+coassiali. Il kernel identifica il ramo effettivo nella carta UV,
+suddivide all’eventuale estremo radiale e costruisce archi razionali
+sul meridiano originale. Restano esclusi i corpi cavi, il toro intero
+e i profili per cui la separazione dei livelli resta inconcludente.
+
+Il 3 dicembre 2026, la copia di recupero di Senza nome ha riprodotto
+il rifiuto precedente in Parametri automatici. Rivoluzione 1 è a 360°
+con una calotta generata da un arco di raggio 2 mm il cui centro
+dista 0,5 mm dall’asse. I parametri automatici ora propongono passo
+1,74 mm, parete 0,13 mm, profondità 0,35 mm e pori da 0,13572 mm.
+Il risultato a tre livelli è un unico solido B-rep con 16.916 facce
+e zero rilievi in `checkBody`. Verificati calcolo e conferma dal
+pannello, codifica del .prt e rigenerazione senza cache sul medesimo
+modello. Con costole Ø 0,174 mm l’unione al passo iniziale di
+1,74 mm resta inconcludente. Il tentativo automatico a 2,262 mm
+mantiene il diametro e produce un solido chiuso da 12.468 facce.
+Anche questa configurazione è stata confermata nel pannello e
+rigenerata dallo stesso .prt senza cache.
+Le regressioni coprono due calotte su un asse inclinato, il ramo
+toroidale interno e il rifiuto del toro intero. Suite di
+quantizzazione 25/25 e build Linux Release completate.
+
+Si impostano passo, spessore di riferimento, profondità delle celle,
+diametro di riferimento dei pori e 2 o 3 livelli. La geometria locale
+segue il meridiano. I parametri automatici adattano il passo anche al
+budget di 144 celle per livello. **Calcola** costruisce il B-rep e la sua
+anteprima. **Conferma** riusa il risultato e salva i parametri nella
+storyboard nel formato FCAD81.
+
+Verificati 20 casi della suite di quantizzazione del kernel, inclusi
+la sfera e il tronco di cono inclinati, il condotto assiale e la
+rilettura STEP. Una capsula inclinata ricavata da un B-rep sorgente
+ha superato anche l'export STEP AP242 e la rilettura di 12.992 facce.
+Build Linux completata. Il test del pannello su cilindro ha confermato
+5.176 facce spline, ha salvato il .prt senza cache, lo ha riaperto e ha
+rigenerato il risultato al passaggio da tre a due livelli.
+
+**Rivoluzione 1 di Senza nome1.prt.** La prova nativa parte dalla spline
+cubica originale a quattro campate. Tre livelli, passo 1,81964 mm,
+spessore di riferimento 0,157702 mm, profondità 0,424583 mm e diametro
+nominale dei pori 0,141932 mm. Il comando ha costruito un unico solido
+con 20.208 facce spline e zero bordi liberi in 13,6 s nella prova locale.
+La copia contiene Rivoluzione 1 e la nuova feature. Il .prt è stato
+riletto con cache e rigenerato senza cache, e lo STEP AP242 riletto e
+validato con lo stesso conteggio di facce.
+Build Linux aggiornata e 21/21 test del kernel, inclusa una regressione
+su un meridiano razionale inclinato con rientro e controllo della
+coincidenza della costola esterna con la spline sorgente.
+
+**Costole circolari U/V.** Il diametro della sezione circolare è
+modificabile e suggerito al 10% del passo. Gli anelli U sono tori
+analitici centrati sui bordi circolari. Le costole V seguono il
+meridiano con sezioni circolari lungo il percorso, cilindri sui
+tratti retti e sweep B-rep sugli appoggi spline. I tratti meridiani
+continui si calcolano in parallelo e si replicano per rotazione;
+proseguono fin dove c'è spazio per mantenerli separati presso il
+condotto. I tubi si uniscono al guscio esterno prima di aprire i pori.
+Le aperture che intersecano il contorno rifilato restano piene.
+Il formato FCAD82 salva il diametro; i documenti FCAD81 si aprono con
+l'opzione disattivata. Il diametro massimo nominale è il 16% del passo,
+con ulteriori verifiche locali di distanza fra costole e livelli.
+
+Gli imbocchi del condotto includono due anelli toroidali terminali
+con lo stesso diametro delle costole. La corona si sovrappone alle
+teste delle costole V ed è leggermente incassata. Il suo raggio
+interno è almeno quello dell'imbocco originale. La regressione sulla
+sfera verifica entrambi gli anelli e il raggio interno.
+Su Senza nome1.prt, Rivoluzione 1, con passo 2,6 mm e diametro
+0,22 mm, il risultato aggiornato è un solido chiuso da 11.200 facce.
+Verificati .prt, STEP riletto e collegamento fra entrambe le corone
+e le facce cilindriche radiali. Build Linux e 22 casi del kernel
+superati.
+
+
+
+Su Rivoluzione 1, con due livelli, passo 2,6 mm e diametro 0,22 mm,
+la build Linux ha calcolato e mostrato un solido chiuso da 11.184
+facce. Trenta pori interferenti restano pieni. Verificati pannello
+in modifica, .prt FCAD82 e STEP AP242 riletto. Anche il .prt FCAD81
+di prova si apre con costole spente. La regressione su sfera verifica
+le due famiglie dei tori. Il passo più fitto della schermata
+(1,819643 mm, stesso diametro) incontra ancora una cucitura fra
+le costole della calotta. Un ordine alternativo supera quella
+giunzione ma l'unione col guscio non ha concluso entro 240 s nella prova.
+
+Con **Parametri automatici**, la scelta delle celle conserva il numero di
+livelli e il diametro delle costole attive. Se l'unione B-rep fallisce,
+**Calcola** prova fino a tre passi più larghi e applica il primo che
+produce un solido chiuso valido. Le quote immesse a mano restano
+vincolanti.
+
+Su Rivoluzione 1 di Senza nome1.prt, con tre livelli e costole da
+0,181964 mm, la prova del pannello passa dal passo proposto di 1,819643 mm
+a 3,075197 mm e produce 10.678 facce in un unico solido chiuso.
+Conferma e riapertura del .prt verificate, con entrambi gli anelli.
+Le due prove con costole richiedono 222 e 306 s. Build Linux e
+23 test delle strutture volumetriche superati. Con
+il passo fine e costole da 0,22 mm, il montaggio a partire dalle
+costole più corte superava l'unione della rete, ma l'unione col guscio
+lasciava un bordo senza due usi opposti (466 s nella prova). Una prima
+unione a gruppi chiudeva il guscio e falliva sul primo anello terminale.
+
+Per percorsi misti, il kernel unisce ora gli anelli U al guscio,
+aggiunge le costole analitiche e chiude i due anelli terminali prima
+di rifilare le costole spline. Con passo di 1,819643 mm, diametro di
+0,22 mm e due livelli, Rivoluzione 1 produce un solido chiuso di
+17.135 facce. Le due corone risultano collegate alle costole
+cilindriche e il condotto assiale è aperto in mezzeria. Conferma
+dal pannello e riapertura del .prt verificate, 298 s nel pannello
+e 373 s nella prova strumentata. Build Linux, 23 test kernel e
+mappa architetturale superati. Senza costole, i tre livelli al
+passo iniziale producono un solido chiuso di 20.208 facce.
+
+Il pannello mostra anche il momento d'inerzia I, il modulo resistente W
+e il rapporto I rispetto alla sezione piena. Le grandezze derivano
+dal meridiano B-rep e da un modello di pareti lisce e concentriche a
+mezza altezza. Pori, tasche e costole restano fuori dalla stima nominale.
+Rigidezza e carico ammissibile dipendono da materiale, vincoli e
+sollecitazioni. Il grafico di flessione nominale mostra in millimetri
+la freccia del pieno e del reticolo. Il modello usa la lunghezza
+assiale del meridiano, una mensola a sezione mediana costante e
+un carico trasversale in punta. Il cursore applica da 0 a 100% del
+carico impostato in Newton e aggiorna in sincrono il grafico e i
+contorni vettoriali. Per il disegno la deformazione ha una scala
+illustrativa comune e le sezioni seguono la normale all'asse deformato.
+Le variazioni di materiale e forza usano le inerzie già disponibili
+nel pannello. [Modello a mensola](https://ocw.mit.edu/courses/2-001-mechanics-materials-i-fall-2006/e5a0d036c217b7c10b335ab17b56dcad_lec21.pdf#page=1).
+
+Si può inserire il modulo elastico in GPa o usare un valore di riferimento.
+Il pannello propone 210 GPa per l'acciaio, 68,9 GPa per il 6061-T6
+e i moduli flessionali delle resine Tough 1500 V2 e Tough 2000 V2
+dopo post-cura, rispettivamente 1,370 e 1,701 GPa.
+[Acciaio, JRC](https://eurocodes.jrc.ec.europa.eu/sites/default/files/2021-12/handbook3.pdf#page=135),
+[Alluminio, dati Aluminum Association](https://asm.matweb.com/search/SpecificMaterial.asp?bassnum=MA6061T6),
+[Formlabs Tough 1500 V2](https://formlabs.com/products/tough-1500-resin/),
+[Formlabs Tough 2000 V2](https://formlabs.com/products/tough-2000-resin/).
+
+Verificati su Rivoluzione 1 il raddoppio della forza, il cursore,
+il carico nullo, la variazione inversa col modulo, il modulo
+personalizzato e l'espressione con virgola decimale. Newton e mm
+restano espliciti anche per un documento in pollici. Con 0,1 N e
+Tough 2000 V2 la freccia nominale in punta è 0,07182 mm sul pieno
+e 0,2926 mm sul reticolo a due livelli. Verifica Qt nei due temi.
+
+Il selettore comprende anche le polveri da sinterizzazione laser (SLS).
+I preset Formlabs usano i moduli flessionali dichiarati in GPa
+per Nylon 11 (1,4), Nylon 12 (1,6), Nylon 12 Tough (1,1),
+Nylon 12 GF (2,4) e Nylon 11 CF (4,2).
+[Formlabs Nylon 11, 12 e GF](https://formlabs.com/support/Using-Nylon-12-GF/),
+[Formlabs Nylon 12 Tough](https://formlabs.com/support/Using-Nylon-12-Tough-Powder/),
+[Formlabs Nylon 11 CF](https://formlabs.com/global/products/nylon-11-cf-powder/).
+
+EOS PA 2200 usa come riferimento il modulo a trazione di 1,65 GPa.
+EOS TPU 1301 usa il modulo flessionale XY di 0,064 GPa.
+3D Systems DuraForm PA usa 1,387 GPa a flessione secondo la
+scheda del processo SLS indicato. Per orientamenti e lotti diversi
+il pannello accetta un modulo specifico in Personalizzato.
+[EOS PA 2200](https://store.eos.info/collections/eos-polymer-powders/products/pa-2200-polyamide-12),
+[EOS TPU 1301](https://www.eos.info/it/soluzioni-polimeriche/materiali-polimerici/schede-tecniche/mds-eos-tpu-1301),
+[3D Systems DuraForm PA](https://www.3dsystems.com/sites/default/files/2017-03/3D-Systems_DuraForm_PA_DATASHEET_A4_US_2017.03.22_WEB.pdf).
+
+### Booleane con molti contatti
+
+Il kernel distribuisce già le coppie di facce e le lavorazioni per
+faccia. La ricucitura resta in ordine deterministico. Un indice a box
+filtra gli estremi candidati prima di proiezione e aggregazione; i
+valori di tolleranza e le verifiche di distanza restano gli stessi.
+Il montaggio cerca i bordi per coppia di vertici. Il test di inclusione
+UV evita di ripercorrere un ciclo quando il raggio non può attraversarlo.
+
+Su lastra e matrice di 4.225 fori, 8 thread, 15,63 → 9,83 s in Release.
+Stesso volume analitico, 4.231 facce, B-rep valido. Su 1.936
+contatti di area, unione in 7,84 → 5,42 s con 8 thread. La sola
+individuazione degli estremi è scesa da 0,59 a 0,022 s nella prova
+da 4.225. Nella stessa famiglia, 1.936 fori prima della modifica:
+4,32 s con 1 thread, 2,50 con 4, 2,97 con 8. La suddivisione di
+due grandi facce forate limita la scalabilità. Quattro suite mirate
+passano. La suite della cucitura loft riproduce un errore di profondità
+della quadratura anche con il sorgente Boolean precedente.
+
 ### Reticolo per applicatori e costo della rappresentazione
 
 Un reticolo con nodi uniti può servire da anima porosa di una
