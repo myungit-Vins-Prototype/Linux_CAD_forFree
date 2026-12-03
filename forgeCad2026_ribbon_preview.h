@@ -14,6 +14,7 @@ public:
     bool compact() const;
     void setCompact(bool compact);
     void syncContext();
+    void reloadAppearance();
     void selectForAction(QAction *action);
     void runSelfTest();
 protected:

@@ -9,6 +9,7 @@ namespace ForgeCad {
 class DocumentTabsWindow final : public QMainWindow {
 public:
     explicit DocumentTabsWindow(QWidget *parent = nullptr);
+    void setVisible(bool visible) override;
     PdfWindow *newModel();
     bool openPath(const QString &path);
     void chooseDocument();
@@ -32,6 +33,7 @@ private:
     QTabWidget *tabs_ = nullptr;
     QPointer<QWidget> previous_;
     QVector<QPointer<QWidget>> hiddenPanels_;
+    bool startupGeometryRestored_ = false;
     bool preparingClose_ = false, closingAll_ = false;
 };
 DocumentTabsWindow *documentTabsWindow(QWidget *widget);

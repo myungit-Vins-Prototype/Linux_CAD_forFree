@@ -20,7 +20,7 @@ void GlassCompositor::clearResources() {
 }
 
 void GlassCompositor::setPanel(quintptr id, const QRect &rect, int blur, int radius, bool visible) {
-    if (!visible) glassPanels_.remove(id);
+    if (!visible || blur <= 0 || rect.isEmpty()) glassPanels_.remove(id);
     else glassPanels_[id] = {rect, blur, radius};
 }
 

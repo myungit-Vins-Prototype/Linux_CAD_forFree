@@ -769,8 +769,7 @@ QWidget *FunctionDialogPanel::overlayParent(QWidget *requested) {
     if (dynamic_cast<CadViewport *>(requested)) return requested;
     QWidget *root = ForgeCad::documentWorkspaceWidget(requested);
     if (!root) return requested;
-    for (QOpenGLWidget *candidate : root->findChildren<QOpenGLWidget *>())
-        if (dynamic_cast<CadViewport *>(candidate)) return candidate;
+    if (auto *viewport = root->findChild<CadViewport *>()) return viewport;
     return requested;
 }
 
@@ -970,24 +969,19 @@ void FunctionDialogPanel::locateViewport() {
     if (viewport_) return;
     QWidget *root = ForgeCad::documentWorkspaceWidget(parentWidget());
     if (!root) return;
-    auto candidates = root->findChildren<QOpenGLWidget *>();
-    if (auto *ownViewport=qobject_cast<QOpenGLWidget *>(root)) candidates.prepend(ownViewport);
-    for (QOpenGLWidget *candidate : candidates) {
-        if (auto *cad = dynamic_cast<CadViewport *>(candidate)) {
-            viewport_ = cad;
-            connect(viewport_, &QOpenGLWidget::frameSwapped, this,
-                    [this] {
-                        if (viewport_ && viewport_->renderedFrameSerial() != capturedFrameSerial_)
-                            scheduleBackdropCapture(66);
-                    }, Qt::QueuedConnection);
-            break;
-        }
-    }
+    viewport_ = qobject_cast<CadViewport *>(root);
+    if (!viewport_) viewport_ = root->findChild<CadViewport *>();
+    if (!viewport_) return;
+    connect(viewport_, &CadViewport::frameSwapped, this, [this] {
+        if (viewport_ && viewport_->renderedFrameSerial() != capturedFrameSerial_)
+            scheduleBackdropCapture(66);
+    }, Qt::QueuedConnection);
 }
 
 void FunctionDialogPanel::scheduleBackdropCapture(int delay) {
     if (!isVisible() || opacity_ >= 100) return;
     if (viewport_ && viewport_->gpuGlassAvailable()) {
+        captureTimer_.stop();
         backdrop_ = QImage();
         return;
     }
@@ -1063,7 +1057,7 @@ void FunctionDialogPanel::captureSceneBackdrop() {
         return;
     }
     locateViewport();
-    if (!viewport_ || !viewport_->isVisible() || size().isEmpty()) return;
+    if (!viewport_ || viewport_->gpuGlassAvailable() || !viewport_->isVisible() || size().isEmpty()) return;
     QImage frame = viewport_->panelBackdropFrame();
     if (frame.isNull()) return;
     // Il pannello e' figlio del viewport: pos() e size() sono nello stesso

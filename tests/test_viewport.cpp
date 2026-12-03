@@ -8789,12 +8789,12 @@ static void solidTrims() {
         for (int i = 0; i < 20; ++i) QApplication::processEvents();
         require(window.openDocumentPath(args.at(0)), "apertura del documento");
         CadViewport *v = nullptr;
-        for (QOpenGLWidget *w : window.findChildren<QOpenGLWidget *>())
-            if (auto *c = dynamic_cast<CadViewport *>(w); c && (!v || c->width() > v->width())) v = c;
+        for (auto *candidate : window.findChildren<CadViewport *>())
+            if (!v || candidate->width() > v->width()) v = candidate;
         require(v, "viewport");
         for (int i = 0; i < 20; ++i) QApplication::processEvents();
         int frames = 0;
-        QObject::connect(v, &QOpenGLWidget::frameSwapped, [&] { ++frames; });
+        QObject::connect(v, &CadViewport::frameSwapped, [&] { ++frames; });
         v->makeCurrent();
         std::cout << "renderer: " << reinterpret_cast<const char *>(glGetString(GL_RENDERER)) << " size " << v->width() << "x" << v->height()
                   << " campioni " << v->sceneRenderer_.bufferSamples_ << std::endl;
@@ -9731,7 +9731,7 @@ static void solidTrims() {
         }
         v.setZoom(20);
         int frames=0;QVector<double> shown;
-        const auto swapped=QObject::connect(&v,&QOpenGLWidget::frameSwapped,[&]{shown.append(v.camera_.zoom_);});
+        const auto swapped=QObject::connect(&v,&CadViewport::frameSwapped,[&]{shown.append(v.camera_.zoom_);});
         const auto connection=QObject::connect(timer,&QTimer::timeout,[&]{++frames;});
         wheel(120);QElapsedTimer elapsed;elapsed.start();
         QEventLoop loop;QTimer::singleShot(int(duration*1000)+200,&loop,&QEventLoop::quit);loop.exec();
@@ -11191,8 +11191,7 @@ static void solidTrims() {
             QEventLoop previewWait;
             QTimer::singleShot(500, &previewWait, &QEventLoop::quit);
             previewWait.exec();
-            auto *previewViewport = dynamic_cast<CadViewport *>(
-                openPreview.findChild<QOpenGLWidget *>(QStringLiteral("documentPreviewViewport")));
+            auto *previewViewport = openPreview.findChild<CadViewport *>(QStringLiteral("documentPreviewViewport"));
             auto *previewDetails = openPreview.findChild<QLabel *>(QStringLiteral("documentPreviewDetails"));
             require(previewViewport && !previewViewport->sketches_.isEmpty()
                         && previewDetails && previewDetails->text().contains(QStringLiteral("schizzi")),

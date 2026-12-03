@@ -292,6 +292,43 @@ L'applicazione e il kernel proprio non usano mai OpenCASCADE: l'eseguibile `forg
 
 Le istruzioni seguenti descrivono una compilazione dai sorgenti. Usare una cartella di build nuova su ogni macchina, evitando cache CMake e binari provenienti da un altro sistema.
 
+## Viewport sperimentale Vulkan e Metal
+
+ForgeCAD usa OpenGL per impostazione predefinita. Con Qt **6.7 o successivo** e i moduli
+di sviluppo **GuiPrivate** e **ShaderTools** della stessa versione, CMake include anche
+la viewport QRhi. `-DFORGECAD_ENABLE_RHI=OFF` consente di compilare solo il percorso OpenGL.
+
+Dalla directory della build avviare `FORGECAD_RENDERER=vulkan ./forgecad` su Linux o
+`FORGECAD_RENDERER=metal ./forgecad` su macOS. `FORGECAD_RENDERER=auto` prova l’API
+della piattaforma e ricade su OpenGL se la prova iniziale fallisce. Con
+`FORGECAD_RENDERER=opengl` si può scegliere esplicitamente OpenGL. La barra di stato
+mostra l’API e il dispositivo effettivi. La selezione vale per tutte le schede del processo.
+
+Su Linux, `FORGECAD_RENDERER=vulkan FORGECAD_VULKAN_LOW_LATENCY=1 ./forgecad` chiede a Qt
+una modalità di presentazione a latenza ridotta. Qt prova Mailbox e usa le modalità
+disponibili sulla superficie. L’opzione è valida per la singola esecuzione e mantiene
+le impostazioni di MSAA e sfocatura. [Misure su Ciotola.prt](docs/viewport-performance.md#ripresa-vulkan-dopo-inattività)
+
+Su Linux con Wayland, `FORGECAD_RENDERER=vulkan-direct ./forgecad` abilita la
+presentazione diretta sperimentale. Richiede Qt 6.12 o successivo e
+`WaylandClientPrivate` della stessa versione. La scena è presentata da una
+superficie Vulkan con swapchain propria sotto la finestra Qt. Ribbon, annotazioni
+e pannelli mantengono disegno, interazione e preferenze. La sfocatura è composta
+sulla scena Vulkan prima della presentazione. Il controllo iniziale può ricadere
+su `vulkan` quando la superficie nativa diretta non è disponibile.
+
+QRhi visualizza la geometria dei documenti con la camera esistente, le facce, gli spigoli,
+gli schizzi, la griglia, i piani, il ritaglio di sezione e le annotazioni. Usa i preset
+delle luci, i riflessi speculari e lo stile OpenGL delle anteprime, inclusi il loft
+semitrasparente e la sua griglia U/V. La selezione usa il percorso CPU esistente e
+colora le facce associate alla feature. Il pannello di analisi visualizza zebra,
+mappe di curvatura, giunzioni, griglia U/V e pettini.
+La vista in sezione 3D tratteggia il materiale tagliato quando è attiva l’opzione
+**Riempi le sezioni dei solidi**. Ribbon e pannelli incorporati usano la sfocatura sulla GPU
+con OpenGL e QRhi. Con QRhi la sfocatura è composta sul fotogramma corrente.
+QRhi mantiene sulla GPU le mesh, i contorni e le analisi finché sono in uso.
+Zoom e rotazione aggiornano camera e annotazioni, riusando la geometria. [QRhiWidget](https://doc.qt.io/qt-6/qrhiwidget.html)
+
 ## Scaricare i sorgenti
 
 Da GitHub usare **Code → Download ZIP** ed estrarre il progetto, oppure clonare il repository. I comandi seguenti creano una directory locale chiamata `Linux_CAD_forFree`:

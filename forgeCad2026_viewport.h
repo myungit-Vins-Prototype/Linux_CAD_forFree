@@ -29,7 +29,7 @@
 #include <QMatrix4x4>
 #include <QOpenGLFunctions>
 #include <QOpenGLFramebufferObject>
-#include <QOpenGLWidget>
+#include <QWidget>
 #include <QPainterPath>
 #include <QPointer>
 #include <QSet>
@@ -44,6 +44,7 @@
 #include <optional>
 
 class QPainter;
+namespace ForgeCad::Gui { class RhiGlassCompositor; struct RhiViewportFrame; }
 namespace ForgeCad { class ExpressionSpinBox; }
 
 struct SelectedPoint {
@@ -78,7 +79,8 @@ struct SketchElementSelection {
 };
 
 // Widget interno della vista 3D. Le implementazioni sono nel .cpp dedicato.
-class CadViewport final : public QOpenGLWidget, protected QOpenGLFunctions {
+class CadViewport final : public QWidget, protected QOpenGLFunctions {
+    Q_OBJECT
     friend class ViewportInteractionTest;
     template<class Callback>
     static void deliverResult(QPointer<CadViewport> guard, Callback callback);
@@ -94,6 +96,19 @@ public:
     void clearShapeAnalysis();
     explicit CadViewport(QWidget *parent = nullptr);
     ~CadViewport() override;
+
+    using QWidget::update;
+    void update();
+    QImage grabFramebuffer();
+    QOpenGLContext *context() const;
+    bool isValid() const;
+    void makeCurrent();
+    void doneCurrent();
+
+signals:
+    void frameSwapped();
+
+public:
 
     void setDisplayMode(int mode);
     void setHiddenEdgesVisible(bool visible);
@@ -871,11 +886,11 @@ public:
     AxesOrientation orientationFromCurrentView() const;
 
 protected:
-    void initializeGL() override;
+    void resizeEvent(QResizeEvent *event) override;
 
-    void resizeGL(int width, int height) override;
+    void initializeGL();
 
-    void paintGL() override;
+    void paintGL();
 
     void keyPressEvent(QKeyEvent *event) override;
 
@@ -1301,7 +1316,7 @@ private:
 
     QPointF projectWorldPoint(const QVector3D &point) const;
 
-    void drawReferenceLabels();
+    void drawReferenceLabels(QPainter &painter);
 
     struct TopologyLabelItem {
         QRectF box;
@@ -1369,7 +1384,7 @@ private:
     bool pickVisibleSketchEntity(const QPoint &position, int &sketchIndex, int &kind, int &entityIndex) const;
 
     static void strokeHighlight(QPainter &painter, const QVector<QPointF> &points,
-                                bool closed, const QColor &color);
+                                bool closed, const QColor &color, bool soften = true);
 
     QVector<QPointF> projectSketchPolyline(const QVector<QPointF> &points, const SketchObject &sketch) const;
 
@@ -1378,7 +1393,7 @@ private:
 
     void highlightSceneObject(QPainter &painter, const SceneSelection &target, const QColor &color) const;
 
-    void drawSelectionHighlight();
+    void drawSelectionHighlight(QPainter &painter);
 
     int pickReferencePlane(const QPoint &position) const;
 
@@ -1395,7 +1410,7 @@ private:
     int planeResizeHandleAt(const QPoint &position) const;
     bool beginPlaneResize(const QPoint &position);
     void finishPlaneResize(bool cancel);
-    void drawPlaneResizeHandles();
+    void drawPlaneResizeHandles(QPainter &painter);
 
     void drawReferencePlanes();
 
@@ -1434,12 +1449,12 @@ private:
     // usa quell'alfa per la finestra e vi fa vedere attraverso il desktop: alla
     // fine della scena l'alfa torna 1 ovunque, senza toccare i colori.
 
-    void configureLighting();
+    ForgeCad::DisplayCache::Lighting sceneLighting(const QMatrix4x4 &modelView) const;
 
     // Illuminazione dall'ambiente: lo sfondo agisce come una sorgente emisferica.
     // Due luci direzionali in coordinate vista arrivano dai lati dello schermo
     // dove si trovano i due colori, e la luce ambiente assume il loro colore medio.
-    void configureEnvironmentLighting(ForgeCad::DisplayCache::Lighting &lighting);
+    void configureEnvironmentLighting(ForgeCad::DisplayCache::Lighting &lighting) const;
 
     bool isSketchDrawn(int index) const;
 
@@ -1559,6 +1574,7 @@ private:
     // Anteprime semitrasparenti con isoparametriche U/V.
     // Per estrusione/rivoluzione una passata di profondita' elimina la
     // sovrapposizione dei triangoli posteriori senza rendere opaca la superficie.
+    ForgeCad::Gui::SceneRenderer::PreviewStyle previewRenderStyle() const;
     void drawPreview();
 
     // Anteprima della mesh d'esportazione. Le facce trasparenti fanno capire
@@ -2036,6 +2052,20 @@ private:
     static constexpr float kDefaultPlaneHalf = 4.0f;  // mezzo lato dei piani senza geometria
     mutable float planeHalf_ = kDefaultPlaneHalf;
     bool painted_ = false;
+    class OpenGLSurface;
+    OpenGLSurface *glSurface_ = nullptr;
+    QWidget *rhiSurface_ = nullptr;
+    QWidget *directSurface_ = nullptr;
+    QWidget *annotationSurface_ = nullptr;
+    ForgeCad::Gui::RhiGlassCompositor *rhiGlass() const;
+    QList<int> rhiSampleCounts_;
+    void initializeRenderSurface();
+    GLuint defaultFramebufferObject() const;
+    QWidget *glPaintDevice() const;
+    bool rhiDisplayPreparationQueued_ = false;
+    bool prepareDisplayFrame(bool deferMeshes = false);
+    void drawViewportAnnotations(QPainter &painter);
+    ForgeCad::Gui::RhiViewportFrame buildRhiFrame();
     quint64 renderedFrameSerial_ = 0;
     quint64 panelBackdropSerial_ = std::numeric_limits<quint64>::max();
     QImage panelBackdropCache_;

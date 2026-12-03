@@ -306,7 +306,7 @@ struct RibbonPreview::Impl {
         glassRegistered=true;
     }
     explicit Impl(RibbonPreview *owner,QMainWindow *w):self(owner),window(w) {
-        for(auto *gl:w->findChildren<QOpenGLWidget *>())if(auto *v=dynamic_cast<CadViewport *>(gl)){viewport=v;break;}
+        viewport = w->findChild<CadViewport *>();
         if(!viewport)throw std::runtime_error("Viewport non disponibile per la prova ribbon");
         QVector<Entry> entries;
         for(auto *action:w->menuBar()->actions())if(action->menu())collect(action->menu(),text(action->text())+'/',entries);
@@ -406,35 +406,43 @@ struct RibbonPreview::Impl {
     }
     QAbstractButton *panelAcceptButton() const {
         if (!panel) return nullptr;
-        for (auto *box : panel->findChildren<QDialogButtonBox *>()) {
-            // In showEvent il footer viene riposizionato: la visibilita' Qt dei
-            // figli puo' arrivare dopo Show. Il proprietario identifica il comando.
-            QWidget *owner=box->parentWidget();
-            while(owner && !qobject_cast<QDialog *>(owner))owner=owner->parentWidget();
-            if(owner!=panel)continue;
+        const auto acceptIn = [](QDialogButtonBox *box) -> QAbstractButton * {
             for (auto *button : box->buttons())
-                if (box->buttonRole(button)==QDialogButtonBox::AcceptRole
-                    || box->buttonRole(button)==QDialogButtonBox::YesRole) return button;
+                if (box->buttonRole(button) == QDialogButtonBox::AcceptRole
+                    || box->buttonRole(button) == QDialogButtonBox::YesRole) return button;
+            return nullptr;
+        };
+        if (auto *commit = panel->findChild<QDialogButtonBox *>(QStringLiteral("functionCommitButtons")))
+            return acceptIn(commit);
+        for (auto *box : panel->findChildren<QDialogButtonBox *>()) {
+            QWidget *owner = box->parentWidget();
+            while (owner && !qobject_cast<QDialog *>(owner)) owner = owner->parentWidget();
+            if (owner == panel)
+                if (auto *button = acceptIn(box)) return button;
         }
         return nullptr;
     }
     void syncFinishControls() {
-        const bool editing=viewport->sketchModeActive();
-        const bool function=panel && panel->isVisible();
-        auto *accept=function?panelAcceptButton():nullptr;
+        const bool editing = viewport->sketchModeActive();
+        const bool applying = panel && panel->property("functionApplying").toBool();
+        const bool function = panel && (panel->isVisible() || applying);
+        auto *accept = function ? panelAcceptButton() : nullptr;
         const QSignalBlocker block(density);
         density->setCheckable(!function && !editing);
         density->setChecked(!function && !editing && compact);
-        density->setText(function?(accept?QStringLiteral("Conferma"):QStringLiteral("Chiudi"))
-                        :editing?QStringLiteral("Termina"):QStringLiteral("Compatta"));
-        density->setToolTip(function?(accept?QStringLiteral("Conferma la funzione aperta"):QStringLiteral("Chiudi il pannello aperto"))
-                           :editing?QStringLiteral("Termina la modifica dello schizzo")
-                           :QStringLiteral("Riduci la ribbon. Clic destro per personalizzarla."));
-        density->setEnabled(function?panel->isEnabled() && (!accept || accept->isEnabled()):!viewport->interactionLocked());
+        density->setText(applying ? QStringLiteral("In corso…")
+            : function ? (accept ? QStringLiteral("Conferma") : QStringLiteral("Chiudi"))
+            : editing ? QStringLiteral("Termina") : QStringLiteral("Compatta"));
+        density->setToolTip(applying ? QStringLiteral("Applicazione della funzione in corso")
+            : function ? (accept ? QStringLiteral("Conferma la funzione aperta") : QStringLiteral("Chiudi il pannello aperto"))
+            : editing ? QStringLiteral("Termina la modifica dello schizzo")
+                      : QStringLiteral("Riduci la ribbon. Clic destro per personalizzarla."));
+        density->setEnabled(!applying && (function ? panel->isEnabled() && (!accept || accept->isEnabled()) : !viewport->interactionLocked()));
         cancelFunction->setVisible(function && accept);
-        cancelFunction->setEnabled(function && panel->isEnabled());
-        workspaceTitle->setText(function?QStringLiteral("Funzione"):editing?QStringLiteral("Schizzo")
-                              :compact?QStringLiteral("Ribbon"):QStringLiteral("ForgeCAD\nRibbon"));
+        cancelFunction->setEnabled(!applying && function && panel->isEnabled());
+        workspaceTitle->setText(function ? QStringLiteral("Funzione") : editing ? QStringLiteral("Schizzo")
+                                        : compact ? QStringLiteral("Ribbon") : QStringLiteral("ForgeCAD\nRibbon"));
+        workspaceTitle->setToolTip(function ? panel->windowTitle() : QString());
     }
     void restorePanelContext() {
         if (returnToSketch && viewport->sketchModeActive()) selectTab(QStringLiteral("sketch"));
@@ -542,6 +550,10 @@ struct RibbonPreview::Impl {
     }
     void dialogShown(QDialog *dialog) {
         if(!dynamic_cast<FunctionDialogPanel *>(dialog)||dynamic_cast<FloatingPanel *>(dialog)||dialog->parentWidget()!=viewport)return;
+        if (panel == dialog) {
+            syncFinishControls();
+            return;
+        }
         panel=dialog;
         returnToSketch=viewport->sketchModeActive();
         syncFinishControls();
@@ -635,6 +647,11 @@ void RibbonPreview::setCompact(bool value) {
     impl_->syncFinishControls();
     QSettings().setValue("ribbon/compact",value);impl_->place();impl_->schedule();
 }
+void RibbonPreview::reloadAppearance() {
+    impl_->appearanceTimer.invalidate();
+    impl_->syncGlass();
+}
+
 void RibbonPreview::syncContext() {
     const bool active=impl_->viewport->sketchModeActive();
     if(active!=impl_->sketch) {
@@ -664,7 +681,12 @@ bool RibbonPreview::eventFilter(QObject *object,QEvent *event) {
     if(object==impl_->viewport && event->type()==QEvent::Resize){impl_->place();impl_->schedule();}
     if(auto *dialog=qobject_cast<QDialog *>(object)) {
         if(event->type()==QEvent::Show)impl_->dialogShown(dialog);
-        if(event->type()==QEvent::Hide)impl_->finishPanel(dialog);
+        if (event->type() == QEvent::Hide) {
+            if (impl_->panel == dialog && dialog->property("functionApplying").toBool())
+                impl_->syncFinishControls();
+            else
+                impl_->finishPanel(dialog);
+        }
     }
     QAction *action=nullptr;
     if(event->type()==QEvent::Shortcut) {

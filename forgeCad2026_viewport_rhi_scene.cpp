@@ -1,0 +1,384 @@
+#include "forgeCad2026_viewport_internal.h"
+#include "forgeCad2026_viewport_rhi.h"
+
+namespace {
+using ForgeCad::Gui::RhiViewportFrame;
+using Pass = RhiViewportFrame::Pass;
+using Material = RhiViewportFrame::Material;
+using Vertex = RhiViewportFrame::Vertex;
+using GeometryKey = RhiViewportFrame::GeometryKey;
+
+QVector4D rgba(const QColor &color, float opacity = 1.0f) {
+    return {float(color.redF()), float(color.greenF()), float(color.blueF()), opacity};
+}
+
+void addBackground(RhiViewportFrame &frame, const QSize &size, const BackgroundSettings &background) {
+    const QVector4D start = rgba(background.startColor);
+    const QVector4D end = background.gradient ? rgba(background.endColor) : start;
+    const float aspect = float(qMax(1, size.width())) / float(qMax(1, size.height()));
+    const float angle = qDegreesToRadians(background.angle);
+    const QVector2D direction(std::cos(angle), std::sin(angle));
+    const QVector2D across(-direction.y(), direction.x());
+    const float extent = qAbs(direction.x()) * aspect + qAbs(direction.y());
+    const float middle = extent * (2.0f * qBound(0.0f, background.position, 1.0f) - 1.0f);
+    const float span = 2.0f * (aspect + 1.0f);
+    const auto vertex = [&](float offset, float side, const QVector4D &color) -> Vertex {
+        const auto point = direction * offset + across * (span * side);
+        return {{point.x() / aspect, point.y(), 0.0f}, {}, color, -1.0f};
+    };
+    const Vertex a = vertex(-extent, -1.0f, start), b = vertex(-extent, 1.0f, start);
+    const Vertex c = vertex(middle, -1.0f, (start + end) * 0.5f), d = vertex(middle, 1.0f, (start + end) * 0.5f);
+    const Vertex e = vertex(extent, -1.0f, end), f = vertex(extent, 1.0f, end);
+    frame.batches[size_t(Pass::Background)] = {a, b, c, b, d, c, c, d, e, d, f, e};
+}
+
+void addQuad(RhiViewportFrame &frame, const QVector<QVector3D> &corners, QVector4D color) {
+    if (corners.size() != 4) return;
+    auto &fill = frame.batches[size_t(Pass::GuideFaces)];
+    for (const int index : {0, 1, 2, 0, 2, 3})
+        fill.append({corners.at(index), {}, color, 0.0f});
+    color.setW(1.0f);
+    for (int i = 0; i < 4; ++i)
+        frame.line(Pass::Guides, corners.at(i), corners.at((i + 1) % 4), color);
+}
+
+void addFaces(RhiViewportFrame &frame, const BodyDisplay &display, Pass pass, const QVector4D &color, bool clip,
+              Material material = Material::Standard, int face = -1) {
+    const auto &ids = display.triangleFaces;
+    if (display.vertices.isEmpty() || (face >= 0 && ids.isEmpty())) return;
+    const GeometryKey key{GeometryKey::Source::Faces,
+        {display.vertices.constData(), display.normals.constData(), face >= 0 ? ids.constData() : nullptr},
+        color, clip, material, face};
+    frame.geometry[size_t(pass)].append({key, [positions = display.vertices, normals = display.normals,
+                                               ids = face >= 0 ? ids : QVector<int>(), color, clip, material, face] {
+        QVector<Vertex> vertices;
+        if (face < 0) vertices.reserve(positions.size());
+        const bool hasNormals = normals.size() == positions.size();
+        for (qsizetype i = 0; i + 2 < positions.size(); i += 3) {
+            if (face >= 0 && ids.value(i / 3, -1) != face) continue;
+            QVector3D normal;
+            if (!hasNormals) {
+                const auto &first = positions.at(i);
+                normal = QVector3D::crossProduct(positions.at(i + 1) - first, positions.at(i + 2) - first).normalized();
+            }
+            for (qsizetype k = i; k < i + 3; ++k)
+                vertices.append({positions.at(k), hasNormals ? normals.at(k) : normal, color, float(clip), float(material)});
+        }
+        return vertices;
+    }});
+}
+
+void addEdges(RhiViewportFrame &frame, const QVector<QVector3D> &edge, Pass pass, const QVector4D &color, bool clip) {
+    for (qsizetype j = 1; j < edge.size(); ++j)
+        frame.line(pass, edge.at(j - 1), edge.at(j), color, clip);
+}
+
+void addPolylines(RhiViewportFrame &frame, const QVector<QVector<QVector3D>> &lines,
+                  Pass pass, const QVector4D &color, bool clip) {
+    if (lines.isEmpty()) return;
+    const GeometryKey key{GeometryKey::Source::Polylines, {lines.constData(), nullptr, nullptr}, color, clip};
+    frame.geometry[size_t(pass)].append({key, [lines, color, clip] {
+        qsizetype count = 0;
+        for (const auto &line : lines) count += qMax<qsizetype>(0, line.size() - 1) * 2;
+        QVector<Vertex> vertices;
+        vertices.reserve(count);
+        for (const auto &line : lines) {
+            for (qsizetype j = 1; j < line.size(); ++j) {
+                vertices.append({line.at(j - 1), {}, color, float(clip)});
+                vertices.append({line.at(j), {}, color, float(clip)});
+            }
+        }
+        return vertices;
+    }});
+}
+
+void addAnalysisVertices(RhiViewportFrame &frame, const QVector<ForgeCad::OverlayVertex> &source, Pass pass, bool clip) {
+    if (source.isEmpty()) return;
+    const GeometryKey key{GeometryKey::Source::Analysis, {source.constData(), nullptr, nullptr}, {}, clip};
+    frame.geometry[size_t(pass)].append({key, [source, clip] {
+        QVector<Vertex> vertices;
+        vertices.reserve(source.size());
+        for (const auto &vertex : source)
+            vertices.append({vertex.position, {}, vertex.color, float(clip)});
+        return vertices;
+    }});
+}
+
+void addWideEdge(RhiViewportFrame &frame, const QVector<QVector3D> &points, Pass pass,
+                 const QVector4D &color, float halfWidth, bool clip) {
+    auto &batch = frame.batches[size_t(pass)];
+    const auto worldFromView = frame.view.transposed();
+    for (qsizetype i = 1; i < points.size(); ++i) {
+        const auto first = points.at(i - 1), last = points.at(i);
+        const auto direction = frame.view.mapVector(last - first);
+        const auto offset = worldFromView.mapVector(QVector3D(-direction.y(), direction.x(), 0).normalized()) * halfWidth;
+        const QVector3D corners[] = {first + offset, first - offset, last + offset, last - offset};
+        for (const int index : {0, 1, 2, 1, 3, 2})
+            batch.append({corners[index], {}, color, float(clip)});
+    }
+}
+}
+
+ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
+    RhiViewportFrame frame;
+    frame.view = sceneModelViewMatrix();
+    frame.viewProjection = sceneProjectionMatrix() * frame.view;
+    const auto lighting = sceneLighting(frame.view);
+    frame.lighting.zebraDirectionFrequency = {std::cos(zebraAngle_), std::sin(zebraAngle_), zebraFrequency_, 0.0f};
+    frame.lighting.ambient = lighting.ambient;
+    frame.lighting.specularShininess = QVector4D(lighting.specular.toVector3D(), lighting.shininess);
+    for (size_t i = 0; i < frame.lighting.positions.size(); ++i) {
+        frame.lighting.positions[i] = lighting.positions[i];
+        if (lighting.enabled[i]) frame.lighting.colors[i] = lighting.colors[i];
+    }
+    if (section_.enabled)
+        frame.clipPlane = QVector4D(-section_.normal, QVector3D::dotProduct(section_.normal, section_.point));
+
+    addBackground(frame, size(), background_);
+    const std::array<QVector4D, 3> planeColors{{{0.35f, 0.59f, 0.84f, 0.10f},
+                                              {0.35f, 0.71f, 0.53f, 0.10f},
+                                              {0.82f, 0.50f, 0.38f, 0.10f}}};
+    for (int plane = 0; plane < 3; ++plane)
+        if (isPlaneShown(plane)) addQuad(frame, planeCorners(plane), planeColors[plane]);
+
+    for (int index = 0; index < extrusions_.size(); ++index) {
+        if (!isDatumShown(index)) continue;
+        const auto &body = extrusions_.at(index);
+        addQuad(frame, datumCorners(body.datumFrame, body.datum.size), {0.72f, 0.52f, 0.98f, 0.12f});
+    }
+    if (datumPreviewValid_)
+        addQuad(frame, datumCorners(datumPreviewFrame_, datumPreviewSize_), {0.98f, 0.66f, 0.28f, 0.18f});
+    if (section_.enabled && section_.showPlane)
+        addQuad(frame, sectionQuad(), {0.95f, 0.45f, 0.35f, 0.10f});
+
+    if (gridVisible_) {
+        const auto &orientation = camera_.orientation_;
+        const auto axis = [](const auto &v) { return QVector3D(float(v[0]), float(v[1]), float(v[2])); };
+        const auto right = axis(orientation.right);
+        const auto toward = axis(orientation.toward);
+        const float step = niceCeiling(qMax(0.25f * planeHalf(), 1e-4f));
+        const auto below = -0.05f * step * axis(orientation.up);
+        const QVector4D color(0.16f, 0.21f, 0.25f, 1.0f);
+        for (int i = -10; i <= 10; ++i) {
+            const float distance = float(i) * step;
+            frame.line(Pass::Guides, below + right * distance - toward * (10.0f * step),
+                       below + right * distance + toward * (10.0f * step), color);
+            frame.line(Pass::Guides, below + toward * distance - right * (10.0f * step),
+                       below + toward * distance + right * (10.0f * step), color);
+        }
+    }
+    for (int axis = 0; axis < 3 && axesVisible_; ++axis) {
+        QVector3D tip;
+        tip[axis] = float(axisDisplayLength());
+        frame.line(axesOnTop_ ? Pass::Overlay : Pass::Guides, {}, tip, rgba(axisColor(axis)));
+    }
+
+    const bool previewing = (!sketchMode_ || sketchViewUnlocked_) && !preview_.key.isEmpty();
+    const bool drawingPreview = previewing && (preview_.valid || previewDragVisible_)
+        && !(refPicking_ && refPickOwner_ >= 0 && (refPickRoles_ & ForgeCad::DatumRoleFace));
+    const bool translucent = sketchMode_ && sketchBodyOpacity_ < 0.999;
+    const bool clip = section_.enabled;
+    const Pass edgePass = hiddenEdgesVisible_ ? Pass::Overlay : Pass::Edges;
+    const auto addBody = [&](const BodyDisplay &display, const QColor &faceColor,
+                             const QColor &edgeColor, bool showEdges, bool forceFaces = false,
+                             Material material = Material::Standard) {
+        if (displayMode_ != 0 || forceFaces) {
+            const auto color = rgba(faceColor, translucent ? float(sketchBodyOpacity_) : 1.0f);
+            if (translucent) addFaces(frame, display, Pass::DepthOnly, color, clip, material);
+            addFaces(frame, display, translucent ? Pass::TransparentFaces : Pass::Faces, color, clip, material);
+        } else if (!hiddenEdgesVisible_) {
+            addFaces(frame, display, Pass::DepthOnly, {}, clip);
+        }
+        if (showEdges) addPolylines(frame, display.edges, edgePass, rgba(edgeColor), clip);
+    };
+    const bool latticePreview = !latticeTrialDisplay_.vertices.isEmpty()
+        && latticeTrialSource_ >= 0 && latticeTrialSource_ < extrusions_.size();
+    const auto edgeColor = QColor::fromRgbF(0.82, 0.91, 0.96);
+    QHash<quint64, const ModelBody *> modelsById;
+    if (historyPosition_ < 0) {
+        modelsById.reserve(modelBodies_.size());
+        for (auto model = modelBodies_.crbegin(); model != modelBodies_.crend(); ++model)
+            modelsById.insert(model->id, &*model);
+    }
+    const auto frameMeshColor = [&](int index) {
+        const auto &body = extrusions_.at(index);
+        if (const auto *model = modelsById.value(body.modelBodyId)) {
+            if (model->meshColor.isValid()) return model->meshColor;
+            if (body.featureId != 0 && model->tipFeatureId == body.featureId)
+                return body.solid ? QColor::fromRgbF(0.25, 0.65, 0.90) : QColor::fromRgbF(0.20, 0.80, 0.95);
+        }
+        // Lo storico e gli operandi di contesto possono mostrare stadi diversi dalla punta.
+        return meshColorForFeature(index);
+    };
+    for (int index = 0; index < extrusions_.size(); ++index) {
+        if (!isBodyVisibleInScene(index)) continue;
+        if (drawingPreview && preview_.sceneResult && preview_.replaced.contains(index)) continue;
+        const auto &body = extrusions_.at(index);
+        if (latticePreview) {
+            const auto sourceId = extrusions_.at(latticeTrialSource_).modelBodyId;
+            if (index == latticeTrialSource_ || (sourceId && sourceId == body.modelBodyId)) continue;
+        }
+        const SceneSelection object{SceneObjectKind::Extrusion, index, -1};
+        const bool selected = selection_ == object || selectedObjects_.contains(object);
+        const bool hovered = hover_ == object;
+        const bool curve = ForgeCad::isCurveBody(body);
+        const QColor stroke = selected ? kSelectionColor : hovered ? kHoverColor
+            : curve ? QColor(255, 176, 74) : edgeColor;
+        const auto color = frameMeshColor(index);
+        const bool analyzing = index == shapeAnalysisBody_ && shapeAnalysisMode_ >= 0;
+        const bool faceOnly = analyzing && shapeAnalysisFace_ >= 0;
+        const bool zebra = analyzing && shapeAnalysisMode_ == 0;
+        const bool colorMap = analyzing && (shapeAnalysisMode_ == 1 || shapeAnalysisMode_ == 2)
+            && !shapeAnalysis_.triangles.isEmpty();
+        const bool showEdges = displayMode_ != 1 || selected || hovered || curve;
+        const Material material = zebra && !faceOnly ? Material::Zebra : Material::Standard;
+        if (clip && section_.caps && body.solid && displayMode_ != 0)
+            addFaces(frame, body.display, Pass::SectionMask,
+                     rgba(color, translucent ? float(sketchBodyOpacity_) : 1.0f), true, material);
+        if (colorMap && !faceOnly) {
+            addAnalysisVertices(frame, shapeAnalysis_.triangles, Pass::Faces, clip);
+            if (showEdges) addPolylines(frame, body.display.edges, edgePass, rgba(stroke), clip);
+        } else {
+            addBody(body.display, color, stroke, showEdges, analyzing, material);
+            if (colorMap)
+                addAnalysisVertices(frame, shapeAnalysis_.triangles, Pass::AnalysisFaces, clip);
+            else if (zebra && faceOnly)
+                addFaces(frame, shapeAnalysisFaceDisplay_, Pass::AnalysisFaces, rgba(color), clip, Material::Zebra);
+        }
+
+        if (analyzing || translucent || displayMode_ == 0) continue;
+        const auto highlightColor = rgba(featureHighlightColor_);
+        const auto highlightStroke = rgba(featureHighlightColor_.lighter(120));
+        if (bodyHighlight_ == index)
+            addFaces(frame, body.display, Pass::HighlightFaces, highlightColor, clip, Material::Highlight);
+        bool hasFeatureFill = bodyHighlight_ == index;
+        for (const auto &highlight : featureHighlights_) {
+            if (highlight.body != index) continue;
+            addFaces(frame, highlight.display, Pass::HighlightFaces, highlightColor, clip, Material::Highlight);
+            addPolylines(frame, highlight.display.edges, edgePass, highlightStroke, clip);
+            hasFeatureFill |= !highlight.display.vertices.isEmpty();
+        }
+        // La faccia risponde subito al clic mentre il worker risale alla feature.
+        if (!hasFeatureFill && !sketchMode_ && !trimPartPickFinished_ && !edgePicking_
+            && selectedFace_.body == index && selectedFace_.hit.face >= 0)
+            addFaces(frame, body.display, Pass::HighlightFaces, highlightColor, clip,
+                     Material::Highlight, selectedFace_.hit.face);
+    }
+    if (!frame.geometry[size_t(Pass::SectionMask)].isEmpty()) frame.sectionCap(sectionQuad(1.5f));
+
+    if (!trimPartPickDisplays_.isEmpty()) {
+        for (int i = 0; i < trimPartPickDisplays_.size(); ++i) {
+            if (trimPartFocusBody_ >= 0 && trimPartPickBodies_.at(i) != trimPartFocusBody_) continue;
+            const QColor color = i == trimPartHover_ ? kHoverColor
+                : trimPartKept_.testBit(i) ? QColor(73, 173, 133) : QColor(196, 99, 80);
+            addBody(trimPartPickDisplays_.at(i), color, edgeColor, true);
+        }
+    } else if (drawingPreview) {
+        const auto style = previewRenderStyle();
+        const auto &retained = preview_.retainedDisplay;
+        if (style.displayMode != 0)
+            addFaces(frame, retained, Pass::Faces, rgba(style.retainedColor), clip);
+        if (style.displayMode != 1) addPolylines(frame, retained.edges, Pass::Edges, rgba(edgeColor), clip);
+
+        const Pass facePass = style.xray ? Pass::PreviewXrayFaces
+            : style.transparent ? Pass::PreviewFaces : Pass::Faces;
+        const Pass linePass = style.xray ? Pass::Overlay : Pass::PreviewEdges;
+        const auto addPreview = [&](const BodyDisplay &display) {
+            if (style.displayMode != 0) {
+                const QVector4D color(0.95f, 0.66f, 0.28f, style.transparent ? 0.42f : 1.0f);
+                if (style.nearestSurface) addFaces(frame, display, Pass::PreviewDepth, color, clip);
+                addFaces(frame, display, facePass, color, clip);
+            }
+            addPolylines(frame, display.edges, linePass, {1.0f, 0.88f, 0.62f, 1.0f}, clip);
+            if (style.transparent)
+                addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip);
+        };
+        addPreview(previewDragVisible_ ? previewDragDisplay_ : preview_.display);
+        if (!previewDragVisible_)
+            for (const auto &part : preview_.additionalDisplays) addPreview(part);
+    }
+    if (latticePreview) {
+        addBody(latticeTrialRetained_, meshColorForFeature(latticeTrialSource_), edgeColor, displayMode_ != 1, true);
+        addBody(latticeTrialDisplay_, QColor(247, 158, 70), edgeColor, displayMode_ != 1, true);
+    }
+    if (!exportMeshPreview_.vertices.isEmpty() || !exportMeshPreview_.edges.isEmpty())
+        addBody(exportMeshPreview_, QColor(85, 172, 210), QColor(141, 212, 240), true);
+
+    if (edgePicking_) {
+        const auto displayFor = [this](int index) -> const BodyDisplay * {
+            return index >= 0 && index < extrusions_.size() ? &extrusions_.at(index).display : nullptr;
+        };
+        const auto *selected = displayFor(edgePickBody_);
+        const auto *hovered = displayFor(hoverEdgeBody_);
+        const float pixelSize = float(pickTolerance(1.0));
+        const auto stroke = [&](const BodyDisplay *body, int edge, Pass pass, const QColor &color, float width) {
+            if (body && edge >= 0 && edge < body->edges.size())
+                addWideEdge(frame, body->edges.at(edge), pass, rgba(color), 0.5f * width * pixelSize, clip);
+        };
+        const Pass faceEdgePass = hiddenEdgesVisible_ ? Pass::PickHighlight : Pass::AnalysisBorders;
+        for (const int edge : hoverFaceEdges_)
+            stroke(hovered, edge, faceEdgePass, kHoverColor, 3.0f);
+        // Il picker risolve la visibilità. La conferma resta sopra la base e la patch dell'anteprima.
+        if (hoverEdgeBody_ != edgePickBody_ || !pickedEdges_.contains(hoverEdge_))
+            stroke(hovered, hoverEdge_, Pass::PickHighlight, kHoverColor, 2.75f);
+        for (const int edge : pickedEdges_)
+            stroke(selected, edge, Pass::PickHighlight, kSelectionColor, 3.25f);
+    }
+    if (shapeAnalysisMode_ >= 0 && (!sketchMode_ || isBodyDrawn(shapeAnalysisBody_))) {
+        const bool through = shapeAnalysisThrough_ && (shapeAnalysisMode_ == 4 || shapeAnalysisMode_ == 5);
+        const auto linePass = through ? Pass::Overlay : Pass::AnalysisLines;
+        addAnalysisVertices(frame, shapeAnalysis_.grid, linePass, clip);
+        addAnalysisVertices(frame, shapeAnalysis_.lines, linePass, clip);
+        const float pixelSize = float(pickTolerance(1.0) / devicePixelRatioF());
+        for (const auto &border : shapeAnalysis_.borders)
+            addWideEdge(frame, border.points, Pass::AnalysisBorders, border.color, 2.0f * pixelSize, clip);
+    }
+
+    if (!trimPartPickFinished_ && !edgePicking_ && !sketchMode_ && isBodyVisibleInScene(selectedFace_.body)) {
+        const auto &display = extrusions_.at(selectedFace_.body).display;
+        for (const int edge : faceDisplayEdges(selectedFace_.body, selectedFace_.hit))
+            if (edge >= 0 && edge < display.edges.size())
+                addEdges(frame, display.edges.at(edge), edgePass, rgba(kSelectionColor), clip);
+    }
+
+    const Pass sketchPass = sketchMode_ ? Pass::Overlay : Pass::Edges;
+    const float marker = float(pickTolerance(4.0));
+    const QVector4D normalSketch(0.52f, 0.82f, 1.0f, 1.0f), construction(0.43f, 0.61f, 0.71f, 1.0f);
+    const auto *analysis = sketchMode_ && activeSketchObject() ? &sketchAnalysis() : nullptr;
+    const QVector4D defined(0.94f, 0.96f, 1.0f, 1.0f);
+    for (int i = 0; i < sketches_.size(); ++i) {
+        if (!isSketchDrawn(i)) continue;
+        const auto &sketch = sketches_.at(i);
+        const bool active = analysis && i == activeSketch_;
+        const auto addMarker = [&](const QPointF &point, const QVector4D &color) {
+            for (const QPointF &arm : {QPointF(marker, 0), QPointF(0, marker)})
+                frame.line(sketchPass, mapSketchPoint(point - arm, sketch), mapSketchPoint(point + arm, sketch), color);
+        };
+        for (int j = 0; j < sketch.segments.size(); ++j) {
+            if (!isSketchEntityDisplayed(sketch, 0, j)) continue;
+            const auto &segment = sketch.segments.at(j);
+            const auto &color = sketch.isConstructionSegment(j) ? construction
+                : active && analysis->segmentDefined.value(j) ? defined : normalSketch;
+            if (pointDistance(segment.first, segment.second) <= ForgeCad::sketchConnectionTolerance())
+                addMarker(segment.first, color);
+            else
+                frame.line(sketchPass, mapSketchPoint(segment.first, sketch), mapSketchPoint(segment.second, sketch), color);
+        }
+        for (int j = 0; j < sketch.curves.size(); ++j) {
+            if (!isSketchEntityDisplayed(sketch, 1, j)) continue;
+            const auto &curve = sketch.curves.at(j);
+            const auto &color = curve.construction ? construction
+                : active && analysis->curveDefined.value(j) ? defined : normalSketch;
+            if (curve.tool == DrawingTool::Point && curve.controlPoints.size() == 1) {
+                addMarker(curve.controlPoints.first(), color);
+                continue;
+            }
+            for (qsizetype sample = 1; sample < curve.samples.size(); ++sample)
+                frame.line(sketchPass, mapSketchPoint(curve.samples.at(sample - 1), sketch),
+                           mapSketchPoint(curve.samples.at(sample), sketch), color);
+        }
+    }
+
+    ++renderedFrameSerial_;
+    return frame;
+}

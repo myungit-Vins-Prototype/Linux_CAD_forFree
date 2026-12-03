@@ -256,7 +256,7 @@ static void mappingAndFillTools() {
     auto *action=window.findChild<QAction*>("fillPatternAction");bool inspected=false;
     QTimer::singleShot(100,[&]{auto *combo=window.findChild<QComboBox*>("fillPatternKind");require(combo&&combo->count()==4,"quattro pattern selezionabili");for(int i=0;i<4;++i)require(!combo->itemIcon(i).isNull(),"icona di pattern presente");inspected=true;QWidget *parent=combo;while(parent&&!dynamic_cast<FunctionDialogPanel*>(parent))parent=parent->parentWidget();require(parent,"pannello proprietario");auto *buttons=parent->findChild<QDialogButtonBox*>();require(buttons&&buttons->button(QDialogButtonBox::Cancel),"Annulla disponibile");buttons->button(QDialogButtonBox::Cancel)->click();});
     action->trigger();require(inspected,"pannello riempimento aperto");window.hide();
-    CadViewport *windowView=nullptr;for(auto *gl:window.findChildren<QOpenGLWidget*>())if(auto *v=dynamic_cast<CadViewport*>(gl)){windowView=v;break;}
+    auto *windowView = window.findChild<CadViewport *>();
     require(windowView,"viewport del pannello multiplo");windowView->loadDocument(multiple);inspected=false;
     QTimer::singleShot(100,[&] {
         auto *button=window.findChild<QPushButton*>("mappingFacePick");auto *list=window.findChild<QListWidget*>("mappingSourceFaces");

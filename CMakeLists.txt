@@ -52,6 +52,34 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets)
+option(FORGECAD_ENABLE_RHI "Compila il viewport sperimentale Vulkan/Metal con QRhi" ON)
+if(FORGECAD_ENABLE_RHI AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7 AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    if(NOT TARGET Qt6::GuiPrivate)
+        find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT QUIET)
+    endif()
+    find_package(Qt6ShaderTools ${Qt6_VERSION} EXACT QUIET)
+    if(TARGET Qt6::GuiPrivate AND TARGET Qt6::qsb AND COMMAND qt6_add_shaders)
+        add_library(forgecad_rhi STATIC forgeCad2026_viewport_rhi.cpp forgeCad2026_viewport_rhi.h
+            forgeCad2026_rhi_glass.cpp forgeCad2026_rhi_glass.h)
+        target_compile_definitions(forgecad_rhi INTERFACE FORGECAD_HAS_RHI=1)
+        target_link_libraries(forgecad_rhi PUBLIC Qt6::Widgets PRIVATE Qt6::GuiPrivate)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Qt6_VERSION VERSION_GREATER_EQUAL 6.12 AND QT_FEATURE_vulkan)
+            find_package(Qt6WaylandClientPrivate ${Qt6_VERSION} EXACT QUIET)
+            if(TARGET Qt6::WaylandClientPrivate)
+                target_sources(forgecad_rhi PRIVATE forgeCad2026_viewport_direct.cpp forgeCad2026_viewport_direct.h)
+                set_property(SOURCE forgeCad2026_viewport_surface.cpp APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_HAS_DIRECT_VULKAN=1)
+                target_link_libraries(forgecad_rhi PRIVATE Qt6::WaylandClientPrivate)
+            endif()
+        endif()
+        qt6_add_shaders(forgecad_rhi forgecad_rhi_shaders
+            PREFIX "/forgecad/shaders"
+            BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            FILES shaders/viewport.vert shaders/viewport.frag shaders/section-mask.frag shaders/glass.vert shaders/glass.frag
+            NOGLSL NOHLSL)
+    else()
+        message(STATUS "ForgeCAD QRhi disabilitato: richiede Qt GuiPrivate e ShaderTools della stessa versione di Qt Widgets")
+    endif()
+endif()
 find_package(OpenGL REQUIRED)
 find_package(ZLIB REQUIRED)
 # Config package su Homebrew; find_path/find_library anche sulle distribuzioni
@@ -155,6 +183,7 @@ add_executable(forgecad
     cad_storyboard_selection.cpp
     cad_loft_diagnostics.cpp
     forgeCad2026_viewport_render.cpp
+    forgeCad2026_viewport_surface.cpp
     forgeCad2026_viewport_parameter_dimensions.cpp
     forgeCad2026_viewport_preview.cpp
     forgeCad2026_viewport_scene.cpp
@@ -449,6 +478,11 @@ endif()
 
 # Runner ribbon separato con preferenze isolate: non viene installato
 # e non partecipa alla build predefinita. Preferenze isolate nell'entrypoint.
+if(TARGET forgecad_rhi)
+    target_sources(forgecad PRIVATE forgeCad2026_viewport_rhi_scene.cpp)
+    target_link_libraries(forgecad PRIVATE forgecad_rhi)
+endif()
+
 option(FORGECAD_BUILD_RIBBON_PREVIEW "Abilita l'eseguibile sperimentale della ribbon" OFF)
 if(FORGECAD_BUILD_RIBBON_PREVIEW)
     get_target_property(FORGECAD_RIBBON_SOURCES forgecad SOURCES)
@@ -584,6 +618,14 @@ endif()
 option(FORGECAD_BUILD_VIEW_TESTS "Compila i test delle interazioni del viewport" OFF)
 if(FORGECAD_BUILD_VIEW_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    if(TARGET forgecad_rhi)
+        add_executable(forgecad_rhi_viewport_tests tests/test_rhi_viewport.cpp)
+        target_include_directories(forgecad_rhi_viewport_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(forgecad_rhi_viewport_tests PRIVATE forgecad_rhi)
+        add_test(NAME forgecad_rhi_viewport_tests COMMAND forgecad_rhi_viewport_tests)
+        set_tests_properties(forgecad_rhi_viewport_tests PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_STYLE_OVERRIDE=Fusion")
+    endif()
     set(FORGECAD_EXAMPLE_DIR "${PROJECT_SOURCE_DIR}/File_Esempio" CACHE PATH "Cartella dei documenti di esempio per i test GUI")
     # Il comparatore offline usa NumPy; nessuna nuova dipendenza dell'app.
     find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -607,6 +649,9 @@ if(FORGECAD_BUILD_VIEW_TESTS)
     add_dependencies(forgecad_view_tests forgecad) # genera l'impronta una sola volta, prima dei test
     target_include_directories(forgecad_view_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_link_libraries(forgecad_view_tests PRIVATE Qt6::Test forgecad_compute Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets OpenGL::GL forgekernel ZLIB::ZLIB ${FORGECAD_ZSTD_TARGET})
+    if(TARGET forgecad_rhi)
+        target_link_libraries(forgecad_view_tests PRIVATE forgecad_rhi)
+    endif()
     target_compile_options(forgecad_view_tests PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(forgecad_view_tests PRIVATE FORGECAD_HAS_CUDA=0 FORGECAD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_executable(forgecad_selection_benchmark tests/benchmark_selection.cpp)

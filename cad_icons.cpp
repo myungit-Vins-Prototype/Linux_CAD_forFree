@@ -1394,6 +1394,17 @@ std::map<QString, Draw> &registry() {
         line(p,{6,9},{12,9},stroke(c.accent,1.8));if(plus)line(p,{9,6},{9,12},stroke(c.accent,1.8));
     };
     icons["viewInspect"] = icons["zoomIn"];
+    icons["shapeAnalysis"] = [](QPainter &p, const IconPalette &c) {
+        QPainterPath curve(QPointF(2, 18));
+        curve.cubicTo(8, 17, 7, 7, 22, 10);
+        for (const qreal t : {0.14, 0.30, 0.46, 0.62, 0.78, 0.94}) {
+            const auto point = curve.pointAtPercent(t);
+            const qreal height = 3.5 + 3.0 * std::sin(t * 3.14159265);
+            line(p, point, point - QPointF(0, height), stroke(c.construction, 1.2));
+        }
+        p.setPen(stroke(c.accent));
+        p.drawPath(curve);
+    };
     for(int mode=0;mode<3;++mode) icons[mode==0?"storyboardHorizontal":mode==1?"storyboardLeft":"storyboardRight"] = [mode](QPainter &p,const IconPalette &c){
         for(int y : {5,12,19})line(p,{7,double(y)},{20,double(y)},stroke(c.ink,1.4));
         if(mode==0)line(p,{3,15},{21,15},stroke(c.accent,2));

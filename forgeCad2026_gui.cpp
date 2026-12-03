@@ -121,7 +121,6 @@
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
-#include <QOpenGLWidget>
 #include <QPainter>
 #include <QLinearGradient>
 #include <QPainterPath>
@@ -1389,6 +1388,8 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
             if (auto *panel = dynamic_cast<FunctionDialogPanel *>(widget)) panel->reloadAppearance();
             for (QDialog *dialog : widget->findChildren<QDialog *>())
                 if (auto *panel = dynamic_cast<FunctionDialogPanel *>(dialog)) panel->reloadAppearance();
+            for (auto *child : widget->findChildren<QWidget *>(QStringLiteral("experimentalRibbon")))
+                if (auto *ribbon = dynamic_cast<ForgeCad::RibbonPreview *>(child)) ribbon->reloadAppearance();
         }
     };
     connect(functionPanelOpacityAction, &QAction::triggered, this, [this, updateFunctionPanelActions, refreshFunctionPanels] {
@@ -1517,12 +1518,13 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     volumeStructureAction->setToolTip(QStringLiteral("Voxelizza un solido o genera un reticolo cubico, intrecciato o a giroide nella zona scelta"));
     connect(volumeStructureAction, &QAction::triggered, this, [this, viewport] { volumeStructureDialog(this, viewport); });
     auto *analysisMenu = addCadMenu(menuBar(), QStringLiteral("Analisi"));
-    auto *shapeAction = analysisMenu->addAction(QStringLiteral("Curvatura, zebra e continuità..."));
+    auto *shapeAction = analysisMenu->addAction(ForgeCad::commandIcon("shapeAnalysis"),
+                                               QStringLiteral("Curvatura, zebra e continuità..."));
     connect(shapeAction, &QAction::triggered, this, [this, viewport] { shapeAnalysisDialog(this, viewport); });
     massAction = analysisMenu->addAction(QStringLiteral("Proprieta' di massa..."));
     massAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
     massAction->setToolTip(QStringLiteral("Volume, massa, baricentro e momenti d'inerzia del corpo selezionato"));
-    QAction *microAction = analysisMenu->addAction(QStringLiteral("Micro-geometrie..."));
+    auto *microAction = analysisMenu->addAction(ForgeCad::commandIcon("viewInspect"), QStringLiteral("Micro-geometrie..."));
     microAction->setToolTip(QStringLiteral("Facce sottili, spigoli corti e quasi tangenti del corpo selezionato: il rumore che fa fallire raccordi e offset"));
     connect(microAction, &QAction::triggered, this, [this, viewport] { microFeaturesDialog(this, viewport); });
     measureAction = analysisMenu->addAction(QStringLiteral("Misura..."));
@@ -3883,7 +3885,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     statusBar()->addPermanentWidget(sceneCounts);
     statusBar()->addPermanentWidget(gpuStatus);
     viewport->setRendererCallback([this, gpuStatus](const QString &renderer) {
-        glRenderer_ = renderer;
+        viewportRenderer_ = renderer;
         gpuStatus->setText(gpuStatusText());
     });
     installDocumentRevisionPanel(viewMenu);
@@ -3968,7 +3970,8 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
             background.lightingStrength = settings.value(QStringLiteral("background/lightingStrength"), background.lightingStrength).toFloat();
             viewport->setBackground(background);
         }
-        if (settings.contains(QStringLiteral("geometry"))) { if(isWindow())restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray()); }
+        if (isWindow() && !ForgeCad::documentTabsWindow(this) && settings.contains(QStringLiteral("geometry")))
+            restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
         if (settings.contains(QStringLiteral("state"))) restoreState(settings.value(QStringLiteral("state")).toByteArray());
         // La visibilita' delle barre dipende dalla modalita', non dallo stato
         // salvato (che puo' provenire da una sessione in schizzo).
@@ -4364,7 +4367,7 @@ QString PdfWindow::gpuStatusText() const {
                                                               : QString::fromUtf8(forgecad_cuda_backend());
     else if (ForgeCad::cudaTessellationEnabled()) cuda = QStringLiteral("%1: tassellazione su GPU").arg(backend);
     else cuda = QStringLiteral("%1 disponibile (tassellazione su CPU)").arg(backend);
-    return QStringLiteral("%1 | OpenGL: %2").arg(cuda, glRenderer_);
+    return QStringLiteral("%1 | %2").arg(cuda, viewportRenderer_);
 }
 
 bool PdfWindow::isHistoricalDocument() const { return !viewport_->documentVersion().checkinId.isNull(); }

@@ -1,0 +1,124 @@
+#ifndef FORGECAD2026_VIEWPORT_RHI_H
+#define FORGECAD2026_VIEWPORT_RHI_H
+
+#include "forgeCad2026_rhi_glass.h"
+
+#include <QRhiWidget>
+#include <QMatrix4x4>
+#include <QVector4D>
+#include <array>
+#include <functional>
+#include <memory>
+
+namespace ForgeCad::Gui {
+
+// Scene packets use the same world coordinates and camera as picking. Backend
+// clip-space and GPU resource lifetime are handled by the widget.
+struct RhiViewportFrame {
+    enum class Pass {
+        Background, GuideFaces, Guides, DepthOnly, Faces, TransparentFaces, AnalysisFaces, HighlightFaces, Edges,
+        PreviewDepth, PreviewFaces, PreviewXrayFaces, PreviewEdges, SectionMask, SectionCap,
+        AnalysisLines, AnalysisBorders, Overlay, PickHighlight, Count
+    };
+
+    enum class Material { Standard, Zebra, Highlight, SectionHatch };
+
+    struct Vertex {
+        QVector3D position;
+        QVector3D normal;
+        QVector4D color;
+        float clipped;
+        float material = float(Material::Standard);
+    };
+
+    // I buffer statici identificano anche lo stile incorporato nei vertici.
+    // La funzione di packing trattiene i sorgenti Qt condivisi per tutta la
+    // vita della cache, così gli indirizzi non possono essere riutilizzati.
+    struct GeometryKey {
+        enum class Source { Faces, Polylines, Analysis };
+        Source source;
+        std::array<const void *, 3> data;
+        QVector4D color;
+        bool clipped;
+        Material material = Material::Standard;
+        int face = -1;
+
+        bool operator==(const GeometryKey &other) const {
+            return source == other.source && data == other.data && color == other.color
+                && clipped == other.clipped && material == other.material && face == other.face;
+        }
+    };
+    struct Geometry {
+        GeometryKey key;
+        std::function<QVector<Vertex>()> pack;
+    };
+
+    struct Lighting {
+        QVector4D ambient{1.0f, 1.0f, 1.0f, 1.0f};
+        QVector4D specularShininess;
+        std::array<QVector4D, 4> positions, colors;
+        QVector4D zebraDirectionFrequency;
+    } lighting;
+
+    QMatrix4x4 viewProjection;
+    QMatrix4x4 view;
+    QVector4D clipPlane;
+    std::array<QVector<Vertex>, size_t(Pass::Count)> batches;
+    std::array<QVector<Geometry>, size_t(Pass::Count)> geometry;
+
+    void line(Pass pass, const QVector3D &first, const QVector3D &second,
+              const QVector4D &color, bool clipped = false);
+    void sectionCap(const QVector<QVector3D> &corners);
+};
+
+class ViewportRhiRenderer {
+public:
+    ViewportRhiRenderer();
+    ~ViewportRhiRenderer();
+    bool initialize(QRhiRenderTarget *target);
+    bool render(QRhiCommandBuffer *commands, QRhiRenderTarget *target, const RhiViewportFrame &frame);
+    void clearResources();
+
+private:
+    struct Resources;
+    std::unique_ptr<Resources> resources_;
+};
+
+class ViewportRhiWidget final : public QRhiWidget {
+public:
+    using PrepareFrame = std::function<bool()>;
+    using BuildFrame = std::function<RhiViewportFrame()>;
+    using ReportDevice = std::function<void(const QString &)>;
+
+    // Run before adding a texture-backed widget to the document window.
+    static Api requestedApi(const QByteArray &request);
+    static QString apiName(Api api);
+    static QList<int> probe(Api api);
+
+    ViewportRhiWidget(Api api, PrepareFrame prepareFrame, BuildFrame buildFrame,
+                      ReportDevice reportDevice, QWidget *parent = nullptr);
+    ~ViewportRhiWidget() override;
+    bool ready() const;
+    RhiGlassCompositor &glass() { return glass_; }
+    const RhiGlassCompositor &glass() const { return glass_; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void initialize(QRhiCommandBuffer *) override;
+    void render(QRhiCommandBuffer *commands) override;
+    void releaseResources() override;
+
+private:
+    PrepareFrame prepareFrame_;
+    BuildFrame buildFrame_;
+    ReportDevice reportDevice_;
+    ViewportRhiRenderer renderer_;
+    RhiGlassCompositor glass_;
+    QList<int> supportedSamples_;
+    bool ready_ = false;
+    bool painting_ = false;
+};
+
+} // namespace ForgeCad::Gui
+
+#endif

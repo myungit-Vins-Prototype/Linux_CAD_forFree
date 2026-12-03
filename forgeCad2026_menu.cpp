@@ -3,7 +3,6 @@
 #include "forgeCad2026_ui_glass.h"
 #ifndef FORGECAD_MENU_STANDALONE
 #include "forgeCad2026_viewport.h"
-#include <QOpenGLWidget>
 #endif
 #include <QPointer>
 #include <QTimer>
@@ -113,11 +112,11 @@ struct CadMenu::Impl {
     void locateViewport() {
 #ifndef FORGECAD_MENU_STANDALONE
         if(viewport)return;
-        if(auto *root=ownerWindow())for(auto *gl:root->findChildren<QOpenGLWidget *>())if(auto *cad=dynamic_cast<CadViewport *>(gl)) {
-            viewport=cad;
-            QObject::connect(cad,&QOpenGLWidget::frameSwapped,self,[this]{if(viewport && viewport->renderedFrameSerial()!=frameSerial)schedule(80);},Qt::QueuedConnection);
-            break;
-        }
+        if (auto *root = ownerWindow()) viewport = root->findChild<CadViewport *>();
+        if (viewport)
+            QObject::connect(viewport, &CadViewport::frameSwapped, self, [this] {
+                if (viewport && viewport->renderedFrameSerial() != frameSerial) schedule(80);
+            }, Qt::QueuedConnection);
 #endif
     }
     void schedule(int delay=0) {

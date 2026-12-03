@@ -19,6 +19,14 @@ static void requestCoreContext() {
     format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);
     format.setStencilBufferSize(8);
+#if defined(Q_OS_LINUX) && defined(FORGECAD_HAS_RHI)
+    const auto renderer = qgetenv("FORGECAD_RENDERER").trimmed().toLower();
+    if ((renderer == "vulkan" || renderer == "auto")
+        && qEnvironmentVariableIntValue("FORGECAD_VULKAN_LOW_LATENCY") == 1) {
+        // Qt QRhi richiede Mailbox se la superficie Vulkan lo supporta.
+        format.setSwapInterval(0);
+    }
+#endif
     QSurfaceFormat::setDefaultFormat(format);
 }
 

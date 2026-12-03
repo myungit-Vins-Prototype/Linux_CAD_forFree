@@ -7,7 +7,8 @@ void CadViewport::calculateShapeAnalysis(const std::function<void()> &work) { ru
 
 void CadViewport::clearShapeAnalysis() { shapeAnalysisBody_ = -1; shapeAnalysisMode_ = -1; shapeAnalysisFace_ = -1; shapeAnalysisFaceDisplay_ = {}; shapeAnalysis_ = {}; update(); }
 
-CadViewport::CadViewport(QWidget *parent ) : QOpenGLWidget(parent) {
+CadViewport::CadViewport(QWidget *parent) : QWidget(parent) {
+    initializeRenderSurface();
     ForgeCad::setDisplayLengthUnit(lengthUnit_, this);
     wheelZoom_.scale = [this] { return 1.0 / camera_.zoom_; };
     wheelZoom_.limits = [this] {
@@ -56,6 +57,10 @@ CadViewport::~CadViewport() {
     gpuPicker_.clearResources();
     surfacePoleVisibility_.clearResources();
     doneCurrent();
+    delete annotationSurface_;
+    delete rhiSurface_;
+    delete directSurface_;
+    delete glPaintDevice();
 }
 
 void CadViewport::setDisplayMode(int mode) { displayMode_ = mode; update(); }
@@ -128,15 +133,6 @@ void CadViewport::setWheelZoomEnabled(bool enabled) {
 
 quint64 CadViewport::renderedFrameSerial() const { return renderedFrameSerial_; }
 
-void CadViewport::setGlassPanel(quintptr id, const QRect &rect, int blur, int radius, bool visible) {
-    glassCompositor_.setPanel(id, rect, blur, radius, visible);
-    update();
-}
-
-void CadViewport::removeGlassPanel(quintptr id) {
-    glassCompositor_.removePanel(id); update();
-}
-
 void CadViewport::setExportMeshPreview(const BodyDisplay &display, bool quadrangular, bool limited) {
     exportMeshPreview_ = display;
     exportMeshPreviewQuadrangular_ = quadrangular;
@@ -170,10 +166,6 @@ void CadViewport::clearLatticeTrialPreview() {
     latticeTrialDisplay_ = {};
     latticeTrialRetained_ = {};
     setLatticeTrialRegion(-1, {});
-}
-
-bool CadViewport::gpuGlassAvailable() const {
-    return glassCompositor_.available();
 }
 
 QImage CadViewport::panelBackdropFrame() {
@@ -214,15 +206,6 @@ const BackgroundSettings &CadViewport::background() const { return background_; 
 void CadViewport::setBackground(const BackgroundSettings &background) { background_ = background; update(); }
 
 void CadViewport::setStatusCallback(std::function<void(const QString &)> callback) { statusCallback_ = std::move(callback); }
-
-void CadViewport::setAntialiasing(int samples) {
-    sceneRenderer_.setAntialiasing(samples);
-    update();
-}
-
-int CadViewport::antialiasing() const { return sceneRenderer_.antialiasing(); }
-
-int CadViewport::maxAntialiasing() const { return sceneRenderer_.maxAntialiasing(); }
 
 void CadViewport::setGridVisible(bool visible) { gridVisible_ = visible; update(); }
 

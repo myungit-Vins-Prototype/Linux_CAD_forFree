@@ -107,7 +107,7 @@ private:
     std::unique_ptr<ForgeCad::DocumentFileLock> documentLock_;
     QByteArray documentDiskFingerprint_;
     QMenu *recentDocumentsMenu_ = nullptr;
-    QString glRenderer_ = QStringLiteral("in avvio");  // GL_RENDERER per la barra di stato
+    QString viewportRenderer_ = QStringLiteral("in avvio");  // API e dispositivo della viewport
     QString gpuStatusText() const;
     bool documentModified_ = false;
     bool loadingDocument_ = false;

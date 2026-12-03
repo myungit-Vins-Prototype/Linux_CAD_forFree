@@ -153,7 +153,8 @@ void CadViewport::drawBuildDiagnostic(QPainter &painter) const {
     const QRect bounds = rect().adjusted(12, 12, -12, -12);
     QRegion available(bounds);
     for (QWidget *widget : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
-        if (widget->isVisible() && !widget->isWindow())
+        if (widget != annotationSurface_ && widget != rhiSurface_ && widget != directSurface_ && widget != glPaintDevice()
+            && widget->isVisible() && !widget->isWindow())
             available -= widget->geometry().adjusted(-8, -8, 8, 8);
     }
     QRect label;
@@ -481,22 +482,13 @@ void CadViewport::initializeGL() {
     const QString renderer = QString::fromLatin1(reinterpret_cast<const char *>(glGetString(GL_RENDERER)));
     const bool modernRenderer = displayCache_.shaderAvailable() && overlayRenderer_.available();
     if (rendererCallback_)
-        rendererCallback_(renderer + (modernRenderer ? QStringLiteral(" | shader 3.3, VAO/VBO solidi e overlay, picking GPU")
+        rendererCallback_(QStringLiteral("OpenGL: ") + renderer + (modernRenderer ? QStringLiteral(" | shader 3.3, VAO/VBO solidi e overlay, picking GPU")
                                                       : QStringLiteral(" | renderer Core non disponibile")));
     sceneRenderer_.initialize();
     initializeGlassShader();
 }
 
-void CadViewport::resizeGL(int width, int height) {
-    glViewport(0, 0, width, height);
-    if (camera_.autoFit_ && painted_ && !sketchMode_) fitView(sceneGeometryPoints());
-}
-
-void CadViewport::paintGL() {
-    // La preparazione differita puo' processare eventi Qt: il compositore
-    // rende corrente un altro contesto e un paint rientrante non deve creare
-    // VAO o modificare framebuffer/cache del fotogramma ancora in preparazione.
-    if (responsiveWork_) return;
+bool CadViewport::prepareDisplayFrame(bool deferMeshes) {
     QVector<int> requested;
     if (trimPartPickDisplays_.isEmpty()) {
         for (int index = 0; index < extrusions_.size(); ++index)
@@ -508,17 +500,39 @@ void CadViewport::paintGL() {
         for (int index = 0; index < extrusions_.size(); ++index)
             if (isBodyVisibleInScene(index)) requested.append(index);
     }
+    if (deferMeshes && std::any_of(requested.cbegin(), requested.cend(), [this](int index) {
+        const auto &body = extrusions_.at(index);
+        return body.display.quality != tessellationQuality_ && (body.forgeBody || body.curve);
+    })) {
+        // La tassellazione può servire eventi Qt mentre aspetta il worker.
+        // Fallo dopo il paint corrente, prima di registrare il prossimo frame.
+        if (!rhiDisplayPreparationQueued_) {
+            rhiDisplayPreparationQueued_ = true;
+            QTimer::singleShot(0, this, [this] {
+                rhiDisplayPreparationQueued_ = false;
+                if (!isVisible() || responsiveWork_) return;
+                prepareDisplayFrame();
+                update();
+            });
+        }
+        return false;
+    }
     ensureBodyDisplays(requested);
-    // Ripristinare contesto e FBO del widget prima di qualunque passata GL;
-    // fare soltanto makeCurrent dopo l'inizio della scena perderebbe il FBO MSAA.
-    makeCurrent();
-    glViewport(0,0,qRound(width()*devicePixelRatioF()),qRound(height()*devicePixelRatioF()));
-    displayCache_.beginFrame();
     if (!painted_) {
         painted_ = true;
         if (!pendingFit_.isEmpty()) fitView(pendingFit_);
         pendingFit_.clear();
     }
+    return true;
+}
+
+void CadViewport::paintGL() {
+    // Prepara le mesh mancanti fuori dal paint, come per QRhi. La
+    // tessellazione responsiva serve eventi Qt e puo' rientrare nel paint.
+    if (responsiveWork_ || !prepareDisplayFrame(true)) return;
+    makeCurrent();
+    glViewport(0,0,qRound(width()*devicePixelRatioF()),qRound(height()*devicePixelRatioF()));
+    displayCache_.beginFrame();
     const QSize pixels = sceneRenderer_.render(size(), [this] {
         drawBackgroundGradient();
         const QMatrix4x4 projection = sceneProjectionMatrix();
@@ -528,7 +542,7 @@ void CadViewport::paintGL() {
         drawDatumPlanes();
         drawGrid();
         if (!axesOnTop_) drawAxes();
-        configureLighting();
+        displayCache_.setLighting(sceneLighting(modelView));
         drawExtrusions();
         drawExportMeshPreview();
         drawPickedEdges();
@@ -539,14 +553,9 @@ void CadViewport::paintGL() {
         if (axesOnTop_) drawAxes();
     });
     if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
-    drawReferenceLabels();
-    drawSelectionHighlight();
-    drawPlaneResizeHandles();
-    if (!previewLoftErrors_.isEmpty() || !buildDiagnosticError_.isEmpty()) {
-        QPainter painter(this);
-        if (!previewLoftErrors_.isEmpty())
-            paintSmoothOverlay(painter, rect(), [this](QPainter &layer) { drawLoftDiagnostics(layer); });
-        drawBuildDiagnostic(painter);
+    {
+        QPainter painter(glPaintDevice());
+        drawViewportAnnotations(painter);
     }
     // Il vetro copre anche etichette e selezioni: niente overlay della
     // scena viene disegnato sopra il fondale del pannello.
@@ -556,6 +565,21 @@ void CadViewport::paintGL() {
     drawGpuGlassPanels(pixels, nullptr);
     displayCache_.endFrame();
     ++renderedFrameSerial_;
+}
+
+void CadViewport::drawViewportAnnotations(QPainter &painter) {
+    painter.save();
+    drawReferenceLabels(painter);
+    painter.restore();
+    painter.save();
+    drawSelectionHighlight(painter);
+    painter.restore();
+    painter.save();
+    drawPlaneResizeHandles(painter);
+    painter.restore();
+    if (!previewLoftErrors_.isEmpty())
+        paintSmoothOverlay(painter, rect(), [this](QPainter &layer) { drawLoftDiagnostics(layer); });
+    drawBuildDiagnostic(painter);
 }
 
 void CadViewport::drawCurvePreview(QPainter &painter, const SketchObject &sketch) const {
@@ -763,8 +787,7 @@ void CadViewport::drawSketchCurvature() {
     glEnable(GL_DEPTH_TEST);
 }
 
-void CadViewport::drawReferenceLabels() {
-    QPainter painter(this);
+void CadViewport::drawReferenceLabels(QPainter &painter) {
     painter.setRenderHint(QPainter::Antialiasing);
     // Lettere degli assi oltre la punta delle frecce.
     painter.setFont(uiFont(12, QFont::Bold));
@@ -987,16 +1010,18 @@ void CadViewport::drawSnapMarkers() {
 }
 
 void CadViewport::strokeHighlight(QPainter &painter, const QVector<QPointF> &points,
-                                bool closed, const QColor &color) {
+                                bool closed, const QColor &color, bool soften) {
     if (points.size() < 2) return;
     QPainterPath path(points.first());
     for (int index = 1; index < points.size(); ++index) path.lineTo(points.at(index));
     if (closed) path.closeSubpath();
-    QColor halo = color;
-    halo.setAlpha(70);
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(halo, 9.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawPath(path);
+    if (soften) {
+        QColor halo = color;
+        halo.setAlpha(70);
+        painter.setPen(QPen(halo, 9.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);
+    }
     painter.setPen(QPen(color, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.drawPath(path);
 }
@@ -1021,7 +1046,7 @@ void CadViewport::highlightSceneObject(QPainter &painter, const SceneSelection &
     if (target.kind == SceneObjectKind::Plane && isPlaneShown(target.index)) {
         QVector<QPointF> corners;
         for (const QVector3D &corner : planeCorners(target.index)) corners.append(projectWorldPoint(corner));
-        strokeHighlight(painter, corners, true, color);
+        strokeHighlight(painter, corners, true, color, false);
     } else if (target.kind == SceneObjectKind::Sketch && target.index >= 0
                && target.index < sketches_.size() && sketches_.at(target.index).visible) {
         const SketchObject &sketch = sketches_.at(target.index);
@@ -1034,14 +1059,13 @@ void CadViewport::highlightSceneObject(QPainter &painter, const SceneSelection &
         const ExtrusionObject &body = extrusions_.at(target.index);
         QVector<QPointF> corners;
         for (const QVector3D &corner : datumCorners(body.datumFrame, body.datum.size)) corners.append(projectWorldPoint(corner));
-        strokeHighlight(painter, corners, true, color);
+        strokeHighlight(painter, corners, true, color, false);
     }
-    // I solidi estrusi vengono contornati in OpenGL (drawExtrusionOutline).
+    // I solidi estrusi vengono evidenziati dal renderer della scena.
 }
 
-void CadViewport::drawSelectionHighlight() {
+void CadViewport::drawSelectionHighlight(QPainter &painter) {
     if (trimPartPickFinished_) return;
-    QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     drawSectionHandle(painter);
     drawFeatureHandle(painter);
@@ -1157,13 +1181,12 @@ void CadViewport::drawSelectionHighlight() {
         if (object != selection_) highlightSceneObject(painter, object, kSelectionColor);
 }
 
-void CadViewport::drawPlaneResizeHandles() {
+void CadViewport::drawPlaneResizeHandles(QPainter &painter) {
     SceneSelection target;
     QVector<QVector3D> corners;
     QVector3D center;
     double half;
     if (!resizablePlane(target, corners, center, half)) return;
-    QPainter painter(this);
     painter.setPen(QPen(kSelectionColor, 1.5));
     painter.setBrush(QColor(35, 45, 60));
     for (const auto &corner : corners) {
@@ -1426,7 +1449,7 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
 
 
 
-void CadViewport::configureLighting() {
+ForgeCad::DisplayCache::Lighting CadViewport::sceneLighting(const QMatrix4x4 &modelView) const {
     ForgeCad::DisplayCache::Lighting lighting;
     lighting.ambient = QVector4D(0.20f, 0.22f, 0.26f, 1.0f);
     // Luci puntiformi fuori dalla scena, legate alla vista: la principale in
@@ -1438,7 +1461,7 @@ void CadViewport::configureLighting() {
     updateSceneBounds();
     const QVector3D center = 0.5f * (sceneMin_ + sceneMax_);
     const float reach = 3.0f * qMax(0.5f * (sceneMax_ - sceneMin_).length(), 4.0f);
-    const QVector3D centerEye = sceneModelViewMatrix().map(center);
+    const QVector3D centerEye = modelView.map(center);
     const QVector3D key = centerEye + reach * QVector3D(0.5f, 0.7f, 1.0f).normalized();
     const QVector3D fill = centerEye + reach * QVector3D(-0.6f, 0.3f, 0.5f).normalized();
     lighting.positions[0] = QVector4D(key, 1.0f);
@@ -1455,10 +1478,10 @@ void CadViewport::configureLighting() {
     lighting.enabled[1] = lightingPreset_ == 1 ? 0 : 1;
     lighting.shininess = lightingPreset_ == 1 ? 36.0f : 110.0f;
     configureEnvironmentLighting(lighting);
-    displayCache_.setLighting(lighting);
+    return lighting;
 }
 
-void CadViewport::configureEnvironmentLighting(ForgeCad::DisplayCache::Lighting &lighting) {
+void CadViewport::configureEnvironmentLighting(ForgeCad::DisplayCache::Lighting &lighting) const {
     if (!background_.affectsLighting) return;
     const float strength = qBound(0.0f, background_.lightingStrength, 1.0f);
     const QColor start = background_.startColor;
@@ -1906,18 +1929,16 @@ void CadViewport::drawTrimPartLabel(QPainter &painter) const {
     painter.restore();
 }
 
-void CadViewport::drawPreview() {
-    const BodyDisplay &display = previewDragVisible_ ? previewDragDisplay_ : preview_.display;
+ForgeCad::Gui::SceneRenderer::PreviewStyle CadViewport::previewRenderStyle() const {
     const BodyDisplay &retained = preview_.retainedDisplay;
     const bool loft = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Loft;
     const bool blend = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Blend;
     const bool extrusion = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Extrusion;
     const bool revolution = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Revolution;
-    const bool transparent = loft || blend || extrusion || revolution;
     const bool nearestSurface = extrusion || revolution;
     ForgeCad::Gui::SceneRenderer::PreviewStyle style;
     style.displayMode = displayMode_;
-    style.transparent = transparent && !preview_.sceneResult;
+    style.transparent = loft || ((blend || extrusion || revolution) && !preview_.sceneResult);
     style.nearestSurface = nearestSurface && !preview_.sceneResult;
     style.xray = blend && !preview_.sceneResult;
     style.spatial = preview_.definition.feature == BodyFeature::SpatialSketch
@@ -1930,7 +1951,13 @@ void CadViewport::drawPreview() {
         if (base < 0 && !preview_.definition.mergeBodies.isEmpty()) base = preview_.definition.mergeBodies.first();
         style.retainedColor = base >= 0 && base < extrusions_.size() ? meshColorForFeature(base) : QColor::fromRgbF(0.25, 0.65, 0.90);
     }
-    sceneRenderer_.drawFeaturePreview(displayCache_, overlayRenderer_, display, retained, style);
+    return style;
+}
+
+void CadViewport::drawPreview() {
+    const BodyDisplay &display = previewDragVisible_ ? previewDragDisplay_ : preview_.display;
+    const auto style = previewRenderStyle();
+    sceneRenderer_.drawFeaturePreview(displayCache_, overlayRenderer_, display, preview_.retainedDisplay, style);
     if (!previewDragVisible_)
         for (const auto &part : preview_.additionalDisplays)
             sceneRenderer_.drawFeaturePreview(displayCache_, overlayRenderer_, part, {}, style);

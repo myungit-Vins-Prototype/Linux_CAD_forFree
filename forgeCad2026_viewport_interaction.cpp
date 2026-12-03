@@ -122,7 +122,7 @@ void CadViewport::keyPressEvent(QKeyEvent *event) {
             finalizeCurve();
             return;
         }
-        QOpenGLWidget::keyPressEvent(event);
+        QWidget::keyPressEvent(event);
         return;
     }
     switch (event->key()) {
@@ -132,7 +132,7 @@ void CadViewport::keyPressEvent(QKeyEvent *event) {
     case Qt::Key_4: setViewPreset(3); break;
     case Qt::Key_5: setViewPreset(4); break;
     case Qt::Key_6: setViewPreset(5); break;
-    default: QOpenGLWidget::keyPressEvent(event); break;
+    default: QWidget::keyPressEvent(event); break;
     }
 }
 
@@ -715,7 +715,7 @@ void CadViewport::mouseDoubleClickEvent(QMouseEvent *event) {
             }
         }
     }
-    QOpenGLWidget::mouseDoubleClickEvent(event);
+    QWidget::mouseDoubleClickEvent(event);
 }
 
 void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
@@ -916,7 +916,7 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             return;
         }
     }
-    QOpenGLWidget::contextMenuEvent(event);
+    QWidget::contextMenuEvent(event);
 }
 
 void CadViewport::mouseMoveEvent(QMouseEvent *event) {
@@ -1252,7 +1252,7 @@ bool CadViewport::event(QEvent *event) {
             return true;
         }
     }
-    return QOpenGLWidget::event(event);
+    return QWidget::event(event);
 }
 
 void CadViewport::keyReleaseEvent(QKeyEvent *event) {
@@ -1261,7 +1261,7 @@ void CadViewport::keyReleaseEvent(QKeyEvent *event) {
         if (!panning_) unsetCursor();
         return;
     }
-    QOpenGLWidget::keyReleaseEvent(event);
+    QWidget::keyReleaseEvent(event);
 }
 
 void CadViewport::focusOutEvent(QFocusEvent *event) {
@@ -1275,7 +1275,7 @@ void CadViewport::focusOutEvent(QFocusEvent *event) {
     panKeyHeld_ = false;
     panning_ = false;
     unsetCursor();
-    QOpenGLWidget::focusOutEvent(event);
+    QWidget::focusOutEvent(event);
 }
 
 void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
@@ -1432,7 +1432,7 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
         draggingControlIndex_ = -1;
         draggingPointKind_ = EditablePointKind::Control;
     }
-    QOpenGLWidget::mouseReleaseEvent(event);
+    QWidget::mouseReleaseEvent(event);
 }
 
 void CadViewport::leaveEvent(QEvent *event) {
@@ -1450,7 +1450,7 @@ void CadViewport::leaveEvent(QEvent *event) {
         unsetCursor();
         update();
     }
-    QOpenGLWidget::leaveEvent(event);
+    QWidget::leaveEvent(event);
 }
 
 void CadViewport::wheelEvent(QWheelEvent *event) {

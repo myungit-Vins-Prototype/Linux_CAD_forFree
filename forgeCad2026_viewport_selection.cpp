@@ -1039,8 +1039,23 @@ int CadViewport::nearestCurvePoint(const SketchObject &sketch, const QPointF &po
     return found;
 }
 
+namespace {
+bool rayMayReachDisplay(const BodyDisplay &display, const QVector3D &origin,
+                        const QVector3D &direction, double margin = 0.0) {
+    if (!display.rayIndex || display.rayIndex->bounds.isEmpty()) return true;
+    const auto &bounds = display.rayIndex->bounds;
+    // Il box esatto viene riusato con un margine per i vertici float del viewport.
+    const double scale = std::max({1.0, ForgeCad::Kernel::norm(bounds.lo), ForgeCad::Kernel::norm(bounds.hi)});
+    margin += 8.0 * std::numeric_limits<float>::epsilon() * scale;
+    ForgeCad::Kernel::Interval interval;
+    return ForgeCad::Kernel::clipLineToBox({origin.x(), origin.y(), origin.z()},
+        {direction.x(), direction.y(), direction.z()}, bounds.padded(margin), interval) && interval.hi >= 0.0;
+}
+}
+
 bool CadViewport::meshRayHit(const BodyDisplay &display, const QVector3D &origin, const QVector3D &direction, float &distance) {
     const QVector3D d = direction.normalized();
+    if (!rayMayReachDisplay(display, origin, d)) return false;
     bool found = false;
     float best = std::numeric_limits<float>::max();
     const QVector<QVector3D> &v = display.vertices;
@@ -1872,15 +1887,31 @@ QVector<int> CadViewport::edgePickFaceEdges(int body, const FaceHit &face) const
 int CadViewport::pickEdge(const QPoint &position, int *body ) const {
     int best = -1, bestBody = -1;
     double nearest = 8.0;
-    const int frontBody = hiddenEdgesVisible_ ? -1 : gpuPickBody(position);
+    int frontBody = hiddenEdgesVisible_ ? -1 : gpuPickBody(position);
     QVector3D rayOrigin, rayDirection;
-    if (!hiddenEdgesVisible_) viewRay(position, rayOrigin, rayDirection);
+    viewRay(position, rayOrigin, rayDirection);
+    if (frontBody == -2 && !context() && !section_.enabled && preview_.key.isEmpty()) {
+        // Sulla scena QRhi il corpo opaco davanti viene risolto sulla mesh,
+        // prima che il feedback dei bordi sia disegnato in sovrimpressione.
+        float closest = std::numeric_limits<float>::max();
+        for (int index = 0; index < extrusions_.size(); ++index) {
+            const auto &body = extrusions_.at(index);
+            if (!isBodyVisibleInScene(index) || !ForgeCad::isShapeBody(body)) continue;
+            float distance = 0.0f;
+            if (meshRayHit(body.display, rayOrigin, rayDirection, distance) && distance < closest) {
+                closest = distance;
+                frontBody = index;
+            }
+        }
+    }
+    const double pickMargin = pickTolerance(9.0);
     for (int candidate = 0; candidate < extrusions_.size(); ++candidate) {
         if (!pickedEdges_.isEmpty() && candidate != edgePickBody_) continue;
         if (!edgePickEligible(candidate)) continue;
         // Un altro corpo opaco davanti impedisce di prendere gli spigoli
         // di questo. Sullo sfondo si prosegue: puo' essere una silhouette.
         if (!hiddenEdgesVisible_ && frontBody >= 0 && frontBody != candidate) continue;
+        if (!rayMayReachDisplay(extrusions_.at(candidate).display, rayOrigin, rayDirection, pickMargin)) continue;
         const auto &projected = projectedBodyEdges(candidate);
         const auto &edges = projected.lines;
         for (int index = 0; index < edges.size(); ++index) {
@@ -2040,6 +2071,10 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
     const auto cancellation = std::make_shared<std::atomic<bool>>(false);
     featureHighlightCancellation_ = cancellation;
     const QPointer<CadViewport> guard(this);
+    // Click rapidi e selezioni multiple condividono un worker. Gli snapshot
+    // annullati in coda scadono senza trattenere i B-rep o allocare proiezioni.
+    static QThreadPool pool;
+    pool.setMaxThreadCount(1);
     // Corpi visibili con la loro catena di operandi (calcolata una volta).
     QVector<QPair<int, QSet<int>>> shown;
     for (int body = 0; body < extrusions_.size(); ++body) {
@@ -2070,7 +2105,7 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
         const qsizetype jobIndex = featureHighlightJobs_.size();
         featureHighlightJobs_.append(inputs);
         const std::weak_ptr<const FeatureHighlightInputs> queuedInputs = inputs;
-        QThreadPool::globalInstance()->start([this, guard, generation, feature, target, jobIndex, queuedInputs, cancellation] {
+        pool.start([this, guard, generation, feature, target, jobIndex, queuedInputs, cancellation] {
             const auto inputs = queuedInputs.lock();
             if (!inputs || cancellation->load(std::memory_order_relaxed)) return;
             ForgeCad::Kernel::CancellationScope scope(cancellation);

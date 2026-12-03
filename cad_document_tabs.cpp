@@ -31,8 +31,6 @@ void showDocumentWorkspace(QMainWindow *document, QWidget *origin, bool drawing)
 DocumentTabsWindow::DocumentTabsWindow(QWidget *parent) : QMainWindow(parent) {
     setObjectName("documentTabsWindow");
     resize(1280, 860);
-    const auto geometry=QSettings().value(QStringLiteral("interface/geometry")).toByteArray();
-    if(!geometry.isEmpty())restoreGeometry(geometry);
     setMinimumSize(900, 640);
     setWindowTitle(QGuiApplication::applicationDisplayName());
     tabs_ = new QTabWidget(this);
@@ -56,6 +54,17 @@ DocumentTabsWindow::DocumentTabsWindow(QWidget *parent) : QMainWindow(parent) {
         else if (chosen == bottom) setTabsAtBottom(true);
     });
 }
+void DocumentTabsWindow::setVisible(bool visible) {
+    if (visible && !startupGeometryRestored_) {
+        startupGeometryRestored_ = true;
+        // Il ripristino di uno stato massimizzato può creare la superficie
+        // nativa. A questo punto le schede hanno già dichiarato l'API di composizione.
+        const auto geometry = QSettings().value(QStringLiteral("interface/geometry")).toByteArray();
+        if (!geometry.isEmpty()) restoreGeometry(geometry);
+    }
+    QMainWindow::setVisible(visible);
+}
+
 bool DocumentTabsWindow::tabsAtBottom() const {
     return QSettings().value(QStringLiteral("interface/documentTabsBottom"), false).toBool();
 }

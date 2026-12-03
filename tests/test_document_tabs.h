@@ -9,6 +9,21 @@ static void documentTabsTests() {
     };
     const auto drawingSheetBytes=[&](const DrawingSheet &sheet){QByteArray bytes;ok(encodeDrawingSheet(sheet,bytes));return bytes;};
     QTemporaryDir temporary;require(temporary.isValid(),"directory delle schede");
+    {
+        QSettings settings;
+        const QString key = QStringLiteral("interface/geometry");
+        const auto previous = settings.value(key);
+        QWidget savedWindow;
+        savedWindow.setWindowState(Qt::WindowMaximized);
+        settings.setValue(key, savedWindow.saveGeometry());
+        DocumentTabsWindow startup;
+        require(!startup.isMaximized() && !startup.windowHandle(), "nessuna superficie nativa prima delle schede");
+        startup.newModel();
+        startup.show();
+        require(startup.isMaximized(), "stato massimizzato ripristinato dopo l'inserimento della viewport");
+        if (previous.isValid()) settings.setValue(key, previous);
+        else settings.remove(key);
+    }
     QSettings().setValue("interface/documentTabsBottom",false);
     DocumentTabsWindow host;auto *tabs=host.documentTabs();
     auto *first=host.newModel();host.show();QApplication::processEvents();
