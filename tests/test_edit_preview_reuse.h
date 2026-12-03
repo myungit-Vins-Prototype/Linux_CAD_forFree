@@ -1,4 +1,4 @@
-// Riapertura: niente timer/worker se geometria e mesh sono gia' nella scena.
+// Riapertura: riuso della geometria e della presentazione della feature.
 static void editPreviewReuse(const QString &path = {}, bool gl = false) {
     using namespace ForgeCad;
     const auto settle = [&](CadViewport &view) {
@@ -27,20 +27,38 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             auto definition = existing;
             if (definition.feature == BodyFeature::Pattern && definition.patternComponent == 0)
                 definition.patternComponent = -1;
+            const bool local = Gui::FeaturePreviewBuilder::localFeaturePreview(existing);
+            BodyDisplay cachedPatch;
             for (int repeat = 0; repeat < 3; ++repeat) {
                 view.clearPreview();
+                const int beforeRequest = started;
                 view.requestPreview(definition, i);
-                require(view.preview_.valid && view.preview_.sceneResult && !view.previewRunning_
+                if (local && repeat == 0) settle(view);
+                require(view.preview_.valid && !view.previewRunning_
                         && (!view.previewTimer_ || !view.previewTimer_->isActive()),
-                        qPrintable("riapertura immediata: " + existing.name));
+                        qPrintable("anteprima pronta: " + existing.name));
                 require(view.preview_.geometry == existing.forgeBody, "identita' del B-rep conservata");
-                for (int operand : bodyOperands(existing))
-                    if (operand >= 0 && operand < i && existing.modelBodyId
-                        && view.extrusions_.at(operand).modelBodyId == existing.modelBodyId)
-                        require(!view.isBodyVisibleInScene(operand), "risultato completo non sovrappone gli stadi dello stesso corpo");
-                require(view.preview_.display.vertices.constData() == existing.display.vertices.constData()
-                        && view.preview_.display.edges.constData() == existing.display.edges.constData(),
-                        "buffer di scena condivisi senza ritassellazione o estrazione patch");
+                if (local && !view.preview_.sceneResult) {
+                    require(!view.preview_.display.vertices.isEmpty(), "patch locale disponibile");
+                    if (path.isEmpty()) require(!view.preview_.display.constructionCurves.isEmpty(), "griglia U/V della patch");
+                    if (existing.feature == BodyFeature::Blend)
+                        require(view.isBodyVisibleInScene(existing.firstBody), "la patch conserva il corpo d'ingresso");
+                    if (repeat == 0) cachedPatch = view.preview_.display;
+                    else require(view.preview_.display.vertices.constData() == cachedPatch.vertices.constData()
+                                 && view.preview_.display.constructionCurves.constData() == cachedPatch.constructionCurves.constData(),
+                                 "riapertura riusa patch e isoparametriche");
+                } else {
+                    require(view.preview_.sceneResult, "risultato completo per la presentazione della feature");
+                    for (int operand : bodyOperands(existing))
+                        if (operand >= 0 && operand < i && existing.modelBodyId
+                            && view.extrusions_.at(operand).modelBodyId == existing.modelBodyId)
+                            require(!view.isBodyVisibleInScene(operand), "risultato completo non sovrappone gli stadi dello stesso corpo");
+                    require(view.preview_.display.vertices.constData() == existing.display.vertices.constData()
+                            && view.preview_.display.edges.constData() == existing.display.edges.constData(),
+                            "buffer di scena condivisi senza ritassellazione");
+                }
+                const int expectedJobs = local && repeat == 0 ? 1 : 0;
+                require(started - beforeRequest <= expectedJobs, "un solo job di visualizzazione alla prima apertura locale");
                 if (definition.feature == BodyFeature::Pattern && definition.patternComponent < 0 && existing.patternComponent == 0) {
                     int expected = 0;
                     for (int k = i + 1; k < view.extrusions_.size(); ++k) {
@@ -55,8 +73,9 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
                     require(expected == view.preview_.additionalDisplays.size(), "nessuna istanza duplicata o perduta");
                 }
                 // Anche una chiamata gia' accodata deve lasciare pronta la scena.
+                const int afterRequest = started;
                 view.startPreviewJob();
-                require(!view.previewRunning_ && started == 0, "nessun lavoro avviato per un risultato pronto");
+                require(!view.previewRunning_ && started == afterRequest, "nessun lavoro avviato per un risultato pronto");
             }
             std::cout << "REUSE " << i << " " << existing.name.toStdString() << " parts="
                       << view.preview_.additionalDisplays.size() + 1 << '\n';
@@ -100,12 +119,13 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
         if(blend>=0) {
             view.clearFeatureHighlights();const auto feature=view.extrusions_.at(blend);
             view.ensureBodyDisplay(feature.firstBody);view.requestPreview(feature,blend);
-            require(view.preview_.sceneResult && !view.isBodyVisibleInScene(feature.firstBody),"base sostituita dal raccordo completo");
+            settle(view);
+            require(!view.preview_.sceneResult && view.isBodyVisibleInScene(feature.firstBody),"base originale sotto la patch del raccordo");
             view.resize(1200,900);view.setViewPreset(4);view.fitAll();view.show();QApplication::processEvents();
             require(view.isValid(),"contesto GL per raccordo riaperto");
-            const auto clean=view.grabFramebuffer();const auto replaced=view.preview_.replaced;
-            view.preview_.replaced.removeAll(feature.firstBody);const auto overlapped=view.grabFramebuffer();view.preview_.replaced=replaced;
-            require(!clean.isNull() && clean!=overlapped,"regressione visiva rileva la sovrapposizione della base");
+            const auto clean=view.grabFramebuffer();const auto curves=view.preview_.display.constructionCurves;
+            view.preview_.display.constructionCurves.clear();const auto plain=view.grabFramebuffer();view.preview_.display.constructionCurves=curves;
+            require(!clean.isNull() && clean!=plain,"le isoparametriche riusate sono disegnate");
             const QString qa=qEnvironmentVariable("FORGECAD_EDIT_PREVIEW_QA");
             if(!qa.isEmpty()){QDir().mkpath(qa);require(clean.save(qa+"/raccordo-riaperto.png"),"cattura raccordo senza sovrapposizione");}
             view.hide();view.clearPreview();
@@ -127,6 +147,13 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
         for (int i = 0; i < scene->extrusions_.size(); ++i) {
             const auto existing = scene->extrusions_.at(i);
             if (existing.patternComponent > 0 || existing.feature == BodyFeature::Imported) continue;
+            const bool local = Gui::FeaturePreviewBuilder::localFeaturePreview(existing);
+            if (local) {
+                scene->requestPreview(existing, i);
+                settle(*scene);
+                scene->clearPreview();
+            }
+            const int beforeEdit = started;
             bool inspected = false;
             std::exception_ptr failure;
             QTimer watchdog; watchdog.setSingleShot(true); watchdog.setInterval(10000);
@@ -134,18 +161,19 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             QObject::connect(&watchdog, &QTimer::timeout, &owner, close); watchdog.start();
             QTimer::singleShot(30, &owner, [&] {
                 try {
-                    require(started == 0 && !scene->previewRunning_, qPrintable("nessun worker aprendo " + existing.name));
+                    require(started == beforeEdit && !scene->previewRunning_, qPrintable("nessun worker aprendo " + existing.name));
                     if (isDatumBody(existing)) require(scene->datumPreviewValid_, "piano pronto alla riapertura");
                     else {
-                        require(scene->preview_.valid && scene->preview_.sceneResult,
+                        require(scene->preview_.valid && (local || scene->preview_.sceneResult),
                                 qPrintable("risultato pronto nel pannello " + existing.name));
                         require(scene->preview_.geometry == existing.forgeBody, "pannello conserva il risultato originale");
                         if(existing.feature==BodyFeature::Blend) {
                             require(scene->edgePicking_ && scene->edgePickEligible(existing.firstBody),"base disponibile per scegliere i bordi nel pannello reale");
                             if(gl) {
-                                const auto clean=scene->grabFramebuffer();const auto replaced=scene->preview_.replaced;
-                                scene->preview_.replaced.removeAll(existing.firstBody);const auto overlap=scene->grabFramebuffer();scene->preview_.replaced=replaced;
-                                require(!clean.isNull() && clean!=overlap,"il pannello raccordo non ridisegna la base selezionabile");
+                                const auto clean=scene->grabFramebuffer();
+                                require(!clean.isNull() && scene->isBodyVisibleInScene(existing.firstBody)
+                                        && !scene->preview_.display.constructionCurves.isEmpty(),
+                                        "il pannello del raccordo mostra base e isoparametriche");
                                 const QString qa=qEnvironmentVariable("FORGECAD_EDIT_PREVIEW_QA");
                                 if(!qa.isEmpty()){QDir().mkpath(qa);require(clean.save(qa+"/pannello-raccordo.png"),"cattura pannello reale raccordo");}
                             }
@@ -166,6 +194,45 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
                     && scene->extrusions_.at(i).curve == snapshot.extrusions.at(i).curve, "Annulla lascia il documento identico");
     }
     if (path.isEmpty()) {
+        const auto rectangle = [](double x0, double y0, double x1, double y1) {
+            SketchObject sketch;
+            sketch.plane = 1;
+            sketch.segments = {{{0,-2},{0,-1}},{{x0,y0},{x1,y0}},{{x1,y0},{x1,y1}},
+                               {{x1,y1},{x0,y1}},{{x0,y1},{x0,y0}}};
+            sketch.constructionSegments = {0};
+            return sketch;
+        };
+        for (const int operation : {1, 2}) {
+            DocumentState merged;
+            merged.sketches = {rectangle(1,0,4,4), operation == 1 ? rectangle(3,1,5,3) : rectangle(0,0,2,1)};
+            ExtrusionObject base;
+            base.feature = BodyFeature::Revolution;
+            base.sketchIndex = 0;
+            base.revolveAxis = 0;
+            base.revolveAngle = 360;
+            auto tool = base;
+            tool.sketchIndex = 1;
+            tool.mergeOperation = operation;
+            tool.mergeAuto = false;
+            tool.mergeBodies = {0};
+            merged.extrusions = {base, tool};
+            CadViewport combined;
+            combined.loadDocument(merged);
+            const auto result = combined.extrusions().last();
+            require(result.forgeBody && result.error.isEmpty(), "risultato della rivoluzione combinata");
+            combined.requestPreview(result, 1);
+            settle(combined);
+            require(combined.preview_.geometry == result.forgeBody && !combined.preview_.sceneResult
+                    && !combined.preview_.display.vertices.isEmpty(), "riuso della patch di unione o sottrazione");
+            require(combined.preview_.retainedDisplay.vertices.isEmpty() == (operation == 1),
+                    "la sottrazione conserva la mesh del risultato rifilato");
+            auto patch = combined.preview_.display;
+            combined.clearPreview();
+            combined.requestPreview(result, 1);
+            require(combined.preview_.valid && !combined.previewRunning_
+                    && combined.preview_.display.vertices.constData() == patch.vertices.constData(),
+                    "riapertura della rivoluzione riusa la patch senza worker");
+        }
         // Corpo nuovo e funzione additiva, compresi risultati multipli/esclusioni.
         for (bool featureOnly : {false,true}) {
             auto state = document; state.extrusions.resize(3);

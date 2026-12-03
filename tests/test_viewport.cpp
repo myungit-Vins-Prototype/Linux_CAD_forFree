@@ -12514,7 +12514,8 @@ static void solidTrims() {
             require(cachedBlend.preview_.replaced.isEmpty(),
                     "la base opaca non viene sostituita dalla patch del raccordo");
             const ForgeBody previewGeometry = cachedBlend.preview_.geometry;
-            const int patchTriangles = cachedBlend.preview_.display.vertices.size();
+            const auto patch = cachedBlend.preview_.display;
+            const int patchTriangles = patch.vertices.size();
             require(cachedBlend.createBlend(0, cachedEdge, 0.25, false, QStringLiteral("Raccordo da anteprima")).isEmpty(),
                     "conferma dell'anteprima raccordo");
             require(cachedBlend.extrusions_.back().forgeBody == previewGeometry,
@@ -12535,8 +12536,8 @@ static void solidTrims() {
                                                repairedSnapshot.extrusions_.back().forgeBody),
                     "una cache no-op del raccordo viene scartata e rigenerata");
 
-            // Modifica invariata: mostra subito la visualizzazione esistente,
-            // senza estrarre patch o U/V, e la conferma conserva il corpo.
+            // Modifica invariata: riapre la patch con le U/V già preparate
+            // e conserva il B-rep completo alla conferma.
             const int blendIndex = int(cachedBlend.extrusions_.size()) - 1;
             const ExtrusionObject existing = cachedBlend.extrusions_.at(blendIndex);
             require(cachedBlend.unchangedFeature(existing, blendIndex), "funzione non modificata riconosciuta");
@@ -12547,9 +12548,11 @@ static void solidTrims() {
             while (cachedBlend.previewRunning_ && previewTimeout.elapsed() < 10000) QApplication::processEvents();
             require(cachedBlend.preview_.valid && cachedBlend.preview_.geometry == existing.forgeBody,
                     "l'anteprima della modifica riusa il B-rep del corpo");
-            require(cachedBlend.preview_.sceneResult && !cachedBlend.previewRunning_
-                        && cachedBlend.preview_.display.vertices.constData() == existing.display.vertices.constData(),
-                    "modifica riusa immediatamente il buffer esistente senza estrarre patch");
+            require(!cachedBlend.preview_.sceneResult && !cachedBlend.previewRunning_
+                        && cachedBlend.isBodyVisibleInScene(existing.firstBody)
+                        && cachedBlend.preview_.display.vertices.constData() == patch.vertices.constData()
+                        && cachedBlend.preview_.display.constructionCurves.constData() == patch.constructionCurves.constData(),
+                    "modifica riusa immediatamente patch e griglia del raccordo");
             require(cachedBlend.updateBody(blendIndex, existing).isEmpty()
                         && cachedBlend.extrusions_.at(blendIndex).forgeBody == existing.forgeBody,
                     "conferma senza modifiche: corpo invariato");

@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 
+#include "fk_cancel.h"
 #include "fk_classify.h"
 #include "fk_intersect.h"
 #include "fk_surface.h"
@@ -28,13 +29,13 @@ public:
         }
     }
 
-    int owner(const Body &picked, int face, const Vec3 &point) {
+    int owner(const Body &picked, int face, const Vec3 &point, int required = -1) {
         try {
             const Face &f = picked.face(FaceId(face));
             if (!f.surface) return -1;
-            const SurfaceProjection onPicked = projectPoint(*f.surface, point);
-            const Vec3 normal = f.surface->normal(onPicked.u, onPicked.v);
-            for (auto &candidate : candidates_) {
+            std::optional<Vec3> normal;
+            const auto matches = [&](Candidate &candidate) {
+                cancellationPoint();
                 const Body &body = *candidate.body;
                 const Face &g = body.face(candidate.face);
                 if (!candidate.box) {
@@ -44,21 +45,35 @@ public:
                             candidate.tolerance = std::max(candidate.tolerance, body.edge(body.fin(fin).edge).tolerance);
                     candidate.box = faceBox(body, candidate.face).padded(candidate.tolerance);
                 }
-                bool inside = true;
                 for (int k = 0; k < 3; ++k)
-                    inside = inside && point[k] >= candidate.box->lo[k] && point[k] <= candidate.box->hi[k];
-                if (!inside) continue;
+                    if (point[k] < candidate.box->lo[k] || point[k] > candidate.box->hi[k]) return false;
                 bool same = sameSurface(*g.surface, *f.surface, candidate.tolerance);
                 // Le copie rilette di superfici libere non condividono il
                 // puntatore: resta il confronto sulla geometria esatta.
                 if (!same && g.surface->type() == f.surface->type()) {
                     const SurfaceProjection on = projectPoint(*g.surface, point);
-                    same = on.distance <= candidate.tolerance
-                        && std::fabs(dot(g.surface->normal(on.u, on.v), normal)) > 1.0 - 1e-6;
+                    if (!(on.distance <= candidate.tolerance)) return false;
+                    if (!normal) {
+                        const SurfaceProjection onPicked = projectPoint(*f.surface, point);
+                        normal = f.surface->normal(onPicked.u, onPicked.v);
+                    }
+                    same = std::fabs(dot(g.surface->normal(on.u, on.v), *normal)) > 1.0 - 1e-6;
                 }
-                if (same && classifyPointOnFace(body, candidate.face, point, candidate.tolerance) != PointLocation::Outside)
-                    return candidate.feature;
+                return same && classifyPointOnFace(body, candidate.face, point, candidate.tolerance) != PointLocation::Outside;
+            };
+            auto last = candidates_.end();
+            if (required >= 0) {
+                // Se la feature selezionata non contiene il punto, nessuno
+                // degli stadi a monte può farlo appartenere a questa feature.
+                last = std::find_if(candidates_.begin(), last, [&](Candidate &candidate) {
+                    return candidate.feature == required && matches(candidate);
+                });
+                if (last == candidates_.end()) return -1;
             }
+            const auto first = std::find_if(candidates_.begin(), last, [&](Candidate &candidate) {
+                return (required < 0 || candidate.feature != required) && matches(candidate);
+            });
+            return first != last ? first->feature : required;
         } catch (const std::exception &) {
         }
         return -1;
@@ -91,13 +106,14 @@ QVector<int> forgeFeatureFaces(const Kernel::Body &result, const QVector<int> &f
     if (upTo.empty()) return faces;
     FaceOwnerSearch search(upTo);
     for (qsizetype k = 0; k < faceIds.size() && k < labelPoints.size(); ++k) {
+        cancellationPoint();
         try {
             const FaceId face(faceIds.at(k));
             const Face &f = result.face(face);
             if (!f.surface) continue;
             const QVector3D &label = labelPoints.at(k);
             const SurfaceProjection on = projectPoint(*f.surface, Vec3(label.x(), label.y(), label.z()));
-            if (search.owner(result, faceIds.at(k), f.surface->point(on.u, on.v)) == feature) faces.append(faceIds.at(k));
+            if (search.owner(result, faceIds.at(k), on.point, feature) == feature) faces.append(faceIds.at(k));
         } catch (const std::exception &) {
         }
     }

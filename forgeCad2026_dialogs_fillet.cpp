@@ -522,19 +522,14 @@ BlendDialogResult filletDialog(
   auto *calculate = new QPushButton(QStringLiteral("Calcola"), &dialog);
   previewRow->addWidget(calculate);
   root->addLayout(previewRow);
-  auto *status = new QLabel(&dialog);
-  status->setWordWrap(true);
-  status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  auto *status = new FunctionMessage(&dialog);
   status->setMaximumHeight(42);
-  status->setProperty("functionHint", true);
   status->setObjectName("functionPreviewMessage");
   root->addWidget(status);
   auto *validationForm = new QFormLayout;
   root->addLayout(validationForm);
   auto *buttons = new QDialogButtonBox(
       QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-  buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Conferma"));
-  buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Annulla"));
   validationForm->addRow(buttons);
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
                    &QDialog::reject);
@@ -626,7 +621,7 @@ BlendDialogResult filletDialog(
           QStringLiteral("Premi Calcola per aggiornare l’anteprima."));
       return;
     }
-    status->setText(QStringLiteral("Anteprima in calcolo…"));
+    status->setText(QStringLiteral("in calcolo..."));
     viewport->requestBlendPreview(body, currentEdges(), currentRadius(), false,
                                   hidden, currentSpec());
   };
@@ -973,14 +968,10 @@ BlendDialogResult filletDialog(
     } else
       startEdges();
   });
-  const QPointer<QLabel> guardedStatus(status);
+  const QPointer<FunctionMessage> guardedStatus(status);
   viewport->setPreviewCallback([guardedStatus](const QString &error) {
-    if (guardedStatus) {
-      guardedStatus->setToolTip(error);
-      guardedStatus->setText(
-          error.isEmpty() ? QStringLiteral("Anteprima pronta nella vista.")
-                          : error);
-    }
+    if (guardedStatus)
+      setFunctionPreviewResult(guardedStatus, error);
   });
   viewport->setEdgePickChangedCallback(
       [&](int selected, QVector<EdgePoint> changed) {
@@ -1016,12 +1007,8 @@ BlendDialogResult filletDialog(
       return error;
     return apply(body, currentEdges(), currentRadius(), false, currentSpec());
   };
-  if (auto *window = qobject_cast<QMainWindow *>(parent))
-    result.applied = runUntilAppliedModeless(window, viewport, dialog,
-                                             validationForm, buttons, commit, true);
-  else
-    result.applied =
-        ForgeCad::Gui::runUntilApplied(dialog, validationForm, buttons, commit, true);
+  result.applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog,
+                                    validationForm, buttons, commit);
   result.size = currentRadius();
   result.chamfer = false;
   result.spec = currentSpec();

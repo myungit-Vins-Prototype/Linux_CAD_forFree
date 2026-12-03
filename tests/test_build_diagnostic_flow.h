@@ -100,7 +100,7 @@ static void buildDiagnosticFlow() {
         preview.request(moved);
         QTimer::singleShot(0, &panel, [buttons] { buttons->button(QDialogButtonBox::Ok)->click(); });
         QTimer::singleShot(10000, &panel, &QDialog::reject);
-        require(runUntilAppliedModeless(&window, &edited, panel, form, buttons,
+        require(runFunctionPanel(&window, &edited, panel, form, buttons,
                     [&] { return edited.updateBody(0, moved); }),
                 "il pannello accetta la modifica valida dell'operando");
         require(!edited.extrusions().at(2).error.isEmpty()

@@ -207,7 +207,7 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
         viewport->requestBlendPreview(selectedBase, selectedEdges, sizeBox->value(), currentChamfer(), hidden, currentSpec());
     };
     viewport->setPreviewCallback([previewLabel](const QString &error) {
-        previewLabel->setText(error.isEmpty() ? QStringLiteral("pronta (in ambra nella vista)") : QStringLiteral("non riuscita: ") + error);
+        setFunctionPreviewResult(previewLabel, error);
     });
     sizeBox->setKeyboardTracking(false);
     secondBox->setKeyboardTracking(false);
@@ -253,8 +253,8 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
         if (selectedBase < 0 || selectedEdges.isEmpty()) return QStringLiteral("Seleziona almeno uno spigolo nella vista.");
         return apply(selectedBase, selectedEdges, sizeBox->value(), currentChamfer(), currentSpec());
     };
-    if (pickInView && qobject_cast<QMainWindow *>(parent))
-        result.applied = runUntilAppliedModeless(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, commit);
+    if (pickInView)
+        result.applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, commit);
     else
         result.applied = runUntilApplied(dialog, form, buttons, commit);
     if (pickInView) {
@@ -351,8 +351,7 @@ bool scaleDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         picker.stop();
         return apply(current());
     };
-    if (auto *window = qobject_cast<QMainWindow *>(parent)) return runUntilAppliedModeless(window, viewport, dialog, form, buttons, run);
-    return runUntilApplied(dialog, form, buttons, run);
+    return runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, run);
 }
 
 bool patternDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
@@ -761,20 +760,16 @@ bool patternDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
     for (QSpinBox *box : {countBox, countBox2}) QObject::connect(box, &QSpinBox::valueChanged, &dialog, refresh);
     for (QDoubleSpinBox *box : {spacingBox, angleBox, spacingBox2}) QObject::connect(box, &QDoubleSpinBox::valueChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (bodyBox->currentIndex() < 0 || picker.waiting()) return setStatus(picker.hint(), true);
+    const auto commit = [&]() -> QString {
+        if (bodyBox->currentIndex() < 0 || picker.waiting()) return picker.hint();
         if (whatBox->currentIndex() == 1 && !ForgeCad::patternFeatureSupported(bodies.at(candidates.at(bodyBox->currentIndex()))))
-            return setStatus(QStringLiteral("Scegli una funzione da ripetere."), true);
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const QString error = apply(current());
-        QApplication::restoreOverrideCursor();
-        if (error.isEmpty()) dialog.accept();
-        else setStatus(error, true);
-    });
+            return QStringLiteral("Scegli una funzione da ripetere.");
+        return apply(current());
+    };
     QDockWidget *dock = window->findChild<QDockWidget *>(QStringLiteral("modelDock"));
     auto *tree = dock ? dynamic_cast<StoryboardTree *>(dock->widget()) : nullptr;
     const bool dockWasEnabled = dock && dock->isEnabled();
-    const bool accepted = runModeless(window, viewport, dialog, [&] {
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
         installPicker();
         if (tree) {
@@ -1052,30 +1047,20 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     distanceBox->onReturn = refresh;
     distance2Box->onReturn = refresh;
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+    const auto commit = [&]() -> QString {
         // Il valore scritto e non ancora confermato con Invio vale comunque.
         distanceBox->interpretText();
         distance2Box->interpretText();
         const ExtrusionObject d = current();
-        if (d.extrudeSides == 2 && !(d.distance2 > 1e-7)) {
-            setStatus(QStringLiteral("La distanza nel secondo verso deve essere positiva."), true);
-            return;
-        }
-        if (d.extent > 0 && d.extent < 4 && d.extentRef.kind < 0) {
-            setStatus(QStringLiteral("Scegli prima nella vista dove finisce l'estrusione."), true);
-            return;
-        }
-        if (d.mergeOperation != 0 && !d.mergeAuto && d.mergeBodies.isEmpty()) {
-            setStatus(QStringLiteral("Spunta almeno un solido (o scegli Automatico)."), true);
-            return;
-        }
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const QString error = apply(d);
-        QApplication::restoreOverrideCursor();
-        if (error.isEmpty()) dialog.accept();
-        else setStatus(error, true);
-    });
-    const bool accepted = runModeless(window, viewport, dialog, [&] {
+        if (d.extrudeSides == 2 && !(d.distance2 > 1e-7))
+            return QStringLiteral("La distanza nel secondo verso deve essere positiva.");
+        if (d.extent > 0 && d.extent < 4 && d.extentRef.kind < 0)
+            return QStringLiteral("Scegli prima nella vista dove finisce l'estrusione.");
+        if (d.mergeOperation != 0 && !d.mergeAuto && d.mergeBodies.isEmpty())
+            return QStringLiteral("Spunta almeno un solido (o scegli Automatico).");
+        return apply(d);
+    };
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
         installPicker();
         refresh();
@@ -1202,15 +1187,10 @@ bool transformDialog(QMainWindow *window, CadViewport *viewport, const QString &
     QObject::connect(copyBox, &QCheckBox::toggled, &dialog, refresh);
     for (QDoubleSpinBox *box : {dx, dy, dz, angleBox}) QObject::connect(box, &QDoubleSpinBox::valueChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (picker.waiting()) return setStatus(picker.hint(), true);
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const QString error = apply(current());
-        QApplication::restoreOverrideCursor();
-        if (error.isEmpty()) dialog.accept();
-        else setStatus(error, true);
-    });
-    const bool accepted = runModeless(window, viewport, dialog, [&] {
+    const auto commit = [&]() -> QString {
+        return picker.waiting() ? picker.hint() : apply(current());
+    };
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
         installPicker();
         if (replaced < 0 && !preselected) picker.start(true);
@@ -1453,12 +1433,11 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     QObject::connect(handBox, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(reverseBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (!faceValid) { setStatus(QStringLiteral("Seleziona prima una faccia cilindrica o conica."), true); return; }
-        QApplication::setOverrideCursor(Qt::WaitCursor); const QString error = apply(current()); QApplication::restoreOverrideCursor();
-        if (error.isEmpty()) dialog.accept(); else setStatus(error, true);
-    });
-    const bool accepted = runModeless(window, viewport, dialog, [&] {
+    const auto commit = [&]() -> QString {
+        if (!faceValid) return QStringLiteral("Seleziona prima una faccia cilindrica o conica.");
+        return apply(current());
+    };
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
         installPicker();
         readFace();
@@ -1680,7 +1659,7 @@ bool booleanDialog(QMainWindow *parent, CadViewport *viewport, const QString &ti
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
-    const bool accepted = runUntilAppliedModeless(parent, viewport, dialog, form, buttons, [&] {
+    const bool accepted = runFunctionPanel(parent, viewport, dialog, form, buttons, [&] {
         if (picking) {
             picking = 0;
             viewport->cancelReferencePick();
@@ -1820,14 +1799,17 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     QObject::connect(angle, &QDoubleSpinBox::valueChanged, &dialog, refresh);
     QObject::connect(reverse, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        viewport->cancelReferencePick(); picking = 0;
-        if (definition.offsetFaces.isEmpty()) { status->setText(QStringLiteral("Scegli almeno una faccia.")); refresh(); return; }
-        const QString error = apply(current());
-        if (error.isEmpty()) dialog.accept(); else status->setText(error);
-    });
+    const auto commit = [&]() -> QString {
+        viewport->cancelReferencePick();
+        picking = 0;
+        if (definition.offsetFaces.isEmpty()) {
+            refresh();
+            return QStringLiteral("Scegli almeno una faccia.");
+        }
+        return apply(current());
+    };
     QTimer::singleShot(0, &dialog, [&] { if (definition.offsetFaces.isEmpty()) beginPick(1); else refresh(); });
-    const bool accepted = runModeless(window, viewport, dialog);
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit);
     viewport->cancelReferencePick(); viewport->setReferencePickCallback(nullptr); viewport->setReferenceMarks({});
     return accepted;
 }
@@ -2031,9 +2013,7 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
         return apply(d);
     };
     // La finestra non e' modale: la vista si puo' ruotare per vedere il verso e l'asse si sceglie cliccandolo.
-    bool applied = false;
-    if (auto *window = qobject_cast<QMainWindow *>(parent)) applied = runUntilAppliedModeless(window, viewport, dialog, form, buttons, run);
-    else applied = runUntilApplied(dialog, form, buttons, run);
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, run);
     viewport->cancelReferencePick();
     viewport->setReferencePickCallback({});
     viewport->setReferenceMarks({});
@@ -2119,7 +2099,7 @@ bool primitiveDialog(QWidget *parent, PrimitiveParameters &parameters,
         for (int index = 0; index < sizes.size(); ++index) parameters.size[index] = sizes.at(index)->value();
     };
     if (apply)
-        return runUntilApplied(dialog, form, buttons, [&] {
+        return runFunctionPanel(qobject_cast<QMainWindow *>(parent), preview.viewport, dialog, form, buttons, [&] {
             read();
             return apply(parameters);
         });

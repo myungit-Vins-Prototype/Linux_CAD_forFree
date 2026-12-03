@@ -166,6 +166,7 @@ static void filletSelectionReviewRegressions(bool openGl) {
         view->loadDocument(before);
         const auto baseGeometry = view->extrusions_[0].forgeBody;
         const auto savedGeometry = edit ? view->extrusions_[1].forgeBody : ForgeBody{};
+        if (edit) view->extrusions_[0].display = {};
         QSemaphore entered, release;
         pool->start([&] { entered.release(); release.acquire(); });
         entered.acquire();
@@ -204,6 +205,9 @@ static void filletSelectionReviewRegressions(bool openGl) {
                 }
                 QTimer::singleShot(0, dialog, [&, dialog] {
                     hiddenWhilePending = dialog->isHidden() && view->previewPending();
+                    // Anche senza paint, la mesh completata mentre si attende
+                    // il worker non invalida il risultato della stessa generazione.
+                    if (edit) view->ensureBodyDisplay(0);
                     if (!released) { released = true; release.release(); }
                 });
                 auto *ok = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
@@ -307,11 +311,21 @@ static void filletCurrentStageRegression(bool openGl) {
     const int end = view->storyboardPosition();
     auto firstChanged = view->extrusions_.at(1);
     firstChanged.blendSize = 1.;
+    view->requestPreview(firstChanged, 1);
+    QElapsedTimer firstWait;
+    firstWait.start();
+    while (view->previewPending() && firstWait.elapsed() < 10000) QApplication::processEvents();
+    const auto firstPreview = view->preview_.geometry;
+    require(view->preview_.valid && firstPreview && !view->preview_.sceneResult
+            && !view->preview_.display.vertices.isEmpty(), "anteprima locale del primo raccordo");
     require(view->updateBody(1, firstChanged).isEmpty() && view->selection().index == 1
             && view->storyboardPosition() == end, "modifica il primo raccordo e lascia la maniglia in fondo");
+    require(view->extrusions_.at(1).forgeBody == firstPreview && !view->isBodyDrawn(1)
+            && view->extrusions_.at(1).display.quality == -1, "conferma riusa il B-rep e lascia senza mesh lo stadio nascosto");
     const auto secondAfter = view->extrusions_.at(2).forgeBody;
-    require(secondAfter && secondAfter != secondBefore && view->extrusions_.at(2).error.isEmpty(),
-            "il secondo raccordo e' il risultato rigenerato");
+    require(secondAfter && secondAfter != secondBefore && view->extrusions_.at(2).error.isEmpty()
+            && view->isBodyDrawn(2) && !view->extrusions_.at(2).display.vertices.isEmpty(),
+            "il raccordo dipendente viene rigenerato e lo stadio finale ha la mesh");
     require(view->beginEdgePick(false, true).isEmpty() && view->edgePickBody() == 2
             && view->isBodyVisibleInScene(2) && !view->isBodyVisibleInScene(1)
             && view->preview_.key.isEmpty(), "il nuovo comando apre una sola geometria, allo stadio attivo");

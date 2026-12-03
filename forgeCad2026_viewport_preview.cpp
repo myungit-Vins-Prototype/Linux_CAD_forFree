@@ -254,17 +254,36 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     preview_.resultDisplay = {};
     ++preview_.generation;
     const auto existing = existingPreviewResults(definition, index);
-    const bool ready = !existing.isEmpty() && std::all_of(existing.begin(), existing.end(), [&](const auto &body) {
+    const bool loft = definition.operation < 0 && definition.feature == BodyFeature::Loft;
+    const bool local = !existing.isEmpty() && ForgeCad::Gui::FeaturePreviewBuilder::localFeaturePreview(existing.first());
+    auto cachedLocal = local ? ForgeCad::Gui::FeaturePreviewBuilder::cachedLocalPreview(
+        existing.first(), extrusions_, tessellationQuality_, calculationAccuracy_) : std::nullopt;
+    const bool patchReady = cachedLocal && !cachedLocal->patch.vertices.isEmpty();
+    const bool ready = (!local || (cachedLocal && !patchReady)) && !existing.isEmpty() && std::all_of(existing.begin(), existing.end(), [&](const auto &body) {
+        // Il worker può aggiungere la griglia senza ricostruire il B-rep o la mesh.
         return body.display.quality == tessellationQuality_
-            && (!body.display.vertices.isEmpty() || !body.display.edges.isEmpty());
+            && (!body.display.vertices.isEmpty() || !body.display.edges.isEmpty())
+            && (!loft || !body.display.constructionCurves.isEmpty());
     });
-    if (ready) {
+    if (ready || patchReady) {
         preview_.geometry = existing.first().forgeBody;
-        preview_.display = existing.first().display;
+        preview_.display = patchReady ? std::move(cachedLocal->patch) : existing.first().display;
+        if (patchReady) {
+            preview_.retainedDisplay = std::move(cachedLocal->retained);
+            if (localMergePreview(definition)) {
+                const auto &targets = existing.first().mergeBodies;
+                if (definition.mergeOperation == 2) {
+                    preview_.replaced = targets;
+                    for (int target : targets) preview_.restored.remove(target);
+                } else {
+                    for (int target : targets) preview_.restored.insert(target);
+                }
+            }
+        }
         preview_.notice = existing.first().notice;
         for (int i = 1; i < existing.size(); ++i) preview_.additionalDisplays.append(existing.at(i).display);
         preview_.valid = true;
-        useExistingPreviewResults();
+        if (!patchReady) useExistingPreviewResults();
         previewDragVisible_ = false;
         refreshPreviewDragSource();
         if (previewTimer_) previewTimer_->stop();
@@ -403,8 +422,13 @@ bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QSt
         || body.suppressed || preview_.definition.suppressed || body.cachedGeometry
         || body.featureId != preview_.definition.featureId)) return false;
     if (!preview_.valid && preview_.error.isEmpty()) {
-        ScopedWork work(workCallback_, QStringLiteral("Completamento del calcolo dell'anteprima..."));
         const quint64 generation = preview_.generation;
+        // La conferma è esplicita: il ritardo usato durante l'editing non serve più.
+        if (previewTimer_ && previewTimer_->isActive()) {
+            previewTimer_->stop();
+            startPreviewJob();
+        }
+        ScopedWork work(workCallback_, QStringLiteral("Completamento dell'anteprima per la conferma…"));
         while (preview_.generation == generation && !preview_.valid && preview_.error.isEmpty())
             QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents | QEventLoop::ExcludeUserInputEvents, 50);
         if (preview_.generation != generation) return false;
@@ -442,13 +466,14 @@ bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QSt
     }
     body.forgeBody = preview_.geometry;
     body.solid = !preview_.geometry->isSheet();
-    body.display = preview_.resultDisplay.vertices.isEmpty() && preview_.resultDisplay.edges.isEmpty() ? preview_.display : preview_.resultDisplay;
-    // Raccordi ed estrusioni fuse/sottratte mostrano solo una patch locale.
-    // Alla conferma si completa la mesh, conservando lo stesso B-rep.
-    if (((body.operation < 0 && body.feature == BodyFeature::Blend)
-         || (localMergePreview(body) && body.mergeOperation != 0))
-        && preview_.resultDisplay.vertices.isEmpty() && preview_.resultDisplay.edges.isEmpty())
-        ForgeCad::tessellateGeometry(body, tessellationQuality_, body.display);
+    const bool completeDisplay = !preview_.resultDisplay.vertices.isEmpty() || !preview_.resultDisplay.edges.isEmpty();
+    const bool localDisplay = !preview_.sceneResult && ((body.operation < 0 && body.feature == BodyFeature::Blend)
+        || (localMergePreview(body) && body.mergeOperation != 0));
+    // La patch appartiene all'anteprima. La scena prepara la mesh solo dopo
+    // aver risolto quali stadi restano visibili nel modello aggiornato.
+    if (completeDisplay) body.display = preview_.resultDisplay;
+    else if (localDisplay) body.display = {};
+    else body.display = preview_.display;
     body.display.constructionCurves.clear();
     body.error.clear();
     body.buildDiagnostic = {};
@@ -501,8 +526,8 @@ QVector<ExtrusionObject> CadViewport::existingPreviewResults(const ExtrusionObje
 
 void CadViewport::useExistingPreviewResults() {
     preview_.sceneResult = true;
-    // L'intero risultato pronto sostituisce gli operandi: non occorre
-    // estrarre patch o curve U/V dalle superfici gia' visualizzate.
+    // L'intero risultato pronto sostituisce gli operandi, anche quando
+    // il renderer presenta il loft semitrasparente con le sue isoparametriche.
     const auto &existing = extrusions_.at(preview_.index);
     preview_.replaced = ForgeCad::hiddenOperands(existing, extrusions_);
     // I modificatori continuano lo stesso corpo logico: la scena nasconde
@@ -542,7 +567,7 @@ void CadViewport::startPreviewJob() {
     const ExtrusionObject &d = in.definition;
     QString invalid;
     // Operandi: i body e le curve del kernel sono immutabili, si condividono.
-    QVector<int> operands = ForgeCad::bodyOperands(d);
+    QVector<int> operands = ForgeCad::bodyOperands(in.reuse ? in.existingResults.first() : d);
     // La mappa collegata conserva il piano dell'appiattimento come
     // dipendenza indiretta: lo snapshot del worker deve contenerlo.
     if(d.operation<0&&d.feature==BodyFeature::SurfaceTools&&d.surfaceTool.mode==4&&
@@ -600,7 +625,7 @@ void CadViewport::startPreviewJob() {
     previewJobInputs_ = std::make_shared<const PreviewInputs>(std::move(in));
     const std::weak_ptr<const PreviewInputs> queuedInputs = previewJobInputs_;
     if (workCallback_) workCallback_(true, workText, true);
-    QThreadPool::globalInstance()->start([this, guard, generation, queuedInputs, reuse, probe, workText, cancellation] {
+    QThreadPool::globalInstance()->start([this, guard, generation, queuedInputs, probe, workText, cancellation] {
         ForgeCad::Kernel::CancellationScope cancellationScope(cancellation);
         BodyDisplay display;
         BodyDisplay retainedDisplay;
@@ -611,6 +636,7 @@ void CadViewport::startPreviewJob() {
         QString error, notice;
         ForgeCad::BuildDiagnostic diagnostic;
         bool ok = false;
+        bool sceneResult = false;
         QVector<int> merged;
         try {
             ForgeCad::Kernel::cancellationPoint();
@@ -618,7 +644,7 @@ void CadViewport::startPreviewJob() {
                 ForgeCad::Kernel::cancellationPoint();
                 ok = ForgeCad::Gui::FeaturePreviewBuilder::computePreview(
                     *inputs, display, retainedDisplay, resultDisplay, geometry, error, diagnostic,
-                    resolvedExtrusion, &merged, &notice, &additionalDisplays);
+                    resolvedExtrusion, &merged, &notice, &additionalDisplays, &sceneResult);
                 ForgeCad::Kernel::cancellationPoint();
             }
         } catch (const ForgeCad::Kernel::OperationCancelled &) {
@@ -629,7 +655,7 @@ void CadViewport::startPreviewJob() {
             error = QStringLiteral("errore imprevisto");
         }
         if (!ok && error.isEmpty()) error = QStringLiteral("costruzione non riuscita");
-        deliverResult(guard, [this, generation, ok, error, notice, probe, merged, workText, reuse,
+        deliverResult(guard, [this, generation, ok, error, notice, probe, merged, workText, sceneResult,
                                              diagnostic = std::move(diagnostic),
                                              additionalDisplays = std::move(additionalDisplays), geometry = std::move(geometry), display = std::move(display),
                                              resolvedExtrusion = std::move(resolvedExtrusion),
@@ -670,7 +696,7 @@ void CadViewport::startPreviewJob() {
                 preview_.retainedDisplay = std::move(retainedDisplay);
                 preview_.resultDisplay = std::move(resultDisplay);
                 preview_.additionalDisplays = std::move(additionalDisplays);
-                if (ok && reuse) useExistingPreviewResults();
+                if (ok && sceneResult) useExistingPreviewResults();
                 rememberPreview();
                 if (edgePicking_ && edgePickStatus_) edgePickStatus_(edgePickMessage());
                 if (previewCallback_) previewCallback_(previewError());

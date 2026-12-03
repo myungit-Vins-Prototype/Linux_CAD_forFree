@@ -58,6 +58,7 @@
 #include "forgeCad2026_ui_glass.h"
 #include "forgeCad2026_operation_illustration.h"
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include "toolbar_editor.h"
 #include <algorithm>
 #include <cmath>
@@ -253,7 +254,9 @@ void movePreviewMessageToFooter(QDialog &dialog, QFormLayout *form) {
     line->addWidget(preview, 1);
     delete taken.labelItem;
     delete taken.fieldItem;
-    root->insertWidget(qMax(0, root->count() - 1), note);
+    auto *applyError = dialog.findChild<QWidget *>(QStringLiteral("functionApplyError"));
+    const int error = applyError ? root->indexOf(applyError) : -1;
+    root->insertWidget(error >= 0 ? error : qMax(0, root->count() - 1), note);
 }
 
 // Indicatore esplicito: alcuni temi non disegnano CE_SizeGrip nei pannelli figli.
@@ -609,7 +612,16 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
         if (row >= 0) {
             const auto taken = form_->takeRow(row);
             delete taken.labelItem; delete taken.fieldItem;
-            static_cast<QVBoxLayout *>(layout())->addWidget(buttons);
+            auto *root = static_cast<QVBoxLayout *>(layout());
+            if (auto *error = findChild<QPlainTextEdit *>(QStringLiteral("functionApplyError"))) {
+                form_->getWidgetPosition(error, &row, &role);
+                if (row >= 0) {
+                    const auto errorRow = form_->takeRow(row);
+                    delete errorRow.labelItem; delete errorRow.fieldItem;
+                    root->addWidget(error);
+                }
+            }
+            root->addWidget(buttons);
         }
     }
     movePreviewMessageToFooter(*this, form_);
@@ -1172,20 +1184,27 @@ void connectFunctionApply(QDialog &dialog, QFormLayout *form, QDialogButtonBox *
     else
         form->addRow(errorLabel);
     QObject::disconnect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject, Qt::UniqueConnection);
     const QPointer<CadViewport> target(viewport);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
                      [&dialog, buttons, errorLabel, apply, hideWhileApplying, target] {
+        // Blocca conferme duplicate senza alterare lo stato di abilitazione
+        // impostato dalle verifiche sui riferimenti e sui parametri.
+        const QSignalBlocker applying(buttons);
+        errorLabel->hide();
         if (hideWhileApplying) {
-            buttons->setEnabled(false);
-            // Nascondere non emette finished: l'anteprima resta viva finche'
-            // apply ne ha acquisito il risultato, senza cancellare il worker.
+            dialog.setProperty("functionApplying", true);
+            // Nascondere non emette finished. Picker e anteprima restano
+            // acquisibili mentre si applica; il runner conserva il lock.
             dialog.hide();
         }
         const quint64 revision = target ? target->buildDiagnosticRevision() : 0;
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const QString error = apply();
-        QApplication::restoreOverrideCursor();
-        if (hideWhileApplying) buttons->setEnabled(true);
+        const QString error = [&] {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const auto restoreCursor = qScopeGuard([] { QApplication::restoreOverrideCursor(); });
+            return apply();
+        }();
+        if (hideWhileApplying) dialog.setProperty("functionApplying", false);
         if (error.isEmpty()) {
             dialog.accept();
             return;
@@ -1198,28 +1217,45 @@ void connectFunctionApply(QDialog &dialog, QFormLayout *form, QDialogButtonBox *
         if (!dynamic_cast<FunctionDialogPanel *>(&dialog)) dialog.adjustSize();
     });
 }
-}
 
-bool ForgeCad::Gui::runUntilApplied(QDialog &dialog, QFormLayout *form, QDialogButtonBox *buttons, const std::function<QString()> &apply, bool hideWhileApplying) {
-    connectFunctionApply(dialog, form, buttons, apply, hideWhileApplying);
-    if (!hideWhileApplying) return dialog.exec() == QDialog::Accepted;
-    // QDialog::exec termina anche con hide(): qui si attende invece finished,
-    // come nei pannelli incorporati, per poter riaprire dopo un errore reale.
+bool waitForPanel(QDialog &dialog, const std::function<void()> &onShown) {
     QEventLoop loop;
-    QObject::connect(&dialog, &QDialog::finished, &loop, &QEventLoop::quit);
-    dialog.setModal(true);
+    bool finished = false;
+    QObject::connect(&dialog, &QDialog::finished, &loop, [&] {
+        finished = true;
+        loop.quit();
+    });
     dialog.show();
-    loop.exec();
+    if (!finished && onShown) onShown();
+    if (!finished) loop.exec();
     return dialog.result() == QDialog::Accepted;
 }
+}
 
-bool runUntilAppliedModeless(QMainWindow *window, CadViewport *viewport, QDialog &dialog, QFormLayout *form, QDialogButtonBox *buttons,
-                                    const std::function<QString()> &apply, bool hideWhileApplying) {
-    connectFunctionApply(dialog, form, buttons, apply, hideWhileApplying, viewport);
+bool ForgeCad::Gui::runUntilApplied(QDialog &dialog, QFormLayout *form, QDialogButtonBox *buttons,
+                                   const std::function<QString()> &apply) {
+    connectFunctionApply(dialog, form, buttons, apply, false);
+    return dialog.exec() == QDialog::Accepted;
+}
+
+bool runFunctionPanel(QMainWindow *window, CadViewport *viewport, QDialog &dialog, QFormLayout *form,
+                      QDialogButtonBox *buttons, const std::function<QString()> &apply,
+                      const std::function<void()> &onShown) {
+    buttons->setObjectName(QStringLiteral("functionCommitButtons"));
+    if (auto *ok = buttons->button(QDialogButtonBox::Ok)) ok->setText(QStringLiteral("Conferma"));
+    if (auto *cancel = buttons->button(QDialogButtonBox::Cancel)) cancel->setText(QStringLiteral("Annulla"));
+    connectFunctionApply(dialog, form, buttons, apply, true, viewport);
     const QPointer<CadViewport> target(viewport);
-    const bool result = runModeless(window, viewport, dialog);
+    // exec() termina anche con hide(). Il runner termina solo con finished.
+    if (!window || !viewport) dialog.setModal(true);
+    const bool result = window && viewport ? runModeless(window, viewport, dialog, onShown)
+                                           : waitForPanel(dialog, onShown);
     if (target) target->clearPanelBuildFailure(&dialog);
     return result;
+}
+
+void setFunctionPreviewResult(FunctionMessage *message, const QString &error) {
+    message->setText(error.isEmpty() ? QStringLiteral("pronta (in ambra nella vista)") : QStringLiteral("non riuscita: ") + error);
 }
 
 PreviewScope::PreviewScope(CadViewport *target, QDialog &dialog, QFormLayout *form, int replacedIndex, QBoxLayout *outside )
@@ -1241,7 +1277,7 @@ PreviewScope::PreviewScope(CadViewport *target, QDialog &dialog, QFormLayout *fo
         movePreviewMessageToFooter(dialog, form);
     FunctionMessage *status = label;
     viewport->setPreviewCallback([status](const QString &error) {
-        status->setText(error.isEmpty() ? QStringLiteral("pronta (in ambra nella vista)") : QStringLiteral("non riuscita: ") + error);
+        setFunctionPreviewResult(status, error);
     });
 }
 
@@ -1685,19 +1721,8 @@ bool runModeless(QMainWindow *window, CadViewport *viewport, QDialog &dialog, co
     // anche quando il viewport riceve il focus per ruotare la vista.
     if (dialog.isWindow()) dialog.setWindowFlag(Qt::Tool, true);
     dialog.setModal(false);
-    QEventLoop loop;
-    bool finished = false;
-    // showEvent e l'inizializzazione possono confermare/annullare subito.
-    // Registrare finished prima di entrambi evita un'attesa senza eventi.
-    QObject::connect(&dialog, &QDialog::finished, &loop, [&] {
-        finished = true;
-        loop.quit();
-    });
     const WindowLock lock(window, viewport, &dialog);
-    dialog.show();
-    if (!finished && onShown) onShown();
-    if (!finished) loop.exec();
-    return dialog.result() == QDialog::Accepted;
+    return waitForPanel(dialog, onShown);
 }
 
 SketchViewUnlock::SketchViewUnlock(CadViewport *target) : viewport(target) { viewport->setSketchViewUnlocked(true); }

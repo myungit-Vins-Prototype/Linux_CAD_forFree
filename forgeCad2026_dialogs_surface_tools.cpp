@@ -803,7 +803,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     if (mode != 2)
         drag.setEnabled(false);
     else viewport->setPreviewCallback([&](const QString &error){
-        preview.label->setText(error.isEmpty()?QStringLiteral("pronta (in ambra nella vista)"):QStringLiteral("non riuscita: %1").arg(error));
+        setFunctionPreviewResult(preview.label, error);
         if(error.isEmpty()&&!viewport->previewNotice().isEmpty())continuityInfo->setText(poleSession.continuityText()+QStringLiteral("\n")+viewport->previewNotice());
     });
     QObject::connect(poleModel, &QAbstractItemModel::dataChanged, &dialog, [&](const QModelIndex &first,const QModelIndex &last) {
@@ -926,7 +926,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     refresh();
     if (mode == 0 && definition.blendEdges.isEmpty())
         beginExtensionPick(1);
-    const bool accepted = runUntilAppliedModeless(window, viewport, dialog, form, buttons, [&] {
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
         timer.stop();
         if (mode == 0 || mode==2) {
             extensionPick = 0;choosingFaces=false;

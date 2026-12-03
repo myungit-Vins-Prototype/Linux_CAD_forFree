@@ -328,7 +328,7 @@ bool helixDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     }
     form->addRow(buttons);
     refresh();
-    return runUntilAppliedModeless(window, viewport, dialog, form, buttons, [&] { return apply(currentDefinition()); }, false);
+    return runFunctionPanel(window, viewport, dialog, form, buttons, [&] { return apply(currentDefinition()); });
 }
 
 bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
@@ -515,14 +515,15 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     QObject::connect(onCurveBox, &QCheckBox::toggled, &dialog, [&](bool on) { d.onCurve = on; refresh(); });
     QObject::connect(flipBox, &QCheckBox::toggled, &dialog, [&](bool on) { d.flip = on; refresh(); });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        for (int k = 0; k < roles().size(); ++k)
-            if (d.refs.at(k).kind < 0) return pick(k);
-        const QString error = apply(definition);
-        if (error.isEmpty()) dialog.accept();
-        else setStatus(error, true);
-    });
-    const bool accepted = runModeless(window, viewport, dialog, [&] {
+    const auto commit = [&]() -> QString {
+        for (int k = 0; k < roles().size(); ++k) {
+            if (d.refs.at(k).kind >= 0) continue;
+            pick(k);
+            return QStringLiteral("Completa la scelta dei riferimenti del piano.");
+        }
+        return apply(definition);
+    };
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         installPicker();
         fitRefs();
         pickMissing();
@@ -762,7 +763,7 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     refresh();
-    const bool applied = runUntilApplied(dialog, form, buttons, [&] { return viewport->applySketchPattern(current(), excluded); });
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] { return viewport->applySketchPattern(current(), excluded); });
     viewport->clearSketchPatternPreview();
     return applied;
 }
@@ -839,7 +840,7 @@ bool sketchOffsetDialog(QWidget *parent, CadViewport *viewport) {
     viewport->setDrawingTool(DrawingTool::Select);
     viewport->setSketchOffsetSelectionCallback(refresh);
     refresh();
-    const bool applied = runUntilAppliedModeless(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] {
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] {
         const ForgeCad::SketchOffset offset = current();
         const QString error = viewport->applySketchOffset(offset);
         if (error.isEmpty()) last = offset;
@@ -960,7 +961,7 @@ bool sketchMoveDialog(QWidget *parent, CadViewport *viewport) {
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     refresh();
-    const bool applied = runUntilApplied(dialog, form, buttons, [&] {
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] {
         for (QDoubleSpinBox *box : {dx, dy, angleBox, cx, cy}) box->interpretText();
         const ForgeCad::SketchMove move = current();
         const QString error = viewport->applySketchMove(move);
@@ -1357,7 +1358,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     viewport->setSpatialEditHistory([&]{undo->click();},[&]{redo->click();});
     syncBridgeModes();
     refresh();draw->setChecked(bridge() == nullptr);
-    const bool accepted=runUntilAppliedModeless(window,viewport,dialog,form,buttons,[&]{
+    const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&]{
         QString error;
         ForgeCad::buildSpatialSketch(p, &error, owner, viewport->sketches(), viewport->extrusions());
         if (!error.isEmpty()) return error;
@@ -1475,7 +1476,7 @@ bool extractedCurveDialog(QMainWindow *window, CadViewport *viewport, const QStr
     QObject::connect(cutBox,&QComboBox::currentIndexChanged,&dialog,[&](int index){if(index>=0)p.cutHint=cutBox->itemData(index).toDouble();refresh();});
     if(p.source.kind<0)QTimer::singleShot(0,&dialog,[&]{startPick(1);});
     updateCuts();
-    const bool accepted=runUntilAppliedModeless(window,viewport,dialog,form,buttons,[&]{
+    const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&]{
         if(p.source.kind<0)return QStringLiteral("Scegli il bordo o la curva sorgente.");
         if(p.trimmed && p.tool.kind<0)return QStringLiteral("Scegli il segmento di taglio.");
         return apply(definition);

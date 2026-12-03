@@ -968,28 +968,23 @@ void volumeStructureDialog(QMainWindow *parent, CadViewport *viewport, int editI
         status->setText(QStringLiteral("Calcolo e verifica del solido…"));
         worker->start();
     });
-    QObject::connect(confirm, &QPushButton::clicked, &dialog, [&] {
-        if (showingSaved) {
-            dialog.accept();
-            return;
-        }
-        if (!requested || !trial || !trial->body) return;
+    const auto commit = [&]() -> QString {
+        if (showingSaved) return {};
+        if (!requested || !trial || !trial->body)
+            return QStringLiteral("Calcola il risultato prima di confermare.");
         const auto &definition = requested->definition;
         const int source = definition.firstBody;
         if (source >= viewport->extrusions().size() || viewport->extrusions().at(source).forgeBody != requested->source) {
-            status->setText(QStringLiteral("Il solido di partenza è cambiato. Riapri il comando."));
             confirm->setEnabled(false);
             run->setEnabled(false);
-            return;
+            return QStringLiteral("Il solido di partenza è cambiato. Riapri il comando.");
         }
         viewport->stageVolumeStructureResult(definition, trial->body, trial->display, editIndex);
         const QString error = editing ? viewport->updateBody(editIndex, definition) : viewport->createBody(definition);
         viewport->closeFunctionPreview();
-        if (error.isEmpty()) dialog.accept();
-        else status->setText(error);
-    });
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    runModeless(parent, viewport, dialog, [&] {
+        return error;
+    };
+    runFunctionPanel(parent, viewport, dialog, form, buttons, commit, [&] {
         showModeFields();
         updateZone(editing);
     });

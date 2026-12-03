@@ -27,10 +27,18 @@ public:
     };
     static QString previewKey(const ExtrusionObject &d, int index);
     static bool localMergePreview(const ExtrusionObject &body);
+    struct LocalDisplay {
+        BodyDisplay patch;
+        BodyDisplay retained;
+    };
+    static bool localFeaturePreview(const ExtrusionObject &body);
+    static std::optional<LocalDisplay> cachedLocalPreview(const ExtrusionObject &feature,
+        const QVector<ExtrusionObject> &bodies, int quality, double accuracy);
     static bool computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
                                BodyDisplay &resultDisplay, ForgeBody &geometry, QString &error, BuildDiagnostic &diagnostic,
                                std::optional<ResolvedExtrusion> &resolvedExtrusion, QVector<int> *merged = nullptr,
-                               QString *notice = nullptr, QVector<BodyDisplay> *additionalDisplays = nullptr);
+                               QString *notice = nullptr, QVector<BodyDisplay> *additionalDisplays = nullptr,
+                               bool *sceneResult = nullptr);
 };
 }
 #endif

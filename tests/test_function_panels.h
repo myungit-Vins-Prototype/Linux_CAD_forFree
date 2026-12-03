@@ -1,5 +1,6 @@
 #include <QStyleHints>
 #include <QStyleOptionButton>
+#include <QToolButton>
 
 static void functionPanelsReview() {
     using namespace ForgeCad;
@@ -151,12 +152,12 @@ static void functionPanelsReview() {
         buttons->button(QDialogButtonBox::Ok)->click();QApplication::processEvents();
         auto *text=dialog.findChild<QPlainTextEdit *>("functionApplyError");
         if(text){
-            auto *scroll=dialog.findChild<QScrollArea *>("functionDialogScroll");scroll->ensureWidgetVisible(text);QApplication::processEvents();
+            auto *scroll=dialog.findChild<QScrollArea *>("functionDialogScroll");QApplication::processEvents();
             const auto complete=text->toPlainText();text->selectAll();
             diagnosticOk=text->isReadOnly()&&text->lineWrapMode()==QPlainTextEdit::NoWrap&&complete.startsWith(message)
                 &&text->horizontalScrollBar()->maximum()>0&&text->verticalScrollBar()->maximum()>0
                 &&text->textCursor().selectedText().replace(QChar::ParagraphSeparator,'\n')==complete
-                &&dialog.size()==before&&buttons->isVisibleTo(&dialog)
+                &&scroll&&!scroll->isAncestorOf(text)&&dialog.size()==before&&buttons->isVisibleTo(&dialog)
                 &&dialog.rect().contains(QRect(buttons->mapTo(&dialog,QPoint()),buttons->size()));
             if(QGuiApplication::platformName()==QStringLiteral("offscreen")){text->copy();diagnosticOk=diagnosticOk&&QApplication::clipboard()->text()==complete;}
             text->setPlainText(QStringLiteral("Errore breve"));QApplication::processEvents();diagnosticOk=diagnosticOk&&dialog.size()==before;
@@ -346,6 +347,7 @@ static void functionPanelsReview() {
     }
     previewConsistencyReview();
     functionPanelsLifecycleReview();
+    functionPanelConfirmationReview();
     require(!timedOut, "pannelli completati senza intervento del watchdog");
 }
 
@@ -458,6 +460,121 @@ static void functionPanelsLifecycleReview() {
  QTimer::singleShot(0,&a,[&]{FunctionDialogPanel nested(&a,false);QTimer::singleShot(0,&nested,&QDialog::reject);check(!runModeless(&a,va,nested)&&va->interactionLocked(),"same workspace nesting preserves outer lock");pa.reject();});
  check(!runModeless(&a,va,pa)&&!va->interactionLocked(),"same workspace nested runner restores lock");
  }
+}
+
+static void functionPanelConfirmationReview() {
+    PdfWindow window;
+    window.resize(1360, 900);
+    window.show();
+    QApplication::processEvents();
+    auto *view = window.findChild<CadViewport *>();
+    auto *ribbon = window.findChild<QWidget *>(QStringLiteral("experimentalRibbon"));
+    auto *ribbonOk = ribbon ? ribbon->findChild<QToolButton *>(QStringLiteral("ribbonDensity")) : nullptr;
+    auto *ribbonCancel = ribbon ? ribbon->findChild<QToolButton *>(QStringLiteral("ribbonCancelFunction")) : nullptr;
+    require(view && ribbonOk && ribbonCancel, "pannello, ribbon e viewport di produzione");
+
+    DocumentState document;
+    for (double z : {0., 5.}) {
+        SketchObject profile;
+        profile.name = QStringLiteral("Profilo");
+        profile.customFrame = true;
+        profile.frame.origin[2] = z;
+        profile.segments = {{{2, 2}, {4, 2}}, {{4, 2}, {4, 4}}, {{4, 4}, {2, 4}}, {{2, 4}, {2, 2}}};
+        document.sketches.append(profile);
+    }
+    for (int scenario : {0, 1, 2}) {
+        const bool loft = scenario == 1;
+        const bool cancel = scenario == 2;
+        view->loadDocument(document);
+        ExtrusionObject definition;
+        definition.feature = loft ? BodyFeature::Loft : BodyFeature::Extrusion;
+        definition.sketchIndex = loft ? -1 : 0;
+        definition.loftSketches = loft ? QVector<int>{0, 1} : QVector<int>{};
+        definition.distance = 4;
+        QPointer<QDialog> panel;
+        QPushButton *ok = nullptr;
+        ForgeCad::ForgeBody ready;
+        std::exception_ptr failure;
+        int applies = 0, finished = 0;
+        bool checked = false;
+        const auto commit = [&](const ExtrusionObject &current) -> QString {
+            ++applies;
+            require(panel && panel->isHidden() && panel->property("functionApplying").toBool()
+                        && view->interactionLocked() && ok->isEnabled()
+                        && ribbonOk->text() == QStringLiteral("In corso…")
+                        && !ribbonOk->isEnabled() && !ribbonCancel->isEnabled(),
+                    "la conferma conserva il contesto ma impedisce un secondo comando");
+            require(view->preview_.geometry == ready && view->preview_.valid,
+                    "la chiusura temporanea conserva la geometria pronta");
+            if (applies == 1) {
+                ok->click();
+                require(applies == 1, "Conferma non rientra mentre applica");
+                return QStringLiteral("Verifica del recupero dopo errore");
+            }
+            return loft ? view->createBody(current) : view->createExtrusion(current, QStringLiteral("Estrusione"));
+        };
+        QTimer poll;
+        poll.setInterval(10);
+        QObject::connect(&poll, &QTimer::timeout, &window, [&] {
+            auto *buttons = window.findChild<QDialogButtonBox *>(QStringLiteral("functionCommitButtons"));
+            if (!buttons || !view->preview_.valid) return;
+            poll.stop();
+            for (auto *parent = buttons->parentWidget(); parent && !panel; parent = parent->parentWidget())
+                panel = qobject_cast<QDialog *>(parent);
+            try {
+                require(panel && panel->isVisible(), "pannello di lavorazione reale aperto");
+                ok = buttons->button(QDialogButtonBox::Ok);
+                auto *error = panel->findChild<QPlainTextEdit *>(QStringLiteral("functionApplyError"));
+                auto *preview = panel->findChild<QPlainTextEdit *>(QStringLiteral("functionPreviewMessage"));
+                auto *scroll = panel->findChild<QScrollArea *>();
+                require(ok && ok->text() == QStringLiteral("Conferma") && error && preview && scroll
+                            && !scroll->isAncestorOf(error) && !scroll->isAncestorOf(preview)
+                            && !scroll->isAncestorOf(buttons) && preview->toPlainText().contains(QStringLiteral("pronta")),
+                        "stato anteprima, errore e azioni nel footer fisso");
+                QObject::connect(panel, &QDialog::finished, panel, [&](int) { ++finished; });
+                ready = view->preview_.geometry;
+                if (cancel) {
+                    ribbonCancel->click();
+                } else {
+                    if (loft) ok->click();
+                    else ribbonOk->click();
+                    require(panel->isVisible() && applies == 1 && finished == 0 && error->isVisible()
+                                && error->toPlainText().contains(QStringLiteral("recupero dopo errore"))
+                                && ribbonOk->text() == QStringLiteral("Conferma") && ribbonOk->isEnabled()
+                                && view->extrusions().isEmpty(),
+                            "un errore riapre gli stessi controlli e restituisce il comando al ribbon");
+                    if (loft) ribbonOk->click();
+                    else ok->click();
+                }
+                checked = true;
+            } catch (...) {
+                failure = std::current_exception();
+                if (panel) panel->reject();
+            }
+        });
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        QObject::connect(&watchdog, &QTimer::timeout, &window, [&] {
+            for (auto *opened : window.findChildren<QDialog *>()) if (opened->isVisible()) opened->reject();
+        });
+        watchdog.start(8000);
+        poll.start();
+        const bool accepted = loft ? loftDialog(&window, view, QStringLiteral("Loft"), -1, definition, commit)
+                                   : extrusionDialog(&window, view, QStringLiteral("Estrusione"), -1, definition, commit);
+        if (failure) std::rethrow_exception(failure);
+        require(checked && accepted == !cancel && finished == 1 && applies == (cancel ? 0 : 2)
+                    && !view->interactionLocked() && !view->preview_.valid && view->preview_.key.isEmpty(),
+                "chiusura definitiva sblocca il documento e pulisce l'anteprima");
+        if (cancel) {
+            require(view->extrusions().isEmpty(), "Annulla dal ribbon conserva la geometria");
+        } else {
+            require(view->extrusions().size() == 1 && view->extrusions().front().forgeBody == ready,
+                    "pannello e ribbon confermano la geometria già calcolata");
+            view->undo();
+            require(view->extrusions().isEmpty(), "una sola voce Undo per la conferma riuscita");
+        }
+    }
+    std::cout << "PASS workflow pannelli: footer, ribbon, errore, retry, annullamento e Undo\n";
 }
 
 static void previewPickerContextReview() {

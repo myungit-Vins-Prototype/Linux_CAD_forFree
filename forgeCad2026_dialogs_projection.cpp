@@ -98,7 +98,7 @@ bool projectionDialog(QMainWindow *window, CadViewport *viewport, const QString 
     form->addRow(buttons);
     PreviewScope scope(viewport, dialog, form, replaced);
     viewport->setPreviewCallback([preview = scope.label, result, viewport](const QString &error) {
-        preview->setText(error.isEmpty() ? QStringLiteral("pronta (in ambra nella vista)") : QStringLiteral("non riuscita: ") + error);
+        setFunctionPreviewResult(preview, error);
         result->setText(error.isEmpty() ? viewport->previewNotice() : QString());
     });
     const auto refill = [&](int group, const QVector<GeometryRef> &selected) {
@@ -192,13 +192,12 @@ bool projectionDialog(QMainWindow *window, CadViewport *viewport, const QString 
     QObject::connect(sketchBox, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(reverse, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        const QString error = apply(current());
-        if (error.isEmpty()) dialog.accept(); else status->setText(error);
-    });
+    const auto commit = [&]() -> QString {
+        return apply(current());
+    };
     QObject::connect(&dialog, &QDialog::finished, viewport, [viewport] {
         viewport->cancelReferencePick(); viewport->setReferencePickCallback({}); viewport->setReferenceMarks({});
     });
     QTimer::singleShot(0, &dialog, refresh);
-    return runModeless(window, viewport, dialog);
+    return runFunctionPanel(window, viewport, dialog, form, buttons, commit);
 }

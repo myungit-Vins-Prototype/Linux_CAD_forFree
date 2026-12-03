@@ -174,7 +174,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     {
         FunctionMessage *previewLabel = scope.label;
         viewport->setPreviewCallback([previewLabel, projectResult, viewport](const QString &error) {
-            previewLabel->setText(error.isEmpty() ? QStringLiteral("pronta (in ambra nella vista)") : QStringLiteral("non riuscita: ") + error);
+            setFunctionPreviewResult(previewLabel, error);
             projectResult->setText(error.isEmpty() ? viewport->previewNotice() : QString());
         });
     }
@@ -706,9 +706,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         const QString error = viewport->previewError();
         return error.isEmpty() ? apply(current()) : error;
     };
-    bool applied = false;
-    if (auto *window = qobject_cast<QMainWindow *>(parent)) applied = runUntilAppliedModeless(window, viewport, dialog, form, buttons, run);
-    else applied = runUntilApplied(dialog, form, buttons, run);
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, run);
     viewport->setTrimPartPickCallback({}, {}, {});
     viewport->setPickBodies({});
     viewport->cancelReferencePick();

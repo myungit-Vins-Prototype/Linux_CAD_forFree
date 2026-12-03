@@ -301,6 +301,10 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
             });
         });
         if (self->tessellationQuality_!=quality) return;
+        // Pubblicare le mesh stacca il vettore condiviso con la cache,
+        // anche quando il documento geometrico è ancora lo stesso.
+        const bool currentPreviewBodies = self->previewCacheContextValid_
+            && self->previewCacheBodies_.constData() == self->extrusions_.constData();
         // La base di una ripetizione ha indice minore: pubblicarla per prima.
         for (std::size_t k=0;k<count;++k) {
             auto &item=pending[offset+k];
@@ -311,6 +315,7 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
             self->extrusions_[item.index].display=std::move(item.display);
             ForgeCad::configurePatternInstances(self->extrusions_[item.index],item.index,self->sketches_,self->extrusions_);
         }
+        if (currentPreviewBodies) self->previewCacheBodies_ = self->extrusions_;
     }
     if (qEnvironmentVariableIsSet("FORGECAD_PROFILE"))
         std::fprintf(stderr,"PROFILO mesh richieste: %zu corpi, %u worker, %lld ms\n",pending.size(),cores,static_cast<long long>(timer.elapsed()));
@@ -1446,9 +1451,8 @@ QString CadViewport::createBlend(int baseIndex, const QVector<EdgePoint> &edges,
     blend.blendBaseFeature = extrusions_.at(baseIndex).featureId;
     blend.chamferSpec = spec;
     // La stessa definizione e' gia' stata costruita dall'anteprima: il
-    // B-rep immutabile si promuove direttamente. Durante l'anteprima si
-    // tassella soltanto la patch locale; la mesh completa si prepara una
-    // sola volta, quando l'utente conferma.
+    // B-rep immutabile si promuove direttamente. L'anteprima usa la
+    // patch locale; documentChanged prepara la mesh dello stadio visibile.
     QString previewError;
     if (takePreviewResult(blend, -1, &previewError)) {
         if (!previewError.isEmpty()) return previewError;
@@ -2259,8 +2263,11 @@ void CadViewport::rebuildParallel(const QVector<int> &indices,
                          const std::function<void(int, const QString &)> &advanced ) {
     if (indices.isEmpty()) return;
     historyBuildFeedbackPending_ = true;
-    DeferredWork work(this, indices.size() > 1 ? QStringLiteral("Rigenerazione di %1 corpi...").arg(indices.size())
-                                               : QStringLiteral("Rigenerazione del corpo..."));
+    const QString &first = extrusions_.at(indices.first()).name;
+    const QString &last = extrusions_.at(indices.last()).name;
+    DeferredWork work(this, indices.size() > 1
+        ? QStringLiteral("Rigenerazione di %1 lavorazioni (%2 → %3)…").arg(indices.size()).arg(first, last)
+        : QStringLiteral("Rigenerazione di %1…").arg(first));
     if (indices.size() <= 1) {
         for (int index : indices) {
             auto result=extrusions_.at(index);

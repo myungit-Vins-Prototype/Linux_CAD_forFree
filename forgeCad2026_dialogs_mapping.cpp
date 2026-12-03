@@ -129,7 +129,7 @@ bool fillPatternDialog(QMainWindow *window,CadViewport *view,const QString &titl
         view->setReferenceMarks({});
     };
     QObject::connect(&dialog, &QDialog::finished, &dialog, cleanup);
-    refresh();const bool applied=runUntilAppliedModeless(window,view,dialog,form,buttons,[&]{if(choosing||picker.active())return QStringLiteral("Termina la scelta dei riferimenti.");auto d=current();d.patternComponent=0;return apply(d);});
+    refresh();const bool applied=runFunctionPanel(window,view,dialog,form,buttons,[&]{if(choosing||picker.active())return QStringLiteral("Termina la scelta dei riferimenti.");auto d=current();d.patternComponent=0;return apply(d);});
     cleanup();return applied;
 }
 bool surfaceMappingDialog(QMainWindow *window,CadViewport *view,const QString &title,int replaced,const ExtrusionObject &initial,
@@ -224,7 +224,7 @@ bool surfaceMappingDialog(QMainWindow *window,CadViewport *view,const QString &t
     auto *result=new FunctionMessage(&dialog);result->setObjectName("mappingResult");form->addRow(QStringLiteral("Esito:"),result);
     PreviewScope scope(view,dialog,form,replaced);
     view->setPreviewCallback([view,result,label=scope.label](const QString &error) {
-        label->setText(error.isEmpty()?QStringLiteral("pronta (in ambra nella vista)"):QStringLiteral("non riuscita: ")+error);
+        setFunctionPreviewResult(label, error);
         result->setText(error.isEmpty()?view->previewNotice():QString());
     });
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);form->addRow(buttons);
@@ -493,6 +493,6 @@ bool surfaceMappingDialog(QMainWindow *window,CadViewport *view,const QString &t
         view->setReferenceMarks({});
     };
     QObject::connect(&dialog, &QDialog::finished, &dialog, cleanup);
-    refresh();const bool applied=runUntilAppliedModeless(window,view,dialog,form,buttons,[&]{if(choosing||picker.active())return QStringLiteral("Termina la scelta dei riferimenti.");return apply(current());});
+    refresh();const bool applied=runFunctionPanel(window,view,dialog,form,buttons,[&]{if(choosing||picker.active())return QStringLiteral("Termina la scelta dei riferimenti.");return apply(current());});
     cleanup();return applied;
 }
