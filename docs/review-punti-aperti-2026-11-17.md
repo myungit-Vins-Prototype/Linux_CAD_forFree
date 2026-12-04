@@ -1,6 +1,20 @@
 # Punti ancora aperti della review — 17 novembre 2026
 
-## Stato al 3 dicembre 2026
+## Stato al 4 dicembre 2026
+
+**Regressioni CI del 3 dicembre.** Il Loft G1 e il giunto
+booleano che fallivano su Linux e macOS passano nelle prove
+locali. [Diagnosi e verifiche](#regressioni-ci-su-loft-e-giunto-booleano).
+
+**K10.6, sezioni senza corrispondenza proiettiva.** Il Wrap
+restringe l’intersezione con una sezione monotona anche quando i
+parametri proiettati delle due tracce non possono essere allineati.
+[Venti configurazioni](#k106--sezioni-senza-corrispondenza-proiettiva).
+
+**K10.6, attraversamenti multipli della stessa sezione.** Il Wrap
+verifica che il punto testimone resti fuori dal rifilo confrontato
+anche quando la sezione mediana lo attraversa più volte.
+[Dieci configurazioni](#k106--attraversamenti-multipli-della-stessa-sezione).
 
 **K10.6, riparametrizzazione proiettiva e sezioni uniche.** Il Wrap
 allinea una proiezione comune e distingue i rifili anche quando
@@ -3121,6 +3135,139 @@ architetturale locale è aggiornata e verificata.
 Restano aperte le proiezioni con più attraversamenti alla sezione
 esaminata, le riparametrizzazioni non proiettive e i rifili sopra
 il grado dodici.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### K10.6 — Attraversamenti multipli della stessa sezione
+
+Quando la proiezione comune è verificata con prodotti incrociati,
+il residuo della coordinata proiettata è esattamente nullo nel
+punto a metà del parametro. Per escludere un incontro con il
+punto testimone, il certificatore suddivide qui i residui omogenei
+delle due coordinate, conserva lo zero dimostrato e usa i limiti
+Bernstein sulle due metà. Verifica tutto l’intervallo del rifilo,
+compresi gli altri attraversamenti. Il limite resta di dodici
+suddivisioni, inclusa quella iniziale.
+
+La sezione mediana delle spline di disturbo ha almeno tre
+attraversamenti. Tutti i casi condividono la proiezione tramite
+una riparametrizzazione di Möbius, con variazioni trasversali
+separate a partire da 2⁻⁴⁰ mm nei poli. La giunzione valida è
+inconcludente in cinque configurazioni prima della modifica.
+Dopo la modifica tutte e cinque passano in entrambi gli ordini
+degli appoggi e le cinque varianti con fessura restano escluse
+dal certificato di copertura.
+
+| Grado della giunzione | Base della giunzione | Appoggi aggiuntivi |
+| --- | --- | ---: |
+| 9 | Polinomiale | 28 |
+| 10 | Razionale | 30 |
+| 11 | Polinomiale con nodo semplice | 32 |
+| 12 | Razionale | 34 |
+| 12 | Polinomiale con nodo semplice | 35 |
+
+Il Wrap pubblico emette una faccia valida nel caso razionale di
+grado dodici. Una prova diretta su una cubica con tre radici esatte
+conserva i tre contatti e respinge un punto separato di 2⁻⁴⁰ mm.
+Passano sei suite del kernel in Linux Release, con 252/252 casi
+nel runner globale. AddressSanitizer, LeakSanitizer e UBSan
+passano sul certificatore modificato nella suite Wrap e nella
+prova diretta. Mappa architetturale aggiornata e verificata.
+
+Restano inconcludenti le sezioni dove i limiti
+Bernstein non separano il punto entro il budget, le proiezioni
+senza corrispondenza proiettiva provata e i rifili oltre il grado 12.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+### Regressioni CI su Loft e giunto booleano
+
+La CI del commit `b7b9c88` compila su Linux e macOS. Falliscono
+`forgekernel_boolean_seam_tests` e l’unico caso del runner OCCT
+`LoftG1SingleUlpSpanKeepsDistinctCollocationPoints` su entrambe le
+piattaforme. I due fallimenti sono riprodotti in Linux Release.
+[Run GitHub Actions 47200580696](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/47200580696).
+
+La lunghezza d’arco del Loft ora integra una campata B-spline
+nativa indivisibile come Bézier sul dominio unitario. Curva,
+pesi e tolleranza assoluta sono conservati. La cache del Loft
+usa la stessa routine. La nuova regressione include un quarto
+di cerchio razionale con estremi adiacenti e verifica anche la
+restrizione 3D e il riuso della cache. La quadratura generica
+continua a rifiutare i pannelli indivisibili fuori budget.
+
+Sul giunto booleano, le derivate polinomiali U/V sono centrate
+sulla colonna o sulla riga nella direzione differenziata. Le
+isolinee polinomiali mantengono il peso omogeneo esatto uno e
+la sua derivata nulla. Così la variazione trasversale non
+contamina la derivata sulle campate strette. La prova analitica
+verifica la derivata nei due assi e il percorso a U fisso.
+
+Al nodo singolare, se la normale lascia una proiezione nulla
+della tangente, la booleana ricava il piano tangente dalla
+stessa faccia sul lato interno del tratto uscente. Se un taglio
+lascia una campata indivisibile sul bordo, la massa ripartisce
+l’errore relativo sull’intera fin e conserva il controllo sulle
+sole componenti di area e massa. Il test di giunzione originario
+conferma chiusura, massa, mesh, STEP, genealogia, entrambi gli
+ordini degli operandi e riproducibilità in parallelo.
+
+In Linux Release passano cinque suite mirate e tutti i 494 casi
+nel runner del kernel con OCCT. Il gruppo Loft supera 44 casi,
+la lunghezza d’arco 10, le isolinee 5 e la quadratura 32.
+Clang con AddressSanitizer, LeakSanitizer e UBSan conferma la
+cucitura, la lunghezza d’arco, le isolinee e la quadratura, con
+cinque moduli del kernel strumentati. Mappa architetturale
+aggiornata e verificata.
+
+Il checkpoint successivo a `b7b9c88` raccoglie queste correzioni
+su `main`. I rifili K10.6 con derivata a segno incerto restano
+il punto di ripresa della revisione.
+
+### K10.6 — Sezioni senza corrispondenza proiettiva
+
+Dopo il limite di dodici suddivisioni, se i segni agli estremi
+e l’inviluppo Bernstein della derivata provano un unico zero
+di un residuo omogeneo, il certificatore restringe il suo parametro
+con Newton intervallare. Ogni contrazione segue dal teorema del
+valor medio e usa limiti esterni per il valore e la derivata.
+Fino a otto iterazioni per coordinata verificano se il residuo
+trasversale esclude lo zero sull’intero intervallo del contatto.
+
+Gli appoggi aggiuntivi hanno gli stessi estremi e derivate
+proiettate che determinano la sola riparametrizzazione di Möbius
+candidata. Dopo aver annullato quella riparametrizzazione, un polo
+interno oppure un peso interno differiscono. I poli trasversali
+variano a partire da 2⁻⁴⁰ mm. Le due serie usano la stessa matrice
+per la giunzione valida e per la variante con fessura.
+
+| Grado della giunzione | Base della giunzione | Appoggi aggiuntivi per serie |
+| --- | --- | ---: |
+| 9 | Polinomiale | 28 |
+| 10 | Razionale | 30 |
+| 11 | Polinomiale con nodo semplice | 32 |
+| 12 | Razionale | 34 |
+| 12 | Polinomiale con nodo semplice | 35 |
+
+Le dieci giunzioni valide sono inconcludenti prima della modifica
+ed entrambe le selezioni passano dopo. Le dieci varianti con
+fessura restano escluse dalla certificazione di copertura. Il
+Wrap pubblico emette una faccia valida nei due casi razionali di
+grado dodici. Un confronto con frazioni esatte conferma che la
+corrispondenza imposta dalle derivate non allinea le proiezioni.
+
+Passano sei suite del kernel in Linux Release, con 252/252 casi
+nel runner globale. AddressSanitizer, LeakSanitizer e UBSan
+passano sul certificatore modificato nella suite Wrap. Una prova
+diretta conserva il contatto esatto a parametro 1/3 ed esclude due
+punti separati trasversalmente di 2⁻⁴⁰ mm, con verifica anche a
+parametro inverso. Mappa architetturale aggiornata e verificata.
+
+Restano aperte le proiezioni con derivata a segno incerto nelle
+ultime campate, le sezioni che non si contraggono entro il limite
+e i rifili oltre il grado 12.
 
 [Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
 [Regressioni](../kernel/tests/test_surface_mapping.cpp).

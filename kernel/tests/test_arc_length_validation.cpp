@@ -308,3 +308,20 @@ FK_TEST(ArcLengthDuplicateBreakpointDoesNotRejectIndivisibleSpan) {
     catch (const std::domain_error &) { cacheRejected = true; }
     FK_CHECK(directRejected && cacheRejected);
 }
+
+FK_TEST(ArcLengthIntegratesAWholeBezierBetweenAdjacentKnots) {
+    const double close = std::nextafter(1., 0.);
+    const Interval range{close, 1.};
+    const std::vector<double> knots{close, close, close, 1., 1., 1.};
+    const std::vector<double> weights{1., std::sqrt(.5), 1.};
+    // Endpoint speeds agree, but the trapezoid on the native interval
+    // returns sqrt(2) instead of the length of the quarter circle.
+    const BSplineCurve<2> planar(2, knots, {{1., 0.}, {1., 1.}, {0., 1.}}, weights);
+    const auto spatial = std::make_shared<BSplineCurve<3>>(2, knots,
+        std::vector<Vec3>{{1., 0., 3.}, {1., 1., 3.}, {0., 1., 3.}}, weights);
+    const TrimmedCurve<3> trimmed(spatial, range.lo, range.hi);
+    detail::CurveLengthCache cache;
+    FK_CHECK_NEAR(arcLength(planar, range, 1e-12), .5 * kPi, 1e-12);
+    FK_CHECK_NEAR(arcLength(trimmed, range, 1e-12), .5 * kPi, 1e-12);
+    FK_CHECK(bitEqual(cache.get(trimmed, range, 1e-12), arcLength(trimmed, range, 1e-12)));
+}

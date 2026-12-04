@@ -81,9 +81,7 @@ public:
             const auto found = values_.find(local);
             if (found != values_.end()) { ++statistics_.hits; length += found->second; }
             else {
-                const double end = breaks[span + 1];
-                const auto speed = [&curve, end](double t) { return arcLengthSpeed(curve, t, t == end); };
-                const double value = integrate(speed, breaks[span], end, spanTolerance);
+                const double value = integrateArcLengthSpan(curve, {breaks[span], breaks[span + 1]}, spanTolerance);
                 if (!std::isfinite(value)) throw std::domain_error("arcLength: integrale non finito");
                 ++statistics_.integrations; put(local, value); length += value;
             }

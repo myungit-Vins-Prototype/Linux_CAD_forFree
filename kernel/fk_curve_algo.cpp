@@ -375,6 +375,38 @@ double detail::arcLengthSpanTolerance(const std::vector<double> &breaks, const I
 }
 
 template <int N>
+double detail::integrateArcLengthSpan(const Curve<N> &curve, Interval span, double tolerance) {
+    const auto integrateSpeed = [&](const Curve<N> &basis, Interval range) {
+        return integrate([&](double t) { return arcLengthSpeed(basis, t, t == range.hi); },
+                         range.lo, range.hi, tolerance);
+    };
+    if (quadratureAdjacent(span.lo, span.hi, quadratureMiddle(span.lo, span.hi))) {
+        const Curve<N> *basis = &curve;
+        while (const auto *trimmed = dynamic_cast<const TrimmedCurve<N> *>(basis))
+            basis = trimmed->basis().get();
+        if (const auto *spline = dynamic_cast<const BSplineCurve<N> *>(basis)) {
+            // A whole native knot span can have no interior double even
+            // when its geometry has finite extent. Evaluate the identical
+            // Bézier on [0,1], keeping the original absolute error budget.
+            const int index = spline->findSpan(span.lo);
+            if (spline->knots()[index] == span.lo && spline->knots()[index + 1] == span.hi) {
+                const auto segments = spline->cachedBezierSegments();
+                const auto segment = std::lower_bound(segments->begin(), segments->end(), span.lo,
+                    [](const auto &piece, double start) { return piece.domain().lo < start; });
+                if (segment != segments->end() && segment->domain().lo == span.lo && segment->domain().hi == span.hi) {
+                    const std::size_t count = segment->poles().size();
+                    std::vector<double> knots(2 * count, 1.);
+                    std::fill(knots.begin(), knots.begin() + count, 0.);
+                    const BSplineCurve<N> local(segment->degree(), std::move(knots), segment->poles(), segment->weights());
+                    return integrateSpeed(local, {0., 1.});
+                }
+            }
+        }
+    }
+    return integrateSpeed(curve, span);
+}
+
+template <int N>
 double arcLength(const Curve<N> &curve, const Interval &range, double tolerance) {
     cancellationPoint();
     requireFinite(range);
@@ -386,9 +418,7 @@ double arcLength(const Curve<N> &curve, const Interval &range, double tolerance)
     for (std::size_t span = 0; span + 1 < breaks.size(); ++span) {
         cancellationPoint();
         if (breaks[span + 1] > breaks[span]) {
-            const double end = breaks[span + 1];
-            const auto speed = [&curve, end](double t) { return detail::arcLengthSpeed(curve, t, t == end); };
-            const double value = detail::integrate(speed, breaks[span], end, spanTolerance);
+            const double value = detail::integrateArcLengthSpan(curve, {breaks[span], breaks[span + 1]}, spanTolerance);
             if (!std::isfinite(value)) throw std::domain_error("arcLength: integrale non finito");
             length += value;
             if (!std::isfinite(length)) throw std::domain_error("arcLength: lunghezza non finita");
@@ -414,6 +444,8 @@ template CurveProjection<2> projectPoint<2>(const Curve<2> &, const Vec2 &);
 template CurveProjection<3> projectPoint<3>(const Curve<3> &, const Vec3 &);
 template double detail::arcLengthSpeed<2>(const Curve<2> &, double, bool);
 template double detail::arcLengthSpeed<3>(const Curve<3> &, double, bool);
+template double detail::integrateArcLengthSpan<2>(const Curve<2> &, Interval, double);
+template double detail::integrateArcLengthSpan<3>(const Curve<3> &, Interval, double);
 template double arcLength<2>(const Curve<2> &, const Interval &, double);
 template double arcLength<3>(const Curve<3> &, const Interval &, double);
 template double arcLength<2>(const Curve<2> &, double);

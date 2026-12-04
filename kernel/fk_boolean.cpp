@@ -1426,10 +1426,21 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
     for (std::size_t v = 0; v < nodes.size(); ++v) {
         cancellationPoint();
         if (outgoing[v].empty()) continue;
-        const Vec3 toward = halfEdges[outgoing[v].front()].pointAt(0.01);
+        const Piece &first = halfEdges[outgoing[v].front()];
+        const Vec3 toward = first.pointAt(0.01);
         normals[v] = faceNormal(surface, face.sense, nodes[v], tolerance_, &toward);
-        const Vec3 reference = project(halfEdges[outgoing[v].front()].startTangent(useInteriorTangents), normals[v]);
-        if (!useInteriorTangents && squaredNorm(reference) == 0.0) throw UndefinedBoundaryDirection{};
+        const Vec3 tangent = first.startTangent(useInteriorTangents);
+        Vec3 reference = project(tangent, normals[v]);
+        if (squaredNorm(reference) == 0.0) {
+            if (!useInteriorTangents) throw UndefinedBoundaryDirection{};
+            // A singular node can project to another incident span with
+            // a normal parallel to this edge. Use the same face on the
+            // interior side of the outgoing piece for its tangent plane.
+            if (squaredNorm(tangent) > 0.0 && squaredNorm(toward - first.start()) > 0.0) {
+                normals[v] = faceNormal(surface, face.sense, toward, tolerance_);
+                reference = project(tangent, normals[v]);
+            }
+        }
         references[v] = normalized(reference);
         // Direzioni uscenti e (girate) entranti dal bordo: se due coincidono (tratti
         // tangenti nel nodo) l'ordine si decide con le corde.

@@ -55,6 +55,10 @@ double arcLengthSpanTolerance(const std::vector<double> &breaks, const Interval 
 template <int N>
 double arcLengthSpeed(const Curve<N> &curve, double parameter, bool fromLeft = false);
 
+// Integrale condiviso di una singola campata liscia.
+template <int N>
+double integrateArcLengthSpan(const Curve<N> &curve, Interval span, double tolerance);
+
 }
 
 }

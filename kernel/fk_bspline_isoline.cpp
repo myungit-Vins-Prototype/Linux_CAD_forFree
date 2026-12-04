@@ -32,6 +32,12 @@ BSplineUIsoline::BSplineUIsoline(const BSplineSurface &surface, double u, const 
             column.weight += a;
             column.duWeight += b;
         }
+        if (!source_.isRational()) {
+            // A polynomial column has exact homogeneous weight one.
+            // The zero derivative prevents large V offsets from entering Su.
+            column.weight = 1.;
+            column.duWeight = 0.;
+        }
     }
 }
 

@@ -495,9 +495,11 @@ Evaluation<N> integrateVector(const F &f, double a, double b, double relativeTol
 // Budget relativo dell'intero tratto suddiviso, distribuito in quote uguali.
 // Serve quando un pannello non e' ulteriormente divisibile: si accetta solo
 // se la sua stima d'errore rispetta la quota o il limite di arrotondamento.
-template <std::size_t N, class F>
+template <std::size_t N, class F, class PrepareSpan>
 Evaluation<N> integrateVectorPartition(const F &f, const std::vector<double> &breaks,
-                                       double relativeTolerance, double roundoff) {
+                                       double relativeTolerance, double roundoff, std::size_t controlled,
+                                       const PrepareSpan &prepareSpan) {
+    if (controlled > N) throw std::domain_error("quadratura: numero di componenti controllate non valido");
     if (!std::isfinite(relativeTolerance) || relativeTolerance < 0.)
         throw std::domain_error("quadratura: tolleranza relativa non valida");
     validateVectorRoundoff(roundoff);
@@ -519,10 +521,11 @@ Evaluation<N> integrateVectorPartition(const F &f, const std::vector<double> &br
         Panel<N> initial;
         initial.a = breaks[i - 1];
         initial.b = breaks[i];
+        prepareSpan(initial.a, initial.b);
         Values<N> absolute;
         gaussKronrod<N>(f, initial.a, initial.b, initial.integral, initial.error, absolute);
         panels.push_back(initial);
-        for (std::size_t k = 0; k < N; ++k) {
+        for (std::size_t k = 0; k < controlled; ++k) {
             tolerance[k] += fraction * absolute[k];
             if (!std::isfinite(tolerance[k])) throw std::domain_error("quadratura: tolleranza non rappresentabile");
         }
@@ -530,7 +533,8 @@ Evaluation<N> integrateVectorPartition(const F &f, const std::vector<double> &br
     Evaluation<N> total;
     for (const auto &initial : panels) {
         cancellationPoint();
-        const auto piece = adaptivePanel<N>(f, initial, tolerance, roundoff, 0);
+        prepareSpan(initial.a, initial.b);
+        const auto piece = adaptivePanel<N>(f, initial, tolerance, roundoff, 0, controlled);
         for (std::size_t k = 0; k < N; ++k) {
             total.value[k] += piece.value[k];
             total.magnitude[k] += piece.magnitude[k];
@@ -539,6 +543,12 @@ Evaluation<N> integrateVectorPartition(const F &f, const std::vector<double> &br
         }
     }
     return total;
+}
+
+template <std::size_t N, class F>
+Evaluation<N> integrateVectorPartition(const F &f, const std::vector<double> &breaks,
+                                       double relativeTolerance, double roundoff) {
+    return integrateVectorPartition<N>(f, breaks, relativeTolerance, roundoff, N, [](double, double) {});
 }
 
 

@@ -179,13 +179,22 @@ void BSplineSurface::evaluate(double u, double v, int order, Vec3 *out) const {
         for (int l = 0; l <= dv && k + l <= order; ++l) {
             Vec3 sum;
             double weightSum = 0.0;
+            const bool centerInU = !isRational() && k > 0;
+            const bool centerInV = !isRational() && k == 0 && l > 0;
             for (int i = 0; i <= pu; ++i) {
                 const double bu = nu[k * (pu + 1) + i];
                 if (bu == 0.0) continue;
                 for (int j = 0; j <= pv; ++j) {
                     const int row = su - pu + i, column = sv - pv + j;
                     const double b = bu * nv[l * (pv + 1) + j] * weight(row, column);
-                    sum += b * (pole(row,column)-origin);
+                    // For polynomial derivatives the basis sums to zero along
+                    // the differentiated direction. Subtract the origin of that
+                    // row or column before multiplying by the large derivatives
+                    // on a short span. Variation in the other direction then
+                    // cannot leak into this derivative through roundoff.
+                    const Vec3 localOrigin = centerInU ? pole(su - pu, column) :
+                                             centerInV ? pole(row, sv - pv) : origin;
+                    sum += b * (pole(row, column) - localOrigin);
                     weightSum += b;
                 }
             }

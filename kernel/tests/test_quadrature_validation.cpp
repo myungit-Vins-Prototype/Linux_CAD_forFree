@@ -525,13 +525,16 @@ FK_TEST(QuadratureAdjacentArcLengthsUseInwardDerivatives) {
     finiteNear(cache.get(straight, span, 1e-12), 1.);
     FK_CHECK(cache.statistics().integrations == 1 && cache.statistics().hits >= 1);
 
-    // Same exact length, but the rational speed varies across the atomic
-    // interval. Generic quadrature must report that the error is unresolved.
+    // The rational speed varies and raw quadrature has no interior node.
+    // Arc length can integrate the known Bézier in local coordinates.
     const BSplineCurve<3> rational(1, {b, b, c, c}, {{0, 0, 0}, {1, 0, 0}}, {1, 2});
     finiteNear(distance(rational.point(b), rational.point(c)), 1., 0.);
-    domainFailure([&] { (void)arcLength(rational, rational.domain(), 1e-12); });
-    domainFailure([&] { (void)cache.get(rational, rational.domain(), 1e-12); });
-    domainFailure([&] { (void)cache.get(rational, rational.domain(), 1e-12); });
+    const auto speed = [&](double t) { return detail::arcLengthSpeed(rational, t, t == c); };
+    domainFailure([&] { (void)detail::integrate(speed, b, c, 1e-12); });
+    finiteNear(arcLength(rational, rational.domain(), 1e-12), 1.);
+    finiteNear(cache.get(rational, rational.domain(), 1e-12), 1.);
+    finiteNear(cache.get(rational, rational.domain(), 1e-12), 1.);
+    FK_CHECK(cache.statistics().integrations == 2 && cache.statistics().hits >= 2);
 }
 
 FK_TEST(QuadraturePartitionKeepsAnIndivisiblePanelWithinTheTotalBudget) {

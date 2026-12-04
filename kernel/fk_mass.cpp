@@ -368,6 +368,12 @@ FaceEvaluation FaceIntegrator::integrand(const Vec3 *d) const {
             {size, m1, m2, m2, m2, m3, m3, m3, m3, m3, m3}};
 }
 
+static bool hasIndivisibleSpan(const std::vector<double> &breaks) {
+    return std::adjacent_find(breaks.begin(), breaks.end(), [](double lo, double hi) {
+        return detail::quadratureAdjacent(lo, hi, detail::quadratureMiddle(lo, hi));
+    }) != breaks.end();
+}
+
 FaceEvaluation FaceIntegrator::inner(double u, double v) const {
     FaceEvaluation total;
     if (v == v0_) return total;
@@ -385,16 +391,7 @@ FaceEvaluation FaceIntegrator::inner(double u, double v) const {
         isoline->evaluate(v, jet);
         return integrand(jet);
     };
-    bool indivisibleSpan = false;
-    for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-        const double lo = breaks[i], hi = breaks[i + 1];
-        const double middle = detail::quadratureMiddle(lo, hi);
-        if (lo != hi && (middle == lo || middle == hi)) {
-            indivisibleSpan = true;
-            break;
-        }
-    }
-    if (indivisibleSpan) {
+    if (hasIndivisibleSpan(breaks)) {
         total = detail::integrateVectorPartition<kFaceValues>(at, breaks, tolerance_, kInnerRoundoff);
     } else {
         for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
@@ -595,10 +592,19 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
         std::sort(breaks.begin(), breaks.end());
         breaks.erase(std::unique(breaks.begin(), breaks.end()), breaks.end());
     }
-    for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-        spanWidth = breaks[i + 1] - breaks[i];
-        const LoopEvaluation piece = detail::integrateVector<kLoopValues>(f, breaks[i], breaks[i + 1], tolerance_, kLoopRoundoff, kFaceValues);
-        for (std::size_t k = 0; k < kLoopValues; ++k) total[k] += piece.value[k];
+    if (hasIndivisibleSpan(breaks)) {
+        // A cut parameter rounded next to a knot can leave a one-ULP
+        // panel. Its error must fit the budget of the complete fin, not
+        // a relative tolerance based on this panel's vanishing integral.
+        total = detail::integrateVectorPartition<kLoopValues>(f, breaks, tolerance_, kLoopRoundoff, kFaceValues,
+            [&](double lo, double hi) { spanWidth = hi - lo; }).value;
+    } else {
+        for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
+            spanWidth = breaks[i + 1] - breaks[i];
+            const LoopEvaluation piece = detail::integrateVector<kLoopValues>(
+                f, breaks[i], breaks[i + 1], tolerance_, kLoopRoundoff, kFaceValues);
+            for (std::size_t k = 0; k < kLoopValues; ++k) total[k] += piece.value[k];
+        }
     }
     if (!track.sense)
         for (double &value : total) value = -value;

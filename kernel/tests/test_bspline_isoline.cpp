@@ -5,6 +5,7 @@
 #include "fk_parallel.h"
 #include "fk_primitives.h"
 #include "fk_test.h"
+#include <array>
 #include <future>
 
 using namespace ForgeCad::Kernel;
@@ -127,5 +128,34 @@ FK_TEST(MassAffineTrimCrossesAnInteriorSurfaceKnot) {
         const Body body = Body::buildSheet(points, edges, {{surface, sense, {fins}}});
         // Independent integral of sqrt(1 + z_u^2 + z_v^2), split at u=knot.
         FK_CHECK_NEAR(faceArea(body, body.faces().front()), 1.135306558113121, 2e-12);
+    }
+}
+
+FK_TEST(BSplineShortSpanKeepsTransverseVariationOutOfTheDerivative) {
+    const double width = std::ldexp(1., -30);
+    const std::vector<double> narrow{0., 0., 0., 0., width, width, width, width};
+    const std::vector<double> unit{0., 0., 0., 0., 1., 1., 1., 1.};
+    const std::array<double, 4> x{0., 1e9, -1e9, 10.};
+    const std::array<double, 4> z{1e8, -9e8, 2e8, 3.};
+    for (bool transpose : {false, true}) {
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+            const int along = transpose ? j : i, across = transpose ? i : j;
+            poles.push_back({x[across], along * width, z[across]});
+        }
+        const BSplineSurface surface(3, 3, transpose ? unit : narrow, transpose ? narrow : unit, 4, 4, poles);
+        for (double across : {.17, .37, .82}) {
+            const double along = .23 * width;
+            const double u = transpose ? across : along, v = transpose ? along : across;
+            const int index = Surface::derivativeIndex(transpose ? 0 : 1, transpose ? 1 : 0, 1);
+            Vec3 direct[4];
+            surface.evaluate(u, v, 1, direct);
+            FK_CHECK_NEAR(distance(direct[index], {0., 3., 0.}), 0., 1e-12);
+            if (!transpose) {
+                Vec3 contracted[4];
+                detail::BSplineUIsoline(surface, u, {0., 1.}).evaluate(v, contracted);
+                FK_CHECK_NEAR(distance(contracted[index], {0., 3., 0.}), 0., 1e-12);
+            }
+        }
     }
 }
