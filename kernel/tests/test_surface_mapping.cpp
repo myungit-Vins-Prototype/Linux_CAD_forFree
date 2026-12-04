@@ -860,7 +860,7 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
 }
 
 
-enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection };
+enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection, MultipleSectionCrossings, InteriorPoleSection, RationalSection };
 
 void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot, int unrelatedCount = 0,
                                   TrimSeamCrowd crowd = TrimSeamCrowd::Disjoint) {
@@ -928,15 +928,38 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
         return ProfileSegment{std::make_shared<Line<2>>(from, to - from), {0., norm(to - from)}};
     };
     for (int i = 0; i < unrelatedCount; ++i) {
-        if (crowd == TrimSeamCrowd::ProjectiveParameters || crowd == TrimSeamCrowd::ReturningProjection) {
+        if (crowd == TrimSeamCrowd::ProjectiveParameters || crowd == TrimSeamCrowd::ReturningProjection ||
+            crowd == TrimSeamCrowd::MultipleSectionCrossings || crowd == TrimSeamCrowd::InteriorPoleSection ||
+            crowd == TrimSeamCrowd::RationalSection) {
             const bool returning = crowd == TrimSeamCrowd::ReturningProjection;
             const bool left = i % 2 == 0;
             const Vec2 bottom(5., -1.), top(5., 1.);
             const double transverse = 5.125 + std::ldexp(double(unrelatedCount - i), -40);
             std::vector<Vec2> poles{bottom, {5., returning ? -1.25 : -.75}, {5., -.5}, {5., -.25},
                 {transverse, 0.}, {5., .25}, {5., .5}, {5., returning ? 1.25 : .75}, top};
+            const bool multipleCrossings = crowd == TrimSeamCrowd::MultipleSectionCrossings;
+            if (multipleCrossings) {
+                // The axial coordinate crosses zero three times. The linear
+                // combination 8*(x-5)+y is strictly increasing, so the trim
+                // is simple and the other crossings have distinct x values.
+                const std::array<double, 9> axial{-1., -.5, 2., 2., 0., -2., -2., .5, 1.};
+                for (std::size_t j = 0; j < axial.size(); ++j)
+                    poles[j] = {5. + (double(j) / 4. - 1. - axial[j]) / 8., axial[j]};
+                poles[4] = {poles[4].x() + std::ldexp(double(unrelatedCount - i), -40), 0.};
+            }
             std::vector<double> weights(poles.size(), 1.);
-            if (rational) weights[1] = weights[7] = .5;
+            const bool interiorPoleSection = crowd == TrimSeamCrowd::InteriorPoleSection;
+            const bool rationalSection = crowd == TrimSeamCrowd::RationalSection;
+            if (interiorPoleSection || rationalSection) {
+                // After undoing the endpoint projective scale, only an
+                // interior coefficient differs. The endpoint derivatives
+                // cannot account for this difference.
+                const double change = std::ldexp(double(i + 1), -39);
+                if (interiorPoleSection) poles[3] = {5., -.25 + change};
+                else weights[3] += change;
+            } else if (rational && !multipleCrossings) {
+                weights[1] = weights[7] = .5;
+            }
             if (!left) {
                 for (std::size_t j = 0; j < weights.size(); ++j)
                     weights[j] = std::ldexp(weights[j], (degree == 12 && rational ? -1 : 1) * int(j));
@@ -948,6 +971,13 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
             std::vector<double> knots(2 * poles.size(), 0.);
             std::fill(knots.begin() + poles.size(), knots.end(), 1.);
             const auto arc = std::make_shared<BSplineCurve<2>>(int(poles.size()) - 1, knots, poles, weights);
+            if (multipleCrossings && i == 0) {
+                const std::size_t axis = insertedKnot ? 0 : 1;
+                require(arc->point(0.)[axis] < 0. && arc->point(.25)[axis] > .2 &&
+                        std::abs(arc->point(.5)[axis]) < 1e-14 &&
+                        arc->point(.75)[axis] < -.2 && arc->point(1.)[axis] > 0.,
+                        "la sezione mediana attraversa la spline almeno tre volte");
+            }
             const double side = left ? 4. : 6., height = returning ? 1.5 : 1.;
             const Vec2 low(side, -height), high(side, height), foot(5., -height), cap(5., height);
             ProfileRegion profile;
@@ -1138,6 +1168,9 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
              " con " + std::to_string(unrelatedCount) +
              (crowd == TrimSeamCrowd::ProjectiveParameters ? " appoggi con parametro proiettivo" :
               crowd == TrimSeamCrowd::ReturningProjection ? " appoggi con ritorni della proiezione" :
+              crowd == TrimSeamCrowd::MultipleSectionCrossings ? " appoggi con piu attraversamenti della sezione" :
+              crowd == TrimSeamCrowd::InteriorPoleSection ? " appoggi con polo proiettato interno variato" :
+              crowd == TrimSeamCrowd::RationalSection ? " appoggi con proiezione razionale non proiettiva" :
               crowd == TrimSeamCrowd::DifferentRationalBases ? " appoggi con basi razionali diverse" :
               crowd == TrimSeamCrowd::ThreeCommonSamples ? " appoggi con tre punti in comune" :
               crowd == TrimSeamCrowd::CommonMidpoint ? " appoggi con punto a metà comune" :
@@ -2935,6 +2968,21 @@ int main(){try{
     checkHighDegreePlanarTrimSeam(11, false, true, 28, TrimSeamCrowd::ReturningProjection);
     checkHighDegreePlanarTrimSeam(12, true, false, 29, TrimSeamCrowd::ReturningProjection);
     checkHighDegreePlanarTrimSeam(12, false, true, 30, TrimSeamCrowd::ReturningProjection);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::MultipleSectionCrossings);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::MultipleSectionCrossings);
+    checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::MultipleSectionCrossings);
+    checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::MultipleSectionCrossings);
+    checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::MultipleSectionCrossings);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::InteriorPoleSection);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::InteriorPoleSection);
+    checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::InteriorPoleSection);
+    checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::InteriorPoleSection);
+    checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::InteriorPoleSection);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::RationalSection);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::RationalSection);
+    checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::RationalSection);
+    checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::RationalSection);
+    checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::RationalSection);
     checkContinuousPartialSplineSeam();
     checkContinuousReentrantSplineSeam();
     checkContinuousSplineOpeningCoverage();

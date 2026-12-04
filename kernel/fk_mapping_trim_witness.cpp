@@ -1648,6 +1648,55 @@ static bool incompatibleTrimEndpoints(const ExactTrimSpan &a, const ExactTrimSpa
     return false;
 }
 
+static I trimBernsteinValue(const surface_bounds::P &coefficients, I parameter) {
+    std::array<I, maxExactTrimPoles> row;
+    std::copy(coefficients.begin(), coefficients.end(), row.begin());
+    const I complement = trimDifferenceBound(I(1.), parameter);
+    for (std::size_t count = coefficients.size(); count > 1; --count)
+        for (std::size_t i = 0; i + 1 < count; ++i)
+            row[i] = trimSumBound(trimProductBound(row[i], complement), trimProductBound(row[i + 1], parameter));
+    return row.front();
+}
+
+// The projected homogeneous residual has a unique root if its Bernstein
+// derivative has a strict sign and its endpoints bracket zero. The mean
+// value theorem encloses that root in each interval Newton step. The
+// other residual must exclude zero over the entire enclosure.
+static bool trimMonotoneSectionExcludesOrigin(const TrimBezier &poles, std::size_t axis) {
+    const I first = poles.front()[axis], last = poles.back()[axis];
+    const bool increasing = first.hi < 0. && last.lo > 0.;
+    if (!increasing && !(first.lo > 0. && last.hi < 0.)) return false;
+
+    const I sign(increasing ? 1. : -1.);
+    surface_bounds::P axial, transverse, derivative;
+    for (const auto &pole : poles) {
+        axial.push_back(trimProductBound(pole[axis], sign));
+        transverse.push_back(pole[1 - axis]);
+    }
+    const I degree(double(poles.size() - 1));
+    for (std::size_t i = 1; i < axial.size(); ++i)
+        derivative.push_back(trimProductBound(degree, trimDifferenceBound(axial[i], axial[i - 1])));
+    const I globalSlope = surface_bounds::hull(derivative);
+    if (!surface_bounds::finite(globalSlope) || !(globalSlope.lo > 0.)) return false;
+
+    I section(0., 1.);
+    for (unsigned step = 0; step < 8; ++step) {
+        cancellationPoint();
+        const I localSlope = step == 0 ? globalSlope : trimBernsteinValue(derivative, section);
+        const I slope(std::max(globalSlope.lo, localSlope.lo), std::min(globalSlope.hi, localSlope.hi));
+        const I midpoint(section.lo + 0.5 * (section.hi - section.lo));
+        const I root = trimDifferenceBound(midpoint, trimQuotientBound(trimBernsteinValue(axial, midpoint), slope));
+        if (!surface_bounds::finite(root)) return false;
+        const I narrowed(std::max(section.lo, root.lo), std::min(section.hi, root.hi));
+        if (!surface_bounds::finite(narrowed)) return false;
+        const I across = trimBernsteinValue(transverse, narrowed);
+        if (across.lo > 0. || across.hi < 0.) return true;
+        if (narrowed.lo == section.lo && narrowed.hi == section.hi) return false;
+        section = narrowed;
+    }
+    return false;
+}
+
 // These are homogeneous numerators relative to the witness box. The
 // positive Bernstein basis on the open interval makes a weak sign
 // strict there if any pole has a strict sign. Test both endpoints
@@ -1668,7 +1717,8 @@ static bool trimBezierExcludesOrigin(TrimBezier poles, unsigned &subdivisions) {
             (std::all_of(poles.begin(), poles.end(), weakNegative) &&
              std::any_of(poles.begin(), poles.end(), strictNegative))) return true;
     }
-    if (!subdivisions) return false;
+    if (!subdivisions)
+        return trimMonotoneSectionExcludesOrigin(poles, 0) || trimMonotoneSectionExcludesOrigin(poles, 1);
     --subdivisions;
     auto [left, right] = splitTrimBezier(std::move(poles));
     return trimBezierExcludesOrigin(std::move(left), subdivisions) &&
@@ -1804,8 +1854,30 @@ static bool trimMidpointSectionIsUnique(const TrimPolynomial &coordinate, const 
     return variations == 1;
 }
 
-// A common projection identifies corresponding points where its
-// sections are unique, even if the projection turns elsewhere.
+// After proving a common projection, the axial residual of the
+// candidate is exactly zero at t=1/2. Keep that zero through the split
+// so a near-coincident midpoint does not exhaust the subdivision budget.
+static bool trimSectionExcludesWitness(const std::array<TrimPolynomial, 3> &candidate,
+                                       std::size_t axis, const std::array<I, 2> &witness) {
+    const auto count = candidate[2].size();
+    TrimBezier residual(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const I binomial(surface_bounds::choose(int(count - 1), int(i)));
+        for (std::size_t coordinate = 0; coordinate < witness.size(); ++coordinate) {
+            const I difference = trimDifferenceBound(candidate[coordinate][i],
+                trimProductBound(candidate[2][i], witness[coordinate]));
+            residual[i][coordinate] = trimQuotientBound(difference, binomial);
+        }
+    }
+    auto [first, second] = splitTrimBezier(std::move(residual));
+    first.back()[axis] = second.front()[axis] = I(0.);
+    unsigned subdivisions = 11;
+    return trimBezierExcludesOrigin(std::move(first), subdivisions) &&
+           trimBezierExcludesOrigin(std::move(second), subdivisions);
+}
+
+// A common projection identifies the corresponding midpoint. If the
+// section has other roots, also exclude a match at those parameters.
 static bool trimRationalGraphsDiffer(const ExactTrimSpan &a, const ExactTrimSpan &b, bool reverse) {
     if (a.poles.size() > maxExactTrimPoles || b.poles.size() > maxExactTrimPoles) return false;
     const auto &first = a.poles.front(), &last = a.poles.back();
@@ -1828,11 +1900,17 @@ static bool trimRationalGraphsDiffer(const ExactTrimSpan &a, const ExactTrimSpan
                 return false;
             }
 
+            const std::size_t across = 1 - axis;
+            const I lhs = trimPolynomialMidpoint(left[across], left[2]);
+            const I rhs = trimPolynomialMidpoint(candidate[across], candidate[2]);
+            if (!(lhs.hi < rhs.lo || rhs.hi < lhs.lo)) return false;
             const I section = trimPolynomialMidpoint(left[axis], left[2]);
-            if (!trimMidpointSectionIsUnique(left[axis], left[2], section)) return false;
-            const I lhs = trimPolynomialMidpoint(left[1 - axis], left[2]);
-            const I rhs = trimPolynomialMidpoint(candidate[1 - axis], candidate[2]);
-            return lhs.hi < rhs.lo || rhs.hi < lhs.lo;
+            if (!surface_bounds::finite(section)) return false;
+            if (trimMidpointSectionIsUnique(left[axis], left[2], section)) return true;
+            std::array<I, 2> witness;
+            witness[axis] = section;
+            witness[across] = lhs;
+            return trimSectionExcludesWitness(candidate, axis, witness);
         };
         if (const auto native = compare(right)) {
             if (*native) return true;
