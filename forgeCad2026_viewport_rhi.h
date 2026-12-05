@@ -4,11 +4,14 @@
 #include "forgeCad2026_rhi_glass.h"
 
 #include <QRhiWidget>
+#include <QHashFunctions>
 #include <QMatrix4x4>
 #include <QVector4D>
 #include <array>
 #include <functional>
 #include <memory>
+
+namespace ForgeCad { class RenderMetrics; }
 
 namespace ForgeCad::Gui {
 
@@ -46,6 +49,13 @@ struct RhiViewportFrame {
         bool operator==(const GeometryKey &other) const {
             return source == other.source && data == other.data && color == other.color
                 && clipped == other.clipped && material == other.material && face == other.face;
+        }
+    };
+    struct GeometryHash {
+        size_t operator()(const GeometryKey &key) const {
+            return qHashMulti(0, key.source, key.data[0], key.data[1], key.data[2],
+                              key.color.x(), key.color.y(), key.color.z(), key.color.w(),
+                              key.clipped, key.material, key.face);
         }
     };
     struct Geometry {
@@ -96,7 +106,7 @@ public:
     static QList<int> probe(Api api);
 
     ViewportRhiWidget(Api api, PrepareFrame prepareFrame, BuildFrame buildFrame,
-                      ReportDevice reportDevice, QWidget *parent = nullptr);
+                      ReportDevice reportDevice, QWidget *parent = nullptr, RenderMetrics *metrics = nullptr);
     ~ViewportRhiWidget() override;
     bool ready() const;
     RhiGlassCompositor &glass() { return glass_; }
@@ -112,6 +122,7 @@ private:
     PrepareFrame prepareFrame_;
     BuildFrame buildFrame_;
     ReportDevice reportDevice_;
+    RenderMetrics *metrics_;
     ViewportRhiRenderer renderer_;
     RhiGlassCompositor glass_;
     QList<int> supportedSamples_;

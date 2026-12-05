@@ -80,6 +80,7 @@ void CadViewport::setDrawingTool(DrawingTool tool) {
     blendFirst_ = -1;
     trimPreview_.clear();
     convertHover_ = {};
+    if (sketchMode_) hover_ = {};
     sketchReferenceHoverLabels_.clear(); sketchReferenceHoverSource_ = {};
     if(tool==DrawingTool::Slot)showStatus(QStringLiteral("Asola: primo centro, secondo centro, poi larghezza"));
     if(tool==DrawingTool::ThreePointCircle)showStatus(QStringLiteral("Cerchio per tre punti: scegli tre punti distinti sulla circonferenza"));

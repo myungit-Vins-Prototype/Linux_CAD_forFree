@@ -1,3 +1,4 @@
+#include "cad_render_metrics.h"
 #include "cad_overlay_renderer.h"
 
 #include <QOpenGLContext>
@@ -208,7 +209,10 @@ void OverlayRenderer::draw(GLenum primitive, const QVector<OverlayVertex> &verti
     buffer_.bind();
     buffer_.setUsagePattern(QOpenGLBuffer::DynamicDraw);
     buffer_.allocate(vertices.constData(), int(vertices.size() * sizeof(OverlayVertex)));
+    if (auto *counts = RenderMeasurement::counters())
+        counts->dynamicVertexBytes += std::uint64_t(vertices.size()) * sizeof(OverlayVertex);
     QOpenGLContext::currentContext()->functions()->glDrawArrays(primitive, 0, vertices.size());
+    if (auto *counts = RenderMeasurement::counters()) ++counts->drawCalls;
     buffer_.release();
     shader_->release();
 }
@@ -251,7 +255,10 @@ void OverlayRenderer::drawWideLines(GLenum primitive, const QVector<OverlayVerte
     buffer_.bind();
     buffer_.setUsagePattern(QOpenGLBuffer::DynamicDraw);
     buffer_.allocate(vertices.constData(), int(vertices.size() * sizeof(OverlayVertex)));
+    if (auto *counts = RenderMeasurement::counters())
+        counts->dynamicVertexBytes += std::uint64_t(vertices.size()) * sizeof(OverlayVertex);
     QOpenGLContext::currentContext()->functions()->glDrawArrays(primitive, 0, vertices.size());
+    if (auto *counts = RenderMeasurement::counters()) ++counts->drawCalls;
     buffer_.release();
     wideShader_->release();
 }
@@ -277,11 +284,14 @@ void OverlayRenderer::drawInstanced(GLenum primitive, const QVector<QVector3D> &
     buffer_.bind();
     buffer_.setUsagePattern(QOpenGLBuffer::DynamicDraw);
     buffer_.allocate(vertices.constData(), int(vertices.size() * sizeof(OverlayVertex)));
+    if (auto *counts = RenderMeasurement::counters())
+        counts->dynamicVertexBytes += std::uint64_t(vertices.size()) * sizeof(OverlayVertex);
     QOpenGLExtraFunctions *functions = QOpenGLContext::currentContext()->extraFunctions();
     for (int first = 0; first < transforms.size(); first += 64) {
         const int count = qMin(64, transforms.size() - first);
         shader_->setUniformValueArray("instances", transforms.constData() + first, count);
         functions->glDrawArraysInstanced(primitive, 0, vertices.size(), count);
+        if (auto *counts = RenderMeasurement::counters()) ++counts->drawCalls;
     }
     shader_->setUniformValue("useInstances", false);
     buffer_.release();
@@ -296,11 +306,14 @@ void OverlayRenderer::drawTextured(QOpenGLShaderProgram &shader, GLenum primitiv
     buffer_.bind();
     buffer_.setUsagePattern(QOpenGLBuffer::DynamicDraw);
     buffer_.allocate(vertices.constData(), int(vertices.size() * sizeof(TexturedOverlayVertex)));
+    if (auto *counts = RenderMeasurement::counters())
+        counts->dynamicVertexBytes += std::uint64_t(vertices.size()) * sizeof(TexturedOverlayVertex);
     shader.enableAttributeArray(0);
     shader.setAttributeBuffer(0, GL_FLOAT, offsetof(TexturedOverlayVertex, position), 3, sizeof(TexturedOverlayVertex));
     shader.enableAttributeArray(1);
     shader.setAttributeBuffer(1, GL_FLOAT, offsetof(TexturedOverlayVertex, texCoord), 2, sizeof(TexturedOverlayVertex));
     QOpenGLContext::currentContext()->functions()->glDrawArrays(primitive, 0, vertices.size());
+    if (auto *counts = RenderMeasurement::counters()) ++counts->drawCalls;
     buffer_.release();
 }
 

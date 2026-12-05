@@ -1,3 +1,4 @@
+#include "cad_render_metrics.h"
 #include "forgeCad2026_viewport_rhi.h"
 
 #include <QFile>
@@ -31,14 +32,6 @@ struct FrameUniforms {
 // Il blocco std140 usa solo vettori float di quattro componenti.
 static_assert(sizeof(RhiViewportFrame::Lighting) == 11 * 16);
 
-struct GeometryHash {
-    size_t operator()(const RhiViewportFrame::GeometryKey &key) const {
-        return qHashMulti(0, key.source, key.data[0], key.data[1], key.data[2],
-                          key.color.x(), key.color.y(), key.color.z(), key.color.w(),
-                          key.clipped, key.material, key.face);
-    }
-};
-
 struct ViewportRhiRenderer::Resources {
     struct CachedGeometry {
         RhiViewportFrame::Geometry source;
@@ -46,7 +39,7 @@ struct ViewportRhiRenderer::Resources {
         quint32 vertexCount;
         quint64 usedFrame;
     };
-    using GeometryCache = std::unordered_map<RhiViewportFrame::GeometryKey, CachedGeometry, GeometryHash>;
+    using GeometryCache = std::unordered_map<RhiViewportFrame::GeometryKey, CachedGeometry, RhiViewportFrame::GeometryHash>;
     GeometryCache geometry;
     quint64 frameSerial = 0;
     std::unique_ptr<QRhiBuffer> uniforms;
@@ -73,9 +66,9 @@ void RhiViewportFrame::sectionCap(const QVector<QVector3D> &corners) {
 
 QRhiWidget::Api ViewportRhiWidget::requestedApi(const QByteArray &request) {
 #ifdef Q_OS_LINUX
-    if (request == "auto" || request == "vulkan" || request == "vulkan-direct") return Api::Vulkan;
+    if (request == "auto" || request == "vulkan" || request == "vulkan-direct" || request == "bgfx-vulkan") return Api::Vulkan;
 #elif defined(Q_OS_MACOS)
-    if (request == "auto" || request == "metal") return Api::Metal;
+    if (request == "auto" || request == "metal" || request == "bgfx-metal") return Api::Metal;
 #endif
     return Api::OpenGL;
 }
@@ -94,9 +87,9 @@ QList<int> ViewportRhiWidget::probe(Api api) {
 }
 
 ViewportRhiWidget::ViewportRhiWidget(Api api, PrepareFrame prepareFrame, BuildFrame buildFrame,
-                                     ReportDevice reportDevice, QWidget *parent)
+                                     ReportDevice reportDevice, QWidget *parent, RenderMetrics *metrics)
     : QRhiWidget(parent), prepareFrame_(std::move(prepareFrame)), buildFrame_(std::move(buildFrame)),
-      reportDevice_(std::move(reportDevice)) {
+      reportDevice_(std::move(reportDevice)), metrics_(metrics) {
     setApi(api);
 }
 
@@ -253,14 +246,17 @@ bool ViewportRhiRenderer::initialize(QRhiRenderTarget *target) {
 }
 
 void ViewportRhiWidget::render(QRhiCommandBuffer *commands) {
+    RenderMeasurement measurement(metrics_);
     auto *target = renderTarget();
     if (!target || target->rhi() != commands->rhi() || rhi() != commands->rhi()) {
         ready_ = false;
         return;
     }
     ready_ = renderer_.render(commands, target, buildFrame_());
-    if (ready_)
+    if (ready_) {
         glass_.draw(commands, target->sampleCount() > 1 ? resolveTexture() : colorTexture(), size());
+        measurement.complete();
+    }
 }
 
 bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *target,
@@ -278,6 +274,8 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
         bytes += quint64(batch.size()) * sizeof(Vertex);
 
     auto &resources = *resources_;
+    auto *counts = RenderMeasurement::counters();
+    if (counts && resources.frameSerial == 0) ++counts->pipelineRebuilds;
     if (bytes > 0 && (!resources.vertices || bytes > quint64(resources.vertices->size()))) {
         const quint64 capacity = qMax<quint64>(65536, bytes + bytes / 4);
         std::unique_ptr<QRhiBuffer> buffer;
@@ -290,6 +288,10 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
             commands->beginPass(target, QColor(9, 17, 27), {1.0f, 0});
             commands->endPass();
             return false;
+        }
+        if (counts) {
+            ++counts->vertexBuffers;
+            if (resources.vertices) ++counts->retiredBuffers;
         }
         if (resources.vertices) resources.vertices.release()->deleteLater();
         resources.vertices = std::move(buffer);
@@ -304,6 +306,7 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
     for (int i = 0; i < 4; ++i) uniforms.clipPlane[i] = frame.clipPlane[i];
 
     auto *updates = device->nextResourceUpdateBatch();
+    if (counts) counts->dynamicVertexBytes += bytes;
     updates->updateDynamicBuffer(resources.uniforms.get(), 0, sizeof(uniforms), &uniforms);
     updates->updateDynamicBuffer(resources.lighting.get(), 0, sizeof(frame.lighting), &frame.lighting);
     std::array<quint32, passCount> offsets{};
@@ -322,6 +325,7 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
         for (const auto &geometry : frame.geometry[index]) {
             auto entry = resources.geometry.find(geometry.key);
             if (entry == resources.geometry.end()) {
+                if (counts) ++counts->meshMisses;
                 const auto packed = geometry.pack();
                 if (packed.isEmpty()) continue;
                 const quint64 size = quint64(packed.size()) * sizeof(Vertex);
@@ -333,15 +337,20 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
                     continue;
                 }
                 updates->uploadStaticBuffer(buffer.get(), packed.constData());
+                if (counts) {
+                    ++counts->vertexBuffers;
+                    counts->staticMeshBytes += size;
+                }
                 entry = resources.geometry.emplace(geometry.key, Resources::CachedGeometry{
                     geometry, std::move(buffer), quint32(packed.size()), resources.frameSerial}).first;
-            }
+            } else if (counts) ++counts->meshHits;
             entry->second.usedFrame = resources.frameSerial;
             drawGeometry[index].append(&entry->second);
         }
     }
     for (auto entry = resources.geometry.begin(); entry != resources.geometry.end();) {
         if (entry->second.usedFrame != resources.frameSerial) {
+            if (counts) ++counts->retiredBuffers;
             entry->second.buffer.release()->deleteLater();
             entry = resources.geometry.erase(entry);
         } else {
@@ -356,14 +365,19 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
         commands->setViewport({0.0f, 0.0f, float(pixels.width()), float(pixels.height())});
         commands->setShaderResources();
     };
-    const auto draw = [&](QRhiBuffer *buffer, quint32 first, quint32 count) {
+    const auto draw = [&](QRhiBuffer *buffer, quint32 first, quint32 count, Pass pass) {
         const QRhiCommandBuffer::VertexInput input(buffer, first);
         commands->setVertexInput(0, 1, &input);
         commands->draw(count);
+        if (counts) {
+            ++counts->drawCalls;
+            if (pass == Pass::Faces || pass == Pass::TransparentFaces)
+                counts->submittedTriangles += count / 3;
+        }
     };
     const auto drawBatch = [&](size_t index) {
         const auto count = frame.batches[index].size();
-        if (count) draw(resources.vertices.get(), offsets[index], quint32(count));
+        if (count) draw(resources.vertices.get(), offsets[index], quint32(count), Pass(index));
     };
     for (size_t index = 0; index < passCount; ++index) {
         const Pass pass = Pass(index);
@@ -374,7 +388,7 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
             // campitura azzera lo stencil anche dove il depth test la copre.
             for (const auto *entry : drawGeometry[index]) {
                 bind(Pass::SectionMask);
-                draw(entry->buffer.get(), 0, entry->vertexCount);
+                draw(entry->buffer.get(), 0, entry->vertexCount, Pass::SectionMask);
                 bind(Pass::SectionCap);
                 commands->setStencilRef(1);
                 drawBatch(capIndex);
@@ -384,7 +398,7 @@ bool ViewportRhiRenderer::render(QRhiCommandBuffer *commands, QRhiRenderTarget *
         if (pass == Pass::SectionCap || (frame.batches[index].isEmpty() && drawGeometry[index].isEmpty())) continue;
         bind(pass);
         for (const auto *entry : drawGeometry[index])
-            draw(entry->buffer.get(), 0, entry->vertexCount);
+            draw(entry->buffer.get(), 0, entry->vertexCount, pass);
         drawBatch(index);
     }
     commands->endPass();

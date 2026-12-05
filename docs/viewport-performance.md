@@ -1102,3 +1102,1708 @@ confronto accoppiato. Tutte le conferme riusano l’anteprima del Raccordo
 per la conferma passa da 9,33–9,56 s a 7,71–8,31 s.
 Build Release aggiornata, otto suite CTest mirate passate e mappa
 architetturale rigenerata e verificata.
+
+## Performance Inspector e ripresa del renderer
+
+### Flusso effettivo
+
+| Stadio | Percorso e punto di misura |
+| --- | --- |
+| Geometria e display | `buildGeometry` pubblica un B-rep. `CadViewport::prepareDisplayFrame` e `ensureBodyDisplays` richiedono le mesh mancanti o di qualità diversa. `tessellateGeometry` chiama `forgeTessellate` o `forgeTessellateFacetedSolid`. Il contatore globale registra gli avvii di questi due percorsi. |
+| Compute | `makeTessellationAccelerator` in `cad_cuda_tessellation.cpp` delega la valutazione parametrica a CUDA/Linux o Metal/macOS, con fallback CPU. CUDA copia UV alla GPU e punti/normali alla CPU, poi sincronizza lo stream. Metal usa buffer condivisi e attende il comando. I risultati alimentano le mesh CPU. |
+| OpenGL | `CadViewport::paintGL` e `SceneRenderer` usano `DisplayCache::get` per VBO/IBO persistenti. `OverlayRenderer` aggiorna i buffer delle guide e del vetro secondo il frame. `QOpenGLWidget::frameSwapped` marca la consegna segnalata da Qt. |
+| QRhiWidget | `CadViewport::buildRhiFrame` costruisce passate di scena e chiavi di geometria. `ViewportRhiRenderer::render` riusa i buffer statici e aggiorna i lotti dinamici. `RhiGlassCompositor` compone il vetro e `QRhiWidget::frameSubmitted` marca l’invio in Qt. |
+| Vulkan diretto | `ViewportDirectSurface::RenderWindow::render` misura `beginFrame` e `endFrame` della swapchain Wayland. Riusa la preparazione, il renderer QRhi e il compositore vetro. Il segnale corrisponde al ritorno positivo di `endFrame`. |
+
+Le cache OpenGL e QRhi contano per fotogrammi. Un intervallo senza paint
+non incrementa le loro generazioni. Questo spiega perché un rilascio
+basato sul solo tempo idle non emerge dal codice. I log distinguono i
+byte delle mesh dai normali aggiornamenti dei vertici dinamici. I
+contatori descrivono le operazioni tracciate durante la scena, senza
+includere i widget Qt o la memoria gestita dal driver. I triangoli sono
+quelli inviati nelle passate di superficie e il numero di record del
+documento può includere feature nascoste.
+
+La tassellazione accelerata e il rendering sono dispositivi distinti.
+Il percorso corrente attraversa un risultato sulla CPU prima dei VBO o
+dei buffer QRhi. L'audit non ha trovato interop CUDA/OpenGL o CUDA/QRhi.
+Il confronto fra GPU di rendering va quindi fatto usando il nome del
+dispositivo effettivo indicato dal backend.
+
+### Acquisizione
+
+Aprire **Visualizza → Performance Inspector** nella vista 3D. Il pannello
+parte flottante e si può agganciare. Mostra cadenza e tempi dei frame,
+riuso delle mesh e riprese da almeno due secondi di inattività. Si può
+mettere in pausa ed esportare il CSV. Il pannello aggiorna a 4 Hz. La
+ring conserva fino a 4.096 fotogrammi, con indicazione delle righe
+sovrascritte. Chiudendo il pannello si ferma la raccolta.
+
+Il tempo CPU è il wall time del paint OpenGL, del callback QRhiWidget
+oppure del ciclo Vulkan diretto, inclusi in quest'ultimo i tempi separati
+di acquisizione e invio. La latenza misurata termina al segnale del
+backend. Un confronto input-to-photon richiede eventi del compositore o
+misurazione esterna. Il valore GPU opzionale riguarda l'ultimo lavoro
+completato recuperato senza attesa, su OpenGL e Vulkan diretto con
+`FORGECAD_PERFORMANCE_GPU=1`. I campi senza misura sono `-1` nel CSV.
+
+### Banco ripetibile e risultati del 4 dicembre 2026
+
+Il comando lancia la normale finestra di ForgeCAD sulla copia di un
+documento. Ripete rotazione e zoom continui e le riprese dopo pause
+programmate da 2 e 5 secondi. Il CSV della sessione contiene contatori e
+tempi per frame. Il file aggiuntivo `.signals.csv` registra i segnali
+del backend anche in modalità `off`. Le modalità sono `off`,
+`light` con finestra diagnostica chiusa e `inspector` con finestra
+flottante. L’ultimo argomento è il numero di riprese per gesto e pausa.
+
+```sh
+FORGECAD_RENDERER=opengl ./forgecad-release/forgecad --benchmark-renderer modello.prt /tmp/opengl.csv light 2
+FORGECAD_RENDERER=vulkan ./forgecad-release/forgecad --benchmark-renderer modello.prt /tmp/qrhi-vulkan.csv light 2
+```
+
+Copia del 2550 da 1.196 corpi logici e 1.200 record, con 11.685.567
+triangoli di superficie inviati per frame in entrambe le sessioni.
+Quadro RTX 3000 con driver 620.85.02, Qt 6.12.1, KWin/Wayland, viewport
+1959 × 1293, MSAA 8×, pannelli funzione chiusi e MangoHud spento.
+Una sessione per backend, due riprese per gesto a ogni pausa. Si usa il
+segnale del backend, con un confine diverso fra OpenGL e QRhiWidget.
+Il profilo OpenGL include query GPU asincrone. Il profilo QRhiWidget
+riporta il tempo CPU del callback e il tempo fino a `frameSubmitted`.
+
+| Renderer | Frame acquisiti | P99 intervalli in moto, rotazione / zoom | Primo frame dopo 2 s, rotazione / zoom | Primo frame dopo 5 s, rotazione / zoom |
+| --- | ---: | ---: | ---: | ---: |
+| OpenGL | 472 | 107,28 / 107,20 ms | 66,12 / 103,45 ms | 67,77 / 70,25 ms |
+| QRhiWidget/Vulkan | 494 | 49,73 / 49,02 ms | 40,43 / 49,36 ms | 45,57 / 60,85 ms |
+
+I primi frame sono mediane. Il P99 usa gli intervalli del moto continuo
+dopo 350 ms iniziali. In entrambe le sessioni sono a zero tassellazioni,
+creazioni e upload di buffer delle mesh statiche nei frame osservati.
+QRhi registra 5,35 ms mediani nel callback e 19,18 ms dal termine del
+callback al segnale. Negli otto campioni dopo inattività i rispettivi
+tempi sono 5,48 e 24,86 ms. La prova delimita il ritardo dopo la
+registrazione e non misura il momento in cui il pixel appare sul
+display. Per confrontare i renderer a quel confine serve il riscontro
+di presentazione del compositore.
+
+[Traccia OpenGL](benchmarks/renderer-2026-12-04/2550-opengl.csv) ·
+[Segnali OpenGL](benchmarks/renderer-2026-12-04/2550-opengl.signals.csv) ·
+[Traccia QRhi/Vulkan](benchmarks/renderer-2026-12-04/2550-qrhi-vulkan.csv) ·
+[Segnali QRhi/Vulkan](benchmarks/renderer-2026-12-04/2550-qrhi-vulkan.signals.csv).
+
+Con Vulkan diretto, `Ciotola.prt` ha registrato 330 frame senza timestamp GPU
+e 313 con i timestamp. Nel profilo con timestamp si misurano 0,10 ms
+mediani in acquisizione e 0,45 ms in `endFrame`. Il tempo GPU
+mediano registrato su frame già completati è 7,84 ms. Sul 2550, Vulkan
+diretto ha prodotto il primo frame all’avvio. Il banco non ha ricevuto
+segnali associabili ai gesti in entrambe le sessioni, con e senza
+timestamp GPU. Il percorso diretto resta un caso aperto su questo
+modello. [Traccia Ciotola](benchmarks/renderer-2026-12-04/ciotola-vulkan-diretto.csv) ·
+[Segnali Ciotola](benchmarks/renderer-2026-12-04/ciotola-vulkan-diretto.signals.csv).
+
+Su una copia di `Ciotola.prt` si ripetono due sessioni per stato in ordine
+off, light, inspector, inspector, light, off, tutto in OpenGL NVIDIA,
+MSAA 8× e senza query GPU. La mediana dei frame in movimento è circa
+16,7 ms in tutti e tre gli stati. I P95 sottostanti sono gli intervalli
+osservati nei due campioni di ciascuno stato.
+
+| Acquisizione | P95 rotazione | P95 zoom |
+| --- | ---: | ---: |
+| Off | 17,18–17,34 ms | 17,39–18,33 ms |
+| Light, finestra chiusa | 17,68–17,69 ms | 17,29–17,37 ms |
+| Inspector visibile | 21,49–26,34 ms | 17,94–25,28 ms |
+
+La finestra flottante rende più variabile la cadenza. La modalità
+light permette di raccogliere contatori senza aggiornare il pannello.
+Passano il test della ring, la cache display, il test OpenGL nativo
+XCB e il test QRhi nativo Wayland. Compilazione Release aggiornata e
+mappa architetturale verificata.
+
+L’OpenGL esistente è il riferimento di progetto. Il prototipo bgfx
+resta da provare con i pacchetti di scena e le mesh del 2550 sulla
+stessa GPU. La configurazione desktop documentata da bgfx usa
+OpenGL 4.3 come minimo predefinito.
+[Configurazione OpenGL di bgfx](https://bkaradzic.github.io/bgfx/internals.html).
+
+## Prototipo bgfx/OpenGL su Linux
+
+La build sperimentale richiede l’SDK Linux bgfx.cmake **v1.173.9671-623**
+con shaderc. Alla configurazione passare `bgfx_DIR` con la directory
+`lib/cmake/bgfx` del pacchetto. Il percorso di produzione resta
+OpenGL 3.3 Core e l’opzione CMake del prototipo è spenta di default.
+La distribuzione upstream usa OpenGL 4.3 come minimo per il backend
+desktop. [SDK Linux e sorgenti fissati](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
+
+```sh
+cmake -S . -B forgecad-release -DFORGECAD_ENABLE_BGFX=ON -Dbgfx_DIR=/percorso/sdk/lib/cmake/bgfx
+cmake --build forgecad-release --parallel 2 --target forgecad
+QT_QPA_PLATFORM=wayland FORGECAD_RENDERER=bgfx ./forgecad-release/forgecad modello.prt
+```
+
+Il prototipo usa una sola superficie nativa. La configurazione provata è
+Qt Wayland con `Qt6WaylandClientPrivate` della stessa versione di Qt.
+La prova XCB/EGL sulla Quadro non esponeva un drawable utilizzabile.
+Su X11 ForgeCAD seleziona il renderer di produzione. Qt gestisce il
+contesto EGL, lo swap e il controller della vista. La scena riusa i
+pacchetti di QRhi con geometria, camera, luci e chiavi di cache. bgfx
+conserva i buffer statici e applica MSAA sulla swapchain. Il ribbon
+sovrapposto, le annotazioni raster e il vetro dei pannelli richiedono
+ancora l’integrazione con la superficie nativa.
+
+Il confronto usa una copia identica del 2550, Qt Wayland per
+entrambi i renderer e le stesse preferenze, con ribbon e pannelli
+chiusi. La modalità Light registra i tempi e rifiuta backend di
+ripiego, MSAA diverso da 8× o una GPU diversa da quella impostata in
+`FORGECAD_BENCH_RENDER_DEVICE`. Le pause si misurano dall’ultimo
+segnale della vista, per escludere i frame residui della rotella.
+
+```sh
+QT_QPA_PLATFORM=wayland FORGECAD_BENCH_RENDER_DEVICE="Quadro RTX 3000" \
+  __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+  FORGECAD_RENDERER=opengl prime-run ./forgecad-release/forgecad \
+  --benchmark-renderer copia-2550.prt /tmp/2550-opengl.csv light 2
+QT_QPA_PLATFORM=wayland FORGECAD_BENCH_RENDER_DEVICE="Quadro RTX 3000" \
+  __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+  FORGECAD_RENDERER=bgfx prime-run ./forgecad-release/forgecad \
+  --benchmark-renderer copia-2550.prt /tmp/2550-bgfx.csv light 2
+```
+
+Il primo frame è misurato dal comando al segnale della vista.
+OpenGL segnala la fine della composizione Qt, bgfx il ritorno dal
+frame con swap Qt/EGL inline. Si tratta di tempi del percorso completo
+fino al rispettivo segnale. La presentazione fisica e il costo
+isolato delle chiamate OpenGL richiedono misure dedicate.
+
+Controllo visivo su Ciotola completato a 1959×1293 con colore, geometria e
+MSAA 8× sulla Quadro RTX 3000. Il buffer EGL predefinito richiedeva
+l’abilitazione esplicita di `GL_BACK` per la risoluzione e la cattura.
+
+### Confronto sul 2550 con MSAA 8×
+
+Il 4 dicembre 2026 sono state eseguite in serie una sessione bgfx e una
+sessione OpenGL 3.3, su Qt 6.12.1, KWin/Wayland, Quadro RTX 3000 con driver
+620.85.02 e viewport 1959×1293. MangoHud e timestamp GPU erano spenti.
+La copia `2550_ASSIEME-ST5674-COMPLETO.prt` aveva 1.196 corpi logici e
+1.200 record. SHA-256 `5b3d658321f460e826ff1e3c1415054f003ebc03325aa9e69da2a346be227791`.
+
+| Misura | OpenGL 3.3 | bgfx/OpenGL |
+| --- | ---: | ---: |
+| Intervallo in rotazione, mediana / P95 | 65,94 / 71,32 ms | 18,06 / 33,84 ms |
+| Intervallo in zoom, mediana / P95 | 19,52 / 68,00 ms | 17,74 / 33,76 ms |
+| Primo frame in rotazione dopo 2 s | 65,63–66,15 ms | 13,18–14,00 ms |
+| Primo frame in rotazione dopo 5 s | 65,53–67,69 ms | 13,41–14,24 ms |
+| Primo frame in zoom dopo 2 s | 81,57–92,21 ms | 30,85–31,18 ms |
+| Primo frame in zoom dopo 5 s | 89,77–90,72 ms | 30,07–31,15 ms |
+
+Gli intervalli continui escludono i primi 350 ms. Le righe di ripresa
+riportano i valori minimo e massimo delle due ripetizioni. Entrambi
+hanno inviato 11.685.567 triangoli di superficie per frame, con 2.350
+chiamate di disegno in OpenGL e 2.349 in bgfx. Nei 497 frame registrati
+con OpenGL e nei 504 con bgfx, incluse le riprese, sono rimaste a zero
+le tessellazioni, i miss e gli upload delle mesh statiche. Le misure
+comprendono due diversi percorsi di composizione. Il banco invia i
+medesimi gesti nel ciclo eventi Qt: i tempi effettivi tra input
+dipendono dal tempo di elaborazione dei frame. La ripresa misura
+il primo comando isolato dopo la pausa. Il vantaggio osservato è
+specifico al viewport, al driver e al profilo di prova.
+
+[Traccia OpenGL 3.3](benchmarks/renderer-2026-12-04/2550-opengl-riferimento-bgfx.csv) ·
+[Segnali OpenGL 3.3](benchmarks/renderer-2026-12-04/2550-opengl-riferimento-bgfx.signals.csv) ·
+[Traccia bgfx/OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-opengl.csv) ·
+[Segnali bgfx/OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-opengl.signals.csv).
+
+[Cattura OpenGL 3.3](benchmarks/renderer-2026-12-04/2550-opengl-riferimento-bgfx.png) ·
+[Cattura bgfx/OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-opengl.png).
+
+Build Release finale verificata su Ciotola con MSAA 8× e Quadro RTX 3000.
+Passano i test di telemetria e cache, QRhi con finestra Wayland sulla
+Quadro e il test degli overlay OpenGL con XWayland/GLX. Mappa
+architetturale rigenerata e controllata con `--check`.
+
+### Ribbon e Misura con sfocatura GPU
+
+Il percorso precedente catturava il framebuffer per sfocarlo sulla CPU
+in differita. La sottosuperficie bgfx è sotto il backing store Qt, con
+ribbon, annotazioni e pannelli nei widget esistenti. Il compositore risolve
+MSAA e sfoca sulla GPU le aree registrate del frame corrente. A ogni frame
+riparte dalla scena nitida, poi applica soltanto le regioni ancora attive.
+
+`FORGECAD_BENCH_RENDER_PANEL=measure` usa il vero pannello Misura. Verifica
+il fondale a camera ferma prima, durante e dopo l’apertura. Su Ciotola e
+sul 2550 il fondale bgfx dopo la chiusura è identico pixel per pixel alla
+cattura di partenza. Anche OpenGL 3.3 sul 2550 dà lo stesso esito. Durante
+l’apertura, entrambi modificano pixel esclusivamente nella regione del
+pannello, con 92.255 pixel modificati in bgfx e 93.219 in OpenGL.
+
+Il confronto è su una copia congelata del 2550, Qt 6.12.1, Linux Wayland,
+Quadro RTX 3000 con driver 620.85.02, viewport 1319×933 e MSAA 8×.
+Entrambi mostrano il ribbon e Misura a (778,252), dimensioni 400×324 px
+logici, opacità 68% e raggio di sfocatura 12 px. Questa sessione ha una
+risoluzione diversa dalla prova precedente con ribbon e pannello chiusi.
+
+| Misura | OpenGL 3.3 | bgfx/OpenGL |
+| --- | ---: | ---: |
+| Intervallo in rotazione, mediana / P95 | 24,27 / 27,10 ms | 30,17 / 35,33 ms |
+| Intervallo in zoom, mediana / P95 | 24,56 / 27,82 ms | 30,44 / 35,24 ms |
+| Primo frame in rotazione dopo 2 s | 36,17–67,10 ms | 31,70–32,53 ms |
+| Primo frame in rotazione dopo 5 s | 65,11–66,95 ms | 30,99–33,17 ms |
+| Primo frame in zoom dopo 2 s | 80,29–82,00 ms | 47,39–47,43 ms |
+| Primo frame in zoom dopo 5 s | 80,38–83,17 ms | 30,51–47,26 ms |
+| Picco RSS del processo durante l’intera prova | 2,73 GiB | 3,53 GiB |
+| `VmSwap` massimo campionato ogni secondo | 0 KiB | 0 KiB |
+
+I P95 escludono i primi 350 ms dei gesti continui. Le riprese riportano le
+due misure del primo comando. Nei frame successivi alla ripresa della
+rotazione dopo 5 s si osserva in bgfx un intervallo isolato di 272 ms,
+con 248 ms dentro la chiamata combinata di invio bgfx e swap Qt/EGL.
+In entrambi i renderer si inviano 11.685.567 triangoli per frame.
+Tessellazioni, miss e upload di mesh statiche restano a zero nelle
+tracce, comprese le riprese. La latenza termina al segnale del backend.
+
+[OpenGL, frame](benchmarks/renderer-2026-12-04/2550-opengl-misura.csv) ·
+[OpenGL, segnali](benchmarks/renderer-2026-12-04/2550-opengl-misura.csv.signals.csv) ·
+[OpenGL, memoria](benchmarks/renderer-2026-12-04/2550-opengl-misura.memory.csv) ·
+[bgfx, frame](benchmarks/renderer-2026-12-04/2550-bgfx-misura.csv) ·
+[bgfx, segnali](benchmarks/renderer-2026-12-04/2550-bgfx-misura.csv.signals.csv) ·
+[bgfx, memoria](benchmarks/renderer-2026-12-04/2550-bgfx-misura.memory.csv).
+
+[bgfx, fondale con Misura](benchmarks/renderer-2026-12-04/2550-bgfx-misura.png) ·
+[bgfx, fondale dopo la chiusura](benchmarks/renderer-2026-12-04/2550-bgfx-misura.png.closed.png).
+
+Le copie congelate e il runner sono conservati localmente in
+`forgecad-release/bgfx-panel-bench/`.
+
+```sh
+cmake --build forgecad-release -j 4 --target forgecad
+python3 forgecad-release/bgfx-panel-bench/run.py bgfx ciotola-misura-bgfx 1 Ciotola.prt
+python3 forgecad-release/bgfx-panel-bench/run.py opengl 2550-opengl-misura 2
+python3 forgecad-release/bgfx-panel-bench/run.py bgfx 2550-bgfx-misura 2
+```
+
+### Diagnosi dello swap bgfx
+
+Una seconda sessione con Misura ha separato `bgfx::frame()` dal ritorno
+via `QOpenGLContext::swapBuffers()`. Nella ripresa di rotazione dopo 5 s,
+il frame più lento della serie ha registrato 8,02 ms nell’invio bgfx e
+256,56 ms tra la fine della preparazione e il segnale successivo allo
+swap. Il primo frame di quella ripresa era arrivato in 30,22 ms. Non si
+è osservato swap di memoria del processo. [Traccia separata](benchmarks/renderer-2026-12-04/2550-bgfx-swap-misura.csv) ·
+[Cattura con ribbon e Misura](benchmarks/renderer-2026-12-04/2550-bgfx-ribbon-e-misura.png).
+
+Il controllo con il solo ribbon, stessa scena e MSAA 8×, ha rilevato
+quattro attese oltre 50 ms nello swap, con massimo 154,68 ms. Con Misura
+aperto se ne rilevano tre, con massimo 256,56 ms. Il P95 durante la
+rotazione continua passa da 33,57 a 35,31 ms aprendo Misura, in queste
+singole sessioni. I picchi si verificano anche senza pannello funzione.
+[Traccia con il solo ribbon](benchmarks/renderer-2026-12-04/2550-bgfx-swap-ribbon.csv).
+
+### Build finale con swap gestito da Qt
+
+La variante che chiedeva ogni frame tramite `QWindow::requestUpdate()`
+ha smesso di consegnare frame durante lo zoom sul 2550, quindi è stata
+scartata. La build finale conserva la richiesta accodata e lascia a Qt
+la configurazione dello swap. Il banco richiede segnali per entrambi i
+gesti continui e per ciascuna ripresa dopo le pause.
+
+| Misura | OpenGL 3.3 | bgfx/OpenGL, build finale |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 24,27 / 27,10 ms | 29,15 / 33,11 ms |
+| Zoom continuo, mediana / P95 | 24,56 / 27,82 ms | 28,83 / 33,35 ms |
+| Primo frame in rotazione dopo 2 s | 36,17–67,10 ms | 31,24–32,76 ms |
+| Primo frame in rotazione dopo 5 s | 65,11–66,95 ms | 29,77–32,83 ms |
+| Primo frame in zoom dopo 2 s | 80,29–82,00 ms | 45,52–48,24 ms |
+| Primo frame in zoom dopo 5 s | 80,38–83,17 ms | 47,19–48,65 ms |
+| Picco RSS dall’apertura del documento | 2,73 GiB | 3,56 GiB |
+| `VmSwap` massimo campionato ogni secondo | 0 KiB | 0 KiB |
+
+Acquisiti 466 frame su bgfx con 11.685.567 triangoli inviati per frame e
+zero tessellazioni, miss e upload di mesh statiche. Il controllo alla
+chiusura rileva ancora zero pixel residui. Nelle serie dopo la pausa da
+5 s, si rilevano sei attese oltre 50 ms dal submit al segnale post-swap.
+Il massimo di 233,23 ms si osserva in rotazione, con 7,65 ms di submit
+nello stesso frame. Su questo caso OpenGL offre moto continuo più
+regolare, mentre bgfx risponde prima al primo comando dopo la pausa.
+Il banco misura fino al segnale del backend e l’intervallo effettivo
+fra gli input sintetici dipende dal ciclo eventi.
+
+[Frame bgfx finali](benchmarks/renderer-2026-12-04/2550-bgfx-swap-qt-misura.csv) ·
+[Segnali bgfx finali](benchmarks/renderer-2026-12-04/2550-bgfx-swap-qt-misura.csv.signals.csv) ·
+[Memoria bgfx](benchmarks/renderer-2026-12-04/2550-bgfx-swap-qt-misura.memory.csv) ·
+[Cattura con ribbon e Misura](benchmarks/renderer-2026-12-04/2550-bgfx-swap-qt-misura.png.ui.png) ·
+[Fondale dopo chiusura](benchmarks/renderer-2026-12-04/2550-bgfx-swap-qt-misura.png.closed.png).
+
+Build Release e CTest mirati su cache e telemetria riusciti. La mappa
+architetturale aggiornata ha 872 file, 12.816 relazioni e zero diagnostiche.
+Verificati i collegamenti del viewport, del vetro e della telemetria. Il
+richiamo di Misura nel template del banco è verificato nel sorgente e
+nella prova nativa.
+
+### Attesa Qt Wayland e attesa nativa EGL
+
+Una sonda temporanea, limitata al processo di prova, ha misurato
+separatamente `QWaylandWindow::waitForFrameSync()` ed `eglSwapBuffers()`.
+Nel frame più lento della baseline sul 2550, con Misura aperto e MSAA 8×,
+Qt ha aspettato 100,43 ms, con timeout del callback. Nello stesso frame
+EGL ha atteso 195,20 ms. Il tempo complessivo dal submit al segnale è
+295,70 ms. [Log delle chiamate](benchmarks/renderer-2026-12-04/2550-bgfx-probe-qtwait.log) ·
+[Traccia baseline](benchmarks/renderer-2026-12-04/2550-bgfx-probe-qtwait.csv).
+
+Il viewport bgfx richiede ora intervallo EGL zero tramite Qt. Il primo
+swap con questa impostazione riusciva, ma dopo un ridimensionamento Qt
+segnalava la sottosuperficie visibile come non esposta in attesa di un
+callback. Il viewport usa l’esposizione della finestra padre, così può
+presentare il frame che aggiorna la sottosuperficie. La build completa
+con questa correzione ha superato i test nativi su Ciotola e sul 2550.
+Sul 2550 la sonda non rileva attese Qt oltre 7,5 ms e il massimo
+post-submit passa a 118,07 ms, dentro EGL. La variante con cadenza
+controllata dal callback e recupero dopo due refresh è stata scartata:
+P95 in rotazione 49,75 ms e picco EGL ancora 116,23 ms.
+
+[Traccia intervallo zero](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-exposure.csv) ·
+[Log EGL](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-exposure.log) ·
+[Traccia variante con callback](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-paced.csv).
+
+Il controllo con `libnvidia-egl-wayland.so.1` legacy, selezionata solo
+nel processo di prova, ha rilevato un picco EGL di 153,51 ms e 16 frame
+oltre 50 ms dal submit al segnale. La libreria EGL predefinita resta la
+configurazione della prova finale. Il sorgente NVIDIA documenta un’attesa
+quando i buffer di presentazione sono occupati anche a intervallo zero.
+La sonda localizza l’attesa nativa dentro EGL, senza identificare la fence
+specifica. [Traccia variante EGL legacy](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-legacy-egl.csv) ·
+[Gestione dei buffer NVIDIA](https://github.com/NVIDIA/egl-wayland2/blob/v1.0.2/src/wayland/wayland-swapchain.c#L675-L746).
+
+#### Prova finale sul 2550
+
+Qt 6.12.1 e Wayland, Quadro RTX 3000 con driver 620.85.02, viewport
+1319×933, MSAA 8×, ribbon e Misura aperti. Il 2550 è la stessa copia
+congelata, con 11.685.567 triangoli inviati per frame. Modalità Light,
+due riprese per gesto e pausa, senza sonda e con EGL predefinita.
+
+| Misura | Baseline con attesa Qt, sonda attiva | Build finale, sonda assente |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 16,77 / 28,03 ms | 16,23 / 35,66 ms |
+| Zoom continuo, mediana / P95 | 16,77 / 27,66 ms | 15,92 / 19,79 ms |
+| Primo frame in rotazione dopo 2 s | 11,91–32,85 ms | 33,03–33,15 ms |
+| Primo frame in rotazione dopo 5 s | 7,85–27,60 ms | 25,70–27,42 ms |
+| Primo frame in zoom dopo 2 s | 49,87–50,25 ms | 25,51–48,10 ms |
+| Primo frame in zoom dopo 5 s | 28,73–43,98 ms | 45,24–48,69 ms |
+| Picco post-submit fino al segnale | 295,70 ms | 121,27 ms |
+| Frame con attesa post-submit oltre 50 ms | 7 su 528 | 8 su 548 |
+
+Il P95 considera gli intervalli dopo i primi 350 ms dei gesti continui.
+Le riprese riportano le due misure del primo frame. Il profilo finale
+rimuove il timeout Qt e riduce la durata massima osservata. Restano
+attese native nelle raffiche successive alla pausa. Fondale prima e dopo
+la chiusura identico pixel per pixel, `VmSwap` campionato a 0 e zero
+miss, upload statici o tessellazioni nei frame acquisiti. Passano i test
+mirati di cache e telemetria.
+
+[Traccia finale](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-finale.csv) ·
+[Segnali delle riprese](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-finale.csv.signals.csv) ·
+[Cattura con Misura](benchmarks/renderer-2026-12-04/2550-bgfx-swap0-finale.png.ui.png).
+
+Mappa architetturale rigenerata e verificata con `--check` (872 file,
+12.816 relazioni, zero diagnostiche). Verificate le tre chiamate al
+controllo di esposizione del padre e i collegamenti del viewport,
+compositore e telemetria.
+
+### Coda dei buffer EGL e composizione nella finestra Qt
+
+La nuova sonda misura gli ioctl DRM dentro `eglSwapBuffers()` nello
+stesso processo di prova. Nel frame più lento, lo swap del viewport
+ha impiegato 117,97 ms. Di questi, 117,67 ms sono ricaduti in
+`DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT` con `WAIT_AVAILABLE`, quattro handle
+e timeout indefinito. Il driver era in attesa di un punto di rilascio
+per la coda dei buffer. Il massimo dal submit al segnale risultava
+118,04 ms, con nove attese sopra 50 ms su 550 frame.
+[Log DRM/EGL](benchmarks/renderer-2026-12-04/2550-bgfx-egl-native-waits.log) ·
+[Traccia viewport nativo](benchmarks/renderer-2026-12-04/2550-bgfx-egl-native-waits.csv).
+
+Il percorso bgfx ora rende scena e vetro fuori schermo. Risolve MSAA,
+scrive in una texture OpenGL importata da bgfx e trasferisce il colore
+tra framebuffer dello stesso contesto nel `QOpenGLWidget`. Qt compone
+la vista con ribbon, annotazioni e pannelli e presenta la finestra. Si
+eliminano la sottosuperficie EGL dedicata e il suo swap. Il trasferimento
+resta sulla GPU. La prova su Ciotola con MSAA 8× conserva la sfocatura e
+il fondale torna identico dopo la chiusura di Misura.
+
+In questa prova Ciotola ha registrato 458 frame, con un massimo di
+16,40 ms tra fine del rendering bgfx e segnale di swap di Qt.
+[Traccia Ciotola](benchmarks/renderer-2026-12-04/ciotola-bgfx-qt-composed.csv) ·
+[Cattura con Misura](benchmarks/renderer-2026-12-04/ciotola-bgfx-qt-composed.png.ui.png).
+
+Sul display fisico l'intervallo zero è impostato per la finestra Qt
+quando è selezionato bgfx su Wayland. Evita l'attesa sincrona con cui Qt
+può emulare lo swap bloccante. La sola composizione unificata con
+intervallo zero lasciava ancora un'attesa DRM di 103,33 ms nella finestra
+Qt durante un tentativo. [Log intervallo zero](benchmarks/renderer-2026-12-04/2550-bgfx-composed-swap0-physical.log) ·
+[Swap Qt Wayland](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/plugins/hardwareintegration/wayland-egl/qwaylandglcontext.cpp.html#403).
+
+Il controllo asincrono aggancia la composizione al callback del
+compositore tramite `QWindow::requestUpdate()`. Nella prima variante,
+che aspettava sempre il callback, lo swap EGL restava sotto la soglia
+della sonda (7,5 ms) e il massimo fino al segnale era 17,86 ms. La
+cadenza mediana scendeva a circa 30 fps. La variante finale può avviare
+subito una composizione e raggruppa le richieste successive fino al
+callback. [Traccia con attesa a ogni frame](benchmarks/renderer-2026-12-04/2550-bgfx-composed-paced-physical.csv) ·
+[Consegna asincrona Qt Wayland](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/qwaylandwindow.cpp.html#1754).
+
+#### Verifica sul display fisico
+
+Quadro RTX 3000 con driver 620.85.02, KWin Wayland, Qt 6.12.1, viewport
+1319×933, MSAA 8×, 1.196 corpi logici e 11.685.567 triangoli inviati per
+frame. Caricamento fuori misura. Ribbon e Misura aperti, sfocatura 12 e
+opacità 68%. Due riprese per combinazione di gesto e pausa.
+
+| Misura | Baseline nativa senza sonda | Variante finale senza sonda |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 16,23 / 35,66 ms | 16,18 / 38,68 ms |
+| Zoom continuo, mediana / P95 | 15,92 / 19,79 ms | 14,71 / 41,80 ms |
+| Primo frame in rotazione dopo 2 s | 33,03–33,15 ms | 32,99–34,79 ms |
+| Primo frame in rotazione dopo 5 s | 25,70–27,42 ms | 18,98–33,99 ms |
+| Primo frame in zoom dopo 2 s | 25,51–48,10 ms | 50,56 ms |
+| Primo frame in zoom dopo 5 s | 45,24–48,69 ms | 51,00–51,93 ms |
+| Picco dopo il rendering fino al segnale | 121,27 ms | 55,71 ms |
+| Frame con attesa post-rendering oltre 50 ms | 8 su 548 | 1 su 466 |
+
+Il segnale è quello consegnato dall'applicazione dopo lo swap. La misura
+di ripresa parte dall'input sintetico e il P95 esclude i primi 350 ms dei
+gesti continui. La variante con sonda, sulla stessa build e sullo stesso
+display, ha registrato 475 frame e un solo picco post-rendering oltre
+50 ms, pari a 80,45 ms durante la rotazione continua. Nella stessa fase
+`eglSwapBuffers` ha impiegato 73,44 ms. La sonda ha rilevato un ioctl di
+1,96 ms dentro quell'attesa, senza una lunga attesa sui quattro punti di
+rilascio come nella baseline. Il resto di quell'intervallo resta da
+attribuire. Lo zoom dopo una pausa resta intorno a 50 ms e il suo P95
+continuo è più alto della baseline, pur con una mediana simile.
+
+La sfocatura ha modificato 92.256 pixel nell'area di Misura. Il fondale
+prima dell'apertura e dopo la chiusura coincide pixel per pixel. Nei
+frame acquisiti nessuna nuova tessellazione, miss della cache o upload
+statico. Il `VmSwap` campionato è rimasto a zero.
+
+[Traccia finale](benchmarks/renderer-2026-12-04/2550-bgfx-composed-finale.csv) ·
+[Segnali delle riprese](benchmarks/renderer-2026-12-04/2550-bgfx-composed-finale.csv.signals.csv) ·
+[Log con sonda EGL](benchmarks/renderer-2026-12-04/2550-bgfx-composed-ahead-physical.log) ·
+[Cattura con Misura](benchmarks/renderer-2026-12-04/2550-bgfx-composed-finale.png.ui.png).
+
+La build Release e i due CTest mirati sono passati. La mappa architetturale
+è aggiornata e verificata (872 file, 12.815 relazioni, zero diagnostiche).
+
+### Prima prova del backend bgfx/Vulkan
+
+Una sonda fuori dal viewport ha inizializzato Vulkan con lo stesso SDK
+bgfx su Quadro RTX 3000 (`10de:1f36`), selezionando l'ICD NVIDIA nel
+processo di prova. Sono disponibili MSAA 8× su RGBA8 e D24S8. Un
+triangolo renderizzato nello stesso tipo di framebuffer multisample
+con gli shader di scena ForgeCAD compilati in SPIR-V ha restituito
+il pixel atteso dopo il resolve. Lo shader del vetro compila per
+SPIR-V e GLSL con un inizializzatore di array portabile provato su
+una copia. Il programma Vulkan del vetro si crea correttamente.
+La prova riguarda il rendering fuori schermo. L'integrazione del
+viewport richiede ancora la consegna GPU della texture a Qt e la
+sincronizzazione fra i due renderer, prima del confronto sul 2550.
+
+#### Integrazione Vulkan con i widget Qt
+
+`FORGECAD_RENDERER=bgfx-vulkan` seleziona il prototipo Linux Wayland su
+Qt 6.12. Il `QRhiWidget` usa Vulkan e mantiene il dispositivo e la coda
+Qt. Dopo aver verificato l'adattatore PCI e la famiglia della coda,
+bgfx usa quel dispositivo e accoda i comandi sul thread Qt. La scena
+usa gli stessi pacchetti, la stessa cache e lo stesso vetro del backend
+bgfx/OpenGL. MSAA appartiene alle passate bgfx. Il compositore lascia
+il risultato risolto a un campione in una `VkImage` di Qt importata da
+bgfx. Due barriere e una copia Vulkan nello stesso flusso di coda
+consegnano il risultato alla texture del `QRhiWidget`. Ribbon, annotazioni
+raster e pannelli rimangono in Qt Widgets. La lettura di pixel è riservata
+alle acquisizioni esplicite del viewport, come nel controllo del banco.
+[Composizione QRhiWidget](https://doc.qt.io/qt-6/qrhiwidget.html#frameSubmitted).
+
+L'SDK bgfx 1.173.9671 con commit `692400475b7f1edb7987c154ee15bb465d84300a`
+richiede la [patch per il dispositivo Vulkan di Qt](../cmake/patches/bgfx-vulkan-external-device.patch).
+La patch preserva il dispositivo importato se `bgfx::init` fallisce e
+impedisce di usare estensioni solo perché il dispositivo fisico le
+supporta. Lo shader del vetro usa la stessa inizializzazione dell'array
+in SPIR-V e GLSL. CMake verifica la presenza della patch prima di
+compilare il percorso di importazione Vulkan. Lo shaderc del pacchetto
+ufficiale può essere riutilizzato per entrambi i backend.
+[Sorgente Vulkan bgfx fissato](https://github.com/bkaradzic/bgfx/blob/692400475b7f1edb7987c154ee15bb465d84300a/src/renderer_vk.cpp).
+
+Per costruire uno SDK dalla stessa revisione, usare `bgfx.cmake` al tag
+`v1.173.9671-623` e i checkout `bgfx`, `bx` e `bimg` ai commit elencati
+nel suo `CMakeLists.txt`. Applicare la patch al checkout di bgfx e
+configurare il pacchetto con i tre percorsi dei sorgenti:
+
+```sh
+git -C "$BGFX_SRC" apply "$FORGECAD_SRC/cmake/patches/bgfx-vulkan-external-device.patch"
+cmake -S "$BGFX_CMAKE_SRC" -B "$BGFX_BUILD" -DCMAKE_BUILD_TYPE=Release \
+  -DBGFX_DIR="$BGFX_SRC" -DBX_DIR="$BX_SRC" -DBIMG_DIR="$BIMG_SRC" \
+  -DBGFX_BUILD_TOOLS=OFF -DBGFX_BUILD_EXAMPLES=OFF -DBGFX_BUILD_TESTS=OFF \
+  -DCMAKE_INSTALL_PREFIX="$BGFX_QT_SDK"
+cmake --build "$BGFX_BUILD" --parallel 8
+cmake --install "$BGFX_BUILD"
+cmake -S "$FORGECAD_SRC" -B "$FORGECAD_BUILD" -DFORGECAD_ENABLE_BGFX=ON \
+  -Dbgfx_DIR="$BGFX_QT_SDK/lib/cmake/bgfx" -Dshaderc_EXECUTABLE="$BGFX_STOCK_SDK/bin/shaderc"
+```
+
+La build con la patch ha completato Ciotola con MSAA 8×, Misura e
+validazione Khronos delle API e della sincronizzazione. I 497 frame
+registrati hanno sfocato l'area del pannello e il fondale dopo la chiusura
+è risultato identico alla cattura iniziale. La validazione Vulkan ha
+riportato zero errori e un avviso per il nome deprecato dell'opzione
+di sincronizzazione.
+
+#### Confronto bgfx/OpenGL e bgfx/Vulkan sul 2550
+
+Display fisico KWin Wayland, Qt 6.12.1, Quadro RTX 3000 con driver
+620.85.02, viewport 1319×933, MSAA 8×, Misura aperto con sfocatura 12 e
+opacità 68%. Stessa copia del 2550 con 1.196 corpi logici, 2.357 draw call
+e 11.685.567 triangoli inviati per frame. Modalità Light senza layer di
+validazione, due riprese per gesto e pausa. Ogni sessione controlla
+l'adattatore e verifica che la sfocatura cambi il fondale all'apertura
+ed elimini ogni traccia alla chiusura.
+
+| Misura | bgfx/OpenGL | bgfx/Vulkan, verifica finale |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 16,28 / 32,01 ms | 16,28 / 34,38 ms |
+| Zoom continuo, mediana / P95 | 14,65 / 41,18 ms | 14,15 / 33,84 ms |
+| Rotazione dopo 2 s, primo frame | 34,13–34,37 ms | 11,57–29,36 ms |
+| Rotazione dopo 5 s, primo frame | 34,15–36,67 ms | 9,84–31,20 ms |
+| Zoom dopo 2 s, primo frame | 25,89–48,53 ms | 24,58–45,77 ms |
+| Zoom dopo 5 s, primo frame | 48,91–50,39 ms | 30,49–47,75 ms |
+| Picco dopo il rendering fino al segnale Qt | 96,54 ms | 17,50 ms |
+| Frame con attesa post-rendering oltre 50 ms | 1 su 468 | 0 su 507 |
+| RAM residente massima nel processo | 3,77 GiB | 6,58 GiB |
+| RAM residente mediana dopo 55 s | 3,60 GiB | 3,69 GiB |
+
+I tempi di ripresa partono dall'input e terminano al segnale Qt della
+finestra dopo la composizione. Il P95 esclude i primi 350 ms dei gesti
+continui. Il picco OpenGL dipende da un singolo frame. La prima prova
+Vulkan ha registrato un picco di 19,63 ms su 495 frame, con P95 dello
+zoom 31,39 ms. La conferma dopo l'aggiunta del controllo di identità
+dell'adattatore mantiene il miglioramento in zoom e la riduzione del
+picco. La cadenza mediana è simile. La RAM Vulkan aumenta durante
+l'avvio della scena e torna vicino a quella di OpenGL a regime.
+`VmSwap` campionato a zero per entrambi. Nel tratto misurato i due
+backend hanno riutilizzato i buffer di geometria senza nuovi upload
+statici o tessellazioni.
+
+Il controllo negativo dell'SDK ha richiesto il vendor Intel su un
+dispositivo NVIDIA. bgfx ha rifiutato l'importazione e il proprietario
+ha continuato a usare il `VkDevice`. Passati i test mirati di cache e
+telemetria e il test QRhi con `--require-window` su Wayland e Quadro.
+
+[OpenGL CSV](benchmarks/renderer-2026-12-04/2550-bgfx-confronto-opengl.csv) ·
+[Vulkan CSV](benchmarks/renderer-2026-12-04/2550-bgfx-confronto-vulkan-verifica.csv) ·
+[Prima prova Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-confronto-vulkan.csv) ·
+[Segnali Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-confronto-vulkan-verifica.csv.signals.csv) ·
+[Vulkan con Misura](benchmarks/renderer-2026-12-04/2550-bgfx-confronto-vulkan-verifica.png.ui.png) ·
+[Log validazione Ciotola](benchmarks/renderer-2026-12-04/ciotola-bgfx-vulkan-validazione.log).
+
+### Picco di RAM all'avvio di bgfx/Vulkan
+
+Una sonda temporanea su ForgeCAD e sullo stesso SDK bgfx ha separato
+l'accodamento dei vertici dallo staging Vulkan nel primo frame del 2550.
+ForgeCAD accodava 1.747.635.216 byte di vertici. Prima del submit il
+processo aveva 3,40 GiB di RSS. Per trasferirli ai buffer della GPU bgfx
+ha consumato tutto lo staging riutilizzabile da 32 MiB del frame e ha
+allocato altri 2.254 buffer host-visible, per 1.714.081.392 byte totali.
+Sorgenti e staging si sovrapponevano. L'RSS misurato alla fine di quella
+fase era 6,56 GiB e il massimo di processo 6,57 GiB.
+[Traccia diagnosi](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ram-diagnosi.log) ·
+[Dimensioni dello staging bgfx](https://github.com/bkaradzic/bgfx/blob/692400475b7f1edb7987c154ee15bb465d84300a/src/config.h#L580-L594).
+
+Il renderer ora prepara i buffer statici mancanti prima di registrare i
+draw call. Su Vulkan sottopone gli upload a gruppi da 24 MiB. Una mesh
+singola più grande occupa un gruppo da sola. I submit intermedi eseguono
+solo i comandi bgfx. Il viewport Qt presenta la scena completa e i frame
+generati dalla cache conservano un solo submit bgfx. Il gruppo più grande
+sul 2550 era 31,14 MiB. La sonda ha misurato 11 allocazioni extra per
+287 MiB complessivi, con un picco RSS di 2,31 GiB. L'immagine Vulkan con
+Misura e quella con il fondale scoperto coincidevano pixel per pixel con
+le catture precedenti. Le sonde sono state rimosse dalla build finale.
+[Traccia upload a gruppi](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ram-gruppi-sonda.log).
+
+La prima prova senza sonda sul display fisico è stata scartata perché
+KWin ha bloccato la sessione durante OpenGL. Il confronto controllato
+su un output KWin virtuale a 60 Hz ha usato la stessa Quadro RTX 3000,
+il viewport 1319×933, Misura e MSAA 8× con tutte le riprese dopo 2 e 5 s.
+Il picco RSS è stato 3,78 GiB con OpenGL e 2,34 GiB con Vulkan. Il P95
+dello zoom continuo era 33,76 e 31,93 ms rispettivamente. Le catture
+Vulkan con Misura coincidevano con la baseline sul display fisico.
+[OpenGL virtuale](benchmarks/renderer-2026-12-04/2550-bgfx-opengl-ram-finale-virtuale.csv) ·
+[Vulkan virtuale](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ram-finale-virtuale.csv).
+
+#### Conferma sul display fisico dopo la riduzione del picco
+
+Stessa copia del 2550, Quadro RTX 3000 con driver 620.85.02, Qt 6.12.1
+su KWin Wayland, viewport 1319×933, MSAA 8× e Misura aperto con sfocatura
+12 e opacità 68%. Build Release senza sonde, due riprese per gesto e
+pausa. Il massimo RSS proviene da `VmHWM`, la mediana a regime da
+`VmRSS` campionato dopo 55 s. `VmSwap` è rimasto a zero per entrambi.
+
+| Misura | bgfx/OpenGL | bgfx/Vulkan |
+| --- | ---: | ---: |
+| Picco RSS | 3,72 GiB | 2,33 GiB |
+| RSS mediano a regime | 3,58 GiB | 2,33 GiB |
+| Rotazione continua, mediana / P95 | 15,93 / 37,82 ms | 16,41 / 32,77 ms |
+| Zoom continuo, mediana / P95 | 15,50 / 42,41 ms | 14,68 / 44,00 ms |
+| Rotazione dopo 2 s, primo frame | 32,77–33,64 ms | 28,19 ms |
+| Rotazione dopo 5 s, primo frame | 33,60–34,68 ms | 29,95–30,16 ms |
+| Zoom dopo 2 s, primo frame | 49,95–50,73 ms | 44,76–45,11 ms |
+| Zoom dopo 5 s, primo frame | 24,63–24,93 ms | 45,82–46,00 ms |
+| Picco dopo il rendering fino al segnale Qt | 105,27 ms | 16,46 ms |
+| Frame con attesa post-rendering oltre 50 ms | 1 su 465 | 0 su 505 |
+
+Il picco Vulkan sul display fisico è sceso da 6,58 a 2,33 GiB rispetto
+alla verifica precedente. Il P95 dello zoom continuo è passato da
+33,84 a 44,00 ms tra le due sessioni fisiche Vulkan. Il picco dopo il
+rendering è passato da 17,50 a 16,46 ms. In questa coppia OpenGL ha
+risposto prima nello zoom dopo 5 s. Entrambi hanno inviato gli stessi
+11.685.567 triangoli in 2.357 draw call per frame e hanno riusato i
+buffer durante i gesti, con zero upload statici, miss o tassellazioni.
+Confronto pixel riuscito per il fondale alla chiusura di Misura con
+entrambi i backend. La cattura Vulkan con Misura coincide con quella
+precedente alla modifica.
+
+[Traccia OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-opengl-ram-fisico.csv) ·
+[Traccia Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ram-fisico.csv) ·
+[Profilo RAM Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ram-fisico.memory.csv) ·
+[Cattura Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ram-fisico.png.ui.png).
+
+
+### Clock Quadro e ripresa di zoom e rotazione
+
+Il banco sincronizza il CSV dei segnali Qt con il campionamento NVML
+attraverso l’origine monotona stampata nel log. Con il 2550, Misura
+aperto (sfocatura 12, opacità 68%) e MSAA 8×, la Quadro RTX 3000
+con driver 620.85.02 passa a P8 prima di tutte le riprese Vulkan
+iniziali a 5 s. In queste riprese NVML ha letto 300 MHz sul core e
+405 MHz sulla memoria prima dell’input. Nelle rotazioni continue il
+core era in mediana a 1.680 MHz, nello zoom a 1.650 MHz e la memoria
+a 6.801 MHz. Il campionamento ha una cadenza mediana di circa 20 ms.
+
+A 5 s, le due riprese dello zoom prima della modifica hanno registrato
+27,48 e 45,05 ms con gli stessi clock iniziali. L’intervallo dall’input
+all’inizio del rendering era 18,1–21,4 ms per lo zoom e 4,4–4,6 ms per
+la rotazione. Il timer della rotella partiva con un intervallo di
+16 ms. Il clock basso è confermato, la variabilità a clock uguali
+mostra che anche la pianificazione dei frame incide sulla ripresa.
+
+Il controller condiviso da viewport 3D e tavole ora richiede il
+primo passo a 4 ms. Poi riprende la cadenza da 16 ms. Il passo usa
+il tempo trascorso e conserva durata, ampiezza e ancoraggio scelti.
+Il renderer bgfx invia le uniform di sezione e illuminazione una
+volta per frame, dato che i draw della scena usano lo stesso shader
+e sono eseguiti in sequenza. Sono passati i CTest mirati per zoom,
+telemetria e cache display.
+
+#### Confronto sul 2550 a parità di configurazione
+
+Build Release, Qt 6.12.1, output KWin Wayland virtuale a 60 Hz,
+viewport 1319×933, Quadro RTX 3000, Misura aperto e MSAA 8×. Due
+riprese per gesto e pausa. La prova fisica iniziale è stata scartata
+perché mancava una ripresa. Il confronto usa gli stessi input e
+telemetria GPU in tutte e tre le sessioni. I tempi di ripresa
+terminano al segnale Qt di invio, non alla scansione del display.
+
+| Misura | bgfx/Vulkan prima | bgfx/Vulkan dopo | bgfx/OpenGL dopo |
+| --- | ---: | ---: | ---: |
+| Rotazione continua, mediana / P95 | 16,63 / 25,11 ms | 16,55 / 18,15 ms | 16,19 / 35,00 ms |
+| Zoom continuo, mediana / P95 | 15,79 / 27,37 ms | 15,22 / 31,30 ms | 14,88 / 36,77 ms |
+| Rotazione dopo 2 s | 27,13–27,70 ms | 6,56–24,35 ms | 28,47–34,63 ms |
+| Rotazione dopo 5 s | 24,78–26,02 ms | 26,85–27,49 ms | 31,19–31,71 ms |
+| Zoom dopo 2 s | 23,93–34,75 ms | 28,42–31,54 ms | 36,15–36,18 ms |
+| Zoom dopo 5 s | 27,48–45,05 ms | 31,79–32,96 ms | 34,54–35,75 ms |
+| Zoom dopo 5 s, input → inizio rendering | 18,1–21,4 ms | 9,5 ms | 9,2–9,5 ms |
+
+Nelle due riprese dello zoom Vulkan a 5 s dopo la modifica il core
+era ancora a 300 MHz, con la memoria a 810 MHz in P5. Il timer
+anticipato riduce di 9–12 ms il tempo prima che parta il rendering.
+L'attesa complessiva dello zoom a 5 s è più raccolta in questa coppia.
+La rotazione a 5 s è più lenta di circa 1–3 ms rispetto alla Release
+precedente, e il P95 dello zoom continuo aumenta di 3,93 ms. Questi
+risultati descrivono una singola sessione per configurazione. Il P95
+della sola chiamata bgfx durante lo zoom continuo passa da 0,99 a
+2,46 ms, con mediana da 0,84 a 0,63 ms. I timestamp GPU degli ultimi
+frame completati riportano circa 9 ms mediani in zoom continuo con
+Vulkan, in entrambe le sessioni. I timestamp completati servono a
+valutare il carico a regime, non il primo frame alla riattivazione.
+
+I tre profili hanno 2.357 draw call e 11.685.567 triangoli inviati per
+frame, senza nuovi upload statici, cache miss o tessellazioni durante
+i gesti. Le catture Vulkan con Misura e del fondale prima e dopo
+coincidono byte per byte. OpenGL ripristina lo stesso fondale chiudendo
+Misura. Picco RAM Vulkan nel confronto virtuale 2,31 → 2,28 GiB.
+
+[Vulkan prima](benchmarks/renderer-2026-12-04/2550-bgfx-idle-prima-virtuale.csv) ·
+[Vulkan dopo](benchmarks/renderer-2026-12-04/2550-bgfx-idle-dopo-virtuale.csv) ·
+[OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-idle-gl-virtuale.csv) ·
+[Clock Vulkan prima](benchmarks/renderer-2026-12-04/2550-bgfx-idle-prima-virtuale.clock.csv) ·
+[Clock Vulkan dopo](benchmarks/renderer-2026-12-04/2550-bgfx-idle-dopo-virtuale.clock.csv).
+
+
+### Scatti nello zoom continuo sul display fisico
+
+La baseline sul pannello eDP a 60 Hz ha riprodotto il P95 a 30,90 ms.
+Il frame al P95 aveva atteso 23,73 ms fra il segnale Qt precedente
+e l’inizio della preparazione. Il rendering sulla CPU è durato
+2,47 ms e l’intervallo successivo fino al segnale Qt 4,71 ms.
+Una sonda temporanea sulle chiamate offscreen Qt, con contatori
+hardware del thread, ha separato due tipi di scatto. Alcuni frame
+partono tardi pur disponendo di un core a circa 4–5 GHz. Nei frame
+peggiori il core resta intorno a 0,90 GHz durante il disegno. Nella
+rotazione i campioni sotto 20 ms avevano una mediana CPU intorno a
+4,2 GHz, contro circa 0,90 GHz nei campioni da almeno 29 ms. Nei
+frame dello zoom oltre 43 ms la GPU rimane intorno a 9 ms e il
+thread impiega 7–8 ms a preparare la scena. I valori GPU sono quelli
+dell’ultimo frame completato, mentre i contatori CPU si riferiscono
+alla preparazione del frame in esame. Le chiamate di apertura e
+chiusura offscreen di Qt, nei frame zoom lenti, durano in mediana
+0,02 e 0,01 ms. In una sessione successiva i sensori della macchina
+hanno inoltre raggiunto 100 °C con incrementi del contatore di
+limitazione termica del package durante la prova.
+
+Nel percorso Vulkan un aggiornamento già accodato ora può essere
+eseguito trascorso un intervallo di refresh dall’ultimo aggiornamento
+se il callback Wayland tarda. Quando il callback arriva in tempo,
+consegna lui l’aggiornamento. Il timer è singolo, scatta soltanto se
+c’è lavoro accodato e non genera frame a vista ferma. Il percorso EGL
+mantiene il controllo del callback già in uso.
+
+La variante ha completato la prova KWin virtuale, con la stessa Quadro,
+viewport 1319×933, Misura con sfocatura 12 e MSAA 8×. P95 18,20 ms
+nello zoom e 19,38 ms nella rotazione, mediana 15,83 e 16,58 ms.
+Una ripresa per combinazione: zoom dopo 2 e 5 s a 30,07 e 30,02 ms.
+L’immagine Vulkan con Misura coincide con la cattura della baseline
+fisica. Gli stessi 2.357 draw call e 11.685.567 triangoli per frame,
+nessuna tessellazione o nuova allocazione di mesh nei gesti.
+
+[Baseline fisica](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-prima-fisico.csv) ·
+[Diagnostica Qt e CPU](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-sonda-fisico.qt.csv) ·
+[Sessione virtuale corretta](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-dopo-virtuale.csv).
+
+
+#### Confronto finale sul pannello fisico eDP
+
+Wayland, eDP 1920×1080 a 60 Hz, Quadro RTX 3000 con driver 620.85.02,
+Qt 6.12.1, viewport 1319×933, stesso 2550, Misura aperto con
+sfocatura 12 e opacità 68%, MSAA 8×. Due riprese per gesto e pausa.
+Entrambe le Release principali hanno la telemetria GPU bgfx attiva,
+senza la sonda Qt. Le prove interrotte dal blocco dello schermo sono
+state scartate. Il test finale ha richiesto una sospensione temporanea
+del blocco per inattività, rilasciata quando è finito il processo.
+
+| Misura | Prima | Con recupero del callback |
+| --- | ---: | ---: |
+| Zoom continuo, mediana / P95 | 14,00 / 30,90 ms | 15,15 / 32,17 ms |
+| Zoom continuo, intervallo massimo | 53,47 ms | 35,31 ms |
+| Zoom continuo, intervalli oltre 40 ms | 2 su 210 | 0 su 212 |
+| Zoom continuo, P95 del tempo prima della preparazione | 23,81 ms | 13,98 ms |
+| Zoom continuo, P95 con preparazione CPU sotto 4 ms | 30,26 ms, 198 frame | 18,15 ms, 192 frame |
+| Rotazione continua, mediana / P95 | 16,36 / 33,41 ms | 16,35 / 33,04 ms |
+| Zoom dopo 2 s | 31,09–33,12 ms | 11,96–21,74 ms |
+| Zoom dopo 5 s | 15,52–34,12 ms | 31,88–37,35 ms |
+
+Il limite di 4 ms separa i frame dalla preparazione rapida dalle
+serie con preparazione intorno a 7 ms. La correzione riduce il
+ritardo di avvio dei frame e il massimo osservato, mentre il P95
+globale dello zoom nella prova fisica resta a 32,17 ms. Nel tratto
+continuo dello zoom la CPU package restava intorno a 52 °C ed il
+contatore termico non si è mosso. Il picco a 100 °C con incrementi
+del contatore appartiene al caricamento e alle fasi antecedenti alla
+misura. La ripetizione con sonda sulla build corretta ha rilevato un P95 di
+31,61 ms. Nei 16 frame zoom di almeno 29 ms il clock mediano del
+thread di rendering era 898 MHz e la preparazione durava 7,11 ms.
+Nei 189 frame fino a 20 ms i valori mediani erano 4.689 MHz e 2,16 ms.
+La scansione del package a 52 °C durante lo zoom senza sonda lascia
+aperta la causa del calo di frequenza durante l’interazione.
+La cattura Vulkan con Misura sul display fisico è identica alla
+baseline e il fondale torna identico chiudendo il pannello. Sono
+passati i tre CTest mirati e la verifica della mappa architetturale.
+
+[Traccia fisica finale](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-finale-fisico.csv) ·
+[Segnali Qt](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-finale-fisico.csv.signals.csv) ·
+[Contatori CPU finali](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-finale-sonda-fisico.qt.csv) ·
+[Temperatura del package](benchmarks/renderer-2026-12-04/2550-bgfx-zoom-continuo-finale-fisico.thermal.csv).
+
+
+### Profilo energetico e calo di frequenza CPU sul Dell Precision 7750
+
+Due sessioni consecutive sul pannello fisico eDP a 60 Hz, con la stessa
+Release di ForgeCAD, driver 620.85.02, Quadro RTX 3000, 2550, viewport
+1319×933, Misura aperto con sfocatura 12 e opacità 68% e MSAA 8×.
+Entrambe usano la sonda Qt temporanea e la stessa acquisizione dei
+contatori hardware del thread. Due riprese per gesto e pausa. Le
+frequenze effettive provengono dal rapporto tra cicli e cicli di
+riferimento, scalato sui 2.400 MHz nominali del Xeon W-10885M.
+
+| Misura | Bilanciato | Prestazioni |
+| --- | ---: | ---: |
+| Zoom continuo, mediana / P95 | 15,40 / 29,61 ms | 16,03 / 19,13 ms |
+| Zoom continuo, intervallo massimo | 40,01 ms | 22,54 ms |
+| Frame di zoom sotto 1,2 GHz | 12 su 207 | 0 su 188 |
+| Rotazione continua, mediana / P95 | 16,27 / 30,96 ms | 16,61 / 19,66 ms |
+| Zoom dopo 2 s | 30,58–33,10 ms | 11,41–12,00 ms |
+| Zoom dopo 5 s | 31,68–35,70 ms | 12,45–13,05 ms |
+
+I frame di zoom sotto 1,2 GHz in Bilanciato avevano una frequenza
+mediana di 898 MHz e 7,08 ms di preparazione sulla CPU. Con
+Prestazioni la preparazione ha impiegato 1,99 ms in mediana e la
+frequenza mediana è salita a 4,79 GHz. Le scritture nei buffer, la
+geometria inviata e l’immagine con Misura rimangono equivalenti. Lo
+zoom continuo si è svolto a 58–64 °C in Bilanciato e a 66–71 °C in
+Prestazioni. Nel primo intervallo ci sono stati tre incrementi del
+contatore termico del package, nel secondo zero. I cali di clock sono comparsi nella sessione con le temperature
+più basse.
+
+L’alimentatore era sempre collegato e i limiti RAPL PL1/PL2 esposti
+hanno indicato 75/135 W in entrambe le sessioni. Prestazioni commuta
+due controlli insieme. La preferenza hardware Intel (EPP) passa da
+`balance_performance` a `performance` e la modalità della piattaforma
+Dell passa da `balanced` a `performance`. Il confronto dimostra che
+la combinazione Prestazioni ha evitato i cali osservati. Il contributo dei singoli controlli resta da isolare. Dell descrive una risposta analoga al
+profilo Bilanciato su Windows. Su questo host Linux vale il riscontro
+del banco e della telemetria di `intel_pstate`.
+[Documentazione intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html) ·
+[Nota Dell sui profili energetici](https://www.dell.com/support/kbdoc/en-us/000139695/balanced-or-dell-power-profiles-are-causing-throttling-of-the-central-processing-unit-cpu).
+
+L’avvio esplicito da `tools/run_bgfx_vulkan_performance.sh` seleziona
+bgfx/Vulkan e chiede a `power-profiles-daemon` il profilo Prestazioni
+per la durata del processo tramite `powerprofilesctl launch`. Il
+profilo agisce sul sistema durante la richiesta. Il daemon la
+rilascia alla chiusura dell’applicazione. Questo avvio riguarda Linux
+ed è disponibile sui sistemi con `powerprofilesctl`, profilo
+Prestazioni e build Release bgfx/Vulkan in `forgecad-release/`.
+[Semantica del profilo temporaneo](https://upower.pages.freedesktop.org/power-profiles-daemon/gdbus-org.freedesktop.UPower.PowerProfiles.html).
+
+[Bilanciato, frame](benchmarks/renderer-2026-12-04/2550-bgfx-clock-balanced-fisico.csv) ·
+[Bilanciato, contatori CPU](benchmarks/renderer-2026-12-04/2550-bgfx-clock-balanced-fisico.qt.csv) ·
+[Prestazioni, frame](benchmarks/renderer-2026-12-04/2550-bgfx-clock-performance-fisico.csv) ·
+[Prestazioni, contatori CPU](benchmarks/renderer-2026-12-04/2550-bgfx-clock-performance-fisico.qt.csv) ·
+[Prestazioni, telemetria di sistema](benchmarks/renderer-2026-12-04/2550-bgfx-clock-performance-fisico.system.csv).
+
+
+#### Verifica sullo schermo fisico con l’avvio Prestazioni, senza sonda CPU
+
+Il processo avviato dallo script ha completato la stessa prova sul
+2550, con Quadro RTX 3000, Misura aperto e MSAA 8×. P95 dello zoom
+continuo 19,46 ms, mediana 15,97 ms e massimo 23,58 ms. P95 della
+rotazione 18,83 ms, mediana 16,63 ms. Primo zoom dopo 2 s 11,01–11,94 ms
+e dopo 5 s 11,83–13,03 ms. La temperatura CPU package durante lo zoom
+era 54–66 °C, con contatore termico stabile. La traccia passa da
+Prestazioni e `performance` a Bilanciato e `balance_performance` alla
+chiusura. Lo stato finale del daemon è Bilanciato e la lista delle
+richieste attive è vuota.
+
+La cattura con Misura sul display fisico coincide byte per byte con
+quella di Bilanciato. Chiudendo il pannello il fondale torna identico.
+Le sessioni hanno 2.357 draw call, 11.685.567 triangoli inviati per
+frame e nessuna nuova tessellazione, cache miss o upload statico
+durante i gesti. I tre CTest mirati sono passati.
+
+[Frame fisici senza sonda CPU](benchmarks/renderer-2026-12-04/2550-bgfx-clock-performance-finale-fisico.csv) ·
+[Segnali Qt e riprese](benchmarks/renderer-2026-12-04/2550-bgfx-clock-performance-finale-fisico.csv.signals.csv) ·
+[Profilo e ripristino](benchmarks/renderer-2026-12-04/2550-bgfx-clock-performance-finale-fisico.system.csv).
+
+
+### Confronto bgfx/Vulkan e bgfx/OpenGL con Prestazioni
+
+Quattro sessioni sul display fisico Wayland, pannello eDP 1920×1080 a
+60 Hz, Quadro RTX 3000 con driver 620.85.02, Qt 6.12.1. Stessa Release,
+copia congelata del 2550 e viewport 1319×933. MSAA 8×, ribbon e Misura
+aperti, sfocatura 12 e opacità 68%. La coppia A ha eseguito Vulkan poi
+OpenGL. La coppia B ha invertito l’ordine. I log di sistema confermano
+`performance` per EPP e profilo della piattaforma durante i gesti, con
+alimentatore collegato. Il profilo di sistema era già Prestazioni
+prima della prova. Al termine è tornato in uso senza richieste attive.
+
+Il P95 dei gesti continui raggruppa i frame delle due sessioni per
+backend e scarta i primi 350 ms di ogni gesto. I valori dopo la
+pausa sono minimo e massimo di quattro riprese per combinazione,
+misurate dall’input al primo segnale Qt del viewport.
+
+| Misura | bgfx/Vulkan | bgfx/OpenGL |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 16,67 / 19,36 ms | 16,78 / 23,38 ms |
+| Zoom continuo, mediana / P95 | 15,97 / 19,56 ms | 16,29 / 24,86 ms |
+| Rotazione dopo 2 s | 6,44–8,48 ms | 7,76–8,90 ms |
+| Rotazione dopo 5 s | 7,58–8,56 ms | 7,09–7,43 ms |
+| Zoom dopo 2 s | 10,82–13,83 ms | 11,86–13,00 ms |
+| Zoom dopo 5 s | 10,73–12,34 ms | 11,43–18,24 ms |
+| Picco RSS nelle due sessioni | 2,30–2,31 GiB | 3,67–3,71 GiB |
+| Massimo dopo il rendering fino al segnale Qt | 8,68 ms | 90,12 ms |
+| Frame con attesa post-rendering oltre 50 ms | 0 su 1.092 | 2 su 933 |
+
+Il P95 dello zoom Vulkan era 19,45 e 19,57 ms nelle due sessioni. Per
+OpenGL era 24,86 ms in entrambe. Il P95 della rotazione era 19,13 e
+19,96 ms con Vulkan, 25,23 e 21,24 ms con OpenGL. I due picchi OpenGL
+dopo il rendering, 90,12 e 75,90 ms, sono arrivati entrambi al quinto
+frame di una ripresa di rotazione dopo 2 s. I rispettivi intervalli
+fra segnali sono stati 101,33 e 85,03 ms. Le riprese in tabella
+misurano il primo frame, che in quelle sequenze era arrivato prima
+che comparisse il picco.
+
+Ogni frame ha inviato 2.357 draw call e 11.685.567 triangoli, con zero
+cache miss, upload statici o tessellazioni durante la misura. Il
+contatore termico del package è rimasto fermo nei tratti continui
+di entrambe le sessioni per backend. La sfocatura ha modificato
+92.363 pixel nell’area Misura su Vulkan e 92.256 su OpenGL. I fondali
+prima dell’apertura e dopo la chiusura coincidevano byte per byte
+in tutte le sessioni, al pari delle catture aperte fra i due tentativi
+dello stesso backend.
+
+[Vulkan A](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-vulkan-fisico-a.csv) ·
+[Vulkan B](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-vulkan-fisico-b.csv) ·
+[OpenGL A](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-a.csv) ·
+[OpenGL B](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-b.csv).
+
+
+### Blocco EGL al quinto frame e limite dei frame OpenGL in elaborazione
+
+Il confronto precedente sul 2550 aveva rilevato, in due sessioni
+OpenGL, 90,12 e 75,90 ms tra fine del disegno e segnale Qt al quinto
+frame di una rotazione ripresa dopo 2 s. In quei frame i più recenti
+timestamp GPU disponibili mostravano 38,95 e 43,62 ms, contro circa
+12–13 ms nello zoom continuo. Una sonda sullo stesso display ha
+riprodotto un blocco anche al quinto frame dell’avvio della
+rotazione continua. Dei 134,69 ms post-rendering, 130,94 ms sono
+caduti dentro `eglSwapBuffers`. Il timestamp GPU più recente era
+63,82 ms. La sonda delle attese Qt non ha riportato un’attesa
+`waitForFrameSync` in quel frame. Dentro EGL la sonda ha attribuito
+1,29 ms a un ioctl NVIDIA. Il dettaglio del resto dell’attesa interna
+al driver resta opaco.
+
+La chiamata è sincrona sul thread GUI e può trattenere anche gli
+input. Con la GPU lenta sui primi frame, accodare ulteriori immagini
+prima che il rendering precedente sia completato aumenta la
+pressione sulla coda di presentazione. Il codice di EGL Wayland
+NVIDIA v1.0.2 prevede fino a quattro buffer presentabili e un’attesa
+di rilascio quando li esaurisce. Il limite lato applicazione
+rallenta l’invio di nuovi frame prima dello swap.
+[Swap di Qt Wayland](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/plugins/hardwareintegration/wayland-egl/qwaylandglcontext.cpp.html#403) ·
+[Coda dei buffer in NVIDIA EGL Wayland](https://github.com/NVIDIA/egl-wayland2/blob/v1.0.2/src/wayland/wayland-swapchain.c).
+
+Su bgfx/OpenGL, dopo la composizione e la copia del frame, il widget
+inserisce una fence EGL nella coda GPU. Con due frame ancora in
+elaborazione il timer controlla la fence più vecchia con timeout
+zero, accorpando le richieste di ridisegno nel frattempo. Il timer
+ricontrolla ogni 2 ms soltanto se esiste un aggiornamento in coda.
+Il primo frame dopo una pausa può partire subito quando la GPU è
+libera. La cadenza Wayland continua a gestire le richieste già
+pendenti. La variante iniziale con una sola fence e una richiesta
+Wayland in più dopo ogni ridisegno ha eliminato il picco di swap in
+una prova, ma portava il passo mediano continuo a 33 ms. È stata
+scartata. Con due fence il primo controllo fisico ha misurato un
+massimo post-rendering di 8,89 ms, mediana 17,18 ms in rotazione e
+16,19 ms in zoom, e fondale identico alla baseline.
+[Verifica non bloccante in EGL 1.5](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf#page=76).
+
+La ripetizione OpenGL con la sonda ha registrato 469 fence, 691
+interrogazioni a timeout zero, 228 risposte di GPU ancora occupata e
+zero errori. La chiamata di interrogazione più lenta è durata 63 µs.
+Al quinto frame delle due riprese dopo 2 s il tempo post-rendering era
+3,81 e 4,05 ms. I timestamp GPU precedenti erano ancora intorno a
+43,5 ms. Nessuno swap EGL ha superato la soglia strumentata di 7,5 ms
+in questa ripetizione. Il massimo tra fine del disegno e segnale Qt
+su tutti i 458 frame acquisiti era 5,87 ms.
+
+[Sonda EGL prima](benchmarks/renderer-2026-12-04/2550-bgfx-quinto-egl-sonda-fisico.log) ·
+[Sonda EGL con due fence](benchmarks/renderer-2026-12-04/2550-bgfx-quinto-egl-due-sonda-fisico.log) ·
+[Primo test pulito con due fence](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-egl-fence-two.csv).
+
+#### Confronto finale con le due fence EGL
+
+Una sessione per backend, Vulkan poi OpenGL, sulla stessa build
+Release. Il 2550 contiene 1.196 corpi e il banco ha caricato 1.200
+record. Quadro RTX 3000 con driver 620.85.02, KWin Wayland sul
+display fisico eDP 1920×1080 a 60 Hz, profilo Prestazioni e
+alimentatore collegato. Il viewport misurava 1319×933 con MSAA 8×
+effettivo e Misura aperto, sfocatura 12 e opacità 68%.
+
+| Misura | bgfx/OpenGL | bgfx/Vulkan |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 17,35 / 26,87 ms | 16,45 / 19,05 ms |
+| Zoom continuo, mediana / P95 | 15,86 / 27,38 ms | 15,96 / 19,44 ms |
+| Prima immagine in rotazione dopo 2 s | 8,02–9,34 ms | 7,66–7,84 ms |
+| Prima immagine in rotazione dopo 5 s | 8,54–8,94 ms | 8,19–8,89 ms |
+| Prima immagine nello zoom dopo 2 s | 11,66–12,78 ms | 12,21–14,93 ms |
+| Prima immagine nello zoom dopo 5 s | 11,89–13,00 ms | 11,35–12,24 ms |
+| Intervallo massimo successivo, rotazione dopo 2 s | 116,65 ms | 46,26 ms |
+| Intervallo massimo successivo, rotazione dopo 5 s | 166,91 ms | 155,25 ms |
+| Intervallo massimo successivo, zoom dopo 2 s | 55,97 ms | 46,55 ms |
+| Intervallo massimo successivo, zoom dopo 5 s | 162,41 ms | 96,95 ms |
+| Massimo fra fine del rendering e segnale Qt | 10,26 ms | 8,80 ms |
+| Frame con attesa post-rendering oltre 50 ms | 0 su 472 | 0 su 548 |
+| Picco RSS | 3,65 GiB | 2,31 GiB |
+
+Come nel confronto precedente, mediana e P95 scartano i primi
+350 ms del gesto continuo. La prima immagine è misurata
+dall’input al segnale Qt. L’intervallo massimo successivo è
+misurato fra due frame consecutivi della ripresa, escludendo il
+tratto di pausa. Sono state registrate due riprese per durata,
+gesto e backend.
+
+Nella prima ripresa OpenGL della rotazione dopo 2 s, il quinto
+frame è arrivato 42,57 ms dopo il quarto e il segmento
+post-rendering è durato 3,47 ms. Nel secondo tentativo OpenGL
+la sequenza ha prodotto solo tre frame entro la finestra
+misurata dal banco. Il massimo tra due frame è stato di
+116,65 ms con 4,75 ms dopo il rendering. Il blocco nello swap
+riprodotto con la sonda è scomparso. Restano scatti fra frame
+dopo le pause, soprattutto dopo 5 s. Anche Vulkan li mostra,
+con un P95 migliore durante entrambi i gesti continui.
+
+Le catture a pannello aperto coincidono byte per byte con le
+rispettive baseline. Dopo la chiusura il fondale torna identico.
+Entrambi i backend registrano 2.357 draw call e 11.685.567 triangoli
+per frame, senza nuove tessellazioni, cache miss o upload statici
+durante la prova. I tre CTest mirati sono passati.
+
+[Frame OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-egl-finale.csv) ·
+[Segnali Qt OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-egl-finale.csv.signals.csv) ·
+[Profilo OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-egl-finale.system.csv) ·
+[Cattura OpenGL](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-opengl-fisico-egl-finale.png.ui.png).
+
+[Frame Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-vulkan-fisico-egl-finale.csv) ·
+[Segnali Qt Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-vulkan-fisico-egl-finale.csv.signals.csv) ·
+[Profilo Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-vulkan-fisico-egl-finale.system.csv) ·
+[Cattura Vulkan](benchmarks/renderer-2026-12-04/2550-bgfx-prestazioni-vulkan-fisico-egl-finale.png.ui.png).
+
+
+### Ripresa dopo 5 secondi e avvio su NVIDIA
+
+Nella prova precedente l’intervallo OpenGL di 166,91 ms tra il
+primo e il secondo frame comprendeva 2,8 ms di lavoro CPU e 3,3 ms
+dopo il rendering. Nei frame immediatamente successivi le query GPU
+hanno restituito fino a 152 ms di lavoro completato. Nella stessa
+prova Vulkan mostrava un intervallo di 155,25 ms con 2,2 ms sulla
+CPU e 5,0 ms dopo il rendering, seguito da una query di 151,2 ms.
+I timestamp GPU sono dei frame completati e arrivano con ritardo.
+Non ci sono nuove tessellazioni, upload statici o miss di cache
+nelle sequenze. Il costo è concentrato prima della presentazione,
+durante la ripresa del lavoro GPU. Il primo segnale Qt può essere
+notificato prima che tutto il lavoro GPU sia completato.
+
+Una precedente misura delle frequenze aveva rilevato P8,
+300 MHz sul core e 405 MHz sulla memoria prima della ripresa a
+5 s. Nella stessa prova fisica ripetuta durante questa indagine,
+PowerMizer adattivo e campionamento NVML circa ogni 19 ms, la
+Quadro è rimasta in P2 a 945/6801 MHz all’inizio di tutte le
+riprese. Il massimo in rotazione dopo 5 s è stato 36,7 ms su
+OpenGL e 23,0 ms su Vulkan. Nel giro attuale non si è riprodotto
+il calo fino a P8. Queste sessioni separano le osservazioni sul
+lavoro GPU nel caso lento dall’esperimento sul profilo del driver.
+
+Su Linux l’avvio Prestazioni seleziona bgfx/Vulkan, o bgfx/OpenGL
+con `FORGECAD_RENDERER=bgfx`, e chiede il profilo di piattaforma
+a `powerprofilesctl`. Se NVML segnala NVIDIA, lo stesso avvio
+imposta PRIME e limita a NVIDIA gli ICD Vulkan. Se è presente
+una sola scheda NVIDIA e il driver supporta PowerMizer, richiede
+anche Prestazioni per la GPU fino alla chiusura del processo,
+ripristinando il valore precedente. È un avvio esplicito, con
+un possibile aumento di consumo durante l’inattività. Con
+PowerMizer indisponibile prosegue con il profilo della piattaforma.
+[PowerMizer in NVML](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html) ·
+[PRIME NVIDIA](https://download.nvidia.com/XFree86/Linux-x86_64/550.135/README/primerenderoffload.html).
+
+La sonda Qt Wayland ha restituito Mesa Intel UHD P630 con il
+binario avviato direttamente, Quadro RTX 3000 con `prime-run`.
+Il lanciatore installato del menu contiene già `prime-run`.
+Lo script Prestazioni precedente selezionava il backend Vulkan
+e il profilo CPU, ma lasciava la scelta GPU all’ambiente di avvio.
+
+```sh
+tools/run_bgfx_vulkan_performance.sh
+FORGECAD_RENDERER=bgfx tools/run_bgfx_vulkan_performance.sh
+```
+
+#### Recupero del callback Wayland e nuova prova fisica
+
+Con l’avvio aggiornato, OpenGL ha ancora mostrato 50,85 ms fra
+due frame in rotazione dopo 5 s. In quel punto l’ultimo lavoro
+GPU completato era 17,86 ms, la CPU 3,67 ms e il tratto dopo il
+rendering 4,69 ms. Il resto precedeva l’inizio del frame.
+Il percorso OpenGL aspettava il callback Wayland quando si
+accodava un altro aggiornamento. Il timer già usato da Vulkan
+ora recupera anche il ridisegno OpenGL dopo un intervallo di
+refresh. Il timer è singolo e interviene con lavoro in coda.
+OpenGL verifica comunque le due fence EGL con timeout zero
+prima di avviare il frame, senza accumulare ulteriore lavoro
+sulla GPU occupata.
+
+Stessa copia del 2550 (1.196 corpi, 1.200 record), display
+fisico eDP 1920×1080 a 60 Hz, KWin Wayland, driver NVIDIA
+620.85.02, Qt 6.12.1, Quadro RTX 3000 con Prestazioni
+di piattaforma e PowerMizer, Misura aperto con sfocatura 12 e
+opacità 68%, viewport 1319×933 e MSAA 8×. Due riprese per
+gesto e durata. Entrambe le prove usano il lanciatore del
+repository senza preselezionare il driver dal banco. Il log
+dell’app ha confermato la Quadro e il ripristino da PowerMizer
+Prestazioni ad Adattivo dopo ciascuna chiusura.
+
+| Misura | OpenGL prima del recupero | OpenGL con recupero | Vulkan, stessa build |
+| --- | ---: | ---: | ---: |
+| Rotazione continua, mediana / P95 | 16,79 / 24,67 ms | 16,59 / 19,82 ms | 16,65 / 19,90 ms |
+| Zoom continuo, mediana / P95 | 15,53 / 25,07 ms | 15,95 / 19,63 ms | 16,25 / 19,36 ms |
+| Massimo fra frame in rotazione dopo 2 s | 50,45 ms | 23,31 ms | 21,02 ms |
+| Massimo fra frame nello zoom dopo 2 s | 40,17 ms | 22,91 ms | 21,56 ms |
+| Massimo fra frame in rotazione dopo 5 s | 50,85 ms | 22,35 ms | 23,41 ms |
+| Massimo fra frame nello zoom dopo 5 s | 32,31 ms | 22,05 ms | 18,92 ms |
+| Massimo dal rendering al segnale Qt | 7,88 ms | 8,51 ms | 7,82 ms |
+
+Il massimo fra frame esclude l’intervallo della pausa. Il primo
+segnale Qt è arrivato entro 14,35 ms dall’input. I P95 eliminano
+i primi 350 ms del gesto continuo. Il contatore di limitazione
+termica CPU è rimasto fermo nei tratti continui delle due prove
+finali. Le catture con Misura coincidono byte per byte con le
+rispettive baseline, e la chiusura ripristina gli stessi pixel.
+Ogni frame ha inviato 2.357 draw call e 11.685.567 triangoli,
+senza nuove tessellazioni, cache miss o upload statici. La
+build Release e i tre test mirati sono passati.
+
+Il confronto con e senza recupero Wayland qui sopra usa lo stesso
+avvio con PowerMizer. Attese di 150–167 ms del confronto precedente
+non sono ricomparse nemmeno nelle ripetizioni odierne con PowerMizer
+adattivo e GPU già in P2. Perciò la misura quantifica la riduzione
+del ritardo del callback e lascia aperta la verifica di PowerMizer
+in una ripresa da P8 sulla macchina. È stato inoltre verificato
+`GL_RENDERER` dell’app Release vera e propria sulla sessione
+Wayland, con Intel all’avvio diretto e Quadro usando l’`Exec` della
+voce di menu con `prime-run`.
+
+[Clock OpenGL in Adattivo](benchmarks/renderer-2026-12-04/2550-bgfx-ripresa-5s-base-fisico.clock.csv) ·
+[Clock Vulkan in Adattivo](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ripresa-5s-base-fisico.clock.csv) ·
+[OpenGL prima del recupero](benchmarks/renderer-2026-12-04/2550-bgfx-ripresa-5s-avvio-fisico.csv.signals.csv) ·
+[OpenGL finale](benchmarks/renderer-2026-12-04/2550-bgfx-ripresa-5s-callback-fisico.csv.signals.csv) ·
+[Vulkan finale](benchmarks/renderer-2026-12-04/2550-bgfx-vulkan-ripresa-5s-callback-fisico.csv.signals.csv).
+
+
+### Verifica Quadro P8 sul display fisico · 5 dicembre 2026
+
+Il caso storico da verificare è l’intervallo OpenGL di 166,91 ms
+fra primo e secondo frame in rotazione dopo una pausa di 5 s. Lo
+stato P8 era stato osservato in precedenza sul banco con output
+virtuale. Per il frame fisico da 166,91 ms ci sono i tempi GPU,
+CPU e Qt, ma manca il campione P-state contemporaneo.
+
+Il confronto usa la stessa Release (`29837afc8dbe0`), la copia
+congelata del 2550 (`5b3d658321f4`, 1.196 corpi, 1.200 record)
+e solo bgfx/OpenGL, il backend del caso da 166,91 ms.
+Quadro RTX 3000 con driver 620.85.02, Qt 6.12.1, KWin Wayland
+e display fisico eDP 1920×1080 a 60 Hz. Viewport 1319×933,
+Misura aperto con sfocatura 12 e opacità 68%, MSAA 8× effettivo.
+Stesso profilo di piattaforma ed EPP `performance`, con PowerMizer
+Adattivo (NVML 0) nella prima sessione e Prestazioni (NVML 1)
+nella seconda. Tre riprese per combinazione di gesto e pausa.
+Senza nvtop o MangoHud attivi nelle sessioni.
+
+| Misura | Adattivo | Prestazioni |
+| --- | ---: | ---: |
+| Stato alla ripresa, tutte le pause | P2, 945 / 6.801 MHz | P2, 945 / 6.801 MHz |
+| Rotazione continua, mediana / P95 | 16,56 / 19,76 ms | 16,59 / 19,24 ms |
+| Zoom continuo, mediana / P95 | 16,14 / 19,24 ms | 16,08 / 19,66 ms |
+| Intervallo massimo fra frame, rotazione dopo 2 s | 23,42 ms | 20,93 ms |
+| Intervallo massimo fra frame, zoom dopo 2 s | 23,55 ms | 21,50 ms |
+| Intervallo massimo fra frame, rotazione dopo 5 s | 23,06 ms | 22,90 ms |
+| Intervallo massimo fra frame, zoom dopo 5 s | 22,62 ms | 21,91 ms |
+| Massimo fra fine del rendering e segnale Qt | 8,11 ms | 8,76 ms |
+
+I massimi di ripresa escludono l’intervallo di pausa. Le letture
+NVML dei clock sono allineate all’input col clock monotono e
+l’ultimo campione prima della ripresa dista 1–65 ms. Tutti i
+campioni durante la misura sono in P2. Le immagini con Misura
+coincidono byte per byte fra i modi e con la prova fisica del
+4 dicembre. Confermati 2.357 draw call, 11.685.567 triangoli,
+zero tessellazioni, cache miss e upload statici per frame
+misurato. Il confronto verifica la ripresa da P2.
+
+[Frame Adattivo](benchmarks/renderer-2026-12-05/adattivo-gl-fisico.csv) ·
+[Clock Adattivo](benchmarks/renderer-2026-12-05/adattivo-gl-fisico.clock.csv) ·
+[Frame Prestazioni](benchmarks/renderer-2026-12-05/prestazioni-gl-fisico.csv) ·
+[Clock Prestazioni](benchmarks/renderer-2026-12-05/prestazioni-gl-fisico.clock.csv) ·
+[Dettaglio per ripresa](benchmarks/renderer-2026-12-05/confronto-powermizer.txt).
+
+#### Controlli senza campionamento continuo
+
+Per limitare l’effetto dell’osservazione, una seconda serie in
+Adattivo legge NVML soltanto al momento di inoltrare il primo
+input dopo la pausa, prima di consegnarlo a Qt. La sonda conferma
+P2 a 945 / 6.801 MHz in otto riprese su otto, con un massimo in
+rotazione dopo 5 s di 20,48 ms. La sonda aggiunge alcuni
+millisecondi al primo input. L’intervallo fra frame successivi
+esclude questo costo diretto.
+
+Una terza serie ripete lo stesso controllo con
+`CUDA_VISIBLE_DEVICES` vuoto solo nel processo di prova. Il
+rendering rimane bgfx/OpenGL sulla Quadro, con stessa geometria
+e stessi pixel. Le otto riprese sono tutte in P0 a 945 /
+7.000 MHz. Il massimo in rotazione dopo 5 s è 20,63 ms.
+A fine lavoro, senza ForgeCAD e con carico GPU allo 0%,
+il desktop fisico riportava ancora P0 a 945 / 7.000 MHz.
+Questi controlli mostrano che il campionamento continuo e
+CUDA non sono condizioni necessarie alla persistenza del
+clock di 945 MHz sul display fisico. La causa per cui il
+driver mantiene quello stato nella sessione attuale resta
+da isolare.
+
+Nessuna delle 40 riprese misurate è partita in P8 e il picco
+storico da 166,91 ms non si è riprodotto. I tempi osservati
+in P2 con Adattivo e Prestazioni sono vicini. Rimane aperta
+la verifica di PowerMizer Prestazioni in condizioni dove
+Adattivo scende realmente in P8. Al termine è stato
+verificato il ritorno a PowerMizer Adattivo e al profilo di
+sistema Bilanciato, senza richieste attive. L’app Release è
+la stessa per tutte le sessioni.
+
+[Sonda puntuale, CUDA disponibile](benchmarks/renderer-2026-12-05/sonda-adattivo-gl-fisico.log) ·
+[Sonda puntuale, CUDA nascosto](benchmarks/renderer-2026-12-05/isolato-adattivo-gl-fisico.log) ·
+[Dettaglio dei controlli](benchmarks/renderer-2026-12-05/controlli-puntuali.txt) ·
+[Stati e modalità NVML](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html).
+
+
+### Cerchio di snap e anteprima della polilinea in bgfx
+
+Lo snap veniva calcolato anche in bgfx, come mostrava l’etichetta
+Origine. Il marcatore e il tratto transitorio erano ancora nella
+passata OpenGL diretta. La vista RHI e bgfx disegnava la geometria
+già confermata e le etichette, perciò questi due indicatori
+mancavano sia in bgfx/OpenGL sia in bgfx/Vulkan.
+
+Le annotazioni comuni di `CadViewport` disegnano l’anello sul
+punto agganciato e il tratto arancione dal punto confermato
+alla posizione risultante dall’inferenza. Al primo clic il
+viewport registra anche l’inferenza corrente e richiede il
+ridisegno. La linea continua a seguire gli agganci durante
+tutta la polilinea. Il codice di snap e quello di creazione
+delle entità conservano le stesse regole.
+
+Release ricompilata. Il test schizzo controlla i pixel
+dell’anello all’origine e del segmento prima del secondo clic,
+la prosecuzione dopo il clic e la scomparsa dell’anteprima con
+Esc senza cancellare il segmento confermato. Quattro CTest
+mirati passati. La verifica nativa su Wayland è passata con
+bgfx/OpenGL e bgfx/Vulkan sulla Quadro RTX 3000 con MSAA 8×.
+Le catture sono state prese prima di confermare il secondo punto.
+
+[Cattura bgfx/OpenGL](benchmarks/renderer-2026-12-05/schizzo-snap-bgfx.png) ·
+[Cattura bgfx/Vulkan](benchmarks/renderer-2026-12-05/schizzo-snap-bgfx-vulkan.png).
+
+Il trattino iniziale della prima cattura era il marcatore orizzontale
+del punto già confermato, ripreso dal renderer OpenGL diretto.
+Il marcatore è ora un punto arancione pieno di 6 pixel logici.
+La Release e il test schizzo sono stati ricompilati. Il controllo
+dei pixel è passato anche su Wayland con entrambi i backend bgfx,
+Quadro RTX 3000 e MSAA 8×.
+[Cattura con il punto iniziale](benchmarks/renderer-2026-12-05/schizzo-punto-iniziale-bgfx-vulkan.png).
+
+
+### Ripresa da P8 riprodotta sul display fisico · 5 dicembre 2026
+
+Il display fisico eDP 1920×1080 a 60 Hz è collegato a Intel
+`i915`. Tutti i connettori DRM della Quadro RTX 3000 erano
+disconnessi. Sulla stessa sessione KWin, con l’alimentatore
+collegato, prima del banco la Quadro ha mostrato P8, flag
+NVML Idle attivo e circa 6 W. È rimasta in PCI D0, con RTD3
+disabilitato. Il display acceso è quindi compatibile con
+la discesa in P8 della GPU di offload.
+
+Il controllo isolato su Qt/OpenGL ha riprodotto il clock alto
+a finestra chiusa. Con una richiesta PowerMizer Prestazioni
+ancora attiva, la Quadro era in P0 a 945 / 7.000 MHz, circa
+31 W, con flag Idle assente. Nello stesso istante, il client
+NVML che aveva richiesto Prestazioni leggeva modalità 1 e un
+secondo processo leggeva modalità 0 sullo stesso dispositivo.
+Applicando Adattivo dal client che deteneva la richiesta, a
++6 s la Quadro era in P8 a 300 / 405 MHz, circa 7,5 W e flag
+Idle attivo. Questo riproduce come si possa leggere Adattivo
+da un altro processo con clock ancora alti. Nelle prove
+precedenti manca una traccia del client che avrebbe avanzato
+la richiesta o di un’altra causa iniziale del clock alto.
+[Diagnostica NVML Idle](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlClocksEventReasons.html) ·
+[Ciclo del contesto Qt e lettore NVML separato](benchmarks/renderer-2026-12-05/ritorno-p8-ciclo-contesto-opengl.log).
+
+#### Confronto sul 2550
+
+Stessa Release (`2ae57caced60`) e copia congelata del 2550
+(`5b3d658321f4`, 1.196 corpi, 1.200 record), bgfx/OpenGL su
+Quadro RTX 3000 driver 620.85.02, Qt 6.12.1, Wayland fisico
+a 60 Hz. Viewport 1319×933, Misura aperto con sfocatura 12
+e opacità 68%, MSAA 8× effettivo. Profilo piattaforma ed EPP
+Prestazioni per tutte le sessioni. Due sessioni Adattivo, una
+prima e una dopo la richiesta esterna Prestazioni. Per il
+confronto in tabella, Prestazioni è richiesto e confermato
+dal medesimo client NVML dentro il processo di prova. Tre
+riprese per gesto e pausa per sessione.
+
+| Misura | Adattivo, 6 riprese | Prestazioni confermato, 3 riprese |
+| --- | ---: | ---: |
+| Rotazione dopo 2 s, massimo fra frame | 87,29 ms (P3/P5) | 20,89 ms (P2) |
+| Zoom dopo 2 s, massimo fra frame | 44,69 ms (P3) | 21,62 ms (P2) |
+| Rotazione dopo 5 s, massimo fra frame | 163,13 ms (P8) | 20,97 ms (P2) |
+| Zoom dopo 5 s, massimo fra frame | 147,93 ms (P8) / 242,00 ms (P5) | 19,82 ms (P2) |
+| Rotazione continua, P95 delle sessioni | 18,17–18,52 ms | 18,76 ms |
+| Zoom continuo, P95 delle sessioni | 18,28–18,48 ms | 18,63 ms |
+
+Tutte e sei le rotazioni Adattivo dopo 5 s partono da P8
+a 300 / 405 MHz e il terzo segnale Qt arriva 139,87–163,13
+ms dopo il secondo. Nelle riprese peggiori la preparazione
+CPU resta sotto 5 ms e l’attesa dopo il rendering sotto
+6 ms. I timestamp GPU completati nei frame successivi
+arrivano a circa 154 ms. Con Prestazioni confermato tutte
+le dodici riprese partono da P2 a 945 / 6.801 MHz. Le
+prove con la richiesta da un altro processo hanno
+registrato gli stessi clock e tempi simili, anche quando
+il lettore dentro ForgeCAD ha riportato modalità 0.
+
+I tempi fra frame sono intervalli fra i segnali Qt ed
+escludono la pausa. La sonda legge NVML prima dell’inoltro
+dell’input e aggiunge alcuni millisecondi al solo primo
+input. Le catture con Misura coincidono byte per byte, il
+fondale si ripristina alla chiusura e la scena mantiene
+2.357 draw call, 11.685.567 triangoli, zero tessellazioni,
+cache miss e upload statici nei frame misurati. Il banco
+ha rilasciato le proprie richieste temporanee e ripristinato
+PowerMizer Adattivo.
+
+[Adattivo, prima serie](benchmarks/renderer-2026-12-05/ritorno-p8-adattivo-gl-fisico.log) ·
+[Adattivo, replica](benchmarks/renderer-2026-12-05/ritorno-p8-adattivo-replica-gl-fisico.log) ·
+[Prestazioni confermato](benchmarks/renderer-2026-12-05/ritorno-p8-prestazioni-stesso-processo-gl-fisico.log) ·
+[Dettaglio di tutte le riprese](benchmarks/renderer-2026-12-05/ritorno-p8-riepilogo.txt).
+
+### Confronto bgfx/Vulkan e bgfx/OpenGL nei due profili NVIDIA
+
+Stessa Release (`2ae57caced60`) e copia congelata del 2550
+(`5b3d658321f4`, 1.196 corpi, 1.200 record) su Quadro RTX 3000,
+driver 620.85.02, Qt 6.12.1 e display fisico eDP 1920×1080 a 60 Hz
+con KWin Wayland. Viewport 1319×933, MSAA 8× effettivo, ribbon visibile
+e Misura aperto con sfocatura 12 e opacità 68%. Piattaforma ed EPP
+in Prestazioni e alimentatore collegato per entrambe le modalità
+PowerMizer. Ogni sessione ha tre riprese per coppia gesto e pausa.
+Lo stesso client NVML dentro ForgeCAD ha applicato e confermato il
+profilo e campionato P-state e clock prima del primo input di ogni
+ripresa, senza interrogazioni periodiche durante la pausa.
+
+I valori dopo pausa sono i massimi fra segnali Qt `frameSwapped`
+consecutivi dopo la ripresa, escluso il tempo in attesa del primo
+frame. I valori del gesto continuo sono P95 dopo i primi 350 ms.
+
+| Misura | OpenGL Adattivo | Vulkan Adattivo | OpenGL Prestazioni | Vulkan Prestazioni |
+| --- | ---: | ---: | ---: | ---: |
+| Rotazione dopo 2 s | 69,58 ms (P3/P5) | 43,08 ms (P3) | 21,01 ms (P2) | 19,75 ms (P2) |
+| Zoom dopo 2 s | 42,29 ms (P3) | 42,20 ms (P3) | 20,28 ms (P2) | 19,02 ms (P2) |
+| Rotazione dopo 5 s | 155,43 ms (P8) | 155,60 ms (P8) | 20,81 ms (P2) | 18,98 ms (P2) |
+| Zoom dopo 5 s | 146,56 ms (P8) | 95,37 ms (P5) | 23,37 ms (P2) | 19,14 ms (P2) |
+| Rotazione continua, P95 | 18,10 ms | 18,80 ms | 18,00 ms | 18,77 ms |
+| Zoom continuo, P95 | 18,82 ms | 17,83 ms | 18,60 ms | 18,79 ms |
+
+In Adattivo le sei rotazioni dopo 5 s partono da 300 / 405 MHz.
+Il picco arriva al secondo segnale Qt in tutte le riprese Vulkan
+e al terzo o quarto in quelle OpenGL. Il primo frame arriva in
+11,73–14,18 ms dall’input. Dopo 2 s, considerando solo le rotazioni
+da P3, i massimi sono 46,41 ms in OpenGL (due riprese) e 43,08 ms
+in Vulkan (tre riprese). In Prestazioni tutte le 24 riprese
+partono da P2, a 945 / 6.801 MHz.
+
+Una seconda sessione Vulkan in Adattivo ha riprodotto il picco
+in rotazione da P8, con 154,99 ms di massimo su due riprese e
+100,34 ms nella ripresa da P5. Tutti e sei gli zoom Vulkan dopo
+5 s sono partiti da P5, a 300 / 810 MHz, con massimi da 94,64 a
+95,80 ms. I tre zoom OpenGL in Adattivo sono partiti da P8,
+a 300 / 405 MHz. Per lo zoom dopo 5 s manca un confronto a
+parità di P-state in Adattivo.
+
+I 2.357 draw call e gli 11.685.567 triangoli sono identici e i
+contatori di tessellazione, cache miss e upload statici restano
+a zero nei frame misurati. L’intervallo fra immagine pronta e
+segnale Qt è al massimo 6,16 ms nelle quattro serie principali
+e 8,53 ms nella replica. Le immagini del fondale con Misura
+coincidono byte per byte fra profili per ciascun backend e il
+fondale torna identico dopo la chiusura del pannello. A banco
+terminato PowerMizer è tornato in Adattivo e la Quadro è tornata
+in P8 a 300 / 405 MHz. Il profilo piattaforma è rimasto
+Prestazioni e le richieste temporanee sono state rilasciate.
+
+[Tempi e P-state per ripresa](benchmarks/renderer-2026-12-05/p8-confronto-riepilogo.txt) ·
+[Log del banco](benchmarks/renderer-2026-12-05/p8-confronto-profilo.log) ·
+[Misura su OpenGL](benchmarks/renderer-2026-12-05/p8-confronto-opengl-adattivo-fisico.png.ui.png) ·
+[Misura su Vulkan](benchmarks/renderer-2026-12-05/p8-confronto-vulkan-adattivo-fisico.png.ui.png).
+
+
+### Verifica preliminare per l’integrazione bgfx e Metal
+
+Il confronto sul 2550 consente di mantenere bgfx/Vulkan come scelta esplicita
+su Linux Wayland, tramite `FORGECAD_RENDERER=bgfx-vulkan`. La build richiede
+l’SDK bgfx con la patch per il dispositivo Vulkan di Qt. Il passaggio a
+un'impostazione predefinita richiede di gestire più viewport per processo,
+inclusi cambio di scheda e anteprima file. La factory bgfx attuale ammette
+una sola vista alla volta.
+
+Sul sistema Linux, `shaderc` 1.19.173 ha compilato tutti e quattro gli shader
+della scena e della sfocatura per `--platform osx -p metal`. Qt espone
+il dispositivo e la coda Metal e bgfx prevede l’importazione di una coda
+Metal esistente. Il prototipo può riusare scene, cache delle mesh e passate
+bgfx, adattando l’importazione e la sincronizzazione della texture con Qt.
+La verifica svolta riguarda gli shader e la fattibilità del collegamento.
+Restano aperte la build della superficie e la prova a runtime su macOS.
+La tassellazione CUDA o Metal è indipendente dalla scelta del renderer.
+
+
+### bgfx/Vulkan con più schede e prototipo Metal
+
+`FORGECAD_RENDERER=bgfx-vulkan` è la scelta esplicita per la build bgfx
+su Linux Wayland. OpenGL 3.3 Core resta la configurazione predefinita.
+Le schede 3D della finestra condividono una sessione bgfx sul QRhi di Qt
+e tengono separate le risorse della scena e della sfocatura. Il pacing
+Wayland si stacca dalla scheda nascosta. La chiusura di una scheda smaltisce
+i suoi framebuffer e mantiene il dispositivo finché è usato da altre schede.
+Il dialogo Apri possiede un QRhi separato e rende l’anteprima tramite QRhi
+Vulkan, con il percorso di lettura e cache dei documenti già previsto.
+
+Release Linux ricompilata. Il controllo Wayland su Quadro RTX 3000 con
+copie di 2550 e Parallelepipedo ha verificato il clic fra le due schede,
+due viewport bgfx/Vulkan, frame distinti e MSAA 8× effettivo in entrambi.
+La prova del dialogo Apri con Flacone3 e Parallelepipedo aperti ha usato
+una copia con cache 3D di Parallelepipedo. Il framebuffer dell’anteprima
+contiene tre corpi e 52.916 pixel che si discostano dal fondale vuoto.
+Ripristino delle immagini delle schede, chiusura di una scheda con l’altra
+attiva e chiusura dell’ultima verificati. L’avvio con variabile di scelta
+assente ha presentato una scena con il percorso OpenGL Core.
+
+Su macOS il prototipo `bgfx-metal` importa il dispositivo e la coda Metal
+di Qt in bgfx e registra la copia della texture sulla stessa coda. Riusa la
+sessione per finestra, gli shader e la composizione bgfx. CMake configura
+le risorse Metal con `shaderc` e la superficie usa depth/stencil D32FS8.
+Verificati su Linux i quattro shader Metal e la sintassi C++/ARC del ramo
+con dichiarazioni Metal simulate. Build e presentazione native da verificare
+su macOS.
+
+[Prova cambio scheda sul 2550](benchmarks/renderer-2026-12-05/integrazione-bgfx-schede-2550.log) ·
+[Prova dialogo e chiusura scheda](benchmarks/renderer-2026-12-05/integrazione-bgfx-anteprima.log) ·
+[Cattura anteprima](benchmarks/renderer-2026-12-05/integrazione-bgfx-anteprima.png) ·
+[Avvio OpenGL predefinito](benchmarks/renderer-2026-12-05/integrazione-bgfx-default-gl.log).
+
+
+#### Disponibilità di un Mac per il collaudo
+
+La sessione di esecuzione è Linux x86_64. Mancano Xcode e un host macOS
+configurato per l’accesso remoto. La CI esistente su macOS usa Qt offscreen
+e la configurazione predefinita con bgfx disattivato. Predisposta una sonda
+temporanea per riconoscere bgfx/Metal nelle due schede, verificare i pixel
+dell’anteprima QRhi Metal e controllare OpenGL Core in un avvio separato.
+La compilazione, l’avvio e le verifiche di interfaccia su Mac sono in attesa
+di un host macOS con sessione grafica. Disponibile il pacchetto SDK macOS
+della [versione bgfx fissata](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
+
+Per l’accesso al Mac è stata predisposta una chiave SSH dedicata alla prova.
+In attesa di Login remoto attivo e dell’indirizzo del Mac.
+
+Ricevuto l’indirizzo del Mac. Il primo tentativo SSH ha raggiunto il timeout
+sulla porta 22. La prova nativa resta in attesa di una connessione attiva.
+
+Il tentativo successivo ha confermato il rifiuto della connessione sulla
+porta 22, prima dell’autenticazione. Da verificare Login remoto sul Mac.
+
+La sessione SSH condivisa ha dato accesso a macOS arm64 con sessione grafica
+attiva e Qt 6.12.0. Preparata una copia isolata dei sorgenti e dei documenti.
+L’archivio SDK bgfx per macOS consegna shaderc senza il bit eseguibile.
+Corretto il permesso nella copia di prova e confermata la versione nativa.
+
+
+#### Verifica nativa su macOS
+
+Build Release arm64 riuscita su MacBook Air (MacBookAir10,1), macOS
+27.0.1, AppleClang 21 e Qt 6.12.0. SDK bgfx.cmake v1.173.9671-623
+per macOS arm64, con il bit eseguibile di shaderc ripristinato dopo
+l’estrazione. Eseguibile ForgeCAD avviato con richiesta `bgfx-metal`
+e una copia di Parallelepipedo.prt. La sonda grafica è stata collegata
+con gli stessi oggetti compilati dell’applicazione e avviata su Cocoa.
+
+Flacone3 e Parallelepipedo erano aperti insieme e le due schede hanno
+presentato i rispettivi frame in **bgfx/Metal**, con MSAA 4× effettivo.
+Nel dialogo Apri, sul dispositivo dedicato **QRhi Metal**, l’anteprima
+della copia con cache 3D ha mostrato tre corpi e 211.129 pixel che
+si discostano dal fondale di riferimento. Dopo Apri e dopo la chiusura
+della prima scheda, il viewport del documento attivo ha presentato
+un frame valido. Un avvio separato con `FORGECAD_RENDERER` assente
+ha renderizzato la scena in OpenGL Core, con contesto 4.1 effettivo.
+
+[Build macOS](benchmarks/renderer-2026-12-05/metal-macos-build.log) ·
+[Avvio dell’eseguibile](benchmarks/renderer-2026-12-05/metal-macos-avvio.log) ·
+[Prove di viewport e OpenGL Core](benchmarks/renderer-2026-12-05/metal-macos-smoke.log) ·
+[Prima scheda](benchmarks/renderer-2026-12-05/metal-macos-flacone3.png) ·
+[Seconda scheda](benchmarks/renderer-2026-12-05/metal-macos-parallelepipedo.png) ·
+[Anteprima file](benchmarks/renderer-2026-12-05/metal-macos-anteprima.png).
+
+
+#### Banco 2550 sul Mac con Misura
+
+Predisposto sul Mac M1 il confronto fra bgfx/Metal e OpenGL Core con
+il 2550 congelato della prova Linux (SHA256 `5b3d658321f4`),
+pannello Misura, MSAA 4× e tre riprese per ciascuna pausa di 2 e 5 s.
+Il confronto è stato completato sul MacBook Air M1 a **1327×935 pixel
+effettivi**, con alimentatore collegato. La sessione Cocoa era sbloccata.
+Misura era nella stessa posizione in entrambi i renderer, sfocatura 12 e
+opacità 68%. La cattura a pannello chiuso coincide con quella iniziale
+per entrambi. Ogni frame della prova contiene 11.692.859 triangoli e i
+contatori di tessellazione, cache miss e upload statici restano a zero.
+
+Il banco temporaneo usa gli oggetti Release macOS e preferenze isolate.
+Il primo tentativo non raccoglieva frame durante i gesti. La variante
+valida usa il ciclo eventi Cocoa, esclude gli input spontanei della
+finestra di misura e richiede un aggiornamento a ogni input sintetico.
+Le pause sono cronometrate senza inviare input. In entrambi i renderer,
+due pause di rotazione contengono un frame residuo nei primi 122 ms.
+Nelle altre pause non sono stati rilevati frame. Ogni riga dopo pausa
+riporta il massimo di tre riprese. Il primo frame è misurato dall’input.
+Gli intervalli successivi e il P95 continuo derivano dai segnali Qt.
+
+| Misura | bgfx/Metal | OpenGL Core |
+| --- | ---: | ---: |
+| Rotazione continua, mediana / P95 | 56,6 / 60,6 ms | 97,2 / 101,2 ms |
+| Zoom continuo, mediana / P95 | 57,1 / 61,5 ms | 84,0 / 100,5 ms |
+| Rotazione dopo 2 s, massimo fra frame | 56,9 ms | 101,6 ms |
+| Zoom dopo 2 s, massimo fra frame | 58,3 ms | 101,1 ms |
+| Rotazione dopo 5 s, massimo fra frame | 57,7 ms | 123,7 ms |
+| Zoom dopo 5 s, massimo fra frame | 59,7 ms | 103,7 ms |
+| Rotazione dopo 5 s, massimo al primo frame | 158,3 ms | 169,2 ms |
+| Zoom dopo 5 s, massimo al primo frame | 154,0 ms | 164,1 ms |
+
+[Riepilogo per ripresa](benchmarks/renderer-2026-12-05/macos-2550-msaa4-riepilogo.txt) ·
+[Segnali Metal](benchmarks/renderer-2026-12-05/macos-2550-msaa4-metal.signals.csv) ·
+[Segnali OpenGL](benchmarks/renderer-2026-12-05/macos-2550-msaa4-opengl.signals.csv) ·
+[Misura su Metal](benchmarks/renderer-2026-12-05/macos-2550-msaa4-metal.png) ·
+[Misura su OpenGL](benchmarks/renderer-2026-12-05/macos-2550-msaa4-opengl.png).
+
+
+### Avvio automatico bgfx su macOS e Linux NVIDIA
+
+ForgeCAD sceglie il backend prima di creare la finestra principale.
+Un processo separato prova l’inizializzazione della GPU, il caricamento
+degli shader e il rendering nella texture che Qt compone.
+La selezione automatica ricade su OpenGL se la prova fallisce.
+Su Linux ibrido, PRIME da solo lasciava visibile Intel come primo adapter Qt.
+L’avvio filtra i manifest NVIDIA del loader quando l’utente non ha indicato
+i propri driver, poi verifica l’ID PCI del dispositivo importato da Qt.
+
+Le build Release sono state verificate su MacBook Air M1 con Qt 6.12.0 e
+su Quadro RTX 3000 con Qt 6.12.1. Senza impostare `FORGECAD_RENDERER`,
+le prove grafiche hanno aperto Flacone3 e Parallelepipedo in due schede,
+cambiato scheda, controllato i pixel del modello nell’anteprima **Apri**
+e chiuso una scheda con l’altra ancora attiva. Ripetute su Cocoa con
+Metal e MSAA 4× e su Wayland e XWayland con Vulkan e MSAA 8×.
+Con il solo ICD Intel su Linux il viewport è partito in OpenGL Core.
+La scelta esplicita di OpenGL ha disegnato il modello su entrambi i sistemi.
+
+La configurazione CMake senza SDK bgfx è riuscita; con l’SDK per Mac,
+CMake ha preparato uno shaderc eseguibile mentre l’originale è rimasto
+senza permesso di esecuzione. [Configurazione della build](../README.it.md#renderer-del-viewport).
+
+Una sessione dell’eseguibile Release sul 2550, con il display Wayland
+e Misura aperto, ha riportato dal footer `bgfx Vulkan | Quadro RTX 3000`
+senza flag PRIME o scelta manuale dell’ICD. MSAA 8×, 1.200 record e
+456 frame registrati durante zoom, rotazione e riprese da 2 e 5 secondi.
+Il confronto dei pixel dopo la chiusura del pannello non ha rilevato residui.
+
+#### Avvio di MacOsCad dal Dock
+
+Il collegamento nel Dock punta a `/Applications/MacOsCad.app`, che
+contiene una copia dell’eseguibile. Aggiornata quella copia con la
+Release arm64 verificata, conservando il binario precedente in
+`~/Library/Application Support/ForgeCAD/Backups`.
+L’apertura tramite LaunchServices, senza forzare il renderer,
+ha registrato `bgfx Metal | Apple M1 | texture GPU condivisa`.
+Il processo del bundle carica il driver AGX Metal.
+
+### Memoria e ritorno al 2550 con due schede
+
+La scheda **Memoria** del pannello Prestazioni mostra le dimensioni logiche
+dei buffer mesh e delle texture di scena, sfocatura e composizione della
+scheda. Legge anche le allocazioni Metal e il limite consigliato, oppure
+l’uso e il budget dei heap Vulkan locali, se esposti dal driver.
+Le letture del dispositivo hanno portata diversa dalle stime della scheda.
+[Contatori Metal](https://developer.apple.com/documentation/metal/device-inspection) ·
+[Budget Vulkan](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_memory_budget.html).
+
+Prova Release con il 2550 congelato (SHA256 `5b3d658321f4`, 1.200 record)
+nella prima scheda e Parallelepipedo.prt nella seconda. La scheda Memoria
+è stata aperta per verificare la visualizzazione, poi nascosta durante i
+cambi. Cinque ritorni per pausa, dal clic su 2550 al primo nuovo segnale
+Qt di presentazione del suo viewport. La pausa inizia quando è attiva la
+seconda scheda. Usate le risoluzioni e le impostazioni MSAA native della
+prova su ciascun computer.
+
+| Backend | Viewport e MSAA | Pausa 2 s, mediana (min–max) | Pausa 5 s, mediana (min–max) |
+| --- | --- | ---: | ---: |
+| Metal, Apple M1, Cocoa | 1.334 × 1.534 px, 4× | 160,3 (158,3–164,3) ms | 155,7 (150,2–164,9) ms |
+| Vulkan, Quadro RTX 3000, Wayland | 692 × 763 px, 8× | 62,9 (23,6–66,9) ms | 65,3 (30,5–67,0) ms |
+
+| Misura | Metal | Vulkan |
+| --- | ---: | ---: |
+| Buffer del 2550 a scheda attiva e nascosta | 1,629 GiB | 1,628 GiB |
+| Texture del 2550 a scheda nascosta, stima | 118,1 MiB | 39,3 MiB |
+| GPU in uso con due schede | 1,989 GiB | 2,064 GiB |
+| Limite consigliato Metal / budget locale Vulkan | 11,840 GiB | 5,653 GiB |
+| GPU in uso dopo la chiusura della seconda scheda | 1,876 GiB | 2,057 GiB |
+
+Sul Mac il footprint di processo era 4,17 GiB con la seconda scheda
+attiva. Su Linux, RSS 2,22 GiB con due schede, picco fino alla misura
+2,27 GiB e swap zero. Le due letture del processo usano metriche del
+sistema operativo diverse. Le cifre Metal si riferiscono a memoria
+unificata, quindi footprint e allocazioni Metal possono sovrapporsi.
+I buffer del 2550 sono rimasti allocati a scheda nascosta e dopo i
+ritorni su entrambe le piattaforme.
+
+Aggiornato l’eseguibile di MacOsCad.app con la build della prova e
+ricontrollata la sonda Metal sul binario installato. Il precedente è
+conservato in `~/Library/Application Support/ForgeCAD/Backups`.
+
+
+### Parità delle sovrimpressioni di schizzo e del viewport
+
+I punti di modifica, gli estremi e i punti medi delle linee, le maniglie
+tangenti, le guide e i nodi delle spline erano disegnati nella sola
+passata OpenGL diretta. Ora sono nelle annotazioni 2D condivise con
+bgfx, insieme ai pettini di curvatura, ai contorni topologici e alle
+sezioni segnalate quando la guida di un loft non le intercetta.
+La selezione da schizzo evidenzia col mouse il piano selezionabile,
+anche visto di taglio. Il clic crea o riusa l’intersezione associativa
+ai fini dei vincoli. L’hover lascia intatto lo schizzo e la scelta
+delle entità locali conserva la priorità.
+
+Il frame GPU RHI contiene ora anche i tratteggi delle costruzioni e
+degli assi di simmetria, le guide dei poli, le punte degli assi nelle
+rispettive passate e il contorno della regione nella prova volumetrica.
+OpenGL e RHI condividono la generazione dei trattini. Il ritaglio in
+coordinate schermo limita il costo quando si ingrandisce una guida
+che attraversa soltanto in parte il viewport.
+
+Il test mirato, collegato agli oggetti Release, ha verificato pixel di
+nodi, maniglie, estremi, punti medi, pettine, sezione di loft e contorno
+topologico, l’hover e il clic sul piano XZ visto di taglio, e le passate
+RHI di trattini, frecce e regione volumetrica. Prove native completate
+su bgfx/Metal (macOS, Apple M1), bgfx/Vulkan e bgfx/OpenGL (Linux Wayland)
+e OpenGL diretto (Linux Wayland). Aggiornati l’eseguibile Linux e
+l’app MacOsCad nel Dock. Verificata la sonda Metal sul binario installato.
+
+
+#### Specchio e vincolo Simmetrico con un piano visto di taglio
+
+In uno schizzo XY di prova, con il piano XZ visto di taglio, il passaggio
+del mouse evidenzia il piano e il clic importa come riferimento
+associativo la sua intersezione Y=0. Il pannello Specchio propone
+questa retta quando è selezionata insieme all’entità da copiare.
+La prova Vulkan aveva riprodotto un’anteprima errata cambiando retta:
+l’esclusione del segmento usato come asse poteva precedere il suo
+aggiornamento. Anteprima e conferma ora ricevono insieme i parametri
+della retta e il relativo segmento da escludere.
+
+Sulla Release bgfx/Metal (Apple M1) e bgfx/Vulkan (Quadro RTX 3000,
+Wayland), la prova interattiva ha cambiato retta e riselezionato XZ,
+verificato la sola copia in anteprima e premuto **Conferma** nel
+pannello Specchio. Il segmento da (−16, 9) a (12, 23) mm è rimasto
+intatto e la copia va da (−16, −9) a (12, −23) mm. In un secondo schizzo,
+il pulsante **Simmetrico** nel pannello Vincoli ha allineato una coppia
+inizialmente asimmetrica sullo stesso piano, con errore inferiore a
+1 µm. In entrambi i casi sono stati ricontrollati la geometria e il
+riferimento associativo uscendo e rientrando nello schizzo.

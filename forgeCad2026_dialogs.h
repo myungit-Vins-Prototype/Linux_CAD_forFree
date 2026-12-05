@@ -240,7 +240,9 @@ bool sewDialog(QWidget *parent, CadViewport *viewport, const QString &title, int
 // punti piu' vicini (disegnata nella vista), angolo, interasse. Il clic su
 // un'entita' gia' scelta la toglie, un terzo clic ricomincia; Esc nella vista
 // azzera. Solo lettura: il documento non cambia.
-void measureDialog(QMainWindow *window, CadViewport *viewport);
+class FunctionDialogPanel;
+void measureDialog(QMainWindow *window, CadViewport *viewport,
+                   const std::function<void(FunctionDialogPanel &)> &onShown = {});
 
 // Analisi -> Micro-geometrie: facce sottili, spigoli corti e quasi tangenti
 // del corpo selezionato (o del primo solido visibile), segnati nella vista

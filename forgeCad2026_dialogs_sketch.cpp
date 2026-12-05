@@ -677,7 +677,11 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
         axisBox = new QComboBox(&dialog);
         axisBox->addItems({QStringLiteral("Asse X del piano"), QStringLiteral("Asse Y del piano")});
         for (int segment : segments) axisBox->addItem(QStringLiteral("Segmento %1").arg(segment + 1));
-        axisBox->setCurrentIndex(segments.isEmpty() ? 1 : 2);
+        const auto axis = std::find_if(segments.cbegin(), segments.cend(), [sketch](int segment) {
+            return ForgeCad::isAxisReference(*sketch, {0, segment, -1});
+        });
+        axisBox->setCurrentIndex(axis != segments.cend() ? 2 + int(axis - segments.cbegin())
+                                                        : (segments.isEmpty() ? 1 : 2));
         form->addRow(QStringLiteral("Retta di simmetria:"), axisBox);
     }
     auto *parametricBox = new QCheckBox(QStringLiteral("Parametrica: le copie seguono le entita' di partenza"), &dialog);
@@ -689,13 +693,12 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
     else dimensionBox->hide();
     auto *status = new FunctionMessage(&dialog);
     form->addRow(QStringLiteral("Anteprima:"), status);
-    int excluded = -1;
     const auto current = [&] {
         ForgeCad::SketchPattern pattern;
         pattern.kind = kind;
         pattern.parametric = parametricBox->isChecked();
         pattern.dimensioned = dimensionBox->isChecked();
-        excluded = -1;
+        int excluded = -1;
         if (kind == 0) {
             int reference = -1, reference2 = -1;
             pattern.direction = direction(first, reference, &pattern.directionRef);
@@ -730,7 +733,7 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
                 }
             }
         }
-        return pattern;
+        return std::pair{pattern, excluded};
     };
     const auto refresh = [&] {
         if (kind == 0) {
@@ -745,7 +748,8 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
             centerX->setEnabled(custom);
             centerY->setEnabled(custom);
         }
-        const QString error = viewport->previewSketchPattern(current(), excluded);
+        const auto [pattern, excluded] = current();
+        const QString error = viewport->previewSketchPattern(pattern, excluded);
         setFunctionMessageRole(status, error.isEmpty() ? FunctionMessageRole::Information : FunctionMessageRole::Error);
         status->setText(error.isEmpty() ? QStringLiteral("le copie in arancio nella vista") : error);
     };
@@ -763,7 +767,10 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     refresh();
-    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] { return viewport->applySketchPattern(current(), excluded); });
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] {
+        const auto [pattern, excluded] = current();
+        return viewport->applySketchPattern(pattern, excluded);
+    });
     viewport->clearSketchPatternPreview();
     return applied;
 }

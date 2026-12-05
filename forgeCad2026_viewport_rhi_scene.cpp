@@ -167,10 +167,27 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                        below + toward * distance + right * (10.0f * step), color);
         }
     }
-    for (int axis = 0; axis < 3 && axesVisible_; ++axis) {
-        QVector3D tip;
-        tip[axis] = float(axisDisplayLength());
-        frame.line(axesOnTop_ ? Pass::Overlay : Pass::Guides, {}, tip, rgba(axisColor(axis)));
+    if (axesVisible_) {
+        const float length = float(axisDisplayLength());
+        auto &heads = frame.batches[size_t(axesOnTop_ ? Pass::PickHighlight : Pass::GuideFaces)];
+        for (int axis = 0; axis < 3; ++axis) {
+            QVector3D direction, side, up;
+            direction[axis] = 1.0f;
+            side[(axis + 1) % 3] = 1.0f;
+            up[(axis + 2) % 3] = 1.0f;
+            const auto tip = length * direction, base = 0.91f * tip;
+            const auto color = rgba(axisColor(axis));
+            frame.line(axesOnTop_ ? Pass::Overlay : Pass::Guides, {}, base, color);
+            constexpr int spokes = 24;
+            const auto rim = [&](int spoke) {
+                const float angle = float(2.0 * M_PI * spoke / spokes);
+                return base + (0.032f * length) * (std::cos(angle) * side + std::sin(angle) * up);
+            };
+            for (int spoke = 0; spoke < spokes; ++spoke) {
+                const auto a = rim(spoke), b = rim(spoke + 1);
+                for (const auto &point : {tip, a, b, base, b, a}) heads.append({point, {}, color, 0.0f});
+            }
+        }
     }
 
     const bool previewing = (!sketchMode_ || sketchViewUnlocked_) && !preview_.key.isEmpty();
@@ -301,6 +318,13 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         addBody(latticeTrialRetained_, meshColorForFeature(latticeTrialSource_), edgeColor, displayMode_ != 1, true);
         addBody(latticeTrialDisplay_, QColor(247, 158, 70), edgeColor, displayMode_ != 1, true);
     }
+    if (!latticeTrialOutline_.isEmpty()) {
+        const auto color = rgba(palette().color(QPalette::Highlight));
+        const auto pixelSize = float(pickTolerance(1.0));
+        for (qsizetype i = 0; i + 1 < latticeTrialOutline_.size(); i += 2)
+            addWideEdge(frame, {latticeTrialOutline_.at(i), latticeTrialOutline_.at(i + 1)},
+                        Pass::PickHighlight, color, pixelSize, false);
+    }
     if (!exportMeshPreview_.vertices.isEmpty() || !exportMeshPreview_.edges.isEmpty())
         addBody(exportMeshPreview_, QColor(85, 172, 210), QColor(141, 212, 240), true);
 
@@ -343,7 +367,14 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
 
     const Pass sketchPass = sketchMode_ ? Pass::Overlay : Pass::Edges;
     const float marker = float(pickTolerance(4.0));
-    const QVector4D normalSketch(0.52f, 0.82f, 1.0f, 1.0f), construction(0.43f, 0.61f, 0.71f, 1.0f);
+    const auto addDashed = [&](const QVector<QVector3D> &points, const QVector4D &color,
+                               double dash = 7.0, double gap = 5.0) {
+        const auto segments = dashedSketchSegments(points, dash, gap);
+        for (qsizetype j = 0; j + 1 < segments.size(); j += 2)
+            frame.line(sketchPass, segments.at(j), segments.at(j + 1), color);
+    };
+    const QVector4D normalSketch(0.52f, 0.82f, 1.0f, 1.0f), construction(0.55f, 0.78f, 0.92f, 1.0f);
+    const QVector4D symmetry(0.35f, 0.92f, 0.82f, 1.0f);
     const auto *analysis = sketchMode_ && activeSketchObject() ? &sketchAnalysis() : nullptr;
     const QVector4D defined(0.94f, 0.96f, 1.0f, 1.0f);
     for (int i = 0; i < sketches_.size(); ++i) {
@@ -361,8 +392,12 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                 : active && analysis->segmentDefined.value(j) ? defined : normalSketch;
             if (pointDistance(segment.first, segment.second) <= ForgeCad::sketchConnectionTolerance())
                 addMarker(segment.first, color);
-            else
-                frame.line(sketchPass, mapSketchPoint(segment.first, sketch), mapSketchPoint(segment.second, sketch), color);
+            else {
+                const auto a = mapSketchPoint(segment.first, sketch), b = mapSketchPoint(segment.second, sketch);
+                if (sketch.symmetryAxes.contains(j)) addDashed({a, b}, symmetry, 11.0, 4.0);
+                else if (sketch.isConstructionSegment(j)) addDashed({a, b}, construction);
+                else frame.line(sketchPass, a, b, color);
+            }
         }
         for (int j = 0; j < sketch.curves.size(); ++j) {
             if (!isSketchEntityDisplayed(sketch, 1, j)) continue;
@@ -373,9 +408,22 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                 addMarker(curve.controlPoints.first(), color);
                 continue;
             }
+            if (curve.construction) {
+                QVector<QVector3D> points;
+                points.reserve(curve.samples.size());
+                for (const auto &sample : curve.samples) points.append(mapSketchPoint(sample, sketch));
+                addDashed(points, color);
+                continue;
+            }
             for (qsizetype sample = 1; sample < curve.samples.size(); ++sample)
                 frame.line(sketchPass, mapSketchPoint(curve.samples.at(sample - 1), sketch),
                            mapSketchPoint(curve.samples.at(sample), sketch), color);
+            if (curve.tool == DrawingTool::Converted || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle)
+                continue;
+            const QVector4D controlColor(0.75f, 0.75f, 0.80f, 1.0f);
+            for (qsizetype point = 1; point < curve.controlPoints.size(); ++point)
+                frame.line(sketchPass, mapSketchPoint(curve.controlPoints.at(point - 1), sketch),
+                           mapSketchPoint(curve.controlPoints.at(point), sketch), controlColor);
         }
     }
 

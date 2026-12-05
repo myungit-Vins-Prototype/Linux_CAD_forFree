@@ -594,10 +594,12 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             return;
         }
         const LineInference inference = inferLinePoint(rawPoint);
+        currentInference_ = inference;
         if (!hasPendingPoint_) {
             pendingPoint_ = inference.point;
             hasPendingPoint_ = true;
             startReference_ = segmentAt(pendingPoint_);
+            update();
             return;
         }
         const int appliedConstraint = inference.constraint >= 0 ? inference.constraint : constraintMode_;
@@ -1057,6 +1059,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
     }
     if (sketchMode_ && !sketchViewUnlocked_) {
         lastMousePosition_ = currentPosition;
+        hover_ = {};
         const QPointF rawPoint = screenToSketchPoint(currentPosition);
         if (drawingTool_ == DrawingTool::Dimension)
             updateSketchReferenceHover(currentPosition, event->modifiers() & Qt::ControlModifier);
@@ -1193,6 +1196,24 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
         } else {
             if (drawingTool_ == DrawingTool::Select) lastSnapKind_ = SnapKind::None;
             sketchHover_ = findSketchElement(rawPoint);
+            if (drawingTool_ == DrawingTool::Select && !event->buttons()
+                && !sketchOffsetSelectionCallback_ && sketchHover_.kind < 0) {
+                int kind = -1, index = -1;
+                if (pickSketchReferencePlaneAxis(currentPosition, kind, index) && (kind == 1 || kind == 8)) {
+                    int curve = -1, control = -1;
+                    EditablePointKind pointKind;
+                    if (!findCurveEditPoint(rawPoint, curve, control, pointKind)) {
+                        GeometryRef ref;
+                        ref.kind = kind;
+                        ref.index = index;
+                        if (kind == 8) ref.featureId = extrusions_.at(index).featureId;
+                        // Il passaggio evidenzia soltanto il piano selezionabile.
+                        // La proiezione associativa viene creata al clic.
+                        if (allowedSketchReference(ref))
+                            hover_ = {kind == 1 ? SceneObjectKind::Plane : SceneObjectKind::Extrusion, index, -1};
+                    }
+                }
+            }
             trimPreview_.clear();
             if (drawingTool_ == DrawingTool::Trim && sketchHover_.kind >= 0)
                 trimPreview_ = ForgeCad::trimPreview(sketches_.at(activeSketch_), {sketchHover_.kind, sketchHover_.index}, rawPoint);
@@ -1455,5 +1476,13 @@ void CadViewport::leaveEvent(QEvent *event) {
 
 void CadViewport::wheelEvent(QWheelEvent *event) {
     if (!wheelZoomEnabled_) { event->ignore(); return; }
-    if (wheelZoom_.wheel(*event)) { camera_.autoFit_=false;event->accept(); } else event->ignore();
+    const auto at = renderMetrics_.running() ? ForgeCad::RenderMetrics::Clock::now()
+                                             : ForgeCad::RenderMetrics::Clock::time_point{};
+    if (wheelZoom_.wheel(*event)) {
+        if (at != ForgeCad::RenderMetrics::Clock::time_point{}
+            && (event->angleDelta().y() || event->pixelDelta().y()))
+            renderMetrics_.cameraInput(ForgeCad::CameraInput::Zoom, at);
+        camera_.autoFit_ = false;
+        event->accept();
+    } else event->ignore();
 }

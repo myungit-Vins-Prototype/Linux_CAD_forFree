@@ -33,6 +33,9 @@
 // I componenti GUI sono dichiarati negli header e compilati separatamente.
 #include "../forgeCad2026_gui.h"
 #include "../forgeCad2026_viewport.h"
+#ifdef FORGECAD_HAS_RHI
+#include "../forgeCad2026_viewport_rhi.h"
+#endif
 #include "../forgeCad2026_storyboard.h"
 #include "../forgeCad2026_dialogs.h"
 #include "../cad_expression.h"
@@ -13035,7 +13038,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--sketch-editing"))){
-        try{ViewportInteractionTest::sketchInteractionRegressions();}
+        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions();}
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }

@@ -546,10 +546,7 @@ void CadViewport::paintGL() {
         drawExtrusions();
         drawExportMeshPreview();
         drawPickedEdges();
-        drawTopologyHighlight();
         drawSketch();
-        drawSketchCurvature();
-        drawSnapMarkers();
         if (axesOnTop_) drawAxes();
     });
     if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
@@ -568,6 +565,10 @@ void CadViewport::paintGL() {
 }
 
 void CadViewport::drawViewportAnnotations(QPainter &painter) {
+    drawTopologyHighlight(painter);
+    drawSketchLoftFailure(painter);
+    drawSketchCurvature(painter);
+    drawSketchEditMarkers(painter);
     painter.save();
     drawReferenceLabels(painter);
     painter.restore();
@@ -611,10 +612,36 @@ void CadViewport::drawCurvePreview(QPainter &painter, const SketchObject &sketch
 }
 
 void CadViewport::drawInferenceTags(QPainter &painter) const {
-    if (!sketchMode_ || activeSketch_ < 0 || activeSketch_ >= sketches_.size() || !underMouse()) return;
-    QStringList labels = currentInference_.labels;
+    if (!sketchMode_ || activeSketch_ < 0 || activeSketch_ >= sketches_.size()) return;
+    const SketchObject &sketch = sketches_.at(activeSketch_);
+    const auto toScreen = [&](const QPointF &point) { return projectWorldPoint(mapSketchPoint(point, sketch)); };
     const bool lineTool = drawingTool_ == DrawingTool::Line || drawingTool_ == DrawingTool::Polyline
                        || drawingTool_ == DrawingTool::ConstructionLine;
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (lineTool) {
+        const QColor previewColor(255, 115, 51);
+        painter.setPen(QPen(previewColor, 1.5, Qt::SolidLine, Qt::RoundCap));
+        if (hasPendingPoint_) {
+            const QPointF start = toScreen(pendingPoint_);
+            painter.drawLine(start, toScreen(currentInference_.point));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(previewColor);
+            painter.drawEllipse(start, 3.0, 3.0);
+        } else {
+            const double arm = pickTolerance(10.0);
+            for (const QPointF &offset : {QPointF(arm, 0.0), QPointF(0.0, arm)})
+                painter.drawLine(toScreen(cursorSketchPoint_ - offset), toScreen(cursorSketchPoint_ + offset));
+        }
+    }
+    if (lastSnapKind_ != SnapKind::None) {
+        const QColor color = lastSnapKind_ == SnapKind::Nearest ? QColor(38, 217, 255)
+            : lastSnapKind_ == SnapKind::Midpoint ? QColor(64, 255, 89) : QColor(255, 217, 38);
+        painter.setPen(QPen(color, 2.0));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(toScreen(lastSnapPoint_), 5.5, 5.5);
+    }
+    if (!underMouse()) return;
+    QStringList labels = currentInference_.labels;
     if (drawingTool_ == DrawingTool::Select) {
         labels.clear();
     } else if (isEditTool()) {
@@ -631,7 +658,6 @@ void CadViewport::drawInferenceTags(QPainter &painter) const {
         if (angle < 0.0) angle += 360.0;
         labels.prepend(QStringLiteral("L = %1   A = %2°").arg(pointLength(delta), 0, 'f', 4).arg(angle, 0, 'f', 2));
     }
-    const SketchObject &sketch = sketches_.at(activeSketch_);
     if (lineTool && currentInference_.reference >= 0 && currentInference_.reference < sketch.segments.size()
         && !isHiddenSketchReference(sketch, 0, currentInference_.reference)) {
         const SketchSegment &segment = sketch.segments.at(currentInference_.reference);
@@ -766,25 +792,36 @@ void CadViewport::drawBackgroundGradient() {
     sceneRenderer_.drawBackgroundGradient(overlayRenderer_, size(), background_);
 }
 
-void CadViewport::drawSketchCurvature() {
-    if (!sketchMode_ || !sketchCombVisible_ || activeSketch_ < 0 || activeSketch_ >= sketches_.size()) return;
-    const auto &sketch = sketches_.at(activeSketch_);
-    sketchCombCache_.resize(sketch.curves.size());
-    glDisable(GL_DEPTH_TEST);
-    for (int i=0; i<sketch.curves.size(); ++i) {
-        if (isHiddenSketchReference(sketch, 1, i)) continue;
-        const auto &curve = i==sketchCombPreviewIndex_ ? sketchCombPreview_ : sketch.curves[i];
-        if (curve.tool!=DrawingTool::Spline && curve.tool!=DrawingTool::Nurbs) continue;
-        QVector<ForgeCad::OverlayVertex> lines = sketchCurveComb(i,curve);
-        for (auto &vertex : lines) vertex.position=mapSketchPoint(QPointF(vertex.position.x(),vertex.position.y()),sketch);
-        overlayRenderer_.draw(GL_LINES,lines);
-        if (i==sketchCombPreviewIndex_) {
-            QVector<QVector3D> path;
-            for (const QPointF &p : curve.samples) path.append(mapSketchPoint(p,sketch));
-            overlayRenderer_.draw(GL_LINE_STRIP,path,QVector4D(.2f,1,.45f,1));
+void CadViewport::drawSketchCurvature(QPainter &painter) {
+    if (!sketchMode_ || !sketchCombVisible_) return;
+    const auto *sketch = activeSketchObject();
+    if (!sketch) return;
+    sketchCombCache_.resize(sketch->curves.size());
+    QHash<QRgb, QPainterPath> strokes;
+    const auto project = [&](const QVector3D &point) {
+        return projectWorldPoint(mapSketchPoint(QPointF(point.x(), point.y()), *sketch));
+    };
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (int i = 0; i < sketch->curves.size(); ++i) {
+        if (isHiddenSketchReference(*sketch, 1, i)) continue;
+        const auto &curve = i == sketchCombPreviewIndex_ ? sketchCombPreview_ : sketch->curves.at(i);
+        if (curve.tool != DrawingTool::Spline && curve.tool != DrawingTool::Nurbs) continue;
+        const auto &lines = sketchCurveComb(i, curve);
+        for (qsizetype j = 0; j + 1 < lines.size(); j += 2) {
+            const auto &color = lines.at(j).color;
+            auto &path = strokes[QColor::fromRgbF(color.x(), color.y(), color.z(), color.w()).rgba()];
+            path.moveTo(project(lines.at(j).position));
+            path.lineTo(project(lines.at(j + 1).position));
+        }
+        if (i == sketchCombPreviewIndex_) {
+            painter.setPen(QPen(QColor(51, 255, 115), 1.0));
+            painter.drawPolyline(QPolygonF(projectSketchPolyline(curve.samples, *sketch)));
         }
     }
-    glEnable(GL_DEPTH_TEST);
+    for (auto it = strokes.cbegin(); it != strokes.cend(); ++it)
+        painter.strokePath(it.value(), QPen(QColor::fromRgba(it.key()), 1.0));
+    painter.restore();
 }
 
 void CadViewport::drawReferenceLabels(QPainter &painter) {
@@ -929,84 +966,70 @@ void CadViewport::drawSketchDimensions(QPainter &painter) const {
     }
 }
 
-void CadViewport::drawSnapMarkers() {
-    if (!sketchMode_ || activeSketch_ < 0 || activeSketch_ >= sketches_.size()) return;
-    const SketchObject &sketch = sketches_.at(activeSketch_);
-    glPointSize(9.0f);
-    QVector<ForgeCad::OverlayVertex> points;
-    QVector<ForgeCad::OverlayVertex> handlePoints;
-    const auto point = [&points](const QVector3D &position, float r, float g, float b) {
-        points.push_back({position, QVector4D(r, g, b, 1.0f)});
+void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
+    if (!sketchMode_) return;
+    const auto *sketch = activeSketchObject();
+    if (!sketch) return;
+
+    QPainterPath controls, nurbs, endpoints, midpoints, pending, handles, tangentGuides;
+    for (auto *path : {&controls, &nurbs, &endpoints, &midpoints, &pending, &handles})
+        path->setFillRule(Qt::WindingFill);
+    const auto project = [&](const QPointF &point) {
+        return projectWorldPoint(mapSketchPoint(point, *sketch));
     };
-    for (int curveIndex = 0; curveIndex < sketch.curves.size(); ++curveIndex) {
-        if (isHiddenSketchReference(sketch, 1, curveIndex)) continue;
-        const auto &curve = sketch.curves[curveIndex];
-        const float red = curve.tool == DrawingTool::Nurbs ? 0.95f : 1.0f;
+    const QRectF markerBounds = QRectF(rect()).adjusted(-5.0, -5.0, 5.0, 5.0);
+    const auto addPoint = [&](QPainterPath &path, const QPointF &point, double radius = 3.5) {
+        const auto center = project(point);
+        if (markerBounds.contains(center)) path.addEllipse(center, radius, radius);
+    };
+    for (int i = 0; i < sketch->curves.size(); ++i) {
+        if (isHiddenSketchReference(*sketch, 1, i)) continue;
+        const auto &curve = sketch->curves.at(i);
         if (curve.tool == DrawingTool::Converted) {
-            // Curva derivata: i poli non si modificano, si vedono solo gli estremi.
+            // Le curve derivate espongono solo gli estremi.
             if (!curve.controlPoints.isEmpty()) {
-                point(mapSketchPoint(curve.controlPoints.first(), sketch), 1.0f, 0.85f, 0.15f);
-                point(mapSketchPoint(curve.controlPoints.last(), sketch), 1.0f, 0.85f, 0.15f);
+                addPoint(endpoints, curve.controlPoints.first());
+                addPoint(endpoints, curve.controlPoints.last());
             }
             continue;
         }
-        const bool hover=sketchHover_.kind==1&&sketchHover_.index==int(&curve-sketch.curves.constData());
-        for (const QPointF &control : curveEditMarkers(curve,hover)) {
-            const QVector3D world = mapSketchPoint(control, sketch);
-            point(world, red, 0.35f, 0.75f);
-        }
-        for (int k=0; k<curve.tangentHandles.size(); ++k) {
-            const auto &handles=curve.tangentHandles.at(k);
-            const QVector4D color(0.20f,0.75f,1.0f,1.0f);
-            if (visibleSplineHandle(curve,k,0)) handlePoints.push_back({mapSketchPoint(handles.first,sketch),color});
-            if (visibleSplineHandle(curve,k,1)) handlePoints.push_back({mapSketchPoint(handles.second,sketch),color});
-        }
-    }
-    for (const QPointF &control : curveControlPoints_) {
-        const QVector3D world = mapActiveSketchPoint(control);
-        point(world, 1.0f, 0.45f, 0.25f);
-    }
-    for (int segmentIndex = 0; segmentIndex < sketch.segments.size(); ++segmentIndex) {
-        if (isHiddenSketchReference(sketch, 0, segmentIndex)) continue;
-        const auto &segment = sketch.segments[segmentIndex];
-        for (const QPointF &endpoint : {segment.first, segment.second}) {
-            const QVector3D world = mapSketchPoint(endpoint, sketch);
-            point(world, 1.0f, 0.85f, 0.15f);
-        }
-        const QVector3D midpoint = mapSketchPoint((segment.first + segment.second) * 0.5, sketch);
-        point(midpoint, 0.25f, 1.0f, 0.35f);
-    }
-    if (lastSnapKind_ != SnapKind::None) {
-        const QVector3D world = mapSketchPoint(lastSnapPoint_, sketch);
-        if (lastSnapKind_ == SnapKind::Nearest) point(world, 0.15f, 0.85f, 1.0f);
-        else if (lastSnapKind_ == SnapKind::Midpoint) point(world, 0.25f, 1.0f, 0.35f);
-        else point(world, 1.0f, 0.85f, 0.15f);
-    }
-    overlayRenderer_.draw(GL_POINTS, points);
-    glPointSize(5.0f);
-    overlayRenderer_.draw(GL_POINTS, handlePoints);
-    glLineWidth(1.0f);
-    QVector<ForgeCad::OverlayVertex> tangentLines;
-    const QVector4D handleColor(0.35f, 0.55f, 0.65f, 1.0f);
-    for (int curveIndex = 0; curveIndex < sketch.curves.size(); ++curveIndex) {
-        if (isHiddenSketchReference(sketch, 1, curveIndex)) continue;
-        const auto &curve = sketch.curves[curveIndex];
-        for (int index = 0; index < curve.tangentHandles.size(); ++index) {
-            const QVector3D control = mapSketchPoint(curve.controlPoints.at(index), sketch);
-            const auto &pair = curve.tangentHandles.at(index);
-            const QVector3D incoming = mapSketchPoint(pair.first, sketch);
-            const QVector3D outgoing = mapSketchPoint(pair.second, sketch);
-            if (visibleSplineHandle(curve,index,0)) {
-                tangentLines.push_back({incoming, handleColor});
-                tangentLines.push_back({control, handleColor});
-            }
-            if (visibleSplineHandle(curve,index,1)) {
-                tangentLines.push_back({control, handleColor});
-                tangentLines.push_back({outgoing, handleColor});
+        const bool hovered = sketchHover_.kind == 1 && sketchHover_.index == i;
+        auto &markers = curve.tool == DrawingTool::Nurbs ? nurbs : controls;
+        for (const QPointF &point : curveEditMarkers(curve, hovered)) addPoint(markers, point);
+
+        const auto count = qMin(curve.controlPoints.size(), curve.tangentHandles.size());
+        for (int k = 0; k < count; ++k) {
+            const auto &pair = curve.tangentHandles.at(k);
+            const auto &control = curve.controlPoints.at(k);
+            for (int side : {0, 1}) {
+                if (!visibleSplineHandle(curve, k, side)) continue;
+                const auto &handle = side == 0 ? pair.first : pair.second;
+                if (handle == control) continue;
+                tangentGuides.moveTo(project(control));
+                tangentGuides.lineTo(project(handle));
+                addPoint(handles, handle, 2.5);
             }
         }
     }
-    overlayRenderer_.draw(GL_LINES, tangentLines);
+    for (const QPointF &point : curveControlPoints_) addPoint(pending, point);
+    for (int i = 0; i < sketch->segments.size(); ++i) {
+        if (isHiddenSketchReference(*sketch, 0, i)) continue;
+        const auto &segment = sketch->segments.at(i);
+        addPoint(endpoints, segment.first);
+        addPoint(endpoints, segment.second);
+        addPoint(midpoints, (segment.first + segment.second) * 0.5);
+    }
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.strokePath(tangentGuides, QPen(QColor(89, 140, 166), 1.0));
+    painter.fillPath(controls, QColor(255, 89, 191));
+    painter.fillPath(nurbs, QColor(242, 89, 191));
+    painter.fillPath(endpoints, QColor(255, 217, 38));
+    painter.fillPath(midpoints, QColor(64, 255, 89));
+    painter.fillPath(pending, QColor(255, 115, 64));
+    painter.fillPath(handles, QColor(51, 191, 255));
+    painter.restore();
 }
 
 void CadViewport::strokeHighlight(QPainter &painter, const QVector<QPointF> &points,
@@ -1082,6 +1105,10 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
             }
         }
         drawSketchReferenceHover(painter);
+        if (drawingTool_ == DrawingTool::Select && !sketchViewUnlocked_
+            && (hover_.kind == SceneObjectKind::Plane
+                || (hover_.kind == SceneObjectKind::Extrusion && isDatumShown(hover_.index))))
+            highlightSceneObject(painter, hover_, kHoverColor);
         const SketchObject &sketch = sketches_.at(activeSketch_);
         if (sketchHover_.kind >= 0 && !sketchSelections_.contains(sketchHover_))
             highlightSketchElement(painter, sketch, sketchHover_, kHoverColor);
@@ -1502,41 +1529,43 @@ void CadViewport::configureEnvironmentLighting(ForgeCad::DisplayCache::Lighting 
     lighting.enabled[2] = lighting.enabled[3] = 1;
 }
 
+QVector<QVector3D> CadViewport::dashedSketchSegments(const QVector<QVector3D> &points,
+                                                    double dash, double gap) const {
+    QVector<QVector3D> segments;
+    const QRectF viewport = QRectF(rect()).adjusted(-2.0, -2.0, 2.0, 2.0);
+    const double period = dash + gap;
+    double phase = 0.0;
+    for (qsizetype i = 1; i < points.size(); ++i) {
+        const auto &from = points.at(i - 1), &to = points.at(i);
+        const auto a = projectWorldPoint(from), b = projectWorldPoint(to);
+        const double length = pointDistance(a, b);
+        if (!(length > 1e-9) || !std::isfinite(length)) continue;
+        if (const auto visible = visibleDiagnosticSegment(a, b, viewport)) {
+            const double start = pointDistance(a, visible->p1());
+            const double visibleLength = visible->length();
+            const double offset = std::fmod(phase + start, period);
+            // Conserva la fase tra i segmenti, anche quando il tratto
+            // precedente è fuori campo. Emetti solo i trattini visibili.
+            for (double at = -offset; at < visibleLength; at += period) {
+                const double first = qMax(0.0, at), last = qMin(visibleLength, at + dash);
+                if (first < last) {
+                    segments.append(from + float((start + first) / length) * (to - from));
+                    segments.append(from + float((start + last) / length) * (to - from));
+                }
+            }
+        }
+        phase = std::fmod(phase + length, period);
+    }
+    return segments;
+}
+
 void CadViewport::drawSketch() {
     // In modalita' schizzo gli schizzi stanno sopra i corpi: anche le entita'
     // dentro un solido (sezioni) o sugli spigoli (riferimenti) si vedono.
     if (sketchMode_) glDisable(GL_DEPTH_TEST);
-    // Il vecchio stipple dello shader usava x+y del pixel: sulle linee
-    // inclinate a -45 gradi la coordinata resta costante e l'intera linea
-    // poteva cadere in un intervallo vuoto. Costruiamo invece i trattini
-    // lungo la polilinea, in pixel, indipendentemente dall'orientamento.
     const auto drawDashedPolyline = [this](const QVector<QVector3D> &points, const QVector4D &color,
-                                           double dashPixels = 7.0, double gapPixels = 5.0) {
-        if (points.size() < 2) return;
-        QVector<QVector3D> dashes;
-        bool drawing = true;
-        double remaining = dashPixels;
-        for (int k = 1; k < points.size(); ++k) {
-            const QVector3D a = points.at(k - 1), b = points.at(k);
-            const double pixels = pointDistance(projectWorldPoint(a), projectWorldPoint(b));
-            if (!(pixels > 1e-9)) continue;
-            double along = 0.0;
-            while (along < pixels - 1e-9) {
-                const double step = qMin(remaining, pixels - along);
-                if (drawing) {
-                    dashes.append(a + float(along / pixels) * (b - a));
-                    dashes.append(a + float((along + step) / pixels) * (b - a));
-                }
-                along += step;
-                remaining -= step;
-                if (remaining <= 1e-9) {
-                    drawing = !drawing;
-                    remaining = drawing ? dashPixels : gapPixels;
-                }
-            }
-        }
-        overlayRenderer_.setStipple(false);
-        overlayRenderer_.draw(GL_LINES, dashes, color);
+                                           double dash = 7.0, double gap = 5.0) {
+        overlayRenderer_.draw(GL_LINES, dashedSketchSegments(points, dash, gap), color);
     };
     glLineWidth(2.0f);
     const double markerSize = pickTolerance(7.0);
@@ -1631,73 +1660,31 @@ void CadViewport::drawSketch() {
             overlayRenderer_.draw(GL_LINE_STRIP, controls, QVector4D(0.75f, 0.75f, 0.80f, 1.0f));
         }
     }
-    // Se una guida della loft non attraversa una sezione, la sezione viene
-    // ridisegnata sopra il modello in rosso, anche se lo schizzo era
-    // nascosto. Scompare appena l'anteprima torna valida o la finestra si chiude.
-    if (previewLoftErrors_.isEmpty() && previewErrorSketch_ >= 0 && previewErrorSketch_ < sketches_.size()) {
-        const SketchObject &failed = sketches_.at(previewErrorSketch_);
-        glDisable(GL_DEPTH_TEST);
-        overlayRenderer_.setStipple(false);
-        glLineWidth(6.0f);
-        for (int index = 0; index < failed.segments.size(); ++index) {
-            if (!isSketchEntityDisplayed(failed, 0, index)) continue;
-            const auto &segment = failed.segments[index];
-            const QVector3D a = mapSketchPoint(segment.first, failed), b = mapSketchPoint(segment.second, failed);
-            overlayRenderer_.draw(GL_LINES, QVector<QVector3D>{a, b}, QVector4D(1.0f, 0.16f, 0.12f, 1.0f));
-        }
-        for (int index = 0; index < failed.curves.size(); ++index) {
-            if (!isSketchEntityDisplayed(failed, 1, index)) continue;
-            const auto &curve = failed.curves[index];
-            QVector<QVector3D> samples;
-            for (const QPointF &sample : curve.samples) {
-                samples.push_back(mapSketchPoint(sample, failed));
-            }
-            overlayRenderer_.draw(GL_LINE_STRIP, samples, QVector4D(1.0f, 0.16f, 0.12f, 1.0f));
-        }
-        glLineWidth(2.0f);
-        for (int index = 0; index < failed.segments.size(); ++index) {
-            if (!isSketchEntityDisplayed(failed, 0, index)) continue;
-            const auto &segment = failed.segments[index];
-            const QVector3D a = mapSketchPoint(segment.first, failed), b = mapSketchPoint(segment.second, failed);
-            overlayRenderer_.draw(GL_LINES, QVector<QVector3D>{a, b}, QVector4D(1.0f, 0.85f, 0.20f, 1.0f));
-        }
-        for (int index = 0; index < failed.curves.size(); ++index) {
-            if (!isSketchEntityDisplayed(failed, 1, index)) continue;
-            const auto &curve = failed.curves[index];
-            QVector<QVector3D> samples;
-            for (const QPointF &sample : curve.samples) {
-                samples.push_back(mapSketchPoint(sample, failed));
-            }
-            overlayRenderer_.draw(GL_LINE_STRIP, samples, QVector4D(1.0f, 0.85f, 0.20f, 1.0f));
-        }
-    }
-    const double cursorMarkerSize = pickTolerance(10.0);
-    QVector<ForgeCad::OverlayVertex> cursorLines;
-    const auto cursorLine = [&cursorLines](const QVector3D &a, const QVector3D &b, const QVector4D &color) {
-        cursorLines.push_back({a, color}); cursorLines.push_back({b, color});
-    };
-    if (hasPendingPoint_) {
-        const QVector3D world = mapActiveSketchPoint(pendingPoint_);
-        const QVector3D left = mapActiveSketchPoint(pendingPoint_ - QPointF(cursorMarkerSize, 0.0));
-        const QVector3D right = mapActiveSketchPoint(pendingPoint_ + QPointF(cursorMarkerSize, 0.0));
-        cursorLine(left, right, QVector4D(1.0f, 0.35f, 0.20f, 1.0f));
-        if (drawingTool_ == DrawingTool::Line || drawingTool_ == DrawingTool::Polyline
-            || drawingTool_ == DrawingTool::ConstructionLine) {
-            const QPointF previewPoint = currentInference_.point;
-            const QVector3D previewWorld = mapActiveSketchPoint(previewPoint);
-            cursorLine(world, previewWorld, QVector4D(1.0f, 0.45f, 0.20f, 1.0f));
-        }
-    } else if (sketchMode_ && (drawingTool_ == DrawingTool::Line || drawingTool_ == DrawingTool::ConstructionLine
-                               || drawingTool_ == DrawingTool::Polyline)) {
-        // Croce del cursore nel piano dello schizzo, di dimensione fissa in pixel.
-        for (const QPointF &arm : {QPointF(cursorMarkerSize, 0.0), QPointF(0.0, cursorMarkerSize)}) {
-            const QVector3D a = mapActiveSketchPoint(cursorSketchPoint_ - arm);
-            const QVector3D b = mapActiveSketchPoint(cursorSketchPoint_ + arm);
-            cursorLine(a, b, QVector4D(1.0f, 0.45f, 0.20f, 1.0f));
-        }
-    }
-    overlayRenderer_.draw(GL_LINES, cursorLines);
     glEnable(GL_DEPTH_TEST);
+}
+
+void CadViewport::drawSketchLoftFailure(QPainter &painter) const {
+    // Una sezione non attraversata dalla guida resta visibile sopra la scena
+    // fino a quando l'anteprima viene corretta o chiusa.
+    if (!previewLoftErrors_.isEmpty() || previewErrorSketch_ < 0 || previewErrorSketch_ >= sketches_.size()) return;
+    const auto &sketch = sketches_.at(previewErrorSketch_);
+    QPainterPath path;
+    const auto add = [&](const QVector<QPointF> &points) {
+        const auto screen = projectSketchPolyline(points, sketch);
+        if (screen.size() >= 2) path.addPolygon(QPolygonF(screen));
+    };
+    for (int i = 0; i < sketch.segments.size(); ++i)
+        if (isSketchEntityDisplayed(sketch, 0, i)) {
+            const auto &segment = sketch.segments.at(i);
+            add({segment.first, segment.second});
+        }
+    for (int i = 0; i < sketch.curves.size(); ++i)
+        if (isSketchEntityDisplayed(sketch, 1, i)) add(sketch.curves.at(i).samples);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.strokePath(path, QPen(QColor(255, 41, 31), 6.0, Qt::SolidLine, Qt::RoundCap));
+    painter.strokePath(path, QPen(QColor(255, 217, 51), 2.0, Qt::SolidLine, Qt::RoundCap));
+    painter.restore();
 }
 
 void CadViewport::drawExtrusionOutline(const ExtrusionObject &extrusion, const QColor &color, float width) {
@@ -1728,7 +1715,7 @@ void CadViewport::drawSelectedFace() {
                                      faceDisplayEdges(selectedFace_.body, selectedFace_.hit), kSelectionColor);
 }
 
-void CadViewport::drawTopologyHighlight() {
+void CadViewport::drawTopologyHighlight(QPainter &painter) const {
     if (!topologyIdsVisible_ || topologyHighlightBody_ < 0 || topologyHighlightBody_ >= extrusions_.size()) return;
     const BodyDisplay &display = extrusions_.at(topologyHighlightBody_).display;
     QVector<int> indices;
@@ -1741,8 +1728,20 @@ void CadViewport::drawTopologyHighlight() {
         indices = display.faceEdges.at(topologyHighlightFace_);
         color = QColor(255, 220, 70);
     }
-    if (indices.isEmpty()) return;
-    sceneRenderer_.drawTopologyHighlight(overlayRenderer_, display, indices, color, float(devicePixelRatioF()));
+    QPainterPath path;
+    for (const int index : indices) {
+        if (index < 0 || index >= display.edges.size()) continue;
+        const auto &points = display.edges.at(index);
+        if (points.size() < 2) continue;
+        path.moveTo(projectWorldPoint(points.first()));
+        for (qsizetype i = 1; i < points.size(); ++i) path.lineTo(projectWorldPoint(points.at(i)));
+    }
+    if (path.isEmpty()) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.strokePath(path, QPen(QColor(8, 13, 18), 6.0, Qt::SolidLine, Qt::RoundCap));
+    painter.strokePath(path, QPen(color, 3.5, Qt::SolidLine, Qt::RoundCap));
+    painter.restore();
 }
 
 void CadViewport::drawPickedEdges() {

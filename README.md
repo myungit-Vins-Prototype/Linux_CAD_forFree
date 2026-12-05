@@ -240,7 +240,7 @@ During initial dimension placement and while dragging dimension text, blinking g
 
 ### Visualization and analysis
 
-ForgeCAD is written in **C++17** with **Qt 6** and an **OpenGL 3.3 Core** viewport. The interface uses the common Fusion style and light/dark application palettes, with **Visualizza → Tema** offering **Chiaro** (light), **Scuro** (dark), and **Segui il desktop** (follow desktop, the default). The saved choice also updates open windows and panels while keeping the same control design across platforms. Color scheme detection uses Qt 6.5+; older backends depend on system palette notifications.
+ForgeCAD is written in **C++17** with **Qt 6** and a **bgfx** viewport on Metal and Vulkan, with **OpenGL 3.3 Core** as a fallback. The interface uses the common Fusion style and light/dark application palettes, with **Visualizza → Tema** offering **Chiaro** (light), **Scuro** (dark), and **Segui il desktop** (follow desktop, the default). The saved choice also updates open windows and panels while keeping the same control design across platforms. Color scheme detection uses Qt 6.5+; older backends depend on system palette notifications.
 
 - Rotation, panning, zooming, and fitting the scene into view.
 - Wireframe, shaded, and shaded-with-edges display modes.
@@ -287,6 +287,19 @@ ForgeCAD `.prt` documents have an internal `FCAD` signature: the extension does 
 The application and the custom kernel never use OpenCASCADE: the `forgecad` executable does not link it and OCCT is not distributed with ForgeCAD. It serves only as an independent reference in the kernel comparison tests (`kernel/occt_tests`). If OCCT is not installed, CMake skips those tests with a warning; to exclude them explicitly, configure with `-DFORGECAD_BUILD_OCCT_TESTS=OFF`.
 
 The instructions below describe building from source. Use a fresh build directory on each machine, avoiding CMake caches and binaries from another system.
+
+### Viewport backends
+
+ForgeCAD starts with **bgfx/Metal on macOS** or **bgfx/Vulkan on Linux with NVIDIA**
+when the backend is available in the build and passes the startup check.
+OpenGL 3.3 Core is the fallback and can also be selected with
+`FORGECAD_RENDERER=opengl`.
+
+CMake detects bgfx 1.173.9671 and shaderc by default
+(`-DFORGECAD_ENABLE_BGFX=AUTO`). Point `bgfx_DIR` to the SDK CMake package.
+Linux Vulkan also requires Qt 6.12 or later and the SDK patch for importing
+Qt’s Vulkan device. [Backend configuration](README.it.md#renderer-del-viewport)
+ · [Linux SDK preparation](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
 
 ## Getting the source
 

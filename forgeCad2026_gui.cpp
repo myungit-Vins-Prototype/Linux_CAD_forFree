@@ -1,3 +1,4 @@
+#include "cad_performance_inspector.h"
 #include "cad_document_precision.h"
 #include "cad_revision_recovery_ui.h"
 #include <QScopedValueRollback>
@@ -3889,6 +3890,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
         gpuStatus->setText(gpuStatusText());
     });
     installDocumentRevisionPanel(viewMenu);
+    ForgeCad::addPerformanceInspector(*this, *viewMenu, *viewport, [this] { return viewportRenderer_; });
     // Impostazioni dell'interfaccia (Opzioni): finestra e pannelli, stile di
     // visualizzazione, luci, qualita', sfondo, piani, griglia, zoom con la
     // rotella. Si salvano a richiesta nel gruppo "interface" di QSettings e

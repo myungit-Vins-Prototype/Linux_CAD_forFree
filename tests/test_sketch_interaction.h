@@ -1,4 +1,278 @@
 // Incluso nel friend ViewportInteractionTest: esercita i veri gestori mouse.
+    static void sketchInputFeedback() {
+        QString renderer;
+        CadViewport view;
+        view.resize(720, 520);
+        view.sketches_ = {SketchObject{}};
+        view.selectSketch(0);
+        view.geometrySnap_ = view.originSnap_ = true;
+        view.gridSnap_ = false;
+        view.setDrawingTool(DrawingTool::Circle);
+
+        const auto screenshot = qEnvironmentVariable("FORGECAD_TEST_SKETCH_FEEDBACK_SCREENSHOT");
+        if (!screenshot.isEmpty()) {
+            view.setRendererCallback([&renderer](const QString &description) { renderer = description; });
+            view.setAntialiasing(8);
+            view.show();
+            for (int attempt = 0; attempt < 100 && !view.isValid(); ++attempt) QTest::qWait(20);
+            const auto requested = qgetenv("FORGECAD_RENDERER");
+            const auto expected = requested == "bgfx-vulkan" ? QStringLiteral("bgfx Vulkan") : QStringLiteral("bgfx OpenGL");
+            require(view.isValid() && view.annotationSurface_ && renderer.contains(expected), "backend bgfx nativo attivo");
+            require(view.antialiasing() == 8, "MSAA 8x attivo nella prova bgfx");
+        }
+        const auto project = [&](const QPointF &point) {
+            return view.projectWorldPoint(view.mapSketchPoint(point, view.sketches_.first()));
+        };
+        const auto send = [&](QEvent::Type type, const QPointF &at) {
+            const bool press = type == QEvent::MouseButtonPress;
+            QMouseEvent event(type, at, view.mapToGlobal(at),
+                              type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                              press ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&view, &event);
+        };
+        const auto click = [&](const QPointF &at) {
+            send(QEvent::MouseButtonPress, at);
+            send(QEvent::MouseButtonRelease, at);
+        };
+        const auto capture = [&] {
+            if (!screenshot.isEmpty()) QTest::qWait(35);
+            const auto dpr = view.devicePixelRatioF();
+            QImage image(view.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(dpr);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            if (screenshot.isEmpty()) view.drawViewportAnnotations(painter);
+            else view.annotationSurface_->render(&painter, {}, QRegion(), QWidget::DrawChildren);
+            painter.end();
+            return image;
+        };
+        const auto hasInk = [](const QImage &image, const QPointF &point, int minimumGreen, int maximumGreen) {
+            const QPoint center = (point * image.devicePixelRatio()).toPoint();
+            const auto region = QRect(center - QPoint(2, 2), QSize(5, 5)).intersected(image.rect());
+            for (int y = region.top(); y <= region.bottom(); ++y)
+                for (int x = region.left(); x <= region.right(); ++x) {
+                    const auto ink = image.pixelColor(x, y);
+                    if (ink.alpha() >= 95 && ink.red() > 200 && ink.green() >= minimumGreen
+                        && ink.green() <= maximumGreen && ink.blue() < 90) return true;
+                }
+            return false;
+        };
+
+        const QPointF origin = project({});
+        const QPointF nearOrigin = origin + QPointF(3, 2);
+        send(QEvent::MouseMove, nearOrigin);
+        require(view.lastSnapKind_ != SnapKind::None && view.lastSnapPoint_ == QPointF(), "snap reale all'origine");
+        const auto snap = capture();
+        require(hasInk(snap, origin + QPointF(5.5, 0), 180, 240)
+                && hasInk(snap, origin + QPointF(0, -5.5), 180, 240), "cerchio di snap nelle annotazioni");
+
+        view.setDrawingTool(DrawingTool::Line); // Il comando Linea usa Polilinea.
+        click(origin + QPointF(-130, 85));
+        send(QEvent::MouseMove, nearOrigin);
+        require(view.hasPendingPoint_ && view.currentInference_.point == QPointF()
+                && view.sketches_.first().segments.isEmpty(), "prima del secondo clic lo snap non crea il segmento");
+        const auto start = project(view.pendingPoint_);
+        const auto midpoint = (start + project(view.currentInference_.point)) * 0.5;
+        const auto preview = capture();
+        require(hasInk(preview, midpoint, 80, 155), "anteprima della polilinea prima del secondo clic");
+        require(hasInk(preview, start + QPointF(0, 4), 80, 155)
+                && !hasInk(preview, start - QPointF(8, 0), 80, 155), "il punto iniziale è un marcatore circolare");
+        if (!screenshot.isEmpty()) {
+            auto scene = view.grabFramebuffer();
+            require(!scene.isNull(), "scena bgfx acquisita");
+            scene.setDevicePixelRatio(view.devicePixelRatioF());
+            QPainter painter(&scene);
+            painter.drawImage(QPointF(), preview);
+            painter.end();
+            require(scene.save(screenshot), "cattura dello snap e del tratto in anteprima");
+            std::cout << renderer.toStdString() << std::endl;
+        }
+        click(nearOrigin);
+        send(QEvent::MouseMove, origin + QPointF(110, 75));
+        require(view.hasPendingPoint_ && view.sketches_.first().segments.size() == 1, "la polilinea prosegue dal punto confermato");
+        const auto nextMidpoint = (project(view.pendingPoint_) + project(view.currentInference_.point)) * 0.5;
+        require(hasInk(capture(), nextMidpoint, 80, 155), "anteprima del tratto successivo");
+        QKeyEvent cancel(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&view, &cancel);
+        require(!view.hasPendingPoint_ && view.sketches_.first().segments.size() == 1
+                && !hasInk(capture(), nextMidpoint, 80, 155), "Esc toglie l'anteprima e conserva il tratto confermato");
+    }
+
+    static void sketchEditOverlayFeedback() {
+        SketchObject sketch;
+        sketch.segments = {{{12, -9}, {32, -19}}, {{-34, -28}, {25, -28}}, {{-30, 39}, {23, 39}}};
+        sketch.constructionSegments = {1, 2};
+        sketch.symmetryAxes = {2};
+        CurveObject spline;
+        spline.tool = DrawingTool::Spline;
+        spline.controlPoints = {{-32, 12}, {-20, 27}, {-7, 17}};
+        spline.tangentHandles = {{{-36, 8}, {-28, 16}}, {{-26, 26}, {-14, 28}}, {{-12, 21}, {-2, 13}}};
+        ForgeCad::recalculateCurve(spline);
+        sketch.curves = {spline};
+
+        QString renderer;
+        CadViewport view;
+        view.resize(800, 570);
+        view.sketches_ = {sketch};
+        view.selectSketch(0);
+        view.setPlaneVisible(0, false);
+        view.setPlaneVisible(2, false);
+        view.setAxesVisible(false);
+        view.setGridVisible(false);
+        const auto screenshot = qEnvironmentVariable("FORGECAD_TEST_SKETCH_EDIT_SCREENSHOT");
+        if (!screenshot.isEmpty()) {
+            view.setRendererCallback([&renderer](const QString &description) { renderer = description; });
+            view.show();
+            for (int attempt = 0; attempt < 100 && !view.isValid(); ++attempt) QTest::qWait(20);
+            const auto expected = qEnvironmentVariable("FORGECAD_TEST_SKETCH_EDIT_BACKEND");
+            require(view.isValid() && view.annotationSurface_ && !expected.isEmpty() && renderer.contains(expected),
+                    "composizione del backend nativo attiva");
+        }
+
+        const auto project = [&](const QPointF &point) {
+            return view.projectWorldPoint(view.mapSketchPoint(point, view.sketches_.first()));
+        };
+        const auto capture = [&] {
+            const auto dpr = view.devicePixelRatioF();
+            QImage image(view.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(dpr);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            if (screenshot.isEmpty()) view.drawViewportAnnotations(painter);
+            else view.annotationSurface_->render(&painter, {}, QRegion(), QWidget::DrawChildren);
+            painter.end();
+            return image;
+        };
+        const auto hasColor = [](const QImage &image, const QPointF &point, const QColor &color) {
+            const auto center = (point * image.devicePixelRatio()).toPoint();
+            const auto area = QRect(center - QPoint(2, 2), QSize(5, 5)).intersected(image.rect());
+            for (int y = area.top(); y <= area.bottom(); ++y)
+                for (int x = area.left(); x <= area.right(); ++x) {
+                    const auto ink = image.pixelColor(x, y);
+                    if (ink.alpha() >= 95 && qAbs(ink.red() - color.red()) <= 8
+                        && qAbs(ink.green() - color.green()) <= 8 && qAbs(ink.blue() - color.blue()) <= 8)
+                        return true;
+                }
+            return false;
+        };
+
+        const auto base = capture();
+        const auto &active = view.sketches_.first();
+        const auto &line = active.segments.first();
+        const auto &curve = active.curves.first();
+        const auto &node = curve.controlPoints.at(1);
+        const auto &handle = curve.tangentHandles.at(1).second;
+        require(hasColor(base, project(line.first), QColor(255, 217, 38))
+                && hasColor(base, project(line.second), QColor(255, 217, 38))
+                && hasColor(base, project((line.first + line.second) * .5), QColor(64, 255, 89)),
+                "estremi e punto medio della linea visibili senza selezione");
+        require(hasColor(base, project(node), QColor(255, 89, 191))
+                && hasColor(base, project(handle), QColor(51, 191, 255))
+                && hasColor(base, project((node + handle) * .5), QColor(89, 140, 166)),
+                "nodo, maniglia e guida tangente della spline visibili");
+
+        view.sketchCombVisible_ = true;
+        const auto &teeth = view.sketchCurveComb(0, curve);
+        const auto comb = capture();
+        bool combVisible = false;
+        for (qsizetype i = 0; i + 1 < teeth.size(); i += 2) {
+            const auto &first = teeth.at(i), &second = teeth.at(i + 1);
+            const auto mid = (first.position + second.position) * 0.5f;
+            const auto &color = first.color;
+            if (hasColor(comb, project(QPointF(mid.x(), mid.y())),
+                         QColor::fromRgbF(color.x(), color.y(), color.z(), color.w()))) {
+                combVisible = true;
+                break;
+            }
+        }
+        require(combVisible, "pettine di curvatura nella superficie di annotazioni");
+        view.sketchCombVisible_ = false;
+        view.previewErrorSketch_ = view.activeSketch_;
+        const auto lineQuarter = project(line.first + .25 * (line.second - line.first));
+        require(hasColor(capture(), lineQuarter, QColor(255, 217, 51)),
+                "contorno della sezione loft in errore nelle annotazioni");
+        view.previewErrorSketch_ = -1;
+
+#ifdef FORGECAD_HAS_RHI
+        using Pass = ForgeCad::Gui::RhiViewportFrame::Pass;
+        const auto noArrows = view.buildRhiFrame();
+        const auto &strokes = noArrows.batches[size_t(Pass::Overlay)];
+        const auto countColor = [&](QVector4D color) {
+            return std::count_if(strokes.cbegin(), strokes.cend(), [&](const auto &vertex) { return vertex.color == color; });
+        };
+        require(countColor({.55f, .78f, .92f, 1}) > 2 && countColor({.35f, .92f, .82f, 1}) > 2,
+                "costruzioni e assi di simmetria emessi come trattini nel frame RHI");
+        view.setAxesVisible(true);
+        view.setAxesOnTop(false);
+        const auto behind = view.buildRhiFrame();
+        require(behind.batches[size_t(Pass::GuideFaces)].size() > noArrows.batches[size_t(Pass::GuideFaces)].size(),
+                "punte degli assi nella passata delle guide");
+        view.setAxesOnTop(true);
+        const auto inFront = view.buildRhiFrame();
+        require(inFront.batches[size_t(Pass::PickHighlight)].size() > noArrows.batches[size_t(Pass::PickHighlight)].size(),
+                "punte degli assi nella passata in sovrimpressione");
+        view.setAxesVisible(false);
+        view.latticeTrialOutline_ = {{-3, -12, 0}, {3, -12, 0}};
+        const auto lattice = view.buildRhiFrame();
+        require(lattice.batches[size_t(Pass::PickHighlight)].size() > noArrows.batches[size_t(Pass::PickHighlight)].size(),
+                "contorno della prova volumetrica nel frame RHI");
+        view.latticeTrialOutline_.clear();
+#endif
+
+        const auto corners = view.planeCorners(1);
+        const auto a = view.projectWorldPoint(corners.at(0)), b = view.projectWorldPoint(corners.at(1));
+        const auto c = view.projectWorldPoint(corners.at(2));
+        require(view.distanceToSegment(c, a, b) < 1e-3, "piano di riferimento visto di taglio");
+        const auto planePoint = ((a + b) * .5).toPoint();
+        require(view.rect().contains(planePoint), "proiezione del piano dentro il viewport");
+        const QColor hover(90, 205, 255);
+        require(!hasColor(base, planePoint, hover), "piano neutro prima dell'hover");
+        QMouseEvent move(QEvent::MouseMove, planePoint, view.mapToGlobal(planePoint),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&view, &move);
+        const auto hovered = capture();
+        require(hasColor(hovered, planePoint, hover) && view.sketches_.first().linkedReferences.isEmpty(),
+                "piano evidenziato senza creare il riferimento");
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(&view, &leave);
+        require(!hasColor(capture(), planePoint, hover), "l'evidenziazione sparisce quando esce il cursore");
+        QApplication::sendEvent(&view, &move);
+        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent click(type, planePoint, view.mapToGlobal(planePoint), Qt::LeftButton,
+                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&view, &click);
+        }
+        const auto &selected = view.sketches_.first();
+        require(selected.linkedReferences.size() == 1 && selected.linkedReferences.first()->source.kind == 1
+                && selected.linkedReferences.first()->source.index == 1 && view.sketchSelections_.size() == 1,
+                "il clic seleziona l'intersezione associativa XZ per i vincoli");
+
+        if (!screenshot.isEmpty()) {
+            auto scene = view.grabFramebuffer();
+            require(!scene.isNull(), "scena schizzo acquisita");
+            scene.setDevicePixelRatio(view.devicePixelRatioF());
+            QPainter painter(&scene);
+            painter.drawImage(QPointF(), hovered);
+            painter.end();
+            require(scene.save(screenshot), "cattura dei marcatori e del piano");
+        }
+
+        ExtrusionObject body;
+        body.display.edges = {{QVector3D(-5, -12, 0), QVector3D(5, -12, 0)}};
+        body.display.edgeIds = {42};
+        view.extrusions_.append(std::move(body));
+        view.topologyIdsVisible_ = true;
+        view.topologyHighlightBody_ = 0;
+        view.topologyHighlightEdge_ = 42;
+        QImage topology(view.size(), QImage::Format_ARGB32_Premultiplied);
+        topology.fill(Qt::transparent);
+        QPainter painter(&topology);
+        view.drawTopologyHighlight(painter);
+        painter.end();
+        require(hasColor(topology, view.projectWorldPoint(QVector3D(0, -12, 0)), QColor(90, 245, 255)),
+                "contorno dello spigolo topologico nelle annotazioni condivise");
+    }
+
     static void sketchInteractionRegressions() {
         using namespace ForgeCad;
         const auto near=[](QPointF a,QPointF b){return pointDistance(a,b)<1e-7;};

@@ -65,6 +65,8 @@ static void portableZoomTests() {
     require(first.preferences().duration==3 && second.preferences().sensitivity==2 && loadZoomPreferences().duration==3,"preferenze persistenti aggiornano tutti i controller aperti");
     const auto notch=makeWheel(120,15,Qt::NoScrollPhase,true);
     first.wheel(notch);second.wheel(notch);
+    require(first.timer()->interval() < 16 && second.timer()->interval() < 16,
+        "la rotella prepara il primo frame prima della cadenza normale");
     first.advance(1.5);second.advance(1.5);
     require(near(scaleA,std::exp(.03)) && near(20/zoomB,scaleA) && near(first.remaining(),1.5),"durata tre secondi indipendente da driver e adattatore");
     first.advance(1.5);second.advance(1.5);

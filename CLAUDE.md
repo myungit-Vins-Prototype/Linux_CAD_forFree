@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**4 dicembre 2026**.
+**05/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -27,7 +27,7 @@
 
 ## Stato implementato
 
-CAD parametrico 2D/3D Linux/macOS, C++17/Qt6 Widgets. OpenGL 3.3 Core stabile. QRhi Vulkan/Metal in prova. Finestra `PdfWindow`; legacy esclusi: `pdfReader.c`, `pdfView.c`, binari PDF.
+CAD 2D/3D Qt6, bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. Dock MacOsCad aggiornato. Overlay e Simmetria verificati. 2550 mesh 1,63 GiB, Mac P95 61/101 ms. [Prove](docs/viewport-performance.md).
 
 | Area | Moduli e comportamento attuale |
 | --- | --- |
@@ -103,8 +103,8 @@ ctest --test-dir forgecad-release --output-on-failure
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).
 Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori paint; sezione GL/VK OK.
 2550 Quick VK60fps,rip.197ms (GL163/QRhi350),RAM/VRAM3,42/2,11GiB,picco7,01. Ibrido60fps,R47 GL/VK U/V OK.
-GL, pausa VK. Metal QA/crash Qt NVIDIA offscreen. R47 riuso B-rep/mesh. Pannelli GL/PNG OK. R51 10,14→4,37s, R52 1,59→1,03s, OK9,35→7,75s, B-rep=, 8CT+mappa. [Prove](docs/viewport-performance.md).
-[Avvio e limiti](README.it.md#viewport-sperimentale-vulkan-e-metal).
+GL baseline. 4/12 Inspector GL/QRhi: 966f/0upload-tess, diretto2550 stop, mappa. R47 riuso B-rep/mesh. Pannelli GL/PNG. Raccordi Ciotola OK7,75s, B-rep=, 8CT/mappa. [Prove](docs/viewport-performance.md).
+[Avvio e limiti](README.it.md#renderer-del-viewport).
 29/11 Ciotola da foto: loft a 24 nervature, 1 solido rigenerato senza cache.
 21/11 [Errori viewport](docs/diagnostica-errori-viewport.md): fuori campo, frecce e antialias; Wayland 100/150%, 4 test OK.
 21/11 [Superfici_Riv_Tut](docs/review-superfici-riv-tut-2026-11-21.md). R15 2–4 mm: Spessore 108 facce/0 liberi, Offset cucito 36/20. Copia 2,5 mm riaperta. 11 test kernel. Offset16 e quadratura verificati.

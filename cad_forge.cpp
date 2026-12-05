@@ -1,3 +1,4 @@
+#include "cad_render_metrics.h"
 #include "cad_forge.h"
 #include "cad_build_diagnostic.h"
 #include "cad_loft_diagnostics.h"
@@ -2205,12 +2206,14 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
 }
 
 void forgeTessellate(const Body &body, int quality, BodyDisplay &display) {
+    RenderMetrics::tessellationStarted();
     tessellateFaces(body, quality, display, {});
 }
 
 // Le facce interpolate della TPMS sono già triangoli B-rep. Le altre
 // facce mantengono la tassellazione e le normali dei propri supporti.
 void forgeTessellateFacetedSolid(const Body &body, int quality, BodyDisplay &display) {
+    RenderMetrics::tessellationStarted();
     struct Facet {
         FaceId face;
         std::array<VertexId, 3> vertices;

@@ -102,6 +102,7 @@ QVector3D CadViewport::orbitPointAt(const QPoint &position) const {
 
 void CadViewport::orbitView(const QPoint &delta) {
     if (delta.isNull()) return;
+    if (renderMetrics_.running()) renderMetrics_.cameraInput(ForgeCad::CameraInput::Orbit);
     if (!camera_.orbitPivotValid_) {
         camera_.orbitPivot_ = orbitPointAt(lastMousePosition_);
         camera_.orbitPivotValid_ = true;

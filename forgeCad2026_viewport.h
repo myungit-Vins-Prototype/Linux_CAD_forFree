@@ -1,6 +1,8 @@
 #ifndef FORGECAD2026_VIEWPORT_H
 #define FORGECAD2026_VIEWPORT_H
 
+#include "cad_render_metrics.h"
+
 #include "forgeCad2026_gui_common.h"
 #include "forgeCad2026_camera.h"
 #include "forgeCad2026_zoom.h"
@@ -127,6 +129,8 @@ public:
     void setTessellationQuality(int quality);
     void setWheelZoomEnabled(bool enabled);
     quint64 renderedFrameSerial() const;
+    ForgeCad::RenderMetrics &renderMetrics() { return renderMetrics_; }
+    std::optional<ForgeCad::ViewportMemory> renderMemory() const;
     void setGlassPanel(quintptr id, const QRect &rect, int blur, int radius, bool visible);
     void removeGlassPanel(quintptr id);
     void setExportMeshPreview(const BodyDisplay &display, bool quadrangular, bool limited);
@@ -1269,7 +1273,7 @@ private:
 
     const QVector<ForgeCad::OverlayVertex> &sketchCurveComb(int index, const CurveObject &curve);
 
-    void drawSketchCurvature();
+    void drawSketchCurvature(QPainter &painter);
 
     void editFreeCurve(int curveIndex, int initialPoint = -1);
 
@@ -1358,7 +1362,7 @@ private:
     // esatta). Restituisce l'indice della curva (-1 nessuna).
     int nearestCurvePoint(const SketchObject &sketch, const QPointF &point, double tolerance, QPointF &result) const;
 
-    void drawSnapMarkers();
+    void drawSketchEditMarkers(QPainter &painter) const;
 
     // Raggio di vista (proiezione ortografica) che passa per un pixel.
     void viewRay(const QPoint &position, QVector3D &origin, QVector3D &direction) const;
@@ -1459,6 +1463,9 @@ private:
     bool isSketchDrawn(int index) const;
 
     void drawSketch();
+    QVector<QVector3D> dashedSketchSegments(const QVector<QVector3D> &points,
+                                             double dash = 7.0, double gap = 5.0) const;
+    void drawSketchLoftFailure(QPainter &painter) const;
 
     // Bordo di evidenziazione: la sagoma dell'oggetto va nello stencil, poi le
     // sue facce vengono ridisegnate a linee spesse solo fuori dalla sagoma.
@@ -1532,7 +1539,7 @@ private:
     QVector<int> faceDisplayEdges(int index, const FaceHit &hit) const;
     // Bordi della faccia selezionata (fuori dalla scelta degli spigoli).
     void drawSelectedFace();
-    void drawTopologyHighlight();
+    void drawTopologyHighlight(QPainter &painter) const;
     void drawPickedEdges();
 
     // Raggio di selezione con la sezione: l'origine dalla parte tolta va sul
@@ -2067,6 +2074,7 @@ private:
     void drawViewportAnnotations(QPainter &painter);
     ForgeCad::Gui::RhiViewportFrame buildRhiFrame();
     quint64 renderedFrameSerial_ = 0;
+    ForgeCad::RenderMetrics renderMetrics_;
     quint64 panelBackdropSerial_ = std::numeric_limits<quint64>::max();
     QImage panelBackdropCache_;
     // Trascinamento con lo strumento Selezione: un punto (estremo di segmento

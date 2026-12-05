@@ -1,3 +1,4 @@
+#include "cad_render_metrics.h"
 #include "cad_display_cache.h"
 #include <QMatrix3x3>
 #include <QMatrix4x4>
@@ -49,6 +50,8 @@ DisplayCache::Statistics DisplayCache::statistics() const {
 }
 
 void DisplayCache::clear() {
+    if (auto *counts = RenderMeasurement::counters())
+        for (const auto &entry : entries_) if (entry->ready) counts->retiredBuffers += 4;
     entries_.clear();
     faceShader_.reset();
     lineShader_.reset();
@@ -67,7 +70,10 @@ void DisplayCache::endFrame() {
     // Un viewport statico puo' non disegnare altri frame: non attendere due
     // ridisegni futuri per liberare le vecchie mesh CPU e i loro VBO.
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [this](const auto &entry) {
-        return entry->used != frame_;
+        const bool retired = entry->used != frame_;
+        if (retired && entry->ready)
+            if (auto *counts = RenderMeasurement::counters()) counts->retiredBuffers += 4;
+        return retired;
     }), entries_.end());
 }
 
@@ -90,9 +96,11 @@ DisplayCache::Entry &DisplayCache::get(const BodyDisplay &display) {
         if (entry->source.vertices.constData() == display.vertices.constData()
             && entry->source.normals.constData() == display.normals.constData()
             && entry->source.edges.constData() == display.edges.constData()) {
+            if (auto *counts = RenderMeasurement::counters()) ++counts->meshHits;
             entry->used = frame_;
             return *entry;
         }
+    if (auto *counts = RenderMeasurement::counters()) ++counts->meshMisses;
     auto entry = std::make_unique<Entry>();
     entry->source = display;
     entry->used = frame_;
@@ -110,14 +118,24 @@ DisplayCache::Entry &DisplayCache::get(const BodyDisplay &display) {
     const auto upload = [](QOpenGLBuffer &buffer, const QVector<QVector3D> &values) {
         if (!buffer.create() || !buffer.bind()) return false;
         buffer.setUsagePattern(QOpenGLBuffer::StaticDraw);
-        buffer.allocate(values.constData(), int(values.size() * sizeof(QVector3D)));
+        const auto bytes = values.size() * sizeof(QVector3D);
+        buffer.allocate(values.constData(), int(bytes));
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->vertexBuffers;
+            counts->staticMeshBytes += bytes;
+        }
         buffer.release();
         return true;
     };
     const auto uploadIndices = [](QOpenGLBuffer &buffer, const QVector<GLuint> &values) {
         if (!buffer.create() || !buffer.bind()) return false;
         buffer.setUsagePattern(QOpenGLBuffer::StaticDraw);
-        buffer.allocate(values.constData(), int(values.size() * sizeof(GLuint)));
+        const auto bytes = values.size() * sizeof(GLuint);
+        buffer.allocate(values.constData(), int(bytes));
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->indexBuffers;
+            counts->staticMeshBytes += bytes;
+        }
         buffer.release();
         return true;
     };
@@ -312,6 +330,10 @@ void DisplayCache::faces(const BodyDisplay &display) {
     {
         QOpenGLVertexArrayObject::Binder array(&entry.faceArray);
         QOpenGLContext::currentContext()->functions()->glDrawArrays(GL_TRIANGLES, 0, int(display.vertices.size()));
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->drawCalls;
+            counts->submittedTriangles += std::uint64_t(display.vertices.size() / 3);
+        }
     }
     faceShader_->release();
 }
@@ -335,6 +357,9 @@ void DisplayCache::edges(const BodyDisplay &display) {
         glEnable(GL_PRIMITIVE_RESTART);
         setPrimitiveRestartIndex(std::numeric_limits<GLuint>::max());
         QOpenGLContext::currentContext()->functions()->glDrawElements(GL_LINE_STRIP, entry.lineIndicesCount, GL_UNSIGNED_INT, nullptr);
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->drawCalls;
+        }
         glDisable(GL_PRIMITIVE_RESTART);
         entry.lineIndices.release();
     }
@@ -353,6 +378,10 @@ void DisplayCache::instancedFaces(const BodyDisplay &display, const QVector<QMat
         const int count = qMin(64, transforms.size() - first);
         faceShader_->setUniformValueArray("instances", transforms.constData() + first, count);
         functions->glDrawArraysInstanced(GL_TRIANGLES, 0, int(display.vertices.size()), count);
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->drawCalls;
+            counts->submittedTriangles += std::uint64_t(display.vertices.size() / 3) * count;
+        }
     }
     faceShader_->setUniformValue("useInstances", false);
     faceShader_->release();
@@ -380,6 +409,9 @@ void DisplayCache::instancedEdges(const BodyDisplay &display, const QVector<QMat
         glEnable(GL_PRIMITIVE_RESTART);
         setPrimitiveRestartIndex(std::numeric_limits<GLuint>::max());
         functions->glDrawElementsInstanced(GL_LINE_STRIP, entry.lineIndicesCount, GL_UNSIGNED_INT, nullptr, count);
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->drawCalls;
+        }
         glDisable(GL_PRIMITIVE_RESTART);
         entry.lineIndices.release();
     }
@@ -406,6 +438,9 @@ void DisplayCache::pickingFaces(const BodyDisplay &display, const QVector4D &ide
     {
         QOpenGLVertexArrayObject::Binder array(&entry.faceArray);
         QOpenGLContext::currentContext()->functions()->glDrawArrays(GL_TRIANGLES, 0, int(display.vertices.size()));
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->drawCalls;
+        }
     }
     faceShader_->release();
 }
@@ -433,6 +468,9 @@ void DisplayCache::pickingInstancedFaces(const BodyDisplay &display, const QVect
         const int count = qMin(64, transforms.size() - first);
         faceShader_->setUniformValueArray("instances", transforms.constData() + first, count);
         functions->glDrawArraysInstanced(GL_TRIANGLES, 0, int(display.vertices.size()), count);
+        if (auto *counts = RenderMeasurement::counters()) {
+            ++counts->drawCalls;
+        }
     }
     faceShader_->setUniformValue("useInstances", false);
     faceShader_->release();

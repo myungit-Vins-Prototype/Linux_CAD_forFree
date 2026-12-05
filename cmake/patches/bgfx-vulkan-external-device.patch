@@ -1,0 +1,57 @@
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -6,6 +6,10 @@
+ #include "bgfx_p.h"
+ 
+ #if BGFX_CONFIG_RENDERER_VULKAN
++
++extern "C" void forgecadBgfxVulkanExternalDeviceGuard()
++{
++}
+ #	include <bx/pixelformat.h>
+ #	include "renderer_vk.h"
+ #	include "video_vk.h"
+@@ -1998,6 +2002,12 @@
+ 					vkDestroySurfaceKHR(m_instance, surface, m_allocatorCb);
+ 				}
+ 
++				// Imported VkDevice handles cannot be paired with another GPU's properties.
++				if (NULL != g_platformData.context && !matchedPhysicalDevice)
++				{
++					goto error;
++				}
++
+ 				if (UINT32_MAX == physicalDeviceIdx)
+ 				{
+ 					physicalDeviceIdx = physicalDeviceOrder[0];
+@@ -2006,6 +2016,18 @@
+ 				m_physicalDevice = physicalDevices[physicalDeviceIdx];
+ 
+ 				bx::memCopy(&s_extension[0], &physicalDeviceExtensions[physicalDeviceIdx][0], sizeof(s_extension) );
++
++				if (NULL != g_platformData.context)
++				{
++					// Physical support does not imply that the owner enabled a device extension.
++					for (Extension& extension : s_extension)
++					{
++						if (!extension.m_instanceExt)
++						{
++							extension.m_supported = false;
++						}
++					}
++				}
+ 
+ 				if (s_extension[Extension::KHR_surface_maintenance1].m_supported)
+ 				{
+@@ -2990,7 +3012,10 @@
+ 
+ 			case ErrorState::DeviceCreated:
+ 				vkDestroy(m_lowLatencySemaphore);
+-				vkDestroyDevice(m_device, m_allocatorCb);
++				if (NULL == m_externalDevice)
++				{
++					vkDestroyDevice(m_device, m_allocatorCb);
++				}
+ 				[[fallthrough]];
+ 
+ 			case ErrorState::InstanceCreated:

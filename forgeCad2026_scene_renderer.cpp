@@ -462,23 +462,6 @@ void SceneRenderer::drawSelectedFace(OverlayRenderer &overlay, const BodyDisplay
     glEnable(GL_DEPTH_TEST);
 }
 
-void SceneRenderer::drawTopologyHighlight(OverlayRenderer &overlay, const BodyDisplay &display,
-                                          const QVector<int> &indices, const QColor &color, float devicePixelRatio) {
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDepthMask(GL_FALSE);
-    const QVector4D halo(0.03f, 0.05f, 0.07f, 1.0f);
-    const QVector4D bright(float(color.redF()), float(color.greenF()), float(color.blueF()), 1.0f);
-    for (int index : indices)
-        if (index >= 0 && index < display.edges.size())
-            overlay.drawWideLineStrip(display.edges.at(index), halo, 6.0f * devicePixelRatio);
-    for (int index : indices)
-        if (index >= 0 && index < display.edges.size())
-            overlay.drawWideLineStrip(display.edges.at(index), bright, 3.5f * devicePixelRatio);
-    glDepthMask(GL_TRUE);
-    glEnable(GL_DEPTH_TEST);
-}
-
 void SceneRenderer::drawPickedEdges(OverlayRenderer &overlay, const BodyDisplay *body,
                                     const BodyDisplay *hoverBody, const QVector<int> &hoverFaceEdges,
                                     const QVector<int> &pickedEdges, const EdgePickStyle &style) {

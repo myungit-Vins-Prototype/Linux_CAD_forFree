@@ -244,7 +244,7 @@ Durante il primo posizionamento e il trascinamento delle quote, guide lampeggian
 
 ### Visualizzazione e analisi
 
-ForgeCAD è scritto in **C++17** con **Qt 6** e una viewport **OpenGL 3.3 Core**. L’interfaccia usa lo stile comune Fusion e due palette dell’app, chiara e scura. In **Visualizza → Tema** si può scegliere **Chiaro**, **Scuro** oppure **Segui il desktop** (predefinito). La scelta viene salvata e aggiorna anche le finestre e i pannelli già aperti, mantenendo lo stesso disegno dei controlli tra le piattaforme. Il riconoscimento dello schema usa Qt 6.5+; sui backend precedenti dipende dalle notifiche della palette di sistema.
+ForgeCAD è scritto in **C++17** con **Qt 6** e una viewport **bgfx** su Metal e Vulkan, con ripiego **OpenGL 3.3 Core**. L’interfaccia usa lo stile comune Fusion e due palette dell’app, chiara e scura. In **Visualizza → Tema** si può scegliere **Chiaro**, **Scuro** oppure **Segui il desktop** (predefinito). La scelta viene salvata e aggiorna anche le finestre e i pannelli già aperti, mantenendo lo stesso disegno dei controlli tra le piattaforme. Il riconoscimento dello schema usa Qt 6.5+; sui backend precedenti dipende dalle notifiche della palette di sistema.
 
 - Rotazione, pan, zoom e inquadratura della scena.
 - Modalità filo di ferro, ombreggiata e ombreggiata con bordi.
@@ -292,17 +292,39 @@ L'applicazione e il kernel proprio non usano mai OpenCASCADE: l'eseguibile `forg
 
 Le istruzioni seguenti descrivono una compilazione dai sorgenti. Usare una cartella di build nuova su ogni macchina, evitando cache CMake e binari provenienti da un altro sistema.
 
-## Viewport sperimentale Vulkan e Metal
+## Renderer del viewport
 
-ForgeCAD usa OpenGL per impostazione predefinita. Con Qt **6.7 o successivo** e i moduli
-di sviluppo **GuiPrivate** e **ShaderTools** della stessa versione, CMake include anche
-la viewport QRhi. `-DFORGECAD_ENABLE_RHI=OFF` consente di compilare solo il percorso OpenGL.
+L’avvio normale usa **bgfx/Metal su macOS** e **bgfx/Vulkan su Linux con GPU NVIDIA**
+quando il backend è incluso nella build. ForgeCAD verifica il dispositivo e disegna
+un fotogramma di prova in un processo separato prima di creare la finestra. Se la
+verifica fallisce o la build dispone del solo renderer di base, usa **OpenGL 3.3 Core**.
+La barra di stato mostra il backend e la GPU in uso. L’impostazione vale per tutte
+le schede del processo.
 
-Dalla directory della build avviare `FORGECAD_RENDERER=vulkan ./forgecad` su Linux o
-`FORGECAD_RENDERER=metal ./forgecad` su macOS. `FORGECAD_RENDERER=auto` prova l’API
-della piattaforma e ricade su OpenGL se la prova iniziale fallisce. Con
-`FORGECAD_RENDERER=opengl` si può scegliere esplicitamente OpenGL. La barra di stato
-mostra l’API e il dispositivo effettivi. La selezione vale per tutte le schede del processo.
+- Con `-DFORGECAD_ENABLE_BGFX=AUTO` (predefinito) CMake cerca l’SDK bgfx 1.173.9671,
+  shaderc e i moduli Qt richiesti. `ON` richiede l’SDK, `OFF` esclude bgfx.
+- Su macOS, aggiungere l’[SDK bgfx per la propria architettura](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623)
+  con `-Dbgfx_DIR=/percorso/sdk/lib/cmake/bgfx`. CMake prepara una copia
+  eseguibile di shaderc nella build e incorpora gli shader Metal.
+- Su Linux servono Qt 6.12 o successivo, il supporto Vulkan di Qt, le librerie di sviluppo
+  EGL/OpenGL e l’SDK bgfx con la patch per il dispositivo Vulkan di Qt.
+  Su Wayland e X11 l’avvio automatico verifica che il dispositivo Vulkan sia NVIDIA.
+  Sui sistemi ibridi rispetta l’eventuale driver Vulkan già scelto dall’utente.
+  [Preparazione dell’SDK Linux](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
+
+`FORGECAD_RENDERER=opengl ./forgecad` seleziona OpenGL per una singola esecuzione.
+`FORGECAD_RENDERER=bgfx-metal` e `FORGECAD_RENDERER=bgfx-vulkan` richiedono
+esplicitamente il rispettivo backend. Le schede 3D condividono la sessione
+bgfx nella stessa finestra. Il dialogo **Apri** compone l’anteprima su un proprio
+dispositivo Qt con la stessa API grafica.
+
+### Percorsi sperimentali QRhi
+
+Con Qt **6.7 o successivo** e i moduli **GuiPrivate** e **ShaderTools** della
+stessa versione, CMake include la viewport QRhi. Per provarla usare
+`FORGECAD_RENDERER=vulkan ./forgecad` su Linux o
+`FORGECAD_RENDERER=metal ./forgecad` su macOS.
+`-DFORGECAD_ENABLE_RHI=OFF` esclude QRhi e bgfx.
 
 Su Linux, `FORGECAD_RENDERER=vulkan FORGECAD_VULKAN_LOW_LATENCY=1 ./forgecad` chiede a Qt
 una modalità di presentazione a latenza ridotta. Qt prova Mailbox e usa le modalità

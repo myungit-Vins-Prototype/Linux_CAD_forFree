@@ -51,6 +51,8 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
+add_library(forgecad_render_metrics STATIC cad_render_metrics.cpp cad_render_metrics.h)
+set_target_properties(forgecad_render_metrics PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets)
 option(FORGECAD_ENABLE_RHI "Compila il viewport sperimentale Vulkan/Metal con QRhi" ON)
 if(FORGECAD_ENABLE_RHI AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7 AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
@@ -62,7 +64,7 @@ if(FORGECAD_ENABLE_RHI AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7 AND (APPLE OR C
         add_library(forgecad_rhi STATIC forgeCad2026_viewport_rhi.cpp forgeCad2026_viewport_rhi.h
             forgeCad2026_rhi_glass.cpp forgeCad2026_rhi_glass.h)
         target_compile_definitions(forgecad_rhi INTERFACE FORGECAD_HAS_RHI=1)
-        target_link_libraries(forgecad_rhi PUBLIC Qt6::Widgets PRIVATE Qt6::GuiPrivate)
+        target_link_libraries(forgecad_rhi PUBLIC Qt6::Widgets PRIVATE Qt6::GuiPrivate forgecad_render_metrics)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Qt6_VERSION VERSION_GREATER_EQUAL 6.12 AND QT_FEATURE_vulkan)
             find_package(Qt6WaylandClientPrivate ${Qt6_VERSION} EXACT QUIET)
             if(TARGET Qt6::WaylandClientPrivate)
@@ -81,6 +83,120 @@ if(FORGECAD_ENABLE_RHI AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7 AND (APPLE OR C
     endif()
 endif()
 find_package(OpenGL REQUIRED)
+set(FORGECAD_ENABLE_BGFX AUTO CACHE STRING "Compila il viewport bgfx su Linux o macOS (AUTO, ON, OFF)")
+set_property(CACHE FORGECAD_ENABLE_BGFX PROPERTY STRINGS AUTO ON OFF)
+set(forgecad_bgfx_enabled OFF)
+if(FORGECAD_ENABLE_BGFX STREQUAL "AUTO")
+    if(TARGET forgecad_rhi AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        find_package(bgfx 1.173.9671 EXACT CONFIG QUIET)
+        if(TARGET bgfx::bgfx AND TARGET bgfx::shaderc)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                find_package(OpenGL QUIET COMPONENTS EGL OpenGL)
+            endif()
+            if(APPLE OR (TARGET OpenGL::EGL AND TARGET OpenGL::OpenGL))
+                set(forgecad_bgfx_enabled ON)
+            endif()
+        endif()
+        if(NOT forgecad_bgfx_enabled)
+            message(STATUS "ForgeCAD bgfx non disponibile: usa OpenGL all'avvio senza l'SDK o i componenti grafici richiesti")
+        endif()
+    endif()
+elseif(FORGECAD_ENABLE_BGFX)
+    if(NOT TARGET forgecad_rhi OR NOT (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        message(FATAL_ERROR "Il viewport bgfx richiede Linux o macOS e i pacchetti di scena QRhi")
+    endif()
+    find_package(bgfx 1.173.9671 EXACT CONFIG REQUIRED)
+    if(NOT TARGET bgfx::shaderc)
+        message(FATAL_ERROR "Il viewport bgfx richiede shaderc nell'SDK")
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_package(OpenGL REQUIRED COMPONENTS EGL OpenGL)
+    endif()
+    set(forgecad_bgfx_enabled ON)
+endif()
+if(forgecad_bgfx_enabled)
+    add_library(forgecad_bgfx STATIC cad_bgfx_startup.cpp cad_bgfx_startup.h
+        cad_bgfx_viewport.cpp cad_bgfx_viewport.h cad_bgfx_glass.cpp cad_bgfx_glass.h)
+    set_property(SOURCE forgeCad2026_viewport_surface.cpp forgeCad2026.cpp APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_HAS_BGFX=1)
+    target_link_libraries(forgecad_bgfx PRIVATE bgfx::bgfx Qt6::Widgets forgecad_render_metrics)
+    target_compile_options(forgecad_bgfx PRIVATE -Wall -Wextra -Wpedantic)
+    set(bgfx_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/bgfx-shaders")
+    set(bgfx_shaderc bgfx::shaderc)
+    set(bgfx_shaderc_depends bgfx::shaderc)
+    if(APPLE)
+        find_library(FORGECAD_METAL_FRAMEWORK Metal REQUIRED)
+        target_sources(forgecad_bgfx PRIVATE cad_bgfx_metal.mm cad_bgfx_metal.h)
+        set_source_files_properties(cad_bgfx_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_compile_definitions(forgecad_bgfx PRIVATE FORGECAD_HAS_BGFX_METAL=1)
+        target_link_libraries(forgecad_bgfx PRIVATE Qt6::GuiPrivate ${FORGECAD_METAL_FRAMEWORK})
+        set(bgfx_shader_platform osx)
+        set(bgfx_shader_profiles metal)
+        # L'SDK binario macOS può consegnare shaderc senza il bit eseguibile.
+        # Rendi eseguibile la copia della build, indipendente dal prefisso SDK.
+        set(bgfx_shaderc "${bgfx_shader_dir}/shaderc")
+        set(bgfx_shaderc_depends "${bgfx_shaderc}")
+        add_custom_command(OUTPUT "${bgfx_shaderc}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${bgfx_shader_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:bgfx::shaderc>" "${bgfx_shaderc}"
+            COMMAND /bin/chmod u+x "${bgfx_shaderc}"
+            DEPENDS bgfx::shaderc VERBATIM)
+    else()
+        target_compile_definitions(forgecad_bgfx PRIVATE FORGECAD_HAS_BGFX_EGL=1)
+        target_link_libraries(forgecad_bgfx PRIVATE OpenGL::EGL OpenGL::OpenGL Qt6::OpenGLWidgets Qt6::OpenGL)
+        set(bgfx_shader_platform linux)
+        set(bgfx_shader_profiles 430)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND QT_FEATURE_vulkan AND Qt6_VERSION VERSION_GREATER_EQUAL 6.12)
+        include(CheckCXXSourceCompiles)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_LIBRARIES bgfx::bgfx)
+        unset(FORGECAD_BGFX_VULKAN_GUARD CACHE)
+        check_cxx_source_compiles([[
+            extern "C" void forgecadBgfxVulkanExternalDeviceGuard();
+            int main() { forgecadBgfxVulkanExternalDeviceGuard(); }
+        ]] FORGECAD_BGFX_VULKAN_GUARD)
+        cmake_pop_check_state()
+        if(FORGECAD_BGFX_VULKAN_GUARD)
+            list(APPEND bgfx_shader_profiles spirv)
+            target_compile_definitions(forgecad_bgfx PRIVATE FORGECAD_HAS_BGFX_VULKAN=1)
+            target_link_libraries(forgecad_bgfx PRIVATE Qt6::GuiPrivate)
+        else()
+            message(STATUS "bgfx/Vulkan richiede la patch cmake/patches/bgfx-vulkan-external-device.patch")
+        endif()
+    endif()
+    foreach(program IN ITEMS viewport glass)
+        if(program STREQUAL "viewport")
+            set(varying "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_varying.def.sc")
+        else()
+            set(varying "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_glass_varying.def.sc")
+        endif()
+        foreach(stage IN ITEMS vert frag)
+            if(stage STREQUAL "vert")
+                set(shader_type vertex)
+            else()
+                set(shader_type fragment)
+            endif()
+            set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_${program}.${stage}.sc")
+            foreach(profile IN LISTS bgfx_shader_profiles)
+                set(suffix "")
+                if(NOT profile STREQUAL "430")
+                    set(suffix ".${profile}")
+                endif()
+                set(output "${bgfx_shader_dir}/bgfx_${program}.${stage}${suffix}.bin")
+                add_custom_command(OUTPUT "${output}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${bgfx_shader_dir}"
+                    COMMAND "${bgfx_shaderc}" -f "${shader}" -o "${output}" --type "${shader_type}"
+                        --platform "${bgfx_shader_platform}" -p "${profile}" --varyingdef "${varying}" -i "${BGFX_SHADER_INCLUDE_PATH}"
+                    DEPENDS "${shader}" "${varying}" ${bgfx_shaderc_depends}
+                    VERBATIM)
+                list(APPEND bgfx_shader_binaries "${output}")
+            endforeach()
+        endforeach()
+    endforeach()
+    qt_add_resources(forgecad_bgfx forgecad_bgfx_shaders PREFIX "/forgecad/bgfx"
+        BASE "${bgfx_shader_dir}" FILES ${bgfx_shader_binaries})
+endif()
 find_package(ZLIB REQUIRED)
 # Config package su Homebrew; find_path/find_library anche sulle distribuzioni
 # che forniscono libzstd-dev senza un package CMake.
@@ -229,6 +345,10 @@ add_executable(forgecad
     cad_shape_analysis.cpp
     cad_display_cache.h
     cad_display_cache.cpp
+    cad_performance_benchmark.cpp
+    cad_performance_benchmark.h
+    cad_performance_inspector.cpp
+    cad_performance_inspector.h
     cad_memory.h
     cad_memory.cpp
     cad_overlay_renderer.h
@@ -398,7 +518,7 @@ add_executable(forgecad
     ${FORGE_CAD_CUDA_SOURCE}
     icons/forgecad.qrc
 )
-target_link_libraries(forgecad PRIVATE forgecad_compute)
+target_link_libraries(forgecad PRIVATE forgecad_compute forgecad_render_metrics)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(forgecad PRIVATE cad_macos_menu.h cad_macos_menu.mm)
@@ -481,6 +601,10 @@ endif()
 if(TARGET forgecad_rhi)
     target_sources(forgecad PRIVATE forgeCad2026_viewport_rhi_scene.cpp)
     target_link_libraries(forgecad PRIVATE forgecad_rhi)
+endif()
+
+if(TARGET forgecad_bgfx)
+    target_link_libraries(forgecad PRIVATE forgecad_bgfx)
 endif()
 
 option(FORGECAD_BUILD_RIBBON_PREVIEW "Abilita l'eseguibile sperimentale della ribbon" OFF)
@@ -581,7 +705,7 @@ set_tests_properties(forgecad_constraint_linear_tests PROPERTIES TIMEOUT 30)
 # Durata delle mesh CPU/VBO della cache; la variante --gl e' una prova nativa manuale.
 add_executable(forgecad_display_cache_memory_tests tests/test_display_cache_memory.cpp cad_display_cache.cpp)
 target_include_directories(forgecad_display_cache_memory_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(forgecad_display_cache_memory_tests PRIVATE Qt6::Gui Qt6::OpenGL OpenGL::GL)
+target_link_libraries(forgecad_display_cache_memory_tests PRIVATE Qt6::Gui Qt6::OpenGL OpenGL::GL forgecad_render_metrics)
 target_compile_options(forgecad_display_cache_memory_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME forgecad_display_cache_memory_tests COMMAND forgecad_display_cache_memory_tests)
 set_tests_properties(forgecad_display_cache_memory_tests PROPERTIES TIMEOUT 30
@@ -618,6 +742,12 @@ endif()
 option(FORGECAD_BUILD_VIEW_TESTS "Compila i test delle interazioni del viewport" OFF)
 if(FORGECAD_BUILD_VIEW_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(forgecad_render_metrics_tests tests/test_render_metrics.cpp)
+    set_target_properties(forgecad_render_metrics_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_include_directories(forgecad_render_metrics_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(forgecad_render_metrics_tests PRIVATE forgecad_render_metrics Threads::Threads)
+    add_test(NAME forgecad_render_metrics_tests COMMAND forgecad_render_metrics_tests)
+    set_tests_properties(forgecad_render_metrics_tests PROPERTIES TIMEOUT 10)
     if(TARGET forgecad_rhi)
         add_executable(forgecad_rhi_viewport_tests tests/test_rhi_viewport.cpp)
         target_include_directories(forgecad_rhi_viewport_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -648,9 +778,12 @@ if(FORGECAD_BUILD_VIEW_TESTS)
     add_executable(forgecad_view_tests tests/test_viewport.cpp tests/test_document_theme_tabs.h tests/test_declared_history_cache.h tests/test_boolean_history.h tests/test_blend_history.h tests/test_extrusion_history.h tests/test_revolution_history.h tests/test_all_history.h tests/test_native_revisions.h tests/test_workspace_revisions.h tests/test_linked_drawing.h tests/test_drawing_workflow.h tests/test_drawing_revisions.h tests/test_projected_drawing_file.h tests/test_drawing_multisheet.h tests/test_drawing_revision_restore.h tests/test_drawing_release.h tests/test_catalog_recovery_gui.h tests/test_surface_tools_gui.h tests/test_document_units.h tests/test_history_suppression.h tests/test_function_panels.h tests/test_preview_selection_state.h tests/test_chamfer_preview_editing.h tests/test_sketch_projection_fit_validation.h tests/test_advanced_fillets.h tests/test_fillet_refinements.h tests/test_drawing_mouse.h tests/test_drawing_section_model.h tests/test_drawing_performance.h cuda_support_cpu.cpp ${FORGECAD_VIEW_TEST_SOURCES})
     add_dependencies(forgecad_view_tests forgecad) # genera l'impronta una sola volta, prima dei test
     target_include_directories(forgecad_view_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    target_link_libraries(forgecad_view_tests PRIVATE Qt6::Test forgecad_compute Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets OpenGL::GL forgekernel ZLIB::ZLIB ${FORGECAD_ZSTD_TARGET})
+    target_link_libraries(forgecad_view_tests PRIVATE Qt6::Test forgecad_compute forgecad_render_metrics Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets OpenGL::GL forgekernel ZLIB::ZLIB ${FORGECAD_ZSTD_TARGET})
     if(TARGET forgecad_rhi)
         target_link_libraries(forgecad_view_tests PRIVATE forgecad_rhi)
+    endif()
+    if(TARGET forgecad_bgfx)
+        target_link_libraries(forgecad_view_tests PRIVATE forgecad_bgfx)
     endif()
     target_compile_options(forgecad_view_tests PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(forgecad_view_tests PRIVATE FORGECAD_HAS_CUDA=0 FORGECAD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -1112,7 +1245,7 @@ set_tests_properties(forgecad_drawing_focus_tests PROPERTIES TIMEOUT 30 ENVIRONM
 # Richiede un contesto OpenGL: in ambiente headless senza supporto viene saltato.
 add_executable(forgecad_overlay_uniform_tests tests/test_overlay_uniform.cpp cad_overlay_renderer.cpp)
 target_include_directories(forgecad_overlay_uniform_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(forgecad_overlay_uniform_tests PRIVATE Qt6::Gui Qt6::OpenGL)
+target_link_libraries(forgecad_overlay_uniform_tests PRIVATE Qt6::Gui Qt6::OpenGL forgecad_render_metrics)
 target_compile_options(forgecad_overlay_uniform_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME forgecad_overlay_uniform_tests COMMAND forgecad_overlay_uniform_tests)
 set_tests_properties(forgecad_overlay_uniform_tests PROPERTIES

@@ -1,3 +1,4 @@
+#include "cad_render_metrics.h"
 #include "forgeCad2026_rhi_glass.h"
 
 #include <QFile>
@@ -218,13 +219,19 @@ bool RhiGlassCompositor::draw(QRhiCommandBuffer *commands, QRhiTexture *scene, c
     const QVector4D params[]{{stepX, 0, ndcY, float(framebufferUp)}, {0, stepY, ndcY, float(framebufferUp)},
                               {0, 0, ndcY, float(framebufferUp)}};
     const int bytes = int(vertices.size() * sizeof(GlassVertex));
+    auto *counts = RenderMeasurement::counters();
     if (!gpu.vertices || gpu.vertices->size() < bytes) {
         auto buffer = std::unique_ptr<QRhiBuffer>(device->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, qMax(4096, bytes)));
         if (!buffer->create()) return false;
+        if (counts) {
+            ++counts->vertexBuffers;
+            if (gpu.vertices) ++counts->retiredBuffers;
+        }
         gpu.vertices = std::move(buffer);
     }
     auto *updates = device->nextResourceUpdateBatch();
     updates->updateDynamicBuffer(gpu.vertices.get(), 0, bytes, vertices.constData());
+    if (counts) counts->dynamicVertexBytes += bytes;
     for (size_t i = 0; i < gpu.passes.size(); ++i)
         updates->updateDynamicBuffer(gpu.passes[i].uniforms.get(), 0, sizeof(QVector4D), &params[i]);
 
@@ -243,16 +250,19 @@ bool RhiGlassCompositor::draw(QRhiCommandBuffer *commands, QRhiTexture *scene, c
             commands->setShaderResources(gpu.sceneBindings.get());
             commands->setVertexInput(0, 1, &input);
             commands->draw(6);
+            if (counts) ++counts->drawCalls;
         }
         if (!compose || vertices.size() > 6) {
             commands->setShaderResources(pass.bindings.get());
             commands->setVertexInput(0, 1, &input);
             if (compose) {
                 commands->draw(quint32(vertices.size()) - 6, 1, 6);
+                if (counts) ++counts->drawCalls;
             } else {
                 for (const QRect &rect : i == 0 ? horizontal : vertical) {
                     commands->setScissor({rect.x(), target.height() - rect.bottom() - 1, rect.width(), rect.height()});
                     commands->draw(6);
+                    if (counts) ++counts->drawCalls;
                 }
             }
         }

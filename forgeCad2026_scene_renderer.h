@@ -86,8 +86,6 @@ public:
     void drawHighlightEdges(DisplayCache &cache, const BodyDisplay &display, bool whole, const QColor &color);
     void drawSelectedFace(OverlayRenderer &overlay, const BodyDisplay &display,
                           const QVector<int> &indices, const QColor &color);
-    void drawTopologyHighlight(OverlayRenderer &overlay, const BodyDisplay &display,
-                               const QVector<int> &indices, const QColor &color, float devicePixelRatio);
     struct EdgePickStyle {
         bool hiddenEdgesVisible = false, hoveredSelected = false;
         int hoverEdge = -1;

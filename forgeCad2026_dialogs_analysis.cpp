@@ -74,8 +74,9 @@ using ForgeCad::Gui::runUntilApplied;
 
 
 
-void measureDialog(QMainWindow *window, CadViewport *viewport) {
-    FunctionDialogPanel dialog(window);
+void measureDialog(QMainWindow *window, CadViewport *viewport,
+                   const std::function<void(FunctionDialogPanel &)> &onShown) {
+    FunctionDialogPanel dialog(viewport);
     dialog.setSizeIdentity(QStringLiteral("measure"), {QStringLiteral("Misura")});
     if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
     dialog.setWindowTitle(QStringLiteral("Misura"));
@@ -190,6 +191,7 @@ void measureDialog(QMainWindow *window, CadViewport *viewport) {
         installPicker();
         refresh();
         pick();
+        if (onShown) onShown(dialog);
     });
     viewport->cancelReferencePick();
     viewport->setReferencePickCallback(nullptr);

@@ -1,3 +1,4 @@
+#include "cad_render_metrics.h"
 #include "forgeCad2026_viewport_direct.h"
 
 #include <QApplication>
@@ -134,7 +135,8 @@ private:
             QRhiVulkanInitParams params;
             params.inst = vulkanInstance();
             params.window = this;
-            device_.reset(QRhi::create(QRhi::Vulkan, &params));
+            const auto flags = RenderMetrics::gpuTimingRequested() ? QRhi::EnableTimestamps : QRhi::Flags{};
+            device_.reset(QRhi::create(QRhi::Vulkan, &params, flags));
             if (!device_) return false;
             swapChain_.reset(device_->newSwapChain());
             swapChain_->setWindow(this);
@@ -166,6 +168,7 @@ private:
     void render() {
         if (rendering_ || !isExposed() || !surface_.isVisible()) return;
         QScopedValueRollback guard(rendering_, true);
+        RenderMeasurement measurement(surface_.metrics_);
         const bool prepared = surface_.prepare_();
         if (!isVisible()) {
             surface_.requestFrame();
@@ -176,6 +179,7 @@ private:
             reportFailure();
             return;
         }
+        const auto acquireStart = measurement.active() ? RenderMetrics::Clock::now() : RenderMetrics::Clock::time_point{};
         auto status = device_->beginFrame(swapChain_.get());
         if (status == QRhi::FrameOpSwapChainOutOfDate && swapChain_->createOrResize())
             status = device_->beginFrame(swapChain_.get());
@@ -184,8 +188,19 @@ private:
             return;
         }
 
-        const bool drew = drawScene(swapChain_->currentFrameCommandBuffer(), swapChain_->currentFrameRenderTarget());
+        auto *commands = swapChain_->currentFrameCommandBuffer();
+        if (measurement.active()) {
+            measurement.sample().acquireUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                RenderMetrics::Clock::now() - acquireStart).count();
+            if (const auto seconds = commands->lastCompletedGpuTime(); seconds > 0)
+                measurement.sample().gpuCompletedUs = std::int64_t(seconds * 1e6);
+        }
+        const bool drew = drawScene(commands, swapChain_->currentFrameRenderTarget());
+        const auto submitStart = measurement.active() ? RenderMetrics::Clock::now() : RenderMetrics::Clock::time_point{};
         const auto submitted = device_->endFrame(swapChain_.get(), drew ? QRhi::EndFrameFlags{} : QRhi::SkipPresent);
+        if (measurement.active())
+            measurement.sample().submitCallUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                RenderMetrics::Clock::now() - submitStart).count();
         ready_ = drew && submitted == QRhi::FrameOpSuccess;
         if (!ready_) {
             reportFailure();
@@ -195,6 +210,7 @@ private:
             surface_.transparent_ = true;
             surface_.update();
         }
+        measurement.complete();
         surface_.submitted_();
     }
 
@@ -233,9 +249,9 @@ QList<int> ViewportDirectSurface::supportedSampleCounts() {
 ViewportDirectSurface::ViewportDirectSurface(ViewportRhiWidget::PrepareFrame prepare,
                                              ViewportRhiWidget::BuildFrame build,
                                              ViewportRhiWidget::ReportDevice report, Submitted submitted,
-                                             QWidget *parent)
+                                             QWidget *parent, RenderMetrics *metrics)
     : QWidget(parent), prepare_(std::move(prepare)), build_(std::move(build)),
-      report_(std::move(report)), submitted_(std::move(submitted)) {
+      report_(std::move(report)), submitted_(std::move(submitted)), metrics_(metrics) {
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setAttribute(Qt::WA_NoSystemBackground);
 }

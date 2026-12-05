@@ -1,6 +1,10 @@
 #include "forgeCad2026_gui.h"
 #include "cad_document_tabs.h"
+#include "cad_performance_benchmark.h"
 #include "forgeCad2026_application_theme.h"
+#ifdef FORGECAD_HAS_BGFX
+#include "cad_bgfx_startup.h"
+#endif
 
 #include <QApplication>
 #include "cad_gpu_broad_phase.h"
@@ -21,7 +25,7 @@ static void requestCoreContext() {
     format.setStencilBufferSize(8);
 #if defined(Q_OS_LINUX) && defined(FORGECAD_HAS_RHI)
     const auto renderer = qgetenv("FORGECAD_RENDERER").trimmed().toLower();
-    if ((renderer == "vulkan" || renderer == "auto")
+    if (renderer == "vulkan"
         && qEnvironmentVariableIntValue("FORGECAD_VULKAN_LOW_LATENCY") == 1) {
         // Qt QRhi richiede Mailbox se la superficie Vulkan lo supporta.
         format.setSwapInterval(0);
@@ -34,6 +38,19 @@ int main(int argc, char **argv) {
     requestCoreContext();
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
     QApplication application(argc, argv);
+    const QStringList arguments = application.arguments();
+#ifdef FORGECAD_HAS_BGFX
+    if (const auto probeResult = ForgeCad::Gui::configureBgfxStartup(arguments)) return *probeResult;
+    const auto bgfxRenderer = ForgeCad::Gui::effectiveRendererRequest();
+    if ((bgfxRenderer == "bgfx" || bgfxRenderer == "bgfx-vulkan")
+        && QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+        // Qt compone bgfx nella finestra. Evita l'attesa sincrona del
+        // callback Wayland nello swap Qt e mantieni il pacing degli update.
+        auto format = QSurfaceFormat::defaultFormat();
+        format.setSwapInterval(0);
+        QSurfaceFormat::setDefaultFormat(format);
+    }
+#endif
     ForgeCad::initializeGeometryAcceleration();
 #ifdef Q_OS_MACOS
     // Il tema di piattaforma puo' nascondere le icone dei menu (macOS).
@@ -58,6 +75,8 @@ int main(int argc, char **argv) {
     QIcon icon;
     for (int size : {16, 24, 32, 48, 64, 128, 256, 512}) icon.addFile(QStringLiteral(":/icons/forgecad-%1.png").arg(size), QSize(size, size));
     QApplication::setWindowIcon(icon);
+    if (arguments.value(1) == QStringLiteral("--benchmark-renderer"))
+        return ForgeCad::runPerformanceBenchmark(arguments);
     ForgeCad::DocumentTabsWindow window;
     window.newModel();
 #ifdef Q_OS_MACOS
@@ -65,7 +84,6 @@ int main(int argc, char **argv) {
 #endif
     window.show();
     // ./forgecad documento.prt apre il documento.
-    const QStringList arguments = application.arguments();
     for (int i=1;i<arguments.size();++i) window.openPath(arguments.at(i));
     return application.exec();
 }

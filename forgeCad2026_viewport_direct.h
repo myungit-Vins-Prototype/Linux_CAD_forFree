@@ -16,7 +16,7 @@ public:
     static QList<int> supportedSampleCounts();
     ViewportDirectSurface(ViewportRhiWidget::PrepareFrame prepare, ViewportRhiWidget::BuildFrame build,
                           ViewportRhiWidget::ReportDevice report, Submitted submitted,
-                          QWidget *parent);
+                          QWidget *parent, RenderMetrics *metrics = nullptr);
     ~ViewportDirectSurface() override;
 
     void requestFrame();
@@ -39,6 +39,7 @@ private:
     ViewportRhiWidget::BuildFrame build_;
     ViewportRhiWidget::ReportDevice report_;
     Submitted submitted_;
+    RenderMetrics *metrics_;
     RhiGlassCompositor glass_;
     QPointer<RenderWindow> renderWindow_;
     QPointer<QWidget> host_;

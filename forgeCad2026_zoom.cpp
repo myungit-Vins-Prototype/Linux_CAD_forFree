@@ -20,6 +20,9 @@
 
 namespace ForgeCad {
 namespace {
+constexpr int zoomStartIntervalMs = 4;
+constexpr int zoomFrameIntervalMs = 16;
+
 QSet<ZoomController *> &controllers() { static QSet<ZoomController *> value; return value; }
 ZoomPreferences validated(ZoomPreferences p) {
     if (int(p.mode)<0 || int(p.mode)>2) p.mode=ZoomInputMode::Automatic;
@@ -103,10 +106,12 @@ ZoomInput ZoomInputNormalizer::wheel(const QWheelEvent &event,const ZoomPreferen
 }
 ZoomController::ZoomController(QObject *parent):QObject(parent),preferences_(loadZoomPreferences()),
     normalizer_(QGuiApplication::platformName()==QStringLiteral("xcb")?ZoomInputNormalizer::Backend::X11:ZoomInputNormalizer::Backend::NativePixels) {
-    timer_.setTimerType(Qt::PreciseTimer);timer_.setInterval(16);
-    connect(&timer_,&QTimer::timeout,this,[this] {
-        const double seconds=double(clock_.nsecsElapsed())/1e9;
-        clock_.restart();advance(seconds);
+    timer_.setTimerType(Qt::PreciseTimer);
+    connect(&timer_, &QTimer::timeout, this, [this] {
+        const double seconds = double(clock_.nsecsElapsed()) / 1e9;
+        clock_.restart();
+        if (timer_.interval() != zoomFrameIntervalMs) timer_.setInterval(zoomFrameIntervalMs);
+        advance(seconds);
     });
     controllers().insert(this);
 }
@@ -150,7 +155,12 @@ void ZoomController::enqueue(ZoomInput input,const QPointF &anchor) {
     pending_=std::clamp(pending_+input.logDelta,std::log(minimum/current),std::log(maximum/current));
     if(std::abs(pending_)<1e-12) { cancelMotion();return; }
     remaining_=preferences_.duration;
-    if(!timer_.isActive()) { clock_.start();timer_.start(); }
+    if (!timer_.isActive()) {
+        // Accorcia soltanto l’attesa del primo aggiornamento. La scala segue
+        // sempre il tempo trascorso e l’animazione conserva la durata scelta.
+        clock_.start();
+        timer_.start(zoomStartIntervalMs);
+    }
 }
 void ZoomController::applyLog(double value) {
     const auto [minimum,maximum]=limits();
