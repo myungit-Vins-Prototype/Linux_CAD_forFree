@@ -95,8 +95,8 @@ void nativePendingPreviousFormatTests() {
     // Il formato della tavola non cambia: la verifica deve riconoscere
     // quella definizione senza riscrivere gli artefatti archiviati.
     auto normalized = working;
-    normalized.version.checkinId = {};
-    normalized.baseCheckinId = {};
+    normalized.version.checkinId = QUuid{};
+    normalized.baseCheckinId = QUuid{};
     normalized.orientation = AxesOrientation{};
     normalized.lengthUnit = LengthUnit::Millimeter;
     QByteArray legacyDefinition;
@@ -162,7 +162,7 @@ void nativePendingPreviousFormatTests() {
         else { SketchConstraint c; c.type = ConstraintType::Pierce; c.first = {0,0,0}; c.pierce = pierce; sketch.geometricConstraints.append(c); }
         named.sketches.append(sketch);
         auto legacyState = named;
-        legacyState.version.checkinId = {}; legacyState.baseCheckinId = {};
+        legacyState.version.checkinId = QUuid{}; legacyState.baseCheckinId = QUuid{};
         legacyState.orientation = AxesOrientation{}; legacyState.lengthUnit = LengthUnit::Millimeter;
         QByteArray oldDefinition;
         nativeOk(encodeDocumentDefinition53ForHash(legacyState, oldDefinition));
@@ -225,7 +225,7 @@ void nativeRevisionTests() {
     require(legacy.extrusions[0].forgeBody && writeBodyBinary(*legacy.extrusions[0].forgeBody)==geometry,"cache 49 leggibile senza cambiare geometria");
     QByteArray upgraded;nativeOk(encodeDocument(legacy,upgraded));DocumentState upgradedRead;nativeOk(decodeDocument(upgraded,upgradedRead));
     require(upgradedRead.version.documentId==legacy.version.documentId,"identita' migrata conservata nel 50");
-    auto invalid=working;invalid.version.documentId={};QByteArray retained("mantieni");
+    auto invalid=working;invalid.version.documentId=QUuid{};QByteArray retained("mantieni");
     require(!encodeDocument(invalid,retained).isEmpty() && retained=="mantieni","ID nullo rifiutato atomicamente");
     auto malformedPayload=testDocumentUncompress(encoded,11,payloadSize);malformedPayload.replace(malformedPayload.size()-48,16,QByteArray(16,0));
     const auto retainedId=loaded.version.documentId;

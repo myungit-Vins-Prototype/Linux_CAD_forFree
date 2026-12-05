@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QPointer>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QTimer>
 #include <QWindow>
@@ -19,7 +20,11 @@
 #include <QVulkanInstance>
 #include <rhi/qrhi_platform.h>
 #endif
-#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL)
+#ifdef FORGECAD_HAS_BGFX_D3D11
+#include <d3d11.h>
+#include <rhi/qrhi_platform.h>
+#endif
+#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_D3D11)
 #include <rhi/qrhi.h>
 #endif
 #ifdef FORGECAD_HAS_BGFX_METAL
@@ -690,7 +695,7 @@ bool BgfxViewportSurface::ready() const { return resources_->ready && isValid();
 
 #endif
 
-#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL)
+#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_D3D11)
 namespace {
 
 constexpr int frameLatency = 2;
@@ -718,6 +723,9 @@ public:
         session->initialized_ = bgfx::init(init);
         if (!session->initialized_ || !(bgfx::getCaps()->supported & BGFX_CAPS_TEXTURE_EXTERNAL))
             return nullptr;
+        if (init.type == bgfx::RendererType::Direct3D11
+            && bgfx::getInternalData()->context != init.platformData.context)
+            return nullptr;
         if (init.type == bgfx::RendererType::Vulkan) {
             const auto *caps = bgfx::getCaps();
             if (bgfx::getInternalData()->context != init.platformData.context
@@ -740,6 +748,16 @@ private:
 };
 
 class BgfxRhiViewportSurface final : public QRhiWidget, public BgfxViewport {
+    auto withImmediateContext(QRhiCommandBuffer *commands) {
+        // Qt esegue i comandi pendenti prima che bgfx usi l'immediate context
+        // D3D11 e invalida il proprio stato di pipeline al rientro.
+        const bool sharedContext = api() == Api::Direct3D11;
+        if (sharedContext) commands->beginExternal();
+        return qScopeGuard([commands, sharedContext] {
+            if (sharedContext) commands->endExternal();
+        });
+    }
+
 public:
     BgfxRhiViewportSurface(Api api, QWidget *compositionHost, ViewportRhiWidget::PrepareFrame prepare,
                            ViewportRhiWidget::BuildFrame build, ViewportRhiWidget::ReportDevice report,
@@ -825,7 +843,7 @@ protected:
         if (prepare_()) QRhiWidget::paintEvent(event);
     }
 
-    void initialize(QRhiCommandBuffer *) override {
+    void initialize(QRhiCommandBuffer *commands) override {
         if (session_ || failed_) return;
         bgfx::Init init;
         QString adapter;
@@ -833,6 +851,7 @@ protected:
             fail(QStringLiteral("dispositivo o coda Qt incompatibili con l’import bgfx"));
             return;
         }
+        const auto external = withImmediateContext(commands);
         session_ = BgfxRhiSession::acquire(rhi(), init);
         if (!session_) {
             fail(QStringLiteral("import del dispositivo Qt o della texture non disponibile"));
@@ -859,16 +878,7 @@ protected:
         }
         const QSize pixels = destination->pixelSize();
         const int samples = BgfxGlassCompositor::supportedSampleCount(requestedSamples_);
-        if (!ensureOutput(pixels) || !samples || !glass_.beginScene(pixels, size(), samples, target_.idx)) {
-            fail(QStringLiteral("framebuffer condiviso non disponibile"));
-            return;
-        }
-        const bool drew = renderer_.draw(build_(), pixels, frame) && glass_.compose();
-        submitBgfxFrame(frame);
-        if (!drew) {
-            fail(QStringLiteral("risorse della scena insufficienti"));
-            return;
-        }
+        if (!renderScene(commands, pixels, samples, frame)) return;
         copyToQt(commands, *destination);
         sceneSamples_ = samples;
         ready_ = pending_ = true;
@@ -894,7 +904,35 @@ protected:
     }
 
 private:
+    bool renderScene(QRhiCommandBuffer *commands, const QSize &pixels, int samples, RenderMeasurement &frame) {
+        const auto external = withImmediateContext(commands);
+        if (!ensureOutput(pixels) || !samples || !glass_.beginScene(pixels, size(), samples, target_.idx)) {
+            fail(QStringLiteral("framebuffer condiviso non disponibile"));
+            return false;
+        }
+        const bool drew = renderer_.draw(build_(), pixels, frame) && glass_.compose();
+        submitBgfxFrame(frame);
+        if (!drew) fail(QStringLiteral("risorse della scena insufficienti"));
+        return drew;
+    }
+
     bool configureDevice(bgfx::Init &init, QString &name) {
+#ifdef FORGECAD_HAS_BGFX_D3D11
+        if (api() == Api::Direct3D11) {
+            const auto *handles = static_cast<const QRhiD3D11NativeHandles *>(rhi()->nativeHandles());
+            if (!handles || !handles->dev || !handles->context) return false;
+            ID3D11DeviceContext *immediate = nullptr;
+            static_cast<ID3D11Device *>(handles->dev)->GetImmediateContext(&immediate);
+            if (!immediate) return false;
+            const bool sharedContext = immediate == handles->context;
+            immediate->Release();
+            if (!sharedContext) return false;
+            init.type = bgfx::RendererType::Direct3D11;
+            init.platformData.context = handles->dev;
+            name = QString::fromUtf8(rhi()->driverInfo().deviceName);
+            return true;
+        }
+#endif
 #ifdef FORGECAD_HAS_BGFX_VULKAN
         if (api() == Api::Vulkan) {
             const auto *handles = static_cast<const QRhiVulkanNativeHandles *>(rhi()->nativeHandles());
@@ -1073,12 +1111,11 @@ private:
             return;
         }
 #endif
-#ifdef FORGECAD_HAS_BGFX_METAL
-        // Qt registra il blit sulla stessa MTLCommandQueue del frame bgfx.
+        // Metal usa la stessa command queue. D3D11 registra la copia sullo
+        // stesso immediate context dopo il submit di bgfx.
         auto *copy = rhi()->nextResourceUpdateBatch();
         copy->copyTexture(&destination, output_.get());
         commands->resourceUpdate(copy);
-#endif
     }
 
     void fail(const QString &reason) {
@@ -1128,7 +1165,7 @@ QWidget *BgfxViewport::create(const QByteArray &request, [[maybe_unused]] QWidge
         return new BgfxViewportSurface(std::move(prepare), std::move(build), std::move(report),
                                        std::move(submitted), metrics, parent);
 #endif
-#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL)
+#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_D3D11)
     // Il dialogo Apri è una finestra Qt distinta e possiede un altro device.
     // La sua anteprima usa il renderer QRhi nativo della stessa API.
     if (qobject_cast<QDialog *>(compositionHost) || (rhiViewportCount && bgfxCompositionHost != compositionHost))
@@ -1141,6 +1178,10 @@ QWidget *BgfxViewport::create(const QByteArray &request, [[maybe_unused]] QWidge
 #ifdef FORGECAD_HAS_BGFX_METAL
     if (request == "bgfx-metal" && QGuiApplication::platformName() == QStringLiteral("cocoa"))
         api = QRhiWidget::Api::Metal;
+#endif
+#ifdef FORGECAD_HAS_BGFX_D3D11
+    if (request == "bgfx-d3d11" && QGuiApplication::platformName() == QStringLiteral("windows"))
+        api = QRhiWidget::Api::Direct3D11;
 #endif
     if (api != QRhiWidget::Api::OpenGL)
         return new BgfxRhiViewportSurface(api, compositionHost, std::move(prepare), std::move(build), std::move(report),

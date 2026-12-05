@@ -1,6 +1,7 @@
 #include "fk_history.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <exception>

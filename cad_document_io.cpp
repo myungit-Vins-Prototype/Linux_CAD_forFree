@@ -1991,7 +1991,7 @@ QString encodeDocumentDefinition53ForHash(const DocumentState &state, QByteArray
 
 void forkDocumentIdentity(DocumentState &state) {
     state.version = {QUuid::createUuid(), {}};
-    state.baseCheckinId = {};
+    state.baseCheckinId = QUuid{};
 }
 
 QString saveDocumentFile(const QString &path, const DocumentState &state, bool bodies, const DocumentFileLock *lock) {

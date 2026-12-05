@@ -311,6 +311,10 @@ le schede del processo.
   Su Wayland e X11 l’avvio automatico verifica che il dispositivo Vulkan sia NVIDIA.
   Sui sistemi ibridi rispetta l’eventuale driver Vulkan già scelto dall’utente.
   [Preparazione dell’SDK Linux](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
+- Su Windows il prototipo Direct3D 11 usa l’SDK bgfx Windows, Qt GuiPrivate e
+  ShaderTools della stessa versione. Per attivarlo da PowerShell impostare
+  `$env:FORGECAD_RENDERER = 'bgfx-d3d11'` e avviare ForgeCAD. L’avvio predefinito
+  su Windows usa OpenGL. [Build e prove](docs/viewport-performance.md#prototipo-bgfxdirect3d-11-su-windows).
 
 `FORGECAD_RENDERER=opengl ./forgecad` seleziona OpenGL per una singola esecuzione.
 `FORGECAD_RENDERER=bgfx-metal` e `FORGECAD_RENDERER=bgfx-vulkan` richiedono

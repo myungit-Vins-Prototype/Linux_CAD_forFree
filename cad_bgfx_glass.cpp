@@ -19,6 +19,7 @@ bgfx::ShaderHandle loadBgfxShader(const char *name) {
     switch (bgfx::getRendererType()) {
     case bgfx::RendererType::Vulkan: suffix = ".spirv.bin"; break;
     case bgfx::RendererType::Metal: suffix = ".metal.bin"; break;
+    case bgfx::RendererType::Direct3D11: suffix = ".s_5_0.bin"; break;
     default: break;
     }
     QFile file(QStringLiteral(":/forgecad/bgfx/") + QString::fromLatin1(name) + QString::fromLatin1(suffix));

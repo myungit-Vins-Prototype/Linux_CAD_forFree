@@ -69,6 +69,8 @@ QRhiWidget::Api ViewportRhiWidget::requestedApi(const QByteArray &request) {
     if (request == "auto" || request == "vulkan" || request == "vulkan-direct" || request == "bgfx-vulkan") return Api::Vulkan;
 #elif defined(Q_OS_MACOS)
     if (request == "auto" || request == "metal" || request == "bgfx-metal") return Api::Metal;
+#elif defined(Q_OS_WIN)
+    if (request == "d3d11" || request == "bgfx-d3d11") return Api::Direct3D11;
 #endif
     return Api::OpenGL;
 }
@@ -76,6 +78,7 @@ QRhiWidget::Api ViewportRhiWidget::requestedApi(const QByteArray &request) {
 QString ViewportRhiWidget::apiName(Api api) {
     if (api == Api::Vulkan) return QStringLiteral("Vulkan");
     if (api == Api::Metal) return QStringLiteral("Metal");
+    if (api == Api::Direct3D11) return QStringLiteral("Direct3D 11");
     return QStringLiteral("OpenGL");
 }
 

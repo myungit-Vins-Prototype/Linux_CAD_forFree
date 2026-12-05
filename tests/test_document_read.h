@@ -247,7 +247,7 @@ void documentLoftCacheMigrationTests() {
                 && Kernel::writeBodyBinary(*previous.extrusions[1].forgeBody) == Kernel::writeBodyBinary(*loft.forgeBody),
                 "revisione storica con loft conserva esattamente lo snapshot e resta validabile");
     }
-    source.version.checkinId = {};
+    source.version.checkinId = QUuid{};
     source.extrusions[1].suppressed = true;
     require(encodeDocument(source,encoded,true).isEmpty()
             && decodeDocument(documentWithCacheVersion(encoded,12),previous).isEmpty()
@@ -290,7 +290,7 @@ void documentBlendCacheMigrationTests() {
             && read.version.checkinId == source.version.checkinId && read.extrusions[1].cachedGeometry
             && Kernel::writeBodyBinary(*read.extrusions[1].forgeBody) == Kernel::writeBodyBinary(*blend.forgeBody),
             "il check-in storico conserva il B-rep esatto");
-        source.version.checkinId = {};
+        source.version.checkinId = QUuid{};
         source.extrusions[1].suppressed = true;
         require(encodeDocument(source, bytes, true).isEmpty()
             && decodeDocument(documentWithCacheVersion(bytes, oldVersion), read).isEmpty()
@@ -328,7 +328,7 @@ void documentInstanceCacheMigrationTests() {
             && read.extrusions[0].cachedGeometry && read.extrusions[1].cachedGeometry
             && Kernel::writeBodyBinary(*read.extrusions[1].forgeBody) == Kernel::writeBodyBinary(*copy.forgeBody),
             "le istanze nei check-in storici conservano lo snapshot esatto");
-        source.version.checkinId = {};
+        source.version.checkinId = QUuid{};
         source.extrusions[1].suppressed = true;
         require(encodeDocument(source, bytes, true).isEmpty()
             && decodeDocument(documentWithCacheVersion(bytes, 9), read).isEmpty()

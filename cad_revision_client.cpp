@@ -19,7 +19,7 @@ bool finish(const Context &c,DocumentState &working,RevisionStore &store,Revisio
     auto current=working;current.version.checkinId=request.checkinId;current.baseCheckinId=request.checkout.baseCheckinId;
     QByteArray currentDefinition,archivedDefinition;ok(encodeDocument(current,currentDefinition,false));ok(encodeDocument(archived,archivedDefinition,false));
     const bool matches=currentDefinition==archivedDefinition;
-    archived.version.checkinId={};
+    archived.version.checkinId=QUuid{};
     RevisionRecord receipt;ok(publishNativeCheckin(store,request,archived,session,receipt));
     // La ricevuta aggiorna soltanto la base. Modifiche successive restano locali.
     working.baseCheckinId=receipt.version.checkinId;record=receipt;

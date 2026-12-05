@@ -123,7 +123,7 @@ QString saveDrawingFile(const QString &path,const DrawingFile &drawing,const Doc
     return {};
 }
 QString drawingModelDefinitionHash(const DocumentState &document,QByteArray &hash){
-    auto normalized=document;normalized.version.checkinId={};normalized.baseCheckinId={};normalized.orientation=AxesOrientation{};
+    auto normalized=document;normalized.version.checkinId=QUuid{};normalized.baseCheckinId=QUuid{};normalized.orientation=AxesOrientation{};
     normalized.lengthUnit=LengthUnit::Millimeter;
     // La visibilita' e' una preferenza di presentazione, non geometria del
     // modello: nascondere uno schizzo non invalida gli agganci della tavola.
@@ -144,7 +144,7 @@ QString drawingModelDefinitionMatches(const DocumentState &document,const QByteA
     matches=false;
     for (const auto &feature : document.extrusions)
         if (!feature.trimRegions.isEmpty()) return {};
-    auto normalized=document;normalized.version.checkinId={};normalized.baseCheckinId={};normalized.orientation=AxesOrientation{};
+    auto normalized=document;normalized.version.checkinId=QUuid{};normalized.baseCheckinId=QUuid{};normalized.orientation=AxesOrientation{};
     normalized.lengthUnit=LengthUnit::Millimeter;
     for(auto &feature:normalized.extrusions)feature.forgeBody.reset();
     const auto legacyMatch=[&](const DocumentState &candidate){
@@ -393,5 +393,5 @@ QString loadDrawingModel(const QString &drawingPath,const DrawingFile &drawing,D
         model=std::move(prepared);resolvedPath=path;definitionChanged=changed;return {};
     }catch(const std::exception &error){return QString::fromUtf8(error.what());}
 }
-void forkDrawingIdentity(DrawingFile &drawing){drawing.sheet.drawing.version={QUuid::createUuid(),{}};drawing.baseCheckinId={};synchronizeDrawingFileVersions(drawing);}
+void forkDrawingIdentity(DrawingFile &drawing){drawing.sheet.drawing.version={QUuid::createUuid(),{}};drawing.baseCheckinId=QUuid{};synchronizeDrawingFileVersions(drawing);}
 }

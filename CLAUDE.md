@@ -31,7 +31,7 @@ CAD 2D/3D Qt6, bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. Dock MacOsCad aggiornat
 
 | Area | Moduli e comportamento attuale |
 | --- | --- |
-| Interfaccia | `forgeCad2026_gui*`, `dialogs*`, `storyboard*`: pannelli compatti, stile conservato, Vincoli autonomo. Vulkan: depth/stencil risolve crash NVIDIA. Quadro 8×: resize/conferma Estrusione e Rivoluzione OK. Push richiesto. [Prove](docs/viewport-performance.md). |
+| Interfaccia | `forgeCad2026_gui*`, `dialogs*`, `storyboard*`: pannelli compatti, stile conservato, Vincoli autonomo. Vulkan: depth/stencil risolve crash NVIDIA. Quadro 8×: resize/conferma Estrusione e Rivoluzione OK. D3D11: 2 CTest Wine/DXVK, 3D/schizzo Windows OK (utente). [Prove](docs/viewport-performance.md). |
 | Vista e anteprime | `forgeCad2026_viewport*`, `cad_display_cache*`: camera, picking, rendering e passate separati; anteprime asincrone cancellabili e riuso del B-rep pronto alla conferma. Cache CPU/GL con rilascio. GPU mirata. Sezione 3D: anelli, angolo modificabile, snap Shift (3 CTest e Wayland). |
 | Schizzi e vincoli | `cad_types.h`, `cad_constraints*`, `cad_sketch_refs*`, `cad_expression*`: 2D/3D, cerchio3/asole/punti, polilinee, solver. Prima quota lineare: omotetia locale su tracce di piano, cache fisse, inquadratura/Undo. Trapezio 1,74→50 e 6 CTest OK. Snap univoci a piani/assi/bordi/curve, cache nascoste, conversioni conservate, costruzione opzionale fuori modifica. Priorità quote alle entità locali visibili. |
 | Solidi e superfici | `cad_forge*`, `kernel/fk_*`: primitive, estrusione (anche fino al prossimo corpo), rivoluzione, sweep/loft, booleane, sformo, svuotamento/spessore, filettatura, cucitura, taglio/estensione, reti U/V e poli NURBS. Estendi apre il pannello prima della scelta dei bordi. Raccordi costanti, conici, variabili e tra facce; percorsi tangenti con leggi indipendenti e maniglie R. |
@@ -62,9 +62,8 @@ ctest --test-dir forgecad-release --output-on-failure
 - App Linux: `forgecad-release/forgecad`; riaprirla dopo la build e verificare il collegamento effettivo.
   21/11 EGL ripristinato con riavvio e rimozione forzatura driver, Wayland/Mesa verificati.
   Non attribuire vecchi hash/test al nuovo HEAD.
-- Architettura: prima delle modifiche consultare descrizioni e chiamate in `docs/architecture/` (13/11).
-  Dopo cambi strutturali aggiornare catalogo, rigenerare, `--check` e verificare HTML/frecce nei due versi.
-  `python3 tools/open_architecture.py` aggiorna all’apertura. HTML/JSON ignorati. [Procedura](docs/architecture/README.md).
+- Vista architetturale: [regole permanenti](AGENTS.md#vista-architetturale--istruzione-permanente-dellutente),
+  [procedura](docs/architecture/README.md).
 - [roadmap](docs/roadmap.md), [schizzi](docs/sketch-tools.md),
   [storia](docs/storyboard-history.md), [tavole/revisioni](docs/drawing-revisions-study.md),
   [prestazioni](docs/viewport-performance.md), [review](docs/code-review-2026-11-15.md).
@@ -89,9 +88,10 @@ ctest --test-dir forgecad-release --output-on-failure
 - Review del 2 novembre: B8 irrobustito e verificato con reingresso iniettato, senza evento normale riprodotto;
   orfane e semplificazioni restano proposte. Contesto GL e pan verificati su Wayland/XCB; macOS e combinazioni Qt/OCCT
   diverse da quelle locali non ricertificate. CI storiche non ricertificano queste modifiche.
-- Accelerazione: nessun guadagno globale 10× dimostrato. Benefici e limiti dei backend sono specifici dei casi misurati. Lock
-  cooperativi e release locali non costituiscono autenticazione o permessi di rete; Windows e pacchetto autonomo di rilascio
-  non sono certificati. Priorità proposte nella roadmap.
+- Accelerazione: 10× globale non dimostrato. Lock cooperativi, senza autenticazione di rete. ZIP x64/runner, Wine/DXVK PASS.
+  VM RTX3000 D3D11/Venus 1352×926/4×: 68,5–71,3/61,7 fps. 2550 1319×933/8×: VM 33,03/56,78, Linux Vulkan 60/62,49.
+  5/12 7750 P630 eDP, RTX3000 IOMMU2/FLR, ISO26H2 SHA256 OK. Win11 Pro, backup XML/UEFI/TPM.
+  VFIO/KWin RTX. SPICE. vgpu3d 1.0.26313.18562 OK, TrustedPublisher creato. qcow2 /var/lib/forgecad-win11.
 
 - Snap Intersezione completato: app/11CTest/Wayland/Undo/codec/mappa586-8138 PASS; fixture legacy corretta.
   [Dettagli](docs/snap-intersezione-2026-11-04.md). Divisione facce coincidenti rinviata.

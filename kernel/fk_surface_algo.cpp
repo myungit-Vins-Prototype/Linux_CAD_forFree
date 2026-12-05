@@ -1,6 +1,7 @@
 #include "fk_surface_algo.h"
 
 #include <algorithm>
+#include <array>
 #include <queue>
 
 #include "fk_bspline_surface.h"

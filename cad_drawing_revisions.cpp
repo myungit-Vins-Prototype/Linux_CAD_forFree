@@ -118,7 +118,7 @@ QString completeWorkspaceDrawingCheckin(const QString &path,DrawingFile &drawing
     }catch(const std::exception &error){return QString::fromUtf8(error.what());}
 }
 QString workspaceDrawingHistory(const QString &path,const DrawingFile &drawing,QVector<RevisionRecord> &records){
-    auto identity=identityOf(drawing);identity.version.checkinId={};return RevisionClientDetail::documentHistory(path,identity,records);
+    auto identity=identityOf(drawing);identity.version.checkinId=QUuid{};return RevisionClientDetail::documentHistory(path,identity,records);
 }
 QString readDrawingRevision(RevisionStore &store,const DocumentVersion &version,DrawingFile &drawing){
     try{

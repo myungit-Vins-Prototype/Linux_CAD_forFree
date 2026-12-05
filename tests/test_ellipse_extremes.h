@@ -183,7 +183,7 @@
             ExtrusionObject box;box.feature=BodyFeature::Primitive;box.featureId=90701;
             box.primitive.kind=PrimitiveKind::Box;box.primitive.size[0]=10;box.primitive.size[1]=6;box.primitive.size[2]=4;historical.extrusions={box};
             normalizeModelHistory(historical);require(historical.modelBodies.size()==1,"ellisse: fixture impronta69 con corpo normalizzato");
-            auto normalized=historical;normalized.version.checkinId={};normalized.baseCheckinId={};
+            auto normalized=historical;normalized.version.checkinId=QUuid{};normalized.baseCheckinId=QUuid{};
             normalized.orientation=AxesOrientation{};normalized.lengthUnit=LengthUnit::Millimeter;
             for(auto &feature:normalized.extrusions)feature.forgeBody.reset();
             QByteArray definition69;require(encodeDocumentDefinition69ForHash(normalized,definition69).isEmpty()

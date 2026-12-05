@@ -15,7 +15,7 @@ constexpr char optimusFilter[] = "__VK_LAYER_NV_optimus";
 constexpr char vulkanDriverFilter[] = "VK_LOADER_DRIVERS_SELECT";
 
 QByteArray preferredRenderer() {
-#if defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_VULKAN)
+#if defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_D3D11)
     const auto platform = QGuiApplication::platformName();
 #endif
 #ifdef FORGECAD_HAS_BGFX_METAL
@@ -24,6 +24,9 @@ QByteArray preferredRenderer() {
 #ifdef FORGECAD_HAS_BGFX_VULKAN
     if (platform == QStringLiteral("xcb") || platform.startsWith(QStringLiteral("wayland")))
         return QByteArrayLiteral("bgfx-vulkan");
+#endif
+#ifdef FORGECAD_HAS_BGFX_D3D11
+    if (platform == QStringLiteral("windows")) return QByteArrayLiteral("bgfx-d3d11");
 #endif
     return {};
 }
@@ -64,9 +67,12 @@ std::optional<int> configureBgfxStartup(const QStringList &arguments) {
 
     const auto request = effectiveRendererRequest();
     const bool automatic = request.isEmpty() || request == "auto";
-    if (!automatic && request != "bgfx-metal" && request != "bgfx-vulkan") return std::nullopt;
+    if (!automatic && request != "bgfx-metal" && request != "bgfx-vulkan" && request != "bgfx-d3d11")
+        return std::nullopt;
 
     const auto candidate = preferredRenderer();
+    // Il prototipo Windows richiede una scelta esplicita.
+    if (automatic && candidate == "bgfx-d3d11") return std::nullopt;
     if (candidate.isEmpty() || (!automatic && candidate != request)) {
         qApp->setProperty(rendererProperty, QByteArrayLiteral("opengl"));
         if (!automatic) qWarning("ForgeCAD: renderer bgfx richiesto non disponibile. Avvio con OpenGL.");

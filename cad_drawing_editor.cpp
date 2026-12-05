@@ -414,10 +414,10 @@ struct DrawingSheetEditor::Impl{
         const auto step=delta-drag.directionSample;
         if(std::abs(step.x())*zoom>=2){drag.horizontalDirection=step.x()>0?1:-1;drag.directionSample.setX(delta.x());}
         if(std::abs(step.y())*zoom>=2){drag.verticalDirection=step.y()>0?1:-1;drag.directionSample.setY(delta.y());}
-        const auto clear=[&]{drag.blink->stop();drag.guide->setPath({});drag.guide->hide();drag.horizontalTarget={};drag.verticalTarget={};drag.arrowTarget={};drag.movingTip=drag.targetTip=-1;};
+        const auto clear=[&]{drag.blink->stop();drag.guide->setPath({});drag.guide->hide();drag.horizontalTarget=QUuid{};drag.verticalTarget=QUuid{};drag.arrowTarget=QUuid{};drag.movingTip=drag.targetTip=-1;};
         if(modifiers&Qt::AltModifier){clear();return anchor;}
         if(const auto snapped=alignDimensionArrows(dimension,result,anchor,zoom)){place(*snapped);return *snapped;}
-        const bool wasArrow=!drag.arrowTarget.isNull();drag.arrowTarget={};drag.movingTip=drag.targetTip=-1;
+        const bool wasArrow=!drag.arrowTarget.isNull();drag.arrowTarget=QUuid{};drag.movingTip=drag.targetTip=-1;
         if(ownCenter){clear();return anchor;}
         const auto center=label->sceneBoundingRect().center();
         struct Candidate {QUuid id;QPointF center;double distance=std::numeric_limits<double>::infinity();};
@@ -1388,7 +1388,7 @@ struct DrawingSheetEditor::Impl{
         if(textAlignment&&textAlignment->preview){if(keepAlignment)textAlignment->label=nullptr;else finishTextAlignment();}
         for(auto *item:overlay)delete item;overlay.clear();
     }
-    void resetQuote(){if(dimensionRepair&&quoteType)quoteType->setEnabled(!readOnly);dimensionRepair.reset();if((pendingNote||seriesMode>=0)&&quoteType)quoteType->setEnabled(!readOnly);pendingNote.reset();editingNote={};seriesMode=-1;clearOverlay();quoteReferences.clear();quoteView={};snapChoices.clear();snapCycle=0;}
+    void resetQuote(){if(dimensionRepair&&quoteType)quoteType->setEnabled(!readOnly);dimensionRepair.reset();if((pendingNote||seriesMode>=0)&&quoteType)quoteType->setEnabled(!readOnly);pendingNote.reset();editingNote=QUuid{};seriesMode=-1;clearOverlay();quoteReferences.clear();quoteView=QUuid{};snapChoices.clear();snapCycle=0;}
     void paintTip(QGraphicsScene *target,QPointF point,QPointF toward,QColor color,const QUuid &viewId,bool preview){
         const auto path=drawingArrowPath(state.style,point,toward);if(path.isEmpty())return;
         auto *item=target->addPath(path,technicalPen(QPen(color,.22),target==this->scene),state.style.arrow==DrawingArrowStyle::Filled?QBrush(color):QBrush(Qt::NoBrush));
@@ -1504,7 +1504,7 @@ struct DrawingSheetEditor::Impl{
         const bool changed=best.id!=drag.arrowTarget||best.moving!=drag.movingTip||best.target!=drag.targetTip||drag.guide->path().isEmpty();
         const double radius=4/zoom;QPainterPath path;path.moveTo(best.anchor);path.lineTo(best.point);path.addEllipse(best.point,radius,radius);
         path.moveTo(best.point-QPointF(2*radius,0));path.lineTo(best.point+QPointF(2*radius,0));path.moveTo(best.point-QPointF(0,2*radius));path.lineTo(best.point+QPointF(0,2*radius));
-        drag.horizontalTarget={};drag.verticalTarget={};drag.arrowTarget=best.id;drag.movingTip=best.moving;drag.targetTip=best.target;
+        drag.horizontalTarget=QUuid{};drag.verticalTarget=QUuid{};drag.arrowTarget=best.id;drag.movingTip=best.moving;drag.targetTip=best.target;
         drag.guide->setData(11,QUuid());drag.guide->setData(12,QUuid());drag.guide->setData(13,"arrow");drag.guide->setData(14,best.id);drag.guide->setData(15,best.point);drag.guide->setPath(path);
         if(changed){drag.guide->show();drag.blink->start();}return best.anchor;
     }
@@ -1932,7 +1932,7 @@ struct DrawingSheetEditor::Impl{
             if(key==Qt::Key_Return||key==Qt::Key_Enter){finishDimensionRepair();return true;}
         }
         if(key==Qt::Key_Escape){if(quoteReferences.empty())quoteAction->setChecked(false);else{const int kind=seriesMode;resetQuote();if(kind==int(DrawingDimensionSeries::OrdinateX)||kind==int(DrawingDimensionSeries::OrdinateY)){seriesMode=kind;quoteType->setEnabled(false);}quoteOverlay();}return true;}
-        if(key==Qt::Key_Backspace&&seriesMode>=0&&!quoteReferences.empty()){quoteReferences.pop_back();if(quoteReferences.empty())quoteView={};snapChoices.clear();quoteOverlay();return true;}
+        if(key==Qt::Key_Backspace&&seriesMode>=0&&!quoteReferences.empty()){quoteReferences.pop_back();if(quoteReferences.empty())quoteView=QUuid{};snapChoices.clear();quoteOverlay();return true;}
         if(key==Qt::Key_Clear){clearOverlay();return true;}return false;
     }
     void addDatum(DrawingPointRole role){
@@ -2991,7 +2991,7 @@ DrawingSheetEditor::DrawingSheetEditor(DrawingSheet sheet,DrawingEditorModel mod
     impl_->view->pointer=[this](QPointF point,Qt::KeyboardModifiers modifiers,bool click){try{if(impl_->localSectionTool&&impl_->localSectionTool->active())return impl_->localSectionTool->pointer(point,click,modifiers);if(impl_->centerInput>=0)return impl_->centerPointer(point,click);if(impl_->numberingPanel)return impl_->numberingPointer(point,click);return impl_->detail?impl_->detailPointer(point,click):impl_->cut?impl_->cutPointer(point,modifiers,click):impl_->placement?impl_->placementPointer(point,click):impl_->quotePointer(point,modifiers,click);}catch(const std::exception &e){impl_->say(QString::fromUtf8(e.what()));return true;}};
     impl_->view->drag=[this](QPointF p,Qt::KeyboardModifiers m,int phase){try{if(impl_->numberingPanel)return true;return impl_->dimensionDragPointer(p,phase)||impl_->cutDragPointer(p,m,phase)||impl_->axisDragPointer(p,phase)||impl_->viewDragPointer(p,m,phase);}catch(const std::exception &e){impl_->cancelViewDrag();impl_->say(QString::fromUtf8(e.what()));return true;}};
     impl_->view->key=[this](int key){if(impl_->localSectionTool&&impl_->localSectionTool->active())return impl_->localSectionTool->key(key);if(impl_->centerInput>=0)return impl_->centerKey(key);if(impl_->numberingPanel){if(key==Qt::Key_Escape)impl_->cancelNumbering();return true;}if((impl_->textAlignment&&!impl_->textAlignment->preview)||impl_->viewDrag||impl_->axisDrag||impl_->cutDrag||impl_->dimensionDrag){if(key==Qt::Key_Escape){impl_->cancelViewDrag();return true;}return false;}return impl_->detail?impl_->detailKey(key):impl_->cut?impl_->cutKey(key):impl_->placement?impl_->placementKey(key):impl_->quoteKey(key);};
-    connect(impl_->quoteAction,&QAction::toggled,this,[this](bool checked){impl_->axisInput=-1;impl_->editingAxis={};impl_->quoteType->setEnabled(!impl_->readOnly);if(checked){impl_->cancelLocalInput();impl_->cancelViewDrag();impl_->cancelPlacement();}impl_->resetQuote();if(checked&&drawingOrdinate(DrawingMeasure(impl_->quoteType->currentData().toInt()))){impl_->seriesMode=int(impl_->quoteType->currentData().toInt()==int(DrawingMeasure::OrdinateX)?DrawingDimensionSeries::OrdinateX:DrawingDimensionSeries::OrdinateY);impl_->quoteType->setEnabled(false);}impl_->view->setCursor(checked?Qt::CrossCursor:Qt::ArrowCursor);impl_->refreshNotable();if(checked)impl_->quoteOverlay();});
+    connect(impl_->quoteAction,&QAction::toggled,this,[this](bool checked){impl_->axisInput=-1;impl_->editingAxis=QUuid{};impl_->quoteType->setEnabled(!impl_->readOnly);if(checked){impl_->cancelLocalInput();impl_->cancelViewDrag();impl_->cancelPlacement();}impl_->resetQuote();if(checked&&drawingOrdinate(DrawingMeasure(impl_->quoteType->currentData().toInt()))){impl_->seriesMode=int(impl_->quoteType->currentData().toInt()==int(DrawingMeasure::OrdinateX)?DrawingDimensionSeries::OrdinateX:DrawingDimensionSeries::OrdinateY);impl_->quoteType->setEnabled(false);}impl_->view->setCursor(checked?Qt::CrossCursor:Qt::ArrowCursor);impl_->refreshNotable();if(checked)impl_->quoteOverlay();});
     connect(impl_->quoteType,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
         if(impl_->textAlignment&&impl_->textAlignment->preview)impl_->finishTextAlignment();
         const auto measure=DrawingMeasure(impl_->quoteType->currentData().toInt());
@@ -3481,7 +3481,7 @@ QString DrawingSheetEditor::beginAnnotation(bool leader,const QUuid &existing){
     if(impl_->computing)return QStringLiteral("Attendere il calcolo della vista in corso.");
     if(impl_->readOnly)return QStringLiteral("La tavola e' in sola lettura.");
     const auto *old=impl_->noteFor(existing);if(!existing.isNull()&&!old)return QStringLiteral("Annotazione da ridefinire non trovata.");
-    DrawingAnnotation note=old?*old:DrawingAnnotation();note.reference.reset();note.viewId={};
+    DrawingAnnotation note=old?*old:DrawingAnnotation();note.reference.reset();note.viewId=QUuid{};
     impl_->quoteAction->setChecked(false);impl_->quoteAction->setChecked(true);impl_->pendingNote=note;impl_->noteLeader=leader;impl_->editingNote=existing;impl_->quoteType->setEnabled(false);impl_->quoteOverlay();impl_->view->setFocus();return {};
 }
 QString DrawingSheetEditor::addAnnotation(DrawingAnnotation note){

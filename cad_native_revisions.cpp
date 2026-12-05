@@ -106,7 +106,7 @@ QString checkoutNativeRevision(RevisionStore &store, const DocumentVersion &vers
                                DocumentState &working, NativeRevisionSession &session) {
     DocumentState prepared; const auto error = readNativeRevision(store,version,prepared);
     if (!error.isEmpty()) return error;
-    prepared.version.checkinId = {}; prepared.baseCheckinId = version.checkinId;
+    prepared.version.checkinId = QUuid{}; prepared.baseCheckinId = version.checkinId;
     NativeRevisionSession reserved;
     const auto checkoutError = beginNativeCheckout(store,prepared,QStringLiteral("Modello"),owner,reserved);
     if (!checkoutError.isEmpty()) return checkoutError;

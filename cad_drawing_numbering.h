@@ -124,7 +124,7 @@ inline QVector<QUuid> drawingNumberingOrder(const DrawingSheet &sheet){
         anchors.append({it.key(),origin});
     }
     QVector<const DrawingDimensionLayout*> viewAnchors;viewAnchors.reserve(anchors.size());for(const auto &anchor:anchors)viewAnchors.append(&anchor);
-    auto viewNumbering=n;viewNumbering.firstDimension={};
+    auto viewNumbering=n;viewNumbering.firstDimension=QUuid{};
     auto viewOrder=drawingNumberingSpatialOrder(std::move(viewAnchors),viewNumbering,false);
     if(guided){const auto first=std::find(viewOrder.begin(),viewOrder.end(),firstView);if(first!=viewOrder.end())std::rotate(viewOrder.begin(),first,viewOrder.end());}
     QVector<QUuid> out;out.reserve(sheet.dimensions.size());

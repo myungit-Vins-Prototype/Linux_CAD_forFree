@@ -333,7 +333,7 @@ static void functionPanelsReview() {
     DocumentState reopened;require(decodeDocument(bytes,reopened).isEmpty()&&reopened.extrusions[0].loftStartReverse
         &&!reopened.extrusions[0].loftEndReverse,"riapertura conserva versi indipendenti");
     auto before=viewport.currentDocument();before.extrusions[0].loftStartReverse=false;
-    auto normalized=before;normalized.version.checkinId={};normalized.baseCheckinId={};normalized.orientation=AxesOrientation{};normalized.lengthUnit=LengthUnit::Millimeter;
+    auto normalized=before;normalized.version.checkinId=QUuid{};normalized.baseCheckinId=QUuid{};normalized.orientation=AxesOrientation{};normalized.lengthUnit=LengthUnit::Millimeter;
     QByteArray oldBytes;require(encodeDocumentDefinition60ForHash(normalized,oldBytes).isEmpty(),"fixture reale formato60");
     DocumentState legacyLoft;require(decodeDocument(oldBytes,legacyLoft).isEmpty()&&!legacyLoft.extrusions[0].loftStartReverse&&!legacyLoft.extrusions[0].loftEndReverse,"file60 conserva il verso automatico precedente");
     const auto oldHash=QCryptographicHash::hash(oldBytes,QCryptographicHash::Sha256);bool matches=false;

@@ -2829,3 +2829,46 @@ c’era spazio ed è riapparso allargando la finestra. Entrambe le conferme
 hanno creato il solido B-rep. La validazione Khronos delle API e della
 sincronizzazione ha segnalato zero errori. La verifica sui pixel ha
 confermato ritaglio, occlusione e attivazione della campitura di sezione. I CTest dei pannelli e della selezione dei raccordi sono passati.
+
+### Prototipo bgfx/Direct3D 11 su Windows
+
+Il renderer importa il dispositivo Direct3D 11 del `QRhiWidget` dopo aver
+verificato che Qt usi lo stesso contesto immediato. Qt esegue i comandi
+pendenti prima del rendering bgfx, invalida lo stato di pipeline al rientro
+e copia la texture risolta sulla GPU. Le schede 3D condividono la sessione
+bgfx. Il dialogo **Apri** usa il proprio dispositivo QRhi Direct3D 11.
+Qt gestisce ribbon e pannelli. bgfx applica la sfocatura nel viewport.
+
+Per una build Windows x64 usare Visual Studio 2022 o clang-cl con il Windows
+SDK, Qt con GuiPrivate e ShaderTools della stessa versione, zlib, zstd e lo
+[SDK bgfx Windows 1.173.9671](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
+Impostare `bgfx_DIR` sulla cartella `lib/cmake/bgfx` dello SDK e
+`FORGECAD_ENABLE_BGFX=ON`. Per compilare le verifiche di interazione,
+impostare anche `FORGECAD_BUILD_VIEW_TESTS=ON`. Da una sessione Windows con
+desktop, dopo la build:
+
+```powershell
+ctest --test-dir build-windows -C Release -R forgecad_bgfx_d3d11 --output-on-failure
+$env:FORGECAD_RENDERER = 'bgfx-d3d11'
+.\build-windows\Release\forgecad.exe
+```
+
+Il percorso dell’eseguibile sopra corrisponde al generatore Visual Studio.
+La sonda controlla il rendering e la copia della texture. La prova con due
+documenti controlla il ritorno alle anteprime di Estrusione e Rivoluzione,
+la presenza di Vincoli, la conferma dei solidi e il riquadro di anteprima file.
+
+La Release x64 è stata compilata con clang-cl, Windows SDK e Qt 6.12.1.
+Su Wine 11.23 con DXVK 3.2 e Quadro RTX 3000, i due documenti hanno usato
+bgfx/Direct3D 11. Entrambe le anteprime erano ancora visibili con Vincoli
+al ritorno alla scheda e la conferma ha creato i due solidi. L’anteprima di
+Apri è stata disegnata in QRhi Direct3D 11, poi le due schede bgfx hanno
+ripreso a presentare i fotogrammi. Sono passati entrambi i CTest tramite
+Wine/DXVK, cinque ripetizioni del test delle schede e una prova di
+ridimensionamento con le anteprime attive. Il test delle schede è passato
+anche su Linux con bgfx/Vulkan.
+
+Il 5 dicembre 2026 l’utente ha confermato l’esito positivo della prova
+iniziale di bgfx/Direct3D 11 su Windows negli ambienti 3D e Schizzo. Ha
+segnalato limiti prestazionali nella macchina virtuale. La verifica
+funzionale estesa resta aperta.

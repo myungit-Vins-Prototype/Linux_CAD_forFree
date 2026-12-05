@@ -41,7 +41,7 @@ void drawingRevisionTests(){
     require(!QFileInfo::exists(sessionPath)&&!QFileInfo::exists(pendingPath),"sessione e pendente rimossi dopo ricevuta");
     RevisionStore store(paths.revisions);DrawingFile archived;clientOk(readDrawingRevision(store,first.version,archived));
     require(archived.sheet.drawing.version.checkinId==first.version.checkinId&&archived.sheet.drawing.model.checkinId==modelA.version.checkinId,"copia storica della tavola autonoma nei metadati");
-    auto stale=drawing;stale.baseCheckinId={};require(!checkoutWorkspaceDrawing(path,stale,"disegnatore").isEmpty(),"base obsoleta non prenota tavola");clientOk(cancelWorkspaceDrawingCheckout(path,stale));
+    auto stale=drawing;stale.baseCheckinId=QUuid{};require(!checkoutWorkspaceDrawing(path,stale,"disegnatore").isEmpty(),"base obsoleta non prenota tavola");clientOk(cancelWorkspaceDrawingCheckout(path,stale));
     clientOk(checkoutWorkspaceDrawing(path,drawing,"disegnatore"));const auto unsaved=drawing.sheet.title+" modificata";drawing.sheet.title=unsaved;
     clientOk(cancelWorkspaceDrawingCheckout(path,drawing));require(drawing.sheet.title==unsaved,"annullamento check-out conserva modifiche locali");
     const auto makePending=[&](const QString &label){
@@ -76,7 +76,7 @@ void drawingRevisionTests(){
     clientOk(saveDocumentFile(sourcePath,source));clientOk(checkoutWorkspaceDocument(sourcePath,source,"modellatore"));RevisionRecord modelB;clientOk(checkinWorkspaceDocument(sourcePath,source,"B","allungamento",modelB));
     {DrawingWindow historical;clientOk(historical.openRevision(path,first.version));require(historical.editor()->isReadOnly()&&std::abs(historical.editor()->dimensionResult(dimension).value-10)<1e-7,"storico tavola mantiene modello A dopo B");}
     const auto before=drawing.modelDefinitionHash;auto wrong=modelB.version;wrong.documentId=QUuid::createUuid();require(!pinWorkspaceDrawingModel(path,drawing,wrong).isEmpty()&&drawing.modelDefinitionHash==before,"altro modello rifiutato senza mutazioni");
-    auto forged=archived;forged.sheet.drawing.version={QUuid::createUuid(),{}};forged.baseCheckinId={};
+    auto forged=archived;forged.sheet.drawing.version={QUuid::createUuid(),{}};forged.baseCheckinId=QUuid{};
     clientOk(movedStore.registerDocument(forged.sheet.drawing.version.documentId,"incoerente","drawing"));RevisionCheckinRequest forgedRequest;
     clientOk(movedStore.checkout(forged.sheet.drawing.version.documentId,"test",forgedRequest.checkout));forgedRequest.checkinId=QUuid::createUuid();forged.sheet.drawing.version.checkinId=forgedRequest.checkinId;
     forgedRequest.technicalRevision="X";forgedRequest.dependencies={modelB.version};clientOk(encodeDrawingFile(forged,forgedRequest.payload));RevisionRecord forgedRecord;clientOk(movedStore.checkin(forgedRequest,forgedRecord));

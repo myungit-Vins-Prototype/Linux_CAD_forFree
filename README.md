@@ -298,7 +298,8 @@ OpenGL 3.3 Core is the fallback and can also be selected with
 CMake detects bgfx 1.173.9671 and shaderc by default
 (`-DFORGECAD_ENABLE_BGFX=AUTO`). Point `bgfx_DIR` to the SDK CMake package.
 Linux Vulkan also requires Qt 6.12 or later and the SDK patch for importing
-Qt’s Vulkan device. [Backend configuration](README.it.md#renderer-del-viewport)
+Qt’s Vulkan device. On Windows, set `FORGECAD_RENDERER=bgfx-d3d11` to try
+the Direct3D 11 prototype. Windows defaults to OpenGL. [Backend configuration](README.it.md#renderer-del-viewport)
  · [Linux SDK preparation](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
 
 ## Getting the source

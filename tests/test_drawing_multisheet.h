@@ -75,7 +75,7 @@ void drawingPresentationIdentityReview(){
  SketchObject second;second.name="Schizzo visibile";
  source.sketches={first,second};normalizeModelHistory(source);
  const auto hash=[](const DocumentState &d){QByteArray bytes;clientOk(drawingModelDefinitionHash(d,bytes));return bytes;};
- const auto legacyHash=[](DocumentState d){d.version.checkinId={};d.baseCheckinId={};d.orientation={};d.lengthUnit=LengthUnit::Millimeter;
+ const auto legacyHash=[](DocumentState d){d.version.checkinId=QUuid{};d.baseCheckinId=QUuid{};d.orientation={};d.lengthUnit=LengthUnit::Millimeter;
      QByteArray bytes;clientOk(encodeDocument(d,bytes,false));return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);};
  const auto stable=hash(source),legacy=legacyHash(source);
  auto partial=source;partial.extrusions[0].forgeBody.reset();

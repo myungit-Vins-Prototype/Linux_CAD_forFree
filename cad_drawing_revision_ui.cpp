@@ -157,7 +157,7 @@ QString DrawingWindow::useWorkingModel(){
     if(!editor_||!drawing_.sheet.drawing.version.checkinId.isNull())return QStringLiteral("La tavola non e' modificabile.");
     DocumentState source;auto error=loadDocumentFile(sourcePath_,source);if(!error.isEmpty())return error;
     if(source.version.documentId!=drawing_.sheet.drawing.model.documentId||!source.version.checkinId.isNull())return QStringLiteral("Il file sorgente non e' la copia di lavoro del modello della tavola.");
-    auto prepared=drawing_;prepared.sheet.drawing.model=source.version;prepared.modelArchiveId={};prepared.modelArchivePath.clear();
+    auto prepared=drawing_;prepared.sheet.drawing.model=source.version;prepared.modelArchiveId=QUuid{};prepared.modelArchivePath.clear();
     error=drawingModelDefinitionHash(source,prepared.modelDefinitionHash);if(!error.isEmpty())return error;
     return applySource(std::move(prepared),std::move(source));
 }

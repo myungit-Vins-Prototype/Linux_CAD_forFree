@@ -186,6 +186,7 @@ public:
 #include "test_document_lifetime.h"
 #include "test_document_tabs.h"
 #include "test_document_theme_tabs.h"
+#include "test_bgfx_workspace.h"
     static void snapCacheRegressions() {
         using namespace ForgeCad;
         const auto check = [](bool ok, const char *text) { require(ok, text); };
@@ -3147,7 +3148,7 @@ static void solidTrims() {
         require(encodeDocumentDefinition66ForHash(state,legacy).isEmpty() && decodeDocument(legacy,restored).isEmpty()
                 && restored.calculationAccuracy==kLinearResolution,"formato66 usa il default storico");
         auto drawingState=state; drawingState.orientation=AxesOrientation{};
-        drawingState.lengthUnit=LengthUnit::Millimeter; drawingState.version.checkinId={}; drawingState.baseCheckinId={};
+        drawingState.lengthUnit=LengthUnit::Millimeter; drawingState.version.checkinId=QUuid{}; drawingState.baseCheckinId=QUuid{};
         require(encodeDocumentDefinition66ForHash(drawingState,legacy).isEmpty(),"firma66 della tavola");
         const auto legacyHash=QCryptographicHash::hash(legacy,QCryptographicHash::Sha256); bool matches=false;
         require(drawingModelDefinitionMatches(drawingState,legacyHash,matches).isEmpty() && matches,"firma66 delle tavole compatibile");
@@ -3258,7 +3259,7 @@ static void solidTrims() {
             out.writeRawData(rest.constData(),int(rest.size()));
             require(decodeDocument(nativeFixture(payload,version,qCompress(prepared,9)),original).isEmpty(),
                     "lettura dei B-rep Mouse come snapshot immutabile");
-            original.version.checkinId = {};
+            original.version.checkinId = QUuid{};
         }
         require(std::any_of(original.extrusions.cbegin(), original.extrusions.cend(),
                             [](const ExtrusionObject &body) { return bool(body.forgeBody); }), "snapshot Mouse con geometria effettiva");
@@ -6283,7 +6284,7 @@ static void solidTrims() {
     static void draftDocumentCase(const QString &path, const QString &output) {
         using namespace ForgeCad; using namespace ForgeCad::Kernel;
         DocumentState state; require(loadDocumentFile(path,state).isEmpty(), "lettura copia CT0578");
-        state.version.documentId=QUuid::createUuid(); state.baseCheckinId={};
+        state.version.documentId=QUuid::createUuid(); state.baseCheckinId=QUuid{};
         CadViewport view; view.loadDocument(state);
         require(view.extrusions_.size()>30 && view.extrusions_[30].forgeBody, "B30 disponibile");
         const auto source=view.extrusions_[30].forgeBody;
@@ -12691,6 +12692,12 @@ int main(int argc, char **argv) {
     }
     if (app.arguments().contains(QStringLiteral("--document-tabs"))) {
         try { ViewportInteractionTest::documentTabsTests(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
+    const int bgfxReview = app.arguments().indexOf(QStringLiteral("--bgfx-workspace-review"));
+    if (bgfxReview >= 0) {
+        try { ViewportInteractionTest::bgfxWorkspaceReview(app.arguments().value(bgfxReview + 1)); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }

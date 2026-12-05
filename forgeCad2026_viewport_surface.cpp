@@ -139,7 +139,7 @@ void CadViewport::initializeRenderSurface() {
         return host->testAttribute(Qt::WA_TranslucentBackground);
     };
 #ifdef FORGECAD_HAS_BGFX
-    if (request == "bgfx" || request == "bgfx-vulkan" || request == "bgfx-metal") {
+    if (request == "bgfx" || request == "bgfx-vulkan" || request == "bgfx-metal" || request == "bgfx-d3d11") {
         if (request == "bgfx-vulkan" && QGuiApplication::platformName().startsWith(QStringLiteral("wayland")))
             translucentHost();
         auto *surface = ForgeCad::Gui::BgfxViewport::create(request, host, prepare, build, report,

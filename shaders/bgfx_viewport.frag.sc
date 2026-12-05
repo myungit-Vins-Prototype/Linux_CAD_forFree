@@ -28,7 +28,7 @@ void main()
         float phase = dot(reflected.xy, zebra.xy) * zebra.z * 3.14159265;
         float aa = max(fwidth(phase), 0.002);
         float value = mix(0.035, 0.97, smoothstep(-aa, aa, sin(phase)));
-        gl_FragColor = vec4(vec3(value), v_color.a);
+        gl_FragColor = vec4(vec3_splat(value), v_color.a);
         return;
     }
     vec4 specular = u_forgeLighting[1];
