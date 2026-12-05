@@ -73,9 +73,12 @@ int supportedSamples(int requested, int limit) {
 }
 #endif
 
+bool writesColor(Pass pass) {
+    return pass != Pass::DepthOnly && pass != Pass::PreviewDepth && pass != Pass::SectionMask;
+}
+
 std::uint64_t drawState(Pass pass) {
     const bool depthOnly = pass == Pass::DepthOnly || pass == Pass::PreviewDepth;
-    const bool mask = pass == Pass::SectionMask;
     const bool lines = pass == Pass::Guides || pass == Pass::Edges || pass == Pass::PreviewEdges
         || pass == Pass::AnalysisLines || pass == Pass::Overlay;
     const bool depthTest = depthOnly || pass == Pass::Faces || pass == Pass::TransparentFaces
@@ -86,7 +89,7 @@ std::uint64_t drawState(Pass pass) {
     const bool blend = pass == Pass::TransparentFaces || pass == Pass::GuideFaces
         || pass == Pass::PreviewFaces || pass == Pass::PreviewXrayFaces;
     std::uint64_t state = BGFX_STATE_MSAA | BGFX_STATE_FRONT_CCW;
-    if (!depthOnly && !mask) state |= BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
+    if (writesColor(pass)) state |= BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
     if (depthTest) state |= pass == Pass::TransparentFaces ? BGFX_STATE_DEPTH_TEST_EQUAL : BGFX_STATE_DEPTH_TEST_LEQUAL;
     if (depthWrite) state |= BGFX_STATE_WRITE_Z;
     if (blend) state |= BGFX_STATE_BLEND_ALPHA;
@@ -157,17 +160,17 @@ public:
             .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
             .end();
         if (layout_.getStride() != sizeof(Vertex)) return false;
-        const auto vertex = loadBgfxShader("bgfx_viewport.vert");
-        const auto fragment = loadBgfxShader("bgfx_viewport.frag");
-        if (!bgfx::isValid(vertex) || !bgfx::isValid(fragment)) {
-            if (bgfx::isValid(vertex)) bgfx::destroy(vertex);
-            if (bgfx::isValid(fragment)) bgfx::destroy(fragment);
-            return false;
+        program_ = createProgram("bgfx_viewport.vert", "bgfx_viewport.frag");
+        if (!bgfx::isValid(program_)) return false;
+        if (bgfx::getRendererType() == bgfx::RendererType::Vulkan) {
+            // Il driver NVIDIA può arrestarsi compilando lo shader di
+            // illuminazione per una pipeline senza scritture colore.
+            depthProgram_ = createProgram("bgfx_depth.vert", "bgfx_depth.frag");
+            if (!bgfx::isValid(depthProgram_)) return false;
         }
-        program_ = bgfx::createProgram(vertex, fragment, true);
         clip_ = bgfx::createUniform("u_forgeClip", bgfx::UniformType::Vec4);
         lighting_ = bgfx::createUniform("u_forgeLighting", bgfx::UniformType::Vec4, 11);
-        return bgfx::isValid(program_) && bgfx::isValid(clip_) && bgfx::isValid(lighting_);
+        return bgfx::isValid(clip_) && bgfx::isValid(lighting_);
     }
 
     std::uint64_t meshBytes() const {
@@ -186,8 +189,9 @@ public:
         if (bgfx::isValid(lighting_)) bgfx::destroy(lighting_);
         if (bgfx::isValid(clip_)) bgfx::destroy(clip_);
         if (bgfx::isValid(program_)) bgfx::destroy(program_);
+        if (bgfx::isValid(depthProgram_)) bgfx::destroy(depthProgram_);
         lighting_ = clip_ = BGFX_INVALID_HANDLE;
-        program_ = BGFX_INVALID_HANDLE;
+        program_ = depthProgram_ = BGFX_INVALID_HANDLE;
         serial_ = 0;
     }
 
@@ -229,8 +233,8 @@ public:
         std::copy(frame.lighting.positions.begin(), frame.lighting.positions.end(), lighting.begin() + 2);
         std::copy(frame.lighting.colors.begin(), frame.lighting.colors.end(), lighting.begin() + 6);
         lighting[10] = frame.lighting.zebraDirectionFrequency;
-        // La vista è sequenziale e usa lo stesso shader per tutte le passate.
-        // I valori del primo draw restano validi anche per quelli successivi.
+        // La vista è sequenziale. I valori dei parametri restano disponibili
+        // anche quando una passata successiva cambia programma.
         bgfx::setUniform(clip_, &frame.clipPlane);
         bgfx::setUniform(lighting_, lighting.data(), std::uint16_t(lighting.size()));
         const auto submit = [&](Pass pass, std::uint32_t vertices) {
@@ -242,7 +246,8 @@ public:
                 bgfx::setStencil(BGFX_STENCIL_FUNC_REF(1) | BGFX_STENCIL_FUNC_RMASK(1)
                                  | BGFX_STENCIL_TEST_EQUAL | BGFX_STENCIL_OP_FAIL_S_KEEP
                                  | BGFX_STENCIL_OP_FAIL_Z_ZERO | BGFX_STENCIL_OP_PASS_Z_ZERO);
-            bgfx::submit(viewId, program_);
+            const auto program = !writesColor(pass) && bgfx::isValid(depthProgram_) ? depthProgram_ : program_;
+            bgfx::submit(viewId, program);
             if (metrics) {
                 ++metrics->drawCalls;
                 if (pass == Pass::Faces || pass == Pass::TransparentFaces)
@@ -292,6 +297,16 @@ public:
     }
 
 private:
+    static bgfx::ProgramHandle createProgram(const char *vertexName, const char *fragmentName) {
+        const auto vertex = loadBgfxShader(vertexName);
+        const auto fragment = loadBgfxShader(fragmentName);
+        if (bgfx::isValid(vertex) && bgfx::isValid(fragment))
+            return bgfx::createProgram(vertex, fragment, true);
+        if (bgfx::isValid(vertex)) bgfx::destroy(vertex);
+        if (bgfx::isValid(fragment)) bgfx::destroy(fragment);
+        return BGFX_INVALID_HANDLE;
+    }
+
     struct Buffer {
         RhiViewportFrame::Geometry geometry;
         bgfx::VertexBufferHandle buffer;
@@ -326,6 +341,7 @@ private:
 
     bgfx::VertexLayout layout_;
     bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
+    bgfx::ProgramHandle depthProgram_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle clip_ = BGFX_INVALID_HANDLE, lighting_ = BGFX_INVALID_HANDLE;
     std::unordered_map<RhiViewportFrame::GeometryKey, Buffer, RhiViewportFrame::GeometryHash> cache_;
     std::array<std::vector<const Buffer *>, std::size_t(Pass::Count)> drawBuffers_;

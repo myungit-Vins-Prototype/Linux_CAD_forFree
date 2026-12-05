@@ -72,7 +72,8 @@ public:
 
 class FunctionDialogPanel : public QDialog {
 public:
-    explicit FunctionDialogPanel(QWidget *parent = nullptr, bool exclusive = true);
+    explicit FunctionDialogPanel(QWidget *parent = nullptr, bool exclusive = true,
+                                 const QString &dockSettingsKey = QStringLiteral("view/functionPanel"));
     ~FunctionDialogPanel() override;
     // FloatingPanel ha una barra del titolo propria.
     void setHeaderVisible(bool visible);
@@ -91,7 +92,7 @@ public:
     void placeAtLeft();
     // Il ribbon riserva la fascia superiore; ogni pannello usa lo stesso rettangolo.
     static void setViewportTopInset(QWidget *viewport, int top);
-    // Preferenza condivisa per i pannelli aperti successivamente: 0 libero, 1 sinistra, 2 destra.
+    // Preferenza di aggancio: 0 libero, 1 sinistra, 2 destra.
     int dockSide() const { return dockSide_; }
     bool fullHeight() const { return fullHeight_; }
     void setDockSide(int side);
@@ -116,23 +117,28 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
+    virtual QRect initialPanelGeometry() const { return {}; }
+    virtual void storeManualSize();
+    QSize preferredPanelSize() const { return preferredPanelSize_; }
 private:
     QString sizeIdentity_;
     QStringList legacySizeNames_;
+    const QString dockSettingsKey_;
     QSize preferredPanelSize_;
     QSize preferredMinimumSize_;
     bool exclusive_ = true;
     std::unique_ptr<WindowLock> windowLock_;
     static QWidget *overlayParent(QWidget *requested);
     QRect availableViewportRect() const;
+    void restoreDockPreferences();
     void applyDockLayout();
+    QPoint avoidFloatingPanel(const QRect &available, const QRect &target);
     void updateRoundedMask();
     static QColor readableText(const QColor &background);
     void applyTransparentStyle();
     QSize naturalPanelSize();
     QSize maximumPanelSize() const;
     void initializePanelSize();
-    void storeManualSize();
     void focusFirstEditor();
     void locateViewport();
     void scheduleBackdropCapture(int delay);
@@ -152,8 +158,10 @@ private:
     quint64 capturedFrameSerial_ = std::numeric_limits<quint64>::max();
     QFormLayout *form_ = nullptr;
     QSizeGrip *resizeGrip_ = nullptr;
-    static constexpr int kHeaderHeight = 36;
+    static constexpr int kHeaderHeight = 30;
     QToolButton *headerClose_ = nullptr, *headerDock_ = nullptr;
+    QPointer<FunctionDialogPanel> floatingPanel_;
+    bool floatingPanelHidden_ = false, restorePreferredSize_ = false;
     int dockSide_ = 0;
     bool fullHeight_ = false, applyingDock_ = false, movedPanel_ = false;
     QPoint moveStartGlobal_;
@@ -358,18 +366,17 @@ public:
     QWidget *content() const;
 
 protected:
-    void showEvent(QShowEvent *event) override;
-    void resizeEvent(QResizeEvent *event) override;
+    QRect initialPanelGeometry() const override;
+    void storeManualSize() override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void keepInside();
     void store();
 
     QString settingsKey_;
     QSize defaultSize_;
     QWidget *header_ = nullptr, *content_ = nullptr;
-    bool draggingHeader_ = false, placed_ = false;
+    bool draggingHeader_ = false;
 };
 
 // In una lista: il tasto Canc va alla lista (elimina gli elementi scelti) e

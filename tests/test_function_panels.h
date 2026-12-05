@@ -172,6 +172,34 @@ static void functionPanelsReview() {
     const auto preferred=embedded.size();window.resize(520,400);QApplication::processEvents();
     require(embedded.size().width()<preferred.width()&&settings.value(thirdKey).toSize()==QSize(600,440),"viewport piccolo non sovrascrive dimensione preferita");
     window.resize(960,720);QApplication::processEvents();require(embedded.size()==preferred,"ritorno alla dimensione preferita quando il viewport cresce");embedded.hide();
+    {
+        const QString constraintKey = QStringLiteral("view/") + token + "-constraints";
+        const QString commandKey = QStringLiteral("view/") + token + "-command";
+        const QRect savedConstraints(600, 150, 320, 420);
+        cleanup.keys.append({constraintKey, constraintKey + "DockSide", constraintKey + "FullHeight",
+                            commandKey + "DockSide", commandKey + "FullHeight"});
+        settings.setValue(constraintKey, savedConstraints);
+        settings.setValue(commandKey + "DockSide", 2);
+        settings.setValue(commandKey + "FullHeight", true);
+        FloatingPanel constraints(&viewport, QStringLiteral("Vincoli"), constraintKey, {320, 420});
+        constraints.show();
+        FunctionDialogPanel command(&viewport, true, commandKey);
+        command.createScrollableForm()->addRow(new QLineEdit(&command));
+        command.show();
+        QApplication::processEvents();
+        require(command.dockSide() == 2 && command.fullHeight() && constraints.dockSide() == 0 && !constraints.fullHeight(),
+                "aggancio e altezza del pannello Vincoli separati da quelli del comando");
+        require(constraints.geometry() == savedConstraints && !command.geometry().intersects(constraints.geometry()),
+                "comando riposizionato accanto ai Vincoli con aggancio destro coincidente");
+        command.hide();
+        constraints.setDockSide(1);
+        constraints.setFullHeight(true);
+        require(settings.value(constraintKey + "DockSide").toInt() == 1
+                && settings.value(constraintKey + "FullHeight").toBool()
+                && settings.value(constraintKey).toRect() == savedConstraints
+                && settings.value(commandKey + "DockSide").toInt() == 2,
+                "spostamento e altezza piena dei Vincoli scrivono soltanto le proprie preferenze");
+    }
     // Estensione e poli richiedono una superficie valida prima di mostrare il pannello.
     DocumentState document;
     ExtrusionObject source;

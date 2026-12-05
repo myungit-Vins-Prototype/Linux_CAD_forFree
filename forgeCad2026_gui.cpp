@@ -3163,14 +3163,36 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     // Finestra fluttuante dei vincoli: quelli possibili per le entita' scelte
     // (clic = vincolo) e l'elenco dei vincoli dello schizzo o della selezione.
     // Pannello dentro la finestra: ricorda posizione e dimensione (FloatingPanel).
-    auto *constraintPanel = new FloatingPanel(this, QStringLiteral("Vincoli"), QStringLiteral("view/constraintPanel"), QSize(380, 520));
-    auto *panelLayout = new QVBoxLayout(constraintPanel->content());
+    const QString constraintPanelKey = QStringLiteral("view/constraintPanel");
+    const QSize compactConstraintSize(320, 420);
+    QSettings constraintSettings;
+    QRect constraintGeometry = constraintSettings.value(constraintPanelKey).toRect();
+    // Le versioni precedenti salvavano anche la dimensione iniziale.
+    if (constraintGeometry.size() == QSize(380, 520)) {
+        constraintGeometry.setSize(compactConstraintSize);
+        constraintSettings.setValue(constraintPanelKey, constraintGeometry);
+    }
+    auto *constraintPanel = new FloatingPanel(this, QStringLiteral("Vincoli"), constraintPanelKey, compactConstraintSize);
+    auto *constraintScroll = new QScrollArea(constraintPanel->content());
+    constraintScroll->setObjectName(QStringLiteral("functionDialogScroll"));
+    constraintScroll->setFrameShape(QFrame::NoFrame);
+    constraintScroll->setWidgetResizable(true);
+    auto *scrollLayout = new QVBoxLayout(constraintPanel->content());
+    scrollLayout->setContentsMargins(1, 0, 1, 0);
+    scrollLayout->addWidget(constraintScroll);
+    auto *constraintContents = new QWidget(constraintScroll);
+    constraintContents->setObjectName(QStringLiteral("functionDialogContents"));
+    constraintScroll->setWidget(constraintContents);
+    auto *panelLayout = new QVBoxLayout(constraintContents);
+    panelLayout->setContentsMargins(9, 3, 9, 0);
+    panelLayout->setSpacing(5);
     auto *selectionLabel = new QLabel(constraintPanel);
     selectionLabel->setWordWrap(true);
     panelLayout->addWidget(selectionLabel);
     auto *addBox = new QWidget(constraintPanel);
     auto *addLayout = new QGridLayout(addBox);
     addLayout->setContentsMargins(0, 0, 0, 0);
+    addLayout->setSpacing(4);
     panelLayout->addWidget(addBox);
     auto *panelError = new QLabel(constraintPanel);
     panelError->setWordWrap(true);
@@ -3180,10 +3202,13 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     auto *onlySelection = new QCheckBox(QStringLiteral("Solo i vincoli delle entita' scelte"), constraintPanel);
     panelLayout->addWidget(onlySelection);
     auto *constraintList = new QListWidget(constraintPanel);
+    constraintList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    constraintList->setMinimumHeight(64);
     constraintList->setSelectionMode(QAbstractItemView::ExtendedSelection);
     constraintList->setToolTip(QStringLiteral("Selezione = vincolo evidenziato nella vista; doppio clic su una quota = valore; Canc = elimina"));
     panelLayout->addWidget(constraintList, 1);
     auto *panelButtons = new QHBoxLayout;
+    panelButtons->setSpacing(5);
     auto *editValue = new QPushButton(QStringLiteral("Valore..."), constraintPanel);
     auto *removeConstraint = new QPushButton(QStringLiteral("Elimina"), constraintPanel);
     panelButtons->addWidget(editValue);

@@ -324,15 +324,15 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
     dialog.setObjectName(QStringLiteral("loftDialog"));
     dialog.setWindowTitle(title);
-    dialog.setMinimumSize(420, 360);
-    dialog.setProperty("functionPanelPreferredWidth",440);
+    dialog.setMinimumSize(350, 300);
+    dialog.setProperty("functionPanelPreferredWidth",380);
     dialog.setSizeGripEnabled(false);
     dialog.setWindowFlag(Qt::MSWindowsFixedSizeDialogHint, false);
     auto *form = dialog.createScrollableForm();
     auto *dialogLayout = static_cast<QVBoxLayout *>(dialog.layout());
     auto *scroll = dialog.findChild<QScrollArea *>(QStringLiteral("functionDialogScroll"));
     auto *list = new QListWidget(&dialog);
-    list->setMinimumHeight(160);
+    list->setMinimumHeight(120);
     list->setObjectName(QStringLiteral("loftSections"));
     QVector<GeometryRef> sectionRefs = initial.loftSections;
     QVector<GeometryRef> edgeGuides = initial.loftEdgeGuides;

@@ -2807,3 +2807,25 @@ il pulsante **Simmetrico** nel pannello Vincoli ha allineato una coppia
 inizialmente asimmetrica sullo stesso piano, con errore inferiore a
 1 µm. In entrambi i casi sono stati ricontrollati la geometria e il
 riferimento associativo uscendo e rientrando nello schizzo.
+
+### Anteprime di Estrusione e Rivoluzione durante il ridimensionamento
+
+Su Wayland, la Quadro RTX 3000 con driver NVIDIA 620.85.02 andava in crash
+nella compilazione della prima pipeline di profondità dell’anteprima.
+La traccia di `vkCreateGraphicsPipelines` mostra la maschera colore azzerata
+e la scrittura della profondità attiva. Il caso si riproduce invocando
+l’anteprima sul viewport anche senza aprire il pannello funzione.
+
+bgfx/Vulkan usa ora shader SPIR-V dedicati per le passate di profondità
+e stencil. Queste passate applicano la proiezione e il ritaglio della
+scena e lasciano le scritture colore disattivate. Il programma di
+illuminazione, la composizione del vetro e i widget dei pannelli conservano
+la configurazione precedente.
+
+Con MSAA 8× effettivo, i comandi Estrusione e Rivoluzione avviati dallo
+schizzo hanno mantenuto la stessa anteprima GPU durante otto
+ridimensionamenti ciascuno. Vincoli è rimasto a fianco del comando quando
+c’era spazio ed è riapparso allargando la finestra. Entrambe le conferme
+hanno creato il solido B-rep. La validazione Khronos delle API e della
+sincronizzazione ha segnalato zero errori. La verifica sui pixel ha
+confermato ritaglio, occlusione e attivazione della campitura di sezione. I CTest dei pannelli e della selezione dei raccordi sono passati.

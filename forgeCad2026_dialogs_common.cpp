@@ -311,8 +311,9 @@ QColor functionPanelColor(const QWidget *owner) {
 }
 }
 
-FunctionDialogPanel::FunctionDialogPanel(QWidget *parent , bool exclusive )
-        : QDialog(overlayParent(parent)), exclusive_(exclusive), panelColor_(ForgeCad::uiGlassPalette(parent).color(QPalette::Window)), captureTimer_(this) {
+FunctionDialogPanel::FunctionDialogPanel(QWidget *parent, bool exclusive, const QString &dockSettingsKey)
+        : QDialog(overlayParent(parent)), dockSettingsKey_(dockSettingsKey), exclusive_(exclusive),
+          panelColor_(ForgeCad::uiGlassPalette(parent).color(QPalette::Window)), captureTimer_(this) {
     setAttribute(Qt::WA_NoMousePropagation);
     embedded_ = dynamic_cast<CadViewport *>(parentWidget()) != nullptr;
     if (embedded_) {
@@ -326,10 +327,15 @@ FunctionDialogPanel::FunctionDialogPanel(QWidget *parent , bool exclusive )
     setAutoFillBackground(false);
     setSizeGripEnabled(false);
     setWindowFlag(Qt::MSWindowsFixedSizeDialogHint, false);
-    setMinimumSize(400, 280);
+    setMinimumSize(320, 236);
+    QFont compactFont = font();
+    if (compactFont.pointSizeF() > 9.0)
+        compactFont.setPointSizeF(qMax(9.0, compactFont.pointSizeF() - 1.0));
+    else if (compactFont.pixelSize() > 12)
+        compactFont.setPixelSize(compactFont.pixelSize() - 1);
+    setFont(compactFont);
+    restoreDockPreferences();
     QSettings settings;
-    dockSide_ = qBound(0, settings.value(QStringLiteral("view/functionPanelDockSide"), 0).toInt(), 2);
-    fullHeight_ = settings.value(QStringLiteral("view/functionPanelFullHeight"), false).toBool();
     if (!settings.contains(QStringLiteral("view/functionPanelOpacity")))
         settings.setValue(QStringLiteral("view/functionPanelOpacity"), settings.value(QStringLiteral("loft/dialogOpacity"), 88));
     opacity_ = qBound(25, settings.value(QStringLiteral("view/functionPanelOpacity"),
@@ -338,7 +344,7 @@ FunctionDialogPanel::FunctionDialogPanel(QWidget *parent , bool exclusive )
     cornerRadius_ = qBound(0, settings.value(QStringLiteral("view/functionPanelCornerRadius"), 10).toInt(), 40);
     resizeGrip_ = new PanelResizeGrip(this);
     resizeGrip_->setObjectName(QStringLiteral("functionPanelResizeGrip"));
-    resizeGrip_->setFixedSize(22, 22);
+    resizeGrip_->setFixedSize(18, 18);
     resizeGrip_->setToolTip(QStringLiteral("Trascina per ridimensionare il pannello"));
     resizeGrip_->installEventFilter(this);
     // Barra d'intestazione con il nome del comando (windowTitle), disegnata
@@ -351,7 +357,7 @@ FunctionDialogPanel::FunctionDialogPanel(QWidget *parent , bool exclusive )
     headerClose_->setCursor(Qt::ArrowCursor);
     headerClose_->setFocusPolicy(Qt::NoFocus);
     headerClose_->setToolTip(QStringLiteral("Chiudi (Esc)"));
-    headerClose_->setFixedSize(24, 24);
+    headerClose_->setFixedSize(22, 22);
     QFont closeFont = headerClose_->font(); closeFont.setPixelSize(18); headerClose_->setFont(closeFont);
     connect(headerClose_, &QToolButton::clicked, this, &QDialog::reject);
     headerDock_ = createDockButton(this);
@@ -376,16 +382,15 @@ void FunctionDialogPanel::setHeaderVisible(bool visible) {
 QFormLayout *FunctionDialogPanel::createScrollableForm() {
     if (form_) return form_;
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(20, 0, 20, 16);
-    root->setSpacing(13);
+    root->setContentsMargins(12, 0, 12, 12);
+    root->setSpacing(7);
     auto *tabs = new QTabWidget(this);
     tabs->setObjectName(QStringLiteral("functionPanelTabs"));
     tabs->setDocumentMode(true);
-    tabs->setIconSize(QSize(21, 21));
+    tabs->setIconSize(QSize(17, 17));
     auto *page = new QWidget(tabs);
     auto *pageLayout = new QVBoxLayout(page);
-    pageLayout->setContentsMargins(0, 15, 0, 0);
-    pageLayout->setSpacing(12);
+    pageLayout->setContentsMargins(0, 7, 0, 0);
     auto *scroll = new QScrollArea(page);
     scroll->setObjectName(QStringLiteral("functionDialogScroll"));
     scroll->setWidgetResizable(true);
@@ -400,8 +405,8 @@ QFormLayout *FunctionDialogPanel::createScrollableForm() {
     scroll->viewport()->setAutoFillBackground(false);
     form_ = new QFormLayout(contents);
     form_->setContentsMargins(0, 0, 0, 0);
-    form_->setHorizontalSpacing(10);
-    form_->setVerticalSpacing(10);
+    form_->setHorizontalSpacing(7);
+    form_->setVerticalSpacing(6);
     form_->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form_->setFormAlignment(Qt::AlignTop);
     form_->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
@@ -429,7 +434,7 @@ QToolButton *FunctionDialogPanel::createDockButton(QWidget *parent) {
     auto *button = new QToolButton(parent);
     button->setObjectName(QStringLiteral("functionPanelDockMenu"));
     button->setText(QStringLiteral("⋮"));
-    button->setFixedSize(24, 24);
+    button->setFixedSize(22, 22);
     button->setAutoRaise(true);
     button->setFocusPolicy(Qt::NoFocus);
     button->setToolTip(QStringLiteral("Aggancio e altezza del pannello"));
@@ -455,9 +460,15 @@ QToolButton *FunctionDialogPanel::createDockButton(QWidget *parent) {
     return button;
 }
 
+void FunctionDialogPanel::restoreDockPreferences() {
+    QSettings settings;
+    dockSide_ = qBound(0, settings.value(dockSettingsKey_ + QStringLiteral("DockSide"), 0).toInt(), 2);
+    fullHeight_ = settings.value(dockSettingsKey_ + QStringLiteral("FullHeight"), false).toBool();
+}
+
 void FunctionDialogPanel::setDockSide(int side) {
     dockSide_ = qBound(0, side, 2);
-    QSettings().setValue(QStringLiteral("view/functionPanelDockSide"), dockSide_);
+    QSettings().setValue(dockSettingsKey_ + QStringLiteral("DockSide"), dockSide_);
     applyDockLayout();
 }
 
@@ -465,7 +476,7 @@ void FunctionDialogPanel::setFullHeight(bool enabled) {
     if (fullHeight_ == enabled) return;
     if (enabled && !preferredPanelSize_.isValid()) preferredPanelSize_ = size();
     fullHeight_ = enabled;
-    QSettings().setValue(QStringLiteral("view/functionPanelFullHeight"), enabled);
+    QSettings().setValue(dockSettingsKey_ + QStringLiteral("FullHeight"), enabled);
     if (!enabled && preferredPanelSize_.isValid()) resize(preferredPanelSize_.boundedTo(maximumPanelSize()));
     applyDockLayout();
 }
@@ -495,8 +506,36 @@ void FunctionDialogPanel::applyDockLayout() {
     const int px = dockSide_ == 1 ? available.left() : dockSide_ == 2 ? right
                                                                                : qBound(available.left(), x(), right);
     const int py = fullHeight_ ? available.top() : qBound(available.top(), y(), bottom);
-    if (pos() != QPoint(px, py)) move(px, py);
+    const QPoint position = avoidFloatingPanel(available, QRect(QPoint(px, py), size()));
+    if (pos() != position) move(position);
     applyingDock_ = false;
+}
+
+QPoint FunctionDialogPanel::avoidFloatingPanel(const QRect &available, const QRect &target) {
+    if (!floatingPanel_ || dragging_) return target.topLeft();
+    floatingPanel_->applyDockLayout();
+    const QRect obstacle = floatingPanel_->geometry().adjusted(-8, -8, 8, 8);
+    const QList<QPoint> alternatives{
+        target.topLeft(), QPoint(available.left(), target.top()),
+        QPoint(available.right() - width() + 1, target.top()), QPoint(target.left(), obstacle.top() - height()),
+        QPoint(target.left(), obstacle.bottom() + 1)
+    };
+    for (const QPoint &position : alternatives) {
+        const QRect candidate(position, target.size());
+        if (!available.contains(candidate) || candidate.intersects(obstacle)) continue;
+        if (floatingPanelHidden_) {
+            floatingPanelHidden_ = false;
+            floatingPanel_->show();
+        }
+        return position;
+    }
+    // Con poco spazio il comando resta interamente accessibile. I Vincoli
+    // riappaiono appena c'è posto o alla chiusura del comando.
+    if (floatingPanel_->isVisible()) {
+        floatingPanelHidden_ = true;
+        floatingPanel_->hide();
+    }
+    return target.topLeft();
 }
 
 void FunctionDialogPanel::beginEmbeddedMove(const QPoint &globalPosition) {
@@ -625,9 +664,16 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
         }
     }
     movePreviewMessageToFooter(*this, form_);
-    dockSide_ = qBound(0, QSettings().value(QStringLiteral("view/functionPanelDockSide"), 0).toInt(), 2);
-    fullHeight_ = QSettings().value(QStringLiteral("view/functionPanelFullHeight"), false).toBool();
+    restoreDockPreferences();
     initializePanelSize();
+    if (exclusive_ && viewport_) {
+        for (auto *dialog : viewport_->findChildren<QDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (dialog->isVisible() && dynamic_cast<FloatingPanel *>(dialog)) {
+                floatingPanel_ = static_cast<FloatingPanel *>(dialog);
+                break;
+            }
+        }
+    }
     if (embedded_ && !placed_) placeAtLeft();
     applyDockLayout();
     raise();
@@ -639,6 +685,10 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
 void FunctionDialogPanel::hideEvent(QHideEvent *event) {
     if (viewport_) viewport_->removeGlassPanel(reinterpret_cast<quintptr>(this));
     windowLock_.reset();
+    if (floatingPanelHidden_ && floatingPanel_ && viewport_ && viewport_->sketchModeActive())
+        floatingPanel_->show();
+    floatingPanelHidden_ = false;
+    floatingPanel_.clear();
     QDialog::hideEvent(event);
 }
 
@@ -674,7 +724,7 @@ void FunctionDialogPanel::resizeEvent(QResizeEvent *event) {
         headerClose_->move(width() - headerClose_->width() - 10, (kHeaderHeight - headerClose_->height()) / 2);
         headerClose_->raise();
     }
-    if (headerDock_) { headerDock_->move(width()-64, (kHeaderHeight-24)/2); headerDock_->raise(); }
+    if (headerDock_) { headerDock_->move(width()-56, (kHeaderHeight-headerDock_->height())/2); headerDock_->raise(); }
     updateRoundedMask();
     syncGpuGlass();
     scheduleBackdropCapture(0);
@@ -701,13 +751,13 @@ void FunctionDialogPanel::paintEvent(QPaintEvent *event) {
         painter.fillRect(header,headerColor);
         painter.fillRect(QRect(18, kHeaderHeight - 1, qMax(0, width() - 36), 1), palette().color(QPalette::Mid));
         QFont font = this->font();
-        font.setPixelSize(17);
+        font.setPixelSize(15);
         font.setWeight(QFont::DemiBold);
         painter.setFont(font);
         painter.setPen(readableText(panelColor_));
         const int right = headerDock_ && headerDock_->isVisible() ? headerDock_->x() - 6
             : headerClose_ && headerClose_->isVisible() ? headerClose_->x() - 6 : width() - 10;
-        const QRect text(20, 0, qMax(0, right - 20), kHeaderHeight - 2);
+        const QRect text(12, 0, qMax(0, right - 12), kHeaderHeight - 2);
         painter.drawText(text, Qt::AlignVCenter | Qt::AlignLeft,
                          QFontMetrics(font).elidedText(windowTitle(), Qt::ElideRight, text.width()));
     }
@@ -769,8 +819,8 @@ bool FunctionDialogPanel::eventFilter(QObject *watched, QEvent *event) {
         && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName() == "functionPanelTopInset";
     if (embedded_ && watched == parentWidget() && panelSizeInitialized_
         && (event->type() == QEvent::Resize || insetChanged)) {
-        applyDockLayout();
-        if (!sizeIdentity_.isEmpty() && preferredPanelSize_.isValid() && !resizing_) resize(preferredPanelSize_.boundedTo(maximumPanelSize()));
+        if (restorePreferredSize_ && preferredPanelSize_.isValid() && !resizing_)
+            resize(preferredPanelSize_.boundedTo(maximumPanelSize()));
         keepInsideViewport();
     }
     return QDialog::eventFilter(watched, event);
@@ -823,22 +873,22 @@ void FunctionDialogPanel::applyTransparentStyle() {
         QDialog#functionDialogPanel, QLabel, QRadioButton, QToolButton { color: %1; }
         QAbstractSpinBox, QLineEdit { background: %4; color: %2; }
         QPushButton { background: transparent; color: %2; }
-        QAbstractSpinBox, QComboBox { min-height: 27px; }
-        QPushButton { min-height: 29px; }
+        QAbstractSpinBox, QComboBox { min-height: 20px; }
+        QPushButton { min-height: 20px; }
         QAbstractSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled, QPushButton:disabled,
         QToolButton:disabled, QCheckBox:disabled, QRadioButton:disabled { color: %11; }
         QPlainTextEdit { background: transparent; color: %1; border: none; }
         QPlainTextEdit#functionPreviewMessage, QLabel[functionHint="true"] { color: %3; font-size: 11px; }
         QComboBox { background: %4; color: %2; border: 1px solid %5; padding: 2px 22px 2px 5px; }
         QComboBox QAbstractItemView { background: %4; color: %2; border: 1px solid %5; outline: 0; }
-        QComboBox QAbstractItemView::item { min-height: 24px; padding: 2px 5px; }
+        QComboBox QAbstractItemView::item { min-height: 21px; padding: 2px 5px; }
         QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected { background: %6; color: %7; }
         QAbstractItemView { color: %2; selection-background-color: %6; selection-color: %7; }
         QListWidget, QTreeWidget { background: %4; border: 1px solid %5; border-radius: 5px; }
         QTableWidget { background: %4; alternate-background-color: %8; gridline-color: %5; }
         QHeaderView::section { background: %9; color: %2; border: 0; padding: 7px; }
         QTableCornerButton::section { background: %9; border: 0; }
-        QTabBar::tab { padding: 10px 8px; color: %3; border-bottom: 2px solid transparent; }
+        QTabBar::tab { padding: 6px 7px; color: %3; border-bottom: 2px solid transparent; }
         QTabBar::tab:selected { color: %7; background: %9; border-bottom: 2px solid %10; }
         QTabBar::tab:hover:!selected { background: %8; }
         QTabWidget::pane { border: 0; background: transparent; }
@@ -889,7 +939,8 @@ QSize FunctionDialogPanel::naturalPanelSize() {
     QSize preferred = (layout() ? layout()->sizeHint() + QSize(margins.left() + margins.right(), margins.top() + margins.bottom()) : sizeHint())
         .expandedTo(minimumSize());
     const int preferredWidth = property("functionPanelPreferredWidth").toInt();
-    if (preferredWidth > 0) preferred.setWidth(qMax(minimumWidth(),preferredWidth));
+    if (preferredWidth > 0) preferred.setWidth(qMax(minimumWidth(), preferredWidth));
+    else if (form_) preferred.setWidth(qBound(minimumWidth(), preferred.width(), qMax(minimumWidth(), 380)));
     return preferred;
 }
 
@@ -921,6 +972,13 @@ void FunctionDialogPanel::initializePanelSize() {
             migrated = value;
         }
         if (migrated.isValid() && !conflict) { stored = migrated; settings.setValue(key, stored); }
+    }
+    const QRect initial = initialPanelGeometry();
+    restorePreferredSize_ = initial.isValid() || !key.isEmpty();
+    if (initial.isValid()) {
+        stored = initial.size();
+        move(initial.topLeft());
+        placed_ = true;
     }
     preferredPanelSize_ = (stored.isValid() ? stored : naturalPanelSize()).expandedTo(minimumSize());
     resize(preferredPanelSize_.boundedTo(maximumPanelSize()));
@@ -1920,26 +1978,28 @@ void CurvePicker::install() {
 }
 
 FloatingPanel::FloatingPanel(QWidget *window, const QString &title, const QString &settingsKey, const QSize &defaultSize)
-        : FunctionDialogPanel(window, false), settingsKey_(settingsKey), defaultSize_(defaultSize) {
+        : FunctionDialogPanel(window, false, settingsKey), settingsKey_(settingsKey), defaultSize_(defaultSize) {
     setHeaderVisible(false);
     auto *outer = new QVBoxLayout(this);
     // Area libera per la maniglia anche con il raggio massimo degli angoli.
-    outer->setContentsMargins(1, 1, 1, 36);
+    outer->setContentsMargins(1, 1, 1, 24);
     outer->setSpacing(0);
     header_ = new QWidget(this);
     header_->setObjectName(QStringLiteral("floatingPanelHeader"));
     header_->setCursor(Qt::SizeAllCursor);
-    header_->setMinimumHeight(36);
+    header_->setMinimumHeight(30);
     auto *headerLayout = new QHBoxLayout(header_);
-    headerLayout->setContentsMargins(12, 3, 8, 3);
+    headerLayout->setContentsMargins(10, 2, 6, 2);
+    headerLayout->setSpacing(3);
     auto *label = new QLabel(QStringLiteral("<b>%1</b>").arg(title.toHtmlEscaped()), header_);
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    QFont heading = label->font(); heading.setPixelSize(17);
+    QFont heading = label->font(); heading.setPixelSize(15);
     label->setFont(heading);
     headerLayout->addWidget(label, 1);
     headerLayout->addWidget(createDockButton(header_));
     auto *close = new QToolButton(header_);
     close->setText(QStringLiteral("\u2715"));
+    close->setFixedSize(22, 22);
     close->setAutoRaise(true);
     close->setCursor(Qt::ArrowCursor);
     close->setToolTip(QStringLiteral("Chiudi"));
@@ -1954,25 +2014,15 @@ FloatingPanel::FloatingPanel(QWidget *window, const QString &title, const QStrin
 
 QWidget *FloatingPanel::content() const { return content_; }
 
-void FloatingPanel::showEvent(QShowEvent *event) {
-    FunctionDialogPanel::showEvent(event);
-    if (!placed_) {
-        placed_ = true;
-        const QRect stored = QSettings().value(settingsKey_).toRect();
-        if (stored.isValid()) setGeometry(stored);
-        else {
-            resize(defaultSize_);
-            // La prima volta in alto a destra nella finestra, sotto le barre.
-            move(qMax(0, parentWidget()->width() - width() - 24), 90);
-        }
-    }
-    keepInside();
-    raise();
+QRect FloatingPanel::initialPanelGeometry() const {
+    const QRect stored = QSettings().value(settingsKey_).toRect();
+    if (stored.isValid()) return stored;
+    return QRect(QPoint(qMax(0, parentWidget()->width() - defaultSize_.width() - 16), 90), defaultSize_);
 }
 
-void FloatingPanel::resizeEvent(QResizeEvent *event) {
-    FunctionDialogPanel::resizeEvent(event);
-    if (placed_ && isVisible()) store();
+void FloatingPanel::storeManualSize() {
+    FunctionDialogPanel::storeManualSize();
+    store();
 }
 
 bool FloatingPanel::eventFilter(QObject *watched, QEvent *event) {
@@ -1986,7 +2036,6 @@ bool FloatingPanel::eventFilter(QObject *watched, QEvent *event) {
             }
         } else if (event->type() == QEvent::MouseMove && draggingHeader_) {
             updateEmbeddedMove(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
-            keepInside();
             return true;
         } else if (event->type() == QEvent::MouseButtonRelease && draggingHeader_) {
             endEmbeddedMove();
@@ -1998,16 +2047,7 @@ bool FloatingPanel::eventFilter(QObject *watched, QEvent *event) {
     return FunctionDialogPanel::eventFilter(watched, event);
 }
 
-void FloatingPanel::keepInside() {
-    const QRect area = parentWidget()->rect();
-    QSize size = this->size().boundedTo(area.size());
-    size = size.expandedTo(minimumSizeHint().boundedTo(area.size()));
-    if (size != this->size()) resize(size);
-    move(qBound(0, x(), qMax(0, area.width() - width())), qBound(0, y(), qMax(0, area.height() - header_->height())));
-    keepInsideViewport();
-}
-
-void FloatingPanel::store() { QSettings().setValue(settingsKey_, geometry()); }
+void FloatingPanel::store() { QSettings().setValue(settingsKey_, QRect(pos(), preferredPanelSize())); }
 
 DeleteKeyFilter::DeleteKeyFilter(QObject *parent, std::function<void()> action) : QObject(parent), action_(std::move(action)) {}
 

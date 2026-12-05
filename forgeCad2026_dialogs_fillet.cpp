@@ -223,15 +223,15 @@ BlendDialogResult filletDialog(
   dialog.setSizeIdentity(QStringLiteral("fillet"));
   dialog.setWindowTitle(title);
   ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
-  dialog.setMinimumSize(400, 400);
-  dialog.resize(560, 915);
+  dialog.setMinimumSize(350, 300);
+  dialog.setProperty("functionPanelPreferredWidth", 390);
   auto *root = new QVBoxLayout(&dialog);
-  root->setContentsMargins(20, 0, 20, 16);
-  root->setSpacing(13);
+  root->setContentsMargins(12, 0, 12, 12);
+  root->setSpacing(7);
   auto *tabs = new QTabWidget(&dialog);
   tabs->setObjectName("filletTabs");
   tabs->setDocumentMode(true);
-  tabs->setIconSize({21, 21});
+  tabs->setIconSize({17, 17});
   root->addWidget(tabs, 1);
   int body = base;
   FilletSpec values = initialSpec.fillet;
@@ -333,7 +333,7 @@ BlendDialogResult filletDialog(
   for (int mode = 0; mode < 4; ++mode) {
     auto *page = new QWidget(tabs);
     auto *pageLayout = new QVBoxLayout(page);
-    pageLayout->setContentsMargins(0, 15, 0, 0);
+    pageLayout->setContentsMargins(0, 7, 0, 0);
     auto *scroll = new QScrollArea(page);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
@@ -343,14 +343,14 @@ BlendDialogResult filletDialog(
     content->setObjectName("functionDialogContents");
     auto *column = new QVBoxLayout(content);
     column->setContentsMargins(0, 0, 0, 0);
-    column->setSpacing(12);
+    column->setSpacing(7);
     diagrams[mode] = new BlendDiagram(mode, content);
     diagrams[mode]->setObjectName(
         QStringLiteral("filletIllustration%1").arg(mode));
     column->addWidget(diagrams[mode]);
     auto *form = new QFormLayout;
     forms[mode] = form;
-    form->setSpacing(10);
+    form->setSpacing(6);
     form->setFormAlignment(Qt::AlignTop);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
