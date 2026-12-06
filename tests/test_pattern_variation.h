@@ -9,6 +9,7 @@
 #include "../forgeCad2026_feature_preview.h"
 #include "../cad_drawing_file.h"
 #include "../cad_constraints.h"
+#include "../cad_topology_ref.h"
 #include "../kernel/fk_mass.h"
 #include "../kernel/fk_body_check.h"
 #include <QTableWidget>
@@ -188,6 +189,42 @@ inline void patternVariationTests() {
     close(massProperties(*build(cp,patterned).forgeBody).volume,1+9*M_PI*4*5);
     bad=cp;bad.pattern.variations[0].increment=.5;buildGeometry(bad,2,patterned.sketches,patterned.extrusions);
     require(!bad.forgeBody && !bad.error.isEmpty(),"conteggio frazionario accettato");
+    {
+        auto twice=patterned;
+        auto secondCircle=circle;
+        for (auto &point : secondCircle.controlPoints) point.ry()+=12.;
+        const int secondIndex=twice.sketches[0].curves.size();
+        twice.sketches[0].curves.append(secondCircle);
+        require(patternSketchEntities(twice.sketches[0],{{1,secondIndex}},sketchPattern).error.isEmpty(),
+                "due serie autonome nello stesso schizzo");
+        regenerate(twice);
+        auto expanded=cp;
+        expanded.pattern.variations.clear();
+        for (const auto &candidate : patternParameters(expanded,twice.sketches,twice.extrusions))
+            if (candidate.reference.parameter.endsWith("/count")) {
+                auto selected=candidate.reference;
+                selected.increment=1.;
+                expanded.pattern.variations.append(selected);
+            }
+        require(expanded.pattern.variations.size()==2,"due conteggi per la stessa occorrenza");
+        close(massProperties(*build(expanded,twice).forgeBody).volume,1.+18.*M_PI*4.*5.);
+    }
+    {
+        auto lostSupport=separate;
+        auto &profile=lostSupport.sketches[0];
+        profile.plane=kFacePlane;
+        profile.support=std::make_shared<GeometryRef>();
+        profile.support->kind=5;
+        profile.support->index=0;
+        profile.support->featureId=lostSupport.extrusions[0].featureId;
+        const auto shape=lostSupport.extrusions[0].forgeBody;
+        profile.support->point=faceReference(*shape,shape->faces().front(),Vec3(-50,-50,-50));
+        profile.support->point.name=QStringLiteral("faccia-storica-ritirata");
+        auto invalid=separatePattern;
+        buildGeometry(invalid,lostSupport.extrusions.size(),lostSupport.sketches,lostSupport.extrusions);
+        require(!invalid.forgeBody && invalid.error.contains(QStringLiteral("appoggio nominata")),
+                "la variante non sostituisce un appoggio nominato con il vecchio indice numerico");
+    }
     // Quote cliccabili separate dal breve elenco dei parametri funzione; niente duplicati.
     PatternVariationEditor widget;widget.setContext(sp,old.sketches,old.extrusions);
     auto *combo=widget.findChild<QComboBox *>("patternVariationParameter");

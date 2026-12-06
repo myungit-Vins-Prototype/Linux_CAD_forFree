@@ -1,5 +1,7 @@
 #include "cad_bgfx_viewport.h"
+#include "cad_bgfx_material_preview.h"
 #include "cad_bgfx_glass.h"
+#include "cad_bgfx_path_trace.h"
 #include "cad_render_metrics.h"
 
 #include <QCoreApplication>
@@ -54,10 +56,26 @@ static bool initializeBgfxShaderResources() {
 }
 
 namespace ForgeCad::Gui {
+
+QImage BgfxViewport::captureMaterialPreview(const MaterialPreviewOptions &options) {
+    QScopedValueRollback request(materialPreview_, std::optional{options});
+    QScopedValueRollback result(materialPreviewDrawn_, false);
+    const QImage frame = capture();
+    return materialPreviewDrawn_ ? frame : QImage();
+}
+
+PathTraceProgress BgfxViewport::advancePathTrace(const PathTraceSettings *settings, bool cancel) {
+    PathTraceRequest request{settings, cancel, false, {}};
+    runPathTrace(request);
+    if (!request.handled)
+        request.progress.error = QStringLiteral("La sessione bgfx del viewport non è disponibile.");
+    return std::move(request.progress);
+}
+
 namespace {
 using Pass = RhiViewportFrame::Pass;
 using Vertex = RhiViewportFrame::Vertex;
-constexpr bgfx::ViewId viewId = 0;
+constexpr bgfx::ViewId viewId = bgfxSceneView;
 #ifdef FORGECAD_HAS_BGFX_EGL
 bool eglViewportInUse = false;
 #endif
@@ -174,7 +192,7 @@ public:
             if (!bgfx::isValid(depthProgram_)) return false;
         }
         clip_ = bgfx::createUniform("u_forgeClip", bgfx::UniformType::Vec4);
-        lighting_ = bgfx::createUniform("u_forgeLighting", bgfx::UniformType::Vec4, 11);
+        lighting_ = bgfx::createUniform("u_forgeLighting", bgfx::UniformType::Vec4, 15);
         return bgfx::isValid(clip_) && bgfx::isValid(lighting_);
     }
 
@@ -186,6 +204,8 @@ public:
     }
 
     void release() {
+        pathTracer_.release();
+        materialPreview_.release();
         for (const auto &entry : cache_) {
             if (bgfx::isValid(entry.second.buffer)) bgfx::destroy(entry.second.buffer);
         }
@@ -198,6 +218,14 @@ public:
         lighting_ = clip_ = BGFX_INVALID_HANDLE;
         program_ = depthProgram_ = BGFX_INVALID_HANDLE;
         serial_ = 0;
+    }
+
+    void advancePathTrace(PathTraceRequest &request, const ViewportRhiWidget::BuildFrame &build) {
+        pathTracer_.advance(request, build);
+    }
+
+    bool drawMaterialPreview(const QSize &pixels, const MaterialPreviewOptions &options) {
+        return materialPreview_.draw(pixels, options);
     }
 
     bool draw(const RhiViewportFrame &frame, QSize pixels, RenderMeasurement &measurement) {
@@ -222,7 +250,12 @@ public:
             }
         }
 
+        retireBuffers(metrics);
         QMatrix4x4 projection = frame.viewProjection * frame.view.inverted();
+        if (frame.renderCadScene && complete) {
+            if (uploads.pending && materialPreview_.needsImageUpload(frame.renderAssets)) flushBgfxFrame(measurement);
+            return drawCad(frame, pixels, projection, metrics);
+        }
         if (!bgfx::getCaps()->homogeneousDepth)
             projection.setRow(2, (projection.row(2) + projection.row(3)) * 0.5f);
         bgfx::setViewTransform(viewId, frame.view.constData(), projection.constData());
@@ -232,12 +265,13 @@ public:
         bgfx::touch(viewId);
 
         static_assert(sizeof(QVector4D) == 4 * sizeof(float));
-        std::array<QVector4D, 11> lighting;
+        std::array<QVector4D, 15> lighting;
         lighting[0] = frame.lighting.ambient;
         lighting[1] = frame.lighting.specularShininess;
         std::copy(frame.lighting.positions.begin(), frame.lighting.positions.end(), lighting.begin() + 2);
         std::copy(frame.lighting.colors.begin(), frame.lighting.colors.end(), lighting.begin() + 6);
         lighting[10] = frame.lighting.zebraDirectionFrequency;
+        std::copy(frame.lighting.rectangles.begin(), frame.lighting.rectangles.end(), lighting.begin() + 11);
         // La vista è sequenziale. I valori dei parametri restano disponibili
         // anche quando una passata successiva cambia programma.
         bgfx::setUniform(clip_, &frame.clipPlane);
@@ -287,6 +321,11 @@ public:
             }
             submitBatch(pass, frame.batches[index]);
         }
+        return complete;
+    }
+
+private:
+    void retireBuffers(RenderCounters *metrics) {
         for (auto it = cache_.begin(); it != cache_.end();) {
             if (it->second.used == serial_) {
                 ++it;
@@ -298,10 +337,49 @@ public:
             }
             it = cache_.erase(it);
         }
-        return complete;
     }
 
-private:
+    bool drawCad(const RhiViewportFrame &frame, QSize pixels, const QMatrix4x4 &projection, RenderCounters *metrics) {
+        const auto &buffers = drawBuffers_[size_t(Pass::Faces)];
+        if (buffers.size() != size_t(frame.renderMaterials.size())) return false;
+        QVector3D minimum, maximum;
+        if (!buffers.empty()) {
+            minimum = buffers.front()->minimum;
+            maximum = buffers.front()->maximum;
+        }
+        std::vector<BgfxMaterialPreview::Body> bodies;
+        bodies.reserve(buffers.size());
+        for (size_t i = 0; i < buffers.size(); ++i) {
+            const auto &buffer = *buffers[i];
+            growBounds(buffer.minimum, minimum, maximum);
+            growBounds(buffer.maximum, minimum, maximum);
+            const auto &m = frame.renderMaterials.at(qsizetype(i));
+            bodies.push_back({buffer.buffer, {}, m.color, m.metallic, m.roughness, m.opacity,
+                              (buffer.minimum + buffer.maximum) * .5f, m.solid});
+            if (metrics) {
+                ++metrics->drawCalls;
+                metrics->submittedTriangles += buffer.size / 3;
+            }
+        }
+        const bool floor = frame.renderAssets.floor && !bodies.empty();
+        BgfxMaterialPreview::Lights lights;
+        const auto world = frame.view.inverted();
+        for (size_t i = 0; i < lights.size(); ++i) {
+            const auto &rectangle = frame.lighting.rectangles[i];
+            lights[i] = {world.map(frame.lighting.positions[i].toVector3D()), frame.lighting.colors[i].toVector3D(),
+                         std::max(rectangle.x(), rectangle.y())};
+        }
+        return materialPreview_.drawCad(pixels, {frame.renderAssets.reflections, true, floor},
+                                        frame.view, projection, minimum, maximum, std::move(bodies), frame.renderAssets, &lights);
+    }
+
+    static void growBounds(const QVector3D &point, QVector3D &minimum, QVector3D &maximum) {
+        for (int i = 0; i < 3; ++i) {
+            minimum[i] = std::min(minimum[i], point[i]);
+            maximum[i] = std::max(maximum[i], point[i]);
+        }
+    }
+
     static bgfx::ProgramHandle createProgram(const char *vertexName, const char *fragmentName) {
         const auto vertex = loadBgfxShader(vertexName);
         const auto fragment = loadBgfxShader(fragmentName);
@@ -317,6 +395,7 @@ private:
         bgfx::VertexBufferHandle buffer;
         std::uint32_t size;
         std::uint64_t used;
+        QVector3D minimum, maximum;
     };
     const Buffer *bufferFor(const RhiViewportFrame::Geometry &geometry, RenderCounters *metrics,
                             StaticUploads &uploads) {
@@ -336,7 +415,12 @@ private:
                     metrics->staticMeshBytes += bytes;
                 }
             }
-            entry = cache_.emplace(geometry.key, Buffer{geometry, handle, std::uint32_t(packed.size()), serial_}).first;
+            QVector3D minimum, maximum;
+            if (!packed.isEmpty() && geometry.key.material == RhiViewportFrame::Material::RenderSurface) {
+                minimum = maximum = packed.front().position;
+                for (const auto &vertex : packed) growBounds(vertex.position, minimum, maximum);
+            }
+            entry = cache_.emplace(geometry.key, Buffer{geometry, handle, std::uint32_t(packed.size()), serial_, minimum, maximum}).first;
         } else if (metrics) {
             ++metrics->meshHits;
         }
@@ -344,6 +428,8 @@ private:
         return &entry->second;
     }
 
+    BgfxMaterialPreview materialPreview_;
+    BgfxPathTracer pathTracer_;
     bgfx::VertexLayout layout_;
     bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle depthProgram_ = BGFX_INVALID_HANDLE;
@@ -618,6 +704,16 @@ bool BgfxViewportSurface::ensureOutput(const QSize &pixels) {
     return true;
 }
 
+void BgfxViewportSurface::runPathTrace(PathTraceRequest &request) {
+    auto &gpu = *resources_;
+    if (!gpu.initialized || gpu.failed || gpu.rendering || !context() || !context()->isValid()) return;
+    if (request.start && !prepare_()) return;
+    makeCurrent();
+    if (QOpenGLContext::currentContext() != context()) return;
+    gpu.renderer.advancePathTrace(request, build_);
+    doneCurrent();
+}
+
 void BgfxViewportSurface::paintGL() {
     auto &gpu = *resources_;
     if (gpu.rendering || !gpu.initialized || gpu.failed) return;
@@ -629,14 +725,18 @@ void BgfxViewportSurface::paintGL() {
     const QSize pixels = size() * devicePixelRatioF();
     if (pixels.isEmpty() || pixels.width() > 65535 || pixels.height() > 65535) return;
     const int samples = supportedSamples(requestedSamples_, gpu.maxSamples);
-    if (!ensureOutput(pixels) || !glass_->beginScene(pixels, size(), samples, gpu.target.idx)) {
+    const bool preview = materialPreview_.has_value();
+    if (!ensureOutput(pixels) || !glass_->beginScene(pixels, size(), samples, gpu.target.idx, !preview)) {
         fail(QStringLiteral("bgfx/OpenGL: destinazione GPU della scena non disponibile"));
         return;
     }
-    const bool drew = gpu.renderer.draw(build_(), pixels, frame) && glass_->compose();
+    const bool drawn = preview ? gpu.renderer.drawMaterialPreview(pixels, *materialPreview_)
+                               : gpu.renderer.draw(build_(), pixels, frame);
+    const bool drew = drawn && glass_->compose();
+    if (preview) materialPreviewDrawn_ = drew;
     submitBgfxFrame(frame);
     if (!drew) {
-        fail(QStringLiteral("bgfx/OpenGL: risorse della scena insufficienti"));
+        if (!preview) fail(QStringLiteral("bgfx/OpenGL: risorse della scena insufficienti"));
         return;
     }
     // Trasferimento locale tra framebuffer dello stesso contesto.
@@ -866,8 +966,26 @@ protected:
                     .arg(ViewportRhiWidget::apiName(api()), adapter));
     }
 
+    void runPathTrace(PathTraceRequest &request) override {
+        if (!session_ || failed_) return;
+        if (request.start && !prepare_()) return;
+        if (api() == Api::Direct3D11) {
+            // Riutilizza la stessa sezione esterna del contesto immediato D3D.
+            QScopedValueRollback guard(pathTraceRequest_, &request);
+            grabFramebuffer();
+        } else {
+            renderer_.advancePathTrace(request, build_);
+        }
+    }
+
     void render(QRhiCommandBuffer *commands) override {
-        if (!session_ || failed_ || (!painting_ && !prepare_())) return;
+        if (!session_ || failed_) return;
+        if (pathTraceRequest_) {
+            const auto external = withImmediateContext(commands);
+            renderer_.advancePathTrace(*pathTraceRequest_, build_);
+            return;
+        }
+        if (!painting_ && !prepare_()) return;
         if (api() == Api::Vulkan && isVisible()
             && QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) clock_.attach(this);
         RenderMeasurement frame(&metrics_);
@@ -906,13 +1024,17 @@ protected:
 private:
     bool renderScene(QRhiCommandBuffer *commands, const QSize &pixels, int samples, RenderMeasurement &frame) {
         const auto external = withImmediateContext(commands);
-        if (!ensureOutput(pixels) || !samples || !glass_.beginScene(pixels, size(), samples, target_.idx)) {
+        const bool preview = materialPreview_.has_value();
+        if (!ensureOutput(pixels) || !samples || !glass_.beginScene(pixels, size(), samples, target_.idx, !preview)) {
             fail(QStringLiteral("framebuffer condiviso non disponibile"));
             return false;
         }
-        const bool drew = renderer_.draw(build_(), pixels, frame) && glass_.compose();
+        const bool drawn = preview ? renderer_.drawMaterialPreview(pixels, *materialPreview_)
+                                   : renderer_.draw(build_(), pixels, frame);
+        const bool drew = drawn && glass_.compose();
+        if (preview) materialPreviewDrawn_ = drew;
         submitBgfxFrame(frame);
-        if (!drew) fail(QStringLiteral("risorse della scena insufficienti"));
+        if (!drew && !preview) fail(QStringLiteral("risorse della scena insufficienti"));
         return drew;
     }
 
@@ -1129,6 +1251,7 @@ private:
 
     ViewportRhiWidget::PrepareFrame prepare_;
     ViewportRhiWidget::BuildFrame build_;
+    PathTraceRequest *pathTraceRequest_ = nullptr;
     ViewportRhiWidget::ReportDevice report_;
     RenderMetrics &metrics_;
     BgfxFrameClock clock_;

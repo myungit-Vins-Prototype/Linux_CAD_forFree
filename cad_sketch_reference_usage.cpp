@@ -1,6 +1,9 @@
 #include "cad_sketch_reference_usage.h"
 #include "cad_geometry_refs.h"
 #include "cad_sketch_edit.h"
+
+#include <limits>
+
 namespace ForgeCad {
 namespace {
 QVector<ConstraintRef> references(const SketchConstraint &c) {
@@ -15,10 +18,33 @@ QVector<ConstraintRef> references(const SketchConstraint &c) {
 bool targetsSketch(const GeometryRef &r, int index, const QVector<SketchObject> &sketches) {
     return (r.kind == 6 || r.kind == 7) && (r.featureId ? r.featureId == sketches[index].storyId : r.index == index);
 }
-void remapList(QVector<int> &values, const QVector<int> &map) {
-    for (auto &v : values) v = map.value(v, -1);
+bool remapList(QVector<int> &values, const QVector<int> &map) {
+    if (map.isEmpty()) return true;
+    for (int &value : values) {
+        value = map.value(value, -1);
+        if (value < 0) return false;
+    }
+    return true;
+}
+bool hasExplicitHelixBase(const ExtrusionObject &body, int sketchIndex) {
+    return body.feature == BodyFeature::Helix && body.helix.source == 0
+        && body.sketchIndex == sketchIndex && body.helix.curve >= 0;
 }
 }
+
+void remapSketchPathIndices(QVector<int> &segments, QVector<int> &curves,
+                            const QVector<int> &segmentMap, const QVector<int> &curveMap) {
+    // La selezione resta esplicita e fallisce anche nei lettori che saltano
+    // gli indici mancanti e interpretano due liste vuote come intero schizzo.
+    if (!remapList(segments, segmentMap)) {
+        segments = {-1};
+        curves.clear();
+    } else if (!remapList(curves, curveMap)) {
+        segments.clear();
+        curves = {-1};
+    }
+}
+
 SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject> &sketches,
     QVector<ExtrusionObject> &bodies, const QVector<ConstraintRef> &pending) {
     if (index < 0 || index >= sketches.size() || sketches.at(index).linkedReferences.isEmpty()) return {};
@@ -52,6 +78,7 @@ SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject
         visitGeometryRefs(body, protect);
         if (body.feature == BodyFeature::Revolution && body.sketchIndex == index && body.revolveAxis >= 0)
             mark({0, body.revolveAxis, -1});
+        if (hasExplicitHelixBase(body, index)) mark({1, body.helix.curve, -1});
         if (body.pathSketch == index) {
             for (int i : body.pathSegments) mark({0, i, -1});
             for (int i : body.pathCurves) mark({1, i, -1});
@@ -75,9 +102,7 @@ SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject
     }
     if (removedSegments.isEmpty() && removedCurves.isEmpty()) return {};
     SketchReferenceRemap result;
-    result.curves.fill(-1, curves); int next = 0;
-    for (int i = 0; i < curves; ++i) if (!removedCurves.contains(i)) result.curves[i] = next++;
-    result.segments = removeSketchEntities(sketches[index], removedSegments, removedCurves);
+    result.segments = removeSketchEntities(sketches[index], removedSegments, removedCurves, &result.curves);
     if (removedReportedError) {
         auto &sketch = sketches[index];
         sketch.referenceError.clear();
@@ -93,16 +118,24 @@ SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject
     }
     const auto remap = [&](GeometryRef &r, auto, int) {
         if (!targetsSketch(r, index, sketches)) return;
-        if (r.element.kind == 0) r.element.element = result.segments.value(r.element.element, -1);
-        if (r.element.kind == 1) r.element.element = result.curves.value(r.element.element, -1);
+        r.index = index;
+        if (r.element.kind == 0 && !result.segments.isEmpty()) r.element.element = result.segments.value(r.element.element, -1);
+        if (r.element.kind == 1 && !result.curves.isEmpty()) r.element.element = result.curves.value(r.element.element, -1);
     };
     for (auto &s : sketches) visitSketchGeometryRefs(s, remap);
     for (auto &body : bodies) {
         visitGeometryRefs(body, remap);
-        if (body.feature == BodyFeature::Revolution && body.sketchIndex == index && body.revolveAxis >= 0)
-            body.revolveAxis = result.segments.value(body.revolveAxis, -3);
-        if (body.pathSketch == index) { remapList(body.pathSegments, result.segments); remapList(body.pathCurves, result.curves); }
-        for (auto &p : body.loftGuidePaths) if (p.sketch == index) { remapList(p.segments, result.segments); remapList(p.curves, result.curves); }
+        if (body.feature == BodyFeature::Revolution && body.sketchIndex == index && body.revolveAxis >= 0) {
+            const int axis = result.segments.value(body.revolveAxis, -1);
+            body.revolveAxis = axis >= 0 ? axis : -3;
+        }
+        if (!result.curves.isEmpty() && hasExplicitHelixBase(body, index)) {
+            const int curve = result.curves.value(body.helix.curve, -1);
+            body.helix.curve = curve >= 0 ? curve : std::numeric_limits<int>::max();
+        }
+        if (body.pathSketch == index) remapSketchPathIndices(body.pathSegments, body.pathCurves, result.segments, result.curves);
+        for (auto &path : body.loftGuidePaths)
+            if (path.sketch == index) remapSketchPathIndices(path.segments, path.curves, result.segments, result.curves);
     }
     return result;
 }

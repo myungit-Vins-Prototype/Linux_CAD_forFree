@@ -555,6 +555,8 @@ QString appendSketchContactReference(SketchObject &sketch, const SketchObject &s
     SketchObject isolated = source;
     isolated.segments.clear();
     isolated.curves.clear();
+    isolated.segmentSources = {};
+    isolated.curveSources = {};
     isolated.constructionSegments.clear();
     isolated.geometricConstraints.clear();
     isolated.coincidentConstraints.clear();

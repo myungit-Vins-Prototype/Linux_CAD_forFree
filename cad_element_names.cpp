@@ -247,7 +247,7 @@ QVector<int> historyOperands(const ExtrusionObject &body) {
 }
 
 // Etichette delle facce nuove di un'estrusione: coperchi lungo la direzione e
-// fianchi per entita' dello schizzo (segmento L<i>, curva C<i>.<tratto>).
+// fianchi per ID persistente dello schizzo (segmento L<i>, curva C<i>.<tratto>).
 Labeler extrusionLabeler(const SketchObject &sketch, double extrusionDistance) {
     struct Keyed {
         std::string key;
@@ -263,13 +263,13 @@ Labeler extrusionLabeler(const SketchObject &sketch, double extrusionDistance) {
         ProfileSegment segment;
         segment.curve = std::make_shared<Line<2>>(a, (b - a) / length);
         segment.range = Interval{0.0, length};
-        keyed.push_back({"L" + std::to_string(index), segment});
+        keyed.push_back({"L" + std::to_string(sketch.segmentSources.id(index)), segment});
     }
     for (int index = 0; index < sketch.curves.size(); ++index) {
         if (sketch.curves.at(index).construction) continue;
         int piece = 0;
         for (ProfileSegment &segment : curveGeometry(sketch.curves.at(index)))
-            keyed.push_back({"C" + std::to_string(index) + "." + std::to_string(piece++), std::move(segment)});
+            keyed.push_back({"C" + std::to_string(sketch.curveSources.id(index)) + "." + std::to_string(piece++), std::move(segment)});
     }
     const Frame3 frame = sketchAxes(sketch);
     Vec3 direction = extrusionVector(sketch, extrusionDistance);

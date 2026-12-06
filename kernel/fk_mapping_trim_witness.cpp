@@ -1285,13 +1285,27 @@ static std::vector<ExactTrimSpan> splitSplineTrim(const std::vector<ExactTrimSpa
     return pieces;
 }
 
+// Two products with the same rounded value can still represent different
+// ratios. At this scale their FMA residuals are exactly representable.
+static bool equalTrimProducts(double a, double b, double c, double d) {
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) return false;
+    const bool leftZero = a == 0. || b == 0., rightZero = c == 0. || d == 0.;
+    if (leftZero || rightZero) return leftZero && rightZero;
+    const double rounded = a * b;
+    if (!std::isfinite(rounded) || rounded != c * d) return false;
+    if (std::abs(rounded) < 0x1p-968) {
+        const auto lhs = exactTrimProduct(a, b), rhs = exactTrimProduct(c, d);
+        return lhs && rhs && *lhs == *rhs;
+    }
+    return std::fma(a, b, -rounded) == std::fma(c, d, -rounded);
+}
+
 static bool sameLocalTrimParameter(double a, double b, Interval first, Interval second) {
     if (first.lo == second.lo && first.hi == second.hi) return a == b;
     const auto offsetA = exactTrimSum(a, -first.lo), offsetB = exactTrimSum(b, -second.lo);
     const auto widthA = exactTrimSum(first.hi, -first.lo), widthB = exactTrimSum(second.hi, -second.lo);
     if (!offsetA || !offsetB || !widthA || !widthB) return false;
-    const auto lhs = exactTrimProduct(*offsetA, *widthB), rhs = exactTrimProduct(*offsetB, *widthA);
-    return lhs && rhs && *lhs == *rhs;
+    return equalTrimProducts(*offsetA, *widthB, *offsetB, *widthA);
 }
 
 static bool sameNativeTrimCell(const ExactTrimSpan &a, const ExactTrimSpan &b) {
@@ -1313,8 +1327,7 @@ static bool sameNativeTrimCell(const ExactTrimSpan &a, const ExactTrimSpan &b) {
         } else if (wa != scaleA || wb != scaleB) {
             // One common positive scale cancels in the rational basis.
             // Compare exact cross products so rounded ratios cannot match.
-            const auto ratioA = exactTrimProduct(wa, scaleB), ratioB = exactTrimProduct(wb, scaleA);
-            if (!ratioA || !ratioB || *ratioA != *ratioB) return false;
+            if (!equalTrimProducts(wa, scaleB, wb, scaleA)) return false;
         }
     }
     return true;
@@ -1750,12 +1763,177 @@ static bool trimTraceExcludesSample(const ExactTrimSpan &witnessSpan, TrimBezier
     return trimBezierExcludesOrigin(std::move(poles), subdivisions);
 }
 
+constexpr std::int64_t trimFactorPrime = 1000003;
+constexpr std::int64_t trimSecondWitnessPrime = 1000033;
+
+template <std::int64_t prime = trimFactorPrime>
+static std::int64_t trimFactorResidue(std::int64_t value) {
+    value %= prime;
+    return value < 0 ? value + prime : value;
+}
+
+template <std::int64_t prime = trimFactorPrime>
+static std::int64_t trimFactorPower(std::int64_t value, int power) {
+    std::int64_t result = 1;
+    for (; power > 0; power /= 2) {
+        if (power % 2) result = trimFactorResidue<prime>(result * value);
+        value = trimFactorResidue<prime>(value * value);
+    }
+    return result;
+}
+
+template <std::int64_t prime = trimFactorPrime>
+static std::int64_t trimFactorInverse(std::int64_t value) {
+    return trimFactorPower<prime>(value, int(prime - 2));
+}
+
+using TrimIntegerPolynomial = std::vector<std::int64_t>;
+
+static void trimModularLeadingZeros(TrimIntegerPolynomial &polynomial) {
+    while (!polynomial.empty() && polynomial.back() == 0) polynomial.pop_back();
+}
+
+template <std::int64_t prime = trimFactorPrime>
+static void trimModularRemainder(TrimIntegerPolynomial &dividend, const TrimIntegerPolynomial &divisor) {
+    const auto inverse = trimFactorInverse<prime>(divisor.back());
+    while (dividend.size() >= divisor.size()) {
+        const auto shift = dividend.size() - divisor.size();
+        const auto scale = trimFactorResidue<prime>(dividend.back() * inverse);
+        for (std::size_t i = 0; i < divisor.size(); ++i)
+            dividend[i + shift] = trimFactorResidue<prime>(dividend[i + shift] - scale * divisor[i]);
+        trimModularLeadingZeros(dividend);
+    }
+}
+
+template <std::int64_t prime>
+static std::int64_t trimDyadicResidue(double value) {
+    if (value == 0.) return 0;
+    constexpr int digits = std::numeric_limits<double>::digits;
+    int exponent;
+    const auto significand = std::int64_t(std::ldexp(std::frexp(value, &exponent), digits));
+    exponent -= digits;
+    const auto power = trimFactorPower<prime>(exponent >= 0 ? 2 : (prime + 1) / 2, std::abs(exponent));
+    return trimFactorResidue<prime>(trimFactorResidue<prime>(significand) * power);
+}
+
+template <std::int64_t prime>
+static std::optional<std::array<std::int64_t, 3>> trimModularPole(const ExactTrimSpan &span, std::size_t i) {
+    const I weight = span.weight(i);
+    if (!surface_bounds::finite(weight) || weight.lo != weight.hi || !(weight.lo > 0.)) return {};
+    std::array<std::int64_t, 3> pole{0, 0, trimDyadicResidue<prime>(weight.lo)};
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+        const I coordinate = span.restriction.empty() ? I(span.poles[i][axis]) : span.restriction[i].homogeneous[axis];
+        if (!surface_bounds::finite(coordinate) || coordinate.lo != coordinate.hi) return {};
+        pole[axis] = trimDyadicResidue<prime>(coordinate.lo);
+        if (span.restriction.empty()) pole[axis] = trimFactorResidue<prime>(pole[axis] * pole[2]);
+    }
+    return pole;
+}
+
+// In a polynomial Bezier span, the last forward difference is its
+// leading power coefficient. Prove the degree drop before removing the
+// resulting common factor 1+z, which is positive throughout z >= 0.
+static bool trimPolynomialDegreeCanDrop(const ExactTrimSpan &span) {
+    if (span.curve->isRational() || !span.restriction.empty()) return false;
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+        std::array<I, maxExactTrimPoles> row;
+        for (std::size_t i = 0; i < span.poles.size(); ++i)
+            row[i] = I(span.poles[i][axis]);
+        for (std::size_t count = span.poles.size(); count > 1; --count)
+            for (std::size_t i = 0; i + 1 < count; ++i)
+                row[i] = trimDifferenceBound(row[i + 1], row[i]);
+        if (!surface_bounds::exact(row.front(), 0.)) return false;
+    }
+    return true;
+}
+
+template <std::int64_t prime>
+static bool trimModularHasMinusOneRoot(const TrimIntegerPolynomial &polynomial) {
+    const auto value = std::accumulate(polynomial.rbegin(), polynomial.rend(), std::int64_t(0),
+                                       [](auto sum, auto coefficient) { return coefficient - sum; });
+    return trimFactorResidue<prime>(value) == 0;
+}
+
+template <std::int64_t prime>
+static void trimModularRemoveMinusOneRoot(TrimIntegerPolynomial &polynomial) {
+    auto quotient = polynomial.back();
+    polynomial.pop_back();
+    for (auto coefficient = polynomial.rbegin(); coefficient != polynomial.rend(); ++coefficient) {
+        const auto next = trimFactorResidue<prime>(*coefficient - quotient);
+        *coefficient = quotient;
+        quotient = next;
+    }
+}
+
+// Reduce the two homogeneous Bernstein forms modulo the prime. A
+// constant GCD in z=t/(1-t) excludes a common zero in that chart.
+// One nonzero leading coefficient excludes the point at infinity as
+// well, so the homogeneous resultant stays nonzero over the rationals.
+template <std::int64_t prime = trimFactorPrime>
+static bool trimModularSampleIsExcluded(const ExactTrimSpan &witness, const ExactTrimSpan &candidate,
+                                       int complement, bool reverse) {
+    if (witness.intervalRestriction || candidate.intervalRestriction) return false;
+    const auto retry = [&] {
+        if constexpr (prime == trimFactorPrime)
+            return trimModularSampleIsExcluded<trimSecondWitnessPrime>(witness, candidate, complement, reverse);
+        else
+            return false;
+    };
+    std::array<std::int64_t, 3> point{};
+    const int witnessDegree = int(witness.poles.size()) - 1;
+    // Evaluate the homogeneous point at t=1/(1+complement).
+    // The common Bernstein denominator cancels in the residuals.
+    for (int i = witnessDegree, power = 1; i >= 0; --i, power *= complement) {
+        cancellationPoint();
+        const auto pole = trimModularPole<prime>(witness, std::size_t(reverse ? witnessDegree - i : i));
+        if (!pole) return false;
+        const auto factor = std::int64_t(surface_bounds::choose(witnessDegree, i)) * power;
+        for (std::size_t axis = 0; axis < point.size(); ++axis)
+            point[axis] = trimFactorResidue<prime>(point[axis] + (*pole)[axis] * factor);
+    }
+    if (point[2] == 0) return retry();
+
+    const int degree = int(candidate.poles.size()) - 1;
+    TrimIntegerPolynomial x(candidate.poles.size()), y(candidate.poles.size());
+    for (int i = 0; i <= degree; ++i) {
+        cancellationPoint();
+        const auto pole = trimModularPole<prime>(candidate, std::size_t(i));
+        if (!pole) return false;
+        const auto binomial = std::int64_t(surface_bounds::choose(degree, i));
+        const auto residual = [&](std::size_t axis) {
+            const auto coefficient = trimFactorResidue<prime>((*pole)[axis] * point[2] - (*pole)[2] * point[axis]);
+            return trimFactorResidue<prime>(coefficient * binomial);
+        };
+        x[std::size_t(i)] = residual(0);
+        y[std::size_t(i)] = residual(1);
+    }
+    if (x.back() == 0 && y.back() == 0) return retry();
+    if (trimModularHasMinusOneRoot<prime>(x) && trimModularHasMinusOneRoot<prime>(y) &&
+        trimPolynomialDegreeCanDrop(candidate)) {
+        trimModularRemoveMinusOneRoot<prime>(x);
+        trimModularRemoveMinusOneRoot<prime>(y);
+    }
+    trimModularLeadingZeros(x);
+    trimModularLeadingZeros(y);
+    while (y.size() > 1) {
+        cancellationPoint();
+        trimModularRemainder<prime>(x, y);
+        x.swap(y);
+    }
+    // A common root modulo one prime may disappear at a different prime.
+    return y.size() == 1 || retry();
+}
+
 static bool trimTracesDiffer(const ExactTrimSpan &witnessSpan, const ExactTrimSpan &other) {
     if (witnessSpan.poles.size() > maxExactTrimPoles || other.poles.size() > maxExactTrimPoles) return false;
     const auto poles = nativeTrimBezier(other, false);
+    // Each of the three exact sample attempts can use at most two primes.
     return trimTraceExcludesSample(witnessSpan, poles, 1, false) ||
            trimTraceExcludesSample(witnessSpan, poles, 3, false) ||
-           trimTraceExcludesSample(witnessSpan, poles, 3, true);
+           trimTraceExcludesSample(witnessSpan, poles, 3, true) ||
+           trimModularSampleIsExcluded(witnessSpan, other, 1, false) ||
+           trimModularSampleIsExcluded(witnessSpan, other, 3, false) ||
+           trimModularSampleIsExcluded(witnessSpan, other, 3, true);
 }
 
 // With positive proportional weights, both Beziers use the same
@@ -1955,11 +2133,8 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, c
     // coefficients are only known through enclosures.
     const bool reverse = a.forward == b.forward;
     const bool intervalRestriction = a.intervalRestriction || b.intervalRestriction;
-    if (intervalRestriction) {
-        if (!reverse && sameNativeTrimCell(a, b) &&
-            sameLocalTrimParameter(a.range.lo, b.range.lo, a.bezierDomain(), b.bezierDomain()) &&
-            sameLocalTrimParameter(a.range.hi, b.range.hi, a.bezierDomain(), b.bezierDomain())) return true;
-    } else if (a.poles.size() == b.poles.size()) {
+    if (!intervalRestriction && a.poles.size() == b.poles.size()) {
+        const auto scaleA = a.weight(0), scaleB = b.weight(reverse ? b.poles.size() - 1 : 0);
         bool identical = true;
         for (std::size_t i = 0; i < a.poles.size() && identical; ++i) {
             const auto j = reverse ? b.poles.size() - 1 - i : i;
@@ -1967,12 +2142,19 @@ static bool oppositeSplineTrim(const ExactTrimSpan &a, const ExactTrimSpan &b, c
                 const auto &first = a.restriction[i].homogeneous, &second = b.restriction[j].homogeneous;
                 identical = std::equal(first.begin(), first.end(), second.begin(), [](I x, I y) { return x.lo == y.lo; });
             } else {
-                identical = a.exactCartesian(i) && b.exactCartesian(j) &&
-                            a.weight(i).lo == b.weight(j).lo && sameTrimPoint(a.poles[i], b.poles[j]);
+                const auto wa = a.weight(i), wb = b.weight(j);
+                const bool proportional = (wa.lo == wb.lo && scaleA.lo == scaleB.lo)
+                    || (wa.lo == wa.hi && wb.lo == wb.hi && scaleA.lo == scaleA.hi && scaleB.lo == scaleB.hi
+                        && equalTrimProducts(wa.lo, scaleB.lo, wb.lo, scaleA.lo));
+                identical = a.exactCartesian(i) && b.exactCartesian(j) && proportional
+                    && sameTrimPoint(a.poles[i], b.poles[j]);
             }
         }
         if (identical) return true;
     }
+    if (!reverse && sameNativeTrimCell(a, b) &&
+        sameLocalTrimParameter(a.range.lo, b.range.lo, a.bezierDomain(), b.bezierDomain()) &&
+        sameLocalTrimParameter(a.range.hi, b.range.hi, a.bezierDomain(), b.bezierDomain())) return true;
 
     if (trimMonotoneGraphsDiffer(a, b, reverse) || trimRationalGraphsDiffer(a, b, reverse) ||
         trimTracesDiffer(a, b)) return false;
@@ -2480,7 +2662,6 @@ static bool quadraticTrimNonnegative(double a, double b, double c) {
     return determinant.lo >= 0.;
 }
 
-using TrimIntegerPolynomial = std::vector<std::int64_t>;
 // Products, four-term convolutions, and differences fit in int64_t
 // when the coefficients entering each operation satisfy this limit.
 constexpr std::int64_t trimIntegerLimit = std::int64_t(1) << 30;
@@ -2641,22 +2822,6 @@ static bool nonnegativeWithRationalTrimFactor(const TrimIntegerPolynomial &polyn
     return false;
 }
 
-constexpr std::int64_t trimFactorPrime = 1000003;
-
-static std::int64_t trimFactorResidue(std::int64_t value) {
-    value %= trimFactorPrime;
-    return value < 0 ? value + trimFactorPrime : value;
-}
-
-static std::int64_t trimFactorInverse(std::int64_t value) {
-    std::int64_t inverse = 1;
-    for (std::int64_t power = trimFactorPrime - 2; power > 0; power /= 2) {
-        if (power % 2) inverse = trimFactorResidue(inverse * value);
-        value = trimFactorResidue(value * value);
-    }
-    return inverse;
-}
-
 static std::optional<std::array<std::int64_t, 2>> reconstructTrimRatio(std::int64_t residue) {
     // 2 * limit^2 < prime keeps the reconstructed ratio unique.
     constexpr std::int64_t limit = 707;
@@ -2681,14 +2846,7 @@ static bool nonnegativeWithModularTrimFactor(const TrimIntegerPolynomial &polyno
     for (std::size_t i = 1; i < factor.size(); ++i)
         derivative.push_back(trimFactorResidue(std::int64_t(i) * factor[i]));
     while (derivative.size() > 1) {
-        const auto inverse = trimFactorInverse(derivative.back());
-        while (factor.size() >= derivative.size()) {
-            const auto shift = factor.size() - derivative.size();
-            const auto scale = trimFactorResidue(factor.back() * inverse);
-            for (std::size_t i = 0; i < derivative.size(); ++i)
-                factor[i + shift] = trimFactorResidue(factor[i + shift] - scale * derivative[i]);
-            while (!factor.empty() && factor.back() == 0) factor.pop_back();
-        }
+        trimModularRemainder(factor, derivative);
         factor.swap(derivative);
     }
     if (!derivative.empty() || factor.size() < 2 || factor.size() > 4) return false;

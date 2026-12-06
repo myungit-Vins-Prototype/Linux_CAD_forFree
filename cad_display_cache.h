@@ -19,6 +19,7 @@ public:
         QVector4D specular{1.0f, 1.0f, 1.0f, 1.0f};
         std::array<QVector4D, 4> positions{};
         std::array<QVector4D, 4> colors{};
+        std::array<QVector4D, 4> rectangles{}; // semiassi X/Y in coordinate vista
         std::array<int, 4> enabled{};
         float shininess = 110.0f;
     };

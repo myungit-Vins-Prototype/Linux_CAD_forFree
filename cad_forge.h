@@ -165,6 +165,9 @@ ForgeBody forgeLoft(const QVector<SketchObject> &sections, const QVector<SketchO
                     const std::vector<Kernel::LoftContact> &startPlanes = {}, const std::vector<Kernel::LoftContact> &endPlanes = {});
 // Risolve sezioni/guide associative e facce di contatto della feature.
 QVector<int> loftGuideSequence(const ExtrusionObject &definition);
+bool resolveLoftGuideProfileNormal(const ExtrusionObject &definition, int guide, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
+    Kernel::Vec3 &normal, QString *error = nullptr);
 
 ForgeBody forgeReferencedLoft(const ExtrusionObject &definition, int owner, const QVector<SketchObject> &sketches,
                               const QVector<ExtrusionObject> &bodies, QString *error);

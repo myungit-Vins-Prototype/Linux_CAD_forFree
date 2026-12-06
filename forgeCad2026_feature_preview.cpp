@@ -217,6 +217,11 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
         for(const auto &p:e.points)parts << n(p.x) << n(p.y) << n(p.z);}
     ref(d.curveExtraction.source);
     ref(d.curveExtraction.tool);
+    if (!d.curveExtraction.additionalTools.isEmpty()) {
+        parts << QStringLiteral("ET") << QString::number(d.curveExtraction.additionalTools.size())
+              << n(d.curveExtraction.retainedHint);
+        for (const auto &tool : d.curveExtraction.additionalTools) ref(tool);
+    }
     parts << QString::number(d.curveExtraction.trimmed) << QString::number(d.curveExtraction.projected)
           << QString::number(d.curveExtraction.keepStart) << n(d.curveExtraction.cutHint);
     for (double v : d.curveExtraction.view.origin) parts << n(v);

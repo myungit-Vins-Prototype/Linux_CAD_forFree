@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**05/12/2026**.
+**06/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -9,25 +9,23 @@
 - **17/11: utente autorizza commit/push delle modifiche accumulate, poi proseguire la review.**
 - Italiano, nessun `codex` nei nomi dei branch. Sviluppo solo su `main`. 26/11 integrati 9 commit fino a `7de866c`.
   `solver-mesh-gpu` archiviato il 30/10. CUDA/Metal opzionali.
-- Aggiornare a ogni traguardo e prima della risposta finale. Preservare le altre chat, indicare stato, prove e limiti.
+- Aggiornare a ogni traguardo e prima della risposta, conservando prove, limiti e altre chat.
 - **Circa 200 righe, massimo 16 KiB e 10 interventi recenti**. Preferire voci tematiche e dettagli in `docs/`.
 - Correzioni generali del kernel; niente regole per singoli CAD/spigoli.
-- **Geometria ingegneristica esatta**: coordinate e calcoli in `double`, curve analitiche/NURBS e solidi B-rep. Mesh,
-  campioni di display, pixel, `float` e `QVector3D` servono alla visualizzazione/selezione, mai a booleane, misure o volumi.
-  No CSG su mesh.
-- Un solo kernel di produzione: `kernel/`, namespace `ForgeCad::Kernel`, C++17 puro senza Qt e senza OCCT. Anche STEP/IGES
-  usano il kernel proprio. OpenCASCADE è facoltativo e confinato ai test di confronto in `kernel/occt_tests`; non deve
-  entrare nelle dipendenze o nei flag dell'app.
+- **Geometria esatta** in `double`: curve analitiche/NURBS e solidi B-rep. Mesh, campioni, pixel, `float` e `QVector3D`
+  solo per display e selezione. No booleane/CSG, misure o volumi su mesh.
+- Kernel di produzione unico in `kernel/`, `ForgeCad::Kernel`, C++17 senza Qt/OCCT, anche per STEP/IGES. OpenCASCADE
+  opzionale solo in `kernel/occt_tests`, escluso da dipendenze e flag dell’app.
 - Tolleranze: seguire [politica unica](docs/tolerance-policy.md), `kernel/fk_precision.h` e `cad_kernel.h`. Distinguere
   risoluzione, connessione, fit e budget locali; non aumentare tolleranze o indebolire test per nascondere errori.
   La genealogia e i riferimenti topologici devono restare espliciti: non riassociare automaticamente per sola vicinanza.
 - Conservare compatibilità dei documenti e valori delle enum persistite. Codice nuovo in moduli mirati `cad_*`/`kernel/fk_*`,
   evitando di ingrandire i coordinatori. Stile Qt, membri con `_`, quattro spazi e graffa sulla stessa riga.
-- Prove su copie congelate, senza modificare CAD originali o chiudere processi utente. Eseguibile aggiornato solo dopo build; riaprire l’app.
+- Prove su copie. Preservare originali e processi utente. Identificare la build verificata.
 
 ## Stato implementato
 
-CAD 2D/3D Qt6, bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. Dock MacOsCad aggiornato. Overlay e Simmetria verificati. 2550 mesh 1,63 GiB, Mac P95 61/101 ms. [Prove](docs/viewport-performance.md).
+CAD 2D/3D Qt6. bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. MacOsCad, overlay, Simmetria, 2550 mesh 1,63 GiB e P95 61/101 ms. [Prove](docs/viewport-performance.md).
 
 | Area | Moduli e comportamento attuale |
 | --- | --- |
@@ -36,13 +34,13 @@ CAD 2D/3D Qt6, bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. Dock MacOsCad aggiornat
 | Schizzi e vincoli | `cad_types.h`, `cad_constraints*`, `cad_sketch_refs*`, `cad_expression*`: 2D/3D, cerchio3/asole/punti, polilinee, solver. Prima quota lineare: omotetia locale su tracce di piano, cache fisse, inquadratura/Undo. Trapezio 1,74→50 e 6 CTest OK. Snap univoci a piani/assi/bordi/curve, cache nascoste, conversioni conservate, costruzione opzionale fuori modifica. Priorità quote alle entità locali visibili. |
 | Solidi e superfici | `cad_forge*`, `kernel/fk_*`: primitive, estrusione (anche fino al prossimo corpo), rivoluzione, sweep/loft, booleane, sformo, svuotamento/spessore, filettatura, cucitura, taglio/estensione, reti U/V e poli NURBS. Estendi apre il pannello prima della scelta dei bordi. Raccordi costanti, conici, variabili e tra facce; percorsi tangenti con leggi indipendenti e maniglie R. |
 | Storia e genealogia | `cad_history*`, `cad_element_names*`, viewport e storyboard: schizzi/piani autonomi, riordino, rollback, soppressione, riparazione e Undo/Redo. Specchi/ripetizioni: evento unico, corpi separati, esclusioni, identità e dipendenze. Maniglia ferma in modifica, calcolo al cursore. 5 test OK. |
-| Documenti/revisioni | `cad_document_io*`, `cad_document_read*`, `cad_native_revisions*`, `cad_workspace*`: `.prt` FCAD82 (81:celle;80:pori;79:ponte/Ciotola E1,2; 78:chiusure tangenti; 76:rifilo; 75:spline; 74:TPMS; 73:giroide; 70:ellisse 4 estremi; 69:contorni; 68:nomi; 67:precisione; 66:piani; 65:loft; 64:corrispondenze; 63:variazioni); Zstandard dal 56 e lettura legacy zlib. Definizione e cache B-rep/mesh distinte, salvataggio atomico, recupero, consultazione concorrente e lock della modifica. Check-out/check-in, ripristino, rilascio coordinato e recupero catalogo. |
+| Documenti/revisioni | `cad_document_io*`, `cad_document_read*`, `cad_native_revisions*`, `cad_workspace*`: `.prt` FCAD86 (85:materiali;84:tagli curva; 83:fianchi; 82:costole; 81:celle; 80:pori; 79:ponte; 78:chiusure; 76:rifilo; 75:spline; 74:TPMS; 73:giroide; 70:ellisse per estremi); Zstandard dal 56 e lettura legacy zlib. Definizione/cache distinte, salvataggio atomico, recupero e lock. Check-out/in, ripristino, rilascio e recupero catalogo. |
 | Tavole 2D | `cad_drawing_*`: `.drw`, viste proiettate/ausiliarie, sezioni composte/locali con contorno e profondita’, centri sui bordi scelti, dettagli e viste interrotte, più fogli, scale foglio/vista, quote e tolleranze, datum/GD&T, badge persistenti, rugosità Ra/Rz e PDF vettoriale. Agganci alle geometrie esatte e nomi genealogici; portabilità senza cache del modello nei casi migrabili. |
 | Scambio e analisi | `kernel/fk_step*`, `fk_iges*`, `fk_exchange*`, `fk_mass*`: STEP/IGES propri, esportazione STL/OBJ, misure/massa, zebra e curvatura. Parsing numerico indipendente dal locale, controlli di cicli/profondità e dimensioni dei dati importati. |
 
-## Compilazione, verifiche e documentazione
+## Build, prove e documentazione
 
-CMake ≥ 3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, OpenGL, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
+CMake ≥ 3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, GL, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
 
 ```sh
 cmake -S . -B forgecad-release -DCMAKE_BUILD_TYPE=Release -DFORGECAD_BUILD_VIEW_TESTS=ON
@@ -56,14 +54,12 @@ ctest --test-dir forgecad-release --output-on-failure
   Senza OCCT i confronti sono saltati con avviso. `FORGECAD_ENABLE_CUDA=OFF`: build CPU; altre opzioni in CMake/README.
 - **17/11, richiesta utente:** test mirati all’area modificata; ripetere UI solo per modifiche UI, dipendenze coinvolte
   o regressioni concrete, non sistematicamente durante il lavoro kernel. Qt offscreen non certifica OpenGL.
-  Distinguere piattaforma, skip, prove correnti, storiche e riferite dall'utente.
+  Annotare piattaforma e provenienza.
 - 17/11, memoria: compilazioni/analisi seriali; ripulire solo ELF/archive ricreabili degli staging `/tmp` conclusi;
   conservare sorgenti, CAD, log e prove.
-- App Linux: `forgecad-release/forgecad`; riaprirla dopo la build e verificare il collegamento effettivo.
-  21/11 EGL ripristinato con riavvio e rimozione forzatura driver, Wayland/Mesa verificati.
-  Non attribuire vecchi hash/test al nuovo HEAD.
-- Vista architetturale: [regole permanenti](AGENTS.md#vista-architetturale--istruzione-permanente-dellutente),
-  [procedura](docs/architecture/README.md).
+- App Linux `forgecad-release/forgecad`, Release CUDA da `e7b7948` e correzioni locali.
+  Sonda RTX3000 Wayland/bgfx Vulkan OK su `e7b7948`. EGL Wayland/Mesa OK 21/11. Backup/cache Python esclusi.
+- Mappa: regole in `AGENTS.md`, [procedura](docs/architecture/README.md).
 - [roadmap](docs/roadmap.md), [schizzi](docs/sketch-tools.md),
   [storia](docs/storyboard-history.md), [tavole/revisioni](docs/drawing-revisions-study.md),
   [prestazioni](docs/viewport-performance.md), [review](docs/code-review-2026-11-15.md).
@@ -100,12 +96,17 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Ultimi interventi — esiti consolidati
 
+6/12 Raccordo/Smusso dal menu faccia, bordi preselezionati. Release/5CT/Wayland su box, mappa OK.
+6/12 Curve estratte: sopra schizzo GL/bgfx, colori Taglia e tagli multipli84. Loft: S·C/snap, area trasparente, freccia. Release/8CT/Wayland GL+bgfx, mappa OK.
+6/12 R86 EXR/PBR,Cycles5.3. OIDN2 Apache2, Exhaust512 5→0; auto256/fisso128 22,43/24,89s,pixel=,VK/EGL/7CT,shader Metal OK.
+
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).
 Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori paint; sezione GL/VK OK.
 2550 Quick VK60fps,rip.197ms (GL163/QRhi350),RAM/VRAM3,42/2,11GiB,picco7,01. Ibrido60fps,R47 GL/VK U/V OK.
 GL baseline. 4/12 Inspector GL/QRhi: 966f/0upload-tess, diretto2550 stop, mappa. R47 riuso B-rep/mesh. Pannelli GL/PNG. Raccordi Ciotola OK7,75s, B-rep=, 8CT/mappa. [Prove](docs/viewport-performance.md).
 [Avvio e limiti](README.it.md#renderer-del-viewport).
-29/11 Ciotola da foto: loft a 24 nervature, 1 solido rigenerato senza cache.
+5/12 Sol: K10.6/Vincoli/Taglia/Ellisse 9CT; CI `e7b7948` OK. Taglio22→4; review+20/10CT/mappa. Punti/fianchi83,16CT/mappa; +20,25CT/pick/mappa. +20 Ponte/nodi3D,appoggi legacy,K10.6 quartili/grado,16CT/mappa PASS.
+29/11 Ciotola da foto: loft 24 nervature, 1 solido senza cache.
 21/11 [Errori viewport](docs/diagnostica-errori-viewport.md): fuori campo, frecce e antialias; Wayland 100/150%, 4 test OK.
 21/11 [Superfici_Riv_Tut](docs/review-superfici-riv-tut-2026-11-21.md). R15 2–4 mm: Spessore 108 facce/0 liberi, Offset cucito 36/20. Copia 2,5 mm riaperta. 11 test kernel. Offset16 e quadratura verificati.
 21/11–1/12 [Review](docs/review-generale-2026-11-20.md) Rifilo/Cuci/F8/Cesto×6. [Stato](docs/review-punti-aperti-2026-11-17.md) Tavole53,K10.2 gr21/pelli, K10.4 fasi/rami, K10.5 168/Q12R/pelle/96/gr8/SAN. 33CTest/3audit. Taglia/Estendi16/16,Raccordi63/63,spline/6. K10.6 U3/V2–3,514,Y4CT/SAN;fori11,obl.6,raz.20/6CT/6SAN. Trim20+4;segno/subULP/Sturm49264;30C/15Q,8CT/14SAN. ×10 Q4/5,parz.,16385/rett.,8CT/17SAN. Q5/6/Möbius,4CT/24SAN;Q7-12×50/20C/S,piani12/pro6C/3×10/20N. CI2fix/494/CI. Estr.riuso/alias,16CT/13SAN/GL. RAM1024:Qt5,55MB;schede+0,52–0,56MB. UI:serie/tema/PDF9CT,estr6→4,assi2px,RSS1024. F31/35F,UV∞28CT/28SAN. K10.2 gr9. Nodi:7CT/3SAN/app. Unione 3–5, massa, R0,5, snap Alt.
@@ -119,8 +120,7 @@ UI11 menu cache/ribbon: 13/17 FAIL→17/17 PASS, app/tema/mappa; K10 parziale, 3
 [Menu](docs/review-ui11-menu-cache-2026-11-17.md), [aperti](docs/review-punti-aperti-2026-11-17.md).
 [Archivio](docs/history/claude-prima-riparazione-ci-2026-11-17.md).
 
-Q/E17/11 app/6CT/59/52+SAN/ledger4/Fraction/mappa.
-[Q](docs/review-k10-pcurve-razionali-2026-11-17.md), [E](docs/review-k10-edge-razionali-2026-11-17.md).
+Q/E17/11 app/6CT/59/52+SAN/ledger4/Fraction/mappa. [Q](docs/review-k10-pcurve-razionali-2026-11-17.md), [E](docs/review-k10-edge-razionali-2026-11-17.md).
 
 Carrier ist.17/11:app/6CTest/46mirati+SAN/Fraction/mappa PASS. [Rapporto](docs/review-k10-carrier-istanze-2026-11-17.md).
 
@@ -137,7 +137,7 @@ K10 carrier2/3 raz.17/11:app/16CT/483kernel/67SAN/Fraction18fin/avvio/mappa.
 [Prove](docs/review-k10-carrier-razionali-2026-11-17.md).
 K10 nonISO: app/22CTest/55mirati+SAN/Fraction/mappa PASS. [Prove e limiti](docs/review-k10-noniso-2026-11-17.md).
 
-16–17/11: [API](docs/review-legacy-api-2026-11-16.md), [UI9/UI10](docs/review-ui-colori-api-2026-11-16.md),
+16–17/11 [API](docs/review-legacy-api-2026-11-16.md), [UI9/UI10](docs/review-ui-colori-api-2026-11-16.md),
 [CI Linux/macOS](docs/ci-sheet-join-2026-11-16.md), [K10](docs/review-k10-boundary-2026-11-16.md),
 [Mitre](docs/review-k10-mitre-2026-11-16.md), [giunti](docs/review-k10-sheet-join-2026-11-16.md),
 [Mapping UV](docs/review-k10-mapping-uv-2026-11-16.md), [UI8](docs/review-theme-tabs-2026-11-16.md).

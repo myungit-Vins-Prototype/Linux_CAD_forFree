@@ -4,6 +4,7 @@
 #include "cad_feature_build.h"
 #include "cad_geometry_refs.h"
 #include "cad_sketch_refs.h"
+#include "cad_sketch_reference_usage.h"
 #include "cad_datum.h"
 #include "cad_kernel.h"
 #include "cad_pattern.h"
@@ -398,7 +399,10 @@ QString resizeVariantPatterns(int index, const SketchObject &original, QVector<S
         if (values.count == old.pattern.count && values.count2 == old.pattern.count2)
             continue;
         const auto before = sketch;
-        sketch.geometricConstraints[at].pattern = old.pattern;
+        // The indices in this constraint already include previous resizes in
+        // the same occurrence. Only the old grid dimensions are needed here.
+        sketch.geometricConstraints[at].pattern.count = old.pattern.count;
+        sketch.geometricConstraints[at].pattern.count2 = old.pattern.count2;
         const auto edited = editSketchPattern(sketch, at, values);
         if (!edited.error.isEmpty())
             return edited.error;
@@ -417,23 +421,8 @@ QString resizeVariantPatterns(int index, const SketchObject &original, QVector<S
                     return QStringLiteral(
                         "Il conteggio eliminerebbe un'entità vincolata. Modifica prima i vincoli sulle copie.");
             }
-        QVector<int> segmentMap = edited.segmentMap, curveMap(before.curves.size(), -1);
-        QSet<int> removed;
-        for (const auto &r : old.pattern.copies)
-            if (r.kind == 1)
-                removed.insert(r.element);
-        for (int i = 0, next = 0; i < curveMap.size(); ++i)
-            if (!removed.contains(i))
-                curveMap[i] = next++;
-        for (int i = 0; i < old.pattern.copies.size() && i < created.pattern.copies.size(); ++i) {
-            const auto &from = old.pattern.copies[i], &to = created.pattern.copies[i];
-            if (from.kind != to.kind)
-                continue;
-            if (from.kind == 0 && from.element >= 0 && from.element < segmentMap.size())
-                segmentMap[from.element] = to.element;
-            if (from.kind == 1 && from.element >= 0 && from.element < curveMap.size())
-                curveMap[from.element] = to.element;
-        }
+        const auto &segmentMap = edited.segmentMap;
+        const auto &curveMap = edited.curveMap;
         QString failure;
         const auto remap = [&](GeometryRef &ref) {
             if (!isSketchRef(ref) || (ref.featureId ? ref.featureId != sketch.storyId : ref.index != index) ||
@@ -442,7 +431,7 @@ QString resizeVariantPatterns(int index, const SketchObject &original, QVector<S
             const auto &map = ref.element.kind == 0 ? segmentMap : curveMap;
             if (ref.element.kind != 0 && ref.element.kind != 1)
                 return;
-            ref.element.element = map.value(ref.element.element, -1);
+            if (!map.isEmpty()) ref.element.element = map.value(ref.element.element, -1);
             if (ref.element.element < 0)
                 failure = QStringLiteral("Il conteggio elimina un'entità usata da un riferimento.");
         };
@@ -455,14 +444,21 @@ QString resizeVariantPatterns(int index, const SketchObject &original, QVector<S
                 if (b.revolveAxis < 0)
                     failure = QStringLiteral("Asse della rivoluzione eliminato dal conteggio.");
             }
-            // I percorsi legacy usano indici nudi: non riassociare a copie diverse.
-            if ((b.pathSketch == index && (!b.pathSegments.isEmpty() || !b.pathCurves.isEmpty())) ||
-                (b.sketchIndex == index && b.feature == BodyFeature::Helix && b.helix.curve >= 0))
-                failure = QStringLiteral("Il conteggio modifica uno schizzo usato da un percorso parziale: usa il "
-                                         "riferimento all'intero schizzo.");
-            for (const auto &path : b.loftGuidePaths)
-                if (path.sketch == index)
-                    failure = QStringLiteral("Il conteggio modifica una guida parziale della loft.");
+            const auto remapPath = [&](QVector<int> &segments, QVector<int> &curves) {
+                remapSketchPathIndices(segments, curves, segmentMap, curveMap);
+                return segments.contains(-1) || curves.contains(-1);
+            };
+            if (b.pathSketch == index && remapPath(b.pathSegments, b.pathCurves))
+                failure = QStringLiteral("Il conteggio elimina un tratto del percorso.");
+            if (b.sketchIndex == index && b.feature == BodyFeature::Helix && b.helix.source == 0
+                && b.helix.curve >= 0 && !curveMap.isEmpty()) {
+                const int curve = curveMap.value(b.helix.curve, -1);
+                if (curve < 0) failure = QStringLiteral("Il conteggio elimina la base dell'elica.");
+                else b.helix.curve = curve;
+            }
+            for (auto &path : b.loftGuidePaths)
+                if (path.sketch == index && remapPath(path.segments, path.curves))
+                    failure = QStringLiteral("Il conteggio elimina un tratto della guida della loft.");
         }
         if (!failure.isEmpty())
             return failure;
@@ -480,7 +476,7 @@ QString refreshVariantSketch(SketchObject &sketch, const QVector<SketchObject> &
         } else {
             ResolvedRef resolved;
             QString error;
-            if (!resolveGeometryRef(*sketch.support, b.size(), s, b, resolved, &error) || !resolved.hasPlane)
+            if (!resolveSketchSupport(*sketch.support, b.size(), s, b, resolved, &error) || !resolved.hasPlane)
                 return error.isEmpty() ? QStringLiteral("Appoggio non planare") : error;
             plane = faceSketchFrame(resolved.point, resolved.direction);
         }

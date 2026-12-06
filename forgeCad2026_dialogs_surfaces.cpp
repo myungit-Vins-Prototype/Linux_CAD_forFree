@@ -4,6 +4,7 @@
 #include "cad_toolbar.h"
 #include "cad_curve_extract.h"
 #include "cad_loft_correspondence_editor.h"
+#include "cad_loft_diagnostics.h"
 #include "cad_loft_correspondence.h"
 
 #include "kernel/fk_cancel.h"
@@ -174,7 +175,8 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         }
         SketchPathRef wanted{initial.pathSketch, initial.pathSegments, initial.pathCurves};
         const int selected = pathComponents.indexOf(wanted);
-        if (selected >= 0) pathChainBox->setCurrentIndex(selected);
+        if (selected >= 0 || (replaced >= 0 && sketchIndex == initial.pathSketch && !wanted.empty()))
+            pathChainBox->setCurrentIndex(selected);
     };
     refillPaths();
     const auto current = [&] {
@@ -188,9 +190,14 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         d.sweepPath = pathTypeBox->currentIndex() == 1 ? 1 : 0;
         d.pathSketch = pathSketchBox->currentIndex();
         d.pathSegments.clear(); d.pathCurves.clear();
-        if (d.sweepPath == 0 && pathChainBox->currentIndex() >= 0 && pathChainBox->currentIndex() < pathComponents.size()) {
-            d.pathSegments = pathComponents.at(pathChainBox->currentIndex()).segments;
-            d.pathCurves = pathComponents.at(pathChainBox->currentIndex()).curves;
+        if (pathTypeBox->currentIndex() == 0) {
+            const int chain = pathChainBox->currentIndex();
+            if (chain >= 0 && chain < pathComponents.size()) {
+                d.pathSegments = pathComponents.at(chain).segments;
+                d.pathCurves = pathComponents.at(chain).curves;
+            } else {
+                d.pathSegments = {-1};
+            }
         }
         d.firstBody = d.sweepPathRef.kind >= 0 && ForgeCad::isBodyRef(d.sweepPathRef) ? d.sweepPathRef.index
             : d.sweepPath == 1 && !curves.isEmpty() ? curves.at(qMax(0, curveBox->currentIndex())) : -1;
@@ -307,7 +314,8 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         if (d.sweepProfileRef.kind < 0 && (profileSource->currentIndex() == 1 || d.sketchIndex < 0)) return QStringLiteral("Seleziona la sezione nella vista o scegli uno schizzo.");
         if (pathTypeBox->currentIndex() == 2 && d.sweepPathRef.kind < 0) return QStringLiteral("Seleziona il percorso nella vista.");
         if (d.sweepPathRef.kind < 0 && d.sweepPath == 1 && d.firstBody < 0) return QStringLiteral("Nella scena non ci sono curve 3D da usare come percorso.");
-        if (d.sweepPathRef.kind < 0 && d.sweepPath == 0 && d.pathSegments.isEmpty() && d.pathCurves.isEmpty()) return QStringLiteral("Seleziona una catena valida nello schizzo del percorso.");
+        if (d.sweepPathRef.kind < 0 && d.sweepPath == 0 && pathChainBox->currentIndex() < 0)
+            return QStringLiteral("Seleziona una catena valida nello schizzo del percorso.");
         if (d.sweepPathRef.kind < 0 && d.sweepProfileRef.kind < 0 && d.sweepPath == 0 && d.pathSketch == d.sketchIndex) return QStringLiteral("Profilo e percorso devono stare in schizzi diversi.");
         if (d.mergeOperation != 0 && !d.mergeAuto && d.mergeBodies.isEmpty())
             return QStringLiteral("Spunta almeno un solido (o scegli Automatico).");
@@ -611,8 +619,21 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         correspondences->copyTo(d,sectionKeys());
         return d;
     };
+    const auto refreshGuideNormal = [&](const ExtrusionObject &d) {
+        const int row = guides->currentRow();
+        if (row < 0 || guides->item(row)->checkState() != Qt::Checked) {
+            viewport->setLoftGuideNormal({});
+            return;
+        }
+        int guide = 0;
+        for (int i = 0; i < row; ++i)
+            if (guides->item(i)->checkState() == Qt::Checked) ++guide;
+        const int owner = replaced < 0 ? int(viewport->extrusions().size()) : replaced;
+        viewport->setLoftGuideNormal(ForgeCad::loftGuideNormalArrow(d, guide, owner, sketches, viewport->extrusions()));
+    };
     const auto refresh = [&] {
         ExtrusionObject d = current();
+        refreshGuideNormal(d);
         correspondences->synchronize(d,sectionKeys());
         correspondences->copyTo(d,sectionKeys());
         if (d.loftSections.size() >= 2) scope.request(d);
@@ -622,7 +643,10 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         }
     };
     correspondences->changed = refresh;
-    QObject::connect(&dialog, &QDialog::finished, correspondences, [correspondences] { correspondences->stop(); });
+    QObject::connect(&dialog, &QDialog::finished, correspondences, [correspondences, viewport] {
+        correspondences->stop();
+        viewport->setLoftGuideNormal({});
+    });
     int graphicalTarget = 0;  // 1 sezioni, 2 guide, 3 appoggi guida
     const auto syncGuideControls = [&] {
         const auto *item = guides->currentItem();
@@ -648,6 +672,8 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             guideContinuity->setCurrentIndex(item->data(Qt::UserRole + 3).toInt());
             guideInfluence->setValue(100 * item->data(Qt::UserRole + 4).toDouble());
         }
+        if (editable && condition.mode == 1) refreshGuideNormal(current());
+        else viewport->setLoftGuideNormal({});
     };
     const auto changeGuideCondition = [&] {
         if (auto *item = guides->currentItem()) {

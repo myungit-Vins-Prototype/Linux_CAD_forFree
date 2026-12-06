@@ -14,7 +14,6 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QSignalBlocker>
-#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -51,66 +50,45 @@ std::vector<Vec3> sectionSnapVertices(const std::vector<PathSegment> &path) {
 }
 } // namespace
 
-class LoftCorrespondenceOverlay final : public QWidget {
-  public:
-    explicit LoftCorrespondenceOverlay(LoftCorrespondenceEditor *editor, QWidget *viewport)
-        : QWidget(viewport), editor_(editor) {
-        setObjectName(QStringLiteral("loftCorrespondenceOverlay"));
-        setAttribute(Qt::WA_TransparentForMouseEvents);
-        setAttribute(Qt::WA_NoSystemBackground);
-        setGeometry(viewport->rect());
-        lower();
-        auto *timer = new QTimer(this);
-        connect(timer, &QTimer::timeout, this, [this] {
-            if (isVisible())
-                update();
-        });
-        timer->start(50);
-    }
-
-  protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        const auto &rows = editor_->points_;
-        if (rows.empty())
-            return;
-        for (int c = 0; c < int(rows.front().size()); ++c) {
-            const QColor color = QColor::fromHsv((c * 83 + 45) % 360, 170, 255);
-            p.setPen(QPen(color, 1.6, Qt::DashLine));
-            QPainterPath line;
-            for (int r = 0; r < int(rows.size()); ++r) {
-                const auto point = editor_->screen(rows[r][c]);
-                if (r == 0)
-                    line.moveTo(point);
-                else
-                    line.lineTo(point);
-            }
-            p.drawPath(line);
-            for (int r = 0; r < int(rows.size()); ++r) {
-                const auto point = editor_->screen(rows[r][c]);
-                const bool selected =
-                    r == editor_->section_->currentIndex() && c == editor_->connector_->currentIndex();
-                p.setPen(QPen(selected ? Qt::white : Qt::black, selected ? 2 : 1));
-                p.setBrush(color);
-                p.drawEllipse(point, selected ? 7 : 5, selected ? 7 : 5);
-                p.setPen(Qt::white);
-                p.drawText(point + QPointF(9, -8), QStringLiteral("S%1 · C%2").arg(r + 1).arg(c + 1));
-            }
+void LoftCorrespondenceEditor::drawOverlay(QPainter &p) const {
+    if (stopped_ || points_.empty()) return;
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    const auto &rows = points_;
+    for (int c = 0; c < int(rows.front().size()); ++c) {
+        const QColor color = QColor::fromHsv((c * 83 + 45) % 360, 170, 255);
+        p.setPen(QPen(color, 1.6, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath line;
+        for (int r = 0; r < int(rows.size()); ++r) {
+            const auto point = screen(rows[r][c]);
+            if (r == 0)
+                line.moveTo(point);
+            else
+                line.lineTo(point);
         }
-        if (editor_->snappedVertex_) {
-            const auto point = editor_->screen(*editor_->snappedVertex_);
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(Qt::black, 3));
-            p.drawRect(QRectF(point - QPointF(10, 10), QSizeF(20, 20)));
-            p.setPen(QPen(Qt::white, 1.5));
-            p.drawRect(QRectF(point - QPointF(10, 10), QSizeF(20, 20)));
+        p.drawPath(line);
+        for (int r = 0; r < int(rows.size()); ++r) {
+            const auto point = screen(rows[r][c]);
+            const bool selected =
+                r == section_->currentIndex() && c == connector_->currentIndex();
+            p.setPen(QPen(selected ? Qt::white : Qt::black, selected ? 2 : 1));
+            p.setBrush(color);
+            p.drawEllipse(point, selected ? 7 : 5, selected ? 7 : 5);
+            p.setPen(Qt::white);
+            p.drawText(point + QPointF(9, -8), QStringLiteral("S%1 · C%2").arg(r + 1).arg(c + 1));
         }
     }
-
-  private:
-    LoftCorrespondenceEditor *editor_;
-};
+    if (snappedVertex_) {
+        const auto point = screen(*snappedVertex_);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(Qt::black, 3));
+        p.drawRect(QRectF(point - QPointF(10, 10), QSizeF(20, 20)));
+        p.setPen(QPen(Qt::white, 1.5));
+        p.drawRect(QRectF(point - QPointF(10, 10), QSizeF(20, 20)));
+    }
+    p.restore();
+}
 
 LoftCorrespondenceEditor::LoftCorrespondenceEditor(CadViewport *viewport, int owner, QWidget *parent)
     : QWidget(parent), viewport_(viewport), owner_(owner) {
@@ -157,8 +135,7 @@ LoftCorrespondenceEditor::LoftCorrespondenceEditor(CadViewport *viewport, int ow
     status_ = new QLabel(this);
     status_->setWordWrap(true);
     layout->addWidget(status_);
-    overlay_ = new LoftCorrespondenceOverlay(this, viewport_);
-    overlay_->hide();
+    viewport_->setLoftCorrespondenceOverlay([this](QPainter &painter) { drawOverlay(painter); });
     viewport_->installEventFilter(this);
     connect(enabled_, &QCheckBox::toggled, this, [this](bool on) {
         if (updating_)
@@ -245,7 +222,6 @@ LoftCorrespondenceEditor::LoftCorrespondenceEditor(CadViewport *viewport, int ow
 }
 LoftCorrespondenceEditor::~LoftCorrespondenceEditor() {
     stop();
-    delete overlay_;
 }
 void LoftCorrespondenceEditor::stop() {
     if (stopped_)
@@ -256,7 +232,7 @@ void LoftCorrespondenceEditor::stop() {
     dragging_ = false;
     snappedVertex_.reset();
     viewport_->removeEventFilter(this);
-    overlay_->hide();
+    viewport_->setLoftCorrespondenceOverlay({});
 }
 void LoftCorrespondenceEditor::initialize(const QVector<int> &keys, const QVector<LoftSectionCorrespondence> &rows) {
     if (keys.size() != rows.size())
@@ -358,9 +334,7 @@ void LoftCorrespondenceEditor::rebuild() {
     }
     updating_ = false;
     updateWidgets();
-    overlay_->setVisible(!stopped_ && !points_.empty());
-    overlay_->lower();
-    overlay_->update();
+
 }
 void LoftCorrespondenceEditor::updatePoints() {
     points_.clear();
@@ -370,7 +344,7 @@ void LoftCorrespondenceEditor::updatePoints() {
             row.push_back(loftSectionPoint(sections_[i], value));
         points_.push_back(std::move(row));
     }
-    overlay_->update();
+    viewport_->update();
 }
 bool LoftCorrespondenceEditor::locked(int r, int c) const {
     if(r>=0 && r<int(sections_.size()) && sections_[r].point)return true;
@@ -390,7 +364,7 @@ void LoftCorrespondenceEditor::updateWidgets() {
         position_->setValue(100 * values_[keys_[r]].positions[c]);
         reverse_->setChecked(values_[keys_[r]].reverse);
     }
-    overlay_->update();
+    viewport_->update();
 }
 void LoftCorrespondenceEditor::setPosition(double value) {
     const int r = section_->currentIndex(), c = connector_->currentIndex();
@@ -411,10 +385,6 @@ void LoftCorrespondenceEditor::notifyChange() {
 bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
     if (object != viewport_ || stopped_)
         return false;
-    if (event->type() == QEvent::Resize) {
-        overlay_->setGeometry(viewport_->rect());
-        return false;
-    }
     if (event->type() == QEvent::KeyPress && dragging_ && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
         values_[keys_[dragSection_]].positions[dragColumn_] = dragOriginal_;
         dragging_ = false;
@@ -520,7 +490,7 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
         dragging_ = false;
         snappedVertex_.reset();
         viewport_->releaseMouse();
-        overlay_->update();
+        viewport_->update();
         notifyChange();
         return true;
     }

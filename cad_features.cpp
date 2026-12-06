@@ -36,6 +36,10 @@ Vec3 helixReference(const Vec3 &axis) {
 }
 
 bool helixBaseFromSketch(const SketchObject &sketch, int curve, HelixBase &base, QString *error) {
+    if (curve >= sketch.curves.size()) {
+        setError(error, QStringLiteral("La curva scelta come base dell'elica non esiste piu' nello schizzo."));
+        return false;
+    }
     int chosen = -1;
     for (int index = 0; index < sketch.curves.size(); ++index) {
         const CurveObject &c = sketch.curves.at(index);
@@ -223,17 +227,21 @@ SketchObject sketchPathSubset(const SketchObject &sketch, const SketchPathRef &s
     if (selection.empty()) return sketch;
     SketchObject subset = sketch;
     subset.segments.clear(); subset.curves.clear(); subset.constructionSegments.clear();
+    subset.segmentSources = {};
+    subset.curveSources = {};
     subset.constraints.clear(); subset.segmentLengths.clear(); subset.segmentAngles.clear();
     subset.coincidentConstraints.clear(); subset.geometricConstraints.clear();
-    for (int index : selection.segments)
-        if (index >= 0 && index < sketch.segments.size()) {
-            subset.segments.append(sketch.segments.at(index));
-            subset.constraints.append(-1); subset.segmentLengths.append(0.0); subset.segmentAngles.append(-1.0);
-        }
-    for (int index : selection.curves)
-        if (index >= 0 && index < sketch.curves.size()) {
-            CurveObject curve = sketch.curves.at(index); curve.construction = false; subset.curves.append(std::move(curve));
-        }
+    const auto invalidSegment = [&](int index) { return index < 0 || index >= sketch.segments.size(); };
+    const auto invalidCurve = [&](int index) { return index < 0 || index >= sketch.curves.size(); };
+    if (std::any_of(selection.segments.cbegin(), selection.segments.cend(), invalidSegment)
+        || std::any_of(selection.curves.cbegin(), selection.curves.cend(), invalidCurve)) return subset;
+    for (int index : selection.segments) {
+        subset.segments.append(sketch.segments.at(index));
+        subset.constraints.append(-1); subset.segmentLengths.append(0.0); subset.segmentAngles.append(-1.0);
+    }
+    for (int index : selection.curves) {
+        CurveObject curve = sketch.curves.at(index); curve.construction = false; subset.curves.append(std::move(curve));
+    }
     return subset;
 }
 

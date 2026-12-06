@@ -1,4 +1,7 @@
+#include "cad_sketch_reference_usage.h"
 #include <QMimeData>
+#include <QColorDialog>
+#include <QMenu>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -84,6 +87,10 @@
 #include <QLocale>
 #include "../cad_measure.h"
 #include "../toolbar_editor.h"
+#include "../cad_path_trace_dialog.h"
+#include <QComboBox>
+#include <QFileDialog>
+#include <QProgressBar>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
@@ -124,6 +131,8 @@ using ForgeCad::Gui::wrappedNote;
 #include <QSurfaceFormat>
 #include <QStyleHints>
 #include <QTemporaryDir>
+#include <QBuffer>
+#include <QFile>
 #include "../cad_element_names.h"
 #include <QProcess>
 #include <QDateTime>
@@ -134,6 +143,7 @@ using ForgeCad::Gui::wrappedNote;
 #include <fstream>
 #include <cstring>
 #include <iostream>
+#include <tuple>
 #include <stdexcept>
 
 static void require(bool ok, const char *message) {
@@ -220,6 +230,10 @@ public:
     }
 #include "test_sketch_intersections.h"
 #include "test_loft_correspondence.h"
+#include "test_scene_lighting.h"
+#include "test_bgfx_material_preview.h"
+#include "test_bgfx_path_trace.h"
+#include "test_cad_render_materials.h"
     static void intersectionSnapDrag() {
         using namespace ForgeCad;
         CadViewport v;v.resize(900,700);
@@ -638,10 +652,10 @@ static void solidTrims() {
         require(!panel->findChild<QComboBox *>("trimTool")->isVisibleTo(panel)
             && panel->findChild<QListWidget *>("solidTrimLimit0")->isVisibleTo(panel), "solo controlli della modalita tra superfici");
         pick(panel, 0, limitRef(1, 2));
-        panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok)->click();
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
         require(panel->isVisible() && gui->extrusions().size() == 3, "limite mancante non chiude il pannello e non modifica il modello");
         pick(panel, 1, limitRef(2, 7));
-        panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok)->click();
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
     });
     action->trigger();
     clientOk(interactionError);
@@ -663,7 +677,7 @@ static void solidTrims() {
         require(panel->findChild<QListWidget *>("solidTrimLimit0")->count() == 0
             && panel->findChild<QListWidget *>("solidTrimLimit1")->count() == 1, "rimozione indipendente dei limiti");
         pick(panel, 0, limitRef(1, 2));
-        panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok)->click();
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
     });
     gui->editBodyCallback_(3);
     clientOk(interactionError);
@@ -674,7 +688,7 @@ static void solidTrims() {
         auto *tool = panel->findChild<QComboBox *>("trimTool");
         tool->setCurrentIndex(tool->count() - 2); // Main XZ plane, through the middle of the source.
         auto *part = panel->findChild<QComboBox *>("trimPart");
-        auto *ok = panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok);
+        auto *ok = panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
         require(part->count() == 2 && part->currentIndex() == -1 && !ok->isEnabled(),
             "il taglio singolo richiede una parte scelta dall’utente");
         part->setCurrentIndex(1);
@@ -692,7 +706,7 @@ static void solidTrims() {
             "la modifica di un taglio singolo ripristina la regione scelta");
         panel->findChild<QComboBox *>("trimMode")->setCurrentIndex(1);
         pick(panel, 0, limitRef(1, 2)); pick(panel, 1, limitRef(2, 7));
-        panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok)->click();
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
     });
     gui->editBodyCallback_(3);
     clientOk(interactionError);
@@ -793,7 +807,7 @@ static void solidTrims() {
         panel->findChild<QComboBox *>("trimMode")->setCurrentIndex(2);
         auto *tools = panel->findChild<QListWidget *>("trimMultipleTools");
         auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
-        auto *ok = panel->findChild<QDialogButtonBox *>("trimButtons")->button(QDialogButtonBox::Ok);
+        auto *ok = panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
         require(tools && parts && tools->isVisibleTo(panel) && !parts->isVisibleTo(panel), "prima si scelgono i corpi");
         auto *pickTools = tools->parentWidget()->findChild<QPushButton *>();
         pickTools->click();
@@ -2689,12 +2703,19 @@ static void solidTrims() {
                 auto *crossMode=dialog->findChild<QComboBox *>("loftGuideCrossMode");
                 auto *reverse=dialog->findChild<QPushButton *>("loftGuideCrossReverse");
                 require(crossMode&&reverse&&crossMode->currentIndex()==1&&reverse->isChecked(),"selected guide restores transverse mode and reverse");
+                const auto arrow = controlsView.loftGuideNormal_;
+                require(arrow && std::abs(arrow->second.length() - 1.0f) < 1e-6f, "la guida normale mostra un verso unitario");
+                reverse->click();
+                require(controlsView.loftGuideNormal_ && controlsView.loftGuideNormal_->first == arrow->first
+                    && controlsView.loftGuideNormal_->second == -arrow->second, "Inverti normale ribalta la freccia sulla stessa guida");
+                reverse->click();
                 const auto normalScreenshot=qEnvironmentVariable("FORGECAD_GUIDE_CONTROLS_SCREENSHOT");
                 if(!normalScreenshot.isEmpty()) {
                     if(auto *scroll=dialog->findChild<QScrollArea *>("functionDialogScroll"))scroll->ensureWidgetVisible(dialog->findChild<QPushButton *>("loftGuideCrossPick"));
                     QApplication::processEvents();require(dialog->grab().save(normalScreenshot+QStringLiteral("-normal.png")),"normal guide controls screenshot");
                 }
-                crossMode->setCurrentIndex(2);require(!reverse->isEnabled(),"normal reversal only applies to normal mode");
+                crossMode->setCurrentIndex(2);require(!reverse->isEnabled() && !controlsView.loftGuideNormal_,
+                    "la freccia sparisce passando alla tangenza su faccia");
                 dialog->findChild<QPushButton *>("loftGuideCrossPick")->click();
                 auto callback=controlsView.refPickFinished_;callback(true,guideContact);
                 auto *supportLabel=dialog->findChild<QLabel *>("loftGuideCrossReferences");
@@ -5389,11 +5410,40 @@ static void solidTrims() {
             v.sketches_[0].curves.append(c);
             SketchConstraint fix; fix.type = ConstraintType::Fix; fix.first = {1,0,2}; fix.positions = {QPointF(20,0)};
             v.sketches_[0].geometricConstraints.append(fix);
+            auto &sketch = v.sketches_[0];
+            sketch.segments = {{{30,0},{34,0}}};
+            sketch.constraints = {-1};
+            sketch.segmentLengths = {0};
+            sketch.segmentAngles = {-1};
+            ForgeCad::SketchPattern spec;
+            spec.kind = 1;
+            spec.count = 2;
+            spec.angle = 90;
+            spec.centerRef = {1,0,2};
+            spec.center = QPointF(20,0);
+            require(ForgeCad::patternSketchEntities(sketch, {{0,0}}, spec).error.isEmpty(), "serie con centro sullo spline");
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.bridge.emplace();
+            (*bridge.bridge)[0].source = {6,0,{1,0,2},{},sketch.storyId};
+            (*bridge.bridge)[0].tangent = false;
+            (*bridge.bridge)[1].source = {7,0,{1,0,-1},{},sketch.storyId};
+            (*bridge.bridge)[1].position = .25;
+            ExtrusionObject dependent;
+            dependent.feature = BodyFeature::SpatialSketch;
+            dependent.spatialSketch = {2, {bridge}};
+            v.extrusions_ = {dependent};
             v.addControlPointToCurve(QPointF(5,0));
             const auto &after = v.sketches_.at(0);
             require(after.curves.at(0).controlPoints.size() == 4, "insert spline point");
             require(after.curves.at(0).tangentLinked.at(1), "nuovo nodo inserito con tangenza");
             require(after.geometricConstraints.at(0).first.point == 3, "remap fixed endpoint");
+            require(after.geometricConstraints.last().pattern.center == ConstraintRef{1,0,3},
+                    "il centro associativo della serie segue il nodo conservato");
+            const auto &ends = *v.extrusions_[0].spatialSketch.entities[0].bridge;
+            require(ends[0].source.element.point == 3 && ends[1].source.element.element == -1,
+                    "inserimento rimappa il nodo esterno e segnala il parametro di una campata cambiata");
+
             require(after.curves.at(0).tangentHandles.last() == c.tangentHandles.last(), "preserve existing tangent handles");
             require(after.curves.at(0).controlPoints.last() == QPointF(20,0), "fixed endpoint preserved");
             v.undo();
@@ -7276,6 +7326,476 @@ static void solidTrims() {
         require(has(loaded.sketches[0],ConstraintType::Coincident,{1,0,0},{1,0,3}),"vincolo chiusura perso alla riapertura");
     }
 
+    static void sketchTrimContacts() {
+        using namespace ForgeCad;
+        using T = ConstraintType;
+        const auto has = [](const SketchObject &sketch, T type, ConstraintRef first, ConstraintRef second) {
+            return std::any_of(sketch.geometricConstraints.begin(), sketch.geometricConstraints.end(),
+                [&](const SketchConstraint &c) { return c.type == type && c.first == first && c.second == second; });
+        };
+        SketchObject moved;
+        moved.segments = {{{-5,0},{5,0}},{{0,-5},{0,5}}};
+        CurveObject nurbs;
+        nurbs.tool=DrawingTool::Nurbs; nurbs.degree=2;
+        nurbs.controlPoints={{-1,4},{0,0},{1,4}}; nurbs.knots={0,0,0,1,1,1};
+        moved.curves={nurbs};
+        require(trimSketchEntity(moved,{0,0},{3,0}).error.isEmpty(), "taglio segmento su segmento");
+        require(has(moved,T::PointOnCurve,{0,0,1},{0,1,-1}) && !has(moved,T::Coincident,{0,0,1},{1,0,1}),
+                "estremo vincolato al segmento intersecato e libero dal polo interno della NURBS");
+        moved.segments[1] = {{2,2},{2,12}};
+        moved.geometricConstraints.append(makeConstraint(moved,T::Fix,{{0,1,-1}}));
+        require(solveSketch(moved).ok && std::abs(moved.segments[0].second.x()-2.)<1e-6 && moved.segments[0].second.y()>=2.-1e-6,
+                "il nuovo estremo segue il segmento spostato e rimane sul tratto");
+
+        SketchObject exactHit;
+        exactHit.segments = {{{-5,0},{5,0}},{{0,-5},{0,5}}};
+        const auto exactPreview = trimPreview(exactHit,{0,0},{0,0});
+        require(exactPreview.size()==2 && exactPreview.front()==QPointF(0,0) && exactPreview.back()==QPointF(5,0),
+                "il clic esatto sull'incrocio mostra un solo tratto in anteprima");
+        require(trimSketchEntity(exactHit,{0,0},{0,0}).error.isEmpty() && exactHit.segments.size()==2
+                && exactHit.segments[0].first==QPointF(-5,0) && exactHit.segments[0].second==QPointF(0,0),
+                "il clic esatto sull'incrocio lascia il tratto opposto");
+
+        SketchObject middle;
+        middle.segments = {{{-5,0},{5,0}},{{-2,0},{-2,5}},{{2,-5},{2,5}}};
+        middle.geometricConstraints.append(makeConstraint(middle,T::HorizontalDistance,{{0,0,1},{2,0,-1}}));
+        require(trimSketchEntity(middle,{0,0},{0,0}).error.isEmpty() && middle.segments.size()==4, "taglio centrale con due tratti mantenuti");
+        require(has(middle,T::HorizontalDistance,{0,3,1},{2,0,-1}), "la quota segue l'estremo finale conservato");
+        require(has(middle,T::Coincident,{0,0,1},{0,1,0}) && !has(middle,T::PointOnCurve,{0,0,1},{0,1,-1})
+                && has(middle,T::PointOnCurve,{0,3,0},{0,2,-1}), "distinzione tra estremo del cutter e intersezione interna");
+
+        SketchObject splitSupport;
+        splitSupport.segments = {{{-5,0},{5,0}},{{4,0},{4,2}}};
+        auto existing = makeConstraint(splitSupport,T::PointOnCurve,{{0,1,0},{0,0,-1}});
+        existing.value=1.0;
+        splitSupport.geometricConstraints={existing};
+        require(splitSketchEntity(splitSupport,{0,0},{0,0},0.01).error.isEmpty()
+                && has(splitSupport,T::PointOnCurve,{0,1,0},{0,2,-1})
+                && !has(splitSupport,T::PointOnCurve,{0,1,0},{0,0,-1}),
+                "il contatto esistente segue la parte del supporto in cui cade");
+
+        CadViewport view;
+        ExtrusionObject revolution;
+        revolution.feature=BodyFeature::Revolution; revolution.sketchIndex=0; revolution.revolveAxis=1;
+        view.extrusions_.append(revolution);
+        revolution.revolveAxis=2; view.extrusions_.append(revolution);
+        revolution.revolveAxis=-1; view.extrusions_.append(revolution);
+        view.remapRevolutionAxes(0,{0,-1,1});
+        require(view.extrusions_[0].revolveAxis==-3 && view.extrusions_[1].revolveAxis==1
+                && view.extrusions_[2].revolveAxis==-1, "un asse di rivoluzione eliminato conserva l'errore di riferimento");
+
+        SketchObject arcCut;
+        CurveObject arc;
+        arc.tool=DrawingTool::Arc; arc.controlPoints={{0,0},{5,0},{-5,0}};
+        arcCut.curves={arc}; arcCut.segments={{{0,-2},{0,8}}};
+        require(trimSketchEntity(arcCut,{1,0},{3,4}).error.isEmpty() && has(arcCut,T::PointOnCurve,{1,0,1},{0,0,-1}),
+                "arco tagliato nell'interno di un segmento");
+        SketchObject lineCut;
+        lineCut.curves={arc}; lineCut.segments={{{-6,3},{6,3}}};
+        require(trimSketchEntity(lineCut,{0,0},{5,3}).error.isEmpty() && has(lineCut,T::PointOnCurve,{0,0,1},{1,0,-1}),
+                "segmento tagliato nell'interno di un arco");
+
+        SketchObject polygonCut;
+        CurveObject polygon;
+        polygon.tool=DrawingTool::Polygon; polygon.sides=4; polygon.controlPoints={{0,0},{4,0}};
+        polygonCut.curves={polygon}; polygonCut.segments={{{-5,2},{5,2}}};
+        require(trimSketchEntity(polygonCut,{0,0},{0,2}).error.isEmpty() && has(polygonCut,T::PointOnCurve,{0,0,1},{1,0,-1})
+                && has(polygonCut,T::PointOnCurve,{0,1,0},{1,0,-1}), "taglio contro i lati del poligono");
+        for (const auto &c : polygonCut.geometricConstraints)
+            require(constraintError(polygonCut,c)<1e-8, "contatto sul lato del poligono");
+
+        SketchObject patterned;
+        SketchConstraint pattern;
+        pattern.type=T::Pattern; pattern.first={1,0,-1};
+        pattern.pattern.kind=1; pattern.pattern.count=4; pattern.pattern.angle=360.;
+        pattern.pattern.spread=true; pattern.pattern.dimensioned=true;
+        pattern.pattern.sources={{1,0,-1}}; pattern.pattern.copies={{1,1,-1},{1,2,-1},{1,3,-1}};
+        const std::array<QPointF,4> centers{{{0,90},{-90,0},{0,-90},{90,0}}};
+        const std::array<QPointF,4> radii{{{100,0},{0,100},{-100,0},{0,-100}}};
+        for (int i=0;i<4;++i) {
+            CurveObject circle;
+            circle.tool=DrawingTool::Circle; circle.controlPoints={centers[i],centers[i]+radii[i]};
+            patterned.curves.append(circle);
+        }
+        patterned.geometricConstraints.append(pattern);
+        SketchObject trimmedCopy = patterned;
+        require(trimSketchEntity(trimmedCopy,{1,3},{190,0}).error.isEmpty(), "taglio locale della copia circolare");
+        const auto remainingPattern = std::find_if(trimmedCopy.geometricConstraints.begin(), trimmedCopy.geometricConstraints.end(),
+            [](const SketchConstraint &c) { return c.type == T::Pattern; });
+        require(remainingPattern != trimmedCopy.geometricConstraints.end() && remainingPattern->pattern.copies.size() == 3
+                && remainingPattern->pattern.copies[0].element == 1 && remainingPattern->pattern.copies[1].element == 2
+                && remainingPattern->pattern.copies[2].kind < 0 && solveSketch(trimmedCopy).ok,
+                "il taglio sgancia la copia modificata e mantiene la ripetizione delle altre");
+        require(solveSketch(patterned).ok && trimSketchEntity(patterned,{1,0},{0,190}).error.isEmpty(),
+                "taglio fra quattro cerchi della ripetizione circolare");
+        require(patterned.curves[0].tool==DrawingTool::Arc && has(patterned,T::PointOnCurve,{1,0,1},{1,1,-1})
+                && has(patterned,T::PointOnCurve,{1,0,2},{1,3,-1}), "contatti dell'arco con entrambi i cerchi vicini");
+        require(solveSketch(patterned).ok && std::none_of(patterned.geometricConstraints.begin(), patterned.geometricConstraints.end(),
+                    [](const SketchConstraint &c) { return c.type == T::Pattern; }),
+                "il taglio della sola sorgente non lascia una ripetizione che possa riattivarsi dopo altri tagli");
+        QTemporaryDir directory;
+        DocumentState state, loaded;
+        state.sketches={patterned};
+        const auto path=directory.filePath(QStringLiteral("trim-contacts.prt"));
+        require(saveDocumentFile(path,state,false).isEmpty() && loadDocumentFile(path,loaded).isEmpty()
+                && loaded.sketches.size()==1 && has(loaded.sketches[0],T::PointOnCurve,{1,0,1},{1,1,-1})
+                && has(loaded.sketches[0],T::PointOnCurve,{1,0,2},{1,3,-1}), "contatti di taglio salvati nel .prt");
+    }
+
+    static void sketchTrimPointRoles() {
+        using namespace ForgeCad;
+        for (const auto tool : {DrawingTool::Ellipse, DrawingTool::EllipseExtremes, DrawingTool::Circle}) {
+            SketchObject original;
+            original.storyId = 7811;
+            original.segments = {{{0,-8},{0,8}}};
+            CurveObject curve;
+            curve.tool = tool;
+            if (tool == DrawingTool::EllipseExtremes) curve.controlPoints = {{5,0},{-5,0},{0,3},{0,-3}};
+            else if (tool == DrawingTool::Ellipse) curve.controlPoints = {{0,0},{5,0},{0,3}};
+            else curve.controlPoints = {{0,0},{5,0}};
+            original.curves = {curve};
+
+            SketchObject edited = original;
+            const auto trim = trimSketchEntity(edited,{1,0},{5,0});
+            require(trim.error.isEmpty() && edited.curves.size()==1,"taglio converte una curva senza rimuovere lo slot");
+            require(edited.curves.front().tool==(tool==DrawingTool::Circle ? DrawingTool::Arc : DrawingTool::Nurbs),
+                    "tipo del tratto rifilato");
+            CadViewport view;
+            view.sketches_ = {edited};
+            ExtrusionObject plane;
+            plane.feature = BodyFeature::DatumPlane;
+            const auto ref = [&](int kind,int point) {return GeometryRef{kind,0,{1,0,point},{},original.storyId};};
+            plane.datum.refs = {ref(6,0),ref(6,1),ref(7,-1)};
+            view.extrusions_ = {plane};
+            view.remapSketchReferences(0,trim.segmentMap,trim.curveMap,trim.pointMap);
+            const auto &refs = view.extrusions_[0].datum.refs;
+            ResolvedRef center;
+            require(resolveGeometryRef(refs[0],1,view.sketches_,view.extrusions_,center,nullptr)==(tool==DrawingTool::Circle),
+                    "il centro circolare rimane, gli assi dell'ellisse non diventano poli");
+            require(refs[1].element == ConstraintRef{1,-1,1} && refs[2].element == ConstraintRef{1,0,-1},
+                    "il punto rimosso resta un riferimento puntuale orfano e la curva intera rimane");
+            if (tool == DrawingTool::EllipseExtremes)
+                for (int i=0;i<4;++i)
+                    require(trim.pointMap.destination(i).element < 0,"nessun estremo d'asse si riaggancia a un polo NURBS");
+            if (tool == DrawingTool::Ellipse) {
+                DocumentState state, loaded;
+                state.sketches = view.sketches_;
+                state.extrusions = view.extrusions_;
+                QByteArray encoded;
+                require(encodeDocument(state,encoded,false).isEmpty() && decodeDocument(encoded,loaded).isEmpty()
+                    && loaded.extrusions[0].datum.refs[0].element==ConstraintRef{1,-1,0},
+                    "il riferimento al centro ritirato resta mancante dopo riapertura senza cache");
+            }
+        }
+        {
+            SketchObject sketch;
+            sketch.segments = {{{0,0},{10,0}}};
+            const auto split = splitSketchEntity(sketch,{0,0},{4,0},1e-8);
+            require(split.error.isEmpty() && split.pointMap.destination(0)==ConstraintRef{0,0,0}
+                && split.pointMap.destination(1)==ConstraintRef{0,1,1},"Spezza segue gli estremi fra due segmenti");
+        }
+        {
+            SketchObject sketch;
+            sketch.segments = {{{4,-2},{4,2}}};
+            CurveObject nurbs;
+            nurbs.tool = DrawingTool::Nurbs;
+            nurbs.degree = 2;
+            nurbs.controlPoints = {{0,0},{5,0},{10,0}};
+            nurbs.knots = {0,0,0,1,1,1};
+            nurbs.weights = {1,1,1};
+            sketch.curves = {nurbs};
+            const auto trim = trimSketchEntity(sketch,{1,0},{2,0});
+            require(trim.error.isEmpty() && trim.pointMap.destination(0).element<0
+                && trim.pointMap.destination(1).element<0 && trim.pointMap.destination(2)==ConstraintRef{1,0,2},
+                "la NURBS rifilata conserva il terminale originale e ritira i poli sostituiti");
+        }
+        {
+            SketchObject sketch;
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            spline.controlPoints = {{0,0},{4,0},{8,0}};
+            recalculateCurve(spline);
+            sketch.curves = {spline};
+            const auto split = splitSketchEntity(sketch,{1,0},{2,0},1e-8);
+            require(split.error.isEmpty() && split.pointMap.destination(1)==ConstraintRef{1,1,1}
+                && split.pointMap.destination(2)==ConstraintRef{1,1,2},"Spezza segue nodi e fine della spline");
+            require(split.pointMap.destination(handlePoint(1,0)).element<0
+                && split.pointMap.destination(handlePoint(1,1))==ConstraintRef{1,1,handlePoint(1,1)},
+                "maniglia del tratto alterato orfana e maniglia della campata integra conservata");
+        }
+    }
+
+    static void sketchTrimBridgeParameters() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto anchor=[](int kind,int piece,double fraction) {
+            SpatialBridgeEnd end;
+            end.source={7,0,{kind,0,-1},{},7861};
+            end.piece=piece;
+            end.position=fraction;
+            end.curvature=true;
+            return end;
+        };
+        const auto curvature=[](const std::array<Vec3,3> &jet) {
+            const auto tangent=normalized(jet[1]);
+            return (jet[2]-dot(jet[2],tangent)*tangent)/dot(jet[1],jet[1]);
+        };
+        const auto compare=[&](const SketchObject &before,const SketchObject &after,const SketchEditResult &edit,
+                               SpatialBridgeEnd end,int child) {
+            std::array<Vec3,3> source, updated;
+            require(spatialBridgeJet(end,1,{before},{},{},source),"Ponte valutato prima del rifilo");
+            require(edit.pointMap.remapBridgeEnd(end) && end.source.element.element==child,
+                    "Ponte rimappato sul tratto corretto");
+            require(spatialBridgeJet(end,1,{after},{},{},updated)
+                && distance(source[0],updated[0])<1e-7
+                && distance(normalized(source[1]),normalized(updated[1]))<1e-7
+                && distance(curvature(source),curvature(updated))<1e-6,
+                "Ponte conserva punto, tangente e curvatura nel nuovo parametro");
+            return end;
+        };
+        const auto splitCurve=[&](CurveObject curve,double cut) {
+            recalculateCurve(curve);
+            SketchObject original;
+            original.storyId=7861;
+            original.curves={curve};
+            SketchObject edited=original;
+            const auto geometry=curveGeometry(curve).front().curve;
+            const auto p=geometry->point(cut);
+            const auto split=splitSketchEntity(edited,{1,0},{p.x(),p.y()},1e-9);
+            require(split.error.isEmpty(),"divisione per la prova del Ponte");
+            return std::tuple<SketchObject,SketchObject,SketchEditResult>{original,edited,split};
+        };
+        {
+            SketchObject original;
+            original.storyId=7861;
+            original.segments={{{0,0},{10,0}}};
+            SketchObject edited=original;
+            const auto split=splitSketchEntity(edited,{0,0},{4,0},1e-9);
+            require(split.error.isEmpty(),"divisione del segmento");
+            compare(original,edited,split,anchor(0,0,.2),0);
+            compare(original,edited,split,anchor(0,0,.4),1);
+            compare(original,edited,split,anchor(0,0,.8),1);
+            original.segments.append({{3,-2},{3,2}});
+            original.segments.append({{7,-2},{7,2}});
+            edited=original;
+            const auto trim=trimSketchEntity(edited,{0,0},{5,0});
+            require(trim.error.isEmpty(),"taglio centrale del segmento");
+            const auto surviving=compare(original,edited,trim,anchor(0,0,.8),3);
+            auto lost=anchor(0,0,.5);
+            require(trim.pointMap.remapBridgeEnd(lost) && lost.source.element.element==-1,
+                    "il Ponte su un tratto rimosso resta orfano");
+            SpatialCurve3D bridge;
+            bridge.id=1;
+            bridge.bridge=SpatialBridge{anchor(0,0,.8),anchor(0,0,.5)};
+            ExtrusionObject spatial;
+            spatial.feature=BodyFeature::SpatialSketch;
+            spatial.spatialSketch.entities={bridge};
+            spatial.spatialSketch.nextId=2;
+            CadViewport view;
+            view.sketches_={original};
+            view.extrusions_={spatial};
+            view.recordUndo();
+            view.sketches_[0]=edited;
+            view.remapSketchReferences(0,trim.segmentMap,trim.curveMap,trim.pointMap);
+            const auto &ends=*view.extrusions_[0].spatialSketch.entities.front().bridge;
+            require(ends[0].source.element==surviving.source.element && ends[0].position==surviving.position
+                && ends[1].source.element.element==-1,"remap applicato alle sorgenti del Ponte");
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(),bytes,false).isEmpty()
+                 && decodeDocument(bytes,restored).isEmpty(),"codec del Ponte rimappato");
+            const auto &decoded=*restored.extrusions[0].spatialSketch.entities.front().bridge;
+            require(decoded[0].position==surviving.position && decoded[1].source.element.element==-1,
+                    "persistenza della posizione e dell'estremo mancante");
+            view.undo();
+            require(view.extrusions_[0].spatialSketch.entities[0].bridge->at(0).source.element.element==0,
+                    "Undo ripristina la sorgente precedente");
+            view.redo();
+            require(view.extrusions_[0].spatialSketch.entities[0].bridge->at(0).source.element.element==3,
+                    "Redo ripristina il tratto conservato");
+        }
+        for (auto tool : {DrawingTool::Circle,DrawingTool::Ellipse,DrawingTool::EllipseExtremes}) {
+            CurveObject curve;
+            curve.tool=tool;
+            if (tool==DrawingTool::Circle) curve.controlPoints={{0,0},{5,0}};
+            else if (tool==DrawingTool::Ellipse) curve.controlPoints={{0,0},{5,0},{0,3}};
+            else curve.controlPoints={{5,0},{-5,0},{0,3},{0,-3}};
+            const auto [before,after,edit]=splitCurve(curve,M_PI/2);
+            compare(before,after,edit,anchor(1,0,.117),0);
+            compare(before,after,edit,anchor(1,0,.625),0);
+            compare(before,after,edit,anchor(1,0,1.),0);
+        }
+        {
+            CurveObject arc;
+            arc.tool=DrawingTool::Arc;
+            arc.controlPoints={{0,0},{0,5},{0,-5}};
+            const auto [before,after,edit]=splitCurve(arc,M_PI);
+            compare(before,after,edit,anchor(1,0,.2),0);
+            compare(before,after,edit,anchor(1,0,.8),1);
+        }
+        {
+            CurveObject spline;
+            spline.tool=DrawingTool::Spline;
+            spline.controlPoints={{0,0},{3,2},{7,-1},{10,2}};
+            const auto [before,after,edit]=splitCurve(spline,1.35);
+            compare(before,after,edit,anchor(1,0,.16),0);
+            compare(before,after,edit,anchor(1,0,.41),0);
+            compare(before,after,edit,anchor(1,0,.78),1);
+        }
+        {
+            CurveObject nurbs;
+            nurbs.tool=DrawingTool::Nurbs;
+            nurbs.degree=2;
+            nurbs.controlPoints={{0,0},{3,2},{7,-1},{10,2}};
+            nurbs.knots={0,0,0,.4,1,1,1};
+            nurbs.weights={1.,2.,.7,1.};
+            const auto [before,after,edit]=splitCurve(nurbs,.65);
+            compare(before,after,edit,anchor(1,0,.28),0);
+            compare(before,after,edit,anchor(1,0,.53),0);
+            compare(before,after,edit,anchor(1,0,.85),1);
+        }
+        {
+            CurveObject polygonal;
+            polygonal.tool=DrawingTool::Nurbs;
+            polygonal.degree=1;
+            polygonal.controlPoints={{-3,0},{0,0},{0,5},{4,5}};
+            polygonal.knots={0,0,1,2,3,3};
+            const auto [before,after,edit]=splitCurve(polygonal,1.65);
+            compare(before,after,edit,anchor(1,0,1.),0);
+            compare(before,after,edit,anchor(1,1,0.),0);
+            compare(before,after,edit,anchor(1,1,.8),1);
+            const auto last=compare(before,after,edit,anchor(1,2,.4),1);
+            require(last.piece==1,"Ponte segue anche l'indice della campata poligonale");
+        }
+        std::cout << "PASS bridge parameter provenance across sketch trimming" << std::endl;
+    }
+
+    static void remapSketchEditsAcrossFeatures() {
+        using namespace ForgeCad;
+        const auto circle = [](double x, double radius) {
+            CurveObject c;
+            c.tool = DrawingTool::Circle;
+            c.controlPoints = {{x,0},{x+radius,0}};
+            return c;
+        };
+        SketchObject input;
+        input.storyId = 812;
+        input.curves = {circle(-20,1),circle(0,2),circle(20,3)};
+        SketchObject edited = input;
+        const auto cut = trimSketchEntity(edited,{1,0},{-19,0});
+        require(cut.error.isEmpty() && cut.curveMap==QVector<int>({-1,0,1}), "Taglia pubblica la mappa delle curve eliminate");
+
+        SketchObject polygon;
+        CurveObject p;
+        p.tool=DrawingTool::Polygon; p.sides=4; p.controlPoints={{0,0},{4,0}};
+        polygon.curves={p,circle(20,2)};
+        polygon.segments={{{40,0},{40,3}}};
+        const auto polygonCut=trimSketchEntity(polygon,{1,0},{2,2});
+        require(polygonCut.error.isEmpty() && polygonCut.curveMap==QVector<int>({-1,0})
+                && polygonCut.segmentMap==QVector<int>({0}) && polygon.segments.size()==4,
+                "Taglia compone scomposizione del poligono e rimozione del lato");
+
+        SketchObject patterned=input;
+        SketchConstraint pattern;
+        pattern.type=ConstraintType::Pattern; pattern.first={1,0,-1};
+        pattern.pattern.sources={{1,0,-1}}; pattern.pattern.copies={{1,1,-1}};
+        pattern.pattern.count=2; pattern.pattern.spacing=20;
+        patterned.geometricConstraints={pattern};
+        auto next=pattern.pattern; next.count=3; next.spacing=30;
+        const auto rebuilt=editSketchPattern(patterned,0,next);
+        require(rebuilt.error.isEmpty() && rebuilt.curveMap==QVector<int>({0,2,1})
+                && patterned.curveSources.id(2)==1,
+                "la serie rigenerata conserva entità indipendenti e copie sopravvissute");
+
+        {
+            SketchObject grid;
+            grid.segments = {{{0,0},{2,0}}};
+            SketchPattern spec;
+            spec.count=2; spec.count2=2;
+            require(patternSketchEntities(grid,{{0,0}},spec).error.isEmpty(),"serie lineare su due direzioni");
+            auto dimensions=grid.geometricConstraints.front().pattern;
+            dimensions.count=3;
+            const auto resized=editSketchPattern(grid,0,dimensions);
+            require(resized.error.isEmpty() && resized.segmentMap==QVector<int>({0,1,3,4})
+                    && grid.segmentSources.id(3)==2 && grid.segmentSources.id(4)==3,
+                    "la seconda riga segue le celle e non il numero lineare della vecchia griglia");
+        }
+
+        CadViewport view;
+        SketchObject other; other.storyId=813;
+        view.sketches_={other,edited};
+        GeometryRef kept{7,0,{1,1,-1},{},input.storyId};
+        GeometryRef removed{7,1,{1,0,-1},{},input.storyId};
+        GeometryRef different{7,1,{1,1,-1},{},other.storyId};
+        SpatialCurve3D bridge;
+        bridge.bridge.emplace();
+        (*bridge.bridge)[0].source=kept; (*bridge.bridge)[1].source=removed;
+        ExtrusionObject spatial;
+        spatial.spatialSketch.entities={bridge};
+        spatial.surfaceTool.sources={kept,different};
+        ExtrusionObject sweep;
+        sweep.feature=BodyFeature::Sweep; sweep.pathSketch=1; sweep.pathCurves={1,2};
+        ExtrusionObject loft;
+        loft.feature=BodyFeature::Loft; loft.loftGuidePaths={{1,{}, {0,2}},{1,{}, {1}}};
+        ExtrusionObject helix;
+        helix.feature=BodyFeature::Helix; helix.sketchIndex=1; helix.helix.curve=1;
+        ExtrusionObject lostHelix=helix; lostHelix.helix.curve=0;
+        view.extrusions_={spatial,sweep,loft,helix,lostHelix};
+        view.remapSketchReferences(1,cut.segmentMap,cut.curveMap);
+        const auto &ends=*view.extrusions_[0].spatialSketch.entities.front().bridge;
+        require(ends[0].source.index==1 && ends[0].source.element.element==0 && ends[1].source.element.element==-1,
+                "gli estremi Ponte seguono l'identità dello schizzo e la curva conservata");
+        require(view.extrusions_[0].surfaceTool.sources[0].element.element==0
+                && view.extrusions_[0].surfaceTool.sources[1].element.element==1,
+                "rimappatura delle sorgenti di superficie limitata allo schizzo proprietario");
+        require(view.extrusions_[1].pathCurves==QVector<int>({0,1}), "la catena Sweep conserva i componenti originali");
+        const auto guides=view.extrusions_[2].loftGuidePaths;
+        require(guides.size()==2 && guides[0].sketch==1 && guides[0].curves==QVector<int>({-1})
+                && guides[1].curves==QVector<int>({0}), "Loft conserva ordine e schizzo della guida mancante");
+        require(sketchPathSubset(edited,guides[0]).curves.isEmpty() && !sketchPathSubset(edited,guides[1]).curves.isEmpty(),
+                "un indice mancante non diventa l'intero schizzo né una guida parziale");
+        HelixBase base;
+        require(helixBaseFromSketch(edited,view.extrusions_[3].helix.curve,base,nullptr) && std::abs(base.radius-2.)<1e-8,
+                "l'elica segue il cerchio esplicitamente selezionato");
+        require(!helixBaseFromSketch(edited,view.extrusions_[4].helix.curve,base,nullptr)
+                && helixBaseFromSketch(edited,-1,base,nullptr), "base rimossa e scelta automatica restano distinte");
+
+        SketchObject cached;
+        cached.curves={circle(-20,1),circle(0,2)};
+        cached.curves[0].construction=true;
+        auto link=std::make_shared<SketchLinkedReference>(); link->entities={{1,0,-1}};
+        cached.linkedReferences={link};
+        QVector<SketchObject> sketches{cached};
+        helix.sketchIndex=0;
+        QVector<ExtrusionObject> bodies{helix};
+        const auto pruned=pruneUnusedSketchReferences(0,sketches,bodies);
+        require(pruned.curves==QVector<int>({-1,0}) && bodies[0].helix.curve==0,
+                "la pulizia delle costruzioni rimappa la base Elica conservata");
+        sketches={cached}; bodies[0].helix.curve=0;
+        require(!pruneUnusedSketchReferences(0,sketches,bodies).changed() && sketches[0].curves.size()==2,
+                "una costruzione scelta esplicitamente come base Elica è protetta");
+
+        CadViewport selection;
+        SketchObject segmentCache;
+        segmentCache.segments={{{0,0},{1,0}}}; segmentCache.constructionSegments={0};
+        segmentCache.curves={circle(5,2)};
+        auto segmentLink=std::make_shared<SketchLinkedReference>(); segmentLink->entities={{0,0,-1}};
+        segmentCache.linkedReferences={segmentLink};
+        selection.sketches_={segmentCache}; selection.activeSketch_=0; selection.sketchMode_=true;
+        selection.sketchSelections_={{1,0}};
+        selection.pruneActiveSketchReferences(true);
+        require(selection.sketches_[0].segments.isEmpty() && selection.sketchSelections_.size()==1
+                && selection.sketchSelections_[0].kind==1 && selection.sketchSelections_[0].index==0,
+                "pulire un segmento di cache conserva la selezione delle curve");
+
+        DocumentState state, loaded;
+        state.sketches=view.sketches_; state.extrusions={view.extrusions_[1],view.extrusions_[2],view.extrusions_[4]};
+        QByteArray bytes;
+        require(encodeDocument(state,bytes,false).isEmpty() && decodeDocument(bytes,loaded).isEmpty()
+                && loaded.extrusions.size()==3 && loaded.extrusions[1].loftGuidePaths[0].curves==QVector<int>({-1})
+                && loaded.extrusions[2].helix.curve==std::numeric_limits<int>::max(), "il .prt conserva i riferimenti mancanti senza ricadute automatiche");
+    }
+
     static void ellipseTrim() {
         using namespace ForgeCad;
         for (bool rotated : {false, true}) {
@@ -7679,6 +8199,54 @@ static void solidTrims() {
                        [](const ExtrusionObject &) { return QString(); });
             if (failure) std::rethrow_exception(failure);
             require(inspected && !v.trimPartPickFinished_, "chiusura pannello ripristina la selezione normale");
+        }
+        {
+            CadViewport edit;
+            ExtrusionObject wide=a, cutter=b, trim;
+            wide.forgeBody=std::make_shared<const Body>(makePlaneSheet(Frame3(Vec3(-49.5,0,0),Vec3(0,0,1),Vec3(1,0,0)),50.5));
+            cutter.forgeBody=std::make_shared<const Body>(makePlaneSheet(
+                Frame3(Vec3(),Vec3(1,0,0),Vec3(0,1,0)),60));
+            trim.feature=BodyFeature::SheetTrim;
+            trim.firstBody=0; trim.secondBody=1;
+            trim.trimKeep.x=-.5;
+            edit.extrusions_={wide,cutter,trim};
+            const auto open = [&](int missing) {
+                QWidget parent;
+                std::exception_ptr failure;
+                bool inspected=false, applied=false;
+                QTimer::singleShot(0,[&] {
+                    auto *dialog=parent.findChild<QDialog *>();
+                    if (!dialog) return;
+                    try {
+                        auto *buttons=dialog->findChild<QDialogButtonBox *>(QStringLiteral("functionCommitButtons"));
+                        auto *ok=buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+                        require(ok,"conferma Taglia storico");
+                        if (missing<0) {
+                            require(ok->isEnabled() && edit.preview_.valid,"Taglia ripristina l'anteprima della regione storica");
+                            inspected=true;
+                            ok->click();
+                            return;
+                        }
+                        auto *choice=dialog->findChild<QComboBox *>(missing==0 ? QStringLiteral("trimSource") : QStringLiteral("trimTool"));
+                        require(choice && choice->currentIndex()==-1 && !ok->isEnabled() && !edit.preview_.valid,
+                                "operando storico non sostituito automaticamente");
+                        inspected=true;
+                    } catch (...) { failure=std::current_exception(); }
+                    dialog->reject();
+                });
+                trimDialog(&parent,&edit,QStringLiteral("Modifica Taglia"),2,trim,[&](const ExtrusionObject &definition) {
+                    applied=definition.trimKeep.x<0.;
+                    return QString();
+                });
+                if (failure) std::rethrow_exception(failure);
+                require(inspected && applied==(missing<0),"Taglia mantiene la parte contenente il punto salvato, anche dopo modifica asimmetrica");
+            };
+            open(-1);
+            edit.extrusions_[0].forgeBody.reset();
+            open(0);
+            edit.extrusions_[0].forgeBody=wide.forgeBody;
+            edit.extrusions_[1].forgeBody.reset();
+            open(1);
         }
         std::cout << "Taglio: hover, clic e regioni parziali OK" << std::endl;
     }
@@ -8987,6 +9555,117 @@ static void solidTrims() {
                   << "), peggiore " << worst << " ms" << std::endl;
         for (int i = 0; i < v.extrusions_.size(); ++i) if (v.extrusions_.at(i).visible) std::cout << "visibile " << i << " " << v.extrusions_.at(i).name.toStdString() << std::endl;
     }
+    static void spatialSketchNodeIdentity() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        CadViewport view;
+        view.tessellationQuality_ = 0;
+        SpatialCurve3D line;
+        line.id = 1;
+        line.points = {{0,0,0},{10,0,0},{20,0,0},{30,0,0}};
+        SpatialCurve3D local;
+        local.id = 2;
+        local.bridge.emplace();
+        (*local.bridge)[0].localCurve = 1;
+        (*local.bridge)[0].localNode = 2;
+        (*local.bridge)[0].tangent = false;
+        (*local.bridge)[1].source.kind = 0;
+        (*local.bridge)[1].tangent = false;
+        ExtrusionObject source;
+        source.feature = BodyFeature::SpatialSketch;
+        source.spatialSketch = {3, {line, local}};
+        require(view.createBody(source).isEmpty(), "schizzo 3D con Ponte locale");
+
+        const auto node = [&](int row) {
+            GeometryRef ref;
+            ref.kind = 10;
+            ref.index = 0;
+            ref.featureId = view.extrusions_[0].featureId;
+            ref.point.geometry = kSpatialCurveReference;
+            ref.point.subshape = 1;
+            ref.element = {-1,row,-1};
+            return ref;
+        };
+        SpatialCurve3D dependent;
+        dependent.id = 1;
+        dependent.bridge.emplace();
+        (*dependent.bridge)[0].source = node(2);
+        (*dependent.bridge)[0].tangent = false;
+        (*dependent.bridge)[1].source = node(1);
+        (*dependent.bridge)[1].tangent = false;
+        ExtrusionObject external;
+        external.feature = BodyFeature::SpatialSketch;
+        external.spatialSketch = {2, {dependent}};
+        require(view.createBody(external).isEmpty(), "Ponte 3D fra nodi di un altro schizzo");
+
+        QMainWindow window;
+        std::exception_ptr failure;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+            try {
+                require(dialog, "pannello modifica nodi 3D");
+                auto *entities = dialog->findChild<QComboBox *>("spatialEntities");
+                auto *points = dialog->findChild<QTableWidget *>("spatialPoints");
+                auto *remove = dialog->findChild<QPushButton *>("spatialRemovePoint");
+                auto *undo = dialog->findChild<QPushButton *>("spatialUndo");
+                auto *redo = dialog->findChild<QPushButton *>("spatialRedo");
+                entities->setCurrentIndex(0);
+                points->selectRow(1);
+                remove->click();
+                require(points->rowCount() == 3, "eliminazione del nodo precedente");
+                undo->click();
+                require(points->rowCount() == 4, "undo locale del nodo precedente");
+                redo->click();
+                require(points->rowCount() == 3, "redo locale del nodo precedente");
+                points->selectRow(1);
+                remove->click();
+                require(points->rowCount() == 2, "eliminazione del nodo usato dal Ponte");
+                undo->click();
+                require(points->rowCount() == 3, "undo locale ripristina il nodo usato dal Ponte");
+                dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                if (dialog->isVisible()) dialog->reject();
+            } catch (...) {
+                failure = std::current_exception();
+                if (dialog) dialog->reject();
+            }
+        });
+        source = view.extrusions_[0];
+        const bool accepted = spatialSketchDialog(&window, &view, "Modifica schizzo 3D", 0, source, {},
+            [&](const ExtrusionObject &definition, const QHash<int, QVector<int>> &maps) {
+                require(maps.value(1) == QVector<int>{0,-1,1,2}, "mappa pubblicata dopo undo e redo locali");
+                return view.updateBody(0, definition, maps);
+            });
+        if (failure) std::rethrow_exception(failure);
+        require(accepted && (*view.extrusions_[0].spatialSketch.entities[1].bridge)[0].localNode == 1
+            && distance(view.extrusions_[0].curves[1]->point(0.), {20,0,0}) < 1e-10,
+            "riferimento locale resta sullo stesso nodo geometrico");
+        const auto &ends = *view.extrusions_[1].spatialSketch.entities[0].bridge;
+        require(ends[0].source.element.element == 1 && ends[1].source.element.element == kMissingSpatialNode
+            && !view.extrusions_[1].error.isEmpty(), "riferimento esterno conservato o dichiarato orfano");
+        ResolvedRef point;
+        require(resolveGeometryRef(ends[0].source, 1, {}, view.extrusions_, point, nullptr)
+            && distance(point.point, {20,0,0}) < 1e-10, "nodo esterno rimappato senza prossimità");
+        require(!resolveGeometryRef(ends[1].source, 1, {}, view.extrusions_, point, nullptr), "nodo esterno rimosso non è un estremo");
+        auto last = node(-1);
+        last.element.point = 1;
+        require(resolveGeometryRef(last, 1, {}, view.extrusions_, point, nullptr) && distance(point.point, {30,0,0}) < 1e-10,
+            "l’estremo esplicito legacy resta un riferimento di curva");
+
+        const QTemporaryDir directory;
+        const QString file = directory.filePath("spatial-node-remap.prt");
+        DocumentState loaded;
+        require(saveDocumentFile(file, view.currentDocument(), false).isEmpty()
+            && loadDocumentFile(file, loaded).isEmpty()
+            && (*loaded.extrusions[1].spatialSketch.entities[0].bridge)[1].source.element.element == kMissingSpatialNode,
+            "persistenza del nodo 3D orfano");
+        view.undo();
+        require((*view.extrusions_[1].spatialSketch.entities[0].bridge)[0].source.element.element == 2
+            && view.extrusions_[1].error.isEmpty(), "undo documento ricostruisce entrambi i riferimenti");
+        view.redo();
+        require((*view.extrusions_[1].spatialSketch.entities[0].bridge)[1].source.element.element == kMissingSpatialNode,
+            "redo documento conserva la perdita esplicita");
+    }
+
     static void spatialSketch(bool gl=false) {
         using namespace ForgeCad;using namespace ForgeCad::Kernel;
         SpatialSketchParameters p;SpatialCurve3D first;first.id=1;first.spline=true;
@@ -9240,6 +9919,7 @@ static void solidTrims() {
         require(picked.size()==2 && drawing.camera_.yaw_!=yaw,"trascinamento ruota senza aggiungere punti");
         QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);drawing.keyPressEvent(&escape);require(stopped,"Esc interrompe inserimento spaziale");
         drawing.setSpatialDrawing({},{});require(!drawing.spatialAdd_ && !drawing.spatialFinish_,"callback disegno puliti");
+        spatialSketchNodeIdentity();
         // Il pannello crea e modifica entita', mantiene un undo locale e chiude.
         CadViewport editor;editor.tessellationQuality_=0;editor.resize(800,600);editor.setViewNormal(0);
         QMainWindow window;std::exception_ptr failure;bool applied=false;
@@ -9362,7 +10042,7 @@ static void solidTrims() {
             require(view.isValid(),"contesto GL per schizzo 3D");require(view.grabFramebuffer().save("/tmp/forgecad-spatial-sketch.png"),"immagine schizzo 3D");view.close();}
     }
 
-    static void curveExtraction() {
+    static void curveExtraction(bool native) {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
         const auto line=[](Vec3 a,Vec3 b)->PathSegment{return {std::make_shared<Line<3>>(a,b-a),{0,distance(a,b)}};};
@@ -9494,8 +10174,48 @@ static void solidTrims() {
         ExtrusionObject joinInitial;joinInitial.curveExtraction.source=top;
         require(extractedCurveDialog(&joinWindow,&joinView,"Unisci bordi",-1,joinInitial,[&](const ExtrusionObject &d){joinSubmitted=d;return joinView.createBody(d);}),"multi-source dialog applied");if(joinFailure)std::rethrow_exception(joinFailure);
         require(joinSubmitted.curveExtraction.sources.size()==3&&joinView.extrusions_.last().curves.size()==1&&!joinView.referencePicking(),"dialog creates one curve and clears picker");
-        // Il dialogo sceglie sorgente e segmento, applica e ripulisce i callback.
-        CadViewport dialogView;dialogView.tessellationQuality_=0;dialogView.sketches_=state.sketches;dialogView.extrusions_={source};dialogView.setViewNormal(0);
+        // Due linee su schizzi distinti delimitano il tratto centrale della curva esatta.
+        SketchObject secondCutter = cutter;
+        const Vec3 atSecond = spatial->point(.75);
+        secondCutter.frame.origin[2] = atSecond.z();
+        secondCutter.segments[0] = {{atSecond.x(), -8}, {atSecond.x(), 8}};
+        const QVector<SketchObject> cutSketches{state.sketches.at(0), secondCutter};
+        auto secondTool = p.tool;
+        secondTool.index = 1;
+        auto multiple = p;
+        multiple.additionalTools = {secondTool};
+        multiple.retainedHint = .6;
+        QVector<ForgeCurve> discarded;
+        for (bool projected : {false, true}) {
+            multiple.projected = projected;
+            const auto part = extractCurves3D(multiple, 1, cutSketches, {source}, &error, &cuts, &discarded);
+            require(error.isEmpty() && part.size() == 1 && cuts.size() == 2 && discarded.size() == 2,
+                    "due taglienti restituiscono un tratto e i due scarti");
+            require(std::abs(part.front()->domain().lo - .5) < 1e-7 && std::abs(part.front()->domain().hi - .75) < 1e-7,
+                    "gli estremi appartengono alla curva sorgente esatta");
+        }
+        auto multiDefinition = definition;
+        multiDefinition.curveExtraction = multiple;
+        require(sketchesOf(multiDefinition) == QVector<int>({0, 1}), "entrambi gli schizzi sono dipendenze del taglio");
+        DocumentState multiState;
+        multiState.sketches = cutSketches;
+        multiState.extrusions = {source, multiDefinition};
+        QByteArray multiBytes;
+        DocumentState multiLoaded;
+        require(encodeDocument(multiState, multiBytes, false).isEmpty() && decodeDocument(multiBytes, multiLoaded).isEmpty()
+            && multiLoaded.extrusions.at(1).curveExtraction.additionalTools.front().index == 1
+            && multiLoaded.extrusions.at(1).curveExtraction.retainedHint == .6, "codec 84 conserva il secondo tagliente e il tratto");
+        require(!encodeDocumentDefinition70ForHash(multiState, multiBytes).isEmpty()
+            && encodeDocumentDefinitionForDrawing(multiState, multiBytes).isEmpty()
+            && qFromBigEndian<quint16>(multiBytes.constData() + 4) == 84,
+            "il disegno usa il formato richiesto per tutti i taglienti");
+        buildGeometry(multiLoaded.extrusions[0], 0, multiLoaded.sketches, multiLoaded.extrusions);
+        buildGeometry(multiLoaded.extrusions[1], 1, multiLoaded.sketches, multiLoaded.extrusions);
+        require(multiLoaded.extrusions[1].curve && std::abs(multiLoaded.extrusions[1].curve->domain().hi - .75) < 1e-7,
+            "riapertura rigenera entrambi i tagli");
+
+        // Il pannello mantiene il picker attivo per più linee e aggiorna i tratti colorati.
+        CadViewport dialogView;dialogView.tessellationQuality_=0;dialogView.sketches_=cutSketches;dialogView.extrusions_={source};dialogView.setViewNormal(0);
         QMainWindow window;std::exception_ptr failure;bool applied=false;
         QTimer::singleShot(0,&window,[&]{
             auto *dialog=window.findChild<QDialog*>("extractedCurveDialog");
@@ -9505,7 +10225,29 @@ static void solidTrims() {
                 auto cb=dialogView.refPickFinished_;cb(true,edge);
                 dialog->findChild<QPushButton*>("extractToolButton")->click();
                 cb=dialogView.refPickFinished_;cb(true,p.tool);
-                require(dialog->findChild<QComboBox*>("extractCutBox")->count()>=1,"incroci disponibili nel dialogo");
+                auto *pieces = dialog->findChild<QComboBox *>("extractCutBox");
+                require(pieces->count() == 1 && dialogView.referencePicking(), "il primo tagliente lascia aperta la selezione");
+                cb = dialogView.refPickFinished_;
+                cb(true, secondTool);
+                require(dialog->findChild<QListWidget *>("extractTools")->count() == 2 && pieces->count() == 3,
+                        "due linee producono tre tratti selezionabili nel pannello");
+                pieces->setCurrentIndex(1);
+                require(dialogView.keptCurveTrim_.size() == 1 && dialogView.discardedCurveTrim_.size() == 2,
+                        "il tratto centrale e gli scarti raggiungono l'overlay della vista");
+                QImage overlay(dialogView.size(), QImage::Format_ARGB32_Premultiplied);
+                overlay.fill(Qt::transparent);
+                {
+                    QPainter paint(&overlay);
+                    dialogView.drawCurveTrimPreview(paint);
+                }
+                bool keptColor = false, discardedColor = false;
+                for (int y = 0; y < overlay.height() && !(keptColor && discardedColor); ++y)
+                    for (int x = 0; x < overlay.width() && !(keptColor && discardedColor); ++x) {
+                        const QColor c = overlay.pixelColor(x, y);
+                        keptColor |= c == QColor(255, 191, 38);
+                        discardedColor |= c == QColor(255, 80, 70);
+                    }
+                require(keptColor && discardedColor, "anteprima con i colori del segmento e di Taglia schizzo");
                 dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             }catch(...){failure=std::current_exception();if(dialog)dialog->reject();}
         });
@@ -9513,6 +10255,9 @@ static void solidTrims() {
         require(extractedCurveDialog(&window,&dialogView,"Estrai",-1,empty,[&](const ExtrusionObject &d){applied=true;return dialogView.createBody(d);}),"dialogo applicato");
         if(failure)std::rethrow_exception(failure);
         require(applied && !dialogView.referencePicking() && !dialogView.refPickFinished_ && dialogView.extrusions_.size()==2,"applicazione e pulizia dialogo");
+        require(dialogView.keptCurveTrim_.isEmpty() && dialogView.discardedCurveTrim_.isEmpty()
+            && dialogView.extrusions_[1].curveExtraction.additionalTools.size() == 1,
+            "l'overlay sparisce alla conferma e la seconda linea resta nella feature");
         const auto preservedView=dialogView.extrusions_[1].curveExtraction.view;
         dialogView.setViewNormal(1);dialogView.regenerateAll();
         require(dialogView.extrusions_[1].curve && dialogView.extrusions_[1].curveExtraction.view.normal[2]==preservedView.normal[2],"rotazione della camera non modifica vista del taglio");
@@ -9524,6 +10269,54 @@ static void solidTrims() {
         });
         require(!extractedCurveDialog(&window,&dialogView,"Annulla estrazione",-1,empty,[&](const ExtrusionObject &){return QString();}),"Annulla chiude dialogo estrazione");
         require(!dialogView.referencePicking() && !dialogView.refPickFinished_ && dialogView.extrusions_.size()==2,"annullamento ripulisce callback senza modificare storia");
+
+        if (native) {
+            DocumentState aligned;
+            SketchObject sketch;
+            sketch.segments = {{{-10, 0}, {10, 0}}};
+            aligned.sketches = {sketch};
+            ExtrusionObject extractedLine;
+            extractedLine.feature = BodyFeature::ExtractedCurve;
+            extractedLine.curveExtraction.source.kind = 7;
+            extractedLine.curveExtraction.source.index = 0;
+            extractedLine.curveExtraction.source.element = {0, 0, -1};
+            aligned.extrusions = {extractedLine};
+            // La prima vista mantiene il device bgfx della finestra di test.
+            auto &visible = view;
+            visible.resize(900, 600);
+            visible.loadDocument(aligned);
+            visible.regenerateAll();
+            visible.setReferencePlanesVisible(false);
+            visible.setGridVisible(false);
+            visible.setAxesVisible(false);
+            visible.setViewNormal(0);
+            visible.fitAll();
+            visible.show();
+            QElapsedTimer ready;
+            ready.start();
+            while ((!visible.isValid() || visible.renderedFrameSerial() == 0) && ready.elapsed() < 5000) {
+                QApplication::processEvents();
+                QThread::msleep(8);
+            }
+            if (qEnvironmentVariable("FORGECAD_RENDERER") == QStringLiteral("bgfx-vulkan"))
+                require(visible.directSurface_, "backend bgfx Vulkan attivo per il disegno delle curve");
+            require(visible.isValid() && visible.isSketchDrawn(0) && visible.isBodyDrawn(0),
+                    "schizzo e linea estratta coincidenti sono visibili");
+            const auto frame = visible.grabFramebuffer();
+            const auto screen = visible.projectWorldPoint({0, 0, 0});
+            const double scale = visible.devicePixelRatioF();
+            const QPoint center = (screen * scale).toPoint();
+            require(!frame.isNull() && frame.rect().contains(center), "linea al centro del fotogramma");
+            int orange = 0;
+            for (int y = center.y() - 3; y <= center.y() + 3; ++y) {
+                const QColor c = frame.pixelColor(center.x(), y);
+                if (c.red() > 150 && c.red() - c.green() >= 45
+                    && c.green() - c.blue() >= 45 && c.green() - c.blue() <= 120) ++orange;
+            }
+            const auto ink = frame.pixelColor(center);
+            require(orange >= 3 && ink.red() > 235 && std::abs(ink.green() - 176) <= 8
+                && std::abs(ink.blue() - 74) <= 12, "tratto arancio spesso sopra il segmento coincidente");
+        }
     }
 
     static void handleConstraints() {
@@ -12793,8 +13586,31 @@ int main(int argc, char **argv) {
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }
+    if (app.arguments().contains(QStringLiteral("--cad-render-materials"))) {
+        try { ViewportInteractionTest::cadRenderMaterials(app.arguments().contains(QStringLiteral("--native"))); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        std::cout << "PASS materiali CAD: proprietà per corpo e riapertura" << std::endl;
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--bgfx-path-trace"))) {
+        try { ViewportInteractionTest::bgfxPathTrace(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        std::cout << "PASS path tracing bgfx: CAD, rimbalzi, luci, HDRI, foto, pavimento e interruzione" << std::endl;
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--bgfx-material-preview"))) {
+        try { ViewportInteractionTest::bgfxMaterialPreview(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        std::cout << "PASS rendering bgfx: due metalli, ambiente e ombre sul pavimento" << std::endl;
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--scene-lighting"))) {
+        try { ViewportInteractionTest::sceneLightingEditor(app.arguments().contains(QStringLiteral("--native"))); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--loft-correspondences"))) {
-        try { ViewportInteractionTest::loftCorrespondenceControls(); }
+        try { ViewportInteractionTest::loftCorrespondenceControls(app.arguments().contains(QStringLiteral("--native"))); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }
@@ -12979,7 +13795,8 @@ int main(int argc, char **argv) {
         std::cout<<"spatial sketch PASS"<<std::endl;return 0;
     }
     if (app.arguments().contains(QStringLiteral("--curve-extraction"))) {
-        try { ViewportInteractionTest::curveExtraction(); }
+        try { ViewportInteractionTest::curveExtraction(app.arguments().contains(QStringLiteral("--native"))
+            || app.arguments().contains(QStringLiteral("--gl"))); }
         catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
         std::cout << "curve extraction PASS" << std::endl;
         return 0;
@@ -13045,7 +13862,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--sketch-editing"))){
-        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions();}
+        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }
@@ -13497,7 +14314,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--extrusion-history"))) {
-        try { extrusionHistoryTest(); }
+        try { extrusionHistoryTest(); extrusionProfileSourceHistoryTest(); }
         catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
         return 0;
     }

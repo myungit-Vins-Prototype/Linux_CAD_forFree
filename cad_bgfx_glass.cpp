@@ -30,10 +30,9 @@ bgfx::ShaderHandle loadBgfxShader(const char *name) {
 }
 
 namespace {
-constexpr bgfx::ViewId sceneView = 0;
-constexpr bgfx::ViewId horizontalView = 1;
-constexpr bgfx::ViewId verticalView = 2;
-constexpr bgfx::ViewId presentationView = 3;
+constexpr bgfx::ViewId horizontalView = bgfxSceneView + 1;
+constexpr bgfx::ViewId verticalView = bgfxSceneView + 2;
+constexpr bgfx::ViewId presentationView = bgfxSceneView + 3;
 constexpr auto colorFormat = bgfx::TextureFormat::RGBA8;
 bgfx::TextureFormat::Enum depthFormat() {
     return bgfx::getRendererType() == bgfx::RendererType::Metal
@@ -219,13 +218,13 @@ void BgfxGlassCompositor::clipAnnotations(QPainter &painter, const QRect &bounds
 }
 
 bool BgfxGlassCompositor::beginScene(const QSize &pixels, const QSize &logicalSize, int samples,
-                                     std::uint16_t targetIndex) {
+                                     std::uint16_t targetIndex, bool includePanels) {
     blur_ = 0;
     targetIndex_ = targetIndex;
     if (pixels.isEmpty() || logicalSize.isEmpty() || !bgfx::isValid(bgfx::FrameBufferHandle{targetIndex}))
         return false;
     const QRect bounds(QPoint(), logicalSize);
-    if (available()) {
+    if (includePanels && available()) {
         for (const auto &panel : panels_)
             if (panel.rect.intersects(bounds)) blur_ = qMax(blur_, panel.blur);
     }
@@ -244,13 +243,13 @@ bool BgfxGlassCompositor::beginScene(const QSize &pixels, const QSize &logicalSi
     }
     if (!ready) {
         const bgfx::FrameBufferHandle defaultTarget = BGFX_INVALID_HANDLE;
-        bgfx::setViewFrameBuffer(sceneView, defaultTarget);
+        bgfx::setViewFrameBuffer(bgfxSceneView, defaultTarget);
         resources_.reset();
         failed_ = true;
         return false;
     }
     logicalSize_ = logicalSize;
-    bgfx::setViewFrameBuffer(sceneView, resources_->scene);
+    bgfx::setViewFrameBuffer(bgfxSceneView, resources_->scene);
     return true;
 }
 

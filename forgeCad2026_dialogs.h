@@ -199,7 +199,8 @@ bool sameCurveRef(const GeometryRef &a, const GeometryRef &b);
 // Curva 3D associativa e suo intervallo tagliato: la proiezione serve solo
 // a individuare il taglio, mai a sostituire la geometria spaziale.
 bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString &title,int replaced,
-    const ExtrusionObject &initial,const std::function<QString(const ExtrusionObject &)> &apply);
+    const ExtrusionObject &initial,const std::function<QString(const ExtrusionObject &)> &apply,
+    const std::function<QString(const ExtrusionObject &, const QHash<int, QVector<int>> &)> &applyWithNodeMaps = {});
 
 bool extractedCurveDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced,
     const ExtrusionObject &initial, const std::function<QString(const ExtrusionObject &)> &apply);

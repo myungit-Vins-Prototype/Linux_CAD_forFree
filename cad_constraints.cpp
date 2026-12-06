@@ -757,7 +757,25 @@ void equations(const System &s, const SketchConstraint &c, QVector<double> &out,
     }
     case ConstraintType::PointOnCurve: {
         const QPointF p = s.refPoint(c.first);
-        if (b == Shape::Line) {
+        // Taglia salva value = 1 per rispettare il tratto effettivamente intersecato.
+        if (c.value == 1.0) {
+            QPointF foot;
+            if (b == Shape::Line) {
+                QPointF q0, q1;
+                lineOf(c.second, q0, q1);
+                const QPointF d = q1 - q0;
+                const double squared = dot(d, d);
+                foot = squared > 0.0 ? q0 + std::clamp(dot(p - q0, d) / squared, 0.0, 1.0) * d : q0;
+            } else {
+                QPointF tangent;
+                if (!curveFoot(s.geometry(c.second.element), p, foot, tangent)) {
+                    out << 1.0 << 1.0;
+                    return;
+                }
+            }
+            const QPointF residual = p - foot;
+            out << residual.x() << residual.y();
+        } else if (b == Shape::Line) {
             QPointF q0, q1;
             lineOf(c.second, q0, q1);
             out << pointLineDistance(p, q0, q1);

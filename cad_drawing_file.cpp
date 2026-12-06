@@ -1,6 +1,9 @@
 #include "cad_drawing_file.h"
 #include "cad_feature_build.h"
 #include "cad_element_names.h"
+#include "cad_datum.h"
+#include "cad_kernel.h"
+#include "fk_precision.h"
 #include "fk_cancel.h"
 #include "cad_feature_dependencies.h"
 #include "cad_model_history.h"
@@ -246,11 +249,46 @@ QString prepareDrawingEditorModel(DocumentState &document,DrawingEditorModel &mo
         }
         normalizeModelHistory(document);
         QSet<quint64> cached;
-        for(int index=0;index<document.extrusions.size();++index){auto &feature=document.extrusions[index];
+        QSet<int> checkedSupports;
+        const Kernel::PrecisionScope precision(document.calculationAccuracy);
+        for (int index=0; index<document.extrusions.size(); ++index) {
+            auto &feature=document.extrusions[index];
             Kernel::cancellationPoint();
-            if(rebuild&&feature.cachedGeometry&&feature.forgeBody)cached.insert(feature.featureId);
-            if(rebuild&&!feature.forgeBody)buildGeometry(feature,index,document.sketches,document.extrusions);
-            else registerFeatureGenealogy(feature,index,document.sketches,document.extrusions);}
+            if (rebuild && feature.cachedGeometry && feature.forgeBody) cached.insert(feature.featureId);
+            if (!rebuild || feature.forgeBody) {
+                registerFeatureGenealogy(feature,index,document.sketches,document.extrusions);
+                continue;
+            }
+            if (!feature.suppressed) {
+                for (int source : sketchesOf(feature)) {
+                    if (source < 0 || source >= document.sketches.size() || checkedSupports.contains(source)) continue;
+                    auto &sketch = document.sketches[source];
+                    if (sketch.plane != kFacePlane || !sketch.support) continue;
+                    checkedSupports.insert(source);
+                    ResolvedRef support;
+                    QString error;
+                    if (!resolveSketchSupport(*sketch.support,index,document.sketches,document.extrusions,support,&error)
+                        || !support.hasPlane) {
+                        sketch.supportError = error.isEmpty() ? QStringLiteral("Appoggio non planare.") : error;
+                        continue;
+                    }
+                    const auto previous = sketch.frame;
+                    sketch.frame = faceSketchFrame(support.point,support.direction);
+                    const Kernel::Vec3 origin(previous.origin[0],previous.origin[1],previous.origin[2]);
+                    const Kernel::Vec3 axis(previous.xAxis[0],previous.xAxis[1],previous.xAxis[2]);
+                    const auto normal = support.direction;
+                    const auto projectedOrigin = origin - Kernel::dot(origin - support.point,normal) * normal;
+                    const auto projectedAxis = axis - Kernel::dot(axis,normal) * normal;
+                    const double length = Kernel::norm(projectedAxis);
+                    for (int i=0; i<3; ++i) {
+                        sketch.frame.origin[i] = projectedOrigin[i];
+                        if (length > 1e-3) sketch.frame.xAxis[i] = projectedAxis[i] / length;
+                    }
+                    sketch.supportError.clear();
+                }
+            }
+            buildGeometry(feature,index,document.sketches,document.extrusions);
+        }
         normalizeModelHistory(document);
         QHash<quint64,quint64> parents;
         for(int index=0;index<document.extrusions.size();++index){const auto &feature=document.extrusions[index];

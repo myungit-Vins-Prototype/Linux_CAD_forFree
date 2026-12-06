@@ -260,11 +260,26 @@ void write(QDataStream &out, const SketchObject &sketch, quint16 version) {
             for (const auto &entity : data.entities) writeRef(out, entity);
         }
     }
+    if (version >= 83)
+        for (const auto *sources : {&sketch.segmentSources, &sketch.curveSources})
+            out << sources->next << sources->ids;
 }
 
 // Dimensione minima serializzata, mai sizeof dell'oggetto in memoria.
 bool readCount(ReadStream &in, quint32 &count, quint32 minimumBytes) {
     return in.readCount(count, minimumBytes);
+}
+
+bool validProfileSources(const SketchProfileSources &sources, qsizetype entityCount) {
+    constexpr quint64 limit = quint64(1) << 63;
+    if (sources.ids.size() > entityCount || sources.after(entityCount) >= limit
+        || sources.next >= limit) return false;
+    QSet<quint64> seen;
+    for (const quint64 id : sources.ids) {
+        if (id >= sources.next || seen.contains(id)) return false;
+        seen.insert(id);
+    }
+    return true;
 }
 
 bool read(ReadStream &in, SketchObject &sketch, quint16 version) {
@@ -397,6 +412,14 @@ bool read(ReadStream &in, SketchObject &sketch, quint16 version) {
             }
             sketch.linkedReferences.append(data);
         }
+    }
+    if (version >= 83) {
+        const auto readSources = [&](SketchProfileSources &sources, qsizetype entityCount) {
+            in >> sources.next >> sources.ids;
+            return in.status() == QDataStream::Ok && validProfileSources(sources, entityCount);
+        };
+        if (!readSources(sketch.segmentSources, sketch.segments.size())
+            || !readSources(sketch.curveSources, sketch.curves.size())) return false;
     }
     for(int c=0;c<sketch.curves.size();++c) {
         const auto &curve=sketch.curves[c];
@@ -654,6 +677,12 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     }
     if (version >= 77 && body.feature == BodyFeature::Blend && (version >= 78 || body.blendChamfer))
         out << body.chamferSpec.tangentRunout;
+    if (version >= 84 && body.feature == BodyFeature::ExtractedCurve) {
+        const auto &extraction = body.curveExtraction;
+        out << extraction.retainedHint;
+        writeRefs(out, extraction.additionalTools);
+        for (const auto &ref : extraction.additionalTools) out << ref.point.name;
+    }
 }
 
 // `extras` (solo formato 5): i file scritti durante lo sviluppo del formato 5
@@ -1103,6 +1132,13 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         in >> body.chamferSpec.tangentRunout;
         if (body.chamferSpec.tangentRunout
             && (body.chamferSpec.fillet.propagate || (!body.blendChamfer && body.chamferSpec.fillet.mode != 0))) return false;
+    }
+    if (version >= 84 && body.feature == BodyFeature::ExtractedCurve) {
+        auto &extraction = body.curveExtraction;
+        in >> extraction.retainedHint;
+        if (!std::isfinite(extraction.retainedHint) || extraction.retainedHint < 0 || extraction.retainedHint > 1
+            || !readRefs(in, extraction.additionalTools, version)) return false;
+        for (auto &ref : extraction.additionalTools) in >> ref.point.name;
     }
     const BodyFeature last = version >= 72 ? BodyFeature::VolumetricStructure : version >= 53 ? BodyFeature::SurfaceTools : version >= 45 ? BodyFeature::SpatialSketch : version >= 44 ? BodyFeature::ExtractedCurve : version >= 39 ? BodyFeature::Thicken : version >= 38 ? BodyFeature::ProjectedCurve : version >= 36 ? BodyFeature::Draft : version >= 35 ? BodyFeature::FillSurface : version >= 27 ? BodyFeature::Thread : version >= 25 ? BodyFeature::Shell : BodyFeature::PlanarSurface;
     if (int(body.feature) < 0 || int(body.feature) > int(last)) return false;
@@ -1669,6 +1705,80 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     }
 }
 
+void upgradeCachedLegacySketchSupports(DocumentState &state) {
+    using namespace Kernel;
+    PrecisionScope precision(state.calculationAccuracy);
+    int registeredThrough = -1;
+    for (auto &sketch : state.sketches) {
+        if (sketch.plane != kFacePlane || !sketch.support || sketch.support->kind != 5) continue;
+        const auto &support = *sketch.support;
+        const auto &point = support.point;
+        if (!point.name.isEmpty() || point.geometry != int(SurfaceType::Plane) || point.context == -1) continue;
+
+        int owner = support.index;
+        if (support.featureId) {
+            owner = -1;
+            for (int i = 0; i < state.extrusions.size(); ++i)
+                if (state.extrusions.at(i).featureId == support.featureId) { owner = i; break; }
+        }
+        if (owner < 0 || owner >= state.extrusions.size()) continue;
+        const auto &feature = state.extrusions.at(owner);
+        if (!feature.cachedGeometry || !feature.forgeBody || !feature.error.isEmpty() || feature.suppressed) continue;
+        const Body &body = *feature.forgeBody;
+        const FaceId face(point.subshape);
+        if (!body.contains(face)) continue;
+        const auto *plane = dynamic_cast<const Plane *>(body.face(face).surface.get());
+        if (!plane) continue;
+
+        const Vec3 picked(point.x, point.y, point.z);
+        const Vec3 origin(sketch.frame.origin[0], sketch.frame.origin[1], sketch.frame.origin[2]);
+        const Vec3 normal(sketch.frame.normal[0], sketch.frame.normal[1], sketch.frame.normal[2]);
+        if (!isFinite(picked) || !isFinite(origin) || !isFinite(normal)) continue;
+        const Vec3 outward = body.face(face).sense ? plane->frame().zDir() : -plane->frame().zDir();
+        const double tolerance = std::max(linearResolution(), 4e-7 * std::max(1.0, norm(picked)));
+        if (!(norm(normal) > 0) || dot(normal, outward) < (1.0 - 1e-8) * norm(normal)
+            || std::abs(dot(origin - plane->frame().origin(), outward)) > tolerance) continue;
+
+        const auto location = [&](FaceId candidate) {
+            const auto *surface = dynamic_cast<const Plane *>(body.face(candidate).surface.get());
+            if (!surface) return PointLocation::Outside;
+            const auto &frame = surface->frame();
+            const double height = dot(picked - frame.origin(), frame.zDir());
+            if (std::abs(height) > tolerance) return PointLocation::Outside;
+            return classifyPointOnFace(body, candidate, picked - height * frame.zDir(), tolerance);
+        };
+        try {
+            if (location(face) != PointLocation::Inside) continue;
+            const auto faces = body.faces();
+            if (std::any_of(faces.begin(), faces.end(), [&](FaceId other) {
+                    return other != face && location(other) != PointLocation::Outside;
+                })) continue;
+        } catch (const std::logic_error &) {
+            // Una classificazione inconcludente lascia utilizzabile il riferimento storico.
+            continue;
+        }
+
+        // Il payload verificato della cache descrive il B-rep sul quale si
+        // controlla l'indice storico. Non si usa il risolutore con ripiego.
+        while (registeredThrough < owner) {
+            const int index = ++registeredThrough;
+            registerFeatureGenealogy(state.extrusions.at(index), index, state.sketches, state.extrusions);
+        }
+        const auto named = faceReference(body, face, picked);
+        const auto names = elementNamesOf(body);
+        const auto role = named.name.section(QLatin1Char(':'), 1);
+        if (named.context != point.context || role.isEmpty() || role.startsWith(QLatin1Char('F'))
+            || role.startsWith(QLatin1Char('H')) || !names
+            || names->find(EntityKind::Face, named.name.toStdString()).size() != 1) continue;
+
+        auto migrated = std::make_shared<GeometryRef>(support);
+        migrated->index = owner;
+        migrated->featureId = feature.featureId;
+        migrated->point.name = named.name;
+        sketch.support = std::move(migrated);
+    }
+}
+
 }
 
 void rememberSuppressedBody(ExtrusionObject &body, int index, const QVector<ExtrusionObject> &bodies, double accuracy) {
@@ -1752,10 +1862,18 @@ bool DocumentFileLock::owns(const QString &path) const {
 }
 
 namespace {
+bool hasProfileSourceHistory(const DocumentState &state) {
+    return std::any_of(state.sketches.cbegin(), state.sketches.cend(), [](const SketchObject &sketch) {
+        return sketch.segmentSources.next != 0 || sketch.curveSources.next != 0;
+    });
+}
+
 QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, bool bodies, int compressionLevel, quint16 version) {
     try {
         if (!Kernel::validCalculationAccuracy(state.calculationAccuracy))
             return QStringLiteral("Precisione di calcolo del documento non valida.");
+        if (version < 83 && hasProfileSourceHistory(state))
+            return QStringLiteral("La genealogia dei fianchi richiede il formato 83.");
         Kernel::PrecisionScope precision(state.calculationAccuracy);
         const auto ellipseError = [&](const CurveObject &curve) -> QString {
             if (curve.tool != DrawingTool::EllipseExtremes) return {};
@@ -1764,6 +1882,9 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 : QStringLiteral("Definizione dell'ellisse per estremi non valida.");
         };
         for (const auto &sketch : state.sketches) {
+            if (!validProfileSources(sketch.segmentSources, sketch.segments.size())
+                || !validProfileSources(sketch.curveSources, sketch.curves.size()))
+                return QStringLiteral("Identificatori del profilo dello schizzo non validi.");
             if (!finiteSketchNumbers(sketch)) return QStringLiteral("Lo schizzo contiene valori numerici non finiti.");
             for (const auto &curve : sketch.curves) {
                 const auto error = ellipseError(curve);
@@ -1785,6 +1906,13 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     if (link && isSketchApparentReference(link->source))
                         return QStringLiteral("I contorni apparenti associativi richiedono il formato 69.");
         for (const auto &body : state.extrusions) {
+            if (body.feature == BodyFeature::ExtractedCurve) {
+                const auto &extraction = body.curveExtraction;
+                if (version < 84 && !extraction.additionalTools.isEmpty())
+                    return QStringLiteral("Il taglio con più linee richiede il formato 84.");
+                if (!std::isfinite(extraction.retainedHint) || extraction.retainedHint < 0 || extraction.retainedHint > 1)
+                    return QStringLiteral("Posizione del tratto da conservare non valida.");
+            }
             for (const auto &entity : body.spatialSketch.entities) if (entity.bridge) {
                 if (version < 79) return QStringLiteral("La spline ponte richiede il formato 79.");
                 if (!entity.points.isEmpty() || entity.closed ||
@@ -1886,12 +2014,24 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
             for (const double *axis : {normalized.orientation.right, normalized.orientation.up, normalized.orientation.toward})
                 for (int k = 0; k < 3; ++k) out << axis[k];
             out << quint32(normalized.modelBodies.size());
-            for (const ModelBody &body : normalized.modelBodies)
+            for (const ModelBody &body : normalized.modelBodies) {
                 out << body.id << body.name << body.visible << body.tipFeatureId << body.meshColor;
+                if (version >= 85) {
+                    const auto &m = body.renderMaterial;
+                    if (!m.valid()) return QStringLiteral("Materiale di rendering non valido.");
+                    out << m.color << m.metallic << m.roughness << m.opacity << quint8(m.preset);
+                }
+            }
             out << qint32(normalized.lengthUnit);
             out << normalized.version.documentId << normalized.version.checkinId << normalized.baseCheckinId;
             if (version >= 67) out << normalized.calculationAccuracy;
             if(!surfaceExtras.isEmpty())out << quint32(0x53524631) << surfaceExtras;
+            const auto &assets = normalized.renderAssets;
+            if (version >= 86 && !(assets == RenderSceneAssets{})) {
+                if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
+                out << quint32(0x524E4431) << assets.backgroundName << assets.background
+                    << assets.environmentName << assets.environment << assets.reflections << assets.floor << assets.floorColor;
+            }
         }
         QByteArray prepared;
         QDataStream out(&prepared, QIODevice::WriteOnly);
@@ -1917,11 +2057,35 @@ QString encodeDocument(const DocumentState &state, QByteArray &bytes, bool bodie
 }
 
 QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArray &bytes) {
-    quint16 version = 76;
-    for (const auto &body : state.extrusions)
+    DocumentState drawing = state;
+    if (hasProfileSourceHistory(state)) {
+        const auto normalize = [](SketchProfileSources &sources, qsizetype size) {
+            bool usesIndices = true;
+            quint64 next = 0;
+            for (qsizetype i = 0; i < size; ++i) {
+                const quint64 id = sources.id(i);
+                usesIndices = usesIndices && id == quint64(i);
+                next = std::max(next, id + 1);
+            }
+            if (usesIndices) sources = {};
+            else {
+                sources.materialize(size);
+                sources.next = next;
+            }
+        };
+        for (auto &sketch : drawing.sketches) {
+            normalize(sketch.segmentSources, sketch.segments.size());
+            normalize(sketch.curveSources, sketch.curves.size());
+        }
+    }
+    quint16 version = hasProfileSourceHistory(drawing) ? 83 : 76;
+    for (const auto &body : drawing.extrusions) {
+        if (body.feature == BodyFeature::ExtractedCurve && !body.curveExtraction.additionalTools.isEmpty())
+            version = std::max<quint16>(version, 84);
         if (body.chamferSpec.tangentRunout)
             version = std::max<quint16>(version, body.blendChamfer ? 77 : 78);
-    return encodeDocumentVersion(state, bytes, false, 9, version);
+    }
+    return encodeDocumentVersion(drawing, bytes, false, 9, version);
 }
 
 QString encodeDocumentDefinition70ForHash(const DocumentState &state, QByteArray &bytes) {
@@ -2052,6 +2216,13 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
         if (!in.readRecords(loaded.modelBodies, count, [&](ModelBody &body) {
             in >> body.id >> body.name >> body.visible >> body.tipFeatureId;
             if (version >= 22) in >> body.meshColor;
+            if (version >= 85) {
+                auto &m = body.renderMaterial;
+                quint8 preset = 0;
+                in >> m.color >> m.metallic >> m.roughness >> m.opacity >> preset;
+                m.preset = RenderMaterial::Preset(preset);
+                if (!m.valid()) return false;
+            }
             return in.status() == QDataStream::Ok;
         })) return QStringLiteral("Il file e' danneggiato (storyboard).");
         if (in.status() != QDataStream::Ok) return QStringLiteral("Il file e' danneggiato (storyboard).");
@@ -2080,7 +2251,29 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
         if (in.status() != QDataStream::Ok || !Kernel::validCalculationAccuracy(loaded.calculationAccuracy))
             return QStringLiteral("Il file contiene una precisione di calcolo non valida.");
     }
-    if(version>=53){QByteArray extras;if(!buffer.atEnd()){quint32 tag=0;in>>tag>>extras;if(in.status()!=QDataStream::Ok||tag!=0x53524631)return QStringLiteral("Estensioni superfici danneggiate.");}const auto error=applySurfaceToolsExtras(extras,loaded.extrusions);if(!error.isEmpty())return error;}
+    if (version >= 53) {
+        QByteArray surfaceExtras;
+        bool haveSurfaces = false, haveRender = false;
+        while (!buffer.atEnd()) {
+            quint32 tag = 0;
+            in >> tag;
+            if (tag == 0x53524631 && !haveSurfaces && !haveRender) {
+                in >> surfaceExtras;
+                haveSurfaces = true;
+            } else if (tag == 0x524E4431 && version >= 86 && !haveRender) {
+                auto &assets = loaded.renderAssets;
+                in >> assets.backgroundName >> assets.background >> assets.environmentName >> assets.environment
+                   >> assets.reflections >> assets.floor >> assets.floorColor;
+                if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
+                haveRender = true;
+            } else {
+                return QStringLiteral("Estensioni del documento danneggiate.");
+            }
+            if (in.status() != QDataStream::Ok) return QStringLiteral("Estensioni del documento danneggiate.");
+        }
+        const auto error = applySurfaceToolsExtras(surfaceExtras, loaded.extrusions);
+        if (!error.isEmpty()) return error;
+    }
     if (!buffer.atEnd()) return QStringLiteral("Il file e' danneggiato (dati in piu' alla fine).");
     {
         Kernel::PrecisionScope precision(loaded.calculationAccuracy);
@@ -2166,7 +2359,11 @@ QString decodeDocument(const QByteArray &data, DocumentState &state, const Docum
             if (error.isEmpty()) break;
         }
         if (!error.isEmpty()) return error;
-        if (!cache.isEmpty()) applyBodyCache(cache, payload, loaded, previewCache, limits, compression);
+        if (!cache.isEmpty()) {
+            applyBodyCache(cache, payload, loaded, previewCache, limits, compression);
+            if (limits.migrateLegacySketchSupports && !previewCache && loaded.version.checkinId.isNull())
+                upgradeCachedLegacySketchSupports(loaded);
+        }
         state = std::move(loaded);
         return {};
     } catch (const std::bad_alloc &) {

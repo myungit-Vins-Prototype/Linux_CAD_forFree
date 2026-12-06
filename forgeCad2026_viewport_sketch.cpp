@@ -1153,7 +1153,10 @@ QString CadViewport::setSketchPatternValues(int index, const SketchPatternData &
         return result.error;
     }
     QVector<ForgeCad::PointTarget> targets;
-    const SketchPatternData &data = (result.segmentMap.isEmpty() ? work.geometricConstraints.at(index) : work.geometricConstraints.last()).pattern;
+    const auto &previousPattern = before.geometricConstraints.at(index).pattern;
+    const bool rebuilt = values.count != previousPattern.count
+        || (previousPattern.kind == 0 && std::max(1, values.count2) != previousPattern.count2);
+    const auto &data = (rebuilt ? work.geometricConstraints.last() : work.geometricConstraints.at(index)).pattern;
     for (const ConstraintRef &source : data.sources) {
         if (source.kind == 0) {
             targets.append({{0, source.element, 0}, work.segments.at(source.element).first});
@@ -1170,8 +1173,8 @@ QString CadViewport::setSketchPatternValues(int index, const SketchPatternData &
         for (CurveObject &curve : sketches_[activeSketch_].curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
         return failure;
     }
-    if (!result.segmentMap.isEmpty()) {
-        remapSketchReferences(activeSketch_, result.segmentMap);
+    if (!result.segmentMap.isEmpty() || !result.curveMap.isEmpty()) {
+        remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap);
         sketchSelections_.clear();
         selectedPoints_.clear();
         selectedConstraints_.clear();
@@ -1737,7 +1740,8 @@ void CadViewport::applyEditTool(const QPointF &point) {
     recordUndo();
     for (CurveObject &curve : edited.curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
     sketches_[activeSketch_] = edited;
-    if (!result.segmentMap.isEmpty()) remapSketchReferences(activeSketch_, result.segmentMap);
+    if (!result.segmentMap.isEmpty() || !result.curveMap.isEmpty() || result.pointMap.source.kind >= 0)
+        remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap, result.pointMap);
     sketchSelections_.clear();
     selectedPoints_.clear();
     selectedConstraints_.clear();
@@ -1753,36 +1757,50 @@ void CadViewport::showStatus(const QString &message) {
 }
 
 void CadViewport::remapRevolutionAxes(int sketchIndex, const QVector<int> &segmentMap) {
-    for (ExtrusionObject &body : extrusions_)
-        if (body.feature == BodyFeature::Revolution && body.sketchIndex == sketchIndex && body.revolveAxis >= 0)
-            body.revolveAxis = body.revolveAxis < segmentMap.size() ? segmentMap.at(body.revolveAxis) : -3;
+    for (ExtrusionObject &body : extrusions_) {
+        if (body.feature != BodyFeature::Revolution || body.sketchIndex != sketchIndex || body.revolveAxis < 0) continue;
+        const int axis = segmentMap.value(body.revolveAxis, -1);
+        body.revolveAxis = axis >= 0 ? axis : -3;
+    }
 }
 
-void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &segmentMap, const QVector<int> &curveMap ) {
+void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &segmentMap, const QVector<int> &curveMap,
+                                        const ForgeCad::SketchPointRemap &points) {
     if (!segmentMap.isEmpty()) remapRevolutionAxes(sketchIndex, segmentMap);
+    const quint64 storyId = sketchIndex >= 0 && sketchIndex < sketches_.size() ? sketches_.at(sketchIndex).storyId : 0;
     const auto remap = [&](GeometryRef &ref) {
-        if (!ForgeCad::isSketchRef(ref) || ref.index != sketchIndex || ref.element.element < 0) return;
-        const QVector<int> &map = ref.element.kind == 0 ? segmentMap : curveMap;
-        if ((ref.element.kind != 0 && ref.element.kind != 1) || map.isEmpty()) return;
-        ref.element.element = map.value(ref.element.element, -1);
+        if (!ForgeCad::isSketchRef(ref) || (ref.featureId ? ref.featureId != storyId : ref.index != sketchIndex)) return;
+        ref.index = sketchIndex;
+        if (ref.element.element < 0 || (ref.element.kind != 0 && ref.element.kind != 1)) return;
+        if (points.appliesTo(ref.element)) {
+            const ConstraintRef target = points.destination(ref.element.point);
+            if (target.element >= 0) ref.element = target;
+            else ref.element.element = -1;
+            return;
+        }
+        const auto &map = ref.element.kind == 0 ? segmentMap : curveMap;
+        if (!map.isEmpty()) ref.element.element = map.value(ref.element.element, -1);
     };
-    for (auto &sketch : sketches_) for (auto &link : sketch.linkedReferences) if (link) {
-        auto data = std::make_shared<SketchLinkedReference>(*link); remap(data->source); link = std::move(data);
-    }
-    for (ExtrusionObject &body : extrusions_) {
-        for (QVector<GeometryRef> *refs : {&body.datum.refs, &body.pattern.refs, &body.surfaceTool.targets, &body.ruledFirst, &body.ruledSecond, &body.planarRefs, &body.loftStartFaces, &body.loftEndFaces, &body.loftSections, &body.loftEdgeGuides})
-            for (GeometryRef &ref : *refs) remap(ref);
-        for (auto &condition : body.loftGuideCrossConditions)
-            for (GeometryRef &ref : condition.references) remap(ref);
-        remap(body.extentRef);
-        remap(body.move.axis);
-        remap(body.revolveAxisRef);
-        remap(body.draftNeutral);
-        remap(body.thickenDirection);
-        remap(body.sweepProfileRef); remap(body.sweepPathRef);
-        remap(body.curveExtraction.source);
-        for (GeometryRef &ref : body.curveExtraction.sources) remap(ref);
-        remap(body.curveExtraction.tool);
+    for (auto &sketch : sketches_)
+        ForgeCad::visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, auto, int) { remap(ref); });
+    for (auto &body : extrusions_) {
+        ForgeCad::visitGeometryRefs(body, [&](GeometryRef &ref, auto family, int slot) {
+            if (family == ForgeCad::GeometryRefFamily::SpatialBridgeSources && ForgeCad::isSketchRef(ref)
+                && (ref.featureId ? ref.featureId == storyId : ref.index == sketchIndex)
+                && points.remapBridgeEnd((*body.spatialSketch.entities[slot/2].bridge)[slot%2])) {
+                ref.index = sketchIndex;
+                return;
+            }
+            remap(ref);
+        });
+        if (body.pathSketch == sketchIndex) ForgeCad::remapSketchPathIndices(body.pathSegments, body.pathCurves, segmentMap, curveMap);
+        for (auto &path : body.loftGuidePaths)
+            if (path.sketch == sketchIndex) ForgeCad::remapSketchPathIndices(path.segments, path.curves, segmentMap, curveMap);
+        if (body.feature == BodyFeature::Helix && body.helix.source == 0 && body.sketchIndex == sketchIndex
+            && !curveMap.isEmpty() && body.helix.curve >= 0) {
+            const int curve = curveMap.value(body.helix.curve, -1);
+            body.helix.curve = curve >= 0 ? curve : std::numeric_limits<int>::max();
+        }
     }
 }
 
@@ -2853,24 +2871,9 @@ void CadViewport::deleteSketchElements() {
     recordUndo();
     QSet<int> segments, curves;
     for (const SketchElementSelection &element : sketchSelections_) (element.kind == 0 ? segments : curves).insert(element.index);
-    const int oldCurves = sketches_.at(activeSketch_).curves.size();
-    const QVector<int> segmentMap = ForgeCad::removeSketchEntities(sketches_[activeSketch_], segments, curves);
-    QVector<int> curveMap(oldCurves, -1);
-    int nextCurve = 0;
-    for (int old = 0; old < oldCurves; ++old) if (!curves.contains(old)) curveMap[old] = nextCurve++;
+    QVector<int> curveMap;
+    const auto segmentMap = ForgeCad::removeSketchEntities(sketches_[activeSketch_], segments, curves, &curveMap);
     remapSketchReferences(activeSketch_, segmentMap, curveMap);
-    const auto remapList = [](QVector<int> &values, const QVector<int> &map) {
-        QVector<int> kept;
-        for (int value : values) if (map.value(value, -1) >= 0) kept.append(map.at(value));
-        values = std::move(kept);
-    };
-    for (ExtrusionObject &body : extrusions_) {
-        if (body.pathSketch == activeSketch_) {
-            remapList(body.pathSegments, segmentMap); remapList(body.pathCurves, curveMap);
-        }
-        for (SketchPathRef &path : body.loftGuidePaths)
-            if (path.sketch == activeSketch_) { remapList(path.segments, segmentMap); remapList(path.curves, curveMap); }
-    }
     sketchSelections_.clear();
     selectedPoints_.clear();
     selectedConstraints_.clear();
@@ -3090,25 +3093,42 @@ void CadViewport::commitFreeCurveEdit(int curveIndex, const CurveObject &working
         showStatus(QStringLiteral("Modifica non applicata: la curva risultante non e' valida o cambia i poli di una NURBS ritagliata."));
         return;
     }
-    QVector<int> map(oldCount, -1);
-    for (int now = 0; now < origins.size(); ++now)
-        if (origins.at(now) >= 0 && origins.at(now) < oldCount) map[origins.at(now)] = now;
+    ForgeCad::SketchPointRemap points;
+    points.source = {1,curveIndex};
+    points.points.resize(oldCount);
+    if (before.curves.at(curveIndex).tool == DrawingTool::Spline) points.handles.resize(2*oldCount);
+    points.pathEdited = oldCount != origins.size();
+    for (int now = 0; now < origins.size(); ++now) {
+        const int old = origins.at(now);
+        points.pathEdited = points.pathEdited || old != now;
+        if (old < 0 || old >= oldCount) continue;
+        if (points.points.at(old).element >= 0) {
+            showStatus(QStringLiteral("Modifica non applicata: un nodo di partenza è stato usato due volte."));
+            return;
+        }
+        points.points[old] = {1,curveIndex,now};
+        if (!points.handles.isEmpty()) {
+            points.handles[2*old] = {1,curveIndex,handlePoint(now,0)};
+            points.handles[2*old+1] = {1,curveIndex,handlePoint(now,1)};
+        }
+    }
     const auto remap = [&](ConstraintRef &ref) {
-        if (ref.kind != 1 || ref.element != curveIndex || ref.point < 0) return true;
-        const bool handle = isHandlePoint(ref.point);
-        const int old = handle ? (ref.point - kHandlePoint) / 2 : ref.point;
-        if (old < 0 || old >= map.size() || map.at(old) < 0) return false;
-        if (handle) ref.point = handlePoint(map.at(old), (ref.point - kHandlePoint) % 2);
-        else ref.point = map.at(old);
-        return true;
+        if (!points.appliesTo(ref)) return true;
+        ref = points.destination(ref.point);
+        return ref.element >= 0;
     };
     recordUndo();
     // Acquisire il riferimento scrivibile DOPO lo snapshot: detach del QVector
     // esterno, altrimenti le modifiche alterano anche lo stato di Undo.
     SketchObject &sketch = sketches_[activeSketch_];
     QVector<SketchConstraint> kept;
-    for (SketchConstraint constraint : sketch.geometricConstraints)
-        if (remap(constraint.first) && remap(constraint.second) && remap(constraint.third)) kept.append(std::move(constraint));
+    for (SketchConstraint constraint : sketch.geometricConstraints) {
+        if (!remap(constraint.first) || !remap(constraint.second) || !remap(constraint.third)) continue;
+        if (constraint.type == ConstraintType::Pattern
+            && (!remap(constraint.pattern.center) || !remap(constraint.pattern.axis)
+                || !remap(constraint.pattern.direction) || !remap(constraint.pattern.direction2))) continue;
+        kept.append(std::move(constraint));
+    }
     sketch.geometricConstraints = std::move(kept);
     QVector<CoincidentConstraint> coincidences;
     for (CoincidentConstraint c : sketch.coincidentConstraints) {
@@ -3119,6 +3139,7 @@ void CadViewport::commitFreeCurveEdit(int curveIndex, const CurveObject &working
     }
     sketch.coincidentConstraints = std::move(coincidences);
     sketch.curves[curveIndex] = std::move(validated);
+    remapSketchReferences(activeSketch_, {}, {}, points);
     selectedPoints_.clear();
     selectedConstraints_.clear();
     sketchEdited();
@@ -3576,7 +3597,10 @@ void CadViewport::pruneActiveSketchReferences(bool keepSelection) {
     const auto pending = keepSelection ? constraintSelection() : QVector<ConstraintRef>();
     const auto maps = ForgeCad::pruneUnusedSketchReferences(activeSketch_, sketches_, extrusions_, pending);
     if (!maps.changed()) return;
-    const auto remap = [&](int kind, int index) { return (kind == 0 ? maps.segments : maps.curves).value(index, -1); };
+    const auto remap = [&](int kind, int index) {
+        const auto &map = kind == 0 ? maps.segments : maps.curves;
+        return map.isEmpty() ? index : map.value(index, -1);
+    };
     for (int i = sketchSelections_.size() - 1; i >= 0; --i) {
         auto &e = sketchSelections_[i]; e.index = remap(e.kind, e.index);
         if (e.index < 0) sketchSelections_.removeAt(i);
@@ -3585,7 +3609,7 @@ void CadViewport::pruneActiveSketchReferences(bool keepSelection) {
         auto &p = selectedPoints_[i]; if (p.kind != 0 && p.kind != 1) continue;
         p.element = remap(p.kind, p.element); if (p.element < 0) selectedPoints_.removeAt(i);
     }
-    startReference_ = maps.segments.value(startReference_, -1);
+    startReference_ = remap(0, startReference_);
     sketchHover_ = {}; dimensionHover_ = {}; dimensionPreviewValid_ = false;
     selectedConstraints_.clear(); constraintHover_ = -1;
     sketchReferenceCacheValid_ = false; sceneBoundsDirty_ = true;

@@ -6,6 +6,7 @@
 namespace ForgeCad {
 // Marcatura degli ID delle entita' spaziali nei riferimenti curva esistenti.
 inline constexpr int kSpatialCurveReference = 0x533344;
+inline constexpr int kMissingSpatialNode = -2;
 struct SpatialBridgeSource {
     ForgeCurve curve;
     QVector<SpatialPoint> nodes;

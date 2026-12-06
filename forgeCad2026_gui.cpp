@@ -1,4 +1,6 @@
 #include "cad_performance_inspector.h"
+#include "cad_scene_lighting.h"
+#include "cad_render_material_preview.h"
 #include "cad_document_precision.h"
 #include "cad_revision_recovery_ui.h"
 #include <QScopedValueRollback>
@@ -526,7 +528,10 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
             surfaceToolDialog(this,viewport,QStringList{QStringLiteral("Modifica estensione a riferimento"),QStringLiteral("Modifica superficie da rete di curve"),QStringLiteral("Modifica poli NURBS"),QStringLiteral("Modifica distensione superficie"),QStringLiteral("Modifica deformazione su superficie"),QStringLiteral("Modifica taglio superficie")}.value(original.surfaceTool.mode),index,original,[&](const ExtrusionObject &values){return update(values);});
         } else if (original.feature == BodyFeature::SpatialSketch) {
             spatialSketchDialog(this,viewport,QStringLiteral("Modifica schizzo 3D"),index,original,
-                [viewport,index](const ExtrusionObject &d){return viewport->updateBody(index, d);});
+                [viewport,index](const ExtrusionObject &d){return viewport->updateBody(index, d);},
+                [viewport,index](const ExtrusionObject &d, const QHash<int, QVector<int>> &maps) {
+                    return viewport->updateBody(index, d, maps);
+                });
         } else if (original.feature == BodyFeature::ExtractedCurve) {
             extractedCurveDialog(this, viewport, QStringLiteral("Modifica curva estratta 3D"), index, original,
                                  [&](const ExtrusionObject &values) { return update(values); });
@@ -1543,6 +1548,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     lightingMenu = addCadMenu(viewMenu, QStringLiteral("Luci scena"));
     backgroundAction = viewMenu->addAction(QStringLiteral("Sfondo e luce ambiente..."));
     connect(backgroundAction, &QAction::triggered, this, &PdfWindow::editBackground);
+    ForgeCad::Gui::installMaterialPreviewAction(viewMenu, viewport);
     historyGraphAction = viewMenu->addAction(QStringLiteral("Debug history / storyboard..."));
     historyGraphAction->setToolTip(QStringLiteral("Grafo di feature, schizzi, operandi, riferimenti topologici ed errori di rigenerazione"));
     connect(historyGraphAction, &QAction::triggered, this, [this, viewport] {
@@ -1773,9 +1779,19 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     studio = lightingMenu->addAction(QStringLiteral("Studio"));
     soft = lightingMenu->addAction(QStringLiteral("Morbida"));
     inspection = lightingMenu->addAction(QStringLiteral("Ispezione"));
-    connect(studio, &QAction::triggered, this, [viewport] { viewport->setLightingPreset(0); });
-    connect(soft, &QAction::triggered, this, [viewport] { viewport->setLightingPreset(1); });
-    connect(inspection, &QAction::triggered, this, [viewport] { viewport->setLightingPreset(2); });
+    auto *lightingGroup = new QActionGroup(lightingMenu);
+    const std::array<QAction *, 3> presetActions{studio, soft, inspection};
+    for (int preset = 0; preset < int(presetActions.size()); ++preset) {
+        auto *action = presetActions[size_t(preset)];
+        lightingGroup->addAction(action);
+        action->setCheckable(true);
+        action->setChecked(preset == viewport->lightingPreset());
+        connect(action, &QAction::triggered, this, [viewport, preset] { viewport->setLightingPreset(preset); });
+    }
+    lightingMenu->addSeparator();
+    auto *editLights = lightingMenu->addAction(QStringLiteral("Modifica luci…"));
+    editLights->setObjectName(QStringLiteral("sceneLightingEditorAction"));
+    connect(editLights, &QAction::triggered, this, [this, viewport] { ForgeCad::editSceneLights(this, viewport); });
     connect(planesAction, &QAction::toggled, this, [viewport](bool visible) { viewport->setReferencePlanesVisible(visible); });
     connect(wheelZoomAction, &QAction::toggled, this, [viewport](bool enabled) {
         viewport->setWheelZoomEnabled(enabled);
@@ -2220,6 +2236,31 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
     pickSizeLabel->hide();
     pickSizeBox_->hide();
     connect(pickSizeBox_, &QDoubleSpinBox::valueChanged, this, [viewport](double value) { viewport->setEdgePickSize(value); });
+    const auto runBlend = [this, viewport](int body, const QVector<EdgePoint> &edges, bool chamfer) {
+        viewport->setEdgePickSize(pickSizeBox_->value());
+        // L'anteprima parte dopo l'apertura del pannello, anche con bordi preselezionati.
+        const QString title = chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo");
+        if (body >= 0) {
+            viewport->resumeEdgePick(body, edges, chamfer, true);
+        } else {
+            const QString error = viewport->beginEdgePick(chamfer, true);
+            if (!error.isEmpty()) {
+                QMessageBox::information(this, title, error);
+                return;
+            }
+        }
+        const QString name = title + QStringLiteral(" %1").arg(viewport->extrusions().size() + 1);
+        const BlendDialogResult result = blendDialog(
+            this, viewport, title, viewport->edgePickBody(), -1, viewport->edgePickPoints(), viewport->edgePickSize(), chamfer, false,
+            viewport->edgePickChamferSpec(),
+            [viewport, name](int base, const QVector<EdgePoint> &references, double size, bool isChamfer, const ChamferSpec &spec) {
+                return viewport->createBlend(base, references, size, isChamfer, name, spec);
+            }, true);
+        viewport->setEdgePickChamferSpec(result.spec);
+        blendSize_ = result.size;
+        viewport->setEdgePickSize(result.size);
+        if (pickSizeBox_) pickSizeBox_->setValue(result.size);
+    };
     viewport->setEdgePickCallbacks(
         [edgePickStatus, pickSizeLabel, this, viewport](const QString &text) {
             edgePickStatus->setText(text);
@@ -2227,32 +2268,9 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
             pickSizeLabel->setVisible(statusSize);
             pickSizeBox_->setVisible(statusSize);
         },
-        {});
-    for (const auto &[action, chamfer] : {std::pair<QAction *, bool>{filletAction, false}, {chamferAction, true}}) {
-        const bool isChamfer = chamfer;
-        connect(action, &QAction::triggered, this, [this, viewport, isChamfer] {
-            viewport->setEdgePickSize(pickSizeBox_->value());
-            // Il calcolo resta sospeso fino al primo ciclo eventi del pannello,
-            // quindi la finestra compare prima di qualsiasi anteprima.
-            const QString error = viewport->beginEdgePick(isChamfer, true);
-            if (!error.isEmpty()) {
-                QMessageBox::information(this, isChamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo"), error);
-                return;
-            }
-            const QString title = isChamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo");
-            const QString name = title + QStringLiteral(" %1").arg(viewport->extrusions().size() + 1);
-            const BlendDialogResult result = blendDialog(
-                this, viewport, title, viewport->edgePickBody(), -1, viewport->edgePickPoints(), viewport->edgePickSize(), isChamfer, false,
-                viewport->edgePickChamferSpec(),
-                [viewport, name](int body, const QVector<EdgePoint> &edges, double size, bool chamfer, const ChamferSpec &spec) {
-                    return viewport->createBlend(body, edges, size, chamfer, name, spec);
-                }, true);
-            viewport->setEdgePickChamferSpec(result.spec);
-            blendSize_ = result.size;
-            viewport->setEdgePickSize(result.size);
-            if (pickSizeBox_) pickSizeBox_->setValue(result.size);
-        });
-    }
+        runBlend);
+    connect(filletAction, &QAction::triggered, this, [runBlend] { runBlend(-1, {}, false); });
+    connect(chamferAction, &QAction::triggered, this, [runBlend] { runBlend(-1, {}, true); });
     statusBar()->addWidget(edgePickStatus);
     statusBar()->addWidget(pickSizeLabel);
     statusBar()->addWidget(pickSizeBox_);
@@ -4433,6 +4451,7 @@ bool PdfWindow::openDocumentPathInPlace(const QString &path) {
             candidate=std::make_unique<ForgeCad::DocumentFileLock>(resolved);
             if(!candidate->acquire().isEmpty())candidate.reset();
         }
+        limits.migrateLegacySketchSupports=bool(candidate);
         error=ForgeCad::loadDocumentFile(resolved,state,limits);
         if(error.isEmpty())error=ForgeCad::documentFileFingerprint(resolved,fingerprint);
     }
@@ -5159,9 +5178,13 @@ void PdfWindow::rebuildModelTree() {
                 children.append(QStringLiteral("Sorgente: ") + ForgeCad::geometryRefText(body.curveExtraction.source, sketches, extrusions));
                 if(!body.curveExtraction.sources.isEmpty())for(const auto &ref:body.curveExtraction.sources)children.append(QStringLiteral("Bordo unificato: ")+ForgeCad::geometryRefText(ref,sketches,extrusions));
                 if (body.curveExtraction.trimmed) {
-                    children.append(QStringLiteral("Segmento: ") + ForgeCad::geometryRefText(body.curveExtraction.tool, sketches, extrusions));
+                    QVector<GeometryRef> tools{body.curveExtraction.tool};
+                    tools += body.curveExtraction.additionalTools;
+                    for (const auto &tool : tools)
+                        children.append(QStringLiteral("Linea di taglio: ") + ForgeCad::geometryRefText(tool, sketches, extrusions));
                     children.append(body.curveExtraction.projected ? QStringLiteral("Taglio: vista salvata") : QStringLiteral("Taglio: intersezione 3D"));
-                    children.append(body.curveExtraction.keepStart ? QStringLiteral("Parte: inizio") : QStringLiteral("Parte: fine"));
+                    if (tools.size() == 1)
+                        children.append(body.curveExtraction.keepStart ? QStringLiteral("Parte: inizio") : QStringLiteral("Parte: fine"));
                 }
             } else if (body.feature == BodyFeature::ProjectedCurve) {
                 if (body.projectionMode == 1) {

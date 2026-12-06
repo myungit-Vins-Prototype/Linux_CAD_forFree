@@ -595,7 +595,27 @@ void checkClosedSplineExtentBetweenSeamSamples() {
             "i contorni coincidenti si estendono fra due ritorni alla giuntura");
 }
 
+void checkConicIntersectionAtTrimmedEnd() {
+    const double centerOffset = 81.980312105371965, radius = 100.;
+    const double corner = (centerOffset + std::sqrt(2. * radius * radius - centerOffset * centerOffset)) / 2.;
+    const double start = std::atan2(corner, centerOffset - corner);
+    const auto top = makeCircle(Vec2(0., centerOffset), radius);
+    const auto left = makeCircle(Vec2(-centerOffset, 0.), radius);
+    const Interval topArc{-1.57, 4.1};
+    const Interval leftArc{start + 1e-12, 4.54};
+    constexpr double tolerance = 1e-9;
+    const auto hit = intersectCurves(top, topArc, left, leftArc, tolerance);
+    const auto reverse = intersectCurves(left, leftArc, top, topArc, tolerance);
+    require(hit.points.size() == 1 && reverse.points.size() == 1,
+            "contatto tra archi all'estremo con entrambi gli ordini");
+    require(distance(hit.points.front().point, left.point(leftArc.lo)) <= tolerance,
+            "il contatto coincide con l'estremo del tratto rifilato");
+    require(intersectCurves(top, topArc, left, {start + 1e-8, leftArc.hi}, tolerance).points.empty(),
+            "estremo separato oltre tolleranza non produce un contatto");
+}
+
 int main(){try{
+    checkConicIntersectionAtTrimmedEnd();
     checkClosedSplineExtentBetweenSeamSamples();
     checkSharedSplineVertices();
     checkClosedSplineContours();

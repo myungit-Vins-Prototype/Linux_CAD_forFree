@@ -30,7 +30,7 @@ struct FrameUniforms {
 };
 
 // Il blocco std140 usa solo vettori float di quattro componenti.
-static_assert(sizeof(RhiViewportFrame::Lighting) == 11 * 16);
+static_assert(sizeof(RhiViewportFrame::Lighting) == 15 * 16);
 
 struct ViewportRhiRenderer::Resources {
     struct CachedGeometry {

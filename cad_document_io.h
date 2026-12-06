@@ -37,6 +37,7 @@
 // Il formato 55 conserva occorrenze escluse e componenti delle ripetizioni.
 // Il formato 56 usa Zstandard con checksum per definizione e cache; legge
 // ancora i documenti zlib precedenti. Geometria e mesh restano senza perdita.
+// Il formato 83 conserva la genealogia dei fianchi anche senza cache B-rep.
 // Fanno eccezione i
 // corpi importati, che non
 // hanno una definizione: il loro body e' in `importData` come testo STEP del
@@ -54,7 +55,7 @@
 namespace ForgeCad {
 
 inline constexpr const char *kDocumentSuffix = "prt";
-inline constexpr quint16 kDocumentFormatVersion = 82;
+inline constexpr quint16 kDocumentFormatVersion = 86;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.
@@ -64,6 +65,7 @@ struct DocumentReadLimits {
     qsizetype fileBytes = qsizetype(1024) * 1024 * 1024;
     qsizetype definitionBytes = qsizetype(256) * 1024 * 1024;
     qsizetype cacheBytes = qsizetype(1024) * 1024 * 1024;
+    bool migrateLegacySketchSupports = false;  // solo apertura per modifica
 };
 
 // Budget dell'apertura interattiva: preferenza utente, al massimo 1/8 della

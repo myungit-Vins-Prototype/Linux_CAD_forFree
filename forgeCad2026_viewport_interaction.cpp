@@ -880,18 +880,25 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             if (datumSketch) datumSketch->setIcon(ForgeCad::commandIcon(QStringLiteral("newSketch")));
             if (datumSketch) datumSketch->setEnabled(extrusions_.at(hit.index).datumValid);
             QAction *faceSketch = nullptr, *faceFillet = nullptr, *faceChamfer = nullptr;
+            QVector<EdgePoint> faceBlendEdges;
             if (onFace) {
                 menu.addSeparator();
                 faceSketch = menu.addAction(QStringLiteral("Nuovo schizzo sulla faccia"));
                 faceSketch->setIcon(ForgeCad::commandIcon(QStringLiteral("faceSketch")));
                 faceSketch->setEnabled(face.planar);
-                const bool canBlend = !face.edges.isEmpty() && edgePickFinished_;
+                if (edgePickFinished_ && !edgePicking_ && !faceDisplayEdges(hit.index, face).isEmpty()) {
+                    ForgeCad::Kernel::Vec3 inside;
+                    if (faceLabelPoint(hit.index, face.face, inside))
+                        faceBlendEdges.append(faceBoundaryReference(hit.index, face.face, inside));
+                    else
+                        faceBlendEdges = face.edges;
+                }
                 faceFillet = menu.addAction(QStringLiteral("Raccordo dei bordi della faccia..."));
                 faceChamfer = menu.addAction(QStringLiteral("Smusso dei bordi della faccia..."));
                 faceFillet->setIcon(ForgeCad::commandIcon(QStringLiteral("fillet")));
                 faceChamfer->setIcon(ForgeCad::commandIcon(QStringLiteral("chamfer")));
-                faceFillet->setEnabled(canBlend);
-                faceChamfer->setEnabled(canBlend);
+                faceFillet->setEnabled(!faceBlendEdges.isEmpty());
+                faceChamfer->setEnabled(!faceBlendEdges.isEmpty());
                 menu.addSeparator();
             }
             QAction *meshColor = hit.kind == SceneObjectKind::Extrusion && modelBodyIndexForFeature(hit.index) >= 0
@@ -906,7 +913,7 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             else if (chosen && chosen == faceSketch)
                 createFaceSketch(hit.index, face, QStringLiteral("Schizzo %1").arg(sketches_.size() + 1));
             else if (chosen && (chosen == faceFillet || chosen == faceChamfer))
-                edgePickFinished_(hit.index, face.edges, chosen == faceChamfer);
+                edgePickFinished_(hit.index, faceBlendEdges, chosen == faceChamfer);
             else if (chosen && chosen == meshColor) {
                 const int model = modelBodyIndexForFeature(hit.index);
                 const QColor color = QColorDialog::getColor(modelBodyMeshColor(model), this, QStringLiteral("Colore mesh del corpo"));

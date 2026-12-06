@@ -96,6 +96,7 @@ void CadViewport::loadDocument(DocumentState state,
     ScopedWork work(workCallback_, QStringLiteral("Caricamento e rigenerazione del documento..."));
     resetDocumentForLoad();
     calculationAccuracy_ = state.calculationAccuracy;
+    renderAssets_ = std::move(state.renderAssets);
     deferredSketches_.clear();
     if(!state.pendingSketchChanges.isEmpty())for(auto &body:state.extrusions)body.cachedGeometry=false;
     activeSketch_ = -1;
@@ -142,6 +143,7 @@ void CadViewport::loadDocument(DocumentState state,
 void CadViewport::loadPreviewDocument(DocumentState state) {
     resetDocumentForLoad();
     calculationAccuracy_ = state.calculationAccuracy;
+    renderAssets_ = std::move(state.renderAssets);
     activeSketch_ = -1;
     selection_ = {};
     adoptDocumentIdentity(state.version, state.baseCheckinId);
@@ -582,6 +584,35 @@ void CadViewport::setModelBodyMeshColor(int index, const QColor &color) {
     recordUndo();
     modelBodies_[index].meshColor = opaque;
     documentChanged();
+}
+
+void CadViewport::setRenderAssets(const ForgeCad::RenderSceneAssets &assets) {
+    if (documentReadOnly_ || !assets.valid() || assets == renderAssets_) return;
+    recordUndo();
+    renderAssets_ = assets;
+    documentChanged();
+}
+
+void CadViewport::previewRenderMaterials(QVector<ModelBody> bodies) {
+    renderMaterialDraft_ = std::move(bodies);
+    update();
+}
+
+QString CadViewport::setRenderMaterials(const QVector<ModelBody> &bodies) {
+    if (documentReadOnly_) return QStringLiteral("Documento in sola lettura.");
+    if (bodies.size() != modelBodies_.size()) return QStringLiteral("È cambiato l’elenco dei corpi.");
+    bool changed = false;
+    for (qsizetype i = 0; i < bodies.size(); ++i) {
+        if (bodies[i].id != modelBodies_[i].id || !bodies[i].renderMaterial.valid())
+            return QStringLiteral("Materiale o corpo non valido.");
+        changed |= !(bodies[i].renderMaterial == modelBodies_[i].renderMaterial);
+    }
+    if (changed) {
+        recordUndo();
+        for (qsizetype i = 0; i < bodies.size(); ++i) modelBodies_[i].renderMaterial = bodies[i].renderMaterial;
+        documentChanged();
+    }
+    return {};
 }
 
 int CadViewport::modelBodyIndexForFeature(int feature) const {
@@ -1101,7 +1132,8 @@ QString CadViewport::booleanOperandsError(BooleanOperation operation, const Extr
     return {};
 }
 
-QString CadViewport::updateBody(int index, const ExtrusionObject &input) {
+QString CadViewport::updateBody(int index, const ExtrusionObject &input,
+                                const QHash<int, QVector<int>> &spatialNodeMaps) {
     if (documentReadOnly_) return QStringLiteral("Documento in sola lettura: eseguire il check-out.");
     if (index < 0 || index >= extrusions_.size()) return QStringLiteral("Corpo non valido.");
     ExtrusionObject definition = input;
@@ -1194,7 +1226,21 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input) {
         const quint64 before = ForgeCad::inheritedModelBody(extrusions_, extrusions_.at(index));
         if (before != 0 && before != ForgeCad::inheritedModelBody(extrusions_, candidate)) candidate.modelBodyId = 0;
     }
+    const bool remapSpatialNodes = candidate.feature == BodyFeature::SpatialSketch && !spatialNodeMaps.isEmpty();
     extrusions_[index] = candidate;
+    if (remapSpatialNodes) {
+        const auto remapNode = [&](GeometryRef &ref, auto, int) {
+            if (ref.kind != 10 || ref.point.geometry != ForgeCad::kSpatialCurveReference || ref.element.element < 0
+                || (ref.featureId ? ref.featureId != editedId : ref.index != index)) return;
+            const auto map = spatialNodeMaps.constFind(ref.point.subshape);
+            if (map == spatialNodeMaps.cend()) return;
+            ref.index = index;
+            ref.element.element = map->value(ref.element.element, ForgeCad::kMissingSpatialNode);
+            if (ref.element.element == -1) ref.element.element = ForgeCad::kMissingSpatialNode;
+        };
+        for (auto &sketch : sketches_) ForgeCad::visitSketchGeometryRefs(sketch, remapNode);
+        for (auto &body : extrusions_) ForgeCad::visitGeometryRefs(body, remapNode);
+    }
     // Una funzione gia' inserita puo' diventare una fusione/sottrazione di
     // un corpo precedente. Aggiornare l'owner da solo lascia i suoi successori
     // sul vecchio stadio, scavalcando la nuova lavorazione nella storyboard.
@@ -1205,7 +1251,7 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input) {
             if (feature.modelBodyId == model.id && feature.featureId == model.tipFeatureId) feature.visible = model.visible;
     ForgeCad::normalizeModelHistory(extrusions_, modelBodies_);
     const auto reconnected = ForgeCad::reconnectMergedHistory(extrusions_, {extrusions_.at(index).modelBodyId});
-    if (!unchanged || !reconnected.isEmpty()) {
+    if (!unchanged || remapSpatialNodes || !reconnected.isEmpty()) {
         QApplication::setOverrideCursor(Qt::WaitCursor);
         QVector<bool> dirty(extrusions_.size(), false);
         dirty[index] = true;
@@ -1946,6 +1992,7 @@ DocumentState CadViewport::documentState(bool normalizeVisibility ) const {
     state.lengthUnit = lengthUnit_;
     state.lengthUnitSet = true;
     state.calculationAccuracy = calculationAccuracy_;
+    state.renderAssets = renderAssets_;
     ForgeCad::pruneUnusedSketchReferences(state);
     return state;
 }
@@ -2551,6 +2598,7 @@ void CadViewport::tessellateBody(ExtrusionObject &body, int index ) const {
 
 void CadViewport::restoreDocument(DocumentState state) {
     calculationAccuracy_ = state.calculationAccuracy;
+    renderAssets_ = std::move(state.renderAssets);
     if (state.lengthUnitSet) lengthUnit_ = state.lengthUnit;
     ForgeCad::setDisplayLengthUnit(lengthUnit_, this);
     deferredSketches_.clear();for(int index:state.pendingSketchChanges)if(index>=0&&index<state.sketches.size())deferredSketches_.insert(index);

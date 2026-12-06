@@ -152,4 +152,167 @@ static void extrusionHistoryTest() {
     }
 }
 
+static void extrusionProfileSourceHistoryTest() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+
+    DocumentState state;
+    SketchObject sketch;
+    sketch.storyId = 9783;
+    sketch.segments = {{{-10,-2},{-8,-2}},{{0,0},{6,0}},{{6,0},{6,5}},{{6,5},{0,5}},{{0,5},{0,0}}};
+    sketch.constructionSegments = {0};
+    CurveObject circle;
+    circle.tool = DrawingTool::Circle;
+    circle.controlPoints = {{3,2.5},{4,2.5}};
+    auto construction = circle;
+    construction.construction = true;
+    sketch.curves = {construction,circle};
+    state.sketches = {sketch};
+
+    ExtrusionObject feature;
+    feature.feature = BodyFeature::Extrusion;
+    feature.featureId = 9784;
+    feature.sketchIndex = 0;
+    feature.distance = 4;
+    state.extrusions = {feature};
+
+    const auto solid = [](const DocumentState &definition) {
+        auto body = definition.extrusions.front();
+        QString error;
+        body.forgeBody = forgeExtrusion(definition.sketches.front(),body.distance,&error);
+        require(body.forgeBody && error.isEmpty(),"estrusione con profilo e foro");
+        registerFeatureGenealogy(body,0,definition.sketches,definition.extrusions);
+        return body.forgeBody;
+    };
+    const auto pick = [](const Body &body, const Vec3 &point, const QString &source) {
+        for (const auto face : body.faces()) {
+            const auto name = elementName(body,EntityKind::Face,face.index);
+            if (name.endsWith(source) && projectPoint(*body.face(face).surface,point).distance<1e-8
+                && classifyPointOnFace(body,face,point,1e-8)==PointLocation::Inside)
+                return faceReference(body,face,point);
+        }
+        throw std::runtime_error("fianco corrispondente al tratto dello schizzo");
+    };
+    const auto verify = [](const Body &body, const EdgePoint &ref, const Vec3 &point) {
+        TopologyReferenceResolution resolution;
+        const auto face = resolveFaceReference(body,ref,1e-8,ReferenceState::Other,&resolution);
+        require(face.valid() && resolution.method==TopologyResolutionMethod::Name
+            && projectPoint(*body.face(face).surface,point).distance<1e-8
+            && classifyPointOnFace(body,face,point,1e-8)==PointLocation::Inside,
+            "riferimento nominale sullo stesso fianco fisico");
+    };
+    const Vec3 onWall(3,0,2), onHole(3+std::sqrt(0.5),2.5+std::sqrt(0.5),2);
+    QByteArray legacyBytes;
+    DocumentState legacyDefinition;
+    require(encodeDocumentDefinitionForDrawing(state,legacyBytes).isEmpty()
+        && decodeDocument(legacyBytes,legacyDefinition).isEmpty(),"definizione storica senza token espliciti");
+    const auto legacy = solid(legacyDefinition);
+    const auto wall = pick(*legacy,onWall,QStringLiteral(":side.L1"));
+    const auto hole = pick(*legacy,onHole,QStringLiteral(":side.C1.0"));
+    const auto legacyNames = elementNamesOf(*legacy);
+    EdgePoint wallEdge, wallVertex;
+    for (const auto edge : faceBoundaryEdges(*legacy,FaceId(wall.subshape))) {
+        const auto &e=legacy->edge(edge);
+        const auto ref=edgeReference(*legacy,edge,e.curve->point(0.5 * (e.range.lo + e.range.hi)));
+        if (ref.name.contains(wall.name)) wallEdge=ref;
+        const auto vertex=vertexReference(*legacy,legacy->edgeStart(edge));
+        if (vertex.name.contains(wall.name)) wallVertex=vertex;
+    }
+    require(!wallEdge.name.isEmpty()&&!wallVertex.name.isEmpty(),"nomi composti del fianco prima della modifica");
+
+    History history;
+    history.record(state);
+    removeSketchEntities(state.sketches[0],{0},{0});
+    const auto edited = solid(state);
+    verify(*edited,wall,onWall);
+    verify(*edited,hole,onHole);
+    require(resolveEdgeReference(*edited,wallEdge,1e-8).valid()
+        && resolveVertexReference(*edited,wallVertex,1e-8).valid(),"bordi e vertici composti sopravvivono alla compattazione");
+    const auto editedNames = elementNamesOf(*edited);
+    require(editedNames->faces==legacyNames->faces && editedNames->edges==legacyNames->edges
+        && editedNames->vertices==legacyNames->vertices,"compattazione di segmenti e curve conserva anche coperchi, bordi e vertici");
+
+    auto resized = state;
+    for (auto &segment : resized.sketches[0].segments) {
+        segment.first.ry() += 1.5;
+        segment.second.ry() += 1.5;
+    }
+    for (auto &point : resized.sketches[0].curves[0].controlPoints) point.ry() += 1.5;
+    const auto resizedBody = solid(resized);
+    verify(*resizedBody,wall,onWall+Vec3(0,1.5,0));
+    verify(*resizedBody,hole,onHole+Vec3(0,1.5,0));
+
+    QByteArray bytes, drawing;
+    DocumentState loaded;
+    require(encodeDocument(state,bytes,false).isEmpty() && decodeDocument(bytes,loaded).isEmpty()
+        && !loaded.extrusions[0].cachedGeometry,"formato corrente con sorgenti e senza cache");
+    const auto reloaded = solid(loaded);
+    verify(*reloaded,wall,onWall);
+    verify(*reloaded,hole,onHole);
+    require(encodeDocumentDefinitionForDrawing(state,drawing).isEmpty() && decodeDocument(drawing,loaded).isEmpty()
+        && loaded.sketches[0].segmentSources.id(0)==1,"firma Tavola 2D conserva le sorgenti del formato corrente");
+
+    require(history.undo(state) && state.sketches[0].segments.size()==5,"Undo ripristina gli indici legacy");
+    verify(*solid(state),wall,onWall);
+    require(history.redo(state) && state.sketches[0].segments.size()==4,"Redo ripristina la provenienza compatta");
+    verify(*solid(state),wall,onWall);
+    history.record(state);
+    const auto retired = state.sketches[0].segmentSources.id(0);
+    removeSketchEntities(state.sketches[0],{0},{});
+    auto &profile = state.sketches[0];
+    profile.segments.append({{0,0},{6,0}});
+    const auto abandoned = profile.segmentSources.id(profile.segments.size()-1);
+    const auto replacedBody = solid(state);
+    const auto replacedNames = elementNamesOf(*replacedBody);
+    require(abandoned != retired && replacedNames->find(EntityKind::Face,wall.name.toStdString()).empty(),
+        "un nuovo tratto riceve una sorgente diversa da quella tolta");
+    TopologyReferenceResolution missing;
+    require(!resolveFaceReference(*replacedBody,wall,1e-8,ReferenceState::Same,&missing).valid()
+        && missing.method==TopologyResolutionMethod::Missing,"fianco rimosso segnalato anche se il sostituto occupa lo stesso piano");
+    require(!resolveEdgeReference(*replacedBody,wallEdge,1e-8,ReferenceState::Same,&missing).valid()
+        && missing.method==TopologyResolutionMethod::Missing,"lo spigolo composto del fianco eliminato non segue il sostituto");
+    require(!resolveVertexReference(*replacedBody,wallVertex,1e-8,ReferenceState::Same,&missing).valid()
+        && missing.method==TopologyResolutionMethod::Missing,"il vertice composto del fianco eliminato non segue il sostituto");
+
+    auto outerDefinition = legacyDefinition;
+    auto &around=outerDefinition.sketches[0];
+    around.curves.clear();
+    around.constructionSegments.clear();
+    around.segments={{{-2,-2},{8,-2}},{{8,-2},{8,7}},{{8,7},{-2,7}},{{-2,7},{-2,-2}}};
+    around.customFrame=true;
+    around.frame.origin[2]=-1;
+    outerDefinition.extrusions[0].featureId=9785;
+    outerDefinition.extrusions[0].distance=8;
+    const auto outer=solid(outerDefinition);
+    ExtrusionObject originalOp=legacyDefinition.extrusions.front(), outerOp=outerDefinition.extrusions.front(), joined;
+    originalOp.forgeBody=legacy;
+    outerOp.forgeBody=outer;
+    joined.featureId=9786;
+    joined.operation=int(::BooleanOperation::Union);
+    joined.firstBody=0;
+    joined.secondBody=1;
+    QString mergeError;
+    joined.forgeBody=forgeBoolean(legacy,outer,::BooleanOperation::Union,&mergeError);
+    require(joined.forgeBody&&mergeError.isEmpty(),"Unione con un operando assorbito interamente");
+    registerFeatureGenealogy(joined,2,{}, {originalOp,outerOp});
+    require(!resolveFaceReference(*joined.forgeBody,wall,1e3,ReferenceState::Same,&missing).valid()
+        && missing.method==TopologyResolutionMethod::Missing,"l’Unione conserva l’evidenza di un operando consumato");
+    require(history.undo(state),"Undo ripristina il ramo prima della sostituzione del tratto");
+    state.sketches[0].segments.append({{-6,0},{-5,0}});
+    require(state.sketches[0].segmentSources.id(state.sketches[0].segments.size()-1)>abandoned,
+            "un nuovo ramo dopo Undo non riusa un nome già emesso");
+    {
+        History drawingHistory;
+        auto work = legacyDefinition;
+        QByteArray before, after;
+        require(drawingModelDefinitionHash(work,before).isEmpty(),"firma Tavola prima di Undo");
+        drawingHistory.record(work);
+        work.sketches[0].segments.append({{-6,0},{-5,0}});
+        require(drawingHistory.undo(work) && work.sketches[0].segmentSources.next>0
+            && drawingModelDefinitionHash(work,after).isEmpty() && before==after,
+            "il contatore delle sorgenti ritirate non cambia la firma della Tavola");
+    }
+    std::cout << "PASS extrusion profile source history" << std::endl;
+}
+
 #endif

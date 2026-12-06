@@ -1,0 +1,46 @@
+#pragma once
+
+#include <QImage>
+#include <QSize>
+#include <QString>
+#include <functional>
+
+class QMenu;
+class QWidget;
+
+namespace ForgeCad::Gui {
+
+enum class PathTraceDenoiser { None, Bgfx, Oidn };
+
+struct PathTraceSettings {
+    static constexpr int minTileRows = 8;
+    static constexpr int maxTileRows = 256;
+    QSize resolution{1280, 720};
+    int samples = 64;
+    int bounces = 6;
+    PathTraceDenoiser denoiser = PathTraceDenoiser::Bgfx;
+    int tileRows = 0; // Zero selects the automatic calibration.
+};
+
+struct PathTraceProgress {
+    int samples = 0;
+    int percent = 0;
+    int tileRows = 0;
+    bool finished = false;
+    bool tuningTiles = false;
+    bool denoising = false;
+    QImage image;
+    QString error;
+};
+
+struct PathTraceRequest {
+    const PathTraceSettings *start = nullptr;
+    bool cancel = false;
+    bool handled = false;
+    PathTraceProgress progress;
+};
+
+using PathTraceStep = std::function<PathTraceProgress(const PathTraceSettings *, bool)>;
+void installPathTraceAction(QMenu *menu, QWidget *owner, PathTraceStep step, bool oidnAvailable);
+
+} // namespace ForgeCad::Gui

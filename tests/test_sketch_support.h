@@ -61,4 +61,47 @@ static void sketchSupportRegressions() {
     ResolvedRef resolved; QString error;
     require(resolveSketchSupport(legacy,2,view.sketches(),view.extrusions(),resolved,&error) && resolved.hasPlane,
             "appoggi legacy senza nome ancora leggibili");
+
+    auto legacyState = state;
+    legacyState.sketches[0].support = std::make_shared<GeometryRef>(legacy);
+    const auto legacyRoundTrip = [](const DocumentState &document, bool cache, bool preview = false, bool migrate = true) {
+        QByteArray encoded;
+        DocumentState result;
+        DocumentReadLimits limits;
+        limits.migrateLegacySketchSupports = migrate;
+        require(encodeDocument(document, encoded, cache).isEmpty() && decodeDocument(encoded, result, limits, preview).isEmpty(),
+                "round trip dell'appoggio legacy anonimo");
+        return result;
+    };
+    auto migrated = legacyRoundTrip(legacyState, true);
+    require(migrated.extrusions[0].cachedGeometry && migrated.sketches[0].support->point.name == support->point.name,
+            "il B-rep originario prova il nome dell'appoggio prima di qualsiasi modifica");
+    require(legacyState.sketches[0].support->point.name.isEmpty(), "la migrazione non muta l'appoggio originale condiviso");
+    CadViewport migratedView;
+    migratedView.loadDocument(migrated);
+    const auto &migratedSupport = *migratedView.sketches()[0].support;
+    require(migratedSupport.point.name == support->point.name
+            && resolveSketchSupport(migratedSupport, 2, migratedView.sketches(), migratedView.extrusions(), resolved, &error)
+            && resolved.hasPlane && distance(resolved.point, Vec3(2, 2, 4)) < 1e-12,
+            "lo schizzo entra nella prima modifica sul punto esatto dell'appoggio nominato");
+    auto larger = migratedView.extrusions()[0];
+    larger.primitive.size[2] = 6;
+    require(migratedView.updateBody(0, larger).isEmpty() && migratedView.sketches()[0].supportError.isEmpty()
+            && std::abs(migratedView.sketches()[0].frame.origin[2] - 6) < 1e-12,
+            "la prima modifica segue la faccia migrata quando il vecchio punto non è più sul piano");
+
+    require(legacyRoundTrip(legacyState, false).sketches[0].support->point.name.isEmpty(),
+            "senza B-rep in cache non si migra l'appoggio");
+    require(legacyRoundTrip(legacyState, true, true).sketches[0].support->point.name.isEmpty(),
+            "l'anteprima del file conserva il riferimento originale");
+    require(legacyRoundTrip(legacyState, true, false, false).sketches[0].support->point.name.isEmpty(),
+            "la lettura per tavole e revisioni conserva la definizione originale");
+    auto onBoundary = legacyState;
+    onBoundary.sketches[0].support = std::make_shared<GeometryRef>(legacy);
+    onBoundary.sketches[0].support->point.x = 0;
+    const auto ambiguous = legacyRoundTrip(onBoundary, true);
+    require(ambiguous.extrusions[0].cachedGeometry && ambiguous.sketches[0].support->point.name.isEmpty(),
+            "l'ID storico non basta se il punto sta sul bordo tra due facce");
+    require(legacyRoundTrip(ambiguous, true).sketches[0].support->point.name.isEmpty(),
+            "un nuovo salvataggio non nomina una scelta ambigua");
 }

@@ -191,7 +191,18 @@ static void functionPanelsReview() {
                 "aggancio e altezza del pannello Vincoli separati da quelli del comando");
         require(constraints.geometry() == savedConstraints && !command.geometry().intersects(constraints.geometry()),
                 "comando riposizionato accanto ai Vincoli con aggancio destro coincidente");
+        window.resize(520, 400);
+        QApplication::processEvents();
+        require(!constraints.isVisible() && command.isVisible(),
+                "poco spazio nasconde temporaneamente Vincoli conservando il comando accessibile");
         command.hide();
+        QApplication::processEvents();
+        require(!viewport.sketchModeActive() && constraints.isVisible(),
+                "Vincoli aperto esplicitamente fuori schizzo riappare alla chiusura del comando");
+        window.resize(960, 720);
+        QApplication::processEvents();
+        require(settings.value(constraintKey).toRect() == savedConstraints,
+                "nascondere e ripristinare Vincoli non riscrive il rettangolo preferito");
         constraints.setDockSide(1);
         constraints.setFullHeight(true);
         require(settings.value(constraintKey + "DockSide").toInt() == 1

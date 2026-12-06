@@ -1,6 +1,7 @@
 #ifndef FORGECAD_LOFT_DIAGNOSTICS_H
 #define FORGECAD_LOFT_DIAGNOSTICS_H
 #include "cad_types.h"
+#include <optional>
 #include "fk_sweep.h"
 namespace ForgeCad {
 struct LoftFailure {
@@ -17,5 +18,7 @@ QString namedLoftError(const QString &error, const ExtrusionObject &definition,
                        const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies);
 QVector<LoftDiagnosticPath> loftDiagnosticPaths(LoftFailure failure, const ExtrusionObject &definition, int owner,
                                               const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies);
+std::optional<QPair<QVector3D, QVector3D>> loftGuideNormalArrow(const ExtrusionObject &definition, int guide,
+    int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies);
 }
 #endif

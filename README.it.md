@@ -322,6 +322,18 @@ esplicitamente il rispettivo backend. Le schede 3D condividono la sessione
 bgfx nella stessa finestra. Il dialogo **Apri** compone l’anteprima su un proprio
 dispositivo Qt con la stessa API grafica.
 
+### Render finale
+
+Dal menu **Rendering → Render finale (path tracing)…**, il controllo **Riduzione grana**
+offre **Nessuno**, **bgfx (GPU)** e **Open Image Denoise (CPU)** quando la libreria è
+disponibile. CMake rileva automaticamente Open Image Denoise 2.x tramite il suo pacchetto
+CMake. L’opzione `-DFORGECAD_ENABLE_OIDN=OFF` esclude la libreria dalla build.
+[Licenza e note di distribuzione di OIDN](LICENSES/README.md).
+Il path tracing usa la scena CAD corrente e viene eseguito in bgfx.
+Con **Tiling → Automatico**, il render confronta tre altezze di tassello su una
+porzione della stessa scena e sceglie la più rapida. Con **Fisso** puoi impostare
+da 8 a 256 righe per tassello. Il pannello mostra la misura usata durante il calcolo.
+
 ### Percorsi sperimentali QRhi
 
 Con Qt **6.7 o successivo** e i moduli **GuiPrivate** e **ShaderTools** della

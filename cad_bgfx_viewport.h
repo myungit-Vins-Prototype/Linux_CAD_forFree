@@ -2,6 +2,8 @@
 #define FORGECAD_BGFX_VIEWPORT_H
 
 #include "cad_render_metrics.h"
+#include "cad_render_material_preview.h"
+#include "cad_path_trace_dialog.h"
 #include "forgeCad2026_viewport_rhi.h"
 
 #ifdef FORGECAD_HAS_BGFX_EGL
@@ -28,6 +30,13 @@ public:
     virtual std::optional<ViewportMemory> memoryUsage() const { return std::nullopt; }
     virtual QImage capture() = 0;
     virtual BgfxGlassCompositor &glass() = 0;
+    QImage captureMaterialPreview(const MaterialPreviewOptions &options);
+    PathTraceProgress advancePathTrace(const PathTraceSettings *settings, bool cancel);
+
+protected:
+    virtual void runPathTrace(PathTraceRequest &request) = 0;
+    std::optional<MaterialPreviewOptions> materialPreview_;
+    bool materialPreviewDrawn_ = false;
 };
 
 #ifdef FORGECAD_HAS_BGFX_EGL
@@ -45,6 +54,7 @@ public:
 protected:
     void initializeGL() override;
     void paintGL() override;
+    void runPathTrace(PathTraceRequest &request) override;
 
 private:
     friend class BgfxViewport;

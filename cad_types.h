@@ -16,6 +16,7 @@
 
 #include "cad_build_diagnostic.h"
 #include "cad_document_version.h"
+#include "cad_render_scene_assets.h"
 
 namespace ForgeCad::Kernel {
 class Body;
@@ -233,6 +234,23 @@ struct SketchLinkedReference;
 // Posizione operativa in una sequenza che comprende schizzi e feature.
 struct StoryStep { bool sketch = false; int index = -1; };
 
+// Etichette persistenti dei tratti che generano fianchi B-rep. Le aggiunte
+// in coda sono implicite fino alla prima compattazione, anche nei file storici.
+struct SketchProfileSources {
+    QVector<quint64> ids;
+    quint64 next = 0;
+
+    quint64 id(qsizetype index) const {
+        return index < ids.size() ? ids.at(index) : next + quint64(index - ids.size());
+    }
+
+    quint64 after(qsizetype count) const { return id(count); }
+
+    void materialize(qsizetype count) {
+        while (ids.size() < count) ids.append(next++);
+    }
+};
+
 struct SketchObject {
     quint64 nextParameterId = 1;
 
@@ -252,6 +270,7 @@ struct SketchObject {
     QVector<double> segmentLengths;
     QVector<double> segmentAngles;
     QVector<CurveObject> curves;
+    SketchProfileSources segmentSources, curveSources;
     QVector<CoincidentConstraint> coincidentConstraints;
     bool visible = true;
     // Segmenti di costruzione: indici in `segments` (linee di riferimento che
@@ -709,6 +728,8 @@ struct CurveExtractionParameters {
     bool keepStart = true;
     double cutHint = 0.5; // frazione del dominio, selezione fra piu' intersezioni
     SketchFrame view; // direzione di proiezione congelata, indipendente dalla camera
+    QVector<GeometryRef> additionalTools;
+    double retainedHint = 0.5; // punto interno al tratto conservato quando si usano più segmenti
 };
 
 struct SurfacePoleEdit {int u=0,v=0;double dx=0,dy=0,dz=0,weightFactor=1;};
@@ -976,6 +997,26 @@ struct ExtrusionObject {
     bool historyRebuildPending = false; // risultato da rigenerare quando il cursore raggiunge la feature
 };
 
+// Aspetto persistente del corpo nel rendering. Il colore non impostato
+// eredita il colore delle facce CAD. Gli altri valori sono normalizzati.
+struct RenderMaterial {
+    enum Preset : quint8 { Custom, PolishedSteel, SatinAluminum, Plastic, Transparent };
+    QColor color;
+    double metallic = 0.0;
+    double roughness = 0.42;
+    double opacity = 1.0;
+    Preset preset = Custom;
+
+    bool operator==(const RenderMaterial &other) const {
+        return color == other.color && metallic == other.metallic && roughness == other.roughness
+            && opacity == other.opacity && preset == other.preset;
+    }
+    bool valid() const {
+        const auto unit = [](double value) { return value >= 0.0 && value <= 1.0; };
+        return preset <= Transparent && unit(metallic) && unit(roughness) && unit(opacity);
+    }
+};
+
 // Corpo logico mostrato nella storyboard. Le feature conservano i risultati
 // intermedi, mentre nella scena viene mostrato soltanto `tipFeatureId`.
 struct ModelBody {
@@ -986,6 +1027,7 @@ struct ModelBody {
     // Colore delle facce nel viewport e nei formati di scambio che lo
     // supportano. Non valido = azzurro predefinito (solido o superficie).
     QColor meshColor;
+    RenderMaterial renderMaterial;
 };
 
 // Orientamento degli assi del modello sullo schermo: le direzioni del modello
@@ -1013,6 +1055,7 @@ struct DocumentState {
     QVector<SketchObject> sketches;
     QVector<ExtrusionObject> extrusions;
     QVector<ModelBody> modelBodies;
+    ForgeCad::RenderSceneAssets renderAssets;
     // Stato transitorio per Undo/Redo durante l'editing: i corpi mostrano
     // ancora il risultato precedente. Non viene serializzato nel formato.
     QVector<int> pendingSketchChanges;

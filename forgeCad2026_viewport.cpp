@@ -27,6 +27,7 @@ CadViewport::CadViewport(QWidget *parent) : QWidget(parent) {
     // impostazioni precedenti usa la scala del piano frontale, che era il
     // riferimento visivo principale, quando la nuova chiave non esiste.
     QSettings settings;
+    sceneLights_ = ForgeCad::loadSceneLights(settings, lightingPreset_);
     const double sharedPlaneScale = qBound(
         0.05, settings.value(QStringLiteral("view/planeScale"),
                              settings.value(QStringLiteral("view/planeScale0"), 1.0)).toDouble(), 20.0);
@@ -75,7 +76,16 @@ void CadViewport::setTopologyIdsVisible(bool visible) {
     update();
 }
 
-void CadViewport::setLightingPreset(int preset) { lightingPreset_ = preset; update(); }
+void CadViewport::setLightingPreset(int preset) {
+    lightingPreset_ = qBound(0, preset, 2);
+    QSettings settings;
+    setSceneLights(ForgeCad::loadSceneLights(settings, lightingPreset_));
+}
+
+void CadViewport::setSceneLights(const ForgeCad::SceneLights &lights) {
+    sceneLights_ = lights;
+    update();
+}
 
 void CadViewport::setGeometrySnap(bool enabled) { geometrySnap_ = enabled; update(); }
 

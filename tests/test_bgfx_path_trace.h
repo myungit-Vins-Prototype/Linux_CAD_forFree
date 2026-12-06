@@ -1,0 +1,245 @@
+// Incluso nel friend ViewportInteractionTest.
+static void bgfxPathTrace() {
+    using namespace ForgeCad;
+    using ForgeCad::Gui::PathTraceDenoiser;
+    PdfWindow window;
+    auto *view = window.viewport_;
+    PrimitiveParameters shape;
+    shape.kind = PrimitiveKind::Sphere;
+    shape.size[0] = 4;
+    shape.origin[0] = -5;
+    shape.origin[2] = 4;
+    require(view->createPrimitive(shape, QStringLiteral("Acciaio")).isEmpty(), "acciaio sul pavimento");
+    shape.origin[0] = 5;
+    require(view->createPrimitive(shape, QStringLiteral("Alluminio")).isEmpty(), "alluminio sul pavimento");
+    auto bodies = view->modelBodies();
+    bodies[0].renderMaterial = {QColor(210, 218, 228), .98, .10, 1, RenderMaterial::PolishedSteel};
+    bodies[1].renderMaterial = {QColor(228, 213, 184), .88, .37, 1, RenderMaterial::SatinAluminum};
+    require(view->setRenderMaterials(bodies).isEmpty(), "materiali da riusare nel render finale");
+    RenderSceneAssets scene;
+    scene.floor = true;
+    scene.floorColor = QColor(147, 143, 132);
+    const auto studioAssets = scene;
+    view->setRenderAssets(scene);
+    view->setViewPreset(4);
+    window.resize(1440, 900);
+    window.show();
+    view->fitAll();
+    QElapsedTimer ready;
+    ready.start();
+    while (!view->isValid() && ready.elapsed() < 5000) {
+        QApplication::processEvents();
+        QThread::msleep(8);
+    }
+    auto *action = window.findChild<QAction *>(QStringLiteral("bgfxPathTraceAction"));
+    require(view->isValid() && view->directSurface_ && action && action->isEnabled(), "comando finale nel menu bgfx");
+    auto *raster = window.findChild<QAction *>(QStringLiteral("bgfxCadRenderAction"));
+    require(raster && !raster->isChecked(), "partenza dal viewport CAD ordinario");
+
+    bool oidnAvailable = false;
+    const auto render = [&](int bounces, QSize resolution, int samples, bool testCancel = false,
+                            const QString &savePath = {}, PathTraceDenoiser denoiser = PathTraceDenoiser::Bgfx,
+                            int fixedTile = 0) {
+        std::exception_ptr failure;
+        QImage result;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>(QStringLiteral("pathTraceDialog"));
+            try {
+                require(dialog, "dialogo aperto dal comando render finale");
+                auto *image = dialog->findChild<QLabel *>(QStringLiteral("pathTracePreview"));
+                auto *progress = dialog->findChild<QProgressBar *>(QStringLiteral("pathTraceProgress"));
+                auto *status = dialog->findChild<QLabel *>(QStringLiteral("pathTraceStatus"));
+                auto *start = dialog->findChild<QPushButton *>(QStringLiteral("pathTraceStart"));
+                auto *stop = dialog->findChild<QPushButton *>(QStringLiteral("pathTraceStop"));
+                auto *save = dialog->findChild<QPushButton *>(QStringLiteral("pathTraceSave"));
+                auto *filter = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceDenoise"));
+                auto *tiling = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceTiling"));
+                auto *tileRows = dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceTileRows"));
+                require(image && progress && status && start && stop && save && filter && tiling && tileRows,
+                        "controlli del render finale");
+                require(!tiling->currentData().toBool() && !tileRows->isEnabled(), "tiling automatico predefinito");
+                if (fixedTile > 0) {
+                    tiling->setCurrentIndex(tiling->findData(true));
+                    require(tileRows->isEnabled(), "altezza modificabile in modalità fissa");
+                    tileRows->setValue(fixedTile);
+                    tiling->setCurrentIndex(tiling->findData(false));
+                    require(!tileRows->isEnabled(), "l’automatico ripristina la calibrazione");
+                    tiling->setCurrentIndex(tiling->findData(true));
+                    require(tileRows->value() == fixedTile, "la scelta manuale resta disponibile");
+                }
+                require(filter->currentData().toInt() == int(PathTraceDenoiser::Bgfx), "denoiser bgfx predefinito");
+                oidnAvailable = filter->findData(int(PathTraceDenoiser::Oidn)) >= 0;
+                const int selection = filter->findData(int(denoiser));
+                require(selection >= 0, "il denoiser richiesto è selezionabile");
+                filter->setCurrentIndex(selection);
+                dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceWidth"))->setValue(resolution.width());
+                dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceHeight"))->setValue(resolution.height());
+                dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceSamples"))->setValue(samples);
+                dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceBounces"))->setValue(bounces);
+                start->click();
+                const bool tuning = status->text() == QStringLiteral("Misura della velocità dei tasselli…");
+                require(tuning == (fixedTile == 0) && progress->value() == 0, "calibrazione solo in modalità automatica");
+                require(!tiling->isEnabled() && !tileRows->isEnabled(), "i tasselli restano fissi durante il render");
+                if (testCancel) {
+                    require(stop->isEnabled(), "calcolo in corso");
+                    stop->click();
+                    require(start->isEnabled() && !stop->isEnabled(), "interruzione e nuovo avvio");
+                    start->click();
+                }
+                QElapsedTimer timer;
+                timer.start();
+                bool preview = false, filtering = false;
+                bool canceledOidn = false;
+                const auto filterStatus = denoiser == PathTraceDenoiser::Oidn
+                    ? QStringLiteral("Open Image Denoise…") : QStringLiteral("Riduzione della grana…");
+                while (stop->isEnabled() && timer.elapsed() < 45000) {
+                    QApplication::processEvents();
+                    preview |= progress->value() > 0 && progress->value() < 100 && !image->pixmap().isNull();
+                    const bool runningFilter = status->text() == filterStatus;
+                    filtering |= runningFilter;
+                    if (testCancel && denoiser == PathTraceDenoiser::Oidn && runningFilter && !canceledOidn) {
+                        stop->click();
+                        require(start->isEnabled() && !stop->isEnabled(), "interruzione durante la fase Open Image Denoise");
+                        canceledOidn = true;
+                        start->click();
+                    }
+                    QThread::msleep(2);
+                }
+                if (!save->isEnabled()) std::cerr << status->text().toStdString() << std::endl;
+                require(save->isEnabled() && progress->value() == 100, "render finale pronto da salvare");
+                require(preview, "anteprima prima del completamento dei campioni");
+                require(status->text().contains(fixedTile > 0
+                    ? QStringLiteral("tasselli da %1 righe").arg(fixedTile) : QStringLiteral("tasselli da")),
+                    "usa e indica il tassello scelto");
+                require(filtering == (denoiser != PathTraceDenoiser::None), "il render usa il denoiser selezionato");
+                if (testCancel && denoiser == PathTraceDenoiser::Oidn)
+                    require(canceledOidn, "riavvio completato dopo l’interruzione di Open Image Denoise");
+                if (savePath.isEmpty()) {
+                    result = image->pixmap().toImage();
+                } else {
+                    const bool nativeDialogsDisabled = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+                    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+                    QTimer::singleShot(0, dialog, [&] {
+                        auto *picker = dialog->findChild<QFileDialog *>();
+                        if (!picker) {
+                            if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget())) modal->reject();
+                            return;
+                        }
+                        picker->selectFile(savePath);
+                        QMetaObject::invokeMethod(picker, "accept");
+                    });
+                    save->click();
+                    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogsDisabled);
+                    require(result.load(savePath, "PNG"), "Salva PNG produce un file leggibile");
+                }
+                require(result.size() == resolution, "risoluzione indipendente dal viewport");
+            } catch (...) {
+                failure = std::current_exception();
+            }
+            if (dialog) dialog->reject();
+        });
+        action->trigger();
+        if (failure) std::rethrow_exception(failure);
+        return result;
+    };
+
+    const QSize size(240, 160);
+    const auto direct = render(1, size, 12, true);
+    const auto studio = render(6, size, 12);
+    require(render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 37) == studio,
+            "il tiling manuale gestisce anche l’ultimo tassello parziale e produce la stessa immagine");
+    int variedPixels = 0;
+    int indirectPixels = 0;
+    const auto reference = studio.pixel(0, studio.height() - 1);
+    for (int y = 0; y < size.height(); ++y) {
+        for (int x = 0; x < size.width(); ++x) {
+            variedPixels += std::abs(qGray(studio.pixel(x, y)) - qGray(reference)) > 20;
+            indirectPixels += std::abs(qGray(studio.pixel(x, y)) - qGray(direct.pixel(x, y))) > 20;
+        }
+    }
+    require(variedPixels > size.width() * size.height() / 30, "mesh CAD, pavimento, riflessi e ombre visibili");
+    require(indirectPixels > size.width() * size.height() / 10, "i rimbalzi modificano la luce indiretta");
+    const auto originalLights = view->sceneLights();
+    auto disabledLights = originalLights;
+    for (auto &light : disabledLights) light.enabled = false;
+    view->setSceneLights(disabledLights);
+    require(render(6, size, 12) != studio, "usa le luci regolabili della scena");
+    view->setSceneLights(originalLights);
+
+    QBuffer imageBuffer(&scene.background);
+    require(imageBuffer.open(QIODevice::WriteOnly), "buffer della foto");
+    QImage background(32, 16, QImage::Format_RGB32);
+    background.fill(QColor(21, 143, 67));
+    require(background.save(&imageBuffer, "PNG"), "foto di sfondo del documento");
+    scene.backgroundName = QStringLiteral("Studio verde.png");
+    scene.environmentName = QStringLiteral("Riflesso rosso.hdr");
+    scene.environment = QByteArray("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n");
+    for (int row = 0; row < 4; ++row)
+        scene.environment.append(QByteArray::fromHex("0202000888908805880a8882"));
+    view->setRenderAssets(scene);
+    const auto hdr = render(6, size, 12);
+    auto photoOnly = scene;
+    photoOnly.environment.clear();
+    view->setRenderAssets(photoOnly);
+    const auto studioPhoto = render(6, size, 12);
+    const auto backdrop = hdr.pixelColor(5, 5);
+    require(backdrop.green() > 125 && backdrop.red() < 40 && backdrop == studioPhoto.pixelColor(5, 5),
+            "la foto visibile resta indipendente dall’ambiente dei riflessi");
+    require(hdr != studioPhoto, "l’HDRI cambia i riflessi sulle mesh CAD");
+    auto noFloor = scene;
+    noFloor.floor = false;
+    view->setRenderAssets(noFloor);
+    require(render(6, size, 12) != hdr, "ombre tracciate sul pavimento che compone la foto");
+    require(!raster->isChecked() && view->modelBodies().size() == bodies.size(), "render separato dal viewport e dal modello");
+
+    view->setRenderAssets(studioAssets);
+    QTemporaryDir directory;
+    require(directory.isValid(), "cartella per l’export PNG");
+    const auto screenshot = qEnvironmentVariable("FORGECAD_PATH_TRACE_SCREENSHOT");
+    const QSize comparisonSize = screenshot.isEmpty() ? QSize(360, 240) : QSize(720, 480);
+    const int comparisonSamples = screenshot.isEmpty() ? 48 : 128;
+    const auto raw = render(8, comparisonSize, comparisonSamples, false, directory.filePath(QStringLiteral("Grezzo.png")),
+                            PathTraceDenoiser::None);
+    const auto filtered = render(8, comparisonSize, comparisonSamples, false, directory.filePath(QStringLiteral("Render.png")));
+    const auto floorNoise = [](const QImage &frame) {
+        double energy = 0;
+        for (int y = 2; y < frame.height() / 6; ++y) {
+            for (int x = 2; x < frame.width() / 5; ++x) {
+                const auto light = [&](int px, int py) { return qGray(frame.pixel(px, py)); };
+                const int laplacian = 4 * light(x, y) - light(x - 1, y) - light(x + 1, y) - light(x, y - 1) - light(x, y + 1);
+                energy += double(laplacian) * laplacian;
+            }
+        }
+        return energy;
+    };
+    const double noiseRatio = floorNoise(filtered) / std::max(floorNoise(raw), 1.0);
+    std::cout << "Energia della grana residua sul pavimento: " << noiseRatio << std::endl;
+    require(noiseRatio < 0.35, "il denoiser riduce la grana sul pavimento a parità di campioni");
+    const auto highlights = [](const QImage &frame) {
+        int count = 0;
+        for (int y = frame.height() / 5; y < frame.height() * 11 / 20; ++y)
+            for (int x = frame.width() / 5; x < frame.width() / 2; ++x)
+                if (qGray(frame.pixel(x, y)) > 212) ++count;
+        return count;
+    };
+    const int rawHighlights = highlights(raw);
+    require(rawHighlights > 20 && highlights(filtered) > rawHighlights * 3 / 4,
+            "i riflessi brillanti dell’acciaio restano leggibili");
+    if (oidnAvailable) {
+        const auto oidn = render(8, comparisonSize, comparisonSamples, true,
+                                 directory.filePath(QStringLiteral("OIDN.png")), PathTraceDenoiser::Oidn);
+        const auto fixedOidn = render(8, comparisonSize, comparisonSamples, false,
+                                      directory.filePath(QStringLiteral("OIDN fisso.png")), PathTraceDenoiser::Oidn, 128);
+        require(oidn == fixedOidn, "OIDN produce la stessa immagine con tiling automatico e fisso");
+        const double oidnNoise = floorNoise(oidn) / std::max(floorNoise(raw), 1.0);
+        std::cout << "Energia della grana residua sul pavimento con OIDN: " << oidnNoise << std::endl;
+        require(oidn != filtered && oidnNoise < 0.35, "OIDN filtra il render HDR a parità di campioni");
+        require(highlights(oidn) > rawHighlights * 3 / 4, "OIDN conserva i riflessi brillanti dell’acciaio");
+        if (!screenshot.isEmpty())
+            require(oidn.save(screenshot + QStringLiteral(".oidn.png")), "PNG dimostrativo di OIDN");
+    }
+    if (!screenshot.isEmpty()) {
+        require(raw.save(screenshot + QStringLiteral(".grezzo.png")), "PNG di confronto senza filtro");
+        require(filtered.save(screenshot), "PNG dimostrativo del render filtrato");
+    }
+}

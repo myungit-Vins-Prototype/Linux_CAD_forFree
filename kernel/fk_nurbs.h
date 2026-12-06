@@ -23,7 +23,10 @@ std::vector<BSplineCurve<3>> rationalBezierPieces(const Curve<3> &curve, const I
 // Gli stessi tratti in forma standard (pesi 1 agli estremi di ogni tratto:
 // tratti consecutivi hanno lo stesso punto omogeneo) ed elevati al grado
 // `degree` se e' maggiore del loro (stessa geometria).
-std::vector<BSplineCurve<3>> standardBezierPieces(const Curve<3> &curve, const Interval &range, int degree = 0);
+// Se richiesti, i fattori c descrivono il parametro originale c*t/(1-t+c*t)
+// all'interno di ogni campata standardizzata.
+std::vector<BSplineCurve<3>> standardBezierPieces(const Curve<3> &curve, const Interval &range, int degree = 0,
+                                                std::vector<double> *parameterScales = nullptr);
 
 // Tratti di Bezier dello stesso grado, consecutivi, uniti in una B-spline
 // (nodi interni di molteplicita' pari al grado); il tratto k occupa

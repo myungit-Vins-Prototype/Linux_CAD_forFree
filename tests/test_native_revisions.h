@@ -203,7 +203,8 @@ void nativeRevisionTests() {
     require(format==kDocumentFormatVersion && compression==2,"formato nativo corrente");
     const auto cache=testDocumentUncompress(encoded,11+payloadSize);QDataStream cacheIn(cache);
     QByteArray sourceHash,payloadHash;quint32 tag=0,cacheVersion=0;cacheIn>>sourceHash>>payloadHash>>tag>>cacheVersion;
-    require(cacheVersion==16,"cache geometrica corrente 16");
+    require(cacheIn.status()==QDataStream::Ok && tag==0x46434332 && cacheVersion>=16,
+            "cache geometrica con intestazione FCC2 e schema della genealogia delle ripetizioni");
     const auto path=temporary.filePath("lavoro.prt");
     WorkspacePaths workspace;nativeOk(locateDocumentWorkspace(path,workspace));
     require(!QFileInfo::exists(workspace.metadata),"nessun workspace prima del primo salvataggio");

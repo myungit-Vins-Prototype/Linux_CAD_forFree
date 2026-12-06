@@ -1,11 +1,18 @@
 #include "forgeCad2026_viewport_internal.h"
 
+#include <QDialog>
 #include <QImage>
+#include <QLocale>
 #include <QRegion>
 #include <QTextOption>
 #include <cmath>
 #include <limits>
 #include <optional>
+
+namespace {
+const QColor kSketchSegmentColor(255, 191, 38);
+const QColor kSketchTrimDiscardColor(255, 80, 70);
+}
 
 void CadViewport::showBuildDiagnostic(const QString &error, const ForgeCad::BuildDiagnostic &diagnostic) {
     if (error.isEmpty()) {
@@ -80,6 +87,111 @@ std::optional<QLineF> visibleDiagnosticSegment(QPointF a, QPointF b, const QRect
         return std::nullopt;
     const QLineF segment(a, b);
     return QLineF(segment.pointAt(lo), segment.pointAt(hi));
+}
+
+QRectF lightGuideBounds(const QRectF &viewport, const QRectF &panel, const QPointF &source) {
+    if (panel.isEmpty()) return viewport;
+    const std::array<QRectF, 4> sides{
+        QRectF(viewport.topLeft(), QPointF(panel.left(), viewport.bottom())),
+        QRectF(QPointF(panel.right(), viewport.top()), viewport.bottomRight()),
+        QRectF(viewport.topLeft(), QPointF(viewport.right(), panel.top())),
+        QRectF(QPointF(viewport.left(), panel.bottom()), viewport.bottomRight())
+    };
+    QRectF nearest = viewport;
+    double nearestDistance = std::numeric_limits<double>::infinity();
+    for (const auto &side : sides) {
+        if (side.width() < 130 || side.height() < 48) continue;
+        const QRectF safe = side.adjusted(20, 20, -20, -20);
+        const double x = qBound(safe.left(), source.x(), safe.right());
+        const double y = qBound(safe.top(), source.y(), safe.bottom());
+        const double distance = std::hypot(x - source.x(), y - source.y());
+        if (distance < nearestDistance) {
+            nearest = side;
+            nearestDistance = distance;
+        }
+    }
+    return nearest;
+}
+
+void paintSceneLightGuide(QPainter &painter, const QRectF &viewport, const QRectF &editor,
+                          const QPointF &source, const QPointF &target, const QSizeF &panel,
+                          const ForgeCad::SceneLight &light, const QString &name) {
+    if (!std::isfinite(source.x()) || !std::isfinite(source.y())
+        || !std::isfinite(target.x()) || !std::isfinite(target.y())) return;
+    const QRectF bounds = lightGuideBounds(viewport, editor, source);
+    const QRectF safe = bounds.adjusted(20, 20, -20, -20);
+    if (safe.isEmpty()) return;
+    const bool offscreen = !safe.contains(source);
+    QPointF marker = source;
+    if (offscreen) {
+        const auto visible = visibleDiagnosticSegment(target, source, safe);
+        marker = visible ? visible->p2()
+            : QPointF(qBound(safe.left(), source.x(), safe.right()), qBound(safe.top(), source.y(), safe.bottom()));
+    }
+
+    const float alpha = light.enabled ? 1.0f : 0.65f;
+    const QColor accent = QColor::fromRgbF(.36f + .64f * light.color.redF(), .36f + .64f * light.color.greenF(),
+                                           .36f + .64f * light.color.blueF(), alpha);
+    const QColor halo(15, 20, 28, 230);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setClipRect(viewport, Qt::IntersectClip);
+    painter.setBrush(Qt::NoBrush);
+    if (!panel.isEmpty()) {
+        const QSizeF size = offscreen ? QSizeF(16, 28) : panel;
+        painter.setPen(QPen(accent, 1.4, Qt::DashLine));
+        painter.drawRect(QRectF(marker - QPointF(size.width() / 2, size.height() / 2), size));
+    }
+
+    const QPointF delta = target - source;
+    const double length = std::hypot(delta.x(), delta.y());
+    if (length > 2.0) {
+        const QPointF dir = delta / length;
+        const QPointF cross(-dir.y(), dir.x());
+        const QPointF tail = marker + 8.0 * dir;
+        const QPointF tip = marker + qBound(24.0, length, 52.0) * dir;
+        QPainterPath arrow;
+        arrow.moveTo(tail);
+        arrow.lineTo(tip);
+        arrow.lineTo(tip - 9.0 * dir + 4.5 * cross);
+        arrow.moveTo(tip);
+        arrow.lineTo(tip - 9.0 * dir - 4.5 * cross);
+        painter.setPen(QPen(halo, 4.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(arrow);
+        painter.setPen(QPen(accent, 2.1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(arrow);
+    }
+
+    painter.setPen(QPen(accent, 1.6));
+    painter.setBrush(halo);
+    painter.drawEllipse(marker, 6, 6);
+    if (length <= 2.0 && light.offset.z() > 0) {
+        // La direzione verso il centro entra nel piano della vista.
+        painter.drawLine(marker - QPointF(2.5, 2.5), marker + QPointF(2.5, 2.5));
+        painter.drawLine(marker + QPointF(-2.5, 2.5), marker + QPointF(2.5, -2.5));
+    } else {
+        painter.setBrush(accent);
+        painter.drawEllipse(marker, 1.8, 1.8);
+    }
+
+    const QString depth = QLocale().toString(light.offset.z(), 'f', 2);
+    QString text = QStringLiteral("%1 · Z %2%3").arg(name, light.offset.z() > 0 ? QStringLiteral("+") : QString(), depth);
+    if (editor.contains(source)) text += QStringLiteral(" · dietro il pannello");
+    else if (!viewport.contains(source)) text += QStringLiteral(" · fuori campo");
+    if (!light.enabled) text += QStringLiteral(" · spenta");
+    const auto metrics = painter.fontMetrics();
+    text = metrics.elidedText(text, Qt::ElideRight, qMax(0, int(bounds.width()) - 20));
+    const QSizeF label(metrics.horizontalAdvance(text) + 12, metrics.height() + 6);
+    const QPointF labelPosition(
+        qBound(bounds.left() + 4, marker.x() + 12, bounds.right() - label.width() - 4),
+        qBound(bounds.top() + 4, marker.y() - label.height() - 8, bounds.bottom() - label.height() - 4));
+    const QRectF badge(labelPosition, label);
+    painter.setBrush(halo);
+    painter.setPen(Qt::NoPen);
+    painter.drawRoundedRect(badge, 4, 4);
+    painter.setPen(accent);
+    painter.drawText(badge.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, text);
+    painter.restore();
 }
 
 } // namespace
@@ -543,10 +655,11 @@ void CadViewport::paintGL() {
         drawGrid();
         if (!axesOnTop_) drawAxes();
         displayCache_.setLighting(sceneLighting(modelView));
-        drawExtrusions();
+        const auto extractedCurves = drawExtrusions();
         drawExportMeshPreview();
         drawPickedEdges();
         drawSketch();
+        drawExtractedCurves(extractedCurves);
         if (axesOnTop_) drawAxes();
     });
     if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
@@ -564,23 +677,54 @@ void CadViewport::paintGL() {
     ++renderedFrameSerial_;
 }
 
+bool CadViewport::renderMaterialsActive() const {
+    return property("bgfxRenderScene").toBool() && !sketchMode_ && preview_.key.isEmpty()
+        && !refPicking_ && !edgePicking_ && !section_.enabled;
+}
+
 void CadViewport::drawViewportAnnotations(QPainter &painter) {
-    drawTopologyHighlight(painter);
-    drawSketchLoftFailure(painter);
-    drawSketchCurvature(painter);
-    drawSketchEditMarkers(painter);
-    painter.save();
-    drawReferenceLabels(painter);
-    painter.restore();
-    painter.save();
-    drawSelectionHighlight(painter);
-    painter.restore();
-    painter.save();
-    drawPlaneResizeHandles(painter);
-    painter.restore();
-    if (!previewLoftErrors_.isEmpty())
-        paintSmoothOverlay(painter, rect(), [this](QPainter &layer) { drawLoftDiagnostics(layer); });
-    drawBuildDiagnostic(painter);
+    if (!renderMaterialsActive()) {
+        drawTopologyHighlight(painter);
+        drawSketchLoftFailure(painter);
+        drawSketchCurvature(painter);
+        drawSketchEditMarkers(painter);
+        painter.save();
+        drawReferenceLabels(painter);
+        painter.restore();
+        painter.save();
+        drawSelectionHighlight(painter);
+        painter.restore();
+        painter.save();
+        drawPlaneResizeHandles(painter);
+        painter.restore();
+        if (!previewLoftErrors_.isEmpty())
+            paintSmoothOverlay(painter, rect(), [this](QPainter &layer) { drawLoftDiagnostics(layer); });
+        drawBuildDiagnostic(painter);
+        drawCurveTrimPreview(painter);
+        if (loftCorrespondenceOverlay_) loftCorrespondenceOverlay_(painter);
+        drawLoftGuideNormal(painter);
+    }
+
+    bool hasGuide = false;
+    const int guide = property("sceneLightGuideIndex").toInt(&hasGuide);
+    if (!hasGuide || guide < 0 || guide >= int(sceneLights_.size())) return;
+    const QMatrix4x4 view = sceneModelViewMatrix();
+    const auto world = view.inverted();
+    const auto lighting = sceneLighting(view);
+    const auto position = lighting.positions[size_t(guide)].toVector3D();
+    const auto rectangle = lighting.rectangles[size_t(guide)];
+    const QPointF source = projectWorldPoint(world.map(position));
+    const QPointF target = projectWorldPoint(0.5f * (sceneMin_ + sceneMax_));
+    QSizeF size;
+    if (rectangle.x() > 0) {
+        const auto corner = projectWorldPoint(world.map(position + QVector3D(rectangle.x(), rectangle.y(), 0)));
+        size = {2 * std::abs(corner.x() - source.x()), 2 * std::abs(corner.y() - source.y())};
+    }
+    const QString name = lightingPreset_ == 2 ? QStringLiteral("Pannello %1").arg(guide + 1)
+        : guide == 0 ? QStringLiteral("Principale") : QStringLiteral("Riempimento");
+    const auto *panel = findChild<QDialog *>(QStringLiteral("sceneLightingDialog"), Qt::FindDirectChildrenOnly);
+    const QRectF editor = panel && panel->isVisible() ? panel->geometry().intersected(rect()) : QRect();
+    paintSceneLightGuide(painter, rect(), editor, source, target, size, sceneLights_[size_t(guide)], name);
 }
 
 void CadViewport::drawCurvePreview(QPainter &painter, const SketchObject &sketch) const {
@@ -1162,7 +1306,7 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
                 if (polyline.size() >= 2) painter.drawPolyline(projectSketchPolyline(polyline, sketch).data(), int(polyline.size()));
         }
         if (drawingTool_ == DrawingTool::Trim && trimPreview_.size() >= 2) {
-            painter.setPen(QPen(QColor(255, 80, 70), 4.0, Qt::SolidLine, Qt::RoundCap));
+            painter.setPen(QPen(kSketchTrimDiscardColor, 4.0, Qt::SolidLine, Qt::RoundCap));
             painter.drawPolyline(projectSketchPolyline(trimPreview_, sketch).data(), int(trimPreview_.size()));
         }
         drawInferenceTags(painter);
@@ -1478,32 +1622,26 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
 
 ForgeCad::DisplayCache::Lighting CadViewport::sceneLighting(const QMatrix4x4 &modelView) const {
     ForgeCad::DisplayCache::Lighting lighting;
-    lighting.ambient = QVector4D(0.20f, 0.22f, 0.26f, 1.0f);
-    // Luci puntiformi fuori dalla scena, legate alla vista: la principale in
-    // alto a destra davanti all'osservatore, quella di riempimento a
-    // sinistra; dal centro della geometria visibile a tre volte il raggio
-    // della sfera che la contiene (almeno quello dei piani di riferimento).
-    // Seguono i modelli grandi, non finiscono mai dentro i solidi e
-    // illuminano sempre le facce verso chi guarda, in qualsiasi orientamento.
+    const bool inspection = lightingPreset_ == 2;
+    lighting.ambient = inspection ? QVector4D(0.13f, 0.14f, 0.17f, 1.0f) : QVector4D(0.20f, 0.22f, 0.26f, 1.0f);
+    lighting.shininess = lightingPreset_ == 1 ? 36.0f : 110.0f;
     updateSceneBounds();
-    const QVector3D center = 0.5f * (sceneMin_ + sceneMax_);
-    const float reach = 3.0f * qMax(0.5f * (sceneMax_ - sceneMin_).length(), 4.0f);
-    const QVector3D centerEye = modelView.map(center);
-    const QVector3D key = centerEye + reach * QVector3D(0.5f, 0.7f, 1.0f).normalized();
-    const QVector3D fill = centerEye + reach * QVector3D(-0.6f, 0.3f, 0.5f).normalized();
-    lighting.positions[0] = QVector4D(key, 1.0f);
-    lighting.positions[1] = QVector4D(fill, 1.0f);
-    // Con la luce ambiente attiva le luci principali cedono parte del loro
-    // contributo allo sfondo, per non sovraesporre gli oggetti.
+    const QVector3D centerEye = modelView.map(0.5f * (sceneMin_ + sceneMax_));
+    const float radius = qMax(0.5f * (sceneMax_ - sceneMin_).length(), 4.0f);
+    // Le luci seguono la vista. L'ambiente conserva due slot indipendenti.
     const float keyScale = background_.affectsLighting
         ? 1.0f - 0.35f * qBound(0.0f, background_.lightingStrength, 1.0f) : 1.0f;
-    const QVector4D keySource = lightingPreset_ == 2 ? QVector4D(0.80f, 1.0f, 0.88f, 1.0f)
-                                                      : QVector4D(1.0f, 0.92f, 0.80f, 1.0f);
-    lighting.colors[0] = QVector4D(keySource.x() * keyScale, keySource.y() * keyScale, keySource.z() * keyScale, 1.0f);
-    lighting.colors[1] = QVector4D(0.60f * keyScale, 0.76f * keyScale, 1.0f * keyScale, 1.0f);
-    lighting.enabled[0] = 1;
-    lighting.enabled[1] = lightingPreset_ == 1 ? 0 : 1;
-    lighting.shininess = lightingPreset_ == 1 ? 36.0f : 110.0f;
+    for (size_t i = 0; i < sceneLights_.size(); ++i) {
+        const auto &light = sceneLights_[i];
+        lighting.positions[i] = QVector4D(centerEye + radius * light.offset, 1.0f);
+        const float strength = light.intensity * keyScale;
+        lighting.colors[i] = QVector4D(light.color.redF() * strength, light.color.greenF() * strength,
+                                       light.color.blueF() * strength, 1.0f);
+        lighting.enabled[i] = light.enabled && strength > 0;
+        if (inspection)
+            lighting.rectangles[i] = QVector4D(0.5f * radius * float(light.size.width()),
+                                              0.5f * radius * float(light.size.height()), 0.0f, 0.0f);
+    }
     configureEnvironmentLighting(lighting);
     return lighting;
 }
@@ -1608,7 +1746,8 @@ void CadViewport::drawSketch() {
         }
     }
     const QVector<QVector3D> unitLine{QVector3D(0, 0, 0), QVector3D(1, 0, 0)};
-    const QVector4D definedColor(0.94f, 0.96f, 1.0f, 1.0f), normalColor(1.0f, 0.75f, 0.15f, 1.0f);
+    const QVector4D definedColor(0.94f, 0.96f, 1.0f, 1.0f);
+    const QVector4D normalColor(kSketchSegmentColor.redF(), kSketchSegmentColor.greenF(), kSketchSegmentColor.blueF(), 1);
     overlayRenderer_.setStipple(false);
     overlayRenderer_.drawInstanced(GL_LINES, unitLine, definedColor, segmentInstances[0]);
     overlayRenderer_.drawInstanced(GL_LINES, unitLine, normalColor, segmentInstances[1]);
@@ -1777,7 +1916,7 @@ void CadViewport::drawSectionPlane() {
     sceneRenderer_.drawSectionPlane(overlayRenderer_, sectionQuad(), sectionHover_ != SectionHandle::None || sectionDrag_ != SectionHandle::None);
 }
 
-void CadViewport::drawExtrusions() {
+QVector<int> CadViewport::drawExtrusions() {
     glDisable(GL_CULL_FACE);
     overlayRenderer_.setStipple(false);
     enableSectionClip();
@@ -1792,7 +1931,7 @@ void CadViewport::drawExtrusions() {
         const quint64 logicalBody = extrusions_.at(latticeTrialSource_).modelBodyId;
         return index == latticeTrialSource_ || (logicalBody && extrusions_.at(index).modelBodyId == logicalBody);
     };
-    QVector<int> drawn;
+    QVector<int> drawn, extractedCurves;
     for (int index = 0; index < extrusions_.size(); ++index) {
         const ExtrusionObject &extrusion = extrusions_.at(index);
         // Con un'anteprima il corpo modificato non si vede. Per raccordi e
@@ -1803,7 +1942,8 @@ void CadViewport::drawExtrusions() {
         // completo ne sostituisce tutte le facce e gli spigoli di display.
         if (previewing && preview_.valid && preview_.sceneResult && preview_.replaced.contains(index)) continue;
         if (replacesLatticeSource(index)) continue;
-        drawn.append(index);
+        if (extrusion.feature == BodyFeature::ExtractedCurve) extractedCurves.append(index);
+        else drawn.append(index);
     }
     // Un solo strato trasparente per pixel: prima trova la superficie piu
     // vicina fra tutti i corpi, poi applica l'opacita soltanto su quella.
@@ -1860,7 +2000,7 @@ void CadViewport::drawExtrusions() {
             || target.index >= extrusions_.size()) return;
         const ExtrusionObject &extrusion = extrusions_.at(target.index);
         if (!isBodyVisibleInScene(target.index) || (extrusion.display.vertices.isEmpty() && extrusion.display.edges.isEmpty())) return;
-        drawExtrusionOutline(extrusion, color, width);
+        if (extrusion.feature != BodyFeature::ExtractedCurve) drawExtrusionOutline(extrusion, color, width);
     };
     // La superficie in costruzione non e' un appoggio: durante la scelta
     // delle facce storiche lascia scoperte quelle realmente selezionabili.
@@ -1895,6 +2035,103 @@ void CadViewport::drawExtrusions() {
                                                 rgba, 2.0f * float(devicePixelRatioF()));
         if (depth) glEnable(GL_DEPTH_TEST);
     }
+    return extractedCurves;
+}
+
+void CadViewport::drawExtractedCurves(const QVector<int> &bodies) {
+    if (bodies.isEmpty()) return;
+    enableSectionClip();
+    if (sketchMode_) glDisable(GL_DEPTH_TEST);
+    const bool showSelection = !edgePicking_ && !trimPartPickFinished_
+        && ((sketchMode_ && !sketchViewUnlocked_) || preview_.key.isEmpty());
+    for (int index : bodies) {
+        const auto &body = extrusions_.at(index);
+        const SceneSelection object{SceneObjectKind::Extrusion, index, -1};
+        const bool selected = showSelection && (selection_ == object || selectedObjects_.contains(object));
+        ForgeCad::Gui::SceneRenderer::BodyEdgeStyle style;
+        style.curve = style.spatial = true;
+        style.hovered = selected || hover_ == object;
+        style.hoverColor = selected ? kSelectionColor : kHoverColor;
+        style.devicePixelRatio = float(devicePixelRatioF());
+        sceneRenderer_.drawBodyEdges(displayCache_, overlayRenderer_, body.display, style);
+    }
+    if (sketchMode_) glEnable(GL_DEPTH_TEST);
+    disableSectionClip();
+}
+
+void CadViewport::setCurveTrimPreview(const QVector<ForgeCad::ForgeCurve> &kept, const QVector<ForgeCad::ForgeCurve> &discarded) {
+    const auto tessellate = [&](const QVector<ForgeCad::ForgeCurve> &curves) {
+        QVector<QVector<QVector3D>> lines;
+        for (const auto &curve : curves) {
+            BodyDisplay display;
+            ForgeCad::curveDisplay(*curve, tessellationQuality_, display);
+            lines += display.edges;
+        }
+        return lines;
+    };
+    keptCurveTrim_ = tessellate(kept);
+    discardedCurveTrim_ = tessellate(discarded);
+    update();
+}
+
+void CadViewport::drawCurveTrimPreview(QPainter &painter) {
+    if (keptCurveTrim_.isEmpty() && discardedCurveTrim_.isEmpty()) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto draw = [&](const QVector<QVector<QVector3D>> &lines, const QColor &color) {
+        painter.setPen(QPen(color, 4.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        for (const auto &line : lines) {
+            QPolygonF screen;
+            screen.reserve(line.size());
+            for (const auto &point : line) screen.append(projectWorldPoint(point));
+            painter.drawPolyline(screen);
+        }
+    };
+    draw(discardedCurveTrim_, kSketchTrimDiscardColor);
+    draw(keptCurveTrim_, kSketchSegmentColor);
+    painter.restore();
+}
+
+void CadViewport::setLoftCorrespondenceOverlay(std::function<void(QPainter &)> draw) {
+    loftCorrespondenceOverlay_ = std::move(draw);
+    update();
+}
+
+void CadViewport::setLoftGuideNormal(std::optional<QPair<QVector3D, QVector3D>> arrow) {
+    loftGuideNormal_ = std::move(arrow);
+    update();
+}
+
+void CadViewport::drawLoftGuideNormal(QPainter &painter) {
+    if (!loftGuideNormal_) return;
+    const auto &[origin, normal] = *loftGuideNormal_;
+    const QPointF base = projectWorldPoint(origin);
+    const QPointF projected = projectWorldPoint(origin + normal * float(pickTolerance(46.0))) - base;
+    const double length = std::hypot(projected.x(), projected.y());
+    if (!std::isfinite(length)) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QColor color(100, 235, 255);
+    painter.setPen(QPen(color, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (length <= 3.0) {
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(base, 8, 8);
+        if (QVector3D::dotProduct(viewerDirection(), normal) > 0) {
+            painter.setBrush(color);
+            painter.drawEllipse(base, 2, 2);
+        } else {
+            painter.drawLine(base - QPointF(3, 3), base + QPointF(3, 3));
+            painter.drawLine(base + QPointF(-3, 3), base + QPointF(3, -3));
+        }
+    } else {
+        const QPointF dir = projected / length;
+        const QPointF cross(-dir.y(), dir.x());
+        const QPointF tip = base + 46 * dir;
+        painter.drawLine(base, tip);
+        painter.setBrush(color);
+        painter.drawPolygon(QPolygonF({tip, tip - 10 * dir + 5 * cross, tip - 10 * dir - 5 * cross}));
+    }
+    painter.restore();
 }
 
 void CadViewport::drawTrimParts() {

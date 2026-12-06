@@ -401,6 +401,15 @@ void conicCase(const Curve<2> &conic, const Interval &conicRange, const Curve<2>
             return;
         }
     }
+    // The rational representation can round an endpoint root outside [0, 1].
+    // Test the original bounded curves there with the same geometric tolerance.
+    for (double t : {otherRange.lo, otherRange.hi}) {
+        if (!std::isfinite(t)) continue;
+        const Vec2 p = other.point(t);
+        double s;
+        if (angleIn(q, p, conicRange, s) && distance(conic.point(s), p) <= tolerance)
+            push(s, t, p);
+    }
     for (const BSplineCurve<2> &piece : rationalPieces(other, otherRange)) {
         // Equazione implicita della conica sui poli omogenei: grado 2p.
         std::vector<double> xs, ys, ws;

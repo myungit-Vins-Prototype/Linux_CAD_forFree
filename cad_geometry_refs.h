@@ -48,7 +48,11 @@ void visitGeometryRefs(Feature &feature, GeometryRefFamily family, Visit &&visit
     case GeometryRefFamily::SweepPath: visit(feature.sweepPathRef, family, 0); break;
     case GeometryRefFamily::ExtractedSource: visit(feature.curveExtraction.source, family, 0); break;
     case GeometryRefFamily::ExtractedSources: list(feature.curveExtraction.sources); break;
-    case GeometryRefFamily::ExtractedTool: visit(feature.curveExtraction.tool, family, 0); break;
+    case GeometryRefFamily::ExtractedTool:
+        visit(feature.curveExtraction.tool, family, 0);
+        for (int i = 0; i < feature.curveExtraction.additionalTools.size(); ++i)
+            visit(feature.curveExtraction.additionalTools[i], family, i + 1);
+        break;
     case GeometryRefFamily::SpatialBridgeSources:
         for (int i = 0; i < feature.spatialSketch.entities.size(); ++i) {
             auto &entity = feature.spatialSketch.entities[i];

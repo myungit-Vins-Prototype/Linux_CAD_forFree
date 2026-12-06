@@ -206,6 +206,7 @@ uniform vec4 ambient;
 uniform vec4 emission;
 uniform vec4 lightPosition[4];
 uniform vec4 lightColor[4];
+uniform vec4 lightRectangle[4];
 uniform int lightEnabled[4];
 uniform bool lightingEnabled;
 uniform vec4 specularColor;
@@ -214,6 +215,17 @@ uniform bool zebra;
 uniform float zebraFrequency;
 uniform float zebraAngle;
 out vec4 fragmentColor;
+
+float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec2 halfExtent) {
+    float z = max(abs(ray.z), 0.0001);
+    float t = (center.z - position.z) * (ray.z < 0.0 ? -1.0 : 1.0) / z;
+    vec2 uv = abs((position.xy + t * ray.xy - center.xy) / halfExtent);
+    float edge = max(uv.x, uv.y);
+    float aa = clamp(fwidth(edge), 0.002, 0.10);
+    return (1.0 - smoothstep(1.0 - aa, 1.0 + aa, edge))
+        * step(0.0001, t) * step(0.0001, abs(ray.z));
+}
+
 void main() {
     if (!lightingEnabled) {
         fragmentColor = baseColor;
@@ -238,12 +250,17 @@ void main() {
     vec3 viewDirection = vec3(0.0, 0.0, 1.0);
     for (int i = 0; i < 4; ++i) {
         if (lightEnabled[i] == 0) continue;
-        vec3 lightDirection = lightPosition[i].w == 0.0
-            ? normalize(lightPosition[i].xyz)
-            : normalize(lightPosition[i].xyz - eyePosition);
+        vec4 source = lightPosition[i];
+        vec3 toLight = source.xyz - source.w * eyePosition;
+        vec3 lightDirection = toLight * inversesqrt(max(dot(toLight, toLight), 1e-12));
         float diffuse = max(dot(n, lightDirection), 0.0);
-        rgb += diffuse * lightColor[i].rgb * baseColor.rgb;
-        if (diffuse > 0.0 && shininess > 0.0) {
+        vec2 halfExtent = lightRectangle[i].xy;
+        bool rectangle = halfExtent.x > 0.0;
+        rgb += diffuse * lightColor[i].rgb * baseColor.rgb * (rectangle ? 0.32 : 1.0);
+        if (rectangle) {
+            float gloss = rectangleReflection(eyePosition, reflect(-viewDirection, n), source.xyz, halfExtent);
+            rgb += gloss * lightColor[i].rgb * specularColor.rgb;
+        } else if (diffuse > 0.0 && shininess > 0.0) {
             vec3 reflected = reflect(-lightDirection, n);
             rgb += pow(max(dot(reflected, viewDirection), 0.0), shininess) * lightColor[i].rgb * specularColor.rgb;
         }
@@ -317,6 +334,7 @@ void DisplayCache::setFaceUniforms() {
         faceShader_->setUniformValueArray("lightPosition", lighting_.positions.data(), 4);
         faceShader_->setUniformValueArray("lightColor", lighting_.colors.data(), 4);
         faceShader_->setUniformValueArray("lightEnabled", lighting_.enabled.data(), 4);
+        faceShader_->setUniformValueArray("lightRectangle", lighting_.rectangles.data(), 4);
         lightingDirty_ = false;
     }
 }

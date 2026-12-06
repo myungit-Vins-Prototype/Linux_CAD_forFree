@@ -368,10 +368,10 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
             const ForgeCurve curve = bodyCurveForReference(bodies.at(bodyIndex), ref);
             if(!curve)return setError(error,QStringLiteral("il ramo della curva di riferimento non esiste piu': verificare le sorgenti")),false;
             const auto &body = bodies.at(bodyIndex);
-            if (body.feature == BodyFeature::SpatialSketch && ref.point.geometry == kSpatialCurveReference
-                && ref.element.element >= 0) {
+            const bool curveEnd = ref.element.element == -1 && (ref.element.point == 0 || ref.element.point == 1);
+            if (body.feature == BodyFeature::SpatialSketch && ref.point.geometry == kSpatialCurveReference && !curveEnd) {
                 for (const auto &entity : body.spatialSketch.entities)
-                    if (entity.id == ref.point.subshape && ref.element.element < entity.points.size()) {
+                    if (entity.id == ref.point.subshape && ref.element.element >= 0 && ref.element.element < entity.points.size()) {
                         const auto &p = entity.points.at(ref.element.element);
                         r.hasPoint = true;
                         r.point = Vec3(p.x, p.y, p.z);
@@ -605,6 +605,8 @@ QString geometryRefText(const GeometryRef &ref, const QVector<SketchObject> &ske
     case 8: return bodyName(ref.index);
     case 9: return bodyName(ref.index);
     case 10:
+        if (ref.point.geometry == kSpatialCurveReference && ref.element.element == kMissingSpatialNode)
+            return QStringLiteral("Nodo mancante di %1").arg(bodyName(ref.index));
         if (ref.point.geometry == kSpatialCurveReference && ref.element.element >= 0)
             return QStringLiteral("Nodo %1 di %2").arg(ref.element.element + 1).arg(bodyName(ref.index));
         return QStringLiteral("%1 di %2").arg(ref.element.point == 1 ? QStringLiteral("Fine") : QStringLiteral("Inizio"), bodyName(ref.index));

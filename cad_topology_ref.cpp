@@ -5,6 +5,7 @@
 #include <exception>
 #include <limits>
 #include <map>
+#include <unordered_set>
 #include <QThreadStorage>
 
 #include "cad_element_names.h"
@@ -218,6 +219,74 @@ std::vector<Id> namedEntities(const Body &body, EntityKind kind, const EdgePoint
     return result;
 }
 
+// Estrae i nomi di fianco anche dai riferimenti E(...) e V(...).
+std::vector<std::string> profileSides(const std::string &name) {
+    std::vector<std::string> sides;
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    for (auto side = name.find(":side."); side != std::string::npos; side = name.find(":side.", side + 6)) {
+        auto first = side;
+        while (first && digit(name[first - 1])) --first;
+        if (first == side || !first || name[first - 1] != 'f') continue;
+        --first;
+        if (first && name[first - 1] != '(' && name[first - 1] != '|' && name[first - 1] != ',') continue;
+        auto last = side + 6;
+        if (last == name.size() || (name[last] != 'L' && name[last] != 'C')) continue;
+        const bool curve = name[last++] == 'C';
+        const auto indexStart = last;
+        while (last < name.size() && digit(name[last])) ++last;
+        if (last == indexStart) continue;
+        if (curve) {
+            if (last == name.size() || name[last++] != '.') continue;
+            const auto pieceStart = last;
+            while (last < name.size() && digit(name[last])) ++last;
+            if (last == pieceStart) continue;
+        }
+        if (last < name.size() && name[last] != ')' && name[last] != '|' && name[last] != ',') continue;
+        sides.push_back(name.substr(first,last - first));
+    }
+    std::sort(sides.begin(), sides.end());
+    sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
+    return sides;
+}
+
+bool reportMissingProfileSide(const Body &body, int kind, const EdgePoint &reference, TopologyReferenceResolution *resolution) {
+    auto sides = profileSides(reference.name.toStdString());
+    if (sides.empty()) return false;
+    const auto current = elementNamesOf(body);
+    if (!current) return false;
+    sides.erase(std::remove_if(sides.begin(), sides.end(), [&](const std::string &name) {
+        return !current->find(EntityKind::Face,name).empty();
+    }), sides.end());
+    if (sides.empty()) return false;
+    std::vector<std::string> owners;
+    for (const auto &name : sides) owners.push_back(name.substr(0,name.find(':') + 1));
+    const auto containsOwner = [&](const ElementNames &names) {
+        for (const auto &aliases : names.faces)
+            for (const auto &alias : aliases)
+                for (const auto &owner : owners)
+                    if (alias.compare(0,owner.size(),owner) == 0
+                        && (alias.compare(owner.size(),5,"side.") == 0 || alias.compare(owner.size(),4,"cap.") == 0))
+                        return true;
+        return false;
+    };
+    bool retired = containsOwner(*current);
+    // Una booleana può consumare tutte le facce di un operando. I suoi
+    // antenati registrati attestano ancora la provenienza del riferimento.
+    auto pending = retired ? QVector<GenealogyOperand>{} : genealogyOperandsOf(body);
+    std::unordered_set<const Body *> visited{&body};
+    while (!pending.isEmpty() && !retired) {
+        const auto operand = pending.takeLast().body.lock();
+        if (!operand || !visited.insert(operand.get()).second) continue;
+        if (const auto names = elementNamesOf(*operand); names && containsOwner(*names)) retired = true;
+        else pending += genealogyOperandsOf(*operand);
+    }
+    if (!retired) return false;
+    TopologyReferenceResolution info;
+    info.warning = QStringLiteral("Il fianco di origine del riferimento \"%1\" non esiste più.").arg(reference.name);
+    recordResolution(body, kind, reference, info, resolution);
+    return true;
+}
+
 void nameReference(const Body &body, EntityKind kind, int index, EdgePoint &reference) {
     reference.name = elementName(body, kind, index);
 }
@@ -315,6 +384,7 @@ QVector<EdgePoint> freeBoundaryLoop(const Body &body, EdgeId edge) {
 EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state, TopologyReferenceResolution *resolution) {
     const Vec3 point(reference.x, reference.y, reference.z);
     const std::vector<EdgeId> named = namedEntities<EdgeId>(body, EntityKind::Edge, reference);
+    if (named.empty() && reportMissingProfileSide(body, 4, reference, resolution)) return {};
     TopologyReferenceResolution info;
     const EdgeId result = resolve<EdgeId>(reference, body.edges(), [&](EdgeId edge) {
         return int(body.edge(edge).curve->type()) == reference.geometry;
@@ -340,6 +410,7 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
 FaceId resolveFaceReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state, TopologyReferenceResolution *resolution) {
     const Vec3 point(reference.x, reference.y, reference.z);
     const std::vector<FaceId> named = namedEntities<FaceId>(body, EntityKind::Face, reference);
+    if (named.empty() && reportMissingProfileSide(body, 5, reference, resolution)) return {};
     // Tolleranza delle facce: quella degli edge dei loro bordi.
     const auto faceTolerance = [&](FaceId face) {
         double tolerance = 0.0;
@@ -409,6 +480,7 @@ bool resolveBlendEdges(const Body &body, const QVector<EdgePoint> &references, d
 VertexId resolveVertexReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state, TopologyReferenceResolution *resolution) {
     const Vec3 point(reference.x, reference.y, reference.z);
     const std::vector<VertexId> named = namedEntities<VertexId>(body, EntityKind::Vertex, reference);
+    if (named.empty() && reportMissingProfileSide(body, 3, reference, resolution)) return {};
     TopologyReferenceResolution info;
     const VertexId result = resolve<VertexId>(reference, body.vertices(), [&](VertexId) { return reference.geometry == 0; },
                              [&](VertexId vertex) { return vertexContext(body, vertex) == reference.context; },

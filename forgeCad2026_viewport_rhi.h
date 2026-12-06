@@ -2,6 +2,7 @@
 #define FORGECAD2026_VIEWPORT_RHI_H
 
 #include "forgeCad2026_rhi_glass.h"
+#include "cad_render_scene_assets.h"
 
 #include <QRhiWidget>
 #include <QHashFunctions>
@@ -24,7 +25,7 @@ struct RhiViewportFrame {
         AnalysisLines, AnalysisBorders, Overlay, PickHighlight, Count
     };
 
-    enum class Material { Standard, Zebra, Highlight, SectionHatch };
+    enum class Material { Standard, Zebra, Highlight, SectionHatch, RenderSurface };
 
     struct Vertex {
         QVector3D position;
@@ -68,7 +69,19 @@ struct RhiViewportFrame {
         QVector4D specularShininess;
         std::array<QVector4D, 4> positions, colors;
         QVector4D zebraDirectionFrequency;
+        std::array<QVector4D, 4> rectangles;
     } lighting;
+
+    struct RenderBodyMaterial {
+        QVector3D color;
+        float metallic;
+        float roughness;
+        float opacity;
+        bool solid;
+    };
+    QVector<RenderBodyMaterial> renderMaterials;
+    bool renderCadScene = false;
+    ForgeCad::RenderSceneAssets renderAssets;
 
     QMatrix4x4 viewProjection;
     QMatrix4x4 view;

@@ -1,4 +1,8 @@
 #include "forgeCad2026_viewport_internal.h"
+#include "cad_render_material_preview.h"
+#include "cad_path_trace_dialog.h"
+
+#include <QMenu>
 
 #include <QOpenGLTimerQuery>
 
@@ -6,6 +10,15 @@
 #include "cad_bgfx_glass.h"
 #include "cad_bgfx_startup.h"
 #include "cad_bgfx_viewport.h"
+#include "cad_path_trace_oidn.h"
+
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QScopeGuard>
+#include <QScreen>
+#include <QVBoxLayout>
 #endif
 
 #ifdef FORGECAD_HAS_RHI
@@ -15,6 +28,107 @@
 #include "forgeCad2026_viewport_direct.h"
 #endif
 #endif
+
+void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewport) {
+#ifdef FORGECAD_HAS_BGFX
+    BgfxViewport *surface = nullptr;
+    for (auto *child : viewport->children()) {
+        if (auto *bgfx = dynamic_cast<BgfxViewport *>(child)) {
+            surface = bgfx;
+            break;
+        }
+    }
+    auto *renderMenu = installCadRenderActions(menu, viewport, surface ? validateRenderImage : nullptr);
+#else
+    auto *renderMenu = installCadRenderActions(menu, viewport, nullptr);
+#endif
+    PathTraceStep trace;
+    bool oidnAvailable = false;
+#ifdef FORGECAD_HAS_BGFX
+    if (surface) {
+        oidnAvailable = pathTraceOidnAvailable();
+        trace = [surface, viewport](const PathTraceSettings *settings, bool cancel) {
+            if (!settings) return surface->advancePathTrace(nullptr, cancel);
+            const auto previous = viewport->property("bgfxPathTraceScene");
+            viewport->setProperty("bgfxPathTraceScene", true);
+            const auto restore = qScopeGuard([&] { viewport->setProperty("bgfxPathTraceScene", previous); });
+            return surface->advancePathTrace(settings, cancel);
+        };
+    }
+#endif
+    renderMenu->addSeparator();
+    installPathTraceAction(renderMenu, viewport, std::move(trace), oidnAvailable);
+    auto *action = renderMenu->addAction(QStringLiteral("Prova rendering materiali…"));
+    action->setObjectName(QStringLiteral("bgfxMaterialPreviewAction"));
+#ifdef FORGECAD_HAS_BGFX
+    if (surface) {
+        QObject::connect(action, &QAction::triggered, viewport, [surface, viewport] {
+            QDialog dialog(viewport->window());
+            dialog.setObjectName(QStringLiteral("bgfxMaterialPreviewDialog"));
+            dialog.setWindowTitle(QStringLiteral("Prova rendering materiali"));
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *preview = new QLabel(&dialog);
+            preview->setObjectName(QStringLiteral("bgfxMaterialPreviewImage"));
+            preview->setAlignment(Qt::AlignCenter);
+            layout->addWidget(preview);
+            auto *captions = new QHBoxLayout;
+            const auto caption = [&](const QString &text) {
+                auto *label = new QLabel(text, &dialog);
+                label->setAlignment(Qt::AlignCenter);
+                captions->addWidget(label, 1);
+            };
+            caption(QStringLiteral("Acciaio lucidato · rugosità 0,10"));
+            caption(QStringLiteral("Alluminio satinato · rugosità 0,38"));
+            layout->addLayout(captions);
+            auto *reflections = new QCheckBox(QStringLiteral("Riflessi dell’ambiente"), &dialog);
+            auto *shadows = new QCheckBox(QStringLiteral("Ombre sul pavimento"), &dialog);
+            reflections->setObjectName(QStringLiteral("bgfxMaterialReflections"));
+            shadows->setObjectName(QStringLiteral("bgfxMaterialShadows"));
+            reflections->setChecked(true);
+            shadows->setChecked(true);
+            auto *controls = new QHBoxLayout;
+            controls->addWidget(reflections);
+            controls->addWidget(shadows);
+            controls->addStretch(1);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+            QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            controls->addWidget(buttons);
+            layout->addLayout(controls);
+
+            // Acquisisci tutti i confronti nello stesso viewport prima di
+            // aprire il dialogo, che può cambiare schermo o geometria.
+            const QSize available = viewport->screen()->availableGeometry().size();
+            const QSize limit(qRound(available.width() * .86), qRound(available.height() * .74));
+            std::array<QPixmap, 4> frames;
+            for (int index = 3; index >= 0; --index) {
+                QImage image = surface->captureMaterialPreview({bool(index & 2), bool(index & 1)});
+                if (image.isNull()) continue;
+                image.setDevicePixelRatio(1);
+                if (image.width() > limit.width() || image.height() > limit.height())
+                    image = image.scaled(limit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                frames[size_t(index)] = QPixmap::fromImage(image);
+            }
+            viewport->update();
+            const auto showFrame = [&] {
+                const size_t index = 2 * size_t(reflections->isChecked()) + size_t(shadows->isChecked());
+                if (frames[index].isNull()) {
+                    preview->setPixmap({});
+                    preview->setText(QStringLiteral("Impossibile acquisire la prova di rendering bgfx."));
+                    return;
+                }
+                preview->setPixmap(frames[index]);
+            };
+            QObject::connect(reflections, &QCheckBox::toggled, &dialog, showFrame);
+            QObject::connect(shadows, &QCheckBox::toggled, &dialog, showFrame);
+            showFrame();
+            dialog.exec();
+        });
+        return;
+    }
+#endif
+    action->setEnabled(false);
+    action->setToolTip(QStringLiteral("Disponibile con un renderer bgfx attivo"));
+}
 
 class CadViewport::OpenGLSurface final : public QOpenGLWidget {
 public:
@@ -116,7 +230,8 @@ void CadViewport::initializeRenderSurface() {
     };
     const auto createAnnotations = [this] {
         annotationSurface_ = new ViewportAnnotations(this, [this](QPainter &painter) {
-            if (!painted_ || responsiveWork_) return;
+            if (!painted_ || responsiveWork_
+                || (renderMaterialsActive() && !property("sceneLightGuideIndex").isValid())) return;
 #ifdef FORGECAD_HAS_BGFX
             if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_))
                 surface->glass().clipAnnotations(painter, rect());

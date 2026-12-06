@@ -123,12 +123,23 @@ elseif(FORGECAD_ENABLE_BGFX)
     endif()
     set(forgecad_bgfx_enabled ON)
 endif()
+option(FORGECAD_ENABLE_OIDN "Enable Open Image Denoise for the bgfx final render when available" ON)
 if(forgecad_bgfx_enabled)
+    if(FORGECAD_ENABLE_OIDN)
+        find_package(OpenImageDenoise 2 CONFIG QUIET)
+    endif()
     add_library(forgecad_bgfx STATIC cad_bgfx_startup.cpp cad_bgfx_startup.h
-        cad_bgfx_viewport.cpp cad_bgfx_viewport.h cad_bgfx_glass.cpp cad_bgfx_glass.h)
-    set_property(SOURCE forgeCad2026_viewport_surface.cpp forgeCad2026.cpp APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_HAS_BGFX=1)
-    target_link_libraries(forgecad_bgfx PRIVATE bgfx::bgfx Qt6::Widgets forgecad_render_metrics)
+        cad_bgfx_viewport.cpp cad_bgfx_viewport.h cad_bgfx_glass.cpp cad_bgfx_glass.h
+        cad_bgfx_material_preview.cpp cad_bgfx_material_preview.h
+        cad_bgfx_render_images.cpp cad_bgfx_render_images.h
+        cad_bgfx_path_trace.cpp cad_bgfx_path_trace.h
+        cad_path_trace_oidn.cpp cad_path_trace_oidn.h)
+    set_property(SOURCE forgeCad2026_viewport_surface.cpp forgeCad2026_viewport_rhi_scene.cpp forgeCad2026.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_HAS_BGFX=1)
+    target_link_libraries(forgecad_bgfx PRIVATE bgfx::bgfx bgfx::bimg_decode Qt6::Widgets forgecad_render_metrics)
     target_compile_options(forgecad_bgfx PRIVATE -Wall -Wextra -Wpedantic)
+    # Il decoder del SDK bgfx usa le utility bx C++20.
+    set_property(TARGET forgecad_bgfx PROPERTY CXX_STANDARD 20)
     set(bgfx_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/bgfx-shaders")
     set(bgfx_shaderc bgfx::shaderc)
     set(bgfx_shaderc_depends bgfx::shaderc)
@@ -179,13 +190,16 @@ if(forgecad_bgfx_enabled)
             message(STATUS "bgfx/Vulkan richiede la patch cmake/patches/bgfx-vulkan-external-device.patch")
         endif()
     endif()
-    foreach(program IN ITEMS viewport glass depth)
-        if(program STREQUAL "glass")
+    foreach(program IN ITEMS viewport glass depth material material_shadow material_backdrop)
+        if(program STREQUAL "glass" OR program STREQUAL "material_backdrop")
             set(varying "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_glass_varying.def.sc")
         else()
             set(varying "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_varying.def.sc")
         endif()
         foreach(stage IN ITEMS vert frag)
+            if(program STREQUAL "material_backdrop" AND stage STREQUAL "vert")
+                continue()
+            endif()
             if(stage STREQUAL "vert")
                 set(shader_type vertex)
             else()
@@ -209,6 +223,37 @@ if(forgecad_bgfx_enabled)
                     VERBATIM)
                 list(APPEND bgfx_shader_binaries "${output}")
             endforeach()
+        endforeach()
+    endforeach()
+    set(bgfx_compute_programs path_trace path_denoise)
+    if(FORGECAD_ENABLE_OIDN AND TARGET OpenImageDenoise)
+        target_compile_definitions(forgecad_bgfx PRIVATE FORGECAD_HAS_OIDN=1)
+        target_link_libraries(forgecad_bgfx PRIVATE OpenImageDenoise)
+        list(APPEND bgfx_compute_programs path_trace_oidn)
+        message(STATUS "Open Image Denoise: enabled for the bgfx final render")
+    elseif(FORGECAD_ENABLE_OIDN)
+        message(STATUS "Open Image Denoise 2.x not found; building with the bgfx denoiser")
+    endif()
+    foreach(program IN LISTS bgfx_compute_programs)
+        set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_${program}.comp.sc")
+        unset(compute_defines)
+        if(program STREQUAL "path_trace_oidn")
+            set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_trace.comp.sc")
+            set(compute_defines --define FORGECAD_TRACE_OIDN=1)
+        endif()
+        foreach(profile IN LISTS bgfx_shader_profiles)
+            set(suffix "")
+            if(NOT profile STREQUAL "430")
+                set(suffix ".${profile}")
+            endif()
+            set(output "${bgfx_shader_dir}/bgfx_${program}.comp${suffix}.bin")
+            add_custom_command(OUTPUT "${output}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${bgfx_shader_dir}"
+                COMMAND "${bgfx_shaderc}" -f "${shader}" -o "${output}" --type compute
+                    --platform "${bgfx_shader_platform}" -p "${profile}" -i "${BGFX_SHADER_INCLUDE_PATH}" ${compute_defines}
+                DEPENDS "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_color.sh" "${BGFX_SHADER_INCLUDE_PATH}/bgfx_compute.sh" ${bgfx_shaderc_depends}
+                VERBATIM)
+            list(APPEND bgfx_shader_binaries "${output}")
         endforeach()
     endforeach()
     qt_add_resources(forgecad_bgfx forgecad_bgfx_shaders PREFIX "/forgecad/bgfx"
@@ -327,6 +372,11 @@ add_executable(forgecad
     forgeCad2026_sketch_curvature.cpp
     forgeCad2026_sketch_curvature.h
     forgeCad2026_viewport.h
+    cad_render_material_preview.h
+    cad_render_scene_assets.h
+    cad_render_materials.cpp
+    cad_path_trace_dialog.cpp
+    cad_path_trace_dialog.h
     forgeCad2026_camera.cpp
     forgeCad2026_camera.h
     forgeCad2026_glass_compositor.cpp
@@ -362,6 +412,8 @@ add_executable(forgecad
     cad_shape_analysis.cpp
     cad_display_cache.h
     cad_display_cache.cpp
+    cad_scene_lighting.cpp
+    cad_scene_lighting.h
     cad_performance_benchmark.cpp
     cad_performance_benchmark.h
     cad_performance_inspector.cpp
@@ -870,6 +922,9 @@ if(FORGECAD_BUILD_VIEW_TESTS)
     set_tests_properties(forgecad_document_read_tests PROPERTIES TIMEOUT 60)
     forgecad_add_view_test(forgecad_pattern_placement_tests --pattern-placements)
     forgecad_add_view_test(forgecad_pattern_result_tests --pattern-results)
+    forgecad_add_view_test(forgecad_scene_lighting_tests --scene-lighting)
+    forgecad_add_view_test(forgecad_cad_render_materials_tests --cad-render-materials)
+    set_tests_properties(forgecad_scene_lighting_tests PROPERTIES TIMEOUT 60)
     forgecad_add_view_test(forgecad_loft_correspondence_tests --loft-correspondences)
     set_tests_properties(forgecad_loft_correspondence_tests PROPERTIES TIMEOUT 120)
     forgecad_add_view_test(forgecad_pattern_variation_tests --pattern-variations)

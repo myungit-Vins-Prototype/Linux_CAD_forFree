@@ -121,8 +121,10 @@ std::vector<BSplineCurve<3>> rationalBezierPieces(const Curve<3> &curve, const I
     return wholeSpline(curve, range).bezierSegments();
 }
 
-std::vector<BSplineCurve<3>> standardBezierPieces(const Curve<3> &curve, const Interval &range, int degree) {
+std::vector<BSplineCurve<3>> standardBezierPieces(const Curve<3> &curve, const Interval &range, int degree,
+                                                std::vector<double> *parameterScales) {
     std::vector<BSplineCurve<3>> result;
+    if (parameterScales) parameterScales->clear();
     for (const BSplineCurve<3> &piece : rationalBezierPieces(curve, range)) {
         int p = piece.degree();
         const Interval d = piece.domain();
@@ -134,14 +136,17 @@ std::vector<BSplineCurve<3>> standardBezierPieces(const Curve<3> &curve, const I
             hp.push_back(piece.weight(i) * piece.poles()[std::size_t(i)]);
         }
         // Forma standard: w_i' = w_i c^i / w_0, c = (w_0 / w_p)^(1/p) (riparametrizzazione di Moebius).
+        double c = 1.0;
         if (piece.isRational()) {
-            const double w0 = hw.front(), c = std::pow(w0 / hw.back(), 1.0 / p);
+            const double w0 = hw.front();
+            c = std::pow(w0 / hw.back(), 1.0 / p);
             for (int i = 0; i <= p; ++i) {
                 const double f = std::pow(c, i) / w0;
                 hw[std::size_t(i)] *= f;
                 hp[std::size_t(i)] *= f;
             }
         }
+        if (parameterScales) parameterScales->push_back(c);
         // Elevazione del grado: H'_i = i/(p+1) H_{i-1} + (1 - i/(p+1)) H_i.
         while (p < degree) {
             std::vector<Vec3> np(std::size_t(p + 2));

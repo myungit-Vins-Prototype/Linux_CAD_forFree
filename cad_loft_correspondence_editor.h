@@ -10,8 +10,8 @@ class QComboBox;
 class QDoubleSpinBox;
 class QPushButton;
 class QLabel;
+class QPainter;
 namespace ForgeCad {
-class LoftCorrespondenceOverlay;
 class LoftCorrespondenceEditor final : public QWidget {
 public:
     LoftCorrespondenceEditor(CadViewport *viewport, int owner, QWidget *parent);
@@ -22,7 +22,7 @@ public:
     void stop();
     std::function<void()> changed;
 private:
-    friend class LoftCorrespondenceOverlay;
+    void drawOverlay(QPainter &painter) const;
     bool eventFilter(QObject *object, QEvent *event) override;
     void rebuild();
     void updatePoints();
@@ -33,7 +33,6 @@ private:
     QPointF screen(const Kernel::Vec3 &point) const;
     CadViewport *viewport_;
     int owner_;
-    LoftCorrespondenceOverlay *overlay_;
     QCheckBox *enabled_;
     QComboBox *section_, *connector_;
     QDoubleSpinBox *position_;

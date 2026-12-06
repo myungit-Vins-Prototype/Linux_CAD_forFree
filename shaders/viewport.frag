@@ -12,9 +12,20 @@ layout(std140, binding = 1) uniform Lighting {
     vec4 positions[4];
     vec4 colors[4];
     vec4 zebraDirectionFrequency;
+    vec4 rectangles[4];
 } lighting;
 
 layout(location = 0) out vec4 fragmentColor;
+
+float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec2 halfExtent) {
+    float z = max(abs(ray.z), 0.0001);
+    float t = (center.z - position.z) * (ray.z < 0.0 ? -1.0 : 1.0) / z;
+    vec2 uv = abs((position.xy + t * ray.xy - center.xy) / halfExtent);
+    float edge = max(uv.x, uv.y);
+    float aa = clamp(fwidth(edge), 0.002, 0.10);
+    return (1.0 - smoothstep(1.0 - aa, 1.0 + aa, edge))
+        * step(0.0001, t) * step(0.0001, abs(ray.z));
+}
 
 void main() {
     if (clipDistance < 0.0)
@@ -49,10 +60,16 @@ void main() {
         if (lighting.colors[i].a == 0.0)
             continue;
         vec4 source = lighting.positions[i];
-        vec3 direction = normalize(source.xyz - source.w * viewPosition);
+        vec3 toLight = source.xyz - source.w * viewPosition;
+        vec3 direction = toLight * inversesqrt(max(dot(toLight, toLight), 1e-12));
         float diffuse = max(dot(n, direction), 0.0);
-        rgb += diffuse * lighting.colors[i].rgb * vertexColor.rgb;
-        if (diffuse > 0.0 && lighting.specularShininess.w > 0.0) {
+        vec2 halfExtent = lighting.rectangles[i].xy;
+        bool rectangle = halfExtent.x > 0.0;
+        rgb += diffuse * lighting.colors[i].rgb * vertexColor.rgb * (rectangle ? 0.32 : 1.0);
+        if (rectangle) {
+            float gloss = rectangleReflection(viewPosition, reflect(vec3(0.0, 0.0, -1.0), n), source.xyz, halfExtent);
+            rgb += gloss * lighting.colors[i].rgb * lighting.specularShininess.rgb;
+        } else if (diffuse > 0.0 && lighting.specularShininess.w > 0.0) {
             // In proiezione ortografica la direzione verso l'osservatore è +Z.
             float specular = pow(max(reflect(-direction, n).z, 0.0), lighting.specularShininess.w);
             rgb += specular * lighting.colors[i].rgb * lighting.specularShininess.rgb;

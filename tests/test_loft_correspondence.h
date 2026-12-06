@@ -14,8 +14,18 @@ static void loftCorrespondenceControls(bool native = false) {
     QString error;loft.forgeBody=forgeReferencedLoft(loft,0,doc.sketches,{},&error);
     if(!loft.forgeBody)throw std::runtime_error(error.toStdString());
     doc.extrusions={loft};normalizeModelHistory(doc);
-    CadViewport view;view.resize(1050,780);view.loadDocument(doc);
-    if(native){view.show();QElapsedTimer timer;timer.start();while(timer.elapsed()<500)QApplication::processEvents();}
+    QMainWindow window;
+    CadViewport view(native ? &window : nullptr);
+    view.resize(1050,780);
+    view.loadDocument(doc);
+    if (native) {
+        window.setCentralWidget(&view);
+        window.resize(1050,780);
+        window.show();
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed()<500) QApplication::processEvents();
+    }
     LoftCorrespondenceEditor editor(&view,0,nullptr);
     editor.synchronize(loft,{11,22,33});
     auto *enable=editor.findChild<QCheckBox*>("loftCorrespondenceEnabled");
@@ -65,6 +75,28 @@ static void loftCorrespondenceControls(bool native = false) {
     section->setCurrentIndex(1);connector->setCurrentIndex(0);
     const auto pixel=[&](double fraction){const auto p=loftSectionPoint(sections[1],fraction);return view.loftControlScreen(QVector3D(p.x(),p.y(),p.z()));};
     const QPointF from=pixel(.25),to=pixel(.32);
+    QImage markers(view.size(), QImage::Format_ARGB32_Premultiplied);
+    markers.fill(Qt::transparent);
+    {
+        QPainter paint(&markers);
+        view.drawViewportAnnotations(paint);
+    }
+    check(markers.rect().contains(from.toPoint()) && markers.pixelColor(from.toPoint()).rgba() == QColor::fromHsv(45, 170, 255).rgba(),
+          "i punti di connessione sono disegnati nella passata condivisa delle annotazioni");
+    QPointF interior;
+    for (int row = 0; row < 3; ++row) {
+        const auto world = loftSectionPoint(sections[row], edited.loftCorrespondences[row].positions[1]);
+        interior += view.loftControlScreen(QVector3D(world.x(), world.y(), world.z())) / 3;
+    }
+    QImage connectors(view.size(), QImage::Format_ARGB32_Premultiplied);
+    connectors.fill(Qt::transparent);
+    {
+        QPainter paint(&connectors);
+        paint.setBrush(Qt::magenta);
+        view.loftCorrespondenceOverlay_(paint);
+    }
+    check(connectors.rect().contains(interior.toPoint()) && connectors.pixelColor(interior.toPoint()).alpha() == 0,
+          "le linee di collegamento non riempiono l'area fra i punti");
     QMouseEvent press(QEvent::MouseButtonPress,from,from,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
     QApplication::sendEvent(&view,&press);
     QMouseEvent move(QEvent::MouseMove,to,to,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
@@ -79,6 +111,7 @@ static void loftCorrespondenceControls(bool native = false) {
         check(view.grab().save("/tmp/forgecad-loft-correspondence-native.png"),"immagine dei collegamenti nel viewport");}
     editor.findChild<QPushButton*>("loftCorrespondenceReset")->click();editor.copyTo(edited,{11,22,33});
     check(edited.loftCorrespondences.isEmpty(),"ripristino automatico elimina i controlli manuali");editor.stop();
+    check(!view.loftCorrespondenceOverlay_, "la chiusura del pannello rimuove l'overlay");
     auto united=view.extrusions()[0];united.loftMergeTangentFaces=true;
     check(CadViewport::previewKey(united,0)!=CadViewport::previewKey(view.extrusions()[0],0),"opzione unione invalida preview");
     check(view.updateBody(0,united).isEmpty(),"unione facce applicata");
@@ -90,8 +123,8 @@ static void loftCorrespondenceControls(bool native = false) {
     check(encodeDocumentDefinition64ForHash(doc,bytes).isEmpty()&&decodeDocument(bytes,loaded).isEmpty()
           &&!loaded.extrusions[0].loftMergeTangentFaces,"legacy64 conserva separazione facce");
     // Riapertura e Annulla del vero pannello non modificano la feature.
-    QMainWindow window;std::exception_ptr failure;
-    if(native){window.resize(1450,1000);window.setCentralWidget(&view);window.show();view.fitAll();}
+    std::exception_ptr failure;
+    if(native){window.resize(1450,1000);view.fitAll();}
     const auto saved=view.extrusions()[0];
     QTimer::singleShot(0,&window,[&]{auto *dialog=window.findChild<QDialog*>("loftDialog");try{
         check(dialog,"pannello loft aperto");
@@ -104,7 +137,6 @@ static void loftCorrespondenceControls(bool native = false) {
             check(window.grab().save("/tmp/forgecad-loft-correspondence-panel.png"),"pannello con controlli e overlay");}
     }catch(...){failure=std::current_exception();}if(dialog)dialog->reject();});
     loftDialog(&window,&view,QStringLiteral("Corrispondenze"),0,saved,[](const ExtrusionObject&){return QString();});
-    if(native){window.takeCentralWidget();view.setParent(nullptr);}
     if(failure)std::rethrow_exception(failure);
     check(view.extrusions()[0].loftCorrespondences[1].positions==saved.loftCorrespondences[1].positions,"Annulla non modifica il documento");
     check(view.extrusions()[0].loftMergeTangentFaces,"Annulla conserva unione facce precedente");
@@ -154,6 +186,48 @@ static void loftCorrespondenceControls(bool native = false) {
     check(drag(0.12,Qt::NoModifier)==vertex,"aggancio al vertice del profilo");
     check(std::abs(drag(vertex,Qt::AltModifier)-vertex)>1e-5,"Alt esclude l'aggancio per tutto il trascinamento");
     cornerEditor.stop();
+
+    // Una sezione da curva estratta ha uno spigolo interno al dominio
+    // della NURBS. Il punto intermedio deve agganciarsi anche su un profilo aperto.
+    ExtrusionObject extracted;
+    extracted.feature = BodyFeature::ExtractedCurve;
+    extracted.curve = std::make_shared<BSplineCurve<3>>(1, std::vector<double>{0, 0, 1, 2, 2},
+        std::vector<Vec3>{{0, 0, 0}, {8, 0, 0}, {8, 10, 0}});
+    extracted.curves = {extracted.curve};
+    tessellateGeometry(extracted, 0, extracted.display);
+    SketchObject openSketch;
+    openSketch.customFrame = true;
+    openSketch.frame.origin[2] = 10;
+    openSketch.segments = {{{0, 0}, {8, 0}}, {{8, 0}, {8, 10}}};
+    view.sketches_ = {openSketch};
+    view.extrusions_ = {extracted};
+    view.setViewNormal(0);
+    view.fitAll();
+    ExtrusionObject mixed;
+    mixed.feature = BodyFeature::Loft;
+    mixed.loftSections.resize(2);
+    mixed.loftSections[0].kind = 9;
+    mixed.loftSections[0].index = 0;
+    mixed.loftSections[1].kind = 7;
+    mixed.loftSections[1].index = 0;
+    mixed.loftCorrespondences = {{false, {0, .2, 1}}, {false, {0, .2, 1}}};
+    LoftCorrespondenceEditor mixedEditor(&view, 1, nullptr);
+    mixedEditor.initialize({11, 22}, mixed.loftCorrespondences);
+    mixedEditor.synchronize(mixed, {11, 22});
+    const auto mixedSections = resolveLoftSections(mixed, 1, view.sketches(), view.extrusions());
+    const double extractedCorner = loftSectionFraction(mixedSections[0], {8, 0, 0});
+    const auto fromMixed = view.loftControlScreen({3.6f, 0, 0});
+    const auto toCorner = view.loftControlScreen({8, 0, 0}) - QPointF(5, 0);
+    QMouseEvent mixedPress(QEvent::MouseButtonPress, fromMixed, fromMixed, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent mixedMove(QEvent::MouseMove, toCorner, toCorner, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent mixedRelease(QEvent::MouseButtonRelease, toCorner, toCorner, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&view, &mixedPress);
+    QApplication::sendEvent(&view, &mixedMove);
+    QApplication::sendEvent(&view, &mixedRelease);
+    mixedEditor.copyTo(mixed, {11, 22});
+    check(std::abs(mixed.loftCorrespondences[0].positions[1] - extractedCorner) < 1e-8,
+          "snap allo spigolo interno di una sezione estratta aperta");
+    mixedEditor.stop();
     std::cout<<"PASS corrispondenze: kernel, UI, riordino, codec, Undo/Redo, drag, annulla"<<std::endl;
     (void)original;
 }

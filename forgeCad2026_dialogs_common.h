@@ -161,7 +161,7 @@ private:
     static constexpr int kHeaderHeight = 30;
     QToolButton *headerClose_ = nullptr, *headerDock_ = nullptr;
     QPointer<FunctionDialogPanel> floatingPanel_;
-    bool floatingPanelHidden_ = false, restorePreferredSize_ = false;
+    bool floatingPanelHidden_ = false, floatingPanelStartedInSketch_ = false, restorePreferredSize_ = false;
     int dockSide_ = 0;
     bool fullHeight_ = false, applyingDock_ = false, movedPanel_ = false;
     QPoint moveStartGlobal_;

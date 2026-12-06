@@ -112,7 +112,7 @@ Geometry geometryOf(const SketchObject &sketch, SketchEntity entity) {
         const bool ellipse = curve.tool == DrawingTool::Ellipse || curve.tool == DrawingTool::EllipseExtremes;
         if (ellipse || curve.tool == DrawingTool::Nurbs || curve.tool == DrawingTool::Converted) {
             const auto pieces = curveGeometry(curve);
-            if (pieces.size() != 1) return g;
+            if (pieces.size() != 1 || (!ellipse && pieces.front().curve->type() != Kernel::CurveType::BSpline)) return g;
             g.shape = ellipse ? Shape::Ellipse : Shape::Nurbs;
             g.basis = pieces.front().curve;
             g.first = pieces.front().range.lo;
@@ -138,19 +138,26 @@ Geometry geometryOf(const SketchObject &sketch, SketchEntity entity) {
     return g;
 }
 
+struct CuttingEdge {
+    SketchEntity entity;
+    Kernel::ProfileSegment span;
+};
+
 // Bordi di taglio: tutte le altre entita' (anche di costruzione).
-std::vector<Kernel::ProfileSegment> cutters(const SketchObject &sketch, SketchEntity except) {
-    std::vector<Kernel::ProfileSegment> result;
+std::vector<CuttingEdge> cutters(const SketchObject &sketch, SketchEntity except) {
+    std::vector<CuttingEdge> result;
     for (int index = 0; index < sketch.segments.size(); ++index) {
         if (except.kind == 0 && except.index == index) continue;
         const SketchSegment &segment = sketch.segments.at(index);
         const double l = distance(segment.first, segment.second);
         if (l <= connectionTolerance()) continue;
-        result.push_back({std::make_shared<Kernel::Line<2>>(toVec(segment.first), toVec(segment.second - segment.first)), {0.0, l}});
+        result.push_back({{0, index}, {std::make_shared<Kernel::Line<2>>(
+            toVec(segment.first), toVec(segment.second - segment.first)), {0.0, l}}});
     }
     for (int index = 0; index < sketch.curves.size(); ++index) {
         if (except.kind == 1 && except.index == index) continue;
-        for (Kernel::ProfileSegment &curve : curveGeometry(sketch.curves.at(index))) result.push_back(std::move(curve));
+        for (Kernel::ProfileSegment &curve : curveGeometry(sketch.curves.at(index)))
+            result.push_back({{1, index}, std::move(curve)});
     }
     return result;
 }
@@ -170,28 +177,33 @@ double parameterOf(const Geometry &g, const QPointF &p, double curveParameter) {
     }
 }
 
-// Parametri delle intersezioni con le altre entita', ordinati e senza doppi.
-// Sulle entita' aperte solo quelli interni (non sugli estremi).
-QVector<double> crossings(const Geometry &g, const std::vector<Kernel::ProfileSegment> &others) {
-    QVector<double> params;
+struct Crossing {
+    double parameter;
+    SketchEntity cutter;
+};
+
+// Intersezioni ordinate e deduplicate, con l'identità dell'entità raggiunta.
+QVector<Crossing> crossings(const Geometry &g, const std::vector<CuttingEdge> &others) {
+    QVector<Crossing> hits;
     const Kernel::ProfileSegment curve = g.bounded();
-    for (const Kernel::ProfileSegment &other : others) {
+    for (const CuttingEdge &other : others) {
         try {
-            const Kernel::CurveCurveIntersection result = Kernel::intersectCurves(*curve.curve, curve.range, *other.curve, other.range, 1e-9);
-            for (const Kernel::CurveCurvePoint &point : result.points) params.append(parameterOf(g, toPoint(point.point), point.s));
+            const auto result = Kernel::intersectCurves(*curve.curve, curve.range, *other.span.curve, other.span.range, 1e-9);
+            for (const auto &point : result.points)
+                hits.append(Crossing{parameterOf(g, toPoint(point.point), point.s), other.entity});
         } catch (const std::exception &) {
         }
     }
-    std::sort(params.begin(), params.end());
-    QVector<double> unique;
-    for (double t : params) {
-        const QPointF p = g.value(t);
+    std::stable_sort(hits.begin(), hits.end(), [](const Crossing &a, const Crossing &b) { return a.parameter < b.parameter; });
+    QVector<Crossing> unique;
+    for (const Crossing &hit : hits) {
+        const QPointF p = g.value(hit.parameter);
         if (!g.closed() && (distance(p, g.start) <= connectionTolerance() || distance(p, g.end) <= connectionTolerance())) continue;
-        if (!unique.isEmpty() && distance(g.value(unique.back()), p) <= connectionTolerance()) continue;
-        unique.append(t);
+        if (!unique.isEmpty() && distance(g.value(unique.back().parameter), p) <= connectionTolerance()) continue;
+        unique.append(hit);
     }
-    // Sul cerchio il primo e l'ultimo possono essere lo stesso punto.
-    if (g.closed() && unique.size() > 1 && distance(g.value(unique.front()), g.value(unique.back())) <= connectionTolerance()) unique.removeLast();
+    if (g.closed() && unique.size() > 1 &&
+        distance(g.value(unique.front().parameter), g.value(unique.back().parameter)) <= connectionTolerance()) unique.removeLast();
     return unique;
 }
 
@@ -245,7 +257,7 @@ Bezier bezierPart(const Bezier &p, double a, double b) {
 
 // Tratto [lo, hi] (parametri della B-spline) di una spline dello schizzo: i
 // tratti di Bezier che lo coprono, ristretti. Stessa curva, stesso tipo.
-CurveObject splineRange(const CurveObject &curve, double lo, double hi) {
+CurveObject splineRange(const CurveObject &curve, double lo, double hi, QVector<double> &knots) {
     const int pieces = curve.controlPoints.size() - 1;
     QVector<Bezier> parts;
     for (int k = std::max(0, int(std::floor(lo))); k < pieces && double(k) < hi; ++k) {
@@ -254,6 +266,8 @@ CurveObject splineRange(const CurveObject &curve, double lo, double hi) {
         const Bezier bezier{curve.controlPoints.at(k), curve.tangentHandles.at(k).second,
                             curve.tangentHandles.at(k + 1).first, curve.controlPoints.at(k + 1)};
         parts.append(bezierPart(bezier, a, b));
+        if (knots.isEmpty()) knots.append(std::max(lo, double(k)));
+        knots.append(std::min(hi, double(k + 1)));
     }
     CurveObject result;
     result.tool = DrawingTool::Spline;
@@ -278,10 +292,15 @@ struct Piece {
     bool segment = true;
     SketchSegment line;
     CurveObject curve;
+    double lo = 0.0, hi = 0.0;
+    QVector<double> knots, scales;
 };
 
 Piece pieceOf(const SketchObject &sketch, SketchEntity entity, const Geometry &g, double lo, double hi) {
     Piece piece;
+    piece.lo = lo;
+    piece.hi = hi;
+    piece.knots = {lo, hi};
     if (g.shape == Shape::Segment) {
         piece.line = {g.point(lo), g.point(hi)};
         return piece;
@@ -289,7 +308,8 @@ Piece pieceOf(const SketchObject &sketch, SketchEntity entity, const Geometry &g
     piece.segment = false;
     const CurveObject &source = sketch.curves.at(entity.index);
     if (g.shape == Shape::Spline) {
-        piece.curve = splineRange(source, lo, hi);
+        piece.knots.clear();
+        piece.curve = splineRange(source, lo, hi, piece.knots);
         return piece;
     }
     if (g.shape == Shape::Ellipse || g.shape == Shape::Nurbs) {
@@ -301,8 +321,13 @@ Piece pieceOf(const SketchObject &sketch, SketchEntity entity, const Geometry &g
         std::vector<Kernel::Vec3> poles;
         for (const auto &p : spline.poles()) poles.emplace_back(p.x(), p.y(), 0.0);
         const Kernel::BSplineCurve<3> lifted(spline.degree(), spline.knots(), poles, spline.weights());
-        const auto trimmed = Kernel::joinBezierPieces(Kernel::standardBezierPieces(lifted,
-            g.shape == Shape::Ellipse ? spline.domain() : Kernel::Interval{lo, hi}));
+        std::vector<double> scales;
+        const auto spans = Kernel::standardBezierPieces(lifted,
+            g.shape == Shape::Ellipse ? spline.domain() : Kernel::Interval{lo, hi}, 0, &scales);
+        const auto trimmed = Kernel::joinBezierPieces(spans);
+        piece.knots = {spans.front().domain().lo};
+        for (const auto &span : spans) piece.knots.append(span.domain().hi);
+        piece.scales = QVector<double>(scales.cbegin(), scales.cend());
         // Il tratto di una curva derivata resta una curva derivata (poli nascosti).
         piece.curve.tool = source.tool == DrawingTool::Converted ? DrawingTool::Converted : DrawingTool::Nurbs;
         piece.curve.construction = source.construction;
@@ -384,10 +409,11 @@ void refreshCoincidences(SketchObject &sketch, const QVector<SketchEntity> &touc
             for (int other = 0; other < sketch.curves.size(); ++other) {
                 if (entity.kind == 1 && other == entity.index) continue;
                 const QVector<QPointF> &points = sketch.curves.at(other).controlPoints;
-                // Delle curve derivate contano solo gli estremi (i poli interni non stanno sulla curva).
-                const bool derived = sketch.curves.at(other).tool == DrawingTool::Converted;
+                // I poli interni di NURBS e curve derivate non sono punti della curva.
+                const auto tool = sketch.curves.at(other).tool;
+                const bool controlPolygon = tool == DrawingTool::Converted || tool == DrawingTool::Nurbs;
                 for (int k = 0; k < points.size(); ++k)
-                    if ((!derived || k == 0 || k == points.size() - 1) && distance(p, points.at(k)) <= connectionTolerance()) add({1, other, k});
+                    if ((!controlPolygon || k == 0 || k == points.size() - 1) && distance(p, points.at(k)) <= connectionTolerance()) add({1, other, k});
             }
         }
     }
@@ -404,19 +430,67 @@ void appendSegment(SketchObject &sketch, const SketchSegment &segment, int const
 
 // L'entita' sostituita dai suoi tratti (il primo al suo posto, gli altri in
 // fondo) o eliminata se non ce ne sono. Restituisce la mappa dei segmenti.
-QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const QVector<Piece> &pieces, QVector<SketchEntity> &touched) {
+void mapRetainedPoints(SketchPointRemap &map, SketchEntity target, const Geometry &geometry,
+                       const CurveObject &original, const Piece &piece) {
+    const auto set = [&](int from, int to) { map.points[from] = {target.kind, target.index, to}; };
+    if (geometry.shape == Shape::Ellipse) return;
+    if (geometry.shape == Shape::Spline) {
+        if (piece.knots.isEmpty()) return;
+        const double lower = piece.knots.front(), upper = piece.knots.back();
+        const int first = int(std::ceil(lower));
+        const int last = int(std::floor(upper));
+        for (int node = first; node <= last; ++node) {
+            const int newNode = node - int(std::floor(lower));
+            set(node, newNode);
+            // Le maniglie della campata toccata da un taglio cambiano lunghezza.
+            if (node > 0 && node - 1 >= lower)
+                map.handles[2 * node] = {target.kind, target.index, handlePoint(newNode, 0)};
+            if (node + 1 < original.controlPoints.size() && node + 1 <= upper)
+                map.handles[2 * node + 1] = {target.kind, target.index, handlePoint(newNode, 1)};
+        }
+        return;
+    }
+    if ((geometry.shape == Shape::Arc || geometry.shape == Shape::Circle) && !map.points[0].isPoint()) set(0, 0);
+    if (geometry.closed()) return;
+    const int first = geometry.shape == Shape::Arc ? 1 : 0;
+    const int oldLast = target.kind == 0 ? 1 : int(original.controlPoints.size()) - 1;
+    const int newLast = target.kind == 0 ? 1 : int(piece.curve.controlPoints.size()) - 1;
+    // Un polo terminale di una NURBS non bloccata ai nodi estremi non è
+    // necessariamente l'estremo della curva.
+    if (piece.lo == geometry.first && (geometry.shape != Shape::Nurbs || original.controlPoints.front() == geometry.start))
+        set(first, first);
+    if (piece.hi == geometry.last && (geometry.shape != Shape::Nurbs || original.controlPoints.back() == geometry.end))
+        set(oldLast, newLast);
+}
+
+QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const Geometry &geometry,
+                               const QVector<Piece> &pieces, QVector<SketchEntity> &touched, SketchEditResult &result,
+                               QVector<int> *curveMap) {
     if (pieces.isEmpty()) {
         QSet<int> segments, curves;
         (entity.kind == 0 ? segments : curves).insert(entity.index);
-        return removeSketchEntities(sketch, segments, curves);
+        return removeSketchEntities(sketch, segments, curves, curveMap);
     }
-    if (entity.kind == 1 && (pieces.front().curve.tool == DrawingTool::Nurbs || pieces.front().curve.tool == DrawingTool::Converted)) {
-        // I vecchi indici di centro/assi/poli non identificano i nuovi poli.
-        QVector<int> segments, curves;
-        for (int i = 0; i < sketch.segments.size(); ++i) segments.append(i);
-        for (int i = 0; i < sketch.curves.size(); ++i) curves.append(i == entity.index ? -1 : i);
-        remapConstraints(sketch, segments, curves);
+    const CurveObject original = entity.kind == 1 ? sketch.curves.at(entity.index) : CurveObject{};
+    if (pieces.size() > 1 || (entity.kind == 1 && original.tool != pieces.front().curve.tool)) {
+        auto &sources = entity.kind == 0 ? sketch.segmentSources : sketch.curveSources;
+        sources.materialize(entity.kind == 0 ? sketch.segments.size() : sketch.curves.size());
+        sources.ids[entity.index] = sources.next++;
     }
+    SketchPointRemap pointMap;
+    pointMap.source = entity;
+    pointMap.pathEdited = true;
+    pointMap.sourcePeriodic = geometry.closed();
+    pointMap.sourceEllipse = geometry.shape == Shape::Ellipse;
+    pointMap.sourceKnots = {geometry.first, geometry.last};
+    if (const auto *basis = dynamic_cast<const Kernel::BSplineCurve<2> *>(geometry.basis.get())) {
+        const auto breaks = basis->breakpoints({geometry.first,geometry.last});
+        pointMap.sourceKnots = QVector<double>(breaks.cbegin(), breaks.cend());
+        pointMap.sourcePolyline = basis->degree() == 1 && basis->poleCount() > 2;
+    }
+    pointMap.points.resize(entity.kind == 0 ? 2 : original.controlPoints.size());
+    if (geometry.shape == Shape::Spline) pointMap.handles.resize(2 * original.controlPoints.size());
+    const bool replacesPoles = geometry.shape == Shape::Ellipse || geometry.shape == Shape::Nurbs;
     for (int k = 0; k < pieces.size(); ++k) {
         const Piece &piece = pieces.at(k);
         if (piece.segment) {
@@ -450,12 +524,44 @@ QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const 
             touched.append({1, int(sketch.curves.size()) - 1});
         }
     }
+    for (int k = 0; k < pieces.size(); ++k) {
+        const auto &piece = pieces.at(k);
+        pointMap.path.append({touched.at(k), piece.knots, piece.scales,
+                              piece.curve.degree == 1 && piece.curve.controlPoints.size() > 2});
+        mapRetainedPoints(pointMap, touched.at(k), geometry, original, piece);
+        if (geometry.closed()) break; // Un centro comune resta sul pezzo riutilizzato.
+    }
+    const ConstraintRef oldSupport{entity.kind, entity.index, -1};
+    const auto remap = [&](ConstraintRef &ref) {
+        if (!pointMap.appliesTo(ref)) return !replacesPoles || ref != oldSupport;
+        ref = pointMap.destination(ref.point);
+        return ref.element >= 0;
+    };
+    QVector<SketchConstraint> kept;
+    for (auto constraint : sketch.geometricConstraints) {
+        if (!remap(constraint.first) || !remap(constraint.second) || !remap(constraint.third)) continue;
+        if (constraint.type == ConstraintType::Offset
+            && (!std::all_of(constraint.offset.sources.begin(), constraint.offset.sources.end(), remap)
+                || !std::all_of(constraint.offset.copies.begin(), constraint.offset.copies.end(), remap))) continue;
+        if (constraint.type == ConstraintType::Pattern
+            && (!remap(constraint.pattern.center) || !remap(constraint.pattern.axis)
+                || !remap(constraint.pattern.direction) || !remap(constraint.pattern.direction2))) continue;
+        if (constraint.type == ConstraintType::PointOnCurve && constraint.second == oldSupport && touched.size() == 2
+            && constraintError(sketch, constraint) > connectionTolerance()) {
+            auto candidate = constraint;
+            candidate.second.element = touched.back().index;
+            if (constraintError(sketch, candidate) <= connectionTolerance()) constraint.second = candidate.second;
+        }
+        kept.append(std::move(constraint));
+    }
+    sketch.geometricConstraints = std::move(kept);
+    if (result.curveMap.isEmpty()) result.pointMap = std::move(pointMap);
     return {};
 }
 
 // Un poligono si scompone nei suoi lati (segmenti uniti agli estremi);
 // l'entita' diventa il lato piu' vicino a `pick`.
-QString explodePolygon(SketchObject &sketch, SketchEntity &entity, const QPointF &pick) {
+QString explodePolygon(SketchObject &sketch, SketchEntity &entity, const QPointF &pick, QVector<int> *curveMap = nullptr) {
     if (entity.kind != 1 || entity.index < 0 || entity.index >= sketch.curves.size()) return {};
     const CurveObject curve = sketch.curves.at(entity.index);
     if (curve.tool != DrawingTool::Polygon) return {};
@@ -473,7 +579,7 @@ QString explodePolygon(SketchObject &sketch, SketchEntity &entity, const QPointF
         const int next = k + 1 < sketch.segments.size() ? k + 1 : firstNew;
         sketch.segments[next].first = sketch.segments.at(k).second;
     }
-    removeSketchEntities(sketch, {}, {entity.index});
+    removeSketchEntities(sketch, {}, {entity.index}, curveMap);
     refreshCoincidences(sketch, touched);
     double best = std::numeric_limits<double>::max();
     for (int k = firstNew; k < sketch.segments.size(); ++k) {
@@ -500,49 +606,157 @@ QString unsupported(const SketchObject &sketch, SketchEntity entity, const QStri
     return QStringLiteral("%1: entita' non valida.").arg(operation);
 }
 
-// Tratto che il taglio toglie: [lo, hi] (sul cerchio hi puo' superare 2 pi).
+// Compone vecchio -> intermedio -> nuovo, senza includere le entità
+// aggiunte nel frattempo. Una mappa vuota rappresenta l'identità.
+QVector<int> composeEntityMaps(const QVector<int> &first, const QVector<int> &second, int originalCount) {
+    if (first.isEmpty() && second.isEmpty()) return {};
+    QVector<int> result;
+    result.reserve(originalCount);
+    for (int i = 0; i < originalCount; ++i) {
+        const int intermediate = first.isEmpty() ? i : first.value(i, -1);
+        result.append(intermediate < 0 || second.isEmpty() ? intermediate : second.value(intermediate, -1));
+    }
+    return result;
+}
+
+// Tratto che il taglio toglie (sul cerchio hi puo' superare 2 pi).
 struct TrimSpan {
-    double lo = 0.0, hi = 0.0;
+    Crossing lo, hi;
     bool all = false;
 };
 
 TrimSpan trimSpan(const SketchObject &sketch, SketchEntity entity, const Geometry &g, const QPointF &pick) {
-    const QVector<double> params = crossings(g, cutters(sketch, entity));
+    const auto hits = crossings(g, cutters(sketch, entity));
     const double t = project(g, pick);
-    TrimSpan span;
+    TrimSpan span{{g.first, {}}, {g.last, {}}};
     if (g.closed()) {
-        if (params.size() < 2) {
-            span = {g.first, g.last, true};
+        if (hits.size() < 2) {
+            span.all = true;
             return span;
         }
-        span.lo = params.back() - kTwoPi;
-        span.hi = params.front();
-        for (double p : params) {
-            if (p < t) span.lo = p;
-            else if (p > t) {
-                span.hi = p;
-                break;
-            }
-        }
-        if (span.hi < span.lo) span.hi += kTwoPi;
-        return span;
+        span.lo = hits.back();
+        span.lo.parameter -= kTwoPi;
+        span.hi = hits.front();
     }
-    span.lo = g.first;
-    span.hi = g.last;
-    for (double p : params) {
-        if (p < t) span.lo = p;
-        else if (p > t) {
-            span.hi = p;
+    for (const Crossing &hit : hits) {
+        // Il clic esatto su un incrocio seleziona il tratto nel verso crescente.
+        if (hit.parameter <= t) span.lo = hit;
+        else {
+            span.hi = hit;
             break;
         }
     }
-    span.all = span.lo == g.first && span.hi == g.last;
+    if (g.closed() && span.hi.parameter < span.lo.parameter) span.hi.parameter += kTwoPi;
+    span.all = !g.closed() && span.lo.cutter.kind < 0 && span.hi.cutter.kind < 0;
     return span;
 }
 
+// Trimming changes the shape of this member independently of its instances.
+void detachTrimmedPatternMember(SketchObject &sketch, SketchEntity entity) {
+    const ConstraintRef ref{entity.kind, entity.index, -1};
+    auto &constraints = sketch.geometricConstraints;
+    for (auto it = constraints.begin(); it != constraints.end();) {
+        if (it->type != ConstraintType::Pattern) { ++it; continue; }
+        auto &pattern = it->pattern;
+        const auto sources = pattern.sources.size();
+        const auto source = pattern.sources.indexOf(ref);
+        if (source < 0 && !pattern.copies.contains(ref)) { ++it; continue; }
+        if (source >= 0) {
+            for (auto i = pattern.copies.size(); i > 0; --i)
+                if ((i - 1) % sources == source) pattern.copies.removeAt(i - 1);
+            pattern.sources.removeAt(source);
+        } else {
+            for (auto &copy : pattern.copies)
+                if (copy == ref) copy = {};
+        }
+        if (pattern.sources.isEmpty() || std::none_of(pattern.copies.begin(), pattern.copies.end(),
+                                                       [](const ConstraintRef &copy) { return copy.kind >= 0; })) {
+            it = constraints.erase(it);
+        } else {
+            it->first = pattern.sources.front();
+            ++it;
+        }
+    }
 }
 
-QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segments, const QSet<int> &curves) {
+void constrainTrimContact(SketchObject &sketch, SketchEntity piece, bool start, SketchEntity cutter) {
+    if (cutter.kind < 0) return;
+    const auto ends = endPoints(sketch, piece);
+    if (ends.isEmpty()) return;
+    const ConstraintRef point{piece.kind, piece.index, start ? ends.front() : ends.back()};
+    const ConstraintRef entity{cutter.kind, cutter.index, -1};
+    const auto isCutter = [&](const ConstraintRef &ref) { return ref.kind == entity.kind && ref.element == entity.element; };
+    for (SketchConstraint &c : sketch.geometricConstraints) {
+        if (c.type == ConstraintType::Coincident &&
+            ((c.first == point && isCutter(c.second)) || (c.second == point && isCutter(c.first)))) return;
+        if (c.type == ConstraintType::PointOnCurve && c.first == point && c.second == entity) {
+            c.value = 1.0; // Contatto sulla geometria limitata dell'entità.
+            return;
+        }
+    }
+    SketchConstraint c;
+    c.type = ConstraintType::PointOnCurve;
+    c.first = point;
+    c.second = entity;
+    c.value = 1.0;
+    sketch.geometricConstraints.append(c);
+}
+
+}
+
+bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end) const {
+    auto &ref = end.source.element;
+    if (!pathEdited || end.source.kind != 7 || ref.kind != source.kind || ref.element != source.index || ref.point >= 0)
+        return false;
+
+    const qsizetype start = sourcePolyline ? end.piece : 0;
+    const qsizetype finish = sourcePolyline ? start + 1 : sourceKnots.size() - 1;
+    if (start >= 0 && finish > start && finish < sourceKnots.size() &&
+        (sourcePolyline || end.piece == 0) && end.position >= 0. && end.position <= 1.) {
+        const bool left = end.position == 1.;
+        const double first = sourceKnots.at(start), last = sourceKnots.at(finish);
+        const double parameter = left ? last : std::fma(end.position, last-first, first);
+        const bool knot = end.tangent && parameter > sourceKnots.front() && parameter < sourceKnots.back()
+            && std::binary_search(sourceKnots.cbegin(), sourceKnots.cend(), parameter);
+        // Al punto di divisione conserva il verso da cui il ponte valutava
+        // le derivate. Su un nodo nativo un cambio del lato non è equivalente.
+        for (bool sameSide : {true,false}) {
+            if (!sameSide && knot) break;
+            for (double t : {parameter, sourcePeriodic ? parameter + kTwoPi : parameter}) {
+                for (const auto &fragment : path) {
+                    const auto &breaks = fragment.knots;
+                    if (breaks.size()<2 || t<breaks.front() || t>breaks.back()) continue;
+                    if (sameSide && ((left && t==breaks.front()) || (!left && t==breaks.back()))) continue;
+                    const auto bound = left ? std::lower_bound(breaks.cbegin(), breaks.cend(), t)
+                                            : std::upper_bound(breaks.cbegin(), breaks.cend(), t);
+                    const int cell = std::clamp(int(bound - breaks.cbegin()) - 1, 0, int(breaks.size()) - 2);
+                    const double a = breaks.at(cell), b = breaks.at(cell + 1);
+                    double fraction = (t-a)/(b-a);
+                    if (sourceEllipse && fraction>0. && fraction<1.) {
+                        // La quadratica razionale della conica usa il
+                        // parametro della corda fra i due angoli dimezzati.
+                        const double from = std::sin((t-a)*.5), to = std::sin((b-t)*.5);
+                        fraction = from/(from+to);
+                    }
+                    const double c = fragment.scales.value(cell,1.);
+                    if (!(c>0.) || !std::isfinite(c)) continue;
+                    if (fraction>0. && fraction<1.) fraction /= std::fma(c,1.-fraction,fraction);
+                    ref.kind = fragment.entity.kind;
+                    ref.element = fragment.entity.index;
+                    end.piece = fragment.separateSpans ? cell : 0;
+                    end.position = fragment.separateSpans ? fraction : (cell+fraction)/(breaks.size()-1);
+                    return true;
+                }
+                if (!sourcePeriodic) break;
+            }
+        }
+    }
+    ref.element = -1;
+    return true;
+}
+
+QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segments, const QSet<int> &curves,
+                                  QVector<int> *removedCurveMap) {
     auto remap = [](const QSet<int> &removed, int count) {
         QVector<int> map(count, -1);
         int next = 0;
@@ -557,6 +771,14 @@ QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segment
             if (index < map.size() && map.at(index) >= 0) kept.append(array.at(index));
         array = kept;
     };
+    if (segmentMap.contains(-1)) {
+        sketch.segmentSources.materialize(sketch.segments.size());
+        compact(sketch.segmentSources.ids, segmentMap);
+    }
+    if (curveMap.contains(-1)) {
+        sketch.curveSources.materialize(sketch.curves.size());
+        compact(sketch.curveSources.ids, curveMap);
+    }
     compact(sketch.segments, segmentMap);
     compact(sketch.constraints, segmentMap);
     compact(sketch.segmentLengths, segmentMap);
@@ -571,13 +793,14 @@ QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segment
         if (index >= 0 && index < segmentMap.size() && segmentMap.at(index) >= 0) axes.append(segmentMap.at(index));
     sketch.symmetryAxes = axes;
     remapConstraints(sketch, segmentMap, curveMap);
+    if (removedCurveMap) *removedCurveMap = curves.isEmpty() ? QVector<int>() : curveMap;
     return segmentMap;
 }
 
 SketchEditResult trimSketchEntity(SketchObject &sketch, SketchEntity entity, const QPointF &pick) {
     SketchObject work = sketch;
     SketchEditResult result;
-    result.error = explodePolygon(work, entity, pick);
+    result.error = explodePolygon(work, entity, pick, &result.curveMap);
     if (!result.error.isEmpty()) return result;
     const Geometry g = geometryOf(work, entity);
     if (!g.valid()) return {unsupported(work, entity, QStringLiteral("Taglia")), {}};
@@ -585,15 +808,27 @@ SketchEditResult trimSketchEntity(SketchObject &sketch, SketchEntity entity, con
     QVector<Piece> pieces;
     if (!span.all) {
         if (g.closed()) {
-            pieces.append(pieceOf(work, entity, g, span.hi, span.lo + kTwoPi));
+            pieces.append(pieceOf(work, entity, g, span.hi.parameter, span.lo.parameter + kTwoPi));
         } else {
-            if (span.lo > g.first) pieces.append(pieceOf(work, entity, g, g.first, span.lo));
-            if (span.hi < g.last) pieces.append(pieceOf(work, entity, g, span.hi, g.last));
+            if (span.lo.cutter.kind >= 0) pieces.append(pieceOf(work, entity, g, g.first, span.lo.parameter));
+            if (span.hi.cutter.kind >= 0) pieces.append(pieceOf(work, entity, g, span.hi.parameter, g.last));
         }
     }
+    if (!pieces.isEmpty()) detachTrimmedPatternMember(work, entity);
     QVector<SketchEntity> touched;
-    result.segmentMap = replaceWithPieces(work, entity, pieces, touched);
+    QVector<int> removedCurveMap;
+    result.segmentMap = composeEntityMaps({}, replaceWithPieces(work, entity, g, pieces, touched, result, &removedCurveMap), sketch.segments.size());
+    result.curveMap = composeEntityMaps(result.curveMap, removedCurveMap, sketch.curves.size());
     refreshCoincidences(work, touched);
+    if (!touched.isEmpty()) {
+        if (g.closed()) {
+            constrainTrimContact(work, touched.front(), true, span.hi.cutter);
+            constrainTrimContact(work, touched.front(), false, span.lo.cutter);
+        } else {
+            constrainTrimContact(work, touched.front(), false, span.lo.cutter);
+            constrainTrimContact(work, touched.back(), true, span.hi.cutter);
+        }
+    }
     sketch = work;
     return result;
 }
@@ -606,21 +841,22 @@ QVector<QPointF> trimPreview(const SketchObject &sketch, SketchEntity entity, co
     const TrimSpan span = trimSpan(work, entity, g, pick);
     QVector<QPointF> samples;
     const int count = g.shape == Shape::Segment ? 1 : 64;
-    for (int k = 0; k <= count; ++k) samples.append(g.value(span.lo + (span.hi - span.lo) * double(k) / double(count)));
+    const double lo = span.lo.parameter, hi = span.hi.parameter;
+    for (int k = 0; k <= count; ++k) samples.append(g.value(lo + (hi - lo) * double(k) / double(count)));
     return samples;
 }
 
 SketchEditResult extendSketchEntity(SketchObject &sketch, SketchEntity entity, const QPointF &pick) {
     SketchObject work = sketch;
     SketchEditResult result;
-    result.error = explodePolygon(work, entity, pick);
+    result.error = explodePolygon(work, entity, pick, &result.curveMap);
     if (!result.error.isEmpty()) return result;
     const Geometry g = geometryOf(work, entity);
     if (!g.valid()) return {unsupported(work, entity, QStringLiteral("Estendi")), {}};
     if (g.closed() || g.shape == Shape::Spline || g.shape == Shape::Nurbs)
         return {QStringLiteral("Estendi: si estendono solo segmenti e archi."), {}};
     const bool atEnd = distance(pick, g.end) < distance(pick, g.start);
-    const std::vector<Kernel::ProfileSegment> others = cutters(work, entity);
+    const auto others = cutters(work, entity);
     if (g.shape == Shape::Segment) {
         const QPointF origin = atEnd ? g.end : g.start;
         const QPointF direction = (atEnd ? g.end - g.start : g.start - g.end) / (g.last - g.first);
@@ -631,9 +867,9 @@ SketchEditResult extendSketchEntity(SketchObject &sketch, SketchEntity entity, c
         ray.last = 2.0e6;  // oltre il size box (1 km)
         ray.start = origin;
         ray.end = ray.value(ray.last);
-        const QVector<double> params = crossings(ray, others);
+        const auto params = crossings(ray, others);
         if (params.isEmpty()) return {QStringLiteral("Estendi: nessuna entita' da raggiungere in quella direzione."), {}};
-        const QPointF target = origin + params.front() * direction;
+        const QPointF target = origin + params.front().parameter * direction;
         SketchSegment &segment = work.segments[entity.index];
         (atEnd ? segment.second : segment.first) = target;
         if (entity.index < work.segmentLengths.size()) work.segmentLengths[entity.index] = 0.0;
@@ -642,12 +878,13 @@ SketchEditResult extendSketchEntity(SketchObject &sketch, SketchEntity entity, c
         circle.shape = Shape::Circle;
         circle.first = 0.0;
         circle.last = kTwoPi;
-        const QVector<double> params = crossings(circle, others);
+        const auto params = crossings(circle, others);
         const double gap = kTwoPi - (g.last - g.first);
         const double tiny = connectionTolerance() / g.radius;
         double best = gap - tiny;
         bool found = false;
-        for (double angle : params) {
+        for (const Crossing &hit : params) {
+            const double angle = hit.parameter;
             const double delta = atEnd ? wrapAngle(angle - g.last, 0.0) : wrapAngle(g.first - angle, 0.0);
             if (delta > tiny && delta < best) {
                 best = delta;
@@ -667,21 +904,21 @@ SketchEditResult extendSketchEntity(SketchObject &sketch, SketchEntity entity, c
 SketchEditResult splitSketchEntity(SketchObject &sketch, SketchEntity entity, const QPointF &point, double snapTolerance) {
     SketchObject work = sketch;
     SketchEditResult result;
-    result.error = explodePolygon(work, entity, point);
+    result.error = explodePolygon(work, entity, point, &result.curveMap);
     if (!result.error.isEmpty()) return result;
     const Geometry g = geometryOf(work, entity);
     if (!g.valid()) return {unsupported(work, entity, QStringLiteral("Spezza")), {}};
     double t = project(g, point);
     // Aggancio alle intersezioni e al punto medio dei segmenti.
-    QVector<double> snaps = crossings(g, cutters(work, entity));
-    if (g.shape == Shape::Segment) snaps.append(0.5 * (g.first + g.last));
+    auto snaps = crossings(g, cutters(work, entity));
+    if (g.shape == Shape::Segment) snaps.append(Crossing{0.5 * (g.first + g.last), {}});
     double bestDistance = snapTolerance;
     const QPointF projected = g.value(t);
-    for (double s : snaps) {
-        const double d = distance(g.value(s), projected);
+    for (const Crossing &snap : snaps) {
+        const double d = distance(g.value(snap.parameter), projected);
         if (d <= bestDistance) {
             bestDistance = d;
-            t = s;
+            t = snap.parameter;
         }
     }
     QVector<Piece> pieces;
@@ -698,8 +935,11 @@ SketchEditResult splitSketchEntity(SketchObject &sketch, SketchEntity entity, co
         else if (g.shape == Shape::Arc) pieces[1].curve.controlPoints[1] = pieces[0].curve.controlPoints[2];
         else pieces[1].curve.controlPoints[0] = pieces[0].curve.controlPoints.back();
     }
+    detachTrimmedPatternMember(work, entity);
     QVector<SketchEntity> touched;
-    replaceWithPieces(work, entity, pieces, touched);
+    QVector<int> removedCurveMap;
+    result.segmentMap = composeEntityMaps({}, replaceWithPieces(work, entity, g, pieces, touched, result, &removedCurveMap), sketch.segments.size());
+    result.curveMap = composeEntityMaps(result.curveMap, removedCurveMap, sketch.curves.size());
     refreshCoincidences(work, touched);
     sketch = work;
     return result;
@@ -1089,13 +1329,11 @@ SketchEditResult editSketchPattern(SketchObject &sketch, int constraint, const S
     for (const ConstraintRef &copy : old.copies)
         if (copy.kind == 0) segments.insert(copy.element);
         else if (copy.kind == 1) curves.insert(copy.element);
-    const QVector<int> segmentMap = removeSketchEntities(work, segments, curves);
-    QVector<int> curveMap(sketch.curves.size(), -1);
-    for (int index = 0, next2 = 0; index < sketch.curves.size(); ++index)
-        if (!curves.contains(index)) curveMap[index] = next2++;
+    QVector<int> curveMap;
+    const QVector<int> segmentMap = removeSketchEntities(work, segments, curves, &curveMap);
     const auto remap = [&](ConstraintRef r) {
         if (r.kind == 0) r.element = segmentMap.value(r.element, -1);
-        else if (r.kind == 1) r.element = curveMap.value(r.element, -1);
+        else if (r.kind == 1 && !curveMap.isEmpty()) r.element = curveMap.value(r.element, -1);
         return r;
     };
     ForgeCad::SketchPattern pattern;
@@ -1156,8 +1394,33 @@ SketchEditResult editSketchPattern(SketchObject &sketch, int constraint, const S
     created.dimensioned2 = next.dimensioned2;
     created.directionAngle = old.directionAngle;
     created.directionAngle2 = old.directionAngle2;
+    result.segmentMap = composeEntityMaps(segmentMap, result.segmentMap, sketch.segments.size());
+    result.curveMap = composeEntityMaps(curveMap, result.curveMap, sketch.curves.size());
+    // Le copie delle celle sopravvissute mantengono lo stesso tratto sorgente.
+    // L'indice lineare della cella cambia quando cambia la larghezza della griglia.
+    const auto columns = old.sources.size();
+    if (columns && columns == created.sources.size()) {
+        const int oldWidth = old.kind == 2 ? 2 : old.count;
+        const int newWidth = next.kind == 2 ? 2 : next.count;
+        for (qsizetype slot = 0; oldWidth > 0 && slot < old.copies.size(); ++slot) {
+            const qsizetype instance = slot / columns + 1;
+            const auto row = instance / oldWidth, column = instance % oldWidth;
+            if (column >= newWidth || row >= next.count2) continue;
+            const auto moved = created.copies.value((row * newWidth + column - 1) * columns + slot % columns);
+            const auto &prior = old.copies.at(slot);
+            if (prior.kind != moved.kind || (prior.kind != 0 && prior.kind != 1)
+                || prior.element < 0 || moved.element < 0) continue;
+            auto &map = prior.kind == 0 ? result.segmentMap : result.curveMap;
+            if (prior.element >= map.size() || map.at(prior.element) >= 0) continue;
+            const auto &oldSources = prior.kind == 0 ? sketch.segmentSources : sketch.curveSources;
+            auto &newSources = prior.kind == 0 ? work.segmentSources : work.curveSources;
+            const auto size = prior.kind == 0 ? work.segments.size() : work.curves.size();
+            newSources.materialize(size);
+            newSources.ids[moved.element] = oldSources.id(prior.element);
+            map[prior.element] = moved.element;
+        }
+    }
     sketch = work;
-    result.segmentMap = segmentMap;
     return result;
 }
 

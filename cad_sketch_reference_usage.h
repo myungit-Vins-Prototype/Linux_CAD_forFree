@@ -11,5 +11,8 @@ struct SketchReferenceRemap {
 SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject> &sketches,
     QVector<ExtrusionObject> &bodies, const QVector<ConstraintRef> &pending = {});
 void pruneUnusedSketchReferences(DocumentState &state);
+// Conserva la selezione esplicita con una sentinella se manca un tratto.
+void remapSketchPathIndices(QVector<int> &segments, QVector<int> &curves,
+                            const QVector<int> &segmentMap, const QVector<int> &curveMap);
 }
 #endif

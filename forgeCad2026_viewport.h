@@ -2,6 +2,7 @@
 #define FORGECAD2026_VIEWPORT_H
 
 #include "cad_render_metrics.h"
+#include "cad_scene_lighting.h"
 
 #include "forgeCad2026_gui_common.h"
 #include "forgeCad2026_camera.h"
@@ -116,6 +117,8 @@ public:
     void setHiddenEdgesVisible(bool visible);
     void setTopologyIdsVisible(bool visible);
     void setLightingPreset(int preset);
+    const ForgeCad::SceneLights &sceneLights() const { return sceneLights_; }
+    void setSceneLights(const ForgeCad::SceneLights &lights);
     // Aggancio dello schizzo: alla geometria (punti notevoli, segmenti, curve)
     // e alla griglia, indipendenti.
     void setGeometrySnap(bool enabled);
@@ -291,6 +294,11 @@ public:
     QColor modelBodyMeshColor(int index) const;
 
     void setModelBodyMeshColor(int index, const QColor &color);
+    QString setRenderMaterials(const QVector<ModelBody> &bodies);
+    void previewRenderMaterials(QVector<ModelBody> bodies);
+    bool renderMaterialsActive() const;
+    const ForgeCad::RenderSceneAssets &renderAssets() const { return renderAssets_; }
+    void setRenderAssets(const ForgeCad::RenderSceneAssets &assets);
 
     int modelBodyIndexForFeature(int feature) const;
 
@@ -371,7 +379,8 @@ public:
     // se riesce, prende il posto del vecchio e si rigenerano i corpi che ne
     // dipendono (un passo di Undo). Restituisce l'errore.
     int prepareStoryboardEdit(bool sketch, int index);
-    QString updateBody(int index, const ExtrusionObject &definition);
+    QString updateBody(int index, const ExtrusionObject &definition,
+                       const QHash<int, QVector<int>> &spatialNodeMaps = {});
 
     // --- Quote dei segmenti -----------------------------------------------------
 
@@ -605,6 +614,9 @@ public:
     void setTrimPartView(int focusBody, const QVector<QVector<int>> &kept);
     // Riferimenti gia' scelti, evidenziati nella vista (finestra del piano).
     void setReferenceMarks(const QVector<GeometryRef> &marks);
+    void setCurveTrimPreview(const QVector<ForgeCad::ForgeCurve> &kept, const QVector<ForgeCad::ForgeCurve> &discarded);
+    void setLoftCorrespondenceOverlay(std::function<void(QPainter &)> draw);
+    void setLoftGuideNormal(std::optional<QPair<QVector3D, QVector3D>> arrow);
     // Quote temporanee per scegliere parametri, senza entrare in modifica schizzo.
     void setParameterDimensions(const QVector<PatternVariation> &dimensions,
                                 const QVector<PatternVariation> &selected,
@@ -935,7 +947,8 @@ protected:
     // rigate e bordi delle planari). Un riferimento a un'entita' eliminata
     // diventa -1: la rigenerazione lo segnala invece di passare a un'altra entita'.
     void pruneActiveSketchReferences(bool keepSelection);
-    void remapSketchReferences(int sketchIndex, const QVector<int> &segmentMap, const QVector<int> &curveMap = {});
+    void remapSketchReferences(int sketchIndex, const QVector<int> &segmentMap, const QVector<int> &curveMap = {},
+                               const ForgeCad::SketchPointRemap &points = {});
 
     // Vincolo che il segmento in costruzione ricevera': dall'aggancio del
     // punto (estremo, punto medio, su un segmento) e, in modalita'
@@ -1572,7 +1585,10 @@ private:
     // Il piano di sezione: trasparente con il bordo.
     void drawSectionPlane();
 
-    void drawExtrusions();
+    QVector<int> drawExtrusions();
+    void drawExtractedCurves(const QVector<int> &bodies);
+    void drawCurveTrimPreview(QPainter &painter);
+    void drawLoftGuideNormal(QPainter &painter);
 
     void drawTrimParts();
     void drawTrimPartLabel(QPainter &painter) const;
@@ -1780,6 +1796,8 @@ private:
     int insertionSourceSize_ = -1;
     QVector<ExtrusionObject> extrusions_;
     QVector<ModelBody> modelBodies_;
+    QVector<ModelBody> renderMaterialDraft_;
+    ForgeCad::RenderSceneAssets renderAssets_;
     ForgeCad::History history_;
     DocumentState dragSnapshot_;
     bool dragRecorded_ = false;
@@ -1824,6 +1842,9 @@ private:
     FaceHit refHoverFace_;  // faccia sotto il puntatore (per evidenziarne i bordi)
     int refHoverFaceBody_ = -1;
     QVector<GeometryRef> refMarks_;
+    QVector<QVector<QVector3D>> keptCurveTrim_, discardedCurveTrim_;
+    std::function<void(QPainter &)> loftCorrespondenceOverlay_;
+    std::optional<QPair<QVector3D, QVector3D>> loftGuideNormal_;
     mutable ForgeCad::Gui::SurfacePolesVisibility surfacePoleVisibility_;
     bool surfacePoleHiddenVisible_ = false;
     QVector<QVector3D> surfacePoleOverlay_;
@@ -1947,6 +1968,7 @@ private:
     std::function<void(int, QVector<EdgePoint>, bool)> edgePickFinished_;
     bool planeVisible_[3] = {true, true, true};
     BackgroundSettings background_;
+    ForgeCad::SceneLights sceneLights_;
     std::function<void()> sketchOffsetSelectionCallback_;
     std::optional<SketchObject> sketchOffsetOriginal_;
     QVector<SketchElementSelection> sketchOffsetOriginalSelection_;

@@ -6,6 +6,82 @@ static void filletSelectionReviewRegressions(bool openGl) {
         QMouseEvent release(QEvent::MouseButtonRelease, point, view.mapToGlobal(point), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(&view, &press); QApplication::sendEvent(&view, &release);
     };
+    {
+        PdfWindow window;
+        window.resize(1000, 750);
+        window.show();
+        QApplication::processEvents();
+        auto *view = window.findChild<CadViewport *>();
+        require(view, "viewport di produzione per il menu dei bordi");
+        view->setReferencePlanesVisible(false);
+        view->setViewFrame(QVector3D(1, 0, 0), QVector3D(0, 0, 1));
+        PrimitiveParameters box;
+        box.size[0] = box.size[1] = 10;
+        box.size[2] = 4;
+        require(view->createPrimitive(box, QStringLiteral("Corpo")).isEmpty(), "corpo per il menu contestuale");
+        view->camera_.autoFit_ = false;
+        view->camera_.zoom_ = 14;
+        view->camera_.panX_ = view->camera_.panY_ = -5;
+        const QPoint at = view->projectWorldPoint(QVector3D(5, 5, 4)).toPoint();
+        FaceHit face;
+        require(view->pickBodyFace(0, at, face), "faccia superiore sotto il menu contestuale");
+        for (bool chamfer : {false, true}) {
+            require(!view->edgePicking_ && !view->edgePickPanelActive() && view->selectedFace_.body < 0,
+                    "menu contestuale senza picker, pannello o faccia preselezionata");
+            const QString title = chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo");
+            bool enabled = false, panelOpened = false, bordersPicked = false, selectionEditable = false;
+            QTimer::singleShot(0, view, [&] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!menu) return;
+                for (auto *action : menu->actions()) {
+                    if (action->text() != title + QStringLiteral(" dei bordi della faccia...")) continue;
+                    enabled = action->isEnabled();
+                    if (!enabled) break;
+                    QTimer::singleShot(0, view, [&] {
+                        for (auto *panel : window.findChildren<QDialog *>()) {
+                            if (!panel->isVisible()) continue;
+                            auto *buttons = panel->findChild<QDialogButtonBox *>(QStringLiteral("functionCommitButtons"));
+                            panelOpened = buttons && panel->windowTitle() == title;
+                            const auto points = view->edgePickPoints();
+                            bordersPicked = view->edgePickBody() == 0 && view->pickedEdges_.size() == 4
+                                && points.size() == 1 && points.first().role == kEdgePointFaceBoundary
+                                && points.first().subshape == face.face;
+                            if (panelOpened && bordersPicked) {
+                                for (float x : {1.f, 9.f}) {
+                                    const QPoint point = view->projectWorldPoint(QVector3D(x, 5, 4)).toPoint();
+                                    if (!view->rect().contains(point)
+                                        || panel->rect().contains(panel->mapFromGlobal(view->mapToGlobal(point)))) continue;
+                                    click(*view, point);
+                                    const bool deselected = view->pickedEdges_.isEmpty();
+                                    click(*view, point);
+                                    selectionEditable = deselected && view->pickedEdges_.size() == 4;
+                                    break;
+                                }
+                            }
+                            if (chamfer && panelOpened && selectionEditable)
+                                buttons->button(QDialogButtonBox::Ok)->click();
+                            if (panel->isVisible()) panel->reject();
+                            if (panelOpened) break;
+                        }
+                    });
+                    menu->setActiveAction(action);
+                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(menu, &enter);
+                    return;
+                }
+                menu->close();
+            });
+            QContextMenuEvent context(QContextMenuEvent::Mouse, at, view->mapToGlobal(at));
+            QApplication::sendEvent(view, &context);
+            require(enabled && panelOpened && bordersPicked && selectionEditable,
+                    "raccordo/smusso contestuale apre il pannello sui bordi modificabili della faccia");
+            require(!view->edgePicking_ && !view->edgePickPanelActive() && view->extrusions().size() == (chamfer ? 2 : 1),
+                    "Annulla il raccordo o conferma lo smusso dal menu e chiude il picker");
+            if (chamfer)
+                require(view->extrusions().last().blendChamfer && view->extrusions().last().firstBody == 0,
+                        "lo smusso confermato usa il corpo della faccia sotto il puntatore");
+        }
+    }
     QMainWindow window;
     auto *view = new CadViewport(&window); window.setCentralWidget(view);
     view->resize(800, 600); window.resize(800, 600); view->tessellationQuality_ = 0;

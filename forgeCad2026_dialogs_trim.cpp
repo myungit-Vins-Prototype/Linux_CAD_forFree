@@ -62,8 +62,12 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     for (const SketchObject &sketch : viewport->sketches()) toolBox->addItem(QStringLiteral("Schizzo: ") + sketch.name);
     const int planeStart = sketchStart + int(viewport->sketches().size());
     for (const QString &plane : planeNames()) toolBox->addItem(plane);
-    sheetBox->setCurrentIndex(qMax(0, int(sheets.indexOf(definition.firstBody))));
-    if (definition.secondBody >= 0 && tools.contains(definition.secondBody)) toolBox->setCurrentIndex(int(tools.indexOf(definition.secondBody)));
+    sheetBox->setPlaceholderText(QStringLiteral("Scegli un corpo"));
+    toolBox->setPlaceholderText(QStringLiteral("Scegli uno strumento"));
+    const int savedSheet = int(sheets.indexOf(definition.firstBody));
+    sheetBox->setCurrentIndex(replaced >= 0 ? savedSheet : qMax(0, savedSheet));
+    if (definition.secondBody >= 0 && (replaced >= 0 || tools.contains(definition.secondBody)))
+        toolBox->setCurrentIndex(int(tools.indexOf(definition.secondBody)));
     else if (definition.sketchIndex >= 0 && definition.sketchIndex < viewport->sketches().size())
         toolBox->setCurrentIndex(sketchStart + definition.sketchIndex);
     else if (definition.secondBody < 0 && definition.firstBody >= 0)
@@ -71,7 +75,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     else {
         // Il primo corpo che non e' la superficie.
         for (int k = 0; k < tools.size(); ++k)
-            if (tools.at(k) != sheets.at(sheetBox->currentIndex())) {
+            if (tools.at(k) != sheets.value(sheetBox->currentIndex(), -1)) {
                 toolBox->setCurrentIndex(k);
                 break;
             }
@@ -191,7 +195,8 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     bool multiReciprocal = false;
     QString multiError;
     const auto selectedBodies = [&] {
-        const int source = sheets.at(sheetBox->currentIndex());
+        const int source = sheets.value(sheetBox->currentIndex(), -1);
+        if (source < 0) return QVector<int>{};
         QVector<int> checked;
         for (int i = 0; i < multiTools->count(); ++i) {
             const auto *item = multiTools->item(i);
@@ -220,7 +225,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         ExtrusionObject d = definition;
         d.operation = -1;
         d.feature = BodyFeature::SheetTrim;
-        d.firstBody = sheets.at(sheetBox->currentIndex());
+        d.firstBody = sheets.value(sheetBox->currentIndex(), -1);
         // Only the active mode contributes operands to regeneration and persistence.
         d.surfaceTool = {};
         d.trimRegions.clear();
@@ -250,7 +255,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             return d;
         }
         const int tool = toolBox->currentIndex();
-        d.secondBody = tool < tools.size() ? tools.at(tool) : -1;
+        d.secondBody = tool >= 0 && tool < tools.size() ? tools.at(tool) : -1;
         d.sketchIndex = tool >= sketchStart && tool < planeStart ? tool - sketchStart : -1;
         d.trimPlane = tool >= planeStart ? tool - planeStart : 0;
         d.trimBoth = bothBox->isChecked() && d.secondBody >= 0 && viewport->extrusions().at(d.secondBody).forgeBody;
@@ -464,6 +469,14 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                   QStringLiteral("Clicca nella vista il corpo o lo schizzo che taglia (o scegli un piano nell’elenco)."));
             return;
         }
+        if (d.firstBody < 0 || (!between && !multiple && toolBox->currentIndex() < 0)) {
+            viewport->clearPreview();
+            ok->setEnabled(false);
+            scope.label->setText(d.firstBody < 0
+                ? QStringLiteral("Scegli il corpo da tagliare.")
+                : QStringLiteral("Scegli uno strumento per il taglio."));
+            return;
+        }
         if (between) {
             const auto body = viewport->extrusions().at(d.firstBody).forgeBody;
             if (!body || body->isSheet()) {
@@ -533,24 +546,21 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         if (bothBox->isChecked() && toolPieces.size() < 2)
             errors.append(QStringLiteral("Secondo corpo: %1").arg(toolPiecesError.isEmpty()
                 ? QStringLiteral("l'intersezione non divide la superficie.") : toolPiecesError));
-        const auto fillParts = [](QComboBox *box, const QVector<SheetPiece> &regions,
-                                  int previous, const EdgePoint *saved) {
+        const auto fillParts = [viewport](QComboBox *box, const QVector<SheetPiece> &regions,
+                                          int previous, const EdgePoint *saved) {
             const QSignalBlocker block(box);
             box->clear();
+            if (regions.size() < 2) return;
+            for (int i = 0; i < regions.size(); ++i)
+                box->addItem(QStringLiteral("Parte %1 (area %2)").arg(i + 1).arg(regions.at(i).area, 0, 'g', 6));
             int selected = previous;
-            double closest = std::numeric_limits<double>::infinity();
-            for (int i = 0; regions.size() >= 2 && i < regions.size(); ++i) {
-                const auto &region = regions.at(i);
-                box->addItem(QStringLiteral("Parte %1 (area %2)").arg(i + 1).arg(region.area, 0, 'g', 6));
-                if (saved) {
-                    const auto &p = region.point;
-                    const double dx = p.x - saved->x, dy = p.y - saved->y, dz = p.z - saved->z;
-                    const double distance = dx * dx + dy * dy + dz * dz;
-                    if (distance < closest) {
-                        closest = distance;
-                        selected = i;
-                    }
-                }
+            if (saved) {
+                QVector<ForgeCad::ForgeBody> geometries;
+                geometries.reserve(regions.size());
+                for (const auto &region : regions) geometries.append(region.geometry);
+                const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
+                const auto indices = ForgeCad::forgeTrimRegionIndices(geometries, {{saved->x, saved->y, saved->z}});
+                selected = indices.value(0, -1);
             }
             box->setCurrentIndex(selected < box->count() ? selected : -1);
         };
@@ -680,6 +690,9 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     if (replaced < 0 && !sheets.contains(definition.firstBody)) sheetPicker.start(true);
     refreshPieces();
     const auto run = [&] {
+        if (sheetBox->currentIndex() < 0) return QStringLiteral("Scegli il corpo da tagliare.");
+        if (!betweenSurfaces() && !multipleSurfaces() && toolBox->currentIndex() < 0)
+            return QStringLiteral("Scegli uno strumento per il taglio.");
         if (pickingOperands()) return QStringLiteral("Completa la selezione dei corpi.");
         if (betweenSurfaces()) {
             if (choosingLimit >= 0) return QStringLiteral("Termina la selezione della faccia.");

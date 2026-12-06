@@ -670,6 +670,7 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
         for (auto *dialog : viewport_->findChildren<QDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
             if (dialog->isVisible() && dynamic_cast<FloatingPanel *>(dialog)) {
                 floatingPanel_ = static_cast<FloatingPanel *>(dialog);
+                floatingPanelStartedInSketch_ = viewport_->sketchModeActive();
                 break;
             }
         }
@@ -685,7 +686,10 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
 void FunctionDialogPanel::hideEvent(QHideEvent *event) {
     if (viewport_) viewport_->removeGlassPanel(reinterpret_cast<quintptr>(this));
     windowLock_.reset();
-    if (floatingPanelHidden_ && floatingPanel_ && viewport_ && viewport_->sketchModeActive())
+    // Il pannello puo' essere aperto esplicitamente anche fuori schizzo.
+    // Se invece accompagnava uno schizzo, non riaprirlo dopo la sua uscita.
+    if (floatingPanelHidden_ && floatingPanel_ && viewport_
+        && (!floatingPanelStartedInSketch_ || viewport_->sketchModeActive()))
         floatingPanel_->show();
     floatingPanelHidden_ = false;
     floatingPanel_.clear();

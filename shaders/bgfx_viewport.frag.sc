@@ -2,7 +2,17 @@ $input v_color, v_normal, v_position, v_clip
 
 #include <bgfx_shader.sh>
 
-uniform vec4 u_forgeLighting[11];
+uniform vec4 u_forgeLighting[15];
+
+float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec2 halfExtent) {
+    float z = max(abs(ray.z), 0.0001);
+    float t = (center.z - position.z) * (ray.z < 0.0 ? -1.0 : 1.0) / z;
+    vec2 uv = abs((position.xy + t * ray.xy - center.xy) / halfExtent);
+    float edge = max(uv.x, uv.y);
+    float aa = clamp(fwidth(edge), 0.002, 0.10);
+    return (1.0 - smoothstep(1.0 - aa, 1.0 + aa, edge))
+        * step(0.0001, t) * step(0.0001, abs(ray.z));
+}
 
 void main()
 {
@@ -40,10 +50,16 @@ void main()
         if (lightColor.a == 0.0)
             continue;
         vec4 source = u_forgeLighting[2 + i];
-        vec3 direction = normalize(source.xyz - source.w * v_position);
+        vec3 toLight = source.xyz - source.w * v_position;
+        vec3 direction = toLight * inversesqrt(max(dot(toLight, toLight), 1e-12));
         float diffuse = max(dot(n, direction), 0.0);
-        rgb += diffuse * lightColor.rgb * v_color.rgb;
-        if (diffuse > 0.0 && specular.w > 0.0) {
+        vec2 halfExtent = u_forgeLighting[11 + i].xy;
+        bool rectangle = halfExtent.x > 0.0;
+        rgb += diffuse * lightColor.rgb * v_color.rgb * (rectangle ? 0.32 : 1.0);
+        if (rectangle) {
+            float gloss = rectangleReflection(v_position, reflect(vec3(0.0, 0.0, -1.0), n), source.xyz, halfExtent);
+            rgb += gloss * lightColor.rgb * specular.rgb;
+        } else if (diffuse > 0.0 && specular.w > 0.0) {
             float gloss = pow(max(reflect(-direction, n).z, 0.0), specular.w);
             rgb += gloss * lightColor.rgb * specular.rgb;
         }

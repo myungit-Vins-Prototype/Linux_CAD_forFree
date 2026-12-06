@@ -302,6 +302,17 @@ Qt’s Vulkan device. On Windows, set `FORGECAD_RENDERER=bgfx-d3d11` to try
 the Direct3D 11 prototype. Windows defaults to OpenGL. [Backend configuration](README.it.md#renderer-del-viewport)
  · [Linux SDK preparation](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
 
+### Final render
+
+In **Rendering → Render finale (path tracing)…**, the **Riduzione grana** control offers
+**Nessuno** (off), **bgfx (GPU)**, and **Open Image Denoise (CPU)** when the library is
+available. CMake discovers Open Image Denoise 2.x through its CMake package.
+Build with `-DFORGECAD_ENABLE_OIDN=OFF` to omit the library. bgfx path traces the
+current CAD scene. [OIDN license and distribution notes](LICENSES/README.md).
+With **Tiling → Automatico**, the render times three tile heights on the same
+part of the scene and uses the fastest one. Choose **Fisso** to set a tile height
+from 8 to 256 rows. The dialog shows the height used during rendering.
+
 ## Getting the source
 
 On GitHub, choose **Code → Download ZIP** and extract the project, or clone the repository. The commands below create a local directory named `Linux_CAD_forFree`:

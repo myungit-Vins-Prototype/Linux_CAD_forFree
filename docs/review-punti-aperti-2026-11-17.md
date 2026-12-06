@@ -3272,6 +3272,199 @@ e i rifili oltre il grado 12.
 [Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
 [Regressioni](../kernel/tests/test_surface_mapping.cpp).
 
+### Revisione del 5 dicembre su kernel, pannelli e renderer
+
+Base `e7b7948` su `main`. Esaminati i tre commit dopo `0d07f88` e il
+registro locale. Le modifiche al kernel di `e7b7948` aggiungono include
+espliciti per `std::array` e le utility degli iteratori. La CI di
+[`0d07f88`](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/47281423139)
+di [`d9bba9e`](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/47516103532)
+e di [`e7b7948`](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/47548557501)
+è passata su Linux e macOS. Separato il giro di correzioni dei pannelli
+funzione dalla revisione statica del renderer, su cui lavora un'altra chat.
+
+| Punto | Verifica ed esito |
+| --- | --- |
+| 1. Vincoli aperto fuori schizzo | Riprodotto con finestra da 960 a 520 px. Dopo la chiusura del comando, Vincoli rimaneva invisibile. Ora il pannello sospeso riappare e mantiene la propria geometria preferita. La guardia resta attiva per i pannelli aperti durante uno schizzo già terminato. [Ciclo dei pannelli](../forgeCad2026_dialogs_common.cpp) · [Regressione](../tests/test_function_panels.h). |
+| 2. Focus al ritorno dello spazio | Restringere e riallargare la finestra ripristina Vincoli. Il campo del comando conserva il focus per effetto del blocco dello stesso workspace. Prova Qt offscreen. |
+| 3. Pannello compatto | Form lungo in 380 × 260 px, area scorrevole e pulsanti nel riquadro visibile. Prova Qt offscreen. |
+| 4. Conferma fallita e ripetuta | Una conferma fallita riapre il pannello con un solo messaggio. La seconda conferma riuscita lo chiude e rilascia il blocco. Prova Qt offscreen. |
+| 5. Fallimento bgfx dopo la sonda | Il widget reale alloca risorse e importa la texture in un secondo momento. Un errore lascia la scheda in stato `failed_` e il ridimensionamento non la recupera. Priorità alta, rilievo statico. [Superficie bgfx](../cad_bgfx_viewport.cpp#L846). |
+| 6. Risorse per il singolo frame | Anche un errore temporaneo di allocazione del draw usa il blocco permanente. Distinguere il recupero del frame dall'inizializzazione della superficie. Rilievo statico. [Draw](../cad_bgfx_viewport.cpp#L907). |
+| 7. Sonda Vulkan | Verifica l'avvio e il colore del fondo con frame vuoto a MSAA 1. La pipeline di profondità usata dall'anteprima resta fuori dalla prova. [Sonda](../cad_bgfx_startup.cpp#L34). |
+| 8. Prova workspace bgfx | Il seriale usato dalla prova avanza durante la costruzione CPU. Serve verificare anche la consegna o i pixel del frame di anteprima. [Test](../tests/test_bgfx_workspace.h#L28). |
+| 9. Identità del renderer nei benchmark | Con bgfx escluso e QRhi attivo, richieste bgfx Metal o D3D11 possono produrre dati QRhi etichettati come backend richiesto. Rilievo statico. [Banco](../cad_performance_benchmark.cpp#L321). |
+| 10. Cattura del viewport | Il percorso bgfx può leggere la texture prima del completamento delle mesh programmato dal normale render. La preparazione sincrona esiste nel percorso QRhi. Rilievo statico. [Cattura](../forgeCad2026_viewport_surface.cpp#L293). |
+| 11. Anteprima di esportazione | Il percorso QRhi ereditato da bgfx usa lo stile del corpo per triangoli e quadrangoli. In Solo bordi può perdere le facce dell'anteprima. Rilievo statico. [Scena](../forgeCad2026_viewport_rhi_scene.cpp#L328). |
+| 12. Contesto delle misure | Il CSV usa dimensioni, MSAA e modello correnti all'esportazione anche per i campioni acquisiti prima di una modifica. Il test di `RenderMetrics` passa su contatori, input e buffer circolare da 4096 campioni. Rilievo statico limitato al CSV. [Inspector](../cad_performance_inspector.cpp#L179) · [Test](../tests/test_render_metrics.cpp). |
+| 13. Perimetro CI grafica | La configurazione esclude i test viewport e omette l'SDK bgfx. Il job macOS verifica anche il Metal del progetto con questo perimetro. Vulkan Nvidia, bgfx Metal e D3D11 richiedono le prove native documentate. [Workflow](../.github/workflows/ci.yml#L86) · [Prove precedenti](viewport-performance.md). |
+
+Al punto 14 è stato verificato staticamente il ciclo dell'anteprima
+nei pannelli. Il footer riceve anche un messaggio creato dopo l'apertura
+ed elimina il callback alla chiusura del contesto di anteprima.
+[Gestione anteprima](../forgeCad2026_dialogs_common.cpp#L1323).
+
+I punti grafici 5–12 sono osservazioni di codice. La verifica nativa
+su nuovi riproduttori resta aperta. Il test Qt offscreen riguarda il
+ciclo dei widget e il layout.
+
+#### K10.6 — Campate con derivate stazionarie
+
+Quando i tre test intervallari falliscono, un punto medio della prima
+campata diventa un testimone algebrico rispetto all'intera seconda campata.
+Le due coordinate proiettate producono numeratori omogenei in `t/(1−t)`.
+I coefficienti sono diadici esatti. Se il grado di entrambi si conserva
+modulo un primo e il massimo comune divisore è costante, il risultante
+esatto è diverso da zero. La campata opposta esclude quindi il testimone,
+anche se le derivate non permettono la contrazione di Newton. Il controllo
+usa solo coefficienti esatti, resta entro il grado 12 e lascia invariati i
+limiti di topologia, suddivisione e confronto.
+
+| Punto | Grado e tipo della giunzione valida | Campate vicine stazionarie |
+| --- | --- | ---: |
+| 15 | 9 polinomiale | 28 |
+| 16 | 10 razionale | 30 |
+| 17 | 11 polinomiale con nodo semplice | 28 |
+| 18 | 12 razionale | 30 |
+| 19 | 12 polinomiale con nodo semplice | 30 |
+
+Le cinque unioni valide passano da inconcludenti a coperte in entrambi gli
+ordini. Le dieci selezioni con una fessura reale restano escluse dalla
+certificazione. Nel caso razionale di grado 12, il Wrap pubblico emette
+una faccia valida. L'audit con frazioni esatte conferma due possibili
+parametri per il contatto nella sezione e che nessuno dei due coincide con
+il punto testimone. Restano aperti i casi con coefficienti intervallari,
+il grado perso modulo il primo e le campate oltre il grado 12.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressioni](../kernel/tests/test_surface_mapping.cpp).
+
+#### Taglia nello schizzo — contatti degli estremi
+
+Prima del fix, Taglia perdeva l’identità dell’elemento che aveva prodotto
+l’intersezione. Il nuovo estremo poteva coincidere geometricamente con
+l’interno di un’altra entità e risultare libero per il risolutore. Il
+comando ora conserva il riferimento di intersezione. Quando incontra un
+punto esistente dell’entità usa **Coincidente**. All’interno del tratto
+crea **Punto sull’entità** sulla geometria limitata, compresi i lati di un
+poligono. Le coincidenze escludono i poli interni delle NURBS. L’opzione
+di snap non influenza i vincoli creati da Taglia.
+
+La riproduzione geometrica usa quattro cerchi di diametro 200 mm con
+centri a 90 mm dall’origine. I contatti riguardano il nuovo arco e le due
+curve adiacenti. La serie mista di cerchi e archi ricade nel limite
+preesistente della ripetizione associativa quando cambia il tipo di una
+sua entità. La prova verifica separatamente il contatto e la sua
+persistenza nel `.prt`. Nei test della stessa area è stata aggiornata
+l'asserzione sul formato corrente dell'ellisse a quattro estremi. Le
+prove storiche usano i dati realmente codificati nei formati 69 e 70.
+
+Build Linux Release dell'app e del runner completate. Passano tutte le
+nove suite mirate, comprese le tre di mapping del kernel, RenderMetrics,
+pannelli, strumenti e riferimenti di schizzo, Taglia dell'ellisse ed
+ellisse a quattro estremi. La prova dei pannelli usa Qt offscreen.
+Mappa architetturale rigenerata e verificata con 881 file e 12.850
+relazioni, senza errori AST.
+
+[Comando](../cad_sketch_edit.cpp) · [Risolutore](../cad_constraints.cpp) ·
+[Prove di schizzo](../tests/test_viewport.cpp).
+
+#### Taglio ripetuto e contorno esterno di `taglio.prt`
+
+Il file contiene quattro cerchi Ø200 mm in una ripetizione circolare e
+un segmento di costruzione. Dopo tagli successivi, un contatto esatto
+tra l’interno di un arco e l’estremo di un altro risultava presente in
+un solo ordine degli operandi. La rappresentazione razionale poteva
+perdere la radice all’estremo dopo l’arrotondamento. Il kernel verifica
+ora gli estremi anche sulle curve del tratto originale, con la stessa
+tolleranza geometrica. La regressione verifica i due ordini e il rifiuto
+di un estremo separato oltre tolleranza.
+
+La stessa sequenza ha mostrato che una ripetizione mista poteva riattivare
+il vincolo quando tutte le entità diventavano archi, spostando i tratti
+rifilati. Un taglio locale sgancia la copia modificata. Un taglio della
+sorgente libera le sue copie, preservando eventuali altre sorgenti della
+stessa serie. La riproduzione sul documento arriva al contorno esterno in
+22 tagli, con tutti i passaggi accettati dal risolutore.
+
+La copia `taglio-contorno-esterno.prt` contiene un unico contorno chiuso
+di quattro archi e nessun foro. Mantiene la ripetizione simmetrica e il
+segmento preesistente come costruzione. Riapertura ed estrusione di
+prova a 1 mm producono un solido a sei facce. L’area del contorno è
+88.485,406 mm². L’originale è identico alla copia di ingresso congelata.
+
+[Intersezione](../kernel/fk_intersect.cpp) · [Taglia](../cad_sketch_edit.cpp).
+
+#### Altri dieci punti dopo `taglio.prt`
+
+| Punto | Esito |
+| --- | --- |
+| 1. Clic esatto all’incrocio | Rilevata l’eliminazione dell’intero segmento con un solo incrocio. Anteprima e conferma ora scelgono il tratto nel verso crescente del parametro. |
+| 2. Quota sull’estremo conservato | Quando restano due pezzi, il riferimento all’estremo finale segue il secondo tratto. Resta da valutare se le due porzioni di un arco debbano condividere anche centro e raggio. |
+| 3. Contatto sul supporto diviso | Taglia e Spezza aggiornano un vincolo Punto sull’entità al secondo pezzo quando il primo non lo soddisfa e il secondo lo contiene. |
+| 4. Asse di Rivoluzione eliminato | La rimozione dell’asse esplicito conserva la sentinella di riferimento mancante. Gli assi del piano scelti esplicitamente conservano il loro significato. |
+| 5. K10.6, giunto polinomiale di grado 9 | Tracce vicine stazionarie con un residuo di grado ridotto modulo il primo. La giunzione valida passa in entrambi gli ordini. La fessura resta esclusa. |
+| 6. K10.6, giunto razionale di grado 12 | Stesso esito per entrambi gli ordini. Il Wrap pubblico costruisce una faccia valida. |
+| 7. K10.6, giunto di grado 12 con nodo | Stesso esito per supporto con nodo semplice e carta ruotata. |
+| 8. Indici delle curve e riferimenti esterni | Rilievo aperto da sorgente. Taglia compattando le curve restituisce soltanto la mappa dei segmenti. Un riferimento associativo può leggere l’indice di una curva vicina. Sono coinvolti anche percorsi espliciti Sweep/Loft, sorgenti della Spline ponte ed Elica. |
+| 9. Ruolo dei punti dopo una conversione | Rilievo aperto da sorgente. Con Ellisse → NURBS il punto 0 può diventare un estremo al posto del centro, anche quando la curva conserva il suo indice. Serve una corrispondenza esplicita dei ruoli o la diagnosi del riferimento mancante. |
+| 10. Genealogia dei fianchi di estrusione | Rilievo aperto da sorgente. Eliminare una costruzione può cambiare i nomi `side.Ln` lasciando il profilo invariato. Il risolutore può riagganciare il nome a un altro fianco planare. |
+
+Il controllo K10.6 usa i due residui come forme omogenee. Se almeno un
+coefficiente direttivo si conserva, esclude il punto all’infinito e
+verifica che i polinomi ridotti siano coprimi nella carta finita.
+Restano inconcludenti la perdita di grado di entrambi i residui e i
+coefficienti disponibili soltanto come intervalli. Le prove isolate
+conservano anche i contatti esatti a 0, 1, 1/3 e 2/3.
+
+Build Release Linux e sette suite distinte passate in questo giro,
+inclusa la nuova regressione agli estremi delle coniche. Mappa
+architetturale aggiornata e ricontrollata. La sequenza sul file reale
+termina anche sulla build finale con un solo contorno di area identica.
+
+[Editing schizzo](../cad_sketch_edit.cpp) · [Asse di rivoluzione](../forgeCad2026_viewport_sketch.cpp) ·
+[Certificatore K10.6](../kernel/fk_mapping_trim_witness.cpp) ·
+[Genealogia](../cad_forge.cpp) · [Risoluzione per nome](../cad_topology_ref.cpp).
+
+#### Dieci verifiche sui riferimenti a valle dello schizzo
+
+| Punto | Esito |
+| --- | --- |
+| 1. Compattazione delle curve con Taglia | La mappa vecchio→nuovo segue le curve superstiti e marca le rimosse. Il commit del viewport la applica insieme alla mappa dei segmenti. |
+| 2. Scomposizione del poligono | Taglia compone la mappa dell’esplosione con quella del lato eliminato. Estendi e Spezza riportano la mappa delle curve al chiamante. |
+| 3. Modifica di una ripetizione di curve | Le nuove copie compaiono dopo la rinumerazione delle entità preesistenti. Il viewport distingue il ricalcolo parametrico dal rifacimento delle istanze anche negli schizzi senza segmenti. |
+| 4. Proprietario stabile e riferimenti Ponte | Si usa lo `storyId` quando presente e si riallinea l’indice operativo. I visitatori coprono anche le sorgenti della Spline ponte 3D e quelle degli strumenti di superficie. |
+| 5. Catena Sweep esplicita | Gli indici conservati vengono traslati. Se manca un componente, il percorso resta una selezione esplicita mancante. Anche il pannello e l’anteprima aspettano una nuova selezione. |
+| 6. Guida Loft esplicita | Un’interruzione mantiene la voce e lo schizzo proprietario nell’ordine delle guide, così il risolutore segnala il percorso mancante. Vale anche per il sottoinsieme usato dalla diagnostica. |
+| 7. Base Elica e pulizia dei riferimenti | La base esplicita da schizzo è protetta dalla pulizia, viene rinumerata e segnala l’eliminazione. La scelta automatica è ancora rappresentata dai valori legacy negativi. I riferimenti mancanti usano gli interi già presenti nel `.prt`. |
+| 8. K10.6, doppia perdita modulare nel grado 9 | Con il secondo primo la giunzione valida passa in entrambi gli ordini. La fessura resta esclusa. |
+| 9. K10.6, doppia perdita nel grado 12 razionale | Stessi controlli sui due ordini, più una faccia valida dal Wrap pubblico. |
+| 10. K10.6, doppia perdita nel grado 12 con nodo | Stessi controlli con nodo semplice e carta ruotata. |
+
+Il sottoinsieme esplicito con un indice eliminato usa una sola sentinella
+nel vettore del tipo mancante. Anche i lettori che saltano gli indici
+invalidi evitano così di costruire su uno schizzo intero o su una catena
+parziale. Il ritorno alla selezione automatica richiede una nuova scelta.
+Restano aperti i cambi di ruolo dei punti nello stesso indice di curva e
+la genealogia B-rep dei fianchi quando gli indici sorgente scivolano.
+
+Il certificatore riprova con il primo 1.000.033 soltanto dopo la perdita
+simultanea dei coefficienti direttivi modulo 1.000.003. Il secondo
+calcolo deve certificare autonomamente l’assenza di radici comuni. I
+contatti esatti e i coefficienti disponibili soltanto come intervalli
+conservano il comportamento conservativo. La prova isolata confronta
+1.740 riduzioni con frazioni esatte.
+
+Passano le sette suite integrate di schizzo, mapping e compatibilità dei
+riferimenti e la suite separata Sweep. Nei due giri sono passate dieci
+suite distinte. Il round-trip conferma le sentinelle nel `.prt` corrente.
+La mappa finale è verificata con 881 file e 12.853 relazioni, senza
+errori AST.
+
+[Editor](../cad_sketch_edit.cpp) · [Commit dello schizzo](../forgeCad2026_viewport_sketch.cpp) ·
+[Pulizia e rimappatura](../cad_sketch_reference_usage.cpp) ·
+[Certificatore K10.6](../kernel/fk_mapping_trim_witness.cpp).
+
 ### Memoria del viewport su Wayland e cambi di scheda
 
 Sulla Quadro RTX 3000 con Qt 6.12.1, l’interposizione su glibc attribuisce 5.998.352 dei 6.030.112 byte di crescita tra il quarto e il 1.024° ciclo di creazione e distruzione di un viewport in una finestra indipendente. Sono 5.552.240 byte netti nelle librerie Qt e 446.160 nel driver NVIDIA. Restano 31.760 byte al di fuori della contabilità del tracciatore. Il principale sito Qt coincide con il percorso della cache dei glifi usata per il testo OpenGL. Un widget Qt indipendente con i due font delle etichette riproduce una crescita di 5.892.624 byte. La tabella di tracciamento occupa 8 MiB fissi. Queste misure descrivono blocchi ancora allocati nel processo. Non misurano la raggiungibilità dopo la chiusura dell’applicazione.
@@ -5050,3 +5243,96 @@ La [roadmap funzionale generale](roadmap.md) contiene anche nuovi strumenti e mi
 Checkpoint18d0adc e riparazioni78d7268 pubblicati su richiesta dell’utente; CI44142011489 verde Linux/macOS. Il successivo lavoro numerico e il controllo globale del carrier a quota affine di segno stretto restano locali, con prove mirate e app completa aggiornate. Nessun CAD originale ricontrollato in questo passo e nessuna modifica alle prove precedentemente sigillate.
 
 Il perimetro già supportato delle fin E/S/Q non equivale a quello dell’intero carrier: il provider globale copre target polinomiali e razionali a pesi positivi anche periodici e a gradi misti entro il budget algebrico, nativi o istanziati, quota affine anche con cambio di segno e UV affini anche oblique a rango incerto. Il controllo comprende anche estrusioni a profilo aperto o chiuso con generatrice B-spline anche ritagliata o trasformata. Sono compresi anche i cilindri e le estrusioni di coniche anche ritagliate, riflesse o scalate in modo non uniforme. Le altre famiglie globali restano nel filone2/3.
+
+### Riferimenti ai punti dello schizzo e genealogia dei fianchi
+
+1. Il centro e gli assi dell’ellisse classica perdono il proprio ruolo quando Taglia la converte in NURBS. Un riferimento esplicito ora segnala il punto mancante.
+2. I quattro estremi che definiscono un’ellisse per estremi ricevono lo stesso trattamento. Il riferimento alla curva intera sopravvive.
+3. Il centro del cerchio resta disponibile dopo la conversione in arco. Il punto usato per definire il raggio viene ritirato.
+4. Taglia su una NURBS trasferisce soltanto i punti terminali originali ancora presenti. I poli ricostruiti non ereditano gli indici dei poli precedenti.
+5. Spezza segue gli estremi originari di segmenti e spline e trasferisce i nodi conservati. Una maniglia segue la propria campata solo se questa resta integra.
+6. Gli identificatori dei fianchi accompagnano segmenti e curve quando si eliminano costruzioni o riferimenti automatici. La sintassi dei nomi già pubblicati resta compatibile con le definizioni storiche.
+7. I fianchi conservano il nome dopo uno spostamento parametrico. Quando il fianco viene eliminato e il risultato conserva nomi della stessa estrusione, il risolutore segnala la faccia mancante anche in presenza di geometria coincidente.
+8. Il formato .prt 83 conserva la genealogia nella definizione, anche con cache B-rep disattivata. Il codec verifica i limiti e l’unicità degli identificatori in lettura e scrittura.
+9. Undo e Redo ripristinano l’associazione con i tratti e conservano il massimo identificatore emesso. La firma della Tavola 2D usa i tratti vivi.
+10. Una Serie ricostruita conserva gli identificatori delle copie rimaste. La corrispondenza della griglia segue sorgente, riga e colonna.
+
+Rimangono i riferimenti composti a spigoli e vertici che derivano da un fianco ritirato, i risultati a valle che hanno perso tutti gli alias dell’estrusione di origine e i riferimenti parametrizzati lungo l’intero tratto, come la posizione frazionaria di un estremo Ponte. La variazione di cardinalità di una Serie continua a rimuovere i vincoli locali delle copie ricostruite.
+
+[Modifica dello schizzo](../cad_sketch_edit.cpp) ·
+[Genealogia dell’estrusione](../cad_forge.cpp) ·
+[Risoluzione delle facce](../cad_topology_ref.cpp) ·
+[Formato nativo](../cad_document_io.cpp) ·
+[Prove di estrusione](../tests/test_extrusion_history.h).
+
+Build Linux Release dell’app e del runner. Tutte le 16 suite CTest selezionate sono passate con le fixture isolate in una directory temporanea di /var/tmp. Nella prima esecuzione le suite 2D ereditavano il workspace condiviso /tmp/.forgecad e cercavano model check-in e pendenti nell’archivio sbagliato. La controprova con il codec 82 riproduceva il problema. La fixture delle revisioni native ora controlla intestazione FCC2 e schema minimo, così l’aumento della versione della cache geometrica resta compatibile con il test. Le prove hanno coperto la riapertura di una tavola da un check-in e il recupero del pendente.
+
+La mappa di questo intervento ha superato il controllo su 881 file e 12.859 relazioni. Sono stati verificati i collegamenti dal viewport allo schizzo, dallo schizzo alla definizione persistente e dal costruttore e dal risolutore ai nomi topologici.
+
+### Venti controlli successivi su riferimenti, anteprime e K10.6
+
+1. Uno spigolo con nome composto leggibile ora segnala il fianco ritirato se il nome composto è scomparso.
+2. Lo stesso controllo vale per la risoluzione di un vertice composto. I nomi ancora presenti continuano a essere la prima scelta.
+3. Il risolutore cerca la provenienza anche fra gli operandi di una booleana che ha assorbito interamente uno dei corpi.
+4. Le variazioni del conteggio usano le mappe di Serie per segmenti e curve, incluse le copie che cambiano indice nella griglia.
+5. Con due Serie nello stesso schizzo, ogni variazione parte dagli indici risultanti dalla variazione precedente.
+6. La variazione rimappa anche i tratti usati da Sweep, guide Loft ed Elica. La perdita di un tratto effettivamente usato produce un errore specifico.
+7. Nelle ripetizioni variabili un appoggio nominato deve risolversi con la stessa regola dello schizzo principale.
+8. Una tavola da un modello senza cache verifica l’appoggio prima di ricostruire il corpo e riporta il profilo sul piano nominato.
+9. Modifica Taglia ripristina la regione a partire dal punto salvato sulla geometria, anche se cambia molto l’area della regione.
+10. Modifica Taglia richiede una nuova scelta quando il corpo da tagliare è mancante.
+11. Un utensile storico mancante richiede una nuova scelta anche se nell’elenco sono disponibili un corpo diverso o un piano fisso.
+12. Le prove GUI di Taglia e degli strumenti di superficie usano il pulsante di conferma comune del pannello.
+13. In Estendi a riferimento è stato verificato il ricalcolo dei parametri pendenti prima della conferma.
+14. La pubblicazione delle regioni annulla la validità dei worker di anteprima appartenenti alla generazione precedente.
+15. Le chiavi di anteprima distinguono i gruppi di regioni, il rifilo reciproco, il modo e il verso di proiezione.
+16. K10.6 ripete la prova con il secondo primo se il peso omogeneo del testimone si annulla modulo il primo.
+17. Lo stesso secondo tentativo copre un fattore comune affine introdotto dalla riduzione modulare.
+18. L’uguaglianza dei rapporti dei pesi lungo campate native usa il prodotto arrotondato e il suo residuo FMA.
+19. Lo stesso confronto vale per gli intervalli locali. Per gli importi molto piccoli resta il percorso precedente che richiede prodotti esattamente rappresentabili.
+20. È stato controllato il caso della lamina estrusa da un solo segmento. I suoi spigoli e vertici possono condividere nomi composti. Per distinguere rami coincidenti serve una provenienza topologica aggiuntiva.
+
+Restano aperti i nomi composti abbreviati in hash, il riaggancio di rami omonimi e la migrazione degli appoggi anonimi. Nel kernel restano il testimone razionale al primo quartile, il fattore fuori dominio introdotto dall’elevazione di grado e il costo delle scansioni iniziali delle coppie. Una fessura larga un solo ULP può essere provata senza un punto interno rappresentabile da mostrare nella diagnostica.
+
+[Risoluzione topologica](../cad_topology_ref.cpp) ·
+[Serie variabile](../cad_pattern_variation.cpp) ·
+[Preparazione della tavola](../cad_drawing_file.cpp) ·
+[Pannello Taglia](../forgeCad2026_dialogs_trim.cpp) ·
+[Certificatore K10.6](../kernel/fk_mapping_trim_witness.cpp).
+
+Verifica Linux Release completata con 25 suite CTest, inclusi i controlli di copertura, il Wrap pubblico, Taglia nel kernel e le revisioni delle tavole. La prova separata di picking ha verificato il ripristino asimmetrico della parte e gli operandi storici mancanti. Le fixture applicative sono state eseguite con una directory temporanea isolata.
+La mappa finale è aggiornata e verificata su 881 file e 12.882 relazioni.
+
+### Venti controlli su Spline di ponte, appoggi legacy e rifili di Wrap
+
+1. **Spezza su segmento.** La posizione frazionaria segue il pezzo iniziale.
+2. **Ramo finale.** Lo stesso riferimento si sposta al pezzo finale quando il punto si trova oltre la divisione.
+3. **Estremo comune.** Il parametro esatto di divisione conserva il lato di valutazione richiesto dal Ponte.
+4. **Taglia su segmento.** La porzione sopravvissuta conserva l’attacco. Un punto eliminato lascia una sorgente mancante.
+5. **Cerchio.** Il Ponte segue il parametro angolare lungo l’arco che sostituisce il cerchio.
+6. **Cucitura periodica.** Il riferimento in fondo al periodo rimane sullo stesso punto, anche quando il nuovo dominio attraversa la cucitura.
+7. **Arco.** Le posizioni frazionarie restano valide su entrambe le parti prodotte da Spezza.
+8. **Ellisse.** Il parametro angolare viene convertito nel parametro Bézier razionale del pezzo conservato.
+9. **Ellisse per estremi.** Si usa la stessa conversione con i quattro punti della definizione.
+10. **Spline a più campate.** Si conserva la posizione anche quando il pezzo contiene nodi interni prima del taglio.
+11. **NURBS razionale.** L’estremo segue la riparametrizzazione proiettiva imposta dalla normalizzazione dei pesi del pezzo.
+12. **NURBS di grado uno.** Si aggiorna anche l’indice di campata e si distingue ciascun lato di una piega.
+13. **Storia e codec.** Taglia, Undo, Redo e riapertura mantengono sia il riferimento sopravvissuto sia quello diventato mancante.
+14. **Inserimento di un nodo spline.** Vincoli, maniglie, sorgenti puntuali esterne e centro associativo di Serie seguono il nodo conservato. Una frazione di campata senza provenienza dimostrabile richiede una nuova selezione.
+15. **Schizzo 3D locale.** Rimuovere una riga cambia l’indice dei nodi successivi conservandone l’identità. Undo e Redo locali ripristinano geometria e mappa.
+16. **Dipendenti dello schizzo 3D.** La mappa raggiunge gli altri schizzi e le funzioni. Il riferimento a un nodo rimosso rimane distinto da un riferimento esplicito all’estremo della curva e sopravvive come mancante nel file.
+17. **Appoggio planare legacy.** All’apertura per modifica, il B-rep verificato permette di nominare l’appoggio prima che il piano venga spostato dalla rigenerazione.
+18. **Appoggi dubbi.** Il caso sul bordo, la lettura senza cache, l’anteprima del file e i percorsi di tavole e revisioni conservano la definizione storica.
+19. **K10.6, testimoni ai quartili.** Il confronto modulare si estende alle due sezioni ai quartili. Sono esercitati entrambi i versi delle prove di copertura e di fessura, incluso un Wrap pubblico di grado dodici.
+20. **K10.6, basi elevate.** Il confronto elimina il fattore fuori dal dominio associato all’elevazione quando il grado effettivo è provato dagli intervalli e la divisione è esatta modulo il primo.
+
+Rimangono i nomi di spigoli e vertici condivisi su alcune lamine da un solo segmento e gli alias storici abbreviati in hash. Il primo caso richiede di distinguere i ruoli dei rami nella genealogia. Il secondo può richiedere il B-rep storico. Restano da trattare anche le posizioni frazionarie su uno schizzo selezionato per intero e il costo delle scansioni iniziali delle coppie di rifili.
+
+[Mappe dello schizzo](../cad_sketch_edit.cpp) ·
+[Schizzo 3D](../forgeCad2026_dialogs_sketch.cpp) ·
+[Riferimenti dei dipendenti](../forgeCad2026_viewport_document.cpp) ·
+[Lettura dei documenti](../cad_document_io.cpp) ·
+[Certificatore di Wrap](../kernel/fk_mapping_trim_witness.cpp).
+
+La build Linux Release e tutte le 16 suite CTest mirate sono passate. Le prove includono schizzo 2D e 3D, Undo/Redo, nuova apertura del .prt, carte del Wrap e rifili, genealogia dell’estrusione, cache, tavole collegate e revisioni native. Le fixture applicative sono state eseguite con una directory temporanea isolata.
+La mappa architetturale verifica 881 file e 12.886 relazioni. Sono stati controllati i collegamenti in ingresso e in uscita per la rimappatura del Ponte, l’aggiornamento dello schizzo 3D, l’apertura con cache e il certificatore dei rifili.

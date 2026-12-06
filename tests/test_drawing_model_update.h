@@ -1,5 +1,8 @@
 #pragma once
 #include "../cad_drawing_window.h"
+#include "../cad_topology_ref.h"
+#include "../kernel/fk_classify.h"
+#include "../kernel/fk_surface_algo.h"
 #include <QApplication>
 #include <QTemporaryDir>
 #include <QLabel>
@@ -20,6 +23,49 @@ void drawingModelUpdateTests(){
     DocumentState source;ExtrusionObject box;box.feature=BodyFeature::Primitive;box.featureId=81001;
     box.primitive.kind=PrimitiveKind::Box;box.primitive.size[0]=10;box.primitive.size[1]=6;box.primitive.size[2]=4;source.extrusions={box};
     DrawingEditorModel geometry;ok(prepareDrawingEditorModel(source,geometry));source.modelBodies[0].meshColor=QColor("#3d3846");
+    {
+        auto definition=source;
+        auto support=std::make_shared<GeometryRef>();
+        support->kind=5; support->index=0; support->featureId=box.featureId;
+        const auto shape=source.extrusions[0].forgeBody;
+        const Vec3 point(5,3,4);
+        for (auto face : shape->faces())
+            if (projectPoint(*shape->face(face).surface,point).distance<1e-8
+                && classifyPointOnFace(*shape,face,point,1e-8)==PointLocation::Inside) {
+                support->point=faceReference(*shape,face,point);
+                break;
+            }
+        check(!support->point.name.isEmpty(),"appoggio del profilo nominato sulla faccia superiore");
+        SketchObject profile;
+        profile.name=QStringLiteral("Profilo appoggiato");
+        profile.plane=kFacePlane;
+        profile.support=support;
+        CurveObject circle;
+        circle.tool=DrawingTool::Circle;
+        circle.controlPoints={{5,3},{5.5,3}};
+        profile.curves={circle};
+        definition.sketches={profile};
+        ExtrusionObject extrude;
+        extrude.feature=BodyFeature::Extrusion; extrude.featureId=81002; extrude.sketchIndex=0;
+        extrude.distance=2;
+        definition.extrusions.append(extrude);
+        for (bool missing : {false,true}) {
+            if (missing) support->point.name=QStringLiteral("appoggio-storico-ritirato");
+            DocumentState restored;
+            QByteArray bytes;
+            ok(encodeDocument(definition,bytes,false));
+            ok(decodeDocument(bytes,restored));
+            DrawingEditorModel prepared;
+            ok(prepareDrawingEditorModel(restored,prepared));
+            if (missing) {
+                check(!restored.extrusions[1].forgeBody && restored.extrusions[1].error.contains(QStringLiteral("Appoggio non risolto")),
+                      "la Tavola senza cache rifiuta il profilo con appoggio mancante");
+            } else {
+                check(restored.extrusions[1].forgeBody && std::abs(restored.sketches[0].frame.origin[2]-4)<1e-8,
+                      "la Tavola senza cache ricostruisce il profilo sul piano nominato");
+            }
+        }
+    }
     ok(saveDocumentFile(sourcePath,source));ok(checkoutWorkspaceDocument(sourcePath,source,"modellatore"));RevisionRecord a,b,c,d;
     ok(checkinWorkspaceDocument(sourcePath,source,"A","grigio",a));
     DrawingWindow window;ok(window.createFromModel(sourcePath));

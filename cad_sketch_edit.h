@@ -26,9 +26,41 @@ struct SketchEntity {
     int index = -1;
 };
 
+struct SketchPathFragment {
+    SketchEntity entity;
+    QVector<double> knots;   // Limiti delle campate nel parametro originario.
+    QVector<double> scales;  // Fattori proiettivi per campate NURBS standardizzate.
+    bool separateSpans = false;
+};
+
+// Uno slot può sopravvivere al rifilo pur cambiando il significato dei suoi punti.
+struct SketchPointRemap {
+    SketchEntity source;
+    QVector<ConstraintRef> points;
+    QVector<ConstraintRef> handles;
+    bool pathEdited = false;
+    bool sourcePolyline = false;
+    bool sourcePeriodic = false;
+    bool sourceEllipse = false;
+    QVector<double> sourceKnots;
+    QVector<SketchPathFragment> path;
+
+    // Restituisce true se l'estremo era riferito al tratto modificato.
+    bool remapBridgeEnd(SpatialBridgeEnd &end) const;
+
+    bool appliesTo(const ConstraintRef &ref) const {
+        return ref.kind == source.kind && ref.element == source.index && ref.point >= 0;
+    }
+    ConstraintRef destination(int point) const {
+        return isHandlePoint(point) ? handles.value(point - kHandlePoint) : points.value(point);
+    }
+};
+
 struct SketchEditResult {
     QString error;            // vuoto = riuscita
     QVector<int> segmentMap;  // vecchio indice di segmento -> nuovo (-1 eliminato); vuoto = indici invariati
+    QVector<int> curveMap{};  // vecchio indice di curva -> nuovo (-1 eliminato); vuoto = indici invariati
+    SketchPointRemap pointMap{};
 };
 
 // Taglia: toglie il tratto dell'entita' tra le due intersezioni con le altre
@@ -127,7 +159,9 @@ bool scaleSketchForFirstDimension(SketchObject &sketch, SketchConstraint &dimens
 
 // Elimina segmenti e curve (con i loro vincoli e le linee di costruzione) e
 // restituisce la mappa dei segmenti vecchio -> nuovo indice (-1 eliminato).
-QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segments, const QSet<int> &curves);
+// Se richiesta, curveMap riceve la mappa delle curve (vuota se non eliminate).
+QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segments, const QSet<int> &curves,
+                                  QVector<int> *curveMap = nullptr);
 
 }
 

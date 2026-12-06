@@ -7,6 +7,7 @@
 #include "cad_curve_extract.h"
 
 #include "kernel/fk_cancel.h"
+#include "kernel/fk_precision.h"
 #include "fk_helix.h"
 #include "cad_spatial_sketch.h"
 #include "forgeCad2026_viewport.h"
@@ -980,7 +981,8 @@ bool sketchMoveDialog(QWidget *parent, CadViewport *viewport) {
 }
 
 bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString &title,int replaced,
-    const ExtrusionObject &initial,const std::function<QString(const ExtrusionObject &)> &apply) {
+    const ExtrusionObject &initial,const std::function<QString(const ExtrusionObject &)> &apply,
+    const std::function<QString(const ExtrusionObject &, const QHash<int, QVector<int>> &)> &applyWithNodeMaps) {
     ExtrusionObject definition=initial;definition.feature=BodyFeature::SpatialSketch;definition.operation=-1;definition.sketchIndex=-1;
     auto &p=definition.spatialSketch;
     if(p.entities.isEmpty()){SpatialCurve3D e;e.id=p.nextId++;p.entities.append(e);}
@@ -1005,6 +1007,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     auto *addXYZ=new QPushButton(QStringLiteral("Aggiungi punto XYZ"),&dialog);addXYZ->setObjectName(QStringLiteral("spatialAddXYZ"));
     auto *changePoint=new QPushButton(QStringLiteral("Aggiorna punto selezionato"),&dialog);
     auto *removePoint=new QPushButton(QStringLiteral("Elimina punto selezionato"),&dialog);
+    removePoint->setObjectName(QStringLiteral("spatialRemovePoint"));
     auto *plane=new QComboBox(&dialog);plane->setObjectName(QStringLiteral("spatialPlane"));
     plane->addItems({QStringLiteral("Vista, attraverso l'ultimo punto"),QStringLiteral("XY: profondita' Z"),QStringLiteral("XZ: profondita' Y"),QStringLiteral("YZ: profondita' X")});
     auto *depth=new ForgeCad::ExpressionSpinBox(&dialog);depth->setObjectName(QStringLiteral("spatialDepth"));depth->setDecimals(9);depth->setRange(-1e9,1e9);
@@ -1080,8 +1083,19 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);form->addRow(buttons);
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     auto scope=std::make_unique<PreviewScope>(viewport,dialog,form,replaced);
-    QVector<SpatialSketchParameters> undos,redos;
-    std::optional<SpatialSketchParameters> dragBefore;
+    // Provenienza dei nodi separata dalla definizione persistente: anche un
+    // nodo eliminato e riaggiunto nelle stesse coordinate ha identità nuova.
+    QHash<int, QVector<int>> nodeOrigins;
+    for (const auto &entity : p.entities) {
+        auto &origins = nodeOrigins[entity.id];
+        for (int i = 0; i < entity.points.size(); ++i) origins.append(i);
+    }
+    struct EditSnapshot {
+        SpatialSketchParameters parameters;
+        QHash<int, QVector<int>> origins;
+    };
+    QVector<EditSnapshot> undos,redos;
+    std::optional<EditSnapshot> dragBefore;
     int active=0, pickingSide=-1;
     const int owner = replaced < 0 ? viewport->historyPosition() : replaced;
     ForgeCad::SpatialBridgeSources localSources;
@@ -1122,7 +1136,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         if (!preceding.entities.isEmpty())
             ForgeCad::buildSpatialSketch(preceding, nullptr, owner, viewport->sketches(), viewport->extrusions(), &localSources);
     };
-    const auto remember=[&]{undos.append(p);redos.clear();};
+    const auto remember=[&]{undos.append(EditSnapshot{p,nodeOrigins});redos.clear();};
     const auto configure=[&]{
         const QVector<SpatialPoint> nodes=active>=0 && active<p.entities.size()?p.entities[active].points:QVector<SpatialPoint>{};
         viewport->configureSpatialDrawing(plane->currentIndex(),depth->value(),nodes.isEmpty()?SpatialPoint{}:nodes.last(),nodes,snap->isChecked());
@@ -1177,12 +1191,12 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
                         auto *value = bridge();
                         if (!value) return;
                         if ((*value)[side].influence != influence) {
-                            if (!dragBefore) dragBefore = p;
+                            if (!dragBefore) dragBefore = EditSnapshot{p,nodeOrigins};
                             (*value)[side].influence = influence;
                             refresh();
                         }
                         if (finished && dragBefore) {
-                            const auto &previous = *dragBefore->entities[active].bridge;
+                            const auto &previous = *dragBefore->parameters.entities[active].bridge;
                             if (previous[side].influence != influence) {
                                 undos.append(std::move(*dragBefore));
                                 redos.clear();
@@ -1273,7 +1287,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         const auto &old=p.entities[active].points;
         if(!old.isEmpty()){const auto &last=old.last();const double dx=q.x-last.x,dy=q.y-last.y,dz=q.z-last.z;
             if(dx*dx+dy*dy+dz*dz<1e-18){undos.removeLast();status->setText(QStringLiteral("Il nuovo punto coincide con l'ultimo."));return;}}
-        p.entities[active].points.append(q);xyz[0]->setValue(q.x);xyz[1]->setValue(q.y);xyz[2]->setValue(q.z);status->clear();refresh();
+        p.entities[active].points.append(q);nodeOrigins[p.entities[active].id].append(-1);xyz[0]->setValue(q.x);xyz[1]->setValue(q.y);xyz[2]->setValue(q.z);status->clear();refresh();
     };
     QObject::connect(draw,&QPushButton::toggled,&dialog,[&](bool enabled){
         if(enabled){configure();viewport->setSpatialDrawing(addPoint,[&]{draw->setChecked(false);},replaced);}
@@ -1350,9 +1364,25 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     QObject::connect(changePoint,&QPushButton::clicked,&dialog,[&]{int row=points->currentRow();if(active<p.entities.size() && row>=0 && row<p.entities[active].points.size()){
         remember();p.entities[active].points[row]={xyz[0]->value(),xyz[1]->value(),xyz[2]->value()};refresh();}});
     QObject::connect(removePoint,&QPushButton::clicked,&dialog,[&]{int row=points->currentRow();if(active<p.entities.size() && row>=0 && row<p.entities[active].points.size()){
-        remember();p.entities[active].points.removeAt(row);refresh();}});
-    QObject::connect(undo,&QPushButton::clicked,&dialog,[&]{if(!undos.isEmpty()){stopBridgePick();redos.append(p);p=undos.takeLast();refresh();}});
-    QObject::connect(redo,&QPushButton::clicked,&dialog,[&]{if(!redos.isEmpty()){stopBridgePick();undos.append(p);p=redos.takeLast();refresh();}});
+        remember();
+        const int sourceId = p.entities[active].id;
+        p.entities[active].points.removeAt(row);
+        nodeOrigins[sourceId].removeAt(row);
+        for (auto &entity : p.entities) if (entity.bridge)
+            for (auto &end : *entity.bridge) {
+                if (end.localCurve != sourceId || end.localNode < 0) continue;
+                // -1 significherebbe un punto sulla curva: il nodo rimosso
+                // resta invece un riferimento esplicitamente fuori intervallo.
+                if (end.localNode == row) end.localNode = std::numeric_limits<int>::max();
+                else if (end.localNode > row && end.localNode != std::numeric_limits<int>::max()) --end.localNode;
+            }
+        refresh();}});
+    QObject::connect(undo,&QPushButton::clicked,&dialog,[&]{if(!undos.isEmpty()){
+        stopBridgePick();redos.append(EditSnapshot{p,nodeOrigins});auto snapshot=undos.takeLast();
+        p=std::move(snapshot.parameters);nodeOrigins=std::move(snapshot.origins);refresh();}});
+    QObject::connect(redo,&QPushButton::clicked,&dialog,[&]{if(!redos.isEmpty()){
+        stopBridgePick();undos.append(EditSnapshot{p,nodeOrigins});auto snapshot=redos.takeLast();
+        p=std::move(snapshot.parameters);nodeOrigins=std::move(snapshot.origins);refresh();}});
     QObject::connect(plane,&QComboBox::currentIndexChanged,&dialog,[&](int index){
         SpatialPoint anchor;if(active<p.entities.size() && !p.entities[active].points.isEmpty())anchor=p.entities[active].points.last();
         depth->setValue(index==1?anchor.z:index==2?anchor.y:index==3?anchor.x:0);configure();
@@ -1369,6 +1399,23 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         QString error;
         ForgeCad::buildSpatialSketch(p, &error, owner, viewport->sketches(), viewport->extrusions());
         if (!error.isEmpty()) return error;
+        if (applyWithNodeMaps) {
+            QHash<int, QVector<int>> maps;
+            for (const auto &original : initial.spatialSketch.entities) {
+                QVector<int> map(original.points.size(), -1);
+                const auto entity = std::find_if(p.entities.cbegin(), p.entities.cend(),
+                    [&](const SpatialCurve3D &current) { return current.id == original.id; });
+                if (entity != p.entities.cend()) {
+                    const auto origins = nodeOrigins.value(original.id);
+                    for (int now = 0; now < origins.size(); ++now)
+                        if (origins[now] >= 0 && origins[now] < map.size()) map[origins[now]] = now;
+                }
+                bool changed = false;
+                for (int old = 0; old < map.size(); ++old) changed = changed || map[old] != old;
+                if (changed) maps.insert(original.id, std::move(map));
+            }
+            return applyWithNodeMaps(definition, maps);
+        }
         return apply(definition);
     });
     stopBridgePick();
@@ -1382,112 +1429,262 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
 
 bool extractedCurveDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced,
     const ExtrusionObject &initial, const std::function<QString(const ExtrusionObject &)> &apply) {
-    ExtrusionObject definition=initial;
-    definition.operation=-1;definition.feature=BodyFeature::ExtractedCurve;definition.sketchIndex=-1;
-    auto &p=definition.curveExtraction;
-    if(replaced<0) p.view=viewport->curveTrimView();
+    ExtrusionObject definition = initial;
+    definition.operation = -1;
+    definition.feature = BodyFeature::ExtractedCurve;
+    definition.sketchIndex = -1;
+    auto &p = definition.curveExtraction;
+    if (replaced < 0) p.view = viewport->curveTrimView();
+
     FunctionDialogPanel dialog(window);
     dialog.setSizeIdentity(QStringLiteral("extracted-curve"), {QStringLiteral("extractedCurveDialog")});
-    if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);dialog.setObjectName(QStringLiteral("extractedCurveDialog"));dialog.setWindowTitle(title);dialog.setModal(false);
-    auto *form=dialog.createScrollableForm();
-    auto *sourceLabel=new QLabel(&dialog),*toolLabel=new QLabel(&dialog);
-    sourceLabel->setWordWrap(true);toolLabel->setWordWrap(true);
-    auto *sourceButton=new QPushButton(QStringLiteral("Scegli bordo o curva"),&dialog);
-    auto *toolButton=new QPushButton(QStringLiteral("Scegli segmento"),&dialog);
-    sourceButton->setObjectName(QStringLiteral("extractSourceButton"));toolButton->setObjectName(QStringLiteral("extractToolButton"));
-    sourceButton->setCheckable(true);toolButton->setCheckable(true);
-    auto *joinBox=new QCheckBox(QStringLiteral("Unisci piu' bordi adiacenti in una curva"),&dialog);
-    joinBox->setObjectName(QStringLiteral("extractJoinBox"));joinBox->setChecked(!p.sources.isEmpty());
-    auto *sourceList=new GeometryReferenceList(dialog, viewport, QStringLiteral("extractSources"));
-    auto *removeSource=new QPushButton(QStringLiteral("Rimuovi bordo selezionato"),&dialog);removeSource->setObjectName(QStringLiteral("extractRemoveSource"));
-    auto *trimBox=new QCheckBox(QStringLiteral("Taglia la curva"),&dialog);trimBox->setChecked(p.trimmed);
-    auto *modeBox=new QComboBox(&dialog);modeBox->addItems({QStringLiteral("Intersezione reale 3D"),QStringLiteral("Proiezione nella vista salvata")});modeBox->setCurrentIndex(p.projected?1:0);
-    auto *viewButton=new QPushButton(QStringLiteral("Usa vista corrente"),&dialog);
-    auto *sideBox=new QComboBox(&dialog);sideBox->addItems({QStringLiteral("Mantieni dall'inizio al taglio"),QStringLiteral("Mantieni dal taglio alla fine")});sideBox->setCurrentIndex(p.keepStart?0:1);
-    auto *cutBox=new QComboBox(&dialog);cutBox->setObjectName(QStringLiteral("extractCutBox"));
-    form->addRow(QStringLiteral("Sorgente:"),sourceLabel);form->addRow(sourceButton);
-    form->addRow(joinBox);form->addRow(sourceList);form->addRow(removeSource);
-    form->addRow(trimBox);form->addRow(QStringLiteral("Segmento:"),toolLabel);form->addRow(toolButton);
-    form->addRow(QStringLiteral("Metodo:"),modeBox);form->addRow(viewButton);
-    form->addRow(QStringLiteral("Intersezione:"),cutBox);form->addRow(QStringLiteral("Parte:"),sideBox);
-    form->addRow(wrappedNote(QStringLiteral("La curva resta legata alla sorgente e conserva la sua forma 3D. "
-        "Il segmento e la vista del taglio vengono conservati per la rigenerazione."),&dialog));
-    auto *status=new FunctionMessage(&dialog);form->addRow(status);
-    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);form->addRow(buttons);
-    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    auto scope=std::make_unique<PreviewScope>(viewport,dialog,form,replaced);
-    int picking=0;
-    const auto refresh=[&]{
-        sourceLabel->setText(p.source.kind<0 ? QStringLiteral("nessuna curva") : ForgeCad::geometryRefText(p.source,viewport->sketches(),viewport->extrusions()));
-        sourceList->setReferences(p.sources);
-        sourceList->setVisible(joinBox->isChecked());removeSource->setVisible(joinBox->isChecked());
-        sourceButton->setText(joinBox->isChecked()?QStringLiteral("Scegli o togli bordi adiacenti"):QStringLiteral("Scegli bordo o curva"));
-        toolLabel->setText(p.tool.kind<0 ? QStringLiteral("nessun segmento") : ForgeCad::geometryRefText(p.tool,viewport->sketches(),viewport->extrusions()));
-        sourceButton->setChecked(picking==1);toolButton->setChecked(picking==2);
-        for(QWidget *w:QList<QWidget*>{toolButton,toolLabel,modeBox,cutBox,sideBox})w->setEnabled(p.trimmed);
-        viewButton->setEnabled(p.trimmed && p.projected);
-        auto marks=p.sources.isEmpty()?QVector<GeometryRef>{p.source}:p.sources;if(p.trimmed)marks.append(p.tool);viewport->setReferenceMarks(marks);
-        if(p.source.kind<0 || (p.trimmed && p.tool.kind<0)){viewport->clearPreview();scope->label->setText(QStringLiteral("scegli i riferimenti"));return;}
-        scope->request(definition);
+    ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
+    dialog.setObjectName(QStringLiteral("extractedCurveDialog"));
+    dialog.setWindowTitle(title);
+    auto *form = dialog.createScrollableForm();
+    auto *sourceLabel = new QLabel(&dialog);
+    sourceLabel->setWordWrap(true);
+    auto *sourceButton = new QPushButton(QStringLiteral("Scegli bordo o curva"), &dialog);
+    sourceButton->setObjectName(QStringLiteral("extractSourceButton"));
+    sourceButton->setCheckable(true);
+    auto *joinBox = new QCheckBox(QStringLiteral("Unisci più bordi adiacenti in una curva"), &dialog);
+    joinBox->setObjectName(QStringLiteral("extractJoinBox"));
+    joinBox->setChecked(!p.sources.isEmpty());
+    auto *sourceList = new GeometryReferenceList(dialog, viewport, QStringLiteral("extractSources"));
+    auto *removeSource = new QPushButton(QStringLiteral("Rimuovi bordo selezionato"), &dialog);
+    removeSource->setObjectName(QStringLiteral("extractRemoveSource"));
+
+    auto *trimBox = new QCheckBox(QStringLiteral("Taglia la curva"), &dialog);
+    trimBox->setChecked(p.trimmed);
+    auto *toolButton = new QPushButton(QStringLiteral("Scegli o togli linee di taglio"), &dialog);
+    toolButton->setObjectName(QStringLiteral("extractToolButton"));
+    toolButton->setCheckable(true);
+    auto *toolList = new GeometryReferenceList(dialog, viewport, QStringLiteral("extractTools"));
+    auto *removeTool = new QPushButton(QStringLiteral("Rimuovi linea selezionata"), &dialog);
+    auto *modeBox = new QComboBox(&dialog);
+    modeBox->addItems({QStringLiteral("Intersezione reale 3D"), QStringLiteral("Proiezione nella vista salvata")});
+    modeBox->setCurrentIndex(p.projected ? 1 : 0);
+    auto *viewButton = new QPushButton(QStringLiteral("Usa vista corrente"), &dialog);
+    auto *sideBox = new QComboBox(&dialog);
+    sideBox->addItems({QStringLiteral("Mantieni dall’inizio al taglio"), QStringLiteral("Mantieni dal taglio alla fine")});
+    sideBox->setCurrentIndex(p.keepStart ? 0 : 1);
+    auto *cutBox = new QComboBox(&dialog);
+    cutBox->setObjectName(QStringLiteral("extractCutBox"));
+    auto *cutLabel = new QLabel(&dialog);
+
+    form->addRow(QStringLiteral("Sorgente:"), sourceLabel);
+    form->addRow(sourceButton);
+    form->addRow(joinBox);
+    form->addRow(sourceList);
+    form->addRow(removeSource);
+    form->addRow(trimBox);
+    form->addRow(QStringLiteral("Linee di taglio:"), toolList);
+    form->addRow(toolButton);
+    form->addRow(removeTool);
+    form->addRow(QStringLiteral("Metodo:"), modeBox);
+    form->addRow(viewButton);
+    form->addRow(cutLabel, cutBox);
+    form->addRow(QStringLiteral("Parte:"), sideBox);
+    auto *status = new FunctionMessage(&dialog);
+    form->addRow(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
+
+    enum class Pick { None, Source, Tool };
+    Pick picking = Pick::None;
+    QString trimError;
+    QVector<GeometryRef> tools;
+    if (p.tool.kind >= 0) tools.append(p.tool);
+    tools += p.additionalTools;
+    const auto owner = [&] { return replaced < 0 ? int(viewport->extrusions().size()) : replaced; };
+    const auto refreshPicker = [&] {
+        sourceButton->setChecked(picking == Pick::Source);
+        toolButton->setChecked(picking == Pick::Tool);
     };
-    const auto updateCuts=[&]{
-        QVector<double> cuts;QString reason;
-        if(p.trimmed && p.source.kind>=0 && p.tool.kind>=0)
-            ForgeCad::extractCurves3D(p,replaced<0?viewport->extrusions().size():replaced,viewport->sketches(),viewport->extrusions(),&reason,&cuts);
-        const QSignalBlocker blocked(cutBox);cutBox->clear();
-        int selected=-1;double best=2;
-        for(int k=0;k<cuts.size();++k){
-            cutBox->addItem(QStringLiteral("Taglio %1").arg(k+1),cuts[k]);
-            if(std::fabs(cuts[k]-p.cutHint)<best){best=std::fabs(cuts[k]-p.cutHint);selected=k;}
+    const auto stopPick = [&] {
+        viewport->cancelReferencePick();
+        picking = Pick::None;
+        refreshPicker();
+    };
+    const auto refresh = [&] {
+        sourceLabel->setText(p.source.kind < 0 ? QStringLiteral("nessuna curva")
+            : ForgeCad::geometryRefText(p.source, viewport->sketches(), viewport->extrusions()));
+        sourceList->setReferences(p.sources);
+        form->setRowVisible(sourceList, joinBox->isChecked());
+        form->setRowVisible(removeSource, joinBox->isChecked());
+        sourceButton->setText(joinBox->isChecked() ? QStringLiteral("Scegli o togli bordi adiacenti")
+                                                   : QStringLiteral("Scegli bordo o curva"));
+        toolList->setReferences(tools);
+        for (auto *widget : QList<QWidget *>{toolList, toolButton, removeTool, modeBox, cutBox, sideBox})
+            form->setRowVisible(widget, p.trimmed);
+        form->setRowVisible(viewButton, p.trimmed && p.projected);
+        form->setRowVisible(sideBox, p.trimmed && p.additionalTools.isEmpty());
+        const bool multiple = !p.additionalTools.isEmpty();
+        cutLabel->setText(multiple ? QStringLiteral("Tratto da conservare:") : QStringLiteral("Intersezione:"));
+        refreshPicker();
+
+        auto marks = p.sources.isEmpty() ? QVector<GeometryRef>{p.source} : p.sources;
+        if (p.trimmed) marks += tools;
+        viewport->setReferenceMarks(marks);
+        QVector<double> cuts;
+        QVector<ForgeCad::ForgeCurve> kept, discarded;
+        trimError.clear();
+        if (p.trimmed && p.source.kind >= 0 && !tools.isEmpty()) {
+            ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
+            kept = ForgeCad::extractCurves3D(p, owner(), viewport->sketches(), viewport->extrusions(),
+                                             &trimError, &cuts, &discarded);
         }
-        if(selected>=0){cutBox->setCurrentIndex(selected);p.cutHint=cuts[selected];}
+        viewport->setCurveTrimPreview(kept, discarded);
+        {
+            const QSignalBlocker blocked(cutBox);
+            cutBox->clear();
+            if (!cuts.isEmpty() && multiple) {
+                for (int i = 0; i <= cuts.size(); ++i) {
+                    const double lo = i == 0 ? 0.0 : cuts.at(i - 1);
+                    const double hi = i == cuts.size() ? 1.0 : cuts.at(i);
+                    const QString label = i == 0 ? QStringLiteral("Dall’inizio al taglio 1")
+                        : i == cuts.size() ? QStringLiteral("Dal taglio %1 alla fine").arg(i)
+                        : QStringLiteral("Tra i tagli %1 e %2").arg(i).arg(i + 1);
+                    cutBox->addItem(label, 0.5 * (lo + hi));
+                }
+                cutBox->setCurrentIndex(int(std::upper_bound(cuts.cbegin(), cuts.cend(), p.retainedHint) - cuts.cbegin()));
+            } else if (!cuts.isEmpty()) {
+                const auto nearest = std::min_element(cuts.cbegin(), cuts.cend(), [&](double a, double b) {
+                    return std::abs(a - p.cutHint) < std::abs(b - p.cutHint);
+                });
+                for (int i = 0; i < cuts.size(); ++i)
+                    cutBox->addItem(QStringLiteral("Taglio %1").arg(i + 1), cuts.at(i));
+                cutBox->setCurrentIndex(int(nearest - cuts.cbegin()));
+            }
+        }
+        cutBox->setEnabled(cutBox->count() > 0);
+        if (p.source.kind < 0 || (p.trimmed && tools.isEmpty())) {
+            viewport->clearPreview();
+            scope->label->setText(QStringLiteral("scegli i riferimenti"));
+        } else if (!trimError.isEmpty()) {
+            viewport->clearPreview();
+            scope->label->setText(trimError);
+        } else {
+            scope->request(definition);
+        }
+    };
+    const auto startPick = [&](Pick target) {
+        viewport->cancelReferencePick();
+        const int roles = target == Pick::Source ? ForgeCad::DatumRoleCurve | ForgeCad::DatumRoleLine
+                                                 : ForgeCad::DatumRoleLine;
+        const QString error = viewport->beginReferencePick(roles, replaced);
+        picking = error.isEmpty() ? target : Pick::None;
+        status->setText(error);
+        refreshPicker();
+    };
+    const auto toggle = [](QVector<GeometryRef> &refs, const GeometryRef &ref) {
+        const auto it = std::find_if(refs.begin(), refs.end(), [&](const GeometryRef &r) {
+            return r.kind == ref.kind && r.index == ref.index && r.element == ref.element
+                && r.point.subshape == ref.point.subshape;
+        });
+        if (it == refs.end()) refs.append(ref);
+        else refs.erase(it);
+    };
+    const auto updateTools = [&] {
+        p.tool = tools.value(0);
+        p.additionalTools = tools.mid(1);
         refresh();
     };
-    const auto startPick=[&](int target){
-        if(picking==target){viewport->cancelReferencePick();picking=0;refresh();return;}
-        const QString error=viewport->beginReferencePick(ForgeCad::DatumRoleCurve|ForgeCad::DatumRoleLine,replaced);
-        picking=error.isEmpty()?target:0;status->setText(error);refresh();
-    };
-    viewport->setReferencePickCallback([&](bool picked,GeometryRef ref){
-        if(!picked){picking=0;refresh();return;}
-        if(!picking)return;
-        std::vector<ForgeCad::Kernel::PathSegment> path;QString reason;
-        if(!ForgeCad::geometryRefPath(ref,replaced<0?viewport->extrusions().size():replaced,viewport->sketches(),viewport->extrusions(),path,&reason)){
-            status->setText(reason);return;
-        }
-        if(picking==1&&joinBox->isChecked()){
-            int existing=-1;
-            for(int i=0;i<p.sources.size();++i){const auto &r=p.sources[i];if(r.kind==ref.kind&&r.index==ref.index&&r.point.subshape==ref.point.subshape&&r.element.kind==ref.element.kind&&r.element.element==ref.element.element){existing=i;break;}}
-            if(existing>=0)p.sources.removeAt(existing);else p.sources.append(ref);
-            p.source=p.sources.isEmpty()?GeometryRef{}:p.sources.first();
-            status->clear();updateCuts();
-            const QString nextError=viewport->beginReferencePick(ForgeCad::DatumRoleCurve|ForgeCad::DatumRoleLine,replaced);
-            if(!nextError.isEmpty()){picking=0;status->setText(nextError);refresh();}
+    viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
+        const Pick target = picking;
+        if (!picked || target == Pick::None) {
+            stopPick();
             return;
         }
-        if(picking==1){p.source=ref;p.sources.clear();}else p.tool=ref;
-        viewport->cancelReferencePick();picking=0;status->clear();updateCuts();
+        std::vector<ForgeCad::Kernel::PathSegment> path;
+        QString reason;
+        if (!ForgeCad::geometryRefPath(ref, owner(), viewport->sketches(), viewport->extrusions(), path, &reason)) {
+            startPick(target);
+            status->setText(reason);
+            return;
+        }
+        stopPick();
+        status->clear();
+        if (target == Pick::Tool) {
+            toggle(tools, ref);
+            updateTools();
+            startPick(target);
+        } else if (joinBox->isChecked()) {
+            toggle(p.sources, ref);
+            p.source = p.sources.value(0);
+            refresh();
+            startPick(target);
+        } else {
+            p.source = ref;
+            p.sources.clear();
+            refresh();
+        }
     });
-    QObject::connect(joinBox,&QCheckBox::toggled,&dialog,[&](bool enabled){
-        if(enabled&&p.sources.isEmpty()&&p.source.kind>=0)p.sources.append(p.source);
-        if(!enabled){if(!p.sources.isEmpty())p.source=p.sources.first();p.sources.clear();}
-        updateCuts();
+    QObject::connect(joinBox, &QCheckBox::toggled, &dialog, [&](bool enabled) {
+        if (enabled && p.sources.isEmpty() && p.source.kind >= 0) p.sources.append(p.source);
+        if (!enabled) p.sources.clear();
+        refresh();
     });
-    QObject::connect(removeSource,&QPushButton::clicked,&dialog,[&]{const int row=sourceList->currentRow();if(row>=0&&row<p.sources.size())p.sources.removeAt(row);p.source=p.sources.isEmpty()?GeometryRef{}:p.sources.first();updateCuts();});
-    QObject::connect(sourceButton,&QPushButton::clicked,&dialog,[&]{startPick(1);});
-    QObject::connect(toolButton,&QPushButton::clicked,&dialog,[&]{startPick(2);});
-    QObject::connect(trimBox,&QCheckBox::toggled,&dialog,[&](bool value){p.trimmed=value;updateCuts();});
-    QObject::connect(modeBox,&QComboBox::currentIndexChanged,&dialog,[&](int index){p.projected=index==1;if(p.projected)p.view=viewport->curveTrimView();updateCuts();});
-    QObject::connect(viewButton,&QPushButton::clicked,&dialog,[&]{p.view=viewport->curveTrimView();updateCuts();});
-    QObject::connect(sideBox,&QComboBox::currentIndexChanged,&dialog,[&](int index){p.keepStart=index==0;refresh();});
-    QObject::connect(cutBox,&QComboBox::currentIndexChanged,&dialog,[&](int index){if(index>=0)p.cutHint=cutBox->itemData(index).toDouble();refresh();});
-    if(p.source.kind<0)QTimer::singleShot(0,&dialog,[&]{startPick(1);});
-    updateCuts();
-    const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&]{
-        if(p.source.kind<0)return QStringLiteral("Scegli il bordo o la curva sorgente.");
-        if(p.trimmed && p.tool.kind<0)return QStringLiteral("Scegli il segmento di taglio.");
+    QObject::connect(removeSource, &QPushButton::clicked, &dialog, [&] {
+        const int row = sourceList->currentRow();
+        if (row < 0 || row >= p.sources.size()) return;
+        p.sources.removeAt(row);
+        p.source = p.sources.value(0);
+        refresh();
+    });
+    QObject::connect(removeTool, &QPushButton::clicked, &dialog, [&] {
+        const int row = toolList->currentRow();
+        if (row < 0 || row >= tools.size()) return;
+        tools.removeAt(row);
+        updateTools();
+    });
+    QObject::connect(sourceButton, &QPushButton::clicked, &dialog, [&] {
+        if (picking == Pick::Source) stopPick();
+        else startPick(Pick::Source);
+    });
+    QObject::connect(toolButton, &QPushButton::clicked, &dialog, [&] {
+        if (picking == Pick::Tool) stopPick();
+        else startPick(Pick::Tool);
+    });
+    QObject::connect(trimBox, &QCheckBox::toggled, &dialog, [&](bool value) {
+        p.trimmed = value;
+        if (!value && picking == Pick::Tool) stopPick();
+        refresh();
+    });
+    QObject::connect(modeBox, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        p.projected = index == 1;
+        if (p.projected) p.view = viewport->curveTrimView();
+        refresh();
+    });
+    QObject::connect(viewButton, &QPushButton::clicked, &dialog, [&] {
+        p.view = viewport->curveTrimView();
+        refresh();
+    });
+    QObject::connect(sideBox, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        p.keepStart = index == 0;
+        refresh();
+    });
+    QObject::connect(cutBox, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
+        if (index < 0) return;
+        const double value = cutBox->itemData(index).toDouble();
+        if (p.additionalTools.isEmpty()) p.cutHint = value;
+        else p.retainedHint = value;
+        refresh();
+    });
+    if (p.source.kind < 0) QTimer::singleShot(0, &dialog, [&] { startPick(Pick::Source); });
+    refresh();
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
+        if (p.source.kind < 0) return QStringLiteral("Scegli il bordo o la curva sorgente.");
+        if (p.trimmed && tools.isEmpty()) return QStringLiteral("Scegli almeno una linea di taglio.");
+        if (!trimError.isEmpty()) return trimError;
         return apply(definition);
     });
-    viewport->cancelReferencePick();viewport->setReferencePickCallback(nullptr);viewport->setReferenceMarks({});scope.reset();
+    viewport->cancelReferencePick();
+    viewport->setReferencePickCallback(nullptr);
+    viewport->setReferenceMarks({});
+    viewport->setCurveTrimPreview({}, {});
+    scope.reset();
     return accepted;
 }

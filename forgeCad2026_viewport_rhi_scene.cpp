@@ -1,5 +1,8 @@
 #include "forgeCad2026_viewport_internal.h"
 #include "forgeCad2026_viewport_rhi.h"
+#ifdef FORGECAD_HAS_BGFX
+#include "cad_bgfx_viewport.h"
+#endif
 
 namespace {
 using ForgeCad::Gui::RhiViewportFrame;
@@ -123,12 +126,49 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
     RhiViewportFrame frame;
     frame.view = sceneModelViewMatrix();
     frame.viewProjection = sceneProjectionMatrix() * frame.view;
+#ifdef FORGECAD_HAS_BGFX
+    if ((renderMaterialsActive() || property("bgfxPathTraceScene").toBool())
+        && dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+        frame.renderCadScene = true;
+        frame.renderAssets = renderAssets_;
+        QHash<quint64, const ModelBody *> materials;
+        for (const auto &model : (renderMaterialDraft_.isEmpty() ? modelBodies_ : renderMaterialDraft_))
+            materials.insert(model.id, &model);
+        const auto linear = [](float channel) {
+            return channel <= .04045f ? channel / 12.92f : std::pow((channel + .055f) / 1.055f, 2.4f);
+        };
+        const auto lighting = sceneLighting(frame.view);
+        for (size_t i = 0; i < sceneLights_.size(); ++i) {
+            const auto &light = sceneLights_[i];
+            frame.lighting.positions[i] = lighting.positions[i];
+            frame.lighting.rectangles[i] = lighting.rectangles[i];
+            if (!light.enabled || light.intensity <= 0) continue;
+            frame.lighting.colors[i] = QVector4D(QVector3D(linear(light.color.redF()), linear(light.color.greenF()),
+                                                         linear(light.color.blueF())) * light.intensity, 1);
+        }
+        for (int index = 0; index < extrusions_.size(); ++index) {
+            const auto &body = extrusions_[index];
+            if (!isBodyVisibleInScene(index) || body.display.vertices.isEmpty()) continue;
+            const auto *model = materials.value(body.modelBodyId);
+            const RenderMaterial material = model ? model->renderMaterial : RenderMaterial{};
+            if (material.opacity <= 0.0) continue;
+            const QColor color = material.color.isValid() ? material.color
+                : model && model->meshColor.isValid() ? model->meshColor
+                : body.solid ? QColor(64, 166, 230) : QColor(51, 204, 242);
+            addFaces(frame, body.display, Pass::Faces, {1, 1, 1, 1}, false, Material::RenderSurface);
+            frame.renderMaterials.append({{linear(color.redF()), linear(color.greenF()), linear(color.blueF())},
+                float(material.metallic), float(material.roughness), float(material.opacity), body.solid});
+        }
+        return frame;
+    }
+#endif
     const auto lighting = sceneLighting(frame.view);
     frame.lighting.zebraDirectionFrequency = {std::cos(zebraAngle_), std::sin(zebraAngle_), zebraFrequency_, 0.0f};
     frame.lighting.ambient = lighting.ambient;
     frame.lighting.specularShininess = QVector4D(lighting.specular.toVector3D(), lighting.shininess);
     for (size_t i = 0; i < frame.lighting.positions.size(); ++i) {
         frame.lighting.positions[i] = lighting.positions[i];
+        frame.lighting.rectangles[i] = lighting.rectangles[i];
         if (lighting.enabled[i]) frame.lighting.colors[i] = lighting.colors[i];
     }
     if (section_.enabled)
@@ -196,6 +236,19 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
     const bool translucent = sketchMode_ && sketchBodyOpacity_ < 0.999;
     const bool clip = section_.enabled;
     const Pass edgePass = hiddenEdgesVisible_ ? Pass::Overlay : Pass::Edges;
+#ifdef FORGECAD_HAS_BGFX
+    const bool wideExtractedCurves = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_) != nullptr;
+#else
+    constexpr bool wideExtractedCurves = false;
+#endif
+    // bgfx disegna i tratti larghi dopo gli schizzi. Fuori dallo schizzo
+    // il test di profondità continua a nasconderli dietro le superfici.
+    const Pass extractedPass = sketchMode_ || hiddenEdgesVisible_ ? Pass::PickHighlight : Pass::AnalysisBorders;
+    const auto addExtractedEdges = [&](const BodyDisplay &display, const QVector4D &color, float width) {
+        const float halfWidth = 0.5f * width * float(pickTolerance(1.0));
+        for (const auto &polyline : display.edges)
+            addWideEdge(frame, polyline, extractedPass, color, halfWidth, clip);
+    };
     const auto addBody = [&](const BodyDisplay &display, const QColor &faceColor,
                              const QColor &edgeColor, bool showEdges, bool forceFaces = false,
                              Material material = Material::Standard) {
@@ -241,6 +294,10 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         const bool curve = ForgeCad::isCurveBody(body);
         const QColor stroke = selected ? kSelectionColor : hovered ? kHoverColor
             : curve ? QColor(255, 176, 74) : edgeColor;
+        if (wideExtractedCurves && body.feature == BodyFeature::ExtractedCurve) {
+            addExtractedEdges(body.display, rgba(stroke), selected || hovered ? 5.0f : 3.5f);
+            continue;
+        }
         const auto color = frameMeshColor(index);
         const bool analyzing = index == shapeAnalysisBody_ && shapeAnalysisMode_ >= 0;
         const bool faceOnly = analyzing && shapeAnalysisFace_ >= 0;
@@ -306,7 +363,11 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                 if (style.nearestSurface) addFaces(frame, display, Pass::PreviewDepth, color, clip);
                 addFaces(frame, display, facePass, color, clip);
             }
-            addPolylines(frame, display.edges, linePass, {1.0f, 0.88f, 0.62f, 1.0f}, clip);
+            const QVector4D stroke(1.0f, 0.88f, 0.62f, 1.0f);
+            if (wideExtractedCurves && preview_.definition.feature == BodyFeature::ExtractedCurve)
+                addExtractedEdges(display, stroke, 3.5f);
+            else
+                addPolylines(frame, display.edges, linePass, stroke, clip);
             if (style.transparent)
                 addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip);
         };

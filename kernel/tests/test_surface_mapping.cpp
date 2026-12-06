@@ -709,6 +709,15 @@ void checkContinuousSplineSupportTrims() {
         require(joined.isSheet() && joined.faces().size() == 1 && checkBody(joined, {true, true}).empty(),
                 "wrap valido con due rappresentazioni della giunzione");
     };
+    const auto scaled = [&](bool left, double scale, double shift) {
+        const double a = scale * (1. + 0x1p-51);
+        return panel(left, std::make_shared<BSplineCurve<3>>(2,
+            std::vector<double>{0.,0.,0.,1.,1.,1.}, std::vector<Vec3>{bottom,{.25+shift,0.,0.},top},
+            std::vector<double>{a,3.*a,a}));
+    };
+    // 6*a*a is not representable in binary64, even though the weights
+    // are exactly proportional and the support curves coincide.
+    checkSeam(scaled(true,1.,0.), scaled(false,2.,0.), scaled(false,2.,.0625), Vec3(.2109375,0.,0.));
     const Vec3 rationalGap(.140625, 0., 0.);
     checkSeam(original, refined(0.), refined(.0625), rationalGap);
     checkSeam(original, refined(0., 2., 6.), refined(.0625, 2., 6.), rationalGap);
@@ -860,7 +869,7 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
 }
 
 
-enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection, MultipleSectionCrossings, InteriorPoleSection, RationalSection };
+enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection, MultipleSectionCrossings, InteriorPoleSection, RationalSection, StationarySection, StationaryDegreeLoss, StationaryDoubleDegreeLoss, StationaryZeroWitness, StationaryAffineGcd, StationaryQuartile, ElevatedStationarySection };
 
 void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot, int unrelatedCount = 0,
                                   TrimSeamCrowd crowd = TrimSeamCrowd::Disjoint) {
@@ -930,10 +939,26 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
     for (int i = 0; i < unrelatedCount; ++i) {
         if (crowd == TrimSeamCrowd::ProjectiveParameters || crowd == TrimSeamCrowd::ReturningProjection ||
             crowd == TrimSeamCrowd::MultipleSectionCrossings || crowd == TrimSeamCrowd::InteriorPoleSection ||
-            crowd == TrimSeamCrowd::RationalSection) {
+            crowd == TrimSeamCrowd::RationalSection || crowd == TrimSeamCrowd::StationarySection ||
+            crowd == TrimSeamCrowd::StationaryDegreeLoss || crowd == TrimSeamCrowd::StationaryDoubleDegreeLoss ||
+            crowd == TrimSeamCrowd::StationaryZeroWitness || crowd == TrimSeamCrowd::StationaryAffineGcd ||
+            crowd == TrimSeamCrowd::StationaryQuartile || crowd == TrimSeamCrowd::ElevatedStationarySection) {
             const bool returning = crowd == TrimSeamCrowd::ReturningProjection;
             const bool left = i % 2 == 0;
-            const Vec2 bottom(5., -1.), top(5., 1.);
+            const bool zeroWitness = crowd == TrimSeamCrowd::StationaryZeroWitness;
+            const bool affineGcd = crowd == TrimSeamCrowd::StationaryAffineGcd;
+            const bool doubleDegreeLoss = crowd == TrimSeamCrowd::StationaryDoubleDegreeLoss || zeroWitness;
+            const bool degreeLoss = crowd == TrimSeamCrowd::StationaryDegreeLoss || doubleDegreeLoss || affineGcd;
+            const bool quartile = crowd == TrimSeamCrowd::StationaryQuartile;
+            const bool elevated = crowd == TrimSeamCrowd::ElevatedStationarySection;
+            const bool stationary = crowd == TrimSeamCrowd::StationarySection || degreeLoss || elevated;
+            const double centerX = degreeLoss ? 3. : 5.;
+            constexpr double modulus = 1000003.;
+            const double xScale = degreeLoss ? std::ldexp(modulus, -20) : 1.;
+            const double endpointX = stationary ? centerX + 90. * xScale / 512. : centerX;
+            const double yScale = doubleDegreeLoss ? xScale : 1.;
+            const double endpointY = stationary ? 720. * yScale / 1024. : 1.;
+            Vec2 bottom(endpointX, -endpointY), top(endpointX, endpointY);
             const double transverse = 5.125 + std::ldexp(double(unrelatedCount - i), -40);
             std::vector<Vec2> poles{bottom, {5., returning ? -1.25 : -.75}, {5., -.5}, {5., -.25},
                 {transverse, 0.}, {5., .25}, {5., .5}, {5., returning ? 1.25 : .75}, top};
@@ -960,9 +985,86 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
             } else if (rational && !multipleCrossings) {
                 weights[1] = weights[7] = .5;
             }
+            if (stationary) {
+                // Both homogeneous coordinates have stationary derivatives
+                // at t=1/2. The perturbation is proportional to
+                // t^4 (1-t)^4 (4t-1)(4t-3), preserving the endpoint
+                // three-jets and both quarter points.
+                const std::array<int, 11> perturbation{0, 0, 0, 0, 18, -50, 18, 0, 0, 0, 0};
+                const double change = std::ldexp(double(unrelatedCount - i), -44);
+                const double xChange = degreeLoss ? change * std::ldexp(modulus, -8) : change;
+                // This odd adjustment preserves stationarity and clears
+                // the three perturbed Y controls, keeping the small scaled
+                // perturbations exact. Both Y endpoints and the midpoint
+                // are now multiples of the first prime in dyadic units.
+                const std::array<int, 11> yCorrection{0, 0, 0, 42, -48, 0, 48, -42, 0, 0, 0};
+                // The extra abscissa term is proportional to t^4 (1-t)^4 (2t-1)^2.
+                // At the midpoint and endpoints it vanishes. The endpoint
+                // X residual thus loses its leading term modulo the prime,
+                // while this extra term keeps surviving interior coefficients.
+                const std::array<int, 11> commonX{0, 0, 0, 0, 6, -10, 6, 0, 0, 0, 0};
+                poles.resize(11);
+                weights.assign(11, 1.);
+                if (rational && !elevated) weights[1] = weights[9] = .5;
+                for (int j = 0; j <= 10; ++j) {
+                    const int k = 2 * j - 10;
+                    const double offset = degreeLoss ? std::ldexp(double(commonX[j]), -10) : 0.;
+                    const double x = (k * k - 10) * xScale / 512. + perturbation[j] * xChange + offset;
+                    const int yBase = k * k * k - 28 * k + ((doubleDegreeLoss || affineGcd) ? yCorrection[j] : 0);
+                    const double y = affineGcd ? yBase / 1024. - perturbation[j] * change * xScale
+                                               : (yBase / 1024. - perturbation[j] * change) * yScale;
+                    poles[j] = {centerX + x / weights[j], y / weights[j]};
+                }
+                if (!rational || elevated) weights.clear();
+                else if (zeroWitness)
+                    for (auto &weight : weights) weight *= modulus;
+            }
+            if (quartile) {
+                // In q=4t-1 the two base coordinates are proportional
+                // to q squared and cubed. The perturbation preserves both
+                // endpoint three-jets, the samples at 1/2 and 3/4, and
+                // stationarity at 1/4. The rational denominator also has
+                // zero derivative there.
+                const std::array<int, 12> xBase{55, 15, -9, -17, -9, 15, 55, 111, 183, 271, 375, 495};
+                const std::array<int, 12> yBase{-165, 15, 51, 7, -53, -65, 35, 311, 827, 1647, 2835, 4455};
+                const std::array<int, 12> perturbation{0, 0, 0, 0, 273, -485, 365, -105, 0, 0, 0, 0};
+                const double change = std::ldexp(double(unrelatedCount - i), -44);
+                poles.resize(xBase.size());
+                weights.assign(poles.size(), 1.);
+                if (rational) {
+                    weights[0] = weights[1] = .5;
+                    weights[2] = 2.;
+                }
+                for (std::size_t j = 0; j < poles.size(); ++j) {
+                    const double offset = perturbation[j] * change;
+                    poles[j] = {centerX + (xBase[j] / 1024. - offset) / weights[j],
+                                (yBase[j] / 4096. + offset) / weights[j]};
+                }
+                if (!rational) weights.clear();
+            }
+            if (elevated) {
+                // Exact degree elevation with the common divisor omitted.
+                // The resulting affine scaling about the center preserves
+                // the near contact and keeps every control dyadic.
+                const Vec2 center(centerX, 0.);
+                const auto count = poles.size();
+                std::vector<Vec2> raised(count + 1);
+                raised.front() = center + double(count) * (poles.front() - center);
+                raised.back() = center + double(count) * (poles.back() - center);
+                for (std::size_t j = 1; j < count; ++j)
+                    raised[j] = center + double(count - j) * (poles[j] - center) +
+                                double(j) * (poles[j - 1] - center);
+                poles = std::move(raised);
+            }
+            if (quartile || elevated) {
+                bottom = poles.front();
+                top = poles.back();
+            }
             if (!left) {
-                for (std::size_t j = 0; j < weights.size(); ++j)
-                    weights[j] = std::ldexp(weights[j], (degree == 12 && rational ? -1 : 1) * int(j));
+                if (!stationary && !quartile) {
+                    for (std::size_t j = 0; j < weights.size(); ++j)
+                        weights[j] = std::ldexp(weights[j], (degree == 12 && rational ? -1 : 1) * int(j));
+                }
                 std::reverse(poles.begin(), poles.end());
                 std::reverse(weights.begin(), weights.end());
             }
@@ -978,8 +1080,9 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
                         arc->point(.75)[axis] < -.2 && arc->point(1.)[axis] > 0.,
                         "la sezione mediana attraversa la spline almeno tre volte");
             }
-            const double side = left ? 4. : 6., height = returning ? 1.5 : 1.;
-            const Vec2 low(side, -height), high(side, height), foot(5., -height), cap(5., height);
+            const double side = centerX + (left ? -1. : 1.) * (elevated ? 3. : 1.);
+            const double lowY = returning ? -1.5 : bottom.y(), highY = returning ? 1.5 : top.y();
+            const Vec2 low(side, lowY), high(side, highY), foot(bottom.x(), lowY), cap(top.x(), highY);
             ProfileRegion profile;
             auto &segments = profile.outer.segments;
             const auto addLine = [&](Vec2 a, Vec2 b) { segments.push_back(line(transform(a), transform(b))); };
@@ -1171,6 +1274,13 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
               crowd == TrimSeamCrowd::MultipleSectionCrossings ? " appoggi con piu attraversamenti della sezione" :
               crowd == TrimSeamCrowd::InteriorPoleSection ? " appoggi con polo proiettato interno variato" :
               crowd == TrimSeamCrowd::RationalSection ? " appoggi con proiezione razionale non proiettiva" :
+              crowd == TrimSeamCrowd::StationarySection ? " appoggi con derivate omogenee stazionarie" :
+              crowd == TrimSeamCrowd::StationaryDegreeLoss ? " appoggi con perdita di grado modulo il primo" :
+              crowd == TrimSeamCrowd::StationaryZeroWitness ? " appoggi con peso del testimone nullo modulo il primo" :
+              crowd == TrimSeamCrowd::StationaryAffineGcd ? " appoggi con fattore affine spurio al primo" :
+              crowd == TrimSeamCrowd::StationaryDoubleDegreeLoss ? " appoggi con perdita di grado in entrambi i residui" :
+              crowd == TrimSeamCrowd::StationaryQuartile ? " appoggi stazionari al primo quartile" :
+              crowd == TrimSeamCrowd::ElevatedStationarySection ? " appoggi stazionari con grado elevato" :
               crowd == TrimSeamCrowd::DifferentRationalBases ? " appoggi con basi razionali diverse" :
               crowd == TrimSeamCrowd::ThreeCommonSamples ? " appoggi con tre punti in comune" :
               crowd == TrimSeamCrowd::CommonMidpoint ? " appoggi con punto a metà comune" :
@@ -2983,6 +3093,26 @@ int main(){try{
     checkHighDegreePlanarTrimSeam(11, false, true, 32, TrimSeamCrowd::RationalSection);
     checkHighDegreePlanarTrimSeam(12, true, false, 34, TrimSeamCrowd::RationalSection);
     checkHighDegreePlanarTrimSeam(12, false, true, 35, TrimSeamCrowd::RationalSection);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::StationarySection);
+    checkHighDegreePlanarTrimSeam(10, true, false, 30, TrimSeamCrowd::StationarySection);
+    checkHighDegreePlanarTrimSeam(11, false, true, 28, TrimSeamCrowd::StationarySection);
+    checkHighDegreePlanarTrimSeam(12, true, false, 30, TrimSeamCrowd::StationarySection);
+    checkHighDegreePlanarTrimSeam(12, false, true, 30, TrimSeamCrowd::StationarySection);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::StationaryDegreeLoss);
+    checkHighDegreePlanarTrimSeam(12, true, false, 30, TrimSeamCrowd::StationaryDegreeLoss);
+    checkHighDegreePlanarTrimSeam(12, false, true, 30, TrimSeamCrowd::StationaryDegreeLoss);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::StationaryDoubleDegreeLoss);
+    checkHighDegreePlanarTrimSeam(12, true, false, 30, TrimSeamCrowd::StationaryDoubleDegreeLoss);
+    checkHighDegreePlanarTrimSeam(12, false, true, 30, TrimSeamCrowd::StationaryDoubleDegreeLoss);
+    checkHighDegreePlanarTrimSeam(12, true, false, 30, TrimSeamCrowd::StationaryZeroWitness);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::StationaryAffineGcd);
+    checkHighDegreePlanarTrimSeam(12, true, false, 30, TrimSeamCrowd::StationaryAffineGcd);
+    checkHighDegreePlanarTrimSeam(12, false, true, 30, TrimSeamCrowd::StationaryAffineGcd);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::StationaryQuartile);
+    checkHighDegreePlanarTrimSeam(12, true, false, 28, TrimSeamCrowd::StationaryQuartile);
+    checkHighDegreePlanarTrimSeam(12, false, true, 28, TrimSeamCrowd::StationaryQuartile);
+    checkHighDegreePlanarTrimSeam(9, false, false, 28, TrimSeamCrowd::ElevatedStationarySection);
+    checkHighDegreePlanarTrimSeam(12, true, false, 28, TrimSeamCrowd::ElevatedStationarySection);
     checkContinuousPartialSplineSeam();
     checkContinuousReentrantSplineSeam();
     checkContinuousSplineOpeningCoverage();

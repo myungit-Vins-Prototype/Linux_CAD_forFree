@@ -166,13 +166,19 @@
         require(restored.sketches[0].geometricConstraints.size()==12 && analyzeSketch(restored.sketches[0]).degreesOfFreedom==5,"ellisse: tutti i vincoli dei quattro estremi persistono, legacy libera");
         for(int i=0;i<12;++i)require(restored.sketches[0].geometricConstraints[i].first==ConstraintRef{1,0,i/3}
             && constraintError(restored.sketches[0],restored.sketches[0].geometricConstraints[i])<1e-7,"ellisse: riferimenti dei quattro estremi preservati");
-        QByteArray data;require(encodeDocument(state,data,false).isEmpty() && qFromBigEndian<quint16>(data.constData()+4)==70,"ellisse: nuovo formato nativo 70");
+        QByteArray data;
+        require(encodeDocument(state,data,false).isEmpty() && qFromBigEndian<quint16>(data.constData()+4)==kDocumentFormatVersion,
+                "ellisse: salvataggio nel formato nativo corrente");
         QByteArray historicalHash="immutato";
         require(!encodeDocumentDefinition66ForHash(state,historicalHash).isEmpty() && historicalHash=="immutato","ellisse: hash formato 66 rifiuta la nuova semantica senza alterare il risultato");
-        auto oldHeader=data;qToBigEndian<quint16>(69,oldHeader.data()+4);const auto identity=restored.version.documentId;
+        QByteArray oldHeader;
+        require(encodeDocumentDefinition70ForHash(state,oldHeader).isEmpty()
+                && qFromBigEndian<quint16>(oldHeader.constData()+4)==70,"ellisse: fixture formato 70");
+        qToBigEndian<quint16>(69,oldHeader.data()+4);const auto identity=restored.version.documentId;
         require(!decodeDocument(oldHeader,restored).isEmpty() && restored.version.documentId==identity,"ellisse: enum nuova rifiutata in formato precedente senza mutare il documento");
-        state.sketches[0].curves={legacy};state.sketches[0].geometricConstraints.clear();require(encodeDocument(state,data,false).isEmpty(),"ellisse: fixture legacy");
-        qToBigEndian<quint16>(69,data.data()+4);require(decodeDocument(data,restored).isEmpty()
+        state.sketches[0].curves={legacy};state.sketches[0].geometricConstraints.clear();
+        require(encodeDocumentDefinition69ForHash(state,data).isEmpty(),"ellisse: fixture formato 69");
+        require(decodeDocument(data,restored).isEmpty()
             && restored.sketches[0].curves[0].controlPoints==legacy.controlPoints,"ellisse: lettura formato 69 conserva il centro storico");
         for(double accuracy:{Kernel::kLinearResolution,1e-8}) {
             DocumentState historical;historical.calculationAccuracy=accuracy;

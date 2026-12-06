@@ -200,7 +200,7 @@ static void surfaceTools() {
             QElapsedTimer duringDrag;duringDrag.start();
             while(duringDrag.elapsed()<120)QApplication::processEvents();
             require(view.preview_.generation==dragGeneration,"nessuna ricostruzione dell'anteprima durante il trascinamento");
-            require(!dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->isEnabled(),"conferma sospesa durante il trascinamento");
+            require(!dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->isEnabled(),"conferma sospesa durante il trascinamento");
             QMouseEvent release(QEvent::MouseButtonRelease, start + QPointF(14, 5), start + QPointF(14, 5), Qt::LeftButton, Qt::NoButton,
                                 Qt::NoModifier);
             QApplication::sendEvent(&view, &release);
@@ -254,16 +254,16 @@ static void surfaceTools() {
             table->model()->setData(table->model()->index(row,5),"0");
             QElapsedTimer validation;
             validation.start();
-            while (validation.elapsed() < 2000 && dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->isEnabled())
+            while (validation.elapsed() < 2000 && dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->isEnabled())
                 QApplication::processEvents();
-            require(!dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->isEnabled(),
+            require(!dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->isEnabled(),
                     "peso zero disabilita conferma");
             table->model()->setData(table->model()->index(row,5),QLocale().toString(1.4));
             validation.restart();
-            while (validation.elapsed() < 2000 && !dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->isEnabled())
+            while (validation.elapsed() < 2000 && !dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->isEnabled())
                 QApplication::processEvents();
             dialog->grab().save(qa + "/poli-pesi.png");
-            dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->click();
+            dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
         } catch (...) {
             failure = std::current_exception();
             if (dialog)
@@ -282,7 +282,7 @@ static void surfaceTools() {
     require(writeBodyBinary(*view.extrusions_[5].forgeBody) == changed, "anteprima sola non modifica modello");
     QTimer::singleShot(0, &window, [&] {
         auto *dialog = window.findChild<QDialog *>("surfaceToolDialog");
-        dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Cancel)->click();
+        dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Cancel)->click();
     });
     require(!surfaceToolDialog(&window, &view, "Annulla poli", 5, view.extrusions_[5],
                                [&](const ExtrusionObject &) {
@@ -298,7 +298,7 @@ static void surfaceTools() {
             auto *u = dialog->findChild<QListWidget *>("surfaceNetworkU"), *v = dialog->findChild<QListWidget *>("surfaceNetworkV");
             require(u && v && u->count() == 3 && v->count() == 3, "famiglie mostrate in ordine");
             dialog->grab().save(qa + "/rete-curve.png");
-            dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->click();
+            dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
         } catch (...) {
             failure = std::current_exception();
             if (dialog)
@@ -325,7 +325,7 @@ static void surfaceTools() {
             require(dialog->findChild<QListWidget *>("surfaceToolTargets")->count() == 0, "secondo clic toglie il target salvato");
             callback(true, view.extrusions_[4].extentRef);
             dialog->grab().save(qa + "/estendi-riferimento.png");
-            dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok)->click();
+            dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
         } catch (...) {
             failure = std::current_exception();
             if (dialog)
@@ -349,7 +349,7 @@ static void surfaceTools() {
             auto *list = dialog->findChild<QListWidget *>("surfaceToolEdge");
             auto *targetBox = dialog->findChild<QComboBox *>("surfaceToolTarget");
             auto *targetPick = dialog->findChild<QPushButton *>("surfaceToolPickTarget");
-            auto *ok = dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+            auto *ok = dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
             require(list->count() == 0 && targetBox->currentIndex() == -1, "nuovo flusso vuoto anche con definizione precompilata");
             require(!ok->isEnabled() && !targetPick->isEnabled(), "target e conferma attendono il bordo");
             require(view.referencePicking() && view.refPickRoles_ == (DatumRoleCurve | DatumRoleLine), "picking bordo attivo automaticamente");
@@ -575,7 +575,7 @@ static void surfacePolesLargeGrid(const QString &path = {}, bool gl = false) {
                 require(window.grab().save("/tmp/forgecad-poles-large-qa/window.png"),"cattura pannello e griglia");
                 require(view.grabFramebuffer().save("/tmp/forgecad-poles-large-qa/cage.png"),"cattura OpenGL gabbia");
             }
-            auto *buttons=dialog->findChild<QDialogButtonBox *>("surfaceToolButtons");
+            auto *buttons=dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
             QElapsedTimer validation;validation.start();
             while(!buttons->button(QDialogButtonBox::Ok)->isEnabled() && validation.elapsed()<3000) QApplication::processEvents();
             require(buttons->button(QDialogButtonBox::Ok)->isEnabled(),"modifica grande valida abilita conferma");
@@ -621,7 +621,7 @@ static void surfacePolesRefitControls(CadViewport &view,QMainWindow &window,int 
             auto *limit=dialog->findChild<QDoubleSpinBox *>("surfacePolesRefitTolerance");
             auto *apply=dialog->findChild<QPushButton *>("surfacePolesRefitApply");
             auto *table=dialog->findChild<QTableView *>("surfacePolesTable");
-            auto *ok=dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+            auto *ok=dialog->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
             require(enabled&&u&&v&&limit&&apply&&table,"controlli U/V e scostamento disponibili");
             enabled->setChecked(true);u->setValue(nu);v->setValue(nv);
             require(!ok->isEnabled(),"nuovi conteggi attendono ricostruzione");

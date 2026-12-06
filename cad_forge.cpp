@@ -151,7 +151,7 @@ static std::vector<ProfileSegment> sketchSegmentsWithSources(const SketchObject 
         if (distance(a, b) > confusion) {
             auto piece = lineSegment(a, b); piece.source = int(result.size());
             result.push_back(std::move(piece));
-            if (keys) keys->push_back("L" + std::to_string(index));
+            if (keys) keys->push_back("L" + std::to_string(sketch.segmentSources.id(index)));
         }
     }
     for (int index = 0; index < sketch.curves.size(); ++index) {
@@ -160,7 +160,7 @@ static std::vector<ProfileSegment> sketchSegmentsWithSources(const SketchObject 
         int part = 0;
         for (ProfileSegment &piece : curveGeometry(curve)) {
             piece.source = int(result.size()); result.push_back(std::move(piece));
-            if (keys) keys->push_back("C" + std::to_string(index) + "." + std::to_string(part));
+            if (keys) keys->push_back("C" + std::to_string(sketch.curveSources.id(index)) + "." + std::to_string(part));
             ++part;
         }
     }
@@ -1841,6 +1841,40 @@ QVector<int> loftGuideSequence(const ExtrusionObject &d) {
     return order;
 }
 
+bool resolveLoftGuideProfileNormal(const ExtrusionObject &d, int guide, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies, Vec3 &normal, QString *error) {
+    const auto control = d.loftGuideCrossConditions.value(guide);
+    if (control.mode != 1) return false;
+    if (!control.references.isEmpty()) {
+        ResolvedRef plane;
+        QString reason;
+        if (control.references.size() != 1
+            || !resolveGeometryRef(control.references.front(), owner, sketches, bodies, plane, &reason) || !plane.hasPlane) {
+            setError(error, QStringLiteral("Il riferimento deve essere un piano valido. %1").arg(reason).trimmed());
+            return false;
+        }
+        normal = plane.direction;
+        return true;
+    }
+    const int partial = guide - d.loftGuides.size();
+    int sketch = -1;
+    if (guide >= 0 && partial < 0) sketch = d.loftGuides.at(guide);
+    else if (partial >= 0 && partial < d.loftGuidePaths.size()) sketch = d.loftGuidePaths.at(partial).sketch;
+    else if (partial >= d.loftGuidePaths.size()) {
+        const auto ref = d.loftEdgeGuides.value(partial - d.loftGuidePaths.size());
+        if (ref.kind == 7) sketch = ref.index;
+    }
+    if (sketch < 0 || sketch >= sketches.size()) {
+        setError(error, QStringLiteral("Scegli il piano del profilo per la curva 3D."));
+        return false;
+    }
+    Frame3 frame;
+    double height;
+    forgeSketchFrame(sketches.at(sketch), 0.0, frame, height);
+    normal = frame.zDir();
+    return true;
+}
+
 ForgeBody forgeReferencedLoft(const ExtrusionObject &d, int owner, const QVector<SketchObject> &sketches,
                               const QVector<ExtrusionObject> &bodies, QString *error) {
     try {
@@ -1882,27 +1916,11 @@ ForgeBody forgeReferencedLoft(const ExtrusionObject &d, int owner, const QVector
         const auto control = d.loftGuideCrossConditions.value(index);
         condition.crossMode = control.mode; condition.reverse = control.reverse;
         if (control.mode == 1) {
-            if (control.references.isEmpty()) {
-                int sketch = index < d.loftGuides.size() ? d.loftGuides[index]
-                    : index < d.loftGuides.size() + d.loftGuidePaths.size() ? d.loftGuidePaths[index - d.loftGuides.size()].sketch : -1;
-                if (sketch < 0 && index >= d.loftGuides.size() + d.loftGuidePaths.size()) {
-                    const auto &ref = d.loftEdgeGuides[index - d.loftGuides.size() - d.loftGuidePaths.size()];
-                    if (ref.kind == 7) sketch = ref.index;
-                }
-                const auto *source = getSketch(sketch);
-                if (!source) {
-                    setError(error, QStringLiteral("Guida %1: scegli il piano del profilo per la curva 3D. [[loft-guide=%2]]")
-                        .arg(conditionOrder.indexOf(index) + 1).arg(conditionOrder.indexOf(index))); return nullptr;
-                }
-                Frame3 frame; double height; forgeSketchFrame(*source, 0.0, frame, height);
-                condition.profileNormal = frame.zDir();
-            } else {
-                ResolvedRef plane; QString reason;
-                if (control.references.size() != 1 || !resolveGeometryRef(control.references.front(), owner, sketches, bodies, plane, &reason) || !plane.hasPlane) {
-                    setError(error, QStringLiteral("Guida %1: il riferimento deve essere un piano valido. %2")
-                        .arg(conditionOrder.indexOf(index) + 1).arg(reason)); return nullptr;
-                }
-                condition.profileNormal = plane.direction;
+            QString reason;
+            if (!resolveLoftGuideProfileNormal(d, index, owner, sketches, bodies, condition.profileNormal, &reason)) {
+                const int position = conditionOrder.indexOf(index);
+                setError(error, QStringLiteral("Guida %1: %2 [[loft-guide=%3]]").arg(position + 1).arg(reason).arg(position));
+                return nullptr;
             }
         } else if (control.mode == 2) {
             QVector<QPair<ForgeBody, EdgePoint>> contacts;

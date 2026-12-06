@@ -3,6 +3,7 @@
 #include "cad_features.h"
 #include "cad_forge.h"
 #include <QRegularExpression>
+#include <algorithm>
 
 namespace ForgeCad {
 namespace {
@@ -75,5 +76,26 @@ QVector<LoftDiagnosticPath> loftDiagnosticPaths(LoftFailure failure,const Extrus
         append(false,sectionLabel(failure.section,d,sketches,bodies),d.loftSections.isEmpty()
             ?wholeSketch(d.loftSketches[failure.section]):d.loftSections[failure.section]);
     return result;
+}
+
+std::optional<QPair<QVector3D, QVector3D>> loftGuideNormalArrow(const ExtrusionObject &d, int guide, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies) {
+    if (d.loftRuled) return std::nullopt;
+    const int source = guideSource(guide, d);
+    Kernel::Vec3 normal;
+    if (!resolveLoftGuideProfileNormal(d, source, owner, sketches, bodies, normal)) return std::nullopt;
+    const auto paths = loftDiagnosticPaths({guide, -1}, d, owner, sketches, bodies);
+    if (paths.isEmpty() || paths.front().path.empty()) return std::nullopt;
+    const auto &path = paths.front().path;
+    const auto piece = std::max_element(path.begin(), path.end(), [](const auto &a, const auto &b) {
+        const auto chord = [](const auto &s) {
+            return Kernel::distance(s.curve->point(s.range.lo), s.curve->point(s.range.hi));
+        };
+        return chord(a) < chord(b);
+    });
+    const auto origin = piece->curve->point(0.5 * (piece->range.lo + piece->range.hi));
+    if (d.loftGuideCrossConditions.at(source).reverse) normal = -normal;
+    const auto vector = [](const Kernel::Vec3 &v) { return QVector3D(float(v.x()), float(v.y()), float(v.z())); };
+    return QPair<QVector3D, QVector3D>{vector(origin), vector(normal)};
 }
 }
