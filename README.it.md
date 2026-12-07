@@ -331,11 +331,23 @@ CMake. L’opzione `-DFORGECAD_ENABLE_OIDN=OFF` esclude la libreria dalla build.
 Con bgfx/Metal, Open Image Denoise 2.2 o successivo e una GPU Apple
 supportata, puoi selezionare **Open Image Denoise (Metal)** nello stesso menu.
 [Licenza e note di distribuzione di OIDN](LICENSES/README.md).
-Il path tracing usa la scena CAD corrente e viene eseguito in bgfx.
-Con **Tiling → Automatico**, il render confronta tre altezze di tassello su una
-porzione della stessa scena e sceglie la più rapida. Con **Fisso** puoi impostare
-da 8 a 256 righe per tassello. Il pannello mostra la misura usata durante il calcolo.
-I valori del pannello vengono salvati nelle preferenze utente alla chiusura.
+Il path tracing usa la scena CAD corrente. In **Dispositivi di calcolo** puoi
+scegliere **GPU (bgfx)** oppure **CPU + GPU (automatico)**. La modalità ibrida
+misura la velocità dei due dispositivi sulla stessa zona dell’immagine e assegna
+tasselli distinti a CPU e GPU. Il filtro riceve l’immagine completa.
+Con **Tiling GPU → Automatico**, il render confronta tre altezze di tassello
+per la GPU. Con **Fisso** puoi impostare da 8 a 256 righe per tassello GPU.
+La CPU seleziona la propria altezza in automatico. Il pannello mostra quote e
+altezze utilizzate e salva i valori nelle preferenze utente alla chiusura.
+In **Rendering → Sfondo e HDRI…**, **Intensità HDRI** regola i riflessi e la luce
+indiretta dell’immagine HDRI. Lo sfondo visibile conserva la sua luminosità.
+L’intensità è salvata nel .prt e parte da 100% nei documenti esistenti.
+
+Attiva **Rendering → Anteprima path tracing** oppure premi **Maiusc + R** con
+il viewport attivo. L’anteprima bgfx usa lo stesso integratore del render finale
+e accumula fino a 48 campioni per pixel a risoluzione ridotta. Quando cambi la
+scena o l’inquadratura, mostra la vista raster durante l’interazione e riparte
+quando la vista si ferma. Premi di nuovo **Maiusc + R** per tornare alla vista raster.
 
 In **Vista rendering**, usa le frecce per ruotare l’inquadratura prima del render.
 Su macOS puoi usare anche **I** (su), **J** (sinistra), **K** (giù) e **L** (destra).

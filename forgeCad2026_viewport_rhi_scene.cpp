@@ -138,15 +138,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         const auto linear = [](float channel) {
             return channel <= .04045f ? channel / 12.92f : std::pow((channel + .055f) / 1.055f, 2.4f);
         };
-        const auto lighting = sceneLighting(frame.view);
-        for (size_t i = 0; i < sceneLights_.size(); ++i) {
-            const auto &light = sceneLights_[i];
-            frame.lighting.positions[i] = lighting.positions[i];
-            frame.lighting.rectangles[i] = lighting.rectangles[i];
-            if (!light.enabled || light.intensity <= 0) continue;
-            frame.lighting.colors[i] = QVector4D(QVector3D(linear(light.color.redF()), linear(light.color.greenF()),
-                                                         linear(light.color.blueF())) * light.intensity, 1);
-        }
+        if (!frame.renderAssets.lights) frame.renderAssets.lights = copyModelLights();
         for (int index = 0; index < extrusions_.size(); ++index) {
             const auto &body = extrusions_[index];
             if (!isBodyVisibleInScene(index) || body.display.vertices.isEmpty()) continue;

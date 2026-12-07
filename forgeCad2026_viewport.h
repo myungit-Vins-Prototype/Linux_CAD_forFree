@@ -287,6 +287,7 @@ public:
     QVector<int> resultBodiesBefore(int position, const QSet<quint64> &extraFeatures = {}) const;
 
     QHash<quint64, quint64> storyboardRoots() const;
+    QVector<int> storyboardBodyIndices(const QHash<quint64, quint64> &roots) const;
     QVector<int> featureSketches(int index) const;
 
     void setModelBodyVisible(int index, bool visible);
@@ -298,6 +299,10 @@ public:
     void previewRenderMaterials(QVector<ModelBody> bodies);
     bool renderMaterialsActive() const;
     const ForgeCad::RenderSceneAssets &renderAssets() const { return renderAssets_; }
+    void initializeRenderLighting();
+    ForgeCad::RenderSceneLight newRenderLight(bool fill, bool area) const;
+    QPointF renderLightHandle(const QVector3D &position, bool bounded = true) const;
+    QVector3D translateRenderLight(const QVector3D &position, QPointF pixels) const;
     void setRenderAssets(const ForgeCad::RenderSceneAssets &assets);
     void previewRenderAssets(std::optional<ForgeCad::RenderSceneAssets> assets);
 
@@ -1468,6 +1473,8 @@ private:
     // fine della scena l'alfa torna 1 ovunque, senza toccare i colori.
 
     ForgeCad::DisplayCache::Lighting sceneLighting(const QMatrix4x4 &modelView) const;
+    QVector<ForgeCad::RenderSceneLight> copyModelLights() const;
+    void drawRenderLightGuides(QPainter &painter, int selected) const;
 
     // Illuminazione dall'ambiente: lo sfondo agisce come una sorgente emisferica.
     // Due luci direzionali in coordinate vista arrivano dai lati dello schermo

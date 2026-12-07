@@ -99,12 +99,15 @@ bgfx::FrameBufferHandle createShadowTarget() {
 } // namespace
 
 bool BgfxMaterialPreview::initialize() {
+    // Tutte le risorse sono valide insieme o vengono rilasciate sotto.
+    if (bgfx::isValid(surface_)) return true;
+
     surface_ = program("bgfx_material.vert", "bgfx_material.frag");
     depth_ = program("bgfx_material_shadow.vert", "bgfx_material_shadow.frag");
     shadow_ = createShadowTarget();
     camera_ = bgfx::createUniform("u_materialCamera", bgfx::UniformType::Vec4);
-    light_ = bgfx::createUniform("u_materialLight", bgfx::UniformType::Vec4, 2);
-    radiance_ = bgfx::createUniform("u_materialRadiance", bgfx::UniformType::Vec4, 2);
+    light_ = bgfx::createUniform("u_renderLightInfo", bgfx::UniformType::Vec4);
+    lightSampler_ = bgfx::createUniform("s_renderLights", bgfx::UniformType::Sampler);
     material_ = bgfx::createUniform("u_surfaceMaterial", bgfx::UniformType::Vec4);
     properties_ = bgfx::createUniform("u_surfaceProperties", bgfx::UniformType::Vec4);
     stage_ = bgfx::createUniform("u_materialStage", bgfx::UniformType::Vec4);
@@ -140,7 +143,7 @@ bool BgfxMaterialPreview::initialize() {
         floor_ = bgfx::createVertexBuffer(bgfx::copy(floor.data(), sizeof(floor)), layout);
     }
     if (bgfx::isValid(surface_) && bgfx::isValid(depth_) && bgfx::isValid(shadow_)
-        && bgfx::isValid(camera_) && bgfx::isValid(light_) && bgfx::isValid(radiance_) && bgfx::isValid(material_)
+        && bgfx::isValid(camera_) && bgfx::isValid(light_) && bgfx::isValid(lightSampler_) && bgfx::isValid(material_)
         && bgfx::isValid(properties_) && bgfx::isValid(stage_) && bgfx::isValid(shadowMatrix_) && bgfx::isValid(options_) && bgfx::isValid(shadowTexture_)
         && bgfx::isValid(sample_) && bgfx::isValid(floor_) && bgfx::isValid(emptyTexture_)
         && bgfx::isValid(backgroundProgram_) && bgfx::isValid(backgroundTriangle_)
@@ -160,7 +163,10 @@ void BgfxMaterialPreview::release() {
     releaseHandle(floor_);
     releaseHandle(camera_);
     releaseHandle(light_);
-    releaseHandle(radiance_);
+    releaseHandle(lightSampler_);
+    releaseHandle(lightData_);
+    lightDataSize_ = {};
+    lightDataCache_.clear();
     releaseHandle(material_);
     releaseHandle(properties_);
     releaseHandle(stage_);
@@ -181,8 +187,23 @@ void BgfxMaterialPreview::release() {
     releaseHandle(sceneImages_);
 }
 
+bool BgfxMaterialPreview::drawPreviewImage(QSize pixels, bgfx::TextureHandle image) {
+    if (!bgfx::isValid(image) || !initialize()) return false;
+    bgfx::setViewName(bgfxSceneView, "Path tracing preview");
+    bgfx::setViewRect(bgfxSceneView, 0, 0, uint16_t(pixels.width()), uint16_t(pixels.height()));
+    bgfx::setViewMode(bgfxSceneView, bgfx::ViewMode::Sequential);
+    bgfx::setViewClear(bgfxSceneView, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0x18202dff, 1.f, 0);
+    const QVector4D scale(1, 1, 0, 0);
+    bgfx::setUniform(backgroundScale_, &scale);
+    bgfx::setTexture(0, backgroundSampler_, image, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    bgfx::setVertexBuffer(0, backgroundTriangle_);
+    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA);
+    bgfx::submit(bgfxSceneView, backgroundProgram_);
+    return true;
+}
+
 bool BgfxMaterialPreview::draw(const QSize &pixels, const MaterialPreviewOptions &options) {
-    if (pixels.isEmpty() || (!bgfx::isValid(surface_) && !initialize())) return false;
+    if (pixels.isEmpty() || !initialize()) return false;
     QMatrix4x4 view, projection, left, right;
     view.lookAt({1.05f, -9.1f, 4.05f}, {0, 0, .66f}, {0, 0, 1});
     const float aspect = float(pixels.width()) / float(pixels.height());
@@ -199,9 +220,9 @@ bool BgfxMaterialPreview::draw(const QSize &pixels, const MaterialPreviewOptions
 bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOptions &options,
                                   const QMatrix4x4 &view, const QMatrix4x4 &projection,
                                   const QVector3D &minimum, const QVector3D &maximum,
-                                  std::vector<Body> bodies, const RenderSceneAssets &assets, const Lights *sceneLights,
+                                  std::vector<Body> bodies, const RenderSceneAssets &assets,
                                   const QVector4D &textureProjection) {
-    if (pixels.isEmpty() || (!bgfx::isValid(surface_) && !initialize())) return false;
+    if (pixels.isEmpty() || !initialize()) return false;
     QList<QByteArray> textureSources;
     textureSources.reserve(qsizetype(bodies.size()));
     for (const auto &body : bodies) textureSources.append(body.texture.image);
@@ -216,23 +237,44 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     const float radius = std::max((maximum - minimum).length() * .5f, .001f);
     const auto floorPose = renderFloorPose(assets, minimum, maximum, radius * .0005f);
     const auto floorNormal = floorPose.rotation.rotatedVector({0, 0, 1});
-    const Lights studio{{{center + radius * QVector3D(-1.5f, -.88f, 2.75f), {1.f, .92f, .8f}, radius * .32f}, {}}};
-    const auto &lights = sceneLights ? *sceneLights : studio;
-    std::array<QVector4D, 2> sources, flux;
+    const auto studioPosition = center + radius * QVector3D(-1.5f, -.88f, 2.75f);
+    const int lightCount = assets.lights ? int(assets.lights->size()) : 1;
+    const int lightWidth = std::min({std::max(1, lightCount * 2), 256, int(bgfx::getCaps()->limits.maxTextureSize)});
+    const int lightHeight = std::max(1, (lightCount * 2 + lightWidth - 1) / lightWidth);
+    const QSize lightSize(lightWidth, lightHeight);
+    std::vector<QVector4D> lightData(size_t(lightWidth) * size_t(lightHeight));
     int shadowLight = -1;
     float strongest = 0;
-    for (size_t i = 0; i < lights.size(); ++i) {
-        const auto &light = lights[i];
-        const auto offset = light.position - center;
-        const float strength = QVector3D::dotProduct(light.color, {.2126f, .7152f, .0722f});
-        if (QVector3D::dotProduct(light.position - floorPose.origin, floorNormal) > .02f * radius
+    for (int i = 0; i < lightCount; ++i) {
+        const auto *light = assets.lights ? &assets.lights->at(i) : nullptr;
+        const auto position = light ? light->position : studioPosition;
+        const auto radiance = light ? light->radiance() : QVector3D(1.f, .92f, .8f);
+        const float extent = light ? .5f * std::max(light->size.x(), light->size.y()) : radius * .32f;
+        const auto offset = position - center;
+        const float strength = QVector3D::dotProduct(radiance, {.2126f, .7152f, .0722f});
+        if (QVector3D::dotProduct(position - floorPose.origin, floorNormal) > .02f * radius
             && offset.lengthSquared() > .001f * radius * radius && strength > strongest) {
-            shadowLight = int(i);
+            shadowLight = i;
             strongest = strength;
         }
-        sources[i] = QVector4D(light.position, std::max(offset.lengthSquared(), radius * radius));
-        flux[i] = QVector4D(light.color, light.halfExtent);
+        lightData[2 * size_t(i)] = QVector4D(position, std::max(offset.lengthSquared(), radius * radius));
+        lightData[2 * size_t(i) + 1] = QVector4D(radiance, extent);
     }
+    if (!bgfx::isValid(lightData_) || lightSize != lightDataSize_) {
+        const auto texture = bgfx::createTexture2D(uint16_t(lightWidth), uint16_t(lightHeight), false, 1,
+            bgfx::TextureFormat::RGBA32F, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        if (!bgfx::isValid(texture)) return false;
+        releaseHandle(lightData_);
+        lightData_ = texture;
+        lightDataSize_ = lightSize;
+        lightDataCache_.clear();
+    }
+    if (lightData != lightDataCache_) {
+        bgfx::updateTexture2D(lightData_, 0, 0, 0, 0, uint16_t(lightWidth), uint16_t(lightHeight),
+                              bgfx::copy(lightData.data(), uint32_t(lightData.size() * sizeof(QVector4D))));
+        lightDataCache_ = std::move(lightData);
+    }
+    const QVector4D lampInfo(float(lightCount), float(lightWidth), float(lightHeight), 0.f);
     const bool shadows = options.shadows && options.floor && shadowLight >= 0;
     QMatrix4x4 lightView, lightProjection, shadowTransform, floor;
     floor.translate(floorPose.origin);
@@ -240,7 +282,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     floor.scale(radius * .55f);
 
     if (shadows) {
-        const auto lamp = lights[size_t(shadowLight)].position;
+        const auto lamp = lightDataCache_[2 * size_t(shadowLight)].toVector3D();
         const auto offset = lamp - center;
         const float distance = offset.length();
         const auto up = std::abs(offset.z()) > .96f * distance ? QVector3D(0, 1, 0) : QVector3D(0, 0, 1);
@@ -284,7 +326,8 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA);
         bgfx::submit(bgfxSceneView, backgroundProgram_);
     }
-    const QVector4D imageFlags(hdri ? 1.f : 0.f, images_.environmentMaxLod(), backdrop ? 1.f : 0.f, float(shadowLight));
+    const QVector4D imageFlags(hdri ? assets.environmentIntensity : -1.f, images_.environmentMaxLod(),
+                               backdrop ? 1.f : 0.f, float(shadowLight));
     const QVector4D camera(view.row(2).toVector3D(), 0.f);
     const QVector4D stage(center, radius);
     const auto textureStage = textureProjection.w() > 0.f ? textureProjection : stage;
@@ -296,8 +339,8 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         bgfx::setTransform(body.transform.constData());
         bgfx::setVertexBuffer(0, body.buffer);
         bgfx::setUniform(camera_, &camera);
-        bgfx::setUniform(light_, sources.data(), uint16_t(sources.size()));
-        bgfx::setUniform(radiance_, flux.data(), uint16_t(flux.size()));
+        bgfx::setUniform(light_, &lampInfo);
+        bgfx::setTexture(3, lightSampler_, lightData_);
         bgfx::setUniform(material_, &color);
         bgfx::setUniform(properties_, &properties);
         bgfx::setUniform(stage_, &stage);

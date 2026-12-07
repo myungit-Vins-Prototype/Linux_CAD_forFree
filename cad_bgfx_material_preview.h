@@ -27,17 +27,11 @@ public:
         RenderTexture texture{};
         QVector4D textureRect{};
     };
-    struct Light {
-        QVector3D position;
-        QVector3D color;
-        float halfExtent = 0;
-    };
-    using Lights = std::array<Light, 2>;
-
     bool draw(const QSize &pixels, const MaterialPreviewOptions &options);
+    bool drawPreviewImage(QSize pixels, bgfx::TextureHandle image);
     bool drawCad(const QSize &pixels, const MaterialPreviewOptions &options, const QMatrix4x4 &view,
                  const QMatrix4x4 &projection, const QVector3D &minimum, const QVector3D &maximum,
-                 std::vector<Body> bodies, const RenderSceneAssets &assets = {}, const Lights *sceneLights = nullptr,
+                 std::vector<Body> bodies, const RenderSceneAssets &assets = {},
                  const QVector4D &textureProjection = {});
     bool needsImageUpload(const RenderSceneAssets &assets) const { return images_.needsUpload(assets); }
     void release();
@@ -52,7 +46,10 @@ private:
     bgfx::VertexBufferHandle floor_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle camera_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle light_ = BGFX_INVALID_HANDLE;
-    bgfx::UniformHandle radiance_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle lightSampler_ = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle lightData_ = BGFX_INVALID_HANDLE;
+    QSize lightDataSize_;
+    std::vector<QVector4D> lightDataCache_;
     bgfx::UniformHandle material_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle properties_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle stage_ = BGFX_INVALID_HANDLE;

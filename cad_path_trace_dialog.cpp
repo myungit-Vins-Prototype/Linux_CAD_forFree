@@ -122,6 +122,13 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     auto *height = spin(QStringLiteral("Altezza (px)"), "pathTraceHeight", 64, 4096, defaults.resolution.height());
     auto *samples = spin(QStringLiteral("Campioni per pixel"), "pathTraceSamples", 1, 4096, defaults.samples);
     auto *bounces = spin(QStringLiteral("Rimbalzi luce"), "pathTraceBounces", 1, 16, defaults.bounces);
+    auto *device = new QComboBox(&dialog);
+    device->setObjectName(QStringLiteral("pathTraceHybrid"));
+    device->addItem(QStringLiteral("GPU (bgfx)"), false);
+    device->addItem(QStringLiteral("CPU + GPU (automatico)"), true);
+    device->setCurrentIndex(device->findData(preferences.value(device->objectName(), defaults.hybrid).toBool()));
+    form->addRow(QStringLiteral("Dispositivi di calcolo"), device);
+
     auto *tiling = new QComboBox(&dialog);
     tiling->setObjectName(QStringLiteral("pathTraceTiling"));
     tiling->addItem(QStringLiteral("Automatico"), false);
@@ -141,7 +148,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     auto *tileControls = new QHBoxLayout;
     tileControls->addWidget(tiling, 1);
     tileControls->addWidget(tileRows);
-    form->addRow(QStringLiteral("Tiling"), tileControls);
+    form->addRow(QStringLiteral("Tiling GPU"), tileControls);
 
     auto *denoise = new QComboBox(&dialog);
     denoise->setObjectName(QStringLiteral("pathTraceDenoise"));
@@ -197,6 +204,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     const auto setRunning = [&](bool running) {
         for (auto *box : {width, height, samples, bounces}) box->setEnabled(!running);
         denoise->setEnabled(!running);
+        device->setEnabled(!running);
         tiling->setEnabled(!running);
         tileRows->setEnabled(!running && tiling->currentData().toBool());
         start->setEnabled(!running);
@@ -212,7 +220,8 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
         }
         progress->setValue(result.percent);
         if (result.tuningTiles) {
-            status->setText(QStringLiteral("Misura della velocità dei tasselli…"));
+            status->setText(settings.hybrid ? QStringLiteral("Calibrazione dei tasselli CPU e GPU…")
+                                            : QStringLiteral("Misura della velocità dei tasselli…"));
         } else if (result.denoising) {
             if (settings.denoiser == PathTraceDenoiser::OidnMetal)
                 status->setText(QStringLiteral("Open Image Denoise (Metal)…"));
@@ -221,7 +230,14 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
                     ? QStringLiteral("Open Image Denoise…") : QStringLiteral("Riduzione della grana…"));
         } else {
             auto text = QStringLiteral("%1 / %2 campioni per pixel").arg(result.samples).arg(settings.samples);
-            if (result.tileRows > 0) text += QStringLiteral(" · tasselli da %1 righe").arg(result.tileRows);
+            if (result.cpuRows > 0) {
+                const int cpuShare = qRound(10000.0 * result.cpuRows / settings.resolution.height());
+                text += QStringLiteral(" · CPU %1% (%2 righe per tassello) · GPU %3% (%4 righe per tassello)")
+                    .arg(cpuShare / 100.0, 0, 'f', 2).arg(result.cpuTileRows)
+                    .arg((10000 - cpuShare) / 100.0, 0, 'f', 2).arg(result.tileRows);
+            } else if (result.tileRows > 0) {
+                text += QStringLiteral(" · tasselli da %1 righe").arg(result.tileRows);
+            }
             status->setText(text);
         }
         if (!result.image.isNull()) {
@@ -239,7 +255,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     QObject::connect(start, &QPushButton::clicked, &dialog, [&] {
         settings = {{width->value(), height->value()}, samples->value(), bounces->value(),
                     PathTraceDenoiser(denoise->currentData().toInt()),
-                    tiling->currentData().toBool() ? tileRows->value() : 0};
+                    tiling->currentData().toBool() ? tileRows->value() : 0, device->currentData().toBool()};
         latest = {};
         finalImage = false;
         image->setText(QStringLiteral("Calcolo in corso…"));
@@ -262,6 +278,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
         for (auto *box : {width, height, samples, bounces, tileRows})
             preferences.setValue(box->objectName(), box->value());
         preferences.setValue(tiling->objectName(), tiling->currentData());
+        preferences.setValue(device->objectName(), device->currentData());
         if (storedFilter >= 0 || filterChanged) preferences.setValue(denoise->objectName(), denoise->currentData());
         preferences.sync();
     });

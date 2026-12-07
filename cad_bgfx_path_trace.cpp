@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <new>
 #include <vector>
 
@@ -178,7 +179,83 @@ struct PathTraceGeometryCache {
     }
 };
 
-QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewportFrame &frame) {
+QString BgfxPathTracer::setCamera(const RhiViewportFrame &frame, QSize size) {
+    const auto &center = geometryCache_->center;
+    const float radius = geometryCache_->radius;
+    const auto point = [&](const QVector3D &world) { return (world - center) / radius; };
+    bool invertible = false;
+    const auto inverseProjection = frame.viewProjection.inverted(&invertible);
+    if (!invertible) {
+        return QStringLiteral("La camera CAD non è invertibile.");
+    }
+    const auto origin = inverseProjection.map(QVector3D(0, 0, -1));
+    const auto x = inverseProjection.map(QVector3D(1, 0, -1)) - origin;
+    const auto y = inverseProjection.map(QVector3D(0, 1, -1)) - origin;
+    const auto direction = (inverseProjection.map(QVector3D(0, 0, 1)) - origin).normalized();
+    const auto cameraRight = x.normalized();
+    const auto cameraUp = y.normalized();
+    const float vertical = y.length() / radius;
+    if (!(vertical > 0) || direction.isNull() || cameraRight.isNull()) {
+        return QStringLiteral("Inquadratura ortografica non disponibile.");
+    }
+    uniforms_[1] = QVector4D(point(origin), 0);
+    uniforms_[2] = QVector4D(cameraRight * (vertical * float(size.width()) / float(size.height())), 0);
+    uniforms_[3] = QVector4D(cameraUp * vertical, 0);
+    uniforms_[4] = QVector4D(direction, 0);
+    uniforms_[8] = QVector4D(cameraRight, 0);
+    uniforms_[9] = QVector4D(cameraUp, 0);
+    return {};
+}
+
+void BgfxPathTracer::packLights(const QVector<RenderSceneLight> &lights, QVector4D *out) const {
+    const auto &center = geometryCache_->center;
+    const float radius = geometryCache_->radius;
+    for (const auto &light : lights) {
+        *out++ = QVector4D((light.position - center) / radius, light.size.x() * .5f / radius);
+        *out++ = QVector4D(light.radiance(), light.size.y() * .5f / radius);
+        *out++ = QVector4D(light.orientation.rotatedVector({1, 0, 0}), 0);
+        *out++ = QVector4D(light.orientation.rotatedVector({0, 1, 0}), 0);
+    }
+}
+
+QString BgfxPathTracer::startPreview(QSize resolution, int bounces, const RhiViewportFrame &frame) {
+    try {
+        return start({resolution, previewSampleLimit, bounces, PathTraceDenoiser::None}, frame, true);
+    } catch (const std::exception &error) {
+        release();
+        return QStringLiteral("Impossibile preparare l’anteprima path tracing (%1).").arg(QString::fromUtf8(error.what()));
+    }
+}
+
+QString BgfxPathTracer::resetPreviewCamera(const RhiViewportFrame &frame) {
+    samplesDone_ = 0;
+    if (frame.renderAssets.lights && viewportLights_ != *frame.renderAssets.lights) {
+        const auto &lights = *frame.renderAssets.lights;
+        const int width = int(uniforms_[5].w());
+        const int offsetRow = int(uniforms_[10].x()) / width;
+        const int rows = int(uniforms_[6].x()) - offsetRow;
+        if (lights.size() != int(uniforms_[10].y()) || rows <= 0)
+            return QStringLiteral("È cambiato l’elenco delle luci del path tracing.");
+        std::vector<QVector4D> data(size_t(width) * size_t(rows));
+        packLights(lights, data.data());
+        bgfx::updateTexture2D(geometry_, 0, 0, 0, uint16_t(offsetRow), uint16_t(width), uint16_t(rows),
+                              bgfx::copy(data.data(), uint32_t(data.size() * sizeof(QVector4D))));
+        viewportLights_ = lights;
+    }
+    return setCamera(frame, settings_.resolution);
+}
+
+void BgfxPathTracer::advancePreview() {
+    if (samplesDone_ < settings_.samples) {
+        // La vista zero è riservata alle ombre raster quando si disegna la scena raster.
+        constexpr bgfx::ViewId previewView = bgfxSceneView - 1;
+        bgfx::resetView(previewView);
+        dispatch(previewView, 0, settings_.resolution.height(), samplesDone_, 1);
+        ++samplesDone_;
+    }
+}
+
+QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewportFrame &frame, bool interactive) {
     release();
     const auto *caps = bgfx::getCaps();
     const auto required = BGFX_CAPS_FORMAT_TEXTURE_IMAGE_READ | BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE;
@@ -195,7 +272,7 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
                                    || settings.tileRows > PathTraceSettings::maxTileRows))
         return QStringLiteral("Altezza dei tasselli fuori intervallo.");
     constexpr uint64_t readFlags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK;
-    if (!bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA8, readFlags))
+    if (!interactive && !bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA8, readFlags))
         return QStringLiteral("Il dispositivo bgfx non può acquisire il risultato del path tracing.");
     const bool oidn = isPathTraceOidn(settings.denoiser);
     if (settings.denoiser == PathTraceDenoiser::OidnMetal
@@ -228,10 +305,11 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
     const size_t triangleOffset = geometryCache_->triangleOffset;
     geometryNs_ = profile_ ? jobTimer_.nsecsElapsed() - geometryStarted : 0;
 
+    PathTraceTextureSnapshot cpuTextures;
     QList<QByteArray> textureSources;
     textureSources.reserve(frame.renderMaterials.size());
     for (const auto &material : frame.renderMaterials) textureSources.append(material.texture.image);
-    if (!textures_.update(textureSources)) {
+    if (!textures_.update(textureSources, settings.hybrid ? &cpuTextures.bodies : nullptr)) {
         release();
         return QStringLiteral("Impossibile preparare le texture dei corpi per il render finale.");
     }
@@ -246,47 +324,28 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
         packed.push_back(rect);
     }
     const size_t width = std::min<size_t>(2048, caps->limits.maxTextureSize);
-    const size_t height = (packed.size() + width - 1) / width;
-    if (height > caps->limits.maxTextureSize || packed.size() >= 16777216) {
+    const QVector<RenderSceneLight> lights = frame.renderAssets.lights.value_or(QVector<RenderSceneLight>{});
+    // Riserva righe separate per aggiornare le lampade nell'anteprima senza ricopiare la BVH.
+    const size_t lightOffset = ((packed.size() + width - 1) / width) * width;
+    const size_t entries = lightOffset + 4 * size_t(lights.size());
+    const size_t height = (entries + width - 1) / width;
+    if (height > caps->limits.maxTextureSize || entries >= 16777216) {
         release();
         return QStringLiteral("Memoria per la geometria del path tracing insufficiente per questa scena.");
     }
     packed.resize(width * height);
-    bool invertible = false;
-    const auto inverseProjection = frame.viewProjection.inverted(&invertible);
-    if (!invertible) {
+    if (!lights.isEmpty()) packLights(lights, packed.data() + lightOffset);
+    uniforms_[10] = QVector4D(float(lightOffset), float(lights.size()), 0, 0);
+    if (interactive) viewportLights_ = lights;
+    if (const auto error = setCamera(frame, size); !error.isEmpty()) {
         release();
-        return QStringLiteral("La camera CAD non è invertibile.");
+        return error;
     }
-    const auto origin = inverseProjection.map(QVector3D(0, 0, -1));
-    const auto x = inverseProjection.map(QVector3D(1, 0, -1)) - origin;
-    const auto y = inverseProjection.map(QVector3D(0, 1, -1)) - origin;
-    const auto direction = (inverseProjection.map(QVector3D(0, 0, 1)) - origin).normalized();
-    const auto cameraRight = x.normalized();
-    const auto cameraUp = y.normalized();
-    const float vertical = y.length() / radius;
-    if (!(vertical > 0) || direction.isNull() || cameraRight.isNull()) {
-        release();
-        return QStringLiteral("Inquadratura ortografica non disponibile.");
-    }
-    uniforms_[1] = QVector4D(point(origin), 0);
-    uniforms_[2] = QVector4D(cameraRight * (vertical * float(size.width()) / float(size.height())), 0);
-    uniforms_[3] = QVector4D(cameraUp * vertical, 0);
-    uniforms_[4] = QVector4D(direction, 0);
     uniforms_[5] = QVector4D(float(triangleOffset / 2), float(triangleOffset), float(materialOffset), float(width));
     uniforms_[6] = QVector4D(float(height), 0.f, frame.renderAssets.floor ? 1.f : 0.f,
                             frame.renderAssets.reflections ? 1.f : 0.f);
     const auto &floor = frame.renderAssets.floorColor;
     uniforms_[7] = QVector4D(linear(floor.redF()), linear(floor.greenF()), linear(floor.blueF()), 0);
-    uniforms_[8] = QVector4D(cameraRight, 0);
-    uniforms_[9] = QVector4D(cameraUp, 0);
-    const auto world = frame.view.inverted();
-    for (int i = 0; i < 2; ++i) {
-        const auto source = point(world.map(frame.lighting.positions[i].toVector3D()));
-        const auto extent = frame.lighting.rectangles[i];
-        uniforms_[10 + 2 * i] = QVector4D(source, extent.x() / radius);
-        uniforms_[11 + 2 * i] = QVector4D(frame.lighting.colors[i].toVector3D(), extent.y() / radius);
-    }
     uniforms_[15] = QVector4D(float(size.width()), float(size.height()), float(settings.bounces),
                              settings.denoiser == PathTraceDenoiser::Bgfx ? 1.f : 0.f);
 
@@ -319,15 +378,17 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
                                           bgfx::TextureFormat::RGBA32F, BGFX_TEXTURE_COMPUTE_WRITE);
     output_ = bgfx::createTexture2D(uint16_t(size.width()), uint16_t(size.height()), false, 1,
                                     bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE);
-    readback_ = bgfx::createTexture2D(uint16_t(size.width()), uint16_t(size.height()), false, 1,
-                                      bgfx::TextureFormat::RGBA8, readFlags);
+    if (!interactive) {
+        readback_ = bgfx::createTexture2D(uint16_t(size.width()), uint16_t(size.height()), false, 1,
+                                          bgfx::TextureFormat::RGBA8, readFlags);
+        readImage_ = QImage(size, QImage::Format_RGBA8888);
+    }
     const uint32_t black = 0xff000000;
     fallback_ = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, 0, bgfx::copy(&black, sizeof(black)));
-    readImage_ = QImage(size, QImage::Format_RGBA8888);
     if (!bgfx::isValid(program_) || !bgfx::isValid(parameters_) || !bgfx::isValid(geometrySampler_)
         || !bgfx::isValid(environmentSampler_) || !bgfx::isValid(backgroundSampler_) || !bgfx::isValid(bodyTextureSampler_)
         || !bgfx::isValid(geometry_) || !bgfx::isValid(accumulation_) || !bgfx::isValid(output_)
-        || !bgfx::isValid(readback_) || !bgfx::isValid(fallback_) || readImage_.isNull()) {
+        || !bgfx::isValid(fallback_) || (!interactive && (!bgfx::isValid(readback_) || readImage_.isNull()))) {
         release();
         return QStringLiteral("Risorse GPU o RAM insufficienti per il path tracing.");
     }
@@ -343,7 +404,7 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
                               bgfx::copy(packed.data() + yRow * width, uint32_t(count * width * sizeof(QVector4D))));
         bgfx::frame(BGFX_FRAME_FLUSH);
     }
-    images_.update(frame.renderAssets);
+    images_.update(frame.renderAssets, settings.hybrid ? &cpuTextures : nullptr);
     const bool background = bgfx::isValid(images_.background());
     const bool environment = bgfx::isValid(images_.environment());
     if ((!frame.renderAssets.background.isEmpty() && !background) || (!frame.renderAssets.environment.isEmpty() && !environment)) {
@@ -353,23 +414,28 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
     const QSize photo = images_.backgroundSize();
     const float aspect = float(size.width()) / float(size.height());
     const float photoAspect = background ? float(photo.width()) / float(photo.height()) : aspect;
-    uniforms_[14] = QVector4D(background ? 1.f : 0.f, environment ? 1.f : 0.f,
+    uniforms_[14] = QVector4D(background ? 1.f : 0.f, environment ? frame.renderAssets.environmentIntensity : -1.f,
                              std::min(1.f, aspect / photoAspect), std::min(1.f, photoAspect / aspect));
     settings_ = settings;
-    if (settings.tileRows != 0) {
-        tileRows_ = settings.tileRows;
-        return {};
-    }
-
-    tileRows_ = std::clamp(131072 / size.width(), PathTraceSettings::minTileRows, 128);
-    // Compare 3 tile heights across the same strip centered on the projected CAD bounds.
+    if (interactive) return {};
+    tileRows_ = settings.tileRows != 0 ? settings.tileRows
+        : std::clamp(131072 / size.width(), PathTraceSettings::minTileRows, 128);
+    // Compare each device over the same CAD strip at the same sample count.
     const int probeLimit = std::min({size.height(), PathTraceSettings::maxTileRows, 262144 / size.width()});
     tileProbeHeight_ = int(std::bit_floor(unsigned(probeLimit)));
-    if (tileProbeHeight_ >= 32) {
+    if (settings.hybrid || (settings.tileRows == 0 && tileProbeHeight_ >= 32)) {
         const float projectedY = frame.viewProjection.map(center).y();
         const float imageY = std::isfinite(projectedY) ? std::clamp(.5f - .5f * projectedY, 0.f, 1.f) : .5f;
         tileProbeTop_ = std::clamp(qRound(imageY * size.height()) - tileProbeHeight_ / 2, 0, size.height() - tileProbeHeight_);
         tileProbe_ = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, readFlags);
+        if (settings.hybrid) {
+            if (size.height() < 2 || !bgfx::isValid(tileProbe_)) {
+                release();
+                return QStringLiteral("Impossibile calibrare il render CPU + GPU per questa risoluzione.");
+            }
+            cpuScene_ = std::make_shared<PathTraceCpuScene>(
+                PathTraceCpuScene{size, uniforms_, std::move(packed), std::move(cpuTextures)});
+        }
     }
     return {};
 }
@@ -439,9 +505,9 @@ void BgfxPathTracer::denoiseRows(int rows) {
     bgfx::frame(BGFX_FRAME_FLUSH);
 }
 
-void BgfxPathTracer::dispatch(int firstRow, int rows, int previousSamples, int batch) {
+void BgfxPathTracer::dispatch(bgfx::ViewId view, int firstRow, int rows, int previousSamples, int batch) {
     uniforms_[0] = QVector4D(float(firstRow), float(rows), float(previousSamples), float(batch));
-    bgfx::setViewName(computeView, "Final path tracing");
+    bgfx::setViewName(view, view == computeView ? "Final path tracing" : "Viewport path tracing");
     bgfx::setImage(0, accumulation_, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::RGBA32F);
     bgfx::setImage(1, output_, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA8);
     bgfx::setTexture(2, geometrySampler_, geometry_);
@@ -456,15 +522,17 @@ void BgfxPathTracer::dispatch(int firstRow, int rows, int previousSamples, int b
         bgfx::setImage(5, denoiseGuide_, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA32F);
     }
     bgfx::setUniform(parameters_, uniforms_.data(), uint16_t(uniforms_.size()));
-    bgfx::dispatch(computeView, program_, uint32_t((settings_.resolution.width() + 7) / 8), uint32_t((rows + 7) / 8));
+    bgfx::dispatch(view, program_, uint32_t((settings_.resolution.width() + 7) / 8), uint32_t((rows + 7) / 8));
 }
 
 void BgfxPathTracer::tuneTiles() {
     const bool warmup = tileProbeStep_ == 0;
-    const int smallest = tileProbeHeight_ / 4;
-    const int tile = warmup ? smallest : smallest << (tileProbeStep_ - 1);
-    const int span = warmup ? smallest : tileProbeHeight_;
-    const int batch = std::min(settings_.samples, 2);
+    const int smallest = std::max(1, tileProbeHeight_ / 4);
+    const int candidates = settings_.tileRows > 0 ? 1 : int(tileTimes_.size());
+    const int tile = settings_.tileRows > 0 ? settings_.tileRows : smallest << std::max(0, tileProbeStep_ - 1);
+    const int span = warmup ? std::min(tile, tileProbeHeight_) : tileProbeHeight_;
+    const int end = tileProbeTop_ + span;
+    const int batch = std::min(settings_.samples, settings_.hybrid ? 4 : 2);
     bgfx::TextureRegion pixel;
     pixel.init(output_, uint16_t(settings_.resolution.width() / 2), uint16_t(tileProbeTop_), 1, 1);
 
@@ -472,18 +540,105 @@ void BgfxPathTracer::tuneTiles() {
     // These passes use the same samples in every candidate and leave render counters at zero.
     QElapsedTimer timer;
     timer.start();
-    for (int row = tileProbeTop_; row < tileProbeTop_ + span; row += tile)
-        dispatch(row, tile, 0, batch);
+    for (int row = tileProbeTop_; row < end; row += tile)
+        dispatch(computeView, row, std::min(tile, end - row), 0, batch);
     requestReadback(pixel, whole(tileProbe_, QSize(1, 1)), &tileProbePixel_);
     while (!pollImage()) {}
-    if (!warmup) tileTimes_[size_t(tileProbeStep_ - 1)] = timer.nsecsElapsed();
-    if (++tileProbeStep_ <= int(tileTimes_.size())) return;
+    if (!warmup) {
+        tileTimes_[size_t(tileProbeStep_ - 1)] = timer.nsecsElapsed();
+    } else if (settings_.hybrid) {
+        // Remove the synchronization cost from the GPU throughput estimate.
+        timer.restart();
+        requestReadback(pixel, whole(tileProbe_, QSize(1, 1)), &tileProbePixel_);
+        while (!pollImage()) {}
+        gpuReadbackNs_ = timer.nsecsElapsed();
+    }
+    if (++tileProbeStep_ <= candidates) return;
 
-    const auto fastest = std::min_element(tileTimes_.begin(), tileTimes_.end());
-    tileRows_ = smallest << (fastest - tileTimes_.begin());
+    const auto fastest = std::min_element(tileTimes_.begin(), tileTimes_.begin() + candidates);
+    if (settings_.tileRows == 0) tileRows_ = smallest << (fastest - tileTimes_.begin());
+    gpuProbeNs_ = std::max(*fastest / 2, *fastest - gpuReadbackNs_);
     qCDebug(pathTraceTiling) << settings_.resolution << "rows" << smallest << smallest * 2 << smallest * 4
                             << "ns" << tileTimes_[0] << tileTimes_[1] << tileTimes_[2] << "selected" << tileRows_;
     releaseHandle(tileProbe_);
+}
+
+void BgfxPathTracer::startCpuTiles() {
+    const int height = settings_.resolution.height();
+    const double gpuTime = std::max<qint64>(1, gpuProbeNs_);
+    const double cpuTime = std::max<qint64>(1, cpuProbe_->elapsedNs);
+    cpuRows_ = std::clamp(qRound(height * gpuTime / (gpuTime + cpuTime)), 1, height - 1);
+    cpuTileRows_ = cpuProbe_->tileRows;
+    // Interleave bands across the image so neither device only sees the background
+    // or the CAD-heavy center. The GPU gets the complement of the CPU's bands.
+    const int zones = std::min(8, height);
+    std::vector<PathTraceBand> cpuBands;
+    int nextGpu = 0, gpuRows = 0, gpuBandCount = 0;
+    // The shader maps consecutive GPU rows back onto the full image.
+    // Dispatches keep their calibrated height even across gaps assigned to the CPU.
+    const auto addGpuBand = [&](int end) {
+        if (end <= nextGpu) return;
+        uniforms_[20 + gpuBandCount++] = QVector4D(float(gpuRows), float(nextGpu - gpuRows), 0, 0);
+        gpuRows += end - nextGpu;
+    };
+    for (int zone = 0; zone < zones; ++zone) {
+        const int top = height * zone / zones;
+        const int bottom = height * (zone + 1) / zones;
+        const int rows = (cpuRows_ * bottom + height / 2) / height - (cpuRows_ * top + height / 2) / height;
+        if (rows == 0) continue;
+        const int first = top + (bottom - top - rows) / 2;
+        addGpuBand(first);
+        cpuBands.push_back({first, rows});
+        nextGpu = first + rows;
+    }
+    addGpuBand(height);
+    uniforms_[6].setY(float(gpuBandCount));
+    cpuJob_ = startPathTraceCpuJob(std::move(cpuScene_), cpuBands, cpuTileRows_, settings_.samples, settings_.denoiser);
+    qCDebug(pathTraceTiling) << "hybrid CPU rows" << cpuRows_ << "of" << height
+        << "CPU tile" << cpuTileRows_ << "GPU tile" << tileRows_ << "probe ms" << cpuTime / 1e6 << gpuTime / 1e6;
+    cpuProbe_.reset();
+}
+
+QImage BgfxPathTracer::combinedPreview() const {
+    QImage combined = readImage_.copy();
+    if (!cpuJob_ || combined.isNull()) return combined;
+    if (!gpuPreviewReady_) combined.fill(Qt::black);
+    for (size_t i = 0; i < cpuJob_->tiles.size(); ++i) {
+        const auto &tile = cpuJob_->tiles[i];
+        if (cpuJob_->completedTiles[i].load(std::memory_order_acquire)) {
+            std::memcpy(combined.scanLine(tile.firstRow), cpuJob_->display.constScanLine(tile.offsetRows),
+                        size_t(tile.rows) * combined.bytesPerLine());
+        } else {
+            for (int y = 0; y < tile.rows; ++y)
+                std::fill_n(reinterpret_cast<uint32_t *>(combined.scanLine(tile.firstRow + y)),
+                            combined.width(), 0xff000000u);
+        }
+    }
+    return combined;
+}
+
+void BgfxPathTracer::uploadCpuDenoiseLayers() {
+    const int width = settings_.resolution.width();
+    const bgfx::TextureHandle targets[] = {accumulation_, denoiseGuide_};
+    const int maxRows = 12 * 1024 * 1024 / (width * int(sizeof(PathTraceHdrPixel)));
+    for (size_t layer = 0; layer < std::size(targets); ++layer) {
+        int queuedRows = 0;
+        for (const auto &tile : cpuJob_->tiles) {
+            for (int row = 0; row < tile.rows; row += maxRows) {
+                const int rows = std::min(maxRows, tile.rows - row);
+                if (queuedRows + rows > maxRows) {
+                    bgfx::frame(BGFX_FRAME_FLUSH);
+                    queuedRows = 0;
+                }
+                queuedRows += rows;
+                const auto *pixels = cpuJob_->layers[layer].data() + size_t(tile.offsetRows + row) * width;
+                bgfx::updateTexture2D(targets[layer], 0, 0, 0, uint16_t(tile.firstRow + row), uint16_t(width),
+                    uint16_t(rows), bgfx::copy(pixels, uint32_t(size_t(rows) * width * sizeof(*pixels))));
+            }
+        }
+        bgfx::frame(BGFX_FRAME_FLUSH);
+    }
+    cpuLayersUploaded_ = true;
 }
 
 void BgfxPathTracer::requestReadback(bgfx::TextureHandle source, bgfx::TextureHandle target, void *pixels) {
@@ -513,7 +668,8 @@ void BgfxPathTracer::advanceOidn(PathTraceProgress &result) {
     if (pendingImage_) {
         if (pollImage() && oidnLayersQueued_ == 0) {
             if (profile_) tracedAt_ = jobTimer_.nsecsElapsed();
-            result.image = std::move(readImage_);
+            gpuPreviewReady_ = true;
+            result.image = cpuJob_ ? combinedPreview() : std::move(readImage_);
         }
         return;
     }
@@ -525,6 +681,15 @@ void BgfxPathTracer::advanceOidn(PathTraceProgress &result) {
             requestReadback(sources[oidnLayersQueued_++], oidnReadback_, layer.data());
         } else if (!oidnJob_) {
             if (profile_) readAt_ = jobTimer_.nsecsElapsed();
+            if (cpuJob_) {
+                const size_t width = size_t(settings_.resolution.width());
+                for (size_t layer = 0; layer < oidnLayers_.size(); ++layer) {
+                    for (const auto &tile : cpuJob_->tiles)
+                        std::copy_n(cpuJob_->layers[layer].data() + size_t(tile.offsetRows) * width,
+                                    size_t(tile.rows) * width,
+                                    oidnLayers_[layer].data() + size_t(tile.firstRow) * width);
+                }
+            }
             oidnJob_ = startPathTraceOidn(settings_.denoiser, settings_.resolution, samplesDone_, std::move(oidnLayers_));
         } else if (oidnJob_->ready.load(std::memory_order_acquire)) {
             result.image = std::move(oidnJob_->image);
@@ -580,21 +745,61 @@ void BgfxPathTracer::advance(PathTraceRequest &request, const std::function<RhiV
         if (!request.start) tuneTiles();
         return;
     }
+    if (cpuScene_) {
+        result.tuningTiles = true;
+        try {
+            if (!cpuProbe_) {
+                cpuProbe_ = startPathTraceCpuProbe(cpuScene_, {tileProbeTop_, tileProbeHeight_},
+                                                   std::min(settings_.samples, 4), settings_.denoiser);
+                return;
+            }
+            if (!cpuProbe_->ready.load(std::memory_order_acquire)) return;
+            result.error = cpuProbe_->error;
+            if (result.error.isEmpty()) startCpuTiles();
+        } catch (const std::exception &error) {
+            result.error = QStringLiteral("Impossibile avviare il tracciatore CPU (%1).").arg(QString::fromUtf8(error.what()));
+        }
+        if (!result.error.isEmpty()) release();
+        return;
+    }
     result.tileRows = tileRows_;
-    const bool samplesComplete = samplesDone_ == settings_.samples;
+    result.cpuTileRows = cpuTileRows_;
+    result.cpuRows = cpuRows_;
+    const bool cpuComplete = !cpuJob_ || cpuJob_->ready.load(std::memory_order_acquire);
+    if (cpuJob_ && cpuComplete && !cpuJob_->error.isEmpty()) {
+        result.error = cpuJob_->error;
+        release();
+        return;
+    }
+    const bool gpuComplete = samplesDone_ == settings_.samples;
+    const bool samplesComplete = gpuComplete && cpuComplete;
     if (samplesComplete && isPathTraceOidn(settings_.denoiser)) {
         advanceOidn(result);
         return;
     }
+
+    const int height = settings_.resolution.height();
+    const int cpuFinishedRows = cpuJob_ ? cpuJob_->completedRows.load(std::memory_order_relaxed) : 0;
+    const bool native = settings_.denoiser == PathTraceDenoiser::Bgfx;
     if (pendingImage_) {
         if (pollImage()) {
+            gpuPreviewReady_ = true;
             result.finished = samplesComplete;
-            result.image = result.finished ? std::move(readImage_) : readImage_.copy();
+            if (result.finished && cpuJob_ && !native && profile_) tracedAt_ = jobTimer_.nsecsElapsed();
+            if (cpuJob_ && denoisePass_ != denoisePasses)
+                result.image = combinedPreview();
+            else
+                result.image = result.finished ? std::move(readImage_) : readImage_.copy();
+            previewCpuRows_ = cpuFinishedRows;
         }
-    } else {
-        const int height = settings_.resolution.height();
-        const int tile = samplesComplete ? std::clamp(131072 / settings_.resolution.width(), 8, 128) : tileRows_;
-        if (samplesComplete) {
+    } else if (samplesComplete) {
+        if (profile_ && cpuJob_ && !cpuLayersUploaded_) tracedAt_ = jobTimer_.nsecsElapsed();
+        if (!native) {
+            result.finished = true;
+            result.image = cpuJob_ ? combinedPreview() : std::move(readImage_);
+        } else {
+            if (cpuJob_ && !cpuLayersUploaded_) uploadCpuDenoiseLayers();
+            const int tile = std::clamp(131072 / settings_.resolution.width(), 8, 128);
             const int rows = std::min(tile, height - rowsDone_);
             denoiseRows(rows);
             rowsDone_ += rows;
@@ -605,40 +810,44 @@ void BgfxPathTracer::advance(PathTraceRequest &request, const std::function<RhiV
                     requestReadback(output_, readback_, readImage_.bits());
                 }
             }
-        } else {
-            // Ripartisce il budget fra campioni per pixel e righe, senza
-            // saltare le anteprime ai campioni 1, 7, 15, 23, ...
-            constexpr int samplesPerSubmit = 524288;
-            const int width = settings_.resolution.width();
-            const int samplesPerTile = std::clamp(samplesPerSubmit / (width * std::min(tile, height)), 2, 8);
-            const int untilPreview = 8 - (samplesDone_ + 1) % 8;
-            const int steps = samplesDone_ == 0 ? 1
-                : std::min({samplesPerTile, untilPreview, settings_.samples - samplesDone_});
-            const int rowBudget = samplesPerSubmit / (width * steps);
-            int submitted = 0;
-            do {
-                const int rows = std::min(tile, height - rowsDone_);
-                dispatch(rowsDone_, rows, samplesDone_, steps);
-                rowsDone_ += rows;
-                submitted += rows;
-            } while (!request.start && rowsDone_ < height
-                     && submitted + std::min(tile, height - rowsDone_) <= rowBudget);
-            bool preview = false;
-            if (rowsDone_ == height) {
-                rowsDone_ = 0;
-                samplesDone_ += steps;
-                const bool finalSamples = samplesDone_ == settings_.samples;
-                preview = finalSamples ? settings_.denoiser != PathTraceDenoiser::Bgfx
-                                       : samplesDone_ == 1 || (samplesDone_ + 1) % 8 == 0;
-                if (profile_ && finalSamples) tracedAt_ = jobTimer_.nsecsElapsed();
-            }
-            if (preview) requestReadback(output_, readback_, readImage_.bits());
-            else bgfx::frame(BGFX_FRAME_FLUSH);
         }
+    } else if (!gpuComplete) {
+        // Keep GPU submissions bounded and preserve the original preview cadence.
+        constexpr int samplesPerSubmit = 524288;
+        const int width = settings_.resolution.width();
+        const int gpuRows = height - cpuRows_;
+        const int samplesPerTile = std::clamp(samplesPerSubmit / (width * std::min(tileRows_, gpuRows)), 2, 8);
+        const int untilPreview = 8 - (samplesDone_ + 1) % 8;
+        const int steps = samplesDone_ == 0 ? 1
+            : std::min({samplesPerTile, untilPreview, settings_.samples - samplesDone_});
+        const int rowBudget = samplesPerSubmit / (width * steps);
+        int submitted = 0;
+        do {
+            const int rows = std::min(tileRows_, gpuRows - rowsDone_);
+            dispatch(computeView, rowsDone_, rows, samplesDone_, steps);
+            rowsDone_ += rows;
+            submitted += rows;
+        } while (!request.start && rowsDone_ < gpuRows
+                 && submitted + std::min(tileRows_, gpuRows - rowsDone_) <= rowBudget);
+        bool preview = false;
+        if (rowsDone_ == gpuRows) {
+            rowsDone_ = 0;
+            samplesDone_ += steps;
+            const bool finalSamples = samplesDone_ == settings_.samples;
+            preview = finalSamples ? !native : samplesDone_ == 1 || (samplesDone_ + 1) % 8 == 0;
+            if (profile_ && finalSamples) tracedAt_ = jobTimer_.nsecsElapsed();
+        }
+        if (preview) requestReadback(output_, readback_, readImage_.bits());
+        else bgfx::frame(BGFX_FRAME_FLUSH);
+    } else if (cpuFinishedRows != previewCpuRows_) {
+        result.image = combinedPreview();
+        previewCpuRows_ = cpuFinishedRows;
     }
-    result.samples = samplesDone_;
-    result.denoising = settings_.denoiser != PathTraceDenoiser::None && samplesDone_ == settings_.samples && !result.finished;
-    result.percent = result.denoising ? 99 : 100 * samplesDone_ / settings_.samples;
+    const int64_t pixelRowSamples = int64_t(samplesDone_) * (height - cpuRows_)
+                                + int64_t(settings_.samples) * cpuFinishedRows;
+    result.samples = int(pixelRowSamples / height);
+    result.denoising = settings_.denoiser != PathTraceDenoiser::None && samplesComplete && !result.finished;
+    result.percent = result.finished ? 100 : std::min(99, int(100 * pixelRowSamples / (int64_t(height) * settings_.samples)));
     if (result.finished) {
         if (profile_) {
             readAt_ = jobTimer_.nsecsElapsed();
@@ -657,11 +866,22 @@ void BgfxPathTracer::reportTiming() const {
         << " bvh_cache=" << (geometryReused_ ? "hit" : "miss") << " geometry_ms=" << ms(geometryNs_)
         << " prepare_ms=" << ms(preparedAt_) << " trace_ms=" << ms(tracedAt_ - preparedAt_)
         << " readback_ms=" << ms(readNs) << " filter_ms=" << ms(filterNs)
-        << " total_ms=" << ms(std::max(readAt_, filteredAt_));
+        << " total_ms=" << ms(std::max(readAt_, filteredAt_))
+        << " cpu_rows=" << cpuRows_ << " cpu_tile=" << cpuTileRows_ << " gpu_tile=" << tileRows_;
 }
 
 void BgfxPathTracer::release(bool clearGeometryCache) {
+    viewportLights_.clear();
     if (clearGeometryCache) geometryCache_.reset();
+    if (cpuProbe_) cpuProbe_->canceled.store(true, std::memory_order_relaxed);
+    if (cpuJob_) cpuJob_->canceled.store(true, std::memory_order_relaxed);
+    cpuProbe_.reset();
+    cpuJob_.reset();
+    cpuScene_.reset();
+    cpuRows_ = cpuTileRows_ = previewCpuRows_ = 0;
+    gpuPreviewReady_ = cpuLayersUploaded_ = false;
+    gpuProbeNs_ = gpuReadbackNs_ = 0;
+    tileTimes_ = {};
     if (oidnJob_) oidnJob_->canceled.store(true, std::memory_order_relaxed);
     oidnJob_.reset();
     while (pendingImage_) pollImage();

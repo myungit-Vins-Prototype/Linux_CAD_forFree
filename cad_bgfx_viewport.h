@@ -14,6 +14,13 @@ namespace ForgeCad::Gui {
 
 class BgfxGlassCompositor;
 
+struct BgfxPathPreviewState {
+    int bounces = 0;
+    int samples = 0;
+    int refreshMs = -1;
+    QString error;
+};
+
 class BgfxViewport {
 public:
     using Submitted = std::function<void()>;
@@ -32,9 +39,19 @@ public:
     virtual BgfxGlassCompositor &glass() = 0;
     QImage captureMaterialPreview(const MaterialPreviewOptions &options);
     PathTraceProgress advancePathTrace(const PathTraceSettings *settings, bool cancel);
+    void setPathTracePreview(int bounces);
+    void setRenderModeFallback(std::function<bool()> fallback);
+    const BgfxPathPreviewState &pathPreviewState() const { return pathPreview_; }
 
 protected:
     virtual void runPathTrace(PathTraceRequest &request) = 0;
+    void schedulePathPreview(QWidget &surface);
+    bool leaveRenderMode();
+    void reportSceneResourceError(const QString &message, const ViewportRhiWidget::ReportDevice &report);
+    bool sceneResourceError_ = false;
+    std::function<bool()> renderModeFallback_;
+    BgfxPathPreviewState pathPreview_;
+    bool pathPreviewUpdatePending_ = false;
     std::optional<MaterialPreviewOptions> materialPreview_;
     bool materialPreviewDrawn_ = false;
 };

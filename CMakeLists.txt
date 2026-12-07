@@ -134,6 +134,7 @@ if(forgecad_bgfx_enabled)
         cad_bgfx_render_images.cpp cad_bgfx_render_images.h
         cad_bgfx_displacement.cpp cad_bgfx_displacement.h
         cad_bgfx_path_trace.cpp cad_bgfx_path_trace.h
+        cad_bgfx_path_cpu.cpp cad_bgfx_path_cpu.h
         cad_path_trace_oidn.cpp cad_path_trace_oidn.h)
     set_property(SOURCE forgeCad2026_viewport_surface.cpp forgeCad2026_viewport_rhi_scene.cpp forgeCad2026.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_HAS_BGFX=1)
@@ -252,7 +253,7 @@ if(forgecad_bgfx_enabled)
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${bgfx_shader_dir}"
                 COMMAND "${bgfx_shaderc}" -f "${shader}" -o "${output}" --type compute
                     --platform "${bgfx_shader_platform}" -p "${profile}" -i "${BGFX_SHADER_INCLUDE_PATH}" ${compute_defines}
-                DEPENDS "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_color.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_render_texture.sh" "${BGFX_SHADER_INCLUDE_PATH}/bgfx_compute.sh" ${bgfx_shaderc_depends}
+                DEPENDS "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_color.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_integrator.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_render_texture.sh" "${BGFX_SHADER_INCLUDE_PATH}/bgfx_compute.sh" ${bgfx_shaderc_depends}
                 VERBATIM)
             list(APPEND bgfx_shader_binaries "${output}")
         endforeach()
@@ -854,6 +855,9 @@ if(FORGECAD_BUILD_VIEW_TESTS)
     endif()
     if(TARGET forgecad_bgfx)
         target_link_libraries(forgecad_view_tests PRIVATE forgecad_bgfx)
+        get_filename_component(forgecad_bgfx_test_include "${BGFX_SHADER_INCLUDE_PATH}" DIRECTORY)
+        set_property(SOURCE tests/test_viewport.cpp APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_TEST_BGFX=1)
+        set_property(SOURCE tests/test_viewport.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${forgecad_bgfx_test_include}")
     endif()
     target_compile_options(forgecad_view_tests PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(forgecad_view_tests PRIVATE FORGECAD_HAS_CUDA=0 FORGECAD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

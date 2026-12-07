@@ -2,6 +2,10 @@
 #include "cad_render_material_preview.h"
 #include "cad_path_trace_dialog.h"
 
+#include <QKeySequence>
+#include <QSettings>
+#include <algorithm>
+
 #include <QMenu>
 
 #include <QOpenGLTimerQuery>
@@ -17,6 +21,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QScopeGuard>
+#include <QPointer>
 #include <QScreen>
 #include <QVBoxLayout>
 #endif
@@ -47,11 +52,47 @@ void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewp
     bool oidnMetalAvailable = false;
 #ifdef FORGECAD_HAS_BGFX
     if (surface) {
+        auto *raster = renderMenu->findChild<QAction *>(QStringLiteral("bgfxCadRenderAction"));
+        if (raster) {
+            surface->setRenderModeFallback([action = QPointer<QAction>(raster)] {
+                if (!action || !action->isChecked()) return false;
+                action->setChecked(false);
+                return true;
+            });
+            auto *preview = new QAction(QStringLiteral("Anteprima path tracing"), renderMenu);
+            preview->setObjectName(QStringLiteral("bgfxPathTracePreviewAction"));
+            preview->setCheckable(true);
+            preview->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_R));
+            preview->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+            preview->setStatusTip(QStringLiteral("Calcola campioni progressivi quando la vista è ferma"));
+            viewport->addAction(preview);
+            const auto actions = renderMenu->actions();
+            renderMenu->insertAction(actions.value(actions.indexOf(raster) + 1), preview);
+            QObject::connect(preview, &QAction::toggled, viewport, [surface, viewport, raster](bool enabled) {
+                int bounces = 0;
+                if (enabled) {
+                    raster->setChecked(true);
+                    viewport->setFocus(Qt::ShortcutFocusReason);
+                    const QSettings preferences;
+                    const PathTraceSettings defaults;
+                    bounces = std::clamp(preferences.value(QStringLiteral("interface/finalRender/pathTraceBounces"),
+                                                           defaults.bounces).toInt(), 1, 16);
+                }
+                surface->setPathTracePreview(bounces);
+                viewport->update();
+            });
+            QObject::connect(raster, &QAction::toggled, preview, [preview](bool enabled) {
+                if (!enabled) preview->setChecked(false);
+            });
+        }
         oidnAvailable = pathTraceOidnAvailable(PathTraceDenoiser::Oidn);
         oidnMetalAvailable = effectiveRendererRequest() == "bgfx-metal"
             && pathTraceOidnAvailable(PathTraceDenoiser::OidnMetal);
         trace = [surface, viewport](const PathTraceSettings *settings, bool cancel) {
             if (!settings) return surface->advancePathTrace(nullptr, cancel);
+            viewport->initializeRenderLighting();
+            if (surface->pathPreviewState().bounces && surface->pathPreviewState().bounces != settings->bounces)
+                surface->setPathTracePreview(settings->bounces);
             const auto previous = viewport->property("bgfxPathTraceScene");
             viewport->setProperty("bgfxPathTraceScene", true);
             const auto restore = qScopeGuard([&] { viewport->setProperty("bgfxPathTraceScene", previous); });
@@ -233,12 +274,28 @@ void CadViewport::initializeRenderSurface() {
     };
     const auto createAnnotations = [this] {
         annotationSurface_ = new ViewportAnnotations(this, [this](QPainter &painter) {
-            if (!painted_ || responsiveWork_
-                || (renderMaterialsActive() && !property("sceneLightGuideIndex").isValid())) return;
+            if (!painted_ || responsiveWork_) return;
+            const bool rendering = renderMaterialsActive();
 #ifdef FORGECAD_HAS_BGFX
-            if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_))
+            if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
                 surface->glass().clipAnnotations(painter, rect());
+                const auto &preview = surface->pathPreviewState();
+                if (rendering && preview.bounces && (preview.samples || preview.refreshMs >= 0 || !preview.error.isEmpty())) {
+                    const QString label = !preview.error.isEmpty() ? preview.error
+                        : preview.samples ? QStringLiteral("Path tracing · %1 campioni").arg(preview.samples)
+                                          : QStringLiteral("Preparazione anteprima path tracing…");
+                    const QRect available = rect().adjusted(16, 16, -16, -16);
+                    const QRect measured = painter.boundingRect(available, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, label);
+                    painter.save();
+                    painter.fillRect(measured.adjusted(-6, -3, 6, 3), QColor(15, 23, 33, 210));
+                    painter.setPen(Qt::white);
+                    painter.drawText(measured, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, label);
+                    painter.restore();
+                }
+            }
 #endif
+            if (rendering && !property("sceneLightGuideIndex").isValid()
+                && !property("renderLightGuideIndex").isValid()) return;
             if (const auto *glass = rhiGlass()) glass->clipAnnotations(painter, rect());
             if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
             drawViewportAnnotations(painter);
@@ -266,6 +323,18 @@ void CadViewport::initializeRenderSurface() {
             directSurface_ = surface;
             surface->setGeometry(rect());
             createAnnotations();
+            connect(this, &CadViewport::frameSwapped, annotationSurface_,
+                    [this, previousSamples = 0, previousPending = false, previousError = QString{}]() mutable {
+                const auto *bgfx = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_);
+                if (!bgfx) return;
+                const auto &preview = bgfx->pathPreviewState();
+                const bool pending = preview.refreshMs >= 0;
+                if (previousSamples == preview.samples && previousPending == pending && previousError == preview.error) return;
+                previousSamples = preview.samples;
+                previousPending = pending;
+                previousError = preview.error;
+                annotationSurface_->update();
+            });
             return;
         }
     }

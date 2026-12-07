@@ -69,7 +69,42 @@ PathTraceProgress BgfxViewport::advancePathTrace(const PathTraceSettings *settin
     runPathTrace(request);
     if (!request.handled)
         request.progress.error = QStringLiteral("La sessione bgfx del viewport non è disponibile.");
+    if (pathPreview_.bounces && (cancel || request.progress.finished || !request.progress.error.isEmpty()))
+        if (auto *surface = dynamic_cast<QWidget *>(this)) surface->update();
     return std::move(request.progress);
+}
+
+void BgfxViewport::setPathTracePreview(int bounces) {
+    pathPreview_ = {};
+    pathPreview_.bounces = bounces;
+    if (auto *surface = dynamic_cast<QWidget *>(this)) surface->update();
+}
+
+void BgfxViewport::setRenderModeFallback(std::function<bool()> fallback) {
+    renderModeFallback_ = std::move(fallback);
+}
+
+bool BgfxViewport::leaveRenderMode() {
+    return renderModeFallback_ && renderModeFallback_();
+}
+
+void BgfxViewport::reportSceneResourceError(const QString &message, const ViewportRhiWidget::ReportDevice &report) {
+    if (sceneResourceError_) return;
+    sceneResourceError_ = true;
+    qWarning("%s", qPrintable(message));
+    report(message);
+}
+
+void BgfxViewport::schedulePathPreview(QWidget &surface) {
+    if (surface.property("bgfxPathPreviewSamples").toInt() != pathPreview_.samples)
+        surface.setProperty("bgfxPathPreviewSamples", pathPreview_.samples);
+    if (pathPreview_.refreshMs < 0 || pathPreviewUpdatePending_ || !surface.isVisible()) return;
+    pathPreviewUpdatePending_ = true;
+    const auto refresh = [&surface, this] {
+        pathPreviewUpdatePending_ = false;
+        if (pathPreview_.bounces && surface.isVisible()) surface.update();
+    };
+    QTimer::singleShot(pathPreview_.refreshMs, &surface, refresh);
 }
 
 namespace {
@@ -171,6 +206,20 @@ struct StaticUploads {
     }
 };
 
+bool samePreviewScene(const RhiViewportFrame &a, const RhiViewportFrame &b) {
+    if (!a.renderAssets.sameAppearance(b.renderAssets) || a.renderTextureProjection != b.renderTextureProjection
+        || a.renderAssets.lights->size() != b.renderAssets.lights->size()) return false;
+    const auto &aFaces = a.geometry[size_t(Pass::Faces)];
+    const auto &bFaces = b.geometry[size_t(Pass::Faces)];
+    return std::equal(aFaces.cbegin(), aFaces.cend(), bFaces.cbegin(), bFaces.cend(),
+                      [](const auto &x, const auto &y) { return x.key == y.key; })
+        && std::equal(a.renderMaterials.cbegin(), a.renderMaterials.cend(), b.renderMaterials.cbegin(), b.renderMaterials.cend(),
+            [](const auto &x, const auto &y) {
+                return x.color == y.color && x.metallic == y.metallic && x.roughness == y.roughness
+                    && x.opacity == y.opacity && x.solid == y.solid && x.texture == y.texture;
+            });
+}
+
 class BgfxSceneRenderer {
 public:
     bool initialize() {
@@ -203,9 +252,16 @@ public:
             });
     }
 
+    void releaseRenderMode() {
+        viewportTracer_.release(true);
+        viewportFrame_.reset();
+        materialPreview_.release();
+    }
+
     void release() {
         pathTracer_.release(true);
-        materialPreview_.release();
+        finalTraceActive_ = false;
+        releaseRenderMode();
         for (const auto &entry : cache_) {
             if (bgfx::isValid(entry.second.buffer)) bgfx::destroy(entry.second.buffer);
         }
@@ -221,14 +277,19 @@ public:
     }
 
     void advancePathTrace(PathTraceRequest &request, const ViewportRhiWidget::BuildFrame &build) {
+        if (request.start) finalTraceActive_ = true;
         pathTracer_.advance(request, build);
+        if (request.cancel || request.progress.finished || !request.progress.error.isEmpty())
+            finalTraceActive_ = false;
     }
 
     bool drawMaterialPreview(const QSize &pixels, const MaterialPreviewOptions &options) {
         return materialPreview_.draw(pixels, options);
     }
 
-    bool draw(const RhiViewportFrame &frame, QSize pixels, RenderMeasurement &measurement) {
+    bool draw(const RhiViewportFrame &frame, QSize pixels, RenderMeasurement &measurement,
+              BgfxPathPreviewState &preview) {
+        if (drawPathPreview(frame, pixels, preview)) return true;
         ++serial_;
         auto *metrics = RenderMeasurement::counters();
         const auto &cap = frame.batches[std::size_t(Pass::SectionCap)];
@@ -362,16 +423,9 @@ private:
             }
         }
         const bool floor = frame.renderAssets.floor && !bodies.empty();
-        BgfxMaterialPreview::Lights lights;
-        const auto world = frame.view.inverted();
-        for (size_t i = 0; i < lights.size(); ++i) {
-            const auto &rectangle = frame.lighting.rectangles[i];
-            lights[i] = {world.map(frame.lighting.positions[i].toVector3D()), frame.lighting.colors[i].toVector3D(),
-                         std::max(rectangle.x(), rectangle.y())};
-        }
         return materialPreview_.drawCad(pixels, {frame.renderAssets.reflections, true, floor},
                                         frame.view, projection, minimum, maximum, std::move(bodies),
-                                        frame.renderAssets, &lights, frame.renderTextureProjection);
+                                        frame.renderAssets, frame.renderTextureProjection);
     }
 
     static void growBounds(const QVector3D &point, QVector3D &minimum, QVector3D &maximum) {
@@ -429,6 +483,65 @@ private:
         return &entry->second;
     }
 
+    bool drawPathPreview(const RhiViewportFrame &frame, QSize pixels, BgfxPathPreviewState &preview) {
+        preview.refreshMs = -1;
+        if (!preview.bounces || !frame.renderCadScene || frame.renderMaterials.isEmpty()) {
+            if (viewportFrame_) viewportTracer_.release(true);
+            viewportFrame_.reset();
+            preview.samples = 0;
+            preview.error.clear();
+            return false;
+        }
+
+        const QSize resolution = pixels.width() > 480 || pixels.height() > 480
+            ? pixels.scaled(480, 480, Qt::KeepAspectRatio).expandedTo({1, 1}) : pixels;
+        const bool sceneChanged = !viewportFrame_ || viewportResolution_ != resolution || viewportBounces_ != preview.bounces
+            || !samePreviewScene(frame, *viewportFrame_);
+        if (sceneChanged || frame.viewProjection != viewportFrame_->viewProjection || frame.view != viewportFrame_->view
+            || frame.renderAssets.lights != viewportFrame_->renderAssets.lights) {
+            if (sceneChanged) viewportTracer_.release();
+            viewportFrame_ = frame;
+            viewportResolution_ = resolution;
+            viewportBounces_ = preview.bounces;
+            preview.samples = 0;
+            preview.error.clear();
+            viewportQuiet_.start();
+        }
+
+        if (finalTraceActive_) {
+            return preview.samples > 0 && materialPreview_.drawPreviewImage(pixels, viewportTracer_.previewTexture());
+        }
+        constexpr int settleMs = 140;
+        const qint64 quiet = viewportQuiet_.elapsed();
+        if (quiet < settleMs) {
+            preview.refreshMs = int(settleMs - quiet);
+            return false;
+        }
+        if (!preview.error.isEmpty()) return false;
+        if (preview.samples == 0) {
+            preview.error = bgfx::isValid(viewportTracer_.previewTexture())
+                ? viewportTracer_.resetPreviewCamera(frame)
+                : viewportTracer_.startPreview(resolution, preview.bounces, frame);
+            if (!preview.error.isEmpty()) return false;
+        }
+        if (!materialPreview_.drawPreviewImage(pixels, viewportTracer_.previewTexture())) {
+            viewportTracer_.release();
+            preview.samples = 0;
+            preview.error = QStringLiteral("Impossibile visualizzare l’anteprima path tracing.");
+            return false;
+        }
+        viewportTracer_.advancePreview();
+        preview.samples = viewportTracer_.previewSamples();
+        if (preview.samples < BgfxPathTracer::previewSampleLimit) preview.refreshMs = 24;
+        return true;
+    }
+
+    BgfxPathTracer viewportTracer_;
+    std::optional<RhiViewportFrame> viewportFrame_;
+    QSize viewportResolution_;
+    int viewportBounces_ = 0;
+    QElapsedTimer viewportQuiet_;
+    bool finalTraceActive_ = false;
     BgfxMaterialPreview materialPreview_;
     BgfxPathTracer pathTracer_;
     bgfx::VertexLayout layout_;
@@ -727,19 +840,30 @@ void BgfxViewportSurface::paintGL() {
     if (pixels.isEmpty() || pixels.width() > 65535 || pixels.height() > 65535) return;
     const int samples = supportedSamples(requestedSamples_, gpu.maxSamples);
     const bool preview = materialPreview_.has_value();
+    const auto scene = preview ? RhiViewportFrame{} : build_();
+    const auto resourceError = [&](QString reason) {
+        if (preview) return;
+        if (scene.renderCadScene && leaveRenderMode()) {
+            gpu.renderer.releaseRenderMode();
+            reason += QStringLiteral(". Ritorno alla vista CAD.");
+        }
+        reportSceneResourceError(QStringLiteral("bgfx/OpenGL: %1").arg(reason), report_);
+    };
     if (!ensureOutput(pixels) || !glass_->beginScene(pixels, size(), samples, gpu.target.idx, !preview)) {
-        fail(QStringLiteral("bgfx/OpenGL: destinazione GPU della scena non disponibile"));
+        resourceError(QStringLiteral("destinazione GPU della scena non disponibile"));
+        submitBgfxFrame(frame);
         return;
     }
     const bool drawn = preview ? gpu.renderer.drawMaterialPreview(pixels, *materialPreview_)
-                               : gpu.renderer.draw(build_(), pixels, frame);
+                               : gpu.renderer.draw(scene, pixels, frame, pathPreview_);
     const bool drew = drawn && glass_->compose();
     if (preview) materialPreviewDrawn_ = drew;
     submitBgfxFrame(frame);
     if (!drew) {
-        if (!preview) fail(QStringLiteral("bgfx/OpenGL: risorse della scena insufficienti"));
+        resourceError(QStringLiteral("risorse della scena insufficienti"));
         return;
     }
+    if (!preview) sceneResourceError_ = false;
     // Trasferimento locale tra framebuffer dello stesso contesto.
     auto *gl = context()->extraFunctions();
     gl->glDisable(GL_SCISSOR_TEST);
@@ -753,6 +877,7 @@ void BgfxViewportSurface::paintGL() {
     gpu.ready = true;
     gpu.pending = true;
     gpu.markFrame(*gl);
+    if (!preview) schedulePathPreview(*this);
     frame.complete();
 }
 
@@ -1026,16 +1151,33 @@ private:
     bool renderScene(QRhiCommandBuffer *commands, const QSize &pixels, int samples, RenderMeasurement &frame) {
         const auto external = withImmediateContext(commands);
         const bool preview = materialPreview_.has_value();
+        const auto scene = preview ? RhiViewportFrame{} : build_();
+        const auto resourceError = [&](QString reason) {
+            if (preview) return;
+            if (scene.renderCadScene && leaveRenderMode()) {
+                renderer_.releaseRenderMode();
+                reason += QStringLiteral(". Ritorno alla vista CAD.");
+            }
+            reportSceneResourceError(QStringLiteral("bgfx/%1: %2").arg(ViewportRhiWidget::apiName(api()), reason), report_);
+        };
         if (!ensureOutput(pixels) || !samples || !glass_.beginScene(pixels, size(), samples, target_.idx, !preview)) {
-            fail(QStringLiteral("framebuffer condiviso non disponibile"));
+            resourceError(QStringLiteral("framebuffer condiviso non disponibile"));
+            submitBgfxFrame(frame);
             return false;
         }
         const bool drawn = preview ? renderer_.drawMaterialPreview(pixels, *materialPreview_)
-                                   : renderer_.draw(build_(), pixels, frame);
+                                   : renderer_.draw(scene, pixels, frame, pathPreview_);
         const bool drew = drawn && glass_.compose();
         if (preview) materialPreviewDrawn_ = drew;
         submitBgfxFrame(frame);
-        if (!drew && !preview) fail(QStringLiteral("risorse della scena insufficienti"));
+        if (!preview) {
+            if (drew) {
+                sceneResourceError_ = false;
+                schedulePathPreview(*this);
+            } else {
+                resourceError(QStringLiteral("risorse della scena insufficienti"));
+            }
+        }
         return drew;
     }
 

@@ -23,13 +23,16 @@ struct PathTraceSettings {
     int samples = 64;
     int bounces = 6;
     PathTraceDenoiser denoiser = PathTraceDenoiser::Bgfx;
-    int tileRows = 0; // Zero selects the automatic calibration.
+    int tileRows = 0; // Zero selects the automatic GPU calibration.
+    bool hybrid = false;
 };
 
 struct PathTraceProgress {
     int samples = 0;
     int percent = 0;
     int tileRows = 0;
+    int cpuTileRows = 0;
+    int cpuRows = 0;
     bool finished = false;
     bool tuningTiles = false;
     bool denoising = false;

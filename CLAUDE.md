@@ -9,8 +9,8 @@
 - **17/11: utente autorizza commit/push delle modifiche accumulate, poi proseguire la review.**
 - Italiano, nessun `codex` nei nomi dei branch. Sviluppo solo su `main`. 26/11 integrati 9 commit fino a `7de866c`.
   `solver-mesh-gpu` archiviato il 30/10. CUDA/Metal opzionali.
-- Aggiornare a ogni traguardo e prima della risposta, conservando prove, limiti e altre chat.
-- **Circa 200 righe, massimo 16 KiB e 10 interventi recenti**. Preferire voci tematiche e dettagli in `docs/`.
+- Aggiornare a traguardi e risposta. Preservare prove, limiti e altre chat.
+- **~200 righe, ≤16 KiB e ≤10 interventi**. Dettagli in `docs/`.
 - Correzioni generali del kernel; niente regole per singoli CAD/spigoli.
 - **Geometria esatta** in `double`: curve analitiche/NURBS e solidi B-rep. Mesh, campioni, pixel, `float` e `QVector3D`
   solo per display e selezione. No booleane/CSG, misure o volumi su mesh.
@@ -21,7 +21,7 @@
   La genealogia e i riferimenti topologici devono restare espliciti: non riassociare automaticamente per sola vicinanza.
 - Conservare compatibilità dei documenti e valori delle enum persistite. Codice nuovo in moduli mirati `cad_*`/`kernel/fk_*`,
   evitando di ingrandire i coordinatori. Stile Qt, membri con `_`, quattro spazi e graffa sulla stessa riga.
-- Prove su copie. Preservare originali e processi utente. Identificare la build verificata.
+- Prove su copie. Preservare originali e processi utente. Indicare la build.
 
 ## Stato implementato
 
@@ -96,9 +96,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Ultimi interventi — esiti consolidati
 
-6/12 Raccordo/Smusso dal menu faccia, bordi preselezionati. Release/5CT/Wayland su box, mappa OK.
-6/12 Curve estratte: sopra schizzo GL/bgfx, colori Taglia e tagli multipli84. Loft: S·C/snap, area trasparente, freccia. Release/8CT/Wayland GL+bgfx, mappa OK.
-7/12 Commit R88 rilievo/bordi,BVH/batch VK/EGL/4CT. VK512 ~32s,BVH35→23→1ms. M1 R87 76,304/77,666s,app/zoom/IJKL.
+6/12 Raccordo/Smusso faccia+preselez., 5CT. Estratte sopra schizzi GL/bgfx, Taglia multit.84, Loft S·C/snap/area trasp./freccia, 8CT Wayland/mappa.
+7/12 R88 bordi/BVH VK/EGL/M1 VK512~32s 35→23→1ms; R87 M1 OIDN76,3/77,7s zoom/IJKL, ibrido512 VK23,26→21,93s/M1 74,50→48,43s; R89 HDRI/PT48 VK/EGL, FBO/rientro CAD; R90 luci/drag/PRT/raster/PT/ibrido VK/EGL/mappa, collettore86 OIDN512 OK. Materiali Corpi+pick VK/EGL, icone/storia OK.
 
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).
 Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori paint; sezione GL/VK OK.

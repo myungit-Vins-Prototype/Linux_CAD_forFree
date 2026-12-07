@@ -71,7 +71,7 @@ std::vector<QVector4D> reduceImage(const std::vector<QVector4D> &source, QSize f
     return output;
 }
 
-bgfx::TextureHandle uploadEnvironment(const QByteArray &bytes, float &maxLod) {
+bgfx::TextureHandle uploadEnvironment(const QByteArray &bytes, float &maxLod, PathTraceTextureSnapshot *snapshot) {
     bx::DefaultAllocator allocator;
     const auto image = decodeEnvironment(bytes, allocator);
     if (!image) return BGFX_INVALID_HANDLE;
@@ -95,6 +95,12 @@ bgfx::TextureHandle uploadEnvironment(const QByteArray &bytes, float &maxLod) {
             }
             level[size_t(y) * base.width() + x] = sum / float((y1 - y0) * (x1 - x0));
         }
+    }
+    if (snapshot) {
+        snapshot->environmentSize = base;
+        snapshot->environment.reserve(level.size());
+        for (const auto &pixel : level) snapshot->environment.emplace_back(
+            float(qfloat16(pixel.x())), float(qfloat16(pixel.y())), float(qfloat16(pixel.z())), 1.f);
     }
     std::vector<qfloat16> data;
     data.reserve(level.size() * 6);
@@ -145,7 +151,7 @@ bool BgfxRenderImages::needsUpload(const RenderSceneAssets &assets) const {
         || (!assets.environment.isEmpty() && assets.environment != environmentData_);
 }
 
-void BgfxRenderImages::update(const RenderSceneAssets &assets) {
+void BgfxRenderImages::update(const RenderSceneAssets &assets, PathTraceTextureSnapshot *snapshot) {
     if (assets.background != backgroundData_) {
         destroyTexture(background_);
         backgroundData_ = assets.background;
@@ -157,6 +163,7 @@ void BgfxRenderImages::update(const RenderSceneAssets &assets) {
                 if (image.width() > limit || image.height() > limit)
                     image = image.scaled(limit, limit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
                 backgroundSize_ = image.size();
+                if (snapshot) snapshot->background = image;
                 background_ = bgfx::createTexture2D(uint16_t(image.width()), uint16_t(image.height()), false, 1,
                     bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
                     bgfx::copy(image.constBits(), uint32_t(image.sizeInBytes())));
@@ -167,7 +174,7 @@ void BgfxRenderImages::update(const RenderSceneAssets &assets) {
         destroyTexture(environment_);
         environmentData_ = assets.environment;
         environmentMaxLod_ = 0;
-        if (!environmentData_.isEmpty()) environment_ = uploadEnvironment(environmentData_, environmentMaxLod_);
+        if (!environmentData_.isEmpty()) environment_ = uploadEnvironment(environmentData_, environmentMaxLod_, snapshot);
     }
 }
 
@@ -177,7 +184,7 @@ void BgfxRenderImages::release() {
     backgroundData_.clear();
     environmentData_.clear();
 }
-bool BgfxBodyTextures::update(const QList<QByteArray> &sources) {
+bool BgfxBodyTextures::update(const QList<QByteArray> &sources, QImage *snapshot) {
     if (sources == sources_) return valid_;
     release();
     sources_ = sources;
@@ -217,6 +224,7 @@ bool BgfxBodyTextures::update(const QList<QByteArray> &sources) {
             std::memcpy(target + 4 * (content + 1), source, 4);
         }
     }
+    if (snapshot) *snapshot = atlas;
     constexpr uint64_t sampler = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
     const auto *pixels = bgfx::copy(atlas.constBits(), uint32_t(atlas.sizeInBytes()));
     texture_ = bgfx::createTexture2D(uint16_t(atlas.width()), uint16_t(atlas.height()), false, 1,

@@ -311,10 +311,22 @@ Build with `-DFORGECAD_ENABLE_OIDN=OFF` to omit the library. bgfx path traces th
 current CAD scene. With bgfx/Metal, Open Image Denoise 2.2 or later, and a
 supported Apple GPU, the same menu offers **Open Image Denoise (Metal)**.
 [OIDN license and distribution notes](LICENSES/README.md).
-With **Tiling → Automatico**, the render times three tile heights on the same
-part of the scene and uses the fastest one. Choose **Fisso** to set a tile height
-from 8 to 256 rows. The dialog shows the height used during rendering and saves
-its settings in the user preferences when it closes.
+Under **Dispositivi di calcolo**, choose **GPU (bgfx)** or **CPU + GPU (automatico)**.
+Hybrid mode measures both devices on the same part of the image and allocates
+separate tiles to the CPU and GPU. Denoising runs on the combined image.
+With **Tiling GPU → Automatico**, the renderer compares three GPU tile heights.
+**Fisso** sets the GPU tile height from 8 to 256 rows. The CPU selects its tile
+height automatically. The dialog reports both allocations and tile heights and
+saves its settings in the user preferences when it closes.
+Under **Rendering → Sfondo e HDRI…**, **Intensità HDRI** controls reflections
+and indirect lighting from the HDRI. The visible background retains its
+brightness. This setting is saved in the .prt and defaults to 100% in existing documents.
+
+Turn on **Rendering → Anteprima path tracing**, or press **Shift + R** with
+the viewport focused. The bgfx preview uses the same integrator as the final
+render and accumulates up to 48 samples per pixel at reduced resolution. It
+shows the raster view during scene or camera changes and resumes when the view
+settles. Press **Shift + R** again to return to the raster view.
 
 In **Vista rendering**, use the arrow keys to orbit the camera before rendering.
 On macOS, you can also use **I** (up), **J** (left), **K** (down), and **L** (right).

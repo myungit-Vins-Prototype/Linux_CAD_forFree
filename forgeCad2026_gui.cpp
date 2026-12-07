@@ -4915,12 +4915,10 @@ void PdfWindow::rebuildModelTree() {
         restore(historyRoot, QStringLiteral("H"), true);
         // Solo i corpi che esistono nella posizione corrente: quelli consumati da
         // una booleana, una fusione o una cucitura fanno parte di un altro.
-        for (int index = 0; index < modelBodies.size(); ++index) {
+        for (int index : viewport_->storyboardBodyIndices(roots)) {
             const ModelBody &body = modelBodies.at(index);
-            if (roots.value(body.id, body.id) != body.id) continue;
             QString label = body.name;
             const int tip = viewport_->modelBodyTip(index);
-            if (viewport_->historyPosition() < extrusions.size() && tip < 0) continue;
             if (tip >= 0) {
                 const QPair<int, int> parts = viewport_->bodyComponents(tip);
                 if (parts.first > 1) label += QStringLiteral("  (%1 solidi)").arg(parts.first);

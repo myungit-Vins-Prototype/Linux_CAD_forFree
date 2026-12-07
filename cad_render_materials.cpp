@@ -1,12 +1,15 @@
 #include "cad_render_material_preview.h"
 #include "cad_menu.h"
+#include "cad_datum.h"
 #include "cad_expression.h"
-#include "cad_scene_lighting.h"
 #include "forgeCad2026_dialogs.h"
 #include "forgeCad2026_dialogs_common.h"
 #include "forgeCad2026_viewport.h"
 
 #include <QColorDialog>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -46,15 +49,47 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     auto *form = dialog.createScrollableForm();
     auto *body = new QComboBox(&dialog);
     body->setObjectName(QStringLiteral("renderMaterialBody"));
-    for (qsizetype i = 0; i < bodies.size(); ++i) {
-        const int tip = viewport->modelBodyTip(int(i));
-        if (tip < 0 || !viewport->extrusions().at(tip).forgeBody) continue;
-        body->addItem(bodies[i].name, int(i));
-    }
+    for (int index : viewport->storyboardBodyIndices(viewport->storyboardRoots()))
+        body->addItem(bodies.at(index).name, index);
     if (body->count() == 0) return;
-    const int active = viewport->modelBodyIndexForFeature(viewport->selectedFeatureIndex());
-    body->setCurrentIndex(qMax(0, body->findData(active)));
+    const auto selected = viewport->selection();
+    if (selected.kind == SceneObjectKind::Extrusion)
+        body->setCurrentIndex(qMax(0, body->findData(viewport->modelBodyIndexForFeature(selected.index))));
     form->addRow(QStringLiteral("Corpo"), body);
+    auto *pick = new QPushButton(QStringLiteral("Scegli nella vista"), &dialog);
+    pick->setObjectName(QStringLiteral("pickRenderMaterialBody"));
+    pick->setCheckable(true);
+    form->addRow(pick);
+    auto *pickStatus = new QLabel(&dialog);
+    pickStatus->setWordWrap(true);
+    pickStatus->hide();
+    form->addRow(pickStatus);
+    const auto showPickStatus = [pickStatus](const QString &message) {
+        pickStatus->setText(message);
+        pickStatus->setVisible(!message.isEmpty());
+    };
+    QObject::connect(pick, &QPushButton::clicked, &dialog, [=](bool enabled) {
+        if (!enabled) {
+            viewport->cancelReferencePick();
+            showPickStatus({});
+            return;
+        }
+        const auto error = viewport->beginReferencePick(DatumRoleFace, -1);
+        if (!error.isEmpty()) {
+            pick->setChecked(false);
+            showPickStatus(error);
+            return;
+        }
+        showPickStatus(QStringLiteral("Clicca una faccia del corpo. Esc annulla la scelta."));
+        viewport->setReferencePickCallback([=](bool accepted, GeometryRef reference) {
+            pick->setChecked(false);
+            showPickStatus({});
+            if (!accepted) return;
+            const int row = body->findData(viewport->modelBodyIndexForFeature(reference.index));
+            if (row >= 0) body->setCurrentIndex(row);
+            else showPickStatus(QStringLiteral("Il corpo scelto non compare in Corpi."));
+        });
+    });
     auto *preset = new QComboBox(&dialog);
     preset->setObjectName(QStringLiteral("renderMaterialPreset"));
     preset->addItems({QStringLiteral("Personalizzato"), QStringLiteral("Acciaio lucidato"),
@@ -191,6 +226,8 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     const bool applied = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
         return viewport->setRenderMaterials(bodies);
     });
+    if (pick->isChecked()) viewport->cancelReferencePick();
+    viewport->setReferencePickCallback({});
     viewport->previewRenderMaterials({});
     if (!applied) render->setChecked(wasRendering);
 }
@@ -203,6 +240,16 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
     dialog.setWindowTitle(QStringLiteral("Sfondo e HDRI"));
     dialog.setSizeIdentity(QStringLiteral("render-scene-images"));
     auto *form = dialog.createScrollableForm();
+    auto *intensity = new QDoubleSpinBox(&dialog);
+    intensity->setObjectName(QStringLiteral("renderHdriIntensity"));
+    intensity->setDecimals(1);
+    intensity->setSuffix(QStringLiteral(" %"));
+    intensity->setRange(0, 100 * RenderSceneAssets::maxEnvironmentIntensity);
+    intensity->setSingleStep(5);
+    intensity->setValue(100 * assets.environmentIntensity);
+    QObject::connect(intensity, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
+        assets.environmentIntensity = float(value / 100);
+    });
     const auto addImage = [&](bool environment) {
         auto *row = new QWidget(&dialog);
         auto *layout = new QHBoxLayout(row);
@@ -219,9 +266,10 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
         form->addRow(environment ? QStringLiteral("HDRI riflessi") : QStringLiteral("Immagine di sfondo"), row);
         auto &data = environment ? assets.environment : assets.background;
         auto &filename = environment ? assets.environmentName : assets.backgroundName;
-        const auto refresh = [name, clear, &data, &filename] {
+        const auto refresh = [name, clear, intensity, environment, &data, &filename] {
             name->setText(data.isEmpty() ? QStringLiteral("Studio") : filename);
             clear->setEnabled(!data.isEmpty());
+            if (environment) intensity->setEnabled(!data.isEmpty());
         };
         QObject::connect(choose, &QPushButton::clicked, &dialog, [&, environment, refresh] {
             const QString filter = environment ? QStringLiteral("Panorami HDRI (*.hdr *.exr)")
@@ -253,6 +301,7 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
     };
     addImage(false);
     addImage(true);
+    form->addRow(QStringLiteral("Intensità HDRI"), intensity);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -262,6 +311,261 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
         return QString();
     })) render->setChecked(true);
 }
+class RenderLightDrag final : public QObject {
+public:
+    RenderLightDrag(CadViewport *viewport, const QVector<RenderSceneLight> &lights, QComboBox *selection,
+                    std::function<void(int, QVector3D)> move)
+        : viewport_(viewport), lights_(lights), selection_(selection), move_(std::move(move)) {
+        viewport_->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() != Qt::LeftButton) return false;
+            const auto cursor = mouse->position();
+            const auto distance = [&](int index) {
+                const auto delta = viewport_->renderLightHandle(lights_.at(index).position) - cursor;
+                return QPointF::dotProduct(delta, delta);
+            };
+            const int selected = selection_->currentIndex();
+            int hit = -1;
+            double best = 12. * 12.;
+            if (selected >= 0 && distance(selected) <= best) {
+                hit = selected;
+            } else {
+                for (int i = 0; i < lights_.size(); ++i) {
+                    const double candidate = distance(i);
+                    if (candidate < best) {
+                        hit = i;
+                        best = candidate;
+                    }
+                }
+            }
+            if (hit < 0) return false;
+            selection_->setCurrentIndex(hit);
+            dragging_ = true;
+            paintedPosition_ = viewport_->renderLightHandle(lights_.at(hit).position);
+            mouseStart_ = cursor;
+            worldStart_ = lights_.at(hit).position;
+            return true;
+        }
+        if (!dragging_) return false;
+        if (event->type() == QEvent::MouseButtonRelease
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+            dragging_ = false;
+            return true;
+        }
+        if (event->type() != QEvent::MouseMove) return false;
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const int index = selection_->currentIndex();
+        if (index >= 0 && mouse->buttons().testFlag(Qt::LeftButton)) {
+            const auto cursor = mouse->position();
+            const auto source = viewport_->renderLightHandle(worldStart_, false);
+            // Se la sorgente parte fuori campo, al primo movimento rientra dal suo indicatore sul bordo.
+            move_(index, viewport_->translateRenderLight(worldStart_, cursor - mouseStart_ + paintedPosition_ - source));
+        }
+        return true;
+    }
+
+private:
+    CadViewport *viewport_;
+    const QVector<RenderSceneLight> &lights_;
+    QComboBox *selection_;
+    std::function<void(int, QVector3D)> move_;
+    bool dragging_ = false;
+    QPointF mouseStart_, paintedPosition_;
+    QVector3D worldStart_;
+};
+
+void editRenderLights(CadViewport *viewport, QAction *render) {
+    auto *window = qobject_cast<QMainWindow *>(viewport->parentWidget());
+    if (!window || viewport->documentReadOnly()) return;
+    const bool wasRendering = render->isChecked();
+    render->setChecked(true);
+    viewport->initializeRenderLighting();
+    auto assets = viewport->renderAssets();
+    if (!assets.lights) return;
+    auto &lights = *assets.lights;
+
+    FunctionDialogPanel dialog(window);
+    dialog.setObjectName(QStringLiteral("renderLightsDialog"));
+    dialog.setSizeIdentity(QStringLiteral("render-lights"));
+    dialog.setWindowTitle(QStringLiteral("Luci di scena"));
+    auto *form = dialog.createScrollableForm();
+    auto *selection = new QComboBox(&dialog);
+    selection->setObjectName(QStringLiteral("renderLightSelector"));
+    for (const auto &light : lights) selection->addItem(light.name);
+    form->addRow(QStringLiteral("Lampada"), selection);
+
+    auto *actions = new QHBoxLayout;
+    auto *add = new QPushButton(QStringLiteral("Aggiungi…"), &dialog);
+    auto *kind = new CadMenu(add);
+    add->setMenu(kind);
+    auto *remove = new QPushButton(QStringLiteral("Rimuovi"), &dialog);
+    remove->setObjectName(QStringLiteral("removeRenderLight"));
+    actions->addWidget(add);
+    actions->addWidget(remove);
+    form->addRow(actions);
+
+    auto *name = new QLineEdit(&dialog);
+    name->setMaxLength(1024);
+    auto *enabled = new QCheckBox(QStringLiteral("Accesa"), &dialog);
+    auto *color = new QPushButton(&dialog);
+    auto *strength = new QDoubleSpinBox(&dialog);
+    strength->setObjectName(QStringLiteral("renderLightIntensity"));
+    strength->setRange(0, 100. * RenderSceneLight::maxIntensity);
+    strength->setSuffix(QStringLiteral(" %"));
+    form->addRow(QStringLiteral("Nome"), name);
+    form->addRow(enabled);
+    form->addRow(QStringLiteral("Intensità"), strength);
+    form->addRow(QStringLiteral("Colore"), color);
+
+    const double unit = millimetersPerUnit(viewport->lengthUnit());
+    const QString suffix = QStringLiteral(" ") + lengthUnitSymbol(viewport->lengthUnit());
+    const auto distance = [&](double minimum) {
+        auto *spin = new QDoubleSpinBox(&dialog);
+        spin->setDecimals(4);
+        spin->setRange(minimum, 1.e9);
+        spin->setSuffix(suffix);
+        return spin;
+    };
+    auto *position = new QWidget(&dialog);
+    auto *coordinates = new QHBoxLayout(position);
+    coordinates->setContentsMargins(0, 0, 0, 0);
+    std::array<QDoubleSpinBox *, 3> axes;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto letter = QString(QChar::fromLatin1("XYZ"[axis]));
+        axes[axis] = distance(-1.e9);
+        axes[axis]->setObjectName(QStringLiteral("renderLightPosition") + letter);
+        axes[axis]->setPrefix(letter + QStringLiteral(" "));
+        coordinates->addWidget(axes[axis], 1);
+    }
+    form->addRow(QStringLiteral("Posizione"), position);
+    auto *width = distance(.0001);
+    auto *height = distance(.0001);
+    form->addRow(QStringLiteral("Larghezza pannello"), width);
+    form->addRow(QStringLiteral("Altezza pannello"), height);
+    auto *hint = new QLabel(QStringLiteral("Trascina un indicatore nel viewport per spostare la lampada."), &dialog);
+    hint->setWordWrap(true);
+    form->addRow(hint);
+
+    const auto current = [&]() -> RenderSceneLight * {
+        return selection->currentIndex() < 0 ? nullptr : &lights[selection->currentIndex()];
+    };
+    const auto preview = [&] {
+        viewport->setProperty("renderLightGuideIndex", selection->currentIndex());
+        viewport->previewRenderAssets(assets);
+    };
+    const auto syncPosition = [&](const RenderSceneLight &light) {
+        for (int axis = 0; axis < 3; ++axis) {
+            const QSignalBlocker blocked(axes[axis]);
+            axes[axis]->setValue(light.position[axis] / unit);
+        }
+    };
+    const auto syncColor = [&](const RenderSceneLight &light) {
+        color->setText(light.color.name(QColor::HexRgb).toUpper());
+    };
+    const auto refresh = [&] {
+        const auto *light = current();
+        for (QWidget *widget : std::initializer_list<QWidget *>{name, enabled, color, strength, position, remove})
+            widget->setEnabled(light != nullptr);
+        const bool panel = light && light->isArea();
+        form->setRowVisible(width, panel);
+        form->setRowVisible(height, panel);
+        add->setEnabled(lights.size() < RenderSceneAssets::maxLights);
+        if (light) {
+            const QSignalBlocker first(name), second(enabled), third(strength), fourth(width), fifth(height);
+            name->setText(light->name);
+            enabled->setChecked(light->enabled);
+            strength->setValue(100. * light->intensity);
+            syncPosition(*light);
+            syncColor(*light);
+            if (panel) {
+                width->setValue(light->size.x() / unit);
+                height->setValue(light->size.y() / unit);
+            }
+        }
+        preview();
+    };
+
+    QObject::connect(selection, &QComboBox::currentIndexChanged, &dialog, refresh);
+    const auto addKind = [&](const QString &label, bool fill, bool area) {
+        QObject::connect(kind->addAction(label), &QAction::triggered, &dialog, [&, fill, area] {
+            if (lights.size() >= RenderSceneAssets::maxLights) return;
+            lights.append(viewport->newRenderLight(fill, area));
+            selection->addItem(lights.last().name);
+            selection->setCurrentIndex(int(lights.size()) - 1);
+        });
+    };
+    addKind(QStringLiteral("Luce puntiforme"), false, false);
+    addKind(QStringLiteral("Luce di riempimento"), true, false);
+    addKind(QStringLiteral("Pannello luminoso"), false, true);
+    QObject::connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int index = selection->currentIndex();
+        if (index < 0) return;
+        const QSignalBlocker blocked(selection);
+        lights.removeAt(index);
+        selection->removeItem(index);
+        selection->setCurrentIndex(qMin(index, int(lights.size()) - 1));
+        refresh();
+    });
+    QObject::connect(name, &QLineEdit::textEdited, &dialog, [&](const QString &text) {
+        if (auto *light = current()) {
+            light->name = text;
+            selection->setItemText(selection->currentIndex(), text);
+            preview();
+        }
+    });
+    QObject::connect(enabled, &QCheckBox::toggled, &dialog, [&](bool on) {
+        if (auto *light = current()) { light->enabled = on; preview(); }
+    });
+    QObject::connect(strength, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
+        if (auto *light = current()) { light->intensity = float(value / 100.); preview(); }
+    });
+    QObject::connect(color, &QPushButton::clicked, &dialog, [&] {
+        if (!current()) return;
+        const int index = selection->currentIndex();
+        const auto value = QColorDialog::getColor(current()->color, &dialog, QStringLiteral("Colore della luce"));
+        if (!value.isValid()) return;
+        lights[index].color = value;
+        if (selection->currentIndex() == index) syncColor(lights[index]);
+        preview();
+    });
+    for (int axis = 0; axis < 3; ++axis) {
+        QObject::connect(axes[axis], &QDoubleSpinBox::valueChanged, &dialog, [&, axis](double value) {
+            if (auto *light = current()) { light->position[axis] = float(value * unit); preview(); }
+        });
+    }
+    QObject::connect(width, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
+        if (auto *light = current()) { light->size.setX(float(value * unit)); preview(); }
+    });
+    QObject::connect(height, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
+        if (auto *light = current()) { light->size.setY(float(value * unit)); preview(); }
+    });
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    const RenderLightDrag drag(viewport, lights, selection, [&](int index, QVector3D position) {
+        auto &light = lights[index];
+        light.position = position;
+        syncPosition(light);
+        preview();
+    });
+    refresh();
+    const bool applied = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
+        if (!assets.valid()) return QStringLiteral("Impostazioni delle luci non valide.");
+        viewport->setRenderAssets(assets);
+        return QString();
+    });
+    viewport->setProperty("renderLightGuideIndex", {});
+    viewport->previewRenderAssets(std::nullopt);
+    if (!applied) render->setChecked(wasRendering);
+}
+
 void editRenderFloor(CadViewport *viewport, QAction *render) {
     auto *window = qobject_cast<QMainWindow *>(viewport->parentWidget());
     if (!window || viewport->documentReadOnly()) return;
@@ -325,6 +629,7 @@ void editRenderFloor(CadViewport *viewport, QAction *render) {
     const bool wasRendering = render->isChecked();
     render->setChecked(true);
     const bool applied = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
+        assets.lights = viewport->renderAssets().lights;
         viewport->setRenderAssets(assets);
         return QString();
     });
@@ -346,6 +651,7 @@ QMenu *installCadRenderActions(QMenu *menu, CadViewport *viewport, RenderImageVa
     });
     QObject::connect(render, &QAction::toggled, viewport, [viewport](bool on) {
         viewport->setProperty("bgfxRenderScene", on);
+        if (on) viewport->initializeRenderLighting();
         viewport->update();
     });
     auto *materials = tools->addAction(QStringLiteral("Materiali dei corpi…"));
@@ -357,10 +663,7 @@ QMenu *installCadRenderActions(QMenu *menu, CadViewport *viewport, RenderImageVa
     auto *lights = tools->addAction(QStringLiteral("Luci di scena…"));
     lights->setObjectName(QStringLiteral("bgfxRenderSceneLightsAction"));
     QObject::connect(lights, &QAction::triggered, viewport, [viewport, render] {
-        auto *window = qobject_cast<QMainWindow *>(viewport->parentWidget());
-        if (!window) return;
-        render->setChecked(true);
-        editSceneLights(window, viewport);
+        editRenderLights(viewport, render);
     });
     auto *color = tools->addAction(QStringLiteral("Colore del pavimento…"));
     color->setObjectName(QStringLiteral("bgfxRenderFloorColorAction"));
@@ -392,8 +695,9 @@ QMenu *installCadRenderActions(QMenu *menu, CadViewport *viewport, RenderImageVa
     auto *floor = setting(QStringLiteral("Pavimento e ombre"), &RenderSceneAssets::floor);
     QObject::connect(tools, &QMenu::aboutToShow, viewport, [=] {
         const bool editable = !viewport->documentReadOnly();
-        materials->setEnabled(editable && !viewport->modelBodies().isEmpty());
+        materials->setEnabled(editable && !viewport->storyboardBodyIndices(viewport->storyboardRoots()).isEmpty());
         images->setEnabled(editable);
+        lights->setEnabled(editable);
         color->setEnabled(editable);
         floorPose->setEnabled(editable);
         const QSignalBlocker first(reflections), second(floor);

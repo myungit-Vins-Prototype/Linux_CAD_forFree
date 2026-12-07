@@ -2027,10 +2027,11 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
             if (version >= 67) out << normalized.calculationAccuracy;
             if(!surfaceExtras.isEmpty())out << quint32(0x53524631) << surfaceExtras;
             const auto &assets = normalized.renderAssets;
-            if (version >= 86 && !(assets == RenderSceneAssets{})) {
-                if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
+            if (version >= 86 && !assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
+            if (version >= 86 && !assets.sameAppearance(RenderSceneAssets{})) {
                 out << quint32(0x524E4431) << assets.backgroundName << assets.background
                     << assets.environmentName << assets.environment << assets.reflections << assets.floor << assets.floorColor;
+                if (version >= 89) out << assets.environmentIntensity;
             }
             if (version >= 87 && (assets.hasFloorPose()
                 || std::any_of(normalized.modelBodies.begin(), normalized.modelBodies.end(), [](const auto &body) {
@@ -2042,6 +2043,13 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     const auto &texture = body.renderMaterial.texture;
                     out << texture.name << texture.image << texture.repeat;
                     if (version >= 88) out << texture.displacement;
+                }
+            }
+            if (version >= 90 && assets.lights) {
+                out << quint32(0x524E4433) << quint32(assets.lights->size());
+                for (const auto &light : *assets.lights) {
+                    out << light.name << light.position << light.orientation << light.color
+                        << light.intensity << light.enabled << light.size;
                 }
             }
         }
@@ -2265,20 +2273,21 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
     }
     if (version >= 53) {
         QByteArray surfaceExtras;
-        bool haveSurfaces = false, haveRender = false, haveRenderPose = false;
+        bool haveSurfaces = false, haveRender = false, haveRenderPose = false, haveLights = false;
         while (!buffer.atEnd()) {
             quint32 tag = 0;
             in >> tag;
-            if (tag == 0x53524631 && !haveSurfaces && !haveRender && !haveRenderPose) {
+            if (tag == 0x53524631 && !haveSurfaces && !haveRender && !haveRenderPose && !haveLights) {
                 in >> surfaceExtras;
                 haveSurfaces = true;
-            } else if (tag == 0x524E4431 && version >= 86 && !haveRender && !haveRenderPose) {
+            } else if (tag == 0x524E4431 && version >= 86 && !haveRender && !haveRenderPose && !haveLights) {
                 auto &assets = loaded.renderAssets;
                 in >> assets.backgroundName >> assets.background >> assets.environmentName >> assets.environment
                    >> assets.reflections >> assets.floor >> assets.floorColor;
+                if (version >= 89) in >> assets.environmentIntensity;
                 if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
                 haveRender = true;
-            } else if (tag == 0x524E4432 && version >= 87 && !haveRenderPose) {
+            } else if (tag == 0x524E4432 && version >= 87 && !haveRenderPose && !haveLights) {
                 auto &assets = loaded.renderAssets;
                 in >> assets.floorOffset >> assets.floorRotation;
                 if (!assets.valid() || !readCount(in, count, 16) || count != quint32(loaded.modelBodies.size()))
@@ -2291,6 +2300,21 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
                         return QStringLiteral("Texture di un materiale non valida.");
                 }
                 haveRenderPose = true;
+            } else if (tag == 0x524E4433 && version >= 90 && !haveLights) {
+                auto &assets = loaded.renderAssets;
+                if (!readCount(in, count, 35) || count > quint32(RenderSceneAssets::maxLights))
+                    return QStringLiteral("Elenco delle luci di rendering non valido.");
+                auto &lights = assets.lights.emplace();
+                lights.reserve(count);
+                for (quint32 i = 0; i < count; ++i) {
+                    RenderSceneLight light;
+                    in >> light.name >> light.position >> light.orientation >> light.color
+                       >> light.intensity >> light.enabled >> light.size;
+                    if (in.status() != QDataStream::Ok || !light.valid())
+                        return QStringLiteral("Luce di rendering non valida.");
+                    lights.append(std::move(light));
+                }
+                haveLights = true;
             } else {
                 return QStringLiteral("Estensioni del documento danneggiate.");
             }

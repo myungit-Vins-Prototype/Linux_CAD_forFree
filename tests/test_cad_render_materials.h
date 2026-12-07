@@ -46,6 +46,7 @@ static void cadRenderMaterials(bool native) {
         scene.environment = file.readAll();
         scene.environmentName = QStringLiteral("Riflesso rosso.exr");
     }
+    scene.environmentIntensity = .65f;
     view->setRenderAssets(scene);
     QTemporaryDir directory;
     const auto path = directory.filePath(QStringLiteral("Materiali.prt"));
@@ -55,7 +56,22 @@ static void cadRenderMaterials(bool native) {
     for (qsizetype i = 0; i < bodies.size(); ++i)
         require(saved.modelBodies[i].id == bodies[i].id && saved.modelBodies[i].renderMaterial == bodies[i].renderMaterial,
                 "materiale, texture e displacement seguono l’ID del corpo nel file");
-    require(saved.renderAssets == scene, "sfondo, HDRI e posa del pavimento conservati nel .prt");
+    require(saved.renderAssets == scene, "sfondo, HDRI, intensità e posa del pavimento conservati nel .prt");
+    auto lit = saved;
+    lit.renderAssets.lights = view->copyModelLights();
+    lit.renderAssets.lights->append(view->newRenderLight(true, true));
+    lit.renderAssets.lights->last().orientation = QQuaternion::fromEulerAngles(35, 18, 27);
+    lit.renderAssets.lights->last().color = QColor(93, 186, 212);
+    lit.renderAssets.lights->last().intensity = 4.25f;
+    lit.renderAssets.lights->last().enabled = false;
+    const auto litPath = directory.filePath(QStringLiteral("Luci.prt"));
+    DocumentState reloaded;
+    require(saveDocumentFile(litPath, lit).isEmpty() && loadDocumentFile(litPath, reloaded).isEmpty()
+            && reloaded.renderAssets == lit.renderAssets, "posizione, posa e parametri di tutte le lampade nel .prt");
+    lit.renderAssets.lights->clear();
+    require(saveDocumentFile(litPath, lit).isEmpty() && loadDocumentFile(litPath, reloaded).isEmpty()
+            && reloaded.renderAssets.lights && reloaded.renderAssets.lights->isEmpty(),
+            "un elenco di lampade volutamente vuoto resta vuoto nel .prt");
     auto damaged = bodies;
     damaged[1].renderMaterial.roughness = 1.01;
     require(!view->setRenderMaterials(damaged).isEmpty(), "valori fuori intervallo respinti");
@@ -81,8 +97,16 @@ static void cadRenderMaterials(bool native) {
     const auto initialView = view->sceneModelViewMatrix();
     press(Qt::Key_Right);
     require(view->sceneModelViewMatrix() == initialView, "le frecce mantengono il comportamento CAD fuori da Vista rendering");
+    auto modelingLights = view->sceneLights();
+    modelingLights[0].intensity = 1.7f;
+    modelingLights[0].color = QColor(235, 190, 163);
+    view->setSceneLights(modelingLights);
+    const auto initialLights = view->copyModelLights();
     view->clearFocus();
     render->trigger();
+    scene.lights = initialLights;
+    require(view->renderAssets().lights == scene.lights && initialLights[0].intensity == 1.7f
+            && initialLights[0].color == QColor(235, 190, 163), "la prima apertura copia il preset CAD attivo");
     require(render->isChecked() && window.focusWidget() == view, "Vista rendering attiva i comandi da tastiera nel viewport");
     press(Qt::Key_Right);
     const auto yawed = view->sceneModelViewMatrix();
@@ -92,6 +116,7 @@ static void cadRenderMaterials(bool native) {
     press(Qt::Key_K);
     const auto pitched = view->sceneModelViewMatrix();
     require(pitched != yawed && view->buildRhiFrame().view == pitched, "IJKL ruota la camera della scena bgfx");
+    require(view->buildRhiFrame().renderAssets.lights == scene.lights, "ruotare la camera non sposta le sorgenti salvate");
     view->setViewPreset(4);
     view->fitAll();
     const auto capture = [&] {
@@ -142,18 +167,69 @@ static void cadRenderMaterials(bool native) {
     const auto studio = capture();
     require(studio != withFloor && studio.pixelColor(5, 5) == backdrop,
             "sostituire l’HDRI cambia i riflessi e conserva lo sfondo");
+    auto dimmed = scene;
+    dimmed.environmentIntensity = .15f;
+    view->setRenderAssets(dimmed);
+    const auto dimmedFrame = capture();
+    require(dimmedFrame != withFloor && dimmedFrame.pixelColor(5, 5) == backdrop,
+            "l’intensità HDRI cambia i riflessi e conserva lo sfondo nel viewport");
     view->setRenderAssets(scene);
-    const auto originalLights = view->sceneLights();
-    auto disabledLights = originalLights;
-    for (auto &light : disabledLights) light.enabled = false;
-    view->setSceneLights(disabledLights);
-    require(capture() != withFloor, "le luci di scena controllano l’illuminazione nel renderer bgfx");
-    auto modifiedLights = originalLights;
-    modifiedLights[0].offset.setX(-modifiedLights[0].offset.x() - 0.4f);
-    modifiedLights[0].color = QColor(42, 127, 245);
-    view->setSceneLights(modifiedLights);
-    require(capture() != withFloor, "posizione e colore della lampada arrivano al materiale PBR");
-    view->setSceneLights(originalLights);
+    auto disabledModel = modelingLights;
+    for (auto &light : disabledModel) light.enabled = false;
+    view->setSceneLights(disabledModel);
+    require(capture() == withFloor, "modificare le luci CAD non cambia il frame di rendering");
+    view->setSceneLights(modelingLights);
+    auto dark = scene;
+    for (auto &light : *dark.lights) light.enabled = false;
+    view->setRenderAssets(dark);
+    const auto unlit = capture();
+    require(unlit != withFloor, "le luci di rendering controllano l’illuminazione bgfx");
+    dark.lights->append(view->newRenderLight(true, false));
+    dark.lights->last().color = QColor(42, 127, 245);
+    dark.lights->last().intensity = 3.f;
+    view->setRenderAssets(dark);
+    require(capture() != unlit, "una terza lampada raggiunge il materiale PBR nel viewport");
+    view->setRenderAssets(scene);
+
+    auto *editLights = window.findChild<QAction *>(QStringLiteral("bgfxRenderSceneLightsAction"));
+    require(editLights, "voce Luci di scena nel menu Rendering");
+    bool dragged = false, removed = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *panel = view->findChild<QDialog *>(QStringLiteral("renderLightsDialog"));
+        if (!panel) return;
+        auto *selector = panel->findChild<QComboBox *>(QStringLiteral("renderLightSelector"));
+        auto *remove = panel->findChild<QPushButton *>(QStringLiteral("removeRenderLight"));
+        QAction *fill = nullptr;
+        for (auto *action : panel->findChildren<QAction *>()) {
+            if (action->text() == QStringLiteral("Luce di riempimento")) fill = action;
+        }
+        auto *apply = panel->findChild<QDialogButtonBox *>();
+        if (selector && remove && fill && apply && selector->count() == 2) {
+            remove->click();
+            removed = selector->count() == 1 && view->renderAssetDraft_->lights->size() == 1;
+            fill->trigger();
+            fill->trigger();
+            const auto before = view->renderAssetDraft_->lights->last().position;
+            const auto handle = view->renderLightHandle(before);
+            const auto send = [&](QEvent::Type type, QPointF point, Qt::MouseButton button, Qt::MouseButtons buttons) {
+                QMouseEvent event(type, point, view->mapToGlobal(point), button, buttons, Qt::NoModifier);
+                QApplication::sendEvent(view, &event);
+            };
+            const auto drop = handle + QPointF(-32, 24);
+            send(QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
+            send(QEvent::MouseMove, drop, Qt::NoButton, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, drop, Qt::LeftButton, Qt::NoButton);
+            const auto moved = view->renderAssetDraft_->lights->last().position;
+            dragged = selector->count() == 3 && moved != before && view->renderAssets() == scene
+                && QLineF(view->renderLightHandle(moved), drop).length() < 1.;
+            apply->button(QDialogButtonBox::Ok)->click();
+        } else panel->reject();
+    });
+    editLights->trigger();
+    require(dragged && removed && view->renderAssets().lights->size() == 3 && !view->renderAssetDraft_
+            && !view->property("renderLightGuideIndex").isValid(), "aggiunta, rimozione e trascinamento confermati senza lasciare la bozza");
+    view->undo();
+    require(view->renderAssets() == scene, "Undo ripristina le lampade di rendering");
     assets = scene;
     assets.background.clear();
     view->setRenderAssets(assets);
@@ -195,7 +271,9 @@ static void cadRenderMaterials(bool native) {
             backgroundFound |= label->text() == scene.backgroundName;
             environmentFound |= label->text() == scene.environmentName;
         }
-        labelsRestored = backgroundFound && environmentFound;
+        auto *intensity = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderHdriIntensity"));
+        labelsRestored = backgroundFound && environmentFound && intensity
+            && std::abs(intensity->value() - 65.) < .01;
         panel->reject();
     });
     editImages->trigger();
@@ -275,4 +353,55 @@ static void cadRenderMaterials(bool native) {
     }
     require(std::all_of(incidences.cbegin(), incidences.cend(), [](int count) { return count == 2; }),
             "lo stesso segmento è condiviso dalle facce adiacenti, anche dopo il displacement");
+
+    view->setHistoryPosition(2);
+    require(view->storyboardBodyIndices(view->storyboardRoots()) == QVector<int>({0, 1}),
+            "Corpi esclude il risultato oltre il cursore della storia");
+    view->setHistoryPosition(view->extrusions().size());
+    require(view->createBoolean(::BooleanOperation::Union, 1, {2}, QStringLiteral("Unione per i materiali")).isEmpty(),
+            "la booleana assorbe il terzo corpo nella storia");
+    window.rebuildModelTree();
+    const auto groups = window.modelTree_->findItems(QStringLiteral("Corpi"), Qt::MatchExactly);
+    require(groups.size() == 1 && groups.front()->childCount() == 2 && view->modelBodies().size() == 3,
+            "il corpo consumato resta nel modello, ma sparisce dal gruppo Corpi");
+    view->setViewPreset(0);
+    view->fitAll();
+    view->selectObject(SceneObjectKind::Extrusion, view->modelBodyTip(0), true);
+    bool picked = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *panel = view->findChild<QDialog *>(QStringLiteral("renderMaterialDialog"));
+        try {
+            require(panel, "editor materiali dopo l’unione");
+            auto *choice = panel->findChild<QComboBox *>(QStringLiteral("renderMaterialBody"));
+            auto *pick = panel->findChild<QPushButton *>(QStringLiteral("pickRenderMaterialBody"));
+            require(choice && pick && choice->count() == 2 && choice->findData(2) < 0,
+                    "l’elenco dei materiali esclude l’operando consumato");
+            require(choice->currentData().toInt() == 0, "l’editor riprende il corpo selezionato");
+            pick->click();
+            require(pick->isChecked() && view->referencePicking(), "Scegli nella vista attiva il picker di facce");
+            const QPointF point = view->projectWorldPoint({24, 14.5f, 5});
+            GeometryRef face;
+            require(view->pickReference(point.toPoint(), face) && face.index == view->modelBodyTip(1),
+                    qPrintable(QStringLiteral("Il raggio di prova colpisce il risultato della booleana (%1, %2; faccia %3)")
+                               .arg(point.x()).arg(point.y()).arg(face.index)));
+            QMouseEvent press(QEvent::MouseButtonPress, point, view->mapToGlobal(point),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view, &press);
+            QMouseEvent release(QEvent::MouseButtonRelease, point, view->mapToGlobal(point),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(view, &release);
+            require(choice->currentData().toInt() == 1 && !pick->isChecked() && !view->referencePicking(),
+                    qPrintable(QStringLiteral("Il clic sceglie il corpo risultato della booleana (%1, picker %2)")
+                               .arg(choice->currentData().toInt()).arg(view->referencePicking())));
+            pick->click();
+            picked = true;
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        if (panel) panel->reject();
+    });
+    edit->trigger();
+    if (failure) std::rethrow_exception(failure);
+    require(picked && !view->referencePicking() && !view->refPickFinished_,
+            "chiudere l’editor durante la scelta disarma il picker");
 }

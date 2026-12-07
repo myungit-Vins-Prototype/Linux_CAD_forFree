@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cad_bgfx_render_images.h"
+#include "cad_bgfx_path_cpu.h"
 #include "cad_path_trace_dialog.h"
 #include "cad_path_trace_oidn.h"
 
@@ -20,10 +20,22 @@ public:
     void advance(PathTraceRequest &request, const std::function<RhiViewportFrame()> &buildFrame);
     void release(bool clearGeometryCache = false);
 
+    QString startPreview(QSize resolution, int bounces, const RhiViewportFrame &frame);
+    QString resetPreviewCamera(const RhiViewportFrame &frame);
+    void advancePreview();
+    bgfx::TextureHandle previewTexture() const { return output_; }
+    int previewSamples() const { return samplesDone_; }
+    static constexpr int previewSampleLimit = 48;
+
 private:
-    QString start(const PathTraceSettings &settings, const RhiViewportFrame &frame);
-    void dispatch(int firstRow, int rows, int previousSamples, int batch);
+    QString start(const PathTraceSettings &settings, const RhiViewportFrame &frame, bool interactive = false);
+    QString setCamera(const RhiViewportFrame &frame, QSize size);
+    void packLights(const QVector<RenderSceneLight> &lights, QVector4D *out) const;
+    void dispatch(bgfx::ViewId view, int firstRow, int rows, int previousSamples, int batch);
     void tuneTiles();
+    void startCpuTiles();
+    QImage combinedPreview() const;
+    void uploadCpuDenoiseLayers();
     QString prepareDenoise(const PathTraceSettings &settings);
     void denoiseRows(int rows);
     void requestReadback(bgfx::TextureHandle source, bgfx::TextureHandle destination, void *pixels);
@@ -40,7 +52,8 @@ private:
     PathTraceSettings settings_;
     BgfxRenderImages images_;
     BgfxBodyTextures textures_;
-    std::array<QVector4D, 20> uniforms_{};
+    QVector<RenderSceneLight> viewportLights_;
+    std::array<QVector4D, PathTraceCpuScene::uniformCount> uniforms_{};
     bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle parameters_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle geometrySampler_ = BGFX_INVALID_HANDLE;
@@ -65,6 +78,12 @@ private:
     std::shared_ptr<PathTraceOidnJob> oidnJob_;
     bgfx::TextureHandle tileProbe_ = BGFX_INVALID_HANDLE;
     uint32_t tileProbePixel_ = 0;
+    std::shared_ptr<PathTraceCpuScene> cpuScene_;
+    std::shared_ptr<PathTraceCpuProbe> cpuProbe_;
+    std::shared_ptr<PathTraceCpuJob> cpuJob_;
+    int cpuRows_ = 0, cpuTileRows_ = 0, previewCpuRows_ = 0;
+    qint64 gpuProbeNs_ = 0, gpuReadbackNs_ = 0;
+    bool gpuPreviewReady_ = false, cpuLayersUploaded_ = false;
     int tileRows_ = 0;
     int tileProbeTop_ = 0;
     int tileProbeHeight_ = 0;

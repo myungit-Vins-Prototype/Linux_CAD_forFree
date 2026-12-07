@@ -88,6 +88,11 @@
 #include "../cad_measure.h"
 #include "../toolbar_editor.h"
 #include "../cad_path_trace_dialog.h"
+#ifdef FORGECAD_TEST_BGFX
+#include <bgfx/bgfx.h>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#endif
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -4076,7 +4081,8 @@ static void solidTrims() {
             const std::function<void(QMenu *)> checkViewIcons = [&](QMenu *menu) {
                 for (QAction *action : menu->actions()) {
                     if (action->isSeparator()) continue;
-                    require(!action->icon().isNull() && action->isIconVisibleInMenu(), "all view commands have visible icons");
+                    require(!action->icon().isNull() && action->isIconVisibleInMenu(),
+                            qPrintable(QStringLiteral("Missing view menu icon: %1 → %2").arg(menu->title(), action->text())));
                     ++viewIcons;
                     if (action->menu()) checkViewIcons(action->menu());
                 }

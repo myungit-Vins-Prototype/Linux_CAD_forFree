@@ -1,4 +1,5 @@
 #include "cad_performance_inspector.h"
+#include "cad_icons.h"
 #include "cad_render_metrics.h"
 #include "forgeCad2026_viewport.h"
 
@@ -209,7 +210,8 @@ bool savePerformanceTrace(const QString &path, const PerformanceContext &c, cons
 
 void addPerformanceInspector(QMainWindow &window, QMenu &menu, CadViewport &viewport,
                              std::function<QString()> renderer) {
-    auto *action = menu.addAction(QStringLiteral("Performance Inspector"));
+    auto *action = menu.addAction(commandIcon(QStringLiteral("viewQuality")), QStringLiteral("Performance Inspector"));
+    action->setIconVisibleInMenu(true);
     action->setObjectName(QStringLiteral("performanceInspectorAction"));
     QObject::connect(action, &QAction::triggered, &viewport,
                      [&window, &viewport, renderer = std::move(renderer), dock = QPointer<QDockWidget>{}]() mutable {

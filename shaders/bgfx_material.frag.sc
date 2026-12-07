@@ -5,14 +5,14 @@ $input v_normal, v_position
 SAMPLER2D(s_materialShadow, 0);
 SAMPLER2D(s_materialEnvironment, 1);
 SAMPLER2D(s_bodyTexture, 2);
+SAMPLER2D(s_renderLights, 3);
 #include "bgfx_render_texture.sh"
 uniform vec4 u_bodyTextureRect;
 uniform vec4 u_bodyTextureProjection;
 uniform vec4 u_sceneImages;
 uniform mat4 u_materialShadowMatrix;
 uniform vec4 u_materialCamera;
-uniform vec4 u_materialLight[2];
-uniform vec4 u_materialRadiance[2];
+uniform vec4 u_renderLightInfo;
 uniform vec4 u_surfaceMaterial;
 uniform vec4 u_surfaceProperties;
 uniform vec4 u_materialStage;
@@ -49,7 +49,7 @@ vec3 hdrRadiance(vec3 direction, float lod)
 {
     vec2 uv = vec2(0.5 + atan2(direction.y, direction.x) / (2.0 * pi),
                    acos(clamp(direction.z, -1.0, 1.0)) / pi);
-    return texture2DLod(s_materialEnvironment, uv, lod).rgb;
+    return u_sceneImages.x * texture2DLod(s_materialEnvironment, uv, lod).rgb;
 }
 
 vec3 fresnelSchlick(vec3 f0, float cosine)
@@ -103,7 +103,7 @@ vec3 integrateReflection(vec3 n, vec3 view, vec3 f0, float alpha2)
 
 vec3 diffuseEnvironment(vec3 n)
 {
-    if (u_sceneImages.x < 0.5)
+    if (u_sceneImages.x < 0.0)
         return mix(vec3(0.09, 0.095, 0.11), vec3(0.26, 0.28, 0.31), clamp(0.5 + 0.5 * n.z, 0.0, 1.0));
     const int samples = 12;
     vec3 up = abs(n.z) < 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
@@ -149,13 +149,20 @@ vec3 displayColor(vec3 rgb)
     return pow(clamp(mapped, 0.0, 1.0), vec3_splat(1.0 / 2.2));
 }
 
+vec4 renderLamp(int index)
+{
+    int width = int(u_renderLightInfo.y);
+    vec2 uv = (vec2(float(index % width), float(index / width)) + 0.5) / u_renderLightInfo.yz;
+    return texture2D(s_renderLights, uv);
+}
+
 vec3 illuminate(vec3 position, vec3 n, vec3 view, vec3 color, float roughness, float metallic, vec3 f0, float shadow)
 {
     vec3 result = vec3_splat(0.0);
     float nv = max(dot(n, view), 0.001);
-    for (int i = 0; i < 2; ++i) {
-        vec4 lamp = u_materialLight[i];
-        vec4 flux = u_materialRadiance[i];
+    for (int i = 0; i < int(u_renderLightInfo.x); ++i) {
+        vec4 lamp = renderLamp(2 * i);
+        vec4 flux = renderLamp(2 * i + 1);
         if (dot(flux.rgb, flux.rgb) <= 0.000001) continue;
         vec3 direction = lamp.xyz - position;
         float d2 = max(dot(direction, direction), 0.0000001);
@@ -203,7 +210,7 @@ void main()
     if (u_materialOptions.x > 0.5) {
         vec3 diffuse = diffuseEnvironment(n) * color * (1.0 - metallic) * (1.0 - f);
         vec3 specular;
-        if (u_sceneImages.x > 0.5) {
+        if (u_sceneImages.x >= 0.0) {
             float alpha = roughness * roughness;
             specular = integrateReflection(n, view, f0, alpha * alpha);
         } else {

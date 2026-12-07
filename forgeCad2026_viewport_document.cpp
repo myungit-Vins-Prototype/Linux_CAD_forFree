@@ -137,6 +137,7 @@ void CadViewport::loadDocument(DocumentState state,
     if (progress && extrusions_.isEmpty()) progress(1, 1, QStringLiteral("Preparazione della scena..."));
     restoreDocument(documentState());
     fitAll();
+    if (renderMaterialsActive()) initializeRenderLighting();
     releaseReplacedDocumentMemory();
 }
 
@@ -547,6 +548,17 @@ QHash<quint64, quint64> CadViewport::storyboardRoots() const {
         roots.insert(body.id, root);
     }
     return roots;
+}
+
+QVector<int> CadViewport::storyboardBodyIndices(const QHash<quint64, quint64> &roots) const {
+    const bool rollback = historyPosition() < extrusions_.size();
+    QVector<int> indices;
+    for (int index = 0; index < modelBodies_.size(); ++index) {
+        const auto id = modelBodies_.at(index).id;
+        if (roots.value(id, id) == id && (!rollback || modelBodyTip(index) >= 0))
+            indices.append(index);
+    }
+    return indices;
 }
 
 QVector<int> CadViewport::featureSketches(int index) const {

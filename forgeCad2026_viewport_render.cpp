@@ -682,6 +682,108 @@ bool CadViewport::renderMaterialsActive() const {
         && !refPicking_ && !edgePicking_ && !section_.enabled;
 }
 
+QVector<ForgeCad::RenderSceneLight> CadViewport::copyModelLights() const {
+    const auto view = sceneModelViewMatrix();
+    const auto world = view.inverted();
+    const auto lighting = sceneLighting(view);
+    const auto orientation = QQuaternion::fromRotationMatrix(world.normalMatrix()).normalized();
+    QVector<ForgeCad::RenderSceneLight> lights;
+    for (size_t i = 0; i < sceneLights_.size(); ++i) {
+        const auto &source = sceneLights_[i];
+        const auto extent = lighting.rectangles[i];
+        const bool panel = extent.x() > 0.f && extent.y() > 0.f;
+        const QString name = panel ? QStringLiteral("Pannello %1").arg(i + 1)
+            : i == 0 ? QStringLiteral("Principale") : QStringLiteral("Riempimento");
+        lights.append({name, world.map(lighting.positions[i].toVector3D()), orientation,
+                       source.color, source.intensity, source.enabled,
+                       panel ? QVector2D(2.f * extent.x(), 2.f * extent.y()) : QVector2D()});
+    }
+    return lights;
+}
+
+void CadViewport::initializeRenderLighting() {
+    if (renderAssets_.lights) return;
+    if (documentReadOnly_) {
+        renderAssets_.lights = copyModelLights();
+        return;
+    }
+    auto assets = renderAssets_;
+    assets.lights = copyModelLights();
+    setRenderAssets(assets);
+}
+
+ForgeCad::RenderSceneLight CadViewport::newRenderLight(bool fill, bool area) const {
+    updateSceneBounds();
+    const auto world = sceneModelViewMatrix().inverted();
+    const auto center = (sceneMin_ + sceneMax_) * .5f;
+    const auto radius = qMax(4.f, (sceneMax_ - sceneMin_).length() * .5f);
+    const auto offset = world.mapVector(fill ? QVector3D(.48f, .32f, 1.5f) : QVector3D(-.42f, .54f, 1.5f));
+    return {area ? QStringLiteral("Pannello") : fill ? QStringLiteral("Riempimento") : QStringLiteral("Luce"),
+            center + radius * offset, QQuaternion::fromRotationMatrix(world.normalMatrix()).normalized(),
+            fill ? QColor(213, 227, 255) : QColor(Qt::white), fill ? .3f : 1.f, true,
+            area ? QVector2D(radius * .6f, radius * .35f) : QVector2D()};
+}
+
+QPointF CadViewport::renderLightHandle(const QVector3D &position, bool bounded) const {
+    const QPointF screen = projectWorldPoint(position);
+    if (!bounded) return screen;
+    const auto *panel = findChild<QDialog *>(QStringLiteral("renderLightsDialog"), Qt::FindDirectChildrenOnly);
+    const QRectF editor = panel && panel->isVisible() ? panel->geometry().intersected(rect()) : QRect();
+    const auto safe = lightGuideBounds(rect(), editor, screen).adjusted(12, 12, -12, -12);
+    if (safe.isEmpty()) return screen;
+    return {qBound(safe.left(), screen.x(), safe.right()), qBound(safe.top(), screen.y(), safe.bottom())};
+}
+
+QVector3D CadViewport::translateRenderLight(const QVector3D &position, QPointF pixels) const {
+    if (width() <= 0 || height() <= 0) return position;
+    const auto camera = sceneProjectionMatrix() * sceneModelViewMatrix();
+    bool invertible = false;
+    const auto world = camera.inverted(&invertible);
+    if (!invertible) return position;
+    auto clip = camera * QVector4D(position, 1);
+    clip.setX(clip.x() + float(2. * pixels.x() / width()) * clip.w());
+    clip.setY(clip.y() - float(2. * pixels.y() / height()) * clip.w());
+    return (world * clip).toVector3DAffine();
+}
+
+void CadViewport::drawRenderLightGuides(QPainter &painter, int selected) const {
+    const auto &assets = renderAssetDraft_ ? *renderAssetDraft_ : renderAssets_;
+    if (!assets.lights) return;
+    updateSceneBounds();
+    const QPointF target = projectWorldPoint((sceneMin_ + sceneMax_) * .5f);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto draw = [&](int index) {
+        const auto &light = assets.lights->at(index);
+        const QPointF handle = renderLightHandle(light.position);
+        const bool active = index == selected;
+        const QColor color = active ? QColor(255, 202, 97) : QColor(201, 221, 241);
+        painter.setPen(QPen(QColor(21, 31, 44), 4));
+        painter.setBrush(light.enabled ? color : QColor(99, 110, 125));
+        painter.drawEllipse(handle, active ? 7 : 5, active ? 7 : 5);
+        if (!active) return;
+        painter.setPen(QPen(color, 1.6, Qt::DashLine));
+        painter.drawLine(handle, target);
+        if (light.isArea()) {
+            const auto x = light.orientation.rotatedVector({light.size.x() * .5f, 0, 0});
+            const auto y = light.orientation.rotatedVector({0, light.size.y() * .5f, 0});
+            painter.drawPolygon(QPolygonF{projectWorldPoint(light.position - x - y), projectWorldPoint(light.position + x - y),
+                                          projectWorldPoint(light.position + x + y), projectWorldPoint(light.position - x + y)});
+        }
+        const int textWidth = painter.fontMetrics().horizontalAdvance(light.name);
+        const QPointF label(qBound(4., handle.x() + 10., qMax(4., width() - textWidth - 8.)),
+                            qMax(20., handle.y() - 10.));
+        painter.fillRect(QRectF(label + QPointF(-4, -15), QSizeF(textWidth + 8, 20)), QColor(21, 31, 44, 225));
+        painter.setPen(color);
+        painter.drawText(label, light.name);
+    };
+    for (int i = 0; i < assets.lights->size(); ++i) {
+        if (i != selected) draw(i);
+    }
+    if (selected >= 0 && selected < assets.lights->size()) draw(selected);
+    painter.restore();
+}
+
 void CadViewport::drawViewportAnnotations(QPainter &painter) {
     if (!renderMaterialsActive()) {
         drawTopologyHighlight(painter);
@@ -705,6 +807,11 @@ void CadViewport::drawViewportAnnotations(QPainter &painter) {
         drawLoftGuideNormal(painter);
     }
 
+    const auto renderGuide = property("renderLightGuideIndex");
+    if (renderGuide.isValid()) {
+        drawRenderLightGuides(painter, renderGuide.toInt());
+        return;
+    }
     bool hasGuide = false;
     const int guide = property("sceneLightGuideIndex").toInt(&hasGuide);
     if (!hasGuide || guide < 0 || guide >= int(sceneLights_.size())) return;
