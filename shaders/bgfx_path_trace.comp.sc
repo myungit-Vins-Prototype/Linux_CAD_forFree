@@ -7,12 +7,15 @@ SAMPLER2D(s_pathGeometry, 2);
 SAMPLER2D(s_pathEnvironment, 3);
 SAMPLER2D(s_pathBackground, 4);
 #if FORGECAD_TRACE_OIDN
+SAMPLER2D(s_bodyTexture, 5);
 IMAGE2D_RW(s_oidnAlbedo, rgba32f, 6);
 IMAGE2D_RW(s_oidnNormal, rgba32f, 7);
 #else
+SAMPLER2D(s_bodyTexture, 6);
 IMAGE2D_WO(s_pathGuide, rgba32f, 5);
 #endif
-uniform vec4 u_path[16];
+#include "bgfx_render_texture.sh"
+uniform vec4 u_path[19];
 
 const float pi = 3.14159265359;
 const float epsilon = 0.00002;
@@ -83,13 +86,24 @@ Hit trace(vec3 origin, vec3 direction, float maximumDistance, bool floorEnabled)
     hit.material = -1;
     hit.normal = vec3(0.0, 0.0, 1.0);
     hit.geometric = hit.normal;
-    if (floorEnabled && abs(direction.z) > 1e-8)
+    vec3 floorNormal = u_path[16].xyz;
+    float floorDot = dot(floorNormal, direction);
+    if (floorEnabled && abs(floorDot) > 1e-8)
     {
-        float floorDistance = (u_path[6].y - origin.z) / direction.z;
+        float floorDistance = (u_path[16].w - dot(floorNormal, origin)) / floorDot;
         if (floorDistance > epsilon && floorDistance < hit.distance)
         {
-            hit.distance = floorDistance;
-            hit.material = -2;
+            vec3 relativeHit = origin + floorDistance * direction - u_path[17].xyz;
+            vec3 floorX = u_path[18].xyz;
+            vec3 floorY = cross(floorNormal, floorX);
+            float edge = max(abs(dot(relativeHit, floorX)), abs(dot(relativeHit, floorY)));
+            if (u_path[17].w <= 0.0 || edge <= u_path[17].w)
+            {
+                hit.distance = floorDistance;
+                hit.material = -2;
+                hit.normal = floorNormal;
+                hit.geometric = floorNormal;
+            }
         }
     }
 
@@ -155,7 +169,7 @@ float transmittance(vec3 origin, vec3 direction, float distance)
         if (blocker.material < 0)
             break;
 
-        vec4 material = entry(int(u_path[5].z) + 2 * blocker.material + 1);
+        vec4 material = entry(int(u_path[5].z) + 3 * blocker.material + 1);
         visibility *= 1.0 - material.y;
         if (visibility < 0.001)
             return 0.0;
@@ -269,7 +283,7 @@ vec4 surfaceGuide(vec2 uv)
     n /= abs(n.x) + abs(n.y) + abs(n.z);
     vec2 signs = step(vec2_splat(0.0), n.xy) * 2.0 - 1.0;
     vec2 oct = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * signs;
-    float roughness = hit.material == -2 ? 0.82 : entry(int(u_path[5].z) + 2 * hit.material + 1).x;
+    float roughness = hit.material == -2 ? 0.82 : entry(int(u_path[5].z) + 3 * hit.material + 1).x;
     float surface = hit.material == -2 ? 1.0 : float(hit.material + 2);
     return vec4(oct, hit.distance, surface + 0.25 * roughness);
 }
@@ -345,9 +359,11 @@ vec3 integrate(vec2 uv, inout uint state
         vec4 properties = vec4(0.82, 1.0, 0.0, 0.0);
         if (hit.material >= 0)
         {
-            int base = int(u_path[5].z) + 2 * hit.material;
+            int base = int(u_path[5].z) + 3 * hit.material;
             appearance = entry(base);
             properties = entry(base + 1);
+            if (properties.w > 0.0)
+                appearance.rgb *= renderTextureColor(position, n, entry(base + 2), properties.w);
         }
         vec3 color = appearance.rgb;
         float metal = clamp(appearance.w, 0.0, 1.0);

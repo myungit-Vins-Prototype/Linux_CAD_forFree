@@ -116,6 +116,8 @@ bool BgfxMaterialPreview::initialize() {
     backgroundScale_ = bgfx::createUniform("u_materialBackdrop", bgfx::UniformType::Vec4);
     environmentSampler_ = bgfx::createUniform("s_materialEnvironment", bgfx::UniformType::Sampler);
     sceneImages_ = bgfx::createUniform("u_sceneImages", bgfx::UniformType::Vec4);
+    bodyTexture_ = bgfx::createUniform("s_bodyTexture", bgfx::UniformType::Sampler);
+    bodyTextureRect_ = bgfx::createUniform("u_bodyTextureRect", bgfx::UniformType::Vec4);
     bgfx::VertexLayout screen;
     screen.begin().add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float).end();
     const float triangle[]{0, 0, 2, 0, 0, 2};
@@ -142,7 +144,8 @@ bool BgfxMaterialPreview::initialize() {
         && bgfx::isValid(sample_) && bgfx::isValid(floor_) && bgfx::isValid(emptyTexture_)
         && bgfx::isValid(backgroundProgram_) && bgfx::isValid(backgroundTriangle_)
         && bgfx::isValid(backgroundSampler_) && bgfx::isValid(backgroundScale_)
-        && bgfx::isValid(environmentSampler_) && bgfx::isValid(sceneImages_)) return true;
+        && bgfx::isValid(environmentSampler_) && bgfx::isValid(sceneImages_)
+        && bgfx::isValid(bodyTexture_) && bgfx::isValid(bodyTextureRect_)) return true;
     release();
     return false;
 }
@@ -163,6 +166,9 @@ void BgfxMaterialPreview::release() {
     releaseHandle(options_);
     releaseHandle(shadowTexture_);
     images_.release();
+    textures_.release();
+    releaseHandle(bodyTexture_);
+    releaseHandle(bodyTextureRect_);
     releaseHandle(emptyTexture_);
     releaseHandle(backgroundProgram_);
     releaseHandle(backgroundTriangle_);
@@ -192,12 +198,20 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
                                   const QVector3D &minimum, const QVector3D &maximum,
                                   std::vector<Body> bodies, const RenderSceneAssets &assets, const Lights *sceneLights) {
     if (pixels.isEmpty() || (!bgfx::isValid(surface_) && !initialize())) return false;
+    QList<QByteArray> textureSources;
+    textureSources.reserve(qsizetype(bodies.size()));
+    for (const auto &body : bodies) textureSources.append(body.texture.image);
+    const auto previousAtlas = textures_.texture();
+    const bool textured = textures_.update(textureSources) && bgfx::isValid(textures_.texture());
+    if (textured && previousAtlas.idx != textures_.texture().idx) bgfx::frame(BGFX_FRAME_FLUSH);
+    for (size_t i = 0; i < bodies.size(); ++i) bodies[i].textureRect = textures_.rect(qsizetype(i));
     images_.update(assets);
     const bool backdrop = bgfx::isValid(images_.background());
     const bool hdri = bgfx::isValid(images_.environment());
     const auto center = (minimum + maximum) * .5f;
     const float radius = std::max((maximum - minimum).length() * .5f, .001f);
-    const float ground = minimum.z() - radius * .0005f;
+    const auto floorPose = renderFloorPose(assets, minimum, maximum, radius * .0005f);
+    const auto floorNormal = floorPose.rotation.rotatedVector({0, 0, 1});
     const Lights studio{{{center + radius * QVector3D(-1.5f, -.88f, 2.75f), {1.f, .92f, .8f}, radius * .32f}, {}}};
     const auto &lights = sceneLights ? *sceneLights : studio;
     std::array<QVector4D, 2> sources, flux;
@@ -207,7 +221,8 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         const auto &light = lights[i];
         const auto offset = light.position - center;
         const float strength = QVector3D::dotProduct(light.color, {.2126f, .7152f, .0722f});
-        if (light.position.z() > ground + .02f * radius && offset.lengthSquared() > .001f * radius * radius && strength > strongest) {
+        if (QVector3D::dotProduct(light.position - floorPose.origin, floorNormal) > .02f * radius
+            && offset.lengthSquared() > .001f * radius * radius && strength > strongest) {
             shadowLight = int(i);
             strongest = strength;
         }
@@ -216,7 +231,8 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     }
     const bool shadows = options.shadows && options.floor && shadowLight >= 0;
     QMatrix4x4 lightView, lightProjection, shadowTransform, floor;
-    floor.translate(center.x(), center.y(), ground);
+    floor.translate(floorPose.origin);
+    floor.rotate(floorPose.rotation);
     floor.scale(radius * .55f);
 
     if (shadows) {
@@ -270,7 +286,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     const QVector4D controls(options.reflections ? 1.f : 0.f, shadows ? 1.f : 0.f,
                              bgfx::getCaps()->originBottomLeft ? 1.f : -1.f, 1.f / shadowSize);
     const auto submit = [&](const Body &body, bool groundSurface) {
-        const QVector4D color(body.color, 1);
+        const QVector4D color(body.color, body.textureRect.w() > 0 ? body.texture.repeat : 0);
         const QVector4D properties(body.metallic, body.roughness, body.opacity, groundSurface ? 1.f : 0.f);
         bgfx::setTransform(body.transform.constData());
         bgfx::setVertexBuffer(0, body.buffer);
@@ -285,6 +301,8 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         bgfx::setTexture(0, shadowTexture_, bgfx::getTexture(shadow_));
         bgfx::setTexture(1, environmentSampler_, hdri ? images_.environment() : emptyTexture_);
         bgfx::setUniform(sceneImages_, &imageFlags);
+        bgfx::setTexture(2, bodyTexture_, textured ? textures_.texture() : emptyTexture_);
+        bgfx::setUniform(bodyTextureRect_, &body.textureRect);
         const bool transparentSolid = !groundSurface && body.opacity < .999f && body.solid;
         const bool blend = body.opacity < .999f || (groundSurface && backdrop);
         const uint64_t depthOrBlend = blend ? BGFX_STATE_BLEND_ALPHA : BGFX_STATE_WRITE_Z;

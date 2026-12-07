@@ -3,6 +3,19 @@
 #include <QDebug>
 #include <QPointingDevice>
 
+namespace {
+QPoint renderOrbitDelta(const QKeyEvent &event) {
+    if (event.modifiers() & ~Qt::KeypadModifier) return {};
+    constexpr int step = 12;
+    switch (event.key()) {
+    case Qt::Key_Left: case Qt::Key_J: return {-step, 0};
+    case Qt::Key_Right: case Qt::Key_L: return {step, 0};
+    case Qt::Key_Up: case Qt::Key_I: return {0, -step};
+    case Qt::Key_Down: case Qt::Key_K: return {0, step};
+    default: return {};
+    }
+}
+} // namespace
 
 void CadViewport::keyPressEvent(QKeyEvent *event) {
     if(spatialUndo_ && event->matches(QKeySequence::Undo)){auto undo=spatialUndo_;undo();return;}
@@ -41,6 +54,21 @@ void CadViewport::keyPressEvent(QKeyEvent *event) {
                 return;
             }
             finishEdgePick();
+            return;
+        }
+    }
+    if (renderMaterialsActive()) {
+        const QPoint delta = renderOrbitDelta(*event);
+        if (!delta.isNull()) {
+            stopWheelZoom();
+            updateSceneBounds();
+            camera_.orbitPivot_ = (sceneMin_ + sceneMax_) * 0.5f;
+            camera_.orbitPivotValid_ = true;
+            camera_.autoFit_ = false;
+            orbitView(delta);
+            camera_.orbitPivotValid_ = false;
+            update();
+            event->accept();
             return;
         }
     }
@@ -1267,9 +1295,12 @@ bool CadViewport::event(QEvent *event) {
         event->accept();
         return true;
     }
-    if (event->type() == QEvent::ShortcutOverride && static_cast<QKeyEvent *>(event)->key() == panKey_) {
-        event->accept();
-        return true;
+    if (event->type() == QEvent::ShortcutOverride) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == panKey_ || (renderMaterialsActive() && !renderOrbitDelta(*key).isNull())) {
+            event->accept();
+            return true;
+        }
     }
     // Con lo strumento Quota H, V, O e A danno l'orientamento della quota (non i vincoli della prossima linea).
     if (event->type() == QEvent::ShortcutOverride && sketchMode_ && drawingTool_ == DrawingTool::Dimension) {

@@ -308,10 +308,22 @@ In **Rendering → Render finale (path tracing)…**, the **Riduzione grana** co
 **Nessuno** (off), **bgfx (GPU)**, and **Open Image Denoise (CPU)** when the library is
 available. CMake discovers Open Image Denoise 2.x through its CMake package.
 Build with `-DFORGECAD_ENABLE_OIDN=OFF` to omit the library. bgfx path traces the
-current CAD scene. [OIDN license and distribution notes](LICENSES/README.md).
+current CAD scene. With bgfx/Metal, Open Image Denoise 2.2 or later, and a
+supported Apple GPU, the same menu offers **Open Image Denoise (Metal)**.
+[OIDN license and distribution notes](LICENSES/README.md).
 With **Tiling → Automatico**, the render times three tile heights on the same
 part of the scene and uses the fastest one. Choose **Fisso** to set a tile height
-from 8 to 256 rows. The dialog shows the height used during rendering.
+from 8 to 256 rows. The dialog shows the height used during rendering and saves
+its settings in the user preferences when it closes.
+
+In **Vista rendering**, use the arrow keys to orbit the camera before rendering.
+On macOS, you can also use **I** (up), **J** (left), **K** (down), and **L** (right).
+**Schermo intero** opens the completed render at 1:1. Use the wheel or **−** and
+**+** to zoom, **1:1** to restore the original pixel scale, and drag to pan.
+**Posizione e orientamento del pavimento…** moves and rotates
+the floor, with a Y-up preset. **Materiali dei corpi…** loads a color texture
+per body and controls how often it repeats. The floor pose and textures are
+embedded in the `.prt` document.
 
 ## Getting the source
 

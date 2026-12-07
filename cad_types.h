@@ -1006,14 +1006,15 @@ struct RenderMaterial {
     double roughness = 0.42;
     double opacity = 1.0;
     Preset preset = Custom;
+    ForgeCad::RenderTexture texture{};
 
     bool operator==(const RenderMaterial &other) const {
         return color == other.color && metallic == other.metallic && roughness == other.roughness
-            && opacity == other.opacity && preset == other.preset;
+            && opacity == other.opacity && preset == other.preset && texture == other.texture;
     }
     bool valid() const {
         const auto unit = [](double value) { return value >= 0.0 && value <= 1.0; };
-        return preset <= Transparent && unit(metallic) && unit(roughness) && unit(opacity);
+        return preset <= Transparent && unit(metallic) && unit(roughness) && unit(opacity) && texture.valid();
     }
 };
 

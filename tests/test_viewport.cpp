@@ -128,6 +128,7 @@ using ForgeCad::Gui::wrappedNote;
 #include "fk_parallel.h"
 #include <QGraphicsItem>
 #include <QGraphicsView>
+#include <QWheelEvent>
 #include <QSurfaceFormat>
 #include <QStyleHints>
 #include <QTemporaryDir>

@@ -44,9 +44,12 @@ void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewp
 #endif
     PathTraceStep trace;
     bool oidnAvailable = false;
+    bool oidnMetalAvailable = false;
 #ifdef FORGECAD_HAS_BGFX
     if (surface) {
-        oidnAvailable = pathTraceOidnAvailable();
+        oidnAvailable = pathTraceOidnAvailable(PathTraceDenoiser::Oidn);
+        oidnMetalAvailable = effectiveRendererRequest() == "bgfx-metal"
+            && pathTraceOidnAvailable(PathTraceDenoiser::OidnMetal);
         trace = [surface, viewport](const PathTraceSettings *settings, bool cancel) {
             if (!settings) return surface->advancePathTrace(nullptr, cancel);
             const auto previous = viewport->property("bgfxPathTraceScene");
@@ -57,7 +60,7 @@ void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewp
     }
 #endif
     renderMenu->addSeparator();
-    installPathTraceAction(renderMenu, viewport, std::move(trace), oidnAvailable);
+    installPathTraceAction(renderMenu, viewport, std::move(trace), oidnAvailable, oidnMetalAvailable);
     auto *action = renderMenu->addAction(QStringLiteral("Prova rendering materiali…"));
     action->setObjectName(QStringLiteral("bgfxMaterialPreviewAction"));
 #ifdef FORGECAD_HAS_BGFX

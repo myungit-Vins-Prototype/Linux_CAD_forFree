@@ -2,6 +2,7 @@
 #include "cad_render_material_preview.h"
 
 #include <QBuffer>
+#include <QHash>
 #include <QImageReader>
 #include <QVector4D>
 #include <QtCore/qfloat16.h>
@@ -9,6 +10,7 @@
 #include <bx/allocator.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -171,4 +173,67 @@ void BgfxRenderImages::release() {
     backgroundData_.clear();
     environmentData_.clear();
 }
+bool BgfxBodyTextures::update(const QList<QByteArray> &sources) {
+    if (sources == sources_) return valid_;
+    release();
+    sources_ = sources;
+    rects_.resize(sources.size());
+    QHash<QByteArray, int> indices;
+    QList<QByteArray> unique;
+    for (const auto &bytes : sources) {
+        if (bytes.isEmpty() || indices.contains(bytes)) continue;
+        indices.insert(bytes, int(unique.size()));
+        unique.append(bytes);
+    }
+    if (unique.isEmpty()) return true;
+    const int columns = int(std::ceil(std::sqrt(double(unique.size()))));
+    const int rows = (int(unique.size()) + columns - 1) / columns;
+    const int maxSide = int(std::min(2048u, bgfx::getCaps()->limits.maxTextureSize));
+    const int content = std::min(512, maxSide / std::max(columns, rows) - 2);
+    valid_ = false;
+    if (content < 8) return false;
+    const int tile = content + 2;
+    QImage atlas(columns * tile, rows * tile, QImage::Format_RGBA8888);
+    if (atlas.isNull()) return false;
+    atlas.fill(Qt::black);
+    for (int i = 0; i < unique.size(); ++i) {
+        const auto image = decodeBackground(unique.at(i));
+        if (image.isNull()) return false;
+        const auto scaled = image.scaled(content, content, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+            .convertToFormat(QImage::Format_RGBA8888);
+        if (scaled.isNull()) return false;
+        const int x0 = (i % columns) * tile;
+        const int y0 = (i / columns) * tile;
+        // Repeat the opposite edge in the gutter for bilinear filtering at the seam.
+        for (int y = 0; y < tile; ++y) {
+            const auto *source = scaled.constScanLine((y + content - 1) % content);
+            auto *target = atlas.scanLine(y0 + y) + 4 * x0;
+            std::memcpy(target, source + 4 * (content - 1), 4);
+            std::memcpy(target + 4, source, size_t(content) * 4);
+            std::memcpy(target + 4 * (content + 1), source, 4);
+        }
+    }
+    constexpr uint64_t sampler = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    const auto *pixels = bgfx::copy(atlas.constBits(), uint32_t(atlas.sizeInBytes()));
+    texture_ = bgfx::createTexture2D(uint16_t(atlas.width()), uint16_t(atlas.height()), false, 1,
+                                    bgfx::TextureFormat::RGBA8, sampler, pixels);
+    if (!bgfx::isValid(texture_)) return false;
+    for (qsizetype i = 0; i < sources.size(); ++i) {
+        if (sources.at(i).isEmpty()) continue;
+        const int index = indices.value(sources.at(i));
+        rects_[i] = QVector4D(float((index % columns) * tile + 1) / atlas.width(),
+                              float((index / columns) * tile + 1) / atlas.height(),
+                              float(content) / atlas.width(), float(content) / atlas.height());
+    }
+    valid_ = true;
+    return true;
+}
+
+void BgfxBodyTextures::release() {
+    destroyTexture(texture_);
+    sources_.clear();
+    rects_.clear();
+    valid_ = true;
+}
+
 } // namespace ForgeCad::Gui

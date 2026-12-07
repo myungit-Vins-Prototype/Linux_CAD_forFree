@@ -10,7 +10,11 @@ class QWidget;
 
 namespace ForgeCad::Gui {
 
-enum class PathTraceDenoiser { None, Bgfx, Oidn };
+enum class PathTraceDenoiser { None, Bgfx, Oidn, OidnMetal };
+
+constexpr bool isPathTraceOidn(PathTraceDenoiser denoiser) {
+    return denoiser == PathTraceDenoiser::Oidn || denoiser == PathTraceDenoiser::OidnMetal;
+}
 
 struct PathTraceSettings {
     static constexpr int minTileRows = 8;
@@ -41,6 +45,6 @@ struct PathTraceRequest {
 };
 
 using PathTraceStep = std::function<PathTraceProgress(const PathTraceSettings *, bool)>;
-void installPathTraceAction(QMenu *menu, QWidget *owner, PathTraceStep step, bool oidnAvailable);
+void installPathTraceAction(QMenu *menu, QWidget *owner, PathTraceStep step, bool oidnAvailable, bool oidnMetalAvailable);
 
 } // namespace ForgeCad::Gui

@@ -28,6 +28,10 @@ static void cadRenderMaterials(bool native) {
     QImage background(32, 16, QImage::Format_RGB32);
     background.fill(QColor(21, 143, 67));
     require(background.save(&imageBuffer, "PNG"), "sfondo PNG di prova");
+    bodies[0].renderMaterial.texture = {scene.background, QStringLiteral("Verde.png"), 2.f};
+    require(view->setRenderMaterials(bodies).isEmpty(), "texture distinta per il primo corpo");
+    scene.floorOffset = {1, 2, 0};
+    scene.floorRotation = {-5, 0, 0};
     scene.backgroundName = QStringLiteral("Studio verde.png");
     scene.environmentName = QStringLiteral("Riflesso rosso.hdr");
     scene.environment = QByteArray("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n");
@@ -50,8 +54,8 @@ static void cadRenderMaterials(bool native) {
     require(loadDocumentFile(path, saved).isEmpty() && saved.modelBodies.size() == bodies.size(), "riapertura CAD");
     for (qsizetype i = 0; i < bodies.size(); ++i)
         require(saved.modelBodies[i].id == bodies[i].id && saved.modelBodies[i].renderMaterial == bodies[i].renderMaterial,
-                "colore, metallicità, rugosità e trasparenza seguono l'ID del corpo nel file");
-    require(saved.renderAssets == scene, "sfondo e HDRI conservati byte per byte nel .prt");
+                "colore, texture, metallicità, rugosità e trasparenza seguono l'ID del corpo nel file");
+    require(saved.renderAssets == scene, "sfondo, HDRI e posa del pavimento conservati nel .prt");
     auto damaged = bodies;
     damaged[1].renderMaterial.roughness = 1.01;
     require(!view->setRenderMaterials(damaged).isEmpty(), "valori fuori intervallo respinti");
@@ -67,7 +71,29 @@ static void cadRenderMaterials(bool native) {
     require(render && render->isEnabled() && edit, "Rendering e Materiali disponibili nel menu bgfx");
     auto *renderMenu = window.findChild<QMenu *>(QStringLiteral("cadRenderingMenu"));
     require(dynamic_cast<CadMenu *>(renderMenu), "Rendering usa il menu personalizzato del tema");
-    render->setChecked(true);
+    window.activateWindow();
+    QApplication::processEvents();
+    const auto press = [&](Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QKeyEvent event(QEvent::KeyPress, key, modifiers);
+        QApplication::sendEvent(window.windowHandle(), &event);
+    };
+    view->setFocus();
+    const auto initialView = view->sceneModelViewMatrix();
+    press(Qt::Key_Right);
+    require(view->sceneModelViewMatrix() == initialView, "le frecce mantengono il comportamento CAD fuori da Vista rendering");
+    view->clearFocus();
+    render->trigger();
+    require(render->isChecked() && window.focusWidget() == view, "Vista rendering attiva i comandi da tastiera nel viewport");
+    press(Qt::Key_Right);
+    const auto yawed = view->sceneModelViewMatrix();
+    require(yawed != initialView, "la freccia destra ruota la camera");
+    press(Qt::Key_Up, Qt::ShiftModifier);
+    require(view->sceneModelViewMatrix() == yawed, "la rotazione non intercetta i tasti con modificatori");
+    press(Qt::Key_K);
+    const auto pitched = view->sceneModelViewMatrix();
+    require(pitched != yawed && view->buildRhiFrame().view == pitched, "IJKL ruota la camera della scena bgfx");
+    view->setViewPreset(4);
+    view->fitAll();
     const auto capture = [&] {
         QElapsedTimer timer;
         timer.start();
@@ -80,6 +106,11 @@ static void cadRenderMaterials(bool native) {
         return image;
     };
     const auto withFloor = capture();
+    auto plain = bodies;
+    plain[0].renderMaterial.texture = {};
+    require(view->setRenderMaterials(plain).isEmpty() && capture() != withFloor,
+            "la texture del primo corpo compare nella vista bgfx");
+    require(view->setRenderMaterials(bodies).isEmpty(), "ripristino della texture");
     const auto backdrop = withFloor.pixelColor(5, 5);
     require(backdrop.green() > 125 && backdrop.red() < 40, "lo sfondo incorporato appare nel frame bgfx");
     auto assets = view->renderAssets();
@@ -112,6 +143,28 @@ static void cadRenderMaterials(bool native) {
     assets.floorColor = QColor(37, 89, 180);
     view->setRenderAssets(assets);
     require(capture() != coloredFloor, "il colore del pavimento modifica il frame");
+    view->setRenderAssets(scene);
+    auto *editFloor = window.findChild<QAction *>(QStringLiteral("bgfxRenderFloorPoseAction"));
+    require(editFloor, "posizione e orientamento del pavimento nel menu Rendering");
+    bool floorEdited = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *panel = view->findChild<QDialog *>(QStringLiteral("renderFloorDialog"));
+        if (!panel) return;
+        auto *yUp = panel->findChild<QPushButton *>(QStringLiteral("renderFloorYUp"));
+        auto *offset = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderFloorOffsetY"));
+        auto *apply = panel->findChild<QDialogButtonBox *>();
+        if (yUp && offset && apply) {
+            yUp->click();
+            offset->setValue(3);
+            floorEdited = view->renderAssets() == scene && view->renderAssetDraft_
+                && view->renderAssetDraft_->floorOffset.y() == 3 && view->renderAssetDraft_->floorRotation.x() == -90;
+            apply->button(QDialogButtonBox::Ok)->click();
+        } else panel->reject();
+    });
+    editFloor->trigger();
+    require(floorEdited && view->renderAssets().floorRotation.x() == -90
+            && view->renderAssets().floorOffset.y() == 3 && !view->renderAssetDraft_,
+            "Y verso l’alto e spostamento confermati senza lasciare la bozza");
     view->setRenderAssets(scene);
     auto *editImages = window.findChild<QAction *>(QStringLiteral("bgfxRenderSceneImagesAction"));
     require(editImages, "voce Sfondo e HDRI nel menu Rendering");

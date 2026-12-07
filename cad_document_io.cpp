@@ -2032,6 +2032,17 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 out << quint32(0x524E4431) << assets.backgroundName << assets.background
                     << assets.environmentName << assets.environment << assets.reflections << assets.floor << assets.floorColor;
             }
+            if (version >= 87 && (assets.hasFloorPose()
+                || std::any_of(normalized.modelBodies.begin(), normalized.modelBodies.end(), [](const auto &body) {
+                    return !(body.renderMaterial.texture == RenderTexture{});
+                }))) {
+                out << quint32(0x524E4432) << assets.floorOffset << assets.floorRotation
+                    << quint32(normalized.modelBodies.size());
+                for (const auto &body : normalized.modelBodies) {
+                    const auto &texture = body.renderMaterial.texture;
+                    out << texture.name << texture.image << texture.repeat;
+                }
+            }
         }
         QByteArray prepared;
         QDataStream out(&prepared, QIODevice::WriteOnly);
@@ -2253,19 +2264,31 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
     }
     if (version >= 53) {
         QByteArray surfaceExtras;
-        bool haveSurfaces = false, haveRender = false;
+        bool haveSurfaces = false, haveRender = false, haveRenderPose = false;
         while (!buffer.atEnd()) {
             quint32 tag = 0;
             in >> tag;
-            if (tag == 0x53524631 && !haveSurfaces && !haveRender) {
+            if (tag == 0x53524631 && !haveSurfaces && !haveRender && !haveRenderPose) {
                 in >> surfaceExtras;
                 haveSurfaces = true;
-            } else if (tag == 0x524E4431 && version >= 86 && !haveRender) {
+            } else if (tag == 0x524E4431 && version >= 86 && !haveRender && !haveRenderPose) {
                 auto &assets = loaded.renderAssets;
                 in >> assets.backgroundName >> assets.background >> assets.environmentName >> assets.environment
                    >> assets.reflections >> assets.floor >> assets.floorColor;
                 if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
                 haveRender = true;
+            } else if (tag == 0x524E4432 && version >= 87 && !haveRenderPose) {
+                auto &assets = loaded.renderAssets;
+                in >> assets.floorOffset >> assets.floorRotation;
+                if (!assets.valid() || !readCount(in, count, 16) || count != quint32(loaded.modelBodies.size()))
+                    return QStringLiteral("Posa del pavimento o elenco delle texture non valido.");
+                for (auto &body : loaded.modelBodies) {
+                    auto &texture = body.renderMaterial.texture;
+                    in >> texture.name >> texture.image >> texture.repeat;
+                    if (in.status() != QDataStream::Ok || !texture.valid())
+                        return QStringLiteral("Texture di un materiale non valida.");
+                }
+                haveRenderPose = true;
             } else {
                 return QStringLiteral("Estensioni del documento danneggiate.");
             }

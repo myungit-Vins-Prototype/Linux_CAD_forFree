@@ -24,6 +24,8 @@ public:
         float opacity;
         QVector3D center;
         bool solid = true;
+        RenderTexture texture{};
+        QVector4D textureRect{};
     };
     struct Light {
         QVector3D position;
@@ -57,6 +59,9 @@ private:
     bgfx::UniformHandle options_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle shadowTexture_ = BGFX_INVALID_HANDLE;
     BgfxRenderImages images_;
+    BgfxBodyTextures textures_;
+    bgfx::UniformHandle bodyTexture_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle bodyTextureRect_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle emptyTexture_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle backgroundProgram_ = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle backgroundTriangle_ = BGFX_INVALID_HANDLE;

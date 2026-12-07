@@ -4,6 +4,9 @@ $input v_normal, v_position
 
 SAMPLER2D(s_materialShadow, 0);
 SAMPLER2D(s_materialEnvironment, 1);
+SAMPLER2D(s_bodyTexture, 2);
+#include "bgfx_render_texture.sh"
+uniform vec4 u_bodyTextureRect;
 uniform vec4 u_sceneImages;
 uniform mat4 u_materialShadowMatrix;
 uniform vec4 u_materialCamera;
@@ -177,12 +180,15 @@ vec3 illuminate(vec3 position, vec3 n, vec3 view, vec3 color, float roughness, f
 void main()
 {
     bool floor = u_surfaceProperties.w > 0.5;
-    vec3 n = floor ? vec3(0.0, 0.0, 1.0) : normalize(v_normal);
+    vec3 n = normalize(v_normal);
     vec3 view = normalize(u_materialCamera.xyz);
     if (!floor && dot(n, view) < 0.0) n = -n;
     float roughness = clamp(u_surfaceProperties.y, 0.065, 1.0);
     float metallic = u_surfaceProperties.x;
     vec3 color = u_surfaceMaterial.rgb;
+    if (u_surfaceMaterial.a > 0.0)
+        color *= renderTextureColor((v_position - u_materialStage.xyz) / u_materialStage.w,
+                                    n, u_bodyTextureRect, u_surfaceMaterial.a);
     vec3 f0 = mix(vec3_splat(0.04), color, metallic);
     float shadow = shadowVisibility(v_position + (floor ? vec3_splat(0.0) : n * u_materialStage.w * 0.003),
                                     floor ? 0.0014 : 0.0025);

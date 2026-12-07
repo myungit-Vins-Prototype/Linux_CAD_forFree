@@ -328,11 +328,23 @@ Dal menu **Rendering → Render finale (path tracing)…**, il controllo **Riduz
 offre **Nessuno**, **bgfx (GPU)** e **Open Image Denoise (CPU)** quando la libreria è
 disponibile. CMake rileva automaticamente Open Image Denoise 2.x tramite il suo pacchetto
 CMake. L’opzione `-DFORGECAD_ENABLE_OIDN=OFF` esclude la libreria dalla build.
+Con bgfx/Metal, Open Image Denoise 2.2 o successivo e una GPU Apple
+supportata, puoi selezionare **Open Image Denoise (Metal)** nello stesso menu.
 [Licenza e note di distribuzione di OIDN](LICENSES/README.md).
 Il path tracing usa la scena CAD corrente e viene eseguito in bgfx.
 Con **Tiling → Automatico**, il render confronta tre altezze di tassello su una
 porzione della stessa scena e sceglie la più rapida. Con **Fisso** puoi impostare
 da 8 a 256 righe per tassello. Il pannello mostra la misura usata durante il calcolo.
+I valori del pannello vengono salvati nelle preferenze utente alla chiusura.
+
+In **Vista rendering**, usa le frecce per ruotare l’inquadratura prima del render.
+Su macOS puoi usare anche **I** (su), **J** (sinistra), **K** (giù) e **L** (destra).
+**Schermo intero** apre il render a 1:1. Usa la rotella o **−** e **+** per lo zoom,
+**1:1** per tornare alle dimensioni originali e il trascinamento per scorrere.
+In **Posizione e orientamento
+del pavimento…** puoi traslare il piano e orientarlo, anche con **Y verso l’alto**.
+In **Materiali dei corpi…** puoi incorporare una texture colore per corpo e
+regolarne le ripetizioni. Posa e texture sono salvate nel file `.prt`.
 
 ### Percorsi sperimentali QRhi
 

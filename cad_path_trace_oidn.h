@@ -9,6 +9,8 @@
 
 namespace ForgeCad::Gui {
 
+enum class PathTraceDenoiser;
+
 // RGBA32F sums read from bgfx, in the order beauty, albedo, normal.
 using PathTraceHdrPixel = std::array<float, 4>;
 using PathTraceHdrLayers = std::array<std::vector<PathTraceHdrPixel>, 3>;
@@ -20,7 +22,8 @@ struct PathTraceOidnJob {
     QString error;
 };
 
-bool pathTraceOidnAvailable();
-std::shared_ptr<PathTraceOidnJob> startPathTraceOidn(QSize size, int samples, PathTraceHdrLayers layers);
+bool pathTraceOidnAvailable(PathTraceDenoiser denoiser);
+std::shared_ptr<PathTraceOidnJob> startPathTraceOidn(PathTraceDenoiser denoiser, QSize size, int samples,
+                                                       PathTraceHdrLayers layers);
 
 } // namespace ForgeCad::Gui

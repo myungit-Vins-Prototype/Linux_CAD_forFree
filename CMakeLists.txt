@@ -219,7 +219,7 @@ if(forgecad_bgfx_enabled)
                     COMMAND ${CMAKE_COMMAND} -E make_directory "${bgfx_shader_dir}"
                     COMMAND "${bgfx_shaderc}" -f "${shader}" -o "${output}" --type "${shader_type}"
                         --platform "${bgfx_shader_platform}" -p "${profile}" --varyingdef "${varying}" -i "${BGFX_SHADER_INCLUDE_PATH}"
-                    DEPENDS "${shader}" "${varying}" ${bgfx_shaderc_depends}
+                    DEPENDS "${shader}" "${varying}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_render_texture.sh" ${bgfx_shaderc_depends}
                     VERBATIM)
                 list(APPEND bgfx_shader_binaries "${output}")
             endforeach()
@@ -251,7 +251,7 @@ if(forgecad_bgfx_enabled)
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${bgfx_shader_dir}"
                 COMMAND "${bgfx_shaderc}" -f "${shader}" -o "${output}" --type compute
                     --platform "${bgfx_shader_platform}" -p "${profile}" -i "${BGFX_SHADER_INCLUDE_PATH}" ${compute_defines}
-                DEPENDS "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_color.sh" "${BGFX_SHADER_INCLUDE_PATH}/bgfx_compute.sh" ${bgfx_shaderc_depends}
+                DEPENDS "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_path_color.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bgfx_render_texture.sh" "${BGFX_SHADER_INCLUDE_PATH}/bgfx_compute.sh" ${bgfx_shaderc_depends}
                 VERBATIM)
             list(APPEND bgfx_shader_binaries "${output}")
         endforeach()

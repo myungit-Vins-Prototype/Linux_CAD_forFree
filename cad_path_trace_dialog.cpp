@@ -6,6 +6,8 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
@@ -14,13 +16,89 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
+#include <QScrollBar>
+#include <QSettings>
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+
+#include <cmath>
 
 namespace ForgeCad::Gui {
 namespace {
-void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAvailable) {
+class RenderImageView final : public QGraphicsView {
+public:
+    using QGraphicsView::QGraphicsView;
+
+    void zoomBy(qreal factor) { setZoom(zoom_ * factor); }
+    void resetZoom() { setZoom(1.0); }
+
+protected:
+    void wheelEvent(QWheelEvent *event) override {
+        const int angle = event->angleDelta().y();
+        if (angle == 0) {
+            QGraphicsView::wheelEvent(event);
+            return;
+        }
+        const QPoint cursor = event->position().toPoint();
+        const QPointF anchor = mapToScene(cursor);
+        zoomBy(std::pow(1.25, angle / 120.0));
+        const QPoint offset = mapFromScene(anchor) - cursor;
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value() + offset.x());
+        verticalScrollBar()->setValue(verticalScrollBar()->value() + offset.y());
+        event->accept();
+    }
+
+private:
+    void setZoom(qreal factor) {
+        zoom_ = qBound(0.125, factor, 8.0);
+        const qreal scale = zoom_ / devicePixelRatioF();
+        setTransform(QTransform::fromScale(scale, scale));
+        setRenderHint(QPainter::SmoothPixmapTransform, zoom_ < 1.0);
+    }
+
+    qreal zoom_ = 1.0;
+};
+
+void showRenderFullscreen(QWidget *parent, const QImage &image) {
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("pathTraceFullscreen"));
+    dialog.setWindowTitle(QStringLiteral("Render a schermo intero"));
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto *scene = new QGraphicsScene(&dialog);
+    scene->addPixmap(QPixmap::fromImage(image));
+    auto *view = new RenderImageView(scene, &dialog);
+    view->setDragMode(QGraphicsView::ScrollHandDrag);
+    view->setFrameShape(QFrame::NoFrame);
+    layout->addWidget(view, 1);
+
+    auto *controls = new QHBoxLayout;
+    layout->addLayout(controls);
+    controls->addStretch();
+    auto *zoomOut = new QPushButton(QStringLiteral("−"), &dialog);
+    auto *zoomActual = new QPushButton(QStringLiteral("1:1"), &dialog);
+    auto *zoomIn = new QPushButton(QStringLiteral("+"), &dialog);
+    auto *close = new QPushButton(QStringLiteral("Torna al render"), &dialog);
+    zoomOut->setObjectName(QStringLiteral("pathTraceZoomOut"));
+    zoomActual->setObjectName(QStringLiteral("pathTraceZoomActual"));
+    zoomIn->setObjectName(QStringLiteral("pathTraceZoomIn"));
+    zoomOut->setAccessibleName(QStringLiteral("Riduci zoom"));
+    zoomActual->setAccessibleName(QStringLiteral("Dimensioni originali"));
+    zoomIn->setAccessibleName(QStringLiteral("Aumenta zoom"));
+    for (auto *button : {zoomOut, zoomActual, zoomIn, close}) controls->addWidget(button);
+    controls->addStretch();
+    QObject::connect(zoomOut, &QPushButton::clicked, view, [view] { view->zoomBy(1.0 / 1.25); });
+    QObject::connect(zoomActual, &QPushButton::clicked, view, &RenderImageView::resetZoom);
+    QObject::connect(zoomIn, &QPushButton::clicked, view, [view] { view->zoomBy(1.25); });
+    QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.showFullScreen();
+    view->resetZoom();
+    dialog.exec();
+}
+
+void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAvailable, bool oidnMetalAvailable) {
     QDialog dialog(owner->window());
     dialog.setObjectName(QStringLiteral("pathTraceDialog"));
     dialog.setWindowTitle(QStringLiteral("Render finale — path tracing"));
@@ -29,11 +107,13 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     auto *form = new QFormLayout;
     layout->addLayout(form);
     const PathTraceSettings defaults;
+    QSettings preferences;
+    preferences.beginGroup(QStringLiteral("interface/finalRender"));
     const auto spin = [&](const QString &label, const char *name, int min, int max, int value) {
         auto *box = new QSpinBox(&dialog);
         box->setObjectName(QString::fromLatin1(name));
         box->setRange(min, max);
-        box->setValue(value);
+        box->setValue(preferences.value(box->objectName(), value).toInt());
         box->setGroupSeparatorShown(true);
         form->addRow(label, box);
         return box;
@@ -46,14 +126,15 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     tiling->setObjectName(QStringLiteral("pathTraceTiling"));
     tiling->addItem(QStringLiteral("Automatico"), false);
     tiling->addItem(QStringLiteral("Fisso"), true);
+    tiling->setCurrentIndex(tiling->findData(preferences.value(tiling->objectName(), false).toBool()));
 
     auto *tileRows = new QSpinBox(&dialog);
     tileRows->setObjectName(QStringLiteral("pathTraceTileRows"));
     tileRows->setRange(PathTraceSettings::minTileRows, PathTraceSettings::maxTileRows);
-    tileRows->setValue(128);
+    tileRows->setValue(preferences.value(tileRows->objectName(), 128).toInt());
     tileRows->setSingleStep(8);
     tileRows->setSuffix(QStringLiteral(" righe"));
-    tileRows->setEnabled(false);
+    tileRows->setEnabled(tiling->currentData().toBool());
     QObject::connect(tiling, &QComboBox::currentIndexChanged, &dialog, [=] {
         tileRows->setEnabled(tiling->currentData().toBool());
     });
@@ -68,7 +149,11 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     denoise->addItem(QStringLiteral("bgfx (GPU)"), int(PathTraceDenoiser::Bgfx));
     if (oidnAvailable)
         denoise->addItem(QStringLiteral("Open Image Denoise (CPU)"), int(PathTraceDenoiser::Oidn));
-    denoise->setCurrentIndex(denoise->findData(int(defaults.denoiser)));
+    if (oidnMetalAvailable)
+        denoise->addItem(QStringLiteral("Open Image Denoise (Metal)"), int(PathTraceDenoiser::OidnMetal));
+    const int storedFilter = denoise->findData(preferences.value(denoise->objectName(), int(defaults.denoiser)).toInt());
+    const int defaultFilter = denoise->findData(int(defaults.denoiser));
+    denoise->setCurrentIndex(storedFilter >= 0 ? storedFilter : defaultFilter);
     form->addRow(QStringLiteral("Riduzione grana"), denoise);
 
     auto *image = new QLabel(QStringLiteral("Il render usa la scena e l’inquadratura correnti."), &dialog);
@@ -89,6 +174,9 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     auto *start = buttons->addButton(QStringLiteral("Avvia render"), QDialogButtonBox::ActionRole);
     auto *stop = buttons->addButton(QStringLiteral("Interrompi"), QDialogButtonBox::ActionRole);
+    auto *fullscreen = buttons->addButton(QStringLiteral("Schermo intero"), QDialogButtonBox::ActionRole);
+    fullscreen->setObjectName(QStringLiteral("pathTraceFullscreenButton"));
+    fullscreen->setEnabled(false);
     auto *save = buttons->addButton(QStringLiteral("Salva PNG…"), QDialogButtonBox::ActionRole);
     start->setObjectName(QStringLiteral("pathTraceStart"));
     stop->setObjectName(QStringLiteral("pathTraceStop"));
@@ -102,6 +190,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     const QSize imageLimit(qMin(960, qRound(desktop.width() * .8)), qMin(600, qRound(desktop.height() * .55)));
     image->setMinimumSize(qMin(540, imageLimit.width()), qMin(300, imageLimit.height()));
     QImage latest;
+    bool finalImage = false;
     PathTraceSettings settings;
     QTimer timer;
     timer.setSingleShot(true);
@@ -113,6 +202,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
         start->setEnabled(!running);
         stop->setEnabled(running);
         save->setEnabled(!running && !latest.isNull());
+        fullscreen->setEnabled(!running && finalImage);
     };
     const auto consume = [&](const PathTraceProgress &result) {
         if (!result.error.isEmpty()) {
@@ -124,8 +214,11 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
         if (result.tuningTiles) {
             status->setText(QStringLiteral("Misura della velocità dei tasselli…"));
         } else if (result.denoising) {
-            status->setText(settings.denoiser == PathTraceDenoiser::Oidn
-                ? QStringLiteral("Open Image Denoise…") : QStringLiteral("Riduzione della grana…"));
+            if (settings.denoiser == PathTraceDenoiser::OidnMetal)
+                status->setText(QStringLiteral("Open Image Denoise (Metal)…"));
+            else
+                status->setText(settings.denoiser == PathTraceDenoiser::Oidn
+                    ? QStringLiteral("Open Image Denoise…") : QStringLiteral("Riduzione della grana…"));
         } else {
             auto text = QStringLiteral("%1 / %2 campioni per pixel").arg(result.samples).arg(settings.samples);
             if (result.tileRows > 0) text += QStringLiteral(" · tasselli da %1 righe").arg(result.tileRows);
@@ -137,8 +230,10 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
                 ? latest.scaled(imageLimit, Qt::KeepAspectRatio, Qt::SmoothTransformation) : latest;
             image->setPixmap(QPixmap::fromImage(shown));
         }
-        if (result.finished) setRunning(false);
-        else timer.start(1);
+        if (result.finished) {
+            finalImage = !latest.isNull();
+            setRunning(false);
+        } else timer.start(1);
     };
     QObject::connect(&timer, &QTimer::timeout, &dialog, [&] { consume(step(nullptr, false)); });
     QObject::connect(start, &QPushButton::clicked, &dialog, [&] {
@@ -146,6 +241,7 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
                     PathTraceDenoiser(denoise->currentData().toInt()),
                     tiling->currentData().toBool() ? tileRows->value() : 0};
         latest = {};
+        finalImage = false;
         image->setText(QStringLiteral("Calcolo in corso…"));
         progress->setValue(0);
         setRunning(true);
@@ -160,6 +256,18 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     };
     QObject::connect(stop, &QPushButton::clicked, &dialog, cancel);
     QObject::connect(&dialog, &QDialog::finished, &dialog, cancel);
+    bool filterChanged = false;
+    QObject::connect(denoise, &QComboBox::activated, &dialog, [&] { filterChanged = true; });
+    QObject::connect(&dialog, &QDialog::finished, &dialog, [&] {
+        for (auto *box : {width, height, samples, bounces, tileRows})
+            preferences.setValue(box->objectName(), box->value());
+        preferences.setValue(tiling->objectName(), tiling->currentData());
+        if (storedFilter >= 0 || filterChanged) preferences.setValue(denoise->objectName(), denoise->currentData());
+        preferences.sync();
+    });
+    QObject::connect(fullscreen, &QPushButton::clicked, &dialog, [&] {
+        showRenderFullscreen(&dialog, latest);
+    });
     QObject::connect(save, &QPushButton::clicked, &dialog, [&] {
         QString path = QFileDialog::getSaveFileName(&dialog, QStringLiteral("Salva render"),
             QStringLiteral("render.png"), QStringLiteral("Immagine PNG (*.png)"));
@@ -173,13 +281,13 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
 }
 } // namespace
 
-void installPathTraceAction(QMenu *menu, QWidget *owner, PathTraceStep step, bool oidnAvailable) {
+void installPathTraceAction(QMenu *menu, QWidget *owner, PathTraceStep step, bool oidnAvailable, bool oidnMetalAvailable) {
     auto *action = menu->addAction(QStringLiteral("Render finale (path tracing)…"));
     action->setObjectName(QStringLiteral("bgfxPathTraceAction"));
     action->setEnabled(bool(step));
     if (step)
-        QObject::connect(action, &QAction::triggered, owner, [owner, step = std::move(step), oidnAvailable] {
-            showPathTraceDialog(owner, step, oidnAvailable);
+        QObject::connect(action, &QAction::triggered, owner, [owner, step = std::move(step), oidnAvailable, oidnMetalAvailable] {
+            showPathTraceDialog(owner, step, oidnAvailable, oidnMetalAvailable);
         });
     else
         action->setToolTip(QStringLiteral("Disponibile con un renderer bgfx attivo"));

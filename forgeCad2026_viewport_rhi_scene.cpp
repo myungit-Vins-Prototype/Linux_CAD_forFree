@@ -130,7 +130,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
     if ((renderMaterialsActive() || property("bgfxPathTraceScene").toBool())
         && dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
         frame.renderCadScene = true;
-        frame.renderAssets = renderAssets_;
+        frame.renderAssets = renderAssetDraft_.value_or(renderAssets_);
         QHash<quint64, const ModelBody *> materials;
         for (const auto &model : (renderMaterialDraft_.isEmpty() ? modelBodies_ : renderMaterialDraft_))
             materials.insert(model.id, &model);
@@ -153,11 +153,12 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
             const RenderMaterial material = model ? model->renderMaterial : RenderMaterial{};
             if (material.opacity <= 0.0) continue;
             const QColor color = material.color.isValid() ? material.color
+                : !material.texture.image.isEmpty() ? QColor(Qt::white)
                 : model && model->meshColor.isValid() ? model->meshColor
                 : body.solid ? QColor(64, 166, 230) : QColor(51, 204, 242);
             addFaces(frame, body.display, Pass::Faces, {1, 1, 1, 1}, false, Material::RenderSurface);
             frame.renderMaterials.append({{linear(color.redF()), linear(color.greenF()), linear(color.blueF())},
-                float(material.metallic), float(material.roughness), float(material.opacity), body.solid});
+                float(material.metallic), float(material.roughness), float(material.opacity), body.solid, material.texture});
         }
         return frame;
     }

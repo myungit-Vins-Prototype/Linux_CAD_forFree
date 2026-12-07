@@ -31,12 +31,14 @@ private:
 
     PathTraceSettings settings_;
     BgfxRenderImages images_;
-    std::array<QVector4D, 16> uniforms_{};
+    BgfxBodyTextures textures_;
+    std::array<QVector4D, 19> uniforms_{};
     bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle parameters_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle geometrySampler_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle environmentSampler_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle backgroundSampler_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle bodyTextureSampler_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle geometry_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle accumulation_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle output_ = BGFX_INVALID_HANDLE;

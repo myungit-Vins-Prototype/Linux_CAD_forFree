@@ -1,4 +1,5 @@
 #include "cad_path_trace_oidn.h"
+#include "cad_path_trace_dialog.h"
 
 #ifdef FORGECAD_HAS_OIDN
 #include <OpenImageDenoise/oidn.hpp>
@@ -6,23 +7,39 @@
 #include <QThreadPool>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace {
 using namespace ForgeCad::Gui;
+
+std::optional<oidn::DeviceType> oidnDeviceType(PathTraceDenoiser denoiser) {
+    if (denoiser == PathTraceDenoiser::Oidn) return oidn::DeviceType::CPU;
+#if defined(FORGECAD_HAS_BGFX_METAL) && OIDN_VERSION >= 20200
+    if (denoiser == PathTraceDenoiser::OidnMetal) return oidn::DeviceType::Metal;
+#endif
+    return std::nullopt;
+}
 
 bool reportOidnError(PathTraceOidnJob &job, oidn::DeviceRef &device) {
     const char *message = nullptr;
     const auto error = device ? device.getError(message) : oidn::getError(message);
     if (error == oidn::Error::None && device) return false;
     job.error = QStringLiteral("Open Image Denoise: %1").arg(
-        message ? QString::fromUtf8(message) : QStringLiteral("dispositivo CPU non disponibile"));
+        message ? QString::fromUtf8(message) : QStringLiteral("dispositivo non disponibile"));
     return true;
 }
 
-void filterOidn(PathTraceOidnJob &job, QSize size, int samples, PathTraceHdrLayers &layers) {
+void filterOidn(PathTraceOidnJob &job, PathTraceDenoiser denoiser, QSize size, int samples,
+                PathTraceHdrLayers &layers) {
     const auto canceled = [&] { return job.canceled.load(std::memory_order_relaxed); };
     if (canceled()) return;
-    auto device = oidn::newDevice(oidn::DeviceType::CPU);
+    const auto type = oidnDeviceType(denoiser);
+    if (!type) {
+        job.error = QStringLiteral("Dispositivo Open Image Denoise non incluso in questa build.");
+        return;
+    }
+    const bool useDeviceBuffers = denoiser == PathTraceDenoiser::OidnMetal;
+    auto device = oidn::newDevice(*type);
     if (device) device.commit();
     if (reportOidnError(job, device)) return;
 
@@ -38,14 +55,30 @@ void filterOidn(PathTraceOidnJob &job, QSize size, int samples, PathTraceHdrLaye
         if (canceled()) return;
     }
 
+    // Use OIDN allocations for Metal. The readback vectors are ordinary host memory.
+    std::array<oidn::BufferRef, 3> deviceLayers;
+    const size_t layerBytes = layers.front().size() * sizeof(PathTraceHdrPixel);
+    if (useDeviceBuffers) {
+        for (size_t layer = 0; layer < layers.size(); ++layer) {
+            deviceLayers[layer] = device.newBuffer(layerBytes, oidn::Storage::Host);
+            if (reportOidnError(job, device) || canceled()) return;
+            deviceLayers[layer].write(0, layerBytes, layers[layer].data());
+            if (reportOidnError(job, device) || canceled()) return;
+        }
+    }
+
     auto filter = device.newFilter("RT");
     if (reportOidnError(job, device)) return;
     filter.setProgressMonitorFunction([](void *data, double) {
         return !static_cast<PathTraceOidnJob *>(data)->canceled.load(std::memory_order_relaxed);
     }, &job);
     const auto bind = [&](const char *name, size_t layer) {
-        filter.setImage(name, layers[layer].data(), oidn::Format::Float3, size_t(size.width()),
-                        size_t(size.height()), 0, sizeof(PathTraceHdrPixel));
+        const size_t width = size_t(size.width());
+        const size_t height = size_t(size.height());
+        if (useDeviceBuffers)
+            filter.setImage(name, deviceLayers[layer], oidn::Format::Float3, width, height, 0, sizeof(PathTraceHdrPixel));
+        else
+            filter.setImage(name, layers[layer].data(), oidn::Format::Float3, width, height, 0, sizeof(PathTraceHdrPixel));
     };
     const auto execute = [&] {
         filter.commit();
@@ -67,6 +100,10 @@ void filterOidn(PathTraceOidnJob &job, QSize size, int samples, PathTraceHdrLaye
     filter.set("hdr", true);
     filter.set("cleanAux", true);
     if (!execute()) return;
+    if (useDeviceBuffers) {
+        deviceLayers.front().read(0, layerBytes, layers.front().data());
+        if (reportOidnError(job, device) || canceled()) return;
+    }
 
     QImage image(size, QImage::Format_RGBA8888);
     if (image.isNull()) throw std::bad_alloc();
@@ -91,26 +128,35 @@ void filterOidn(PathTraceOidnJob &job, QSize size, int samples, PathTraceHdrLaye
 
 namespace ForgeCad::Gui {
 
-bool pathTraceOidnAvailable() {
+bool pathTraceOidnAvailable(PathTraceDenoiser denoiser) {
 #ifdef FORGECAD_HAS_OIDN
-    return true;
+    if (denoiser == PathTraceDenoiser::Oidn) return true;
+    const auto type = oidnDeviceType(denoiser);
+    if (!type) return false;
+    const int count = oidn::getNumPhysicalDevices();
+    for (int id = 0; id < count; ++id) {
+        if (oidn::PhysicalDeviceRef(id).get<int>("type") == int(*type)) return true;
+    }
 #else
-    return false;
+    Q_UNUSED(denoiser);
 #endif
+    return false;
 }
 
-std::shared_ptr<PathTraceOidnJob> startPathTraceOidn(QSize size, int samples, PathTraceHdrLayers layers) {
+std::shared_ptr<PathTraceOidnJob> startPathTraceOidn(PathTraceDenoiser denoiser, QSize size, int samples,
+                                                       PathTraceHdrLayers layers) {
     auto job = std::make_shared<PathTraceOidnJob>();
 #ifdef FORGECAD_HAS_OIDN
-    QThreadPool::globalInstance()->start([job, size, samples, layers = std::move(layers)]() mutable {
+    QThreadPool::globalInstance()->start([job, denoiser, size, samples, layers = std::move(layers)]() mutable {
         const auto done = qScopeGuard([&] { job->ready.store(true, std::memory_order_release); });
         try {
-            filterOidn(*job, size, samples, layers);
+            filterOidn(*job, denoiser, size, samples, layers);
         } catch (const std::bad_alloc &) {
             job->error = QStringLiteral("Memoria insufficiente per Open Image Denoise.");
         }
     });
 #else
+    Q_UNUSED(denoiser);
     Q_UNUSED(size);
     Q_UNUSED(samples);
     Q_UNUSED(layers);

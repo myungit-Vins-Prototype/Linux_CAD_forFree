@@ -1,7 +1,9 @@
 #pragma once
 
 #include "cad_render_scene_assets.h"
+#include <QList>
 #include <QSize>
+#include <QVector4D>
 #include <bgfx/bgfx.h>
 
 namespace ForgeCad::Gui {
@@ -23,6 +25,21 @@ private:
     bgfx::TextureHandle background_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle environment_ = BGFX_INVALID_HANDLE;
     float environmentMaxLod_ = 0;
+};
+
+// RGBA8 atlas shared by the preview and the final path tracing implementation.
+class BgfxBodyTextures {
+public:
+    bool update(const QList<QByteArray> &sources);
+    void release();
+    bgfx::TextureHandle texture() const { return texture_; }
+    QVector4D rect(qsizetype body) const { return rects_.value(body); }
+
+private:
+    QList<QByteArray> sources_;
+    QList<QVector4D> rects_;
+    bgfx::TextureHandle texture_ = BGFX_INVALID_HANDLE;
+    bool valid_ = true;
 };
 
 } // namespace ForgeCad::Gui

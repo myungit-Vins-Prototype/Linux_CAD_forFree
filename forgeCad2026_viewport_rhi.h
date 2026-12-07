@@ -78,6 +78,7 @@ struct RhiViewportFrame {
         float roughness;
         float opacity;
         bool solid;
+        ForgeCad::RenderTexture texture;
     };
     QVector<RenderBodyMaterial> renderMaterials;
     bool renderCadScene = false;

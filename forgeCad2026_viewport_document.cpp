@@ -593,6 +593,11 @@ void CadViewport::setRenderAssets(const ForgeCad::RenderSceneAssets &assets) {
     documentChanged();
 }
 
+void CadViewport::previewRenderAssets(std::optional<ForgeCad::RenderSceneAssets> assets) {
+    renderAssetDraft_ = std::move(assets);
+    update();
+}
+
 void CadViewport::previewRenderMaterials(QVector<ModelBody> bodies) {
     renderMaterialDraft_ = std::move(bodies);
     update();

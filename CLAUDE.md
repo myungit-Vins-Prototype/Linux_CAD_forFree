@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**06/12/2026**.
+**07/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -34,7 +34,7 @@ CAD 2D/3D Qt6. bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. MacOsCad, overlay, Simm
 | Schizzi e vincoli | `cad_types.h`, `cad_constraints*`, `cad_sketch_refs*`, `cad_expression*`: 2D/3D, cerchio3/asole/punti, polilinee, solver. Prima quota lineare: omotetia locale su tracce di piano, cache fisse, inquadratura/Undo. Trapezio 1,74→50 e 6 CTest OK. Snap univoci a piani/assi/bordi/curve, cache nascoste, conversioni conservate, costruzione opzionale fuori modifica. Priorità quote alle entità locali visibili. |
 | Solidi e superfici | `cad_forge*`, `kernel/fk_*`: primitive, estrusione (anche fino al prossimo corpo), rivoluzione, sweep/loft, booleane, sformo, svuotamento/spessore, filettatura, cucitura, taglio/estensione, reti U/V e poli NURBS. Estendi apre il pannello prima della scelta dei bordi. Raccordi costanti, conici, variabili e tra facce; percorsi tangenti con leggi indipendenti e maniglie R. |
 | Storia e genealogia | `cad_history*`, `cad_element_names*`, viewport e storyboard: schizzi/piani autonomi, riordino, rollback, soppressione, riparazione e Undo/Redo. Specchi/ripetizioni: evento unico, corpi separati, esclusioni, identità e dipendenze. Maniglia ferma in modifica, calcolo al cursore. 5 test OK. |
-| Documenti/revisioni | `cad_document_io*`, `cad_document_read*`, `cad_native_revisions*`, `cad_workspace*`: `.prt` FCAD86 (85:materiali;84:tagli curva; 83:fianchi; 82:costole; 81:celle; 80:pori; 79:ponte; 78:chiusure; 76:rifilo; 75:spline; 74:TPMS; 73:giroide; 70:ellisse per estremi); Zstandard dal 56 e lettura legacy zlib. Definizione/cache distinte, salvataggio atomico, recupero e lock. Check-out/in, ripristino, rilascio e recupero catalogo. |
+| Documenti/revisioni | `cad_document_io*`, `cad_document_read*`, `cad_native_revisions*`, `cad_workspace*`: `.prt` FCAD87 (86:HDRI;85:materiali;84:tagli curva; 83:fianchi; 82:costole; 81:celle; 80:pori; 79:ponte; 78:chiusure; 76:rifilo; 75:spline; 74:TPMS; 73:giroide; 70:ellisse per estremi); Zstandard dal 56 e lettura legacy zlib. Definizione/cache distinte, salvataggio atomico, recupero e lock. Check-out/in, ripristino, rilascio e recupero catalogo. |
 | Tavole 2D | `cad_drawing_*`: `.drw`, viste proiettate/ausiliarie, sezioni composte/locali con contorno e profondita’, centri sui bordi scelti, dettagli e viste interrotte, più fogli, scale foglio/vista, quote e tolleranze, datum/GD&T, badge persistenti, rugosità Ra/Rz e PDF vettoriale. Agganci alle geometrie esatte e nomi genealogici; portabilità senza cache del modello nei casi migrabili. |
 | Scambio e analisi | `kernel/fk_step*`, `fk_iges*`, `fk_exchange*`, `fk_mass*`: STEP/IGES propri, esportazione STL/OBJ, misure/massa, zebra e curvatura. Parsing numerico indipendente dal locale, controlli di cicli/profondità e dimensioni dei dati importati. |
 
@@ -98,7 +98,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 6/12 Raccordo/Smusso dal menu faccia, bordi preselezionati. Release/5CT/Wayland su box, mappa OK.
 6/12 Curve estratte: sopra schizzo GL/bgfx, colori Taglia e tagli multipli84. Loft: S·C/snap, area trasparente, freccia. Release/8CT/Wayland GL+bgfx, mappa OK.
-6/12 R86 EXR/PBR,Cycles5.3. OIDN2 Apache2, Exhaust512 5→0; auto256/fisso128 22,43/24,89s,pixel=,VK/EGL/7CT,shader Metal OK.
+7/12 Commit R87 posa/texture/pref,zoom 1:1,frecce/IJKL VK/EGL/9CT+mappa. Shader Metal OK,Mac off. 512:5→0,22,43/24,89s.
 
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).
 Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori paint; sezione GL/VK OK.

@@ -299,6 +299,7 @@ public:
     bool renderMaterialsActive() const;
     const ForgeCad::RenderSceneAssets &renderAssets() const { return renderAssets_; }
     void setRenderAssets(const ForgeCad::RenderSceneAssets &assets);
+    void previewRenderAssets(std::optional<ForgeCad::RenderSceneAssets> assets);
 
     int modelBodyIndexForFeature(int feature) const;
 
@@ -1798,6 +1799,7 @@ private:
     QVector<ModelBody> modelBodies_;
     QVector<ModelBody> renderMaterialDraft_;
     ForgeCad::RenderSceneAssets renderAssets_;
+    std::optional<ForgeCad::RenderSceneAssets> renderAssetDraft_;
     ForgeCad::History history_;
     DocumentState dragSnapshot_;
     bool dragRecorded_ = false;

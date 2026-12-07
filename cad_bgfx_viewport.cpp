@@ -355,7 +355,7 @@ private:
             growBounds(buffer.maximum, minimum, maximum);
             const auto &m = frame.renderMaterials.at(qsizetype(i));
             bodies.push_back({buffer.buffer, {}, m.color, m.metallic, m.roughness, m.opacity,
-                              (buffer.minimum + buffer.maximum) * .5f, m.solid});
+                              (buffer.minimum + buffer.maximum) * .5f, m.solid, m.texture});
             if (metrics) {
                 ++metrics->drawCalls;
                 metrics->submittedTriangles += buffer.size / 3;
