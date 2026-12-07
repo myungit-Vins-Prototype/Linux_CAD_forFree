@@ -98,7 +98,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 6/12 Raccordo/Smusso dal menu faccia, bordi preselezionati. Release/5CT/Wayland su box, mappa OK.
 6/12 Curve estratte: sopra schizzo GL/bgfx, colori Taglia e tagli multipli84. Loft: S·C/snap, area trasparente, freccia. Release/8CT/Wayland GL+bgfx, mappa OK.
-7/12 Commit R87 posa/texture/pref,zoom 1:1,frecce/IJKL VK/EGL/9CT+mappa. Shader Metal OK,Mac off. 512:5→0,22,43/24,89s.
+7/12 R87 posa/tex/pref. M1 app/PNG Cocoa. OIDN512 CPU76,304/Metal77,666s,zoom/IJKL. VK/EGL/9CT. Linux5→0,22,43/24,89s.
 
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).
 Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori paint; sezione GL/VK OK.

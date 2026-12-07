@@ -181,7 +181,10 @@ static void bgfxPathTrace() {
                             if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget())) modal->reject();
                             return;
                         }
-                        picker->selectFile(savePath);
+                        const QFileInfo target(savePath);
+                        picker->setDirectory(target.absolutePath());
+                        if (auto *name = picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+                            name->setText(target.fileName());
                         QMetaObject::invokeMethod(picker, "accept");
                     });
                     save->click();

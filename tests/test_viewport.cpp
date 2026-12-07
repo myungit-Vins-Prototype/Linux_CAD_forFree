@@ -90,6 +90,8 @@
 #include "../cad_path_trace_dialog.h"
 #include <QComboBox>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QLineEdit>
 #include <QProgressBar>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
