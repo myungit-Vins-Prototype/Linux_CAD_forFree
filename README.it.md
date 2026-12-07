@@ -344,7 +344,10 @@ Su macOS puoi usare anche **I** (su), **J** (sinistra), **K** (giù) e **L** (de
 In **Posizione e orientamento
 del pavimento…** puoi traslare il piano e orientarlo, anche con **Y verso l’alto**.
 In **Materiali dei corpi…** puoi incorporare una texture colore per corpo e
-regolarne le ripetizioni. Posa e texture sono salvate nel file `.prt`.
+regolarne le ripetizioni. **Displacement** usa la luminosità della texture per
+affinare e deformare la mesh di rendering, con il rilievo che sfuma verso i bordi
+aperti e gli spigoli vivi. Il grigio medio è neutro e il
+valore zero disattiva il rilievo. Posa, texture e ampiezza sono salvate nel file `.prt`.
 
 ### Percorsi sperimentali QRhi
 

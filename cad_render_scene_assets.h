@@ -41,13 +41,19 @@ struct RenderTexture {
     QByteArray image;
     QString name;
     float repeat = 1.f;
+    static constexpr float maxDisplacement = 10000.f; // millimetri CAD
+    float displacement = 0.f;
+
+    bool displaces() const { return displacement > 0.f && !image.isEmpty(); }
 
     bool operator==(const RenderTexture &other) const {
-        return image == other.image && name == other.name && repeat == other.repeat;
+        return image == other.image && name == other.name && repeat == other.repeat
+            && displacement == other.displacement;
     }
     bool valid() const {
         return image.size() <= RenderSceneAssets::maxAssetBytes && name.size() <= 1024
-            && repeat >= .01f && repeat <= 100.f;
+            && repeat >= .01f && repeat <= 100.f && displacement >= 0.f
+            && displacement <= maxDisplacement;
     }
 };
 

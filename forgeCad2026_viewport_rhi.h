@@ -46,22 +46,32 @@ struct RhiViewportFrame {
         bool clipped;
         Material material = Material::Standard;
         int face = -1;
+        const void *heightMap = nullptr;
+        QVector4D heightProjection{};
+        float heightScale = 0.f, heightRepeat = 0.f;
+        int heightTriangleBudget = 0;
 
         bool operator==(const GeometryKey &other) const {
             return source == other.source && data == other.data && color == other.color
-                && clipped == other.clipped && material == other.material && face == other.face;
+                && clipped == other.clipped && material == other.material && face == other.face
+                && heightMap == other.heightMap && heightProjection == other.heightProjection
+                && heightScale == other.heightScale && heightRepeat == other.heightRepeat
+                && heightTriangleBudget == other.heightTriangleBudget;
         }
     };
     struct GeometryHash {
         size_t operator()(const GeometryKey &key) const {
             return qHashMulti(0, key.source, key.data[0], key.data[1], key.data[2],
                               key.color.x(), key.color.y(), key.color.z(), key.color.w(),
-                              key.clipped, key.material, key.face);
+                              key.clipped, key.material, key.face, key.heightMap, key.heightProjection.x(),
+                              key.heightProjection.y(), key.heightProjection.z(), key.heightProjection.w(),
+                              key.heightScale, key.heightRepeat, key.heightTriangleBudget);
         }
     };
     struct Geometry {
         GeometryKey key;
         std::function<QVector<Vertex>()> pack;
+        qsizetype triangles = 0;
     };
 
     struct Lighting {
@@ -83,6 +93,7 @@ struct RhiViewportFrame {
     QVector<RenderBodyMaterial> renderMaterials;
     bool renderCadScene = false;
     ForgeCad::RenderSceneAssets renderAssets;
+    QVector4D renderTextureProjection;
 
     QMatrix4x4 viewProjection;
     QMatrix4x4 view;

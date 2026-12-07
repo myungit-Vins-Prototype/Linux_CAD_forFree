@@ -132,6 +132,7 @@ if(forgecad_bgfx_enabled)
         cad_bgfx_viewport.cpp cad_bgfx_viewport.h cad_bgfx_glass.cpp cad_bgfx_glass.h
         cad_bgfx_material_preview.cpp cad_bgfx_material_preview.h
         cad_bgfx_render_images.cpp cad_bgfx_render_images.h
+        cad_bgfx_displacement.cpp cad_bgfx_displacement.h
         cad_bgfx_path_trace.cpp cad_bgfx_path_trace.h
         cad_path_trace_oidn.cpp cad_path_trace_oidn.h)
     set_property(SOURCE forgeCad2026_viewport_surface.cpp forgeCad2026_viewport_rhi_scene.cpp forgeCad2026.cpp

@@ -24,8 +24,6 @@ static void bgfxPathTrace() {
         scene.floorColor = QColor(147, 143, 132);
         view->setRenderAssets(scene);
     } else {
-        require(qEnvironmentVariable("FORGECAD_RENDERER") == QStringLiteral("bgfx-metal"),
-                "il confronto OIDN CPU e Metal richiede FORGECAD_RENDERER=bgfx-metal");
         DocumentState document;
         const auto error = loadDocumentFile(benchmarkModel, document);
         if (!error.isEmpty()) std::cerr << error.toStdString() << std::endl;
@@ -210,13 +208,33 @@ static void bgfxPathTrace() {
             return imagePrefix.isEmpty() ? results.filePath(mode + QStringLiteral(".png"))
                                          : imagePrefix + QStringLiteral(".") + mode + QStringLiteral(".png");
         };
-        qint64 cpuMs = 0, metalMs = 0;
+        qint64 cpuMs = 0, repeatedMs = 0;
         const auto cpu = render(8, {960, 640}, 512, false, output(QStringLiteral("cpu")), PathTraceDenoiser::Oidn, 128, &cpuMs);
         std::cout << "OIDN CPU, 512 campioni, tempo totale " << cpuMs << " ms" << std::endl;
-        const auto gpu = render(8, {960, 640}, 512, false, output(QStringLiteral("metal")),
-                                PathTraceDenoiser::OidnMetal, 128, &metalMs);
-        std::cout << "OIDN Metal, 512 campioni, tempo totale " << metalMs << " ms" << std::endl;
-        require(cpu.size() == gpu.size() && cpuMs > 0 && metalMs > 0, "entrambi i render OIDN completati");
+        require(cpuMs > 0, "render OIDN CPU completato");
+        if (oidnMetalAvailable) {
+            const auto gpu = render(8, {960, 640}, 512, false, output(QStringLiteral("metal")),
+                                    PathTraceDenoiser::OidnMetal, 128, &repeatedMs);
+            std::cout << "OIDN Metal, 512 campioni, tempo totale " << repeatedMs << " ms" << std::endl;
+            require(cpu.size() == gpu.size() && repeatedMs > 0, "render OIDN Metal completato");
+        } else {
+            const auto repeated = render(8, {960, 640}, 512, false, output(QStringLiteral("cpu-riuso")),
+                                         PathTraceDenoiser::Oidn, 128, &repeatedMs);
+            std::cout << "OIDN CPU con geometria riusata, 512 campioni, tempo totale " << repeatedMs << " ms" << std::endl;
+            require(repeated.size() == cpu.size() && repeatedMs > 0, "secondo render OIDN CPU completato");
+            // Blocca differenze visive, tollerando l’arrotondamento del filtro CPU.
+            qint64 channelError = 0;
+            for (int y = 0; y < cpu.height(); ++y) for (int x = 0; x < cpu.width(); ++x) {
+                const auto a = cpu.pixel(x, y), b = repeated.pixel(x, y);
+                const int red = std::abs(qRed(a) - qRed(b)), green = std::abs(qGreen(a) - qGreen(b));
+                const int blue = std::abs(qBlue(a) - qBlue(b));
+                require(std::max({red, green, blue}) <= 3 && qAlpha(a) == qAlpha(b),
+                        "il riuso della BVH conserva i pixel entro l’arrotondamento OIDN");
+                channelError += red + green + blue;
+            }
+            require(channelError * 100 <= qint64(cpu.width()) * cpu.height() * 3,
+                    "il riuso della BVH conserva il risultato complessivo del render");
+        }
         return;
     }
 
@@ -287,7 +305,11 @@ static void bgfxPathTrace() {
     require(pattern.save(&colorTexture, "PNG"), "texture colore di prova");
     textured[0].renderMaterial.texture.repeat = 4;
     require(view->setRenderMaterials(textured).isEmpty(), "texture applicata solamente al primo corpo");
-    require(render(6, size, 12) != studio, "il path tracing usa il colore della texture");
+    const auto flatTexture = render(6, size, 12);
+    require(flatTexture != studio, "il path tracing usa il colore della texture");
+    textured[0].renderMaterial.texture.displacement = .6f;
+    require(view->setRenderMaterials(textured).isEmpty() && render(6, size, 12) != flatTexture,
+            "il path tracing usa la mesh con displacement e invalida la BVH precedente");
     require(view->setRenderMaterials(bodies).isEmpty(), "ripristino materiali per il confronto OIDN");
 
     QTemporaryDir directory;

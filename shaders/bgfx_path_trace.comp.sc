@@ -15,7 +15,7 @@ SAMPLER2D(s_bodyTexture, 6);
 IMAGE2D_WO(s_pathGuide, rgba32f, 5);
 #endif
 #include "bgfx_render_texture.sh"
-uniform vec4 u_path[19];
+uniform vec4 u_path[20];
 
 const float pi = 3.14159265359;
 const float epsilon = 0.00002;
@@ -363,7 +363,7 @@ vec3 integrate(vec2 uv, inout uint state
             appearance = entry(base);
             properties = entry(base + 1);
             if (properties.w > 0.0)
-                appearance.rgb *= renderTextureColor(position, n, entry(base + 2), properties.w);
+                appearance.rgb *= renderTextureColor(u_path[19].xyz + position * u_path[19].w, n, entry(base + 2), properties.w);
         }
         vec3 color = appearance.rgb;
         float metal = clamp(appearance.w, 0.0, 1.0);

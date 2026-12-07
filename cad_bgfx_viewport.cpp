@@ -204,7 +204,7 @@ public:
     }
 
     void release() {
-        pathTracer_.release();
+        pathTracer_.release(true);
         materialPreview_.release();
         for (const auto &entry : cache_) {
             if (bgfx::isValid(entry.second.buffer)) bgfx::destroy(entry.second.buffer);
@@ -370,7 +370,8 @@ private:
                          std::max(rectangle.x(), rectangle.y())};
         }
         return materialPreview_.drawCad(pixels, {frame.renderAssets.reflections, true, floor},
-                                        frame.view, projection, minimum, maximum, std::move(bodies), frame.renderAssets, &lights);
+                                        frame.view, projection, minimum, maximum, std::move(bodies),
+                                        frame.renderAssets, &lights, frame.renderTextureProjection);
     }
 
     static void growBounds(const QVector3D &point, QVector3D &minimum, QVector3D &maximum) {

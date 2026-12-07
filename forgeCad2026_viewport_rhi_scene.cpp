@@ -2,6 +2,7 @@
 #include "forgeCad2026_viewport_rhi.h"
 #ifdef FORGECAD_HAS_BGFX
 #include "cad_bgfx_viewport.h"
+#include "cad_bgfx_displacement.h"
 #endif
 
 namespace {
@@ -68,7 +69,7 @@ void addFaces(RhiViewportFrame &frame, const BodyDisplay &display, Pass pass, co
                 vertices.append({positions.at(k), hasNormals ? normals.at(k) : normal, color, float(clip), float(material)});
         }
         return vertices;
-    }});
+    }, display.vertices.size() / 3});
 }
 
 void addEdges(RhiViewportFrame &frame, const QVector<QVector3D> &edge, Pass pass, const QVector4D &color, bool clip) {
@@ -159,6 +160,25 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
             addFaces(frame, body.display, Pass::Faces, {1, 1, 1, 1}, false, Material::RenderSurface);
             frame.renderMaterials.append({{linear(color.redF()), linear(color.greenF()), linear(color.blueF())},
                 float(material.metallic), float(material.roughness), float(material.opacity), body.solid, material.texture});
+        }
+        auto &meshes = frame.geometry[size_t(Pass::Faces)];
+        qsizetype triangles = 0, displacedBodies = 0;
+        for (qsizetype i = 0; i < meshes.size(); ++i) {
+            triangles += meshes[i].triangles;
+            if (frame.renderMaterials[i].texture.displaces()) ++displacedBodies;
+        }
+        if (displacedBodies) {
+            updateSceneBounds();
+            frame.renderTextureProjection = QVector4D((sceneMin_ + sceneMax_) * .5f,
+                                                       qMax(.001f, (sceneMax_ - sceneMin_).length() * .5f));
+            constexpr qsizetype extraTriangles = 500000;
+            constexpr qsizetype maxPathTriangles = 1500000;
+            const qsizetype allowance = qBound<qsizetype>(0, maxPathTriangles - triangles, extraTriangles) / displacedBodies;
+            for (qsizetype i = 0; i < meshes.size(); ++i) {
+                const auto &texture = frame.renderMaterials[i].texture;
+                if (!texture.displaces() || meshes[i].triangles == 0) continue;
+                ForgeCad::Gui::applyRenderDisplacement(meshes[i], texture, frame.renderTextureProjection, int(allowance));
+            }
         }
         return frame;
     }

@@ -28,7 +28,7 @@ static void cadRenderMaterials(bool native) {
     QImage background(32, 16, QImage::Format_RGB32);
     background.fill(QColor(21, 143, 67));
     require(background.save(&imageBuffer, "PNG"), "sfondo PNG di prova");
-    bodies[0].renderMaterial.texture = {scene.background, QStringLiteral("Verde.png"), 2.f};
+    bodies[0].renderMaterial.texture = {scene.background, QStringLiteral("Verde.png"), 2.f, .25f};
     require(view->setRenderMaterials(bodies).isEmpty(), "texture distinta per il primo corpo");
     scene.floorOffset = {1, 2, 0};
     scene.floorRotation = {-5, 0, 0};
@@ -54,7 +54,7 @@ static void cadRenderMaterials(bool native) {
     require(loadDocumentFile(path, saved).isEmpty() && saved.modelBodies.size() == bodies.size(), "riapertura CAD");
     for (qsizetype i = 0; i < bodies.size(); ++i)
         require(saved.modelBodies[i].id == bodies[i].id && saved.modelBodies[i].renderMaterial == bodies[i].renderMaterial,
-                "colore, texture, metallicità, rugosità e trasparenza seguono l'ID del corpo nel file");
+                "materiale, texture e displacement seguono l’ID del corpo nel file");
     require(saved.renderAssets == scene, "sfondo, HDRI e posa del pavimento conservati nel .prt");
     auto damaged = bodies;
     damaged[1].renderMaterial.roughness = 1.01;
@@ -105,6 +105,24 @@ static void cadRenderMaterials(bool native) {
         require(view->directSurface_ && view->isValid() && !image.isNull(), "frame nativo della scena CAD in bgfx");
         return image;
     };
+    const auto renderMeshes = [&] {
+        using Pass = ForgeCad::Gui::RhiViewportFrame::Pass;
+        return view->buildRhiFrame().geometry[size_t(Pass::Faces)];
+    };
+    const auto displaced = renderMeshes();
+    auto flat = bodies;
+    flat[0].renderMaterial.texture.displacement = 0;
+    require(view->setRenderMaterials(flat).isEmpty(), "displacement disattivabile");
+    const auto original = renderMeshes();
+    require(displaced.size() == 2 && original.size() == 2, "due mesh nel pacchetto della scena bgfx");
+    const auto displacedMesh = displaced.front().pack();
+    const auto originalMesh = original.front().pack();
+    require(displaced.front().key.heightMap && !original.front().key.heightMap
+            && displacedMesh.size() > originalMesh.size()
+            && displacedMesh.front().position != originalMesh.front().position,
+            "il rilievo suddivide e sposta i vertici della mesh di rendering");
+    require(displaced[1].key == original[1].key, "displacement limitato al materiale del corpo selezionato");
+    require(view->setRenderMaterials(bodies).isEmpty(), "ripristino displacement per l’anteprima bgfx");
     const auto withFloor = capture();
     auto plain = bodies;
     plain[0].renderMaterial.texture = {};
@@ -193,10 +211,13 @@ static void cadRenderMaterials(bool native) {
             require(panel, "pannello materiali dei corpi aperto");
             auto *choice = panel->findChild<QComboBox *>(QStringLiteral("renderMaterialBody"));
             auto *roughness = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderMaterialRoughness"));
+            auto *displacement = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderMaterialDisplacement"));
             auto *buttons = panel->findChild<QDialogButtonBox *>();
-            require(choice && choice->count() == 2 && roughness && buttons, "controlli per entrambi i corpi");
+            require(choice && choice->count() == 2 && roughness && displacement && buttons, "controlli per entrambi i corpi");
+            choice->setCurrentIndex(0);
+            require(displacement->isEnabled() && displacement->value() == .25, "editor ricarica il displacement dal file");
             choice->setCurrentIndex(1);
-            require(roughness->value() == 46, "editor ricarica la rugosità dal file");
+            require(roughness->value() == 46 && !displacement->isEnabled(), "editor ricarica i valori per corpo");
             roughness->setValue(57);
             require(view->modelBodies()[1].renderMaterial.roughness == .46, "anteprima non scrive prima di Conferma");
             edited = true;
@@ -210,4 +231,48 @@ static void cadRenderMaterials(bool native) {
     if (failure) std::rethrow_exception(failure);
     require(edited && view->modelBodies()[0].renderMaterial == bodies[0].renderMaterial
             && view->modelBodies()[1].renderMaterial.roughness == .57, "la modifica agisce solo sul corpo selezionato");
+
+    shape.kind = PrimitiveKind::Box;
+    shape.size[0] = 18.; shape.size[1] = 9.; shape.size[2] = 6.;
+    shape.origin[0] = 15.; shape.origin[1] = 10.; shape.origin[2] = 2.;
+    require(view->createPrimitive(shape, QStringLiteral("Provino a spigoli vivi")).isEmpty(), "provino di displacement");
+    const auto coarseMeshes = renderMeshes();
+    require(coarseMeshes.size() == 3, "tre mesh nel provino bgfx");
+    const auto coarse = coarseMeshes.back().pack();
+    auto sample = view->modelBodies();
+    sample.back().renderMaterial.texture = {scene.background, QStringLiteral("Verde.png"), 4.f, .75f};
+    require(view->setRenderMaterials(sample).isEmpty(), "rilievo sul provino a spigoli vivi");
+    const auto fineMeshes = renderMeshes();
+    require(fineMeshes.size() == 3 && fineMeshes.back().key.heightMap, "mesh del provino con displacement");
+    const auto fine = fineMeshes.back().pack();
+    const auto longestEdge = [](const auto &mesh) {
+        float length = 0;
+        for (qsizetype i = 0; i + 2 < mesh.size(); i += 3) for (int j = 0; j < 3; ++j)
+            length = std::max(length, (mesh[i + j].position - mesh[i + (j + 1) % 3].position).length());
+        return length;
+    };
+    require(fine.size() > coarse.size() && longestEdge(fine) < .35f * longestEdge(coarse),
+            "suddivisione adattiva riduce gli spigoli dei triangoli lunghi");
+    QVector3D low = coarse.front().position, high = low;
+    for (const auto &v : coarse) for (int axis = 0; axis < 3; ++axis) {
+        low[axis] = std::min(low[axis], v.position[axis]);
+        high[axis] = std::max(high[axis], v.position[axis]);
+    }
+    for (int corner = 0; corner < 8; ++corner) {
+        const QVector3D position(corner & 1 ? high.x() : low.x(), corner & 2 ? high.y() : low.y(),
+                                 corner & 4 ? high.z() : low.z());
+        require(std::any_of(fine.cbegin(), fine.cend(), [&](const auto &v) {
+            return (v.position - position).lengthSquared() < 1.e-8f;
+        }), "gli angoli CAD rimangono esatti col rilievo attivo");
+    }
+    const auto key = [](const QVector3D &v) {
+        return QStringLiteral("%1/%2/%3").arg(qRound64(v.x() * 1.e5)).arg(qRound64(v.y() * 1.e5)).arg(qRound64(v.z() * 1.e5));
+    };
+    QHash<QString, int> incidences;
+    for (qsizetype i = 0; i + 2 < fine.size(); i += 3) for (int j = 0; j < 3; ++j) {
+        const auto a = key(fine[i + j].position), b = key(fine[i + (j + 1) % 3].position);
+        ++incidences[a < b ? a + '|' + b : b + '|' + a];
+    }
+    require(std::all_of(incidences.cbegin(), incidences.cend(), [](int count) { return count == 2; }),
+            "lo stesso segmento è condiviso dalle facce adiacenti, anche dopo il displacement");
 }

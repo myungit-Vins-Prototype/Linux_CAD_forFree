@@ -37,7 +37,8 @@ public:
     bool draw(const QSize &pixels, const MaterialPreviewOptions &options);
     bool drawCad(const QSize &pixels, const MaterialPreviewOptions &options, const QMatrix4x4 &view,
                  const QMatrix4x4 &projection, const QVector3D &minimum, const QVector3D &maximum,
-                 std::vector<Body> bodies, const RenderSceneAssets &assets = {}, const Lights *sceneLights = nullptr);
+                 std::vector<Body> bodies, const RenderSceneAssets &assets = {}, const Lights *sceneLights = nullptr,
+                 const QVector4D &textureProjection = {});
     bool needsImageUpload(const RenderSceneAssets &assets) const { return images_.needsUpload(assets); }
     void release();
 
@@ -62,6 +63,7 @@ private:
     BgfxBodyTextures textures_;
     bgfx::UniformHandle bodyTexture_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle bodyTextureRect_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle bodyTextureProjection_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle emptyTexture_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle backgroundProgram_ = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle backgroundTriangle_ = BGFX_INVALID_HANDLE;

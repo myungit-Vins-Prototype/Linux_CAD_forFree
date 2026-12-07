@@ -4,6 +4,7 @@
 #include "cad_path_trace_dialog.h"
 #include "cad_path_trace_oidn.h"
 
+#include <QElapsedTimer>
 #include <QVector4D>
 #include <array>
 #include <functional>
@@ -11,12 +12,13 @@
 namespace ForgeCad::Gui {
 
 struct RhiViewportFrame;
+struct PathTraceGeometryCache;
 
 // Snapshot GPU del render finale, a risoluzione indipendente dal widget.
 class BgfxPathTracer {
 public:
     void advance(PathTraceRequest &request, const std::function<RhiViewportFrame()> &buildFrame);
-    void release();
+    void release(bool clearGeometryCache = false);
 
 private:
     QString start(const PathTraceSettings &settings, const RhiViewportFrame &frame);
@@ -28,11 +30,17 @@ private:
     void requestReadback(const bgfx::TextureRegion &source, const bgfx::TextureRegion &destination, void *pixels);
     void advanceOidn(PathTraceProgress &result);
     bool pollImage();
+    void reportTiming() const;
+
+    std::shared_ptr<PathTraceGeometryCache> geometryCache_;
+    QElapsedTimer jobTimer_;
+    qint64 geometryNs_ = 0, preparedAt_ = 0, tracedAt_ = 0, filteredAt_ = 0, readAt_ = 0;
+    bool geometryReused_ = false, profile_ = false;
 
     PathTraceSettings settings_;
     BgfxRenderImages images_;
     BgfxBodyTextures textures_;
-    std::array<QVector4D, 19> uniforms_{};
+    std::array<QVector4D, 20> uniforms_{};
     bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle parameters_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle geometrySampler_ = BGFX_INVALID_HANDLE;

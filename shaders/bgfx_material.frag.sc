@@ -7,6 +7,7 @@ SAMPLER2D(s_materialEnvironment, 1);
 SAMPLER2D(s_bodyTexture, 2);
 #include "bgfx_render_texture.sh"
 uniform vec4 u_bodyTextureRect;
+uniform vec4 u_bodyTextureProjection;
 uniform vec4 u_sceneImages;
 uniform mat4 u_materialShadowMatrix;
 uniform vec4 u_materialCamera;
@@ -187,7 +188,7 @@ void main()
     float metallic = u_surfaceProperties.x;
     vec3 color = u_surfaceMaterial.rgb;
     if (u_surfaceMaterial.a > 0.0)
-        color *= renderTextureColor((v_position - u_materialStage.xyz) / u_materialStage.w,
+        color *= renderTextureColor((v_position - u_bodyTextureProjection.xyz) / u_bodyTextureProjection.w,
                                     n, u_bodyTextureRect, u_surfaceMaterial.a);
     vec3 f0 = mix(vec3_splat(0.04), color, metallic);
     float shadow = shadowVisibility(v_position + (floor ? vec3_splat(0.0) : n * u_materialStage.w * 0.003),

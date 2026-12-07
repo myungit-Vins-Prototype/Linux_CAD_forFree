@@ -322,8 +322,11 @@ On macOS, you can also use **I** (up), **J** (left), **K** (down), and **L** (ri
 **+** to zoom, **1:1** to restore the original pixel scale, and drag to pan.
 **Posizione e orientamento del pavimento…** moves and rotates
 the floor, with a Y-up preset. **Materiali dei corpi…** loads a color texture
-per body and controls how often it repeats. The floor pose and textures are
-embedded in the `.prt` document.
+per body and controls how often it repeats. **Displacement** uses the texture’s
+brightness to refine and deform the render mesh, fading the relief toward open
+boundaries and sharp edges. Mid-gray is neutral and
+zero disables the relief. The floor pose, textures, and displacement are saved
+in the `.prt` document.
 
 ## Getting the source
 

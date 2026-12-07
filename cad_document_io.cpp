@@ -2041,6 +2041,7 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 for (const auto &body : normalized.modelBodies) {
                     const auto &texture = body.renderMaterial.texture;
                     out << texture.name << texture.image << texture.repeat;
+                    if (version >= 88) out << texture.displacement;
                 }
             }
         }
@@ -2285,6 +2286,7 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
                 for (auto &body : loaded.modelBodies) {
                     auto &texture = body.renderMaterial.texture;
                     in >> texture.name >> texture.image >> texture.repeat;
+                    if (version >= 88) in >> texture.displacement;
                     if (in.status() != QDataStream::Ok || !texture.valid())
                         return QStringLiteral("Texture di un materiale non valida.");
                 }

@@ -1,12 +1,15 @@
 #pragma once
 
 #include "cad_render_scene_assets.h"
+#include <QImage>
 #include <QList>
 #include <QSize>
 #include <QVector4D>
 #include <bgfx/bgfx.h>
 
 namespace ForgeCad::Gui {
+
+QImage decodeRenderColorTexture(const QByteArray &bytes);
 
 // Texture e chiavi condividono la durata del device del viewport.
 class BgfxRenderImages {

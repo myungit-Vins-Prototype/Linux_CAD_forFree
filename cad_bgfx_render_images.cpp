@@ -124,6 +124,10 @@ void destroyTexture(bgfx::TextureHandle &texture) {
 }
 } // namespace
 
+QImage decodeRenderColorTexture(const QByteArray &bytes) {
+    return decodeBackground(bytes);
+}
+
 QString validateRenderImage(const QByteArray &bytes, bool environment) {
     if (bytes.isEmpty() || bytes.size() > RenderSceneAssets::maxAssetBytes)
         return QStringLiteral("Il file deve contenere un’immagine di massimo 64 MiB.");

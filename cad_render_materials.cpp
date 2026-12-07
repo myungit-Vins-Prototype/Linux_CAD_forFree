@@ -91,6 +91,17 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     repeatTexture->setRange(.01, 100);
     repeatTexture->setSingleStep(.25);
     form->addRow(QStringLiteral("Ripetizioni texture"), repeatTexture);
+    const double lengthUnit = millimetersPerUnit(viewport->lengthUnit());
+    auto *displacement = new QDoubleSpinBox(&dialog);
+    displacement->setObjectName(QStringLiteral("renderMaterialDisplacement"));
+    displacement->setDecimals(4);
+    displacement->setRange(0, RenderTexture::maxDisplacement / lengthUnit);
+    displacement->setSingleStep(.1);
+    displacement->setKeyboardTracking(false);
+    displacement->setSuffix(QStringLiteral(" ") + lengthUnitSymbol(viewport->lengthUnit()));
+    displacement->setToolTip(QStringLiteral("Altezza del rilievo dalla texture colore. Nero verso l’interno, "
+                                             "grigio medio neutro, bianco verso l’esterno."));
+    form->addRow(QStringLiteral("Displacement"), displacement);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
 
@@ -99,7 +110,7 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
         return current().color.isValid() ? current().color : viewport->modelBodyMeshColor(body->currentData().toInt());
     };
     const auto refresh = [&] {
-        const QSignalBlocker a(preset), b(metallic), c(roughness), d(transparent), e(repeatTexture);
+        const QSignalBlocker a(preset), b(metallic), c(roughness), d(transparent), e(repeatTexture), f(displacement);
         const auto &m = current();
         preset->setCurrentIndex(m.preset);
         metallic->setValue(100 * m.metallic);
@@ -110,6 +121,8 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
         clearTexture->setEnabled(textured);
         repeatTexture->setEnabled(textured);
         repeatTexture->setValue(m.texture.repeat);
+        displacement->setEnabled(textured);
+        displacement->setValue(m.texture.displacement / lengthUnit);
         const QColor display = baseColor();
         color->setText(display.name().toUpper());
         color->setStyleSheet(QStringLiteral("background: %1; color: %2").arg(display.name(),
@@ -161,6 +174,10 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     });
     QObject::connect(repeatTexture, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
         current().texture.repeat = float(value);
+        preview();
+    });
+    QObject::connect(displacement, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
+        current().texture.displacement = qMin(RenderTexture::maxDisplacement, float(value * lengthUnit));
         preview();
     });
     QObject::connect(metallic, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) { current().metallic = value / 100; preview(); });
