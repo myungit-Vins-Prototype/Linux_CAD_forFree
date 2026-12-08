@@ -1434,8 +1434,12 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
     }
     drawMeasureOverlay(painter);
     if (refPicking_ || !refMarks_.isEmpty() || !referenceListMarks_.isEmpty()) {
-        // Scelta dei riferimenti di un piano di costruzione: quelli scelti e quello sotto il puntatore.
-        for (const GeometryRef &mark : refMarks_) drawGeometryRef(painter, mark, kSelectionColor);
+        const auto referenceColor = [this](const GeometryRef &ref, const QColor &fallback) {
+            const bool edge = ref.kind == 4 || (ref.kind == 5 && ref.point.role == kEdgePointFaceBoundary);
+            return edge ? featureHighlightColor_ : fallback;
+        };
+        for (const GeometryRef &mark : refMarks_)
+            drawGeometryRef(painter, mark, referenceColor(mark, kSelectionColor));
         // Le curve 3D autonome non hanno vertici di un B-rep: quando si
         // cerca un punto rendiamo espliciti i loro due estremi cliccabili.
         if (refPicking_ && (refPickRoles_ & ForgeCad::DatumRolePoint)) {
@@ -1449,8 +1453,10 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
                 }
         }
         if (refPicking_ && refHoverValid_ && !spatialBridgePicking_)
-            drawGeometryRef(painter, refHover_, kHoverColor, &refHoverFace_, refHoverFaceBody_);
-        for (const GeometryRef &mark : referenceListMarks_) drawGeometryRef(painter, mark, kHoverColor);
+            drawGeometryRef(painter, refHover_, referenceColor(refHover_, kHoverColor),
+                            &refHoverFace_, refHoverFaceBody_);
+        for (const GeometryRef &mark : referenceListMarks_)
+            drawGeometryRef(painter, mark, referenceColor(mark, kHoverColor));
         return;
     }
     if (hover_ != selection_ && !selectedObjects_.contains(hover_)) highlightSceneObject(painter, hover_, kHoverColor);
@@ -2001,8 +2007,8 @@ void CadViewport::drawPickedEdges() {
     style.hiddenEdgesVisible = hiddenEdgesVisible_;
     style.hoveredSelected = hoverEdgeBody_ == edgePickBody_ && pickedEdges_.contains(hoverEdge_);
     style.hoverEdge = hoverEdge_;
-    style.hoverColor = kHoverColor;
-    style.selectionColor = kSelectionColor;
+    style.hoverColor = featureHighlightColor_;
+    style.selectionColor = featureHighlightColor_;
     style.devicePixelRatio = float(devicePixelRatioF());
     sceneRenderer_.drawPickedEdges(overlayRenderer_, body, hoverBody, hoverFaceEdges_, pickedEdges_, style);
 }

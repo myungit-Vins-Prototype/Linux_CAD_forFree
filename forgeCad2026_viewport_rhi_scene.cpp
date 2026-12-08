@@ -431,12 +431,12 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         };
         const Pass faceEdgePass = hiddenEdgesVisible_ ? Pass::PickHighlight : Pass::AnalysisBorders;
         for (const int edge : hoverFaceEdges_)
-            stroke(hovered, edge, faceEdgePass, kHoverColor, 3.0f);
+            stroke(hovered, edge, faceEdgePass, featureHighlightColor_, 3.0f);
         // Il picker risolve la visibilità. La conferma resta sopra la base e la patch dell'anteprima.
         if (hoverEdgeBody_ != edgePickBody_ || !pickedEdges_.contains(hoverEdge_))
-            stroke(hovered, hoverEdge_, Pass::PickHighlight, kHoverColor, 2.75f);
+            stroke(hovered, hoverEdge_, Pass::PickHighlight, featureHighlightColor_, 2.75f);
         for (const int edge : pickedEdges_)
-            stroke(selected, edge, Pass::PickHighlight, kSelectionColor, 3.25f);
+            stroke(selected, edge, Pass::PickHighlight, featureHighlightColor_, 3.25f);
     }
     if (shapeAnalysisMode_ >= 0 && (!sketchMode_ || isBodyDrawn(shapeAnalysisBody_))) {
         const bool through = shapeAnalysisThrough_ && (shapeAnalysisMode_ == 4 || shapeAnalysisMode_ == 5);

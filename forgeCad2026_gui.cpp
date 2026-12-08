@@ -1585,14 +1585,13 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
         applyTreeBackground(QColor());
     });
     applyTreeBackground(QSettings().value(QStringLiteral("view/treeBackground")).value<QColor>());
-    // Colore delle facce della feature scelta (QSettings view/featureHighlightColor; di
-    // default quello della selezione degli spigoli).
+    // Colore condiviso tra la lavorazione scelta e i bordi selezionati nelle funzioni.
     highlightColorMenu = addCadMenu(viewMenu, QStringLiteral("Colore evidenziazione feature"));
     highlightColorAction = highlightColorMenu->addAction(QStringLiteral("Scegli il colore..."));
     highlightColorReset = highlightColorMenu->addAction(QStringLiteral("Colore della selezione (predefinito)"));
     connect(highlightColorAction, &QAction::triggered, this, [this, viewport] {
         const QColor color = QColorDialog::getColor(viewport->featureHighlightColor(), this,
-                                                    QStringLiteral("Colore delle facce della feature scelta"));
+                                                    QStringLiteral("Colore di evidenziazione di lavorazioni e bordi"));
         if (!color.isValid()) return;
         QSettings().setValue(QStringLiteral("view/featureHighlightColor"), color);
         viewport->setFeatureHighlightColor(color);

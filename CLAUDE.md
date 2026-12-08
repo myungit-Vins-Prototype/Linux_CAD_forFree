@@ -92,7 +92,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 08/12 Senza nome.prt: R12 Y±24→±12, rifilo/cache22, 30 kernel/cache/mappa OK. E20 R1,5 valenza5: chiusura tangente piano-toro in fk_blend_surface. Release/45 kernel/mappa, ±propagazione e ±cache OK. SHA identici.
 
-6/12 Raccordo/Smusso faccia+preselez., 5CT. 8/12 Schizzo F0: destro aggiorna selezione già ferma su F32. Release/copia PRT/2 prove UI/mappa OK. Estratte sopra schizzi GL/bgfx, Taglia multit.84, Loft S·C/snap/area trasp./freccia, 8CT Wayland/mappa.
+6/12 Raccordo/Smusso faccia+preselez.,5CT. 8/12 F0: destro da F32, Rel/PRT/2UI/mappa. Spigoli/rif.: colore storyboard a hover/clic, giallo. VK pixel/2UI/mappa OK; Metal da codice. Estratte sopra schizzi GL/bgfx, Taglia multit.84, Loft S·C/snap/area trasp./freccia, 8CT Wayland/mappa.
 7/12 R88 bordi/BVH VK/EGL/M1 VK512~32s 35→23→1ms; R87 M1 OIDN76,3/77,7s zoom/IJKL, ibrido512 VK23,26→21,93s/M1 74,50→48,43s; R89 HDRI/PT48 VK/EGL, FBO/rientro CAD; R90 luci/drag/PRT/raster/PT/ibrido VK/EGL/mappa, collettore86 OIDN512 OK. Corpi/pick VK/EGL+icone/storia. Offset VK (3VK/2GL), bordi bgfx 1–6px, schizzi 2D/3D +1 sopra. VK/EGL/mappa.
 
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).

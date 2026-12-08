@@ -137,7 +137,32 @@ static void filletSelectionReviewRegressions(bool openGl) {
                 && view->edgePickPoints().first().role == kEdgePointFaceBoundary,
             "faccia preselezionata conserva intenzionalmente i suoi quattro bordi");
     view->endEdgePick();
+#ifdef FORGECAD_HAS_RHI
+    using Frame = ForgeCad::Gui::RhiViewportFrame;
+    const QPoint atEdge = view->projectWorldPoint(QVector3D(0, 5, 2)).toPoint();
+    for (const QColor &color : {QColor(238, 85, 180), QColor()}) {
+        view->setFeatureHighlightColor(color);
+        const QColor expected = color.isValid() ? color : ForgeCad::Gui::kSelectionColor;
+        const QVector4D rgba(expected.redF(), expected.greenF(), expected.blueF(), 1.f);
+        const auto usesColor = [&](Frame::Pass pass) {
+            const auto frame = view->buildRhiFrame();
+            const auto &strokes = frame.batches[size_t(pass)];
+            return !strokes.isEmpty() && std::all_of(strokes.cbegin(), strokes.cend(),
+                                                   [&](const Frame::Vertex &v) { return v.color == rgba; });
+        };
+        view->resumeEdgePick(0, {}, false, true);
+        view->updateHover(atEdge);
+        require(view->pickedEdges_.isEmpty() && view->hoverEdge_ >= 0 && usesColor(Frame::Pass::PickHighlight),
+                "prima del clic lo spigolo sotto il cursore usa il colore delle lavorazioni");
+        view->updateHover(exposed);
+        require(view->pickedEdges_.isEmpty() && view->hoverFaceEdges_.size() == 4 && usesColor(Frame::Pass::AnalysisBorders),
+                "i bordi della faccia sotto il cursore usano il colore delle lavorazioni");
+        view->resumeEdgePick(0, {reference}, false, true);
+        require(usesColor(Frame::Pass::PickHighlight), "lo spigolo selezionato conserva il colore delle lavorazioni");
+    }
+#else
     view->resumeEdgePick(0, {reference}, false, true);
+#endif
     if (openGl) { const auto frame = view->grabFramebuffer(); require(!frame.isNull(), "rendering scena occlusione raccordi"); }
     const auto initialEdges = view->pickedEdges_;
     require(view->pickSceneObject(covered).index == 1 && view->pickEdge(covered) == -1,
