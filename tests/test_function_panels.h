@@ -239,8 +239,19 @@ static void functionPanelsReview() {
     // Modifica reale di un piano gia definito: rimozione, riselezione e rollback.
     DocumentState pointsDocument;
     SketchObject points;points.name=QStringLiteral("Punti per il piano");
-    points.segments={{{0,0},{10,0}},{{10,0},{0,10}},{{2,2},{0,20}}};
+    points.segments={{{0,0},{10,0}},{{10,0},{0,10}}};
+    CurveObject spline;
+    spline.tool = DrawingTool::Spline;
+    spline.controlPoints = {{-12, 4}, {2, 2}, {-8, 15}};
+    recalculateCurve(spline);
+    points.curves = {spline};
     pointsDocument.sketches.append(points);viewport.loadDocument(pointsDocument);
+    viewport.setViewNormal(0);
+    viewport.fitAll();
+    GeometryRef splineNode;
+    splineNode.kind = 6;
+    splineNode.index = 0;
+    splineNode.element = {1, 0, 1};
     const auto pointRef=[](int segment,int endpoint) {
         GeometryRef ref;ref.kind=6;ref.index=0;ref.element={0,segment,endpoint};return ref;
     };
@@ -250,6 +261,35 @@ static void functionPanelsReview() {
     const auto original=viewport.extrusions().front();
     const auto sameRef=[](const GeometryRef &a,const GeometryRef &b) {
         return a.kind==b.kind&&a.index==b.index&&a.element==b.element&&a.featureId==b.featureId;
+    };
+    const auto clickSplineNode = [&](QDialog *dialog) {
+        const auto &sketch = viewport.sketches().first();
+        const auto &node = sketch.curves.first().controlPoints.at(1);
+        const QPoint pixel = viewport.projectWorldPoint(sketchToDisplay(node, sketch)).toPoint();
+        require(viewport.rect().contains(pixel), "nodo della spline nella vista");
+        QImage annotations(viewport.size(), QImage::Format_ARGB32_Premultiplied);
+        annotations.fill(Qt::transparent);
+        QPainter painter(&annotations);
+        viewport.drawViewportAnnotations(painter);
+        painter.end();
+        const auto hasRing = [&](int offset) {
+            const QColor ring = annotations.pixelColor(pixel - QPoint(0, offset));
+            return ring.alpha() > 128 && ring.green() > 170 && ring.blue() > 220;
+        };
+        require(hasRing(4) || hasRing(5), "nodo interno della spline esplicito durante la scelta del riferimento");
+        QMouseEvent move(QEvent::MouseMove, pixel, viewport.mapToGlobal(pixel), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&viewport, &move);
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        require(viewport.refHoverValid_ && sameRef(viewport.refHover_, splineNode),
+                "hover del nodo interno come riferimento associativo");
+        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent click(type, pixel, viewport.mapToGlobal(pixel), Qt::LeftButton,
+                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &click);
+        }
+        const auto *button = dialog->findChild<QPushButton *>("datumReferencePick1");
+        require(button && button->text().startsWith(QStringLiteral("Nodo 2 della spline 1")),
+                "il clic sceglie il nodo e lo identifica nel pannello");
     };
     const auto runPlaneEdit=[&](bool accept) {
         bool visited=false,applied=false,valid=false;
@@ -266,8 +306,8 @@ static void functionPanelsReview() {
             }
             buttons->button(QDialogButtonBox::Ok)->click();
             require(!applied && dialog->isVisible() && viewport.referencePicking(),"OK incompleto avvia scelta senza applicare dati vecchi");
-            // Consegna dal picker: la callback di produzione deve aggiornare gli slot.
-            for(const auto &ref:QVector<GeometryRef>{pointRef(2,0),pointRef(0,1),pointRef(1,1)}) {
+            clickSplineNode(dialog);
+            for(const auto &ref:QVector<GeometryRef>{pointRef(0,1),pointRef(1,1)}) {
                 require(bool(viewport.refPickFinished_),"callback picker disponibile");
                 auto callback=viewport.refPickFinished_;callback(true,ref);
             }
@@ -275,14 +315,15 @@ static void functionPanelsReview() {
             auto *mode=dialog->findChild<QComboBox *>("datumMode");
             mode->setCurrentIndex(0);mode->setCurrentIndex(1);
             require(!viewport.datumPreviewValid_ && viewport.refMarks_.isEmpty(),"cambio tipo non ripristina punti rimossi");
-            for(const auto &ref:QVector<GeometryRef>{pointRef(2,0),pointRef(0,1),pointRef(1,1)}){auto callback=viewport.refPickFinished_;callback(true,ref);}
+            clickSplineNode(dialog);
+            for(const auto &ref:QVector<GeometryRef>{pointRef(0,1),pointRef(1,1)}){auto callback=viewport.refPickFinished_;callback(true,ref);}
             require(status && viewport.datumPreviewValid_,"anteprima valida dopo cambio tipo e completamento");
             const auto qa=qEnvironmentVariable("FORGECAD_UI_PANEL_QA");
             if(!qa.isEmpty())require(window.grab().save(qa+QStringLiteral("/piano-tre-punti.png")),"cattura piano");
             buttons->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
         });
         const bool result=datumDialog(&window,&viewport,QStringLiteral("Modifica piano per tre punti"),0,original,[&](const auto &definition) {
-            applied=true;valid=definition.datum.refs.size()==3 && sameRef(definition.datum.refs[0],pointRef(2,0))
+            applied=true;valid=definition.datum.refs.size()==3 && sameRef(definition.datum.refs[0],splineNode)
                 && sameRef(definition.datum.refs[1],original.datum.refs[1]) && sameRef(definition.datum.refs[2],original.datum.refs[2]);
             return viewport.updateBody(0,definition);
         });
@@ -295,11 +336,19 @@ static void functionPanelsReview() {
     require(std::abs(viewport.extrusions()[0].datumFrame.origin[0]-4)<1e-9
         &&std::abs(viewport.extrusions()[0].datumFrame.origin[1]-4)<1e-9,"Conferma rigenera il piano sui nuovi punti");
     viewport.undo();require(sameRef(viewport.extrusions()[0].datum.refs[0],original.datum.refs[0]),"Undo ripristina i punti originali");
-    viewport.redo();require(sameRef(viewport.extrusions()[0].datum.refs[0],pointRef(2,0)),"Redo ripristina il punto sostituito");
+    viewport.redo();require(sameRef(viewport.extrusions()[0].datum.refs[0],splineNode),"Redo ripristina il punto sostituito");
     QTemporaryDir savedPlane;const auto planePath=savedPlane.filePath(QStringLiteral("piano.prt"));
     require(saveDocumentFile(planePath,viewport.currentDocument(),false).isEmpty(),"salvataggio piano modificato");
     DocumentState decodedPlane;require(loadDocumentFile(planePath,decodedPlane).isEmpty()
-        && sameRef(decodedPlane.extrusions[0].datum.refs[0],pointRef(2,0)),"riapertura conserva il nuovo punto");
+        && sameRef(decodedPlane.extrusions[0].datum.refs[0],splineNode),"riapertura conserva il nodo della spline");
+    auto &movedSpline = decodedPlane.sketches[0].curves[0];
+    movedSpline.controlPoints[1] = {5, 2};
+    recalculateCurve(movedSpline);
+    CadViewport rebuiltPlane;
+    rebuiltPlane.loadDocument(decodedPlane);
+    require(rebuiltPlane.rebuildAllFeatures() == 0 && rebuiltPlane.extrusions()[0].datumValid
+            && std::abs(rebuiltPlane.extrusions()[0].datumFrame.origin[0] - 5) < 1e-9,
+            "il piano rigenerato segue il nodo interno spostato");
 
     DocumentState loftDocument;
     for(double z:{0.,5.}) {
@@ -508,7 +557,8 @@ static void functionPanelConfirmationReview() {
     QApplication::processEvents();
     auto *view = window.findChild<CadViewport *>();
     auto *ribbon = window.findChild<QWidget *>(QStringLiteral("experimentalRibbon"));
-    auto *ribbonOk = ribbon ? ribbon->findChild<QToolButton *>(QStringLiteral("ribbonDensity")) : nullptr;
+    auto *ribbonOk = ribbon ? ribbon->findChild<QToolButton *>(QStringLiteral("ribbonFinishContext")) : nullptr;
+    if (ribbon && !ribbonOk) ribbonOk = ribbon->findChild<QToolButton *>(QStringLiteral("ribbonDensity"));
     auto *ribbonCancel = ribbon ? ribbon->findChild<QToolButton *>(QStringLiteral("ribbonCancelFunction")) : nullptr;
     require(view && ribbonOk && ribbonCancel, "pannello, ribbon e viewport di produzione");
 

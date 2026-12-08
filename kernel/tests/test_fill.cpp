@@ -150,6 +150,41 @@ FK_TEST(FillConeWithConflictingGuides) {
     std::printf("cono senza guide: celle %d, contorno %.3g, tangenza %.3g gradi\n", free.spans, free.boundaryDeviation, free.tangentAngle * 180.0 / kPi);
 }
 
+// Contatto ripido senza guide: il bordo da solo poteva risultare corretto
+// anche quando al centro la calotta si invertiva.
+FK_TEST(FillSteepSphericalCapWithoutInteriorGuides) {
+    constexpr double height = 0.3;
+    const Vec3 x(1, 0, 0), y(0, 1, 0), z(0, 0, 1);
+    const double rim = std::sqrt(1.0 - height * height);
+    ProfileLoop chain;
+    chain.segments.push_back({std::make_shared<Circle<2>>(makeCircle(Vec2(), 1)), {-kPi / 6.0, std::asin(height)}});
+    const auto zone = std::make_shared<const Body>(makeSheetRevolution(Frame3(Vec3(), y, x), {chain}, kTwoPi));
+    const std::vector<PathSegment> boundary{circle(height * y, x, z, rim, 0.0, kTwoPi)};
+    for (int continuity : {1, 2}) {
+        FillOptions options;
+        options.maxSpans = 64;
+        options.continuity = continuity;
+        FillReport report;
+        const Body cap = fillSurface(boundary, {}, {{zone, zone->faces().front()}}, options, &report);
+        checkValid(cap);
+        FK_CHECK(report.contactPieces == 1);
+        FK_CHECK(report.boundaryDeviation <= options.tolerance);
+        FK_CHECK(report.curvaturePieces == (continuity == 2 ? 1 : 0));
+        FK_CHECK(report.curvatureDeviation < 0.006);
+        FK_CHECK(report.tangentAngle < 0.01 * kPi / 180.0);
+        const Surface &surface = *cap.face(cap.faces().front()).surface;
+        FK_CHECK_NEAR(surface.point(0, 0).y(), 1.0, 0.05);
+        for (int i = 1; i < 10; ++i)
+            for (int j = 0; j < 12; ++j) {
+                const double phi = kTwoPi * j / 12;
+                const double radius = rim * i / 10;
+                const Vec3 p = surface.point(radius * std::cos(phi), radius * std::sin(phi));
+                FK_CHECK(p.y() > height);
+                FK_CHECK_NEAR(norm(p), 1.0, 0.05);
+            }
+    }
+}
+
 // Calotta che continua una zona sferica in curvatura con le guide sulla
 // stessa sfera: condizioni compatibili, la superficie resta vicina alla sfera.
 FK_TEST(FillCapContinuesSphereInCurvature) {
@@ -449,6 +484,7 @@ FK_TEST(FillPerFaceContinuityOverrides) {
     FK_CHECK(inherited.contactPieces==1 && released.contactPieces==0 && explicitG2.contactPieces==1);
     FK_CHECK_NEAR(free.face(free.faces().front()).surface->point(0,0).z(),2,1e-7);
     FK_CHECK(forced.face(forced.faces().front()).surface->point(0,0).z()>2.1);
+    FK_CHECK(released.curvaturePieces == 0 && inherited.curvaturePieces == 1 && explicitG2.curvaturePieces == 1);
     FK_CHECK(explicitG2.tangentAngle<.5*kPi/180);
     FK_CHECK_NEAR(inherited.curvatureDeviation,explicitG2.curvatureDeviation,1e-9);
     FK_CHECK_THROWS(fillSurface(boundary,{},{{tube,side,-1,3}},global));

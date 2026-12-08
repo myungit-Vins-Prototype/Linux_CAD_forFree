@@ -2,6 +2,47 @@ static void loftProjectedSections() {
     using namespace ForgeCad;using namespace Kernel;
     const auto nurbs=[](QVector<QPointF> points){CurveObject c;c.tool=DrawingTool::Nurbs;c.degree=2;c.knots={0,0,0,1,1,1};c.controlPoints=points;return c;};
     const auto entity=[](int sketch,int index){GeometryRef r;r.kind=7;r.index=sketch;r.element={1,index,-1};return r;};
+    {
+        QVector<SketchObject> profiles;
+        ExtrusionObject loft;
+        loft.feature = BodyFeature::Loft;
+        loft.loftSurface = true;
+        const auto guide = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0, 0, 0, 1, 1, 1},
+            std::vector<Vec3>{{0, -20, 2}, {0, -2.5, 10}, {0, 15, 4}});
+        for (double t : {0.0, 0.5, 1.0}) {
+            const Vec3 contact = guide->point(t);
+            SketchObject profile;
+            profile.customFrame = true;
+            profile.frame.origin[1] = contact.y();
+            profile.frame.normal[1] = -1;
+            profile.frame.normal[2] = 0;
+            profile.curves = {nurbs({{0, contact.z()}, {8, contact.z() - 1}, {0, contact.z() - 8}})};
+            profile.segments = {{{20, 0}, {24, 0}}};
+            loft.loftSections.append(entity(profiles.size(), 0));
+            profiles.append(profile);
+        }
+        ExtrusionObject extracted;
+        extracted.feature = BodyFeature::ExtractedCurve;
+        extracted.curve = guide;
+        extracted.curves = {guide};
+        QVector<ExtrusionObject> bodies{extracted};
+        GeometryRef guideRef;
+        guideRef.kind = 9;
+        guideRef.index = 0;
+        loft.loftEdgeGuides = {guideRef};
+
+        const auto sections = resolveLoftSections(loft, 1, profiles, bodies);
+        require(sections[1].path.empty() && sections[1].loop.segments.size() == 1
+                && sections[1].frame.zDir().y() == -1,
+                "la singola curva di schizzo mantiene il piano e il contorno scelto");
+        QString error;
+        const auto surface = forgeReferencedLoft(loft, 1, profiles, bodies, &error);
+        require(surface && checkBody(*surface).empty(), qPrintable(error));
+        bodies[0].curve = std::make_shared<TransformedCurve>(guide, Transform3::translation({-1, 0, 0}));
+        bodies[0].curves = {bodies[0].curve};
+        require(!forgeReferencedLoft(loft, 1, profiles, bodies, &error) && error.contains(QStringLiteral("non incontra")),
+                "una guida separata dalle sezioni rimane non valida");
+    }
     DocumentState initial;initial.sketches.resize(2);auto &sketches=initial.sketches;
     sketches[0].name="Input A";sketches[1].name="Input B";sketches[0].storyId=1001;sketches[1].storyId=1002;sketches[1].plane=1;
     sketches[0].curves={nurbs({{0,0},{0,2},{4,3}}),nurbs({{0,5},{0,7},{4,8}})};

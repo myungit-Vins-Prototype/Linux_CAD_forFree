@@ -42,7 +42,7 @@
 #include <QOpenGLFunctions>
 #include <QPushButton>
 #include <QSettings>
-#include <QSignalBlocker>
+#include <QContextMenuEvent>
 #include <QTabBar>
 #include <QTimer>
 #include <QToolBar>
@@ -222,12 +222,13 @@ struct RibbonPreview::Impl {
     QSize maskPixels;
     qreal maskDpr=0;
     int maskRadius=-1;
+    QRect maskedWorkspace;
     QWidget *groupsHost=nullptr,*workspace=nullptr;
     QLabel *workspaceTitle=nullptr;
     QHBoxLayout *groupsLayout=nullptr;
     QVBoxLayout *bodyLayout=nullptr;
     int appliedPadding=-1;
-    QToolButton *density=nullptr,*cancelFunction=nullptr;
+    QToolButton *finish=nullptr,*cancelFunction=nullptr;
     QTimer contextTimer;
     QPointer<QAction> running;
     QPointer<QDialog> panel;
@@ -248,8 +249,10 @@ struct RibbonPreview::Impl {
     int workspaceWidth() const {return 88+2*contentPadding();}
     int ribbonHeight() const {return (compact?95:123)+2*contentPadding();}
     QRect cardRect(int i) const {
-        const int width=workspaceWidth(),left=width+8;
-        return i==0?QRect(0,0,width,self->height()):QRect(left,0,qMax(0,self->width()-left),self->height());
+        const bool contextual = workspace && !workspace->isHidden();
+        const int left = contextual ? workspaceWidth() + 8 : 0;
+        if (i == 0) return contextual ? QRect(0, 0, workspaceWidth(), self->height()) : QRect();
+        return QRect(left, 0, qMax(0, self->width() - left), self->height());
     }
     void syncPadding() {
         const int padding=contentPadding();
@@ -282,10 +285,11 @@ struct RibbonPreview::Impl {
         // antialias del tratto, creando gradini e spessore variabile.
         const qreal dpr=self->devicePixelRatioF();
         const QSize pixels(qCeil(self->width()*dpr),qCeil(self->height()*dpr));
-        if(roundedEffect && (maskPixels!=pixels || maskDpr!=dpr || maskRadius!=radius)) {
-            const auto mask=rasterizeCards(self->size(),dpr,cardRect(0),cardRect(1),radius,false);
+        const QRect workspaceRect = cardRect(0);
+        if(roundedEffect && (maskPixels!=pixels || maskDpr!=dpr || maskRadius!=radius || maskedWorkspace!=workspaceRect)) {
+            const auto mask=rasterizeCards(self->size(),dpr,workspaceRect,cardRect(1),radius,false);
             roundedEffect->setOpacityMask(QBrush(mask));
-            maskPixels=pixels;maskDpr=dpr;maskRadius=radius;
+            maskPixels=pixels;maskDpr=dpr;maskRadius=radius;maskedWorkspace=workspaceRect;
         }
         if(cornerAccent) {
             cornerAccent->setGeometry(self->rect());cornerAccent->setContours(cardRect(0),cardRect(1),radius);cornerAccent->raise();
@@ -298,7 +302,10 @@ struct RibbonPreview::Impl {
         if(!self->isVisible() || opacity>=100){clearGlass();return;}
         for(int i=0;i<2;++i) {
             const QRect area=cardRect(i).translated(self->pos());
-            if(!glassRegistered || appearanceChanged || glassRects[i]!=area) {
+            if (area.isEmpty()) {
+                if (glassRegistered && !glassRects[i].isEmpty()) viewport->removeGlassPanel(glassId(i));
+                glassRects[i] = {};
+            } else if(!glassRegistered || appearanceChanged || glassRects[i]!=area) {
                 glassRects[i]=area;
                 viewport->setGlassPanel(glassId(i),area,blur,radius,true);
             }
@@ -427,21 +434,22 @@ struct RibbonPreview::Impl {
         const bool applying = panel && panel->property("functionApplying").toBool();
         const bool function = panel && (panel->isVisible() || applying);
         auto *accept = function ? panelAcceptButton() : nullptr;
-        const QSignalBlocker block(density);
-        density->setCheckable(!function && !editing);
-        density->setChecked(!function && !editing && compact);
-        density->setText(applying ? QStringLiteral("In corso…")
+        const bool contextual = function || editing;
+        if (workspace->isHidden() == contextual) {
+            workspace->setVisible(contextual);
+            self->layout()->activate();
+            schedule();
+        }
+        finish->setText(applying ? QStringLiteral("In corso…")
             : function ? (accept ? QStringLiteral("Conferma") : QStringLiteral("Chiudi"))
-            : editing ? QStringLiteral("Termina") : QStringLiteral("Compatta"));
-        density->setToolTip(applying ? QStringLiteral("Applicazione della funzione in corso")
+                       : QStringLiteral("Termina"));
+        finish->setToolTip(applying ? QStringLiteral("Applicazione della funzione in corso")
             : function ? (accept ? QStringLiteral("Conferma la funzione aperta") : QStringLiteral("Chiudi il pannello aperto"))
-            : editing ? QStringLiteral("Termina la modifica dello schizzo")
-                      : QStringLiteral("Riduci la ribbon. Clic destro per personalizzarla."));
-        density->setEnabled(!applying && (function ? panel->isEnabled() && (!accept || accept->isEnabled()) : !viewport->interactionLocked()));
+                       : QStringLiteral("Termina la modifica dello schizzo"));
+        finish->setEnabled(!applying && (function ? panel->isEnabled() && (!accept || accept->isEnabled()) : !viewport->interactionLocked()));
         cancelFunction->setVisible(function && accept);
         cancelFunction->setEnabled(!applying && function && panel->isEnabled());
-        workspaceTitle->setText(function ? QStringLiteral("Funzione") : editing ? QStringLiteral("Schizzo")
-                                        : compact ? QStringLiteral("Ribbon") : QStringLiteral("ForgeCAD\nRibbon"));
+        workspaceTitle->setText(function ? QStringLiteral("Funzione") : QStringLiteral("Schizzo"));
         workspaceTitle->setToolTip(function ? panel->windowTitle() : QString());
     }
     void restorePanelContext() {
@@ -590,21 +598,21 @@ RibbonPreview::RibbonPreview(QMainWindow *window):QWidget(nullptr),impl_(std::ma
     impl_->workspace=new QWidget(this);impl_->workspace->setProperty("ribbonGlassSurface",true);impl_->workspace->setFixedWidth(88);
     auto *space=new QVBoxLayout(impl_->workspace);space->setContentsMargins(6,8,6,6);space->setSpacing(3);
     auto *icon=new QLabel(impl_->workspace);icon->setPixmap(commandIcon("box").pixmap(28,28));icon->setAlignment(Qt::AlignCenter);space->addWidget(icon);
-    auto *title=new QLabel(QStringLiteral("ForgeCAD\nRibbon"),impl_->workspace);title->setAlignment(Qt::AlignCenter);space->addWidget(title);
+    auto *title=new QLabel(impl_->workspace);title->setAlignment(Qt::AlignCenter);space->addWidget(title);
     impl_->workspaceTitle=title;
-    impl_->density=new QToolButton(impl_->workspace);impl_->density->setObjectName("ribbonDensity");impl_->density->setText(QStringLiteral("Compatta"));impl_->density->setCheckable(true);impl_->density->setAutoRaise(true);space->addWidget(impl_->density);
+    impl_->finish=new QToolButton(impl_->workspace);impl_->finish->setObjectName("ribbonFinishContext");impl_->finish->setAutoRaise(true);space->addWidget(impl_->finish);
     impl_->cancelFunction=new QToolButton(impl_->workspace);
     impl_->cancelFunction->setObjectName("ribbonCancelFunction");impl_->cancelFunction->setText(QStringLiteral("Annulla"));
     impl_->cancelFunction->setAutoRaise(true);impl_->cancelFunction->hide();space->addWidget(impl_->cancelFunction);
     connect(impl_->cancelFunction,&QToolButton::clicked,this,[this]{if(impl_->panel)impl_->panel->reject();});
-    connect(impl_->density,&QToolButton::clicked,this,[this](bool checked){
+    connect(impl_->finish,&QToolButton::clicked,this,[this]{
         if(impl_->panel) {
             // Attraversa la stessa validazione/applicazione del pannello, mai accept() diretto.
             if(auto *button=impl_->panelAcceptButton()) {if(button->isEnabled())button->click();}
             else impl_->panel->reject();
         } else if(impl_->viewport->sketchModeActive()) {
             if(!impl_->viewport->interactionLocked())impl_->viewport->endSketchMode();
-        } else setCompact(checked);
+        }
         syncContext();
     });layout->addWidget(impl_->workspace);
     auto *body=new QWidget(this);body->setProperty("ribbonGlassSurface",true);auto *column=new QVBoxLayout(body);impl_->bodyLayout=column;column->setSizeConstraint(QLayout::SetNoConstraint);column->setContentsMargins(0,0,0,0);column->setSpacing(0);
@@ -613,15 +621,26 @@ RibbonPreview::RibbonPreview(QMainWindow *window):QWidget(nullptr),impl_(std::ma
     connect(impl_->tabBar,&QTabBar::currentChanged,this,[this]{if(!impl_->sketch && selectedTab()!="sketch")impl_->lastOrdinary=selectedTab();impl_->schedule();});column->addWidget(impl_->tabBar,0,Qt::AlignLeft);
     impl_->groupsHost=new QWidget(body);impl_->groupsHost->setProperty("ribbonGlassSurface",true);impl_->groupsHost->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);impl_->groupsLayout=new QHBoxLayout(impl_->groupsHost);impl_->groupsLayout->setSizeConstraint(QLayout::SetNoConstraint);impl_->groupsLayout->setContentsMargins(0,0,0,0);impl_->groupsLayout->setSpacing(1);column->addWidget(impl_->groupsHost);layout->addWidget(body,1);
     impl_->cornerAccent=new RibbonCornerAccent(this,impl_->tabBar);impl_->cornerAccent->show();
-    if(auto *menu=window->findChild<QMenu *>("toolbarsMenu")) {
+    const QPointer<QMenu> toolbarMenu = window->findChild<QMenu *>("toolbarsMenu");
+    if(auto *menu=toolbarMenu.data()) {
         menu->addSeparator();
         auto *visible=menu->addAction(QStringLiteral("Ribbon"));visible->setObjectName("ribbonVisibleAction");visible->setProperty("toolbarConfiguration",true);visible->setCheckable(true);visible->setChecked(QSettings().value("ribbon/visible",true).toBool());
         connect(visible,&QAction::toggled,this,[this](bool on){setVisible(on);QSettings().setValue("ribbon/visible",on);impl_->syncGlass();});
         auto *edit=menu->addAction(QStringLiteral("Personalizza ribbon…"));edit->setObjectName("ribbonEditorAction");edit->setProperty("toolbarConfiguration",true);connect(edit,&QAction::triggered,this,[this]{impl_->customize();});
-        setContextMenuPolicy(Qt::CustomContextMenu);connect(this,&QWidget::customContextMenuRequested,this,[this,menu](const QPoint &point){menu->exec(mapToGlobal(point));});
-        impl_->density->setContextMenuPolicy(Qt::CustomContextMenu);connect(impl_->density,&QWidget::customContextMenuRequested,this,[this]{impl_->customize();});
-        impl_->density->setToolTip(QStringLiteral("Riduci la ribbon. Clic destro per personalizzarla."));
     }
+    setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(this, &QWidget::customContextMenuRequested, this, [this, toolbarMenu](const QPoint &point) {
+        CadMenu context(this);
+        auto *compactAction = context.addAction(QStringLiteral("Compatta"));
+        compactAction->setCheckable(true);
+        compactAction->setChecked(compact());
+        if (toolbarMenu) {
+            context.addSeparator();
+            context.addActions(toolbarMenu->actions());
+        }
+        if (context.exec(mapToGlobal(point)) == compactAction)
+            setCompact(compactAction->isChecked());
+    });
     for(auto it=impl_->paths.cbegin();it!=impl_->paths.cend();++it) {
         auto *action=it.key();
         connect(action,&QAction::triggered,this,[this]{if(!impl_->panel){impl_->setRunning(nullptr);impl_->schedule();}});
@@ -736,6 +755,30 @@ void RibbonPreview::runSelfTest() {
         for(auto *dock:impl_->window->findChildren<QDockWidget *>())
             if(!dock->property("storyboardPanelSelection").toBool())dock->hide();
         const auto original=impl_->viewport->currentDocument();
+        setCompact(false);
+        require(impl_->workspace->isHidden() && impl_->cardRect(1)==rect(),"nessun riquadro di comandi fuori contesto");
+        for (bool upcoming : {true, false}) {
+            bool found = false;
+            QTimer::singleShot(0, this, [&] {
+                auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!popup) return;
+                for (auto *action : popup->actions()) {
+                    if (action->text() != QStringLiteral("Compatta")) continue;
+                    found = action->isCheckable() && action->isChecked() != upcoming;
+                    popup->setActiveAction(action);
+                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(popup, &enter);
+                    return;
+                }
+                popup->close();
+            });
+            const QPoint point = impl_->tabBar->tabRect(0).center();
+            QContextMenuEvent context(QContextMenuEvent::Mouse, point, impl_->tabBar->mapToGlobal(point));
+            QApplication::sendEvent(impl_->tabBar, &context);
+            require(found && compact() == upcoming && QSettings().value("ribbon/compact").toBool() == upcoming,
+                    "clic destro sulla scheda: Compatta cambia e salva la densità in entrambi i versi");
+            require(impl_->workspace->isHidden() && impl_->cardRect(1)==rect(),"nessun riquadro laterale in entrambe le densità");
+        }
         DocumentState fixture;
         for(int i=0;i<3;++i) {
             SketchObject sketch;sketch.name=QStringLiteral("Sezione %1").arg(i+1);sketch.storyId=100+i;
@@ -753,11 +796,11 @@ void RibbonPreview::runSelfTest() {
             connect(box,&QDialogButtonBox::accepted,&dialog,[&]{++validations;if(valid)dialog.accept();});
             connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
             dialog.show();QApplication::processEvents();syncContext();
-            require(impl_->density->isEnabled() && !impl_->density->isCheckable(),"conferma ribbon disponibile durante WindowLock");
+            require(impl_->finish->isVisible() && impl_->finish->isEnabled(),"conferma ribbon disponibile durante WindowLock");
             require(impl_->cancelFunction->isVisible(),"annulla ribbon disponibile");
-            for(auto *button:{impl_->density,impl_->cancelFunction})require(impl_->workspace->rect().contains(QRect(button->mapTo(impl_->workspace,QPoint()),button->size())),"azioni di chiusura contenute nel riquadro anche compatto");
-            impl_->density->click();require(dialog.isVisible() && validations==1,"conferma ribbon rispetta la validazione");
-            valid=true;impl_->density->click();require(!dialog.isVisible() && validations==2,"conferma applicata una sola volta");
+            for(auto *button:{impl_->finish,impl_->cancelFunction})require(impl_->workspace->rect().contains(QRect(button->mapTo(impl_->workspace,QPoint()),button->size())),"azioni di chiusura contenute nel riquadro anche compatto");
+            impl_->finish->click();require(dialog.isVisible() && validations==1,"conferma ribbon rispetta la validazione");
+            valid=true;impl_->finish->click();require(!dialog.isVisible() && validations==2,"conferma applicata una sola volta");
             require(selectedTab()=="sketch","conferma ripristina Schizzo");
             dialog.show();QApplication::processEvents();syncContext();impl_->cancelFunction->click();
             require(!dialog.isVisible() && validations==2 && selectedTab()=="sketch","annulla senza applicazione e ripristino Schizzo");
@@ -771,7 +814,7 @@ void RibbonPreview::runSelfTest() {
                 auto panel=impl_->panel;
                 try {
                     require(panel,"pannello reale aperto");opened=true;syncContext();
-                    (accept?impl_->density:impl_->cancelFunction)->click();
+                    (accept?impl_->finish:impl_->cancelFunction)->click();
                     require(!panel->isVisible(),"chiusura del pannello reale dal ribbon");
                 } catch(...) {failure=std::current_exception();if(panel)panel->reject();}
             });
@@ -780,7 +823,7 @@ void RibbonPreview::runSelfTest() {
             require(opened && impl_->viewport->sketchModeActive() && selectedTab()=="sketch","estrusione/rivoluzione ritornano allo schizzo aperto");
             if(impl_->viewport->extrusions().size()!=(accept?1:0))throw std::runtime_error(QStringLiteral("%1 accept=%2: corpi=%3").arg(name).arg(accept).arg(impl_->viewport->extrusions().size()).toStdString());
         }
-        syncContext();impl_->density->click();syncContext();require(!impl_->viewport->sketchModeActive() && impl_->density->isCheckable(),"Termina chiude lo schizzo e ripristina Compatta");
+        syncContext();impl_->finish->click();syncContext();require(!impl_->viewport->sketchModeActive() && impl_->workspace->isHidden(),"Termina chiude lo schizzo e libera la fascia laterale");
         setCompact(false);impl_->viewport->loadDocument(fixture);
         for(int width:{1280,1024}) {
             impl_->window->setFixedSize(width,720);QApplication::processEvents();
@@ -814,7 +857,7 @@ void RibbonPreview::runSelfTest() {
         }
         const int beforeEmpty=impl_->viewport->sketches().size();
         impl_->viewport->createSketch(0,QStringLiteral("Vuoto dal ribbon"));syncContext();
-        impl_->density->click();syncContext();
+        impl_->finish->click();syncContext();
         require(!impl_->viewport->sketchModeActive() && impl_->viewport->sketches().size()==beforeEmpty,
                 "Termina dal ribbon scarta lo schizzo nuovo vuoto");
         impl_->viewport->loadDocument(original);syncContext();
@@ -1078,10 +1121,10 @@ void RibbonPreview::runSelfTest() {
             setCompact(dense);layout()->activate();impl_->bodyLayout->activate();impl_->workspace->layout()->activate();
             QApplication::processEvents();QApplication::processEvents();
             require(height()==(dense?95:123)+2*sample.second,"altezza adeguata al raggio");
-            require(impl_->workspace->width()==88+2*sample.second,"blocco laterale adeguato al raggio");
-            QPainterPath mainPath,workspacePath;
+            require(impl_->workspace->isHidden() && impl_->cardRect(0).isEmpty() && impl_->cardRect(1)==rect(),
+                    "il ribbon inattivo occupa tutta la larghezza");
+            QPainterPath mainPath;
             mainPath.addRoundedRect(QRectF(impl_->cardRect(1)),sample.first,sample.first);
-            workspacePath.addRoundedRect(QRectF(impl_->cardRect(0)),sample.first,sample.first);
             const auto bounds=[&](QWidget *widget){return QRectF(QRect(widget->mapTo(this,QPoint()),widget->size())).adjusted(.5,.5,-.5,-.5);};
             const QPoint tabOrigin=impl_->tabBar->mapTo(this,QPoint());
             require(tabOrigin.y()==impl_->cardRect(1).top(),"schede a filo del bordo per raccordare la linea blu");
@@ -1090,7 +1133,6 @@ void RibbonPreview::runSelfTest() {
                 const auto label=QFontMetrics(impl_->tabBar->font()).boundingRect(impl_->tabBar->tabRect(tab),Qt::AlignCenter|Qt::TextSingleLine,impl_->tabBar->tabText(tab));
                 require(mainPath.contains(QRectF(label.translated(tabOrigin))),"testi delle schede protetti dagli angoli arrotondati");
             }
-            require(workspacePath.contains(bounds(impl_->density)),"tasto laterale contenuto negli angoli arrotondati");
             for(int i=0;i<impl_->groupsLayout->count();++i)if(auto *group=impl_->groupsLayout->itemAt(i)->widget())
                 for(auto *button:group->findChildren<QToolButton *>())require(mainPath.contains(bounds(button)),"pulsante contenuto negli angoli arrotondati");
         }
@@ -1238,7 +1280,7 @@ void RibbonPreview::runSelfTest() {
     if(QGuiApplication::platformName()!=QStringLiteral("offscreen")) {
         require(impl_->viewport->gpuGlassAvailable(),"compositore GPU disponibile nella prova nativa");
         // Il framebuffer contiene la scena, senza i figli Qt: verifica il blur
-        // effettivo e che il distacco tra le carte non venga sfocato.
+        // effettivo sotto la carta estesa alla larghezza disponibile.
         hide();QApplication::processEvents();const QImage raw=impl_->viewport->grabFramebuffer();
         show();QApplication::processEvents();const QImage glass=impl_->viewport->grabFramebuffer();
         require(!raw.isNull() && raw.size()==glass.size(),"framebuffer del vetro acquisito");
@@ -1251,7 +1293,7 @@ void RibbonPreview::runSelfTest() {
             return count;
         };
         require(changed(impl_->cardRect(1).translated(pos()))>0,"blur modifica realmente la scena sotto la ribbon");
-        require(changed(QRect(x()+impl_->workspaceWidth()+2,y()+16,4,height()-32))==0,"distacco tra le carte senza blur");
+        require(impl_->cardRect(1)==rect(),"la carta del ribbon occupa anche lo spazio a sinistra");
         const auto originalBackground=impl_->viewport->background();
         auto neutral=originalBackground;neutral.startColor=QColor(80,80,80);neutral.endColor=Qt::white;
         neutral.gradient=true;neutral.angle=0;neutral.position=.5f;

@@ -411,6 +411,21 @@ static void bgfxPathTrace() {
     compareHybrid(thirdLight, render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 0, nullptr, true));
     view->setRenderAssets(studioAssets);
 
+    auto blackBackdrop = studioAssets;
+    blackBackdrop.floor = false;
+    view->setRenderAssets(blackBackdrop);
+    const auto black = render(6, size, 12);
+    const auto blackHybrid = render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 0, nullptr, true);
+    require(black.pixel(5, 5) == qRgb(0, 0, 0) && blackHybrid.pixel(5, 5) == qRgb(0, 0, 0),
+            "sfondo nero senza HDRI, foto o pavimento su GPU e CPU + GPU");
+    compareHybrid(black, blackHybrid);
+    if (oidnAvailable)
+        require(render(6, size, 12, false, {}, PathTraceDenoiser::Oidn, 0, nullptr, true).pixel(5, 5) == qRgb(0, 0, 0),
+                "OIDN conserva il nero dello sfondo");
+    blackBackdrop.reflections = false;
+    view->setRenderAssets(blackBackdrop);
+    require(render(6, size, 12) != black, "lo studio illumina per riflessione anche con sfondo nero");
+
     QBuffer imageBuffer(&scene.background);
     require(imageBuffer.open(QIODevice::WriteOnly), "buffer della foto");
     QImage background(32, 16, QImage::Format_RGB32);
@@ -448,6 +463,15 @@ static void bgfxPathTrace() {
     noFloor.floor = false;
     view->setRenderAssets(noFloor);
     require(render(6, size, 12) != hdr, "ombre tracciate sul pavimento che compone la foto");
+    noFloor.environment.clear();
+    view->setRenderAssets(noFloor);
+    require(render(6, size, 12).pixelColor(5, 5) == backdrop,
+            "una foto esplicita resta visibile senza HDRI e pavimento");
+    noFloor.environment = scene.environment;
+    noFloor.background.clear();
+    view->setRenderAssets(noFloor);
+    require(render(6, size, 12).pixel(5, 5) != qRgb(0, 0, 0),
+            "l’HDRI resta visibile come sfondo senza pavimento");
     require(!raster->isChecked() && view->modelBodies().size() == bodies.size(), "render separato dal viewport e dal modello");
 
     view->setRenderAssets(studioAssets);

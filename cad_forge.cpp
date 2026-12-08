@@ -2064,9 +2064,9 @@ ForgeBody forgeFillSurface(const std::vector<PathSegment> &boundary, const std::
                 if (report.contactPieces > 0 && report.guideBlendDeviation > 0.0)
                     parts << QStringLiteral("%1 mm vicino ai bordi in tangenza").arg(report.guideBlendDeviation, 0, 'g', 2);
             }
-            if (report.contactPieces > 0 && continuity > 0) {
+            if (report.contactPieces > 0) {
                 parts << QStringLiteral("tangenza entro %1°").arg(report.tangentAngle * 180.0 / kPi, 0, 'g', 2);
-                if (continuity > 1) parts << QStringLiteral("curvatura entro %1 1/mm").arg(report.curvatureDeviation, 0, 'g', 2);
+                if (report.curvaturePieces > 0) parts << QStringLiteral("scarto di curvatura trasversale %1 1/mm").arg(report.curvatureDeviation, 0, 'g', 2);
             } else if (!contacts.isEmpty() && continuity > 0) {
                 parts << QStringLiteral("nessun tratto del contorno sta sul bordo delle facce adiacenti");
             }

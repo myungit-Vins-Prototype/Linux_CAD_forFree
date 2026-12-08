@@ -598,6 +598,14 @@ QString geometryRefText(const GeometryRef &ref, const QVector<SketchObject> &ske
     case 5: return QStringLiteral("Faccia di %1").arg(bodyName(ref.index));
     case 6:
         if (ref.element.kind == 2) return QStringLiteral("Origine di %1").arg(sketchName(ref.index));
+        if (ref.element.kind == 1 && ref.index >= 0 && ref.index < sketches.size()) {
+            const auto &curves = sketches.at(ref.index).curves;
+            const int curve = ref.element.element;
+            if (curve >= 0 && curve < curves.size() && curves.at(curve).tool == DrawingTool::Spline
+                && ref.element.point >= 0 && ref.element.point < curves.at(curve).controlPoints.size())
+                return QStringLiteral("Nodo %1 della spline %2 di %3")
+                    .arg(ref.element.point + 1).arg(curve + 1).arg(sketchName(ref.index));
+        }
         return QStringLiteral("Punto di %1").arg(sketchName(ref.index));
     case 7:
         if (ref.element.kind == -1) return QStringLiteral("%1 (schizzo intero)").arg(sketchName(ref.index));

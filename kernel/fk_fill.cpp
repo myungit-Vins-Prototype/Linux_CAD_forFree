@@ -451,6 +451,50 @@ int winding(const std::vector<Vec2> &polygon, const Vec2 &p) {
     return count;
 }
 
+// Ai raccordi ripidi la norma del solo Hessiano della quota penalizza
+// troppo le zone inclinate. Congela la metrica della patch corrente e
+// integra la norma della seconda forma fondamentale nell'area rifilata.
+// Il peso cresce nei picchi per distribuirne la curvatura sui tratti vicini.
+void addGraphCurvatureEnergy(const Grid &grid, NormalSystem &system, const Surface &reference,
+                             const Vec3 &normal, double width, double alpha, const std::vector<Vec2> &polygon) {
+    constexpr double gauss[] = {0.2113248654051871, 0.7886751345948129};
+    for (int i = kDegree; i < grid.nu; ++i)
+        for (int j = kDegree; j < grid.nv; ++j) {
+            const double du = grid.uKnots[i + 1] - grid.uKnots[i];
+            const double dv = grid.vKnots[j + 1] - grid.vKnots[j];
+            for (double fu : gauss)
+                for (double fv : gauss) {
+                    const double u = grid.uKnots[i] + fu * du;
+                    const double v = grid.vKnots[j] + fv * dv;
+                    if (winding(polygon, Vec2(u, v)) == 0) continue;
+                    Vec3 d[9];
+                    reference.evaluate(u, v, 2, d);
+                    const Vec2 gradient(dot(d[3], normal), dot(d[1], normal));
+                    const double stretch = std::sqrt(1.0 + squaredNorm(gradient));
+                    const Vec2 along = norm(gradient) > 1e-8 ? normalized(gradient) : Vec2(1, 0);
+                    const Vec2 a = (1.0 / stretch) * along;
+                    const Vec2 b(-along.y(), along.x());
+                    // I vettori a e b diventano ortonormali sulla superficie.
+                    // La normale proiettata sulla direzione della quota vale 1/stretch.
+                    const auto hessian = [&](const Vec2 &x, const Vec2 &y) {
+                        return dot(normal, x.x() * y.x() * d[6] + (x.x() * y.y() + x.y() * y.x()) * d[4] + x.y() * y.y() * d[2]);
+                    };
+                    const double aa = hessian(a, a), ab = hessian(a, b), bb = hessian(b, b);
+                    const double curvatureSquared = (aa * aa + 2.0 * ab * ab + bb * bb) / (stretch * stretch);
+                    const double length = 0.2 * width;
+                    const double peakWeight = 1.0 + std::min(16.0, length * length * curvatureSquared);
+                    const double weight = alpha * 0.25 * du * dv * peakWeight / stretch;
+                    const auto add = [&](const Vec2 &x, const Vec2 &y, double w) {
+                        system.add(rowAt(grid, u, v, {{2, 0, x.x() * y.x()}, {1, 1, x.x() * y.y() + x.y() * y.x()},
+                                                    {0, 2, x.y() * y.y()}}), Vec3(), w);
+                    };
+                    add(a, a, weight);
+                    add(a, b, 2.0 * weight);
+                    add(b, b, weight);
+                }
+        }
+}
+
 double polygonDistance(const std::vector<Vec2> &polygon, const Vec2 &p) {
     double best = std::numeric_limits<double>::infinity();
     for (std::size_t k = 0; k < polygon.size(); ++k) {
@@ -585,7 +629,11 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             }
             if (all) pieceContact[std::size_t(k)] = int(f);
         }
-    for (int c : pieceContact) out.contactPieces += c >= 0 ? 1 : 0;
+    for (int c : pieceContact) {
+        if (c < 0) continue;
+        ++out.contactPieces;
+        if (faceContinuities[std::size_t(c)] >= 2) ++out.curvaturePieces;
+    }
     // Tratti in tangenza proiettati: coppie di punti (segmenti).
     std::vector<Vec2> contactPolygon;
     for (int k = 0; k < pieceCount; ++k)
@@ -664,6 +712,22 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         if(worst>0.5*kPi/180)
             out.notes.push_back("al vertice fra i tratti "+std::to_string(k+1)+" e "+std::to_string(next+1)
                 +" bordo e piani tangenti non sono compatibili ("+degrees(worst)+" gradi): posizione e G1 esatte richiedono una modifica della geometria");
+        else if (a.contact.valid && b.contact.valid && a.continuity >= 2 && b.continuity >= 2) {
+            // Le due seconde forme devono coincidere in un riferimento comune.
+            const Vec3 n = a.contact.normal;
+            const Vec3 t = normalized(a.contact.finTangent - dot(a.contact.finTangent, n) * n);
+            const Vec3 j = cross(n, t);
+            const double orientation = dot(n, b.contact.normal) < 0.0 ? -1.0 : 1.0;
+            const auto jump = [&](const Vec3 &direction) {
+                return a.contact.normalSecond(direction) - orientation * b.contact.normalSecond(direction);
+            };
+            const double tt = jump(t), jj = jump(j);
+            const double tj = 0.5 * (jump(t + j) - tt - jj);
+            const double deviation = std::fabs(0.5 * (tt + jj)) + std::hypot(0.5 * (tt - jj), tj);
+            if (deviation * width > 0.01)
+                out.notes.push_back("al vertice fra i tratti " + std::to_string(k + 1) + " e " + std::to_string(next + 1)
+                    + " le curvature dei supporti differiscono di " + std::to_string(deviation) + " 1/mm: continuita' G2 approssimata");
+        }
     }
 
     // Rete direzionale originale dal bordo della faccia scelta al primo
@@ -768,16 +832,44 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             if (s.contact.valid && (std::fabs(dot(s.contact.normal, normal)) < 0.05
                 || dot(s.contact.continuation, s.inward.x() * frame.xDir() + s.inward.y() * frame.yDir()) <= 0.0)) graph = false;
         }
+    const auto measureContinuity = [&](const Surface &candidate, double h, FillReport &report) {
+        for (int k = 0; k < pieceCount; ++k) {
+            cancellationPoint();
+            if (pieceContact[std::size_t(k)] < 0) continue;
+            auto samples=pieceSamples(loop[std::size_t(k)],h/2);
+            for(int i=0;i<=64;++i)samples.push_back(i/64.0);
+            std::sort(samples.begin(),samples.end());
+            samples.erase(std::unique(samples.begin(),samples.end()),samples.end());
+            for(double at : samples) {
+                const Sample s = boundarySample(k,at);
+                if (!s.contact.valid) continue;
+                Vec3 d[9];
+                candidate.evaluate(s.uv.x(), s.uv.y(), 2, d);
+                const Vec3 su = d[Surface::derivativeIndex(1, 0, 2)], sv = d[Surface::derivativeIndex(0, 1, 2)];
+                const Vec3 n = cross(su, sv);
+                if (!(norm(n) > 0.0)) continue;
+                const Vec3 nf = sign * normalized(n);
+                report.tangentAngle = std::max(report.tangentAngle, std::acos(std::clamp(std::fabs(dot(nf, s.contact.normal)), 0.0, 1.0)));
+                if (s.continuity >= 2) {
+                    const double du = s.inward.x(), dv = s.inward.y();
+                    const Vec3 first = du * su + dv * sv;
+                    const Vec3 second = du * du * d[Surface::derivativeIndex(2, 0, 2)] + 2.0 * du * dv * d[Surface::derivativeIndex(1, 1, 2)]
+                                      + dv * dv * d[Surface::derivativeIndex(0, 2, 2)];
+                    if (squaredNorm(first) > 0.0)
+                        report.curvatureDeviation = std::max(report.curvatureDeviation, std::fabs((dot(second, s.contact.normal) - s.contact.normalSecond(first)) / squaredNorm(first)));
+                }
+            }
+        }
+    };
+
     // Soluzione su griglie sempre piu' fitte.
     std::shared_ptr<BSplineSurface> surface;
     int spans = std::min(8, options.maxSpans);
-    double finalH=width;
     for (;;) {
         cancellationPoint();
         const int uSpans = std::max(4, int(std::lround(spans * (u1 - u0) / width))), vSpans = std::max(4, int(std::lround(spans * (v1 - v0) / width)));
         const Grid grid(u0, u1, uSpans, v0, v1, vSpans);
         const double h = grid.h;
-        finalH=h;
         std::vector<Sample> edgeSamples, guideSamples;
         for (int k = 0; k < pieceCount; ++k) {
             cancellationPoint();
@@ -803,7 +895,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             }
 
         // Dati: contorno (peso 1), guide, derivate trasversali.
-        const auto assemble = [&](const std::vector<Vec3> *second) {
+        const auto assemble = [&](const std::vector<Vec3> *second, const Surface *metric = nullptr, double fairing = 0.0) {
             NormalSystem system(grid);
             struct Constraint { Row row; Vec3 target; double weight; };
             const auto target = [&](const Vec3 &value, bool position = false) {
@@ -927,7 +1019,8 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             double energyTrace = 0.0;
             for (int i = 0; i < energy.matrix.size(); ++i) energyTrace += energy.matrix.at(i, i);
             const double alpha = (graph ? kFairSmoothing : kSmoothing) * dataTrace / energyTrace;
-            addEnergy(grid, system, alpha, variation);
+            addEnergy(grid, system, (1.0 - 0.5 * fairing) * alpha, (1.0 - 0.5 * fairing) * variation);
+            if (metric) addGraphCurvatureEnergy(grid, system, *metric, normal, width, 25.0 * fairing * alpha, polygon);
             for (int i = 0; i < system.matrix.size(); ++i) system.matrix.at(i, i) += 1e-12 * alpha * energyTrace / system.matrix.size();
             const BandMatrix original = system.matrix;
             if (!system.matrix.factor()) throw std::domain_error("riempimento: sistema dei vincoli non risolvibile");
@@ -977,12 +1070,13 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             return std::make_shared<BSplineSurface>(kDegree, kDegree, grid.uKnots, grid.vKnots, grid.nu, grid.nv, std::move(poles));
         };
         surface = assemble(nullptr);
-        if (maximumContinuity >= 2 && out.contactPieces > 0) {
+        std::vector<Vec3> second;
+        if (out.curvaturePieces > 0) {
             // G2: sul grafico S_dd ha solo la componente N, quindi il target
             // e' diretto. Nel percorso 3D la parte tangente segue la soluzione
             // corrente, mentre quella normale e' fissata dal supporto.
+            second.resize(edgeSamples.size());
             for (int iteration = 0; iteration < (graph ? 1 : 4); ++iteration) {
-                std::vector<Vec3> second(edgeSamples.size());
                 for (std::size_t i = 0; i < edgeSamples.size(); ++i) {
                     const Sample &s = edgeSamples[i];
                     if (!s.contact.valid || s.continuity<2) continue;
@@ -1000,65 +1094,74 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         }
 
         // Scarti sui punti di mezzo dei campioni.
-        double boundaryError = 0.0, guideError = 0.0, blendError = 0.0;
-        for (int k = 0; k < pieceCount; ++k) {
-            cancellationPoint();
-            for(double s : pieceSamples(loop[std::size_t(k)],h,true)) {
-                const Vec3 p = loop[std::size_t(k)].at(s);
-                const Vec2 q = project(p);
-                boundaryError = std::max(boundaryError, distance(surface->point(q.x(), q.y()), p));
+        const auto measureBoundary = [&](const Surface &candidate) {
+            double boundaryError = 0.0;
+            for (int k = 0; k < pieceCount; ++k) {
+                cancellationPoint();
+                for(double s : pieceSamples(loop[std::size_t(k)],h,true)) {
+                    const Vec3 p = loop[std::size_t(k)].at(s);
+                    const Vec2 q = project(p);
+                    boundaryError = std::max(boundaryError, distance(candidate.point(q.x(), q.y()), p));
+                }
             }
-        }
-        for (const PathSegment &guide : guides) {
-            cancellationPoint();
-            const int count = 2 * std::max(8, int(std::ceil(4.0 * arcLength(*guide.curve, guide.range) / h)));
-            for (int i = 0; i < count; ++i) {
-                const Vec3 p = guide.curve->point(guide.range.lo + guide.range.length() * (i + 0.5) / count);
-                const Vec2 q = project(p);
-                // Distanza dalla superficie: il punto con gli stessi parametri e' solo un limite superiore.
-                const SurfaceProjection near = projectPoint(*surface, p);
-                const double gap = std::min(near.distance, distance(surface->point(q.x(), q.y()), p));
-                if (guideFade(q) >= 1.0) guideError = std::max(guideError, gap);
-                else blendError = std::max(blendError, gap);
+            return boundaryError;
+        };
+        const double boundaryError = measureBoundary(*surface);
+        const auto measureGuides = [&](const Surface &candidate) {
+            double guideError = 0.0, blendError = 0.0;
+            for (const PathSegment &guide : guides) {
+                cancellationPoint();
+                const int count = 2 * std::max(8, int(std::ceil(4.0 * arcLength(*guide.curve, guide.range) / h)));
+                for (int i = 0; i < count; ++i) {
+                    const Vec3 p = guide.curve->point(guide.range.lo + guide.range.length() * (i + 0.5) / count);
+                    const Vec2 q = project(p);
+                    // Distanza dalla superficie: il punto con gli stessi parametri e' solo un limite superiore.
+                    const SurfaceProjection near = projectPoint(candidate, p);
+                    const double gap = std::min(near.distance, distance(candidate.point(q.x(), q.y()), p));
+                    if (guideFade(q) >= 1.0) guideError = std::max(guideError, gap);
+                    else blendError = std::max(blendError, gap);
+                }
             }
-        }
+            return std::pair{guideError, blendError};
+        };
         out.boundaryDeviation = boundaryError;
-        out.guideDeviation = guideError;
-        out.guideBlendDeviation = blendError;
+        std::tie(out.guideDeviation, out.guideBlendDeviation) = measureGuides(*surface);
         out.spans = spans;
-        const bool guidesOk = options.guideWeight <= 0.0 || guides.empty() || guideError <= tolerance;
-        if ((boundaryError <= tolerance && guidesOk) || spans >= options.maxSpans) break;
+        const bool guidesOk = options.guideWeight <= 0.0 || guides.empty() || out.guideDeviation <= tolerance;
+        if ((boundaryError <= tolerance && guidesOk) || spans >= options.maxSpans) {
+            measureContinuity(*surface, h, out);
+            if (graph && !hasShapeGuides && shapeSections.empty()) {
+                double steepness = 0.0;
+                for (const Sample &s : edgeSamples)
+                    if (s.contact.valid)
+                        steepness = std::max(steepness, std::clamp((0.5 - std::fabs(dot(s.contact.normal, normal))) / 0.25, 0.0, 1.0));
+                if (steepness > 0.0) {
+                    auto candidate = surface;
+                    const auto *curvature = second.empty() ? nullptr : &second;
+                    for (int i = 0; i < 3; ++i)
+                        candidate = assemble(curvature, candidate.get(), steepness);
+                    FillReport fair;
+                    fair.boundaryDeviation = measureBoundary(*candidate);
+                    measureContinuity(*candidate, h, fair);
+                    // La forma interna e' secondaria rispetto ai contatti misurati.
+                    // Per G2 la soglia assoluta scala con il raggio caratteristico.
+                    const double curvatureAllowance = std::max(0.012 / width, 1.03 * out.curvatureDeviation);
+                    if (fair.boundaryDeviation <= std::max(tolerance, 1.02 * out.boundaryDeviation)
+                        && fair.tangentAngle <= std::max(0.01 * kPi / 180.0, 1.02 * out.tangentAngle)
+                        && fair.curvatureDeviation <= curvatureAllowance) {
+                        surface = std::move(candidate);
+                        out.boundaryDeviation = fair.boundaryDeviation;
+                        out.tangentAngle = fair.tangentAngle;
+                        out.curvatureDeviation = fair.curvatureDeviation;
+                        std::tie(out.guideDeviation, out.guideBlendDeviation) = measureGuides(*surface);
+                    }
+                }
+            }
+            break;
+        }
         spans = std::min(options.maxSpans, 2 * spans);
     }
 
-    // Tangenza e curvatura ottenute.
-    for (int k = 0; k < pieceCount; ++k) {
-        cancellationPoint();
-        if (pieceContact[std::size_t(k)] < 0) continue;
-        auto samples=pieceSamples(loop[std::size_t(k)],finalH/2);
-        for(int i=0;i<=64;++i)samples.push_back(i/64.0);
-        std::sort(samples.begin(),samples.end());
-        samples.erase(std::unique(samples.begin(),samples.end()),samples.end());
-        for(double at : samples) {
-            const Sample s = boundarySample(k,at);
-            if (!s.contact.valid) continue;
-            Vec3 d[9];
-            surface->evaluate(s.uv.x(), s.uv.y(), 2, d);
-            const Vec3 su = d[Surface::derivativeIndex(1, 0, 2)], sv = d[Surface::derivativeIndex(0, 1, 2)];
-            const Vec3 n = cross(su, sv);
-            if (!(norm(n) > 0.0)) continue;
-            const Vec3 nf = sign * normalized(n);
-            out.tangentAngle = std::max(out.tangentAngle, std::acos(std::clamp(std::fabs(dot(nf, s.contact.normal)), 0.0, 1.0)));
-            if (s.continuity >= 2) {
-                const double du = s.inward.x(), dv = s.inward.y();
-                const Vec3 first = du * su + dv * sv;
-                const Vec3 second = du * du * d[Surface::derivativeIndex(2, 0, 2)] + 2.0 * du * dv * d[Surface::derivativeIndex(1, 1, 2)]
-                                  + dv * dv * d[Surface::derivativeIndex(0, 2, 2)];
-                if (squaredNorm(first) > 0.0)
-                    out.curvatureDeviation = std::max(out.curvatureDeviation, std::fabs((dot(second, s.contact.normal) - s.contact.normalSecond(first)) / squaredNorm(first)));
-            }
-        }
-    }
     // Il B-rep puo' essere valido lungo gli edge e avere comunque una punta
     // o una piega interna. Controllo separato, sul dominio rifilato, con nove
     // campioni interni per ogni cella della griglia finale; non sulla mesh.

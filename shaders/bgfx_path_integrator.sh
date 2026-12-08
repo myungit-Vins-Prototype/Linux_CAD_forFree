@@ -285,6 +285,7 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
     vec3 radiance = vec3_splat(0.0);
     bool floorEnabled = u_path[6].z > 0.5;
     bool photo = u_path[14].x > 0.5;
+    bool showEnvironment = floorEnabled || u_path[14].y >= 0.0;
     int bounces = int(u_path[15].z);
     for (int bounce = 0; bounce < bounces; ++bounce)
     {
@@ -298,7 +299,7 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
                 albedo = photoColor(uv);
 #endif
             }
-            else if (u_path[6].w > 0.5 || bounce == 0)
+            else if (bounce == 0 ? showEnvironment : u_path[6].w > 0.5)
                 radiance += throughput * environment(direction, bounce > 0);
             break;
         }

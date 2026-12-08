@@ -33,6 +33,9 @@
 // Il contorno ha priorita' sulla G1; conflitti dei piani tangenti ai vertici
 // e tangenti dei bordi fuori da tali piani sono segnalati nel rapporto.
 // Il campionamento segue le lunghezze delle singole campate delle curve.
+// Sui raccordi ripidi a forma libera, un secondo fit pesa la curvatura nella
+// metrica 3D della superficie e viene scelto controllando gli scarti al bordo.
+// Supporti G2 con curvature incompatibili ai vertici sono segnalati.
 //
 // Forma direzionale opzionale: shapeContact sceglie un supporto; il campo di
 // curvatura del suo profilo viene trasportato fino ai bordi opposti lungo il
@@ -80,6 +83,7 @@ struct FillReport {
     double tangentAngle = 0.0;       // angolo massimo fra piani tangenti, indipendente dal verso delle normali (radianti)
     double curvatureDeviation = 0.0; // scarto massimo della curvatura normale trasversale (1/mm), G2
     int contactPieces = 0;           // tratti del contorno con una faccia adiacente
+    int curvaturePieces = 0;         // tratti del contorno con un contatto G2
     int spans = 0;                   // celle per lato della griglia finale
     std::vector<std::string> notes;
 };

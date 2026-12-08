@@ -142,7 +142,8 @@ std::uint64_t drawState(Pass pass) {
     const bool depthTest = depthOnly || pass == Pass::Faces || pass == Pass::TransparentFaces
         || pass == Pass::PreviewFaces || pass == Pass::AnalysisFaces || pass == Pass::HighlightFaces
         || pass == Pass::AnalysisLines || pass == Pass::AnalysisBorders || pass == Pass::Edges
-        || pass == Pass::PreviewEdges || pass == Pass::SectionCap || pass == Pass::ExtractedEdges;
+        || pass == Pass::PreviewEdges || pass == Pass::SectionCap || pass == Pass::ExtractedEdges
+        || pass == Pass::SketchStrokes;
     const bool depthWrite = pass == Pass::Faces || pass == Pass::AnalysisFaces || depthOnly || pass == Pass::SectionCap;
     const bool blend = pass == Pass::TransparentFaces || pass == Pass::GuideFaces
         || pass == Pass::PreviewFaces || pass == Pass::PreviewXrayFaces;
@@ -357,7 +358,8 @@ public:
         const float dx = 1.f / qMax(1, logicalSize.width());
         const float dy = 1.f / qMax(1, logicalSize.height());
         constexpr float depthBiasPixels = .55f;
-        // La profondità del bordo segue lo zoom. Lo schizzo usa una passata senza test di profondità.
+        // Lo scostamento resta subpixel allo zoom corrente. Bordi e schizzi
+        // superano gli scarti locali della mesh mantenendo il test di profondità.
         const float depthBias = 2.f * depthBiasPixels * dy * std::abs(projection(2, 2) / projection(1, 1));
         const float edgeWidth = frame.faceEdgeWidth;
         const QVector4D scales(dx * edgeWidth, dy * edgeWidth, depthBias, (edgeWidth + 1.f) / edgeWidth);

@@ -166,10 +166,19 @@
                 && hasColor(base, project(line.second), QColor(255, 217, 38))
                 && hasColor(base, project((line.first + line.second) * .5), QColor(64, 255, 89)),
                 "estremi e punto medio della linea visibili senza selezione");
+        const QColor tangentColor(139, 91, 246);
         require(hasColor(base, project(node), QColor(255, 89, 191))
-                && hasColor(base, project(handle), QColor(51, 191, 255))
-                && hasColor(base, project((node + handle) * .5), QColor(89, 140, 166)),
-                "nodo, maniglia e guida tangente della spline visibili");
+                && hasColor(base, project(handle), tangentColor)
+                && hasColor(base, project((node + handle) * .5), tangentColor),
+                "nodo e freccia tangente della spline con colori distinti");
+        const QPointF delta = project(handle) - project(node);
+        const QPointF direction = delta / std::hypot(delta.x(), delta.y());
+        const QPointF normal(-direction.y(), direction.x());
+        const QPointF head = project(handle) - 7.0 * direction;
+        require(hasColor(base, head + 4.0 * normal, tangentColor)
+                && hasColor(base, head - 4.0 * normal, tangentColor)
+                && !hasColor(base, project(handle) + 4.0 * direction, tangentColor),
+                "la maniglia ha due alette e termina alla punta della freccia");
 
         view.sketchCombVisible_ = true;
         const auto &teeth = view.sketchCurveComb(0, curve);
@@ -196,12 +205,18 @@
 #ifdef FORGECAD_HAS_RHI
         using Pass = ForgeCad::Gui::RhiViewportFrame::Pass;
         const auto noArrows = view.buildRhiFrame();
-        const auto &strokes = noArrows.batches[size_t(Pass::Overlay)];
+#ifdef FORGECAD_TEST_BGFX
+        const bool usesBgfx = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(view.directSurface_) != nullptr;
+#else
+        constexpr bool usesBgfx = false;
+#endif
+        const auto &strokes = noArrows.batches[size_t(usesBgfx ? Pass::SketchStrokes : Pass::Overlay)];
+        const QVector4D construction = usesBgfx ? QVector4D(.28f, .72f, .83f, 1) : QVector4D(.55f, .78f, .92f, 1);
         const auto countColor = [&](QVector4D color) {
             return std::count_if(strokes.cbegin(), strokes.cend(), [&](const auto &vertex) { return vertex.color == color; });
         };
-        require(countColor({.55f, .78f, .92f, 1}) > 2 && countColor({.35f, .92f, .82f, 1}) > 2,
-                "costruzioni e assi di simmetria emessi come trattini nel frame RHI");
+        require(countColor(construction) > 2 && countColor({.35f, .92f, .82f, 1}) > 2,
+                "costruzioni e assi di simmetria emessi come trattini nella passata dello schizzo");
         view.setAxesVisible(true);
         view.setAxesOnTop(false);
         const auto behind = view.buildRhiFrame();

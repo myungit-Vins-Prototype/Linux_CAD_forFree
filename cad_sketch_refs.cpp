@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <limits>
 
 #include "cad_constraints.h"
 #include "cad_datum.h"
@@ -40,6 +41,25 @@ void appendSegment(SketchObject &sketch, const QPointF &a, const QPointF &b, boo
     sketch.segmentLengths.append(0.0);
     sketch.segmentAngles.append(-1.0);
     if (construction) sketch.constructionSegments.append(sketch.segments.size() - 1);
+}
+
+// Una curva vincolata al piano puo' terminare appena fuori per arrotondamento.
+PlaneRoots<3> sketchContactRoots(const Curve<3> &curve, const Interval &range, const Frame3 &plane, double tolerance) {
+    const Vec3 &normal = plane.zDir();
+    const Vec3 &origin = plane.origin();
+    auto roots = planeRoots<3>(curve, range, normal, dot(normal, origin), tolerance);
+    for (double t : {range.lo, range.hi}) {
+        if (std::any_of(roots.coincident.begin(), roots.coincident.end(),
+                        [t](const Interval &span) { return span.contains(t); })) continue;
+        const Vec3 point = curve.point(t);
+        const double roundoff = 64 * std::numeric_limits<double>::epsilon() * std::max({1.0, norm(origin), norm(point)});
+        if (std::fabs(dot(normal, point - origin)) > std::min(roundoff, tolerance)) continue;
+        if (std::none_of(roots.parameters.begin(), roots.parameters.end(),
+                         [&](double root) { return distance(point, curve.point(root)) <= roundoff; }))
+            roots.parameters.push_back(t);
+    }
+    std::sort(roots.parameters.begin(), roots.parameters.end());
+    return roots;
 }
 
 // Il solido sta tutto dalla parte n . (x - origin) <= tolerance? Certezza
@@ -439,7 +459,7 @@ QString refreshCurvePierce(const SketchObject &sketch,SketchConstraint &constrai
         if(!geometryRefPath(resolved,bodies.size(),sketches,bodies,pieces,&error))return fail(error);
         const auto frame=sketchAxes(sketch);
         for(const auto &piece:pieces) {
-            const auto roots=planeRoots<3>(*piece.curve,piece.range,frame.zDir(),dot(frame.zDir(),frame.origin()),1e-9);
+            const auto roots = sketchContactRoots(*piece.curve, piece.range, frame, 1e-9);
             if(!roots.coincident.empty())return fail(QStringLiteral("La curva e' complanare allo schizzo: Pierce richiede un'intersezione isolata."));
             for(double t:roots.parameters) {
                 const auto p=frame.toLocal(piece.curve->point(t));const QPointF point(p.x(),p.y());
@@ -518,7 +538,7 @@ QString appendSketchContactReferences(SketchObject &sketch, const SketchObject &
                 added += localCreated.size();
                 return;
             }
-            const PlaneRoots<3> roots = planeRoots<3>(*curve, range, normal, offset, tolerance);
+            const auto roots = sketchContactRoots(*curve, range, target, tolerance);
             for (const Interval &coincident : roots.coincident) {
                 QVector<SketchEntity> localCreated;
                 const QString error = appendProjectedCurve(sketch, curve, coincident, true, true, &localCreated);
@@ -639,7 +659,7 @@ QString projectReferencePath(SketchObject &target, const std::vector<PathSegment
     const Frame3 frame = sketchAxes(target);
     for (const auto &piece : path) {
         if (contact) {
-            const auto roots = planeRoots<3>(*piece.curve, piece.range, frame.zDir(), dot(frame.zDir(), frame.origin()), 1e-9);
+            const auto roots = sketchContactRoots(*piece.curve, piece.range, frame, 1e-9);
             for (double t : roots.parameters) appendPoint(piece.curve->point(t));
         } else {
             if(isImplicitSketchProjection(*piece.curve)) {

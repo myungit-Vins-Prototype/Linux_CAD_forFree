@@ -1222,8 +1222,8 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
     const auto *sketch = activeSketchObject();
     if (!sketch) return;
 
-    QPainterPath controls, nurbs, endpoints, midpoints, pending, handles, tangentGuides;
-    for (auto *path : {&controls, &nurbs, &endpoints, &midpoints, &pending, &handles})
+    QPainterPath controls, nurbs, endpoints, midpoints, pending, tangentArrows, tangentGuides;
+    for (auto *path : {&controls, &nurbs, &endpoints, &midpoints, &pending, &tangentArrows})
         path->setFillRule(Qt::WindingFill);
     const auto project = [&](const QPointF &point) {
         return projectWorldPoint(mapSketchPoint(point, *sketch));
@@ -1256,9 +1256,23 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
                 if (!visibleSplineHandle(curve, k, side)) continue;
                 const auto &handle = side == 0 ? pair.first : pair.second;
                 if (handle == control) continue;
-                tangentGuides.moveTo(project(control));
-                tangentGuides.lineTo(project(handle));
-                addPoint(handles, handle, 2.5);
+                const QPointF start = project(control);
+                const QPointF tip = project(handle);
+                const QPointF delta = tip - start;
+                const double length = std::hypot(delta.x(), delta.y());
+                if (length <= 0.0) continue;
+
+                const QPointF direction = delta / length;
+                const QPointF normal(-direction.y(), direction.x());
+                const double arrowLength = qMin(9.0, 0.75 * length);
+                const QPointF base = tip - arrowLength * direction;
+                const QPointF wing = (0.55 * arrowLength) * normal;
+                tangentGuides.moveTo(start);
+                tangentGuides.lineTo(base);
+                tangentArrows.moveTo(tip);
+                tangentArrows.lineTo(base + wing);
+                tangentArrows.lineTo(base - wing);
+                tangentArrows.closeSubpath();
             }
         }
     }
@@ -1273,13 +1287,14 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.strokePath(tangentGuides, QPen(QColor(89, 140, 166), 1.0));
+    const QColor tangentColor(139, 91, 246);
+    painter.strokePath(tangentGuides, QPen(tangentColor, 3.0, Qt::SolidLine, Qt::RoundCap));
     painter.fillPath(controls, QColor(255, 89, 191));
     painter.fillPath(nurbs, QColor(242, 89, 191));
     painter.fillPath(endpoints, QColor(255, 217, 38));
     painter.fillPath(midpoints, QColor(64, 255, 89));
     painter.fillPath(pending, QColor(255, 115, 64));
-    painter.fillPath(handles, QColor(51, 191, 255));
+    painter.fillPath(tangentArrows, tangentColor);
     painter.restore();
 }
 
@@ -1438,20 +1453,40 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
             const bool edge = ref.kind == 4 || (ref.kind == 5 && ref.point.role == kEdgePointFaceBoundary);
             return edge ? featureHighlightColor_ : fallback;
         };
-        for (const GeometryRef &mark : refMarks_)
-            drawGeometryRef(painter, mark, referenceColor(mark, kSelectionColor));
-        // Le curve 3D autonome non hanno vertici di un B-rep: quando si
-        // cerca un punto rendiamo espliciti i loro due estremi cliccabili.
         if (refPicking_ && (refPickRoles_ & ForgeCad::DatumRolePoint)) {
             painter.setPen(QPen(QColor(130, 215, 255, 210), 1.5));
             painter.setBrush(QColor(35, 105, 145, 210));
-            for (int body = 0; body < extrusions_.size(); ++body)
-                for(int entity=0;entity<qMax(1,int(extrusions_[body].curves.size()));++entity)
-                for (int end = 0; end < 2; ++end) {
-                    QVector3D point;
-                    if (curveBodyEndpoint(body, end, point,entity)) painter.drawEllipse(projectWorldPoint(point), 4.5, 4.5);
+            for (int index = 0; index < sketches_.size(); ++index) {
+                if (!referenceSketchEligible(index)) continue;
+                const auto &sketch = sketches_.at(index);
+                for (int i = 0; i < sketch.curves.size(); ++i) {
+                    const auto &curve = sketch.curves.at(i);
+                    if (curve.tool != DrawingTool::Spline || !isSketchEntityDisplayed(sketch, 1, i)) continue;
+                    for (const QPointF &node : curve.controlPoints)
+                        painter.drawEllipse(projectWorldPoint(mapSketchPoint(node, sketch)), 4.5, 4.5);
                 }
+            }
+            for (int body = 0; body < extrusions_.size(); ++body) {
+                const auto &feature = extrusions_.at(body);
+                for (int entity = 0; entity < qMax(1, int(feature.curves.size())); ++entity) {
+                    QVector3D point;
+                    if (!curveBodyEndpoint(body, 0, point, entity)) continue;
+                    painter.drawEllipse(projectWorldPoint(point), 4.5, 4.5);
+                    if (curveBodyEndpoint(body, 1, point, entity))
+                        painter.drawEllipse(projectWorldPoint(point), 4.5, 4.5);
+                    if (feature.feature != BodyFeature::SpatialSketch || entity >= feature.spatialSketch.entities.size()) continue;
+                    const auto &curve = feature.spatialSketch.entities.at(entity);
+                    if (curve.bridge || (!curve.spline && !spatialBridgePicking_)) continue;
+                    const auto end = curve.points.size() - (curve.closed ? 0 : 1);
+                    for (int n = 1; n < end; ++n) {
+                        const auto &node = curve.points.at(n);
+                        painter.drawEllipse(projectWorldPoint(QVector3D(float(node.x), float(node.y), float(node.z))), 4.5, 4.5);
+                    }
+                }
+            }
         }
+        for (const GeometryRef &mark : refMarks_)
+            drawGeometryRef(painter, mark, referenceColor(mark, kSelectionColor));
         if (refPicking_ && refHoverValid_ && !spatialBridgePicking_)
             drawGeometryRef(painter, refHover_, referenceColor(refHover_, kHoverColor),
                             &refHoverFace_, refHoverFaceBody_);
@@ -1710,9 +1745,15 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
             }
         break;
     case 10: {
-        QVector3D endpoint;
-        if (snapRefPosition(ref, endpoint)) dot(endpoint);
-        else dot(point);
+        if (ref.point.geometry == ForgeCad::kSpatialCurveReference && ref.element.element != -1) {
+            ForgeCad::ResolvedRef resolved;
+            if (ForgeCad::resolveGeometryRef(ref, int(extrusions_.size()), sketches_, extrusions_, resolved, nullptr) && resolved.hasPoint)
+                dot(QVector3D(float(resolved.point.x()), float(resolved.point.y()), float(resolved.point.z())));
+        } else {
+            QVector3D endpoint;
+            if (snapRefPosition(ref, endpoint)) dot(endpoint);
+            else dot(point);
+        }
         break;
     }
     case ForgeCad::kGeometryRefEdgeMidpoint:

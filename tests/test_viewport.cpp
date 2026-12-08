@@ -39,6 +39,9 @@
 #ifdef FORGECAD_HAS_RHI
 #include "../forgeCad2026_viewport_rhi.h"
 #endif
+#ifdef FORGECAD_TEST_BGFX
+#include "../cad_bgfx_viewport.h"
+#endif
 #include "../forgeCad2026_storyboard.h"
 #include "../forgeCad2026_dialogs.h"
 #include "../cad_expression.h"
@@ -4275,6 +4278,33 @@ static void solidTrims() {
 
     static void sketchReferenceWorkflow() {
         using namespace ForgeCad;
+        {
+            SketchObject guide;
+            guide.customFrame = true;
+            guide.frame.normal[1] = 1.0;
+            guide.frame.normal[2] = 0.0;
+            CurveObject spline;
+            spline.tool = DrawingTool::Nurbs;
+            spline.degree = 3;
+            spline.knots = {0, 0, 0, 0, 1, 1, 1, 1};
+            spline.controlPoints = {{6.35, 29}, {7, 0}, {14, -25}, {11.43, -62.99199999999968}};
+            guide.curves = {spline};
+            SketchObject section;
+            section.customFrame = true;
+            section.frame.origin[2] = 62.992;
+            GeometryRef reference;
+            reference.kind = 7;
+            reference.index = 0;
+            reference.element = {1, 0, -1};
+            auto linked = section;
+            require(appendLinkedSketchReference(linked, reference, {guide}, {}, true).isEmpty()
+                    && linked.segments.size() == 1 && linked.segments[0].first == linked.segments[0].second
+                    && pointDistance(linked.segments[0].first, QPointF(11.43, 0)) < 1e-10,
+                    "l'estremo sul piano entro l'arrotondamento fornisce un solo contatto associativo");
+            guide.curves[0].controlPoints.last().setY(-62.99199);
+            require(!appendLinkedSketchReference(section, reference, {guide}, {}, true).isEmpty()
+                    && section.segments.isEmpty(), "un distacco reale dal piano non genera alcun contatto");
+        }
         {
             using namespace Kernel;
             CadViewport view;
@@ -9675,6 +9705,129 @@ static void solidTrims() {
             "redo documento conserva la perdita esplicita");
     }
 
+    static void spatialSplineDatumReference() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 50;
+        view.setReferencePlanesVisible(false);
+
+        SpatialCurve3D open;
+        open.id = 1;
+        open.spline = true;
+        open.points = {{-18, 0, 0}, {-15, 11, 2.25}, {-9, 3, 7}};
+        SpatialCurve3D closed;
+        closed.id = 2;
+        closed.spline = closed.closed = true;
+        closed.points = {{0, 0, 1}, {5, 12, 4}, {14, 8, 7}, {11, -6, 9.125}};
+        ExtrusionObject source;
+        source.feature = BodyFeature::SpatialSketch;
+        source.name = QStringLiteral("Spline 3D per il piano");
+        source.spatialSketch = {3, {open, closed}};
+        require(view.createBody(source).isEmpty(), "spline 3D aperta e chiusa disponibili");
+
+        const auto screen = [&](const SpatialPoint &point) {
+            return view.projectWorldPoint(QVector3D(float(point.x), float(point.y), float(point.z))).toPoint();
+        };
+        const QPoint openPixel = screen(open.points.at(1)), closedPixel = screen(closed.points.last());
+        const auto isNode = [&](const GeometryRef &ref, int entity, int row) {
+            return ref.kind == 10 && ref.featureId == view.extrusions().first().featureId
+                && ref.element.element == row && ref.point.geometry == kSpatialCurveReference && ref.point.subshape == entity;
+        };
+        GeometryRef ref;
+        require(view.beginReferencePick(DatumRolePoint, -1).isEmpty() && view.pickReference(openPixel, ref)
+                && isNode(ref, open.id, 1), "il picker comune riconosce il nodo interno della spline 3D aperta");
+        view.cancelReferencePick();
+        view.setObjectVisible(SceneObjectKind::Extrusion, 0, false);
+        require(view.beginReferencePick(DatumRolePoint, -1).isEmpty() && !view.pickReference(closedPixel, ref),
+                "i nodi di una spline 3D nascosta non sono selezionabili");
+        view.cancelReferencePick();
+        view.setObjectVisible(SceneObjectKind::Extrusion, 0, true);
+        require(view.beginReferencePick(DatumRolePoint, 0).isEmpty() && !view.pickReference(closedPixel, ref),
+                "il picker rispetta la posizione nella storia per i nodi 3D");
+        view.cancelReferencePick();
+
+        GeometryRef xy;
+        xy.kind = 1;
+        xy.index = 0;
+        ExtrusionObject datum;
+        datum.feature = BodyFeature::DatumPlane;
+        datum.datum.mode = 4;
+        datum.datum.refs = {xy};
+        QMainWindow window;
+        std::exception_ptr failure;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("datumPlaneDialog");
+            try {
+                require(dialog && view.referencePicking(), "il pannello del piano chiede un punto");
+                QImage overlay(view.size(), QImage::Format_ARGB32_Premultiplied);
+                overlay.fill(Qt::transparent);
+                QPainter painter(&overlay);
+                view.drawViewportAnnotations(painter);
+                painter.end();
+                const auto hasMarker = [&](const QPoint &at) {
+                    return overlay.pixelColor(at - QPoint(0, 4)).blue() > 200
+                        || overlay.pixelColor(at - QPoint(0, 5)).blue() > 200;
+                };
+                require(hasMarker(openPixel) && hasMarker(closedPixel), "visibili i marcatori dei nodi 3D aperti e chiusi");
+                for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                    QMouseEvent click(type, closedPixel, view.mapToGlobal(closedPixel), Qt::LeftButton,
+                                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(&view, &click);
+                }
+                const auto *button = dialog->findChild<QPushButton *>("datumReferencePick2");
+                require(button && button->text().startsWith(QStringLiteral("Nodo 4"))
+                        && view.datumPreviewValid_, "l'ultimo nodo della spline chiusa alimenta l'anteprima del piano");
+                dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                if (dialog->isVisible()) dialog->reject();
+            } catch (...) {
+                failure = std::current_exception();
+                if (dialog) dialog->reject();
+            }
+        });
+        const bool accepted = datumDialog(&window, &view, QStringLiteral("Piano su spline 3D"), -1, datum,
+            [&](const ExtrusionObject &definition) { return view.createBody(definition); });
+        if (failure) std::rethrow_exception(failure);
+        require(accepted && view.extrusions().size() == 2, "piano confermato dal pannello");
+
+        const auto verifyPlane = [&](const CadViewport &viewport, int row, const SpatialPoint &point) {
+            const auto &plane = viewport.extrusions().at(1);
+            const Vec3 origin(plane.datumFrame.origin[0], plane.datumFrame.origin[1], plane.datumFrame.origin[2]);
+            require(plane.datumValid && isNode(plane.datum.refs.at(1), closed.id, row)
+                    && distance(origin, {point.x, point.y, point.z}) < 1e-10,
+                    "il piano passa per il nodo 3D esatto e conserva la sua identità");
+        };
+        verifyPlane(view, 3, closed.points.last());
+
+        auto edited = view.extrusions().first();
+        auto &nodes = edited.spatialSketch.entities[1].points;
+        nodes.removeAt(1);
+        const SpatialPoint moved{16.123456789, -3, 14.234567891};
+        nodes.last() = moved;
+        require(view.updateBody(0, edited, {{closed.id, {0, -1, 1, 2}}}).isEmpty(),
+                "modifica della spline chiusa e rimappatura del nodo");
+        verifyPlane(view, 2, moved);
+
+        QImage highlight(view.size(), QImage::Format_ARGB32_Premultiplied);
+        highlight.fill(Qt::transparent);
+        QPainter painter(&highlight);
+        view.drawGeometryRef(painter, view.extrusions().at(1).datum.refs.at(1), Qt::red);
+        painter.end();
+        require(highlight.pixelColor(screen(moved)).red() == 255 && !highlight.pixelColor(closedPixel).alpha(),
+                "il marcatore associato segue la posizione corrente del nodo");
+
+        QByteArray encoded;
+        DocumentState decoded;
+        require(encodeDocument(view.documentState(), encoded, false).isEmpty()
+                && decodeDocument(encoded, decoded).isEmpty(), "salvataggio e lettura del riferimento al nodo 3D");
+        CadViewport reopened;
+        reopened.loadDocument(decoded);
+        verifyPlane(reopened, 2, moved);
+    }
+
     static void spatialSketch(bool gl=false) {
         using namespace ForgeCad;using namespace ForgeCad::Kernel;
         SpatialSketchParameters p;SpatialCurve3D first;first.id=1;first.spline=true;
@@ -9929,6 +10082,7 @@ static void solidTrims() {
         QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);drawing.keyPressEvent(&escape);require(stopped,"Esc interrompe inserimento spaziale");
         drawing.setSpatialDrawing({},{});require(!drawing.spatialAdd_ && !drawing.spatialFinish_,"callback disegno puliti");
         spatialSketchNodeIdentity();
+        spatialSplineDatumReference();
         // Il pannello crea e modifica entita', mantiene un undo locale e chiude.
         CadViewport editor;editor.tessellationQuality_=0;editor.resize(800,600);editor.setViewNormal(0);
         QMainWindow window;std::exception_ptr failure;bool applied=false;

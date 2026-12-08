@@ -463,10 +463,11 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         for (qsizetype j = 0; j + 1 < segments.size(); j += 2)
             frame.line(sketchPass, segments.at(j), segments.at(j + 1), color);
     };
-    const QVector4D normalSketch(0.52f, 0.82f, 1.0f, 1.0f), construction(0.55f, 0.78f, 0.92f, 1.0f);
+    const QVector4D normalSketch = bgfxStrokes ? QVector4D(0.20f, 0.84f, 1.0f, 1.0f) : QVector4D(0.52f, 0.82f, 1.0f, 1.0f);
+    const QVector4D construction = bgfxStrokes ? QVector4D(0.28f, 0.72f, 0.83f, 1.0f) : QVector4D(0.55f, 0.78f, 0.92f, 1.0f);
     const QVector4D symmetry(0.35f, 0.92f, 0.82f, 1.0f);
     const auto *analysis = sketchMode_ && activeSketchObject() ? &sketchAnalysis() : nullptr;
-    const QVector4D defined(0.94f, 0.96f, 1.0f, 1.0f);
+    const QVector4D defined = bgfxStrokes ? QVector4D(0.46f, 0.96f, 0.76f, 1.0f) : QVector4D(0.94f, 0.96f, 1.0f, 1.0f);
     for (int i = 0; i < sketches_.size(); ++i) {
         if (!isSketchDrawn(i)) continue;
         const auto &sketch = sketches_.at(i);

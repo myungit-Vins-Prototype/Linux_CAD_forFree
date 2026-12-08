@@ -22,8 +22,7 @@ void main()
         vec2 across = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 1e-12));
         float widthScale = a_texcoord0.y == 6.0 ? u_forgeStrokeScale.w : 1.0;
         gl_Position.xy += across * u_forgeStrokeScale.xy * (widthScale * gl_Position.w);
-        if (a_texcoord0.y == 5.0)
-            gl_Position.z -= u_forgeStrokeScale.z * gl_Position.w;
+        gl_Position.z -= u_forgeStrokeScale.z * gl_Position.w;
         v_normal = vec3_splat(0.0);
     }
 }

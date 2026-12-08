@@ -14,16 +14,23 @@ static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
     const bool hiddenEdges = view.hiddenEdgesVisible();
     const int displayMode = view.displayMode();
     DocumentState scene;
-    SketchObject sketch;
-    sketch.segments = {{{2, 4}, {8, 4}}, {{2, 0}, {8, 0}}};
-    scene.sketches = {sketch};
+    SketchObject behind, onFace, nearFace;
+    behind.segments = {{{2, 4}, {13, 4}}};
+    onFace.segments = {{{2, 0}, {8, 0}}};
+    onFace.customFrame = true;
+    onFace.frame.origin[2] = 4;
+    nearFace = onFace;
+    nearFace.segments = {{{2, 6}, {8, 6}}};
+    nearFace.frame.origin[2] = 3.995; // Simula un piccolo scarto locale della triangolazione.
+    scene.sketches = {behind, onFace, nearFace};
     ExtrusionObject box, spatial;
     box.feature = BodyFeature::Primitive;
     box.primitive.size[0] = box.primitive.size[1] = 10;
     box.primitive.size[2] = 4;
     spatial.feature = BodyFeature::SpatialSketch;
-    spatial.spatialSketch.entities = {{1, false, false, {{2, 7, 0}, {8, 7, 0}}, {}}};
-    spatial.spatialSketch.nextId = 2;
+    spatial.spatialSketch.entities = {{1, false, false, {{2, 7, 0}, {13, 7, 0}}, {}},
+                                     {2, false, false, {{2, 2, 5}, {8, 2, 5}}, {}}};
+    spatial.spatialSketch.nextId = 3;
     scene.extrusions = {box, spatial};
     view.loadDocument(scene);
     view.setReferencePlanesVisible(false);
@@ -67,14 +74,17 @@ static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
         view.setHiddenEdgesVisible(width == 6.0);
         const auto frame = view.grabFramebuffer();
         require(!frame.isNull(), "fotogramma bgfx per la verifica degli spessori");
-        const QColor edge(209, 232, 245), line(133, 209, 255), spatialLine(255, 176, 74);
+        const QColor edge(209, 232, 245), line(51, 214, 255), spatialLine(255, 176, 74);
         require(qAbs(countColor(frame, {5, 10, 4}, edge) - width) <= 1.0,
                 "il bordo usa lo spessore impostato in pixel logici");
-        for (float y : {0.0f, 4.0f})
-            require(qAbs(countColor(frame, {5, y, 0}, line) - (width + 1.0)) <= 1.0,
-                    "schizzo 2D più spesso e visibile sopra bordo e mesh");
-        require(qAbs(countColor(frame, {5, 7, 0}, spatialLine) - (width + 1.0)) <= 1.0,
-                "schizzo 3D più spesso e visibile sopra la mesh");
+        for (const QVector3D &point : {QVector3D(5, 0, 4), QVector3D(5, 6, 3.995f), QVector3D(11, 4, 0)})
+            require(qAbs(countColor(frame, point, line) - (width + 1.0)) <= 1.0,
+                    "schizzo 2D visibile sul bordo, vicino alla mesh e fuori dalla sagoma");
+        for (const QVector3D &point : {QVector3D(5, 2, 5), QVector3D(11, 7, 0)})
+            require(qAbs(countColor(frame, point, spatialLine) - (width + 1.0)) <= 1.0,
+                    "schizzo 3D visibile davanti alla mesh e fuori dalla sagoma");
+        require(countColor(frame, {5, 4, 0}, line) == 0.0 && countColor(frame, {5, 7, 0}, spatialLine) == 0.0,
+                "la mesh nasconde i tratti 2D e 3D realmente occlusi");
         require(countColor(frame, {5, 0, 4}, edge) == 0.0, "il bordo coincidente resta sotto lo schizzo");
     }
     view.loadDocument(original);

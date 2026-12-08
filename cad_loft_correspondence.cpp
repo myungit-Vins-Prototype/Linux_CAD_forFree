@@ -1,4 +1,5 @@
 #include "cad_loft_correspondence.h"
+#include "cad_curve_solver.h"
 #include "cad_datum.h"
 #include "cad_features.h"
 #include "cad_forge.h"
@@ -52,19 +53,34 @@ std::vector<LoftSection> resolveLoftSections(const ExtrusionObject &d, int owner
             if(!resolveGeometryRef(ref,owner,sketches,bodies,resolved,&error) || !resolved.hasPoint)fail(error);
             section.point=resolved.point;
             if(ref.kind==6){double height;forgeSketchFrame(sketches[ref.index],0.0,section.frame,height);}
-        } else if (ref.kind == 7 && ref.element.kind == -1) {
-            const auto &sketch = sketches[ref.index];
+        } else if (ref.kind == 7) {
+            const auto &sketch = sketches.at(ref.index);
             if (sketch.datumPlane >= owner)
                 fail(QStringLiteral("Una sezione sta su un piano successivo."));
-            const auto profile = buildProfile(forgeSketchSegments(sketch), sketchConnectionTolerance());
-            double height;
-            forgeSketchFrame(sketch, 0.0, section.frame, height);
-            if (profile.regions.size() == 1 && profile.regions.front().holes.empty() && profile.chains.empty())
-                section.loop = profile.regions.front().outer;
-            else if (profile.regions.empty() && profile.chains.size() == 1)
-                section.loop = profile.chains.front();
-            else
-                fail(QStringLiteral("Serve un solo contorno senza fori o una sola catena."));
+            // Anche una singola entità scelta mantiene il piano esatto dello schizzo.
+            section.frame = sketchAxes(sketch);
+            const int index = ref.element.element;
+            if (ref.element.kind == -1) {
+                const auto profile = buildProfile(forgeSketchSegments(sketch), sketchConnectionTolerance());
+                if (profile.regions.size() == 1 && profile.regions.front().holes.empty() && profile.chains.empty())
+                    section.loop = profile.regions.front().outer;
+                else if (profile.regions.empty() && profile.chains.size() == 1)
+                    section.loop = profile.chains.front();
+                else
+                    fail(QStringLiteral("Serve un solo contorno senza fori o una sola catena."));
+            } else if (ref.element.kind == 0 && index >= 0 && index < sketch.segments.size()) {
+                const auto &segment = sketch.segments.at(index);
+                const Vec2 start(segment.first.x(), segment.first.y());
+                const Vec2 end(segment.second.x(), segment.second.y());
+                const double length = distance(start, end);
+                if (length < 1e-12) fail(QStringLiteral("Segmento di lunghezza nulla."));
+                section.loop.segments.push_back({std::make_shared<Line<2>>(start, end - start), {0.0, length}});
+            } else if (ref.element.kind == 1 && index >= 0 && index < sketch.curves.size()) {
+                section.loop.segments = curveGeometry(sketch.curves.at(index));
+                if (section.loop.segments.empty()) fail(QStringLiteral("La curva della sezione non ha geometria."));
+            } else {
+                fail(QStringLiteral("L'entità di schizzo della sezione non esiste più."));
+            }
         } else {
             QString error;
             if (!geometryRefPath(ref, owner, sketches, bodies, section.path, &error))

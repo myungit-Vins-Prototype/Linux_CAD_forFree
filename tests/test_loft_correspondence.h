@@ -1,5 +1,93 @@
 // Incluso nella classe friend ViewportInteractionTest.
+static void loftGuideChainControls() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+    DocumentState document;
+    for (double z : {0.0, 10.0}) {
+        SketchObject profile;
+        profile.customFrame = true;
+        profile.frame.origin[2] = z;
+        profile.segments = {{{0, 0}, {10, 0}}};
+        document.sketches.append(profile);
+    }
+    SketchObject guide;
+    guide.name = QStringLiteral("Guida con un tratto scollegato");
+    guide.plane = 1;
+    guide.segments = {{{0, 0}, {0, 5}}, {{5, 4}, {5, 6}}};
+    CurveObject curve;
+    curve.tool = DrawingTool::Spline;
+    curve.controlPoints = {{0, 5}, {0, 10}};
+    recalculateCurve(curve);
+    guide.curves = {curve};
+    document.sketches.append(guide);
+
+    QMainWindow window;
+    CadViewport view(&window);
+    window.setCentralWidget(&view);
+    window.resize(900, 650);
+    view.resize(900, 650);
+    view.loadDocument(document);
+    view.setViewNormal(1);
+    view.fitAll();
+    ExtrusionObject initial;
+    initial.feature = BodyFeature::Loft;
+    initial.loftSketches = {0, 1};
+    initial.loftSurface = true;
+    std::exception_ptr failure;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = window.findChild<QDialog *>("loftDialog");
+        try {
+            require(dialog, "pannello Loft aperto per scegliere i tratti");
+            auto *pick = dialog->findChild<QPushButton *>("loftPickGuideChain");
+            auto *add = dialog->findChild<QPushButton *>("loftAddGuideChain");
+            auto *guides = dialog->findChild<QListWidget *>("loftGuides");
+            require(pick && add && guides && !add->isEnabled(), "controlli della guida composta disponibili");
+            const auto click = [&](const Vec3 &point) {
+                const QPoint pixel = view.projectWorldPoint(QVector3D(float(point.x()), float(point.y()), float(point.z()))).toPoint();
+                for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                    QMouseEvent event(type, pixel, view.mapToGlobal(pixel), Qt::LeftButton,
+                                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(&view, &event);
+                }
+            };
+            const int count = guides->count();
+            pick->click();
+            click({0, 0, 2.5});
+            require(view.refMarks_.size() == 1 && !add->isEnabled(), "il primo tratto rimane nella selezione in corso");
+            click({5, 0, 5});
+            require(view.refMarks_.size() == 2 && add->isEnabled(), "distinti i due tratti selezionati");
+            add->click();
+            require(guides->count() == count && view.referencePicking(), "una catena scollegata resta modificabile e non diventa una guida");
+            click({5, 0, 5});
+            click({0, 0, 7.5});
+            add->click();
+            require(guides->count() == count + 1 && !view.referencePicking() && view.refMarks_.isEmpty(),
+                    "segmento e spline adiacenti formano una sola guida");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            if (dialog->isVisible()) dialog->reject();
+        } catch (...) {
+            failure = std::current_exception();
+            if (dialog) dialog->reject();
+        }
+    });
+    const auto accepted = loftDialog(&window, &view, QStringLiteral("Loft con guida composta"), -1, initial,
+        [&](const ExtrusionObject &definition) { return view.createBody(definition); });
+    if (failure) std::rethrow_exception(failure);
+    require(accepted && view.extrusions().size() == 1, "Loft creato con la guida composta");
+    const auto &loft = view.extrusions().front();
+    const SketchPathRef expected{2, {0}, {0}};
+    require(loft.loftGuides.isEmpty() && loft.loftEdgeGuides.isEmpty()
+            && loft.loftGuidePaths == QVector<SketchPathRef>{expected}
+            && loft.forgeBody && checkBody(*loft.forgeBody).empty(), "un solo riferimento associativo e geometria valida");
+    QByteArray bytes;
+    DocumentState decoded;
+    require(encodeDocument(view.documentState(), bytes, false).isEmpty()
+            && decodeDocument(bytes, decoded).isEmpty()
+            && decoded.extrusions.front().loftGuidePaths == QVector<SketchPathRef>{expected},
+            "il documento conserva la guida composta");
+}
 static void loftCorrespondenceControls(bool native = false) {
+    loftGuideChainControls();
     using namespace ForgeCad; using namespace ForgeCad::Kernel;
     const auto check=[](bool ok,const char *text){if(!ok)throw std::runtime_error(text);};
     DocumentState doc;

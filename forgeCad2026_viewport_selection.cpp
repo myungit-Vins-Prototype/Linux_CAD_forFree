@@ -1496,23 +1496,24 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                 }
                 consider(point, r);
             }
-        if (spatialBridgePicking_) {
-            for (int i = 0; i < owner && i < extrusions_.size(); ++i) {
-                const auto &body = extrusions_[i];
-                if (body.feature != BodyFeature::SpatialSketch || !isBodyDrawn(i) || !body.curve) continue;
-                for (const auto &entity : body.spatialSketch.entities) {
-                    for (int n = 1; n + 1 < entity.points.size(); ++n) {
-                        const auto &p = entity.points[n];
-                        GeometryRef candidate;
-                        candidate.kind = 10;
-                        candidate.index = i;
-                        candidate.featureId = body.featureId;
-                        candidate.element.element = n;
-                        candidate.point = {p.x, p.y, p.z};
-                        candidate.point.geometry = ForgeCad::kSpatialCurveReference;
-                        candidate.point.subshape = entity.id;
-                        consider(QVector3D(float(p.x), float(p.y), float(p.z)), candidate);
-                    }
+        for (int i = 0; i < owner && i < extrusions_.size(); ++i) {
+            const auto &body = extrusions_.at(i);
+            if (body.feature != BodyFeature::SpatialSketch || !isBodyDrawn(i) || !body.curve) continue;
+            for (const auto &entity : body.spatialSketch.entities) {
+                if (entity.bridge || (!entity.spline && !spatialBridgePicking_)) continue;
+                // La curva chiusa termina sul primo nodo, quindi anche l'ultimo è interno.
+                const auto end = entity.points.size() - (entity.closed ? 0 : 1);
+                for (int n = 1; n < end; ++n) {
+                    const auto &point = entity.points.at(n);
+                    GeometryRef candidate;
+                    candidate.kind = 10;
+                    candidate.index = i;
+                    candidate.featureId = body.featureId;
+                    candidate.element.element = n;
+                    candidate.point = {point.x, point.y, point.z};
+                    candidate.point.geometry = ForgeCad::kSpatialCurveReference;
+                    candidate.point.subshape = entity.id;
+                    consider(QVector3D(float(point.x), float(point.y), float(point.z)), candidate);
                 }
             }
         }
