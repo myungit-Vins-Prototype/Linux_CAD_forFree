@@ -149,6 +149,7 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
     const double steps[2] = {0.1 * tolerance / std::max(norm(d[Surface::derivativeIndex(1, 0, 1)]), 1e-300),
                              0.1 * tolerance / std::max(norm(d[Surface::derivativeIndex(0, 1, 1)]), 1e-300)};
     const double faceSign = face.sense ? 1.0 : -1.0;
+    const bool planarTrim = surface.type() == SurfaceType::Plane;
 
     // Semiretta lungo la coordinata `along` (1: verticale, v varia; 0:
     // orizzontale) dal punto (spostato di poco nell'altra coordinata se passa
@@ -163,6 +164,7 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
         const double period = periods[across], periodAlong = periods[along];
         double above = 1e300, below = -1e300;
         int aboveOrientation = 0, belowOrientation = 0;
+        bool insidePlanarTrim = false;
         Vec2 normal;
         normal[across] = 1.0;
         for (FinId f : fins) {
@@ -218,9 +220,16 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
                         spline->evaluateLeft(t, 1, left);
                         if (!(direction * left[1][across] > 1e-9 * norm(left[1]))) return -2;
                     }
+                    const double value = p[0][along];
+                    if (planarTrim) {
+                        // Nel piano il ritaglio è limitato. Mantieni entrambi gli
+                        // attraversamenti quando due bordi tangenti si arrotondano
+                        // alla stessa quota dopo lo spostamento della semiretta.
+                        if (value > position) insidePlanarTrim = !insidePlanarTrim;
+                        continue;
+                    }
                     // +1: il dominio sta dalla parte delle quote maggiori lungo la semiretta.
                     const int orientation = direction * (fin.sense ? 1 : -1) * int(faceSign) * (along == 1 ? 1 : -1);
-                    const double value = p[0][along];
                     if (periodAlong > 0.0) {
                         double up = value + periodAlong * std::ceil((position - value) / periodAlong);
                         if (up <= position) up += periodAlong;
@@ -242,6 +251,7 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
                 }
             }
         }
+        if (planarTrim) return insidePlanarTrim ? 1 : 0;
         // Cammini lungo i poli: tratti a v costante, solo per la semiretta verticale.
         if (along == 1)
             for (const LoopPoleWalk &walk : walks) {

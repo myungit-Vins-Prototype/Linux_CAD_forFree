@@ -3,6 +3,9 @@
 #include "fk_classify_uv.h"
 #include "fk_body_check.h"
 #include "fk_primitives.h"
+#include "fk_boolean.h"
+#include "fk_pcurve.h"
+#include "fk_sheet.h"
 #include <limits>
 using namespace ForgeCad::Kernel;
 namespace {
@@ -66,5 +69,47 @@ FK_TEST(ParameterClassificationPreservesPeriodicWraps) {
             FK_CHECK(classifier.classify({.4+turn*kTwoPi,4+2e-8})==PointLocation::Boundary);
             FK_CHECK(classifier.classify({.4+turn*kTwoPi,4+4e-7})==PointLocation::Outside);
         }
+    }
+}
+
+FK_TEST(PlanarTrimTangentVertexDoesNotExtendSection) {
+    constexpr double radius = 24;
+    constexpr double tolerance = 1e-6;
+    const auto plane = std::make_shared<Plane>(Frame3());
+    const auto arc = std::make_shared<Circle<3>>(Vec3(0, radius, 0), Vec3(-1, 0, 0), Vec3(0, -1, 0), radius);
+    const Interval arcRange{std::acos(10. / radius), kPi / 2};
+    const Vec3 left{-10, 0, 0}, tangent{}, upper = arc->point(arcRange.lo);
+    const std::vector<Body::BuildEdge> edges{
+        {0, 1, std::make_shared<Line<3>>(left, tangent - left), {0, 10}},
+        {2, 1, arc, arcRange},
+        {0, 2, std::make_shared<Line<3>>(left, Vec3(0, 1, 0)), {0, upper.y()}}
+    };
+    Body::BuildFace planar;
+    planar.surface = plane;
+    planar.loops.push_back({});
+    for (int i = 0; i < int(edges.size()); ++i) {
+        const auto &edge = edges[i];
+        planar.loops.front().push_back({i, i == 0, exactPCurve(*plane, edge.curve, edge.range, tolerance)});
+    }
+    const Body body = Body::buildSheet({left, tangent, upper}, edges, {planar});
+    FK_CHECK(checkBody(body).empty());
+    const auto face = body.faces().front();
+    const FaceClassifier points(body, face, tolerance);
+    const FaceParameterClassifier parameters(body, face, tolerance);
+    FK_CHECK(classifyPointOnFace(body, face, {0, 1, 0}, tolerance) == PointLocation::Outside);
+    FK_CHECK(points.classify({0, 1, 0}) == PointLocation::Outside);
+    FK_CHECK(parameters.classify({0, 1}) == PointLocation::Outside);
+    FK_CHECK(parameters.classify({0, 0}) == PointLocation::Boundary);
+    FK_CHECK(parameters.classify({-5, .25}) == PointLocation::Inside);
+
+    const auto cutter = [](double x) { return makePlaneSheet(Frame3({x, 0, 0}, {1, 0, 0}, {0, 1, 0}), 30); };
+    BooleanOptions options;
+    options.tolerance = tolerance;
+    FK_CHECK(bodySectionCurvesWithOrigins(cutter(0), body, options).empty());
+    const auto cut = bodySectionCurvesWithOrigins(cutter(-5), body, options);
+    FK_CHECK(cut.size() == 1);
+    if (cut.size() == 1) {
+        FK_CHECK(cut.front().secondFace == face);
+        FK_CHECK_NEAR(cut.front().range.length(), radius - std::sqrt(radius * radius - 25), tolerance);
     }
 }
