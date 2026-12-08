@@ -1,5 +1,6 @@
 #include "cad_drawing_template_editor.h"
 #include "cad_drawing_editor.h"
+#include "cad_drawing_options_dialog.h"
 #include "cad_drawing_page.h"
 #include "cad_drawing_template.h"
 #include "cad_icons.h"
@@ -13,7 +14,6 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFileDialog>
-#include <QFontComboBox>
 #include <QFormLayout>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
@@ -108,13 +109,13 @@ class TemplateEditor final : public QDialog {
     FrameHandle *handle_ = nullptr;
     QListWidget *items_;
     QLabel *status_ = nullptr;
+    QLabel *defaultStatus_;
+    QPushButton *loadDefault_, *removeDefault_;
     bool statusError_ = false;
-    QComboBox *format_, *orientation_, *alignment_, *field_, *arrow_;
-    QDoubleSpinBox *paperWidth_, *paperHeight_, *scale_, *x_, *y_, *w_, *h_, *height_, *line_, *dimensionHeight_,
-        *arrowLength_;
+    QComboBox *format_, *orientation_, *alignment_, *field_;
+    QDoubleSpinBox *paperWidth_, *paperHeight_, *scale_, *x_, *y_, *w_, *h_, *height_, *line_;
     QLineEdit *text_, *code_, *organization_, *author_, *date_;
     QCheckBox *bold_, *visible_, *preferred_;
-    QFontComboBox *font_;
     bool updating_ = false;
     QString path_;
     QByteArray checkpoint_;
@@ -230,6 +231,24 @@ class TemplateEditor final : public QDialog {
         select();
         refresh();
     }
+    void updateDefaultStatus() {
+        DrawingSheetTemplate saved;
+        bool found = false;
+        const auto error = loadDefaultDrawingTemplate(draft_.size, saved, found);
+        const auto paper = drawingPaperName(draft_.size);
+        const auto orientation = draft_.size.width() >= draft_.size.height() ? QStringLiteral("orizzontale")
+                                                                            : QStringLiteral("verticale");
+        const auto locale = defaultStatus_->locale();
+        const auto dimensions = QStringLiteral("%1 × %2 mm").arg(locale.toString(draft_.size.width()),
+                                                                 locale.toString(draft_.size.height()));
+        const auto description = !error.isEmpty() ? QStringLiteral("Predefinito illeggibile")
+                               : found           ? QStringLiteral("Template personalizzato salvato")
+                                                 : QStringLiteral("Standard ForgeCAD");
+        defaultStatus_->setText(QStringLiteral("%1 %2 (%3)\n%4").arg(paper, orientation, dimensions, description));
+        defaultStatus_->setToolTip(error);
+        loadDefault_->setEnabled(found);
+        removeDefault_->setEnabled(found || !error.isEmpty());
+    }
     void loadControls() {
         if (!draft_.titleBlock.customLayout) {
             draft_.titleBlock.customLayout = true;
@@ -250,12 +269,9 @@ class TemplateEditor final : public QDialog {
         organization_->setText(draft_.titleBlock.organization);
         author_->setText(draft_.titleBlock.author);
         date_->setText(draft_.titleBlock.date);
-        font_->setCurrentFont(drawingFont(draft_.style));
-        dimensionHeight_->setValue(draft_.style.dimensionHeight);
-        arrowLength_->setValue(draft_.style.arrowLength);
-        arrow_->setCurrentIndex(int(draft_.style.arrow));
         updating_ = false;
         scene_->setSceneRect(QRectF(QPointF(), draft_.size));
+        updateDefaultStatus();
         list();
         fit();
     }
@@ -386,6 +402,19 @@ class TemplateEditor final : public QDialog {
         paperWidth_ = spin(form, "Larghezza (mm):", "templatePaperWidth", 50, 2000, 420);
         paperHeight_ = spin(form, "Altezza (mm):", "templatePaperHeight", 50, 2000, 297);
         scale_ = spin(form, "Scala foglio:", "templateScale", .000001, 1000000, 1, 6);
+        auto *options = new QPushButton(commandIcon("drawingOptions"), QStringLiteral("Opzioni tavola 2D…"), this);
+        options->setObjectName("templateDrawingOptions");
+        form->addRow(options);
+        connect(options, &QPushButton::clicked, this, [this] {
+            showDrawingOptionsDialog(this, draft_.style, [this](const DrawingStyle &style) {
+                const auto error = validateDrawingStyle(style);
+                if (error.isEmpty()) {
+                    draft_.style = style;
+                    refresh();
+                }
+                return error;
+            });
+        });
         visible_ = new QCheckBox("Mostra cartiglio", this);
         form->addRow(visible_);
         const auto edit = [&](const QString &label, const char *name, int max) {
@@ -402,9 +431,13 @@ class TemplateEditor final : public QDialog {
         preferred_ = new QCheckBox("Usa questo formato per le nuove tavole", this);
         preferred_->setObjectName("templatePreferredFormat");
         form->addRow(preferred_);
+        defaultStatus_ = new QLabel(this);
+        defaultStatus_->setObjectName("templateDefaultStatus");
+        defaultStatus_->setWordWrap(true);
+        form->addRow(QStringLiteral("Template predefinito"), defaultStatus_);
         auto *defaults = new QHBoxLayout;
         form->addRow(defaults);
-        button(defaults, "Carica predefinito", "templateLoadDefault", [this] {
+        loadDefault_ = button(defaults, "Carica predefinito", "templateLoadDefault", [this] {
             DrawingSheetTemplate t;
             bool found;
             const auto e = loadDefaultDrawingTemplate(draft_.size, t, found);
@@ -430,16 +463,18 @@ class TemplateEditor final : public QDialog {
                 const auto e = saveDefaultDrawingTemplate(drawingTemplateOf(draft_), preferred_->isChecked());
                 if (e.isEmpty())
                     checkpoint();
+                updateDefaultStatus();
                 report(e, "Predefinito salvato per " + drawingPaperName(draft_.size) + " / " +
                               orientation_->currentText());
             }
         });
-        auto *removeDefault = new QPushButton("Rimuovi predefinito di questo formato", this);
-        removeDefault->setObjectName("templateRemoveDefault");
-        form->addRow(removeDefault);
-        connect(removeDefault, &QPushButton::clicked, this, [this] {
-            report(removeDefaultDrawingTemplate(draft_.size),
-                   "Predefinito rimosso; le tavole esistenti conservano il proprio cartiglio.");
+        removeDefault_ = new QPushButton(QStringLiteral("Rimuovi predefinito di questo formato"), this);
+        removeDefault_->setObjectName("templateRemoveDefault");
+        form->addRow(removeDefault_);
+        connect(removeDefault_, &QPushButton::clicked, this, [this] {
+            const auto error = removeDefaultDrawingTemplate(draft_.size);
+            updateDefaultStatus();
+            report(error, QStringLiteral("Predefinito rimosso per questo formato."));
         });
         auto *element = new QWidget(tabs);
         auto *ef = new QFormLayout(element);
@@ -466,17 +501,6 @@ class TemplateEditor final : public QDialog {
         alignment_ = new QComboBox(this);
         alignment_->addItems({"Sinistra", "Centro", "Destra"});
         ef->addRow("Allineamento:", alignment_);
-        auto *style = new QWidget(tabs);
-        auto *sf = new QFormLayout(style);
-        tabs->addTab(style, "Stile quote");
-        font_ = new QFontComboBox(this);
-        font_->setObjectName("templateFont");
-        sf->addRow("Carattere:", font_);
-        dimensionHeight_ = spin(sf, "Altezza quote (mm):", "templateDimensionHeight", .5, 20, 3);
-        arrowLength_ = spin(sf, "Lunghezza freccia (mm):", "templateArrowLength", .5, 20, 2);
-        arrow_ = new QComboBox(this);
-        arrow_->addItems({"Aperta", "Piena", "Chiusa", "Tratto"});
-        sf->addRow("Freccia:", arrow_);
         status_ = new QLabel(this);
         status_->setObjectName("templateStatus");
         status_->setWordWrap(true);
@@ -548,8 +572,12 @@ class TemplateEditor final : public QDialog {
         const auto page = [this] {
             if (updating_)
                 return;
-            preview_->resize();
-            draft_.size = {paperWidth_->value(), paperHeight_->value()};
+            const QSizeF size(paperWidth_->value(), paperHeight_->value());
+            if (size != draft_.size) {
+                preview_->resize();
+                draft_.size = size;
+                updateDefaultStatus();
+            }
             draft_.scale = scale_->value();
             draft_.titleBlock.visible = visible_->isChecked();
             draft_.titleBlock.code = code_->text();
@@ -587,19 +615,6 @@ class TemplateEditor final : public QDialog {
         };
         connect(format_, qOverload<int>(&QComboBox::currentIndexChanged), this, paper);
         connect(orientation_, qOverload<int>(&QComboBox::currentIndexChanged), this, paper);
-        const auto styles = [this] {
-            if (updating_)
-                return;
-            draft_.style.fontFamily = font_->currentFont().family();
-            draft_.style.dimensionHeight = dimensionHeight_->value();
-            draft_.style.arrowLength = arrowLength_->value();
-            draft_.style.arrow = DrawingArrowStyle(arrow_->currentIndex());
-            refresh();
-        };
-        connect(font_, &QFontComboBox::currentFontChanged, this, styles);
-        connect(dimensionHeight_, qOverload<double>(&QDoubleSpinBox::valueChanged), this, styles);
-        connect(arrowLength_, qOverload<double>(&QDoubleSpinBox::valueChanged), this, styles);
-        connect(arrow_, qOverload<int>(&QComboBox::currentIndexChanged), this, styles);
         split->setStretchFactor(0, 1);
         split->setStretchFactor(1, 0);
         loadControls();

@@ -5,8 +5,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
@@ -21,10 +23,12 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSet>
+#include <QTabWidget>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cmath>
+#include <exception>
 #include <iostream>
 #include <stdexcept>
 using namespace ForgeCad;
@@ -51,6 +55,24 @@ QByteArray bytes(const DrawingSheet &s) {
     QByteArray b;
     ok(encodeDrawingSheet(s, b));
     return b;
+}
+template <typename Check>
+void editTemplateOptions(QDialog &editor, Check check) {
+    std::exception_ptr failure;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = editor.findChild<QDialog *>("drawingOptionsDialog");
+        try {
+            require(dialog, "dialogo condiviso Opzioni tavola 2D nel template");
+            check(*dialog);
+        } catch (...) {
+            failure = std::current_exception();
+            if (dialog)
+                dialog->reject();
+        }
+    });
+    editor.findChild<QPushButton *>("templateDrawingOptions")->click();
+    if (failure)
+        std::rethrow_exception(failure);
 }
 void checks() {
     QTemporaryDir config;
@@ -158,6 +180,63 @@ void checks() {
             seen = true;
             auto *items = dialog->findChild<QListWidget *>("templateItems");
             require(items && items->count() > 20, "cartiglio modificabile");
+            auto *defaultStatus = dialog->findChild<QLabel *>("templateDefaultStatus");
+            auto *orientation = dialog->findChild<QComboBox *>("templatePaperOrientation");
+            auto *load = dialog->findChild<QPushButton *>("templateLoadDefault");
+            require(defaultStatus && orientation && load, "stato del predefinito disponibile");
+            require(defaultStatus->text().contains("A3 orizzontale") && defaultStatus->text().contains("Standard ForgeCAD")
+                    && !load->isEnabled(), "A3 orizzontale senza predefinito personalizzato");
+            orientation->setCurrentIndex(1);
+            require(defaultStatus->text().contains("A3 verticale") && defaultStatus->text().contains("personalizzato")
+                    && load->isEnabled(), "A3 verticale con predefinito distinto");
+            orientation->setCurrentIndex(0);
+
+            editTemplateOptions(*dialog, [&](QDialog &options) {
+                options.findChild<QDoubleSpinBox *>("drawingStyleArrowWidth")->setValue(8);
+                options.reject();
+            });
+            editTemplateOptions(*dialog, [&](QDialog &options) {
+                auto *tabs = options.findChild<QTabWidget *>("drawingOptionsTabs");
+                require(tabs && tabs->count() == 3, "Testi, Quote e frecce e Viste nel template");
+                auto *width = options.findChild<QDoubleSpinBox *>("drawingStyleArrowWidth");
+                require(std::abs(width->value() - appearance.style.arrowBaseWidth()) < 1e-8,
+                        "Annulla lascia lo stile della bozza intatto");
+                width->setValue(1.55);
+                options.findChild<QDoubleSpinBox *>("drawingStyleArrowLength")->setValue(2.75);
+                options.findChild<QComboBox *>("drawingStyleArrow")->setCurrentIndex(int(DrawingArrowStyle::Filled));
+                options.findChild<QDoubleSpinBox *>("drawingStyleExtensionGap")->setValue(.2);
+                options.findChild<QDoubleSpinBox *>("drawingStyleDimensionOffset")->setValue(8);
+                options.findChild<QComboBox *>("drawingStyleTextOrientation")->setCurrentIndex(int(DrawingTextOrientation::Aligned));
+                options.findChild<QComboBox *>("drawingStyleTextPosition")->setCurrentIndex(int(DrawingTextPosition::Above));
+                options.findChild<QDoubleSpinBox *>("drawingStyleTextGap")->setValue(1.25);
+                options.findChild<QDoubleSpinBox *>("drawingStyleTitleHeight")->setValue(3.75);
+                options.findChild<QDoubleSpinBox *>("drawingStyleTitleGap")->setValue(5.5);
+                options.findChild<QCheckBox *>("drawingStyleTitleSnaps")->setChecked(false);
+                tabs->setCurrentIndex(1);
+                const auto preview = qEnvironmentVariable("FORGECAD_TEMPLATE_OPTIONS_PREVIEW");
+                if (!preview.isEmpty())
+                    require(options.grab().save(preview), "anteprima opzioni nel template");
+                options.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            });
+            require(editor.sheet().style == appearance.style, "confermare le opzioni modifica solo la bozza");
+            dialog->findChild<QPushButton *>("templateSetDefault")->click();
+            require(defaultStatus->text().contains("personalizzato") && load->isEnabled(),
+                    "lo stato si aggiorna dopo il salvataggio del predefinito");
+            DrawingSheetTemplate saved;
+            bool available = false;
+            ok(loadDefaultDrawingTemplate({420, 297}, saved, available));
+            require(available && saved.style.arrow == DrawingArrowStyle::Filled && saved.style.arrowLength == 2.75
+                    && saved.style.arrowWidth == 1.55 && saved.style.extensionGap == .2
+                    && saved.style.dimensionOffset == 8 && saved.style.dimensionTextGap == 1.25
+                    && saved.style.dimensionTextOrientation == DrawingTextOrientation::Aligned
+                    && saved.style.dimensionTextPosition == DrawingTextPosition::Above
+                    && saved.style.viewTitleHeight == 3.75 && saved.style.titleGap == 5.5 && !saved.style.titleSnaps,
+                    "il predefinito salva tutte le opzioni di quote e viste");
+            dialog->findChild<QPushButton *>("templateRemoveDefault")->click();
+            require(defaultStatus->text().contains("Standard ForgeCAD") && !load->isEnabled(),
+                    "lo stato torna allo standard dopo la rimozione");
+            ok(loadDefaultDrawingTemplate({297, 420}, def, found));
+            require(found && def.titleBlock.organization == "Verticale", "l'altro orientamento conserva il predefinito");
             dialog->findChild<QLineEdit *>("templateOrganization")->setText("Editor prova");
             dialog->findChild<QAction *>("templateAddText")->trigger();
             dialog->findChild<QLineEdit *>("templateItemText")->setText("NOTA {formato}");
@@ -211,6 +290,8 @@ void checks() {
     require(editor.sheet().titleBlock.organization == "Editor prova" &&
                 editor.sheet().titleBlock.items.back().text == "NOTA {formato}",
             "UI applica testi e campi");
+    require(editor.sheet().style.arrowWidth == 1.55 && editor.sheet().style.titleGap == 5.5,
+            "Applica al foglio usa anche lo stile completo della bozza");
     DrawingPdfReport report;
     ok(editor.exportPdf(config.path() + "/template.pdf", report));
     require(QFileInfo(config.path() + "/template.pdf").size() > 1000, "PDF con template incorporato");

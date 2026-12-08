@@ -469,6 +469,7 @@ add_executable(forgecad
     cad_drawing_derived.cpp
     cad_drawing_editor.h
     cad_drawing_editor.cpp
+    cad_drawing_options_dialog.cpp
     cad_drawing_preparation.cpp
     cad_drawing_local_section_display.cpp
     cad_drawing_local_section_tool.cpp
@@ -1187,6 +1188,7 @@ add_library(forgecad_drawing_test_support STATIC
     cad_icons.cpp
     forgeCad2026_zoom.cpp
     cad_drawing_editor.cpp
+    cad_drawing_options_dialog.cpp
     cad_drawing_preparation.cpp
     cad_drawing_local_section_display.cpp
     cad_drawing_local_section_tool.cpp
