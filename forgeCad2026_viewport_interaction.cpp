@@ -890,6 +890,18 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             FaceHit face;
             const bool onFace = hit.kind == SceneObjectKind::Extrusion && !datum && pickBodyFace(hit.index, event->pos(), face);
             const int feature = hit.kind != SceneObjectKind::Extrusion ? -1 : onFace ? faceOwnerFeature(hit.index, event->pos(), face) : hit.index;
+            // Il menu e il comando Schizzo sulla faccia selezionata devono
+            // riferirsi alla stessa faccia, anche dopo aver chiuso il menu.
+            if (onFace && !edgePicking_) {
+                selectedObjects_.clear();
+                selection_ = hit;
+                selectedFace_ = {hit.index, face};
+                selectedFeature_ = feature;
+                setFeatureHighlights({feature});
+                showStatus(QStringLiteral("%1: B%2:F%3%4").arg(extrusions_.at(hit.index).name).arg(hit.index)
+                               .arg(face.face).arg(face.planar ? QStringLiteral(" piana") : QString()));
+                update();
+            }
             if (feature >= 0 && selectionCallback_) selectionCallback_({SceneObjectKind::Extrusion, feature, -1});
             QAction *editSketch = hit.kind == SceneObjectKind::Sketch
                 ? menu.addAction(QStringLiteral("Modifica schizzo")) : nullptr;

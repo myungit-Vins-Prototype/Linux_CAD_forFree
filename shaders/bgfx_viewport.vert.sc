@@ -4,6 +4,7 @@ $output v_color, v_normal, v_position, v_clip
 #include <bgfx_shader.sh>
 
 uniform vec4 u_forgeClip;
+uniform vec4 u_forgeStrokeScale;
 
 void main()
 {
@@ -14,4 +15,15 @@ void main()
     v_normal = mul(u_view, vec4(a_normal, 0.0)).xyz;
     v_position = mul(u_view, world).xyz;
     v_clip = vec2(clipped > 0.0 ? dot(u_forgeClip, world) : 1.0, a_texcoord0.y);
+    // Material::FaceEdge e Material::SketchStroke. Un semispessore per lato.
+    if (a_texcoord0.y == 5.0 || a_texcoord0.y == 6.0)
+    {
+        vec2 direction = mul(u_viewProj, vec4(a_normal, 0.0)).xy / u_forgeStrokeScale.xy;
+        vec2 across = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 1e-12));
+        float widthScale = a_texcoord0.y == 6.0 ? u_forgeStrokeScale.w : 1.0;
+        gl_Position.xy += across * u_forgeStrokeScale.xy * (widthScale * gl_Position.w);
+        if (a_texcoord0.y == 5.0)
+            gl_Position.z -= u_forgeStrokeScale.z * gl_Position.w;
+        v_normal = vec3_splat(0.0);
+    }
 }

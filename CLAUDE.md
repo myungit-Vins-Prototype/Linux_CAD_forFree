@@ -1,17 +1,16 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**07/12/2026**.
+**08/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
 ## Regole permanenti e decisioni
 
 - **17/11: utente autorizza commit/push delle modifiche accumulate, poi proseguire la review.**
-- Italiano, nessun `codex` nei nomi dei branch. Sviluppo solo su `main`. 26/11 integrati 9 commit fino a `7de866c`.
+- Italiano, nessun `codex` nei nomi dei branch. Sviluppo solo su `main`. 26/11 integrati 9 commit a `7de866c`.
   `solver-mesh-gpu` archiviato il 30/10. CUDA/Metal opzionali.
-- Aggiornare a traguardi e risposta. Preservare prove, limiti e altre chat.
-- **~200 righe, ≤16 KiB e ≤10 interventi**. Dettagli in `docs/`.
-- Correzioni generali del kernel; niente regole per singoli CAD/spigoli.
+- Aggiornare a traguardi/risposta; conservare prove, limiti e altre chat. **~200 righe, ≤16KiB e ≤10 interventi**. Dettagli in `docs/`.
+- Kernel generale, senza eccezioni per singoli CAD/spigoli.
 - **Geometria esatta** in `double`: curve analitiche/NURBS e solidi B-rep. Mesh, campioni, pixel, `float` e `QVector3D`
   solo per display e selezione. No booleane/CSG, misure o volumi su mesh.
 - Kernel di produzione unico in `kernel/`, `ForgeCad::Kernel`, C++17 senza Qt/OCCT, anche per STEP/IGES. OpenCASCADE
@@ -19,17 +18,16 @@
 - Tolleranze: seguire [politica unica](docs/tolerance-policy.md), `kernel/fk_precision.h` e `cad_kernel.h`. Distinguere
   risoluzione, connessione, fit e budget locali; non aumentare tolleranze o indebolire test per nascondere errori.
   La genealogia e i riferimenti topologici devono restare espliciti: non riassociare automaticamente per sola vicinanza.
-- Conservare compatibilità dei documenti e valori delle enum persistite. Codice nuovo in moduli mirati `cad_*`/`kernel/fk_*`,
-  evitando di ingrandire i coordinatori. Stile Qt, membri con `_`, quattro spazi e graffa sulla stessa riga.
-- Prove su copie. Preservare originali e processi utente. Indicare la build.
+- Preservare file ed enum persistite. Moduli mirati `cad_*`/`kernel/fk_*`; evitare di ingrandire i coordinatori. Stile Qt, membri con `_`, 4 spazi, graffa in riga.
+- Prove su copie; preservare originali/processi, indicare build.
 
 ## Stato implementato
 
-CAD 2D/3D Qt6. bgfx Metal/Vulkan NVIDIA, ripiego GL 3.3. MacOsCad, overlay, Simmetria, 2550 mesh 1,63 GiB e P95 61/101 ms. [Prove](docs/viewport-performance.md).
+Qt6 2D/3D, bgfx Metal/Vulkan NVIDIA, ripiego GL3.3. MacOsCad/overlay/Simmetria, 2550 mesh 1,63 GiB, P95 61/101 ms. [Prove](docs/viewport-performance.md).
 
 | Area | Moduli e comportamento attuale |
 | --- | --- |
-| Interfaccia | `forgeCad2026_gui*`, `dialogs*`, `storyboard*`: pannelli compatti, stile conservato, Vincoli autonomo. Vulkan: depth/stencil risolve crash NVIDIA. Quadro 8×: resize/conferma Estrusione e Rivoluzione OK. D3D11: 2 CTest Wine/DXVK, 3D/schizzo Windows OK (utente). [Prove](docs/viewport-performance.md). |
+| Interfaccia | `forgeCad2026_gui*`, `dialogs*`, `storyboard*`: pannelli compatti, stile conservato, Vincoli autonomo. VK depth/stencil risolve crash NVIDIA. Quadro8× resize/conferma Estrusione/Rivoluzione OK. D3D11 2CT Wine/DXVK, 3D/schizzo Windows OK (utente). [Prove](docs/viewport-performance.md). |
 | Vista e anteprime | `forgeCad2026_viewport*`, `cad_display_cache*`: camera, picking, rendering e passate separati; anteprime asincrone cancellabili e riuso del B-rep pronto alla conferma. Cache CPU/GL con rilascio. GPU mirata. Sezione 3D: anelli, angolo modificabile, snap Shift (3 CTest e Wayland). |
 | Schizzi e vincoli | `cad_types.h`, `cad_constraints*`, `cad_sketch_refs*`, `cad_expression*`: 2D/3D, cerchio3/asole/punti, polilinee, solver. Prima quota lineare: omotetia locale su tracce di piano, cache fisse, inquadratura/Undo. Trapezio 1,74→50 e 6 CTest OK. Snap univoci a piani/assi/bordi/curve, cache nascoste, conversioni conservate, costruzione opzionale fuori modifica. Priorità quote alle entità locali visibili. |
 | Solidi e superfici | `cad_forge*`, `kernel/fk_*`: primitive, estrusione (anche fino al prossimo corpo), rivoluzione, sweep/loft, booleane, sformo, svuotamento/spessore, filettatura, cucitura, taglio/estensione, reti U/V e poli NURBS. Estendi apre il pannello prima della scelta dei bordi. Raccordi costanti, conici, variabili e tra facce; percorsi tangenti con leggi indipendenti e maniglie R. |
@@ -52,14 +50,10 @@ ctest --test-dir forgecad-release --output-on-failure
 
 - `FORGECAD_BUILD_OCCT_TESTS=OFF`: niente confronti OCCT/`forgekernel_tests`; restano i test indipendenti.
   Senza OCCT i confronti sono saltati con avviso. `FORGECAD_ENABLE_CUDA=OFF`: build CPU; altre opzioni in CMake/README.
-- **17/11, richiesta utente:** test mirati all’area modificata; ripetere UI solo per modifiche UI, dipendenze coinvolte
-  o regressioni concrete, non sistematicamente durante il lavoro kernel. Qt offscreen non certifica OpenGL.
-  Annotare piattaforma e provenienza.
-- 17/11, memoria: compilazioni/analisi seriali; ripulire solo ELF/archive ricreabili degli staging `/tmp` conclusi;
-  conservare sorgenti, CAD, log e prove.
-- App Linux `forgecad-release/forgecad`, Release CUDA da `e7b7948` e correzioni locali.
-  Sonda RTX3000 Wayland/bgfx Vulkan OK su `e7b7948`. EGL Wayland/Mesa OK 21/11. Backup/cache Python esclusi.
-- Mappa: regole in `AGENTS.md`, [procedura](docs/architecture/README.md).
+- **17/11:** test mirati. Ripetere UI per modifiche UI, dipendenze coinvolte o regressioni concrete. Qt offscreen non certifica GL. Annotare piattaforma/provenienza.
+- 17/11: compilazioni/analisi seriali; staging `/tmp` conclusi: ripulire solo ELF/archive ricreabili, conservare sorgenti/CAD/log/prove.
+- Release `forgecad-release/forgecad`, CUDA da `e7b7948` + fix. RTX3000 Wayland/VK su `e7b7948`, Wayland/EGL Mesa 21/11 OK. Esclusi backup/cache Python.
+- Mappa: `AGENTS.md`, [procedura](docs/architecture/README.md).
 - [roadmap](docs/roadmap.md), [schizzi](docs/sketch-tools.md),
   [storia](docs/storyboard-history.md), [tavole/revisioni](docs/drawing-revisions-study.md),
   [prestazioni](docs/viewport-performance.md), [review](docs/code-review-2026-11-15.md).
@@ -96,8 +90,10 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Ultimi interventi — esiti consolidati
 
-6/12 Raccordo/Smusso faccia+preselez., 5CT. Estratte sopra schizzi GL/bgfx, Taglia multit.84, Loft S·C/snap/area trasp./freccia, 8CT Wayland/mappa.
-7/12 R88 bordi/BVH VK/EGL/M1 VK512~32s 35→23→1ms; R87 M1 OIDN76,3/77,7s zoom/IJKL, ibrido512 VK23,26→21,93s/M1 74,50→48,43s; R89 HDRI/PT48 VK/EGL, FBO/rientro CAD; R90 luci/drag/PRT/raster/PT/ibrido VK/EGL/mappa, collettore86 OIDN512 OK. Materiali Corpi+pick VK/EGL, icone/storia OK.
+08/12 Senza nome.prt: R12 Y±24→±12, rifilo/cache22, 30 kernel/cache/mappa OK. E20 R1,5 valenza5: chiusura tangente piano-toro in fk_blend_surface. Release/45 kernel/mappa, ±propagazione e ±cache OK. SHA identici.
+
+6/12 Raccordo/Smusso faccia+preselez., 5CT. 8/12 Schizzo F0: destro aggiorna selezione già ferma su F32. Release/copia PRT/2 prove UI/mappa OK. Estratte sopra schizzi GL/bgfx, Taglia multit.84, Loft S·C/snap/area trasp./freccia, 8CT Wayland/mappa.
+7/12 R88 bordi/BVH VK/EGL/M1 VK512~32s 35→23→1ms; R87 M1 OIDN76,3/77,7s zoom/IJKL, ibrido512 VK23,26→21,93s/M1 74,50→48,43s; R89 HDRI/PT48 VK/EGL, FBO/rientro CAD; R90 luci/drag/PRT/raster/PT/ibrido VK/EGL/mappa, collettore86 OIDN512 OK. Corpi/pick VK/EGL+icone/storia. Offset VK (3VK/2GL), bordi bgfx 1–6px, schizzi 2D/3D +1 sopra. VK/EGL/mappa.
 
 1/12 c2f6257 QRhi ARGB,selez.,ribbon/6 analisi GL/VK,U/V. Loft42%,U/V8 a riuso (11/13).
 Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori paint; sezione GL/VK OK.
@@ -106,8 +102,8 @@ GL baseline. 4/12 Inspector GL/QRhi: 966f/0upload-tess, diretto2550 stop, mappa.
 [Avvio e limiti](README.it.md#renderer-del-viewport).
 5/12 Sol: K10.6/Vincoli/Taglia/Ellisse 9CT; CI `e7b7948` OK. Taglio22→4; review+20/10CT/mappa. Punti/fianchi83,16CT/mappa; +20,25CT/pick/mappa. +20 Ponte/nodi3D,appoggi legacy,K10.6 quartili/grado,16CT/mappa PASS.
 29/11 Ciotola da foto: loft 24 nervature, 1 solido senza cache.
-21/11 [Errori viewport](docs/diagnostica-errori-viewport.md): fuori campo, frecce e antialias; Wayland 100/150%, 4 test OK.
-21/11 [Superfici_Riv_Tut](docs/review-superfici-riv-tut-2026-11-21.md). R15 2–4 mm: Spessore 108 facce/0 liberi, Offset cucito 36/20. Copia 2,5 mm riaperta. 11 test kernel. Offset16 e quadratura verificati.
+21/11 [Viewport](docs/diagnostica-errori-viewport.md): clipping/frecce/AA, Wayland100/150%, 4CT OK.
+21/11 [Superfici_Riv_Tut](docs/review-superfici-riv-tut-2026-11-21.md): R15 2–4mm, Spessore108/0 liberi, Offset cucito36/20, copia2,5mm riaperta. 11 test kernel, Offset16 e quadratura OK.
 21/11–1/12 [Review](docs/review-generale-2026-11-20.md) Rifilo/Cuci/F8/Cesto×6. [Stato](docs/review-punti-aperti-2026-11-17.md) Tavole53,K10.2 gr21/pelli, K10.4 fasi/rami, K10.5 168/Q12R/pelle/96/gr8/SAN. 33CTest/3audit. Taglia/Estendi16/16,Raccordi63/63,spline/6. K10.6 U3/V2–3,514,Y4CT/SAN;fori11,obl.6,raz.20/6CT/6SAN. Trim20+4;segno/subULP/Sturm49264;30C/15Q,8CT/14SAN. ×10 Q4/5,parz.,16385/rett.,8CT/17SAN. Q5/6/Möbius,4CT/24SAN;Q7-12×50/20C/S,piani12/pro6C/3×10/20N. CI2fix/494/CI. Estr.riuso/alias,16CT/13SAN/GL. RAM1024:Qt5,55MB;schede+0,52–0,56MB. UI:serie/tema/PDF9CT,estr6→4,assi2px,RSS1024. F31/35F,UV∞28CT/28SAN. K10.2 gr9. Nodi:7CT/3SAN/app. Unione 3–5, massa, R0,5, snap Alt.
 [TPMS/celle](docs/roadmap.md#celle-curve-perforate-su-solidi-b-rep) App4 5113f/7–8s. P1,819643/D0,22/L2/2anelli/prt. Toro360°, SLS/N/mm, Bool4225 15,63→9,83s. `c9e07a4`: app Release/25 kernel.
 17/11 CI 18d0adc→78d7268 Linux/macOS PASS. K10 numerico e carrier a quota affine, separabili/obliqui anche a rango incerto e istanziati: app/mappa/8CTest/36globali/26SAN PASS. [Prove](docs/review-k10-quota-zero-toro-2026-11-18.md).
@@ -129,8 +125,7 @@ Mapping nonPlane17/11: app/8CTest/40mirati+SAN/API+Fraction52/mappa PASS; cap in
 Flacone3 RAW2/2,schede/tema Wayland PASS;limiti nel rapporto.
 [Prove](docs/review-boolean-order-tabs-2026-11-17.md).
 
-Offset/Superfici17/11 posa/scala/aperto,cap invariati:app/21CT/483kernel/19SAN/Fraction/mappa.
-[Prove, costo e limiti](docs/review-k10-offset-pose-2026-11-17.md).
+Offset/Superfici17/11 posa/scala/aperto,cap invariati: app/21CT/483kernel/19SAN/Fraction/mappa. [Prove/limiti](docs/review-k10-offset-pose-2026-11-17.md).
 
 K10 carrier2/3 raz.17/11:app/16CT/483kernel/67SAN/Fraction18fin/avvio/mappa.
 [Prove](docs/review-k10-carrier-razionali-2026-11-17.md).
@@ -141,24 +136,23 @@ K10 nonISO: app/22CTest/55mirati+SAN/Fraction/mappa PASS. [Prove e limiti](docs/
 [Mitre](docs/review-k10-mitre-2026-11-16.md), [giunti](docs/review-k10-sheet-join-2026-11-16.md),
 [Mapping UV](docs/review-k10-mapping-uv-2026-11-16.md), [UI8](docs/review-theme-tabs-2026-11-16.md).
 
-16/11 K12 cavità R0,5 corretto, budget invariati; app/34CTest/8varianti/6regressioni/SAN/Wayland/Fraction PASS.
+16/11 K12 cavità R0,5 OK, stessi budget; app/34CT/8varianti/6regressioni/SAN/Wayland/Fraction OK.
 [Audit734fin campionato e stato storico](docs/review-blend-cavity-2026-11-16.md).
 
-K10 Helix/orfane e cucitura/PRE8: app/Wayland/SAN/Fraction/mappa PASS.
+K10 Helix/orfane, cucitura/PRE8: app/Wayland/SAN/Fraction/mappa OK.
 [Elica su faccia](docs/roadmap.md#elica-su-una-faccia-di-rivoluzione) F1 altezza 3/3, pannello app/4test/mappa.
 [Helix](docs/review-k10-helix-orphans-2026-11-16.md), [cucitura](docs/review-k10-sew-preview-2026-11-16.md).
 
 UV/PRE7: Plane e picker corretti e verificati; [prove e limiti](docs/review-k10-uv-preview-2026-11-16.md).
 
 Supporto.prt/K11: Corpo2/3 e tre corpi uniti, app/24CTest/38Boolean/78sanitizer PASS;
-output con UUID nuovo. Input prove SHA79887e91; originale successivo70e4ec5c non ricertificato.
+Output UUID nuovo, input SHA79887e91; originale70e4ec5c non ricertificato.
 [Dettagli e limiti](docs/supporto-booleana-2026-11-16.md).
 
-[PRE5/PRE6/UI2](docs/review-preview-unification-2026-11-16.md): 11 runner, app/24CTest/Wayland.
-[Ellisse per estremi](docs/ellisse-estremi-2026-11-16.md): 3 clic, 4 quote/vincoli, codec70; app/24CTest/SAN/Wayland/GL/mappa.
+[PRE5/PRE6/UI2](docs/review-preview-unification-2026-11-16.md): 11 runner, app/24CT/Wayland.
+[Ellisse per estremi](docs/ellisse-estremi-2026-11-16.md): 3 clic, 4 quote/vincoli, codec70; app/24CT/SAN/Wayland/GL/mappa.
 
-K2 in produzione:app/54kernel/8CTest/22sanitizer PASS; risorsefinite possono rifiutarecurvevalide.
-[Prove/limiti](docs/sweep-k2-completamento-2026-11-15.md).
+K2: app/54kernel/8CTest/22SAN OK, curve valide rifiutabili per risorse finite. [Prove/limiti](docs/sweep-k2-completamento-2026-11-15.md).
 
 15/11: K4/K5/K6,S1/S2,UI1–6,PRE1–3 corretti; app/74kernel/34CTest/mappa PASS.
 [Dettagli](docs/review-fix-next-2026-11-15.md).

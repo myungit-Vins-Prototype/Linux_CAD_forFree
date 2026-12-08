@@ -653,7 +653,7 @@ struct BlendEdge {
     ProfileRegion region;
     std::vector<Vec2> extent;  // punti che racchiudono la zona nella sezione
     double from = 0.0, to = 0.0;  // retta: tratto lungo l'asse dall'origine (il vertice iniziale)
-    std::vector<std::pair<Vec3, Vec3>> trims;  // retta: piani (punto, normale uscente) che limitano la zona agli estremi
+    std::vector<std::pair<Vec3, Vec3>> trims;  // piani (punto, normale uscente) che limitano la zona agli estremi
     double chamfer[2] = {0.0, 0.0};  // smusso: distanze sulle facce faces[0] e faces[1]
     double angleFrom = 0.0, angleTo = 0.0;  // arco: prolungamento (radianti) oltre l'inizio e la fine, poi tagliato dai trims
     // Estremi concavi: oltre il vertice lo spigolo proseguirebbe nel materiale
@@ -1142,6 +1142,44 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
             throw std::domain_error("blendEdges: il raccordo arriva su un altro contorno della faccia (per esempio un raccordo vicino) e i "
                                     "due andrebbero rifilati l'uno sull'altro: non ancora gestito. " + crossing);
         throw;
+    }
+}
+
+// Il raccordo concavo si allarga radialmente oltre il cilindro. Una
+// faccia piana tangente alla generatrice all'estremo limita il materiale
+// aggiunto anche se il giunto tra cilindro e piano è liscio.
+void trimCircularBlendAtTangentPlanes(const Body &body, BlendEdge &info, VertexId vertex,
+                                      const std::vector<FaceId> &rim, double normalTolerance) {
+    FaceId cylinder = info.faces[0], planarSupport = info.faces[1];
+    if (body.face(cylinder).surface->type() == SurfaceType::Plane) std::swap(cylinder, planarSupport);
+    const Face &side = body.face(cylinder);
+    if (!side.sense || side.surface->type() != SurfaceType::Cylinder
+        || body.face(planarSupport).surface->type() != SurfaceType::Plane) return;
+    const Vec3 point = body.vertex(vertex).point;
+    const Vec3 radial = normalized(point - info.origin);
+    for (FaceId id : rim) {
+        const Face &face = body.face(id);
+        const auto *plane = dynamic_cast<const Plane *>(face.surface.get());
+        if (!plane) continue;
+        const Vec3 normal = face.sense ? plane->frame().zDir() : -plane->frame().zDir();
+        if (dot(normal, radial) < 1.0 - normalTolerance
+            || dot(normal, outwardNormal(body, cylinder, point)) < 1.0 - normalTolerance) continue;
+
+        bool touchesCylinder = false;
+        for (LoopId loop : face.loops) for (FinId fin : body.loopFins(loop)) {
+            const EdgeId seam = body.fin(fin).edge;
+            if (body.edgeStart(seam) != vertex && body.edgeEnd(seam) != vertex) continue;
+            const FinId mate = body.otherFin(fin);
+            if (mate.valid() && body.finFace(mate) == cylinder
+                && body.edge(seam).curve->type() == CurveType::Line) {
+                touchesCylinder = true;
+                break;
+            }
+        }
+        if (touchesCylinder) {
+            const Vec3 onPlane = point - dot(point - plane->frame().origin(), normal) * normal;
+            info.trims.push_back({onPlane, normal});
+        }
     }
 }
 
@@ -1645,6 +1683,8 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
                 }
             }
             if (flush) {
+                if (!chamfer && !info.convex && !info.straight && info.chain < 0)
+                    trimCircularBlendAtTangentPlanes(body, info, v, others, normalTolerance);
                 const Vec3 outward = end == 0 ? -tangent : tangent;
                 const double extension = sides ? 0.0 : convexRimExtension(body, info, v, others, outward, size, tolerance);
                 if (end == 0) info.from -= extension;

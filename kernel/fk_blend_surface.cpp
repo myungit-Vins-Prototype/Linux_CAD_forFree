@@ -1384,6 +1384,7 @@ struct Piece {
     RowFit fit;
     std::shared_ptr<BSplineSurface> surface;
     double fitLo = 0.0, fitHi = 0.0;  // tratto della superficie (puo' andare oltre l'edge)
+    bool tangentTip = false;
     bool startOnA = false;            // SplitA: attraversamento sul primo supporto
     EdgeId startOnC;                  // il pezzo comincia dove il contatto attraversa c
     VertexId startVertex;             // il vertice del giunto (c vi si accorcia)
@@ -2080,7 +2081,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     };
     std::map<int, FaceEdit> edits;
     std::vector<std::pair<int, FaceEdit>> newFaces;
-    std::set<int> usedVertices, usedZeroVertices;
+    std::set<int> usedVertices, usedCollapsedVertices;
     bool approximateCross = false;
     std::set<const Surface *> guidedCaps;
     std::map<const Curve<3> *, CornerSideTrace> cornerSideTraces;
@@ -2621,6 +2622,45 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 throw std::domain_error("blendEdges: passaggi tangenti senza avanzamento lungo la guida");
         }
 
+        // All'estremo tangente di piano e toro le due superfici offset
+        // hanno lo stesso centro. La sezione collassa nel vertice con
+        // raggio costante, senza attraversare le altre facce del ventaglio.
+        std::array<bool, 2> tangentTips{};
+        if (!chain.closed && !chamfer && !profile) for (bool atStart : {true, false}) {
+            const ChainFin &cf = chain.fins[std::size_t(atStart ? 0 : n - 1)];
+            Piece &piece = atStart ? pieces.front() : pieces.back();
+            const auto a = body.face(piece.a).surface->type(), b = body.face(piece.b).surface->type();
+            if (!((a == SurfaceType::Plane && b == SurfaceType::Torus)
+                  || (a == SurfaceType::Torus && b == SurfaceType::Plane))) continue;
+            const double t = atStart ? cf.start : cf.end;
+            if ((atStart ? piece.from : piece.to) != t || piece.solver->zeroEndpoint(t)) continue;
+            const VertexId vertex = atStart ? body.finStart(cf.fin) : body.finEnd(cf.fin);
+            const Vec3 point = body.vertex(vertex).point;
+            const Vec3 normal = faceNormal(body, piece.a, point);
+            if (norm(normal - faceNormal(body, piece.b, point)) > angularResolution()) continue;
+
+            const double step = 0.001 * ((atStart ? piece.to : piece.from) - t);
+            const Section one = piece.blend->section(t + step), two = piece.blend->section(t + step / 2.0),
+                          three = piece.blend->section(t + step / 4.0);
+            Section limit = three;
+            limit.t = t;
+            limit.center = point + (convex ? -size : size) * normal;
+            limit.residual = limit.noise = 0.0;
+            for (int row = 0; row < 3; ++row) {
+                const HPoint estimate = (1.0 / 3.0) * (one.row[row] - 6.0 * two.row[row] + 8.0 * three.row[row]);
+                if (!(estimate.w > 0.0) || distance(estimate.p / estimate.w, point) > linearResolution())
+                    throw std::domain_error("blendEdges: limite della sezione tangente non risolto");
+                limit.row[row] = {point, 1.0};
+                limit.drow[row] = (1.0 / 3.0) * (one.drow[row] - 6.0 * two.drow[row] + 8.0 * three.drow[row]);
+            }
+            for (int i = 0; i < 4; ++i) {
+                limit.x[i] = (one.x[i] - 6.0 * two.x[i] + 8.0 * three.x[i]) / 3.0;
+                limit.dx[i] = (one.dx[i] - 6.0 * two.dx[i] + 8.0 * three.dx[i]) / 3.0;
+            }
+            piece.blend->seed(limit);
+            piece.tangentTip = tangentTips[atStart] = true;
+        }
+
         // Se il contatto supera un bordo terminale, passa al supporto
         // tangente adiacente prima della chiusura sullo stesso coperchio.
         // Il bordo consumato scompare; i due contatti terminali possono
@@ -2628,6 +2668,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         struct AdvancedEnd { EdgeId boundary; VertexId vertex; };
         std::map<std::pair<bool, bool>, AdvancedEnd> advancedEnds;
         if (!chain.closed && !chamfer) for (bool atStart : {true, false}) for (bool onA : {false, true}) {
+            if (tangentTips[atStart]) continue;
             const ChainFin &cf = chain.fins[std::size_t(atStart ? 0 : n-1)];
             const int index = atStart ? 0 : int(pieces.size())-1;
             Piece &piece = pieces[std::size_t(index)];
@@ -2721,6 +2762,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 piece.fitHi = std::min(piece.fitHi, range.hi);
                 piece.fit = piece.blend->fit({piece.fitLo, piece.fitHi});
             }
+            if (piece.tangentTip && piece.fit.error > linearResolution())
+                throw std::domain_error("blendEdges: fit del raccordo all'estremo tangente oltre la risoluzione");
             piece.surface = EdgeBlend::surface(piece.fit, chamfer);
         };
         // Indici dei pezzi attorno a un giunto (tra i pezzi p e p + 1).
@@ -2823,7 +2866,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             FaceId secondFace;
             EdgeId seam;
             int consumedSide = -1; // 0/1: il contatto ha consumato onA/onB fino alla quarta faccia
-            bool zero = false;
+            bool collapsed = false;
             bool free = false;    // i due bordi terminano sulla frontiera della lamina
             std::shared_ptr<const Plane> stopPlane; // Pezza di arresto su due cuciture complanari
             bool normal = false;  // E piana e normale allo spigolo: la sezione nel vertice
@@ -2842,8 +2885,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 const std::vector<EdgeId> at = edgesAtVertex(body, end.vertex);
                 Piece &terminal = pieces[std::size_t(end.piece)];
                 const double endParameter = atStart ? cf.start : cf.end;
-                end.zero = terminal.solver->zeroEndpoint(endParameter);
-                if (!end.zero && at.size() != 3 && at.size() != 4)
+                end.collapsed = terminal.solver->zeroEndpoint(endParameter) || tangentTips[atStart];
+                if (!end.collapsed && at.size() != 3 && at.size() != 4)
                     throw std::domain_error("blendEdges: estremo della catena con piu' di quattro spigoli (caso non gestito)");
                 const FinId finB = body.otherFin(cf.fin);
                 FinId onA = atStart ? body.fin(cf.fin).previous : body.fin(cf.fin).next;
@@ -2865,7 +2908,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 }
                 end.onA = body.fin(onA).edge;
                 end.onB = body.fin(onB).edge;
-                if (end.zero) {
+                if (end.collapsed) {
                     end.free = true; end.tA = end.tB = endParameter;
                     end.windowA = body.edge(end.onA).range;
                     end.windowB = body.edge(end.onB).range;
@@ -3164,7 +3207,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         // reali della faccia d'estremita': evita di scambiare quel limite
         // numerico per un raggio che non entra nella faccia.
         for (EndData &end : ends) {
-            if (end.normal || end.zero) continue;
+            if (end.normal || end.collapsed) continue;
             Piece &piece = pieces[std::size_t(end.piece)];
             const auto refine = [&](double v, EdgeId boundary, const Interval &window, double &parameter,
                                     Vec3 &point, bool &havePoint) {
@@ -3203,14 +3246,14 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             // Due catene non devono toccarsi (un vertice con tre spigoli scelti: pezza d'angolo, non gestita).
             std::set<int> own;
             for (const ChainFin &cf : chain.fins) own.insert({body.finStart(cf.fin).index, body.finEnd(cf.fin).index});
-            for (const auto &end : ends) if (end.zero) {
+            for (const auto &end : ends) if (end.collapsed) {
                 if (usedVertices.count(end.vertex.index))
-                    throw std::domain_error("blendEdges: raccordi a raggio positivo e zero nello stesso vertice");
+                    throw std::domain_error("blendEdges: raccordi con e senza sezione collassata nello stesso vertice");
                 own.erase(end.vertex.index);
-                usedZeroVertices.insert(end.vertex.index);
+                usedCollapsedVertices.insert(end.vertex.index);
             }
             for (int v : own)
-                if (usedZeroVertices.count(v) || !usedVertices.insert(v).second)
+                if (usedCollapsedVertices.count(v) || !usedVertices.insert(v).second)
                     throw std::domain_error("blendEdges: catene di raccordi che si toccano (pezze d'angolo tra facce curve non gestite)");
         }
 
@@ -3473,7 +3516,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         for (const EndData &end : ends) {
             Junction &junction = junctions[std::size_t(end.atStart ? 0 : pieceCount)];
             Piece &piece = pieces[std::size_t(end.piece)];
-            if (end.zero) {
+            if (end.collapsed) {
                 junction.pointA = junction.pointB = model.vertexIndex.at(end.vertex.index);
                 setEnd(aLo, aHi, end.piece, !end.atStart, end.tA);
                 setEnd(bLo, bHi, end.piece, !end.atStart, end.tB);

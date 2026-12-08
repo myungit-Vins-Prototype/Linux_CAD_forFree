@@ -3942,6 +3942,20 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     const QList<QAction *> modeActions = modeGroup->actions(), qualityActions = qualityGroup->actions();
     const QList<QAction *> lightingActions = {studio, soft, inspection};
     optionsMenu->addSeparator();
+    const QString faceEdgeWidthKey = QStringLiteral("view/faceEdgeWidth");
+    viewport->setFaceEdgeWidth(QSettings().value(faceEdgeWidthKey, CadViewport::kMinFaceEdgeWidth).toDouble());
+    auto *faceEdgeWidthAction = optionsMenu->addAction(QStringLiteral("Spessore dei bordi del modello..."));
+    faceEdgeWidthAction->setObjectName(QStringLiteral("faceEdgeWidthAction"));
+    connect(faceEdgeWidthAction, &QAction::triggered, this, [this, viewport, faceEdgeWidthKey] {
+        bool accepted = false;
+        const double width = ForgeCad::getDouble(this, QStringLiteral("Spessore dei bordi del modello"),
+            QStringLiteral("Spessore in pixel logici. Gli schizzi sono sempre 1 px più spessi."),
+            viewport->faceEdgeWidth(), CadViewport::kMinFaceEdgeWidth, CadViewport::kMaxFaceEdgeWidth, 1, &accepted, false);
+        if (!accepted) return;
+        QSettings().setValue(faceEdgeWidthKey, width);
+        for (auto *widget : QApplication::allWidgets())
+            if (auto *view = dynamic_cast<CadViewport *>(widget)) view->setFaceEdgeWidth(width);
+    });
     QAction *saveInterfaceAction = optionsMenu->addAction(QStringLiteral("Salva impostazioni dell'interfaccia"));
     QAction *resetInterfaceAction = optionsMenu->addAction(QStringLiteral("Ripristina impostazioni predefinite dell'interfaccia..."));
     connect(saveInterfaceAction, &QAction::triggered, this, [this, viewport] {
@@ -3976,7 +3990,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
             ? QStringLiteral("Impostazioni dell'interfaccia salvate in %1").arg(settings.fileName())
             : QStringLiteral("Impossibile salvare le impostazioni in %1").arg(settings.fileName()), 6000);
     });
-    connect(resetInterfaceAction, &QAction::triggered, this, [this] {
+    connect(resetInterfaceAction, &QAction::triggered, this, [this, faceEdgeWidthKey] {
         if (QMessageBox::question(this, QStringLiteral("Impostazioni dell'interfaccia"),
                 QStringLiteral("Tornare alle impostazioni predefinite dell'interfaccia al prossimo avvio?")) != QMessageBox::Yes)
             return;
@@ -3988,7 +4002,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
                                    QStringLiteral("sketch/geometrySnap"), QStringLiteral("sketch/gridSnap"),
                                    QStringLiteral("view/constraintPanel"), QStringLiteral("document/saveBodies"), QStringLiteral("document/openCacheMiB"),
                                    QStringLiteral("view/sketchBodyOpacity"), QStringLiteral("view/hiddenEdges"),
-                                   QStringLiteral("view/featureHighlightColor")})
+                                   QStringLiteral("view/featureHighlightColor"), faceEdgeWidthKey})
             settings.remove(key);
         statusBar()->showMessage(QStringLiteral("Le impostazioni predefinite valgono dal prossimo avvio."), 6000);
     });

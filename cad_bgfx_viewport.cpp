@@ -142,7 +142,7 @@ std::uint64_t drawState(Pass pass) {
     const bool depthTest = depthOnly || pass == Pass::Faces || pass == Pass::TransparentFaces
         || pass == Pass::PreviewFaces || pass == Pass::AnalysisFaces || pass == Pass::HighlightFaces
         || pass == Pass::AnalysisLines || pass == Pass::AnalysisBorders || pass == Pass::Edges
-        || pass == Pass::PreviewEdges || pass == Pass::SectionCap;
+        || pass == Pass::PreviewEdges || pass == Pass::SectionCap || pass == Pass::ExtractedEdges;
     const bool depthWrite = pass == Pass::Faces || pass == Pass::AnalysisFaces || depthOnly || pass == Pass::SectionCap;
     const bool blend = pass == Pass::TransparentFaces || pass == Pass::GuideFaces
         || pass == Pass::PreviewFaces || pass == Pass::PreviewXrayFaces;
@@ -220,6 +220,21 @@ bool samePreviewScene(const RhiViewportFrame &a, const RhiViewportFrame &b) {
             });
 }
 
+QVector<Vertex> packStrokes(const QVector<Vertex> &lines, RhiViewportFrame::Material material) {
+    QVector<Vertex> strokes;
+    strokes.reserve(3 * lines.size());
+    for (qsizetype i = 0; i + 1 < lines.size(); i += 2) {
+        Vertex a = lines.at(i), b = lines.at(i + 1);
+        // Il vertex shader usa la tangente con segno per scegliere il lato del tratto.
+        a.normal = b.normal = b.position - a.position;
+        a.material = b.material = float(material);
+        Vertex otherA = a, otherB = b;
+        otherA.normal = otherB.normal = -a.normal;
+        strokes << a << otherA << b << otherA << otherB << b;
+    }
+    return strokes;
+}
+
 class BgfxSceneRenderer {
 public:
     bool initialize() {
@@ -240,9 +255,10 @@ public:
             depthProgram_ = createProgram("bgfx_depth.vert", "bgfx_depth.frag");
             if (!bgfx::isValid(depthProgram_)) return false;
         }
+        strokeScale_ = bgfx::createUniform("u_forgeStrokeScale", bgfx::UniformType::Vec4);
         clip_ = bgfx::createUniform("u_forgeClip", bgfx::UniformType::Vec4);
         lighting_ = bgfx::createUniform("u_forgeLighting", bgfx::UniformType::Vec4, 15);
-        return bgfx::isValid(clip_) && bgfx::isValid(lighting_);
+        return bgfx::isValid(clip_) && bgfx::isValid(lighting_) && bgfx::isValid(strokeScale_);
     }
 
     std::uint64_t meshBytes() const {
@@ -269,9 +285,10 @@ public:
         for (auto &buffers : drawBuffers_) buffers.clear();
         if (bgfx::isValid(lighting_)) bgfx::destroy(lighting_);
         if (bgfx::isValid(clip_)) bgfx::destroy(clip_);
+        if (bgfx::isValid(strokeScale_)) bgfx::destroy(strokeScale_);
         if (bgfx::isValid(program_)) bgfx::destroy(program_);
         if (bgfx::isValid(depthProgram_)) bgfx::destroy(depthProgram_);
-        lighting_ = clip_ = BGFX_INVALID_HANDLE;
+        lighting_ = clip_ = strokeScale_ = BGFX_INVALID_HANDLE;
         program_ = depthProgram_ = BGFX_INVALID_HANDLE;
         serial_ = 0;
     }
@@ -287,7 +304,7 @@ public:
         return materialPreview_.draw(pixels, options);
     }
 
-    bool draw(const RhiViewportFrame &frame, QSize pixels, RenderMeasurement &measurement,
+    bool draw(const RhiViewportFrame &frame, QSize pixels, QSize logicalSize, RenderMeasurement &measurement,
               BgfxPathPreviewState &preview) {
         if (drawPathPreview(frame, pixels, preview)) return true;
         ++serial_;
@@ -337,8 +354,17 @@ public:
         // anche quando una passata successiva cambia programma.
         bgfx::setUniform(clip_, &frame.clipPlane);
         bgfx::setUniform(lighting_, lighting.data(), std::uint16_t(lighting.size()));
-        const auto submit = [&](Pass pass, std::uint32_t vertices) {
-            bgfx::setState(drawState(pass));
+        const float dx = 1.f / qMax(1, logicalSize.width());
+        const float dy = 1.f / qMax(1, logicalSize.height());
+        constexpr float depthBiasPixels = .55f;
+        // La profondità del bordo segue lo zoom. Lo schizzo usa una passata senza test di profondità.
+        const float depthBias = 2.f * depthBiasPixels * dy * std::abs(projection(2, 2) / projection(1, 1));
+        const float edgeWidth = frame.faceEdgeWidth;
+        const QVector4D scales(dx * edgeWidth, dy * edgeWidth, depthBias, (edgeWidth + 1.f) / edgeWidth);
+        bgfx::setUniform(strokeScale_, &scales);
+        const auto submit = [&](Pass pass, std::uint32_t vertices, bool faceStroke = false) {
+            const auto state = drawState(pass);
+            bgfx::setState(faceStroke ? state & ~BGFX_STATE_PT_MASK : state);
             if (pass == Pass::SectionMask)
                 bgfx::setStencil(BGFX_STENCIL_TEST_ALWAYS | BGFX_STENCIL_OP_FAIL_S_KEEP
                                  | BGFX_STENCIL_OP_FAIL_Z_KEEP | BGFX_STENCIL_OP_PASS_Z_INVERT);
@@ -377,10 +403,13 @@ public:
             if (pass == Pass::SectionCap || (pass == Pass::SectionMask && cap.isEmpty())) continue;
             for (const auto *entry : drawBuffers_[index]) {
                 bgfx::setVertexBuffer(0, entry->buffer);
-                submit(pass, entry->size);
+                submit(pass, entry->size, isFaceStroke(entry->geometry.key));
                 if (pass == Pass::SectionMask) submitBatch(Pass::SectionCap, cap);
             }
-            submitBatch(pass, frame.batches[index]);
+            if (pass == Pass::SketchStrokes)
+                submitBatch(pass, packStrokes(frame.batches[index], RhiViewportFrame::Material::SketchStroke));
+            else
+                submitBatch(pass, frame.batches[index]);
         }
         return complete;
     }
@@ -452,12 +481,17 @@ private:
         std::uint64_t used;
         QVector3D minimum, maximum;
     };
+    static bool isFaceStroke(const RhiViewportFrame::GeometryKey &key) {
+        return key.source == RhiViewportFrame::GeometryKey::Source::FaceEdges;
+    }
+
     const Buffer *bufferFor(const RhiViewportFrame::Geometry &geometry, RenderCounters *metrics,
                             StaticUploads &uploads) {
         auto entry = cache_.find(geometry.key);
         if (entry == cache_.end()) {
             if (metrics) ++metrics->meshMisses;
-            const auto packed = geometry.pack();
+            auto packed = geometry.pack();
+            if (isFaceStroke(geometry.key)) packed = packStrokes(packed, RhiViewportFrame::Material::FaceEdge);
             const auto bytes = std::uint64_t(packed.size()) * sizeof(Vertex);
             if (bytes > std::numeric_limits<std::uint32_t>::max()) return nullptr;
             bgfx::VertexBufferHandle handle = BGFX_INVALID_HANDLE;
@@ -548,6 +582,7 @@ private:
     bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle depthProgram_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle clip_ = BGFX_INVALID_HANDLE, lighting_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle strokeScale_ = BGFX_INVALID_HANDLE;
     std::unordered_map<RhiViewportFrame::GeometryKey, Buffer, RhiViewportFrame::GeometryHash> cache_;
     std::array<std::vector<const Buffer *>, std::size_t(Pass::Count)> drawBuffers_;
     std::uint64_t serial_ = 0;
@@ -855,7 +890,7 @@ void BgfxViewportSurface::paintGL() {
         return;
     }
     const bool drawn = preview ? gpu.renderer.drawMaterialPreview(pixels, *materialPreview_)
-                               : gpu.renderer.draw(scene, pixels, frame, pathPreview_);
+                               : gpu.renderer.draw(scene, pixels, size(), frame, pathPreview_);
     const bool drew = drawn && glass_->compose();
     if (preview) materialPreviewDrawn_ = drew;
     submitBgfxFrame(frame);
@@ -1166,7 +1201,7 @@ private:
             return false;
         }
         const bool drawn = preview ? renderer_.drawMaterialPreview(pixels, *materialPreview_)
-                                   : renderer_.draw(scene, pixels, frame, pathPreview_);
+                                   : renderer_.draw(scene, pixels, size(), frame, pathPreview_);
         const bool drew = drawn && glass_.compose();
         if (preview) materialPreviewDrawn_ = drew;
         submitBgfxFrame(frame);

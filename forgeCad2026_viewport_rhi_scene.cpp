@@ -78,9 +78,10 @@ void addEdges(RhiViewportFrame &frame, const QVector<QVector3D> &edge, Pass pass
 }
 
 void addPolylines(RhiViewportFrame &frame, const QVector<QVector<QVector3D>> &lines,
-                  Pass pass, const QVector4D &color, bool clip) {
+                  Pass pass, const QVector4D &color, bool clip,
+                  GeometryKey::Source source = GeometryKey::Source::Polylines) {
     if (lines.isEmpty()) return;
-    const GeometryKey key{GeometryKey::Source::Polylines, {lines.constData(), nullptr, nullptr}, color, clip};
+    const GeometryKey key{source, {lines.constData(), nullptr, nullptr}, color, clip};
     frame.geometry[size_t(pass)].append({key, [lines, color, clip] {
         qsizetype count = 0;
         for (const auto &line : lines) count += qMax<qsizetype>(0, line.size() - 1) * 2;
@@ -127,6 +128,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
     RhiViewportFrame frame;
     frame.view = sceneModelViewMatrix();
     frame.viewProjection = sceneProjectionMatrix() * frame.view;
+    frame.faceEdgeWidth = float(faceEdgeWidth_);
 #ifdef FORGECAD_HAS_BGFX
     if ((renderMaterialsActive() || property("bgfxPathTraceScene").toBool())
         && dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
@@ -250,17 +252,25 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
     const bool clip = section_.enabled;
     const Pass edgePass = hiddenEdgesVisible_ ? Pass::Overlay : Pass::Edges;
 #ifdef FORGECAD_HAS_BGFX
-    const bool wideExtractedCurves = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_) != nullptr;
+    const bool bgfxStrokes = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_) != nullptr;
 #else
-    constexpr bool wideExtractedCurves = false;
+    constexpr bool bgfxStrokes = false;
 #endif
     // bgfx disegna i tratti larghi dopo gli schizzi. Fuori dallo schizzo
     // il test di profondità continua a nasconderli dietro le superfici.
-    const Pass extractedPass = sketchMode_ || hiddenEdgesVisible_ ? Pass::PickHighlight : Pass::AnalysisBorders;
+    const Pass extractedPass = sketchMode_ || hiddenEdgesVisible_ ? Pass::ExtractedOverlay : Pass::ExtractedEdges;
     const auto addExtractedEdges = [&](const BodyDisplay &display, const QVector4D &color, float width) {
         const float halfWidth = 0.5f * width * float(pickTolerance(1.0));
         for (const auto &polyline : display.edges)
             addWideEdge(frame, polyline, extractedPass, color, halfWidth, clip);
+    };
+    const auto addSketchEdges = [&](const QVector<QVector<QVector3D>> &edges, const QVector4D &color) {
+        for (const auto &polyline : edges)
+            addEdges(frame, polyline, Pass::SketchStrokes, color, clip);
+    };
+    const auto addFaceContours = [&](const BodyDisplay &display, Pass pass, const QVector4D &color) {
+        const auto source = display.vertices.isEmpty() ? GeometryKey::Source::Polylines : GeometryKey::Source::FaceEdges;
+        addPolylines(frame, display.edges, pass, color, clip, source);
     };
     const auto addBody = [&](const BodyDisplay &display, const QColor &faceColor,
                              const QColor &edgeColor, bool showEdges, bool forceFaces = false,
@@ -272,7 +282,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         } else if (!hiddenEdgesVisible_) {
             addFaces(frame, display, Pass::DepthOnly, {}, clip);
         }
-        if (showEdges) addPolylines(frame, display.edges, edgePass, rgba(edgeColor), clip);
+        if (showEdges) addFaceContours(display, edgePass, rgba(edgeColor));
     };
     const bool latticePreview = !latticeTrialDisplay_.vertices.isEmpty()
         && latticeTrialSource_ >= 0 && latticeTrialSource_ < extrusions_.size();
@@ -307,8 +317,12 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         const bool curve = ForgeCad::isCurveBody(body);
         const QColor stroke = selected ? kSelectionColor : hovered ? kHoverColor
             : curve ? QColor(255, 176, 74) : edgeColor;
-        if (wideExtractedCurves && body.feature == BodyFeature::ExtractedCurve) {
+        if (bgfxStrokes && body.feature == BodyFeature::ExtractedCurve) {
             addExtractedEdges(body.display, rgba(stroke), selected || hovered ? 5.0f : 3.5f);
+            continue;
+        }
+        if (bgfxStrokes && body.feature == BodyFeature::SpatialSketch) {
+            addSketchEdges(body.display.edges, rgba(stroke));
             continue;
         }
         const auto color = frameMeshColor(index);
@@ -324,7 +338,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                      rgba(color, translucent ? float(sketchBodyOpacity_) : 1.0f), true, material);
         if (colorMap && !faceOnly) {
             addAnalysisVertices(frame, shapeAnalysis_.triangles, Pass::Faces, clip);
-            if (showEdges) addPolylines(frame, body.display.edges, edgePass, rgba(stroke), clip);
+            if (showEdges) addFaceContours(body.display, edgePass, rgba(stroke));
         } else {
             addBody(body.display, color, stroke, showEdges, analyzing, material);
             if (colorMap)
@@ -342,7 +356,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         for (const auto &highlight : featureHighlights_) {
             if (highlight.body != index) continue;
             addFaces(frame, highlight.display, Pass::HighlightFaces, highlightColor, clip, Material::Highlight);
-            addPolylines(frame, highlight.display.edges, edgePass, highlightStroke, clip);
+            addFaceContours(highlight.display, edgePass, highlightStroke);
             hasFeatureFill |= !highlight.display.vertices.isEmpty();
         }
         // La faccia risponde subito al clic mentre il worker risale alla feature.
@@ -365,7 +379,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         const auto &retained = preview_.retainedDisplay;
         if (style.displayMode != 0)
             addFaces(frame, retained, Pass::Faces, rgba(style.retainedColor), clip);
-        if (style.displayMode != 1) addPolylines(frame, retained.edges, Pass::Edges, rgba(edgeColor), clip);
+        if (style.displayMode != 1) addFaceContours(retained, Pass::Edges, rgba(edgeColor));
 
         const Pass facePass = style.xray ? Pass::PreviewXrayFaces
             : style.transparent ? Pass::PreviewFaces : Pass::Faces;
@@ -377,10 +391,12 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                 addFaces(frame, display, facePass, color, clip);
             }
             const QVector4D stroke(1.0f, 0.88f, 0.62f, 1.0f);
-            if (wideExtractedCurves && preview_.definition.feature == BodyFeature::ExtractedCurve)
+            if (bgfxStrokes && preview_.definition.feature == BodyFeature::ExtractedCurve)
                 addExtractedEdges(display, stroke, 3.5f);
+            else if (bgfxStrokes && preview_.definition.feature == BodyFeature::SpatialSketch)
+                addSketchEdges(display.edges, stroke);
             else
-                addPolylines(frame, display.edges, linePass, stroke, clip);
+                addFaceContours(display, linePass, stroke);
             if (style.transparent)
                 addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip);
         };
@@ -439,7 +455,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
                 addEdges(frame, display.edges.at(edge), edgePass, rgba(kSelectionColor), clip);
     }
 
-    const Pass sketchPass = sketchMode_ ? Pass::Overlay : Pass::Edges;
+    const Pass sketchPass = bgfxStrokes ? Pass::SketchStrokes : sketchMode_ ? Pass::Overlay : Pass::Edges;
     const float marker = float(pickTolerance(4.0));
     const auto addDashed = [&](const QVector<QVector3D> &points, const QVector4D &color,
                                double dash = 7.0, double gap = 5.0) {

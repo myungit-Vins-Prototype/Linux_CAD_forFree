@@ -1,5 +1,7 @@
 #include "fk_test.h"
 #include "fk_blend.h"
+#include "fk_boolean.h"
+#include "fk_primitives.h"
 #include "fk_blend_contour.h"
 #include "fk_blend_loop.h"
 #include "fk_body_io.h"
@@ -92,4 +94,73 @@ FK_TEST(BlendClosedPlanarTangentContourUsesLocalTrims) {
     for(auto edge:result.edges())FK_CHECK(!result.isLaminar(edge));
     checkRadius(result,history,1.);
     FK_CHECK(writeBodyBinary(body)==before);
+}
+
+namespace {
+Body concaveCircularBlend() {
+    const Body block = makeBox(Frame3({-14, -12, 0}, {0, 0, 1}, {1, 0, 0}), 28, 24, 24);
+    const Body cylinder = makeCylinder(Frame3({-14, 0, 24}, {1, 0, 0}, {0, 1, 0}), 12, 40);
+    const Body body = booleanOperation(block, cylinder, BooleanOperation::Unite);
+    const EdgeId edge = nearestEdge(body, {14, 0, 12}, linearResolution());
+    if (!edge.valid()) throw std::runtime_error("spigolo concavo di prova mancante");
+    return blendEdges(body, {edge}, 12, false);
+}
+}
+
+FK_TEST(BlendConcaveCircularEndTrimmedByTangentPlanes) {
+    const Body result = concaveCircularBlend();
+    FK_CHECK(checkBody(result, {true, true}).empty());
+    bool radiusPreserved = false;
+    for (FaceId face : result.faces()) {
+        const auto *torus = dynamic_cast<const ToroidalSurface *>(result.face(face).surface.get());
+        radiusPreserved |= torus && std::abs(torus->minorRadius() - 12) <= linearResolution();
+    }
+    FK_CHECK(radiusPreserved);
+    double maxY = 0.0;
+    for (EdgeId id : result.edges()) {
+        const auto &rim = result.edge(id);
+        for (int step = 0; step <= 16; ++step) {
+            const Vec3 point = rim.curve->point(rim.range.lo + step * rim.range.length() / 16.);
+            maxY = std::max(maxY, std::abs(point.y()));
+        }
+    }
+    FK_CHECK(std::abs(maxY - 12) <= booleanConnectionTolerance());
+}
+
+
+FK_TEST(BlendPlaneTorusTangentEndKeepsConstantRadius) {
+    const Body body = concaveCircularBlend();
+    const Vec3 tip(26, 12, 24);
+    EdgeId selected;
+    for (EdgeId id : body.edges()) {
+        const auto &edge = body.edge(id);
+        const auto a = body.face(body.finFace(edge.forward)).surface->type();
+        const auto b = body.face(body.finFace(edge.backward)).surface->type();
+        if (!((a == SurfaceType::Plane && b == SurfaceType::Torus)
+              || (a == SurfaceType::Torus && b == SurfaceType::Plane))) continue;
+        if (distance(tip, edge.curve->point(edge.range.lo)) > linearResolution()
+            && distance(tip, edge.curve->point(edge.range.hi)) > linearResolution()) continue;
+        const Vec3 middle = edge.curve->point(0.5 * (edge.range.lo + edge.range.hi));
+        if (std::abs(middle.y() - tip.y()) <= linearResolution()) selected = id;
+    }
+    if (!selected.valid()) throw std::runtime_error("spigolo piano-toro di prova mancante");
+    const auto before = writeBodyBinary(body);
+    BodyHistory history;
+    const auto result = blendEdges(body, {selected}, 1.5, false, &history, false);
+    checkRadius(result, history, 1.5);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+    FK_CHECK(!result.isSheet());
+    FK_CHECK(writeBodyBinary(body) == before);
+    const auto faces = history.generated(EntityKind::Face, EntityKind::Edge, 0, selected.index);
+    FK_CHECK(faces.size() == 1);
+    bool closesAtTip = false;
+    for (int id : faces) {
+        const auto &surface = *result.face(FaceId(id)).surface;
+        for (double u : {surface.uDomain().lo, surface.uDomain().hi})
+            closesAtTip |= distance(surface.point(u, 0.0), tip) <= linearResolution()
+                && distance(surface.point(u, 0.5), tip) <= linearResolution()
+                && distance(surface.point(u, 1.0), tip) <= linearResolution();
+    }
+    FK_CHECK(closesAtTip);
+    FK_CHECK(tessellate(result, TessellationOptions()).failedFaces == 0);
 }

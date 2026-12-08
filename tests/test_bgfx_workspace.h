@@ -1,4 +1,95 @@
 // Incluso in ViewportInteractionTest per verificare lo stato dell'anteprima.
+static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
+    using namespace ForgeCad;
+    auto &view = *page.viewport_;
+    auto *action = page.findChild<QAction *>(QStringLiteral("faceEdgeWidthAction"));
+    require(action, "personalizzazione dello spessore dei bordi disponibile");
+    const auto original = view.currentDocument();
+    QSettings settings;
+    const QString key = QStringLiteral("view/faceEdgeWidth");
+    const QVariant savedWidth = settings.value(key);
+    const int antialiasing = view.antialiasing();
+    const double originalWidth = view.faceEdgeWidth();
+    const bool referencePlanes = view.referencePlanesVisible(), grid = view.gridVisible(), axes = view.axesVisible();
+    const bool hiddenEdges = view.hiddenEdgesVisible();
+    const int displayMode = view.displayMode();
+    DocumentState scene;
+    SketchObject sketch;
+    sketch.segments = {{{2, 4}, {8, 4}}, {{2, 0}, {8, 0}}};
+    scene.sketches = {sketch};
+    ExtrusionObject box, spatial;
+    box.feature = BodyFeature::Primitive;
+    box.primitive.size[0] = box.primitive.size[1] = 10;
+    box.primitive.size[2] = 4;
+    spatial.feature = BodyFeature::SpatialSketch;
+    spatial.spatialSketch.entities = {{1, false, false, {{2, 7, 0}, {8, 7, 0}}, {}}};
+    spatial.spatialSketch.nextId = 2;
+    scene.extrusions = {box, spatial};
+    view.loadDocument(scene);
+    view.setReferencePlanesVisible(false);
+    view.setGridVisible(false);
+    view.setAxesVisible(false);
+    view.setAntialiasing(0);
+    view.setDisplayMode(2);
+    view.setViewFrame({1, 0, 0}, {0, 0, 1});
+    view.camera_.autoFit_ = false;
+    view.camera_.zoom_ = 25.0;
+    view.camera_.panX_ = view.camera_.panY_ = -5;
+
+    const auto countColor = [&](const QImage &frame, const QVector3D &point, const QColor &expected) {
+        const double scale = frame.height() / double(view.height());
+        const QPoint pixel = (view.projectWorldPoint(point) * scale).toPoint();
+        int count = 0;
+        for (int y = pixel.y() - qRound(10 * scale); y <= pixel.y() + qRound(10 * scale); ++y) {
+            if (!frame.valid(pixel.x(), y)) continue;
+            const auto color = frame.pixelColor(pixel.x(), y);
+            if (qAbs(color.red() - expected.red()) <= 5 && qAbs(color.green() - expected.green()) <= 5
+                && qAbs(color.blue() - expected.blue()) <= 5) ++count;
+        }
+        return count / scale;
+    };
+    for (double width : {1.0, 4.0, 6.0}) {
+        bool changed = false;
+        QTimer::singleShot(0, &page, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            if (auto *spin = dialog->findChild<QDoubleSpinBox *>()) {
+                spin->setValue(width);
+                changed = true;
+                dialog->accept();
+            } else {
+                dialog->reject();
+            }
+        });
+        action->trigger();
+        require(changed && view.faceEdgeWidth() == width && other.viewport_->faceEdgeWidth() == width
+                && settings.value(key).toDouble() == width, "spessore salvato e applicato alle schede aperte");
+        view.setHiddenEdgesVisible(width == 6.0);
+        const auto frame = view.grabFramebuffer();
+        require(!frame.isNull(), "fotogramma bgfx per la verifica degli spessori");
+        const QColor edge(209, 232, 245), line(133, 209, 255), spatialLine(255, 176, 74);
+        require(qAbs(countColor(frame, {5, 10, 4}, edge) - width) <= 1.0,
+                "il bordo usa lo spessore impostato in pixel logici");
+        for (float y : {0.0f, 4.0f})
+            require(qAbs(countColor(frame, {5, y, 0}, line) - (width + 1.0)) <= 1.0,
+                    "schizzo 2D più spesso e visibile sopra bordo e mesh");
+        require(qAbs(countColor(frame, {5, 7, 0}, spatialLine) - (width + 1.0)) <= 1.0,
+                "schizzo 3D più spesso e visibile sopra la mesh");
+        require(countColor(frame, {5, 0, 4}, edge) == 0.0, "il bordo coincidente resta sotto lo schizzo");
+    }
+    view.loadDocument(original);
+    view.setAntialiasing(antialiasing);
+    view.setHiddenEdgesVisible(hiddenEdges);
+    view.setReferencePlanesVisible(referencePlanes);
+    view.setGridVisible(grid);
+    view.setAxesVisible(axes);
+    view.setDisplayMode(displayMode);
+    view.setFaceEdgeWidth(originalWidth);
+    other.viewport_->setFaceEdgeWidth(originalWidth);
+    if (savedWidth.isValid()) settings.setValue(key, savedWidth);
+    else settings.remove(key);
+}
+
 static void bgfxWorkspaceReview(const QString &backend) {
     using namespace ForgeCad;
     require(!backend.isEmpty(), "API bgfx attesa");
@@ -40,6 +131,8 @@ static void bgfxWorkspaceReview(const QString &backend) {
     require(firstDevice.startsWith(expected) && secondDevice == firstDevice,
             "entrambe le schede usano bgfx sullo stesso adattatore");
     std::cout << firstDevice.toStdString() << std::endl;
+    activate(first);
+    bgfxSketchStrokeReview(*first, *second);
 
     const auto run = [&](PdfWindow *page, PdfWindow *other, const QString &name) {
         activate(page);

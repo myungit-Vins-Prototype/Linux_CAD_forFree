@@ -190,6 +190,10 @@ public:
     // Opacita' delle facce dei corpi in modalita' schizzo (0.05-1; 1 = opache).
     QColor featureHighlightColor() const;
     void setFeatureHighlightColor(const QColor &color);
+    static constexpr double kMinFaceEdgeWidth = 1.0;
+    static constexpr double kMaxFaceEdgeWidth = 6.0;
+    void setFaceEdgeWidth(double width);
+    double faceEdgeWidth() const { return faceEdgeWidth_; }
     void setSketchBodyOpacity(double opacity);
     double sketchBodyOpacity() const;
     // Estrusione o rivoluzione dallo schizzo: la vista si puo' ruotare per vedere
@@ -1718,6 +1722,7 @@ private:
     QVector<std::shared_ptr<const FeatureHighlightInputs>> featureHighlightJobs_;
     ForgeCad::Kernel::CancellationToken featureHighlightCancellation_;
     QColor featureHighlightColor_ = ForgeCad::Gui::kSelectionColor;  // view/featureHighlightColor
+    double faceEdgeWidth_ = kMinFaceEdgeWidth;
     quint64 featureHighlightGeneration_ = 0;
     int bodyHighlight_ = -1;  // corpo scelto (vista o voce "Corpi"): evidenziato tutto
     std::function<void(const QVector<SceneSelection> &)> multiSelectionCallback_;

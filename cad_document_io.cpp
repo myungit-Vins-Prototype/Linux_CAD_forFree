@@ -1158,7 +1158,7 @@ constexpr quint32 kBodyCacheTag = 0x46434332;  // "FCC2"
 // 9: raccordi ricalcolati sui nodi degli appoggi; derivate laterali corrette.
 // 11: griglie loft senza molteplicita' superflue nei nodi adattivi delle guide.
 // 12: lift G1 cubico indipendente dal grado e raccordi con jet unilaterali.
-constexpr quint32 kBodyCacheVersion = 21; // rifilo degli estremi su bordi già arrotondati
+constexpr quint32 kBodyCacheVersion = 22; // rifilo terminale dei raccordi concavi circolari
 constexpr qsizetype kMaxDisplayValues = 200000000;
 
 QByteArray definitionHash(const QByteArray &payload) { return QCryptographicHash::hash(payload, QCryptographicHash::Sha256); }
@@ -1626,7 +1626,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     // Cache 18 riusa gli attraversamenti del B-rep per il contorno campionato della TPMS.
     // I check-in mantengono sempre la propria geometria storica.
     QVector<bool> rebuildFeature(count, false);
-    if (cacheVersion < 21 && state.version.checkinId.isNull()) {
+    if (cacheVersion < kBodyCacheVersion && state.version.checkinId.isNull()) {
         for (quint32 i = 0; i < count; ++i) {
             const auto &feature = snapshotBodies.at(int(i));
             bool obsolete = (cacheVersion < 16 && feature.feature == BodyFeature::Pattern && feature.pattern.featureOnly)
@@ -1641,7 +1641,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
                                         && base.chamferSpec.fillet.mode == 0 && feature.blendSize > base.blendSize);
                 // Fino alla cache 20 il raccordo poteva lasciare una faccia
                 // piana dentro il bordo cilindrico, anche su un corpo importato.
-                if (!obsolete && (!feature.blendChamfer || feature.chamferSpec.mode == 0)) {
+                if (cacheVersion < 21 && !obsolete && (!feature.blendChamfer || feature.chamferSpec.mode == 0)) {
                     if (!base.forgeBody) obsolete = true;
                     else for (Kernel::FaceId id : base.forgeBody->faces()) {
                         const auto &face = base.forgeBody->face(id);
@@ -1650,6 +1650,29 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
                             obsolete = true;
                             break;
                         }
+                    }
+                }
+            }
+            // La cache 21 può contenere un raccordo circolare concavo che
+            // oltrepassa una faccia terminale piana tangente al cilindro.
+            const int filletMode = feature.chamferSpec.fillet.mode;
+            if (cacheVersion < 22 && !obsolete && feature.operation < 0 && feature.feature == BodyFeature::Blend
+                && !feature.blendChamfer && (filletMode == 0 || filletMode == 3)
+                && feature.firstBody >= 0 && feature.firstBody < int(i)) {
+                const auto &base = snapshotBodies.at(feature.firstBody).forgeBody;
+                if (!base) obsolete = true;
+                else for (Kernel::EdgeId id : base->edges()) {
+                    const auto &edge = base->edge(id);
+                    if (edge.curve->type() != Kernel::CurveType::Circle || base->edgeStart(id) == base->edgeEnd(id)
+                        || base->isLaminar(id)) continue;
+                    const auto &a = base->face(base->finFace(edge.forward));
+                    const auto &b = base->face(base->finFace(edge.backward));
+                    if ((a.sense && a.surface->type() == Kernel::SurfaceType::Cylinder
+                            && b.surface->type() == Kernel::SurfaceType::Plane)
+                        || (b.sense && b.surface->type() == Kernel::SurfaceType::Cylinder
+                            && a.surface->type() == Kernel::SurfaceType::Plane)) {
+                        obsolete = true;
+                        break;
                     }
                 }
             }

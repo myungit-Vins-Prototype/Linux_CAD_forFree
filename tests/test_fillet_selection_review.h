@@ -81,6 +81,34 @@ static void filletSelectionReviewRegressions(bool openGl) {
                 require(view->extrusions().last().blendChamfer && view->extrusions().last().firstBody == 0,
                         "lo smusso confermato usa il corpo della faccia sotto il puntatore");
         }
+
+        view->loadDocument(DocumentState{});
+        PrimitiveParameters cylinder;
+        cylinder.kind = PrimitiveKind::Cylinder;
+        cylinder.size[0] = 5;
+        cylinder.size[1] = 8;
+        require(view->createPrimitive(cylinder, QStringLiteral("Cilindro")).isEmpty(), "cilindro per lo schizzo contestuale");
+        view->setViewFrame(QVector3D(0, 1, 0), QVector3D(1, 0, 1).normalized());
+        view->camera_.autoFit_ = false;
+        view->camera_.zoom_ = 14;
+        view->camera_.panX_ = view->camera_.panY_ = 0;
+        const QPoint curved = view->projectWorldPoint(QVector3D(4, 3, 4)).toPoint();
+        const QPoint planar = view->projectWorldPoint(QVector3D(0, 0, 8)).toPoint();
+        FaceHit cap;
+        require(view->pickBodyFace(0, planar, cap) && cap.planar, "coperchio piano sotto il menu");
+        click(*view, curved);
+        require(view->selectedFace_.body == 0 && !view->selectedFace_.hit.planar, "fianco curvo scelto prima del menu");
+        QTimer::singleShot(0, view, [] {
+            if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) menu->close();
+        });
+        QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, planar, view->mapToGlobal(planar));
+        QApplication::sendEvent(view, &menuEvent);
+        require(view->createSketchOnSelectedFace(QStringLiteral("Schizzo sul coperchio")).isEmpty(),
+                "chiuso il menu, il comando Schizzo usa la faccia piana contestuale");
+        const auto support = view->sketches().last().support;
+        require(support && support->kind == 5 && support->index == 0 && support->point.subshape == cap.face,
+                "lo schizzo conserva l'appoggio sulla faccia esatta del menu");
+        view->endSketchMode();
     }
     QMainWindow window;
     auto *view = new CadViewport(&window); window.setCentralWidget(view);

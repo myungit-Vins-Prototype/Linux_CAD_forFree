@@ -22,10 +22,10 @@ struct RhiViewportFrame {
     enum class Pass {
         Background, GuideFaces, Guides, DepthOnly, Faces, TransparentFaces, AnalysisFaces, HighlightFaces, Edges,
         PreviewDepth, PreviewFaces, PreviewXrayFaces, PreviewEdges, SectionMask, SectionCap,
-        AnalysisLines, AnalysisBorders, Overlay, PickHighlight, Count
+        AnalysisLines, AnalysisBorders, Overlay, PickHighlight, SketchStrokes, ExtractedEdges, ExtractedOverlay, Count
     };
 
-    enum class Material { Standard, Zebra, Highlight, SectionHatch, RenderSurface };
+    enum class Material { Standard, Zebra, Highlight, SectionHatch, RenderSurface, FaceEdge, SketchStroke };
 
     struct Vertex {
         QVector3D position;
@@ -39,7 +39,7 @@ struct RhiViewportFrame {
     // La funzione di packing trattiene i sorgenti Qt condivisi per tutta la
     // vita della cache, così gli indirizzi non possono essere riutilizzati.
     struct GeometryKey {
-        enum class Source { Faces, Polylines, Analysis };
+        enum class Source { Faces, Polylines, Analysis, FaceEdges };
         Source source;
         std::array<const void *, 3> data;
         QVector4D color;
@@ -98,6 +98,7 @@ struct RhiViewportFrame {
     QMatrix4x4 viewProjection;
     QMatrix4x4 view;
     QVector4D clipPlane;
+    float faceEdgeWidth = 1.0f;  // pixel logici
     std::array<QVector<Vertex>, size_t(Pass::Count)> batches;
     std::array<QVector<Geometry>, size_t(Pass::Count)> geometry;
 

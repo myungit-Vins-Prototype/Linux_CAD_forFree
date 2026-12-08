@@ -257,6 +257,11 @@ void CadViewport::setFeatureHighlightColor(const QColor &color) {
     update();
 }
 
+void CadViewport::setFaceEdgeWidth(double width) {
+    faceEdgeWidth_ = std::isfinite(width) ? qBound(kMinFaceEdgeWidth, width, kMaxFaceEdgeWidth) : kMinFaceEdgeWidth;
+    update();
+}
+
 void CadViewport::setSketchBodyOpacity(double opacity) { sketchBodyOpacity_ = qBound(0.05, opacity, 1.0); update(); }
 
 double CadViewport::sketchBodyOpacity() const { return sketchBodyOpacity_; }
