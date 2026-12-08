@@ -2,6 +2,7 @@
 #include "cad_drawing_dimension.h"
 #include "cad_drawing_curve_recognition.h"
 #include "fk_classify.h"
+#include "fk_predicates.h"
 #include "fk_surface_algo.h"
 #include <QSet>
 #include <QLineF>
@@ -242,6 +243,21 @@ class Occlusion {
     double capBias_=0;
     QPainterPath cap_;
     QList<QPolygonF> capLoops_;
+    bool capContains(Vec3 point) const {
+        if (!cap_.boundingRect().contains(QPointF(point.x(), point.y()))) return false;
+        int winding = 0;
+        const Vec2 p(point.x(), point.y());
+        // Usa gli stessi poligoni che delimitano gli intervalli di occlusione.
+        // Un raggio verticale evita la quasi coincidenza con i tratti orizzontali;
+        // l'intervallo semiaperto conta una sola volta gli attraversamenti ai vertici.
+        for (const auto &loop : capLoops_) for (int i = 1; i < loop.size(); ++i) {
+            const Vec2 a(loop[i - 1].x(), loop[i - 1].y()), b(loop[i].x(), loop[i].y());
+            if ((a.x() <= p.x()) == (b.x() <= p.x())) continue;
+            const int direction = b.x() > a.x() ? 1 : -1;
+            if (direction * orient2d(a, b, p) < 0) winding += direction;
+        }
+        return cap_.fillRule() == Qt::OddEvenFill ? winding % 2 != 0 : winding != 0;
+    }
     std::vector<Interval> capHidden(Vec3 a,Vec3 b)const{
         std::vector<Interval> result;if(cap_.isEmpty())return result;const Vec3 d=b-a;std::vector<double> cuts{0,1};
         if(d.z()!=0){const double t=(-capBias_-a.z())/d.z();if(t>0&&t<1)cuts.push_back(t);}
@@ -249,7 +265,7 @@ class Occlusion {
         for(const auto &loop:capLoops_)for(int i=1;i<loop.size();++i){const auto p=loop[i-1],edge=loop[i]-p;const double det=cross(direction,edge);if(std::abs(det)<=1e-15)continue;
             const double t=cross(p-start,edge)/det,u=cross(p-start,direction)/det;if(t>0&&t<1&&u>=0&&u<=1)cuts.push_back(t);}
         std::sort(cuts.begin(),cuts.end());
-        for(std::size_t i=1;i<cuts.size();++i){const auto q=a+(.5*(cuts[i-1]+cuts[i]))*d;if(q.z()<-capBias_&&cap_.contains(QPointF(q.x(),q.y())))result.push_back({cuts[i-1],cuts[i]});}
+        for(std::size_t i=1;i<cuts.size();++i){const auto q=a+(.5*(cuts[i-1]+cuts[i]))*d;if(q.z()<-capBias_&&capContains(q))result.push_back({cuts[i-1],cuts[i]});}
         return result;
     }
     int build(std::size_t start,std::size_t end){Node node;node.start=start;node.end=end;for(auto i=start;i<end;++i)node.bounds.add(triangles_[order_[i]].bounds);const int id=int(nodes_.size());nodes_.push_back(node);
@@ -408,7 +424,7 @@ public:
             std::vector<double> cuts{range.lo,range.hi};conicCuts(curve.center.z()+capBias_,curve.a.z(),curve.b.z(),range,cuts);
             for(const auto &loop:capLoops_)for(int i=1;i<loop.size();++i){const auto p=loop[i-1],edge=loop[i]-p;
                 const auto plane=conicHalfspace(curve,[&](Vec3 q){return edge.x()*(q.y()-p.y())-edge.y()*(q.x()-p.x());});conicCuts(plane.c,plane.a,plane.b,range,cuts);}
-            std::sort(cuts.begin(),cuts.end());for(std::size_t i=1;i<cuts.size();++i){const auto p=curve.point(cuts[i-1]+.5*(cuts[i]-cuts[i-1]));if(p.z()<-capBias_&&cap_.contains(QPointF(p.x(),p.y())))hits.push_back({cuts[i-1],cuts[i]});}
+            std::sort(cuts.begin(),cuts.end());for(std::size_t i=1;i<cuts.size();++i){const auto p=curve.point(cuts[i-1]+.5*(cuts[i]-cuts[i-1]));if(p.z()<-capBias_&&capContains(p))hits.push_back({cuts[i-1],cuts[i]});}
         }
         std::sort(hits.begin(),hits.end(),[](auto a,auto b){return a.lo<b.lo;});std::vector<Interval> merged;
         for(auto hit:hits){if(!merged.empty()&&hit.lo<=merged.back().hi+1e-12)merged.back().hi=std::max(merged.back().hi,hit.hi);else merged.push_back(hit);}return merged;

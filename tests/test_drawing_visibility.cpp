@@ -279,6 +279,46 @@ void analyticIndexRegression(){
  std::cout<<"FINGERPRINT index="<<QCryptographicHash::hash(fingerprint,QCryptographicHash::Sha256).toHex().constData()<<'\n';
  std::cout<<"PASS indice occludenti misti: tracciati identici, corpi lontani/posteriori, frame ruotato, tre scale e cucitura\n";
 }
+void sectionOpeningKeepsRearRimVisible(){
+    const Frame3 frame(Vec3(-6,0,0),Vec3(0,1,0),Vec3(1,0,0));
+    DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(1,makeCylinder(frame,3.3,6))}};
+    DrawingView view;
+    view.sectionStyle=DrawingSectionStyle::Full;
+    std::vector<DrawingCurve> rims;
+    ok(projectDrawingEdges(model,view,rims));
+    rims.erase(std::remove_if(rims.begin(),rims.end(),[](const auto &rim) {
+        return std::abs(rim.sourceGeometry->point(rim.sourceRange.lo).y())>1e-8;
+    }),rims.end());
+    require(rims.size()==1,"bordo circolare inferiore tagliato a metà");
+
+    // Due pezzi di materiale ai lati del foro. Le rifilature quasi
+    // orizzontali sono separate dal bordo del foro, alla quota zero.
+    QPainterPath material;
+    material.moveTo(-28,-2.2e-15);
+    material.lineTo(-9.3,0);
+    material.lineTo(-9.3,-6);
+    material.lineTo(-28,-6);
+    material.closeSubpath();
+    material.moveTo(-2.7,0);
+    material.lineTo(0,0);
+    material.lineTo(4.9e-11,-4.9e-15);
+    material.lineTo(-.014,-1.05);
+    material.lineTo(-.2,-6);
+    material.lineTo(-2.7,-6);
+    material.closeSubpath();
+
+    DrawingSilhouetteCache cache;
+    DrawingViewVisibility paths;
+    ok(drawingViewVisibility(model,view,rims,{},cache,paths,&material));
+    require(paths.curves[0].hidden.isEmpty()&&std::abs(pathLength(paths.curves[0].visible)-6.6)<1e-7,
+            "il bordo posteriore resta visibile attraverso il foro aperto");
+    material.addRect(QRectF(-7,-1,2,2));
+    ok(drawingViewVisibility(model,view,rims,{},cache,paths,&material));
+    require(std::abs(paths.curves[0].hidden.boundingRect().width()-2)<1e-7
+            && std::abs(pathLength(paths.curves[0].visible)-4.6)<1e-7,
+            "il materiale davanti al bordo continua a chiudere solo la parte coperta");
+}
+
 void analyticIndexBenchmark(){
  for(bool dense:{false,true})for(int count:{1,64,512}){
   DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(1,makeSphere(Frame3(),5)),source(2,makeSphere(Frame3(Vec3(4,0,10),Vec3(0,0,1),Vec3(1,0,0)),3))}};
@@ -297,6 +337,7 @@ void analyticIndexBenchmark(){
 }
 int main(int argc,char **argv){QCoreApplication app(argc,argv);try{
  if(app.arguments().contains(QStringLiteral("--benchmark-index"))){analyticIndexBenchmark();return 0;}
+ sectionOpeningKeepsRearRimVisible();
  analyticIndexRegression();
  conicTransitions();conicDepth();conicLimits();sphereOcclusion();cylinderOcclusion();coneOcclusion();torusOcclusion();
  DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(1,makeBox(Frame3(),10,6,1))}};DrawingView view;view.kind=DrawingViewKind::ProjectedEdges;std::vector<DrawingCurve> curves;ok(projectDrawingEdges(model,view,curves));DrawingSilhouetteCache cache;DrawingViewVisibility visible;ok(drawingViewVisibility(model,view,curves,{},cache,visible));require(visible.curves.size()==curves.size(),"un risultato per ogni curva esatta");int back=0,front=0;
