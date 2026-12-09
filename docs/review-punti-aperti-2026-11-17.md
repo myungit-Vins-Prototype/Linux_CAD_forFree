@@ -5598,3 +5598,30 @@ Release Linux ricompilata. Passano 14 suite CTest in Qt offscreen.
 Vista architetturale aggiornata e verificata.
 
 [Rimappatura](../cad_spatial_sketch.cpp) · [Regressioni](../tests/test_viewport.cpp).
+
+
+## Spline di ponte dopo il disegno di nuove entità
+
+La conferma di un nuovo segmento poteva cambiare l’ordine
+del percorso o renderlo disgiunto mentre gli estremi del ponte
+conservavano indici riferiti alla disposizione precedente.
+La conferma dei comandi di disegno acquisisce lo schizzo
+prima della modifica e rimappa i soli riferimenti dei ponti
+che puntano allo schizzo intero. Se la catena resta unica,
+ogni estremo segue il proprio tratto nell’ordine aggiornato.
+Se la nuova entità forma una catena distinta, il riferimento
+viene conservato sul tratto originario quando il suo lato è
+rappresentabile. La stessa rimappatura si applica alla
+conferma di archi, curve, contorni primitivi, rettangoli e asole.
+
+La prova riproduce il difetto con due clic su Polilinea.
+Sono verificati il prolungamento della catena, una linea di
+costruzione, un cerchio separato, l’uscita dallo schizzo,
+Annulla/Ripeti e la riapertura di un `.prt` senza cache.
+
+Release Linux ricompilata. Passano 18 suite CTest in Qt offscreen.
+Vista architetturale aggiornata e verificata.
+
+[Eventi di disegno](../forgeCad2026_viewport_interaction.cpp) ·
+[Conferma e rimappatura](../forgeCad2026_viewport_sketch.cpp) ·
+[Regressioni](../tests/test_viewport.cpp).

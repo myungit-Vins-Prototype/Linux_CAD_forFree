@@ -8046,6 +8046,86 @@ static void solidTrims() {
                     distance(jet(pointOnly, {mixed})[0], jet(current(view, 1), view.sketches_)[0]) < 1e-8,
                     "sullo stesso nodo il solo punto resta associativo");
         }
+        const auto startDrawing = [&](CadViewport &view, SpatialBridgeEnd first, SpatialBridgeEnd last) {
+            fixture(view, chain, first, last);
+            view.sketches_.front().beforeFeatureId = 7863;
+            view.extrusions_.front().featureId = 7863;
+            view.resize(800, 600);
+            view.selectSketch(0);
+            view.geometrySnap_ = view.gridSnap_ = view.originSnap_ = false;
+        };
+        const auto click = [](CadViewport &view, const QPointF &point) {
+            const QPointF pixel = view.projectWorldPoint(view.mapSketchPoint(point, view.sketches_.front()));
+            QMouseEvent press(QEvent::MouseButtonPress, pixel, view.mapToGlobal(pixel),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            view.mousePressEvent(&press);
+        };
+        {
+            CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.setDrawingTool(DrawingTool::Polyline);
+            click(view, {1,3});
+            require(view.sketches_.front().segments.size() == 3 && current(view).source.element.kind == -1,
+                    "il primo clic lascia gli agganci allo schizzo intero");
+            click(view, {3,3});
+            require(view.sketches_.front().segments.size() == 4 && current(view).source.element == ConstraintRef{0,1,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,2,-1},
+                    "disegnare un segmento disgiunto conserva gli attacchi ai segmenti precedenti");
+            compare(first, {chain}, current(view), view.sketches_, "primo attacco dopo il disegno di un gruppo separato");
+            compare(last, {chain}, current(view, 1), view.sketches_, "secondo attacco dopo il disegno di un gruppo separato");
+            view.endSketchMode();
+            require(view.extrusions_.front().curve && view.extrusions_.front().error.isEmpty(),
+                    "uscire dallo schizzo rigenera il ponte sul profilo precedente");
+            view.undo();
+            require(view.sketches_.front().segments.size() == 3 && current(view).source.element.kind == -1,
+                    "Annulla ripristina lo schizzo e il riferimento intero");
+            view.redo();
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty() && decodeDocument(bytes, restored).isEmpty(),
+                    "il ponte rimappato si salva senza cache");
+            const auto &ends = *restored.extrusions.front().spatialSketch.entities.front().bridge;
+            compare(first, {chain}, ends[0], restored.sketches, "Ripeti e il codec conservano il primo aggancio");
+            compare(last, {chain}, ends[1], restored.sketches, "Ripeti e il codec conservano il secondo aggancio");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(1, .375);
+            startDrawing(view, first, fixedEnd());
+            view.setDrawingTool(DrawingTool::ConstructionLine);
+            click(view, {1,3});
+            click(view, {3,3});
+            require(view.sketches_.front().isConstructionSegment(3) && current(view).source.element.kind == -1,
+                    "una linea di costruzione conserva il riferimento allo schizzo intero");
+            compare(first, {chain}, current(view), view.sketches_, "la costruzione non sposta punto o tangente del ponte");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(0, .375);
+            startDrawing(view, first, fixedEnd());
+            view.geometrySnap_ = view.originSnap_ = true;
+            view.setDrawingTool(DrawingTool::Polyline);
+            click(view, {-2,0});
+            click(view, {0,0});
+            const auto path = spatialBridgeSketchPath(view.sketches_.front());
+            const auto end = current(view);
+            require(path.pieces.size() == 4 && end.source.element.kind == -1
+                    && path.sources.at(std::size_t(end.piece)).entity == ConstraintRef{0,0,-1},
+                    "prolungare la catena all'inizio conserva il tratto sorgente nello schizzo intero");
+            compare(first, {chain}, end, view.sketches_, "l'estensione della catena conserva punto e tangente");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(2, .25);
+            startDrawing(view, first, fixedEnd());
+            view.setDrawingTool(DrawingTool::Circle);
+            view.curveControlPoints_ = {{2,2},{2.5,2}};
+            view.finalizePrimitive();
+            require(view.sketches_.front().curves.size() == 1 && current(view).source.element == ConstraintRef{0,2,-1},
+                    "un contorno chiuso aggiunto non scollega il ponte dalla catena aperta");
+            compare(first, {chain}, current(view), view.sketches_, "la curva aggiunta conserva l'attacco originale");
+        }
         {
             CadViewport view;
             fixture(view, chain, anchor(0, .5), fixedEnd());

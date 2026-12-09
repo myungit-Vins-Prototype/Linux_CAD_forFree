@@ -635,6 +635,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
         if (pointDistance(constrainedPoint, pendingPoint_) <= ForgeCad::sketchConnectionTolerance()) return;
         bool closedOnPoint = false;
         if (activeSketch_ >= 0 && activeSketch_ < sketches_.size()) {
+            const SketchObject before = sketches_.at(activeSketch_);
             recordUndo();
             SketchObject &sketch = sketches_[activeSketch_];
             sketch.segments.append(qMakePair(pendingPoint_, constrainedPoint));
@@ -676,6 +677,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
                 closedOnPoint = closedOnPoint || (sketch.geometricConstraints.at(k).type == ConstraintType::Coincident
                                                   && sketch.geometricConstraints.at(k).first.point == 1);
             startReference_ = created;  // la polilinea prosegue dal segmento, anche se sono state aggiunte cache esterne
+            remapSketchReferences(activeSketch_, {}, {}, {}, &before);
             sketchEdited();
         }
         pendingPoint_ = constrainedPoint;

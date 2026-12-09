@@ -1782,11 +1782,17 @@ void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &seg
         const auto &map = ref.element.kind == 0 ? segmentMap : curveMap;
         if (!map.isEmpty()) ref.element.element = map.value(ref.element.element, -1);
     };
+    // Aggiungere entità non rinumera gli elementi esistenti, ma può cambiare
+    // l'ordine o la continuità del percorso scelto come schizzo intero.
+    const bool wholePathsOnly = before && segmentMap.isEmpty() && curveMap.isEmpty() && points.source.kind < 0;
     std::optional<ForgeCad::SpatialBridgeSketchPath> previousPath, updatedPath;
-    for (auto &sketch : sketches_)
-        ForgeCad::visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, auto, int) { remap(ref); });
-    for (auto &body : extrusions_) {
-        ForgeCad::visitGeometryRefs(body, [&](GeometryRef &ref, auto family, int slot) {
+    if (!wholePathsOnly)
+        for (auto &sketch : sketches_)
+            ForgeCad::visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, auto, int) { remap(ref); });
+    for (qsizetype i = 0; i < extrusions_.size(); ++i) {
+        if (wholePathsOnly && extrusions_.at(i).feature != BodyFeature::SpatialSketch) continue;
+        auto &body = extrusions_[i];
+        const auto remapBodyRef = [&](GeometryRef &ref, ForgeCad::GeometryRefFamily family, int slot) {
             if (family == ForgeCad::GeometryRefFamily::SpatialBridgeSources && ForgeCad::isSketchRef(ref)
                 && (ref.featureId ? ref.featureId == storyId : ref.index == sketchIndex)) {
                 auto &end = (*body.spatialSketch.entities[slot/2].bridge)[slot%2];
@@ -1804,8 +1810,13 @@ void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &seg
                     return;
                 }
             }
-            remap(ref);
-        });
+            if (!wholePathsOnly) remap(ref);
+        };
+        if (wholePathsOnly) {
+            ForgeCad::visitGeometryRefs(body, ForgeCad::GeometryRefFamily::SpatialBridgeSources, remapBodyRef);
+            continue;
+        }
+        ForgeCad::visitGeometryRefs(body, remapBodyRef);
         if (body.pathSketch == sketchIndex) ForgeCad::remapSketchPathIndices(body.pathSegments, body.pathCurves, segmentMap, curveMap);
         for (auto &path : body.loftGuidePaths)
             if (path.sketch == sketchIndex) ForgeCad::remapSketchPathIndices(path.segments, path.curves, segmentMap, curveMap);
@@ -2121,6 +2132,7 @@ void CadViewport::finalizeDrawnArc() {
         update();
         return;
     }
+    const SketchObject before = sketches_.at(activeSketch_);
     recordUndo();
     SketchObject &sketch = sketches_[activeSketch_];
     sketch.curves.append(arc);
@@ -2129,6 +2141,7 @@ void CadViewport::finalizeDrawnArc() {
     recordPointCoincidences(sketch, {1, created, 2}, arc.controlPoints.at(2));
     if (tangent)
         sketch.geometricConstraints.append(ForgeCad::makeConstraint(sketch, ConstraintType::Tangent, {{1, created, -1}, start.entity}));
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     sketchEdited();
     update();
 }
@@ -2146,6 +2159,7 @@ void CadViewport::finalizeThreePointCircle() {
     circle.controlPoints={circle.controlPoints[0],points[0]};
     ForgeCad::recalculateCurve(circle,tessellationQuality_);
     if (!circle.numericallyValid) return;
+    const SketchObject before = sketches_.at(activeSketch_);
     recordUndo();
     auto &sketch=sketches_[activeSketch_];
     const int index=sketch.curves.size(); sketch.curves.append(circle);
@@ -2161,7 +2175,9 @@ void CadViewport::finalizeThreePointCircle() {
         sketch.geometricConstraints.append(ForgeCad::makeConstraint(sketch,ConstraintType::PointOnCurve,{target,{1,index,-1}}));
     }
     curveControlPoints_.clear();hasPendingPoint_=false;
-    sketchEdited();update();
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
+    sketchEdited();
+    update();
 }
 
 bool CadViewport::previewCurve(CurveObject &curve) const {
@@ -3377,6 +3393,7 @@ void CadViewport::finalizeCurve() {
     ForgeCad::shapeSpline(curve, splineShapeOptions_);
     ForgeCad::recalculateCurve(curve, tessellationQuality_);
     if (curve.numericallyValid) {
+        const SketchObject before = sketches_.at(activeSketch_);
         recordUndo();
         SketchObject &sketch = sketches_[activeSketch_];
         sketch.curves.append(curve);
@@ -3392,6 +3409,7 @@ void CadViewport::finalizeCurve() {
             closure.second = {1,index,last};
             sketch.geometricConstraints.append(closure);
         }
+        remapSketchReferences(activeSketch_, {}, {}, {}, &before);
         sketchEdited();
     }
     curveControlPoints_.clear();
@@ -3419,12 +3437,14 @@ void CadViewport::finalizePrimitive() {
         return;
     }
     if (primitive.numericallyValid) {
+        const SketchObject before = sketches_.at(activeSketch_);
         recordUndo();
         SketchObject &sketch = sketches_[activeSketch_];
         sketch.curves.append(primitive);
         const int index = int(sketch.curves.size()) - 1;
         for (int k = 0; k < primitive.controlPoints.size(); ++k)
             recordPointCoincidences(sketch, {1,index,k}, primitive.controlPoints.at(k));
+        remapSketchReferences(activeSketch_, {}, {}, {}, &before);
         sketchEdited();
     }
     curveControlPoints_.clear();
@@ -3445,6 +3465,7 @@ void CadViewport::finalizeRectangle() {
         return;
     }
     const QPointF corners[4] = {a, QPointF(q.x(), a.y()), q, QPointF(a.x(), q.y())};
+    const SketchObject before = sketches_.at(activeSketch_);
     recordUndo();
     SketchObject &sketch = sketches_[activeSketch_];
     for (int side = 0; side < 4; ++side) {
@@ -3458,6 +3479,7 @@ void CadViewport::finalizeRectangle() {
         sketch.geometricConstraints.append(direction);
         recordCoincidences(sketch, sketch.segments.size() - 1);
     }
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     sketchEdited();
     update();
 }
@@ -3469,7 +3491,9 @@ void CadViewport::finalizeSlot() {
         showStatus(QStringLiteral("Asola: la larghezza deve essere maggiore di zero"));update();return;
     }
     if(!activeSketchObject())return;
-    recordUndo();auto &sketch=sketches_[activeSketch_];
+    const SketchObject before = sketches_.at(activeSketch_);
+    recordUndo();
+    auto &sketch = sketches_[activeSketch_];
     const int line=sketch.segments.size(),arc=sketch.curves.size();
     for(const auto &s:lines) {
         sketch.segments.append(s);sketch.constraints.append(-1);
@@ -3486,7 +3510,11 @@ void CadViewport::finalizeSlot() {
     sketch.geometricConstraints.append(ForgeCad::makeConstraint(sketch,ConstraintType::Equal,{{1,arc,-1},{1,arc+1,-1}}));
     recordPointCoincidences(sketch,{1,arc,0},arcs[0].controlPoints[0]);
     recordPointCoincidences(sketch,{1,arc+1,0},arcs[1].controlPoints[0]);
-    curveControlPoints_.clear();hasPendingPoint_=false;sketchEdited();update();
+    curveControlPoints_.clear();
+    hasPendingPoint_ = false;
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
+    sketchEdited();
+    update();
 }
 
 QPointF CadViewport::rectangleCorner(const QPointF &anchor, const QPointF &cursor) const {
