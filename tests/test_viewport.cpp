@@ -8128,6 +8128,98 @@ static void solidTrims() {
         }
         {
             CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.sketchSelections_ = {{0, 0}};
+            SketchPattern pattern;
+            pattern.count = 2;
+            pattern.spacing = 12.;
+            require(view.previewSketchPattern(pattern, -1).isEmpty()
+                    && view.sketches_.front().segments.size() == 3 && current(view).source.element.kind == -1,
+                    "l'anteprima della ripetizione lascia intatti percorso e aggancio");
+            auto invalid = pattern;
+            invalid.count = 1;
+            require(!view.applySketchPattern(invalid, -1).isEmpty()
+                    && view.sketches_.front().segments.size() == 3 && current(view).source.element.kind == -1,
+                    "una ripetizione non valida lascia intatti gli agganci");
+            require(view.applySketchPattern(pattern, -1).isEmpty()
+                    && view.sketches_.front().segments.size() == 4
+                    && current(view).source.element == ConstraintRef{0,1,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,2,-1},
+                    "la ripetizione disgiunta conserva entrambi gli agganci sul percorso precedente");
+            compare(first, {chain}, current(view), view.sketches_, "primo aggancio dopo Ripetizione");
+            compare(last, {chain}, current(view, 1), view.sketches_, "secondo aggancio dopo Ripetizione");
+            view.endSketchMode();
+            require(view.extrusions_.front().curve && view.extrusions_.front().error.isEmpty(),
+                    "il ponte si rigenera dopo la ripetizione dello schizzo");
+            view.undo();
+            require(view.sketches_.front().segments.size() == 3 && current(view).source.element.kind == -1,
+                    "annullare la ripetizione ripristina lo schizzo intero");
+            view.redo();
+            compare(last, {chain}, current(view, 1), view.sketches_, "Ripeti ricostruisce l'aggancio originale");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(2, .25);
+            startDrawing(view, first, fixedEnd());
+            view.setSketchOffsetSelectionCallback([] {});
+            view.sketches_.front().segments.append({{20,0},{21,0}});
+            view.sketches_.front().constructionSegments.append(3);
+            view.sketchSelections_ = {{0, 0}};
+            SketchOffset offset;
+            offset.distance = 6.;
+            offset.dimensioned = true;
+            require(view.applySketchOffset(offset).isEmpty() && view.sketches_.front().segments.size() == 4
+                    && !view.sketches_.front().isConstructionSegment(3)
+                    && current(view).source.element == ConstraintRef{0,2,-1},
+                    "Offset conserva l'aggancio e scarta la geometria provvisoria non scelta");
+            compare(first, {chain}, current(view), view.sketches_, "la copia a distanza lascia l'aggancio sul tratto originario");
+            view.setSketchOffsetSelectionCallback({});
+        }
+        for (const bool copy : {false,true}) {
+            CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.sketchSelections_ = {{0, 1}};
+            SketchMove move;
+            move.translation = {1., 1.};
+            move.copy = copy;
+            require(view.applySketchMove(move).isEmpty()
+                    && current(view).source.element == ConstraintRef{0,1,-1},
+                    "Sposta segue la sorgente anche quando il percorso si separa");
+            const Vec3 expected = jet(first, {chain})[0] + (copy ? Vec3() : Vec3(1.,1.,0.));
+            require(distance(jet(current(view), view.sketches_)[0], expected) < 1e-8,
+                    "lo spostamento segue l'originale e la copia non eredita l'aggancio");
+            compare(last, {chain}, current(view, 1), view.sketches_, "Sposta conserva l'altro estremo sul tratto fermo");
+        }
+        {
+            auto row = chain;
+            row.beforeFeatureId = 7863;
+            row.segments = {{{0,0},{4,0}}};
+            SketchPattern pattern;
+            pattern.count = 2;
+            pattern.spacing = 4.;
+            require(patternSketchEntities(row, {{0,0}}, pattern).error.isEmpty(), "ripetizione inizialmente connessa");
+            // Il contatto geometrico iniziale è libero di aprirsi modificando il passo.
+            row.geometricConstraints.removeIf([](const SketchConstraint &c) { return c.type == ConstraintType::Coincident; });
+            require(row.geometricConstraints.size() == 1 && spatialBridgeSketchPath(row).pieces.size() == 2,
+                    "le istanze iniziali formano una sola catena");
+            CadViewport view;
+            const auto last = anchor(1, .5);
+            fixture(view, row, last, fixedEnd());
+            view.extrusions_.front().featureId = 7863;
+            view.selectSketch(0);
+            auto values = row.geometricConstraints.front().pattern;
+            values.spacing = 7.;
+            require(view.setSketchPatternValues(0, values).isEmpty()
+                    && spatialBridgeSketchPath(view.sketches_.front()).pieces.empty()
+                    && current(view).source.element == ConstraintRef{0,1,-1},
+                    "cambiare il passo della ripetizione rimappa il ponte anche con gli stessi indici");
+            require(distance(jet(current(view), view.sketches_)[0], Vec3(9.,0.,0.)) < 1e-8,
+                    "l'aggancio segue la copia spostata dal nuovo passo");
+        }
+        {
+            CadViewport view;
             fixture(view, chain, anchor(0, .5), fixedEnd());
             view.activeSketch_ = 0;
             view.sketchSelections_ = {{0, 0}};

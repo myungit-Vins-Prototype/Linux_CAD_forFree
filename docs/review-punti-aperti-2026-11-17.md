@@ -5625,3 +5625,27 @@ Vista architetturale aggiornata e verificata.
 [Eventi di disegno](../forgeCad2026_viewport_interaction.cpp) ·
 [Conferma e rimappatura](../forgeCad2026_viewport_sketch.cpp) ·
 [Regressioni](../tests/test_viewport.cpp).
+
+
+## Spline di ponte dopo Ripetizione, Offset e Sposta nello schizzo
+
+Ripetizione, Offset e Sposta confermano le modifiche attraverso
+un comando condiviso. Una copia disgiunta o un tratto spostato
+potevano separare la catena e lasciare al ponte gli indici
+precedenti. La conferma confronta ora i due stati dello schizzo
+usando le mappe dell’operazione e conserva il tratto sorgente.
+La modifica del passo rimappa il percorso dopo il risolutore
+anche quando il numero delle copie e i loro indici restano uguali.
+
+La regressione riproduce la perdita degli agganci con una
+ripetizione lineare e controlla anteprima, conferma respinta,
+Annulla/Ripeti e rigenerazione. Verifica inoltre Offset con
+geometria provvisoria, Sposta con e senza copia e una ripetizione
+che da connessa diventa disgiunta cambiando il passo. In
+quest’ultimo caso il ponte segue l’istanza spostata.
+
+Release Linux ricompilata. Passano 20 suite CTest in Qt offscreen.
+Vista architetturale aggiornata e verificata.
+
+[Conferma delle modifiche](../forgeCad2026_viewport_sketch.cpp) ·
+[Regressioni](../tests/test_viewport.cpp).

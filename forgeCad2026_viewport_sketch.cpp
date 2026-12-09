@@ -811,19 +811,21 @@ QString CadViewport::previewSketchEdit(const SketchEdit &edit) {
 
 QString CadViewport::applySketchEdit(const SketchEdit &edit) {
     if(documentReadOnly_)return QStringLiteral("Documento in sola lettura: eseguire il check-out.");
-    if (!activeSketchObject()) return QStringLiteral("Entra in modalita' schizzo.");
-    SketchObject work = sketches_.at(activeSketch_);
+    const auto *active = activeSketchObject();
+    if (!active) return QStringLiteral("Entra in modalita' schizzo.");
+    const SketchObject before = *active;
+    SketchObject work = before;
     QVector<ForgeCad::SketchEntity> created;
     const ForgeCad::SketchEditResult result = edit(work, &created);
     if (!result.error.isEmpty()) {
-        const auto *active = activeSketchObject();
-        showBuildDiagnostic(result.error, sketchDiagnostic(*active, constraintSelection(), QStringLiteral("Selezione per la modifica dello schizzo.")));
+        showBuildDiagnostic(result.error, sketchDiagnostic(before, constraintSelection(), QStringLiteral("Selezione per la modifica dello schizzo.")));
         return result.error;
     }
     recordUndo();
     for (CurveObject &curve : work.curves)
         if (curve.samples.isEmpty()) ForgeCad::recalculateCurve(curve, tessellationQuality_);
     sketches_[activeSketch_] = work;
+    remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap, result.pointMap, &before);
     sketchSelections_.clear();
     for (const ForgeCad::SketchEntity &entity : created) sketchSelections_.append({entity.kind, entity.index});
     sketchPatternPreview_.clear();
@@ -1173,8 +1175,9 @@ QString CadViewport::setSketchPatternValues(int index, const SketchPatternData &
         for (CurveObject &curve : sketches_[activeSketch_].curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
         return failure;
     }
+    // Anche a parità di indici il nuovo passo può separare il percorso.
+    remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap, result.pointMap, &before);
     if (!result.segmentMap.isEmpty() || !result.curveMap.isEmpty()) {
-        remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap, {}, &before);
         sketchSelections_.clear();
         selectedPoints_.clear();
         selectedConstraints_.clear();
