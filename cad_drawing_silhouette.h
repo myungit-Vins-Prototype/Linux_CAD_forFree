@@ -1,9 +1,12 @@
 #pragma once
 #include "cad_drawing.h"
 #include "fk_tessellate.h"
+#include <algorithm>
 #include <map>
 #include <QStringList>
 namespace ForgeCad {
+// Scarto grafico comune a contorno, bordi e occlusione in mm sul foglio.
+inline double drawingVisibilityMeshDeflection(const DrawingView &view){return std::clamp(.005/view.scale,1e-6,1.0);}
 // Contorni apparenti per la presentazione: punti ricavati sulle superfici,
 // separati dai bordi e dalle sezioni esatte usati come riferimenti di quota.
 struct DrawingSilhouette {

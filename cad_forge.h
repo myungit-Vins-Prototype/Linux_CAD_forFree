@@ -28,7 +28,8 @@ struct BuildDiagnostic;
 ForgeBody forgeBooleanWithHistory(const ForgeBody &first, const ForgeBody &second, Kernel::BooleanOperation operation);
 
 // Tratti esatti dello schizzo nel suo piano (nel nuovo kernel).
-std::vector<Kernel::ProfileSegment> forgeSketchSegments(const SketchObject &sketch);
+std::vector<Kernel::ProfileSegment> forgeSketchSegments(const SketchObject &sketch,
+                                                       std::vector<SketchPathSource> *sources = nullptr);
 
 // Sistema del piano di schizzo e altezza con segno lungo la sua normale.
 void forgeSketchFrame(const SketchObject &sketch, double distance, Kernel::Frame3 &frame, double &height);

@@ -2319,6 +2319,75 @@ static std::vector<ExactTrimSpan> alignBezierTrim(const std::vector<ExactTrimSpa
     return result;
 }
 
+using TrimWindowPair = std::pair<std::size_t, std::size_t>;
+
+static std::vector<TrimWindowPair> overlappingTrimWindows(const std::vector<TrimWindow> &windows) {
+    std::vector<TrimWindowPair> pairs;
+    const auto count = windows.size();
+    const bool allFinite = std::all_of(windows.begin(), windows.end(), [](const auto &box) { return box.finite(); });
+    const auto scanAll = [&] {
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                cancellationPoint();
+                if ((!allFinite && (!windows[i].finite() || !windows[j].finite())) ||
+                    windows[i].overlaps(windows[j], 0.))
+                    pairs.emplace_back(i, j);
+            }
+        }
+    };
+    if (count < 16 || !allFinite) {
+        scanAll();
+        return pairs;
+    }
+    cancellationPoint();
+
+    // Count overlaps of the closed projections so either a horizontal
+    // or a vertical row of distant supports can be skipped efficiently.
+    std::array<std::vector<std::size_t>, 2> order;
+    std::array<std::size_t, 2> projectedPairs{};
+    std::vector<double> upper(count);
+    for (int axis = 0; axis < 2; ++axis) {
+        auto &indices = order[axis];
+        indices.resize(count);
+        std::iota(indices.begin(), indices.end(), std::size_t{0});
+        std::sort(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b) {
+            return windows[a].lo[axis] < windows[b].lo[axis];
+        });
+        for (std::size_t i = 0; i < count; ++i)
+            upper[i] = windows[i].hi[axis];
+        std::sort(upper.begin(), upper.end());
+
+        std::size_t expired = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            while (expired < i && upper[expired] < windows[indices[i]].lo[axis])
+                ++expired;
+            projectedPairs[axis] += i - expired;
+        }
+    }
+
+    const int axis = projectedPairs[0] <= projectedPairs[1] ? 0 : 1;
+    // With many candidates the ordered scan costs less than sorting its output.
+    const auto allPairs = count * (count - 1) / 2;
+    if (projectedPairs[axis] > allPairs / 4) {
+        scanAll();
+        return pairs;
+    }
+    const auto &indices = order[axis];
+    for (std::size_t i = 0; i < count; ++i) {
+        cancellationPoint();
+        const auto a = indices[i];
+        for (std::size_t j = i + 1; j < count && windows[indices[j]].lo[axis] <= windows[a].hi[axis]; ++j) {
+            cancellationPoint();
+            const auto b = indices[j];
+            if (windows[a].overlaps(windows[b], 0.))
+                pairs.emplace_back(std::max(a, b), std::min(a, b));
+        }
+    }
+    // Downstream proofs spend a shared budget in target order.
+    std::sort(pairs.begin(), pairs.end());
+    return pairs;
+}
+
 static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimSpan>> &loops,
     const Frame3 &chart, std::vector<ConvexTrim> &inner,
     std::vector<std::vector<ExactTrimSpan>> &residual, std::size_t &work) {
@@ -2330,17 +2399,10 @@ static void appendInscribedSplineUnions(const std::vector<std::vector<ExactTrimS
 
     // Positive weights and outward bounds enclose the entire active trim.
     // A common seam requires closed windows to meet, including at a cut.
-    // Collection already caps the number of loops inspected here.
-    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    const auto pairs = overlappingTrimWindows(windows);
     std::vector<bool> hasNeighbor(loops.size());
-    for (std::size_t i = 0; i < loops.size(); ++i) {
-        for (std::size_t j = 0; j < i; ++j) {
-            cancellationPoint();
-            if (windows[i].finite() && windows[j].finite() && !windows[i].overlaps(windows[j], 0.)) continue;
-            pairs.emplace_back(i, j);
-            hasNeighbor[i] = hasNeighbor[j] = true;
-        }
-    }
+    for (const auto &[i, j] : pairs)
+        hasNeighbor[i] = hasNeighbor[j] = true;
 
     for (const auto &[i, j] : pairs) {
         if (!work) return;

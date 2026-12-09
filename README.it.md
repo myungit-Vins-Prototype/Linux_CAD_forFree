@@ -257,6 +257,7 @@ ForgeCAD è scritto in **C++17** con **Qt 6** e una viewport **bgfx** su Metal e
 - Misura della geometria selezionata.
 - Proprietà geometriche e di massa: volume, area, lunghezza, baricentro, tensore d'inerzia e momenti principali, secondo il tipo di geometria.
 - Analisi di curvatura, zebra, continuità delle giunzioni e pettini di curvatura di curve e superfici.
+- **Analisi → Analisi di sformo**: scegli il corpo risultante e un asse X/Y/Z, un vettore o la normale di una faccia piana. Imposta lo sformo minimo e la tolleranza attorno a 0°, poi premi **Aggiorna analisi**. La mappa distingue i due segni, le zone neutre, gli angoli insufficienti e i possibili sottosquadri. Il rapporto mostra gli intervalli campionati per faccia. Sui solidi la ricerca dei sottosquadri verifica l’accesso delle due metà dello stampo lungo l’asse scelto sul singolo corpo. Sulle superfici aperte si valutano gli angoli. Il risultato dipende dal campionamento delle facce.
 - Analisi delle micro-geometrie.
 - Tassellazione con CUDA quando compilata e disponibile; percorso CPU in assenza di CUDA.
 

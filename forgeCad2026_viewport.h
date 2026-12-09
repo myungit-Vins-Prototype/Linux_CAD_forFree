@@ -958,7 +958,7 @@ protected:
     // diventa -1: la rigenerazione lo segnala invece di passare a un'altra entita'.
     void pruneActiveSketchReferences(bool keepSelection);
     void remapSketchReferences(int sketchIndex, const QVector<int> &segmentMap, const QVector<int> &curveMap = {},
-                               const ForgeCad::SketchPointRemap &points = {});
+                               const ForgeCad::SketchPointRemap &points = {}, const SketchObject *before = nullptr);
 
     // Vincolo che il segmento in costruzione ricevera': dall'aggancio del
     // punto (estremo, punto medio, su un segmento) e, in modalita'

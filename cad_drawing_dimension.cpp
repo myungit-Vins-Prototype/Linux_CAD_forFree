@@ -4,9 +4,10 @@
 #include "fk_bspline_surface.h"
 #include "fk_surface_algo.h"
 #include "cad_drawing_curve_recognition.h"
-#include "fk_classify.h"
+#include "fk_classify_uv.h"
 #include "fk_curve_ops.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 namespace ForgeCad {
@@ -213,7 +214,25 @@ DrawingResolvedAttachment resolve(const DrawingView &view,const DrawingModelSnap
     DrawingResolvedAttachment out;out.status=DrawingDimensionStatus::Ready;
     if(!ref.axisId.isNull())missing(QStringLiteral("Asse associato non disponibile senza il foglio della tavola."));
     if(drawingDatum(ref.role)){out.isPoint=ref.role==DrawingPointRole::Origin;out.isLine=!out.isPoint;out.first={};out.second=ref.role==DrawingPointRole::AxisY?Vec2(0,1):Vec2(1,0);return out;}
-    const auto &source=sourceFor(model,ref.curve.featureId);const auto &curve=curveFor(view,source,curves,ref);out.curve=&curve;
+    const auto &source=sourceFor(model,ref.curve.featureId);
+    if(ref.curve.kind==DrawingCurveKind::ApparentExtremum){
+        const auto faces=supportFaces(source,ref.curve.faceName);
+        if(faces.empty())missing(QStringLiteral("Faccia dell'estremo apparente non ritrovata."));
+        if(faces.size()!=1&&!ref.endpointWitness)
+            throw ReferenceError{DrawingDimensionStatus::Ambiguous,QStringLiteral("L'estremo apparente identifica piu' facce.")};
+        std::optional<Vec3> point;
+        for(const auto face:faces){
+            const auto candidate=drawingApparentExtremum(view,source,face,ref.curve.contourSide,ref.curve.witness);
+            if(!candidate||(ref.endpointWitness&&distance(candidate->point,*ref.endpointWitness)>view.tolerance))continue;
+            if(point)throw ReferenceError{DrawingDimensionStatus::Ambiguous,QStringLiteral("Piu' facce contengono l'estremo apparente.")};
+            point=candidate->point;
+        }
+        if(!point)missing(QStringLiteral("Estremo apparente non ritrovato sulla faccia."));
+        out.isPoint=true;
+        out.point=out.first=out.second=local(view,*point);
+        return out;
+    }
+    const auto &curve=curveFor(view,source,curves,ref);out.curve=&curve;
     out.first=local(view,curve.curve->point(curve.range.lo));out.second=local(view,curve.curve->point(curve.range.hi));
     const auto primitive=drawingPrimitive(view,curve);out.center=primitive.center;out.radius=norm(primitive.firstAxis);out.isCircle=primitive.circular;out.hasCenter=primitive.kind==DrawingPrimitive::Kind::Conic;out.isLine=primitive.kind==DrawingPrimitive::Kind::Line;
     if(primitive.linearProjection){out.first=primitive.lineFirst;out.second=primitive.lineSecond;}
@@ -243,6 +262,57 @@ DrawingResolvedAttachment resolve(const DrawingView &view,const DrawingModelSnap
     return out;
 }
 }
+std::optional<DrawingApparentExtremum> drawingApparentExtremum(const DrawingView &view,
+        const DrawingSourceBody &source,FaceId face,int side,Vec2 uv) {
+    if(view.kind!=DrawingViewKind::ProjectedEdges||view.localSection||
+        (side!=1&&side!=-1&&side!=2&&side!=-2))return {};
+    const auto &surface=*source.body->face(face).surface;
+    if(surface.type()!=SurfaceType::BSpline)return {};
+    const auto direction=(side>0?1.0:-1.0)*(std::abs(side)==1?view.plane.xDir():view.plane.yDir());
+    const auto name=QString::fromStdString(source.names->primary(EntityKind::Face,face.index));
+    if(name.isEmpty())return {};
+    const auto u=surface.uDomain(), v=surface.vDomain();
+    const auto inDomain=[&](Vec2 p){return isFinite(p)&&p.x()>u.lo&&p.x()<u.hi&&p.y()>v.lo&&p.y()<v.hi;};
+    if(!inDomain(uv))return {};
+
+    // D S/Du e D S/Dv proiettate sulla direzione di misura si annullano.
+    // Verifica il segno della curvatura e la rifilatura sul supporto esatto.
+    constexpr int order=2;
+    const auto jetAt=[&](Vec2 p){std::array<Vec3,9> jet;surface.evaluate(p.x(),p.y(),order,jet.data());return jet;};
+    const auto index=[](int a,int b){return Surface::derivativeIndex(a,b,order);};
+    for(int iteration=0;iteration<20;++iteration){
+        cancellationPoint();
+        const auto jet=jetAt(uv);
+        const auto su=jet[index(1,0)], sv=jet[index(0,1)];
+        const double a=dot(jet[index(2,0)],direction), b=dot(jet[index(1,1)],direction), c=dot(jet[index(0,2)],direction);
+        const double det=a*c-b*b;
+        if(!std::isfinite(det)||!(a<0&&c<0&&det>1e-12*a*c)||norm(cross(su,sv))<=1e-12*norm(su)*norm(sv))return {};
+        const double x=dot(su,direction), y=dot(sv,direction);
+        const auto residual=[&](Vec3 du,Vec3 dv){return std::hypot(dot(du,direction)/norm(du),dot(dv,direction)/norm(dv));};
+        const double slope=residual(su,sv);
+        if(slope<=1e-10){
+            if(FaceParameterClassifier(*source.body,face,view.tolerance).classify(uv)!=PointLocation::Inside)return {};
+            DrawingAttachment ref;
+            ref.curve={source.featureId,name,uv,true,DrawingCurveKind::ApparentExtremum,{},side};
+            ref.role=DrawingPointRole::Nearest;
+            // Facce provenienti dallo stesso riempimento possono avere lo
+            // stesso nome. Il punto 3D esatto distingue le diverse pezze.
+            if(supportFaces(source,name).size()!=1)ref.endpointWitness=jet[0];
+            return DrawingApparentExtremum{std::move(ref),jet[0]};
+        }
+        const Vec2 step((c*x-b*y)/det,(a*y-b*x)/det);
+        bool improved=false;
+        for(double factor=1;factor>=1.0/128;factor*=.5){
+            const auto next=uv-factor*step;
+            if(!inDomain(next))continue;
+            const auto candidate=jetAt(next);
+            if(residual(candidate[index(1,0)],candidate[index(0,1)])<slope){uv=next;improved=true;break;}
+        }
+        if(!improved)break;
+    }
+    return {};
+}
+
 std::optional<DrawingProfileRadius> drawingProfileRadius(const DrawingView &view,const DrawingCurve &curve,const DrawingModelSnapshot &model,double parameter){
     if(curve.kind!=DrawingCurveKind::Section||!curve.sourceFace.valid())return {};
     const auto &source=sourceFor(model,curve.featureId);const auto &face=source.body->face(curve.sourceFace);
@@ -270,12 +340,23 @@ QString validateDrawingAttachments(const DrawingDimension &d,const DrawingView &
         need(d.references.size()<=2,"Troppi riferimenti della quota.");const DrawingAttachment *primary=nullptr;
         for(const auto &r:d.references){need(r.clipBoundary>=0&&(r.clipBoundary<=3||(r.clipBoundary==4&&view.step)||(r.clipBoundary==5&&view.bend))&&(!r.clipBoundary||(!drawingDatum(r.role)&&r.vertexName.isEmpty()&&r.boundaryName.isEmpty()&&view.kind==DrawingViewKind::Section)),"Origine dell'aggancio di taglio non valida.");need(int(r.role)>=0&&int(r.role)<=12&&std::isfinite(r.fraction)&&r.fraction>=0&&r.fraction<=1,"Aggancio della quota non valido.");
             need(!r.endpointWitness||(isFinite(*r.endpointWitness)&&r.axisId.isNull()&&!r.polar
-                &&r.curve.kind==DrawingCurveKind::Section&&(r.role==DrawingPointRole::Start||r.role==DrawingPointRole::End)
-                &&(!r.vertexName.isEmpty()||!r.boundaryName.isEmpty())),"Testimone dell'estremo incompatibile con l'aggancio.");
+                &&(r.curve.kind==DrawingCurveKind::ApparentExtremum
+                    ||(r.curve.kind==DrawingCurveKind::Section&&(r.role==DrawingPointRole::Start||r.role==DrawingPointRole::End)
+                        &&(!r.vertexName.isEmpty()||!r.boundaryName.isEmpty())))),"Testimone dell'estremo incompatibile con l'aggancio.");
             need(r.supportFace.size()<=4096&&r.curveSide>=0&&r.curveSide<=15&&r.anchorSide>=0&&r.anchorSide<=15,"Localizzatore della faccia non valido.");
             need((r.curveSide||r.anchorSide)?!r.supportFace.isEmpty():r.supportFace.isEmpty(),"Faccia di supporto incoerente.");
             need((r.curveSide&3)!=3&&(r.curveSide&12)!=12&&(r.anchorSide&3)!=3&&(r.anchorSide&12)!=12,"Lati UV incompatibili.");
             need(r.vertexName.size()<=4096&&r.boundaryName.size()<=4096&&(r.vertexName.isEmpty()||r.boundaryName.isEmpty()),"Origine dell'aggancio non valida.");
+            if(r.curve.kind==DrawingCurveKind::ApparentExtremum){
+                need(view.kind==DrawingViewKind::ProjectedEdges&&!view.localSection&&r.role==DrawingPointRole::Nearest
+                    &&r.axisId.isNull()&&r.curve.featureId&&!r.curve.faceName.isEmpty()&&r.curve.faceName.size()<=4096
+                    &&r.curve.edgeName.isEmpty()&&r.curve.requiresWitness&&isFinite(r.curve.witness)
+                    &&r.curve.contourSide!=0&&r.curve.contourSide>=-2&&r.curve.contourSide<=2
+                    &&!r.polar&&r.fraction==0&&!r.curveSide&&!r.anchorSide&&!r.clipBoundary
+                    &&r.vertexName.isEmpty()&&r.boundaryName.isEmpty(),"Estremo apparente non valido.");
+                if(!primary)primary=&r;
+                continue;
+            }
             need(r.curve.kind==DrawingCurveKind::ApparentArc?std::abs(r.curve.contourSide)==1:r.curve.contourSide==0,"Lato dell'aggancio geometrico non valido.");
             if(!r.axisId.isNull()){
                 need(r.role==DrawingPointRole::Curve||r.role==DrawingPointRole::Start||r.role==DrawingPointRole::End||r.role==DrawingPointRole::Midpoint||r.role==DrawingPointRole::Nearest,"Tipo di aggancio all’asse non supportato.");

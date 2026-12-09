@@ -1,4 +1,5 @@
 #include "cad_icons.h"
+#include "cad_draft_palette.h"
 
 #include <QFont>
 #include <QApplication>
@@ -21,6 +22,7 @@ namespace {
 // comando crea), costruzione, rimozione, conferma, e i toni delle facce dei solidi.
 struct IconPalette {
     QColor ink, accent, construction, remove, confirm, faceLight, faceMid, faceDark;
+    bool disabled = false;
 };
 
 IconPalette palette(QIcon::Mode mode) {
@@ -31,7 +33,7 @@ IconPalette palette(QIcon::Mode mode) {
         return {grey, grey, grey, grey, grey,
                 dark ? QColor(90, 98, 105) : QColor(211, 218, 224),
                 dark ? QColor(75, 82, 88) : QColor(187, 196, 205),
-                dark ? QColor(62, 68, 74) : QColor(161, 174, 186)};
+                dark ? QColor(62, 68, 74) : QColor(161, 174, 186), true};
     }
     if (!dark)
         return {theme.color(QPalette::WindowText), QColor(184, 106, 12), QColor(36, 112, 188), QColor(194, 58, 50),
@@ -731,6 +733,20 @@ std::map<QString, Draw> &registry() {
         p.drawLine(QPointF(12, 17), QPointF(12, 2));
         p.drawLine(QPointF(12, 2), QPointF(9, 6));
         p.drawLine(QPointF(12, 2), QPointF(15, 6));
+    };
+    icons["draftAnalysis"] = [](QPainter &p, const IconPalette &c) {
+        const auto fill = [&](const std::array<float, 3> &rgb, const QColor &disabled) {
+            return c.disabled ? disabled : QColor::fromRgbF(rgb[0], rgb[1], rgb[2]);
+        };
+        const auto outline = stroke(c.ink, 1.0);
+        polygon(p, QPolygonF({{4, 6}, {12, 2}, {20, 6}, {12, 10}}),
+                fill(DraftColors::positive, c.faceLight), outline);
+        polygon(p, QPolygonF({{4, 6}, {12, 10}, {12, 16}, {3, 12.5}}),
+                fill(DraftColors::neutral, c.faceMid), outline);
+        polygon(p, QPolygonF({{3, 12.5}, {12, 16}, {12, 22}, {5, 18.5}}),
+                fill(DraftColors::undercut, c.faceDark), outline);
+        polygon(p, QPolygonF({{12, 10}, {20, 6}, {21, 18}, {12, 22}}),
+                fill(DraftColors::negative, c.faceLight), outline);
     };
     icons["thicken"] = [](QPainter &p, const IconPalette &c) {
         // Superficie curva (sotto) e la sua copia sopra: la lastra tra le due, con la freccia dello spessore.

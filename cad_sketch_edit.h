@@ -46,7 +46,7 @@ struct SketchPointRemap {
     QVector<SketchPathFragment> path;
 
     // Restituisce true se l'estremo era riferito al tratto modificato.
-    bool remapBridgeEnd(SpatialBridgeEnd &end) const;
+    bool remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior = false) const;
 
     bool appliesTo(const ConstraintRef &ref) const {
         return ref.kind == source.kind && ref.element == source.index && ref.point >= 0;

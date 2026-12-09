@@ -1,12 +1,145 @@
 #include "cad_spatial_sketch.h"
 #include "cad_datum.h"
+#include "cad_sketch_edit.h"
 #include "fk_bspline.h"
 #include "fk_precision.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace ForgeCad {
 using namespace Kernel;
+
+namespace {
+
+double bridgeParameter(Interval range, double fraction) {
+    return fraction == 1. ? range.hi : std::fma(fraction, range.length(), range.lo);
+}
+
+double bridgeFraction(Interval range, double parameter) {
+    if (parameter == range.hi) return 1.;
+    return (parameter - range.lo) / range.length();
+}
+
+std::vector<double> bridgePolylineCuts(const PathSegment &piece, Interval range) {
+    const auto *curve = dynamic_cast<const BSplineCurve<3> *>(piece.curve.get());
+    return curve && curve->degree() == 1 && curve->poleCount() > 2 ? curve->breakpoints(range) : std::vector<double>{};
+}
+
+void splitBridgePolyline(std::vector<PathSegment> &path) {
+    if (path.size() != 1) return;
+    const auto piece = path.front();
+    const auto cuts = bridgePolylineCuts(piece, piece.range);
+    if (cuts.size() < 3) return;
+    path.clear();
+    for (std::size_t i = 1; i < cuts.size(); ++i)
+        path.push_back({piece.curve, {cuts[i - 1], cuts[i]}});
+}
+
+// In una catena composta una polilinea è un solo tratto del percorso.
+// Per la mappa di Spezza il parametro si esprime invece nella campata nativa.
+SpatialBridgeEnd nativeBridgeEnd(const SpatialBridgeEnd &end, const PathSegment &piece, const SketchPathSource &source) {
+    auto local = end;
+    local.source.element = source.entity;
+    local.piece = source.part;
+    local.position = source.reversed ? 1. - end.position : end.position;
+    const auto cuts = bridgePolylineCuts(piece, source.range);
+    if (cuts.size() < 2) return local;
+
+    const double t = bridgeParameter(piece.range, end.position);
+    const auto bound = t == piece.range.hi ? std::lower_bound(cuts.begin(), cuts.end(), t)
+                                         : std::upper_bound(cuts.begin(), cuts.end(), t);
+    const int count = int(cuts.size()) - 1;
+    const int cell = std::clamp(int(bound - cuts.begin()) - 1, 0, count - 1);
+    local.piece = source.reversed ? count - 1 - cell : cell;
+    const double fraction = bridgeFraction({cuts[cell], cuts[cell + 1]}, t);
+    local.position = source.reversed ? 1. - fraction : fraction;
+    return local;
+}
+
+// A un nodo interno la valutazione predefinita è dal lato crescente.
+// Quando questo lato cambia, una derivata richiesta può non essere continua.
+bool bridgeSideMatters(const PathSegment &piece, double t, bool curvature) {
+    const Curve<3> *basis = piece.curve.get();
+    while (const auto *trimmed = dynamic_cast<const TrimmedCurve<3> *>(basis))
+        basis = trimmed->basis().get();
+    const auto *curve = dynamic_cast<const BSplineCurve<3> *>(basis);
+    if (!curve) return false;
+    const auto knots = std::equal_range(curve->knots().begin(), curve->knots().end(), t);
+    return knots.first != knots.second && knots.second - knots.first > curve->degree() - (curvature ? 2 : 1);
+}
+
+}
+
+SpatialBridgeSketchPath spatialBridgeSketchPath(const SketchObject &sketch) {
+    SpatialBridgeSketchPath path;
+    if (sketchPath(sketch, path.pieces, nullptr, &path.sources) && path.pieces.size() == 1) {
+        const auto source = path.sources.front();
+        splitBridgePolyline(path.pieces);
+        path.sources.resize(path.pieces.size(), source);
+    }
+    return path;
+}
+
+void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchPath &before,
+                             const SpatialBridgeSketchPath &after, const QVector<int> &segmentMap,
+                             const QVector<int> &curveMap, const SketchPointRemap &points) {
+    if (end.piece < 0 || std::size_t(end.piece) >= before.pieces.size()) {
+        end.piece = std::numeric_limits<int>::max();
+        return;
+    }
+    const auto &oldSource = before.sources[end.piece];
+    const auto &oldPiece = before.pieces[end.piece];
+    const bool nativeLeft = (bridgeParameter(oldPiece.range, end.position) == oldPiece.range.hi) != oldSource.reversed;
+    auto local = nativeBridgeEnd(end, oldPiece, oldSource);
+    auto &entity = local.source.element;
+    const bool edited = points.remapBridgeEnd(local, nativeLeft);
+    if (!edited) {
+        const auto &map = entity.kind == 0 ? segmentMap : curveMap;
+        if (!map.isEmpty()) entity.element = map.value(entity.element, -1);
+    }
+    std::optional<SpatialBridgeEnd> direct;
+    if (entity.element >= 0) {
+        for (std::size_t i = 0; i < after.sources.size(); ++i) {
+            const auto &source = after.sources[i];
+            if (source.entity != entity) continue;
+            const auto &piece = after.pieces[i];
+            auto range = source.range;
+            const auto cuts = bridgePolylineCuts(piece, range);
+            if (cuts.size() >= 2) {
+                const int count = int(cuts.size()) - 1;
+                if (source.part != 0 || local.piece < 0 || local.piece >= count) continue;
+                const int cell = source.reversed ? count - 1 - local.piece : local.piece;
+                range = {cuts[cell], cuts[cell + 1]};
+                if (piece.range.lo > range.lo || piece.range.hi < range.hi) continue;
+            } else if (source.part != local.piece) continue;
+
+            const double oriented = source.reversed ? 1. - local.position : local.position;
+            const double t = bridgeParameter(range, oriented);
+            const bool localLeft = local.position == 1. || (local.position > 0. && nativeLeft);
+            const bool newLeft = (t == piece.range.hi) != source.reversed;
+            if (end.tangent && newLeft != localLeft && t > source.range.lo && t < source.range.hi &&
+                bridgeSideMatters(piece, t, end.curvature)) {
+                if (localLeft == (local.position == 1.)) {
+                    // Nel percorso misto la polilinea è un tratto solo.
+                    // Il riferimento diretto può ancora valutarne la campata.
+                    local.reverse = end.reverse != oldSource.reversed;
+                    direct = local;
+                }
+                continue;
+            }
+            end.piece = int(i);
+            if (edited || oldSource.reversed != source.reversed ||
+                oldPiece.range.lo != piece.range.lo || oldPiece.range.hi != piece.range.hi)
+                end.position = bridgeFraction(piece.range, t);
+            end.reverse = end.reverse != (oldSource.reversed != source.reversed);
+            return;
+        }
+    }
+    if (direct) end = *direct;
+    else end.source.element = {entity.kind, -1, -1}; // Mai riutilizzare l’indice di un tratto rimosso.
+}
 
 bool spatialBridgeUsesCurve(const SpatialBridgeEnd &end) {
     if (end.localCurve > 0) return end.localNode < 0;
@@ -37,16 +170,7 @@ bool spatialBridgePath(const SpatialBridgeEnd &end, int owner, const QVector<Ske
     } else if (!geometryRefPath(end.source, owner, sketches, bodies, path, error)) {
         return false;
     }
-    if (path.size() == 1) {
-        const auto piece = path.front();
-        const auto *polyline = dynamic_cast<const BSplineCurve<3> *>(piece.curve.get());
-        if (polyline && polyline->degree() == 1 && polyline->poleCount() > 2) {
-            const auto cuts = polyline->breakpoints(piece.range);
-            path.clear();
-            for (std::size_t i = 1; i < cuts.size(); ++i)
-                path.push_back({piece.curve, {cuts[i - 1], cuts[i]}});
-        }
-    }
+    splitBridgePolyline(path);
     return !path.empty();
 }
 
@@ -68,8 +192,7 @@ bool spatialBridgeJet(const SpatialBridgeEnd &end, int owner, const QVector<Sket
             if (std::size_t(end.piece) >= path.size())
                 return fail(QStringLiteral("Il tratto scelto per il ponte non esiste più."));
             const auto &piece = path[end.piece];
-            const double t = end.position == 1. ? piece.range.hi :
-                std::fma(end.position, piece.range.length(), piece.range.lo);
+            const double t = bridgeParameter(piece.range, end.position);
             const int order = end.curvature ? 2 : end.tangent ? 1 : 0;
             if (t == piece.range.hi) piece.curve->evaluateLeft(t, order, jet.data());
             else piece.curve->evaluate(t, order, jet.data());

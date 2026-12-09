@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**08/12/2026**.
+**09/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -74,8 +74,7 @@ ctest --test-dir forgecad-release --output-on-failure
   la geometria storica e salvare la tavola migrata; riferimenti assenti o spostati possono richiedere verifica, senza
   riaggancio per prossimità.
 - Review del 2 novembre: B8 irrobustito e verificato con reingresso iniettato, senza evento normale riprodotto;
-  orfane e semplificazioni restano proposte. Contesto GL e pan verificati su Wayland/XCB; macOS e combinazioni Qt/OCCT
-  diverse da quelle locali non ricertificate. CI storiche non ricertificano queste modifiche.
+  Orfane/semplificazioni proposte. GL/pan Wayland/XCB; macOS/altri Qt/OCCT e CI storiche non ricertificati.
 - Accelerazione: 10× globale non dimostrato. Lock cooperativi, senza autenticazione di rete. ZIP x64/runner, Wine/DXVK PASS.
   VM RTX3000 D3D11/Venus 1352×926/4×: 68,5–71,3/61,7 fps. 2550 1319×933/8×: VM 33,03/56,78, Linux Vulkan 60/62,49.
   5/12 7750 P630 eDP, RTX3000 IOMMU2/FLR, ISO26H2 SHA256 OK. Win11 Pro, backup XML/UEFI/TPM.
@@ -84,9 +83,13 @@ ctest --test-dir forgecad-release --output-on-failure
 - Snap Intersezione: app/11CT/Wayland/Undo/codec/mappa586-8138 OK, fixture legacy.
   [Dettagli](docs/snap-intersezione-2026-11-04.md). Divisione facce coincidenti rinviata.
 - ComplexSurfaceLofting S5/16/codec64, L10 poli/catene. Fill .95→.39/G2/8CT/17. S2–S6 .243+ULP cad_sketch_refs Rel/14CT/PRT/mappa, Converti H/C. [Loft](docs/loft-corrispondenze-2026-11-04.md).
+  9/12 Cucitura16, 1mm opposto in 4,3s/14F. UV e bordi offset. Rel separata, UI offscreen, PRT/18 test/mappa.
+  Tavola Loft. HLR .005 e snap NURBS, codec15/31. Quota 101,04 mm ricollegata nell’ultima copia, ID/posizione=. Rel dal menu verificata, 7 suite, UI e mappa OK.
   Hook: pieghe/unione/codec65, punta G1, influenza25% riduce rigonfiamento, limiti pezze OK. [Dettagli](docs/loft-hook-2026-11-04.md).
 
-## Ultimi interventi — esiti consolidati
+## Interventi recenti
+
+09/12 Sformo `cad_draft_analysis`: asse/normale/vettore, verso/soglie, intervalli per faccia. Raggi B-rep campionati sul singolo solido, lamine solo angoli. Riquadri piani con tolleranza lineare. Release/3CT/Wayland GL/QRhi/bgfx Vulkan OK. Icona 4 zone/palette, 16/24/36px nei due temi. Mappa 919/13188 e collegamenti OK.
 
 08/12 Senza nome.prt: R12 Y±24→±12, rifilo/cache22, 30 kernel/cache/mappa. E20 R1,5 val.5: chiusura tangente piano-toro (fk_blend_surface), Rel/45 kernel/mappa, ±prop./cache, SHA=. A–A .drw: F3 tangente, parità piana fk_classify. Rel/5CT/PDF/mappa, tratteggio, SHA=. E16: HLR verticale, Rel/4CT/PDF/mappa, SHA=, push.
 
@@ -98,7 +101,7 @@ Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori pai
 2550 Quick VK60fps,rip.197ms (GL163/QRhi350),RAM/VRAM3,42/2,11GiB,picco7,01. Ibrido60fps,R47 GL/VK U/V OK.
 GL baseline. 4/12 Inspector GL/QRhi: 966f/0upload-tess, diretto2550 stop, mappa. R47 riuso B-rep/mesh. Pannelli GL/PNG. Raccordi Ciotola OK7,75s, B-rep=, 8CT/mappa. [Prove](docs/viewport-performance.md).
 [Avvio e limiti](README.it.md#renderer-del-viewport).
-5/12 Sol: K10.6/Vincoli/Taglia/Ellisse 9CT; CI `e7b7948` OK. Taglio22→4; review+20/10CT/mappa. Punti/fianchi83,16CT/mappa; +20,25CT/pick/mappa. +20 Ponte/nodi3D,appoggi legacy,K10.6 quartili/grado,16CT/mappa PASS.
+5/12 K10.6/Vincoli/Taglia/Ellisse 9CT, CI `e7b7948` ✓. Taglio22→4,+20/10CT/mappa. Punti/fianchi83,16CT/mappa; +20,25CT/pick/mappa. +20 Ponte/3D/legacy/quartili/grado/16CT. 8/12 K10.6/6CT,Ponte17,Lamine20/12CT. 9/12 Alias20/12CT/mappa. Lamine legacy/tavole79,20CT/mappa.
 29/11 Ciotola da foto: loft 24 nervature, 1 solido senza cache.
 21/11 [Viewport](docs/diagnostica-errori-viewport.md): clipping/frecce/AA, Wayland100/150%/4CT.
 21/11 [Superfici_Riv_Tut](docs/review-superfici-riv-tut-2026-11-21.md): R15 2–4mm, Spessore108/0 liberi, Offset cucito36/20, copia2,5mm riaperta. 11 test kernel, Offset16 e quadratura OK.
@@ -149,16 +152,6 @@ Output UUID nuovo, input SHA79887e91; originale70e4ec5c non ricertificato.
 
 [PRE5/PRE6/UI2](docs/review-preview-unification-2026-11-16.md): 11 runner, app/24CT/Wayland.
 [Ellisse per estremi](docs/ellisse-estremi-2026-11-16.md): 3 clic, 4 quote/vincoli, codec70; app/24CT/SAN/Wayland/GL/mappa.
-
-K2: app/54kernel/8CTest/22SAN OK, curve valide rifiutabili per risorse finite. [Prove/limiti](docs/sweep-k2-completamento-2026-11-15.md).
-
-15/11: K4/K5/K6,S1/S2,UI1–6,PRE1–3 corretti; app/74kernel/34CTest/mappa PASS.
-[Dettagli](docs/review-fix-next-2026-11-15.md).
-
-K1/K3 corretti: app/42kernel/16CTest/mappa PASS. [Prove](docs/sweep-review-fix-2026-11-15.md).
-
-Cache M1/M2: snapshot/CAS e copie atomiche; app/47CTest/5ASan/TSan PASS, timeout generale documentato.
-[Prove e limiti](docs/cache-bspline-2026-11-15.md).
 
 [Review iniziale: sweep/vincoli, schede e tavole](docs/history/claude-prima-carrier-globale-2026-11-17.md).
 

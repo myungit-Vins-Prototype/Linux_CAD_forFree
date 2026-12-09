@@ -537,7 +537,7 @@ QString drawingViewVisibility(const DrawingModelSnapshot &model,const DrawingVie
         Bounds crop;const Bounds *window=nullptr;
         if(paperBounds){const auto box=paperBounds->normalized();need(std::isfinite(box.left())&&std::isfinite(box.top())&&std::isfinite(box.right())&&std::isfinite(box.bottom())&&!box.isEmpty(),"Limiti del dettaglio non validi.");crop.add(Vec3(box.left()/view.scale,-box.top()/view.scale,0));crop.add(Vec3(box.right()/view.scale,-box.bottom()/view.scale,0));window=&crop;}
         std::unique_ptr<Occlusion> index;if(drawingHasProjection(view))index=std::make_unique<Occlusion>(model,view,cache,next.warnings,sectionMaterial,window);
-        TessellationOptions options;options.deflection=std::clamp(.03/view.scale,1e-6,1.0);options.angle=.12;
+        TessellationOptions options;options.deflection=drawingVisibilityMeshDeflection(view);options.angle=.12;
         for(const auto &curve:curves){cancellationPoint();need(curve.viewId==view.id&&curve.curve,"Curva estranea alla vista.");CurvePtr<3> geometry=curve.curve;auto range=curve.range;DisplaySource origin;
             if(curve.kind==DrawingCurveKind::ProjectedEdge){const auto source=std::find_if(model.bodies.begin(),model.bodies.end(),[&](const auto &body){return body.featureId==curve.featureId;});need(source!=model.bodies.end()&&source->body,"Sorgente del bordo assente.");
                 const auto &edge=source->body->edge(curve.sourceEdge);origin.featureId=source->featureId;

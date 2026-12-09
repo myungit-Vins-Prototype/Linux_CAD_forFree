@@ -26,6 +26,7 @@
 #include "cad_toolbar.h"
 #include "fk_classify.h"
 #include "fk_curve_algo.h"
+#include "fk_surface_algo.h"
 #include "fk_intersect.h"
 #include "fk_tessellate.h"
 #include <QAction>
@@ -347,10 +348,26 @@ bool sameGeometry(const DrawingView &a,const DrawingView &b){
         &&distance(a.plane.origin(),b.plane.origin())==0&&distance(a.plane.xDir(),b.plane.xDir())==0
         &&distance(a.plane.yDir(),b.plane.yDir())==0&&distance(a.plane.zDir(),b.plane.zDir())==0;
 }
+void transportReference(DrawingSectionReference &ref,const DrawingView &before,const DrawingView &after){
+    if(ref.kind==DrawingCurveKind::ApparentExtremum){
+        // Il parametro UV resta quello della faccia. Un ribaltamento o uno
+        // scambio degli assi deve conservare il verso fisico dell'estremo.
+        const auto axis=double(ref.contourSide>0?1:-1)*(std::abs(ref.contourSide)==1?before.plane.xDir():before.plane.yDir());
+        const auto target=after.plane.directionToLocal(axis);
+        if(std::abs(target.x())>1-1e-10)ref.contourSide=target.x()>0?1:-1;
+        else if(std::abs(target.y())>1-1e-10)ref.contourSide=target.y()>0?2:-2;
+        return;
+    }
+    if(ref.kind==DrawingCurveKind::ApparentArc&&dot(before.plane.zDir(),after.plane.zDir())<-1+1e-10)ref.contourSide=-ref.contourSide;
+    if(ref.requiresWitness){
+        const auto world=before.plane.toGlobal(Vec3(ref.witness.x(),ref.witness.y(),0));
+        const auto p=after.plane.toLocal(world);
+        ref.witness={p.x(),p.y()};
+    }
+}
 void transportAttachment(DrawingAttachment &ref,const DrawingView &before,const DrawingView &after){
     if(!ref.axisId.isNull()||drawingDatum(ref.role))return;
-    if(ref.curve.kind==DrawingCurveKind::ApparentArc&&dot(before.plane.zDir(),after.plane.zDir())<-1+1e-10)ref.curve.contourSide=-ref.curve.contourSide;
-    if(ref.curve.requiresWitness){const auto world=before.plane.toGlobal(Vec3(ref.curve.witness.x(),ref.curve.witness.y(),0));const auto p=after.plane.toLocal(world);ref.curve.witness={p.x(),p.y()};}
+    transportReference(ref.curve,before,after);
     // Gli agganci polari delle coniche sono espressi negli assi della vista.
     // Con il solo ribaltamento del frame devono restare sul medesimo punto fisico.
     if(ref.polar&&std::abs(dot(before.plane.zDir(),after.plane.zDir()))>1-1e-10
@@ -504,7 +521,7 @@ struct DrawingSheetEditor::Impl{
     bool readOnly=false;
     QAction *quoteAction=nullptr;
     QComboBox *quoteType=nullptr;
-    struct SnapPick{QUuid view;std::size_t index=0;DrawingPointRole role=DrawingPointRole::Curve;double parameter=std::numeric_limits<double>::quiet_NaN();QPointF paper;double gap=0;QUuid axisId{};};
+    struct SnapPick{QUuid view;std::size_t index=0;DrawingPointRole role=DrawingPointRole::Curve;double parameter=std::numeric_limits<double>::quiet_NaN();QPointF paper;double gap=0;QUuid axisId{};std::optional<DrawingAttachment> extremum{};};
     std::vector<SnapPick> notable,snapChoices;
     std::map<QUuid,std::vector<QPainterPath>> paintedPaths;
     std::unique_ptr<DrawingDimensionRepair> dimensionRepair;
@@ -704,8 +721,8 @@ struct DrawingSheetEditor::Impl{
         const auto sync=propagateLayout(next,initializeScale);if(!sync.isEmpty())return sync;
         for(auto &d:next.drawing.dimensions){const auto *old=viewFor(d.viewId);const auto current=std::find_if(next.drawing.views.begin(),next.drawing.views.end(),[&](const auto &v){return v.id==d.viewId;});
             if(!old||current==next.drawing.views.end()||sameGeometry(*old,*current))continue;
-            const auto transform=[&](DrawingSectionReference &ref){if(ref.kind==DrawingCurveKind::ApparentArc&&dot(old->plane.zDir(),current->plane.zDir())<-1+1e-10)ref.contourSide=-ref.contourSide;if(!ref.requiresWitness)return;const auto world=old->plane.toGlobal(Vec3(ref.witness.x(),ref.witness.y(),0));const auto local=current->plane.toLocal(world);ref.witness=Vec2(local.x(),local.y());};
-            transform(d.section);for(auto &ref:d.references)transportAttachment(ref,*old,*current);
+            transportReference(d.section,*old,*current);
+            for(auto &ref:d.references)transportAttachment(ref,*old,*current);
         }
         // Le intersezioni di una sezione locale sono sorgenti di quota anche senza sectionReferences.
         for(const auto &d:next.drawing.dimensions){const auto v=std::find_if(next.drawing.views.begin(),next.drawing.views.end(),[&](const auto &v){return v.id==d.viewId;});
@@ -1631,7 +1648,59 @@ struct DrawingSheetEditor::Impl{
                         if(projectPoint(*piece.curve,point,piece.range).distance<=definition->tolerance)add(DrawingPointRole(int(DrawingPointRole::Quadrant0)+k),point);}}
             }
         }
+        if(quoteAction->isChecked()&&!cut&&!forCutEdit&&!pendingNote&&axisInput<0&&seriesMode<0)
+            refreshApparentExtrema();
         refreshAxisNotable();
+    }
+    void refreshApparentExtrema(){
+        for(const auto &[id,contours]:silhouettes){
+            const auto *definition=viewFor(id);
+            const auto *layout=layoutFor(id);
+            const auto display=visibility.find(id);
+            if(!definition||!layout||definition->kind!=DrawingViewKind::ProjectedEdges||definition->localSection
+                ||display==visibility.end())continue;
+
+            std::vector<SnapPick> candidates;
+            QPainterPathStroker stroke;
+            stroke.setWidth(.14);
+            for(std::size_t i=0;i<contours.paths.size();++i){
+                const auto &contour=contours.paths[i];
+                const auto &visible=display->second->silhouettes[i].visible;
+                if(visible.isEmpty()||contour.points.empty())continue;
+                const auto source=std::find_if(model.snapshot.bodies.begin(),model.snapshot.bodies.end(),
+                    [&](const auto &body){return body.featureId==contour.featureId;});
+                if(source==model.snapshot.bodies.end())continue;
+                const auto &surface=*source->body->face(contour.sourceFace).surface;
+                if(surface.type()!=SurfaceType::BSpline)continue;
+                const auto strokePath=stroke.createStroke(visible);
+                for(const int side:{-1,1,-2,2}){
+                    const auto axis=double(side>0?1:-1)*(std::abs(side)==1?definition->plane.xDir():definition->plane.yDir());
+                    const auto sample=std::max_element(contour.points.begin(),contour.points.end(),
+                        [&](Vec3 a,Vec3 b){return dot(a,axis)<dot(b,axis);});
+                    if(sample==contour.points.end()||!strokePath.contains(paperPoint(*definition,*layout,*sample)-layout->position))continue;
+                    const auto seed=projectPoint(surface,*sample);
+                    const auto exact=drawingApparentExtremum(*definition,*source,contour.sourceFace,side,{seed.u,seed.v});
+                    if(!exact)continue;
+                    const auto paper=paperPoint(*definition,*layout,exact->point);
+                    if(!strokePath.contains(paper-layout->position))continue;
+                    const auto exists=std::any_of(candidates.begin(),candidates.end(),[&](const auto &pick){
+                        return pick.extremum->curve.featureId==contour.featureId&&pick.extremum->curve.contourSide==side
+                            &&QLineF(pick.paper,paper).length()<=definition->tolerance*definition->scale;
+                    });
+                    if(!exists)candidates.push_back({id,i,DrawingPointRole::Nearest,0,paper,0,{},exact->attachment});
+                }
+            }
+            notable.insert(notable.end(),candidates.begin(),candidates.end());
+        }
+    }
+    DrawingAttachment attachmentForPick(const SnapPick &pick,DrawingPointRole role)const{
+        if(pick.extremum)return *pick.extremum;
+        if(!pick.axisId.isNull()){
+            DrawingAttachment ref;ref.axisId=pick.axisId;ref.role=role;
+            if(role==DrawingPointRole::Nearest)ref.fraction=pick.parameter;
+            return ref;
+        }
+        return drawingAttachment(*viewFor(pick.view),curves.at(pick.view)[pick.index],model.snapshot,role,pick.parameter);
     }
     void refreshAxisNotable(){
         if(axisInput>=0)return;
@@ -1764,7 +1833,10 @@ struct DrawingSheetEditor::Impl{
         QString hint=QStringLiteral("Quota: clic sui riferimenti, poi posiziona nello spazio libero. Clic: segmento; Ctrl: punto medio; Maiusc: curva; Alt: punto piu' vicino ai riferimenti e posizionamento senza allineatori; guide lampeggianti su testi e frecce; Tab: cambia entita'; Esc: annulla.");
         if(!snapChoices.empty()){
             const auto &pick=snapChoices[snapCycle%snapChoices.size()];const auto *layout=layoutFor(pick.view);
-            if(!pick.axisId.isNull()){
+            if(pick.extremum){
+                dot(pick.paper,QColor("#1469c0"),"dimensionSnap");
+                hint=QStringLiteral("Estremo del contorno apparente · %1").arg(layout->title);
+            }else if(!pick.axisId.isNull()){
                 dot(pick.paper,QColor("#1469c0"),"dimensionSnap");const auto *axis=axisFor(pick.axisId);if(!axis){snapChoices.clear();say(QStringLiteral("Asse non piu’ disponibile: scegliere un altro riferimento."));return;}const auto result=evaluateDrawingAxis(*axis,*viewFor(pick.view),model.snapshot,curves.at(pick.view));
                 auto *highlight=scene->addPath(drawingAxisPath(result,*viewFor(pick.view),axis->extension,axis->endExtension.value_or(axis->extension)),technicalPen(QPen(QColor("#1469c0"),.5),true));highlight->setPos(layout->position);highlight->setZValue(25);overlay.push_back(highlight);
                 hint=snapName(pick.role)+QStringLiteral(" · ")+axis->name+QStringLiteral(" (%1/%2) · Tab cambia entita’").arg(snapCycle%snapChoices.size()+1).arg(snapChoices.size());
@@ -1826,7 +1898,7 @@ struct DrawingSheetEditor::Impl{
         lastSnapCursor=cursor;quoteCursor=cursor;quoteModifiers=modifiers;snapChoices.clear();
         const auto measure=dimensionRepair?dimensionRepair->original().measure:DrawingMeasure(quoteType->currentData().toInt());
         const bool wholeCurve=(dimensionRepair&&dimensionRepair->requiresCurve())||(seriesMode<0&&axisInput<0&&!pendingNote&&(measure==DrawingMeasure::Radius||measure==DrawingMeasure::Diameter||measure==DrawingMeasure::Angle||measure==DrawingMeasure::SectionLength||measure==DrawingMeasure::ProfileRadius));
-        if(!wholeCurve&&!(modifiers&(Qt::ShiftModifier|Qt::AltModifier)))for(auto pick:notable){if(axisInput<0&&!pendingNote&&pick.role==DrawingPointRole::Midpoint&&!(modifiers&Qt::ControlModifier))continue;if(axisInput>=0&&!pick.axisId.isNull())continue;if(!quoteView.isNull()&&pick.view!=quoteView)continue;pick.gap=QLineF(cursor,pick.paper).length()*zoom;if(pick.gap<=9)snapChoices.push_back(pick);}
+        if(!wholeCurve&&!(modifiers&(Qt::ShiftModifier|Qt::AltModifier)))for(auto pick:notable){if(axisInput<0&&!pendingNote&&pick.role==DrawingPointRole::Midpoint&&!(modifiers&Qt::ControlModifier))continue;if(axisInput>=0&&!pick.axisId.isNull())continue;if(pick.extremum&&(pendingNote||axisInput>=0||seriesMode>=0))continue;if(!quoteView.isNull()&&pick.view!=quoteView)continue;pick.gap=QLineF(cursor,pick.paper).length()*zoom;if(pick.gap<=9)snapChoices.push_back(pick);}
         // Uno snap grafico puo' provenire da un vertice con alias condiviso o da
         // due estremi sullo stesso piano di taglio. Offrire solo agganci risolvibili,
         // cosi' un candidato ambiguo non copre gli altri riferimenti nello stesso punto.
@@ -1834,7 +1906,7 @@ struct DrawingSheetEditor::Impl{
             snapChoices.erase(std::remove_if(snapChoices.begin(),snapChoices.end(),[&](const auto &pick){
                 if(!pick.axisId.isNull())return false;
                 try{const auto &definition=*viewFor(pick.view);const auto &pieces=curves.at(pick.view);
-                    const auto ref=drawingAttachment(definition,pieces[pick.index],model.snapshot,pick.role,pick.parameter);
+                    const auto ref=attachmentForPick(pick,pick.role);
                     return resolveDrawingAttachment(definition,model.snapshot,pieces,ref,resolverFor(pick.view)).status!=DrawingDimensionStatus::Ready;
                 }catch(const std::exception &){return true;}
             }),snapChoices.end());
@@ -1872,11 +1944,9 @@ struct DrawingSheetEditor::Impl{
             if(click){
                 if(dimensionRepair->complete()){finishDimensionRepair();return true;}
                 if(snapChoices.empty()){say(QStringLiteral("Avvicina il puntatore a un aggancio della vista della quota."));return true;}
-                const auto pick=snapChoices[snapCycle%snapChoices.size()];DrawingAttachment ref;
+                const auto &pick=snapChoices[snapCycle%snapChoices.size()];
                 const auto role=dimensionRepair->requiresCurve()?DrawingPointRole::Curve:pick.role;
-                if(!pick.axisId.isNull()){ref.axisId=pick.axisId;ref.role=role;if(role==DrawingPointRole::Nearest)ref.fraction=pick.parameter;}
-                else ref=drawingAttachment(*viewFor(pick.view),curves.at(pick.view)[pick.index],model.snapshot,role,pick.parameter);
-                chooseRepairReference(ref);return true;
+                chooseRepairReference(attachmentForPick(pick,role));return true;
             }
             quoteOverlay();return true;
         }
@@ -1899,9 +1969,7 @@ struct DrawingSheetEditor::Impl{
             }
             if(snapChoices.empty()){say(QStringLiteral("Avvicina il puntatore a un punto o a una curva della vista."));return true;}
             const auto pick=snapChoices[snapCycle%snapChoices.size()];try{
-                DrawingAttachment ref;
-                if(!pick.axisId.isNull()){ref.axisId=pick.axisId;ref.role=pick.role;if(pick.role==DrawingPointRole::Nearest)ref.fraction=pick.parameter;}
-                else ref=drawingAttachment(*viewFor(pick.view),curves.at(pick.view)[pick.index],model.snapshot,pick.role,pick.parameter);
+                auto ref=attachmentForPick(pick,pick.role);
                 if(seriesMode>=0){
                     if(quoteReferences.size()>=64){say(QStringLiteral("Massimo 64 punti per serie."));return true;}
                     const auto p=resolveDrawingAttachment(*viewFor(pick.view),model.snapshot,curves.at(pick.view),ref,resolverFor(pick.view));if(p.status!=DrawingDimensionStatus::Ready||!p.isPoint){say(QStringLiteral("Scegli un punto, centro o estremo associativo."));return true;}
@@ -2054,7 +2122,7 @@ struct DrawingSheetEditor::Impl{
         depth->setValue(dot(center,normalFor(plane->currentIndex())));depth->setEnabled(!projected);
         connect(references,&QCheckBox::toggled,depth,&QDoubleSpinBox::setEnabled);
         form->addRow(QStringLiteral("Titolo:"),title);form->addRow(QStringLiteral("Piano:"),plane);form->addRow(QStringLiteral("Posizione lungo la normale:"),depth);
-        if(projected){form->addRow(references);auto *note=new QLabel(QStringLiteral("Linee nascoste escluse; il pulsante Mostra linee nascoste le rende disponibili nella vista selezionata. Bordi e contorni analitici sono quotabili; le silhouette ricavate dalla mesh servono alla visualizzazione."),&dialog);note->setWordWrap(true);form->addRow(note);}
+        if(projected){form->addRow(references);auto *note=new QLabel(QStringLiteral("Linee nascoste escluse; il pulsante Mostra linee nascoste le rende disponibili nella vista selezionata. Sono quotabili bordi, contorni analitici ed estremi verificati sulle facce curve."),&dialog);note->setWordWrap(true);form->addRow(note);}
         auto *sectionStyle=new QComboBox(&dialog);sectionStyle->setObjectName("drawingSectionStyle");sectionStyle->addItems({"Sezione rimossa","Sezione completa","Mezza sezione destra","Mezza sezione sinistra"});sectionStyle->setCurrentIndex(editing?int(original->sectionStyle):0);
         if(!projected){form->addRow(QStringLiteral("Tipo di sezione:"),sectionStyle);auto *note=new QLabel(QStringLiteral("La mezza sezione usa l’asse Y del piano corrente (X=0): il lato scelto viene tagliato, l’altro mantiene l’esterno."),&dialog);note->setWordWrap(true);form->addRow(note);}else sectionStyle->hide();
         form->addRow(QStringLiteral("Scala personalizzata:"),scale);form->addRow(QStringLiteral("Corpi e superfici:"),bodies);

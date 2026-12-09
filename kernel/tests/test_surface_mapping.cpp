@@ -869,7 +869,7 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
 }
 
 
-enum class TrimSeamCrowd { Disjoint, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection, MultipleSectionCrossings, InteriorPoleSection, RationalSection, StationarySection, StationaryDegreeLoss, StationaryDoubleDegreeLoss, StationaryZeroWitness, StationaryAffineGcd, StationaryQuartile, ElevatedStationarySection };
+enum class TrimSeamCrowd { Disjoint, DisjointInY, Overlapping, CommonEndpoints, CommonTangents, CommonCurvature, CommonCurvatureRate, CommonMidpoint, CloseTraces, ThreeCommonSamples, DifferentRationalBases, ProjectiveParameters, ReturningProjection, MultipleSectionCrossings, InteriorPoleSection, RationalSection, StationarySection, StationaryDegreeLoss, StationaryDoubleDegreeLoss, StationaryZeroWitness, StationaryAffineGcd, StationaryQuartile, ElevatedStationarySection };
 
 void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot, int unrelatedCount = 0,
                                   TrimSeamCrowd crowd = TrimSeamCrowd::Disjoint) {
@@ -1245,10 +1245,13 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
         // unrelated curved fins while keeping their exact endpoints distinct.
         const double step = crowd == TrimSeamCrowd::Overlapping ? 1. / 512. : 2.;
         const double x = 4. + step * i;
-        const Vec2 a(x, -1.), b(x + 1., -1.), c(x + 1., 1.), d(x, 1.);
+        const auto place = [&](double u, double v) {
+            return crowd == TrimSeamCrowd::DisjointInY ? Vec2(-v, u) : Vec2(u, v);
+        };
+        const Vec2 a = place(x, -1.), b = place(x + 1., -1.), c = place(x + 1., 1.), d = place(x, 1.);
         const auto arc = std::make_shared<BSplineCurve<2>>(2,
             std::vector<double>{0., 0., 0., 1., 1., 1.},
-            std::vector<Vec2>{b, {x + 1.25, 0.}, c});
+            std::vector<Vec2>{b, place(x + 1.25, 0.), c});
         ProfileRegion profile;
         profile.outer.segments = {line(a, b), {arc, {0., 1.}}, line(c, d), line(d, a)};
         unrelated.push_back(planarSheet(Frame3(), {profile}));
@@ -1289,7 +1292,8 @@ void checkHighDegreePlanarTrimSeam(int degree, bool rational, bool insertedKnot,
               crowd == TrimSeamCrowd::CommonCurvature ? " appoggi con curvatura comune" :
               crowd == TrimSeamCrowd::CommonTangents ? " appoggi con tangenti comuni" :
               crowd == TrimSeamCrowd::CommonEndpoints ? " appoggi a estremi comuni" :
-              crowd == TrimSeamCrowd::Overlapping ? " appoggi a inviluppi sovrapposti" : " appoggi distanti")).c_str());
+              crowd == TrimSeamCrowd::Overlapping ? " appoggi a inviluppi sovrapposti" :
+              crowd == TrimSeamCrowd::DisjointInY ? " appoggi separati in Y" : " appoggi distanti")).c_str());
     const auto classify = [&](const Body &body) {
         return classifyPointOnFace(body, body.faces().front(), gap, linearResolution());
     };
@@ -3023,6 +3027,7 @@ int main(){try{
     checkHighDegreePlanarTrimSeam(11, false, true, 46);
     checkHighDegreePlanarTrimSeam(12, true, false, 48);
     checkHighDegreePlanarTrimSeam(12, false, true, 54);
+    checkHighDegreePlanarTrimSeam(12, false, true, 54, TrimSeamCrowd::DisjointInY);
     checkHighDegreePlanarTrimSeam(9, false, false, 52, TrimSeamCrowd::Overlapping);
     checkHighDegreePlanarTrimSeam(10, true, false, 53, TrimSeamCrowd::Overlapping);
     checkHighDegreePlanarTrimSeam(11, false, true, 54, TrimSeamCrowd::Overlapping);

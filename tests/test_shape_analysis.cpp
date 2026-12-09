@@ -1,7 +1,9 @@
 #include "cad_shape_analysis.h"
+#include "cad_draft_analysis.h"
 #include "fk_primitives.h"
 #include "fk_extrude.h"
 #include "fk_tessellate.h"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 using namespace ForgeCad;
@@ -30,8 +32,70 @@ public:
         out[0]={t,t*t*t,0}; if(order>0) out[1]={1,3*t*t,0}; if(order>1) out[2]={0,6*t,0};
     }
 };
+static void testDraftAnalysis() {
+    ExtrusionObject object;
+    DraftAnalysisOptions options;
+    const auto &legend = draftAnalysisLegend();
+    const auto count = [&](const ShapeAnalysis &analysis, int category) {
+        return std::count_if(analysis.triangles.begin(), analysis.triangles.end(),
+                             [&](const OverlayVertex &vertex) { return vertex.color == legend[category].color; });
+    };
+    object.forgeBody = std::make_shared<Body>(makeCylinder(Frame3{}, 5, 12));
+    auto analysis = analyzeDraft(object, options);
+    require(count(analysis, 0) > 0 && count(analysis, 1) > 0 && count(analysis, 2) > 0,
+            "axial cylinder: opposite caps and neutral wall");
+    require(count(analysis, 3) == 0 && count(analysis, 4) == 0 && count(analysis, 5) == 0,
+            "axial cylinder: no false undercuts or unknown samples at rim");
+    options.direction = {0, 0, -2};
+    const auto reverse = analyzeDraft(object, options);
+    require(reverse.triangles.size() == analysis.triangles.size(), "reverse preserves sampling");
+    for (qsizetype i = 0; i < reverse.triangles.size(); ++i) {
+        const auto color = analysis.triangles[i].color;
+        const auto expected = color == legend[0].color ? legend[1].color :
+                              color == legend[1].color ? legend[0].color : color;
+        require(reverse.triangles[i].color == expected, "reverse flips only signed classes");
+    }
+
+    // Sezione I estrusa lungo -Y: flange sopra e sotto l'anima lungo Z.
+    const Frame3 vertical({}, {0, -1, 0}, {1, 0, 0});
+    object.forgeBody = std::make_shared<Body>(makePrism(vertical,
+        {{0, 0}, {8, 0}, {8, 2}, {5, 2}, {5, 8}, {8, 8}, {8, 10}, {0, 10},
+         {0, 8}, {3, 8}, {3, 2}, {0, 2}}, {}, 5));
+    options.direction = {0, 0, 1};
+    analysis = analyzeDraft(object, options);
+    require(count(analysis, 4) > 0 && count(analysis, 0) > 0 && count(analysis, 1) > 0
+            && count(analysis, 2) > 0 && count(analysis, 5) == 0, "I beam blocked flange faces, free ends and neutral walls");
+    for (const auto &vertex : analysis.triangles) {
+        if (vertex.color != legend[4].color) continue;
+        require(vertex.position.z() >= 2 - 1e-5 && vertex.position.z() <= 8 + 1e-5,
+                "only the inner flange and web samples are blocked");
+    }
+    options.direction = {0, 1, 0};
+    require(count(analyzeDraft(object, options), 4) == 0, "I extrusion clears along its own axis");
+
+    // La lamina è quasi parallela al tiro e ha sformo di 1°.
+    ProfileLoop chain;
+    chain.segments.push_back({std::make_shared<Line<2>>(Vec2(0, 0), Vec2(1, 0)), {0, 10}});
+    const double radians = kPi / 180;
+    const Frame3 tilted({}, {0, -std::cos(radians), std::sin(radians)}, {1, 0, 0});
+    object.forgeBody = std::make_shared<Body>(makeSheetExtrusion(tilted, {chain}, 5));
+    options.direction = {0, 1, 0};
+    analysis = analyzeDraft(object, options);
+    require(!analysis.triangles.isEmpty() && count(analysis, 3) == analysis.triangles.size(),
+            "tilted sheet below 2 degree minimum");
+    options.neutralTolerance = 1.1;
+    analysis = analyzeDraft(object, options);
+    require(!analysis.triangles.isEmpty() && count(analysis, 2) == analysis.triangles.size(), "neutral tolerance configurable");
+
+    options.direction = {};
+    bool invalid = false;
+    try { analyzeDraft(object, options); } catch (const std::invalid_argument &) { invalid = true; }
+    require(invalid, "zero draw direction rejected");
+}
+
 int main() {
     try {
+        testDraftAnalysis();
         SurfaceCurvature k;
         Plane plane(Frame3{});
         require(surfaceCurvature(plane,0,0,k) && near(k.minimum,0) && near(k.maximum,0),"plane");

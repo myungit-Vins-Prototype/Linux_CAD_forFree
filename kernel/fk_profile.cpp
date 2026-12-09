@@ -23,7 +23,8 @@ double integrateSegment(const ProfileSegment &segment, const F &f, double tolera
 }
 
 ProfileSegment reversed(const ProfileSegment &segment) {
-    return {reversedCurve<2>(segment.curve), {-segment.range.hi, -segment.range.lo}, segment.source};
+    return {reversedCurve<2>(segment.curve), {-segment.range.hi, -segment.range.lo},
+            segment.source, !segment.reversedFromSource};
 }
 
 ProfileLoop reversed(const ProfileLoop &loop) {

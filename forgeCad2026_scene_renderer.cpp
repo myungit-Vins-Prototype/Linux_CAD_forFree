@@ -368,7 +368,7 @@ void SceneRenderer::drawBodyFaces(DisplayCache &cache, OverlayRenderer &overlay,
     glPolygonOffset(1.0f, 2.0f);
     const bool analyzing = style.analyzing;
     const bool faceOnly = style.faceOnly;
-    const bool colorMap = analyzing && (style.analysisMode==1 || style.analysisMode==2);
+    const bool colorMap = analyzing && !analysisTriangles.isEmpty();
     cache.setZebra(analyzing && !faceOnly && style.analysisMode==0, style.zebraFrequency, style.zebraAngle);
     if (!colorMap || faceOnly) cache.displayFaces(display);
     cache.setZebra(false,style.zebraFrequency,style.zebraAngle);

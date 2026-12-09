@@ -1,6 +1,8 @@
 #ifndef FORGECAD_TEST_EXTRUSION_HISTORY_H
 #define FORGECAD_TEST_EXTRUSION_HISTORY_H
 
+#include "fk_transform.h"
+
 static void extrusionHistoryTest() {
     using namespace ForgeCad;
     using namespace ForgeCad::Kernel;
@@ -55,7 +57,7 @@ static void extrusionHistoryTest() {
             const auto metadata=declaredHistorySnapshot(state.extrusions[index],index,state.extrusions);
             require(metadata.history&&metadata.labels,"etichette emesse presenti nella cache del registro");
             bool side=false;
-            for(const auto &cell:*metadata.labels)for(const auto &label:cell)side=side||label.rfind("side.",0)==0;
+            for(const auto &cell:metadata.labels->faces)for(const auto &label:cell)side=side||label.rfind("side.",0)==0;
             require(side,"fianchi riferiti ai tratti dello schizzo");
             const auto next=elementNamesOf(*shape);
             require(next&&next->faces==names->faces&&next->edges==names->edges&&next->vertices==names->vertices,
@@ -313,6 +315,537 @@ static void extrusionProfileSourceHistoryTest() {
             "il contatore delle sorgenti ritirate non cambia la firma della Tavola");
     }
     std::cout << "PASS extrusion profile source history" << std::endl;
+}
+
+static void sheetExtrusionRoleHistoryTest() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+
+    SketchObject sketch;
+    sketch.storyId = 9787;
+    sketch.segments = {{{0,0},{4,0}}};
+    ExtrusionObject definition;
+    definition.feature = BodyFeature::Extrusion;
+    definition.featureId = 9788;
+    definition.sketchIndex = 0;
+    definition.distance = 3.;
+    sketch.beforeFeatureId = definition.featureId;
+
+    const auto model = [](const SketchObject &input, const ExtrusionObject &feature) {
+        DocumentState state;
+        state.sketches = {input};
+        state.extrusions = {feature};
+        CadViewport view;
+        view.loadDocument(state);
+        const auto built = view.currentDocument();
+        const auto &result = built.extrusions.front();
+        require(result.forgeBody && result.forgeBody->isSheet() && result.error.isEmpty(), "lamina estrusa dalla definizione");
+        return built;
+    };
+    const auto midpoint = [](const Body &body, EdgeId id) {
+        const auto &edge = body.edge(id);
+        return edge.curve->point(0.5 * (edge.range.lo + edge.range.hi));
+    };
+    const auto edgeAt = [&](const Body &body, const Vec3 &point) {
+        for (const auto id : body.edges())
+            if (distance(midpoint(body, id), point) < 1e-8) return edgeReference(body, id, point);
+        throw std::runtime_error("spigolo atteso sulla lamina");
+    };
+    const auto vertexAt = [](const Body &body, const Vec3 &point) {
+        for (const auto id : body.vertices())
+            if (distance(body.vertex(id).point, point) < 1e-8) return vertexReference(body, id);
+        throw std::runtime_error("vertice atteso sulla lamina");
+    };
+    const auto verifyEdge = [&](const Body &body, const EdgePoint &ref, const Vec3 &expected) {
+        TopologyReferenceResolution resolution;
+        const auto id = resolveEdgeReference(body, ref, 1.e-9, ReferenceState::Other, &resolution);
+        require(id.valid() && resolution.method == TopologyResolutionMethod::Name &&
+                distance(midpoint(body, id), expected) < 1e-8, "ruolo dello spigolo risolto nello stesso ramo");
+    };
+    const auto verifyVertex = [](const Body &body, const EdgePoint &ref, const Vec3 &expected) {
+        TopologyReferenceResolution resolution;
+        const auto id = resolveVertexReference(body, ref, 1.e-9, ReferenceState::Other, &resolution);
+        require(id.valid() && resolution.method == TopologyResolutionMethod::Name &&
+                distance(body.vertex(id).point, expected) < 1e-8, "ruolo del vertice risolto nello stesso ramo");
+    };
+    const auto sameTables = [](const Body &a, const Body &b) {
+        const auto first = elementNamesOf(a), second = elementNamesOf(b);
+        return first && second && first->faces == second->faces && first->edges == second->edges &&
+            first->vertices == second->vertices;
+    };
+
+    const auto original = model(sketch, definition);
+    const auto body = original.extrusions.front().forgeBody;
+    const auto names = elementNamesOf(*body);
+    require(names && body->edges().size() == 4 && body->vertices().size() == 4, "lamina a quattro spigoli e quattro vertici");
+    const std::array<Vec3,4> edgePoints{Vec3(2.,0.,0.), Vec3(2.,0.,3.), Vec3(0.,0.,1.5), Vec3(4.,0.,1.5)};
+    const std::array<Vec3,4> vertexPoints{Vec3(0.,0.,0.), Vec3(4.,0.,0.), Vec3(0.,0.,3.), Vec3(4.,0.,3.)};
+    std::array<EdgePoint,4> edges, vertices;
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        edges[i] = edgeAt(*body, edgePoints[i]);
+        vertices[i] = vertexAt(*body, vertexPoints[i]);
+        require(edges[i].name.startsWith(QStringLiteral("BRepEdge(")) &&
+                names->find(EntityKind::Edge, edges[i].name.toStdString()).size() == 1, "quattro nomi univoci degli spigoli");
+        require(vertices[i].name.startsWith(QStringLiteral("BRepVertex(")) &&
+                names->find(EntityKind::Vertex, vertices[i].name.toStdString()).size() == 1, "quattro nomi univoci dei vertici");
+    }
+
+    auto changed = definition;
+    changed.distance = -5.;
+    const auto negative = model(sketch, changed).extrusions.front().forgeBody;
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        const auto reverseHeight = [](Vec3 point) { point[2] *= -5. / 3.; return point; };
+        verifyEdge(*negative, edges[i], reverseHeight(edgePoints[i]));
+        verifyVertex(*negative, vertices[i], reverseHeight(vertexPoints[i]));
+    }
+    changed.distance = 8.;
+    const auto taller = model(sketch, changed).extrusions.front().forgeBody;
+    verifyEdge(*taller, edges[1], {2,0,8});
+    verifyVertex(*taller, vertices[3], {4,0,8});
+
+    changed.distance = 6.;
+    changed.extrudeSides = 1;
+    const auto symmetric = model(sketch, changed).extrusions.front().forgeBody;
+    verifyEdge(*symmetric, edges[0], {2,0,-3});
+    verifyEdge(*symmetric, edges[1], {2,0,3});
+    changed.extrudeSides = 2;
+    changed.distance = 4.;
+    changed.distance2 = 2.;
+    const auto twoSided = model(sketch, changed).extrusions.front().forgeBody;
+    verifyVertex(*twoSided, vertices[0], {0,0,-2});
+    verifyVertex(*twoSided, vertices[3], {4,0,4});
+
+    const auto legacyNames = legacyDrawingElementNames(*body);
+    auto oldEdge = edges[1], oldVertex = vertices[3];
+    oldEdge.name = QString::fromStdString(legacyNames->primary(EntityKind::Edge, oldEdge.subshape));
+    oldVertex.name = QString::fromStdString(legacyNames->primary(EntityKind::Vertex, oldVertex.subshape));
+    require(names->find(EntityKind::Edge, oldEdge.name.toStdString()).size() == 4
+        && names->find(EntityKind::Vertex, oldVertex.name.toStdString()).size() == 4,
+        "i nomi composti storici rimangono alias");
+    verifyEdge(*body, oldEdge, edgePoints[1]);
+    verifyVertex(*body, oldVertex, vertexPoints[3]);
+
+    SketchObject chain = sketch;
+    chain.segments.prepend({{0,0},{-4,0}});
+    const auto linked = model(chain, definition).extrusions.front().forgeBody;
+    const auto join = edgeAt(*linked, {0,0,1.5});
+    const auto linkedNames = elementNamesOf(*linked);
+    const auto railOfKept = QStringLiteral("BRepEdge(f9788:side.L1|rail.first)");
+    const auto railOfRemoved = QStringLiteral("BRepEdge(f9788:side.L0|rail.first)");
+    require(linkedNames->find(EntityKind::Edge, railOfKept.toStdString()) == std::vector<int>{join.subshape} &&
+            linkedNames->find(EntityKind::Edge, railOfRemoved.toStdString()) == std::vector<int>{join.subshape},
+            "il montante comune registra gli estremi originari di entrambi i tratti");
+    auto keptRail = join, removedRail = join;
+    keptRail.name = railOfKept;
+    removedRail.name = railOfRemoved;
+    const auto farCorner = vertexAt(*linked, {4,0,3});
+    removeSketchEntities(chain, {0}, {});
+    const auto single = model(chain, definition).extrusions.front().forgeBody;
+    verifyEdge(*single, keptRail, {0,0,1.5});
+    verifyVertex(*single, farCorner, {4,0,3});
+    TopologyReferenceResolution missing;
+    require(!resolveEdgeReference(*single, removedRail, 1000., ReferenceState::Same, &missing).valid() &&
+            missing.method == TopologyResolutionMethod::Missing, "il ruolo rimosso non si riaggancia al montante coincidente");
+    removeSketchEntities(chain, {0}, {});
+    chain.segments.append({{0,0},{4,0}});
+    const auto replaced = model(chain, definition).extrusions.front().forgeBody;
+    require(!resolveVertexReference(*replaced, farCorner, 1000., ReferenceState::Same, &missing).valid() &&
+            missing.method == TopologyResolutionMethod::Missing, "il nuovo segmento coincidente ha una sorgente diversa");
+
+    {
+        SketchObject distinct = sketch;
+        distinct.segments.append({{10,0},{14,0}});
+        const auto disconnected = model(distinct, definition).extrusions.front().forgeBody;
+        const auto disjointNames = elementNamesOf(*disconnected);
+        require(disconnected->shells().size() == 2 &&
+            disjointNames->find(EntityKind::Edge, edges[1].name.toStdString()).size() == 1,
+            "catene disgiunte con nomi indipendenti");
+        verifyEdge(*disconnected, edges[1], {2,0,3});
+    }
+    {
+        SketchObject curve;
+        curve.storyId = sketch.storyId;
+        CurveObject arc;
+        arc.tool = DrawingTool::Arc;
+        arc.controlPoints = {{0,0},{3,0},{0,3}};
+        curve.curves = {arc};
+        const auto first = model(curve, definition).extrusions.front().forgeBody;
+        const auto ref = edgeAt(*first, {3. / std::sqrt(2.), 3. / std::sqrt(2.), 3});
+        auto reversed = definition;
+        reversed.distance = -2.;
+        const auto second = model(curve, reversed).extrusions.front().forgeBody;
+        require(ref.name.contains(QStringLiteral("side.C0.0")), "ruolo emesso per il tratto di un arco");
+        verifyEdge(*second, ref, {3. / std::sqrt(2.), 3. / std::sqrt(2.), -2});
+    }
+    {
+        const Vec3 offset(9,3,2);
+        BodyHistory history;
+        auto transformed = definition;
+        transformed.feature = BodyFeature::Transform;
+        transformed.featureId = 9789;
+        transformed.firstBody = 0;
+        transformed.forgeBody = std::make_shared<const Body>(transformBody(*body, Transform3::translation(offset), &history));
+        registerDeclaredHistory(transformed.forgeBody, {body}, std::move(history));
+        registerFeatureGenealogy(transformed, 1, {sketch}, original.extrusions);
+        verifyEdge(*transformed.forgeBody, edges[1], edgePoints[1] + offset);
+        verifyVertex(*transformed.forgeBody, vertices[3], vertexPoints[3] + offset);
+
+        const auto intermediate = forgeExtrusion(sketch, definition.distance, nullptr);
+        auto rebased = definition;
+        rebased.forgeBody = std::make_shared<const Body>(transformBody(*intermediate, Transform3::translation(offset), &history));
+        registerDeclaredHistory(rebased.forgeBody, {intermediate}, std::move(history));
+        registerFeatureGenealogy(rebased, 0, {sketch}, {});
+        verifyEdge(*rebased.forgeBody, edges[1], edgePoints[1] + offset);
+        verifyVertex(*rebased.forgeBody, vertices[3], vertexPoints[3] + offset);
+    }
+    for (const bool cache : {true,false}) {
+        QByteArray bytes;
+        DocumentState decoded;
+        require(encodeDocument(original, bytes, cache).isEmpty() && decodeDocument(bytes, decoded).isEmpty()
+            && decoded.extrusions.front().cachedGeometry == cache, "codec della lamina con e senza cache");
+        CadViewport view;
+        view.loadDocument(decoded);
+        require(sameTables(*body, *view.extrusions().front().forgeBody), "ruoli e nomi storici conservati alla riapertura");
+    }
+    const auto metadata = declaredHistorySnapshot(original.extrusions.front(), 0, original.extrusions);
+    require(metadata.history && metadata.labels && !metadata.labels->edges.empty() && !metadata.labels->vertices.empty(),
+            "spigoli e vertici presenti nella genealogia dichiarata");
+    {
+        auto historical = original;
+        auto &copy = historical.extrusions.front();
+        copy.forgeBody = std::make_shared<const Body>(*body);
+        registerDeclaredHistory(copy.forgeBody, {}, *metadata.history, metadata.labels->faces);
+        QByteArray bytes;
+        DocumentState decoded;
+        require(encodeDocument(historical, bytes, true).isEmpty() && decodeDocument(bytes, decoded).isEmpty()
+            && decoded.extrusions.front().cachedGeometry, "cache precedente con sole etichette delle facce");
+        CadViewport view;
+        view.loadDocument(decoded);
+        verifyEdge(*view.extrusions().front().forgeBody, oldEdge, edgePoints[1]);
+        require(view.rebuildAllFeatures() == 0 && sameTables(*body, *view.extrusions().front().forgeBody),
+            "la rigenerazione della cache storica emette i ruoli");
+    }
+    SpatialCurve3D bridge;
+    bridge.id = 1;
+    bridge.spline = true;
+    bridge.bridge.emplace();
+    (*bridge.bridge)[0].source = {4, 0, {}, oldEdge, definition.featureId};
+    (*bridge.bridge)[0].position = .5;
+    (*bridge.bridge)[1].source = {3, 0, {}, oldVertex, definition.featureId};
+    (*bridge.bridge)[1].tangent = false;
+    ExtrusionObject dependent;
+    dependent.feature = BodyFeature::SpatialSketch;
+    dependent.featureId = 9789;
+    dependent.spatialSketch = {2, {bridge}};
+    const auto endsOf = [](const DocumentState &document) -> const SpatialBridge & {
+        return *document.extrusions.at(1).spatialSketch.entities.front().bridge;
+    };
+    const auto editEnds = [](DocumentState &document) -> SpatialBridge & {
+        return *document.extrusions[1].spatialSketch.entities[0].bridge;
+    };
+    const auto historicalBridge = [&](bool faceLabelsOnly, double distance = 3.) {
+        auto fixture = original;
+        auto &source = fixture.extrusions.front();
+        source.distance = distance;
+        if (faceLabelsOnly) {
+            source.forgeBody = std::make_shared<const Body>(*body);
+            auto history = makeHistory({}, *source.forgeBody);
+            for (const auto face : source.forgeBody->faces()) history.declareOrigins(EntityKind::Face, face.index, {});
+            registerDeclaredHistory(source.forgeBody, {}, std::move(history), metadata.labels->faces);
+        }
+        fixture.extrusions.append(dependent);
+        QByteArray bytes;
+        DocumentState cached;
+        require(encodeDocument(fixture, bytes, true).isEmpty() && decodeDocument(bytes, cached).isEmpty()
+                && cached.extrusions.front().cachedGeometry && endsOf(cached)[0].source.point.name == oldEdge.name,
+                "file di prova con ponte storico sul B-rep salvato");
+        return cached;
+    };
+    for (const bool faceLabelsOnly : {false, true}) {
+        const auto cached = historicalBridge(faceLabelsOnly);
+        QByteArray bytes;
+        DocumentState fingerprint;
+        require(encodeDocumentDefinitionForDrawing(cached, bytes).isEmpty() && decodeDocument(bytes, fingerprint).isEmpty()
+                && endsOf(fingerprint)[0].source.point.name == oldEdge.name
+                && endsOf(fingerprint)[1].source.point.name == oldVertex.name,
+                "l'impronta della tavola conserva gli alias composti");
+        DocumentState saved;
+        require(encodeDocument(cached, bytes, false).isEmpty() && decodeDocument(bytes, saved).isEmpty()
+                && endsOf(saved)[0].source.point.name == edges[1].name
+                && endsOf(saved)[1].source.point.name == vertices[3].name
+                && !saved.extrusions.front().forgeBody,
+                "il salvataggio senza cache conserva i ruoli dello spigolo e del vertice");
+        require(endsOf(saved)[0].source.point.subshape == oldEdge.subshape
+                && endsOf(saved)[0].source.point.context == oldEdge.context
+                && endsOf(saved)[0].source.point.z == oldEdge.z && endsOf(saved)[0].position == .5,
+                "la migrazione conserva indice, punto, contesto e frazione del ponte");
+        if (faceLabelsOnly) {
+            DocumentState resaved;
+            require(encodeDocument(cached, bytes, true).isEmpty() && decodeDocument(bytes, resaved).isEmpty()
+                    && resaved.extrusions.front().cachedGeometry
+                    && endsOf(resaved)[0].source.point.name == edges[1].name
+                    && endsOf(resaved)[1].source.point.name == vertices[3].name,
+                    "la nuova cache conserva la genealogia e i ruoli recuperati");
+        }
+        CadViewport view;
+        view.loadDocument(cached);
+        const auto &loaded = view.extrusions().at(1);
+        require(loaded.curve && loaded.error.isEmpty()
+                && distance(loaded.curve->point(0.), edgePoints[1]) < 1e-8
+                && distance(loaded.curve->point(1.), vertexPoints[3]) < 1e-8,
+                "il ponte storico funziona appena aperto sulla cache");
+        auto reversed = definition;
+        reversed.distance = -5.;
+        require(view.updateBody(0, reversed).isEmpty(), "inversione dell'estrusione prima del salvataggio");
+        const auto &updated = view.extrusions().at(1);
+        require(updated.curve && updated.error.isEmpty()
+                && distance(updated.curve->point(0.), Vec3(2.,0.,-5.)) < 1e-8
+                && distance(updated.curve->point(1.), Vec3(4.,0.,-5.)) < 1e-8,
+                "il ponte segue entrambi i ruoli anche dopo il cambio di verso");
+        view.undo();
+        require(view.extrusions().at(1).curve &&
+                distance(view.extrusions().at(1).curve->point(0.), edgePoints[1]) < 1e-8,
+                "annulla ripristina il ponte nello stato originale");
+    }
+    auto disputed = historicalBridge(false);
+    const auto verifyDeclined = [&](DocumentState state, const char *description) {
+        migrateLegacySheetReferences(state);
+        require(endsOf(state)[0].source.point.name == oldEdge.name, description);
+    };
+    {
+        auto bad = disputed;
+        editEnds(bad)[0].source.point.x = 5.;
+        verifyDeclined(bad, "il punto sul prolungamento dello spigolo non lo verifica");
+        bad = disputed;
+        editEnds(bad)[0].source.point.x = 4.;
+        verifyDeclined(bad, "lo spigolo all'angolo è ambiguo fra due candidati");
+        bad = disputed;
+        editEnds(bad)[0].source.point.subshape = edges[0].subshape;
+        verifyDeclined(bad, "l'indice di un altro spigolo omonimo non viene promosso");
+        bad = disputed;
+        ++editEnds(bad)[0].source.point.context;
+        verifyDeclined(bad, "il contesto topologico diverso non viene promosso");
+        bad = disputed;
+        editEnds(bad)[0].source.featureId = 987654;
+        verifyDeclined(bad, "l'indice di un proprietario diverso non sostituisce l'identità salvata");
+        bad = disputed;
+        bad.extrusions[0].cachedGeometry = false;
+        verifyDeclined(bad, "un B-rep di runtime senza cache verificata non è un testimone");
+        verifyDeclined(historicalBridge(true, 5.), "i ruoli rigenerati richiedono la stessa geometria della cache storica");
+    }
+    {
+        ExtrusionObject extend;
+        extend.feature = BodyFeature::SheetExtend;
+        extend.featureId = 9790;
+        extend.firstBody = 0;
+        extend.blendBaseFeature = definition.featureId;
+        extend.blendEdges = {oldEdge};
+        disputed.extrusions.append(extend);
+        auto foreign = extend;
+        foreign.featureId = 9791;
+        foreign.blendBaseFeature = 987654;
+        disputed.extrusions.append(foreign);
+        migrateLegacySheetReferences(disputed);
+        require(disputed.extrusions.at(2).blendEdges.front().name == edges[1].name
+                && disputed.extrusions.at(3).blendEdges.front().name == oldEdge.name,
+                "il bordo dell'estensione riceve il ruolo sulla sola base originaria");
+    }
+    for (const bool vertex : {false,true}) {
+        auto corrupt = original;
+        auto &copy = corrupt.extrusions.front();
+        copy.forgeBody = std::make_shared<const Body>(*body);
+        auto aliases = *metadata.labels;
+        if (vertex) {
+            aliases.vertices.assign(aliases.vertices.size() + 1, {});
+            aliases.vertices.back() = {"side.L0|end.last"};
+        } else {
+            auto &cell = aliases.edges.at(std::size_t(edges[0].subshape));
+            cell.push_back(cell.front());
+        }
+        registerDeclaredHistory(copy.forgeBody, {}, *metadata.history, std::move(aliases));
+        QByteArray bytes;
+        DocumentState decoded;
+        require(encodeDocument(corrupt, bytes, true).isEmpty() && decodeDocument(bytes, decoded).isEmpty()
+                && !decoded.extrusions.front().forgeBody && decoded.sketches.size() == 1,
+                "cache con ruolo duplicato o vertice inesistente rifiutata atomicamente");
+    }
+    std::cout << "PASS sheet extrusion roles, aliases, history and .prt" << std::endl;
+}
+
+static void compactTopologyAliasHistoryTest() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+
+    const auto declare = [](const ForgeBody &body, const std::vector<ForgeBody> &operands,
+                            BodyHistory history, std::size_t length, char key, bool shared) {
+        FaceAliases labels(std::size_t(history.resultSize(EntityKind::Face)));
+        for (const auto face : body->faces()) {
+            if (operands.empty()) history.declareOrigins(EntityKind::Face, face.index, {});
+            labels[std::size_t(face.index)] = {std::string(length, key) + (shared ? "" : std::to_string(face.index))};
+        }
+        registerDeclaredHistory(body, operands, std::move(history), std::move(labels));
+    };
+    const auto model = [&](std::size_t labelLength, char key, const Vec3 &offset = Vec3(), bool shared = false) {
+        ExtrusionObject feature;
+        feature.feature = BodyFeature::Primitive;
+        feature.featureId = 9782;
+        feature.forgeBody = std::make_shared<const Body>(makeBox(Frame3(offset, Vec3(0,0,1), Vec3(1,0,0)), 4., 4., 4.));
+        declare(feature.forgeBody, {}, makeHistory({}, *feature.forgeBody), labelLength, key, shared);
+        registerFeatureGenealogy(feature, 0, {}, {});
+        return feature.forgeBody;
+    };
+    const auto facePoint = [](const Body &body, FaceId face) {
+        Vec3 point;
+        const auto fins = body.loopFins(body.face(face).loops.front());
+        for (const auto fin : fins) point += body.vertex(body.finStart(fin)).point / double(fins.size());
+        return point;
+    };
+    const auto pick = [&](const Body &body, EntityKind kind) {
+        if (kind == EntityKind::Face) {
+            const auto face = body.faces().front();
+            return faceReference(body, face, facePoint(body, face));
+        }
+        if (kind == EntityKind::Edge) {
+            const auto id = body.edges().front();
+            const auto &edge = body.edge(id);
+            return edgeReference(body, id, edge.curve->point(.5 * (edge.range.lo + edge.range.hi)));
+        }
+        return vertexReference(body, body.vertices().front());
+    };
+    const auto resolve = [](const Body &body, EntityKind kind, const EdgePoint &ref, ReferenceState state,
+                            TopologyReferenceResolution &info) {
+        if (kind == EntityKind::Face) return resolveFaceReference(body, ref, 100., state, &info).index;
+        if (kind == EntityKind::Edge) return resolveEdgeReference(body, ref, 100., state, &info).index;
+        return resolveVertexReference(body, ref, 100., state, &info).index;
+    };
+    const std::array<std::pair<EntityKind, std::size_t>, 3> sizes{{
+        {EntityKind::Face, 170}, {EntityKind::Edge, 90}, {EntityKind::Vertex, 45}
+    }};
+    TopologyReferenceResolution resolution;
+    for (const auto &[kind, length] : sizes) {
+        const auto original = model(length, 'a');
+        const auto ref = pick(*original, kind);
+        require(ref.name.startsWith(QStringLiteral("f9782:H")) && ref.name.size() == 23,
+                "il kernel genera davvero un alias compatto");
+        require(resolve(*original, kind, ref, ReferenceState::Same, resolution) == ref.subshape
+                && resolution.method == TopologyResolutionMethod::Name, "alias compatto corrente riconosciuto");
+
+        const auto replaced = model(length, 'b');
+        for (const auto state : {ReferenceState::Same, ReferenceState::Other})
+            require(resolve(*replaced, kind, ref, state, resolution) < 0
+                    && resolution.method == TopologyResolutionMethod::Missing
+                    && resolution.warning.contains(QStringLiteral("compatto")),
+                    "hash scomparso in presenza di geometria e ID coincidenti");
+        const auto translated = model(length, 'a', {12,3,7});
+        auto staleIndex = ref;
+        staleIndex.subshape = -1;
+        require(resolve(*translated, kind, staleIndex, ReferenceState::Other, resolution) == ref.subshape
+                && resolution.method == TopologyResolutionMethod::Name, "hash conservato dopo traslazione con indice assente");
+
+        auto wrongType = ref;
+        wrongType.geometry = 99;
+        require(resolve(*original, kind, wrongType, ReferenceState::Same, resolution) < 0
+                && resolution.method == TopologyResolutionMethod::Missing, "tipo geometrico incompatibile con l'alias");
+    }
+
+    const auto shared = model(170, 'a', {}, true);
+    auto point = pick(*shared, EntityKind::Face);
+    require(resolve(*shared, EntityKind::Face, point, ReferenceState::Same, resolution) == point.subshape
+            && resolution.method == TopologyResolutionMethod::Name && resolution.candidates == 6,
+            "il punto sul solo candidato con alias condiviso lo identifica");
+    const auto corner = shared->vertex(shared->vertices().front()).point;
+    auto ambiguous = point;
+    ambiguous.x = corner.x(); ambiguous.y = corner.y(); ambiguous.z = corner.z();
+    require(resolve(*shared, EntityKind::Face, ambiguous, ReferenceState::Same, resolution) < 0
+            && resolution.method == TopologyResolutionMethod::Ambiguous && resolution.candidates == 6,
+            "più facce con l'alias sullo stesso punto restano ambigue");
+    auto outside = point;
+    outside.x = outside.y = outside.z = 15.;
+    require(resolve(*shared, EntityKind::Face, outside, ReferenceState::Other, resolution) < 0
+            && resolution.method == TopologyResolutionMethod::Ambiguous, "nessuna faccia con l'alias contiene il punto");
+    auto ordinary = point;
+    ordinary.name = QStringLiteral("f9782:H000000000000000z");
+    require(resolve(*shared, EntityKind::Face, ordinary, ReferenceState::Same, resolution) == ordinary.subshape
+            && resolution.method == TopologyResolutionMethod::Identity, "una sequenza non esadecimale mantiene la risoluzione ordinaria");
+
+    ExtrusionObject root;
+    root.feature = BodyFeature::Primitive;
+    root.featureId = 9782;
+    root.primitive.size[0] = root.primitive.size[1] = root.primitive.size[2] = 4.;
+    buildGeometry(root, 0, {}, {});
+    const auto rootBody = root.forgeBody;
+    require(rootBody && root.error.isEmpty(), "primitiva di partenza");
+    ExtrusionObject moved;
+    moved.feature = BodyFeature::Transform;
+    moved.featureId = 9783;
+    moved.firstBody = 0;
+    moved.move.translation[0] = 1.;
+    BodyHistory history;
+    moved.forgeBody = std::make_shared<const Body>(transformBody(*rootBody, Transform3::translation({1,0,0}), &history));
+    declare(moved.forgeBody, {rootBody}, std::move(history), 170, 't', false);
+    registerFeatureGenealogy(moved, 1, {}, {root,moved});
+    const auto oldNames = legacyDrawingElementNames(*moved.forgeBody);
+    require(bool(oldNames), "tabella dei nomi della sola feature");
+    const auto direct = pick(*moved.forgeBody, EntityKind::Face);
+    auto oldRef = direct;
+    oldRef.name = QString::fromStdString(oldNames->primary(EntityKind::Face, oldRef.subshape));
+    require(oldRef.name.startsWith(QStringLiteral("f9783:H")) && oldRef.name != direct.name,
+            "hash storico differente dal nome genealogico corrente");
+    require(resolve(*moved.forgeBody, EntityKind::Face, oldRef, ReferenceState::Same, resolution) < 0,
+            "il risultato rigenerato non prova l'alias della sola feature");
+
+    DocumentState document;
+    document.extrusions = {root,moved};
+    QByteArray bytes;
+    DocumentState cached;
+    require(encodeDocument(document, bytes, true).isEmpty() && decodeDocument(bytes, cached).isEmpty() &&
+            cached.extrusions.at(1).cachedGeometry, "cache B-rep verificata dal lettore .prt");
+    for (int i = 0; i < cached.extrusions.size(); ++i)
+        registerFeatureGenealogy(cached.extrusions.at(i), i, cached.sketches, cached.extrusions);
+    const auto &snapshot = *cached.extrusions.at(1).forgeBody;
+    require(resolve(snapshot, EntityKind::Face, oldRef, ReferenceState::Same, resolution) == oldRef.subshape
+            && resolution.method == TopologyResolutionMethod::Name, "la cache storica verifica il digest e il riferimento");
+    require(resolve(snapshot, EntityKind::Face, oldRef, ReferenceState::Other, resolution) < 0,
+            "la cache non viene usata come prova su un'altra base");
+    auto mismatched = oldRef;
+    mismatched.subshape = snapshot.faces().back().index;
+    require(resolve(snapshot, EntityKind::Face, mismatched, ReferenceState::Same, resolution) < 0,
+            "indice diverso dal testimone storico");
+    mismatched = oldRef;
+    ++mismatched.context;
+    require(resolve(snapshot, EntityKind::Face, mismatched, ReferenceState::Same, resolution) < 0,
+            "contesto diverso dal testimone storico");
+    mismatched = oldRef;
+    mismatched.x += 100.;
+    require(resolve(snapshot, EntityKind::Face, mismatched, ReferenceState::Same, resolution) < 0,
+            "punto esterno alla faccia storica");
+
+    ExtrusionObject dependent;
+    dependent.feature = BodyFeature::DatumPlane;
+    dependent.featureId = 9784;
+    dependent.datum.refs = {{5, 1, {}, oldRef, moved.featureId}};
+    cached.extrusions.append(dependent);
+    auto foreign = dependent;
+    foreign.featureId = 9785;
+    foreign.datum.refs.front().featureId = 987654;
+    cached.extrusions.append(foreign);
+    DocumentState fingerprint;
+    require(encodeDocumentDefinitionForDrawing(cached, bytes).isEmpty() && decodeDocument(bytes, fingerprint).isEmpty()
+            && fingerprint.extrusions.at(2).datum.refs.front().point.name == oldRef.name,
+            "l'impronta della tavola conserva l'alias storico");
+    DocumentState saved;
+    require(encodeDocument(cached, bytes, false).isEmpty() && decodeDocument(bytes, saved).isEmpty() &&
+            !saved.extrusions.at(1).cachedGeometry && saved.extrusions.at(2).datum.refs.front().point.name == direct.name,
+            "il salvataggio senza cache promuove il nome verificato nella definizione");
+    require(saved.extrusions.at(3).datum.refs.front().point.name == oldRef.name,
+            "il salvataggio conserva l'alias di un altro proprietario");
+    const auto rebuiltRef = saved.extrusions.at(2).datum.refs.front().point;
+    for (int i = 0; i < 2; ++i)
+        buildGeometry(saved.extrusions[i], i, saved.sketches, saved.extrusions);
+    const auto rebuilt = saved.extrusions.at(1).forgeBody;
+    require(rebuilt && resolve(*rebuilt, EntityKind::Face, rebuiltRef, ReferenceState::Same, resolution) == rebuiltRef.subshape,
+            "il nome promosso si risolve dopo la rigenerazione senza snapshot");
+    std::cout << "PASS compact topology aliases, verified snapshot and .prt" << std::endl;
 }
 
 #endif

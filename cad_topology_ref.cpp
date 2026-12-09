@@ -7,10 +7,12 @@
 #include <map>
 #include <unordered_set>
 #include <QThreadStorage>
+#include <utility>
 
 #include "cad_element_names.h"
 #include "fk_classify.h"
 #include "fk_curve_algo.h"
+#include "fk_precision.h"
 #include "fk_surface_algo.h"
 
 namespace ForgeCad {
@@ -66,6 +68,21 @@ int vertexContext(const Body &body, VertexId id) {
 // supporto (la curva o la superficie oltre i bordi attuali) o altrove.
 enum class Placement { On = 0, OnCarrier = 1, Elsewhere = 2 };
 
+// Grammatica dei nomi abbreviati da compact() in fk_history.cpp.
+bool isCompactName(const QString &name) {
+    if (name.size() < 20 || name.size() > 39 || (name.front() != u'f' && name.front() != u'i')) return false;
+    const auto separator = name.size() - 18;
+    if (name.at(separator) != u':' || name.at(separator + 1) != u'H') return false;
+    const auto digit = [](QChar c) { return c >= u'0' && c <= u'9'; };
+    for (qsizetype i = 1; i < separator; ++i)
+        if (!digit(name.at(i))) return false;
+    for (qsizetype i = separator + 2; i < name.size(); ++i) {
+        const auto c = name.at(i);
+        if (!digit(c) && (c < u'a' || c > u'f')) return false;
+    }
+    return true;
+}
+
 // Riferimento persistente (ID, tipo, contesto) o solo punto (documenti fino
 // al 19).
 //  - Stesso stato (`ReferenceState::Same`: la feature su cui il riferimento e'
@@ -83,17 +100,19 @@ enum class Placement { On = 0, OnCarrier = 1, Elsewhere = 2 };
 //    poi quella sul cui supporto sta il punto (una faccia rimpicciolita, uno
 //    spigolo accorciato); infine la piu' vicina entro `legacyTolerance`.
 template <class Id, class Range, class TypeMatches, class ContextMatches, class Locate, class Metric>
-Id resolve(const EdgePoint &reference, const Range &range, TypeMatches typeMatches, ContextMatches contextMatches, Locate locate,
-           Metric metric, double legacyTolerance, ReferenceState state, const std::vector<Id> *named, TopologyReferenceResolution &info) {
+Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const Range &range,
+           TypeMatches typeMatches, ContextMatches contextMatches, Locate locate, Metric metric,
+           double legacyTolerance, ReferenceState state, const std::vector<Id> &named, TopologyReferenceResolution &info) {
     const auto finish = [&](Id id, TopologyResolutionMethod method, int candidates = 1, const QString &warning = QString()) {
         if (method == TopologyResolutionMethod::Geometry && candidates > 1) method = TopologyResolutionMethod::Ambiguous;
-        info.method = id.valid() ? method : TopologyResolutionMethod::Missing;
+        const bool knownCandidates = id.valid() || method == TopologyResolutionMethod::Ambiguous;
+        info.method = knownCandidates ? method : TopologyResolutionMethod::Missing;
         info.resolvedSubshape = id.index;
-        info.candidates = id.valid() ? candidates : 0;
+        info.candidates = knownCandidates ? candidates : 0;
         info.warning = warning;
         if (method == TopologyResolutionMethod::Ambiguous && warning.isEmpty())
             info.warning = QStringLiteral("Riferimento ambiguo per geometria: %1 entita' ugualmente vicine al punto salvato.").arg(candidates);
-        if (!id.valid()) info.warning = QStringLiteral("Riferimento non risolto: nessuna entita' compatibile.");
+        if (!id.valid() && info.warning.isEmpty()) info.warning = QStringLiteral("Riferimento non risolto: nessuna entita' compatibile.");
         else if (method == TopologyResolutionMethod::Geometry)
             info.warning = reference.name.isEmpty()
                 ? QStringLiteral("Riferimento risolto per geometria: nome topologico assente.")
@@ -104,13 +123,14 @@ Id resolve(const EdgePoint &reference, const Range &range, TypeMatches typeMatch
     };
     const bool persistent = reference.subshape >= 0 && reference.geometry >= 0 && reference.context != -1;
     const Id exact(reference.subshape);
+    const bool compact = isCompactName(reference.name);
     // Nome topologico (genealogia): vale piu' dell'indice e del punto in ogni
     // stato, perche' non dipende dall'ordine delle entita'. Piu' entita' con
     // lo stesso nome (una faccia divisa): decide il punto, e se non basta il
     // riferimento e' ambiguo e lo si segnala.
-    if (named && !named->empty()) {
+    if (!named.empty()) {
         std::vector<Id> candidates;
-        for (Id id : *named) {
+        for (Id id : named) {
             try {
                 if (typeMatches(id)) candidates.push_back(id);
             } catch (const std::exception &) {
@@ -130,6 +150,10 @@ Id resolve(const EdgePoint &reference, const Range &range, TypeMatches typeMatch
                 } catch (const std::exception &) {
                 }
             }
+            if (compact && onCount != 1)
+                return finish({}, TopologyResolutionMethod::Ambiguous, int(candidates.size()),
+                    QStringLiteral("Alias topologico compatto ambiguo: %1 entità per «%2».")
+                        .arg(candidates.size()).arg(reference.name));
             if (best.valid()) {
                 const QString warning = onCount != 1
                     ? QStringLiteral("Riferimento ambiguo \"%1\": %2 entita' con lo stesso nome, scelta la piu' vicina al punto salvato.")
@@ -138,6 +162,21 @@ Id resolve(const EdgePoint &reference, const Range &range, TypeMatches typeMatch
                               int(candidates.size()), warning);
             }
         }
+    }
+    if (compact) {
+        // Il valore del digest non descrive gli operandi. La ricostruzione
+        // storica vale soltanto sul B-rep della cache, con il rimando originale.
+        if (named.empty() && state == ReferenceState::Same && persistent && body.contains(exact)) {
+            try {
+                const auto legacy = cachedLegacyElementNames(body);
+                if (legacy && legacy->find(kind, reference.name.toStdString()) == std::vector<int>{exact.index}
+                    && typeMatches(exact) && contextMatches(exact) && locate(exact) == Placement::On)
+                    return finish(exact, TopologyResolutionMethod::Name);
+            } catch (const std::exception &) {
+            }
+        }
+        return finish({}, TopologyResolutionMethod::Missing, 0,
+            QStringLiteral("Alias topologico compatto «%1» non verificato.").arg(reference.name));
     }
     bool exactMatches = false;
     if (persistent) {
@@ -252,11 +291,15 @@ std::vector<std::string> profileSides(const std::string &name) {
 bool reportMissingProfileSide(const Body &body, int kind, const EdgePoint &reference, TopologyReferenceResolution *resolution) {
     auto sides = profileSides(reference.name.toStdString());
     if (sides.empty()) return false;
+    const bool namedRole = reference.name.startsWith(QStringLiteral("BRepEdge("))
+        || reference.name.startsWith(QStringLiteral("BRepVertex("));
     const auto current = elementNamesOf(body);
-    if (!current) return false;
-    sides.erase(std::remove_if(sides.begin(), sides.end(), [&](const std::string &name) {
-        return !current->find(EntityKind::Face,name).empty();
-    }), sides.end());
+    if (!current && !namedRole) return false;
+    if (!namedRole) {
+        sides.erase(std::remove_if(sides.begin(), sides.end(), [&](const std::string &name) {
+            return !current->find(EntityKind::Face,name).empty();
+        }), sides.end());
+    }
     if (sides.empty()) return false;
     std::vector<std::string> owners;
     for (const auto &name : sides) owners.push_back(name.substr(0,name.find(':') + 1));
@@ -269,7 +312,7 @@ bool reportMissingProfileSide(const Body &body, int kind, const EdgePoint &refer
                         return true;
         return false;
     };
-    bool retired = containsOwner(*current);
+    bool retired = namedRole || containsOwner(*current);
     // Una booleana può consumare tutte le facce di un operando. I suoi
     // antenati registrati attestano ancora la provenienza del riferimento.
     auto pending = retired ? QVector<GenealogyOperand>{} : genealogyOperandsOf(body);
@@ -282,7 +325,8 @@ bool reportMissingProfileSide(const Body &body, int kind, const EdgePoint &refer
     }
     if (!retired) return false;
     TopologyReferenceResolution info;
-    info.warning = QStringLiteral("Il fianco di origine del riferimento \"%1\" non esiste più.").arg(reference.name);
+    info.warning = (namedRole ? QStringLiteral("Il ruolo topologico \"%1\" non è più disponibile.")
+                              : QStringLiteral("Il fianco di origine del riferimento \"%1\" non esiste più.")).arg(reference.name);
     recordResolution(body, kind, reference, info, resolution);
     return true;
 }
@@ -386,7 +430,7 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
     const std::vector<EdgeId> named = namedEntities<EdgeId>(body, EntityKind::Edge, reference);
     if (named.empty() && reportMissingProfileSide(body, 4, reference, resolution)) return {};
     TopologyReferenceResolution info;
-    const EdgeId result = resolve<EdgeId>(reference, body.edges(), [&](EdgeId edge) {
+    const EdgeId result = resolve<EdgeId>(body, EntityKind::Edge, reference, body.edges(), [&](EdgeId edge) {
         return int(body.edge(edge).curve->type()) == reference.geometry;
     }, [&](EdgeId edge) {
         return edgeContext(body, edge) == reference.context;
@@ -402,7 +446,7 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
     }, [&](EdgeId edge) {
         const Edge &e = body.edge(edge);
         return projectPoint(*e.curve, point, e.range).distance;
-    }, legacyTolerance, state, &named, info);
+    }, legacyTolerance, state, named, info);
     recordResolution(body, 4, reference, info, resolution);
     return result;
 }
@@ -419,7 +463,7 @@ FaceId resolveFaceReference(const Body &body, const EdgePoint &reference, double
         return tolerance;
     };
     TopologyReferenceResolution info;
-    const FaceId result = resolve<FaceId>(reference, body.faces(), [&](FaceId face) {
+    const FaceId result = resolve<FaceId>(body, EntityKind::Face, reference, body.faces(), [&](FaceId face) {
         return int(body.face(face).surface->type()) == reference.geometry;
     }, [&](FaceId face) {
         return faceContext(body, face) == reference.context;
@@ -440,7 +484,7 @@ FaceId resolveFaceReference(const Body &body, const EdgePoint &reference, double
                 nearest = std::min(nearest, projectPoint(*e.curve, point, e.range).distance);
             }
         return nearest;
-    }, legacyTolerance, state, &named, info);
+    }, legacyTolerance, state, named, info);
     recordResolution(body, 5, reference, info, resolution);
     return result;
 }
@@ -482,13 +526,13 @@ VertexId resolveVertexReference(const Body &body, const EdgePoint &reference, do
     const std::vector<VertexId> named = namedEntities<VertexId>(body, EntityKind::Vertex, reference);
     if (named.empty() && reportMissingProfileSide(body, 3, reference, resolution)) return {};
     TopologyReferenceResolution info;
-    const VertexId result = resolve<VertexId>(reference, body.vertices(), [&](VertexId) { return reference.geometry == 0; },
+    const VertexId result = resolve<VertexId>(body, EntityKind::Vertex, reference, body.vertices(), [&](VertexId) { return reference.geometry == 0; },
                              [&](VertexId vertex) { return vertexContext(body, vertex) == reference.context; },
                              [&](VertexId vertex) {
                                  return distance(body.vertex(vertex).point, point) <= placementTolerance(point, body.vertex(vertex).tolerance)
                                      ? Placement::On : Placement::Elsewhere;
                              },
-                             [&](VertexId vertex) { return distance(body.vertex(vertex).point, point); }, legacyTolerance, state, &named, info);
+                             [&](VertexId vertex) { return distance(body.vertex(vertex).point, point); }, legacyTolerance, state, named, info);
     recordResolution(body, 3, reference, info, resolution);
     return result;
 }
@@ -540,7 +584,130 @@ QString topologyResolutionText(const TopologyReferenceResolution &info) {
     return text;
 }
 
-void upgradeTopologyReferences(QVector<ExtrusionObject> &features) {
+namespace {
+
+bool isLegacySheetName(int kind, const QString &name) {
+    return (kind == 4 && name.startsWith(QStringLiteral("E(")))
+        || (kind == 3 && name.startsWith(QStringLiteral("V(")));
+}
+
+bool matchesSheetReference(const Body &body, EntityKind kind, const EdgePoint &ref) {
+    const Vec3 point(ref.x, ref.y, ref.z);
+    if (!isFinite(point)) return false;
+    TopologyReferenceResolution resolution;
+    if (kind == EntityKind::Edge) {
+        const EdgeId id(ref.subshape);
+        if (!body.contains(id)) return false;
+        const Edge &edge = body.edge(id);
+        if (int(edge.curve->type()) != ref.geometry || edgeContext(body, id) != ref.context
+            || !(projectPoint(*edge.curve, point, edge.range).distance <= placementTolerance(point, edge.tolerance))) return false;
+        resolveEdgeReference(body, ref, 0., ReferenceState::Same, &resolution);
+    } else {
+        const VertexId id(ref.subshape);
+        if (!body.contains(id) || ref.geometry != 0 || vertexContext(body, id) != ref.context) return false;
+        const Vertex &vertex = body.vertex(id);
+        if (!(distance(vertex.point, point) <= placementTolerance(point, vertex.tolerance))) return false;
+        resolveVertexReference(body, ref, 0., ReferenceState::Same, &resolution);
+    }
+    return resolution.method == TopologyResolutionMethod::Name && resolution.resolvedSubshape == ref.subshape;
+}
+
+std::string sheetRole(const ElementNames &names, EntityKind kind, int index, const std::vector<std::string> &side) {
+    const auto &table = names.table(kind);
+    if (std::size_t(index) >= table.size()) return {};
+    const char *prefix = kind == EntityKind::Edge ? "BRepEdge(" : "BRepVertex(";
+    std::string role;
+    for (const auto &alias : table[std::size_t(index)]) {
+        if (alias.rfind(prefix, 0) != 0 || profileSides(alias) != side) continue;
+        if (!role.empty() || names.find(kind, alias) != std::vector<int>{index}) return {};
+        role = alias;
+    }
+    return role;
+}
+
+}
+
+void migrateLegacySheetReferences(DocumentState &document) {
+    if (!document.pendingSketchChanges.isEmpty()) return;
+    PrecisionScope precision(document.calculationAccuracy);
+    auto &features = document.extrusions;
+    int registeredThrough = -1;
+    const auto migrate = [&](int base, quint64 owner, int kind, EdgePoint &ref) {
+        if (!isLegacySheetName(kind, ref.name) || ref.subshape < 0 || base < 0 || base >= features.size()) return;
+        const auto &source = features.at(base);
+        if (!source.cachedGeometry || !source.forgeBody || !source.forgeBody->isSheet() || source.suppressed
+            || source.historyRebuildPending || !source.error.isEmpty() || (owner && source.featureId != owner)) return;
+        const auto oldName = ref.name.toStdString();
+        const auto side = profileSides(oldName);
+        if (side.size() != 1) return;
+        const auto entityKind = static_cast<EntityKind>(kind - 3);
+        const auto hasSavedAlias = [&](const ElementNames &names) {
+            const auto indices = names.find(entityKind, oldName);
+            return std::find(indices.begin(), indices.end(), ref.subshape) != indices.end();
+        };
+        try {
+            const Body &body = *source.forgeBody;
+            auto names = elementNamesOf(body);
+            if (!names || !hasSavedAlias(*names)) {
+                // Il codec può salvare anche uno snapshot mai caricato nella vista.
+                while (registeredThrough < base) {
+                    const int index = ++registeredThrough;
+                    registerFeatureGenealogy(features.at(index), index, document.sketches, features);
+                }
+                names = elementNamesOf(body);
+            }
+            if (!names || !hasSavedAlias(*names) || !matchesSheetReference(body, entityKind, ref)) return;
+            const auto role = sheetRole(*names, entityKind, ref.subshape, side);
+            if (!role.empty()) ref.name = QString::fromStdString(role);
+        } catch (const std::exception &) {
+            // Una prova geometrica inconcludente lascia il riferimento storico.
+        }
+    };
+    const auto migrateRef = [&](GeometryRef &ref) {
+        if (!isLegacySheetName(ref.kind, ref.point.name)) return;
+        int base = ref.index;
+        if (ref.featureId && (base < 0 || base >= features.size() || features.at(base).featureId != ref.featureId)) {
+            base = -1;
+            for (int i = 0; i < features.size(); ++i)
+                if (features.at(i).featureId == ref.featureId) { base = i; break; }
+        }
+        migrate(base, ref.featureId, ref.kind, ref.point);
+    };
+    for (auto &feature : features) {
+        visitGeometryRefs(feature, [&](GeometryRef &ref, GeometryRefFamily, int) { migrateRef(ref); });
+        if ((feature.feature == BodyFeature::Blend && feature.blendBaseFeature)
+            || feature.feature == BodyFeature::SheetExtend
+            || (feature.feature == BodyFeature::SurfaceTools && feature.surfaceTool.mode == 0)) {
+            for (auto &ref : feature.blendEdges)
+                if (ref.role == kEdgePointEdge) migrate(feature.firstBody, feature.blendBaseFeature, 4, ref);
+        }
+        if (feature.feature == BodyFeature::Helix && feature.helix.source == 1)
+            migrate(feature.firstBody, 0, 4, feature.helix.reference);
+    }
+    for (auto &sketch : document.sketches) {
+        bool hasCandidate = false;
+        visitSketchGeometryRefs(std::as_const(sketch), [&](const GeometryRef &ref, SketchGeometryRefFamily, int) {
+            hasCandidate |= isLegacySheetName(ref.kind, ref.point.name);
+        });
+        if (hasCandidate)
+            visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, SketchGeometryRefFamily, int) { migrateRef(ref); });
+    }
+}
+
+void upgradeTopologyReferences(QVector<ExtrusionObject> &features, bool migrateCompactAliases) {
+    const auto upgradeHash = [&](const Body &body, EntityKind kind, EdgePoint &ref, ReferenceState state) {
+        if (!migrateCompactAliases || !isCompactName(ref.name) || state != ReferenceState::Same || ref.subshape < 0) return;
+        const auto names = elementNamesOf(body);
+        if (!names || !names->find(kind, ref.name.toStdString()).empty()) return;
+        TopologyReferenceResolution resolution;
+        if (kind == EntityKind::Edge) resolveEdgeReference(body, ref, 0., state, &resolution);
+        else if (kind == EntityKind::Face) resolveFaceReference(body, ref, 0., state, &resolution);
+        else resolveVertexReference(body, ref, 0., state, &resolution);
+        if (resolution.method != TopologyResolutionMethod::Name || resolution.resolvedSubshape != ref.subshape) return;
+        const auto replacement = names->primary(kind, ref.subshape);
+        if (!replacement.empty() && names->find(kind, replacement) == std::vector<int>{ref.subshape})
+            ref.name = QString::fromStdString(replacement);
+    };
     const auto owner = [&](const GeometryRef &ref) -> int {
         if (ref.featureId)
             for (int index = 0; index < features.size(); ++index)
@@ -550,10 +717,17 @@ void upgradeTopologyReferences(QVector<ExtrusionObject> &features) {
     // Dal formato 49 i riferimenti hanno anche il nome topologico: quelli
     // presi prima lo ricevono qui dall'entita' in cui si risolvono ora.
     const auto upgrade = [&](GeometryRef &ref) {
-        if (ref.kind < 3 || ref.kind > 5 || (ref.point.subshape >= 0 && !ref.point.name.isEmpty())) return;
+        if (ref.kind < 3 || ref.kind > 5) return;
+        if (ref.point.subshape >= 0 && !ref.point.name.isEmpty() &&
+            (!migrateCompactAliases || !isCompactName(ref.point.name))) return;
         const int index = owner(ref);
         if (index < 0 || index >= features.size() || !features.at(index).forgeBody) return;
         const Body &body = *features.at(index).forgeBody;
+        if (ref.point.subshape >= 0 && !ref.point.name.isEmpty()) {
+            if (!ref.featureId || features.at(index).featureId == ref.featureId)
+                upgradeHash(body, EntityKind(ref.kind - 3), ref.point, ReferenceState::Same);
+            return;
+        }
         if (ref.kind == 3) {
             const VertexId vertex = resolveVertexReference(body, ref.point, std::numeric_limits<double>::max());
             if (vertex.valid()) ref.point = vertexReference(body, vertex);
@@ -577,7 +751,11 @@ void upgradeTopologyReferences(QVector<ExtrusionObject> &features) {
         for (EdgePoint &ref : refs) {
             // Un riferimento persistente si completa con il nome solo sulla
             // base su cui e' stato preso (dopo un riordino l'indice e' un altro).
-            if (ref.subshape >= 0 && (!ref.name.isEmpty() || !sameBase)) continue;
+            if (ref.subshape >= 0 && (!ref.name.isEmpty() || !sameBase)) {
+                if (sameBase && (ref.role == kEdgePointFaceBoundary || ref.role == kEdgePointEdge))
+                    upgradeHash(body, ref.role == kEdgePointFaceBoundary ? EntityKind::Face : EntityKind::Edge, ref, state);
+                continue;
+            }
             const Vec3 point(ref.x,ref.y,ref.z);
             if(ref.role==kEdgePointFaceBoundary){
                 const FaceId face=resolveFaceReference(body,ref,tolerance,state);
@@ -604,28 +782,41 @@ void upgradeTopologyReferences(QVector<ExtrusionObject> &features) {
             && features.at(feature.firstBody).forgeBody) {
             const Body &body = *features.at(feature.firstBody).forgeBody;
             for (EdgePoint &ref : feature.offsetFaces) {
-                if (ref.subshape >= 0 && !ref.name.isEmpty()) continue;
+                if (ref.subshape >= 0 && !ref.name.isEmpty()) {
+                    upgradeHash(body, EntityKind::Face, ref, ReferenceState::Same);
+                    continue;
+                }
                 const FaceId face = resolveFaceReference(body, ref, std::numeric_limits<double>::max());
                 if (face.valid()) ref = faceReference(body, face, Vec3(ref.x, ref.y, ref.z));
             }
         }
         if (feature.feature == BodyFeature::Thread && feature.firstBody >= 0 && feature.firstBody < features.size()
-            && features.at(feature.firstBody).forgeBody && (feature.thread.face.subshape < 0 || feature.thread.face.name.isEmpty())) {
+            && features.at(feature.firstBody).forgeBody) {
             const Body &body = *features.at(feature.firstBody).forgeBody;
-            const Vec3 point(feature.thread.face.x, feature.thread.face.y, feature.thread.face.z);
-            const FaceId face = resolveFaceReference(body, feature.thread.face, std::numeric_limits<double>::max());
-            if (face.valid()) feature.thread.face = faceReference(body, face, point);
+            auto &ref = feature.thread.face;
+            if (ref.subshape >= 0 && !ref.name.isEmpty()) {
+                upgradeHash(body, EntityKind::Face, ref, ReferenceState::Same);
+            } else {
+                const Vec3 point(ref.x, ref.y, ref.z);
+                const FaceId face = resolveFaceReference(body, ref, std::numeric_limits<double>::max());
+                if (face.valid()) ref = faceReference(body, face, point);
+            }
         }
         if (feature.feature == BodyFeature::Helix && feature.helix.source != 0 && feature.firstBody >= 0
-            && feature.firstBody < features.size() && features.at(feature.firstBody).forgeBody && (feature.helix.reference.subshape < 0 || feature.helix.reference.name.isEmpty())) {
+            && feature.firstBody < features.size() && features.at(feature.firstBody).forgeBody) {
             const Body &body = *features.at(feature.firstBody).forgeBody;
-            const Vec3 point(feature.helix.reference.x, feature.helix.reference.y, feature.helix.reference.z);
-            if (feature.helix.source == 1) {
-                const EdgeId edge = resolveEdgeReference(body, feature.helix.reference, std::numeric_limits<double>::max());
-                if (edge.valid()) feature.helix.reference = edgeReference(body, edge, point);
+            auto &ref = feature.helix.reference;
+            if (ref.subshape >= 0 && !ref.name.isEmpty()) {
+                upgradeHash(body, feature.helix.source == 1 ? EntityKind::Edge : EntityKind::Face, ref, ReferenceState::Same);
             } else {
-                const FaceId face = resolveFaceReference(body, feature.helix.reference, std::numeric_limits<double>::max());
-                if (face.valid()) feature.helix.reference = faceReference(body, face, point);
+                const Vec3 point(ref.x, ref.y, ref.z);
+                if (feature.helix.source == 1) {
+                    const EdgeId edge = resolveEdgeReference(body, ref, std::numeric_limits<double>::max());
+                    if (edge.valid()) ref = edgeReference(body, edge, point);
+                } else {
+                    const FaceId face = resolveFaceReference(body, ref, std::numeric_limits<double>::max());
+                    if (face.valid()) ref = faceReference(body, face, point);
+                }
             }
         }
     }

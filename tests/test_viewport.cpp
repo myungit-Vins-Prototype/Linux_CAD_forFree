@@ -44,6 +44,7 @@
 #endif
 #include "../forgeCad2026_storyboard.h"
 #include "../forgeCad2026_dialogs.h"
+#include "../cad_draft_analysis.h"
 #include "../cad_expression.h"
 #include "../cad_ellipse.h"
 #include "../cad_features.h"
@@ -5576,7 +5577,12 @@ static void solidTrims() {
                     if(mode==4) require(!v->shapeAnalysis_.lines.empty(),"analysis comb");
                     if(mode==5) require(!v->shapeAnalysis_.grid.empty() && !v->shapeAnalysis_.lines.empty(),"surface UV comb");
                     if(render) {
-                        v->makeCurrent(); require(v->displayCache_.shaderAvailable(),"zebra shader linked"); v->doneCurrent();
+                        if (v->context()) {
+                            v->makeCurrent();
+                            const bool shaders = v->displayCache_.shaderAvailable();
+                            v->doneCurrent();
+                            require(shaders, "zebra shader linked");
+                        }
                         require(v->grabFramebuffer().save(QStringLiteral("/tmp/forgecad-analysis-%1.png").arg(mode)),"analysis framebuffer");
                     }
                 }
@@ -5612,6 +5618,72 @@ static void solidTrims() {
         if(failure) std::rethrow_exception(failure);
         require(v->shapeAnalysisBody_==-1 && v->shapeAnalysis_.triangles.empty(),"analysis cleanup");
         require(v->extrusions_.size()==2 && !v->referencePicking() && !v->refPickFinished_,"analysis preserves model and clears picking");
+
+        QTimer::singleShot(100, [&] {
+            auto *dialog = window.findChild<QDialog *>(QStringLiteral("draftAnalysisDialog"));
+            try {
+                require(dialog, "draft analysis dialog");
+                auto *body = dialog->findChild<QComboBox *>(QStringLiteral("draftAnalysisBody"));
+                auto *axis = dialog->findChild<QComboBox *>(QStringLiteral("draftAnalysisAxis"));
+                auto *reverse = dialog->findChild<QCheckBox *>(QStringLiteral("draftAnalysisReverse"));
+                auto *apply = dialog->findChild<QPushButton *>(QStringLiteral("draftAnalysisApply"));
+                auto *pick = dialog->findChild<QPushButton *>(QStringLiteral("draftAnalysisPickDirection"));
+                auto *report = dialog->findChild<QTextBrowser *>(QStringLiteral("draftAnalysisReport"));
+                require(body && axis && reverse && apply && pick && report, "draft analysis controls");
+                require(body->count() == 1 && body->currentData().toInt() == 1 && axis->currentIndex() == 2,
+                        "draft preselects result body and world Z");
+                const auto topColor = [&] {
+                    const auto &vertices = v->shapeAnalysis_.triangles;
+                    require(!vertices.isEmpty(), "draft map triangles");
+                    const float top = std::max_element(vertices.begin(), vertices.end(), [](const auto &a, const auto &b) {
+                        return a.position.z() < b.position.z();
+                    })->position.z();
+                    for (qsizetype i = 0; i + 2 < vertices.size(); i += 3)
+                        if (vertices[i].position.z() == top && vertices[i + 1].position.z() == top && vertices[i + 2].position.z() == top)
+                            return vertices[i].color;
+                    throw std::runtime_error("cap triangles found");
+                };
+                const auto reportText = report->toPlainText();
+                require(v->shapeAnalysisMode_ == ForgeCad::kDraftAnalysisMode && reportText.contains(QStringLiteral("Intervalli per faccia")),
+                        "draft map and report applied on opening");
+                const auto color = topColor();
+                reverse->setChecked(true);
+                require(v->shapeAnalysis_.triangles.empty(), "draft results clear after changing settings");
+                apply->click();
+                require(topColor() != color, "draft reverse changes cap color");
+
+                const auto &brep = *v->extrusions_[1].forgeBody;
+                ForgeCad::Kernel::FaceId cap;
+                for (const auto id : brep.faces())
+                    if (brep.face(id).surface->type() == ForgeCad::Kernel::SurfaceType::Plane) { cap = id; break; }
+                require(cap.valid(), "planar direction reference");
+                pick->click();
+                require(v->referencePicking(), "draft reference picker active");
+                GeometryRef ref; ref.kind = 5; ref.index = 1; ref.point.subshape = cap.index;
+                const auto picked = v->refPickFinished_;
+                picked(true, ref);
+                require(axis->currentIndex() == 3 && !reverse->isChecked() && !v->referencePicking(),
+                        "plane normal becomes extraction vector");
+                require(v->shapeAnalysisMode_ == ForgeCad::kDraftAnalysisMode && !v->shapeAnalysis_.triangles.empty(),
+                        "picked direction calculates draft map");
+                if (render) {
+                    const auto frame = v->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
+                    int colored = 0;
+                    for (int y = 0; y < frame.height(); ++y)
+                        for (int x = 0; x < frame.width(); ++x) {
+                            const auto pixel = frame.pixel(x, y);
+                            colored += qRed(pixel) > 160 && qGreen(pixel) > 130 && qBlue(pixel) < 125;
+                        }
+                    require(colored > 100, "draft neutral wall visible in framebuffer");
+                }
+            } catch (...) { failure = std::current_exception(); }
+            if (dialog) dialog->reject();
+        });
+        draftAnalysisDialog(&window, v);
+        if (failure) std::rethrow_exception(failure);
+        require(v->shapeAnalysisMode_ == -1 && v->shapeAnalysis_.triangles.empty() && !v->refPickFinished_,
+                "draft analysis cleanup");
+        require(v->extrusions_.size() == 2, "draft analysis preserves feature history");
     }
     static void sketchCombUi(bool render) {
         QMainWindow window;
@@ -7707,6 +7779,203 @@ static void solidTrims() {
             require(last.piece==1,"Ponte segue anche l'indice della campata poligonale");
         }
         std::cout << "PASS bridge parameter provenance across sketch trimming" << std::endl;
+    }
+
+    static void wholeSketchBridgeAfterSplit() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto anchor = [](int piece, double position) {
+            SpatialBridgeEnd end;
+            end.source.kind = 7;
+            end.source.index = 0;
+            end.source.featureId = 7862;
+            end.piece = piece;
+            end.position = position;
+            end.curvature = true;
+            return end;
+        };
+        const auto bridgeFeature = [](SpatialBridgeEnd first, SpatialBridgeEnd last) {
+            SpatialCurve3D entity;
+            entity.id = 1;
+            entity.spline = true;
+            entity.bridge = SpatialBridge{first, last};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {entity}};
+            return body;
+        };
+        const auto fixedEnd = [] {
+            SpatialBridgeEnd end;
+            end.source.kind = 0;
+            end.source.point.x = -12.;
+            end.source.point.y = 5.;
+            end.tangent = false;
+            return end;
+        };
+        const auto current = [](const CadViewport &view, int side = 0) {
+            return view.extrusions_.front().spatialSketch.entities.front().bridge->at(side);
+        };
+        const auto jet = [](const SpatialBridgeEnd &end, const QVector<SketchObject> &sketches) {
+            std::array<Vec3, 3> values;
+            require(spatialBridgeJet(end, 0, sketches, {}, {}, values), "attacco associativo disponibile");
+            return values;
+        };
+        const auto curvature = [](const std::array<Vec3, 3> &values) {
+            const Vec3 direction = normalized(values[1]);
+            return (values[2] - dot(values[2], direction) * direction) / dot(values[1], values[1]);
+        };
+        const auto compare = [&](const SpatialBridgeEnd &before, const QVector<SketchObject> &oldSketches,
+                                 const SpatialBridgeEnd &after, const QVector<SketchObject> &newSketches,
+                                 const char *description) {
+            const auto first = jet(before, oldSketches);
+            const auto last = jet(after, newSketches);
+            require(distance(first[0], last[0]) < 1e-8 &&
+                    distance((before.reverse ? -1. : 1.) * normalized(first[1]),
+                             (after.reverse ? -1. : 1.) * normalized(last[1])) < 1e-8 &&
+                    distance(curvature(first), curvature(last)) < 1e-7, description);
+        };
+        const auto split = [](CadViewport &view, const QPointF &position, qsizetype entityCount) {
+            view.activeSketch_ = 0;
+            view.drawingTool_ = DrawingTool::Split;
+            view.applyEditTool(position);
+            const auto &sketch = view.sketches_.front();
+            require(sketch.segments.size() + sketch.curves.size() == entityCount, "Spezza applicato dal viewport");
+        };
+        const auto fixture = [&](CadViewport &view, const SketchObject &sketch, SpatialBridgeEnd first, SpatialBridgeEnd last) {
+            view.sketches_ = {sketch};
+            view.extrusions_ = {bridgeFeature(first, last)};
+        };
+
+        SketchObject chain;
+        chain.storyId = 7862;
+        chain.segments = {{{0,0},{4,0}},{{4,0},{4,4}},{{4,4},{8,4}}};
+        {
+            CadViewport view;
+            auto middle = anchor(1, .5);
+            auto last = anchor(2, .75);
+            last.source.featureId = 0; // Riferimento precedente agli ID dello schizzo.
+            fixture(view, chain, middle, last);
+            split(view, {2,0}, 4);
+            require(current(view).piece == 2 && current(view, 1).piece == 3 &&
+                    distance(jet(current(view), view.sketches_)[0], Vec3(4.,2.,0.)) < 1e-10,
+                    "Spezza un segmento precedente: entrambi gli estremi seguono il tratto originale");
+            compare(last, {chain}, current(view, 1), view.sketches_, "estremo legacy nello stesso Ponte");
+            split(view, {1,0}, 5);
+            compare(middle, {chain}, current(view), view.sketches_, "due Spezza successivi prima dell'attacco");
+            view.undo();
+            require(view.sketches_.front().segments.size() == 4 && current(view).piece == 2, "Undo ripristina il percorso a quattro tratti");
+            view.undo();
+            require(current(view).piece == 1, "Undo ripristina l'indice originale");
+            view.redo();
+            compare(middle, {chain}, current(view), view.sketches_, "Redo ripristina il riferimento rimappato");
+
+            QTemporaryDir directory;
+            const auto path = directory.filePath(QStringLiteral("ponte-schizzo-intero.prt"));
+            DocumentState restored;
+            require(directory.isValid() && saveDocumentFile(path, view.currentDocument(), false).isEmpty()
+                    && loadDocumentFile(path, restored).isEmpty(), "salvataggio e riapertura .prt senza cache");
+            auto &loaded = restored.extrusions.front();
+            compare(middle, {chain}, loaded.spatialSketch.entities.front().bridge->at(0), restored.sketches,
+                    "il riferimento rimappato persiste alla riapertura");
+            buildGeometry(loaded, 0, restored.sketches, {});
+            require(loaded.curve && distance(loaded.curve->point(0.), Vec3(4.,2.,0.)) < 1e-10,
+                    "il Ponte rigenerato dal .prt parte dallo stesso punto");
+        }
+        {
+            CadViewport view;
+            const auto middle = anchor(1, .5);
+            fixture(view, chain, middle, fixedEnd());
+            split(view, {6,4}, 4);
+            compare(middle, {chain}, current(view), view.sketches_, "Spezza sul tratto successivo all'attacco");
+        }
+        for (double fraction : {.25, .5, .75}) {
+            CadViewport view;
+            const auto middle = anchor(1, fraction);
+            fixture(view, chain, middle, fixedEnd());
+            split(view, {4,2}, 4);
+            compare(middle, {chain}, current(view), view.sketches_, "attacco sul frammento iniziale, sul taglio o sul frammento finale");
+            require(current(view).piece == (fraction < .5 ? 1 : 2), "scelta del frammento e del lato al punto di divisione");
+        }
+        {
+            SketchObject reversed = chain;
+            std::swap(reversed.segments[1].first, reversed.segments[1].second);
+            auto middle = anchor(1, .25);
+            middle.reverse = true;
+            CadViewport view;
+            fixture(view, reversed, middle, fixedEnd());
+            split(view, {2,0}, 4);
+            compare(middle, {reversed}, current(view), view.sketches_, "tratto percorso in verso opposto a quello nativo");
+            split(view, {4,2}, 5);
+            compare(middle, {reversed}, current(view), view.sketches_, "Spezza il tratto invertito mantenendo il verso della tangente");
+        }
+        {
+            SketchObject backwards = chain;
+            std::swap(backwards.segments[0].first, backwards.segments[0].second);
+            const auto middle = anchor(1, .25);
+            CadViewport view;
+            fixture(view, backwards, middle, fixedEnd());
+            view.activeSketch_ = 0;
+            view.sketchSelections_ = {{0, 0}};
+            view.deleteSketchElements();
+            require(current(view).piece == 0 && current(view).reverse, "la catena invertita preserva il verso della tangente");
+            compare(middle, {backwards}, current(view), view.sketches_, "inversione dell'ordine di percorrenza dopo compattazione");
+        }
+        {
+            SketchObject clockwise = chain;
+            clockwise.segments = {{{0,0},{0,4}},{{0,4},{4,4}},{{4,4},{4,0}},{{4,0},{0,0}}};
+            const auto end = anchor(1, .375);
+            CadViewport view;
+            fixture(view, clockwise, end, fixedEnd());
+            split(view, {0,2}, 5);
+            compare(end, {clockwise}, current(view), view.sketches_, "contorno chiuso riorientato dal costruttore del profilo");
+        }
+        {
+            SketchObject mixed = chain;
+            mixed.segments.resize(1);
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            spline.controlPoints = {{4,0},{5,2},{7,2},{8,4}};
+            recalculateCurve(spline);
+            mixed.curves = {spline};
+            const auto end = anchor(1, .37);
+            CadViewport view;
+            fixture(view, mixed, end, fixedEnd());
+            split(view, {2,0}, 3);
+            compare(end, {mixed}, current(view), view.sketches_, "giunzione G2 su spline dopo Spezza del segmento precedente");
+        }
+        {
+            SketchObject polygonal = chain;
+            polygonal.segments.clear();
+            CurveObject polyline;
+            polyline.tool = DrawingTool::Nurbs;
+            polyline.degree = 1;
+            polyline.controlPoints = {{-3,0},{0,0},{0,5},{4,5}};
+            polyline.knots = {0,0,1,2,3,3};
+            recalculateCurve(polyline);
+            polygonal.curves = {polyline};
+            auto atLeft = anchor(0, 1.);
+            auto atRight = anchor(1, 0.);
+            atLeft.curvature = atRight.curvature = false;
+            CadViewport view;
+            fixture(view, polygonal, atLeft, atRight);
+            split(view, {0,3.25}, 2);
+            compare(atLeft, {polygonal}, current(view), view.sketches_, "attacco sulla campata entrante del nodo poligonale");
+            compare(atRight, {polygonal}, current(view, 1), view.sketches_, "attacco sulla campata uscente dello stesso nodo");
+        }
+        {
+            CadViewport view;
+            fixture(view, chain, anchor(0, .5), fixedEnd());
+            view.activeSketch_ = 0;
+            view.sketchSelections_ = {{0, 0}};
+            view.deleteSketchElements();
+            std::array<Vec3, 3> values;
+            require(current(view).source.element == ConstraintRef{0,-1,-1}
+                    && !spatialBridgeJet(current(view), 0, view.sketches_, {}, {}, values),
+                    "sorgente rimossa segnalata anche se esiste un nuovo primo tratto");
+            split(view, {4,2}, 3);
+            require(current(view).source.element.element == -1, "Spezza successivi conservano il riferimento mancante");
+        }
+        std::cout << "PASS whole sketch bridge attachments, topology edits, history and .prt" << std::endl;
     }
 
     static void remapSketchEditsAcrossFeatures() {
@@ -14025,7 +14294,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--sketch-editing"))){
-        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
+        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::wholeSketchBridgeAfterSplit(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }
@@ -14477,7 +14746,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--extrusion-history"))) {
-        try { extrusionHistoryTest(); extrusionProfileSourceHistoryTest(); }
+        try { extrusionHistoryTest(); extrusionProfileSourceHistoryTest(); sheetExtrusionRoleHistoryTest(); compactTopologyAliasHistoryTest(); }
         catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
         return 0;
     }

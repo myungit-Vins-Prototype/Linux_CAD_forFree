@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "cad_types.h"
@@ -15,6 +16,9 @@
 // calcolano solo quando servono (scelta o risoluzione di un riferimento) e
 // una volta per B-rep; i B-rep sono immutabili e condivisi, per questo la
 // registrazione segue la loro vita (una voce scade con il B-rep).
+// I ruoli di spigoli e vertici delle lamine estruse accompagnano la
+// genealogia dichiarata e la cache, insieme ai nomi storici. Ricostruisce
+// gli alias della sola feature sul B-rep dello snapshot verificato.
 namespace ForgeCad {
 
 // Registra il risultato `body.forgeBody` della feature `index`. Gli operandi
@@ -26,13 +30,22 @@ namespace ForgeCad {
 void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVector<SketchObject> &sketches,
                               const QVector<ExtrusionObject> &bodies);
 
+struct DeclaredAliases {
+    Kernel::FaceAliases faces, edges, vertices;
+
+    DeclaredAliases(Kernel::FaceAliases faceLabels = {}) : faces(std::move(faceLabels)) {}
+    bool empty() const { return faces.empty() && edges.empty() && vertices.empty(); }
+    const Kernel::FaceAliases &table(Kernel::EntityKind kind) const;
+    Kernel::FaceAliases &table(Kernel::EntityKind kind);
+};
+
 // Provenienza emessa dal kernel durante la costruzione, prima della
 // registrazione della feature. Si usa solo se risultato e operandi sono gli
 // stessi B-rep: anteprime scartate e indirizzi riutilizzati non la ereditano.
 // Non calcola nomi e non registra da sola una feature. Le dichiarazioni
 // vengono anche ripristinate dalla cache del documento prima della feature.
 void registerDeclaredHistory(const ForgeBody &result, const std::vector<ForgeBody> &operands, Kernel::BodyHistory history,
-                             Kernel::FaceAliases labels = {});
+                             DeclaredAliases labels = {});
 
 // Entita' del documento importato: nessun genitore B-rep locale, nomi F<indice> storici.
 void registerImportedHistory(const ForgeBody &body);
@@ -42,7 +55,7 @@ QVector<int> featureGenealogyOperandIndices(const ExtrusionObject &body, int ind
 
 struct DeclaredHistorySnapshot {
     std::shared_ptr<const Kernel::BodyHistory> history;
-    std::shared_ptr<const Kernel::FaceAliases> labels;
+    std::shared_ptr<const DeclaredAliases> labels;
     QVector<int> operandIndices;
 };
 // Solo le dichiarazioni gia' emesse, senza calcolare nomi o inferenza.
@@ -67,6 +80,8 @@ std::shared_ptr<const Kernel::ElementNames> elementNamesOf(const Kernel::Body &b
 // riproduce i nomi della sola feature senza i nomi degli operandi. Usare
 // soltanto sul B-rep salvato, per migrare gli agganci ai nomi completi.
 std::shared_ptr<const Kernel::ElementNames> legacyDrawingElementNames(const Kernel::Body &body);
+// Nomi della sola feature ricostruiti sul B-rep letto da una cache verificata.
+std::shared_ptr<const Kernel::ElementNames> cachedLegacyElementNames(const Kernel::Body &body);
 // Genealogia rispetto agli operandi registrati (nullptr se non registrato).
 std::shared_ptr<const Kernel::BodyHistory> featureHistoryOf(const Kernel::Body &body);
 // Nome principale dell'entita' (vuoto se non c'e').

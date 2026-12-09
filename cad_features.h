@@ -41,7 +41,14 @@ void curveDisplay(const Kernel::Curve<3> &curve, int quality, BodyDisplay &displ
 
 // Percorso da uno schizzo: le sue entita' (non di costruzione) devono formare
 // una sola catena o un solo contorno chiuso.
-bool sketchPath(const SketchObject &sketch, std::vector<Kernel::PathSegment> &path, QString *error);
+struct SketchPathSource {
+    ConstraintRef entity;
+    int part = 0;
+    bool reversed = false;
+    Kernel::Interval range; // Intervallo orientato del tratto sorgente intero.
+};
+bool sketchPath(const SketchObject &sketch, std::vector<Kernel::PathSegment> &path, QString *error,
+                std::vector<SketchPathSource> *sources = nullptr);
 // Componenti connesse della geometria non di costruzione e copia filtrata
 // usata da sweep e loft per riferirsi a una parte dello schizzo.
 QVector<SketchPathRef> sketchPathComponents(const SketchObject &sketch);

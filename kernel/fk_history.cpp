@@ -758,9 +758,17 @@ ElementNames propagateNames(const Body &result, const BodyHistory &history, cons
         list.push_back(compact(tag, "E(" + faces[0] + "|" + faces[1] + ")"));
     }
     std::vector<std::vector<std::string>> incident(names.vertices.size());
-    for (EdgeId e : result.edges())
+    for (EdgeId e : result.edges()) {
+        const auto &aliases = names.edges[std::size_t(e.index)];
+        // I vertici senza provenienza esplicita mantengono la composizione
+        // storica anche quando ereditano un bordo con un nuovo nome di ruolo.
+        const auto legacy = std::find_if(aliases.begin(), aliases.end(), [](const auto &alias) {
+            return alias.compare(0, 9, "BRepEdge(") != 0;
+        });
+        const auto label = legacy != aliases.end() ? *legacy : names.primary(EntityKind::Edge, e.index);
         for (VertexId v : {result.edgeStart(e), result.edgeEnd(e)})
-            if (v.valid() && std::size_t(v.index) < incident.size()) incident[std::size_t(v.index)].push_back(names.primary(EntityKind::Edge, e.index));
+            if (v.valid() && std::size_t(v.index) < incident.size()) incident[std::size_t(v.index)].push_back(label);
+    }
     for (VertexId v : result.vertices()) {
         auto &list = names.vertices[std::size_t(v.index)];
         list = inheritedNames(EntityKind::Vertex, v.index);

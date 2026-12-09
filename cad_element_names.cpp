@@ -16,6 +16,15 @@
 #include "fk_intersect.h"
 
 namespace ForgeCad {
+
+const Kernel::FaceAliases &DeclaredAliases::table(Kernel::EntityKind kind) const {
+    return kind == Kernel::EntityKind::Face ? faces : kind == Kernel::EntityKind::Edge ? edges : vertices;
+}
+
+Kernel::FaceAliases &DeclaredAliases::table(Kernel::EntityKind kind) {
+    return kind == Kernel::EntityKind::Face ? faces : kind == Kernel::EntityKind::Edge ? edges : vertices;
+}
+
 namespace {
 
 using namespace Kernel;
@@ -27,15 +36,18 @@ struct Entry {
     bool registered = false;
     quint64 featureId = 0; // zero: registrazione provvisoria di un'anteprima
     std::shared_ptr<const BodyHistory> declared;
-    std::shared_ptr<const FaceAliases> declaredLabels;
+    std::shared_ptr<const DeclaredAliases> declaredLabels;
     QVector<GenealogyOperand> operandInfo;
     std::vector<ForgeBody> operands;  // tengono in vita gli operandi finche' serve la genealogia
     bool sameIndex = false;
+    bool cachedGeometry = false;
     std::string tag;
     Labeler labeler;
     std::once_flag once;
     std::shared_ptr<const BodyHistory> history;
     std::shared_ptr<const ElementNames> names;
+    std::once_flag cachedLegacyOnce;
+    std::shared_ptr<const ElementNames> cachedLegacyNames;
 };
 
 std::mutex registryMutex;
@@ -54,7 +66,7 @@ std::vector<ForgeBody> operationOperands(const Entry &entry) {
 // ai B-rep degli operandi della feature. Non confronta geometria e non entra
 // nella storia di una feature che e' gia' un operando effettivo.
 std::shared_ptr<const BodyHistory> rebaseDeclaredHistory(const Entry &entry, const Body &result, const std::vector<ForgeBody> &expected,
-                                                      FaceAliases *labels = nullptr) {
+                                                      DeclaredAliases *labels = nullptr) {
     if (!entry.declared) return nullptr;
     const auto operands = operationOperands(entry);
     if (operands == expected) {
@@ -66,9 +78,10 @@ std::shared_ptr<const BodyHistory> rebaseDeclaredHistory(const Entry &entry, con
     for (const auto &operand : expected) raw.push_back(operand.get());
     BodyHistory rebased = makeHistory(raw, result);
     std::set<const Body *> path{&result};
-    std::function<bool(const ForgeBody &, EntityKind, int, HistoryRelation, std::vector<HistoryLink> &, std::vector<std::string> &)> follow;
-    follow = [&](const ForgeBody &operand, EntityKind kind, int index, HistoryRelation relation, std::vector<HistoryLink> &links,
-                 std::vector<std::string> &aliases) {
+    std::function<bool(const ForgeBody &, EntityKind, int, HistoryRelation, EntityKind,
+                       std::vector<HistoryLink> &, std::vector<std::string> &)> follow;
+    follow = [&](const ForgeBody &operand, EntityKind kind, int index, HistoryRelation relation, EntityKind resultKind,
+                 std::vector<HistoryLink> &links, std::vector<std::string> &aliases) {
         if (!operand) return false;
         bool matched = false;
         for (std::size_t i = 0; i < expected.size(); ++i)
@@ -82,16 +95,19 @@ std::shared_ptr<const BodyHistory> rebaseDeclaredHistory(const Entry &entry, con
         const auto found = registry.find(operand.get());
         if (found != registry.end() && found->second->body.lock() == operand && found->second->declared
             && found->second->declared->isDeclared(kind, index)) {
-            if (labels && kind == EntityKind::Face && relation != HistoryRelation::Generated && found->second->declaredLabels
-                && index < int(found->second->declaredLabels->size())) {
-                const auto &emitted = found->second->declaredLabels->at(std::size_t(index));
-                aliases.insert(aliases.end(), emitted.begin(), emitted.end());
+            if (labels && kind == resultKind && relation != HistoryRelation::Generated && found->second->declaredLabels) {
+                const auto &table = found->second->declaredLabels->table(kind);
+                if (index < int(table.size())) {
+                    const auto &emitted = table[std::size_t(index)];
+                    aliases.insert(aliases.end(), emitted.begin(), emitted.end());
+                }
             }
             const auto sources = operationOperands(*found->second);
             complete = true;
             for (const auto &link : found->second->declared->origins(kind, index)) {
                 if (link.operand < 0 || link.operand >= int(sources.size())
-                    || !follow(sources[std::size_t(link.operand)], link.kind, link.index, std::max(relation, link.relation), links, aliases)) {
+                    || !follow(sources[std::size_t(link.operand)], link.kind, link.index,
+                               std::max(relation, link.relation), resultKind, links, aliases)) {
                     complete = false;
                     break;
                 }
@@ -107,22 +123,23 @@ std::shared_ptr<const BodyHistory> rebaseDeclaredHistory(const Entry &entry, con
             if (!entry.declared->isDeclared(kind, r)) continue;
             std::vector<HistoryLink> links;
             std::vector<std::string> aliases;
-            if (labels && kind == EntityKind::Face && entry.declaredLabels && r < int(entry.declaredLabels->size()))
-                aliases = entry.declaredLabels->at(std::size_t(r));
+            if (labels && entry.declaredLabels && r < int(entry.declaredLabels->table(kind).size()))
+                aliases = entry.declaredLabels->table(kind)[std::size_t(r)];
             bool complete = true;
             for (const auto &link : entry.declared->origins(kind, r))
                 if (link.operand < 0 || link.operand >= int(operands.size())
-                    || !follow(operands[std::size_t(link.operand)], link.kind, link.index, link.relation, links, aliases)) {
+                    || !follow(operands[std::size_t(link.operand)], link.kind, link.index, link.relation, kind, links, aliases)) {
                     complete = false;
                     break;
                 }
             if (complete) {
                 rebased.declareOrigins(kind, r, std::move(links));
-                if (labels && kind == EntityKind::Face && !aliases.empty()) {
+                if (labels && !aliases.empty()) {
                     std::sort(aliases.begin(), aliases.end());
                     aliases.erase(std::unique(aliases.begin(), aliases.end()), aliases.end());
-                    if (labels->size() <= std::size_t(r)) labels->resize(std::size_t(r) + 1);
-                    labels->at(std::size_t(r)) = std::move(aliases);
+                    auto &table = labels->table(kind);
+                    if (table.size() <= std::size_t(r)) table.resize(std::size_t(r) + 1);
+                    table[std::size_t(r)] = std::move(aliases);
                 }
                 any = true;
             }
@@ -166,8 +183,23 @@ void compute(Entry &entry) {
             labels = entry.labeler(*body, *history);
         std::vector<const ElementNames *> raw;
         for (const auto &names : operandNames) raw.push_back(names.get());
+        const auto *declared = entry.declaredLabels.get();
         auto names = std::make_shared<ElementNames>(propagateNames(*body, *history, raw, entry.tag, labels.empty() ? nullptr : &labels,
-                                                                 entry.declaredLabels.get()));
+                                                                 declared ? &declared->faces : nullptr));
+        if (declared) {
+            for (const auto kind : {EntityKind::Edge, EntityKind::Vertex}) {
+                const char *prefix = kind == EntityKind::Edge ? "BRepEdge(" : "BRepVertex(";
+                auto &namesOfKind = names->table(kind);
+                const auto &table = declared->table(kind);
+                for (std::size_t i = 0; i < namesOfKind.size() && i < table.size(); ++i) {
+                    if (table[i].empty()) continue;
+                    auto &list = namesOfKind[i];
+                    for (const auto &label : table[i]) list.push_back(prefix + entry.tag + ":" + label + ")");
+                    std::sort(list.begin(), list.end());
+                    list.erase(std::unique(list.begin(), list.end()), list.end());
+                }
+            }
+        }
         names->body = body.get();
         entry.history = history;
         entry.names = names;
@@ -341,13 +373,13 @@ QThreadStorage<QStringList> warnings;
 
 }
 
-void registerDeclaredHistory(const ForgeBody &result, const std::vector<ForgeBody> &operands, BodyHistory history, FaceAliases labels) {
+void registerDeclaredHistory(const ForgeBody &result, const std::vector<ForgeBody> &operands, BodyHistory history, DeclaredAliases labels) {
     if (!result) return;
     auto entry = std::make_shared<Entry>();
     entry->body = result;
     entry->operands = operands;
     entry->declared = std::make_shared<const BodyHistory>(std::move(history));
-    if (!labels.empty()) entry->declaredLabels = std::make_shared<const FaceAliases>(std::move(labels));
+    if (!labels.empty()) entry->declaredLabels = std::make_shared<const DeclaredAliases>(std::move(labels));
     std::lock_guard<std::mutex> lock(registryMutex);
     for (auto it = registry.begin(); it != registry.end();)
         it = it->second->body.expired() ? registry.erase(it) : std::next(it);
@@ -396,9 +428,9 @@ DeclaredHistorySnapshot declaredHistorySnapshot(const ExtrusionObject &body, int
     if (entry.body.lock() != body.forgeBody || !entry.declared) return snapshot;
     std::vector<ForgeBody> expected;
     for (int operand : indices) expected.push_back(bodies.at(operand).forgeBody);
-    FaceAliases labels;
+    DeclaredAliases labels;
     snapshot.history = rebaseDeclaredHistory(entry, *body.forgeBody, expected, &labels);
-    if (!labels.empty()) snapshot.labels = std::make_shared<const FaceAliases>(std::move(labels));
+    if (!labels.empty()) snapshot.labels = std::make_shared<const DeclaredAliases>(std::move(labels));
     snapshot.operandIndices = indices;
     return snapshot;
 }
@@ -410,6 +442,7 @@ void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVec
     entry->body = body.forgeBody;
     entry->registered = true;
     entry->featureId = body.featureId;
+    entry->cachedGeometry = body.cachedGeometry;
     for (int operand : featureGenealogyOperandIndices(body, index, bodies)) {
         const ForgeBody &geometry = bodies.at(operand).forgeBody;
         entry->operands.push_back(geometry);
@@ -434,9 +467,9 @@ void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVec
         // un'anteprima senza ID sostituisce invece la registrazione temporanea:
         // nessuna feature della storia ha ancora consumato quei nomi.
         if (found->second->registered && (found->second->featureId || !body.featureId)) return;
-        FaceAliases labels;
+        DeclaredAliases labels;
         entry->declared = rebaseDeclaredHistory(*found->second, *body.forgeBody, entry->operands, &labels);
-        if (!labels.empty()) entry->declaredLabels = std::make_shared<const FaceAliases>(std::move(labels));
+        if (!labels.empty()) entry->declaredLabels = std::make_shared<const DeclaredAliases>(std::move(labels));
         found->second = std::move(entry);
     } else registry.emplace(body.forgeBody.get(), std::move(entry));
     // La genealogia si prepara in sottofondo (un solo thread a bassa priorita',
@@ -457,17 +490,28 @@ std::shared_ptr<const ElementNames> elementNamesOf(const Body &body) {
     return entry ? entry->names : nullptr;
 }
 
-std::shared_ptr<const ElementNames> legacyDrawingElementNames(const Body &body) {
-    const auto entry = computed(body);
-    if (!entry || !entry->history) return nullptr;
+static std::shared_ptr<const ElementNames> legacyNames(const Body &body, const Entry &entry) {
+    if (!entry.history) return nullptr;
     FaceLabels labels;
     const auto faces = body.faces();
-    if (entry->labeler && std::any_of(faces.begin(), faces.end(), [&](FaceId f) {
-            return !entry->history->isDeclared(EntityKind::Face, f.index); }))
-        labels = entry->labeler(body, *entry->history);
-    return std::make_shared<const ElementNames>(propagateNames(body, *entry->history,
-        std::vector<const ElementNames *>(std::size_t(entry->history->operandCount()), nullptr), entry->tag,
-        labels.empty() ? nullptr : &labels, entry->declaredLabels.get()));
+    if (entry.labeler && std::any_of(faces.begin(), faces.end(), [&](FaceId f) {
+            return !entry.history->isDeclared(EntityKind::Face, f.index); }))
+        labels = entry.labeler(body, *entry.history);
+    return std::make_shared<const ElementNames>(propagateNames(body, *entry.history,
+        std::vector<const ElementNames *>(std::size_t(entry.history->operandCount()), nullptr), entry.tag,
+        labels.empty() ? nullptr : &labels, entry.declaredLabels ? &entry.declaredLabels->faces : nullptr));
+}
+
+std::shared_ptr<const ElementNames> legacyDrawingElementNames(const Body &body) {
+    const auto entry = computed(body);
+    return entry ? legacyNames(body, *entry) : nullptr;
+}
+
+std::shared_ptr<const ElementNames> cachedLegacyElementNames(const Body &body) {
+    const auto entry = computed(body);
+    if (!entry || !entry->cachedGeometry) return nullptr;
+    std::call_once(entry->cachedLegacyOnce, [&] { entry->cachedLegacyNames = legacyNames(body, *entry); });
+    return entry->cachedLegacyNames;
 }
 
 std::shared_ptr<const BodyHistory> featureHistoryOf(const Body &body) {
@@ -522,12 +566,13 @@ QString entityEvolutionText(const Body &body, EntityKind kind, int index) {
     const auto &origins = history->origins(kind, index);
     if (origins.empty()) {
         const auto entry = entryOf(body);
-        if (kind == EntityKind::Face && entry && entry->declaredLabels && index >= 0 && index < int(entry->declaredLabels->size())) {
+        if (entry && entry->declaredLabels && index >= 0 && index < int(entry->declaredLabels->table(kind).size())) {
             QStringList roles;
-            for (const auto &label : entry->declaredLabels->at(std::size_t(index))) {
+            for (const auto &label : entry->declaredLabels->table(kind)[std::size_t(index)]) {
                 if (label == "cap.start") roles << QStringLiteral("coperchio iniziale");
                 else if (label == "cap.end") roles << QStringLiteral("coperchio finale");
-                else if (label.rfind("side.", 0) == 0) roles << QStringLiteral("fianco dal tratto %1").arg(QString::fromStdString(label.substr(5)));
+                else if (kind == EntityKind::Face && label.rfind("side.", 0) == 0)
+                    roles << QStringLiteral("fianco dal tratto %1").arg(QString::fromStdString(label.substr(5)));
                 else roles << QString::fromStdString(label);
             }
             if (!roles.isEmpty()) return text + QStringLiteral(": generata, ") + roles.join(QStringLiteral("; "));

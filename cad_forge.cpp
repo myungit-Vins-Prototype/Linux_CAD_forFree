@@ -141,7 +141,8 @@ Body sweptHelicalTool(const std::shared_ptr<const HelixCurve> &helix, std::vecto
 }
 
 // Segmenti e curve dello schizzo (curveGeometry di cad_curve_solver), senza costruzione.
-static std::vector<ProfileSegment> sketchSegmentsWithSources(const SketchObject &sketch, std::vector<std::string> *keys) {
+static std::vector<ProfileSegment> sketchSegmentsWithSources(const SketchObject &sketch, std::vector<std::string> *keys,
+                                                            std::vector<SketchPathSource> *sources = nullptr) {
     const double confusion = linearResolution();
     std::vector<ProfileSegment> result;
     for (int index = 0; index < sketch.segments.size(); ++index) {
@@ -152,6 +153,7 @@ static std::vector<ProfileSegment> sketchSegmentsWithSources(const SketchObject 
             auto piece = lineSegment(a, b); piece.source = int(result.size());
             result.push_back(std::move(piece));
             if (keys) keys->push_back("L" + std::to_string(sketch.segmentSources.id(index)));
+            if (sources) sources->push_back({{0, index, -1}, 0, false, {}});
         }
     }
     for (int index = 0; index < sketch.curves.size(); ++index) {
@@ -161,14 +163,16 @@ static std::vector<ProfileSegment> sketchSegmentsWithSources(const SketchObject 
         for (ProfileSegment &piece : curveGeometry(curve)) {
             piece.source = int(result.size()); result.push_back(std::move(piece));
             if (keys) keys->push_back("C" + std::to_string(sketch.curveSources.id(index)) + "." + std::to_string(part));
+            if (sources) sources->push_back({{1, index, -1}, part, false, {}});
             ++part;
         }
     }
     return result;
 }
 
-std::vector<ProfileSegment> forgeSketchSegments(const SketchObject &sketch) {
-    return sketchSegmentsWithSources(sketch, nullptr);
+std::vector<ProfileSegment> forgeSketchSegments(const SketchObject &sketch, std::vector<SketchPathSource> *sources) {
+    if (sources) sources->clear();
+    return sketchSegmentsWithSources(sketch, nullptr, sources);
 }
 
 // Ogni costruttore emette gli alias mentre monta le facce; gli intermedi
@@ -201,7 +205,8 @@ static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &pro
     for (FaceId f : body.faces()) history.declareOrigins(EntityKind::Face, f.index, {});
     for (EdgeId e : body.edges()) history.declareOrigins(EntityKind::Edge, e.index, {});
     for (VertexId v : body.vertices()) history.declareOrigins(EntityKind::Vertex, v.index, {});
-    FaceAliases labels(std::size_t(history.resultSize(EntityKind::Face)));
+    DeclaredAliases labels;
+    labels.faces.resize(std::size_t(history.resultSize(EntityKind::Face)));
     for (const auto &origin : provenance.faces) {
         if (!body.contains(origin.face)) throw std::logic_error("estrusione: faccia dichiarata non valida");
         std::string label;
@@ -211,7 +216,27 @@ static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &pro
             if (origin.source < 0 || origin.source >= int(keys.size())) throw std::logic_error("estrusione: tratto sorgente non valido");
             label = "side." + keys[std::size_t(origin.source)];
         }
-        labels[std::size_t(origin.face.index)].push_back(std::move(label));
+        labels.faces[std::size_t(origin.face.index)].push_back(std::move(label));
+    }
+    if (!provenance.openSides.empty()) {
+        labels.edges.resize(std::size_t(history.resultSize(EntityKind::Edge)));
+        labels.vertices.resize(std::size_t(history.resultSize(EntityKind::Vertex)));
+    }
+    for (const auto &side : provenance.openSides) {
+        const auto key = "side." + keys.at(std::size_t(side.source));
+        const auto start = reverseCaps ? side.endProfile : side.startProfile;
+        const auto end = reverseCaps ? side.startProfile : side.endProfile;
+        labels.edges.at(std::size_t(start.index)).push_back(key + "|profile.start");
+        labels.edges.at(std::size_t(end.index)).push_back(key + "|profile.end");
+        labels.edges.at(std::size_t(side.firstRail.index)).push_back(key + "|rail.first");
+        labels.edges.at(std::size_t(side.lastRail.index)).push_back(key + "|rail.last");
+        for (const auto profile : {start, end}) {
+            const auto first = side.reversedFromSource ? body.edgeEnd(profile) : body.edgeStart(profile);
+            const auto last = side.reversedFromSource ? body.edgeStart(profile) : body.edgeEnd(profile);
+            const auto level = key + (profile == start ? "|start" : "|end");
+            labels.vertices.at(std::size_t(first.index)).push_back(level + ".first");
+            labels.vertices.at(std::size_t(last.index)).push_back(level + ".last");
+        }
     }
     const ForgeBody result = std::make_shared<const Body>(std::move(body));
     registerDeclaredHistory(result, {}, std::move(history), std::move(labels));

@@ -83,8 +83,8 @@ static void revolutionHistoryTest() {
             for(FaceId face:shape->faces()) {
                 require(history->isDeclared(EntityKind::Face,face.index),"ogni faccia della rivoluzione dichiarata");
                 // Gli alias sono sparsi: le facce ereditate possono non avere una cella.
-                if(std::size_t(face.index)>=metadata.labels->size())continue;
-                for(const auto &label:(*metadata.labels)[std::size_t(face.index)]) {
+                if(std::size_t(face.index)>=metadata.labels->faces.size())continue;
+                for(const auto &label:metadata.labels->faces[std::size_t(face.index)]) {
                     side=side||label.rfind("side.",0)==0;
                     start=start||label=="cap.start";end=end||label=="cap.end";
                     require(label!="side.L0","asse di costruzione escluso dalle sorgenti");
@@ -100,7 +100,7 @@ static void revolutionHistoryTest() {
         verify(original);
         if(mode==5||mode==14) {
             const auto metadata=declaredHistorySnapshot(original.extrusions[index],index,original.extrusions);bool both=false;
-            for(const auto &cell:*metadata.labels)both=both||(std::find(cell.begin(),cell.end(),"cap.start")!=cell.end()&&std::find(cell.begin(),cell.end(),"cap.end")!=cell.end());
+            for(const auto &cell:metadata.labels->faces)both=both||(std::find(cell.begin(),cell.end(),"cap.start")!=cell.end()&&std::find(cell.begin(),cell.end(),"cap.end")!=cell.end());
             require(both,"il coperchio del mezzo giro sull'asse conserva entrambe le origini");
         }
         const auto history=featureHistoryOf(*body);

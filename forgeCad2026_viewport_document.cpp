@@ -3,6 +3,7 @@
 #include "cad_history_chain.h"
 #include "cad_loft_diagnostics.h"
 #include "cad_sketch_reference_usage.h"
+#include "cad_topology_ref.h"
 #include "fk_precision.h"
 
 #include <utility>
@@ -116,6 +117,7 @@ void CadViewport::loadDocument(DocumentState state,
     for(int i=0;i<state.extrusions.size();++i)
         if(state.extrusions.at(i).cachedGeometry&&state.extrusions.at(i).forgeBody)
             ForgeCad::registerFeatureGenealogy(state.extrusions.at(i),i,state.sketches,state.extrusions);
+    ForgeCad::migrateLegacySheetReferences(state);
     sketches_ = std::move(state.sketches);
     storyPosition_ = -1;
     insertionSketchSourceSize_ = -1;

@@ -149,10 +149,13 @@ void curveDisplay(const Curve<3> &curve, int quality, BodyDisplay &display) {
     display.edges.append(polyline);
 }
 
-bool sketchPath(const SketchObject &sketch, std::vector<PathSegment> &path, QString *error) {
+bool sketchPath(const SketchObject &sketch, std::vector<PathSegment> &path, QString *error,
+                std::vector<SketchPathSource> *sources) {
     path.clear();
+    if (sources) sources->clear();
     try {
-        const std::vector<ProfileSegment> segments = forgeSketchSegments(sketch);
+        std::vector<SketchPathSource> original;
+        const std::vector<ProfileSegment> segments = forgeSketchSegments(sketch, sources ? &original : nullptr);
         if (segments.empty()) {
             setError(error, QStringLiteral("Lo schizzo del percorso non contiene geometria."));
             return false;
@@ -168,9 +171,19 @@ bool sketchPath(const SketchObject &sketch, std::vector<PathSegment> &path, QStr
         Frame3 frame;
         double height;
         forgeSketchFrame(sketch, 0.0, frame, height);
-        for (const ProfileSegment &s : loop->segments) path.push_back({embedCurve(s.curve, frame), s.range});
+        for (const ProfileSegment &segment : loop->segments) {
+            path.push_back({embedCurve(segment.curve, frame), segment.range});
+            if (sources) {
+                auto source = original.at(std::size_t(segment.source));
+                source.reversed = segment.reversedFromSource;
+                source.range = segment.range;
+                sources->push_back(source);
+            }
+        }
         return true;
     } catch (const std::exception &failure) {
+        path.clear();
+        if (sources) sources->clear();
         setError(error, QString::fromUtf8(failure.what()));
         return false;
     }

@@ -1676,6 +1676,9 @@ static OffsetResult offsetFacesImpl(const Body &input, const std::vector<FaceId>
     std::set<int> selected;
     for (FaceId f : faces) selected.insert(f.index);
 
+    // Spessore lungo la normale: i bordi aperti vengono riutilizzati dalle
+    // pareti, senza intersecare prolungamenti tra le facce quasi tangenti.
+    const bool retainBoundary = body.isSheet() && !preserveSeams && joinAngle > 0.0 && collapsedRails.empty() && !exposedRails;
     // Superficie a distanza di ogni faccia, sulla finestra (u, v) dei suoi loop.
     std::map<int, SurfacePtr> offsets;
     // Finestre (u, v) delle facce in sequenza, poi le superfici a distanza in
@@ -1695,10 +1698,17 @@ static OffsetResult offsetFacesImpl(const Body &input, const std::vector<FaceId>
         const Surface &surface = *face.surface;
         // Intervalli (u, v) delle SP-curve, una per fin (continue).
         std::vector<Interval> uRanges, vRanges;
+        Box trimBounds;
+        bool boundedTrim = retainBoundary && surface.type() == SurfaceType::BSpline;
         for (LoopId l : face.loops)
             for (FinId finId : body.loopFins(l)) {
                 const Fin &fin = body.fin(finId);
                 const Edge &edge = body.edge(fin.edge);
+                if (boundedTrim) {
+                    const auto box = conservativePCurveBox(fin.pcurve, edge.range);
+                    if (box) trimBounds.add(*box);
+                    else boundedTrim = false;
+                }
                 Interval ur{1e300, -1e300}, vr{1e300, -1e300};
                 for (int k = 0; k <= 16; ++k) {
                     const Vec2 uv = fin.pcurve->point(edge.range.lo + edge.range.length() * k / 16.0);
@@ -1787,6 +1797,17 @@ static OffsetResult offsetFacesImpl(const Body &input, const std::vector<FaceId>
         };
         u = widen(u, surface.uDomain(), surface.isUPeriodic(), seamU);
         v = widen(v, surface.vDomain(), surface.isVPeriodic(), seamV);
+        if (boundedTrim && !trimBounds.isEmpty()) {
+            // Le campate terminali di un loft possono essere molto strette:
+            // estrapolarle con il margine del rifilo altera le normali e
+            // moltiplica le celle del fit. Conserva UV realmente fuori dominio.
+            const auto trimPadding = [&](Interval &range, const Interval &domain, int axis) {
+                range.lo = std::max(range.lo, std::min(domain.lo, trimBounds.lo[axis]));
+                range.hi = std::min(range.hi, std::max(domain.hi, trimBounds.hi[axis]));
+            };
+            if (!surface.isUPeriodic()) trimPadding(u, surface.uDomain(), 0);
+            if (!surface.isVPeriodic()) trimPadding(v, surface.vDomain(), 1);
+        }
         surfaceJobs.push_back({index, u, v, nullptr, {}, {}});
     }
     std::optional<detail::PhaseTimer> surfaceTimer;
@@ -2185,7 +2206,7 @@ static OffsetResult offsetFacesImpl(const Body &input, const std::vector<FaceId>
     const bool certified = !planeContracts.empty() || std::any_of(curveJobs.begin(), curveJobs.end(), [](const CurveJob &job) { return bool(job.certificate.bound); });
     {
         const detail::PhaseTimer timer("offset: assemblaggio");
-        result.body = detail::assembleBody(model, false, &result.notes, (certified || exposedRails) ? &emitted : nullptr);
+        result.body = detail::assembleBody(model, false, &result.notes, (certified || exposedRails || retainBoundary) ? &emitted : nullptr);
     }
     for (const auto &job : curveJobs) if (job.certificate.bound) {
         cancellationPoint();
@@ -2211,6 +2232,14 @@ static OffsetResult offsetFacesImpl(const Body &input, const std::vector<FaceId>
         *emittedRails = std::move(mapped);
     }
     result.history = offsetFaceHistory(input, result.body, faceSources);
+    if (retainBoundary) {
+        for (const auto &[source, raw] : rawEdge) {
+            const EdgeId edge = emitted.edges.at(raw);
+            if (edges.at(source.first).fins.size() == 1 && edge.valid() && result.body.isLaminar(edge))
+                result.history.declareOrigins(EntityKind::Edge, edge.index,
+                    {{0, EntityKind::Edge, source.first, HistoryRelation::Modified}});
+        }
+    }
     for (ShellId s : result.body.shells()) {
         (void)s;
         ++result.shells;

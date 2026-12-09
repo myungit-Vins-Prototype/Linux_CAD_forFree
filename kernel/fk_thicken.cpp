@@ -3,6 +3,7 @@
 #include "fk_history_tools.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <cmath>
 #include <limits>
@@ -60,9 +61,11 @@ std::vector<Interval> edgeRanges(const Edge &edge, double tolerance) {
 
 // Parete a quattro lati tra due curve nello stesso parametro (a sotto, b sopra),
 // con la superficie data; lati rettilinei agli estremi.
-Body wall(const CurvePtr<3> &a, const CurvePtr<3> &b, const Interval &range, const SurfacePtr &surface) {
+Body wall(const CurvePtr<3> &a, const CurvePtr<3> &b, const Interval &range, const SurfacePtr &surface,
+          const std::array<Vec3, 4> *corners = nullptr) {
     detail::RawModel model;
-    model.points = {a->point(range.lo), a->point(range.hi), b->point(range.lo), b->point(range.hi)};
+    if (corners) model.points.assign(corners->begin(), corners->end());
+    else model.points = {a->point(range.lo), a->point(range.hi), b->point(range.lo), b->point(range.hi)};
     const auto add = [&](int start, int end, CurvePtr<3> curve, const Interval &interval) {
         detail::RawEdge e;
         e.start = start;
@@ -302,6 +305,58 @@ NormalWalls normalWalls(const Body &sheet, const std::vector<FreeEdge> &free, do
     return result;
 }
 
+// Riusa le rotaie emesse dalle due pelli e i loro vertici topologici:
+// un vertice della pelle a distanza puo' mediare più normali. Ricostruire
+// le pareti dalla singola faccia produrrebbe altri estremi e altri fit.
+std::optional<NormalWalls> wallsFromOffsetLayers(const Body &sheet, const std::vector<FreeEdge> &free,
+        const Body &lower, const Body &upper, const BodyHistory &lowHistory, const BodyHistory &highHistory,
+        double s0, double s1, double tolerance, bool recordHistory) {
+    const auto mapped = [](const Body &layer, const BodyHistory &history, EdgeId source) -> EdgeId {
+        const auto ids = history.descendants(EntityKind::Edge, 0, source.index);
+        if (ids.size() != 1) return {};
+        const EdgeId id{ids.front()};
+        return layer.isLaminar(id) && layer.edgeStart(id) != layer.edgeEnd(id) ? id : EdgeId{};
+    };
+    const auto wallSpline = [](const Edge &edge) -> const BSplineCurve<3> * {
+        const auto *curve = dynamic_cast<const BSplineCurve<3> *>(edge.curve.get());
+        if (!curve || curve->degree() != 3 || curve->isRational()) return nullptr;
+        return curve->domain().lo == edge.range.lo && curve->domain().hi == edge.range.hi
+            && curve->multiplicity(edge.range.lo) == 4 && curve->multiplicity(edge.range.hi) == 4 ? curve : nullptr;
+    };
+    struct Pair { EdgeId low, high; };
+    std::vector<Pair> pairs;
+    for (const auto &source : free) {
+        const EdgeId a = mapped(lower, lowHistory, source.edge), b = mapped(upper, highHistory, source.edge);
+        if (!a.valid() || !b.valid()) return std::nullopt;
+        const auto &low = lower.edge(a), &high = upper.edge(b);
+        if (low.range.lo != high.range.lo || low.range.hi != high.range.hi
+            || (s0 != 0.0 && !wallSpline(low)) || (s1 != 0.0 && !wallSpline(high)))
+            return std::nullopt;
+        pairs.push_back({a, b});
+    }
+    const auto spline = [&](const Edge &edge) {
+        if (const auto *exact = wallSpline(edge)) return *exact;
+        return *fitCurve([&](double t) { return edge.curve->point(t); }, edge.range, edge.curve->breakpoints(edge.range), 1e-9);
+    };
+    NormalWalls result;
+    result.sewTolerance = 10.0 * tolerance;
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+        cancellationPoint();
+        const auto [a, b] = pairs[i];
+        const Edge &low = lower.edge(a), &high = upper.edge(b);
+        auto first = spline(low), second = spline(high);
+        const auto support = detail::cubicRuledWallSurface(first, second);
+        const std::array<Vec3, 4> corners{
+            lower.vertex(lower.edgeStart(a)).point, lower.vertex(lower.edgeEnd(a)).point,
+            upper.vertex(upper.edgeStart(b)).point, upper.vertex(upper.edgeEnd(b)).point};
+        result.sheets.push_back(wall(low.curve, high.curve, low.range, support, &corners));
+        if (recordHistory)
+            result.histories.push_back(detail::generatedFaces(sheet, result.sheets.back(),
+                {{0, EntityKind::Edge, free[i].edge.index, HistoryRelation::Generated}}));
+    }
+    return result;
+}
+
 // Lungo la normale: le due superfici a distanza s0 < s1 (0 = la superficie
 // stessa) e le pareti rigate lungo la normale ai bordi liberi.
 Body thickenAlongNormal(const Body &sheet, const std::vector<FreeEdge> &free, double s0, double s1, double tolerance, double offsetTolerance, BodyHistory *history) {
@@ -336,7 +391,7 @@ Body thickenAlongNormal(const Body &sheet, const std::vector<FreeEdge> &free, do
     std::map<double, detail::PlanarBlendCollapse> collapseCandidates;
     std::map<double, detail::PlanarBlendTrim> trimCandidates;
     const auto side = [&](double s, double accuracy, BodyHistory &emitted) -> Body {
-        if (s == 0.0) {if(history)emitted=detail::indexHistory(sheet,sheet,HistoryRelation::Same);return sheet;}
+        if (s == 0.0) {emitted=detail::indexHistory(sheet,sheet,HistoryRelation::Same);return sheet;}
         const detail::PhaseTimer timer("spessore: una superficie a distanza");
         constexpr double joinAngle = 2.0 * kPi / 180.0;
         std::optional<OffsetResult> offset;
@@ -365,7 +420,7 @@ Body thickenAlongNormal(const Body &sheet, const std::vector<FreeEdge> &free, do
             if (!offset) throw;
             contracted = true;
         }
-        if (history) emitted = std::move(offset->history);
+        emitted = std::move(offset->history);
         return std::move(offset->body);
     };
     // Il salto dei nodi solo G1 per lo spessore cresce con lo spessore: prima
@@ -388,22 +443,32 @@ Body thickenAlongNormal(const Body &sheet, const std::vector<FreeEdge> &free, do
             if (trimSewFailure) std::rethrow_exception(trimSewFailure);
             throw;
         }
-        const auto walls = normalWalls(sheet, free, s0, s1, tolerance, accuracy, crease, history != nullptr);
-        // La pelle superiore ha gia' la normale uscente. Usarla come prima
-        // lamina orienta la cucitura nel verso corretto.
-        std::vector<const Body *> sheets{&upper, &lower};
-        for (const Body &wall : walls.sheets) sheets.push_back(&wall);
-        std::vector<const BodyHistory *> sources{&upperHistory, &lowerHistory};
-        for (const auto &wall : walls.histories) sources.push_back(&wall);
-
-        BodyHistory sewnHistory;
-        try {
+        const auto close = [&](const NormalWalls &walls) {
+            // La pelle superiore ha gia' la normale uscente.
+            std::vector<const Body *> sheets{&upper, &lower};
+            for (const Body &wall : walls.sheets) sheets.push_back(&wall);
+            std::vector<const BodyHistory *> sources{&upperHistory, &lowerHistory};
+            for (const auto &wall : walls.histories) sources.push_back(&wall);
+            BodyHistory sewnHistory;
             Body result = sewSolid(sheets, walls.sewTolerance, "la superficie ispessita lungo la normale", sources,
                                    history ? &sewnHistory : nullptr);
             if (contracted && (result.shells().size() != sheet.shells().size() || !checkBody(result, {true, true}).empty()))
                 throw std::domain_error("spessore: la contrazione del raccordo non forma un solido valido");
             if (history) *history = std::move(sewnHistory);
             return result;
+        };
+        if (!contracted) {
+            try {
+                if (const auto walls = wallsFromOffsetLayers(sheet, free, lower, upper, lowerHistory, upperHistory,
+                                                            s0, s1, tolerance, history != nullptr))
+                    return close(*walls);
+            } catch (const std::domain_error &) {
+                // Il percorso storico resta disponibile per fit e raccordi non supportati.
+            }
+        }
+        const auto walls = normalWalls(sheet, free, s0, s1, tolerance, accuracy, crease, history != nullptr);
+        try {
+            return close(walls);
         } catch (const std::domain_error &) {
             if (!trimmed || k + 1 == accuracies.size()) throw;
             trimSewFailure = std::current_exception();

@@ -32,7 +32,7 @@ struct DrawingModelSnapshot {
 
 enum class DrawingSectionStyle { Removed, Full, HalfRight, HalfLeft };
 enum class DrawingViewKind { Section, ProjectedEdges };
-enum class DrawingCurveKind { Section, ProjectedEdge, ApparentLine, ApparentArc };
+enum class DrawingCurveKind { Section, ProjectedEdge, ApparentLine, ApparentArc, ApparentExtremum };
 // Transizioni ordinate fra piani paralleli: ascissa e offset assoluto dal primo
 // piano nel frame della sezione (mm modello). I raccordi non sono bordi misurabili.
 struct DrawingSectionTransition {
@@ -118,11 +118,11 @@ using DrawingSection = DrawingCurve;
 struct DrawingSectionReference {
     quint64 featureId = 0;
     QString faceName;
-    Kernel::Vec2 witness;
+    Kernel::Vec2 witness; // UV sulla faccia per ApparentExtremum
     bool requiresWitness = false; // non riassociare un ramo eliminato al solo superstite
     DrawingCurveKind kind = DrawingCurveKind::Section;
     QString edgeName{};
-    int contourSide=0; // +/-1 soltanto per un arco apparente esatto, schema7
+    int contourSide=0; // archi: +/-1. Estremi apparenti: +/-1 per X, +/-2 per Y.
 };
 enum class DrawingMeasure { SectionLength, EndpointDistance, HorizontalDistance, VerticalDistance,
     Distance, Angle, Radius, Diameter, AxisRadius, AxisDiameter, OrdinateX, OrdinateY, ProfileRadius };
@@ -134,8 +134,8 @@ struct DrawingAttachment {
     DrawingSectionReference curve;
     DrawingPointRole role=DrawingPointRole::Curve;
     double fraction=0; // frazione di lunghezza, non parametro della curva
-    // Exact model-space witness for legacy endpoints with shared topology names.
-    // It restricts the named anchor; a moved endpoint must be checked again.
+    // Testimone 3D esatto per estremi di bordi o facce con nomi condivisi.
+    // Restringe il nome topologico ai soli candidati che contengono il punto.
     std::optional<Kernel::Vec3> endpointWitness;
     QString supportFace;
     int curveSide=0,anchorSide=0; // lati UV esatti: Umin/Umax/Vmin/Vmax

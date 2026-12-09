@@ -5,6 +5,7 @@
 #include "fk_topology.h"
 
 // Estrusione lineare di un profilo piano in un solido B-rep esatto.
+// Per le catene aperte dichiara origine e ruolo dei bordi di ogni fianco.
 namespace ForgeCad::Kernel {
 
 enum class ExtrusionFaceRole { Start, End, Side };
@@ -14,8 +15,15 @@ struct ExtrusionFaceOrigin {
     int loop = -1, segment = -1; // 0 contorno esterno, 1+ fori; tratto nel loop di ingresso
     int source = -1; // ProfileSegment::source, anche dopo inversione del profilo
 };
+struct SheetExtrusionSideOrigin {
+    int source = -1;
+    EdgeId startProfile, endProfile;
+    EdgeId firstRail, lastRail;
+    bool reversedFromSource = false;
+};
 struct ExtrusionProvenance {
     std::vector<ExtrusionFaceOrigin> faces;
+    std::vector<SheetExtrusionSideOrigin> openSides;
 };
 
 // Solido ottenuto estrudendo la regione (nel piano XY di `frame`) di

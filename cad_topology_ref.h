@@ -51,8 +51,13 @@ bool resolveBlendEdges(const Kernel::Body &body, const QVector<EdgePoint> &refer
                        std::vector<Kernel::EdgeId> &edges, ReferenceState state = ReferenceState::Same);
 
 // Completa i riferimenti dei documenti precedenti usando i B-rep gia'
-// rigenerati. Non modifica la geometria e puo' essere chiamata prima del save.
-void upgradeTopologyReferences(QVector<ExtrusionObject> &features);
+// rigenerati. Gli alias compatti storici sono promossi soltanto con evidenza
+// univoca sul B-rep di una cache verificata. Usato prima del salvataggio.
+void upgradeTopologyReferences(QVector<ExtrusionObject> &features, bool migrateCompactAliases = false);
+
+// Ripristina i ruoli dei riferimenti di lamina dal B-rep verificato, prima
+// che la rigenerazione possa spostare le entità rispetto ai punti salvati.
+void migrateLegacySheetReferences(DocumentState &document);
 
 }
 

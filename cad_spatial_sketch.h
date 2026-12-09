@@ -1,7 +1,6 @@
 #ifndef FORGECAD_SPATIAL_SKETCH_H
 #define FORGECAD_SPATIAL_SKETCH_H
-#include "cad_types.h"
-#include "fk_sweep.h"
+#include "cad_features.h"
 #include <QHash>
 namespace ForgeCad {
 // Marcatura degli ID delle entita' spaziali nei riferimenti curva esistenti.
@@ -15,6 +14,17 @@ using SpatialBridgeSources = QHash<int, SpatialBridgeSource>;
 struct SpatialBridgeHandle {
     Kernel::Vec3 base, tip;
 };
+
+struct SketchPointRemap;
+struct SpatialBridgeSketchPath {
+    std::vector<Kernel::PathSegment> pieces;
+    std::vector<SketchPathSource> sources;
+};
+
+SpatialBridgeSketchPath spatialBridgeSketchPath(const SketchObject &sketch);
+void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchPath &before,
+                             const SpatialBridgeSketchPath &after, const QVector<int> &segmentMap,
+                             const QVector<int> &curveMap, const SketchPointRemap &points);
 
 bool spatialBridgeUsesCurve(const SpatialBridgeEnd &end);
 bool validSpatialBridgeEnd(const SpatialBridgeEnd &end);

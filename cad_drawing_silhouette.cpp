@@ -96,10 +96,15 @@ QString drawingViewSilhouettes(const DrawingModelSnapshot &model,const DrawingVi
     try{if(!drawingHasProjection(view)){contours={};return {};}
         need(!model.version.documentId.isNull()&&isFinite(view.plane.zDir())&&std::abs(norm(view.plane.zDir())-1)<1e-10,"Direzione o modello non valido per il contorno apparente.");
         need(drawingHasProjection(view)&&std::isfinite(view.scale)&&view.scale>0,"Vista non valida per i contorni apparenti.");QSet<quint64> ids;DrawingSilhouetteResult prepared;
-        const double deflection=std::clamp(.02/view.scale,1e-6,1.0);
+        const double deflection=drawingVisibilityMeshDeflection(view);
         for(const auto &source:model.bodies){cancellationPoint();need(source.featureId&&!ids.contains(source.featureId)&&source.body&&source.names&&source.names->body==source.body.get(),"Sorgente dei contorni apparenti incoerente.");ids.insert(source.featureId);
             const auto sourceFaces=source.body->faces();if(std::all_of(sourceFaces.begin(),sourceFaces.end(),[&](auto face){return source.body->face(face).surface->type()==SurfaceType::Plane;}))continue;
-            const auto mesh=cache.seeds(source);if(mesh->failedFaces)prepared.warnings.append(QStringLiteral("%1 facce senza contorno apparente nella sorgente %2.").arg(mesh->failedFaces).arg(source.featureId));
+            // La sagoma di una NURBS puo' passare tra i campioni della
+            // mesh grossolana. Usa gli stessi seed dell'occlusione.
+            const bool freeForm=std::any_of(sourceFaces.begin(),sourceFaces.end(),[&](auto face){
+                return source.body->face(face).surface->type()==SurfaceType::BSpline;
+            });
+            const auto mesh=cache.seeds(source,freeForm?deflection:1.0);if(mesh->failedFaces)prepared.warnings.append(QStringLiteral("%1 facce senza contorno apparente nella sorgente %2.").arg(mesh->failedFaces).arg(source.featureId));
             for(const auto &face:mesh->faces){cancellationPoint();faceContours(source,face,view,deflection,prepared.paths);}}
         const auto limited=std::count_if(prepared.paths.begin(),prepared.paths.end(),[](const auto &path){return path.refinementLimited;});
         if(limited)prepared.warnings.append(QStringLiteral("Precisione grafica non verificata su %1 contorni apparenti; bordi e sezioni restano quotabili.").arg(limited));

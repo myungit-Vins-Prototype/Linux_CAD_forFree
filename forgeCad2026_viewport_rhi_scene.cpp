@@ -329,8 +329,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         const bool analyzing = index == shapeAnalysisBody_ && shapeAnalysisMode_ >= 0;
         const bool faceOnly = analyzing && shapeAnalysisFace_ >= 0;
         const bool zebra = analyzing && shapeAnalysisMode_ == 0;
-        const bool colorMap = analyzing && (shapeAnalysisMode_ == 1 || shapeAnalysisMode_ == 2)
-            && !shapeAnalysis_.triangles.isEmpty();
+        const bool colorMap = analyzing && !shapeAnalysis_.triangles.isEmpty();
         const bool showEdges = displayMode_ != 1 || selected || hovered || curve;
         const Material material = zebra && !faceOnly ? Material::Zebra : Material::Standard;
         if (clip && section_.caps && body.solid && displayMode_ != 0)

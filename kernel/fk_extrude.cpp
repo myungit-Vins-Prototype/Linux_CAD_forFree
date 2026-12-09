@@ -236,7 +236,7 @@ Body makeExtrusion(const Frame3 &inputFrame, const ProfileRegion &region, double
 
 Body makeSheetExtrusion(const Frame3 &inputFrame, const std::vector<ProfileLoop> &chains, double height, ExtrusionProvenance *provenance) {
     if (provenance) *provenance = {};
-    std::vector<ExtrusionFaceOrigin> declared;
+    ExtrusionProvenance declared;
     if (!(std::fabs(height) > linearResolution())) throw std::invalid_argument("makeSheetExtrusion: altezza nulla");
     const Frame3 frame = height > 0.0 ? inputFrame
         : Frame3(inputFrame.origin() + height * inputFrame.zDir(), inputFrame.zDir(), inputFrame.xDir());
@@ -301,7 +301,15 @@ Body makeSheetExtrusion(const Frame3 &inputFrame, const std::vector<ProfileLoop>
             built.loops.push_back({fin(lowerIndex, true), fin(verticalBase + int(j) + 1, true), fin(lowerIndex + 1, false),
                                    fin(verticalBase + int(j), false)});
             faces.push_back(std::move(built));
-            if (provenance) declared.push_back({FaceId(), ExtrusionFaceRole::Side, int(c), int(j), segment.source});
+            if (provenance) {
+                declared.faces.push_back({FaceId(), ExtrusionFaceRole::Side, int(c), int(j), segment.source});
+                // Gli ID di buildSheet seguono gli input; i ruoli seguono invece
+                // il verso del tratto sorgente e la direzione di estrusione.
+                const bool reversed = segment.reversedFromSource;
+                declared.openSides.push_back({segment.source,
+                    EdgeId(lowerIndex + (height < 0.)), EdgeId(lowerIndex + (height > 0.)),
+                    EdgeId(verticalBase + int(j) + reversed), EdgeId(verticalBase + int(j) + !reversed), reversed});
+            }
         }
     }
     if (faces.empty()) throw std::invalid_argument("makeSheetExtrusion: nessun tratto");
@@ -309,9 +317,9 @@ Body makeSheetExtrusion(const Frame3 &inputFrame, const std::vector<ProfileLoop>
     computePCurves(body);
     if (provenance) {
         const auto faces = body.faces();
-        if (faces.size() != declared.size()) throw std::logic_error("makeSheetExtrusion: mappa delle facce incoerente");
-        for (std::size_t i = 0; i < faces.size(); ++i) declared[i].face = faces[i];
-        provenance->faces = std::move(declared);
+        if (faces.size() != declared.faces.size()) throw std::logic_error("makeSheetExtrusion: mappa delle facce incoerente");
+        for (std::size_t i = 0; i < faces.size(); ++i) declared.faces[i].face = faces[i];
+        *provenance = std::move(declared);
     }
     return body;
 }

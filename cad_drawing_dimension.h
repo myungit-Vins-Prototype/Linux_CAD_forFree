@@ -20,6 +20,14 @@ QString validateDrawingAttachments(const DrawingDimension &dimension,const Drawi
 // o angolo polare nel piano per le coniche. Non salva indici transitori.
 DrawingAttachment drawingAttachment(const DrawingView &view,const DrawingCurve &curve,const DrawingModelSnapshot &model,
                                     DrawingPointRole role,double parameter=std::numeric_limits<double>::quiet_NaN());
+// Estremo locale di una faccia nella direzione del foglio indicata, con
+// identita' della faccia e testimone UV. Il seed grafico avvia il calcolo.
+struct DrawingApparentExtremum {
+    DrawingAttachment attachment;
+    Kernel::Vec3 point;
+};
+std::optional<DrawingApparentExtremum> drawingApparentExtremum(const DrawingView &view,
+    const DrawingSourceBody &source,Kernel::FaceId face,int side,Kernel::Vec2 seed);
 struct DrawingResolvedAttachment {
     DrawingDimensionStatus status=DrawingDimensionStatus::Invalid;
     QString message;

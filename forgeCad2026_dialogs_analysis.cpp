@@ -28,6 +28,7 @@
 #include "cad_forge.h"
 #include "cad_display_cache.h"
 #include "cad_shape_analysis.h"
+#include "cad_draft_analysis.h"
 #include "fk_curve_ops.h"
 #include "cad_overlay_renderer.h"
 #include <array>
@@ -427,6 +428,193 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
     QObject::connect(angle,qOverload<double>(&QDoubleSpinBox::valueChanged),&dialog,[&] { if(mode->currentIndex()==0) refresh(); });
     refresh();
     runModeless(window,viewport,dialog);
+    viewport->cancelReferencePick();
+    viewport->setReferencePickCallback(nullptr);
+    viewport->clearShapeAnalysis();
+}
+
+void draftAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+    FunctionDialogPanel dialog(window, false);
+    dialog.setObjectName(QStringLiteral("draftAnalysisDialog"));
+    dialog.setSizeIdentity(QStringLiteral("draft-analysis"));
+    dialog.setWindowTitle(QStringLiteral("Analisi di sformo"));
+    dialog.resize(510, 640);
+    const auto &objects = viewport->extrusions();
+    QVector<int> candidates;
+    for (int index : viewport->resultBodiesBefore(-1))
+        if (objects[index].visible && objects[index].forgeBody) candidates.append(index);
+    if (candidates.isEmpty()) {
+        QMessageBox::information(window, dialog.windowTitle(), QStringLiteral("Occorre un corpo o una superficie visibile."));
+        return;
+    }
+
+    auto *form = dialog.createScrollableForm();
+    auto *body = new QComboBox(&dialog);
+    body->setObjectName(QStringLiteral("draftAnalysisBody"));
+    for (int index : candidates) body->addItem(logicalBodyLabel(viewport, index), index);
+    const auto selection = viewport->selection();
+    if (selection.kind == SceneObjectKind::Extrusion) {
+        const int row = body->findData(resultBodyForPick(viewport, candidates, selection.index));
+        if (row >= 0) body->setCurrentIndex(row);
+    }
+    form->addRow(QStringLiteral("Corpo"), body);
+
+    auto *axis = new QComboBox(&dialog);
+    axis->setObjectName(QStringLiteral("draftAnalysisAxis"));
+    axis->addItems({QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z"), QStringLiteral("Vettore personalizzato")});
+    axis->setCurrentIndex(2);
+    form->addRow(QStringLiteral("Asse di estrazione"), axis);
+    auto *direction = new QWidget(&dialog);
+    auto *components = new QHBoxLayout(direction);
+    components->setContentsMargins(0, 0, 0, 0);
+    std::array<QDoubleSpinBox *, 3> vector{};
+    for (int i = 0; i < 3; ++i) {
+        vector[i] = new QDoubleSpinBox(direction);
+        vector[i]->setObjectName(QStringLiteral("draftDirection%1").arg(i));
+        vector[i]->setAccessibleName(axis->itemText(i));
+        vector[i]->setDecimals(8);
+        vector[i]->setRange(-10000, 10000);
+        vector[i]->setValue(i == 2 ? 1 : 0);
+        components->addWidget(new QLabel(axis->itemText(i), direction));
+        components->addWidget(vector[i]);
+    }
+    form->addRow(direction);
+    form->setRowVisible(direction, false);
+    QObject::connect(axis, &QComboBox::currentIndexChanged, &dialog, [&](int row) { form->setRowVisible(direction, row == 3); });
+    auto *pick = new QPushButton(QStringLiteral("Usa la normale di una faccia piana"), &dialog);
+    pick->setObjectName(QStringLiteral("draftAnalysisPickDirection"));
+    pick->setCheckable(true);
+    form->addRow(pick);
+    auto *reverse = new QCheckBox(QStringLiteral("Inverti verso"), &dialog);
+    reverse->setObjectName(QStringLiteral("draftAnalysisReverse"));
+    form->addRow(reverse);
+
+    const DraftAnalysisOptions defaults;
+    const auto angleInput = [&](double value) {
+        auto *spin = new QDoubleSpinBox(&dialog);
+        spin->setDecimals(2);
+        spin->setRange(0, 90);
+        spin->setSuffix(QStringLiteral("°"));
+        spin->setValue(value);
+        return spin;
+    };
+    auto *minimum = angleInput(defaults.minimumAngle);
+    auto *neutral = angleInput(defaults.neutralTolerance);
+    minimum->setObjectName(QStringLiteral("draftAnalysisMinimum"));
+    neutral->setObjectName(QStringLiteral("draftAnalysisNeutral"));
+    neutral->setMaximum(minimum->value());
+    QObject::connect(minimum, &QDoubleSpinBox::valueChanged, neutral, &QDoubleSpinBox::setMaximum);
+    form->addRow(QStringLiteral("Sformo minimo"), minimum);
+    form->addRow(QStringLiteral("Tolleranza di neutralità"), neutral);
+    form->addRow(wrappedNote(QStringLiteral("Le pareti parallele all’estrazione hanno angolo 0°. "
+        "Le zone rosse indicano possibili ostacoli all’apertura dello stampo lungo l’asse scelto. "
+        "La verifica è campionata sul corpo selezionato."), &dialog));
+
+    auto *legend = new QWidget(&dialog);
+    auto *swatches = new QGridLayout(legend);
+    swatches->setContentsMargins(0, 0, 0, 0);
+    int entry = 0;
+    for (const auto &item : draftAnalysisLegend()) {
+        auto *swatch = new QLabel(legend);
+        QPixmap color(14, 14);
+        color.fill(QColor::fromRgbF(item.color.x(), item.color.y(), item.color.z()));
+        swatch->setPixmap(color);
+        swatches->addWidget(swatch, entry / 2, (entry % 2) * 2);
+        swatches->addWidget(new QLabel(item.label, legend), entry / 2, (entry % 2) * 2 + 1);
+        ++entry;
+    }
+    form->addRow(legend);
+    auto *message = wrappedNote(QString(), &dialog);
+    form->addRow(message);
+    auto *report = new QTextBrowser(&dialog);
+    report->setObjectName(QStringLiteral("draftAnalysisReport"));
+    report->setMinimumHeight(155);
+    form->addRow(report);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto *apply = buttons->addButton(QStringLiteral("Aggiorna analisi"), QDialogButtonBox::ActionRole);
+    apply->setObjectName(QStringLiteral("draftAnalysisApply"));
+    dialog.layout()->addWidget(buttons);
+    const auto refresh = [&] {
+        viewport->cancelReferencePick();
+        pick->setChecked(false);
+        message->clear();
+        viewport->clearShapeAnalysis();
+        DraftAnalysisOptions options;
+        const int row = axis->currentIndex();
+        options.direction = row == 3 ? Vec3(vector[0]->value(), vector[1]->value(), vector[2]->value()) : Vec3{};
+        if (row < 3) options.direction[row] = 1;
+        if (reverse->isChecked()) options.direction = -options.direction;
+        options.minimumAngle = minimum->value();
+        options.neutralTolerance = neutral->value();
+        const int index = body->currentData().toInt();
+        const ExtrusionObject snapshot = objects.at(index);
+        ShapeAnalysis result;
+        report->setPlainText(QStringLiteral("Calcolo in corso…"));
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        try {
+            viewport->calculateShapeAnalysis([&] { result = analyzeDraft(snapshot, options); });
+            report->setPlainText(result.report.join(QLatin1Char('\n')));
+            viewport->shapeAnalysisBody_ = index;
+            viewport->shapeAnalysisMode_ = kDraftAnalysisMode;
+            viewport->shapeAnalysis_ = std::move(result);
+            viewport->update();
+        } catch (const std::exception &error) {
+            report->setPlainText(QString::fromUtf8(error.what()));
+        }
+        QApplication::restoreOverrideCursor();
+    };
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(apply, &QPushButton::clicked, &dialog, refresh);
+    const auto markStale = [&] {
+        if (viewport->shapeAnalysisMode_ == kDraftAnalysisMode) viewport->clearShapeAnalysis();
+        report->setPlainText(QStringLiteral("Premi Aggiorna analisi per applicare le impostazioni."));
+    };
+    QObject::connect(body, &QComboBox::currentIndexChanged, &dialog, markStale);
+    QObject::connect(axis, &QComboBox::currentIndexChanged, &dialog, markStale);
+    QObject::connect(reverse, &QCheckBox::toggled, &dialog, markStale);
+    QObject::connect(minimum, &QDoubleSpinBox::valueChanged, &dialog, markStale);
+    QObject::connect(neutral, &QDoubleSpinBox::valueChanged, &dialog, markStale);
+    for (auto *component : vector) QObject::connect(component, &QDoubleSpinBox::valueChanged, &dialog, markStale);
+    QObject::connect(pick, &QPushButton::clicked, &dialog, [&](bool checked) {
+        if (!checked) {
+            viewport->cancelReferencePick();
+            message->clear();
+            return;
+        }
+        const QString error = viewport->beginReferencePick(DatumRoleFace, -1);
+        if (!error.isEmpty()) pick->setChecked(false);
+        message->setText(error.isEmpty() ? QStringLiteral("Scegli una faccia piana nella vista. Esc termina la scelta.") : error);
+    });
+
+    runModeless(window, viewport, dialog, [&] {
+        viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
+            pick->setChecked(false);
+            viewport->cancelReferencePick();
+            message->clear();
+            if (!picked) return;
+            if (ref.kind != 5 || !candidates.contains(ref.index)) {
+                message->setText(QStringLiteral("Scegli una faccia di un corpo risultante visibile."));
+                return;
+            }
+            const auto &brep = *objects[ref.index].forgeBody;
+            const FaceId id(ref.point.subshape);
+            if (!brep.contains(id) || !brep.face(id).surface || brep.face(id).surface->type() != SurfaceType::Plane) {
+                message->setText(QStringLiteral("Per impostare la direzione scegli una faccia piana."));
+                return;
+            }
+            const auto &face = brep.face(id);
+            const auto &plane = static_cast<const Plane &>(*face.surface);
+            const Vec3 normal = face.sense ? plane.frame().zDir() : -plane.frame().zDir();
+            for (int i = 0; i < 3; ++i) vector[i]->setValue(normal[i]);
+            reverse->setChecked(false);
+            axis->setCurrentIndex(3);
+            refresh();
+        });
+        refresh();
+    });
     viewport->cancelReferencePick();
     viewport->setReferencePickCallback(nullptr);
     viewport->clearShapeAnalysis();

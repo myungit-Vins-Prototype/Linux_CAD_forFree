@@ -229,6 +229,51 @@ FK_TEST(ThickenSmoothBSplineSheet) {
     FK_CHECK_NEAR(massProperties(solid).volume, area * options.thickness, 1e-5);
 }
 
+// Vicino al bordo aperto, le due facce hanno normali leggermente diverse.
+// Le pareti devono incontrarsi sui vertici condivisi della pelle offset.
+FK_TEST(ThickenUsesSharedOffsetVerticesAtOpenRim) {
+    const std::vector<double> linearKnots{0, 0, 1, 1};
+    const auto left = std::make_shared<BSplineSurface>(1, 1, linearKnots, linearKnots, 2, 2,
+        std::vector<Vec3>{{-5, 0, 0}, {-5, 10, 0}, {0, 0, 0}, {0, 10, 0}});
+    const std::vector<double> vKnots{0, 0, 0, 0, .1, .1, .1, 1, 1, 1, 1};
+    std::vector<Vec3> rightPoles;
+    for (double x : {0.0, 5.0}) {
+        for (int j = 0; j < 7; ++j) {
+            const double y = 10.0 * (vKnots[j + 1] + vKnots[j + 2] + vKnots[j + 3]) / 3.0;
+            rightPoles.emplace_back(x, y, x > 0 && j == 0 ? .001 : 0.0);
+        }
+    }
+    const auto right = std::make_shared<BSplineSurface>(1, 3, linearKnots, vKnots, 2, 7, rightPoles);
+    const std::vector<Vec3> corners{{-5, 0, 0}, {0, 0, 0}, {5, 0, .001},
+                                   {-5, 10, 0}, {0, 10, 0}, {5, 10, 0}};
+    const std::vector<Body::BuildEdge> edges{
+        {0, 1, left->vIso(0), {0, 1}, 0}, {1, 4, left->uIso(1), {0, 1}, 0},
+        {3, 4, left->vIso(1), {0, 1}, 0}, {0, 3, left->uIso(0), {0, 1}, 0},
+        {1, 2, right->vIso(0), {0, 1}, 0}, {2, 5, right->uIso(1), {0, 1}, 0},
+        {4, 5, right->vIso(1), {0, 1}, 0}};
+    const auto uFin = [](int e, bool sense, double v) {
+        return Body::BuildFin{e, sense, std::make_shared<Line<2>>(Vec2(0, v), Vec2(1, 0)), 0};
+    };
+    const auto vFin = [](int e, bool sense, double u) {
+        return Body::BuildFin{e, sense, std::make_shared<Line<2>>(Vec2(u, 0), Vec2(0, 1)), 0};
+    };
+    Body::BuildFace first, second;
+    first.surface = left;
+    first.loops = {{uFin(0, true, 0), vFin(1, true, 1), uFin(2, false, 1), vFin(3, false, 0)}};
+    second.surface = right;
+    second.loops = {{uFin(4, true, 0), vFin(5, true, 1), uFin(6, false, 1), vFin(1, false, 0)}};
+    const Body sheet = Body::buildSheet(corners, edges, {first, second});
+    ThickenOptions options;
+    options.thickness = 1.0;
+    BodyHistory history;
+    const Body result = thickenSheet(sheet, {}, options, &history);
+    FK_CHECK(!result.isSheet());
+    FK_CHECK(result.shells().size() == 1);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+    FK_CHECK_NEAR(massProperties(result).volume, 100.0, .02);
+    FK_CHECK(history.descendants(EntityKind::Face, 0, 0).size() == 2);
+}
+
 namespace {
 
 // Tubo aperto a z=0, con tappo piano a z=4. Il raccordo di raggio 2

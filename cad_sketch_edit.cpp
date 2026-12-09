@@ -704,7 +704,7 @@ void constrainTrimContact(SketchObject &sketch, SketchEntity piece, bool start, 
 
 }
 
-bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end) const {
+bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior) const {
     auto &ref = end.source.element;
     if (!pathEdited || end.source.kind != 7 || ref.kind != source.kind || ref.element != source.index || ref.point >= 0)
         return false;
@@ -713,9 +713,10 @@ bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end) const {
     const qsizetype finish = sourcePolyline ? start + 1 : sourceKnots.size() - 1;
     if (start >= 0 && finish > start && finish < sourceKnots.size() &&
         (sourcePolyline || end.piece == 0) && end.position >= 0. && end.position <= 1.) {
-        const bool left = end.position == 1.;
+        const bool atEnd = end.position == 1.;
+        const bool left = atEnd || (end.position > 0. && leftAtInterior);
         const double first = sourceKnots.at(start), last = sourceKnots.at(finish);
-        const double parameter = left ? last : std::fma(end.position, last-first, first);
+        const double parameter = atEnd ? last : std::fma(end.position, last-first, first);
         const bool knot = end.tangent && parameter > sourceKnots.front() && parameter < sourceKnots.back()
             && std::binary_search(sourceKnots.cbegin(), sourceKnots.cend(), parameter);
         // Al punto di divisione conserva il verso da cui il ponte valutava

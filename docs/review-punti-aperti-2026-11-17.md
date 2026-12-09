@@ -5336,3 +5336,239 @@ Rimangono i nomi di spigoli e vertici condivisi su alcune lamine da un solo segm
 
 La build Linux Release e tutte le 16 suite CTest mirate sono passate. Le prove includono schizzo 2D e 3D, Undo/Redo, nuova apertura del .prt, carte del Wrap e rifili, genealogia dell’estrusione, cache, tavole collegate e revisioni native. Le fixture applicative sono state eseguite con una directory temporanea isolata.
 La mappa architetturale verifica 881 file e 12.886 relazioni. Sono stati controllati i collegamenti in ingresso e in uscita per la rimappatura del Ponte, l’aggiornamento dello schizzo 3D, l’apertura con cache e il certificatore dei rifili.
+
+### K10.6 — Scansione delle coppie di rifili
+
+Per gli appoggi sparsi, il certificatore ordina gli inviluppi chiusi
+sull’asse con meno sovrapposizioni proiettate. Conserva le coppie che
+si toccano anche in un solo punto e le passa alla prova nell’ordine
+della selezione, così il budget geometrico viene consumato come prima.
+Per gruppi piccoli, inviluppi non finiti o molte sovrapposizioni
+proiettate usa la scansione diretta.
+
+Il confronto con la scansione esaustiva restituisce le stesse coppie
+nello stesso ordine su 4.000 insiemi generati, inclusi inviluppi
+degeneri e non finiti. Con 56 inviluppi sparsi e una coppia candidata,
+la sola scansione scende da 7,9–8,1 µs a circa 1,3 µs in una prova
+isolata su Linux. La regressione sposta 54 appoggi distanti lungo Y
+e verifica sia la copertura della giunzione valida sia il rifiuto
+della fessura, invertendo l’ordine degli appoggi.
+
+L’eseguibile Linux Release è stato ricompilato. Passano sei suite
+CTest, inclusi i 252 casi di validazione globale. La mappa
+architetturale è aggiornata e verificata. Restano aperti i gruppi densi che esauriscono
+il budget geometrico.
+
+[Certificatore](../kernel/fk_mapping_trim_witness.cpp) ·
+[Regressione Wrap](../kernel/tests/test_surface_mapping.cpp).
+
+### Spline di ponte — Schizzo selezionato per intero
+
+Rilievo riprodotto in Linux Release con tre segmenti consecutivi.
+L’estremo del Ponte parte da (4, 2), a metà del secondo segmento.
+Dopo Spezza a (2, 0) sul primo segmento, lo stesso riferimento
+restituisce (3, 0), sulla seconda metà del segmento spezzato.
+Se il riferimento identifica direttamente il secondo segmento,
+l’estremo rimane a (4, 2).
+
+Il percorso dello schizzo intero concatena di nuovo le entità a
+ogni rigenerazione. Prima della correzione il Ponte riutilizzava l’indice del tratto
+nel nuovo percorso. La mappa di Spezza copriva i riferimenti a entità.
+La correzione conserva l’entità che ha generato il tratto e il verso
+usato dal percorso.
+
+[Risoluzione del Ponte](../cad_spatial_sketch.cpp) ·
+[Composizione del percorso](../cad_features.cpp) ·
+[Rimappatura](../forgeCad2026_viewport_sketch.cpp).
+
+La modifica dello schizzo conserva il percorso precedente fino alla
+rimappatura dei due estremi. Ogni tratto del profilo porta l’origine
+nella geometria dello schizzo e il verso di percorrenza. Il Ponte usa
+questa origine per individuare il tratto dopo Spezza e mantiene il
+parametro frazionario sull’intervallo sopravvissuto. Se la catena viene
+percorsa al contrario, si conserva il verso geometrico della tangente.
+Al nodo di una polilinea si usa il riferimento diretto se serve per
+valutare la campata dal lato originale. Se il tratto risulta rimosso
+o il nuovo percorso non lo identifica, il riferimento viene segnalato
+come mancante. La correzione è compatibile con le definizioni .prt esistenti.
+
+1. Spezza sul primo segmento della catena di tre tratti. L’attacco
+   rimane a (4, 2), e il suo indice passa da 1 a 2.
+2. Il secondo estremo, memorizzato con il solo indice dello schizzo,
+   segue il terzo segmento dal tratto 2 al tratto 3.
+3. Una seconda divisione prima dell’attacco conserva il punto.
+4. Spezza su un segmento successivo conserva l’attacco precedente.
+5. Spezza sul segmento agganciato conserva la frazione sul primo
+   frammento quando il punto è prima del taglio.
+6. Sul punto di divisione viene scelto il lato originale di valutazione.
+7. L’attacco oltre il taglio segue il secondo frammento.
+8. Spezza prima di un segmento percorso al contrario conserva punto
+   e orientamento della tangente.
+9. Spezza sul segmento agganciato e percorso al contrario conserva
+   l’attacco sul frammento corretto.
+10. L’eliminazione del primo segmento può invertire l’intera catena.
+    La tangente geometrica del Ponte mantiene il proprio verso.
+11. Un contorno chiuso riorientato dal costruttore del profilo conserva
+    il tratto agganciato.
+12. Un attacco G2 su una spline successiva alla divisione conserva
+    posizione, tangente e curvatura.
+13. Sul nodo di una polilinea resta disponibile la campata entrante.
+14. Sullo stesso nodo resta disponibile la campata uscente, con la sua
+    tangente distinta.
+15. La rimozione della sorgente produce un riferimento mancante.
+    Il riferimento resta mancante anche dopo un’altra divisione.
+16. Undo e Redo ripristinano l’indice corrispondente al rispettivo percorso.
+17. Alla riapertura di un .prt senza cache il Ponte si rigenera con
+    l’attacco nella posizione verificata.
+
+[Prove del viewport](../tests/test_viewport.cpp) ·
+[Rimappatura del Ponte](../cad_spatial_sketch.cpp) ·
+[Origini del percorso](../cad_features.cpp).
+
+Release Linux ricompilata. Tutti i 17 punti e le 12 suite CTest
+mirate sono passati in Qt offscreen. Mappa architetturale
+aggiornata e verificata.
+
+### Lamine estruse — Identità di spigoli e vertici
+
+Su una lamina da un segmento, i quattro bordi avevano lo stesso nome
+composto. Invertendo un’estrusione da +3 a −3 mm, il riferimento
+alla fine tornava erroneamente sul piano di partenza a quota 0.
+La costruzione dichiara ora il tratto sorgente, il livello di estrusione
+e l’estremo del tratto. L’identità del montante condiviso include le
+origini da entrambi i lati. I riferimenti topologici dichiarati seguono
+questi ruoli. Quando il ruolo scompare, ForgeCAD segnala il riferimento
+mancante anche in presenza di geometria coincidente.
+
+1. I quattro spigoli della lamina elementare hanno nomi distinti.
+2. I quattro vertici della stessa lamina hanno nomi distinti.
+3. Il cambio di segno conserva inizio, fine e montanti.
+4. Anche i riferimenti ai quattro vertici seguono il cambio di segno.
+5. Il cambio di altezza conserva gli attacchi della fine.
+6. L’estrusione simmetrica conserva i ruoli alle due quote.
+7. Le due distanze indipendenti conservano i ruoli ai due livelli.
+8. I nomi composti storici identificano ancora le entità
+   nella geometria originale mediante il punto salvato.
+9. Il montante tra due segmenti registra entrambi gli estremi sorgente.
+10. L’eliminazione del primo tratto, con inversione di percorrenza,
+    conserva montante e vertice del tratto rimanente.
+11. L’alias del tratto eliminato risulta mancante anche sul montante
+    condiviso fisicamente conservato.
+12. Un segmento coincidente aggiunto dopo la rimozione riceve una
+    provenienza distinta.
+13. Catene disgiunte producono lamine con nomi indipendenti.
+14. Sul profilo curvo aperto, il bordo mantiene la provenienza dell’arco.
+15. Una trasformazione a valle eredita i ruoli di spigoli e vertici.
+16. I ruoli passano attraverso un risultato intermedio quando si
+    registra la genealogia della funzione finale.
+17. La cache .prt ripristina ruoli dichiarati e nomi composti.
+18. L’apertura senza cache ricostruisce le stesse tabelle dei nomi.
+19. La cache precedente con sole etichette delle facce resta leggibile.
+    La successiva rigenerazione assegna i ruoli nuovi.
+20. La cache con un ruolo duplicato o con un indice di vertice
+    inesistente viene scartata. La definizione parametrica si riapre.
+
+La correzione è compatibile con le definizioni .prt esistenti. Lo schema 3 del
+record opzionale di genealogia aggiunge tabelle per spigoli e vertici
+e continua a leggere gli schemi 1 e 2. Gli alias storici abbreviati in
+hash rimangono un punto della revisione.
+
+[Origini del kernel](../kernel/fk_extrude.cpp) ·
+[Nomi e genealogia](../cad_element_names.cpp) ·
+[Prove di estrusione](../tests/test_extrusion_history.h).
+
+Release Linux ricompilata. Passano i 20 controlli mirati e le
+12 suite CTest in Qt offscreen. Mappa architetturale aggiornata
+e verificata.
+
+### Alias topologici compatti — 20 verifiche del riferimento storico
+
+La prova iniziale salva il nome compatto di una faccia e rigenera
+una faccia coincidente con lo stesso indice e un nome diverso.
+Il risolutore precedente agganciava la seconda faccia per indice.
+Ora segnala l’alias mancante. I riferimenti con un nome compatto
+tuttora presente seguono la genealogia. In presenza di più
+candidati con lo stesso nome, un solo candidato deve contenere il
+punto scelto entro la tolleranza già usata dal risolutore.
+
+Un alias storico si può recuperare sul B-rep letto da una cache
+verificata quando la ricostruzione dei nomi della sola funzione
+lo associa a un’unica entità. Devono concordare anche indice,
+tipo, contesto e punto salvato. Il salvataggio .prt aggiorna
+il riferimento quando il nome genealogico di quella stessa
+entità è univoco. La codifica usata per l’impronta delle tavole
+preserva il riferimento storico.
+
+1. Un hash effettivamente generato per una faccia viva si risolve per nome.
+2. Un hash effettivamente generato per uno spigolo vivo si risolve per nome.
+3. Un hash effettivamente generato per un vertice vivo si risolve per nome.
+4. La faccia coincidente con provenienza diversa viene respinta.
+5. Lo spigolo coincidente con provenienza diversa viene respinto.
+6. Il vertice coincidente con provenienza diversa viene respinto.
+7. L’hash della faccia sopravvive a traslazione e perdita dell’indice salvato.
+8. L’hash dello spigolo sopravvive alla stessa modifica.
+9. L’hash del vertice sopravvive alla stessa modifica.
+10. Un tipo geometrico incompatibile impedisce la risoluzione nei tre casi.
+11. Fra sei facce con lo stesso hash, la sola faccia che contiene
+    il punto risolve il riferimento.
+12. Un punto comune a più facce omonime produce un esito ambiguo.
+13. Un punto esterno a tutte le facce omonime produce un esito ambiguo.
+14. Un nome con una sequenza estranea al formato esadecimale mantiene
+    il percorso ordinario di risoluzione.
+15. La geometria rigenerata priva di cache verificata lascia mancante
+    l’alias storico assente dalla genealogia corrente.
+16. La cache .prt verificata consente di riconoscere l’alias storico univoco.
+17. Un’altra base o un proprietario diverso rendono inapplicabile
+    il recupero tramite cache.
+18. Indice, contesto o punto incongruente impediscono il recupero.
+19. La definizione codificata per l’impronta della tavola conserva
+    il nome storico del riferimento.
+20. Il salvataggio .prt senza cache promuove il nome verificato.
+    La successiva rigenerazione risolve il riferimento con quel nome.
+
+Per i documenti privi della geometria storica, un hash scomparso resta
+da riparare manualmente. Gli alias e il formato della definizione .prt
+mantengono la compatibilità con i file esistenti.
+
+[Risoluzione topologica](../cad_topology_ref.cpp) ·
+[Genealogia da cache](../cad_element_names.cpp) ·
+[Regressioni](../tests/test_extrusion_history.h).
+
+Release Linux ricompilata. Passano i 20 controlli e le 12 suite
+CTest in Qt offscreen. Mappa architetturale aggiornata e verificata.
+
+## Spline di ponte e riferimenti storici alle lamine
+
+Nei documenti precedenti i quattro spigoli di una lamina estrusa
+rettilinea possono condividere il nome `E(...)`. Lo stesso vale
+per i quattro vertici con il nome `V(...)`. Quando l’estrusione
+passa da +3 a −5 mm, il punto salvato sul profilo finale può
+risultare più vicino al bordo sul piano dello schizzo e il
+ponte può cambiare bordo.
+
+All’apertura e durante il salvataggio nativo il riferimento
+riceve il ruolo univoco se il B-rep verificato conferma indice,
+tipo, contesto, punto e fianco di origine. Per una vecchia cache
+con le sole etichette delle facce, il codec recupera i ruoli di
+un’estrusione rettilinea a distanza quando il B-rep rigenerato
+coincide byte per byte con quello salvato e le etichette delle
+facce coincidono. I record storici senza questa prova restano
+utilizzabili con l’alias originale. Il codec per l’impronta
+sulle tavole usa almeno il formato 79 quando la definizione
+include una Spline di ponte e conserva i nomi ricevuti.
+
+Le regressioni coprono apertura, salvataggio senza cache,
+inversione prima del primo salvataggio e Annulla, sia con le
+etichette complete sia con le sole etichette delle facce.
+Verificano entrambi gli estremi del ponte e la conservazione
+della frazione d’attacco. Coprono inoltre il bordo di Estendi
+superficie e i casi inconcludenti per angolo condiviso, punto
+fuori dal tratto, indice, contesto, proprietario, cache assente
+e B-rep diverso.
+
+Release Linux ricompilata. Passano 20 suite CTest in Qt offscreen.
+Vista architetturale aggiornata e verificata.
+
+[Codec e recupero dei ruoli](../cad_document_io.cpp) ·
+[Prova topologica e migrazione](../cad_topology_ref.cpp) ·
+[Regressioni](../tests/test_extrusion_history.h).

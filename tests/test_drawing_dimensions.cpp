@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -26,8 +27,67 @@ DrawingAttachment point(const DrawingView &v,const DrawingModelSnapshot &m,const
     for(const auto &c:cs)for(auto role:{DrawingPointRole::Start,DrawingPointRole::End}){auto ref=drawingAttachment(v,c,m,role);auto found=resolveDrawingAttachment(v,m,cs,ref);if(found.status==DrawingDimensionStatus::Ready&&distance(found.point,wanted)<1e-7)return ref;}
     throw std::runtime_error("punto richiesto non trovato");
 }
+Body bowedSheet(double width){
+    const std::vector<double> knots{0,0,0,1,1,1};
+    const std::array<double,3> height{-2,2,-2};
+    std::vector<Vec3> poles;
+    for(int u=0;u<3;++u)for(int v=0;v<3;++v)poles.emplace_back(width+height[u]+height[v],u*4.0,v*3.0);
+    const auto surface=std::make_shared<BSplineSurface>(2,2,knots,knots,3,3,poles);
+    const std::vector<Vec3> corners{surface->point(0,0),surface->point(1,0),surface->point(1,1),surface->point(0,1)};
+    const std::vector<Body::BuildEdge> edges{{0,1,surface->vIso(0),{0,1},0},{1,2,surface->uIso(1),{0,1},0},
+        {3,2,surface->vIso(1),{0,1},0},{0,3,surface->uIso(0),{0,1},0}};
+    Body::BuildFace face;
+    face.surface=surface;
+    face.loops={{{0,true,std::make_shared<Line<2>>(Vec2(0,0),Vec2(1,0)),0},
+        {1,true,std::make_shared<Line<2>>(Vec2(1,0),Vec2(0,1)),0},
+        {2,false,std::make_shared<Line<2>>(Vec2(0,1),Vec2(1,0)),0},
+        {3,false,std::make_shared<Line<2>>(Vec2(0,0),Vec2(0,1)),0}}};
+    return Body::buildSheet(corners,edges,{face});
+}
+
+void checkApparentExtremum(){
+    DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(bowedSheet(4))}};
+    DrawingView view;
+    view.kind=DrawingViewKind::ProjectedEdges;
+    const auto extremum=drawingApparentExtremum(view,model.bodies.front(),FaceId{0},1,{.44,.55});
+    require(extremum.has_value(),"estremo sulla faccia priva di vertice");
+    near(extremum->point.x(),4,"quota dalla B-rep nel punto stazionario");
+    near(extremum->point.y(),4,"posizione del richiamo sul contorno");
+    require(!drawingApparentExtremum(view,model.bodies.front(),FaceId{0},-1,{.44,.55}),"un massimo non e' un minimo");
+    DrawingAttachment origin;
+    origin.role=DrawingPointRole::Origin;
+    const auto dimension=drawingDimensionBetween(view,model,curves(model,view),{origin,extremum->attachment},
+        DrawingMeasure::HorizontalDistance,{2,13});
+    DrawingSheet sheet;
+    sheet.drawing.model=model.version;
+    sheet.drawing.views={view};
+    sheet.views={{view.id,"Profilo",{50,50},{1}}};
+    sheet.drawing.dimensions={dimension};
+    sheet.dimensions={{dimension.id,{52,37}}};
+    for(bool custom:{false,true}){
+        sheet.titleBlock.customLayout=custom;
+        QByteArray bytes;ok(encodeDrawingSheet(sheet,bytes));
+        DrawingSheet restored;ok(decodeDrawingSheet(bytes,restored));
+        require(restored.titleBlock.customLayout==custom,"cartiglio indipendente dall'aggancio");
+        const auto &saved=restored.drawing.dimensions.front();
+        near(result(model,view,saved).value,4,"quota sull'estremo riaperta");
+        auto widened=model;widened.bodies={source(bowedSheet(5))};
+        near(result(widened,view,saved).value,5,"la quota si aggiorna sulla faccia associata");
+        auto restricted=saved;
+        restricted.references[1].endpointWitness=extremum->point;
+        near(result(model,view,restricted).value,4,"testimone 3D associato al punto esatto");
+        require(result(widened,view,restricted).status==DrawingDimensionStatus::Missing,
+            "il testimone non si sposta verso un altro estremo");
+        auto removed=model;removed.bodies.clear();
+        require(result(removed,view,saved).status==DrawingDimensionStatus::Missing,"faccia assente senza riaggancio per prossimita");
+        auto wrongSchema=QJsonDocument::fromJson(bytes).object();
+        wrongSchema["schema"]=30;
+        require(!decodeDrawingSheet(QJsonDocument(wrongSchema).toJson(),restored).isEmpty(),"schema precedente senza estremo");
+    }
+}
 }
 int main(){try{
+    checkApparentExtremum();
     DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(makeBox(Frame3(),10,6,4))}};DrawingView view;view.kind=DrawingViewKind::ProjectedEdges;auto cs=curves(model,view);
     const auto p=point(view,model,cs,{0,0}),q=point(view,model,cs,{10,6});
     auto distanceDim=drawingDimensionBetween(view,model,cs,{p,q},DrawingMeasure::Distance,{20,20});near(result(model,view,distanceDim).value,std::sqrt(136.),"distanza fra punti di bordi diversi");

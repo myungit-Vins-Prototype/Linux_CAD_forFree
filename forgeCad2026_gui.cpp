@@ -42,6 +42,7 @@
 #include "cad_forge.h"
 #include "cad_display_cache.h"
 #include "cad_shape_analysis.h"
+#include "cad_draft_analysis.h"
 #include "fk_curve_ops.h"
 #include "cad_overlay_renderer.h"
 #include <QOpenGLContext>
@@ -1527,6 +1528,11 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     auto *shapeAction = analysisMenu->addAction(ForgeCad::commandIcon("shapeAnalysis"),
                                                QStringLiteral("Curvatura, zebra e continuità..."));
     connect(shapeAction, &QAction::triggered, this, [this, viewport] { shapeAnalysisDialog(this, viewport); });
+    auto *draftAnalysisAction = analysisMenu->addAction(ForgeCad::commandIcon("draftAnalysis"),
+                                                       QStringLiteral("Analisi di sformo…"));
+    draftAnalysisAction->setObjectName(QStringLiteral("draftAnalysisAction"));
+    draftAnalysisAction->setToolTip(QStringLiteral("Verifica angoli, zone neutre e possibili sottosquadri lungo l'asse di estrazione"));
+    connect(draftAnalysisAction, &QAction::triggered, this, [this, viewport] { draftAnalysisDialog(this, viewport); });
     massAction = analysisMenu->addAction(QStringLiteral("Proprieta' di massa..."));
     massAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
     massAction->setToolTip(QStringLiteral("Volume, massa, baricentro e momenti d'inerzia del corpo selezionato"));
