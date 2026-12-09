@@ -5572,3 +5572,29 @@ Vista architetturale aggiornata e verificata.
 [Codec e recupero dei ruoli](../cad_document_io.cpp) ·
 [Prova topologica e migrazione](../cad_topology_ref.cpp) ·
 [Regressioni](../tests/test_extrusion_history.h).
+
+
+## Spline di ponte dopo la disconnessione dello schizzo
+
+Eliminando il tratto centrale di una catena, il percorso
+intero non era più disponibile e i due estremi del ponte
+risultavano mancanti anche se i loro tratti esistevano ancora.
+La rimappatura riprende il tratto e il parametro nativi già
+individuati per ciascun estremo. Se la catena non è più
+percorribile, conserva l’attacco diretto quando rappresenta
+lo stesso lato del nodo e corregge il verso della tangente.
+Se il tratto è stato eliminato o il nuovo riferimento non
+può rappresentare la derivata unilaterale, segnala la sorgente
+mancante.
+
+La prova mirata riproduce il problema sul codice precedente.
+Dopo la correzione verifica i due estremi con entrambi i
+versi del percorso, Annulla/Ripeti e la riapertura del `.prt`
+senza cache. Su una polilinea conserva la campata uscente.
+Su una spline quadratica percorsa al contrario distingue
+l’attacco di posizione dalla derivata del lato sinistro.
+
+Release Linux ricompilata. Passano 14 suite CTest in Qt offscreen.
+Vista architetturale aggiornata e verificata.
+
+[Rimappatura](../cad_spatial_sketch.cpp) · [Regressioni](../tests/test_viewport.cpp).

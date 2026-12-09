@@ -7962,6 +7962,90 @@ static void solidTrims() {
             compare(atLeft, {polygonal}, current(view), view.sketches_, "attacco sulla campata entrante del nodo poligonale");
             compare(atRight, {polygonal}, current(view, 1), view.sketches_, "attacco sulla campata uscente dello stesso nodo");
         }
+        for (const bool reverseFirst : {false, true}) {
+            auto disconnected = chain;
+            if (reverseFirst) std::swap(disconnected.segments[0].first, disconnected.segments[0].second);
+            const auto ordered = spatialBridgeSketchPath(disconnected);
+            const auto endOn = [&](int segment, double fraction) {
+                for (std::size_t i = 0; i < ordered.sources.size(); ++i)
+                    if (ordered.sources[i].entity.element == segment) return anchor(int(i), fraction);
+                throw std::runtime_error("segmento nel percorso originale");
+            };
+            const auto first = endOn(0, .375), last = endOn(2, .75);
+            CadViewport view;
+            fixture(view, disconnected, first, last);
+            view.activeSketch_ = 0;
+            view.sketchSelections_ = {{0, 1}};
+            view.deleteSketchElements();
+            require(spatialBridgeSketchPath(view.sketches_.front()).pieces.empty(), "il percorso intero è ora disconnesso");
+            require(current(view).source.element == ConstraintRef{0,0,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,1,-1},
+                    "eliminare il raccordo fra due tratti conserva entrambi gli attacchi come riferimenti diretti");
+            compare(first, {disconnected}, current(view), view.sketches_, "primo attacco disconnesso conserva punto e tangente");
+            compare(last, {disconnected}, current(view, 1), view.sketches_, "secondo attacco disconnesso conserva punto e tangente");
+            view.undo();
+            require(current(view).source.element.kind == -1 && current(view, 1).source.element.kind == -1,
+                    "Annulla ripristina gli attacchi allo schizzo intero");
+            view.redo();
+            compare(last, {disconnected}, current(view, 1), view.sketches_, "Ripeti ripristina l'attacco diretto");
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty() && decodeDocument(bytes, restored).isEmpty(),
+                    "salvataggio e riapertura del ponte su due tratti disconnessi");
+            auto &loaded = restored.extrusions.front();
+            const auto &ends = *loaded.spatialSketch.entities.front().bridge;
+            compare(first, {disconnected}, ends[0], restored.sketches, "il primo attacco diretto si conserva nel .prt");
+            compare(last, {disconnected}, ends[1], restored.sketches, "il secondo attacco diretto si conserva nel .prt");
+        }
+        {
+            SketchObject mixed = chain;
+            mixed.segments.resize(2);
+            CurveObject polyline;
+            polyline.tool = DrawingTool::Nurbs;
+            polyline.degree = 1;
+            polyline.controlPoints = {{4,4},{7,4},{7,7}};
+            polyline.knots = {0,0,1,2,2};
+            recalculateCurve(polyline);
+            mixed.curves = {polyline};
+            auto atKnot = anchor(2, .5);
+            atKnot.curvature = false;
+            CadViewport view;
+            fixture(view, mixed, atKnot, anchor(1, .5));
+            view.activeSketch_ = 0;
+            view.sketchSelections_ = {{0, 1}};
+            view.deleteSketchElements();
+            require(current(view).source.element == ConstraintRef{1,0,-1} && current(view).piece == 1,
+                    "la polilinea disconnessa mantiene la campata uscente del nodo");
+            compare(atKnot, {mixed}, current(view), view.sketches_, "il lato della tangente al nodo rimane lo stesso");
+            require(current(view, 1).source.element == ConstraintRef{0,-1,-1}, "l'attacco al tratto eliminato resta mancante");
+        }
+        {
+            SketchObject mixed = chain;
+            mixed.segments.resize(2);
+            CurveObject spline;
+            spline.tool = DrawingTool::Nurbs;
+            spline.degree = 2;
+            spline.controlPoints = {{8,4},{7,4},{6,4},{5,6},{4,4}};
+            spline.knots = {0,0,0,1,1,2,2,2};
+            recalculateCurve(spline);
+            mixed.curves = {spline};
+            const auto oneSided = anchor(2, .5);
+            auto pointOnly = oneSided;
+            pointOnly.tangent = pointOnly.curvature = false;
+            const auto ordered = spatialBridgeSketchPath(mixed);
+            require(ordered.sources.size() == 3 && ordered.sources.back().reversed,
+                    "la spline è percorsa in senso opposto al parametro nativo");
+            CadViewport view;
+            fixture(view, mixed, oneSided, pointOnly);
+            view.activeSketch_ = 0;
+            view.sketchSelections_ = {{0, 1}};
+            view.deleteSketchElements();
+            require(current(view).source.element == ConstraintRef{1,-1,-1},
+                    "un attacco diretto indistinguibile dal lato opposto non sostituisce la derivata richiesta");
+            require(current(view, 1).source.element == ConstraintRef{1,0,-1} &&
+                    distance(jet(pointOnly, {mixed})[0], jet(current(view, 1), view.sketches_)[0]) < 1e-8,
+                    "sullo stesso nodo il solo punto resta associativo");
+        }
         {
             CadViewport view;
             fixture(view, chain, anchor(0, .5), fixedEnd());

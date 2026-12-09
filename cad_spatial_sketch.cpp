@@ -91,7 +91,8 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
     }
     const auto &oldSource = before.sources[end.piece];
     const auto &oldPiece = before.pieces[end.piece];
-    const bool nativeLeft = (bridgeParameter(oldPiece.range, end.position) == oldPiece.range.hi) != oldSource.reversed;
+    const double oldParameter = bridgeParameter(oldPiece.range, end.position);
+    const bool nativeLeft = (oldParameter == oldPiece.range.hi) != oldSource.reversed;
     auto local = nativeBridgeEnd(end, oldPiece, oldSource);
     auto &entity = local.source.element;
     const bool edited = points.remapBridgeEnd(local, nativeLeft);
@@ -99,7 +100,7 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
         const auto &map = entity.kind == 0 ? segmentMap : curveMap;
         if (!map.isEmpty()) entity.element = map.value(entity.element, -1);
     }
-    std::optional<SpatialBridgeEnd> direct;
+    bool useDirect = false;
     if (entity.element >= 0) {
         for (std::size_t i = 0; i < after.sources.size(); ++i) {
             const auto &source = after.sources[i];
@@ -121,12 +122,8 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
             const bool newLeft = (t == piece.range.hi) != source.reversed;
             if (end.tangent && newLeft != localLeft && t > source.range.lo && t < source.range.hi &&
                 bridgeSideMatters(piece, t, end.curvature)) {
-                if (localLeft == (local.position == 1.)) {
-                    // Nel percorso misto la polilinea è un tratto solo.
-                    // Il riferimento diretto può ancora valutarne la campata.
-                    local.reverse = end.reverse != oldSource.reversed;
-                    direct = local;
-                }
+                // Il riferimento diretto può ancora valutarne la campata.
+                useDirect |= localLeft == (local.position == 1.);
                 continue;
             }
             end.piece = int(i);
@@ -137,8 +134,19 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
             return;
         }
     }
-    if (direct) end = *direct;
-    else end.source.element = {entity.kind, -1, -1}; // Mai riutilizzare l’indice di un tratto rimosso.
+    if (after.pieces.empty() && entity.element >= 0) {
+        // Lo schizzo può smettere di essere una catena unica mentre il tratto
+        // sopravvive. La mappa identifica ancora la sua campata nativa.
+        const bool differentSide = end.tangent && nativeLeft && local.position > 0. && local.position < 1.
+            && bridgeSideMatters(oldPiece, oldParameter, end.curvature);
+        useDirect = !differentSide;
+    }
+    if (useDirect) {
+        local.reverse = end.reverse != oldSource.reversed;
+        end = local;
+    } else {
+        end.source.element = {entity.kind, -1, -1}; // Tratto rimosso o lato non più rappresentabile.
+    }
 }
 
 bool spatialBridgeUsesCurve(const SpatialBridgeEnd &end) {
