@@ -90,6 +90,46 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
     if (!path.isEmpty()) {
         require(loadDocumentFile(path, document).isEmpty(), "lettura copia documento reale");
     } else {
+        for (const bool automatic : {true, false}) {
+            SketchObject sheetSketch;
+            sheetSketch.segments = {{{0., -2.}, {0., -1.}}};
+            sheetSketch.constructionSegments = {0};
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            spline.controlPoints = {{0., 0.}, {2., 1.}, {3., 3.}, {4., 5.}};
+            sheetSketch.curves = {spline};
+            ExtrusionObject base;
+            base.feature = BodyFeature::Primitive;
+            base.primitive.size[0] = base.primitive.size[1] = base.primitive.size[2] = 8.;
+            DocumentState fixture;
+            fixture.sketches = {sheetSketch};
+            fixture.extrusions = {base};
+            CadViewport sheetView;
+            sheetView.loadDocument(fixture);
+            ExtrusionObject revolution;
+            revolution.feature = BodyFeature::Revolution;
+            revolution.sketchIndex = 0;
+            revolution.revolveAxis = 0;
+            revolution.revolveAngle = 360.;
+            revolution.mergeOperation = automatic ? 1 : 2;
+            revolution.mergeAuto = automatic;
+            if (!automatic) revolution.mergeBodies = {0};
+            sheetView.requestPreview(sheetView.withMergeCandidates(revolution, 1));
+            settle(sheetView);
+            require(sheetView.preview_.geometry && sheetView.preview_.geometry->isSheet()
+                        && sheetView.preview_.geometry->vertices().size() == 1
+                        && !sheetView.preview_.display.vertices.isEmpty()
+                        && !sheetView.preview_.display.constructionCurves.isEmpty(),
+                    "rivoluzione di spline aperta con un vertice: mesh completa e griglia U/V");
+            require(sheetView.preview_.replaced.isEmpty() && sheetView.isBodyVisibleInScene(0),
+                    "l'anteprima della lamina conserva il solido");
+            require(sheetView.createBody(revolution).isEmpty(), "conferma della rivoluzione aperta");
+            const auto &created = sheetView.extrusions_.last();
+            require(created.forgeBody && created.forgeBody->isSheet()
+                        && created.mergeOperation == 0 && created.mergeBodies.isEmpty()
+                        && sheetView.isBodyVisibleInScene(0),
+                    "la rivoluzione aperta resta un corpo autonomo");
+        }
         SketchObject sketch; sketch.name = "Profilo";
         sketch.segments = {{{2,0},{4,0}},{{4,0},{4,2}},{{4,2},{2,2}},{{2,2},{2,0}}};
         document.sketches = {sketch}; auto xz = sketch; xz.plane = 1; document.sketches.append(xz);

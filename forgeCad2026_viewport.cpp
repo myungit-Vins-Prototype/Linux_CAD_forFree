@@ -508,7 +508,6 @@ void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::funct
         featureHandleBox_->setKeyboardTracking(false);
         featureHandleBox_->setFixedWidth(150);
         featureHandleBox_->setStyleSheet(QStringLiteral("QDoubleSpinBox { background: #202b38; color: #ffcf86; border: 1px solid #eea048; border-radius: 4px; padding: 4px; }"));
-        featureHandleBox_->setToolTip(QStringLiteral("Quota con segno: un valore negativo inverte il verso. Invio applica il valore all'anteprima."));
         featureHandleBox_->onReturn = [this] { commitFeatureHandleValue(); };
         QObject::connect(featureHandleBox_, &QDoubleSpinBox::editingFinished, this, [this] { commitFeatureHandleValue(); });
         QObject::connect(featureHandleBox_, &QDoubleSpinBox::valueChanged, this, [this](double) {
@@ -517,10 +516,17 @@ void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::funct
     }
     const bool angular = definition.feature == BodyFeature::Revolution;
     const QSignalBlocker blocker(featureHandleBox_);
-    featureHandleBox_->setRange(angular ? -360.0 : -100000.0, angular ? 360.0 : 100000.0);
+    featureHandleBox_->setRange(angular ? -360.0 : 0.0, angular ? 360.0 : 100000.0);
+    featureHandleBox_->setAbsoluteInput(!angular);
     featureHandleBox_->setLengthMeasurement(!angular);
     if (angular) featureHandleBox_->setSuffix(QStringLiteral(" °"));
-    if (!featureHandleBox_->hasFocus()) featureHandleBox_->setValue(featureHandleValue());
+    featureHandleBox_->setToolTip(angular
+        ? QStringLiteral("Quota con segno: un valore negativo inverte il verso. Invio applica il valore all'anteprima.")
+        : QStringLiteral("Distanza assoluta. Per cambiare verso usa Inverti il verso nel pannello."));
+    if (!featureHandleBox_->hasFocus()) {
+        const double value = featureHandleValue();
+        featureHandleBox_->setValue(angular ? value : std::abs(value));
+    }
     update();
 }
 
@@ -531,8 +537,11 @@ double CadViewport::featureHandleValue() const {
 
 void CadViewport::commitFeatureHandleValue() {
     if (!featureHandleChanged_ || !featureHandleBox_) return;
-    const double value = featureHandleBox_->value();
-    if (std::abs(value - featureHandleValue()) < 1e-10) return;
+    const double previous = featureHandleValue();
+    const double input = featureHandleBox_->value();
+    const double value = featureHandleDefinition_.feature == BodyFeature::Extrusion
+        ? std::copysign(input, previous) : input;
+    if (std::abs(value - previous) < 1e-10) return;
     const auto changed = featureHandleChanged_;
     changed(value);
 }
@@ -639,7 +648,8 @@ void CadViewport::dragFeatureHandle(const QPointF &position) {
         const double movement = squared > 144.0 ? QPointF::dotProduct(delta, screen) * length / squared
                                                : -delta.y() * camera_.zoom_ / qMax(1, height());
         value += movement * (featureHandleDefinition_.extrudeSides == 1 ? 2 : 1);
-        value = qBound(-100000.0, value, 100000.0);
+        const double sign = std::copysign(1.0, featureHandleValue());
+        value = sign * qBound(0.0, sign * value, 100000.0);
     }
     featureHandleLastMouse_ = position;
     featureHandleDragValue_ = value;

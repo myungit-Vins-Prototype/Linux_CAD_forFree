@@ -521,6 +521,7 @@ struct DrawingSheetEditor::Impl{
     bool readOnly=false;
     QAction *quoteAction=nullptr;
     QComboBox *quoteType=nullptr;
+    bool quoteFromCenter=false;
     struct SnapPick{QUuid view;std::size_t index=0;DrawingPointRole role=DrawingPointRole::Curve;double parameter=std::numeric_limits<double>::quiet_NaN();QPointF paper;double gap=0;QUuid axisId{};std::optional<DrawingAttachment> extremum{};};
     std::vector<SnapPick> notable,snapChoices;
     std::map<QUuid,std::vector<QPainterPath>> paintedPaths;
@@ -1425,6 +1426,8 @@ struct DrawingSheetEditor::Impl{
         if(dimension.measure==DrawingMeasure::HorizontalDistance)return {1,0};
         if(dimension.measure==DrawingMeasure::VerticalDistance)return {0,-1};
         if(dimension.measure==DrawingMeasure::SectionLength)return anchor-a;
+        if(QLineF(a,b).length()<1e-8&&norm(result.firstDirection)>0)
+            return {result.firstDirection.x(),-result.firstDirection.y()};
         return b-a;
     }
     QPointF centerDimensionText(const DrawingDimension &dimension,const DrawingDimensionResult &result,QPointF anchor,bool force)const{
@@ -1774,8 +1777,35 @@ struct DrawingSheetEditor::Impl{
         const auto measure=kind==DrawingDimensionSeries::ChainHorizontal?DrawingMeasure::HorizontalDistance:kind==DrawingDimensionSeries::ChainVertical?DrawingMeasure::VerticalDistance:kind==DrawingDimensionSeries::OrdinateX?DrawingMeasure::OrdinateX:DrawingMeasure::OrdinateY;
         {const QSignalBlocker block(quoteType);quoteType->setCurrentIndex(quoteType->findData(int(measure)));}quoteType->setEnabled(false);quoteOverlay();view->setFocus();
     }
-    DrawingDimension quoted(QPointF cursor)const{return drawingDimensionBetween(*viewFor(quoteView),model.snapshot,curves.at(quoteView),quoteReferences,
-        DrawingMeasure(quoteType->currentData().toInt()<0?int(DrawingMeasure::Distance):quoteType->currentData().toInt()),localPaper(quoteView,cursor),quoteType->currentData().toInt()<0,resolverFor(quoteView));}
+    DrawingDimension quoted(QPointF cursor)const{
+        const int selection=quoteType->currentData().toInt();
+        const auto measure=selection==-3||selection==-6?DrawingMeasure::HorizontalDistance:
+            selection==-4||selection==-7?DrawingMeasure::VerticalDistance:
+            selection<0?DrawingMeasure::Distance:DrawingMeasure(selection);
+        using C=DrawingCircularDistanceMode;
+        const auto mode=selection<=-5?C::Minimum:selection<=-2?C::Maximum:quoteFromCenter?C::Center:C::Standard;
+        return drawingDimensionBetween(*viewFor(quoteView),model.snapshot,curves.at(quoteView),quoteReferences,
+            measure,localPaper(quoteView,cursor),selection==-1,resolverFor(quoteView),mode);
+    }
+    bool cycleCircularQuote(){
+        if(dimensionRepair||pendingNote||axisInput>=0||seriesMode>=0)return false;
+        using M=DrawingMeasure;
+        const int selection=quoteType->currentData().toInt();
+        M measure=M::Distance;
+        if(selection==-1&&quoteReferences.size()==2){
+            try{measure=quoted(quoteCursor).measure;}catch(const std::exception &){}
+        }else if(selection>=0)measure=M(selection);
+        else if(selection==-3||selection==-6)measure=M::HorizontalDistance;
+        else if(selection==-4||selection==-7)measure=M::VerticalDistance;
+        if(measure!=M::Distance&&measure!=M::HorizontalDistance&&measure!=M::VerticalDistance)return false;
+        const int orientation=measure==M::HorizontalDistance?1:measure==M::VerticalDistance?2:0;
+        const int next=selection<=-5?int(measure):selection<=-2?-5-orientation:-2-orientation;
+        const QSignalBlocker block(quoteType);
+        quoteFromCenter=selection<=-5;
+        quoteType->setCurrentIndex(quoteType->findData(next));
+        quoteOverlay();
+        return true;
+    }
     void repairSelectedDimension(int reference=-1){
         const auto selected=scene->selectedItems();
         if(selected.size()!=1||selected[0]->data(kindRole).toString()!=QLatin1String("dimension")){
@@ -1880,6 +1910,11 @@ struct DrawingSheetEditor::Impl{
             if(value.status==DrawingDimensionStatus::Ready){auto *text=scene->addSimpleText(drawingDimensionText(dimension,value.value));fontFor(text,state.style,state.style.dimensionHeight);text->setBrush(QColor("#1469c0"));text->setZValue(30);const auto rendered=dimensionPresentation(dimension,value);const auto center=alignedQuotePosition(text,quoteCursor,dimension,rendered);text->setData(6,center);text->setData(kindRole,"dimensionPreview");overlay.push_back(text);auto *mask=scene->addPath(drawingDimensionTextMask(text),QPen(Qt::NoPen),Qt::NoBrush);mask->setZValue(25);mask->setData(kindRole,"dimensionTextBackgroundPreview");mask->setAcceptedMouseButtons(Qt::NoButton);overlay.push_back(mask);paintAttached(dimension,rendered,center,true,nullptr,drawingDimensionTextMask(text));}
             else if(textAlignment&&textAlignment->preview)finishTextAlignment();
         }catch(const std::exception &){if(textAlignment&&textAlignment->preview)finishTextAlignment();if(snapChoices.empty())hint=QStringLiteral("Seleziona un secondo riferimento compatibile; Esc cancella la scelta.");}
+        const int mode=quoteType->currentData().toInt();
+        if(mode<=-2||quoteFromCenter){
+            const auto label=quoteFromCenter?QStringLiteral("Distanza dal centro"):quoteType->currentText();
+            hint=label+QStringLiteral(" · M cambia modalità · ")+hint;
+        }
         say(hint);
     }
     bool quotePointer(QPointF cursor,Qt::KeyboardModifiers modifiers,bool click){
@@ -1904,9 +1939,11 @@ struct DrawingSheetEditor::Impl{
         // cosi' un candidato ambiguo non copre gli altri riferimenti nello stesso punto.
         const auto discardUnresolved=[&]{
             snapChoices.erase(std::remove_if(snapChoices.begin(),snapChoices.end(),[&](const auto &pick){
-                if(!pick.axisId.isNull())return false;
+                const auto role=dimensionRepair&&drawingCircularExtremum(dimensionRepair->curveRole())?
+                    dimensionRepair->curveRole():pick.role;
+                if(!pick.axisId.isNull())return drawingCircularExtremum(role);
                 try{const auto &definition=*viewFor(pick.view);const auto &pieces=curves.at(pick.view);
-                    const auto ref=attachmentForPick(pick,pick.role);
+                    const auto ref=attachmentForPick(pick,role);
                     return resolveDrawingAttachment(definition,model.snapshot,pieces,ref,resolverFor(pick.view)).status!=DrawingDimensionStatus::Ready;
                 }catch(const std::exception &){return true;}
             }),snapChoices.end());
@@ -1945,8 +1982,10 @@ struct DrawingSheetEditor::Impl{
                 if(dimensionRepair->complete()){finishDimensionRepair();return true;}
                 if(snapChoices.empty()){say(QStringLiteral("Avvicina il puntatore a un aggancio della vista della quota."));return true;}
                 const auto &pick=snapChoices[snapCycle%snapChoices.size()];
-                const auto role=dimensionRepair->requiresCurve()?DrawingPointRole::Curve:pick.role;
-                chooseRepairReference(attachmentForPick(pick,role));return true;
+                const auto role=dimensionRepair->requiresCurve()?dimensionRepair->curveRole():pick.role;
+                try{chooseRepairReference(attachmentForPick(pick,role));}
+                catch(const std::exception &e){say(QString::fromUtf8(e.what()));}
+                return true;
             }
             quoteOverlay();return true;
         }
@@ -1984,7 +2023,9 @@ struct DrawingSheetEditor::Impl{
                     if(resolved.status!=DrawingDimensionStatus::Ready){say(resolved.message);return true;}
                     if((axisInput==int(DrawingAxisKind::ThroughPoints)&&!resolved.isPoint)||(axisInput==int(DrawingAxisKind::BetweenLines)&&!resolved.isLine)){say(QStringLiteral("Scegli i riferimenti richiesti dall'asse: punti con snap oppure rette parallele."));return true;}}
                 if(!quoteReferences.empty()){const auto a=resolveDrawingAttachment(*viewFor(pick.view),model.snapshot,curves.at(pick.view),quoteReferences[0],resolverFor(pick.view)),b=resolveDrawingAttachment(*viewFor(pick.view),model.snapshot,curves.at(pick.view),ref,resolverFor(pick.view));
-                    if(a.isPoint&&b.isPoint&&distance(a.point,b.point)<=viewFor(pick.view)->tolerance){say(QStringLiteral("Seleziona due punti distinti."));return true;}}
+                    const bool circular=(quoteType->currentData().toInt()<=-2||quoteFromCenter)
+                        &&(a.isCircle||b.isCircle);
+                    if(!circular&&a.isPoint&&b.isPoint&&distance(a.point,b.point)<=viewFor(pick.view)->tolerance){say(QStringLiteral("Seleziona due punti distinti."));return true;}}
                 quoteView=pick.view;quoteReferences.push_back(std::move(ref));snapChoices.clear();snapCycle=0;
             }catch(const std::exception &e){say(QString::fromUtf8(e.what()));return true;}
         }
@@ -1992,6 +2033,7 @@ struct DrawingSheetEditor::Impl{
     }
     bool quoteKey(int key){
         if(!quoteAction||!quoteAction->isChecked())return false;
+        if(key==Qt::Key_M&&cycleCircularQuote())return true;
         if(key==Qt::Key_Tab&&!snapChoices.empty()){++snapCycle;quoteOverlay();return true;}
         if(dimensionRepair){
             if(key==Qt::Key_Escape){quoteAction->setChecked(false);say(QStringLiteral("Ricollegamento annullato."));return true;}
@@ -2976,8 +3018,14 @@ DrawingSheetEditor::DrawingSheetEditor(DrawingSheet sheet,DrawingEditorModel mod
     action(QStringLiteral("Rugosità superficiale…"),"drawingAddSurfaceTextureAction",[this]{impl_->technicalAnnotationDialog(DrawingTechnicalKind::SurfaceTexture);})->setIcon(commandIcon("drawingSurfaceTexture"));
     action(QStringLiteral("Proprieta' annotazione…"),"drawingEditAnnotationAction",[this]{impl_->annotationDialog(impl_->selectedNote());});
     impl_->quoteAction=action(QStringLiteral("Quota intelligente"),"drawingSmartDimensionAction",[]{});impl_->quoteAction->setCheckable(true);
-    impl_->quoteType=new QComboBox(toolbar);impl_->quoteType->setObjectName("drawingDimensionType");impl_->quoteType->setToolTip(QStringLiteral("Tipo della quota interattiva"));
+    impl_->quoteType=new QComboBox(toolbar);impl_->quoteType->setObjectName("drawingDimensionType");impl_->quoteType->setToolTip(QStringLiteral("Distanza massima o minima da un cerchio o arco. Premi M sulla tavola per passare tra centro, massimo e minimo."));
     impl_->quoteType->addItem(QStringLiteral("Automatica"),-1);
+    impl_->quoteType->addItem(QStringLiteral("Distanza massima"),-2);
+    impl_->quoteType->addItem(QStringLiteral("Massima orizzontale"),-3);
+    impl_->quoteType->addItem(QStringLiteral("Massima verticale"),-4);
+    impl_->quoteType->addItem(QStringLiteral("Distanza minima"),-5);
+    impl_->quoteType->addItem(QStringLiteral("Minima orizzontale"),-6);
+    impl_->quoteType->addItem(QStringLiteral("Minima verticale"),-7);
     for(auto measure:{DrawingMeasure::Distance,DrawingMeasure::HorizontalDistance,DrawingMeasure::VerticalDistance,DrawingMeasure::Radius,DrawingMeasure::Diameter,DrawingMeasure::Angle,DrawingMeasure::AxisRadius,DrawingMeasure::AxisDiameter,DrawingMeasure::SectionLength,DrawingMeasure::ProfileRadius,DrawingMeasure::OrdinateX,DrawingMeasure::OrdinateY})impl_->quoteType->addItem(drawingDimensionName(measure),int(measure));
     auto *quoteTypeAction=toolbar->addWidget(impl_->quoteType);quoteTypeAction->setObjectName("drawingDimensionTypeControl");quoteTypeAction->setText(QStringLiteral("Tipo quota automatica"));quoteTypeAction->setProperty("toolbarRequired",true);
     for(const auto &entry:std::vector<std::tuple<const char *,QString,DrawingDimensionSeries>>{
@@ -3009,8 +3057,9 @@ DrawingSheetEditor::DrawingSheetEditor(DrawingSheet sheet,DrawingEditorModel mod
     impl_->view->pointer=[this](QPointF point,Qt::KeyboardModifiers modifiers,bool click){try{if(impl_->localSectionTool&&impl_->localSectionTool->active())return impl_->localSectionTool->pointer(point,click,modifiers);if(impl_->centerInput>=0)return impl_->centerPointer(point,click);if(impl_->numberingPanel)return impl_->numberingPointer(point,click);return impl_->detail?impl_->detailPointer(point,click):impl_->cut?impl_->cutPointer(point,modifiers,click):impl_->placement?impl_->placementPointer(point,click):impl_->quotePointer(point,modifiers,click);}catch(const std::exception &e){impl_->say(QString::fromUtf8(e.what()));return true;}};
     impl_->view->drag=[this](QPointF p,Qt::KeyboardModifiers m,int phase){try{if(impl_->numberingPanel)return true;return impl_->dimensionDragPointer(p,phase)||impl_->cutDragPointer(p,m,phase)||impl_->axisDragPointer(p,phase)||impl_->viewDragPointer(p,m,phase);}catch(const std::exception &e){impl_->cancelViewDrag();impl_->say(QString::fromUtf8(e.what()));return true;}};
     impl_->view->key=[this](int key){if(impl_->localSectionTool&&impl_->localSectionTool->active())return impl_->localSectionTool->key(key);if(impl_->centerInput>=0)return impl_->centerKey(key);if(impl_->numberingPanel){if(key==Qt::Key_Escape)impl_->cancelNumbering();return true;}if((impl_->textAlignment&&!impl_->textAlignment->preview)||impl_->viewDrag||impl_->axisDrag||impl_->cutDrag||impl_->dimensionDrag){if(key==Qt::Key_Escape){impl_->cancelViewDrag();return true;}return false;}return impl_->detail?impl_->detailKey(key):impl_->cut?impl_->cutKey(key):impl_->placement?impl_->placementKey(key):impl_->quoteKey(key);};
-    connect(impl_->quoteAction,&QAction::toggled,this,[this](bool checked){impl_->axisInput=-1;impl_->editingAxis=QUuid{};impl_->quoteType->setEnabled(!impl_->readOnly);if(checked){impl_->cancelLocalInput();impl_->cancelViewDrag();impl_->cancelPlacement();}impl_->resetQuote();if(checked&&drawingOrdinate(DrawingMeasure(impl_->quoteType->currentData().toInt()))){impl_->seriesMode=int(impl_->quoteType->currentData().toInt()==int(DrawingMeasure::OrdinateX)?DrawingDimensionSeries::OrdinateX:DrawingDimensionSeries::OrdinateY);impl_->quoteType->setEnabled(false);}impl_->view->setCursor(checked?Qt::CrossCursor:Qt::ArrowCursor);impl_->refreshNotable();if(checked)impl_->quoteOverlay();});
+    connect(impl_->quoteAction,&QAction::toggled,this,[this](bool checked){impl_->quoteFromCenter=false;impl_->axisInput=-1;impl_->editingAxis=QUuid{};impl_->quoteType->setEnabled(!impl_->readOnly);if(checked){impl_->cancelLocalInput();impl_->cancelViewDrag();impl_->cancelPlacement();}impl_->resetQuote();if(checked&&drawingOrdinate(DrawingMeasure(impl_->quoteType->currentData().toInt()))){impl_->seriesMode=int(impl_->quoteType->currentData().toInt()==int(DrawingMeasure::OrdinateX)?DrawingDimensionSeries::OrdinateX:DrawingDimensionSeries::OrdinateY);impl_->quoteType->setEnabled(false);}impl_->view->setCursor(checked?Qt::CrossCursor:Qt::ArrowCursor);impl_->refreshNotable();if(checked){impl_->view->setFocus(Qt::ShortcutFocusReason);impl_->quoteOverlay();}});
     connect(impl_->quoteType,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
+        impl_->quoteFromCenter=false;
         if(impl_->textAlignment&&impl_->textAlignment->preview)impl_->finishTextAlignment();
         const auto measure=DrawingMeasure(impl_->quoteType->currentData().toInt());
         if(drawingOrdinate(measure)){impl_->beginSeries(measure==DrawingMeasure::OrdinateX?DrawingDimensionSeries::OrdinateX:DrawingDimensionSeries::OrdinateY);return;}

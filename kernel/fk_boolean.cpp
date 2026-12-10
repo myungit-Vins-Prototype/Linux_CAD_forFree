@@ -311,6 +311,7 @@ public:
     std::vector<BodySectionCurve> section(bool preserveFacePairs = false);
     // Divisione della lamina (body 0) lungo le curve in cui la attraversa il body 1: un body per regione connessa.
     std::vector<Body> split(std::vector<BodyHistory> *histories);
+    Body partition(BodyHistory *history);
     // Divisione delle facce del body 0 lungo curve date (il body 1 e' vuoto)
     // e scelta dei pezzi da togliere.
     Body imprint(const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove, int *removed,
@@ -368,7 +369,9 @@ private:
     // Estremi quasi coincidenti degli archi resi un vertice tollerante.
     void snapNearEnds();
     // Passo 5: cucitura dei pezzi tenuti ("da girare" se il secondo e' vero).
-    Body assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult, BodyHistory *history = nullptr, int operands = 2);
+    std::vector<SubFace> sheetPieces();
+    Body assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult, BodyHistory *history = nullptr,
+                  int operands = 2, bool declareCutEdges = false);
     void pairArcs(FaceId fa, FaceId fb, PairResult &out, bool includeTangents = false) const;
     bool coincident(const Surface &a, const Surface &b) const;
     void coincidentArcs(FaceId fa, FaceId fb, PairResult &out, bool partial = false) const;
@@ -2784,9 +2787,7 @@ Body BooleanBuilder::clipFace(bool positive, BodyHistory *history) {
     return assemble(kept,false,history);
 }
 
-std::vector<Body> BooleanBuilder::split(std::vector<BodyHistory> *histories) {
-    recordHistory_=histories!=nullptr;
-    if (!bodies_[0].isSheet()) throw std::domain_error("splitSheet: si dividono solo le lamine");
+std::vector<SubFace> BooleanBuilder::sheetPieces() {
     std::map<int, std::vector<Piece>> cuts[2];
     computeCuts(cuts);
     struct FaceResult {
@@ -2812,6 +2813,13 @@ std::vector<Body> BooleanBuilder::split(std::vector<BodyHistory> *histories) {
         if (job.error) std::rethrow_exception(job.error);
         pieces.insert(pieces.end(), std::make_move_iterator(job.pieces.begin()), std::make_move_iterator(job.pieces.end()));
     }
+    return pieces;
+}
+
+std::vector<Body> BooleanBuilder::split(std::vector<BodyHistory> *histories) {
+    recordHistory_ = histories != nullptr;
+    if (!bodies_[0].isSheet()) throw std::domain_error("splitSheet: si dividono solo le lamine");
+    const auto pieces = sheetPieces();
     // Regioni: pezzi che si toccano lungo un tratto di bordo che non e' un taglio.
     std::vector<int> group(pieces.size());
     for (std::size_t i = 0; i < group.size(); ++i) group[i] = int(i);
@@ -2845,6 +2853,21 @@ std::vector<Body> BooleanBuilder::split(std::vector<BodyHistory> *histories) {
     }
     if(histories)*histories=std::move(emitted);
     return result;
+}
+
+Body BooleanBuilder::partition(BodyHistory *history) {
+    recordHistory_ = history != nullptr;
+    if (!bodies_[0].isSheet()) throw std::domain_error("Dividi superficie: il bersaglio deve essere una lamina");
+    auto pieces = sheetPieces();
+    if (pieces.size() <= bodies_[0].faces().size())
+        throw std::domain_error("Dividi superficie: il tagliente non divide alcuna faccia della lamina");
+
+    std::vector<std::pair<SubFace, bool>> kept;
+    kept.reserve(pieces.size());
+    for (SubFace &piece : pieces) kept.emplace_back(std::move(piece), false);
+    // Le facce risultanti condividono il taglio anche sullo stesso supporto.
+    unify_ = false;
+    return assemble(kept, true, history, 2, true);
 }
 
 Body BooleanBuilder::imprint(const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove, int *removed,
@@ -2916,7 +2939,7 @@ Body BooleanBuilder::imprint(const std::vector<ImprintCurve> &curves, const std:
     return assemble(kept, bodies_[0].isSheet() || count > 0, history, 1);
 }
 
-Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult, BodyHistory *history, int operandCount) {
+Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult, BodyHistory *history, int operandCount, bool declareCutEdges) {
     std::vector<Vec3> vertices;
     std::vector<double> vertexTolerances;
     auto vertexOf = [&](const Vec3 &p, double tolerance) {
@@ -2947,7 +2970,7 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     struct AssemblyOrigin {
         std::size_t face, loop, fin;
         HistoryLink origin;
-        bool boundary = false;
+        bool declared = false;
     };
     struct BoundaryUse {
         std::size_t face, loop, fin;
@@ -3115,6 +3138,12 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                          loop.size(),
                          {subFace.body, EntityKind::Edge, piece.source.index, HistoryRelation::Modified},
                          false});
+                if (history && declareCutEdges && piece.cut && !piece.source.valid() && piece.partner.valid()) {
+                    assemblyOrigins.push_back({faces.size(), built.loops.size(), loop.size(),
+                                               {subFace.body, EntityKind::Face, subFace.face.index, HistoryRelation::Generated}, true});
+                    assemblyOrigins.push_back({faces.size(), built.loops.size(), loop.size(),
+                                               {1 - subFace.body, EntityKind::Face, piece.partner.index, HistoryRelation::Generated}, true});
+                }
                 if (piece.boundarySource.body >= 0) {
                     boundaryUses.push_back(
                         {faces.size(), built.loops.size(), loop.size(), piece.boundarySource, piece.curve});
@@ -3204,7 +3233,7 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
         if (operandCount == 2) operands.push_back(&bodies_[1]);
         declared = makeHistory(operands, result);
         std::map<int, std::vector<HistoryLink>> mounted;
-        std::set<int> borrowed;
+        std::set<int> declaredEdges;
         for (const auto &use : assemblyOrigins) {
             const int edge = faces.at(use.face).loops.at(use.loop).at(use.fin).edge;
             auto &origins = mounted[edge];
@@ -3213,10 +3242,10 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                            link.index == use.origin.index;
                 }))
                 origins.push_back(use.origin);
-            if (use.boundary)
-                borrowed.insert(edge);
+            if (use.declared)
+                declaredEdges.insert(edge);
         }
-        for (int edge : borrowed)
+        for (int edge : declaredEdges)
             declared.declareOrigins(EntityKind::Edge, edge, mounted.at(edge));
         const auto built = result.faces();
         if (built.size() != kept.size()) throw std::logic_error("booleanOperation: mappa delle facce incoerente");
@@ -3339,6 +3368,11 @@ Body uniteDisjointBodies(const Body &a, const Body &b, const BooleanOptions &opt
 std::vector<Body> splitSheet(const Body &sheet, const Body &tool, const BooleanOptions &options, std::vector<BodyHistory> *histories) {
     if(histories)histories->clear();
     return BooleanBuilder(sheet, tool, BooleanOperation::Intersect, options).split(histories);
+}
+
+Body partitionSheet(const Body &sheet, const Body &tool, const BooleanOptions &options, BodyHistory *history) {
+    if (history) *history = BodyHistory();
+    return BooleanBuilder(sheet, tool, BooleanOperation::Intersect, options).partition(history);
 }
 
 Body imprintCurves(const Body &body, const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove,

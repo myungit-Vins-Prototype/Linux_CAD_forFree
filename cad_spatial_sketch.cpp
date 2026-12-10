@@ -149,6 +149,66 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
     }
 }
 
+void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &before,
+                                const SpatialCurve3D &after, const QVector<int> &nodeMap) {
+    if (before.bridge || after.bridge) return;
+    constexpr int missing = std::numeric_limits<int>::max();
+    const int oldCount = before.points.size(), count = after.points.size();
+    if (end.localNode >= 0) {
+        const int node = nodeMap.value(end.localNode, -1);
+        end.localNode = node >= 0 && node < count ? node : missing;
+        return;
+    }
+
+    const int oldSpans = before.closed ? oldCount : oldCount - 1;
+    const int spans = after.closed ? count : count - 1;
+    if (oldCount < 2 || count < 2 || end.piece < 0 || end.piece >= (before.spline ? 1 : oldSpans)
+        || !(end.position >= 0. && end.position <= 1.)) {
+        end.piece = missing;
+        return;
+    }
+
+    // Una spline interpolante usa un solo intervallo con i nodi a parametri interi.
+    // Le polilinee memorizzano invece l'indice della campata e la sua frazione.
+    int cell = end.piece;
+    double fraction = end.position;
+    if (before.spline) {
+        const double t = bridgeParameter({0., double(oldSpans)}, end.position);
+        cell = std::min(int(t), oldSpans - 1);
+        fraction = t - cell;
+    }
+    const int start = nodeMap.value(cell, -1);
+    const int next = nodeMap.value((cell + 1) % oldCount, -1);
+    if (start < 0 || start >= spans || next != (start + 1) % count) {
+        end.piece = missing;
+        return;
+    }
+    if (!after.spline) {
+        end.piece = start;
+        end.position = fraction;
+        return;
+    }
+    if (fraction == 1. && start + 1 < spans && end.curvature) {
+        // Al nodo interno l'intervallo globale valuta da destra. Il lato
+        // sinistro può avere una derivata seconda diversa.
+        end.piece = missing;
+        return;
+    }
+    if (before.spline && start == cell && spans == oldSpans) return;
+    const Interval range{0., double(spans)};
+    end.piece = 0;
+    end.position = bridgeFraction(range, start + fraction);
+    const double t = bridgeParameter(range, end.position);
+    // L'arrotondamento del rapporto non deve cambiare il lato del nodo.
+    if (fraction < 1. && t >= start + 1.)
+        end.position = std::nextafter(end.position, 0.);
+    else if (t < start)
+        end.position = std::nextafter(end.position, 1.);
+    const double mapped = bridgeParameter(range, end.position);
+    if (mapped < start || (fraction < 1. && mapped >= start + 1.))
+        end.piece = missing;
+}
+
 bool spatialBridgeUsesCurve(const SpatialBridgeEnd &end) {
     if (end.localCurve > 0) return end.localNode < 0;
     return end.source.kind == 4 || end.source.kind == 7 || end.source.kind == 9;
@@ -175,7 +235,7 @@ bool spatialBridgePath(const SpatialBridgeEnd &end, int owner, const QVector<Ske
             return false;
         }
         path = {{source->curve, source->curve->domain()}};
-    } else if (!geometryRefPath(end.source, owner, sketches, bodies, path, error)) {
+    } else if (!geometryRefPath(end.source, owner, sketches, bodies, path, error, GeometryRefTopology::RequireName)) {
         return false;
     }
     splitBridgePolyline(path);
@@ -212,7 +272,7 @@ bool spatialBridgeJet(const SpatialBridgeEnd &end, int owner, const QVector<Sket
             jet[0] = Vec3(p.x, p.y, p.z);
         } else {
             ResolvedRef resolved;
-            if (!resolveGeometryRef(end.source, owner, sketches, bodies, resolved, error)) return false;
+            if (!resolveGeometryRef(end.source, owner, sketches, bodies, resolved, error, GeometryRefTopology::RequireName)) return false;
             if (!resolved.hasPoint) return fail(QStringLiteral("Il riferimento del ponte non è un punto."));
             jet[0] = resolved.point;
         }
@@ -221,7 +281,7 @@ bool spatialBridgeJet(const SpatialBridgeEnd &end, int owner, const QVector<Sket
     }
     if (!isFinite(jet[0]) || !isFinite(jet[1]) || !isFinite(jet[2]))
         return fail(QStringLiteral("Il riferimento del ponte produce valori non finiti."));
-    if (end.tangent && (!(norm(jet[1]) > 0.) || !std::isfinite(norm(jet[1]))))
+    if (end.tangent && jet[1].x() == 0. && jet[1].y() == 0. && jet[1].z() == 0.)
         return fail(QStringLiteral("La tangente del riferimento è indefinita nel punto scelto."));
     return true;
 }
@@ -239,36 +299,79 @@ ForgeCurve buildSpatialBridge(const SpatialBridge &bridge, int owner, const QVec
         }
     }
     const Vec3 chord = jets[1][0] - jets[0][0];
-    const double length = norm(chord);
+    const double length = std::hypot(chord.x(), chord.y(), chord.z());
     if (!(length > linearResolution()) || !std::isfinite(length)) {
         if (error) *error = QStringLiteral("Scegli due estremi distinti per il ponte.");
         return {};
     }
-    std::vector<Vec3> poles(6);
+    std::array<Vec3, 2> handleOffsets, curvatureOffsets;
+    Vec3 origin;
     for (int i = 0; i < 2; ++i) {
         const auto &end = bridge[i];
         const auto &jet = jets[i];
-        const double scale = end.tangent ? (5. * length * end.influence) / norm(jet[1]) : 0.;
-        const Vec3 first = end.tangent ? (end.reverse ? -scale : scale) * jet[1]
-                                      : (5. * end.influence) * chord;
-        // Stessa riparametrizzazione affine per il primo e il secondo jet.
-        const Vec3 second = end.curvature ? scale * (scale * jet[2]) : Vec3();
-        const int base = i == 0 ? 0 : 5, step = i == 0 ? 1 : -1;
-        poles[base] = jet[0];
-        poles[base + step] = jet[0] + (step / 5.) * first;
-        poles[base + 2 * step] = jet[0] + (2. * step / 5.) * first + second / 20.;
+        Vec3 handle = end.influence * chord;
+        Vec3 curvatureOffset;
+        if (end.tangent) {
+            // Normalizzare la tangente dopo aver separato la scala binaria evita
+            // che il quadrato della velocità trabocchi o si arrotondi a zero.
+            const Vec3 &velocity = jet[1];
+            const double largest = std::max({std::abs(velocity.x()), std::abs(velocity.y()), std::abs(velocity.z())});
+            const int speedExponent = std::ilogb(largest);
+            Vec3 scaledVelocity;
+            for (int axis = 0; axis < 3; ++axis)
+                scaledVelocity[axis] = std::scalbn(velocity[axis], -speedExponent);
+            const double speed = norm(scaledVelocity);
+            const double handleLength = length * end.influence;
+            handle = (scaledVelocity / speed) * (end.reverse ? -handleLength : handleLength);
+            if (end.curvature) {
+                // Il contributo al secondo polo è (5/4) * (maniglia/velocità)^2 * C''.
+                // Comporre gli esponenti alla fine conserva anche le derivate subnormali.
+                int handleExponent = 0;
+                const double ratio = std::frexp(handleLength, &handleExponent) / speed;
+                for (int axis = 0; axis < 3; ++axis) {
+                    int accelerationExponent = 0;
+                    const double component = std::frexp(jet[2][axis], &accelerationExponent);
+                    curvatureOffset[axis] = std::scalbn(1.25 * ratio * ratio * component,
+                        accelerationExponent + 2 * (handleExponent - speedExponent));
+                }
+            }
+        }
+        handleOffsets[i] = i == 0 ? handle : -handle;
+        curvatureOffsets[i] = curvatureOffset;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double a = jets[0][0][axis], b = jets[1][0][axis];
+            // Con coordinate dello stesso segno entro un fattore due, b-a
+            // è esatto (Sterbenz) e (b-a)+a ripristina b anche all'ultimo ULP.
+            if (std::abs(chord[axis]) > std::min(std::abs(a), std::abs(b))) continue;
+            const double x = jet[0][axis], h = handleOffsets[i][axis], c = curvatureOffset[axis];
+            const double straight = x + 2. * h;
+            const double tip = x + h;
+            const bool falseAcceleration = end.curvature && c == 0. && straight - tip != tip - x;
+            if ((h != 0. && tip == x) || (c != 0. && straight + c == straight) || falseAcceleration)
+                origin[axis] = a;
+        }
     }
-    for (const Vec3 &pole : poles) if (!isFinite(pole)) {
+    std::vector<Vec3> poles(6);
+    for (int i = 0; i < 2; ++i) {
+        const int base = i == 0 ? 0 : 5, step = i == 0 ? 1 : -1;
+        poles[base] = jets[i][0] - origin;
+        poles[base + step] = poles[base] + handleOffsets[i];
+        poles[base + 2 * step] = poles[base] + 2. * handleOffsets[i] + curvatureOffsets[i];
+    }
+    for (const Vec3 &pole : poles) if (!isFinite(pole) || !isFinite(pole + origin)) {
         if (error) *error = QStringLiteral("Le maniglie del ponte producono poli non finiti.");
         return {};
     }
-    if (handles) *handles = {{{poles[0], poles[1]}, {poles[5], poles[4]}}};
-    return std::make_shared<BSplineCurve<3>>(5, std::vector<double>{0,0,0,0,0,0,1,1,1,1,1,1},
-                                             std::move(poles));
+    if (handles) *handles = {{{jets[0][0], jets[0][0] + handleOffsets[0]}, {jets[1][0], jets[1][0] + handleOffsets[1]}}};
+    auto spline = std::make_shared<BSplineCurve<3>>(5, std::vector<double>{0,0,0,0,0,0,1,1,1,1,1,1}, std::move(poles));
+    if (origin.x() != 0. || origin.y() != 0. || origin.z() != 0.)
+        return std::make_shared<TransformedCurve>(spline, Transform3::translation(origin));
+    return spline;
 }
 
-QVector<ForgeCurve> buildSpatialSketch(const SpatialSketchParameters &sketch, QString *error, int owner,
-    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies, SpatialBridgeSources *sources) {
+static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters &sketch, QString *error, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies, SpatialBridgeSources *sources,
+    bool skipUnresolvedBridges) {
     if (error) error->clear();
     if (sources) sources->clear();
     const auto fail = [&](const QString &message) {
@@ -285,7 +388,10 @@ QVector<ForgeCurve> buildSpatialSketch(const SpatialSketchParameters &sketch, QS
             if (entity.bridge) {
                 QString reason;
                 const auto curve = buildSpatialBridge(*entity.bridge, owner, sketches, bodies, local, &reason);
-                if (!curve) return fail(reason);
+                if (!curve) {
+                    if (skipUnresolvedBridges) continue;
+                    return fail(reason);
+                }
                 QVector<SpatialPoint> nodes;
                 for (double t : {0., 1.}) {
                     const Vec3 p = curve->point(t);
@@ -347,5 +453,19 @@ QVector<ForgeCurve> buildSpatialSketch(const SpatialSketchParameters &sketch, QS
     }
     if (sources) *sources = std::move(local);
     return curves;
+}
+
+QVector<ForgeCurve> buildSpatialSketch(const SpatialSketchParameters &sketch, QString *error, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies, SpatialBridgeSources *sources) {
+    return buildSpatialSketchImpl(sketch, error, owner, sketches, bodies, sources, false);
+}
+
+SpatialBridgeSources spatialSketchSourcesForEdit(const SpatialSketchParameters &preceding, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies) {
+    SpatialBridgeSources sources;
+    // Un ponte orfano resta escluso dal picker. Le curve indipendenti
+    // servono ancora per riparare gli agganci dello schizzo aperto.
+    buildSpatialSketchImpl(preceding, nullptr, owner, sketches, bodies, &sources, true);
+    return sources;
 }
 }

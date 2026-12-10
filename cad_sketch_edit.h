@@ -31,6 +31,7 @@ struct SketchPathFragment {
     QVector<double> knots;   // Limiti delle campate nel parametro originario.
     QVector<double> scales;  // Fattori proiettivi per campate NURBS standardizzate.
     bool separateSpans = false;
+    int sourcePart = -1;      // Lato originario se la curva sorgente è un poligono.
 };
 
 // Uno slot può sopravvivere al rifilo pur cambiando il significato dei suoi punti.
@@ -42,7 +43,11 @@ struct SketchPointRemap {
     bool sourcePolyline = false;
     bool sourcePeriodic = false;
     bool sourceEllipse = false;
+    int destinationSplineSpans = 0; // Edit dei nodi cubici: campate uniformi della spline risultante.
     QVector<double> sourceKnots;
+    // Con source vuota e pathEdited, ogni frammento identifica l'entità
+    // ridimensionata nello stesso slot. I suoi due limiti sono espressi
+    // nella frazione originaria e possono uscire da [0,1] per un prolungamento.
     QVector<SketchPathFragment> path;
 
     // Restituisce true se l'estremo era riferito al tratto modificato.

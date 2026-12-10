@@ -54,6 +54,7 @@ struct SelectedPoint {
     int kind = 0;
     int element = -1;
     int point = -1;
+    bool handleDirection = false;  // solo per Quota, il tratto della maniglia
 };
 
 enum class EditablePointKind { Control, TangentIn, TangentOut };
@@ -404,17 +405,20 @@ public:
     // il valore. Le quote tra due punti (e la lunghezza di un segmento) sono
     // orizzontali, verticali o allineate (oblique) secondo dove sta il
     // puntatore; H, V, O (obliqua) e A (automatico) fissano l'orientamento.
-    QString beginDimensionTool();
+    enum class SketchDimensionMode { Standard, Maximum, Minimum };
+    QString beginDimensionTool(SketchDimensionMode mode = SketchDimensionMode::Standard);
     // Orientamento delle quote lineari: 0 automatico (dal puntatore), 1 allineata, 2 orizzontale, 3 verticale.
     void setDimensionOrientation(int orientation);
+    void cycleDimensionMode();
 
     // Punto o entita' dello schizzo attivo per la quota sotto il puntatore:
     // prima i punti (estremi, centri, punti delle curve, origine), poi le entita'.
-    bool dimensionRefAt(const QPointF &point, ConstraintRef &ref) const;
+    bool dimensionRefAt(const QPointF &point, ConstraintRef &ref, bool *handleDirection = nullptr) const;
 
     // Quota per i riferimenti scelti con il puntatore in `cursor` (falso se non ce n'e' una).
     bool buildDimension(const QVector<ConstraintRef> &input, const QPointF &cursor, SketchConstraint &result);
     void refreshDimensionPreview(const QPointF &cursor);
+    void showDimensionGuidance();
 
     // Clic con lo strumento Quota: su un punto o un'entita' la sceglie (o la
     // toglie); nel vuoto mette la quota in anteprima e ne chiede il valore.
@@ -848,7 +852,7 @@ private:
     double spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &piece, QPointF cursor,
                                   double &distance, bool snap) const;
     bool spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, bool snap, QPointF cursor,
-                                    SpatialBridgeEnd &end, QString *error) const;
+                                    SpatialBridgeEnd &end, QString *error, double *pickDistance = nullptr) const;
     bool beginSpatialBridgeDrag(QPointF position);
     void dragSpatialBridgeHandle(QPointF position, bool finished);
     void drawSpatialBridgeControls(QPainter &painter) const;
@@ -1298,7 +1302,7 @@ private:
 
     void drawSketchCurvature(QPainter &painter);
 
-    void editFreeCurve(int curveIndex, int initialPoint = -1);
+    void editFreeCurve(int curveIndex, int initialPoint = -1, ForgeCad::SplineShapeOptions shape = {});
 
     SketchElementSelection findSketchElement(const QPointF &point) const;
 
@@ -1313,6 +1317,7 @@ private:
     bool selectPointWithControl(const QPointF &point);
 
     bool isValidSelectedPoint(const SelectedPoint &point) const;
+    bool dimensionHandleDirectionSelected(const ConstraintRef &ref) const;
 
     // Punti di una curva che si scelgono singolarmente: tutti, tranne i poli
     // interni delle curve derivate (bordi copiati, offset), che sono un'entita' unica.
@@ -1767,9 +1772,11 @@ private:
     // Strumento Quota: orientamento scelto (0 automatico, 1 allineata, 2 orizzontale,
     // 3 verticale) e quota in anteprima per le entita' scelte, che segue il puntatore.
     int dimensionOrientation_ = 0;
+    SketchDimensionMode dimensionMode_ = SketchDimensionMode::Standard;
     SketchConstraint dimensionPreview_;
     bool dimensionPreviewValid_ = false;
     ConstraintRef dimensionHover_;
+    bool dimensionHoverHandleDirection_ = false;
     // Durante estrusione e rivoluzione dallo schizzo la vista si puo' ruotare
     // (camera dello schizzo salvata, ripresa alla fine).
     bool sketchViewUnlocked_ = false;

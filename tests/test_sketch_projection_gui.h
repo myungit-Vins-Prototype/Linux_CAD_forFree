@@ -105,9 +105,13 @@ static void sketchProjection() {
             mode->setCurrentIndex(1);
 
             buttons->button(QDialogButtonBox::Ok)->click();
+            auto *applyMessage = dialog->findChild<QPlainTextEdit *>(QStringLiteral("functionApplyError"));
+            const QString shown = applyMessage ? applyMessage->toPlainText() : QString();
+            const bool errorShown = applyMessage && applyMessage->isVisibleTo(dialog)
+                && shown.section(QLatin1Char('\n'), 0, 0) == applyError;
             mode->setCurrentIndex(0);
             mode->setCurrentIndex(1);
-            errorPreserved=status && status->toPlainText()==applyError;
+            errorPreserved = errorShown && applyMessage->isVisibleTo(dialog) && applyMessage->toPlainText() == shown;
             buttons->button(QDialogButtonBox::Ok)->click();
         }
     });

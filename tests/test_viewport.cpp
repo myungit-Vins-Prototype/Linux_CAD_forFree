@@ -470,6 +470,164 @@ public:
                 "due estremi ancorati alla proiezione impediscono l'omotetia senza alterare geometria o quota");
     }
 
+    static void splineHandleDimension() {
+        using namespace ForgeCad;
+        using T = ConstraintType;
+        CadViewport view;
+        view.resize(1000, 700);
+        SketchObject sketch;
+        CurveObject spline;
+        spline.tool = DrawingTool::Spline;
+        spline.controlPoints = {{0, 0}, {10, 0}, {10, 10}, {0, 0}};
+        spline.tangentHandles = {{{-4, -2}, {4, 2}}, {{7, -2}, {13, 2}},
+                                 {{13, 7}, {7, 13}}, {{2, 4}, {-2, -4}}};
+        spline.tangentLinked = {false, false, false, false};
+        sketch.curves = {spline};
+        sketch.segments = {{{20, 0}, {30, 10}}, {{20, 10}, {30, 15}}};
+        view.sketches_ = {sketch};
+        view.selectSketch(0);
+        view.camera_.zoom_ = 20;
+        require(view.beginDimensionTool().isEmpty(), "attiva Quota nello schizzo con spline");
+        ConstraintRef picked;
+        const ConstraintRef handle{1, 0, handlePoint(0, 1)}, node{1, 0, 0}, other{1, 0, 1};
+        const ConstraintRef secondHandle{1, 0, handlePoint(1, 0)}, endpoint{0, 0, 0};
+        require(view.dimensionRefAt({4, 2}, picked) && picked == handle,
+                "Quota seleziona la punta della maniglia uscente al primo nodo");
+        require(!view.dimensionRefAt({-4, -2}, picked) || picked != ConstraintRef{1, 0, handlePoint(0, 0)},
+                "Quota ignora la maniglia nascosta sulla chiusura");
+
+        const auto hasRefs = [&](const SketchConstraint &dimension, const ConstraintRef &reference) {
+            return (dimension.first == handle && dimension.second == reference)
+                || (dimension.first == reference && dimension.second == handle);
+        };
+        view.dimensionToolClick({4, 2});
+        require(view.constraintSelection() == QVector<ConstraintRef>{handle} && !view.dimensionPreviewValid_,
+                "una punta selezionata attende il secondo riferimento");
+        view.setDimensionOrientation(1);
+        view.dimensionToolClick({10, 0});
+        require(view.dimensionPreviewValid_ && view.dimensionPreview_.type == T::Distance
+                    && hasRefs(view.dimensionPreview_, other),
+                "punta e nodo scelti formano la quota obliqua");
+
+        auto orientation = 0;
+        for (const auto type : {T::Distance, T::HorizontalDistance, T::VerticalDistance}) {
+            view.setDimensionOrientation(++orientation);
+            for (const auto &point : {node, other, endpoint, secondHandle}) {
+                SketchConstraint linear;
+                require(view.buildDimension({handle, point}, {5, 3}, linear)
+                            && linear.type == type && hasRefs(linear, point),
+                        "punta più punto o seconda punta: quote obliqua, orizzontale e verticale");
+            }
+            const ConstraintRef outgoing{1, 0, handlePoint(1, 1)};
+            SketchConstraint betweenTips;
+            require(view.buildDimension({secondHandle, outgoing}, {9, 3}, betweenTips)
+                        && betweenTips.type == type
+                        && ((betweenTips.first == secondHandle && betweenTips.second == outgoing)
+                            || (betweenTips.first == outgoing && betweenTips.second == secondHandle)),
+                    "punta entrante e uscente dello stesso nodo: quote obliqua, orizzontale e verticale");
+        }
+        view.setDimensionOrientation(1);
+        SketchConstraint length;
+        require(view.buildDimension({node, handle}, {5, 3}, length)
+                    && length.type == T::Distance && hasRefs(length, node),
+                "la coppia esplicita nodo e punta quota la lunghezza della maniglia");
+        length.value = 6.0;
+        require(view.solveNewSketchConstraint(length).isEmpty()
+                    && std::abs(currentMeasure(view.sketches_[0], length) - 6.0) < 1e-7,
+                "il risolutore applica la quota alla maniglia spline");
+
+        // Apri la curva: il tratto entrante del primo nodo non si sovrappone alla spline.
+        spline.controlPoints.removeLast();
+        spline.tangentHandles.removeLast();
+        spline.tangentLinked.removeLast();
+        sketch.curves = {spline};
+        sketch.segments[1] = {{20, 12}, {30, 17}};
+        sketch.segments.append({{12, 0}, {18, 0}});
+        sketch.constructionSegments.append(2);
+        view.setDrawingTool(DrawingTool::Select);
+        view.sketches_[0] = sketch;
+        require(view.beginDimensionTool().isEmpty(), "Quota ordinaria per punta e tratto della stessa maniglia");
+
+        const ConstraintRef incoming{1, 0, handlePoint(0, 0)};
+        const QPointF tip = spline.tangentHandles.front().first;
+        const QPointF stem = (tip + spline.controlPoints.front()) / 2.0;
+        bool handleDirection = true;
+        require(view.dimensionRefAt(tip, picked, &handleDirection) && picked == incoming && !handleDirection,
+                "il clic sulla punta identifica un punto");
+        require(view.dimensionRefAt(stem, picked, &handleDirection) && picked == incoming && handleDirection,
+                "il clic sul tratto identifica una direzione");
+
+        const ConstraintRef segment{0, 0, -1}, parallel{0, 1, -1}, xAxis{0, 2, -1};
+        const double tangentAngle = std::atan2(2.0, 4.0) * 180.0 / M_PI;
+        const auto clickLine = [&](const ConstraintRef &line) {
+            const auto &s = sketch.segments.at(line.element);
+            view.dimensionToolClick((s.first + s.second) / 2.0);
+        };
+        for (const auto &line : {segment, parallel, xAxis}) {
+            const double expectedDistance = line == segment ? 22.0 / std::sqrt(2.0)
+                : line == xAxis ? 2.0 : 4.0 / std::sqrt(5.0);
+            const double expectedAngle = line == segment ? 45.0 - tangentAngle
+                : line == xAxis ? tangentAngle : 0.0;
+            for (const bool lineFirst : {false, true}) {
+                view.setDrawingTool(DrawingTool::Select);
+                require(view.beginDimensionTool().isEmpty(), "riavvia Quota con selezione vuota");
+                if (lineFirst) clickLine(line);
+                view.dimensionToolClick(tip);
+                if (!lineFirst) clickLine(line);
+                require(view.dimensionPreviewValid_ && view.dimensionPreview_.type == T::Distance
+                            && view.dimensionPreview_.first == incoming && view.dimensionPreview_.second == line
+                            && std::abs(view.dimensionPreview_.value - expectedDistance) < 1e-7,
+                        "punta e retta formano la distanza perpendicolare in entrambi gli ordini");
+                QPointF first, foot;
+                require(dimensionPoints(sketch, view.dimensionPreview_, first, foot) && first == tip
+                            && std::abs(pointDistance(first, foot) - expectedDistance) < 1e-7,
+                        "la linea di quota si appoggia alla punta e al piede sulla retta");
+                view.dimensionToolClick(stem);
+                require(view.dimensionPreviewValid_ && view.dimensionPreview_.type == T::Angle
+                            && std::abs(std::abs(std::remainder(view.dimensionPreview_.value, 180.0)) - expectedAngle) < 1e-7,
+                        "ricliccare sul tratto cambia il ruolo della stessa maniglia e prepara l’angolo");
+                QPointF vertex, firstDirection, secondDirection;
+                require(angleDirections(sketch, view.dimensionPreview_, vertex, firstDirection, secondDirection)
+                            && vertex == spline.controlPoints.front(),
+                        "il vertice della quota coincide con il nodo della maniglia");
+                view.dimensionToolClick(tip);
+                require(view.dimensionPreviewValid_ && view.dimensionPreview_.type == T::Distance,
+                        "ricliccare sulla punta ripristina la distanza");
+            }
+
+            for (const bool lineFirst : {false, true}) {
+                view.setDrawingTool(DrawingTool::Select);
+                require(view.beginDimensionTool().isEmpty(), "riavvia Quota per l’angolo");
+                if (lineFirst) clickLine(line);
+                view.dimensionToolClick(stem);
+                if (!lineFirst) clickLine(line);
+                require(view.dimensionPreviewValid_ && view.dimensionPreview_.type == T::Angle
+                            && ((view.dimensionPreview_.first == incoming && view.dimensionPreview_.second == line)
+                                || (view.dimensionPreview_.first == line && view.dimensionPreview_.second == incoming))
+                            && std::abs(std::abs(std::remainder(view.dimensionPreview_.value, 180.0)) - expectedAngle) < 1e-7,
+                        "tratto e retta formano un angolo in entrambi gli ordini, anche se paralleli");
+            }
+        }
+        SketchConstraint angle = view.dimensionPreview_;
+        angle.value = std::copysign(40.0, angle.value);
+        require(view.solveNewSketchConstraint(angle).isEmpty()
+                    && std::abs(currentMeasure(view.sketches_[0], angle) - angle.value) < 1e-7,
+                "modificando i gradi del vincolo ruota la maniglia");
+
+        view.setDrawingTool(DrawingTool::Select);
+        view.sketches_[0] = sketch;
+        require(view.beginDimensionTool().isEmpty(), "Quota ordinaria per la distanza dalla punta alla retta");
+        view.dimensionToolClick(tip);
+        clickLine(segment);
+        auto distance = view.dimensionPreview_;
+        require(view.dimensionPreviewValid_ && distance.type == T::Distance,
+                "la distanza rimane una quota lineare");
+        distance.value = 12.0;
+        require(view.solveNewSketchConstraint(distance).isEmpty()
+                    && std::abs(currentMeasure(view.sketches_[0], distance) - 12.0) < 1e-7,
+                "modificando la distanza dalla retta il risolutore sposta la punta");
+    }
+
     static void constructionDimensionRegressions() {
         using namespace ForgeCad;
         const auto mouse=[](CadViewport &v,const QPointF &point,bool move=false) {
@@ -947,6 +1105,136 @@ static void solidTrims() {
         "l’annullamento ripristina lo stadio finale");
     std::cout << "PASS Taglia superficie: modi legacy e rifilo multiplo, picking, anteprima, salvataggio e Undo/Redo\n";
 
+    const auto divisionEdge = [&](const ForgeBody &body, int expectedShared) {
+        require(body && body->isSheet() && body->shells().size() == 1 && body->faces().size() == 2
+                && checkBody(*body).empty(), "divisione: una lamina valida con due facce");
+        double area = 0.0;
+        for (const auto face : body->faces()) area += faceArea(*body, face);
+        require(std::abs(area - 100.) < 1e-7, "divisione: tutta la superficie è mantenuta");
+        int shared = 0;
+        QString name;
+        for (const auto edge : body->edges()) {
+            const auto &geometry = body->edge(edge);
+            if (!geometry.forward.valid() || !geometry.backward.valid()) continue;
+            require(body->finFace(geometry.forward) != body->finFace(geometry.backward),
+                    "divisione: il bordo è condiviso da facce distinte");
+            const double middle = (geometry.range.lo + geometry.range.hi) * 0.5;
+            name = edgeReference(*body, edge, geometry.curve->point(middle)).name;
+            ++shared;
+        }
+        require(shared == expectedShared, "divisione: bordi interni condivisi senza duplicati");
+        return name;
+    };
+
+    auto withSketch = sheets;
+    SketchObject sketch;
+    sketch.name = QStringLiteral("Contorno di divisione");
+    sketch.plane = kFacePlane;
+    sketch.frame.origin[2] = 2.;
+    const QPointF a1(-2, -2), a2(2, -2), a3(2, 2), a4(-2, 2);
+    sketch.segments = {{a1, a2}, {a2, a3}, {a3, a4}, {a4, a1}};
+    withSketch.sketches = {sketch};
+    view.loadDocument(withSketch);
+    ExtrusionObject division;
+    division.feature = BodyFeature::SheetTrim;
+    division.firstBody = 0;
+    division.trimKeepAll = true;
+    division.trimPlane = 0;
+    require(!view.createSheetTrim(division, QStringLiteral("Divisione complanare")).isEmpty()
+            && view.extrusions().size() == 3 && view.isBodyVisibleInScene(0),
+            "un piano che non divide non crea uno stadio");
+    division.trimPlane = 1;
+    clientOk(view.createSheetTrim(division, QStringLiteral("Divisione con piano")));
+    divisionEdge(view.extrusions().last().forgeBody, 1);
+    view.undo();
+    division.sketchIndex = 0;
+    for (bool projected : {false, true}) {
+        division.trimProject = projected;
+        clientOk(view.createSheetTrim(division, QStringLiteral("Divisione con schizzo")));
+        divisionEdge(view.extrusions().last().forgeBody, 4);
+        require(!projected || view.extrusions().last().projectionMode == 2,
+                "la proiezione della divisione crea soltanto le nuove facce");
+        view.undo();
+    }
+
+    gui->loadDocument(sheets);
+    gui->selectObject(SceneObjectKind::Extrusion, 0, true);
+    auto *divide = window.findChild<QAction *>("splitSurfaceAction");
+    require(divide && !divide->icon().isNull(), "Dividi superficie presente con icona");
+    ForgeBody shownDivision;
+    const auto dividePanel = [&](bool editing, const std::function<void(QDialog *)> &interact) {
+        auto *driver = new QTimer(&window);
+        driver->setInterval(10);
+        QObject::connect(driver, &QTimer::timeout, &window, [&, editing, interact, driver] {
+            auto *panel = window.findChild<QDialog *>("splitSurfaceDialog");
+            if (!panel || !panel->isVisible() || !panel->findChild<QDialogButtonBox *>("functionCommitButtons")) return;
+            driver->stop();
+            driver->deleteLater();
+            QTimer::singleShot(10000, panel, &QDialog::reject);
+            try {
+                auto *tool = panel->findChild<QComboBox *>("trimTool");
+                auto *part = panel->findChild<QComboBox *>("trimPart");
+                require(tool && part && !part->isVisibleTo(panel)
+                        && !panel->findChild<QCheckBox *>("trimBoth")->isVisibleTo(panel),
+                        "Dividi mantiene le parti senza selezione delle regioni");
+                if (!editing) {
+                    const int cutter = tool->findText(resultBodyLabel(gui, 1));
+                    require(cutter >= 0, "la superficie tagliente è disponibile nel pannello");
+                    tool->setCurrentIndex(cutter);
+                }
+                QElapsedTimer wait; wait.start();
+                while (!gui->preview_.valid && gui->previewError().isEmpty() && wait.elapsed() < 5000)
+                    QApplication::processEvents(QEventLoop::AllEvents, 25);
+                require(gui->preview_.valid, qPrintable(gui->previewError()));
+                divisionEdge(gui->preview_.geometry, 1);
+                interact(panel);
+            } catch (const std::exception &error) {
+                interactionError = QString::fromUtf8(error.what());
+                panel->reject();
+            }
+        });
+        driver->start();
+    };
+    dividePanel(false, [&](QDialog *panel) {
+        shownDivision = gui->preview_.geometry;
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
+    });
+    divide->trigger();
+    clientOk(interactionError);
+    const auto divided = gui->extrusions().last();
+    require(gui->extrusions().size() == 4 && divided.trimKeepAll && divided.forgeBody == shownDivision
+            && divided.modelBodyId == gui->extrusions().front().modelBodyId
+            && !gui->isBodyVisibleInScene(0) && gui->isBodyVisibleInScene(1),
+            "Conferma riusa l'anteprima, mantiene il corpo logico e lascia visibile il tagliente");
+    const auto name = divisionEdge(divided.forgeBody, 1);
+    require(!name.isEmpty(), "nome persistente sul bordo della divisione");
+
+    QByteArray dividedBytes;
+    DocumentState dividedState;
+    clientOk(encodeDocument(gui->currentDocument(), dividedBytes, false));
+    clientOk(decodeDocument(dividedBytes, dividedState));
+    require(dividedState.extrusions.last().trimKeepAll && !dividedState.extrusions.last().forgeBody,
+            "il PRT salva la modalità parametrica senza cache");
+    QByteArray fingerprint;
+    clientOk(encodeDocumentDefinitionForDrawing(dividedState, fingerprint));
+    DocumentState drawingDefinition;
+    clientOk(decodeDocument(fingerprint, drawingDefinition));
+    require(drawingDefinition.extrusions.last().trimKeepAll, "la definizione per le tavole include la divisione");
+    CadViewport dividedReopened;
+    dividedReopened.loadDocument(dividedState);
+    require(divisionEdge(dividedReopened.extrusions().last().forgeBody, 1) == name,
+            "la rigenerazione conserva il nome del bordo di divisione");
+    gui->undo();
+    require(gui->extrusions().size() == 3 && gui->isBodyVisibleInScene(0), "Undo della divisione");
+    gui->redo();
+    require(gui->extrusions().size() == 4 && gui->extrusions().last().trimKeepAll, "Redo della divisione");
+    dividePanel(true, [](QDialog *panel) { panel->reject(); });
+    gui->editBodyCallback_(3);
+    clientOk(interactionError);
+    require(gui->extrusions().last().trimKeepAll && gui->extrusions().last().featureId == divided.featureId,
+            "la modifica riapre il pannello Dividi sulla funzione salvata");
+    std::cout << "PASS Dividi superficie: piano, superficie e schizzo, bordo comune, anteprima, PRT e Undo/Redo\n";
+
 }
 
 #include "test_advanced_fillets.h"
@@ -1393,19 +1681,28 @@ static void solidTrims() {
         const QPointF screen = v.projectWorldPoint(v.featureHandleOrigin_ + 5 * v.featureHandleAxis_) - v.projectWorldPoint(v.featureHandleOrigin_);
         press(tip);
         require(v.featureHandleDragging_, "freccia attiva durante finestra funzione");
-        // Anche una normale vista frontalmente deve poter oltrepassare lo zero.
         const QPointF delta = std::hypot(screen.x(),screen.y()) > 12 ? -2 * screen : QPointF(0, 10 * v.height()/v.camera_.zoom_);
         move(tip + delta);
         release(tip + delta);
-        require(std::abs(definition.distance + 5) < 1e-4, "estrusione attraversa il piano e inverte il verso");
+        require(definition.distance == 0.0 && !std::signbit(definition.distance),
+                "la maniglia si ferma sul piano senza invertire il verso");
         draw();
         if (qEnvironmentVariableIsSet("FORGECAD_HANDLE_QA")) {
             v.featureHandleBox_->render(&image, v.featureHandleBox_->pos());
             image.save(QStringLiteral("/tmp/forgecad-feature-handles-extrusion.png"));
         }
-        require(v.featureHandleBox_->value() < 0 && !v.featureHandleDragging_, "quota firmata e fine drag");
+        require(v.featureHandleBox_->value() == 0.0 && !v.featureHandleDragging_, "quota assoluta e fine drag");
         v.featureHandleBox_->setValue(7.25);
-        require(definition.distance == 7.25, "box aggiorna parametro estrusione");
+        require(definition.distance == 7.25, "la quota nella vista conserva il verso positivo");
+        definition.distance = -5;
+        v.setFeatureHandle(definition, changed);
+        draw();
+        require(v.featureHandleBox_->value() == 5.0, "la quota nella vista mostra l'ampiezza invertita");
+        v.featureHandleBox_->setValue(0);
+        require(definition.distance == 0.0 && std::signbit(definition.distance), "zero mantiene il verso invertito");
+        v.featureHandleBox_->setValue(7.25);
+        require(definition.distance == -7.25, "una nuova ampiezza riusa il verso invertito");
+        definition.distance = 7.25;
         definition.extrudeSides = 1;
         v.setFeatureHandle(definition, changed);
         draw();
@@ -1629,13 +1926,37 @@ static void solidTrims() {
                     if (dialog->objectName() != QStringLiteral("functionDialogPanel")) continue;
                     visited = true;
                     if (viewport->featureHandleChanged_ && viewport->featureHandleBox_) {
-                        viewport->featureHandleBox_->setValue(angular ? -75.5 : -12.5);
-                        synchronized = std::abs(viewport->featureHandleValue() - (angular ? -75.5 : -12.5)) < 1e-6;
                         if (angular) {
+                            viewport->featureHandleBox_->setValue(-75.5);
                             bool reverse = false;
                             for (auto *button : dialog->findChildren<QPushButton *>())
                                 if (button->text() == QStringLiteral("Inverti il verso")) reverse = button->isChecked();
-                            synchronized = synchronized && reverse;
+                            synchronized = viewport->featureHandleValue() == -75.5 && reverse;
+                        } else {
+                            auto *depth = dialog->findChild<QDoubleSpinBox *>("extrusionDistance");
+                            auto *opposite = dialog->findChild<QDoubleSpinBox *>("extrusionDistance2");
+                            auto *flip = dialog->findChild<QPushButton *>("extrusionReverse");
+                            auto *editor = depth ? depth->findChild<QLineEdit *>() : nullptr;
+                            if (editor && opposite && flip) {
+                                const bool reopened = depth->value() == 5 && flip->isChecked()
+                                    && viewport->featureHandleValue() == -5 && opposite->value() == 3;
+                                editor->setText(QStringLiteral("-25/2") + depth->suffix());
+                                depth->interpretText();
+                                const bool magnitude = depth->value() == 12.5 && viewport->featureHandleValue() == -12.5;
+                                flip->click();
+                                const bool flipped = !flip->isChecked() && depth->value() == 12.5 && opposite->value() == 3
+                                    && viewport->featureHandleValue() == 12.5;
+                                flip->click();
+                                viewport->featureHandleBox_->setValue(14);
+                                synchronized = reopened && magnitude && flipped && flip->isChecked()
+                                    && depth->value() == 14 && viewport->featureHandleValue() == -14;
+                                editor->setText(QStringLiteral("33/2") + depth->suffix());
+                                auto *actions = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+                                if (actions && actions->button(QDialogButtonBox::Ok)) {
+                                    actions->button(QDialogButtonBox::Ok)->click();
+                                    return;
+                                }
+                            }
                         }
                     }
                     dialog->reject();
@@ -1644,11 +1965,17 @@ static void solidTrims() {
                 for (auto *dialog : window.findChildren<QDialog *>()) dialog->reject();
             });
         };
-        definition = ExtrusionObject(); definition.sketchIndex=0; definition.distance=5;
+        definition = ExtrusionObject(); definition.sketchIndex=0; definition.distance=-5;
+        definition.extrudeSides=2; definition.distance2=3;
+        bool committed = false;
         editPanel(false);
-        require(!extrusionDialog(&window, viewport, QStringLiteral("Test estrusione"), -1, definition,
-                                 [](const ExtrusionObject &) { return QString(); }), "annullamento estrusione");
-        require(visited && synchronized && !viewport->featureHandleChanged_, "pannello estrusione sincronizzato e pulito");
+        require(extrusionDialog(&window, viewport, QStringLiteral("Test estrusione"), -1, definition,
+                                 [&](const ExtrusionObject &current) {
+            committed = current.distance == -16.5 && current.distance2 == 3 && current.extrudeSides == 2;
+            return QString();
+        }), "conferma della profondità scritta senza Invio");
+        require(visited && synchronized && committed && !viewport->featureHandleChanged_,
+                "verso e profondità indipendenti tra campi, maniglia e conferma");
         visited = synchronized = false;
         definition.feature=BodyFeature::Revolution; definition.revolveAngle=60;
         editPanel(true);
@@ -1926,6 +2253,11 @@ static void solidTrims() {
                     const QString name = kind==0 ? "boundaryEdges" : kind==1 ? "planarEdges" : kind==2 ? "ruledFirstEdges" : "fillBoundaryEdges";
                     auto *list = dialog ? dialog->findChild<QListWidget *>(name) : nullptr;
                     require(list && list->count() == (kind==2 ? 1 : 4), "pannello mostra tutti i bordi selezionabili");
+                    if (kind == 1) {
+                        auto *pick = dialog->findChild<QPushButton *>("planarPickEdges");
+                        require(pick && pick->isChecked() && view.referencePicking(), "superficie planare: scelta bordi attiva all'apertura");
+                        require(!view.previewPending() && view.previewError().isEmpty(), "superficie planare: attende la fine della scelta");
+                    }
                     list->setCurrentRow(0); focused(refs[0]);
                     if(kind==2) {
                         auto *other = dialog->findChild<QListWidget *>("ruledSecondEdges");
@@ -2329,12 +2661,20 @@ static void solidTrims() {
             auto *dialog = window.findChild<QDialog *>("sweepDialog");
             try {
                 require(dialog && view.referencePicking(), "sweep: grab attivo all'apertura");
+                const auto *preview = dialog->findChild<QPlainTextEdit *>("functionPreviewMessage");
+                const auto waiting = [&] {
+                    return preview && preview->toPlainText() == QStringLiteral("in attesa dei riferimenti")
+                        && !view.previewPending() && view.previewError().isEmpty();
+                };
+                require(waiting(), "sweep: anteprima neutra in attesa della sezione");
                 require(dialog->findChild<QComboBox *>("sweepProfileSource")->currentIndex() == 1
                     && dialog->findChild<QComboBox *>("sweepPathSource")->currentIndex() == 2, "selettori predefiniti dalla vista");
                 auto callback = view.refPickFinished_; callback(true, profile);
                 require(dialog->findChild<QPushButton *>("sweepPickPath")->isChecked(), "passaggio automatico al percorso");
+                require(waiting(), "sweep: la sola sezione non avvia il calcolo");
                 view.cancelReferencePick(); callback = view.refPickFinished_; callback(true, path);
                 require(!dialog->findChild<QPushButton *>("sweepPickPath")->isChecked(), "scelta percorso completata");
+                require(view.previewPending() || view.preview_.valid, "sweep: due riferimenti avviano l'anteprima");
                 dialog->grab().save(QStringLiteral("/tmp/sweep-panel.png"));
                 dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
             } catch (...) { failure = std::current_exception(); if (dialog) dialog->reject(); }
@@ -6197,11 +6537,10 @@ static void solidTrims() {
                 if (candidate->windowTitle() == QStringLiteral("Test taglio") && candidate->isVisible()) dialog = candidate;
             if (!dialog) return;
             poll.stop();
-            QVector<QPushButton *> pickers;
-            for (QPushButton *button : dialog->findChildren<QPushButton *>())
-                if (button->text() == QStringLiteral("Dalla vista")) pickers.append(button);
-            if (pickers.size() == 2) {
-                pickers.at(1)->click();
+            const auto *tool = dialog->findChild<QComboBox *>("trimTool");
+            auto *picker = tool ? tool->parentWidget()->findChild<QPushButton *>() : nullptr;
+            if (picker && picker->isVisibleTo(dialog)) {
+                picker->click();
                 GeometryRef ref; ref.kind = 7; ref.index = 0; ref.element.kind = 0; ref.element.element = 0;
                 if (view->refPickFinished_) view->refPickFinished_(true, ref);
             }
@@ -8218,6 +8557,493 @@ static void solidTrims() {
             require(distance(jet(current(view), view.sketches_)[0], Vec3(9.,0.,0.)) < 1e-8,
                     "l'aggancio segue la copia spostata dal nuovo passo");
         }
+        for (const bool symmetry : {false,true}) {
+            CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.sketchSelections_ = {{0, 0}};
+            require((symmetry ? view.toggleSymmetryAxis() : view.toggleConstruction()).isEmpty()
+                    && view.sketches_.front().isConstructionSegment(0), "primo segmento passato a costruzione");
+            require(current(view).source.element.kind == -1 && current(view).piece == 0
+                    && current(view, 1).source.element.kind == -1 && current(view, 1).piece == 1,
+                    "escludere il segmento precedente rimappa i due attacchi ai tratti superstiti");
+            compare(first, {chain}, current(view), view.sketches_, "il segmento successivo conserva punto e tangente");
+            compare(last, {chain}, current(view, 1), view.sketches_, "l'ultimo segmento conserva punto e tangente");
+            if (symmetry) {
+                require(view.toggleSymmetryAxis().isEmpty() && view.sketches_.front().symmetryAxes.isEmpty()
+                        && view.sketches_.front().isConstructionSegment(0) && current(view).piece == 0,
+                        "rimuovere il ruolo di asse lascia il segmento di costruzione");
+            } else {
+                view.endSketchMode();
+                require(view.extrusions_.front().curve && view.extrusions_.front().error.isEmpty(),
+                        "il ponte si rigenera con il tratto di costruzione");
+                view.undo();
+                require(!view.sketches_.front().isConstructionSegment(0) && current(view).piece == 1,
+                        "Annulla ripristina il percorso originale");
+                view.redo();
+                QByteArray bytes;
+                DocumentState restored;
+                require(encodeDocument(view.currentDocument(), bytes, false).isEmpty() && decodeDocument(bytes, restored).isEmpty(),
+                        "gli agganci del ponte con costruzione si salvano senza cache");
+                const auto &ends = *restored.extrusions.front().spatialSketch.entities.front().bridge;
+                compare(first, {chain}, ends[0], restored.sketches, "Ripeti e il codec conservano il primo aggancio");
+                compare(last, {chain}, ends[1], restored.sketches, "Ripeti e il codec conservano il secondo aggancio");
+            }
+        }
+        {
+            auto construction = chain;
+            construction.constructionSegments = {0};
+            construction.beforeFeatureId = 7863;
+            CadViewport view;
+            const auto first = anchor(0, .375);
+            fixture(view, construction, first, fixedEnd());
+            view.extrusions_.front().featureId = 7863;
+            view.selectSketch(0);
+            view.sketchSelections_ = {{0, 0}};
+            require(view.toggleConstruction().isEmpty() && view.sketches_.front().constructionSegments.isEmpty()
+                    && current(view).source.element.kind == -1 && current(view).piece == 1,
+                    "reinserire il segmento iniziale nel profilo sposta l'indice dell'aggancio");
+            compare(first, {construction}, current(view), view.sketches_, "il segmento aggiunto al percorso non sposta l'aggancio");
+        }
+        {
+            auto mixed = chain;
+            mixed.segments.removeAt(1);
+            mixed.beforeFeatureId = 7863;
+            CurveObject connector;
+            connector.tool = DrawingTool::Spline;
+            connector.controlPoints = {{4,0},{5,1.5},{5,2.5},{4,4}};
+            recalculateCurve(connector);
+            mixed.curves = {connector};
+            const auto first = anchor(0, .375), last = anchor(2, .75);
+            CadViewport view;
+            fixture(view, mixed, first, last);
+            view.extrusions_.front().featureId = 7863;
+            view.selectSketch(0);
+            view.sketchSelections_ = {{1, 0}};
+            require(view.toggleConstruction().isEmpty() && view.sketches_.front().curves.front().construction
+                    && current(view).source.element == ConstraintRef{0,0,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,1,-1},
+                    "escludere la curva di collegamento conserva i riferimenti diretti alle due parti");
+            compare(first, {mixed}, current(view), view.sketches_, "stesso punto sul primo tratto con curva di costruzione");
+            compare(last, {mixed}, current(view, 1), view.sketches_, "stesso punto sull'ultimo tratto con curva di costruzione");
+        }
+        {
+            CadViewport view;
+            auto direct = anchor(0, .625);
+            direct.source.element = {0,0,-1};
+            startDrawing(view, anchor(0, .375), direct);
+            view.sketchSelections_ = {{0, 0}};
+            require(view.toggleConstruction().isEmpty() && current(view).source.element == ConstraintRef{0,-1,-1},
+                    "un tratto escluso dal percorso intero non passa al primo tratto residuo");
+            require(current(view, 1).source.element == direct.source.element, "il riferimento diretto resta sul segmento di costruzione");
+            compare(direct, {chain}, current(view, 1), view.sketches_, "il solo ruolo di costruzione non sposta il riferimento diretto");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            fixture(view, chain, first, last);
+            SketchObject source;
+            source.storyId = 7861;
+            source.segments = {{{12.,2.},{16.,2.}}};
+            source.beforeFeatureId = view.sketches_[0].beforeFeatureId = 7863;
+            view.sketches_[0].storyOrder = 1;
+            view.sketches_.append(source);
+            view.extrusions_[0].featureId = 7863;
+            view.resize(800, 600);
+            view.selectSketch(0);
+            const QPoint pick = view.projectWorldPoint(view.mapSketchPoint({14.,2.}, source)).toPoint();
+            view.setReferencesConstruction(true);
+            require(view.convertReferenceAt(pick).isEmpty() && view.sketches_.front().isConstructionSegment(3)
+                    && current(view).source.element.kind == -1, "Converti in costruzione conserva il percorso intero");
+            view.setReferencesConstruction(false);
+            require(view.convertReferenceAt(pick).isEmpty() && view.sketches_.front().segments.size() == 4
+                    && !view.sketches_.front().isConstructionSegment(3), "Converti promuove lo stesso spigolo al profilo");
+            require(current(view).source.element == ConstraintRef{0,1,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,2,-1},
+                    "Converti un riferimento disgiunto conserva entrambi gli agganci precedenti");
+            compare(first, {chain}, current(view), view.sketches_, "primo aggancio dopo Converti spigoli");
+            compare(last, {chain}, current(view, 1), view.sketches_, "secondo aggancio dopo Converti spigoli");
+            view.endSketchMode();
+            require(view.extrusions_[0].curve && view.extrusions_[0].error.isEmpty(), "rigenerazione del ponte dopo Converti");
+            view.undo();
+            require(view.sketches_[0].isConstructionSegment(3) && current(view).source.element.kind == -1,
+                    "Annulla ripristina lo spigolo di costruzione e il percorso intero");
+            view.redo();
+            compare(last, {chain}, current(view, 1), view.sketches_, "Ripeti ripristina il ponte dopo Converti");
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "riapertura del ponte e dello spigolo convertito senza cache");
+            auto &loaded = restored.extrusions.front();
+            buildGeometry(loaded, 0, restored.sketches, {});
+            require(loaded.curve && loaded.error.isEmpty(), "il ponte con lo spigolo convertito si rigenera dal documento");
+            const auto &ends = *loaded.spatialSketch.entities.front().bridge;
+            compare(first, {chain}, ends[0], restored.sketches, "primo aggancio dopo riapertura di Converti");
+            compare(last, {chain}, ends[1], restored.sketches, "secondo aggancio dopo riapertura di Converti");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            fixture(view, chain, first, last);
+            view.extrusions_[0].featureId = view.sketches_[0].beforeFeatureId = 7863;
+            ExtrusionObject sheet;
+            sheet.feature = BodyFeature::Imported;
+            sheet.featureId = 7861;
+            sheet.solid = false;
+            sheet.forgeBody = std::make_shared<const Body>(makePlaneSheet(Frame3({12,0,0},{1,0,0},{0,1,0}), 2.));
+            view.extrusions_.prepend(sheet);
+            view.activeSketch_ = 0;
+            view.sketchMode_ = true;
+            view.setReferencesConstruction(false);
+            int added = 0;
+            require(view.addSectionReferences(&added).isEmpty() && added == 1, "sezione disgiunta aggiunta al profilo");
+            const auto &ends = *view.extrusions_[1].spatialSketch.entities.front().bridge;
+            require(ends[0].source.element == ConstraintRef{0,1,-1} && ends[1].source.element == ConstraintRef{0,2,-1},
+                    "Sezioni conserva gli agganci sui tratti originali");
+            compare(first, {chain}, ends[0], view.sketches_, "primo aggancio dopo Sezioni");
+            compare(last, {chain}, ends[1], view.sketches_, "secondo aggancio dopo Sezioni");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(1, .375), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.sketches_[0].segments[0].first = {0,2};
+            view.sketchSelections_ = {{0,0}};
+            require(view.addConstraint(ConstraintType::Horizontal).isEmpty(), "orizzontalità del tratto iniziale");
+            require(spatialBridgeSketchPath(view.sketches_[0]).pieces.empty(), "l'orizzontalità separa la catena senza coincidenze");
+            require(current(view).source.element == ConstraintRef{0,1,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,2,-1}, "gli agganci sopravvivono al nuovo vincolo");
+            compare(first, {chain}, current(view), view.sketches_, "estremo sul tratto contiguo al vincolo");
+            compare(last, {chain}, current(view, 1), view.sketches_, "estremo sul tratto distante dal vincolo");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(0, .25), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.sketchSelections_ = {{0,0}};
+            require(view.addConstraint(ConstraintType::Distance, 8.).isEmpty(), "prima quota sul percorso del ponte");
+            require(current(view).source.element.kind == -1 && current(view, 1).source.element.kind == -1
+                    && distance(jet(current(view), view.sketches_)[0], Vec3(2.,0.,0.)) < 1e-8
+                    && distance(jet(current(view, 1), view.sketches_)[0], Vec3(14.,8.,0.)) < 1e-8,
+                    "la prima quota scala il ponte sui tratti iniziale e finale");
+            require(view.setConstraintValue(0, 12.).isEmpty(), "modifica della quota sul percorso scalato");
+            require(current(view).source.element == ConstraintRef{0,0,-1}
+                    && current(view, 1).source.element == ConstraintRef{0,2,-1}, "modificare la quota conserva le due sorgenti");
+            const auto &line = view.sketches_[0].segments.front();
+            const auto point = line.first + .25 * (line.second - line.first);
+            require(distance(jet(current(view), view.sketches_)[0], Vec3(point.x(),point.y(),0.)) < 1e-8
+                    && distance(jet(current(view, 1), view.sketches_)[0], Vec3(14.,8.,0.)) < 1e-8,
+                    "il primo estremo segue il tratto quotato e il secondo resta sul suo tratto");
+            view.endSketchMode();
+            view.undo();
+            require(current(view).source.element.kind == -1 && current(view, 1).source.element.kind == -1,
+                    "Annulla quota ripristina la catena unica e le due sorgenti intere");
+            view.redo();
+            require(current(view).source.element == ConstraintRef{0,0,-1} && view.extrusions_.front().curve,
+                    "Ripeti quota rigenera il ponte sul tratto allungato");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(0, .25), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            view.sketchSelections_ = {{0,0}};
+            require(view.addConstraint(ConstraintType::Fix).isEmpty(), "tratto sorgente fissato");
+            require(!view.addConstraint(ConstraintType::Distance, 10.).isEmpty(), "quota in conflitto con il tratto fisso");
+            require(current(view).source.element.kind == -1 && view.sketches_[0].geometricConstraints.size() == 1,
+                    "il rifiuto della quota conserva il riferimento e il vincolo originale");
+            compare(first, {chain}, current(view), view.sketches_, "quota respinta, primo estremo");
+            compare(last, {chain}, current(view, 1), view.sketches_, "quota respinta, secondo estremo");
+        }
+        {
+            CadViewport view;
+            const auto first = anchor(0, .25), last = anchor(2, .75);
+            startDrawing(view, first, last);
+            auto &sketch = view.sketches_.front();
+            for (int i = 0; i < 2; ++i)
+                sketch.geometricConstraints.append(makeConstraint(sketch, ConstraintType::Coincident,
+                                                                   {{0,i,1}, {0,i+1,0}}));
+            view.sketchSelections_ = {{0,0}};
+            require(view.addConstraint(ConstraintType::Distance, 4.).isEmpty()
+                    && view.setConstraintValue(2, 6.).isEmpty(), "modifica quota con giunzioni coincidenti");
+            const auto path = spatialBridgeSketchPath(view.sketches_.front());
+            for (int side : {0, 1}) {
+                const auto end = current(view, side);
+                require(end.source.element.kind == -1 && path.sources.at(end.piece).entity == ConstraintRef{0,2*side,-1},
+                        "le coincidenze mantengono il riferimento al tratto nella catena unica");
+                const auto &line = view.sketches_.front().segments.at(2*side);
+                const auto pos = line.first + (side ? .75 : .25) * (line.second - line.first);
+                require(distance(jet(end, view.sketches_)[0], Vec3(pos.x(),pos.y(),0.)) < 1e-8,
+                        "la quota conserva la frazione sui due segmenti connessi");
+            }
+        }
+        const auto editDimension = [](CadViewport &view, bool segment, const QList<QPair<int, double>> &fields) {
+            bool opened = false;
+            QTimer::singleShot(0, &view, [&] {
+                auto *dialog = segment ? view.findChild<QDialog *>(QStringLiteral("functionDialogPanel"))
+                                       : qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                const auto boxes = dialog->findChildren<QDoubleSpinBox *>();
+                for (const auto &field : fields) {
+                    if (field.first >= boxes.size()) { dialog->reject(); return; }
+                    boxes.at(field.first)->setValue(field.second);
+                }
+                opened = true;
+                dialog->accept();
+            });
+            const QString error = segment ? view.editSegmentDimension(0) : view.editCurveDimension(0);
+            require(opened && error.isEmpty(), "conferma della quota nel pannello del viewport");
+        };
+        for (const bool segment : {true, false}) {
+            SketchObject profile;
+            profile.storyId = chain.storyId;
+            profile.beforeFeatureId = 7863;
+            CurveObject fixed;
+            fixed.tool = DrawingTool::Converted;
+            fixed.degree = 1;
+            fixed.knots = {0,0,1,1};
+            if (segment) {
+                profile.segments = {{{0,0},{4,0}}};
+                fixed.controlPoints = {{4,0},{4,4}};
+            } else {
+                CurveObject arc;
+                arc.tool = DrawingTool::Arc;
+                arc.controlPoints = {{0,0},{4,0},{0,4}};
+                recalculateCurve(arc);
+                profile.curves = {arc};
+                fixed.controlPoints = {{0,4},{-4,4}};
+            }
+            recalculateCurve(fixed);
+            profile.curves.append(fixed);
+            const auto first = anchor(0, .5), last = anchor(1, .75);
+            CadViewport view;
+            fixture(view, profile, first, last);
+            view.extrusions_[0].featureId = 7863;
+            view.selectSketch(0);
+            require(spatialBridgeSketchPath(profile).pieces.size() == 2, "profilo iniziale collegato alla curva rigida");
+            if (segment) editDimension(view, true, {{1,90.}});
+            else editDimension(view, false, {{0,6.}});
+            require(current(view).source.element == ConstraintRef{segment ? 0 : 1,0,-1}
+                    && current(view, 1).source.element == ConstraintRef{1, segment ? 0 : 1,-1},
+                    "la quota che separa il percorso conserva entrambe le sorgenti");
+            const double diagonal = 6. / std::sqrt(2.);
+            require(distance(jet(current(view), view.sketches_)[0], segment ? Vec3(0,2,0) : Vec3(diagonal,diagonal,0)) < 1e-8,
+                    "il ponte segue la rotazione del segmento o il raggio dell'arco");
+            compare(last, {profile}, current(view, 1), view.sketches_, "estremo sulla curva convertita dopo la quota");
+        }
+        {
+            SketchObject profile;
+            profile.storyId = chain.storyId;
+            profile.beforeFeatureId = 7863;
+            CurveObject ellipse;
+            ellipse.tool = DrawingTool::Ellipse;
+            ellipse.controlPoints = {{0,0},{4,0},{0,2}};
+            recalculateCurve(ellipse);
+            profile.curves = {ellipse};
+            auto first = anchor(0, 0.), last = anchor(0, .25);
+            last.source.element = {1,0,-1};
+            CadViewport view;
+            fixture(view, profile, first, last);
+            view.extrusions_[0].featureId = 7863;
+            view.selectSketch(0);
+            const auto checkAxes = [&](Vec3 firstPoint, Vec3 secondPoint) {
+                const auto a = jet(current(view), view.sketches_);
+                const auto b = jet(current(view, 1), view.sketches_);
+                require(distance(a[0], firstPoint) < 1e-8 && distance(b[0], secondPoint) < 1e-8
+                        && distance(normalized(a[1]), Vec3(0,1,0)) < 1e-8
+                        && distance(normalized(b[1]), Vec3(-1,0,0)) < 1e-8,
+                        "lo scambio dei semiassi conserva quadrante e tangente di entrambi gli attacchi");
+            };
+            editDimension(view, false, {{1,6.}});
+            checkAxes({4,0,0},{0,6,0});
+            editDimension(view, false, {{0,7.}});
+            checkAxes({7,0,0},{0,6,0});
+            view.endSketchMode();
+            view.undo();
+            checkAxes({4,0,0},{0,6,0});
+            view.redo();
+            checkAxes({7,0,0},{0,6,0});
+        }
+        {
+            SketchObject profile;
+            profile.storyId = chain.storyId;
+            CurveObject circle;
+            circle.tool = DrawingTool::Circle;
+            circle.controlPoints = {{0,0},{4,0}};
+            recalculateCurve(circle);
+            profile.curves = {circle};
+            CadViewport view;
+            fixture(view, profile, anchor(0, .25), anchor(0, .5));
+            view.selectSketch(0);
+            editDimension(view, false, {{1,12.},{2,2.},{3,3.}});
+            require(distance(jet(current(view), view.sketches_)[0], Vec3(2,9,0)) < 1e-8
+                    && distance(jet(current(view, 1), view.sketches_)[0], Vec3(-4,3,0)) < 1e-8,
+                    "la quota del diametro e lo spostamento del centro conservano gli attacchi sul cerchio");
+        }
+        for (bool atStart : {false, true}) {
+            SketchObject sketch;
+            sketch.storyId = chain.storyId;
+            sketch.segments = {{{0,0},{8,0}},{{atStart ? -8. : 16.,-4},{atStart ? -8. : 16.,4}}};
+            sketch.constructionSegments = {1};
+            const auto whole = anchor(0, .25);
+            auto direct = anchor(0, .75);
+            direct.source.element = {0,0,-1};
+            direct.reverse = true;
+            CadViewport view;
+            fixture(view, sketch, whole, direct);
+            view.activeSketch_ = 0;
+            view.drawingTool_ = DrawingTool::Extend;
+            view.applyEditTool(atStart ? QPointF(0,0) : QPointF(8,0));
+            const auto &extended = view.sketches_.front().segments.front();
+            require(extended.first.x() == (atStart ? -8. : 0.) && extended.second.x() == (atStart ? 8. : 16.),
+                    "Estendi raggiunge il segmento di costruzione dal lato scelto");
+            compare(whole, {sketch}, current(view), view.sketches_, "Estendi mantiene l'attacco sul percorso intero");
+            compare(direct, {sketch}, current(view, 1), view.sketches_, "Estendi mantiene l'attacco diretto invertito");
+            view.undo();
+            require(current(view).position == whole.position && current(view, 1).position == direct.position,
+                    "Undo di Estendi ripristina le due frazioni");
+            view.redo();
+            compare(direct, {sketch}, current(view, 1), view.sketches_, "Redo di Estendi ripristina la posizione fisica");
+        }
+        for (bool atStart : {false, true}) {
+            SketchObject sketch;
+            sketch.storyId = chain.storyId;
+            CurveObject arc;
+            arc.tool = DrawingTool::Arc;
+            arc.controlPoints = {{0,0},{0,-8},{8,0}};
+            recalculateCurve(arc, 1.);
+            sketch.curves = {arc};
+            sketch.segments = atStart ? QVector<SketchSegment>{{{-12,0},{-4,0}}}
+                                      : QVector<SketchSegment>{{{0,4},{0,12}}};
+            sketch.constructionSegments = {0};
+            const auto whole = anchor(0, .625);
+            auto direct = anchor(0, atStart ? 0. : 1.);
+            direct.source.element = {1,0,-1};
+            CadViewport view;
+            fixture(view, sketch, whole, direct);
+            view.activeSketch_ = 0;
+            view.drawingTool_ = DrawingTool::Extend;
+            view.applyEditTool(arc.controlPoints.at(atStart ? 1 : 2));
+            const QPointF target = atStart ? QPointF(-8,0) : QPointF(0,8);
+            require(QLineF(view.sketches_.front().curves.front().controlPoints.at(atStart ? 1 : 2), target).length() < 1e-8,
+                    "Estendi prolunga l'arco fino all'intersezione sul lato scelto");
+            compare(whole, {sketch}, current(view), view.sketches_, "Estendi arco conserva posizione, tangente e curvatura");
+            compare(direct, {sketch}, current(view, 1), view.sketches_, "Il vecchio limite angolare rimane sul ponte");
+        }
+        {
+            SketchObject sketch;
+            sketch.storyId = chain.storyId;
+            sketch.segments = {{{0,0},{8,0}}};
+            const auto end = anchor(0, .375);
+            CadViewport view;
+            fixture(view, sketch, end, fixedEnd());
+            view.activeSketch_ = 0;
+            view.drawingTool_ = DrawingTool::Extend;
+            view.applyEditTool({8,0});
+            require(view.sketches_.front().segments.front().second == QPointF(8,0) && current(view).position == end.position,
+                    "Estendi senza intersezioni preserva segmento e frazione d'attacco");
+            compare(end, {sketch}, current(view), view.sketches_, "Estendi rifiutato conserva le condizioni al bordo");
+        }
+        {
+            SketchObject polygon;
+            polygon.storyId = chain.storyId;
+            CurveObject square;
+            square.tool = DrawingTool::Polygon;
+            square.sides = 4;
+            square.controlPoints = {{0,0},{10,0}};
+            recalculateCurve(square, 1.);
+            polygon.curves = {square};
+            const auto firstSide = [&] (double fraction) {
+                auto end = anchor(0, fraction);
+                end.source.element = {1,0,-1};
+                return end;
+            };
+            const auto edit = [](CadViewport &view, DrawingTool tool, QPointF pick) {
+                view.activeSketch_ = 0;
+                view.drawingTool_ = tool;
+                view.applyEditTool(pick);
+                require(view.sketches_.front().curves.isEmpty(), "l'operazione scompone il poligono nei lati");
+            };
+            for (double fraction : {.25, .5, .75}) {
+                CadViewport view;
+                const auto onSide = firstSide(fraction);
+                auto untouched = firstSide(.625);
+                untouched.piece = 2;
+                untouched.reverse = true;
+                fixture(view, polygon, onSide, untouched);
+                edit(view, DrawingTool::Split, {5,5});
+                compare(onSide, {polygon}, current(view), view.sketches_, "Spezza conserva l'attacco diretto sul lato diviso");
+                compare(untouched, {polygon}, current(view, 1), view.sketches_, "Spezza conserva un lato opposto del poligono");
+            }
+            {
+                CadViewport view;
+                const auto beforePath = spatialBridgeSketchPath(polygon);
+                const auto piece = std::find_if(beforePath.sources.cbegin(), beforePath.sources.cend(), [](const auto &source) {
+                    return source.part == 0;
+                });
+                require(piece != beforePath.sources.cend(), "lato iniziale nel percorso chiuso");
+                const int slot = int(piece - beforePath.sources.cbegin());
+                const auto corner = anchor(slot, piece->reversed ? 1. : 0.);
+                const auto along = anchor(slot, .625);
+                fixture(view, polygon, corner, along);
+                edit(view, DrawingTool::Split, {5,5});
+                compare(corner, {polygon}, current(view), view.sketches_, "Spezza conserva la tangente sul lato del vertice");
+                compare(along, {polygon}, current(view, 1), view.sketches_, "Spezza conserva l'attacco allo schizzo intero");
+            }
+            {
+                SketchObject trimmed = polygon;
+                trimmed.segments = {{{5,3},{5,7}}};
+                trimmed.constructionSegments = {0};
+                CadViewport view;
+                const auto kept = firstSide(.25), removed = firstSide(.75);
+                fixture(view, trimmed, kept, removed);
+                edit(view, DrawingTool::Trim, {2.5,7.5});
+                compare(kept, {trimmed}, current(view), view.sketches_, "Taglia conserva l'intervallo superstite del lato");
+                require(current(view, 1).source.element.element == -1, "Taglia lascia mancante l'attacco sulla porzione asportata");
+                auto nextSide = firstSide(.375);
+                nextSide.piece = 1;
+                fixture(view, polygon, kept, nextSide);
+                edit(view, DrawingTool::Trim, {5,5});
+                require(current(view).source.element.element == -1, "Taglia riconosce l'intero lato rimosso");
+                compare(nextSide, {polygon}, current(view, 1), view.sketches_, "Taglia rimappa il lato successivo dopo la compattazione");
+            }
+            {
+                SketchObject extended = polygon;
+                extended.segments = {{{-4,10},{-4,17}}};
+                extended.constructionSegments = {0};
+                CadViewport view;
+                const auto interior = firstSide(.625);
+                auto untouched = firstSide(.5);
+                untouched.piece = 1;
+                fixture(view, extended, interior, untouched);
+                edit(view, DrawingTool::Extend, {2,8});
+                compare(interior, {extended}, current(view), view.sketches_, "Estendi conserva il parametro del lato originale");
+                compare(untouched, {extended}, current(view, 1), view.sketches_, "Estendi conserva l'altro lato");
+            }
+            {
+                CadViewport view;
+                auto vertex = firstSide(0.);
+                vertex.source.kind = 6;
+                vertex.source.element.point = 1;
+                vertex.tangent = false;
+                vertex.curvature = false;
+                const auto interior = firstSide(.625);
+                fixture(view, polygon, vertex, interior);
+                edit(view, DrawingTool::Split, {5,5});
+                const Vec3 point = jet(current(view), view.sketches_)[0];
+                require(distance(point, Vec3(10,0,0)) < 1e-10, "il vertice esplicito segue la stessa estremità del poligono");
+                view.undo();
+                require(current(view).source.element == vertex.source.element, "Annulla ripristina il riferimento al vertice del poligono");
+                view.redo();
+                QTemporaryDir directory;
+                const auto path = directory.filePath(QStringLiteral("ponte-poligono.prt"));
+                DocumentState loaded;
+                require(directory.isValid() && saveDocumentFile(path, view.currentDocument(), false).isEmpty()
+                        && loadDocumentFile(path, loaded).isEmpty(), "riapertura del poligono scomposto senza cache");
+                const auto &ends = *loaded.extrusions.front().spatialSketch.entities.front().bridge;
+                require(distance(jet(ends[0], loaded.sketches)[0], point) < 1e-10, "il vertice rimappato resta associato dopo riapertura");
+                compare(interior, {polygon}, ends[1], loaded.sketches, "riapertura conserva l'attacco rimappato sul lato diviso");
+            }
+        }
         {
             CadViewport view;
             fixture(view, chain, anchor(0, .5), fixedEnd());
@@ -10119,6 +10945,263 @@ static void solidTrims() {
                   << "), peggiore " << worst << " ms" << std::endl;
         for (int i = 0; i < v.extrusions_.size(); ++i) if (v.extrusions_.at(i).visible) std::cout << "visibile " << i << " " << v.extrusions_.at(i).name.toStdString() << std::endl;
     }
+    static void spatialBridgeNamedBrepHistory() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+
+        const auto parameter = [](const Edge &edge, double fraction) {
+            return edge.range.lo + fraction * edge.range.length();
+        };
+        const auto edgeEnd = [&](const ExtrusionObject &body, EdgeId id, double fraction) {
+            const Edge &edge = body.forgeBody->edge(id);
+            SpatialBridgeEnd end;
+            end.source.kind = 4;
+            end.source.featureId = body.featureId;
+            end.source.point = edgeReference(*body.forgeBody, id, edge.curve->point(parameter(edge, fraction)));
+            end.position = fraction;
+            end.curvature = true;
+            return end;
+        };
+        ExtrusionObject box;
+        box.feature = BodyFeature::Primitive;
+        box.featureId = 742;
+        box.primitive.size[0] = 4.;
+        box.primitive.size[1] = 5.;
+        box.primitive.size[2] = 6.;
+        buildGeometry(box, 0, {}, {});
+        require(box.forgeBody && box.error.isEmpty(), "scatola sorgente del ponte");
+        const auto boxId = box.forgeBody->edges().front();
+        const auto boxEnd = edgeEnd(box, boxId, .375);
+        auto resized = box;
+        resized.primitive.size[0] = 13.;
+        resized.primitive.size[1] = 17.;
+        resized.primitive.size[2] = 19.;
+        buildGeometry(resized, 0, {}, {});
+        std::array<Vec3, 3> boxJet;
+        require(resized.forgeBody && !boxEnd.source.point.name.isEmpty()
+                && spatialBridgeJet(boxEnd, 1, {}, {resized}, {}, boxJet),
+                "spigolo nominato della scatola ridimensionata");
+        require(distance(boxJet[0], Vec3(4.875, 0., 0.)) < 1e-10
+                && dot(boxJet[1], box.forgeBody->edge(boxId).curve->derivative(0.)) > 0.,
+                "la scatola ridimensionata conserva frazione e verso dello spigolo");
+
+        auto cylinder = box;
+        cylinder.primitive.kind = PrimitiveKind::Cylinder;
+        buildGeometry(cylinder, 0, {}, {});
+        require(cylinder.forgeBody && cylinder.error.isEmpty(), "cilindro sorgente del ponte");
+        EdgeId ring;
+        for (auto id : cylinder.forgeBody->edges()) {
+            if (cylinder.forgeBody->edge(id).curve->type() != CurveType::Circle) continue;
+            ring = id;
+            break;
+        }
+        require(ring.valid(), "bordo circolare del cilindro");
+        const auto ringEnd = edgeEnd(cylinder, ring, .875);
+        auto bigger = cylinder;
+        bigger.primitive.size[0] = 12.;
+        bigger.primitive.size[1] = 15.;
+        buildGeometry(bigger, 0, {}, {});
+        std::array<Vec3, 3> ringJet, expected;
+        require(bigger.forgeBody && !ringEnd.source.point.name.isEmpty()
+                && spatialBridgeJet(ringEnd, 1, {}, {bigger}, {}, ringJet),
+                "bordo circolare nominato del cilindro ridimensionato");
+        const Edge &bigRing = bigger.forgeBody->edge(ring);
+        bigRing.curve->evaluate(parameter(bigRing, .875), 2, expected.data());
+        require(distance(ringJet[0], expected[0]) < 1e-10
+                && distance(ringJet[1], expected[1]) < 1e-10 && distance(ringJet[2], expected[2]) < 1e-10,
+                "il cilindro ridimensionato conserva frazione, tangente e derivata seconda");
+
+        const auto blendedAt = [&](EdgeId id) {
+            ExtrusionObject blended;
+            blended.feature = BodyFeature::Blend;
+            blended.featureId = 743;
+            blended.firstBody = 0;
+            blended.blendBaseFeature = box.featureId;
+            blended.blendSize = .6;
+            blended.blendEdges = {edgeEnd(box, id, .5).source.point};
+            buildGeometry(blended, 1, {}, {box});
+            require(blended.forgeBody && blended.error.isEmpty(), "raccordo a monte del ponte");
+            return blended;
+        };
+        const auto original = blendedAt(EdgeId(0));
+        const auto edited = blendedAt(EdgeId(2));
+        const auto editedNames = elementNamesOf(*edited.forgeBody);
+        require(bool(editedNames), "genealogia del raccordo modificato");
+        const auto isRemoved = [&](EntityKind kind, const QString &name) {
+            return !name.isEmpty() && editedNames->find(kind, name.toStdString()).empty();
+        };
+        const auto verifyRemoved = [&](const SpatialBridgeEnd &end, const char *description) {
+            std::array<Vec3, 3> jet;
+            QString error;
+            require(!spatialBridgeJet(end, 2, {}, {box, edited}, {}, jet, &error)
+                    && error.contains(end.source.point.name) && error.contains(QStringLiteral("univoco")), description);
+        };
+        int removedEdges = 0, removedVertices = 0;
+        for (auto id : original.forgeBody->edges()) {
+            const auto end = edgeEnd(original, id, .25);
+            if (!isRemoved(EntityKind::Edge, end.source.point.name)) continue;
+            verifyRemoved(end, "lo spigolo nominato sostituito dal raccordo resta mancante");
+            ++removedEdges;
+        }
+        for (auto id : original.forgeBody->vertices()) {
+            SpatialBridgeEnd end;
+            end.tangent = false;
+            end.source.kind = 3;
+            end.source.featureId = original.featureId;
+            end.source.point = vertexReference(*original.forgeBody, id);
+            if (!isRemoved(EntityKind::Vertex, end.source.point.name)) continue;
+            verifyRemoved(end, "il vertice nominato sostituito dal raccordo resta mancante");
+            ++removedVertices;
+        }
+        require(removedEdges == 5 && removedVertices == 6, "spigoli e vertici rimossi spostando il raccordo");
+
+        auto legacy = boxEnd;
+        legacy.source.point.name.clear();
+        std::array<Vec3, 3> legacyJet;
+        require(spatialBridgeJet(legacy, 1, {}, {resized}, {}, legacyJet)
+                && distance(legacyJet[0], boxJet[0]) < 1e-10 && distance(legacyJet[1], boxJet[1]) < 1e-10,
+                "il riferimento storico senza nome conserva spigolo, frazione e verso");
+    }
+
+    static void spatialBridgeExternalTopology() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto edit = [](CadViewport &view, const auto &change) {
+            QMainWindow window;
+            std::exception_ptr failure;
+            QTimer::singleShot(0, &window, [&] {
+                auto *panel = window.findChild<QDialog *>("spatialSketchDialog");
+                try {
+                    require(panel, "pannello modifica della sorgente esterna");
+                    change(*panel);
+                    panel->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                    if (panel->isVisible()) panel->reject();
+                } catch (...) {
+                    failure = std::current_exception();
+                    if (panel) panel->reject();
+                }
+            });
+            const auto before = view.extrusions_[0];
+            const bool accepted = spatialSketchDialog(&window, &view, "Modifica sorgente del ponte", 0, before, {},
+                [&](const ExtrusionObject &definition, const QHash<int, QVector<int>> &maps) {
+                    return view.updateBody(0, definition, maps);
+                });
+            if (failure) std::rethrow_exception(failure);
+            require(accepted, "modifica dello schizzo sorgente confermata");
+        };
+        const auto append = [](QDialog &panel) {
+            panel.findChild<QDoubleSpinBox *>("spatialX")->setValue(20);
+            panel.findChild<QDoubleSpinBox *>("spatialY")->setValue(4);
+            panel.findChild<QDoubleSpinBox *>("spatialZ")->setValue(2);
+            panel.findChild<QPushButton *>("spatialAddXYZ")->click();
+        };
+        const auto toggle = [](QDialog &panel) { panel.findChild<QCheckBox *>("spatialClosed")->click(); };
+        const auto erase = [](QDialog &panel, int node) {
+            panel.findChild<QTableWidget *>("spatialPoints")->selectRow(node);
+            panel.findChild<QPushButton *>("spatialRemovePoint")->click();
+        };
+        const auto fixture = [](CadViewport &view, bool spline, bool closed, int piece, double fraction, bool g2) {
+            view.tessellationQuality_ = 0;
+            SpatialCurve3D path;
+            path.id = 1;
+            path.spline = spline;
+            path.closed = closed;
+            path.points = {{0,0,0},{4,2,0},{8,2,0},{12,6,0},{16,6,0}};
+            ExtrusionObject source;
+            source.feature = BodyFeature::SpatialSketch;
+            source.spatialSketch = {2, {path}};
+            require(view.createBody(source).isEmpty(), "schizzo 3D sorgente creato");
+
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.bridge.emplace();
+            auto &end = bridge.bridge->at(0);
+            end.source.kind = 9;
+            end.source.index = 0;
+            end.source.featureId = view.extrusions_.at(0).featureId;
+            end.source.point.geometry = kSpatialCurveReference;
+            end.source.point.subshape = path.id;
+            end.piece = piece;
+            end.position = fraction;
+            end.curvature = g2;
+            end.reverse = true;
+            auto &other = bridge.bridge->at(1);
+            other.source.kind = 0;
+            other.source.point.z = 20;
+            other.tangent = false;
+            ExtrusionObject dependent;
+            dependent.feature = BodyFeature::SpatialSketch;
+            dependent.spatialSketch = {2, {bridge}};
+            require(view.createBody(dependent).isEmpty(), "ponte dipendente dalla campata esterna");
+        };
+        const auto end = [](const CadViewport &view) {
+            return view.extrusions_.at(1).spatialSketch.entities.front().bridge->at(0);
+        };
+        const auto jet = [&](const CadViewport &view) {
+            std::array<Vec3, 3> result;
+            require(spatialBridgeJet(end(view), 1, {}, view.extrusions_, {}, result), "condizioni al bordo disponibili");
+            return result;
+        };
+        const auto lost = [](const CadViewport &view) {
+            return !view.extrusions_.at(1).curve && !view.extrusions_.at(1).error.isEmpty();
+        };
+        {
+            CadViewport view;
+            fixture(view, false, false, 2, .5, true);
+            const auto before = jet(view);
+            edit(view, [&](QDialog &panel) { erase(panel, 0); });
+            const auto after = jet(view);
+            require(end(view).piece == 1 && end(view).position == .5 && end(view).reverse == true &&
+                    distance(after[0], before[0]) < 1e-10 && distance(after[1], before[1]) < 1e-10 &&
+                    distance(after[2], before[2]) < 1e-10, "eliminare prima della campata esterna conserva il contatto");
+        }
+        {
+            CadViewport view;
+            fixture(view, false, true, 4, .625, false);
+            edit(view, append);
+            require(lost(view), "l'aggiunta in coda lascia mancante la vecchia cucitura esterna");
+            view.undo();
+            require(end(view).piece == 4 && view.extrusions_.at(1).curve, "Annulla recupera la cucitura esterna");
+            view.redo();
+            require(lost(view), "Ripristina torna a segnalare la perdita della cucitura esterna");
+            QTemporaryDir directory;
+            const auto file = directory.filePath(QStringLiteral("ponte-cucitura-esterna.prt"));
+            DocumentState restored;
+            require(directory.isValid() && saveDocumentFile(file, view.currentDocument(), false).isEmpty()
+                    && loadDocumentFile(file, restored).isEmpty(), "salvataggio e riapertura di una cucitura orfana");
+            CadViewport reopened;
+            reopened.loadDocument(std::move(restored));
+            require(lost(reopened), "cucitura orfana anche dopo riapertura senza cache");
+        }
+        {
+            CadViewport view;
+            fixture(view, false, true, 4, .25, false);
+            edit(view, toggle);
+            require(lost(view), "aprire una polilinea rende mancante la cucitura esterna");
+            edit(view, toggle);
+            require(lost(view), "richiudere la polilinea non riaggancia il ponte su una cucitura nuova");
+        }
+        {
+            CadViewport view;
+            fixture(view, true, false, 0, .375, true);
+            const auto before = jet(view);
+            edit(view, append);
+            const auto after = jet(view);
+            require(end(view).position == .3 && distance(after[0], before[0]) < 1e-10 &&
+                    distance(after[1], before[1]) < 1e-10 && distance(after[2], before[2]) < 1e-10,
+                    "l'aggiunta in coda ricolloca il parametro del ponte senza spostare la campata interna");
+        }
+        for (bool g2 : {false,true}) {
+            CadViewport view;
+            fixture(view, true, false, 0, 1., g2);
+            const auto before = jet(view);
+            edit(view, toggle);
+            if (g2) require(lost(view), "un G2 esterno a sinistra resta orfano quando il nodo diventa interno");
+            else require(end(view).position == .8 && distance(jet(view)[0], before[0]) < 1e-10,
+                         "un G1 esterno conserva il punto quando il nodo diventa interno");
+        }
+    }
+
     static void spatialSketchNodeIdentity() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -10353,7 +11436,1089 @@ static void solidTrims() {
         verifyPlane(reopened, 2, moved);
     }
 
+    static void spatialBridgePhysicalScale() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto node = [](int id) {
+            SpatialBridgeEnd end;
+            end.localCurve = id;
+            end.localNode = 0;
+            end.tangent = false;
+            return end;
+        };
+        const auto onCurve = [](int id, double influence, bool reverse, bool curvature) {
+            SpatialBridgeEnd end;
+            end.localCurve = id;
+            end.influence = influence;
+            end.reverse = reverse;
+            end.curvature = curvature;
+            return end;
+        };
+        const auto quadratic = [](Vec3 start, Vec3 middle, Vec3 last) {
+            return std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0,0,0,1,1,1},
+                                                    std::vector<Vec3>{start,middle,last});
+        };
+        QString error;
+        SpatialBridgeSources sources;
+        sources[1].nodes = {{0,0,0}};
+        const SpatialBridge nodes{node(1), node(2)};
+        for (double resolution : {1e-7, 1e-10}) {
+            PrecisionScope precision(resolution);
+            for (double gap : {std::nextafter(resolution, 0.), resolution, std::nextafter(resolution, 1.)}) {
+                sources[2].nodes = {{gap,0,0}};
+                const auto curve = buildSpatialBridge(nodes, 0, {}, {}, sources, &error);
+                require(bool(curve) == (gap > resolution) && error.isEmpty() == bool(curve),
+                        "ponte G0 al limite rappresentabile della risoluzione del documento");
+            }
+        }
+        {
+            PrecisionScope fine(1e-10);
+            const double x = 400000.;
+            const double gap = 16. * (std::nextafter(x, 500000.) - x);
+            sources[1].curve = quadratic({x,x,0}, {x+.5,x,0}, {x+1.,x+1.,0});
+            sources[2].nodes = {{x-gap,x,0}};
+            const SpatialBridge shortG1{onCurve(1,.005,true,false),node(2)};
+            const auto first = buildSpatialBridge(shortG1, 0, {}, {}, sources, &error);
+            require(first && first->point(0.).x() == x && first->point(1.).x() == x-gap
+                    && first->point(0.).y() == x && first->point(1.).y() == x
+                    && std::abs(first->derivative(0.).x() + .025*gap) < 1e-12*gap,
+                    "maniglia G1 minima invertita su corda corta lontana dall’origine");
+            const SpatialBridge shortG2{node(2),onCurve(1,4.,true,true)};
+            const auto last = buildSpatialBridge(shortG2, 0, {}, {}, sources, &error);
+            require(last && last->point(0.).x() == x-gap && last->point(1.).x() == x
+                    && last->point(0.).y() == x && last->point(1.).y() == x && std::abs(last->derivative(1.).y()) < 1e-12*gap
+                    && std::abs(last->derivative(1.,2).y() - 800.*gap*gap) < 1e-10*gap*gap,
+                    "accelerazione G2 al secondo estremo di una corda corta traslata");
+
+            sources[1].curve = quadratic({x,x,0}, {x+.5,x,0}, {x+1.,x,0});
+            const auto straight = buildSpatialBridge({onCurve(1,.04,false,true),node(2)}, 0, {}, {}, sources, &error);
+            require(straight && straight->derivative(0.,2).x() == 0., "G2 rettilineo senza accelerazione artificiale");
+
+            SpatialCurve3D line, target, connector, dependent;
+            line.id = 1; line.points = {{x,x,0}, {x+1,x,0}};
+            target.id = 2; target.points = {{x-gap,x,0}, {x-gap-1,x,0}};
+            connector.id = 3; connector.bridge = shortG1;
+            dependent.id = 4;
+            auto nextTarget = node(2);
+            nextTarget.localNode = 1;
+            dependent.bridge = SpatialBridge{onCurve(3,.2,false,false), nextTarget};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.featureId = 101;
+            body.spatialSketch = {5, {line, target, connector, dependent}};
+            buildBody(body, 0, {}, {}, 0);
+            require(body.curves.size() == 4 && body.curves.back()->derivative(0.).x() < 0.,
+                    "un secondo ponte usa la tangente del ponte corto");
+            DocumentState document;
+            document.calculationAccuracy = linearResolution();
+            document.extrusions = {body};
+            for (bool cache : {false,true}) {
+                QByteArray bytes;
+                DocumentState restored;
+                require(encodeDocument(document, bytes, cache).isEmpty() && decodeDocument(bytes, restored).isEmpty(),
+                        "riapertura della catena di ponti con e senza cache");
+                auto &loaded = restored.extrusions.front();
+                buildGeometry(loaded, 0, {}, {});
+                require(loaded.curves.size() == 4 && std::abs(loaded.curves[2]->derivative(0.).x() + .025*gap) < 1e-12*gap
+                        && std::abs(loaded.curves[3]->derivative(0.).x() + (1.+gap)) < 1e-12,
+                        "i due ponti ricostruiscono le tangenti dopo la riapertura");
+            }
+        }
+        sources[1].curve = quadratic({-100000,0,0},{-50000,50000,0},{0,100000,1000});
+        sources[2].curve = quadratic({100000,0,0},{150000,-50000,0},{200000,-100000,1000});
+        const SpatialBridge longG2{onCurve(1,4.,false,true),onCurve(2,4.,true,true)};
+        const auto curve = buildSpatialBridge(longG2, 0, {}, {}, sources, &error);
+        require(bool(curve), "costruzione del ponte G2 a grande scala");
+        for (int i = 0; i < 2; ++i) {
+            const auto &source = sources[i+1].curve;
+            const double speedScale = 5.*200000.*4./norm(source->derivative(0.));
+            require(distance(curve->derivative(i), (i ? -speedScale : speedScale)*source->derivative(0.)) < 1e-7
+                    && distance(curve->derivative(i,2), (speedScale*speedScale)*source->derivative(0.,2)) < 1e-6,
+                    "ponte lungo duecentomila mm con influenze massime e versi indipendenti");
+        }
+        sources[2].nodes = {{120000,10000,16000}};
+        SpatialBridge mixed{onCurve(1,.005,false,true),node(2)};
+        mixed[1].influence = 4.;
+        const auto forward = buildSpatialBridge(mixed, 0, {}, {}, sources, &error);
+        std::swap(mixed[0], mixed[1]);
+        mixed[1].reverse = true;
+        const auto backward = buildSpatialBridge(mixed, 0, {}, {}, sources, &error);
+        require(forward && backward, "ponte misto G0/G2 nelle due direzioni");
+        for (int i = 0; i <= 16; ++i) {
+            const double t = i / 16.;
+            require(distance(forward->point(t), backward->point(1.-t)) < 1e-8
+                    && norm(forward->derivative(t) + backward->derivative(1.-t)) < 1e-7,
+                    "scambio del lato G0 e G2 con influenze diverse e inversione del verso");
+        }
+    }
+
+    static void spatialBridgeParameterScale() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        SpatialBridge ends;
+        ends[0].source.kind = 9;
+        ends[0].source.index = 0;
+        ends[0].position = .375;
+        ends[1].source.kind = 0;
+        ends[1].source.point.x = 16.;
+        ends[1].source.point.y = 3.;
+        ends[1].tangent = false;
+        const auto build = [&](int degree, const std::vector<Vec3> &poles, int exponent, QString &error) {
+            const double last = std::ldexp(1., exponent);
+            std::vector<double> knots(degree + 1, 0.);
+            knots.resize(2 * (degree + 1), last);
+            ExtrusionObject source;
+            source.curve = std::make_shared<BSplineCurve<3>>(degree, knots, poles);
+            return buildSpatialBridge(ends, 1, {}, {source}, {}, &error);
+        };
+        const auto check = [&](int degree, const std::vector<Vec3> &poles, int exponent, const char *description) {
+            QString error;
+            const auto reference = build(degree, poles, 0, error);
+            const auto rescaled = build(degree, poles, exponent, error);
+            require(reference && rescaled, description);
+            const auto &a = static_cast<const BSplineCurve<3> &>(*reference);
+            const auto &b = static_cast<const BSplineCurve<3> &>(*rescaled);
+            for (int i = 0; i < a.poleCount(); ++i)
+                require(distance(a.poles()[i], b.poles()[i]) < 1e-11, description);
+        };
+        const std::vector<Vec3> quadratic{{0,0,0},{.5,.25,0},{1,1,1}};
+        check(2, quadratic, -520, "ponte G1 su dominio contratto");
+        ends[0].reverse = true;
+        check(2, quadratic, 550, "ponte G1 invertito su dominio dilatato");
+        ends[0].curvature = true;
+        check(2, quadratic, 535, "ponte G2 con derivata seconda subnormale");
+        check(1, {{0,0,0},{.25,.125,.25}}, 1022, "ponte G2 rettilineo con velocità subnormale");
+        ends[0].position = 0.;
+        QString error;
+        const std::vector<Vec3> stationary{{1,0,0},{1,0,0},{2,2,0}};
+        require(!build(2, stationary, 0, error) && !error.isEmpty(), "tangente nulla segnalata al polo doppio");
+        ends[0].curvature = ends[0].tangent = false;
+        check(2, stationary, 550, "aggancio di sola posizione sul polo doppio");
+    }
+
+    static void spatialBridgePickNarrowSpan() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double a = .321, b = .322;
+        const auto curve = std::make_shared<BSplineCurve<3>>(2,
+            std::vector<double>{0,0,0,a,a,b,b,1,1,1},
+            std::vector<Vec3>{{0,9,0},{-8,0,0},{-6,0,0},{0,20,0},{6,0,0},{8,0,0},{10,0,0}});
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 14;
+        const auto screen = [&](double t) {
+            const auto p = curve->point(t);
+            return view.projectWorldPoint(QVector3D(float(p.x()), float(p.y()), float(p.z())));
+        };
+        ExtrusionObject body;
+        body.featureId = 701;
+        body.curve = curve;
+        view.extrusions_ = {body};
+        GeometryRef ref;
+        ref.kind = 9;
+        ref.index = 0;
+        ref.featureId = 701;
+        SpatialBridgeEnd end;
+        const double peak = (a + b) / 2.;
+        const double flank = a + .368 * (b - a);
+        require(view.spatialBridgeEndFromPickAt(ref, 1, false, screen(peak), end, nullptr)
+                && distance(curve->point(end.position), curve->point(peak)) < 1e-3,
+                "clic sulla sommità della campata corta della NURBS esterna");
+        require(view.spatialBridgeEndFromPickAt(ref, 1, true, screen(flank), end, nullptr)
+                && distance(curve->point(end.position), curve->point(flank)) < 1e-3,
+                "snap sulla curva conserva il punto interno richiesto");
+        for (int i = 0; i <= 200; ++i) {
+            const double target = std::fma(i / 200., b - a, a);
+            require(view.spatialBridgeEndFromPickAt(ref, 1, false, screen(target), end, nullptr)
+                    && distance(curve->point(end.position), curve->point(target)) < .005,
+                    "la selezione segue la campata anche dove sfiora un secondo ramo");
+        }
+        const auto trace = view.spatialBridgeReferenceTrace(end, 1, {});
+        require(std::any_of(trace.cbegin(), trace.cend(), [](const QVector3D &p) {return p.y() > 9.99f;}),
+                "evidenziazione della curva scelta include la campata stretta");
+        SpatialBridgeSources local;
+        local.insert(7, {curve, {}});
+        local.insert(8, {std::make_shared<TrimmedCurve<3>>(
+            std::make_shared<Line<3>>(Vec3(-3,9.8,0), Vec3(1,0,0)), 0., 6.), {}});
+        view.setSpatialBridgeSources(&local);
+        view.refPickRoles_ = DatumRoleCurve;
+        GeometryRef picked;
+        require(view.pickLocalSpatialBridge(screen(peak).toPoint(), picked) && picked.index == 7,
+                "fra due sorgenti locali si sceglie la campata sotto il cursore");
+        const Interval trimmed{a + .125 * (b-a), .9};
+        double pixelDistance = 0.;
+        const double position = view.spatialBridgeParameter({curve, trimmed}, screen(trimmed.lo), pixelDistance, true);
+        require(position == 0. && pixelDistance < 1e-5, "inizio esatto di un intervallo rifilato fra due nodi");
+    }
+
+    static void spatialBridgePickerIncidence() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 25.;
+        const auto screen = [&](const Vec3 &p) {
+            return view.projectWorldPoint({float(p.x()), float(p.y()), float(p.z())}).toPoint();
+        };
+        SpatialCurve3D folded, incident;
+        folded.id = 1;
+        folded.points = {{0,0,0}, {0,4,0}, {8,4,0}, {8,0,0}};
+        incident.id = 2;
+        incident.points = {{0,0,0}, {9,0,0}};
+        SpatialBridgeSources local;
+        require(buildSpatialSketch({3, {folded, incident}}, nullptr, -1, {}, {}, &local).size() == 2,
+                "sorgenti della prova di campata incidente");
+        SpatialBridgeEnd anchor;
+        anchor.localCurve = 1;
+        anchor.localNode = 0;
+        anchor.tangent = false;
+        require(view.beginReferencePick(DatumRoleCurve, 0).isEmpty(), "picker del bordo tangente locale");
+        view.setSpatialBridgeSources(&local, false, anchor, 0);
+        GeometryRef chosen;
+        // La campata verticale lontana dall'ancora è a un pixel dal cursore,
+        // più vicina del tratto orizzontale incidente.
+        const auto tip = screen({8,0,0});
+        const int towardFold = screen({8,4,0}).y() < tip.y() ? -3 : 3;
+        const auto overlap = tip + QPoint(1, towardFold);
+        require(view.pickReference(overlap, chosen) && chosen.index == 2,
+                "la campata locale non incidente non prevale sul bordo agganciato al nodo");
+        view.cancelReferencePick();
+        view.setSpatialBridgeSources(nullptr);
+
+        ExtrusionObject spatial;
+        spatial.feature = BodyFeature::SpatialSketch;
+        spatial.spatialSketch = {2, {folded}};
+        require(view.createBody(spatial).isEmpty(), "polilinea spaziale esterna disponibile nel picker");
+        const SpatialBridgeSources empty;
+        GeometryRef endpoint;
+        require(view.beginReferencePick(DatumRolePoint, 1).isEmpty(), "picker del nodo esterno");
+        view.setSpatialBridgeSources(&empty);
+        require(view.pickReference(screen({0,0,0}), endpoint) && endpoint.kind == 10,
+                "il ruolo Nodo seleziona il punto della polilinea");
+        SpatialBridgeEnd externalAnchor;
+        require(view.spatialBridgeEndFromPickAt(endpoint, 1, false, screen({0,0,0}), externalAnchor, nullptr)
+                && !externalAnchor.tangent, "il primo clic conserva il ruolo di punto");
+        view.cancelReferencePick();
+        require(view.beginReferencePick(DatumRoleCurve, 1).isEmpty(), "picker del tratto esterno incidente");
+        view.setSpatialBridgeSources(&empty, false, externalAnchor, 1);
+        require(!view.pickReference(screen({8,2,0}), chosen),
+                "la campata esterna non incidente non aggancia il vertice distante");
+        SpatialBridgeEnd pointInCurveRole;
+        require(!view.spatialBridgeEndFromPickAt(endpoint, 1, false, screen({0,0,0}), pointInCurveRole, nullptr),
+                "un riferimento puntuale non completa la selezione del bordo tangente");
+        require(view.pickReference(screen({0,2,0}), chosen) && chosen.kind == 9,
+                "il ruolo Bordo accetta la campata esterna incidente");
+    }
+
+    static void spatialBridgePickerSeam() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 25.;
+        view.tessellationQuality_ = 0;
+        const auto screen = [&](const Vec3 &p) {
+            return view.projectWorldPoint({float(p.x()), float(p.y()), float(p.z())}).toPoint();
+        };
+        ExtrusionObject cylinder;
+        cylinder.feature = BodyFeature::Primitive;
+        cylinder.primitive.kind = PrimitiveKind::Cylinder;
+        cylinder.primitive.size[0] = 5.; cylinder.primitive.size[1] = 6.;
+        require(view.createBody(cylinder).isEmpty() && view.createBody(cylinder).isEmpty(),
+                "due cilindri distinti con bordi coincidenti");
+        const auto body = view.extrusions_[1].forgeBody;
+        EdgeId seam;
+        for (auto edge : body->edges())
+            if (body->edgeStart(edge) == body->edgeEnd(edge) && body->edge(edge).curve->isPeriodic()) {
+                seam = edge;
+                break;
+            }
+        require(seam.valid(), "bordo periodico con un unico vertice topologico");
+        const auto &edge = body->edge(seam);
+        const auto at = [&](double position) { return edge.curve->point(edge.range.lo + edge.range.length() * position); };
+        const auto vertex = body->edgeStart(seam);
+        const SpatialBridgeSources empty;
+        SpatialBridgeEnd anchor;
+        anchor.source.kind = 3;
+        anchor.source.index = 1;
+        anchor.source.featureId = view.extrusions_[1].featureId;
+        anchor.source.point = vertexReference(*body, vertex);
+        anchor.tangent = false;
+        require(view.beginReferencePick(DatumRoleCurve, 2).isEmpty(), "picker della cucitura B-rep");
+        view.setSpatialBridgeSources(&empty, false, anchor, 2);
+        GeometryRef ref;
+        SpatialBridgeEnd picked;
+        for (double fraction : {.125, .875}) {
+            const auto click = screen(at(fraction));
+            require(view.pickReference(click, ref) && ref.index == 1 && ref.featureId == anchor.source.featureId,
+                    "il cilindro coincidente precedente non ruba il clic al bordo della sorgente del vertice");
+            require(view.spatialBridgeEndFromPickAt(ref, 2, false, click, picked, nullptr)
+                    && picked.position == (fraction < .5 ? 0. : 1.),
+                    "la cucitura B-rep seleziona il lato parametrico sotto il cursore");
+        }
+        view.setSpatialBridgeSources(&empty, true);
+        require(view.spatialBridgeEndFromPickAt(ref, 2, false, screen(at(.875)), picked, nullptr) && picked.position == 1.,
+                "Estremo del bordo conserva il lato finale con serraggio sulla cucitura");
+        view.setSpatialBridgeSources(&empty);
+        require(view.spatialBridgeEndFromPickAt(ref, 2, true, screen(at(.997)), picked, nullptr) && picked.position == 1.,
+                "lo snap di Punto sul bordo conserva il lato finale della cucitura");
+        view.cancelReferencePick();
+        view.setSpatialBridgeSources(nullptr);
+
+        SpatialCurve3D bridge;
+        bridge.id = 1;
+        bridge.spline = true;
+        SpatialBridgeEnd origin;
+        origin.source.kind = 0;
+        origin.tangent = false;
+        bridge.bridge = SpatialBridge{picked, origin};
+        ExtrusionObject definition;
+        definition.feature = BodyFeature::SpatialSketch;
+        definition.spatialSketch = {2, {bridge}};
+        const auto key = view.previewKey(definition, -1);
+        const std::function<void(SpatialBridgeEnd &)> edits[] = {
+            [](auto &end) { ++end.source.featureId; },
+            [](auto &end) { end.localCurve = 3; },
+            [](auto &end) { end.localNode = 1; },
+            [](auto &end) { ++end.piece; },
+            [](auto &end) { end.position = .9; },
+            [](auto &end) { end.influence *= 2.; },
+            [](auto &end) { end.tangent = false; },
+            [](auto &end) { end.curvature = true; },
+            [](auto &end) { end.reverse = true; }
+        };
+        for (const auto &edit : edits) {
+            auto edited = definition;
+            edit(edited.spatialSketch.entities.front().bridge->front());
+            require(view.previewKey(edited, -1) != key, "ogni modifica del ponte distingue la chiave di anteprima");
+        }
+        QMainWindow window;
+        std::exception_ptr failure;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+            try {
+                require(dialog, "pannello schizzo 3D della prova di anteprima");
+                auto *position = dialog->findChild<QDoubleSpinBox *>("spatialBridgePosition0");
+                require(position && position->value() == 100., "il pannello riapre sul lato finale del bordo");
+                const auto checkPreview = [&](double fraction) {
+                    QElapsedTimer timeout;
+                    timeout.start();
+                    while ((view.previewPending() || view.previewRunning_) && timeout.elapsed() < 5000) {
+                        QApplication::processEvents();
+                        QThread::msleep(1);
+                    }
+                    const auto &lines = view.preview_.display.edges;
+                    const auto p = at(fraction);
+                    const QVector3D expected(float(p.x()), float(p.y()), float(p.z()));
+                    require(view.preview_.valid && view.previewError().isEmpty() && !lines.isEmpty()
+                            && !lines.front().isEmpty() && (lines.front().front() - expected).length() < 1e-4f,
+                            "l’anteprima 3D si aggiorna alla frazione impostata sul bordo periodico");
+                };
+                checkPreview(1.);
+                position->setValue(90.);
+                checkPreview(.9);
+                position->setValue(100.);
+                checkPreview(1.);
+                dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            } catch (...) {
+                failure = std::current_exception();
+                if (dialog) dialog->reject();
+            }
+        });
+        const bool applied = spatialSketchDialog(&window, &view, "Cucitura", -1, definition,
+            [&](const ExtrusionObject &d) { return view.createBody(d); });
+        if (failure) std::rethrow_exception(failure);
+        require(applied && view.extrusions_.size() == 3, "conferma del ponte sulla cucitura");
+        QTemporaryDir directory;
+        const auto path = directory.filePath("cucitura.prt");
+        DocumentState state, loaded;
+        state.extrusions = view.extrusions_;
+        require(saveDocumentFile(path, state, false).isEmpty() && loadDocumentFile(path, loaded).isEmpty()
+                && loaded.extrusions.size() == 3
+                && loaded.extrusions[2].spatialSketch.entities.front().bridge.has_value(),
+                "riapertura senza cache conserva la definizione del ponte");
+        const auto &reopened = loaded.extrusions[2].spatialSketch.entities.front().bridge->front();
+        require(reopened.position == 1. && reopened.source.featureId == picked.source.featureId,
+                "riapertura senza cache conserva sorgente e lato finale della cucitura");
+    }
+
+    static void spatialBridgeDialogTopology() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        enum class Edit { RemoveBefore, RemoveSupport, ClosedSeam, AppendClosed, UndoPicker };
+        for (auto edit : {Edit::RemoveBefore, Edit::RemoveSupport, Edit::ClosedSeam, Edit::AppendClosed, Edit::UndoPicker}) {
+            SpatialCurve3D line;
+            line.id = 1; line.points = {{0,0,0},{4,0,0},{4,4,0},{10,4,0},{10,8,0}};
+            line.closed = edit == Edit::ClosedSeam || edit == Edit::AppendClosed;
+            SpatialBridgeEnd first, last;
+            first.localCurve = 1; first.piece = line.closed ? 4 : edit == Edit::RemoveSupport ? 1 : 2;
+            first.position = .5; first.curvature = true;
+            last.source.kind = 0; last.source.point.x = 14; last.source.point.y = 5; last.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 2; bridge.spline = true; bridge.bridge = SpatialBridge{first, last};
+            ExtrusionObject initial, applied;
+            initial.feature = BodyFeature::SpatialSketch; initial.spatialSketch = {3, {line, bridge}};
+            CadViewport v;
+            v.resize(800, 600); v.setViewNormal(0); v.camera_.autoFit_ = false; v.camera_.zoom_ = 25;
+            QMainWindow window;
+            std::exception_ptr failure;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+                try {
+                    require(dialog, "pannello dei tratti locali dello schizzo 3D");
+                    auto *entities = dialog->findChild<QComboBox *>("spatialEntities");
+                    auto *rows = dialog->findChild<QTableWidget *>("spatialPoints");
+                    auto *remove = dialog->findChild<QPushButton *>("spatialRemovePoint");
+                    auto *undo = dialog->findChild<QPushButton *>("spatialUndo");
+                    auto *redo = dialog->findChild<QPushButton *>("spatialRedo");
+                    auto *mode = dialog->findChild<QComboBox *>("spatialBridgeMode0");
+                    auto *pick = dialog->findChild<QPushButton *>("spatialBridgePick0");
+                    const auto chooseNode = [&] {
+                        mode->setCurrentIndex(1);
+                        pick->click();
+                        const QPointF pixel = v.projectWorldPoint({4,4,0});
+                        QMouseEvent press(QEvent::MouseButtonPress, pixel, pixel, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        v.mousePressEvent(&press);
+                        QMouseEvent release(QEvent::MouseButtonRelease, pixel, pixel, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        v.mouseReleaseEvent(&release);
+                    };
+                    entities->setCurrentIndex(1);
+                    require(v.spatialBridgeHandles_.has_value(), "il ponte iniziale è valido");
+                    const auto expected = v.spatialBridgeHandles_->front();
+                    const auto retained = [&] {
+                        return v.spatialBridgeHandles_ && distance(v.spatialBridgeHandles_->front().base, expected.base) < 1e-8
+                            && distance(v.spatialBridgeHandles_->front().tip, expected.tip) < 1e-8;
+                    };
+                    if (edit == Edit::UndoPicker) {
+                        chooseNode();
+                        require(mode->currentIndex() == 1 && !v.referencePicking(), "scelta del nodo al posto del punto sul tratto");
+                        undo->click();
+                        require(retained() && mode->currentIndex() == 3, "Annulla ripristina sia il tratto locale che il modo del picker");
+                        pick->click();
+                        require(v.refPickRoles_ == DatumRoleCurve, "il picker ripristinato richiede un bordo");
+                        redo->click();
+                        require(!v.referencePicking() && mode->currentIndex() == 1, "Ripristina interrompe il picker e ripropone il nodo");
+                    } else {
+                        entities->setCurrentIndex(0);
+                        if (edit == Edit::AppendClosed) {
+                            auto *draw = dialog->findChild<QPushButton *>("spatialDraw");
+                            draw->setChecked(true);
+                            auto add = v.spatialAdd_;
+                            add({0,8,0});
+                        } else {
+                            rows->selectRow(edit == Edit::RemoveBefore ? 0 : 1);
+                            remove->click();
+                        }
+                        entities->setCurrentIndex(1);
+                        const bool survives = edit == Edit::RemoveBefore || edit == Edit::ClosedSeam;
+                        if (survives)
+                            require(retained(), "il tratto locale superstite conserva punto e tangente dopo la compattazione dei nodi");
+                        else
+                            require(!v.spatialBridgeHandles_, "la nuova campata tra nodi diversi non sostituisce la campata soppressa");
+                        undo->click();
+                        entities->setCurrentIndex(1);
+                        require(retained(), "Annulla il cambio dei nodi ripristina la campata originale");
+                        if (edit == Edit::AppendClosed) {
+                            entities->setCurrentIndex(0);
+                            dialog->findChild<QPushButton *>("spatialDraw")->setChecked(true);
+                            auto add = v.spatialAdd_;
+                            add({10,8,0});
+                        }
+                        redo->click();
+                        entities->setCurrentIndex(1);
+                        if (survives) {
+                            require(retained(), "Ripristina conserva l'aggancio alla campata superstite");
+                            if (edit == Edit::ClosedSeam) {
+                                entities->setCurrentIndex(0);
+                                dialog->findChild<QCheckBox *>("spatialClosed")->setChecked(false);
+                                entities->setCurrentIndex(1);
+                                require(!v.spatialBridgeHandles_, "aprire la polilinea toglie la campata di chiusura");
+                                undo->click();
+                                entities->setCurrentIndex(1);
+                                require(retained(), "Annulla l'apertura ripristina la medesima chiusura");
+                            }
+                        } else {
+                            require(!v.spatialBridgeHandles_, "Ripristina mantiene mancante la campata soppressa");
+                            chooseNode();
+                            require(v.spatialBridgeHandles_ && distance(v.spatialBridgeHandles_->front().base, {4,4,0}) < 1e-8,
+                                    "il picker ripara il ponte con il nodo scelto esplicitamente");
+                        }
+                    }
+                    dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                    if (dialog->isVisible()) dialog->reject();
+                } catch (...) { failure = std::current_exception(); if (dialog) dialog->reject(); }
+            });
+            const bool accepted = spatialSketchDialog(&window, &v, "Campate locali", -1, initial,
+                [&](const ExtrusionObject &value) { applied = value; return QString{}; });
+            if (failure) std::rethrow_exception(failure);
+            require(accepted, "conferma della definizione verificata");
+            const auto &end = applied.spatialSketch.entities.back().bridge->at(0);
+            require(end.localCurve == 1, "l'identità della sorgente locale è conservata");
+            if (edit == Edit::RemoveBefore || edit == Edit::ClosedSeam)
+                require(end.localNode == -1 && end.piece == first.piece - 1 && end.position == .5, "campata e frazione confermate dal pannello");
+            else
+                require(end.localNode == (edit == Edit::RemoveSupport ? 1 : 2), "il pannello conferma l'indice del nodo scelto");
+        }
+    }
+
+    static void spatialBridgeDialogSplineTopology() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        enum class Edit { RemoveBefore, RemoveSupport, AppendThenClose, OpenSeam, ChangeKind };
+        for (auto edit : {Edit::RemoveBefore, Edit::RemoveSupport, Edit::AppendThenClose,
+                          Edit::OpenSeam, Edit::ChangeKind}) {
+            SpatialCurve3D spline;
+            spline.id = 1;
+            spline.spline = true;
+            spline.closed = edit == Edit::OpenSeam;
+            spline.points = {{0,0,0},{4,0,0},{4,4,0},{10,4,0},{10,8,2},{16,8,2}};
+            SpatialBridgeEnd first, last;
+            first.localCurve = 1;
+            first.position = spline.closed ? 5.5 / 6. : 3.5 / 5.;
+            first.curvature = true;
+            first.reverse = true;
+            last.source.kind = 0;
+            last.source.point = {20,12,4};
+            last.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 2;
+            bridge.spline = true;
+            bridge.bridge = SpatialBridge{first, last};
+
+            ExtrusionObject initial, applied;
+            initial.feature = BodyFeature::SpatialSketch;
+            initial.spatialSketch = {3, {spline, bridge}};
+            CadViewport view;
+            QMainWindow window;
+            std::exception_ptr failure;
+            int expectedPiece = first.piece;
+            double expectedPosition = first.position;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+                try {
+                    require(dialog, "pannello delle spline locali 3D");
+                    auto *entities = dialog->findChild<QComboBox *>("spatialEntities");
+                    auto *points = dialog->findChild<QTableWidget *>("spatialPoints");
+                    auto *closed = dialog->findChild<QCheckBox *>("spatialClosed");
+                    auto *kind = dialog->findChild<QComboBox *>("spatialCurveKind");
+                    auto *undo = dialog->findChild<QPushButton *>("spatialUndo");
+                    auto *redo = dialog->findChild<QPushButton *>("spatialRedo");
+
+                    const auto showBridge = [&] {
+                        entities->setCurrentIndex(1);
+                        return view.spatialBridgeHandles_;
+                    };
+                    const auto original = showBridge();
+                    require(original.has_value(), "il ponte sulla spline è inizialmente valido");
+                    entities->setCurrentIndex(0);
+                    if (edit == Edit::RemoveBefore || edit == Edit::RemoveSupport) {
+                        points->selectRow(edit == Edit::RemoveBefore ? 0 : 3);
+                        dialog->findChild<QPushButton *>("spatialRemovePoint")->click();
+                    } else if (edit == Edit::OpenSeam) {
+                        closed->setChecked(false);
+                    } else if (edit == Edit::AppendThenClose) {
+                        dialog->findChild<QPushButton *>("spatialDraw")->setChecked(true);
+                        auto add = view.spatialAdd_;
+                        require(bool(add), "il disegno 3D accetta il nuovo nodo");
+                        add({18,10,3});
+                        const auto appended = showBridge();
+                        require(appended && distance(appended->front().base, original->front().base) < 1e-8,
+                                "l'aggiunta in coda conserva la posizione sulla campata della spline");
+                        entities->setCurrentIndex(0);
+                        closed->setChecked(true);
+                    } else {
+                        kind->setCurrentIndex(0);
+                        const auto line = showBridge();
+                        require(line && distance(line->front().base, {10,6,1}) < 1e-8,
+                                "da spline a polilinea la frazione resta sulla stessa coppia di nodi");
+                        entities->setCurrentIndex(0);
+                        kind->setCurrentIndex(1);
+                    }
+
+                    const auto changed = showBridge();
+                    const bool orphan = edit == Edit::RemoveSupport || edit == Edit::OpenSeam;
+                    if (orphan) {
+                        require(!changed, "una campata soppressa non si riaggancia a un'altra campata della spline");
+                        undo->click();
+                        require(showBridge().has_value(), "Annulla ripristina la campata soppressa");
+                        redo->click();
+                        require(!showBridge(), "Ripristina torna a segnalare la campata soppressa");
+                        undo->click();
+                    } else {
+                        require(changed && distance(changed->front().base, original->front().base) < 1e-8
+                                && distance(changed->front().tip, original->front().tip) < 1e-8,
+                                "la campata superstite conserva punto e tangente");
+                        if (edit == Edit::RemoveBefore) expectedPosition = 2.5 / 4.;
+                        if (edit == Edit::AppendThenClose) expectedPosition = 3.5 / 7.;
+                    }
+                    dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                    if (dialog->isVisible()) dialog->reject();
+                } catch (...) { failure = std::current_exception(); if (dialog) dialog->reject(); }
+            });
+            const bool accepted = spatialSketchDialog(&window, &view, "Spline interpolante", -1, initial,
+                [&](const ExtrusionObject &value) { applied = value; return QString{}; });
+            if (failure) std::rethrow_exception(failure);
+            require(accepted, "conferma del ponte sulla campata interpolante");
+            const auto &end = applied.spatialSketch.entities.back().bridge->at(0);
+            require(end.localCurve == 1 && end.piece == expectedPiece && std::abs(end.position - expectedPosition) < 1e-14
+                    && end.reverse && end.curvature, "il pannello conferma campata, frazione, continuità e verso");
+        }
+
+        SpatialCurve3D open, closed;
+        open.points = {{0,0,0},{4,2,0},{8,2,1},{12,8,0}};
+        open.spline = true;
+        closed = open;
+        closed.closed = true;
+        SpatialBridgeEnd curvatureAtEnd, tangentAtEnd, pointAtEnd;
+        curvatureAtEnd.position = 1.;
+        curvatureAtEnd.curvature = true;
+        tangentAtEnd = curvatureAtEnd;
+        tangentAtEnd.curvature = false;
+        pointAtEnd = tangentAtEnd;
+        pointAtEnd.tangent = false;
+        const QVector<int> identity{0,1,2,3};
+        remapSpatialBridgeCurveEnd(curvatureAtEnd, open, closed, identity);
+        remapSpatialBridgeCurveEnd(tangentAtEnd, open, closed, identity);
+        remapSpatialBridgeCurveEnd(pointAtEnd, open, closed, identity);
+        require(curvatureAtEnd.piece == std::numeric_limits<int>::max(), "il lato sinistro G2 non migra sul lato destro del nodo");
+        require(tangentAtEnd.piece == 0 && tangentAtEnd.position == .75 && pointAtEnd.position == .75,
+                "G1 e G0 restano sullo stesso nodo diventato interno");
+
+        auto shorter = open;
+        shorter.points.removeLast();
+        auto nearNode = curvatureAtEnd;
+        nearNode.piece = 0;
+        nearNode.position = std::nextafter(.5, 0.);
+        remapSpatialBridgeCurveEnd(nearNode, shorter, open, {0,1,2});
+        require(nearNode.piece == 0 && std::abs(nearNode.position * 3. - 1.) < 1e-14
+                && nearNode.position * 3. < 1., "la frazione arrotondata conserva il lato G2 a sinistra del nodo");
+    }
+
+    static void spatialBridgeDialogPanelState(int test) {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        SpatialCurve3D line, trailing, first, second;
+        line.id = 1;
+        line.points = {{0,0,0},{10,0,0}};
+        trailing.id = 3;
+        trailing.points = {{0,4,0},{10,4,0}};
+        SpatialBridgeEnd start, end;
+        start.localCurve = 1;
+        start.position = test == 120 ? .00000123456789 : .25;
+        start.reverse = true;
+        start.curvature = true;
+        end.source.kind = 0;
+        end.source.point = {14,6,0};
+        end.tangent = false;
+        first.id = 2;
+        first.spline = true;
+        first.bridge = SpatialBridge{start, end};
+        second.id = 4;
+        second.spline = true;
+        if (test == 116) {
+            first.bridge->front().piece = std::numeric_limits<int>::max();
+            start.localCurve = trailing.id;
+            start.piece = std::numeric_limits<int>::max();
+        } else if (test == 118) {
+            start.localNode = 0;
+            start.position = 0.;
+            start.tangent = start.curvature = start.reverse = false;
+        }
+        second.bridge = SpatialBridge{start, end};
+
+        ExtrusionObject initial, applied;
+        initial.feature = BodyFeature::SpatialSketch;
+        initial.spatialSketch = {5, {line, first, trailing, second}};
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 25;
+        QMainWindow window;
+        std::exception_ptr failure;
+        bool appliedDefinition = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+            try {
+                require(dialog, "pannello per la riparazione degli agganci 3D");
+                auto *entities = dialog->findChild<QComboBox *>("spatialEntities");
+                auto *draw = dialog->findChild<QPushButton *>("spatialDraw");
+                auto *mode = dialog->findChild<QComboBox *>("spatialBridgeMode0");
+                auto *pick = dialog->findChild<QPushButton *>("spatialBridgePick0");
+                auto *position = dialog->findChild<QDoubleSpinBox *>("spatialBridgePosition0");
+                auto *influence = dialog->findChild<QDoubleSpinBox *>("spatialBridgeInfluence0");
+                auto *tangent = dialog->findChild<QCheckBox *>("spatialBridgeTangent0");
+                auto *curvature = dialog->findChild<QCheckBox *>("spatialBridgeC20");
+                auto *reverse = dialog->findChild<QCheckBox *>("spatialBridgeReverse0");
+                auto *undo = dialog->findChild<QPushButton *>("spatialUndo");
+                auto *redo = dialog->findChild<QPushButton *>("spatialRedo");
+                auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+                const auto escape = [&] {
+                    QKeyEvent key(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    view.keyPressEvent(&key);
+                };
+                const auto choose = [&](const Vec3 &point) {
+                    const QPointF pixel = view.projectWorldPoint({float(point.x()), float(point.y()), float(point.z())});
+                    QMouseEvent press(QEvent::MouseButtonPress, pixel, pixel, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    view.mousePressEvent(&press);
+                    QMouseEvent release(QEvent::MouseButtonRelease, pixel, pixel, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    view.mouseReleaseEvent(&release);
+                };
+                const auto commit = [&] { buttons->button(QDialogButtonBox::Ok)->click(); };
+                if (test == 116) {
+                    entities->setCurrentIndex(3);
+                    require(!view.spatialBridgeHandles_, "secondo ponte orfano prima di scegliere la campata");
+                    tangent->click();
+                    require(!tangent->isChecked() && !curvature->isChecked(), "G0 sospende G1 e G2 sull'aggancio orfano");
+                    curvature->click();
+                    require(tangent->isChecked() && curvature->isChecked(), "riprendere G2 ripristina anche G1");
+                    mode->setCurrentIndex(2);
+                    pick->click();
+                    choose({0,4,0});
+                    require(view.spatialBridgeVertex_.has_value(), "il nodo di una curva successiva al primo ponte orfano è selezionabile");
+                    escape();
+                    require(!view.referencePicking() && !view.spatialBridgeVertex_ && !view.spatialBridgePicking_,
+                            "Esc pulisce la scelta a due fasi senza cambiare l'aggancio");
+                    mode->setCurrentIndex(3);
+                    pick->click();
+                    choose({5,4,0});
+                    require(view.spatialBridgeHandles_ && distance(view.spatialBridgeHandles_->front().base, {5,4,0}) < 1e-8
+                            && reverse->isChecked() && curvature->isChecked(), "la riparazione conserva G2 e il verso invertito");
+                    undo->click();
+                    require(!view.spatialBridgeHandles_, "Annulla l'aggancio appena riparato");
+                    redo->click();
+                    require(view.spatialBridgeHandles_ && reverse->isChecked() && curvature->isChecked(), "Ripristina l'aggancio con G2 e il verso");
+                    commit();
+                    require(dialog->isVisible() && !appliedDefinition, "Conferma rimane bloccata finché il primo ponte è orfano");
+                    entities->setCurrentIndex(1);
+                    mode->setCurrentIndex(3);
+                    pick->click();
+                    choose({5,0,0});
+                    commit();
+                } else if (test == 117 || test == 118) {
+                    entities->setCurrentIndex(1);
+                    entities->setCurrentIndex(2);
+                    draw->setChecked(true);
+                    dialog->findChild<QPushButton *>("spatialRemoveEntity")->click();
+                    if (test == 117)
+                        require(!draw->isChecked() && !view.spatialAdd_, "mostrare il ponte dopo Elimina termina l'inserimento punti");
+                    else {
+                        require(mode->currentIndex() == 1, "mostrare il ponte dopo Elimina sincronizza il modo Nodo");
+                        pick->click();
+                        require(view.referencePicking() && view.refPickRoles_ == DatumRolePoint, "il picker attende un nodo dopo Elimina");
+                        escape();
+                    }
+                } else if (test == 119) {
+                    entities->setCurrentIndex(1);
+                    require(view.spatialBridgeHandles_.has_value(), "maniglia disponibile prima di iniziare il trascinamento");
+                    const auto handle = view.spatialBridgeHandles_->front();
+                    const auto screen = [&](const Vec3 &point) {
+                        return view.projectWorldPoint({float(point.x()), float(point.y()), float(point.z())});
+                    };
+                    const auto tip = screen(handle.tip);
+                    require(view.beginSpatialBridgeDrag(tip), "avvio del trascinamento della maniglia");
+                    view.dragSpatialBridgeHandle(tip + (tip - screen(handle.base)) / 2., false);
+                    require(influence->value() > .2, "l'influenza varia nell'anteprima del trascinamento");
+                    escape();
+                    require(influence->value() == .2 && !undo->isEnabled(), "Esc ripristina l'anteprima senza aggiungere una voce Annulla");
+                    require(view.beginSpatialBridgeDrag(tip), "secondo trascinamento della maniglia");
+                    view.dragSpatialBridgeHandle(tip + (tip - screen(handle.base)) / 2., false);
+                    entities->setCurrentIndex(3);
+                    entities->setCurrentIndex(1);
+                    require(influence->value() == .2 && view.spatialBridgeDrag_ < 0 && !undo->isEnabled(),
+                            "il cambio entità interrompe il trascinamento senza trasferire lo snapshot");
+                } else {
+                    entities->setCurrentIndex(1);
+                    require(std::abs(position->value() - 100. * start.position) < 1e-9,
+                            "il campo percentuale rende visibile il punto molto vicino all'estremo");
+                    position->setValue(.00024);
+                    require(view.spatialBridgeHandles_ && distance(view.spatialBridgeHandles_->front().base, {.000024,0,0}) < 1e-11,
+                            "editare una percentuale inferiore a .001 cambia il punto in anteprima");
+                    undo->click();
+                    require(view.spatialBridgeHandles_ && distance(view.spatialBridgeHandles_->front().base, {10. * start.position,0,0}) < 1e-11,
+                            "Annulla recupera il parametro a piena precisione");
+                    commit();
+                }
+                if (dialog->isVisible()) buttons->button(QDialogButtonBox::Cancel)->click();
+            } catch (...) { failure = std::current_exception(); if (dialog) dialog->reject(); }
+        });
+        const bool accepted = spatialSketchDialog(&window, &view, "Stato del pannello ponte", -1, initial,
+            [&](const ExtrusionObject &definition) { applied = definition; appliedDefinition = true; return QString{}; });
+        if (failure) std::rethrow_exception(failure);
+        require(accepted == (test == 116 || test == 120) && accepted == appliedDefinition, "esito della conferma del pannello ponte");
+        require(!view.referencePicking() && !view.spatialBridgePicking_ && !view.spatialBridgeHandles_
+                && !view.spatialBridgeChanged_ && !view.spatialAdd_, "la chiusura del pannello pulisce selettore, maniglie e disegno");
+        if (test == 116) {
+            const auto &last = applied.spatialSketch.entities.back().bridge->front();
+            require(last.localCurve == 3 && last.piece == 0 && last.position == .5 && last.curvature && last.reverse,
+                    "la conferma conserva il secondo aggancio riparato");
+        } else if (test == 120) {
+            require(applied.spatialSketch.entities.at(1).bridge->front().position == start.position,
+                    "Conferma conserva il parametro esatto senza modifiche");
+        }
+    }
+
+    static void spatialBridgeDialogDirections() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        SpatialCurve3D start, finish;
+        start.id = 1; start.points = {{0,0,0}, {4,0,0}};
+        finish.id = 2; finish.points = {{8,4,0}, {4,4,0}};
+        ExtrusionObject initial;
+        initial.feature = BodyFeature::SpatialSketch;
+        initial.spatialSketch = {3, {start, finish}};
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 25;
+        QMainWindow window;
+        std::exception_ptr failure;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+            try {
+                const auto click = [&](float x, float y) {
+                    const auto pixel = view.projectWorldPoint({x,y,0});
+                    QMouseEvent press(QEvent::MouseButtonPress, pixel, pixel, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    view.mousePressEvent(&press);
+                    QMouseEvent release(QEvent::MouseButtonRelease, pixel, pixel, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    view.mouseReleaseEvent(&release);
+                };
+                auto *newBridge = dialog->findChild<QPushButton *>("spatialNewBridge");
+                auto *reverseStart = dialog->findChild<QCheckBox *>("spatialBridgeReverse0");
+                auto *reverseEnd = dialog->findChild<QCheckBox *>("spatialBridgeReverse1");
+                newBridge->click();
+                click(.5f, 0.f);
+                click(7.5f, 4.f);
+                require(view.spatialBridgeHandles_ && !reverseStart->isChecked() && reverseEnd->isChecked(),
+                        "selezione automatica indipendente dei due versi lungo la corda");
+                newBridge->click();
+                click(.5f, 0.f);
+                reverseStart->click();
+                click(7.5f, 4.f);
+                const auto pointsLeft = [&] {
+                    return view.spatialBridgeHandles_ && (*view.spatialBridgeHandles_)[0].tip.x()
+                           < (*view.spatialBridgeHandles_)[0].base.x();
+                };
+                require(reverseStart->isChecked() && pointsLeft(), "il secondo aggancio conserva il verso iniziale scelto a mano");
+
+                reverseStart->setChecked(true);
+                dialog->findChild<QPushButton *>("spatialBridgePick0")->click();
+                click(.5f, 0.f);
+                require(reverseStart->isChecked() && reverseEnd->isChecked() && pointsLeft(),
+                        "la riselezione del medesimo bordo conserva la maniglia manuale");
+                reverseStart->click();
+                require(!reverseStart->isChecked() && !pointsLeft(), "invertire la tangente sposta la punta della maniglia");
+                dialog->findChild<QPushButton *>("spatialUndo")->click();
+                require(reverseStart->isChecked() && pointsLeft(), "annulla ripristina la maniglia precedente");
+                dialog->findChild<QPushButton *>("spatialRedo")->click();
+                require(!reverseStart->isChecked() && !pointsLeft(), "ripeti ripristina il verso della maniglia");
+                dialog->reject();
+            } catch (...) { failure = std::current_exception(); dialog->reject(); }
+        });
+        spatialSketchDialog(&window, &view, "Versi ponte", -1, initial, [](const ExtrusionObject &) { return QString{}; });
+        if (failure) std::rethrow_exception(failure);
+
+        const auto automatic = [&](double domain, Vec3 direction, SpatialPoint target, const char *description) {
+            CadViewport editor;
+            editor.resize(800,600);
+            editor.setViewNormal(0);
+            editor.camera_.autoFit_ = false;
+            editor.camera_.zoom_ = 25;
+            ExtrusionObject source;
+            source.featureId = 701;
+            source.curve = std::make_shared<BSplineCurve<3>>(1, std::vector<double>{0,0,domain,domain},
+                std::vector<Vec3>{{0,0,0}, direction});
+            editor.extrusions_ = {source};
+            SpatialCurve3D destination;
+            destination.id = 1;
+            destination.points = {target, {target.x+1.,target.y,target.z}};
+            ExtrusionObject definition;
+            definition.spatialSketch = {2, {destination}};
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+                try {
+                    const auto select = [&](const GeometryRef &ref) {
+                        auto callback = editor.refPickFinished_;
+                        require(editor.referencePicking() && bool(callback), "picker per il verso del ponte attivo");
+                        editor.cancelReferencePick();
+                        callback(true, ref);
+                    };
+                    dialog->findChild<QPushButton *>("spatialNewBridge")->click();
+                    GeometryRef external;
+                    external.kind = 9; external.index = 0; external.featureId = 701;
+                    editor.lastMousePosition_ = editor.projectWorldPoint({0,0,0}).toPoint();
+                    select(external);
+                    dialog->findChild<QComboBox *>("spatialBridgeMode1")->setCurrentIndex(1);
+                    GeometryRef node;
+                    node.index = 1; node.element.point = 0;
+                    select(node);
+                    auto *reverse = dialog->findChild<QCheckBox *>("spatialBridgeReverse0");
+                    require(reverse->isChecked() && editor.spatialBridgeHandles_.has_value(), description);
+                    if (editor.spatialBridgeHandles_) {
+                        const auto &h = editor.spatialBridgeHandles_->front();
+                        require(dot(h.tip - h.base, direction) < 0., description);
+                    }
+                    dialog->reject();
+                } catch (...) { failure = std::current_exception(); dialog->reject(); }
+            });
+            spatialSketchDialog(&window, &editor, "Verso parametrico", -1, definition, [](const ExtrusionObject &) { return QString{}; });
+            if (failure) std::rethrow_exception(failure);
+        };
+        automatic(std::ldexp(1., -1019), {1,-.5,0}, {100,400,0}, "il verso automatico sopravvive ai prodotti traboccanti");
+        automatic(std::ldexp(1., 1022), {-std::ldexp(1.,-18),0,0}, {std::ldexp(1.,-50),12,10},
+                  "il verso automatico conserva la piccola proiezione negativa");
+    }
+
+    static void spatialBridgeConsumers() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto node = [](int index) {
+            SpatialBridgeEnd end;
+            end.localCurve = 1;
+            end.localNode = index;
+            end.tangent = false;
+            return end;
+        };
+        ExtrusionObject spatial;
+        spatial.feature = BodyFeature::SpatialSketch;
+        spatial.featureId = 301;
+        SpatialCurve3D bridge;
+        bridge.id = 2;
+        bridge.bridge = SpatialBridge{node(0), node(2)};
+        SpatialCurve3D other;
+        other.id = 1;
+        other.points = {{0,0,0},{3,0,4},{0,0,8}};
+        spatial.spatialSketch = {3, {other, bridge}};
+        GeometryRef bridgeRef;
+        bridgeRef.kind = 9;
+        bridgeRef.featureId = spatial.featureId;
+        bridgeRef.point.geometry = kSpatialCurveReference;
+        bridgeRef.point.subshape = bridge.id;
+        SketchObject profile;
+        CurveObject circle;
+        circle.tool = DrawingTool::Circle;
+        circle.controlPoints = {{0,0},{1,0}};
+        profile.curves = {circle};
+
+        buildGeometry(spatial, 0, {profile}, {});
+        require(spatial.curves.size() == 2, "ponte disponibile");
+        ExtrusionObject sweep;
+        sweep.feature = BodyFeature::Sweep;
+        sweep.sweepPathRef = bridgeRef;
+        sweep.sketchIndex = 0;
+        sweep.sweepMode = 2;
+        buildGeometry(sweep, 1, {profile}, {spatial});
+        require(sweep.forgeBody && sweep.solid && checkBody(*sweep.forgeBody).empty() &&
+              std::abs(massProperties(*sweep.forgeBody).volume - 8. * kPi) < 1e-7, "Sweep solido lungo la seconda entità, una Spline di ponte");
+
+        SketchObject low;
+        low.segments = {{{0,0},{4,0}}};
+        SketchObject high = low;
+        high.customFrame = true;
+        high.frame.origin[2] = 8.;
+        ExtrusionObject loft;
+        loft.feature = BodyFeature::Loft;
+        loft.loftSurface = true;
+        loft.loftSketches = {0, 1};
+        loft.loftEdgeGuides = {bridgeRef};
+        loft.loftGuideContinuity = 0;
+        buildGeometry(loft, 1, {low, high}, {spatial});
+        require(loft.forgeBody && checkBody(*loft.forgeBody).empty(), "Loft con guida associativa dal ponte");
+
+        auto missingGuide = loft;
+        missingGuide.loftEdgeGuides[0].point.subshape = 17;
+        buildGeometry(missingGuide, 1, {low, high}, {spatial});
+        require(!missingGuide.forgeBody && !missingGuide.error.isEmpty(),
+                  "il Loft richiede la componente esatta del ponte");
+
+        QString error;
+        CurveExtractionParameters extraction;
+        extraction.source = bridgeRef;
+        auto extracted = extractCurves3D(extraction, 1, {}, {spatial}, &error);
+        require(extracted.size() == 1 && extracted[0]->domain().lo == 0. && extracted[0]->domain().hi == 1.,
+                "estrazione ponte intero");
+
+        DocumentState state;
+        ExtrusionObject extractedFeature;
+        extractedFeature.feature = BodyFeature::ExtractedCurve;
+        extractedFeature.featureId = 302;
+        extractedFeature.curveExtraction = extraction;
+        state.extrusions = {spatial, extractedFeature};
+        CadViewport view;
+        view.loadDocument(state);
+        require(bool(view.extrusions().at(1).curve), "ponte estratto in storia");
+        auto reduced = view.extrusions().first();
+        reduced.spatialSketch.entities.removeLast();
+        require(view.updateBody(0, reduced).isEmpty() && !view.extrusions().at(1).curve
+                    && !view.extrusions().at(1).error.isEmpty(),
+                "rimuovere il ponte invalida la curva estratta");
+        view.undo();
+        const auto restored = view.extrusions().at(1).curve;
+        require(restored && distance(restored->point(.5), {0,0,4}) < 1e-10,
+                "annullare la rimozione recupera il ponte estratto");
+        view.redo();
+        require(!view.extrusions().at(1).curve && !view.extrusions().at(1).error.isEmpty(),
+                "Ripristina la rimozione e la diagnosi della curva estratta");
+
+        const double x = 400000.;
+        const double gap = std::ldexp(1., -30);
+        PrecisionScope fine(1e-10);
+        other.points = {{x,x,0},{x,x+3.,1.},{x+gap,x,0}};
+        spatial.spatialSketch.entities = {other, bridge};
+        buildGeometry(spatial, 0, {}, {});
+        SketchObject cutter;
+        cutter.customFrame = true;
+        cutter.frame.origin[0] = x;
+        cutter.frame.origin[1] = x;
+        cutter.segments = {{{gap/2.,-1.},{gap/2.,1.}}};
+        extraction.trimmed = true;
+        extraction.tool.kind = 7;
+        extraction.tool.index = 0;
+        extraction.tool.element = {0,0,-1};
+        extraction.projected = false;
+        QVector<double> fractions;
+        extracted = extractCurves3D(extraction, 1, {cutter}, {spatial}, &error, &fractions);
+        require(extracted.size() == 1 && fractions.size() == 1 && std::abs(fractions[0] - .5) < 1e-6
+                      && extracted[0]->domain().lo == 0. && extracted[0]->domain().hi == fractions[0],
+                "taglio spaziale di ponte corto");
+        SpatialBridgeSources supports;
+        supports[1].nodes = {{x,x,0}};
+        supports[2].curve = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0,0,0,1,1,1},
+            std::vector<Vec3>{{x+gap,x,0},{x+gap+.5,x,0},{x+gap+1.,x+1.,0}});
+        auto end = node(-1);
+        end.localCurve = 2;
+        end.tangent = true;
+        end.curvature = true;
+        end.influence = 4.;
+        const auto quintic = buildSpatialBridge({node(0),end}, 0, {}, {}, supports, &error);
+        require(quintic && quintic->type() == CurveType::Transformed, "quintica G2 con poli locali");
+        const auto &local = static_cast<const TransformedCurve &>(*quintic).basis();
+        const TrimmedCurve<3> trimmed(quintic, .125, .875);
+        const auto image = planarImage(trimmed, trimmed.domain(), Frame3({x,x,0},{0,0,1},{1,0,0}));
+        const double localY = local->point(.5).y();
+        require(localY > 0. && image.curve && std::abs(image.curve->point(.5).y() - localY) <= 1e-12 * localY
+                    && image.range.lo == .125 && image.range.hi == .875 && image.toCurve(.5) == .5,
+                "proiezione conserva scostamento locale e rifilo");
+    }
+
     static void spatialSketch(bool gl=false) {
+        spatialBridgeConsumers();
+        spatialBridgePickerIncidence();
+        spatialBridgePickerSeam();
+        spatialBridgeDialogTopology();
+        spatialBridgeDialogSplineTopology();
+        spatialBridgeDialogDirections();
+        for (int test = 116; test <= 120; ++test) spatialBridgeDialogPanelState(test);
+        spatialBridgePickNarrowSpan();
+        spatialBridgeParameterScale();
+        spatialBridgePhysicalScale();
         using namespace ForgeCad;using namespace ForgeCad::Kernel;
         SpatialSketchParameters p;SpatialCurve3D first;first.id=1;first.spline=true;
         first.points={{0,0,0},{3,2,4},{7,-1,-2},{10,0,5}};p.entities={first};p.nextId=2;
@@ -10424,12 +12589,12 @@ static void solidTrims() {
         require(bridgeFeature.curve && bridgeFeature.error.isEmpty(), "spline ponte con riferimenti allo schizzo e alla curva 3D");
         require(bodyOperands(bridgeFeature) == QVector<int>{0} && sketchesOf(bridgeFeature) == QVector<int>{0},
                 "dipendenze della spline ponte nel grafo");
-        const auto verifyJets = [&](const ExtrusionObject &feature) {
+        const auto verifyJets = [&](const ExtrusionObject &feature, const QVector<SketchObject> &sketches) {
             const auto &bridge = *feature.spatialSketch.entities.front().bridge;
             const double chord = distance(feature.curve->point(0.), feature.curve->point(1.));
             for (int side = 0; side < 2; ++side) {
                 std::array<Vec3, 3> sourceJet, result;
-                require(spatialBridgeJet(bridge[side], 1, {end}, bodies, {}, sourceJet), "jet del riferimento ponte");
+                require(spatialBridgeJet(bridge[side], 1, sketches, bodies, {}, sourceJet), "jet del riferimento ponte");
                 feature.curve->evaluate(double(side), 2, result.data());
                 const double factor = (bridge[side].reverse ? -1. : 1.) * 5. * chord * bridge[side].influence / norm(sourceJet[1]);
                 require(distance(result[0], sourceJet[0]) < 1e-9 && distance(result[1], sourceJet[1] * factor) < 1e-9
@@ -10437,7 +12602,7 @@ static void solidTrims() {
                         "posizione, tangente e C2 della spline ponte");
             }
         };
-        verifyJets(bridgeFeature);
+        verifyJets(bridgeFeature, {end});
         auto box = std::make_shared<const Body>(makeBox(Frame3(), 4., 5., 6.));
         ExtrusionObject boxFeature;
         boxFeature.featureId = 702;
@@ -10567,7 +12732,7 @@ static void solidTrims() {
                 && bridgeLoaded.extrusions[1].spatialSketch.entities[0].bridge,
                 "lettura della definizione spline ponte senza cache");
         buildGeometry(bridgeLoaded.extrusions[1], 1, bridgeLoaded.sketches, bodies);
-        verifyJets(bridgeLoaded.extrusions[1]);
+        verifyJets(bridgeLoaded.extrusions[1], bridgeLoaded.sketches);
         QVector<ExtrusionObject> editedSource = bodies;
         editedSource[0].spatialSketch.entities[0].points[1].z += 5.;
         buildBody(editedSource[0], 0, {}, {}, 0);
@@ -10606,6 +12771,8 @@ static void solidTrims() {
         require(picked.size()==2 && drawing.camera_.yaw_!=yaw,"trascinamento ruota senza aggiungere punti");
         QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);drawing.keyPressEvent(&escape);require(stopped,"Esc interrompe inserimento spaziale");
         drawing.setSpatialDrawing({},{});require(!drawing.spatialAdd_ && !drawing.spatialFinish_,"callback disegno puliti");
+        spatialBridgeNamedBrepHistory();
+        spatialBridgeExternalTopology();
         spatialSketchNodeIdentity();
         spatialSplineDatumReference();
         // Il pannello crea e modifica entita', mantiene un undo locale e chiude.
@@ -14545,7 +16712,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--construction-dimensions"))){
-        try{ViewportInteractionTest::firstSketchDimensionScale(); ViewportInteractionTest::constructionDimensionRegressions();}
+        try {
+            ViewportInteractionTest::firstSketchDimensionScale();
+            ViewportInteractionTest::constructionDimensionRegressions();
+            ViewportInteractionTest::splineHandleDimension();
+        }
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }

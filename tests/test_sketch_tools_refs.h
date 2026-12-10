@@ -1,5 +1,117 @@
 // Incluso nel friend ViewportInteractionTest: strumenti e riferimenti scelti dall'utente.
+    static void bridgeAfterPierce() {
+        using namespace ForgeCad;
+        using namespace Kernel;
+        enum class Case { Face, TrimmedFace, Curve, Coincident, Coplanar };
+        for (const Case scenario : {Case::Face, Case::TrimmedFace, Case::Curve, Case::Coincident, Case::Coplanar}) {
+            SketchObject profile;
+            profile.storyId = 1912;
+            profile.beforeFeatureId = 1913;
+            profile.segments = {{{0,0},{4,0}},{{4,0},{4,4}}};
+            if (scenario == Case::Coincident)
+                profile.geometricConstraints.append(makeConstraint(profile, ConstraintType::Coincident, {{0,0,1},{0,1,0}}));
+            ExtrusionObject support;
+            support.featureId = 1911;
+            GeometryRef pick;
+            pick.index = 0;
+            pick.featureId = support.featureId;
+            const bool face = scenario == Case::Face || scenario == Case::TrimmedFace;
+            if (face) {
+                const Vec3 origin(6., scenario == Case::TrimmedFace ? 4. : 0., 0.);
+                const Frame3 frame(origin, {1,0,0}, {0,1,0});
+                support.feature = BodyFeature::Imported;
+                support.solid = false;
+                support.forgeBody = std::make_shared<const Body>(makePlaneSheet(frame, 1.));
+                pick.kind = 5;
+                pick.point = faceReference(*support.forgeBody, support.forgeBody->faces().front(), origin);
+            } else {
+                SpatialCurve3D line;
+                line.id = 1;
+                line.points = scenario == Case::Coplanar ? QVector<SpatialPoint>{{6,1,0},{6,2,0}}
+                                                        : QVector<SpatialPoint>{{6,1,-1},{6,1,1}};
+                support.feature = BodyFeature::SpatialSketch;
+                support.spatialSketch = {2, {line}};
+                buildGeometry(support, 0, {}, {});
+                require(bool(support.curve), "curva 3D del vincolo Pierce");
+                pick.kind = 9;
+                setCurveReferenceComponent(pick, support, 0);
+            }
+            SpatialBridgeEnd first;
+            first.source.kind = 7;
+            first.source.index = 0;
+            first.source.featureId = profile.storyId;
+            first.position = .25;
+            auto last = first;
+            last.piece = 1;
+            last.position = .75;
+            last.reverse = true;
+            SpatialCurve3D entity;
+            entity.id = 1;
+            entity.spline = true;
+            entity.bridge = SpatialBridge{first, last};
+            ExtrusionObject bridge;
+            bridge.feature = BodyFeature::SpatialSketch;
+            bridge.featureId = profile.beforeFeatureId;
+            bridge.spatialSketch = {2, {entity}};
+            CadViewport view;
+            view.sketches_ = {profile};
+            view.extrusions_ = {support, bridge};
+            view.selectSketch(0);
+            const auto error = view.addSurfacePierce({0,0,1}, pick);
+            const auto &sketch = view.sketches_.front();
+            const auto &ends = *view.extrusions_[1].spatialSketch.entities.front().bridge;
+            if (scenario == Case::Coplanar) {
+                require(!error.isEmpty() && sketch.segments == profile.segments && sketch.geometricConstraints.isEmpty()
+                        && ends[0].source.element.kind == -1 && ends[1].source.element.kind == -1,
+                        "Pierce a curva complanare respinto atomicamente");
+            } else {
+                require(error.isEmpty() && sketch.geometricConstraints.back().type == ConstraintType::Pierce,
+                        "Pierce confermato dal viewport");
+                const QPointF contact(6., scenario == Case::TrimmedFace ? 3. : face ? 0. : 1.);
+                require(QLineF(sketch.segments[0].second, contact).length() < 1e-7, "intersezione esatta sul supporto Pierce");
+                if (scenario == Case::Coincident) {
+                    require(QLineF(sketch.segments[1].first, contact).length() < 1e-7
+                            && ends[0].source.element.kind == -1 && ends[1].source.element.kind == -1,
+                            "Pierce con coincidenza esplicita conserva la catena connessa");
+                } else {
+                    require(sketch.segments[1] == profile.segments[1] && ends[0].source.element == ConstraintRef{0,0,-1}
+                            && ends[1].source.element == ConstraintRef{0,1,-1},
+                            "Pierce che separa il percorso conserva gli agganci ai due segmenti");
+                }
+            }
+            for (int i = 0; i < 2; ++i) {
+                const auto &s = sketch.segments[i];
+                const QPointF delta = s.second - s.first, expected = s.first + (i == 0 ? .25 : .75) * delta;
+                std::array<Vec3,3> jet;
+                require(spatialBridgeJet(ends[i], 1, view.sketches_, view.extrusions_, {}, jet)
+                        && distance(jet[0], Vec3(expected.x(), expected.y(), 0.)) < 1e-7
+                        && distance(normalized(jet[1]) * (ends[i].reverse ? -1. : 1.),
+                                    normalized(Vec3(delta.x(),delta.y(),0.)) * (i == 0 ? 1. : -1.)) < 1e-7,
+                        "Pierce conserva posizione e verso di entrambi gli agganci");
+            }
+            if (scenario == Case::Curve) {
+                view.endSketchMode();
+                require(bool(view.extrusions_[1].curve), "rigenerazione del ponte dopo Pierce a curva");
+                view.undo();
+                require(view.sketches_[0].geometricConstraints.isEmpty()
+                        && view.extrusions_[1].spatialSketch.entities.front().bridge->at(0).source.element.kind == -1,
+                        "Annulla ripristina la catena e l'aggancio prima di Pierce");
+                view.redo();
+                QByteArray bytes;
+                DocumentState decoded;
+                require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                        && decodeDocument(bytes, decoded).isEmpty(), "Ripeti e codec senza cache per Pierce a curva");
+                CadViewport reopened;
+                reopened.loadDocument(std::move(decoded));
+                const auto result = reopened.extrusions_[1].curve;
+                require(result && distance(result->point(0.), Vec3(1.5,.25,0)) < 1e-7
+                        && distance(result->point(1.), Vec3(4,3,0)) < 1e-7, "entrambi gli estremi dopo riapertura di Pierce");
+            }
+        }
+    }
+
     static void sketchToolsReferences(bool gl) {
+        bridgeAfterPierce();
         using namespace ForgeCad;
         using namespace Kernel;
         const auto near=[](QPointF a,QPointF b){return QLineF(a,b).length()<1e-7;};

@@ -23,14 +23,22 @@ public:
     const DrawingDimension &original()const{return original_;}
     bool complete()const{return picked_.size()==targets_.size();}
     int nextReference()const{return complete()?-1:targets_[picked_.size()];}
+    DrawingPointRole curveRole()const{
+        if(!complete()&&!original_.references.empty()){
+            const auto role=original_.references[std::size_t(nextReference())].role;
+            if(drawingCircularExtremum(role))return role;
+        }
+        return DrawingPointRole::Curve;
+    }
     bool requiresCurve()const {
+        if(drawingCircularExtremum(curveRole()))return true;
         const auto m=original_.measure;
         return original_.references.empty() || m==DrawingMeasure::Angle || m==DrawingMeasure::Radius ||
             m==DrawingMeasure::Diameter || m==DrawingMeasure::ProfileRadius || m==DrawingMeasure::SectionLength;
     }
     void pick(DrawingAttachment reference) {
         if(complete())throw std::invalid_argument("Confermare prima il ricollegamento.");
-        if(requiresCurve() && reference.role!=DrawingPointRole::Curve)
+        if(requiresCurve() && reference.role!=curveRole())
             throw std::invalid_argument("Scegli una curva per questo riferimento della quota.");
         if(original_.references.empty() && (!reference.axisId.isNull() || drawingDatum(reference.role)))
             throw std::invalid_argument("La quota su curva richiede un bordo del modello.");

@@ -44,6 +44,8 @@ public:
     void setSuffix(const QString &suffix);
     // Le cifre mostrate non arrotondano il parametro double conservato.
     void setDecimals(int decimals);
+    // Applica i limiti all'ampiezza dell'espressione valutata.
+    void setAbsoluteInput(bool enabled) { absoluteInput_ = enabled; }
     int decimals() const { return displayDecimals_; }
     QValidator::State validate(QString &text, int &pos) const override;
     double valueFromText(const QString &text) const override;
@@ -63,6 +65,7 @@ private:
     friend void setDisplayLengthUnit(LengthUnit unit, QObject *context);
     void refreshLengthUnit();
     bool lengthMeasurement_ = true;
+    bool absoluteInput_ = false;
     int displayDecimals_ = 2;
 };
 

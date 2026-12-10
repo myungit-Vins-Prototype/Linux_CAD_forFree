@@ -295,6 +295,10 @@ static void surfaceTools() {
         auto *dialog = window.findChild<QDialog *>("surfaceToolDialog");
         try {
             require(dialog, "pannello rete aperto");
+            const auto *poleControls = dialog->findChild<QCheckBox *>("surfacePolesSoft");
+            const auto *extensionControls = dialog->findChild<QPushButton *>("surfaceToolPickEdge");
+            require((!poleControls || !poleControls->isVisible()) && (!extensionControls || !extensionControls->isVisible()),
+                    "i controlli di poli ed estensione non si sovrappongono alla testata della rete");
             auto *u = dialog->findChild<QListWidget *>("surfaceNetworkU"), *v = dialog->findChild<QListWidget *>("surfaceNetworkV");
             require(u && v && u->count() == 3 && v->count() == 3, "famiglie mostrate in ordine");
             dialog->grab().save(qa + "/rete-curve.png");

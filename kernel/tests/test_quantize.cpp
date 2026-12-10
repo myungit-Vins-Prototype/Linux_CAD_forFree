@@ -512,6 +512,56 @@ FK_TEST(RevolvedCellularFollowsMultispanRationalMeridianWithWaist) {
     FK_CHECK_NEAR(std::hypot(local.x(), local.y()), spline->point((lo + hi) / 2.).x(), 1e-8);
 }
 
+FK_TEST(RevolvedCellularFollowsSplineWithAxialOverhang) {
+    const Frame3 frame({3., -5., 2.}, {1., 1., 2.}, {1., 0., 0.});
+    const auto spline = std::make_shared<BSplineCurve<2>>(
+        3, std::vector<double>{0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3},
+        std::vector<Vec2>{{3., 0.}, {4., 2.}, {5., 4.}, {5., 6.},
+                          {4.6, 7.2}, {3.6, 8.5}, {3., 9.},
+                          {2.4, 8.8}, {1.7, 8.3}, {1., 8.}},
+        std::vector<double>{1., .9, 1.1, 1., .9, 1.1, 1., 1.1, .9, 1.});
+    const auto line = [](Vec2 a, Vec2 b) -> ProfileSegment {
+        return {std::make_shared<Line<2>>(a, b - a), {0., distance(a, b)}};
+    };
+    ProfileRegion region;
+    region.outer.segments = {line({0., 0.}, {3., 0.}), {spline, spline->domain()},
+                             line({1., 8.}, {0., 8.}), line({0., 8.}, {0., 0.})};
+    const Body source = makeRevolution(frame, region, -kTwoPi);
+    FK_CHECK(!source.isSheet() && checkBody(source, {true, true}).empty());
+    const auto parameters = suggestRevolvedCellular(source);
+    const auto estimate = estimateRevolvedCellularBending(source, parameters);
+    FK_CHECK(estimate.secondMoment > 0.);
+    FK_CHECK(estimate.meridianProfile.front().y() < 0.);
+    FK_CHECK(estimate.meridianProfile.back().y() > 0.);
+    FK_CHECK(std::any_of(estimate.meridianProfile.begin(), estimate.meridianProfile.end(),
+        [&](Vec2 sample) { return sample.y() > estimate.meridianProfile.back().y() + .9; }));
+
+    const Body result = revolvedCellularSolid(source, parameters);
+    FK_CHECK(!result.isSheet() && result.shells().size() == 1);
+    FK_CHECK(checkBody(result, {true, true}).empty());
+    FK_CHECK(shellGenus(result, result.shells().front()) > 100);
+    const auto faces = result.faces();
+    const auto overhang = std::find_if(faces.begin(), faces.end(), [&](FaceId id) {
+        const auto *patch = dynamic_cast<const BSplineSurface *>(result.face(id).surface.get());
+        if (!patch || patch->uDegree() != 4 || patch->vDegree() != 5)
+            return false;
+        const Vec3 local = frame.toLocal(patch->point(0., .41));
+        const double radius = std::hypot(local.x(), local.y());
+        if (local.z() <= 8. || radius <= 1. || radius >= 3.)
+            return false;
+        double lo = 2., hi = 3.;
+        for (int step = 0; step < 48; ++step) {
+            const double mid = (lo + hi) / 2.;
+            if (spline->point(mid).x() > radius)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return std::abs(local.z() - spline->point((lo + hi) / 2.).y()) < 1e-8;
+    });
+    FK_CHECK(overhang != faces.end());
+}
+
 FK_TEST(RevolvedCellularFollowsToroidalCaps) {
     const Frame3 frame({3., -5., 2.}, {1., 1., 2.}, {1., 0., 0.});
     constexpr double majorRadius = .5, minorRadius = 2., crown = 10.;

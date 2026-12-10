@@ -131,10 +131,109 @@
         std::cout << "PASS body sketch reference cache" << std::endl;
     }
 
+    static void bridgeAfterReferenceRefresh() {
+        using namespace ForgeCad;
+        using namespace Kernel;
+        SketchObject source;
+        source.storyId = 1901;
+        source.segments = {{{4,0},{4,4}}};
+        SketchObject profile;
+        profile.storyId = 1902;
+        profile.storyOrder = 1;
+        profile.segments = {{{0,0},{4,0}}};
+        source.beforeFeatureId = profile.beforeFeatureId = 1903;
+        GeometryRef ref;
+        ref.kind = 7;
+        ref.index = 0;
+        ref.featureId = source.storyId;
+        ref.element = {0,0,-1};
+        require(appendLinkedSketchReference(profile, ref, {source}, {}, false, false, 100., nullptr, true).isEmpty(),
+                "proiezione collegata di un segmento verticale");
+        SpatialBridgeEnd first;
+        first.source.kind = 7;
+        first.source.index = 1;
+        first.source.featureId = profile.storyId;
+        first.position = .25;
+        auto last = first;
+        last.piece = 1;
+        last.position = .75;
+        SpatialCurve3D entity;
+        entity.id = 1;
+        entity.spline = true;
+        entity.bridge = SpatialBridge{first, last};
+        ExtrusionObject bridge;
+        bridge.featureId = 1903;
+        bridge.feature = BodyFeature::SpatialSketch;
+        bridge.spatialSketch = {2, {entity}};
+        CadViewport view;
+        view.sketches_ = {source, profile};
+        view.extrusions_ = {bridge};
+        const auto checkEnds = [&](const Vec3 &projected, const char *description) {
+            const auto &body = view.extrusions_.front();
+            require(body.error.isEmpty() && body.curve && distance(body.curve->point(0.), Vec3(1,0,0)) < 1e-8
+                    && distance(body.curve->point(1.), projected) < 1e-8, description);
+        };
+        view.regenerateAll();
+        checkEnds({4,3,0}, "il ponte iniziale parte dal segmento locale e arriva sul segmento proiettato");
+        view.sketches_[0].segments[0].second = {4,8};
+        view.regenerateDependents(0);
+        checkEnds({4,6,0}, "lo schizzo ancora connesso segue la quota della sorgente proiettata");
+        require(view.extrusions_[0].spatialSketch.entities.front().bridge->at(1).source.element.kind == -1,
+                "il tratto proiettato ancora connesso resta un riferimento allo schizzo intero");
+        view.sketches_[0].segments[0] = {{8,1},{8,9}};
+        view.regenerateDependents(0);
+        checkEnds({8,7,0}, "spostare la proiezione conserva entrambi gli agganci alla disconnessione");
+        const auto &ends = *view.extrusions_[0].spatialSketch.entities.front().bridge;
+        require(ends[0].source.element == ConstraintRef{0,0,-1} && ends[1].source.element == ConstraintRef{0,1,-1},
+                "alla disconnessione un estremo segue la proiezione e l'altro resta sul segmento locale");
+        view.sketches_[0].segments.clear();
+        view.regenerateDependents(0);
+        require(!view.sketches_[1].referenceError.isEmpty() && !view.extrusions_[0].error.isEmpty()
+                && !view.extrusions_[0].curve, "la perdita della sorgente della proiezione segnala l'errore nel ponte");
+        view.sketches_[0].segments = {{{4,0},{4,12}}};
+        view.regenerateDependents(0);
+        checkEnds({4,9,0}, "il ripristino della medesima sorgente riattiva il ponte");
+
+        const auto wall = [](double x) {
+            return std::make_shared<const Body>(makePlaneSheet(Frame3({x,0,0},{1,0,0},{0,1,0}), 2.));
+        };
+        ExtrusionObject sheet;
+        sheet.feature = BodyFeature::Imported;
+        sheet.featureId = 1910;
+        sheet.solid = false;
+        sheet.forgeBody = wall(4.);
+        GeometryRef section;
+        section.kind = 11;
+        section.index = 0;
+        section.featureId = sheet.featureId;
+        SketchObject cut;
+        cut.storyId = profile.storyId;
+        cut.beforeFeatureId = bridge.featureId;
+        require(appendLinkedSketchReference(cut, section, {}, {sheet}, true, false, 100., nullptr, true).isEmpty()
+                && cut.segments.size() == 1, "sezione associativa trasversale della lamina");
+        const auto segment = cut.segments.front();
+        cut.segments.append({segment.second, segment.second + QPointF(3,0)});
+        bridge.spatialSketch.entities.front().bridge->at(0).source.index = 0;
+        bridge.spatialSketch.entities.front().bridge->at(1).source.index = 0;
+        CadViewport sectionView;
+        sectionView.sketches_ = {cut};
+        sectionView.extrusions_ = {sheet, bridge};
+        sectionView.regenerateDependents(0);
+        const auto original = sectionView.extrusions_[1].curve;
+        require(bool(original), "ponte valido sulla sezione ancora connessa alla geometria locale");
+        sectionView.extrusions_[0].forgeBody = wall(7.);
+        sectionView.regenerateDependents(0);
+        const auto shifted = sectionView.extrusions_[1].curve;
+        require(shifted && distance(shifted->point(0.), original->point(0.) + Vec3(3,0,0)) < 1e-8
+                && distance(shifted->point(1.), original->point(1.)) < 1e-8,
+                "dopo la traslazione della lamina un solo estremo del ponte segue la sezione");
+    }
+
     static void linkedSketchReferences() {
         using namespace ForgeCad;
         using namespace Kernel;
         sectionReferenceSubsets();
+        bridgeAfterReferenceRefresh();
         const auto near = [](QPointF a, QPointF b) { return pointDistance(a,b) < 1e-7; };
         const auto line = [](SketchObject &s, QPointF a, QPointF b) {
             s.segments.append({a,b}); s.constraints.append(-1); s.segmentLengths.append(0); s.segmentAngles.append(-1);
@@ -276,8 +375,13 @@
         };
         dimClick({15,25});dimClick({40,5});
         require(dims.sketches_[1].linkedReferences.size()==1 && dims.dimensionPreviewValid_,"quota sceglie direttamente estremo del modello");
-        QTimer::singleShot(0,&dims,[] { if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget()))
-            if(auto *buttons=dialog->findChild<QDialogButtonBox *>()) buttons->button(QDialogButtonBox::Ok)->click(); });
+        QTimer::singleShot(20, &dims, [&dims] {
+            auto *panel = dims.findChild<QDialog *>(QStringLiteral("functionDialogPanel"));
+            if (!panel) return;
+            auto *buttons = panel->findChild<QDialogButtonBox *>();
+            if (buttons) buttons->button(QDialogButtonBox::Ok)->click();
+            if (panel->result() != QDialog::Accepted) panel->reject();
+        });
         dimClick({45,35});
         bool dimension=false; for(const auto &c:dims.sketches_[1].geometricConstraints) dimension=dimension||isDimension(c.type);
         require(dimension && noFix(dims.sketches_[1]),"quota associativa confermata con il mouse");

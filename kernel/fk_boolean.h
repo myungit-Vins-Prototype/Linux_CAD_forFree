@@ -104,6 +104,12 @@ std::vector<BodySectionCurve> bodySectionCurvesWithOrigins(const Body &a, const 
 // una faccia) la regione resta una sola.
 std::vector<Body> splitSheet(const Body &sheet, const Body &tool, const BooleanOptions &options = {}, std::vector<BodyHistory> *histories = nullptr);
 
+// Divide le facce della lamina con lo stesso tagliente di splitSheet.
+// Tutte le facce restano in una lamina e i tagli sono bordi condivisi.
+// Mantiene le divisioni anche sullo stesso supporto geometrico (unifySameDomain
+// non si applica). Lancia std::domain_error se nessuna faccia viene divisa.
+Body partitionSheet(const Body &sheet, const Body &tool, const BooleanOptions &options = {}, BodyHistory *history = nullptr);
+
 // Curva da imprimere su una faccia (imprintCurves): il tratto `range` di
 // `curve`, che giace sulla faccia `face` entro `tolerance`. Un estremo su un
 // edge del body (loOnEdge/hiOnEdge) diventa il punto dell'edge

@@ -328,7 +328,301 @@ static void storyboardSketchTailRegression() {
     }
 }
 
+static void bridgeSourceHistory() {
+    using namespace ForgeCad;
+    using namespace Kernel;
+    const auto bridgeFrom = [](SpatialBridgeEnd first, SpatialBridgeEnd last) {
+        SpatialCurve3D entity;
+        entity.id = 1;
+        entity.spline = true;
+        entity.bridge = SpatialBridge{first, last};
+        ExtrusionObject body;
+        body.feature = BodyFeature::SpatialSketch;
+        body.featureId = 4523;
+        body.spatialSketch = {2, {entity}};
+        return body;
+    };
+    SketchObject intended, other;
+    intended.storyId = 4511;
+    other.storyId = 4512;
+    intended.beforeFeatureId = other.beforeFeatureId = 4523;
+    intended.segments = {{{0,0},{8,0}}};
+    other.segments = {{{2,4},{8,4}}};
+    SpatialBridgeEnd whole;
+    whole.source.kind = 7;
+    whole.source.index = 0;
+    whole.source.featureId = intended.storyId;
+    whole.position = .25;
+    SpatialBridgeEnd point;
+    point.tangent = false;
+    point.source.kind = 6;
+    point.source.index = 1;
+    point.source.featureId = other.storyId;
+    point.source.element = {0,0,1};
+    const auto original = bridgeFrom(whole, point);
+    const auto check = [](const ExtrusionObject &bridge, const Vec3 &first, const Vec3 &last, const char *description) {
+        require(bridge.curve && bridge.error.isEmpty() && distance(bridge.curve->point(0.), first) < 1e-8
+                && distance(bridge.curve->point(1.), last) < 1e-8, description);
+    };
+    const QVector<SketchObject> swapped{other, intended};
+    auto direct = original;
+    buildGeometry(direct, 0, swapped, {});
+    check(direct, {2,0,0}, {8,4,0}, "il ponte valuta gli ID di schizzo anche con indici fisici scambiati");
+    DocumentState state, decoded;
+    state.sketches = swapped;
+    state.extrusions = {original};
+    state.extrusions[0].spatialSketch.entities.front().bridge->at(1).source.index = 0;
+    QByteArray bytes;
+    require(encodeDocument(state, bytes, false).isEmpty() && decodeDocument(bytes, decoded).isEmpty(),
+            "documento del ponte con cache degli indici superata");
+    CadViewport loaded;
+    loaded.loadDocument(std::move(decoded));
+    const auto &ends = *loaded.extrusions_[0].spatialSketch.entities.front().bridge;
+    require(ends[0].source.index == 1 && ends[1].source.index == 0, "il grafo recupera i due proprietari dopo riapertura");
+    loaded.sketches_[1].segments[0].second = {12,0};
+    loaded.regenerateDependents(1);
+    check(loaded.extrusions_[0], {3,0,0}, {8,4,0}, "modificare la sorgente giusta aggiorna l'aggancio al 25 per cento");
+    auto missing = original;
+    missing.spatialSketch.entities.front().bridge->at(0).source.featureId = 4999;
+    buildGeometry(missing, 0, swapped, {});
+    require(!missing.curve && !missing.error.isEmpty(), "indice valido di un altro schizzo rifiutato per ID scomparso");
+    state.extrusions = {missing};
+    state.extrusions[0].spatialSketch.entities.front().bridge->at(0).source.featureId = 4513;
+    CadViewport orphan;
+    orphan.loadDocument(state);
+    const int created = orphan.createSketch(0, QStringLiteral("Nuovo schizzo estraneo"));
+    require(created >= 0 && orphan.sketches_[created].storyId != 4513,
+            "un nuovo schizzo non riutilizza lo storyId di una sorgente del ponte eliminata");
+    orphan.sketches_[created].segments = intended.segments;
+    orphan.endSketchMode();
+    require(orphan.extrusions_[0].spatialSketch.entities.front().bridge->at(0).source.index == -1
+            && !orphan.extrusions_[0].curve, "una nuova geometria identica non ripara il ponte orfano");
+    DocumentState wrap;
+    auto high = intended;
+    high.storyId = std::numeric_limits<quint64>::max() - 1;
+    auto highest = other;
+    highest.storyId = std::numeric_limits<quint64>::max();
+    wrap.sketches = {high, highest, SketchObject{}, SketchObject{}};
+    wrap.extrusions = {original};
+    auto &unavailable = *wrap.extrusions[0].spatialSketch.entities.front().bridge;
+    unavailable[0].source.featureId = 1;
+    unavailable[1].source.featureId = 2;
+    normalizeSketchHistory(wrap.sketches, wrap.extrusions);
+    require(wrap.sketches[2].storyId == 3 && wrap.sketches[3].storyId == 4
+            && unavailable[0].source.index == -1 && unavailable[1].source.index == -1,
+            "oltre UINT64_MAX il prossimo ID salta zero e gli ID orfani e resta unico");
+    auto legacy = original;
+    for (auto &end : *legacy.spatialSketch.entities.front().bridge) end.source.featureId = 0;
+    state.sketches = {intended, other};
+    state.extrusions = {legacy};
+    loaded.loadDocument(state);
+    const auto saved = loaded.currentDocument();
+    const auto &migrated = *saved.extrusions[0].spatialSketch.entities.front().bridge;
+    require(migrated[0].source.featureId == intended.storyId && migrated[1].source.featureId == other.storyId,
+            "i due riferimenti legacy acquisiscono gli ID degli schizzi originali");
+    check(loaded.extrusions_[0], {2,0,0}, {8,4,0}, "il ponte legacy conserva entrambi gli estremi");
+    CadViewport view;
+    PrimitiveParameters box;
+    box.size[0] = 4;
+    box.size[1] = 6;
+    box.size[2] = 8;
+    require(view.createPrimitive(box, QStringLiteral("Supporto del ponte")).isEmpty(), "primitiva di appoggio del ponte");
+    const auto shape = view.extrusions_[0].forgeBody;
+    const auto edge = shape->edges().front();
+    const auto &geometry = shape->edge(edge);
+    const auto midpoint = geometry.curve->point(geometry.range.lo + geometry.range.length() * .5);
+    SpatialBridgeEnd onEdge;
+    onEdge.source.kind = 4;
+    onEdge.source.index = 0;
+    onEdge.source.featureId = view.extrusions_[0].featureId;
+    onEdge.source.point = edgeReference(*shape, edge, midpoint);
+    onEdge.position = .5;
+    SpatialBridgeEnd fixed;
+    fixed.source.kind = 0;
+    fixed.tangent = false;
+    require(view.createBody(bridgeFrom(onEdge, fixed)).isEmpty(), "ponte agganciato a uno spigolo della primitiva");
+    check(view.extrusions_[1], midpoint, Vec3(), "aggancio iniziale allo spigolo");
+    require(view.setFeatureSuppressed(0, true).isEmpty() && !view.extrusions_[1].curve && !view.extrusions_[1].error.isEmpty(),
+            "sopprimere il creatore dello spigolo rende il ponte irrisolto");
+    require(view.setFeatureSuppressed(0, false).isEmpty(), "riattivazione della sorgente del ponte");
+    check(view.extrusions_[1], midpoint, Vec3(), "riattivare la primitiva recupera lo stesso spigolo");
+}
+
+static void nestedBridgeHistory() {
+    using namespace ForgeCad;
+    using namespace Kernel;
+    const auto line = [](int id, double y) {
+        SpatialCurve3D e;
+        e.id = id;
+        e.points = {{0,y,0},{8,y,0}};
+        return e;
+    };
+    const auto span = [](int id, quint64 featureId, int index, int curve, double lo, double hi) {
+        SpatialBridgeEnd a;
+        a.source.kind = 9;
+        a.source.featureId = featureId;
+        a.source.index = index;
+        a.source.point.geometry = kSpatialCurveReference;
+        a.source.point.subshape = curve;
+        a.position = lo;
+        auto b = a;
+        b.position = hi;
+        SpatialCurve3D e;
+        e.spline = true;
+        e.id = id;
+        e.bridge = SpatialBridge{a,b};
+        return e;
+    };
+    const auto spatial = [](quint64 id, QVector<SpatialCurve3D> entities) {
+        ExtrusionObject body;
+        body.feature = BodyFeature::SpatialSketch;
+        body.featureId = id;
+        body.spatialSketch = {100, std::move(entities)};
+        return body;
+    };
+    const auto decoy = spatial(7101, {line(1,-8)});
+    const auto root = spatial(7102, {line(11,4), line(12,8)});
+    const auto middle = spatial(7103, {line(21,8), span(22,7102,1,12,.25,.75)});
+    const auto child = spatial(7104, {span(31,7103,2,22,0.,1.)});
+    const auto fit = [](const ForgeCurve &c, double y) {
+        return c && distance(c->point(0.), Vec3(2,y,0)) < 1e-8 && distance(c->point(1.), Vec3(6,y,0)) < 1e-8;
+    };
+    DocumentState state;
+    state.extrusions = {decoy, root, middle, child};
+    for (int stale : {2,3}) {
+        auto shifted = state;
+        auto &ends = *shifted.extrusions[stale].spatialSketch.entities.back().bridge;
+        for (auto &end : ends) end.source.index = 0;
+        CadViewport view;
+        view.loadDocument(std::move(shifted));
+        require(fit(view.extrusions_[3].curve, 8), "costruzione iniziale del ponte che usa un altro ponte");
+        auto edited = view.extrusions_[1];
+        edited.spatialSketch.entities[1] = line(12,10);
+        require(view.updateBody(1, edited).isEmpty(), "spostamento della curva sorgente della catena di ponti");
+        require(fit(view.extrusions_[2].curves.value(1), 10),
+                "il primo ponte segue la seconda componente della sorgente dopo la ricostruzione degli indici");
+        require(fit(view.extrusions_[3].curve, 10),
+                "la modifica della prima sorgente raggiunge anche il ponte di secondo livello");
+        const auto dependent = view.extrusions_[3].curve;
+        edited = view.extrusions_[0];
+        edited.spatialSketch.entities[0] = line(1,-14);
+        require(view.updateBody(0, edited).isEmpty() && view.extrusions_[3].curve == dependent,
+                "modificare il corpo che occupava il vecchio indice non rigenera il ponte");
+    }
+    CadViewport view;
+    view.loadDocument(state);
+    view.setHistoryPosition(1);
+    require(view.createBody(spatial(0, {line(1,30)})).isEmpty(), "inserimento di una curva indipendente al cursore");
+    view.setHistoryPosition(5);
+    require(view.extrusions_[2].featureId == 7102 && view.extrusions_[3].featureId == 7103
+            && view.extrusions_[3].spatialSketch.entities[1].bridge->at(0).source.index == 2
+            && view.extrusions_[4].spatialSketch.entities[0].bridge->at(0).source.index == 3
+            && fit(view.extrusions_[4].curve, 8), "inserimento prima della catena rimappa entrambi i proprietari");
+    auto reordered = view.extrusions_[3];
+    std::swap(reordered.spatialSketch.entities[0], reordered.spatialSketch.entities[1]);
+    require(view.updateBody(3, reordered).isEmpty() && fit(view.extrusions_[4].curve, 8),
+            "il secondo ponte segue l'ID del primo anche scambiando due componenti sovrapposte");
+    auto removed = view.extrusions_[3];
+    removed.spatialSketch.entities.removeFirst();
+    require(view.updateBody(3, removed).isEmpty() && !view.extrusions_[4].curve && !view.extrusions_[4].error.isEmpty(),
+            "la componente sovrapposta superstite non sostituisce il ponte eliminato");
+    QByteArray bytes;
+    DocumentState decoded;
+    require(encodeDocument(view.currentDocument(), bytes, false).isEmpty() && decodeDocument(bytes, decoded).isEmpty(),
+            "persistenza della catena con componente intermedia mancante");
+    CadViewport reopened;
+    reopened.loadDocument(std::move(decoded));
+    require(!reopened.extrusions_[4].curve && !reopened.extrusions_[4].error.isEmpty(),
+            "riapertura senza cache conserva l'errore del ponte dipendente");
+    view.undo();
+    require(fit(view.extrusions_[4].curve, 8), "Annulla ripristina la sorgente intermedia e il ponte finale");
+    view.redo();
+    require(!view.extrusions_[4].curve && !view.extrusions_[4].error.isEmpty(),
+            "Ripristina torna a segnalare la componente intermedia mancante");
+}
+
+static void bridgeFeatureIdReuse() {
+    using namespace ForgeCad;
+    using namespace Kernel;
+    ExtrusionObject original;
+    original.feature = BodyFeature::Primitive;
+    original.featureId = 9002;
+    buildGeometry(original, 0, {}, {});
+    const auto shape = original.forgeBody;
+    const auto edge = shape->edges().front();
+    const auto &geometry = shape->edge(edge);
+    const auto midpoint = geometry.curve->point(geometry.range.lo + geometry.range.length() * .5);
+    SpatialBridgeEnd first;
+    first.source.kind = 4;
+    first.source.index = 0;
+    first.source.featureId = original.featureId;
+    first.source.point = edgeReference(*shape, edge, midpoint);
+    first.position = .5;
+    SpatialBridgeEnd last;
+    last.source.kind = 0;
+    last.tangent = false;
+    SpatialCurve3D entity;
+    entity.id = 1;
+    entity.spline = true;
+    entity.bridge = SpatialBridge{first, last};
+    ExtrusionObject bridge;
+    bridge.feature = BodyFeature::SpatialSketch;
+    bridge.featureId = 9001;
+    bridge.spatialSketch = {2, {entity}};
+    DocumentState state;
+    state.extrusions = {original, bridge};
+    for (const bool imported : {false,true}) {
+        CadViewport view;
+        view.loadDocument(state);
+        require(bool(view.extrusions_[1].curve), "ponte valido prima di cancellare la feature col massimo ID");
+        view.deleteFeature(0);
+        require(view.extrusions_.size()==1 && !view.extrusions_[0].curve && !view.extrusions_[0].error.isEmpty(),
+                "eliminare la primitiva lascia il ponte orfano");
+        view.setHistoryPosition(0);
+        original.featureId = 0;
+        if (imported) {
+            ImportedPart part;
+            part.name = QStringLiteral("Copia della primitiva");
+            part.body = shape;
+            part.solid = true;
+            part.data = QByteArray::fromStdString(writeStep({{"Primitiva", *shape, true, {0,0,0}, nullptr, {}}}));
+            require(view.importParts({part,part}, QStringLiteral("prova")).isEmpty(),
+                    "due copie importate in un unico gruppo con un ponte orfano");
+        } else {
+            require(view.createBody(original).isEmpty(), "nuova primitiva identica inserita prima del ponte");
+        }
+        view.setHistoryPosition(view.extrusions_.size());
+        QSet<quint64> replacements;
+        bool orphanPreserved = false;
+        for (const auto &feature : std::as_const(view.extrusions_)) {
+            if (feature.featureId == bridge.featureId) {
+                orphanPreserved = !feature.curve && !feature.error.isEmpty()
+                    && feature.spatialSketch.entities.front().bridge->at(0).source.index == -1;
+            } else {
+                require(feature.featureId && feature.featureId != 9002 && feature.forgeBody && feature.error.isEmpty(),
+                        "ogni nuova lavorazione deve avere geometria e una propria identità");
+                replacements.insert(feature.featureId);
+            }
+        }
+        require(orphanPreserved && replacements.size() == (imported ? 2 : 1),
+                "il ponte resta orfano sia dopo la creazione sia dopo un'importazione multipla");
+    }
+    QVector<ExtrusionObject> normalized{bridge, bridge, original};
+    normalized[0].featureId = normalized[1].featureId = std::numeric_limits<quint64>::max();
+    normalized[0].spatialSketch.entities.front().bridge->at(0).source.featureId = 1;
+    normalized[1].spatialSketch.entities.front().bridge->at(0).source.featureId = 2;
+    normalized[2].featureId = 0;
+    QVector<ModelBody> modelBodies;
+    normalizeModelHistory(normalized, modelBodies);
+    require(normalized[0].featureId == std::numeric_limits<quint64>::max()
+            && normalized[1].featureId == 3 && normalized[2].featureId == 4,
+            "normalizzazione di ID duplicato e assente oltre UINT64_MAX conserva gli orfani e salta zero");
+}
+
 static void storyboardReviewRegressions() {
+    bridgeFeatureIdReuse();
+    nestedBridgeHistory();
+    bridgeSourceHistory();
     sketchSupportRegressions();
     featureFaceSearchRegressions();
     storyboardMergedChainRegressions();

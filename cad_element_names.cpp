@@ -255,7 +255,7 @@ QVector<int> historyOperands(const ExtrusionObject &body) {
         return operands;
     case BodyFeature::SheetTrim:
         add(body.firstBody);
-        if (body.trimBoth || !body.trimRegions.isEmpty()) add(body.secondBody);
+        if (body.trimKeepAll || body.trimBoth || !body.trimRegions.isEmpty()) add(body.secondBody);
         if (!body.trimRegions.isEmpty()) for (int tool : body.booleanTools) add(tool);
         return operands;
     case BodyFeature::Primitive:

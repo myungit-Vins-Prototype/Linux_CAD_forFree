@@ -5649,3 +5649,293 @@ Vista architetturale aggiornata e verificata.
 
 [Conferma delle modifiche](../forgeCad2026_viewport_sketch.cpp) ·
 [Regressioni](../tests/test_viewport.cpp).
+
+
+## Spline di ponte dopo il passaggio a costruzione
+
+Un segmento passato a costruzione esce dal percorso dello
+schizzo intero. Gli indici del percorso potevano scorrere e
+spostare il ponte su un tratto diverso o rendere l’ultimo
+estremo irrisolvibile. Costruzione e Asse di simmetria
+confrontano ora il percorso prima e dopo il cambio di ruolo.
+Gli agganci ai tratti superstiti conservano punto e verso.
+Quando il percorso resta unico, un tratto escluso dal percorso
+è segnalato come mancante per il riferimento allo schizzo intero.
+Un aggancio diretto allo stesso segmento continua a risolversi.
+
+La regressione riproduce il salto escludendo il primo tratto.
+Verifica il reinserimento nel profilo e il caso della curva
+di collegamento che passa a costruzione. Copre anche la
+rimozione del solo ruolo di asse, la rigenerazione, Annulla/Ripeti
+e la riapertura di un `.prt` senza cache.
+
+Release Linux ricompilata. Passano 20 suite CTest in Qt offscreen.
+Vista architetturale aggiornata e verificata.
+
+[Comandi di ruolo](../forgeCad2026_viewport_sketch.cpp) ·
+[Regressioni](../tests/test_viewport.cpp).
+
+## Spline di ponte dopo Converti spigoli e curve e Sezione nel piano dello schizzo
+
+Il difetto si riproduceva con una Spline di ponte agganciata in due punti
+a uno schizzo selezionato per intero. Convertire in geometria di profilo
+uno spigolo disgiunto già presente come costruzione, oppure aggiungere
+la sezione disgiunta di una superficie, interrompeva il percorso unico.
+I due estremi del ponte conservavano gli indici del vecchio percorso e
+perdevano il tratto sorgente.
+
+Entrambi i comandi ora usano la geometria dello schizzo precedente alla
+modifica per risalire al tratto di ciascun aggancio. Nel caso disgiunto
+ogni estremo conserva un riferimento diretto al proprio segmento.
+Se lo spigolo viene convertito come costruzione, il ponte della prova
+continua a riferirsi allo schizzo intero.
+
+Le due regressioni hanno riprodotto il difetto sui comandi del viewport.
+Verificano posizione, verso della tangente e curvatura per entrambi gli
+estremi. Per Converti coprono anche la rigenerazione all’uscita dallo
+schizzo, Annulla/Ripeti e la riapertura di un documento senza cache.
+
+Release Linux ricompilata. Passano tutte le 22 suite CTest mirate in Qt offscreen.
+Mappa architetturale aggiornata e collegamenti dei due comandi verificati.
+
+[Comandi](../forgeCad2026_viewport_sketch.cpp) · [Regressioni](../tests/test_viewport.cpp).
+
+## Venti controlli sugli agganci della Spline di ponte
+
+La revisione prosegue dai comandi Converti e Sezione. I controlli 1–15 seguono le modifiche della geometria di schizzo nel viewport. I controlli 16–20 verificano la costruzione del ponte su curve 3D esterne.
+
+### Vincoli e quote nello schizzo
+
+1. **Vincolo Orizzontale.** Su tre segmenti a contatto, aggiungere Orizzontale al primo poteva separarlo dagli altri due. Riprodotto e corretto il distacco degli estremi del ponte dai due segmenti superstiti.
+2. **Prima quota lineare.** Portare la lunghezza da 4 a 8 mm scala l’intera catena. Il ponte mantiene entrambi i riferimenti allo schizzo intero. I punti di attacco passano a (2, 0) e (14, 8) mm.
+3. **Modifica di una quota.** Portare lo stesso tratto da 8 a 12 mm senza coincidenze esplicite separa il percorso. Riprodotta e corretta la perdita degli agganci. Un estremo segue il segmento allungato al 25%, l’altro resta fermo. Verificati anche Annulla, Ripeti e rigenerazione.
+4. **Quota in conflitto con Fissa.** Il comando respinge la quota incompatibile. Restano il solo vincolo originale, le due posizioni e le direzioni di attacco.
+5. **Quota con coincidenze esplicite.** Portare il primo tratto da 4 a 6 mm mantiene il percorso unico. Il ponte conserva il primo e l’ultimo segmento nelle rispettive posizioni relative del 25% e 75%.
+
+### Trascinamento nel viewport
+
+6. **Trascinamento di un estremo.** Separando con il mouse un segmento da una curva convertita, il rilascio conserva il punto e il verso di entrambi gli agganci. Verificati anche la rigenerazione, Annulla/Ripeti e la riapertura senza cache.
+7. **Trascinamento dell’intero segmento.** Traslando il segmento dalla sua parte centrale, il ponte segue i tratti sorgenti anche quando il percorso si separa.
+8. **Riferimento temporaneo prima dei tratti di profilo.** La copia per Annulla elimina la cache inutilizzata e compatta gli indici. Il rilascio usa gli indici dello schizzo all’inizio del gesto e conserva il segmento corretto.
+9. **Disconnessione transitoria.** Riportare l’estremo sulla curva prima di rilasciare il mouse conserva entrambi gli agganci allo schizzo intero.
+10. **Chiusura di un contorno orario.** Trascinare l’ultimo estremo sul primo cambia ordine e verso del percorso. Entrambi gli agganci conservano il punto e la direzione originari sui rispettivi segmenti.
+
+### Proiezioni e sezioni associative
+
+11. **Allungamento della sorgente proiettata.** La rigenerazione mantiene il percorso unico e porta l’aggancio a tre quarti del tratto da (4, 3) a (4, 6) mm.
+12. **Spostamento della proiezione.** Se il segmento proiettato si separa dal segmento locale, il primo estremo resta sul segmento locale e il secondo segue la proiezione fino a (8, 7) mm. Il caso falliva prima della correzione.
+13. **Sorgente mancante e ripristino.** La rimozione della sorgente segnala l’errore sullo schizzo e sul ponte. Ripristinare la medesima sorgente permette di rigenerare il ponte.
+14. **Spostamento della lamina sezionata.** Traslare la lamina di 3 mm porta con sé solo l’aggancio alla sua sezione. Il caso falliva prima della correzione.
+15. **Riapertura senza cache.** Una curva proiettata procedurale di grado zero riacquista la sua geometria durante la lettura del documento. Il ponte rigenerato conserva entrambi gli estremi entro 1e-8 mm.
+
+### Continuità su NURBS con domini parametrici estremi
+
+Per i punti 16–19 la sorgente è una curva 3D esterna. Il controllo cambia il dominio parametrico mantenendo fermi i poli della sorgente. Con la correzione i sei poli del ponte coincidono con quelli calcolati sul dominio [0, 1] entro 1e-11 mm.
+
+16. **Tangente G1 su dominio contratto.** Su una NURBS quadratica con dominio da 0 a 2⁻⁵²⁰ il ponte accetta la tangente finita che prima segnalava come indefinita.
+17. **Tangente G1 invertita.** Sulla stessa curva con dominio da 0 a 2⁵⁵⁰ e verso invertito, la maniglia conserva orientamento e lunghezza. In precedenza la costruzione falliva.
+18. **Curvatura G2.** Con dominio da 0 a 2⁵³⁵ e derivata seconda subnormale, la correzione elimina uno scostamento di circa 0,000321 mm su un polo.
+19. **Retta con richiesta G2.** Il ponte si costruisce anche con dominio da 0 a 2¹⁰²², velocità subnormale e accelerazione nulla. In precedenza la costruzione falliva.
+20. **Estremo stazionario.** Su una quadratica con i primi due poli coincidenti, la tangente veramente nulla produce una diagnosi. Sullo stesso punto il solo vincolo di posizione resta valido.
+
+Una prova numerica supplementare ha confrontato le derivate ai due estremi in 72 combinazioni di scala fisica, verso, influenza e dominio. Tutte sono passate. La correzione opera sulle derivate rappresentabili in `double` restituite dalla curva sorgente.
+
+La Release Linux e il runner sono stati ricompilati. Tutte le 31 suite CTest selezionate passano in Qt offscreen. Una prova preesistente del pannello Proiezione leggeva le istruzioni di selezione per verificare un errore di conferma. La prova ora verifica il messaggio visibile nel campo dedicato prima e dopo il cambio di modalità. La mappa architetturale è aggiornata e verificata su 919 file e 13.205 relazioni.
+
+Le regressioni sono nel [runner del viewport](../tests/test_viewport.cpp), nelle [prove di trascinamento](../tests/test_sketch_interaction.h), nei [riferimenti collegati](../tests/test_sketch_linked_refs.h) e nelle [prove di riapertura delle proiezioni](../tests/test_projected_curve_references.h).
+
+## Punti 21–40 della revisione della Spline di ponte
+
+### Quote dal pannello dell’entità
+
+21. **Rotazione di un segmento.** Impostare 90° separa il segmento da una curva convertita rigida. Dopo la correzione il ponte segue il segmento fino a (0, 2) mm e conserva il secondo attacco sulla curva.
+22. **Raggio di un arco.** Passare da 4 a 6 mm separa l’arco di quarto di cerchio dalla curva convertita. L’attacco a metà arco segue il raggio lungo la bisettrice, l’altro conserva posizione, tangente e curvatura.
+23. **Il secondo semiasse dell’ellisse diventa maggiore.** Portarlo da 2 a 6 mm spostava gli agganci di un quarto di giro. La correzione conserva il primo sul semiasse X a (4, 0) mm e il secondo sul semiasse Y a (0, 6) mm. La prova copre sia il riferimento allo schizzo intero sia quello diretto all’ellisse.
+24. **Il primo semiasse torna maggiore.** Portarlo da 4 a 7 mm conserva il quadrante e il verso di entrambe le tangenti anche nel passaggio inverso. Verificati Annulla e Ripeti.
+25. **Centro e diametro di un cerchio.** Portare il diametro a 12 mm e il centro a (2, 3) mm conserva la posizione angolare degli attacchi, che seguono il cerchio fino a (2, 9) e (−4, 3) mm.
+
+### Applicazione del vincolo Pierce
+
+26. **Faccia piana.** Portare il giunto da (4, 0) a (6, 0) mm con Pierce separa due segmenti privi di coincidenza. Il ponte resta associato ai due tratti.
+27. **Faccia rifilata.** Il limite della faccia porta il giunto a (6, 3) mm. L’attacco sul secondo segmento rimane a (4, 3) mm.
+28. **Curva 3D trasversale.** Il punto di intersezione è (6, 1) mm. L’attacco al 25% del segmento spostato segue il giunto fino a (1,5; 0,25) mm. La prova verifica i versi delle tangenti, Annulla/Ripeti e la riapertura senza cache.
+29. **Coincidenza esplicita.** Lo stesso vincolo su due segmenti con estremi coincidenti muove il giunto comune mantenendo i riferimenti allo schizzo intero.
+30. **Curva complanare.** Il comando respinge la sorgente priva di un punto di attraversamento univoco. Geometria dello schizzo e agganci rimangono quelli precedenti.
+
+### Modifica dei nodi dall’editor della spline
+
+31. **Inserimento di un nodo prima dell’attacco.** La posizione relativa al percorso cambia, mentre la campata identificata dagli stessi due nodi conserva punto e tangente. La prova copre l’aggancio diretto, lo schizzo intero, Annulla/Ripeti e la riapertura senza cache.
+32. **Eliminazione di un nodo.** Il ponte conserva l’estremo su una campata superstite e segnala come mancante quello sulla campata eliminata.
+33. **Nodo angoloso percorso al contrario.** La direzione di percorrenza distingue la campata entrante da quella uscente. Se la modifica conserva un solo lato, resta valido l’attacco su quel lato.
+34. **Estremo divenuto nodo interno.** L’aggancio di sola posizione continua a seguire il nodo. L’aggancio diretto G2 resta segnalato come mancante perché la derivata del nuovo lato è diversa.
+35. **Inserimento di un polo NURBS.** I poli di controllo di una NURBS generica non identificano le campate come i nodi di una spline interpolante. I due riferimenti privi di corrispondenza restano segnalati come mancanti.
+
+### Selezione di una campata NURBS stretta in parametro
+
+36. **Clic sulla curva esterna.** In una quadratica con una campata fra 0,321 e 0,322, la selezione raggiunge la sommità che il campionamento uniforme saltava. Una scansione di 201 posizioni verifica anche il tratto vicino a un secondo ramo, con soglia di 0,005 mm sul modello di prova.
+37. **Snap su un punto interno.** Con lo snap attivo, un clic sul fianco della campata individua il punto richiesto entro 0,001 mm.
+38. **Traccia evidenziata.** La traccia disegnata include la sommità della campata stretta. La prova verifica le coordinate della traccia generata dal viewport.
+39. **Scelta tra due sorgenti locali.** Con una retta vicina alla sommità, il clic seleziona la NURBS sotto il cursore.
+40. **Estremo di un intervallo rifilato.** Lo snap restituisce esattamente la frazione zero sul limite iniziale del rifilo, anche quando il limite cade fra due nodi.
+
+I 201 clic hanno dato uno scarto massimo di 0,00157 mm sulla curva di prova. Il controllo riguarda la scelta in coordinate schermo su rami distinguibili in proiezione.
+
+Release Linux e runner ricompilati. Tutte le 35 suite CTest selezionate passano in Qt offscreen. Mappa architetturale aggiornata e collegamenti tra pannelli, selezione, campate e rimappatura verificati.
+
+[Prove di quota e selezione](../tests/test_viewport.cpp) · [Modifica dei nodi](../tests/test_sketch_interaction.h) · [Pierce](../tests/test_sketch_tools_refs.h).
+
+## Punti 41–60 della revisione della Spline di ponte
+
+### Estendi nello schizzo
+
+41. **Fine del segmento.** Allungando da 8 a 16 mm un segmento orizzontale, l’attacco dello schizzo intero a 2 mm passava a 4 mm. Estendi ora registra i limiti del nuovo tratto nel parametro originario. La prova controlla entrambi gli estremi del ponte, compreso quello con tangente invertita.
+42. **Inizio del segmento.** Prolungando il segmento da 0 a −8 mm, gli attacchi interni conservano posizione e verso. Annulla ripristina le frazioni originarie e Ripristina ricostruisce la posizione fisica.
+43. **Fine dell’arco.** Un arco di raggio 8 mm prolungato oltre lo zero angolare conserva posizione, tangente e curvatura nel punto interno del percorso. Anche l’attacco diretto sul vecchio limite angolare rimane in quel punto.
+44. **Inizio dell’arco.** Il prolungamento in senso orario fino al semiasse negativo cambia l’origine dell’intervallo. Entrambi gli attacchi ritrovano la loro posizione sul semicerchio risultante.
+45. **Estensione rifiutata.** Senza geometria da raggiungere sulla semiretta scelta, la prova verifica lo stesso estremo del segmento, la frazione del ponte e le condizioni al bordo.
+
+### Identità della sorgente nella storia
+
+46. **Ordine fisico degli schizzi.** Scambiando due schizzi nella collezione, il ponte seguiva le righe sbagliate pur avendo salvato entrambi gli identificatori. Il costruttore ora ritrova per identità sia il punto sul percorso sia il vertice dell’altro schizzo.
+47. **Riapertura e modifica.** Il caricamento del documento riallinea gli indici dei due riferimenti. Allungando la sorgente giusta da 8 a 12 mm, l’attacco parametrico al 25% passa da 2 a 3 mm e il vertice sull’altro schizzo rimane fisso.
+48. **Schizzo sorgente mancante.** Se l’identificatore registrato è assente, il costruttore segnala il riferimento irrisolto anche quando il vecchio indice è ancora occupato. Un nuovo schizzo con geometria identica riceve un altro identificatore. L’assegnazione salta anche lo zero e gli identificatori ancora citati quando raggiunge il massimo a 64 bit.
+49. **Documento precedente agli identificatori.** Quando è disponibile soltanto l’indice, il caricamento lo usa per assegnare ai due estremi l’identità dei rispettivi schizzi. La prova verifica geometria e identificatori nel successivo stato da salvare.
+50. **Soppressione e riattivazione.** Sopprimere il creatore dello spigolo rende il ponte irrisolto. Riattivandolo, l’estremo torna al punto medio dello stesso spigolo e l’altro resta nella posizione attesa.
+
+### Raccordo e Smusso nello schizzo
+
+51. **Raccordo sui due lati.** Dopo un raccordo di raggio 2 mm, gli attacchi diretti dei due segmenti restano rispettivamente a (5, 0) e (10, 6) mm.
+52. **Smusso con segmenti invertiti.** Uno smusso di 2 mm conserva posizione e verso dei due attacchi al percorso intero anche quando i segmenti sono memorizzati in ordine inverso.
+53. **Limite esatto dello smusso.** Sul primo segmento la frazione 0,8 diventa 1. Sul secondo segmento, il valore rappresentabile immediatamente inferiore al limite 0,2 cade nel tratto asportato e il riferimento viene segnalato come mancante.
+54. **Tratto dopo il raccordo.** L’inserimento dell’arco cambia l’indice del tratto successivo nel percorso. I due agganci restano verificabili dopo rigenerazione, Annulla, Ripristina e riapertura del documento senza cache.
+55. **Smusso fra segmenti disgiunti.** Il primo clic seleziona il lato. Con il secondo il comando prolunga i due segmenti fino allo smusso. Gli attacchi rimangono a (2, 0) e (10, 7) mm.
+
+### Verso delle tangenti nel pannello Schizzo 3D
+
+56. **Scelta automatica dei versi.** Con due curve locali orientate lungo +X e −X e una corda (8, 4, 0), il pannello mantiene il verso della prima curva e inverte quello della seconda. La prova verifica le maniglie in anteprima.
+57. **Primo verso impostato a mano.** Dopo l’inversione del primo estremo, scegliere il secondo bordo conserva sia la spunta sia il verso della freccia iniziale.
+58. **Riselezione e cronologia del pannello.** Riselezionare lo stesso bordo conserva il verso manuale. Annulla e Ripristina aggiornano insieme il controllo e la punta della maniglia.
+59. **Tangente con componenti molto grandi.** Su una retta NURBS con dominio lungo 2⁻¹⁰¹⁹, i prodotti usati per orientare la freccia andavano in overflow con segni opposti. La prova controlla la freccia generata dal pannello dopo aver ridimensionato i vettori di un fattore potenza di due.
+60. **Proiezione negativa molto piccola.** Con un dominio lungo 2¹⁰²², la componente che decide il verso si arrotondava a zero nel prodotto. Il pannello sceglie ora la direzione verificata in anteprima. Le due prove numeriche usano derivate finite e non costituiscono una certificazione del segno per ogni possibile cancellazione.
+
+Release Linux, runner del viewport e test dei riferimenti ricompilati. Tutte le 42 suite CTest selezionate sono passate in Qt offscreen. Mappa architetturale rigenerata e verificata sui collegamenti di Estendi, Raccordo, Smusso, storia e pannello 3D.
+
+[Estendi e pannello 3D](../tests/test_viewport.cpp) · [Raccordo e Smusso](../tests/test_sketch_interaction.h) · [Sorgenti nella storia](../tests/test_storyboard_review.h).
+
+## Punti 61–80 della revisione della Spline di ponte
+
+### Scomposizione del poligono nello schizzo
+
+61. **Spezza sul lato del poligono.** Gli attacchi diretti al 25%, 50% e 75% passano ai segmenti risultanti. Quello sul lato opposto mantiene posizione e verso invertito.
+62. **Attacco allo schizzo intero.** Dopo Spezza, il riferimento al vertice conserva la tangente dello stesso lato. Anche l’attacco interno al percorso chiuso conserva posizione, tangente e curvatura.
+63. **Taglia sul lato del poligono.** Taglia conserva l’attacco nel tratto superstite e segnala quello nella metà asportata. Rimuovendo l’intero lato, anche il riferimento a quel lato viene segnalato come mancante.
+64. **Estendi sul lato del poligono.** Il prolungamento fino alla linea di costruzione conserva la posizione dell’attacco sul tratto originario. Il lato adiacente rimane la sorgente dell’altro estremo.
+65. **Vertice esplicito, cronologia e riapertura.** Il vertice a (10, 0) mm passa all’estremo del lato adiacente. Annulla ripristina il riferimento al poligono. Dopo Ripristina e riapertura senza cache, il vertice e l’aggancio sul lato diviso mantengono le coordinate.
+
+### Ponti concatenati e storia delle feature
+
+66. **Dipendenza del primo ponte.** Con un indice sorgente superato, la modifica della componente 12 da Y=8 a Y=10 ora rigenera entrambi i ponti fino agli attacchi (2, 10) e (6, 10) mm.
+67. **Dipendenza del secondo ponte.** Al caricamento, il secondo ponte ritrova la componente 22 del primo tramite l’identità della feature. La modifica della curva estranea che occupava il vecchio indice non rigenera il ponte finale.
+68. **Inserimento al cursore della storia.** Una curva indipendente inserita prima della sorgente sposta i due indici da 1 e 2 a 2 e 3. Gli estremi restano nelle stesse posizioni.
+69. **Ordine delle componenti nello schizzo 3D.** Scambiando la componente ponte e una retta sovrapposta, l’attacco segue ancora la componente 22.
+70. **Componente intermedia eliminata.** Il secondo ponte segnala la sorgente mancante anche riaprendo il documento senza cache. Annulla recupera l’aggancio e Ripristina riproduce la diagnosi. Creazione e importazione di geometria identica riservano l’identità della fonte eliminata. La normalizzazione salta zero e gli identificatori citati anche al limite dei 64 bit.
+
+### Modifica delle polilinee nel pannello Schizzo 3D
+
+71. **Eliminazione prima dell’attacco.** Tolto il primo nodo della polilinea aperta, l’attacco passa dalla campata 2 alla 1 e conserva il punto (7, 4, 0) mm, la frazione 0,5 e la tangente.
+72. **Eliminazione del nodo che delimitava la campata.** L’attacco diventa mancante. Annulla lo recupera, Ripristina riproduce la perdita e il picker permette di scegliere esplicitamente il nodo a (4, 4, 0) mm.
+73. **Cucitura di una polilinea chiusa.** Rimuovere un nodo interno sposta la cucitura dalla campata 4 alla 3 e conserva l’attacco a (5, 4, 0) mm. Aprire la curva rende mancante la cucitura. Annulla la recupera.
+74. **Aggiunta in coda alla polilinea chiusa.** La vecchia cucitura diventa mancante senza trasferire l’aggancio al nuovo lato. Un tentativo di aggiungere un duplicato dopo Annulla lascia attivo Ripristina.
+75. **Modalità del picker dopo Annulla e Ripristina.** Dopo avere sostituito un attacco su bordo con un nodo, Annulla torna a Punto sul bordo e il picker richiede una curva. Ripristina chiude la selezione in corso e torna alla modalità Nodo.
+
+### Scala fisica, continuità e precisione della Spline di ponte
+
+76. **Distanza minima fra gli estremi.** Il ponte G0/G0 rifiuta il valore esattamente alla tolleranza del documento e il valore rappresentabile immediatamente inferiore. Accetta quello immediatamente superiore, sia a 10⁻⁷ mm sia a 10⁻¹⁰ mm.
+77. **G1 su un ponte corto traslato.** Con una corda lunga 9,313225746 × 10⁻¹⁰ mm a circa (400000, 400000, 0) mm, influenza 0,005 e verso invertito, la derivata richiesta è −0,025 volte la corda. Il calcolo in coordinate locali conserva la derivata ed entrambi gli estremi esatti. Un secondo ponte usa quella stessa tangente anche dopo riapertura con e senza cache.
+78. **G2 sulla stessa scala fisica.** Con influenza 4, la derivata seconda all’estremo finale conserva la componente Y pari a 800 volte il quadrato della corda. Prima la componente si perdeva. La prova verifica anche gli estremi e la tangente. Con influenza 0,04 su una sorgente rettilinea è stata eliminata anche un’accelerazione artificiale di −20 unità nell’ultima cifra rappresentabile.
+79. **Corda di 200000 mm.** Con G2 a entrambi gli estremi, influenza 4 e verso invertito, le prove confrontano le due derivate con la soluzione analitica.
+80. **Scambio dell’estremo G2 con quello G0.** Con influenze 0,005 e 4, 17 parametri campionati danno la stessa geometria percorsa al contrario dopo lo scambio degli estremi e del verso.
+
+La prova aggiuntiva verifica la selezione del ponte corto a parametro 0,375, la traccia del viewport e la scrittura wireframe STEP e IGES. La punta della maniglia può coincidere visivamente con la base quando la distanza è inferiore alla risoluzione delle coordinate mondo. STEP espande i poli in coordinate mondo e una componente inferiore a un’unità nell’ultima cifra rappresentabile può andare persa nello scambio.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Tutte le 48 suite CTest selezionate passano in Qt offscreen. I casi riprodotti in precedenza passano con le correzioni e la mappa architetturale verifica i collegamenti del poligono, della storia, del pannello e del costruttore. La chiamata dal pannello al costruttore è stata verificata nel sorgente, mentre la mappa espone quella al risolutore delle derivate.
+
+[Prove di modifica e scala](../tests/test_viewport.cpp) · [Test di storia](../tests/test_storyboard_review.h).
+
+## Punti 81–100 della revisione della Spline di ponte
+
+### Agganci fra schizzi 3D distinti
+
+81. **Eliminazione prima della campata esterna.** Dopo avere rimosso il primo nodo, l’indice passa da 2 a 1. L’attacco a (10, 4, 0) mm conserva la frazione 0,5, la tangenza invertita e la curvatura.
+82. **Nuovo nodo in coda alla polilinea chiusa.** L’attacco alla vecchia cucitura diventa mancante. Annulla la recupera e Ripristina la rende di nuovo mancante, anche alla riapertura di un documento senza cache.
+83. **Apertura e nuova chiusura.** Aprire la polilinea rende orfano il riferimento alla sua cucitura. Richiudendola, l’identità dell’aggancio rimosso resta distinta dalla nuova cucitura.
+84. **Intervallo globale di una spline interpolante.** Aggiungere un nodo in coda sposta la frazione da 0,375 a 0,3. L’attacco alla campata interna conserva posizione, tangente e derivata seconda.
+85. **Vecchio estremo diventato nodo interno.** Dopo la chiusura, l’attacco G1 mantiene il punto al parametro normalizzato 0,8. Quello G2 che richiede la derivata del lato sinistro resta orfano, perché il nodo interno viene valutato dal lato destro.
+
+### Scelta della campata, cucitura e anteprima
+
+86. **Campate locali sovrapposte in vista.** Dopo avere scelto il vertice, una campata non incidente a 1 px dal cursore poteva prevalere sul bordo incidente a 3 px. Ora la distanza usata per la scelta è quella della campata che tocca il vertice.
+87. **Seconda fase del selettore esterno.** Il selettore rifiuta sia la campata che non tocca il vertice sia la selezione di un nodo al posto del bordo. Accetta la campata incidente.
+88. **Cucitura su due cilindri coincidenti.** Scelto il vertice del secondo cilindro, il selettore conserva la sua identità e distingue le frazioni 0 e 1 ai due lati della cucitura.
+89. **Snap vicino al lato finale.** Sia Estremo del bordo sia Punto sul bordo con snap restituiscono la frazione 1 quando il cursore si trova dal lato finale.
+90. **Anteprima e riapertura.** Un cambio dal 100% al 90% lasciava la traccia a (5, 0, 0) mm. Ora passa a circa (4,04508, −2,93893, 0) mm e torna al punto iniziale al 100%. Nove variazioni della definizione invalidano la chiave e il documento riaperto senza cache conserva sorgente e frazione 1.
+
+### Scambio STEP e IGES delle curve libere
+
+91. **Quintica STEP su corda da 1 mm.** Un lettore OCCT trasferisce un bordo per ciascuno degli schemi AP203, AP214 e AP242. Su 17 campioni lo scarto massimo della posizione è zero, quello della derivata prima è 2,33 × 10⁻¹¹ e quello della seconda 1,86 × 10⁻¹⁰.
+92. **Quintica STEP su corda da 2⁻³⁰ mm.** OCCT trasferisce ancora il bordo. Intorno a 400000 mm, la componente di 3,469 × 10⁻¹⁷ mm di un polo si arrotonda a zero nel file e lo scarto massimo campionato è un’unità nell’ultima cifra rappresentabile, circa 5,821 × 10⁻¹¹ mm.
+93. **Quintica molto corta in IGES.** IGES salva i poli locali e la trasformazione rigida nella matrice 124. OCCT legge il polo locale con componente 3,469 × 10⁻¹⁷ mm e la matrice di posizionamento.
+94. **Rifilo e trasformazioni concatenate.** Sul dominio [0,25; 0,75], la catena di traslazione, rotazione e ritraduzione conserva poli e limiti locali. Il lettore indipendente ricostruisce le coordinate mondiali e trasferisce anche un bordo di scala ordinaria.
+95. **Intervallo degenere.** La scrittura IGES rifiuta il tratto di lunghezza parametrica nulla.
+
+La rilettura di curve libere è verificata con OCCT. L’importazione di ForgeCAD raccoglie solidi e lamine.
+
+### Agganci alle spline interpolanti nello Schizzo 3D
+
+96. **Eliminazione prima della campata interna.** Il ponte mantiene la campata delimitata dalla stessa coppia di nodi. Il parametro globale viene rinormalizzato e le prove confrontano punto e tangente.
+97. **Eliminazione di un nodo della campata.** L’attacco diventa mancante. Annulla recupera la campata e Ripristina la rende di nuovo mancante.
+98. **Aggiunta in coda e chiusura.** Le modifiche dell’intervallo globale conservano l’attacco su una campata interna superstite.
+99. **Apertura della spline chiusa.** L’attacco interno alla campata di cucitura resta orfano. Annulla e Ripristina aggiornano insieme geometria e stato del riferimento.
+100. **Conversione fra interpolante e polilinea.** Nei due versi di conversione l’attacco mantiene la coppia di nodi e la sua frazione locale. Il controllo aggiuntivo verifica il lato G2 al nodo e il parametro rappresentabile immediatamente precedente al nodo.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 50 suite selezionate in Qt offscreen e la suite nativa di robustezza dello scambio. Con OCCT 7.9 passano tre prove mirate e undici prove IGES, comprese due delle tre prove mirate. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura, selezione e anteprima](../tests/test_viewport.cpp) · [IGES](../kernel/tests/test_iges.cpp) · [STEP](../kernel/tests/test_step.cpp).
+
+## Punti 101–120 della revisione della Spline di ponte
+
+### Scrittura e rilettura delle definizioni 3D
+
+101. **Componenti con identificatore duplicato.** La scrittura accettava una definizione che il lettore rifiutava. Ora restituisce un errore e conserva byte per byte il documento valido già presente su disco.
+102. **Prossimo identificatore già occupato.** La scrittura rifiuta il prossimo ID uguale a quello di un ponte esistente. Il buffer di destinazione mantiene i byte precedenti.
+103. **Coordinata non finita sulla sorgente.** Il codec rifiuta un nodo 3D con coordinata NaN prima di scrivere la definizione. La copia precedente rimane disponibile.
+104. **Riapertura con e senza cache.** Gli ID 2 e 5, il prossimo ID 6 e la frazione 0,625 sulla campata 1 sopravvivono al ciclo. Il ponte G2 invertito con influenza 0,375 si rigenera con l’inizio a (4, 3,75, 0) mm.
+105. **Impronta delle tavole e aggancio orfano.** Il formato dell’impronta conserva la definizione. La firma legacy precedente al ponte la rifiuta. Un aggancio orfano resta serializzabile e diagnostica la sorgente mancante dopo la riapertura.
+
+### Genealogia dei bordi e dei vertici B-rep
+
+106. **Scatola ridimensionata.** Passando da 4 × 5 × 6 a 13 × 17 × 19 mm, il ponte conserva verso e frazione 0,375 sullo spigolo nominato. L’attacco va a (4,875, 0, 0) mm.
+107. **Cilindro ridimensionato.** Con raggio da 4 a 12 mm e altezza da 5 a 15 mm, l’estremo a frazione 0,875 conserva tangenza e curvatura. Si rigenera a circa (8,48528, −8,48528, 0) mm.
+108. **Spigoli nominati eliminati dal raccordo.** Spostando un raccordo da 0,6 mm da un bordo al suo opposto, cinque riferimenti nominati si riagganciavano ad altri spigoli. Ora risultano mancanti.
+109. **Vertici nominati eliminati dal raccordo.** Lo stesso cambio di bordo poteva trasferire sei agganci puntuali a vertici diversi. Ora tutti e sei vengono segnalati come mancanti.
+110. **Aggancio legacy senza nome.** Il ridimensionamento della scatola conserva la risoluzione storica quando il record non ha un nome, con indice e frazione verificati sul bordo atteso.
+
+### Spline di ponte come sorgente di lavorazioni
+
+111. **Sweep sulla seconda componente.** Lo Sweep usa la componente identificata come ponte e produce un B-rep valido con volume 8π mm³.
+112. **Loft guidato.** La guida proveniente dal ponte produce un B-rep valido. La prova verifica anche che l’identificatore della guida mancante dia errore.
+113. **Taglio trasversale su ponte molto corto.** Con corda 2⁻³⁰ mm vicino a (400000, 400000, 0) mm e precisione di calcolo 10⁻¹⁰ mm, Estrai curva chiamava sovrapposizione l’incrocio a metà. Con la precisione del documento conserva l’intervallo [0; 0,5].
+114. **Proiezione di un ponte G2 rifilato.** Sul dominio [0,125; 0,875] la composizione della posa con il piano conserva il parametro e l’ordinata centrale 1,0842 × 10⁻¹⁷ mm. Prima l’ordinata si arrotondava a zero.
+115. **Estrai curva dopo rimozione della sorgente.** Eliminando il ponte, la curva estratta perde la sorgente. Annulla recupera il punto a Z=4 mm e Ripristina riporta la diagnosi.
+
+### Riparazione e modifica nel pannello Schizzo 3D
+
+116. **Due ponti orfani nello stesso schizzo.** La riparazione del secondo può selezionare la curva indipendente dopo il primo orfano. La prova include Esc durante la selezione del bordo, riparazione a (5, 4, 0) mm con G2 e verso invertito, Annulla e Ripristina. Conferma richiede la riparazione di entrambi gli agganci.
+117. **Eliminazione con inserimento punti attivo.** Eliminando la curva in modifica, il pannello passa al ponte e termina la modalità di inserimento punti.
+118. **Eliminazione con cambio di ponte.** Passando da un ponte agganciato al tratto a uno agganciato al nodo, il selettore passa alla modalità Nodo e richiede un riferimento puntuale.
+119. **Annullamento del trascinamento provvisorio.** Esc riporta l’aggancio alla frazione 0,2 senza creare un’azione Annulla. Cambiare entità interrompe il trascinamento e non trasferisce lo stato provvisorio all’altra entità.
+120. **Frazione molto vicina all’inizio.** Il campo percentuale mostra nove decimali. Cambiando il valore a 0,00024% il punto passa a X=0,000024 mm. Annulla seguito da Conferma conserva il valore originale in doppia precisione.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 56 suite applicative in Qt offscreen e 4 suite native di scambio, tolleranza e proiezione. Per le suite di Quota sono state adattate due fixture alla conferma nel pannello incorporato. Mappa architetturale rigenerata e verificata.
+
+[Prove di scrittura](../tests/test_document_read.h) · [Prove sui bordi, le lavorazioni e il pannello](../tests/test_viewport.cpp).

@@ -12,7 +12,6 @@
 namespace ForgeCad {
 namespace {
 using namespace Kernel;
-constexpr double tolerance = 1e-7;
 bool straight(const Curve<3> &c) {
     if(c.type()==CurveType::Trimmed) return straight(*static_cast<const TrimmedCurve<3>&>(c).basis());
     if(c.type()==CurveType::Transformed) return straight(*static_cast<const TransformedCurve&>(c).basis());
@@ -74,6 +73,7 @@ QVector<ForgeCurve> extractCurves3D(const CurveExtractionParameters &p, int owne
         return QVector<ForgeCurve>{};
     };
     try {
+        const double tolerance = linearResolution();
         if(!std::isfinite(p.cutHint) || p.cutHint<0 || p.cutHint>1) return fail(QStringLiteral("Posizione di taglio non valida."));
         if (!std::isfinite(p.retainedHint) || p.retainedHint < 0 || p.retainedHint > 1)
             return fail(QStringLiteral("Posizione del tratto da conservare non valida."));

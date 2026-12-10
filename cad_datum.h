@@ -38,9 +38,14 @@ struct ResolvedRef {
     std::function<bool(const Kernel::Vec3 &q, Kernel::Vec3 &foot, Kernel::Vec3 &tangent)> nearest;
 };
 
+// Conserva il comportamento storico dei riferimenti privi di nome.
+enum class GeometryRefTopology { Legacy, RequireName };
+
 // Risolve il riferimento per il corpo `owner` (i corpi usati devono avere indice minore).
 bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                         ResolvedRef &resolved, QString *error);
+bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
+                        ResolvedRef &resolved, QString *error, GeometryRefTopology topology);
 
 // Appoggio di uno schizzo: se la faccia ha un nome persistente richiede
 // una risoluzione genealogica univoca; mai un piano sostitutivo per indice
@@ -63,6 +68,8 @@ void setCurveReferenceComponent(GeometryRef &reference,const ExtrusionObject &bo
 
 bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                      std::vector<Kernel::PathSegment> &segments, QString *error);
+bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
+                     std::vector<Kernel::PathSegment> &segments, QString *error, GeometryRefTopology topology);
 
 // Il piano del corpo `index` (origine = centro a video, asse X, normale).
 bool computeDatum(const DatumParameters &parameters, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,

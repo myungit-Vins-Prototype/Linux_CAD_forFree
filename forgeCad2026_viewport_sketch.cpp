@@ -1,12 +1,33 @@
 #include "cad_datum.h"
 #include "fk_precision.h"
 #include "forgeCad2026_viewport_internal.h"
+#include "forgeCad2026_dialogs_common.h"
 #include "cad_geometry_refs.h"
 #include "cad_ellipse.h"
 #include "cad_sketch_reference_usage.h"
+#include <QLineEdit>
 #include <QMap>
+#include <QStyleOptionSpinBox>
 
 namespace {
+
+class DimensionValueSpinBox final : public ForgeCad::ExpressionSpinBox {
+public:
+    explicit DimensionValueSpinBox(QWidget *parent) : ExpressionSpinBox(parent) {
+        connect(lineEdit(), &QLineEdit::textChanged, this, [this] { updateGeometry(); });
+    }
+
+    QSize sizeHint() const override {
+        const QSize base = ExpressionSpinBox::sizeHint();
+        QStyleOptionSpinBox option;
+        initStyleOption(&option);
+        const int textWidth = lineEdit()->fontMetrics().horizontalAdvance(lineEdit()->displayText());
+        const int margins = lineEdit()->textMargins().left() + lineEdit()->textMargins().right();
+        const QSize textSize(textWidth + margins + lineEdit()->fontMetrics().horizontalAdvance(QLatin1Char(' ')), 0);
+        const QSize styled = style()->sizeFromContents(QStyle::CT_SpinBox, &option, textSize, this);
+        return QSize(qMax(base.width(), styled.width()), base.height());
+    }
+};
 
 ForgeCad::BuildDiagnostic sketchDiagnostic(const SketchObject &sketch, const QVector<ConstraintRef> &refs, const QString &context,
                                            const QVector<ForgeCad::PointTarget> &targets = {}) {
@@ -113,9 +134,10 @@ QString CadViewport::editSegmentDimension(int index ) {
     if (index < 0 || index >= active.segments.size()) return QStringLiteral("Seleziona prima un segmento dello schizzo.");
     const SketchSegment segment = active.segments.at(index);
     const QPointF delta = segment.second - segment.first;
-    QDialog dialog(this);
+    FunctionDialogPanel dialog(this);
     dialog.setWindowTitle(QStringLiteral("Quota del segmento"));
-    auto *form = new QFormLayout(&dialog);
+    dialog.setSizeIdentity(QStringLiteral("sketchSegmentDimension"));
+    auto *form = dialog.createScrollableForm();
     auto *lengthBox = new ForgeCad::ExpressionSpinBox(&dialog);
     lengthBox->setDecimals(6);
     lengthBox->setRange(1e-6, 100000.0);
@@ -164,37 +186,73 @@ QString CadViewport::editSegmentDimension(int index ) {
     QString failure;
     if (!solveActive(targets, before, &failure)) return failure;
     if (scaled) keepScaledSketchVisible(sketch);
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     history_.record(snapshot);
     sketchEdited();
     return {};
 }
 
-QString CadViewport::beginDimensionTool() {
+QString CadViewport::beginDimensionTool(SketchDimensionMode mode) {
     if (!activeSketchObject()) return QStringLiteral("Entra in modalita' schizzo.");
-    const bool preselected = !constraintSelection().isEmpty();
     selectedConstraints_.clear();
     dimensionOrientation_ = 0;
+    dimensionMode_ = mode;
     setDrawingTool(DrawingTool::Dimension);
     refreshDimensionPreview(screenToSketchPoint(mapFromGlobal(QCursor::pos())));
-    showStatus(preselected && dimensionPreviewValid_
-                   ? QStringLiteral("Quota: clic nel vuoto per metterla (H/V/O/A: orientamento), clic su altre entita' per cambiarle")
-                   : QStringLiteral("Quota: scegli le entita' da quotare (punti, segmenti, cerchi, archi), poi clic nel vuoto per metterla"));
+    showDimensionGuidance();
     return {};
 }
 
 void CadViewport::setDimensionOrientation(int orientation) {
     dimensionOrientation_ = qBound(0, orientation, 3);
     refreshDimensionPreview(screenToSketchPoint(mapFromGlobal(QCursor::pos())));
-    static const char *names[] = {"automatica", "obliqua (allineata)", "orizzontale", "verticale"};
-    showStatus(QStringLiteral("Quota %1").arg(QLatin1String(names[dimensionOrientation_])));
+    showDimensionGuidance();
     update();
 }
 
-bool CadViewport::dimensionRefAt(const QPointF &point, ConstraintRef &ref) const {
+void CadViewport::cycleDimensionMode() {
+    switch (dimensionMode_) {
+    case SketchDimensionMode::Standard: dimensionMode_ = SketchDimensionMode::Maximum; break;
+    case SketchDimensionMode::Maximum: dimensionMode_ = SketchDimensionMode::Minimum; break;
+    case SketchDimensionMode::Minimum: dimensionMode_ = SketchDimensionMode::Standard; break;
+    }
+    refreshDimensionPreview(screenToSketchPoint(mapFromGlobal(QCursor::pos())));
+    showDimensionGuidance();
+    update();
+}
+
+void CadViewport::showDimensionGuidance() {
+    QString mode, next, instruction;
+    switch (dimensionMode_) {
+    case SketchDimensionMode::Standard:
+        mode = QStringLiteral("Quota al centro");
+        next = QStringLiteral("Massimo");
+        instruction = QStringLiteral("scegli i riferimenti");
+        break;
+    case SketchDimensionMode::Maximum:
+        mode = QStringLiteral("Quota massima");
+        next = QStringLiteral("Minimo");
+        break;
+    case SketchDimensionMode::Minimum:
+        mode = QStringLiteral("Quota minima");
+        next = QStringLiteral("Centro");
+        break;
+    }
+    if (dimensionPreviewValid_) instruction = QStringLiteral("clic nel vuoto per posizionare");
+    else if (instruction.isEmpty()) instruction = QStringLiteral("scegli il bordo di un cerchio o arco e un punto o una retta");
+    static const char *orientations[] = {"automatico", "obliquo", "orizzontale", "verticale"};
+    showStatus(QStringLiteral("%1: %2 (H/V/O/A: %3, M: %4)")
+               .arg(mode, instruction, QLatin1String(orientations[dimensionOrientation_]), next));
+}
+
+bool CadViewport::dimensionRefAt(const QPointF &point, ConstraintRef &ref, bool *handleDirection) const {
+    if (handleDirection) *handleDirection = false;
     const SketchObject *sketch = activeSketchObject();
     if (!sketch) return false;
     double best = pickTolerance();
     bool found = false;
+    ConstraintRef handleBody;
+    double handleGap = best;
     const auto consider = [&](const QPointF &candidate, const ConstraintRef &candidateRef) {
         const double d = pointDistance(point, candidate);
         if (d < best) {
@@ -218,13 +276,47 @@ bool CadViewport::dimensionRefAt(const QPointF &point, ConstraintRef &ref) const
                 if (curve.tool == DrawingTool::Polygon && k > 0) continue;
                 consider(curve.controlPoints.at(k), {1, c, k});
             }
+            if (hidden || curve.tool != DrawingTool::Spline
+                || curve.tangentHandles.size() != curve.controlPoints.size()) continue;
+            for (int k = 0; k < curve.tangentHandles.size(); ++k) {
+                const auto &handles = curve.tangentHandles.at(k);
+                for (int side : {0, 1}) {
+                    if (!visibleSplineHandle(curve, k, side)) continue;
+                    const QPointF tip = side == 0 ? handles.first : handles.second;
+                    const ConstraintRef handle{1, c, handlePoint(k, side)};
+                    consider(tip, handle);
+                    if (dimensionMode_ == SketchDimensionMode::Standard) {
+                        const double gap = distanceToSegment(point, curve.controlPoints.at(k), tip);
+                        if (gap < handleGap) {
+                            handleGap = gap;
+                            handleBody = handle;
+                        }
+                    }
+                }
+            }
         }
     };
     considerPoints(false);
     consider(QPointF(0.0, 0.0), {2, 0, -1});
     if (found) return true;
     const SketchElementSelection hit = findSketchElement(point);
-    if (hit.kind >= 0 && !isHiddenSketchReference(*sketch, hit.kind, hit.index)) {
+    const bool visible = hit.kind >= 0 && !isHiddenSketchReference(*sketch, hit.kind, hit.index);
+    if (handleBody.kind >= 0) {
+        // Una maniglia è spesso tangente alla spline anche nella zona di pick.
+        // Il tratto disegnato prevale sulla spline, mentre una retta più vicina
+        // rimane selezionabile come riferimento.
+        double segmentGap = std::numeric_limits<double>::infinity();
+        if (visible && hit.kind == 0) {
+            const auto &segment = sketch->segments.at(hit.index);
+            segmentGap = distanceToSegment(point, segment.first, segment.second);
+        }
+        if (handleGap < segmentGap) {
+            ref = handleBody;
+            if (handleDirection) *handleDirection = true;
+            return true;
+        }
+    }
+    if (visible) {
         ref = {hit.kind, hit.index, -1};
         return true;
     }
@@ -235,6 +327,12 @@ bool CadViewport::dimensionRefAt(const QPointF &point, ConstraintRef &ref) const
     if (hit.kind < 0) return false;
     ref = {hit.kind, hit.index, -1};
     return true;
+}
+
+bool CadViewport::dimensionHandleDirectionSelected(const ConstraintRef &ref) const {
+    return std::any_of(selectedPoints_.cbegin(), selectedPoints_.cend(), [&](const SelectedPoint &point) {
+        return point.handleDirection && point.kind == ref.kind && point.element == ref.element && point.point == ref.point;
+    });
 }
 
 bool CadViewport::buildDimension(const QVector<ConstraintRef> &input, const QPointF &cursor, SketchConstraint &result) {
@@ -248,6 +346,31 @@ bool CadViewport::buildDimension(const QVector<ConstraintRef> &input, const QPoi
     const auto isLine = [](const ConstraintRef &r) { return (r.kind == 0 && r.point < 0) || (r.kind == 2 && (r.element == 1 || r.element == 2)); };
     const auto isPoint = [](const ConstraintRef &r) { return r.point >= 0 || (r.kind == 2 && r.element == 0); };
     QVector<ConstraintRef> refs = input;
+    if (dimensionMode_ != SketchDimensionMode::Standard) {
+        if (refs.size() != 2) return false;
+        const auto circular = [&](const ConstraintRef &ref) {
+            if (!isCircle(ref)) return false;
+            const auto tool = sketch->curves.at(ref.element).tool;
+            return tool == DrawingTool::Circle || tool == DrawingTool::Arc;
+        };
+        if (!circular(refs.at(0)) && !circular(refs.at(1))) return false;
+        if (circular(refs.at(0)) && isCircle(refs.at(1))) refs[1].point = 0;
+        else if (isCircle(refs.at(0)) && circular(refs.at(1))) refs[0].point = 0;
+        using T = ConstraintType;
+        const bool minimum = dimensionMode_ == SketchDimensionMode::Minimum;
+        const T horizontal = minimum ? T::MinimumHorizontalDistance : T::MaximumHorizontalDistance;
+        const T vertical = minimum ? T::MinimumVerticalDistance : T::MaximumVerticalDistance;
+        const T aligned = minimum ? T::MinimumDistance : T::MaximumDistance;
+        const T type = dimensionOrientation_ == 2 ? horizontal : dimensionOrientation_ == 3 ? vertical : aligned;
+        auto constraint = ForgeCad::makeConstraint(*sketch, type, refs);
+        QPointF p, q;
+        if (!std::isfinite(constraint.value) || constraint.value < 0 || (!minimum && constraint.value == 0)
+            || !ForgeCad::dimensionPoints(*sketch, constraint, p, q)) return false;
+        constraint.placement = cursor;
+        constraint.placed = true;
+        result = constraint;
+        return true;
+    }
     // Con un'altra entita' un cerchio o un arco vale per il suo centro.
     if (refs.size() == 2)
         for (ConstraintRef &r : refs)
@@ -257,6 +380,13 @@ bool CadViewport::buildDimension(const QVector<ConstraintRef> &input, const QPoi
         result = ForgeCad::makeConstraint(*sketch, type, refs);
         result.placement = cursor;
         result.placed = true;
+        return true;
+    };
+    const auto makeAngle = [&] {
+        if (!make(ConstraintType::Angle)) return false;
+        QPointF vertex, first, second;
+        if (!ForgeCad::angleDirections(*sketch, result, vertex, first, second)) return false;
+        ForgeCad::chooseAngleSector(*sketch, result, cursor);
         return true;
     };
     // Quota lineare tra due punti (o gli estremi di un segmento): l'orientamento.
@@ -286,12 +416,18 @@ bool CadViewport::buildDimension(const QVector<ConstraintRef> &input, const QPoi
         return false;
     }
     const ConstraintRef &a = refs.at(0), &b = refs.at(1);
+    const auto isHandle = [](const ConstraintRef &ref) { return ref.kind == 1 && isHandlePoint(ref.point); };
+    const bool firstDirection = dimensionHandleDirectionSelected(a);
+    const bool secondDirection = dimensionHandleDirectionSelected(b);
+    if ((firstDirection && (isLine(b) || secondDirection)) || (isLine(a) && secondDirection))
+        return makeAngle();
     if (isPoint(a) && isPoint(b)) {
         QPointF p, q;
         if (!ForgeCad::refPoint(*sketch, a, p) || !ForgeCad::refPoint(*sketch, b, q)) return false;
         return linear(p, q);
     }
     if ((isPoint(a) && isLine(b)) || (isLine(a) && isPoint(b))) {
+        if (isHandle(a) || isHandle(b)) return make(ConstraintType::Distance);
         const ConstraintRef &line = isLine(a) ? a : b;
         if (ForgeCad::isAxisReference(*sketch, line) && make(ConstraintType::AxisRadius)) {
             placeAxisDimension(result, cursor);
@@ -308,10 +444,7 @@ bool CadViewport::buildDimension(const QVector<ConstraintRef> &input, const QPoi
         const QPointF d = direction(a), e = direction(b);
         const double sine = std::fabs(d.x() * e.y() - d.y() * e.x()) / std::max(pointLength(d) * pointLength(e), 1e-300);
         if (sine < 1e-9) return make(ConstraintType::Distance);
-        if (!make(ConstraintType::Angle)) return false;
-        // Angolo interno o supplementare: quello del settore dove sta il puntatore.
-        ForgeCad::chooseAngleSector(*sketch, result, cursor);
-        return true;
+        return makeAngle();
     }
     return make(ConstraintType::Distance);
 }
@@ -322,29 +455,35 @@ void CadViewport::refreshDimensionPreview(const QPointF &cursor) {
 
 void CadViewport::dimensionToolClick(const QPointF &point, ConstraintRef explicitReference) {
     ConstraintRef ref = explicitReference;
-    if (ref.kind >= 0 || dimensionRefAt(point, ref)) {
+    bool handleDirection = false;
+    if (ref.kind >= 0 || dimensionRefAt(point, ref, &handleDirection)) {
         QVector<ConstraintRef> refs = constraintSelection();
-        if (refs.contains(ref)) refs.removeAll(ref);
-        else if (refs.size() >= 2) refs = {ref};
+        if (refs.contains(ref)) {
+            if (dimensionHandleDirectionSelected(ref) == handleDirection) refs.removeAll(ref);
+        } else if (refs.size() >= 2) refs = {ref};
         else refs.append(ref);
-        selectedPoints_.clear();
+        QVector<SelectedPoint> points;
         sketchSelections_.clear();
         for (const ConstraintRef &r : refs) {
-            if (r.point >= 0 || r.kind == 2) selectedPoints_.append({r.kind, r.element, r.point});
+            if (r.point >= 0 || r.kind == 2)
+                points.append({r.kind, r.element, r.point, r == ref ? handleDirection : dimensionHandleDirectionSelected(r)});
             else sketchSelections_.append({r.kind, r.element});
         }
+        selectedPoints_ = std::move(points);
         refreshDimensionPreview(point);
-        showStatus(dimensionPreviewValid_ ? QStringLiteral("%1: clic nel vuoto per mettere la quota (H/V/O/A: orientamento)")
-                                                .arg(ForgeCad::constraintName(dimensionPreview_.type))
-                                          : refs.isEmpty() ? QStringLiteral("Quota: scegli le entita' da quotare")
-                                                           : QStringLiteral("Quota: scegli un'altra entita'"));
+        if (!dimensionPreviewValid_ && dimensionMode_ == SketchDimensionMode::Standard && refs.size() == 1
+                 && refs.first().kind == 1 && isHandlePoint(refs.first().point))
+            showStatus(dimensionHandleDirectionSelected(refs.first())
+                ? QStringLiteral("Tratto della maniglia. Scegli un asse o segmento per l’angolo.")
+                : QStringLiteral("Punta della maniglia. Scegli un punto, un segmento o un asse per la distanza."));
+        else showDimensionGuidance();
         selectionChanged();
         update();
         return;
     }
     refreshDimensionPreview(point);
     if (!dimensionPreviewValid_) {
-        showStatus(QStringLiteral("Quota: scegli prima le entita' da quotare (punti, segmenti, cerchi, archi)"));
+        showDimensionGuidance();
         return;
     }
     SketchConstraint constraint = dimensionPreview_;
@@ -376,7 +515,20 @@ QString CadViewport::placeDimension(SketchConstraint constraint) {
     QVector<T> variants;
     QStringList labels;
     const bool linear = constraint.type == T::Distance || constraint.type == T::HorizontalDistance || constraint.type == T::VerticalDistance;
-    if (linear && applicable.contains(T::HorizontalDistance)) {
+    if (circularExtremumDimension(constraint.type)) {
+        const QList<T> types = minimumCircularDimension(constraint.type)
+            ? QList<T>{T::MinimumDistance, T::MinimumHorizontalDistance, T::MinimumVerticalDistance}
+            : QList<T>{T::MaximumDistance, T::MaximumHorizontalDistance, T::MaximumVerticalDistance};
+        const QStringList names{QStringLiteral("Obliqua (allineata ai punti)"), QStringLiteral("Orizzontale (lungo X)"), QStringLiteral("Verticale (lungo Y)")};
+        for (int i = 0; i < types.size(); ++i) {
+            auto probe = constraint;
+            probe.type = types.at(i);
+            QPointF p, q;
+            if (!ForgeCad::dimensionPoints(*active, probe, p, q)) continue;
+            variants.append(probe.type);
+            labels.append(names.at(i));
+        }
+    } else if (linear && applicable.contains(T::HorizontalDistance)) {
         variants = {T::Distance, T::HorizontalDistance, T::VerticalDistance};
         labels = {QStringLiteral("Obliqua (allineata ai punti)"), QStringLiteral("Orizzontale (lungo X)"), QStringLiteral("Verticale (lungo Y)")};
     } else if (constraint.type == T::Radius || constraint.type == T::Diameter) {
@@ -386,30 +538,27 @@ QString CadViewport::placeDimension(SketchConstraint constraint) {
         variants = {T::AxisRadius, T::AxisDiameter};
         labels = {QStringLiteral("Raggio dall'asse"), QStringLiteral("Diametro dall'asse")};
     }
-    QDialog dialog(this);
+    FunctionDialogPanel dialog(this);
     dialog.setWindowTitle(QStringLiteral("Quota"));
-    auto *form = new QFormLayout(&dialog);
+    auto *form = dialog.createCompactForm();
     form->addRow(wrappedNote(ForgeCad::describeConstraint(*active, constraint), &dialog));
     auto *kindBox = new QComboBox(&dialog);
     kindBox->addItems(labels);
     kindBox->setCurrentIndex(qMax(0, int(variants.indexOf(constraint.type))));
     if (!variants.isEmpty()) form->addRow(QStringLiteral("Tipo:"), kindBox);
-    auto *valueBox = new ForgeCad::ExpressionSpinBox(&dialog);
+    else kindBox->hide();
+    auto *valueBox = new DimensionValueSpinBox(&dialog);
     valueBox->setDecimals(6);
-    valueBox->setRange(constraint.type == T::Angle ? -360.0 : 1e-9, 1e6);
+    valueBox->setRange(constraint.type == T::Angle ? -360.0 : minimumCircularDimension(constraint.type) ? 0.0 : 1e-9, 1e6);
     if (constraint.type == T::Angle) valueBox->setSuffix(QStringLiteral(" °"));
     // Angolo: il valore come appare nella quota (senza segno); il verso resta quello attuale.
     valueBox->setValue(constraint.type == T::Angle ? std::fabs(constraint.value) : constraint.value);
     form->addRow(QStringLiteral("Valore:"), valueBox);
-    const auto measureOf = [&](T type) {
-        SketchConstraint probe = constraint;
-        probe.type = type;
-        return ForgeCad::currentMeasure(*active, probe);
-    };
     connect(kindBox, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
-        if (index < 0 || index >= variants.size()) return;
+        const auto *current = activeSketchObject();
+        if (!current || index < 0 || index >= variants.size()) return;
         constraint.type = variants.at(index);
-        valueBox->setValue(measureOf(constraint.type));
+        valueBox->setValue(ForgeCad::currentMeasure(*current, constraint));
         valueBox->selectAll();
     });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -442,7 +591,7 @@ QString CadViewport::toggleConstruction() {
     if (!sketchMode_ || activeSketch_ < 0 || activeSketch_ >= sketches_.size())
         return QStringLiteral("Entra in modalita' schizzo e seleziona le entita' (clic o Ctrl+clic).");
     if (sketchSelections_.isEmpty()) return QStringLiteral("Seleziona prima le entita' dello schizzo (clic o Ctrl+clic).");
-    const SketchObject &before = sketches_.at(activeSketch_);
+    const SketchObject before = sketches_.at(activeSketch_);
     bool allConstruction = true;
     for (const SketchElementSelection &element : sketchSelections_) {
         if (element.kind == 0 && element.index < before.segments.size()) allConstruction &= before.isConstructionSegment(element.index);
@@ -460,6 +609,7 @@ QString CadViewport::toggleConstruction() {
         }
     }
     std::sort(sketch.constructionSegments.begin(), sketch.constructionSegments.end());
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     sketchEdited();
     return {};
 }
@@ -471,7 +621,7 @@ QString CadViewport::toggleSymmetryAxis() {
     for (const SketchElementSelection &element : sketchSelections_)
         if (element.kind == 0 && element.index >= 0 && element.index < sketches_.at(activeSketch_).segments.size()) segments.append(element.index);
     if (segments.isEmpty()) return QStringLiteral("Seleziona prima uno o piu' segmenti dello schizzo.");
-    const SketchObject &before = sketches_.at(activeSketch_);
+    const SketchObject before = sketches_.at(activeSketch_);
     bool all = true;
     for (int index : segments) all = all && before.symmetryAxes.contains(index);
     recordUndo();
@@ -483,6 +633,8 @@ QString CadViewport::toggleSymmetryAxis() {
         if (!sketch.isConstructionSegment(index)) sketch.constructionSegments.append(index);
     }
     std::sort(sketch.constructionSegments.begin(), sketch.constructionSegments.end());
+    if (sketch.constructionSegments != before.constructionSegments)
+        remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     sketchEdited();
     return {};
 }
@@ -555,6 +707,11 @@ void CadViewport::selectSketchReference(int kind, int index) {
     const int segment = created.first().index;
     if (work.segments.size() != before) {
         sketches_[activeSketch_] = work;
+    }
+    if (drawingTool_ == DrawingTool::Dimension) {
+        selectedConstraints_.clear();
+        dimensionToolClick(cursorSketchPoint_, {0, segment, -1});
+        return;
     }
     const SketchElementSelection selected{0, segment};
     const auto existing = sketchSelections_.indexOf(selected);
@@ -664,10 +821,15 @@ QString CadViewport::appendReferenceAt(const QPoint &position, SketchObject &wor
 QString CadViewport::convertReferenceAt(const QPoint &position) {
     if(documentReadOnly_)return QStringLiteral("Documento in sola lettura: eseguire il check-out.");
     if (!activeSketchObject()) return QStringLiteral("Entra in modalita' schizzo.");
-    SketchObject work=sketches_.at(activeSketch_);
-    const QString error=appendReferenceAt(position,work,referencesConstruction_);
-    if(!error.isEmpty()) return error;
-    recordUndo();sketches_[activeSketch_]=work;sketchEdited();return {};
+    const SketchObject before = sketches_.at(activeSketch_);
+    SketchObject work = before;
+    const QString error = appendReferenceAt(position, work, referencesConstruction_);
+    if (!error.isEmpty()) return error;
+    recordUndo();
+    sketches_[activeSketch_] = std::move(work);
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
+    sketchEdited();
+    return {};
 }
 
 bool CadViewport::selectOffsetReferenceAt(const QPoint &position) {
@@ -693,8 +855,8 @@ QString CadViewport::addSectionReferences(int *added ) {
     if(documentReadOnly_)return QStringLiteral("Documento in sola lettura: eseguire il check-out.");
     ScopedWork progressWork(workCallback_, QStringLiteral("Calcolo delle sezioni sul piano di schizzo..."));
     if (!activeSketchObject()) return QStringLiteral("Entra in modalita' schizzo.");
-    const int entitiesBefore = sketches_.at(activeSketch_).segments.size() + sketches_.at(activeSketch_).curves.size();
-    SketchObject work = sketches_.at(activeSketch_);
+    const SketchObject before = sketches_.at(activeSketch_);
+    SketchObject work = before;
     int cut = 0;
     QString last;
     QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -715,9 +877,10 @@ QString CadViewport::addSectionReferences(int *added ) {
     }
     QApplication::restoreOverrideCursor();
     if (cut == 0) return last.isEmpty() ? QStringLiteral("Nessun solido o superficie visibile.") : last;
-    if (added) *added = work.segments.size() + work.curves.size() - entitiesBefore;
+    if (added) *added = work.segments.size() + work.curves.size() - before.segments.size() - before.curves.size();
     recordUndo();
-    sketches_[activeSketch_] = work;
+    sketches_[activeSketch_] = std::move(work);
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     sketchEdited();
     return {};
 }
@@ -1003,8 +1166,10 @@ QString CadViewport::addSurfacePierce(const ConstraintRef &point, GeometryRef so
         showSketchSolveFailure(work, solved, {}, &constraint);
         return solved.error;
     }
+    const SketchObject before = *active;
     recordUndo();
-    sketches_[activeSketch_]=std::move(work);
+    sketches_[activeSketch_] = std::move(work);
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     selectedConstraints_={int(sketches_.at(activeSketch_).geometricConstraints.size()-1)};
     sketchEdited();
     return {};
@@ -1072,6 +1237,7 @@ QString CadViewport::solveNewSketchConstraint(SketchConstraint constraint) {
     if (!solveActive({}, before, &failure, int(sketch.geometricConstraints.size()) - 1))
         return failure.isEmpty() ? QStringLiteral("Il vincolo e' in conflitto con lo schizzo.") : failure;
     if (scaled) keepScaledSketchVisible(sketch);
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     history_.record(snapshot);
     return {};
 }
@@ -1134,6 +1300,7 @@ QString CadViewport::setConstraintValue(int index, double value, std::optional<C
     constraint.value = value;
     QString failure;
     if (!solveActive({}, before, &failure, index)) return failure;
+    remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     history_.record(snapshot);
     sketchEdited();
     selectionChanged();
@@ -1266,14 +1433,13 @@ void CadViewport::editConstraintValue(int index) {
     // Valore (a espressioni); per le quote dall'asse un tasto passa da raggio a diametro e viceversa.
     const bool axial = constraint.type == ConstraintType::AxisRadius || constraint.type == ConstraintType::AxisDiameter;
     ConstraintType type = constraint.type;
-    QDialog dialog(this);
+    FunctionDialogPanel dialog(this);
     dialog.setWindowTitle(ForgeCad::constraintName(type));
-    auto *form = new QFormLayout(&dialog);
-    auto *description = new QLabel(ForgeCad::describeConstraint(*active, constraint), &dialog);
-    form->addRow(description);
-    auto *valueBox = new ForgeCad::ExpressionSpinBox(&dialog);
+    auto *form = dialog.createCompactForm();
+    form->addRow(wrappedNote(ForgeCad::describeConstraint(*active, constraint), &dialog));
+    auto *valueBox = new DimensionValueSpinBox(&dialog);
     valueBox->setDecimals(6);
-    valueBox->setRange(type == ConstraintType::Angle ? -360.0 : 1e-9, 1e6);
+    valueBox->setRange(type == ConstraintType::Angle ? -360.0 : minimumCircularDimension(type) ? 0.0 : 1e-9, 1e6);
     if (type == ConstraintType::Angle) valueBox->setSuffix(QStringLiteral(" °"));
     valueBox->setValue(type == ConstraintType::Angle ? std::fabs(constraint.value) : constraint.value);
     form->addRow(QStringLiteral("Valore:"), valueBox);
@@ -1744,8 +1910,7 @@ void CadViewport::applyEditTool(const QPointF &point) {
     recordUndo();
     for (CurveObject &curve : edited.curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
     sketches_[activeSketch_] = edited;
-    if (!result.segmentMap.isEmpty() || !result.curveMap.isEmpty() || result.pointMap.source.kind >= 0)
-        remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap, result.pointMap, &before);
+    remapSketchReferences(activeSketch_, result.segmentMap, result.curveMap, result.pointMap, &before);
     sketchSelections_.clear();
     selectedPoints_.clear();
     selectedConstraints_.clear();
@@ -1785,15 +1950,15 @@ void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &seg
         const auto &map = ref.element.kind == 0 ? segmentMap : curveMap;
         if (!map.isEmpty()) ref.element.element = map.value(ref.element.element, -1);
     };
-    // Aggiungere entità non rinumera gli elementi esistenti, ma può cambiare
-    // l'ordine o la continuità del percorso scelto come schizzo intero.
-    const bool wholePathsOnly = before && segmentMap.isEmpty() && curveMap.isEmpty() && points.source.kind < 0;
+    // L'ordine o la continuità del percorso intero possono cambiare anche
+    // quando gli indici delle entità di schizzo restano validi.
+    const bool bridgesOnly = before && segmentMap.isEmpty() && curveMap.isEmpty() && points.source.kind < 0;
     std::optional<ForgeCad::SpatialBridgeSketchPath> previousPath, updatedPath;
-    if (!wholePathsOnly)
+    if (!bridgesOnly)
         for (auto &sketch : sketches_)
             ForgeCad::visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, auto, int) { remap(ref); });
     for (qsizetype i = 0; i < extrusions_.size(); ++i) {
-        if (wholePathsOnly && extrusions_.at(i).feature != BodyFeature::SpatialSketch) continue;
+        if (bridgesOnly && extrusions_.at(i).feature != BodyFeature::SpatialSketch) continue;
         auto &body = extrusions_[i];
         const auto remapBodyRef = [&](GeometryRef &ref, ForgeCad::GeometryRefFamily family, int slot) {
             if (family == ForgeCad::GeometryRefFamily::SpatialBridgeSources && ForgeCad::isSketchRef(ref)
@@ -1813,9 +1978,9 @@ void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &seg
                     return;
                 }
             }
-            if (!wholePathsOnly) remap(ref);
+            if (!bridgesOnly) remap(ref);
         };
-        if (wholePathsOnly) {
+        if (bridgesOnly) {
             ForgeCad::visitGeometryRefs(body, ForgeCad::GeometryRefFamily::SpatialBridgeSources, remapBodyRef);
             continue;
         }
@@ -2382,6 +2547,25 @@ QString CadViewport::editEllipseDimension(int index) {
     sketch.curves[index] = changed;
     QString failure;
     if (!solveActive(curveTargets(sketch, index), beforeEdit, &failure)) return failure;
+    ForgeCad::SketchPointRemap map;
+    const auto firstIsMajor = [](const CurveObject &ellipse) {
+        const auto &p = ellipse.controlPoints;
+        const QPointF a = p[1] - p[0], b = p[2] - p[0];
+        using namespace ForgeCad::Kernel;
+        return norm(Vec2(a.x(), a.y())) >= norm(Vec2(b.x(), b.y()));
+    };
+    if (firstIsMajor(curve) != firstIsMajor(sketch.curves.at(index))) {
+        // La parametrizzazione analitica inizia sul semiasse maggiore.
+        // Conservare la fase rispetto agli assi scelti nello schizzo.
+        const double turn = ForgeCad::Kernel::kTwoPi;
+        const double start = firstIsMajor(curve) ? .25 * turn : .75 * turn;
+        map.source = {1, index};
+        for (int i = 0; i < curve.controlPoints.size(); ++i) map.points.append({1, index, i});
+        map.pathEdited = map.sourcePeriodic = true;
+        map.sourceKnots = {0., turn};
+        map.path.append({map.source, {start, start + turn}, {}, false});
+    }
+    remapSketchReferences(activeSketch_, {}, {}, map, &beforeEdit);
     history_.record(snapshot);
     sketchEdited();
     return {};
@@ -2473,6 +2657,7 @@ QString CadViewport::editCurveDimension(int index) {
     syncCurveDimensions(sketch, index);
     QString failure;
     if (!solveActive(curveTargets(sketch, index), beforeEdit, &failure)) return failure;
+    remapSketchReferences(activeSketch_, {}, {}, {}, &beforeEdit);
     history_.record(snapshot);
     sketchEdited();
     return {};
@@ -2537,7 +2722,13 @@ bool CadViewport::solveActiveDrag(const QVector<ForgeCad::PointTarget> &targets,
         return false;
     };
     if(changed()){
-        if(!dragRecorded_){history_.record(dragSnapshot_);dragRecorded_=true;}
+        if (!dragRecorded_) {
+            history_.record(dragSnapshot_);
+            // Undo ha acquisito il documento con le cache inutilizzate potate.
+            // Per il rilascio serve invece lo schizzo con gli indici vivi del gesto.
+            if (activeSketch_ < dragSnapshot_.sketches.size()) dragSnapshot_.sketches[activeSketch_] = before;
+            dragRecorded_ = true;
+        }
         if(sketchMode_)deferredSketches_.insert(activeSketch_);
     }
     sketch=std::move(work);
@@ -2643,8 +2834,13 @@ bool CadViewport::dimensionGraphic(const SketchObject &sketch, const SketchConst
         const double hw = 0.5 * textWidth + 3.0, hh = 0.5 * textHeight + 1.0;
         g.textBox = QPolygonF({center - hw * u - hh * n, center + hw * u - hh * n, center + hw * u + hh * n, center - hw * u + hh * n});
     };
-    const bool projected = c.type == ConstraintType::HorizontalDistance || c.type == ConstraintType::VerticalDistance;
-    if (c.type == ConstraintType::Offset || c.type == ConstraintType::Distance || c.type == ConstraintType::AxisRadius || c.type == ConstraintType::AxisDiameter || projected) {
+    using T = ConstraintType;
+    const bool horizontal = c.type == T::HorizontalDistance || c.type == T::MaximumHorizontalDistance
+        || c.type == T::MinimumHorizontalDistance;
+    const bool projected = horizontal || c.type == T::VerticalDistance || c.type == T::MaximumVerticalDistance
+        || c.type == T::MinimumVerticalDistance;
+    if (circularExtremumDimension(c.type) || c.type == T::Offset || c.type == T::Distance
+        || c.type == T::AxisRadius || c.type == T::AxisDiameter || projected) {
         QPointF p, q;
         if (offset) {
             if (!offset->hasPoints) return false;
@@ -2658,17 +2854,16 @@ bool CadViewport::dimensionGraphic(const SketchObject &sketch, const SketchConst
         QPointF u, n;
         double length = 0.0;
         if (projected) {
-            const bool horizontal = c.type == ConstraintType::HorizontalDistance;
             const double d = horizontal ? q.x() - p.x() : q.y() - p.y();
             length = std::fabs(d);
-            if (length <= 1e-12) return false;
             const double s = d >= 0.0 ? 1.0 : -1.0;
             u = horizontal ? QPointF(s, 0.0) : QPointF(0.0, s);
         } else {
             length = pointDistance(p, q);
-            if (length <= 1e-12) return false;
-            u = (q - p) / length;
+            u = length > 1e-12 ? (q - p) / length : QPointF(1.0, 0.0);
         }
+        const bool coincident = length <= 1e-12;
+        if (coincident && !minimumCircularDimension(c.type)) return false;
         n = QPointF(-u.y(), u.x());
         const auto along = [](const QPointF &a, const QPointF &b) { return a.x() * b.x() + a.y() * b.y(); };
         // Livello della linea di misura lungo n (dall'origine dello schizzo) e posizione del testo.
@@ -2686,7 +2881,7 @@ bool CadViewport::dimensionGraphic(const SketchObject &sketch, const SketchConst
             if (along(away, n) < 0.0) level = std::min(lp, lq) - 30.0 * px;
         } else {
             level = along(c.placement, n);
-            slide = along(c.placement - p, u) / length;
+            if (!coincident) slide = along(c.placement - p, u) / length;
         }
         const QPointF p2 = p + (level - lp) * n, q2 = q + (level - lq) * n;
         // Linee di riferimento: dal punto (con un piccolo stacco) a poco oltre la linea di misura.
@@ -2697,7 +2892,18 @@ bool CadViewport::dimensionGraphic(const SketchObject &sketch, const SketchConst
             g.lines.lineTo(screen(to + side * 6.0 * px * n));
         };
         extensionLine(p, p2, level - lp);
-        extensionLine(q, q2, level - lq);
+        if (!coincident || pointDistance(p, q) > 1e-12) extensionLine(q, q2, level - lq);
+        if (coincident) {
+            // Le frecce convergono sullo stesso punto. Il testo resta trascinabile.
+            const QPointF tip = screen(p2), direction = screen(p2 + px * u) - tip;
+            const QPointF out = direction / std::max(pointLength(direction), 1e-9);
+            g.lines.moveTo(tip - 16.0 * out);
+            g.lines.lineTo(tip + 16.0 * out);
+            g.arrows << arrowHead(tip, tip - out) << arrowHead(tip, tip + out);
+            const QPointF text = c.placed ? screen(c.placement) : tip;
+            finishText(text + QPointF(0.0, -0.5 * textHeight - 2.0), 0.0);
+            return true;
+        }
         const QPointF sp = screen(p2), sq = screen(q2);
         const QPointF textAlong = p2 + slide * (q2 - p2);
         const double screenLength = pointDistance(sp, sq);
@@ -2794,8 +3000,16 @@ bool CadViewport::dimensionGraphic(const SketchObject &sketch, const SketchConst
             g.lines.lineTo(screen(vertex + (radius - 6.0 * px) * u));
         }
     };
-    if (c.first.kind != 2) extension(p0, p1, a1);
-    if (c.second.kind != 2) extension(q0, q1, a1 + sweep);
+    if ((c.first.kind == 1 && isHandlePoint(c.first.point)) || (c.second.kind == 1 && isHandlePoint(c.second.point))) {
+        for (double angle : {a1, a1 + sweep}) {
+            const QPointF direction(std::cos(angle), std::sin(angle));
+            g.lines.moveTo(screen(vertex + 3.0 * px * direction));
+            g.lines.lineTo(screen(vertex + (radius + 6.0 * px) * direction));
+        }
+    } else {
+        if (c.first.kind != 2) extension(p0, p1, a1);
+        if (c.second.kind != 2) extension(q0, q1, a1 + sweep);
+    }
     const double middle = a1 + 0.5 * sweep;
     const QPointF mid = screen(vertex + radius * QPointF(std::cos(middle), std::sin(middle)));
     const QPointF outward = mid - screen(vertex);
@@ -3145,6 +3359,8 @@ void CadViewport::commitFreeCurveEdit(int curveIndex, const CurveObject &working
             points.handles[2*old+1] = {1,curveIndex,handlePoint(now,1)};
         }
     }
+    if (points.pathEdited && before.curves.at(curveIndex).tool == DrawingTool::Spline && validated.tool == DrawingTool::Spline)
+        points.destinationSplineSpans = int(origins.size()) - 1;
     const auto remap = [&](ConstraintRef &ref) {
         if (!points.appliesTo(ref)) return true;
         ref = points.destination(ref.point);
@@ -3182,7 +3398,7 @@ const QVector<ForgeCad::OverlayVertex> &CadViewport::sketchCurveComb(int index, 
     return sketchCombCache_.lines(index, curve, sketchCombScale_);
 }
 
-void CadViewport::editFreeCurve(int curveIndex, int initialPoint ) {
+void CadViewport::editFreeCurve(int curveIndex, int initialPoint, ForgeCad::SplineShapeOptions shape) {
     if (activeSketchObject() && isLinkedSketchEntity(*activeSketchObject(), 1, curveIndex)) {
         showStatus(QStringLiteral("Modifica la curva nella geometria sorgente del riferimento associativo.")); return;
     }
@@ -3245,6 +3461,9 @@ void CadViewport::editFreeCurve(int curveIndex, int initialPoint ) {
     auto *relaxed = new QCheckBox(QStringLiteral("Rilassa la curva"), &dialog);
     auto *limited = new QCheckBox(QStringLiteral("Limita le oscillazioni"), &dialog);
     if (work.tool == DrawingTool::Spline) {
+        uniform->setChecked(shape.uniform);
+        relaxed->setChecked(shape.relaxed);
+        limited->setChecked(shape.limitOvershoot);
         form->addRow(uniform); form->addRow(relaxed); form->addRow(limited);
         auto *note = new QLabel(QStringLiteral("Le spunte ricalcolano tutte le maniglie alla conferma, mantenendo i punti di passaggio. "
             "Rilassamento e limitazione mantengono la tangenza, ma non la continuita' C2. "
@@ -3256,6 +3475,7 @@ void CadViewport::editFreeCurve(int curveIndex, int initialPoint ) {
         };
         for (QCheckBox *box : {uniform, relaxed, limited})
             QObject::connect(box, &QCheckBox::toggled, &dialog, enableManual);
+        enableManual();
     } else {
         uniform->hide(); relaxed->hide(); limited->hide();
     }
@@ -3664,6 +3884,23 @@ namespace {
 QVector3D bridgeDisplayPoint(const ForgeCad::Kernel::Vec3 &p) {
     return QVector3D(float(p.x()), float(p.y()), float(p.z()));
 }
+
+// Mantiene visibile ciascuna campata anche quando occupa una frazione
+// minima del dominio ma copre una distanza rilevante nel modello.
+std::vector<double> bridgeDisplayFractions(const ForgeCad::Kernel::PathSegment &piece, int divisions) {
+    std::vector<double> fractions{0.};
+    const auto cuts = piece.curve->breakpoints(piece.range);
+    for (std::size_t k = 1; k < cuts.size(); ++k) {
+        const double first = fractions.back();
+        const double last = cuts[k] == piece.range.hi ? 1. : (cuts[k] - piece.range.lo) / piece.range.length();
+        if (!(last > first)) continue;
+        const int steps = std::max(4, int(std::ceil((last - first) * divisions)));
+        for (int j = 1; j < steps; ++j)
+            fractions.push_back(std::fma(double(j) / steps, last - first, first));
+        fractions.push_back(last);
+    }
+    return fractions;
+}
 }
 
 void CadViewport::setSpatialBridgeSources(const ForgeCad::SpatialBridgeSources *sources, bool vertexAtEnd,
@@ -3696,11 +3933,10 @@ QVector<QVector3D> CadViewport::spatialBridgeReferenceTrace(const SpatialBridgeE
         || end.piece < 0 || std::size_t(end.piece) >= path.size()) return {};
     const auto &piece = path[end.piece];
     QVector<QVector3D> points;
-    constexpr int segments = 64;
-    points.reserve(segments + 1);
-    for (int i = 0; i <= segments; ++i) {
-        const double t = i == segments ? piece.range.hi
-            : std::fma(double(i) / segments, piece.range.length(), piece.range.lo);
+    const auto fractions = bridgeDisplayFractions(piece, 64);
+    points.reserve(qsizetype(fractions.size()));
+    for (double fraction : fractions) {
+        const double t = fraction == 1. ? piece.range.hi : std::fma(fraction, piece.range.length(), piece.range.lo);
         points.append(bridgeDisplayPoint(piece.curve->point(t)));
     }
     return points;
@@ -3716,35 +3952,52 @@ void CadViewport::setSpatialBridgeReferences(const SpatialBridge *bridge, int ow
 
 double CadViewport::spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &piece,
                                                 QPointF cursor, double &distance, bool snap) const {
-    constexpr int divisions = 32;
-    const auto distanceAt = [&](double fraction) {
+    const auto projected = [&](double fraction) {
         const double t = fraction == 1. ? piece.range.hi : std::fma(fraction, piece.range.length(), piece.range.lo);
-        return QLineF(projectWorldPoint(bridgeDisplayPoint(piece.curve->point(t))), cursor).length();
+        return projectWorldPoint(bridgeDisplayPoint(piece.curve->point(t)));
     };
+    const auto distanceAt = [&](double f) { return QLineF(projected(f), cursor).length(); };
+    const auto fractions = bridgeDisplayFractions(piece, 32);
+    QPointF previous = projected(0.);
+    const double atStart = QLineF(previous, cursor).length();
     double position = 0.;
-    distance = distanceAt(0.);
-    const double atEnd = distanceAt(1.);
-    if (atEnd < distance) { position = 1.; distance = atEnd; }
-    const double nodeDistance = distance;
-    const double nodePosition = position;
-    for (int i = 1; i < divisions; ++i) {
-        const double fraction = double(i) / divisions;
-        const double d = distanceAt(fraction);
-        if (d < distance) { distance = d; position = fraction; }
+    distance = atStart;
+    struct Candidate {
+        double distance = std::numeric_limits<double>::infinity();
+        std::size_t index = 0;
+    };
+    // Nei pressi di un incrocio la corda più vicina può appartenere a un
+    // altro ramo. Raffinare al massimo tre intervalli limita il costo per hover.
+    std::array<Candidate, 3> candidates{};
+    for (std::size_t i = 1; i < fractions.size(); ++i) {
+        const QPointF next = projected(fractions[i]);
+        const double d = QLineF(next, cursor).length();
+        if (d < distance) { distance = d; position = fractions[i]; }
+        const double segmentDistance = distanceToSegment(cursor, previous, next);
+        if (segmentDistance < candidates.back().distance) {
+            candidates.back() = {segmentDistance, i};
+            for (std::size_t j = candidates.size() - 1; j > 0 && candidates[j].distance < candidates[j - 1].distance; --j)
+                std::swap(candidates[j], candidates[j - 1]);
+        }
+        previous = next;
     }
-    double lo = std::max(0., position - 1. / divisions);
-    double hi = std::min(1., position + 1. / divisions);
-    for (int i = 0; i < 18; ++i) {
-        const double a = lo + (hi - lo) / 3., b = hi - (hi - lo) / 3.;
-        if (distanceAt(a) < distanceAt(b)) hi = b;
-        else lo = a;
+    const double atEnd = QLineF(previous, cursor).length();
+    const double nodeDistance = std::min(atStart, atEnd);
+    for (const auto &candidate : candidates) {
+        if (!candidate.index || distance < 1e-4) break;
+        double lo = fractions[candidate.index - 1], hi = fractions[candidate.index];
+        for (int i = 0; i < 18; ++i) {
+            const double a = lo + (hi - lo) / 3., b = hi - (hi - lo) / 3.;
+            if (distanceAt(a) < distanceAt(b)) hi = b;
+            else lo = a;
+        }
+        const double interior = (lo + hi) / 2.;
+        const double d = distanceAt(interior);
+        if (d < distance) { distance = d; position = interior; }
     }
-    const double interior = (lo + hi) / 2.;
-    const double d = distanceAt(interior);
-    if (d < distance) { distance = d; position = interior; }
     if (snap && nodeDistance < 7. && nodeDistance <= distance + 4.) {
         distance = nodeDistance;
-        return nodePosition;
+        return atEnd < atStart || (atEnd == atStart && position > .5) ? 1. : 0.;
     }
     return position;
 }
@@ -3771,12 +4024,13 @@ bool CadViewport::pickLocalSpatialBridge(const QPoint &position, GeometryRef &re
             }
         } else if (it->curve) {
             double d;
-            spatialBridgeParameter({it->curve, it->curve->domain()}, position, d, false);
-            if (d <= best && spatialBridgeVertex_) {
+            if (spatialBridgeVertex_) {
                 GeometryRef candidate;
                 candidate.index = it.key();
                 SpatialBridgeEnd end;
-                if (!spatialBridgeEndFromPickAt(candidate, refPickOwner_, false, position, end, nullptr)) continue;
+                if (!spatialBridgeEndFromPickAt(candidate, refPickOwner_, false, position, end, nullptr, &d)) continue;
+            } else {
+                spatialBridgeParameter({it->curve, it->curve->domain()}, position, d, false);
             }
             offer(d, it.key(), -1);
         }
@@ -3790,7 +4044,7 @@ bool CadViewport::spatialBridgeEndFromPick(const GeometryRef &ref, int owner, bo
 }
 
 bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, bool snap, QPointF cursor,
-                                             SpatialBridgeEnd &end, QString *error) const {
+                                             SpatialBridgeEnd &end, QString *error, double *pickDistance) const {
     using namespace ForgeCad;
     if (ref.kind < 0) {
         if (!spatialBridgeSources_.contains(ref.index)) return false;
@@ -3807,13 +4061,13 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
     end.tangent = spatialBridgeUsesCurve(end);
     end.curvature = false;
     end.reverse = false;
-    if (!end.tangent) return validSpatialBridgeEnd(end);
+    if (!end.tangent) return !spatialBridgeVertex_ && validSpatialBridgeEnd(end);
     std::vector<Kernel::PathSegment> path;
     if (!spatialBridgePath(end, owner, sketches_, extrusions_, spatialBridgeSources_, path, error)) return false;
     // A B-rep vertex is incident only to edges of the same body that actually
     // use it. Coincident vertices of unrelated edges must not steal the pick.
     const auto &anchor = spatialBridgeVertex_;
-    int topologicalEnd = -1;
+    bool topologicalStart = false, topologicalFinish = false;
     if (anchor && anchor->source.kind == 3) {
         if (ref.kind != 4 || anchor->source.index != ref.index || ref.index < 0 || ref.index >= extrusions_.size()
             || !anchor->bodyVertex.valid()) return false;
@@ -3821,9 +4075,9 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
         if (!body) return false;
         const auto edge = resolveEdgeReference(*body, ref.point, std::numeric_limits<double>::max());
         if (!edge.valid()) return false;
-        if (body->edgeStart(edge) == anchor->bodyVertex) topologicalEnd = 0;
-        else if (body->edgeEnd(edge) == anchor->bodyVertex) topologicalEnd = 1;
-        else return false;
+        topologicalStart = body->edgeStart(edge) == anchor->bodyVertex;
+        topologicalFinish = body->edgeEnd(edge) == anchor->bodyVertex;
+        if (!topologicalStart && !topologicalFinish) return false;
     }
 
     double best = std::numeric_limits<double>::infinity();
@@ -3831,25 +4085,29 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
         const auto &piece = path[i];
         const auto start = piece.curve->point(piece.range.lo);
         const auto finish = piece.curve->point(piece.range.hi);
-        int fixedEnd = topologicalEnd;
-        if (anchor && fixedEnd < 0) {
-            const double a = Kernel::distance(start, anchor->point), b = Kernel::distance(finish, anchor->point);
-            if (std::min(a, b) > Kernel::booleanConnectionTolerance()) continue;
-            fixedEnd = a <= b ? 0 : 1;
+        bool atStart = topologicalStart, atFinish = topologicalFinish;
+        if (anchor && anchor->source.kind != 3) {
+            const double tolerance = Kernel::booleanConnectionTolerance();
+            atStart = Kernel::distance(start, anchor->point) <= tolerance;
+            atFinish = Kernel::distance(finish, anchor->point) <= tolerance;
+            if (!atStart && !atFinish) continue;
         }
         double d;
         double fraction = spatialBridgeParameter(piece, cursor, d, snap && !spatialBridgeVertexAtEnd_ && !anchor);
         if (d >= best) continue;
-        if (fixedEnd >= 0) fraction = fixedEnd;
+        // La stessa cucitura ha due lati parametrizzati. Il tratto sotto
+        // il cursore indica quale dei due usare per la derivata unilaterale.
+        if (anchor) fraction = atFinish && (!atStart || fraction > .5) ? 1. : 0.;
         else if (spatialBridgeVertexAtEnd_) {
             const double a = QLineF(projectWorldPoint(bridgeDisplayPoint(start)), cursor).length();
             const double b = QLineF(projectWorldPoint(bridgeDisplayPoint(finish)), cursor).length();
-            fraction = a <= b ? 0. : 1.;
+            fraction = b < a || (b == a && fraction > .5) ? 1. : 0.;
         }
         best = d;
         end.piece = i;
         end.position = fraction;
     }
+    if (pickDistance) *pickDistance = best;
     if (!std::isfinite(best) && error)
         *error = QStringLiteral("Scegli un bordo che termina sul vertice selezionato.");
     return std::isfinite(best);

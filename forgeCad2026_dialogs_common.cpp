@@ -375,7 +375,7 @@ void FunctionDialogPanel::setHeaderVisible(bool visible) {
     headerVisible_ = visible;
     setContentsMargins(0, visible ? kHeaderHeight : 0, 0, 0);
     if (headerClose_) headerClose_->setVisible(visible);
-    if (headerDock_) headerDock_->setVisible(visible && embedded_);
+    if (headerDock_) headerDock_->setVisible(visible && embedded_ && !compact_);
     update();
 }
 
@@ -420,6 +420,29 @@ QFormLayout *FunctionDialogPanel::createScrollableForm() {
     return form_;
 }
 
+QFormLayout *FunctionDialogPanel::createCompactForm() {
+    if (form_) return form_;
+    compact_ = true;
+    dockSide_ = 0;
+    fullHeight_ = false;
+    headerDock_->hide();
+    resizeGrip_->hide();
+    setMinimumSize(0, 0);
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 8, 12, 10);
+    root->setSizeConstraint(QLayout::SetNoConstraint);
+    form_ = new QFormLayout;
+    form_->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form_->setFormAlignment(Qt::AlignTop);
+    form_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form_->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form_->setHorizontalSpacing(8);
+    form_->setVerticalSpacing(6);
+    root->addLayout(form_);
+    return form_;
+}
+
 QColor FunctionDialogPanel::panelColor() const { return panelColor_; }
 
 int FunctionDialogPanel::panelOpacity() const { return opacity_; }
@@ -461,19 +484,21 @@ QToolButton *FunctionDialogPanel::createDockButton(QWidget *parent) {
 }
 
 void FunctionDialogPanel::restoreDockPreferences() {
+    if (compact_) return;
     QSettings settings;
     dockSide_ = qBound(0, settings.value(dockSettingsKey_ + QStringLiteral("DockSide"), 0).toInt(), 2);
     fullHeight_ = settings.value(dockSettingsKey_ + QStringLiteral("FullHeight"), false).toBool();
 }
 
 void FunctionDialogPanel::setDockSide(int side) {
+    if (compact_) return;
     dockSide_ = qBound(0, side, 2);
     QSettings().setValue(dockSettingsKey_ + QStringLiteral("DockSide"), dockSide_);
     applyDockLayout();
 }
 
 void FunctionDialogPanel::setFullHeight(bool enabled) {
-    if (fullHeight_ == enabled) return;
+    if (compact_ || fullHeight_ == enabled) return;
     if (enabled && !preferredPanelSize_.isValid()) preferredPanelSize_ = size();
     fullHeight_ = enabled;
     QSettings().setValue(dockSettingsKey_ + QStringLiteral("FullHeight"), enabled);
@@ -556,8 +581,10 @@ void FunctionDialogPanel::updateEmbeddedMove(const QPoint &globalPosition) {
 void FunctionDialogPanel::endEmbeddedMove() {
     dragging_ = false;
     if (!movedPanel_ || !parentWidget()) return;
-    const int gap = parentWidget()->width()-x()-width();
-    setDockSide(x() <= 24 ? 1 : gap <= 24 ? 2 : 0);
+    if (!compact_) {
+        const int gap = parentWidget()->width()-x()-width();
+        setDockSide(x() <= 24 ? 1 : gap <= 24 ? 2 : 0);
+    }
     movedPanel_ = false;
 }
 
@@ -625,6 +652,12 @@ void FunctionDialogPanel::wheelEvent(QWheelEvent *event) { event->accept(); }
 
 void FunctionDialogPanel::contextMenuEvent(QContextMenuEvent *event) { event->accept(); }
 
+bool FunctionDialogPanel::event(QEvent *event) {
+    const bool handled = QDialog::event(event);
+    if (compact_ && isVisible() && event->type() == QEvent::LayoutRequest) fitCompactPanel();
+    return handled;
+}
+
 void FunctionDialogPanel::showEvent(QShowEvent *event) {
     QDialog::showEvent(event);
     updatePalette();
@@ -648,7 +681,7 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
         form_->getWidgetPosition(buttons, &row, &role);
         if (auto *ok = buttons->button(QDialogButtonBox::Ok)) ok->setText(QStringLiteral("Conferma"));
         if (auto *cancel = buttons->button(QDialogButtonBox::Cancel)) cancel->setText(QStringLiteral("Annulla"));
-        if (row >= 0) {
+        if (row >= 0 && !compact_) {
             const auto taken = form_->takeRow(row);
             delete taken.labelItem; delete taken.fieldItem;
             auto *root = static_cast<QVBoxLayout *>(layout());
@@ -663,10 +696,14 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
             root->addWidget(buttons);
         }
     }
-    movePreviewMessageToFooter(*this, form_);
-    restoreDockPreferences();
-    initializePanelSize();
-    if (exclusive_ && viewport_) {
+    if (compact_) {
+        fitCompactPanel();
+    } else {
+        movePreviewMessageToFooter(*this, form_);
+        restoreDockPreferences();
+        initializePanelSize();
+    }
+    if (exclusive_ && viewport_ && !compact_) {
         for (auto *dialog : viewport_->findChildren<QDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
             if (dialog->isVisible() && dynamic_cast<FloatingPanel *>(dialog)) {
                 floatingPanel_ = static_cast<FloatingPanel *>(dialog);
@@ -675,7 +712,23 @@ void FunctionDialogPanel::showEvent(QShowEvent *event) {
             }
         }
     }
-    if (embedded_ && !placed_) placeAtLeft();
+    if (embedded_ && !placed_) {
+        if (compact_) {
+            const QRect available = availableViewportRect();
+            const QPoint cursor = parentWidget()->mapFromGlobal(QCursor::pos());
+            const QPoint anchor(qBound(available.left(), cursor.x(), available.right()),
+                                qBound(available.top(), cursor.y(), available.bottom()));
+            constexpr int gap = 12;
+            const int x = anchor.x() + gap + width() - 1 <= available.right()
+                ? anchor.x() + gap : anchor.x() - gap - width();
+            const int y = anchor.y() + gap + height() - 1 <= available.bottom()
+                ? anchor.y() + gap : anchor.y() - gap - height();
+            move(x, y);
+            placed_ = true;
+        } else {
+            placeAtLeft();
+        }
+    }
     applyDockLayout();
     raise();
     syncGpuGlass();
@@ -698,7 +751,10 @@ void FunctionDialogPanel::hideEvent(QHideEvent *event) {
 
 void FunctionDialogPanel::changeEvent(QEvent *event) {
     QDialog::changeEvent(event);
-    if (event->type() == QEvent::WindowTitleChange) update(0, 0, width(), kHeaderHeight);
+    if (event->type() == QEvent::WindowTitleChange) {
+        if (compact_ && isVisible()) fitCompactPanel();
+        update(0, 0, width(), kHeaderHeight);
+    }
     if (event->type()==QEvent::PaletteChange || event->type()==QEvent::ApplicationPaletteChange || event->type()==QEvent::StyleChange) {
         // La palette locale serve al contrasto sul vetro. Il colore del pannello
         // viene invece dalla finestra, senza riusare la copia del tema precedente.
@@ -821,8 +877,9 @@ bool FunctionDialogPanel::eventFilter(QObject *watched, QEvent *event) {
     }
     const bool insetChanged = event->type() == QEvent::DynamicPropertyChange
         && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName() == "functionPanelTopInset";
-    if (embedded_ && watched == parentWidget() && panelSizeInitialized_
+    if (embedded_ && watched == parentWidget() && (panelSizeInitialized_ || (compact_ && placed_))
         && (event->type() == QEvent::Resize || insetChanged)) {
+        if (compact_) fitCompactPanel();
         if (restorePreferredSize_ && preferredPanelSize_.isValid() && !resizing_)
             resize(preferredPanelSize_.boundedTo(maximumPanelSize()));
         keepInsideViewport();
@@ -954,6 +1011,21 @@ QSize FunctionDialogPanel::maximumPanelSize() const {
     QScreen *screen = QGuiApplication::screenAt(mapToGlobal(rect().center()));
     if (!screen) screen = QGuiApplication::primaryScreen();
     return screen ? screen->availableGeometry().size() - QSize(32, 32) : QSize(1600, 1000);
+}
+
+void FunctionDialogPanel::fitCompactPanel() {
+    QLayout *content = layout();
+    if (!content) return;
+    content->activate();
+    const QSize available = maximumPanelSize();
+    const QSize hint = content->totalSizeHint();
+    QFont heading = font();
+    heading.setPixelSize(15);
+    heading.setWeight(QFont::DemiBold);
+    const int titleWidth = QFontMetrics(heading).horizontalAdvance(windowTitle()) + headerClose_->width() + 28;
+    const int width = qMin(available.width(), qMax(hint.width(), titleWidth));
+    const int height = content->hasHeightForWidth() ? content->totalHeightForWidth(width) : hint.height();
+    resize(width, qMin(available.height(), height));
 }
 
 void FunctionDialogPanel::initializePanelSize() {
@@ -1233,7 +1305,20 @@ void FeatureOperationDiagram::paintEvent(QPaintEvent *) {
 namespace {
 void connectFunctionApply(QDialog &dialog, QFormLayout *form, QDialogButtonBox *buttons,
                           const std::function<QString()> &apply, bool hideWhileApplying, CadViewport *viewport = nullptr) {
-    auto *errorLabel = new FunctionMessage(&dialog);
+    QWidget *errorLabel = nullptr;
+    std::function<void(const QString &)> displayError;
+    const auto *panel = dynamic_cast<FunctionDialogPanel *>(&dialog);
+    if (panel && panel->isCompact()) {
+        auto *label = new QLabel(&dialog);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        errorLabel = label;
+        displayError = [label](const QString &text) { label->setText(text); };
+    } else {
+        auto *message = new FunctionMessage(&dialog);
+        errorLabel = message;
+        displayError = [message](const QString &text) { message->setText(text); };
+    }
     errorLabel->setObjectName(QStringLiteral("functionApplyError"));
     setFunctionMessageRole(errorLabel, FunctionMessageRole::Error, true);
     errorLabel->hide();
@@ -1249,7 +1334,7 @@ void connectFunctionApply(QDialog &dialog, QFormLayout *form, QDialogButtonBox *
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject, Qt::UniqueConnection);
     const QPointer<CadViewport> target(viewport);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
-                     [&dialog, buttons, errorLabel, apply, hideWhileApplying, target] {
+                     [&dialog, buttons, errorLabel, displayError, apply, hideWhileApplying, target] {
         // Blocca conferme duplicate senza alterare lo stato di abilitazione
         // impostato dalle verifiche sui riferimenti e sui parametri.
         const QSignalBlocker applying(buttons);
@@ -1273,7 +1358,7 @@ void connectFunctionApply(QDialog &dialog, QFormLayout *form, QDialogButtonBox *
         }
         const QString visible = ForgeCad::visibleLoftError(error);
         if (target) target->showPanelBuildFailure(&dialog, visible, revision);
-        errorLabel->setText(visible + QStringLiteral("\nCorreggi i valori e riprova, oppure Annulla."));
+        displayError(visible + QStringLiteral("\nCorreggi i valori e riprova, oppure Annulla."));
         errorLabel->show();
         if (hideWhileApplying) dialog.show();
         if (!dynamic_cast<FunctionDialogPanel *>(&dialog)) dialog.adjustSize();

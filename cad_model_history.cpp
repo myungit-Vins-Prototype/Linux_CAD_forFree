@@ -3,6 +3,7 @@
 #include "cad_geometry_refs.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <QHash>
 #include <QSet>
@@ -79,20 +80,47 @@ int modelBodyTipIndex(const DocumentState &state, quint64 bodyId) {
     return -1;
 }
 
+QVector<quint64> allocateFeatureIds(const QVector<ExtrusionObject> &features, qsizetype count) {
+    QVector<quint64> ids;
+    if (count <= 0) return ids;
+    ids.reserve(count);
+    QSet<quint64> reserved;
+    quint64 candidate = 0;
+    for (const auto &feature : features) {
+        candidate = std::max(candidate, feature.featureId);
+        reserved.insert(feature.featureId);
+        visitGeometryRefs(feature, [&](const GeometryRef &ref, GeometryRefFamily, int) {
+            if (isBodyRef(ref)) reserved.insert(ref.featureId);
+        });
+    }
+    while (ids.size() < count) {
+        ++candidate;
+        if (candidate && !reserved.contains(candidate)) ids.append(candidate);
+    }
+    return ids;
+}
+
 void normalizeModelHistory(QVector<ExtrusionObject> &features, QVector<ModelBody> &modelBodies) {
-    quint64 nextFeature = 1, nextBody = 1;
-    QSet<quint64> featureIds, bodyIds;
-    for (const ExtrusionObject &feature : features) {
-        if (feature.featureId) nextFeature = std::max(nextFeature, feature.featureId + 1);
+    quint64 nextBody = 1;
+    QHash<quint64, int> featureIndices;
+    QSet<quint64> bodyIds;
+    for (int index = 0; index < features.size(); ++index) {
+        const auto &feature = features.at(index);
+        if (feature.featureId && !featureIndices.contains(feature.featureId))
+            featureIndices.insert(feature.featureId, index);
         if (feature.modelBodyId) nextBody = std::max(nextBody, feature.modelBodyId + 1);
     }
     for (const ModelBody &body : modelBodies)
         if (body.id) nextBody = std::max(nextBody, body.id + 1);
 
+    const auto newIds = allocateFeatureIds(features, features.size() - featureIndices.size());
+    qsizetype assigned = 0;
     for (int index = 0; index < features.size(); ++index) {
         ExtrusionObject &feature = features[index];
-        if (!feature.featureId || featureIds.contains(feature.featureId)) feature.featureId = nextFeature++;
-        featureIds.insert(feature.featureId);
+        if (featureIndices.value(feature.featureId, -1) != index) {
+            feature.featureId = newIds.at(assigned++);
+            featureIndices.insert(feature.featureId, index);
+        }
         if (isReferenceFeature(feature)) {
             feature.modelBodyId = 0;
             continue;
@@ -111,8 +139,9 @@ void normalizeModelHistory(QVector<ExtrusionObject> &features, QVector<ModelBody
     // la cache usata dal grafo, l'ID impedisce che un riordino li leghi a una
     // feature diversa.
     const auto bindOwner = [&](GeometryRef &ref) {
-        if (isBodyRef(ref) && !ref.featureId && ref.index >= 0 && ref.index < features.size())
-            ref.featureId = features.at(ref.index).featureId;
+        if (!isBodyRef(ref)) return;
+        if (ref.featureId) ref.index = featureIndices.value(ref.featureId, -1);
+        else if (ref.index >= 0 && ref.index < features.size()) ref.featureId = features.at(ref.index).featureId;
     };
     for (ExtrusionObject &feature : features)
         visitGeometryRefs(feature, [&](GeometryRef &ref, GeometryRefFamily, int) { bindOwner(ref); });
@@ -305,9 +334,28 @@ void placeStorySketches(QVector<SketchObject> &sketches, const QVector<Extrusion
     }
 }
 
-void normalizeSketchHistory(QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features) {
+void normalizeSketchHistory(QVector<SketchObject> &sketches, QVector<ExtrusionObject> &features) {
     quint64 next = 1;
     for (const auto &s : sketches) next = std::max(next, s.storyId + 1);
+    QSet<quint64> reserved;
+    const auto allocateId = [&] {
+        if (reserved.isEmpty()) {
+            // Un riferimento orfano conserva il suo ID anche dopo la cancellazione.
+            reserved.insert(0);
+            const auto reserveSource = [&](const GeometryRef &ref, auto, int) {
+                if (isSketchRef(ref)) reserved.insert(ref.featureId);
+            };
+            for (const auto &sketch : std::as_const(sketches)) {
+                reserved.insert(sketch.storyId);
+                visitSketchGeometryRefs(sketch, reserveSource);
+            }
+            for (const auto &feature : std::as_const(features)) visitGeometryRefs(feature, reserveSource);
+        }
+        while (reserved.contains(next)) ++next;
+        const auto id = next++;
+        reserved.insert(id);
+        return id;
+    };
     QSet<quint64> seen;
     for (int s = 0; s < sketches.size(); ++s) {
         auto &sketch = sketches[s];
@@ -325,7 +373,7 @@ void normalizeSketchHistory(QVector<SketchObject> &sketches, const QVector<Extru
             sketch.support = std::move(ref);
         }
         if (sketch.storyId && !seen.contains(sketch.storyId)) { seen.insert(sketch.storyId); continue; }
-        sketch.storyId = next++;
+        sketch.storyId = allocateId();
         seen.insert(sketch.storyId);
         sketch.beforeFeatureId = 0;
         sketch.storyOrder = s;
@@ -336,16 +384,30 @@ void normalizeSketchHistory(QVector<SketchObject> &sketches, const QVector<Extru
             break;
         }
     }
+    const auto bindSketchOwner = [&](GeometryRef &ref) {
+        if (!isSketchRef(ref)) return;
+        if (ref.index >= 0 && ref.index < sketches.size()) {
+            const auto id = sketches.at(ref.index).storyId;
+            if (!ref.featureId || ref.featureId == id) {
+                ref.featureId = id;
+                return;
+            }
+        }
+        ref.index = -1;
+        if (!ref.featureId) return;
+        for (int i = 0; i < sketches.size(); ++i)
+            if (sketches.at(i).storyId == ref.featureId) { ref.index = i; break; }
+    };
+    for (int i = 0; i < features.size(); ++i)
+        if (features.at(i).feature == BodyFeature::SpatialSketch)
+            visitGeometryRefs(features[i], GeometryRefFamily::SpatialBridgeSources,
+                              [&](GeometryRef &ref, GeometryRefFamily, int) { bindSketchOwner(ref); });
     for (auto &sketch : sketches) visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, SketchGeometryRefFamily, int) {
         if (isBodyRef(ref)) {
             if (!ref.featureId && ref.index >= 0 && ref.index < features.size()) ref.featureId = features[ref.index].featureId;
             return;
         }
-        if (!isSketchRef(ref)) return;
-        if (!ref.featureId && ref.index >= 0 && ref.index < sketches.size()) ref.featureId = sketches[ref.index].storyId;
-        if (!ref.featureId) return;
-        ref.index = -1;
-        for (int i = 0; i < sketches.size(); ++i) if (sketches[i].storyId == ref.featureId) { ref.index = i; break; }
+        bindSketchOwner(ref);
     });
 }
 

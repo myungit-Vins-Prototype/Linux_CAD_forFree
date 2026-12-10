@@ -1553,11 +1553,10 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
         double best = 8.0;
         bool found = false;
         const auto considerPolyline = [&](const QVector<QVector3D> &polyline, GeometryRef candidate, bool withPoint) {
-            bool checkedIncident = false;
             for (int k = 1; k < polyline.size(); ++k) {
                 const QPointF a = projectWorldPoint(polyline.at(k - 1)), b = projectWorldPoint(polyline.at(k));
                 const double d = distanceToSegment(cursor, a, b);
-                if (d >= best) continue;
+                if (d >= (spatialBridgeVertex_ ? 8. : best)) continue;
                 if (withPoint) {
                     // Un campione della polilinea (sta sulla curva esatta): il piu' vicino al puntatore.
                     const QVector3D p = pointDistance(a, cursor) <= pointDistance(b, cursor) ? polyline.at(k - 1) : polyline.at(k);
@@ -1565,12 +1564,18 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                     candidate.point.y = p.y();
                     candidate.point.z = p.z();
                 }
-                if (spatialBridgeVertex_ && !checkedIncident) {
+                double eligibleDistance = d;
+                if (spatialBridgeVertex_) {
                     SpatialBridgeEnd end;
-                    if (!spatialBridgeEndFromPickAt(candidate, owner, false, cursor, end, nullptr)) return;
-                    checkedIncident = true;
+                    if (spatialBridgeEndFromPickAt(candidate, owner, false, cursor, end, nullptr, &eligibleDistance)
+                        && eligibleDistance < best) {
+                        best = eligibleDistance;
+                        ref = candidate;
+                        found = true;
+                    }
+                    return;
                 }
-                best = d;
+                best = eligibleDistance;
                 ref = candidate;
                 found = true;
             }

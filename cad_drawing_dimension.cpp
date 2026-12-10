@@ -1,5 +1,6 @@
 #include "cad_drawing_local_section.h"
 #include "cad_drawing_dimension.h"
+#include "cad_circular_dimension.h"
 #include "fk_curve_algo.h"
 #include "fk_bspline_surface.h"
 #include "fk_surface_algo.h"
@@ -245,9 +246,14 @@ DrawingResolvedAttachment resolve(const DrawingView &view,const DrawingModelSnap
         }
         out.point=ref.polar?conicPoint(primitive,ref.fraction):local(view,curve.curve->point(fractionParameter(curve,ref.fraction)));return out;
     }
+    if(drawingCircularExtremum(ref.role)){
+        need(primitive.circular,"Scegli un cerchio o arco circolare nel piano della vista.");
+        out.point=out.first;
+        return out;
+    }
     out.isPoint=true;out.isLine=false;
     if(ref.role==DrawingPointRole::Center){need(primitive.kind==DrawingPrimitive::Kind::Conic,"La curva non ha un centro geometrico.");out.point=primitive.center;}
-    else if(int(ref.role)>=int(DrawingPointRole::Quadrant0)){need(primitive.circular,"I quadranti richiedono un cerchio nel piano della vista.");const int k=int(ref.role)-int(DrawingPointRole::Quadrant0);out.point=primitive.center+out.radius*Vec2(k==0?1:k==2?-1:0,k==1?1:k==3?-1:0);}
+    else if(int(ref.role)>=int(DrawingPointRole::Quadrant0)&&int(ref.role)<=int(DrawingPointRole::Quadrant3)){need(primitive.circular,"I quadranti richiedono un cerchio nel piano della vista.");const int k=int(ref.role)-int(DrawingPointRole::Quadrant0);out.point=primitive.center+out.radius*Vec2(k==0?1:k==2?-1:0,k==1?1:k==3?-1:0);}
     else if(ref.role==DrawingPointRole::Midpoint)out.point=local(view,curve.curve->point(fractionParameter(curve,.5)));
     else if(ref.polar){need(primitive.kind==DrawingPrimitive::Kind::Conic,"L'aggancio angolare richiede una conica nel piano.");out.point=conicPoint(primitive,ref.fraction);
         const auto point=view.plane.toGlobal(Vec3(out.point.x(),out.point.y(),0));if(projectPoint(*curve.curve,point,curve.range).distance>view.tolerance)missing(QStringLiteral("Il punto angolare non appartiene piu' all'arco."));}
@@ -258,7 +264,7 @@ DrawingResolvedAttachment resolve(const DrawingView &view,const DrawingModelSnap
         if(ref.role==DrawingPointRole::Start||ref.role==DrawingPointRole::End)out.point=first?out.first:out.second;
         else out.point=local(view,curve.curve->point(fractionParameter(curve,first?ref.fraction:1-ref.fraction)));
     }
-    if(int(ref.role)>=int(DrawingPointRole::Quadrant0)){const auto p=view.plane.toGlobal(Vec3(out.point.x(),out.point.y(),0));if(projectPoint(*curve.curve,p,curve.range).distance>view.tolerance)missing(QStringLiteral("Il quadrante non appartiene piu' all'arco."));}
+    if(int(ref.role)>=int(DrawingPointRole::Quadrant0)&&int(ref.role)<=int(DrawingPointRole::Quadrant3)){const auto p=view.plane.toGlobal(Vec3(out.point.x(),out.point.y(),0));if(projectPoint(*curve.curve,p,curve.range).distance>view.tolerance)missing(QStringLiteral("Il quadrante non appartiene piu' all'arco."));}
     return out;
 }
 }
@@ -338,7 +344,7 @@ QString validateDrawingAttachments(const DrawingDimension &d,const DrawingView &
         need(d.measure==DrawingMeasure::Angle||d.angleSides==0,"Settore angolare su una quota lineare.");
         if(d.references.empty()){need(int(d.measure)<=3,"Quota senza riferimenti di aggancio.");return {};}
         need(d.references.size()<=2,"Troppi riferimenti della quota.");const DrawingAttachment *primary=nullptr;
-        for(const auto &r:d.references){need(r.clipBoundary>=0&&(r.clipBoundary<=3||(r.clipBoundary==4&&view.step)||(r.clipBoundary==5&&view.bend))&&(!r.clipBoundary||(!drawingDatum(r.role)&&r.vertexName.isEmpty()&&r.boundaryName.isEmpty()&&view.kind==DrawingViewKind::Section)),"Origine dell'aggancio di taglio non valida.");need(int(r.role)>=0&&int(r.role)<=12&&std::isfinite(r.fraction)&&r.fraction>=0&&r.fraction<=1,"Aggancio della quota non valido.");
+        for(const auto &r:d.references){need(r.clipBoundary>=0&&(r.clipBoundary<=3||(r.clipBoundary==4&&view.step)||(r.clipBoundary==5&&view.bend))&&(!r.clipBoundary||(!drawingDatum(r.role)&&r.vertexName.isEmpty()&&r.boundaryName.isEmpty()&&view.kind==DrawingViewKind::Section)),"Origine dell'aggancio di taglio non valida.");need(int(r.role)>=0&&int(r.role)<=int(DrawingPointRole::Closest)&&std::isfinite(r.fraction)&&r.fraction>=0&&r.fraction<=1,"Aggancio della quota non valido.");
             need(!r.endpointWitness||(isFinite(*r.endpointWitness)&&r.axisId.isNull()&&!r.polar
                 &&(r.curve.kind==DrawingCurveKind::ApparentExtremum
                     ||(r.curve.kind==DrawingCurveKind::Section&&(r.role==DrawingPointRole::Start||r.role==DrawingPointRole::End)
@@ -369,6 +375,16 @@ QString validateDrawingAttachments(const DrawingDimension &d,const DrawingView &
                 if(r.role==DrawingPointRole::Start||r.role==DrawingPointRole::End||(r.role==DrawingPointRole::Nearest&&!r.polar))need(!r.vertexName.isEmpty()||!r.boundaryName.isEmpty()||r.clipBoundary,"Punto privo di ancoraggio topologico.");
                 need(r.boundaryName.isEmpty()||r.curve.kind==DrawingCurveKind::Section||r.curve.kind==DrawingCurveKind::ApparentLine,"Bordo di sezione su una proiezione.");}
         }
+        const auto isExtremum=[](const auto &r){return drawingCircularExtremum(r.role);};
+        const auto extremum=std::find_if(d.references.begin(),d.references.end(),isExtremum);
+        if(extremum!=d.references.end()){
+            using M=DrawingMeasure;
+            need(std::count_if(extremum,d.references.end(),isExtremum)==1
+                &&(d.measure==M::Distance||d.measure==M::HorizontalDistance||d.measure==M::VerticalDistance),
+                "Aggancio di distanza minima o massima incompatibile con la quota.");
+            need(extremum->fraction==0&&!extremum->polar&&extremum->vertexName.isEmpty()&&extremum->boundaryName.isEmpty()
+                &&!extremum->clipBoundary&&!extremum->anchorSide,"L'aggancio di distanza minima o massima non può fissare un punto.");
+        }
         const bool hasAxis=std::any_of(d.references.begin(),d.references.end(),[](const auto &r){return !r.axisId.isNull();});
         need(primary?same(primary->curve,d.section):(hasAxis&&!d.section.featureId&&d.section.faceName.isEmpty()&&d.section.edgeName.isEmpty()&&d.section.kind==DrawingCurveKind::Section&&!d.section.requiresWitness&&norm(d.section.witness)==0),"Il riferimento principale non corrisponde agli agganci.");
         const bool single=d.measure==DrawingMeasure::ProfileRadius||d.measure==DrawingMeasure::Radius||d.measure==DrawingMeasure::Diameter||d.measure==DrawingMeasure::SectionLength;
@@ -386,6 +402,10 @@ DrawingAttachment drawingAttachment(const DrawingView &view,const DrawingCurve &
         need(curve.sourceGeometry&&curve.hasSourceRange,"Generatrice senza geometria sorgente.");
         setAnchor(view,source,curve,curve.sourceGeometry->point(role==DrawingPointRole::End?curve.sourceRange.hi:curve.sourceRange.lo),ref);
         need(!ref.vertexName.isEmpty()||!ref.boundaryName.isEmpty(),"Estremo della generatrice senza bordo topologico stabile.");return ref;
+    }
+    if(drawingCircularExtremum(role)){
+        need(primitive.circular,"Scegli un cerchio o arco circolare nel piano della vista.");
+        return ref;
     }
     if(primitive.linearProjection&&role==DrawingPointRole::Curve)return ref;
     if((role==DrawingPointRole::Curve||role==DrawingPointRole::Nearest)&&primitive.kind==DrawingPrimitive::Kind::Conic){
@@ -418,7 +438,45 @@ DrawingDimensionResult evaluateDrawingAttachments(const DrawingDimension &d,cons
         auto a=resolved(view,model,curves,d.references[0],axes);DrawingResolvedAttachment b;if(d.references.size()==2)b=resolved(view,model,curves,d.references[1],axes);
         DrawingDimensionResult out;out.status=DrawingDimensionStatus::Ready;out.geometry=DrawingDimensionResult::Geometry::Linear;
         using M=DrawingMeasure;
-        if(d.measure==M::SectionLength){need(a.curve,"La lunghezza richiede una curva.");out.value=arcLength(*a.curve->curve,a.curve->range);out.first=a.point;out.second=a.point;}
+        if(drawingCircularExtremum(d.references.front().role)||drawingCircularExtremum(d.references.back().role)){
+            const bool first=drawingCircularExtremum(d.references.front().role);
+            auto &circle=first?a:b;
+            auto &reference=first?b:a;
+            const auto &attachment=first?d.references.front():d.references.back();
+            const bool minimum=attachment.role==DrawingPointRole::Closest;
+            need(reference.isPoint||reference.isLine,"Scegli un punto, centro o retta come secondo riferimento.");
+            const Vec2 axis=d.measure==M::HorizontalDistance?Vec2(1,0):d.measure==M::VerticalDistance?Vec2(0,1):Vec2();
+            const Vec2 delta=reference.second-reference.first;
+            if(reference.isLine)need(norm(delta)>view.tolerance,"Retta di riferimento degenere.");
+            const Vec2 normal=reference.isLine?normalized(Vec2(-delta.y(),delta.x())):Vec2();
+            const Vec2 base=reference.isLine?reference.first:reference.point;
+            const Vec2 direction=reference.isLine?normal:d.measure==M::Distance?circle.center-base:axis;
+            const auto score=[&](Vec2 point){
+                const auto offset=point-base;
+                return reference.isLine?std::abs(dot(offset,normal)):d.measure==M::Distance?norm(offset):std::abs(dot(offset,axis));
+            };
+            const auto supportView=view.localSection&&attachment.curve.kind==DrawingCurveKind::Section?drawingLocalSectionPlane(view):view;
+            std::optional<double> target;
+            if(minimum&&reference.isLine)target=dot(base-circle.center,normal);
+            else if(minimum&&d.measure!=M::Distance)target=dot(base-circle.center,axis);
+            circle.point=circularDistanceExtremum(circle.center,circle.radius,circle.first,circle.second,direction,[&](Vec2 candidate){
+                const auto global=supportView.plane.toGlobal(Vec3(candidate.x(),candidate.y(),0));
+                return projectPoint(*circle.curve->curve,global,circle.curve->range).distance<=supportView.tolerance;
+            },score,minimum,target);
+            circle.isPoint=true;
+            if(reference.isLine)reference.point=circle.point-dot(circle.point-base,normal)*normal;
+            out.first=a.point;
+            out.second=b.point;
+            out.value=d.measure==M::Distance?score(circle.point):std::abs(dot(out.second-out.first,axis));
+            if(minimum){
+                out.firstDirection=reference.isLine?normal:(circle.point-circle.center)/circle.radius;
+                // Elimina il solo residuo di arrotondamento nelle intersezioni analitiche.
+                const double rounding=8*std::numeric_limits<double>::epsilon()*
+                    std::max({circle.radius,norm(circle.center),norm(base)});
+                if(out.value<=rounding)out.value=0;
+            }
+        }
+        else if(d.measure==M::SectionLength){need(a.curve,"La lunghezza richiede una curva.");out.value=arcLength(*a.curve->curve,a.curve->range);out.first=a.point;out.second=a.point;}
         else if(d.measure==M::Diameter&&a.curve&&drawingPrimitive(view,*a.curve).linearProjection){
             const auto primitive=drawingPrimitive(view,*a.curve);
             need(primitive.sourceCircular&&std::abs(distance(primitive.lineFirst,primitive.lineSecond)-2*primitive.sourceRadius)<=view.tolerance,"Il bordo proiettato non rappresenta un diametro completo.");
@@ -480,8 +538,28 @@ int drawingAngleSector(const DrawingDimensionResult &base,const Vec2 &cursor){
     const auto w=cursor-base.vertex;for(int side=0;side<4;++side){const auto u=side&1?-base.firstDirection:base.firstDirection,v=side&2?-base.secondDirection:base.secondDirection;
         const double sweep=std::atan2(cross2(u,v),dot(u,v)),angle=std::atan2(cross2(u,w),dot(u,w));if(sweep*angle>=0&&std::abs(angle)<=std::abs(sweep))return side;}return 0;
 }
-DrawingDimension drawingDimensionBetween(const DrawingView &view,const DrawingModelSnapshot &model,const std::vector<DrawingCurve> &curves,std::vector<DrawingAttachment> refs,DrawingMeasure measure,const Vec2 &cursor,bool automatic,const DrawingAttachmentResolver &axes){
+DrawingDimension drawingDimensionBetween(const DrawingView &view,const DrawingModelSnapshot &model,const std::vector<DrawingCurve> &curves,std::vector<DrawingAttachment> refs,DrawingMeasure measure,const Vec2 &cursor,bool automatic,const DrawingAttachmentResolver &axes,DrawingCircularDistanceMode circularMode){
     need(!refs.empty()&&refs.size()<=2,"Selezionare uno o due riferimenti.");using M=DrawingMeasure;auto a=resolved(view,model,curves,refs[0],axes);
+    using C=DrawingCircularDistanceMode;
+    const bool extremum=circularMode==C::Minimum||circularMode==C::Maximum;
+    if(extremum)need(refs.size()==2,"Seleziona un cerchio o arco e un secondo riferimento.");
+    if(circularMode!=C::Standard&&refs.size()==2){
+        auto b=resolved(view,model,curves,refs[1],axes);
+        const auto eligible=[](const DrawingResolvedAttachment &r){return r.curve&&r.isCircle;};
+        const bool first=eligible(a)&&(!a.isPoint||b.isPoint||!eligible(b));
+        const auto &circle=first?a:b;
+        if(extremum)need(eligible(circle),"Seleziona un cerchio o arco circolare nel piano della vista.");
+        if(eligible(circle)){
+            const auto circularIndex=first?0u:1u;
+            const auto role=circularMode==C::Minimum?DrawingPointRole::Closest:
+                circularMode==C::Maximum?DrawingPointRole::Farthest:DrawingPointRole::Center;
+            refs[circularIndex]=drawingAttachment(view,*circle.curve,model,role);
+            const auto &other=first?b:a;
+            if(!other.isPoint&&other.hasCenter&&other.curve)
+                refs[1-circularIndex]=drawingAttachment(view,*other.curve,model,DrawingPointRole::Center);
+            automatic=false;
+        }
+    }
     if(refs.size()==1&&a.isLine&&a.curve&&!drawingPrimitive(view,*a.curve).linearProjection&&(automatic||measure==M::Distance||measure==M::EndpointDistance||measure==M::HorizontalDistance||measure==M::VerticalDistance)){
         refs={drawingAttachment(view,*a.curve,model,DrawingPointRole::Start),drawingAttachment(view,*a.curve,model,DrawingPointRole::End)};a=resolved(view,model,curves,refs[0],axes);}
     if(refs.size()==2&&automatic){for(auto &ref:refs){auto r=resolved(view,model,curves,ref,axes);if(!r.isPoint&&r.hasCenter){ref.role=DrawingPointRole::Center;ref.polar=false;ref.fraction=0;ref.vertexName.clear();ref.boundaryName.clear();}}}

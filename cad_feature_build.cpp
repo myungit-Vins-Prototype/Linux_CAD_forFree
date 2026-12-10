@@ -1,6 +1,7 @@
 #include "cad_volume_structure.h"
 #include "fk_classify.h"
 #include "cad_feature_build.h"
+#include "cad_model_history.h"
 #include "cad_document_io.h"
 #include "cad_kernel.h"
 #include "cad_surface_tools.h"
@@ -55,10 +56,7 @@ static void appendDistinctSegments(std::vector<ForgeCad::Kernel::PathSegment> &s
 }
 
 void assignCreationFeatureId(ExtrusionObject &body, const QVector<ExtrusionObject> &bodies) {
-    if (body.featureId) return;
-    body.featureId = 1;
-    for (const auto &feature : bodies)
-        body.featureId = std::max(body.featureId, feature.featureId + 1);
+    if (!body.featureId) body.featureId = allocateFeatureIds(bodies, 1).front();
 }
 
 // Geometria e tassellazione di un corpo (anche da un thread: non tocca il viewport).
@@ -432,6 +430,17 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
             const bool trim = body.feature == BodyFeature::SheetTrim;
             const ExtrusionObject *sheet = operand(body.firstBody);
             const ExtrusionObject *tool = trim && body.secondBody >= 0 ? operand(body.secondBody) : nullptr;
+            const bool divide = trim && body.trimKeepAll;
+            if (divide && (!sheet || !sheet->forgeBody || !sheet->forgeBody->isSheet())) {
+                body.error = QStringLiteral("Scegli una superficie da dividere.");
+                return;
+            }
+            if (divide && (body.trimBoth || !body.trimRegions.isEmpty() || !body.booleanTools.isEmpty()
+                || body.firstBody == body.secondBody || (body.secondBody >= 0 && body.sketchIndex >= 0)
+                || (body.trimProject && body.sketchIndex < 0))) {
+                body.error = QStringLiteral("Scegli un solo strumento valido per dividere la superficie.");
+                return;
+            }
             if (trim && !body.trimRegions.isEmpty()) {
                 QVector<ForgeCad::ForgeBody> operands;
                 const QVector<int> indices = QVector<int>{body.firstBody, body.secondBody} + body.booleanTools;
@@ -466,8 +475,13 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                     if (!s) body.error = QStringLiteral("Lo schizzo di taglio non esiste piu'.");
                     else if (body.trimProject) {
                         // Proiezione sulla prima faccia incontrata: niente lame, niente parte da scegliere.
-                        body.forgeBody = ForgeCad::forgeProjectedCut(sheet->forgeBody, *s, body.projectionMode, body.projectionReverse,
-                                                                     &body.error, &body.notice);
+                        body.forgeBody = ForgeCad::forgeProjectedCut(sheet->forgeBody, *s, divide ? 2 : body.projectionMode,
+                                                                     body.projectionReverse, &body.error, &body.notice);
+                        if (divide && body.forgeBody && body.forgeBody->faces().size() <= sheet->forgeBody->faces().size()) {
+                            body.forgeBody.reset();
+                            body.notice.clear();
+                            body.error = QStringLiteral("La proiezione non divide alcuna faccia della superficie.");
+                        }
                         body.solid = body.forgeBody && !body.forgeBody->isSheet();
                         return;
                     }
@@ -481,6 +495,8 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                             body.error = QStringLiteral("Il taglio reciproco richiede due corpi o superfici.");
                         else body.forgeBody = ForgeCad::forgeTrimBoth(sheet->forgeBody, tool->forgeBody,
                                                                      body.trimKeep, body.trimToolKeep, &body.error);
+                    } else if (divide) {
+                        body.forgeBody = ForgeCad::forgeDivideSheet(sheet->forgeBody, cutter, body.trimPlane, &body.error);
                     } else {
                         body.forgeBody = ForgeCad::forgeTrimSheet(sheet->forgeBody, cutter, body.trimPlane,
                                                                  body.trimKeep, &body.error);
@@ -828,9 +844,13 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 } else {
                     body.forgeBody = ForgeCad::forgeRevolution(*s, body.revolveAxis, body.revolveAngle, &body.error);
                 }
-                // Una superficie non si fonde con i solidi.
-                if (body.forgeBody && !body.forgeBody->isSheet())
+                if (body.forgeBody && body.forgeBody->isSheet()) {
+                    // Gli operandi di fusione non si applicano a un profilo aperto.
+                    body.mergeOperation = 0;
+                    body.mergeBodies.clear();
+                } else if (body.forgeBody) {
                     body.forgeBody = ForgeCad::forgeMergeFeatureResult(body, body.forgeBody, index, bodies, &body.error);
+                }
                 body.solid = body.forgeBody && !body.forgeBody->isSheet();
             } else {
                 body.forgeBody = ForgeCad::forgeExtrusionFeature(body, index, sketches, bodies, &body.error);

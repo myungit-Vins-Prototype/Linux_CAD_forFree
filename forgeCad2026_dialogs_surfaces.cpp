@@ -185,7 +185,7 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         d.feature = BodyFeature::Sweep;
         d.sweepProfileRef = profileSource->currentIndex() == 1 ? profileRef : GeometryRef{};
         d.sweepPathRef = pathTypeBox->currentIndex() == 2 ? pathRef : GeometryRef{};
-        d.sketchIndex = d.sweepProfileRef.kind >= 0 ? -1 : profileBox->currentIndex();
+        d.sketchIndex = profileSource->currentIndex() == 0 ? profileBox->currentIndex() : -1;
         d.plane = sketches.value(d.sketchIndex).plane;
         d.sweepPath = pathTypeBox->currentIndex() == 1 ? 1 : 0;
         d.pathSketch = pathSketchBox->currentIndex();
@@ -210,6 +210,17 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
             if (bodyList->item(row)->checkState() == Qt::Checked)
                 d.mergeBodies.append(bodyList->item(row)->data(Qt::UserRole).toInt());
         return d;
+    };
+    const auto validationError = [&](const ExtrusionObject &d) -> QString {
+        if (d.sweepProfileRef.kind < 0 && d.sketchIndex < 0) return QStringLiteral("Seleziona la sezione nella vista o scegli uno schizzo.");
+        if (pathTypeBox->currentIndex() == 2 && d.sweepPathRef.kind < 0) return QStringLiteral("Seleziona il percorso nella vista.");
+        if (d.sweepPathRef.kind < 0 && d.sweepPath == 1 && d.firstBody < 0) return QStringLiteral("Nella scena non ci sono curve 3D da usare come percorso.");
+        if (d.sweepPathRef.kind < 0 && d.sweepPath == 0 && pathChainBox->currentIndex() < 0)
+            return QStringLiteral("Seleziona una catena valida nello schizzo del percorso.");
+        if (d.sweepPathRef.kind < 0 && d.sweepProfileRef.kind < 0 && d.sweepPath == 0 && d.pathSketch == d.sketchIndex) return QStringLiteral("Profilo e percorso devono stare in schizzi diversi.");
+        if (d.mergeOperation != 0 && !d.mergeAuto && d.mergeBodies.isEmpty())
+            return QStringLiteral("Spunta almeno un solido (o scegli Automatico).");
+        return {};
     };
     const auto refresh = [&] {
         profileBox->setEnabled(profileSource->currentIndex() == 0 && !sketches.isEmpty());
@@ -239,7 +250,12 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         form->setRowVisible(bodyRow, merge);
         bodyRow->setEnabled(!autoBox->isChecked());
         if (!merge || autoBox->isChecked()) picker.stop();
-        scope.request(viewport->withMergeCandidates(current(), replaced >= 0 ? replaced : int(bodies.size())));
+        if (validationError(definition).isEmpty()) {
+            scope.request(viewport->withMergeCandidates(definition, limit));
+        } else {
+            viewport->clearPreview();
+            scope.label->setText(QStringLiteral("in attesa dei riferimenti"));
+        }
     };
     QObject::connect(pathSketchBox, &QComboBox::currentIndexChanged, &dialog, [&](int) { refillPaths(); refresh(); });
     for (QComboBox *box : {profileSource, profileBox, pathTypeBox, pathChainBox, curveBox, modeBox, operationBox})
@@ -304,24 +320,16 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
         viewport->cancelReferencePick(); viewport->setReferencePickCallback({}); viewport->setReferenceMarks({});
     });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     refresh();
-    armPick(1);
-    const auto validate = [&] {
+    if (replaced < 0) armPick(1);
+    const auto commit = [&] {
         const ExtrusionObject d = current();
-        if (d.sweepProfileRef.kind < 0 && (profileSource->currentIndex() == 1 || d.sketchIndex < 0)) return QStringLiteral("Seleziona la sezione nella vista o scegli uno schizzo.");
-        if (pathTypeBox->currentIndex() == 2 && d.sweepPathRef.kind < 0) return QStringLiteral("Seleziona il percorso nella vista.");
-        if (d.sweepPathRef.kind < 0 && d.sweepPath == 1 && d.firstBody < 0) return QStringLiteral("Nella scena non ci sono curve 3D da usare come percorso.");
-        if (d.sweepPathRef.kind < 0 && d.sweepPath == 0 && pathChainBox->currentIndex() < 0)
-            return QStringLiteral("Seleziona una catena valida nello schizzo del percorso.");
-        if (d.sweepPathRef.kind < 0 && d.sweepProfileRef.kind < 0 && d.sweepPath == 0 && d.pathSketch == d.sketchIndex) return QStringLiteral("Profilo e percorso devono stare in schizzi diversi.");
-        if (d.mergeOperation != 0 && !d.mergeAuto && d.mergeBodies.isEmpty())
-            return QStringLiteral("Spunta almeno un solido (o scegli Automatico).");
-        return apply(d);
+        const QString error = validationError(d);
+        return error.isEmpty() ? apply(d) : error;
     };
-    return runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, validate);
+    return runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, commit);
 }
 
 bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
@@ -1552,6 +1560,11 @@ bool ruledDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
             viewport->clearPreview();
             return;
         }
+        if (picker.active) {
+            scope->label->setText(QStringLiteral("termina la selezione per vedere l’anteprima"));
+            viewport->clearPreview();
+            return;
+        }
         scope->request(definition);
     };
     picker.changed = refresh;
@@ -1639,6 +1652,11 @@ bool boundaryDialog(QMainWindow *window, CadViewport *viewport, const QString &t
         viewport->setReferenceMarks(definition.planarRefs);
         if (definition.planarRefs.isEmpty()) {
             scope->label->setText(QStringLiteral("scegli le curve del contorno"));
+            viewport->clearPreview();
+            return;
+        }
+        if (picker.active) {
+            scope->label->setText(QStringLiteral("termina la selezione per vedere l’anteprima"));
             viewport->clearPreview();
             return;
         }
@@ -1878,6 +1896,12 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
             viewport->clearPreview();
             return;
         }
+        if (picker.active) {
+            scope->label->setText(QStringLiteral("termina la selezione per vedere l’anteprima"));
+            result->clear();
+            viewport->clearPreview();
+            return;
+        }
         result->setText(QStringLiteral("in calcolo..."));
         scope->request(definition);
     };
@@ -1988,6 +2012,7 @@ bool planarDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
                                    : definition.sketchIndex);
     auto *edgesLabel = new GeometryReferenceList(dialog, viewport, QStringLiteral("planarEdges"));
     auto *pickButton = new QPushButton(QStringLiteral("Scegli i bordi nella vista"), &dialog);
+    pickButton->setObjectName(QStringLiteral("planarPickEdges"));
     pickButton->setCheckable(true);
     auto *clearButton = new QPushButton(QStringLiteral("Azzera"), &dialog);
     auto *edgeRow = new QWidget(&dialog);
@@ -2040,10 +2065,19 @@ bool planarDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
             viewport->clearPreview();
             return;
         }
+        if (edges && picker.active) {
+            scope->label->setText(QStringLiteral("termina la selezione per vedere l’anteprima"));
+            viewport->clearPreview();
+            return;
+        }
         scope->request(current());
     };
     picker.changed = refresh;
-    QObject::connect(sourceBox, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(sourceBox, &QComboBox::currentIndexChanged, &dialog, [&] {
+        if (sourceBox->currentIndex() == edgesItem && !picker.active)
+            picker.start(&definition.planarRefs);
+        refresh();
+    });
     QObject::connect(pickButton, &QPushButton::clicked, &dialog, [&] {
         if (picker.active) picker.stop();
         else picker.start(&definition.planarRefs);
@@ -2062,7 +2096,7 @@ bool planarDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
         picker.install();
-        if (sourceBox->currentIndex() == edgesItem && definition.planarRefs.isEmpty() && replaced < 0) picker.start(&definition.planarRefs);
+        if (sourceBox->currentIndex() == edgesItem && replaced < 0) picker.start(&definition.planarRefs);
         refresh();
     });
     viewport->cancelReferencePick();

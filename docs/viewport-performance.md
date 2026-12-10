@@ -2830,6 +2830,31 @@ hanno creato il solido B-rep. La validazione Khronos delle API e della
 sincronizzazione ha segnalato zero errori. La verifica sui pixel ha
 confermato ritaglio, occlusione e attivazione della campitura di sezione. I CTest dei pannelli e della selezione dei raccordi sono passati.
 
+### Anteprima di una rivoluzione aperta con spline
+
+Il 9 dicembre, con l’unione automatica attiva, una rivoluzione aperta a
+360° su spline cubica produceva una lamina valida alla conferma. La
+copia di recupero ha riprodotto il blocco dell’anteprima. La tassellazione
+normale della lamina impiegava circa 4 ms. L’anteprima della fusione
+usava invece la scatola dell’unico vertice topologico per scegliere
+la deflessione e restava oltre 15 s nel controllo dei contorni
+pizzicati. La traccia GDB è stata acquisita su una copia di prova.
+Il processo originale è rimasto aperto.
+
+La costruzione e la conferma registrano la lamina come corpo autonomo.
+L’anteprima prepara la mesh completa con la griglia U/V e mantiene
+visibili i solidi candidati alla fusione. Per le patch con una scatola
+dei vertici degenere, la scala può usare anche le curve dei bordi.
+Il controllo dei contorni pizzicati verifica l’annullamento durante
+la scansione. La build Linux Release ha prodotto 1.811 triangoli in
+4,4 ms sulla copia di recupero, con zero operandi di unione.
+Anche il percorso locale chiamato direttamente sulla stessa faccia
+ha impiegato circa 4,5 ms. Una tassellazione con deflessione forzata
+a 10⁻¹² mm ha recepito l’annullamento dopo il ritardo di prova di
+2 s. In Qt offscreen sono passati il riuso dell’anteprima (inclusi
+unione automatica e sottrazione manuale su una lamina), la storia di
+Rivoluzione, le maniglie e le prestazioni dell’anteprima.
+
 ### Prototipo bgfx/Direct3D 11 su Windows
 
 Il renderer importa il dispositivo Direct3D 11 del `QRhiWidget` dopo aver

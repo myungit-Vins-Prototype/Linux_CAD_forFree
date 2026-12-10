@@ -686,6 +686,29 @@ ForgeBody forgeTrimSheet(const ForgeBody &sheet, const ForgeBody &tool, int plan
     }
 }
 
+ForgeBody forgeDivideSheet(const ForgeBody &sheet, const ForgeBody &tool, int plane, QString *error) {
+    if (!sheet || !sheet->isSheet()) {
+        setError(error, QStringLiteral("Scegli una superficie da dividere."));
+        return nullptr;
+    }
+    try {
+        const auto cutter = tool ? tool : declaredConstruction([&](FaceAliases &labels) {
+            labels = {{"plane"}};
+            return trimTool(*sheet, {}, plane);
+        });
+        BooleanOptions options;
+        options.tolerance = scaledAccuracy(1e-6);
+        return declaredModification({sheet, cutter}, [&](BodyHistory &history) {
+            return partitionSheet(*sheet, *cutter, options, &history);
+        });
+    } catch (const OperationCancelled &) {
+        throw;
+    } catch (const std::exception &failure) {
+        setError(error, QStringLiteral("Divisione non riuscita: %1").arg(QString::fromUtf8(failure.what())));
+        return nullptr;
+    }
+}
+
 ForgeBody forgeTrimBoth(const ForgeBody &first, const ForgeBody &second, const EdgePoint &firstKeep,
                         const EdgePoint &secondKeep, QString *error) {
     if (!first || !second) {
@@ -2594,6 +2617,13 @@ static void forgeLocalPreviewDisplay(const QVector<const Body *> &bases, const B
 
     Box box;
     for (VertexId vertex : result.vertices()) box.add(result.vertex(vertex).point);
+    if (box.diagonal() <= linearResolution()) {
+        // Una faccia di rivoluzione può avere un solo vertice topologico.
+        for (EdgeId id : result.edges()) {
+            const Edge &edge = result.edge(id);
+            if (edge.curve) box.add(curveBox(*edge.curve, edge.range));
+        }
+    }
     const double diagonal = std::max(box.diagonal(), 1e-9);
     TessellationOptions options;
     options.deflection = diagonal * (quality <= 0 ? 4.0e-3 : quality == 1 ? 1.0e-3 : 2.0e-4);

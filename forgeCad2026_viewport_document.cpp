@@ -3,6 +3,7 @@
 #include "cad_history_chain.h"
 #include "cad_loft_diagnostics.h"
 #include "cad_sketch_reference_usage.h"
+#include "cad_spatial_sketch.h"
 #include "cad_topology_ref.h"
 #include "fk_precision.h"
 
@@ -1246,19 +1247,41 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input,
         if (before != 0 && before != ForgeCad::inheritedModelBody(extrusions_, candidate)) candidate.modelBodyId = 0;
     }
     const bool remapSpatialNodes = candidate.feature == BodyFeature::SpatialSketch && !spatialNodeMaps.isEmpty();
+    const auto previousEntities = remapSpatialNodes ? extrusions_.at(index).spatialSketch.entities : QVector<SpatialCurve3D>{};
     extrusions_[index] = candidate;
     if (remapSpatialNodes) {
+        const auto fromEditedSketch = [&](const GeometryRef &ref) {
+            return ref.point.geometry == ForgeCad::kSpatialCurveReference
+                && (ref.featureId ? ref.featureId == editedId : ref.index == index);
+        };
         const auto remapNode = [&](GeometryRef &ref, auto, int) {
-            if (ref.kind != 10 || ref.point.geometry != ForgeCad::kSpatialCurveReference || ref.element.element < 0
-                || (ref.featureId ? ref.featureId != editedId : ref.index != index)) return;
+            if (ref.kind != 10 || ref.element.element < 0 || !fromEditedSketch(ref)) return;
             const auto map = spatialNodeMaps.constFind(ref.point.subshape);
             if (map == spatialNodeMaps.cend()) return;
             ref.index = index;
             ref.element.element = map->value(ref.element.element, ForgeCad::kMissingSpatialNode);
             if (ref.element.element == -1) ref.element.element = ForgeCad::kMissingSpatialNode;
         };
+        const auto &updatedEntities = candidate.spatialSketch.entities;
+        const auto findEntity = [](const auto &entities, int id) {
+            return std::find_if(entities.cbegin(), entities.cend(), [id](const auto &entity) { return entity.id == id; });
+        };
         for (auto &sketch : sketches_) ForgeCad::visitSketchGeometryRefs(sketch, remapNode);
-        for (auto &body : extrusions_) ForgeCad::visitGeometryRefs(body, remapNode);
+        for (auto &body : extrusions_) ForgeCad::visitGeometryRefs(body, [&](GeometryRef &ref, auto family, int slot) {
+            remapNode(ref, family, slot);
+            if (family != ForgeCad::GeometryRefFamily::SpatialBridgeSources || ref.kind != 9 || !fromEditedSketch(ref))
+                return;
+            const int id = ref.point.subshape;
+            const auto map = spatialNodeMaps.constFind(id);
+            if (map == spatialNodeMaps.cend()) return;
+            auto &end = body.spatialSketch.entities[slot / 2].bridge->at(slot % 2);
+            const auto previous = findEntity(previousEntities, id);
+            const auto updated = findEntity(updatedEntities, id);
+            if (previous != previousEntities.cend() && updated != updatedEntities.cend())
+                ForgeCad::remapSpatialBridgeCurveEnd(end, *previous, *updated, *map);
+            else end.piece = std::numeric_limits<int>::max();
+            ref.index = index;
+        });
     }
     // Una funzione gia' inserita puo' diventare una fusione/sottrazione di
     // un corpo precedente. Aggiornare l'owner da solo lascia i suoi successori
@@ -1566,11 +1589,12 @@ QString CadViewport::createSheetTrim(const ExtrusionObject &definition, const QS
     body.sketchIndex = definition.sketchIndex;
     body.trimKeep = definition.trimKeep;
     body.trimBoth = both;
+    body.trimKeepAll = definition.trimKeepAll;
     body.trimToolKeep = definition.trimToolKeep;
     body.trimRegions = definition.trimRegions;
     body.booleanTools = definition.booleanTools;
     body.trimProject = definition.trimProject && tool < 0 && definition.sketchIndex >= 0;
-    body.projectionMode = definition.projectionMode;
+    body.projectionMode = body.trimKeepAll && body.trimProject ? 2 : definition.projectionMode;
     body.projectionReverse = definition.projectionReverse;
     QString previewError;
     if (takePreviewResult(body, -1, &previewError)) {
@@ -1900,8 +1924,7 @@ QStringList CadViewport::importParts(const QVector<ForgeCad::ImportedPart> &part
     QVector<ExtrusionObject> prepared;
     prepared.reserve(parts.size());
     const int quality = tessellationQuality_;
-    quint64 nextFeatureId=1;
-    for(const auto &existing:extrusions_)nextFeatureId=std::max(nextFeatureId,existing.featureId+1);
+    const auto featureIds = ForgeCad::allocateFeatureIds(extrusions_, parts.size());
     std::atomic<int> completed{0};
     QTimer reporter;
     if (progress) {
@@ -1914,7 +1937,7 @@ QStringList CadViewport::importParts(const QVector<ForgeCad::ImportedPart> &part
             ExtrusionObject body;
             body.name = part.name;
             body.feature = BodyFeature::Imported;
-            body.featureId=nextFeatureId++;
+            body.featureId = featureIds.at(prepared.size());
             body.importData = part.data;
             body.importSource = source;
             body.forgeBody = part.body;
@@ -2210,7 +2233,15 @@ void CadViewport::refreshHistorySketchReferences(int index) {
     }
     // Il solver puo' sostituire curve o spostarne i controlli esatti.
     for (auto &curve : work.curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
+    const SketchObject before = sketches_.at(index);
     sketches_[index] = std::move(work);
+    // Al caricamento la cache delle proiezioni procedurali viene ricreata qui.
+    // Un percorso prima della ricostruzione può contenere solo una parte del profilo.
+    if (solved.ok && sketches_.at(index).referenceError.isEmpty()
+        && std::none_of(before.curves.cbegin(), before.curves.cend(), [](const CurveObject &curve) {
+            return !curve.construction && curve.tool == DrawingTool::Converted && curve.degree == 0 && !curve.referenceCurve;
+        }))
+        remapSketchReferences(index, {}, {}, {}, &before);
     analysisDirty_ = true;
 }
 

@@ -17,21 +17,25 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                        const std::function<QString(const ExtrusionObject &)> &apply) {
     // Superficie e strumento: i corpi che esistono in quel punto della storia, non le feature.
     const QVector<int> savedBodies = QVector<int>{definition.firstBody, definition.secondBody} + definition.booleanTools;
-    const QVector<int> used = savedBodies;
-    const QVector<int> sheets = operandBodies(viewport, replaced, used, [](const ExtrusionObject &) { return true; });
-    QVector<int> tools = operandBodies(viewport, replaced, used, [](const ExtrusionObject &) { return true; });
+    const bool split = definition.trimKeepAll;
+    const QVector<int> sheets = operandBodies(viewport, replaced, savedBodies, [split](const ExtrusionObject &body) {
+        return !split || (body.forgeBody && body.forgeBody->isSheet());
+    });
+    QVector<int> tools = operandBodies(viewport, replaced, savedBodies, [](const ExtrusionObject &) { return true; });
     const int historyEnd = replaced >= 0 ? replaced : int(viewport->extrusions().size());
     for (int index = 0; index < historyEnd; ++index)
         if (viewport->extrusions().at(index).feature == BodyFeature::DatumPlane
             && viewport->extrusions().at(index).datumValid && !tools.contains(index)) tools.append(index);
     if (sheets.isEmpty()) {
-        QMessageBox::information(parent, title, QStringLiteral("Serve un corpo o una superficie da tagliare."));
+        QMessageBox::information(parent, title, split ? QStringLiteral("Serve una superficie da dividere.")
+                                                      : QStringLiteral("Serve un corpo o una superficie da tagliare."));
         return false;
     }
     const auto label = [&](int index) { return resultBodyLabel(viewport, index); };
     FunctionDialogPanel dialog(parent);
-    dialog.setSizeIdentity(QStringLiteral("trim"));
-    dialog.setObjectName(QStringLiteral("trimDialog"));
+    dialog.setSizeIdentity(split ? QStringLiteral("splitSurface") : QStringLiteral("trim"));
+    dialog.setObjectName(split ? QStringLiteral("splitSurfaceDialog") : QStringLiteral("trimDialog"));
+    if (split) dialog.setMinimumHeight(350);
     if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
     dialog.setWindowTitle(title);
     auto *form = dialog.createScrollableForm();
@@ -42,8 +46,9 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     modeBox->setCurrentIndex(!definition.trimRegions.isEmpty() ? 2 :
                              definition.feature == BodyFeature::SurfaceTools && definition.surfaceTool.mode == 5 ? 1 : 0);
     form->addRow(QStringLiteral("Tipo di taglio:"), modeBox);
-    const auto betweenSurfaces = [&] { return modeBox->currentIndex() == 1; };
-    const auto multipleSurfaces = [&] { return modeBox->currentIndex() == 2; };
+    form->setRowVisible(modeBox, !split);
+    const auto betweenSurfaces = [&] { return !split && modeBox->currentIndex() == 1; };
+    const auto multipleSurfaces = [&] { return !split && modeBox->currentIndex() == 2; };
     auto *sheetBox = new QComboBox(&dialog), *toolBox = new QComboBox(&dialog), *partBox = new QComboBox(&dialog);
     auto *bothBox = new QCheckBox(QStringLiteral("Rifila entrambi i corpi"), &dialog);
     auto *toolPartBox = new QComboBox(&dialog);
@@ -62,17 +67,18 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     for (const SketchObject &sketch : viewport->sketches()) toolBox->addItem(QStringLiteral("Schizzo: ") + sketch.name);
     const int planeStart = sketchStart + int(viewport->sketches().size());
     for (const QString &plane : planeNames()) toolBox->addItem(plane);
-    sheetBox->setPlaceholderText(QStringLiteral("Scegli un corpo"));
+    sheetBox->setPlaceholderText(split ? QStringLiteral("Scegli una superficie") : QStringLiteral("Scegli un corpo"));
     toolBox->setPlaceholderText(QStringLiteral("Scegli uno strumento"));
+    if (split) toolBox->setCurrentIndex(-1);
     const int savedSheet = int(sheets.indexOf(definition.firstBody));
     sheetBox->setCurrentIndex(replaced >= 0 ? savedSheet : qMax(0, savedSheet));
     if (definition.secondBody >= 0 && (replaced >= 0 || tools.contains(definition.secondBody)))
         toolBox->setCurrentIndex(int(tools.indexOf(definition.secondBody)));
     else if (definition.sketchIndex >= 0 && definition.sketchIndex < viewport->sketches().size())
         toolBox->setCurrentIndex(sketchStart + definition.sketchIndex);
-    else if (definition.secondBody < 0 && definition.firstBody >= 0)
+    else if (definition.secondBody < 0 && definition.firstBody >= 0 && (!split || replaced >= 0))
         toolBox->setCurrentIndex(planeStart + qBound(0, definition.trimPlane, 2));
-    else {
+    else if (!split) {
         // Il primo corpo che non e' la superficie.
         for (int k = 0; k < tools.size(); ++k)
             if (tools.at(k) != sheets.value(sheetBox->currentIndex(), -1)) {
@@ -86,7 +92,8 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     toolPicker.acceptSketches(sketchStart);
     sheetPicker.setActiveButtonText(QStringLiteral("Termina selezione"));
     toolPicker.setActiveButtonText(QStringLiteral("Termina selezione"));
-    form->addRow(QStringLiteral("Corpo o superficie da tagliare:"), sheetPicker.row(sheetBox, Qt::Vertical));
+    form->addRow(split ? QStringLiteral("Superficie da dividere:") : QStringLiteral("Corpo o superficie da tagliare:"),
+                 sheetPicker.row(sheetBox, Qt::Vertical));
     auto *toolRow = toolPicker.row(toolBox, Qt::Vertical);
     form->addRow(QStringLiteral("Strumento (corpo, superficie, piano o schizzo):"), toolRow);
     QVector<int> surfaceTools;
@@ -94,7 +101,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     multiTools->setObjectName(QStringLiteral("trimMultipleTools"));
     multiTools->setMaximumHeight(144);
     for (int index : sheets) {
-        if (!viewport->extrusions().at(index).forgeBody) continue;
+        if (split || !viewport->extrusions().at(index).forgeBody) continue;
         surfaceTools.append(index);
         auto *item = new QListWidgetItem(label(index), multiTools);
         item->setData(Qt::UserRole, index);
@@ -144,6 +151,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     // Strumento schizzo: proiezione sulla prima faccia incontrata (di default
     // nelle funzioni nuove) o taglio passante lungo la normale (file precedenti).
     auto *methodBox = new QComboBox(&dialog);
+    methodBox->setObjectName(QStringLiteral("trimSketchMethod"));
     methodBox->addItems({QStringLiteral("Proiezione sulla prima faccia incontrata"), QStringLiteral("Taglio passante lungo la normale (tutte le facce)")});
     methodBox->setCurrentIndex(definition.trimProject || replaced < 0 ? 0 : 1);
     auto *projectModeBox = new QComboBox(&dialog);
@@ -151,6 +159,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                               QStringLiteral("Dividi soltanto le facce (linea di divisione)")});
     projectModeBox->setCurrentIndex(qBound(0, definition.projectionMode, 2));
     auto *projectReverse = new QCheckBox(QStringLiteral("Inverti il verso della proiezione"), &dialog);
+    projectReverse->setObjectName(QStringLiteral("trimProjectReverse"));
     projectReverse->setChecked(definition.projectionReverse);
     auto *projectNote = wrappedNote(QStringLiteral("Lo schizzo (senza le entita' di costruzione) va lungo la normale del suo piano, di default verso il corpo, "
                                                    "sulla prima faccia che incontra: le facce sotto restano intere. I tratti che ricalcano bordi "
@@ -159,6 +168,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     setFunctionMessageRole(projectResult, FunctionMessageRole::Information);
     form->addRow(QStringLiteral("Metodo dello schizzo:"), methodBox);
     form->addRow(QStringLiteral("Taglio:"), projectModeBox);
+    form->setRowVisible(projectModeBox, !split);
     form->addRow(QString(), projectReverse);
     form->addRow(projectNote);
     form->addRow(QStringLiteral("Esito:"), projectResult);
@@ -258,10 +268,15 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         d.secondBody = tool >= 0 && tool < tools.size() ? tools.at(tool) : -1;
         d.sketchIndex = tool >= sketchStart && tool < planeStart ? tool - sketchStart : -1;
         d.trimPlane = tool >= planeStart ? tool - planeStart : 0;
-        d.trimBoth = bothBox->isChecked() && d.secondBody >= 0 && viewport->extrusions().at(d.secondBody).forgeBody;
+        d.trimBoth = !split && bothBox->isChecked() && d.secondBody >= 0 && viewport->extrusions().at(d.secondBody).forgeBody;
         d.trimProject = d.sketchIndex >= 0 && methodBox->currentIndex() == 0;
-        d.projectionMode = projectModeBox->currentIndex();
+        d.projectionMode = split ? 2 : projectModeBox->currentIndex();
         d.projectionReverse = projectReverse->isChecked();
+        if (split) {
+            d.trimKeep = {};
+            d.trimToolKeep = {};
+            return d;
+        }
         if (partBox->currentIndex() >= 0 && partBox->currentIndex() < pieces.size())
             d.trimKeep = pieces.at(partBox->currentIndex()).point;
         if (toolPartBox->currentIndex() >= 0 && toolPartBox->currentIndex() < toolPieces.size())
@@ -432,14 +447,15 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         for (auto *row : limitRows) form->setRowVisible(row, between);
         const ExtrusionObject d = current();
         form->setRowVisible(methodBox, !between && d.sketchIndex >= 0);
-        for (QWidget *row : {static_cast<QWidget *>(projectModeBox), static_cast<QWidget *>(projectReverse),
+        form->setRowVisible(projectModeBox, !split && !between && d.trimProject);
+        for (QWidget *row : {static_cast<QWidget *>(projectReverse),
                              static_cast<QWidget *>(projectNote), static_cast<QWidget *>(projectResult)})
             form->setRowVisible(row, !between && d.trimProject);
         const bool picking = pickingOperands();
-        const bool choosingRegions = !between && !d.trimProject && !picking;
+        const bool choosingRegions = !split && !between && !d.trimProject && !picking;
         form->setRowVisible(partBox, choosingRegions && !multiple);
         form->setRowVisible(toolPartBox, choosingRegions && !multiple && d.trimBoth);
-        form->setRowVisible(bothBox, !between && !d.trimProject);
+        form->setRowVisible(bothBox, !split && !between && !d.trimProject);
         form->setRowVisible(choiceHelp, choosingRegions && !multiple);
         finishToolPick->setVisible(multiPicker.active());
         ok->setVisible(!multiPicker.active());
@@ -464,7 +480,8 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         viewport->setPickBodies(pickableTools);
         if (picking) {
             viewport->clearPreview();
-            scope.label->setText(sheetPicker.active() ? QStringLiteral("Clicca nella vista la superficie da tagliare.")
+            scope.label->setText(sheetPicker.active() ? (split ? QStringLiteral("Clicca nella vista la superficie da dividere.")
+                                                               : QStringLiteral("Clicca nella vista la superficie da tagliare."))
                 : multiPicker.active() ? QStringLiteral("Clicca i corpi di taglio nella vista.") :
                   QStringLiteral("Clicca nella vista il corpo o lo schizzo che taglia (o scegli un piano nell’elenco)."));
             return;
@@ -473,8 +490,13 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             viewport->clearPreview();
             ok->setEnabled(false);
             scope.label->setText(d.firstBody < 0
-                ? QStringLiteral("Scegli il corpo da tagliare.")
-                : QStringLiteral("Scegli uno strumento per il taglio."));
+                ? (split ? QStringLiteral("Scegli la superficie da dividere.") : QStringLiteral("Scegli il corpo da tagliare."))
+                : QStringLiteral("Scegli uno strumento."));
+            return;
+        }
+        if (split) {
+            projectResult->clear();
+            scope.request(d);
             return;
         }
         if (between) {
@@ -690,10 +712,12 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     if (replaced < 0 && !sheets.contains(definition.firstBody)) sheetPicker.start(true);
     refreshPieces();
     const auto run = [&] {
-        if (sheetBox->currentIndex() < 0) return QStringLiteral("Scegli il corpo da tagliare.");
+        if (sheetBox->currentIndex() < 0)
+            return split ? QStringLiteral("Scegli la superficie da dividere.") : QStringLiteral("Scegli il corpo da tagliare.");
         if (!betweenSurfaces() && !multipleSurfaces() && toolBox->currentIndex() < 0)
-            return QStringLiteral("Scegli uno strumento per il taglio.");
+            return split ? QStringLiteral("Scegli uno strumento.") : QStringLiteral("Scegli uno strumento per il taglio.");
         if (pickingOperands()) return QStringLiteral("Completa la selezione dei corpi.");
+        if (split) return apply(current());
         if (betweenSurfaces()) {
             if (choosingLimit >= 0) return QStringLiteral("Termina la selezione della faccia.");
             if (limits[0].kind != 5 || limits[1].kind != 5) return QStringLiteral("Scegli due facce limite.");

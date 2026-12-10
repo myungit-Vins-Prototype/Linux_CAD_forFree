@@ -1,3 +1,4 @@
+#include "cad_circular_dimension.h"
 #include "cad_constraints.h"
 #include "cad_ellipse.h"
 #include "cad_sketch_offset.h"
@@ -650,9 +651,93 @@ bool patternWellFormed(const SketchObject &sketch, const SketchPatternData &p) {
     return true;
 }
 
-// Equazioni del vincolo (lunghezze) nelle coordinate del sistema. Per la
-// tangenza `contact` e' il punto di contatto (se nullo si cerca).
-void equations(const System &s, const SketchConstraint &c, QVector<double> &out, const TangentContact *contact = nullptr) {
+bool circularExtremumRefs(const SketchObject &sketch, const SketchConstraint &c) {
+    const auto circular = [&](const ConstraintRef &ref) {
+        if (shapeOf(sketch, ref) != Shape::Circle) return false;
+        const auto &curve = sketch.curves.at(ref.element);
+        return (curve.tool == DrawingTool::Circle && curve.controlPoints.size() >= 2)
+            || (curve.tool == DrawingTool::Arc && curve.controlPoints.size() >= 3);
+    };
+    const bool firstCircular = circular(c.first), secondCircular = circular(c.second);
+    if (firstCircular == secondCircular) return false;
+    const auto &circle = firstCircular ? c.first : c.second;
+    const auto &reference = firstCircular ? c.second : c.first;
+    const auto shape = shapeOf(sketch, reference);
+    if (reference.kind == circle.kind && reference.element == circle.element) return false;
+    if (isLinkedSketchEntity(sketch, circle.kind, circle.element)
+        && (reference.kind == 2 || isLinkedSketchEntity(sketch, reference.kind, reference.element))) return false;
+    return shape == Shape::Point || shape == Shape::Line;
+}
+
+struct CircularMeasure {
+    double positive = 0.0, negative = 0.0;
+
+    double gap(int side = 0) const {
+        return side > 0 ? positive : side < 0 ? negative : std::max(positive, negative);
+    }
+};
+
+bool circularExtremumPoints(const System &system, const SketchConstraint &c, QPointF &point, QPointF &referencePoint,
+                            CircularMeasure *measure = nullptr) {
+    const auto &sketch = system.sketch();
+    const auto &circle = shapeOf(sketch, c.first) == Shape::Circle ? c.first : c.second;
+    const auto &reference = &circle == &c.first ? c.second : c.first;
+    const bool linear = shapeOf(sketch, reference) == Shape::Line;
+    QPointF center, start, end, normal;
+    double radius;
+    system.circle(circle, center, radius);
+    if (!(radius > 0.0)) return false;
+    start = system.refPoint({1, circle.element, 1});
+    const bool arc = sketch.curves.at(circle.element).tool == DrawingTool::Arc;
+    end = arc ? system.refPoint({1, circle.element, 2}) : start;
+    const auto bearing = [&](QPointF p) { return std::atan2(p.y()-center.y(), p.x()-center.x()); };
+    const double begin = bearing(start), endAngle = bearing(end);
+    const auto positive = [](double a) { return a < 0.0 ? a + 2.0*kPi : a; };
+    double sweep = positive(endAngle - begin);
+    if (sweep < 1e-12 && endAngle <= begin + 1e-12) sweep = 2.0*kPi;
+    if (arc) end = center + radius * QPointF(std::cos(endAngle), std::sin(endAngle));
+    if (linear) {
+        QPointF tail;
+        system.line(reference, referencePoint, tail);
+        const QPointF delta = tail - referencePoint;
+        const double size = length(delta);
+        if (!(size > 0.0)) return false;
+        normal = QPointF(-delta.y(), delta.x()) / size;
+    } else referencePoint = system.refPoint(reference);
+    using T = ConstraintType;
+    const bool minimum = minimumCircularDimension(c.type);
+    const bool horizontal = c.type == T::MaximumHorizontalDistance || c.type == T::MinimumHorizontalDistance;
+    const bool vertical = c.type == T::MaximumVerticalDistance || c.type == T::MinimumVerticalDistance;
+    const QPointF axis = horizontal ? QPointF(1,0) : vertical ? QPointF(0,1) : QPointF();
+    const QPointF projection = linear ? normal : axis;
+    const QPointF direction = projection.isNull() ? center-referencePoint : projection;
+    const auto onArc = [&](QPointF p) { return !arc || positive(bearing(p)-begin) <= sweep + 1e-12; };
+    const auto signedProjection = [&](QPointF p) { return dot(p-referencePoint, projection); };
+    if (measure && minimum && !projection.isNull()) {
+        const QPointF low = circularDistanceExtremum(center, radius, start, end, direction, onArc, signedProjection, true);
+        const QPointF high = circularDistanceExtremum(center, radius, start, end, direction, onArc, signedProjection, false);
+        const double component = linear && !axis.isNull() ? std::abs(dot(normal, axis)) : 1.0;
+        *measure = {component * signedProjection(low), -component * signedProjection(high)};
+        return true;
+    }
+    const auto score = [&](QPointF p) {
+        return projection.isNull() ? length(p-referencePoint) : std::abs(signedProjection(p));
+    };
+    const std::optional<double> targetProjection = projection.isNull() ? std::nullopt
+        : std::optional<double>(-signedProjection(center));
+    point = circularDistanceExtremum(center, radius, start, end, direction, onArc, score, minimum, targetProjection);
+    if (linear) referencePoint = point - dot(point-referencePoint, normal) * normal;
+    if (measure) {
+        const QPointF delta = point-referencePoint;
+        const double value = horizontal ? std::abs(delta.x()) : vertical ? std::abs(delta.y()) : length(delta);
+        *measure = {value, value};
+    }
+    return true;
+}
+
+// Le equazioni di lunghezza sono espresse nelle coordinate del sistema.
+void equations(const System &s, const SketchConstraint &c, QVector<double> &out, const TangentContact *contact = nullptr,
+               int separationSide = 0) {
     const SketchObject &sketch = s.sketch();
     const Shape a = shapeOf(sketch, c.first), b = shapeOf(sketch, c.second);
     const auto lineOf = [&](const ConstraintRef &ref, QPointF &p, QPointF &q) { s.line(ref, p, q); };
@@ -880,6 +965,22 @@ void equations(const System &s, const SketchConstraint &c, QVector<double> &out,
         }
         return;
     }
+    case ConstraintType::MaximumDistance:
+    case ConstraintType::MaximumHorizontalDistance:
+    case ConstraintType::MaximumVerticalDistance:
+    case ConstraintType::MinimumDistance:
+    case ConstraintType::MinimumHorizontalDistance:
+    case ConstraintType::MinimumVerticalDistance: {
+        QPointF p, q;
+        CircularMeasure measure;
+        if (!circularExtremumPoints(s, c, p, q, &measure)) {
+            out << std::numeric_limits<double>::infinity();
+            return;
+        }
+        const double gap = measure.gap(separationSide);
+        out << (c.value > 0.0 ? gap : std::max(0.0, gap)) - c.value;
+        return;
+    }
     case ConstraintType::HorizontalDistance:
     case ConstraintType::VerticalDistance: {
         QPointF p, q;
@@ -978,6 +1079,7 @@ void equations(const System &s, const SketchConstraint &c, QVector<double> &out,
 
 // Il vincolo e' ben formato per lo schizzo (riferimenti validi e delle forme giuste).
 bool wellFormed(const SketchObject &sketch, const SketchConstraint &c) {
+    if (circularExtremumDimension(c.type)) return circularExtremumRefs(sketch, c);
     if (c.type == ConstraintType::Pierce)
         return shapeOf(sketch,c.first)==Shape::Point && c.first.kind!=2 && c.second.kind<0
             && c.pierce && (c.pierce->surface.kind==5 || c.pierce->surface.kind==9) && c.pierce->error.isEmpty()
@@ -1143,6 +1245,12 @@ QString constraintName(ConstraintType type) {
     case ConstraintType::Symmetric: return QStringLiteral("Simmetrico");
     case ConstraintType::AxisRadius: return QStringLiteral("Raggio dall'asse");
     case ConstraintType::AxisDiameter: return QStringLiteral("Diametro dall'asse");
+    case ConstraintType::MaximumDistance: return QStringLiteral("Distanza massima");
+    case ConstraintType::MaximumHorizontalDistance: return QStringLiteral("Distanza massima orizzontale");
+    case ConstraintType::MaximumVerticalDistance: return QStringLiteral("Distanza massima verticale");
+    case ConstraintType::MinimumDistance: return QStringLiteral("Distanza minima");
+    case ConstraintType::MinimumHorizontalDistance: return QStringLiteral("Distanza minima orizzontale");
+    case ConstraintType::MinimumVerticalDistance: return QStringLiteral("Distanza minima verticale");
     case ConstraintType::HorizontalDistance: return QStringLiteral("Distanza orizzontale");
     case ConstraintType::VerticalDistance: return QStringLiteral("Distanza verticale");
     }
@@ -1174,6 +1282,12 @@ QString constraintSymbol(ConstraintType type) {
     case ConstraintType::Symmetric: return QStringLiteral("⇹");
     case ConstraintType::AxisRadius: return QStringLiteral("R");
     case ConstraintType::AxisDiameter: return QStringLiteral("⌀");
+    case ConstraintType::MaximumDistance: return QStringLiteral("↔");
+    case ConstraintType::MaximumHorizontalDistance: return QStringLiteral("⟷");
+    case ConstraintType::MaximumVerticalDistance: return QStringLiteral("↕");
+    case ConstraintType::MinimumDistance: return QStringLiteral("↔");
+    case ConstraintType::MinimumHorizontalDistance: return QStringLiteral("⟷");
+    case ConstraintType::MinimumVerticalDistance: return QStringLiteral("↕");
     case ConstraintType::HorizontalDistance: return QStringLiteral("⟷");
     case ConstraintType::VerticalDistance: return QStringLiteral("↕");
     }
@@ -1181,6 +1295,7 @@ QString constraintSymbol(ConstraintType type) {
 }
 
 bool isDimension(ConstraintType type) {
+    if (circularExtremumDimension(type)) return true;
     return type == ConstraintType::Offset || type == ConstraintType::Distance || type == ConstraintType::Angle || type == ConstraintType::Radius || type == ConstraintType::Diameter
         || type == ConstraintType::AxisRadius || type == ConstraintType::AxisDiameter || type == ConstraintType::HorizontalDistance
         || type == ConstraintType::VerticalDistance;
@@ -1432,7 +1547,7 @@ SketchConstraint makeConstraint(const SketchObject &sketch, ConstraintType type,
             minus = curveCircleGap(geometry, center, r, -1.0);
         }
         c.value = std::fabs(plus) <= std::fabs(minus) ? 1.0 : -1.0;
-    } else if (isDimension(type)) {
+    } else if (isDimension(type) && (!circularExtremumDimension(type) || circularExtremumRefs(sketch, c))) {
         c.value = currentMeasure(sketch, c);
     }
     return c;
@@ -1462,9 +1577,17 @@ bool angleDirections(const SketchObject &sketch, const SketchConstraint &constra
     if (constraint.type != ConstraintType::Angle || !constraintLines(sketch, constraint, p0, p1, q0, q1)) return false;
     d = p1 - p0;
     e = q1 - q0;
-    const double denominator = cross(d, e);
-    if (std::fabs(denominator) <= 1e-12 * length(d) * length(e)) return false;
-    vertex = p0 + d * (cross(q0 - p0, e) / denominator);
+    if (handleDirection(sketch, constraint.first)) {
+        // L'angolo tra direzioni si legge dal nodo della maniglia. La direzione
+        // di riferimento si trasla qui anche quando le due rette sono parallele.
+        vertex = p0;
+    } else if (handleDirection(sketch, constraint.second)) {
+        vertex = q0;
+    } else {
+        const double denominator = cross(d, e);
+        if (std::fabs(denominator) <= 1e-12 * length(d) * length(e)) return false;
+        vertex = p0 + d * (cross(q0 - p0, e) / denominator);
+    }
     sectorDirections(constraint, d, e);
     return true;
 }
@@ -1474,6 +1597,9 @@ bool chooseAngleSector(const SketchObject &sketch, SketchConstraint &constraint,
     SketchConstraint probe = constraint;
     probe.angleSides = 0;
     if (!angleDirections(sketch, probe, vertex, d, e)) return false;
+    // Alla sovrapposizione delle due direzioni, il cursore non distingue
+    // il settore nullo dal supplementare: conserva quello della quota.
+    if (std::fabs(cross(d, e)) <= 1e-12 * length(d) * length(e)) return true;
     const QPointF v = cursor - vertex;
     if (length(v) <= 1e-12 * std::max(length(d), length(e))) return false;
     // Il settore che contiene il puntatore: tra le direzioni +-d e +-e che
@@ -1753,7 +1879,20 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
             system.centerDependencies(c->second, block.points);
         }
         const TangentContact contact = tangentContact(sketch, *c);
-        block.evaluate = [&system, c, contact](QVector<double> &out) { equations(system, *c, out, &contact); };
+        int separationSide = 0;
+        if (minimumCircularDimension(c->type) && c->value > 0.0) {
+            QPointF p, q;
+            CircularMeasure measure;
+            // Durante una modifica da un'intersezione, mantieni il lato più
+            // vicino anche durante le perturbazioni del Jacobiano. In caso
+            // simmetrico le due direzioni altrimenti si annullano.
+            if (circularExtremumPoints(system, *c, p, q, &measure) && measure.gap() <= 0.0
+                && (measure.positive < 0.0 || measure.negative < 0.0))
+                separationSide = measure.positive >= measure.negative ? 1 : -1;
+        }
+        block.evaluate = [&system, c, contact, separationSide](QVector<double> &out) {
+            equations(system, *c, out, &contact, separationSide);
+        };
         block.linearDerivatives=linearDerivatives(system,*c);
         blocks.append(block);
     }
@@ -1984,6 +2123,8 @@ bool dimensionPoints(const SketchObject &sketch, const SketchConstraint &c, QPoi
         }
         return std::isfinite(best);
     }
+    if (circularExtremumDimension(c.type))
+        return wellFormed(sketch, c) && circularExtremumPoints(System(sketch), c, p, q);
     const bool axial = c.type == ConstraintType::AxisRadius || c.type == ConstraintType::AxisDiameter;
     const bool projected = c.type == ConstraintType::HorizontalDistance || c.type == ConstraintType::VerticalDistance;
     if ((c.type != ConstraintType::Distance && !axial && !projected) || !wellFormed(sketch, c)) return false;

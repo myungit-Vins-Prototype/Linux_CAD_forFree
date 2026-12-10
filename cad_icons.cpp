@@ -162,6 +162,57 @@ std::map<QString, Draw> &registry() {
         p.drawPath(path);
         for (const QPointF &point : {QPointF(3, 17), QPointF(10.5, 12.75), QPointF(21, 7)}) dot(p, point, c.ink, 1.7);
     };
+    icons["splineUniform"] = [](QPainter &p, const IconPalette &c) {
+        QPainterPath path({3, 17});
+        path.quadTo({7, 8}, {12, 12});
+        path.quadTo({17, 16}, {21, 7});
+        p.setPen(stroke(c.accent, 1.8));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(path);
+        line(p, {8, 8.8}, {16, 15.2}, stroke(c.construction, 1.1));
+        dot(p, {12, 12}, c.ink, 1.8);
+    };
+    icons["splineRelax"] = [](QPainter &p, const IconPalette &c) {
+        QPainterPath original({3, 18});
+        original.cubicTo({7, -3}, {16, 31}, {21, 6});
+        p.setBrush(Qt::NoBrush);
+        p.setPen(stroke(c.construction, 1.1, Qt::DashLine));
+        p.drawPath(original);
+        QPainterPath relaxed({3, 18});
+        relaxed.cubicTo({9, 9}, {15, 15}, {21, 6});
+        p.setPen(stroke(c.accent, 1.8));
+        p.drawPath(relaxed);
+    };
+    icons["splineLimit"] = [](QPainter &p, const IconPalette &c) {
+        line(p, {2, 6}, {22, 6}, stroke(c.construction, 1.0, Qt::DashLine));
+        line(p, {2, 18}, {22, 18}, stroke(c.construction, 1.0, Qt::DashLine));
+        QPainterPath path({3, 18});
+        path.cubicTo({8, 18}, {16, 6}, {21, 6});
+        p.setPen(stroke(c.accent, 1.8));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(path);
+        dot(p, {3, 18}, c.ink, 1.7);
+        dot(p, {21, 6}, c.ink, 1.7);
+    };
+    icons["curvatureComb"] = [](QPainter &p, const IconPalette &c) {
+        QPainterPath path({3, 19});
+        path.quadTo({11, 6}, {21, 14});
+        QPainterPath comb;
+        for (int i = 1; i < 6; ++i) {
+            const double t = i / 6.0;
+            const QPointF a = path.pointAtPercent(t);
+            const QPointF tangent = path.pointAtPercent(t + 0.01) - path.pointAtPercent(t - 0.01);
+            const QPointF b = a + QPointF(tangent.y(), -tangent.x()) / std::hypot(tangent.x(), tangent.y())
+                * (4 + 3 * std::sin(t * 3.141592653589793));
+            line(p, a, b, stroke(c.construction, 1.0));
+            if (i == 1) comb.moveTo(b); else comb.lineTo(b);
+        }
+        p.setBrush(Qt::NoBrush);
+        p.setPen(stroke(c.ink, 1.1));
+        p.drawPath(comb);
+        p.setPen(stroke(c.accent, 1.8));
+        p.drawPath(path);
+    };
     icons["nurbs"] = [](QPainter &p, const IconPalette &c) {
         const QPolygonF poles({{3, 19}, {7, 4}, {17, 20}, {21, 5}});
         p.setPen(stroke(c.construction, 1.0, Qt::DashLine));
@@ -330,6 +381,15 @@ std::map<QString, Draw> &registry() {
     };
     icons["dimensionVertical"] = [base=icons["dimension"]](QPainter &p,const IconPalette &c){p.save();p.translate(24,0);p.rotate(90);base(p,c);p.restore();};
     icons["dimensionAligned"] = [base=icons["dimension"]](QPainter &p,const IconPalette &c){p.save();p.translate(12,12);p.rotate(-30);p.translate(-12,-12);base(p,c);p.restore();};
+    icons["dimensionMinimum"] = [](QPainter &p, const IconPalette &c) {
+        p.setPen(stroke(c.ink, 1.3));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QRectF(2.5, 6, 11, 11));
+        line(p, {21, 5}, {21, 18}, stroke(c.ink, 1.3));
+        line(p, {13.5, 11.5}, {21, 11.5}, stroke(c.accent, 1.3));
+        arrowHead(p, {13.5, 11.5}, {18, 11.5}, c.accent);
+        arrowHead(p, {21, 11.5}, {16.5, 11.5}, c.accent);
+    };
     const auto letter = [](const QString &text, bool framed) {
         return [text, framed](QPainter &p, const IconPalette &c) {
             if (framed) {
@@ -650,6 +710,14 @@ std::map<QString, Draw> &registry() {
     icons["union"] = booleanIcon(0);
     icons["intersection"] = booleanIcon(1);
     icons["difference"] = booleanIcon(2);
+    icons["splitSurface"] = [](QPainter &p, const IconPalette &c) {
+        polygon(p, QPolygonF({{3, 9}, {20, 3}, {21, 17}, {5, 21}}), c.faceMid, stroke(c.ink, 1.0));
+        QPainterPath divider({10, 6.5});
+        divider.cubicTo({11, 11}, {9, 15}, {12, 19.25});
+        p.setPen(stroke(c.accent, 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(divider);
+    };
     icons["trimSurface"] = [](QPainter &p, const IconPalette &c) {
         // Superficie divisa da una curva: la parte tenuta piena, quella tolta tratteggiata.
         QPainterPath kept({3, 9});

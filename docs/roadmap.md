@@ -713,15 +713,26 @@ volumetrica ricava asse, ingombro e meridiano dal B-rep selezionato.
 Sono supportati solidi a giro intero con sfera, cilindro, cono e calotte
 sferiche coassiali con rifili circolari, anche in posizione inclinata.
 Sono ammessi anche meridiani spline razionali fino al grado 5, su più
-campate e con rientri radiali. Il fianco deve corrispondere al dominio
-del meridiano, delimitato da anelli circolari o poli. Il meridiano
-si chiude sull'asse e la monotonia polare certifica la separazione
-dei livelli omotetici rispetto al centro assiale. Sono supportate
+campate e con rientri radiali o ritorni in quota. Il fianco deve
+corrispondere al dominio del meridiano, delimitato da anelli circolari
+o poli. Il meridiano si chiude sull'asse. Le campate sono ordinate per
+angolo rispetto al punto medio dei poli e la monotonia polare
+certifica la separazione dei livelli omotetici. Sono supportate
 anche le calotte toroidali delimitate da due anelli circolari
 coassiali. Il kernel identifica il ramo effettivo nella carta UV,
 suddivide all’eventuale estremo radiale e costruisce archi razionali
 sul meridiano originale. Restano esclusi i corpi cavi, il toro intero
 e i profili per cui la separazione dei livelli resta inconcludente.
+
+Il 9 dicembre, un meridiano NURBS cubico a tre campate con un ritorno
+oltre la quota del polo superiore è passato dal rifiuto a un solido
+chiuso a tre livelli. La prova del kernel controlla la coincidenza
+della parete esterna con la curva sorgente anche nel ritorno. Dal
+pannello Qt offscreen, **Calcola** e **Conferma** hanno costruito
+14.424 facce senza costole, sia con una NURBS razionale sia con una
+Spline di schizzo. Per entrambe sono stati verificati il grafico di
+flessione e la rigenerazione del .prt senza cache. Build Release Linux
+e 26/26 test di quantizzazione e strutture volumetriche superati.
 
 Il 3 dicembre 2026, la copia di recupero di Senza nome ha riprodotto
 il rifiuto precedente in Parametri automatici. Rivoluzione 1 è a 360°

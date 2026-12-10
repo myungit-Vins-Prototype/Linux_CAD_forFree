@@ -25,6 +25,8 @@ SpatialBridgeSketchPath spatialBridgeSketchPath(const SketchObject &sketch);
 void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchPath &before,
                              const SpatialBridgeSketchPath &after, const QVector<int> &segmentMap,
                              const QVector<int> &curveMap, const SketchPointRemap &points);
+void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &before,
+                                const SpatialCurve3D &after, const QVector<int> &nodeMap);
 
 bool spatialBridgeUsesCurve(const SpatialBridgeEnd &end);
 bool validSpatialBridgeEnd(const SpatialBridgeEnd &end);
@@ -40,5 +42,7 @@ ForgeCurve buildSpatialBridge(const SpatialBridge &bridge, int owner, const QVec
 QVector<ForgeCurve> buildSpatialSketch(const SpatialSketchParameters &sketch, QString *error, int owner = -1,
     const QVector<SketchObject> &sketches = {}, const QVector<ExtrusionObject> &bodies = {},
     SpatialBridgeSources *sources = nullptr);
+SpatialBridgeSources spatialSketchSourcesForEdit(const SpatialSketchParameters &preceding, int owner,
+    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies);
 }
 #endif

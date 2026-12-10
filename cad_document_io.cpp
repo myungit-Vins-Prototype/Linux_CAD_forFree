@@ -93,6 +93,9 @@ constexpr char kMagic[4] = {'F', 'C', 'A', 'D'};
 // 69 contorni apparenti associativi: faccia e lato analitico nel GeometryRef dello schizzo.
 // 70 ellisse definita dai quattro estremi quotabili dei due assi (EllipseExtremes).
 // 62 condizioni trasversali alle guide e riferimenti ai loro appoggi.
+// 91 quote associative di distanza massima su cerchi e archi.
+// 92 quote associative di distanza minima su cerchi e archi.
+// 93 divisione associativa di una superficie con tutte le facce mantenute.
 constexpr quint16 kVersion = kDocumentFormatVersion;
 constexpr quint8 kZlib = 1;
 constexpr quint8 kZstd = 2;
@@ -316,6 +319,8 @@ bool read(ReadStream &in, SketchObject &sketch, quint16 version) {
             qint32 type = 0;
             in >> type;
             c.type = ConstraintType(type);
+            if ((version < 91 && maximumCircularDimension(c.type))
+                || (version < 92 && minimumCircularDimension(c.type))) return false;
             for (ConstraintRef *r : {&c.first, &c.second}) {
                 qint32 kind = -1, element = -1, point = -1;
                 in >> kind >> element >> point;
@@ -684,6 +689,15 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
         writeRefs(out, extraction.additionalTools);
         for (const auto &ref : extraction.additionalTools) out << ref.point.name;
     }
+    if (version >= 93 && body.feature == BodyFeature::SheetTrim) out << body.trimKeepAll;
+}
+
+bool validSheetDivision(const ExtrusionObject &body) {
+    return body.feature == BodyFeature::SheetTrim && body.operation < 0
+        && body.firstBody >= 0 && body.secondBody >= -1 && body.firstBody != body.secondBody
+        && body.sketchIndex >= -1 && (body.secondBody < 0 || body.sketchIndex < 0)
+        && (!body.trimProject || body.sketchIndex >= 0)
+        && !body.trimBoth && body.trimRegions.isEmpty() && body.booleanTools.isEmpty();
 }
 
 // `extras` (solo formato 5): i file scritti durante lo sviluppo del formato 5
@@ -1140,6 +1154,10 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         if (!std::isfinite(extraction.retainedHint) || extraction.retainedHint < 0 || extraction.retainedHint > 1
             || !readRefs(in, extraction.additionalTools, version)) return false;
         for (auto &ref : extraction.additionalTools) in >> ref.point.name;
+    }
+    if (version >= 93 && body.feature == BodyFeature::SheetTrim) {
+        in >> body.trimKeepAll;
+        if (body.trimKeepAll && !validSheetDivision(body)) return false;
     }
     const BodyFeature last = version >= 72 ? BodyFeature::VolumetricStructure : version >= 53 ? BodyFeature::SurfaceTools : version >= 45 ? BodyFeature::SpatialSketch : version >= 44 ? BodyFeature::ExtractedCurve : version >= 39 ? BodyFeature::Thicken : version >= 38 ? BodyFeature::ProjectedCurve : version >= 36 ? BodyFeature::Draft : version >= 35 ? BodyFeature::FillSurface : version >= 27 ? BodyFeature::Thread : version >= 25 ? BodyFeature::Shell : BodyFeature::PlanarSurface;
     if (int(body.feature) < 0 || int(body.feature) > int(last)) return false;
@@ -1994,7 +2012,18 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 if (!std::isfinite(extraction.retainedHint) || extraction.retainedHint < 0 || extraction.retainedHint > 1)
                     return QStringLiteral("Posizione del tratto da conservare non valida.");
             }
-            for (const auto &entity : body.spatialSketch.entities) if (entity.bridge) {
+            const auto &spatial = body.spatialSketch;
+            if (spatial.nextId < 1)
+                return QStringLiteral("Prossimo identificatore dello schizzo 3D non valido.");
+            QSet<int> spatialIds;
+            for (const auto &entity : spatial.entities) {
+                if (entity.id <= 0 || entity.id >= spatial.nextId || spatialIds.contains(entity.id))
+                    return QStringLiteral("Identificatori delle entità dello schizzo 3D non validi.");
+                spatialIds.insert(entity.id);
+                for (const auto &point : entity.points)
+                    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                        return QStringLiteral("Lo schizzo 3D contiene coordinate non finite.");
+                if (!entity.bridge) continue;
                 if (version < 79) return QStringLiteral("La spline ponte richiede il formato 79.");
                 if (!entity.points.isEmpty() || entity.closed ||
                     !std::all_of(entity.bridge->begin(), entity.bridge->end(), validSpatialBridgeEnd))
@@ -2035,6 +2064,10 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     return QStringLiteral("Il giroide a parete richiede il formato 73.");
                 if (body.operation >= 0 || body.firstBody < 0 || !validVolumetricStructureParameters(body.volumeStructure))
                     return QStringLiteral("Parametri della struttura volumetrica non validi.");
+            }
+            if (body.trimKeepAll) {
+                if (version < 93) return QStringLiteral("La divisione di superficie richiede il formato 93.");
+                if (!validSheetDivision(body)) return QStringLiteral("Riferimenti della divisione di superficie non validi.");
             }
             if (!body.trimRegions.isEmpty()) {
                 if (version < 71) return QStringLiteral("Il rifilo multiplo richiede il formato 71.");
@@ -2181,7 +2214,14 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
         }
     }
     quint16 version = hasProfileSourceHistory(drawing) ? 83 : 76;
+    for (const auto &sketch : drawing.sketches) {
+        for (const auto &constraint : sketch.geometricConstraints) {
+            if (minimumCircularDimension(constraint.type)) version = std::max<quint16>(version, 92);
+            if (maximumCircularDimension(constraint.type)) version = std::max<quint16>(version, 91);
+        }
+    }
     for (const auto &body : drawing.extrusions) {
+        if (body.trimKeepAll) version = std::max<quint16>(version, 93);
         if (std::any_of(body.spatialSketch.entities.begin(), body.spatialSketch.entities.end(),
                         [](const SpatialCurve3D &entity) { return entity.bridge.has_value(); }))
             version = std::max<quint16>(version, 79);

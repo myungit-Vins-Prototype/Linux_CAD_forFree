@@ -54,6 +54,7 @@ struct IgesEntity {
     int subordinate = 0;  // 1: dipendente dal padre
     int use = 0;
     int color = 0;        // numero o -DE del 314
+    int transform = 0;   // DE della matrice 124
     std::string label;
 };
 
@@ -152,7 +153,7 @@ public:
             char status[16];
             std::snprintf(status, sizeof status, "000%d%02d00", e.subordinate, e.use);
             const std::string first = field(std::to_string(e.type)) + field(std::to_string(firstLine[k])) + field("0") + field("0") + field("0") + field("0") +
-                                      field("0") + field("0") + field(status);
+                                      field(std::to_string(e.transform)) + field("0") + field(status);
             std::string label = e.label.substr(0, 8);
             label = std::string(8 - label.size(), ' ') + label;
             const std::string second = field(std::to_string(e.type)) + field("0") + field(std::to_string(e.color)) + field(std::to_string(lineCount[k])) +
@@ -962,7 +963,45 @@ std::string writeIges(const std::vector<ExchangeBody> &bodies, const IgesWriteOp
                 const Vec3 p = exchange.curve->point(k == 0 ? range.lo : range.hi);
                 for (int i = 0; i < 3; ++i) maxCoordinate = std::max(maxCoordinate, std::fabs(p[i]));
             }
-            IgesEntity &curve = w.entity(writeIgesCurve(w, *exchange.curve, range, true));
+            const Curve<3> *basis = exchange.curve.get();
+            Transform3 placement;
+            bool transformed = false;
+            while (true) {
+                if (basis->type() == CurveType::Trimmed) {
+                    basis = static_cast<const TrimmedCurve<3> *>(basis)->basis().get();
+                } else if (basis->type() == CurveType::Transformed) {
+                    const auto &placed = static_cast<const TransformedCurve &>(*basis);
+                    placement = placement * placed.transform();
+                    transformed = true;
+                    basis = placed.basis().get();
+                } else {
+                    break;
+                }
+            }
+            // Conserva i poli locali delle spline libere. La matrice separata
+            // evita di arrotondare i piccoli scarti al momento dell'esportazione.
+            // La forma 0 della 124 rappresenta un movimento rigido diretto.
+            double scale = 1.0;
+            const Vec3 x = placement.applyToVector(Vec3(1, 0, 0));
+            const Vec3 y = placement.applyToVector(Vec3(0, 1, 0));
+            const Vec3 z = placement.applyToVector(Vec3(0, 0, 1));
+            const bool local = transformed && basis->type() == CurveType::BSpline &&
+                placement.isSimilarity(&scale) && std::abs(scale - 1.0) <= 8.0 * std::numeric_limits<double>::epsilon() &&
+                dot(cross(x, y), z) > 0.0;
+            int transform = 0;
+            if (local) {
+                IgesEntity matrix;
+                matrix.type = 124;
+                matrix.subordinate = 1;
+                for (int row = 0; row < 3; ++row) {
+                    for (int column = 0; column < 3; ++column)
+                        matrix.params.push_back(igesReal(placement.matrix(row, column)));
+                    matrix.params.push_back(igesReal(placement.translationPart()[row]));
+                }
+                transform = w.add(std::move(matrix));
+            }
+            IgesEntity &curve = w.entity(writeIgesCurve(w, local ? *basis : *exchange.curve, range, true));
+            curve.transform = transform;
             curve.subordinate = 0;
             curve.color = colour;
             curve.label = exchange.name;

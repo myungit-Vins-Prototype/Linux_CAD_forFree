@@ -487,7 +487,7 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
     painter.drawPolyline(featureHandlePath_);
     const QPointF tip = featureHandlePath_.last();
     QPointF tangent = tip - featureHandlePath_.at(featureHandlePath_.size() - 2);
-    if (std::hypot(tangent.x(), tangent.y()) < 0.01) tangent = QPointF(0, value < 0 ? 1 : -1);
+    if (std::hypot(tangent.x(), tangent.y()) < 0.01) tangent = QPointF(0, std::signbit(value) ? 1 : -1);
     tangent /= std::hypot(tangent.x(), tangent.y());
     const QPointF normal(-tangent.y(), tangent.x());
     painter.setBrush(QColor(255, 194, 100));
@@ -944,19 +944,27 @@ void CadViewport::drawDimensions(QPainter &painter) const {
     if (!sketch || !constraintsVisible_) return;
     painter.save();
     painter.setFont(uiFont(9, QFont::DemiBold));
-    // Strumento Quota: il punto che si sceglierebbe e la quota in anteprima (arancio).
+    // La selezione di un tratto risalta lungo la maniglia, la punta ha un marcatore.
     if (drawingTool_ == DrawingTool::Dimension) {
+        const auto screen = [&](const QPointF &point) { return projectWorldPoint(mapSketchPoint(point, *sketch)); };
+        const auto drawSelection = [&](const ConstraintRef &ref, const QPointF &tip, bool handleDirection, double radius) {
+            QPointF node;
+            if (handleDirection && ForgeCad::refPoint(*sketch, {ref.kind, ref.element, (ref.point - kHandlePoint) / 2}, node))
+                painter.drawLine(screen(node), screen(tip));
+            else
+                painter.drawEllipse(screen(tip), radius, radius);
+        };
         QPointF hovered;
         if (dimensionHover_.kind >= 0 && ForgeCad::refPoint(*sketch, dimensionHover_, hovered)) {
             painter.setPen(QPen(kHoverColor, 2.0));
             painter.setBrush(Qt::NoBrush);
-            painter.drawEllipse(projectWorldPoint(mapSketchPoint(hovered, *sketch)), 6.0, 6.0);
+            drawSelection(dimensionHover_, hovered, dimensionHoverHandleDirection_, 6.0);
         }
         for (const SelectedPoint &point : selectedPoints_) {
             if (!isValidSelectedPoint(point)) continue;
             painter.setPen(QPen(kSelectionColor, 2.0));
             painter.setBrush(kSelectionColor);
-            painter.drawEllipse(projectWorldPoint(mapSketchPoint(selectedPointPosition(point), *sketch)), 4.0, 4.0);
+            drawSelection({point.kind, point.element, point.point}, selectedPointPosition(point), point.handleDirection, 4.0);
         }
     }
     const int previewIndex = drawingTool_ == DrawingTool::Dimension && dimensionPreviewValid_ ? int(sketch->geometricConstraints.size()) : -1;

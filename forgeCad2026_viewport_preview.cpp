@@ -237,7 +237,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         preview_.replaced.clear();
         if (!definition.mergeProbe) {
             if (definition.mergeOperation == 2) preview_.replaced = definition.mergeBodies;
-            else if (definition.mergeOperation == 1)
+            else if (definition.mergeOperation == 1 && definition.feature != BodyFeature::Revolution)
                 for (int body : definition.mergeBodies) preview_.restored.insert(body);
         }
     } else if (definition.operation < 0 && definition.feature == BodyFeature::Sweep && !definition.mergeProbe) {
@@ -466,6 +466,10 @@ bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QSt
     }
     body.forgeBody = preview_.geometry;
     body.solid = !preview_.geometry->isSheet();
+    if (body.operation < 0 && body.feature == BodyFeature::Revolution && !body.solid) {
+        body.mergeOperation = 0;
+        body.mergeBodies.clear();
+    }
     const bool completeDisplay = !preview_.resultDisplay.vertices.isEmpty() || !preview_.resultDisplay.edges.isEmpty();
     const bool localDisplay = !preview_.sceneResult && ((body.operation < 0 && body.feature == BodyFeature::Blend)
         || (localMergePreview(body) && body.mergeOperation != 0));
@@ -666,7 +670,11 @@ void CadViewport::startPreviewJob() {
             previewJobInputs_.reset();
             if (workCallback_) workCallback_(false, workText, true);
             if (generation == preview_.generation && (ok || !previewHandlePending_)) {
-                if (probe) {
+                const auto &definition = preview_.definition;
+                if (ok && geometry && definition.operation < 0 && definition.feature == BodyFeature::Revolution
+                    && geometry->isSheet()) {
+                    preview_.replaced.clear();
+                } else if (probe) {
                     const bool localExtrusion = localMergePreview(preview_.definition)
                         && preview_.definition.mergeOperation != 0;
                     if (localExtrusion) {
@@ -681,6 +689,9 @@ void CadViewport::startPreviewJob() {
                     } else {
                         preview_.replaced = ok ? merged : QVector<int>();
                     }
+                } else if (ok && definition.operation < 0 && definition.feature == BodyFeature::Revolution
+                           && definition.mergeOperation == 1) {
+                    for (int body : definition.mergeBodies) preview_.restored.insert(body);
                 }
                 preview_.valid = ok;
                 preview_.diagnostic = std::move(diagnostic);

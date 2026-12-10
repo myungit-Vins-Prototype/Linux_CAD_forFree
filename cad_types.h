@@ -150,8 +150,21 @@ struct ConstraintRef {
 enum class ConstraintType {
     Coincident = 0, Horizontal, Vertical, Parallel, Perpendicular, Collinear, Tangent, Equal, Concentric, Midpoint,
     PointOnCurve, Fix, Distance, Angle, Radius, Diameter, Pattern, Symmetric, AxisRadius, AxisDiameter,
-    HorizontalDistance, VerticalDistance, Quadrant, Offset, Pierce
+    HorizontalDistance, VerticalDistance, Quadrant, Offset, Pierce,
+    MaximumDistance, MaximumHorizontalDistance, MaximumVerticalDistance,
+    MinimumDistance, MinimumHorizontalDistance, MinimumVerticalDistance
 };
+inline bool maximumCircularDimension(ConstraintType type) {
+    return type == ConstraintType::MaximumDistance || type == ConstraintType::MaximumHorizontalDistance
+        || type == ConstraintType::MaximumVerticalDistance;
+}
+inline bool minimumCircularDimension(ConstraintType type) {
+    return type == ConstraintType::MinimumDistance || type == ConstraintType::MinimumHorizontalDistance
+        || type == ConstraintType::MinimumVerticalDistance;
+}
+inline bool circularExtremumDimension(ConstraintType type) {
+    return maximumCircularDimension(type) || minimumCircularDimension(type);
+}
 // Quadrant: first e un punto, second un cerchio/arco; value = 0/1/2/3 per 0/90/180/270 gradi.
 // HorizontalDistance / VerticalDistance: quota lungo l'asse X (o Y) dello
 // schizzo tra due punti (anche di entita' diverse) o tra gli estremi di un
@@ -826,6 +839,7 @@ struct ExtrusionObject {
     int trimPlane = 0;
     EdgePoint trimKeep;
     bool trimBoth = false;
+    bool trimKeepAll = false; // Dividi: conserva tutte le facce della lamina con il bordo comune.
     EdgePoint trimToolKeep;
     // Rifilo multiplo: punti delle regioni mantenute per firstBody, secondBody e booleanTools, in quest'ordine.
     QVector<QVector<SpatialPoint>> trimRegions;

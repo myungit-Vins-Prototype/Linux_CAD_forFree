@@ -1,3 +1,4 @@
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -1010,4 +1011,39 @@ FK_TEST(StepWriteDirectSplineReplicaByOcct) {
     BRepGProp::VolumeProperties(read, properties, 1e-9);
     const double expected = 2 * massProperties(source, 1e-9).volume;
     FK_CHECK_NEAR(properties.Mass(), expected, 1e-7 * expected);
+}
+
+
+FK_TEST(StepPlacedSplineTransfersByOcct) {
+    const auto spline = std::make_shared<BSplineCurve<3>>(5,
+        std::vector<double>{0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1},
+        std::vector<Vec3>{{0, 0, 0}, {-0.005, 0, 0}, {0, 0, 0}, {0.5, 0.125, 0}, {0.75, 0, 0}, {1, 0, 0}});
+    ExchangeBody exchange;
+    exchange.name = "Ponte";
+    exchange.curveRange = {0, 1};
+    exchange.curve = std::make_shared<TransformedCurve>(spline, Transform3::translation(Vec3(400000, 400000, 0)));
+    for (StepSchema schema : {StepSchema::AP203, StepSchema::AP214, StepSchema::AP242}) {
+        StepWriteOptions options;
+        options.schema = schema;
+        const TopoDS_Shape shape = readWithOcct(writeStep({exchange}, options));
+        int edges = 0;
+        for (TopExp_Explorer edge(shape, TopAbs_EDGE); edge.More(); edge.Next()) {
+            ++edges;
+            const BRepAdaptor_Curve restored(TopoDS::Edge(edge.Current()));
+            for (int k = 0; k <= 16; ++k) {
+                const double parameter = double(k) / 16.0;
+                gp_Pnt point;
+                gp_Vec first, second;
+                restored.D2(parameter, point, first, second);
+                Vec3 expected[3];
+                exchange.curve->evaluate(parameter, 2, expected);
+                FK_CHECK(near(Vec3(point.X(), point.Y(), point.Z()), expected[0], 2e-10));
+                FK_CHECK(near(Vec3(first.X(), first.Y(), first.Z()), expected[1], 2e-10));
+                FK_CHECK(near(Vec3(second.X(), second.Y(), second.Z()), expected[2], 1e-9));
+            }
+        }
+        FK_CHECK(edges == 1);
+    }
+    exchange.curveRange = {0.5, 0.5};
+    FK_CHECK_THROWS(writeStep({exchange}));
 }

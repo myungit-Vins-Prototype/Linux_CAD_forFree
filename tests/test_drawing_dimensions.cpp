@@ -1,4 +1,5 @@
 #include "cad_drawing_dimension.h"
+#include "cad_drawing_dimension_repair.h"
 #include "cad_drawing_sheet.h"
 #include "fk_primitives.h"
 #include "fk_revolve.h"
@@ -85,9 +86,118 @@ void checkApparentExtremum(){
         require(!decodeDrawingSheet(QJsonDocument(wrongSchema).toJson(),restored).isEmpty(),"schema precedente senza estremo");
     }
 }
+void checkCircularDistanceExtrema() {
+    DrawingView view;
+    view.kind=DrawingViewKind::ProjectedEdges;
+    const Frame3 frame(Vec3(4,3,0),Vec3(0,0,1),Vec3(1,0,0));
+    DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(makeCylinder(frame,3,8))}};
+    const auto pieces=curves(model,view);
+    const auto circular=std::find_if(pieces.begin(),pieces.end(),[&](const auto &piece){return drawingPrimitive(view,piece).circular;});
+    require(circular!=pieces.end(),"cerchio per distanza massima");
+    const auto circle=drawingAttachment(view,*circular,model,DrawingPointRole::Curve);
+    DrawingAttachment origin;
+    origin.role=DrawingPointRole::Origin;
+    const auto make=[&](DrawingMeasure measure){
+        return drawingDimensionBetween(view,model,pieces,{origin,circle},measure,{10,10},false,{},DrawingCircularDistanceMode::Maximum);
+    };
+    const auto maximum=make(DrawingMeasure::Distance);
+    const auto oblique=result(model,view,maximum);
+    near(oblique.value,8,"massimo allineato al riferimento");
+    near(distance(oblique.second,Vec2(6.4,4.8)),0,"estremo in direzione arbitraria");
+    const auto horizontal=result(model,view,make(DrawingMeasure::HorizontalDistance));
+    near(horizontal.value,7,"massimo orizzontale");
+    near(distance(horizontal.second,Vec2(7,3)),0,"quadrante sul foglio");
+    const auto vertical=result(model,view,make(DrawingMeasure::VerticalDistance));
+    near(vertical.value,6,"massimo verticale");
+    near(distance(vertical.second,Vec2(4,6)),0,"quadrante verticale");
+    DrawingAttachment axis;
+    axis.role=DrawingPointRole::AxisX;
+    const auto fromLine=drawingDimensionBetween(view,model,pieces,{circle,axis},DrawingMeasure::Distance,{10,10},false,{},DrawingCircularDistanceMode::Maximum);
+    near(result(model,view,fromLine).value,6,"massimo dalla retta");
+
+    using Mode=DrawingCircularDistanceMode;
+    const auto makeMinimum=[&](DrawingMeasure measure){
+        return drawingDimensionBetween(view,model,pieces,{origin,circle},measure,{10,10},false,{},Mode::Minimum);
+    };
+    const auto minimum=makeMinimum(DrawingMeasure::Distance);
+    require(minimum.references.back().role==DrawingPointRole::Closest,"ruolo associativo del minimo");
+    const auto alignedMinimum=result(model,view,minimum);
+    near(alignedMinimum.value,2,"minimo allineato al riferimento");
+    near(distance(alignedMinimum.second,Vec2(1.6,1.2)),0,"estremo minimo in direzione arbitraria");
+    const auto horizontalMinimum=makeMinimum(DrawingMeasure::HorizontalDistance);
+    near(result(model,view,horizontalMinimum).value,1,"minimo orizzontale");
+    const auto verticalMinimum=makeMinimum(DrawingMeasure::VerticalDistance);
+    require(result(model,view,verticalMinimum).value==0,"minimo verticale tangente");
+    const auto tangent=drawingDimensionBetween(view,model,pieces,{circle,axis},DrawingMeasure::Distance,{10,10},false,{},Mode::Minimum);
+    require(result(model,view,tangent).value==0,"minimo dalla retta tangente");
+    DrawingDimensionRepair repair(minimum,view,model,pieces,{},1);
+    require(repair.requiresCurve()&&repair.curveRole()==DrawingPointRole::Closest,"ricollegamento conserva il ruolo minimo");
+    repair.pick(drawingAttachment(view,*circular,model,DrawingPointRole::Closest));
+    near(result(model,view,repair.candidate()).value,2,"minimo ricollegato");
+
+    // Il massimo analitico del cerchio intero cade fuori dall'arco rifilato.
+    const auto trimmedParameter=projectPoint(*circular->curve,Vec3(1,3,circular->curve->point(circular->range.lo).z()),circular->range).parameter;
+    auto clipped=pieces;
+    auto &arc=clipped[std::size_t(circular-pieces.begin())];
+    const double trim=arc.range.length()/12;
+    require(trimmedParameter>arc.range.lo+trim&&trimmedParameter<arc.range.hi-trim,"intervallo di prova intorno al minimo");
+    arc.range={trimmedParameter-trim,trimmedParameter+trim};
+    const auto centered=drawingDimensionBetween(view,model,clipped,
+        {origin,drawingAttachment(view,arc,model,DrawingPointRole::Curve)},DrawingMeasure::Distance,{10,10},false,{},DrawingCircularDistanceMode::Maximum);
+    const auto trimmed=evaluateDrawingAttachments(centered,view,model,clipped);
+    const auto endpoint=arc.curve->point(arc.range.lo);
+    near(trimmed.value,std::hypot(endpoint.x(),endpoint.y()),"arco rifilato: massimo su un estremo");
+    auto opposite=pieces;
+    auto &farArc=opposite[std::size_t(circular-pieces.begin())];
+    const auto farPoint=Vec3(6.4,4.8,circular->curve->point(circular->range.lo).z());
+    const auto farParameter=projectPoint(*circular->curve,farPoint,circular->range).parameter;
+    farArc.range={farParameter,farParameter+trim};
+    require(farArc.range.hi<circular->range.hi,"arco di prova sul lato opposto al minimo");
+    const auto clippedMinimum=drawingDimensionBetween(view,model,opposite,
+        {origin,drawingAttachment(view,farArc,model,DrawingPointRole::Curve)},DrawingMeasure::Distance,{10,10},false,{},Mode::Minimum);
+    const auto farEnd=farArc.curve->point(farArc.range.hi);
+    near(evaluateDrawingAttachments(clippedMinimum,view,model,opposite).value,std::hypot(farEnd.x(),farEnd.y()),
+        "arco rifilato: minimo vincolato all’estremo");
+
+    DrawingSheet sheet;
+    sheet.drawing.model=model.version;
+    sheet.drawing.views={view};
+    sheet.drawing.dimensions={maximum};
+    sheet.views={{view.id,"Profilo",{50,50},{1}}};
+    sheet.dimensions={{maximum.id,{70,70}}};
+    QByteArray bytes;
+    ok(encodeDrawingSheet(sheet,bytes));
+    DrawingSheet restored;
+    ok(decodeDrawingSheet(bytes,restored));
+    auto larger=model;
+    larger.bodies={source(makeCylinder(frame,4,8))};
+    near(result(larger,view,restored.drawing.dimensions.front()).value,9,"massimo riaperto e aggiornato con il modello");
+    require(QJsonDocument::fromJson(bytes).object()["schema"].toInt()==32,"schema invariato per quota massima");
+    sheet.drawing.dimensions={minimum};
+    sheet.dimensions={{minimum.id,{70,70}}};
+    ok(encodeDrawingSheet(sheet,bytes));
+    auto root=QJsonDocument::fromJson(bytes).object();
+    require(root["schema"].toInt()==33&&root["drawing"].toObject()["schema"].toInt()==17,"versioni della quota minima");
+    ok(decodeDrawingSheet(bytes,restored));
+    near(result(larger,view,restored.drawing.dimensions.front()).value,1,"minimo riaperto e aggiornato con il modello");
+    require(result(larger,view,tangent).value==0,"minimo zero per retta secante");
+    require(result(larger,view,verticalMinimum).value==0,"minimo zero per coordinata interna all’arco completo");
+    auto enclosing=model;
+    enclosing.bodies={source(makeCylinder(frame,6,8))};
+    near(result(enclosing,view,minimum).value,1,"punto interno: minima distanza dal bordo del cerchio");
+    require(result(enclosing,view,horizontalMinimum).value==0,"minimo orizzontale con attraversamento interno");
+    root["schema"]=32;
+    require(!decodeDrawingSheet(QJsonDocument(root).toJson(),restored).isEmpty(),"schema foglio precedente rifiuta il minimo");
+    auto embedded=root["drawing"].toObject();
+    embedded["schema"]=16;
+    DrawingDocument document;
+    require(!decodeDrawingDocument(QJsonDocument(embedded).toJson(),document).isEmpty(),"schema documento precedente rifiuta il minimo");
+}
+
 }
 int main(){try{
     checkApparentExtremum();
+    checkCircularDistanceExtrema();
     DrawingModelSnapshot model{{QUuid::createUuid(),{}},{source(makeBox(Frame3(),10,6,4))}};DrawingView view;view.kind=DrawingViewKind::ProjectedEdges;auto cs=curves(model,view);
     const auto p=point(view,model,cs,{0,0}),q=point(view,model,cs,{10,6});
     auto distanceDim=drawingDimensionBetween(view,model,cs,{p,q},DrawingMeasure::Distance,{20,20});near(result(model,view,distanceDim).value,std::sqrt(136.),"distanza fra punti di bordi diversi");

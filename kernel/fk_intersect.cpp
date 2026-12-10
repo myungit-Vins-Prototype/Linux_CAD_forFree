@@ -1458,13 +1458,15 @@ PlanarImage planarImage(const Curve<3> &curve, const Interval &range, const Fram
     case CurveType::Trimmed:
         return planarImage(*static_cast<const TrimmedCurve<3> &>(curve).basis(), range, frame);
     case CurveType::Transformed: {
-        // Le isoparametriche delle estrusioni conservano la spline base in
-        // un involucro trasformato. Materializzare la similitudine e' esatto;
-        // per le rette scalate va anche ripristinato il parametro originale.
+        // Componi la posa con la vista prima di trasformare i poli: arrotondarli
+        // in coordinate mondo può perdere componenti piccole della curva locale.
         const auto &transformed = static_cast<const TransformedCurve &>(curve);
+        const Transform3 relative = Transform3::translation(-frame.origin()) * transformed.transform();
+        const Transform3 viewAxes = Transform3::fromFrame(
+            Frame3::fromAxes({}, frame.xDir(), frame.yDir(), frame.zDir())).inverted();
         double scale = 1.0;
-        const auto mapped = transformCurve(transformed.basis(), transformed.transform(), &scale);
-        out = planarImage(*mapped, {range.lo * scale, range.hi * scale}, frame);
+        const auto mapped = transformCurve(transformed.basis(), viewAxes * relative, &scale);
+        out = planarImage(*mapped, {range.lo * scale, range.hi * scale}, Frame3{});
         const auto toCurve = out.toCurve;
         out.toCurve = [toCurve, scale](double t) { return toCurve(t) / scale; };
         return out;

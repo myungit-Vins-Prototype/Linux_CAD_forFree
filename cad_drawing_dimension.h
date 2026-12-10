@@ -42,8 +42,12 @@ DrawingResolvedAttachment resolveDrawingAttachment(const DrawingView &view,const
 // Riusa le curve della vista gia' calcolate; nessuna lettura del workspace.
 DrawingDimensionResult evaluateDrawingAttachments(const DrawingDimension &dimension,const DrawingView &view,
     const DrawingModelSnapshot &model,const std::vector<DrawingCurve> &curves,const DrawingAttachmentResolver &axes={});
+enum class DrawingCircularDistanceMode { Standard, Maximum, Minimum, Center };
+inline bool drawingCircularExtremum(DrawingPointRole role) {
+    return role==DrawingPointRole::Farthest||role==DrawingPointRole::Closest;
+}
 DrawingDimension drawingDimensionBetween(const DrawingView &view,const DrawingModelSnapshot &model,const std::vector<DrawingCurve> &curves,
-    std::vector<DrawingAttachment> references,DrawingMeasure measure,const Kernel::Vec2 &cursor,bool automatic=false,const DrawingAttachmentResolver &axes={});
+    std::vector<DrawingAttachment> references,DrawingMeasure measure,const Kernel::Vec2 &cursor,bool automatic=false,const DrawingAttachmentResolver &axes={},DrawingCircularDistanceMode circularMode=DrawingCircularDistanceMode::Standard);
 // Punti nella stessa vista: catena fra consecutivi oppure ordinate dal primo.
 // Fallisce prima di restituire una serie parziale; non modifica il documento.
 std::vector<DrawingDimension> drawingDimensionSeries(const DrawingView &view,const DrawingModelSnapshot &model,

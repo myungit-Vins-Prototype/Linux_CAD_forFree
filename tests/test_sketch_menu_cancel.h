@@ -25,12 +25,28 @@
                 CadViewport v;v.resize(900,650);SketchObject s;s.curves={curve};v.sketches_={s};v.selectSketch(0);v.history_.clear();
                 if(native){v.show();v.activateWindow();QApplication::processEvents();}
                 const auto before=v.sketches_[0].curves[0];
-                const auto at=v.projectWorldPoint(v.mapSketchPoint(point,s)).toPoint();bool opened=false;
+                const auto at=v.projectWorldPoint(v.mapSketchPoint(point,s)).toPoint();
+                bool opened=false, splineOptions=false;
                 QTimer::singleShot(native?30:0,&v,[&]{
                     auto *menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());
                     if(!menu)for(auto *candidate:v.findChildren<QMenu*>())if(candidate->isVisible()){menu=candidate;break;}
                     if(!menu)return;
                     opened=true;
+                    if (curve.tool == DrawingTool::Spline) {
+                        QStringList options;
+                        bool hasCombToggle = false, missingIcon = false;
+                        for (const QAction *action : menu->actions()) {
+                            if (action->isSeparator()) continue;
+                            missingIcon |= action->icon().isNull();
+                            options.append(action->text());
+                            if (action->text().startsWith(QStringLiteral("Mostra i pettini")))
+                                hasCombToggle = action->isCheckable() && !action->isChecked();
+                        }
+                        splineOptions = !missingIcon && hasCombToggle
+                            && options.contains(QStringLiteral("Uniforma la curvatura (C2)…"))
+                            && options.contains(QStringLiteral("Rilassa la curva…"))
+                            && options.contains(QStringLiteral("Limita le oscillazioni…"));
+                    }
                     if(escape){QKeyEvent key(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(menu,&key);}
                     else menu->close();
                 });
@@ -41,6 +57,7 @@
                     QContextMenuEvent context(QContextMenuEvent::Keyboard,at,v.mapToGlobal(at));v.contextMenuEvent(&context);
                 }
                 require(opened,"menu reale aperto prima di annullare");
+                require(curve.tool != DrawingTool::Spline || splineOptions, "comandi spline con icone e pettini selezionabili");
                 const auto &after=v.sketches_[0].curves[0];
                 require(after.controlPoints==before.controlPoints&&after.tangentHandles==before.tangentHandles&&after.tangentLinked==before.tangentLinked,"Esc/chiusura menu non modifica nodi o maniglie");
                 require(!v.canUndo()&&!v.hasPendingSketchChanges()&&v.sketchMode_,"annullamento menu senza Undo o modifiche pendenti e schizzo ancora aperto");

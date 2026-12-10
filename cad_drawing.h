@@ -129,7 +129,7 @@ enum class DrawingMeasure { SectionLength, EndpointDistance, HorizontalDistance,
 inline bool drawingOrdinate(DrawingMeasure m){return m==DrawingMeasure::OrdinateX||m==DrawingMeasure::OrdinateY;}
 enum class DrawingDimensionSeries { ChainHorizontal, ChainVertical, OrdinateX, OrdinateY };
 enum class DrawingPointRole { Curve, Start, End, Midpoint, Center, Nearest, Origin, AxisX, AxisY,
-    Quadrant0, Quadrant1, Quadrant2, Quadrant3 };
+    Quadrant0, Quadrant1, Quadrant2, Quadrant3, Farthest, Closest };
 struct DrawingAttachment {
     DrawingSectionReference curve;
     DrawingPointRole role=DrawingPointRole::Curve;

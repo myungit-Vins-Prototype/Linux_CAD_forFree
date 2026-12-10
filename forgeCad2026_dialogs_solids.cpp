@@ -822,14 +822,15 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     auto *directionBox = new QComboBox(&dialog);
     directionBox->setObjectName(QStringLiteral("extrusionNextBodyDirection"));
     directionBox->addItems({QStringLiteral("Positivo (normale dello schizzo)"), QStringLiteral("Invertito")});
-    directionBox->setCurrentIndex(definition.distance < 0 ? 1 : 0);
+    directionBox->setCurrentIndex(std::signbit(definition.distance) ? 1 : 0);
     directionBox->setToolTip(QStringLiteral("Arresta il profilo sulle prime superfici incontrate nel verso scelto. "
                                            "Richiede un profilo chiuso, un solo verso e un risultato solido."));
     auto *distanceBox = new ForgeCad::ExpressionSpinBox(&dialog);
     distanceBox->setObjectName(QStringLiteral("extrusionDistance"));
     distanceBox->setDecimals(6);
-    distanceBox->setRange(-100000.0, 100000.0);
-    distanceBox->setValue(definition.distance);
+    distanceBox->setRange(0.0, 100000.0);
+    distanceBox->setAbsoluteInput(true);
+    distanceBox->setValue(std::abs(definition.distance));
     // Versi: uno solo, simmetrica (meta' per parte del piano dello schizzo) o
     // due versi con la seconda distanza dall'altra parte.
     auto *sidesBox = new QComboBox(&dialog);
@@ -839,13 +840,16 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     sidesBox->setToolTip(QStringLiteral("Simmetrica: la distanza in tutto, meta' per parte dello schizzo (solo con la fine a distanza).\n"
                                         "Due versi: la fine scelta da una parte e la seconda distanza dall'altra."));
     auto *distance2Box = new ForgeCad::ExpressionSpinBox(&dialog);
+    distance2Box->setObjectName(QStringLiteral("extrusionDistance2"));
     distance2Box->setDecimals(6);
     distance2Box->setRange(0.0, 100000.0);
-    distance2Box->setValue(definition.distance2);
+    distance2Box->setAbsoluteInput(true);
+    distance2Box->setValue(std::abs(definition.distance2));
     distance2Box->setToolTip(QStringLiteral("Distanza nel verso opposto alla prima (positiva)."));
-    // Inverti il verso: la distanza cambia segno (nei due versi le due
-    // distanze si scambiano); con la fine "fino a" il verso lo da' il riferimento.
     auto *flipButton = new QPushButton(ForgeCad::commandIcon(QStringLiteral("reverseDirection")), QStringLiteral("Inverti il verso"), &dialog);
+    flipButton->setObjectName(QStringLiteral("extrusionReverse"));
+    flipButton->setCheckable(true);
+    flipButton->setChecked(std::signbit(definition.distance));
     flipButton->setToolTip(QStringLiteral("Estrude dall'altra parte del piano dello schizzo"));
     // Come nei raccordi: l'anteprima si calcola con Invio, non a ogni carattere.
     distanceBox->setKeyboardTracking(false);
@@ -899,12 +903,12 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     const auto current = [&] {
         ExtrusionObject d = definition;
         d.extent = extentBox->currentIndex();
-        d.distance = distanceBox->value();
+        double magnitude = distanceBox->value();
         if (d.extent == 4) {
-            const double magnitude = d.distance == 0 ? 1.0 : std::abs(d.distance);
-            d.distance = directionBox->currentIndex() == 1 ? -magnitude : magnitude;
+            if (magnitude == 0.0) magnitude = 1.0;
             d.extentRef = GeometryRef();
         }
+        d.distance = flipButton->isChecked() ? -magnitude : magnitude;
         d.extrudeSides = sidesBox->currentIndex();
         d.distance2 = distance2Box->value();
         // La superficie non si fonde con i solidi.
@@ -948,6 +952,8 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
             label->setText(sides == 1 ? QStringLiteral("Distanza totale:") : QStringLiteral("Distanza:"));
         // La simmetrica non ha verso; con la fine "fino a" lo decide il riferimento.
         flipButton->setEnabled(extent == 0 && sides != 1);
+        flipButton->setText(flipButton->isEnabled() && flipButton->isChecked()
+            ? QStringLiteral("Verso invertito") : QStringLiteral("Inverti il verso"));
         operationBox->setEnabled(!surfaceBox->isChecked());
         const bool merge = !surfaceBox->isChecked() && operationBox->currentIndex() != 0;
         form->setRowVisible(autoBox, merge);
@@ -968,7 +974,7 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
         if (extent == 0 && !picking && !picker.active()) {
             viewport->setFeatureHandle(d, [&](double value) {
                 const QSignalBlocker blocker(distanceBox);
-                distanceBox->setValue(value);
+                distanceBox->setValue(std::abs(value));
                 refresh();
             });
         } else viewport->clearFeatureHandle();
@@ -1011,15 +1017,13 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
         // Il riferimento che non vale per la fine nuova si sceglie di nuovo.
         if (extent == 4) {
             const QSignalBlocker directionBlock(directionBox);
-            directionBox->setCurrentIndex(distanceBox->value() < 0 ? 1 : 0);
+            directionBox->setCurrentIndex(flipButton->isChecked() ? 1 : 0);
         } else if (definition.extentRef.kind >= 0 && !(ForgeCad::geometryRefRoles(definition.extentRef, viewport->sketches()) & roles())) definition.extentRef = GeometryRef();
         refresh();
         if (extent > 0 && extent < 4 && definition.extentRef.kind < 0) pick();
     });
     QObject::connect(directionBox, &QComboBox::currentIndexChanged, &dialog, [&](int direction) {
-        const QSignalBlocker distanceBlock(distanceBox);
-        const double magnitude = distanceBox->value() == 0 ? 1.0 : std::abs(distanceBox->value());
-        distanceBox->setValue(direction == 1 ? -magnitude : magnitude);
+        flipButton->setChecked(direction == 1);
         refresh();
     });
     QObject::connect(operationBox, &QComboBox::currentIndexChanged, &dialog, refresh);
@@ -1030,16 +1034,9 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     });
     QObject::connect(sidesBox, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(flipButton, &QPushButton::clicked, &dialog, [&] {
+        const QSignalBlocker first(distanceBox), second(distance2Box);
         distanceBox->interpretText();
         distance2Box->interpretText();
-        const double d = distanceBox->value();
-        if (sidesBox->currentIndex() == 2) {
-            const double back = distance2Box->value();
-            distanceBox->setValue(d >= 0.0 ? -back : back);
-            distance2Box->setValue(std::fabs(d));
-        } else {
-            distanceBox->setValue(-d);
-        }
         refresh();
     });
     QObject::connect(distanceBox, &QDoubleSpinBox::valueChanged, &dialog, refresh);

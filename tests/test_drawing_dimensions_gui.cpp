@@ -324,6 +324,28 @@ int main(int argc,char **argv){QApplication app(argc,argv);try{
     mode(editor,int(DrawingMeasure::Distance));click(editor,paper({3,0}),Qt::AltModifier);click(editor,paper({10,6}));click(editor,QPointF(105,150));auto nearest=last(editor);require(nearest.references[0].role==DrawingPointRole::Nearest,"Alt sceglie il punto piu' vicino");near(editor.dimensionResult(nearest.id).value,std::sqrt(85.),"distanza dal nearest",.15);
     mode(editor,int(DrawingMeasure::Distance));click(editor,paper({35,0}));click(editor,paper({0,0}));click(editor,QPointF(130,155));auto center=last(editor);require(center.references[0].role==DrawingPointRole::Center,"snap centro del cerchio");near(editor.dimensionResult(center.id).value,35,"distanza dal centro");
     mode(editor,int(DrawingMeasure::Distance));click(editor,paper({38,0}));click(editor,paper({0,0}));click(editor,QPointF(130,162));require(last(editor).references[0].role==DrawingPointRole::Quadrant0,"snap quadrante");near(editor.dimensionResult(last(editor).id).value,38,"quadrante esatto");
+    // M conserva la componente orizzontale e gli agganci durante il ciclo.
+    mode(editor,int(DrawingMeasure::HorizontalDistance));
+    click(editor,paper({38,0}));click(editor,paper({0,0}));move(editor,{133,158});
+    auto *circularMode=editor.findChild<QComboBox *>("drawingDimensionType");
+    key(editor,Qt::Key_M);require(circularMode->currentText()==QStringLiteral("Massima orizzontale"),"M passa al massimo orizzontale");
+    key(editor,Qt::Key_M);require(circularMode->currentText()==QStringLiteral("Minima orizzontale"),"M passa al minimo orizzontale");
+    key(editor,Qt::Key_M);require(circularMode->currentData().toInt()==int(DrawingMeasure::HorizontalDistance),"M torna al centro con la stessa direzione");
+    key(editor,Qt::Key_M);key(editor,Qt::Key_M);
+    require(items(editor,"dimensionPreview")==1,"anteprima minima prima del posizionamento");
+    click(editor,{133,158});const auto minimum=last(editor);
+    require(minimum.references.front().role==DrawingPointRole::Closest&&minimum.measure==DrawingMeasure::HorizontalDistance,
+        "minimo orizzontale associativo inserito con M");
+    near(editor.dimensionResult(minimum.id).value,32,"minimo orizzontale dal bordo circolare");
+
+    mode(editor,circularMode->itemData(circularMode->findText(QStringLiteral("Distanza minima"))).toInt());
+    click(editor,paper({38,0}));
+    editor.findChild<QAction *>("drawingAxisXReferenceAction")->trigger();
+    move(editor,paper({31,-12}));require(items(editor,"dimensionPreview")==1,"anteprima di quota minima nulla");
+    click(editor,paper({31,-12}));const auto intersection=last(editor);
+    require(intersection.id!=minimum.id&&intersection.references.front().role==DrawingPointRole::Closest,"quota nulla associativa inserita");
+    require(editor.dimensionResult(intersection.id).value==0,"distanza minima zero da asse secante");
+
     mode(editor,int(DrawingMeasure::Radius));click(editor,paper({38,0}));click(editor,QPointF(205,85));auto radius=last(editor);near(editor.dimensionResult(radius.id).value,3,"quota radiale interattiva");
     editor.findChild<QAction *>("drawingSmartDimensionAction")->setChecked(false);select(editor,radius.id);bool properties=false;
     QTimer::singleShot(0,[&]{auto *dialog=editor.findChild<QDialog *>("drawingDimensionPropertiesDialog");if(!dialog)return;auto *type=dialog->findChild<QComboBox *>("drawingDimensionMeasure");type->setCurrentIndex(type->findText("Diametro"));dialog->findChild<QSpinBox *>("drawingDimensionDecimals")->setValue(3);properties=true;dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();QTimer::singleShot(100,dialog,&QDialog::reject);});editor.findChild<QAction *>("drawingEditDimensionAction")->trigger();QApplication::processEvents();require(properties,"dialogo proprieta' effettivo");near(editor.dimensionResult(radius.id).value,6,"conversione raggio-diametro");const auto edited=std::find_if(editor.sheet().drawing.dimensions.begin(),editor.sheet().drawing.dimensions.end(),[&](const auto &d){return d.id==radius.id;});require(edited->measure==DrawingMeasure::Diameter&&edited->decimals==3,"tipo e precisione cambiati senza duplicare quota");

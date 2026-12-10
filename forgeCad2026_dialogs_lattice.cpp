@@ -204,6 +204,8 @@ protected:
         if (!(length > 0.)) return;
         const double radius = std::max_element(profile_.begin(), profile_.end(),
             [](const Kernel::Vec2 &a, const Kernel::Vec2 &b) { return a.x() < b.x(); })->x();
+        const auto [lower, upper] = std::minmax_element(profile_.begin(), profile_.end(),
+            [](const Kernel::Vec2 &a, const Kernel::Vec2 &b) { return a.y() < b.y(); });
         // La scala grafica è comune. Limita la freccia illustrativa entro
         // l'inquadratura anche per reticoli nominalmente molto cedevoli.
         const double visualTip = std::min(20. * reference_.reticle, .26 * length);
@@ -212,7 +214,8 @@ protected:
         const int row = fontMetrics().height();
         const QRectF viewport(8, row + 4, width() - 16, height() - 2 * row - 8);
         if (viewport.isEmpty()) return;
-        const QRectF model(-tiltMargin, -radius, length + 2 * tiltMargin, 2 * radius + visualTip);
+        const QRectF model(lower->y() - start - tiltMargin, -radius,
+                           upper->y() - lower->y() + 2 * tiltMargin, 2 * radius + visualTip);
         const double scale = std::min(viewport.width() / model.width(), viewport.height() / model.height());
         const auto screen = [&](const QPointF &point) {
             return viewport.center() + scale * (point - model.center());
@@ -220,7 +223,8 @@ protected:
         const auto contour = [&](double tip) {
             QPainterPath path;
             const auto mapped = [&](const Kernel::Vec2 &sample, double sign) {
-                const double x = sample.y() - start, u = x / length;
+                const double x = sample.y() - start;
+                const double u = std::clamp(x / length, 0., 1.);
                 const double slope = 1.5 * tip / length * u * (2. - u);
                 const double normalOffset = sign * sample.x() / std::hypot(1., slope);
                 return screen({x - normalOffset * slope, tip * cantileverShape(u) + normalOffset});

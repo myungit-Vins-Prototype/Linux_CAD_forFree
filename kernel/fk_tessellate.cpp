@@ -1163,7 +1163,8 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
     std::vector<std::vector<BoundaryPoint>> polygons;
     const double gap = 1e-7 * (std::fabs(center[0]) + std::fabs(center[1]) + 1.0);
     std::function<void(std::vector<BoundaryPoint>)> simple = [&](std::vector<BoundaryPoint> polygon) {
-        for (std::size_t i = 0; i < polygon.size(); ++i)
+        for (std::size_t i = 0; i < polygon.size(); ++i) {
+            cancellationPoint();
             for (std::size_t j = i + 2; j < polygon.size(); ++j) {
                 if (i == 0 && j + 1 == polygon.size()) continue;
                 if (distance(polygon[i].uv, polygon[j].uv) > gap || distance(polygon[i].p, polygon[j].p) > 1e-9 * (1.0 + norm(polygon[i].p))) continue;
@@ -1174,6 +1175,7 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
                 simple(std::move(outer));
                 return;
             }
+        }
         polygons.push_back(std::move(polygon));
     };
     for (const std::vector<BoundaryPoint> &polygon : input) simple(polygon);

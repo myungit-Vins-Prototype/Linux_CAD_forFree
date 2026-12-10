@@ -1,5 +1,6 @@
 #include "cad_datum.h"
 #include "cad_sketch_apparent.h"
+#include "cad_sketch_refs.h"
 #include "cad_features.h"
 #include "cad_spatial_sketch.h"
 
@@ -43,10 +44,21 @@ void setLine(ResolvedRef &r, const Vec3 &point, const Vec3 &direction) {
     r.direction = normalized(direction);
 }
 
-bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, ResolvedRef &r, QString *error, bool sketchSupport = false) {
+bool topologyNameResolved(const EdgePoint &point, GeometryRefTopology topology,
+                          const TopologyReferenceResolution &resolution, QString *error) {
+    if (topology != GeometryRefTopology::RequireName || point.name.isEmpty()
+        || resolution.method == TopologyResolutionMethod::Name) return true;
+    setError(error, QStringLiteral("Il riferimento topologico «%1» non è più risolvibile in modo univoco.").arg(point.name));
+    return false;
+}
+
+bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, ResolvedRef &r, QString *error,
+                      bool sketchSupport = false, GeometryRefTopology topology = GeometryRefTopology::Legacy) {
     const Vec3 p(reference.x, reference.y, reference.z);
     if (kind == 3) {
-        const VertexId vertex = resolveVertexReference(body, reference, std::numeric_limits<double>::max());
+        TopologyReferenceResolution resolution;
+        const VertexId vertex = resolveVertexReference(body, reference, std::numeric_limits<double>::max(), ReferenceState::Same, &resolution);
+        if (!topologyNameResolved(reference, topology, resolution, error)) return false;
         if (!vertex.valid()) return setError(error, QStringLiteral("il corpo non ha vertici")), false;
         r.point = body.vertex(vertex).point;
         r.hasPoint = true;
@@ -206,6 +218,11 @@ bool resolveSketchSupport(const GeometryRef &ref, int owner, const QVector<Sketc
 
 bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                         ResolvedRef &r, QString *error) {
+    return resolveGeometryRef(ref, owner, sketches, bodies, r, error, GeometryRefTopology::Legacy);
+}
+
+bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
+                        ResolvedRef &r, QString *error, GeometryRefTopology topology) {
     r = ResolvedRef();
     const Vec3 p(ref.point.x, ref.point.y, ref.point.z);
     try {
@@ -246,17 +263,18 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
                 return false;
             }
             const ExtrusionObject &body = bodies.at(bodyIndex);
-            if (body.forgeBody) return resolveForgeBody(*body.forgeBody, ref.kind, ref.point, r, error);
+            if (body.forgeBody) return resolveForgeBody(*body.forgeBody, ref.kind, ref.point, r, error, false, topology);
             setError(error, QStringLiteral("il corpo \"%1\" non ha geometria").arg(body.name));
             return false;
         }
         case 6:
         case 7: {
-            if (ref.index < 0 || ref.index >= sketches.size()) {
+            const int sketchIndex = sketchReferenceSourceIndex(ref, sketches, bodies);
+            if (sketchIndex < 0) {
                 setError(error, QStringLiteral("lo schizzo del riferimento non esiste piu'"));
                 return false;
             }
-            const SketchObject &sketch = sketches.at(ref.index);
+            const SketchObject &sketch = sketches.at(sketchIndex);
             if (sketch.datumPlane >= owner && owner >= 0) {
                 setError(error, QStringLiteral("lo schizzo \"%1\" sta su questo piano o su uno successivo").arg(sketch.name));
                 return false;
@@ -433,6 +451,11 @@ void setCurveReferenceComponent(GeometryRef &reference,const ExtrusionObject &bo
 
 bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                      std::vector<PathSegment> &segments, QString *error) {
+    return geometryRefPath(ref, owner, sketches, bodies, segments, error, GeometryRefTopology::Legacy);
+}
+
+bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
+                     std::vector<PathSegment> &segments, QString *error, GeometryRefTopology topology) {
     segments.clear();
     if (owner < 0) owner = int(bodies.size());
     try {
@@ -448,15 +471,18 @@ bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObje
                 return true;
             }
             if (!body.forgeBody) return setError(error, QStringLiteral("il corpo \"%1\" non ha geometria").arg(body.name)), false;
-            const EdgeId edge = resolveEdgeReference(*body.forgeBody, ref.point, std::numeric_limits<double>::max());
+            TopologyReferenceResolution resolution;
+            const EdgeId edge = resolveEdgeReference(*body.forgeBody, ref.point, std::numeric_limits<double>::max(), ReferenceState::Same, &resolution);
+            if (!topologyNameResolved(ref.point, topology, resolution, error)) return false;
             if (!edge.valid()) return setError(error, QStringLiteral("lo spigolo non esiste piu' in \"%1\"").arg(body.name)), false;
             const Edge &e = body.forgeBody->edge(edge);
             segments.push_back({e.curve, e.range});
             return true;
         }
         if (ref.kind == 7) {
-            if (ref.index < 0 || ref.index >= sketches.size()) return setError(error, QStringLiteral("lo schizzo del riferimento non esiste piu'")), false;
-            const SketchObject &sketch = sketches.at(ref.index);
+            const int sketchIndex = sketchReferenceSourceIndex(ref, sketches, bodies);
+            if (sketchIndex < 0) return setError(error, QStringLiteral("lo schizzo del riferimento non esiste piu'")), false;
+            const SketchObject &sketch = sketches.at(sketchIndex);
             if (sketch.datumPlane >= owner && owner >= 0)
                 return setError(error, QStringLiteral("lo schizzo \"%1\" sta su un piano successivo").arg(sketch.name)), false;
             if (ref.element.kind == -1) return sketchPath(sketch, segments, error);

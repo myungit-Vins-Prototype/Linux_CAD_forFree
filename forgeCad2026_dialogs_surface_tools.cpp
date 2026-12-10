@@ -64,6 +64,11 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     PreviewScope preview(viewport, dialog, form, replaced);
     auto *status = new FunctionMessage(&dialog);
     status->setObjectName("surfaceToolStatus");
+    if (mode == 1) {
+        status->setFixedHeight(36);
+        status->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+        setFunctionMessageRole(status, FunctionMessageRole::Information);
+    }
     form->addRow(status);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->setObjectName("surfaceToolButtons");
@@ -74,8 +79,14 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     tolerance->setRange(1e-9, .01);
     tolerance->setValue(definition.surfaceTool.tolerance);
     tolerance->setKeyboardTracking(false);
-    auto *base = new QComboBox(&dialog), *targets = new QComboBox(&dialog);
-    auto *edges = new QListWidget(&dialog);
+    // I controlli delle altre modalità restano fuori dal form e nascosti.
+    // Un widget figlio senza layout altrimenti si apre all'origine del pannello.
+    QWidget inactiveControls(&dialog);
+    inactiveControls.hide();
+    QWidget *extensionControls = mode == 0 ? &dialog : &inactiveControls;
+    QWidget *poleControls = mode == 2 ? &dialog : &inactiveControls;
+    auto *base = new QComboBox(poleControls), *targets = new QComboBox(extensionControls);
+    auto *edges = new QListWidget(extensionControls);
     edges->setMaximumHeight(64);
     base->setObjectName("surfaceToolBase");
     edges->setObjectName("surfaceToolEdge");
@@ -84,15 +95,15 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     QVector<GeometryRef> destinations;
     int extensionPick = 0;
     std::function<void(int)> beginExtensionPick;
-    auto *maximum = new ExpressionSpinBox(&dialog);
+    auto *maximum = new ExpressionSpinBox(extensionControls);
     maximum->setObjectName("surfaceToolMaximum");
     maximum->setRange(1e-6, 1e6);
     maximum->setDecimals(6);
     maximum->setValue(definition.surfaceTool.maximum);
     maximum->setKeyboardTracking(false);
-    auto *linear = new QCheckBox(QStringLiteral("Prolungamento tangente lineare"), &dialog);
+    auto *linear = new QCheckBox(QStringLiteral("Prolungamento tangente lineare"), extensionControls);
     linear->setChecked(definition.extendLinear);
-    auto *poles = new QTableView(&dialog);
+    auto *poles = new QTableView(poleControls);
     auto *poleModel = new SurfacePolesModel(poles);
     poles->setModel(poleModel);
     QVector<int> displayedRows;
@@ -109,22 +120,22 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         poles->setColumnWidth(c, c < 2 ? 56 : 72);
     }
 
-    auto *poleOrientation = new QComboBox(&dialog);
+    auto *poleOrientation = new QComboBox(poleControls);
     poleOrientation->setObjectName("surfacePolesOrientation");
     poleOrientation->addItems({QStringLiteral("Globale (X, Y, Z)"),QStringLiteral("Locale (U, V, normale)")});
-    auto *poleBox = new QPushButton(QStringLiteral("Selezione rettangolare"), &dialog);
+    auto *poleBox = new QPushButton(QStringLiteral("Selezione rettangolare"), poleControls);
     poleBox->setObjectName("surfacePolesBoxSelection");
     poleBox->setCheckable(true);
     poleBox->setToolTip(QStringLiteral("Attiva il riquadro oppure tieni premuto Alt e trascina. Sullo sfondo, senza Alt, trascina per ruotare."));
-    auto *hiddenPoles = new QCheckBox(QStringLiteral("Mostra poli nascosti"), &dialog);
+    auto *hiddenPoles = new QCheckBox(QStringLiteral("Mostra poli nascosti"), poleControls);
     hiddenPoles->setObjectName("surfacePolesShowHidden");
     hiddenPoles->setToolTip(QStringLiteral("Mostra e rende selezionabili anche i poli coperti dal corpo. La vista normale mostra soltanto quelli visibili."));
     hiddenPoles->setChecked(false);
     viewport->setSurfacePoleHiddenVisible(false);
     QObject::connect(hiddenPoles, &QCheckBox::toggled, &dialog, [=](bool checked) { viewport->setSurfacePoleHiddenVisible(checked); });
-    auto *soft = new QCheckBox(QStringLiteral("Trascina anche i poli vicini"), &dialog);
+    auto *soft = new QCheckBox(QStringLiteral("Trascina anche i poli vicini"), poleControls);
     soft->setObjectName("surfacePolesSoft");soft->setChecked(definition.surfaceTool.poleSoft);
-    auto *influence = new QWidget(&dialog);auto *influenceForm = new QFormLayout(influence);
+    auto *influence = new QWidget(poleControls);auto *influenceForm = new QFormLayout(influence);
     influenceForm->setContentsMargins(0,0,0,0);
     std::array<QSpinBox *,2> radii;
     for(int direction=0;direction<2;++direction){
@@ -134,27 +145,27 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         influenceForm->addRow(direction==0?QStringLiteral("Raggio U (poli):"):QStringLiteral("Raggio V (poli):"),radii[direction]);
     }
     influence->setVisible(soft->isChecked());
-    auto *keepConnected=new QCheckBox(QStringLiteral("Mantieni i bordi connessi (G0)"),&dialog);
+    auto *keepConnected=new QCheckBox(QStringLiteral("Mantieni i bordi connessi (G0)"),poleControls);
     keepConnected->setObjectName("surfacePolesKeepConnected");keepConnected->setChecked(definition.surfaceTool.poleContinuity>=1);
-    auto *keepTangent=new QCheckBox(QStringLiteral("Mantieni la tangenza (G1)"),&dialog);
+    auto *keepTangent=new QCheckBox(QStringLiteral("Mantieni la tangenza (G1)"),poleControls);
     keepTangent->setObjectName("surfacePolesKeepTangent");keepTangent->setChecked(definition.surfaceTool.poleContinuity>=2);
-    auto *keepCurvature=new QCheckBox(QStringLiteral("Mantieni la curvatura esistente (G2)"),&dialog);
+    auto *keepCurvature=new QCheckBox(QStringLiteral("Mantieni la curvatura esistente (G2)"),poleControls);
     keepCurvature->setObjectName("surfacePolesKeepCurvature");keepCurvature->setChecked(definition.surfaceTool.poleContinuity==4);
-    auto *continuityInfo = new FunctionMessage(&dialog);
+    auto *continuityInfo = new FunctionMessage(poleControls);
     continuityInfo->setObjectName("surfacePolesContinuityInfo");
     continuityInfo->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     continuityInfo->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     continuityInfo->setMinimumHeight(96);
-    auto *checkContinuity=new QPushButton(QStringLiteral("Verifica continuità"),&dialog);checkContinuity->setObjectName("surfacePolesCheckContinuity");
-    auto *poleSelection = new FunctionMessage(&dialog);
+    auto *checkContinuity=new QPushButton(QStringLiteral("Verifica continuità"),poleControls);checkContinuity->setObjectName("surfacePolesCheckContinuity");
+    auto *poleSelection = new FunctionMessage(poleControls);
     poleSelection->setObjectName("surfacePolesSelection");
-    auto *poleGridInfo = new QLabel(&dialog);
+    auto *poleGridInfo = new QLabel(poleControls);
     poleGridInfo->setObjectName("surfacePolesGridInfo");
     poleGridInfo->setWordWrap(true);
-    auto *refitEnabled = new QCheckBox(QStringLiteral("Semplifica la griglia (approssima la superficie)"), &dialog);
+    auto *refitEnabled = new QCheckBox(QStringLiteral("Semplifica la griglia (approssima la superficie)"), poleControls);
     refitEnabled->setObjectName("surfacePolesRefitEnabled");
     refitEnabled->setChecked(definition.surfaceTool.refitU > 0);
-    auto *refitControls = new QWidget(&dialog);
+    auto *refitControls = new QWidget(poleControls);
     auto *refitForm = new QFormLayout(refitControls);
     refitForm->setContentsMargins(0,0,0,0);
     QSpinBox *refitCounts[2];
@@ -192,9 +203,9 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     double refitDeviation = 0;
     QString poleLoadError;
     SurfacePolesSession poleSession;
-    auto *faceList=new QListWidget(&dialog);
+    auto *faceList=new QListWidget(poleControls);
     faceList->setObjectName("surfacePolesFaces");faceList->setMaximumHeight(112);
-    auto *faceControls=new QWidget(&dialog);auto *faceLayout=new QHBoxLayout(faceControls);faceLayout->setContentsMargins(0,0,0,0);
+    auto *faceControls=new QWidget(poleControls);auto *faceLayout=new QHBoxLayout(faceControls);faceLayout->setContentsMargins(0,0,0,0);
     auto *pickFaces=new QPushButton(QStringLiteral("Scegli facce nella vista"),faceControls);
     pickFaces->setObjectName("surfacePolesPickFaces");
     auto *allFaces=new QPushButton(QStringLiteral("Tutte"),faceControls),*noFaces=new QPushButton(QStringLiteral("Nessuna"),faceControls);
@@ -248,27 +259,32 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         if (mode != 0)
             form->addRow(QStringLiteral("Superficie:"), base);
     }
-    auto *rowList = new GeometryReferenceList(dialog, viewport, "surfaceNetworkU"),
-         *columnList = new GeometryReferenceList(dialog, viewport, "surfaceNetworkV");
+    auto *rowList = mode == 1 ? new GeometryReferenceList(dialog, viewport, "surfaceNetworkU") : nullptr;
+    auto *columnList = mode == 1 ? new GeometryReferenceList(dialog, viewport, "surfaceNetworkV") : nullptr;
     CurvePicker picker;
     picker.viewport = viewport;
     picker.owner = owner;
     picker.status = [&](const QString &text, bool) { status->setText(text); };
     const auto familyControls = [&](GeometryReferenceList *list, QVector<GeometryRef> *refs, const QString &name) {
         auto *box = new QWidget(&dialog);
-        auto *layout = new QHBoxLayout(box);
+        auto *layout = new QVBoxLayout(box);
         layout->setContentsMargins(0, 0, 0, 0);
+        list->setMaximumHeight(84);
+        layout->addWidget(list);
+        auto *actions = new QHBoxLayout();
+        layout->addLayout(actions);
         auto *pick = new QPushButton(QStringLiteral("Scegli %1 nella vista").arg(name), box);
         pick->setObjectName(name == "U" ? "surfaceNetworkPickU" : "surfaceNetworkPickV");
         auto *remove = new QPushButton(QStringLiteral("Togli"), box), *up = new QPushButton(QStringLiteral("Su"), box),
-             *down = new QPushButton(QStringLiteral("Giu'"), box);
+             *down = new QPushButton(QStringLiteral("Giù"), box);
         for (auto *button : {pick, remove, up, down})
-            layout->addWidget(button);
+            actions->addWidget(button);
         QObject::connect(pick, &QPushButton::clicked, &dialog, [&, refs] {
             if (picker.active == refs)
                 picker.stop();
             else
                 picker.start(refs);
+            refresh();
         });
         QObject::connect(remove, &QPushButton::clicked, &dialog, [&, refs, list] {
             const int row = list->currentRow();
@@ -287,22 +303,20 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         QObject::connect(down, &QPushButton::clicked, &dialog, [move] { move(1); });
         return box;
     };
-    auto *pickEdge = new QPushButton(QStringLiteral("Scegli il bordo nella vista"), &dialog);
+    auto *pickEdge = new QPushButton(QStringLiteral("Scegli il bordo nella vista"), extensionControls);
     pickEdge->setObjectName("surfaceToolPickEdge");
-    auto *pickReference = new QPushButton(QStringLiteral("Scegli il riferimento nella vista"), &dialog);
+    auto *pickReference = new QPushButton(QStringLiteral("Scegli il riferimento nella vista"), extensionControls);
     pickReference->setObjectName("surfaceToolPickTarget");
-    auto *targetList = new GeometryReferenceList(dialog, viewport, "surfaceToolTargets");
-    auto *removeTarget = new QPushButton(QStringLiteral("Togli il riferimento selezionato"), &dialog);
+    auto *targetList = mode == 0 ? new GeometryReferenceList(dialog, viewport, "surfaceToolTargets") : nullptr;
+    auto *removeTarget = new QPushButton(QStringLiteral("Togli il riferimento selezionato"), extensionControls);
     removeTarget->setObjectName("surfaceToolRemoveTarget");
     if (mode == 1) {
         form->addRow(ForgeCad::Gui::wrappedNote(
             QStringLiteral("Due famiglie ordinate di curve aperte: ogni U deve incrociare ogni V una sola volta. Ogni cella interpola i "
                            "quattro lati; continuita' interna G0. Da 2 a 16 curve per famiglia. Le curve originali restano disponibili."),
             &dialog));
-        form->addRow(QStringLiteral("Curve U:"), rowList);
-        form->addRow(familyControls(rowList, &definition.ruledFirst, "U"));
-        form->addRow(QStringLiteral("Curve V:"), columnList);
-        form->addRow(familyControls(columnList, &definition.ruledSecond, "V"));
+        form->addRow(QStringLiteral("Curve U:"), familyControls(rowList, &definition.ruledFirst, "U"));
+        form->addRow(QStringLiteral("Curve V:"), familyControls(columnList, &definition.ruledSecond, "V"));
         picker.changed = schedule;
         picker.install();
     } else if (mode == 0) {
@@ -608,8 +622,19 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
             rowList->setReferences(definition.ruledFirst);
             columnList->setReferences(definition.ruledSecond);
             viewport->setReferenceMarks(definition.ruledFirst + definition.ruledSecond);
-            if (definition.ruledFirst.size() < 2 || definition.ruledSecond.size() < 2) {
-                fail(QStringLiteral("Scegli almeno due curve per ciascuna famiglia."));
+            const bool complete = definition.ruledFirst.size() >= 2 && definition.ruledSecond.size() >= 2;
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(complete);
+            if (picker.active) {
+                status->setText(picker.active == &definition.ruledFirst
+                    ? QStringLiteral("Clicca le curve U. Esc termina la selezione.")
+                    : QStringLiteral("Clicca le curve V. Esc termina la selezione."));
+            } else if (!complete) {
+                status->setText(QStringLiteral("Scegli almeno due curve per ciascuna famiglia."));
+            }
+            if (!complete || picker.active) {
+                viewport->clearPreview();
+                preview.label->setText(complete ? QStringLiteral("termina la selezione per vedere l’anteprima")
+                                                : QStringLiteral("in attesa delle curve U e V"));
                 return;
             }
         } else if (mode == 0) {
@@ -893,31 +918,6 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     QObject::connect(maximum, &QDoubleSpinBox::valueChanged, &dialog, schedule);
     QObject::connect(tolerance, &QDoubleSpinBox::valueChanged, &dialog, schedule);
     QObject::connect(linear, &QCheckBox::toggled, &dialog, schedule);
-    if (mode != 2)
-        base->hide();
-    if (mode != 0) {
-        edges->hide();
-        targets->hide();
-        maximum->hide();
-        linear->hide();
-        pickReference->hide();
-        pickEdge->hide();
-        targetList->hide();
-        removeTarget->hide();
-    }
-    if (mode != 1) {
-        rowList->hide();
-        columnList->hide();
-    }
-    if (mode != 2) {
-        faceList->hide();faceControls->hide();
-        refitEnabled->hide();refitControls->hide();
-        poles->hide();
-        poleOrientation->hide();
-        hiddenPoles->hide();
-        poleBox->hide();keepConnected->hide();keepTangent->hide();keepCurvature->hide();continuityInfo->hide();checkContinuity->hide();
-        poleSelection->hide();
-    }
     form->addRow(QStringLiteral("Tolleranza geometrica:"), tolerance);
     dialog.layout()->addWidget(buttons);
     if (mode != 1)

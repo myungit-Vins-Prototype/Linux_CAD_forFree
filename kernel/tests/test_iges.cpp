@@ -14,6 +14,9 @@
 #include <IGESControl_Controller.hxx>
 #include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>
+#include <IGESData_IGESModel.hxx>
+#include <IGESGeom_BSplineCurve.hxx>
+#include <IGESGeom_TransformationMatrix.hxx>
 #include <Interface_Static.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -447,4 +450,111 @@ FK_TEST(IgesRejectsCyclicCompositeCurves) {
     const std::string target = line.substr(6, line.find(';') - 6);
     FK_CHECK(rejected(editParameterLine(valid, "102,1," + target + ";", "102,1," + self + ";")));
     FK_CHECK(rejected(editParameterLine(valid, "102,1," + target + ";", "102,99999999," + target + ";")));
+}
+
+
+FK_TEST(IgesPlacedSplinePreservesLocalPoles) {
+    // Ponte alla scala fisica della regressione G2: lo scarto Y dei poli
+    // è molto più piccolo della distanza fra due double attorno a 400000.
+    const double chord = std::ldexp(1.0, -30);
+    const double rise = 800.0 * chord * chord / 20.0;
+    const auto spline = std::make_shared<BSplineCurve<3>>(5,
+        std::vector<double>{0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1},
+        std::vector<Vec3>{{0, 0, 0}, {-chord * 0.005, 0, 0}, {0, 0, 0},
+                          {chord / 2.0, rise, 0}, {chord * 0.75, 0, 0}, {chord, 0, 0}});
+    const Vec3 origin(400000, 400000, 0);
+    const auto place = [](const CurvePtr<3> &curve, const Transform3 &transform) {
+        return std::make_shared<TransformedCurve>(curve, transform);
+    };
+    ExchangeBody exchange;
+    exchange.name = "Ponte";
+    exchange.curveRange = {0, 1};
+
+    const auto check = [&](const BSplineCurve<3> &expected, const Transform3 &placement) {
+        const std::string content = writeIges({exchange});
+        {
+            std::ofstream file(tempPath(), std::ios::binary);
+            file << content;
+        }
+        IGESControl_Controller::Init();
+        IGESControl_Reader reader;
+        const auto status = reader.ReadFile(tempPath().c_str());
+        std::remove(tempPath().c_str());
+        FK_CHECK(status == IFSelect_RetDone);
+        if (status != IFSelect_RetDone) return;
+        const auto model = reader.IGESModel();
+        Handle(IGESGeom_BSplineCurve) restored;
+        for (int k = 1; k <= model->NbEntities(); ++k) {
+            const auto candidate = Handle(IGESGeom_BSplineCurve)::DownCast(model->Entity(k));
+            if (!candidate.IsNull()) restored = candidate;
+        }
+        FK_CHECK(!restored.IsNull());
+        if (restored.IsNull()) return;
+        const auto matrix = Handle(IGESGeom_TransformationMatrix)::DownCast(restored->Transf());
+        FK_CHECK(!matrix.IsNull());
+        if (matrix.IsNull()) return;
+        FK_CHECK(matrix->FormNumber() == 0);
+        FK_CHECK(restored->Degree() == expected.degree());
+        FK_CHECK(restored->NbPoles() == int(expected.poles().size()));
+        FK_CHECK(restored->NbKnots() == int(expected.knots().size()));
+        for (int k = 0; k < restored->NbPoles() && k < int(expected.poles().size()); ++k) {
+            const gp_Pnt local = restored->Pole(k);
+            const Vec3 &pole = expected.poles()[k];
+            FK_CHECK(near(Vec3(local.X(), local.Y(), local.Z()), pole, 1e-30));
+            const gp_Pnt world = restored->TransformedPole(k);
+            FK_CHECK(near(Vec3(world.X(), world.Y(), world.Z()), placement.applyToPoint(pole), 1e-14));
+        }
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column)
+                FK_CHECK_NEAR(matrix->Data(row + 1, column + 1), placement.matrix(row, column), 1e-15);
+            FK_CHECK_NEAR(matrix->Data(row + 1, 4), placement.translationPart()[row], 1e-14);
+        }
+        FK_CHECK_NEAR(restored->UMin(), exchange.curveRange.lo, 1e-15);
+        FK_CHECK_NEAR(restored->UMax(), exchange.curveRange.hi, 1e-15);
+    };
+    const Transform3 translation = Transform3::translation(origin);
+    exchange.curve = place(spline, translation);
+    check(*spline, translation);
+
+    // Rifilo interposto fra due piazzamenti, con rotazione e traslazione
+    // aggiuntive. Una seconda esportazione a una posizione diversa conserva
+    // gli stessi poli locali sullo stesso intervallo.
+    const Transform3 inner = Transform3::translation(Vec3(chord, 0, 0));
+    const Transform3 rotation = Transform3::rotation(Vec3(), Vec3(0, 0, 1), 0.4);
+    exchange.curveRange = {0.25, 0.75};
+    const auto trim = std::make_shared<TrimmedCurve<3>>(place(spline, inner), 0.25, 0.75);
+    const auto expected = detail::boundedExchangeSpline(*spline, exchange.curveRange);
+    exchange.curve = place(trim, translation * rotation);
+    check(expected, translation * rotation * inner);
+    const Transform3 moved = Transform3::translation(-origin);
+    exchange.curve = place(trim, moved * rotation);
+    check(expected, moved * rotation * inner);
+
+    exchange.curveRange = {0.5, 0.5};
+    FK_CHECK_THROWS(writeIges({exchange}));
+}
+
+
+FK_TEST(IgesPlacedSplineTransfersByOcct) {
+    const auto spline = std::make_shared<BSplineCurve<3>>(3,
+        std::vector<double>{0, 0, 0, 0, 1, 1, 1, 1},
+        std::vector<Vec3>{{0, 0, 0}, {0.25, 0, 0}, {0.75, 0.125, 0}, {1, 0, 0}});
+    ExchangeBody exchange;
+    exchange.name = "Ponte";
+    exchange.curveRange = {0, 1};
+    const Transform3 placement = Transform3::translation(Vec3(400000, 400000, 0)) *
+        Transform3::rotation(Vec3(), Vec3(0, 0, 1), 0.4);
+    exchange.curve = std::make_shared<TransformedCurve>(spline, placement);
+    const TopoDS_Shape shape = readWithOcct(writeIges({exchange}));
+    int edges = 0;
+    for (TopExp_Explorer edge(shape, TopAbs_EDGE); edge.More(); edge.Next()) {
+        ++edges;
+        const BRepAdaptor_Curve restored(TopoDS::Edge(edge.Current()));
+        for (int k = 0; k <= 16; ++k) {
+            const double parameter = double(k) / 16.0;
+            const gp_Pnt point = restored.Value(parameter);
+            FK_CHECK(near(Vec3(point.X(), point.Y(), point.Z()), exchange.curve->point(parameter), 2e-10));
+        }
+    }
+    FK_CHECK(edges == 1);
 }

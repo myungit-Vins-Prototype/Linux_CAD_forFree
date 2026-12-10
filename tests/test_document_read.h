@@ -397,7 +397,106 @@ void documentRevolvedCellularTest() {
             "quote delle celle multistrato conservate nel formato nativo");
 }
 
+void documentSpatialBridgeDefinitionTests() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+    SpatialCurve3D path;
+    path.id = 2;
+    path.points = {{0,0,0},{4,0,0},{4,6,0}};
+    SpatialCurve3D bridge;
+    bridge.id = 5;
+    bridge.spline = true;
+    bridge.bridge.emplace();
+    auto &first = bridge.bridge->at(0);
+    first.localCurve = 2;
+    first.piece = 1;
+    first.position = .625;
+    first.reverse = first.curvature = true;
+    first.influence = .375;
+    auto &last = bridge.bridge->at(1);
+    last.source.kind = 0;
+    last.source.point.z = 8.;
+    last.tangent = false;
+    ExtrusionObject body;
+    body.feature = BodyFeature::SpatialSketch;
+    body.featureId = 7431;
+    body.spatialSketch = {6, {path, bridge}};
+    DocumentState document;
+    document.extrusions = {body};
+
+    const auto rejects = [&](const auto &edit, const char *description) {
+        auto malformed = document;
+        edit(malformed.extrusions[0].spatialSketch);
+        QByteArray bytes("copia precedente");
+        require(!encodeDocument(malformed, bytes, false).isEmpty() && bytes == QByteArray("copia precedente"),
+                description);
+    };
+    rejects([](auto &sketch) { sketch.entities[1].id = sketch.entities[0].id; },
+            "il salvataggio rifiuta l'identità di un ponte duplicata nella sorgente");
+    rejects([](auto &sketch) { sketch.nextId = sketch.entities[1].id; },
+            "il salvataggio rifiuta il prossimo ID già occupato dal ponte");
+    rejects([](auto &sketch) { sketch.entities[0].points[1].z = std::numeric_limits<double>::quiet_NaN(); },
+            "il salvataggio rifiuta una coordinata non finita nella sorgente del ponte");
+
+    const auto compare = [&](const DocumentState &restored) {
+        require(restored.extrusions.size() == 1 && restored.extrusions[0].spatialSketch.nextId == 6,
+                "ID sparsi e prossimo identificatore mantenuti");
+        auto feature = restored.extrusions[0];
+        const auto &entities = feature.spatialSketch.entities;
+        require(entities.size() == 2 && entities[0].id == 2 && entities[1].id == 5 && entities[1].bridge,
+                "la definizione mantiene l'ordine dei due ID");
+        const auto &loaded = entities[1].bridge->at(0);
+        require(loaded.localCurve == 2 && loaded.piece == 1 && loaded.position == .625 &&
+                loaded.reverse && loaded.tangent && loaded.curvature && loaded.influence == .375,
+                "continuità, frazione, verso e influenza ricaricati");
+        buildGeometry(feature, 0, {}, {});
+        require(feature.curve && feature.curves.size() == 2 &&
+                distance(feature.curves[1]->point(0.), Vec3(4.,3.75,0.)) < 1e-10,
+                "la definizione riaperta ricostruisce il ponte sul tratto scelto");
+    };
+    buildGeometry(document.extrusions[0], 0, {}, {});
+    QTemporaryDir directory;
+    const auto savedPath = directory.filePath(QStringLiteral("ponte-identita.prt"));
+    require(directory.isValid() && saveDocumentFile(savedPath, document, false).isEmpty(),
+            "salvataggio iniziale di uno schizzo 3D valido");
+    QFile saved(savedPath);
+    require(saved.open(QIODevice::ReadOnly), "lettura del file originale");
+    const QByteArray originalBytes = saved.readAll();
+    saved.close();
+    auto duplicate = document;
+    duplicate.extrusions[0].spatialSketch.entities[1].id = path.id;
+    require(!saveDocumentFile(savedPath, duplicate, false).isEmpty() && saved.open(QIODevice::ReadOnly)
+            && saved.readAll() == originalBytes, "un salvataggio rifiutato conserva il file originale");
+
+    for (bool withCache : {false,true}) {
+        QByteArray bytes;
+        DocumentState restored;
+        require(encodeDocument(document, bytes, withCache).isEmpty() && decodeDocument(bytes, restored).isEmpty(),
+                "riapertura nativa della sorgente e della Spline di ponte");
+        compare(restored);
+    }
+    QByteArray drawing;
+    DocumentState restored;
+    require(encodeDocumentDefinitionForDrawing(document, drawing).isEmpty() && decodeDocument(drawing, restored).isEmpty(),
+            "la definizione per l'impronta di tavola supporta la Spline di ponte");
+    compare(restored);
+    QByteArray old("impronta precedente");
+    require(!encodeDocumentDefinition70ForHash(document, old).isEmpty() && old == QByteArray("impronta precedente"),
+            "il codec precedente alla Spline di ponte non scarta gli agganci");
+
+    auto orphan = document;
+    orphan.extrusions[0].spatialSketch.entities[1].bridge->at(0).piece = std::numeric_limits<int>::max();
+    QByteArray bytes;
+    require(encodeDocument(orphan, bytes, false).isEmpty() && decodeDocument(bytes, restored).isEmpty() &&
+            restored.extrusions[0].spatialSketch.entities[1].bridge->at(0).piece == std::numeric_limits<int>::max(),
+            "un aggancio orfano resta serializzabile senza cambiare identità");
+    auto &feature = restored.extrusions[0];
+    buildGeometry(feature, 0, {}, {});
+    require(!feature.error.isEmpty() && !feature.curve, "l'aggancio mancante resta diagnosticato dopo rilettura");
+}
+
 void documentReadTests() {
+    documentSpatialBridgeDefinitionTests();
     documentPerforatedCellsTest();
     documentRevolvedCellularTest();
     constexpr quint64 mib=1024*1024;

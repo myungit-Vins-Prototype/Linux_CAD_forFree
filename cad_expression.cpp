@@ -357,6 +357,7 @@ QValidator::State ExpressionSpinBox::validate(QString &text, int &pos) const {
     // Una semplice cifra si accetta come la accetta QDoubleSpinBox; un'espressione
     // fuori dall'intervallo resta intermedia (all'uscita si porta al limite).
     if (lengthMeasurement_) value *= millimetersPerUnit(displayLengthUnit(this));
+    if (absoluteInput_) value = std::abs(value);
     return value >= minimum() && value <= maximum() ? QValidator::Acceptable : QValidator::Intermediate;
 }
 
@@ -367,6 +368,7 @@ double ExpressionSpinBox::valueFromText(const QString &text) const {
     double value = 0.0;
     if (!evaluateExpression(expressionText(text), value)) return this->value();
     if (lengthMeasurement_) value *= millimetersPerUnit(displayLengthUnit(this));
+    if (absoluteInput_) value = std::abs(value);
     return qBound(minimum(), value, maximum());
 }
 
@@ -381,6 +383,7 @@ void ExpressionSpinBox::fixup(QString &input) const {
     double value = 0.0;
     if (evaluateExpression(expressionText(input), value)) {
         if (lengthMeasurement_) value *= millimetersPerUnit(displayLengthUnit(this));
+        if (absoluteInput_) value = std::abs(value);
         input = prefix() + textFromValue(qBound(minimum(), value, maximum())) + suffix();
     }
 }

@@ -78,6 +78,8 @@ public:
     // FloatingPanel ha una barra del titolo propria.
     void setHeaderVisible(bool visible);
     QFormLayout *createScrollableForm();
+    QFormLayout *createCompactForm();
+    bool isCompact() const { return compact_; }
     // Identità semantica indipendente dal titolo e condivisa fra creazione/modifica.
     void setSizeIdentity(const QString &identity, const QStringList &legacyNames = {});
     QString panelSizeSettingsKey() const;
@@ -110,6 +112,7 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void keepInsideViewport();
+    bool event(QEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void changeEvent(QEvent *event) override;
@@ -139,6 +142,7 @@ private:
     QSize naturalPanelSize();
     QSize maximumPanelSize() const;
     void initializePanelSize();
+    void fitCompactPanel();
     void focusFirstEditor();
     void locateViewport();
     void scheduleBackdropCapture(int delay);
@@ -166,6 +170,7 @@ private:
     bool fullHeight_ = false, applyingDock_ = false, movedPanel_ = false;
     QPoint moveStartGlobal_;
     bool headerVisible_ = true;
+    bool compact_ = false;
     QPoint dragOffset_;
     QPoint resizeStartGlobal_;
     QSize resizeStartSize_;

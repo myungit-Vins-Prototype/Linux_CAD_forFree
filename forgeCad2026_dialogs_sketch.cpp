@@ -996,7 +996,9 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     auto *newBridge = new QPushButton(QStringLiteral("Spline ponte"), &dialog);
     newBridge->setObjectName(QStringLiteral("spatialNewBridge"));
     auto *removeEntity=new QPushButton(QStringLiteral("Elimina entita'"),&dialog);
+    removeEntity->setObjectName(QStringLiteral("spatialRemoveEntity"));
     auto *kind=new QComboBox(&dialog);kind->addItems({QStringLiteral("Polilinea"),QStringLiteral("Spline interpolante")});
+    kind->setObjectName(QStringLiteral("spatialCurveKind"));
     auto *closed=new QCheckBox(QStringLiteral("Chiusa"),&dialog);closed->setObjectName(QStringLiteral("spatialClosed"));
     auto *points=new QTableWidget(0,3,&dialog);points->setObjectName(QStringLiteral("spatialPoints"));
     points->setHorizontalHeaderLabels({QStringLiteral("X"),QStringLiteral("Y"),QStringLiteral("Z")});
@@ -1056,7 +1058,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         c.position = new QDoubleSpinBox(group);
         c.position->setObjectName(QStringLiteral("spatialBridgePosition") + suffix);
         c.position->setRange(0., 100.);
-        c.position->setDecimals(3);
+        c.position->setDecimals(9);
         c.position->setSuffix(QStringLiteral(" %"));
         c.tangent = new QCheckBox(QStringLiteral("Tangenza"), group);
         c.tangent->setObjectName(QStringLiteral("spatialBridgeTangent") + suffix);
@@ -1090,9 +1092,16 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         auto &origins = nodeOrigins[entity.id];
         for (int i = 0; i < entity.points.size(); ++i) origins.append(i);
     }
+    // Al rientro nel pannello il verso salvato è già parte della definizione.
+    // Durante la creazione l'orientamento resta automatico finché l'utente lo modifica.
+    QSet<QPair<int, int>> manualDirections;
+    for (const auto &entity : p.entities) if (entity.bridge)
+        for (int side = 0; side < 2; ++side)
+            if (ForgeCad::spatialBridgeUsesCurve((*entity.bridge)[side])) manualDirections.insert({entity.id, side});
     struct EditSnapshot {
         SpatialSketchParameters parameters;
         QHash<int, QVector<int>> origins;
+        QSet<QPair<int, int>> directions;
     };
     QVector<EditSnapshot> undos,redos;
     std::optional<EditSnapshot> dragBefore;
@@ -1134,9 +1143,17 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         preceding.nextId = p.nextId;
         for (int i = 0; i < active; ++i) if (complete(p.entities[i])) preceding.entities.append(p.entities[i]);
         if (!preceding.entities.isEmpty())
-            ForgeCad::buildSpatialSketch(preceding, nullptr, owner, viewport->sketches(), viewport->extrusions(), &localSources);
+            localSources = ForgeCad::spatialSketchSourcesForEdit(preceding, owner, viewport->sketches(), viewport->extrusions());
     };
-    const auto remember=[&]{undos.append(EditSnapshot{p,nodeOrigins});redos.clear();};
+    const auto snapshot = [&] { return EditSnapshot{p, nodeOrigins, manualDirections}; };
+    const auto cancelBridgeDrag = [&] {
+        if (!dragBefore) return false;
+        p = std::move(dragBefore->parameters);
+        dragBefore.reset();
+        viewport->setSpatialBridgeHandles({});
+        return true;
+    };
+    const auto remember=[&]{cancelBridgeDrag();undos.append(snapshot());redos.clear();};
     const auto configure=[&]{
         const QVector<SpatialPoint> nodes=active>=0 && active<p.entities.size()?p.entities[active].points:QVector<SpatialPoint>{};
         viewport->configureSpatialDrawing(plane->currentIndex(),depth->value(),nodes.isEmpty()?SpatialPoint{}:nodes.last(),nodes,snap->isChecked());
@@ -1158,6 +1175,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         kind->setEnabled(!p.entities.isEmpty());closed->setEnabled(!p.entities.isEmpty());undo->setEnabled(!undos.isEmpty());redo->setEnabled(!redos.isEmpty());
         configure();
         const auto *data = bridge();
+        if (data) draw->setChecked(false);
         freeCurve->setVisible(!data);
         bridgePanel->setVisible(data != nullptr);
         bool handlesAvailable = false;
@@ -1191,7 +1209,10 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
                         auto *value = bridge();
                         if (!value) return;
                         if ((*value)[side].influence != influence) {
-                            if (!dragBefore) dragBefore = EditSnapshot{p,nodeOrigins};
+                            if (!dragBefore) {
+                                dragBefore = snapshot();
+                                value = bridge();
+                            }
                             (*value)[side].influence = influence;
                             refresh();
                         }
@@ -1225,6 +1246,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     };
     beginBridgePick = [&](int side, std::optional<SpatialBridgeEnd> vertex) {
         if (!bridge()) return;
+        if (cancelBridgeDrag()) refresh();
         draw->setChecked(false);
         stopBridgePick();
         const int mode = controls[side].mode->currentIndex();
@@ -1259,19 +1281,32 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
                 return;
             }
             remember();
+            // Riacquisire la definizione mutabile separa lo snapshot Qt per Annulla.
+            data = bridge();
             if (ForgeCad::spatialBridgeUsesCurve(previous) && ForgeCad::spatialBridgeUsesCurve(end)) {
                 end.tangent = previous.tangent;
                 end.curvature = previous.curvature;
                 end.reverse = previous.reverse;
             }
+            if (!ForgeCad::spatialBridgeUsesCurve(end))
+                manualDirections.remove({p.entities.at(active).id, side});
             (*data)[side] = end;
             std::array<std::array<ForgeCad::Kernel::Vec3, 3>, 2> jets;
             if (ForgeCad::spatialBridgeJet((*data)[0], owner, viewport->sketches(), viewport->extrusions(), localSources, jets[0])
                 && ForgeCad::spatialBridgeJet((*data)[1], owner, viewport->sketches(), viewport->extrusions(), localSources, jets[1])) {
                 const auto chord = jets[1][0] - jets[0][0];
+                const auto scaledDirection = [](ForgeCad::Kernel::Vec3 vector) {
+                    const double largest = std::max({std::abs(vector.x()), std::abs(vector.y()), std::abs(vector.z())});
+                    if (largest > 0.) {
+                        const int exponent = std::ilogb(largest);
+                        for (int axis = 0; axis < 3; ++axis) vector[axis] = std::scalbn(vector[axis], -exponent);
+                    }
+                    return vector;
+                };
                 for (int i = 0; i < 2; ++i)
-                    if ((*data)[i].tangent && (!previous.selected() || i == side))
-                        (*data)[i].reverse = ForgeCad::Kernel::dot(chord, jets[i][1]) < 0.;
+                    if ((*data)[i].tangent && (!previous.selected() || i == side)
+                        && !manualDirections.contains({p.entities.at(active).id, i}))
+                        (*data)[i].reverse = ForgeCad::Kernel::dot(scaledDirection(chord), scaledDirection(jets[i][1])) < 0.;
             }
             const bool next = side == 0 && !(*data)[1].selected();
             stopBridgePick();
@@ -1280,14 +1315,29 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
             if (next) beginBridgePick(1, {});
         });
     };
+    const auto remapLocalCurveEnds = [&](const SpatialCurve3D &before, int removed = -1) {
+        QVector<int> nodeMap(before.points.size());
+        for (int i = 0; i < nodeMap.size(); ++i)
+            nodeMap[i] = i == removed ? -1 : removed >= 0 && i > removed ? i - 1 : i;
+        const auto after = p.entities.at(active);
+        for (auto &entity : p.entities) if (entity.bridge)
+            for (auto &end : *entity.bridge)
+                if (end.localCurve == before.id)
+                    ForgeCad::remapSpatialBridgeCurveEnd(end, before, after, nodeMap);
+    };
     const auto addPoint=[&](SpatialPoint q){
         if (bridge()) return;
-        if(p.entities.isEmpty()){remember();SpatialCurve3D e;e.id=p.nextId++;p.entities.append(e);active=0;}
-        else remember();
-        const auto &old=p.entities[active].points;
-        if(!old.isEmpty()){const auto &last=old.last();const double dx=q.x-last.x,dy=q.y-last.y,dz=q.z-last.z;
-            if(dx*dx+dy*dy+dz*dz<1e-18){undos.removeLast();status->setText(QStringLiteral("Il nuovo punto coincide con l'ultimo."));return;}}
-        p.entities[active].points.append(q);nodeOrigins[p.entities[active].id].append(-1);xyz[0]->setValue(q.x);xyz[1]->setValue(q.y);xyz[2]->setValue(q.z);status->clear();refresh();
+        if (!p.entities.isEmpty() && !p.entities.at(active).points.isEmpty()) {
+            const auto &last = p.entities.at(active).points.last();
+            const double dx=q.x-last.x,dy=q.y-last.y,dz=q.z-last.z;
+            if(dx*dx+dy*dy+dz*dz<1e-18){status->setText(QStringLiteral("Il nuovo punto coincide con l'ultimo."));return;}
+        }
+        remember();
+        if(p.entities.isEmpty()){SpatialCurve3D e;e.id=p.nextId++;p.entities.append(e);active=0;}
+        const auto before = p.entities.at(active);
+        p.entities[active].points.append(q);nodeOrigins[before.id].append(-1);
+        remapLocalCurveEnds(before);
+        xyz[0]->setValue(q.x);xyz[1]->setValue(q.y);xyz[2]->setValue(q.z);status->clear();refresh();
     };
     QObject::connect(draw,&QPushButton::toggled,&dialog,[&](bool enabled){
         if(enabled){configure();viewport->setSpatialDrawing(addPoint,[&]{draw->setChecked(false);},replaced);}
@@ -1324,7 +1374,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         });
         QObject::connect(c.pick, &QPushButton::clicked, &dialog, [&, side] { beginBridgePick(side, {}); });
         const auto edit = [&, side](const std::function<void(SpatialBridgeEnd &)> &change) {
-            if (auto *value = bridge()) { remember(); change((*value)[side]); refresh(); }
+            if (bridge()) { remember(); change((*bridge())[side]); refresh(); }
         };
         QObject::connect(c.position, &QDoubleSpinBox::valueChanged, &dialog, [edit](double value) {
             edit([value](SpatialBridgeEnd &end) { end.position = value / 100.; });
@@ -1338,19 +1388,44 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         QObject::connect(c.curvature, &QCheckBox::toggled, &dialog, [edit](bool checked) {
             edit([checked](SpatialBridgeEnd &end) { end.curvature = checked; if (checked) end.tangent = true; });
         });
-        QObject::connect(c.reverse, &QCheckBox::toggled, &dialog, [edit](bool checked) {
-            edit([checked](SpatialBridgeEnd &end) { end.reverse = checked; });
+        QObject::connect(c.reverse, &QCheckBox::toggled, &dialog, [&, side, edit](bool checked) {
+            edit([&](SpatialBridgeEnd &end) {
+                end.reverse = checked;
+                manualDirections.insert({p.entities.at(active).id, side});
+            });
         });
     }
     QObject::connect(entities,&QComboBox::currentIndexChanged,&dialog,[&](int index){if(index>=0){
-        stopBridgePick();active=index;
-        if (bridge()) draw->setChecked(false);
+        stopBridgePick();
+        cancelBridgeDrag();
+        viewport->setSpatialBridgeHandles({});
+        active=index;
         syncBridgeModes();
         refresh();
     }});
-    QObject::connect(removeEntity,&QPushButton::clicked,&dialog,[&]{if(!p.entities.isEmpty()){stopBridgePick();remember();p.entities.removeAt(active);refresh();}});
-    QObject::connect(kind,&QComboBox::currentIndexChanged,&dialog,[&](int index){if(!p.entities.isEmpty()){remember();p.entities[active].spline=index==1;refresh();}});
-    QObject::connect(closed,&QCheckBox::toggled,&dialog,[&](bool value){if(!p.entities.isEmpty()){remember();p.entities[active].closed=value;refresh();}});
+    QObject::connect(removeEntity, &QPushButton::clicked, &dialog, [&] {
+        if (p.entities.isEmpty()) return;
+        stopBridgePick();
+        remember();
+        viewport->setSpatialBridgeHandles({});
+        p.entities.removeAt(active);
+        refresh();
+        syncBridgeModes();
+    });
+    QObject::connect(kind,&QComboBox::currentIndexChanged,&dialog,[&](int index){if(!p.entities.isEmpty()){
+        remember();
+        const auto before = p.entities.at(active);
+        p.entities[active].spline = index == 1;
+        remapLocalCurveEnds(before);
+        refresh();
+    }});
+    QObject::connect(closed,&QCheckBox::toggled,&dialog,[&](bool value){if(!p.entities.isEmpty()){
+        remember();
+        const auto before = p.entities.at(active);
+        p.entities[active].closed = value;
+        remapLocalCurveEnds(before);
+        refresh();
+    }});
     QObject::connect(addXYZ,&QPushButton::clicked,&dialog,[&]{addPoint({xyz[0]->value(),xyz[1]->value(),xyz[2]->value()});});
     QObject::connect(points,&QTableWidget::itemSelectionChanged,&dialog,[&]{const int row=points->currentRow();
         if(active<p.entities.size() && row>=0 && row<p.entities[active].points.size()){const auto &q=p.entities[active].points[row];xyz[0]->setValue(q.x);xyz[1]->setValue(q.y);xyz[2]->setValue(q.z);}});
@@ -1365,24 +1440,22 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         remember();p.entities[active].points[row]={xyz[0]->value(),xyz[1]->value(),xyz[2]->value()};refresh();}});
     QObject::connect(removePoint,&QPushButton::clicked,&dialog,[&]{int row=points->currentRow();if(active<p.entities.size() && row>=0 && row<p.entities[active].points.size()){
         remember();
-        const int sourceId = p.entities[active].id;
+        const auto before = p.entities.at(active);
         p.entities[active].points.removeAt(row);
-        nodeOrigins[sourceId].removeAt(row);
-        for (auto &entity : p.entities) if (entity.bridge)
-            for (auto &end : *entity.bridge) {
-                if (end.localCurve != sourceId || end.localNode < 0) continue;
-                // -1 significherebbe un punto sulla curva: il nodo rimosso
-                // resta invece un riferimento esplicitamente fuori intervallo.
-                if (end.localNode == row) end.localNode = std::numeric_limits<int>::max();
-                else if (end.localNode > row && end.localNode != std::numeric_limits<int>::max()) --end.localNode;
-            }
+        nodeOrigins[before.id].removeAt(row);
+        remapLocalCurveEnds(before, row);
         refresh();}});
+    const auto restore = [&](EditSnapshot state) {
+        p = std::move(state.parameters);
+        nodeOrigins = std::move(state.origins);
+        manualDirections = std::move(state.directions);
+        refresh();
+        syncBridgeModes();
+    };
     QObject::connect(undo,&QPushButton::clicked,&dialog,[&]{if(!undos.isEmpty()){
-        stopBridgePick();redos.append(EditSnapshot{p,nodeOrigins});auto snapshot=undos.takeLast();
-        p=std::move(snapshot.parameters);nodeOrigins=std::move(snapshot.origins);refresh();}});
+        stopBridgePick();cancelBridgeDrag();redos.append(snapshot());restore(undos.takeLast());}});
     QObject::connect(redo,&QPushButton::clicked,&dialog,[&]{if(!redos.isEmpty()){
-        stopBridgePick();undos.append(EditSnapshot{p,nodeOrigins});auto snapshot=redos.takeLast();
-        p=std::move(snapshot.parameters);nodeOrigins=std::move(snapshot.origins);refresh();}});
+        stopBridgePick();cancelBridgeDrag();undos.append(snapshot());restore(redos.takeLast());}});
     QObject::connect(plane,&QComboBox::currentIndexChanged,&dialog,[&](int index){
         SpatialPoint anchor;if(active<p.entities.size() && !p.entities[active].points.isEmpty())anchor=p.entities[active].points.last();
         depth->setValue(index==1?anchor.z:index==2?anchor.y:index==3?anchor.x:0);configure();
@@ -1396,6 +1469,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     syncBridgeModes();
     refresh();draw->setChecked(bridge() == nullptr);
     const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&]{
+        cancelBridgeDrag();
         QString error;
         ForgeCad::buildSpatialSketch(p, &error, owner, viewport->sketches(), viewport->extrusions());
         if (!error.isEmpty()) return error;
@@ -1410,7 +1484,8 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
                     for (int now = 0; now < origins.size(); ++now)
                         if (origins[now] >= 0 && origins[now] < map.size()) map[origins[now]] = now;
                 }
-                bool changed = false;
+                bool changed = entity == p.entities.cend() || entity->points.size() != original.points.size()
+                    || entity->closed != original.closed || entity->spline != original.spline;
                 for (int old = 0; old < map.size(); ++old) changed = changed || map[old] != old;
                 if (changed) maps.insert(original.id, std::move(map));
             }

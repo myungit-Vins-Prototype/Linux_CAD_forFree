@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -332,7 +333,7 @@ void appendSplineMeridian(const RevolutionSurface &surface, const Frame3 &frame,
     // Una rivoluzione nativa può omettere il loop al polo sull'asse.
     const std::size_t missing = std::size_t(rings.size() < 2 && start.x() <= tol && !matches(start)) +
                                 std::size_t(rings.size() < 2 && end.x() <= tol && !matches(end));
-    if (rings.size() + missing != 2 || std::abs(start.y() - end.y()) <= tol ||
+    if (rings.size() + missing != 2 ||
         (start.x() > tol && !matches(start)) || (end.x() > tol && !matches(end)) ||
         std::any_of(rings.begin(), rings.end(), [&](const Ring &r) {
             return distance(start, r.point) > tol && distance(end, r.point) > tol;
@@ -351,7 +352,6 @@ void appendSplineMeridian(const RevolutionSurface &surface, const Frame3 &frame,
     if (norm(direction) <= tol)
         unsupportedMeridian();
     direction = normalized(direction);
-    const bool reverse = start.y() > end.y();
     const auto begin = parts.size();
     for (const auto &piece : pieces) {
         if (piece.degree() < 1 || piece.degree() > maxMeridianDegree)
@@ -360,8 +360,7 @@ void appendSplineMeridian(const RevolutionSurface &surface, const Frame3 &frame,
         for (int i = 0; i <= piece.degree(); ++i)
             maxWeight = std::max(maxWeight, (long double)piece.weight(i));
         Arc net;
-        for (int j = 0; j <= piece.degree(); ++j) {
-            const int i = reverse ? piece.degree() - j : j;
+        for (int i = 0; i <= piece.degree(); ++i) {
             const Vec3 p = frame.toLocal(piece.poles()[i]);
             const Vec2 radial{p.x(), p.y()};
             const double r = dot(radial, direction);
@@ -379,8 +378,6 @@ void appendSplineMeridian(const RevolutionSurface &surface, const Frame3 &frame,
         segment.b = segment.splinePole(segment.spline.w.size() - 1);
         parts.push_back(std::move(segment));
     }
-    if (reverse)
-        std::reverse(parts.begin() + begin, parts.end());
     if (parts.size() == begin)
         unsupportedMeridian();
     if (parts.size() == begin + 1 && start.x() <= tol && end.x() <= tol) {
@@ -480,11 +477,35 @@ Meridian extractMeridian(const Body &source) {
             parts.push_back({a, b});
         }
     }
-    std::sort(parts.begin(), parts.end(),
-              [](const Segment &a, const Segment &b) { return a.a.y() + a.b.y() < b.a.y() + b.b.y(); });
-    if (parts.size() < 2 || parts.front().a.x() > tol || parts.back().b.x() > tol)
+    double lowerPole = std::numeric_limits<double>::infinity();
+    double upperPole = -lowerPole;
+    for (const auto &part : parts) {
+        for (const auto &end : {part.a, part.b}) {
+            if (end.x() <= tol) {
+                lowerPole = std::min(lowerPole, end.y());
+                upperPole = std::max(upperPole, end.y());
+            }
+        }
+    }
+    if (parts.size() < 2 || upperPole - lowerPole <= tol)
         unsupportedMeridian();
-    const double mid = .5 * (parts.front().a.y() + parts.back().b.y());
+    const double mid = .5 * (lowerPole + upperPole);
+    const auto polarAngle = [mid](const Vec2 &p) { return std::atan2(p.y() - mid, p.x()); };
+    // Una campata spline può tornare indietro in quota. L’ordine delle
+    // fasce è dato dall’angolo rispetto al centro dei gusci omotetici.
+    for (auto &part : parts) {
+        if (part.isSpline() && polarAngle(part.a) > polarAngle(part.b)) {
+            std::swap(part.a, part.b);
+            std::reverse(part.spline.c.begin(), part.spline.c.end());
+            std::reverse(part.spline.s.begin(), part.spline.s.end());
+            std::reverse(part.spline.w.begin(), part.spline.w.end());
+        }
+    }
+    std::sort(parts.begin(), parts.end(), [&](const Segment &a, const Segment &b) {
+        return polarAngle(a.a) < polarAngle(b.a);
+    });
+    if (parts.front().a.x() > tol || parts.back().b.x() > tol)
+        unsupportedMeridian();
     Meridian result{Frame3(frame->origin() + mid * frame->zDir(), frame->zDir(), frame->xDir()), {}, 0, 0};
     bool descending = false;
     for (auto &part : parts) {
@@ -505,9 +526,7 @@ Meridian extractMeridian(const Body &source) {
                 spline.s[i] -= mid * spline.w[i];
             // R Z' - Z R' non cambia segno dividendo per W².
             // La monotonia polare separa i gusci omotetici anche lungo i rientri.
-            const auto dt = determinant(spline.c, spline.s);
-            const auto dz = determinant(spline.w, spline.s);
-            if (!boundedBelow(dt, tol * tol) || !boundedBelow(dz, 0.))
+            if (!boundedBelow(determinant(spline.c, spline.s), tol * tol))
                 unsupportedMeridian();
             if ((part.a.x() <= tol && !boundedBelow(determinant(spline.w, spline.c), 0.)) ||
                 (part.b.x() <= tol && !boundedBelow(determinant(spline.c, spline.w), 0.)))
@@ -1233,7 +1252,7 @@ RevolvedCellularBendingEstimate estimateRevolvedCellularBending(
     const auto meridian = extractMeridian(source);
     if (p.wall > .12 * meridian.radius)
         throw std::invalid_argument("Celle a più livelli: spessore oltre il limite dei livelli.");
-    // Il meridiano è già centrato a mezza altezza e monotono in quota.
+    // L’angolo del meridiano cresce: la quota zero si attraversa una sola volta.
     const auto part = std::find_if(meridian.profile.begin(), meridian.profile.end(),
                                    [](const Segment &span) { return span.b.y() >= 0.; });
     double lo = 0., hi = 1.;

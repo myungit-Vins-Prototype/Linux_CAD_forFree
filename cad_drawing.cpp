@@ -552,7 +552,13 @@ QString encodeDrawingDocument(const DrawingDocument &document, QByteArray &bytes
         const bool extrema=std::any_of(document.dimensions.begin(),document.dimensions.end(),[](const auto &d){
             return std::any_of(d.references.begin(),d.references.end(),[](const auto &r){return r.curve.kind==DrawingCurveKind::ApparentExtremum;});
         });
-        const bool technical=extrema||localSections||endpointWitness||profileRadius||ordinate||bent||stepped||apparentArc||apparent||axisReferences||drawingNeedsSectionSchema(document);
+        const bool maximum=std::any_of(document.dimensions.begin(),document.dimensions.end(),[](const auto &d){
+            return std::any_of(d.references.begin(),d.references.end(),[](const auto &r){return r.role==DrawingPointRole::Farthest;});
+        });
+        const bool minimum=std::any_of(document.dimensions.begin(),document.dimensions.end(),[](const auto &d){
+            return std::any_of(d.references.begin(),d.references.end(),[](const auto &r){return r.role==DrawingPointRole::Closest;});
+        });
+        const bool technical=minimum||maximum||extrema||localSections||endpointWitness||profileRadius||ordinate||bent||stepped||apparentArc||apparent||axisReferences||drawingNeedsSectionSchema(document);
         const bool attachments=technical||std::any_of(document.dimensions.begin(),document.dimensions.end(),[](const auto &d){return !d.references.empty()||d.decimals!=2;});
         const bool extended=attachments||std::any_of(document.views.begin(),document.views.end(),[](const auto &view){return view.kind!=DrawingViewKind::Section;})
             ||std::any_of(document.dimensions.begin(),document.dimensions.end(),[](const auto &dimension){return int(dimension.measure)>1;});
@@ -573,7 +579,7 @@ QString encodeDrawingDocument(const DrawingDocument &document, QByteArray &bytes
                 {"role",int(r.role)},{"fraction",r.fraction},{"polar",r.polar},{"supportFace",r.supportFace},{"curveSide",r.curveSide},{"anchorSide",r.anchorSide},{"vertex",r.vertexName},{"boundary",r.boundaryName}});if(technical){auto object=references.last().toObject();if(r.endpointWitness)object["endpointWitness"]=vectorJson(*r.endpointWitness);if(r.curve.contourSide)object["contourSide"]=r.curve.contourSide;object["clipBoundary"]=r.clipBoundary;if(!r.axisId.isNull())object["axisId"]=uuidText(r.axisId);references[references.size()-1]=object;}}
                 object["references"]=references;object["angleSides"]=dimension.angleSides;object["decimals"]=dimension.decimals;}
             dimensions.append(object);}
-        const QByteArray prepared=QJsonDocument(QJsonObject{{"format","ForgeCAD.DrawingPrototype"},{"schema",extrema?15:localSections?14:endpointWitness?13:profileRadius?12:ordinate?11:bent?10:multiple?9:stepped?8:apparentArc?7:apparent?6:axisReferences?5:technical?4:attachments?3:extended?2:1},
+        const QByteArray prepared=QJsonDocument(QJsonObject{{"format","ForgeCAD.DrawingPrototype"},{"schema",minimum?17:maximum?16:extrema?15:localSections?14:endpointWitness?13:profileRadius?12:ordinate?11:bent?10:multiple?9:stepped?8:apparentArc?7:apparent?6:axisReferences?5:technical?4:attachments?3:extended?2:1},
             {"version",versionJson(document.version)},{"model",versionJson(document.model)},{"views",views},{"dimensions",dimensions}}).toJson(QJsonDocument::Compact);
         require(prepared.size() <= kMaxDrawingBytes, "Tavola troppo grande per il codec del prototipo.");
         bytes = prepared;
@@ -589,7 +595,7 @@ QString decodeDrawingDocument(const QByteArray &bytes, DrawingDocument &document
         require(parse.error == QJsonParseError::NoError && json.isObject(), "Documento tavola JSON non valido.");
         const auto root = json.object();
         const double schema=root["schema"].toDouble(-1);
-        require(root["format"].toString()==QLatin1String("ForgeCAD.DrawingPrototype")&&(schema>=1&&schema<=15&&schema==std::floor(schema)),"Formato o schema della tavola non supportato.");
+        require(root["format"].toString()==QLatin1String("ForgeCAD.DrawingPrototype")&&(schema>=1&&schema<=17&&schema==std::floor(schema)),"Formato o schema della tavola non supportato.");
         require(root["views"].isArray() && root["dimensions"].isArray(), "Elenchi della tavola assenti.");
         const auto views = root["views"].toArray(), dimensions = root["dimensions"].toArray();
         require(views.size() <= qsizetype(kMaxRecords) && dimensions.size() <= qsizetype(kMaxRecords), "Troppi elementi nella tavola.");
@@ -652,7 +658,7 @@ QString decodeDrawingDocument(const QByteArray &bytes, DrawingDocument &document
                     bool valid=false;a.curve.featureId=r["featureId"].toString().toULongLong(&valid);require(valid,"ID della sorgente dell'aggancio non valido.");
                     a.curve.faceName=r["faceName"].toString();a.curve.edgeName=r["edgeName"].toString();a.vertexName=r["vertex"].toString();a.boundaryName=r["boundary"].toString();a.supportFace=r["supportFace"].toString();
                     const auto curveSide=r["curveSide"].toDouble(-1),anchorSide=r["anchorSide"].toDouble(-1);require(curveSide>=0&&curveSide<=15&&curveSide==std::floor(curveSide)&&anchorSide>=0&&anchorSide<=15&&anchorSide==std::floor(anchorSide),"Localizzatore UV non valido.");a.curveSide=int(curveSide);a.anchorSide=int(anchorSide);
-                    const auto kind=r["kind"].toDouble(-1),role=r["role"].toDouble(-1);require((kind==0||kind==1||(schema>=6&&kind==2)||(schema>=7&&kind==3)||(schema>=15&&kind==4))&&role>=0&&role<=12&&role==std::floor(role),"Tipo di aggancio non valido.");
+                    const auto kind=r["kind"].toDouble(-1),role=r["role"].toDouble(-1);require((kind==0||kind==1||(schema>=6&&kind==2)||(schema>=7&&kind==3)||(schema>=15&&kind==4))&&role>=0&&(role<=12||(schema>=16&&role==13)||(schema>=17&&role==14))&&role==std::floor(role),"Tipo di aggancio non valido.");
                     a.curve.kind=DrawingCurveKind(int(kind));
                     if(r.contains("contourSide")){const double side=r["contourSide"].toDouble(0);require(schema>=7&&side!=0&&validContourSide(a.curve.kind,side),"Lato dell'aggancio sul contorno non valido.");a.curve.contourSide=int(side);}
                     a.role=DrawingPointRole(int(role));

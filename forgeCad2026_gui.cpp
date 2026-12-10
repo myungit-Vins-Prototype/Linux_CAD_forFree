@@ -246,6 +246,7 @@ struct PdfWindow::WindowSetup {
     QAction * sweepAction{};
     QAction * loftAction{};
     QAction * trimSurfaceAction{};
+    QAction * splitSurfaceAction{};
     QAction * extendSurfaceAction{};
     QAction * copyFacesAction{};
     QAction * offsetSurfaceAction{};
@@ -338,6 +339,8 @@ struct PdfWindow::WindowSetup {
     QAction * lengthConstraint{};
     QAction * angleConstraint{};
     QAction * dimensionAction{};
+    QAction * maximumDimensionAction{};
+    QAction * minimumDimensionAction{};
     QAction * sketchOffsetAction{};
     QAction * sketchMoveAction{};
     QAction * sketchLinearPattern{};
@@ -500,7 +503,8 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
                 return update(body);
             });
         } else if (original.feature == BodyFeature::SheetTrim) {
-            trimDialog(this, viewport, QStringLiteral("Modifica taglio"), index, original, [&](const ExtrusionObject &values) {
+            trimDialog(this, viewport, original.trimKeepAll ? QStringLiteral("Modifica divisione superficie") : QStringLiteral("Modifica taglio"),
+                       index, original, [&](const ExtrusionObject &values) {
                 return update(values);
             });
         } else if (original.feature == BodyFeature::Transform) {
@@ -612,8 +616,8 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
     });
     viewport->setPlaneContextCallback([this, viewport, createSketchOnPlane](int plane) {
         CadMenu menu(this);
-        QAction *newSketch = menu.addAction(QStringLiteral("Nuovo schizzo su questo piano"));
-        QAction *normalView = menu.addAction(QStringLiteral("Vista normale al piano"));
+        QAction *newSketch = menu.addAction(ForgeCad::commandIcon(QStringLiteral("newSketch")), QStringLiteral("Nuovo schizzo su questo piano"));
+        QAction *normalView = menu.addAction(ForgeCad::commandIcon(QStringLiteral("viewFront")), QStringLiteral("Vista normale al piano"));
         const QAction *chosen = menu.exec(QCursor::pos());
         if (chosen == newSketch && *createSketchOnPlane) (*createSketchOnPlane)(plane);
         else if (chosen == normalView) viewport->setViewNormal(plane);
@@ -727,8 +731,8 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
             return;
         }
         if (type == kTreePlane) {
-            QAction *newSketch = menu.addAction(QStringLiteral("Nuovo schizzo su questo piano"));
-            QAction *normalView = menu.addAction(QStringLiteral("Vista normale al piano"));
+            QAction *newSketch = menu.addAction(ForgeCad::commandIcon(QStringLiteral("newSketch")), QStringLiteral("Nuovo schizzo su questo piano"));
+            QAction *normalView = menu.addAction(ForgeCad::commandIcon(QStringLiteral("viewFront")), QStringLiteral("Vista normale al piano"));
             const QAction *chosen = menu.exec(globalPosition);
             if (chosen == newSketch && *createSketchOnPlane) (*createSketchOnPlane)(index);
             if (chosen == normalView) { item->setSelected(true); viewport->setViewNormal(index); }
@@ -1280,6 +1284,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     auto &sweepAction = setup.sweepAction;
     auto &loftAction = setup.loftAction;
     auto &trimSurfaceAction = setup.trimSurfaceAction;
+    auto &splitSurfaceAction = setup.splitSurfaceAction;
     auto &extendSurfaceAction = setup.extendSurfaceAction;
     auto &copyFacesAction = setup.copyFacesAction;
     auto &offsetSurfaceAction = setup.offsetSurfaceAction;
@@ -1481,6 +1486,9 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     auto *surfaceMenu = addCadMenu(functionsMenu, QStringLiteral("Superfici"));
     trimSurfaceAction = surfaceMenu->addAction(QStringLiteral("Taglia superficie..."));
     trimSurfaceAction->setToolTip(QStringLiteral("Taglia con un corpo, una superficie, un piano o uno schizzo, oppure conserva i solidi tra due superfici"));
+    splitSurfaceAction = surfaceMenu->addAction(QStringLiteral("Dividi superficie..."));
+    splitSurfaceAction->setObjectName(QStringLiteral("splitSurfaceAction"));
+    splitSurfaceAction->setToolTip(QStringLiteral("Divide la superficie con un corpo, una superficie, un piano o uno schizzo e mantiene tutte le parti"));
     extendSurfaceAction = surfaceMenu->addAction(QStringLiteral("Estendi superficie..."));
     extendSurfaceAction->setToolTip(QStringLiteral("Apre il pannello: seleziona nella vista i bordi da estendere e imposta la distanza"));
     copyFacesAction = surfaceMenu->addAction(QStringLiteral("Copia facce..."));
@@ -2108,6 +2116,7 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
     auto &sweepAction = setup.sweepAction;
     auto &loftAction = setup.loftAction;
     auto &trimSurfaceAction = setup.trimSurfaceAction;
+    auto &splitSurfaceAction = setup.splitSurfaceAction;
     auto &extendSurfaceAction = setup.extendSurfaceAction;
     auto &copyFacesAction = setup.copyFacesAction;
     auto &offsetSurfaceAction = setup.offsetSurfaceAction;
@@ -2415,17 +2424,21 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
     });
     // Superfici: taglio (superficie, strumento, parte da tenere) ed estensione
     // (bordi scelti nella vista come gli spigoli dei raccordi, poi la distanza).
-    connect(trimSurfaceAction, &QAction::triggered, this, [this, viewport] {
+    const auto createSurfaceTrim = [this, viewport](bool split) {
         if (viewport->sketchModeActive()) viewport->endSketchMode();
         ExtrusionObject definition;
+        definition.trimKeepAll = split;
         // Di partenza il corpo e lo schizzo selezionati: lo schizzo diventa lo strumento (proiettato).
         QVector<SceneSelection> selected = viewport->selectedObjects();
         selected.prepend(viewport->selection());
         QVector<int> bodies;
         for (const SceneSelection &object : selected) {
             if (object.kind == SceneObjectKind::Extrusion && object.index >= 0 && object.index < viewport->extrusions().size()) {
-                if (definition.firstBody < 0) definition.firstBody = object.index;
-                if (viewport->extrusions().at(object.index).forgeBody && !bodies.contains(object.index))
+                const auto &body = viewport->extrusions().at(object.index);
+                if (definition.firstBody < 0 && (!split || (body.forgeBody && body.forgeBody->isSheet())))
+                    definition.firstBody = object.index;
+                if ((body.forgeBody || (split && body.feature == BodyFeature::DatumPlane && body.datumValid))
+                    && !bodies.contains(object.index))
                     bodies.append(object.index);
             }
             if (object.kind == SceneObjectKind::Sketch && definition.sketchIndex < 0) {
@@ -2433,13 +2446,18 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
                 definition.trimProject = true;
             }
         }
-        if (definition.sketchIndex < 0 && bodies.size() >= 3 && bodies.front() == definition.firstBody) {
+        if (split && definition.sketchIndex < 0 && definition.firstBody >= 0) {
+            bodies.removeAll(definition.firstBody);
+            definition.secondBody = bodies.value(0, -1);
+        } else if (!split && definition.sketchIndex < 0 && bodies.size() >= 3 && bodies.front() == definition.firstBody) {
             definition.secondBody = bodies.at(1);
             definition.booleanTools = bodies.mid(2);
             definition.trimRegions.resize(bodies.size());
         }
-        const QString name = QStringLiteral("Taglio %1").arg(viewport->extrusions().size() + 1);
-        trimDialog(this, viewport, QStringLiteral("Taglia superficie"), -1, definition, [viewport, name](const ExtrusionObject &d) {
+        const QString name = (split ? QStringLiteral("Divisione %1") : QStringLiteral("Taglio %1"))
+            .arg(viewport->extrusions().size() + 1);
+        const QString title = split ? QStringLiteral("Dividi superficie") : QStringLiteral("Taglia superficie");
+        trimDialog(this, viewport, title, -1, definition, [viewport, name](const ExtrusionObject &d) {
             if (d.feature == BodyFeature::SurfaceTools && d.surfaceTool.mode == 5) {
                 auto body = d;
                 body.name = name;
@@ -2447,7 +2465,9 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
             }
             return viewport->createSheetTrim(d, name);
         });
-    });
+    };
+    connect(trimSurfaceAction, &QAction::triggered, this, [createSurfaceTrim] { createSurfaceTrim(false); });
+    connect(splitSurfaceAction, &QAction::triggered, this, [createSurfaceTrim] { createSurfaceTrim(true); });
     auto extendLinear = std::make_shared<bool>(false);
     connect(extendSurfaceAction, &QAction::triggered, this, [this, viewport, extendLinear] {
         if (viewport->sketchModeActive()) viewport->endSketchMode();
@@ -2665,10 +2685,7 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
     });
     connect(planarSurfaceAction, &QAction::triggered, this, [this, viewport] {
         if (viewport->sketchModeActive()) viewport->endSketchMode();
-        ExtrusionObject definition;
-        const SceneSelection selection = viewport->selection();
-        definition.sketchIndex = selection.kind == SceneObjectKind::Sketch ? selection.index : viewport->activeSketchIndex();
-        planarDialog(this, viewport, QStringLiteral("Superficie planare"), -1, definition, [viewport](const ExtrusionObject &d) {
+        planarDialog(this, viewport, QStringLiteral("Superficie planare"), -1, ExtrusionObject(), [viewport](const ExtrusionObject &d) {
             ExtrusionObject body = d;
             int count = 1;
             for (const ExtrusionObject &other : viewport->extrusions()) count += other.feature == BodyFeature::PlanarSurface ? 1 : 0;
@@ -2957,6 +2974,8 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     auto &lengthConstraint = setup.lengthConstraint;
     auto &angleConstraint = setup.angleConstraint;
     auto &dimensionAction = setup.dimensionAction;
+    auto &maximumDimensionAction = setup.maximumDimensionAction;
+    auto &minimumDimensionAction = setup.minimumDimensionAction;
     auto &sketchOffsetAction = setup.sketchOffsetAction;
     auto &sketchMoveAction = setup.sketchMoveAction;
     auto &sketchLinearPattern = setup.sketchLinearPattern;
@@ -2999,17 +3018,13 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     };
     selectTool = addTool(QStringLiteral("Selezione"), DrawingTool::Select, true);
     selectTool->setToolTip(QStringLiteral("Selezione (Esc): clic seleziona, Maiusc+clic aggiunge, trascina i punti delle curve"));
-    viewport->setToolChangedCallback([toolGroup](DrawingTool tool) {
-        for (QAction *action : toolGroup->actions())
-            if (action->data().isValid() && action->data().toInt() == int(tool)) action->setChecked(true);
-    });
     polylineTool = addTool(QStringLiteral("Polilinea"), DrawingTool::Polyline, false);
     ForgeCad::migrateSketchToolCommands();
     splineTool = addTool(QStringLiteral("Spline"), DrawingTool::Spline, false);
     auto *splineOptionsMenu = addCadMenu(toolMenu, QStringLiteral("Opzioni spline"));
-    auto *uniformSpline = splineOptionsMenu->addAction(QStringLiteral("Uniforma la curvatura (C2)"));
-    auto *relaxedSpline = splineOptionsMenu->addAction(QStringLiteral("Rilassa la curva"));
-    auto *limitedSpline = splineOptionsMenu->addAction(QStringLiteral("Limita le oscillazioni"));
+    auto *uniformSpline = splineOptionsMenu->addAction(ForgeCad::commandIcon(QStringLiteral("splineUniform")), QStringLiteral("Uniforma la curvatura (C2)"));
+    auto *relaxedSpline = splineOptionsMenu->addAction(ForgeCad::commandIcon(QStringLiteral("splineRelax")), QStringLiteral("Rilassa la curva"));
+    auto *limitedSpline = splineOptionsMenu->addAction(ForgeCad::commandIcon(QStringLiteral("splineLimit")), QStringLiteral("Limita le oscillazioni"));
     uniformSpline->setToolTip(QStringLiteral("Curvatura continua tra i tratti; i punti di passaggio restano fissi"));
     relaxedSpline->setToolTip(QStringLiteral("Accorcia le tangenti per ridurre le gobbe; combinabile con le altre spunte, senza garanzia C2"));
     limitedSpline->setToolTip(QStringLiteral("Evita inversioni di X/Y nei singoli tratti; non elimina flessi necessari e non garantisce C2"));
@@ -3062,11 +3077,24 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     sketchChamferTool = addEditTool(QStringLiteral("Smusso..."), DrawingTool::Chamfer, Qt::Key_M);
     // Raggio o distanza chiesti quando si sceglie lo strumento.
     auto askBlendSize = [this, viewport](bool chamfer) {
-        bool accepted = false;
-        const double size = ForgeCad::getDouble(this, chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo"),
-            chamfer ? QStringLiteral("Distanza dello smusso dallo spigolo:") : QStringLiteral("Raggio del raccordo:"),
-            viewport->sketchBlendSize(chamfer), 0.000001, 100000.0, 6, &accepted);
-        if (accepted) viewport->setSketchBlendSize(chamfer, size);
+        FunctionDialogPanel dialog(viewport);
+        dialog.setWindowTitle(chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo"));
+        dialog.setSizeIdentity(chamfer ? QStringLiteral("sketchChamfer") : QStringLiteral("sketchFillet"));
+        auto *form = dialog.createScrollableForm();
+        auto *sizeBox = new ForgeCad::ExpressionSpinBox(&dialog);
+        sizeBox->setLengthMeasurement(true);
+        sizeBox->setDecimals(6);
+        sizeBox->setRange(0.000001, 100000.0);
+        sizeBox->setValue(viewport->sketchBlendSize(chamfer));
+        form->addRow(chamfer ? QStringLiteral("Distanza dello smusso dallo spigolo:") : QStringLiteral("Raggio del raccordo:"), sizeBox);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        form->addRow(buttons);
+        if (dialog.exec() == QDialog::Accepted) {
+            sizeBox->interpretText();
+            viewport->setSketchBlendSize(chamfer, sizeBox->value());
+        }
         statusBar()->showMessage(chamfer
             ? QStringLiteral("Smusso: clic su uno spigolo tra due segmenti, oppure sui due segmenti (sulla parte da tenere)")
             : QStringLiteral("Raccordo: clic su uno spigolo tra due segmenti, oppure sui due segmenti (sulla parte da tenere)"), 8000);
@@ -3104,11 +3132,45 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     dimensionAction->setCheckable(true);
     dimensionAction->setData(int(DrawingTool::Dimension));
     toolGroup->addAction(dimensionAction);
-    dimensionAction->setToolTip(QStringLiteral("Quota (D): clic sulle entita' da quotare (punti, segmenti, cerchi, archi), poi clic nel vuoto per metterla;\n"
-                                               "tra due punti e' orizzontale, verticale o obliqua secondo il puntatore (H, V, O fissano l'orientamento, A automatico)"));
-    connect(dimensionAction, &QAction::triggered, this, [this, viewport] {
-        const QString error = viewport->beginDimensionTool();
-        if (!error.isEmpty()) statusBar()->showMessage(error, 5000);
+    dimensionAction->setToolTip(QStringLiteral("Quota (D). Clicca i riferimenti e poi posiziona la quota nello spazio vuoto.\n"
+                                               "Punta della maniglia e punto, segmento o asse per la distanza. Tratto della maniglia e segmento o asse per l’angolo.\n"
+                                               "H, V e O fissano l’orientamento lineare. A torna all’automatico. M alterna Centro, Massimo e Minimo per cerchi e archi."));
+    maximumDimensionAction = sketchMenu->addAction(QStringLiteral("Quota massima"));
+    maximumDimensionAction->setObjectName(QStringLiteral("sketchMaximumDimensionAction"));
+    maximumDimensionAction->setToolTip(QStringLiteral("Seleziona il bordo di un cerchio o arco e un riferimento. "
+                                                      "Clicca nel vuoto per posizionare. H, V e O fissano l’orientamento."));
+    minimumDimensionAction = sketchMenu->addAction(QStringLiteral("Quota minima"));
+    minimumDimensionAction->setObjectName(QStringLiteral("sketchMinimumDimensionAction"));
+    minimumDimensionAction->setToolTip(maximumDimensionAction->toolTip());
+    using DimensionMode = CadViewport::SketchDimensionMode;
+    const auto startDimension = [this, viewport](DimensionMode mode) {
+        const QString error = viewport->beginDimensionTool(mode);
+        if (!error.isEmpty()) {
+            statusBar()->showMessage(error, 5000);
+            return;
+        }
+        viewport->setFocus(Qt::ShortcutFocusReason);
+    };
+    connect(dimensionAction, &QAction::triggered, this, [startDimension] { startDimension(DimensionMode::Standard); });
+    connect(maximumDimensionAction, &QAction::triggered, this, [startDimension] { startDimension(DimensionMode::Maximum); });
+    connect(minimumDimensionAction, &QAction::triggered, this, [startDimension] { startDimension(DimensionMode::Minimum); });
+
+    const QKeySequence mKey(Qt::Key_M);
+    auto *dimensionModeShortcut = new QShortcut(mKey, this);
+    dimensionModeShortcut->setEnabled(false);
+    dimensionModeShortcut->setAutoRepeat(false);
+    connect(dimensionModeShortcut, &QShortcut::activated, this, [viewport] {
+        if (viewport->sketchModeActive() && !viewport->documentReadOnly() && !viewport->interactionLocked())
+            viewport->cycleDimensionMode();
+    });
+    viewport->setToolChangedCallback([toolGroup, sketchChamferTool, dimensionModeShortcut, mKey](DrawingTool tool) {
+        for (QAction *action : toolGroup->actions())
+            if (action->data().isValid() && action->data().toInt() == int(tool)) action->setChecked(true);
+        // Il tasto M segue lo strumento anche quando il focus è fuori dal viewport.
+        const bool dimension = tool == DrawingTool::Dimension;
+        if (!dimension) dimensionModeShortcut->setEnabled(false);
+        sketchChamferTool->setShortcut(dimension ? QKeySequence() : mKey);
+        if (dimension) dimensionModeShortcut->setEnabled(true);
     });
     QAction *editDimensionAction = sketchMenu->addAction(QStringLiteral("Modifica quota del segmento, cerchio, arco, poligono... (doppio clic)"));
     connect(editDimensionAction, &QAction::triggered, this, [this, viewport] {
@@ -3489,6 +3551,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     auto &sweepAction = setup.sweepAction;
     auto &loftAction = setup.loftAction;
     auto &trimSurfaceAction = setup.trimSurfaceAction;
+    auto &splitSurfaceAction = setup.splitSurfaceAction;
     auto &extendSurfaceAction = setup.extendSurfaceAction;
     auto &copyFacesAction = setup.copyFacesAction;
     auto &offsetSurfaceAction = setup.offsetSurfaceAction;
@@ -3581,6 +3644,8 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     auto &lengthConstraint = setup.lengthConstraint;
     auto &angleConstraint = setup.angleConstraint;
     auto &dimensionAction = setup.dimensionAction;
+    auto &maximumDimensionAction = setup.maximumDimensionAction;
+    auto &minimumDimensionAction = setup.minimumDimensionAction;
     auto &sketchOffsetAction = setup.sketchOffsetAction;
     auto &sketchMoveAction = setup.sketchMoveAction;
     auto &sketchLinearPattern = setup.sketchLinearPattern;
@@ -3609,7 +3674,8 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
         {newSketchAction, QStringLiteral("newSketch")}, {spatialSketchAction, QStringLiteral("newSketch3D")}, {faceSketchAction, QStringLiteral("faceSketch")},
         {extrudeAction, QStringLiteral("extrude")}, {revolveAction, QStringLiteral("revolve")},
         {filletAction, QStringLiteral("fillet")}, {chamferAction, QStringLiteral("chamfer")}, {draftAction, QStringLiteral("draft")}, {thickenAction, QStringLiteral("thicken")}, {projectedCurveAction, QStringLiteral("projectedCurve")}, {extractedCurveAction, QStringLiteral("extractEdge3D")}, {trimCurve3DAction, QStringLiteral("trimEdge3D")}, {shellAction, QStringLiteral("shell")}, {threadAction, QStringLiteral("thread")},
-        {trimSurfaceAction, QStringLiteral("trimSurface")}, {extendSurfaceAction, QStringLiteral("extendSurface")},
+        {trimSurfaceAction, QStringLiteral("trimSurface")}, {splitSurfaceAction, QStringLiteral("splitSurface")},
+        {extendSurfaceAction, QStringLiteral("extendSurface")},
         {copyFacesAction, QStringLiteral("copyFaces")}, {offsetSurfaceAction, QStringLiteral("offsetSurface")}, {sewSurfacesAction, QStringLiteral("sewSurfaces")},
         {deleteFaceAction, QStringLiteral("deleteFace")}, {boundarySurfaceAction, QStringLiteral("boundarySurface")}, {fillSurfaceAction, QStringLiteral("fillSurface")},
         {ruledSurfaceAction, QStringLiteral("ruledSurface")}, {planarSurfaceAction, QStringLiteral("planarSurface")},
@@ -3633,7 +3699,9 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
         {sketchLinearPattern, QStringLiteral("sketchPatternLinear")}, {sketchCircularPattern, QStringLiteral("sketchPatternCircular")},
         {sketchMirror, QStringLiteral("sketchMirror")}, {convertTool, QStringLiteral("convertEdges")}, {sketchOffsetAction, QStringLiteral("sketchOffset")}, {sketchMoveAction, QStringLiteral("sketchMove")},
         {sectionReferences, QStringLiteral("sectionCurves")},
-        {dimensionAction, QStringLiteral("dimension")}, {automaticConstraint, QStringLiteral("constraintAuto")},
+        {dimensionAction, QStringLiteral("dimension")}, {maximumDimensionAction, QStringLiteral("dimensionAligned")},
+        {minimumDimensionAction, QStringLiteral("dimensionMinimum")},
+        {automaticConstraint, QStringLiteral("constraintAuto")},
         {freeConstraint, QStringLiteral("constraintFree")}, {horizontalConstraint, QStringLiteral("constraintHorizontal")},
         {verticalConstraint, QStringLiteral("constraintVertical")}, {lengthConstraint, QStringLiteral("constraintLength")},
         {angleConstraint, QStringLiteral("constraintAngle")}, {snapAction, QStringLiteral("snap")}, {gridSnapAction, QStringLiteral("gridSnap")}, {originSnapAction, QStringLiteral("originSnap")},
@@ -3741,7 +3809,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     // Superfici: tutti i comandi come pulsanti diretti (prima erano dietro la
     // freccia di un solo pulsante nella barra di modellazione).
     auto *surfaceToolbar = iconBar(QStringLiteral("Superfici"), QStringLiteral("surfaceIconBar"));
-    for (QAction *action : {trimSurfaceAction, extendSurfaceAction, copyFacesAction, offsetSurfaceAction, thickenAction, deleteFaceAction, sewSurfacesAction})
+    for (QAction *action : {trimSurfaceAction, splitSurfaceAction, extendSurfaceAction, copyFacesAction, offsetSurfaceAction, thickenAction, deleteFaceAction, sewSurfacesAction})
         surfaceToolbar->addAction(action);
     surfaceToolbar->addSeparator();
     for (QAction *action : {ruledSurfaceAction, boundarySurfaceAction, fillSurfaceAction, planarSurfaceAction, loftSurfaceAction, sweepSurfaceAction})
@@ -3887,6 +3955,8 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     flyout(drawingToolbar, {convertTool, sectionReferences}, QStringLiteral("Riferimenti dai corpi: la freccia per la sezione"));
     drawingToolbar->addSeparator();
     drawingToolbar->addAction(constraintsAction); drawingToolbar->addAction(dimensionAction);
+    drawingToolbar->addAction(maximumDimensionAction);
+    drawingToolbar->addAction(minimumDimensionAction);
     flyout(drawingToolbar, {automaticConstraint, freeConstraint, horizontalConstraint, verticalConstraint},
            QStringLiteral("Vincolo della prossima linea: la freccia per gli altri"));
     flyout(drawingToolbar, {lengthConstraint, angleConstraint}, QStringLiteral("Quote della prossima linea: la freccia per l'altra"));
@@ -5020,7 +5090,9 @@ void PdfWindow::rebuildModelTree() {
             } else if (body.feature == BodyFeature::SheetTrim) {
                 const QString tool = body.secondBody >= 0 ? extrusions.value(body.secondBody).name
                     : body.sketchIndex >= 0 ? sketches.value(body.sketchIndex).name : planeNames().value(body.trimPlane);
-                item->setToolTip(0, QStringLiteral("Superficie tagliata da %1%2").arg(tool, body.notice.isEmpty() ? QString() : QStringLiteral("\n") + body.notice));
+                const QString description = body.trimKeepAll ? QStringLiteral("Superficie divisa da %1%2")
+                                                             : QStringLiteral("Superficie tagliata da %1%2");
+                item->setToolTip(0, description.arg(tool, body.notice.isEmpty() ? QString() : QStringLiteral("\n") + body.notice));
             } else if (body.feature == BodyFeature::SurfaceOffset) {
                 const QString operation = body.distance == 0.0 ? QStringLiteral("Copia facce")
                                                                : QStringLiteral("Offset di %1").arg(ForgeCad::formatLength(body.distance, 6, true, this));

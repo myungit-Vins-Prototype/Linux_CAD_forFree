@@ -224,7 +224,7 @@ QString featureType(const ExtrusionObject &feature) {
     case BodyFeature::Revolution: return QStringLiteral("Rivoluzione");
     case BodyFeature::Primitive: return QStringLiteral("Primitiva");
     case BodyFeature::Blend: return feature.blendChamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo");
-    case BodyFeature::SheetTrim: return QStringLiteral("Taglio superficie");
+    case BodyFeature::SheetTrim: return feature.trimKeepAll ? QStringLiteral("Divisione superficie") : QStringLiteral("Taglio superficie");
     case BodyFeature::SheetExtend: return QStringLiteral("Estensione superficie");
     case BodyFeature::Scale: return QStringLiteral("Scala");
     case BodyFeature::VolumetricStructure: return QStringLiteral("Struttura volumetrica");
@@ -463,7 +463,9 @@ QVector<Dependency> dependencies(int index, const DocumentState &document) {
         if (feature.secondBody >= 0) addBodyDependency(result, features, index, feature.secondBody, QStringLiteral("strumento"));
         for (int tool : feature.booleanTools)
             addBodyDependency(result, features, index, tool, QStringLiteral("superficie di taglio"));
-        if (feature.sketchIndex >= 0) addSketchDependency(result, sketches, index, feature.sketchIndex, QStringLiteral("schizzo di taglio"));
+        if (feature.sketchIndex >= 0)
+            addSketchDependency(result, sketches, index, feature.sketchIndex,
+                                feature.trimKeepAll ? QStringLiteral("schizzo di divisione") : QStringLiteral("schizzo di taglio"));
         break;
     case BodyFeature::Helix:
         if (feature.helix.source == 0) addSketchDependency(result, sketches, index, feature.sketchIndex, QStringLiteral("base"));

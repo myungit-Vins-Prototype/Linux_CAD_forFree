@@ -323,7 +323,7 @@ struct RibbonPreview::Impl {
             paths.insert(entry.action,entry.path);
             const auto &p=entry.path;const auto label=text(entry.action->text());
             if(p.startsWith("Funzioni/Superfici/")) {
-                const bool edit=label.startsWith("Taglia")||label.startsWith("Estendi")||label.startsWith("Offset")||label.startsWith("Elimina")||label.startsWith("Copia")||label.startsWith("Modifica poli");
+                const bool edit=label.startsWith("Taglia")||label.startsWith("Dividi")||label.startsWith("Estendi")||label.startsWith("Offset")||label.startsWith("Elimina")||label.startsWith("Copia")||label.startsWith("Modifica poli");
                 add("surface",label.startsWith("Cuci")||label.startsWith("Spessore")?QStringLiteral("Unisci / converti"):edit?QStringLiteral("Modifica"):QStringLiteral("Crea"),entry.action);
             } else if(p.startsWith("Funzioni/")) {
                 const auto group=p.contains("/Booleane/")?QStringLiteral("Booleane"):p.contains("/Ripetizione/")?QStringLiteral("Ripeti"):

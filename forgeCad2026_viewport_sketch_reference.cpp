@@ -50,6 +50,9 @@ void CadViewport::updateSketchReferenceHover(const QPoint &position, bool pointM
     if (!active || sketchViewUnlocked_ || sketchOffsetSelectionCallback_
         || (drawingTool_ != DrawingTool::Select && drawingTool_ != DrawingTool::Dimension)) return;
     const QPointF raw = screenToSketchPoint(position);
+    ConstraintRef localPoint;
+    if (drawingTool_ == DrawingTool::Dimension && dimensionRefAt(raw, localPoint)
+        && localPoint.kind == 1 && isHandlePoint(localPoint.point)) return;
     const auto local = findSketchElement(raw);
     // Le entita' dello schizzo realmente visibili mantengono la priorita'.
     if (local.kind >= 0 && !isHiddenSketchReference(*active, local.kind, local.index)) return;

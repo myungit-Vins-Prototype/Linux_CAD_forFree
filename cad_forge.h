@@ -83,6 +83,7 @@ ForgeBody forgeBoolean(const ForgeBody &first, const ForgeBody &second, BooleanO
 // Taglio della pelle di `sheet` col corpo `tool` (lamina o solido) o, se
 // `tool` e' nullo, col piano `plane`; resta la parte piu' vicina a `keep`.
 ForgeBody forgeTrimSheet(const ForgeBody &sheet, const ForgeBody &tool, int plane, const EdgePoint &keep, QString *error);
+ForgeBody forgeDivideSheet(const ForgeBody &sheet, const ForgeBody &tool, int plane, QString *error);
 QVector<QVector<SheetPiece>> forgeTrimSurfacePieces(const QVector<ForgeBody> &operands, bool reciprocal, QString *error);
 QVector<int> forgeTrimRegionIndices(const QVector<ForgeBody> &pieces, const QVector<SpatialPoint> &points);
 ForgeBody forgeTrimSurfaces(const QVector<ForgeBody> &operands, const QVector<QVector<SpatialPoint>> &regions,

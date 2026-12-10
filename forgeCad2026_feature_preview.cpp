@@ -74,7 +74,8 @@ void prepareLocalDisplay(const ExtrusionObject &feature, const QVector<ForgeBody
 
 bool FeaturePreviewBuilder::localFeaturePreview(const ExtrusionObject &body) {
     return body.operation < 0 && (body.feature == BodyFeature::Blend
-        || (localMergePreview(body) && body.mergeOperation != 0 && !body.mergeBodies.isEmpty()));
+        || (localMergePreview(body) && body.mergeOperation != 0 && !body.mergeBodies.isEmpty()
+            && body.forgeBody && !body.forgeBody->isSheet()));
 }
 
 std::optional<LocalDisplay> FeaturePreviewBuilder::cachedLocalPreview(const ExtrusionObject &feature,
@@ -212,9 +213,22 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     parts << QStringLiteral("TK") << QString::number(d.thickenSide);
     ref(d.thickenDirection);
     ref(d.sweepProfileRef); ref(d.sweepPathRef);
-    parts << QStringLiteral("S3D") << QString::number(d.spatialSketch.nextId);
-    for(const auto &e:d.spatialSketch.entities){parts << QString::number(e.id) << QString::number(e.spline) << QString::number(e.closed);
-        for(const auto &p:e.points)parts << n(p.x) << n(p.y) << n(p.z);}
+    if (d.feature == BodyFeature::SpatialSketch) {
+        parts << QStringLiteral("S3D") << QString::number(d.spatialSketch.nextId)
+              << QString::number(d.spatialSketch.entities.size());
+        for (const auto &entity : d.spatialSketch.entities) {
+            parts << QString::number(entity.id) << QString::number(entity.spline) << QString::number(entity.closed)
+                  << QString::number(entity.points.size()) << QString::number(entity.bridge.has_value());
+            for (const auto &p : entity.points) parts << n(p.x) << n(p.y) << n(p.z);
+            if (!entity.bridge) continue;
+            for (const auto &end : *entity.bridge) {
+                ref(end.source);
+                parts << QString::number(end.source.point.role) << QString::number(end.localCurve)
+                      << QString::number(end.localNode) << QString::number(end.piece) << n(end.position) << n(end.influence)
+                      << QString::number(end.tangent) << QString::number(end.curvature) << QString::number(end.reverse);
+            }
+        }
+    }
     ref(d.curveExtraction.source);
     ref(d.curveExtraction.tool);
     if (!d.curveExtraction.additionalTools.isEmpty()) {
@@ -228,6 +242,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     for (double v : d.curveExtraction.view.normal) parts << n(v);
     for (double v : d.curveExtraction.view.xAxis) parts << n(v);
     parts << QStringLiteral("PJ") << QString::number(d.trimProject) << QString::number(d.projectionMode) << QString::number(d.projectionReverse);
+    if (d.feature == BodyFeature::SheetTrim && d.trimKeepAll) parts << QStringLiteral("DIVIDE");
     // Offset e cucitura; loft e sweep di superficie, rigata e planare.
     parts << QStringLiteral("O") << QString::number(d.offsetSew);
     for (const EdgePoint &e : d.offsetFaces)

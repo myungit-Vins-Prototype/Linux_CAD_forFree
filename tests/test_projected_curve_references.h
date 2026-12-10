@@ -12,6 +12,44 @@ static void projectedCurveReferences() {
     rebuild(body);QVector<ExtrusionObject> bodies{body};
     require(isImplicitSketchProjection(*body.curve) && body.curveReferenceKeys.size()==2,"geometria implicita e genealogia");
     GeometryRef source;source.kind=9;source.index=0;source.featureId=body.featureId;setCurveReferenceComponent(source,body,0);
+    {
+        DocumentState state;
+        state.sketches = sketches;
+        state.extrusions = bodies;
+        auto &profile = state.sketches[2];
+        require(appendLinkedSketchReference(profile, source, sketches, bodies, false, false, 100., nullptr, true).isEmpty(),
+                "proiezione procedurale nel profilo del ponte");
+        SpatialBridgeEnd first;
+        first.source.kind = 7;
+        first.source.index = 2;
+        first.source.featureId = profile.storyId;
+        first.position = .2;
+        auto last = first;
+        last.position = .8;
+        SpatialCurve3D entity;
+        entity.id = 1;
+        entity.spline = true;
+        entity.bridge = SpatialBridge{first, last};
+        ExtrusionObject bridge;
+        bridge.featureId = 2002;
+        bridge.feature = BodyFeature::SpatialSketch;
+        bridge.spatialSketch = {2, {entity}};
+        state.sketches[0].beforeFeatureId = state.sketches[1].beforeFeatureId = body.featureId;
+        profile.beforeFeatureId = bridge.featureId;
+        buildGeometry(bridge, 1, state.sketches, state.extrusions);
+        require(bool(bridge.curve), "ponte costruito sul profilo procedurale");
+        state.extrusions.append(bridge);
+        QByteArray bytes;
+        DocumentState decoded;
+        require(encodeDocument(state, bytes, false).isEmpty() && decodeDocument(bytes, decoded).isEmpty()
+                && !decoded.sketches[2].curves.front().referenceCurve, "riapertura senza la cache esatta del profilo");
+        CadViewport reopened;
+        reopened.loadDocument(std::move(decoded));
+        const auto rebuilt = reopened.extrusions_[1].curve;
+        require(rebuilt && distance(rebuilt->point(0.), bridge.curve->point(0.)) < 1e-8
+                && distance(rebuilt->point(1.), bridge.curve->point(1.)) < 1e-8,
+                "ricostruire la cache procedurale conserva i due agganci salvati allo schizzo intero");
+    }
     auto &target=sketches[2];
     require(appendLinkedSketchReference(target,source,sketches,bodies,false,true,100,nullptr,true).isEmpty(),"conversione associativa esatta");
     require(target.curves.size()==1 && target.curves[0].degree==0 && target.curves[0].referenceCurve && target.curves[0].knots.isEmpty(),"cache procedurale distinta da NURBS");

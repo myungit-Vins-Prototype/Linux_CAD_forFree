@@ -780,20 +780,44 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             if (source.tool == DrawingTool::Spline && source.tangentHandles.size() != source.controlPoints.size())
                 ForgeCad::initializeTangentHandles(source);
             if (source.tool == DrawingTool::Spline) source.tangentLinked.resize(source.controlPoints.size());
+            const bool spline = source.tool == DrawingTool::Spline;
+            const bool editable = !interactionLocked_ && !documentReadOnly_
+                && !isLinkedSketchEntity(sketches_.at(activeSketch_), 1, curveIndex);
             CadMenu menu(this);
-            QAction *edit = menu.addAction(QStringLiteral("Modifica punti e maniglie..."));
-            QAction *insert = menu.addAction(QStringLiteral("Aggiungi punto di controllo qui"));
+            const auto action = [&menu](const char *icon, const QString &label) {
+                return menu.addAction(ForgeCad::commandIcon(QLatin1String(icon)), label);
+            };
+            QAction *edit = action("edit", QStringLiteral("Modifica punti e maniglie..."));
+            QAction *insert = action("point", QStringLiteral("Aggiungi punto di controllo qui"));
             QAction *remove = onPoint && pointKind == EditablePointKind::Control
-                ? menu.addAction(QStringLiteral("Elimina punto di controllo")) : nullptr;
+                ? action("delete", QStringLiteral("Elimina punto di controllo")) : nullptr;
             QAction *link = nullptr, *dimension = nullptr;
-            if (source.tool == DrawingTool::Spline && onPoint) {
-                link = menu.addAction(source.tangentLinked.value(control)
-                                          ? QStringLiteral("Scollega le maniglie")
-                                          : QStringLiteral("Collega le maniglie (tangenza)"));
-                if (pointKind != EditablePointKind::Control) dimension = menu.addAction(QStringLiteral("Quota lunghezza maniglia..."));
+            if (spline && onPoint) {
+                link = action("arcTangent", source.tangentLinked.value(control)
+                    ? QStringLiteral("Scollega le maniglie")
+                    : QStringLiteral("Collega le maniglie (tangenza)"));
+                link->setEnabled(editable);
+                if (pointKind != EditablePointKind::Control) {
+                    dimension = action("dimension", QStringLiteral("Quota lunghezza maniglia..."));
+                    dimension->setEnabled(!interactionLocked_ && !documentReadOnly_);
+                }
             }
-            insert->setEnabled(canChangeControlPointCount(source));
-            if (remove) remove->setEnabled(canChangeControlPointCount(source) && source.controlPoints.size() > (source.tool == DrawingTool::Nurbs ? 4 : 2));
+            edit->setEnabled(editable);
+            insert->setEnabled(editable && canChangeControlPointCount(source));
+            if (remove)
+                remove->setEnabled(editable && canChangeControlPointCount(source)
+                    && source.controlPoints.size() > (spline ? 2 : 4));
+            menu.addSeparator();
+            QAction *uniform = nullptr, *relax = nullptr, *limit = nullptr;
+            if (spline) {
+                uniform = action("splineUniform", QStringLiteral("Uniforma la curvatura (C2)…"));
+                relax = action("splineRelax", QStringLiteral("Rilassa la curva…"));
+                limit = action("splineLimit", QStringLiteral("Limita le oscillazioni…"));
+                for (QAction *option : {uniform, relax, limit}) option->setEnabled(editable);
+            }
+            QAction *comb = action("curvatureComb", QStringLiteral("Mostra i pettini di curvatura"));
+            comb->setCheckable(true);
+            comb->setChecked(sketchCombVisible_);
             const QAction *chosen = menu.exec(event->globalPos());
             // Esc o clic fuori dal menu restituiscono nullptr, come le
             // azioni opzionali non presenti: non sono comandi da eseguire.
@@ -801,8 +825,13 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
                 event->accept();
                 return;
             }
-            if (chosen == edit) editFreeCurve(curveIndex, onPoint ? control : -1);
-            else if (chosen == insert) {
+            if (chosen == edit || chosen == uniform || chosen == relax || chosen == limit) {
+                editFreeCurve(curveIndex, onPoint ? control : -1,
+                              {chosen == uniform, chosen == relax, chosen == limit});
+            } else if (chosen == comb) {
+                sketchCombVisible_ = comb->isChecked();
+                update();
+            } else if (chosen == insert) {
                 QVector<int> origins; for (int k = 0; k < source.controlPoints.size(); ++k) origins.append(k);
                 int at = source.controlPoints.size(); double best = std::numeric_limits<double>::max();
                 for (int k = 1; k < source.controlPoints.size(); ++k) {
@@ -839,19 +868,14 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
                 ForgeCad::recalculateCurve(curve, tessellationQuality_); sketchEdited();
             } else if (chosen == dimension) {
                 const int side = pointKind == EditablePointKind::TangentIn ? 0 : 1;
-                const double old = pointDistance(source.controlPoints.at(control), side == 0 ? source.tangentHandles.at(control).first
-                                                                                             : source.tangentHandles.at(control).second);
-                bool ok = false;
-                const double value = ForgeCad::getDouble(this, QStringLiteral("Quota maniglia"), QStringLiteral("Lunghezza:"), old,
-                                                          1e-9, 1e9, 6, &ok);
-                if (ok) {
-                    const SketchObject &sketch = sketches_.at(activeSketch_);
-                    SketchConstraint constraint = ForgeCad::makeConstraint(sketch, ConstraintType::Distance,
-                        {{1, curveIndex, control}, {1, curveIndex, handlePoint(control, side)}});
-                    constraint.value = value;
-                    const QString failure = solveNewSketchConstraint(constraint);
-                    if (!failure.isEmpty()) showStatus(failure);
-                    else sketchEdited();
+                selectedPoints_ = {{1, curveIndex, control}, {1, curveIndex, handlePoint(control, side)}};
+                sketchSelections_.clear();
+                const QString error = beginDimensionTool();
+                if (error.isEmpty()) {
+                    setDimensionOrientation(1);
+                    selectionChanged();
+                } else {
+                    showStatus(error);
                 }
             }
             event->accept();
@@ -1120,7 +1144,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
         if (drawingTool_ == DrawingTool::Dimension) {
             // Strumento Quota: al passaggio il punto o l'entita' che si sceglierebbe, e la quota in anteprima.
             ConstraintRef ref;
-            dimensionHover_ = dimensionRefAt(rawPoint, ref) ? ref : ConstraintRef();
+            dimensionHover_ = dimensionRefAt(rawPoint, ref, &dimensionHoverHandleDirection_) ? ref : ConstraintRef();
             sketchHover_ = dimensionHover_.kind >= 0 && dimensionHover_.point < 0 && dimensionHover_.kind != 2
                                ? SketchElementSelection{dimensionHover_.kind, dimensionHover_.element}
                                : SketchElementSelection();
@@ -1316,7 +1340,7 @@ bool CadViewport::event(QEvent *event) {
             return true;
         }
     }
-    // Con lo strumento Quota H, V, O e A danno l'orientamento della quota (non i vincoli della prossima linea).
+    // Le scorciatoie della Quota prevalgono mentre lo strumento è attivo.
     if (event->type() == QEvent::ShortcutOverride && sketchMode_ && drawingTool_ == DrawingTool::Dimension) {
         const auto *key = static_cast<QKeyEvent *>(event);
         if (key->modifiers() == Qt::NoModifier
@@ -1491,6 +1515,10 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
         if (dragRecorded_) {
             const QString dragError = buildDiagnosticError_;
             const auto dragDiagnostic = buildDiagnostic_;
+            if (activeSketchObject() && activeSketch_ < dragSnapshot_.sketches.size()) {
+                const auto &before = dragSnapshot_.sketches.at(activeSketch_);
+                remapSketchReferences(activeSketch_, {}, {}, {}, &before);
+            }
             sketchEdited();
             if (!attachmentResult.ok && activeSketchObject()) {
                 showSketchSolveFailure(*activeSketchObject(), attachmentResult, snapped);

@@ -21,6 +21,7 @@
 #include "fk_loft.h"
 #include "fk_sweep.h"
 #include "fk_curve_ops.h"
+#include "fk_mass.h"
 #include "fk_body_io.h"
 #include "fk_body_check.h"
 #include "fk_bspline_surface.h"
@@ -1043,6 +1044,57 @@ FK_TEST(HistoryTransformsDraftAndExtractedEdgesAreExplicit) {
         FK_CHECK(generated==4);
     }
     options.thickness=0;FK_CHECK_THROWS(thickenSheet(box,{FaceId(top)},options,&history));FK_CHECK(history.operandCount()==0);
+}
+
+FK_TEST(HistoryPartitionSheetKeepsSharedCutAndAllRegions) {
+    const Body plate = makePlaneSheet(Frame3(), 10);
+    const Body wall = makePlaneSheet(Frame3(Vec3(2, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0)), 30);
+    const Body cylinder = makeCylinder(frameAt(1, 2, -3), 2.5, 6);
+    const FaceId original = plate.faces().front();
+    const auto plateNames = baseNames(plate, "plate");
+    BodyHistory history;
+
+    for (const Body *tool : {&wall, &cylinder}) {
+        const Body divided = partitionSheet(plate, *tool, {}, &history);
+        FK_CHECK(divided.isSheet() && divided.shells().size() == 1 && divided.faces().size() == 2);
+        FK_CHECK(checkBody(divided).empty());
+        FK_CHECK(writeBodyBinary(divided) == writeBodyBinary(partitionSheet(plate, *tool)));
+        allHistoryFaces(divided, history, {&plate, tool});
+        FK_CHECK(history.evolution(EntityKind::Face, 0, original.index) == Evolution::Split);
+        const auto toolNames = baseNames(*tool, "tool");
+        const auto names = propagateNames(divided, history, {&plateNames, &toolNames}, "divide");
+        FK_CHECK(names.find(EntityKind::Face, plateNames.primary(EntityKind::Face, original.index)).size() == 2);
+
+        double area = 0;
+        for (FaceId face : divided.faces()) area += faceArea(divided, face);
+        FK_CHECK_NEAR(area, 400, 4e-8);
+        int shared = 0;
+        for (EdgeId id : divided.edges()) {
+            const Edge &edge = divided.edge(id);
+            if (!edge.forward.valid() || !edge.backward.valid()) continue;
+            ++shared;
+            FK_CHECK(divided.finFace(edge.forward) != divided.finFace(edge.backward));
+            FK_CHECK(history.isDeclared(EntityKind::Edge, id.index));
+            const auto &origins = history.origins(EntityKind::Edge, id.index);
+            FK_CHECK(origins.size() == 2);
+            FK_CHECK(std::any_of(origins.begin(), origins.end(), [&](const HistoryLink &link) {
+                return link.operand == 0 && link.kind == EntityKind::Face && link.index == original.index
+                    && link.relation == HistoryRelation::Generated;
+            }));
+            FK_CHECK(std::any_of(origins.begin(), origins.end(), [](const HistoryLink &link) {
+                return link.operand == 1 && link.kind == EntityKind::Face && link.relation == HistoryRelation::Generated;
+            }));
+        }
+        FK_CHECK(shared == 1);
+    }
+
+    const Body outside = makePlaneSheet(frameAt(0, 0, 2), 30);
+    const Body tangent = makeCylinder(Frame3(Vec3(-15, 0, 2), Vec3(1, 0, 0), Vec3(0, 1, 0)), 2, 30);
+    const Body partial = makePlaneSheet(Frame3(Vec3(2, -6, 0), Vec3(1, 0, 0), Vec3(0, 1, 0)), 6);
+    for (const Body *tool : {&outside, &tangent, &partial}) {
+        FK_CHECK_THROWS(partitionSheet(plate, *tool, {}, &history));
+        FK_CHECK(history.operandCount() == 0);
+    }
 }
 
 FK_TEST(HistoryTrimExtendShellAndProjectionComposeOrigins) {

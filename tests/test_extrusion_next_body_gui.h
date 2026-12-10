@@ -63,8 +63,9 @@ static void extrusionNextBodyGuiRegressions(bool openGl) {
             auto *sides = dialog->findChild<QComboBox *>(QStringLiteral("extrusionSides"));
             auto *surface = dialog->findChild<QCheckBox *>(QStringLiteral("extrusionSurface"));
             auto *distance = dialog->findChild<QDoubleSpinBox *>(QStringLiteral("extrusionDistance"));
+            auto *flip = dialog->findChild<QPushButton *>(QStringLiteral("extrusionReverse"));
             auto *reference = dialog->findChild<QPushButton *>(QStringLiteral("extrusionExtentReference"));
-            require(extent && direction && sides && surface && distance && reference && extent->count() == 5
+            require(extent && direction && sides && surface && distance && flip && reference && extent->count() == 5
                         && extent->itemText(0) == QStringLiteral("Distanza")
                         && extent->itemText(3) == QStringLiteral("Fino a una faccia o a un piano")
                         && extent->itemText(4) == QStringLiteral("Fino al prossimo corpo"),
@@ -86,6 +87,11 @@ static void extrusionNextBodyGuiRegressions(bool openGl) {
             require(std::abs(bounds.first) < 1e-7 && std::abs(bounds.second - 4) < 1e-7,
                     "anteprima positiva termina sul corpo superiore");
             direction->setCurrentIndex(1);
+            extent->setCurrentIndex(0);
+            require(flip->isChecked() && distance->value() == 2.0 && view->featureHandleValue() == -2.0,
+                    "la distanza resta positiva e conserva il verso scelto per il prossimo corpo");
+            extent->setCurrentIndex(4);
+            require(direction->currentIndex() == 1, "il verso si conserva cambiando la fine dell'estrusione");
             waitPreview();
             bounds = zBounds(view->preview_.geometry);
             require(std::abs(bounds.first + 5) < 1e-7 && std::abs(bounds.second) < 1e-7,
@@ -270,8 +276,9 @@ static void extrusionNextBodyGuiRegressions(bool openGl) {
             require(view->previewError().contains(QStringLiteral("corp"), Qt::CaseInsensitive),
                     "assenza di corpo limite segnalata chiaramente nell'anteprima");
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
-            auto *message = dialog->findChild<QPlainTextEdit *>(QStringLiteral("extrusionStatus"));
-            missingTargetSeen = message && message->toPlainText().contains(QStringLiteral("corp"), Qt::CaseInsensitive)
+            auto *message = dialog->findChild<QPlainTextEdit *>(QStringLiteral("functionApplyError"));
+            missingTargetSeen = message && message->isVisibleTo(dialog)
+                && message->toPlainText().contains(QStringLiteral("corp"), Qt::CaseInsensitive)
                 && !message->toPlainText().contains(QStringLiteral("Scegli prima nella vista")) && view->extrusions_.isEmpty();
             require(missingTargetSeen, "nessun corpo valido produce errore chiaro e nessuna modifica");
             dialog->reject();

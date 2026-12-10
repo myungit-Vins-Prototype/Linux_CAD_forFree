@@ -6,6 +6,10 @@
 
 namespace ForgeCad {
 
+// Nuovi ID distinti da quelli esistenti e dai proprietari di riferimenti
+// ancora citati nelle feature del documento, compresi quelli orfani.
+QVector<quint64> allocateFeatureIds(const QVector<ExtrusionObject> &features, qsizetype count);
+
 // Completa/migra gli identificatori della storyboard e sincronizza il vecchio
 // flag di visibilita' delle feature: per ogni corpo e' visibile soltanto
 // l'ultimo stadio valido; le feature successive in errore restano nella storia.
@@ -23,7 +27,7 @@ int storyFeatureLimit(const QVector<ExtrusionObject> &features, const QVector<St
 // Sequenza unificata: gli schizzi conservano una posizione propria anche
 // quando nessuna lavorazione li usa. Gli indici sono solo viste operative.
 QVector<StoryStep> modelStory(const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features);
-void normalizeSketchHistory(QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features);
+void normalizeSketchHistory(QVector<SketchObject> &sketches, QVector<ExtrusionObject> &features);
 void placeStorySketches(QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features, const QVector<StoryStep> &order);
 QString storySketchDependencyError(const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features,
                                    const QVector<StoryStep> &order);
