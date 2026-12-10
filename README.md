@@ -37,9 +37,13 @@ Feature status and next increments: [project roadmap (Italian)](docs/roadmap.md)
 - [Features](#features)
 - [Supported formats](#supported-formats)
 - [Requirements](#requirements)
+- [Viewport backends](#viewport-backends)
+- [Final render and denoising](#final-render)
 - [Getting the source](#getting-the-source)
 - [Installing on Linux](#installing-on-linux)
+  - [bgfx and Vulkan on Linux](#bgfx-and-vulkan-on-linux)
 - [Installing on macOS](#installing-on-macos)
+  - [bgfx and Metal on macOS](#bgfx-and-metal-on-macos)
 - [Optional CUDA support](#optional-cuda-support)
 - [Your first model and controls](#your-first-model-and-controls)
 - [Examples](#examples)
@@ -290,27 +294,33 @@ The instructions below describe building from source. Use a fresh build director
 
 ### Viewport backends
 
-ForgeCAD starts with **bgfx/Metal on macOS** or **bgfx/Vulkan on Linux with NVIDIA**
-when the backend is available in the build and passes the startup check.
-OpenGL 3.3 Core is the fallback and can also be selected with
-`FORGECAD_RENDERER=opengl`.
+ForgeCAD tries **bgfx/Metal on macOS** and **bgfx/Vulkan on Linux with NVIDIA**
+when the backend is compiled in. A separate process draws a test frame with
+the graphics device and shaders before the main window opens. ForgeCAD falls
+back to **OpenGL 3.3 Core** if the check fails. The status bar shows the
+active backend and GPU. [Startup checks and tests](docs/viewport-performance.md#avvio-automatico-bgfx-su-macos-e-linux-nvidia).
 
-CMake detects bgfx 1.173.9671 and shaderc by default
-(`-DFORGECAD_ENABLE_BGFX=AUTO`). Point `bgfx_DIR` to the SDK CMake package.
-Linux Vulkan also requires Qt 6.12 or later and the SDK patch for importing
-Qt’s Vulkan device. On Windows, set `FORGECAD_RENDERER=bgfx-d3d11` to try
-the Direct3D 11 prototype. Windows defaults to OpenGL. [Backend configuration](README.it.md#renderer-del-viewport)
- · [Linux SDK preparation](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
+With `-DFORGECAD_ENABLE_BGFX=AUTO` (the default), CMake enables bgfx when it
+finds SDK version **1.173.9671**, its shader compiler **shaderc**, and the
+required Qt modules. `ON` requires those dependencies and `OFF` builds
+without bgfx. Keep `FORGECAD_ENABLE_RHI` enabled for the Qt scene and compositor
+used by bgfx. [Linux build](#bgfx-and-vulkan-on-linux) · [macOS build](#bgfx-and-metal-on-macos).
+
+Set `FORGECAD_RENDERER=opengl` before launching ForgeCAD to use OpenGL for
+that run. The explicit `bgfx-vulkan` and `bgfx-metal` requests still run the
+startup check. On Windows, `FORGECAD_RENDERER=bgfx-d3d11` requests the
+Direct3D 11 prototype. Windows defaults to OpenGL.
+[Direct3D 11 build and tests](docs/viewport-performance.md#prototipo-bgfxdirect3d-11-su-windows).
 
 ### Final render
 
-In **Rendering → Render finale (path tracing)…**, the **Riduzione grana** control offers
-**Nessuno** (off), **bgfx (GPU)**, and **Open Image Denoise (CPU)** when the library is
-available. CMake discovers Open Image Denoise 2.x through its CMake package.
-Build with `-DFORGECAD_ENABLE_OIDN=OFF` to omit the library. bgfx path traces the
-current CAD scene. With bgfx/Metal, Open Image Denoise 2.2 or later, and a
-supported Apple GPU, the same menu offers **Open Image Denoise (Metal)**.
-[OIDN license and distribution notes](LICENSES/README.md).
+With a bgfx viewport active, open **Rendering → Render finale (path tracing)…**
+to render the current camera and visible bodies or surfaces. Choose the
+resolution (up to 4096 pixels per side and 8.4 megapixels total, subject to the
+GPU’s texture limit), samples per pixel (1–4096) and light bounces (1–16).
+Click **Avvia render** to start and **Salva PNG…** to export the finished image.
+The GPU must support compute shaders and image readback.
+
 Under **Dispositivi di calcolo**, choose **GPU (bgfx)** or **CPU + GPU (automatico)**.
 Hybrid mode measures both devices on the same part of the image and allocates
 separate tiles to the CPU and GPU. Denoising runs on the combined image.
@@ -318,18 +328,48 @@ With **Tiling GPU → Automatico**, the renderer compares three GPU tile heights
 **Fisso** sets the GPU tile height from 8 to 256 rows. The CPU selects its tile
 height automatically. The dialog reports both allocations and tile heights and
 saves its settings in the user preferences when it closes.
+
+**Riduzione grana** selects the filter independently of the devices that
+compute the samples. **Nessuno** skips the filter and **bgfx (GPU)** uses the
+built-in GPU shaders by default. **Open Image Denoise (CPU)** uses the optional
+OIDN library. ForgeCAD passes the linear HDR render and its albedo and normal
+buffers to OIDN before tone mapping. **Open Image Denoise (Metal)** appears when
+using bgfx/Metal with OIDN 2.2 or later and an Apple GPU recognized by OIDN.
+The OIDN Metal device requires macOS Ventura or later.
+[OIDN Metal support](https://github.com/RenderKit/oidn/releases/tag/v2.2.0).
+
+#### Installing Open Image Denoise
+
+Install or extract an **Open Image Denoise 2.x SDK** for the target system
+and architecture. During the bgfx build, CMake looks for OIDN automatically.
+If the SDK is outside the standard search paths, add
+`-DOpenImageDenoise_DIR="/path/to/directory/containing/OpenImageDenoiseConfig.cmake"`
+to the platform’s CMake configure command and rebuild the `forgecad` target.
+[OIDN SDK releases](https://github.com/RenderKit/oidn/releases).
+
+Check for `Open Image Denoise: enabled for the bgfx final render` in CMake’s
+output. Keep the SDK runtime libraries available when running a build linked
+to shared OIDN libraries. Without the SDK, or with
+`-DFORGECAD_ENABLE_OIDN=OFF`, **bgfx (GPU)** remains available.
+[Licenses and distribution notes](LICENSES/README.md#open-image-denoise).
+
+#### Preview and scene settings
+
 Under **Rendering → Sfondo e HDRI…**, **Intensità HDRI** controls reflections
 and indirect lighting from the HDRI. The visible background retains its
 brightness. This setting is saved in the .prt and defaults to 100% in existing documents.
 
 Turn on **Rendering → Anteprima path tracing**, or press **Shift + R** with
 the viewport focused. The bgfx preview uses the same integrator as the final
-render and accumulates up to 48 samples per pixel at reduced resolution. It
-shows the raster view during scene or camera changes and resumes when the view
-settles. Press **Shift + R** again to return to the raster view.
+render and accumulates up to 48 samples per pixel at reduced resolution on
+the GPU, with denoising disabled. The preview shows the raster view during
+scene or camera changes and resumes when the view settles. Press **Shift + R** again to return to the raster view.
 
 In **Vista rendering**, use the arrow keys to orbit the camera before rendering.
 On macOS, you can also use **I** (up), **J** (left), **K** (down), and **L** (right).
+Under **Rendering → Luci di scena…**, set each light’s color and intensity,
+and drag its marker in the viewport to move it. The scene lights are saved in
+the `.prt` and used by **Vista rendering** and path tracing.
 **Schermo intero** opens the completed render at 1:1. Use the wheel or **−** and
 **+** to zoom, **1:1** to restore the original pixel scale, and drag to pan.
 **Posizione e orientamento del pavimento…** moves and rotates
@@ -397,6 +437,77 @@ cmake --build build-linux --target forgecad --parallel 2
 ./build-linux/forgecad "/path/to/your/model.prt"
 ```
 
+#### bgfx and Vulkan on Linux
+
+In addition to the base dependencies, install **Qt 6.12 or later with Vulkan
+enabled**, its matching **GuiPrivate** and **ShaderTools** modules (including
+`qsb`), a C++20 compiler, and the development files for Vulkan, EGL, OpenGL,
+X11 and Wayland. Install the Vulkan driver for the GPU and the Qt platform
+plugin for your session (Wayland or X11/XWayland).
+
+Build a patched SDK from **bgfx.cmake v1.173.9671-623**. Check out `bgfx`,
+`bx` and `bimg` at the revisions specified by the tag’s `CMakeLists.txt`.
+The bgfx revision is `692400475b7f1edb7987c154ee15bb465d84300a`. Extract the
+official Linux SDK for your architecture to reuse its `bin/shaderc` and
+keep the accompanying libraries alongside it. The patch allows bgfx to
+use the Vulkan device and queue owned by Qt. Qt composes the resolved
+scene from a shared GPU texture.
+[bgfx.cmake release](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623) · [Vulkan patch](cmake/patches/bgfx-vulkan-external-device.patch) · [Integration details](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
+
+From the ForgeCAD source directory, substitute the SDK and source paths in
+the following commands. Adjust the Qt prefix for your installation, or omit
+`CMAKE_PREFIX_PATH` if CMake already finds the required Qt version.
+
+```sh
+BGFX_CMAKE_SRC="/path/to/bgfx.cmake"
+BGFX_SRC="/path/to/bgfx"
+BX_SRC="/path/to/bx"
+BIMG_SRC="/path/to/bimg"
+BGFX_STOCK_SDK="/path/to/extracted/bgfx-sdk"
+BGFX_QT_SDK="$HOME/.local/opt/bgfx-forgecad"
+QT_PREFIX="/path/to/qt"
+
+git -C "$BGFX_SRC" apply "$PWD/cmake/patches/bgfx-vulkan-external-device.patch"
+cmake -S "$BGFX_CMAKE_SRC" -B build-bgfx-sdk -DCMAKE_BUILD_TYPE=Release \
+  -DBGFX_DIR="$BGFX_SRC" -DBX_DIR="$BX_SRC" -DBIMG_DIR="$BIMG_SRC" \
+  -DBGFX_BUILD_TOOLS=OFF -DBGFX_BUILD_EXAMPLES=OFF -DBGFX_BUILD_TESTS=OFF \
+  -DCMAKE_INSTALL_PREFIX="$BGFX_QT_SDK"
+cmake --build build-bgfx-sdk --parallel 2
+cmake --install build-bgfx-sdk
+
+cmake -S . -B build-linux-vulkan -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DFORGECAD_ENABLE_BGFX=ON \
+  -Dbgfx_DIR="$BGFX_QT_SDK/lib/cmake/bgfx" \
+  -Dshaderc_EXECUTABLE="$BGFX_STOCK_SDK/bin/shaderc"
+cmake --build build-linux-vulkan --target forgecad --parallel 2
+```
+
+Check that configuration reports `FORGECAD_BGFX_VULKAN_GUARD - Success`.
+If CMake skips the check, verify the Qt version and Vulkan support. If the
+check fails, verify that `bgfx_DIR` points to the patched build. Launch
+`./build-linux-vulkan/forgecad` and look for **bgfx Vulkan** in the status bar.
+Automatic startup requires a working NVIDIA Vulkan adapter. On hybrid machines
+ForgeCAD respects Vulkan driver choices already set in the environment.
+The desktop integration below can use `build-linux-vulkan/forgecad`.
+
+Use the command for your session to request Vulkan explicitly. On a
+Wayland desktop, `xcb` runs through XWayland.
+
+```sh
+QT_QPA_PLATFORM=wayland FORGECAD_RENDERER=bgfx-vulkan ./build-linux-vulkan/forgecad
+QT_QPA_PLATFORM=xcb FORGECAD_RENDERER=bgfx-vulkan ./build-linux-vulkan/forgecad
+```
+
+To test the backend directly, run the following command in a graphical
+session. It prints the backend and GPU on success. You can also set
+`QT_QPA_PLATFORM=xcb` to test X11/XWayland. The probe uses your current
+driver environment. To start the full application with the fallback,
+use `FORGECAD_RENDERER=opengl ./build-linux-vulkan/forgecad`.
+
+```sh
+./build-linux-vulkan/forgecad --probe-bgfx-renderer bgfx-vulkan
+```
+
 ### 3. Desktop integration or system installation
 
 The included script adds a menu entry, icons, and ForgeCAD `.prt` document associations for the current user, without root privileges:
@@ -457,12 +568,15 @@ From the source directory:
 ```sh
 cmake -S . -B build-macos \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix opencascade)"
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix zstd)"
 cmake --build build-macos --target forgecad --parallel 2
 ./build-macos/forgecad
 ```
 
 `brew --prefix` resolves the dependency paths for Homebrew. The macOS build includes native menu integration through AppKit and supports Metal evaluation of B-spline/NURBS batches of at least 8,192 points; trimming and triangulation remain on the CPU. The “Tassellazione con Metal” option enables this path, with automatic CPU fallback for small batches, unavailable GPUs, or ill-conditioned data.
+
+If you installed OpenCASCADE for the comparison tests, you can append its
+Homebrew prefix to `CMAKE_PREFIX_PATH` or set `OpenCASCADE_DIR`.
 
 To open an existing document, replace the path below with your file:
 
@@ -471,6 +585,42 @@ To open an existing document, replace the path below with your file:
 ```
 
 The current configuration produces an **executable launched from Terminal**. It does not create a standalone `.app` bundle or a `.dmg` installer; the Homebrew libraries must remain installed. The desktop integration scripts in the Linux section are intended for Linux.
+
+#### bgfx and Metal on macOS
+
+Use a C++20-capable Apple Clang and Qt **6.7 or later** with matching
+**GuiPrivate** and **ShaderTools** (including `qsb`). Extract the **bgfx.cmake v1.173.9671-623** macOS SDK
+matching the architecture of Qt, the compiler and your Homebrew libraries.
+Use the upstream SDK directly for Metal. ForgeCAD copies `shaderc` into
+the build directory, makes the copy executable and embeds the compiled Metal
+shaders. [bgfx.cmake release](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
+
+From the source directory, set `BGFX_SDK` to the extracted SDK directory
+containing `lib/cmake/bgfx` and `bin/shaderc`.
+
+```sh
+BGFX_SDK="/path/to/extracted/bgfx-sdk"
+
+cmake -S . -B build-macos-metal -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix zstd)" \
+  -DFORGECAD_ENABLE_BGFX=ON -Dbgfx_DIR="$BGFX_SDK/lib/cmake/bgfx"
+cmake --build build-macos-metal --target forgecad --parallel 2
+./build-macos-metal/forgecad
+```
+
+Look for **bgfx Metal** in the status bar. Use the probe to confirm that the
+backend can render a frame. Set `FORGECAD_RENDERER=bgfx-metal` for an
+explicit request or `FORGECAD_RENDERER=opengl` for the OpenGL fallback.
+
+```sh
+./build-macos-metal/forgecad --probe-bgfx-renderer bgfx-metal
+```
+
+If a Dock shortcut points to an existing `MacOsCad.app`, it launches the
+executable inside that bundle. Open the new build from the terminal to
+test it before updating the copy in the bundle. Keep the Qt and optional
+OIDN runtime libraries available on that Mac.
+[Apple Silicon and Dock tests](docs/viewport-performance.md#avvio-di-macoscad-dal-dock).
 
 ## Optional CUDA support
 
@@ -596,7 +746,7 @@ The [tolerance policy (Italian)](docs/tolerance-policy.md) defines resolution, c
 QT_QPA_PLATFORM=xcb ./build-linux/forgecad
 ```
 
-**Hybrid graphics on Linux.** The desktop graphics session selects the OpenGL driver for ForgeCAD. OpenGL driver selection is independent of CUDA backend detection.
+**Hybrid graphics on Linux.** Automatic bgfx/Vulkan checks that Qt’s Vulkan adapter is NVIDIA. The OpenGL driver is selected by the desktop session independently of CUDA. Check the backend and GPU in the status bar before diagnosing a rendering problem. [Linux Vulkan diagnostics](#bgfx-and-vulkan-on-linux).
 
 **New commands are missing from a custom ribbon.** Open them through **Funzioni → Ripetizione** or **Funzioni → Superfici**, or add them to your ribbon layout. Restart the application after updating the executable.
 
@@ -611,3 +761,8 @@ When reporting a problem on GitHub, include your operating system, architecture,
 Geometry operations and STEP/IGES exchange depend on the entities supported by the custom kernel; compatibility with every file or geometric configuration is not guaranteed. Installation instructions are based on the project configuration and do not certify operation on every Linux or macOS version.
 
 The project is distributed under the **GNU General Public License v3 (GPLv3)**. The full text is in [LICENSE](LICENSE), identical to the copy on the `main` branch. Dependencies retain their respective licenses. OpenCASCADE Technology (OCCT), used only by the kernel comparison tests and not linked to or distributed with the application, is licensed under the GNU LGPL 2.1 with the Open CASCADE Exception.
+
+The viewport and path tracer use **bgfx (BSD-2-Clause)**. The optional final-render
+filter uses **Intel Open Image Denoise (Apache-2.0)**. See the upstream license
+texts and the notices to include when distributing binaries.
+[bgfx license](LICENSES/README.md#bgfx) · [OIDN license](LICENSES/README.md#open-image-denoise).

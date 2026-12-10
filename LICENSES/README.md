@@ -1,4 +1,18 @@
-# Open Image Denoise
+# Rendering and denoising licenses
+
+## bgfx
+
+ForgeCAD uses bgfx for the Metal and Vulkan viewports, path tracing and the
+built-in GPU denoiser. The bgfx library is licensed under **BSD-2-Clause**.
+If you distribute a ForgeCAD binary linked with bgfx, include the bgfx
+copyright notice, license conditions and disclaimer in the materials
+accompanying the binary. Preserve applicable notices for the SDK components
+you redistribute, including those for bx, bimg and any bundled tools.
+[bgfx license](https://github.com/bkaradzic/bgfx/blob/master/LICENSE) ·
+[bx license](https://github.com/bkaradzic/bx/blob/master/LICENSE) ·
+[bimg license](https://github.com/bkaradzic/bimg/blob/master/LICENSE).
+
+## Open Image Denoise
 
 ForgeCAD can use Intel® Open Image Denoise (OIDN) 2.x as an optional dependency
 for the bgfx final render. OIDN is available under Apache-2.0, which is compatible
