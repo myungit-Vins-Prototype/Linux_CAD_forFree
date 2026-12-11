@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**10/12/2026**.
+**11/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -110,7 +110,7 @@ Ciotola 2schede/MSAA8 49→17ms,R47 8562△/4,46→3,01GiB/0,49s. Mesh fuori pai
 2550 Quick VK60fps,rip.197ms (GL163/QRhi350),RAM/VRAM3,42/2,11GiB,picco7,01. Ibrido60fps,R47 GL/VK U/V OK.
 GL baseline. 4/12 Inspector GL/QRhi: 966f/0upload-tess, diretto2550 stop, mappa. R47 riuso B-rep/mesh. Pannelli GL/PNG. Raccordi Ciotola OK7,75s, B-rep=, 8CT/mappa. [Prove](docs/viewport-performance.md).
 [Avvio e limiti](README.it.md#renderer-del-viewport).
-5/12 K10.6/Vincoli/Taglia/Ellisse 9CT,CI e7b7948✓. Taglio22→4,+20/10CT/mappa. Punti/fianchi83,16CT/mappa; +20,25CT/pick/mappa. +20 Ponte/3D/legacy/quartili/grado/16CT. 8/12 K10.6/6CT,P17,Lamine20/12CT. 9/12 Alias20/12CT,lamine/tavole79/20CT,mappa. Ponte14/18/20/20CT,Converti22CT. 1–60 vincoli/rif./G2/nodi/pick/Estendi/raccordi/ID/versi, Rel/mappa/31–42CT. 61–80 poligoni/ID/3D/G2 48CT,Rel/mappa. 81–100 campate/picker/IGES Rel/51CT/OCCT/mappa. 101–120 codec/nomi/Estrai/pannello Rel/60CT/mappa.
+5/12 K10.6/Vincoli/Taglia/Ellisse 9CT,CI e7b7948✓. Taglio22→4,+20/10CT/mappa. Punti/fianchi83,16CT/mappa; +20,25CT/pick/mappa. +20 Ponte/3D/legacy/quartili/grado/16CT. 8/12 K10.6/6CT,P17,Lamine20/12CT. 9/12 Alias20/12CT,lamine/tavole79/20CT,mappa. Ponte14/18/20/20CT,Converti22CT. Ponte Rel/mappa: 1–80 31–48CT, 81–100 IGES/51CT/OCCT, 101–120 codec/60CT, 121–140 Dividi/G2/64CT, 141–260 67CT per blocco. 261–280 nodi/implicite/ellissi/Sposta Rel/67CT/mappa. 11/12: 121–280 su main.
 29/11 Ciotola da foto: loft 24 nervature, 1 solido senza cache.
 21/11 [Viewport](docs/diagnostica-errori-viewport.md): clipping/frecce/AA, Wayland100/150%/4CT.
 21/11 [Superfici_Riv_Tut](docs/review-superfici-riv-tut-2026-11-21.md): R15 2–4mm, Spessore108/0 liberi, Offset cucito36/20, copia2,5mm riaperta. 11 test kernel, Offset16 e quadratura OK.

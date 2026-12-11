@@ -2,6 +2,7 @@
 #define FORGECAD_SKETCH_REFERENCE_USAGE_H
 #include "cad_types.h"
 namespace ForgeCad {
+QVector<ConstraintRef> sketchConstraintReferences(const SketchConstraint &constraint);
 struct SketchReferenceRemap {
     QVector<int> segments, curves; // vuote: invariati; altrimenti vecchio -> nuovo
     bool changed() const { return !segments.isEmpty() || !curves.isEmpty(); }

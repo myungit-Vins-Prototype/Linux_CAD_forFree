@@ -1257,6 +1257,9 @@ static void solidTrims() {
 #include "test_extrusion_next_body_gui.h"
 #include "test_extrusion_next_body.h"
 #include "test_storyboard_review.h"
+#include "test_bridge_projected_partition.h"
+#include "test_bridge_through_partition.h"
+#include "test_bridge_section_refresh.h"
     static void extrusionActionPreconditions() {
         using namespace ForgeCad;
         PdfWindow window;
@@ -8120,6 +8123,803 @@ static void solidTrims() {
         std::cout << "PASS bridge parameter provenance across sketch trimming" << std::endl;
     }
 
+    static void spatialBridgeSplineKnotFractions() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto makeSpline = [](int spans) {
+            CurveObject curve;
+            curve.tool = DrawingTool::Spline;
+            for (int i = 0; i <= spans; ++i)
+                curve.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            initializeTangentHandles(curve);
+            recalculateCurve(curve);
+            return curve;
+        };
+        struct Case {
+            int beforeSpans, afterSpans, node;
+            bool whole, tangent, explicitPoint, missing;
+        };
+        const std::array<Case,5> cases{{
+            {32,22,15,false,false,true,false},
+            {32,22,15,true,false,true,false},
+            {64,49,1,false,true,false,false},
+            {32,22,15,false,true,false,true},
+            {64,49,1,true,true,false,false}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14681;
+            sketch.curves = {makeSpline(test.beforeSpans)};
+            SpatialBridgeEnd start;
+            start.source.kind = 7;
+            start.source.index = 0;
+            start.source.featureId = sketch.storyId;
+            if (!test.whole) start.source.element = {1,0,-1};
+            start.position = double(test.node) / test.beforeSpans;
+            start.tangent = start.curvature = test.tangent;
+            SpatialBridgeEnd finish;
+            finish.source.kind = 0;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+
+            auto edited = sketch.curves.front();
+            edited.controlPoints.resize(test.afterSpans + 1);
+            edited.tangentHandles.resize(test.afterSpans + 1);
+            edited.tangentLinked.resize(test.afterSpans + 1);
+            QVector<int> origins;
+            for (int node = 0; node <= test.afterSpans; ++node) origins.append(node);
+            view.commitFreeCurveEdit(0, edited, origins);
+            require(view.sketches_.front().curves.front().controlPoints.size() == test.afterSpans + 1,
+                    "riduzione dei nodi confermata nell'editor della spline");
+            const auto &end = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> jet;
+            const bool available = spatialBridgeJet(end, 0, view.sketches_, {}, {}, jet);
+            if (test.missing) {
+                require(!available, "G2 al nodo senza frazione esatta resta irrisolto");
+                continue;
+            }
+            const QPointF point = edited.controlPoints.at(test.node);
+            require(available && jet[0].x() == point.x() && jet[0].y() == point.y() && jet[0].z() == 0.,
+                    "l'attacco ricalcolato cade esattamente sul nodo superstite");
+            if (test.explicitPoint) {
+                require(end.source.kind == 6 && end.source.element == ConstraintRef{1,0,test.node},
+                        "un G0 non rappresentabile in frazione passa all'identità del nodo");
+                QByteArray bytes;
+                DocumentState loaded;
+                require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                        && decodeDocument(bytes, loaded).isEmpty()
+                        && loaded.extrusions.front().spatialSketch.entities.front().bridge->at(0).source.element == end.source.element,
+                        "il riferimento esplicito al nodo rimane valido dopo riapertura senza cache");
+            } else {
+                const double nearest = double(test.node) / test.afterSpans;
+                require(end.source.kind == 7 && end.position == std::nextafter(nearest, 1.)
+                        && end.position * test.afterSpans == test.node,
+                        "il G2 usa la frazione adiacente che restituisce esattamente il nodo");
+                std::array<Vec3,3> expected;
+                require(spatialBridgeJet(start, 0, {sketch}, {}, {}, expected)
+                        && distance(jet[1], expected[1]) < 1e-10
+                        && distance(jet[2], expected[2]) < 1e-10,
+                        "la campata superstite conserva le derivate G2 del lato originario");
+            }
+        }
+    }
+
+    static void spatialBridgeReversedSplineKnotFractions() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        struct Case {
+            int beforeSpans, afterSpans, node, order;
+            double beforeFraction, afterFraction;
+            const char *description;
+        };
+        const std::array<Case,5> cases{{
+            {9,7,6,2,1./3.,1./7.,"inversione del percorso: il parametro sorgente esatto identifica il nodo e il lato"},
+            {4,3,1,1,.75,2./3.,"il complemento della frazione nativa non cambia il lato della tangente"},
+            {24,22,15,2,.375,7./22.,"il dominio invertito rappresenta il nodo G2 anche senza una frazione nativa"},
+            {8,5,1,0,.875,-1.,"il nodo G0 senza frazione invertita esatta mantiene la sua identità"},
+            {8,5,1,2,.875,-1.,"il nodo G2 senza frazione invertita esatta resta irrisolto"}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14682;
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            for (int i = 0; i <= test.beforeSpans; ++i)
+                spline.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            initializeTangentHandles(spline);
+            const QPointF point = spline.controlPoints.at(test.node);
+            spline.tangentHandles[test.node] = {point + QPointF(-.3,-.4), point + QPointF(.2,-.5)};
+            recalculateCurve(spline);
+            const auto last = spline.controlPoints.back();
+            sketch.curves = {spline};
+            sketch.segments = {{last + QPointF(2.,0.), last}};
+            const auto beforePath = spatialBridgeSketchPath(sketch);
+            require(beforePath.sources.size() == 2 && beforePath.sources[1].reversed &&
+                    std::fma(test.beforeFraction, double(test.beforeSpans), -double(test.beforeSpans)) == -test.node,
+                    "la catena dello schizzo percorre la spline al contrario e valuta un nodo esatto");
+
+            SpatialBridgeEnd start, finish;
+            start.source.kind = 7;
+            start.source.index = 0;
+            start.source.featureId = sketch.storyId;
+            start.piece = 1;
+            start.position = test.beforeFraction;
+            start.tangent = test.order > 0;
+            start.curvature = test.order > 1;
+            finish.source.kind = 0;
+            finish.source.point.x = -20.;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+            std::array<Vec3,3> expected;
+            require(spatialBridgeJet(start, 0, {sketch}, {}, {}, expected) &&
+                    distance(expected[0], Vec3(point.x(), point.y(), 0.)) == 0.,
+                    "attacco esatto al nodo prima della modifica");
+
+            auto edited = spline;
+            for (int i = test.afterSpans; i < test.beforeSpans; ++i) {
+                edited.controlPoints.removeAt(test.afterSpans);
+                edited.tangentHandles.removeAt(test.afterSpans);
+                edited.tangentLinked.removeAt(test.afterSpans);
+            }
+            QVector<int> origins;
+            for (int i = 0; i < test.afterSpans; ++i) origins.append(i);
+            origins.append(test.beforeSpans);
+            view.commitFreeCurveEdit(0, edited, origins);
+            const auto afterPath = spatialBridgeSketchPath(view.sketches_.front());
+            require(afterPath.sources.size() == 2 && afterPath.sources[1].reversed &&
+                    afterPath.pieces[1].range.lo == -test.afterSpans,
+                    "la modifica dei nodi conserva la catena invertita");
+            const auto &end = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> jet;
+            const bool available = spatialBridgeJet(end, 0, view.sketches_, {}, {}, jet);
+            if (test.afterFraction < 0. && test.order > 0) {
+                require(!available, test.description);
+            } else {
+                require(available && distance(jet[0], expected[0]) == 0., test.description);
+                if (test.afterFraction < 0.) {
+                    require(end.source.kind == 6 && end.source.element == ConstraintRef{1,0,test.node},
+                            "G0 attraverso l'identità esplicita del nodo superstite");
+                } else {
+                    require(end.source.kind == 7 && end.source.element.kind == -1 && end.piece == 1 &&
+                            end.position == test.afterFraction && end.reverse == start.reverse &&
+                            distance(jet[1], expected[1]) < 1e-10 && distance(jet[2], expected[2]) < 1e-10,
+                            test.description);
+                }
+            }
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(),
+                    "il documento con attacchi al percorso invertito si rilegge senza cache");
+            const auto &restoredEnd = restored.extrusions.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> restoredJet;
+            require(spatialBridgeJet(restoredEnd, 0, restored.sketches, {}, {}, restoredJet) == available &&
+                    (!available || (distance(restoredJet[0], jet[0]) == 0. &&
+                                    distance(restoredJet[1], jet[1]) == 0. &&
+                                    distance(restoredJet[2], jet[2]) == 0.)), test.description);
+        }
+    }
+
+    static void spatialBridgeSplineInteriorFractions() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        struct Case {
+            int order;
+            bool reversed, disconnected, beforeNode;
+            const char *description;
+        };
+        const std::array<Case,5> cases{{
+            {0,false,false,false,"181: l'aggancio G0 resta interno appena dopo il nodo"},
+            {2,false,false,false,"182: il G2 diretto nel percorso conserva la campata interna"},
+            {2,true,false,true,"183: la catena invertita conserva il G2 appena prima del nodo"},
+            {1,true,false,false,"184: la catena invertita conserva il G1 appena dopo il nodo"},
+            {2,false,true,false,"185: il G2 segue la campata quando lo schizzo si disconnette"}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14683;
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            for (int i = 0; i <= 4; ++i)
+                spline.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            initializeTangentHandles(spline);
+            recalculateCurve(spline);
+            sketch.curves = {spline};
+            if (test.reversed) {
+                const auto last = spline.controlPoints.back();
+                sketch.segments = {{last + QPointF(2.,0.), last}};
+            } else if (test.disconnected) {
+                const auto first = spline.controlPoints.front();
+                sketch.segments = {{first + QPointF(0.,2.), first}};
+            }
+            const auto before = spatialBridgeSketchPath(sketch);
+            const int splinePart = sketch.segments.isEmpty() ? 0 : 1;
+            require(before.sources.size() == std::size_t(splinePart + 1)
+                    && before.sources[splinePart].reversed == test.reversed,
+                    "percorso iniziale con l'orientamento richiesto");
+
+            SpatialBridgeEnd start, finish;
+            start.source.kind = 7;
+            start.source.index = 0;
+            start.source.featureId = sketch.storyId;
+            start.piece = splinePart;
+            const double beforeFraction = test.reversed ? .75 : .25;
+            start.position = std::nextafter(beforeFraction, test.reversed != test.beforeNode ? 0. : 1.);
+            start.tangent = test.order > 0;
+            start.curvature = test.order > 1;
+            start.reverse = true;
+            finish.source.kind = 0;
+            finish.source.point.x = -20.;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+
+            std::array<Vec3,3> expected;
+            const auto range = before.pieces[splinePart].range;
+            const double decoded = std::fma(start.position, range.length(), range.lo);
+            const double native = test.reversed ? -decoded : decoded;
+            require((test.beforeNode ? native > 0. && native < 1. : native > 1. && native < 2.)
+                    && spatialBridgeJet(start, 0, {sketch}, {}, {}, expected),
+                    "l'aggancio iniziale è interno alla campata richiesta");
+
+            auto edited = spline;
+            const QVector<QPointF> prefix{{-2.,3.},{-1.,3.},{0.,3.},{1.,3.}};
+            edited.controlPoints = prefix + spline.controlPoints;
+            initializeTangentHandles(edited);
+            QVector<int> origins(prefix.size(), -1);
+            for (int i = 0; i < spline.controlPoints.size(); ++i) {
+                const int target = i + prefix.size();
+                edited.tangentHandles[target] = spline.tangentHandles.at(i);
+                edited.tangentLinked[target] = spline.tangentLinked.at(i);
+                origins.append(i);
+            }
+            view.commitFreeCurveEdit(0, edited, origins);
+
+            const auto after = spatialBridgeSketchPath(view.sketches_.front());
+            require(test.disconnected ? after.sources.empty()
+                    : after.sources.size() == before.sources.size() && after.sources[splinePart].reversed == test.reversed,
+                    "la modifica ha prodotto il percorso previsto");
+            const auto &end = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> jet;
+            require(spatialBridgeJet(end, 0, view.sketches_, {}, {}, jet), test.description);
+            require(end.source.kind == 7 && end.reverse == start.reverse
+                    && (test.disconnected ? end.source.element == ConstraintRef{1,0,-1}
+                                          : end.source.element.kind == -1 && end.piece == splinePart),
+                    test.description);
+            const Interval afterRange = test.disconnected ? Interval{0.,8.} : after.pieces[splinePart].range;
+            const double afterParameter = std::fma(end.position, afterRange.length(), afterRange.lo);
+            const double afterNative = test.reversed ? -afterParameter : afterParameter;
+            require(test.beforeNode ? afterNative > 4. && afterNative < 5. : afterNative > 5. && afterNative < 6.,
+                    test.description);
+            for (int derivative = 0; derivative <= test.order; ++derivative)
+                require(distance(jet[derivative], expected[derivative]) < 1e-10, test.description);
+
+            const double persisted = end.position;
+            view.undo();
+            require(view.extrusions_.front().spatialSketch.entities.front().bridge->at(0).position == start.position,
+                    "Annulla recupera la frazione della campata originaria");
+            view.redo();
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "l'aggancio si rilegge senza cache");
+            const auto &loaded = restored.extrusions.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> reloaded;
+            require(loaded.position == persisted && spatialBridgeJet(loaded, 0, restored.sketches, {}, {}, reloaded),
+                    test.description);
+            for (int derivative = 0; derivative <= test.order; ++derivative)
+                require(distance(jet[derivative], reloaded[derivative]) == 0., test.description);
+        }
+    }
+
+    static void spatialBridgeDirectSplineInterior() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        enum class Edit { Prepend, Append, Remove };
+        struct Case {
+            int order;
+            bool beforeNode;
+            Edit edit;
+            const char *description;
+        };
+        const std::array<Case,5> cases{{
+            {0,false,Edit::Prepend,"201: il G0 diretto resta dopo il nodo"},
+            {2,false,Edit::Prepend,"202: il G2 diretto conserva entrambe le derivate sul lato originario"},
+            {1,true,Edit::Prepend,"203: il G1 diretto resta prima del nodo"},
+            {2,true,Edit::Append,"204: la divisione per tre conserva la campata interna"},
+            {0,false,Edit::Remove,"205: un punto interno perde la campata se uno dei suoi nodi viene rimosso"}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14684;
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            const int spans = test.edit == Edit::Append ? 2 : 4;
+            for (int i = 0; i <= spans; ++i)
+                spline.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            initializeTangentHandles(spline);
+            recalculateCurve(spline);
+            sketch.curves = {spline};
+            SpatialBridgeEnd start, finish;
+            start.source = {7,0,{1,0,-1},{},sketch.storyId};
+            start.position = std::nextafter(1. / spans, test.beforeNode ? 0. : 1.);
+            start.tangent = test.order > 0;
+            start.curvature = test.order > 1;
+            start.reverse = true;
+            finish.source.kind = 0;
+            finish.source.point.x = -20.;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+            std::array<Vec3,3> expected;
+            require(spatialBridgeJet(start, 0, {sketch}, {}, {}, expected),
+                    "l'aggancio diretto è valido prima della modifica");
+            const double original = start.position * spans;
+            require(test.beforeNode ? original < 1. : original > 1.,
+                    "l'aggancio diretto è strettamente interno prima della modifica");
+
+            auto edited = spline;
+            QVector<int> origins;
+            if (test.edit == Edit::Prepend) {
+                const QVector<QPointF> prefix{{-2.,3.},{-1.,3.},{0.,3.},{1.,3.}};
+                edited.controlPoints = prefix + edited.controlPoints;
+                origins.fill(-1, prefix.size());
+            }
+            for (int i = 0; i <= spans; ++i) origins.append(i);
+            if (test.edit == Edit::Append) {
+                edited.controlPoints.append(QPointF(9.,6.));
+                origins.append(-1);
+            } else if (test.edit == Edit::Remove) {
+                edited.controlPoints.removeAt(2);
+                origins.removeAt(2);
+            }
+            initializeTangentHandles(edited);
+            for (int i = 0; i < origins.size(); ++i) {
+                const int old = origins.at(i);
+                if (old < 0) continue;
+                edited.tangentHandles[i] = spline.tangentHandles.at(old);
+                edited.tangentLinked[i] = spline.tangentLinked.at(old);
+            }
+            view.commitFreeCurveEdit(0, edited, origins);
+
+            const auto &end = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> jet;
+            const bool available = spatialBridgeJet(end, 0, view.sketches_, {}, {}, jet);
+            if (test.edit == Edit::Remove) {
+                require(!available && end.source.element.element == -1, test.description);
+            } else {
+                const double node = test.edit == Edit::Prepend ? 5. : 1.;
+                const double t = end.position * (origins.size() - 1);
+                require(available && end.reverse && end.source.element == start.source.element
+                        && (test.beforeNode ? t > node - 1. && t < node : t > node && t < node + 1.),
+                        test.description);
+                for (int derivative = 0; derivative <= test.order; ++derivative)
+                    require(distance(jet[derivative], expected[derivative]) < 1e-10, test.description);
+            }
+
+            const double persisted = end.position;
+            view.undo();
+            const auto &undone = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            require(undone.position == start.position && undone.source.element == start.source.element,
+                    "Annulla recupera l'attacco diretto prima della modifica");
+            view.redo();
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "l'attacco diretto si rilegge senza cache");
+            const auto &loaded = restored.extrusions.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> reloaded;
+            require(loaded.position == persisted
+                    && spatialBridgeJet(loaded, 0, restored.sketches, {}, {}, reloaded) == available, test.description);
+            if (available)
+                for (int derivative = 0; derivative <= test.order; ++derivative)
+                    require(distance(jet[derivative], reloaded[derivative]) == 0., test.description);
+        }
+    }
+
+    static void spatialBridgeReversedAfterDisconnect() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        struct Case {
+            int spans, node, order, side;
+            double fraction;
+            bool available, nurbs;
+            const char *description;
+        };
+        const std::array<Case,5> cases{{
+            {9,6,0,0,1./3.,true,false,"221: il G0 resta esattamente sul nodo dopo la disconnessione"},
+            {13,9,1,-1,std::nextafter(4./13.,1.),true,false,"222: il G1 rimane prima del nodo"},
+            {6,3,2,1,std::nextafter(.5,0.),true,false,"223: il G2 rimane dopo il nodo"},
+            {9,6,2,0,1./3.,false,false,"224: il G2 al nodo non passa alla derivata dal lato opposto"},
+            {22,15,0,0,7./22.,false,true,"225: un nodo NURBS privo di frazione diretta non si riaggancia al tratto"}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14685;
+            CurveObject curve;
+            curve.tool = test.nurbs ? DrawingTool::Nurbs : DrawingTool::Spline;
+            const int poles = test.spans + (test.nurbs ? 2 : 1);
+            for (int i = 0; i < poles; ++i)
+                curve.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            if (test.nurbs) {
+                curve.degree = 2;
+                curve.knots = {0.,0.,0.};
+                for (int i = 1; i < test.spans; ++i) curve.knots.append(i);
+                for (int i = 0; i < 3; ++i) curve.knots.append(test.spans);
+            } else {
+                initializeTangentHandles(curve);
+                const auto point = curve.controlPoints.at(test.node);
+                curve.tangentLinked[test.node] = false;
+                curve.tangentHandles[test.node] = {point + QPointF(-.3,-.4), point + QPointF(.2,-.5)};
+            }
+            recalculateCurve(curve);
+            const auto last = curve.controlPoints.back();
+            sketch.curves = {curve};
+            sketch.segments = {{last + QPointF(4.,0.), last + QPointF(2.,0.)},
+                               {last + QPointF(2.,0.), last}};
+            const auto before = spatialBridgeSketchPath(sketch);
+            require(before.sources.size() == 3 && before.sources[2].reversed,
+                    "la catena iniziale percorre la spline al contrario");
+            const auto range = before.pieces[2].range;
+            const double parameter = -std::fma(test.fraction, range.length(), range.lo);
+            require(test.side == 0 ? parameter == test.node
+                    : test.side < 0 ? parameter < test.node && parameter > test.node - 1.
+                                    : parameter > test.node && parameter < test.node + 1.,
+                    "la frazione iniziale identifica il nodo o il lato scelto");
+
+            SpatialBridgeEnd start, finish;
+            start.source.kind = 7;
+            start.source.index = 0;
+            start.source.featureId = sketch.storyId;
+            start.piece = 2;
+            start.position = test.fraction;
+            start.tangent = test.order > 0;
+            start.curvature = test.order > 1;
+            start.reverse = true;
+            finish.source.kind = 0;
+            finish.source.point.x = -20.;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+            std::array<Vec3,3> expected;
+            require(spatialBridgeJet(start, 0, {sketch}, {}, {}, expected),
+                    "l'aggancio al percorso invertito è valido prima della modifica");
+
+            view.sketchSelections_ = {{0,1}};
+            view.deleteSketchElements();
+            require(view.sketches_.front().segments.size() == 1
+                    && spatialBridgeSketchPath(view.sketches_.front()).pieces.empty(),
+                    "la cancellazione del tratto intermedio disconnette lo schizzo");
+            const auto &end = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> jet;
+            require(spatialBridgeJet(end, 0, view.sketches_, {}, {}, jet) == test.available, test.description);
+            if (test.available) {
+                const double mapped = end.position * test.spans;
+                require(end.source.element == ConstraintRef{1,0,-1} && !end.reverse
+                        && (test.side == 0 ? mapped == parameter
+                            : test.side < 0 ? mapped < test.node && mapped > test.node - 1.
+                                            : mapped > test.node && mapped < test.node + 1.),
+                        test.description);
+                require(distance(jet[0], expected[0]) < 1e-10
+                        && (test.order == 0 || distance(jet[1], -expected[1]) < 1e-10)
+                        && (test.order < 2 || distance(jet[2], expected[2]) < 1e-10), test.description);
+            } else {
+                require(end.source.element == ConstraintRef{1,-1,-1}, test.description);
+            }
+
+            const auto persisted = end.position;
+            view.undo();
+            const auto &undone = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            require(undone.position == start.position && undone.piece == start.piece
+                    && undone.source.element.kind == -1, "Annulla recupera l'attacco al percorso invertito");
+            view.redo();
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "l'attacco si rilegge senza cache");
+            const auto &loaded = restored.extrusions.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> reloaded;
+            require(loaded.position == persisted
+                    && spatialBridgeJet(loaded, 0, restored.sketches, {}, {}, reloaded) == test.available,
+                    test.description);
+        }
+    }
+
+    static void spatialBridgeReorientedSpline() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        enum class Target { Path, Curve, Missing };
+        struct Case {
+            int spans, node, order;
+            bool reversed, beforeNode;
+            double fraction;
+            Target target;
+            const char *description;
+        };
+        const std::array<Case,5> cases{{
+            {9,6,0,true,false,1./3.,Target::Path,"241: il percorso riorientato conserva il nodo G0"},
+            {9,6,2,true,false,1./3.,Target::Missing,"242: il nodo G2 non prende il lato opposto"},
+            {13,9,1,true,true,std::nextafter(4./13.,1.),Target::Path,"243: il G1 rimane prima del nodo"},
+            {3,1,2,false,false,1./3.,Target::Curve,"244: il G2 conserva le derivate come aggancio diretto"},
+            {5,1,0,false,false,.2,Target::Curve,"245: il G0 resta sul riferimento diretto se manca la frazione invertita"}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14686;
+            CurveObject spline;
+            spline.tool = DrawingTool::Spline;
+            for (int i = 0; i <= test.spans; ++i)
+                spline.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            initializeTangentHandles(spline);
+            const auto node = spline.controlPoints.at(test.node);
+            spline.tangentLinked[test.node] = false;
+            spline.tangentHandles[test.node] = {node + QPointF(-.3,-.4), node + QPointF(.2,-.5)};
+            recalculateCurve(spline);
+            const auto last = spline.controlPoints.back();
+            sketch.curves = {spline};
+            sketch.segments = {{last + QPointF(2.,0.), last}};
+            if (!test.reversed) sketch.constructionSegments = {0};
+
+            const auto before = spatialBridgeSketchPath(sketch);
+            const int splinePart = test.reversed ? 1 : 0;
+            require(before.sources.size() == std::size_t(splinePart + 1)
+                    && before.sources[splinePart].reversed == test.reversed, "orientamento iniziale previsto");
+            const auto oldRange = before.pieces[splinePart].range;
+            const double parameter = std::fma(test.fraction, oldRange.length(), oldRange.lo);
+            const double nativeParameter = test.reversed ? -parameter : parameter;
+            require(test.beforeNode ? nativeParameter < test.node && nativeParameter > test.node - 1.
+                                    : nativeParameter == test.node, "parametro iniziale sul nodo o nella campata precedente");
+
+            SpatialBridgeEnd start, finish;
+            start.source = {7,0,{},{},sketch.storyId};
+            start.piece = splinePart;
+            start.position = test.fraction;
+            start.tangent = test.order > 0;
+            start.curvature = test.order > 1;
+            start.reverse = true;
+            finish.source.kind = 0;
+            finish.source.point.x = -20.;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+            view.sketchMode_ = true;
+            std::array<Vec3,3> expected;
+            require(spatialBridgeJet(start, 0, {sketch}, {}, {}, expected), "aggancio prima dell'inversione");
+
+            view.sketchSelections_ = {{0,0}};
+            require(view.toggleConstruction().isEmpty(), "il segmento cambia ruolo");
+            const auto after = spatialBridgeSketchPath(view.sketches_.front());
+            const int turnedPart = test.reversed ? 0 : 1;
+            require(after.sources.size() == std::size_t(turnedPart + 1)
+                    && after.sources[turnedPart].reversed != test.reversed, "percorso connesso dopo l'inversione");
+            const auto &end = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> jet;
+            const bool available = test.target != Target::Missing;
+            require(spatialBridgeJet(end, 0, view.sketches_, {}, {}, jet) == available, test.description);
+            if (test.target == Target::Path) {
+                const auto range = after.pieces[turnedPart].range;
+                const double mapped = std::fma(end.position, range.length(), range.lo);
+                require(end.source.element.kind == -1 && end.piece == turnedPart && !end.reverse
+                        && (test.beforeNode ? mapped < test.node && mapped > test.node - 1.
+                                            : mapped == nativeParameter), test.description);
+            } else if (test.target == Target::Curve) {
+                require(end.source.element == ConstraintRef{1,0,-1} && end.piece == 0
+                        && end.position == start.position && end.reverse, test.description);
+            } else {
+                require(end.source.element == ConstraintRef{1,-1,-1}, test.description);
+            }
+            if (available) {
+                const double direction = test.target == Target::Path ? -1. : 1.;
+                require(distance(jet[0], expected[0]) < 1e-10
+                        && (test.order == 0 || distance(jet[1], direction * expected[1]) < 1e-10)
+                        && (test.order < 2 || distance(jet[2], expected[2]) < 1e-10), test.description);
+            }
+
+            const auto persisted = end.position;
+            view.undo();
+            const auto &undone = view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            require(undone.position == start.position && undone.piece == start.piece
+                    && undone.source.element.kind == -1, "Annulla recupera l'attacco al percorso iniziale");
+            view.redo();
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "l'attacco riorientato si rilegge senza cache");
+            const auto &loaded = restored.extrusions.front().spatialSketch.entities.front().bridge->at(0);
+            std::array<Vec3,3> reloaded;
+            require(loaded.position == persisted
+                    && spatialBridgeJet(loaded, 0, restored.sketches, {}, {}, reloaded) == available, test.description);
+        }
+    }
+
+    static void spatialBridgeUnrepresentableKnot() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        struct Case {
+            bool disconnect, nurbs, tangent, editAgain;
+            const char *description;
+        };
+        const std::array<Case,5> cases{{
+            {true,false,false,false,"261: la disconnessione conserva il punto G0 della spline invertita"},
+            {false,false,false,false,"262: il percorso riorientato conserva il punto G0"},
+            {true,false,false,true,"263: il punto G0 segue la rinumerazione dei nodi"},
+            {false,true,false,false,"264: il nodo della NURBS non diventa un punto di controllo"},
+            {false,false,true,false,"265: un attacco G2 non perde il proprio lato al nodo"}
+        }};
+        constexpr int spans = 22;
+        constexpr int node = 15;
+        for (const auto &test : cases) {
+            CadViewport view;
+            SketchObject sketch;
+            sketch.storyId = 14687;
+            CurveObject curve;
+            curve.tool = test.nurbs ? DrawingTool::Nurbs : DrawingTool::Spline;
+            const int poles = spans + (test.nurbs ? 2 : 1);
+            for (int i = 0; i < poles; ++i)
+                curve.controlPoints.append(QPointF(2. + i, 3. + (i % 3)));
+            const auto point = curve.controlPoints.at(node);
+            if (test.nurbs) {
+                curve.degree = 2;
+                curve.knots = {0.,0.,0.};
+                for (int i = 1; i < spans; ++i) curve.knots.append(i);
+                for (int i = 0; i < 3; ++i) curve.knots.append(spans);
+            } else {
+                initializeTangentHandles(curve);
+                curve.tangentLinked[node] = false;
+                curve.tangentHandles[node] = {point + QPointF(-.3,-.4), point + QPointF(.2,-.5)};
+            }
+            recalculateCurve(curve);
+            const auto last = curve.controlPoints.back();
+            sketch.curves = {curve};
+            if (test.disconnect)
+                sketch.segments.append({last + QPointF(4.,0.), last + QPointF(2.,0.)});
+            sketch.segments.append({last + QPointF(2.,0.), last});
+
+            const auto before = spatialBridgeSketchPath(sketch);
+            const int piece = int(sketch.segments.size());
+            require(before.sources.size() == std::size_t(piece + 1) && before.sources[piece].reversed,
+                    "la catena iniziale percorre la curva al contrario");
+            const auto range = before.pieces[piece].range;
+            const double position = double(spans - node) / spans;
+            const double nativePosition = double(node) / spans;
+            require(-std::fma(position, range.length(), range.lo) == node
+                    && nativePosition * spans < node && std::nextafter(nativePosition, 1.) * spans > node,
+                    "il parametro esatto del nodo è disponibile solo sul percorso invertito");
+
+            SpatialBridgeEnd start, finish;
+            start.source = {7,0,{},{},sketch.storyId};
+            start.piece = piece;
+            start.position = position;
+            start.tangent = start.curvature = test.tangent;
+            finish.source.kind = 0;
+            finish.source.point.x = -20.;
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.spline = true;
+            bridge.bridge = {start, finish};
+            ExtrusionObject body;
+            body.feature = BodyFeature::SpatialSketch;
+            body.spatialSketch = {2, {bridge}};
+            view.sketches_ = {sketch};
+            view.extrusions_ = {body};
+            view.activeSketch_ = 0;
+            view.sketchMode_ = true;
+            std::array<Vec3,3> expected;
+            require(spatialBridgeJet(start, 0, {sketch}, {}, {}, expected),
+                    "l'aggancio al percorso invertito è valido prima della modifica");
+
+            view.sketchSelections_ = {{0,piece - 1}};
+            if (test.disconnect)
+                view.deleteSketchElements();
+            else
+                require(view.toggleConstruction().isEmpty(), "l'unico segmento diventa di costruzione");
+            const auto after = spatialBridgeSketchPath(view.sketches_.front());
+            require(test.disconnect ? after.pieces.empty() : after.sources.size() == 1 && !after.sources[0].reversed,
+                    "la modifica produce una disconnessione o un percorso in verso nativo");
+
+            const bool available = !test.nurbs && !test.tangent;
+            const auto currentEnd = [&]() {
+                return view.extrusions_.front().spatialSketch.entities.front().bridge->at(0);
+            };
+            const auto verify = [&](const SpatialBridgeEnd &end, const QVector<SketchObject> &sketches, int index) {
+                std::array<Vec3,3> jet;
+                require(spatialBridgeJet(end, 0, sketches, {}, {}, jet) == available, test.description);
+                if (available)
+                    require(end.source.kind == 6 && end.source.element == ConstraintRef{1,0,index}
+                            && end.piece == 0 && end.position == 0.
+                            && jet[0].x() == point.x() && jet[0].y() == point.y()
+                            && distance(jet[0], expected[0]) == 0., test.description);
+                else
+                    require(end.source.kind == 7 && end.source.element == ConstraintRef{1,-1,-1}, test.description);
+            };
+            verify(currentEnd(), view.sketches_, node);
+            view.undo();
+            const auto undone = currentEnd();
+            require(undone.source.kind == 7 && undone.source.element.kind == -1
+                    && undone.piece == piece && undone.position == position, "Annulla recupera l'attacco al percorso");
+            view.redo();
+
+            int finalIndex = node;
+            if (test.editAgain) {
+                auto edited = view.sketches_.front().curves.front();
+                edited.controlPoints.removeFirst();
+                edited.tangentHandles.removeFirst();
+                edited.tangentLinked.removeFirst();
+                recalculateCurve(edited);
+                QVector<int> origins;
+                for (int i = 1; i <= spans; ++i) origins.append(i);
+                view.commitFreeCurveEdit(0, edited, origins);
+                finalIndex = node - 1;
+                verify(currentEnd(), view.sketches_, finalIndex);
+                view.undo();
+                verify(currentEnd(), view.sketches_, node);
+                view.redo();
+            }
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "il nuovo aggancio si rilegge senza cache");
+            verify(restored.extrusions.front().spatialSketch.entities.front().bridge->at(0), restored.sketches, finalIndex);
+        }
+    }
+
     static void wholeSketchBridgeAfterSplit() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -11100,16 +11900,19 @@ static void solidTrims() {
             panel.findChild<QTableWidget *>("spatialPoints")->selectRow(node);
             panel.findChild<QPushButton *>("spatialRemovePoint")->click();
         };
-        const auto fixture = [](CadViewport &view, bool spline, bool closed, int piece, double fraction, bool g2) {
+        const auto fixture = [](CadViewport &view, bool spline, bool closed, int piece, double fraction, bool g2, bool tangent = true) {
             view.tessellationQuality_ = 0;
             SpatialCurve3D path;
             path.id = 1;
             path.spline = spline;
             path.closed = closed;
             path.points = {{0,0,0},{4,2,0},{8,2,0},{12,6,0},{16,6,0}};
+            SpatialCurve3D fixed;
+            fixed.id = 2;
+            fixed.points = {{0,0,20},{1,0,20}};
             ExtrusionObject source;
             source.feature = BodyFeature::SpatialSketch;
-            source.spatialSketch = {2, {path}};
+            source.spatialSketch = {3, {path, fixed}};
             require(view.createBody(source).isEmpty(), "schizzo 3D sorgente creato");
 
             SpatialCurve3D bridge;
@@ -11124,10 +11927,13 @@ static void solidTrims() {
             end.piece = piece;
             end.position = fraction;
             end.curvature = g2;
+            end.tangent = tangent;
             end.reverse = true;
             auto &other = bridge.bridge->at(1);
-            other.source.kind = 0;
-            other.source.point.z = 20;
+            other.source = end.source;
+            other.source.kind = 10;
+            other.source.point.subshape = fixed.id;
+            other.source.element = {-1,0,-1};
             other.tangent = false;
             ExtrusionObject dependent;
             dependent.feature = BodyFeature::SpatialSketch;
@@ -11200,6 +12006,196 @@ static void solidTrims() {
             else require(end(view).position == .8 && distance(jet(view)[0], before[0]) < 1e-10,
                          "un G1 esterno conserva il punto quando il nodo diventa interno");
         }
+        const auto checkNode = [&](const CadViewport &view, int node, const Vec3 &expected) {
+            require(end(view).source.kind == 10 && end(view).source.element == ConstraintRef{-1,node,-1}
+                    && distance(jet(view)[0], expected) < 1e-10,
+                    "l'aggancio di sola posizione segue il nodo superstite della campata rimossa");
+        };
+        {
+            CadViewport view;
+            fixture(view, false, false, 1, 0., false, false);
+            const auto before = jet(view)[0];
+            edit(view, [&](QDialog &panel) { erase(panel, 2); });
+            checkNode(view, 1, before);
+        }
+        {
+            CadViewport view;
+            fixture(view, false, false, 1, 1., false, false);
+            const auto before = jet(view)[0];
+            edit(view, [&](QDialog &panel) { erase(panel, 1); });
+            checkNode(view, 1, before);
+        }
+        for (double fraction : {.5, std::nextafter(.5, 1.)}) {
+            CadViewport view;
+            fixture(view, true, false, 0, fraction, false, false);
+            const auto before = jet(view)[0];
+            edit(view, [&](QDialog &panel) { erase(panel, 3); });
+            if (fraction == .5) checkNode(view, 2, before);
+            else require(lost(view), "il punto interno appena dopo il nodo non si riaggancia al nodo");
+        }
+        {
+            CadViewport view;
+            fixture(view, false, true, 4, 1., false, false);
+            const auto before = jet(view)[0];
+            edit(view, toggle);
+            checkNode(view, 0, before);
+            view.undo();
+            require(end(view).source.kind == 9 && end(view).piece == 4 && end(view).position == 1.,
+                    "Annulla ripristina il riferimento di curva sulla cucitura");
+            view.redo();
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                    && decodeDocument(bytes, restored).isEmpty(), "riapertura con il nodo superstite");
+            CadViewport reopened;
+            reopened.loadDocument(std::move(restored));
+            checkNode(reopened, 0, before);
+        }
+        {
+            CadViewport view;
+            fixture(view, false, false, 1, 0., false);
+            edit(view, [&](QDialog &panel) { erase(panel, 2); });
+            require(lost(view), "l'aggancio G1 richiede ancora la campata che forniva il verso");
+        }
+        {
+            SpatialCurve3D before, after;
+            before.id = after.id = 7;
+            before.points = {{0,0,0},{4,2,0},{8,2,0},{12,6,0}};
+            after.points = {before.points[0], before.points[1], before.points[3]};
+            SpatialBridgeEnd local;
+            local.localCurve = 7;
+            local.tangent = false;
+            local.piece = 1;
+            local.position = 0.;
+            auto removed = local;
+            removed.position = 1.;
+            remapSpatialBridgeCurveEnd(local, before, after, {0,1,-1,2});
+            remapSpatialBridgeCurveEnd(removed, before, after, {0,1,-1,2});
+            require(local.localNode == 1 && local.localCurve == 7 &&
+                    removed.localNode < 0 && removed.piece == std::numeric_limits<int>::max(),
+                    "il ponte locale recupera il nodo superstite e segnala quello rimosso");
+        }
+    }
+
+    static void spatialBridge3DKnotRoundTrip() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const auto makePath = [](int spans) {
+            SpatialCurve3D path;
+            path.id = 1;
+            path.spline = true;
+            for (int i = 0; i <= spans; ++i)
+                path.points.append({1. + 3. * i, double(i % 3), double(i % 2)});
+            return path;
+        };
+        struct Case {
+            int beforeSpans, afterSpans, node, prefix;
+            bool tangent, exactNode;
+        };
+        const std::array<Case,4> cases{{
+            {32,22,15,0,false,true},
+            {64,49,1,0,true,true},
+            {32,22,15,0,true,true},
+            {4,8,1,4,true,false}
+        }};
+        for (const auto &test : cases) {
+            CadViewport view;
+            view.tessellationQuality_ = 0;
+            const auto path = makePath(test.beforeSpans);
+            ExtrusionObject source;
+            source.feature = BodyFeature::SpatialSketch;
+            source.spatialSketch = {2, {path}};
+            require(view.createBody(source).isEmpty(), "schizzo 3D con spline sorgente");
+            SpatialBridgeEnd start;
+            start.source.kind = 9;
+            start.source.index = 0;
+            start.source.featureId = view.extrusions_[0].featureId;
+            start.source.point.geometry = kSpatialCurveReference;
+            start.source.point.subshape = path.id;
+            start.position = double(test.node) / test.beforeSpans;
+            start.reverse = true;
+            start.tangent = start.curvature = test.tangent;
+            if (!test.exactNode) start.position = std::nextafter(start.position, 1.);
+            SpatialBridgeEnd finish;
+            finish.source.kind = 0;
+            finish.source.point = {-5, -12, 4};
+            finish.tangent = false;
+            SpatialCurve3D bridge;
+            bridge.id = 1;
+            bridge.bridge = {start, finish};
+            ExtrusionObject dependent;
+            dependent.feature = BodyFeature::SpatialSketch;
+            dependent.spatialSketch = {2, {bridge}};
+            require(view.createBody(dependent).isEmpty(), "ponte agganciato al tratto dello schizzo 3D");
+
+            std::array<Vec3,3> before, after;
+            require(spatialBridgeJet(start, 1, {}, view.extrusions_, {}, before), "aggancio prima della modifica");
+            auto definition = view.extrusions_[0];
+            auto &points = definition.spatialSketch.entities[0].points;
+            points.resize(test.afterSpans - test.prefix + 1);
+            for (int i = 0; i < test.prefix; ++i) points.prepend({-2. - 3. * i, 0, 0});
+            QVector<int> origins;
+            for (int i = 0; i < path.points.size(); ++i)
+                origins.append(i + test.prefix <= test.afterSpans ? i + test.prefix : -1);
+            require(view.updateBody(0, definition, {{path.id, origins}}).isEmpty(), "modifica della sorgente 3D");
+            const auto &result = view.extrusions_[1];
+            const auto &end = result.spatialSketch.entities[0].bridge->at(0);
+            const bool available = spatialBridgeJet(end, 1, {}, view.extrusions_, {}, after);
+            if (!test.tangent) {
+                require(available && end.source.kind == 10 && end.source.element == ConstraintRef{-1,test.node,-1}
+                        && distance(after[0], before[0]) == 0., "161: il G0 esterno rimane sul nodo privo di frazione esatta");
+                view.undo();
+                require(view.extrusions_[1].spatialSketch.entities[0].bridge->at(0).source.kind == 9,
+                        "161: Annulla recupera l'attacco originario alla spline");
+                view.redo();
+                QByteArray bytes;
+                DocumentState loaded;
+                require(encodeDocument(view.currentDocument(), bytes, false).isEmpty()
+                        && decodeDocument(bytes, loaded).isEmpty(), "161: il riferimento puntuale viene serializzato");
+                CadViewport reopened;
+                reopened.loadDocument(std::move(loaded));
+                require(reopened.extrusions_[1].curve && distance(reopened.extrusions_[1].curve->point(0.), before[0]) == 0.,
+                        "161: il ponte riaperto senza cache riparte dal nodo esatto");
+            } else if (test.beforeSpans == 64) {
+                require(available && end.position == std::nextafter(1. / 49., 1.) && end.position * 49. == 1.
+                        && end.reverse && end.curvature && distance(after[0], before[0]) == 0.
+                        && distance(after[1], before[1]) < 1e-10 && distance(after[2], before[2]) < 1e-10,
+                        "163: la frazione adiacente conserva posizione e derivate G2");
+            } else if (test.exactNode) {
+                require(!available && !result.curve && !result.error.isEmpty(),
+                        "164: il G2 irrapresentabile segnala l'aggancio mancante");
+            } else {
+                const double parameter = end.position * test.afterSpans;
+                require(available && parameter > 5. && parameter < 6.
+                        && distance(after[0], before[0]) < 1e-12 && distance(after[2], before[2]) < 1e-10,
+                        "165: un punto appena dopo il nodo rimane nella campata originaria");
+            }
+        }
+
+        const auto localBefore = makePath(32);
+        auto localAfter = makePath(22);
+        QVector<int> origins;
+        for (int i = 0; i < localBefore.points.size(); ++i) origins.append(i <= 22 ? i : -1);
+        SpatialBridgeEnd end;
+        end.localCurve = localBefore.id;
+        end.position = 15. / 32.;
+        end.tangent = false;
+        remapSpatialBridgeCurveEnd(end, localBefore, localAfter, origins);
+        require(end.localCurve == localAfter.id && end.localNode == 15 && end.position == 0.,
+                "162: il ponte locale usa il nodo esatto quando nessuna frazione lo raggiunge");
+        auto shifted = localAfter;
+        shifted.points.removeFirst();
+        origins.clear();
+        for (int i = 0; i < localAfter.points.size(); ++i) origins.append(i - 1);
+        remapSpatialBridgeCurveEnd(end, localAfter, shifted, origins);
+        SpatialBridgeSources sources;
+        require(buildSpatialSketch({2, {shifted}}, nullptr, -1, {}, {}, &sources).size() == 1,
+                "162: ricostruzione delle sorgenti locali dopo il secondo edit");
+        std::array<Vec3,3> jet;
+        const auto &point = localBefore.points.at(15);
+        require(end.localNode == 14 && spatialBridgeJet(end, 0, {}, {}, sources, jet)
+                && distance(jet[0], Vec3(point.x,point.y,point.z)) == 0.,
+                "162: la rimappatura ripetuta conserva l'identità del nodo locale");
     }
 
     static void spatialSketchNodeIdentity() {
@@ -11552,6 +12548,74 @@ static void solidTrims() {
         }
     }
 
+    static void spatialBridgeTranslatedJets() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        PrecisionScope precision(1e-10);
+        const double x = 400000.;
+        const double ulp = std::nextafter(x, 500000.) - x;
+        const Vec3 origin(x, -x, x), chord(128. * ulp, 0., 0.);
+        SpatialBridgeSources sources;
+        const std::vector<double> knots{0,0,0,1,1,1};
+        sources[1].curve = std::make_shared<BSplineCurve<3>>(2, knots,
+            std::vector<Vec3>{origin, origin + Vec3(0.,8.*ulp,0.), origin + Vec3(0.,16.*ulp,36.*ulp)});
+        const Vec3 finish = origin + chord;
+        sources[2].curve = std::make_shared<BSplineCurve<3>>(2, knots,
+            std::vector<Vec3>{finish, finish + Vec3(0.,0.,8.*ulp), finish + Vec3(0.,-32.*ulp,16.*ulp)});
+        sources[3].nodes = {{origin.x(),origin.y(),origin.z()}};
+        sources[4].nodes = {{finish.x(),finish.y(),finish.z()}};
+        const auto end = [](int side, int continuity, double influence, bool reverse) {
+            SpatialBridgeEnd out;
+            out.localCurve = (continuity == 0 ? 3 : 1) + side;
+            out.localNode = continuity == 0 ? 0 : -1;
+            out.tangent = continuity > 0;
+            out.curvature = continuity == 2;
+            out.influence = influence;
+            out.reverse = reverse;
+            return out;
+        };
+        const auto build = [&](const SpatialBridge &bridge) {
+            QString error;
+            const auto curve = buildSpatialBridge(bridge, 0, {}, {}, sources, &error);
+            require(curve && error.isEmpty() && distance(curve->point(0.), curve->point(1.)) == chord.x(),
+                    "quintica traslata costruita con corda di 128 ULP");
+            return curve;
+        };
+        const double fine = ulp * 1e-8;
+        const auto g1g0 = build({end(0,1,.009375,false), end(1,0,.25,false)});
+        require(distance(g1g0->derivative(0.), {0.,6.*ulp,0.}) < fine,
+                "G1 iniziale conserva la maniglia parzialmente arrotondata a 400000 mm");
+
+        const auto g2g1 = build({end(0,2,.015625,false), end(1,1,.009375,true)});
+        require(distance(g2g1->derivative(0.,2), {0.,0.,28.125*ulp}) < fine
+                && distance(g2g1->derivative(1.), {0.,0.,-6.*ulp}) < fine,
+                "G2 iniziale e G1 finale conservano gli incrementi non interi di ULP");
+
+        const auto g0g2 = build({end(0,0,.25,false), end(1,2,.015625,true)});
+        require(distance(g0g2->derivative(0.), {.25*5.*chord.x(),0.,0.}) < fine
+                && distance(g0g2->derivative(1.,2), {0.,-25.*ulp,0.}) < fine,
+                "G2 finale conserva l'accelerazione non nulla con G0 iniziale");
+
+        const auto g2g2 = build({end(0,2,.015625,false), end(1,2,4.,true)});
+        const auto reversed = build({end(1,2,4.,false), end(0,2,.015625,true)});
+        const std::vector<Vec3> poles{{}, {0.,2.*ulp,0.}, {0.,4.*ulp,1.40625*ulp},
+            chord + Vec3(0.,-81920.*ulp,1024.*ulp), chord + Vec3(0.,0.,512.*ulp), chord};
+        const BSplineCurve<3> expected(5, {0,0,0,0,0,0,1,1,1,1,1,1}, poles);
+        require(distance(g2g2->point(0.), origin) == 0. && distance(g2g2->point(1.), finish) == 0.
+                && distance(g2g2->derivative(0.,2), expected.derivative(0.,2)) < fine
+                && distance(g2g2->derivative(1.,2), expected.derivative(1.,2)) < fine,
+                "G2/G2 asimmetrico mantiene gli estremi esatti e contributi di curvatura su assi diversi");
+        for (int i = 0; i <= 16; ++i) {
+            const double t = i / 16.;
+            const Vec3 point = origin + expected.point(t);
+            require(distance(g2g2->point(t), point) <= ulp
+                    && distance(reversed->point(1.-t), point) <= ulp
+                    && norm(reversed->derivative(1.-t) + expected.derivative(t)) < fine
+                    && distance(reversed->derivative(1.-t,2), expected.derivative(t,2)) < fine,
+                    "inversione della quintica traslata conserva il profilo e i jet di riferimento");
+        }
+    }
+
     static void spatialBridgeParameterScale() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -11651,6 +12715,524 @@ static void solidTrims() {
         double pixelDistance = 0.;
         const double position = view.spatialBridgeParameter({curve, trimmed}, screen(trimmed.lo), pixelDistance, true);
         require(position == 0. && pixelDistance < 1e-5, "inizio esatto di un intervallo rifilato fra due nodi");
+    }
+
+    static void spatialBridgeWrappedSources() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double a = 0., b = 1e-10, lo = -8e7, hi = .75;
+        const auto spline = std::make_shared<BSplineCurve<3>>(2,
+            std::vector<double>{-1e8,-1e8,-1e8,a,a,b,b,1,1,1},
+            std::vector<Vec3>{{-10,0,0},{-8,0,0},{-6,0,0},{0,20,0},{6,0,0},{8,0,0},{10,0,0}});
+        const auto move = Transform3::translation({3,2,1});
+        SpatialBridgeSources sources;
+        sources[1].curve = std::make_shared<TrimmedCurve<3>>(
+            std::make_shared<TransformedCurve>(spline, move), lo, hi);
+        sources[2].curve = std::make_shared<TransformedCurve>(
+            std::make_shared<TrimmedCurve<3>>(spline, lo, hi), move);
+        sources[3].curve = std::make_shared<TransformedCurve>(
+            std::make_shared<TrimmedCurve<3>>(spline, a, b), move);
+        sources[4].curve = std::make_shared<TrimmedCurve<3>>(
+            std::make_shared<TransformedCurve>(spline, move), b, hi);
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 14;
+        SpatialBridgeEnd end;
+        const auto display = [](const Vec3 &p) { return QVector3D(float(p.x()), float(p.y()), float(p.z())); };
+        const auto peak = display(move.applyToPoint(spline->point(b / 2.)));
+
+        end.localCurve = 1;
+        const auto first = view.spatialBridgeReferenceTrace(end, 0, sources);
+        require((a - lo) / (hi - lo) == (b - lo) / (hi - lo) && first.contains(peak),
+                "151: la traccia del rifilo esterno conserva il colmo quando le frazioni dei nodi coincidono");
+
+        end.localCurve = 2;
+        const auto second = view.spatialBridgeReferenceTrace(end, 0, sources);
+        require(second.contains(peak) && second == first,
+                "152: con la trasformazione esterna la stessa campata rimane visibile");
+
+        require(!first.isEmpty() && first.front() == display(sources[1].curve->point(lo))
+                && first.back() == display(sources[1].curve->point(hi)),
+                "153: le estremità della traccia corrispondono esattamente agli estremi del rifilo");
+
+        view.setSpatialBridgeSources(&sources);
+        GeometryRef ref;
+        ref.index = 3;
+        require(view.spatialBridgeEndFromPickAt(ref, 0, false, view.projectWorldPoint(peak), end, nullptr)
+                && end.piece == 0 && std::abs(end.position - .5) < 1e-9,
+                "154: il colmo resta selezionabile con la frazione storica nel rifilo della campata");
+
+        std::array<Vec3, 3> left, right, expected;
+        end.curvature = end.tangent = true;
+        end.position = 1.;
+        spline->evaluateLeft(b, 2, expected.data());
+        require(spatialBridgeJet(end, 0, {}, {}, sources, left) &&
+                distance(left[1], move.applyToVector(expected[1])) == 0. && distance(left[2], move.applyToVector(expected[2])) == 0.,
+                "155: alla fine del rifilo il ponte usa le derivate da sinistra");
+        end.localCurve = 4;
+        end.position = 0.;
+        spline->evaluate(b, 2, expected.data());
+        require(spatialBridgeJet(end, 0, {}, {}, sources, right) && distance(left[0], right[0]) == 0. &&
+                distance(right[1], move.applyToVector(expected[1])) == 0. && distance(right[2], move.applyToVector(expected[2])) == 0.
+                && distance(left[1], right[1]) > 0. && distance(left[2], right[2]) > 0.,
+                "155: all'inizio del rifilo adiacente il ponte usa le derivate da destra");
+    }
+
+    static void spatialBridgeCollapsedPick() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double lo = -8e7, hi = .75;
+        const double fraction = -lo / (hi - lo);
+        const double mapped = std::fma(fraction, hi - lo, lo);
+        const auto spline = [&](double midpoint) {
+            const double a = midpoint - 1e-10, b = midpoint + 1e-10;
+            require((a - lo) / (hi - lo) == fraction && (b - lo) / (hi - lo) == fraction,
+                    "176: entrambi i nodi di ciascuna campata collassano nella stessa frazione");
+            return std::make_shared<BSplineCurve<3>>(2,
+                std::vector<double>{lo,lo,lo,a,a,b,b,hi,hi,hi},
+                std::vector<Vec3>{{-10,0,0},{-8,0,0},{-6,0,0},{0,20,0},{6,0,0},{8,0,0},{10,0,0}});
+        };
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 14;
+        const auto display = [](const Vec3 &p) { return QVector3D(float(p.x()), float(p.y()), float(p.z())); };
+        const auto unreachable = spline(0.);
+        const auto reachable = spline(mapped);
+        SpatialBridgeSources sources;
+        sources[1].curve = unreachable;
+        sources[2].curve = std::make_shared<TrimmedCurve<3>>(
+            std::make_shared<Line<3>>(Vec3(-3,9.8,0), Vec3(1,0,0)), 0., 6.);
+        GeometryRef ref;
+        ref.index = 1;
+        SpatialBridgeEnd end;
+        end.localCurve = 1;
+        const auto peak = display(unreachable->point(0.));
+        const auto cursor = view.projectWorldPoint(peak);
+        require(view.spatialBridgeReferenceTrace(end, 0, sources).contains(peak),
+                "176: il colmo della campata irraggiungibile rimane nella traccia");
+
+        view.setSpatialBridgeSources(&sources);
+        view.refPickRoles_ = DatumRoleCurve;
+        GeometryRef picked;
+        require(view.pickLocalSpatialBridge(cursor.toPoint(), picked) && picked.index == ref.index,
+                "177: al colmo si individua la sorgente incontrata anche con una curva selezionabile vicina");
+        QString error;
+        require(!view.spatialBridgeEndFromPickAt(ref, 0, false, cursor, end, &error)
+                && error.contains(QStringLiteral("parametro di attacco")),
+                "178: il clic sulla campata irraggiungibile restituisce una diagnosi");
+        require(!view.spatialBridgeEndFromPickAt(ref, 0, true, cursor, end, nullptr),
+                "178: lo snap non sposta l'attacco a un estremo lontano");
+
+        sources[1].curve = reachable;
+        view.setSpatialBridgeSources(&sources);
+        std::array<Vec3, 3> jet;
+        require(view.spatialBridgeEndFromPickAt(ref, 0, false, view.projectWorldPoint(display(reachable->point(mapped))),
+                   end, nullptr) && end.position == fraction
+                && spatialBridgeJet(end, 0, {}, {}, sources, jet) && distance(jet[0], reachable->point(mapped)) == 0.,
+                "179: la frazione coincidente ma interna alla campata raggiunge il colmo esatto nel ponte");
+
+        sources[1].curve = unreachable;
+        view.setSpatialBridgeSources(&sources);
+        require(view.spatialBridgeEndFromPickAt(ref, 0, true, view.projectWorldPoint(display(unreachable->point(lo))),
+                   end, nullptr) && end.position == 0.,
+                "180: il normale snap all'estremo conserva la frazione zero");
+        view.setSpatialBridgeSources(&sources, true);
+        const auto finish = view.projectWorldPoint(display(unreachable->point(hi)));
+        require(view.spatialBridgeEndFromPickAt(ref, 0, false, .99 * cursor + .01 * finish, end, nullptr)
+                && end.position == 1.,
+                "180: la modalità Estremo può scegliere l'estremo più vicino anche sopra la campata");
+    }
+
+    static void spatialBridgeExternalNarrowPick() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double a = .312, b = .313, peak = 17. / 32.;
+        const double curvature = 2500., width = 1000.;
+        const Vec3 left(-width * peak, -curvature * peak * peak, 0.);
+        const Vec3 middle(width * (.5 - peak), curvature * peak * (1. - peak), 0.);
+        const Vec3 right(width * (1. - peak), -curvature * (1. - peak) * (1. - peak), 0.);
+        const auto spline = std::make_shared<BSplineCurve<3>>(2,
+            std::vector<double>{0.,0.,0.,a,a,b,b,1.,1.,1.},
+            std::vector<Vec3>{left - Vec3(2,0,0),left - Vec3(1,0,0),left,
+                              middle,right,right + Vec3(1,0,0),right + Vec3(2,0,0)});
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 14;
+        const auto screen = [&](QVector3D p) { return view.projectWorldPoint(p).toPoint(); };
+        view.axesVisible_ = false;
+        const auto cursor = screen({0,0,0});
+        ExtrusionObject body;
+        body.feature = BodyFeature::ExtractedCurve;
+        body.featureId = 71;
+        body.curve = spline;
+        tessellateGeometry(body, 0, body.display);
+        view.extrusions_ = {body};
+
+        GeometryRef picked;
+        view.refPickRoles_ = DatumRoleCurve;
+        require(!view.pickReference(cursor, picked),
+                "186: la tassellazione Release non intercetta il colmo nel picker ordinario");
+
+        const SpatialBridgeSources empty;
+        view.setSpatialBridgeSources(&empty);
+        require(view.pickReference(cursor, picked) && picked.kind == 9 && picked.featureId == 71,
+                "187: il picker del ponte trova la campata esterna senza una corda entro il raggio");
+
+        auto competitor = body;
+        competitor.featureId = 72;
+        competitor.curve = std::make_shared<TrimmedCurve<3>>(
+            std::make_shared<Line<3>>(Vec3(-3,.16,0), Vec3(1,0,0)), 0., 6.);
+        tessellateGeometry(competitor, 0, competitor.display);
+        view.extrusions_.append(competitor);
+        require(view.pickReference(cursor, picked) && picked.featureId == 71,
+                "188: la curva esterna più vicina prevale sul concorrente visibile");
+
+        GeometryRef source;
+        source.kind = 9;
+        source.index = 0;
+        source.featureId = 71;
+        SpatialBridgeEnd end;
+        std::array<Vec3, 3> jet;
+        require(view.spatialBridgeEndFromPickAt(source, 2, false, cursor, end, nullptr)
+                && end.position > a && end.position < b
+                && spatialBridgeJet(end, 2, {}, view.extrusions_, empty, jet)
+                && distance(jet[0], Vec3(0,0,0)) < .1,
+                "189: il riferimento attacca il ponte nella campata e valuta il jet nativo");
+
+        view.extrusions_[0].visible = false;
+        require(view.pickReference(cursor, picked) && picked.featureId == 72,
+                "190: la curva esterna nascosta cede il pick al concorrente visibile");
+    }
+
+    static void spatialBridgeBrepNarrowPick() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double a = .312, b = .313, peak = 17. / 32.;
+        const double width = 1000., curvature = 2500.;
+        const Vec3 left(-width * peak, -curvature * peak * peak, 0.);
+        const Vec3 middle(width * (.5 - peak), curvature * peak * (1. - peak), 0.);
+        const Vec3 right(width * (1. - peak), -curvature * (1. - peak) * (1. - peak), 0.);
+        const auto spline = std::make_shared<BSplineCurve<3>>(2,
+            std::vector<double>{0.,0.,0.,a,a,b,b,1.,1.,1.},
+            std::vector<Vec3>{left - Vec3(2,0,0),left - Vec3(1,0,0),left,
+                              middle,right,right + Vec3(1,0,0),right + Vec3(2,0,0)});
+        const Interval trim{.15, .84};
+        std::vector<Vec3> vertices{spline->point(trim.lo), spline->point(trim.hi)};
+        vertices.push_back(Vec3(vertices[1].x(), -800., 0.));
+        vertices.push_back(Vec3(vertices[0].x(), -800., 0.));
+        std::vector<Body::BuildEdge> edges{{0, 1, spline, trim}};
+        for (int i = 1; i < 4; ++i) {
+            const int j = (i + 1) % 4;
+            const Vec3 delta = vertices[j] - vertices[i];
+            edges.push_back({i, j, std::make_shared<Line<3>>(vertices[i], delta), {0., norm(delta)}});
+        }
+        const Body::BuildFace face{std::make_shared<Plane>(Frame3()), true,
+            {{{3, false, nullptr}, {2, false, nullptr}, {1, false, nullptr}, {0, false, nullptr}}}};
+        ExtrusionObject sheet;
+        sheet.feature = BodyFeature::Imported;
+        sheet.featureId = 73;
+        sheet.forgeBody = std::make_shared<const Body>(Body::buildSheet(vertices, edges, {face}));
+        registerImportedHistory(sheet.forgeBody);
+        registerFeatureGenealogy(sheet, 0, {}, {sheet});
+
+        ExtrusionObject competitor;
+        competitor.feature = BodyFeature::ExtractedCurve;
+        competitor.featureId = 74;
+        competitor.curve = std::make_shared<TrimmedCurve<3>>(
+            std::make_shared<Line<3>>(Vec3(-3,.16,0), Vec3(1,0,0)), 0., 6.);
+        tessellateGeometry(sheet, 0, sheet.display);
+        tessellateGeometry(competitor, 0, competitor.display);
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 14.;
+        view.axesVisible_ = false;
+        view.extrusions_ = {sheet};
+        const QPoint cursor = view.projectWorldPoint({0,0,0}).toPoint();
+        const auto name = elementName(*sheet.forgeBody, EntityKind::Edge, 0);
+        GeometryRef picked;
+        view.refPickRoles_ = DatumRoleCurve;
+        require(!name.isEmpty() && !view.pickReference(cursor, picked),
+                "211: il picker ordinario non trova il colmo dello spigolo B-rep nominato");
+
+        view.extrusions_.append(competitor);
+        const SpatialBridgeSources empty;
+        view.setSpatialBridgeSources(&empty);
+        require(view.pickReference(cursor, picked) && picked.kind == 4 && picked.point.name == name
+                && picked.featureId == 73,
+                "212: il ponte preferisce lo spigolo B-rep nominato al concorrente visibile");
+
+        SpatialBridgeEnd end;
+        std::array<Vec3, 3> jet;
+        require(view.spatialBridgeEndFromPickAt(picked, 2, false, cursor, end, nullptr),
+                "213: il pick si traduce in un attacco risolvibile");
+        const double parameter = std::fma(end.position, trim.length(), trim.lo);
+        end.curvature = true;
+        require(parameter > a && parameter < b && spatialBridgeJet(end, 2, {}, view.extrusions_, empty, jet)
+                && distance(jet[0], Vec3(0,0,0)) < .1 && norm(jet[1]) > 0. && norm(jet[2]) > 0.,
+                "213: posizione e jet appartengono alla campata del rifilo B-rep");
+
+        SpatialBridgeEnd anchor;
+        anchor.tangent = false;
+        anchor.source.kind = 3;
+        anchor.source.index = 0;
+        anchor.source.featureId = 73;
+        anchor.source.point = vertexReference(*sheet.forgeBody, sheet.forgeBody->edgeStart(EdgeId(0)));
+        view.setSpatialBridgeSources(&empty, false, anchor, 2);
+        require(view.pickReference(cursor, picked) && picked.kind == 4 && picked.point.name == name
+                && view.spatialBridgeEndFromPickAt(picked, 2, false, cursor, end, nullptr)
+                && end.position == 0.,
+                "214: il bordo recuperato in modalità Estremo rispetta il vertice B-rep incidente");
+        anchor.source.point = vertexReference(*sheet.forgeBody, VertexId(2));
+        view.setSpatialBridgeSources(&empty, false, anchor, 2);
+        require(!view.pickReference(cursor, picked),
+                "214: un vertice non incidente esclude lo spigolo e la concorrente");
+
+        view.setSpatialBridgeSources(&empty);
+        view.extrusions_[0].visible = false;
+        require(view.pickReference(cursor, picked) && picked.featureId == 74,
+                "215: lo spigolo nascosto cede il pick alla sorgente visibile");
+    }
+
+    static void spatialBridgeSketchNarrowPick() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double a = .312, b = .313, peak = 17. / 32.;
+        const double width = 1., curvature = .5;
+        const QPointF left(-width * peak, -curvature * peak * peak);
+        const QPointF middle(width * (.5 - peak), curvature * peak * (1. - peak));
+        const QPointF right(width * (1. - peak), -curvature * (1. - peak) * (1. - peak));
+        CurveObject curve;
+        curve.tool = DrawingTool::Nurbs;
+        curve.degree = 2;
+        curve.knots = {0., 0., 0., a, a, b, b, 1., 1., 1.};
+        curve.controlPoints = {left - QPointF(2, 0), left - QPointF(1, 0), left,
+                               middle, right, right + QPointF(1, 0), right + QPointF(2, 0)};
+        curve.weights.fill(1., curve.controlPoints.size());
+        recalculateCurve(curve, 0);
+
+        SketchObject source, competitor;
+        source.curves = {curve};
+        source.segments = {{{0., 2.}, {1., 2.}}};
+        competitor.segments = {{{-.01, .0004}, {.01, .0004}}};
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = .06;
+        view.axesVisible_ = false;
+        view.sketches_ = {source};
+        const QPoint cursor = view.projectWorldPoint({0, 0, 0}).toPoint();
+        GeometryRef picked;
+        view.refPickRoles_ = DatumRoleCurve;
+        require(curve.numericallyValid && !view.pickReference(cursor, picked),
+                "226: il colmo manca nel raggio del picker ordinario con la cache predefinita");
+
+        view.sketches_.append(competitor);
+        const SpatialBridgeSources empty;
+        view.setSpatialBridgeSources(&empty);
+        require(view.pickReference(cursor, picked) && picked.kind == 7 && picked.index == 0
+                && picked.element.kind == 1 && picked.element.element == 0,
+                "227: il picker del ponte preferisce la campata dello schizzo al segmento più lontano");
+
+        SpatialBridgeEnd end;
+        std::array<Vec3, 3> jet;
+        require(view.spatialBridgeEndFromPickAt(picked, 0, false, cursor, end, nullptr),
+                "228: la campata selezionata ha un parametro di attacco");
+        end.curvature = true;
+        require(end.position > a && end.position < b
+                && spatialBridgeJet(end, 0, view.sketches_, {}, empty, jet)
+                && distance(jet[0], Vec3(0, 0, 0)) < 2.e-4 && norm(jet[1]) > 0. && norm(jet[2]) > 0.,
+                "228: punto e derivate G2 appartengono alla campata NURBS selezionata");
+
+        SpatialBridgeEnd anchor;
+        anchor.tangent = false;
+        anchor.source.kind = 6;
+        anchor.source.index = 0;
+        anchor.source.element = {1, 0, 0};
+        view.setSpatialBridgeSources(&empty, false, anchor, 0);
+        require(view.pickReference(cursor, picked) && picked.index == 0 && picked.element.kind == 1
+                && view.spatialBridgeEndFromPickAt(picked, 0, false, cursor, end, nullptr) && end.position == 0.,
+                "229: il vertice incidente impone l'estremo della NURBS");
+        anchor.source.element = {0, 0, 0};
+        view.setSpatialBridgeSources(&empty, false, anchor, 0);
+        require(!view.pickReference(cursor, picked), "229: un vertice estraneo scarta la campata");
+
+        view.setSpatialBridgeSources(&empty);
+        view.sketches_[0].curves[0].construction = true;
+        require(view.pickReference(cursor, picked) && picked.index == 1,
+                "230: la costruzione nascosta cede il pick al segmento visibile");
+        view.sketches_[0].curves[0].construction = false;
+        view.sketches_[0].visible = false;
+        require(view.pickReference(cursor, picked) && picked.index == 1,
+                "230: lo schizzo nascosto cede il pick al segmento visibile");
+    }
+
+    static void spatialBridgeConvertedNarrowPick() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double a = .312, b = .313, peak = 281. / 512.;
+        const Vec3 left(-peak, -.5 * peak * peak, 3.);
+        const Vec3 middle(.5 - peak, .5 * peak * (1. - peak), 3.);
+        const Vec3 right(1. - peak, -.5 * (1. - peak) * (1. - peak), 3.);
+        const Vec3 step(1., 0., 0.);
+        const auto spline = std::make_shared<BSplineCurve<3>>(2,
+            std::vector<double>{0., 0., 0., a, a, b, b, 1., 1., 1.},
+            std::vector<Vec3>{left - 2. * step, left - step, left, middle, right, right + step, right + 2. * step});
+
+        SketchObject source, competitor;
+        require(appendProjectedCurve(source, spline, spline->domain(), false, false).isEmpty()
+                && source.curves.size() == 1 && source.curves[0].tool == DrawingTool::Converted,
+                "246: la proiezione della NURBS crea una curva 2D convertita");
+        source.segments = {{{0., 2.}, {1., 2.}}};
+        competitor.segments = {{{-.01, .000008}, {.01, .000008}}};
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = .0008;
+        view.axesVisible_ = false;
+        view.sketches_ = {source};
+        view.refPickRoles_ = DatumRoleCurve;
+        const QPoint cursor = view.projectWorldPoint({0, 0, 0}).toPoint();
+        GeometryRef picked;
+        require(source.curves[0].numericallyValid && !view.pickReference(cursor, picked),
+                "246: il picker ordinario non raggiunge il colmo con la cache della curva convertita");
+
+        view.sketches_.append(competitor);
+        const SpatialBridgeSources empty;
+        view.setSpatialBridgeSources(&empty);
+        require(view.pickReference(cursor, picked) && picked.kind == 7 && picked.index == 0
+                && picked.element.kind == 1 && picked.element.element == 0,
+                "247: il ponte preferisce la campata convertita al segmento concorrente");
+
+        SpatialBridgeEnd end;
+        std::array<Vec3, 3> jet;
+        require(view.spatialBridgeEndFromPickAt(picked, 0, false, cursor, end, nullptr),
+                "248: il colmo convertito ha un parametro di attacco");
+        end.curvature = true;
+        require(end.position > 1. / 3. && end.position < 2. / 3. && spatialBridgeJet(end, 0, view.sketches_, {}, empty, jet)
+                && distance(jet[0], Vec3(0, 0, 0)) < 2.e-4
+                && std::abs(jet[1].y()) < 2.e-4 * norm(jet[1]) && jet[1].x() > 0.
+                && std::abs(jet[2].y() / (jet[1].x() * jet[1].x()) + 1.) < 1.e-6,
+                "248: il punto, la tangente e la curvatura coincidono con il colmo proiettato");
+
+        SpatialBridgeEnd anchor;
+        anchor.tangent = false;
+        anchor.source.kind = 6;
+        anchor.source.index = 0;
+        anchor.source.element = {1, 0, 0};
+        view.setSpatialBridgeSources(&empty, false, anchor, 0);
+        require(view.pickReference(cursor, picked) && picked.index == 0 && picked.element.kind == 1
+                && view.spatialBridgeEndFromPickAt(picked, 0, false, cursor, end, nullptr) && end.position == 0.,
+                "249: il vertice incidente impone l'estremo della curva convertita");
+        anchor.source.element = {0, 0, 0};
+        view.setSpatialBridgeSources(&empty, false, anchor, 0);
+        require(!view.pickReference(cursor, picked), "249: un vertice estraneo scarta la curva convertita");
+
+        view.setSpatialBridgeSources(&empty);
+        view.sketches_[0].curves[0].construction = true;
+        require(view.pickReference(cursor, picked) && picked.index == 1,
+                "250: la costruzione nascosta cede il pick al segmento visibile");
+        view.sketches_[0].curves[0].construction = false;
+        view.sketches_[0].visible = false;
+        require(view.pickReference(cursor, picked) && picked.index == 1,
+                "250: lo schizzo nascosto cede il pick al segmento visibile");
+    }
+
+    static void spatialBridgeImplicitConvertedPick() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double peak = 17. / 32.;
+        const auto xy = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0, 0, 0, 1, 1, 1},
+            std::vector<Vec3>{{-peak, -.5 * peak * peak, 0.},
+                              {.5 - peak, .5 * peak * (1. - peak), 0.},
+                              {1. - peak, -.5 * (1. - peak) * (1. - peak), 0.}});
+        const auto xz = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0, 0, 0, 1, 1, 1},
+            std::vector<Vec3>{{-peak, 0., 1.}, {.25 - peak, 0., 2.}, {1. - peak, 0., 4.}});
+        const auto projected = projectSketchOnSketch({{xy, xy->domain()}}, {0, 0, 1},
+                                                      {{xz, xz->domain()}}, {0, 1, 0});
+        require(projected.size() == 1 && isImplicitSketchProjection(*projected.front()),
+                "266: la doppia proiezione produce una curva implicita");
+        ExtrusionObject body;
+        body.feature = BodyFeature::ProjectedCurve;
+        body.curve = projected.front();
+        GeometryRef ref;
+        ref.kind = 9;
+        ref.index = 0;
+        SketchObject source, competitor;
+        require(appendLinkedSketchReference(source, ref, {}, {body}, false, false, 100., nullptr, true).isEmpty()
+                && source.curves.size() == 1 && source.curves[0].tool == DrawingTool::Converted
+                && source.curves[0].degree == 0 && source.curves[0].referenceCurve
+                && source.curves[0].numericallyValid,
+                "266: Converti conserva la curva procedurale nella cache associativa");
+        source.segments = {{{0., 1.}, {1., 1.}}};
+        competitor.segments = {{{-.01, .000001}, {.01, .000001}}};
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = .0001;
+        view.axesVisible_ = false;
+        view.refPickRoles_ = DatumRoleCurve;
+        view.sketches_ = {source};
+        const QPoint cursor = view.projectWorldPoint({0, 0, 0}).toPoint();
+        GeometryRef picked;
+        require(!view.pickReference(cursor, picked),
+                "266: le corde di visualizzazione non raggiungono il colmo implicito");
+
+        view.sketches_.append(competitor);
+        const SpatialBridgeSources empty;
+        view.setSpatialBridgeSources(&empty);
+        require(view.pickReference(cursor, picked) && picked.kind == 7 && picked.index == 0
+                && picked.element.kind == 1 && picked.element.element == 0,
+                "267: il ponte preferisce la curva implicita al segmento concorrente");
+
+        SpatialBridgeEnd end;
+        require(view.spatialBridgeEndFromPickAt(picked, 0, false, cursor, end, nullptr),
+                "268: il colmo implicito ha un parametro di attacco");
+        end.curvature = true;
+        std::array<Vec3, 3> jet;
+        require(end.position > 0. && end.position < 1. && spatialBridgeJet(end, 0, view.sketches_, {}, empty, jet)
+                && distance(jet[0], Vec3()) < 2.e-4
+                && jet[1].x() < 0. && std::abs(jet[1].y()) < 2.e-4 * norm(jet[1])
+                && std::abs(jet[2].y() / (jet[1].x() * jet[1].x()) + 1.) < 1.e-6,
+                "268: posizione, tangente e curvatura del colmo implicito coincidono con la sorgente");
+
+        SpatialBridgeEnd anchor;
+        anchor.tangent = false;
+        anchor.source.kind = 6;
+        anchor.source.index = 0;
+        anchor.source.element = {1, 0, 0};
+        view.setSpatialBridgeSources(&empty, false, anchor, 0);
+        require(view.pickReference(cursor, picked) && picked.index == 0 && picked.element.kind == 1
+                && view.spatialBridgeEndFromPickAt(picked, 0, false, cursor, end, nullptr) && end.position == 0.,
+                "269: il vertice incidente impone l'estremo della curva implicita");
+        anchor.source.element = {0, 0, 0};
+        view.setSpatialBridgeSources(&empty, false, anchor, 0);
+        require(!view.pickReference(cursor, picked), "269: un vertice estraneo scarta la curva implicita");
+
+        view.setSpatialBridgeSources(&empty);
+        view.sketches_[0].curves[0].construction = true;
+        require(view.pickReference(cursor, picked) && picked.index == 1,
+                "270: la curva implicita di costruzione nascosta cede il pick al segmento visibile");
+        view.sketches_[0].curves[0].construction = false;
+        view.sketches_[0].visible = false;
+        require(view.pickReference(cursor, picked) && picked.index == 1,
+                "270: lo schizzo nascosto cede il pick al segmento visibile");
     }
 
     static void spatialBridgePickerIncidence() {
@@ -12264,6 +13846,172 @@ static void solidTrims() {
         }
     }
 
+    static void spatialBridgeMouseDrag(int test) {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        SpatialCurve3D spline, line, bridge;
+        spline.id = 1;
+        spline.spline = true;
+        spline.points = {{0,0,0}, {5,2,1}, {9,-1,3}};
+        line.id = 2;
+        line.points = {{11,7,5}, {16,9,7}};
+        SpatialBridgeEnd start, end;
+        start.localCurve = spline.id;
+        start.position = .25;
+        start.reverse = true;
+        start.curvature = true;
+        end.localCurve = line.id;
+        end.position = .5;
+        bridge.id = 3;
+        bridge.spline = true;
+        bridge.bridge = SpatialBridge{start, end};
+        ExtrusionObject initial, applied;
+        initial.feature = BodyFeature::SpatialSketch;
+        initial.spatialSketch = {4, {spline, line, bridge}};
+
+        CadViewport view;
+        view.resize(800, 600);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 30;
+        view.camera_.yaw_ = 32.f;
+        view.camera_.pitch_ = 27.f;
+        QMainWindow window;
+        std::exception_ptr failure;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+            try {
+                require(dialog, "pannello per trascinare le maniglie del ponte");
+                auto *entities = dialog->findChild<QComboBox *>("spatialEntities");
+                auto *influence = dialog->findChild<QDoubleSpinBox *>("spatialBridgeInfluence0");
+                auto *other = dialog->findChild<QDoubleSpinBox *>("spatialBridgeInfluence1");
+                auto *g1 = dialog->findChild<QCheckBox *>("spatialBridgeTangent0");
+                auto *g2 = dialog->findChild<QCheckBox *>("spatialBridgeC20");
+                auto *reverse = dialog->findChild<QCheckBox *>("spatialBridgeReverse0");
+                auto *undo = dialog->findChild<QPushButton *>("spatialUndo");
+                auto *redo = dialog->findChild<QPushButton *>("spatialRedo");
+                auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+                entities->setCurrentIndex(2);
+                const auto screen = [&](const Vec3 &point) {
+                    return view.projectWorldPoint({float(point.x()), float(point.y()), float(point.z())});
+                };
+                const auto send = [&](QEvent::Type type, QPointF point, Qt::MouseButtons buttonsDown) {
+                    const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+                    QMouseEvent event(type, point, point, button, buttonsDown, Qt::NoModifier);
+                    QApplication::sendEvent(&view, &event);
+                };
+                const auto press = [&](int side = 0) {
+                    require(view.spatialBridgeHandles_.has_value(), "maniglie del ponte visibili");
+                    const auto &handle = (*view.spatialBridgeHandles_)[side];
+                    const QPointF tip = screen(handle.tip);
+                    const QPointF axis = tip - screen(handle.base);
+                    require(QLineF({}, axis).length() > 2., "maniglia proiettata raggiungibile");
+                    send(QEvent::MouseButtonPress, tip, Qt::LeftButton);
+                    require(view.spatialBridgeDrag_ == side && view.cursor().shape() == Qt::ClosedHandCursor,
+                            "il clic sulla punta afferra la maniglia corretta");
+                    return std::pair{tip, axis};
+                };
+                const auto move = [&](QPointF point, Qt::MouseButtons held = Qt::LeftButton) {
+                    send(QEvent::MouseMove, point, held);
+                };
+                const auto release = [&](QPointF point) {
+                    send(QEvent::MouseButtonRelease, point, Qt::NoButton);
+                    require(view.spatialBridgeDrag_ < 0 && view.cursor().shape() == Qt::ArrowCursor,
+                            "rilascio della maniglia e ripristino del cursore");
+                };
+                if (test == 136) {
+                    const auto [tip, axis] = press();
+                    require(std::abs(axis.x()) > 1. && std::abs(axis.y()) > 1., "proiezione obliqua della maniglia");
+                    const QPointF across(-axis.y(), axis.x());
+                    move(tip + across);
+                    require(influence->value() == .2 && !undo->isEnabled(), "lo spostamento trasversale lascia invariata l'influenza");
+                    move(tip + axis * .5 + across);
+                    require(influence->value() == .3 && !undo->isEnabled(), "la componente lungo l'asse aggiorna l'anteprima");
+                    release(tip + axis * .75 + across);
+                    require(influence->value() == .35 && undo->isEnabled() && other->value() == .2,
+                            "il rilascio conferma l'ultima posizione della sola maniglia afferrata");
+                } else if (test == 137) {
+                    const auto [tip, axis] = press();
+                    move(tip - axis * 2.);
+                    require(influence->value() == influence->minimum() && view.cursor().shape() == Qt::ClosedHandCursor,
+                            "a passare dietro la base l'influenza si ferma al minimo");
+                    move(tip + axis * 25.);
+                    require(influence->value() == influence->maximum() && view.cursor().shape() == Qt::ClosedHandCursor,
+                            "il trascinamento raggiunge il massimo anche dopo il minimo");
+                    release(tip + axis * 25.);
+                    undo->click();
+                    require(influence->value() == .2 && !undo->isEnabled() && redo->isEnabled(),
+                            "un solo Annulla ripristina la maniglia dopo entrambi i limiti");
+                    redo->click();
+                    require(influence->value() == 4., "Ripristina recupera il valore massimo confermato");
+                } else if (test == 138) {
+                    const auto dragWithContinuity = [&](bool tangent, bool curvature, double expected) {
+                        const auto [tip, axis] = press();
+                        release(tip + axis);
+                        require(influence->value() == expected && g1->isChecked() == tangent
+                                && g2->isChecked() == curvature && reverse->isChecked(),
+                                "il trascinamento conserva continuità e verso impostati");
+                    };
+                    g1->click();
+                    dragWithContinuity(false, false, .4);
+                    g1->click();
+                    dragWithContinuity(true, false, .8);
+                    g2->click();
+                    dragWithContinuity(true, true, 1.6);
+                } else if (test == 139) {
+                    influence->setValue(.3);
+                    undo->click();
+                    require(redo->isEnabled(), "modifica precedente disponibile in Ripristina");
+                    const auto [tip, axis] = press();
+                    move(tip + axis * 2.);
+                    require(influence->value() == .6 && redo->isEnabled(), "l'anteprima mostra il valore fuori dall'origine");
+                    release(tip);
+                    require(influence->value() == .2 && !undo->isEnabled() && redo->isEnabled(),
+                            "tornare alla punta originale lascia intatta la cronologia");
+                    redo->click();
+                    require(influence->value() == .3, "Ripristina applica ancora la modifica precedente");
+                } else {
+                    const auto [tip, axis] = press();
+                    move(tip + axis);
+                    require(influence->value() == .4, "il trascinamento è provvisorio prima del rilascio");
+                    move(tip + axis * 2., Qt::NoButton);
+                    require(influence->value() == .2 && view.spatialBridgeDrag_ < 0
+                            && view.cursor().shape() == Qt::ArrowCursor && !undo->isEnabled(),
+                            "un movimento senza pulsante annulla il trascinamento rimasto attivo");
+                    const auto [otherTip, otherAxis] = press(1);
+                    release(otherTip + otherAxis);
+                    require(influence->value() == .2 && other->value() == .4 && undo->isEnabled(),
+                            "la seconda maniglia si trascina dopo il recupero del rilascio perso");
+                }
+                buttons->button(QDialogButtonBox::Ok)->click();
+                if (dialog->isVisible()) dialog->reject();
+            } catch (...) { failure = std::current_exception(); if (dialog) dialog->reject(); }
+        });
+        const bool accepted = spatialSketchDialog(&window, &view, "Trascinamento ponte", -1, initial,
+            [&](const ExtrusionObject &definition) { applied = definition; return QString{}; });
+        if (failure) std::rethrow_exception(failure);
+        require(accepted && !view.spatialBridgeHandles_ && view.spatialBridgeDrag_ < 0, "Conferma termina lo strumento maniglia");
+        const auto &result = *applied.spatialSketch.entities.back().bridge;
+        const double expected = test == 136 ? .35 : test == 137 ? 4. : test == 138 ? 1.6 : test == 139 ? .3 : .2;
+        require(std::abs(result[0].influence - expected) < 1e-12 && std::abs(result[1].influence - (test == 140 ? .4 : .2)) < 1e-12
+                && result[0].localCurve == start.localCurve && result[0].position == start.position
+                && result[0].tangent && result[0].curvature && result[0].reverse,
+                "la definizione confermata conserva gli agganci e l'influenza del trascinamento");
+        if (test == 138) {
+            QString error;
+            const auto curves = buildSpatialSketch(applied.spatialSketch, &error);
+            require(error.isEmpty() && curves.size() == 3, "il ponte G2 trascinato si ricostruisce");
+            const auto &source = curves.front();
+            const auto &curve = curves.back();
+            const auto u = source->domain().lo + start.position * (source->domain().hi - source->domain().lo);
+            const auto tangent = source->derivative(u);
+            const auto chord = distance(curve->point(0.), curve->point(1.));
+            const double scale = -5. * chord * result[0].influence / norm(tangent);
+            require(distance(curve->derivative(0.), tangent * scale) < 1e-9
+                    && distance(curve->derivative(0., 2), source->derivative(u, 2) * (scale * scale)) < 1e-8,
+                    "la ricostruzione conserva la tangente invertita e la derivata seconda G2");
+        }
+    }
+
     static void spatialBridgeDialogDirections() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -12516,9 +14264,18 @@ static void solidTrims() {
         spatialBridgeDialogSplineTopology();
         spatialBridgeDialogDirections();
         for (int test = 116; test <= 120; ++test) spatialBridgeDialogPanelState(test);
+        for (int test = 136; test <= 140; ++test) spatialBridgeMouseDrag(test);
         spatialBridgePickNarrowSpan();
+        spatialBridgeWrappedSources();
+        spatialBridgeCollapsedPick();
+        spatialBridgeExternalNarrowPick();
+        spatialBridgeBrepNarrowPick();
+        spatialBridgeSketchNarrowPick();
+        spatialBridgeConvertedNarrowPick();
+        spatialBridgeImplicitConvertedPick();
         spatialBridgeParameterScale();
         spatialBridgePhysicalScale();
+        spatialBridgeTranslatedJets();
         using namespace ForgeCad;using namespace ForgeCad::Kernel;
         SpatialSketchParameters p;SpatialCurve3D first;first.id=1;first.spline=true;
         first.points={{0,0,0},{3,2,4},{7,-1,-2},{10,0,5}};p.entities={first};p.nextId=2;
@@ -12773,6 +14530,7 @@ static void solidTrims() {
         drawing.setSpatialDrawing({},{});require(!drawing.spatialAdd_ && !drawing.spatialFinish_,"callback disegno puliti");
         spatialBridgeNamedBrepHistory();
         spatialBridgeExternalTopology();
+        spatialBridge3DKnotRoundTrip();
         spatialSketchNodeIdentity();
         spatialSplineDatumReference();
         // Il pannello crea e modifica entita', mantiene un undo locale e chiude.
@@ -16645,7 +18403,13 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--spatial-sketch"))) {
-        try { ViewportInteractionTest::spatialSketch(app.arguments().contains(QStringLiteral("--gl"))); }
+        try {
+            ViewportInteractionTest::spatialSketch(app.arguments().contains(QStringLiteral("--gl")));
+            ViewportInteractionTest::bridgeProjectedPartition();
+            ViewportInteractionTest::bridgeThroughPartition();
+            ViewportInteractionTest::ambiguousThroughPartition();
+            ViewportInteractionTest::coincidentThroughPartition();
+        }
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         std::cout<<"spatial sketch PASS"<<std::endl;return 0;
     }
@@ -16721,7 +18485,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--sketch-editing"))){
-        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::wholeSketchBridgeAfterSplit(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
+        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::spatialBridgeSplineKnotFractions(); ViewportInteractionTest::spatialBridgeReversedSplineKnotFractions(); ViewportInteractionTest::spatialBridgeSplineInteriorFractions(); ViewportInteractionTest::spatialBridgeDirectSplineInterior(); ViewportInteractionTest::spatialBridgeReversedAfterDisconnect(); ViewportInteractionTest::spatialBridgeReorientedSpline(); ViewportInteractionTest::spatialBridgeUnrepresentableKnot(); ViewportInteractionTest::wholeSketchBridgeAfterSplit(); ViewportInteractionTest::bridgeSectionRefresh(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }

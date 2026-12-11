@@ -34,6 +34,14 @@ struct SketchPathFragment {
     int sourcePart = -1;      // Lato originario se la curva sorgente è un poligono.
 };
 
+// Il percorso intero codifica nel dominio orientato. Un punto interno usa
+// il nodo iniziale della campata e uno spostamento strettamente positivo.
+struct SketchSplineBridgeKnot {
+    double sourceParameter;
+    ConstraintRef destination;
+    double fraction = 0.;
+};
+
 // Uno slot può sopravvivere al rifilo pur cambiando il significato dei suoi punti.
 struct SketchPointRemap {
     SketchEntity source;
@@ -51,7 +59,8 @@ struct SketchPointRemap {
     QVector<SketchPathFragment> path;
 
     // Restituisce true se l'estremo era riferito al tratto modificato.
-    bool remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior = false) const;
+    bool remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior = false,
+                        SketchSplineBridgeKnot *knot = nullptr) const;
 
     bool appliesTo(const ConstraintRef &ref) const {
         return ref.kind == source.kind && ref.element == source.index && ref.point >= 0;

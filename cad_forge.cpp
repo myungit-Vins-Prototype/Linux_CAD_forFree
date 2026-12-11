@@ -200,7 +200,8 @@ static ForgeBody declaredSheet(const ForgeBody &body) {
     return declaredModification({body},[&](BodyHistory &h){return facesAsSheet(*body,body->faces(),&h);});
 }
 
-static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &provenance, const std::vector<std::string> &keys, bool reverseCaps) {
+static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &provenance, const std::vector<std::string> &keys, bool reverseCaps,
+                                       const std::string &sidePrefix = "side.") {
     BodyHistory history = makeHistory({}, body);
     for (FaceId f : body.faces()) history.declareOrigins(EntityKind::Face, f.index, {});
     for (EdgeId e : body.edges()) history.declareOrigins(EntityKind::Edge, e.index, {});
@@ -214,7 +215,7 @@ static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &pro
         else if (origin.role == ExtrusionFaceRole::End) label = reverseCaps ? "cap.start" : "cap.end";
         else {
             if (origin.source < 0 || origin.source >= int(keys.size())) throw std::logic_error("estrusione: tratto sorgente non valido");
-            label = "side." + keys[std::size_t(origin.source)];
+            label = sidePrefix + keys[std::size_t(origin.source)];
         }
         labels.faces[std::size_t(origin.face.index)].push_back(std::move(label));
     }
@@ -698,9 +699,64 @@ ForgeBody forgeDivideSheet(const ForgeBody &sheet, const ForgeBody &tool, int pl
         });
         BooleanOptions options;
         options.tolerance = scaledAccuracy(1e-6);
-        return declaredModification({sheet, cutter}, [&](BodyHistory &history) {
-            return partitionSheet(*sheet, *cutter, options, &history);
-        });
+        BodyHistory history;
+        auto geometry = std::make_shared<const Body>(partitionSheet(*sheet, *cutter, options, &history));
+        const auto cutterAliases = constructionFaceAliases(cutter);
+        const auto targetNames = cutterAliases.empty() ? nullptr : elementNamesOf(*sheet);
+        std::map<std::string, int> faceNameCounts;
+        if (targetNames)
+            for (const auto &names : targetNames->faces)
+                for (const auto &name : names) ++faceNameCounts[name];
+
+        // Il nome storico identifica un tratto con un solo risultato.
+        // Per i frammenti, anche la faccia sorgente deve avere un nome univoco
+        // e la coppia tratto/faccia identificare un solo bordo.
+        struct CutEdge {
+            EdgeId edge;
+            std::string source, face;
+        };
+        std::vector<CutEdge> candidates;
+        std::map<std::string, int> counts;
+        std::map<std::pair<std::string, std::string>, int> faceCounts;
+        for (const EdgeId edge : cutterAliases.empty() ? std::vector<EdgeId>{} : geometry->edges()) {
+            const auto &origins = history.origins(EntityKind::Edge, edge.index);
+            std::set<std::string> sources, faces;
+            int cutterOrigins = 0;
+            for (const auto &link : origins) {
+                if (link.operand == 0 && link.kind == EntityKind::Face
+                    && link.relation == HistoryRelation::Generated && targetNames) {
+                    const auto name = targetNames->primary(EntityKind::Face, link.index);
+                    const auto found = faceNameCounts.find(name);
+                    if (found != faceNameCounts.end() && found->second == 1) faces.insert(name);
+                }
+                if (link.operand != 1) continue;
+                ++cutterOrigins;
+                if (link.kind != EntityKind::Face || link.relation != HistoryRelation::Generated
+                    || std::size_t(link.index) >= cutterAliases.size()) continue;
+                for (const auto &label : cutterAliases[std::size_t(link.index)])
+                    if (label.rfind("through.S", 0) == 0) sources.insert(label);
+            }
+            for (const auto &source : sources) {
+                ++counts[source];
+                for (const auto &face : faces) ++faceCounts[{source, face}];
+            }
+            const auto &built = geometry->edge(edge);
+            if (sources.size() == 1 && cutterOrigins == 1 && origins.size() == 2
+                && history.isDeclared(EntityKind::Edge, edge.index) && built.forward.valid() && built.backward.valid())
+                candidates.push_back({edge, *sources.begin(), faces.empty() ? std::string() : *faces.begin()});
+        }
+        DeclaredAliases aliases;
+        for (const auto &[edge, source, face] : candidates) {
+            const bool uniqueSource = counts.at(source) == 1;
+            const bool uniquePair = !face.empty() && faceCounts.at({source, face}) == 1;
+            if (!uniqueSource && !uniquePair) continue;
+            if (aliases.edges.empty()) aliases.edges.resize(std::size_t(history.resultSize(EntityKind::Edge)));
+            auto &names = aliases.edges[std::size_t(edge.index)];
+            if (uniqueSource) names.push_back(source);
+            if (uniquePair) names.push_back("throughFace" + source.substr(7) + "@" + face);
+        }
+        registerDeclaredHistory(geometry, {sheet, cutter}, std::move(history), std::move(aliases));
+        return geometry;
     } catch (const OperationCancelled &) {
         throw;
     } catch (const std::exception &failure) {
@@ -749,19 +805,20 @@ ForgeBody forgeTrimSketchTool(const ForgeBody &target, const SketchObject &sketc
         const std::vector<ProfileSegment> segments=sketchSegmentsWithSources(sketch,&keys);
         if (segments.empty()) throw std::domain_error("lo schizzo non contiene curve utilizzabili");
         const Profile profile = buildProfile(segments, sketchConnectionTolerance());
+        const std::string sidePrefix = "through.S" + std::to_string(sketch.storyId) + ".";
         const Frame3 axes = sketchAxes(sketch);
         const double reach = trimToolReach(*target, axes.origin());
         const Frame3 frame(axes.origin() - reach * axes.zDir(), axes.zDir(), axes.xDir());
         std::vector<ForgeBody> cutters;
         for (const ProfileRegion &region : profile.regions) {
             ExtrusionProvenance origins;Body body=makeExtrusion(frame,region,2.0*reach,&origins);
-            const auto solid=declaredExtrusionRoot(std::move(body),origins,keys,false);
+            const auto solid=declaredExtrusionRoot(std::move(body),origins,keys,false,sidePrefix);
             std::vector<FaceId> sides;for(const auto &o:origins.faces)if(o.role==ExtrusionFaceRole::Side)sides.push_back(o.face);
             if(!sides.empty())cutters.push_back(declaredModification({solid},[&](BodyHistory &h){return facesAsSheet(*solid,sides,&h);}));
         }
         if(!profile.chains.empty()) {
             ExtrusionProvenance origins;Body body=makeSheetExtrusion(frame,profile.chains,2.0*reach,&origins);
-            cutters.push_back(declaredExtrusionRoot(std::move(body),origins,keys,false));
+            cutters.push_back(declaredExtrusionRoot(std::move(body),origins,keys,false,sidePrefix));
         }
         if (cutters.empty()) throw std::domain_error("lo schizzo non produce superfici di taglio");
         std::vector<const Body *> pointers;
@@ -790,7 +847,8 @@ ForgeBody forgeProjectedCut(const ForgeBody &target, const SketchObject &sketch,
         return nullptr;
     }
     try {
-        const std::vector<ProfileSegment> segments = forgeSketchSegments(sketch);
+        std::vector<std::string> keys;
+        const std::vector<ProfileSegment> segments = sketchSegmentsWithSources(sketch, &keys);
         if (segments.empty()) throw std::domain_error("lo schizzo non contiene curve utilizzabili");
         const Profile profile = buildProfile(segments, sketchConnectionTolerance());
         const Frame3 axes = sketchAxes(sketch);
@@ -807,7 +865,51 @@ ForgeBody forgeProjectedCut(const ForgeBody &target, const SketchObject &sketch,
                            .arg(report.deviation, 0, 'g', 3)
                            .arg(report.followedGap, 0, 'g', 3);
         }
-        auto geometry=std::make_shared<const Body>(std::move(result));registerDeclaredHistory(geometry,{target},std::move(declared));return geometry;
+        DeclaredAliases aliases;
+        if (!report.edgeSources.empty()) {
+            const auto targetNames = elementNamesOf(*target);
+            const auto sourceFace = [&](FinId fin) -> int {
+                if (!fin.valid()) return -1;
+                const int face = result.finFace(fin).index;
+                const auto &origins = declared.origins(EntityKind::Face, face);
+                if (!declared.isDeclared(EntityKind::Face, face) || origins.size() != 1) return -1;
+                const auto &origin = origins.front();
+                return origin.operand == 0 && origin.kind == EntityKind::Face
+                    && origin.relation != HistoryRelation::Generated ? origin.index : -1;
+            };
+            std::vector<int> counts(keys.size(), 0);
+            std::map<std::pair<int, int>, int> faceCounts;
+            for (const auto &[edge, source] : report.edgeSources) {
+                ++counts.at(std::size_t(source));
+                const auto &built = result.edge(edge);
+                const int forward = sourceFace(built.forward);
+                const int backward = sourceFace(built.backward);
+                if (forward >= 0) ++faceCounts[{source, forward}];
+                if (backward >= 0 && backward != forward) ++faceCounts[{source, backward}];
+            }
+            aliases.edges.resize(std::size_t(declared.resultSize(EntityKind::Edge)));
+            for (const auto &[edge, source] : report.edgeSources) {
+                auto &names = aliases.edges.at(std::size_t(edge.index));
+                const auto suffix = ".S" + std::to_string(sketch.storyId) + "." + keys.at(std::size_t(source));
+                if (counts.at(std::size_t(source)) == 1) names.push_back("projection" + suffix);
+
+                // Entrambe le fin montate devono risalire alla stessa faccia.
+                // Un bordo a un giunto non identifica un frammento di quella faccia.
+                const auto &built = result.edge(edge);
+                const int face = sourceFace(built.forward);
+                if (targetNames && face >= 0 && face == sourceFace(built.backward)
+                    && result.finFace(built.forward) != result.finFace(built.backward)
+                    && faceCounts.at({source, face}) == 1) {
+                    const auto name = targetNames->primary(EntityKind::Face, face);
+                    if (!name.empty() && targetNames->find(EntityKind::Face, name) == std::vector<int>{face})
+                        names.push_back("projectionFace" + suffix + "@" + name);
+                }
+                if (!names.empty()) declared.declareOrigins(EntityKind::Edge, edge.index, {});
+            }
+        }
+        auto geometry = std::make_shared<const Body>(std::move(result));
+        registerDeclaredHistory(geometry, {target}, std::move(declared), std::move(aliases));
+        return geometry;
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("Taglio con la proiezione dello schizzo non riuscito: %1").arg(QString::fromUtf8(failure.what())));
         return nullptr;

@@ -435,6 +435,16 @@ DeclaredHistorySnapshot declaredHistorySnapshot(const ExtrusionObject &body, int
     return snapshot;
 }
 
+FaceAliases constructionFaceAliases(const ForgeBody &body) {
+    if (!body) return {};
+    std::lock_guard<std::mutex> lock(registryMutex);
+    const auto found = registry.find(body.get());
+    if (found == registry.end() || found->second->body.lock() != body || found->second->registered) return {};
+    DeclaredAliases labels;
+    rebaseDeclaredHistory(*found->second, *body, {}, &labels);
+    return std::move(labels.faces);
+}
+
 void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVector<SketchObject> &sketches,
                               const QVector<ExtrusionObject> &bodies) {
     if (!body.forgeBody) return;

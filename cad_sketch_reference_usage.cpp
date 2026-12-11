@@ -5,8 +5,7 @@
 #include <limits>
 
 namespace ForgeCad {
-namespace {
-QVector<ConstraintRef> references(const SketchConstraint &c) {
+QVector<ConstraintRef> sketchConstraintReferences(const SketchConstraint &c) {
     QVector<ConstraintRef> result{c.first, c.second, c.third};
     if (c.type == ConstraintType::Pattern) {
         result += c.pattern.sources; result += c.pattern.copies;
@@ -15,6 +14,8 @@ QVector<ConstraintRef> references(const SketchConstraint &c) {
     if (c.type == ConstraintType::Offset) { result += c.offset.sources; result += c.offset.copies; }
     return result;
 }
+
+namespace {
 bool targetsSketch(const GeometryRef &r, int index, const QVector<SketchObject> &sketches) {
     return (r.kind == 6 || r.kind == 7) && (r.featureId ? r.featureId == sketches[index].storyId : r.index == index);
 }
@@ -64,7 +65,7 @@ SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject
         // Lascia lo schizzo diagnosticabile finche' l'utente li risolve.
         if ((c.type == ConstraintType::Pattern && c.pattern.sources.isEmpty())
             || (c.type == ConstraintType::Offset && (c.offset.sources.isEmpty() || c.offset.copies.isEmpty()))) return {};
-        for (const auto &r : references(c)) {
+        for (const auto &r : sketchConstraintReferences(c)) {
             if ((r.kind == 0 || r.kind == 1) && key(r) < 0) return {};
             mark(r);
         }

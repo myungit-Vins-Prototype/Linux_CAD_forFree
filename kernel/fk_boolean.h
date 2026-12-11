@@ -122,6 +122,7 @@ struct ImprintCurve {
     double tolerance = 0.0;
     bool loOnEdge = false, hiOnEdge = false;
     Vec3 loPoint, hiPoint;
+    int source = -1; // token opaco del tratto impresso
 };
 
 // Divide le facce del body lungo le curve (come le facce delle booleane lungo
@@ -132,8 +133,11 @@ struct ImprintCurve {
 // (spento, i pezzi divisi restano facce distinte).
 // `history` facoltativa: facce dichiarate rispetto al body di ingresso,
 // composte con le origini della fusione quando unifySameDomain=true.
+// Con unifySameDomain=false, edgeSources mappa gli spigoli montati ai token
+// univoci delle curve impresse.
 Body imprintCurves(const Body &body, const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove = {},
-                   const BooleanOptions &options = {}, int *removed = nullptr, BodyHistory *history = nullptr);
+                   const BooleanOptions &options = {}, int *removed = nullptr, BodyHistory *history = nullptr,
+                   std::vector<std::pair<EdgeId, int>> *edgeSources = nullptr);
 
 }
 

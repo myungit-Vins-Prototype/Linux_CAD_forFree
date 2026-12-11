@@ -5939,3 +5939,345 @@ Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 50 suite se
 Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 56 suite applicative in Qt offscreen e 4 suite native di scambio, tolleranza e proiezione. Per le suite di Quota sono state adattate due fixture alla conferma nel pannello incorporato. Mappa architetturale rigenerata e verificata.
 
 [Prove di scrittura](../tests/test_document_read.h) · [Prove sui bordi, le lavorazioni e il pannello](../tests/test_viewport.cpp).
+
+## Punti 121–140 della revisione della Spline di ponte
+
+### Agganci di sola posizione ai nodi superstiti
+
+121. **Inizio di una campata eliminata.** Dopo avere rimosso il nodo successivo di una polilinea 3D esterna, il riferimento G0 al primo nodo della campata resta a (4, 2, 0) mm. Il riferimento alla curva diventa un riferimento esplicito al nodo superstite.
+122. **Fine di una campata eliminata.** Tolto il nodo iniziale, il riferimento G0 all’estremo finale segue il suo nuovo indice e resta a (8, 2, 0) mm.
+123. **Nodo esatto e punto immediatamente successivo.** Nella spline interpolante, l’attacco G0 al nodo interno con frazione 0,5 sopravvive alla rimozione della campata uscente. La frazione rappresentabile immediatamente maggiore resta segnalata come mancante.
+124. **Cucitura aperta.** Aprendo una polilinea chiusa, il riferimento G0 alla fine della cucitura resta sul primo nodo. Annulla ripristina il riferimento al tratto, Ripristina e riapertura senza cache recuperano il nodo.
+125. **Campata G1 e nodo locale.** Il riferimento G1 alla campata rimossa resta mancante. Per un aggancio G0 nello stesso schizzo, la mappa conserva il nodo superstite e segnala quello effettivamente rimosso.
+
+### Bordi di Dividi superficie con proiezione
+
+126. **Due tagli nella stessa faccia.** Due tagli a X=−2 e X=+2 mm ricevevano lo stesso nome. Ora ogni tratto che genera un solo bordo riceve un nome distinto. Il ponte sulla prima divisione conserva la frazione 3/8, Y=−1,25 mm e tangente verso +Y.
+127. **Spostamento di un solo taglio.** Dopo avere spostato il primo taglio da X=−2 a X=−1 mm, il ponte segue quel taglio anche riaprendo il .prt senza cache.
+128. **Riordino dei tratti.** Scambiando l’ordine dei due segmenti e dei rispettivi identificatori nelle righe, l’attacco segue ancora il primo taglio originario.
+129. **Eliminazione con un altro taglio superstite.** Togliendo il primo taglio, il ponte segnala un aggancio mancante. Nel modello iniziale, portare il primo taglio fuori dalla lamina faceva migrare l’attacco al secondo.
+130. **Riapertura con e senza cache.** I nomi distinti, la posizione e la tangente sopravvivono ai due cicli di salvataggio e riapertura.
+
+La provenienza nuova è verificata per una divisione proiettata con un solo bordo per tratto. La divisione passante, i nomi storici generici e i tratti con più frammenti o provenienze coincidenti conservano la risoluzione precedente. In quei casi resta il rischio di ambiguità al variare dei tagli.
+
+### Arrotondamento parziale dei poli in coordinate mondo
+
+131. **G1 e G0.** Su una corda di 128 unità nell’ultima cifra rappresentabile a 400000 mm, il passo della maniglia da 1,2 unità si arrotondava a 1. La derivata calcolata passa da 5 al valore richiesto di 6 unità con la costruzione in coordinate locali.
+132. **G2 e G1.** La componente Z della derivata seconda iniziale passa da 20 a 28,125 unità nell’ultima cifra rappresentabile. Quella della derivata prima finale è −6 unità.
+133. **G0 e G2.** La componente Y della derivata seconda finale passa da −20 a −25 unità nell’ultima cifra rappresentabile.
+134. **Doppio G2 asimmetrico.** Con influenze 0,015625 e 4, i contributi di curvatura sui diversi assi sono conservati. Entrambi gli estremi restituiscono le coordinate originali esatte.
+135. **Inversione del percorso.** Le derivate prima e seconda e le coordinate a 17 parametri sono confrontate con la quintica analitica in coordinate locali. Lo scarto campionato della posizione rimane entro un’unità nell’ultima cifra rappresentabile.
+
+Il probe confronta le differenze dei poli memorizzati con le derivate richieste. Sul caso traslato con precisione del documento 10⁻¹⁰ mm, 20 delle 26 asserzioni fallivano prima della correzione. Ora passano tutte.
+
+### Trascinamento delle maniglie in vista inclinata
+
+136. **Spostamento lungo l’asse sullo schermo.** Con eventi mouse in vista inclinata, l’influenza iniziale passa da 0,2 a 0,3 in anteprima e a 0,35 al rilascio. Lo spostamento trasversale e la seconda influenza restano invariati.
+137. **Limiti e cronologia.** Il trascinamento raggiunge i limiti 0,005 e 4. Produce una sola voce Annulla/Ripristina e al termine ripristina il cursore.
+138. **Continuità e verso.** I movimenti delle diverse maniglie mantengono G0, G1 e G2 e il verso invertito. La ricostruzione finale verifica le derivate prima e seconda.
+139. **Ritorno alla punta iniziale.** Tornando alla posizione di partenza, il trascinamento non registra una modifica e lascia disponibile Ripristina per l’operazione precedente.
+140. **Evento di rilascio mancante.** Il primo movimento senza pulsante annulla la modifica provvisoria, libera il cursore e permette di trascinare e confermare la seconda maniglia.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative in Qt offscreen e 5 suite native di scambio, tolleranza, superfici e proiezione. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura, continuità e trascinamento](../tests/test_viewport.cpp) · [Dividi superficie e Spline di ponte](../tests/test_bridge_projected_partition.h).
+
+## Punti 141–160 della revisione della Spline di ponte
+
+### Rimappatura ai nodi di una spline cubica di schizzo
+
+141. **Aggancio G0 diretto.** Riducendo le campate da 32 a 22, nessuna frazione in doppia precisione restituisce esattamente il nodo 15. Il ponte si aggancia all’identità del nodo superstite, anche dopo aver riletto il documento senza cache.
+142. **Aggancio G0 allo schizzo intero.** Lo stesso ridimensionamento del percorso conserva la posizione esatta sul nodo 15. La rimappatura registra il riferimento puntuale allo schizzo.
+143. **Aggancio G2 diretto.** Riducendo le campate da 64 a 49, la frazione immediatamente superiore a 1/49 restituisce esattamente il nodo 1. Il ponte mantiene la posizione e le derivate prima e seconda del lato originario.
+144. **Aggancio G2 senza una frazione esatta.** Sul nodo 15 con 22 campate, l’attacco segnala il riferimento mancante. La conversione a nodo di sola posizione perderebbe la condizione G2.
+145. **Aggancio G2 allo schizzo intero.** Con 49 campate, la rimappatura conserva la frazione esatta quando il dominio del tratto coincide con quello della campata considerata. Verificati nodo, tangente e curvatura.
+
+### Bordi di Dividi superficie con taglio passante
+
+146. **Due tagli nella stessa faccia.** Le divisioni a X=−2 e X=+2 mm ora ricevono nomi distinti quando la genealogia individua un solo bordo condiviso per tratto. L’attacco sulla prima divisione conserva frazione 3/8, Y=−1,25 mm e tangente verso +Y.
+147. **Spostamento di un solo taglio.** Dopo avere spostato il primo taglio da X=−2 a X=−1 mm, il ponte segue lo stesso tratto e conserva verso e frazione.
+148. **Riordino dei tratti.** Scambiando le righe dello schizzo con i rispettivi identificatori persistenti, il ponte resta sul primo taglio originario.
+149. **Eliminazione con un altro taglio superstite.** Togliendo il primo tratto, il ponte segnala il riferimento mancante mentre rimane valido il secondo taglio. Ripristinando il primo tratto si recupera l’attacco.
+150. **Riapertura e genealogia ambigua.** I nomi, la posizione e la tangente si conservano riaprendo il .prt con e senza cache. Un tratto che genera due frammenti mantiene i nomi generici. Per un bordo generato da due taglienti coincidenti, il kernel registra entrambe le provenienze.
+
+I nomi storici generici restano in uso sui documenti esistenti. La nuova denominazione è disponibile per gli agganci a bordi con provenienza univoca. Un profilo chiuso rettangolare è stato verificato anche con una prova indipendente.
+
+### Traccia delle curve rifilate e trasformate
+
+151. **Rifilo esterno.** Due nodi nativi distinti si arrotondano alla stessa frazione globale. La traccia li campiona nel parametro nativo e mostra il colmo a Y=12 mm, dove prima il massimo visualizzato era 2 mm.
+152. **Trasformazione esterna.** Invertendo l’ordine di rifilo e trasformazione, la traccia restituisce gli stessi punti e lo stesso colmo.
+153. **Estremi del rifilo.** Il primo e l’ultimo punto della traccia coincidono con gli estremi valutati della curva.
+154. **Selezione su una campata rifilata.** Quando la campata coincide con il dominio selezionato, il colmo si può agganciare alla frazione 0,5. La precisione della frazione persistente continua a delimitare le posizioni selezionabili.
+155. **Derivate ai due lati del nodo.** Sul bordo comune a due rifili adiacenti, la prova controlla separatamente le derivate prima e seconda di sinistra e di destra dopo la trasformazione.
+
+### Sezioni associative dopo la rigenerazione
+
+156. **Segmento di sezione fuori piano.** Spostando la lamina sorgente fuori dal piano dello schizzo, l’aggancio diretto segnala la sezione mancante anche in anteprima. Le coordinate memorizzate restano disponibili per riparare lo schizzo.
+157. **Vertice della sezione mancante.** L’aggancio G0 al vertice della stessa sezione restituisce la diagnosi della sorgente.
+158. **Percorso intero e cursore della storia.** Il cursore rinvia la rigenerazione di sezione e ponte. Avanzando, la sezione mancante invalida l’aggancio al percorso che la comprende.
+159. **Segmento locale indipendente.** Anteprima e rigenerazione conservano l’attacco diretto sul segmento locale a X=2 mm. La prova usa un segmento privo di vincoli verso la sezione. Un errore di appoggio invalida anche tale attacco.
+160. **Recupero e riapertura.** Quando la lamina torna a intersecare il piano a X=7 mm, il ponte recupera l’attacco sulla sezione traslata. È verificata la riapertura del .prt senza cache B-rep.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative in Qt offscreen e 8 suite native di scambio, tolleranza, superfici, proiezione, genealogia e booleane. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e traccia](../tests/test_viewport.cpp) · [Dividi superficie passante](../tests/test_bridge_through_partition.h) · [Sezioni associative](../tests/test_bridge_section_refresh.h).
+
+## Punti 161–180 della revisione della Spline di ponte
+
+### Nodi nelle spline dello Schizzo 3D
+
+161. **Aggancio esterno G0.** Riducendo la spline da 32 a 22 campate, nessuna frazione restituisce esattamente il nodo 15. Il ponte memorizza l’identità del nodo e vi resta dopo Annulla, Ripristina e riapertura del .prt senza cache.
+162. **Aggancio locale G0.** Lo stesso caso nello Schizzo 3D conserva il nodo 15 come riferimento puntuale. Un secondo intervento elimina il primo nodo: l’attacco segue il nodo superstite al nuovo indice 14.
+163. **Frazione adiacente con G2.** Da 64 a 49 campate, il valore rappresentabile immediatamente superiore a 1/49 restituisce esattamente il nodo 1. La prova verifica posizione, verso e prime due derivate.
+164. **Nodo privo di frazione esatta con G2.** Con 22 campate, l’attacco G2 al nodo 15 risulta mancante. In precedenza veniva accettato un punto interno alla campata.
+165. **Punto subito dopo il nodo.** Inserendo quattro nodi in testa alla spline, un contatto appena dopo il nodo 1 resta strettamente interno alla campata 5. La prova confronta anche la posizione e la derivata seconda.
+
+Quattro dei cinque casi fallivano con gli oggetti della Release precedente. La nuova rimappatura supera tutti e cinque.
+
+### Nodi su un percorso di schizzo invertito
+
+166. **G2 sul lato nativo sinistro.** Con 9→7 campate e attacco al nodo 6, il complemento della frazione iniziale alterava la scelta del lato. La rimappatura legge il parametro orientato e conserva la posizione e le derivate.
+167. **Frazione G1 nel dominio invertito.** Con 4→3 campate, il nodo 1 richiede 2/3 sul dominio [−3, 0]. Il calcolo nel dominio di valutazione conserva la tangente.
+168. **Nodo rappresentabile solo nel dominio invertito.** Con 24→22 campate, la frazione 7/22 raggiunge il nodo 15 dal lato corretto e conserva le derivate G2. Il riferimento diretto non dispone di una frazione equivalente.
+169. **G0 quando manca una frazione invertita esatta.** Riducendo da 8 a 5 campate, il ponte sul nodo 1 passa al riferimento puntuale e mantiene la posizione.
+170. **G2 quando il riferimento diretto cambierebbe lato.** Nella stessa modifica, il riferimento rimane diagnosticabile come mancante. La riapertura senza cache conserva l’esito di ognuno dei cinque casi.
+
+### Sezioni di costruzione e vincoli
+
+171. **Costruzione indipendente.** Perdendo una sezione di costruzione priva di vincoli verso il profilo, il percorso intero resta risolto a X=5 mm e il ponte si rigenera.
+172. **Aggancio esplicito alla costruzione persa.** La stessa sezione restituisce la diagnosi della sorgente quando è selezionata direttamente.
+173. **Vincolo Coincidente diretto.** Se la sezione determina un segmento locale, la perdita della sorgente invalida l’aggancio a quel segmento e al suo vertice. La rigenerazione restituisce la stessa diagnosi.
+174. **Dipendenza tramite una seconda costruzione.** Due vincoli Coincidente trasmettono la dipendenza al profilo attraverso un segmento di costruzione. Il percorso e il ponte vengono segnalati come irrisolti.
+175. **Ritorno della sezione.** Quando la lamina torna a intersecare il piano, i tre scenari recuperano il percorso e la curva del ponte.
+
+Il controllo attraversa le entità coinvolte nei vincoli. Può segnalare anche un punto della stessa entità che il vincolo lascia libero.
+
+### Selezione delle campate molto strette
+
+176. **Colmo visibile.** La traccia mostra il colmo quando i nodi della campata si arrotondano alla stessa frazione globale.
+177. **Sorgente sotto il cursore.** Il picker locale individua il lobo visibile anche quando vicino al colmo passa una seconda curva selezionabile.
+178. **Campata senza frazioni interne.** Se la campata visibile è la più vicina entro 8 pixel e nessuna frazione ne raggiunge l’interno, il clic restituisce una diagnosi. Lo snap attivo non trasferisce il contatto su un estremo lontano.
+179. **Frazione comune utilizzabile.** Quando la frazione comune ricade all’interno della campata, il ponte usa quella frazione e riproduce esattamente il colmo.
+180. **Snap e modalità Estremo.** Lo snap ordinario sul nodo conserva la frazione zero. In modalità Estremo, il clic in prossimità della campata può scegliere l’estremo più vicino.
+
+La diagnosi si applica al clic sul riferimento già individuato. La ricerca iniziale delle curve esterne usa la tassellazione del viewport.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Sezioni associative e vincoli](../tests/test_bridge_section_refresh.h).
+
+## Punti 181–200 della revisione della Spline di ponte
+
+### Agganci interni dopo la modifica di una spline di schizzo
+
+181. **G0 subito dopo il nodo.** Inserendo quattro nodi all’inizio della spline, l’arrotondamento portava l’attacco sul nodo 5 della nuova curva. Ora il parametro resta strettamente tra i nodi 5 e 6 della stessa campata sorgente.
+182. **G2 sulla stessa campata.** La stessa modifica conserva punto, tangente, curvatura e verso sul percorso intero.
+183. **G2 prima del nodo su percorso invertito.** Il parametro resta tra i nodi 4 e 5. La prova verifica il lato precedente al nodo e le due derivate dopo la rimappatura nel dominio invertito.
+184. **G1 dopo il nodo su percorso invertito.** Il parametro resta tra i nodi 5 e 6 e conserva la tangente.
+185. **Disconnessione dello schizzo.** Se il segmento di collegamento resta separato, l’attacco G2 passa al riferimento diretto alla spline e segue la stessa campata. Annulla, Ripristina e riapertura senza cache sono verificati nei cinque casi.
+
+### Selezione delle campate delle curve esterne
+
+186. **Limite della tassellazione.** La prova riproduce una campata NURBS il cui colmo è fuori dal raggio di selezione delle corde di visualizzazione. Il picker ordinario non la intercetta.
+187. **Selezione per il ponte.** Per una curva esterna visibile con identità determinabile, il picker del ponte valuta la distanza proiettata sulla curva nativa e individua la campata.
+188. **Curva concorrente.** In presenza di una seconda curva visibile vicino al cursore, la campata nativa più vicina ottiene la selezione.
+189. **Parametro dell’attacco.** La frazione scelta ricade all’interno della campata e risolve l’attacco sulla curva nativa.
+190. **Curva nascosta.** Nascondendo la sorgente della campata, il picker seleziona la concorrente visibile.
+
+Il controllo della distanza usa la ricerca locale del ponte. Le prove riguardano corpi curva esterni con campate esplicite e identità determinabile.
+
+### Sezione associativa persa con un segmento fissato
+
+191. **Anteprima del tratto.** Quando entrambe le estremità del segmento coincidono con le posizioni registrate da Fissa, la perdita della sezione collegata lascia disponibile l’aggancio a X=5 mm.
+192. **Anteprima del vertice.** Il vertice dello stesso segmento resta agganciabile a X=7 mm.
+193. **Percorso intero.** Lo schizzo intero resta risolto a X=5 mm sul segmento interamente fissato.
+194. **Rigenerazione del ponte.** La ricostruzione dell’estremo mantiene X=5 mm anche dopo la perdita della sezione di costruzione.
+195. **Un solo estremo fissato.** Il secondo estremo può ancora dipendere dalla sezione persa. Tratto, vertice, percorso intero e ponte segnalano la sorgente mancante. Il ritorno della sezione recupera il ponte.
+
+Il controllo riguarda il vincolo Fissa applicato a un segmento intero e verifica esattamente entrambe le posizioni. Le combinazioni di vincoli e le curve richiedono una verifica distinta.
+
+### Frammenti di Dividi superficie passante
+
+196. **Due facce sorgenti.** Dividendo due lamine con lo stesso tratto, ciascun bordo riceve un nome dalla coppia univoca tra tratto e faccia. Il ponte parte a 3/8 del frammento scelto, a Y=−7,75 mm.
+197. **Spostamento del tratto.** Muovendo il tagliente da X=0 a X=1 mm, il ponte segue lo stesso frammento e conserva frazione e tangente verso +Y.
+198. **Scomparsa dell’altro frammento.** Accorciando il tratto, resta un solo bordo condiviso. L’alias di faccia permette al ponte di risolvere ancora il bordo già scelto.
+199. **Sostituzione nella stessa posizione.** Un tagliente con geometria identica e un nuovo identificatore lascia il ponte orfano. Con il nome precedente, legato alla sola faccia, il ponte si riagganciava.
+200. **Riapertura con e senza cache.** Il .prt recupera i nomi di entrambi i frammenti, la posizione e la tangente del ponte.
+
+L’alias richiede un nome di faccia univoco e un solo bordo per coppia tratto/faccia. Il caso con nomi generici dei punti 146–150 è esteso qui ai frammenti distinguibili. Restano da verificare la migrazione dei riferimenti salvati con nomi generici e il passaggio da proiettata a passante.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Sezioni associative e vincoli](../tests/test_bridge_section_refresh.h) · [Dividi superficie passante](../tests/test_bridge_through_partition.h).
+
+## Punti 201–220 della revisione della Spline di ponte
+
+### Agganci diretti alle campate di una spline di schizzo
+
+201. **G0 subito dopo il nodo.** Inserendo quattro nodi in testa, il punto diretto appena dopo il nodo 1 si arrotondava sul nuovo nodo 5. Ora la frazione resta strettamente tra i nodi 5 e 6 della stessa campata sorgente.
+202. **G2 sulla stessa campata.** La stessa modifica conserva verso e lato dell’aggancio. La prova confronta la posizione e le derivate prima e seconda con quelle originarie.
+203. **G1 appena prima del nodo.** Il punto interno resta nella campata tra i nodi 4 e 5. La tangente conserva il lato di partenza.
+204. **Arrotondamento nella normalizzazione.** Aggiungendo una campata in coda, il parametro appena minore di 1 si arrotondava al nodo nel ciclo di divisione e moltiplicazione per 3. La frazione adiacente conserva la posizione interna e il G2.
+205. **Eliminazione di un estremo della campata.** Il contatto G0 interno segnala il riferimento mancante dopo la rimozione del nodo 2. Sono verificati Annulla, Ripristina e riapertura senza cache nei cinque casi.
+
+### Frammenti di Dividi superficie proiettato
+
+206. **Due facce sorgenti.** La proiezione dello stesso tratto su due lamine produce due nomi distinti. Il ponte si aggancia a 3/8 del frammento scelto, a Y=−7,75 mm.
+207. **Spostamento del tratto.** Da X=0 a X=1 mm, il ponte segue lo stesso frammento e conserva frazione e tangente verso +Y.
+208. **Perdita di un frammento.** Se scompare l’altro bordo, il ponte resta sul proprio. Se scompare il bordo scelto, il ponte segnala il riferimento mancante.
+209. **Sostituzione nella stessa posizione.** Un nuovo tratto coincidente, con identificatore distinto, lascia il ponte orfano.
+210. **Riapertura con e senza cache.** Il .prt recupera entrambi i nomi, la posizione e la tangente.
+
+L’alias richiede due facce risultanti distinte riconducibili alla stessa faccia sorgente, con nome e coppia tratto–faccia univoci. Una prova aggiuntiva con due facce omonime verifica che la divisione produca quattro facce valide senza alias di frammento. La migrazione dei riferimenti storici generici e il caso geometrico di un bordo sul giunto restano da verificare.
+
+### Selezione degli spigoli B-rep rifilati
+
+211. **Limite della tassellazione.** Su una lamina importata, il colmo dello spigolo rifilato resta fuori dal raggio di selezione delle corde di visualizzazione. La prova di controllo lo verifica con il picker ordinario.
+212. **Selezione per il ponte.** Per lo spigolo nominato e visibile, il picker valuta la curva nel suo intervallo rifilato e la preferisce alla curva concorrente più distante.
+213. **Aggancio interno G2.** Il parametro selezionato cade nella campata rifilata. Il punto e le derivate vengono valutati sulla curva nativa.
+214. **Incidenza in modalità Estremo.** Il picker seleziona l’estremo incidente al vertice richiesto e respinge un vertice estraneo.
+215. **Corpo nascosto.** Nascondendo la lamina, il picker sceglie la concorrente visibile.
+
+La prova riguarda gli spigoli B-rep nominati ed esposti nel viewport con campate esplicite nel rifilo. La ricerca della distanza proiettata è locale.
+
+### Sezione associativa persa e due vincoli Fissa
+
+216. **Anteprima del tratto.** Due vincoli Fissa applicati a estremi distinti e coincidenti con le posizioni salvate conservano l’aggancio a X=5 mm quando scompare la sezione collegata.
+217. **Anteprima del vertice.** Il vertice del segmento resta agganciabile a X=7 mm.
+218. **Percorso intero.** L’aggancio all’intero schizzo mantiene X=5 mm.
+219. **Rigenerazione del ponte.** Il ponte si rigenera con l’estremo esatto a X=5 mm.
+220. **Vincoli incompleti o discordanti.** Due Fissa sul medesimo estremo mantengono la diagnosi della sezione mancante. Anche una posizione memorizzata discordante mantiene la diagnosi in anteprima. Ripristinando la sezione, il ponte si rigenera.
+
+La verifica riguarda i segmenti fissati per intero o per estremi. In tutti i casi l’aggancio diretto alla sezione persa segnala la sorgente mancante.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Dividi superficie proiettato](../tests/test_bridge_projected_partition.h) · [Sezioni associative e vincoli](../tests/test_bridge_section_refresh.h).
+
+## Punti 221–240 della revisione della Spline di ponte
+
+### Passaggio da percorso invertito a curva diretta
+
+221. **Nodo G0 dopo la disconnessione.** Cancellando il segmento di collegamento, il ponte passa dalla catena invertita alla spline diretta. La frazione 1/3 sul dominio invertito raggiungeva esattamente il nodo 6, mentre il suo complemento arrivava appena oltre. La conversione conserva il parametro del nodo.
+222. **G1 appena prima del nodo.** Su 13 campate, l’attacco immediatamente precedente al nodo 9 resta nella campata 8–9 e mantiene la tangente.
+223. **G2 appena dopo il nodo.** Su 6 campate, il riferimento diretto resta nella campata 3–4. La prova confronta posizione e derivate prima e seconda tenendo conto del verso.
+224. **G2 esatto su un nodo con discontinuità.** Quando il riferimento diretto cambierebbe il lato della valutazione, il ponte segnala l’aggancio mancante.
+225. **Nodo parametrico NURBS senza frazione diretta esatta.** Il nodo 15 è raggiungibile nel dominio invertito di 22 campate. Il passaggio alla curva diretta segnala il riferimento mancante perché nessuna frazione restituisce quel parametro esatto. Annulla, Ripristina e riapertura senza cache sono verificati nei cinque casi.
+
+### Selezione delle campate strette nello schizzo 2D
+
+226. **Limite della cache di visualizzazione.** A forte zoom, il picker ordinario manca il colmo di una NURBS quadratica con nodi espliciti e cache prodotta dal campionatore dello schizzo.
+227. **Selezione per il ponte.** Il picker valuta la curva nativa nello schizzo e seleziona la NURBS davanti al segmento concorrente che passa a 4 pixel.
+228. **Aggancio interno G2.** Il parametro resta nella campata. La prova confronta posizione, tangente e derivata seconda sulla curva nativa.
+229. **Incidenza in modalità Estremo.** Il vertice dello schizzo incidente impone l’estremo corretto. Un vertice estraneo esclude la curva.
+230. **Visibilità.** Nascondendo lo schizzo o la costruzione, il picker sceglie il segmento concorrente visibile.
+
+La modifica riguarda spline e NURBS 2D con campioni visibili. Le prove sono eseguite su Qt offscreen con ricerca proiettata locale.
+
+### Cerchio interamente fissato e sezione associativa persa
+
+231. **Gradi di libertà del cerchio.** Per un cerchio ordinario definito da centro e punto del raggio, il solver verifica zero gradi di libertà con Fissa integrale o due Fissa distinti. Fissare il solo centro lascia libero il raggio.
+232. **Aggancio G2 diretto.** Quando scompare la sezione collegata, posizione e prime due derivate del cerchio fissato restano esatte.
+233. **Vertice del raggio e percorso intero.** Il punto del raggio conserva X=7 mm. Il riferimento all’intero schizzo restituisce le stesse condizioni G2 della curva diretta.
+234. **Rigenerazione e recupero.** Il ponte sul cerchio conserva il suo estremo. L’aggancio diretto alla sezione persa segnala la sorgente mancante. Al ritorno della lamina, gli agganci alla sezione si risolvono di nuovo.
+235. **Fissa parziale, posizione discordante e appoggio.** Un solo centro fissato mantiene la diagnosi in anteprima e rigenerazione. Una posizione del raggio discordante mantiene la diagnosi in anteprima. Un errore di appoggio prevale anche con il cerchio interamente fissato.
+
+Il controllo riguarda i cerchi ordinari con due punti salvati e verifica la corrispondenza esatta delle coordinate di Fissa.
+
+### Dividi superficie proiettato su un giunto cucito
+
+236. **Giunto a 45° e frammenti distinti.** La prova combina una lamina piegata e due lamine disgiunte. La divisione produce sette facce valide. Il giunto conserva il nome originario senza ricevere un alias di proiezione. Ogni frammento riceve un alias con la propria faccia sorgente. Entrambi gli agganci sono provati a 3/8.
+237. **Scomparsa del frammento lontano.** Il ponte sul frammento vicino mantiene l’attacco a Y=8,25 mm e quello sul giunto conserva l’aggancio.
+238. **Scomparsa del frammento scelto.** Accorciando il tratto in modo che segua soltanto il giunto, l’aggancio al frammento segnala la sorgente mancante. Il ponte sul giunto conserva posizione e verso.
+239. **Sostituzione del tratto.** Un nuovo identificatore riproduce i frammenti nella stessa posizione. Il ponte sul frammento resta orfano e quello sul giunto conserva l’aggancio.
+240. **Riapertura con e senza cache.** Il .prt recupera entrambi i ponti e mantiene distinti i nomi del frammento e del giunto.
+
+Le guardie già presenti hanno superato tutti i cinque casi sul giunto. È stata aggiunta la prova di regressione.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Sezioni associative e vincoli](../tests/test_bridge_section_refresh.h) · [Dividi superficie proiettato](../tests/test_bridge_projected_partition.h).
+
+## Punti 241–260 della revisione della Spline di ponte
+
+### Inversione della percorrenza con lo schizzo ancora connesso
+
+241. **G0 sul nodo dopo il cambio di ruolo.** Passando il segmento di collegamento a costruzione, la spline torna al proprio verso diretto. L’aggancio G0 resta esattamente sul nodo 6. Il complemento della frazione iniziale lo arrotondava oltre il nodo.
+242. **G2 al nodo discontinuo.** Lo stesso cambio di percorrenza rende il riferimento irrisolto se la curva diretta valuterebbe il lato opposto. Prima l’arrotondamento poteva aggirare il controllo del nodo.
+243. **G1 appena prima del nodo.** Su una spline di 13 campate, l’aggancio resta nella campata 8–9 e mantiene la tangente quando il percorso cambia verso.
+244. **G2 da percorso diretto a invertito.** Togliendo al segmento il ruolo di costruzione, l’aggancio passa dal percorso intero alla curva diretta per conservare le derivate del lato originario.
+245. **G0 senza frazione esatta nel percorso invertito.** Il ponte mantiene l’aggancio diretto al nodo 1 su una spline di cinque campate. Annulla, Ripristina e riapertura senza cache sono verificati nei cinque casi.
+
+### Selezione delle NURBS proiettate nello schizzo
+
+246. **Limite della visualizzazione.** Una curva proiettata con Converti produce una NURBS con un colmo che il selettore ordinario manca con la cache predefinita.
+247. **Selettore del ponte.** La valutazione della curva nativa individua il colmo e sceglie la campata davanti al segmento concorrente che passa a 6 pixel.
+248. **Aggancio interno G2.** Il riferimento resta all’interno della campata nella parametrizzazione della proiezione. Sono confrontate posizione, tangente e derivata seconda sul colmo.
+249. **Incidenza in modalità Estremo.** Il vertice incidente impone l’estremo corretto. Un vertice estraneo esclude la curva.
+250. **Visibilità.** Nascondendo lo schizzo o la geometria di costruzione, il segmento concorrente visibile torna selezionabile.
+
+La correzione riguarda le curve convertite in NURBS con grado positivo. Il riproduttore parte da una proiezione effettiva e usa la ricerca locale in Qt offscreen.
+
+### Arco interamente fissato e sezione associativa persa
+
+251. **Gradi di libertà dell’arco.** Per un arco definito da centro, inizio e fine, il solver verifica zero gradi di libertà con Fissa integrale o tre Fissa puntuali. Fissando soltanto centro e inizio resta libero l’angolo finale.
+252. **Aggancio G2 diretto.** Quando scompare la sezione collegata, l’aggancio all’arco interamente fissato conserva esattamente posizione e prime due derivate. La prova falliva prima della correzione.
+253. **Estremo e percorso intero.** L’estremo conserva X=7 mm. L’aggancio sul percorso intero restituisce le stesse condizioni G2 della curva diretta.
+254. **Rigenerazione e recupero.** Il ponte sull’arco conserva il suo estremo. L’aggancio diretto alla sezione persa mantiene la diagnosi e si risolve al ritorno della lamina.
+255. **Fissa parziale, posizione discordante e appoggio.** Un vincolo parziale mantiene la diagnosi anche in rigenerazione. Una posizione finale discordante mantiene la diagnosi in anteprima. Un errore di appoggio prevale anche con l’arco interamente fissato.
+
+### Identità della faccia per un taglio inizialmente singolo
+
+256. **Estensione della divisione proiettata.** Allungando un tratto che inizialmente divide una sola lamina, il ponte appena creato segue il frammento della faccia scelta anche quando appare un secondo frammento.
+257. **Estensione della divisione passante.** Lo stesso scenario conserva frazione e tangente in modalità passante. Prima della correzione, entrambi i modi perdevano l’aggancio alla riapertura senza cache dopo l’estensione.
+258. **Resta soltanto l’altra faccia.** Portando il tratto sulla sola lamina opposta, il riferimento alla prima faccia segnala l’aggancio mancante.
+259. **Riapertura con e senza cache.** Il .prt conserva l’alias tratto–faccia e ricostruisce l’aggancio prima e dopo l’estensione del tagliente.
+260. **Riferimento storico al solo tratto.** Il .prt continua a risolvere il nome storico quando il tratto individua un bordo univoco. La prova copre entrambe le modalità di divisione.
+
+Il picker del ponte sceglie l’alias tratto–faccia soltanto quando è dichiarato per lo stesso bordo e lo individua univocamente. Il comportamento di un riferimento storico al solo tratto dipende dall’univocità di quel nome.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Sezioni associative e vincoli](../tests/test_bridge_section_refresh.h) · [Dividi superficie](../tests/test_bridge_projected_partition.h).
+
+## Punti 261–280 della revisione della Spline di ponte
+
+### Nodo interpolante al cambio di percorso
+
+261. **Disconnessione dopo la cancellazione.** Su una spline invertita di 22 campate, la frazione del nodo 15 è rappresentabile soltanto nel verso invertito. Dopo la disconnessione l’aggancio G0 passa al punto esplicito, conservando esattamente la posizione.
+262. **Percorso ancora connesso.** Passando il segmento di collegamento a costruzione, la spline torna al proprio verso diretto. Anche in questo caso il ponte conserva il punto G0.
+263. **Rinumerazione del nodo.** Eliminando il primo nodo con una seconda modifica, l’aggancio segue lo stesso punto dall’indice 15 al 14. Annulla, Ripristina e riapertura senza cache conservano l’identità.
+264. **Nodo di una NURBS.** Una NURBS di grado due con la stessa frazione di partenza resta irrisolta dopo l’inversione. Il suo nodo parametrico non identifica un polo.
+265. **Aggancio G2.** Quando la percorrenza cambia lato al nodo, l’aggancio G2 resta irrisolto. Annulla ripristina l’attacco originario. Il salvataggio senza cache mantiene l’esito di ciascuno dei cinque casi.
+
+### Selezione delle proiezioni implicite convertite
+
+266. **Doppia proiezione.** Converti conserva la curva procedurale di grado zero. La selezione ordinaria basata sulla cache perde il colmo nel riproduttore.
+267. **Selettore del ponte.** La distanza proiettata sulla curva procedurale permette di scegliere il colmo davanti al segmento concorrente che passa a circa sei pixel.
+268. **Aggancio interno G2.** Sul colmo si ottengono il punto esatto, la tangente verso −X e la derivata seconda prevista dalla proiezione.
+269. **Incidenza in modalità Estremo.** Il vertice incidente impone l’inizio della curva. Un vertice estraneo la esclude.
+270. **Visibilità.** Nascondendo lo schizzo o la sua geometria di costruzione, il segmento concorrente torna selezionabile.
+
+### Ellisse interamente fissata e sezione associativa persa
+
+271. **Gradi di libertà dell’ellisse.** Con Fissa integrale o tre Fissa puntuali su centro e semiassi restano zero gradi di libertà. Fissando soltanto centro e punto del semiasse maggiore ne resta uno.
+272. **Aggancio G2 diretto.** Quando scompare la sezione collegata, l’aggancio all’ellisse fissata conserva esattamente posizione e prime due derivate.
+273. **Punto del semiasse minore e percorso intero.** Il punto conserva X=7 mm. Sul percorso intero si ottengono le stesse condizioni G2 della curva diretta.
+274. **Rigenerazione e recupero.** Il ponte sull’ellisse si rigenera. Il riferimento alla sezione persa mantiene la diagnosi e si risolve al ritorno della lamina.
+275. **Fissa parziale, posizione discordante e appoggio.** Un vincolo parziale mantiene la diagnosi in anteprima e rigenerazione. Una posizione discordante mantiene la diagnosi in anteprima. Un errore d’appoggio prevale anche con l’ellisse fissata.
+
+La correzione riguarda l’ellisse definita da centro e semiassi.
+
+### Riparazione su una copia di Dividi superficie
+
+276. **Divisione proiettata.** Dopo la riparazione sul bordo di una copia creata con Sposta, l’estensione del tagliente conserva l’attacco e la tangente sulla faccia scelta.
+277. **Divisione passante.** Lo stesso flusso conserva l’attacco e la tangente in modalità passante.
+278. **Scomparsa della faccia scelta.** Quando la divisione resta soltanto sull’altra faccia, il ponte segnala che l’aggancio è mancante.
+279. **Riapertura con e senza cache.** Il .prt conserva l’alias del tratto sulla faccia e l’identificatore della copia prima e dopo l’estensione.
+280. **Nome storico al solo tratto.** Il riferimento esistente resta leggibile quando individua un bordo univoco.
+
+Il picker salva l’alias della faccia quando una singola copia Sposta dichiara la genealogia dello spigolo e i due nomi identificano univocamente lo stesso bordo su ogni B-rep.
+
+Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
+
+[Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Ellisse e sezione associativa](../tests/test_bridge_section_refresh.h) · [Riparazione su copia Sposta](../tests/test_bridge_projected_partition.h).

@@ -103,6 +103,7 @@ struct ProjectedCutReport {
     int removed = 0;        // pezzi di faccia tolti
     double deviation = 0.0;
     std::vector<std::string> notes;
+    std::vector<std::pair<EdgeId, int>> edgeSources; // spigolo risultante → ProfileSegment::source
 };
 
 Body projectedProfileCut(const Body &body, const Frame3 &frame, const std::vector<ProfileRegion> &regions,

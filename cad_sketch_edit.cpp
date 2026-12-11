@@ -741,40 +741,84 @@ void constrainTrimContact(SketchObject &sketch, SketchEntity piece, bool start, 
     sketch.geometricConstraints.append(c);
 }
 
+// Il rapporto più vicino può arrotondare il parametro al lato sbagliato.
+std::optional<double> splineKnotFraction(int node, int spans) {
+    const double position = double(node) / spans;
+    const double parameter = position * spans;
+    if (parameter == node) return position;
+    const double adjacent = std::nextafter(position, parameter < node ? 1. : 0.);
+    if (adjacent * spans == node) return adjacent;
+    return {};
+}
+
 // Una spline libera ha una Bezier per coppia di nodi consecutivi. I poli
 // di una NURBS generica non hanno questa corrispondenza con le campate.
-std::optional<double> remappedSplinePosition(const SketchPointRemap &map, const SpatialBridgeEnd &end, bool leftAtInterior) {
+bool remapSplineBridgeEnd(const SketchPointRemap &map, SpatialBridgeEnd &end, bool leftAtInterior,
+                          SketchSplineBridgeKnot *knot) {
     const int oldSpans = int(map.points.size()) - 1;
-    if (oldSpans < 1 || end.piece != 0 || !(end.position >= 0. && end.position <= 1.)) return {};
-    const double t = end.position * oldSpans;
+    if (oldSpans < 1 || end.piece != 0 || !(end.position >= 0. && end.position <= 1.)) return false;
+    const double t = knot ? knot->sourceParameter : end.position * oldSpans;
+    if (!(t >= 0. && t <= oldSpans)) return false;
     const int node = int(t);
     const bool atNode = t == node;
     if (atNode && !end.tangent) {
         const auto &target = map.points.at(node);
-        if (target.element < 0) return {};
-        return double(target.point) / map.destinationSplineSpans;
+        if (target.element < 0) return false;
+        if (knot) {
+            knot->destination = target;
+        } else if (const auto position = splineKnotFraction(target.point, map.destinationSplineSpans)) {
+            end.position = *position;
+        } else {
+            // Il riferimento puntuale conserva l'identità anche quando
+            // nessuna frazione in double riproduce il parametro del nodo.
+            end.source.kind = 6;
+            end.source.element = target;
+            end.position = 0.;
+        }
+        return true;
     }
-    const bool left = end.position == 1. || leftAtInterior;
+    const bool left = t == oldSpans || leftAtInterior;
     int span = node;
     if (atNode && left && span > 0) --span;
     const auto &a = map.points.at(span), &b = map.points.at(span + 1);
-    if (a.element < 0 || b.element < 0 || b.point != a.point + 1) return {};
-    const double mapped = a.point + (t - span);
-    const double fraction = mapped / map.destinationSplineSpans;
-    const double decoded = fraction * map.destinationSplineSpans;
-    if (end.tangent && !atNode && (decoded <= a.point || decoded >= b.point)) return {};
-    if (atNode && end.tangent) {
+    if (a.element < 0 || b.element < 0 || b.point != a.point + 1) return false;
+    if (atNode) {
+        if (knot) {
+            knot->destination = map.points.at(node);
+            return true;
+        }
+        const int mapped = node == span ? a.point : b.point;
         // Il riferimento diretto valuta a destra ai nodi interni e a sinistra
         // all'ultimo. Un vecchio estremo non può prendere l'altra tangente.
-        if (end.position == 1. && !leftAtInterior && fraction < 1.) return {};
-        if (decoded != mapped) return {};
+        if (end.position == 1. && !leftAtInterior && mapped < map.destinationSplineSpans) return false;
+        const auto position = splineKnotFraction(mapped, map.destinationSplineSpans);
+        if (!position) return false;
+        end.position = *position;
+    } else if (knot) {
+        knot->destination = a;
+        knot->fraction = t - span;
+    } else {
+        const double first = a.point, last = b.point;
+        // Sia la traslazione del parametro sia la normalizzazione possono
+        // arrotondare un punto interno fino al nodo che delimita la campata.
+        const double parameter = std::clamp(first + (t - span),
+                                           std::nextafter(first, last), std::nextafter(last, first));
+        const double spans = map.destinationSplineSpans;
+        double fraction = parameter / spans;
+        const double decoded = fraction * spans;
+        if (decoded <= first) fraction = std::nextafter(fraction, 1.);
+        else if (decoded >= last) fraction = std::nextafter(fraction, 0.);
+        const double finalParameter = fraction * spans;
+        if (finalParameter <= first || finalParameter >= last) return false;
+        end.position = fraction;
     }
-    return fraction;
+    return true;
 }
 
 }
 
-bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior) const {
+bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior,
+                                    SketchSplineBridgeKnot *knot) const {
     auto &ref = end.source.element;
     if (!pathEdited || end.source.kind != 7 || ref.point >= 0) return false;
     auto firstFragment = path.cbegin(), lastFragment = path.cend();
@@ -787,9 +831,7 @@ bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior
     } else if (ref.kind != source.kind || ref.element != source.index) return false;
 
     if (destinationSplineSpans > 0) {
-        const auto position = remappedSplinePosition(*this, end, leftAtInterior);
-        if (position) end.position = *position;
-        else ref.element = -1;
+        if (!remapSplineBridgeEnd(*this, end, leftAtInterior, knot)) ref.element = -1;
         return true;
     }
 

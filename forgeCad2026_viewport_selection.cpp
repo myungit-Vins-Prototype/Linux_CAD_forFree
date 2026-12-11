@@ -1552,6 +1552,17 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
     if (roles & (ForgeCad::DatumRoleLine | ForgeCad::DatumRoleCurve)) {
         double best = 8.0;
         bool found = false;
+        const auto considerBridgeCurve = [&](const GeometryRef &candidate) {
+            double d = std::numeric_limits<double>::infinity();
+            SpatialBridgeEnd end;
+            const bool reachable = spatialBridgeEndFromPickAt(candidate, owner, false, cursor, end, nullptr, &d);
+            if (d < best && (reachable || !spatialBridgeVertex_)) {
+                best = d;
+                ref = candidate;
+                found = true;
+            }
+            return std::isfinite(d);
+        };
         const auto considerPolyline = [&](const QVector<QVector3D> &polyline, GeometryRef candidate, bool withPoint) {
             for (int k = 1; k < polyline.size(); ++k) {
                 const QPointF a = projectWorldPoint(polyline.at(k - 1)), b = projectWorldPoint(polyline.at(k));
@@ -1599,6 +1610,13 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                         const auto &source = body.forgeBody->edge(edgeId);
                         const auto witness = source.curve->point(source.range.lo + .5 * source.range.length());
                         candidate.point = ForgeCad::edgeReference(*body.forgeBody, edgeId, witness);
+                        // Il rifilo B-rep delimita le campate valide per il
+                        // ponte, anche dove le corde non raggiungono il cursore.
+                        if (spatialBridgePicking_ && !candidate.point.name.isEmpty()
+                            && source.curve->breakpoints(source.range).size() > 2) {
+                            considerBridgeCurve(candidate);
+                            continue;
+                        }
                     }
                     considerPolyline(polyline, candidate, !exact);
                 }
@@ -1613,7 +1631,24 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                         candidate.point.geometry=ForgeCad::kSpatialCurveReference;
                         candidate.point.subshape=body.spatialSketch.entities[entity].id;
                     }
-                    considerPolyline(body.display.edges[entity],candidate,true);
+                    // Un riferimento stabile permette di valutare le campate native: una
+                    // corda di visualizzazione può mancare il tratto sotto il puntatore.
+                    const bool identified = body.curves.size() <= 1
+                        || candidate.point.geometry == ForgeCad::kSpatialCurveReference
+                        || candidate.point.name.startsWith(QStringLiteral("projection-branch-v1/"));
+                    const auto curve = body.curves.isEmpty() ? body.curve : body.curves.value(entity);
+                    if (spatialBridgePicking_ && identified && curve && curve->breakpoints(curve->domain()).size() > 2) {
+                        if (body.curves.isEmpty()) {
+                            const auto range = curve->domain();
+                            const auto witness = curve->point(range.lo + .5 * range.length());
+                            candidate.point.x = witness.x();
+                            candidate.point.y = witness.y();
+                            candidate.point.z = witness.z();
+                        }
+                        considerBridgeCurve(candidate);
+                    } else {
+                        considerPolyline(body.display.edges[entity], candidate, true);
+                    }
                 }
             }
         }
@@ -1631,8 +1666,15 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
             for (int i = 0; i < sketch.curves.size(); ++i) {
                 if (!isSketchEntityDisplayed(sketch, 1, i)) continue;
                 r.element = {1, i, -1};
+                const auto &curve = sketch.curves.at(i);
+                // Nel picker del ponte la distanza viene dalle campate native,
+                // anche quando le corde dello schizzo mancano il colmo.
+                const bool nativeCurve = curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Nurbs
+                    || (curve.tool == DrawingTool::Converted && (curve.degree > 0 || curve.referenceCurve));
+                if (spatialBridgePicking_ && curve.samples.size() >= 2 && nativeCurve
+                    && considerBridgeCurve(r)) continue;
                 QVector<QVector3D> polyline;
-                for (const QPointF &p : sketch.curves.at(i).samples) polyline.append(mapSketchPoint(p, sketch));
+                for (const QPointF &p : curve.samples) polyline.append(mapSketchPoint(p, sketch));
                 considerPolyline(polyline, r, false);
             }
         }

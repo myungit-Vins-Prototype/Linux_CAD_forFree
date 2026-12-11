@@ -47,6 +47,9 @@ struct DeclaredAliases {
 void registerDeclaredHistory(const ForgeBody &result, const std::vector<ForgeBody> &operands, Kernel::BodyHistory history,
                              DeclaredAliases labels = {});
 
+// Alias dichiarati per le facce di uno strumento interno, anche dopo la cucitura.
+Kernel::FaceAliases constructionFaceAliases(const ForgeBody &body);
+
 // Entita' del documento importato: nessun genitore B-rep locale, nomi F<indice> storici.
 void registerImportedHistory(const ForgeBody &body);
 

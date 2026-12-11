@@ -3885,16 +3885,22 @@ QVector3D bridgeDisplayPoint(const ForgeCad::Kernel::Vec3 &p) {
     return QVector3D(float(p.x()), float(p.y()), float(p.z()));
 }
 
-// Mantiene visibile ciascuna campata anche quando occupa una frazione
-// minima del dominio ma copre una distanza rilevante nel modello.
-std::vector<double> bridgeDisplayFractions(const ForgeCad::Kernel::PathSegment &piece, int divisions) {
+int bridgeSpanDivisions(double fraction, int divisions) {
+    return std::max(4, int(std::ceil(fraction * divisions)));
+}
+
+constexpr double bridgeCurvePickRadius = 8.;
+
+// Mantiene campioni nelle campate strette ancora rappresentabili
+// nella frazione memorizzata dal selettore.
+std::vector<double> bridgeDisplayFractions(const ForgeCad::Kernel::Interval &range,
+                                           const std::vector<double> &cuts, int divisions) {
     std::vector<double> fractions{0.};
-    const auto cuts = piece.curve->breakpoints(piece.range);
     for (std::size_t k = 1; k < cuts.size(); ++k) {
         const double first = fractions.back();
-        const double last = cuts[k] == piece.range.hi ? 1. : (cuts[k] - piece.range.lo) / piece.range.length();
+        const double last = cuts[k] == range.hi ? 1. : (cuts[k] - range.lo) / range.length();
         if (!(last > first)) continue;
-        const int steps = std::max(4, int(std::ceil((last - first) * divisions)));
+        const int steps = bridgeSpanDivisions(last - first, divisions);
         for (int j = 1; j < steps; ++j)
             fractions.push_back(std::fma(double(j) / steps, last - first, first));
         fractions.push_back(last);
@@ -3933,11 +3939,18 @@ QVector<QVector3D> CadViewport::spatialBridgeReferenceTrace(const SpatialBridgeE
         || end.piece < 0 || std::size_t(end.piece) >= path.size()) return {};
     const auto &piece = path[end.piece];
     QVector<QVector3D> points;
-    const auto fractions = bridgeDisplayFractions(piece, 64);
-    points.reserve(qsizetype(fractions.size()));
-    for (double fraction : fractions) {
-        const double t = fraction == 1. ? piece.range.hi : std::fma(fraction, piece.range.length(), piece.range.lo);
-        points.append(bridgeDisplayPoint(piece.curve->point(t)));
+    // La traccia può seguire anche una campata i cui nodi coincidono
+    // dopo la conversione nella frazione globale dell'aggancio.
+    const auto cuts = piece.curve->breakpoints(piece.range);
+    points.append(bridgeDisplayPoint(piece.curve->point(piece.range.lo)));
+    for (std::size_t k = 1; k < cuts.size(); ++k) {
+        const double first = cuts[k - 1], last = cuts[k];
+        const int steps = bridgeSpanDivisions((last - first) / piece.range.length(), 64);
+        for (int j = 1; j < steps; ++j) {
+            const double t = std::fma(double(j) / steps, last - first, first);
+            points.append(bridgeDisplayPoint(piece.curve->point(t)));
+        }
+        points.append(bridgeDisplayPoint(piece.curve->point(last)));
     }
     return points;
 }
@@ -3951,13 +3964,17 @@ void CadViewport::setSpatialBridgeReferences(const SpatialBridge *bridge, int ow
 }
 
 double CadViewport::spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &piece,
-                                                QPointF cursor, double &distance, bool snap) const {
-    const auto projected = [&](double fraction) {
-        const double t = fraction == 1. ? piece.range.hi : std::fma(fraction, piece.range.length(), piece.range.lo);
+                                            QPointF cursor, double &distance, bool snap) const {
+    const auto parameter = [&](double fraction) {
+        return fraction == 1. ? piece.range.hi : std::fma(fraction, piece.range.length(), piece.range.lo);
+    };
+    const auto projectedParameter = [&](double t) {
         return projectWorldPoint(bridgeDisplayPoint(piece.curve->point(t)));
     };
+    const auto projected = [&](double fraction) { return projectedParameter(parameter(fraction)); };
     const auto distanceAt = [&](double f) { return QLineF(projected(f), cursor).length(); };
-    const auto fractions = bridgeDisplayFractions(piece, 32);
+    const auto cuts = piece.curve->breakpoints(piece.range);
+    const auto fractions = bridgeDisplayFractions(piece.range, cuts, 32);
     QPointF previous = projected(0.);
     const double atStart = QLineF(previous, cursor).length();
     double position = 0.;
@@ -3995,9 +4012,40 @@ double CadViewport::spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &
         const double d = distanceAt(interior);
         if (d < distance) { distance = d; position = interior; }
     }
-    if (snap && nodeDistance < 7. && nodeDistance <= distance + 4.) {
+    double unavailableDistance = bridgeCurvePickRadius;
+    const bool endpointOnly = spatialBridgeVertexAtEnd_ || spatialBridgeVertex_.has_value();
+    for (std::size_t k = 1; !endpointOnly && k < cuts.size(); ++k) {
+        const double first = cuts[k - 1], last = cuts[k];
+        const double fraction = (first - piece.range.lo) / piece.range.length();
+        if (fraction != (last - piece.range.lo) / piece.range.length()) continue;
+        // Controlla il ritorno al parametro nativo, con lo stesso calcolo del ponte.
+        // Anche la frazione coincidente con entrambi i nodi può cadere al loro interno.
+        bool reachable = false;
+        for (double f : {fraction, std::nextafter(fraction, 0.), std::nextafter(fraction, 1.)}) {
+            const double t = parameter(f);
+            if (!(t > first && t < last)) continue;
+            reachable = true;
+            const double d = QLineF(projectedParameter(t), cursor).length();
+            if (d < distance) { distance = d; position = f; }
+        }
+        if (reachable) continue;
+        QPointF from = projectedParameter(first);
+        const int steps = bridgeSpanDivisions((last - first) / piece.range.length(), 64);
+        for (int j = 1; j <= steps; ++j) {
+            const double t = j == steps ? last : std::fma(double(j) / steps, last - first, first);
+            const QPointF to = projectedParameter(t);
+            unavailableDistance = std::min(unavailableDistance, distanceToSegment(cursor, from, to));
+            from = to;
+        }
+    }
+    if (snap && nodeDistance < 7. && nodeDistance <= std::min(distance, unavailableDistance) + 4.) {
         distance = nodeDistance;
         return atEnd < atStart || (atEnd == atStart && position > .5) ? 1. : 0.;
+    }
+    if (unavailableDistance < bridgeCurvePickRadius && unavailableDistance < distance) {
+        // Conserva la distanza per scegliere la sorgente, ma non offre un falso attacco.
+        distance = unavailableDistance;
+        return std::numeric_limits<double>::quiet_NaN();
     }
     return position;
 }
@@ -4005,7 +4053,7 @@ double CadViewport::spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &
 bool CadViewport::pickLocalSpatialBridge(const QPoint &position, GeometryRef &ref) const {
     if (!spatialBridgePicking_) return false;
     const bool nodes = refPickRoles_ & ForgeCad::DatumRolePoint;
-    double best = nodes ? 10. : 8.;
+    double best = nodes ? 10. : bridgeCurvePickRadius;
     bool found = false;
     const auto offer = [&](double distance, int id, int node) {
         if (distance > best || (distance == best && (!found || id >= ref.index))) return;
@@ -4040,7 +4088,47 @@ bool CadViewport::pickLocalSpatialBridge(const QPoint &position, GeometryRef &re
 
 bool CadViewport::spatialBridgeEndFromPick(const GeometryRef &ref, int owner, bool snap,
                                            SpatialBridgeEnd &end, QString *error) const {
-    return spatialBridgeEndFromPickAt(ref, owner, snap, lastMousePosition_, end, error);
+    if (!spatialBridgeEndFromPickAt(ref, owner, snap, lastMousePosition_, end, error)) return false;
+    if (ref.kind != 4 || ref.index < 0 || ref.index >= extrusions_.size()) return true;
+    const auto &picked = extrusions_.at(ref.index);
+    if (!picked.forgeBody || picked.featureId != ref.featureId) return true;
+    const auto names = ForgeCad::elementNamesOf(*picked.forgeBody);
+    constexpr auto kind = ForgeCad::Kernel::EntityKind::Edge;
+    const std::string name = ref.point.name.toStdString();
+    if (!names || name.rfind("BRepEdge(", 0) != 0 || name.back() != ')') return true;
+    const auto matches = names->find(kind, name);
+    if (matches.size() != 1) return true;
+    const int edge = matches.front();
+
+    const auto *division = &picked;
+    auto divisionNames = names;
+    int divisionEdge = edge;
+    if (picked.feature == BodyFeature::Transform && picked.operation < 0 && picked.move.copy) {
+        const auto snapshot = ForgeCad::declaredHistorySnapshot(picked, ref.index, extrusions_);
+        if (!snapshot.history || snapshot.operandIndices.size() != 1
+            || !snapshot.history->isDeclared(kind, edge)) return true;
+        const auto &origins = snapshot.history->origins(kind, edge);
+        if (origins.size() != 1 || origins.front().operand != 0 || origins.front().kind != kind
+            || origins.front().relation == ForgeCad::Kernel::HistoryRelation::Generated) return true;
+        division = &extrusions_.at(snapshot.operandIndices.first());
+        divisionEdge = origins.front().index;
+        divisionNames = ForgeCad::elementNamesOf(*division->forgeBody);
+    }
+    if (division->feature != BodyFeature::SheetTrim || !division->trimKeepAll || !divisionNames) return true;
+
+    // Conserva l'alias tratto/faccia sulla divisione e sulla sua copia dichiarata,
+    // a condizione che entrambi i nomi identifichino il medesimo bordo in ciascun B-rep.
+    const std::string role = division->trimProject ? ":projection" : ":through";
+    const std::string ownerPrefix = "BRepEdge(f" + std::to_string(division->featureId) + role;
+    if (name.rfind(ownerPrefix + ".S", 0) != 0 || divisionNames->find(kind, name) != std::vector<int>{divisionEdge}) return true;
+    const std::string prefix = ownerPrefix + "Face" + name.substr(ownerPrefix.size(), name.size() - ownerPrefix.size() - 1) + '@';
+    for (const auto &alias : names->edges.at(std::size_t(edge))) {
+        if (alias.rfind(prefix, 0) != 0 || names->find(kind, alias) != matches
+            || divisionNames->find(kind, alias) != std::vector<int>{divisionEdge}) continue;
+        end.source.point.name = QString::fromStdString(alias);
+        break;
+    }
+    return true;
 }
 
 bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, bool snap, QPointF cursor,
@@ -4081,6 +4169,7 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
     }
 
     double best = std::numeric_limits<double>::infinity();
+    bool reachable = false;
     for (int i = 0; i < int(path.size()); ++i) {
         const auto &piece = path[i];
         const auto start = piece.curve->point(piece.range.lo);
@@ -4105,12 +4194,15 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
         }
         best = d;
         end.piece = i;
-        end.position = fraction;
+        reachable = std::isfinite(fraction);
+        end.position = reachable ? fraction : 0.;
     }
     if (pickDistance) *pickDistance = best;
-    if (!std::isfinite(best) && error)
-        *error = QStringLiteral("Scegli un bordo che termina sul vertice selezionato.");
-    return std::isfinite(best);
+    if (reachable) return true;
+    if (error) *error = std::isfinite(best)
+        ? QStringLiteral("Il tratto indicato non è raggiungibile con il parametro di attacco della curva.")
+        : QStringLiteral("Scegli un bordo che termina sul vertice selezionato.");
+    return false;
 }
 
 void CadViewport::setSpatialBridgeHandles(const std::optional<std::array<ForgeCad::SpatialBridgeHandle, 2>> &handles,

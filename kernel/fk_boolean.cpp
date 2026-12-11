@@ -72,6 +72,7 @@ struct Arc {
     double loTolerance = 0.0, hiTolerance = 0.0;
     // Scarto della curva dalla faccia (curve impresse approssimate, imprintCurves).
     double tolerance = 0.0;
+    int imprintSource = -1;
 };
 
 // Punto di divisione di una curva d'intersezione preso su un edge tollerante:
@@ -95,6 +96,8 @@ struct Piece {
     double tolerance = 0.0;
     bool cut = false;
     FaceId partner;  // per i tagli: la faccia dell'altro body che taglia
+    std::vector<FaceId> coincidentPartners;
+    int imprintSource = -1;
     bool partnerCrosses = false;  // il taglio sta dentro la faccia che taglia (non sul suo bordo)
     bool coplanar = false;
     // Estremi in un vertice tollerante del body (file importati: le curve che
@@ -314,8 +317,8 @@ public:
     Body partition(BodyHistory *history);
     // Divisione delle facce del body 0 lungo curve date (il body 1 e' vuoto)
     // e scelta dei pezzi da togliere.
-    Body imprint(const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove, int *removed,
-                 BodyHistory *history);
+    Body imprint(const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove,
+                 int *removed, BodyHistory *history, std::vector<std::pair<EdgeId, int>> *edgeSources);
 
 private:
     // Solo per operandi i cui interni sono gia' dimostrati disgiunti dal
@@ -371,7 +374,8 @@ private:
     // Passo 5: cucitura dei pezzi tenuti ("da girare" se il secondo e' vero).
     std::vector<SubFace> sheetPieces();
     Body assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult, BodyHistory *history = nullptr,
-                  int operands = 2, bool declareCutEdges = false);
+                  int operands = 2, bool declareCutEdges = false,
+                  std::vector<std::pair<EdgeId, int>> *edgeSources = nullptr);
     void pairArcs(FaceId fa, FaceId fb, PairResult &out, bool includeTangents = false) const;
     bool coincident(const Surface &a, const Surface &b) const;
     void coincidentArcs(FaceId fa, FaceId fb, PairResult &out, bool partial = false) const;
@@ -399,6 +403,7 @@ private:
     double vertexTolerance_ = 0.0;  // la piu' grande tolleranza dei vertici dei due body (file importati)
     bool unify_ = true;
     bool recordHistory_ = false;
+    bool recordCoincidentCutOrigins_ = false;
     int threads_ = 0;
     bool refineToolFaceBounds_ = false;
     std::set<int> possibleToolFaces_;
@@ -2437,6 +2442,7 @@ void BooleanBuilder::collectCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
                 piece.tolerance = arc.tolerance;
                 piece.cut = true;
                 piece.partner = arc.face[1 - k];
+                piece.imprintSource = arc.imprintSource;
                 piece.partnerCrosses = locations[1-k]==PointLocation::Inside;
                 piece.coplanar = arc.coplanar;
                 if (range.lo == arc.range.lo && arc.loTolerance > 0.0) {
@@ -2467,7 +2473,19 @@ void BooleanBuilder::collectCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
                     if (sameEnds && (distance(existing.middle(), piece.middle()) <= 10.0 * tolerance_
                                      || projectPoint(*existing.curve, piece.middle(), existing.range).distance <= 10.0 * tolerance_)) {
                         duplicate = true;
-                        if (existing.coplanar && !piece.coplanar) { existing = piece; ends[i]={start,end}; }  // meglio un taglio trasversale
+                        const int commonSource = existing.imprintSource == piece.imprintSource ? existing.imprintSource : -1;
+                        if (recordCoincidentCutOrigins_ && existing.partner != piece.partner) {
+                            auto &partners = existing.coincidentPartners;
+                            const FaceId other = existing.coplanar && !piece.coplanar ? existing.partner : piece.partner;
+                            if (other.valid() && std::find(partners.begin(), partners.end(), other) == partners.end())
+                                partners.push_back(other);
+                        }
+                        if (existing.coplanar && !piece.coplanar) {
+                            piece.coincidentPartners = std::move(existing.coincidentPartners);
+                            existing = std::move(piece);  // meglio un taglio trasversale
+                            ends[i] = {start, end};
+                        }
+                        existing.imprintSource = commonSource;
                         break;
                     }
                 }
@@ -2857,6 +2875,7 @@ std::vector<Body> BooleanBuilder::split(std::vector<BodyHistory> *histories) {
 
 Body BooleanBuilder::partition(BodyHistory *history) {
     recordHistory_ = history != nullptr;
+    recordCoincidentCutOrigins_ = recordHistory_;
     if (!bodies_[0].isSheet()) throw std::domain_error("Dividi superficie: il bersaglio deve essere una lamina");
     auto pieces = sheetPieces();
     if (pieces.size() <= bodies_[0].faces().size())
@@ -2871,7 +2890,7 @@ Body BooleanBuilder::partition(BodyHistory *history) {
 }
 
 Body BooleanBuilder::imprint(const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove, int *removed,
-                            BodyHistory *history) {
+                            BodyHistory *history, std::vector<std::pair<EdgeId, int>> *edgeSources) {
     recordHistory_ = history != nullptr;
     for (const ImprintCurve &curve : curves) {
         cancellationPoint();
@@ -2882,6 +2901,7 @@ Body BooleanBuilder::imprint(const std::vector<ImprintCurve> &curves, const std:
         arc.face[0] = curve.face;
         arc.cut[0] = true;
         arc.tolerance = curve.tolerance;
+        arc.imprintSource = curve.source;
         // Estremo su un edge: il punto dell'edge fa da vertice (tollerante se la curva vi arriva solo vicino).
         const auto attach = [&](bool onEdge, const Vec3 &point, double t, Vec3 &target, double &tolerance) {
             if (!onEdge) return;
@@ -2936,10 +2956,12 @@ Body BooleanBuilder::imprint(const std::vector<ImprintCurve> &curves, const std:
     }
     if (removed) *removed = count;
     if (kept.empty()) throw std::domain_error("imprintCurves: non resta nessuna faccia");
-    return assemble(kept, bodies_[0].isSheet() || count > 0, history, 1);
+    return assemble(kept, bodies_[0].isSheet() || count > 0, history, 1, false, unify_ ? nullptr : edgeSources);
 }
 
-Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult, BodyHistory *history, int operandCount, bool declareCutEdges) {
+Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept, bool sheetResult,
+                              BodyHistory *history, int operandCount, bool declareCutEdges,
+                              std::vector<std::pair<EdgeId, int>> *edgeSources) {
     std::vector<Vec3> vertices;
     std::vector<double> vertexTolerances;
     auto vertexOf = [&](const Vec3 &p, double tolerance) {
@@ -2984,6 +3006,11 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
         BoundarySource source;
     };
     std::vector<AssemblyOrigin> assemblyOrigins;
+    struct ImprintUse {
+        std::size_t face, loop, fin;
+        int source;
+    };
+    std::vector<ImprintUse> imprintUses;
     std::vector<BoundaryUse> boundaryUses;
     std::vector<BoundaryOutput> boundaryOutputs;
     std::vector<Body::BuildEdge> edges;
@@ -3143,6 +3170,9 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                                                {subFace.body, EntityKind::Face, subFace.face.index, HistoryRelation::Generated}, true});
                     assemblyOrigins.push_back({faces.size(), built.loops.size(), loop.size(),
                                                {1 - subFace.body, EntityKind::Face, piece.partner.index, HistoryRelation::Generated}, true});
+                    for (const FaceId partner : piece.coincidentPartners)
+                        assemblyOrigins.push_back({faces.size(), built.loops.size(), loop.size(),
+                                                   {1 - subFace.body, EntityKind::Face, partner.index, HistoryRelation::Generated}, true});
                 }
                 if (piece.boundarySource.body >= 0) {
                     boundaryUses.push_back(
@@ -3155,6 +3185,8 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                                                     piece.boundarySource.edge.index, HistoryRelation::Modified},
                                                    true});
                 }
+                if (edgeSources)
+                    imprintUses.push_back({faces.size(), built.loops.size(), loop.size(), piece.imprintSource});
                 loop.push_back(fin);
             }
             if (!loop.empty()) built.loops.push_back(std::move(loop));
@@ -3320,6 +3352,16 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     const std::vector<CheckIssue> issues = checkBody(result, {true, pass_ == BooleanPass::PreserveCoincidentEnds});
     if (!issues.empty())
         throw std::domain_error("booleanOperation: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
+    if (edgeSources) {
+        std::map<int, int> mounted;
+        for (const auto &use : imprintUses) {
+            const int edge = faces.at(use.face).loops.at(use.loop).at(use.fin).edge;
+            auto [entry, inserted] = mounted.emplace(edge, use.source);
+            if (!inserted && entry->second != use.source) entry->second = -1;
+        }
+        for (const auto &[edge, source] : mounted)
+            if (source >= 0) edgeSources->emplace_back(EdgeId(edge), source);
+    }
     if (history) *history = std::move(declared);
     return result;
 }
@@ -3376,9 +3418,11 @@ Body partitionSheet(const Body &sheet, const Body &tool, const BooleanOptions &o
 }
 
 Body imprintCurves(const Body &body, const std::vector<ImprintCurve> &curves, const std::function<bool(FaceId, const Vec3 &)> &remove,
-                   const BooleanOptions &options, int *removed, BodyHistory *history) {
+                   const BooleanOptions &options, int *removed, BodyHistory *history,
+                   std::vector<std::pair<EdgeId, int>> *edgeSources) {
     if (history) *history = BodyHistory();
-    return BooleanBuilder(body, Body(), BooleanOperation::Intersect, options).imprint(curves, remove, removed, history);
+    if (edgeSources) edgeSources->clear();
+    return BooleanBuilder(body, Body(), BooleanOperation::Intersect, options).imprint(curves, remove, removed, history, edgeSources);
 }
 
 }

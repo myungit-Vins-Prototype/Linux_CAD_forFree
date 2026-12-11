@@ -202,7 +202,10 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                     c.pierce ? (c.pierce->error.isEmpty() ? QStringLiteral("punto fuori dalla superficie") : c.pierce->error) : QStringLiteral("riferimento mancante"));
                 return;
             }
-    for (int index : sketchesOf(body)) if (index >= 0 && index < sketches.size()) {
+    // Gli agganci diretti dei ponti verificano i propri riferimenti durante
+    // la risoluzione dei singoli estremi, come in anteprima.
+    for (int index : sketchesOf(body)) {
+        if (body.feature == BodyFeature::SpatialSketch || index < 0 || index >= sketches.size()) continue;
         const auto &sketch = sketches.at(index);
         QString error = sketch.referenceError;
         for (const auto &link : sketch.linkedReferences)

@@ -22,6 +22,32 @@ double bridgeFraction(Interval range, double parameter) {
     return (parameter - range.lo) / range.length();
 }
 
+std::optional<double> exactBridgeFraction(Interval range, double parameter) {
+    const double position = bridgeFraction(range, parameter);
+    const double decoded = bridgeParameter(range, position);
+    if (decoded == parameter) return position;
+    const double adjacent = std::nextafter(position, decoded < parameter ? 1. : 0.);
+    if (bridgeParameter(range, adjacent) == parameter) return adjacent;
+    return {};
+}
+
+std::optional<double> interiorBridgeFraction(Interval range, double parameter, Interval span) {
+    // Conserva una posizione interna anche se la somma tra indice
+    // e frazione ha già arrotondato il parametro a un nodo.
+    const double lo = std::nextafter(span.lo, span.hi);
+    const double hi = std::nextafter(span.hi, span.lo);
+    if (lo > hi) return {};
+    parameter = std::clamp(parameter, lo, hi);
+    if (parameter < range.lo || parameter > range.hi) return {};
+    double position = bridgeFraction(range, parameter);
+    const double decoded = bridgeParameter(range, position);
+    if (decoded <= span.lo) position = std::nextafter(position, 1.);
+    else if (decoded >= span.hi) position = std::nextafter(position, 0.);
+    const double mapped = bridgeParameter(range, position);
+    if (mapped > span.lo && mapped < span.hi) return position;
+    return {};
+}
+
 std::vector<double> bridgePolylineCuts(const PathSegment &piece, Interval range) {
     const auto *curve = dynamic_cast<const BSplineCurve<3> *>(piece.curve.get());
     return curve && curve->degree() == 1 && curve->poleCount() > 2 ? curve->breakpoints(range) : std::vector<double>{};
@@ -58,13 +84,27 @@ SpatialBridgeEnd nativeBridgeEnd(const SpatialBridgeEnd &end, const PathSegment 
     return local;
 }
 
-// A un nodo interno la valutazione predefinita è dal lato crescente.
-// Quando questo lato cambia, una derivata richiesta può non essere continua.
-bool bridgeSideMatters(const PathSegment &piece, double t, bool curvature) {
+const BSplineCurve<3> *bridgeSplineBasis(const PathSegment &piece) {
     const Curve<3> *basis = piece.curve.get();
     while (const auto *trimmed = dynamic_cast<const TrimmedCurve<3> *>(basis))
         basis = trimmed->basis().get();
-    const auto *curve = dynamic_cast<const BSplineCurve<3> *>(basis);
+    return dynamic_cast<const BSplineCurve<3> *>(basis);
+}
+
+std::optional<double> reversedSplineBridgeFraction(const PathSegment &piece, Interval range, double parameter) {
+    const Interval native{-range.hi, -range.lo};
+    const auto cuts = piece.curve->breakpoints(range);
+    const auto after = std::lower_bound(cuts.begin(), cuts.end(), parameter);
+    if (after == cuts.end()) return {};
+    if (*after == parameter) return exactBridgeFraction(native, -parameter);
+    if (after == cuts.begin()) return {};
+    return interiorBridgeFraction(native, -parameter, {-*after, -after[-1]});
+}
+
+// A un nodo interno la valutazione predefinita è dal lato crescente.
+// Quando questo lato cambia, una derivata richiesta può non essere continua.
+bool bridgeSideMatters(const PathSegment &piece, double t, bool curvature) {
+    const auto *curve = bridgeSplineBasis(piece);
     if (!curve) return false;
     const auto knots = std::equal_range(curve->knots().begin(), curve->knots().end(), t);
     return knots.first != knots.second && knots.second - knots.first > curve->degree() - (curvature ? 2 : 1);
@@ -74,6 +114,9 @@ bool bridgeSideMatters(const PathSegment &piece, double t, bool curvature) {
 
 SpatialBridgeSketchPath spatialBridgeSketchPath(const SketchObject &sketch) {
     SpatialBridgeSketchPath path;
+    path.splineNodeCounts.reserve(sketch.curves.size());
+    for (const auto &curve : sketch.curves)
+        path.splineNodeCounts.append(curve.tool == DrawingTool::Spline ? int(curve.controlPoints.size()) : 0);
     if (sketchPath(sketch, path.pieces, nullptr, &path.sources) && path.pieces.size() == 1) {
         const auto source = path.sources.front();
         splitBridgePolyline(path.pieces);
@@ -95,12 +138,59 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
     const bool nativeLeft = (oldParameter == oldPiece.range.hi) != oldSource.reversed;
     auto local = nativeBridgeEnd(end, oldPiece, oldSource);
     auto &entity = local.source.element;
-    const bool edited = points.remapBridgeEnd(local, nativeLeft);
+    SketchSplineBridgeKnot knot{oldSource.reversed ? -oldParameter : oldParameter, {}};
+    const bool edited = points.remapBridgeEnd(local, nativeLeft, &knot);
+    if (knot.destination.element >= 0) {
+        const double node = knot.destination.point;
+        const bool atNode = knot.fraction == 0.;
+        const ConstraintRef curve{knot.destination.kind, knot.destination.element, -1};
+        const auto fractionIn = [&](Interval range, bool reversed) {
+            if (atNode) return exactBridgeFraction(range, reversed ? -node : node);
+            const double parameter = node + knot.fraction;
+            return reversed
+                ? interiorBridgeFraction(range, -parameter, {-node - 1., -node})
+                : interiorBridgeFraction(range, parameter, {node, node + 1.});
+        };
+        for (std::size_t i = 0; i < after.sources.size(); ++i) {
+            const auto &source = after.sources[i];
+            if (source.entity != curve || source.part != 0) continue;
+            const auto &piece = after.pieces[i];
+            const double parameter = source.reversed ? -node : node;
+            const bool newLeft = (parameter == piece.range.hi) != source.reversed;
+            if (atNode && end.tangent && newLeft != nativeLeft) continue;
+            if (const auto fraction = fractionIn(piece.range, source.reversed)) {
+                end.piece = int(i);
+                end.position = *fraction;
+                end.reverse = end.reverse != (oldSource.reversed != source.reversed);
+                return;
+            }
+        }
+        if (atNode && !end.tangent) {
+            end.source.kind = 6;
+            end.source.element = knot.destination;
+            end.piece = 0;
+            end.position = 0.;
+            return;
+        }
+        if (!atNode || nativeLeft == (node == points.destinationSplineSpans)) {
+            if (const auto fraction = fractionIn({0., double(points.destinationSplineSpans)}, false)) {
+                local.source.element = curve;
+                local.position = *fraction;
+                local.reverse = local.reverse != oldSource.reversed;
+                end = local;
+                return;
+            }
+        }
+        end.source.element = {curve.kind, -1, -1};
+        return;
+    }
     if (!edited) {
         const auto &map = entity.kind == 0 ? segmentMap : curveMap;
         if (!map.isEmpty()) entity.element = map.value(entity.element, -1);
     }
-    bool useDirect = false;
+    const auto *oldSpline = edited ? nullptr : bridgeSplineBasis(oldPiece);
+    const bool preserveSplineParameter = oldSpline && oldSpline->degree() > 1;
+    bool useDirect = false, useNode = false;
     if (entity.element >= 0) {
         for (std::size_t i = 0; i < after.sources.size(); ++i) {
             const auto &source = after.sources[i];
@@ -116,20 +206,35 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
                 if (piece.range.lo > range.lo || piece.range.hi < range.hi) continue;
             } else if (source.part != local.piece) continue;
 
-            const double oriented = source.reversed ? 1. - local.position : local.position;
+            const bool reorientedSpline = preserveSplineParameter && oldSource.reversed != source.reversed
+                && range.lo == -oldPiece.range.hi && range.hi == -oldPiece.range.lo && bridgeSplineBasis(piece);
+            double oriented = source.reversed ? 1. - local.position : local.position;
+            if (reorientedSpline) {
+                // Il cambio di verso conserva il parametro del nodo e la
+                // campata, anche se il complemento della frazione li perde.
+                const auto fraction = reversedSplineBridgeFraction(oldPiece, oldPiece.range, oldParameter);
+                if (!fraction) {
+                    useDirect |= !oldSource.reversed;
+                    useNode |= oldSource.reversed;
+                    continue;
+                }
+                oriented = *fraction;
+            }
             const double t = bridgeParameter(range, oriented);
-            const bool localLeft = local.position == 1. || (local.position > 0. && nativeLeft);
+            const bool localLeft = reorientedSpline ? nativeLeft
+                : local.position == 1. || (local.position > 0. && nativeLeft);
             const bool newLeft = (t == piece.range.hi) != source.reversed;
             if (end.tangent && newLeft != localLeft && t > source.range.lo && t < source.range.hi &&
                 bridgeSideMatters(piece, t, end.curvature)) {
                 // Il riferimento diretto può ancora valutarne la campata.
-                useDirect |= localLeft == (local.position == 1.);
+                useDirect |= reorientedSpline ? !oldSource.reversed : localLeft == (local.position == 1.);
                 continue;
             }
             end.piece = int(i);
             if (edited || oldSource.reversed != source.reversed ||
                 oldPiece.range.lo != piece.range.lo || oldPiece.range.hi != piece.range.hi)
-                end.position = bridgeFraction(piece.range, t);
+                end.position = range.lo == piece.range.lo && range.hi == piece.range.hi
+                    ? oriented : bridgeFraction(piece.range, t);
             end.reverse = end.reverse != (oldSource.reversed != source.reversed);
             return;
         }
@@ -141,12 +246,35 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
             && bridgeSideMatters(oldPiece, oldParameter, end.curvature);
         useDirect = !differentSide;
     }
+    if (useDirect && preserveSplineParameter && oldSource.reversed) {
+        // Il complemento della frazione può cambiare lato del nodo.
+        // Parte dal parametro effettivamente valutato nel percorso invertito.
+        const auto position = reversedSplineBridgeFraction(oldPiece, oldSource.range, oldParameter);
+        useDirect = position.has_value();
+        useNode = !useDirect;
+        if (position) local.position = *position;
+    }
     if (useDirect) {
         local.reverse = end.reverse != oldSource.reversed;
         end = local;
-    } else {
-        end.source.element = {entity.kind, -1, -1}; // Tratto rimosso o lato non più rappresentabile.
+        return;
     }
+    if (useNode && !end.tangent && entity.kind == 1) {
+        // Solo una spline interpolante possiede un punto esplicito per
+        // ciascun nodo intero. I poli di una NURBS non hanno questa identità.
+        const int count = before.splineNodeCounts.value(oldSource.entity.element);
+        const double node = -oldParameter;
+        if (count >= 2 && count == after.splineNodeCounts.value(entity.element)
+                && oldPiece.range.lo == 1. - count && oldPiece.range.hi == 0.
+                && node >= 0. && node < count && node == std::trunc(node)) {
+            end.source.kind = 6;
+            end.source.element = {1, entity.element, int(node)};
+            end.piece = 0;
+            end.position = 0.;
+            return;
+        }
+    }
+    end.source.element = {entity.kind, -1, -1}; // Tratto rimosso o lato non più rappresentabile.
 }
 
 void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &before,
@@ -179,8 +307,26 @@ void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &bef
     }
     const int start = nodeMap.value(cell, -1);
     const int next = nodeMap.value((cell + 1) % oldCount, -1);
+    const int node = fraction == 0. ? start : fraction == 1. ? next : -1;
+    const auto retainPoint = [&] {
+        // La mappa dei nodi prova l'identità anche quando il parametro
+        // originario non è più disponibile come coordinata sulla curva.
+        if (end.tangent || node < 0 || node >= count) {
+            end.piece = missing;
+            return;
+        }
+        if (end.localCurve > 0) {
+            end.localNode = node;
+        } else {
+            end.source.kind = 10;
+            end.source.point.geometry = kSpatialCurveReference;
+            end.source.element = {-1, node, -1};
+        }
+        end.piece = 0;
+        end.position = 0.;
+    };
     if (start < 0 || start >= spans || next != (start + 1) % count) {
-        end.piece = missing;
+        retainPoint();
         return;
     }
     if (!after.spline) {
@@ -197,15 +343,19 @@ void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &bef
     if (before.spline && start == cell && spans == oldSpans) return;
     const Interval range{0., double(spans)};
     end.piece = 0;
-    end.position = bridgeFraction(range, start + fraction);
-    const double t = bridgeParameter(range, end.position);
-    // L'arrotondamento del rapporto non deve cambiare il lato del nodo.
-    if (fraction < 1. && t >= start + 1.)
-        end.position = std::nextafter(end.position, 0.);
-    else if (t < start)
-        end.position = std::nextafter(end.position, 1.);
-    const double mapped = bridgeParameter(range, end.position);
-    if (mapped < start || (fraction < 1. && mapped >= start + 1.))
+    const double parameter = start + fraction;
+    if (node >= 0) {
+        // Alla cucitura il nodo 0 conserva il parametro finale, così la
+        // continuità richiesta resta valutata sul lato della campata.
+        if (const auto position = exactBridgeFraction(range, parameter))
+            end.position = *position;
+        else
+            retainPoint();
+        return;
+    }
+    if (const auto position = interiorBridgeFraction(range, parameter, {double(start), start + 1.}))
+        end.position = *position;
+    else
         end.piece = missing;
 }
 
@@ -346,8 +496,16 @@ ForgeCurve buildSpatialBridge(const SpatialBridge &bridge, int owner, const QVec
             const double x = jet[0][axis], h = handleOffsets[i][axis], c = curvatureOffset[axis];
             const double straight = x + 2. * h;
             const double tip = x + h;
-            const bool falseAcceleration = end.curvature && c == 0. && straight - tip != tip - x;
-            if ((h != 0. && tip == x) || (c != 0. && straight + c == straight) || falseAcceleration)
+            const double firstStep = tip - x;
+            const double storedAcceleration = (straight + c - tip) - firstStep;
+            // Misurare i jet dei poli memorizzati rileva anche gli incrementi
+            // che sopravvivono all'arrotondamento con ampiezza quasi dimezzata.
+            const double roundoff = 8. * kMachineEpsilon;
+            const bool roundedTangent = std::abs(firstStep - h) > roundoff * std::abs(h);
+            const bool roundedAcceleration = end.curvature
+                && std::abs(storedAcceleration - c) > roundoff * std::max(std::abs(h), std::abs(c));
+            const bool falseAcceleration = end.curvature && c == 0. && storedAcceleration != 0.;
+            if (roundedTangent || roundedAcceleration || falseAcceleration || (c != 0. && straight + c == straight))
                 origin[axis] = a;
         }
     }

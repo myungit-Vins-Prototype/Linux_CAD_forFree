@@ -996,7 +996,10 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
 
 void CadViewport::mouseMoveEvent(QMouseEvent *event) {
     if (spatialBridgeDrag_ >= 0) {
-        dragSpatialBridgeHandle(event->position(), false);
+        if (event->buttons() & Qt::LeftButton)
+            dragSpatialBridgeHandle(event->position(), false);
+        else
+            dragSpatialBridgeHandle(spatialBridgeDragStart_, true);
         event->accept();
         return;
     }

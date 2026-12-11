@@ -701,33 +701,40 @@ Body projectedProfileCut(const Body &body, const Frame3 &frame, const std::vecto
     }
     for (const ProfileLoop &chain : chains) loops.push_back(&chain);
     std::vector<CurveSpan> spans;
-    for (const ProfileLoop *loop : loops)
-        for (const ProfileSegment &segment : loop->segments) spans.push_back({embedCurve(segment.curve, frame), segment.range});
+    std::vector<int> sources;
+    for (const ProfileLoop *loop : loops) {
+        for (const ProfileSegment &segment : loop->segments) {
+            spans.push_back({embedCurve(segment.curve, frame), segment.range});
+            sources.push_back(segment.source);
+        }
+    }
     const std::vector<std::vector<ProjectedPiece>> projected = projectCurves(body, spans, d, options);
     std::vector<ImprintCurve> curves;
     bool anyHit = false;
-    for (const std::vector<ProjectedPiece> &pieces : projected)
-            for (const ProjectedPiece &piece : pieces) {
-                anyHit = true;
-                if (piece.onEdge) {
-                    ++out.followedEdges;
-                    out.followedGap = std::max(out.followedGap, piece.edgeGap);
-                    continue;
-                }
-                if (piece.partialEdge)
-                    throw std::domain_error("un tratto del profilo segue un bordo esistente solo in parte: dividere il tratto dove lascia il bordo");
-                ImprintCurve imprint;
-                imprint.face = piece.face;
-                imprint.curve = piece.curve;
-                imprint.range = piece.range;
-                imprint.tolerance = piece.deviation > 1e-9 ? 1.5 * piece.deviation : 0.0;
-                imprint.loOnEdge = piece.loOnEdge;
-                imprint.hiOnEdge = piece.hiOnEdge;
-                imprint.loPoint = piece.loPoint;
-                imprint.hiPoint = piece.hiPoint;
-                curves.push_back(imprint);
-                out.deviation = std::max(out.deviation, piece.deviation);
+    for (std::size_t index = 0; index < projected.size(); ++index) {
+        for (const ProjectedPiece &piece : projected[index]) {
+            anyHit = true;
+            if (piece.onEdge) {
+                ++out.followedEdges;
+                out.followedGap = std::max(out.followedGap, piece.edgeGap);
+                continue;
             }
+            if (piece.partialEdge)
+                throw std::domain_error("un tratto del profilo segue un bordo esistente solo in parte: dividere il tratto dove lascia il bordo");
+            ImprintCurve imprint;
+            imprint.face = piece.face;
+            imprint.source = sources[index];
+            imprint.curve = piece.curve;
+            imprint.range = piece.range;
+            imprint.tolerance = piece.deviation > 1e-9 ? 1.5 * piece.deviation : 0.0;
+            imprint.loOnEdge = piece.loOnEdge;
+            imprint.hiOnEdge = piece.hiOnEdge;
+            imprint.loPoint = piece.loPoint;
+            imprint.hiPoint = piece.hiPoint;
+            curves.push_back(imprint);
+            out.deviation = std::max(out.deviation, piece.deviation);
+        }
+    }
     if (!anyHit) throw std::domain_error("la proiezione del profilo non incontra il corpo");
     out.cuts = int(curves.size());
 
@@ -764,7 +771,8 @@ Body projectedProfileCut(const Body &body, const Frame3 &frame, const std::vecto
     booleanOptions.unifySameDomain = mode != ProjectedCutMode::SplitOnly;
     if (curves.empty() && mode == ProjectedCutMode::SplitOnly) throw std::domain_error("la proiezione non divide nessuna faccia");
     BodyHistory emitted;
-    Body result=imprintCurves(body,curves,remove,booleanOptions,&out.removed,history?&emitted:nullptr);
+    Body result = imprintCurves(body, curves, remove, booleanOptions, &out.removed, history ? &emitted : nullptr,
+                                report && mode == ProjectedCutMode::SplitOnly ? &out.edgeSources : nullptr);
     if (mode != ProjectedCutMode::SplitOnly && out.removed == 0) throw std::domain_error("nessuna parte del corpo cade dentro il profilo proiettato");
     if (out.followedEdges > 0)
         out.notes.push_back(std::to_string(out.followedEdges) + " tratti del profilo seguono bordi esistenti (scarto massimo "

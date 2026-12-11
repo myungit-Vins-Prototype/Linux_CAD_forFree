@@ -19,6 +19,7 @@ struct SketchPointRemap;
 struct SpatialBridgeSketchPath {
     std::vector<Kernel::PathSegment> pieces;
     std::vector<SketchPathSource> sources;
+    QVector<int> splineNodeCounts;
 };
 
 SpatialBridgeSketchPath spatialBridgeSketchPath(const SketchObject &sketch);

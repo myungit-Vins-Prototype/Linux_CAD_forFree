@@ -1,6 +1,7 @@
 #include "cad_datum.h"
 #include "cad_sketch_apparent.h"
 #include "cad_sketch_refs.h"
+#include "cad_sketch_reference_usage.h"
 #include "cad_features.h"
 #include "cad_spatial_sketch.h"
 
@@ -50,6 +51,135 @@ bool topologyNameResolved(const EdgePoint &point, GeometryRefTopology topology,
         || resolution.method == TopologyResolutionMethod::Name) return true;
     setError(error, QStringLiteral("Il riferimento topologico «%1» non è più risolvibile in modo univoco.").arg(point.name));
     return false;
+}
+
+bool sketchReferenceResolved(const SketchObject &sketch, const ConstraintRef &ref,
+                             GeometryRefTopology topology, QString *error) {
+    if (topology != GeometryRefTopology::RequireName) return true;
+    if (!sketch.supportError.isEmpty()) {
+        setError(error, sketch.supportError);
+        return false;
+    }
+    const auto missing = std::any_of(sketch.linkedReferences.cbegin(), sketch.linkedReferences.cend(),
+                                     [](const auto &link) { return !link; });
+    if (missing) {
+        setError(error, QStringLiteral("Riferimento associativo mancante."));
+        return false;
+    }
+    const auto failed = std::any_of(sketch.linkedReferences.cbegin(), sketch.linkedReferences.cend(),
+                                    [](const auto &link) { return !link->error.isEmpty(); });
+    if (!failed) {
+        // Un errore del solver senza una sorgente identificata riguarda tutto lo schizzo.
+        if (!sketch.referenceError.isEmpty()) {
+            setError(error, sketch.referenceError);
+            return false;
+        }
+        return true;
+    }
+
+    const int segmentCount = sketch.segments.size();
+    const int entityCount = segmentCount + sketch.curves.size();
+    const auto entityIndex = [&](const ConstraintRef &entity) {
+        if (entity.kind == 0 && entity.element >= 0 && entity.element < segmentCount)
+            return entity.element;
+        if (entity.kind == 1 && entity.element >= 0 && entity.element < sketch.curves.size())
+            return segmentCount + entity.element;
+        return -1;
+    };
+    const int requested = entityIndex(ref);
+    const auto affectsReference = [&](int index) {
+        if (ref.kind != -1) return index == requested;
+        return index < segmentCount ? !sketch.isConstructionSegment(index)
+                                    : !sketch.curves.at(index - segmentCount).construction;
+    };
+
+    // Le entità della sorgente perduta restano disponibili per la riparazione.
+    // Una costruzione non entra nel percorso, ma può determinarne un tratto tramite un vincolo.
+    QVector<QString> errors(entityCount);
+    QVector<bool> fixed(entityCount, false);
+    QVector<int> pending;
+    for (const auto &link : sketch.linkedReferences) {
+        for (const auto &entity : link->entities) {
+            const int index = entityIndex(entity);
+            if (index < 0) continue;
+            if (link->error.isEmpty()) {
+                fixed[index] = true; // La posizione dipende dalla propria sorgente valida.
+            } else if (errors.at(index).isEmpty()) {
+                if (affectsReference(index)) {
+                    setError(error, link->error);
+                    return false;
+                }
+                errors[index] = link->error;
+                pending.append(index);
+            }
+        }
+    }
+    if (pending.isEmpty() || sketch.geometricConstraints.isEmpty()) return true;
+
+    QVector<QVector<int>> constraintEntities;
+    QVector<QVector<int>> entityConstraints(entityCount);
+    // Fissa deve confermare tutti i punti con cui il solver definisce
+    // segmenti, cerchi, archi ed ellissi con centro e semiassi.
+    const auto definingPoints = [&](int index) {
+        if (index < segmentCount) return 2;
+        const auto &curve = sketch.curves.at(index - segmentCount);
+        int count = 0;
+        if (curve.tool == DrawingTool::Circle) count = 2;
+        if (curve.tool == DrawingTool::Arc || curve.tool == DrawingTool::Ellipse) count = 3;
+        return curve.controlPoints.size() == count ? count : 0;
+    };
+    constexpr int mismatched = 0b1000;
+    QVector<int> pointFixes(entityCount);
+    for (const auto &constraint : sketch.geometricConstraints) {
+        const auto &ref = constraint.first;
+        if (constraint.type != ConstraintType::Fix || constraint.second.kind >= 0 || ref.point < -1) continue;
+        const int index = entityIndex(ref);
+        if (index < 0) continue;
+        const bool segment = index < segmentCount;
+        const int count = definingPoints(index);
+        if (!count || ref.point >= count || constraint.positions.size() != (ref.point == -1 ? count : 1)) continue;
+        const int first = std::max(0, ref.point);
+        const int end = ref.point == -1 ? count : first + 1;
+        for (int k = first; k < end; ++k) {
+            const QPointF actual = segment ? (k == 0 ? sketch.segments.at(index).first : sketch.segments.at(index).second)
+                                           : sketch.curves.at(ref.element).controlPoints.at(k);
+            const QPointF saved = constraint.positions.at(k - first);
+            pointFixes[index] |= actual.x() == saved.x() && actual.y() == saved.y() ? (1 << k) : mismatched;
+        }
+    }
+    for (int i = 0; i < entityCount; ++i) {
+        const int count = definingPoints(i);
+        if (count && pointFixes.at(i) == (1 << count) - 1) fixed[i] = true;
+    }
+
+    for (const auto &constraint : sketch.geometricConstraints) {
+        QVector<int> entities;
+        for (const auto &operand : sketchConstraintReferences(constraint)) {
+            const int index = entityIndex(operand);
+            if (index < 0 || (fixed.at(index) && errors.at(index).isEmpty()) || entities.contains(index)) continue;
+            entities.append(index);
+        }
+        if (entities.size() < 2) continue;
+        const int c = constraintEntities.size();
+        for (int index : entities) entityConstraints[index].append(c);
+        constraintEntities.append(std::move(entities));
+    }
+    for (int cursor = 0; cursor < pending.size(); ++cursor) {
+        const int index = pending.at(cursor);
+        for (int c : entityConstraints.at(index)) {
+            for (int neighbor : std::as_const(constraintEntities[c])) {
+                if (!errors.at(neighbor).isEmpty()) continue;
+                if (affectsReference(neighbor)) {
+                    setError(error, errors.at(index));
+                    return false;
+                }
+                errors[neighbor] = errors.at(index);
+                pending.append(neighbor);
+            }
+            constraintEntities[c].clear();
+        }
+    }
+    return true;
 }
 
 bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, ResolvedRef &r, QString *error,
@@ -275,6 +405,7 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
                 return false;
             }
             const SketchObject &sketch = sketches.at(sketchIndex);
+            if (!sketchReferenceResolved(sketch, ref.element, topology, error)) return false;
             if (sketch.datumPlane >= owner && owner >= 0) {
                 setError(error, QStringLiteral("lo schizzo \"%1\" sta su questo piano o su uno successivo").arg(sketch.name));
                 return false;
@@ -483,6 +614,7 @@ bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObje
             const int sketchIndex = sketchReferenceSourceIndex(ref, sketches, bodies);
             if (sketchIndex < 0) return setError(error, QStringLiteral("lo schizzo del riferimento non esiste piu'")), false;
             const SketchObject &sketch = sketches.at(sketchIndex);
+            if (!sketchReferenceResolved(sketch, ref.element, topology, error)) return false;
             if (sketch.datumPlane >= owner && owner >= 0)
                 return setError(error, QStringLiteral("lo schizzo \"%1\" sta su un piano successivo").arg(sketch.name)), false;
             if (ref.element.kind == -1) return sketchPath(sketch, segments, error);
