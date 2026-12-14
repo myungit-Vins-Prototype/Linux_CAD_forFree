@@ -14,7 +14,7 @@
 
 namespace ForgeCad::Gui {
 namespace {
-using Vertex = RhiViewportFrame::Vertex;
+using Vertex = ViewportFrame::Vertex;
 
 struct WeldPoint {
     qint64 x, y, z;
@@ -309,7 +309,41 @@ QVector<Vertex> displacedMesh(const QVector<Vertex> &base, const RenderTexture &
 }
 } // namespace
 
-void applyRenderDisplacement(RhiViewportFrame::Geometry &geometry, const RenderTexture &texture,
+std::vector<RenderFloorVertex> renderFloorMesh(const RenderTexture &texture, float radius) {
+    const auto image = decodeRenderColorTexture(texture.image).convertToFormat(QImage::Format_Grayscale8);
+    if (image.isNull() || radius <= 0.f) return {};
+    // Campionamento fitto nella zona del modello, celle più ampie verso l’orizzonte.
+    constexpr int half = 128, side = 2 * half + 1;
+    const auto coordinate = [](int i) {
+        const float t = float(i - half) / half;
+        const float t2 = t * t, t4 = t2 * t2;
+        return t * (2.f + (renderFloorSpan - 2.f) * t4 * t4);
+    };
+    std::vector<RenderFloorVertex> grid(side * side);
+    const auto at = [&](int x, int y) -> RenderFloorVertex & { return grid[size_t(y * side + x)]; };
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const float u = coordinate(x), v = coordinate(y);
+            const float h = heightAt(image, .5f + .5f * texture.repeat * u, .5f + .5f * texture.repeat * v);
+            at(x, y).position = {u, v, (2.f * h - 1.f) * texture.displacement / radius};
+        }
+    }
+    std::vector<RenderFloorVertex> mesh;
+    mesh.reserve(6 * (side - 1) * (side - 1));
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const auto dx = at(std::min(x + 1, side - 1), y).position - at(std::max(0, x - 1), y).position;
+            const auto dy = at(x, std::min(y + 1, side - 1)).position - at(x, std::max(0, y - 1)).position;
+            at(x, y).normal = QVector3D::normal(dx, dy);
+            if (!x || !y) continue;
+            const auto &a = at(x - 1, y - 1), &b = at(x, y - 1), &c = at(x, y), &d = at(x - 1, y);
+            mesh.insert(mesh.end(), {a, b, c, a, c, d});
+        }
+    }
+    return mesh;
+}
+
+void applyRenderDisplacement(ViewportFrame::Geometry &geometry, const RenderTexture &texture,
                              const QVector4D &projection, int extraTriangles) {
     geometry.key.heightMap = texture.image.constData();
     geometry.key.heightProjection = projection;

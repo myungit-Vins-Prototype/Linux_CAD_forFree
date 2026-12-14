@@ -1,3 +1,4 @@
+#include "cad_icons.h"
 #include "cad_path_trace_dialog.h"
 
 #include <QAction>
@@ -101,7 +102,7 @@ void showRenderFullscreen(QWidget *parent, const QImage &image) {
 void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAvailable, bool oidnMetalAvailable) {
     QDialog dialog(owner->window());
     dialog.setObjectName(QStringLiteral("pathTraceDialog"));
-    dialog.setWindowTitle(QStringLiteral("Render finale — path tracing"));
+    dialog.setWindowTitle(QStringLiteral("Render finale"));
 
     auto *layout = new QVBoxLayout(&dialog);
     auto *form = new QFormLayout;
@@ -109,6 +110,13 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     const PathTraceSettings defaults;
     QSettings preferences;
     preferences.beginGroup(QStringLiteral("interface/finalRender"));
+    auto *mode = new QComboBox(&dialog);
+    mode->setObjectName(QStringLiteral("pathTraceMode"));
+    mode->addItem(QStringLiteral("Path tracing · Illuminazione globale"), int(TraceMode::Path));
+    mode->addItem(QStringLiteral("Ray tracing · Luce diretta, riflessi e rifrazione"), int(TraceMode::Ray));
+    const auto storedMode = preferences.value(mode->objectName(), int(defaults.mode)).toInt();
+    mode->setCurrentIndex(qMax(0, mode->findData(storedMode)));
+    form->addRow(QStringLiteral("Metodo"), mode);
     const auto spin = [&](const QString &label, const char *name, int min, int max, int value) {
         auto *box = new QSpinBox(&dialog);
         box->setObjectName(QString::fromLatin1(name));
@@ -122,6 +130,17 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     auto *height = spin(QStringLiteral("Altezza (px)"), "pathTraceHeight", 64, 4096, defaults.resolution.height());
     auto *samples = spin(QStringLiteral("Campioni per pixel"), "pathTraceSamples", 1, 4096, defaults.samples);
     auto *bounces = spin(QStringLiteral("Rimbalzi luce"), "pathTraceBounces", 1, 16, defaults.bounces);
+    auto *caustics = spin(QStringLiteral("Caustiche"), "pathTraceCaustics", 0,
+                          PathTraceSettings::maxCaustics, defaults.caustics);
+    caustics->setSpecialValueText(QStringLiteral("Disattivate"));
+    caustics->setSuffix(QStringLiteral(" %"));
+    caustics->setToolTip(QStringLiteral("Luce concentrata dal vetro e dalle superfici lucide sui corpi e sul pavimento. "
+                                        "100% usa la potenza delle lampade. La mappa viene calcolata sulla CPU."));
+    auto *abbe = spin(QStringLiteral("Dispersione · Numero di Abbe"), "pathTraceAbbe", 0,
+                      PathTraceSettings::maxAbbe, defaults.abbe);
+    abbe->setSpecialValueText(QStringLiteral("Disattivata"));
+    abbe->setToolTip(QStringLiteral("Nei solidi trasparenti un valore basso separa di più i colori. "
+                                   "Per proiettare lo spettro sul pavimento attiva anche le caustiche."));
     auto *device = new QComboBox(&dialog);
     device->setObjectName(QStringLiteral("pathTraceHybrid"));
     device->addItem(QStringLiteral("GPU (bgfx)"), false);
@@ -195,14 +214,15 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
 
     const QSize desktop = owner->screen()->availableGeometry().size();
     const QSize imageLimit(qMin(960, qRound(desktop.width() * .8)), qMin(600, qRound(desktop.height() * .55)));
-    image->setMinimumSize(qMin(540, imageLimit.width()), qMin(300, imageLimit.height()));
+    image->setMinimumSize(qMin(540, imageLimit.width()), qMin(qBound(120, desktop.height() - 500, 300), imageLimit.height()));
     QImage latest;
     bool finalImage = false;
     PathTraceSettings settings;
     QTimer timer;
     timer.setSingleShot(true);
     const auto setRunning = [&](bool running) {
-        for (auto *box : {width, height, samples, bounces}) box->setEnabled(!running);
+        for (auto *box : {width, height, samples, bounces, caustics, abbe}) box->setEnabled(!running);
+        mode->setEnabled(!running);
         denoise->setEnabled(!running);
         device->setEnabled(!running);
         tiling->setEnabled(!running);
@@ -255,7 +275,8 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     QObject::connect(start, &QPushButton::clicked, &dialog, [&] {
         settings = {{width->value(), height->value()}, samples->value(), bounces->value(),
                     PathTraceDenoiser(denoise->currentData().toInt()),
-                    tiling->currentData().toBool() ? tileRows->value() : 0, device->currentData().toBool()};
+                    tiling->currentData().toBool() ? tileRows->value() : 0, device->currentData().toBool(),
+                    TraceMode(mode->currentData().toInt()), caustics->value(), abbe->value()};
         latest = {};
         finalImage = false;
         image->setText(QStringLiteral("Calcolo in corso…"));
@@ -275,8 +296,9 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
     bool filterChanged = false;
     QObject::connect(denoise, &QComboBox::activated, &dialog, [&] { filterChanged = true; });
     QObject::connect(&dialog, &QDialog::finished, &dialog, [&] {
-        for (auto *box : {width, height, samples, bounces, tileRows})
+        for (auto *box : {width, height, samples, bounces, caustics, abbe, tileRows})
             preferences.setValue(box->objectName(), box->value());
+        preferences.setValue(mode->objectName(), mode->currentData());
         preferences.setValue(tiling->objectName(), tiling->currentData());
         preferences.setValue(device->objectName(), device->currentData());
         if (storedFilter >= 0 || filterChanged) preferences.setValue(denoise->objectName(), denoise->currentData());
@@ -299,7 +321,8 @@ void showPathTraceDialog(QWidget *owner, const PathTraceStep &step, bool oidnAva
 } // namespace
 
 void installPathTraceAction(QMenu *menu, QWidget *owner, PathTraceStep step, bool oidnAvailable, bool oidnMetalAvailable) {
-    auto *action = menu->addAction(QStringLiteral("Render finale (path tracing)…"));
+    auto *action = menu->addAction(QStringLiteral("Render finale (ray tracing e path tracing)…"));
+    action->setIcon(ForgeCad::commandIcon("renderFinal"));
     action->setObjectName(QStringLiteral("bgfxPathTraceAction"));
     action->setEnabled(bool(step));
     if (step)

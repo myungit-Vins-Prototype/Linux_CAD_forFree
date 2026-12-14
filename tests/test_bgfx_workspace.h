@@ -152,6 +152,69 @@ static void bgfxWorkspaceReview(const QString &backend) {
         work.segments = {{{5, 5}, {20, 5}}, {{20, 5}, {20, 24}}, {{20, 24}, {5, 24}}, {{5, 24}, {5, 5}}};
         view.sketches_ = {work};
         view.selectSketch(0);
+#ifdef FORGECAD_TEST_BGFX
+        if (auto *surface = dynamic_cast<Gui::BgfxViewport *>(view.bgfxSurface_)) {
+            require(waitFor([&] {
+                return surface->presentedSketch() && surface->presentedSketch()->logicalSize == view.size();
+            }), "prima scena dello schizzo");
+            const auto saved = view.camera_;
+            view.camera_.zoom_ = 46.f;
+            view.camera_.panX_ = -12.5f;
+            view.camera_.panY_ = -14.5f;
+            require(!view.grabFramebuffer().isNull(), "fotogramma iniziale dello schizzo");
+            const auto aligned = [&](const QImage &image, QPointF middle) {
+                const auto hasColor = [&](QPointF logical, QColor target) {
+                    const auto pixel = (logical * image.devicePixelRatio()).toPoint();
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        auto sample = pixel + QPoint(0, dy);
+                        if (!image.valid(sample)) continue;
+                        const auto c = image.pixelColor(sample);
+                        if (qAbs(c.red()-target.red()) < 15 && qAbs(c.green()-target.green()) < 15 &&
+                            qAbs(c.blue()-target.blue()) < 15) return true;
+                    }
+                    qWarning() << "Pan: pixel assente" << target << pixel << image.size() << image.devicePixelRatio()
+                               << view.size() << surface->presentedSketch()->logicalSize;
+                    return false;
+                };
+                return hasColor(middle, QColor(64,255,89)) && hasColor(middle + QPointF(20,0), QColor(51,214,255));
+            };
+            const auto middle = [&] { return view.projectWorldPoint(view.mapActiveSketchPoint({12.5, 5})); };
+            const auto previous = middle();
+            view.panning_ = true;
+            view.camera_.panY_ += 5.f;
+            view.update();
+            require(aligned(view.grab().toImage(), previous), "nessuna annotazione anticipa la scena");
+            require(waitFor([&] {
+                return surface->presentedSketch() && surface->presentedSketch()->direct
+                    && surface->presentedSketch()->logicalSize == view.size();
+            }), "pan piano disegnato senza lettura GPU");
+            require(aligned(view.grab().toImage(), middle()), "punto medio e segmento allineati durante il pan");
+            QElapsedTimer timer;
+            timer.start();
+            constexpr int steps = 12;
+            for (int step = 0; step < steps; ++step) {
+                const auto serial = view.renderedFrameSerial();
+                view.camera_.panY_ += step % 2 ? -1.f : 1.f;
+                view.update();
+                while (view.renderedFrameSerial() == serial && timer.elapsed() < 5000)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                require(view.renderedFrameSerial() > serial && surface->presentedSketch()
+                        && surface->presentedSketch()->direct, "pan continuo senza lettura GPU");
+                require(aligned(view.grab().toImage(), middle()), "punto medio e segmento durante il pan continuo");
+            }
+            std::cout << "Pan diretto, " << steps << " posizioni con acquisizione Qt in "
+                      << timer.elapsed() << " ms" << std::endl;
+            view.panning_ = false;
+            view.update();
+            require(waitFor([&] {
+                return surface->presentedSketch() && !surface->presentedSketch()->direct
+                    && surface->presentedSketch()->logicalSize == view.size();
+            }), "ritorno alla scena GPU");
+            require(aligned(view.grab().toImage(), middle()), "punto medio e segmento allineati al rilascio");
+            view.camera_ = saved;
+            view.update();
+        }
+#endif
         FloatingPanel *constraints = nullptr;
         for (auto *dialog : view.findChildren<QDialog *>()) {
             if (auto *panel = dynamic_cast<FloatingPanel *>(dialog)) constraints = panel;
@@ -225,22 +288,60 @@ static void bgfxWorkspaceReview(const QString &backend) {
 
     const QString path = models.filePath(QStringLiteral("Provino.prt"));
     require(first->saveDocumentPath(path), "salvataggio del provino per l'anteprima file");
-    QString fileDevice;
-    QDialog picker(&host);
-    auto *layout = new QVBoxLayout(&picker);
-    auto *file = new DocumentFilePreview(&picker);
-    layout->addWidget(file);
-    auto *fileView = file->findChild<CadViewport *>();
-    require(fileView, "viewport di anteprima file disponibile");
-    fileView->setRendererCallback([&](const QString &name) { fileDevice = name; });
-    picker.show();
-    file->setPath(path);
-    require(waitFor([&] {
-        return fileDevice.startsWith(QStringLiteral("QRhi ") + backend + QStringLiteral(" |"))
-            && fileView->renderedFrameSerial() > 0 && !fileView->sceneGeometryPoints().isEmpty();
-    }), "anteprima file sul proprio dispositivo QRhi");
-    picker.hide();
+    activate(first);
+    auto *mainSurface = host.windowHandle();
+    struct SurfaceMonitor final : QObject {
+        bool interrupted = false;
+        bool eventFilter(QObject *, QEvent *event) override {
+            if (event->type() == QEvent::Hide || (event->type() == QEvent::PlatformSurface
+                && static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType()
+                    == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed))
+                interrupted = true;
+            return false;
+        }
+    } monitor;
+    host.installEventFilter(&monitor);
+
+    QString pickerError;
+    bool pickerVisible = false;
+    QTimer pollPicker;
+    QObject::connect(&pollPicker, &QTimer::timeout, &host, [&] {
+        auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        if (!picker || !picker->isVisible()) return;
+        pollPicker.stop();
+        pickerVisible = true;
+        const auto closePicker = qScopeGuard([&] { picker->reject(); });
+        try {
+            require(picker->windowHandle()->transientParent() == mainSurface,
+                    "Apri modale associato alla finestra principale");
+            auto *fileView = picker->findChild<CadViewport *>(QStringLiteral("documentPreviewViewport"));
+            require(fileView, "viewport di anteprima file disponibile");
+            bool geometryPresented = false;
+            QObject frameObserver;
+            QObject::connect(fileView, &CadViewport::frameSwapped, &frameObserver, [&] {
+                geometryPresented = !fileView->sceneGeometryPoints().isEmpty();
+            });
+            picker->currentChanged(path);
+            require(waitFor([&] { return geometryPresented && fileView->isValid(); })
+                        && fileView->bgfxSurface_ && !fileView->glSurface_,
+                    "geometria dell'anteprima presentata con lo stesso backend delle schede");
+            const auto image = fileView->grabFramebuffer();
+            require(!image.isNull(), "fotogramma bgfx dell'anteprima Apri");
+        } catch (const std::exception &failure) {
+            pickerError = QString::fromUtf8(failure.what());
+        }
+    });
+    QTimer::singleShot(10000, &pollPicker, [] {
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget())) modal->reject();
+    });
+    pollPicker.start(15);
+    first->openDocument();
+    pollPicker.stop();
+    require(pickerVisible, "dialogo Apri mostrato dal comando");
+    if (!pickerError.isEmpty()) throw std::runtime_error(pickerError.toStdString());
+    require(host.isVisible() && host.windowHandle() == mainSurface && !monitor.interrupted,
+            "Apri lascia intatta la superficie della finestra principale");
     activate(first);
     activate(second);
-    std::cout << fileDevice.toStdString() << " anteprima file e ritorno alle schede OK" << std::endl;
+    std::cout << firstDevice.toStdString() << " anteprima file e ritorno alle schede OK" << std::endl;
 }

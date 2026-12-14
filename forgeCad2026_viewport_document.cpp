@@ -1,3 +1,5 @@
+#include "cad_assembly_instance.h"
+#include "cad_assembly_workspace.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_geometry_refs.h"
 #include "cad_history_chain.h"
@@ -96,13 +98,19 @@ void CadViewport::loadDocument(DocumentState state,
                       const std::function<void(int, int, const QString &)> &progress ) {
     ForgeCad::pruneUnusedSketchReferences(state);
     ScopedWork work(workCallback_, QStringLiteral("Caricamento e rigenerazione del documento..."));
+    // Ripristino dello stesso assieme: il primo aggancio ricontrolla comunque
+    // identità, file annidati e contenuto binario prima di usare la mappa.
+    auto source=state.assemblyDocument && state.version.documentId==documentVersion_.documentId
+        ? flexibleSource_ : nullptr;
     resetDocumentForLoad();
+    flexibleSource_=std::move(source);
     calculationAccuracy_ = state.calculationAccuracy;
     renderAssets_ = std::move(state.renderAssets);
     deferredSketches_.clear();
     if(!state.pendingSketchChanges.isEmpty())for(auto &body:state.extrusions)body.cachedGeometry=false;
     activeSketch_ = -1;
     selection_ = {};
+    assemblyDocument_ = state.assemblyDocument;
     adoptDocumentIdentity(state.version, state.baseCheckinId);
     if (state.orientationSet) camera_.orientation_ = state.orientation;
     lengthUnit_ = state.lengthUnitSet ? state.lengthUnit : LengthUnit::Millimeter;
@@ -126,6 +134,7 @@ void CadViewport::loadDocument(DocumentState state,
     insertionSourceSize_ = -1;
     extrusions_ = std::move(state.extrusions);
     modelBodies_ = std::move(state.modelBodies);
+    if (!geometryOnly_ && assemblyDocument_ && !flexibleSource_) ForgeCad::primeFlexibleSource(*this);
     std::vector<CurveObject *> curveJobs;
     for (SketchObject &sketch : sketches_) {
         CurveObject *curves = sketch.curves.data();  // detach dei QVector prima dei worker
@@ -139,6 +148,7 @@ void CadViewport::loadDocument(DocumentState state,
     regenerateAll(progress);
     if (progress && extrusions_.isEmpty()) progress(1, 1, QStringLiteral("Preparazione della scena..."));
     restoreDocument(documentState());
+    if (geometryOnly_) return;
     fitAll();
     if (renderMaterialsActive()) initializeRenderLighting();
     releaseReplacedDocumentMemory();
@@ -150,6 +160,7 @@ void CadViewport::loadPreviewDocument(DocumentState state) {
     renderAssets_ = std::move(state.renderAssets);
     activeSketch_ = -1;
     selection_ = {};
+    assemblyDocument_ = state.assemblyDocument;
     adoptDocumentIdentity(state.version, state.baseCheckinId);
     if (state.orientationSet) camera_.orientation_ = state.orientation;
     lengthUnit_ = state.lengthUnitSet ? state.lengthUnit : LengthUnit::Millimeter;
@@ -246,6 +257,7 @@ void CadViewport::ensureBodyDisplay(int index) const {
 }
 
 void CadViewport::ensureVisibleBodyDisplays() const {
+    if (geometryOnly_) return;
     QVector<int> requested;
     for (int index=0;index<extrusions_.size();++index)
         if (isBodyDrawn(index)) requested.append(index);
@@ -255,13 +267,15 @@ void CadViewport::ensureVisibleBodyDisplays() const {
 void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
     auto *self=const_cast<CadViewport *>(this);
     // Un paint durante il worker usa la scena precedente senza avviare altro lavoro.
-    if (self->responsiveWork_) return;
+    if (self->responsiveWork_ || geometryOnly_) return;
     QSet<int> requested;
     const auto collect = [&](auto &&visit, int index) -> void {
         if (index<0 || index>=extrusions_.size() || requested.contains(index)) return;
         const auto &body=extrusions_.at(index);
         if (body.display.quality==tessellationQuality_ || (!body.forgeBody && !body.curve)) return;
         requested.insert(index);
+        const int parent = ForgeCad::instanceSource(body,index,extrusions_);
+        if (parent >= 0) visit(visit,parent);
         // Le ripetizioni possono usare la mesh della base anche quando e' nascosta.
         if (body.feature==BodyFeature::Pattern && body.firstBody>=0 && body.firstBody<index)
             visit(visit,body.firstBody);
@@ -274,6 +288,9 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
         int index;
         ExtrusionObject source;
         BodyDisplay display;
+        bool instance=false;
+        int translatedFrom=-1;
+        QVector3D offset{};
     };
     std::vector<MeshWork> pending;
     pending.reserve(ordered.size());
@@ -284,6 +301,7 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
         pending.push_back({index,extrusions_.at(index),{}});
         // Non trattenere una seconda copia delle vecchie mesh fino alla fine del gruppo.
         pending.back().source.display={};
+        pending.back().instance=ForgeCad::instanceSource(pending.back().source,index,extrusions_)>=0;
     }
     const int quality=tessellationQuality_;
     const auto cancellation=ForgeCad::Kernel::currentCancellation;
@@ -297,13 +315,46 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
     QElapsedTimer timer;timer.start();
     for (std::size_t offset=0;offset<pending.size();offset+=wave) {
         const auto count=std::min(wave,pending.size()-offset);
+        // Nello stesso lotto, una copia FBR4 con il medesimo payload Qt e
+        // una sola traslazione ha la stessa triangolazione della prima.
+        QHash<const char *,int> prototypes;
+        std::vector<std::size_t> copies;
+        if (assemblyDocument_ && count>1) for (std::size_t k=offset;k<offset+count;++k) {
+            auto &item=pending[k];
+            const auto &body=item.source;
+            if (body.feature!=BodyFeature::Transform || !body.forgeBody || body.suppressed ||
+                body.move.mate.kind!=MateKind::None || body.move.angle!=0 ||
+                body.firstBody<0 || body.firstBody>=item.index) continue;
+            const auto &base=extrusions_.at(body.firstBody);
+            if (base.feature!=BodyFeature::Imported || base.suppressed || !base.forgeBody ||
+                !base.importData.startsWith("FBR4")) continue;
+            const auto key=base.importData.constData();
+            const int first=prototypes.value(key,-1);
+            if (first<0) { prototypes.insert(key,int(k)); continue; }
+            const auto &ref=pending[first].source;
+            if (extrusions_.at(ref.firstBody).importData.size()!=base.importData.size()) continue;
+            item.translatedFrom=first;
+            for (int j=0;j<3;++j) item.offset[j]=float(body.move.translation[j]-ref.move.translation[j]);
+            copies.push_back(k);
+        }
         // Con pochi corpi resta disponibile il parallelismo interno sulle facce.
         const unsigned threads=count>=cores ? cores : 1u;
         self->runWhileResponsive([&] {
             ForgeCad::Kernel::CancellationScope scope(cancellation);
             ForgeCad::Kernel::parallelFor(count,threads,[&](std::size_t k) {
                 auto &item=pending[offset+k];
-                ForgeCad::tessellateGeometry(item.source,quality,item.display);
+                if (item.translatedFrom<0 && !item.instance)
+                    ForgeCad::tessellateGeometry(item.source,quality,item.display);
+            });
+            if (!copies.empty()) ForgeCad::Kernel::parallelFor(copies.size(),cores,[&](std::size_t k) {
+                auto &item=pending[copies[k]];
+                auto &display=item.display;
+                display=pending[item.translatedFrom].display;
+                for (auto &point:display.vertices) point+=item.offset;
+                for (auto &edge:display.edges) for (auto &point:edge) point+=item.offset;
+                for (auto &point:display.faceLabelPoints) point+=item.offset;
+                for (auto &curve:display.constructionCurves) for (auto &point:curve) point+=item.offset;
+                display.rayIndex=std::make_shared<ForgeCad::Kernel::RayFaceIndex>(*item.source.forgeBody);
             });
         });
         if (self->tessellationQuality_!=quality) return;
@@ -318,6 +369,13 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
             const auto &current=self->extrusions_.at(item.index);
             if (current.featureId!=item.source.featureId || current.forgeBody!=item.source.forgeBody
                 || current.curve!=item.source.curve || current.curves!=item.source.curves) continue;
+            if (item.instance) {
+                if (ForgeCad::reuseInstanceMesh(item.source,item.index,self->sketches_,self->extrusions_,quality)) {
+                    self->extrusions_[item.index].display=std::move(item.source.display);
+                    continue;
+                }
+                ForgeCad::tessellateGeometry(item.source,quality,item.display);
+            }
             self->extrusions_[item.index].display=std::move(item.display);
             ForgeCad::configurePatternInstances(self->extrusions_[item.index],item.index,self->sketches_,self->extrusions_);
         }
@@ -2019,6 +2077,7 @@ QString CadViewport::renameObject(SceneObjectKind kind, int index, const QString
 
 DocumentState CadViewport::documentState(bool normalizeVisibility ) const {
     DocumentState state(documentVersion_, documentBaseCheckinId_);
+    state.assemblyDocument = assemblyDocument_;
     state.sketches = sketches_;
     state.extrusions = extrusions_;
     state.modelBodies = modelBodies_;
@@ -2026,9 +2085,19 @@ DocumentState CadViewport::documentState(bool normalizeVisibility ) const {
     state.undoStoryPosition = storyPosition_;
     // La visibilita' del documento conserva la preferenza del corpo;
     // il filtro dei corpi consumati riguarda soltanto la scena corrente.
-    if (normalizeVisibility) for (ExtrusionObject &feature : state.extrusions)
-        for (const ModelBody &body : state.modelBodies)
-            if (feature.modelBodyId == body.id) feature.visible = feature.featureId == body.tipFeatureId && body.visible;
+    if (normalizeVisibility) {
+        // Snapshot e undo condividono la storia finché la visibilità è già normalizzata.
+        QHash<quint64,const ModelBody *> byId;
+        byId.reserve(modelBodies_.size());
+        for (const auto &body:modelBodies_) byId.insert(body.id,&body);
+        for (int i=0;i<extrusions_.size();++i) {
+            const auto &feature=extrusions_.at(i);
+            if (const auto *body=byId.value(feature.modelBodyId)) {
+                const bool visible=feature.featureId==body->tipFeatureId && body->visible;
+                if (visible!=feature.visible) state.extrusions[i].visible=visible;
+            }
+        }
+    }
     state.orientation = camera_.orientation_;
     state.orientationSet = true;
     state.lengthUnit = lengthUnit_;
@@ -2053,6 +2122,7 @@ void CadViewport::recordUndo() {
 }
 
 void CadViewport::documentChanged(bool showHistoryBuildFailure) {
+    assemblyBatch_.reset(); // Un altro comando invalida la copia in lavorazione.
     if (preview_.key.isEmpty()) clearBuildFeedback();
     else clearPreview();
     sketchReferenceCacheValid_ = false;
@@ -2193,7 +2263,7 @@ void CadViewport::documentChanged(bool showHistoryBuildFailure) {
             break;
         }
     }
-    warmPickCaches();
+    if (!geometryOnly_) warmPickCaches();
     if (documentChangedCallback_) documentChangedCallback_();
     update();
 }
@@ -2203,7 +2273,10 @@ void CadViewport::regenerateDependents(int sketchIndex) {
     regenerateFrom(0, QVector<bool>(extrusions_.size(), false), {sketchIndex});
 }
 
-void CadViewport::refreshHistorySketchReferences(int index) {
+// Calcolo condiviso fra la storia interattiva e le copie private dei worker.
+static QString solveHistoryReferences(int index,QVector<SketchObject> &sketches_,
+                                      const QVector<ExtrusionObject> &extrusions_,
+                                      int tessellationQuality_,bool &remap) {
     SketchObject work = sketches_.at(index);
     bool touched = std::any_of(work.linkedReferences.cbegin(), work.linkedReferences.cend(),
                                [](const auto &link) { return bool(link); });
@@ -2212,7 +2285,13 @@ void CadViewport::refreshHistorySketchReferences(int index) {
         if (constraint.type != ConstraintType::Pierce || !constraint.pierce) continue;
         touched = true;
         GeometryRef ref = constraint.pierce->surface;
-        const int owner = pierceSourceIndex(ref);
+        int owner=ref.index;
+        if (ref.featureId) {
+            owner=-1;
+            for (int i=0;i<extrusions_.size();++i)
+                if (extrusions_.at(i).featureId==ref.featureId) { owner=i; break; }
+        }
+        if (owner>=extrusions_.size()) owner=-1;
         if (owner < 0 || (ref.kind == 9 ? !extrusions_.at(owner).curve : !extrusions_.at(owner).forgeBody)) {
             auto data = std::make_shared<SketchPierceData>(*constraint.pierce);
             data->segments.clear();
@@ -2225,10 +2304,9 @@ void CadViewport::refreshHistorySketchReferences(int index) {
         if (ref.kind == 9) ForgeCad::refreshCurvePierce(work, constraint, ref, sketches_, extrusions_);
         else ForgeCad::refreshSurfacePierce(work, constraint, *extrusions_.at(owner).forgeBody, ref, extrusions_.at(owner).name);
     }
-    if (!touched) return;
+    if (!touched) return {};
     const auto solved = ForgeCad::solveSketch(work);
     if (!solved.ok) {
-        showStatus(solved.error);
         if (!work.linkedReferences.isEmpty() && work.referenceError.isEmpty()) work.referenceError = solved.error;
     }
     // Il solver puo' sostituire curve o spostarne i controlli esatti.
@@ -2237,11 +2315,19 @@ void CadViewport::refreshHistorySketchReferences(int index) {
     sketches_[index] = std::move(work);
     // Al caricamento la cache delle proiezioni procedurali viene ricreata qui.
     // Un percorso prima della ricostruzione può contenere solo una parte del profilo.
-    if (solved.ok && sketches_.at(index).referenceError.isEmpty()
+    remap=solved.ok && sketches_.at(index).referenceError.isEmpty()
         && std::none_of(before.curves.cbegin(), before.curves.cend(), [](const CurveObject &curve) {
             return !curve.construction && curve.tool == DrawingTool::Converted && curve.degree == 0 && !curve.referenceCurve;
-        }))
-        remapSketchReferences(index, {}, {}, {}, &before);
+        });
+    return solved.ok ? QString{} : solved.error;
+}
+
+void CadViewport::refreshHistorySketchReferences(int index) {
+    const auto before=sketches_.at(index);
+    bool remap=false;
+    const auto error=solveHistoryReferences(index,sketches_,extrusions_,tessellationQuality_,remap);
+    if (!error.isEmpty()) showStatus(error);
+    if (remap) remapSketchReferences(index, {}, {}, {}, &before);
     analysisDirty_ = true;
 }
 
@@ -2370,7 +2456,7 @@ void CadViewport::rebuildParallel(const QVector<int> &indices,
             auto result=extrusions_.at(index);
             const auto sketches=sketches_;
             const auto bodies=extrusions_;
-            const bool eager=qEnvironmentVariableIntValue("FORGECAD_EAGER_MESH")==1;
+            const bool eager=!geometryOnly_ && qEnvironmentVariableIntValue("FORGECAD_EAGER_MESH")==1;
             runWhileResponsive([&] { ForgeCad::buildBody(result,index,sketches,bodies,tessellationQuality_,eager); });
             result.historyRebuildPending = false;
             extrusions_[index]=std::move(result);
@@ -2421,7 +2507,8 @@ void CadViewport::rebuildParallel(const QVector<int> &indices,
                     // Nei gruppi grandi la mesh gia' richiesta usa lo stesso
                     // worker della geometria: nessuna barriera globale B-rep/mesh.
                     // Le ripetizioni aspettano la coda che prepara anche le basi.
-                    const bool display=eager || (count>=cores && requested.at(index));
+                    const bool display=!geometryOnly_ && (eager || (count>=cores && requested.at(index) &&
+                        ForgeCad::instanceSource(bodies[index],index,all)<0));
                     ForgeCad::buildBody(bodies[index], index, sketches, all, quality, display);
                 });
             });
@@ -2434,7 +2521,9 @@ void CadViewport::rebuildParallel(const QVector<int> &indices,
     }
 }
 
-void CadViewport::followDatum(int index, int sketchIndex) {
+static SketchFrame alignedDatumFrame(const SketchFrame &datum,const SketchFrame *previous);
+static void followSupport(int index,int sketchIndex,QVector<SketchObject> &sketches_,
+                          const QVector<ExtrusionObject> &extrusions_) {
     if (index < 0 || index >= extrusions_.size()) return;
     auto &sketch = sketches_[sketchIndex];
     if (sketch.plane != kFacePlane) return;
@@ -2456,10 +2545,18 @@ void CadViewport::followDatum(int index, int sketchIndex) {
         error = QStringLiteral("Faccia F%1 di %2 [ID %3]: %4").arg(sketch.support->point.subshape)
             .arg(sketch.faceSource).arg(sketch.support->featureId).arg(error);
     sketch.supportError = error;
-    if (error.isEmpty()) sketch.frame = datumSketchFrame(plane, &sketch.frame);
+    if (error.isEmpty()) sketch.frame = alignedDatumFrame(plane, &sketch.frame);
+}
+
+void CadViewport::followDatum(int index,int sketchIndex) {
+    followSupport(index,sketchIndex,sketches_,extrusions_);
 }
 
 SketchFrame CadViewport::datumSketchFrame(const SketchFrame &datum, const SketchFrame *previous) {
+    return alignedDatumFrame(datum,previous);
+}
+
+static SketchFrame alignedDatumFrame(const SketchFrame &datum, const SketchFrame *previous) {
     SketchFrame frame;
     double n[3], c[3];
     for (int k = 0; k < 3; ++k) n[k] = datum.normal[k], c[k] = datum.origin[k];
@@ -2485,6 +2582,70 @@ SketchFrame CadViewport::datumSketchFrame(const SketchFrame &datum, const Sketch
         frame.normal[k] = n[k];
     }
     return frame;
+}
+
+namespace ForgeCad {
+namespace {
+HistoryDependents assemblyDependents(const DocumentState &state,const QVector<int> &changed) {
+    QVector<bool> seeds(state.extrusions.size(),false);
+    for (int i:changed) seeds[i]=true;
+    return historyDependents(state.sketches,state.extrusions,seeds,{});
+}
+}
+
+bool canRebuildAssembly(const DocumentState &state,const QVector<int> &changed) {
+    if (!state.pendingSketchChanges.isEmpty() || state.undoStoryPosition>=0) return false;
+    const auto affected=assemblyDependents(state,changed);
+    for (int i=0;i<state.extrusions.size();++i) {
+        const auto &body=state.extrusions.at(i);
+        if (!affected.features.at(i)) continue;
+        // I risultati multipli possono inserire o rimuovere righe. I ponti
+        // su percorsi di schizzo richiedono la rimappatura del percorso intero.
+        if (body.historyRebuildPending || body.feature==BodyFeature::Pattern ||
+            (body.feature==BodyFeature::SpatialSketch && !affected.sketches.isEmpty())) return false;
+    }
+    return true;
+}
+
+QString rebuildAssemblyHistory(DocumentState &state,const QVector<int> &changed,int quality,int deferredDisplay) {
+    Kernel::PrecisionScope precision(state.calculationAccuracy);
+    const auto affected=assemblyDependents(state,changed);
+    auto &bodies=state.extrusions;
+    auto &sketches=state.sketches;
+    // Un sottoassieme intermedio richiede solo geometria esatta. La mesh
+    // del componente selezionato può essere riusata dopo il controllo topologico.
+    const int level=quality<0 ? 1 : quality;
+    const auto steps=modelStory(sketches,bodies);
+    for (const auto &step:steps) {
+        const int i=step.index;
+        if (step.sketch) {
+            if (!affected.sketches.contains(i)) continue;
+            const auto &sketch=sketches.at(i);
+            const int owner=sketch.support ? sketchReferenceSourceIndex(*sketch.support,sketches,bodies) : sketch.datumPlane;
+            if (owner<0 && sketch.support) return QStringLiteral("Appoggio dello schizzo non disponibile");
+            if (owner>=0) followSupport(owner,i,sketches,bodies);
+            if (!sketches.at(i).supportError.isEmpty()) return sketches.at(i).supportError;
+            bool remap=false;
+            const auto issue=solveHistoryReferences(i,sketches,bodies,level,remap);
+            if (!issue.isEmpty()) return issue;
+            if (!sketches.at(i).referenceError.isEmpty()) return sketches.at(i).referenceError;
+            sketches[i].historyRebuildPending=false;
+            continue;
+        }
+        if (!affected.features.at(i)) continue;
+        auto body=bodies.at(i);
+        // replaceInstances ha già composto la base ed assegnato la genealogia.
+        if (body.feature==BodyFeature::Imported && changed.contains(i)) continue;
+        if (body.operation<0 && body.feature==BodyFeature::Extrusion && body.extent==4)
+            body.booleanTools=nextExtrusionCandidates(i,bodies);
+        body.cachedGeometry=false;
+        buildBody(body,i,sketches,bodies,level,quality>=0 && body.visible && i!=deferredDisplay);
+        if (!body.suppressed && !body.error.isEmpty()) return body.name+" · "+body.error;
+        body.historyRebuildPending=false;
+        bodies[i]=std::move(body);
+    }
+    return {};
+}
 }
 
 void CadViewport::removeBodies(const QSet<int> &removed, const QSet<quint64> &invalidated) {

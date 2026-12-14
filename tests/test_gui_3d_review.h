@@ -81,11 +81,18 @@ static void gui3dReviewRegressions(bool openGl) {
         const QString zeroTilt = inclination->text();
         require(inclination->value() == 0. && view.section_.inclination == zeroTilt, "inclinazione iniziale a zero");
 
+        using Handle=CadViewport::SectionHandle;
+        const auto layout=[&] {
+            CadViewport::AxisGizmo g;
+            g.pivot=view.sectionCenter();
+            require(view.layoutAxisGizmo(g),"gizmo di sezione nella vista");
+            return g;
+        };
         const auto drag = [&](QPointF from, QPointF to, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
             QMouseEvent press(QEvent::MouseButtonPress, from, from, Qt::LeftButton, Qt::LeftButton, modifiers);
             QApplication::sendEvent(&view, &press);
             require(view.sectionDrag_ != CadViewport::SectionHandle::None, "il puntatore afferra il manipolatore");
-            const bool rotating = view.sectionRotationDragging();
+            const bool rotating = view.sectionRotationDragging() && view.sectionDrag_!=Handle::RotateZ;
             const QString before = inclination->text();
             QMouseEvent move(QEvent::MouseMove, to, to, Qt::NoButton, Qt::LeftButton, modifiers);
             QApplication::sendEvent(&view, &move);
@@ -97,14 +104,17 @@ static void gui3dReviewRegressions(bool openGl) {
             require(view.sectionDrag_ == CadViewport::SectionHandle::None && !view.sectionSnap_, "rilascio del manipolatore");
         };
         const QVector3D initial = view.section_.normal;
-        for (const auto handle : {CadViewport::SectionHandle::RotateU, CadViewport::SectionHandle::RotateV}) {
-            const bool faceOn = handle == CadViewport::SectionHandle::RotateU;
+        for (const auto handle : {Handle::RotateX, Handle::RotateY}) {
+            const bool faceOn = handle == Handle::RotateX;
             view.setViewFrame(QVector3D(0, 1, 0), faceOn ? QVector3D(1, 0, 0) : QVector3D(0, 0, 1));
-            const auto arc = view.sectionRotationArc(handle);
+            const int k=int(handle)-3;
+            const auto arc=layout().rings[k];
             int start = 4;
             for (; start < 30 && view.sectionHandleAt(arc[start].toPoint()) != handle; ++start) {}
             require(start < 30, "anello selezionabile sia di fronte sia di taglio");
-            const auto pivot = view.sectionCenter(), axis = view.sectionRotationAxis(handle);
+            const auto pivot=view.sectionCenter();
+            QVector3D axis;
+            axis[k]=1;
             drag(arc[start], arc[start + 10]);
             const auto normal = view.section_.normal;
             const float cosine = std::clamp(QVector3D::dotProduct(initial, normal), -1.f, 1.f);
@@ -126,12 +136,10 @@ static void gui3dReviewRegressions(bool openGl) {
                     "l'offset conserva la quota e il taglio segue la normale ruotata");
 
             if (!faceOn) {
-                const auto arrow = view.sectionHandleShape().boundingRect().center();
-                const auto alongNormal = view.projectWorldPoint(view.sectionCenter() + normal) -
-                                         view.projectWorldPoint(view.sectionCenter());
-                require(view.sectionHandleAt(arrow.toPoint()) == CadViewport::SectionHandle::Translate,
-                        "la freccia resta selezionabile con la sezione inclinata");
-                drag(arrow, arrow + alongNormal);
+                const auto g=layout();
+                const auto arrow=g.arrows[2];
+                require(view.sectionHandleAt(arrow.toPoint())==Handle::Z,"freccia Z sulla sezione inclinata");
+                drag(arrow,arrow+.4*(arrow-g.center));
                 require(std::abs(offset->value() - .75) > .1 &&
                             (view.section_.normal - normal).length() < 1e-5,
                         "la freccia trasla anche dopo la rotazione");
@@ -165,11 +173,28 @@ static void gui3dReviewRegressions(bool openGl) {
         const auto edgeSnap = view.sectionSnapAt(view.projectWorldPoint({1, 0, 4}).toPoint());
         require(edgeSnap && std::abs(edgeSnap->y()) < 1e-5f && std::abs(edgeSnap->z() - 4) < 1e-5f,
                 "aggancio allo spigolo nella geometria esatta");
-        drag(view.sectionHandleShape().boundingRect().center(), facePixel, Qt::ShiftModifier);
+        drag(layout().arrows[2], facePixel, Qt::ShiftModifier);
         require(std::abs(offset->value() - 4.) < 1e-5 && inclination->value() == 0.,
                 "lo snap fa passare il piano per la faccia mantenendo l'inclinazione");
 
         view.setViewFrame(QVector3D(1, -1, 0), QVector3D(1, 1, 1));
+        for (int k:{0,1}) {
+            const auto g=layout();
+            require(view.sectionHandleAt(g.arrows[k].toPoint())==Handle(k),"selezione frecce X e Y");
+            drag(g.arrows[k],g.arrows[k]+.3*(g.arrows[k]-g.center));
+            const auto shift=view.sectionCenter()-g.pivot;
+            require(shift[k]>.1 && std::abs(shift[1-k])<1e-5 && std::abs(offset->value()-4)<1e-5,
+                    "spostamento del perno nel piano senza cambiare la quota");
+        }
+        const auto ring=layout().rings[2];
+        int hit=1;
+        while (hit<40 && view.sectionHandleAt(ring[hit].toPoint())!=Handle::RotateZ) ++hit;
+        require(hit<40,"terzo anello selezionabile");
+        const auto tangent=view.section_.tangent;
+        drag(ring[hit],ring[hit+10]);
+        require((view.section_.tangent-tangent).length()>.1 && std::abs(inclination->value())<1.e-5,
+                "rotazione del piano intorno a Z a taglio invariato");
+        reset->click();
         QImage gizmo(view.size(), QImage::Format_ARGB32_Premultiplied);
         gizmo.fill(Qt::transparent);
         {
@@ -185,17 +210,26 @@ static void gui3dReviewRegressions(bool openGl) {
         }
         view.section_.inclination = zeroTilt;
         require(gizmo != withoutAngle, "il valore angolare è disegnato accanto al manipolatore");
-        bool red = false, green = false;
-        for (int y = 0; y < gizmo.height() && !(red && green); ++y) {
-            const auto *row = reinterpret_cast<const QRgb *>(gizmo.constScanLine(y));
-            for (int x = 0; x < gizmo.width(); ++x) {
-                red |= row[x] == qRgb(255, 138, 130);
-                green |= row[x] == qRgb(130, 232, 189);
-            }
-        }
-        require(red && green, "entrambi gli anelli sono disegnati nel viewport");
+        view.setAssemblyDocument(true);
+        view.setAssemblyGizmoEnabled(true);
+        view.selectObject(SceneObjectKind::Extrusion,0);
+        require(!view.layoutAssemblyGizmo(),"la sezione ha priorità sul gizmo del componente");
         visible->setChecked(false);
-        require(view.sectionEnabled() && !view.sectionHandlesAvailable(), "mostra piano nasconde il manipolatore e conserva il taglio");
+        require(view.sectionEnabled() && !view.sectionHandlesAvailable(),"nascondi piano conserva il taglio");
+        require(view.layoutAssemblyGizmo(),"nascondi piano ripristina il gizmo di assieme");
+        view.assemblyGizmo_.pivot=view.sectionCenter();
+        QImage assembly(view.size(),withoutAngle.format());
+        assembly.fill(Qt::transparent);
+        {
+            QPainter painter(&assembly);
+            view.drawAssemblyGizmo(painter);
+        }
+        require(assembly==withoutAngle,"gizmo di sezione e assieme identici pixel per pixel");
+        const auto g=layout();
+        for (int k=0;k<3;++k) {
+            require(g.rings[k].size()==65 && view.assemblyHandleAt(g.arrows[k])==k,
+                    "tre anelli e tre frecce XYZ con selezione condivisa");
+        }
         action->setChecked(false);
         require(!view.sectionEnabled(), "spegnere la sezione arresta il taglio");
     }

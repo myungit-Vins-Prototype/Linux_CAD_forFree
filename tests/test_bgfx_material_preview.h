@@ -12,7 +12,7 @@ static void bgfxMaterialPreview() {
         QApplication::processEvents();
         QThread::msleep(8);
     }
-    require(view->isValid() && view->directSurface_, "viewport bgfx nativo pronto per la prova materiali");
+    require(view->isValid() && view->bgfxSurface_, "viewport bgfx nativo pronto per la prova materiali");
     const auto bodyCount = view->extrusions_.size();
     const auto screenshot = qEnvironmentVariable("FORGECAD_MATERIAL_PREVIEW_SCREENSHOT");
     std::exception_ptr failure;

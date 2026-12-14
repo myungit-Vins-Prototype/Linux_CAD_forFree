@@ -19,11 +19,13 @@ uniform vec4 u_path[29];
 
 vec4 entry(int index)
 {
-    int width = int(u_path[5].w);
-    vec2 uv = (vec2(float(index % width), float(index / width)) + 0.5) / vec2(u_path[5].w, u_path[6].x);
-    return texture2DLod(s_pathGeometry, uv, 0.0);
+    int x = index & (int(u_path[5].w) - 1);
+    int y = index >> int(u_path[10].w);
+    return texelFetch(s_pathGeometry, ivec2(x, y), 0);
 }
 
+#define PT_CONST(declaration) CONST(declaration)
+#define PT_CLASSIC (FORGECAD_RAY_TRACE != 0)
 #define PT_XYZ(v) ((v).xyz)
 #define PT_XY(v) ((v).xy)
 #define PT_ZW(v) ((v).zw)

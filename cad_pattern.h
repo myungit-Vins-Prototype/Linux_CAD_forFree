@@ -43,7 +43,7 @@ QVector<ForgeBody> forgePatternComponents(const ForgeBody &result, QString *erro
 
 // Spostamento del corpo (BodyFeature::Transform, `move`): rotazione attorno
 // all'asse risolto, poi traslazione (transformBody: esatto).
-ForgeBody forgeMoveBody(const ForgeBody &base, const TransformParameters &move, int owner, const QVector<SketchObject> &sketches,
+ForgeBody forgeMoveBody(const ForgeBody &base, const TransformParameters &move, int mobile, int owner, const QVector<SketchObject> &sketches,
                         const QVector<ExtrusionObject> &bodies, QString *error);
 
 }

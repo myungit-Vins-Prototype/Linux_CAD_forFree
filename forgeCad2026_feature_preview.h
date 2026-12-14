@@ -27,12 +27,14 @@ public:
     };
     static QString previewKey(const ExtrusionObject &d, int index);
     static bool localMergePreview(const ExtrusionObject &body);
-    struct LocalDisplay {
-        BodyDisplay patch;
+    struct PreparedDisplay {
+        BodyDisplay display;  // solo la griglia quando la mesh è già nel risultato di scena
         BodyDisplay retained;
+        bool sceneResult;
     };
     static bool localFeaturePreview(const ExtrusionObject &body);
-    static std::optional<LocalDisplay> cachedLocalPreview(const ExtrusionObject &feature,
+    static bool fullPreviewGrid(const ExtrusionObject &body);
+    static std::optional<PreparedDisplay> cachedPreparedPreview(const ExtrusionObject &feature,
         const QVector<ExtrusionObject> &bodies, int quality, double accuracy);
     static bool computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
                                BodyDisplay &resultDisplay, ForgeBody &geometry, QString &error, BuildDiagnostic &diagnostic,

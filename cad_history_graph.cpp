@@ -523,6 +523,7 @@ QVector<Dependency> dependencies(int index, const DocumentState &document) {
         break;
     case BodyFeature::Transform:
         addBodyDependency(result, features, index, feature.firstBody, feature.move.copy ? QStringLiteral("corpo copiato") : QStringLiteral("corpo"));
+        addRefs(Family::Assembly, QStringLiteral("riferimento assieme %1"), true);
         if (std::fabs(feature.move.angle) > 0.0)
             addRefs(Family::MoveAxis, QStringLiteral("asse rotazione"));
         break;

@@ -303,23 +303,63 @@ active backend and GPU. [Startup checks and tests](docs/viewport-performance.md#
 With `-DFORGECAD_ENABLE_BGFX=AUTO` (the default), CMake enables bgfx when it
 finds SDK version **1.173.9671**, its shader compiler **shaderc**, and the
 required Qt modules. `ON` requires those dependencies and `OFF` builds
-without bgfx. Keep `FORGECAD_ENABLE_RHI` enabled for the Qt scene and compositor
-used by bgfx. [Linux build](#bgfx-and-vulkan-on-linux) · [macOS build](#bgfx-and-metal-on-macos).
+without bgfx. [Linux build](#bgfx-and-vulkan-on-linux) · [macOS build](#bgfx-and-metal-on-macos).
 
 Set `FORGECAD_RENDERER=opengl` before launching ForgeCAD to use OpenGL for
 that run. The explicit `bgfx-vulkan` and `bgfx-metal` requests still run the
-startup check. On Windows, `FORGECAD_RENDERER=bgfx-d3d11` requests the
+startup check. With Vulkan or Metal, the **Open** preview shares the bgfx
+session with the 3D workspace. With the OpenGL fallback, the dialog uses
+its own OpenGL surface.
+On Windows, `FORGECAD_RENDERER=bgfx-d3d11` requests the
 Direct3D 11 prototype. Windows defaults to OpenGL.
 [Direct3D 11 build and tests](docs/viewport-performance.md#prototipo-bgfxdirect3d-11-su-windows).
 
 ### Final render
 
-With a bgfx viewport active, open **Rendering → Render finale (path tracing)…**
+With a bgfx viewport active, open **Rendering → Render finale (ray tracing e path tracing)…**
 to render the current camera and visible bodies or surfaces. Choose the
 resolution (up to 4096 pixels per side and 8.4 megapixels total, subject to the
 GPU’s texture limit), samples per pixel (1–4096) and light bounces (1–16).
 Click **Avvia render** to start and **Salva PNG…** to export the finished image.
 The GPU must support compute shaders and image readback.
+
+Under **Metodo**, choose **Ray tracing** for direct lighting, shadows,
+mirror reflections and refraction. Roughness reduces mirror reflections.
+Increase samples to smooth edges and area light shadows. **Path tracing**
+(the default) also simulates diffuse light bounces. The dialog remembers
+the method independently of the preview. Both modes use bgfx compute
+shaders and work without dedicated ray tracing hardware.
+
+Ray tracing automatically matches exposure to path tracing without changing
+lamp settings. Both integrators measure linear HDR luminance on the same
+24 × 18 grid before denoising and tone mapping. The meter handles the floor, metals and other opaque surfaces separately.
+It omits the backdrop and caustics and trims the top and bottom
+10% of ratios. It takes the geometric mean of the remaining ratios and
+limits the gain to 0.125–32. Fewer than 8 valid points or more than 256
+lamps give unity gain. This matches midtones. Shadows and reflections still
+depend on the method. Set `FORGECAD_TRACE_METER=1` to log measurements.
+
+**Dispersione · Numero di Abbe** enables color separation in transparent solids.
+The default is 50. Lower values such as 20 increase color separation. Zero
+uses the same refractive index for every color. To project a spectrum, extrude
+a triangular prism, set IOR to 1.5 and transparency to 100%, narrow the beam
+from a point light with a slit, and enable caustics. This rendering approximation
+uses seven bands and a two-term Cauchy curve based on IOR and the
+[Abbe number](https://www.edmundoptics.com/knowledge-center/application-notes/optics/understanding-optical-windows).
+Dispersion applies to all transparent solids and is saved in user preferences.
+
+**Caustiche** controls light focused by glass and polished surfaces onto
+bodies and the floor. Try **100%** with a point light, a transparent solid
+with IOR 1.5 and a light floor. Increase up to 400% to emphasize the effect.
+**0%** (default) skips the calculation. The setting applies to the final
+render and loads when you activate either preview.
+
+The CPU traces photons from the scene lamps and builds a 3D map shared
+with the GPU. This is an additive approximation. HDRI images do not emit
+photons. The filter adjusts its radius to the local density of rays hitting
+the same receiver. This smooths isolated spots while preserving detail where
+rays converge. The preview uses fewer photons and a larger minimum radius
+than the final render. Preparation can take time on complex scenes even in GPU mode.
 
 Under **Dispositivi di calcolo**, choose **GPU (bgfx)** or **CPU + GPU (automatico)**.
 Hybrid mode measures both devices on the same part of the image and allocates
@@ -359,22 +399,39 @@ Under **Rendering → Sfondo e HDRI…**, **Intensità HDRI** controls reflectio
 and indirect lighting from the HDRI. The visible background retains its
 brightness. This setting is saved in the .prt and defaults to 100% in existing documents.
 
-Turn on **Rendering → Anteprima path tracing**, or press **Shift + R** with
-the viewport focused. The bgfx preview uses the same integrator as the final
-render and accumulates up to 48 samples per pixel at reduced resolution on
+Choose **Rendering → Anteprima ray tracing** or **Anteprima path tracing**.
+Switch directly between them or select the active preview again to return
+to the raster view. **Shift + R** toggles the path tracing preview when the
+viewport has focus. Each preview uses the corresponding method and accumulates up to 48 samples per pixel at reduced resolution on
 the GPU, with denoising disabled. The preview shows the raster view during
-scene or camera changes and resumes when the view settles. Press **Shift + R** again to return to the raster view.
+scene or camera changes and resumes when the view settles.
 
 In **Vista rendering**, use the arrow keys to orbit the camera before rendering.
 On macOS, you can also use **I** (up), **J** (left), **K** (down), and **L** (right).
 Under **Rendering → Luci di scena…**, set each light’s color and intensity,
 and drag its marker in the viewport to move it. The scene lights are saved in
-the `.prt` and used by **Vista rendering** and path tracing.
+the `.prt` and used by **Vista rendering** and both render methods.
 **Schermo intero** opens the completed render at 1:1. Use the wheel or **−** and
 **+** to zoom, **1:1** to restore the original pixel scale, and drag to pan.
-**Posizione e orientamento del pavimento…** moves and rotates
-the floor, with a Y-up preset. **Materiali dei corpi…** loads a color texture
-per body and controls how often it repeats. **Displacement** uses the texture’s
+
+Use **Rendering → Pavimento…** to show, hide, move or rotate the floor,
+including a Y-up preset. The floor uses the same material panel as CAD bodies.
+Choose a preset, tint, metallic value, roughness, transparency and IOR.
+The floor behaves as a thin surface. Use **Texture colore → Carica…** to
+load a texture, adjust repetitions and set **Displacement**. The texture moves
+and rotates with the floor. Choose a white tint to preserve the texture colors.
+Editing the material makes the floor visible over a background photo.
+Select **Solo ombre sulla foto di sfondo** to show only shadows again.
+The `.prt` or `.asm` document stores the floor pose and material together.
+
+Under **Rendering → Materiali dei corpi…**,
+set each body’s **Trasparenza** and **Indice di rifrazione (IOR)**. The IOR ranges
+from 1 to 3 and defaults to 1.5, typical for common glass. Both methods bend
+rays through solid bodies and calculate reflections at interfaces. The
+raster view blends with the background and approximates reflections. The
+`.prt` document stores both values.
+
+The material editor also loads a color texture and controls how often it repeats. **Displacement** uses the texture’s
 brightness to refine and deform the render mesh, fading the relief toward open
 boundaries and sharp edges. Mid-gray is neutral and
 zero disables the relief. The floor pose, textures, and displacement are saved
@@ -439,56 +496,32 @@ cmake --build build-linux --target forgecad --parallel 2
 
 #### bgfx and Vulkan on Linux
 
-In addition to the base dependencies, install **Qt 6.12 or later with Vulkan
-enabled**, its matching **GuiPrivate** and **ShaderTools** modules (including
-`qsb`), a C++20 compiler, and the development files for Vulkan, EGL, OpenGL,
-X11 and Wayland. Install the Vulkan driver for the GPU and the Qt platform
-plugin for your session (Wayland or X11/XWayland).
+In addition to the base dependencies, install a C++20 compiler, the GPU’s
+Vulkan driver, and the development files for Vulkan, EGL and OpenGL.
+Install the Qt platform plugin and the dependencies for Wayland or X11.
 
-Build a patched SDK from **bgfx.cmake v1.173.9671-623**. Check out `bgfx`,
-`bx` and `bimg` at the revisions specified by the tag’s `CMakeLists.txt`.
-The bgfx revision is `692400475b7f1edb7987c154ee15bb465d84300a`. Extract the
-official Linux SDK for your architecture to reuse its `bin/shaderc` and
-keep the accompanying libraries alongside it. The patch allows bgfx to
-use the Vulkan device and queue owned by Qt. Qt composes the resolved
-scene from a shared GPU texture.
-[bgfx.cmake release](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623) · [Vulkan patch](cmake/patches/bgfx-vulkan-external-device.patch) · [Integration details](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
+Extract the **bgfx.cmake v1.173.9671-623** Linux SDK for your architecture,
+with Vulkan enabled and `bin/shaderc` available. bgfx owns the Vulkan
+device. Qt composes the rendered frame in its widgets after texture
+readback. [bgfx.cmake release](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
 
-From the ForgeCAD source directory, substitute the SDK and source paths in
-the following commands. Adjust the Qt prefix for your installation, or omit
-`CMAKE_PREFIX_PATH` if CMake already finds the required Qt version.
+From the ForgeCAD source directory, set the paths to the SDK and Qt.
+Omit `CMAKE_PREFIX_PATH` if CMake already finds Qt.
 
 ```sh
-BGFX_CMAKE_SRC="/path/to/bgfx.cmake"
-BGFX_SRC="/path/to/bgfx"
-BX_SRC="/path/to/bx"
-BIMG_SRC="/path/to/bimg"
-BGFX_STOCK_SDK="/path/to/extracted/bgfx-sdk"
-BGFX_QT_SDK="$HOME/.local/opt/bgfx-forgecad"
+BGFX_SDK="/path/to/extracted/bgfx-sdk"
 QT_PREFIX="/path/to/qt"
-
-git -C "$BGFX_SRC" apply "$PWD/cmake/patches/bgfx-vulkan-external-device.patch"
-cmake -S "$BGFX_CMAKE_SRC" -B build-bgfx-sdk -DCMAKE_BUILD_TYPE=Release \
-  -DBGFX_DIR="$BGFX_SRC" -DBX_DIR="$BX_SRC" -DBIMG_DIR="$BIMG_SRC" \
-  -DBGFX_BUILD_TOOLS=OFF -DBGFX_BUILD_EXAMPLES=OFF -DBGFX_BUILD_TESTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$BGFX_QT_SDK"
-cmake --build build-bgfx-sdk --parallel 2
-cmake --install build-bgfx-sdk
 
 cmake -S . -B build-linux-vulkan -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DFORGECAD_ENABLE_BGFX=ON \
-  -Dbgfx_DIR="$BGFX_QT_SDK/lib/cmake/bgfx" \
-  -Dshaderc_EXECUTABLE="$BGFX_STOCK_SDK/bin/shaderc"
+  -Dbgfx_DIR="$BGFX_SDK/lib/cmake/bgfx"
 cmake --build build-linux-vulkan --target forgecad --parallel 2
 ```
 
-Check that configuration reports `FORGECAD_BGFX_VULKAN_GUARD - Success`.
-If CMake skips the check, verify the Qt version and Vulkan support. If the
-check fails, verify that `bgfx_DIR` points to the patched build. Launch
-`./build-linux-vulkan/forgecad` and look for **bgfx Vulkan** in the status bar.
-Automatic startup requires a working NVIDIA Vulkan adapter. On hybrid machines
-ForgeCAD respects Vulkan driver choices already set in the environment.
-The desktop integration below can use `build-linux-vulkan/forgecad`.
+Launch `./build-linux-vulkan/forgecad` and look for **bgfx Vulkan** in the
+status bar. Automatic startup requires a working NVIDIA Vulkan adapter.
+On hybrid machines, ForgeCAD respects Vulkan driver choices already set in
+the environment. The desktop integration can use `build-linux-vulkan/forgecad`.
 
 Use the command for your session to request Vulkan explicitly. On a
 Wayland desktop, `xcb` runs through XWayland.
@@ -588,8 +621,8 @@ The current configuration produces an **executable launched from Terminal**. It 
 
 #### bgfx and Metal on macOS
 
-Use a C++20-capable Apple Clang and Qt **6.7 or later** with matching
-**GuiPrivate** and **ShaderTools** (including `qsb`). Extract the **bgfx.cmake v1.173.9671-623** macOS SDK
+Use a C++20-capable Apple Clang and Qt 6. Extract the
+**bgfx.cmake v1.173.9671-623** macOS SDK
 matching the architecture of Qt, the compiler and your Homebrew libraries.
 Use the upstream SDK directly for Metal. ForgeCAD copies `shaderc` into
 the build directory, makes the copy executable and embeds the compiled Metal

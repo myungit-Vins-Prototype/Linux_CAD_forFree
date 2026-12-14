@@ -1,4 +1,9 @@
+#include <QAction>
+#include "cad_assembly_workspace.h"
 #include <QNativeGestureEvent>
+#include "cad_assembly.h"
+#include "cad_assembly_display.h"
+#include <QPainter>
 #include "forgeCad2026_viewport_internal.h"
 #include <QDebug>
 #include <QPointingDevice>
@@ -18,6 +23,11 @@ QPoint renderOrbitDelta(const QKeyEvent &event) {
 } // namespace
 
 void CadViewport::keyPressEvent(QKeyEvent *event) {
+    if (assemblyDrag_.index >= 0) {
+        if (event->key() == Qt::Key_Escape) cancelAssemblyDrag();
+        event->accept();
+        return;
+    }
     if(spatialUndo_ && event->matches(QKeySequence::Undo)){auto undo=spatialUndo_;undo();return;}
     if(spatialRedo_ && event->matches(QKeySequence::Redo)){auto redo=spatialRedo_;redo();return;}
     if (spatialBridgeDrag_ >= 0 && event->key() == Qt::Key_Escape) {
@@ -165,6 +175,7 @@ void CadViewport::keyPressEvent(QKeyEvent *event) {
 }
 
 void CadViewport::mousePressEvent(QMouseEvent *event) {
+    if (assemblyDrag_.index >= 0) return;
     stopWheelZoom();
     camera_.orbitPivotValid_ = false;
     lastMousePosition_ = event->position().toPoint();
@@ -172,6 +183,29 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
         panning_ = true;
         setCursor(Qt::ClosedHandCursor);
         return;
+    }
+    if (assemblyBatch_ && event->button()==Qt::LeftButton) return;
+    if (event->button()==Qt::LeftButton && sectionHandlesAvailable()) {
+        const auto handle=sectionHandleAt(lastMousePosition_,&sectionGizmo_);
+        if (handle!=SectionHandle::None) {
+            sectionDrag_=sectionHover_=handle;
+            sectionPress_=lastMousePosition_;
+            if (sectionRotationDragging()) sectionPivot_=sectionGizmo_.pivot;
+            else showStatus(QStringLiteral("Tieni premuto Shift per agganciare la geometria."));
+            setCursor(sectionRotationDragging() ? Qt::CrossCursor : Qt::SizeAllCursor);
+            update();
+            return;
+        }
+    }
+    if (event->button()==Qt::LeftButton && assemblyGizmoEnabled_ && assemblyDocument_ && !refPicking_
+        && !edgePicking_ && !sketchMode_ && !interactionLocked_ && !documentReadOnly_
+        && event->modifiers()==Qt::ControlModifier && !releasingSelection_) {
+        if (auto *quick=findChild<QAction *>("assemblyQuickMates")) quick->trigger();
+    }
+    if (!sectionHandlesAvailable() && !refPicking_ && event->button()==Qt::LeftButton && (assemblyDragMode_ || assemblyGizmoEnabled_)) {
+        const int handle=assemblyHandleAt(event->position());
+        if ((handle>=0 || assemblyDragMode_) &&
+            beginAssemblyDrag(lastMousePosition_,handle>=3 || (handle<0 && (event->modifiers() & Qt::ShiftModifier)),handle)) return;
     }
     if (event->button() == Qt::LeftButton && parameterDimensionPicked_ && !sketchMode_
         && !refPicking_ && !edgePicking_ && event->modifiers() == Qt::NoModifier) {
@@ -239,22 +273,6 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
         }
     }
     if (!(interactionLocked_ || documentReadOnly_) && !trimPartPickFinished_ && event->button() == Qt::LeftButton && beginPlaneResize(lastMousePosition_)) return;
-    if (event->button() == Qt::LeftButton) {
-        QPointF tangent;
-        const auto handle = sectionHandleAt(lastMousePosition_, &tangent);
-        if (handle != SectionHandle::None) {
-            if (handle != SectionHandle::Translate) {
-                sectionRotationPivot_ = sectionCenter();
-                sectionRotationAxis_ = sectionRotationAxis(handle);
-                sectionRotationTangent_ = tangent;
-            }
-            sectionDrag_ = sectionHover_ = handle;
-            if (handle == SectionHandle::Translate) showStatus(QStringLiteral("Tieni premuto Shift per agganciare la geometria."));
-            setCursor(sectionRotationDragging() ? Qt::CrossCursor : Qt::SizeAllCursor);
-            update();
-            return;
-        }
-    }
     if (refPicking_ && bodyBoxPickFinished_ && event->button() == Qt::LeftButton
         && (!sketchMode_ || sketchViewUnlocked_)) {
         armBoxSelection(lastMousePosition_, true);
@@ -385,6 +403,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
         selectedFeature_ = selection_.kind == SceneObjectKind::Extrusion ? selection_.index : -1;
         if (selection_.kind == SceneObjectKind::Extrusion && pickBodyFace(selection_.index, lastMousePosition_, selectedFace_.hit)) {
             selectedFace_.body = selection_.index;
+            rememberAssemblyPivot(selection_.index,lastMousePosition_,selectedFace_.hit);
             // La parte cliccata seleziona la funzione che l'ha creata (nell'albero e per il menu).
             selectedFeature_ = faceOwnerFeature(selection_.index, lastMousePosition_, selectedFace_.hit);
             QStringList edgeIds;
@@ -995,6 +1014,11 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
 }
 
 void CadViewport::mouseMoveEvent(QMouseEvent *event) {
+    if (assemblyDrag_.index >= 0) {
+        if (event->buttons() & Qt::LeftButton) queueAssemblyMove(event->position().toPoint());
+        else cancelAssemblyDrag();
+        return;
+    }
     if (spatialBridgeDrag_ >= 0) {
         if (event->buttons() & Qt::LeftButton)
             dragSpatialBridgeHandle(event->position(), false);
@@ -1047,12 +1071,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
     if (sectionDrag_ != SectionHandle::None) {
         const QPoint previous = lastMousePosition_;
         lastMousePosition_ = currentPosition;
-        if (sectionRotationDragging() && sectionRotated_) {
-            const double degrees = sectionRotationDelta(previous, currentPosition);
-            if (std::isfinite(degrees) && degrees != 0.) sectionRotated_(sectionRotationAxis_, sectionRotationPivot_, degrees);
-        } else if (sectionDrag_ == SectionHandle::Translate && sectionDragged_) {
-            moveSectionDrag(currentPosition, previous, event->modifiers().testFlag(Qt::ShiftModifier));
-        }
+        moveSectionDrag(currentPosition,previous,event->modifiers().testFlag(Qt::ShiftModifier));
         return;
     }
     if (!event->buttons()) {
@@ -1060,7 +1079,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
         if (over != sectionHover_) {
             sectionHover_ = over;
             if (over == SectionHandle::None) unsetCursor();
-            else setCursor(over == SectionHandle::Translate ? Qt::SizeAllCursor : Qt::CrossCursor);
+            else setCursor(over >= SectionHandle::RotateX && over <= SectionHandle::RotateZ ? Qt::CrossCursor : Qt::SizeAllCursor);
             update();
         }
     }
@@ -1086,7 +1105,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
         spatialHoverValid_=spatialPointAt(currentPosition,spatialHover_);
         setCursor(Qt::CrossCursor);update();event->accept();return;
     }
-    if ((interactionLocked_ || documentReadOnly_) && !refPicking_ && !edgePicking_ && !trimPartPickFinished_
+    if ((assemblyBatch_ || interactionLocked_ || documentReadOnly_) && !refPicking_ && !edgePicking_ && !trimPartPickFinished_
         && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchOffsetSelectionCallback_) {
         if (event->buttons() & Qt::LeftButton) {
             camera_.autoFit_ = false;
@@ -1365,6 +1384,7 @@ void CadViewport::keyReleaseEvent(QKeyEvent *event) {
 }
 
 void CadViewport::focusOutEvent(QFocusEvent *event) {
+    cancelAssemblyDrag();
     stopWheelZoom();
     featureHandleDragging_ = false;
     if (sectionDrag_ != SectionHandle::None || sectionHover_ != SectionHandle::None) {
@@ -1373,12 +1393,16 @@ void CadViewport::focusOutEvent(QFocusEvent *event) {
         update();
     }
     panKeyHeld_ = false;
-    panning_ = false;
+    if (std::exchange(panning_, false) && sketchMode_) update();
     unsetCursor();
     QWidget::focusOutEvent(event);
 }
 
 void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
+    if (assemblyDrag_.index >= 0) {
+        if (event->button() == Qt::LeftButton) moveAssemblyDrag(event->position().toPoint(),true);
+        return;
+    }
     if (spatialBridgeDrag_ >= 0 && event->button() == Qt::LeftButton) {
         dragSpatialBridgeHandle(event->position(), true);
         event->accept();
@@ -1422,18 +1446,19 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
     if (planeResizing_ && event->button() == Qt::LeftButton) { finishPlaneResize(false); return; }
     if (sectionDrag_ != SectionHandle::None && event->button() == Qt::LeftButton) {
         const auto position = event->position().toPoint();
-        if (sectionDrag_ == SectionHandle::Translate && sectionDragged_ && position != lastMousePosition_
-            && event->modifiers().testFlag(Qt::ShiftModifier)) moveSectionDrag(position, lastMousePosition_, true);
+        if (position!=lastMousePosition_)
+            moveSectionDrag(position,lastMousePosition_,event->modifiers().testFlag(Qt::ShiftModifier));
         sectionDrag_ = SectionHandle::None;
         sectionSnap_.reset();
         sectionHover_ = sectionHandleAt(event->position().toPoint());
         if (sectionHover_ == SectionHandle::None) unsetCursor();
-        else setCursor(sectionHover_ == SectionHandle::Translate ? Qt::SizeAllCursor : Qt::CrossCursor);
+        else setCursor(sectionHover_ >= SectionHandle::RotateX && sectionHover_ <= SectionHandle::RotateZ ? Qt::CrossCursor : Qt::SizeAllCursor);
         update();
         return;
     }
     if (panning_) {
         panning_ = false;
+        if (sketchMode_) update();
         if (panKeyHeld_) setCursor(Qt::OpenHandCursor);
         else unsetCursor();
         return;
@@ -1546,7 +1571,12 @@ void CadViewport::leaveEvent(QEvent *event) {
         update();
     }
     if (hover_.kind != SceneObjectKind::None || sketchHover_.kind >= 0 || trimPartHover_ >= 0
-        || sketchReferenceHoverSource_.kind >= 0) {
+        || sketchReferenceHoverSource_.kind >= 0 || refHoverValid_ || hoverEdgeFace_ >= 0) {
+        if (hoverEdgeFace_ >= 0) {
+            hoverEdgeFace_ = -1;
+            hoverFaceEdges_.clear();
+        }
+        refHoverValid_ = false;
         sketchReferenceHoverSource_ = {}; sketchReferenceHoverLabels_.clear();
         hover_ = {};
         sketchHover_ = {};
@@ -1558,6 +1588,7 @@ void CadViewport::leaveEvent(QEvent *event) {
 }
 
 void CadViewport::wheelEvent(QWheelEvent *event) {
+    if (assemblyDrag_.index >= 0) return;
     if (!wheelZoomEnabled_) { event->ignore(); return; }
     const auto at = renderMetrics_.running() ? ForgeCad::RenderMetrics::Clock::now()
                                              : ForgeCad::RenderMetrics::Clock::time_point{};
@@ -1568,4 +1599,437 @@ void CadViewport::wheelEvent(QWheelEvent *event) {
         camera_.autoFit_ = false;
         event->accept();
     } else event->ignore();
+}
+
+void CadViewport::setAssemblyGizmoEnabled(bool enabled) {
+    if (!enabled) cancelAssemblyDrag();
+    assemblyGizmoEnabled_=enabled;
+    assemblyGizmo_={};
+    update();
+}
+
+void CadViewport::rememberAssemblyPivot(int index,const QPoint &pixel,const FaceHit &hit) {
+    if (!assemblyGizmoEnabled_) return;
+    QVector3D origin,ray;
+    viewRay(pixel,origin,ray);
+    assemblyGizmo_.source=extrusions_.at(index).forgeBody;
+    assemblyGizmo_.face=hit.face;
+    assemblyGizmo_.pivot=origin+ray.normalized()*float(hit.distance);
+}
+
+bool CadViewport::layoutAssemblyGizmo() {
+    const int i=selection_.index;
+    if (selection_.kind!=SceneObjectKind::Extrusion || i<0 || i>=extrusions_.size()) {
+        assemblyGizmo_.source.reset();
+        return false;
+    }
+    if (sectionHandlesAvailable() || !assemblyGizmoEnabled_ || !assemblyDocument_ || documentReadOnly_ || sketchMode_ || interactionLocked_
+        || refPicking_ || edgePicking_ || previewCallback_ || renderMaterialsActive() || spatialAdd_
+        || !selectedObjects_.isEmpty() || !isBodyDrawn(i) || !extrusions_.at(i).forgeBody
+        || (!preview_.key.isEmpty() && assemblyDrag_.index<0)) return false;
+    auto &g=assemblyGizmo_;
+    const auto &body=extrusions_.at(i);
+    if (!body.suppressed && body.move.mate.kind==MateKind::Fixed) return false;
+    const int face=selectedFace_.body==i ? selectedFace_.hit.face : -1;
+    if (g.source!=body.forgeBody || g.face!=face) {
+        const auto &mesh=body.display;
+        if (mesh.vertices.isEmpty()) return false;
+        QVector3D lo=mesh.vertices.first(),hi=lo;
+        for (const auto &v:mesh.vertices)
+            for (int k=0;k<3;++k) { lo[k]=std::min(lo[k],v[k]); hi[k]=std::max(hi[k],v[k]); }
+        g.source=body.forgeBody;
+        g.face=face;
+        g.pivot=(lo+hi)*.5f;
+    }
+    if (assemblyDrag_.handle>=0) return true;
+    return layoutAxisGizmo(g);
+}
+
+bool CadViewport::layoutAxisGizmo(AxisGizmo &g) const {
+    g.center=projectWorldPoint(g.pivot);
+    g.scale=surfacePoleDragVector({0,0},{0,80}).length()/80.;
+    if (!std::isfinite(g.scale) || g.scale<=0 || !rect().contains(g.center.toPoint())) return false;
+    QPointF basis[3];
+    for (int k=0;k<3;++k) {
+        QVector3D axis;
+        axis[k]=float(80*g.scale);
+        const auto p=projectWorldPoint(g.pivot+axis)-g.center;
+        basis[k]=p/80.;
+        const double length=std::hypot(p.x(),p.y());
+        g.unitsPerPixel[k]=g.scale*(length<9 ? 1 : 80/length);
+        auto direction=length<9 ? QPointF(.707,-.707) : p/length;
+        for (int j=0;j<k;++j) {
+            const auto prior=(g.arrows[j]-g.center)/82.;
+            if (QPointF::dotProduct(prior,direction)>.97)
+                direction=.90*direction+.44*QPointF(-direction.y(),direction.x());
+        }
+        g.arrows[k]=g.center+82*direction;
+    }
+    for (int k=0;k<3;++k) {
+        auto u=basis[(k+1)%3], v=basis[(k+2)%3];
+        // Mantieni afferrabile anche l'anello visto di taglio.
+        const double det=u.x()*v.y()-u.y()*v.x();
+        if (std::abs(det)<.24) {
+            const double offset=(det<0 ? -.24 : .24)-det;
+            const auto old=u;
+            u+=offset*QPointF(v.y(),-v.x());
+            v+=offset*QPointF(-old.y(),old.x());
+        }
+        auto &ring=g.rings[k];
+        ring.resize(65);
+        for (int j=0;j<=64;++j) {
+            const double t=j*M_PI/32.;
+            ring[j]=g.center+(46+3*k)*(std::cos(t)*u+std::sin(t)*v);
+        }
+    }
+    return true;
+}
+
+int CadViewport::assemblyHandleAt(const QPointF &point) {
+    return layoutAssemblyGizmo() ? assemblyGizmo_.handleAt(point) : -1;
+}
+
+int CadViewport::AxisGizmo::handleAt(const QPointF &point,bool translate,bool rotate) const {
+    const auto &g=*this;
+    int handle=-1;
+    double best=7;
+    const auto test=[&](QPointF a,QPointF b,int h) {
+        const auto d=b-a;
+        const double length=QPointF::dotProduct(d,d);
+        if (length<1e-8) return;
+        const double t=std::clamp(QPointF::dotProduct(point-a,d)/length,0.,1.);
+        const auto e=point-a-t*d;
+        const double distance=std::hypot(e.x(),e.y());
+        if (distance<best) { best=distance; handle=h; }
+    };
+    for (int k=0;k<3;++k) {
+        if (translate) test(g.center+.16*(g.arrows[k]-g.center),g.arrows[k],k);
+        if (!rotate) continue;
+        const auto &ring=g.rings[k];
+        for (int j=1;j<ring.size();++j) test(ring[j-1],ring[j],3+k);
+    }
+    return handle;
+}
+
+double CadViewport::AxisGizmo::translation(int axis,const QPointF &pixels) const {
+    return QPointF::dotProduct(pixels,(arrows[axis]-center)/82.)*unitsPerPixel[axis];
+}
+
+double CadViewport::AxisGizmo::rotation(int axis,const QPointF &from,const QPointF &to) const {
+    const auto &ring=rings[axis];
+    const auto u=ring[0]-center,v=ring[16]-center;
+    const auto angle=[&](QPointF p) {
+        p-=center;
+        return std::atan2(u.x()*p.y()-u.y()*p.x(),p.x()*v.y()-p.y()*v.x());
+    };
+    return std::remainder(angle(to)-angle(from),2*M_PI);
+}
+
+void CadViewport::drawAssemblyGizmo(QPainter &painter) {
+    if (!layoutAssemblyGizmo()) return;
+    const QPointF offset=assemblyDrag_.handle>=0 && preview_.valid
+        ? projectWorldPoint(assemblyDrag_.pivot)-assemblyGizmo_.center : QPointF{};
+    assemblyGizmo_.draw(painter,assemblyDrag_.handle,offset);
+}
+
+void CadViewport::AxisGizmo::draw(QPainter &painter,int active,QPointF offset) const {
+    const auto &g=*this;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.translate(offset);
+    const QColor colors[]={QColor("#f05251"),QColor("#38c878"),QColor("#499bff")};
+    const QColor outline(16,26,43,200);
+    auto color=[&](int h){ return active==h ? QColor("#ffd453") : colors[h%3]; };
+    for (int i=0;i<3;++i) {
+        painter.setPen(QPen(outline,4.5));
+        painter.drawPolyline(g.rings[i]);
+        painter.setPen(QPen(color(i+3),2.5));
+        painter.drawPolyline(g.rings[i]);
+    }
+    auto font=painter.font();
+    font.setBold(true);
+    font.setPixelSize(11);
+    painter.setFont(font);
+    for (int i=0;i<3;++i) {
+        const auto tip=g.arrows[i],u=(tip-g.center)/82.,v=QPointF(-u.y(),u.x());
+        painter.setPen(QPen(outline,6,Qt::SolidLine,Qt::RoundCap));
+        painter.drawLine(g.center,tip-6*u);
+        painter.setPen(QPen(color(i),3,Qt::SolidLine,Qt::RoundCap));
+        painter.drawLine(g.center,tip-6*u);
+        painter.setBrush(color(i));
+        painter.setPen(QPen(outline,1));
+        painter.drawPolygon(QPolygonF{tip,tip-13*u+6*v,tip-13*u-6*v});
+        const auto label=tip+11*u;
+        painter.setBrush(outline);
+        painter.setPen(QPen(color(i),1.5));
+        painter.drawEllipse(label,9,9);
+        painter.setPen(Qt::white);
+        painter.drawText(QRectF(label-QPointF(9,9),QSizeF(18,18)),Qt::AlignCenter,QString("XYZ").mid(i,1));
+    }
+    painter.setPen(QPen(outline,2));
+    painter.setBrush(Qt::white);
+    painter.drawEllipse(g.center,5,5);
+    painter.restore();
+}
+
+// Un solo aggiornamento pendente, sempre con l'ultima posizione del mouse.
+void CadViewport::queueAssemblyMove(const QPoint &pixel) {
+    auto &drag=assemblyDrag_;
+    drag.pending=pixel;
+    if (drag.queued) return;
+    if (!drag.frame.isValid() || drag.frame.elapsed()>=16) {
+        drag.frame.start();
+        moveAssemblyDrag(pixel,false);
+        return;
+    }
+    drag.queued=true;
+    const auto serial=assemblyMoveSerial_;
+    QTimer::singleShot(std::max(0,int(16-drag.frame.elapsed())),this,[this,serial] {
+        if (serial!=assemblyMoveSerial_ || assemblyDrag_.index<0 || !assemblyDrag_.queued) return;
+        assemblyDrag_.queued=false;
+        assemblyDrag_.frame.start();
+        moveAssemblyDrag(assemblyDrag_.pending,false);
+    });
+}
+
+void CadViewport::setAssemblyDragMode(bool active) {
+    cancelAssemblyDrag();
+    assemblyDragMode_ = active;
+    showStatus(active ? QStringLiteral("Assieme · trascina per spostare, Maiusc per ruotare, Esc per annullare.") : QString());
+}
+
+void CadViewport::cancelAssemblyDrag() {
+    if (assemblyDrag_.index < 0) return;
+    assemblyDrag_ = {};
+    clearPreview();
+    unsetCursor();
+    showStatus(QStringLiteral("Spostamento annullato."));
+}
+
+bool CadViewport::beginAssemblyDrag(const QPoint &pixel, bool rotate,int handle) {
+    if (sketchMode_ || interactionLocked_ || documentReadOnly_ || refPicking_ || edgePicking_ || spatialAdd_
+        || previewCallback_ || !preview_.key.isEmpty() || trimPartPickFinished_ || sketchPickCallback_) return false;
+    ++assemblyMoveSerial_;
+    int index=-1;
+    FaceHit hit;
+    hit.distance=std::numeric_limits<double>::max();
+    if (handle>=0) {
+        index=selection_.index;
+        hit.face=assemblyGizmo_.face;
+    } else {
+        for (int i:resultBodiesBefore(-1)) {
+            if (!isBodyDrawn(i)) continue;
+            FaceHit candidate;
+            if (pickBodyFace(i,pixel,candidate) && candidate.distance<hit.distance) {
+                index=i;
+                hit=candidate;
+            }
+        }
+        if (index<0) return false;
+        if (assemblyGizmoEnabled_) {
+            selectObject(SceneObjectKind::Extrusion,index);
+            selectedFace_={index,hit};
+            rememberAssemblyPivot(index,pixel,hit);
+        }
+    }
+    if (extrusions_.at(index).move.mate.kind==MateKind::Fixed && !extrusions_.at(index).suppressed) {
+        showStatus("Componente fisso · 0 GDL");
+        return true;
+    }
+    if (hit.face>=0 && beginFlexibleDrag(index,hit.face,pixel,rotate,handle>=0 ? -1. : hit.distance)) {
+        if (assemblyDrag_.index>=0) {
+            assemblyDrag_.handle=handle;
+            assemblyDrag_.pivot=assemblyGizmo_.pivot;
+        }
+        return true;
+    }
+    const auto &body = extrusions_.at(index);
+    // Gli appoggi sono fissi in questa modalità. Non inserire uno stadio
+    // libero dopo un vincolo, altrimenti il nuovo risultato lo ignorerebbe.
+    for (int i = 0; i < historyPosition(); ++i) {
+        const auto &other = extrusions_.at(i);
+        const auto &mate = other.move.mate;
+        if (other.suppressed || mate.kind == MateKind::None) continue;
+        if (mate.kind == MateKind::ClosedChain && body.move.mate.kind == MateKind::ClosedChain) continue;
+        for (int r = 1; r < mate.refs.size(); ++r) {
+            const auto &ref = mate.refs[r];
+            if (ref.kind >= 3 && ref.kind <= 5 && ref.index >= 0 && ref.index < extrusions_.size()
+                && extrusions_.at(ref.index).modelBodyId == body.modelBodyId) {
+                showStatus(QStringLiteral("Appoggio fisso di %1 · trascina il componente mobile.").arg(other.name));
+                return true;
+            }
+        }
+        if (body.move.mate.kind == MateKind::None && other.modelBodyId == body.modelBodyId) {
+            showStatus(QStringLiteral("Modifica il vincolo %1 nella storia del componente.").arg(other.name));
+            return true;
+        }
+    }
+    assemblyDrag_ = {index, pixel, body.forgeBody, rotate};
+    assemblyDrag_.handle=handle;
+    assemblyDrag_.pivot=assemblyGizmo_.pivot;
+    assemblyDrag_.independent=withDependentBodies({index}).size()==1;
+    if (assemblyDrag_.independent) ensureBodyDisplay(index);
+    setCursor(Qt::ClosedHandCursor);
+    moveAssemblyDrag(pixel,false);
+    update();
+    return true;
+}
+
+void CadViewport::moveAssemblyDrag(const QPoint &pixel, bool commit) {
+    using namespace ForgeCad;
+    const auto drag = assemblyDrag_;
+    if (drag.index < 0) return;
+    if (drag.index >= extrusions_.size() || extrusions_.at(drag.index).forgeBody != drag.source
+        || documentReadOnly_ || interactionLocked_ || sketchMode_) return cancelAssemblyDrag();
+    const auto &body = extrusions_.at(drag.index);
+    const bool constrained = body.move.mate.kind != MateKind::None;
+    ExtrusionObject candidate;
+    AssemblyFreedom freedom;
+    QString error;
+    const auto delta = surfacePoleDragVector(drag.start,pixel);
+    const auto pixels = pixel - drag.start;
+    const bool moved = drag.handle>=0 ? !pixels.isNull() : pixels.manhattanLength() >= QApplication::startDragDistance();
+    AssemblyMotion motion;
+    if (moved) {
+        motion.driverDegrees = pixels.x();
+        if (!drag.rotate) motion.translation = {delta.x(),delta.y(),delta.z()};
+        else {
+            // La componente normale permette anche la rotazione
+            // attorno a un asse visto di fronte.
+            QVector3D origin, ray;
+            viewRay(drag.start,origin,ray);
+            const auto axis = surfacePoleDragVector({},QPoint(-pixels.y(),pixels.x())).normalized();
+            const auto w = axis * float(std::hypot(pixels.x(),pixels.y())) - ray.normalized()*float(pixels.x());
+            motion.rotation = (M_PI/180.) * Kernel::Vec3(w.x(),w.y(),w.z());
+        }
+    }
+    if (moved && drag.handle>=0) {
+        const auto &g=assemblyGizmo_;
+        const int k=drag.handle%3;
+        motion={};
+        if (!drag.rotate) {
+            motion.translation[k]=g.translation(k,pixels);
+        } else {
+            const auto radians=g.rotation(k,drag.start,pixel);
+            motion.rotation[k]=radians;
+            motion.driverDegrees=radians*180./M_PI;
+        }
+    }
+    if (drag.handle>=0) assemblyDrag_.pivot=assemblyGizmo_.pivot;
+    if (drag.flexible) return moveFlexibleDrag(motion,moved,commit);
+    if (body.move.mate.kind == MateKind::ClosedChain) {
+        auto chain = body.move.mate;
+        int driver = 0;
+        for (int i = 0; i < chain.chainAngles.size(); ++i)
+            if (chain.refs.at(2*i+2).index == body.firstBody) driver = i;
+        if (chain.chainAngles.isEmpty()) return cancelAssemblyDrag();
+        const double degrees = moved ? motion.driverDegrees : 0;
+        chain.chainAngles[driver] += degrees;
+        if (commit) {
+            assemblyDrag_ = {};
+            unsetCursor();
+        }
+        if (degrees) error = positionClosedChain(chain,drag.index,!commit);
+        if (!assemblyBatch_ && (!degrees || commit || !error.isEmpty())) clearPreview();
+        showStatus(error.isEmpty() ? QStringLiteral("Catena chiusa · %1 GDL · angolo %2 · %3°")
+                   .arg(chain.chainAngles.size()).arg(driver+1).arg(chain.chainAngles[driver]) : error);
+        return;
+    }
+    Kernel::Transform3 previewPose;
+    if (constrained) {
+        candidate = body;
+        auto &mate = candidate.move.mate;
+        mate.legacyDirect = false;
+        if (drag.handle>=3 && mate.kind==MateKind::Cam) motion.rotation={};
+        if (!solveAssembly(mate,body.firstBody,drag.index,sketches_,extrusions_,previewPose,&error,freedom,&motion)) {
+            if (commit) cancelAssemblyDrag();
+            else clearPreview();
+            showStatus(error);
+            return;
+        }
+    } else {
+        candidate.feature = BodyFeature::Transform;
+        candidate.firstBody = drag.index;
+        candidate.plane = body.plane;
+        candidate.name = QStringLiteral("Posa libera %1").arg(extrusions_.size()+1);
+        for (int i = 0; i < 3; ++i) candidate.move.translation[i] = motion.translation[i];
+        if (drag.rotate) {
+            const int x = std::abs(pixels.x()), y = std::abs(pixels.y());
+            candidate.move.axis.index = y > 2*x ? 0 : x > 2*y ? 2 : 1;
+            candidate.move.angle = candidate.move.axis.index == 0 ? pixels.y() : pixels.x();
+            // Ruota il corpo libero attorno al punto afferrato.
+            FaceHit hit;
+            if (drag.handle>=3) {
+                candidate.move.axis.index=drag.handle-3;
+                candidate.move.angle=motion.driverDegrees;
+            }
+            if (drag.handle>=3 || pickBodyFace(drag.index,drag.start,hit)) {
+                QVector3D origin, ray;
+                viewRay(drag.start,origin,ray);
+                const auto pick = drag.handle>=3 ? assemblyGizmo_.pivot : origin + ray.normalized() * float(hit.distance);
+                const Kernel::Vec3 pivot(pick.x(),pick.y(),pick.z());
+                Kernel::Vec3 axis;
+                axis[candidate.move.axis.index] = 1;
+                const auto rotation = Kernel::Transform3::rotation({},axis,candidate.move.angle*M_PI/180.);
+                const auto offset = pivot - rotation.applyToVector(pivot);
+                for (int i = 0; i < 3; ++i) candidate.move.translation[i] = offset[i];
+            }
+        }
+    }
+    QString info = freedom.text();
+    const auto &mate = candidate.move.mate;
+    if (mate.kind == MateKind::Screw || mate.kind == MateKind::Cam)
+        info += QStringLiteral(" · comando orizzontale %1°").arg(mate.angle);
+    if (mate.kind == MateKind::Slot) info += QStringLiteral(" · corsa %1%").arg(mate.offset,0,'f',1);
+    const bool changed = moved && (norm(motion.translation)>0 || norm(motion.rotation)>0 || motion.driverDegrees!=0) && (!constrained || previewKey(body,drag.index) != previewKey(candidate,drag.index));
+    if (commit) {
+        assemblyDrag_ = {};
+        unsetCursor();
+        if (changed && constrained && isVisible() && historyPosition()==extrusions_.size()
+            && canRebuildAssembly(documentState(),{drag.index})) {
+            queueAssemblyBuild(drag.index,drag.index,[candidate,index=drag.index,quality=tessellationQuality_]
+                               (DocumentState &state) -> QString {
+                state.extrusions[index]=candidate;
+                const auto issue=rebuildAssemblyHistory(state,{index},quality);
+                if (!issue.isEmpty()) return issue;
+                return state.extrusions.at(index).forgeBody ? QString{} : QStringLiteral("Geometria della posa mancante");
+            });
+            return;
+        }
+        if (changed) error = constrained ? updateBody(drag.index,candidate) : createBody(candidate,{drag.index});
+        clearPreview();
+    } else if (changed && drag.independent && !body.display.vertices.isEmpty()) {
+        if (constrained) {
+            Kernel::Transform3 initial;
+            if (!assemblyPlacement(body.move.mate,body.firstBody,drag.index,sketches_,extrusions_,initial,&error)) {
+                clearPreview();
+                showStatus(error);
+                return;
+            }
+            previewPose=previewPose*initial.inverted();
+        } else {
+            const auto &m=candidate.move;
+            previewPose=Kernel::Transform3::translation({m.translation[0],m.translation[1],m.translation[2]});
+            if (m.angle!=0) {
+                Kernel::Vec3 axis;
+                axis[m.axis.index]=1;
+                previewPose=previewPose*Kernel::Transform3::rotation({},axis,m.angle*M_PI/180.);
+            }
+        }
+        if (drag.handle>=0) {
+            const auto &v=assemblyGizmo_.pivot;
+            const auto p=previewPose.applyToPoint({v.x(),v.y(),v.z()});
+            assemblyDrag_.pivot=QVector3D(p.x(),p.y(),p.z());
+        }
+        preview_.key="assembly-motion";
+        preview_.replaced={drag.index};
+        preview_.definition.feature=BodyFeature::Transform;
+        preview_.valid=preview_.sceneResult=true;
+        preview_.assemblyModels.clear();
+        preview_.display=assemblyDisplay(body.display,previewPose,
+                                         bgfxSurface_ ? &preview_.assemblyModels : nullptr);
+        update();
+    } else if (changed) requestPreview(candidate,constrained ? drag.index : -1);
+    else clearPreview();
+    showStatus(error.isEmpty() ? info : error);
 }

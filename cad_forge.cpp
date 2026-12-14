@@ -1,4 +1,6 @@
 #include "cad_render_metrics.h"
+#include "fk_body_io.h"
+#include "cad_linked_part.h"
 #include "cad_forge.h"
 #include "cad_build_diagnostic.h"
 #include "cad_loft_diagnostics.h"
@@ -1469,6 +1471,12 @@ ForgeBody forgeBoolean(const ForgeBody &first, const ForgeBody &second, ::Boolea
 
 ForgeBody forgeImported(const QByteArray &data, QString *error) {
     try {
+        if (data.startsWith("FBR1") || LinkedPart::linked(data)) {
+            const auto start = LinkedPart::geometryOffset(data);
+            auto result = std::make_shared<const Kernel::Body>(Kernel::readBodyBinary(data.mid(start).toStdString()));
+            registerImportedHistory(result);
+            return result;
+        }
         StepReadResult read = readStep(data.toStdString());
         if (read.bodies.empty()) {
             setError(error, QStringLiteral("Il corpo importato non contiene geometria."));

@@ -154,8 +154,7 @@ static void sceneLightingEditor(bool native) {
 
     const auto requested = qEnvironmentVariable("FORGECAD_RENDERER");
     if (requested == QStringLiteral("opengl")) require(view->context(), "contesto OpenGL attivo");
-    if (requested == QStringLiteral("vulkan")) require(view->rhiSurface_, "backend QRhi Vulkan attivo");
-    if (requested == QStringLiteral("bgfx-vulkan")) require(view->directSurface_, "backend bgfx Vulkan attivo");
+    if (requested == QStringLiteral("bgfx-vulkan")) require(view->bgfxSurface_, "backend bgfx Vulkan attivo");
     auto lights = defaultSceneLights(2);
     lights[0] = {{-.30f, 0, 2}, QColor(255, 63, 31), .76f, true, {.26, 1.3}};
     lights[1].enabled = false;

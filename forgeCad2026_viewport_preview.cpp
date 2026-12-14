@@ -1,3 +1,4 @@
+#include "cad_assembly_instance.h"
 #include "cad_surface_mapping.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_loft_diagnostics.h"
@@ -186,7 +187,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     clearBuildFeedback();
     // Durante il drag lascia finire il fotogramma in corso: cancellarlo
     // a ogni movimento impedirebbe di vedere qualunque risultato.
-    if (!contextChanged && (featureHandleDragging_ || filletRadiusDrag_ >= 0) && previewRunning_) {
+    if (!contextChanged && (featureHandleDragging_ || filletRadiusDrag_ >= 0 || assemblyDrag_.index >= 0) && previewRunning_) {
         previewHandlePending_ = true;
         previewHandleDefinition_ = definition;
         previewHandleIndex_ = index;
@@ -227,6 +228,8 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         else preview_.replaced = definition.surfaceTool.mode == 1 ? QVector<int>{} : QVector<int>{definition.firstBody};
     }
     else if (definition.mergeProbe) preview_.replaced.clear();  // i corpi fusi si sanno a calcolo finito
+    else if (definition.feature == BodyFeature::Transform && definition.move.mate.kind != MateKind::None)
+        preview_.replaced = {definition.firstBody};
     else preview_.replaced = ForgeCad::bodyOperands(definition);
     // Nell'unione la base resta opaca sotto la patch aggiunta. Nella
     // sottrazione viene invece sostituita dalle facce conservate del
@@ -246,6 +249,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     preview_.valid = false;
     preview_.sceneResult = false;
     preview_.additionalDisplays.clear();
+    preview_.assemblyModels.clear();
     preview_.error.clear();
     preview_.diagnostic = {};
     preview_.geometry.reset();
@@ -254,22 +258,25 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     preview_.resultDisplay = {};
     ++preview_.generation;
     const auto existing = existingPreviewResults(definition, index);
-    const bool loft = definition.operation < 0 && definition.feature == BodyFeature::Loft;
-    const bool local = !existing.isEmpty() && ForgeCad::Gui::FeaturePreviewBuilder::localFeaturePreview(existing.first());
-    auto cachedLocal = local ? ForgeCad::Gui::FeaturePreviewBuilder::cachedLocalPreview(
-        existing.first(), extrusions_, tessellationQuality_, calculationAccuracy_) : std::nullopt;
-    const bool patchReady = cachedLocal && !cachedLocal->patch.vertices.isEmpty();
-    const bool ready = (!local || (cachedLocal && !patchReady)) && !existing.isEmpty() && std::all_of(existing.begin(), existing.end(), [&](const auto &body) {
-        // Il worker può aggiungere la griglia senza ricostruire il B-rep o la mesh.
+    using Builder = ForgeCad::Gui::FeaturePreviewBuilder;
+    auto cachedDisplay = existing.isEmpty() ? std::nullopt : Builder::cachedPreparedPreview(
+        existing.first(), extrusions_, tessellationQuality_, calculationAccuracy_);
+    const bool patchReady = cachedDisplay && !cachedDisplay->sceneResult;
+    // Il worker può aggiungere la griglia senza ricostruire il B-rep o la mesh.
+    const bool presentationReady = !existing.isEmpty() && (cachedDisplay
+        || (!Builder::localFeaturePreview(existing.first()) && (!Builder::fullPreviewGrid(existing.first())
+            || !existing.first().display.constructionCurves.isEmpty())));
+    const bool ready = presentationReady && std::all_of(existing.begin(), existing.end(), [&](const auto &body) {
         return body.display.quality == tessellationQuality_
-            && (!body.display.vertices.isEmpty() || !body.display.edges.isEmpty())
-            && (!loft || !body.display.constructionCurves.isEmpty());
+            && (!body.display.vertices.isEmpty() || !body.display.edges.isEmpty());
     });
     if (ready || patchReady) {
         preview_.geometry = existing.first().forgeBody;
-        preview_.display = patchReady ? std::move(cachedLocal->patch) : existing.first().display;
+        preview_.display = patchReady ? std::move(cachedDisplay->display) : existing.first().display;
+        if (cachedDisplay && !patchReady)
+            preview_.display.constructionCurves = std::move(cachedDisplay->display.constructionCurves);
         if (patchReady) {
-            preview_.retainedDisplay = std::move(cachedLocal->retained);
+            preview_.retainedDisplay = std::move(cachedDisplay->retained);
             if (localMergePreview(definition)) {
                 const auto &targets = existing.first().mergeBodies;
                 if (definition.mergeOperation == 2) {
@@ -311,7 +318,9 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         previewTimer_->callOnTimeout([this] { startPreviewJob(); });
     }
     // Il timer scandisce il movimento: non rimandarlo a ogni evento mouse.
-    if ((!featureHandleDragging_ && filletRadiusDrag_ < 0) || !previewTimer_->isActive()) previewTimer_->start(firstRequest?0:120);
+    if (assemblyDrag_.index >= 0) {
+        if (!previewTimer_->isActive()) previewTimer_->start(0);
+    } else if ((!featureHandleDragging_ && filletRadiusDrag_ < 0) || !previewTimer_->isActive()) previewTimer_->start(firstRequest?0:120);
     update();
 }
 
@@ -390,6 +399,7 @@ void CadViewport::resetPreview(bool clearDiagnostic) {
     preview_.valid = false;
     preview_.sceneResult = false;
     preview_.additionalDisplays.clear();
+    preview_.assemblyModels.clear();
     preview_.error.clear();
     preview_.diagnostic = {};
     preview_.geometry.reset();
@@ -478,6 +488,9 @@ bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QSt
     if (completeDisplay) body.display = preview_.resultDisplay;
     else if (localDisplay) body.display = {};
     else body.display = preview_.display;
+    if (assemblyDocument_)
+        ForgeCad::reuseInstanceMesh(body,previewIndex<0 ? int(extrusions_.size()) : previewIndex,
+                                    sketches_,extrusions_,tessellationQuality_);
     body.display.constructionCurves.clear();
     body.error.clear();
     body.buildDiagnostic = {};
@@ -531,7 +544,7 @@ QVector<ExtrusionObject> CadViewport::existingPreviewResults(const ExtrusionObje
 void CadViewport::useExistingPreviewResults() {
     preview_.sceneResult = true;
     // L'intero risultato pronto sostituisce gli operandi, anche quando
-    // il renderer presenta il loft semitrasparente con le sue isoparametriche.
+    // il renderer presenta il loft semitrasparente o mostra le isoparametriche.
     const auto &existing = extrusions_.at(preview_.index);
     preview_.replaced = ForgeCad::hiddenOperands(existing, extrusions_);
     // I modificatori continuano lo stesso corpo logico: la scena nasconde
@@ -572,6 +585,26 @@ void CadViewport::startPreviewJob() {
     QString invalid;
     // Operandi: i body e le curve del kernel sono immutabili, si condividono.
     QVector<int> operands = ForgeCad::bodyOperands(in.reuse ? in.existingResults.first() : d);
+    // solveAssembly rilegge i vincoli del mobile nelle geometrie di origine.
+    // Includi anche gli appoggi di quegli stadi, senza nasconderli nella vista.
+    const auto &mate = d.move.mate;
+    if (!in.reuse && d.operation < 0 && d.feature == BodyFeature::Transform &&
+        mate.kind != MateKind::None && mate.kind != MateKind::Fixed &&
+        mate.kind != MateKind::ClosedChain && !mate.legacyDirect) {
+        for (int i = d.firstBody; i >= 0 && i < in.index;) {
+            const auto &stage = extrusions_.at(i);
+            if (stage.operation >= 0 || stage.feature != BodyFeature::Transform ||
+                stage.move.copy || stage.move.mate.kind == MateKind::None || stage.firstBody >= i) break;
+            if (stage.suppressed) {
+                if (!operands.contains(stage.firstBody)) operands.append(stage.firstBody);
+            } else {
+                for (int source : ForgeCad::bodyOperands(stage))
+                    if (!operands.contains(source)) operands.append(source);
+                if (stage.move.mate.legacyDirect) break;
+            }
+            i = stage.firstBody;
+        }
+    }
     // La mappa collegata conserva il piano dell'appiattimento come
     // dipendenza indiretta: lo snapshot del worker deve contenerlo.
     if(d.operation<0&&d.feature==BodyFeature::SurfaceTools&&d.surfaceTool.mode==4&&

@@ -4,7 +4,8 @@
 #include "cad_render_metrics.h"
 #include "cad_render_material_preview.h"
 #include "cad_path_trace_dialog.h"
-#include "forgeCad2026_viewport_rhi.h"
+#include "cad_viewport_frame.h"
+#include <QPicture>
 
 #ifdef FORGECAD_HAS_BGFX_EGL
 #include <QOpenGLWidget>
@@ -15,6 +16,9 @@ namespace ForgeCad::Gui {
 class BgfxGlassCompositor;
 
 struct BgfxPathPreviewState {
+    TraceMode mode = TraceMode::Path;
+    int caustics = 0;
+    int abbe = 0;
     int bounces = 0;
     int samples = 0;
     int refreshMs = -1;
@@ -23,31 +27,46 @@ struct BgfxPathPreviewState {
 
 class BgfxViewport {
 public:
+    using PrepareFrame = std::function<bool()>;
+    using BuildFrame = std::function<ViewportFrame()>;
+    using ReportDevice = std::function<void(const QString &)>;
     using Submitted = std::function<void()>;
 
-    static QWidget *create(const QByteArray &request, QWidget *compositionHost,
-                           ViewportRhiWidget::PrepareFrame prepare, ViewportRhiWidget::BuildFrame build,
-                           ViewportRhiWidget::ReportDevice report, Submitted submitted,
+    static QWidget *create(const QByteArray &request,
+                           BgfxViewport::PrepareFrame prepare, BgfxViewport::BuildFrame build,
+                           BgfxViewport::ReportDevice report, Submitted submitted,
                            RenderMetrics &metrics, QWidget *parent, bool requireNvidia = false);
     virtual ~BgfxViewport() = default;
     virtual void setSceneSampleCount(int samples) = 0;
     virtual int sceneSampleCount() const = 0;
     virtual int maxSceneSampleCount() const = 0;
     virtual bool ready() const = 0;
+    virtual void requestFrame() = 0;
     virtual std::optional<ViewportMemory> memoryUsage() const { return std::nullopt; }
     virtual QImage capture() = 0;
+
+    // Solo per la presentazione asincrona su QWidget. Se il callback disegna
+    // anche la scena piana, la picture basta da sola durante il pan.
+    struct SketchFrame {
+        QPicture drawing;
+        QSize logicalSize;
+        bool direct = false;
+    };
+    std::function<bool(const ViewportFrame &, QPicture &, bool)> recordSketch;
+    const std::optional<SketchFrame> &presentedSketch() const { return presentedSketch_; }
     virtual BgfxGlassCompositor &glass() = 0;
     QImage captureMaterialPreview(const MaterialPreviewOptions &options);
     PathTraceProgress advancePathTrace(const PathTraceSettings *settings, bool cancel);
-    void setPathTracePreview(int bounces);
+    void setPathTracePreview(int bounces, TraceMode mode, int caustics, int abbe);
     void setRenderModeFallback(std::function<bool()> fallback);
     const BgfxPathPreviewState &pathPreviewState() const { return pathPreview_; }
 
 protected:
+    std::optional<SketchFrame> presentedSketch_;
     virtual void runPathTrace(PathTraceRequest &request) = 0;
     void schedulePathPreview(QWidget &surface);
     bool leaveRenderMode();
-    void reportSceneResourceError(const QString &message, const ViewportRhiWidget::ReportDevice &report);
+    void reportSceneResourceError(const QString &message, const BgfxViewport::ReportDevice &report);
     bool sceneResourceError_ = false;
     std::function<bool()> renderModeFallback_;
     BgfxPathPreviewState pathPreview_;
@@ -66,6 +85,7 @@ public:
     int maxSceneSampleCount() const override;
     bool ready() const override;
     QImage capture() override { return grabFramebuffer(); }
+    void requestFrame() override { update(); }
     BgfxGlassCompositor &glass() override { return *glass_; }
 
 protected:
@@ -76,16 +96,16 @@ protected:
 private:
     friend class BgfxViewport;
     struct Resources;
-    BgfxViewportSurface(ViewportRhiWidget::PrepareFrame prepare, ViewportRhiWidget::BuildFrame build,
-                        ViewportRhiWidget::ReportDevice report, Submitted submitted,
+    BgfxViewportSurface(BgfxViewport::PrepareFrame prepare, BgfxViewport::BuildFrame build,
+                        BgfxViewport::ReportDevice report, Submitted submitted,
                         RenderMetrics &metrics, QWidget *parent);
     bool ensureOutput(const QSize &pixels);
     void releaseResources();
     void fail(const QString &message);
 
-    ViewportRhiWidget::PrepareFrame prepare_;
-    ViewportRhiWidget::BuildFrame build_;
-    ViewportRhiWidget::ReportDevice report_;
+    BgfxViewport::PrepareFrame prepare_;
+    BgfxViewport::BuildFrame build_;
+    BgfxViewport::ReportDevice report_;
     Submitted submitted_;
     RenderMetrics &metrics_;
     std::unique_ptr<BgfxGlassCompositor> glass_;

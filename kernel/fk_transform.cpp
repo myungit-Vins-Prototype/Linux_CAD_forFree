@@ -1,3 +1,4 @@
+#include "fk_instance.h"
 #include "fk_transform.h"
 #include "fk_history_tools.h"
 
@@ -17,7 +18,7 @@ namespace {
 
 class Transformer {
 public:
-    explicit Transformer(const Transform3 &t) : t_(t) {
+    explicit Transformer(const Transform3 &t,bool instance=false) : t_(t), instance_(instance) {
         if (!t.isSimilarity(&scale_) || !(scale_ > 0.0)) throw std::domain_error("transformBody: serve una similitudine (rotazione, traslazione, simmetria, scala uniforme)");
         const Vec3 x = t.applyToVector(Vec3(1, 0, 0)), y = t.applyToVector(Vec3(0, 1, 0)), z = t.applyToVector(Vec3(0, 0, 1));
         improper_ = dot(cross(x, y), z) < 0.0;
@@ -53,6 +54,10 @@ public:
             break;
         }
         case CurveType::BSpline: {
+            if (instance_) {
+                result.first = std::make_shared<TransformedCurve>(c,t_);
+                break;
+            }
             const auto &spline = static_cast<const BSplineCurve<3> &>(*c);
             std::vector<Vec3> poles;
             for (const Vec3 &p : spline.poles()) poles.push_back(point(p));
@@ -126,6 +131,7 @@ public:
 
 private:
     Transform3 t_;
+    bool instance_;
     double scale_ = 1.0;
     bool improper_ = false;
     std::map<const Curve<3> *, std::pair<CurvePtr<3>, double>> curves_;
@@ -245,6 +251,23 @@ Body mirroredBody(const Body &input, Transformer &t, BodyHistory *history) {
     return body;
 }
 
+}
+
+Body placeInstance(const Body &base,const Transform3 &pose,BodyHistory *history) {
+    Transformer t(pose,true);
+    if (t.improper() || !std::isfinite(t.scale()) || std::abs(t.scale()-1)>1.e-12 ||
+        !std::isfinite(norm(pose.translationPart())))
+        throw std::domain_error("Posa non rigida dell'istanza");
+    // Una rototraslazione conserva parametri, incidenze e tolleranze.
+    // Nessuna reinversione delle curve nello spazio UV.
+    Body result=base;
+    for (auto v:result.vertices()) result.vertex(v).point=t.point(base.vertex(v).point);
+    for (auto e:result.edges())
+        if (base.edge(e).curve) result.edge(e).curve=t.curve(base.edge(e).curve).first;
+    for (auto f:result.faces())
+        if (base.face(f).surface) result.face(f).surface=t.surface(base.face(f).surface);
+    if (history) *history=detail::indexHistory(base,result);
+    return result;
 }
 
 Body transformBody(const Body &input, const Transform3 &transform, BodyHistory *history) {

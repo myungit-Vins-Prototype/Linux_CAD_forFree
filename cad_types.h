@@ -624,6 +624,26 @@ struct PatternParameters {
     QVector<int> excluded;
 };
 
+// Vincolo diretto: refs[0] appartiene al componente mobile, gli altri sono fissi.
+// Valori persistenti FCAD95. L'asola usa la percentuale fra i due estremi.
+enum class MateKind { None, Planes, Points, PointPlane, Coaxial, Screw, Slot, Cam, ClosedChain, Coincident, Fixed };
+struct AssemblyMate {
+    MateKind kind = MateKind::None;
+    QVector<GeometryRef> refs;
+    double offset = 0.0; // distanza, posizione % o raggio camma
+    double angle = 0.0;  // gradi, anche oltre un giro
+    double lead = 1.0;   // avanzamento con segno per giro o eccentricita'
+    // FCAD96: posa preferita rispetto alla soluzione nominale (mm, quaternione wxyz).
+    std::array<double,3> slide{};
+    std::array<double,4> spin{1,0,0,0};
+    // FCAD97. Coppia di perni sul telaio, poi una coppia per asta.
+    // N aste mobili: N-2 angoli rispetto al telaio, ultimi due per chiusura.
+    int chainPlane = 0;
+    QVector<double> chainAngles;
+    bool legacyDirect = false;
+    bool reverse = false;
+};
+
 // Spostamento di un corpo (BodyFeature::Transform): prima la rotazione di
 // `angle` gradi attorno alla retta `axis` (GeometryRef risolto a ogni
 // rigenerazione: asse del modello, spigolo rettilineo, asse di una faccia
@@ -631,6 +651,7 @@ struct PatternParameters {
 // Con `copy` il corpo di partenza resta visibile (il risultato e' una copia).
 struct TransformParameters {
     double translation[3] = {0.0, 0.0, 0.0};
+    AssemblyMate mate;
     GeometryRef axis{2, 2, {}, {}};
     double angle = 0.0;
     bool copy = false;
@@ -1011,27 +1032,6 @@ struct ExtrusionObject {
     bool historyRebuildPending = false; // risultato da rigenerare quando il cursore raggiunge la feature
 };
 
-// Aspetto persistente del corpo nel rendering. Il colore non impostato
-// eredita il colore delle facce CAD. Gli altri valori sono normalizzati.
-struct RenderMaterial {
-    enum Preset : quint8 { Custom, PolishedSteel, SatinAluminum, Plastic, Transparent };
-    QColor color;
-    double metallic = 0.0;
-    double roughness = 0.42;
-    double opacity = 1.0;
-    Preset preset = Custom;
-    ForgeCad::RenderTexture texture{};
-
-    bool operator==(const RenderMaterial &other) const {
-        return color == other.color && metallic == other.metallic && roughness == other.roughness
-            && opacity == other.opacity && preset == other.preset && texture == other.texture;
-    }
-    bool valid() const {
-        const auto unit = [](double value) { return value >= 0.0 && value <= 1.0; };
-        return preset <= Transparent && unit(metallic) && unit(roughness) && unit(opacity) && texture.valid();
-    }
-};
-
 // Corpo logico mostrato nella storyboard. Le feature conservano i risultati
 // intermedi, mentre nella scena viene mostrato soltanto `tipFeatureId`.
 struct ModelBody {
@@ -1062,6 +1062,7 @@ enum class LengthUnit { Millimeter = 0, Centimeter = 1, Meter = 2, Inch = 3, Foo
 // Stato del documento soggetto a Undo/Redo (l'orientamento degli assi si
 // salva con il documento ma non torna indietro con l'Undo).
 struct DocumentState {
+    bool assemblyDocument = false; // contenitore FASM, distinto dal modo di modifica corrente
     DocumentState() = default;
     // Le istantanee riusano l'identita' corrente senza generare un UUID.
     DocumentState(const ForgeCad::DocumentVersion &identity, const QUuid &base)

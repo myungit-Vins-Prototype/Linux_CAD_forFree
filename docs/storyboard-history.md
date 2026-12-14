@@ -82,8 +82,11 @@ appena creato non diventa un riferimento futuro per lo schizzo. Uscendo e
 riaprendo lo schizzo si torna al suo contesto storico. Questa visibilità è
 temporanea e non viene salvata nel documento.
 
-Dal menu dello schizzo, **Cambia piano di riferimento...** permette di scegliere
-un piano di origine, un datum o una faccia piana di una lavorazione precedente.
+Dal menu dello schizzo, **Cambia piano di riferimento...** apre un pannello
+flottante con un elenco vuoto. Seleziona nella vista un piano di origine, un
+piano di costruzione o una faccia piana di una lavorazione precedente.
+Ogni clic valido sostituisce la voce nell’elenco. Premi **Conferma** per
+applicare la scelta oppure **Esc** per mantenere l’appoggio originale.
 Geometria e quote conservano le coordinate locali sul nuovo piano; gli
 utilizzatori vengono rigenerati. Datum e facce restano associativi: quando cambia
 il produttore, lo schizzo segue il piano risolto. Un appoggio perso produce una

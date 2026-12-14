@@ -1,10 +1,8 @@
-#ifndef FORGECAD2026_VIEWPORT_RHI_H
-#define FORGECAD2026_VIEWPORT_RHI_H
+#ifndef FORGECAD_VIEWPORT_FRAME_H
+#define FORGECAD_VIEWPORT_FRAME_H
 
-#include "forgeCad2026_rhi_glass.h"
 #include "cad_render_scene_assets.h"
 
-#include <QRhiWidget>
 #include <QHashFunctions>
 #include <QMatrix4x4>
 #include <QVector4D>
@@ -12,13 +10,11 @@
 #include <functional>
 #include <memory>
 
-namespace ForgeCad { class RenderMetrics; }
-
 namespace ForgeCad::Gui {
 
-// Scene packets use the same world coordinates and camera as picking. Backend
-// clip-space and GPU resource lifetime are handled by the widget.
-struct RhiViewportFrame {
+// Le coordinate mondo e la camera coincidono con quelle usate dal picking. Il renderer gestisce
+// le coordinate di clip e la durata delle risorse GPU.
+struct ViewportFrame {
     enum class Pass {
         Background, GuideFaces, Guides, DepthOnly, Faces, TransparentFaces, AnalysisFaces, HighlightFaces, Edges,
         PreviewDepth, PreviewFaces, PreviewXrayFaces, PreviewEdges, SectionMask, SectionCap,
@@ -72,6 +68,11 @@ struct RhiViewportFrame {
         GeometryKey key;
         std::function<QVector<Vertex>()> pack;
         qsizetype triangles = 0;
+        // Solo corpi dell'assieme. L'anteprima mobile non entra nei gruppi statici.
+        int assemblyGroup = -1;
+        qsizetype assemblyVertices = 0;
+        // Indice valido solo nel frame corrente, escluso dalla chiave della mesh.
+        int model = -1;
     };
 
     struct Lighting {
@@ -87,6 +88,7 @@ struct RhiViewportFrame {
         float metallic;
         float roughness;
         float opacity;
+        float ior;
         bool solid;
         ForgeCad::RenderTexture texture;
     };
@@ -95,6 +97,7 @@ struct RhiViewportFrame {
     ForgeCad::RenderSceneAssets renderAssets;
     QVector4D renderTextureProjection;
 
+    QVector<QMatrix4x4> assemblyModels;
     QMatrix4x4 viewProjection;
     QMatrix4x4 view;
     QVector4D clipPlane;
@@ -103,57 +106,17 @@ struct RhiViewportFrame {
     std::array<QVector<Geometry>, size_t(Pass::Count)> geometry;
 
     void line(Pass pass, const QVector3D &first, const QVector3D &second,
-              const QVector4D &color, bool clipped = false);
-    void sectionCap(const QVector<QVector3D> &corners);
-};
+              const QVector4D &color, bool clipped = false) {
+        auto &batch = batches[size_t(pass)];
+        batch.append({first, {}, color, float(clipped)});
+        batch.append({second, {}, color, float(clipped)});
+    }
 
-class ViewportRhiRenderer {
-public:
-    ViewportRhiRenderer();
-    ~ViewportRhiRenderer();
-    bool initialize(QRhiRenderTarget *target);
-    bool render(QRhiCommandBuffer *commands, QRhiRenderTarget *target, const RhiViewportFrame &frame);
-    void clearResources();
-
-private:
-    struct Resources;
-    std::unique_ptr<Resources> resources_;
-};
-
-class ViewportRhiWidget final : public QRhiWidget {
-public:
-    using PrepareFrame = std::function<bool()>;
-    using BuildFrame = std::function<RhiViewportFrame()>;
-    using ReportDevice = std::function<void(const QString &)>;
-
-    // Run before adding a texture-backed widget to the document window.
-    static Api requestedApi(const QByteArray &request);
-    static QString apiName(Api api);
-    static QList<int> probe(Api api);
-
-    ViewportRhiWidget(Api api, PrepareFrame prepareFrame, BuildFrame buildFrame,
-                      ReportDevice reportDevice, QWidget *parent = nullptr, RenderMetrics *metrics = nullptr);
-    ~ViewportRhiWidget() override;
-    bool ready() const;
-    RhiGlassCompositor &glass() { return glass_; }
-    const RhiGlassCompositor &glass() const { return glass_; }
-
-protected:
-    void paintEvent(QPaintEvent *event) override;
-    void initialize(QRhiCommandBuffer *) override;
-    void render(QRhiCommandBuffer *commands) override;
-    void releaseResources() override;
-
-private:
-    PrepareFrame prepareFrame_;
-    BuildFrame buildFrame_;
-    ReportDevice reportDevice_;
-    RenderMetrics *metrics_;
-    ViewportRhiRenderer renderer_;
-    RhiGlassCompositor glass_;
-    QList<int> supportedSamples_;
-    bool ready_ = false;
-    bool painting_ = false;
+    void sectionCap(const QVector<QVector3D> &corners) {
+        auto &batch = batches[size_t(Pass::SectionCap)];
+        for (const int index : {0, 1, 2, 0, 2, 3})
+            batch.append({corners.at(index), {}, {0.78f, 0.36f, 0.30f, 1.0f}, 0.0f, float(Material::SectionHatch)});
+    }
 };
 
 } // namespace ForgeCad::Gui

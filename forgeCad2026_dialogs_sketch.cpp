@@ -241,6 +241,13 @@ bool helixDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
         if (pickButton)
             pickButton->setText(picking ? QStringLiteral("Termina selezione") : QStringLiteral("Scegli nella vista..."));
         const Base base = bases.value(baseBox->currentIndex());
+        GeometryRef mark;
+        if (base.source == 2) {
+            mark.kind = 5;
+            mark.index = base.body;
+            mark.point = base.point;
+        }
+        viewport->setReferenceMarks(mark.kind == 5 ? QVector<GeometryRef>{mark} : QVector<GeometryRef>{});
         const bool followsFace = base.source == 2
             && base.point.geometry == int(ForgeCad::Kernel::SurfaceType::Revolution);
         if (followsFace) typeBox->setCurrentIndex(0);
@@ -329,7 +336,9 @@ bool helixDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     }
     form->addRow(buttons);
     refresh();
-    return runFunctionPanel(window, viewport, dialog, form, buttons, [&] { return apply(currentDefinition()); });
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, [&] { return apply(currentDefinition()); });
+    viewport->setReferenceMarks({});
+    return accepted;
 }
 
 bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,

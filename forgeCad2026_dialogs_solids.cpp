@@ -24,6 +24,7 @@
 #include "cad_mass.h"
 #include "cad_measure.h"
 #include "cad_pattern.h"
+#include "cad_assembly.h"
 #include "cad_circular_pattern_fit.h"
 #include "cad_pattern_variation_editor.h"
 #include "forgeCad2026_storyboard.h"
@@ -1070,8 +1071,163 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     return accepted;
 }
 
+static bool assemblyDialog(QMainWindow *window, CadViewport *viewport, int replaced, ExtrusionObject definition,
+                           const std::function<QString(const ExtrusionObject &)> &apply) {
+    using namespace ForgeCad;
+    auto &mate = definition.move.mate;
+    mate.legacyDirect = false;
+    AssemblyFreedom freedom;
+    const auto &mode = mateMode(mate.kind);
+    const auto candidates = viewport->resultBodiesBefore(replaced);
+    if (candidates.isEmpty()) {
+        QMessageBox::information(window, mode.name, "Crea o importa prima il componente mobile.");
+        return false;
+    }
+    const int owner = replaced < 0 ? int(viewport->extrusions().size()) : replaced;
+    mate.refs.resize(mode.roles.size());
+    FunctionDialogPanel dialog(window);
+    dialog.setSizeIdentity("assembly");
+    setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
+    dialog.setWindowTitle("Assieme · " + mode.name);
+    dialog.setModal(false);
+    auto *form = dialog.createScrollableForm();
+    form->addRow(wrappedNote(mode.hint, &dialog));
+    QVector<QPushButton *> picks;
+    for (const auto &label : mode.labels) {
+        auto *button = new QPushButton(&dialog);
+        button->setAutoDefault(false);
+        form->addRow(label, button);
+        picks.append(button);
+    }
+    auto *status = new FunctionMessage(&dialog);
+    status->setMinimumWidth(280);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    std::unique_ptr<PreviewScope> preview;
+    int picking = -1;
+    const auto validate = [&]() -> QString {
+        if (picking >= 0) return "Seleziona nella vista · " + mode.labels[picking];
+        for (int i = 0; i < mate.refs.size(); ++i)
+            if (mate.refs[i].kind < 0) return "Seleziona · " + mode.labels[i];
+        Kernel::Transform3 pose;
+        QString why;
+        if (!solveAssembly(mate, definition.firstBody, owner, viewport->sketches(), viewport->extrusions(), pose, &why, freedom))
+            return why.isEmpty() ? QStringLiteral("Riferimento non valido.") : why;
+        return {};
+    };
+    const auto refresh = [&] {
+        QVector<GeometryRef> marks;
+        for (int i = 0; i < picks.size(); ++i) {
+            const auto &ref = mate.refs.at(i);
+            if (ref.kind >= 0) marks.append(ref);
+            picks[i]->setText(i == picking ? "▶ Scegli nella vista" : ref.kind < 0 ? "Seleziona…"
+                                : geometryRefText(ref, viewport->sketches(), viewport->extrusions()));
+        }
+        viewport->setReferenceMarks(marks);
+        const auto message = validate();
+        status->setText(message.isEmpty() ? freedom.text() : message);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(message.isEmpty());
+        if (!preview) return;
+        if (message.isEmpty()) preview->request(definition);
+        else {
+            viewport->clearPreview();
+            preview->label->clear();
+        }
+    };
+    const auto field = [&](QString label, double &parameter, QString suffix = {}) {
+        auto *box = new ExpressionSpinBox(&dialog);
+        box->setDecimals(6);
+        box->setRange(-1e6, 1e6);
+        if (!suffix.isEmpty()) {
+            box->setSuffix(suffix);
+            box->setLengthMeasurement(false);
+        }
+        if (suffix == " %") box->setRange(0, 100);
+        box->setValue(parameter);
+        form->addRow(label, box);
+        QObject::connect(box, &QDoubleSpinBox::valueChanged, &dialog, [&, value = &parameter](double v) {
+            *value = v;
+            refresh();
+        });
+    };
+    const auto kind = mate.kind;
+    if (kind == MateKind::Planes || kind == MateKind::Coincident || kind == MateKind::PointPlane) field("Distanza", mate.offset);
+    if (kind == MateKind::Slot) field("Posizione", mate.offset, " %");
+    if (kind == MateKind::Cam || kind == MateKind::Screw) {
+        field(kind == MateKind::Cam ? "Raggio" : "Scostamento iniziale", mate.offset);
+        field(kind == MateKind::Cam ? "Eccentricità" : "Passo per giro", mate.lead);
+        field("Rotazione", mate.angle, " °");
+    }
+    if (kind == MateKind::Planes || kind == MateKind::Coincident || kind == MateKind::Coaxial || kind == MateKind::Screw) {
+        auto *flip = new QCheckBox((kind == MateKind::Planes || kind == MateKind::Coincident) ? "Normali opposte" : "Assi opposti", &dialog);
+        flip->setChecked(mate.reverse);
+        form->addRow(flip);
+        QObject::connect(flip, &QCheckBox::toggled, &dialog, [&](bool on) { mate.reverse = on; refresh(); });
+    }
+    form->addRow(status);
+    form->addRow(buttons);
+    const auto start = [&](int i) {
+        viewport->cancelReferencePick();
+        const QString error = viewport->beginReferencePick(kind==MateKind::Coincident ? int(DatumRoleFace) : mode.roles[i], replaced);
+        picking = error.isEmpty() ? i : -1;
+        refresh();
+        if (!error.isEmpty()) status->setText(error);
+    };
+    for (int i = 0; i < picks.size(); ++i)
+        QObject::connect(picks[i], &QPushButton::clicked, &dialog, [&, i] { start(i); });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    const auto commit = [&] {
+        const auto message = validate();
+        return message.isEmpty() ? apply(definition) : message;
+    };
+    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
+        preview = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
+        viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
+            const int i = picking;
+            picking = -1;
+            if (!picked || i < 0) return refresh();
+            if (kind==MateKind::Coincident) {
+                ResolvedRef face;
+                const int other=mate.refs.at(1-i).index;
+                const auto &bodies=viewport->extrusions();
+                if (ref.kind!=5 || !candidates.contains(ref.index) ||
+                    !resolveGeometryRef(ref,owner,viewport->sketches(),bodies,face,nullptr) || !face.hasPlane ||
+                    (other>=0 && other<bodies.size() && bodies.at(other).modelBodyId==bodies.at(ref.index).modelBodyId)) {
+                    start(i);
+                    status->setText("Seleziona una faccia planare su un componente diverso.");
+                    return;
+                }
+            }
+            if (i == 0) {
+                if (ref.kind < 3 || ref.kind > 5 || !candidates.contains(ref.index)
+                    || (replaced >= 0 && ref.index != definition.firstBody)) {
+                    refresh();
+                    status->setText("Seleziona la geometria del componente mobile.");
+                    return;
+                }
+                definition.firstBody = ref.index;
+                definition.plane = viewport->extrusions().at(ref.index).plane;
+            }
+            mate.refs[i] = ref;
+            for (int j = 0; j < picks.size(); ++j)
+                if (mate.refs.at(j).kind < 0) return start(j);
+            refresh();
+        });
+        if (replaced < 0) {
+            for (int i=0;i<mate.refs.size();++i)
+                if (mate.refs.at(i).kind<0) return start(i);
+        }
+        refresh();
+    });
+    viewport->cancelReferencePick();
+    viewport->setReferencePickCallback(nullptr);
+    viewport->setReferenceMarks({});
+    preview.reset();
+    return accepted;
+}
+
 bool transformDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
                             const std::function<QString(const ExtrusionObject &)> &apply) {
+    if (initial.move.mate.kind != MateKind::None) return assemblyDialog(window, viewport, replaced, initial, apply);
     const QVector<int> candidates = viewport->resultBodiesBefore(replaced);
     if (candidates.isEmpty()) {
         QMessageBox::information(window, title, QStringLiteral("Nella scena non ci sono corpi da spostare."));

@@ -10,19 +10,20 @@
 
 namespace ForgeCad::Gui {
 namespace {
-using LocalDisplay = FeaturePreviewBuilder::LocalDisplay;
+using PreparedDisplay = FeaturePreviewBuilder::PreparedDisplay;
 
 struct CachedPreview {
     QVector<std::weak_ptr<const Kernel::Body>> bases;
     std::weak_ptr<const Kernel::Body> result;
+    BodyFeature feature;
     int presentation;
     double accuracy;
-    LocalDisplay display;
+    PreparedDisplay prepared;
 };
 
 constexpr qsizetype previewCacheBudget = 16 * 1024 * 1024;
 std::mutex previewCacheMutex;
-QCache<const Kernel::Body *, CachedPreview> localPreviewCache(previewCacheBudget);
+QCache<const Kernel::Body *, CachedPreview> preparedPreviewCache(previewCacheBudget);
 
 QVector<ForgeBody> previewBases(const ExtrusionObject &feature, const QVector<ExtrusionObject> &bodies) {
     const auto indices = feature.feature == BodyFeature::Blend ? QVector<int>{feature.firstBody} : feature.mergeBodies;
@@ -49,16 +50,24 @@ qsizetype previewDisplayCost(const BodyDisplay &display) {
     return bytes;
 }
 
-void rememberLocalPreview(const ExtrusionObject &feature, const QVector<ForgeBody> &bases, double accuracy,
-                          const BodyDisplay &display, const BodyDisplay &retained) {
+void rememberPreparedPreview(const ExtrusionObject &feature, const QVector<ForgeBody> &bases, double accuracy,
+                             const BodyDisplay &display, const BodyDisplay &retained, bool sceneResult) {
+    BodyDisplay cached;
+    if (sceneResult) {
+        cached.quality = display.quality;
+        cached.constructionCurves = display.constructionCurves;
+    } else {
+        cached = display;
+    }
     const qsizetype cost = sizeof(CachedPreview) + bases.size() * sizeof(std::weak_ptr<const Kernel::Body>)
-        + previewDisplayCost(display) + previewDisplayCost(retained);
+        + previewDisplayCost(cached) + previewDisplayCost(retained);
     if (cost > previewCacheBudget) return;
     QVector<std::weak_ptr<const Kernel::Body>> weakBases;
     for (const auto &base : bases) weakBases.append(base);
     const std::lock_guard lock(previewCacheMutex);
-    localPreviewCache.insert(feature.forgeBody.get(), new CachedPreview{
-        std::move(weakBases), feature.forgeBody, previewPresentation(feature), accuracy, {display, retained}}, cost);
+    preparedPreviewCache.insert(feature.forgeBody.get(), new CachedPreview{
+        std::move(weakBases), feature.forgeBody, feature.feature, previewPresentation(feature),
+        accuracy, {std::move(cached), retained, sceneResult}}, cost);
 }
 
 void prepareLocalDisplay(const ExtrusionObject &feature, const QVector<ForgeBody> &bases, int quality, int divisions,
@@ -78,19 +87,26 @@ bool FeaturePreviewBuilder::localFeaturePreview(const ExtrusionObject &body) {
             && body.forgeBody && !body.forgeBody->isSheet()));
 }
 
-std::optional<LocalDisplay> FeaturePreviewBuilder::cachedLocalPreview(const ExtrusionObject &feature,
+bool FeaturePreviewBuilder::fullPreviewGrid(const ExtrusionObject &body) {
+    return body.forgeBody && (localMergePreview(body) || (body.operation < 0 && body.feature == BodyFeature::Loft));
+}
+
+std::optional<PreparedDisplay> FeaturePreviewBuilder::cachedPreparedPreview(const ExtrusionObject &feature,
     const QVector<ExtrusionObject> &bodies, int quality, double accuracy) {
     if (!feature.forgeBody) return std::nullopt;
-    const auto bases = previewBases(feature, bodies);
-    if (bases.isEmpty()) return std::nullopt;
+    const bool local = localFeaturePreview(feature);
+    if (!local && !fullPreviewGrid(feature)) return std::nullopt;
+    const auto bases = local ? previewBases(feature, bodies) : QVector<ForgeBody>{};
+    if (local && bases.isEmpty()) return std::nullopt;
     const std::lock_guard lock(previewCacheMutex);
-    const auto *entry = localPreviewCache.object(feature.forgeBody.get());
-    if (!entry || entry->result.lock() != feature.forgeBody || entry->presentation != previewPresentation(feature)
-        || entry->display.patch.quality != quality || entry->accuracy != accuracy || entry->bases.size() != bases.size())
+    const auto *entry = preparedPreviewCache.object(feature.forgeBody.get());
+    if (!entry || entry->result.lock() != feature.forgeBody || entry->feature != feature.feature
+        || entry->presentation != previewPresentation(feature) || entry->prepared.display.quality != quality
+        || entry->accuracy != accuracy || entry->bases.size() != bases.size())
         return std::nullopt;
     for (qsizetype i = 0; i < bases.size(); ++i)
         if (entry->bases.at(i).lock() != bases.at(i)) return std::nullopt;
-    return entry->display;
+    return entry->prepared;
 }
 
 bool FeaturePreviewBuilder::localMergePreview(const ExtrusionObject &body) {
@@ -207,6 +223,18 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     parts << QStringLiteral("M") << n(d.move.translation[0]) << n(d.move.translation[1]) << n(d.move.translation[2]) << n(d.move.angle)
           << QString::number(d.move.copy);
     ref(d.move.axis);
+    const auto &mate = d.move.mate;
+    parts << QStringLiteral("Assembly") << n(int(mate.kind)) << n(mate.offset) << n(mate.angle) << n(mate.lead) << n(mate.reverse);
+    for (const auto &reference : mate.refs) ref(reference);
+    if (mate.kind != MateKind::None) {
+        parts << n(mate.legacyDirect);
+        for (double v : mate.slide) parts << n(v);
+        if (mate.kind == MateKind::ClosedChain) {
+            parts << n(mate.chainPlane);
+            for (double a : mate.chainAngles) parts << n(a);
+        }
+        for (double v : mate.spin) parts << n(v);
+    }
     ref(d.revolveAxisRef);
     ref(d.draftNeutral);
     parts << n(d.draftAngle) << QString::number(d.draftReverse);
@@ -320,7 +348,6 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
     if (additionalDisplays) additionalDisplays->clear();
     resolvedExtrusion.reset();
     ExtrusionObject body = in.definition;
-    const bool loft = body.operation < 0 && body.feature == BodyFeature::Loft;
     const int divisions = in.quality <= 0 ? 3 : in.quality == 1 ? 5 : 7;
     if (in.reuse) {
         if (in.existingResults.isEmpty()) return false;
@@ -328,16 +355,20 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
         if (notice) *notice = in.existingResults.first().notice;
         if (merged) *merged = in.existingResults.first().mergeBodies;
         const auto &existing = in.existingResults.first();
-        if (localFeaturePreview(existing) && geometry) {
-            if (auto local = cachedLocalPreview(existing, in.bodies, in.quality, in.calculationAccuracy)) {
-                display = std::move(local->patch);
-                retainedDisplay = std::move(local->retained);
-            } else if (const auto bases = previewBases(existing, in.bodies); !bases.isEmpty()) {
-                prepareLocalDisplay(existing, bases, in.quality, divisions,
-                    existing.display.quality == in.quality ? &existing.display : nullptr, display, retainedDisplay);
-                rememberLocalPreview(existing, bases, in.calculationAccuracy, display, retainedDisplay);
-            }
+        auto cached = cachedPreparedPreview(existing, in.bodies, in.quality, in.calculationAccuracy);
+        if (cached && !cached->sceneResult) {
+            display = std::move(cached->display);
+            retainedDisplay = std::move(cached->retained);
+            if (sceneResult) *sceneResult = false;
+            return true;
+        }
+        const bool local = localFeaturePreview(existing);
+        const auto bases = local && !cached ? previewBases(existing, in.bodies) : QVector<ForgeBody>{};
+        if (!bases.isEmpty()) {
+            prepareLocalDisplay(existing, bases, in.quality, divisions,
+                existing.display.quality == in.quality ? &existing.display : nullptr, display, retainedDisplay);
             if (!display.vertices.isEmpty()) {
+                rememberPreparedPreview(existing, bases, in.calculationAccuracy, display, retainedDisplay, false);
                 if (sceneResult) *sceneResult = false;
                 return true;
             }
@@ -349,10 +380,20 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
             BodyDisplay ready = existing.display;
             if (ready.quality != in.quality || (ready.vertices.isEmpty() && ready.edges.isEmpty()))
                 ForgeCad::tessellateGeometry(existing, in.quality, ready);
-            if (loft && existing.forgeBody && ready.constructionCurves.isEmpty())
-                ForgeCad::forgeSurfaceConstructionCurves(*existing.forgeBody, ready, divisions);
-            if (i == 0) display = std::move(ready);
-            else if (additionalDisplays) additionalDisplays->append(std::move(ready));
+            if (i == 0) {
+                const bool grid = fullPreviewGrid(existing);
+                if (cached) {
+                    ready.constructionCurves = std::move(cached->display.constructionCurves);
+                } else {
+                    if (grid && ready.constructionCurves.isEmpty())
+                        forgeSurfaceConstructionCurves(*existing.forgeBody, ready, divisions, localMergePreview(existing));
+                    if (!bases.isEmpty() || (grid && !local))
+                        rememberPreparedPreview(existing, bases, in.calculationAccuracy, ready, {}, true);
+                }
+                display = std::move(ready);
+            } else if (additionalDisplays) {
+                additionalDisplays->append(std::move(ready));
+            }
         }
         return true;
     }
@@ -374,15 +415,14 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
     const auto bases = local ? previewBases(body, in.bodies) : QVector<ForgeBody>{};
     if (!bases.isEmpty()) {
         prepareLocalDisplay(body, bases, in.quality, divisions, nullptr, display, retainedDisplay);
-        rememberLocalPreview(body, bases, in.calculationAccuracy, display, retainedDisplay);
+        if (!display.vertices.isEmpty())
+            rememberPreparedPreview(body, bases, in.calculationAccuracy, display, retainedDisplay, false);
     } else {
         ForgeCad::tessellateGeometry(body, in.quality, display);
     }
-    if (in.definition.operation < 0 && body.forgeBody) {
-        if (loft)
-            ForgeCad::forgeSurfaceConstructionCurves(*body.forgeBody, display, divisions);
-        else if (localMergePreview(in.definition) && !local)
-            ForgeCad::forgeSurfaceConstructionCurves(*body.forgeBody, display, divisions, true);
+    if (!local && fullPreviewGrid(body)) {
+        forgeSurfaceConstructionCurves(*body.forgeBody, display, divisions, localMergePreview(body));
+        rememberPreparedPreview(body, {}, in.calculationAccuracy, display, {}, true);
     }
     return true;
 }

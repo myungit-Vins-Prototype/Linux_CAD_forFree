@@ -1,3 +1,4 @@
+#include "cad_icons.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_render_material_preview.h"
 #include "cad_path_trace_dialog.h"
@@ -16,6 +17,7 @@
 #include "cad_bgfx_viewport.h"
 #include "cad_path_trace_oidn.h"
 
+#include <QActionGroup>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -24,14 +26,6 @@
 #include <QPointer>
 #include <QScreen>
 #include <QVBoxLayout>
-#endif
-
-#ifdef FORGECAD_HAS_RHI
-#include "cad_document_tabs.h"
-#include "forgeCad2026_viewport_rhi.h"
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-#include "forgeCad2026_viewport_direct.h"
-#endif
 #endif
 
 void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewport) {
@@ -59,31 +53,48 @@ void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewp
                 action->setChecked(false);
                 return true;
             });
-            auto *preview = new QAction(QStringLiteral("Anteprima path tracing"), renderMenu);
-            preview->setObjectName(QStringLiteral("bgfxPathTracePreviewAction"));
-            preview->setCheckable(true);
-            preview->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_R));
-            preview->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-            preview->setStatusTip(QStringLiteral("Calcola campioni progressivi quando la vista è ferma"));
-            viewport->addAction(preview);
+            auto *previews = new QActionGroup(renderMenu);
+            previews->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
             const auto actions = renderMenu->actions();
-            renderMenu->insertAction(actions.value(actions.indexOf(raster) + 1), preview);
-            QObject::connect(preview, &QAction::toggled, viewport, [surface, viewport, raster](bool enabled) {
-                int bounces = 0;
-                if (enabled) {
-                    raster->setChecked(true);
-                    viewport->setFocus(Qt::ShortcutFocusReason);
-                    const QSettings preferences;
-                    const PathTraceSettings defaults;
-                    bounces = std::clamp(preferences.value(QStringLiteral("interface/finalRender/pathTraceBounces"),
-                                                           defaults.bounces).toInt(), 1, 16);
+            auto *before = actions.value(actions.indexOf(raster) + 1);
+            for (const auto mode : {TraceMode::Path, TraceMode::Ray}) {
+                const bool classic = mode == TraceMode::Ray;
+                auto *preview = new QAction(classic ? QStringLiteral("Anteprima ray tracing")
+                                                    : QStringLiteral("Anteprima path tracing"), renderMenu);
+                preview->setIcon(ForgeCad::commandIcon(classic ? "renderRay" : "renderPath"));
+                preview->setObjectName(classic ? QStringLiteral("bgfxRayTracePreviewAction")
+                                               : QStringLiteral("bgfxPathTracePreviewAction"));
+                preview->setCheckable(true);
+                previews->addAction(preview);
+                if (!classic) {
+                    preview->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_R));
+                    preview->setShortcutContext(Qt::WidgetWithChildrenShortcut);
                 }
-                surface->setPathTracePreview(bounces);
-                viewport->update();
-            });
-            QObject::connect(raster, &QAction::toggled, preview, [preview](bool enabled) {
-                if (!enabled) preview->setChecked(false);
-            });
+                preview->setStatusTip(classic ? QStringLiteral("Luce diretta, ombre, riflessi e rifrazione")
+                                              : QStringLiteral("Illuminazione globale con rimbalzi diffusi"));
+                viewport->addAction(preview);
+                renderMenu->insertAction(before, preview);
+                QObject::connect(preview, &QAction::toggled, viewport, [surface, viewport, raster, mode](bool enabled) {
+                    int bounces = 0, caustics = 0, abbe = 0;
+                    if (enabled) {
+                        raster->setChecked(true);
+                        viewport->setFocus(Qt::ShortcutFocusReason);
+                        const QSettings preferences;
+                        const PathTraceSettings defaults;
+                        bounces = std::clamp(preferences.value(QStringLiteral("interface/finalRender/pathTraceBounces"),
+                                                               defaults.bounces).toInt(), 1, 16);
+                        caustics = std::clamp(preferences.value(QStringLiteral("interface/finalRender/pathTraceCaustics"),
+                                                               defaults.caustics).toInt(), 0, PathTraceSettings::maxCaustics);
+                        abbe = std::clamp(preferences.value(QStringLiteral("interface/finalRender/pathTraceAbbe"),
+                                                           defaults.abbe).toInt(), 0, PathTraceSettings::maxAbbe);
+                    }
+                    surface->setPathTracePreview(bounces, mode, caustics, abbe);
+                    viewport->update();
+                });
+                QObject::connect(raster, &QAction::toggled, preview, [preview](bool enabled) {
+                    if (!enabled) preview->setChecked(false);
+                });
+            }
         }
         oidnAvailable = pathTraceOidnAvailable(PathTraceDenoiser::Oidn);
         oidnMetalAvailable = effectiveRendererRequest() == "bgfx-metal"
@@ -91,8 +102,10 @@ void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewp
         trace = [surface, viewport](const PathTraceSettings *settings, bool cancel) {
             if (!settings) return surface->advancePathTrace(nullptr, cancel);
             viewport->initializeRenderLighting();
-            if (surface->pathPreviewState().bounces && surface->pathPreviewState().bounces != settings->bounces)
-                surface->setPathTracePreview(settings->bounces);
+            const auto &preview = surface->pathPreviewState();
+            if (preview.bounces && (preview.bounces != settings->bounces || preview.caustics != settings->caustics
+                                    || preview.abbe != settings->abbe))
+                surface->setPathTracePreview(settings->bounces, preview.mode, settings->caustics, settings->abbe);
             const auto previous = viewport->property("bgfxPathTraceScene");
             viewport->setProperty("bgfxPathTraceScene", true);
             const auto restore = qScopeGuard([&] { viewport->setProperty("bgfxPathTraceScene", previous); });
@@ -103,6 +116,7 @@ void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewp
     renderMenu->addSeparator();
     installPathTraceAction(renderMenu, viewport, std::move(trace), oidnAvailable, oidnMetalAvailable);
     auto *action = renderMenu->addAction(QStringLiteral("Prova rendering materiali…"));
+    action->setIcon(ForgeCad::commandIcon("renderTest"));
     action->setObjectName(QStringLiteral("bgfxMaterialPreviewAction"));
 #ifdef FORGECAD_HAS_BGFX
     if (surface) {
@@ -234,8 +248,65 @@ private:
     bool timerPending_ = false, timerTried_ = false, timerValid_ = false;
 };
 
-#ifdef FORGECAD_HAS_RHI
+#ifdef FORGECAD_HAS_BGFX
 namespace {
+// Il pan di uno schizzo senza solidi non richiede profondità. Riusa i
+// vertici già preparati per bgfx, compresi tratteggi e punti di costruzione.
+bool paintPlanarPan(QPainter &painter, const ForgeCad::Gui::ViewportFrame &frame,
+                    QSize size, const BackgroundSettings &background) {
+    using Pass = ForgeCad::Gui::ViewportFrame::Pass;
+    if (frame.renderCadScene || !frame.viewProjection.isAffine()) return false;
+    for (size_t i = 0; i < frame.batches.size(); ++i) {
+        if (!frame.geometry[i].isEmpty()) return false;
+        if (frame.batches[i].isEmpty()) continue;
+        switch (Pass(i)) {
+        case Pass::Background: case Pass::GuideFaces: case Pass::Guides:
+        case Pass::Overlay: case Pass::PickHighlight: case Pass::SketchStrokes: break;
+        default: return false;
+        }
+    }
+    const QRect bounds(QPoint(), size);
+    const QPointF center = QRectF(bounds).center();
+    const double angle = qDegreesToRadians(double(background.angle));
+    const QPointF direction(std::cos(angle), -std::sin(angle));
+    const auto offset = direction * (std::abs(direction.x()) * center.x() + std::abs(direction.y()) * center.y());
+    QLinearGradient gradient(center - offset, center + offset);
+    const auto start = background.startColor;
+    const auto end = background.gradient ? background.endColor : start;
+    gradient.setColorAt(0, start);
+    gradient.setColorAt(1, end);
+    gradient.setColorAt(background.position, QColor::fromRgbF((start.redF()+end.redF())*.5,
+                        (start.greenF()+end.greenF())*.5, (start.blueF()+end.blueF())*.5));
+    painter.save();
+    painter.fillRect(bounds, gradient);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto project = [&](const QVector3D &point) {
+        const auto ndc = frame.viewProjection.map(point);
+        return QPointF((1. + ndc.x()) * center.x(), (1. - ndc.y()) * center.y());
+    };
+    for (const Pass pass : {Pass::GuideFaces, Pass::Guides, Pass::Overlay, Pass::PickHighlight, Pass::SketchStrokes}) {
+        const auto &vertices = frame.batches[size_t(pass)];
+        const bool faces = pass == Pass::GuideFaces || pass == Pass::PickHighlight;
+        const int stride = faces ? 3 : 2;
+        for (qsizetype i = 0; i + stride <= vertices.size(); i += stride) {
+            const auto c = vertices[i].color;
+            const QColor color = QColor::fromRgbF(c.x(), c.y(), c.z(), c.w());
+            const auto a = project(vertices[i].position), b = project(vertices[i+1].position);
+            if (faces) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(color);
+                painter.drawConvexPolygon(QPolygonF{a, b, project(vertices[i+2].position)});
+            } else {
+                painter.setPen(QPen(color, pass == Pass::SketchStrokes ? frame.faceEdgeWidth + 1. : 1.,
+                                    Qt::SolidLine, Qt::FlatCap));
+                painter.drawLine(a, b);
+            }
+        }
+    }
+    painter.restore();
+    return true;
+}
+
 class ViewportAnnotations final : public QWidget {
 public:
     ViewportAnnotations(QWidget *parent, std::function<void(QPainter &)> paint)
@@ -257,18 +328,15 @@ private:
 #endif
 
 void CadViewport::initializeRenderSurface() {
-    // All viewports in a Qt top-level widget, including the file preview,
-    // have to agree on the backend before their window is created.
 #ifdef FORGECAD_HAS_BGFX
     const auto request = ForgeCad::Gui::effectiveRendererRequest();
 #else
     const auto request = qgetenv("FORGECAD_RENDERER").trimmed().toLower();
 #endif
     connect(this, &CadViewport::frameSwapped, this, [this] { renderMetrics_.submitted(); });
-#ifdef FORGECAD_HAS_RHI
-    using ForgeCad::Gui::ViewportRhiWidget;
+#ifdef FORGECAD_HAS_BGFX
     const auto prepare = [this] { return !responsiveWork_ && prepareDisplayFrame(true); };
-    const auto build = [this] { return buildRhiFrame(); };
+    const auto build = [this] { return buildViewportFrame(); };
     const auto report = [this](const QString &description) {
         if (rendererCallback_) rendererCallback_(description);
     };
@@ -276,14 +344,31 @@ void CadViewport::initializeRenderSurface() {
         annotationSurface_ = new ViewportAnnotations(this, [this](QPainter &painter) {
             if (!painted_ || responsiveWork_) return;
             const bool rendering = renderMaterialsActive();
-#ifdef FORGECAD_HAS_BGFX
-            if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+            if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
                 surface->glass().clipAnnotations(painter, rect());
+                if (const auto &sketch = surface->presentedSketch()) {
+                    if (sketch->logicalSize.isEmpty()) return;
+                    const auto &picture = sketch->drawing;
+                    // Come drawImage(rect(), displayed_) durante un resize.
+                    painter.scale(double(width()) / sketch->logicalSize.width(),
+                                  double(height()) / sketch->logicalSize.height());
+                    // QPicture compensa automaticamente i DPI della destinazione.
+                    // Qui le coordinate sono già in pixel logici del widget.
+                    painter.scale(double(picture.logicalDpiX()) / painter.device()->logicalDpiX(),
+                                  double(picture.logicalDpiY()) / painter.device()->logicalDpiY());
+                    painter.drawPicture(0, 0, picture);
+                    return;
+                }
+                // In ingresso attendi la prima scena dello schizzo. EGL invece
+                // compone direttamente nel paint di Qt.
+                if (sketchMode_ && !qobject_cast<QOpenGLWidget *>(bgfxSurface_)) return;
                 const auto &preview = surface->pathPreviewState();
                 if (rendering && preview.bounces && (preview.samples || preview.refreshMs >= 0 || !preview.error.isEmpty())) {
+                    const QString method = preview.mode == ForgeCad::Gui::TraceMode::Ray
+                        ? QStringLiteral("Ray tracing") : QStringLiteral("Path tracing");
                     const QString label = !preview.error.isEmpty() ? preview.error
-                        : preview.samples ? QStringLiteral("Path tracing · %1 campioni").arg(preview.samples)
-                                          : QStringLiteral("Preparazione anteprima path tracing…");
+                        : preview.samples ? QStringLiteral("%1 · %2 campioni").arg(method).arg(preview.samples)
+                                          : QStringLiteral("%1 · Preparazione anteprima…").arg(method);
                     const QRect available = rect().adjusted(16, 16, -16, -16);
                     const QRect measured = painter.boundingRect(available, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, label);
                     painter.save();
@@ -293,39 +378,35 @@ void CadViewport::initializeRenderSurface() {
                     painter.restore();
                 }
             }
-#endif
             if (rendering && !property("sceneLightGuideIndex").isValid()
                 && !property("renderLightGuideIndex").isValid()) return;
-            if (const auto *glass = rhiGlass()) glass->clipAnnotations(painter, rect());
             if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
             drawViewportAnnotations(painter);
         });
         annotationSurface_->setGeometry(rect());
     };
-    QWidget *host = window();
-    // Una pagina può nascere come QMainWindow prima di entrare nelle schede.
-    if (host->property("documentWorkspace").toBool())
-        if (auto *tabs = ForgeCad::documentTabsWindow(this)) host = tabs;
-    const auto translucentHost = [host] {
-        if (!host->windowHandle() && !host->testAttribute(Qt::WA_TranslucentBackground)) {
-            host->setAttribute(Qt::WA_TranslucentBackground);
-            host->setAttribute(Qt::WA_NoSystemBackground, false);
-        }
-        return host->testAttribute(Qt::WA_TranslucentBackground);
-    };
-#ifdef FORGECAD_HAS_BGFX
     if (request == "bgfx" || request == "bgfx-vulkan" || request == "bgfx-metal" || request == "bgfx-d3d11") {
-        if (request == "bgfx-vulkan" && QGuiApplication::platformName().startsWith(QStringLiteral("wayland")))
-            translucentHost();
-        auto *surface = ForgeCad::Gui::BgfxViewport::create(request, host, prepare, build, report,
+        auto *surface = ForgeCad::Gui::BgfxViewport::create(request, prepare, build, report,
             [this] { emit frameSwapped(); }, renderMetrics_, this, ForgeCad::Gui::automaticVulkanUsesNvidia());
         if (surface) {
-            directSurface_ = surface;
+            bgfxSurface_ = surface;
             surface->setGeometry(rect());
             createAnnotations();
+            if (auto *bgfx = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(surface)) {
+                bgfx->recordSketch = [this](const ForgeCad::Gui::ViewportFrame &scene, QPicture &picture, bool interactive) {
+                    if (!sketchMode_) return false;
+                    QPainter painter(&picture);
+                    painter.setFont(font());
+                    const bool direct = interactive && panning_ && sketchCameraLocked_ && !sketchViewUnlocked_
+                        && extrusions_.isEmpty() && !section_.enabled && preview_.key.isEmpty()
+                        && paintPlanarPan(painter, scene, size(), background_);
+                    drawViewportAnnotations(painter);
+                    return direct;
+                };
+            }
             connect(this, &CadViewport::frameSwapped, annotationSurface_,
                     [this, previousSamples = 0, previousPending = false, previousError = QString{}]() mutable {
-                const auto *bgfx = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_);
+                const auto *bgfx = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_);
                 if (!bgfx) return;
                 const auto &preview = bgfx->pathPreviewState();
                 const bool pending = preview.refreshMs >= 0;
@@ -339,48 +420,7 @@ void CadViewport::initializeRenderSurface() {
         }
     }
 #endif
-    if (request == "vulkan-direct") {
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-        using ForgeCad::Gui::ViewportDirectSurface;
-        const auto samples = ViewportDirectSurface::supportedSampleCounts();
-        if (!samples.isEmpty() && translucentHost()) {
-            rhiSampleCounts_ = samples;
-            auto *surface = new ViewportDirectSurface(prepare, build, report, [this] { emit frameSwapped(); }, this, &renderMetrics_);
-            directSurface_ = surface;
-            surface->setGeometry(rect());
-            createAnnotations();
-            return;
-        }
-#endif
-        qWarning("ForgeCAD: Vulkan diretto non disponibile, provo QRhiWidget Vulkan.");
-    }
-    const auto api = ViewportRhiWidget::requestedApi(request);
-    if (api != QRhiWidget::Api::OpenGL) {
-        static const auto samples = ViewportRhiWidget::probe(api);
-        if (!samples.isEmpty()) {
-            // Su Wayland Qt deve comporre i glifi raster come ARGB premoltiplicato.
-            if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) translucentHost();
-            rhiSampleCounts_ = samples;
-            auto *surface = new ViewportRhiWidget(api, prepare, build, report, this, &renderMetrics_);
-            rhiSurface_ = surface;
-            surface->setAttribute(Qt::WA_TransparentForMouseEvents);
-            createAnnotations();
-            connect(surface, &QRhiWidget::frameSubmitted, this, &CadViewport::frameSwapped);
-            connect(surface, &QRhiWidget::renderFailed, this, [this, api, reported = false]() mutable {
-                if (reported) return;
-                reported = true;
-                const auto message = QStringLiteral("QRhi %1: composizione della finestra non disponibile. "
-                                                    "Riavviare ForgeCAD con FORGECAD_RENDERER=opengl.")
-                                         .arg(ViewportRhiWidget::apiName(api));
-                qWarning().noquote() << message;
-                if (rendererCallback_) rendererCallback_(message);
-            });
-            surface->setGeometry(rect());
-            return;
-        }
-    }
-#endif
-    if (!request.isEmpty() && request != "opengl") {
+    if (!request.isEmpty() && request != "opengl" && request != "auto") {
         static const bool logged = [&request] {
             qWarning().noquote() << QStringLiteral("Renderer %1 non disponibile. ForgeCAD usa OpenGL.")
                                         .arg(QString::fromUtf8(request));
@@ -398,50 +438,23 @@ void CadViewport::initializeRenderSurface() {
 void CadViewport::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     if (glSurface_) glSurface_->setGeometry(rect());
-    if (rhiSurface_) rhiSurface_->setGeometry(rect());
-    if (directSurface_) directSurface_->setGeometry(rect());
+    if (bgfxSurface_) bgfxSurface_->setGeometry(rect());
     if (annotationSurface_) annotationSurface_->setGeometry(rect());
     if (camera_.autoFit_ && painted_ && !sketchMode_) fitView(sceneGeometryPoints());
 }
 
 void CadViewport::update() {
     if (glSurface_) glSurface_->update();
-    if (rhiSurface_) rhiSurface_->update();
 #ifdef FORGECAD_HAS_BGFX
-    if (dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) directSurface_->update();
-    else
+    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) surface->requestFrame();
 #endif
-    {
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-        if (directSurface_) static_cast<ForgeCad::Gui::ViewportDirectSurface *>(directSurface_)->requestFrame();
-#endif
-    }
     if (annotationSurface_) annotationSurface_->update();
-}
-
-ForgeCad::Gui::RhiGlassCompositor *CadViewport::rhiGlass() const {
-#ifdef FORGECAD_HAS_BGFX
-    if (dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) return nullptr;
-#endif
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-    if (directSurface_) return &static_cast<ForgeCad::Gui::ViewportDirectSurface *>(directSurface_)->glass();
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (rhiSurface_) return &static_cast<ForgeCad::Gui::ViewportRhiWidget *>(rhiSurface_)->glass();
-#endif
-    return nullptr;
 }
 
 void CadViewport::setGlassPanel(quintptr id, const QRect &rect, int blur, int radius, bool visible) {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         if (surface->glass().setPanel(id, rect, blur, radius, visible)) update();
-        return;
-    }
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (auto *glass = rhiGlass()) {
-        if (glass->setPanel(id, rect, blur, radius, visible)) update();
         return;
     }
 #endif
@@ -451,14 +464,8 @@ void CadViewport::setGlassPanel(quintptr id, const QRect &rect, int blur, int ra
 
 void CadViewport::removeGlassPanel(quintptr id) {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         if (surface->glass().removePanel(id)) update();
-        return;
-    }
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (auto *glass = rhiGlass()) {
-        if (glass->removePanel(id)) update();
         return;
     }
 #endif
@@ -468,30 +475,17 @@ void CadViewport::removeGlassPanel(quintptr id) {
 
 bool CadViewport::gpuGlassAvailable() const {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_))
+    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_))
         return surface->glass().available();
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (const auto *glass = rhiGlass()) return glass->available();
 #endif
     return glSurface_ && glassCompositor_.available();
 }
 
 QImage CadViewport::grabFramebuffer() {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         if (responsiveWork_) return {};
         return surface->capture();
-    }
-#endif
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-    if (directSurface_) return static_cast<ForgeCad::Gui::ViewportDirectSurface *>(directSurface_)->grabFramebuffer();
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (rhiSurface_) {
-        if (responsiveWork_) return {};
-        prepareDisplayFrame();
-        return static_cast<ForgeCad::Gui::ViewportRhiWidget *>(rhiSurface_)->grabFramebuffer();
     }
 #endif
     return glSurface_ ? glSurface_->grabFramebuffer() : QImage();
@@ -503,13 +497,7 @@ QOpenGLContext *CadViewport::context() const {
 
 bool CadViewport::isValid() const {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) return surface->ready();
-#endif
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-    if (directSurface_) return static_cast<const ForgeCad::Gui::ViewportDirectSurface *>(directSurface_)->ready();
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (rhiSurface_) return static_cast<ForgeCad::Gui::ViewportRhiWidget *>(rhiSurface_)->ready();
+    if (auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) return surface->ready();
 #endif
     return glSurface_ && glSurface_->isValid();
 }
@@ -532,7 +520,7 @@ QWidget *CadViewport::glPaintDevice() const {
 
 std::optional<ForgeCad::ViewportMemory> CadViewport::renderMemory() const {
 #ifdef FORGECAD_HAS_BGFX
-    if (const auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_))
+    if (const auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_))
         return surface->memoryUsage();
 #endif
     return std::nullopt;
@@ -540,43 +528,19 @@ std::optional<ForgeCad::ViewportMemory> CadViewport::renderMemory() const {
 
 void CadViewport::setAntialiasing(int samples) {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+    if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         surface->setSceneSampleCount(samples);
         return;
     }
 #endif
-#ifdef FORGECAD_HAS_RHI
-    if (rhiSurface_ || directSurface_) {
-        int selected = 1;
-        for (const int count : rhiSampleCounts_)
-            if (count <= samples) selected = qMax(selected, count);
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-        if (directSurface_) static_cast<ForgeCad::Gui::ViewportDirectSurface *>(directSurface_)->setSampleCount(selected);
-        else
-#endif
-            static_cast<ForgeCad::Gui::ViewportRhiWidget *>(rhiSurface_)->setSampleCount(selected);
-    } else
-#endif
-        sceneRenderer_.setAntialiasing(samples);
+    sceneRenderer_.setAntialiasing(samples);
     update();
 }
 
 int CadViewport::antialiasing() const {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+    if (auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         const int count = surface->sceneSampleCount();
-        return count == 1 ? 0 : count;
-    }
-#endif
-#ifdef FORGECAD_HAS_DIRECT_VULKAN
-    if (directSurface_) {
-        const int count = static_cast<const ForgeCad::Gui::ViewportDirectSurface *>(directSurface_)->sampleCount();
-        return count == 1 ? 0 : count;
-    }
-#endif
-#ifdef FORGECAD_HAS_RHI
-    if (rhiSurface_) {
-        const int count = static_cast<ForgeCad::Gui::ViewportRhiWidget *>(rhiSurface_)->sampleCount();
         return count == 1 ? 0 : count;
     }
 #endif
@@ -585,13 +549,10 @@ int CadViewport::antialiasing() const {
 
 int CadViewport::maxAntialiasing() const {
 #ifdef FORGECAD_HAS_BGFX
-    if (auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+    if (auto *surface = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         const int count = surface->maxSceneSampleCount();
         return count == 1 ? 0 : count;
     }
 #endif
-    int samples = 0;
-    for (const int count : rhiSampleCounts_)
-        if (count > 1) samples = qMax(samples, count);
-    return (rhiSurface_ || directSurface_) ? samples : sceneRenderer_.maxAntialiasing();
+    return sceneRenderer_.maxAntialiasing();
 }

@@ -1,4 +1,4 @@
-$input v_normal, v_position
+$input v_normal, v_position, v_localXY
 
 #include <bgfx_shader.sh>
 
@@ -43,7 +43,8 @@ vec3 studioEnvironment(vec3 ray, float roughness)
     return radiance;
 }
 
-const float pi = 3.14159265359;
+// In HLSL un const globale senza static occupa uno slot del buffer uniform.
+CONST(float pi) = 3.14159265359;
 
 vec3 hdrRadiance(vec3 direction, float lod)
 {
@@ -153,7 +154,9 @@ vec4 renderLamp(int index)
 {
     int width = int(u_renderLightInfo.y);
     vec2 uv = (vec2(float(index % width), float(index / width)) + 0.5) / u_renderLightInfo.yz;
-    return texture2D(s_renderLights, uv);
+    // La tabella delle luci ha un solo livello. Il LOD esplicito evita
+    // derivate implicite nel ciclo a lunghezza variabile su Direct3D 11.
+    return texture2DLod(s_renderLights, uv, 0.0);
 }
 
 vec3 illuminate(vec3 position, vec3 n, vec3 view, vec3 color, float roughness, float metallic, vec3 f0, float shadow)
@@ -187,17 +190,25 @@ vec3 illuminate(vec3 position, vec3 n, vec3 view, vec3 color, float roughness, f
 
 void main()
 {
-    bool floor = u_surfaceProperties.w > 0.5;
+    bool floor = u_surfaceProperties.w < 0.0;
+    float ior = abs(u_surfaceProperties.w);
+    float contrast = (ior - 1.0) / (ior + 1.0);
     vec3 n = normalize(v_normal);
     vec3 view = normalize(u_materialCamera.xyz);
-    if (!floor && dot(n, view) < 0.0) n = -n;
+    if (dot(n, view) < 0.0) n = -n;
     float roughness = clamp(u_surfaceProperties.y, 0.065, 1.0);
     float metallic = u_surfaceProperties.x;
     vec3 color = u_surfaceMaterial.rgb;
     if (u_surfaceMaterial.a > 0.0)
-        color *= renderTextureColor((v_position - u_bodyTextureProjection.xyz) / u_bodyTextureProjection.w,
-                                    n, u_bodyTextureRect, u_surfaceMaterial.a);
-    vec3 f0 = mix(vec3_splat(0.04), color, metallic);
+    {
+        if (floor)
+            color *= floorTextureColor(v_localXY, u_bodyTextureRect, u_surfaceMaterial.a);
+        else
+            color *= renderTextureColor((v_position - u_bodyTextureProjection.xyz) / u_bodyTextureProjection.w,
+                                        n, u_bodyTextureRect, u_surfaceMaterial.a);
+    }
+    vec3 dielectric = vec3_splat(contrast * contrast);
+    vec3 f0 = mix(dielectric, color, metallic);
     float shadow = shadowVisibility(v_position + (floor ? vec3_splat(0.0) : n * u_materialStage.w * 0.003),
                                     floor ? 0.0014 : 0.0025);
     if (floor && u_sceneImages.z > 0.5) {
@@ -223,5 +234,17 @@ void main()
         vec2 ground = (v_position.xy - u_materialStage.xy) / u_materialStage.w;
         rgb *= mix(1.0, 0.59, smoothstep(0.45, 3.2, length(ground * vec2(0.82, 0.62))));
     }
-    gl_FragColor = vec4(displayColor(rgb), u_surfaceProperties.z);
+    float opacity = u_surfaceProperties.z;
+    // Il raster miscela il fondale e conserva il riflesso del vetro.
+    // La deviazione dei raggi attraverso la geometria è nel path tracing.
+    float reflection = (1.0 - opacity) * (ior > 1.0 ? fresnelSchlick(dielectric, max(dot(n, view), 0.0)).x : 0.0);
+    vec3 result = opacity * displayColor(rgb);
+    if (reflection > 0.0 && u_materialOptions.x > 0.5) {
+        vec3 ray = reflect(-view, n);
+        vec3 reflected = u_sceneImages.x >= 0.0
+            ? hdrRadiance(ray, roughness * u_sceneImages.y) : studioEnvironment(ray, roughness);
+        result += reflection * displayColor(reflected);
+    }
+    float alpha = opacity + reflection;
+    gl_FragColor = vec4(result / max(alpha, 0.00001), alpha);
 }

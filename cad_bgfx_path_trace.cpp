@@ -1,6 +1,7 @@
 #include "cad_bgfx_path_trace.h"
 #include "cad_bgfx_glass.h"
-#include "forgeCad2026_viewport_rhi.h"
+#include "cad_bgfx_displacement.h"
+#include "cad_viewport_frame.h"
 #include "kernel/fk_parallel.h"
 
 #include <QElapsedTimer>
@@ -9,6 +10,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <new>
 #include <vector>
 
@@ -108,30 +110,37 @@ template <class Handle> void releaseHandle(Handle &handle) {
 } // namespace
 
 struct PathTraceGeometryCache {
-    QVector<RhiViewportFrame::Geometry> source;
+    QVector<ViewportFrame::Geometry> source;
     std::vector<QVector4D> packed;
     Bounds bounds;
     size_t triangleOffset = 0;
     QVector3D center;
     float radius = 0.f;
 
-    bool matches(const QVector<RhiViewportFrame::Geometry> &geometry) const {
+    RenderTexture relief;
+    QVector3D floorOffset, floorRotation;
+
+    bool matches(const QVector<ViewportFrame::Geometry> &geometry, const RenderSceneAssets &assets) const {
+        const auto &texture = assets.floorMaterial.texture;
+        if (relief.displaces() != (assets.floor && texture.displaces())) return false;
+        if (relief.displaces() && (!(relief == texture) || floorOffset != assets.floorOffset
+                                  || floorRotation != assets.floorRotation)) return false;
         return std::equal(source.cbegin(), source.cend(), geometry.cbegin(), geometry.cend(),
                           [](const auto &a, const auto &b) { return a.key == b.key; });
     }
 
-    QString build(const QVector<RhiViewportFrame::Geometry> &geometry) {
+    QString build(const QVector<ViewportFrame::Geometry> &geometry, const RenderSceneAssets &assets) {
         std::vector<Triangle> triangles;
         for (qsizetype part = 0; part < geometry.size(); ++part) {
             const auto vertices = geometry[part].pack();
             if (triangles.size() + size_t(vertices.size() / 3) > maxTriangles)
-                return QStringLiteral("La scena supera il limite di 1,5 milioni di triangoli del path tracing.");
+                return QStringLiteral("La scena supera il limite di 1,5 milioni di triangoli del render.");
             for (qsizetype i = 0; i + 2 < vertices.size(); i += 3) {
                 Triangle triangle{{}, {}, {}, int(part)};
                 for (int corner = 0; corner < 3; ++corner) {
                     const auto &vertex = vertices[i + corner];
                     if (!finite(vertex.position) || !finite(vertex.normal))
-                        return QStringLiteral("Una mesh contiene coordinate non valide per il path tracing.");
+                        return QStringLiteral("Una mesh contiene coordinate non valide per il render.");
                     triangle.points[corner] = vertex.position;
                     triangle.normals[corner] = vertex.normal;
                 }
@@ -144,6 +153,26 @@ struct PathTraceGeometryCache {
         radius = std::max(.000001f, (bounds.high - bounds.low).length() * .5f);
         if (!finite(center) || !std::isfinite(radius))
             return QStringLiteral("Inquadratura del modello non valida.");
+        // Il piano non deve cambiare raggio, inquadratura o scala delle luci del modello.
+        if (assets.floor && assets.floorMaterial.texture.displaces()) {
+            relief = assets.floorMaterial.texture;
+            floorOffset = assets.floorOffset;
+            floorRotation = assets.floorRotation;
+            const auto pose = renderFloorPose(assets, bounds.low, bounds.high, radius * .0003f);
+            const auto mesh = renderFloorMesh(relief, radius);
+            if (mesh.empty()) return QStringLiteral("Impossibile creare il rilievo del pavimento.");
+            if (triangles.size() + mesh.size() / 3 > maxTriangles)
+                return QStringLiteral("Con il rilievo del pavimento la scena supera 1,5 milioni di triangoli.");
+            triangles.reserve(triangles.size() + mesh.size() / 3);
+            for (size_t i = 0; i < mesh.size(); i += 3) {
+                Triangle triangle{{}, {}, {}, -2};
+                for (int k = 0; k < 3; ++k) {
+                    triangle.points[k] = pose.origin + pose.rotation.rotatedVector(mesh[i + k].position * radius);
+                    triangle.normals[k] = pose.rotation.rotatedVector(mesh[i + k].normal);
+                }
+                triangles.push_back(triangle);
+            }
+        }
         const auto count = triangles.size();
         const unsigned threads = std::min(8u, Kernel::threadCount(0));
         const unsigned workers = count >= 8192 ? threads : 1;
@@ -179,7 +208,7 @@ struct PathTraceGeometryCache {
     }
 };
 
-QString BgfxPathTracer::setCamera(const RhiViewportFrame &frame, QSize size) {
+QString BgfxPathTracer::setCamera(const ViewportFrame &frame, QSize size) {
     const auto &center = geometryCache_->center;
     const float radius = geometryCache_->radius;
     const auto point = [&](const QVector3D &world) { return (world - center) / radius; };
@@ -218,16 +247,29 @@ void BgfxPathTracer::packLights(const QVector<RenderSceneLight> &lights, QVector
     }
 }
 
-QString BgfxPathTracer::startPreview(QSize resolution, int bounces, const RhiViewportFrame &frame) {
+QString BgfxPathTracer::startPreview(QSize resolution, int bounces, TraceMode mode, int caustics, int abbe, const ViewportFrame &frame) {
     try {
-        return start({resolution, previewSampleLimit, bounces, PathTraceDenoiser::None}, frame, true);
+        return start({resolution, previewSampleLimit, bounces, PathTraceDenoiser::None, 0, false, mode, caustics, abbe}, frame, true);
     } catch (const std::exception &error) {
         release();
-        return QStringLiteral("Impossibile preparare l’anteprima path tracing (%1).").arg(QString::fromUtf8(error.what()));
+        return QStringLiteral("Impossibile preparare l’anteprima del render (%1).").arg(QString::fromUtf8(error.what()));
     }
 }
 
-QString BgfxPathTracer::resetPreviewCamera(const RhiViewportFrame &frame) {
+void BgfxPathTracer::matchLighting(PathTraceCpuScene &scene) {
+    scene.uniforms = uniforms_;
+    const auto exposure = measureTraceLighting(scene);
+    for (size_t i = 0; i < exposure.size(); ++i) {
+        const auto &meter = exposure[i];
+        uniforms_[12][int(i) + 1] = meter.gain;
+        if (meter.points && qEnvironmentVariableIsSet("FORGECAD_TRACE_METER"))
+            std::fprintf(stderr, "Luce HDR %s: punti=%d path=%.7g ray=%.7g fattore=%.6g\n",
+                         i == 2 ? "pavimento" : i == 1 ? "metallo" : "corpi",
+                         meter.points, meter.path, meter.ray, meter.gain);
+    }
+}
+
+QString BgfxPathTracer::resetPreviewCamera(const ViewportFrame &frame) {
     samplesDone_ = 0;
     if (frame.renderAssets.lights && viewportLights_ != *frame.renderAssets.lights) {
         const auto &lights = *frame.renderAssets.lights;
@@ -235,14 +277,18 @@ QString BgfxPathTracer::resetPreviewCamera(const RhiViewportFrame &frame) {
         const int offsetRow = int(uniforms_[10].x()) / width;
         const int rows = int(uniforms_[6].x()) - offsetRow;
         if (lights.size() != int(uniforms_[10].y()) || rows <= 0)
-            return QStringLiteral("È cambiato l’elenco delle luci del path tracing.");
+            return QStringLiteral("È cambiato l’elenco delle luci del render.");
         std::vector<QVector4D> data(size_t(width) * size_t(rows));
         packLights(lights, data.data());
+        if (previewMeter_)
+            std::copy_n(data.begin(), 4 * lights.size(), previewMeter_->packed.begin() + offsetRow * width);
         bgfx::updateTexture2D(geometry_, 0, 0, 0, uint16_t(offsetRow), uint16_t(width), uint16_t(rows),
                               bgfx::copy(data.data(), uint32_t(data.size() * sizeof(QVector4D))));
         viewportLights_ = lights;
     }
-    return setCamera(frame, settings_.resolution);
+    if (auto error = setCamera(frame, settings_.resolution); !error.isEmpty()) return error;
+    if (previewMeter_) matchLighting(*previewMeter_);
+    return {};
 }
 
 void BgfxPathTracer::advancePreview() {
@@ -255,25 +301,27 @@ void BgfxPathTracer::advancePreview() {
     }
 }
 
-QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewportFrame &frame, bool interactive) {
+QString BgfxPathTracer::start(const PathTraceSettings &settings, const ViewportFrame &frame, bool interactive) {
     release();
     const auto *caps = bgfx::getCaps();
     const auto required = BGFX_CAPS_FORMAT_TEXTURE_IMAGE_READ | BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE;
     if (!(caps->supported & BGFX_CAPS_COMPUTE) || (caps->formats[bgfx::TextureFormat::RGBA32F] & required) != required
         || !(caps->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE))
-        return QStringLiteral("Il dispositivo bgfx attivo non supporta le immagini compute richieste dal path tracing.");
+        return QStringLiteral("Il dispositivo bgfx attivo non supporta le immagini compute richieste dal render.");
     const QSize size = settings.resolution;
     if (size.isEmpty() || size.width() > std::min(4096, int(caps->limits.maxTextureSize))
         || size.height() > std::min(4096, int(caps->limits.maxTextureSize))
         || int64_t(size.width()) * size.height() > 8400000 || settings.samples < 1 || settings.samples > 4096
-        || settings.bounces < 1 || settings.bounces > 16)
+        || settings.bounces < 1 || settings.bounces > 16
+        || settings.caustics < 0 || settings.caustics > PathTraceSettings::maxCaustics
+        || settings.abbe < 0 || settings.abbe > PathTraceSettings::maxAbbe)
         return QStringLiteral("Risoluzione, campioni o rimbalzi fuori intervallo. Il render supporta fino a 8,4 megapixel.");
     if (settings.tileRows != 0 && (settings.tileRows < PathTraceSettings::minTileRows
                                    || settings.tileRows > PathTraceSettings::maxTileRows))
         return QStringLiteral("Altezza dei tasselli fuori intervallo.");
     constexpr uint64_t readFlags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK;
     if (!interactive && !bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA8, readFlags))
-        return QStringLiteral("Il dispositivo bgfx non può acquisire il risultato del path tracing.");
+        return QStringLiteral("Il dispositivo bgfx non può acquisire il risultato del render.");
     const bool oidn = isPathTraceOidn(settings.denoiser);
     if (settings.denoiser == PathTraceDenoiser::OidnMetal
         && (caps->rendererType != bgfx::RendererType::Metal || !pathTraceOidnAvailable(settings.denoiser)))
@@ -284,17 +332,17 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
         return QStringLiteral("Il dispositivo bgfx ha slot compute insufficienti per il render finale.");
     if (oidn && !bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA32F, readFlags))
         return QStringLiteral("Il dispositivo bgfx attivo non supporta la lettura HDR per Open Image Denoise.");
-    if (!frame.renderCadScene) return QStringLiteral("La scena CAD non è pronta per il path tracing.");
-    const auto &geometry = frame.geometry[size_t(RhiViewportFrame::Pass::Faces)];
+    if (!frame.renderCadScene) return QStringLiteral("La scena CAD non è pronta per il render.");
+    const auto &geometry = frame.geometry[size_t(ViewportFrame::Pass::Faces)];
     if (geometry.isEmpty() || geometry.size() != frame.renderMaterials.size())
         return QStringLiteral("Mostra almeno un corpo o una superficie da renderizzare.");
 
     const qint64 geometryStarted = profile_ ? jobTimer_.nsecsElapsed() : 0;
-    geometryReused_ = geometryCache_ && geometryCache_->matches(geometry);
+    geometryReused_ = geometryCache_ && geometryCache_->matches(geometry, frame.renderAssets);
     if (!geometryReused_) {
         geometryCache_.reset();
         auto prepared = std::make_shared<PathTraceGeometryCache>();
-        if (const auto error = prepared->build(geometry); !error.isEmpty()) return error;
+        if (const auto error = prepared->build(geometry, frame.renderAssets); !error.isEmpty()) return error;
         geometryCache_ = std::move(prepared);
     }
     const auto &bounds = geometryCache_->bounds;
@@ -305,13 +353,17 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
     const size_t triangleOffset = geometryCache_->triangleOffset;
     geometryNs_ = profile_ ? jobTimer_.nsecsElapsed() - geometryStarted : 0;
 
+    const bool classic = settings.mode == TraceMode::Ray;
+    const bool needCpu = settings.hybrid || classic;
     PathTraceTextureSnapshot cpuTextures;
     QList<QByteArray> textureSources;
     textureSources.reserve(frame.renderMaterials.size());
     for (const auto &material : frame.renderMaterials) textureSources.append(material.texture.image);
-    if (!textures_.update(textureSources, settings.hybrid ? &cpuTextures.bodies : nullptr)) {
+    const auto &ground = frame.renderAssets.floorMaterial;
+    if (frame.renderAssets.floor) textureSources.append(ground.texture.image);
+    if (!textures_.update(textureSources, needCpu ? &cpuTextures.bodies : nullptr)) {
         release();
-        return QStringLiteral("Impossibile preparare le texture dei corpi per il render finale.");
+        return QStringLiteral("Impossibile preparare le texture della scena per il render finale.");
     }
     if (bgfx::isValid(textures_.texture())) bgfx::frame(BGFX_FRAME_FLUSH);
     const size_t materialOffset = packed.size();
@@ -319,33 +371,43 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
         const auto &material = frame.renderMaterials.at(i);
         const auto rect = textures_.rect(i);
         packed.emplace_back(material.color, material.metallic);
-        packed.emplace_back(material.roughness, material.opacity, material.solid ? 1.f : 0.f,
+        // Il segno distingue le lamine dai solidi; il modulo conserva l’indice di rifrazione.
+        packed.emplace_back(material.roughness, material.opacity, material.solid ? material.ior : -material.ior,
                             rect.w() > 0 ? material.texture.repeat : 0.f);
         packed.push_back(rect);
     }
-    const size_t width = std::min<size_t>(2048, caps->limits.maxTextureSize);
+    const auto &floor = ground.color;
+    const QVector3D floorColor(linear(floor.redF()), linear(floor.greenF()), linear(floor.blueF()));
+    const auto floorRect = textures_.rect(frame.renderMaterials.size());
+    const size_t floorMaterialOffset = packed.size();
+    packed.emplace_back(floorColor, float(ground.metallic));
+    packed.emplace_back(float(ground.roughness), float(ground.opacity), -float(ground.ior),
+                        floorRect.w() > 0 ? ground.texture.repeat : 0.f);
+    packed.push_back(floorRect);
+    // Indirizzamento intero della texture per nodi BVH, triangoli e fotoni.
+    const size_t width = std::bit_floor(std::min<size_t>(2048, caps->limits.maxTextureSize));
     const QVector<RenderSceneLight> lights = frame.renderAssets.lights.value_or(QVector<RenderSceneLight>{});
     // Riserva righe separate per aggiornare le lampade nell'anteprima senza ricopiare la BVH.
     const size_t lightOffset = ((packed.size() + width - 1) / width) * width;
     const size_t entries = lightOffset + 4 * size_t(lights.size());
-    const size_t height = (entries + width - 1) / width;
+    size_t height = (entries + width - 1) / width;
     if (height > caps->limits.maxTextureSize || entries >= 16777216) {
         release();
-        return QStringLiteral("Memoria per la geometria del path tracing insufficiente per questa scena.");
+        return QStringLiteral("Memoria per la geometria del render insufficiente per questa scena.");
     }
     packed.resize(width * height);
     if (!lights.isEmpty()) packLights(lights, packed.data() + lightOffset);
-    uniforms_[10] = QVector4D(float(lightOffset), float(lights.size()), 0, 0);
+    uniforms_[10] = QVector4D(float(lightOffset), float(lights.size()), classic ? 1.f : 0.f, float(std::countr_zero(width)));
     if (interactive) viewportLights_ = lights;
     if (const auto error = setCamera(frame, size); !error.isEmpty()) {
         release();
         return error;
     }
     uniforms_[5] = QVector4D(float(triangleOffset / 2), float(triangleOffset), float(materialOffset), float(width));
-    uniforms_[6] = QVector4D(float(height), 0.f, frame.renderAssets.floor ? 1.f : 0.f,
-                            frame.renderAssets.reflections ? 1.f : 0.f);
-    const auto &floor = frame.renderAssets.floorColor;
-    uniforms_[7] = QVector4D(linear(floor.redF()), linear(floor.greenF()), linear(floor.blueF()), 0);
+    // 0 assente, 1 piano analitico, 2 rilievo già incluso nella BVH.
+    const float floorMode = !frame.renderAssets.floor ? 0.f : geometryCache_->relief.displaces() ? 2.f : 1.f;
+    uniforms_[6] = QVector4D(float(height), 0.f, floorMode, frame.renderAssets.reflections ? 1.f : 0.f);
+    uniforms_[7] = QVector4D(floorColor, float(floorMaterialOffset));
     uniforms_[15] = QVector4D(float(size.width()), float(size.height()), float(settings.bounces),
                              settings.denoiser == PathTraceDenoiser::Bgfx ? 1.f : 0.f);
 
@@ -355,17 +417,39 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
     const bool customFloor = frame.renderAssets.hasFloorPose();
     const float floorPlane = customFloor ? QVector3D::dotProduct(floorNormal, floorOrigin) : point(bounds.low).z() - .0003f;
     uniforms_[16] = QVector4D(floorNormal, floorPlane);
-    uniforms_[17] = QVector4D(floorOrigin, customFloor ? 22.f : 0.f);
-    uniforms_[18] = QVector4D(floorPose.rotation.rotatedVector({1, 0, 0}), 0);
+    uniforms_[17] = QVector4D(floorOrigin, customFloor ? renderFloorSpan : 0.f);
+    uniforms_[18] = QVector4D(floorPose.rotation.rotatedVector({1, 0, 0}),
+                              frame.renderAssets.floorShadowsOnPhoto ? 0.f : 1.f);
     const auto &textureProjection = frame.renderTextureProjection;
     uniforms_[19] = textureProjection.w() > 0.f
         ? QVector4D((center - textureProjection.toVector3D()) / textureProjection.w(), radius / textureProjection.w())
         : QVector4D(0, 0, 0, 1);
 
-    auto shader = loadBgfxShader(oidn ? "bgfx_path_trace_oidn.comp" : "bgfx_path_trace.comp");
+    const bool glass = std::any_of(frame.renderMaterials.cbegin(), frame.renderMaterials.cend(), [](const auto &m) {
+        return m.solid && m.opacity < 1.f && m.ior > 1.f;
+    });
+    uniforms_[12] = QVector4D(glass && settings.abbe ? 1.f / settings.abbe : 0.f, 1.f, 1.f, 1.f);
+    uniforms_[11] = {};
+    if (settings.caustics > 0 && !lights.isEmpty()) {
+        PathTraceCpuScene scene{size, uniforms_, std::move(packed), {}};
+        buildCausticMap(scene, settings.caustics, interactive);
+        packed = std::move(scene.packed);
+        height = (packed.size() + width - 1) / width;
+        if (height > caps->limits.maxTextureSize || packed.size() >= 16777216) {
+            release();
+            return QStringLiteral("Memoria insufficiente per le caustiche. Riduci la scena o disattiva le caustiche.");
+        }
+        packed.resize(width * height);
+        uniforms_[6].setX(float(height));
+        uniforms_[11] = scene.uniforms[11];
+    }
+
+    auto shader = classic
+        ? loadBgfxShader(oidn ? "bgfx_ray_trace_oidn.comp" : "bgfx_ray_trace.comp")
+        : loadBgfxShader(oidn ? "bgfx_path_trace_oidn.comp" : "bgfx_path_trace.comp");
     if (!bgfx::isValid(shader)) {
         release();
-        return QStringLiteral("Shader compute del path tracing non disponibile.");
+        return QStringLiteral("Shader compute del render non disponibile.");
     }
     program_ = bgfx::createProgram(shader, true);
     parameters_ = bgfx::createUniform("u_path", bgfx::UniformType::Vec4, uint16_t(uniforms_.size()));
@@ -390,7 +474,7 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
         || !bgfx::isValid(geometry_) || !bgfx::isValid(accumulation_) || !bgfx::isValid(output_)
         || !bgfx::isValid(fallback_) || (!interactive && (!bgfx::isValid(readback_) || readImage_.isNull()))) {
         release();
-        return QStringLiteral("Risorse GPU o RAM insufficienti per il path tracing.");
+        return QStringLiteral("Risorse GPU o RAM insufficienti per il render.");
     }
     if (const QString error = prepareDenoise(settings); !error.isEmpty()) {
         release();
@@ -404,7 +488,7 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
                               bgfx::copy(packed.data() + yRow * width, uint32_t(count * width * sizeof(QVector4D))));
         bgfx::frame(BGFX_FRAME_FLUSH);
     }
-    images_.update(frame.renderAssets, settings.hybrid ? &cpuTextures : nullptr);
+    images_.update(frame.renderAssets, needCpu ? &cpuTextures : nullptr);
     const bool background = bgfx::isValid(images_.background());
     const bool environment = bgfx::isValid(images_.environment());
     if ((!frame.renderAssets.background.isEmpty() && !background) || (!frame.renderAssets.environment.isEmpty() && !environment)) {
@@ -417,6 +501,16 @@ QString BgfxPathTracer::start(const PathTraceSettings &settings, const RhiViewpo
     uniforms_[14] = QVector4D(background ? 1.f : 0.f, environment ? frame.renderAssets.environmentIntensity : -1.f,
                              std::min(1.f, aspect / photoAspect), std::min(1.f, photoAspect / aspect));
     settings_ = settings;
+    if (classic) {
+        auto scene = std::make_shared<PathTraceCpuScene>(
+            PathTraceCpuScene{size, uniforms_, std::move(packed), std::move(cpuTextures)});
+        matchLighting(*scene);
+        if (interactive) previewMeter_ = std::move(scene);
+        else if (settings.hybrid) {
+            packed = std::move(scene->packed);
+            cpuTextures = std::move(scene->textures);
+        }
+    }
     if (interactive) return {};
     tileRows_ = settings.tileRows != 0 ? settings.tileRows
         : std::clamp(131072 / size.width(), PathTraceSettings::minTileRows, 128);
@@ -458,7 +552,7 @@ QString BgfxPathTracer::prepareDenoise(const PathTraceSettings &settings) {
     denoiseGuide_ = bgfx::createTexture2D(uint16_t(guideSize.width()), uint16_t(guideSize.height()), false, 1,
                                          bgfx::TextureFormat::RGBA32F, storage);
     if (!bgfx::isValid(denoiseGuide_))
-        return QStringLiteral("Impossibile allocare le guide del path tracing.");
+        return QStringLiteral("Impossibile allocare le guide del render.");
     if (settings.denoiser == PathTraceDenoiser::None) return {};
 
     const auto format = bgfx::TextureFormat::RGBA16F;
@@ -507,7 +601,9 @@ void BgfxPathTracer::denoiseRows(int rows) {
 
 void BgfxPathTracer::dispatch(bgfx::ViewId view, int firstRow, int rows, int previousSamples, int batch) {
     uniforms_[0] = QVector4D(float(firstRow), float(rows), float(previousSamples), float(batch));
-    bgfx::setViewName(view, view == computeView ? "Final path tracing" : "Viewport path tracing");
+    bgfx::setViewName(view, settings_.mode == TraceMode::Ray
+        ? (view == computeView ? "Final ray tracing" : "Viewport ray tracing")
+        : (view == computeView ? "Final path tracing" : "Viewport path tracing"));
     bgfx::setImage(0, accumulation_, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::RGBA32F);
     bgfx::setImage(1, output_, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA8);
     bgfx::setTexture(2, geometrySampler_, geometry_);
@@ -709,7 +805,7 @@ void BgfxPathTracer::advanceOidn(PathTraceProgress &result) {
     }
 }
 
-void BgfxPathTracer::advance(PathTraceRequest &request, const std::function<RhiViewportFrame()> &buildFrame) {
+void BgfxPathTracer::advance(PathTraceRequest &request, const std::function<ViewportFrame()> &buildFrame) {
     request.handled = true;
     auto &result = request.progress;
     if (request.cancel) {
@@ -727,10 +823,10 @@ void BgfxPathTracer::advance(PathTraceRequest &request, const std::function<RhiV
             result.error = start(*request.start, buildFrame());
         } catch (const std::bad_alloc &) {
             release();
-            result.error = QStringLiteral("Memoria insufficiente per preparare il path tracing.");
+            result.error = QStringLiteral("Memoria insufficiente per preparare il render.");
         } catch (const std::system_error &error) {
             release();
-            result.error = QStringLiteral("Preparazione parallela del path tracing non riuscita: %1")
+            result.error = QStringLiteral("Preparazione parallela del render non riuscita: %1")
                 .arg(QString::fromUtf8(error.what()));
         }
         if (!result.error.isEmpty()) return;
@@ -816,7 +912,10 @@ void BgfxPathTracer::advance(PathTraceRequest &request, const std::function<RhiV
         constexpr int samplesPerSubmit = 524288;
         const int width = settings_.resolution.width();
         const int gpuRows = height - cpuRows_;
-        const int samplesPerTile = std::clamp(samplesPerSubmit / (width * std::min(tileRows_, gpuRows)), 2, 8);
+        // OIDN amplifica gli arrotondamenti HDR quando una somma intermedia
+        // viene scritta in texture. Mantiene uguali i batch per ogni tiling.
+        const int batchRows = isPathTraceOidn(settings_.denoiser) ? PathTraceSettings::maxTileRows : tileRows_;
+        const int samplesPerTile = std::clamp(samplesPerSubmit / (width * std::min(batchRows, gpuRows)), 2, 8);
         const int untilPreview = 8 - (samplesDone_ + 1) % 8;
         const int steps = samplesDone_ == 0 ? 1
             : std::min({samplesPerTile, untilPreview, settings_.samples - samplesDone_});
@@ -872,6 +971,7 @@ void BgfxPathTracer::reportTiming() const {
 
 void BgfxPathTracer::release(bool clearGeometryCache) {
     viewportLights_.clear();
+    previewMeter_.reset();
     if (clearGeometryCache) geometryCache_.reset();
     if (cpuProbe_) cpuProbe_->canceled.store(true, std::memory_order_relaxed);
     if (cpuJob_) cpuJob_->canceled.store(true, std::memory_order_relaxed);

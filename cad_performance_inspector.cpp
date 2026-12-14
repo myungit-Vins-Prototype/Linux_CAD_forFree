@@ -280,10 +280,10 @@ void addPerformanceInspector(QMainWindow &window, QMenu &menu, CadViewport &view
                     "Cache GPU: riusi %3 · mancanze %4\n"
                     "Buffer creati: vertici %5 · indici %6 · ritirati %7\n"
                     "Upload mesh %8 B · staging dinamico dei vertici %9 B\n"
-                    "Tassellazioni avviate nel processo %10 · ricostruzioni pipeline QRhi %11")
+                    "Tassellazioni avviate nel processo %10")
                     .arg(m.drawCalls).arg(m.submittedTriangles).arg(m.meshHits).arg(m.meshMisses)
                     .arg(m.vertexBuffers).arg(m.indexBuffers).arg(m.retiredBuffers).arg(m.staticMeshBytes)
-                    .arg(m.dynamicVertexBytes).arg(s.tessellations).arg(m.pipelineRebuilds));
+                    .arg(m.dynamicVertexBytes).arg(s.tessellations));
             } else {
                 QString text = QStringLiteral("Comando camera → segnale del backend dopo pause da 2 s.\n\n");
                 int shown = 0;

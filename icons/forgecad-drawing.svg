@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#dfe7ee"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b9e6ff"/>
+      <stop offset="1" stop-color="#5fb6f2"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a93dc"/>
+      <stop offset="1" stop-color="#2468ad"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f62a3"/>
+      <stop offset="1" stop-color="#143f6e"/>
+    </linearGradient>
+    <linearGradient id="chamfer" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffc163"/>
+      <stop offset="1" stop-color="#f06d14"/>
+    </linearGradient>
+  </defs>
+  <path d="M52 16 H164 L212 64 V236 Q212 244 204 244 H60 Q52 244 52 236 Z" fill="url(#paper)" stroke="#7d8d9c" stroke-width="4"
+        stroke-linejoin="round"/>
+  <path d="M164 16 V56 Q164 64 172 64 H212" fill="#c9d4de" stroke="#7d8d9c" stroke-width="4" stroke-linejoin="round"/>
+  <g stroke="#1857a0" fill="none" stroke-linejoin="round">
+    <path d="M74 90h115v67H74z" stroke-width="6" fill="#d4ecff"/>
+    <circle cx="132" cy="123" r="24" stroke-width="5" fill="#fff"/>
+    <circle cx="90" cy="106" r="5" stroke-width="4"/>
+    <circle cx="173" cy="141" r="5" stroke-width="4"/>
+    <path d="M74 82V48m115 34V69M74 75h115" stroke-width="3"/>
+    <path d="M87 70L74 75l13 5M176 70l13 5-13 5" fill="#1857a0" stroke-width="3"/>
+    <path d="M132 83v91M63 123h137" stroke="#e05a17" stroke-width="3" stroke-dasharray="14 4 3 4"/>
+    <path d="M74 166h37m42 0h36" stroke-width="4"/>
+  </g>
+  <rect x="52" y="184" width="160" height="44" fill="#2159ab"/>
+  <text x="132" y="217" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Arial, sans-serif" font-size="34"
+        font-weight="700" fill="#ffffff" letter-spacing="2">DRW</text>
+</svg>

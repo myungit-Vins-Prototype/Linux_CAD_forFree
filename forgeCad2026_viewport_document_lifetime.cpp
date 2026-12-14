@@ -4,6 +4,9 @@
 // Nuovo documento e anteprima file sostituiscono il proprietario dei dati.
 // Undo/Redo usa restoreDocument e non passa da questo reset.
 void CadViewport::resetDocumentForLoad() {
+    assemblyBatch_.reset();
+    assemblyDrag_ = {};
+    flexibleSource_.reset();
     if (sketchMode_) endSketchMode();
     if (pickCacheCancellation_) pickCacheCancellation_->store(true, std::memory_order_relaxed);
     pickCacheCancellation_.reset();

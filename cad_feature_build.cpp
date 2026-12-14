@@ -1,3 +1,6 @@
+#include "cad_assembly_instance.h"
+#include "cad_assembly_display.h"
+#include "cad_assembly.h"
 #include "cad_volume_structure.h"
 #include "fk_classify.h"
 #include "cad_feature_build.h"
@@ -67,7 +70,7 @@ void buildBody(ExtrusionObject &body, int index, const QVector<SketchObject> &sk
     timer.start();
     assignCreationFeatureId(body, bodies);
     reuseSuppressedBody(body, index, bodies, Kernel::linearResolution());
-    bool usedSnapshot = body.cachedGeometry && body.forgeBody;
+    bool usedSnapshot = body.cachedGeometry && body.forgeBody && !assemblyInstance(body);
     // La madre ricrea anche i risultati condivisi dai corpi derivati.
     if (body.feature == BodyFeature::Pattern && (body.patternComponent == 0
         || (body.patternComponent < 0 && hasDerivedPatternResults(index, bodies)))) usedSnapshot = false;
@@ -115,6 +118,7 @@ void buildBody(ExtrusionObject &body, int index, const QVector<SketchObject> &sk
     const qint64 built = timer.elapsed();
     if (!usedSnapshot) body.display = {}; // nessuna mesh della geometria precedente
     if (prepareDisplay) {
+        if (reuseInstanceMesh(body,index,sketches,bodies,quality)) return;
         if (body.display.quality != quality) tessellateGeometry(body, quality, body.display);
         configurePatternInstances(body, index, sketches, bodies);
     }
@@ -278,7 +282,12 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 body.error = QStringLiteral("Il corpo da spostare non esiste piu' o non ha geometria.");
                 return;
             }
-            body.forgeBody = ForgeCad::forgeMoveBody(base->forgeBody, body.move, index, sketches, bodies, &body.error);
+            if (assemblyInstance(body)) {
+                body.forgeBody = base->forgeBody;
+                body.solid = base->solid;
+                return;
+            }
+            body.forgeBody = ForgeCad::forgeMoveBody(base->forgeBody, body.move, body.firstBody, index, sketches, bodies, &body.error);
             body.solid = base->solid && hasGeometry(body);
             return;
         }
@@ -895,6 +904,43 @@ void tessellateGeometry(const ExtrusionObject &body, int quality, BodyDisplay &d
 // Le copie separate di una ripetizione condividono la stessa mesh sulla
 // GPU. Se le bounding box si toccano o si sovrappongono, il risultato
 // booleano puo' avere facce diverse e resta la tassellazione finale.
+// La geometria di misura rimane in coordinate mondo. Le trasformazioni
+// rigide del kernel mantengono gli indici di facce e bordi del padre.
+bool reuseInstanceMesh(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches,
+                       const QVector<ExtrusionObject> &bodies, int quality) {
+    if (!body.forgeBody || body.suppressed) return false;
+    const int source = instanceSource(body,index,bodies);
+    if (source < 0) return false;
+    const auto &base = bodies.at(source).display;
+    if (base.quality != quality || base.vertices.isEmpty()) return false;
+    if (assemblyInstance(body)) {
+        body.display = base;
+        return true;
+    }
+    Kernel::Transform3 pose;
+    const auto *stage = &body;
+    while (!assemblyInstance(*stage)) {
+        if (!stage->suppressed) {
+            Kernel::Transform3 step;
+            QString why;
+            if (!instancePose(stage->forgeBody,bodies.at(stage->firstBody).forgeBody,step) &&
+                !assemblyPlacement(stage->move.mate,stage->firstBody,index,sketches,bodies,step,&why)) return false;
+            pose = pose * step;
+        }
+        index = stage->firstBody;
+        stage = &bodies.at(index);
+    }
+    auto display = assemblyDisplay(base,pose);
+    display.rayIndex = std::make_shared<Kernel::RayFaceIndex>(*body.forgeBody);
+    auto shared = std::make_shared<BodyDisplay>(base);
+    shared->instancedBase.reset();
+    shared->instanceTransforms.clear();
+    display.instancedBase = std::move(shared);
+    assemblyDisplay(base,pose,&display.instanceTransforms);
+    body.display = std::move(display);
+    return true;
+}
+
 void configurePatternInstances(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches,
                                       const QVector<ExtrusionObject> &bodies) {
     body.display.instancedBase.reset();

@@ -109,7 +109,7 @@ QVector<int> bodyOperands(const ExtrusionObject &body) {
     }
     case BodyFeature::Transform: {
         QVector<int> bodies{body.firstBody};
-        appendRefs(bodies, {Family::MoveAxis}, false);
+        appendRefs(bodies, {Family::MoveAxis, Family::Assembly});
         return bodies;
     }
     case BodyFeature::Loft:
@@ -170,7 +170,7 @@ QVector<int> sketchesOf(const ExtrusionObject &body) {
         QVector<int> refs; appendRefs(refs, {Family::ThickenDirection}); return refs;
     }
     case BodyFeature::Transform: {
-        QVector<int> refs; appendRefs(refs, {Family::MoveAxis}); return refs;
+        QVector<int> refs; appendRefs(refs, {Family::MoveAxis, Family::Assembly}); return refs;
     }
     case BodyFeature::Helix: return body.helix.source == 0 ? QVector<int>{body.sketchIndex} : QVector<int>{};
     case BodyFeature::SheetTrim: return body.sketchIndex >= 0 ? QVector<int>{body.sketchIndex} : QVector<int>{};

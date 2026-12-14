@@ -1,22 +1,22 @@
 #include "forgeCad2026_viewport_internal.h"
-#include "forgeCad2026_viewport_rhi.h"
+#include "cad_viewport_frame.h"
 #ifdef FORGECAD_HAS_BGFX
 #include "cad_bgfx_viewport.h"
 #include "cad_bgfx_displacement.h"
 #endif
 
 namespace {
-using ForgeCad::Gui::RhiViewportFrame;
-using Pass = RhiViewportFrame::Pass;
-using Material = RhiViewportFrame::Material;
-using Vertex = RhiViewportFrame::Vertex;
-using GeometryKey = RhiViewportFrame::GeometryKey;
+using ForgeCad::Gui::ViewportFrame;
+using Pass = ViewportFrame::Pass;
+using Material = ViewportFrame::Material;
+using Vertex = ViewportFrame::Vertex;
+using GeometryKey = ViewportFrame::GeometryKey;
 
 QVector4D rgba(const QColor &color, float opacity = 1.0f) {
     return {float(color.redF()), float(color.greenF()), float(color.blueF()), opacity};
 }
 
-void addBackground(RhiViewportFrame &frame, const QSize &size, const BackgroundSettings &background) {
+void addBackground(ViewportFrame &frame, const QSize &size, const BackgroundSettings &background) {
     const QVector4D start = rgba(background.startColor);
     const QVector4D end = background.gradient ? rgba(background.endColor) : start;
     const float aspect = float(qMax(1, size.width())) / float(qMax(1, size.height()));
@@ -36,7 +36,7 @@ void addBackground(RhiViewportFrame &frame, const QSize &size, const BackgroundS
     frame.batches[size_t(Pass::Background)] = {a, b, c, b, d, c, c, d, e, d, f, e};
 }
 
-void addQuad(RhiViewportFrame &frame, const QVector<QVector3D> &corners, QVector4D color) {
+void addQuad(ViewportFrame &frame, const QVector<QVector3D> &corners, QVector4D color) {
     if (corners.size() != 4) return;
     auto &fill = frame.batches[size_t(Pass::GuideFaces)];
     for (const int index : {0, 1, 2, 0, 2, 3})
@@ -46,8 +46,8 @@ void addQuad(RhiViewportFrame &frame, const QVector<QVector3D> &corners, QVector
         frame.line(Pass::Guides, corners.at(i), corners.at((i + 1) % 4), color);
 }
 
-void addFaces(RhiViewportFrame &frame, const BodyDisplay &display, Pass pass, const QVector4D &color, bool clip,
-              Material material = Material::Standard, int face = -1) {
+void addFaces(ViewportFrame &frame, const BodyDisplay &display, Pass pass, const QVector4D &color, bool clip,
+              Material material = Material::Standard, int face = -1, int model = -1) {
     const auto &ids = display.triangleFaces;
     if (display.vertices.isEmpty() || (face >= 0 && ids.isEmpty())) return;
     const GeometryKey key{GeometryKey::Source::Faces,
@@ -70,16 +70,17 @@ void addFaces(RhiViewportFrame &frame, const BodyDisplay &display, Pass pass, co
         }
         return vertices;
     }, display.vertices.size() / 3});
+    frame.geometry[size_t(pass)].last().model=model;
 }
 
-void addEdges(RhiViewportFrame &frame, const QVector<QVector3D> &edge, Pass pass, const QVector4D &color, bool clip) {
+void addEdges(ViewportFrame &frame, const QVector<QVector3D> &edge, Pass pass, const QVector4D &color, bool clip) {
     for (qsizetype j = 1; j < edge.size(); ++j)
         frame.line(pass, edge.at(j - 1), edge.at(j), color, clip);
 }
 
-void addPolylines(RhiViewportFrame &frame, const QVector<QVector<QVector3D>> &lines,
+void addPolylines(ViewportFrame &frame, const QVector<QVector<QVector3D>> &lines,
                   Pass pass, const QVector4D &color, bool clip,
-                  GeometryKey::Source source = GeometryKey::Source::Polylines) {
+                  GeometryKey::Source source = GeometryKey::Source::Polylines, int model = -1) {
     if (lines.isEmpty()) return;
     const GeometryKey key{source, {lines.constData(), nullptr, nullptr}, color, clip};
     frame.geometry[size_t(pass)].append({key, [lines, color, clip] {
@@ -95,9 +96,10 @@ void addPolylines(RhiViewportFrame &frame, const QVector<QVector<QVector3D>> &li
         }
         return vertices;
     }});
+    frame.geometry[size_t(pass)].last().model=model;
 }
 
-void addAnalysisVertices(RhiViewportFrame &frame, const QVector<ForgeCad::OverlayVertex> &source, Pass pass, bool clip) {
+void addAnalysisVertices(ViewportFrame &frame, const QVector<ForgeCad::OverlayVertex> &source, Pass pass, bool clip) {
     if (source.isEmpty()) return;
     const GeometryKey key{GeometryKey::Source::Analysis, {source.constData(), nullptr, nullptr}, {}, clip};
     frame.geometry[size_t(pass)].append({key, [source, clip] {
@@ -109,7 +111,7 @@ void addAnalysisVertices(RhiViewportFrame &frame, const QVector<ForgeCad::Overla
     }});
 }
 
-void addWideEdge(RhiViewportFrame &frame, const QVector<QVector3D> &points, Pass pass,
+void addWideEdge(ViewportFrame &frame, const QVector<QVector3D> &points, Pass pass,
                  const QVector4D &color, float halfWidth, bool clip) {
     auto &batch = frame.batches[size_t(pass)];
     const auto worldFromView = frame.view.transposed();
@@ -124,14 +126,14 @@ void addWideEdge(RhiViewportFrame &frame, const QVector<QVector3D> &points, Pass
 }
 }
 
-ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
-    RhiViewportFrame frame;
+ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
+    ViewportFrame frame;
     frame.view = sceneModelViewMatrix();
     frame.viewProjection = sceneProjectionMatrix() * frame.view;
     frame.faceEdgeWidth = float(faceEdgeWidth_);
 #ifdef FORGECAD_HAS_BGFX
     if ((renderMaterialsActive() || property("bgfxPathTraceScene").toBool())
-        && dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_)) {
+        && dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
         frame.renderCadScene = true;
         frame.renderAssets = renderAssetDraft_.value_or(renderAssets_);
         QHash<quint64, const ModelBody *> materials;
@@ -146,14 +148,13 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
             if (!isBodyVisibleInScene(index) || body.display.vertices.isEmpty()) continue;
             const auto *model = materials.value(body.modelBodyId);
             const RenderMaterial material = model ? model->renderMaterial : RenderMaterial{};
-            if (material.opacity <= 0.0) continue;
             const QColor color = material.color.isValid() ? material.color
                 : !material.texture.image.isEmpty() ? QColor(Qt::white)
                 : model && model->meshColor.isValid() ? model->meshColor
                 : body.solid ? QColor(64, 166, 230) : QColor(51, 204, 242);
             addFaces(frame, body.display, Pass::Faces, {1, 1, 1, 1}, false, Material::RenderSurface);
             frame.renderMaterials.append({{linear(color.redF()), linear(color.greenF()), linear(color.blueF())},
-                float(material.metallic), float(material.roughness), float(material.opacity), body.solid, material.texture});
+                float(material.metallic), float(material.roughness), float(material.opacity), float(material.ior), body.solid, material.texture});
         }
         auto &meshes = frame.geometry[size_t(Pass::Faces)];
         qsizetype triangles = 0, displacedBodies = 0;
@@ -252,7 +253,7 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
     const bool clip = section_.enabled;
     const Pass edgePass = hiddenEdgesVisible_ ? Pass::Overlay : Pass::Edges;
 #ifdef FORGECAD_HAS_BGFX
-    const bool bgfxStrokes = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(directSurface_) != nullptr;
+    const bool bgfxStrokes = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(bgfxSurface_) != nullptr;
 #else
     constexpr bool bgfxStrokes = false;
 #endif
@@ -268,9 +269,9 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         for (const auto &polyline : edges)
             addEdges(frame, polyline, Pass::SketchStrokes, color, clip);
     };
-    const auto addFaceContours = [&](const BodyDisplay &display, Pass pass, const QVector4D &color) {
+    const auto addFaceContours = [&](const BodyDisplay &display, Pass pass, const QVector4D &color, int model = -1) {
         const auto source = display.vertices.isEmpty() ? GeometryKey::Source::Polylines : GeometryKey::Source::FaceEdges;
-        addPolylines(frame, display.edges, pass, color, clip, source);
+        addPolylines(frame, display.edges, pass, color, clip, source, model);
     };
     const auto addBody = [&](const BodyDisplay &display, const QColor &faceColor,
                              const QColor &edgeColor, bool showEdges, bool forceFaces = false,
@@ -339,14 +340,47 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
             addAnalysisVertices(frame, shapeAnalysis_.triangles, Pass::Faces, clip);
             if (showEdges) addFaceContours(body.display, edgePass, rgba(stroke));
         } else {
-            addBody(body.display, color, stroke, showEdges, analyzing, material);
+            auto &faces=frame.geometry[size_t(displayMode_==0 ? Pass::DepthOnly : Pass::Faces)];
+            auto &edges=frame.geometry[size_t(edgePass)];
+            const auto beforeFaces=faces.size(),beforeEdges=edges.size();
+            const bool instance = assemblyDocument_ && bgfxStrokes && !analyzing && !translucent &&
+                                  body.display.instancedBase && body.display.instanceTransforms.size()==1;
+            if (instance) {
+                const auto &base = *body.display.instancedBase;
+                const int model = frame.assemblyModels.size();
+                frame.assemblyModels.append(body.display.instanceTransforms.first());
+                if (displayMode_ != 0 || !hiddenEdgesVisible_)
+                    addFaces(frame,base,displayMode_==0 ? Pass::DepthOnly : Pass::Faces,rgba(color),clip,material,-1,model);
+                if (showEdges) addFaceContours(base,edgePass,rgba(stroke),model);
+            } else addBody(body.display, color, stroke, showEdges, analyzing, material);
+            // Gruppi stabili per intervallo di feature. Se un membro passa in
+            // anteprima, le chiavi dei gruppi successivi restano identiche.
+            if (!instance && assemblyDocument_ && bgfxStrokes && !sketchMode_ && !analyzing && !curve && extrusions_.size()>=64) {
+                if (faces.size()>beforeFaces) {
+                    faces.last().assemblyGroup=index/128;
+                    faces.last().assemblyVertices=body.display.vertices.size();
+                }
+                if (edges.size()>beforeEdges && edges.last().key.source==GeometryKey::Source::FaceEdges) {
+                    edges.last().assemblyGroup=index/128;
+                    qsizetype count=0;
+                    for (const auto &line:body.display.edges) count+=6*qMax<qsizetype>(0,line.size()-1);
+                    edges.last().assemblyVertices=count;
+                }
+            }
             if (colorMap)
                 addAnalysisVertices(frame, shapeAnalysis_.triangles, Pass::AnalysisFaces, clip);
             else if (zebra && faceOnly)
                 addFaces(frame, shapeAnalysisFaceDisplay_, Pass::AnalysisFaces, rgba(color), clip, Material::Zebra);
         }
 
-        if (analyzing || translucent || displayMode_ == 0) continue;
+        if (analyzing || displayMode_ == 0) continue;
+        const auto references = referenceFaceColors(index);
+        if (!references.empty()) {
+            for (const auto &[face, color] : references)
+                addFaces(frame, body.display, Pass::HighlightFaces, rgba(color), clip, Material::Highlight, face);
+            continue;
+        }
+        if (translucent) continue;
         const auto highlightColor = rgba(featureHighlightColor_);
         const auto highlightStroke = rgba(featureHighlightColor_.lighter(120));
         if (bodyHighlight_ == index)
@@ -383,11 +417,15 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
         const Pass facePass = style.xray ? Pass::PreviewXrayFaces
             : style.transparent ? Pass::PreviewFaces : Pass::Faces;
         const Pass linePass = style.xray ? Pass::Overlay : Pass::PreviewEdges;
+        int nextModel=frame.assemblyModels.size();
+        const bool hasPreviewModels=!previewDragVisible_ && !preview_.assemblyModels.isEmpty();
+        if (hasPreviewModels) frame.assemblyModels+=preview_.assemblyModels;
         const auto addPreview = [&](const BodyDisplay &display) {
+            const int model=hasPreviewModels ? nextModel++ : -1;
             if (style.displayMode != 0) {
                 const QVector4D color(0.95f, 0.66f, 0.28f, style.transparent ? 0.42f : 1.0f);
-                if (style.nearestSurface) addFaces(frame, display, Pass::PreviewDepth, color, clip);
-                addFaces(frame, display, facePass, color, clip);
+                if (style.nearestSurface) addFaces(frame, display, Pass::PreviewDepth, color, clip, Material::Standard, -1, model);
+                addFaces(frame, display, facePass, color, clip, Material::Standard, -1, model);
             }
             const QVector4D stroke(1.0f, 0.88f, 0.62f, 1.0f);
             if (bgfxStrokes && preview_.definition.feature == BodyFeature::ExtractedCurve)
@@ -395,9 +433,9 @@ ForgeCad::Gui::RhiViewportFrame CadViewport::buildRhiFrame() {
             else if (bgfxStrokes && preview_.definition.feature == BodyFeature::SpatialSketch)
                 addSketchEdges(display.edges, stroke);
             else
-                addFaceContours(display, linePass, stroke);
-            if (style.transparent)
-                addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip);
+                addFaceContours(display, linePass, stroke, model);
+            addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip,
+                         GeometryKey::Source::Polylines, model);
         };
         addPreview(previewDragVisible_ ? previewDragDisplay_ : preview_.display);
         if (!previewDragVisible_)

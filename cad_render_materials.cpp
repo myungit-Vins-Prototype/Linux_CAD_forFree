@@ -1,3 +1,4 @@
+#include "cad_icons.h"
 #include "cad_render_material_preview.h"
 #include "cad_menu.h"
 #include "cad_datum.h"
@@ -38,58 +39,82 @@ RenderMaterial presetMaterial(RenderMaterial::Preset preset) {
     return {};
 }
 
-void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageValidator validate) {
+void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageValidator validate, bool floor = false) {
     auto *window = qobject_cast<QMainWindow *>(viewport->parentWidget());
     if (!window || !validate || viewport->documentReadOnly()) return;
-    auto bodies = viewport->modelBodies();
+    auto bodies = floor ? QVector<ModelBody>{} : viewport->modelBodies();
+    auto assets = viewport->renderAssets();
     FunctionDialogPanel dialog(window);
-    dialog.setObjectName(QStringLiteral("renderMaterialDialog"));
-    dialog.setSizeIdentity(QStringLiteral("render-materials"));
-    dialog.setWindowTitle(QStringLiteral("Materiali dei corpi"));
+    dialog.setObjectName(floor ? QStringLiteral("renderFloorDialog") : QStringLiteral("renderMaterialDialog"));
+    dialog.setSizeIdentity(floor ? QStringLiteral("render-floor") : QStringLiteral("render-materials"));
+    dialog.setWindowTitle(floor ? QStringLiteral("Pavimento") : QStringLiteral("Materiali dei corpi"));
     auto *form = dialog.createScrollableForm();
-    auto *body = new QComboBox(&dialog);
-    body->setObjectName(QStringLiteral("renderMaterialBody"));
-    for (int index : viewport->storyboardBodyIndices(viewport->storyboardRoots()))
-        body->addItem(bodies.at(index).name, index);
-    if (body->count() == 0) return;
-    const auto selected = viewport->selection();
-    if (selected.kind == SceneObjectKind::Extrusion)
-        body->setCurrentIndex(qMax(0, body->findData(viewport->modelBodyIndexForFeature(selected.index))));
-    form->addRow(QStringLiteral("Corpo"), body);
-    auto *pick = new QPushButton(QStringLiteral("Scegli nella vista"), &dialog);
-    pick->setObjectName(QStringLiteral("pickRenderMaterialBody"));
-    pick->setCheckable(true);
-    form->addRow(pick);
-    auto *pickStatus = new QLabel(&dialog);
-    pickStatus->setWordWrap(true);
-    pickStatus->hide();
-    form->addRow(pickStatus);
-    const auto showPickStatus = [pickStatus](const QString &message) {
-        pickStatus->setText(message);
-        pickStatus->setVisible(!message.isEmpty());
-    };
-    QObject::connect(pick, &QPushButton::clicked, &dialog, [=](bool enabled) {
-        if (!enabled) {
-            viewport->cancelReferencePick();
-            showPickStatus({});
-            return;
-        }
-        const auto error = viewport->beginReferencePick(DatumRoleFace, -1);
-        if (!error.isEmpty()) {
-            pick->setChecked(false);
-            showPickStatus(error);
-            return;
-        }
-        showPickStatus(QStringLiteral("Clicca una faccia del corpo. Esc annulla la scelta."));
-        viewport->setReferencePickCallback([=](bool accepted, GeometryRef reference) {
-            pick->setChecked(false);
-            showPickStatus({});
-            if (!accepted) return;
-            const int row = body->findData(viewport->modelBodyIndexForFeature(reference.index));
-            if (row >= 0) body->setCurrentIndex(row);
-            else showPickStatus(QStringLiteral("Il corpo scelto non compare in Corpi."));
+    QComboBox *body = nullptr;
+    QPushButton *pick = nullptr;
+    QCheckBox *shadowsOnPhoto = nullptr;
+    if (floor) {
+        auto *enabled = new QCheckBox(QStringLiteral("Mostra pavimento e ombre"), &dialog);
+        enabled->setObjectName(QStringLiteral("renderFloorEnabled"));
+        enabled->setChecked(assets.floor);
+        form->addRow(enabled);
+        QObject::connect(enabled, &QCheckBox::toggled, &dialog, [&](bool on) {
+            assets.floor = on;
+            viewport->previewRenderAssets(assets);
         });
-    });
+        shadowsOnPhoto = new QCheckBox(QStringLiteral("Solo ombre sulla foto di sfondo"), &dialog);
+        shadowsOnPhoto->setObjectName(QStringLiteral("renderFloorShadowsOnPhoto"));
+        shadowsOnPhoto->setChecked(assets.floorShadowsOnPhoto);
+        shadowsOnPhoto->setToolTip(QStringLiteral("Modificare il materiale rende visibile il pavimento anche sulla foto."));
+        form->addRow(shadowsOnPhoto);
+        QObject::connect(shadowsOnPhoto, &QCheckBox::toggled, &dialog, [&](bool on) {
+            assets.floorShadowsOnPhoto = on;
+            viewport->previewRenderAssets(assets);
+        });
+    } else {
+        body = new QComboBox(&dialog);
+        body->setObjectName(QStringLiteral("renderMaterialBody"));
+        for (int index : viewport->storyboardBodyIndices(viewport->storyboardRoots()))
+            body->addItem(bodies.at(index).name, index);
+        if (body->count() == 0) return;
+        const auto selected = viewport->selection();
+        if (selected.kind == SceneObjectKind::Extrusion)
+            body->setCurrentIndex(qMax(0, body->findData(viewport->modelBodyIndexForFeature(selected.index))));
+        form->addRow(QStringLiteral("Corpo"), body);
+        pick = new QPushButton(QStringLiteral("Scegli nella vista"), &dialog);
+        pick->setObjectName(QStringLiteral("pickRenderMaterialBody"));
+        pick->setCheckable(true);
+        form->addRow(pick);
+        auto *pickStatus = new QLabel(&dialog);
+        pickStatus->setWordWrap(true);
+        pickStatus->hide();
+        form->addRow(pickStatus);
+        const auto showPickStatus = [pickStatus](const QString &message) {
+            pickStatus->setText(message);
+            pickStatus->setVisible(!message.isEmpty());
+        };
+        QObject::connect(pick, &QPushButton::clicked, &dialog, [=](bool enabled) {
+            if (!enabled) {
+                viewport->cancelReferencePick();
+                showPickStatus({});
+                return;
+            }
+            const auto error = viewport->beginReferencePick(DatumRoleFace, -1);
+            if (!error.isEmpty()) {
+                pick->setChecked(false);
+                showPickStatus(error);
+                return;
+            }
+            showPickStatus(QStringLiteral("Clicca una faccia del corpo. Esc annulla la scelta."));
+            viewport->setReferencePickCallback([=](bool accepted, GeometryRef reference) {
+                pick->setChecked(false);
+                showPickStatus({});
+                if (!accepted) return;
+                const int row = body->findData(viewport->modelBodyIndexForFeature(reference.index));
+                if (row >= 0) body->setCurrentIndex(row);
+                else showPickStatus(QStringLiteral("Il corpo scelto non compare in Corpi."));
+            });
+        });
+    }
     auto *preset = new QComboBox(&dialog);
     preset->setObjectName(QStringLiteral("renderMaterialPreset"));
     preset->addItems({QStringLiteral("Personalizzato"), QStringLiteral("Acciaio lucidato"),
@@ -110,6 +135,15 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     auto *metallic = percent(QStringLiteral("Metallicità"), "renderMaterialMetallic");
     auto *roughness = percent(QStringLiteral("Rugosità"), "renderMaterialRoughness");
     auto *transparent = percent(QStringLiteral("Trasparenza"), "renderMaterialTransparency");
+    auto *ior = new QDoubleSpinBox(&dialog);
+    ior->setObjectName(QStringLiteral("renderMaterialIor"));
+    ior->setRange(RenderMaterial::minIor, RenderMaterial::maxIor);
+    ior->setDecimals(3);
+    ior->setSingleStep(.01);
+    ior->setKeyboardTracking(false);
+    ior->setToolTip(QStringLiteral("Indice rispetto all’aria. A 1 il raggio non devia. "
+                                    "Il valore 1,5 è tipico del vetro comune."));
+    form->addRow(QStringLiteral("Indice di rifrazione (IOR)"), ior);
     auto *textureControls = new QHBoxLayout;
     auto *textureName = new QLabel(&dialog);
     textureName->setTextFormat(Qt::PlainText);
@@ -137,20 +171,72 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     displacement->setToolTip(QStringLiteral("Altezza del rilievo dalla texture colore. Nero verso l’interno, "
                                              "grigio medio neutro, bianco verso l’esterno."));
     form->addRow(QStringLiteral("Displacement"), displacement);
+    if (floor) {
+        const double unit = millimetersPerUnit(viewport->lengthUnit());
+        const QString suffix = QStringLiteral(" ") + lengthUnitSymbol(viewport->lengthUnit());
+        std::array<QDoubleSpinBox *, 3> rotations;
+        for (int axis = 0; axis < 3; ++axis) {
+            const QChar name = QLatin1Char("XYZ"[axis]);
+            auto *offset = new QDoubleSpinBox(&dialog);
+            offset->setObjectName(QStringLiteral("renderFloorOffset%1").arg(name));
+            offset->setDecimals(4);
+            offset->setRange(-1e9, 1e9);
+            offset->setSuffix(suffix);
+            offset->setValue(assets.floorOffset[axis] / unit);
+            form->addRow(QStringLiteral("Spostamento %1").arg(name), offset);
+            QObject::connect(offset, &QDoubleSpinBox::valueChanged, &dialog, [&, axis, unit](double value) {
+                assets.floorOffset[axis] = float(value * unit);
+                viewport->previewRenderAssets(assets);
+            });
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+            const QChar name = QLatin1Char("XYZ"[axis]);
+            auto *angle = new QDoubleSpinBox(&dialog);
+            rotations[size_t(axis)] = angle;
+            angle->setObjectName(QStringLiteral("renderFloorRotation%1").arg(name));
+            angle->setRange(-360, 360);
+            angle->setWrapping(true);
+            angle->setSuffix(QStringLiteral("°"));
+            angle->setValue(assets.floorRotation[axis]);
+            form->addRow(QStringLiteral("Rotazione %1").arg(name), angle);
+            QObject::connect(angle, &QDoubleSpinBox::valueChanged, &dialog, [&, axis](double value) {
+                assets.floorRotation[axis] = float(value);
+                viewport->previewRenderAssets(assets);
+            });
+        }
+        auto *up = new QHBoxLayout;
+        for (const bool yUp : {false, true}) {
+            auto *axis = new QPushButton(yUp ? QStringLiteral("Y verso l’alto") : QStringLiteral("Z verso l’alto"), &dialog);
+            axis->setObjectName(yUp ? QStringLiteral("renderFloorYUp") : QStringLiteral("renderFloorZUp"));
+            up->addWidget(axis);
+            QObject::connect(axis, &QPushButton::clicked, &dialog, [&, yUp, rotations] {
+                assets.floorRotation = {yUp ? -90.f : 0.f, 0, 0};
+                for (int i = 0; i < 3; ++i) {
+                    const QSignalBlocker blocker(rotations[size_t(i)]);
+                    rotations[size_t(i)]->setValue(assets.floorRotation[i]);
+                }
+                viewport->previewRenderAssets(assets);
+            });
+        }
+        form->addRow(QStringLiteral("Asse verticale"), up);
+    }
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
 
-    const auto current = [&]() -> RenderMaterial & { return bodies[body->currentData().toInt()].renderMaterial; };
+    const auto current = [&]() -> RenderMaterial & {
+        return floor ? assets.floorMaterial : bodies[body->currentData().toInt()].renderMaterial;
+    };
     const auto baseColor = [&]() {
         return current().color.isValid() ? current().color : viewport->modelBodyMeshColor(body->currentData().toInt());
     };
     const auto refresh = [&] {
-        const QSignalBlocker a(preset), b(metallic), c(roughness), d(transparent), e(repeatTexture), f(displacement);
+        const QSignalBlocker a(preset), b(metallic), c(roughness), d(transparent), e(repeatTexture), f(displacement), g(ior);
         const auto &m = current();
         preset->setCurrentIndex(m.preset);
         metallic->setValue(100 * m.metallic);
         roughness->setValue(100 * m.roughness);
         transparent->setValue(100 * (1 - m.opacity));
+        ior->setValue(m.ior);
         const bool textured = !m.texture.image.isEmpty();
         textureName->setText(textured ? m.texture.name : QStringLiteral("Nessuna"));
         clearTexture->setEnabled(textured);
@@ -163,8 +249,15 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
         color->setStyleSheet(QStringLiteral("background: %1; color: %2").arg(display.name(),
             display.lightness() > 128 ? QStringLiteral("#111") : QStringLiteral("#fff")));
     };
-    const auto preview = [&] { viewport->previewRenderMaterials(bodies); };
-    QObject::connect(body, &QComboBox::currentIndexChanged, &dialog, refresh);
+    const auto preview = [&] {
+        if (floor) {
+            const QSignalBlocker blocker(shadowsOnPhoto);
+            shadowsOnPhoto->setChecked(false);
+            assets.floorShadowsOnPhoto = false;
+            viewport->previewRenderAssets(assets);
+        } else viewport->previewRenderMaterials(bodies);
+    };
+    if (body) QObject::connect(body, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(preset, &QComboBox::activated, &dialog, [&](int index) {
         if (index == RenderMaterial::Custom) current().preset = RenderMaterial::Custom;
         else {
@@ -218,17 +311,24 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
     QObject::connect(metallic, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) { current().metallic = value / 100; preview(); });
     QObject::connect(roughness, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) { current().roughness = value / 100; preview(); });
     QObject::connect(transparent, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) { current().opacity = 1 - value / 100; preview(); });
+    QObject::connect(ior, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) { current().ior = value; preview(); });
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     refresh();
     const bool wasRendering = render->isChecked();
     render->setChecked(true);
     const bool applied = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
-        return viewport->setRenderMaterials(bodies);
+        if (!floor) return viewport->setRenderMaterials(bodies);
+        assets.lights = viewport->renderAssets().lights;
+        viewport->setRenderAssets(assets);
+        return QString();
     });
-    if (pick->isChecked()) viewport->cancelReferencePick();
-    viewport->setReferencePickCallback({});
-    viewport->previewRenderMaterials({});
+    if (floor) viewport->previewRenderAssets(std::nullopt);
+    else {
+        if (pick->isChecked()) viewport->cancelReferencePick();
+        viewport->setReferencePickCallback({});
+        viewport->previewRenderMaterials({});
+    }
     if (!applied) render->setChecked(wasRendering);
 }
 void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidator validate) {
@@ -566,83 +666,15 @@ void editRenderLights(CadViewport *viewport, QAction *render) {
     if (!applied) render->setChecked(wasRendering);
 }
 
-void editRenderFloor(CadViewport *viewport, QAction *render) {
-    auto *window = qobject_cast<QMainWindow *>(viewport->parentWidget());
-    if (!window || viewport->documentReadOnly()) return;
-    auto assets = viewport->renderAssets();
-    FunctionDialogPanel dialog(window);
-    dialog.setObjectName(QStringLiteral("renderFloorDialog"));
-    dialog.setWindowTitle(QStringLiteral("Posizione e orientamento del pavimento"));
-    dialog.setSizeIdentity(QStringLiteral("render-floor"));
-    auto *form = dialog.createScrollableForm();
-    const double unit = millimetersPerUnit(viewport->lengthUnit());
-    const QString suffix = QStringLiteral(" ") + lengthUnitSymbol(viewport->lengthUnit());
-    std::array<QDoubleSpinBox *, 3> rotations;
-    for (int axis = 0; axis < 3; ++axis) {
-        const QChar name = QLatin1Char("XYZ"[axis]);
-        auto *offset = new QDoubleSpinBox(&dialog);
-        offset->setObjectName(QStringLiteral("renderFloorOffset%1").arg(name));
-        offset->setDecimals(4);
-        offset->setRange(-1e9, 1e9);
-        offset->setSuffix(suffix);
-        offset->setValue(assets.floorOffset[axis] / unit);
-        form->addRow(QStringLiteral("Spostamento %1").arg(name), offset);
-        QObject::connect(offset, &QDoubleSpinBox::valueChanged, &dialog, [&, axis](double value) {
-            assets.floorOffset[axis] = float(value * unit);
-            viewport->previewRenderAssets(assets);
-        });
-    }
-    for (int axis = 0; axis < 3; ++axis) {
-        const QChar name = QLatin1Char("XYZ"[axis]);
-        auto *angle = new QDoubleSpinBox(&dialog);
-        rotations[size_t(axis)] = angle;
-        angle->setObjectName(QStringLiteral("renderFloorRotation%1").arg(name));
-        angle->setRange(-360, 360);
-        angle->setWrapping(true);
-        angle->setSuffix(QStringLiteral("°"));
-        angle->setValue(assets.floorRotation[axis]);
-        form->addRow(QStringLiteral("Rotazione %1").arg(name), angle);
-        QObject::connect(angle, &QDoubleSpinBox::valueChanged, &dialog, [&, axis](double value) {
-            assets.floorRotation[axis] = float(value);
-            viewport->previewRenderAssets(assets);
-        });
-    }
-    auto *up = new QHBoxLayout;
-    for (const bool yUp : {false, true}) {
-        auto *axis = new QPushButton(yUp ? QStringLiteral("Y verso l’alto") : QStringLiteral("Z verso l’alto"), &dialog);
-        axis->setObjectName(yUp ? QStringLiteral("renderFloorYUp") : QStringLiteral("renderFloorZUp"));
-        up->addWidget(axis);
-        QObject::connect(axis, &QPushButton::clicked, &dialog, [&, yUp] {
-            assets.floorRotation = {yUp ? -90.f : 0.f, 0, 0};
-            for (int i = 0; i < 3; ++i) {
-                const QSignalBlocker blocker(rotations[size_t(i)]);
-                rotations[size_t(i)]->setValue(assets.floorRotation[i]);
-            }
-            viewport->previewRenderAssets(assets);
-        });
-    }
-    form->addRow(QStringLiteral("Asse verticale"), up);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    form->addRow(buttons);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    const bool wasRendering = render->isChecked();
-    render->setChecked(true);
-    const bool applied = runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
-        assets.lights = viewport->renderAssets().lights;
-        viewport->setRenderAssets(assets);
-        return QString();
-    });
-    viewport->previewRenderAssets(std::nullopt);
-    if (!applied) render->setChecked(wasRendering);
-}
 } // namespace
 
 QMenu *installCadRenderActions(QMenu *menu, CadViewport *viewport, RenderImageValidator validate) {
     auto *tools = addCadMenu(menu, QStringLiteral("Rendering"));
+    tools->setIcon(ForgeCad::commandIcon("renderScene"));
     tools->setObjectName(QStringLiteral("cadRenderingMenu"));
     tools->setEnabled(validate != nullptr);
     auto *render = tools->addAction(QStringLiteral("Vista rendering"));
+    render->setIcon(ForgeCad::commandIcon("renderRaster"));
     render->setObjectName(QStringLiteral("bgfxCadRenderAction"));
     render->setCheckable(true);
     render->setStatusTip(QStringLiteral("Ruota la vista con le frecce o con I, J, K e L"));
@@ -655,30 +687,25 @@ QMenu *installCadRenderActions(QMenu *menu, CadViewport *viewport, RenderImageVa
         viewport->update();
     });
     auto *materials = tools->addAction(QStringLiteral("Materiali dei corpi…"));
+    materials->setIcon(ForgeCad::commandIcon("renderMaterials"));
     materials->setObjectName(QStringLiteral("bgfxCadMaterialsAction"));
     QObject::connect(materials, &QAction::triggered, viewport, [viewport, render, validate] { editRenderMaterials(viewport, render, validate); });
     auto *images = tools->addAction(QStringLiteral("Sfondo e HDRI…"));
+    images->setIcon(ForgeCad::commandIcon("renderHDRI"));
     images->setObjectName(QStringLiteral("bgfxRenderSceneImagesAction"));
     QObject::connect(images, &QAction::triggered, viewport, [viewport, render, validate] { editRenderImages(viewport, render, validate); });
     auto *lights = tools->addAction(QStringLiteral("Luci di scena…"));
+    lights->setIcon(ForgeCad::commandIcon("renderLights"));
     lights->setObjectName(QStringLiteral("bgfxRenderSceneLightsAction"));
     QObject::connect(lights, &QAction::triggered, viewport, [viewport, render] {
         editRenderLights(viewport, render);
     });
-    auto *color = tools->addAction(QStringLiteral("Colore del pavimento…"));
-    color->setObjectName(QStringLiteral("bgfxRenderFloorColorAction"));
-    QObject::connect(color, &QAction::triggered, viewport, [viewport, render] {
-        if (viewport->documentReadOnly()) return;
-        auto assets = viewport->renderAssets();
-        const auto selected = QColorDialog::getColor(assets.floorColor, viewport, QStringLiteral("Colore del pavimento"));
-        if (!selected.isValid()) return;
-        assets.floorColor = selected;
-        viewport->setRenderAssets(assets);
-        render->setChecked(true);
+    auto *floor = tools->addAction(QStringLiteral("Pavimento…"));
+    floor->setIcon(ForgeCad::commandIcon("renderFloor"));
+    floor->setObjectName(QStringLiteral("bgfxRenderFloorPoseAction"));
+    QObject::connect(floor, &QAction::triggered, viewport, [viewport, render, validate] {
+        editRenderMaterials(viewport, render, validate, true);
     });
-    auto *floorPose = tools->addAction(QStringLiteral("Posizione e orientamento del pavimento…"));
-    floorPose->setObjectName(QStringLiteral("bgfxRenderFloorPoseAction"));
-    QObject::connect(floorPose, &QAction::triggered, viewport, [viewport, render] { editRenderFloor(viewport, render); });
     tools->addSeparator();
     const auto setting = [&](const QString &text, bool RenderSceneAssets::*value) {
         auto *action = tools->addAction(text);
@@ -692,17 +719,14 @@ QMenu *installCadRenderActions(QMenu *menu, CadViewport *viewport, RenderImageVa
         return action;
     };
     auto *reflections = setting(QStringLiteral("Ambiente riflesso"), &RenderSceneAssets::reflections);
-    auto *floor = setting(QStringLiteral("Pavimento e ombre"), &RenderSceneAssets::floor);
+    reflections->setIcon(ForgeCad::commandIcon("renderReflection"));
     QObject::connect(tools, &QMenu::aboutToShow, viewport, [=] {
         const bool editable = !viewport->documentReadOnly();
         materials->setEnabled(editable && !viewport->storyboardBodyIndices(viewport->storyboardRoots()).isEmpty());
         images->setEnabled(editable);
         lights->setEnabled(editable);
-        color->setEnabled(editable);
-        floorPose->setEnabled(editable);
-        const QSignalBlocker first(reflections), second(floor);
+        const QSignalBlocker blocker(reflections);
         reflections->setChecked(viewport->renderAssets().reflections);
-        floor->setChecked(viewport->renderAssets().floor);
         reflections->setEnabled(editable);
         floor->setEnabled(editable);
     });

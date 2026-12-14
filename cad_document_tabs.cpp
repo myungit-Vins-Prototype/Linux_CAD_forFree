@@ -116,7 +116,7 @@ bool DocumentTabsWindow::openPath(const QString &path) {
 }
 void DocumentTabsWindow::chooseDocument() {
     const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Apri documento"), {},
-        QStringLiteral("Documenti ForgeCAD (*.prt *.drw);;Modelli 3D (*.prt);;Tavole 2D (*.drw)"));
+        QStringLiteral("Documenti ForgeCAD (*.prt *.asm *.ASM *.drw);;Modelli 3D (*.prt);;Assiemi (*.asm *.ASM);;Tavole 2D (*.drw)"));
     if (!path.isEmpty()) openPath(path);
 }
 void DocumentTabsWindow::addDocument(QMainWindow *document, bool drawing) {

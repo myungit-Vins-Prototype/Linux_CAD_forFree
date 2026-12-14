@@ -135,6 +135,13 @@ static void documentLifetimeTests() {
         require(token->load(std::memory_order_relaxed) && source.expired(),
                 "annullamento o chiusura libera il corpo sorgente senza avviare il worker");
     }
+    // Le evidenziazioni hanno una coda dedicata. Bloccare solo il pool
+    // globale lascia al worker il tempo di acquisire lo snapshot debole.
+    auto &highlights = ForgeCad::featureHighlightPool();
+    QSemaphore highlightEntered, highlightUnblock;
+    highlights.start([&]{ highlightEntered.release(); highlightUnblock.acquire(); });
+    highlightEntered.acquire();
+    ReleasePool releaseHighlights{&highlights,highlightUnblock,highlights.maxThreadCount()};
     for (int action = 0; action < 3; ++action) {
         auto view = std::make_unique<CadViewport>();
         view->loadDocument(document());

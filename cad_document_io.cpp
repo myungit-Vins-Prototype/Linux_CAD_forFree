@@ -1,3 +1,5 @@
+#include "fk_instance.h"
+#include "cad_assembly_instance.h"
 #include "cad_volume_structure.h"
 #include "cad_memory.h"
 #include <QSettings>
@@ -96,6 +98,12 @@ constexpr char kMagic[4] = {'F', 'C', 'A', 'D'};
 // 91 quote associative di distanza massima su cerchi e archi.
 // 92 quote associative di distanza minima su cerchi e archi.
 // 93 divisione associativa di una superficie con tutte le facce mantenute.
+// 97 catene cinematiche piane chiuse.
+// 99 vincoli di coincidenza planare e fissaggio nel formato nativo.
+// 98 materiale, texture e composizione fotografica del pavimento.
+// 96 soluzione simultanea dei vincoli e posa libera.
+// 95 vincoli di assieme.
+// 94 indice di rifrazione del materiale per corpo.
 constexpr quint16 kVersion = kDocumentFormatVersion;
 constexpr quint8 kZlib = 1;
 constexpr quint8 kZstd = 2;
@@ -690,6 +698,24 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
         for (const auto &ref : extraction.additionalTools) out << ref.point.name;
     }
     if (version >= 93 && body.feature == BodyFeature::SheetTrim) out << body.trimKeepAll;
+    if (version >= 95 && body.feature == BodyFeature::Transform) {
+        const auto &mate = body.move.mate;
+        out << qint32(mate.kind);
+        if (mate.kind != MateKind::None) {
+            out << mate.offset << mate.angle << mate.lead << mate.reverse;
+            writeRefs(out, mate.refs);
+            for (const auto &ref : mate.refs) out << ref.point.name;
+            if (version >= 96) {
+                out << mate.legacyDirect;
+                for (double v : mate.slide) out << v;
+                for (double v : mate.spin) out << v;
+                if (version >= 97 && mate.kind == MateKind::ClosedChain) {
+                    out << qint32(mate.chainPlane);
+                    for (double angle : mate.chainAngles) out << angle;
+                }
+            }
+        }
+    }
 }
 
 bool validSheetDivision(const ExtrusionObject &body) {
@@ -1159,6 +1185,50 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         in >> body.trimKeepAll;
         if (body.trimKeepAll && !validSheetDivision(body)) return false;
     }
+    if (version >= 95 && body.feature == BodyFeature::Transform) {
+        qint32 kind = 0;
+        in >> kind;
+        if (kind < 0 || kind > int(version >= 99 ? MateKind::Fixed : version >= 97 ? MateKind::ClosedChain : MateKind::Cam)) return false;
+        auto &mate = body.move.mate;
+        mate.kind = MateKind(kind);
+        if (mate.kind != MateKind::None) {
+            in >> mate.offset >> mate.angle >> mate.lead >> mate.reverse;
+            if (!std::isfinite(mate.offset) || !std::isfinite(mate.angle) || !std::isfinite(mate.lead)
+                || !readRefs(in, mate.refs, version)) return false;
+            if (mate.kind>=MateKind::Coincident && (body.move.copy || body.firstBody<0)) return false;
+            if (mate.kind==MateKind::Coincident && (mate.refs.size()!=2 || mate.refs[0].kind!=5 || mate.refs[1].kind!=5)) return false;
+            if (mate.kind == MateKind::ClosedChain) {
+                if (mate.refs.size() < 8 || mate.refs.size() > 26 || mate.refs.size() % 2) return false;
+            } else if (mate.kind==MateKind::Fixed) {
+                if (!mate.refs.isEmpty() || mate.offset!=0) return false;
+            } else if (mate.refs.size() != (mate.kind == MateKind::Slot || mate.kind == MateKind::Cam ? 3 : 2)) return false;
+            for (auto &ref : mate.refs) in >> ref.point.name;
+            if (version >= 96) {
+                in >> mate.legacyDirect;
+                for (double &v : mate.slide) {
+                    in >> v;
+                    if (!std::isfinite(v)) return false;
+                }
+                double length2 = 0;
+                for (double &v : mate.spin) {
+                    in >> v;
+                    length2 += v * v;
+                }
+                if (!std::isfinite(length2) || std::abs(length2 - 1) > 1e-10) return false;
+                if (mate.kind == MateKind::ClosedChain) {
+                    qint32 plane = -1;
+                    in >> plane;
+                    if (plane < 0 || plane > 2) return false;
+                    mate.chainPlane = plane;
+                    mate.chainAngles.resize(mate.refs.size()/2 - 3);
+                    for (auto &angle : mate.chainAngles) {
+                        in >> angle;
+                        if (!std::isfinite(angle)) return false;
+                    }
+                }
+            } else mate.legacyDirect = true;
+        }
+    }
     const BodyFeature last = version >= 72 ? BodyFeature::VolumetricStructure : version >= 53 ? BodyFeature::SurfaceTools : version >= 45 ? BodyFeature::SpatialSketch : version >= 44 ? BodyFeature::ExtractedCurve : version >= 39 ? BodyFeature::Thicken : version >= 38 ? BodyFeature::ProjectedCurve : version >= 36 ? BodyFeature::Draft : version >= 35 ? BodyFeature::FillSurface : version >= 27 ? BodyFeature::Thread : version >= 25 ? BodyFeature::Shell : BodyFeature::PlanarSurface;
     if (int(body.feature) < 0 || int(body.feature) > int(last)) return false;
     return in.status() == QDataStream::Ok;
@@ -1177,7 +1247,7 @@ constexpr quint32 kBodyCacheTag = 0x46434332;  // "FCC2"
 // 9: raccordi ricalcolati sui nodi degli appoggi; derivate laterali corrette.
 // 11: griglie loft senza molteplicita' superflue nei nodi adattivi delle guide.
 // 12: lift G1 cubico indipendente dal grado e raccordi con jet unilaterali.
-constexpr quint32 kBodyCacheVersion = 22; // rifilo terminale dei raccordi concavi circolari
+constexpr quint32 kBodyCacheVersion = 23; // pose rigide relative al modello padre
 constexpr qsizetype kMaxDisplayValues = 200000000;
 
 QByteArray definitionHash(const QByteArray &payload) { return QCryptographicHash::hash(payload, QCryptographicHash::Sha256); }
@@ -1442,30 +1512,42 @@ QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quin
     buffer.open(QIODevice::WriteOnly);
     QDataStream out(&buffer);
     out.setVersion(QDataStream::Qt_6_0);
-    out << QByteArray(FORGECAD_SOURCE_HASH) << definitionHash(payload) << kBodyCacheTag << kBodyCacheVersion
+    const bool instances=std::any_of(state.extrusions.cbegin(),state.extrusions.cend(),assemblyInstance);
+    out << QByteArray(FORGECAD_SOURCE_HASH) << definitionHash(payload) << kBodyCacheTag << (instances ? kBodyCacheVersion : quint32(22))
         << quint32(state.extrusions.size());
     SnapshotChunkWriter chunks(out);
     for (int index = 0; index < state.extrusions.size(); ++index) {
         const ExtrusionObject &body = state.extrusions.at(index);
         std::string data;
-        if (!body.historyRebuildPending && body.forgeBody) {
+        const bool shared = assemblyInstance(body) && body.firstBody >= 0 && body.firstBody < index &&
+                            body.forgeBody && body.forgeBody == state.extrusions.at(body.firstBody).forgeBody;
+        Kernel::Transform3 pose;
+        const bool positioned = !shared && !body.historyRebuildPending && !body.suppressed &&
+            body.error.isEmpty() && instanceSource(body,index,state.extrusions)>=0 &&
+            instancePose(body.forgeBody,state.extrusions.at(body.firstBody).forgeBody,pose);
+        if (!positioned && !shared && !body.historyRebuildPending && body.forgeBody) {
             try {
                 data = Kernel::writeBodyBinary(*body.forgeBody);
             } catch (const std::exception &) {
                 data.clear();  // geometria che il formato non conosce: si ricalcolera'
             }
         }
-        out << quint8(data.empty() ? 0 : 1);
+        out << quint8(positioned ? 2 : data.empty() ? 0 : 1);
+        if (positioned) for (int r=0;r<3;++r) {
+            for (int c=0;c<3;++c) out << pose.matrix(r,c);
+            out << pose.translationPart()[r];
+        }
         if (!data.empty()) {
             out << body.error;
             chunks.write(QByteArray(data.data(), qsizetype(data.size())));
         }
         // Gli stadi nascosti conservano il B-rep esatto; la loro mesh si
         // rigenera rapidamente se servira' alla vista durante il rollback.
-        const bool display = !body.historyRebuildPending && body.visible && hasDisplaySnapshot(body.display);
+        const bool display = !shared && !body.historyRebuildPending && body.visible && hasDisplaySnapshot(body.display)
+            && instanceSource(body,index,state.extrusions)<0;
         out << quint8(display ? 1 : 0);
         if (display) writeDisplay(out, body.display);
-        const auto declared = data.empty() ? DeclaredHistorySnapshot() : declaredHistorySnapshot(body, index, state.extrusions);
+        const auto declared = data.empty() && !positioned ? DeclaredHistorySnapshot() : declaredHistorySnapshot(body, index, state.extrusions);
         chunks.write(writeDeclaredHistory(declared, state.extrusions));
     }
     out << quint32(suppressedResults.size());
@@ -1582,6 +1664,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
         QByteArray data;
         QByteArray declared;
         BodyDisplay display;
+        std::optional<Kernel::Transform3> pose;
         bool hasBody = false;
         bool hasDisplay = false;
     };
@@ -1592,8 +1675,19 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
         CachedBody record;
         quint8 has = 0;
         in >> has;
-        record.hasBody = has != 0;
-        if (has) {
+        if (has>(cacheVersion>=23 ? 2 : 1)) return;
+        record.hasBody = has==1;
+        if (has==2) {
+            const auto &feature=state.extrusions.at(int(i));
+            if (feature.suppressed || assemblyInstance(feature) || instanceSource(feature,int(i),state.extrusions)<0) return;
+            double matrix[3][3]{};
+            Kernel::Vec3 translation;
+            for (int r=0;r<3;++r) {
+                for (int c=0;c<3;++c) in >> matrix[r][c];
+                in >> translation[r];
+            }
+            record.pose=Kernel::Transform3::fromParts(matrix,translation);
+        } else if (has) {
             in >> record.error;
             if (cacheVersion >= 5) record.data = chunks.read();
             else in >> record.data;
@@ -1686,6 +1780,18 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     // Si validano anche tutte le dichiarazioni prima di applicare lo snapshot
     // o di registrarle. Una cache incoerente ricade nella rigenerazione dalla
     // definizione, evitando B-rep salvati con nomi di provenienza sbagliati.
+    // Ripristina le identità condivise prima di validare la provenienza delle pose.
+    for (quint32 i = 0; i < count; ++i) {
+        const auto &feature = state.extrusions.at(int(i));
+        if (records[i].pose) {
+            const auto &parent=bodies[feature.firstBody];
+            if (!parent || records[i].hasDisplay) return;
+            try {
+                bodies[i]=std::make_shared<const Kernel::Body>(Kernel::placeInstance(*parent,*records[i].pose));
+            } catch (const std::exception &) { return; }
+        } else if (!bodies[i] && assemblyInstance(feature) && feature.firstBody >= 0 && feature.firstBody < int(i))
+            bodies[i] = bodies[feature.firstBody];
+    }
     QVector<ExtrusionObject> snapshotBodies = state.extrusions;
     for (quint32 i = 0; i < count; ++i) snapshotBodies[int(i)].forgeBody = bodies[i];
     std::vector<DeclaredHistorySnapshot> histories(count);
@@ -1699,7 +1805,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     // Cache 18 riusa gli attraversamenti del B-rep per il contorno campionato della TPMS.
     // I check-in mantengono sempre la propria geometria storica.
     QVector<bool> rebuildFeature(count, false);
-    if (cacheVersion < kBodyCacheVersion && state.version.checkinId.isNull()) {
+    if (cacheVersion < 22 && state.version.checkinId.isNull()) {
         for (quint32 i = 0; i < count; ++i) {
             const auto &feature = snapshotBodies.at(int(i));
             bool obsolete = (cacheVersion < 16 && feature.feature == BodyFeature::Pattern && feature.pattern.featureOnly)
@@ -1775,6 +1881,8 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
             for (int operand : histories[i].operandIndices) operands.push_back(snapshotBodies.at(operand).forgeBody);
             registerDeclaredHistory(body.forgeBody, operands, *histories[i].history,
                                    histories[i].labels ? *histories[i].labels : DeclaredAliases{});
+            if (records[i].pose)
+                registerInstancePose(body.forgeBody,snapshotBodies.at(body.firstBody).forgeBody,*records[i].pose);
         }
     }
 
@@ -2065,6 +2173,22 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 if (body.operation >= 0 || body.firstBody < 0 || !validVolumetricStructureParameters(body.volumeStructure))
                     return QStringLiteral("Parametri della struttura volumetrica non validi.");
             }
+            if (body.move.mate.kind==MateKind::Fixed || body.move.mate.kind==MateKind::Coincident) {
+                const bool fixed=body.move.mate.kind==MateKind::Fixed;
+                if (version<99 || body.feature!=BodyFeature::Transform || body.firstBody<0 ||
+                    body.move.copy || body.move.mate.refs.size()!=(fixed ? 0 : 2) ||
+                    (fixed ? body.move.mate.offset!=0 : (body.move.mate.refs[0].kind!=5 || body.move.mate.refs[1].kind!=5)))
+                    return QStringLiteral("Vincolo di posizionamento non valido o formato precedente al 99.");
+            }
+            if (body.move.mate.kind == MateKind::ClosedChain) {
+                const auto &chain = body.move.mate;
+                if (version < 97 || chain.chainPlane < 0 || chain.chainPlane > 2 || chain.refs.size() < 8
+                    || chain.refs.size() > 26 || chain.refs.size() != 6 + 2*chain.chainAngles.size()
+                    || !std::all_of(chain.chainAngles.begin(),chain.chainAngles.end(),[](double a){ return std::isfinite(a); }))
+                    return QStringLiteral("Catena chiusa non valida o formato precedente al 97.");
+            }
+            if (body.move.mate.kind != MateKind::None && version < 96)
+                return QStringLiteral("I vincoli di assieme richiedono il formato 96.");
             if (body.trimKeepAll) {
                 if (version < 93) return QStringLiteral("La divisione di superficie richiede il formato 93.");
                 if (!validSheetDivision(body)) return QStringLiteral("Riferimenti della divisione di superficie non validi.");
@@ -2135,6 +2259,7 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     const auto &m = body.renderMaterial;
                     if (!m.valid()) return QStringLiteral("Materiale di rendering non valido.");
                     out << m.color << m.metallic << m.roughness << m.opacity << quint8(m.preset);
+                    if (version >= 94) out << m.ior;
                 }
             }
             out << qint32(normalized.lengthUnit);
@@ -2145,7 +2270,7 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
             if (version >= 86 && !assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
             if (version >= 86 && !assets.sameAppearance(RenderSceneAssets{})) {
                 out << quint32(0x524E4431) << assets.backgroundName << assets.background
-                    << assets.environmentName << assets.environment << assets.reflections << assets.floor << assets.floorColor;
+                    << assets.environmentName << assets.environment << assets.reflections << assets.floor << assets.floorMaterial.color;
                 if (version >= 89) out << assets.environmentIntensity;
             }
             if (version >= 87 && (assets.hasFloorPose()
@@ -2167,10 +2292,19 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                         << light.intensity << light.enabled << light.size;
                 }
             }
+            if (version >= 98) {
+                const auto &m = assets.floorMaterial;
+                auto legacy = RenderSceneAssets{}.floorMaterial;
+                legacy.color = m.color; // RND1 conserva il colore anche nei documenti precedenti.
+                if (!(m == legacy) || !assets.floorShadowsOnPhoto)
+                    out << quint32(0x524E4434) << m.metallic << m.roughness << m.opacity << quint8(m.preset) << m.ior
+                        << m.texture.name << m.texture.image << m.texture.repeat << m.texture.displacement
+                        << assets.floorShadowsOnPhoto;
+            }
         }
         QByteArray prepared;
         QDataStream out(&prepared, QIODevice::WriteOnly);
-        out.writeRawData(kMagic, 4);
+        out.writeRawData(state.assemblyDocument && version >= 97 ? "FASM" : kMagic, 4);
         const quint8 compression = version >= 56 ? kZstd : kZlib;
         out << version << compression;
         const QByteArray compressed = DocumentReadDetail::compress(payload, compression, compressionLevel);
@@ -2221,6 +2355,9 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
         }
     }
     for (const auto &body : drawing.extrusions) {
+        if (body.move.mate.kind>=MateKind::Coincident) version=std::max<quint16>(version,99);
+        if (body.move.mate.kind == MateKind::ClosedChain) version = std::max<quint16>(version, 97);
+        if (body.move.mate.kind != MateKind::None) version = std::max<quint16>(version, 96);
         if (body.trimKeepAll) version = std::max<quint16>(version, 93);
         if (std::any_of(body.spatialSketch.entities.begin(), body.spatialSketch.entities.end(),
                         [](const SpatialCurve3D &entity) { return entity.bridge.has_value(); }))
@@ -2315,7 +2452,9 @@ QString saveDocumentFile(const QString &path, const DocumentState &state, bool b
     }
     if (!lock->owns(path)) return QStringLiteral("Salvataggio annullato: il documento non ha piu' un blocco esclusivo valido.");
     QByteArray bytes;
-    const auto error = encodeDocument(state, bytes, bodies);
+    DocumentState storage = state;
+    if (QFileInfo(path).suffix().compare(kAssemblySuffix, Qt::CaseInsensitive) == 0) storage.assemblyDocument = true;
+    const auto error = encodeDocument(storage, bytes, bodies);
     if (!error.isEmpty()) return error;
     QSaveFile file(lock->path());
     if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Impossibile scrivere %1: %2").arg(path, file.errorString());
@@ -2366,6 +2505,7 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
                 quint8 preset = 0;
                 in >> m.color >> m.metallic >> m.roughness >> m.opacity >> preset;
                 m.preset = RenderMaterial::Preset(preset);
+                if (version >= 94) in >> m.ior;
                 if (!m.valid()) return false;
             }
             return in.status() == QDataStream::Ok;
@@ -2408,7 +2548,7 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
             } else if (tag == 0x524E4431 && version >= 86 && !haveRender && !haveRenderPose && !haveLights) {
                 auto &assets = loaded.renderAssets;
                 in >> assets.backgroundName >> assets.background >> assets.environmentName >> assets.environment
-                   >> assets.reflections >> assets.floor >> assets.floorColor;
+                   >> assets.reflections >> assets.floor >> assets.floorMaterial.color;
                 if (version >= 89) in >> assets.environmentIntensity;
                 if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
                 haveRender = true;
@@ -2440,6 +2580,16 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
                     lights.append(std::move(light));
                 }
                 haveLights = true;
+            } else if (tag == 0x524E4434 && version >= 98 && haveRender) {
+                auto &assets = loaded.renderAssets;
+                auto &m = assets.floorMaterial;
+                quint8 preset = 0;
+                in >> m.metallic >> m.roughness >> m.opacity >> preset >> m.ior
+                   >> m.texture.name >> m.texture.image >> m.texture.repeat >> m.texture.displacement
+                   >> assets.floorShadowsOnPhoto;
+                m.preset = RenderMaterial::Preset(preset);
+                if (!buffer.atEnd() || !assets.valid())
+                    return QStringLiteral("Materiale del pavimento non valido.");
             } else {
                 return QStringLiteral("Estensioni del documento danneggiate.");
             }
@@ -2502,12 +2652,14 @@ QString decodeDocument(const QByteArray &data, DocumentState &state, const Docum
         return QStringLiteral("Limiti di lettura del documento non validi.");
     if (data.size() > limits.fileBytes) return QStringLiteral("Il file supera il limite di lettura (%1 byte).").arg(limits.fileBytes);
     try {
-        if (data.size() < 7 || !data.startsWith(QByteArray(kMagic, 4))) return QStringLiteral("Dati non riconosciuti come documento ForgeCAD.");
+        const bool assembly = data.startsWith("FASM");
+        if (data.size() < 7 || (!assembly && !data.startsWith(QByteArray(kMagic, 4)))) return QStringLiteral("Dati non riconosciuti come documento ForgeCAD.");
         ReadStream header(data);
         header.skipRawData(4);
         quint16 version = 0;
         quint8 compression = 0;
         header >> version >> compression;
+        if (assembly && version < 97) return QStringLiteral("Versione del file di assieme non valida.");
         if (version > kVersion) return QStringLiteral("Il file e' stato scritto da una versione piu' recente di ForgeCAD (formato %1).").arg(version);
         if (compression != kZlib && (compression != kZstd || version < 56)) return QStringLiteral("Compressione sconosciuta nel file.");
         // Viste locali sul buffer del chiamante: nessuna copia dei grandi
@@ -2538,6 +2690,7 @@ QString decodeDocument(const QByteArray &data, DocumentState &state, const Docum
             if (limits.migrateLegacySketchSupports && !previewCache && loaded.version.checkinId.isNull())
                 upgradeCachedLegacySketchSupports(loaded);
         }
+        loaded.assemblyDocument = assembly;
         state = std::move(loaded);
         return {};
     } catch (const std::bad_alloc &) {

@@ -15,6 +15,18 @@ struct PathTraceCpuScene {
     PathTraceTextureSnapshot textures;
 };
 
+struct TraceLightMeter {
+    int points = 0;
+    float path = 0, ray = 0, gain = 1;
+};
+// Corpi non metallici, metalli, pavimento. Le tre classi evitano che
+// un fondale ampio domini la misura di un oggetto lucido.
+using TraceExposure = std::array<TraceLightMeter, 3>;
+TraceExposure measureTraceLighting(const PathTraceCpuScene &scene);
+
+// Aggiunge alla geometria la griglia dei fotoni, condivisa da CPU e GPU.
+void buildCausticMap(PathTraceCpuScene &scene, int intensity, bool preview);
+
 struct PathTraceCpuProbe {
     std::atomic_bool canceled{false}, ready{false};
     int tileRows = 1;

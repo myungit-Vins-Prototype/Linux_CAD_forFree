@@ -1,5 +1,192 @@
 # Viewport: assi, piani, selezione e GPU
 
+## Pan dello schizzo del 14 dicembre 2026
+
+Nel WebM a 2,500 s il bordo era circa 145 pixel dietro il vertice indicato
+dalla quota. Il backend della registrazione non è noto. Nel percorso bgfx
+su QWidget le annotazioni Qt usavano la camera corrente mentre la scena
+poteva essere ancora quella precedente.
+
+In `cad_bgfx_viewport` e `forgeCad2026_viewport_surface.cpp` la lettura
+pendente e il fotogramma presentato hanno ciascuno la propria registrazione
+QPicture con quote, vincoli e marcatori. L'adattamento alla finestra segue
+quello dell'immagine. Nel pan a camera bloccata senza estrusioni, sezioni,
+anteprime o passate 3D, Qt traccia direttamente sfondo, guide e segmenti
+dai vertici della scena. Il vetro dei pannelli mantiene lo sfondo precedente.
+Al rilascio o alla perdita del focus `forgeCad2026_viewport_interaction.cpp`
+richiede il fotogramma completo. Solidi, catture esplicite e viste sbloccate
+conservano il disegno GPU. OpenGL ed EGL restano sul percorso precedente.
+
+Release Linux, Quadro RTX 3000, Vulkan. In `tests/test_bgfx_workspace.h`
+la prima prova al 150% è risultata intermittente. Dopo la correzione della
+scala e l'attesa della prima scena della dimensione corretta, sei esecuzioni
+Wayland (100% e 150%) e una XWayland (150%) superate. Due schede per prova,
+12 posizioni per scheda, verifica del colore di punto medio e segmento
+entro due pixel verticali, anche prima e dopo il pan. 163–181 ms al 100%
+e 274–301 ms al 150% per dodici passi inclusa l'acquisizione Qt. Questi tempi
+non misurano la latenza mouse-schermo. Nessun confronto cronometrico prima/dopo.
+Dieci CTest di regressione superati. Metal e D3D11 da provare.
+
+## Renderer attuali
+
+ForgeCAD usa bgfx/Vulkan e bgfx/Metal dove disponibili, con OpenGL come
+ripiego. L’anteprima di **Apri** condivide il dispositivo bgfx e ha
+framebuffer e cache propri. Il prototipo QRhi
+autonomo e Vulkan diretto sono stati rimossi. Le sezioni che descrivono
+i relativi comandi e misure documentano le versioni precedenti.
+
+bgfx possiede il dispositivo Vulkan, Metal o Direct3D 11. La GPU
+disegna la scena e compone il vetro in un framebuffer fuori schermo.
+Una lettura alla volta trasferisce il fotogramma in un’immagine, che
+Qt disegna nei widget. La vista usa l’ultimo fotogramma disponibile
+mentre termina il successivo. Durante il render finale conserva
+l’ultimo fotogramma e sospende gli invii della vista. Lo SDK ufficiale
+e `shaderc` sono sufficienti per questa build.
+
+Sulla Quadro RTX 3000, 50 prove per risoluzione di azzeramento e
+lettura del framebuffer hanno dato una mediana di 1,80 ms a
+1920×1080 e 3,20 ms a 2560×1440. Su una copia .prt con sei record,
+viewport 1319×927 e MSAA 8×, la mediana e il 95º percentile fra le
+presentazioni in movimento sono stati 18,3 e 21,7 ms in rotazione,
+17,4 e 24,5 ms nello zoom.
+
+Release Linux ricompilata e 27 suite Qt offscreen passate. Su Wayland
+sono passate le prove di passaggio fra schede e Apri, delle anteprime
+U/V, dei materiali e del path tracing progressivo e finale.
+Le U/V sono state verificate anche con fattore Qt 1,5. ForgeCAD
+avvia Vulkan con lo SDK ufficiale sia su Wayland sia su XWayland.
+Mappa architetturale rigenerata e verificata. Le prove grafiche
+riguardano Linux.
+
+### Apertura del dialogo Apri
+
+Il dialogo modale è associato alla finestra principale come transiente.
+La sua gerarchia di widget è indipendente, così l’inizializzazione
+dell’anteprima OpenGL di ripiego lascia intatta la superficie principale.
+Su Linux/Wayland con Quadro RTX 3000, i tempi dal comando al primo
+evento di visualizzazione del dialogo, su tre aperture, sono scesi da
+489, 104 e 141 ms a 82, 36 e 37 ms con la sessione bgfx/Vulkan condivisa.
+La sonda ha registrato hide e distruzione della superficie principale
+alla prima apertura precedente. Dopo la correzione la finestra è rimasta
+esposta durante tutte e tre le aperture, anche con OpenGL forzato.
+Il test nativo ha presentato la geometria dell’anteprima su Vulkan e
+verificato il ritorno alle schede. Apertura e annullamento su una copia
+PRT passati con Vulkan e OpenGL. Nove suite Qt sono passate in offscreen.
+L’anteprima condivisa su Metal resta da verificare su macOS.
+
+### Trasparenza e indice di rifrazione
+
+In **Rendering → Materiali dei corpi…** ogni corpo ha trasparenza e IOR.
+Il formato PRT94 conserva l’indice da 1 a 3. I documenti precedenti si aprono
+con IOR 1,5. Al 100% il solido resta nel render. Il path tracing calcola
+trasmissione, rifrazione di Snell, riflesso Fresnel e riflessione interna
+totale con interfacce aria/materiale sui solidi. Le lamine trasmettono in
+linea retta. Il percorso della camera può attraversare più interfacce anche
+con un solo rimbalzo. La vista raster miscela il fondale e stima il riflesso.
+
+Con bgfx/Vulkan su Wayland e Quadro RTX 3000, due sfere con IOR 1 davanti
+alla stessa foto hanno prodotto un valore medio del verde di 2,1, 95,4 e
+143 su 255 (8.072 pixel), rispettivamente a 0%, 50% e 100% di trasparenza
+con un rimbalzo. A IOR 1,85 l’immagine è cambiata e il confronto CPU + GPU
+è passato. Verificati anche 0%, 50%, 100% nel raster, aggiornamento
+dell’anteprima progressiva al cambio IOR, editor dei materiali e riapertura
+dei PRT93/94. App e runner Release compilati, 14 suite Qt passate.
+
+## Prestazioni di Abbe e caustiche
+
+### Continuità della luce e delle ombre sul vetro
+
+Prova del 13 dicembre 2026 in ray tracing con due sfere di vetro, IOR 1,5,
+Abbe 50 e caustiche al 100%. I PNG sono render a 720×480, con 32 campioni
+per pixel, sei rimbalzi e riduzione della grana disattivata.
+
+| Prima | Dopo |
+| --- | --- |
+| ![Punti di luce e bordi a denti](images/forgecad-caustiche-prima.png) | ![Luce ricostruita e bordo continuo](images/forgecad-caustiche-dopo.png) |
+
+Il raggio fisso lasciava visibili le impronte dei fotoni nelle zone rade.
+La CPU stima il raggio dalla distanza del dodicesimo vicino sullo stesso
+ricevitore. Per stimare la densità usa un solo arrivo per emissione anche
+con dispersione attiva. Le sette bande partecipano al calcolo del flusso.
+Il filtro biquadratico ha integrale unitario sul piano. Sul pavimento piano
+la CPU accumula i contributi su griglie 2D a più scale. Sui corpi e sul
+pavimento con rilievo usa celle 3D con un massimo di 128 contributi per cella.
+
+Il bordo a denti si vedeva anche con caustiche disattivate. Il calcolo
+della trasmissione diretta usava l’angolo del singolo triangolo per Fresnel.
+Ora la normale geometrica distingue ingresso e uscita, mentre l’angolo
+segue le normali interpolate della superficie. I vertici con normali
+distinte conservano gli spigoli. La trasmissione diretta lungo un raggio
+d’ombra e la mappa additiva restano approssimazioni.
+
+Il test ottico confronta un riquadro di 128×128 pixel illuminato tramite
+specchio piano con la sorgente virtuale corrispondente. Sul render finale
+i campioni sotto il 10% della luce prevista scendono da 8.888 a zero.
+Il flusso medio raggiunge il 99,98% del riferimento e lo scarto quadratico
+medio relativo è dell’1,16%. In anteprima i campioni sotto soglia passano
+da 11.103 a zero. Il test copre anche il prisma su piano e mesh con Abbe
+disattivato, a 50 e a 20, e le ombre attraverso vetro liscio e a spigolo.
+
+Con la Quadro RTX 3000 libera, stesso protocollo a 360×240 e 12 campioni
+descritto sotto, Abbe 50 e caustiche al 100%, la mediana di cinque render
+passa da 611 a 576 ms in ray tracing e da 245 a 247 ms in path tracing.
+Il confronto usa il filtro precedente ricompilato con lo stesso runner.
+I tempi variano con la scena e il carico della macchina.
+
+Per ripetere l’esportazione dei PNG con e senza caustiche, impostare
+`FORGECAD_CAUSTICS_SCREENSHOT=/tmp/prova` prima di avviare
+`forgecad-release/forgecad_view_tests --bgfx-path-trace` con il renderer bgfx.
+Il comando scrive `/tmp/prova.caustiche-0.png` e `/tmp/prova.caustiche-100.png`.
+
+### Misure precedenti con raggio fisso
+
+Il 13 dicembre 2026 abbiamo confrontato la build Release Linux prima e dopo
+le ottimizzazioni sullo stesso sistema Wayland con Quadro RTX 3000 e Vulkan.
+La scena contiene due sfere trasparenti con indice di rifrazione 1,5, una
+lampada e un pavimento. Ogni prova usa 360×240 pixel, quattro rimbalzi,
+tasselli da 120 righe, sola GPU per il render e nessun filtro di riduzione
+del rumore. La preparazione dei fotoni sulla CPU è inclusa.
+
+I tempi in millisecondi vanno dall'avvio del calcolo nel dialogo al risultato
+pronto, escluso il salvataggio. La tabella riporta la mediana prima e dopo,
+su cinque prove a 12 campioni per pixel e tre a 48, scartando un render
+iniziale per metodo. Il confronto usa un runner temporaneo con la stessa
+scena e le stesse impostazioni del test riproducibile qui sotto.
+
+| Abbe | Caustiche | Path 12 | Ray 12 | Path 48 | Ray 48 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0 | 0% | 93 → 70 | 166 → 110 | 284 → 193 | 614 → 377 |
+| 50 | 0% | 394 → 198 | 991 → 529 | 1564 → 758 | 3804 → 2101 |
+| 0 | 100% | 103 → 83 | 182 → 125 | 311 → 205 | 649 → 396 |
+| 50 | 100% | 466 → 242 | 1103 → 612 | 1653 → 843 | 4192 → 2344 |
+
+Con questi materiali il costo maggiore viene dalla dispersione. Dopo la
+prima rifrazione le sette bande possono seguire traiettorie diverse.
+La prima intersezione è comune, sia per i raggi di camera sia per i fotoni
+della lampada. La GPU legge nodi, triangoli e fotoni con coordinate intere.
+Nelle celle dense la CPU memorizza solo i campioni già scelti dal filtro
+(fino a 128), mantenendo il conteggio iniziale per normalizzare il flusso.
+Sul prisma del test ottico ad Abbe 50, le voci dei fotoni passano da
+871.512 a 465.534, esclusa la griglia. Il numero di raggi emessi è invariato.
+Le impronte SHA-256 dei conteggi e della sequenza dei campioni letti dal
+filtro coincidono prima e dopo la compattazione per il prisma con Abbe
+0, 50 e 20, sia in anteprima sia nel render finale.
+
+Il confronto del primo PNG misurato per combinazione ha dato 15 coppie
+identiche su 16. In path tracing a 48 campioni con entrambi gli effetti,
+un pixel su 86.400 differiva di un livello su 255 nel verde. Le misure
+dipendono dal dispositivo, dal vetro inquadrato, dalle luci e dai rimbalzi.
+
+Per ripetere la misura sulla build corrente con una sessione grafica attiva,
+eseguire entrambi i comandi separatamente. Il test stampa il tempo di ogni
+prova e l'impronta SHA-256 dei pixel RGBA. Lasciare vuota la variabile
+`FORGECAD_OIDN_BENCHMARK_MODEL` per usare le due sfere.
+
+```sh
+FORGECAD_RENDERER=bgfx-vulkan FORGECAD_OPTICS_BENCHMARK=12 ./forgecad-release/forgecad_view_tests --bgfx-path-trace
+FORGECAD_RENDERER=bgfx-vulkan FORGECAD_OPTICS_BENCHMARK=48 ./forgecad-release/forgecad_view_tests --bgfx-path-trace
+```
+
 ## Uso
 
 - Gli assi XYZ mantengono una lunghezza proporzionale all'altezza della finestra quando cambia lo zoom. **Visualizza → Assi → Dimensione degli assi** ne regola la scala (2 = standard). Le lettere, la selezione e l'evidenziazione usano la stessa lunghezza.
@@ -830,6 +1017,21 @@ Nel raccordo può estrarre i triangoli già disponibili per ID topologico,
 o tassellare la sola patch quando mancano. Cache a 16 MiB con riferimenti
 deboli alle basi e al risultato, chiave verificata anche su qualità e
 precisione. Un cambio effettivo di parametri segue il calcolo normale.
+
+L’11 dicembre 2026 la verifica ha riprodotto la perdita delle
+isoparametriche riaprendo Estrusione e Rivoluzione con la mesh già pronta.
+In Modifica, Estrusione, Rivoluzione e Loft preparano le U/V mancanti
+sul B-rep esistente. Per il risultato completo la cache conserva soltanto
+la griglia, mentre il viewport condivide i buffer della scena.
+I renderer disegnano la griglia anche sulle anteprime opache.
+
+La regressione confronta creazione e modifica dopo la riapertura di
+copie .prt con e senza cache. Controlla il riuso della griglia e
+l’invalidazione al cambio di qualità. Release Linux e runner compilati,
+26 suite Qt offscreen passate. Il confronto dei framebuffer su Wayland
+è passato con OpenGL su Intel P630, QRhi Vulkan su Intel P630 e Quadro RTX 3000,
+e bgfx Vulkan su Quadro RTX 3000.
+[Prova di regressione](../tests/test_edit_preview_reuse.h).
 
 Raccordo 47 su copie di `Ciotola.prt`, profilo normale OpenGL Mesa Intel
 P630 e profilo ibrido Vulkan Quadro RTX 3000, Wayland. In ciascuna prova
@@ -2857,15 +3059,13 @@ Rivoluzione, le maniglie e le prestazioni dell’anteprima.
 
 ### Prototipo bgfx/Direct3D 11 su Windows
 
-Il renderer importa il dispositivo Direct3D 11 del `QRhiWidget` dopo aver
-verificato che Qt usi lo stesso contesto immediato. Qt esegue i comandi
-pendenti prima del rendering bgfx, invalida lo stato di pipeline al rientro
-e copia la texture risolta sulla GPU. Le schede 3D condividono la sessione
-bgfx. Il dialogo **Apri** usa il proprio dispositivo QRhi Direct3D 11.
-Qt gestisce ribbon e pannelli. bgfx applica la sfocatura nel viewport.
+Le schede 3D e il dialogo **Apri** condividono il dispositivo Direct3D 11
+di bgfx. Qt compone il fotogramma letto dal framebuffer e gestisce ribbon
+e pannelli.
+bgfx applica la sfocatura nel viewport.
 
 Per una build Windows x64 usare Visual Studio 2022 o clang-cl con il Windows
-SDK, Qt con GuiPrivate e ShaderTools della stessa versione, zlib, zstd e lo
+SDK, Qt 6, zlib, zstd e lo
 [SDK bgfx Windows 1.173.9671](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
 Impostare `bgfx_DIR` sulla cartella `lib/cmake/bgfx` dello SDK e
 `FORGECAD_ENABLE_BGFX=ON`. Per compilare le verifiche di interazione,
@@ -2895,5 +3095,42 @@ anche su Linux con bgfx/Vulkan.
 
 Il 5 dicembre 2026 l’utente ha confermato l’esito positivo della prova
 iniziale di bgfx/Direct3D 11 su Windows negli ambienti 3D e Schizzo. Ha
-segnalato limiti prestazionali nella macchina virtuale. La verifica
-funzionale estesa resta aperta.
+segnalato limiti prestazionali nella macchina virtuale.
+
+### Direct3D 11 sulla VM Windows 11 del 13 dicembre 2026
+
+La Release x64 del 13 dicembre è stata ricompilata dai sorgenti locali
+(base Git 2097deb con modifiche di lavoro), con clang-cl, Qt 6.12.1, bgfx
+1.173.9671 e Open Image Denoise 2.5.1 CPU, senza CUDA. Il runner riusa i
+file oggetto dell'app per le unità in comune. La prova è stata eseguita
+nel desktop Windows della VM. DXGI ha aperto il dispositivo VirtIO
+1af4:1050, driver vgpu3d 1.0.26313.18562, livello 11.0, tramite DXVK/Venus.
+Con il driver VioGpuDod la stessa sonda aveva caricato il renderer software
+WARP. I tempi dipendono anche dalla virtualizzazione e dal driver.
+
+La compilazione ha richiesto gli include espliciti di QWidget nei sorgenti
+di avvio e del viewport e la lettura delle lampade a LOD zero nel ciclo HLSL.
+La prima prova mostrava un'anteprima nera e ombre assenti. Nel codice
+Direct3D compilato le costanti globali erano lette da registri aggiuntivi
+del buffer che il renderer non popolava. La macro CONST di bgfx le rende
+costanti di compilazione. I buffer di materiali, integratore e filtro
+richiedono rispettivamente 13, 29 e 3 registri, come previsto.
+
+Lo ZIP di prova contiene Avvia-Direct3D11.cmd. Verifica-Direct3D11.cmd e
+Verifica-Rendering.cmd hanno completato le prove con codice 0, inclusi
+cambio scheda, anteprime, materiali, ombre, tre potenze di luce, prisma,
+caustiche, ray tracing, path tracing, confronto GPU/ibrido e OIDN.
+La calibrazione sul piano ha dato uno scarto assoluto inferiore all'1%.
+Non è stata eseguita una regressione completa di tutte le funzioni CAD.
+
+Benchmark-12.cmd e Benchmark-48.cmd ripetono la scena descritta in
+[Prestazioni di Abbe e caustiche](#prestazioni-di-abbe-e-caustiche).
+Le mediane sono in millisecondi. Le impronte RGBA sono stabili nelle
+ripetizioni di ciascuna configurazione e distinte fra le 16 configurazioni.
+
+| Abbe | Caustiche | Path 12 | Ray 12 | Path 48 | Ray 48 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0 | 0% | 143 | 201 | 358 | 571 |
+| 50 | 0% | 362 | 783 | 1140 | 2854 |
+| 0 | 100% | 197 | 275 | 415 | 639 |
+| 50 | 100% | 527 | 1035 | 1370 | 3479 |

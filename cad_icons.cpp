@@ -1681,6 +1681,187 @@ std::map<QString, Draw> &registry() {
     for(const auto &entry:std::initializer_list<std::pair<const char *,const char *>>{{"drawingEditView","drawingView"},{"drawingEditAxis","drawingAxisThroughPoints"},{"drawingEditAnnotation","drawingNote"},{"drawingEditDimension","dimension"},{"drawingSaveAs","save"}})
         icons[entry.first]=[base=icons[entry.second],pencil](QPainter &p,const IconPalette &c){base(p,c);pencil(p,c);};
 
+    // Assieme. Le due tinte distinguono la parte mobile dall'appoggio.
+    icons["assembly"] = [](QPainter &p,const IconPalette &c) {
+        cube(p,c,0,true,true,.62,{0,-5});
+        cube(p,c,1,true,true,.6,{-5.5,4});
+        cube(p,c,2,true,true,.6,{5.5,4});
+    };
+    icons["assemblyNew"] = [base=icons["assembly"]](QPainter &p,const IconPalette &c) {
+        base(p,c);
+        dot(p,{18,6},c.confirm,5.5);
+        line(p,{15,6},{21,6},stroke(Qt::white,1.8));
+        line(p,{18,3},{18,9},stroke(Qt::white,1.8));
+    };
+    icons["assemblyInsert"] = [](QPainter &p,const IconPalette &c) {
+        cube(p,c,2,true,true,.72,{-3,3});
+        line(p,{22,2},{13,11},stroke(c.confirm,2.4));
+        arrowHead(p,{11,13},{22,2},c.confirm,6);
+    };
+    icons["assemblyRefresh"] = [](QPainter &p,const IconPalette &c) {
+        cube(p,c,-1,true,true,.55);
+        p.setPen(stroke(c.construction,2));
+        for (int i=0;i<2;++i) {
+            p.drawArc(QRectF(2,2,20,20),20*16,126*16);
+            arrowHead(p,{3,8},{7,2},c.construction,4.6);
+            p.translate(24,24); p.rotate(180);
+        }
+    };
+    icons["assemblyDrag"] = [](QPainter &p,const IconPalette &c) {
+        cube(p,c,0,true,true,.52);
+        for (QPointF end:QPolygonF{{1,12},{12,1},{23,12},{12,23}})
+            arrowHead(p,end,{12,12},c.construction,5.5);
+    };
+    icons["assemblyMates"] = [](QPainter &p,const IconPalette &c) {
+        for (double x:{3.,15.}) {
+            p.setPen(stroke(c.ink,1.2));p.setBrush(x<10?c.faceMid:c.accent);
+            p.drawRect(QRectF(x,5,6,14));
+        }
+        line(p,{12,2},{12,22},stroke(c.construction,1.5,Qt::DashLine));
+    };
+    icons["assemblyMechanical"] = [](QPainter &p,const IconPalette &c) {
+        p.save(); p.translate(12,12); p.setPen(stroke(c.ink,1.3)); p.setBrush(c.faceMid);
+        for (int i=0;i<8;++i) { p.drawRect(QRectF(-2,-10,4,4)); p.rotate(45); }
+        p.drawEllipse(QPointF(),7.5,7.5);p.setBrush(c.accent);p.drawEllipse(QPointF(),3,3);p.restore();
+    };
+    icons["assemblyCopy"] = [](QPainter &p,const IconPalette &c) {
+        for (double d:{0.,7.}) {
+            p.setPen(stroke(c.ink,1.3));
+            p.setBrush(d ? c.faceLight : c.faceMid);
+            p.drawRoundedRect(QRectF(2+d,2+d,12,12),2,2);
+        }
+        line(p,{12,15},{18,15},stroke(c.accent,2));
+        line(p,{15,12},{15,18},stroke(c.accent,2));
+    };
+    icons["mateQuick"] = [](QPainter &p,const IconPalette &c) {
+        line(p,{5,6},{18,6},stroke(c.ink,1.6,Qt::DashLine));
+        for (double x:{5.,18.}) dot(p,{x,6},c.accent,3);
+        polygon(p,QPolygonF{{8,9},{20,16},{15,17},{18,22},{15,23},{12,18},{8,21}},c.faceLight,stroke(c.ink,1.3));
+    };
+    icons["mateCoincident"] = [](QPainter &p,const IconPalette &c) {
+        polygon(p,QPolygonF{{2,15},{8,9},{22,9},{16,15}},c.faceMid,stroke(c.ink,1.3));
+        line(p,{2,16},{16,16},stroke(c.accent,2));
+        for (double y:{2.,22.}) {
+            const QPointF a(12,y),b(12,y<12 ? 9 : 15);
+            line(p,a,b,stroke(c.ink,1.4));arrowHead(p,b,a,c.accent,4);
+        }
+    };
+    icons["mateFixed"] = [](QPainter &p,const IconPalette &c) {
+        p.setPen(stroke(c.ink,2));p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(7,2,10,14),5,5);
+        p.setBrush(c.faceMid);p.drawRoundedRect(QRectF(4,9,16,12),2,2);
+        dot(p,{12,14},c.ink,2);line(p,{12,14},{12,18},stroke(c.ink,2));
+    };
+    icons["matePlanes"] = [](QPainter &p,const IconPalette &c) {
+        for (double y:{16.,6.})
+            polygon(p,QPolygonF{{2,y+2},{8,y-3},{22,y-3},{16,y+2}},y>10?c.faceMid:c.faceLight,stroke(c.ink,1.2));
+        line(p,{12,6},{12,14},stroke(c.accent,2));
+        arrowHead(p,{12,16},{12,6},c.accent,4);
+    };
+    icons["matePoints"] = [](QPainter &p,const IconPalette &c) {
+        for (double x:{2.,22.}) {
+            const QPointF to(x<10?8:16,12);
+            line(p,{x,12},to,stroke(c.ink,1.6));arrowHead(p,to,{x,12},c.ink,4);
+        }
+        p.setBrush(c.accent);p.setPen(stroke(c.ink,1.1));p.drawEllipse(QPointF(12,12),2.8,2.8);
+    };
+    icons["matePointPlane"] = [](QPainter &p,const IconPalette &c) {
+        polygon(p,QPolygonF{{2,20},{7,13},{22,13},{17,20}},c.faceMid,stroke(c.ink,1.3));
+        line(p,{12,5},{12,17},stroke(c.construction,1.6,Qt::DashLine));
+        dot(p,{12,5},c.accent,3);dot(p,{12,17},c.ink,1.7);
+    };
+    icons["mateCoaxial"] = [](QPainter &p,const IconPalette &c) {
+        p.setPen(stroke(c.ink,1.5));p.setBrush(c.faceLight);
+        for (double x:{6.,18.}) p.drawEllipse(QPointF(x,12),3.7,8);
+        line(p,{1,12},{23,12},stroke(c.accent,2,Qt::DashLine));
+    };
+    icons["mateScrew"] = [](QPainter &p,const IconPalette &c) {
+        p.setPen(stroke(c.ink,1.2));p.setBrush(c.faceMid);
+        p.drawRect(QRectF(7,6,10,15));p.drawRoundedRect(QRectF(4,2,16,5),1,1);
+        for (int i=0;i<4;++i) line(p,{6,11.+3*i},{18,8.+3*i},stroke(c.accent,1.8));
+    };
+    icons["mateSlot"] = [](QPainter &p,const IconPalette &c) {
+        p.setPen(stroke(c.ink,1.5));p.setBrush(c.faceLight);
+        p.drawRoundedRect(QRectF(2,7,20,10),5,5);
+        line(p,{7,12},{18,12},stroke(c.construction,1.5));
+        arrowHead(p,{20,12},{10,12},c.construction,4);dot(p,{7,12},c.accent,3.5);
+    };
+    icons["mateCam"] = [](QPainter &p,const IconPalette &c) {
+        p.setPen(stroke(c.ink,1.4));p.setBrush(c.faceMid);
+        p.drawEllipse(QPointF(10,15),8,7);dot(p,{7,16},c.ink,2);
+        line(p,{15,2},{15,6},stroke(c.ink,2));
+        p.setBrush(c.accent);p.drawEllipse(QPointF(15,6),3,3);
+    };
+    icons["mateChain"] = [](QPainter &p,const IconPalette &c) {
+        const QPolygonF pins{{3,19},{7,5},{17,8},{21,19}};
+        p.setPen(stroke(c.construction,3));p.drawPolyline(pins);
+        line(p,pins.first(),pins.last(),stroke(c.ink,1.8));
+        for (auto pt:pins) {dot(p,pt,c.ink,2.65);dot(p,pt,c.accent,1.6);}
+    };
+
+    // Rendering. Silhouette diverse anche quando le icone sono disabilitate.
+    const auto orb=[](QPainter &p,const IconPalette &c,QPointF center,double r) {
+        QRadialGradient g(center-QPointF(.38*r,.42*r),r*1.5);
+        g.setColorAt(0,Qt::white);g.setColorAt(.4,c.faceMid);g.setColorAt(1,c.ink);
+        p.setPen(stroke(c.ink,1.1));p.setBrush(g);p.drawEllipse(center,r,r);
+    };
+    icons["renderScene"] = [orb](QPainter &p,const IconPalette &c) {
+        dot(p,{18,5},c.accent,3);line(p,{2,20},{22,20},stroke(c.ink,1.4));
+        orb(p,c,{10,13},7);
+    };
+    icons["renderRaster"] = [](QPainter &p,const IconPalette &c) {
+        polygon(p,QPolygonF{{2,20},{10,3},{22,20}},c.faceMid,stroke(c.ink,1.3));
+        for (int i=0;i<4;++i) line(p,{9.-2*i,7.+4*i},{13.+2.6*i,7.+4*i},stroke(c.accent,1.6));
+    };
+    icons["renderRay"] = [](QPainter &p,const IconPalette &c) {
+        line(p,{2,19},{22,19},stroke(c.ink,2.6));
+        line(p,{3,4},{12,18},stroke(c.accent,2));line(p,{12,18},{20,5},stroke(c.construction,2));
+        arrowHead(p,{21,3},{12,18},c.construction,5);dot(p,{12,18},c.accent,2);
+    };
+    icons["renderPath"] = [](QPainter &p,const IconPalette &c) {
+        const QPolygonF path{{3,5},{8,20},{15,4},{21,16}};
+        p.setPen(stroke(c.construction,2));p.drawPolyline(path);
+        for (auto pt:path) dot(p,pt,c.accent,2.3);
+        arrowHead(p,{22,20},{15,4},c.ink,4);
+    };
+    icons["renderMaterials"] = [orb](QPainter &p,const IconPalette &c) {
+        orb(p,c,{9,9},7);p.setPen(stroke(c.ink,1.2));p.setBrush(c.faceLight);
+        p.drawRect(QRectF(10,11,12,11));
+        for(int i=0;i<3;++i)for(int j=0;j<3;++j)if((i+j)%2==0)
+            p.fillRect(QRectF(10.5+3.7*i,11.5+3.35*j,3.7,3.35),c.accent);
+    };
+    icons["renderHDRI"] = [](QPainter &p,const IconPalette &c) {
+        p.setPen(stroke(c.ink,1.3));p.setBrush(c.faceLight);
+        p.drawRoundedRect(QRectF(2,4,20,16),2,2);
+        polygon(p,QPolygonF{{3,18},{9,10},{13,16},{17,12},{21,18}},c.faceDark,stroke(c.construction,1));
+        dot(p,{16,8},c.accent,2.5);
+    };
+    icons["renderLights"] = [](QPainter &p,const IconPalette &c) {
+        polygon(p,QPolygonF{{4,19},{9,8},{15,8},{20,19}},c.faceLight,stroke(c.accent,1.4));
+        polygon(p,QPolygonF{{7,8},{10,2},{14,2},{17,8}},c.ink,stroke(c.ink,1.2));
+        p.setBrush(c.accent);p.drawEllipse(QRectF(4,17,16,4));
+    };
+    icons["renderFloor"] = [](QPainter &p,const IconPalette &c) {
+        polygon(p,QPolygonF{{2,19},{7,6},{17,6},{22,19}},c.faceLight,stroke(c.ink,1.3));
+        for(double x:{10.,14.}) line(p,{x,6},{12+2*(x-12),19},stroke(c.construction,1.2));
+        line(p,{6,10},{18,10},stroke(c.construction,1.2));line(p,{4,14},{20,14},stroke(c.construction,1.3));
+        line(p,{2,20},{22,20},stroke(c.accent,2));
+    };
+    icons["renderReflection"] = [](QPainter &p,const IconPalette &c) {
+        line(p,{2,12},{22,12},stroke(c.ink,1.5));
+        polygon(p,QPolygonF{{6,9},{12,2},{18,9}},c.accent,stroke(c.ink,1));
+        polygon(p,QPolygonF{{6,15},{12,22},{18,15}},c.faceMid,stroke(c.construction,1));
+    };
+    icons["renderFinal"] = [orb](QPainter &p,const IconPalette &c) {
+        polygon(p,QPolygonF{{2,7},{7,7},{9,4},{15,4},{17,7},{22,7},{22,20},{2,20}},c.faceMid,stroke(c.ink,1.4));
+        orb(p,c,{12,13},5);dot(p,{19,9},c.accent,1.5);
+    };
+    icons["renderTest"] = [orb](QPainter &p,const IconPalette &c) {
+        orb(p,c,{10,10},7.5);
+        line(p,{16,16},{22,22},stroke(c.ink,3));
+        line(p,{7,10},{13,10},stroke(c.construction,1.6));line(p,{10,7},{10,13},stroke(c.construction,1.6));
+    };
+
     icons["storyboard"] = icons["storyboardLeft"];
     return icons;
 }

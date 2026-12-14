@@ -1,13 +1,13 @@
 #!/bin/sh
 # Integrazione con il desktop per l'utente corrente (niente root): icona
-# dell'applicazione, voce nel menu, tipo MIME dei documenti .prt con la sua
+# dell'applicazione, voce nel menu, tipo MIME dei documenti .prt, .asm e .drw con la sua
 # icona e ForgeCAD come programma predefinito per aprirli.
 #
 #   packaging/linux/install-desktop-integration.sh [percorso/del/binario/forgecad]
 #
 # Per disinstallare: packaging/linux/uninstall-desktop-integration.sh
 #
-# Senza argomenti usa forgecad-cuda-build/forgecad del repository.
+# Senza argomenti usa forgecad-release/forgecad del repository.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,18 +29,28 @@ fi
 
 EXEC=${1:-"$ROOT/forgecad-release/forgecad"}
 EXEC=$(cd "$(dirname "$EXEC")" && pwd)/$(basename "$EXEC")
-[ -x "$EXEC" ] || { echo "Binario non trovato: $EXEC (compila prima con cmake --build forgecad-cuda-build)" >&2; exit 1; }
+[ -x "$EXEC" ] || { echo "Binario non trovato: $EXEC (compila prima con cmake --build forgecad-release)" >&2; exit 1; }
 
 for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "$ROOT/icons/hicolor/${size}x${size}/apps/forgecad.png" "$ICONS/${size}x${size}/apps/forgecad.png"
-    install -Dm644 "$ROOT/icons/hicolor/${size}x${size}/mimetypes/application-x-forgecad-part.png" \
-        "$ICONS/${size}x${size}/mimetypes/application-x-forgecad-part.png"
+    for type in part assembly drawing; do
+        icon="application-x-forgecad-$type.png"
+        install -Dm644 "$ROOT/icons/hicolor/${size}x${size}/mimetypes/$icon" "$ICONS/${size}x${size}/mimetypes/$icon"
+        # Alcuni temi KDE risolvono application-x-* come documento generico.
+        if [ "$type" != part ]; then
+            install -Dm644 "$ROOT/icons/hicolor/${size}x${size}/mimetypes/$icon" "$ICONS/${size}x${size}/mimetypes/forgecad$type.png"
+        fi
+    done
 done
 # Le versioni vettoriali sono facoltative (bastano i PNG): la cartella
 # scalable a volte appartiene a root, lasciata da un altro installatore.
 install -Dm644 "$ROOT/icons/forgecad.svg" "$ICONS/scalable/apps/forgecad.svg" 2>/dev/null &&
     install -Dm644 "$ROOT/icons/forgecad-document.svg" "$ICONS/scalable/mimetypes/application-x-forgecad-part.svg" 2>/dev/null ||
     echo "Avviso: icone SVG non installate ($ICONS/scalable non scrivibile), restano i PNG." >&2
+for type in assembly drawing; do
+    install -Dm644 "$ROOT/icons/forgecad-$type.svg" "$ICONS/scalable/mimetypes/forgecad$type.svg" 2>/dev/null || true
+    install -Dm644 "$ROOT/icons/forgecad-$type.svg" "$ICONS/scalable/mimetypes/application-x-forgecad-$type.svg" 2>/dev/null || true
+done
 install -Dm644 "$ROOT/packaging/linux/forgecad-mime.xml" "$DATA/mime/packages/forgecad-mime.xml"
 mkdir -p "$DATA/applications"
 # Il percorso nel campo Exec va tra virgolette se contiene spazi.
@@ -53,4 +63,4 @@ refresh
 xdg-mime default forgecad.desktop application/x-forgecad-part 2>/dev/null || true
 echo "ForgeCAD integrato: $EXEC"
 echo "  menu: $DATA/applications/forgecad.desktop"
-echo "  tipo: application/x-forgecad-part (*.prt con la firma FCAD)"
+echo "  documenti: *.prt, *.asm, *.drw"

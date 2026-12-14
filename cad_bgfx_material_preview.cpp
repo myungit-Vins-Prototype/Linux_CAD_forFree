@@ -1,5 +1,6 @@
 #include "cad_bgfx_material_preview.h"
 #include "cad_bgfx_glass.h"
+#include "cad_bgfx_displacement.h"
 
 #include <QMatrix4x4>
 #include <QVector2D>
@@ -136,7 +137,7 @@ bool BgfxMaterialPreview::initialize() {
         const auto vertices = buildSample();
         sample_ = bgfx::createVertexBuffer(bgfx::copy(vertices.data(), uint32_t(vertices.size() * sizeof(Vertex))), layout);
         const QVector3D up(0, 0, 1);
-        constexpr float span = 40.0f;
+        constexpr float span = renderFloorSpan;
         const Vertex a{{-span, -span, 0}, up}, b{{span, -span, 0}, up};
         const Vertex c{{span, span, 0}, up}, d{{-span, span, 0}, up};
         const std::array<Vertex, 6> floor{a, b, c, a, c, d};
@@ -161,6 +162,8 @@ void BgfxMaterialPreview::release() {
     releaseHandle(depth_);
     releaseHandle(sample_);
     releaseHandle(floor_);
+    releaseHandle(displacedFloor_);
+    floorTexture_ = {};
     releaseHandle(camera_);
     releaseHandle(light_);
     releaseHandle(lightSampler_);
@@ -226,6 +229,8 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     QList<QByteArray> textureSources;
     textureSources.reserve(qsizetype(bodies.size()));
     for (const auto &body : bodies) textureSources.append(body.texture.image);
+    const auto &ground = assets.floorMaterial;
+    if (options.floor) textureSources.append(ground.texture.image);
     const auto previousAtlas = textures_.texture();
     const bool textured = textures_.update(textureSources) && bgfx::isValid(textures_.texture());
     if (textured && previousAtlas.idx != textures_.texture().idx) bgfx::frame(BGFX_FRAME_FLUSH);
@@ -235,7 +240,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     const bool hdri = bgfx::isValid(images_.environment());
     const auto center = (minimum + maximum) * .5f;
     const float radius = std::max((maximum - minimum).length() * .5f, .001f);
-    const auto floorPose = renderFloorPose(assets, minimum, maximum, radius * .0005f);
+    const auto floorPose = renderFloorPose(assets, minimum, maximum, radius * .0003f);
     const auto floorNormal = floorPose.rotation.rotatedVector({0, 0, 1});
     const auto studioPosition = center + radius * QVector3D(-1.5f, -.88f, 2.75f);
     const int lightCount = assets.lights ? int(assets.lights->size()) : 1;
@@ -279,7 +284,24 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
     QMatrix4x4 lightView, lightProjection, shadowTransform, floor;
     floor.translate(floorPose.origin);
     floor.rotate(floorPose.rotation);
-    floor.scale(radius * .55f);
+    floor.scale(radius);
+    const bool relief = options.floor && ground.texture.displaces();
+    if (!relief) {
+        releaseHandle(displacedFloor_);
+        floorTexture_ = {};
+    } else if (!bgfx::isValid(displacedFloor_) || floorRadius_ != radius || !(floorTexture_ == ground.texture)) {
+        const auto mesh = renderFloorMesh(ground.texture, radius);
+        if (mesh.empty()) return false;
+        bgfx::VertexLayout layout;
+        layout.begin().add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+                      .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float).end();
+        releaseHandle(displacedFloor_);
+        displacedFloor_ = bgfx::createVertexBuffer(
+            bgfx::copy(mesh.data(), uint32_t(mesh.size() * sizeof(RenderFloorVertex))), layout);
+        if (!bgfx::isValid(displacedFloor_)) return false;
+        floorRadius_ = radius;
+        floorTexture_ = ground.texture;
+    }
 
     if (shadows) {
         const auto lamp = lightDataCache_[2 * size_t(shadowLight)].toVector3D();
@@ -326,8 +348,9 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA);
         bgfx::submit(bgfxSceneView, backgroundProgram_);
     }
+    const bool photoShadow = backdrop && assets.floorShadowsOnPhoto;
     const QVector4D imageFlags(hdri ? assets.environmentIntensity : -1.f, images_.environmentMaxLod(),
-                               backdrop ? 1.f : 0.f, float(shadowLight));
+                               photoShadow ? 1.f : 0.f, float(shadowLight));
     const QVector4D camera(view.row(2).toVector3D(), 0.f);
     const QVector4D stage(center, radius);
     const auto textureStage = textureProjection.w() > 0.f ? textureProjection : stage;
@@ -335,7 +358,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
                              bgfx::getCaps()->originBottomLeft ? 1.f : -1.f, 1.f / shadowSize);
     const auto submit = [&](const Body &body, bool groundSurface) {
         const QVector4D color(body.color, body.textureRect.w() > 0 ? body.texture.repeat : 0);
-        const QVector4D properties(body.metallic, body.roughness, body.opacity, groundSurface ? 1.f : 0.f);
+        const QVector4D properties(body.metallic, body.roughness, body.opacity, groundSurface ? -body.ior : body.ior);
         bgfx::setTransform(body.transform.constData());
         bgfx::setVertexBuffer(0, body.buffer);
         bgfx::setUniform(camera_, &camera);
@@ -353,7 +376,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         bgfx::setUniform(bodyTextureRect_, &body.textureRect);
         bgfx::setUniform(bodyTextureProjection_, &textureStage);
         const bool transparentSolid = !groundSurface && body.opacity < .999f && body.solid;
-        const bool blend = body.opacity < .999f || (groundSurface && backdrop);
+        const bool blend = body.opacity < .999f || (groundSurface && photoShadow);
         const uint64_t depthOrBlend = blend ? BGFX_STATE_BLEND_ALPHA : BGFX_STATE_WRITE_Z;
         const uint64_t cull = transparentSolid ? BGFX_STATE_CULL_CCW : 0;
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depthOrBlend | cull
@@ -364,9 +387,11 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         return channel <= .04045f ? channel / 12.92f : std::pow((channel + .055f) / 1.055f, 2.4f);
     };
     if (options.floor) {
-        const auto &color = assets.floorColor;
-        submit({floor_, floor, {linear(color.redF()), linear(color.greenF()), linear(color.blueF())},
-                0, .8f, 1, center}, true);
+        const auto &color = ground.color;
+        submit({relief ? displacedFloor_ : floor_, floor,
+                {linear(color.redF()), linear(color.greenF()), linear(color.blueF())},
+                float(ground.metallic), float(ground.roughness), float(ground.opacity), floorPose.origin,
+                false, ground.texture, float(ground.ior), textures_.rect(bodies.size())}, true);
     }
     const auto transparent = std::stable_partition(bodies.begin(), bodies.end(), [](const Body &body) {
         return body.opacity >= .999f;

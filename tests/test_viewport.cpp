@@ -36,9 +36,8 @@
 // I componenti GUI sono dichiarati negli header e compilati separatamente.
 #include "../forgeCad2026_gui.h"
 #include "../forgeCad2026_viewport.h"
-#ifdef FORGECAD_HAS_RHI
-#include "../forgeCad2026_viewport_rhi.h"
-#endif
+#include "../cad_viewport_frame.h"
+#include "../cad_assembly_display.h"
 #ifdef FORGECAD_TEST_BGFX
 #include "../cad_bgfx_viewport.h"
 #endif
@@ -99,6 +98,8 @@
 #endif
 #include <QComboBox>
 #include <QFileDialog>
+#include <QPlatformSurfaceEvent>
+#include <QWindow>
 #include <QFileInfo>
 #include <QLineEdit>
 #include <QProgressBar>
@@ -199,11 +200,15 @@ static QString exampleDocumentPath(const char *name) {
 #include "../cad_loft_correspondence_editor.h"
 #include "test_document_read.h"
 #include "test_history_suppression.h"
+#include "test_assembly.h"
+#include "test_closed_chain.h"
 #include "test_pattern_placements.h"
 #include "test_zoom_input.h"
 #include "test_solver_partition.h"
+namespace ForgeCad { QThreadPool &featureHighlightPool(); }
 class ViewportInteractionTest {
 public:
+#include "test_assembly_gizmo.h"
 #include "test_sketch_interaction.h"
 #include "test_document_lifetime.h"
 #include "test_document_tabs.h"
@@ -1527,8 +1532,8 @@ static void solidTrims() {
                 require(view.preview_.geometry==geometry,"anteprima stadio nascosto riusa il B-rep senza ricostruirlo");
                 require(display.quality==1 && !display.vertices.isEmpty(),
                         "anteprima riusata contiene la superficie alla qualita' richiesta");
-                if (cachedQuality==1) require(view.preview_.sceneResult && !view.previewRunning_,
-                                             "mesh pronta riusata senza preparare curve U/V");
+                require(view.preview_.sceneResult && !display.constructionCurves.isEmpty(),
+                        "risultato completo dello stadio nascosto con griglia U/V");
                 require(display.vertices==expected.vertices && display.normals==expected.normals
                         && display.triangleFaces==expected.triangleFaces && display.edges==expected.edges,
                         "anteprima riusata concorde con tassellazione esplicita");
@@ -1545,7 +1550,7 @@ static void solidTrims() {
             DocumentState state;require(ForgeCad::decodeDocument(original,state,true).isEmpty(),"modello QA letto");
             CadViewport view;view.loadDocument(state);require(!view.extrusions().isEmpty(),"funzione del modello QA disponibile");
             view.requestPreview(view.extrusions().first(),0);settle(view);
-            require(view.preview_.sceneResult,"risultato reale riusato senza estrazione delle U/V");
+            require(view.preview_.sceneResult,"risultato reale riusato");
             require(!view.preview_.display.vertices.isEmpty() && view.preview_.display.quality==view.tessellationQuality_,
                     "superficie del modello reale pronta nell'anteprima riusata");
             view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices);view.show();QApplication::processEvents();
@@ -4217,13 +4222,21 @@ static void solidTrims() {
         require(root->child(3)->data(0,Qt::UserRole+4).toInt() == 3 && (root->child(3)->flags() & Qt::ItemIsDragEnabled),
                 "schizzo trascinabile alla propria posizione della storia");
         require(dir.isValid() && tree->grab().save(dir.filePath(QStringLiteral("tree.png"))), "cattura storyboard con schizzo autonomo");
+        auto *canvas = window.viewport_;
+        canvas->resize(900, 700);
+        canvas->setViewFrame({1,0,0}, {0,0,1});
+        canvas->fitView({{-16,-16,0},{16,16,6}});
+        canvas->referencePlaneScales_[0] = 10;
+        canvas->setReferencePlanesVisible(false);
+        canvas->extrusions_[1].visible = true;
+        bool cancel = true;
         bool menuSeen = false, dialogSeen = false;
         QElapsedTimer menuClock; menuClock.start();
         QTimer chooseSupport; chooseSupport.setInterval(1);
         QObject::connect(&chooseSupport, &QTimer::timeout, &window, [&] {
             if (menuClock.elapsed() > 5000) {
                 if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) menu->close();
-                if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+                if (auto *panel = canvas->findChild<QDialog *>()) panel->reject();
                 chooseSupport.stop(); return;
             }
             if (!menuSeen) if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget()))
@@ -4232,18 +4245,81 @@ static void solidTrims() {
                     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
                     QApplication::sendEvent(menu, &enter); return;
                 }
-            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
-                if (auto *choice = dialog->findChild<QComboBox *>(QStringLiteral("sketchSupportChoice"))) {
-                    dialogSeen = true;
-                    require(choice->count() > 3, "dialogo offre gli appoggi precedenti");
-                    dialog->grab().save(dir.filePath(QStringLiteral("change-plane.png")));
-                    choice->setCurrentIndex(0); chooseSupport.stop(); dialog->accept();
-                }
+            auto *choice = canvas->findChild<QListWidget *>(QStringLiteral("sketchSupportChoice"));
+            if (!choice) return;
+            chooseSupport.stop();
+            auto *panel = dynamic_cast<FunctionDialogPanel *>(choice->parentWidget());
+            require(panel && panel->isEmbedded() && panel->isCompact() && !panel->isModal(), "pannello libero nel viewport");
+            auto *ok = panel->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+            require(!tree->isEnabled() && !choice->count() && !ok->isEnabled() && canvas->referencePicking()
+                    && canvas->refPickOwner_ == 3, "scelta vuota e solo in vista prima dello schizzo");
+            const auto click = [&](QVector3D point, int kind) {
+                const QPoint pos = canvas->projectWorldPoint(point).toPoint();
+                QMouseEvent press(QEvent::MouseButtonPress, pos, canvas->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease, pos, canvas->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &press);
+                QApplication::sendEvent(canvas, &release);
+                require(choice->count() == 1 && ok->isEnabled() && canvas->refMarks_.size() == 1
+                        && canvas->refMarks_.front().kind == kind, "clic sostituisce il solo riferimento evidenziato");
+            };
+            canvas->prepareDisplayFrame();
+            const auto move = [&](QVector3D point) {
+                const QPoint pos = canvas->projectWorldPoint(point).toPoint();
+                QMouseEvent motion(QEvent::MouseMove, pos, canvas->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &motion);
+                QApplication::processEvents();
+            };
+            using Pass = ForgeCad::Gui::ViewportFrame::Pass;
+            move({1,1,6});
+            const auto frame = canvas->buildViewportFrame();
+            const auto &faces = frame.geometry[size_t(Pass::HighlightFaces)];
+            require(canvas->refHoverValid_ && canvas->refHover_.kind == 5 && faces.size() == 1
+                    && faces.front().key.face == canvas->refHoverFace_.face && !faces.front().pack().isEmpty(),
+                    "faccia evidenziata al primo movimento prima del clic");
+            move({-6,-6,3});
+            require(canvas->refHoverValid_ && canvas->refHover_.kind == 8
+                    && canvas->buildViewportFrame().geometry[size_t(Pass::HighlightFaces)].isEmpty()
+                    && choice->count() == 0 && !ok->isEnabled(), "passaggio al piano rimuove il colore senza selezionare");
+            click({1,1,6}, 5);
+            require(choice->item(0)->text().contains("Faccia"), "faccia piana nella lista");
+            dialogSeen = true;
+            if (cancel) {
+                QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &escape);
+                return;
+            }
+            click({-6,-6,3}, 8);
+            click({-13,-13,0}, 1);
+            require(choice->item(0)->text() == "Piano XY", "piano di origine nella lista");
+            panel->grab().save(dir.filePath(QStringLiteral("change-plane.png")));
+            ok->click();
         });
-        chooseSupport.start(); tree->doItemsLayout();
-        tree->customContextMenuRequested(tree->visualItemRect(root->child(3)).center());
-        require(menuSeen && dialogSeen && window.viewport_->sketches_[s].plane == 0
-                    && !window.viewport_->sketches_[s].support, "menu e dialogo reali cambiano il piano dello schizzo");
+        for (bool abort : {true, false}) {
+            cancel = abort;
+            menuSeen = dialogSeen = false;
+            menuClock.restart();
+            // Il menu esegue un ciclo eventi che puo' ricostruire la storyboard.
+            window.rebuildModelTree();
+            QTreeWidgetItem *item = nullptr;
+            for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                auto *group = tree->topLevelItem(i);
+                if (group->data(0,Qt::UserRole+2).toString() != QStringLiteral("H")) continue;
+                group->setExpanded(true);
+                item = group->child(3);
+                break;
+            }
+            require(item && item->data(0,Qt::UserRole).toInt() == kTreeSketch, "voce schizzo dopo riapertura");
+            tree->doItemsLayout();
+            tree->scrollToItem(item);
+            chooseSupport.start();
+            tree->customContextMenuRequested(tree->visualItemRect(item).center());
+            QApplication::processEvents();
+            require(menuSeen && dialogSeen, "menu e pannello per cambio piano");
+            require(tree->isEnabled() && !canvas->referencePicking() && canvas->refMarks_.isEmpty()
+                    && !canvas->referencePlanesVisible(), "chiusura ripristina albero, piani e selezione");
+            if (abort) require(bool(canvas->sketches_[s].support), "Esc mantiene la faccia originale");
+            else require(canvas->sketches_[s].plane == 0 && !canvas->sketches_[s].support, "conferma applica il piano scelto");
+        }
         std::cout << "PASS sketch story: independent order, dependencies, supports, regeneration, persistence, undo, rollback, tree and plane dialog" << std::endl;
     }
 
@@ -10509,6 +10585,107 @@ static void solidTrims() {
         v.updateHover(cursor);
         require(v.refHoverValid_ && v.refHover_.kind == 5 && v.hover_.kind == SceneObjectKind::None,
                 "hover delle facce senza evidenziare i piani");
+        using Pass = ForgeCad::Gui::ViewportFrame::Pass;
+        const auto colorOf = [](QColor color) {
+            return QVector4D(color.redF(), color.greenF(), color.blueF(), 1);
+        };
+        const auto checkFace = [&](CadViewport &view, int id, const QColor &color) {
+            const auto frame = view.buildViewportFrame();
+            const auto &fills = frame.geometry[size_t(Pass::HighlightFaces)];
+            require(fills.size() == 1 && fills.front().key.face == id && fills.front().key.color == colorOf(color)
+                    && !fills.front().pack().isEmpty(), "riempimento della sola faccia attesa con il colore del suo stato");
+        };
+        v.prepareDisplayFrame();
+        checkFace(v, picked.point.subshape, kHoverColor);
+        // Il punto topologico interno non deve dipingere un vertice fittizio.
+        QImage marks(v.size(), QImage::Format_ARGB32_Premultiplied);
+        marks.fill(Qt::transparent);
+        {
+            QPainter painter(&marks);
+            v.drawGeometryRef(painter, picked, kSelectionColor);
+            require(!marks.pixelColor(cursor).alpha(), "nessun punto al centro della faccia");
+            GeometryRef vertex = picked;
+            vertex.kind = 3;
+            v.drawGeometryRef(painter, vertex, kSelectionColor);
+            require(marks.pixelColor(cursor).alpha() > 0, "il marcatore rimane per un riferimento puntuale");
+        }
+        v.cancelReferencePick();
+        v.setReferenceMarks({picked, picked});
+        checkFace(v, picked.point.subshape, kSelectionColor);
+        v.setReferenceListHighlight(&v, {picked});
+        checkFace(v, picked.point.subshape, kHoverColor);
+        v.clearReferenceListHighlight(&v);
+        GeometryRef other = picked;
+        other.point = picked.point.subshape == firstFace.index ? otherOffset.offsetFaces.first() : offset.offsetFaces.first();
+        v.setReferenceMarks({picked, other});
+        require(v.buildViewportFrame().geometry[size_t(Pass::HighlightFaces)].size() == 2, "due facce scelte rimangono colorate");
+        v.setReferenceMarks({});
+        require(v.beginReferencePick(DatumRoleFace, -1).isEmpty(), "ripresa selezione facce");
+
+        // Pannelli reali: Copia su cilindro e Fino a faccia su piano, con clic nel viewport.
+        for (const bool copy : {true, false}) {
+            QMainWindow window;
+            auto *view = new CadViewport(&window);
+            window.setCentralWidget(view);
+            view->resize(800, 600);
+            PrimitiveParameters target;
+            target.kind = copy ? PrimitiveKind::Cylinder : PrimitiveKind::Box;
+            target.origin[2] = 2;
+            target.size[0] = target.size[1] = target.size[2] = 4;
+            require(view->createPrimitive(target, "Limite").isEmpty(), "corpo di prova per la selezione");
+            ExtrusionObject operation;
+            if (copy) {
+                operation.feature = BodyFeature::SurfaceOffset;
+                operation.firstBody = -1;
+                operation.distance = 0;
+            } else {
+                operation.sketchIndex = view->createSketch(0, "Profilo");
+                view->sketches_[operation.sketchIndex].segments = {{{1,1},{2,1}},{{2,1},{2,2}},{{2,2},{1,2}},{{1,2},{1,1}}};
+                view->endSketchMode();
+            }
+            view->setViewFrame({1,0,0}, copy ? QVector3D(0,-1,0) : QVector3D(0,0,1));
+            view->fitView({{-5,-5,0},{5,5,7}});
+            view->prepareDisplayFrame();
+            std::exception_ptr failure;
+            bool checked = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *panel = window.findChild<QDialog *>();
+                try {
+                    require(panel, "pannello selezione aperto");
+                    if (!copy) {
+                        auto *extent = panel->findChild<QComboBox *>("extrusionExtent");
+                        require(extent, "elenco fine estrusione");
+                        extent->setCurrentIndex(3);
+                    }
+                    const auto pos = view->projectWorldPoint(copy ? QVector3D(0,-4,4) : QVector3D(2,2,6)).toPoint();
+                    view->updateHover(pos);
+                    require(view->refHoverValid_ && view->refHover_.kind == 5 && view->refHoverFace_.planar != copy,
+                            "hover prima del clic su faccia curva o piana");
+                    const int face = view->refHoverFace_.face;
+                    checkFace(*view, face, kHoverColor);
+                    const auto click = [&] {
+                        QMouseEvent press(QEvent::MouseButtonPress, pos, view->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, pos, view->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QApplication::sendEvent(view, &press);
+                        QApplication::sendEvent(view, &release);
+                    };
+                    click();
+                    checkFace(*view, face, kSelectionColor);
+                    if (copy) {
+                        click();
+                        require(view->buildViewportFrame().geometry[size_t(Pass::HighlightFaces)].isEmpty(),
+                                "secondo clic sulla faccia rimuove il colore");
+                    }
+                    checked = true;
+                } catch (...) { failure = std::current_exception(); }
+                if (panel) panel->reject();
+            });
+            const auto apply = [](const ExtrusionObject &) { return QString(); };
+            if (copy) offsetDialog(&window, view, "Copia facce", -1, operation, apply);
+            else extrusionDialog(&window, view, "Fino a faccia", -1, operation, apply);
+            if (failure) std::rethrow_exception(failure);
+            require(checked && !view->referencePicking() && view->refMarks_.isEmpty(), "fine selezione senza segni residui");
+        }
         v.extrusions_[0].visible = false;
         require(!v.pickReference(cursor, picked), "nessun piano selezionabile nella scelta facce");
         v.refPickRoles_ = DatumRolePlane;
@@ -14912,7 +15089,7 @@ static void solidTrims() {
                 QThread::msleep(8);
             }
             if (qEnvironmentVariable("FORGECAD_RENDERER") == QStringLiteral("bgfx-vulkan"))
-                require(visible.directSurface_, "backend bgfx Vulkan attivo per il disegno delle curve");
+                require(visible.bgfxSurface_, "backend bgfx Vulkan attivo per il disegno delle curve");
             require(visible.isValid() && visible.isSketchDrawn(0) && visible.isBodyDrawn(0),
                     "schizzo e linea estratta coincidenti sono visibili");
             const auto frame = visible.grabFramebuffer();
@@ -17918,13 +18095,14 @@ static void solidTrims() {
                     "l'anteprima nuova non tassella le facce estranee alla patch");
             require(!cachedBlend.preview_.display.constructionCurves.isEmpty(),
                     "curve U/V presenti nell'anteprima raccordo");
-            for (const QVector<QVector3D> &curve : cachedBlend.preview_.display.constructionCurves)
+            // La lettura non deve staccare la griglia Qt condivisa con la cache.
+            const auto patch = cachedBlend.preview_.display;
+            for (const QVector<QVector3D> &curve : patch.constructionCurves)
                 require(curve.size() >= 2 && (curve.first() - curve.last()).length() > 1e-5f,
                         "le curve U/V del raccordo sono trimmate sulla patch e non sono cerchi completi");
             require(cachedBlend.preview_.replaced.isEmpty(),
                     "la base opaca non viene sostituita dalla patch del raccordo");
             const ForgeBody previewGeometry = cachedBlend.preview_.geometry;
-            const auto patch = cachedBlend.preview_.display;
             const int patchTriangles = patch.vertices.size();
             require(cachedBlend.createBlend(0, cachedEdge, 0.25, false, QStringLiteral("Raccordo da anteprima")).isEmpty(),
                     "conferma dell'anteprima raccordo");
@@ -18208,7 +18386,7 @@ int main(int argc, char **argv) {
     if (app.arguments().contains(QStringLiteral("--bgfx-path-trace"))) {
         try { ViewportInteractionTest::bgfxPathTrace(); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
-        std::cout << "PASS path tracing bgfx: CAD, rimbalzi, luci, HDRI, foto, pavimento e interruzione" << std::endl;
+        std::cout << "PASS ray tracing e path tracing bgfx: CAD, rimbalzi, luci, HDRI, foto, pavimento e interruzione" << std::endl;
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--bgfx-material-preview"))) {
@@ -18239,6 +18417,16 @@ int main(int argc, char **argv) {
     }
     if (app.arguments().contains(QStringLiteral("--pattern-results"))) {
         try { patternResultTests(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--closed-chain"))) {
+        try { ViewportInteractionTest::assemblyGizmoTests(); closedChainTests(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--assembly"))) {
+        try { assemblyTests(); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }

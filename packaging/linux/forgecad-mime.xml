@@ -13,4 +13,23 @@
             <match type="string" offset="0" value="FCAD"/>
         </magic>
     </mime-type>
+    <!-- Stessa priorità di text/x-asm per consentire il controllo della firma. -->
+    <mime-type type="application/x-forgecad-assembly">
+        <comment>Assieme ForgeCAD</comment>
+        <comment xml:lang="en">ForgeCAD assembly</comment>
+        <icon name="forgecadassembly"/>
+        <glob pattern="*.asm" weight="50"/>
+        <magic priority="90">
+            <match type="string" offset="0" value="FASM"/>
+        </magic>
+    </mime-type>
+    <mime-type type="application/x-forgecad-drawing">
+        <comment>Tavola ForgeCAD</comment>
+        <comment xml:lang="en">ForgeCAD drawing</comment>
+        <icon name="forgecaddrawing"/>
+        <glob pattern="*.drw" weight="50"/>
+        <magic priority="90">
+            <match type="string" offset="0:128" value="&quot;format&quot;:&quot;ForgeCAD.Drawing&quot;"/>
+        </magic>
+    </mime-type>
 </mime-info>

@@ -25,6 +25,7 @@ public:
         QVector3D center;
         bool solid = true;
         RenderTexture texture{};
+        float ior = 1.5f;
         QVector4D textureRect{};
     };
     bool draw(const QSize &pixels, const MaterialPreviewOptions &options);
@@ -44,6 +45,9 @@ private:
     bgfx::FrameBufferHandle shadow_ = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle sample_ = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle floor_ = BGFX_INVALID_HANDLE;
+    bgfx::VertexBufferHandle displacedFloor_ = BGFX_INVALID_HANDLE;
+    RenderTexture floorTexture_;
+    float floorRadius_ = 0.f;
     bgfx::UniformHandle camera_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle light_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle lightSampler_ = BGFX_INVALID_HANDLE;

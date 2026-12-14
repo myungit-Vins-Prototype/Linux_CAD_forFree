@@ -1,4 +1,5 @@
 #include "forgeCad2026_gui.h"
+#include "cad_assembly_workspace.h"
 #include "cad_document_tabs.h"
 #include "cad_performance_benchmark.h"
 #include "forgeCad2026_application_theme.h"
@@ -23,14 +24,6 @@ static void requestCoreContext() {
     format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);
     format.setStencilBufferSize(8);
-#if defined(Q_OS_LINUX) && defined(FORGECAD_HAS_RHI)
-    const auto renderer = qgetenv("FORGECAD_RENDERER").trimmed().toLower();
-    if (renderer == "vulkan"
-        && qEnvironmentVariableIntValue("FORGECAD_VULKAN_LOW_LATENCY") == 1) {
-        // Qt QRhi richiede Mailbox se la superficie Vulkan lo supporta.
-        format.setSwapInterval(0);
-    }
-#endif
     QSurfaceFormat::setDefaultFormat(format);
 }
 
@@ -39,10 +32,11 @@ int main(int argc, char **argv) {
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
     QApplication application(argc, argv);
     const QStringList arguments = application.arguments();
+    if (arguments.value(1) == "--inspect-linked-part") return ForgeCad::inspectLinkedPart(arguments.value(2));
 #ifdef FORGECAD_HAS_BGFX
     if (const auto probeResult = ForgeCad::Gui::configureBgfxStartup(arguments)) return *probeResult;
     const auto bgfxRenderer = ForgeCad::Gui::effectiveRendererRequest();
-    if ((bgfxRenderer == "bgfx" || bgfxRenderer == "bgfx-vulkan")
+    if (bgfxRenderer == "bgfx"
         && QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
         // Qt compone bgfx nella finestra. Evita l'attesa sincrona del
         // callback Wayland nello swap Qt e mantieni il pacing degli update.
@@ -75,8 +69,11 @@ int main(int argc, char **argv) {
     QIcon icon;
     for (int size : {16, 24, 32, 48, 64, 128, 256, 512}) icon.addFile(QStringLiteral(":/icons/forgecad-%1.png").arg(size), QSize(size, size));
     QApplication::setWindowIcon(icon);
+    if (arguments.value(1) == QStringLiteral("--benchmark-gizmo"))
+        return ForgeCad::runGizmoBenchmark(arguments);
     if (arguments.value(1) == QStringLiteral("--benchmark-renderer"))
         return ForgeCad::runPerformanceBenchmark(arguments);
+    application.setProperty("linkedPartInspector",true);
     ForgeCad::DocumentTabsWindow window;
     window.newModel();
 #ifdef Q_OS_MACOS

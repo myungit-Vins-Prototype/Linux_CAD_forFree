@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTextStream>
+#include <QWidget>
 
 namespace ForgeCad::Gui {
 namespace {
@@ -32,12 +33,12 @@ QByteArray preferredRenderer() {
 }
 
 int probe(const QByteArray &request, bool requireNvidia) {
-    // Anche la sonda usa la scena, gli shader e la texture condivisa reali.
+    // Anche la sonda usa la scena, gli shader e la composizione reali.
     // Una sua inizializzazione fallita lascia integro il processo della UI.
     RenderMetrics metrics;
     QString device;
     QWidget host;
-    auto *widget = BgfxViewport::create(request, &host, [] { return true; }, [] { return RhiViewportFrame{}; },
+    auto *widget = BgfxViewport::create(request, [] { return true; }, [] { return ViewportFrame{}; },
         [&device](const QString &description) { device = description; }, [] {}, metrics, &host, requireNvidia);
     auto *viewport = dynamic_cast<BgfxViewport *>(widget);
     if (!viewport) return 2;
@@ -87,8 +88,8 @@ std::optional<int> configureBgfxStartup(const QStringList &arguments) {
             environment.insert(QLatin1String(primeOffload), QStringLiteral("1"));
         if (!environment.contains(QLatin1String(optimusFilter)))
             environment.insert(QLatin1String(optimusFilter), QStringLiteral("NVIDIA_only"));
-        // Su alcune sessioni ibride Qt riceve Intel come primo dispositivo
-        // anche con PRIME attivo. Rispetta eventuali ICD scelti dall'utente.
+        // Seleziona il driver NVIDIA nelle sessioni ibride e rispetta
+        // eventuali ICD richiesti esplicitamente dall'utente.
         if (!environment.contains(QLatin1String(vulkanDriverFilter))
             && !environment.contains(QStringLiteral("VK_DRIVER_FILES"))
             && !environment.contains(QStringLiteral("VK_ICD_FILENAMES"))

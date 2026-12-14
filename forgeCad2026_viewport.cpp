@@ -59,8 +59,7 @@ CadViewport::~CadViewport() {
     surfacePoleVisibility_.clearResources();
     doneCurrent();
     delete annotationSurface_;
-    delete rhiSurface_;
-    delete directSurface_;
+    delete bgfxSurface_;
     delete glPaintDevice();
 }
 
@@ -478,6 +477,7 @@ void CadViewport::setSection(bool enabled, const QVector3D &point, const QVector
     const QVector3D reference = qAbs(n.x()) < 0.9f ? QVector3D(1, 0, 0) : QVector3D(0, 1, 0);
     section_.tangent = alongPlane.lengthSquared() > 1e-6f ? alongPlane.normalized()
         : (reference - QVector3D::dotProduct(reference, n) * n).normalized();
+    if (!section_.enabled) resetSectionPivot();
     if (!section_.enabled || !showPlane) {
         if (sectionDrag_ != SectionHandle::None || sectionHover_ != SectionHandle::None) unsetCursor();
         sectionDrag_ = sectionHover_ = SectionHandle::None;
@@ -670,145 +670,71 @@ bool CadViewport::sectionHandlesAvailable() const {
 }
 
 bool CadViewport::sectionRotationDragging() const {
-    return sectionDrag_ == SectionHandle::RotateU || sectionDrag_ == SectionHandle::RotateV;
+    return sectionDrag_>=SectionHandle::RotateX && sectionDrag_<=SectionHandle::RotateZ;
 }
 
 QVector3D CadViewport::sectionCenter() const {
     updateSceneBounds();
-    const QVector3D middle = 0.5f * (sceneMin_ + sceneMax_);
-    return middle - QVector3D::dotProduct(middle - section_.point, section_.normal) * section_.normal;
+    const auto anchor=sectionPivot_.value_or(0.5f*(sceneMin_+sceneMax_));
+    return anchor - QVector3D::dotProduct(anchor-section_.point,section_.normal)*section_.normal;
 }
 
-QVector3D CadViewport::sectionRotationAxis(SectionHandle handle) const {
-    if (sectionRotationDragging() && handle == sectionDrag_) return sectionRotationAxis_;
-    return handle == SectionHandle::RotateU ? section_.tangent
-        : QVector3D::crossProduct(section_.normal, section_.tangent).normalized();
-}
-
-QPolygonF CadViewport::sectionRotationArc(SectionHandle handle, double *step) const {
-    const auto center = sectionRotationDragging() ? sectionRotationPivot_ : sectionCenter();
-    const auto axis = sectionRotationAxis(handle), viewer = viewerDirection();
-    const auto towardViewer = viewer - QVector3D::dotProduct(viewer, axis) * axis;
-    const bool faceOn = towardViewer.lengthSquared() < 0.04f;
-    const auto radial = faceOn ? section_.normal : towardViewer.normalized();
-    const auto across = QVector3D::crossProduct(axis, radial);
-    const float radius = (handle == SectionHandle::RotateU ? 55.0f : 70.0f) * camera_.zoom_ / qMax(1, height());
-    constexpr int segments = 48;
-    const double increment = (faceOn ? 2.0 : 1.0) * M_PI / segments;
-    const double start = faceOn ? 0.0 : -M_PI / 2.0;
-    if (step) *step = increment;
-    QPolygonF arc;
-    arc.reserve(segments + 1);
-    for (int i = 0; i <= segments; ++i) {
-        const double angle = start + i * increment;
-        arc << projectWorldPoint(center + radius * (float(std::cos(angle)) * radial + float(std::sin(angle)) * across));
-    }
-    return arc;
-}
-
-QPolygonF CadViewport::sectionHandleShape(bool *disc) const {
-    const auto center = sectionRotationDragging() ? sectionRotationPivot_ : sectionCenter();
-    const QPointF a = projectWorldPoint(center), b = projectWorldPoint(center + sectionArrowLength() * section_.normal);
-    const double length = pointDistance(a, b);
-    if (disc) *disc = length < 18.0;
-    if (length < 18.0) {
-        QPolygonF circle;
-        for (int k = 0; k < 24; ++k) circle << a + 10.0 * QPointF(std::cos(k * M_PI / 12.0), std::sin(k * M_PI / 12.0));
-        return circle;
-    }
-    const QPointF u = (b - a) / length, w(-u.y(), u.x());
-    const double head = std::min(20.0, 0.45 * length), shaft = 4.5, wing = 11.0;
-    const QPointF neck = b - head * u;
-    return QPolygonF({a + shaft * w, neck + shaft * w, neck + wing * w, b, neck - wing * w, neck - shaft * w, a - shaft * w});
-}
-
-CadViewport::SectionHandle CadViewport::sectionHandleAt(const QPoint &position, QPointF *tangent) const {
+CadViewport::SectionHandle CadViewport::sectionHandleAt(const QPoint &position,AxisGizmo *layout) const {
     if (!sectionHandlesAvailable() || interactionLocked_ || documentReadOnly_) return SectionHandle::None;
-    const QPointF cursor(position);
-    if (sectionDragged_) {
-        const auto shape = sectionHandleShape();
-        if (shape.containsPoint(cursor, Qt::OddEvenFill)) return SectionHandle::Translate;
-        for (int i = 0; i < shape.size(); ++i)
-            if (distanceToSegment(cursor, shape[i], shape[(i + 1) % shape.size()]) <= 4.0)
-                return SectionHandle::Translate;
+    AxisGizmo temporary;
+    auto &g=layout ? *layout : temporary;
+    g.pivot=sectionCenter();
+    if (layoutAxisGizmo(g)) {
+        const int hit=g.handleAt(position,bool(sectionDragged_),bool(sectionRotated_));
+        if (hit>=0) return SectionHandle(hit);
     }
-
-    if (sectionRotated_) {
-        SectionHandle nearest = SectionHandle::None;
-        double best = 7.0;
-        for (const auto handle : {SectionHandle::RotateU, SectionHandle::RotateV}) {
-            double step = 0.;
-            const auto arc = sectionRotationArc(handle, &step);
-            for (int i = 1; i < arc.size(); ++i) {
-                const QPointF along = arc[i] - arc[i - 1];
-                if (QPointF::dotProduct(along, along) < 0.25) continue;
-                const double distance = distanceToSegment(cursor, arc[i - 1], arc[i]);
-                if (distance >= best) continue;
-                best = distance;
-                nearest = handle;
-                if (tangent) *tangent = along / step;
-            }
-        }
-        if (nearest != SectionHandle::None) return nearest;
-    }
-
+    // Dal bordo resta disponibile la traslazione lungo la normale del piano.
     if (sectionDragged_) {
-        const QVector<QVector3D> quad = sectionQuad();
-        for (int i = 0; i < quad.size(); ++i)
-            if (distanceToSegment(cursor, projectWorldPoint(quad[i]), projectWorldPoint(quad[(i + 1) % quad.size()])) <= 6.0)
-                return SectionHandle::Translate;
+        const auto quad=sectionQuad();
+        for (int i=0;i<quad.size();++i)
+            if (distanceToSegment(position,projectWorldPoint(quad[i]),projectWorldPoint(quad[(i+1)%quad.size()]))<=6.)
+                return SectionHandle::Border;
     }
     return SectionHandle::None;
 }
 
-float CadViewport::sectionArrowLength() const {
-    return (sectionRotated_ ? 42.0f : 90.0f) * camera_.zoom_ / qMax(1, height());
-}
-
-double CadViewport::sectionDragDelta(const QPoint &mouse) const {
-    const float length = sectionArrowLength();
-    const auto center = sectionCenter();
-    const QPointF a = projectWorldPoint(center), b = projectWorldPoint(center + length * section_.normal);
-    const QPointF screen = b - a;
-    const double pixels = std::hypot(screen.x(), screen.y());
-    const double unit = double(camera_.zoom_) / double(qMax(1, height()));  // unita' del modello per pixel
-    if (pixels < 12.0) return -double(mouse.y()) * unit;
-    return (screen.x() * mouse.x() + screen.y() * mouse.y()) / (pixels * pixels) * double(length);
-}
-
-void CadViewport::moveSectionDrag(const QPoint &current, const QPoint &previous, bool snap) {
-    const auto previousSnap = sectionSnap_;
-    sectionSnap_ = snap ? sectionSnapAt(current) : std::nullopt;
-    const double delta = sectionSnap_ ? QVector3D::dotProduct(*sectionSnap_ - section_.point, section_.normal)
-        : snap ? 0. : sectionDragDelta(current - previous);
-    if (std::isfinite(delta) && delta != 0.) sectionDragged_(delta);
-    if (sectionSnap_ != previousSnap) update();
-}
-
-double CadViewport::sectionRotationDelta(const QPoint &from, const QPoint &to) const {
-    QVector3D origin, ray;
-    viewRay(from, origin, ray);
-    const auto axis = sectionRotationAxis_, pivot = sectionRotationPivot_;
-    const float denominator = QVector3D::dotProduct(ray, axis);
-    double radians = 0.;
-    if (qAbs(denominator) > 0.15f) {
-        const auto radial = [&](const QVector3D &a, const QVector3D &d) {
-            return a - pivot + d * (QVector3D::dotProduct(pivot - a, axis) / QVector3D::dotProduct(d, axis));
-        };
-        const auto first = radial(origin, ray);
-        viewRay(to, origin, ray);
-        const auto second = radial(origin, ray);
-        const float modelUnits = camera_.zoom_ / qMax(1, height());
-        if (std::min(first.lengthSquared(), second.lengthSquared()) < 100.0f * modelUnits * modelUnits) return 0.;
-        radians = std::atan2(QVector3D::dotProduct(axis, QVector3D::crossProduct(first, second)),
-                            QVector3D::dotProduct(first, second));
-    } else {
-        // Con l'anello di taglio la proiezione del raggio è instabile.
-        const auto tangent = sectionRotationTangent_;
-        const double squared = QPointF::dotProduct(tangent, tangent);
-        if (squared > 0.) radians = QPointF::dotProduct(QPointF(to - from), tangent) / squared;
+void CadViewport::moveSectionDrag(const QPoint &current,const QPoint &previous,bool snap) {
+    auto &g=sectionGizmo_;
+    if (sectionRotationDragging()) {
+        const int k=int(sectionDrag_)-3;
+        const double degrees=g.rotation(k,previous,current)*180./M_PI;
+        QVector3D axis;
+        axis[k]=1;
+        if (sectionRotated_ && std::isfinite(degrees) && degrees!=0.)
+            sectionRotated_(axis,g.pivot,degrees);
+        return;
     }
-    return radians * 180.0 / M_PI;
+    if (!sectionDragged_ || sectionDrag_==SectionHandle::None) return;
+    const auto oldSnap=sectionSnap_;
+    sectionSnap_=snap ? sectionSnapAt(current) : std::nullopt;
+    double delta=0;
+    if (snap) {
+        if (sectionSnap_) delta=QVector3D::dotProduct(*sectionSnap_-section_.point,section_.normal);
+    } else if (sectionDrag_==SectionHandle::Border) {
+        const double unit=double(camera_.zoom_)/qMax(1,height());
+        const auto screen=projectWorldPoint(g.pivot+float(80*unit)*section_.normal)-projectWorldPoint(g.pivot);
+        const double length2=QPointF::dotProduct(screen,screen);
+        delta=length2<100 ? (previous.y()-current.y())*unit
+                          : QPointF::dotProduct(screen,current-previous)*80*unit/length2;
+    } else {
+        const int k=int(sectionDrag_);
+        QVector3D position=g.pivot;
+        position[k]+=float(g.translation(k,current-sectionPress_));
+        // La componente nel piano muove il perno, solo quella normale cambia il taglio.
+        sectionPivot_=position;
+        delta=QVector3D::dotProduct(position-section_.point,section_.normal);
+    }
+    if (std::isfinite(delta) && delta!=0.) sectionDragged_(delta);
+    if (snap) {
+        g.pivot=sectionCenter();
+        sectionPress_=current;
+    }
+    if (sectionSnap_!=oldSnap || !snap) update();
 }
 
 void CadViewport::setSectionRefreshCallback(std::function<void()> callback) { sectionRefresh_ = std::move(callback); }
@@ -843,7 +769,12 @@ bool CadViewport::isSketchDrawn(int index) const {
 
 QVector<QVector3D> CadViewport::sectionQuad(float scale ) const {
     const QVector3D u = section_.tangent, v = QVector3D::crossProduct(section_.normal, u);
-    const auto center = sectionCenter();
+    auto center = sectionCenter();
+    // La campitura deve coprire il modello anche con il perno spostato lateralmente.
+    if (scale>1.f) {
+        const auto middle=0.5f*(sceneMin_+sceneMax_);
+        center=middle-QVector3D::dotProduct(middle-section_.point,section_.normal)*section_.normal;
+    }
     const float half = scale * qMax(0.6f * (sceneMax_ - sceneMin_).length(), 1.0f);
     return {center - half * u - half * v, center + half * u - half * v, center + half * u + half * v, center - half * u + half * v};
 }

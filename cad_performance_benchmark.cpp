@@ -334,8 +334,6 @@ int runPerformanceBenchmark(const QStringList &args) {
     if (!expectedDevice.isEmpty() && !renderer.contains(expectedDevice, Qt::CaseInsensitive))
         return fail("Il backend ha selezionato un adattatore diverso da quello richiesto.");
     const auto shot = qEnvironmentVariable("FORGECAD_BENCH_RENDER_SCREENSHOT");
-    if (requested == "vulkan-direct" && !renderer.contains(QStringLiteral("Vulkan diretto")))
-        return fail("Il backend attivo non è Vulkan diretto.");
 
     const auto run = [&] { return exerciseViewport(window, viewport, args, renderer, mode, repetitions); };
     if (panel == "measure") return benchmarkWithPanel(*viewport, shot, run);

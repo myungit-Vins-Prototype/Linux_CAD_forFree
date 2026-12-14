@@ -294,7 +294,7 @@ void SceneRenderer::drawFeaturePreview(DisplayCache &cache, OverlayRenderer &ove
         drawThreadProfileEdges(overlay, display, QVector4D(1.0f, 0.88f, 0.62f, 1.0f), style.threadGeometry);
     else
         cache.edges(display);
-    if (style.transparent && !display.constructionCurves.isEmpty()) {
+    if (!display.constructionCurves.isEmpty()) {
         overlay.setStipple(false);
         glLineWidth(1.8f);
         for (const QVector<QVector3D> &curve : display.constructionCurves) {

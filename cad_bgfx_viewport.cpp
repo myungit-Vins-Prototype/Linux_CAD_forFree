@@ -7,27 +7,19 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEvent>
-#include <QDialog>
 #include <QGuiApplication>
+#include <QPainter>
 #include <QPointer>
 #include <QScopedValueRollback>
-#include <QScopeGuard>
 #include <QScreen>
 #include <QTimer>
+#include <QWidget>
 #include <QWindow>
 #include <QtMath>
 
-#ifdef FORGECAD_HAS_BGFX_VULKAN
+#ifdef FORGECAD_BGFX_VULKAN_DEVICE_INFO
 #include <QVulkanFunctions>
 #include <QVulkanInstance>
-#include <rhi/qrhi_platform.h>
-#endif
-#ifdef FORGECAD_HAS_BGFX_D3D11
-#include <d3d11.h>
-#include <rhi/qrhi_platform.h>
-#endif
-#if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_D3D11)
-#include <rhi/qrhi.h>
 #endif
 #ifdef FORGECAD_HAS_BGFX_METAL
 #include "cad_bgfx_metal.h"
@@ -70,14 +62,17 @@ PathTraceProgress BgfxViewport::advancePathTrace(const PathTraceSettings *settin
     if (!request.handled)
         request.progress.error = QStringLiteral("La sessione bgfx del viewport non è disponibile.");
     if (pathPreview_.bounces && (cancel || request.progress.finished || !request.progress.error.isEmpty()))
-        if (auto *surface = dynamic_cast<QWidget *>(this)) surface->update();
+        requestFrame();
     return std::move(request.progress);
 }
 
-void BgfxViewport::setPathTracePreview(int bounces) {
+void BgfxViewport::setPathTracePreview(int bounces, TraceMode mode, int caustics, int abbe) {
     pathPreview_ = {};
     pathPreview_.bounces = bounces;
-    if (auto *surface = dynamic_cast<QWidget *>(this)) surface->update();
+    pathPreview_.mode = mode;
+    pathPreview_.caustics = caustics;
+    pathPreview_.abbe = abbe;
+    requestFrame();
 }
 
 void BgfxViewport::setRenderModeFallback(std::function<bool()> fallback) {
@@ -88,7 +83,7 @@ bool BgfxViewport::leaveRenderMode() {
     return renderModeFallback_ && renderModeFallback_();
 }
 
-void BgfxViewport::reportSceneResourceError(const QString &message, const ViewportRhiWidget::ReportDevice &report) {
+void BgfxViewport::reportSceneResourceError(const QString &message, const BgfxViewport::ReportDevice &report) {
     if (sceneResourceError_) return;
     sceneResourceError_ = true;
     qWarning("%s", qPrintable(message));
@@ -102,14 +97,14 @@ void BgfxViewport::schedulePathPreview(QWidget &surface) {
     pathPreviewUpdatePending_ = true;
     const auto refresh = [&surface, this] {
         pathPreviewUpdatePending_ = false;
-        if (pathPreview_.bounces && surface.isVisible()) surface.update();
+        if (pathPreview_.bounces && surface.isVisible()) requestFrame();
     };
     QTimer::singleShot(pathPreview_.refreshMs, &surface, refresh);
 }
 
 namespace {
-using Pass = RhiViewportFrame::Pass;
-using Vertex = RhiViewportFrame::Vertex;
+using Pass = ViewportFrame::Pass;
+using Vertex = ViewportFrame::Vertex;
 constexpr bgfx::ViewId viewId = bgfxSceneView;
 #ifdef FORGECAD_HAS_BGFX_EGL
 bool eglViewportInUse = false;
@@ -182,14 +177,15 @@ public:
 };
 
 // Il flush esegue i comandi bgfx senza presentare la finestra Qt.
-void flushBgfxFrame(RenderMeasurement &frame) {
+std::uint32_t flushBgfxFrame(RenderMeasurement &frame) {
     const auto started = frame.active() ? RenderMetrics::Clock::now() : RenderMetrics::Clock::time_point{};
-    bgfx::frame(BGFX_FRAME_FLUSH);
+    const auto submitted = bgfx::frame(BGFX_FRAME_FLUSH);
     if (frame.active()) {
         auto &submitUs = frame.sample().submitCallUs;
         submitUs = qMax<std::int64_t>(0, submitUs) + std::chrono::duration_cast<std::chrono::microseconds>(
             RenderMetrics::Clock::now() - started).count();
     }
+    return submitted;
 }
 
 struct StaticUploads {
@@ -207,7 +203,7 @@ struct StaticUploads {
     }
 };
 
-bool samePreviewScene(const RhiViewportFrame &a, const RhiViewportFrame &b) {
+bool samePreviewScene(const ViewportFrame &a, const ViewportFrame &b) {
     if (!a.renderAssets.sameAppearance(b.renderAssets) || a.renderTextureProjection != b.renderTextureProjection
         || a.renderAssets.lights->size() != b.renderAssets.lights->size()) return false;
     const auto &aFaces = a.geometry[size_t(Pass::Faces)];
@@ -217,11 +213,11 @@ bool samePreviewScene(const RhiViewportFrame &a, const RhiViewportFrame &b) {
         && std::equal(a.renderMaterials.cbegin(), a.renderMaterials.cend(), b.renderMaterials.cbegin(), b.renderMaterials.cend(),
             [](const auto &x, const auto &y) {
                 return x.color == y.color && x.metallic == y.metallic && x.roughness == y.roughness
-                    && x.opacity == y.opacity && x.solid == y.solid && x.texture == y.texture;
+                    && x.opacity == y.opacity && x.ior == y.ior && x.solid == y.solid && x.texture == y.texture;
             });
 }
 
-QVector<Vertex> packStrokes(const QVector<Vertex> &lines, RhiViewportFrame::Material material) {
+QVector<Vertex> packStrokes(const QVector<Vertex> &lines, ViewportFrame::Material material) {
     QVector<Vertex> strokes;
     strokes.reserve(3 * lines.size());
     for (qsizetype i = 0; i + 1 < lines.size(); i += 2) {
@@ -283,6 +279,7 @@ public:
             if (bgfx::isValid(entry.second.buffer)) bgfx::destroy(entry.second.buffer);
         }
         cache_.clear();
+        for (auto &pages:assemblyPages_) pages.clear();
         for (auto &buffers : drawBuffers_) buffers.clear();
         if (bgfx::isValid(lighting_)) bgfx::destroy(lighting_);
         if (bgfx::isValid(clip_)) bgfx::destroy(clip_);
@@ -294,7 +291,9 @@ public:
         serial_ = 0;
     }
 
-    void advancePathTrace(PathTraceRequest &request, const ViewportRhiWidget::BuildFrame &build) {
+    bool finalTraceActive() const { return finalTraceActive_; }
+
+    void advancePathTrace(PathTraceRequest &request, const BgfxViewport::BuildFrame &build) {
         if (request.start) finalTraceActive_ = true;
         pathTracer_.advance(request, build);
         if (request.cancel || request.progress.finished || !request.progress.error.isEmpty())
@@ -305,7 +304,7 @@ public:
         return materialPreview_.draw(pixels, options);
     }
 
-    bool draw(const RhiViewportFrame &frame, QSize pixels, QSize logicalSize, RenderMeasurement &measurement,
+    bool draw(const ViewportFrame &frame, QSize pixels, QSize logicalSize, RenderMeasurement &measurement,
               BgfxPathPreviewState &preview) {
         if (drawPathPreview(frame, pixels, preview)) return true;
         ++serial_;
@@ -322,11 +321,35 @@ public:
             auto &buffers = drawBuffers_[index];
             buffers.clear();
             if (pass == Pass::SectionCap || (pass == Pass::SectionMask && cap.isEmpty())) continue;
-            for (const auto &geometry : frame.geometry[index]) {
-                const auto *entry = bufferFor(geometry, metrics, uploads);
+            const auto &items=frame.geometry[index];
+            auto &pages=assemblyPages_[index];
+            qsizetype page=0;
+            for (qsizetype i=0;i<items.size();) {
+                const auto &first=items.at(i);
+                auto end=i+1;
+                if (first.assemblyGroup>=0) {
+                    // Limita le copie temporanee e lo spazio di staging bgfx.
+                    constexpr qsizetype capacity=4*1024*1024/sizeof(Vertex);
+                    auto vertices=first.assemblyVertices;
+                    while (end<items.size()) {
+                        const auto &next=items.at(end);
+                        if (next.assemblyGroup!=first.assemblyGroup || next.key.source!=first.key.source
+                            || next.assemblyVertices>capacity-vertices) break;
+                        vertices+=next.assemblyVertices;
+                        ++end;
+                    }
+                }
+                const auto *geometry=&first;
+                if (end>i+1) {
+                    if (pages.size()==page) pages.append(AssemblyPage{});
+                    geometry=&pages[page++].resolve(items,i,end);
+                }
+                const auto *entry = bufferFor(*geometry, metrics, uploads);
                 if (!entry) complete = false;
-                else if (entry->size) buffers.push_back(entry);
+                else if (entry->size) buffers.push_back({entry,first.model});
+                i=end;
             }
+            pages.resize(page);
         }
 
         retireBuffers(metrics);
@@ -403,13 +426,16 @@ public:
         for (std::size_t index = 0; index < drawBuffers_.size(); ++index) {
             const Pass pass = Pass(index);
             if (pass == Pass::SectionCap || (pass == Pass::SectionMask && cap.isEmpty())) continue;
-            for (const auto *entry : drawBuffers_[index]) {
+            for (const auto &[entry,model] : drawBuffers_[index]) {
+                // submit azzera la trasformazione. La posa appartiene alla chiamata,
+                // non al buffer condiviso fra istanze e passate.
+                if (model>=0) bgfx::setTransform(frame.assemblyModels.at(model).constData());
                 bgfx::setVertexBuffer(0, entry->buffer);
                 submit(pass, entry->size, isFaceStroke(entry->geometry.key));
                 if (pass == Pass::SectionMask) submitBatch(Pass::SectionCap, cap);
             }
             if (pass == Pass::SketchStrokes)
-                submitBatch(pass, packStrokes(frame.batches[index], RhiViewportFrame::Material::SketchStroke));
+                submitBatch(pass, packStrokes(frame.batches[index], ViewportFrame::Material::SketchStroke));
             else
                 submitBatch(pass, frame.batches[index]);
         }
@@ -431,23 +457,23 @@ private:
         }
     }
 
-    bool drawCad(const RhiViewportFrame &frame, QSize pixels, const QMatrix4x4 &projection, RenderCounters *metrics) {
+    bool drawCad(const ViewportFrame &frame, QSize pixels, const QMatrix4x4 &projection, RenderCounters *metrics) {
         const auto &buffers = drawBuffers_[size_t(Pass::Faces)];
         if (buffers.size() != size_t(frame.renderMaterials.size())) return false;
         QVector3D minimum, maximum;
         if (!buffers.empty()) {
-            minimum = buffers.front()->minimum;
-            maximum = buffers.front()->maximum;
+            minimum = buffers.front().entry->minimum;
+            maximum = buffers.front().entry->maximum;
         }
         std::vector<BgfxMaterialPreview::Body> bodies;
         bodies.reserve(buffers.size());
         for (size_t i = 0; i < buffers.size(); ++i) {
-            const auto &buffer = *buffers[i];
+            const auto &buffer = *buffers[i].entry;
             growBounds(buffer.minimum, minimum, maximum);
             growBounds(buffer.maximum, minimum, maximum);
             const auto &m = frame.renderMaterials.at(qsizetype(i));
             bodies.push_back({buffer.buffer, {}, m.color, m.metallic, m.roughness, m.opacity,
-                              (buffer.minimum + buffer.maximum) * .5f, m.solid, m.texture});
+                              (buffer.minimum + buffer.maximum) * .5f, m.solid, m.texture, m.ior});
             if (metrics) {
                 ++metrics->drawCalls;
                 metrics->submittedTriangles += buffer.size / 3;
@@ -476,24 +502,51 @@ private:
         return BGFX_INVALID_HANDLE;
     }
 
+    // I vertici contengono già colore e materiale. Non mescolare passate
+    // o tipi di primitiva. Le sezioni stencil restano separate per solido.
+    struct AssemblyPage {
+        using Geometry=ViewportFrame::Geometry;
+        QVector<Geometry> sources;
+        Geometry combined{};
+        const Geometry &resolve(const QVector<Geometry> &items,qsizetype begin,qsizetype end) {
+            if (sources.size()==end-begin && std::equal(sources.cbegin(),sources.cend(),items.cbegin()+begin,
+                    [](const Geometry &a,const Geometry &b){ return a.key==b.key; })) return combined;
+            sources=items.sliced(begin,end-begin);
+            auto key=sources.first().key;
+            // Il pack conservato nella cache possiede anche l'array che dà
+            // identità alla pagina. Non serve duplicare la mesh compressa in RAM.
+            key.data={sources.constData(),nullptr,nullptr};
+            combined={key,[parts=sources] {
+                QVector<Vertex> packed;
+                qsizetype count=0;
+                for (const auto &part:parts) count+=part.assemblyVertices;
+                if (isFaceStroke(parts.first().key)) count/=3;
+                packed.reserve(count);
+                for (const auto &part:parts) packed+=part.pack();
+                return packed;
+            }};
+            return combined;
+        }
+    };
+    std::array<QVector<AssemblyPage>,std::size_t(Pass::Count)> assemblyPages_;
     struct Buffer {
-        RhiViewportFrame::Geometry geometry;
+        ViewportFrame::Geometry geometry;
         bgfx::VertexBufferHandle buffer;
         std::uint32_t size;
         std::uint64_t used;
         QVector3D minimum, maximum;
     };
-    static bool isFaceStroke(const RhiViewportFrame::GeometryKey &key) {
-        return key.source == RhiViewportFrame::GeometryKey::Source::FaceEdges;
+    static bool isFaceStroke(const ViewportFrame::GeometryKey &key) {
+        return key.source == ViewportFrame::GeometryKey::Source::FaceEdges;
     }
 
-    const Buffer *bufferFor(const RhiViewportFrame::Geometry &geometry, RenderCounters *metrics,
+    const Buffer *bufferFor(const ViewportFrame::Geometry &geometry, RenderCounters *metrics,
                             StaticUploads &uploads) {
         auto entry = cache_.find(geometry.key);
         if (entry == cache_.end()) {
             if (metrics) ++metrics->meshMisses;
             auto packed = geometry.pack();
-            if (isFaceStroke(geometry.key)) packed = packStrokes(packed, RhiViewportFrame::Material::FaceEdge);
+            if (isFaceStroke(geometry.key)) packed = packStrokes(packed, ViewportFrame::Material::FaceEdge);
             const auto bytes = std::uint64_t(packed.size()) * sizeof(Vertex);
             if (bytes > std::numeric_limits<std::uint32_t>::max()) return nullptr;
             bgfx::VertexBufferHandle handle = BGFX_INVALID_HANDLE;
@@ -507,7 +560,7 @@ private:
                 }
             }
             QVector3D minimum, maximum;
-            if (!packed.isEmpty() && geometry.key.material == RhiViewportFrame::Material::RenderSurface) {
+            if (!packed.isEmpty() && geometry.key.material == ViewportFrame::Material::RenderSurface) {
                 minimum = maximum = packed.front().position;
                 for (const auto &vertex : packed) growBounds(vertex.position, minimum, maximum);
             }
@@ -519,7 +572,7 @@ private:
         return &entry->second;
     }
 
-    bool drawPathPreview(const RhiViewportFrame &frame, QSize pixels, BgfxPathPreviewState &preview) {
+    bool drawPathPreview(const ViewportFrame &frame, QSize pixels, BgfxPathPreviewState &preview) {
         preview.refreshMs = -1;
         if (!preview.bounces || !frame.renderCadScene || frame.renderMaterials.isEmpty()) {
             if (viewportFrame_) viewportTracer_.release(true);
@@ -532,6 +585,8 @@ private:
         const QSize resolution = pixels.width() > 480 || pixels.height() > 480
             ? pixels.scaled(480, 480, Qt::KeepAspectRatio).expandedTo({1, 1}) : pixels;
         const bool sceneChanged = !viewportFrame_ || viewportResolution_ != resolution || viewportBounces_ != preview.bounces
+            || viewportMode_ != preview.mode || viewportCaustics_ != preview.caustics || viewportAbbe_ != preview.abbe
+            || (preview.caustics && frame.renderAssets.lights != viewportFrame_->renderAssets.lights)
             || !samePreviewScene(frame, *viewportFrame_);
         if (sceneChanged || frame.viewProjection != viewportFrame_->viewProjection || frame.view != viewportFrame_->view
             || frame.renderAssets.lights != viewportFrame_->renderAssets.lights) {
@@ -539,6 +594,9 @@ private:
             viewportFrame_ = frame;
             viewportResolution_ = resolution;
             viewportBounces_ = preview.bounces;
+            viewportMode_ = preview.mode;
+            viewportCaustics_ = preview.caustics;
+            viewportAbbe_ = preview.abbe;
             preview.samples = 0;
             preview.error.clear();
             viewportQuiet_.start();
@@ -557,13 +615,13 @@ private:
         if (preview.samples == 0) {
             preview.error = bgfx::isValid(viewportTracer_.previewTexture())
                 ? viewportTracer_.resetPreviewCamera(frame)
-                : viewportTracer_.startPreview(resolution, preview.bounces, frame);
+                : viewportTracer_.startPreview(resolution, preview.bounces, preview.mode, preview.caustics, preview.abbe, frame);
             if (!preview.error.isEmpty()) return false;
         }
         if (!materialPreview_.drawPreviewImage(pixels, viewportTracer_.previewTexture())) {
             viewportTracer_.release();
             preview.samples = 0;
-            preview.error = QStringLiteral("Impossibile visualizzare l’anteprima path tracing.");
+            preview.error = QStringLiteral("Impossibile visualizzare l’anteprima del render.");
             return false;
         }
         viewportTracer_.advancePreview();
@@ -573,9 +631,12 @@ private:
     }
 
     BgfxPathTracer viewportTracer_;
-    std::optional<RhiViewportFrame> viewportFrame_;
+    std::optional<ViewportFrame> viewportFrame_;
     QSize viewportResolution_;
     int viewportBounces_ = 0;
+    int viewportCaustics_ = 0;
+    int viewportAbbe_ = 0;
+    TraceMode viewportMode_ = TraceMode::Path;
     QElapsedTimer viewportQuiet_;
     bool finalTraceActive_ = false;
     BgfxMaterialPreview materialPreview_;
@@ -585,8 +646,9 @@ private:
     bgfx::ProgramHandle depthProgram_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle clip_ = BGFX_INVALID_HANDLE, lighting_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle strokeScale_ = BGFX_INVALID_HANDLE;
-    std::unordered_map<RhiViewportFrame::GeometryKey, Buffer, RhiViewportFrame::GeometryHash> cache_;
-    std::array<std::vector<const Buffer *>, std::size_t(Pass::Count)> drawBuffers_;
+    std::unordered_map<ViewportFrame::GeometryKey, Buffer, ViewportFrame::GeometryHash> cache_;
+    struct Draw { const Buffer *entry; int model; };
+    std::array<std::vector<Draw>, std::size_t(Pass::Count)> drawBuffers_;
     std::uint64_t serial_ = 0;
 };
 }
@@ -698,14 +760,14 @@ private:
     bool clockRequested_ = false, updateQueued_ = false, dispatchingUpdate_ = false;
 };
 
-void submitBgfxFrame(RenderMeasurement &frame) {
-    flushBgfxFrame(frame);
-    if (!frame.active()) return;
-    if (RenderMetrics::gpuTimingRequested()) {
+std::uint32_t submitBgfxFrame(RenderMeasurement &frame) {
+    const auto submitted = flushBgfxFrame(frame);
+    if (frame.active() && RenderMetrics::gpuTimingRequested()) {
         const auto *stats = bgfx::getStats();
         if (stats && stats->gpuTimerFreq > 0 && stats->gpuTimeEnd > stats->gpuTimeBegin)
             frame.sample().gpuCompletedUs = std::int64_t(1e6 * double(stats->gpuTimeEnd - stats->gpuTimeBegin) / stats->gpuTimerFreq);
     }
+    return submitted;
 }
 
 }
@@ -759,8 +821,8 @@ struct BgfxViewportSurface::Resources {
     bool initialized = false, rendering = false, ready = false, failed = false, pending = false;
 };
 
-BgfxViewportSurface::BgfxViewportSurface(ViewportRhiWidget::PrepareFrame prepare, ViewportRhiWidget::BuildFrame build,
-                                         ViewportRhiWidget::ReportDevice report, Submitted submitted,
+BgfxViewportSurface::BgfxViewportSurface(BgfxViewport::PrepareFrame prepare, BgfxViewport::BuildFrame build,
+                                         BgfxViewport::ReportDevice report, Submitted submitted,
                                          RenderMetrics &metrics, QWidget *parent)
     : QOpenGLWidget(parent), prepare_(std::move(prepare)), build_(std::move(build)), report_(std::move(report)),
       submitted_(std::move(submitted)), metrics_(metrics), glass_(std::make_unique<BgfxGlassCompositor>()),
@@ -877,7 +939,7 @@ void BgfxViewportSurface::paintGL() {
     if (pixels.isEmpty() || pixels.width() > 65535 || pixels.height() > 65535) return;
     const int samples = supportedSamples(requestedSamples_, gpu.maxSamples);
     const bool preview = materialPreview_.has_value();
-    const auto scene = preview ? RhiViewportFrame{} : build_();
+    const auto scene = preview ? ViewportFrame{} : build_();
     const auto resourceError = [&](QString reason) {
         if (preview) return;
         if (scene.renderCadScene && leaveRenderMode()) {
@@ -961,100 +1023,186 @@ bool BgfxViewportSurface::ready() const { return resources_->ready && isValid();
 #if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_D3D11)
 namespace {
 
-constexpr int frameLatency = 2;
-QPointer<QWidget> bgfxCompositionHost;
-int rhiViewportCount = 0;
+constexpr bgfx::ViewId imageReadView = bgfxSceneView + 6;
 
-// bgfx ha uno stato globale. Qt condivide il QRhi fra le schede della stessa
-// finestra. Ogni superficie tiene i propri buffer e invia un frame completo
-// prima che un'altra scheda riusi gli stessi identificatori di vista.
-class BgfxRhiSession {
+// bgfx possiede il dispositivo. Le schede e il dialogo Apri condividono
+// la sessione e inviano frame completi, con framebuffer e cache propri.
+class BgfxDeviceSession {
 public:
-    static std::shared_ptr<BgfxRhiSession> acquire(QRhi *rhi, bgfx::Init &init) {
-        static std::weak_ptr<BgfxRhiSession> current;
+    static std::shared_ptr<BgfxDeviceSession> acquire(bgfx::RendererType::Enum type, bool requireNvidia) {
+        static std::weak_ptr<BgfxDeviceSession> current;
         if (auto existing = current.lock())
-            return existing->rhi_ == rhi ? existing : nullptr;
+            return bgfx::getRendererType() == type
+                && (!requireNvidia || bgfx::getCaps()->vendorId == BGFX_PCI_ID_NVIDIA) ? existing : nullptr;
 
-        auto session = std::make_shared<BgfxRhiSession>(rhi);
+        auto session = std::make_shared<BgfxDeviceSession>();
+        bgfx::Init init;
+        init.type = type;
+        if (requireNvidia) init.vendorId = BGFX_PCI_ID_NVIDIA;
+#ifdef FORGECAD_HAS_BGFX_METAL
+        if (type == bgfx::RendererType::Metal && !session->metal_.initialize(init)) return nullptr;
+#endif
         init.callback = &session->callbacks_;
         init.fallback = false;
         init.profile = RenderMetrics::gpuTimingRequested();
         init.swapChain = offscreenSize({0, 0});
-        init.swapChain.maxFrameLatency = frameLatency;
-        // I submit sono sul thread GUI e nell'ordine della coda di Qt.
+        init.swapChain.maxFrameLatency = 2;
         bgfx::renderFrame();
         session->initialized_ = bgfx::init(init);
-        if (!session->initialized_ || !(bgfx::getCaps()->supported & BGFX_CAPS_TEXTURE_EXTERNAL))
+        if (!session->initialized_ || bgfx::getRendererType() != type
+            || (requireNvidia && bgfx::getCaps()->vendorId != BGFX_PCI_ID_NVIDIA))
             return nullptr;
-        if (init.type == bgfx::RendererType::Direct3D11
-            && bgfx::getInternalData()->context != init.platformData.context)
-            return nullptr;
-        if (init.type == bgfx::RendererType::Vulkan) {
-            const auto *caps = bgfx::getCaps();
-            if (bgfx::getInternalData()->context != init.platformData.context
-                || caps->vendorId != init.vendorId || caps->deviceId != init.deviceId)
-                return nullptr;
-        }
+        session->identifyDevice();
         current = session;
         return session;
     }
 
-    explicit BgfxRhiSession(QRhi *rhi) : rhi_(rhi) {}
-    ~BgfxRhiSession() {
+    ~BgfxDeviceSession() {
         if (initialized_) bgfx::shutdown();
     }
 
+    QString description() const {
+        return QStringLiteral("bgfx %1 | %2 | composizione Qt")
+            .arg(QString::fromLatin1(bgfx::getRendererName(bgfx::getRendererType())), adapter_);
+    }
+
+    std::optional<GraphicsMemoryBudget> memory() const {
+#ifdef FORGECAD_HAS_BGFX_METAL
+        if (bgfx::getRendererType() == bgfx::RendererType::Metal) return metal_.memory();
+#endif
+#ifdef FORGECAD_BGFX_VULKAN_DEVICE_INFO
+        if (vulkanMemoryProperties_) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+            budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+            VkPhysicalDeviceMemoryProperties2 memory{};
+            memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+            memory.pNext = &budget;
+            vulkanMemoryProperties_(vulkanDevice_, &memory);
+            GraphicsMemoryBudget local{GraphicsMemoryBudget::Kind::VulkanLocal, 0, 0};
+            for (std::uint32_t i = 0; i < memory.memoryProperties.memoryHeapCount; ++i) {
+                if (!(memory.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+                local.usedBytes += budget.heapUsage[i];
+                local.budgetBytes += budget.heapBudget[i];
+            }
+            if (local.budgetBytes) return local;
+        }
+#endif
+        return std::nullopt;
+    }
+
 private:
-    QRhi *rhi_;
+    void identifyDevice() {
+        const auto *caps = bgfx::getCaps();
+        adapter_ = QStringLiteral("GPU %1:%2")
+            .arg(caps->vendorId, 4, 16, QLatin1Char('0')).arg(caps->deviceId, 4, 16, QLatin1Char('0'));
+#ifdef FORGECAD_HAS_BGFX_METAL
+        if (caps->rendererType == bgfx::RendererType::Metal) adapter_ = metal_.name();
+#endif
+#ifdef FORGECAD_BGFX_VULKAN_DEVICE_INFO
+        if (caps->rendererType == bgfx::RendererType::Vulkan) identifyVulkanDevice(*caps);
+#endif
+    }
+
+#ifdef FORGECAD_BGFX_VULKAN_DEVICE_INFO
+    void identifyVulkanDevice(const bgfx::Caps &caps) {
+        // Istanza pubblica Qt per l'identificazione. Il dispositivo di
+        // rendering e la sua coda sono creati e gestiti da bgfx.
+        vulkanInfo_.setApiVersion(QVersionNumber(1, 1));
+        if (!vulkanInfo_.create()) return;
+        auto *functions = vulkanInfo_.functions();
+        const auto instance = vulkanInfo_.vkInstance();
+        std::uint32_t count = 0;
+        if (functions->vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || !count) return;
+        std::vector<VkPhysicalDevice> devices(count);
+        if (functions->vkEnumeratePhysicalDevices(instance, &count, devices.data()) != VK_SUCCESS) return;
+        for (auto device : devices) {
+            VkPhysicalDeviceProperties props{};
+            functions->vkGetPhysicalDeviceProperties(device, &props);
+            if (props.vendorID != caps.vendorId || props.deviceID != caps.deviceId) continue;
+            adapter_ = QString::fromUtf8(props.deviceName);
+            std::uint32_t extensionCount = 0;
+            if (functions->vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, nullptr) != VK_SUCCESS)
+                return;
+            std::vector<VkExtensionProperties> extensions(extensionCount);
+            if (functions->vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, extensions.data()) != VK_SUCCESS)
+                return;
+            if (!std::any_of(extensions.cbegin(), extensions.cend(), [](const auto &extension) {
+                return std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
+            })) return;
+            vulkanDevice_ = device;
+            vulkanMemoryProperties_ = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                vulkanInfo_.getInstanceProcAddr("vkGetPhysicalDeviceMemoryProperties2"));
+            return;
+        }
+    }
+
+    QVulkanInstance vulkanInfo_;
+    VkPhysicalDevice vulkanDevice_ = VK_NULL_HANDLE;
+    PFN_vkGetPhysicalDeviceMemoryProperties2 vulkanMemoryProperties_ = nullptr;
+#endif
+#ifdef FORGECAD_HAS_BGFX_METAL
+    BgfxMetalDevice metal_;
+#endif
     BgfxCallbacks callbacks_;
+    QString adapter_;
     bool initialized_ = false;
 };
 
-class BgfxRhiViewportSurface final : public QRhiWidget, public BgfxViewport {
-    auto withImmediateContext(QRhiCommandBuffer *commands) {
-        // Qt esegue i comandi pendenti prima che bgfx usi l'immediate context
-        // D3D11 e invalida il proprio stato di pipeline al rientro.
-        const bool sharedContext = api() == Api::Direct3D11;
-        if (sharedContext) commands->beginExternal();
-        return qScopeGuard([commands, sharedContext] {
-            if (sharedContext) commands->endExternal();
-        });
-    }
-
+class BgfxImageViewport final : public QWidget, public BgfxViewport {
 public:
-    BgfxRhiViewportSurface(Api api, QWidget *compositionHost, ViewportRhiWidget::PrepareFrame prepare,
-                           ViewportRhiWidget::BuildFrame build, ViewportRhiWidget::ReportDevice report,
-                           Submitted submitted, RenderMetrics &metrics, QWidget *parent, bool requireNvidia)
-        : QRhiWidget(parent), prepare_(std::move(prepare)), build_(std::move(build)),
-          report_(std::move(report)), metrics_(metrics), requireNvidia_(requireNvidia) {
-        bgfxCompositionHost = compositionHost;
-        ++rhiViewportCount;
-        setApi(api);
-        setAutoRenderTarget(false);
+    BgfxImageViewport(bgfx::RendererType::Enum type, PrepareFrame prepare,
+                      BuildFrame build, ReportDevice report, Submitted submitted,
+                      RenderMetrics &metrics, QWidget *parent, bool requireNvidia)
+        : QWidget(parent), type_(type), prepare_(std::move(prepare)), build_(std::move(build)),
+          report_(std::move(report)), submitted_(std::move(submitted)), metrics_(metrics), requireNvidia_(requireNvidia) {
         setAttribute(Qt::WA_TransparentForMouseEvents);
-        connect(this, &QRhiWidget::frameSubmitted, this, [this, submit = std::move(submitted)] {
-            if (std::exchange(pending_, false)) submit();
-        });
-        connect(this, &QRhiWidget::renderFailed, this, [this] {
-            fail(QStringLiteral("composizione Qt non disponibile"));
-        });
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        refresh_.setSingleShot(true);
+        connect(&refresh_, &QTimer::timeout, this, [this] { renderPending(); });
     }
 
-    ~BgfxRhiViewportSurface() override {
-        releaseResources();
-        if (--rhiViewportCount == 0) bgfxCompositionHost.clear();
+    ~BgfxImageViewport() override {
+        refresh_.stop();
+        if (session_) {
+            finishReadback();
+            bgfx::resetView(bgfxSceneView);
+            glass_.clearResources();
+            releaseOutput();
+            renderer_.release();
+            bgfx::frame(BGFX_FRAME_FLUSH);
+        }
+    }
+
+    void requestFrame() override {
+        dirty_ = true;
+        if (isVisible() && !failed_ && !renderer_.finalTraceActive() && !refresh_.isActive()) refresh_.start(0);
     }
 
     void setSceneSampleCount(int samples) override {
         if (requestedSamples_ == samples) return;
         requestedSamples_ = samples;
-        update();
+        requestFrame();
     }
     int sceneSampleCount() const override { return sceneSamples_; }
     int maxSceneSampleCount() const override { return maxSamples_; }
-    bool ready() const override { return ready_; }
-    QImage capture() override { return grabFramebuffer(); }
+    bool ready() const override { return !failed_ && !displayed_.isNull(); }
     BgfxGlassCompositor &glass() override { return glass_; }
+
+    QImage capture() override {
+        if (rendering_ || failed_) return {};
+        if (renderer_.finalTraceActive()) return displayed_;
+        QScopedValueRollback guard(rendering_, true);
+        if (!prepare_() || !initialize()) return {};
+        publish(finishReadback());
+        if (!materialPreview_) dirty_ = false;
+        if (const auto frame = submitScene()) {
+            auto result = takeImage(*frame);
+            if (result.isNull()) result = finishReadback();
+            if (!materialPreview_) publish(result);
+            return result;
+        }
+        return {};
+    }
 
     std::optional<ViewportMemory> memoryUsage() const override {
         if (!session_) return std::nullopt;
@@ -1062,405 +1210,253 @@ public:
         memory.meshBytes = renderer_.meshBytes();
         memory.sceneBytes = glass_.sceneTextureBytes();
         memory.blurBytes = glass_.blurTextureBytes();
-        const auto textureBytes = [](const QRhiTexture *texture) -> std::uint64_t {
-            if (!texture) return 0;
-            const auto size = texture->pixelSize();
-            return std::uint64_t(size.width()) * size.height() * 4u;
-        };
-        memory.compositionBytes = textureBytes(output_.get()) + textureBytes(colorTexture());
-#ifdef FORGECAD_HAS_BGFX_VULKAN
-        if (vulkanGetMemoryProperties_) {
-            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
-            budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-            VkPhysicalDeviceMemoryProperties2 memoryProperties{};
-            memoryProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-            memoryProperties.pNext = &budget;
-            vulkanGetMemoryProperties_(vulkanPhysicalDevice_, &memoryProperties);
-            GraphicsMemoryBudget local{GraphicsMemoryBudget::Kind::VulkanLocal, 0, 0};
-            const auto &properties = memoryProperties.memoryProperties;
-            for (std::uint32_t i = 0; i < properties.memoryHeapCount; ++i) {
-                if (!(properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
-                local.usedBytes += budget.heapUsage[i];
-                local.budgetBytes += budget.heapBudget[i];
-            }
-            if (local.budgetBytes) memory.device = local;
-        }
-#endif
-#ifdef FORGECAD_HAS_BGFX_METAL
-        if (metalDevice_) memory.device = bgfxMetalMemory(metalDevice_);
-#endif
+        memory.compositionBytes = std::uint64_t(outputSize_.width()) * outputSize_.height() * 8u;
+        memory.device = session_->memory();
         return memory;
     }
 
 protected:
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        requestFrame();
+    }
+
     void hideEvent(QHideEvent *event) override {
-        // Il filtro della scheda nascosta non deve intercettare il callback
-        // richiesto dalla prossima scheda sulla stessa finestra Wayland.
-        clock_.detach();
-        QRhiWidget::hideEvent(event);
+        refresh_.stop();
+        QWidget::hideEvent(event);
     }
 
-    void paintEvent(QPaintEvent *event) override {
-        if (painting_) return;
-        QScopedValueRollback guard(painting_, true);
-        if (prepare_()) QRhiWidget::paintEvent(event);
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        requestFrame();
     }
 
-    void initialize(QRhiCommandBuffer *commands) override {
-        if (session_ || failed_) return;
-        bgfx::Init init;
-        QString adapter;
-        if (!configureDevice(init, adapter)) {
-            fail(QStringLiteral("dispositivo o coda Qt incompatibili con l’import bgfx"));
-            return;
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        if (displayed_.isNull()) painter.fillRect(rect(), QColor(9, 17, 27));
+        else painter.drawImage(rect(), displayed_);
+        painter.end();
+        if (std::exchange(awaitingPaint_, false)) submitted_();
+    }
+
+    void runPathTrace(PathTraceRequest &request) override {
+        if (!session_ || failed_ || rendering_) return;
+        QScopedValueRollback guard(rendering_, true);
+        if (request.start) {
+            if (!prepare_()) return;
+            refresh_.stop();
+            publish(finishReadback());
         }
-        const auto external = withImmediateContext(commands);
-        session_ = BgfxRhiSession::acquire(rhi(), init);
+        renderer_.advancePathTrace(request, build_);
+        if (!renderer_.finalTraceActive()) requestFrame();
+    }
+
+private:
+    bool initialize() {
+        if (session_) return !failed_;
+        session_ = BgfxDeviceSession::acquire(type_, requireNvidia_);
         if (!session_) {
-            fail(QStringLiteral("import del dispositivo Qt o della texture non disponibile"));
-            return;
+            fail(QStringLiteral("dispositivo bgfx non disponibile"));
+            return false;
         }
         maxSamples_ = BgfxGlassCompositor::supportedSampleCount(8);
         if (!maxSamples_ || !renderer_.initialize()) {
             fail(QStringLiteral("formato, MSAA o shader non disponibili"));
-            return;
+            return false;
         }
-        report_(QStringLiteral("bgfx %1 | %2 | texture GPU condivisa")
-                    .arg(ViewportRhiWidget::apiName(api()), adapter));
+        report_(session_->description());
+        return true;
     }
 
-    void runPathTrace(PathTraceRequest &request) override {
-        if (!session_ || failed_) return;
-        if (request.start && !prepare_()) return;
-        if (api() == Api::Direct3D11) {
-            // Riutilizza la stessa sezione esterna del contesto immediato D3D.
-            QScopedValueRollback guard(pathTraceRequest_, &request);
-            grabFramebuffer();
-        } else {
-            renderer_.advancePathTrace(request, build_);
+    void renderPending() {
+        if (!isVisible() || failed_ || renderer_.finalTraceActive()) return;
+        if (!rendering_) {
+            QScopedValueRollback guard(rendering_, true);
+            if (readFrame_) publish(takeImage(bgfx::frame(BGFX_FRAME_FLUSH)));
+            if (!readFrame_ && dirty_ && prepare_() && initialize()) {
+                dirty_ = false;
+                if (const auto frame = submitScene(true)) publish(takeImage(*frame));
+            }
         }
+        if (!failed_ && (readFrame_ || dirty_)) refresh_.start(readFrame_ ? 1 : 16);
     }
 
-    void render(QRhiCommandBuffer *commands) override {
-        if (!session_ || failed_) return;
-        if (pathTraceRequest_) {
-            const auto external = withImmediateContext(commands);
-            renderer_.advancePathTrace(*pathTraceRequest_, build_);
-            return;
-        }
-        if (!painting_ && !prepare_()) return;
-        if (api() == Api::Vulkan && isVisible()
-            && QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) clock_.attach(this);
+    std::optional<std::uint32_t> submitScene(bool interactive = false) {
         RenderMeasurement frame(&metrics_);
-        auto *destination = colorTexture();
-        if (!destination || destination->format() != QRhiTexture::RGBA8 || destination->sampleCount() != 1) {
-            fail(QStringLiteral("texture di composizione Qt incompatibile"));
-            return;
-        }
-        const QSize pixels = destination->pixelSize();
+        const auto pixels = size() * devicePixelRatioF();
         const int samples = BgfxGlassCompositor::supportedSampleCount(requestedSamples_);
-        if (!renderScene(commands, pixels, samples, frame)) return;
-        copyToQt(commands, *destination);
-        sceneSamples_ = samples;
-        ready_ = pending_ = true;
-        frame.complete();
-    }
-
-    void releaseResources() override {
-        clock_.detach();
-        ready_ = pending_ = failed_ = false;
-        if (!session_) return;
-        glass_.clearResources();
-        discardTarget();
-        renderer_.release();
-        if (session_.use_count() == 1) {
-            session_.reset();
-            waitForQueue();
-        } else {
-            // Le viste delle altre schede continuano a usare la sessione.
-            flushRetiredResources();
-            session_.reset();
-        }
-        output_.reset();
-    }
-
-private:
-    bool renderScene(QRhiCommandBuffer *commands, const QSize &pixels, int samples, RenderMeasurement &frame) {
-        const auto external = withImmediateContext(commands);
         const bool preview = materialPreview_.has_value();
-        const auto scene = preview ? RhiViewportFrame{} : build_();
+        const auto scene = preview ? ViewportFrame{} : build_();
+        // Una sola lettura pendente: le annotazioni seguono lo stesso slot
+        // dell'immagine, anche in caso di cattura o ridimensionamento.
+        if (!preview) {
+            pendingSketch_.reset();
+            QPicture picture;
+            const bool direct = recordSketch && recordSketch(scene, picture, interactive);
+            if (!picture.isNull()) pendingSketch_ = SketchFrame{std::move(picture), size(), direct};
+            if (direct) {
+                presentedSketch_ = std::exchange(pendingSketch_, std::nullopt);
+                awaitingPaint_ = true;
+                QWidget::update();
+                frame.complete();
+                return std::nullopt;
+            }
+        }
         const auto resourceError = [&](QString reason) {
             if (preview) return;
             if (scene.renderCadScene && leaveRenderMode()) {
                 renderer_.releaseRenderMode();
                 reason += QStringLiteral(". Ritorno alla vista CAD.");
             }
-            reportSceneResourceError(QStringLiteral("bgfx/%1: %2").arg(ViewportRhiWidget::apiName(api()), reason), report_);
+            reportSceneResourceError(QStringLiteral("bgfx: %1").arg(reason), report_);
         };
         if (!ensureOutput(pixels) || !samples || !glass_.beginScene(pixels, size(), samples, target_.idx, !preview)) {
-            resourceError(QStringLiteral("framebuffer condiviso non disponibile"));
+            resourceError(QStringLiteral("framebuffer del viewport non disponibile"));
             submitBgfxFrame(frame);
-            return false;
+            return std::nullopt;
         }
         const bool drawn = preview ? renderer_.drawMaterialPreview(pixels, *materialPreview_)
                                    : renderer_.draw(scene, pixels, size(), frame, pathPreview_);
-        const bool drew = drawn && glass_.compose();
-        if (preview) materialPreviewDrawn_ = drew;
-        submitBgfxFrame(frame);
-        if (!preview) {
-            if (drew) {
-                sceneResourceError_ = false;
+        if (!drawn || !glass_.compose()) {
+            submitBgfxFrame(frame);
+            // Durante la stabilizzazione della camera il raster può
+            // aspettare che bgfx ritiri risorse del frame precedente.
+            if (!preview && pathPreview_.refreshMs >= 0)
                 schedulePathPreview(*this);
-            } else {
+            else
                 resourceError(QStringLiteral("risorse della scena insufficienti"));
-            }
+            return std::nullopt;
         }
-        return drew;
+
+        // Una lettura pendente per vista. La memoria resta di proprietà del
+        // viewport finché bgfx segnala il frame di completamento.
+        readImage_ = spare_.size() == pixels && spare_.isDetached()
+            ? std::exchange(spare_, {}) : QImage(pixels, QImage::Format_RGBX8888);
+        if (readImage_.isNull()) {
+            resourceError(QStringLiteral("memoria del fotogramma non disponibile"));
+            submitBgfxFrame(frame);
+            return std::nullopt;
+        }
+        auto source = textureRegion(bgfx::getTexture(target_), pixels);
+        auto destination = textureRegion(staging_, pixels);
+        bgfx::setViewName(imageReadView, "Viewport presentation readback");
+        bgfx::blit(imageReadView, destination, source);
+        readFrame_ = bgfx::read(destination, readImage_.bits());
+        const auto submitted = submitBgfxFrame(frame);
+        sceneSamples_ = samples;
+        if (preview) {
+            materialPreviewDrawn_ = true;
+        } else {
+            sceneResourceError_ = false;
+            schedulePathPreview(*this);
+        }
+        frame.complete();
+        return submitted;
     }
 
-    bool configureDevice(bgfx::Init &init, QString &name) {
-#ifdef FORGECAD_HAS_BGFX_D3D11
-        if (api() == Api::Direct3D11) {
-            const auto *handles = static_cast<const QRhiD3D11NativeHandles *>(rhi()->nativeHandles());
-            if (!handles || !handles->dev || !handles->context) return false;
-            ID3D11DeviceContext *immediate = nullptr;
-            static_cast<ID3D11Device *>(handles->dev)->GetImmediateContext(&immediate);
-            if (!immediate) return false;
-            const bool sharedContext = immediate == handles->context;
-            immediate->Release();
-            if (!sharedContext) return false;
-            init.type = bgfx::RendererType::Direct3D11;
-            init.platformData.context = handles->dev;
-            name = QString::fromUtf8(rhi()->driverInfo().deviceName);
-            return true;
-        }
-#endif
-#ifdef FORGECAD_HAS_BGFX_VULKAN
-        if (api() == Api::Vulkan) {
-            const auto *handles = static_cast<const QRhiVulkanNativeHandles *>(rhi()->nativeHandles());
-            if (!handles || !handles->inst || !handles->dev || !handles->physDev || !handles->gfxQueue) return false;
-            auto *functions = handles->inst->functions();
-            VkPhysicalDeviceProperties adapter{};
-            functions->vkGetPhysicalDeviceProperties(handles->physDev, &adapter);
-            if (requireNvidia_ && adapter.vendorID != 0x10de) return false;
-            if (handles->inst->apiVersion() < QVersionNumber(1, 1) || adapter.apiVersion < VK_API_VERSION_1_1
-                || !acceptsQtQueue(*handles, adapter)) return false;
-            init.type = bgfx::RendererType::Vulkan;
-            init.vendorId = std::uint16_t(adapter.vendorID);
-            init.deviceId = std::uint16_t(adapter.deviceID);
-            init.platformData.context = handles->dev;
-            vulkanFunctions_ = handles->inst->deviceFunctions(handles->dev);
-            vulkanQueue_ = handles->gfxQueue;
-            vulkanPhysicalDevice_ = handles->physDev;
-            vulkanGetMemoryProperties_ = vulkanMemoryBudgetQuery(*handles);
-            name = QString::fromUtf8(adapter.deviceName);
-            return true;
-        }
-#endif
-#ifdef FORGECAD_HAS_BGFX_METAL
-        if (!setupBgfxMetalDevice(*rhi(), init, name)) return false;
-        metalQueue_ = init.platformData.queue;
-        metalDevice_ = init.platformData.context;
-        return true;
+    static bgfx::TextureRegion textureRegion(bgfx::TextureHandle texture, QSize pixels) {
+        bgfx::TextureRegion region(texture);
+        region.width = std::uint16_t(pixels.width());
+        region.height = std::uint16_t(pixels.height());
+        return region;
+    }
+
+    QImage takeImage(std::uint32_t frame) {
+        if (!readFrame_ || std::int32_t(frame - *readFrame_) < 0) return {};
+        readFrame_.reset();
+        auto image = std::exchange(readImage_, {});
+        if (bgfx::getCaps()->originBottomLeft) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+            image.flip(Qt::Vertical);
 #else
-        return false;
+            image.mirror(false, true);
 #endif
-    }
-
-#ifdef FORGECAD_HAS_BGFX_VULKAN
-    static PFN_vkGetPhysicalDeviceMemoryProperties2 vulkanMemoryBudgetQuery(const QRhiVulkanNativeHandles &handles) {
-        auto *functions = handles.inst->functions();
-        std::uint32_t count = 0;
-        if (functions->vkEnumerateDeviceExtensionProperties(handles.physDev, nullptr, &count, nullptr) != VK_SUCCESS)
-            return nullptr;
-        std::vector<VkExtensionProperties> extensions(count);
-        if (functions->vkEnumerateDeviceExtensionProperties(handles.physDev, nullptr, &count, extensions.data()) != VK_SUCCESS)
-            return nullptr;
-        const auto supported = std::any_of(extensions.cbegin(), extensions.cend(), [](const auto &extension) {
-            return std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
-        });
-        return supported ? reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
-            handles.inst->getInstanceProcAddr("vkGetPhysicalDeviceMemoryProperties2")) : nullptr;
-    }
-
-    static bool acceptsQtQueue(const QRhiVulkanNativeHandles &handles, const VkPhysicalDeviceProperties &adapter) {
-        auto *functions = handles.inst->functions();
-        std::uint32_t count = 0;
-        if (functions->vkEnumeratePhysicalDevices(handles.inst->vkInstance(), &count, nullptr) != VK_SUCCESS) return false;
-        std::vector<VkPhysicalDevice> devices(count);
-        if (functions->vkEnumeratePhysicalDevices(handles.inst->vkInstance(), &count, devices.data()) != VK_SUCCESS) return false;
-        int matchingAdapters = 0;
-        for (auto device : devices) {
-            VkPhysicalDeviceProperties candidate{};
-            functions->vkGetPhysicalDeviceProperties(device, &candidate);
-            if (candidate.vendorID == adapter.vendorID && candidate.deviceID == adapter.deviceID) ++matchingAdapters;
         }
-        if (matchingAdapters != 1 || handles.gfxQueueIdx != 0) return false;
-        functions->vkGetPhysicalDeviceQueueFamilyProperties(handles.physDev, &count, nullptr);
-        std::vector<VkQueueFamilyProperties> families(count);
-        functions->vkGetPhysicalDeviceQueueFamilyProperties(handles.physDev, &count, families.data());
-        // Lo SDK bgfx seleziona la prima famiglia con graphics+compute e la coda 0.
-        constexpr VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-        const auto family = std::find_if(families.cbegin(), families.cend(), [](const auto &queue) {
-            return queue.queueCount && (queue.queueFlags & required) == required;
-        });
-        return family != families.cend() && std::distance(families.cbegin(), family) == handles.gfxQueueFamilyIdx;
+        image.setDevicePixelRatio(devicePixelRatioF());
+        return image;
     }
 
-    void copyVulkanToQt(QRhiCommandBuffer *commands, QRhiTexture &destination) {
-        const auto nativeDestination = destination.nativeTexture();
-        const auto source = VkImage(output_->nativeTexture().object);
-        const auto target = VkImage(nativeDestination.object);
-        const auto previous = VkImageLayout(nativeDestination.layout);
-        commands->beginExternal();
-        const auto *handles = static_cast<const QRhiVulkanCommandBufferNativeHandles *>(commands->nativeHandles());
-        const auto command = handles->commandBuffer;
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        VkImageMemoryBarrier barriers[2]{};
-        for (auto &barrier : barriers) {
-            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.subresourceRange = range;
-        }
-        // bgfx consegna le immagini importate in GENERAL dopo il submit.
-        barriers[0].image = source;
-        barriers[0].oldLayout = barriers[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        barriers[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barriers[1].image = target;
-        barriers[1].oldLayout = previous;
-        barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barriers[1].srcAccessMask = (previous == VK_IMAGE_LAYOUT_UNDEFINED || previous == VK_IMAGE_LAYOUT_PREINITIALIZED)
-            ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-        barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vulkanFunctions_->vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
-        const VkImageSubresourceLayers layer{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        const auto pixels = destination.pixelSize();
-        const VkImageCopy copy{layer, {}, layer, {}, {std::uint32_t(pixels.width()), std::uint32_t(pixels.height()), 1}};
-        vulkanFunctions_->vkCmdCopyImage(command, source, VK_IMAGE_LAYOUT_GENERAL, target,
-                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-        // La prossima scrittura bgfx segue la lettura Qt sulla stessa coda.
-        barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barriers[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-        vulkanFunctions_->vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
-        commands->endExternal();
-        destination.setNativeLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    QImage finishReadback() {
+        QImage finished;
+        while (readFrame_) finished = takeImage(bgfx::frame(BGFX_FRAME_FLUSH));
+        return finished;
     }
 
-#endif
-
-    void waitForQueue() {
-#ifdef FORGECAD_HAS_BGFX_VULKAN
-        if (api() == Api::Vulkan) {
-            vulkanFunctions_->vkQueueWaitIdle(vulkanQueue_);
-            return;
-        }
-#endif
-#ifdef FORGECAD_HAS_BGFX_METAL
-        drainBgfxMetalQueue(metalQueue_);
-#endif
-    }
-
-    void discardTarget() {
-        if (!bgfx::isValid(target_)) return;
-        bgfx::destroy(target_);
-        target_ = BGFX_INVALID_HANDLE;
-    }
-
-    void flushRetiredResources() {
-        // La texture è di Qt. Smaltisce gli accessi e le viste di bgfx
-        // prima di liberare o sostituire quella texture.
-        for (int i = 0; i <= frameLatency; ++i) bgfx::frame(BGFX_FRAME_FLUSH);
-        waitForQueue();
+    void publish(QImage image) {
+        if (image.isNull()) return;
+        presentedSketch_ = std::exchange(pendingSketch_, std::nullopt);
+        spare_ = std::move(displayed_);
+        displayed_ = std::move(image);
+        awaitingPaint_ = true;
+        QWidget::update();
     }
 
     bool ensureOutput(const QSize &pixels) {
-        if (output_ && output_->pixelSize() == pixels) return true;
-        if (pixels.isEmpty() || pixels.width() > 65535 || pixels.height() > 65535) return false;
-        if (output_) {
-            glass_.detachOutput();
-            discardTarget();
-            flushRetiredResources();
-            output_.reset();
-        }
-        std::unique_ptr<QRhiTexture> output(rhi()->newTexture(QRhiTexture::RGBA8, pixels, 1,
-            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
-        if (!output->create()) return false;
-        const auto color = bgfx::createTexture2D(std::uint16_t(pixels.width()), std::uint16_t(pixels.height()),
-            false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT, nullptr, output->nativeTexture().object);
+        if (pixels == outputSize_) return true;
+        const int limit = bgfx::getCaps()->limits.maxTextureSize;
+        if (pixels.isEmpty() || pixels.width() > limit || pixels.height() > limit) return false;
+        releaseOutput();
+        const auto width = std::uint16_t(pixels.width()), height = std::uint16_t(pixels.height());
+        const auto color = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT);
         if (!bgfx::isValid(color)) return false;
         target_ = bgfx::createFrameBuffer(1, &color, true);
         if (!bgfx::isValid(target_)) {
             bgfx::destroy(color);
-            flushRetiredResources();
             return false;
         }
-        output_ = std::move(output);
+        staging_ = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8,
+                                        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+        if (!bgfx::isValid(staging_)) {
+            releaseOutput();
+            return false;
+        }
+        outputSize_ = pixels;
         return true;
     }
 
-    void copyToQt(QRhiCommandBuffer *commands, QRhiTexture &destination) {
-#ifdef FORGECAD_HAS_BGFX_VULKAN
-        if (api() == Api::Vulkan) {
-            copyVulkanToQt(commands, destination);
-            return;
-        }
-#endif
-        // Metal usa la stessa command queue. D3D11 registra la copia sullo
-        // stesso immediate context dopo il submit di bgfx.
-        auto *copy = rhi()->nextResourceUpdateBatch();
-        copy->copyTexture(&destination, output_.get());
-        commands->resourceUpdate(copy);
+    void releaseOutput() {
+        glass_.detachOutput();
+        if (bgfx::isValid(target_)) bgfx::destroy(target_);
+        if (bgfx::isValid(staging_)) bgfx::destroy(staging_);
+        target_ = BGFX_INVALID_HANDLE;
+        staging_ = BGFX_INVALID_HANDLE;
+        outputSize_ = {};
     }
 
     void fail(const QString &reason) {
-        if (failed_) return;
         failed_ = true;
-        ready_ = pending_ = false;
-        const auto message = QStringLiteral("bgfx/%1: %2").arg(ViewportRhiWidget::apiName(api()), reason);
+        const auto message = QStringLiteral("bgfx: %1").arg(reason);
         qWarning("%s", qPrintable(message));
         report_(message);
     }
 
-    ViewportRhiWidget::PrepareFrame prepare_;
-    ViewportRhiWidget::BuildFrame build_;
-    PathTraceRequest *pathTraceRequest_ = nullptr;
-    ViewportRhiWidget::ReportDevice report_;
+    const bgfx::RendererType::Enum type_;
+    PrepareFrame prepare_;
+    BuildFrame build_;
+    ReportDevice report_;
+    Submitted submitted_;
     RenderMetrics &metrics_;
-    BgfxFrameClock clock_;
+    const bool requireNvidia_;
+    QTimer refresh_;
+    std::shared_ptr<BgfxDeviceSession> session_;
     BgfxSceneRenderer renderer_;
     BgfxGlassCompositor glass_;
-    std::shared_ptr<BgfxRhiSession> session_;
-    std::unique_ptr<QRhiTexture> output_;
     bgfx::FrameBufferHandle target_ = BGFX_INVALID_HANDLE;
-#ifdef FORGECAD_HAS_BGFX_VULKAN
-    QVulkanDeviceFunctions *vulkanFunctions_ = nullptr;
-    VkQueue vulkanQueue_ = VK_NULL_HANDLE;
-    VkPhysicalDevice vulkanPhysicalDevice_ = VK_NULL_HANDLE;
-    PFN_vkGetPhysicalDeviceMemoryProperties2 vulkanGetMemoryProperties_ = nullptr;
-#endif
-#ifdef FORGECAD_HAS_BGFX_METAL
-    void *metalQueue_ = nullptr;
-    void *metalDevice_ = nullptr;
-#endif
-    [[maybe_unused]] const bool requireNvidia_;
+    bgfx::TextureHandle staging_ = BGFX_INVALID_HANDLE;
+    QSize outputSize_;
+    QImage readImage_, displayed_, spare_;
+    std::optional<SketchFrame> pendingSketch_;
+    std::optional<std::uint32_t> readFrame_;
     int requestedSamples_ = 1, sceneSamples_ = 1, maxSamples_ = 8;
-    bool painting_ = false, ready_ = false, pending_ = false, failed_ = false;
+    bool rendering_ = false, dirty_ = true, failed_ = false, awaitingPaint_ = false;
 };
 
 }
 #endif
 
-QWidget *BgfxViewport::create(const QByteArray &request, [[maybe_unused]] QWidget *compositionHost,
-                             ViewportRhiWidget::PrepareFrame prepare, ViewportRhiWidget::BuildFrame build,
-                             ViewportRhiWidget::ReportDevice report, Submitted submitted,
+QWidget *BgfxViewport::create(const QByteArray &request,
+                             BgfxViewport::PrepareFrame prepare, BgfxViewport::BuildFrame build,
+                             BgfxViewport::ReportDevice report, Submitted submitted,
                              RenderMetrics &metrics, QWidget *parent, [[maybe_unused]] bool requireNvidia) {
 #ifdef FORGECAD_HAS_BGFX_EGL
     const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
@@ -1469,26 +1465,22 @@ QWidget *BgfxViewport::create(const QByteArray &request, [[maybe_unused]] QWidge
                                        std::move(submitted), metrics, parent);
 #endif
 #if defined(FORGECAD_HAS_BGFX_VULKAN) || defined(FORGECAD_HAS_BGFX_METAL) || defined(FORGECAD_HAS_BGFX_D3D11)
-    // Il dialogo Apri è una finestra Qt distinta e possiede un altro device.
-    // La sua anteprima usa il renderer QRhi nativo della stessa API.
-    if (qobject_cast<QDialog *>(compositionHost) || (rhiViewportCount && bgfxCompositionHost != compositionHost))
-        return nullptr;
-    auto api = QRhiWidget::Api::OpenGL;
+    auto type = bgfx::RendererType::Count;
 #ifdef FORGECAD_HAS_BGFX_VULKAN
     if (request == "bgfx-vulkan" && (wayland || QGuiApplication::platformName() == QStringLiteral("xcb")))
-        api = QRhiWidget::Api::Vulkan;
+        type = bgfx::RendererType::Vulkan;
 #endif
 #ifdef FORGECAD_HAS_BGFX_METAL
     if (request == "bgfx-metal" && QGuiApplication::platformName() == QStringLiteral("cocoa"))
-        api = QRhiWidget::Api::Metal;
+        type = bgfx::RendererType::Metal;
 #endif
 #ifdef FORGECAD_HAS_BGFX_D3D11
     if (request == "bgfx-d3d11" && QGuiApplication::platformName() == QStringLiteral("windows"))
-        api = QRhiWidget::Api::Direct3D11;
+        type = bgfx::RendererType::Direct3D11;
 #endif
-    if (api != QRhiWidget::Api::OpenGL)
-        return new BgfxRhiViewportSurface(api, compositionHost, std::move(prepare), std::move(build), std::move(report),
-                                          std::move(submitted), metrics, parent, requireNvidia);
+    if (type != bgfx::RendererType::Count)
+        return new BgfxImageViewport(type, std::move(prepare), std::move(build),
+                                     std::move(report), std::move(submitted), metrics, parent, requireNvidia);
 #endif
     return nullptr;
 }

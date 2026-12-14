@@ -10,8 +10,8 @@ SAMPLER2D(s_denoisePhoto, 5);
 uniform vec4 u_denoise[3];
 
 // Valori esatti anche in RGBA16F. I pixel antialias dei contorni saltano la sfocatura.
-const float rawBorder = -1.0;
-const float correctedBorder = -2.0;
+CONST(float rawBorder) = -1.0;
+CONST(float correctedBorder) = -2.0;
 
 vec2 pixelUv(ivec2 pixel)
 {

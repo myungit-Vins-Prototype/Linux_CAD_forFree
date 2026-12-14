@@ -265,7 +265,7 @@ void CadViewport::drawBuildDiagnostic(QPainter &painter) const {
     const QRect bounds = rect().adjusted(12, 12, -12, -12);
     QRegion available(bounds);
     for (QWidget *widget : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
-        if (widget != annotationSurface_ && widget != rhiSurface_ && widget != directSurface_ && widget != glPaintDevice()
+        if (widget != annotationSurface_ && widget != bgfxSurface_ && widget != glPaintDevice()
             && widget->isVisible() && !widget->isWindow())
             available -= widget->geometry().adjusted(-8, -8, 8, 8);
     }
@@ -512,59 +512,26 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
 
 void CadViewport::drawSectionHandle(QPainter &painter) const {
     if (!sectionHandlesAvailable()) return;
-    const auto activeHandle = sectionDrag_ != SectionHandle::None ? sectionDrag_ : sectionHover_;
-    bool disc = false;
-    const QPolygonF shape = sectionHandleShape(&disc);
-    const bool active = activeHandle == SectionHandle::Translate;
+    AxisGizmo g;
+    g.pivot=sectionCenter();
+    if (layoutAxisGizmo(g)) g.draw(painter,int(sectionDrag_));
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    if (sectionRotated_) {
-        const auto drawArc = [&](SectionHandle handle, QColor color) {
-            const auto arc = sectionRotationArc(handle);
-            const bool highlighted = activeHandle == handle;
-            painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(QColor(20, 29, 37, 215), highlighted ? 6.5 : 4.5,
-                                Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.drawPolyline(arc);
-            painter.setPen(QPen(color, highlighted ? 3.8 : 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.drawPolyline(arc);
-        };
-        drawArc(SectionHandle::RotateU, QColor("#ff8a82"));
-        drawArc(SectionHandle::RotateV, QColor("#82e8bd"));
-
-        if (!section_.inclination.isEmpty()) {
-            const QString text = QStringLiteral("Inclinazione %1").arg(section_.inclination);
-            painter.setFont(uiFont(11, QFont::DemiBold));
-            const QFontMetrics metrics(painter.font());
-            const QSize size(metrics.horizontalAdvance(text) + 16, metrics.height() + 8);
-            const auto pivot = sectionRotationDragging() ? sectionRotationPivot_ : sectionCenter();
-            const QPoint center = projectWorldPoint(pivot).toPoint();
-            int y = center.y() + 78;
-            if (y + size.height() + 4 > height()) y = center.y() - 78 - size.height();
-            const QRect badge(QPoint(qBound(4, center.x() - size.width() / 2, qMax(4, width() - size.width() - 4)),
-                                     qBound(4, y, qMax(4, height() - size.height() - 4))), size);
-            painter.setBrush(palette().brush(QPalette::ToolTipBase));
-            painter.setPen(palette().color(QPalette::Mid));
-            painter.drawRoundedRect(badge, 5, 5);
-            painter.setPen(palette().color(QPalette::ToolTipText));
-            painter.drawText(badge, Qt::AlignCenter, text);
-        }
-    }
-    if (!sectionDragged_) {
-        painter.restore();
-        return;
-    }
-    QColor halo = kSelectionColor;
-    halo.setAlpha(active ? 120 : 80);
-    painter.setPen(QPen(halo, active ? 8.0 : 6.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawPolygon(shape);
-    painter.setPen(QPen(kSelectionColor, active ? 2.4 : 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(active ? QColor(255, 175, 95) : QColor(245, 140, 60));
-    painter.drawPolygon(shape);
-    if (disc) {
-        painter.setBrush(kSelectionColor);
-        painter.drawEllipse(shape.boundingRect().center(), 2.5, 2.5);
+    if (sectionRotated_ && !section_.inclination.isEmpty()) {
+        const QString text=QStringLiteral("Inclinazione %1").arg(section_.inclination);
+        painter.setFont(uiFont(11,QFont::DemiBold));
+        const QFontMetrics metrics(painter.font());
+        const QSize size(metrics.horizontalAdvance(text)+16,metrics.height()+8);
+        const QPoint center=g.center.toPoint();
+        int y=center.y()+108;
+        if (y+size.height()+4>height()) y=center.y()-108-size.height();
+        const QRect badge(QPoint(qBound(4,center.x()-size.width()/2,qMax(4,width()-size.width()-4)),
+                                 qBound(4,y,qMax(4,height()-size.height()-4))),size);
+        painter.setBrush(palette().brush(QPalette::ToolTipBase));
+        painter.setPen(palette().color(QPalette::Mid));
+        painter.drawRoundedRect(badge,5,5);
+        painter.setPen(palette().color(QPalette::ToolTipText));
+        painter.drawText(badge,Qt::AlignCenter,text);
     }
     if (sectionSnap_) {
         const auto target = projectWorldPoint(*sectionSnap_);
@@ -618,10 +585,10 @@ bool CadViewport::prepareDisplayFrame(bool deferMeshes) {
     })) {
         // La tassellazione può servire eventi Qt mentre aspetta il worker.
         // Fallo dopo il paint corrente, prima di registrare il prossimo frame.
-        if (!rhiDisplayPreparationQueued_) {
-            rhiDisplayPreparationQueued_ = true;
+        if (!displayPreparationQueued_) {
+            displayPreparationQueued_ = true;
             QTimer::singleShot(0, this, [this] {
-                rhiDisplayPreparationQueued_ = false;
+                displayPreparationQueued_ = false;
                 if (!isVisible() || responsiveWork_) return;
                 prepareDisplayFrame();
                 update();
@@ -639,7 +606,7 @@ bool CadViewport::prepareDisplayFrame(bool deferMeshes) {
 }
 
 void CadViewport::paintGL() {
-    // Prepara le mesh mancanti fuori dal paint, come per QRhi. La
+    // Prepara le mesh mancanti fuori dal paint, come per bgfx. La
     // tessellazione responsiva serve eventi Qt e puo' rientrare nel paint.
     if (responsiveWork_ || !prepareDisplayFrame(true)) return;
     makeCurrent();
@@ -795,6 +762,7 @@ void CadViewport::drawViewportAnnotations(QPainter &painter) {
         painter.restore();
         painter.save();
         drawSelectionHighlight(painter);
+        drawAssemblyGizmo(painter);
         painter.restore();
         painter.save();
         drawPlaneResizeHandles(painter);
@@ -1714,7 +1682,6 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
                 for (const QVector3D &p : extrusions_.at(ref.index).display.edges.at(e)) projected.append(projectWorldPoint(p));
                 strokeHighlight(painter, projected, false, color);
             }
-        dot(point);
         break;
     }
     case 6:
@@ -1992,7 +1959,38 @@ void CadViewport::drawExtrusionOutline(const ExtrusionObject &extrusion, const Q
     displayCache_.outline(extrusion.display, ForgeCad::isCurveBody(extrusion), color, width);
 }
 
+// Il punto del clic serve alla risoluzione topologica, non è un vertice.
+// Un unico colore per faccia anche quando compare in più campi del pannello.
+std::map<int, QColor> CadViewport::referenceFaceColors(int index) const {
+    std::map<int, QColor> colors;
+    const auto &body = extrusions_.at(index);
+    const auto collect = [&](const QVector<GeometryRef> &refs, const QColor &color) {
+        for (const auto &ref : refs) {
+            if (ref.kind != 5 || ref.index != index || !body.forgeBody) continue;
+            const auto face = ForgeCad::resolveFaceReference(*body.forgeBody, ref.point,
+                                                             std::numeric_limits<double>::max());
+            if (face.valid()) colors[face.index] = color;
+        }
+    };
+    collect(refMarks_, kSelectionColor);
+    collect(referenceListMarks_, kHoverColor);
+    if (refPicking_ && refHoverValid_ && refHoverFaceBody_ == index && refHoverFace_.face >= 0)
+        colors[refHoverFace_.face] = kHoverColor;
+    if (edgePicking_ && edgePickHelix_ && hoverEdgeBody_ == index && hoverEdgeFace_ >= 0)
+        colors[hoverEdgeFace_] = kHoverColor;
+    return colors;
+}
+
 void CadViewport::drawFeatureHighlightFaces(int index) {
+    const auto references = referenceFaceColors(index);
+    if (!references.empty()) {
+        for (const auto &[id, color] : references) {
+            const auto face = ForgeCad::analysisFaceDisplay(extrusions_.at(index).display, id);
+            sceneRenderer_.drawHighlightFaces(displayCache_, face, false, color);
+        }
+        return;
+    }
+    if (sketchMode_ && sketchBodyOpacity_ < 0.999) return;
     if (index == bodyHighlight_)
         sceneRenderer_.drawHighlightFaces(displayCache_, extrusions_.at(index).display, true, featureHighlightColor_);
     for (const FeatureHighlight &highlight : featureHighlights_)
@@ -2135,6 +2133,10 @@ QVector<int> CadViewport::drawExtrusions() {
             sceneRenderer_.drawBodyFaces(displayCache_, overlayRenderer_, extrusion.display, style,
                                          shapeAnalysisFaceDisplay_, shapeAnalysis_.triangles,
                                          [this, index] { drawFeatureHighlightFaces(index); });
+            // Il prepass trasparente dello schizzo ripristina la profondità
+            // prima di disegnare la faccia limite dell'estrusione.
+            if (style.seeThrough && sketchViewUnlocked_ && !style.analyzing)
+                drawFeatureHighlightFaces(index);
         }
         if (section_.enabled && extrusion.solid && displayMode_ != 0 && !extrusion.display.vertices.isEmpty()) sectionSolids.append(index);
         ForgeCad::Gui::SceneRenderer::BodyEdgeStyle edgeStyle;

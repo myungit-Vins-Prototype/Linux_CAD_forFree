@@ -1,3 +1,4 @@
+#include "cad_assembly_instance.h"
 #include "cad_element_names.h"
 
 #include <QThreadPool>
@@ -33,6 +34,11 @@ using Labeler = std::function<FaceLabels(const Body &, const BodyHistory &)>;
 
 struct Entry {
     std::weak_ptr<const Body> body;
+    struct Placement {
+        std::weak_ptr<const Body> parent;
+        Transform3 pose;
+    };
+    std::shared_ptr<const Placement> placement;
     bool registered = false;
     quint64 featureId = 0; // zero: registrazione provvisoria di un'anteprima
     std::shared_ptr<const BodyHistory> declared;
@@ -388,6 +394,24 @@ void registerDeclaredHistory(const ForgeBody &result, const std::vector<ForgeBod
     registry.emplace(result.get(), std::move(entry));
 }
 
+void registerInstancePose(const ForgeBody &result,const ForgeBody &parent,const Transform3 &pose) {
+    std::lock_guard<std::mutex> lock(registryMutex);
+    auto it=registry.find(result.get());
+    if (it!=registry.end() && it->second->body.lock()==result && !it->second->placement)
+        it->second->placement=std::make_shared<const Entry::Placement>(Entry::Placement{parent,pose});
+}
+
+bool instancePose(const ForgeBody &result,const ForgeBody &parent,Transform3 &pose) {
+    if (!result || !parent) return false;
+    std::lock_guard<std::mutex> lock(registryMutex);
+    auto it=registry.find(result.get());
+    if (it==registry.end() || it->second->body.lock()!=result) return false;
+    const auto &placement=it->second->placement;
+    if (!placement || placement->parent.lock()!=parent) return false;
+    pose=placement->pose;
+    return true;
+}
+
 void registerImportedHistory(const ForgeBody &body) {
     if(!body)return;
     auto history=makeHistory({},*body);FaceAliases labels(std::size_t(history.resultSize(EntityKind::Face)));
@@ -478,6 +502,7 @@ void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVec
         // nessuna feature della storia ha ancora consumato quei nomi.
         if (found->second->registered && (found->second->featureId || !body.featureId)) return;
         DeclaredAliases labels;
+        entry->placement = found->second->placement;
         entry->declared = rebaseDeclaredHistory(*found->second, *body.forgeBody, entry->operands, &labels);
         if (!labels.empty()) entry->declaredLabels = std::make_shared<const DeclaredAliases>(std::move(labels));
         found->second = std::move(entry);

@@ -23,7 +23,7 @@ class StoryboardSelection final : public QObject {
     QAbstractItemView::EditTriggers editTriggers_;
 
     bool guarded() const {
-        return viewport_ && tree_ && !tree_->property("storyboardSourcePicking").toBool()
+        return viewport_ && tree_ && tree_->isEnabled() && !tree_->property("storyboardSourcePicking").toBool()
             && (viewport_->interactionLocked() || !viewport_->storyboardPickContext().isEmpty());
     }
     void removeGenerated() {

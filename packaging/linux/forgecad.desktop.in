@@ -7,6 +7,6 @@ Exec=@FORGECAD_EXEC@ %f
 Icon=forgecad
 Terminal=false
 Categories=Graphics;Engineering;3DGraphics;
-MimeType=application/x-forgecad-part;
+MimeType=application/x-forgecad-part;application/x-forgecad-assembly;application/x-forgecad-drawing;
 StartupWMClass=forgecad
 Keywords=CAD;3D;parametric;STEP;IGES;

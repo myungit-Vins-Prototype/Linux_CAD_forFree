@@ -1,4 +1,7 @@
+#include "cad_assembly_instance.h"
+#include "fk_instance.h"
 #include "cad_pattern.h"
+#include "cad_assembly.h"
 #include "cad_fill_pattern.h"
 #include "cad_forge.h"
 #include "cad_feature_dependencies.h"
@@ -309,13 +312,30 @@ ForgeBody forgePatternFeature(const ForgeBody &target, const ForgeBody &tool, ::
     }
 }
 
-ForgeBody forgeMoveBody(const ForgeBody &base, const TransformParameters &move, int owner, const QVector<SketchObject> &sketches,
+ForgeBody forgeMoveBody(const ForgeBody &base, const TransformParameters &move, int mobile, int owner, const QVector<SketchObject> &sketches,
                         const QVector<ExtrusionObject> &bodies, QString *error) {
     if (!base) {
         setError(error, QStringLiteral("Il corpo da spostare non ha geometria."));
         return nullptr;
     }
+    if (!move.copy && mobile>=0 && mobile<bodies.size() && !bodies.at(mobile).suppressed &&
+        bodies.at(mobile).move.mate.kind==MateKind::Fixed) {
+        setError(error,QStringLiteral("Sblocca il componente prima di spostarlo."));
+        return nullptr;
+    }
     try {
+        if (move.mate.kind != MateKind::None) {
+            Transform3 pose;
+            if (!assemblyPlacement(move.mate, mobile, owner, sketches, bodies, pose, error)) return nullptr;
+            if (mobile>=0 && mobile<bodies.size() && instanceSource(bodies.at(mobile),mobile,bodies)>=0) {
+                BodyHistory history;
+                auto result=std::make_shared<const Body>(placeInstance(*base,pose,&history));
+                registerDeclaredHistory(result,{base},std::move(history));
+                registerInstancePose(result,base,pose);
+                return result;
+            }
+            return moved(base, pose);
+        }
         Transform3 m = Transform3::translation(Vec3(move.translation[0], move.translation[1], move.translation[2]));
         if (std::fabs(move.angle) > 1e-12) {
             ResolvedRef axis;

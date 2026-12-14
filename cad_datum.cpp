@@ -195,7 +195,9 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
         return true;
     }
     if (kind == 4) {
-        const EdgeId best = resolveEdgeReference(body, reference, std::numeric_limits<double>::max());
+        TopologyReferenceResolution resolution;
+        const EdgeId best = resolveEdgeReference(body, reference, std::numeric_limits<double>::max(), ReferenceState::Same, &resolution);
+        if (!topologyNameResolved(reference, topology, resolution, error)) return false;
         if (!best.valid()) return setError(error, QStringLiteral("il corpo non ha spigoli")), false;
         const Edge &edge = body.edge(best);
         const CurvePtr<3> curve = edge.curve;
@@ -215,6 +217,7 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
     // Un appoggio nominato non puo' cambiare piano per un indice riusato
     // o per il ripiego geometrico. I documenti legacy senza nome conservano
     // la risoluzione storica fino a una scelta esplicita dell'appoggio.
+    if (!topologyNameResolved(reference, topology, resolution, error)) return false;
     if (sketchSupport && !reference.name.isEmpty() && resolution.method != TopologyResolutionMethod::Name) {
         setError(error, QStringLiteral("La faccia di appoggio nominata \"%1\" non e' piu' risolvibile in modo univoco. Scegli nuovamente il piano.")
                         .arg(reference.name));

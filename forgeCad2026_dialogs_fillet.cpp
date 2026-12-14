@@ -590,9 +590,19 @@ BlendDialogResult filletDialog(
     status->setToolTip(QString());
     for (auto *list : edgeLists)
       list->setEdges(body, edges);
-    for (int k = 0; k < 2; ++k)
+    QVector<GeometryRef> marks;
+    for (int k = 0; k < 2; ++k) {
       faceLists[k]->setEdges(body, haveFace[k] ? QVector<EdgePoint>{faces[k]}
                                                : QVector<EdgePoint>());
+      if (tabs->currentIndex() == 3 && haveFace[k]) {
+        GeometryRef ref;
+        ref.kind = 5;
+        ref.index = body;
+        ref.point = faces[k];
+        marks.append(ref);
+      }
+    }
+    viewport->setReferenceMarks(marks);
     for (int k = 0; k < 2; ++k)
       if (haveFace[k] && faceLists[k]->count())
         faceLists[k]->item(0)->setText(
@@ -1016,6 +1026,7 @@ BlendDialogResult filletDialog(
   viewport->setPreviewCallback({});
   viewport->setReferencePickCallback(nullptr);
   viewport->cancelReferencePick();
+  viewport->setReferenceMarks({});
   viewport->setEdgePickChangedCallback({});
   viewport->setEdgePickPanelKeyCallbacks({}, {});
   viewport->endEdgePick(true);

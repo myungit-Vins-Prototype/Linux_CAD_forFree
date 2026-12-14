@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#dfe7ee"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b9e6ff"/>
+      <stop offset="1" stop-color="#5fb6f2"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a93dc"/>
+      <stop offset="1" stop-color="#2468ad"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f62a3"/>
+      <stop offset="1" stop-color="#143f6e"/>
+    </linearGradient>
+    <linearGradient id="chamfer" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffc163"/>
+      <stop offset="1" stop-color="#f06d14"/>
+    </linearGradient>
+  </defs>
+  <path d="M52 16 H164 L212 64 V236 Q212 244 204 244 H60 Q52 244 52 236 Z" fill="url(#paper)" stroke="#7d8d9c" stroke-width="4"
+        stroke-linejoin="round"/>
+  <path d="M164 16 V56 Q164 64 172 64 H212" fill="#c9d4de" stroke="#7d8d9c" stroke-width="4" stroke-linejoin="round"/>
+  <g stroke="#fff" stroke-width="3" stroke-linejoin="round">
+    <path d="M66 123l65-32 65 32-65 35z" fill="#6eddcf"/>
+    <path d="M66 123l65 35v19l-65-35z" fill="#12998c"/>
+    <path d="M131 158l65-35v19l-65 35z" fill="#00685f"/>
+    <path d="M73 87l29-15 29 15-29 16z" fill="url(#top)"/>
+    <path d="M73 87l29 16v39l-29-16z" fill="url(#left)"/>
+    <path d="M102 103l29-16v39l-29 16z" fill="url(#right)"/>
+    <path d="M128 94l30-15 30 15-30 16z" fill="#ffd385"/>
+    <path d="M128 94l30 16v33l-30-16z" fill="#f58927"/>
+    <path d="M158 110l30-16v33l-30 16z" fill="#bc4d0a"/>
+  </g>
+  <g stroke="#163f62" stroke-width="4" stroke-linecap="round">
+    <path d="M102 47v18M158 56v15" stroke-dasharray="4 6"/>
+    <circle cx="102" cy="45" r="7" fill="#65c7ff"/>
+    <circle cx="158" cy="53" r="7" fill="#ffb138"/>
+  </g>
+  <rect x="52" y="184" width="160" height="44" fill="#00786d"/>
+  <text x="132" y="217" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Arial, sans-serif" font-size="34"
+        font-weight="700" fill="#ffffff" letter-spacing="2">ASM</text>
+</svg>

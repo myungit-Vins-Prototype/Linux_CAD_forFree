@@ -44,14 +44,65 @@ struct RenderSceneLight {
     }
 };
 
+inline constexpr qsizetype maxRenderAssetBytes = 64 * 1024 * 1024;
+
+struct RenderTexture {
+    QByteArray image;
+    QString name;
+    float repeat = 1.f;
+    static constexpr float maxDisplacement = 10000.f; // millimetri CAD
+    float displacement = 0.f;
+
+    bool displaces() const { return displacement > 0.f && !image.isEmpty(); }
+
+    bool operator==(const RenderTexture &other) const {
+        return image == other.image && name == other.name && repeat == other.repeat
+            && displacement == other.displacement;
+    }
+    bool valid() const {
+        return image.size() <= maxRenderAssetBytes && name.size() <= 1024
+            && repeat >= .01f && repeat <= 100.f && displacement >= 0.f
+            && displacement <= maxDisplacement;
+    }
+};
+
+} // namespace ForgeCad
+
+// Aspetto persistente di corpi e pavimento. Il colore non impostato
+// sui corpi eredita il colore delle facce CAD. L’indice di rifrazione è relativo all’aria.
+struct RenderMaterial {
+    enum Preset : quint8 { Custom, PolishedSteel, SatinAluminum, Plastic, Transparent };
+    QColor color;
+    double metallic = 0.0;
+    double roughness = 0.42;
+    double opacity = 1.0;
+    Preset preset = Custom;
+    ForgeCad::RenderTexture texture{};
+    static constexpr double defaultIor = 1.5, minIor = 1.0, maxIor = 3.0;
+    double ior = defaultIor;
+
+    bool operator==(const RenderMaterial &other) const {
+        return color == other.color && metallic == other.metallic && roughness == other.roughness
+            && opacity == other.opacity && ior == other.ior && preset == other.preset && texture == other.texture;
+    }
+    bool valid() const {
+        const auto unit = [](double value) { return value >= 0.0 && value <= 1.0; };
+        return preset <= Transparent && unit(metallic) && unit(roughness) && unit(opacity)
+            && ior >= minIor && ior <= maxIor && texture.valid();
+    }
+};
+
+namespace ForgeCad {
+
 struct RenderSceneAssets {
-    static constexpr qsizetype maxAssetBytes = 64 * 1024 * 1024;
+    static constexpr qsizetype maxAssetBytes = maxRenderAssetBytes;
     static constexpr float maxEnvironmentIntensity = 4.f;
     QByteArray background;
     QByteArray environment;
     QString backgroundName;
     QString environmentName;
-    QColor floorColor{132, 136, 141};
+    RenderMaterial floorMaterial{QColor(132, 136, 141), 0., .82, 1.};
+    bool floorShadowsOnPhoto = true;
     bool reflections = true;
     bool floor = true;
     QVector3D floorOffset;
@@ -69,7 +120,8 @@ struct RenderSceneAssets {
     bool sameAppearance(const RenderSceneAssets &other) const {
         return background == other.background && environment == other.environment
             && backgroundName == other.backgroundName && environmentName == other.environmentName
-            && floorColor == other.floorColor && reflections == other.reflections && floor == other.floor
+            && floorMaterial == other.floorMaterial && floorShadowsOnPhoto == other.floorShadowsOnPhoto
+            && reflections == other.reflections && floor == other.floor
             && floorOffset == other.floorOffset && floorRotation == other.floorRotation
             && environmentIntensity == other.environmentIntensity;
     }
@@ -80,29 +132,10 @@ struct RenderSceneAssets {
         };
         return finite(floorOffset) && finite(floorRotation) && background.size() <= maxAssetBytes && environment.size() <= maxAssetBytes
             && environmentIntensity >= 0.f && environmentIntensity <= maxEnvironmentIntensity
-            && backgroundName.size() <= 1024 && environmentName.size() <= 1024 && floorColor.isValid()
+            && backgroundName.size() <= 1024 && environmentName.size() <= 1024 && floorMaterial.color.isValid()
+            && floorMaterial.valid()
             && (!lights || (lights->size() <= maxLights && std::all_of(lights->cbegin(), lights->cend(),
                                                                     [](const auto &light) { return light.valid(); })));
-    }
-};
-
-struct RenderTexture {
-    QByteArray image;
-    QString name;
-    float repeat = 1.f;
-    static constexpr float maxDisplacement = 10000.f; // millimetri CAD
-    float displacement = 0.f;
-
-    bool displaces() const { return displacement > 0.f && !image.isEmpty(); }
-
-    bool operator==(const RenderTexture &other) const {
-        return image == other.image && name == other.name && repeat == other.repeat
-            && displacement == other.displacement;
-    }
-    bool valid() const {
-        return image.size() <= RenderSceneAssets::maxAssetBytes && name.size() <= 1024
-            && repeat >= .01f && repeat <= 100.f && displacement >= 0.f
-            && displacement <= maxDisplacement;
     }
 };
 

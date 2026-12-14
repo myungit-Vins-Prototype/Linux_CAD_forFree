@@ -128,6 +128,7 @@ template <class Visit> void featureNumbers(ExtrusionObject &b, Visit visit) {
         add("size", "Dimensione piano", b.datum.size, "mm", 0);
         break;
     case BodyFeature::Transform:
+        if (b.move.mate.kind != MateKind::None) break;
         for (int i = 0; i < 3; ++i)
             add("translation" + QString::number(i), QStringLiteral("Traslazione %1").arg(QStringLiteral("XYZ").at(i)),
                 b.move.translation[i]);

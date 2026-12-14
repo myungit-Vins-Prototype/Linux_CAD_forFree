@@ -1,5 +1,127 @@
+static void waitForPreviewFrame(CadViewport &view) {
+    QElapsedTimer timeout;
+    timeout.start();
+    while (!view.isValid() && timeout.elapsed() < 5000) {
+        QApplication::processEvents();
+        QThread::msleep(2);
+    }
+    require(view.isValid(), "contesto grafico per l'anteprima riaperta");
+}
+
+static void reopenedPreviewGrid(bool gl) {
+    using namespace ForgeCad;
+    const auto settle = [](CadViewport &view) {
+        QElapsedTimer timeout;
+        timeout.start();
+        while ((view.previewRunning_ || view.previewPending()) && timeout.elapsed() < 15000)
+            QApplication::processEvents();
+        require(view.preview_.valid && !view.previewRunning_, qPrintable(view.preview_.error));
+    };
+    QTemporaryDir directory;
+    require(directory.isValid(), "cartella per riaprire le anteprime U/V");
+    for (const BodyFeature type : {BodyFeature::Extrusion, BodyFeature::Revolution, BodyFeature::Loft}) {
+        SketchObject profile;
+        profile.segments = {{{2,0},{4,0}},{{4,0},{4,2}},{{4,2},{2,2}},{{2,2},{2,0}}};
+        if (type == BodyFeature::Revolution) profile.plane = 1;
+        DocumentState state;
+        state.sketches = {profile};
+        ExtrusionObject definition;
+        definition.feature = type;
+        definition.sketchIndex = 0;
+        definition.distance = 5.;
+        definition.revolveAxis = -2;
+        definition.revolveAngle = 90.;
+        if (type == BodyFeature::Loft) {
+            auto upper = profile;
+            upper.customFrame = true;
+            upper.frame.origin[2] = 8.;
+            upper.frame.normal[2] = 1.;
+            upper.frame.xAxis[0] = 1.;
+            state.sketches.append(upper);
+            definition.loftSketches = {0, 1};
+        }
+        const auto generated = [&] {
+            CadViewport source;
+            source.tessellationQuality_ = 1;
+            source.loadDocument(state);
+            source.requestPreview(definition);
+            settle(source);
+            const auto expected = source.preview_.display.constructionCurves;
+            require(!expected.isEmpty(), "griglia U/V disponibile in creazione");
+            require((type == BodyFeature::Extrusion ? source.createExtrusion(definition, "Estrusione")
+                                                    : source.createBody(definition)).isEmpty(), "conferma della funzione con griglia");
+            return std::pair{source.currentDocument(), expected};
+        }();
+        const auto &[saved, expected] = generated;
+
+        for (const bool withCache : {false, true}) {
+            const QString path = directory.filePath(QStringLiteral("%1-%2.prt").arg(int(type)).arg(withCache));
+            DocumentState restored;
+            require(saveDocumentFile(path, saved, withCache).isEmpty()
+                    && loadDocumentFile(path, restored).isEmpty(), "riapertura PRT con o senza cache");
+            CadViewport view;
+            view.tessellationQuality_ = 1;
+            view.loadDocument(restored);
+            view.ensureBodyDisplay(0);
+            const auto existing = view.extrusions_.at(0);
+            require(existing.forgeBody && !existing.display.vertices.isEmpty()
+                    && existing.display.constructionCurves.isEmpty(), "scena riaperta con mesh e B-rep");
+            view.requestPreview(existing, 0);
+            settle(view);
+            require(view.preview_.sceneResult && view.preview_.geometry == existing.forgeBody
+                    && view.preview_.display.vertices.constData() == existing.display.vertices.constData(),
+                    "Modifica conserva il B-rep e la mesh della funzione");
+            const auto grid = view.preview_.display.constructionCurves;
+            require(grid == expected, qPrintable(QStringLiteral("griglia U/V di %1 dopo la riapertura").arg(int(type))));
+
+            using Frame = Gui::ViewportFrame;
+            const auto frame = view.buildViewportFrame();
+            const auto &edges = frame.geometry[size_t(Frame::Pass::PreviewEdges)];
+            require(std::any_of(edges.begin(), edges.end(), [&](const auto &item) {
+                return item.key.source == Frame::GeometryKey::Source::Polylines
+                    && item.key.data[0] == grid.constData();
+            }), "la scena del viewport emette la griglia U/V anche sulla funzione opaca");
+
+            if (gl && withCache) {
+                view.setRendererCallback([](const QString &renderer) {
+                    std::cout << "UV " << renderer.toStdString() << std::endl;
+                });
+                view.resize(900, 650);
+                view.setViewPreset(4);
+                view.fitAll();
+                view.show();
+                QApplication::processEvents();
+                waitForPreviewFrame(view);
+                const auto full = view.grabFramebuffer();
+                view.preview_.display.constructionCurves.clear();
+                const auto bare = view.grabFramebuffer();
+                view.preview_.display.constructionCurves = grid;
+                require(!full.isNull() && !bare.isNull() && full != bare, "il framebuffer contiene la griglia U/V riaperta");
+                view.hide();
+            }
+
+            view.clearPreview();
+            view.requestPreview(existing, 0);
+            require(view.preview_.valid && !view.previewRunning_
+                    && view.preview_.display.constructionCurves.constData() == grid.constData(),
+                    "la seconda apertura riusa le U/V senza un nuovo worker");
+            require(view.extrusions_.at(0).display.constructionCurves.isEmpty(), "la griglia resta nell'anteprima");
+
+            if (!withCache) {
+                view.tessellationQuality_ = 2;
+                view.requestPreview(existing, 0);
+                settle(view);
+                require(view.preview_.geometry == existing.forgeBody && view.preview_.display.quality == 2
+                        && !view.preview_.display.constructionCurves.isEmpty()
+                        && view.preview_.display.constructionCurves != grid, "la qualità invalida la griglia riusata");
+            }
+        }
+    }
+}
+
 // Riapertura: riuso della geometria e della presentazione della feature.
 static void editPreviewReuse(const QString &path = {}, bool gl = false) {
+    if (path.isEmpty()) reopenedPreviewGrid(gl);
     using namespace ForgeCad;
     const auto settle = [&](CadViewport &view) {
         QElapsedTimer timeout; timeout.start();
@@ -28,12 +150,13 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             if (definition.feature == BodyFeature::Pattern && definition.patternComponent == 0)
                 definition.patternComponent = -1;
             const bool local = Gui::FeaturePreviewBuilder::localFeaturePreview(existing);
+            const bool grid = Gui::FeaturePreviewBuilder::fullPreviewGrid(existing);
             BodyDisplay cachedPatch;
             for (int repeat = 0; repeat < 3; ++repeat) {
                 view.clearPreview();
                 const int beforeRequest = started;
                 view.requestPreview(definition, i);
-                if (local && repeat == 0) settle(view);
+                if ((local || grid) && repeat == 0) settle(view);
                 require(view.preview_.valid && !view.previewRunning_
                         && (!view.previewTimer_ || !view.previewTimer_->isActive()),
                         qPrintable("anteprima pronta: " + existing.name));
@@ -57,7 +180,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
                             && view.preview_.display.edges.constData() == existing.display.edges.constData(),
                             "buffer di scena condivisi senza ritassellazione");
                 }
-                const int expectedJobs = local && repeat == 0 ? 1 : 0;
+                const int expectedJobs = (local || grid) && repeat == 0 ? 1 : 0;
                 require(started - beforeRequest <= expectedJobs, "un solo job di visualizzazione alla prima apertura locale");
                 if (definition.feature == BodyFeature::Pattern && definition.patternComponent < 0 && existing.patternComponent == 0) {
                     int expected = 0;
@@ -162,7 +285,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             settle(view);
             require(!view.preview_.sceneResult && view.isBodyVisibleInScene(feature.firstBody),"base originale sotto la patch del raccordo");
             view.resize(1200,900);view.setViewPreset(4);view.fitAll();view.show();QApplication::processEvents();
-            require(view.isValid(),"contesto GL per raccordo riaperto");
+            waitForPreviewFrame(view);
             const auto clean=view.grabFramebuffer();const auto curves=view.preview_.display.constructionCurves;
             view.preview_.display.constructionCurves.clear();const auto plain=view.grabFramebuffer();view.preview_.display.constructionCurves=curves;
             require(!clean.isNull() && clean!=plain,"le isoparametriche riusate sono disegnate");
@@ -188,7 +311,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             const auto existing = scene->extrusions_.at(i);
             if (existing.patternComponent > 0 || existing.feature == BodyFeature::Imported) continue;
             const bool local = Gui::FeaturePreviewBuilder::localFeaturePreview(existing);
-            if (local) {
+            if (local || Gui::FeaturePreviewBuilder::fullPreviewGrid(existing)) {
                 scene->requestPreview(existing, i);
                 settle(*scene);
                 scene->clearPreview();
@@ -293,6 +416,8 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
         if (view.extrusions_.at(i).feature == BodyFeature::Extrusion) { target = i; break; }
     if (target >= 0 && view.extrusions_.at(target).extent == 0) {
         const auto original = view.extrusions_.at(target);
+        view.requestPreview(original, target);
+        settle(view);
         auto changed = original; changed.distance += 1;
         view.requestPreview(changed, target); require(view.previewPending(), "modifica effettiva richiede una nuova anteprima");
         view.startPreviewJob(); require(view.previewRunning_, "worker avviato solo dopo modifica");

@@ -202,11 +202,10 @@
                 "contorno della sezione loft in errore nelle annotazioni");
         view.previewErrorSketch_ = -1;
 
-#ifdef FORGECAD_HAS_RHI
-        using Pass = ForgeCad::Gui::RhiViewportFrame::Pass;
-        const auto noArrows = view.buildRhiFrame();
+        using Pass = ForgeCad::Gui::ViewportFrame::Pass;
+        const auto noArrows = view.buildViewportFrame();
 #ifdef FORGECAD_TEST_BGFX
-        const bool usesBgfx = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(view.directSurface_) != nullptr;
+        const bool usesBgfx = dynamic_cast<const ForgeCad::Gui::BgfxViewport *>(view.bgfxSurface_) != nullptr;
 #else
         constexpr bool usesBgfx = false;
 #endif
@@ -219,20 +218,19 @@
                 "costruzioni e assi di simmetria emessi come trattini nella passata dello schizzo");
         view.setAxesVisible(true);
         view.setAxesOnTop(false);
-        const auto behind = view.buildRhiFrame();
+        const auto behind = view.buildViewportFrame();
         require(behind.batches[size_t(Pass::GuideFaces)].size() > noArrows.batches[size_t(Pass::GuideFaces)].size(),
                 "punte degli assi nella passata delle guide");
         view.setAxesOnTop(true);
-        const auto inFront = view.buildRhiFrame();
+        const auto inFront = view.buildViewportFrame();
         require(inFront.batches[size_t(Pass::PickHighlight)].size() > noArrows.batches[size_t(Pass::PickHighlight)].size(),
                 "punte degli assi nella passata in sovrimpressione");
         view.setAxesVisible(false);
         view.latticeTrialOutline_ = {{-3, -12, 0}, {3, -12, 0}};
-        const auto lattice = view.buildRhiFrame();
+        const auto lattice = view.buildViewportFrame();
         require(lattice.batches[size_t(Pass::PickHighlight)].size() > noArrows.batches[size_t(Pass::PickHighlight)].size(),
-                "contorno della prova volumetrica nel frame RHI");
+                "contorno della prova volumetrica nel frame del viewport");
         view.latticeTrialOutline_.clear();
-#endif
 
         const auto corners = view.planeCorners(1);
         const auto a = view.projectWorldPoint(corners.at(0)), b = view.projectWorldPoint(corners.at(1));

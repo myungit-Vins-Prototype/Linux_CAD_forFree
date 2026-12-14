@@ -54,8 +54,9 @@
 // modifica o rigenera la storia viene sostituito dal risultato del kernel.
 namespace ForgeCad {
 
+inline constexpr const char *kAssemblySuffix = "asm";
 inline constexpr const char *kDocumentSuffix = "prt";
-inline constexpr quint16 kDocumentFormatVersion = 93;
+inline constexpr quint16 kDocumentFormatVersion = 99;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.

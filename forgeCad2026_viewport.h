@@ -47,8 +47,8 @@
 #include <optional>
 
 class QPainter;
-namespace ForgeCad::Gui { class RhiGlassCompositor; struct RhiViewportFrame; }
-namespace ForgeCad { class ExpressionSpinBox; }
+namespace ForgeCad::Gui { struct ViewportFrame; }
+namespace ForgeCad { class ExpressionSpinBox; class AssemblyGizmoBenchmark; struct FlexibleSourceCache; struct AssemblyLoader; struct FlexibleDrag; struct AssemblyMotion; }
 
 struct SelectedPoint {
     int kind = 0;
@@ -86,6 +86,10 @@ struct SketchElementSelection {
 class CadViewport final : public QWidget, protected QOpenGLFunctions {
     Q_OBJECT
     friend class ViewportInteractionTest;
+    friend class ForgeCad::AssemblyGizmoBenchmark;
+    friend struct ForgeCad::AssemblyLoader;
+    std::shared_ptr<ForgeCad::FlexibleSourceCache> flexibleSource_;
+    bool geometryOnly_ = false; // viewport temporaneo senza presentazione
     template<class Callback>
     static void deliverResult(QPointer<CadViewport> guard, Callback callback);
 public:
@@ -349,6 +353,15 @@ public:
 
     SceneSelection selection() const;
     int selectedFeatureIndex() const;
+    QString positionClosedChain(const AssemblyMate &chain, int edited, bool preview);
+    bool canRefreshLinkedParts() const;
+    bool setSubassemblyFlexible(int index, bool enabled);
+    QString refreshLinkedPart(const QString &path, int &updated, QSet<QString> *dependencies = nullptr);
+    bool assemblyDocument() const { return assemblyDocument_; }
+    void setAssemblyDocument(bool active) { assemblyDocument_ = active; }
+    void setAssemblyDragMode(bool active);
+    void setAssemblyGizmoEnabled(bool enabled);
+    void drawAssemblyGizmo(QPainter &painter);
     int sourceFeatureForFace(const GeometryRef &ref) const;
     QVector<SceneSelection> selectedObjects() const;
     // Selezione di piu' oggetti dall'albero (Ctrl/Maiusc+clic): le funzioni
@@ -805,6 +818,7 @@ public:
                     bool caps = true, bool showPlane = true, const QVector3D &tangent = {}, const QString &inclination = {});
     bool sectionEnabled() const;
     QVector3D sectionCenter() const;
+    void resetSectionPivot() { sectionPivot_.reset(); }
     // Manipolatore temporaneo: modifica i parametri del pannello, mai il documento.
     void setFilletRadiusHandles(const QVector<FilletRadiusHandle> &handles,
                                 std::function<void(int,int,double,bool)> changed);
@@ -1554,6 +1568,7 @@ private:
     void setBodyHighlight(int body);
     void setFeatureHighlights(const QVector<int> &features);
     // Facce evidenziate del corpo `index` (dopo le sue facce, con la stessa profondita').
+    std::map<int, QColor> referenceFaceColors(int index) const;
     void drawFeatureHighlightFaces(int index);
     void drawFeatureHighlightEdges(int index);
     // Spigoli visualizzati (indici in display.edges) dei bordi della faccia:
@@ -1578,18 +1593,25 @@ private:
     bool sectionRay(QVector3D &origin, const QVector3D &direction, double &skipped) const;
     // Il punto sta nella parte tolta dalla sezione.
     bool sectionRemoves(const QVector3D &point) const;
-    enum class SectionHandle { None, Translate, RotateU, RotateV };
+    struct AxisGizmo {
+        QVector3D pivot;
+        QPointF center;
+        std::array<QPointF,3> arrows;
+        std::array<QPolygonF,3> rings;
+        std::array<double,3> unitsPerPixel{};
+        double scale = 1;
+        int handleAt(const QPointF &point, bool translate=true, bool rotate=true) const;
+        double translation(int axis, const QPointF &pixels) const;
+        double rotation(int axis, const QPointF &from, const QPointF &to) const;
+        void draw(QPainter &painter, int active, QPointF offset={}) const;
+    };
+    bool layoutAxisGizmo(AxisGizmo &g) const;
+    enum class SectionHandle { None=-1, X, Y, Z, RotateX, RotateY, RotateZ, Border };
     bool sectionHandlesAvailable() const;
     std::optional<QVector3D> sectionSnapAt(const QPoint &position) const;
     void moveSectionDrag(const QPoint &current, const QPoint &previous, bool snap);
-    QVector3D sectionRotationAxis(SectionHandle handle) const;
-    QPolygonF sectionRotationArc(SectionHandle handle, double *step = nullptr) const;
-    QPolygonF sectionHandleShape(bool *disc = nullptr) const;
-    SectionHandle sectionHandleAt(const QPoint &position, QPointF *tangent = nullptr) const;
+    SectionHandle sectionHandleAt(const QPoint &position, AxisGizmo *layout = nullptr) const;
     void drawSectionHandle(QPainter &painter) const;
-    float sectionArrowLength() const;
-    double sectionDragDelta(const QPoint &mouse) const;
-    double sectionRotationDelta(const QPoint &from, const QPoint &to) const;
     bool sectionRotationDragging() const;
     // Quadrato sul piano di sezione che copre la scena.
     QVector<QVector3D> sectionQuad(float scale = 1.0f) const;
@@ -1885,6 +1907,41 @@ private:
     std::function<void(bool, GeometryRef)> refPickFinished_;
     bool interactionLocked_ = false;
     bool documentReadOnly_ = false;
+    bool assemblyDocument_ = false;
+    bool assemblyDragMode_ = false;
+    bool assemblyGizmoEnabled_ = false;
+    struct AssemblyGizmo : AxisGizmo {
+        ForgeCad::ForgeBody source;
+        int face = -1;
+    } assemblyGizmo_;
+    bool layoutAssemblyGizmo();
+    int assemblyHandleAt(const QPointF &point);
+    void rememberAssemblyPivot(int index, const QPoint &pixel, const FaceHit &hit);
+    void queueAssemblyMove(const QPoint &pixel);
+    quint64 assemblyMoveSerial_ = 0;
+    struct AssemblyBatch;
+    std::shared_ptr<AssemblyBatch> assemblyBatch_;
+    void queueAssemblyBuild(int selected, int base, std::function<QString(DocumentState &)> build,
+                            std::optional<QVector3D> pivot = {});
+    void startAssemblyBuild();
+    struct AssemblyDrag {
+        int index = -1;
+        QPoint start;
+        ForgeCad::ForgeBody source;
+        bool rotate = false;
+        std::shared_ptr<ForgeCad::FlexibleDrag> flexible{};
+        int handle = -1;
+        QVector3D pivot{};
+        bool independent = false;
+        QElapsedTimer frame{};
+        QPoint pending{};
+        bool queued = false;
+    } assemblyDrag_;
+    bool beginFlexibleDrag(int index,int face,const QPoint &pixel,bool rotate,double distance);
+    void moveFlexibleDrag(ForgeCad::AssemblyMotion motion,bool moved,bool commit);
+    bool beginAssemblyDrag(const QPoint &pixel, bool rotate, int handle = -1);
+    void moveAssemblyDrag(const QPoint &pixel, bool commit);
+    void cancelAssemblyDrag();
     // Anteprima del piano di costruzione della finestra.
     SketchFrame datumPreviewFrame_;
     bool datumPreviewValid_ = false;
@@ -1893,6 +1950,7 @@ private:
     std::function<void(int, int, EdgePoint)> helixPickFinished_;
     ChamferSpec edgePickSpec_;  // smusso: modo delle distanze per l'anteprima durante la scelta  // scelta dei bordi di una superficie da estendere
     QVector<int> pickedEdges_, hoverFaceEdges_;
+    int hoverEdgeFace_ = -1;
     // Facce scelte per tutti i loro bordi (raccordi e smussi): finche' i bordi
     // restano tutti scelti, la feature salva la faccia e non gli spigoli.
     struct PickedFace {
@@ -1926,6 +1984,8 @@ private:
         // per risultato della ripetizione, senza aggregare o ritassellare.
         bool sceneResult = false;
         QVector<BodyDisplay> additionalDisplays;
+        // Solo bgfx, nell'ordine display e poi additionalDisplays.
+        QVector<QMatrix4x4> assemblyModels;
         QString error;
         ForgeCad::BuildDiagnostic diagnostic;
         QString notice;  // esito non bloccante (ExtrusionObject::notice)
@@ -2095,8 +2155,9 @@ private:
     std::function<void(double)> sectionDragged_;
     std::function<void(const QVector3D &, const QVector3D &, double)> sectionRotated_;
     SectionHandle sectionDrag_ = SectionHandle::None, sectionHover_ = SectionHandle::None;
-    QVector3D sectionRotationPivot_, sectionRotationAxis_;
-    QPointF sectionRotationTangent_;
+    AxisGizmo sectionGizmo_;
+    std::optional<QVector3D> sectionPivot_;
+    QPoint sectionPress_;
     std::optional<QVector3D> sectionSnap_;
     mutable bool sceneBoundsDirty_ = true;
     static constexpr float kDefaultPlaneHalf = 4.0f;  // mezzo lato dei piani senza geometria
@@ -2104,18 +2165,15 @@ private:
     bool painted_ = false;
     class OpenGLSurface;
     OpenGLSurface *glSurface_ = nullptr;
-    QWidget *rhiSurface_ = nullptr;
-    QWidget *directSurface_ = nullptr;
+    QWidget *bgfxSurface_ = nullptr;
     QWidget *annotationSurface_ = nullptr;
-    ForgeCad::Gui::RhiGlassCompositor *rhiGlass() const;
-    QList<int> rhiSampleCounts_;
     void initializeRenderSurface();
     GLuint defaultFramebufferObject() const;
     QWidget *glPaintDevice() const;
-    bool rhiDisplayPreparationQueued_ = false;
+    bool displayPreparationQueued_ = false;
     bool prepareDisplayFrame(bool deferMeshes = false);
     void drawViewportAnnotations(QPainter &painter);
-    ForgeCad::Gui::RhiViewportFrame buildRhiFrame();
+    ForgeCad::Gui::ViewportFrame buildViewportFrame();
     quint64 renderedFrameSerial_ = 0;
     ForgeCad::RenderMetrics renderMetrics_;
     quint64 panelBackdropSerial_ = std::numeric_limits<quint64>::max();

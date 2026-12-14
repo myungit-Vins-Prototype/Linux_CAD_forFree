@@ -2,6 +2,7 @@
 static void bgfxPathTrace() {
     using namespace ForgeCad;
     using ForgeCad::Gui::PathTraceDenoiser;
+    using ForgeCad::Gui::TraceMode;
     PdfWindow window;
     auto *view = window.viewport_;
     const auto benchmarkModel = qEnvironmentVariable("FORGECAD_OIDN_BENCHMARK_MODEL");
@@ -21,7 +22,7 @@ static void bgfxPathTrace() {
         bodies[1].renderMaterial = {QColor(228, 213, 184), .88, .37, 1, RenderMaterial::SatinAluminum};
         require(view->setRenderMaterials(bodies).isEmpty(), "materiali da riusare nel render finale");
         scene.floor = true;
-        scene.floorColor = QColor(147, 143, 132);
+        scene.floorMaterial.color = QColor(147, 143, 132);
         view->setRenderAssets(scene);
     } else {
         DocumentState document;
@@ -42,7 +43,7 @@ static void bgfxPathTrace() {
         QThread::msleep(8);
     }
     auto *action = window.findChild<QAction *>(QStringLiteral("bgfxPathTraceAction"));
-    require(view->isValid() && view->directSurface_ && action && action->isEnabled(), "comando finale nel menu bgfx");
+    require(view->isValid() && view->bgfxSurface_ && action && action->isEnabled(), "comando finale nel menu bgfx");
     auto *raster = window.findChild<QAction *>(QStringLiteral("bgfxCadRenderAction"));
     require(raster && !raster->isChecked(), "partenza dal viewport CAD ordinario");
 
@@ -50,7 +51,8 @@ static void bgfxPathTrace() {
     bool oidnMetalAvailable = false;
     const auto render = [&](int bounces, QSize resolution, int samples, bool testCancel = false,
                             const QString &savePath = {}, PathTraceDenoiser denoiser = PathTraceDenoiser::Bgfx,
-                            int fixedTile = 0, qint64 *elapsedMs = nullptr, bool hybrid = false) {
+                            int fixedTile = 0, qint64 *elapsedMs = nullptr, bool hybrid = false,
+                            TraceMode mode = TraceMode::Path, int caustics = 0, int abbe = 50) {
         std::exception_ptr failure;
         QImage result;
         QTimer::singleShot(0, &window, [&] {
@@ -70,6 +72,15 @@ static void bgfxPathTrace() {
                 auto *tileRows = dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceTileRows"));
                 require(image && progress && status && start && stop && save && fullscreen && filter && device && tiling && tileRows,
                         "controlli del render finale");
+                auto *method = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceMode"));
+                require(method && method->findData(int(mode)) >= 0, "metodo di rendering disponibile");
+                method->setCurrentIndex(method->findData(int(mode)));
+                auto *power = dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceCaustics"));
+                require(power && power->minimum() == 0 && power->maximum() == 400, "intensità delle caustiche");
+                power->setValue(caustics);
+                auto *dispersion = dialog->findChild<QSpinBox *>(QStringLiteral("pathTraceAbbe"));
+                require(dispersion && dispersion->maximum() >= 80, "dispersione del vetro");
+                dispersion->setValue(abbe);
                 device->setCurrentIndex(device->findData(hybrid));
                 tiling->setCurrentIndex(tiling->findData(false));
                 require(!tileRows->isEnabled(), "la modalità automatica disattiva l’altezza manuale");
@@ -100,6 +111,7 @@ static void bgfxPathTrace() {
                 const bool tuning = status->text().endsWith(QStringLiteral("tasselli…"))
                     || status->text().startsWith(QStringLiteral("Calibrazione"));
                 require(tuning == (hybrid || fixedTile == 0) && progress->value() == 0, "calibrazione quando richiesta");
+                require(!method->isEnabled() && !power->isEnabled() && !dispersion->isEnabled(), "metodo e caustiche fissi durante il calcolo");
                 require(!device->isEnabled(), "dispositivi di calcolo fissi durante il render");
                 require(!tiling->isEnabled() && !tileRows->isEnabled(), "i tasselli restano fissi durante il render");
                 require(!fullscreen->isEnabled(), "schermo intero disponibile per il render completato");
@@ -214,6 +226,42 @@ static void bgfxPathTrace() {
         return result;
     };
 
+    if (benchmarkModel.isEmpty() && qEnvironmentVariableIsSet("FORGECAD_OPTICS_BENCHMARK")) {
+        const int samples = qEnvironmentVariableIntValue("FORGECAD_OPTICS_BENCHMARK");
+        require(samples == 12 || samples == 48, "scegli 12 o 48 campioni per il confronto ottico");
+        RenderSceneLight lamp;
+        lamp.position = {-13, 12, 17};
+        lamp.intensity = 4;
+        scene.lights = QVector<RenderSceneLight>{lamp};
+        view->setRenderAssets(scene);
+        for (auto &body : bodies) {
+            body.renderMaterial = {Qt::white, 0, .12, 0, RenderMaterial::Transparent};
+            body.renderMaterial.ior = 1.5;
+        }
+        require(view->setRenderMaterials(bodies).isEmpty(), "sfere di vetro per il confronto ottico");
+        // Scarta il primo render per metodo. Risoluzione, rimbalzi e tasselli
+        // fissi isolano il costo degli effetti dalla calibrazione automatica.
+        const int repetitions = samples == 12 ? 5 : 3;
+        for (int run = 0; run <= repetitions; ++run) {
+            for (auto mode : {TraceMode::Path, TraceMode::Ray}) {
+                for (int caustics : {0, 100}) for (int abbe : {0, 50}) {
+                    if (run == 0 && (!caustics || !abbe)) continue;
+                    qint64 elapsed = 0;
+                    auto frame = render(4, {360, 240}, samples, false, {}, PathTraceDenoiser::None, 120,
+                                        &elapsed, false, mode, caustics, abbe);
+                    if (run == 0) continue;
+                    const auto rgba = frame.convertToFormat(QImage::Format_RGBA8888);
+                    const QByteArrayView data(reinterpret_cast<const char *>(rgba.constBits()), rgba.sizeInBytes());
+                    std::cout << (mode == TraceMode::Path ? "PT" : "RT") << " spp=" << samples << " prova=" << run
+                              << " Abbe=" << abbe << " caustiche=" << caustics << "% ms=" << elapsed
+                              << " SHA256=" << QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex().constData()
+                              << std::endl;
+                }
+            }
+        }
+        return;
+    }
+
     if (!benchmarkModel.isEmpty()) {
         QTemporaryDir results;
         require(results.isValid(), "cartella per i PNG temporanei del confronto");
@@ -267,7 +315,7 @@ static void bgfxPathTrace() {
         auto *live = window.findChild<QAction *>(QStringLiteral("bgfxPathTracePreviewAction"));
         require(live && live->isEnabled() && live->isCheckable() && !live->isChecked(),
                 "anteprima progressiva selezionabile dal menu Rendering");
-        const auto samples = [&] { return view->directSurface_->property("bgfxPathPreviewSamples").toInt(); };
+        const auto samples = [&] { return view->bgfxSurface_->property("bgfxPathPreviewSamples").toInt(); };
         const auto await = [](const auto &condition) {
             QElapsedTimer timeout;
             timeout.start();
@@ -334,6 +382,14 @@ static void bgfxPathTrace() {
 #endif
             if (preset == 2) require(view->grabFramebuffer() != initial, "l’anteprima segue la camera CAD");
         }
+        auto *ray = window.findChild<QAction *>(QStringLiteral("bgfxRayTracePreviewAction"));
+        require(ray && ray->isCheckable() && !ray->isChecked(), "anteprima ray tracing disponibile");
+        updateAndCheck([&] { ray->trigger(); });
+        require(ray->isChecked() && !live->isChecked() && raster->isChecked(), "le anteprime sono esclusive");
+        require(await([&] { return samples() == 48; }) && view->grabFramebuffer() != initial,
+                "il ray tracing ricalcola la stessa vista con il metodo classico");
+        updateAndCheck([&] { live->trigger(); });
+        require(!ray->isChecked() && live->isChecked(), "ritorno al path tracing");
         const auto previous = view->renderAssets();
         auto adjusted = previous;
         adjusted.lights->front().intensity = 0;
@@ -341,6 +397,13 @@ static void bgfxPathTrace() {
         adjusted.lights->append(view->newRenderLight(true, true));
         updateAndCheck([&] { view->setRenderAssets(adjusted); });
         view->setRenderAssets(previous);
+        auto changedIor = bodies;
+        changedIor[0].renderMaterial.ior = 1.77;
+        updateAndCheck([&] {
+            require(view->setRenderMaterials(changedIor).isEmpty(), "IOR modificato nell’anteprima progressiva");
+            view->update();
+        });
+        require(view->setRenderMaterials(bodies).isEmpty(), "ripristino IOR dopo l’anteprima");
         view->setViewPreset(4);
 
         const auto final = render(4, {240, 160}, 8, false, {}, PathTraceDenoiser::None);
@@ -380,6 +443,12 @@ static void bgfxPathTrace() {
                 "il render ibrido conserva colori e dettagli senza discontinuità tra tasselli");
     };
     compareHybrid(studio, render(6, size, 12, true, {}, PathTraceDenoiser::Bgfx, 37, nullptr, true));
+    const auto classic = render(6, size, 12, true, {}, PathTraceDenoiser::Bgfx, 37, nullptr, false, TraceMode::Ray);
+    require(classic != studio && classic != direct, "il ray tracing usa un integratore distinto");
+    compareHybrid(classic, render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 0, nullptr, true, TraceMode::Ray));
+    if (oidnAvailable)
+        require(!render(6, size, 12, false, {}, PathTraceDenoiser::Oidn, 0, nullptr, false, TraceMode::Ray).isNull(),
+                "ray tracing con guide OIDN");
     int variedPixels = 0;
     int indirectPixels = 0;
     const auto reference = studio.pixel(0, studio.height() - 1);
@@ -459,6 +528,16 @@ static void bgfxPathTrace() {
     require(backdrop.green() > 125 && backdrop.red() < 40 && backdrop == studioPhoto.pixelColor(5, 5),
             "la foto visibile resta indipendente dall’ambiente dei riflessi");
     require(hdr != studioPhoto, "l’HDRI cambia i riflessi sulle mesh CAD");
+    auto photoFloor = scene;
+    photoFloor.floorShadowsOnPhoto = false;
+    photoFloor.floorMaterial = {QColor(210, 218, 228), .98, .10, 1, RenderMaterial::PolishedSteel};
+    view->setRenderAssets(photoFloor);
+    const auto steelFloor = render(6, size, 12);
+    require(steelFloor != hdr && steelFloor.pixelColor(5, 5) != backdrop, "materiale visibile sopra la foto");
+    photoFloor.floorMaterial.opacity = .25;
+    photoFloor.floorMaterial.ior = 1.8;
+    view->setRenderAssets(photoFloor);
+    require(render(6, size, 12) != steelFloor, "trasparenza del pavimento sopra la foto");
     auto noFloor = scene;
     noFloor.floor = false;
     view->setRenderAssets(noFloor);
@@ -473,6 +552,132 @@ static void bgfxPathTrace() {
     require(render(6, size, 12).pixel(5, 5) != qRgb(0, 0, 0),
             "l’HDRI resta visibile come sfondo senza pavimento");
     require(!raster->isChecked() && view->modelBodies().size() == bodies.size(), "render separato dal viewport e dal modello");
+
+    auto glassScene = photoOnly;
+    glassScene.floor = false;
+    glassScene.reflections = false;
+    glassScene.lights = QVector<RenderSceneLight>{};
+    view->setRenderAssets(glassScene);
+    auto glass = bodies;
+    const auto setGlass = [&](double opacity, double ior) {
+        for (auto &body : glass) {
+            body.renderMaterial = {Qt::white, 0, .12, opacity, RenderMaterial::Transparent};
+            body.renderMaterial.ior = ior;
+        }
+        require(view->setRenderMaterials(glass).isEmpty(), "trasparenza impostata su tutti i corpi");
+    };
+    const auto renderGlass = [&] {
+        return render(1, size, 36, false, {}, PathTraceDenoiser::None);
+    };
+    setGlass(1, 1);
+    const auto opaqueGlass = renderGlass();
+    setGlass(.5, 1);
+    const auto halfGlass = renderGlass();
+    const auto classicHalf = render(1, size, 12, false, {}, PathTraceDenoiser::None, 0, nullptr, false, TraceMode::Ray);
+    setGlass(0, 1);
+    const auto clearGlass = renderGlass();
+    const auto classicClear = render(1, size, 12, false, {}, PathTraceDenoiser::None, 0, nullptr, false, TraceMode::Ray);
+    int footprint = 0;
+    qint64 opaqueGreen = 0, halfGreen = 0, clearGreen = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        for (int x = 0; x < size.width(); ++x) {
+            const auto open = clearGlass.pixelColor(x, y);
+            const auto closed = opaqueGlass.pixelColor(x, y);
+            require(std::abs(open.green() - backdrop.green()) <= 1, "foto visibile attraverso due interfacce con un rimbalzo");
+            if (closed.green() + 40 >= open.green()) continue;
+            require(std::abs(classicClear.pixelColor(x, y).green() - backdrop.green()) <= 1,
+                    "raggi primari attraverso il vetro neutro");
+            const int transmittedGreen = classicHalf.pixelColor(x, y).green();
+            require(transmittedGreen > closed.green() && transmittedGreen <= open.green() + 1,
+                    "la trasmissione classica conserva un contributo del fondale");
+            ++footprint;
+            opaqueGreen += closed.green();
+            halfGreen += halfGlass.pixelColor(x, y).green();
+            clearGreen += open.green();
+        }
+    }
+    require(footprint > 300 && halfGreen > opaqueGreen + 10 * footprint && halfGreen < clearGreen - 10 * footprint,
+            "il 50% di trasparenza ha un contributo intermedio misurabile");
+    std::cout << "Trasparenza 0/50/100% sul verde del fondale: " << opaqueGreen / double(footprint)
+              << " / " << halfGreen / double(footprint) << " / " << clearGreen / double(footprint)
+              << " su " << footprint << " pixel" << std::endl;
+    setGlass(0, 1.85);
+    const auto refractiveGlass = renderGlass();
+    const auto classicGlass = render(4, size, 12, false, {}, PathTraceDenoiser::None, 0, nullptr, false, TraceMode::Ray);
+    require(classicGlass != classicClear, "Fresnel sul vetro completamente trasparente in ray tracing");
+    compareHybrid(classicGlass, render(4, size, 12, false, {}, PathTraceDenoiser::None, 0, nullptr, true, TraceMode::Ray));
+    require(refractiveGlass != clearGlass, "il render finale usa l’IOR anche al 100% di trasparenza");
+    compareHybrid(refractiveGlass, render(1, size, 36, false, {}, PathTraceDenoiser::None, 0, nullptr, true));
+    raster->setChecked(true);
+    const auto rasterGlass = [&](double opacity, double ior) {
+        setGlass(opacity, ior);
+        const auto image = view->grabFramebuffer();
+        require(!image.isNull() && view->isValid() && raster->isChecked(),
+                "la trasparenza lascia attiva la vista rendering");
+        return image;
+    };
+    const auto glassFrame = rasterGlass(0, 1.85);
+    require(glassFrame.pixelColor(5, 5).green() > 125, "al 100% di trasparenza il viewport mostra ancora il fondale");
+    const auto opaqueRaster = rasterGlass(1, 1);
+    const auto halfRaster = rasterGlass(.5, 1);
+    const auto clearRaster = rasterGlass(0, 1);
+    int blendedPixels = 0;
+    for (int y = 0; y < clearRaster.height(); y += 4) {
+        for (int x = 0; x < clearRaster.width(); x += 4) {
+            const int open = clearRaster.pixelColor(x, y).green();
+            const int closed = opaqueRaster.pixelColor(x, y).green();
+            const int partial = halfRaster.pixelColor(x, y).green();
+            if (closed + 10 < partial && partial + 10 < open) ++blendedPixels;
+        }
+    }
+    require(blendedPixels > 200, "il raster mostra un contributo intermedio al 50% di trasparenza");
+    raster->setChecked(false);
+    auto focusScene = studioAssets;
+    RenderSceneLight lamp;
+    lamp.position = {-13, 12, 17};
+    lamp.intensity = 4;
+    focusScene.lights = QVector<RenderSceneLight>{lamp};
+    view->setRenderAssets(focusScene);
+    const auto focused = [&](int percent, TraceMode method = TraceMode::Ray, bool hybrid = false) {
+        return render(4, size, 12, false, {}, PathTraceDenoiser::None, 37, nullptr, hybrid, method, percent);
+    };
+    setGlass(0, 1);
+    require(focused(0) == focused(100), "nessuna caustica senza deviazione alla superficie");
+    setGlass(0, 1.5);
+    const auto off = focused(0);
+    const auto on = focused(100);
+    const auto strong = focused(200);
+    int brighter = 0, amplified = 0;
+    for (int y = 0; y < size.height(); ++y) for (int x = 0; x < size.width(); ++x) {
+        const int base = qGray(off.pixel(x,y)), lit = qGray(on.pixel(x,y));
+        brighter += lit > base + 5;
+        amplified += qGray(strong.pixel(x,y)) > lit + 2;
+    }
+    std::cout << "Caustiche sul vetro, pixel illuminati e intensificati: " << brighter << " / " << amplified << std::endl;
+    require(brighter > 50 && amplified > 20, "la luce rifratta si concentra sul pavimento e risponde all’intensità");
+    compareHybrid(on, focused(100, TraceMode::Ray, true));
+    const auto neutral = render(4, size, 12, false, {}, PathTraceDenoiser::None, 37,
+                                nullptr, false, TraceMode::Ray, 100, 0);
+    require(neutral != on, "il numero di Abbe modifica le caustiche del solido");
+    const auto dispersed = render(4, size, 12, false, {}, PathTraceDenoiser::None, 37,
+                                  nullptr, false, TraceMode::Ray, 0, 15);
+    require(dispersed != off, "la dispersione cambia anche la rifrazione vista dalla camera");
+    require(focused(0, TraceMode::Path) != focused(100, TraceMode::Path), "caustiche anche nel path tracing");
+    const auto example = qEnvironmentVariable("FORGECAD_CAUSTICS_SCREENSHOT",
+                                              qEnvironmentVariable("FORGECAD_PATH_TRACE_SCREENSHOT"));
+    if (!example.isEmpty()) {
+        QTemporaryDir images;
+        for (const int power : {0, 100}) {
+            const auto renderName = QStringLiteral("caustiche-%1.png").arg(power);
+            qint64 elapsed = 0;
+            const auto output = render(6, {720, 480}, 32, false, images.filePath(renderName),
+                                       PathTraceDenoiser::None, 0, &elapsed, false, TraceMode::Ray, power);
+            std::cout << "Caustiche " << power << "% 720x480 32 spp " << elapsed << " ms" << std::endl;
+            require(output.save(example + "." + renderName), "PNG di confronto delle caustiche");
+        }
+    }
+    require(view->setRenderMaterials(bodies).isEmpty(), "ripristino dopo le prove di trasparenza");
+    require(focused(0) != focused(100), "caustiche riflesse dai metalli");
 
     view->setRenderAssets(studioAssets);
     auto posedFloor = studioAssets;
@@ -491,6 +696,25 @@ static void bgfxPathTrace() {
             pattern.setPixelColor(x, y, (x + y) % 8 < 4 ? QColor(205, 47, 21) : QColor(45, 154, 198));
     require(pattern.save(&colorTexture, "PNG"), "texture colore di prova");
     textured[0].renderMaterial.texture.repeat = 4;
+    auto tiledFloor = studioAssets;
+    tiledFloor.floorMaterial.texture = textured[0].renderMaterial.texture;
+    view->setRenderAssets(tiledFloor);
+    const auto tiledPath = render(6, size, 12);
+    require(tiledPath != studio, "texture del pavimento nel path tracing");
+    compareHybrid(tiledPath, render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 0, nullptr, true));
+    require(render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 0, nullptr, false, TraceMode::Ray) != classic,
+            "texture del pavimento nel ray tracing");
+    tiledFloor.floorMaterial.texture.repeat = 2;
+    view->setRenderAssets(tiledFloor);
+    const auto repeatedFloor = render(6, size, 12);
+    require(repeatedFloor != tiledPath, "ripetizioni della texture del pavimento");
+    tiledFloor.floorMaterial.texture.displacement = .5f;
+    view->setRenderAssets(tiledFloor);
+    const auto reliefFloor = render(6, size, 12);
+    require(reliefFloor != repeatedFloor, "rilievo del pavimento nella BVH");
+    compareHybrid(reliefFloor, render(6, size, 12, false, {}, PathTraceDenoiser::Bgfx, 0, nullptr, true));
+    view->setRenderAssets(studioAssets);
+    require(render(6, size, 12) == studio, "ripristino del piano senza rilievo");
     require(view->setRenderMaterials(textured).isEmpty(), "texture applicata solamente al primo corpo");
     const auto flatTexture = render(6, size, 12);
     require(flatTexture != studio, "il path tracing usa il colore della texture");
@@ -509,6 +733,11 @@ static void bgfxPathTrace() {
     const auto raw = render(8, comparisonSize, comparisonSamples, false, directory.filePath(QStringLiteral("Grezzo.png")),
                             PathTraceDenoiser::None);
     const auto filtered = render(8, comparisonSize, comparisonSamples, false, directory.filePath(QStringLiteral("Render.png")));
+    const auto rayImage = render(6, comparisonSize, comparisonSamples, false,
+                                 directory.filePath(QStringLiteral("Ray.png")), PathTraceDenoiser::None,
+                                 0, nullptr, false, TraceMode::Ray);
+    if (!screenshot.isEmpty())
+        require(rayImage.save(screenshot + QStringLiteral(".ray.png")), "PNG dimostrativo del ray tracing");
     const auto floorNoise = [](const QImage &frame) {
         double energy = 0;
         for (int y = 2; y < frame.height() / 6; ++y) {
@@ -533,6 +762,7 @@ static void bgfxPathTrace() {
     const int rawHighlights = highlights(raw);
     require(rawHighlights > 20 && highlights(filtered) > rawHighlights * 3 / 4,
             "i riflessi brillanti dell’acciaio restano leggibili");
+    require(highlights(rayImage) > 20, "il ray tracing restituisce i riflessi dell’acciaio");
     if (oidnAvailable) {
         const auto oidn = render(8, comparisonSize, comparisonSamples, true,
                                  directory.filePath(QStringLiteral("OIDN.png")), PathTraceDenoiser::Oidn);
@@ -564,17 +794,20 @@ static void bgfxPathTrace() {
             if (!dialog) return;
             const std::pair<const char *, int> fields[] = {
                 {"pathTraceWidth", 641}, {"pathTraceHeight", 411}, {"pathTraceSamples", 123},
-                {"pathTraceBounces", 9}, {"pathTraceTileRows", 37}
+                {"pathTraceBounces", 9}, {"pathTraceTileRows", 37}, {"pathTraceCaustics", 135}, {"pathTraceAbbe", 32}
             };
             auto *tiling = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceTiling"));
             auto *filter = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceDenoise"));
             auto *device = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceHybrid"));
+            auto *method = dialog->findChild<QComboBox *>(QStringLiteral("pathTraceMode"));
             if (write) {
+                method->setCurrentIndex(method->findData(int(TraceMode::Ray)));
                 device->setCurrentIndex(device->findData(true));
                 tiling->setCurrentIndex(tiling->findData(true));
                 filter->setCurrentIndex(filter->findData(int(PathTraceDenoiser::None)));
             }
-            verified = device->currentData().toBool() && tiling->currentData().toBool()
+            verified = method->currentData().toInt() == int(TraceMode::Ray)
+                && device->currentData().toBool() && tiling->currentData().toBool()
                 && filter->currentData().toInt() == int(PathTraceDenoiser::None);
             for (const auto &[name, value] : fields) {
                 auto *box = dialog->findChild<QSpinBox *>(QLatin1String(name));

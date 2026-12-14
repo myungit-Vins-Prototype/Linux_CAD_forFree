@@ -4,6 +4,12 @@ vec3 textureLinear(vec3 rgb)
                step(vec3_splat(0.04045), rgb));
 }
 
+vec3 floorTextureColor(vec2 position, vec4 rect, float repeat)
+{
+    vec2 uv = fract(position * (0.5 * repeat) + vec2_splat(0.5));
+    return textureLinear(texture2DLod(s_bodyTexture, rect.xy + uv * rect.zw, 0.0).rgb);
+}
+
 vec3 renderTextureColor(vec3 position, vec3 normal, vec4 rect, float repeat)
 {
     vec3 uvw = position * (0.5 * repeat) + vec3_splat(0.5);

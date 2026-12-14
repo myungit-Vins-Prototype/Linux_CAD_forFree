@@ -310,15 +310,13 @@ tutte le schede del processo.
 Con `-DFORGECAD_ENABLE_BGFX=AUTO` (predefinito) CMake abilita bgfx quando
 trova l’SDK **1.173.9671**, il compilatore di shader **shaderc** e i moduli Qt
 richiesti. `ON` richiede quelle dipendenze e `OFF` compila senza bgfx.
-Mantieni attiva l’opzione `FORGECAD_ENABLE_RHI` per includere la scena e il
-compositore Qt usati da bgfx.
 [Compilazione su Linux](#bgfx-e-vulkan-su-linux) · [Compilazione su macOS](#bgfx-e-metal-su-macos).
 
 Imposta `FORGECAD_RENDERER=opengl` prima di avviare ForgeCAD per usare OpenGL
 in quella sessione. Le richieste esplicite `bgfx-vulkan` e `bgfx-metal`
-eseguono comunque il controllo all’avvio. Le schede 3D condividono la sessione
-bgfx nella stessa finestra. Il dialogo **Apri** compone l’anteprima su un proprio
-dispositivo Qt con la stessa API grafica.
+eseguono comunque il controllo all’avvio. Le schede 3D e l’anteprima di
+**Apri** condividono la sessione bgfx con Vulkan o Metal. Con il ripiego
+OpenGL, il dialogo usa una superficie OpenGL propria.
 
 Su Windows, imposta `$env:FORGECAD_RENDERER = 'bgfx-d3d11'` da PowerShell
 per provare Direct3D 11. L’avvio predefinito su Windows usa OpenGL.
@@ -326,12 +324,53 @@ per provare Direct3D 11. L’avvio predefinito su Windows usa OpenGL.
 
 ### Render finale
 
-Con un viewport bgfx attivo, apri **Rendering → Render finale (path tracing)…**
+Con un viewport bgfx attivo, apri **Rendering → Render finale (ray tracing e path tracing)…**
 per usare l’inquadratura corrente e i corpi o le superfici visibili. Imposta
 risoluzione (fino a 4096 pixel per lato e 8,4 megapixel complessivi, entro il
 limite della GPU), campioni per pixel (1–4096) e rimbalzi luce (1–16). Premi
 **Avvia render** e usa **Salva PNG…** per esportare l’immagine completata.
 La GPU deve supportare gli shader compute e la lettura del risultato.
+
+Nel campo **Metodo** scegli **Ray tracing** per luce diretta, ombre,
+riflessi a specchio e rifrazione. La rugosità attenua i riflessi. Aumenta
+i campioni per migliorare i bordi e le ombre delle luci estese. **Path tracing**
+(predefinito) calcola anche i rimbalzi diffusi della luce. Il pannello ricorda
+la scelta indipendentemente dall’anteprima. Entrambi i metodi usano gli shader
+compute di bgfx e non richiedono unità hardware dedicate al ray tracing.
+
+Il ray tracing regola automaticamente la luminosità rispetto al path tracing
+senza modificare le lampade. Confronta la luminanza HDR dei due metodi sulla
+stessa griglia di 24 × 18 punti, prima del filtro e della conversione in PNG.
+Misura separatamente pavimento, metalli e altri corpi opachi.
+Esclude il fondale e le caustiche e scarta i decili
+estremi dei rapporti. Il fattore è la media geometrica dei rapporti rimanenti,
+limitata fra 0,125 e 32. Con meno di 8 misure utili o più di 256 lampade il
+fattore resta 1. La correzione avvicina i mezzitoni. Ombre e riflessi dipendono
+dal metodo. Per leggere le misure di una scena usa `FORGECAD_TRACE_METER=1`.
+
+**Dispersione · Numero di Abbe** separa la luce nei solidi trasparenti.
+Il valore iniziale è 50. Un valore basso, per esempio 20, enfatizza i colori.
+A zero l’indice resta uguale per tutti i colori. Per un prisma usa una sezione
+triangolare estrusa, IOR 1,5, trasparenza 100%, una lampada puntiforme e una
+fessura per restringere il fascio. Attiva le caustiche per vedere lo spettro
+proiettato. Il motore usa sette bande e una curva di Cauchy a due termini
+ricavata dall’IOR e dal [numero di Abbe](https://www.edmundoptics.com/knowledge-center/application-notes/optics/understanding-optical-windows).
+È un’approssimazione per il rendering. La dispersione vale per tutti i solidi
+trasparenti del render ed è salvata nelle preferenze.
+
+**Caustiche** regola la luce concentrata dal vetro e dalle superfici lucide
+sui corpi e sul pavimento. Parti da **100%** con una lampada puntiforme,
+un solido trasparente con IOR 1,5 e un pavimento chiaro. Puoi arrivare
+al 400% per enfatizzare l’effetto. A **0%** (predefinito) il calcolo è disattivato.
+Il valore si applica al render e si richiama quando attivi un’anteprima.
+
+La CPU traccia i fotoni delle lampade della scena e prepara una mappa
+tridimensionale condivisa con la GPU. Il contributo è additivo e approssimato.
+Le immagini HDRI non emettono fotoni. Il filtro adatta il raggio alla densità
+dei raggi arrivati sulla stessa superficie. Questo riduce i punti isolati
+nelle zone poco illuminate e conserva i dettagli dove i raggi convergono.
+L’anteprima usa meno fotoni e un raggio minimo più ampio del render finale. La preparazione può richiedere tempo nelle scene
+complesse anche quando si sceglie la sola GPU.
 
 In **Dispositivi di calcolo** puoi scegliere **GPU (bgfx)** oppure
 **CPU + GPU (automatico)**. La modalità ibrida misura la velocità dei due
@@ -373,59 +412,44 @@ In **Rendering → Sfondo e HDRI…**, **Intensità HDRI** regola i riflessi e l
 indiretta dell’immagine HDRI. Lo sfondo visibile conserva la sua luminosità.
 L’intensità è salvata nel .prt e parte da 100% nei documenti esistenti.
 
-Attiva **Rendering → Anteprima path tracing** oppure premi **Maiusc + R** con
-il viewport attivo. L’anteprima bgfx usa lo stesso integratore del render finale
+Attiva **Rendering → Anteprima ray tracing** o **Anteprima path tracing**.
+Puoi passare direttamente da una all’altra. Seleziona di nuovo la voce attiva
+per tornare alla vista raster. **Maiusc + R** attiva o disattiva l’anteprima
+path tracing con il viewport attivo. Ogni anteprima usa il metodo corrispondente
 e accumula fino a 48 campioni per pixel a risoluzione ridotta sulla GPU, con
 riduzione grana disattivata. Quando cambi la scena o l’inquadratura, mostra
-la vista raster durante l’interazione e riparte quando la vista si ferma. Premi di nuovo **Maiusc + R** per tornare alla vista raster.
+la vista raster durante l’interazione e riparte quando la vista si ferma.
 
 In **Vista rendering**, usa le frecce per ruotare l’inquadratura prima del render.
 Su macOS puoi usare anche **I** (su), **J** (sinistra), **K** (giù) e **L** (destra).
 In **Rendering → Luci di scena…** imposta colore e intensità di ciascuna
 lampada e trascina il suo indicatore nel viewport per spostarla. Le luci si
-salvano nel `.prt` e sono usate dalla **Vista rendering** e dal path tracing.
+salvano nel `.prt` e sono usate dalla **Vista rendering** e da entrambi i metodi di render.
 **Schermo intero** apre il render a 1:1. Usa la rotella o **−** e **+** per lo zoom,
 **1:1** per tornare alle dimensioni originali e il trascinamento per scorrere.
-In **Posizione e orientamento
-del pavimento…** puoi traslare il piano e orientarlo, anche con **Y verso l’alto**.
-In **Materiali dei corpi…** puoi incorporare una texture colore per corpo e
+
+In **Rendering → Pavimento…** puoi mostrare o nascondere il piano, spostarlo
+e ruotarlo, anche con **Y verso l’alto**. Lo stesso pannello dei materiali dei
+corpi permette di scegliere un preset, il colore, la metallicità, la rugosità,
+la trasparenza e l’indice di rifrazione. Il pavimento è una superficie sottile.
+Con **Texture colore → Carica…** scegli l’immagine e regola le ripetizioni e il
+**Displacement**. La texture segue la posizione e la rotazione del piano.
+Per conservare i colori originali della texture, scegli il bianco come tinta.
+Con una foto di sfondo, modificare il materiale rende visibile il pavimento.
+Per tornare alla sola proiezione delle ombre, riattiva **Solo ombre sulla foto di sfondo**.
+Conferma per salvare posa e materiale insieme nel documento `.prt` o `.asm`.
+
+In **Rendering → Materiali dei corpi…** regola **Trasparenza** e **Indice di
+rifrazione (IOR)** per corpo. L’IOR va da 1 a 3 e parte da 1,5, tipico del vetro
+comune. Entrambi i metodi deviano i raggi attraverso i solidi e calcolano i riflessi
+alle interfacce. La vista raster usa la fusione col fondale e una stima del
+riflesso. Trasparenza e IOR si salvano nel `.prt`.
+
+Puoi anche incorporare una texture colore per corpo e
 regolarne le ripetizioni. **Displacement** usa la luminosità della texture per
 affinare e deformare la mesh di rendering, con il rilievo che sfuma verso i bordi
 aperti e gli spigoli vivi. Il grigio medio è neutro e il
 valore zero disattiva il rilievo. Posa, texture e ampiezza sono salvate nel file `.prt`.
-
-### Percorsi sperimentali QRhi
-
-Con Qt **6.7 o successivo** e i moduli **GuiPrivate** e **ShaderTools** della
-stessa versione, CMake include la viewport QRhi. Per provarla usare
-`FORGECAD_RENDERER=vulkan ./forgecad` su Linux o
-`FORGECAD_RENDERER=metal ./forgecad` su macOS.
-`-DFORGECAD_ENABLE_RHI=OFF` esclude QRhi e bgfx.
-
-Su Linux, `FORGECAD_RENDERER=vulkan FORGECAD_VULKAN_LOW_LATENCY=1 ./forgecad` chiede a Qt
-una modalità di presentazione a latenza ridotta. Qt prova Mailbox e usa le modalità
-disponibili sulla superficie. L’opzione è valida per la singola esecuzione e mantiene
-le impostazioni di MSAA e sfocatura. [Misure su Ciotola.prt](docs/viewport-performance.md#ripresa-vulkan-dopo-inattività)
-
-Su Linux con Wayland, `FORGECAD_RENDERER=vulkan-direct ./forgecad` abilita la
-presentazione diretta sperimentale. Richiede Qt 6.12 o successivo e
-`WaylandClientPrivate` della stessa versione. La scena è presentata da una
-superficie Vulkan con swapchain propria sotto la finestra Qt. Ribbon, annotazioni
-e pannelli mantengono disegno, interazione e preferenze. La sfocatura è composta
-sulla scena Vulkan prima della presentazione. Il controllo iniziale può ricadere
-su `vulkan` quando la superficie nativa diretta non è disponibile.
-
-QRhi visualizza la geometria dei documenti con la camera esistente, le facce, gli spigoli,
-gli schizzi, la griglia, i piani, il ritaglio di sezione e le annotazioni. Usa i preset
-delle luci, i riflessi speculari e lo stile OpenGL delle anteprime, inclusi il loft
-semitrasparente e la sua griglia U/V. La selezione usa il percorso CPU esistente e
-colora le facce associate alla feature. Il pannello di analisi visualizza zebra,
-mappe di curvatura, giunzioni, griglia U/V e pettini.
-La vista in sezione 3D tratteggia il materiale tagliato quando è attiva l’opzione
-**Riempi le sezioni dei solidi**. Ribbon e pannelli incorporati usano la sfocatura sulla GPU
-con OpenGL e QRhi. Con QRhi la sfocatura è composta sul fotogramma corrente.
-QRhi mantiene sulla GPU le mesh, i contorni e le analisi finché sono in uso.
-Zoom e rotazione aggiornano camera e annotazioni, riusando la geometria. [QRhiWidget](https://doc.qt.io/qt-6/qrhiwidget.html)
 
 ## Scaricare i sorgenti
 
@@ -486,57 +510,32 @@ cmake --build build-linux --target forgecad --parallel 2
 
 #### bgfx e Vulkan su Linux
 
-Oltre alle dipendenze di base installa **Qt 6.12 o successivo con supporto
-Vulkan**, i moduli **GuiPrivate** e **ShaderTools** della stessa versione
-(con `qsb`), un compilatore C++20 e i file di sviluppo di Vulkan, EGL,
-OpenGL, X11 e Wayland. Installa il driver Vulkan della GPU e il plugin Qt
-per la sessione in uso (Wayland o X11/XWayland).
+Oltre alle dipendenze di base installa un compilatore C++20, il driver
+Vulkan della GPU e i file di sviluppo di Vulkan, EGL e OpenGL. Servono
+anche il plugin Qt della sessione grafica e le dipendenze di X11 o Wayland.
 
-Compila uno SDK con patch a partire da **bgfx.cmake v1.173.9671-623**.
-Usa `bgfx`, `bx` e `bimg` alle revisioni indicate nel `CMakeLists.txt` del
-tag. La revisione bgfx è `692400475b7f1edb7987c154ee15bb465d84300a`.
-Estrai l’SDK Linux ufficiale per la tua architettura per riutilizzare
-`bin/shaderc` e lascia le librerie del pacchetto accanto all’eseguibile.
-La patch permette a bgfx di usare il dispositivo e la coda Vulkan di Qt.
-Qt compone la scena da una texture GPU condivisa.
-[Release di bgfx.cmake](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623) · [Patch Vulkan](cmake/patches/bgfx-vulkan-external-device.patch) · [Dettagli dell’integrazione](docs/viewport-performance.md#integrazione-vulkan-con-i-widget-qt).
+Estrai lo SDK Linux di **bgfx.cmake v1.173.9671-623** per la tua
+architettura, con Vulkan abilitato e `bin/shaderc`. bgfx gestisce il
+dispositivo Vulkan. Qt compone il fotogramma nei widget dopo la lettura
+della texture. [Release di bgfx.cmake](https://github.com/bkaradzic/bgfx.cmake/releases/tag/v1.173.9671-623).
 
-Dalla directory dei sorgenti di ForgeCAD, sostituisci i percorsi
-degli SDK e dei sorgenti con quelli locali. Imposta il prefisso di Qt
-oppure ometti `CMAKE_PREFIX_PATH` se CMake trova già la versione richiesta.
+Dalla directory dei sorgenti di ForgeCAD, indica i percorsi dello SDK
+e di Qt. Puoi omettere il prefisso se CMake trova già Qt.
 
 ```sh
-BGFX_CMAKE_SRC="/percorso/di/bgfx.cmake"
-BGFX_SRC="/percorso/di/bgfx"
-BX_SRC="/percorso/di/bx"
-BIMG_SRC="/percorso/di/bimg"
-BGFX_STOCK_SDK="/percorso/sdk-bgfx-estratto"
-BGFX_QT_SDK="$HOME/.local/opt/bgfx-forgecad"
+BGFX_SDK="/percorso/sdk-bgfx-estratto"
 QT_PREFIX="/percorso/di/qt"
-
-git -C "$BGFX_SRC" apply "$PWD/cmake/patches/bgfx-vulkan-external-device.patch"
-cmake -S "$BGFX_CMAKE_SRC" -B build-bgfx-sdk -DCMAKE_BUILD_TYPE=Release \
-  -DBGFX_DIR="$BGFX_SRC" -DBX_DIR="$BX_SRC" -DBIMG_DIR="$BIMG_SRC" \
-  -DBGFX_BUILD_TOOLS=OFF -DBGFX_BUILD_EXAMPLES=OFF -DBGFX_BUILD_TESTS=OFF \
-  -DCMAKE_INSTALL_PREFIX="$BGFX_QT_SDK"
-cmake --build build-bgfx-sdk --parallel 2
-cmake --install build-bgfx-sdk
 
 cmake -S . -B build-linux-vulkan -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DFORGECAD_ENABLE_BGFX=ON \
-  -Dbgfx_DIR="$BGFX_QT_SDK/lib/cmake/bgfx" \
-  -Dshaderc_EXECUTABLE="$BGFX_STOCK_SDK/bin/shaderc"
+  -Dbgfx_DIR="$BGFX_SDK/lib/cmake/bgfx"
 cmake --build build-linux-vulkan --target forgecad --parallel 2
 ```
 
-Verifica che CMake riporti `FORGECAD_BGFX_VULKAN_GUARD - Success`.
-Se il controllo manca, verifica versione e supporto Vulkan di Qt. Se
-fallisce, controlla che `bgfx_DIR` punti allo SDK compilato con la patch.
 Avvia `./build-linux-vulkan/forgecad` e cerca **bgfx Vulkan** nella barra
 di stato. L’avvio automatico richiede un adattatore Vulkan NVIDIA funzionante.
-Sui sistemi ibridi, ForgeCAD rispetta la selezione dei driver Vulkan già
-impostata nell’ambiente. Per l’integrazione desktop della sezione successiva
-puoi usare `build-linux-vulkan/forgecad`.
+Sui sistemi ibridi, ForgeCAD rispetta la selezione dei driver già impostata
+nell’ambiente. L’integrazione desktop può usare `build-linux-vulkan/forgecad`.
 
 Per richiedere Vulkan esplicitamente, usa il comando per la tua sessione.
 Su un desktop Wayland, `xcb` passa da XWayland.
@@ -636,8 +635,8 @@ La configurazione attuale genera un **eseguibile da avviare dal Terminale**. Non
 
 #### bgfx e Metal su macOS
 
-Usa Apple Clang con supporto C++20 e Qt **6.7 o successivo** con
-**GuiPrivate** e **ShaderTools** della stessa versione (con `qsb`). Estrai l’SDK macOS di **bgfx.cmake v1.173.9671-623**
+Usa Apple Clang con supporto C++20 e Qt 6. Estrai l’SDK macOS di
+**bgfx.cmake v1.173.9671-623**
 con la stessa architettura di Qt, del compilatore e delle librerie Homebrew.
 Per Metal usa lo SDK ufficiale. ForgeCAD copia `shaderc` nella directory di
 build, rende la copia eseguibile e incorpora gli shader Metal compilati.

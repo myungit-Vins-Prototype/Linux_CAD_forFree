@@ -132,9 +132,10 @@ void DocumentFilePreview::setPath(const QString &path) {
     ++generation_;
     timer_.stop();
     const QFileInfo info(path);
-    if (!info.isFile() || info.suffix().compare(QLatin1String(ForgeCad::kDocumentSuffix), Qt::CaseInsensitive) != 0) {
-        clearPreview(info.isDir() ? QStringLiteral("Seleziona un file .prt")
-                                  : QStringLiteral("Anteprima disponibile per i documenti .prt"));
+    if (!info.isFile() || (info.suffix().compare(QLatin1String(ForgeCad::kDocumentSuffix), Qt::CaseInsensitive) != 0
+                           && info.suffix().compare(QLatin1String(ForgeCad::kAssemblySuffix), Qt::CaseInsensitive) != 0)) {
+        clearPreview(info.isDir() ? QStringLiteral("Seleziona un file .prt o .asm")
+                                  : QStringLiteral("Anteprima disponibile per i documenti .prt e .asm"));
         return;
     }
     message_->setText(QStringLiteral("Caricamento anteprima..."));

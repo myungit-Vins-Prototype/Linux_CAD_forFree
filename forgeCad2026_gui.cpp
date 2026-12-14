@@ -37,6 +37,8 @@
 #include "cad_mass.h"
 #include "cad_measure.h"
 #include "cad_pattern.h"
+#include "cad_assembly_workspace.h"
+#include "cad_assembly.h"
 #include "cad_extrude.h"
 #include "cad_sketch_refs.h"
 #include "cad_forge.h"
@@ -177,6 +179,65 @@ using ForgeCad::Gui::featureIconName;
 using ForgeCad::Gui::wrappedNote;
 using ForgeCad::Gui::runUntilApplied;
 
+static void changeSketchPlane(QMainWindow *window, CadViewport *viewport, QTreeWidget *tree, int index) {
+    FunctionDialogPanel dialog(viewport);
+    dialog.setWindowTitle(QStringLiteral("Piano dello schizzo"));
+    auto *form = dialog.createCompactForm();
+    form->addRow(wrappedNote(QStringLiteral("Seleziona un piano o una faccia piana nella vista."), &dialog));
+    auto *choice = new QListWidget(&dialog);
+    choice->setObjectName(QStringLiteral("sketchSupportChoice"));
+    choice->setSelectionMode(QAbstractItemView::NoSelection);
+    choice->setFocusPolicy(Qt::NoFocus);
+    choice->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    choice->setFixedHeight(choice->fontMetrics().height() + 20);
+    form->addRow(choice);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto *confirm = buttons->button(QDialogButtonBox::Ok);
+    confirm->setEnabled(false);
+    form->addRow(buttons);
+
+    const int position = std::min(viewport->storyboardPosition(), viewport->storyboardIndex(true, index));
+    const int limit = ForgeCad::storyFeatureLimit(viewport->extrusions(), viewport->storyboard(), position);
+    const bool planesVisible = viewport->referencePlanesVisible();
+    const bool treeEnabled = tree->isEnabled();
+    std::optional<GeometryRef> support;
+    const auto pick = [&] {
+        const QString error = viewport->beginReferencePick(ForgeCad::DatumRolePlane, limit);
+        if (!error.isEmpty()) {
+            window->statusBar()->showMessage(error, 6000);
+            dialog.reject();
+        }
+    };
+    runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
+        if (!support) return QStringLiteral("Seleziona un piano o una faccia piana.");
+        viewport->cancelReferencePick();
+        const QString error = viewport->changeSketchSupport(index, *support);
+        if (!error.isEmpty()) pick();
+        return error;
+    }, [&] {
+        tree->setEnabled(false);
+        viewport->setReferencePlanesVisible(true);
+        viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
+            if (!picked) { dialog.reject(); return; }
+            support = ref;
+            QString name = ForgeCad::geometryRefText(ref, viewport->sketches(), viewport->extrusions());
+            if (ref.kind == 5 && ref.point.subshape >= 0) name += QStringLiteral(" · F%1").arg(ref.point.subshape);
+            choice->clear();
+            choice->addItem(name);
+            choice->item(0)->setToolTip(name);
+            confirm->setEnabled(true);
+            viewport->setReferenceMarks({ref});
+            pick();
+        });
+        pick();
+    });
+    viewport->cancelReferencePick();
+    viewport->setReferencePickCallback({});
+    viewport->setReferenceMarks({});
+    viewport->setReferencePlanesVisible(planesVisible);
+    tree->setEnabled(treeEnabled);
+}
+
 // I report dei file grandi possono contenere migliaia di righe: scorrono
 // nell'area di testo senza aumentare la dimensione della finestra.
 static void showImportReport(QWidget *parent, const QString &message) {
@@ -209,6 +270,7 @@ static LengthUnit defaultLengthUnit() {
 // non viene trattenuto dalla finestra. Callback/azioni copiano gli stessi valori.
 struct PdfWindow::WindowSetup {
     CadViewport * viewport{};
+    std::function<void(int)> editComponent;
     StoryboardTree * modelTree{};
     std::shared_ptr<std::function<void (int)>> createSketchOnPlane{};
     QMenu * fileMenu{};
@@ -366,6 +428,12 @@ PdfWindow::PdfWindow(QWidget *parent) : QMainWindow(parent) {
     initializeOptions(setup);
     initializeSketchCommands(setup);
     initializeToolbarsAndStatus(setup);
+    ForgeCad::installAssemblyWorkspace(this,viewport_,setup.functionsMenu,setup.primitiveMenu,setup.importAction,setup.editComponent);
+    if (auto *menu = findChild<QMenu *>("assemblyMenu")) {
+        for (auto *action : menu->findChildren<QAction *>())
+            if (!action->isSeparator() && !action->menu() && action->text() != "Torna al modello")
+                documentMutationActions_.append(action);
+    }
 }
 
 void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
@@ -508,6 +576,13 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
                 return update(values);
             });
         } else if (original.feature == BodyFeature::Transform) {
+            if (original.move.mate.kind != MateKind::None) {
+                if (viewport->assemblyDocument()) ForgeCad::setAssemblyWorkspace(this,true);
+                if (original.move.mate.kind == MateKind::ClosedChain) {
+                    ForgeCad::closedChainDialog(this,viewport,index);
+                    return;
+                }
+            }
             transformDialog(this, viewport, QStringLiteral("Modifica spostamento"), index, original, [&](const ExtrusionObject &values) { return update(values); });
         } else if (original.feature == BodyFeature::Pattern) {
             patternDialog(this, viewport, QStringLiteral("Modifica ripetizione"), index, original, [&](const ExtrusionObject &values) { return update(values); });
@@ -567,6 +642,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
                          });
         }
     });
+    setup.editComponent = *editBody;
     viewport->setEditBodyCallback([editBody](int index) { (*editBody)(index); });
     connect(modelTree, &QTreeWidget::itemDoubleClicked, this, [this, viewport, editBody](QTreeWidgetItem *item, int) {
         if (suppressTreeClick_) return;
@@ -810,44 +886,14 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
                 if (!error.isEmpty()) QMessageBox::information(this, QStringLiteral("Riordina storyboard"), error);
             }
             else if (chosen && chosen == changePlane) {
-                QStringList names = planeNames();
-                QVector<GeometryRef> supports;
-                for (int plane = 0; plane < 3; ++plane) { GeometryRef r; r.kind = 1; r.index = plane; supports.append(r); }
-                const int sketchPosition = viewport->storyboardIndex(true, index);
-                for (const auto &step : viewport->storyboard()) {
-                    if (step.sketch || viewport->storyboardIndex(false, step.index) >= sketchPosition) continue;
-                    const auto &body = viewport->extrusions().at(step.index);
-                    if (body.suppressed || !body.error.isEmpty()) continue;
-                    if (body.feature == BodyFeature::DatumPlane && body.datumValid) {
-                        GeometryRef r; r.kind = 8; r.index = step.index; r.featureId = body.featureId;
-                        supports.append(r); names.append(body.name);
-                    } else if (body.forgeBody) for (auto face : body.forgeBody->faces()) {
-                        const auto &data = body.forgeBody->face(face);
-                        if (data.surface->type() != ForgeCad::Kernel::SurfaceType::Plane || data.loops.empty()) continue;
-                        const auto first = body.forgeBody->loop(data.loops.front()).first;
-                        if (!first.valid()) continue;
-                        GeometryRef r; r.kind = 5; r.index = step.index; r.featureId = body.featureId;
-                        r.point = ForgeCad::faceReference(*body.forgeBody, face, body.forgeBody->finPoint(first, 0.5));
-                        supports.append(r); names.append(QStringLiteral("%1 — F%2").arg(body.name).arg(face.index));
-                    }
-                }
-                QDialog chooser(this);
-                chooser.setWindowTitle(QStringLiteral("Piano dello schizzo"));
-                auto *layout = new QFormLayout(&chooser);
-                auto *choices = new QComboBox(&chooser);
-                choices->setObjectName(QStringLiteral("sketchSupportChoice"));
-                choices->addItems(names);
-                layout->addRow(QStringLiteral("Nuovo riferimento:"), choices);
-                auto *explanation = new QLabel(QStringLiteral("Geometria e quote conservano le coordinate locali sul nuovo piano."), &chooser);
-                explanation->setWordWrap(true); layout->addRow(explanation);
-                auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &chooser);
-                connect(buttons, &QDialogButtonBox::accepted, &chooser, &QDialog::accept);
-                connect(buttons, &QDialogButtonBox::rejected, &chooser, &QDialog::reject);
-                layout->addRow(buttons);
-                if (chooser.exec() == QDialog::Accepted) {
-                    const QString error = viewport->changeSketchSupport(index, supports.at(choices->currentIndex()));
-                    if (!error.isEmpty()) QMessageBox::warning(this, QStringLiteral("Piano dello schizzo"), error);
-                }
+                // Lascia terminare l'evento del menu prima di acquisire il mouse nella vista.
+                const auto storyId = viewport->sketches().at(index).storyId;
+                QTimer::singleShot(0, viewport, [this, viewport, modelTree, index, storyId] {
+                    if (viewport->interactionLocked() || viewport->documentReadOnly()
+                        || index < 0 || index >= viewport->sketches().size()
+                        || viewport->sketches().at(index).storyId != storyId) return;
+                    changeSketchPlane(this, viewport, modelTree, index);
+                });
             }
             else if (chosen && chosen == datumSketch) viewport->createDatumSketch(index, QStringLiteral("Schizzo %1").arg(viewport->sketches().size() + 1));
             else if (chosen && chosen == remove) viewport->deleteObject(kind, index);
@@ -870,6 +916,17 @@ void PdfWindow::initializeFileMenu(WindowSetup &setup) {
     newAction = fileMenu->addAction(QStringLiteral("Nuovo"));
     newAction->setShortcut(QKeySequence::New);
     connect(newAction, &QAction::triggered, this, &PdfWindow::newDocument);
+    auto *newAssembly = fileMenu->addAction(QStringLiteral("Nuovo assieme"));
+    newAssembly->setObjectName("newAssemblyAction");
+    connect(newAssembly,&QAction::triggered,this,[this] {
+        auto *host = ForgeCad::documentTabsWindow(this);
+        auto *target = host ? host->newModel() : new PdfWindow;
+        if (!target) return;
+        target->viewport_->setAssemblyDocument(true);
+        ForgeCad::setAssemblyWorkspace(target,true);
+        target->updateWindowTitle();
+        if (!host) ForgeCad::showDocumentWorkspace(target,this,false);
+    });
     openAction = fileMenu->addAction(QStringLiteral("Apri..."));
     openAction->setShortcut(QKeySequence::Open);
     connect(openAction, &QAction::triggered, this, &PdfWindow::openDocument);
@@ -1824,7 +1881,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     sectionAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+X")));
     sectionAction->setCheckable(true);
     sectionAction->setObjectName(QStringLiteral("sectionViewAction"));
-    sectionAction->setToolTip(QStringLiteral("Vista in sezione. Trascina gli anelli o modifica l’inclinazione nel pannello. Tieni premuto Shift mentre trascini la freccia per agganciare la geometria."));
+    sectionAction->setToolTip(QStringLiteral("Trascina le frecce XYZ per spostare il piano e gli anelli per ruotarlo. Maiusc aggancia la geometria. Trascina il bordo per muovere il piano lungo la normale."));
     sectionParameters = viewMenu->addAction(QStringLiteral("Parametri della sezione..."));
     {
         // Finestra fluttuante come le altre (non modale: la vista resta attiva; si sposta trascinandola).
@@ -1844,7 +1901,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
         offsetBox->setDecimals(4);
         offsetBox->setRange(-1e6, 1e6);
         offsetBox->setKeyboardTracking(false);
-        offsetBox->setToolTip(QStringLiteral("Tieni premuto Shift mentre trascini la freccia nel viewport per agganciare la geometria."));
+        offsetBox->setToolTip(QStringLiteral("Trascina il bordo lungo la normale o usa le frecce XYZ. Tieni premuto Maiusc per agganciare la geometria."));
         auto *flipBox = new QCheckBox(QStringLiteral("Inverti il lato"), panel);
         flipBox->setObjectName(QStringLiteral("sectionFlipSide"));
         auto *capsBox = new QCheckBox(QStringLiteral("Riempi le sezioni dei solidi"), panel);
@@ -1926,7 +1983,8 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
             tangent = orientation.rotatedVector(QVector3D(1, 0, 0));
             return true;
         };
-        const auto resetRotation = [state] {
+        const auto resetRotation = [state,viewport] {
+            viewport->resetSectionPivot();
             state->rotation = {};
             state->pivotShift = {};
         };
@@ -3967,6 +4025,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     // In modalita' schizzo si spengono solo le viste standard (la vista resta normale
     // al piano); il resto del menu Visualizza (trasparenza dei corpi, zoom...) resta attivo.
     viewport->setSketchModeCallback([this, viewActions, drawingToolbar, toolbar, surfaceToolbar](bool active) {
+        if (active) ForgeCad::setAssemblyWorkspace(this,false);
         for (QAction *action : *viewActions) action->setEnabled(!active);
         toolbar->setProperty("toolbarModeHidden", active);
         surfaceToolbar->setProperty("toolbarModeHidden", active);
@@ -4223,6 +4282,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
         window->beginForegroundProgress(QStringLiteral("Ricostruzione del modello recuperato..."));
         window->loadingDocument_=true;window->viewport_->loadDocument(std::move(state));window->loadingDocument_=false;
         window->endForegroundProgress();
+        ForgeCad::setAssemblyWorkspace(window,window->viewport_->assemblyDocument());
         window->documentModified_=true;window->recoveredSource_=entry;window->recovery_->changed();
         window->refreshDocumentEditAccess();window->updateWindowTitle();window->show();
         window->statusBar()->showMessage(QStringLiteral("Recuperato %1. Salva con nome per conservare la copia.").arg(entry.title),15000);
@@ -4305,7 +4365,9 @@ void PdfWindow::refreshDocumentEditAccess(){
     refreshDocumentRevisionPanel();
 }
 void PdfWindow::updateWindowTitle() {
-    const QString name = documentPath_.isEmpty() ? QStringLiteral("Senza nome") : QFileInfo(documentPath_).fileName();
+    const QString name = documentPath_.isEmpty()
+        ? (viewport_->assemblyDocument() ? QStringLiteral("Assieme senza nome") : QStringLiteral("Senza nome"))
+        : QFileInfo(documentPath_).fileName();
     setWindowTitle(QStringLiteral("%1%2%3 - %4").arg(name, documentModified_ ? QStringLiteral(" *") : QString(),
         documentEditAccess_.readOnly?QStringLiteral(" [sola lettura]"):QString(),QGuiApplication::applicationDisplayName()));
 }
@@ -4465,6 +4527,7 @@ void PdfWindow::newDocument() {
     loadingDocument_ = false;
     documentLock_.reset();
     documentDiskFingerprint_.clear();
+    ForgeCad::setAssemblyWorkspace(this,false);
     documentPath_.clear();
     documentModified_ = false;
     refreshDocumentEditAccess();
@@ -4472,13 +4535,17 @@ void PdfWindow::newDocument() {
 }
 
 void PdfWindow::openDocument() {
-    QFileDialog dialog(this, QStringLiteral("Apri"), QFileInfo(documentPath_).absolutePath(),
-                       QStringLiteral("Documenti %1 (*.prt *.drw);;Modelli 3D (*.prt);;Tavole 2D (*.drw);;Tutti i file (*)").arg(QGuiApplication::applicationDisplayName()));
+    QFileDialog dialog(nullptr, Qt::Dialog);
+    // Imposta il dialogo Qt prima delle opzioni di navigazione: serve un
+    // layout a cui aggiungere l'anteprima anche sulle piattaforme con un picker nativo.
+    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
+    dialog.setWindowTitle(QStringLiteral("Apri"));
+    dialog.setDirectory(QFileInfo(documentPath_).absolutePath());
+    dialog.setNameFilters({QStringLiteral("Documenti %1 (*.prt *.PRT *.asm *.ASM *.drw)").arg(QGuiApplication::applicationDisplayName()),
+                           QStringLiteral("Modelli 3D (*.prt *.PRT)"), QStringLiteral("Assiemi (*.asm *.ASM)"), QStringLiteral("Tavole 2D (*.drw)"),
+                           QStringLiteral("Tutti i file (*)")});
     dialog.setAcceptMode(QFileDialog::AcceptOpen);
     dialog.setFileMode(QFileDialog::ExistingFile);
-    // I dialoghi nativi non espongono un'area portabile per un widget
-    // accessorio; il dialogo Qt consente la stessa anteprima su tutti i SO.
-    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
     auto *preview = new DocumentFilePreview(&dialog);
     if (auto *grid = qobject_cast<QGridLayout *>(dialog.layout()))
         grid->addWidget(preview, 0, grid->columnCount(), grid->rowCount(), 1);
@@ -4486,6 +4553,13 @@ void PdfWindow::openDocument() {
         dialog.layout()->addWidget(preview);
     connect(&dialog, &QFileDialog::currentChanged, preview, &DocumentFilePreview::setPath);
     dialog.resize(1050, 650);
+    // L'anteprima OpenGL richiede una superficie propria. Con un parent
+    // QWidget Qt può ricreare anche la superficie della finestra principale.
+    QWidget *host = window();
+    dialog.setWindowModality(Qt::WindowModal);
+    host->winId();
+    dialog.winId();
+    dialog.windowHandle()->setTransientParent(host->windowHandle());
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
     const QString path = dialog.selectedFiles().first();
     if (path.isEmpty()) return;
@@ -4572,6 +4646,8 @@ bool PdfWindow::openDocumentPathInPlace(const QString &path) {
     documentDiskFingerprint_=fingerprint;
     documentPath_ = resolved;
     documentModified_ = false;
+    ForgeCad::setAssemblyWorkspace(this,viewport_->assemblyDocument());
+    ForgeCad::refreshAssemblyTree(this,viewport_);
     refreshDocumentEditAccess();
     rememberRecentDocument(resolved);
     updateWindowTitle();
@@ -4584,13 +4660,22 @@ bool PdfWindow::openDocumentPathInPlace(const QString &path) {
 
 bool PdfWindow::saveDocument(bool askPath) {
     QString path = documentPath_;
-    if (askPath || path.isEmpty()) {
-        path = QFileDialog::getSaveFileName(this, QStringLiteral("Salva con nome"),
-                                            path.isEmpty() ? QStringLiteral("Senza nome.prt") : path,
-                                            QStringLiteral("Documenti %1 (*.prt)").arg(QGuiApplication::applicationDisplayName()));
-        if (path.isEmpty()) return false;
-        if (QFileInfo(path).suffix().compare(QLatin1String(ForgeCad::kDocumentSuffix), Qt::CaseInsensitive) != 0)
-            path += QStringLiteral(".") + QLatin1String(ForgeCad::kDocumentSuffix);
+    const bool assembly = viewport_->assemblyDocument();
+    const QString suffix = assembly ? ForgeCad::kAssemblySuffix : ForgeCad::kDocumentSuffix;
+    const bool convert = assembly && QFileInfo(path).suffix().compare(suffix,Qt::CaseInsensitive) != 0;
+    if (askPath || path.isEmpty() || convert) {
+        const auto initial = path.isEmpty() ? (assembly ? QStringLiteral("Assieme.asm") : QStringLiteral("Senza nome.prt"))
+            : convert ? QFileInfo(path).absoluteDir().filePath(QFileInfo(path).completeBaseName()+".asm") : path;
+        QFileDialog dialog(this,QStringLiteral("Salva con nome"),initial,
+                           assembly ? QStringLiteral("Assieme ForgeCAD (*.asm)") : QStringLiteral("Modello ForgeCAD (*.prt)"));
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setDefaultSuffix(suffix);
+        if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return false;
+        path = dialog.selectedFiles().first();
+        if (QFileInfo(path).suffix().compare(suffix,Qt::CaseInsensitive) != 0) {
+            QMessageBox::information(this,"Salva",QStringLiteral("Usa l’estensione .%1 per questo documento.").arg(suffix));
+            return false;
+        }
     }
     return saveDocumentPath(path);
 }
@@ -4600,6 +4685,11 @@ bool PdfWindow::saveDocumentPath(const QString &path) {
     refreshDocumentEditAccess();
     if(!documentPath_.isEmpty()&&resolved==documentPath_&&documentEditAccess_.readOnly){
         statusBar()->showMessage(documentEditAccess_.reason,10000);return false;
+    }
+    const bool assembly = QFileInfo(resolved).suffix().compare(ForgeCad::kAssemblySuffix,Qt::CaseInsensitive) == 0;
+    if (!assembly && viewport_->assemblyDocument()) {
+        statusBar()->showMessage("Salva l’assieme come file .asm.",8000);
+        return false;
     }
     const auto current = viewport_->currentDocument();
     if(!current.version.checkinId.isNull()&&QFileInfo::exists(resolved)){
@@ -4626,6 +4716,7 @@ bool PdfWindow::saveDocumentPath(const QString &path) {
     DocumentState saved = (saveBodies || pendingSketch) ? viewport_->evaluatedDocument() : current;
     if (!documentPath_.isEmpty() && ForgeCad::canonicalDocumentPath(documentPath_) != resolved)
         ForgeCad::forkDocumentIdentity(saved);
+    saved.assemblyDocument = assembly;
     const QString error = ForgeCad::saveDocumentFile(resolved, saved,
                                                      saveBodies, lock);
     endForegroundProgress();
@@ -4636,6 +4727,7 @@ bool PdfWindow::saveDocumentPath(const QString &path) {
     if (candidate) documentLock_ = std::move(candidate);
     documentDiskFingerprint_.clear();
     ForgeCad::documentFileFingerprint(resolved,documentDiskFingerprint_);
+    viewport_->setAssemblyDocument(assembly);
     viewport_->adoptDocumentIdentity(saved.version, saved.baseCheckinId);
     documentPath_ = resolved;
     documentModified_ = false;
@@ -4776,7 +4868,7 @@ QString PdfWindow::openArchivedDocument(const QString &workingPath,const ForgeCa
     if(!documentPath_.isEmpty()||documentModified_)return QStringLiteral("Aprire il modello archiviato in una nuova scheda.");
     const auto canonical=ForgeCad::canonicalDocumentPath(workingPath);ForgeCad::WorkspacePaths paths;auto error=ForgeCad::locateDocumentWorkspace(canonical,paths);DocumentState source;
     if(error.isEmpty()){ForgeCad::RevisionStore store(paths.revisions);error=ForgeCad::readNativeRevision(store,version,source);}if(!error.isEmpty())return error;
-    loadingDocument_=true;viewport_->loadDocument(source);documentPath_=canonical;documentModified_=false;loadingDocument_=false;refreshDocumentEditAccess();updateWindowTitle();rebuildModelTree();return {};
+    loadingDocument_=true;viewport_->loadDocument(source);ForgeCad::setAssemblyWorkspace(this,source.assemblyDocument);documentPath_=canonical;documentModified_=false;loadingDocument_=false;refreshDocumentEditAccess();updateWindowTitle();rebuildModelTree();return {};
 }
 void PdfWindow::openSelectedDocumentRevision() {
     if(foregroundProgressDepth_||viewport_->interactionLocked()||!documentRevisionHistory_)return;
@@ -5329,7 +5421,11 @@ void PdfWindow::rebuildModelTree() {
                 const TransformParameters &m = body.move;
                 if (m.copy || !previousStage(body.firstBody))
                     children.append((m.copy ? QStringLiteral("Copia di: ") : QStringLiteral("Corpo: ")) + extrusions.value(body.firstBody).name);
-                children.append(QStringLiteral("Traslazione: (%1, %2, %3)")
+                if (m.mate.kind != MateKind::None) {
+                    const auto &mode = ForgeCad::mateMode(m.mate.kind);
+                    for (int i = 0; i < m.mate.refs.size(); ++i)
+                        children.append(mode.labels.value(i,QStringLiteral("Perno %1").arg(i+1)) + " · " + ForgeCad::geometryRefText(m.mate.refs[i], sketches, extrusions));
+                } else children.append(QStringLiteral("Traslazione: (%1, %2, %3)")
                     .arg(ForgeCad::formatLength(m.translation[0], 6, true, this), ForgeCad::formatLength(m.translation[1], 6, true, this), ForgeCad::formatLength(m.translation[2], 6, true, this)));
                 if (std::fabs(m.angle) > 0.0)
                     children.append(QStringLiteral("Rotazione: %1\u00B0 attorno a %2").arg(m.angle).arg(ForgeCad::geometryRefText(m.axis, sketches, extrusions)));
@@ -5494,6 +5590,7 @@ void PdfWindow::rebuildModelTree() {
     if(cursorSelected && position!=previousHistoryPosition)modelTree_->scrollToItem(cursor);
     else modelTree_->verticalScrollBar()->setValue(verticalPosition);
     modelTree_->horizontalScrollBar()->setValue(horizontalPosition);
+    ForgeCad::refreshAssemblyTree(this,viewport_);
     rebuildingTree_ = false;
 }
 

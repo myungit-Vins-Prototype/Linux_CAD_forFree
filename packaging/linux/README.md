@@ -1,14 +1,13 @@
 # Integrazione di ForgeCAD con il desktop Linux
 
-Icona dell'applicazione, voce nel menu e associazione dei documenti `.prt`
-(tipo MIME `application/x-forgecad-part`, riconosciuto dalla firma `FCAD`
-all'inizio del file: i `.prt` di altri CAD non vengono presi).
+L’integrazione registra parti `.prt`, assiemi `.asm` e tavole `.drw`. La firma FASM distingue gli assiemi dai sorgenti assembler. Le tavole hanno il campo JSON `format` uguale a `ForgeCAD.Drawing`. Per i temi che mostrano un foglio generico con i nomi MIME standard sono disponibili anche gli alias `forgecadassembly` e `forgecaddrawing`.
 
 ## File
 
 | File | Contenuto |
 |---|---|
 | `icons/forgecad.svg` | Icona dell'applicazione (sorgente vettoriale) |
+| `icons/forgecad-assembly.svg`, `icons/forgecad-drawing.svg` | Icone di assiemi e tavole |
 | `icons/forgecad-document.svg` | Icona dei documenti `.prt` |
 | `icons/hicolor/<N>x<N>/apps/forgecad.png` | Icona dell'applicazione a 16–512 px |
 | `icons/hicolor/<N>x<N>/mimetypes/application-x-forgecad-part.png` | Icona dei documenti a 16–512 px |
@@ -20,11 +19,11 @@ all'inizio del file: i `.prt` di altri CAD non vengono presi).
 
 ## Installazione
 
-Dopo la compilazione (`cmake --build forgecad-cuda-build -j`), per l'utente
+Dopo la compilazione (`cmake --build forgecad-release -j`), per l'utente
 corrente e senza permessi di root:
 
 ```sh
-packaging/linux/install-desktop-integration.sh                 # usa forgecad-cuda-build/forgecad
+packaging/linux/install-desktop-integration.sh                 # usa forgecad-release/forgecad
 packaging/linux/install-desktop-integration.sh /percorso/forgecad
 ```
 
@@ -36,7 +35,7 @@ ForgeCAD come programma predefinito per i `.prt`.
 Per un'installazione di sistema (binario in `bin`, il resto in `share`):
 
 ```sh
-cmake --install forgecad-cuda-build --prefix /usr/local   # con sudo se serve
+cmake --install forgecad-release --prefix /usr/local   # con sudo se serve
 ```
 
 ## Disinstallazione
@@ -52,7 +51,7 @@ Per l'utente si tolgono voce del menu, icone e tipo MIME, e `forgecad.desktop`
 da tutte le associazioni di `mimeapps.list` (prima si salva una copia,
 `mimeapps.list.forgecad-bak`); le righe rimaste senza programmi spariscono.
 Con `--system` si tolgono il binario e i file di `cmake --install` (anche
-quelli elencati in `forgecad-cuda-build/install_manifest.txt`, se c'e'). I
+quelli elencati in `forgecad-release/install_manifest.txt`, se c'e'). I
 documenti e la cartella del progetto non si toccano.
 
 ## Rigenerare i PNG
@@ -61,6 +60,9 @@ Se si modificano gli SVG:
 
 ```sh
 for s in 16 24 32 48 64 128 256 512; do
+    for type in assembly drawing; do
+        rsvg-convert -w $s -h $s icons/forgecad-$type.svg -o icons/hicolor/${s}x${s}/mimetypes/application-x-forgecad-$type.png
+    done
     rsvg-convert -w $s -h $s icons/forgecad.svg -o icons/hicolor/${s}x${s}/apps/forgecad.png
     rsvg-convert -w $s -h $s icons/forgecad-document.svg -o icons/hicolor/${s}x${s}/mimetypes/application-x-forgecad-part.png
 done

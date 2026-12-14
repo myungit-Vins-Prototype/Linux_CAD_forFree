@@ -15,6 +15,8 @@ static void cadRenderMaterials(bool native) {
     auto bodies = view->modelBodies();
     bodies[0].renderMaterial = {QColor(210, 218, 228), .92, .13, 1, RenderMaterial::PolishedSteel};
     bodies[1].renderMaterial = {QColor(228, 213, 184), .76, .46, .71, RenderMaterial::SatinAluminum};
+    bodies[0].renderMaterial.ior = 1.333;
+    bodies[1].renderMaterial.ior = 2.417;
     require(view->setRenderMaterials(bodies).isEmpty(), "applicazione dei due materiali");
     view->undo();
     require(view->modelBodies()[0].renderMaterial == RenderMaterial{}, "Undo ripristina il materiale precedente");
@@ -22,7 +24,7 @@ static void cadRenderMaterials(bool native) {
     require(view->modelBodies()[1].renderMaterial == bodies[1].renderMaterial, "Redo ripristina i parametri");
     RenderSceneAssets scene;
     scene.floor = native;
-    scene.floorColor = QColor(164, 119, 88);
+    scene.floorMaterial.color = QColor(164, 119, 88);
     QBuffer imageBuffer(&scene.background);
     require(imageBuffer.open(QIODevice::WriteOnly), "buffer dello sfondo");
     QImage background(32, 16, QImage::Format_RGB32);
@@ -55,8 +57,50 @@ static void cadRenderMaterials(bool native) {
     require(loadDocumentFile(path, saved).isEmpty() && saved.modelBodies.size() == bodies.size(), "riapertura CAD");
     for (qsizetype i = 0; i < bodies.size(); ++i)
         require(saved.modelBodies[i].id == bodies[i].id && saved.modelBodies[i].renderMaterial == bodies[i].renderMaterial,
-                "materiale, texture e displacement seguono l’ID del corpo nel file");
+                "materiale, IOR, texture e displacement seguono l’ID del corpo nel file");
+    QByteArray newDefinition;
+    require(encodeDocument(view->documentState(), newDefinition, false).isEmpty(), "definizione PRT94");
+    auto legacyPayload = testDocumentUncompress(newDefinition, 11);
+    DocumentState previous;
+    require(decodeDocument(documentReadFixture(legacyPayload, 97), previous).isEmpty()
+            && previous.renderAssets == scene, "PRT97 mantiene tinta, posa e ombre sulla foto");
+    for (const auto &body : saved.modelBodies) {
+        QByteArray record;
+        QDataStream out(&record, QIODevice::WriteOnly);
+        out.setVersion(QDataStream::Qt_6_0);
+        const auto &m = body.renderMaterial;
+        out << body.id << body.name << body.visible << body.tipFeatureId << body.meshColor
+            << m.color << m.metallic << m.roughness << m.opacity << quint8(m.preset);
+        const auto offset = legacyPayload.indexOf(record);
+        require(offset >= 0, "offset IOR nel record del corpo");
+        legacyPayload.remove(offset + record.size(), sizeof(double));
+    }
+    DocumentState legacy;
+    require(decodeDocument(documentReadFixture(legacyPayload, 93), legacy).isEmpty()
+            && legacy.modelBodies.size() == bodies.size(), "riapertura PRT93 con materiali");
+    for (qsizetype i = 0; i < bodies.size(); ++i) {
+        auto expected = bodies[i].renderMaterial;
+        expected.ior = RenderMaterial::defaultIor;
+        require(legacy.modelBodies[i].renderMaterial == expected, "IOR predefinito nei PRT93");
+    }
     require(saved.renderAssets == scene, "sfondo, HDRI, intensità e posa del pavimento conservati nel .prt");
+    auto tiled = saved;
+    auto &ground = tiled.renderAssets.floorMaterial;
+    ground = {QColor(29, 119, 200), .42, .24, .83, RenderMaterial::Plastic,
+              {scene.background, QStringLiteral("Ceramica.png"), 3.5f, .875f}, 1.67};
+    tiled.renderAssets.floorShadowsOnPhoto = false;
+    for (bool assembly : {false, true}) {
+        tiled.assemblyDocument = assembly;
+        QByteArray encoded;
+        DocumentState decoded;
+        require(encodeDocument(tiled, encoded, false).isEmpty() && decodeDocument(encoded, decoded).isEmpty()
+                && decoded.assemblyDocument == assembly && decoded.renderAssets == tiled.renderAssets
+                && decoded.modelBodies[0].renderMaterial == bodies[0].renderMaterial,
+                "materiale completo e texture del pavimento distinti dai corpi in PRT e ASM");
+    }
+    ground.texture.repeat = 101;
+    QByteArray invalidFloor;
+    require(!encodeDocument(tiled, invalidFloor, false).isEmpty(), "texture del pavimento fuori intervallo respinta");
     auto lit = saved;
     lit.renderAssets.lights = view->copyModelLights();
     lit.renderAssets.lights->append(view->newRenderLight(true, true));
@@ -75,6 +119,9 @@ static void cadRenderMaterials(bool native) {
     auto damaged = bodies;
     damaged[1].renderMaterial.roughness = 1.01;
     require(!view->setRenderMaterials(damaged).isEmpty(), "valori fuori intervallo respinti");
+    damaged = bodies;
+    damaged[1].renderMaterial.ior = std::numeric_limits<double>::quiet_NaN();
+    require(!view->setRenderMaterials(damaged).isEmpty(), "IOR non finito respinto");
     if (!native) return;
 
     view->loadDocument(std::move(saved));
@@ -115,8 +162,8 @@ static void cadRenderMaterials(bool native) {
     require(view->sceneModelViewMatrix() == yawed, "la rotazione non intercetta i tasti con modificatori");
     press(Qt::Key_K);
     const auto pitched = view->sceneModelViewMatrix();
-    require(pitched != yawed && view->buildRhiFrame().view == pitched, "IJKL ruota la camera della scena bgfx");
-    require(view->buildRhiFrame().renderAssets.lights == scene.lights, "ruotare la camera non sposta le sorgenti salvate");
+    require(pitched != yawed && view->buildViewportFrame().view == pitched, "IJKL ruota la camera della scena bgfx");
+    require(view->buildViewportFrame().renderAssets.lights == scene.lights, "ruotare la camera non sposta le sorgenti salvate");
     view->setViewPreset(4);
     view->fitAll();
     const auto capture = [&] {
@@ -127,12 +174,12 @@ static void cadRenderMaterials(bool native) {
             QThread::msleep(8);
         }
         const auto image = view->grabFramebuffer();
-        require(view->directSurface_ && view->isValid() && !image.isNull(), "frame nativo della scena CAD in bgfx");
+        require(view->bgfxSurface_ && view->isValid() && !image.isNull(), "frame nativo della scena CAD in bgfx");
         return image;
     };
     const auto renderMeshes = [&] {
-        using Pass = ForgeCad::Gui::RhiViewportFrame::Pass;
-        return view->buildRhiFrame().geometry[size_t(Pass::Faces)];
+        using Pass = ForgeCad::Gui::ViewportFrame::Pass;
+        return view->buildViewportFrame().geometry[size_t(Pass::Faces)];
     };
     const auto displaced = renderMeshes();
     auto flat = bodies;
@@ -234,12 +281,24 @@ static void cadRenderMaterials(bool native) {
     assets.background.clear();
     view->setRenderAssets(assets);
     const auto coloredFloor = capture();
-    assets.floorColor = QColor(37, 89, 180);
+    assets.floorMaterial.color = QColor(37, 89, 180);
     view->setRenderAssets(assets);
-    require(capture() != coloredFloor, "il colore del pavimento modifica il frame");
+    const auto blueFloor = capture();
+    require(blueFloor != coloredFloor, "il colore del pavimento modifica il frame");
+    assets.floorMaterial.texture = {scene.background, QStringLiteral("Verde.png"), 2.f};
+    view->setRenderAssets(assets);
+    const auto flatFloor = capture();
+    require(flatFloor != blueFloor, "la texture colora il pavimento nella vista raster");
+    assets.floorMaterial.texture.displacement = 1.f;
+    view->setRenderAssets(assets);
+    require(capture() != flatFloor, "il displacement sposta il pavimento nella vista raster");
     view->setRenderAssets(scene);
     auto *editFloor = window.findChild<QAction *>(QStringLiteral("bgfxRenderFloorPoseAction"));
-    require(editFloor, "posizione e orientamento del pavimento nel menu Rendering");
+    const auto actions = renderMenu->actions();
+    require(editFloor && editFloor->text() == QStringLiteral("Pavimento…")
+            && std::count_if(actions.cbegin(), actions.cend(), [](QAction *action) {
+                return action->text().contains(QStringLiteral("pavimento"), Qt::CaseInsensitive);
+            }) == 1, "una sola voce Pavimento nel menu Rendering");
     bool floorEdited = false;
     QTimer::singleShot(0, &window, [&] {
         auto *panel = view->findChild<QDialog *>(QStringLiteral("renderFloorDialog"));
@@ -247,10 +306,18 @@ static void cadRenderMaterials(bool native) {
         auto *yUp = panel->findChild<QPushButton *>(QStringLiteral("renderFloorYUp"));
         auto *offset = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderFloorOffsetY"));
         auto *apply = panel->findChild<QDialogButtonBox *>();
-        if (yUp && offset && apply) {
+        auto *roughness = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderMaterialRoughness"));
+        auto *preset = panel->findChild<QComboBox *>(QStringLiteral("renderMaterialPreset"));
+        auto *photo = panel->findChild<QCheckBox *>(QStringLiteral("renderFloorShadowsOnPhoto"));
+        if (yUp && offset && apply && roughness && preset && photo
+            && panel->findChild<QPushButton *>(QStringLiteral("renderMaterialTextureChoose"))) {
+            preset->setCurrentIndex(RenderMaterial::SatinAluminum);
+            preset->activated(RenderMaterial::SatinAluminum);
+            roughness->setValue(23);
             yUp->click();
             offset->setValue(3);
-            floorEdited = view->renderAssets() == scene && view->renderAssetDraft_
+            floorEdited = view->renderAssets() == scene && view->renderAssetDraft_ && !photo->isChecked()
+                && view->renderAssetDraft_->floorMaterial.roughness == .23
                 && view->renderAssetDraft_->floorOffset.y() == 3 && view->renderAssetDraft_->floorRotation.x() == -90;
             apply->button(QDialogButtonBox::Ok)->click();
         } else panel->reject();
@@ -259,6 +326,27 @@ static void cadRenderMaterials(bool native) {
     require(floorEdited && view->renderAssets().floorRotation.x() == -90
             && view->renderAssets().floorOffset.y() == 3 && !view->renderAssetDraft_,
             "Y verso l’alto e spostamento confermati senza lasciare la bozza");
+    const auto confirmedFloor = view->renderAssets();
+    require(confirmedFloor.floorMaterial.metallic == 1 && confirmedFloor.floorMaterial.roughness == .23
+            && !confirmedFloor.floorShadowsOnPhoto && view->modelBodies()[0].renderMaterial == bodies[0].renderMaterial,
+            "stesso pannello dei corpi, modifica indipendente del pavimento");
+    view->undo();
+    require(view->renderAssets() == scene, "un solo Undo per materiale e posa del pavimento");
+    view->redo();
+    require(view->renderAssets() == confirmedFloor, "Redo della modifica completa");
+    bool floorHidden = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *panel = view->findChild<QDialog *>(QStringLiteral("renderFloorDialog"));
+        if (!panel) return;
+        if (auto *enabled = panel->findChild<QCheckBox *>(QStringLiteral("renderFloorEnabled"))) {
+            enabled->click();
+            floorHidden = view->renderAssetDraft_ && !view->renderAssetDraft_->floor;
+        }
+        panel->reject();
+    });
+    editFloor->trigger();
+    require(floorHidden && !view->renderAssetDraft_ && view->renderAssets() == confirmedFloor,
+            "Annulla elimina la bozza di visibilità senza modificare il documento");
     view->setRenderAssets(scene);
     auto *editImages = window.findChild<QAction *>(QStringLiteral("bgfxRenderSceneImagesAction"));
     require(editImages, "voce Sfondo e HDRI nel menu Rendering");
@@ -377,6 +465,11 @@ static void cadRenderMaterials(bool native) {
             require(choice && pick && choice->count() == 2 && choice->findData(2) < 0,
                     "l’elenco dei materiali esclude l’operando consumato");
             require(choice->currentData().toInt() == 0, "l’editor riprende il corpo selezionato");
+            auto *ior = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderMaterialIor"));
+            require(ior && ior->minimum() == 1.0 && ior->maximum() == 3.0
+                        && ior->value() == bodies[0].renderMaterial.ior, "IOR del corpo nell’editor");
+            ior->setValue(1.777);
+            require(view->renderMaterialDraft_[0].renderMaterial.ior == 1.777, "IOR nella bozza del corpo");
             pick->click();
             require(pick->isChecked() && view->referencePicking(), "Scegli nella vista attiva il picker di facce");
             const QPointF point = view->projectWorldPoint({24, 14.5f, 5});

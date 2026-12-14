@@ -8,7 +8,7 @@
 #                                                               prefisso predefinito /usr/local
 #
 # Per l'utente toglie quello che ha messo install-desktop-integration.sh: voce
-# del menu, icone, tipo MIME dei .prt e le associazioni a forgecad.desktop in
+# del menu, icone, tipo MIME dei .prt, .asm e .drw e le associazioni a forgecad.desktop in
 # mimeapps.list (copia di sicurezza accanto, *.forgecad-bak). Il binario e i
 # documenti non si toccano.
 set -eu
@@ -25,9 +25,17 @@ refresh() {  # $1 = cartella share
 
 remove_icons() {  # $1 = cartella hicolor
     for size in $SIZES; do
-        rm -f "$1/${size}x${size}/apps/forgecad.png" "$1/${size}x${size}/mimetypes/application-x-forgecad-part.png"
+        rm -f "$1/${size}x${size}/apps/forgecad.png"
+        for type in part assembly drawing; do
+            rm -f "$1/${size}x${size}/mimetypes/application-x-forgecad-$type.png"
+            if [ "$type" != part ]; then rm -f "$1/${size}x${size}/mimetypes/forgecad$type.png"; fi
+        done
     done
-    rm -f "$1/scalable/apps/forgecad.svg" "$1/scalable/mimetypes/application-x-forgecad-part.svg" 2>/dev/null || true
+    rm -f "$1/scalable/apps/forgecad.svg" 2>/dev/null || true
+    for type in part assembly drawing; do
+        if [ "$type" != part ]; then rm -f "$1/scalable/mimetypes/forgecad$type.svg" 2>/dev/null || true; fi
+        rm -f "$1/scalable/mimetypes/application-x-forgecad-$type.svg" 2>/dev/null || true
+    done
 }
 
 # Toglie forgecad.desktop da tutte le associazioni di un mimeapps.list; le

@@ -11,25 +11,26 @@
 
 namespace ForgeCad::Gui {
 
-struct RhiViewportFrame;
+struct ViewportFrame;
 struct PathTraceGeometryCache;
 
 // Snapshot GPU del render finale, a risoluzione indipendente dal widget.
 class BgfxPathTracer {
 public:
-    void advance(PathTraceRequest &request, const std::function<RhiViewportFrame()> &buildFrame);
+    void advance(PathTraceRequest &request, const std::function<ViewportFrame()> &buildFrame);
     void release(bool clearGeometryCache = false);
 
-    QString startPreview(QSize resolution, int bounces, const RhiViewportFrame &frame);
-    QString resetPreviewCamera(const RhiViewportFrame &frame);
+    QString startPreview(QSize resolution, int bounces, TraceMode mode, int caustics, int abbe, const ViewportFrame &frame);
+    QString resetPreviewCamera(const ViewportFrame &frame);
     void advancePreview();
     bgfx::TextureHandle previewTexture() const { return output_; }
     int previewSamples() const { return samplesDone_; }
     static constexpr int previewSampleLimit = 48;
 
 private:
-    QString start(const PathTraceSettings &settings, const RhiViewportFrame &frame, bool interactive = false);
-    QString setCamera(const RhiViewportFrame &frame, QSize size);
+    QString start(const PathTraceSettings &settings, const ViewportFrame &frame, bool interactive = false);
+    QString setCamera(const ViewportFrame &frame, QSize size);
+    void matchLighting(PathTraceCpuScene &scene);
     void packLights(const QVector<RenderSceneLight> &lights, QVector4D *out) const;
     void dispatch(bgfx::ViewId view, int firstRow, int rows, int previousSamples, int batch);
     void tuneTiles();
@@ -78,7 +79,7 @@ private:
     std::shared_ptr<PathTraceOidnJob> oidnJob_;
     bgfx::TextureHandle tileProbe_ = BGFX_INVALID_HANDLE;
     uint32_t tileProbePixel_ = 0;
-    std::shared_ptr<PathTraceCpuScene> cpuScene_;
+    std::shared_ptr<PathTraceCpuScene> cpuScene_, previewMeter_;
     std::shared_ptr<PathTraceCpuProbe> cpuProbe_;
     std::shared_ptr<PathTraceCpuJob> cpuJob_;
     int cpuRows_ = 0, cpuTileRows_ = 0, previewCpuRows_ = 0;

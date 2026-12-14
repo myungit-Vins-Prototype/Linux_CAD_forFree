@@ -16,7 +16,7 @@ enum class GeometryRefFamily {
     LoftStartFaces, LoftEndFaces, LoftSections, LoftEdgeGuides,
     Extent, MoveAxis, RevolveAxis, DraftNeutral, ThickenDirection,
     SweepProfile, SweepPath, ExtractedSource, ExtractedSources, ExtractedTool,
-    LoftGuideSupports, SurfaceSources, SpatialBridgeSources, Count
+    LoftGuideSupports, SurfaceSources, SpatialBridgeSources, Assembly, Count
 };
 
 template<class Feature, class Visit>
@@ -63,6 +63,7 @@ void visitGeometryRefs(Feature &feature, GeometryRefFamily family, Visit &&visit
             }
         }
         break;
+    case GeometryRefFamily::Assembly: list(feature.move.mate.refs); break;
     case GeometryRefFamily::Count: break;
     }
 }

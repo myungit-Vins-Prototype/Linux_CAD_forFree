@@ -1,7 +1,8 @@
 // Integratore condiviso tra il programma compute bgfx e il tracciatore CPU.
 // I chiamanti forniscono la geometria, il campionamento delle texture e i tipi vettoriali.
-const float pi = 3.14159265359;
-const float epsilon = 0.00002;
+// Costanti di compilazione anche in HLSL, fuori dal buffer dei parametri.
+PT_CONST(float pi) = 3.14159265359;
+PT_CONST(float epsilon) = 0.00002;
 
 float random(PT_INOUT(uint) state)
 {
@@ -17,6 +18,11 @@ struct Hit
     vec3 normal;
     vec3 geometric;
 };
+
+int materialBase(int index)
+{
+    return index == -2 ? int(u_path[7].w) : int(u_path[5].z) + 3 * index;
+}
 
 bool intersects(vec3 low, vec3 high, vec3 origin, vec3 invDirection, float distance)
 {
@@ -64,7 +70,7 @@ Hit trace(vec3 origin, vec3 direction, float maximumDistance, bool floorEnabled)
     hit.geometric = hit.normal;
     vec3 floorNormal = PT_XYZ(u_path[16]);
     float floorDot = dot(floorNormal, direction);
-    if (floorEnabled && abs(floorDot) > 1e-8)
+    if (floorEnabled && u_path[6].z < 1.5 && abs(floorDot) > 1e-8)
     {
         float floorDistance = (u_path[16].w - dot(floorNormal, origin)) / floorDot;
         if (floorDistance > epsilon && floorDistance < hit.distance)
@@ -118,6 +124,48 @@ vec3 fresnel(vec3 base, float cosine)
     return base + (1.0 - base) * x * x * x * x * x;
 }
 
+float dielectricFresnel(float cosine, float eta)
+{
+    if (abs(eta - 1.0) < 1e-6)
+        return 0.0;
+    float ct2 = 1.0 - eta * eta * (1.0 - cosine * cosine);
+    if (ct2 <= 0.0)
+        return 1.0;
+    float ct = sqrt(ct2);
+    float s = (eta * cosine - ct) / (eta * cosine + ct);
+    float p = (cosine - eta * ct) / (cosine + eta * ct);
+    return 0.5 * (s * s + p * p);
+}
+
+// Cauchy a due termini, vincolata da nd e Vd alle righe F, d e C.
+// I pesi delle sette bande sommano a uno per ciascun canale lineare.
+float spectralIor(float nd, int band)
+{
+    if (u_path[12].x <= 0.0 || nd <= 1.0)
+        return nd;
+    float wavelength = band == 0 ? 660.0 : band == 1 ? 610.0 : band == 2 ? 580.0
+        : band == 3 ? 545.0 : band == 4 ? 505.0 : band == 5 ? 465.0 : 430.0;
+    float offset = (1.0 / (wavelength * wavelength) - 1.0 / (587.6 * 587.6))
+        / (1.0 / (486.1 * 486.1) - 1.0 / (656.3 * 656.3));
+    return nd + (nd - 1.0) * u_path[12].x * offset;
+}
+
+vec3 spectralWeight(int band)
+{
+    vec3 rgb = band == 0 ? vec3(1.0, 0.0, 0.0) : band == 1 ? vec3(1.0, 0.38, 0.0)
+        : band == 2 ? vec3(0.65, 1.0, 0.0) : band == 3 ? vec3(0.0, 1.0, 0.0)
+        : band == 4 ? vec3(0.0, 0.62, 0.75) : band == 5 ? vec3(0.0, 0.0, 1.0)
+        : vec3(0.15, 0.0, 1.0);
+    return rgb / vec3(2.8, 3.0, 2.75);
+}
+
+float surfaceTransmission(vec4 properties)
+{
+    float transmission = 1.0 - clamp(properties.y, 0.0, 1.0);
+    // Due interfacce di un solido condividono la trasparenza impostata.
+    return properties.z > 0.0 ? sqrt(transmission) : transmission;
+}
+
 float smithVisibility(float nv, float nl, float alpha2)
 {
     float v = nl * sqrt(nv * nv * (1.0 - alpha2) + alpha2);
@@ -142,11 +190,17 @@ float transmittance(vec3 origin, vec3 direction, float distance)
     for (int layer = 0; layer < 8; ++layer)
     {
         Hit blocker = trace(origin, direction, distance, false);
-        if (blocker.material < 0)
+        if (blocker.material == -1)
             break;
 
-        vec4 material = entry(int(u_path[5].z) + 3 * blocker.material + 1);
-        visibility *= 1.0 - material.y;
+        vec4 material = entry(materialBase(blocker.material) + 1);
+        float ior = abs(material.z);
+        // La faccia determina ingresso/uscita. L'angolo di Fresnel segue la
+        // normale CAD interpolata, continua sulle superfici lisce.
+        float side = dot(direction, blocker.geometric);
+        float cosine = clamp(abs(dot(direction, blocker.normal)), 0.0, 1.0);
+        float eta = material.z < 0.0 || side < 0.0 ? 1.0 / ior : ior;
+        visibility *= surfaceTransmission(material) * (1.0 - dielectricFresnel(cosine, eta));
         if (visibility < 0.001)
             return 0.0;
 
@@ -171,7 +225,7 @@ vec3 sampleLamp(int base, float halfHeight, PT_INOUT(uint) state)
 }
 
 vec3 directLight(vec3 position, vec3 n, vec3 view, vec3 color, vec3 f0, vec3 diffuse,
-                 float alpha2, float opacity, PT_INOUT(uint) state)
+                 float alpha2, float coverage, float eta, PT_INOUT(uint) state)
 {
     vec3 sum = vec3_splat(0.0);
     for (int i = 0; i < int(u_path[10].y); ++i)
@@ -193,9 +247,11 @@ vec3 directLight(vec3 position, vec3 n, vec3 view, vec3 color, vec3 f0, vec3 dif
         vec3 h = normalize(view + light);
         float nh = max(dot(n, h), 0.0);
         float nv = max(dot(n, view), epsilon);
-        vec3 f = fresnel(f0, dot(view, h));
-        vec3 specular = distribution(nh, alpha2) * smithVisibility(nv, nl, alpha2) * f;
-        vec3 lambert = diffuse * color * (1.0 - f) * (opacity / pi);
+        float vh = clamp(dot(view, h), 0.0, 1.0);
+        vec3 f = fresnel(f0, vh);
+        vec3 reflected = coverage * f + (1.0 - coverage) * dielectricFresnel(vh, eta);
+        vec3 specular = distribution(nh, alpha2) * smithVisibility(nv, nl, alpha2) * reflected;
+        vec3 lambert = diffuse * color * (1.0 - f) * (coverage / pi);
         sum += visible * nl * (lambert + specular) * radiance / max(distance * distance, 0.1);
     }
     return sum;
@@ -247,6 +303,69 @@ vec3 hemisphere(vec3 n, float cosine, float azimuth)
     return normalize(n * cosine + sine * (cos(azimuth) * tangent + sin(azimuth) * cross(n, tangent)));
 }
 
+// Il nucleo 3(1 - d²/r²)²/(πr²) ha integrale unitario sul piano.
+// La tolleranza normale rimane stretta anche quando si allarga il raggio.
+vec3 causticIrradiance(vec3 position, vec3 normal, int receiver)
+{
+    vec4 mapInfo = u_path[11];
+    if (mapInfo.y <= 0.0 || greatest(abs(position)) > 48.0)
+        return vec3_splat(0.0);
+    vec4 layoutInfo = entry(int(mapInfo.x));
+    if (receiver == -2 && u_path[6].z < 1.5)
+    {
+        vec3 axisX = PT_XYZ(u_path[18]);
+        vec3 axisY = cross(PT_XYZ(u_path[16]), axisX);
+        vec2 uv = vec2(dot(position, axisX), dot(position, axisY)) * layoutInfo.z;
+        int width = int(layoutInfo.y);
+        int start = int(mapInfo.x) + 1;
+        vec3 light = vec3_splat(0.0);
+        for (int layer = 0; layer < int(layoutInfo.x); ++layer)
+        {
+            vec2 p = uv + 0.5 * layoutInfo.y;
+            if (min(p.x, p.y) >= 0.0 && max(p.x, p.y) < layoutInfo.y - 1.0)
+            {
+                int i = start + int(p.x) + int(p.y) * width;
+                float x = p.x - float(int(p.x));
+                float y = p.y - float(int(p.y));
+                vec3 a = mix(PT_XYZ(entry(i)), PT_XYZ(entry(i + 1)), x);
+                vec3 b = mix(PT_XYZ(entry(i + width)), PT_XYZ(entry(i + width + 1)), x);
+                light += mix(a, b, y);
+            }
+            start += width * width;
+            uv = uv * 0.5;
+        }
+        return light * mapInfo.y;
+    }
+    float frequency = mapInfo.z;
+    float depthLimit = 0.125 / frequency;
+    int offset = int(layoutInfo.w);
+    vec3 sum = vec3_splat(0.0);
+    for (int level = 0; level <= int(mapInfo.w); ++level)
+    {
+        int side = level == 0 ? 64 : 32;
+        vec3 p = position * frequency + 1024.0;
+        int cell = (int(p.x) % side) + side * ((int(p.y) % side) + side * (int(p.z) % side));
+        vec4 span = entry(offset + cell);
+        offset += side * side * side;
+        frequency *= 0.5;
+        int samples = int(span.z);
+        if (samples == 0) continue;
+        vec3 localSum = vec3_splat(0.0);
+        for (int i = 0; i < samples; ++i)
+        {
+            int base = int(span.x) + 2 * i;
+            vec4 photon = entry(base);
+            vec3 delta = PT_XYZ(photon) - position;
+            if (int(photon.w) != receiver || abs(dot(delta, normal)) >= depthLimit) continue;
+            vec4 flux = entry(base + 1);
+            float weight = max(0.0, 1.0 - dot(delta, delta) * flux.w);
+            localSum += PT_XYZ(flux) * (flux.w * weight * weight);
+        }
+        sum += localSum * (span.y / span.z);
+    }
+    return sum * (3.0 * mapInfo.y / pi);
+}
+
 vec3 rayOrigin(vec2 uv)
 {
     return PT_XYZ(u_path[1]) + PT_XYZ(u_path[2]) * (2.0 * uv.x - 1.0) + PT_XYZ(u_path[3]) * (1.0 - 2.0 * uv.y);
@@ -264,12 +383,22 @@ vec4 surfaceGuide(vec2 uv)
     n /= abs(n.x) + abs(n.y) + abs(n.z);
     vec2 signs = step(vec2_splat(0.0), PT_XY(n)) * 2.0 - 1.0;
     vec2 oct = n.z >= 0.0 ? PT_XY(n) : (1.0 - abs(PT_YX(n))) * signs;
-    float roughness = hit.material == -2 ? 0.82 : entry(int(u_path[5].z) + 3 * hit.material + 1).x;
+    float roughness = entry(materialBase(hit.material) + 1).x;
     float surface = hit.material == -2 ? 1.0 : float(hit.material + 2);
     return vec4(oct, hit.distance, surface + 0.25 * roughness);
 }
 
-vec3 integrate(vec2 uv, PT_INOUT(uint) state
+// Il raggio trasmesso prosegue subito. Le riflessioni in attesa sono
+// sempre secondarie, quindi non vedono la foto di sfondo della camera.
+struct ReflectedRay
+{
+    vec3 origin;
+    vec3 direction;
+    vec3 weight;
+    int depth;
+};
+
+vec3 integrateBand(vec2 uv, Hit primary, PT_INOUT(uint) state, int band, PT_OUT(bool) dispersive
 #if FORGECAD_TRACE_OIDN
     , PT_OUT(vec3) albedo, PT_OUT(vec3) normal
 #endif
@@ -279,6 +408,7 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
     albedo = vec3_splat(0.0);
     normal = vec3_splat(0.0);
 #endif
+    dispersive = false;
     vec3 origin = rayOrigin(uv);
     vec3 direction = PT_XYZ(u_path[4]);
     vec3 throughput = vec3_splat(1.0);
@@ -287,20 +417,64 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
     bool photo = u_path[14].x > 0.5;
     bool showEnvironment = floorEnabled || u_path[14].y >= 0.0;
     int bounces = int(u_path[15].z);
-    for (int bounce = 0; bounce < bounces; ++bounce)
+    bool cameraPath = true;
+    int bounce = 0;
+    // Su GPU la variante è costante a compilazione: lo shader path tracing
+    // non ha bisogno della pila. La CPU legge la scelta dallo snapshot.
+    bool classic = PT_CLASSIC;
+    ReflectedRay pending[8];
+    int count = 0;
+    bool resume = false;
+    // Limiti separati per la trasmissione primaria e l'albero speculare.
+    int limit = classic ? 48 : bounces + 8;
+    for (int stepIndex = 0; stepIndex < limit; ++stepIndex)
     {
-        Hit hit = trace(origin, direction, 1e10, floorEnabled);
+        if (classic)
+        {
+            if (resume)
+            {
+                if (count == 0)
+                    break;
+                --count;
+                origin = pending[count].origin;
+                direction = pending[count].direction;
+                throughput = pending[count].weight;
+                bounce = pending[count].depth;
+                cameraPath = false;
+            }
+            resume = true;
+        }
+        else if (bounce >= bounces)
+            break;
+
+        Hit hit = primary;
+        if (stepIndex != 0)
+            hit = trace(origin, direction, 1e10, floorEnabled);
         if (hit.material == -1)
         {
-            if (photo && bounce == 0)
+            if (photo && cameraPath)
             {
-                radiance += photoRadiance(uv);
+                // Proietta il raggio uscito dal vetro su un fondale ortografico
+                // posto oltre la sfera della scena. Conserva la foto diretta.
+                vec2 photoPoint = uv;
+                float forward = dot(direction, PT_XYZ(u_path[4]));
+                if (dispersive && forward > epsilon)
+                {
+                    vec3 atPhoto = origin + direction * ((2.0 - dot(origin, PT_XYZ(u_path[4]))) / forward);
+                    vec3 shift = atPhoto - rayOrigin(uv);
+                    photoPoint = photoPoint + vec2(dot(shift, PT_XYZ(u_path[8])) / length(PT_XYZ(u_path[2])),
+                                      -dot(shift, PT_XYZ(u_path[9])) / length(PT_XYZ(u_path[3]))) * 0.5;
+                }
+                radiance += throughput * photoRadiance(photoPoint);
 #if FORGECAD_TRACE_OIDN
-                albedo = photoColor(uv);
+                if (stepIndex == 0)
+                    albedo = photoColor(uv);
 #endif
             }
-            else if (bounce == 0 ? showEnvironment : u_path[6].w > 0.5)
-                radiance += throughput * environment(direction, bounce > 0);
+            else if (cameraPath ? showEnvironment : u_path[6].w > 0.5)
+                radiance += throughput * environment(direction, !cameraPath);
+            if (classic)
+                continue;
             break;
         }
 
@@ -312,13 +486,14 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
             n = geometric;
         vec3 view = -direction;
 #if FORGECAD_TRACE_OIDN
-        if (bounce == 0)
+        if (stepIndex == 0)
             normal = vec3(dot(n, PT_XYZ(u_path[8])), dot(n, PT_XYZ(u_path[9])), dot(n, view));
 #endif
-        if (photo && bounce == 0 && hit.material == -2)
+        if (photo && cameraPath && hit.material == -2 && u_path[18].w < 0.5)
         {
 #if FORGECAD_TRACE_OIDN
-            albedo = photoColor(uv);
+            if (stepIndex == 0)
+                albedo = photoColor(uv);
 #endif
             float total = 0.0;
             float visible = 0.0;
@@ -335,40 +510,131 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
                     visible += weight * transmittance(position + n * (epsilon * 2.0), light, distance - epsilon * 2.0);
                 total += weight;
             }
-            radiance += photoRadiance(uv) * (total > 0.0 ? mix(0.22, 1.0, visible / total) : 1.0);
+            radiance += throughput * PT_XYZ(u_path[7]) * causticIrradiance(position, n, hit.material) / pi;
+            radiance += throughput * photoRadiance(uv) * (total > 0.0 ? mix(0.22, 1.0, visible / total) : 1.0);
+            if (classic)
+                continue;
             break;
         }
 
-        vec4 appearance = vec4(PT_XYZ(u_path[7]), 0.0);
-        vec4 properties = vec4(0.82, 1.0, 0.0, 0.0);
+        int base = materialBase(hit.material);
+        vec4 appearance = entry(base);
+        vec4 properties = entry(base + 1);
         vec3 color = PT_XYZ(appearance);
-        if (hit.material >= 0)
+        if (properties.w > 0.0)
         {
-            int base = int(u_path[5].z) + 3 * hit.material;
-            appearance = entry(base);
-            properties = entry(base + 1);
-            color = PT_XYZ(appearance);
-            if (properties.w > 0.0)
+            if (hit.material == -2)
+            {
+                vec3 relative = position - PT_XYZ(u_path[17]);
+                vec3 axisX = PT_XYZ(u_path[18]);
+                vec3 axisY = cross(PT_XYZ(u_path[16]), axisX);
+                color *= floorTextureColor(vec2(dot(relative, axisX), dot(relative, axisY)), entry(base + 2), properties.w);
+            }
+            else
                 color *= renderTextureColor(PT_XYZ(u_path[19]) + position * u_path[19].w, n, entry(base + 2), properties.w);
         }
         float metal = clamp(appearance.w, 0.0, 1.0);
-        float opacity = clamp(properties.y, 0.0, 1.0);
+        float passThrough = surfaceTransmission(properties);
+        float coverage = 1.0 - passThrough;
+        bool solid = properties.z > 0.0;
+        float ior = abs(properties.z);
+        if (solid && passThrough > 0.0 && ior > 1.0 && u_path[12].x > 0.0)
+        {
+            dispersive = true;
+            ior = spectralIor(ior, band);
+        }
+        // Un solo guadagno sul primo ricevitore opaco. Nessuna correzione
+        // su foto, cielo, vetro o sui singoli rimbalzi successivi.
+        if (classic && cameraPath && passThrough == 0.0)
+            throughput *= hit.material == -2 ? u_path[12].w : metal >= 0.5 ? u_path[12].z : u_path[12].y;
+        float eta = !solid || front ? 1.0 / ior : ior;
+        vec3 interfaceNormal = n;
+        vec3 transmitted = direction;
+        float interfaceF = 0.0;
+        if (passThrough > 0.0)
+        {
+            if (solid)
+            {
+                transmitted = refract(direction, interfaceNormal, eta);
+                if (dot(geometric, transmitted) > 0.0)
+                {
+                    interfaceNormal = geometric;
+                    transmitted = refract(direction, interfaceNormal, eta);
+                }
+            }
+            interfaceF = solid && dot(transmitted, transmitted) < 0.01 ? 1.0
+                : dielectricFresnel(clamp(dot(interfaceNormal, view), 0.0, 1.0), eta);
+        }
 #if FORGECAD_TRACE_OIDN
-        if (bounce == 0)
-            albedo = mix(vec3_splat(1.0), clamp(color, vec3_splat(0.0), vec3_splat(1.0)), opacity);
+        if (stepIndex == 0)
+            albedo = mix(vec3_splat(1.0), clamp(color, vec3_splat(0.0), vec3_splat(1.0)), coverage);
 #endif
         float roughness = clamp(properties.x, 0.035, 1.0);
         float alpha2 = roughness * roughness * roughness * roughness;
-        vec3 f0 = mix(vec3_splat(0.04), color, metal * opacity);
+        float contrast = (ior - 1.0) / (ior + 1.0);
+        vec3 f0 = mix(vec3_splat(contrast * contrast), color, metal);
         vec3 diffuse = vec3_splat(1.0 - metal);
-        radiance += throughput * directLight(position, n, view, color, f0, diffuse, alpha2, opacity, state);
+        radiance += throughput * directLight(position, n, view, color, f0, diffuse, alpha2, coverage, eta, state);
+
+        if (coverage > 0.0 && metal < 1.0)
+            radiance += throughput * diffuse * color * (1.0 - f0) * (coverage / pi)
+                * causticIrradiance(position, n, hit.material);
 
         float nv = max(dot(n, view), epsilon);
         vec3 atView = fresnel(f0, nv);
-        float specularWeight = greatest(atView);
-        float diffuseWeight = greatest(diffuse * color * (1.0 - atView)) * opacity;
-        float transmissionWeight = (1.0 - opacity) * (1.0 - greatest(atView));
-        float totalWeight = specularWeight + diffuseWeight + transmissionWeight;
+        if (classic)
+        {
+            if (bounce >= bounces)
+                continue;
+
+            // Somma i contributi speculari della parte opaca e del vetro.
+            // La rugosità attenua lo specchio, il lobo diretto resta GGX.
+            vec3 reflected = reflect(direction, interfaceNormal);
+            if (dot(geometric, reflected) <= 0.0)
+                reflected = reflect(direction, geometric);
+            vec3 reflection = throughput * (coverage * (1.0 - roughness) * atView + passThrough * interfaceF);
+            float transmission = passThrough * (1.0 - interfaceF);
+            vec3 tint = mix(vec3_splat(1.0), clamp(color, vec3_splat(0.0), vec3_splat(1.0)), 0.75);
+            vec3 through = throughput * transmission * (solid ? sqrt(tint) : tint);
+            bool transmit = greatest(through) >= 0.001 && (!cameraPath || stepIndex < 8);
+            if (greatest(reflection) >= 0.001 && (!transmit || count < 8))
+            {
+                vec3 start = position + geometric * (2.0 * epsilon);
+                if (transmit)
+                {
+                    pending[count].origin = start;
+                    pending[count].direction = reflected;
+                    pending[count].weight = reflection;
+                    pending[count].depth = bounce + 1;
+                    ++count;
+                }
+                else
+                {
+                    origin = start;
+                    direction = reflected;
+                    throughput = reflection;
+                    cameraPath = false;
+                    ++bounce;
+                    resume = false;
+                }
+            }
+            if (transmit)
+            {
+                origin = position - geometric * (2.0 * epsilon);
+                direction = transmitted;
+                throughput = through;
+                if (!cameraPath)
+                    ++bounce;
+                resume = false;
+            }
+            continue;
+        }
+
+        float specularWeight = coverage * greatest(atView);
+        float diffuseWeight = coverage * greatest(diffuse * color * (1.0 - atView));
+        float interfaceWeight = passThrough * interfaceF;
+        float transmissionWeight = passThrough * (1.0 - interfaceF);
+        float totalWeight = specularWeight + diffuseWeight + interfaceWeight + transmissionWeight;
         if (totalWeight <= 0.0)
             break;
 
@@ -377,6 +643,7 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
         float azimuth = 2.0 * pi * random(state);
         vec3 next;
         vec3 weight;
+        bool crosses = false;
         if (choice < specularWeight)
         {
             float cosine = sqrt((1.0 - x) / ((1.0 - x) + alpha2 * x));
@@ -388,7 +655,7 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
                 break;
 
             float ratio = 4.0 * smithVisibility(nv, nl, alpha2) * nl * vh / max(dot(n, h), epsilon);
-            weight = fresnel(f0, vh) * (ratio * totalWeight / specularWeight);
+            weight = fresnel(f0, vh) * (ratio * coverage * totalWeight / specularWeight);
         }
         else if (choice < specularWeight + diffuseWeight)
         {
@@ -397,24 +664,32 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
                 break;
 
             vec3 h = normalize(view + next);
-            weight = diffuse * color * (1.0 - fresnel(f0, dot(view, h))) * (opacity * totalWeight / diffuseWeight);
+            weight = diffuse * color * (1.0 - fresnel(f0, dot(view, h))) * (coverage * totalWeight / diffuseWeight);
+        }
+        else if (choice < specularWeight + diffuseWeight + interfaceWeight || transmissionWeight <= 0.0)
+        {
+            next = reflect(direction, interfaceNormal);
+            if (dot(geometric, next) <= 0.0)
+                next = reflect(direction, geometric);
+            weight = vec3_splat(totalWeight);
         }
         else
         {
-            bool solid = properties.z > 0.5;
-            next = solid ? refract(direction, n, front ? 1.0 / 1.5 : 1.5) : direction;
-            if (dot(next, next) < 0.01 || dot(geometric, next) >= 0.0)
-                next = solid ? reflect(direction, geometric) : direction;
-
+            crosses = true;
+            next = transmitted;
             // Per il solido distribuisce la tinta sulle due interfacce.
-            vec3 tint = mix(vec3_splat(1.0), max(color, vec3_splat(0.0)), 0.75);
-            weight = (solid ? sqrt(tint) : tint) * (1.0 - atView) * ((1.0 - opacity) * totalWeight / transmissionWeight);
+            vec3 tint = mix(vec3_splat(1.0), clamp(color, vec3_splat(0.0), vec3_splat(1.0)), 0.75);
+            weight = (solid ? sqrt(tint) : tint) * totalWeight;
         }
 
         throughput *= weight;
         origin = position + geometric * (dot(geometric, next) >= 0.0 ? 2.0 * epsilon : -2.0 * epsilon);
         direction = next;
-        if (bounce >= 2)
+        cameraPath = cameraPath && crosses;
+        if (cameraPath)
+            continue;
+        ++bounce;
+        if (bounce >= 3)
         {
             float survive = clamp(greatest(throughput), 0.05, 0.95);
             if (random(state) >= survive)
@@ -423,4 +698,31 @@ vec3 integrate(vec2 uv, PT_INOUT(uint) state
         }
     }
     return radiance;
+}
+
+vec3 integrate(vec2 uv, PT_INOUT(uint) state
+#if FORGECAD_TRACE_OIDN
+    , PT_OUT(vec3) albedo, PT_OUT(vec3) normal
+#endif
+)
+{
+    // La dispersione modifica i raggi solo dopo la prima intersezione.
+    Hit primary = trace(rayOrigin(uv), PT_XYZ(u_path[4]), 1e10, u_path[6].z > 0.5);
+    uint seed = state;
+    vec3 sum = vec3_splat(0.0);
+    for (int band = 0; band < 7; ++band)
+    {
+        // Stesso campione di camera e di lampada per tutte le bande.
+        state = seed;
+        bool dispersive;
+        vec3 light = integrateBand(uv, primary, state, band, dispersive
+#if FORGECAD_TRACE_OIDN
+            , albedo, normal
+#endif
+        );
+        if (band == 0 && !dispersive)
+            return light;
+        sum += spectralWeight(band) * light;
+    }
+    return sum;
 }
