@@ -511,15 +511,28 @@ ForgeCad::ExpressionSpinBox *CadViewport::createHandleEditor(const QString &name
     box->setDecimals(decimals);
     box->setKeyboardTracking(false);
     box->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    box->setStyleSheet(QStringLiteral(
+    QString style = QStringLiteral(
         "QDoubleSpinBox { background: #202b38; color: #ffcf86; border: 1px solid #eea048;"
         " border-radius: 10px; padding: 5px 10px; }"
-        "QDoubleSpinBox:focus { border-color: #ffcf86; }"));
+        "QDoubleSpinBox:focus { border-color: #ffcf86; }");
+#ifdef Q_OS_MACOS
+    style += QStringLiteral(
+        "QDoubleSpinBox QLineEdit { background: #202b38; color: #ffcf86; }"
+        "QDoubleSpinBox, QDoubleSpinBox QLineEdit {"
+        " selection-background-color: #ffcf86; selection-color: #202b38; }");
+#endif
+    box->setStyleSheet(style);
+#ifdef Q_OS_MACOS
+    // Disegna il campo direttamente senza l'immagine intermedia dell'ombra.
+    box->ensurePolished();
+    box->adjustSize();
+#else
     auto *shadow = new QGraphicsDropShadowEffect(box);
     shadow->setColor(QColor(0, 0, 0, 135));
     shadow->setBlurRadius(14);
     shadow->setOffset(0, 3);
     box->setGraphicsEffect(shadow);
+#endif
     return box;
 }
 

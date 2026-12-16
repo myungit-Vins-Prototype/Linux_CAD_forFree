@@ -60,6 +60,34 @@ static void gui3dReviewRegressions(bool openGl) {
         require(!view.panKeyHeld_ && !view.panning_, "perdita del focus annulla i tasti trattenuti");
     }
     {
+        // Confronta le cifre disegnate, non solo il valore numerico salvato.
+        // Il suffisso e la posizione del cursore restano uguali.
+        CadViewport view;
+        view.setFeatureHandle(ExtrusionObject{},[](double){});
+        auto *distance=view.featureHandleBox_;
+        const QSignalBlocker blocker(distance);
+        auto *line=distance->findChild<QLineEdit *>();
+        require(line,"editor della freccia 3D");
+        const auto digits=[&](int number,bool selected) {
+            distance->setValue(number);
+            if (selected) distance->selectAll();
+            else line->setCursorPosition(0);
+            return line->grab().toImage();
+        };
+        const auto differs=[](const QImage &a,const QImage &b) {
+            require(!a.isNull() && a.size()==b.size(),"area di testo della quota 3D");
+            int changed=0;
+            for (int y=0;y<a.height();++y) for (int x=0;x<a.width();++x)
+                if (qAbs(qGray(a.pixel(x,y))-qGray(b.pixel(x,y)))>60) ++changed;
+            return changed>5;
+        };
+        const auto normal=digits(88,false);
+        require(differs(normal,digits(33,false)),"cifre visibili sulla freccia 3D");
+        const auto selected=digits(88,true);
+        require(differs(selected,digits(33,true)),"cifre selezionate visibili sulla freccia 3D");
+        require(differs(normal,selected),"evidenziazione visibile sulla freccia 3D");
+    }
+    {
         PdfWindow window;
         auto &view = *window.viewport_;
         view.resize(800, 600);
@@ -83,9 +111,13 @@ static void gui3dReviewRegressions(bool openGl) {
         auto *distance=view.featureHandleBox_;
         require(inclination->buttonSymbols()==QAbstractSpinBox::NoButtons &&
                 distance->buttonSymbols()==QAbstractSpinBox::NoButtons &&
-                inclination->graphicsEffect() && distance->graphicsEffect() &&
                 !inclination->styleSheet().isEmpty() && inclination->styleSheet()==distance->styleSheet(),
-                "campi angolo e distanza con stile comune, ombra e senza pulsanti");
+                "campi angolo e distanza con stile comune e senza pulsanti");
+#ifdef Q_OS_MACOS
+        require(!inclination->graphicsEffect() && !distance->graphicsEffect(), "testo diretto nelle quote 3D su macOS");
+#else
+        require(inclination->graphicsEffect() && distance->graphicsEffect(), "ombra delle quote 3D");
+#endif
         const auto clickValue=[](QDoubleSpinBox *box) {
             auto *line=box->findChild<QLineEdit *>();
             require(line,"editor interno della quota");

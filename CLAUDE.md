@@ -7,7 +7,7 @@
 ## Regole permanenti
 
 - **17/11: commit/push approvati, poi review.**
-- Italiano, solo `main`, no `codex` nei branch. 14/12 commit unico 142 file, tolta riga finale cad_assembly_display.h, senza nuove prove. 16/12 commit locale 61 file, push su origin/main in attesa. `solver-mesh-gpu` arch. 30/10. CUDA/Metal opzionali.
+- Italiano, solo `main`, no `codex` nei branch. 14/12 commit unico 142 file, tolta riga finale cad_assembly_display.h, senza nuove prove. ef9a8e3 main. Quota3D Mac no ombra,9CT Linux. Prova Mac. `solver-mesh-gpu` arch. 30/10. CUDA/Metal opzionali.
 - Per delegare, usare agenti della famiglia Sol (preferito GPT-6.2 Sol).
 - A traguardi/risposta: prove/limiti. **~200 righe, ≤16KiB e ≤10 interventi**. `docs/`.
 - Kernel generale, senza eccezioni CAD/spigoli.
