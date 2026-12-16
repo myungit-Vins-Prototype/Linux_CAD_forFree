@@ -2,6 +2,7 @@
 #include "cad_assembly_workspace.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_geometry_refs.h"
+#include "cad_feature_build.h"
 #include "cad_history_chain.h"
 #include "cad_loft_diagnostics.h"
 #include "cad_sketch_reference_usage.h"
@@ -13,6 +14,22 @@
 
 
 namespace {
+quint64 firstFreeBodyId(const QVector<ExtrusionObject> &features, const QVector<ModelBody> &models) {
+    quint64 next = 1;
+    for (const auto &feature : features) next = qMax(next, feature.modelBodyId + 1);
+    for (const auto &model : models) next = qMax(next, model.id + 1);
+    return next;
+}
+
+// Salti di circa un angolo aureo tra corpi consecutivi. Varia anche
+// luminosità e saturazione per distinguere tinte vicine nei grandi assiemi.
+QColor stepBodyColor(quint64 index) {
+    const int hue = int((207 + index * 137) % 360);
+    const int saturation = 105 + int((index * 47 + index / 360) % 128);
+    const int value = 184 + int((index * 29 + index / (360 * 128)) % 64);
+    return QColor::fromHsv(hue, saturation, value).toRgb();
+}
+
 void deferHistoryFeature(ExtrusionObject &feature) {
     feature.historyRebuildPending = true;
     feature.cachedGeometry = false;
@@ -1210,10 +1227,38 @@ QString CadViewport::booleanOperandsError(BooleanOperation operation, const Extr
     return {};
 }
 
+// Ogni riga originale ha un solo esito: rimossa (-1) oppure un nodo
+// distinto della stessa entità. Verifica prima di muovere il cursore o
+// registrare l'Undo, anche per mappe che nessun ponte usa ancora.
+static bool validSpatialNodeMaps(const ExtrusionObject &before, const ExtrusionObject &after,
+                                 const QHash<int, QVector<int>> &maps) {
+    if (maps.isEmpty()) return true;
+    if (before.feature != BodyFeature::SpatialSketch || after.feature != BodyFeature::SpatialSketch)
+        return false;
+    QHash<int, int> previous, current;
+    for (const auto &entity : before.spatialSketch.entities)
+        previous.insert(entity.id, int(entity.points.size()));
+    for (const auto &entity : after.spatialSketch.entities)
+        current.insert(entity.id, int(entity.points.size()));
+    for (auto it = maps.cbegin(); it != maps.cend(); ++it) {
+        if (it->size() != previous.value(it.key(), -1)) return false;
+        const int count = current.value(it.key(), 0);
+        QSet<int> assigned;
+        for (int node : it.value()) {
+            if (node == -1) continue;
+            if (node < 0 || node >= count || assigned.contains(node)) return false;
+            assigned.insert(node);
+        }
+    }
+    return true;
+}
+
 QString CadViewport::updateBody(int index, const ExtrusionObject &input,
                                 const QHash<int, QVector<int>> &spatialNodeMaps) {
     if (documentReadOnly_) return QStringLiteral("Documento in sola lettura: eseguire il check-out.");
     if (index < 0 || index >= extrusions_.size()) return QStringLiteral("Corpo non valido.");
+    if (!validSpatialNodeMaps(extrusions_.at(index), input, spatialNodeMaps))
+        return QStringLiteral("Corrispondenza dei nodi dello schizzo 3D non valida.");
     ExtrusionObject definition = input;
     const int position = storyboardIndex(false, index);
     if (position >= storyboardPosition()) {
@@ -1767,12 +1812,38 @@ QString CadViewport::createBody(ExtrusionObject body, const QVector<int> &hide )
     }
     body.mergeProbe = false;
     if (!ForgeCad::hasGeometry(body)) return ForgeCad::visibleLoftError(body.error);
+    QVector<ForgeCad::ForgeBody> parts;
+    if (body.feature==BodyFeature::Draft && body.deleteComponent<0 && body.solid && body.forgeBody
+            && body.forgeBody->shells().size()>1) {
+        try {
+            parts=ForgeCad::draftComponents(body,extrusions_.size(),extrusions_);
+        } catch (const std::exception &error) {
+            return presentBuildFailure(body,-1,QString::fromUtf8(error.what()));
+        }
+    }
     recordUndo();
     QVector<int> hidden = hide + ForgeCad::hiddenOperands(body, extrusions_);
     for (int index : hidden)
         if (index >= 0 && index < extrusions_.size()) extrusions_[index].visible = false;
-    extrusions_.append(body);
-    const int created = extrusions_.size() - 1;
+    const int created = extrusions_.size();
+    if (parts.isEmpty()) extrusions_.append(body);
+    else {
+        quint64 next=firstFreeBodyId(extrusions_,modelBodies_);
+        const quint64 inherited=extrusions_.at(body.firstBody).modelBodyId;
+        for (int i=0;i<parts.size();++i) {
+            ExtrusionObject part=body;
+            part.forgeBody=parts.at(i);
+            part.deleteComponent=i;
+            part.cachedGeometry=false;
+            part.featureId=0;
+            part.modelBodyId=i==0 && inherited ? inherited : next++;
+            part.name=QStringLiteral("%1 (%2)").arg(body.name).arg(i+1);
+            ForgeCad::assignCreationFeatureId(part,extrusions_);
+            ForgeCad::registerFeatureGenealogy(part,extrusions_.size(),sketches_,extrusions_);
+            tessellateBody(part,extrusions_.size());
+            extrusions_.append(std::move(part));
+        }
+    }
     synchronizePatternResults();
     selection_ = {SceneObjectKind::Extrusion, created, -1};
     hover_ = {};
@@ -1895,9 +1966,7 @@ QString CadViewport::createDeleteFaces(ExtrusionObject definition) {
     if (components.isEmpty()) return presentBuildFailure(definition, -1, error);
 
     recordUndo();
-    quint64 nextBodyId = 1;
-    for (const ExtrusionObject &feature : extrusions_) nextBodyId = qMax(nextBodyId, feature.modelBodyId + 1);
-    for (const ModelBody &model : modelBodies_) nextBodyId = qMax(nextBodyId, model.id + 1);
+    quint64 nextBodyId = firstFreeBodyId(extrusions_, modelBodies_);
     const quint64 inherited = extrusions_.at(definition.firstBody).modelBodyId;
     const QString commonName = definition.name;
     const int firstNew = extrusions_.size();
@@ -2017,7 +2086,30 @@ QStringList CadViewport::importParts(const QVector<ForgeCad::ImportedPart> &part
     reporter.stop();
     if (progress) progress(int(parts.size()), int(parts.size()));
     recordUndo();
+    // Imposta il colore del corpo logico nello stesso passo di annullamento
+    // dell'importazione, senza un aggiornamento della scena per ogni parte.
+    const bool colorStep = prepared.size() > 1 &&
+        (source.endsWith(QStringLiteral(".step"), Qt::CaseInsensitive) ||
+         source.endsWith(QStringLiteral(".stp"), Qt::CaseInsensitive));
+    quint64 nextId = 0, paletteIndex = 0;
+    QSet<QRgb> used;
+    if (colorStep) {
+        nextId = firstFreeBodyId(extrusions_, modelBodies_);
+        for (const auto &model : std::as_const(modelBodies_))
+            if (model.meshColor.isValid()) used.insert(model.meshColor.rgb());
+        modelBodies_.reserve(modelBodies_.size() + prepared.size());
+    }
     for (ExtrusionObject &body : prepared) {
+        if (colorStep) {
+            ModelBody model;
+            model.id = body.modelBodyId = nextId++;
+            model.tipFeatureId = body.featureId;
+            do {
+                model.meshColor = stepBodyColor(paletteIndex++);
+            } while (used.contains(model.meshColor.rgb()) && paletteIndex < 360 * 128 * 64);
+            used.insert(model.meshColor.rgb());
+            modelBodies_.append(std::move(model));
+        }
         if (!body.error.isEmpty()) failures.append(QStringLiteral("%1: %2").arg(body.name, body.error));
         extrusions_.append(std::move(body));
     }

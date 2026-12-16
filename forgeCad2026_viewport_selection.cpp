@@ -1424,6 +1424,7 @@ bool CadViewport::curveBodyEndpoint(int index, int end, QVector3D &point, int en
 }
 
 bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHit *faceHit , int *faceBody ) const {
+    if (spatialBridgeVertex_ && !spatialBridgeVertex_->point) return false;
     if (pickLocalSpatialBridge(position, ref)) return true;
     const int roles = refPickRoles_;
     const bool assemblyPick=roles & ForgeCad::kAssemblyPickRole;

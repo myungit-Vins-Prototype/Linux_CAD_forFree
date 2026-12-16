@@ -38,7 +38,6 @@ quint64 inheritedBody(const QVector<ExtrusionObject> &features, const ExtrusionO
     case BodyFeature::Scale:
     case BodyFeature::VolumetricStructure:
     case BodyFeature::Sew:
-    case BodyFeature::Draft:
     case BodyFeature::Shell:
     case BodyFeature::Thread:
         return owner(feature.firstBody);
@@ -46,9 +45,10 @@ quint64 inheritedBody(const QVector<ExtrusionObject> &features, const ExtrusionO
         return feature.move.copy ? 0 : owner(feature.firstBody);
     case BodyFeature::Pattern:
         return feature.patternComponent > 0 ? 0 : owner(feature.firstBody);
+    case BodyFeature::Draft:
     case BodyFeature::DeleteFace:
         // La prima componente prosegue la base; le altre sono corpi
-        // distinti, con identita' assegnata da createDeleteFaces.
+        // distinti, con identita' assegnata alla creazione.
         return feature.deleteComponent > 0 ? 0 : owner(feature.firstBody);
     case BodyFeature::Thicken:
         // Tutta la superficie diventa un solido: lo stesso corpo; facce scelte: un corpo nuovo.

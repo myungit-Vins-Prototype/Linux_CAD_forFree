@@ -271,6 +271,13 @@ bool sketchPoint(const SketchObject &sketch, const ConstraintRef &element, QPoin
     return false;
 }
 
+Vec3 planeNormal(int plane) {
+    // Come extrusionVector: la distanza positiva va lungo +Z, +Y, +X.
+    return plane == 0 ? Vec3(0, 0, 1) : plane == 1 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
+}
+
+}  // namespace
+
 // Corpo di un riferimento: dall'identita' persistente se c'e', altrimenti
 // dall'indice; -1 se non esiste o non viene prima del proprietario.
 int referenceBody(const GeometryRef &ref, int owner, const QVector<ExtrusionObject> &bodies) {
@@ -282,13 +289,6 @@ int referenceBody(const GeometryRef &ref, int owner, const QVector<ExtrusionObje
     }
     return bodyIndex >= 0 && bodyIndex < owner && bodyIndex < bodies.size() ? bodyIndex : -1;
 }
-
-Vec3 planeNormal(int plane) {
-    // Come extrusionVector: la distanza positiva va lungo +Z, +Y, +X.
-    return plane == 0 ? Vec3(0, 0, 1) : plane == 1 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
-}
-
-}  // namespace
 
 const QVector<DatumMode> &datumModes() {
     static const QVector<DatumMode> modes = [] {
@@ -385,13 +385,8 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
         case 3:
         case 4:
         case 5: {
-            int bodyIndex = ref.index;
-            if (ref.featureId) {
-                bodyIndex = -1;
-                for (int candidate = 0; candidate < owner && candidate < bodies.size(); ++candidate)
-                    if (bodies.at(candidate).featureId == ref.featureId) { bodyIndex = candidate; break; }
-            }
-            if (bodyIndex < 0 || bodyIndex >= owner || bodyIndex >= bodies.size()) {
+            const int bodyIndex = referenceBody(ref, owner, bodies);
+            if (bodyIndex < 0) {
                 setError(error, QStringLiteral("il corpo del riferimento non esiste piu'"));
                 return false;
             }
@@ -473,13 +468,8 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
             return true;
         }
         case 8: {
-            int bodyIndex = ref.index;
-            if (ref.featureId) {
-                bodyIndex = -1;
-                for (int candidate = 0; candidate < owner && candidate < bodies.size(); ++candidate)
-                    if (bodies.at(candidate).featureId == ref.featureId) { bodyIndex = candidate; break; }
-            }
-            if (bodyIndex < 0 || bodyIndex >= owner || bodyIndex >= bodies.size() || !bodies.at(bodyIndex).datumValid) {
+            const int bodyIndex = referenceBody(ref, owner, bodies);
+            if (bodyIndex < 0 || !bodies.at(bodyIndex).datumValid) {
                 setError(error, QStringLiteral("il piano di costruzione del riferimento non esiste piu' o non e' valido"));
                 return false;
             }
@@ -490,13 +480,8 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
             return true;
         }
         case 9: {
-            int bodyIndex = ref.index;
-            if (ref.featureId) {
-                bodyIndex = -1;
-                for (int candidate = 0; candidate < owner && candidate < bodies.size(); ++candidate)
-                    if (bodies.at(candidate).featureId == ref.featureId) { bodyIndex = candidate; break; }
-            }
-            if (bodyIndex < 0 || bodyIndex >= owner || bodyIndex >= bodies.size() || !bodies.at(bodyIndex).curve) {
+            const int bodyIndex = referenceBody(ref, owner, bodies);
+            if (bodyIndex < 0 || !bodies.at(bodyIndex).curve) {
                 setError(error, QStringLiteral("la curva del riferimento non esiste piu'"));
                 return false;
             }
@@ -507,13 +492,8 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
             return true;
         }
         case 10: {
-            int bodyIndex = ref.index;
-            if (ref.featureId) {
-                bodyIndex = -1;
-                for (int candidate = 0; candidate < owner && candidate < bodies.size(); ++candidate)
-                    if (bodies.at(candidate).featureId == ref.featureId) { bodyIndex = candidate; break; }
-            }
-            if (bodyIndex < 0 || bodyIndex >= owner || bodyIndex >= bodies.size() || !bodies.at(bodyIndex).curve) {
+            const int bodyIndex = referenceBody(ref, owner, bodies);
+            if (bodyIndex < 0 || !bodies.at(bodyIndex).curve) {
                 setError(error, QStringLiteral("la curva del punto di riferimento non esiste piu'"));
                 return false;
             }

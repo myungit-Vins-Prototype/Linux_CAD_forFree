@@ -17,6 +17,7 @@ int inspectLinkedPart(const QString &path);
 void installAssemblyWorkspace(QMainWindow *window, CadViewport *view, QMenu *functions, QMenu *primitive,
                               QAction *importAction, const std::function<void(int)> &edit);
 void setAssemblyWorkspace(QMainWindow *window, bool enabled);
+QAction *addComponentEditAction(QMenu &menu, CadViewport *view, int tip);
 void refreshAssemblyTree(QMainWindow *window, CadViewport *view);
 void closedChainDialog(QMainWindow *window, CadViewport *view, int edited = -1);
 QString insertAssemblyPart(CadViewport *view, const QString &path);

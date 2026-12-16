@@ -482,7 +482,7 @@ void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVec
         entry->operands.push_back(geometry);
         entry->operandInfo.append({operand, bodies.at(operand).featureId, bodies.at(operand).name, geometry});
     }
-    entry->sameIndex = body.feature == BodyFeature::Transform || body.feature == BodyFeature::Scale || body.feature == BodyFeature::Draft;
+    entry->sameIndex = body.feature == BodyFeature::Transform || body.feature == BodyFeature::Scale;
     entry->tag = body.featureId ? "f" + std::to_string(body.featureId) : "i" + std::to_string(index);
     if (!body.suppressed) {
         if (body.operation < 0 && body.feature == BodyFeature::Extrusion && body.sketchIndex >= 0 && body.sketchIndex < sketches.size())

@@ -2,6 +2,11 @@
 
 #include <QApplication>
 #include <QMenu>
+#include <QDoubleValidator>
+#include <QMouseEvent>
+#include <QSpinBox>
+#include <QStyleOptionSpinBox>
+#include <QTableWidget>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QComboBox>
@@ -22,6 +27,55 @@ namespace {
 int nativeChanges = 0, simulatedChanges = 0;
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void numericSelectionTests() {
+    const auto click = [](QWidget *target, QPoint at) {
+        for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(type, at, target->mapToGlobal(at), Qt::LeftButton,
+                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(target, &event);
+        }
+    };
+    QSpinBox spin;
+    spin.setPrefix("R ");
+    spin.setSuffix(" mm");
+    spin.setValue(42);
+    spin.show();
+    auto *line = spin.findChild<QLineEdit *>();
+    require(line, "editor intero");
+    line->deselect();
+    click(line, line->rect().center());
+    require(line->selectedText() == "42", "seleziona solo il valore intero");
+    QStyleOptionSpinBox option;
+    option.initFrom(&spin);
+    option.frame = spin.hasFrame();
+    option.buttonSymbols = spin.buttonSymbols();
+    option.stepEnabled = QAbstractSpinBox::StepUpEnabled | QAbstractSpinBox::StepDownEnabled;
+    const auto up = spin.style()->subControlRect(QStyle::CC_SpinBox, &option, QStyle::SC_SpinBoxUp, &spin);
+    click(&spin, up.center());
+    require(spin.value() == 43, "pulsante di incremento attivo");
+
+    QLineEdit field("1234");
+    click(&field, field.rect().center());
+    require(!field.hasSelectedText(), "nome numerico resta testo");
+    field.setValidator(new QDoubleValidator(&field));
+    click(&field, field.rect().center());
+    require(field.selectedText() == field.text(), "campo con validatore numerico");
+    field.setReadOnly(true);
+    field.deselect();
+    click(&field, field.rect().center());
+    require(!field.hasSelectedText(), "campo in sola lettura");
+
+    QTableWidget table(1, 1);
+    table.viewport()->setProperty("numericCellEditors", true);
+    table.setItem(0, 0, new QTableWidgetItem("45.1"));
+    table.editItem(table.item(0, 0));
+    auto *cell = table.findChild<QLineEdit *>();
+    require(cell, "editor di coordinate");
+    cell->deselect();
+    click(cell, cell->rect().center());
+    require(cell->selectedText() == "45.1", "selezione coordinata in tabella");
 }
 
 bool fusionMetrics(QApplication &app) {
@@ -92,6 +146,7 @@ int main(int argc, char **argv) {
         ForgeCad::initializeApplicationTheme(app);
         require(app.findChildren<QObject *>(QStringLiteral("forgecadApplicationTheme"), Qt::FindDirectChildrenOnly).size() == 1,
                 "una sola gestione del tema per applicazione");
+        numericSelectionTests();
         require(fusionMetrics(app),
                 "stile Fusion senza argomenti da terminale");
 

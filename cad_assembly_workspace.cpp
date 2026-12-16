@@ -13,6 +13,8 @@
 #include "fk_transform.h"
 #include <QComboBox>
 #include "cad_assembly_workspace.h"
+#include "cad_document_tabs.h"
+#include "forgeCad2026_gui.h"
 #include "cad_assembly.h"
 #include "cad_assembly_display.h"
 #include "cad_closed_chain.h"
@@ -1855,6 +1857,52 @@ void refreshAssemblyTree(QMainWindow *window, CadViewport *view) {
     tree->resizeColumnToContents(1);
 }
 
+QAction *addComponentEditAction(QMenu &menu, CadViewport *view, int tip) {
+    auto *owner = view->parentWidget();
+    while (owner && !dynamic_cast<PdfWindow *>(owner)) owner = owner->parentWidget();
+    auto *window = dynamic_cast<PdfWindow *>(owner);
+    const auto &bodies = view->extrusions();
+    if (!window || !window->property("assemblyWorkspace").toBool() || !view->assemblyDocument()
+        || tip < 0 || tip >= bodies.size() || !bodies.at(tip).solid || view->interactionLocked()) return nullptr;
+
+    // Un vincolo è uno stadio del corpo. Per le copie si risale al padre
+    // senza seguire i riferimenti di appoggio, che appartengono ad altri pezzi.
+    auto id = bodies.at(tip).modelBodyId;
+    QString path;
+    for (int i = tip; i >= 0 && id; --i) {
+        const auto &stage = bodies.at(i);
+        if (stage.modelBodyId != id) continue;
+        if (stage.feature == BodyFeature::Imported && LinkedPart::linked(stage.importData)) {
+            path = stage.importSource;
+            break;
+        }
+        if (assemblyInstance(stage) && stage.firstBody >= 0 && stage.firstBody < i)
+            id = bodies.at(stage.firstBody).modelBodyId;
+    }
+    if (path.isEmpty() && view->documentReadOnly()) return nullptr;
+    auto *action = menu.addAction(commandIcon("edit"), QStringLiteral("Apri in modifica"));
+    action->setObjectName("assemblyOpenComponent");
+    action->setStatusTip(path.isEmpty() ? QStringLiteral("Seleziona il corpo nell’ambiente Modello") : path);
+    QObject::connect(action, &QAction::triggered, window, [window, view, tip, path, feature=bodies.at(tip).featureId] {
+        if (view->interactionLocked() || tip >= view->extrusions().size() ||
+            view->extrusions().at(tip).featureId != feature) return;
+        if (path.isEmpty()) {
+            setAssemblyWorkspace(window, false);
+            view->selectObject(SceneObjectKind::Extrusion, tip, true);
+            return;
+        }
+        if (auto *tabs = documentTabsWindow(window)) {
+            tabs->openPath(path);
+            return;
+        }
+        // Anche senza contenitore a schede l'assieme deve restare aperto.
+        auto *part = new PdfWindow;
+        if (part->openDocumentPathInPlace(path)) showDocumentWorkspace(part, window, false);
+        else delete part;
+    });
+    return action;
+}
+
 void setAssemblyWorkspace(QMainWindow *window, bool enabled) {
     auto *action = window->findChild<QAction *>(enabled ? "assemblyEnvironment" : "modelEnvironment");
     if (action) action->setChecked(true);
@@ -2002,6 +2050,15 @@ void installAssemblyWorkspace(QMainWindow *window, CadViewport *view, QMenu *fun
     auto *tree = new QTreeWidget(panel);
     tree->setObjectName("assemblyComponents");
     tree->setMinimumWidth(210);
+    tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(tree, &QTreeWidget::customContextMenuRequested, view, [tree, view](const QPoint &pos) {
+        auto *item = tree->itemAt(pos);
+        if (!item) return;
+        auto *root = item->parent() ? item->parent() : item;
+        CadMenu context(tree);
+        if (addComponentEditAction(context, view, root->data(0,Qt::UserRole).toInt()))
+            context.exec(tree->viewport()->mapToGlobal(pos));
+    });
     layout->addWidget(tree,1);
     QObject::connect(tree,&QTreeWidget::itemClicked,view,[view](QTreeWidgetItem *item,int) {
         view->selectObject(SceneObjectKind::Extrusion,item->data(0,Qt::UserRole).toInt());

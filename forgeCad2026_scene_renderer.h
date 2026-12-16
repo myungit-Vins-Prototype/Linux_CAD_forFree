@@ -69,7 +69,7 @@ public:
     struct BodyEdgeStyle {
         bool curve = false, spatial = false, hovered = false, hiddenEdgesVisible = false, thread = false;
         std::shared_ptr<const Kernel::Body> threadGeometry;
-        QColor hoverColor;
+        QColor hoverColor, meshColor;
         int displayMode = 0;
         float devicePixelRatio = 1.0f;
     };

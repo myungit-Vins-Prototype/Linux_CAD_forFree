@@ -815,8 +815,10 @@ public:
     // si chiudono con lo stencil (riempimento tratteggiato). La selezione
     // ignora quello che sta dalla parte tolta.
     void setSection(bool enabled, const QVector3D &point = {}, const QVector3D &normal = QVector3D(0, 0, 1),
-                    bool caps = true, bool showPlane = true, const QVector3D &tangent = {}, const QString &inclination = {});
+                    bool caps = true, bool showPlane = true, const QVector3D &tangent = {}, QWidget *angleEditor = nullptr,
+                    int normalAxis = 2, bool flipped = false);
     bool sectionEnabled() const;
+    ForgeCad::ExpressionSpinBox *createHandleEditor(const QString &name, int decimals);
     QVector3D sectionCenter() const;
     void resetSectionPivot() { sectionPivot_.reset(); }
     // Manipolatore temporaneo: modifica i parametri del pannello, mai il documento.
@@ -1596,16 +1598,22 @@ private:
     struct AxisGizmo {
         QVector3D pivot;
         QPointF center;
+        std::array<QVector3D,3> axes{{{1,0,0},{0,1,0},{0,0,1}}};
         std::array<QPointF,3> arrows;
         std::array<QPolygonF,3> rings;
         std::array<double,3> unitsPerPixel{};
+        int normalAxis = -1; // Assieme libero, sezione con un asse di traslazione e due di rotazione.
+        bool enabled(int handle) const {
+            return normalAxis<0 || (handle<3 ? handle==normalAxis : handle-3!=normalAxis);
+        }
         double scale = 1;
         int handleAt(const QPointF &point, bool translate=true, bool rotate=true) const;
         double translation(int axis, const QPointF &pixels) const;
         double rotation(int axis, const QPointF &from, const QPointF &to) const;
         void draw(QPainter &painter, int active, QPointF offset={}) const;
     };
-    bool layoutAxisGizmo(AxisGizmo &g) const;
+    bool layoutAxisGizmo(AxisGizmo &g, int primary = -1) const;
+    bool layoutSectionGizmo(AxisGizmo &g) const;
     enum class SectionHandle { None=-1, X, Y, Z, RotateX, RotateY, RotateZ, Border };
     bool sectionHandlesAvailable() const;
     std::optional<QVector3D> sectionSnapAt(const QPoint &position) const;
@@ -1862,8 +1870,8 @@ private:
     ForgeCad::SpatialBridgeSources spatialBridgeSources_;
     bool spatialBridgePicking_ = false, spatialBridgeVertexAtEnd_ = false;
     struct SpatialBridgeVertex {
-        GeometryRef source;
-        ForgeCad::Kernel::Vec3 point;
+        SpatialBridgeEnd end;
+        std::optional<ForgeCad::Kernel::Vec3> point;
         ForgeCad::Kernel::VertexId bodyVertex;
     };
     std::optional<SpatialBridgeVertex> spatialBridgeVertex_;
@@ -2131,7 +2139,9 @@ private:
         bool enabled = false;
         QVector3D point, normal{0.0f, 0.0f, 1.0f}, tangent{1.0f, 0.0f, 0.0f};
         bool caps = true, showPlane = true;
-        QString inclination;
+        int normalAxis = 2;
+        bool flipped = false;
+        QPointer<QWidget> angleEditor;
     };
     SectionState section_;
     SketchReferenceHit convertHover_;

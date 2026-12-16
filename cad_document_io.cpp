@@ -576,7 +576,7 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     const ThreadParameters &t = body.thread;
     out << qint32(t.standard) << t.designation << t.pitch << t.length << t.leftHanded << t.reverse
         << t.face.x << t.face.y << t.face.z << qint32(t.face.subshape) << qint32(t.face.geometry) << qint32(t.face.context);
-    // Formato 28: indice della componente prodotta da DeleteFace.
+    // Formato 28: indice della componente di DeleteFace o Draft.
     out << qint32(body.deleteComponent);
     // Formato 29: riferimenti di faccia dei raccordi e degli smussi (tutti i
     // bordi) e la feature della base su cui sono stati presi.

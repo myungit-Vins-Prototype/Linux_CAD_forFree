@@ -1,3 +1,72 @@
+// Prova lo stesso corpo prima e dopo il cambio di colore, senza ricaricarlo.
+static void meshEdgeReview() {
+    using namespace ForgeCad;
+    CadViewport view;
+    view.resize(800, 640);
+    view.setReferencePlanesVisible(false);
+    view.setGridVisible(false);
+    view.setAxesVisible(false);
+    view.setHiddenEdgesVisible(false);
+    view.setDisplayMode(2);
+    view.setAntialiasing(0);
+    view.setFaceEdgeWidth(2);
+    DocumentState scene;
+    ExtrusionObject box;
+    box.feature = BodyFeature::Primitive;
+    box.primitive.size[0] = box.primitive.size[1] = 10;
+    box.primitive.size[2] = 4;
+    scene.extrusions = {box};
+    view.loadDocument(scene);
+    view.show();
+    QElapsedTimer ready;
+    ready.start();
+    while ((!view.isValid() || view.renderedFrameSerial() == 0) && ready.elapsed() < 5000) {
+        QApplication::processEvents();
+        QThread::msleep(8);
+    }
+    require(view.isValid() && view.renderedFrameSerial() > 0, "vista nativa per la verifica dei bordi");
+    if (qEnvironmentVariable("FORGECAD_RENDERER") == QStringLiteral("bgfx-vulkan"))
+        require(view.bgfxSurface_, "backend Vulkan richiesto per i bordi");
+    view.setViewFrame({1, 0, 0}, {0, 0, 1});
+    view.camera_.autoFit_ = false;
+    view.camera_.panX_ = view.camera_.panY_ = -5;
+    const int model = view.modelBodyIndexForFeature(0);
+    require(model >= 0, "corpo con colore modificabile");
+    const auto original = view.extrusions_.at(0).display;
+    for (const auto mesh : {Qt::white, Qt::black, Qt::yellow, Qt::blue}) {
+        view.setModelBodyMeshColor(model, QColor(mesh));
+        const auto ink = mesh == Qt::white || mesh == Qt::yellow ? QColor(45, 50, 56) : QColor(209, 232, 245);
+        for (const float zoom : {16.f, 24.f}) {
+            view.camera_.zoom_ = zoom;
+            const float pixel = float(view.pickTolerance(1.0));
+            auto display = original;
+            // Una corda arretra localmente di un pixel rispetto alla faccia.
+            // La seconda linea passa nettamente dietro alla stessa faccia.
+            display.edges.append({{2, 6, 4}, {5, 6, 4 - pixel}, {8, 6, 4}});
+            display.edges.append({{2, 3, 4 - 8 * pixel}, {8, 3, 4 - 8 * pixel}});
+            view.extrusions_[0].display = display;
+            const auto frame = view.grabFramebuffer();
+            require(!frame.isNull(), "fotogramma per il contrasto dei bordi");
+            const auto hasInk = [&](float x, float y) {
+                const auto point = (view.projectWorldPoint({x, y, 4}) * view.devicePixelRatioF()).toPoint();
+                for (int dy = -3; dy <= 3; ++dy) {
+                    const auto c = frame.pixelColor(point.x(), point.y() + dy);
+                    if (qAbs(c.red() - ink.red()) <= 5 && qAbs(c.green() - ink.green()) <= 5
+                        && qAbs(c.blue() - ink.blue()) <= 5) return true;
+                }
+                return false;
+            };
+            require(hasInk(5, 10), "colore del bordo aggiornato dopo il cambio della mesh");
+            for (int i = 0; i <= 20; ++i) {
+                const float x = 2.5f + i * .25f;
+                require(hasInk(x, 6), "bordo continuo anche dove la triangolazione lo coprirebbe");
+                require(!hasInk(x, 3), "il bordo realmente coperto resta nascosto");
+            }
+        }
+        view.extrusions_[0].display = original;
+    }
+}
+
 // Incluso in ViewportInteractionTest per verificare lo stato dell'anteprima.
 static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
     using namespace ForgeCad;
@@ -41,7 +110,8 @@ static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
     view.setViewFrame({1, 0, 0}, {0, 0, 1});
     view.camera_.autoFit_ = false;
     view.camera_.zoom_ = 25.0;
-    view.camera_.panX_ = view.camera_.panY_ = -5;
+    view.camera_.panX_ = -9.5; // Campioni fuori dalla fascia sfocata del pannello Vincoli.
+    view.camera_.panY_ = -5;
 
     const auto countColor = [&](const QImage &frame, const QVector3D &point, const QColor &expected) {
         const double scale = frame.height() / double(view.height());
@@ -87,6 +157,28 @@ static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
                 "la mesh nasconde i tratti 2D e 3D realmente occlusi");
         require(countColor(frame, {5, 0, 4}, edge) == 0.0, "il bordo coincidente resta sotto lo schizzo");
     }
+    const double originalOpacity = view.sketchBodyOpacity();
+    view.setHiddenEdgesVisible(false);
+    view.sketches_[0].visible = false; // Evita la sovrapposizione con il segmento di prova precedente.
+    const int active = view.createSketch(0, QStringLiteral("Polilinea dietro il corpo"));
+    view.sketches_[active].segments = {{{2, 4}, {8, 4}}, {{8, 4}, {13, 5}}};
+    view.setViewFrame({1, 0, 0}, {0, 0, 1});
+    view.camera_.autoFit_ = false;
+    view.camera_.zoom_ = 25.0;
+    view.camera_.panX_ = -9.5; // Campioni fuori dalla fascia sfocata del pannello Vincoli.
+    view.camera_.panY_ = -5;
+    const QColor cyan(51, 214, 255);
+    // Campiona lontano da estremi e punti medi, disegnati da Qt.
+    view.setSketchBodyOpacity(0.5);
+    const auto transparent = view.grabFramebuffer();
+    require(countColor(transparent, {4, 4, 0}, cyan) >= 6.0
+            && countColor(transparent, {9, 4.2f, 0}, cyan) >= 6.0,
+            "entrambi i segmenti dello schizzo attivo attraversano la faccia al 50%");
+    view.setSketchBodyOpacity(1.0);
+    const auto opaque = view.grabFramebuffer();
+    require(countColor(opaque, {4, 4, 0}, cyan) == 0.0 && countColor(opaque, {12, 4.8f, 0}, cyan) >= 6.0,
+            "il corpo opaco nasconde solo la porzione interna della polilinea");
+    view.setSketchBodyOpacity(originalOpacity);
     view.loadDocument(original);
     view.setAntialiasing(antialiasing);
     view.setHiddenEdgesVisible(hiddenEdges);

@@ -6281,3 +6281,217 @@ Il picker salva l’alias della faccia quando una singola copia Sposta dichiara 
 Release Linux, runner Qt e test dei riferimenti ricompilati. Passano 59 suite applicative Qt offscreen e 8 suite native. Mappa architetturale rigenerata e verificata.
 
 [Prove di rimappatura e selezione](../tests/test_viewport.cpp) · [Ellisse e sezione associativa](../tests/test_bridge_section_refresh.h) · [Riparazione su copia Sposta](../tests/test_bridge_projected_partition.h).
+
+## Punti 281–300 della revisione della Spline di ponte — 15 dicembre 2026
+
+Il blocco 261–280 si concludeva con nodi, curve implicite, ellissi e copie Sposta.
+Le prove precedenti sulle traslazioni costruivano direttamente le curve di appoggio.
+Qui si parte dai punti dello schizzo 3D e si verifica anche la cubica che fornisce
+al ponte le derivate. La mappa collega la costruzione in
+[cad_spatial_sketch.cpp](../cad_spatial_sketch.cpp) all’editor e alla rigenerazione.
+Tutti i casi sono in [spatialBridgeSourceReview](../tests/test_viewport.cpp).
+
+### Interpolazione e continuità
+
+A una coordinata di 2^40 mm un passo di rappresentazione verso l’alto vale 2^-12 mm.
+Sommare un terzo della tangente direttamente al nodo arrotondava i poli.
+Per ciascun asse con perdita significativa, se la sottrazione è esatta per tutti i nodi,
+la cubica viene costruita localmente e traslata. Il confronto usa una copia all’origine,
+verifica i nodi esatti e confronta separatamente le derivate.
+
+281. Tangente iniziale della spline aperta.
+282. Tangente finale della spline aperta.
+283. Tangente condivisa al primo nodo interno.
+284. Derivata seconda da destra al secondo nodo interno.
+285. Derivata seconda nella campata centrale a parametro 1,375.
+286. Tangenti ai due lati della cucitura chiusa.
+287. Derivata seconda in uscita dalla cucitura.
+288. Derivata seconda in ingresso, distinta da quella in uscita.
+289. Tangente iniziale del ponte agganciato alla cubica aperta.
+290. Derivata seconda iniziale dello stesso ponte G2.
+291. Tangente finale del ponte agganciato al lato entrante della cucitura.
+292. Derivata seconda finale del ponte G2 sulla cucitura.
+
+### Scala e integrità delle sorgenti
+
+293. Lunghezza della retta (3, −4, 0) × 10^180 con norma calcolata per scala quando il quadrato trabocca.
+294. Versore (0,6, −0,8, 0) della stessa retta.
+295. Rifiuto con diagnosi della polilinea con differenza XYZ non rappresentabile.
+296. Stesso controllo sul solo segmento di chiusura.
+297. Ponte chiuso rifiutato già durante la costruzione, come nel codec PRT.
+298. Ponte con nodi espliciti rifiutato anche in memoria.
+299. Un ponte orfano saltato in modifica mantiene riservato il proprio ID.
+300. Una sorgente indipendente successiva resta selezionabile per la riparazione. La rigenerazione continua a rifiutare il riferimento in avanti.
+
+Il formato del documento resta invariato. Le scale estreme sono prove numeriche del costruttore.
+La traslazione locale richiede che tutti i nodi dell’asse superino il controllo di sottrazione esatta.
+
+**Verifica Linux Release.** Con il costruttore precedente la suite si ferma al punto 281.
+Dopo la correzione, ricompilati applicazione e runner, passano tutti i 20 controlli
+nella suite dello schizzo spaziale. Passate 63 suite del runner Qt offscreen.
+Il primo giro non ha potuto avviare la prova di profondità locale per eseguibile mancante.
+Ricompilate entrambe le prove di sezione, superate 2/2 (65 suite distinte complessive).
+Mappa rigenerata con le nuove descrizioni in tools/generate_architecture.py e verificata
+su 931 file, 13.650 relazioni, 452 unità senza diagnostica. Controllate le chiamate
+da cad_feature_build e dialogs_sketch, la funzione spatialHermiteOrigin e i collegamenti
+a cad_datum e Transform3::translation. Nessuna prova interattiva desktop o su altre piattaforme.
+
+## Punti 301–320 della revisione della Spline di ponte — 15 dicembre 2026
+
+Il blocco 281–300 verificava la costruzione delle sorgenti. Qui si segue il secondo
+clic di **Vertice poi bordo**, dal [selettore](../forgeCad2026_viewport_selection.cpp)
+alla [scelta della campata](../forgeCad2026_viewport_sketch.cpp).
+Il solo confronto XYZ confondeva occorrenze diverse dello stesso punto. Sulla stessa
+entità 3D il primo clic conserva l’indice del nodo. Una curva aperta che torna
+all’origine ha due estremi distinti. Una curva chiusa riconosce le due campate della
+cucitura grazie a un flag nelle sorgenti temporanee di cad_spatial_sketch.
+Tra entità 3D diverse resta ammesso il contatto geometrico già previsto.
+La modalità continua a richiedere un estremo della campata selezionata.
+
+### Nodi locali
+
+301. Sul nodo iniziale, il ramo che parte da un ritorno successivo è escluso.
+302. Il primo tratto rimane selezionabile dal lato iniziale.
+303. Sul nodo di ritorno, il primo tratto è escluso.
+304. Selezione del ramo entrante al ritorno, con frazione finale.
+305. Selezione del ramo uscente dal ritorno, con frazione iniziale.
+306. La derivata della sorgente scelta è (0, −8, 0).
+307. Il nodo zero della polilinea chiusa accetta la campata finale.
+308. Lo stesso nodo accetta la campata iniziale dal lato opposto.
+309. La spline aperta con estremi coincidenti conserva l’inizio se il primo nodo è vincolato.
+310. La stessa spline conserva la fine se il nodo vincolato è l’ultimo.
+
+### Riferimenti orfani ed esterni
+
+311. Un nodo mancante impedisce il secondo clic libero.
+312. La conversione diretta restituisce una diagnosi e azzera la candidatura con distanza infinita.
+313. Disattivando il vincolo è di nuovo possibile scegliere un punto sulla curva.
+314. Il primo tratto non entra nel raggio di selezione del nodo esterno di ritorno.
+315. L’ID persistente della curva esterna corregge l’indice obsoleto.
+316. Il nodo esterno consente l’aggancio alla fine del tratto entrante.
+317. Consente anche l’aggancio all’inizio del tratto uscente.
+318. L’estremo iniziale esterno rimane distinto dal nodo interno con le stesse coordinate.
+319. Un vertice successivo al proprietario nella storia non diventa un aggancio libero.
+320. Su due cilindri coincidenti, indici obsoleti del vertice e del bordo conservano il secondo corpo e il lato finale della cucitura.
+
+[Prove di selezione](../tests/test_viewport.cpp) in spatialBridgeNodeIncidence e
+spatialBridgePickerSeam. [referenceBody](../cad_datum.cpp) è condivisa fra risoluzione e
+selezione per evitare criteri diversi dopo il riordino. Nessun campo nuovo nel formato PRT.
+
+**Verifica Linux Release.** Ricompilati forgecad e forgecad_view_tests.
+Suite spaziale con i 20 nuovi casi superata. Regressione Qt offscreen 66/66
+(inclusa la suite spaziale), più forgecad_topology_label_tests, 67 suite distinte.
+Mappa rigenerata e verificata su 931 file, 13.650 relazioni e 452 unità senza
+diagnostica. Controllate le chiamate dal pannello, dal selettore e dai test verso
+la viewport e da questa verso referenceBody. git diff --check superato.
+Nessuna prova manuale desktop o su altre piattaforme.
+
+## Punti 321–340 della revisione della Spline di ponte — 15 dicembre 2026
+
+Il blocco 301–320 proteggeva la scelta del nodo. Qui si segue l’aggancio nel
+[pannello dello schizzo 3D](../forgeCad2026_dialogs_sketch.cpp) durante più modifiche
+consecutive. La mappa mostra due chiamanti di remapSpatialBridgeCurveEnd: il pannello
+rimappava gli agganci locali dopo ogni gesto, mentre il documento rimappa quelli
+esterni dalla definizione iniziale alla conferma.
+
+Nel pannello una campata temporaneamente assente diventava la base della modifica
+successiva. Anche tornando alla forma iniziale si poteva perdere il riferimento o
+cambiare il lato della tangente. Il pannello conserva ora, per ID del ponte e lato,
+la sorgente al momento della scelta e la corrispondenza fra i nodi. Il calcolo
+riparte da questi dati. La scelta di un altro riferimento o una posizione esplicita
+sostituiscono la scelta precedente. Le informazioni temporanee seguono Annulla e
+Ripristina e non sono scritte nel PRT.
+
+### Modifiche transitorie
+
+321. Aprendo una polilinea chiusa scompare l’aggancio alla campata di chiusura.
+322. Richiudendola senza cambiare i nodi si recupera l’aggancio.
+323. Annullando la richiusura si torna alla campata assente.
+324. Ripristinando si recupera il ponte senza una seconda selezione.
+325. Rimossa una riga precedente, la chiusura passa dalla campata 3 alla 2 a frazione 0,5.
+326. Aggiungendo e poi rimuovendo un nodo in coda si recupera la chiusura originale.
+327. Un aggancio G0 temporaneamente ridotto a nodo torna al tratto iniziale.
+328. La spline aperta recupera il lato finale G2 dopo chiusura e riapertura.
+329. Dopo polilinea → spline → polilinea il nodo G1 conserva il lato entrante.
+330. Il lato sinistro G2 non rappresentabile sulla cubica resta indisponibile.
+331. Riducendo la continuità a G1 il nodo torna utilizzabile già nel pannello.
+
+### Scelte esplicite, identità e persistenza
+
+332. La posizione manuale al 25% resta valida attraverso due cambi di tipo.
+333. L’inversione della tangente sopravvive al recupero del tratto.
+334. L’influenza impostata a 0,375 viene conservata.
+335. Una nuova scelta di nodo sostituisce il vecchio aggancio alla curva.
+336. Eliminare e ricreare un nodo alle stesse coordinate non ripristina la sua identità.
+337. Riapertura PRT senza cache e rigenerazione del ponte al punto (0, 3, 0).
+338. Stessa verifica con cache.
+339. Due estremi dello stesso ponte sulla stessa curva mantengono provenienze separate.
+340. Un ponte creato al posto di una curva salvata e svuotata riceve un nuovo ID.
+Il segnaposto di una nuova sessione di disegno può ancora cedere il suo ID.
+
+[Prove nel pannello](../tests/test_viewport.cpp) in spatialBridgeReversibleEdits.
+
+**Verifica Linux Release.** Con il pannello precedente la suite si ferma al
+punto 322. Dopo la correzione sono passati tutti i 20 controlli. Separata anche
+l’inizializzazione della finestra dal controllo dell’unità per eliminare l’avviso
+di indentazione. Ricompilati forgecad e forgecad_view_tests, suite spaziale
+superata e 67/67 suite di regressione Qt offscreen (inclusa quella spaziale).
+Aggiornato tools/generate_architecture.py e rigenerata la mappa, 931 file,
+13.650 relazioni, nessuna diagnostica. Verificate le chiamate dalla GUI e dai
+test al pannello, da LocalAttachment::apply alla rimappatura condivisa con il
+documento e git diff --check. Nessuna prova desktop interattiva o su altre piattaforme.
+
+## Punti 341–360 della revisione della Spline di ponte — 15 dicembre 2026
+
+Il blocco 321–340 seguiva gli agganci locali durante l’editing. Qui si verifica
+la conferma di una modifica della sorgente nel documento tramite
+[updateBody](../forgeCad2026_viewport_document.cpp). La mappa dei nodi è
+indicizzata per ID dell’entità e associa a ogni vecchia riga la nuova riga
+oppure −1 per una cancellazione. Le prove invocano direttamente questa API.
+Il pannello non ha un nuovo comando di inversione.
+
+La [rimappatura](../cad_spatial_sketch.cpp) riconosce una campata invertita
+solo se la sequenza completa dei nodi è invertita, con uguale numero di nodi
+e medesimo stato di chiusura. Sui cicli è ammesso un cambio di origine.
+Una coppia di nodi vicini o due punti coincidenti non provano il cambio di verso.
+La frazione è complementare e il verso della maniglia compensa quello della
+sorgente. La cubica continua a richiedere il lato corretto per la derivata seconda.
+
+### Inversione e persistenza
+
+341. Una polilinea aperta invertita porta la campata 1 al 25% sulla campata 2 al 75%.
+342. La tangente della sorgente cambia segno e la maniglia mantiene il verso fisico.
+343. Confronto della posizione del ponte prima e dopo l’inversione in cinque parametri.
+344. Annulla ripristina campata, frazione e verso precedenti.
+345. Ripristina riapplica l’inversione.
+346. Riapertura PRT senza cache con punto d’attacco e verso conservati.
+347. Riapertura PRT con cache, con gli stessi controlli.
+348. Una seconda inversione recupera la definizione iniziale nel caso al 25%.
+349. Spline aperta, da 0,375 a 0,625 senza spostare il punto.
+350. Derivata prima opposta e seconda invariata nella campata cubica.
+351. Al nodo interno, se il G2 richiederebbe il lato sinistro indisponibile, il ponte segnala il riferimento mancante.
+352. Al medesimo nodo resta utilizzabile la tangente condivisa G1.
+353. La chiusura della polilinea con nodo zero fisso passa all’inizio della prima campata.
+354. La cucitura della cubica chiusa conserva il G2 passando dal parametro finale a quello iniziale.
+355. Vicino a entrambi i nodi il parametro nativo resta interno anche se il complemento o la somma con l’indice si arrotondano a un estremo.
+
+### Controlli prima di modificare la storia
+
+356. Rifiuto di una mappa con meno righe della sorgente.
+357. Rifiuto di un indice di destinazione oltre l’ultimo nodo.
+358. Rifiuto di due righe assegnate alla stessa destinazione.
+359. Rifiuto di un indice negativo diverso da −1.
+360. Rifiuto di un ID assente dalla definizione di partenza.
+
+[Prove in spatialBridgeExternalTopology](../tests/test_viewport.cpp).
+Le cinque richieste respinte devono lasciare immutati sorgente e ponte e
+non consumare un passo di Annulla. Il formato PRT resta invariato.
+
+**Verifica Linux Release.** Con i nuovi test il codice precedente si fermava al
+341. Ricompilati forgecad e forgecad_view_tests, passano i 20 punti e 67/67 suite
+Qt offscreen, inclusa quella spaziale. Secondo giro 67/67 dopo l’estensione del
+355 ai due estremi. Generatore aggiornato e mappa verificata su 931 file, 13.650
+relazioni e 452 unità senza diagnostica. Controllate le chiamate dalla GUI e dai
+test a updateBody, da questo alla validazione e dal pannello e documento alla
+rimappatura e al controllo del verso. git diff --check superato. Nessuna prova
+manuale desktop o su altre piattaforme.

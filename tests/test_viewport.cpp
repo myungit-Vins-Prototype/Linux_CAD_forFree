@@ -3819,6 +3819,9 @@ static void solidTrims() {
         view.extrusions_[0].display={};view.setViewFrame({1,0,0},{0,0,1});view.fitView({{-3,-3,0},{3,3,1}});
         view.show();for(int i=0;i<10;++i)QApplication::processEvents();require(view.isValid(),"contesto GL trasparenza schizzo");
         const auto capture=[&]{view.update();QApplication::processEvents();return view.grabFramebuffer();};
+        // La prima visualizzazione può rigenerare la mesh della primitiva.
+        // Svuotala di nuovo per misurare lo sfondo senza corpi.
+        view.extrusions_[0].display={};
         const auto background=capture();view.extrusions_[0].display=front;
         view.setSketchBodyOpacity(1);const auto opaque=capture();
         view.setSketchBodyOpacity(0.35);const auto single=capture();
@@ -6791,6 +6794,132 @@ static void solidTrims() {
     static void draftFeature() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
+        for (int scenario : {0,1,2,3,4,5,6}) {
+            const bool split=scenario==5, curvedBore=scenario==6;
+            const bool sheet = scenario==1, chamfer = scenario==2, bridge = scenario==3 || split, bore = scenario==4;
+            QMainWindow host;
+            auto *view = new CadViewport(&host);
+            host.setCentralWidget(view);
+            SketchObject sketch;
+            CurveObject curve;
+            curve.tool = sheet ? DrawingTool::Spline : DrawingTool::Nurbs;
+            curve.controlPoints = {{0,0},{3,-1},{7,-1},{10,0}};
+            if (bridge) curve.controlPoints = {{0,8},{-1,6},{-1,2},{0,0}};
+            if (bore) {
+                curve.tool = DrawingTool::Circle;
+                curve.controlPoints = {{4,5},{6,5}};
+            } else if (sheet) initializeTangentHandles(curve);
+            else curve.weights = {1.,.85,1.1,1.};
+            recalculateCurve(curve);
+            sketch.curves.append(curve);
+            if (split) {
+                sketch.curves.clear();
+                sketch.customFrame=true;
+                sketch.frame.origin[2]=6.;
+            }
+            if (bore) sketch.segments = {{{0,0},{16,0}},{{16,0},{16,10}},{{16,10},{0,10}},{{0,10},{0,0}}};
+            else if (bridge) sketch.segments = {{{0,0},{8,0}},{{8,0},{8,3}},{{8,3},{14,3}},{{14,3},{14,0}},
+                {{14,0},{22,0}},{{22,0},{22,8}},{{22,8},{14,8}},{{14,8},{14,5}},{{14,5},{8,5}},{{8,5},{8,8}},{{8,8},{0,8}}};
+            else if (chamfer) sketch.segments = {{{10,0},{10,9}},{{10,9},{9,10}},{{9,10},{0,10}},{{0,10},{0,0}}};
+            else if (!sheet) sketch.segments = {{{10,0},{10,8}},{{10,8},{0,8}},{{0,8},{0,0}}};
+            if (split) sketch.segments.append(SketchSegment{{0,8},{0,0}});
+            if (curvedBore) {
+                CurveObject hole;
+                hole.tool=DrawingTool::Circle;
+                hole.controlPoints={{5,.8},{5.5,.8}};
+                recalculateCurve(hole);
+                sketch.curves.append(hole);
+            }
+            view->sketches_.append(sketch);
+            ExtrusionObject source;
+            source.sketchIndex = 0;
+            source.distance = 5.;
+            source.extrudeSurface = sheet;
+            require(view->createBody(source).isEmpty(), "estrusione del profilo curvo");
+            ExtrusionObject definition;
+            definition.firstBody = 0;
+            definition.draftAngle = curvedBore ? 10. : split ? 11. : bore ? 14. : (chamfer || bridge) ? 22. : 3.;
+            definition.draftNeutral.kind = 1;
+            definition.draftNeutral.index = 0;
+            bool clicked = false;
+            QTimer::singleShot(0,&host,[&] {
+                auto *all = host.findChild<QPushButton *>("draftAllSides");
+                auto *panel = host.findChild<QDialog *>();
+                if (!all || !panel) { if (panel) panel->reject(); return; }
+                all->click();
+                clicked = true;
+                panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
+                if (panel->isVisible()) panel->reject();
+            });
+            const bool accepted = draftDialog(&host,view,"Sformo profilo misto",-1,definition,
+                [&](const ExtrusionObject &d) {
+                    const auto error = view->createBody(d);
+                    if (!error.isEmpty()) {
+                        std::cerr << error.toStdString() << std::endl;
+                        QTimer::singleShot(0,&host,[] {
+                            if (auto *message=qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                                message->reject();
+                        });
+                    }
+                    return error;
+                });
+            require(clicked && accepted, "Tutti i fianchi e conferma dal pannello Sformo");
+            const auto &result = view->extrusions_.last();
+            require(result.forgeBody && result.forgeBody->isSheet()==sheet
+                    && result.offsetFaces.size()==(sheet ? 1 : (chamfer || bore || curvedBore) ? 5 : bridge ? 12 : 4)
+                    && checkBody(*result.forgeBody,{true,true}).empty(), "Sformo conserva lamina o solido ed esclude le basi");
+            QByteArray bytes;
+            DocumentState restored;
+            require(encodeDocument(view->currentDocument(),bytes,false).isEmpty()
+                    && decodeDocument(bytes,restored).isEmpty(), "PRT dello sformo senza cache");
+            CadViewport reopened;
+            reopened.loadDocument(std::move(restored));
+            const auto &rebuilt = reopened.extrusions_.last();
+            require(rebuilt.forgeBody && rebuilt.forgeBody->isSheet()==sheet && rebuilt.error.isEmpty(),
+                    "rigenerazione dello sformo curvo senza cache");
+            if (bore || curvedBore) {
+                bool cone=false, opened=false, spline=false;
+                for (auto f : rebuilt.forgeBody->faces()) {
+                    const auto &face=rebuilt.forgeBody->face(f);
+                    if (face.surface->type()==SurfaceType::Cone) cone=true;
+                    if (face.surface->type()==SurfaceType::BSpline) spline=true;
+                    if (face.surface->type()==SurfaceType::Plane &&
+                        face.surface->normal(0,0).z()*(face.sense ? 1. : -1.)>.99)
+                        opened=face.loops.size()==1;
+                }
+                require(cone && opened && (!curvedBore || spline) && checkBody(*rebuilt.forgeBody,{true,true}).empty(),
+                        "foro conico aperto verso il fianco dopo riapertura");
+            }
+            if (split) {
+                for (auto *current : {view,&reopened}) {
+                    require(current->extrusions_.size()==3,"due risultati di sformo indipendenti");
+                    const auto &first=current->extrusions_.at(1), &second=current->extrusions_.at(2);
+                    require(first.modelBodyId!=second.modelBodyId && first.deleteComponent==0 && second.deleteComponent==1,
+                            "identità distinte delle componenti di sformo");
+                    require(first.forgeBody && second.forgeBody && first.forgeBody->shells().size()==1
+                            && second.forgeBody->shells().size()==1,"un solido per componente");
+                    require(first.forgeBody->vertex(first.forgeBody->vertices().front()).point.x()<10. &&
+                            second.forgeBody->vertex(second.forgeBody->vertices().front()).point.x()>10.,
+                            "i due solidi mantengono il proprio lato dopo la riapertura");
+                }
+            } else if (bridge) {
+                int curved = 0;
+                for (auto f : rebuilt.forgeBody->faces())
+                    if (rebuilt.forgeBody->face(f).surface->type()==SurfaceType::BSpline) ++curved;
+                require(curved==2 && rebuilt.forgeBody->shells().size()==1
+                        && checkBody(*rebuilt.forgeBody,{true,true}).empty(),
+                        "divisione del fianco NURBS nel prisma concavo dopo riapertura");
+            }
+            if (chamfer) {
+                int transition = 0;
+                for (auto v : rebuilt.forgeBody->vertices()) {
+                    const auto h = std::abs(rebuilt.forgeBody->vertex(v).point.z());
+                    if (h>linearResolution() && h<5.-linearResolution()) ++transition;
+                }
+                require(transition==1 && checkBody(*rebuilt.forgeBody,{true,true}).empty(),
+                        "smusso terminato prima della base alta dopo riapertura");
+            }
+        }
         CadViewport viewport;
         PrimitiveParameters primitive;
         primitive.size[0] = 20; primitive.size[1] = 10; primitive.size[2] = 5;
@@ -7097,8 +7226,43 @@ static void solidTrims() {
             heartbeat.stop();
             require(failures.empty() && last == 200 && mainThread && monotonic, "avanzamento mesh sul thread GUI fino al totale");
             require(ticks > meshTicks && viewport->extrusions_.size() == 200, "GUI attiva durante mesh e pubblicazione completa");
+            require(viewport->modelBodies_.size()==200,"un corpo logico per parte importata");
+            QSet<QRgb> colors;
+            for (const auto &model : std::as_const(viewport->modelBodies_)) {
+                require(model.meshColor.isValid()!=iges,"colorazione automatica solo per STEP multicorpo");
+                if (!iges) colors.insert(model.meshColor.rgb());
+            }
+            if (!iges) require(colors.size()==200,"200 colori distinti per 200 corpi STEP");
             viewport->undo();
-            require(viewport->extrusions_.isEmpty(), "importazione annullabile in un solo passo");
+            require(viewport->extrusions_.isEmpty() && viewport->modelBodies_.isEmpty(),"importazione annullabile in un solo passo");
+            if (!iges) {
+                viewport->redo();
+                require(viewport->modelBodies_.size()==200,"ripristino corpi STEP");
+                const auto first=viewport->modelBodies_.first().meshColor;
+                viewport->undo();
+                require(viewport->importParts(parts.mid(0,2),"coppia.STP").isEmpty() &&
+                        viewport->modelBodies_.first().meshColor==first,"colori ripetibili con estensione STP");
+                viewport->setModelBodyMeshColor(1,QColor(51,72,93));
+                require(viewport->importParts(parts.mid(0,2),"altri.STEP").isEmpty(),"seconda importazione STEP");
+                QSet<QRgb> combined;
+                for (const auto &model : std::as_const(viewport->modelBodies_)) combined.insert(model.meshColor.rgb());
+                require(combined.size()==4 && viewport->modelBodies_.at(1).meshColor==QColor(51,72,93),
+                        "colori esistenti conservati e senza duplicati");
+                QByteArray bytes;
+                DocumentState saved;
+                require(encodeDocument(viewport->currentDocument(),bytes).isEmpty() &&
+                        decodeDocument(bytes,saved).isEmpty() && saved.modelBodies.size()==4,"salvataggio dei colori STEP");
+                for (int i=0;i<4;++i)
+                    require(saved.modelBodies.at(i).meshColor==viewport->modelBodies_.at(i).meshColor &&
+                            saved.modelBodies.at(i).id==saved.extrusions.at(i).modelBodyId,"colore associato al corpo dopo riapertura");
+                viewport->undo();
+                viewport->undo();
+                viewport->undo();
+                require(viewport->importParts(parts.mid(0,1),"singolo.step").isEmpty() &&
+                        viewport->modelBodies_.size()==1 && !viewport->modelBodies_.first().meshColor.isValid(),
+                        "STEP singolo mantiene il colore predefinito");
+                viewport->undo();
+            }
         }
         QVector<ImportedPart> parts;
         QStringList notes;
@@ -12252,6 +12416,115 @@ static void solidTrims() {
                     removed.localNode < 0 && removed.piece == std::numeric_limits<int>::max(),
                     "il ponte locale recupera il nodo superstite e segnala quello rimosso");
         }
+        // La mappa pubblicata da updateBody è la prova del verso. Nessuna
+        // associazione viene dedotta confrontando le coordinate dei nodi.
+        const auto invert = [](CadViewport &view, bool keepSeam = false) {
+            auto source = view.extrusions_.at(0);
+            auto &path = source.spatialSketch.entities[0];
+            QVector<int> map;
+            for (int i = 0; i < path.points.size(); ++i)
+                map.append(keepSeam && i == 0 ? 0 : int(path.points.size()) - 1 - i + int(keepSeam));
+            std::reverse(path.points.begin() + int(keepSeam), path.points.end());
+            require(view.updateBody(0, source, {{path.id,map}}).isEmpty(), "inversione esplicita dei nodi 3D");
+        };
+        {
+            CadViewport view;
+            fixture(view,false,false,1,.25,true);
+            const auto before = jet(view);
+            const auto original = view.extrusions_[1].curve;
+            invert(view);
+            require(!lost(view) && end(view).piece == 2 && end(view).position == .75,
+                    "341 inversione di una campata esterna aperta");
+            const auto after = jet(view);
+            require(!end(view).reverse && distance(before[1],-after[1]) < 1e-12,
+                    "342 la maniglia compensa il verso della tangente");
+            for (double t : {0.,.125,.5,.75,1.})
+                require(distance(original->point(t),view.extrusions_[1].curve->point(t)) < 1e-10,
+                        "343 il profilo del ponte non cambia");
+            view.undo();
+            require(end(view).piece == 1 && end(view).position == .25 && end(view).reverse,
+                    "344 Annulla recupera campata e verso");
+            view.redo();
+            require(!lost(view) && end(view).piece == 2 && !end(view).reverse,
+                    "345 Ripristina conserva l'inversione");
+            for (bool cache : {false,true}) {
+                QByteArray bytes;
+                DocumentState loaded;
+                require(encodeDocument(view.currentDocument(),bytes,cache).isEmpty()
+                        && decodeDocument(bytes,loaded).isEmpty(), "codec del ponte invertito");
+                CadViewport reopened;
+                reopened.loadDocument(std::move(loaded));
+                require(!lost(reopened) && end(reopened).piece == 2 && !end(reopened).reverse
+                        && distance(jet(reopened)[0],before[0]) < 1e-12,
+                        cache ? "347 inversione con cache" : "346 inversione senza cache");
+            }
+            invert(view);
+            require(end(view).piece == 1 && end(view).position == .25 && end(view).reverse,
+                    "348 doppia inversione ripristina la definizione");
+        }
+        {
+            CadViewport view;
+            fixture(view,true,false,0,.375,true);
+            const auto before = jet(view);
+            invert(view);
+            const auto after = jet(view);
+            require(end(view).position == .625 && distance(after[0],before[0]) < 1e-12,
+                    "349 parametro globale della cubica aperta invertita");
+            require(!end(view).reverse && distance(after[1],-before[1]) < 1e-10
+                    && distance(after[2],before[2]) < 1e-10,
+                    "350 derivata prima opposta e seconda invariata nella campata");
+        }
+        for (bool curvature : {false,true}) {
+            CadViewport view;
+            fixture(view,true,false,0,.5,curvature);
+            invert(view);
+            if (curvature) require(lost(view), "351 lato G2 interno non rappresentabile");
+            else require(!lost(view) && end(view).position == .5 && !end(view).reverse,
+                         "352 tangente condivisa al nodo G1");
+        }
+        {
+            CadViewport view;
+            fixture(view,false,true,4,.625,true);
+            const auto before = jet(view);
+            invert(view,true);
+            require(end(view).piece == 0 && end(view).position == .375
+                    && distance(jet(view)[0],before[0]) < 1e-12, "353 cucitura invertita a nodo zero fisso");
+        }
+        {
+            CadViewport view;
+            fixture(view,true,true,0,1.,true);
+            const auto before = jet(view);
+            invert(view,true);
+            require(end(view).position == 0. && !end(view).reverse
+                    && distance(jet(view)[2],before[2]) < 1e-10, "354 G2 entrante diventa uscente alla cucitura");
+        }
+        for (double fraction : {std::nextafter(0.,1.), std::nextafter(1.,0.)}) {
+            CadViewport view;
+            fixture(view,false,false,0,fraction,false);
+            invert(view);
+            const double parameter = 3. + end(view).position;
+            require(!lost(view) && end(view).piece == 3 && parameter > 3. && parameter < 4.
+                    && (parameter > 3.5) == (fraction < .5),
+                    "355 il parametro nativo non si arrotonda a nessuno dei due estremi");
+        }
+        {
+            CadViewport view;
+            fixture(view,false,false,1,.25,true);
+            const auto invalid = [&](int id, const QVector<int> &map, const char *description) {
+                auto source = view.extrusions_.at(0);
+                source.spatialSketch.entities[0].points[0].x = -10.;
+                require(!view.updateBody(0,source,{{id,map}}).isEmpty()
+                        && view.extrusions_[0].spatialSketch.entities[0].points[0].x == 0.
+                        && end(view).piece == 1 && !lost(view),description);
+            };
+            invalid(1,{0,1,2,3},"356 mappa incompleta rifiutata");
+            invalid(1,{0,1,2,3,5},"357 destinazione fuori intervallo rifiutata");
+            invalid(1,{0,1,2,3,3},"358 fusione ambigua di due nodi rifiutata");
+            invalid(1,{0,1,2,3,-2},"359 sentinella di rimozione non valida");
+            invalid(99,{0,1,2,3,4},"360 ID sorgente estraneo rifiutato");
+            view.undo();
+            require(view.extrusions_.size()==1,"le mappe rifiutate non consumano Annulla");
+        }
     }
 
     static void spatialBridge3DKnotRoundTrip() {
@@ -13473,6 +13746,115 @@ static void solidTrims() {
                 "il ruolo Bordo accetta la campata esterna incidente");
     }
 
+    static void spatialBridgeNodeIncidence() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        CadViewport view;
+        view.resize(800,600);
+        view.setViewNormal(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 25.;
+        const auto screen = [&](float x, float y) {
+            return view.projectWorldPoint({x,y,0}).toPoint();
+        };
+        SpatialCurve3D folded;
+        folded.id = 1;
+        folded.points = {{0,0,0},{8,0,0},{8,8,0},{0,0,0},{0,-8,0}};
+        SpatialBridgeSources local;
+        const auto load = [&](const SpatialCurve3D &curve) {
+            require(buildSpatialSketch({2,{curve}},nullptr,0,{},{},&local).size()==1,
+                    "sorgente del ponte con ritorno all'origine");
+        };
+        load(folded);
+        require(view.beginReferencePick(DatumRoleCurve,0).isEmpty(), "selezione vincolata locale");
+        const auto anchor = [&](int node) {
+            SpatialBridgeEnd point;
+            point.localCurve = 1;
+            point.localNode = node;
+            point.tangent = false;
+            view.setSpatialBridgeSources(&local,false,point,0);
+        };
+        GeometryRef curve, chosen;
+        curve.index = 1;
+        SpatialBridgeEnd end;
+        const auto attach = [&](QPoint click, int piece, double fraction) {
+            return view.spatialBridgeEndFromPickAt(curve,0,false,click,end,nullptr)
+                && end.piece==piece && end.position==fraction;
+        };
+        anchor(0);
+        require(!view.pickReference(screen(0,-5),chosen), "301 ritorno non incidente al primo nodo");
+        require(attach(screen(5,0),0,0.), "302 uscita dal primo nodo");
+        anchor(3);
+        require(!view.pickReference(screen(5,0),chosen), "303 nodo di ritorno distinto dal primo");
+        require(attach(screen(5,5),2,1.), "304 ingresso al nodo di ritorno");
+        require(attach(screen(0,-5),3,0.), "305 uscita dal nodo di ritorno");
+        std::array<Vec3,3> jet;
+        require(spatialBridgeJet(end,0,{},{},local,jet) && distance(jet[1],{0,-8,0})<1e-12,
+                "306 il ponte eredita la tangente del ramo scelto");
+        auto ring = folded;
+        ring.points.removeLast();
+        ring.points.removeLast();
+        ring.closed = true;
+        load(ring);
+        anchor(0);
+        require(attach(screen(4,4),2,1.), "307 ultima campata della polilinea chiusa");
+        require(attach(screen(5,0),0,0.), "308 prima campata della polilinea chiusa");
+        auto open = folded;
+        open.points.removeLast();
+        open.spline = true;
+        load(open);
+        anchor(0);
+        require(attach(screen(4,4),0,0.), "309 spline aperta con fine coincidente, nodo iniziale");
+        anchor(3);
+        require(attach(screen(5,0),0,1.), "310 spline aperta con fine coincidente, nodo finale");
+        anchor(99);
+        require(!view.pickReference(screen(5,0),chosen), "311 vertice mancante non libera il secondo clic");
+        double d = 0.;
+        QString reason;
+        require(!view.spatialBridgeEndFromPickAt(curve,0,false,screen(5,0),end,&reason,&d)
+                && !reason.isEmpty() && std::isinf(d), "312 diagnosi e distanza di un vertice orfano");
+        view.setSpatialBridgeSources(&local);
+        require(view.spatialBridgeEndFromPickAt(curve,0,false,screen(5,0),end,nullptr),
+                "313 disattivazione del vincolo ripristina la selezione");
+        view.cancelReferencePick();
+
+        ExtrusionObject body;
+        body.feature = BodyFeature::SpatialSketch;
+        body.featureId = 901;
+        body.spatialSketch = {2,{folded}};
+        buildBody(body,0,{},{},0);
+        require(body.error.isEmpty() && body.curve, "polilinea esterna con ritorno al primo punto");
+        view.extrusions_ = {ExtrusionObject{},body};
+        const SpatialBridgeSources empty;
+        GeometryRef external;
+        external.kind = 9;
+        external.point.geometry = kSpatialCurveReference;
+        external.point.subshape = 1;
+        external.index = 0;
+        external.featureId = 901;
+        SpatialBridgeEnd point;
+        point.source = external;
+        point.source.kind = 10;
+        point.source.element.element = 3;
+        point.tangent = false;
+        view.setSpatialBridgeSources(&empty,false,point,2);
+        require(view.spatialBridgeEndFromPickAt(external,2,false,screen(5,0),end,nullptr,&d)
+                && d>8., "314 il ramo sovrapposto non prevale sul nodo esterno");
+        require(end.source.index==1 && end.source.featureId==901, "315 indice della curva esterna dopo riordino");
+        require(view.spatialBridgeEndFromPickAt(external,2,false,screen(5,5),end,nullptr)
+                && end.piece==2 && end.position==1., "316 ramo entrante esterno");
+        require(view.spatialBridgeEndFromPickAt(external,2,false,screen(0,-5),end,nullptr)
+                && end.piece==3 && end.position==0., "317 ramo uscente esterno");
+        point.source.element = {-1,-1,0};
+        view.setSpatialBridgeSources(&empty,false,point,2);
+        require(view.spatialBridgeEndFromPickAt(external,2,false,screen(0,-5),end,nullptr,&d)
+                && end.piece==0 && d>8., "318 estremo esterno distinto dal nodo interno coincidente");
+        view.setSpatialBridgeSources(&empty,false,point,1);
+        require(!view.spatialBridgeEndFromPickAt(external,2,false,screen(5,0),end,nullptr),
+                "319 il vertice successivo al proprietario resta escluso");
+        view.setSpatialBridgeSources(nullptr);
+    }
+
     static void spatialBridgePickerSeam() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -13521,6 +13903,15 @@ static void solidTrims() {
                     && picked.position == (fraction < .5 ? 0. : 1.),
                     "la cucitura B-rep seleziona il lato parametrico sotto il cursore");
         }
+        anchor.source.index = 0;
+        view.setSpatialBridgeSources(&empty,false,anchor,2);
+        auto stale = ref;
+        stale.index = 0;
+        const auto click = screen(at(.875));
+        require(view.pickReference(click,ref) && ref.index==1
+                && view.spatialBridgeEndFromPickAt(stale,2,false,click,picked,nullptr)
+                && picked.source.index==1 && picked.position==1.,
+                "320 vertice e bordo B-rep riordinati conservano corpo e lato della cucitura");
         view.setSpatialBridgeSources(&empty, true);
         require(view.spatialBridgeEndFromPickAt(ref, 2, false, screen(at(.875)), picked, nullptr) && picked.position == 1.,
                 "Estremo del bordo conserva il lato finale con serraggio sulla cucitura");
@@ -13857,6 +14248,182 @@ static void solidTrims() {
         remapSpatialBridgeCurveEnd(nearNode, shorter, open, {0,1,2});
         require(nearNode.piece == 0 && std::abs(nearNode.position * 3. - 1.) < 1e-14
                 && nearNode.position * 3. < 1., "la frazione arrotondata conserva il lato G2 a sinistra del nodo");
+    }
+
+    static void spatialBridgeReversibleEdits() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        enum class Case { Seam, Append, Point, Cubic, Tangent, Curvature, Relax,
+                          Position, Handles, Pick, Replaced, Both, Empty };
+        for (auto test : {Case::Seam, Case::Append, Case::Point, Case::Cubic, Case::Tangent,
+                          Case::Curvature, Case::Relax, Case::Position, Case::Handles,
+                          Case::Pick, Case::Replaced, Case::Both, Case::Empty}) {
+            SpatialCurve3D line;
+            line.id = 1;
+            line.points = {{0,0,0},{6,0,0},{6,6,0},{0,6,0}};
+            line.closed = test==Case::Seam || test==Case::Append || test==Case::Point
+                || test==Case::Replaced || test==Case::Both;
+            line.spline = test==Case::Cubic;
+            SpatialBridgeEnd a,b;
+            a.localCurve = 1;
+            a.piece = line.closed ? 3 : line.spline ? 0 : 1;
+            a.position = test==Case::Point ? 0. : line.closed ? .5 : 1.;
+            a.tangent = test!=Case::Point;
+            a.curvature = a.tangent && test!=Case::Tangent;
+            b.source.kind = 0;
+            b.tangent = false;
+            if (test==Case::Both) {
+                b = a;
+                b.piece = 1;
+                b.position = .25;
+            }
+            SpatialCurve3D bridge;
+            bridge.id = 2;
+            bridge.spline = true;
+            bridge.bridge = SpatialBridge{a,b};
+            ExtrusionObject initial, applied;
+            initial.feature = BodyFeature::SpatialSketch;
+            initial.spatialSketch = {3,{line,bridge}};
+            if (test==Case::Empty) initial.spatialSketch = {2,{line}};
+            CadViewport view;
+            view.resize(800,600);
+            view.setViewNormal(0);
+            view.camera_.autoFit_ = false;
+            view.camera_.zoom_ = 25;
+            QMainWindow window;
+            std::exception_ptr failure;
+            QTimer::singleShot(0,&window,[&] {
+                auto *dialog = window.findChild<QDialog *>("spatialSketchDialog");
+                try {
+                    require(dialog, "pannello delle modifiche reversibili");
+                    auto *entities = dialog->findChild<QComboBox *>("spatialEntities");
+                    auto *rows = dialog->findChild<QTableWidget *>("spatialPoints");
+                    auto *closed = dialog->findChild<QCheckBox *>("spatialClosed");
+                    auto *kind = dialog->findChild<QComboBox *>("spatialCurveKind");
+                    const auto button = [&](const char *name) { return dialog->findChild<QPushButton *>(name); };
+                    const auto remove = [&](int row) {
+                        rows->selectRow(row);
+                        button("spatialRemovePoint")->click();
+                    };
+                    const auto add = [&](SpatialPoint p) {
+                        button("spatialDraw")->setChecked(true);
+                        auto append = view.spatialAdd_;
+                        require(bool(append), "disegno attivo per il nuovo nodo");
+                        append(p);
+                    };
+                    const auto show = [&] {
+                        entities->setCurrentIndex(1);
+                        return view.spatialBridgeHandles_.has_value();
+                    };
+                    entities->setCurrentIndex(0);
+                    if (test==Case::Empty) {
+                        for (int i=0; i<4; ++i) remove(0);
+                        button("spatialNewBridge")->click();
+                        require(entities->currentText().endsWith(" 2"), "340 un ponte nuovo non eredita l'ID svuotato");
+                        dialog->reject();
+                        return;
+                    }
+                    if (test==Case::Append) {
+                        add({-4,2,0});
+                        remove(4);
+                        require(show(), "326 rimozione dell'aggiunta ripristina la cucitura");
+                    } else if (test==Case::Replaced) {
+                        remove(3);
+                        add({0,6,0});
+                        require(!show(), "336 un nodo ricreato alle stesse coordinate resta distinto");
+                        dialog->reject();
+                        return;
+                    } else if (line.closed) {
+                        closed->setChecked(false);
+                        if (test==Case::Seam) require(!show(), "321 apertura interrompe l'aggancio alla cucitura");
+                        entities->setCurrentIndex(0);
+                        closed->setChecked(true);
+                        if (test==Case::Seam) {
+                            require(show(), "322 richiusura ripristina la campata");
+                            button("spatialUndo")->click();
+                            require(!show(), "323 Annulla torna alla cucitura assente");
+                            button("spatialRedo")->click();
+                            require(show(), "324 Ripristina recupera la provenienza");
+                            entities->setCurrentIndex(0);
+                            remove(1);
+                        }
+                    } else if (test==Case::Cubic) {
+                        closed->setChecked(true);
+                        closed->setChecked(false);
+                        require(show(), "328 recupero del lato G2 finale della spline riaperta");
+                    } else {
+                        kind->setCurrentIndex(1);
+                        const bool valid = show();
+                        if (test==Case::Curvature) require(!valid, "330 il lato sinistro G2 resta indisponibile sulla cubica");
+                        if (test==Case::Relax) {
+                            dialog->findChild<QCheckBox *>("spatialBridgeC20")->setChecked(false);
+                            require(show(), "331 ridurre a G1 rende rappresentabile il nodo");
+                        } else if (test==Case::Pick) {
+                            dialog->findChild<QComboBox *>("spatialBridgeMode0")->setCurrentIndex(1);
+                            button("spatialBridgePick0")->click();
+                            const auto pixel = view.projectWorldPoint({6,0,0});
+                            QMouseEvent press(QEvent::MouseButtonPress,pixel,pixel,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                            view.mousePressEvent(&press);
+                            QMouseEvent release(QEvent::MouseButtonRelease,pixel,pixel,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                            view.mouseReleaseEvent(&release);
+                        } else if (test==Case::Handles) {
+                            dialog->findChild<QCheckBox *>("spatialBridgeReverse0")->setChecked(true);
+                            dialog->findChild<QDoubleSpinBox *>("spatialBridgeInfluence0")->setValue(.375);
+                        }
+                        entities->setCurrentIndex(0);
+                        kind->setCurrentIndex(0);
+                        if (test==Case::Position) {
+                            require(show(), "ritorno al tratto per la modifica esplicita");
+                            dialog->findChild<QDoubleSpinBox *>("spatialBridgePosition0")->setValue(25.);
+                            entities->setCurrentIndex(0);
+                            kind->setCurrentIndex(1);
+                            kind->setCurrentIndex(0);
+                        }
+                    }
+                    require(show(), "aggancio disponibile prima della conferma");
+                    dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                    if (dialog->isVisible()) dialog->reject();
+                } catch (...) {
+                    failure = std::current_exception();
+                    if (dialog) dialog->reject();
+                }
+            });
+            const bool accepted = spatialSketchDialog(&window,&view,"Provenienza del ponte",-1,initial,
+                [&](const ExtrusionObject &value) { applied = value; return QString{}; });
+            if (failure) std::rethrow_exception(failure);
+            if (test==Case::Empty || test==Case::Replaced) continue;
+            require(accepted, "conferma del ponte ripristinato");
+            const auto &ends = *applied.spatialSketch.entities.back().bridge;
+            const auto &end = ends[0];
+            if (test==Case::Seam) {
+                require(end.piece==2 && end.position==.5, "325 la cucitura segue la compattazione dei nodi");
+                require(view.createBody(applied).isEmpty(), "rigenerazione del ponte ripristinato");
+                QTemporaryDir directory;
+                for (bool cache : {false,true}) {
+                    DocumentState loaded;
+                    const auto file = directory.filePath(cache ? "cached.prt" : "plain.prt");
+                    require(saveDocumentFile(file,view.currentDocument(),cache).isEmpty()
+                            && loadDocumentFile(file,loaded).isEmpty() && loaded.extrusions.size()==1,
+                            "riapertura dello schizzo ripristinato");
+                    const auto &params = loaded.extrusions[0].spatialSketch;
+                    const auto curves = buildSpatialSketch(params,nullptr);
+                    require(curves.size()==2 && params.entities[1].bridge->at(0).piece==2
+                            && distance(curves[1]->point(0),{0,3,0})<1e-10,
+                            cache ? "338 PRT con cache" : "337 PRT senza cache");
+                }
+            }
+            if (test==Case::Point) require(end.localNode==-1 && end.piece==3 && !end.tangent,
+                                          "327 G0 recupera il tratto dopo il passaggio a nodo");
+            if (test==Case::Tangent) require(end.piece==1 && end.position==1., "329 G1 conserva il lato entrante");
+            if (test==Case::Position) require(end.piece==1 && end.position==.25, "332 prevale la posizione manuale");
+            if (test==Case::Handles) {
+                require(end.reverse, "333 verso manuale conservato");
+                require(end.influence==.375, "334 influenza manuale conservata");
+            }
+            if (test==Case::Pick) require(end.localNode==1 && !end.tangent, "335 nuova scelta prevale sul vecchio tratto");
+            if (test==Case::Both) require(end.piece==3 && ends[1].piece==1 && ends[1].position==.25,
+                                         "339 provenienze indipendenti ai due estremi");
+        }
     }
 
     static void spatialBridgeDialogPanelState(int test) {
@@ -14433,12 +15000,116 @@ static void solidTrims() {
                 "proiezione conserva scostamento locale e rifilo");
     }
 
+    static void spatialBridgeSourceReview() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double x = std::ldexp(1., 40), u = std::ldexp(1., -12);
+        const Vec3 shift(x, -x, x);
+        SpatialCurve3D source;
+        source.id = 1;
+        source.spline = true;
+        source.points = {{0,0,0}, {10*u,5*u,-7*u}, {25*u,-4*u,13*u}, {40*u,7*u,20*u}};
+        SpatialSketchParameters sketch{2, {source}};
+        QString error;
+        SpatialBridgeSources base, moved;
+        for (bool closed : {false,true}) {
+            sketch.entities[0] = source;
+            sketch.entities[0].closed = closed;
+            require(buildSpatialSketch(sketch,&error,0,{},{},&base).size()==1, "Hermite di riferimento");
+            for (auto &p : sketch.entities[0].points) {
+                p.x += x;
+                p.y -= x;
+                p.z += x;
+            }
+            require(buildSpatialSketch(sketch,&error,0,{},{},&moved).size()==1, "Hermite traslata");
+            const auto a = base[1].curve, b = moved[1].curve;
+            const auto sameJet = [&](double t, int order) {
+                return distance(a->derivative(t,order),b->derivative(t,order)) < u*1e-9;
+            };
+            for (int i=0; i<= (closed ? 4 : 3); ++i)
+                require(distance(a->point(i)+shift,b->point(i))==0., "Nodi interpolanti esatti");
+            if (!closed) {
+                require(sameJet(0,1), "281 tangente iniziale aperta");
+                require(sameJet(3,1), "282 tangente finale aperta");
+                require(sameJet(1,1), "283 tangente al nodo interno");
+                require(sameJet(2,2), "284 accelerazione destra al nodo");
+                require(sameJet(1.375,2), "285 accelerazione interna alla campata");
+            } else {
+                require(sameJet(0,1) && sameJet(4,1), "286 tangenti alla cucitura");
+                require(sameJet(0,2), "287 accelerazione in uscita dalla cucitura");
+                require(sameJet(4,2), "288 accelerazione entrante alla cucitura");
+            }
+            SpatialBridgeEnd end;
+            end.localCurve = 1;
+            end.position = closed ? 1. : 0.;
+            end.curvature = true;
+            SpatialBridgeEnd point;
+            point.localCurve = 1;
+            point.localNode = 2;
+            point.tangent = false;
+            const SpatialBridge bridge = closed ? SpatialBridge{point,end} : SpatialBridge{end,point};
+            const auto original = buildSpatialBridge(bridge,0,{},{},base,&error);
+            const auto translated = buildSpatialBridge(bridge,0,{},{},moved,&error);
+            require(original && translated, "Ponte locale sulla Hermite");
+            const double t = closed ? 1. : 0.;
+            require(distance(original->derivative(t),translated->derivative(t)) < u*1e-8,
+                    closed ? "291 G1 finale su cucitura" : "289 G1 iniziale su curva aperta");
+            require(distance(original->derivative(t,2),translated->derivative(t,2)) < u*1e-8,
+                    closed ? "292 G2 finale su cucitura" : "290 G2 iniziale su curva aperta");
+        }
+
+        SpatialCurve3D line;
+        line.id = 1;
+        line.points = {{0,0,0},{3e180,-4e180,0}};
+        sketch.entities = {line};
+        auto curves = buildSpatialSketch(sketch,&error);
+        require(curves.size()==1 && std::abs(curves[0]->domain().hi/1e180-5.)<1e-13,
+                "293 lunghezza fisica oltre il limite del quadrato");
+        require(distance(curves[0]->derivative(0),{.6,-.8,0})<1e-14,
+                "294 direzione della sorgente lineare grande");
+        const double huge = std::numeric_limits<double>::max();
+        sketch.entities[0].points = {{-huge,0,0},{huge,0,0},{0,1,0}};
+        require(buildSpatialSketch(sketch,&error).isEmpty() && !error.isEmpty(),
+                "295 differenza non rappresentabile in polilinea");
+        sketch.entities[0].closed = true;
+        sketch.entities[0].points = {{-huge,0,0},{0,1,0},{huge,0,0}};
+        require(buildSpatialSketch(sketch,&error).isEmpty() && !error.isEmpty(),
+                "296 chiusura con differenza non rappresentabile");
+
+        SpatialCurve3D bridge;
+        bridge.id = 2;
+        bridge.bridge.emplace();
+        for (int i=0;i<2;++i) {
+            auto &end = bridge.bridge->at(i);
+            end.localCurve = 1;
+            end.localNode = i;
+            end.tangent = false;
+        }
+        sketch = {3,{source,bridge}};
+        sketch.entities[1].closed = true;
+        require(buildSpatialSketch(sketch,&error).isEmpty(), "297 ponte chiuso incoerente con PRT");
+        sketch.entities[1] = bridge;
+        sketch.entities[1].points = {{0,0,0}};
+        require(buildSpatialSketch(sketch,&error).isEmpty(), "298 ponte con nodi espliciti incoerente con PRT");
+        auto duplicate = source;
+        duplicate.id = bridge.id;
+        sketch.entities = {bridge,duplicate,source};
+        require(spatialSketchSourcesForEdit(sketch,0,{},{}).isEmpty(),
+                "299 ID duplicato anche se il primo ponte resta orfano");
+        sketch.entities = {bridge,source};
+        const auto editable = spatialSketchSourcesForEdit(sketch,0,{},{});
+        require(editable.size()==1 && editable.contains(1) && buildSpatialSketch(sketch,&error).isEmpty(),
+                "300 sorgente indipendente riparabile senza risolvere riferimenti in avanti");
+    }
+
     static void spatialSketch(bool gl=false) {
         spatialBridgeConsumers();
         spatialBridgePickerIncidence();
+        spatialBridgeNodeIncidence();
         spatialBridgePickerSeam();
         spatialBridgeDialogTopology();
         spatialBridgeDialogSplineTopology();
+        spatialBridgeReversibleEdits();
         spatialBridgeDialogDirections();
         for (int test = 116; test <= 120; ++test) spatialBridgeDialogPanelState(test);
         for (int test = 136; test <= 140; ++test) spatialBridgeMouseDrag(test);
@@ -14453,6 +15124,7 @@ static void solidTrims() {
         spatialBridgeParameterScale();
         spatialBridgePhysicalScale();
         spatialBridgeTranslatedJets();
+        spatialBridgeSourceReview();
         using namespace ForgeCad;using namespace ForgeCad::Kernel;
         SpatialSketchParameters p;SpatialCurve3D first;first.id=1;first.spline=true;
         first.points={{0,0,0},{3,2,4},{7,-1,-2},{10,0,5}};p.entities={first};p.nextId=2;
@@ -18277,6 +18949,12 @@ int main(int argc, char **argv) {
     if (app.arguments().contains(QStringLiteral("--document-tabs"))) {
         try { ViewportInteractionTest::documentTabsTests(); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--mesh-edge-review"))) {
+        try { ViewportInteractionTest::meshEdgeReview(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        std::cout << "PASS bordi mesh: contrasto, continuità e occlusione a due zoom" << std::endl;
         return 0;
     }
     const int bgfxReview = app.arguments().indexOf(QStringLiteral("--bgfx-workspace-review"));

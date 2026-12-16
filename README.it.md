@@ -113,12 +113,27 @@ Tavola 2D con viste proiettate, sezione, dettaglio quotato e vista isometrica.
 | Sweep | Profilo lungo un percorso, con riferimenti a schizzi e curve/bordi 3D |
 | Loft | Collegamento di sezioni con guide e controllo delle condizioni ai profili |
 | Raccordo e smusso | Lavorazione degli spigoli, anche scegliendo i bordi di una faccia |
-| Sformo | Inclinazione delle facce |
+| Sformo | Inclinazione di facce di solidi e superfici, anche con spline, NURBS e profili misti |
 | Svuotamento | Creazione di un corpo cavo |
 | Filettatura automatica | Catalogo ISO metrico M1–M68, passi grossi e fini comuni; passo manuale, lunghezza, mano e inversione |
 | Ripetizioni e specchio | Copie lineari, circolari, speculari e riempimento automatico; variazioni dei parametri delle funzioni |
 | Trasformazioni | Spostamento, rotazione e scala dei corpi |
 | Piani di costruzione | Riferimenti per nuovi schizzi e operazioni |
+
+In **Sformo**, scegli il piano neutro e poi le facce oppure **Tutti i fianchi**. Per un profilo estruso usa un piano perpendicolare alla direzione di estrazione. La selezione si propaga ai fianchi tangenti, anche tra spline, NURBS, archi e segmenti, e si ferma agli spigoli netti. L'anteprima mostra il risultato della propagazione.
+
+- Una lamina NURBS singola e non periodica può avere contorni obliqui, curvi e fori. Scegli un piano che attraversi una sola volta ogni linea del supporto in una delle due direzioni parametriche, con quote ordinate. La sezione neutra può attraversare le linee parametriche. Il calcolo conserva i rifili nel dominio UV e ricostruisce i bordi nello spazio con approssimazione adattiva.
+- Nei poliedri convessi uno smusso può terminare prima della base o scomparire. Nei profili misti estrusi questo vale per i tratti piani quando il poligono delle corde è convesso e le pareti curve conservano le proprie adiacenze.
+- Per sformare una lamina ad arco estrusa o NURBS con più tracce neutre scegli il piano che le attraversa e controlla la cresta in anteprima. Le pareti adiacenti si estendono fino al loro incontro. La cresta può quindi cambiare quota rispetto all’arco originale. Se divergono, inverti il segno dell’angolo. La faccia deve essere non periodica e le generatrici devono incontrarsi a coppie. Con due bordi di testa isoparametrici e due bordi laterali monotoni, anche obliqui o curvi, una traccia può entrare o uscire dal rifilo. Sul supporto esteso le tracce devono restare distinte e trasversali.
+- Nei prismi concavi, anche con fori poligonali, puoi usare anche un piano neutro esterno. Se un collegamento scompare prima della prima base, il comando crea solidi selezionabili separatamente. Il comando segue il restringimento dei tratti piani, anche quando si chiude un collegamento e la base finale si divide in più regioni. Un fianco curvo può dividersi in fasce a queste quote se conserva le due pareti adiacenti.
+- Quando una parete piana avanza verso l’interno può aprire un foro o tagliare una parete curva estrusa fissa, anche da una NURBS. Il piano iniziale deve sostenere l’intero profilo e avere fianchi adiacenti piani. Per questo caso scegli il piano neutro sulla base da mantenere fissa.
+- Per mantenere cilindrico un foro passante, seleziona solo le pareti esterne. Con **Tutti i fianchi** anche i fori si inclinano. Nei prismi a contorno poligonale due fori circolari possono unirsi e un foro conico può aprirsi verso l’esterno. Il risultato deve mantenere entrambe le basi.
+- Due fianchi spline o NURBS di un profilo estruso possono avvicinarsi fino a chiudere uno o più colli. Al primo contatto sulla base il comando crea un vertice comune. Se entrambi i fianchi si intersecano sulle due basi, il pezzo può separarsi in più solidi. I fori che rimangono interamente in una regione seguono quella regione. Se un fianco attraversa un foro passante, il comando può aprire il foro sulla parete curva, anche per profili interni misti.
+- Per una rivoluzione completa o parziale, scegli un piano neutro perpendicolare all’asse. Su un fianco con meridiano spline o NURBS ogni parallelo neutro resta fisso. Tra due paralleli si forma una cresta circolare. Se le fasce divergono, prova a invertire il segno dell’angolo.
+- Su una lamina NURBS a paraboloide di rivoluzione, una sezione circolare può essere interamente interna al contorno. Il risultato è un cono rifilato che conserva il cerchio neutro. Controlla in anteprima la quota dei bordi e la posizione del vertice.
+- Su una lamina rigata, il calcolo può prolungare le generatrici rettilinee per seguire una traccia neutra che cambia direzione. Con un rifilo rettangolare in UV e una proiezione regolare, il comando può conservare anche tracce rettilinee tangenti, reti di tracce isoparametriche e incroci tra più rette oblique. Crea facce piane che si incontrano lungo le bisettrici. La quota dei bordi può cambiare. Verifica il risultato in anteprima.
+
+[Esempi numerici e verifiche dello sformo](docs/sformo-verifiche.md)
 
 In **Estrusione**, la fine **Fino al prossimo corpo** arresta il profilo sulle prime superfici esatte incontrate nel verso **Positivo** o **Invertito**, anche quando appartengono a più corpi. Richiede contorni chiusi solidi e un solo verso. Considera i solidi precedenti attivi e non consumati, anche nascosti manualmente; i corpi limite restano disponibili e si aggiornano con la storia. Se manca la copertura del profilo o la geometria presenta sottosquadri, ostacoli interni o superfici non certificabili, il comando segnala un errore. Non è disponibile con simmetrica, due versi o sola superficie.
 

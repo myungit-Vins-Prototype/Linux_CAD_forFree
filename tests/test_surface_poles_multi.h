@@ -140,6 +140,13 @@ static void surfacePolesMultiple(bool gl=false) {
             auto *table=dialog->findChild<QTableView *>("surfacePolesTable");
             auto *model=static_cast<SurfacePolesModel *>(table->model());
             require(list&&list->count()==3&&model->rowCount()==48&&model->columnCount()==7,"tutte le facce disponibili senza Copia facce");
+            table->edit(model->index(0, 3));
+            auto *coordinate = table->viewport()->findChild<QLineEdit *>();
+            require(coordinate && !coordinate->text().isEmpty(), "editor coordinata polo");
+            coordinate->deselect();
+            QTest::mouseClick(coordinate, Qt::LeftButton);
+            require(coordinate->selectedText() == coordinate->text(), "clic seleziona la coordinata del polo");
+            QTest::keyClick(coordinate, Qt::Key_Escape);
             require(view->surfacePoleGrids_.size()==3&&view->surfacePoleOverlay_.size()==48,"tre gabbie simultanee");
             require(model->index(16,0).data().toString()!=model->index(0,0).data().toString(),"faccia riconoscibile in tabella");
             list->item(2)->setCheckState(Qt::Unchecked);
@@ -232,7 +239,9 @@ static void surfacePolesMultiple(bool gl=false) {
                 QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(view,&escape);
                 require(std::fabs(model->values(rowA)[2]-first[2])<1e-12&&std::fabs(model->values(rowB)[2]-second[2])<1e-12,"Esc ripristina entrambe le griglie");
             }
-            auto *ok=dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+            auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+            require(buttons && buttons->button(QDialogButtonBox::Ok), "conferma del pannello poli disponibile");
+            auto *ok = buttons->button(QDialogButtonBox::Ok);
             QElapsedTimer wait;wait.start();while(!ok->isEnabled()&&wait.elapsed()<5000)QApplication::processEvents();
             require(ok->isEnabled(),"due facce modificabili nello stesso comando");
             wait.restart();
@@ -300,7 +309,9 @@ static void surfacePolesMultiple(bool gl=false) {
         require(table->model()->rowCount()==96,"spinner cambiano entrambe le griglie");
         const auto text=dialog->findChild<QLabel *>("surfacePolesGridInfo")->text();
         require(text.contains(QStringLiteral("F%1").arg(source->faces()[0].index))&&text.contains(QStringLiteral("F%1").arg(source->faces()[1].index))&&text.contains("scarto"),"scostamento indicato per faccia");
-        auto *ok=dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+        auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+        require(buttons && buttons->button(QDialogButtonBox::Ok), "conferma del pannello poli disponibile");
+        auto *ok = buttons->button(QDialogButtonBox::Ok);
         QElapsedTimer wait;wait.start();while(!ok->isEnabled()&&wait.elapsed()<5000)QApplication::processEvents();require(ok->isEnabled(),"ricostruzione pura multifaccia confermabile");ok->click();
     }catch(...){failure=std::current_exception();if(dialog)dialog->reject();}});
     require(surfaceToolDialog(&window,view,"Ricostruzione multifaccia",-1,definition,[&](const auto &d){return view->createBody(d);}),"ricostruzione applicata");

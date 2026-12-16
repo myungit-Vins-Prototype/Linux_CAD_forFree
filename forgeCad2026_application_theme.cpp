@@ -1,6 +1,12 @@
 #include "forgeCad2026_application_theme.h"
 
 #include <QApplication>
+#include <QDoubleSpinBox>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QSpinBox>
+#include <QStyleOptionSpinBox>
+#include <QValidator>
 #include <QActionGroup>
 #include <QMenu>
 #include <QSettings>
@@ -21,6 +27,40 @@ namespace ForgeCad {
 namespace {
 constexpr auto themeObjectName = "forgecadApplicationTheme";
 constexpr auto themeSettingsKey = "view/applicationTheme";
+
+// Il filtro comune copre anche gli editor creati in seguito da dialoghi e delegati.
+bool selectNumericValue(QObject *target, const QMouseEvent &mouse) {
+    if (mouse.button() != Qt::LeftButton || mouse.modifiers() != Qt::NoModifier) return false;
+    auto *line = qobject_cast<QLineEdit *>(target);
+    auto *spin = qobject_cast<QAbstractSpinBox *>(line ? line->parentWidget() : target);
+    if (spin) {
+        if ((!qobject_cast<QSpinBox *>(spin) && !qobject_cast<QDoubleSpinBox *>(spin)) ||
+            !spin->isEnabled() || spin->isReadOnly()) return false;
+        // Sul bordo del controllo lascia che lo stile distingua i pulsanti dal campo.
+        if (!line && spin->buttonSymbols() != QAbstractSpinBox::NoButtons) {
+            QStyleOptionSpinBox option;
+            option.initFrom(spin);
+            option.frame = spin->hasFrame();
+            option.buttonSymbols = spin->buttonSymbols();
+            const auto part = spin->style()->hitTestComplexControl(
+                QStyle::CC_SpinBox, &option, mouse.position().toPoint(), spin);
+            if (part == QStyle::SC_SpinBoxUp || part == QStyle::SC_SpinBoxDown) return false;
+        }
+        QPointer<QAbstractSpinBox> guard(spin);
+        spin->setFocus(Qt::MouseFocusReason);
+        if (guard) guard->selectAll(); // Esclude prefisso e unità.
+        return true;
+    }
+    if (!line || !line->isEnabled() || line->isReadOnly()) return false;
+    const auto *parent = line->parentWidget();
+    if (!(parent && parent->property("numericCellEditors").toBool()) &&
+        !qobject_cast<const QIntValidator *>(line->validator()) &&
+        !qobject_cast<const QDoubleValidator *>(line->validator())) return false;
+    QPointer<QLineEdit> guard(line);
+    line->setFocus(Qt::MouseFocusReason);
+    if (guard) guard->selectAll();
+    return true;
+}
 
 QPalette applicationPalette(bool dark) {
     const QColor window(dark ? "#111820" : "#f0f0f0");
@@ -155,6 +195,8 @@ class ApplicationTheme final : public QObject {
     }
 
     bool eventFilter(QObject *object, QEvent *event) override {
+        if (event->type() == QEvent::MouseButtonPress)
+            return selectNumericValue(object, *static_cast<QMouseEvent *>(event));
         if (event->type() == QEvent::ApplicationPaletteChange && !applying_) {
             fallbackDark_ = application_.palette().color(QPalette::Window).lightness() < 128;
             schedule();

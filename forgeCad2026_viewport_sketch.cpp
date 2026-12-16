@@ -3909,6 +3909,15 @@ std::vector<double> bridgeDisplayFractions(const ForgeCad::Kernel::Interval &ran
 }
 }
 
+// L'indice memorizzato è una cache. Il vertice e il bordo devono usare
+// lo stesso proprietario persistente anche dopo un riordino della storia.
+static void refreshBridgeBodyIndex(GeometryRef &ref, const QVector<ExtrusionObject> &bodies, int owner) {
+    if (!ref.featureId || (ref.kind != 3 && ref.kind != 4 && ref.kind != 9 && ref.kind != 10)) return;
+    const int limit = owner < 0 ? int(bodies.size()) : std::min(owner, int(bodies.size()));
+    if (ref.index >= 0 && ref.index < limit && bodies.at(ref.index).featureId == ref.featureId) return;
+    ref.index = ForgeCad::referenceBody(ref, limit, bodies);
+}
+
 void CadViewport::setSpatialBridgeSources(const ForgeCad::SpatialBridgeSources *sources, bool vertexAtEnd,
                                          const std::optional<SpatialBridgeEnd> &vertex, int owner) {
     using namespace ForgeCad;
@@ -3917,15 +3926,19 @@ void CadViewport::setSpatialBridgeSources(const ForgeCad::SpatialBridgeSources *
     spatialBridgeSources_ = sources ? *sources : SpatialBridgeSources{};
     spatialBridgeVertex_.reset();
     if (sources && vertex) {
+        // Mantieni la modalità vincolata anche se il primo clic è ormai orfano.
+        auto &anchor = spatialBridgeVertex_.emplace();
+        anchor.end = *vertex;
+        auto &ref = anchor.end.source;
+        refreshBridgeBodyIndex(ref, extrusions_, owner);
         std::array<Kernel::Vec3, 3> jet;
-        if (spatialBridgeJet(*vertex, owner, sketches_, extrusions_, *sources, jet)) {
-            const auto &ref = vertex->source;
-            Kernel::VertexId id;
+        if (!spatialBridgeUsesCurve(anchor.end)
+                && spatialBridgeJet(anchor.end, owner, sketches_, extrusions_, *sources, jet)) {
+            anchor.point = jet[0];
             if (ref.kind == 3 && ref.index >= 0 && ref.index < extrusions_.size()) {
                 const auto &body = extrusions_.at(ref.index).forgeBody;
-                if (body) id = resolveVertexReference(*body, ref.point, std::numeric_limits<double>::max());
+                if (body) anchor.bodyVertex = resolveVertexReference(*body, ref.point, std::numeric_limits<double>::max());
             }
-            spatialBridgeVertex_ = SpatialBridgeVertex{ref, jet[0], id};
         }
     }
     update();
@@ -4051,12 +4064,12 @@ double CadViewport::spatialBridgeParameter(const ForgeCad::Kernel::PathSegment &
 }
 
 bool CadViewport::pickLocalSpatialBridge(const QPoint &position, GeometryRef &ref) const {
-    if (!spatialBridgePicking_) return false;
+    if (!spatialBridgePicking_ || (spatialBridgeVertex_ && !spatialBridgeVertex_->point)) return false;
     const bool nodes = refPickRoles_ & ForgeCad::DatumRolePoint;
     double best = nodes ? 10. : bridgeCurvePickRadius;
     bool found = false;
     const auto offer = [&](double distance, int id, int node) {
-        if (distance > best || (distance == best && (!found || id >= ref.index))) return;
+        if (!std::isfinite(distance) || distance > best || (distance == best && (!found || id >= ref.index))) return;
         found = true;
         best = distance;
         ref = {};
@@ -4086,9 +4099,10 @@ bool CadViewport::pickLocalSpatialBridge(const QPoint &position, GeometryRef &re
     return found;
 }
 
-bool CadViewport::spatialBridgeEndFromPick(const GeometryRef &ref, int owner, bool snap,
+bool CadViewport::spatialBridgeEndFromPick(const GeometryRef &candidate, int owner, bool snap,
                                            SpatialBridgeEnd &end, QString *error) const {
-    if (!spatialBridgeEndFromPickAt(ref, owner, snap, lastMousePosition_, end, error)) return false;
+    if (!spatialBridgeEndFromPickAt(candidate, owner, snap, lastMousePosition_, end, error)) return false;
+    const auto &ref = end.source;
     if (ref.kind != 4 || ref.index < 0 || ref.index >= extrusions_.size()) return true;
     const auto &picked = extrusions_.at(ref.index);
     if (!picked.forgeBody || picked.featureId != ref.featureId) return true;
@@ -4131,9 +4145,17 @@ bool CadViewport::spatialBridgeEndFromPick(const GeometryRef &ref, int owner, bo
     return true;
 }
 
-bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, bool snap, QPointF cursor,
+bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &candidate, int owner, bool snap, QPointF cursor,
                                              SpatialBridgeEnd &end, QString *error, double *pickDistance) const {
     using namespace ForgeCad;
+    if (pickDistance) *pickDistance = std::numeric_limits<double>::infinity();
+    const auto &anchor = spatialBridgeVertex_;
+    if (anchor && !anchor->point) {
+        if (error) *error = QStringLiteral("Il vertice di attacco non è disponibile. Selezionalo di nuovo.");
+        return false;
+    }
+    GeometryRef ref = candidate;
+    refreshBridgeBodyIndex(ref, extrusions_, owner);
     if (ref.kind < 0) {
         if (!spatialBridgeSources_.contains(ref.index)) return false;
         end.localCurve = ref.index;
@@ -4154,10 +4176,9 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
     if (!spatialBridgePath(end, owner, sketches_, extrusions_, spatialBridgeSources_, path, error)) return false;
     // A B-rep vertex is incident only to edges of the same body that actually
     // use it. Coincident vertices of unrelated edges must not steal the pick.
-    const auto &anchor = spatialBridgeVertex_;
     bool topologicalStart = false, topologicalFinish = false;
-    if (anchor && anchor->source.kind == 3) {
-        if (ref.kind != 4 || anchor->source.index != ref.index || ref.index < 0 || ref.index >= extrusions_.size()
+    if (anchor && anchor->end.source.kind == 3) {
+        if (ref.kind != 4 || anchor->end.source.index != ref.index || ref.index < 0 || ref.index >= extrusions_.size()
             || !anchor->bodyVertex.valid()) return false;
         const auto &body = extrusions_.at(ref.index).forgeBody;
         if (!body) return false;
@@ -4168,6 +4189,30 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
         if (!topologicalStart && !topologicalFinish) return false;
     }
 
+    // Sulla stessa entità l'identità del nodo prevale sulle coordinate:
+    // una polilinea può ritornare su un punto senza chiudersi.
+    int node = -1, nodeCount = 0;
+    bool closed = false;
+    if (anchor && end.localCurve > 0 && anchor->end.localCurve == end.localCurve) {
+        const auto source = spatialBridgeSources_.constFind(end.localCurve);
+        node = anchor->end.localNode;
+        nodeCount = int(source->nodes.size());
+        closed = source->closed;
+    } else if (anchor && ref.kind == 9 && ref.point.geometry == kSpatialCurveReference) {
+        const auto &point = anchor->end.source;
+        if (point.kind == 10 && point.index == ref.index && point.point.geometry == kSpatialCurveReference
+                && point.point.subshape == ref.point.subshape && ref.index >= 0 && ref.index < extrusions_.size()) {
+            for (const auto &entity : extrusions_.at(ref.index).spatialSketch.entities) {
+                if (entity.id != ref.point.subshape) continue;
+                nodeCount = entity.bridge ? 2 : int(entity.points.size());
+                closed = entity.closed;
+                node = point.element.element >= 0 ? point.element.element
+                    : point.element.point == 1 && !closed ? nodeCount - 1 : 0;
+                break;
+            }
+        }
+    }
+
     double best = std::numeric_limits<double>::infinity();
     bool reachable = false;
     for (int i = 0; i < int(path.size()); ++i) {
@@ -4175,10 +4220,15 @@ bool CadViewport::spatialBridgeEndFromPickAt(const GeometryRef &ref, int owner, 
         const auto start = piece.curve->point(piece.range.lo);
         const auto finish = piece.curve->point(piece.range.hi);
         bool atStart = topologicalStart, atFinish = topologicalFinish;
-        if (anchor && anchor->source.kind != 3) {
+        if (node >= 0) {
+            atStart = node == i;
+            const int last = closed ? 0 : nodeCount - 1;
+            atFinish = node == (i + 1 == int(path.size()) ? last : i + 1);
+            if (!atStart && !atFinish) continue;
+        } else if (anchor && anchor->end.source.kind != 3) {
             const double tolerance = Kernel::booleanConnectionTolerance();
-            atStart = Kernel::distance(start, anchor->point) <= tolerance;
-            atFinish = Kernel::distance(finish, anchor->point) <= tolerance;
+            atStart = Kernel::distance(start, *anchor->point) <= tolerance;
+            atFinish = Kernel::distance(finish, *anchor->point) <= tolerance;
             if (!atStart && !atFinish) continue;
         }
         double d;
@@ -4286,7 +4336,7 @@ void CadViewport::drawSpatialBridgeControls(QPainter &painter) const {
             drawVertex(jet[0], false);
         }
     }
-    if (spatialBridgeVertex_) drawVertex(spatialBridgeVertex_->point, true);
+    if (spatialBridgeVertex_ && spatialBridgeVertex_->point) drawVertex(*spatialBridgeVertex_->point, true);
     if (spatialBridgeHandles_) for (int i = 0; i < 2; ++i) {
         const auto &handle = (*spatialBridgeHandles_)[i];
         const QPointF base = projectWorldPoint(bridgeDisplayPoint(handle.base));

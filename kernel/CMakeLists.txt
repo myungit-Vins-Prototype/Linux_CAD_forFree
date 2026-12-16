@@ -190,6 +190,15 @@ add_library(forgekernel STATIC
     fk_transform.cpp
     fk_draft.h
     fk_draft.cpp
+    fk_draft_convex.cpp
+    fk_draft_front.cpp
+    fk_draft_contact.cpp
+    fk_draft_convex.h
+    fk_draft_profile.h
+    fk_draft_profile.cpp
+    fk_draft_sections.cpp
+    fk_draft_revolution.cpp
+    fk_draft_collision.cpp
     fk_hermite.h
     fk_hermite.cpp
     fk_helix.h
@@ -304,6 +313,13 @@ target_compile_options(forgekernel_exchange_robustness_tests PRIVATE -Wall -Wext
 set_target_properties(forgekernel_exchange_robustness_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 add_test(NAME forgekernel_exchange_robustness_tests COMMAND forgekernel_exchange_robustness_tests)
 set_tests_properties(forgekernel_exchange_robustness_tests PROPERTIES TIMEOUT 30)
+
+# Sformo analitico e su profili misti, anche senza OCCT.
+add_executable(forgekernel_draft_tests tests/fk_test_main.cpp tests/test_draft.cpp)
+target_link_libraries(forgekernel_draft_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_draft_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_draft_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_draft_tests COMMAND forgekernel_draft_tests)
 
 # Genealogia delle operazioni: solo il kernel, senza OCCT (eseguibile anche
 # dove le librerie di riferimento non ci sono).

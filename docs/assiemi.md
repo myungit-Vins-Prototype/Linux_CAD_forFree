@@ -8,8 +8,9 @@
 
 1. Salva la parte come `.prt`. Nell’assieme scegli **Inserisci solidi da file** e seleziona la parte. Ripeti il comando per creare altre istanze. Ogni inserimento include tutti i solidi risultanti della parte.
 2. Applica i vincoli a ciascuna istanza. Nel pannello compare il nome del file sorgente. Passa il puntatore sulla voce per vedere il percorso completo.
-3. Modifica e salva il `.prt`. L’assieme controlla le modifiche anche in una scheda in secondo piano e alla riapertura. Il controllo si sospende durante le modifiche interattive, in sola lettura o con il cursore prima della fine della storia.
-4. Verifica la nuova posizione e salva l’assieme. **Annulla** ripristina insieme le istanze aggiornate dallo stesso file. **Aggiorna collegamenti** forza una nuova lettura, anche dopo un annullamento.
+3. Fai clic destro sul componente nella vista 3D oppure sul suo nome o su un suo vincolo nel pannello. **Apri in modifica** apre la sorgente `.prt` o `.asm` in una scheda, oppure riattiva quella già aperta. Una copia collegata usa la sorgente del padre. Per un corpo interno o importato da STEP/IGES il comando passa a **Modello** e seleziona il corpo nello stesso documento. Il doppio clic sul vincolo continua a modificarne i parametri.
+4. Modifica e salva il file sorgente. L’assieme controlla le modifiche anche in una scheda in secondo piano e alla riapertura. Il controllo si sospende durante le modifiche interattive, in sola lettura o con il cursore prima della fine della storia.
+5. Verifica la nuova posizione e salva l’assieme. **Annulla** ripristina insieme le istanze aggiornate dallo stesso file. **Aggiorna collegamenti** forza una nuova lettura, anche dopo un annullamento.
 
 L’assieme conserva il percorso assoluto, le identità della parte e di ciascun corpo e una copia della geometria esatta. Se la parte manca, è stata sostituita da un altro documento, un corpo è stato rimosso o il calcolo dei vincoli fallisce, il pannello segnala il problema e conserva l’ultimo risultato valido per quel file. Una modifica della topologia di un solido con dipendenze può richiedere la revisione dei riferimenti. Ripristina la sorgente al percorso originale e scegli **Aggiorna collegamenti** per riprovare.
 

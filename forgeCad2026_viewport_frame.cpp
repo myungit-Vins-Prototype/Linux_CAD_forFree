@@ -1,4 +1,5 @@
 #include "forgeCad2026_viewport_internal.h"
+#include "cad_mesh_edges.h"
 #include "cad_viewport_frame.h"
 #ifdef FORGECAD_HAS_BGFX
 #include "cad_bgfx_viewport.h"
@@ -250,6 +251,9 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
     const bool drawingPreview = previewing && (preview_.valid || previewDragVisible_)
         && !(refPicking_ && refPickOwner_ >= 0 && (refPickRoles_ & ForgeCad::DatumRoleFace));
     const bool translucent = sketchMode_ && sketchBodyOpacity_ < 0.999;
+    // La profondità seleziona la prima faccia trasparente, ma non deve
+    // nascondere i tratti dello schizzo sotto le annotazioni Qt.
+    frame.sketchThroughBodies = translucent;
     const bool clip = section_.enabled;
     const Pass edgePass = hiddenEdgesVisible_ ? Pass::Overlay : Pass::Edges;
 #ifdef FORGECAD_HAS_BGFX
@@ -271,7 +275,11 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
     };
     const auto addFaceContours = [&](const BodyDisplay &display, Pass pass, const QVector4D &color, int model = -1) {
         const auto source = display.vertices.isEmpty() ? GeometryKey::Source::Polylines : GeometryKey::Source::FaceEdges;
+        if (display.edges.isEmpty()) return;
         addPolylines(frame, display.edges, pass, color, clip, source, model);
+        if (source == GeometryKey::Source::FaceEdges)
+            frame.geometry[size_t(pass)].last().edgeBias =
+                ForgeCad::Gui::meshEdgeBias(display, pickTolerance(1.0), frame.faceEdgeWidth);
     };
     const auto addBody = [&](const BodyDisplay &display, const QColor &faceColor,
                              const QColor &edgeColor, bool showEdges, bool forceFaces = false,
@@ -287,7 +295,9 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
     };
     const bool latticePreview = !latticeTrialDisplay_.vertices.isEmpty()
         && latticeTrialSource_ >= 0 && latticeTrialSource_ < extrusions_.size();
-    const auto edgeColor = QColor::fromRgbF(0.82, 0.91, 0.96);
+    const auto edgeColor = [&](const QColor &mesh) {
+        return ForgeCad::Gui::meshEdgeColor(mesh, displayMode_ == 0);
+    };
     QHash<quint64, const ModelBody *> modelsById;
     if (historyPosition_ < 0) {
         modelsById.reserve(modelBodies_.size());
@@ -316,8 +326,9 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
         const bool selected = selection_ == object || selectedObjects_.contains(object);
         const bool hovered = hover_ == object;
         const bool curve = ForgeCad::isCurveBody(body);
+        const auto color = frameMeshColor(index);
         const QColor stroke = selected ? kSelectionColor : hovered ? kHoverColor
-            : curve ? QColor(255, 176, 74) : edgeColor;
+            : curve ? QColor(255, 176, 74) : edgeColor(color);
         if (bgfxStrokes && body.feature == BodyFeature::ExtractedCurve) {
             addExtractedEdges(body.display, rgba(stroke), selected || hovered ? 5.0f : 3.5f);
             continue;
@@ -326,7 +337,6 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
             addSketchEdges(body.display.edges, rgba(stroke));
             continue;
         }
-        const auto color = frameMeshColor(index);
         const bool analyzing = index == shapeAnalysisBody_ && shapeAnalysisMode_ >= 0;
         const bool faceOnly = analyzing && shapeAnalysisFace_ >= 0;
         const bool zebra = analyzing && shapeAnalysisMode_ == 0;
@@ -405,14 +415,14 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
             if (trimPartFocusBody_ >= 0 && trimPartPickBodies_.at(i) != trimPartFocusBody_) continue;
             const QColor color = i == trimPartHover_ ? kHoverColor
                 : trimPartKept_.testBit(i) ? QColor(73, 173, 133) : QColor(196, 99, 80);
-            addBody(trimPartPickDisplays_.at(i), color, edgeColor, true);
+            addBody(trimPartPickDisplays_.at(i), color, edgeColor(color), true);
         }
     } else if (drawingPreview) {
         const auto style = previewRenderStyle();
         const auto &retained = preview_.retainedDisplay;
         if (style.displayMode != 0)
             addFaces(frame, retained, Pass::Faces, rgba(style.retainedColor), clip);
-        if (style.displayMode != 1) addFaceContours(retained, Pass::Edges, rgba(edgeColor));
+        if (style.displayMode != 1) addFaceContours(retained, Pass::Edges, rgba(edgeColor(style.retainedColor)));
 
         const Pass facePass = style.xray ? Pass::PreviewXrayFaces
             : style.transparent ? Pass::PreviewFaces : Pass::Faces;
@@ -442,8 +452,9 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
             for (const auto &part : preview_.additionalDisplays) addPreview(part);
     }
     if (latticePreview) {
-        addBody(latticeTrialRetained_, meshColorForFeature(latticeTrialSource_), edgeColor, displayMode_ != 1, true);
-        addBody(latticeTrialDisplay_, QColor(247, 158, 70), edgeColor, displayMode_ != 1, true);
+        const QColor retained = meshColorForFeature(latticeTrialSource_), trial(247, 158, 70);
+        addBody(latticeTrialRetained_, retained, edgeColor(retained), displayMode_ != 1, true);
+        addBody(latticeTrialDisplay_, trial, edgeColor(trial), displayMode_ != 1, true);
     }
     if (!latticeTrialOutline_.isEmpty()) {
         const auto color = rgba(palette().color(QPalette::Highlight));

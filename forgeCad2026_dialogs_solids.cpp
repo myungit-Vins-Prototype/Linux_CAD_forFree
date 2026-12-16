@@ -40,6 +40,8 @@
 #include <atomic>
 #include <set>
 #include "fk_classify.h"
+#include "fk_history.h"
+#include "fk_precision.h"
 #include "fk_surface_algo.h"
 #include "fk_curve_algo.h"
 #include "fk_topology.h"
@@ -1853,6 +1855,9 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     bodyBox->setCurrentIndex(candidates.indexOf(definition.firstBody));
     bodyBox->setEnabled(replaced < 0);
     auto *faces = new QPushButton(QStringLiteral("Scegli facce"), &dialog); faces->setCheckable(true);
+    auto *allSides = new QPushButton(QStringLiteral("Tutti i fianchi"), &dialog);
+    allSides->setObjectName(QStringLiteral("draftAllSides"));
+    allSides->setToolTip(QStringLiteral("Seleziona le facce laterali del profilo, comprese quelle dei fori. Esclude le basi parallele al piano neutro."));
     auto *clear = new QPushButton(QStringLiteral("Azzera facce"), &dialog);
     auto *faceCount = new QLabel(&dialog);
     auto *neutralBox = new QComboBox(&dialog);
@@ -1865,10 +1870,14 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     angle->setValue(definition.draftAngle); angle->setKeyboardTracking(false);
     auto *reverse = new QCheckBox(QStringLiteral("Inverti direzione di estrazione"), &dialog); reverse->setChecked(definition.draftReverse);
     auto *status = new FunctionMessage(&dialog); form->addRow(QStringLiteral("Corpo:"), bodyBox);
-    form->addRow(QStringLiteral("Facce:"), faces); form->addRow(faceCount); form->addRow(clear);
+    form->addRow(QStringLiteral("Facce:"), faces); form->addRow(faceCount); form->addRow(allSides, clear);
     form->addRow(QStringLiteral("Piano neutro:"), neutralBox); form->addRow(neutralPick); form->addRow(neutralLabel);
     form->addRow(QStringLiteral("Angolo:"), angle); form->addRow(reverse);
-    form->addRow(wrappedNote(QStringLiteral("Il piano neutro resta fisso. L'estrazione segue la sua normale: un angolo positivo restringe il corpo in quella direzione, uno negativo lo allarga. Facce piane anche su solidi concavi con superfici curve; facce cilindriche/coniche con asse parallelo all’estrazione. La rifilatura mantiene le adiacenze: collassi e cambi di topologia non risolvibili vengono segnalati. Sulle superfici aperte sono supportate facce piane e bordi rettilinei."), &dialog));
+    form->addRow(wrappedNote(QStringLiteral("Il piano neutro resta fisso. Un angolo positivo restringe il solido nel verso di estrazione, uno negativo lo allarga. "
+        "Per profili estrusi con segmenti, archi, spline e NURBS scegli un piano perpendicolare all’estrusione. La selezione si estende ai fianchi tangenti fino allo spigolo netto. "
+        "Per i fianchi di rivoluzione scegli un piano perpendicolare all’asse che attraversi il meridiano. "
+        "Su una lamina con più sezioni neutre il segno dell’angolo deve far incontrare i fianchi. "
+        "Un piano neutro esterno può separare un prisma concavo in più solidi. Con Tutti i fianchi si inclinano anche le pareti dei fori."), &dialog));
     form->addRow(status);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog); form->addRow(buttons);
     PreviewScope scope(viewport, dialog, form, replaced);
@@ -1939,6 +1948,41 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     });
     QObject::connect(neutralPick, &QPushButton::clicked, &dialog, [&] {
         if (picking == 2) { viewport->cancelReferencePick(); picking = 0; refresh(); } else beginPick(2);
+    });
+    QObject::connect(allSides, &QPushButton::clicked, &dialog, [&] {
+        using namespace ForgeCad::Kernel;
+        viewport->cancelReferencePick();
+        picking = 0;
+        ForgeCad::ResolvedRef neutral;
+        QString error;
+        const auto &bodies = viewport->extrusions();
+        const int owner = replaced<0 ? int(bodies.size()) : replaced;
+        if (!ForgeCad::resolveGeometryRef(definition.draftNeutral,owner,viewport->sketches(),bodies,neutral,&error)
+                || !neutral.hasPlane) {
+            status->setText(QStringLiteral("Scegli prima un piano neutro valido."));
+            refresh();
+            return;
+        }
+        const auto shape = bodies.value(definition.firstBody).forgeBody;
+        if (!shape) return;
+        QVector<EdgePoint> selection;
+        for (auto id : shape->faces()) {
+            const auto &s = shape->face(id).surface;
+            if (!s || (s->type()==SurfaceType::Plane &&
+                    norm(cross(static_cast<const Plane &>(*s).frame().zDir(),neutral.direction))<=angularResolution()))
+                continue;
+            Vec3 point;
+            if (!faceInteriorPoint(*shape,id,point)) {
+                status->setText(QStringLiteral("Selezione automatica incompleta. Scegli le facce nella vista."));
+                refresh();
+                return;
+            }
+            selection.append(ForgeCad::faceReference(*shape,id,point));
+        }
+        definition.offsetFaces = selection;
+        if (selection.isEmpty()) status->setText(QStringLiteral("Nessun fianco rispetto al piano scelto."));
+        else status->clear();
+        refresh();
     });
     QObject::connect(clear, &QPushButton::clicked, &dialog, [&] { definition.offsetFaces.clear(); refresh(); });
     QObject::connect(bodyBox, &QComboBox::currentIndexChanged, &dialog, [&] {

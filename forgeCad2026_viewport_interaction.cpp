@@ -901,6 +901,14 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             return;
         }
     }
+    if (documentReadOnly_ && assemblyGizmoEnabled_ && !interactionLocked_ && !refPicking_ && !sketchMode_) {
+        const auto hit = pickSceneObject(event->pos());
+        CadMenu menu(this);
+        if (hit.kind == SceneObjectKind::Extrusion && ForgeCad::addComponentEditAction(menu, this, hit.index))
+            menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
     if ((interactionLocked_ || documentReadOnly_) || refPicking_) {
         event->accept();
         return;
@@ -917,6 +925,8 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             // Piu' oggetti scelti: le operazioni comuni.
             const QVector<SceneSelection> objects = selectedObjects_;
             CadMenu menu(this);
+            if (assemblyGizmoEnabled_ && hit.kind == SceneObjectKind::Extrusion)
+                ForgeCad::addComponentEditAction(menu, this, hit.index);
             QAction *hide = menu.addAction(ForgeCad::commandIcon(QStringLiteral("visibility")),
                                            QStringLiteral("Nascondi %1 oggetti").arg(objects.size()));
             QAction *remove = menu.addAction(ForgeCad::commandIcon(QStringLiteral("delete")),
@@ -948,9 +958,12 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
                 update();
             }
             if (feature >= 0 && selectionCallback_) selectionCallback_({SceneObjectKind::Extrusion, feature, -1});
+            const bool component = assemblyGizmoEnabled_ && hit.kind == SceneObjectKind::Extrusion
+                && ForgeCad::addComponentEditAction(menu, this, hit.index);
             QAction *editSketch = hit.kind == SceneObjectKind::Sketch
                 ? menu.addAction(QStringLiteral("Modifica schizzo")) : nullptr;
             QAction *editBody = feature >= 0 && editBodyCallback_
+                && !(component && extrusions_.at(feature).feature == BodyFeature::Imported)
                 ? menu.addAction(QStringLiteral("Modifica \"%1\"...").arg(extrusions_.at(feature).name)) : nullptr;
             if (editSketch) editSketch->setIcon(ForgeCad::commandIcon(QStringLiteral("edit")));
             if (editBody) editBody->setIcon(ForgeCad::commandIcon(featureIconName(extrusions_.at(feature))));
@@ -1645,21 +1658,24 @@ bool CadViewport::layoutAssemblyGizmo() {
     return layoutAxisGizmo(g);
 }
 
-bool CadViewport::layoutAxisGizmo(AxisGizmo &g) const {
+bool CadViewport::layoutAxisGizmo(AxisGizmo &g, int primary) const {
     g.center=projectWorldPoint(g.pivot);
     g.scale=surfacePoleDragVector({0,0},{0,80}).length()/80.;
     if (!std::isfinite(g.scale) || g.scale<=0 || !rect().contains(g.center.toPoint())) return false;
     QPointF basis[3];
-    for (int k=0;k<3;++k) {
-        QVector3D axis;
-        axis[k]=float(80*g.scale);
-        const auto p=projectWorldPoint(g.pivot+axis)-g.center;
+    g.normalAxis=primary;
+    // In caso di sovrapposizione sullo schermo sposta solo le frecce bloccate.
+    const std::array<int,3> order = primary<0 ? std::array<int,3>{0,1,2}
+        : std::array<int,3>{primary,(primary+1)%3,(primary+2)%3};
+    for (int i=0;i<3;++i) {
+        const int k=order[i];
+        const auto p=projectWorldPoint(g.pivot+float(80*g.scale)*g.axes[k])-g.center;
         basis[k]=p/80.;
         const double length=std::hypot(p.x(),p.y());
         g.unitsPerPixel[k]=g.scale*(length<9 ? 1 : 80/length);
         auto direction=length<9 ? QPointF(.707,-.707) : p/length;
-        for (int j=0;j<k;++j) {
-            const auto prior=(g.arrows[j]-g.center)/82.;
+        for (int j=0;j<i;++j) {
+            const auto prior=(g.arrows[order[j]]-g.center)/82.;
             if (QPointF::dotProduct(prior,direction)>.97)
                 direction=.90*direction+.44*QPointF(-direction.y(),direction.x());
         }
@@ -1702,8 +1718,13 @@ int CadViewport::AxisGizmo::handleAt(const QPointF &point,bool translate,bool ro
         const double distance=std::hypot(e.x(),e.y());
         if (distance<best) { best=distance; handle=h; }
     };
+    if (translate && normalAxis>=0) {
+        const auto tip=g.arrows[normalAxis];
+        test(g.center+.16*(tip-g.center),tip,normalAxis);
+        if (best<=3.) return normalAxis; // Lo stelo attivo è disegnato sopra gli anelli.
+    }
     for (int k=0;k<3;++k) {
-        if (translate) test(g.center+.16*(g.arrows[k]-g.center),g.arrows[k],k);
+        if (translate && k!=normalAxis) test(g.center+.16*(g.arrows[k]-g.center),g.arrows[k],k);
         if (!rotate) continue;
         const auto &ring=g.rings[k];
         for (int j=1;j<ring.size();++j) test(ring[j-1],ring[j],3+k);
@@ -1739,7 +1760,10 @@ void CadViewport::AxisGizmo::draw(QPainter &painter,int active,QPointF offset) c
     painter.translate(offset);
     const QColor colors[]={QColor("#f05251"),QColor("#38c878"),QColor("#499bff")};
     const QColor outline(16,26,43,200);
-    auto color=[&](int h){ return active==h ? QColor("#ffd453") : colors[h%3]; };
+    auto color=[&](int h) {
+        if (!g.enabled(h)) return QColor("#929ba6");
+        return active==h ? QColor("#ffd453") : colors[h%3];
+    };
     for (int i=0;i<3;++i) {
         painter.setPen(QPen(outline,4.5));
         painter.drawPolyline(g.rings[i]);

@@ -4,6 +4,7 @@
 #include "fk_bspline.h"
 #include "fk_precision.h"
 
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -277,6 +278,23 @@ void remapWholeSketchBridgeEnd(SpatialBridgeEnd &end, const SpatialBridgeSketchP
     end.source.element = {entity.kind, -1, -1}; // Tratto rimosso o lato non più rappresentabile.
 }
 
+// Una coppia adiacente in verso opposto può anche essere il nuovo
+// tratto di chiusura dopo un taglio. Accetta solo l'inversione completa
+// certificata dalla mappa, con eventuale cambio di cucitura sul ciclo.
+static bool reversedSpatialNodes(const SpatialCurve3D &before, const SpatialCurve3D &after,
+                                 const QVector<int> &nodeMap) {
+    const int count = int(before.points.size());
+    if (count < 2 || count != after.points.size() || nodeMap.size() != count
+            || before.closed != after.closed) return false;
+    int expected = before.closed ? nodeMap.front() : count - 1;
+    if (expected < 0 || expected >= count) return false;
+    for (int node : nodeMap) {
+        if (node != expected) return false;
+        expected = expected == 0 ? count - 1 : expected - 1;
+    }
+    return true;
+}
+
 void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &before,
                                 const SpatialCurve3D &after, const QVector<int> &nodeMap) {
     if (before.bridge || after.bridge) return;
@@ -305,7 +323,7 @@ void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &bef
         cell = std::min(int(t), oldSpans - 1);
         fraction = t - cell;
     }
-    const int start = nodeMap.value(cell, -1);
+    int start = nodeMap.value(cell, -1);
     const int next = nodeMap.value((cell + 1) % oldCount, -1);
     const int node = fraction == 0. ? start : fraction == 1. ? next : -1;
     const auto retainPoint = [&] {
@@ -325,38 +343,58 @@ void remapSpatialBridgeCurveEnd(SpatialBridgeEnd &end, const SpatialCurve3D &bef
         end.piece = 0;
         end.position = 0.;
     };
+    bool reversed = false;
     if (start < 0 || start >= spans || next != (start + 1) % count) {
-        retainPoint();
-        return;
+        if (next < 0 || next >= spans || start != (next + 1) % count
+                || !reversedSpatialNodes(before, after, nodeMap)) {
+            retainPoint();
+            return;
+        }
+        reversed = true;
+        start = next;
+        fraction = 1. - fraction;
     }
     if (!after.spline) {
+        // Anche la somma del complemento con l'indice della campata
+        // può arrotondarsi a uno dei due nodi della polilinea.
+        if (reversed && node < 0) {
+            if (start + fraction == start)
+                fraction = std::nextafter(double(start), start + 1.) - start;
+            else if (start + fraction == start + 1.)
+                fraction = std::nextafter(start + 1., double(start)) - start;
+        }
+        end.reverse ^= reversed;
         end.piece = start;
         end.position = fraction;
         return;
     }
-    if (fraction == 1. && start + 1 < spans && end.curvature) {
+    if (node >= 0 && fraction == 1. && start + 1 < spans && end.curvature) {
         // Al nodo interno l'intervallo globale valuta da destra. Il lato
         // sinistro può avere una derivata seconda diversa.
         end.piece = missing;
         return;
     }
-    if (before.spline && start == cell && spans == oldSpans) return;
+    if (!reversed && before.spline && start == cell && spans == oldSpans) return;
     const Interval range{0., double(spans)};
     end.piece = 0;
     const double parameter = start + fraction;
     if (node >= 0) {
         // Alla cucitura il nodo 0 conserva il parametro finale, così la
         // continuità richiesta resta valutata sul lato della campata.
-        if (const auto position = exactBridgeFraction(range, parameter))
+        if (const auto position = exactBridgeFraction(range, parameter)) {
             end.position = *position;
-        else
+            end.reverse ^= reversed;
+        } else {
             retainPoint();
+        }
         return;
     }
-    if (const auto position = interiorBridgeFraction(range, parameter, {double(start), start + 1.}))
+    if (const auto position = interiorBridgeFraction(range, parameter, {double(start), start + 1.})) {
         end.position = *position;
-    else
+        end.reverse ^= reversed;
+    } else {
         end.piece = missing;
+    }
 }
 
 bool spatialBridgeUsesCurve(const SpatialBridgeEnd &end) {
@@ -527,6 +565,31 @@ ForgeCurve buildSpatialBridge(const SpatialBridge &bridge, int owner, const QVec
     return spline;
 }
 
+// Anche la sorgente Hermite deve conservare i terzi delle tangenti.
+// Trasla solo gli assi con perdita significativa e sottrazione esatta
+// (Sterbenz) per tutti i nodi, compreso quello ripetuto alla cucitura.
+static Vec3 spatialHermiteOrigin(const std::vector<Vec3> &points, const std::vector<Vec3> &tangents) {
+    Vec3 origin;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double base = points.front()[axis];
+        bool exact = true, lost = false;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const double x = points[i][axis];
+            if (std::abs(x - base) > std::min(std::abs(x), std::abs(base))) {
+                exact = false;
+                break;
+            }
+            const double h = tangents[i][axis] / 3.;
+            const double budget = 8. * kMachineEpsilon * std::abs(h);
+            if ((i > 0 && std::abs((x - h) - x + h) > budget)
+                    || (i + 1 < points.size() && std::abs((x + h) - x - h) > budget))
+                lost = true;
+        }
+        if (exact && lost) origin[axis] = base;
+    }
+    return origin;
+}
+
 static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters &sketch, QString *error, int owner,
     const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies, SpatialBridgeSources *sources,
     bool skipUnresolvedBridges) {
@@ -539,11 +602,15 @@ static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters 
     if (sketch.entities.isEmpty()) return fail(QStringLiteral("Disegna almeno una curva 3D."));
     QVector<ForgeCurve> curves;
     SpatialBridgeSources local;
+    QSet<int> seen;
     try {
         for (const auto &entity : sketch.entities) {
-            if (entity.id <= 0 || entity.id >= sketch.nextId || local.contains(entity.id))
+            if (entity.id <= 0 || entity.id >= sketch.nextId || seen.contains(entity.id))
                 return fail(QStringLiteral("Identità delle entità 3D non valida."));
+            seen.insert(entity.id);
             if (entity.bridge) {
+                if (entity.closed || !entity.points.isEmpty())
+                    return fail(QStringLiteral("Il ponte 3D non ammette chiusura o nodi espliciti."));
                 QString reason;
                 const auto curve = buildSpatialBridge(*entity.bridge, owner, sketches, bodies, local, &reason);
                 if (!curve) {
@@ -565,11 +632,15 @@ static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters 
             for (const auto &p : entity.points) {
                 const Vec3 q(p.x, p.y, p.z);
                 if (!isFinite(q)) return fail(QStringLiteral("Le coordinate XYZ devono essere finite."));
+                if (!points.empty() && !isFinite(q - points.back()))
+                    return fail(QStringLiteral("Intervallo XYZ non rappresentabile."));
                 if (!points.empty() && distance(points.back(), q) < 1e-9)
                     return fail(QStringLiteral("Due punti consecutivi dello schizzo 3D coincidono."));
                 points.push_back(q);
             }
             if (entity.closed) {
+                if (!isFinite(points.front() - points.back()))
+                    return fail(QStringLiteral("Intervallo XYZ di chiusura non rappresentabile."));
                 if (distance(points.front(), points.back()) < 1e-9)
                     return fail(QStringLiteral("Per chiudere la curva usa Chiusa, senza ripetere il primo punto."));
                 points.push_back(points.front());
@@ -577,8 +648,15 @@ static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters 
             ForgeCurve curve;
             const int count = int(points.size());
             if (count == 2) {
-                curve = std::make_shared<TrimmedCurve<3>>(std::make_shared<Line<3>>(points[0], points[1] - points[0]),
-                                                          0., distance(points[0], points[1]));
+                Vec3 direction = points[1] - points[0];
+                double length = norm(direction);
+                if (!std::isfinite(length)) {
+                    length = std::hypot(direction.x(), direction.y(), direction.z());
+                    if (!std::isfinite(length))
+                        return fail(QStringLiteral("Lunghezza della retta 3D non rappresentabile."));
+                    direction = direction / length;
+                }
+                curve = std::make_shared<TrimmedCurve<3>>(std::make_shared<Line<3>>(points[0], direction), 0., length);
             } else if (!entity.spline) {
                 std::vector<double> knots{0.};
                 for (int i = 0; i < count; ++i) knots.push_back(i);
@@ -593,6 +671,8 @@ static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters 
                     else if (i == count - 1) tangents[i] = points[i] - points[i - 1];
                     else tangents[i] = (points[i + 1] - points[i - 1]) / 2.;
                 }
+                const Vec3 origin = spatialHermiteOrigin(points, tangents);
+                for (auto &point : points) point = point - origin;
                 std::vector<double> knots;
                 std::vector<Vec3> poles;
                 for (int i = 0; i < count; ++i) {
@@ -602,8 +682,10 @@ static QVector<ForgeCurve> buildSpatialSketchImpl(const SpatialSketchParameters 
                     for (int k = 0; k < (i == 0 || i == count - 1 ? 4 : 3); ++k) knots.push_back(i);
                 }
                 curve = std::make_shared<BSplineCurve<3>>(3, std::move(knots), std::move(poles));
+                if (origin.x() != 0. || origin.y() != 0. || origin.z() != 0.)
+                    curve = std::make_shared<TransformedCurve>(curve, Transform3::translation(origin));
             }
-            local.insert(entity.id, {curve, entity.points});
+            local.insert(entity.id, {curve, entity.points, entity.closed});
             curves.append(curve);
         }
     } catch (const std::exception &exception) {

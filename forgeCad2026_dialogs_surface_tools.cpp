@@ -108,6 +108,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     poles->setModel(poleModel);
     QVector<int> displayedRows;
     poles->setObjectName("surfacePolesTable");
+    poles->viewport()->setProperty("numericCellEditors",true);
     poles->setItemDelegate(new PoleNumberDelegate(poles));
     poles->setSelectionBehavior(QAbstractItemView::SelectRows);
     poles->setSelectionMode(QAbstractItemView::ExtendedSelection);

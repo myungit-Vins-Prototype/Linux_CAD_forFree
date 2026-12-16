@@ -1509,7 +1509,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     filletAction = functionsMenu->addAction(QStringLiteral("Raccordo spigoli..."));
     chamferAction = functionsMenu->addAction(QStringLiteral("Smusso spigoli..."));
     draftAction = functionsMenu->addAction(QStringLiteral("Sformo facce..."));
-    draftAction->setToolTip(QStringLiteral("Inclina le facce piane di solidi convessi o superfici rispetto a un piano neutro"));
+    draftAction->setToolTip(QStringLiteral("Sforma solidi e superfici rispetto a un piano neutro, anche con profili misti, spline e NURBS"));
     shellAction = functionsMenu->addAction(QStringLiteral("Svuota..."));
     shellAction->setToolTip(QStringLiteral("Svuota un solido lasciando pareti di spessore costante; le facce scelte si tolgono e fanno l'apertura"));
     threadAction = functionsMenu->addAction(QStringLiteral("Filettatura automatica..."));
@@ -1881,15 +1881,18 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     sectionAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+X")));
     sectionAction->setCheckable(true);
     sectionAction->setObjectName(QStringLiteral("sectionViewAction"));
-    sectionAction->setToolTip(QStringLiteral("Trascina le frecce XYZ per spostare il piano e gli anelli per ruotarlo. Maiusc aggancia la geometria. Trascina il bordo per muovere il piano lungo la normale."));
+    sectionAction->setToolTip(QStringLiteral("Trascina la freccia perpendicolare o il bordo per spostare il piano. Le maniglie grigie sono bloccate. Usa i due anelli colorati per inclinare il piano e Maiusc per agganciare la geometria."));
     sectionParameters = viewMenu->addAction(QStringLiteral("Parametri della sezione..."));
     {
-        // Finestra fluttuante come le altre (non modale: la vista resta attiva; si sposta trascinandola).
-        auto *panel = new QDialog(this);
+        const QString dockKey = QStringLiteral("view/sectionPanel");
+        auto *panel = new FunctionDialogPanel(viewport, false, dockKey);
         panel->setObjectName(QStringLiteral("sectionPanel"));
         panel->setWindowTitle(QStringLiteral("Sezione"));
-        panel->setModal(false);
-        auto *form = new QFormLayout(panel);
+        panel->setSizeIdentity(QStringLiteral("sectionView"));
+        panel->setMinimumHeight(qMax(420,26*panel->fontMetrics().height()));
+        if (!QSettings().contains(dockKey + QStringLiteral("DockSide"))) panel->setDockSide(2);
+        panel->hide();
+        auto *form = panel->createScrollableForm();
         auto *planeBox = new QComboBox(panel);
         planeBox->addItems({QStringLiteral("Piano XY"), QStringLiteral("Piano XZ"), QStringLiteral("Piano YZ"), QStringLiteral("Scelto nella vista")});
         auto *pickButton = new QPushButton(QStringLiteral("Scegli nella vista..."), panel);
@@ -1901,7 +1904,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
         offsetBox->setDecimals(4);
         offsetBox->setRange(-1e6, 1e6);
         offsetBox->setKeyboardTracking(false);
-        offsetBox->setToolTip(QStringLiteral("Trascina il bordo lungo la normale o usa le frecce XYZ. Tieni premuto Maiusc per agganciare la geometria."));
+        offsetBox->setToolTip(QStringLiteral("Trascina il bordo lungo la normale o usa la freccia perpendicolare al piano. Tieni premuto Maiusc per agganciare la geometria."));
         auto *flipBox = new QCheckBox(QStringLiteral("Inverti il lato"), panel);
         flipBox->setObjectName(QStringLiteral("sectionFlipSide"));
         auto *capsBox = new QCheckBox(QStringLiteral("Riempi le sezioni dei solidi"), panel);
@@ -1909,13 +1912,12 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
         auto *planeVisible = new QCheckBox(QStringLiteral("Mostra il piano"), panel);
         planeVisible->setObjectName(QStringLiteral("sectionPlaneVisible"));
         planeVisible->setChecked(true);
-        auto *inclination = new ForgeCad::ExpressionSpinBox(panel);
-        inclination->setObjectName(QStringLiteral("sectionInclination"));
+        auto *inclination = viewport->createHandleEditor(QStringLiteral("sectionInclination"), 4);
+        inclination->setPrefix(QStringLiteral("Inclinazione "));
+        inclination->setAccessibleName(QStringLiteral("Inclinazione della sezione"));
         inclination->setSuffix(QStringLiteral("°"));
         inclination->setRange(0., 180.);
-        inclination->setDecimals(4);
-        inclination->setKeyboardTracking(false);
-        inclination->setToolTip(QStringLiteral("Angolo rispetto all’orientamento originale del piano scelto."));
+        inclination->setToolTip(QStringLiteral("Angolo rispetto all’orientamento originale del piano scelto. La freccia attiva segue la normale del piano."));
         auto *resetOrientation = new QPushButton(QStringLiteral("Ripristina orientamento"), panel);
         resetOrientation->setObjectName(QStringLiteral("sectionResetOrientation"));
         resetOrientation->setToolTip(QStringLiteral("Riporta la sezione all’orientamento del piano scelto."));
@@ -1927,25 +1929,18 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
         form->addRow(QString(), pickButton);
         form->addRow(QStringLiteral("Posizione:"), slider);
         form->addRow(QString(), offsetBox);
-        form->addRow(QStringLiteral("Inclinazione:"), inclination);
         form->addRow(QString(), resetOrientation);
         form->addRow(QString(), flipBox);
         form->addRow(QString(), capsBox);
         form->addRow(QString(), planeVisible);
         form->addRow(info);
         auto *closeButtons = new QDialogButtonBox(QDialogButtonBox::Close, panel);
+        closeButtons->button(QDialogButtonBox::Close)->setText(QStringLiteral("Chiudi"));
         QObject::connect(closeButtons, &QDialogButtonBox::rejected, panel, &QDialog::hide);
         form->addRow(closeButtons);
-        const auto expandSectionInfo = [panel, form] {
-            form->invalidate();
-            if (!panel->isVisible()) return;
-            const int requiredHeight = form->hasHeightForWidth()
-                ? form->totalHeightForWidth(panel->width()) : form->totalSizeHint().height();
-            if (requiredHeight > panel->height()) panel->resize(panel->width(), requiredHeight);
-        };
-        const auto setSectionInfo = [info, expandSectionInfo](const QString &message) {
+        const auto setSectionInfo = [info](const QString &message) {
             info->setText(message);
-            expandSectionInfo();
+            info->setVisible(!message.isEmpty());
         };
         struct SectionPanelState {
             GeometryRef picked;
@@ -2006,10 +2001,10 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
             }
             const auto localNormal = state->rotation.rotatedVector(QVector3D(0, 0, 1));
             inclination->setValue(tiltDegrees(localNormal));
-            const QString angleText = inclination->text();
             const QVector3D at = point + float(offsetBox->value()) * normal;
             viewport->setSection(true, at, flipBox->isChecked() ? -normal : normal,
-                                 capsBox->isChecked(), planeVisible->isChecked(), tangent, angleText);
+                                 capsBox->isChecked(), planeVisible->isChecked(), tangent, inclination,
+                                 planeBox->currentIndex()==3 ? 2 : 2-planeBox->currentIndex(), flipBox->isChecked());
             setSectionInfo(planeBox->currentIndex() == 3 ? ForgeCad::geometryRefText(state->picked, viewport->sketches(), viewport->extrusions())
                                                         : QString());
         };
@@ -2087,15 +2082,15 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
         });
         for (QCheckBox *box : {flipBox, capsBox, planeVisible}) QObject::connect(box, &QCheckBox::toggled, panel, apply);
         QObject::connect(sectionAction, &QAction::toggled, panel,
-                         [panel, updateRange, offsetBox, state, viewport, expandSectionInfo, apply](bool on) {
+                         [panel, updateRange, offsetBox, state, viewport, apply](bool on) {
             state->active = on;
             if (on) {
                 // La prima volta la sezione passa per il centro della geometria e si aprono i parametri.
                 updateRange(!state->initialized, state->initialized);
                 if (!state->initialized) offsetBox->setValue(0.5 * (state->lo + state->hi));
+                if (!state->initialized) panel->move(8,8);
                 state->initialized = true;
                 panel->show();
-                expandSectionInfo();
                 panel->raise();
             } else {
                 viewport->cancelReferencePick();
@@ -2103,10 +2098,9 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
                 panel->hide();
             }
         });
-        QObject::connect(sectionParameters, &QAction::triggered, panel, [panel, sectionAction, expandSectionInfo] {
+        QObject::connect(sectionParameters, &QAction::triggered, panel, [panel, sectionAction] {
             if (!sectionAction->isChecked()) sectionAction->setChecked(true);
             panel->show();
-            expandSectionInfo();
             panel->raise();
         });
         auto *offButton = closeButtons->addButton(QStringLiteral("Spegni la sezione"), QDialogButtonBox::DestructiveRole);
@@ -5191,7 +5185,7 @@ void PdfWindow::rebuildModelTree() {
                 item->setToolTip(0, QStringLiteral("%1 da %2 (%3)").arg(operation, extrusions.value(body.firstBody).name)
                     .arg(body.offsetFaces.isEmpty() ? QStringLiteral("tutte le facce") : QStringLiteral("%1 facce").arg(body.offsetFaces.size())));
             } else if (body.feature == BodyFeature::Draft) {
-                item->setToolTip(0, QStringLiteral("Sformo di %1° su %2 facce").arg(body.draftAngle).arg(body.offsetFaces.size()));
+                item->setToolTip(0, QStringLiteral("Sformo di %1° da %2 facce selezionate").arg(body.draftAngle).arg(body.offsetFaces.size()));
             } else if (body.feature == BodyFeature::Thicken) {
                 static const char *sides[] = {"nel verso", "nel verso opposto", "meta' per parte"};
                 item->setToolTip(0, QStringLiteral("Spessore %1 %2 lungo %3").arg(ForgeCad::formatLength(body.distance, 6, true, this), QString::fromLatin1(sides[qBound(0, body.thickenSide, 2)]),

@@ -75,33 +75,95 @@ static void gui3dReviewRegressions(bool openGl) {
         auto *inclination = window.findChild<QDoubleSpinBox *>("sectionInclination");
         auto *flip = window.findChild<QCheckBox *>("sectionFlipSide");
         require(action && reset && offset && visible && inclination && flip, "comandi Sezione 3D");
+        auto *panel = dynamic_cast<FunctionDialogPanel *>(window.findChild<QDialog *>("sectionPanel"));
+        require(panel && panel->isEmbedded() && !panel->isWindow() && panel->parentWidget()==&view &&
+                !panel->isAncestorOf(inclination) && inclination->parentWidget()==&view,
+                "pannello integrato con un solo campo angolare in vista");
+        view.setFeatureHandle(ExtrusionObject{},[](double){});
+        auto *distance=view.featureHandleBox_;
+        require(inclination->buttonSymbols()==QAbstractSpinBox::NoButtons &&
+                distance->buttonSymbols()==QAbstractSpinBox::NoButtons &&
+                inclination->graphicsEffect() && distance->graphicsEffect() &&
+                !inclination->styleSheet().isEmpty() && inclination->styleSheet()==distance->styleSheet(),
+                "campi angolo e distanza con stile comune, ombra e senza pulsanti");
+        const auto clickValue=[](QDoubleSpinBox *box) {
+            auto *line=box->findChild<QLineEdit *>();
+            require(line,"editor interno della quota");
+            for (QWidget *target:{static_cast<QWidget *>(box),static_cast<QWidget *>(line)}) {
+                line->deselect();
+                const QPoint at=target==box ? QPoint(3,box->height()/2) : line->rect().center();
+                for (auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+                    QMouseEvent event(type,at,target->mapToGlobal(at),Qt::LeftButton,
+                                      type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier);
+                    QApplication::sendEvent(target,&event);
+                    require(!box->cleanText().isEmpty() && line->selectedText()==box->cleanText(),
+                            "un clic seleziona solo il valore numerico del gizmo");
+                }
+            }
+        };
+        const auto typeValue=[](QDoubleSpinBox *box) {
+            for (int digit:{3,5}) {
+                QKeyEvent key(QEvent::KeyPress,Qt::Key_0+digit,Qt::NoModifier,QString::number(digit));
+                QApplication::sendEvent(box,&key);
+            }
+            QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+            QApplication::sendEvent(box,&enter);
+        };
+        const auto unit=distance->suffix();
+        clickValue(distance);
+        typeValue(distance);
+        require(distance->value()==35. && distance->suffix()==unit,"sostituzione della quota con unità invariata");
+        view.clearFeatureHandle();
         action->setChecked(true);
         offset->setValue(.75);
         require(view.sectionEnabled(), "sezione attiva");
         const QString zeroTilt = inclination->text();
-        require(inclination->value() == 0. && view.section_.inclination == zeroTilt, "inclinazione iniziale a zero");
+        require(inclination->value() == 0. && zeroTilt.endsWith(QChar(u'°')), "inclinazione iniziale a zero");
 
         using Handle=CadViewport::SectionHandle;
         const auto layout=[&] {
             CadViewport::AxisGizmo g;
-            g.pivot=view.sectionCenter();
-            require(view.layoutAxisGizmo(g),"gizmo di sezione nella vista");
+            require(view.layoutSectionGizmo(g),"gizmo di sezione nella vista");
             return g;
         };
         const auto drag = [&](QPointF from, QPointF to, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
             QMouseEvent press(QEvent::MouseButtonPress, from, from, Qt::LeftButton, Qt::LeftButton, modifiers);
             QApplication::sendEvent(&view, &press);
             require(view.sectionDrag_ != CadViewport::SectionHandle::None, "il puntatore afferra il manipolatore");
-            const bool rotating = view.sectionRotationDragging() && view.sectionDrag_!=Handle::RotateZ;
+            const bool rotating = view.sectionRotationDragging();
             const QString before = inclination->text();
             QMouseEvent move(QEvent::MouseMove, to, to, Qt::NoButton, Qt::LeftButton, modifiers);
             QApplication::sendEvent(&view, &move);
             if (modifiers.testFlag(Qt::ShiftModifier)) require(view.sectionSnap_.has_value(), "Shift mostra il punto agganciato");
-            require((inclination->text() != before) == rotating && view.section_.inclination == inclination->text(),
-                    "pannello e viewport aggiornano l'angolo durante la rotazione");
+            require((inclination->text() != before) == rotating,
+                    "il campo in vista aggiorna l'angolo durante la rotazione");
             QMouseEvent release(QEvent::MouseButtonRelease, to, to, Qt::LeftButton, Qt::NoButton, modifiers);
             QApplication::sendEvent(&view, &release);
             require(view.sectionDrag_ == CadViewport::SectionHandle::None && !view.sectionSnap_, "rilascio del manipolatore");
+        };
+        const auto checkNormalDrag=[&](int primary) {
+            const auto g=layout();
+            const auto normal=view.section_.normal;
+            const auto direction=flip->isChecked() ? -normal : normal;
+            const auto before=offset->value();
+            for (int k=0;k<3;++k) {
+                require(g.enabled(k)==(k==primary) &&
+                        view.sectionHandleAt(g.arrows[k].toPoint())==(k==primary ? Handle(k) : Handle::None),
+                        "solo la freccia normale è attiva anche invertendo il taglio");
+                bool reachable=false;
+                for (const auto &point:g.rings[k])
+                    if (view.sectionHandleAt(point.toPoint())==Handle(k+3)) { reachable=true; break; }
+                require(reachable==(k!=primary),"anello sulla normale bloccato, due anelli di inclinazione attivi");
+                require(std::abs(QVector3D::dotProduct(g.axes[k],direction)-(k==primary?1.f:0.f))<1e-5f,
+                        "terna solidale al piano inclinato");
+            }
+            const auto arrow=g.arrows[primary];
+            drag(arrow,arrow+.2*(arrow-g.center));
+            const double moved=offset->value()-before;
+            require(moved>.1 && (view.section_.normal-normal).length()<1e-5 &&
+                    (view.sectionCenter()-g.pivot-float(moved)*direction).length()<1e-4,
+                    "la freccia trasla il piano lungo la normale senza variare angolo o verso");
+            offset->setValue(before);
         };
         const QVector3D initial = view.section_.normal;
         for (const auto handle : {Handle::RotateX, Handle::RotateY}) {
@@ -124,7 +186,7 @@ static void gui3dReviewRegressions(bool openGl) {
             require(tilt.endsWith(QChar(u'°')) && std::abs(degrees - std::acos(cosine) * 180.0 / std::acos(-1.0)) < .001,
                     "i gradi riportano l'inclinazione rispetto al piano iniziale");
             flip->setChecked(!flip->isChecked());
-            require(inclination->text() == tilt && view.section_.inclination == tilt &&
+            require(inclination->text() == tilt &&
                         (view.section_.normal + normal).length() < 1e-5,
                     "invertire il lato non cambia l'inclinazione");
             flip->setChecked(!flip->isChecked());
@@ -135,14 +197,14 @@ static void gui3dReviewRegressions(bool openGl) {
                         view.sectionRemoves(pivot + normal) && !view.sectionRemoves(pivot - normal),
                     "l'offset conserva la quota e il taglio segue la normale ruotata");
 
+            checkNormalDrag(2);
             if (!faceOn) {
-                const auto g=layout();
-                const auto arrow=g.arrows[2];
-                require(view.sectionHandleAt(arrow.toPoint())==Handle::Z,"freccia Z sulla sezione inclinata");
-                drag(arrow,arrow+.4*(arrow-g.center));
-                require(std::abs(offset->value() - .75) > .1 &&
-                            (view.section_.normal - normal).length() < 1e-5,
-                        "la freccia trasla anche dopo la rotazione");
+                const auto quad=view.sectionQuad();
+                const auto edge=view.projectWorldPoint(quad[0]);
+                require(view.sectionHandleAt(edge.toPoint())==Handle::Border,"bordo del piano inclinato selezionabile");
+                drag(edge,edge+view.projectWorldPoint(pivot+normal)-view.projectWorldPoint(pivot));
+                require(std::abs(offset->value()-.75)>.1 && (view.section_.normal-normal).length()<1e-5,
+                        "il bordo trasla lungo la normale anche dopo la rotazione");
                 offset->setValue(.75);
             }
             const auto editPivot = view.sectionCenter();
@@ -150,7 +212,7 @@ static void gui3dReviewRegressions(bool openGl) {
             const auto edited = view.section_.normal;
             const double expectedCosine = std::cos(23.75 * std::acos(-1.0) / 180.);
             require(std::abs(QVector3D::dotProduct(edited, initial) - expectedCosine) < 1e-5 &&
-                        view.section_.inclination == inclination->text(),
+                        std::abs(inclination->value()-23.75)<1.e-4,
                     "il campo numerico ruota il piano e aggiorna il valore nel viewport");
             require(std::abs(QVector3D::dotProduct(edited, axis)) < 1e-5 &&
                         std::abs(QVector3D::dotProduct(editPivot - view.section_.point, edited)) < 1e-5,
@@ -158,7 +220,7 @@ static void gui3dReviewRegressions(bool openGl) {
             reset->click();
             require((view.section_.normal - initial).length() < 1e-5 && std::abs(offset->value() - .75) < 1e-6,
                     "ripristina orientamento mantenendo la posizione numerica");
-            require(inclination->text() == zeroTilt && view.section_.inclination == zeroTilt, "ripristino a zero gradi");
+            require(inclination->text() == zeroTilt && inclination->value()==0., "ripristino a zero gradi");
         }
 
         view.setViewFrame(QVector3D(1, 0, 0), QVector3D(0, 0, 1));
@@ -177,23 +239,36 @@ static void gui3dReviewRegressions(bool openGl) {
         require(std::abs(offset->value() - 4.) < 1e-5 && inclination->value() == 0.,
                 "lo snap fa passare il piano per la faccia mantenendo l'inclinazione");
 
-        view.setViewFrame(QVector3D(1, -1, 0), QVector3D(1, 1, 1));
+        // Vista frontale: la diagonale di riserva della normale coincide con X.
+        view.setViewFrame(QVector3D(1, -1, 0).normalized(), QVector3D(0, 0, 1));
+        checkNormalDrag(2);
+        view.setViewFrame(QVector3D(1, -1, 0).normalized(), QVector3D(1, 1, 1).normalized());
+        auto *planes=panel->findChild<QComboBox *>();
+        require(planes && planes->itemText(0)=="Piano XY","scelta del piano di sezione");
+        for (int index:{1,2,0}) {
+            planes->setCurrentIndex(index);
+            for (bool reverse:{true,false}) {
+                flip->setChecked(reverse);
+                checkNormalDrag(2-index);
+                for (double angle:{23.75,90.,135.,180.}) {
+                    inclination->setValue(angle);
+                    require(std::abs(inclination->value()-angle)<1e-4,"inclinazione numerica applicata");
+                    checkNormalDrag(2-index);
+                }
+                reset->click();
+            }
+        }
+        // Dopo due rotazioni successive resta attivo lo stesso asse locale.
         for (int k:{0,1}) {
             const auto g=layout();
-            require(view.sectionHandleAt(g.arrows[k].toPoint())==Handle(k),"selezione frecce X e Y");
-            drag(g.arrows[k],g.arrows[k]+.3*(g.arrows[k]-g.center));
-            const auto shift=view.sectionCenter()-g.pivot;
-            require(shift[k]>.1 && std::abs(shift[1-k])<1e-5 && std::abs(offset->value()-4)<1e-5,
-                    "spostamento del perno nel piano senza cambiare la quota");
+            int hit=1;
+            while (hit<50 && view.sectionHandleAt(g.rings[k][hit].toPoint())!=Handle(k+3)) ++hit;
+            require(hit<50,"anello di inclinazione selezionabile");
+            drag(g.rings[k][hit],g.rings[k][hit+6]);
+            require(std::abs(QVector3D::dotProduct(g.axes[k],view.section_.normal))<1e-5,
+                    "rotazione attorno all'asse locale selezionato");
+            checkNormalDrag(2);
         }
-        const auto ring=layout().rings[2];
-        int hit=1;
-        while (hit<40 && view.sectionHandleAt(ring[hit].toPoint())!=Handle::RotateZ) ++hit;
-        require(hit<40,"terzo anello selezionabile");
-        const auto tangent=view.section_.tangent;
-        drag(ring[hit],ring[hit+10]);
-        require((view.section_.tangent-tangent).length()>.1 && std::abs(inclination->value())<1.e-5,
-                "rotazione del piano intorno a Z a taglio invariato");
         reset->click();
         QImage gizmo(view.size(), QImage::Format_ARGB32_Premultiplied);
         gizmo.fill(Qt::transparent);
@@ -201,30 +276,39 @@ static void gui3dReviewRegressions(bool openGl) {
             QPainter painter(&gizmo);
             view.drawSectionHandle(painter);
         }
-        QImage withoutAngle(view.size(), QImage::Format_ARGB32_Premultiplied);
-        withoutAngle.fill(Qt::transparent);
-        view.section_.inclination.clear();
-        {
-            QPainter painter(&withoutAngle);
-            view.drawSectionHandle(painter);
-        }
-        view.section_.inclination = zeroTilt;
-        require(gizmo != withoutAngle, "il valore angolare è disegnato accanto al manipolatore");
+        require(!inclination->isHidden() && view.rect().contains(inclination->geometry()) &&
+                !inclination->geometry().contains(layout().center.toPoint()), "campo accanto al gizmo");
+        panel->hide();
+        require(!inclination->isHidden() && view.sectionEnabled(), "chiudere i parametri lascia il campo in vista");
+        clickValue(inclination);
+        typeValue(inclination);
+        require(std::abs(inclination->value()-35.)<1e-4 &&
+                std::abs(view.section_.normal.z()-std::cos(35.*std::acos(-1.)/180.))<1e-5,
+                "digitare i gradi nella vista e premere Invio inclina il piano");
+        reset->click();
         view.setAssemblyDocument(true);
         view.setAssemblyGizmoEnabled(true);
         view.selectObject(SceneObjectKind::Extrusion,0);
         require(!view.layoutAssemblyGizmo(),"la sezione ha priorità sul gizmo del componente");
         visible->setChecked(false);
-        require(view.sectionEnabled() && !view.sectionHandlesAvailable(),"nascondi piano conserva il taglio");
+        require(view.sectionEnabled() && !view.sectionHandlesAvailable() && inclination->isHidden(),"nascondi piano conserva il taglio");
         require(view.layoutAssemblyGizmo(),"nascondi piano ripristina il gizmo di assieme");
         view.assemblyGizmo_.pivot=view.sectionCenter();
-        QImage assembly(view.size(),withoutAngle.format());
+        QImage assembly(view.size(),gizmo.format());
         assembly.fill(Qt::transparent);
         {
             QPainter painter(&assembly);
             view.drawAssemblyGizmo(painter);
         }
-        require(assembly==withoutAngle,"gizmo di sezione e assieme identici pixel per pixel");
+        require(assembly!=gizmo,"le frecce bloccate si distinguono da quelle dell'assieme");
+        auto restricted=view.assemblyGizmo_;
+        restricted.normalAxis=2;
+        assembly.fill(Qt::transparent);
+        {
+            QPainter painter(&assembly);
+            restricted.draw(painter,-1);
+        }
+        require(assembly==gizmo,"stessa grafica del gizmo di assieme a parità di assi attivi");
         const auto g=layout();
         for (int k=0;k<3;++k) {
             require(g.rings[k].size()==65 && view.assemblyHandleAt(g.arrows[k])==k,

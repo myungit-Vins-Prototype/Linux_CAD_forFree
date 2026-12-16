@@ -15,6 +15,9 @@
 // schizzi e degli assi.
 namespace ForgeCad {
 
+// Risolve il corpo precedente a owner per ID persistente o, nei file legacy, per indice.
+int referenceBody(const GeometryRef &ref, int owner, const QVector<ExtrusionObject> &bodies);
+
 // Ruoli dei riferimenti nei modi (maschera di bit).
 // DatumRoleFace: una faccia qualsiasi, anche curva (la fine di un'estrusione).
 enum DatumRole { DatumRolePlane = 1, DatumRolePoint = 2, DatumRoleLine = 4, DatumRoleCurve = 8, DatumRoleFace = 16 };

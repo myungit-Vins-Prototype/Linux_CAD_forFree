@@ -559,6 +559,9 @@ static void uiResidualThemeTests() {
     settle();
     auto *window = new PdfWindow;
     window->resize(1000, 760);
+    // Il pannello integrato riceve le dimensioni effettive dal viewport visibile.
+    window->show();
+    settle();
     const QString primitiveError = window->viewport_->createPrimitive(PrimitiveParameters{}, "Synthetic box");
     check(primitiveError.isEmpty(), "synthetic primitive created");
     QAction *section = nullptr;
@@ -575,7 +578,8 @@ static void uiResidualThemeTests() {
     for (auto *dialog : window->findChildren<QDialog *>())
         if (dialog->windowTitle() == QStringLiteral("Sezione"))
             sectionPanel = dialog;
-    check(sectionPanel != nullptr, "section production dialog exists");
+    check(sectionPanel && sectionPanel->isVisible() && !sectionPanel->isWindow() &&
+          sectionPanel->parentWidget()==window->viewport_, "section panel embedded in the visible viewport");
     if (sectionPanel) {
         auto *combo = sectionPanel->findChild<QComboBox *>();
         QLabel *info = nullptr;

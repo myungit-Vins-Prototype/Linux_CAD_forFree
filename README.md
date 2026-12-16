@@ -113,12 +113,25 @@ Screenshots from the application. Click the images to view them at full resoluti
 | Sweep | A profile along a path, referencing sketches and 3D curves/edges |
 | Loft | Connecting sections with guides and control of profile conditions |
 | Fillet and chamfer | Edge operations, including selecting the edges of a face |
-| Draft | Inclining faces |
+| Draft | Incline solid and sheet faces, including spline, NURBS and mixed profiles |
 | Shell | Creating a hollow body |
 | Automatic threading | ISO metric M1–M68 catalog, common coarse/fine pitches; manual pitch, length, handedness and direction |
 | Patterns and mirror | Linear, circular, mirrored and automatic fill copies; variations of feature parameters |
 | Transformations | Moving, rotating, and scaling bodies |
 | Construction planes | References for new sketches and operations |
+
+In **Draft**, choose the neutral plane, then select faces or use **All sides** (*Tutti i fianchi*). For extruded profiles, use a plane perpendicular to the extrusion direction. Selection propagates across tangent splines, NURBS, arcs and lines up to sharp corners. The preview shows the resulting shape.
+
+- A single nonperiodic NURBS sheet can have oblique or curved trims and holes. Choose a plane crossing every parameter line once in either direction, with ordered heights. The neutral section can cross parameter lines. Draft preserves UV trims and adaptively fits the spatial edges.
+- On convex polyhedra a chamfer can end before the cap or disappear. This also applies to planar segments of mixed extrusions when the chord polygon is convex and curved walls retain their neighbors.
+- For an arched extrusion or NURBS sheet with multiple neutral traces, choose the intersecting plane and inspect the ridge in the preview. Adjacent walls extend until they meet, so the ridge height can change. Reverse the angle sign if they diverge. The face must be nonperiodic and the rulings must meet in pairs. With two isoparametric ends and two monotone side boundaries, including oblique or curved trims, traces can enter or leave the face. The underlying traces must remain distinct and transverse on the extended support.
+- Concave prisms with or without polygonal holes also accept an external neutral plane. If a bridge disappears before the first cap, Draft creates separately selectable solids. Draft follows shrinking straight segments, including a closing neck that splits the final cap into separate regions. Curved walls can split into bands at these heights if both adjacent walls remain in place.
+- An inward-moving planar wall can open a hole or cut a fixed curved extrusion, including one from a NURBS profile. The original plane must support the whole profile and have planar neighbors. Place the neutral plane on the cap you want to keep fixed.
+- Select only the outer walls to keep a through hole cylindrical. **All sides** also drafts the holes. In a polygonal prism, two round holes can merge or a tapered hole can open to the outside. Both caps must remain.
+- Two moving spline or NURBS walls of an extruded profile can close one or more necks. First contact at a cap creates a shared vertex. When the walls intersect on both caps, the part can split into separate solids. Each hole stays with the region that fully contains it. A moving wall can also open a through hole onto a curved side, including holes with mixed profiles.
+- For a full or partial revolution, select a neutral plane perpendicular to the axis. Each neutral parallel on a spline or NURBS meridian stays fixed. Adjacent conical bands meet at a circular ridge. If the bands diverge, try reversing the angle sign.
+- A NURBS sheet shaped like a paraboloid of revolution can have an entirely internal circular neutral section. Draft creates a trimmed cone preserving that circle. Check the boundary heights and apex position in the preview.
+- On a ruled sheet, Draft can extend straight rulings to follow a turning neutral trace. With rectangular UV boundaries and a regular projection, Draft can also preserve straight tangential traces, grids of isoparametric traces and intersections of several oblique lines. The resulting planar faces meet along angle bisectors. Boundary heights may change. Check the preview.
 
 In **Estrusione**, **Fino al prossimo corpo** (up to the next body) stops a closed solid profile at the first exact surfaces encountered in the positive or reversed direction, including limits belonging to multiple bodies. It uses earlier active, unconsumed solids even when manually hidden; limit bodies remain available in the history. Symmetric, two-sided and surface-only modes are excluded. Missing coverage, undercuts, internal obstacles or unsupported geometry produce an error. The result can use the extrusion's union operation when geometrically valid.
 

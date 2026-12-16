@@ -1,4 +1,5 @@
 #include "forgeCad2026_viewport_internal.h"
+#include "cad_mesh_edges.h"
 
 #include <QDialog>
 #include <QImage>
@@ -511,28 +512,35 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
 }
 
 void CadViewport::drawSectionHandle(QPainter &painter) const {
-    if (!sectionHandlesAvailable()) return;
+    auto *editor=section_.angleEditor.data();
     AxisGizmo g;
-    g.pivot=sectionCenter();
-    if (layoutAxisGizmo(g)) g.draw(painter,int(sectionDrag_));
+    if (!sectionHandlesAvailable() || !layoutSectionGizmo(g)) {
+        if (editor) editor->hide();
+        return;
+    }
+    g.draw(painter,int(sectionDrag_));
+    if (editor && sectionRotated_) {
+        const int top=qMax(4,property("functionPanelTopInset").toInt());
+        const QRect area(4,top,qMax(1,width()-8),qMax(1,height()-top-4));
+        const QSize size=editor->sizeHint().boundedTo(area.size());
+        const auto center=g.center.toPoint();
+        int y=center.y()+108;
+        if (y+size.height()>area.bottom()+1) y=center.y()-108-size.height();
+        const int maxX=area.right()+1-size.width();
+        QRect box(qBound(area.left(),center.x()-size.width()/2,maxX),
+                  qBound(top,y,area.bottom()+1-size.height()),size.width(),size.height());
+        auto *panel=findChild<QDialog *>(QStringLiteral("sectionPanel"),Qt::FindDirectChildrenOnly);
+        if (panel && panel->isVisible() && panel->geometry().intersects(box)) {
+            const int left=panel->x()-size.width()-8;
+            const int right=panel->geometry().right()+9;
+            if (left>=area.left()) box.moveLeft(left);
+            else if (right<=maxX) box.moveLeft(right);
+        }
+        editor->setGeometry(box);
+        editor->show();
+    } else if (editor) editor->hide();
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    if (sectionRotated_ && !section_.inclination.isEmpty()) {
-        const QString text=QStringLiteral("Inclinazione %1").arg(section_.inclination);
-        painter.setFont(uiFont(11,QFont::DemiBold));
-        const QFontMetrics metrics(painter.font());
-        const QSize size(metrics.horizontalAdvance(text)+16,metrics.height()+8);
-        const QPoint center=g.center.toPoint();
-        int y=center.y()+108;
-        if (y+size.height()+4>height()) y=center.y()-108-size.height();
-        const QRect badge(QPoint(qBound(4,center.x()-size.width()/2,qMax(4,width()-size.width()-4)),
-                                 qBound(4,y,qMax(4,height()-size.height()-4))),size);
-        painter.setBrush(palette().brush(QPalette::ToolTipBase));
-        painter.setPen(palette().color(QPalette::Mid));
-        painter.drawRoundedRect(badge,5,5);
-        painter.setPen(palette().color(QPalette::ToolTipText));
-        painter.drawText(badge,Qt::AlignCenter,text);
-    }
     if (sectionSnap_) {
         const auto target = projectWorldPoint(*sectionSnap_);
         painter.setBrush(Qt::NoBrush);
@@ -773,6 +781,8 @@ void CadViewport::drawViewportAnnotations(QPainter &painter) {
         drawCurveTrimPreview(painter);
         if (loftCorrespondenceOverlay_) loftCorrespondenceOverlay_(painter);
         drawLoftGuideNormal(painter);
+    } else if (section_.angleEditor) {
+        section_.angleEditor->hide();
     }
 
     const auto renderGuide = property("renderLightGuideIndex");
@@ -1116,12 +1126,6 @@ void CadViewport::drawReferenceLabels(QPainter &painter) {
     drawParameterDimensions(painter);
     drawTrimPartLabel(painter);
     if (sketchMode_) {
-        painter.setPen(QColor(255, 220, 120));
-        const ForgeCad::SketchAnalysis &analysis = sketchAnalysis();
-        painter.drawText(20, 24, QStringLiteral("MODALITA SCHIZZO - VISTA NORMALE BLOCCATA"));
-        painter.setPen(analysis.fullyDefined() ? QColor(235, 240, 250) : QColor(120, 190, 255));
-        painter.drawText(20, 42, analysis.fullyDefined() ? QStringLiteral("Schizzo completamente definito")
-                                                         : QStringLiteral("Gradi di liberta': %1 (sotto definito)").arg(analysis.degreesOfFreedom));
         drawDimensions(painter);
         drawSketchConstraints(painter);
     }
@@ -1330,9 +1334,9 @@ void CadViewport::highlightSceneObject(QPainter &painter, const SceneSelection &
 }
 
 void CadViewport::drawSelectionHighlight(QPainter &painter) {
+    drawSectionHandle(painter);
     if (trimPartPickFinished_) return;
     painter.setRenderHint(QPainter::Antialiasing);
-    drawSectionHandle(painter);
     drawFeatureHandle(painter);
     drawOffsetDirection(painter);
     drawFilletRadiusHandles(painter);
@@ -2091,6 +2095,7 @@ QVector<int> CadViewport::drawExtrusions() {
         const quint64 logicalBody = extrusions_.at(latticeTrialSource_).modelBodyId;
         return index == latticeTrialSource_ || (logicalBody && extrusions_.at(index).modelBodyId == logicalBody);
     };
+    const auto projection = sceneProjectionMatrix(), modelView = sceneModelViewMatrix();
     QVector<int> drawn, extractedCurves;
     for (int index = 0; index < extrusions_.size(); ++index) {
         const ExtrusionObject &extrusion = extrusions_.at(index);
@@ -2118,9 +2123,10 @@ QVector<int> CadViewport::drawExtrusions() {
         const auto &extrusion=extrusions_.at(index);
         const SceneSelection self{SceneObjectKind::Extrusion, index, -1};
         const bool hovered = hover_ == self;
+        const auto meshColor = meshColorForFeature(index);
         if (displayMode_ != 0 || index == shapeAnalysisBody_) {
             ForgeCad::Gui::SceneRenderer::BodyFaceStyle style;
-            style.color = meshColorForFeature(index);
+            style.color = meshColor;
             style.hoverColor = kHoverColor;
             style.hovered = hovered;
             style.seeThrough = sketchMode_ && sketchBodyOpacity_ < 0.999 && displayMode_ != 0;
@@ -2144,12 +2150,25 @@ QVector<int> CadViewport::drawExtrusions() {
         edgeStyle.spatial = extrusion.feature == BodyFeature::SpatialSketch || extrusion.feature == BodyFeature::ExtractedCurve;
         edgeStyle.hovered = hovered;
         edgeStyle.hoverColor = kHoverColor;
+        edgeStyle.meshColor = meshColor;
         edgeStyle.displayMode = displayMode_;
         edgeStyle.hiddenEdgesVisible = hiddenEdgesVisible_;
         edgeStyle.thread = extrusion.feature == BodyFeature::Thread;
         if (edgeStyle.thread) edgeStyle.threadGeometry = extrusion.forgeBody;
         edgeStyle.devicePixelRatio = float(devicePixelRatioF());
+        const bool offset = !edgeStyle.curve && displayMode_ == 2 && !hiddenEdgesVisible_;
+        if (offset) {
+            auto shifted = projection;
+            shifted(2, 3) -= std::abs(projection(2, 2)) *
+                ForgeCad::Gui::meshEdgeBias(extrusion.display, pickTolerance(1.0), 1.5 / devicePixelRatioF());
+            setRenderMatrices(shifted, modelView);
+            glDepthMask(GL_FALSE);
+        }
         sceneRenderer_.drawBodyEdges(displayCache_, overlayRenderer_, extrusion.display, edgeStyle);
+        if (offset) {
+            glDepthMask(GL_TRUE);
+            setRenderMatrices(projection, modelView);
+        }
         if (!ForgeCad::isCurveBody(extrusion) && index != shapeAnalysisBody_) drawFeatureHighlightEdges(index);
     }
     if (shapeAnalysisMode_ >= 0 && (!sketchMode_ || isBodyDrawn(shapeAnalysisBody_))) {

@@ -73,6 +73,7 @@ struct ViewportFrame {
         qsizetype assemblyVertices = 0;
         // Indice valido solo nel frame corrente, escluso dalla chiave della mesh.
         int model = -1;
+        float edgeBias = 0.f; // Unità mondo, dipende dallo zoom e non dalla chiave del VBO.
     };
 
     struct Lighting {
@@ -101,6 +102,7 @@ struct ViewportFrame {
     QMatrix4x4 viewProjection;
     QMatrix4x4 view;
     QVector4D clipPlane;
+    bool sketchThroughBodies = false;
     float faceEdgeWidth = 1.0f;  // pixel logici
     std::array<QVector<Vertex>, size_t(Pass::Count)> batches;
     std::array<QVector<Geometry>, size_t(Pass::Count)> geometry;

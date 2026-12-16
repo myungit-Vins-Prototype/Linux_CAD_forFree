@@ -331,7 +331,7 @@ add_executable(forgecad
     cad_loft_diagnostics.cpp
     forgeCad2026_viewport_render.cpp
     forgeCad2026_viewport_surface.cpp
-    forgeCad2026_viewport_frame.cpp cad_viewport_frame.h
+    forgeCad2026_viewport_frame.cpp cad_viewport_frame.h cad_mesh_edges.h
     forgeCad2026_viewport_parameter_dimensions.cpp
     forgeCad2026_viewport_preview.cpp
     forgeCad2026_viewport_scene.cpp

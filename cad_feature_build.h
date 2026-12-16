@@ -5,6 +5,9 @@
 
 namespace ForgeCad {
 
+// Componenti dello sformo, con origini ricondotte al solido di partenza.
+QVector<ForgeBody> draftComponents(const ExtrusionObject &body, int index, const QVector<ExtrusionObject> &bodies);
+
 // Riserva per la conferma lo stesso ID che assegnerà la normalizzazione della storia.
 void assignCreationFeatureId(ExtrusionObject &body, const QVector<ExtrusionObject> &bodies);
 

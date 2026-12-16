@@ -1,5 +1,88 @@
+static void componentEditTests() {
+    using namespace ForgeCad;
+    QTemporaryDir directory;
+    const auto path=directory.filePath("parte.prt");
+    const auto nested=directory.filePath("gruppo.asm");
+    CadViewport author;
+    PrimitiveParameters box;
+    box.size[0]=box.size[1]=box.size[2]=6;
+    require(author.createPrimitive(box,"Parte").isEmpty() &&
+            saveDocumentFile(path,author.currentDocument()).isEmpty(),"parte per apertura contestuale");
+    CadViewport group;
+    group.setAssemblyDocument(true);
+    require(group.createPrimitive(box,"Interno").isEmpty() &&
+            saveDocumentFile(nested,group.currentDocument()).isEmpty(),"gruppo per apertura contestuale");
+    DocumentTabsWindow host;
+    auto *page=host.newModel();
+    auto *view=page->viewport_;
+    view->setAssemblyDocument(true);
+    setAssemblyWorkspace(page,true);
+    view->resize(900,600);
+    require(insertAssemblyPart(view,path).isEmpty(),"inserimento prima della modifica");
+    view->selectObject(SceneObjectKind::Extrusion,0);
+    page->findChild<QAction *>("assemblyFixed")->trigger();
+    refreshAssemblyTree(page,view);
+    auto *tree=page->findChild<QTreeWidget *>("assemblyComponents");
+    require(tree && tree->topLevelItemCount()==1 && tree->topLevelItem(0)->childCount()==1,"vincolo in elenco");
+    const auto choose=[&](auto showMenu) {
+        QObject guard;
+        bool found=false;
+        QTimer::singleShot(0,&guard,[&] {
+            auto *menu=qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            auto *open=menu->findChild<QAction *>("assemblyOpenComponent");
+            menu->close();
+            found=open && open->isEnabled();
+            if (found) open->trigger();
+        });
+        showMenu();
+        require(found,"Apri in modifica nel menu contestuale");
+    };
+    const auto fromTree=[&](QTreeWidgetItem *item) {
+        const auto pos=tree->visualItemRect(item).center();
+        require(tree->itemAt(pos)==item,"riga nel pannello assieme");
+        choose([&]{tree->customContextMenuRequested(pos);});
+    };
+    fromTree(tree->topLevelItem(0)->child(0));
+    auto *tabs=host.documentTabs();
+    require(tabs->count()==2 && tabs->currentWidget()==host.findDocument(path),"il vincolo apre il PRT in scheda");
+    host.activateDocument(page);
+    view->setViewNormal(0);
+    view->fitAll();
+    view->ensureVisibleBodyDisplays();
+    const QPoint at=QPointF(view->loftControlScreen({3,3,6})).toPoint();
+    choose([&]{
+        QContextMenuEvent event(QContextMenuEvent::Mouse,at,view->mapToGlobal(at));
+        view->contextMenuEvent(&event);
+    });
+    require(tabs->count()==2 && tabs->currentWidget()==host.findDocument(path) &&
+            view->extrusions().last().move.mate.kind==MateKind::Fixed,"la vista riusa la scheda senza toccare il vincolo");
+    host.activateDocument(page);
+    require(insertAssemblyPart(view,nested).isEmpty(),"inserimento sottoassieme");
+    refreshAssemblyTree(page,view);
+    fromTree(tree->topLevelItem(1));
+    require(tabs->count()==3 && tabs->currentWidget()==host.findDocument(nested),"apertura ASM dal componente");
+    host.activateDocument(page);
+    ExtrusionObject copy;
+    copy.feature=BodyFeature::Transform;
+    copy.name="Copia";
+    copy.firstBody=1;
+    copy.move.copy=true;
+    copy.move.axis={};
+    require(view->createBody(copy,{}).isEmpty(),"copia di un componente vincolato");
+    refreshAssemblyTree(page,view);
+    fromTree(tree->topLevelItem(2));
+    require(tabs->currentWidget()==host.findDocument(path) && tabs->count()==3,"copia collegata al PRT padre");
+    host.activateDocument(page);
+    require(view->createPrimitive(box,"Locale").isEmpty(),"componente locale");
+    refreshAssemblyTree(page,view);
+    fromTree(tree->topLevelItem(3));
+    require(!page->property("assemblyWorkspace").toBool() && view->selection().index==4 &&
+            tabs->currentWidget()==page && tabs->count()==3,"modifica locale senza nuova scheda");
+}
 // Incluso nel friend ViewportInteractionTest.
 static void assemblyGizmoTests() {
+    componentEditTests();
     using namespace ForgeCad;
     using namespace ForgeCad::Kernel;
     {

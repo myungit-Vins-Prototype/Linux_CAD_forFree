@@ -743,6 +743,7 @@
             }
             return qobject_cast<QDialog *>(QApplication::activeModalWidget());
         };
+        bool selectedOnClick = false, selectedOnEdit = false;
         bool edited = false, compact = false, nearCursor = false, fitsExpression = false, floatsAtEdge = false;
         QTimer::singleShot(20, view, [&] {
             auto *dialog = visibleQuotePanel();
@@ -773,7 +774,10 @@
             panel->endEmbeddedMove();
             floatsAtEdge = panel->x() <= 24 && panel->dockSide() == 0 && !panel->fullHeight()
                 && settings.value(dockKey).toInt() == 2 && settings.value(heightKey).toBool();
-            editor->setText(QStringLiteral("70/2") + value->suffix());
+            editor->deselect();
+            QTest::mouseClick(editor, Qt::LeftButton);
+            selectedOnClick = editor->selectedText() == expression;
+            QTest::keyClicks(value, "70/2");
             QTest::keyClick(value, Qt::Key_Return);
             edited = panel->result() == QDialog::Accepted;
             if (!edited) buttons->button(QDialogButtonBox::Ok)->click();
@@ -799,10 +803,19 @@
             if (!dialog) return;
             auto *panel = dynamic_cast<FunctionDialogPanel *>(dialog);
             QTimer::singleShot(2000, dialog, &QDialog::reject);
+            if (auto *spin = dialog->findChild<QDoubleSpinBox *>()) {
+                if (auto *line = spin->findChild<QLineEdit *>()) {
+                    line->deselect();
+                    QTest::mouseClick(line, Qt::LeftButton);
+                    selectedOnEdit = line->hasSelectedText() && line->selectedText() == spin->cleanText();
+                }
+            }
             QTest::keyClick(dialog, Qt::Key_Escape);
             editedPanel = panel && panel->isCompact() && panel->parentWidget() == view && !panel->isVisible();
         });
         view->editConstraintValue(0);
+        require(selectedOnClick, "clic seleziona la formula della nuova quota");
+        require(selectedOnEdit, "clic seleziona il valore della quota esistente");
         require(editedPanel, "modifica della quota nello stesso pannello, Esc annulla");
 
         {

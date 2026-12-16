@@ -1,5 +1,43 @@
 # Viewport: assi, piani, selezione e GPU
 
+## Bordi delle mesh del 14 dicembre 2026
+
+In **Mesh + linee esterne** il viewport sceglie il colore dei bordi di ogni
+corpo dalla luminosità del colore assegnato alla mesh. Con luma Rec. 709
+almeno 150 su 255 usa grigio scuro (#2D3238), altrimenti azzurro chiaro
+(#D1E8F5). La scelta resta stabile mentre si ruota il modello e cambia
+quando si ricolora il corpo. In **Solo linee esterne** rimane la tinta
+chiara. Selezione, passaggio del mouse, schizzi e curve mantengono le
+proprie evidenziazioni.
+
+Prima bgfx applicava a bordi e schizzi lo stesso scostamento di 0,55 pixel.
+La mesh poteva coprire una corda del bordo. Ora `cad_mesh_edges.h` condivide
+con `cad_forge.cpp` la freccia nominale usata per la triangolazione. La stima
+usa la diagonale del corpo e la qualità della mesh. Il margine di profondità
+dei bordi è la somma del semispessore e della stima limitata a 0,75–2,5 pixel
+logici. Senza indice spaziale o qualità nota si usa un pixel per la stima.
+Il calcolo agisce solo sul disegno e lascia invariati i dati geometrici e
+la selezione. Pareti più sottili del margine, viste radenti e triangolazioni
+molto grossolane possono ancora produrre imprecisioni.
+
+In `forgeCad2026_viewport_frame.cpp`, `cad_viewport_frame.h` e
+`cad_bgfx_viewport.cpp` il margine segue la camera senza invalidare i buffer
+dei vertici. I gruppi statici di assieme usano il massimo fra i membri del
+gruppo. Gli schizzi mantengono il proprio scostamento. In OpenGL
+`forgeCad2026_viewport_render.cpp` sposta la proiezione dei soli bordi
+durante la passata, `forgeCad2026_scene_renderer` applica la tinta anche
+ai profili filettati.
+
+La prova nativa `forgecad_view_tests --mesh-edge-review`
+(`tests/test_viewport.cpp`, `tests/test_bgfx_workspace.h`) controlla
+bianco, nero, giallo e blu a due zoom. Confronta una corda arretrata fino
+a un pixel e una linea coperta a otto pixel. Prova visiva Linux XCB su
+tre cilindri con MSAA 4× e 126, 980 e 4150 triangoli per corpo, Vulkan
+e OpenGL. In prossimità delle tangenti il tratto può assottigliarsi.
+Build Release Linux verificata con entrambi i backend. Superati i controlli
+sui pixel, le prove di schizzo e filettatura e 11 CTest di regressione.
+Metal e D3D11 non provati in questo intervento.
+
 ## Pan dello schizzo del 14 dicembre 2026
 
 Nel WebM a 2,500 s il bordo era circa 145 pixel dietro il vertice indicato

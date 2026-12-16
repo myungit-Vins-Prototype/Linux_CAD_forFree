@@ -9,6 +9,7 @@ inline constexpr int kMissingSpatialNode = -2;
 struct SpatialBridgeSource {
     ForgeCurve curve;
     QVector<SpatialPoint> nodes;
+    bool closed = false;
 };
 using SpatialBridgeSources = QHash<int, SpatialBridgeSource>;
 struct SpatialBridgeHandle {

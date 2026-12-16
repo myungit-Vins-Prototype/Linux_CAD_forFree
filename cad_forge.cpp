@@ -1,4 +1,5 @@
 #include "cad_render_metrics.h"
+#include "cad_mesh_edges.h"
 #include "fk_body_io.h"
 #include "cad_linked_part.h"
 #include "cad_forge.h"
@@ -2330,7 +2331,7 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
     if (box.isEmpty()) return;
     const double diagonal = std::max(box.diagonal(), 1e-9);
     TessellationOptions options;
-    options.deflection = diagonal * (quality <= 0 ? 4.0e-3 : quality == 1 ? 1.0e-3 : 2.0e-4);
+    options.deflection = meshDeflection(diagonal, quality);
     options.angle = quality <= 0 ? 0.5 : quality == 1 ? 0.25 : 0.1;
     options.faces = faces;
     const std::unique_ptr<SurfaceBatchEvaluator> accelerator = makeTessellationAccelerator();
@@ -2736,7 +2737,7 @@ static void forgeLocalPreviewDisplay(const QVector<const Body *> &bases, const B
     }
     const double diagonal = std::max(box.diagonal(), 1e-9);
     TessellationOptions options;
-    options.deflection = diagonal * (quality <= 0 ? 4.0e-3 : quality == 1 ? 1.0e-3 : 2.0e-4);
+    options.deflection = meshDeflection(diagonal, quality);
     options.angle = quality <= 0 ? 0.5 : quality == 1 ? 0.25 : 0.1;
     if (!retainedDisplay) {
         options.faces.reserve(std::size_t(patchFaces.size()));

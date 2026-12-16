@@ -1,4 +1,6 @@
 #include "fk_draft.h"
+#include "fk_draft_convex.h"
+#include "fk_draft_profile.h"
 #include "fk_history_tools.h"
 #include "fk_body_check.h"
 #include "fk_pcurve.h"
@@ -13,7 +15,7 @@
 #include <stdexcept>
 
 namespace ForgeCad::Kernel {
-Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
+static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
                 const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
     if(history)*history={};
     if (input.shells().size() != 1 || input.faces().empty())
@@ -31,6 +33,7 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
         if (!input.contains(f)) throw std::domain_error("una faccia scelta non esiste piu'");
         chosen.insert(f.index);
     }
+    if (auto axial=detail::axialDraft(input,chosen,origin,pull,angle,history)) return std::move(*axial);
     // Conserva il percorso analitico storico per le lamine piane e i
     // poliedri convessi; gli altri solidi rifilano i supporti adiacenti.
     bool polyhedral = true, convex = true;
@@ -44,6 +47,51 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
     }
     for (EdgeId e : input.edges())
         if (!input.edge(e).curve || input.edge(e).curve->type() != CurveType::Line) polyhedral = false;
+    bool freeform = false;
+    for (auto f : input.faces()) {
+        const auto &s = input.face(f).surface;
+        if (!s) throw std::domain_error("sformo: supporto della faccia assente");
+        freeform |= s->type()==SurfaceType::Extrusion || s->type()==SurfaceType::BSpline;
+    }
+    // Su un profilo di soli archi e segmenti usa la propagazione anche
+    // quando la catena attraversa la selezione. I cilindri interi restano
+    // sul percorso analitico esatto.
+    bool tangentBoundary = false;
+    if (!freeform && !polyhedral && !input.isSheet()) for (auto e : input.edges()) {
+        const auto &edge = input.edge(e);
+        if (!edge.forward.valid() || !edge.backward.valid() || !edge.curve ||
+            edge.curve->type()!=CurveType::Line ||
+            norm(cross(edge.curve->derivative(edge.range.lo),pull))>angularResolution()) continue;
+        const auto a = input.finFace(edge.forward), b = input.finFace(edge.backward);
+        if (chosen.count(a.index)==chosen.count(b.index)) continue;
+        if (input.face(a).surface->type()!=SurfaceType::Cylinder &&
+            input.face(b).surface->type()!=SurfaceType::Cylinder) continue;
+        const auto normal = [&](FinId id) {
+            const auto &f = input.face(input.finFace(id));
+            if (!input.fin(id).pcurve) return Vec3{};
+            const auto uv = input.fin(id).pcurve->point(edge.range.lo+.5*edge.range.length());
+            return (f.sense ? 1. : -1.)*f.surface->normal(uv.x(),uv.y());
+        };
+        const auto n = normal(edge.forward);
+        if (norm(n)>0. && distance(n,normal(edge.backward))<=angularResolution()) {
+            tangentBoundary = true;
+            break;
+        }
+    }
+    if (!polyhedral && !input.isSheet() && !tangentBoundary) {
+        if (auto result=detail::draftContact(input,chosen,origin,pull,angle,history))
+            return std::move(*result);
+    }
+    if (freeform || tangentBoundary || (input.isSheet() && !polyhedral)) {
+        if (auto result = detail::draftProfile(input,chosen,origin,pull,angle,history)) {
+            return std::move(*result);
+        }
+        if (input.isSheet()) throw std::domain_error("sformo: usa un profilo estruso lungo la normale o una lamina con sezioni neutre trasversali compatibili");
+    }
+    if (!input.isSheet() && polyhedral && !convex) {
+        if (auto result = detail::draftConcave(input,chosen,origin,pull,angle,history))
+            return std::move(*result);
+    }
     if (!input.isSheet() && (!polyhedral || !convex)) {
         std::vector<FaceOffset> specs;
         for (FaceId f : input.faces()) {
@@ -90,7 +138,7 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
         if (history) *history = detail::transportHistory(sewnHistory, {&refitted.history});
         return std::move(sewn.body);
     }
-    struct Support { Vec3 normal; double offset; };
+    using Support = detail::DraftPlane;
     std::map<int, Support> supports;
     std::map<int, std::set<int>> incident;
     for (FaceId f : input.faces()) {
@@ -119,6 +167,10 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
     for (EdgeId e : input.edges())
         if (!input.edge(e).curve || input.edge(e).curve->type() != CurveType::Line)
             throw std::domain_error("per ora lo sformo richiede bordi rettilinei");
+    const auto rebuild = [&]() {
+        if (input.isSheet()) throw std::domain_error("sformo: contorno della lamina degenere");
+        return detail::rebuildDraftHull(input,supports,origin,pull,tolerance,history);
+    };
     Body result = input;
     for (VertexId v : input.vertices()) {
         const auto &ids = incident.at(v.index);
@@ -160,13 +212,13 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
                     point = (a.offset * cross(b.normal, c.normal) + b.offset * cross(c.normal, a.normal)
                              + c.offset * cross(a.normal, b.normal)) / det;
                 }
-        if (best < 1e-10 || !isFinite(point)) throw std::domain_error("lo sformo rende degeneri i vertici");
+        if (best < 1e-10 || !isFinite(point)) return rebuild();
         for (const auto &plane : planes)
             if (std::fabs(dot(plane.normal, point) - plane.offset) > tolerance)
-                throw std::domain_error("lo sformo richiede una modifica della topologia del vertice");
+                return rebuild();
         if (!input.isSheet()) for (const auto &entry : supports)
             if (dot(entry.second.normal, point) - entry.second.offset > tolerance)
-                throw std::domain_error("angolo troppo grande: le facce si incrociano");
+                return rebuild();
         result.vertex(v).point = origin + point;
         result.vertex(v).tolerance = 0.0;
     }
@@ -181,7 +233,7 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
         const Vec3 b = result.vertex(result.edgeEnd(e)).point;
         const Vec3 old = input.vertex(input.edgeEnd(e)).point - input.vertex(input.edgeStart(e)).point;
         if (distance(a,b) <= tolerance || dot(b-a, old) <= 0.0)
-            throw std::domain_error("angolo troppo grande: un bordo collassa o si inverte");
+            return rebuild();
         result.edge(e).curve = std::make_shared<Line<3>>(a, b-a);
         result.edge(e).range = {0.0, distance(a,b)};
         result.edge(e).tolerance = 0.0;
@@ -194,5 +246,41 @@ Body draftFaces(const Body &input, const std::vector<FaceId> &selected,
     if (!issues.empty()) throw std::domain_error("sformo non valido: " + issues.front().message);
     if(history)*history=detail::indexHistory(input,result);
     return result;
+}
+
+// Body::build raggruppa i gusci in una regione. I gusci positivi
+// disgiunti dello sformo devono invece essere solidi indipendenti.
+Body draftFaces(const Body &input,const std::vector<FaceId> &faces,
+                const Vec3 &origin,const Vec3 &direction,double angle,BodyHistory *history) {
+    if (history) *history={};
+    BodyHistory raw;
+    Body result=draftConnected(input,faces,origin,direction,angle,history ? &raw : nullptr);
+    const auto shells=result.shells();
+    if (result.isSheet() || shells.size()<=1) {
+        if (history) *history=std::move(raw);
+        return result;
+    }
+    std::vector<Body> pieces;
+    std::vector<BodyHistory> sources(shells.size());
+    std::vector<const Body *> pointers;
+    std::vector<const BodyHistory *> links;
+    pieces.reserve(shells.size());
+    for (std::size_t i=0;i<shells.size();++i) {
+        BodyHistory extraction;
+        auto piece=facesAsSheet(result,result.shell(shells[i]).faces,history ? &extraction : nullptr);
+        for (auto r : piece.regions()) if (r!=piece.exteriorRegion()) piece.region(r).solid=true;
+        if (!(massProperties(piece).volume>0.) || !checkBody(piece,{true,true}).empty())
+            throw std::domain_error("sformo: componente aperta, interna o degenere");
+        pieces.push_back(std::move(piece));
+        pointers.push_back(&pieces.back());
+        if (history) {
+            sources[i]=detail::transportHistory(extraction,{&raw});
+            links.push_back(&sources[i]);
+        }
+    }
+    BodyHistory collected;
+    auto out=Body::collect(pointers,history ? &collected : nullptr);
+    if (history) *history=detail::transportHistory(collected,links);
+    return out;
 }
 }

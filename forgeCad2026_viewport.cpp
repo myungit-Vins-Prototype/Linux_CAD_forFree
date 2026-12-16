@@ -1,6 +1,7 @@
 #include "forgeCad2026_viewport_internal.h"
 #include "forgeCad2026_ribbon_preview.h"
 #include "cad_memory.h"
+#include <QGraphicsDropShadowEffect>
 
 
 void CadViewport::calculateShapeAnalysis(const std::function<void()> &work) { runWhileResponsive(work); }
@@ -465,13 +466,18 @@ void CadViewport::setInteractionLocked(bool locked) { interactionLocked_ = locke
 bool CadViewport::interactionLocked() const { return interactionLocked_; }
 
 void CadViewport::setSection(bool enabled, const QVector3D &point, const QVector3D &normal, bool caps,
-                             bool showPlane, const QVector3D &tangent, const QString &inclination) {
+                             bool showPlane, const QVector3D &tangent, QWidget *angleEditor,
+                             int normalAxis, bool flipped) {
     section_.enabled = enabled && normal.lengthSquared() > 0.0f;
     section_.point = point;
     section_.normal = normal.lengthSquared() > 0.0f ? normal.normalized() : QVector3D(0, 0, 1);
     section_.caps = caps;
     section_.showPlane = showPlane;
-    section_.inclination = inclination;
+    if (section_.angleEditor && section_.angleEditor != angleEditor) section_.angleEditor->hide();
+    section_.angleEditor = angleEditor;
+    if (angleEditor && (!section_.enabled || !showPlane)) angleEditor->hide();
+    section_.normalAxis = std::clamp(normalAxis,0,2);
+    section_.flipped = flipped;
     const QVector3D n = section_.normal;
     const QVector3D alongPlane = tangent - QVector3D::dotProduct(tangent, n) * n;
     const QVector3D reference = qAbs(n.x()) < 0.9f ? QVector3D(1, 0, 0) : QVector3D(0, 1, 0);
@@ -498,16 +504,31 @@ void CadViewport::clearFeatureHandle() {
     update();
 }
 
+ForgeCad::ExpressionSpinBox *CadViewport::createHandleEditor(const QString &name, int decimals) {
+    auto *box = new ForgeCad::ExpressionSpinBox(this);
+    box->hide();
+    box->setObjectName(name);
+    box->setDecimals(decimals);
+    box->setKeyboardTracking(false);
+    box->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    box->setStyleSheet(QStringLiteral(
+        "QDoubleSpinBox { background: #202b38; color: #ffcf86; border: 1px solid #eea048;"
+        " border-radius: 10px; padding: 5px 10px; }"
+        "QDoubleSpinBox:focus { border-color: #ffcf86; }"));
+    auto *shadow = new QGraphicsDropShadowEffect(box);
+    shadow->setColor(QColor(0, 0, 0, 135));
+    shadow->setBlurRadius(14);
+    shadow->setOffset(0, 3);
+    box->setGraphicsEffect(shadow);
+    return box;
+}
+
 void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::function<void(double)> changed) {
     featureHandleDefinition_ = definition;
     featureHandleChanged_ = std::move(changed);
     if (!featureHandleBox_) {
-        featureHandleBox_ = new ForgeCad::ExpressionSpinBox(this);
-        featureHandleBox_->setObjectName(QStringLiteral("featureHandleValue"));
-        featureHandleBox_->setDecimals(6);
-        featureHandleBox_->setKeyboardTracking(false);
+        featureHandleBox_ = createHandleEditor(QStringLiteral("featureHandleValue"), 6);
         featureHandleBox_->setFixedWidth(150);
-        featureHandleBox_->setStyleSheet(QStringLiteral("QDoubleSpinBox { background: #202b38; color: #ffcf86; border: 1px solid #eea048; border-radius: 4px; padding: 4px; }"));
         featureHandleBox_->onReturn = [this] { commitFeatureHandleValue(); };
         QObject::connect(featureHandleBox_, &QDoubleSpinBox::editingFinished, this, [this] { commitFeatureHandleValue(); });
         QObject::connect(featureHandleBox_, &QDoubleSpinBox::valueChanged, this, [this](double) {
@@ -679,14 +700,29 @@ QVector3D CadViewport::sectionCenter() const {
     return anchor - QVector3D::dotProduct(anchor-section_.point,section_.normal)*section_.normal;
 }
 
+bool CadViewport::layoutSectionGizmo(AxisGizmo &g) const {
+    // Terna solidale al piano: invertire il lato tagliato non inverte il verso della quota.
+    const auto n = section_.flipped ? -section_.normal : section_.normal;
+    const auto t = section_.tangent;
+    const auto b = QVector3D::crossProduct(n,t).normalized();
+    // Riporta la terna locale nelle etichette XYZ del piano di partenza.
+    switch (section_.normalAxis) {
+    case 0: g.axes = {n,b,-t}; break; // YZ
+    case 1: g.axes = {t,n,-b}; break; // XZ
+    default: g.axes = {t,b,n}; break; // XY o faccia scelta
+    }
+    g.pivot=sectionCenter();
+    return layoutAxisGizmo(g,section_.normalAxis);
+}
+
 CadViewport::SectionHandle CadViewport::sectionHandleAt(const QPoint &position,AxisGizmo *layout) const {
     if (!sectionHandlesAvailable() || interactionLocked_ || documentReadOnly_) return SectionHandle::None;
     AxisGizmo temporary;
     auto &g=layout ? *layout : temporary;
-    g.pivot=sectionCenter();
-    if (layoutAxisGizmo(g)) {
+    if (layoutSectionGizmo(g)) {
         const int hit=g.handleAt(position,bool(sectionDragged_),bool(sectionRotated_));
-        if (hit>=0) return SectionHandle(hit);
+        // Una maniglia bloccata copre anche il bordo eventualmente sottostante.
+        if (hit>=0) return g.enabled(hit) ? SectionHandle(hit) : SectionHandle::None;
     }
     // Dal bordo resta disponibile la traslazione lungo la normale del piano.
     if (sectionDragged_) {
@@ -700,16 +736,15 @@ CadViewport::SectionHandle CadViewport::sectionHandleAt(const QPoint &position,A
 
 void CadViewport::moveSectionDrag(const QPoint &current,const QPoint &previous,bool snap) {
     auto &g=sectionGizmo_;
+    if (sectionDrag_==SectionHandle::None || !g.enabled(int(sectionDrag_))) return;
     if (sectionRotationDragging()) {
         const int k=int(sectionDrag_)-3;
         const double degrees=g.rotation(k,previous,current)*180./M_PI;
-        QVector3D axis;
-        axis[k]=1;
         if (sectionRotated_ && std::isfinite(degrees) && degrees!=0.)
-            sectionRotated_(axis,g.pivot,degrees);
+            sectionRotated_(g.axes[k],g.pivot,degrees);
         return;
     }
-    if (!sectionDragged_ || sectionDrag_==SectionHandle::None) return;
+    if (!sectionDragged_) return;
     const auto oldSnap=sectionSnap_;
     sectionSnap_=snap ? sectionSnapAt(current) : std::nullopt;
     double delta=0;
@@ -723,11 +758,8 @@ void CadViewport::moveSectionDrag(const QPoint &current,const QPoint &previous,b
                           : QPointF::dotProduct(screen,current-previous)*80*unit/length2;
     } else {
         const int k=int(sectionDrag_);
-        QVector3D position=g.pivot;
-        position[k]+=float(g.translation(k,current-sectionPress_));
-        // La componente nel piano muove il perno, solo quella normale cambia il taglio.
-        sectionPivot_=position;
-        delta=QVector3D::dotProduct(position-section_.point,section_.normal);
+        delta=QVector3D::dotProduct(g.pivot-section_.point,section_.normal)
+            +QVector3D::dotProduct(section_.normal,g.axes[k])*g.translation(k,current-sectionPress_);
     }
     if (std::isfinite(delta) && delta!=0.) sectionDragged_(delta);
     if (snap) {

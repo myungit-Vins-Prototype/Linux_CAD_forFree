@@ -1,4 +1,5 @@
 #include "forgeCad2026_scene_renderer.h"
+#include "cad_mesh_edges.h"
 #include "cad_display_cache.h"
 #include "cad_overlay_renderer.h"
 #include <cmath>
@@ -6,6 +7,11 @@
 #include "fk_topology.h"
 
 namespace ForgeCad::Gui {
+static QVector4D edgeInk(const QColor &mesh, int displayMode) {
+    const auto color = meshEdgeColor(mesh, displayMode == 0);
+    return {float(color.redF()), float(color.greenF()), float(color.blueF()), 1.f};
+}
+
 void SceneRenderer::initialize() {
     initializeOpenGLFunctions();
     glEnable(GL_DEPTH_TEST);
@@ -250,7 +256,7 @@ void SceneRenderer::drawFeaturePreview(DisplayCache &cache, OverlayRenderer &ove
         }
         if (style.displayMode != 1 && !retained.edges.isEmpty()) {
             cache.setLightingEnabled(false);
-            cache.setColor(QVector4D(0.82f, 0.91f, 0.96f, 1.0f));
+            cache.setColor(edgeInk(color, style.displayMode));
             glLineWidth(1.5f);
             cache.edges(retained);
             glLineWidth(1.0f);
@@ -407,7 +413,8 @@ void SceneRenderer::drawBodyEdges(DisplayCache &cache, OverlayRenderer &overlay,
         glLineWidth(1.0f);
     } else if (style.displayMode != 1) {
         cache.setLightingEnabled(false);
-        cache.setColor(QVector4D(0.82f, 0.91f, 0.96f, 1.0f));
+        const auto ink = edgeInk(style.meshColor, style.displayMode);
+        cache.setColor(ink);
         if (style.hiddenEdgesVisible) glDisable(GL_DEPTH_TEST);
         glLineWidth(1.5f);
         // Il filetto fisico e' costruito con molte facce molto
@@ -416,7 +423,7 @@ void SceneRenderer::drawBodyEdges(DisplayCache &cache, OverlayRenderer &overlay,
         // profilo elicoidale. Il wireframe conserva invece l'intera
         // topologia, utile per l'ispezione.
         if (style.thread && style.displayMode != 0)
-            drawThreadProfileEdges(overlay, display, QVector4D(0.82f, 0.91f, 0.96f, 1.0f), style.threadGeometry);
+            drawThreadProfileEdges(overlay, display, ink, style.threadGeometry);
         else
             cache.displayEdges(display);
         glLineWidth(1.0f);

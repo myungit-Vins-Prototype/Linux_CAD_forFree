@@ -130,7 +130,7 @@ bool writesColor(Pass pass) {
     return pass != Pass::DepthOnly && pass != Pass::PreviewDepth && pass != Pass::SectionMask;
 }
 
-std::uint64_t drawState(Pass pass) {
+std::uint64_t drawState(Pass pass, bool sketchThroughBodies) {
     const bool depthOnly = pass == Pass::DepthOnly || pass == Pass::PreviewDepth;
     const bool lines = pass == Pass::Guides || pass == Pass::Edges || pass == Pass::PreviewEdges
         || pass == Pass::AnalysisLines || pass == Pass::Overlay;
@@ -138,7 +138,7 @@ std::uint64_t drawState(Pass pass) {
         || pass == Pass::PreviewFaces || pass == Pass::AnalysisFaces || pass == Pass::HighlightFaces
         || pass == Pass::AnalysisLines || pass == Pass::AnalysisBorders || pass == Pass::Edges
         || pass == Pass::PreviewEdges || pass == Pass::SectionCap || pass == Pass::ExtractedEdges
-        || pass == Pass::SketchStrokes;
+        || (pass == Pass::SketchStrokes && !sketchThroughBodies);
     const bool depthWrite = pass == Pass::Faces || pass == Pass::AnalysisFaces || depthOnly || pass == Pass::SectionCap;
     const bool blend = pass == Pass::TransparentFaces || pass == Pass::GuideFaces
         || pass == Pass::PreviewFaces || pass == Pass::PreviewXrayFaces;
@@ -327,6 +327,7 @@ public:
             for (qsizetype i=0;i<items.size();) {
                 const auto &first=items.at(i);
                 auto end=i+1;
+                float edgeBias = first.edgeBias;
                 if (first.assemblyGroup>=0) {
                     // Limita le copie temporanee e lo spazio di staging bgfx.
                     constexpr qsizetype capacity=4*1024*1024/sizeof(Vertex);
@@ -336,6 +337,7 @@ public:
                         if (next.assemblyGroup!=first.assemblyGroup || next.key.source!=first.key.source
                             || next.assemblyVertices>capacity-vertices) break;
                         vertices+=next.assemblyVertices;
+                        edgeBias = std::max(edgeBias, next.edgeBias);
                         ++end;
                     }
                 }
@@ -346,7 +348,7 @@ public:
                 }
                 const auto *entry = bufferFor(*geometry, metrics, uploads);
                 if (!entry) complete = false;
-                else if (entry->size) buffers.push_back({entry,first.model});
+                else if (entry->size) buffers.push_back({entry,first.model,edgeBias});
                 i=end;
             }
             pages.resize(page);
@@ -381,14 +383,23 @@ public:
         const float dx = 1.f / qMax(1, logicalSize.width());
         const float dy = 1.f / qMax(1, logicalSize.height());
         constexpr float depthBiasPixels = .55f;
-        // Lo scostamento resta subpixel allo zoom corrente. Bordi e schizzi
-        // superano gli scarti locali della mesh mantenendo il test di profondità.
+        // Gli schizzi mantengono lo scostamento subpixel anche dopo i bordi.
         const float depthBias = 2.f * depthBiasPixels * dy * std::abs(projection(2, 2) / projection(1, 1));
         const float edgeWidth = frame.faceEdgeWidth;
         const QVector4D scales(dx * edgeWidth, dy * edgeWidth, depthBias, (edgeWidth + 1.f) / edgeWidth);
         bgfx::setUniform(strokeScale_, &scales);
-        const auto submit = [&](Pass pass, std::uint32_t vertices, bool faceStroke = false) {
-            const auto state = drawState(pass);
+        float currentBias = depthBias;
+        const auto submit = [&](Pass pass, std::uint32_t vertices, bool faceStroke = false, float edgeBias = 0.f) {
+            if (faceStroke || pass == Pass::SketchStrokes) {
+                const float bias = faceStroke ? edgeBias * std::abs(projection(2, 2)) : depthBias;
+                if (bias != currentBias) {
+                    auto adjusted = scales;
+                    adjusted.setZ(bias);
+                    bgfx::setUniform(strokeScale_, &adjusted);
+                    currentBias = bias;
+                }
+            }
+            const auto state = drawState(pass, frame.sketchThroughBodies);
             bgfx::setState(faceStroke ? state & ~BGFX_STATE_PT_MASK : state);
             if (pass == Pass::SectionMask)
                 bgfx::setStencil(BGFX_STENCIL_TEST_ALWAYS | BGFX_STENCIL_OP_FAIL_S_KEEP
@@ -426,12 +437,12 @@ public:
         for (std::size_t index = 0; index < drawBuffers_.size(); ++index) {
             const Pass pass = Pass(index);
             if (pass == Pass::SectionCap || (pass == Pass::SectionMask && cap.isEmpty())) continue;
-            for (const auto &[entry,model] : drawBuffers_[index]) {
+            for (const auto &[entry,model,edgeBias] : drawBuffers_[index]) {
                 // submit azzera la trasformazione. La posa appartiene alla chiamata,
                 // non al buffer condiviso fra istanze e passate.
                 if (model>=0) bgfx::setTransform(frame.assemblyModels.at(model).constData());
                 bgfx::setVertexBuffer(0, entry->buffer);
-                submit(pass, entry->size, isFaceStroke(entry->geometry.key));
+                submit(pass, entry->size, isFaceStroke(entry->geometry.key), edgeBias);
                 if (pass == Pass::SectionMask) submitBatch(Pass::SectionCap, cap);
             }
             if (pass == Pass::SketchStrokes)
@@ -647,7 +658,7 @@ private:
     bgfx::UniformHandle clip_ = BGFX_INVALID_HANDLE, lighting_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle strokeScale_ = BGFX_INVALID_HANDLE;
     std::unordered_map<ViewportFrame::GeometryKey, Buffer, ViewportFrame::GeometryHash> cache_;
-    struct Draw { const Buffer *entry; int model; };
+    struct Draw { const Buffer *entry; int model; float edgeBias; };
     std::array<std::vector<Draw>, std::size_t(Pass::Count)> drawBuffers_;
     std::uint64_t serial_ = 0;
 };

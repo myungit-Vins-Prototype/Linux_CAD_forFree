@@ -3,6 +3,7 @@
 #include "cad_assembly.h"
 #include "cad_volume_structure.h"
 #include "fk_classify.h"
+#include "fk_sew.h"
 #include "cad_feature_build.h"
 #include "cad_model_history.h"
 #include "cad_document_io.h"
@@ -35,6 +36,26 @@
 #include <limits>
 
 namespace ForgeCad {
+QVector<ForgeBody> draftComponents(const ExtrusionObject &body, int index, const QVector<ExtrusionObject> &bodies) {
+    const auto &shape=body.forgeBody;
+    if (!shape) return {};
+    if (shape->isSheet() || shape->shells().size()==1) return {shape};
+    const auto genealogy=declaredHistorySnapshot(body,index,bodies);
+    QVector<ForgeBody> parts;
+    for (auto shell : shape->shells()) {
+        Kernel::BodyHistory extraction;
+        auto piece=Kernel::facesAsSheet(*shape,shape->shell(shell).faces,&extraction);
+        for (auto r : piece.regions()) if (r!=piece.exteriorRegion()) piece.region(r).solid=true;
+        const auto part=std::make_shared<const Kernel::Body>(std::move(piece));
+        if (genealogy.history) {
+            std::vector<ForgeBody> operands;
+            for (int i : genealogy.operandIndices) operands.push_back(bodies.at(i).forgeBody);
+            registerDeclaredHistory(part,operands,Kernel::BodyHistory::compose(*genealogy.history,extraction,0));
+        }
+        parts.append(part);
+    }
+    return parts;
+}
 namespace {
 // Copia legacy del piano nella definizione: lo schizzo resta la sorgente
 // geometrica anche dopo una sostituzione dell'appoggio e con cache valide.
@@ -323,6 +344,12 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
             if (!neutral.hasPlane) { body.error = QStringLiteral("Scegli un piano neutro o una faccia piana."); return; }
             body.forgeBody = ForgeCad::forgeDraft(base->forgeBody, body.offsetFaces, neutral.point,
                 neutral.direction * (body.draftReverse ? -1.0 : 1.0), body.draftAngle, &body.error);
+            if (body.forgeBody && body.deleteComponent>=0) {
+                const auto parts=draftComponents(body,index,bodies);
+                body.forgeBody=parts.value(body.deleteComponent);
+                if (!body.forgeBody)
+                    body.error=QStringLiteral("La componente %1 dello sformo non esiste più.").arg(body.deleteComponent+1);
+            }
             body.solid = body.forgeBody && !body.forgeBody->isSheet();
             return;
         }
