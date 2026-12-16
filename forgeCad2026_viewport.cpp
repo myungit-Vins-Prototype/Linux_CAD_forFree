@@ -511,22 +511,20 @@ ForgeCad::ExpressionSpinBox *CadViewport::createHandleEditor(const QString &name
     box->setDecimals(decimals);
     box->setKeyboardTracking(false);
     box->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    QString style = QStringLiteral(
-        "QDoubleSpinBox { background: #202b38; color: #ffcf86; border: 1px solid #eea048;"
-        " border-radius: 10px; padding: 5px 10px; }"
-        "QDoubleSpinBox:focus { border-color: #ffcf86; }");
 #ifdef Q_OS_MACOS
-    style += QStringLiteral(
-        "QDoubleSpinBox QLineEdit { background: #202b38; color: #ffcf86; }"
+    // Con NoButtons, bordo e padding QSS riducono a un pixel l'editor
+    // interno su macOS. Lascia allo stile Qt la geometria del controllo.
+    box->setStyleSheet(QStringLiteral(
         "QDoubleSpinBox, QDoubleSpinBox QLineEdit {"
-        " selection-background-color: #ffcf86; selection-color: #202b38; }");
-#endif
-    box->setStyleSheet(style);
-#ifdef Q_OS_MACOS
-    // Disegna il campo direttamente senza l'immagine intermedia dell'ombra.
+        " background: #202b38; color: #ffcf86;"
+        " selection-background-color: #ffcf86; selection-color: #202b38; }"));
     box->ensurePolished();
     box->adjustSize();
 #else
+    box->setStyleSheet(QStringLiteral(
+        "QDoubleSpinBox { background: #202b38; color: #ffcf86; border: 1px solid #eea048;"
+        " border-radius: 10px; padding: 5px 10px; }"
+        "QDoubleSpinBox:focus { border-color: #ffcf86; }"));
     auto *shadow = new QGraphicsDropShadowEffect(box);
     shadow->setColor(QColor(0, 0, 0, 135));
     shadow->setBlurRadius(14);

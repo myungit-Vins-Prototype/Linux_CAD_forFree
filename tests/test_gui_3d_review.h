@@ -72,7 +72,10 @@ static void gui3dReviewRegressions(bool openGl) {
             distance->setValue(number);
             if (selected) distance->selectAll();
             else line->setCursorPosition(0);
-            return line->grab().toImage();
+            const auto image=distance->grab().toImage();
+            require(line->width()>=line->fontMetrics().horizontalAdvance(line->displayText()),
+                    "spazio per cifre e unità nella quota 3D");
+            return image;
         };
         const auto differs=[](const QImage &a,const QImage &b) {
             require(!a.isNull() && a.size()==b.size(),"area di testo della quota 3D");
