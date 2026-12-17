@@ -73,7 +73,11 @@ jobs:
           foreach ($var in 'INCLUDE','LIB','LIBPATH','WindowsSdkDir','VCToolsInstallDir','WindowsSDKVersion') {
             "$var=$([Environment]::GetEnvironmentVariable($var))" >> $env:GITHUB_ENV
           }
-          $env:PATH.Split(';') | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_ } >> $env:GITHUB_PATH
+          # nvcc deve riusare l'ambiente x64, senza rieseguire vcvars64.bat.
+          "NVCC_PREPEND_FLAGS=--use-local-env" >> $env:GITHUB_ENV
+          foreach ($tool in 'cl.exe','rc.exe') {
+            Split-Path (Get-Command $tool).Source >> $env:GITHUB_PATH
+          }
       - name: Configure and build
         shell: bash
         run: |
