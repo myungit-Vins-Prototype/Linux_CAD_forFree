@@ -623,6 +623,16 @@ add_test(NAME forgecad_geometry_sources_tests COMMAND ${CMAKE_COMMAND}
     -DSOURCE_ROOT=${PROJECT_SOURCE_DIR} -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}
     -P ${PROJECT_SOURCE_DIR}/tests/test_geometry_sources.cmake)
 set_tests_properties(forgecad_geometry_sources_tests PROPERTIES TIMEOUT 30)
+option(FORGECAD_PACKAGE_CHECK "Include test dei controlli e del filtro nella build distribuibile" OFF)
+if(FORGECAD_PACKAGE_CHECK)
+    if(NOT TARGET forgecad_bgfx OR NOT FORGECAD_ENABLE_OIDN OR NOT TARGET OpenImageDenoise)
+        message(FATAL_ERROR "I pacchetti richiedono bgfx e OIDN")
+    endif()
+    if(NOT APPLE AND NOT (FORGECAD_ENABLE_CUDA AND CMAKE_CUDA_COMPILER))
+        message(FATAL_ERROR "I pacchetti Linux e Windows richiedono CUDA")
+    endif()
+    set_property(SOURCE forgeCad2026.cpp APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_PACKAGE_CHECK=1)
+endif()
 target_sources(forgecad PRIVATE ${FORGECAD_HASH_HEADER})
 target_include_directories(forgecad PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 

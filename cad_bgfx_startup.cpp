@@ -57,7 +57,8 @@ QByteArray effectiveRendererRequest() {
     return selected.isValid() ? selected.toByteArray() : qgetenv("FORGECAD_RENDERER").trimmed().toLower();
 }
 
-bool automaticVulkanUsesNvidia() {
+bool preferNvidiaRenderer() {
+    if (qApp->property("forgecadNvidiaD3D11").toBool()) return true;
     const auto request = qgetenv("FORGECAD_RENDERER").trimmed().toLower();
     return (request.isEmpty() || request == "auto") && effectiveRendererRequest() == "bgfx-vulkan";
 }
@@ -72,8 +73,6 @@ std::optional<int> configureBgfxStartup(const QStringList &arguments) {
         return std::nullopt;
 
     const auto candidate = preferredRenderer();
-    // Il prototipo Windows richiede una scelta esplicita.
-    if (automatic && candidate == "bgfx-d3d11") return std::nullopt;
     if (candidate.isEmpty() || (!automatic && candidate != request)) {
         qApp->setProperty(rendererProperty, QByteArrayLiteral("opengl"));
         if (!automatic) qWarning("ForgeCAD: renderer bgfx richiesto non disponibile. Avvio con OpenGL.");
@@ -98,18 +97,28 @@ std::optional<int> configureBgfxStartup(const QStringList &arguments) {
         }
     }
 
-    QProcess child;
-    child.setProcessEnvironment(environment);
-    child.start(QCoreApplication::applicationFilePath(),
-        {QStringLiteral("--probe-bgfx-renderer"), QString::fromLatin1(candidate),
-         requireNvidia ? QStringLiteral("nvidia") : QString()});
-    const bool accepted = child.waitForStarted(2000) && child.waitForFinished(6000)
-        && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0;
-    if (!accepted) {
-        if (child.state() != QProcess::NotRunning) {
-            child.kill();
-            child.waitForFinished(1000);
+    QByteArray detected;
+    const auto tryDevice = [&](bool nvidia) {
+        QProcess child;
+        child.setProcessEnvironment(environment);
+        child.start(QCoreApplication::applicationFilePath(),
+            {QStringLiteral("--probe-bgfx-renderer"), QString::fromLatin1(candidate),
+             nvidia ? QStringLiteral("nvidia") : QString()});
+        if (!child.waitForStarted(2000) || !child.waitForFinished(6000)
+            || child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) {
+            if (child.state() != QProcess::NotRunning) {
+                child.kill();
+                child.waitForFinished(1000);
+            }
+            return false;
         }
+        detected = child.readAllStandardOutput().trimmed();
+        return true;
+    };
+    // Nei portatili ibridi prova la dedicata prima dell'adattatore predefinito.
+    const bool nvidiaD3D = automatic && candidate == "bgfx-d3d11" && tryDevice(true);
+    qApp->setProperty("forgecadNvidiaD3D11", nvidiaD3D);
+    if (!nvidiaD3D && !tryDevice(requireNvidia)) {
         qApp->setProperty(rendererProperty, QByteArrayLiteral("opengl"));
         qWarning("ForgeCAD: verifica %s non riuscita. Avvio con OpenGL.", candidate.constData());
         return std::nullopt;
@@ -122,7 +131,6 @@ std::optional<int> configureBgfxStartup(const QStringList &arguments) {
             qputenv(vulkanDriverFilter, environment.value(QLatin1String(vulkanDriverFilter)).toLatin1());
     }
     qApp->setProperty(rendererProperty, candidate);
-    const auto detected = child.readAllStandardOutput().trimmed();
     qInfo().noquote() << QStringLiteral("ForgeCAD: %1").arg(QString::fromUtf8(detected));
     return std::nullopt;
 }

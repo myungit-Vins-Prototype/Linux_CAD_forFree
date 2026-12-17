@@ -1,5 +1,8 @@
 #include "forgeCad2026_gui.h"
 #include "cad_assembly_workspace.h"
+#ifdef FORGECAD_PACKAGE_CHECK
+#include "tests/package_checks.h"
+#endif
 #include "cad_document_tabs.h"
 #include "cad_performance_benchmark.h"
 #include "forgeCad2026_application_theme.h"
@@ -13,6 +16,13 @@
 #include <QSurfaceFormat>
 #ifdef Q_OS_MACOS
 #include "cad_macos_menu.h"
+#endif
+
+#ifdef Q_OS_WIN
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 // Tutta la scena usa shader, VAO e VBO OpenGL 3.3; il profilo Core impedisce
@@ -32,6 +42,10 @@ int main(int argc, char **argv) {
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
     QApplication application(argc, argv);
     const QStringList arguments = application.arguments();
+#ifdef FORGECAD_PACKAGE_CHECK
+    if (arguments.value(1) == "--check-oidn") return checkOidnFilter();
+    if (arguments.value(1) == "--check-panel-contrast") return checkPanelContrast(application);
+#endif
     if (arguments.value(1) == "--inspect-linked-part") return ForgeCad::inspectLinkedPart(arguments.value(2));
 #ifdef FORGECAD_HAS_BGFX
     if (const auto probeResult = ForgeCad::Gui::configureBgfxStartup(arguments)) return *probeResult;

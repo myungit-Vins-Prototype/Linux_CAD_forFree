@@ -421,7 +421,7 @@ void CadViewport::initializeRenderSurface() {
     };
     if (request == "bgfx" || request == "bgfx-vulkan" || request == "bgfx-metal" || request == "bgfx-d3d11") {
         auto *surface = ForgeCad::Gui::BgfxViewport::create(request, prepare, build, report,
-            [this] { emit frameSwapped(); }, renderMetrics_, this, ForgeCad::Gui::automaticVulkanUsesNvidia());
+            [this] { emit frameSwapped(); }, renderMetrics_, this, ForgeCad::Gui::preferNvidiaRenderer());
         if (surface) {
             bgfxSurface_ = surface;
             surface->setGeometry(rect());

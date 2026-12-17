@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
-      BASE: ForgeCAD-0.1-alpha
+      BASE: ForgeCAD-0.1.1-alpha
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -60,16 +60,40 @@ jobs:
           if [[ "$os" != windows ]]; then chmod +x bgfx.cmake/bin/shaderc; fi
           echo "bgfx, bx, bimg" > bgfx-LICENSE.txt
           cat bgfx.cmake/share/licences/bgfx/LICENSE >> bgfx-LICENSE.txt
+      - name: Install OIDN and CUDA SDKs
+        shell: bash
+        run: '"$PYTHON" .github/package_sdks.py'
+      - if: runner.os == 'Windows'
+        name: Prepare x64 host compiler for nvcc and ClangCL
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          foreach ($var in 'INCLUDE','LIB','LIBPATH','WindowsSdkDir','VCToolsInstallDir','WindowsSDKVersion') {
+            "$var=$([Environment]::GetEnvironmentVariable($var))" >> $env:GITHUB_ENV
+          }
+          $env:PATH.Split(';') | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_ } >> $env:GITHUB_PATH
       - name: Configure and build
         shell: bash
         run: |
-          args=(-G Ninja)
+          args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DFORGECAD_PACKAGE_CHECK=ON
+            -Dbgfx_DIR=bgfx.cmake/lib/cmake/bgfx -DFORGECAD_ENABLE_BGFX=ON
+            -DOpenImageDenoise_DIR=oidn/lib/cmake/OpenImageDenoise-2.5.1 -DFORGECAD_BUILD_OCCT_TESTS=OFF)
           if [[ "$RUNNER_OS" == Windows ]]; then
-            args=(-G "Visual Studio 17 2022" -A x64 -T ClangCL "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake")
+            args+=(-DCMAKE_CXX_COMPILER=clang-cl "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+              "-DCMAKE_CUDA_ARCHITECTURES=52;60;70;75;80;86;89;90;100;120" "-DCMAKE_CUDA_COMPILER=$(cygpath -m "$PWD")/cuda/bin/nvcc.exe")
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            args+=("-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90;100;120" "-DCMAKE_CUDA_COMPILER=$PWD/cuda/bin/nvcc"
+              '-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib/forgecad/lib')
+          else
+            args+=(-DFORGECAD_ENABLE_CUDA=OFF)
           fi
-          cmake -S . -B build "${args[@]}" -DCMAKE_BUILD_TYPE=Release -Dbgfx_DIR=bgfx.cmake/lib/cmake/bgfx -DFORGECAD_ENABLE_BGFX=ON -DFORGECAD_ENABLE_CUDA=OFF -DFORGECAD_BUILD_OCCT_TESTS=OFF
-          cmake --build build --config Release --target forgecad --parallel 3
+          cmake -S . -B build "${args[@]}"
+          cmake --build build --target forgecad --parallel 3
           mkdir dist
+          mkdir oidn-licenses
+          cp oidn/doc/*.txt oidn-licenses/
       - if: runner.os == 'Linux'
         run: |
           cmake --install build --prefix /usr --strip --component Unspecified --config Release
@@ -80,17 +104,22 @@ jobs:
           mkdir -p pkg/DEBIAN pkg/usr/share/doc/forgecad
           cp bgfx-LICENSE.txt pkg/usr/share/doc/forgecad/
           cp LICENSE pkg/usr/share/doc/forgecad/copyright
+          cp -r oidn-licenses pkg/usr/share/doc/forgecad/
+          libs=pkg/usr/lib/forgecad/lib
+          mkdir -p "$libs"
+          cp -a oidn/lib/libOpenImageDenoise{,_core,_device_cpu}.so.* oidn/lib/libtbb.so.* "$libs/"
           mkdir debian
           touch debian/control
-          deps=$(dpkg-shlibdeps -O pkg/usr/bin/forgecad)
+          deps=$(dpkg-shlibdeps -O -l"$libs" -S"$PWD/pkg" pkg/usr/bin/forgecad)
           cat > pkg/DEBIAN/control <<CONTROL
           Package: forgecad
-          Version: 0.1~alpha
+          Version: 0.1.1~alpha
           Architecture: amd64
           Maintainer: ForgeCAD <myungit-Vins-Prototype@users.noreply.github.com>
           Depends: ${deps#shlibs:Depends=}, qt6-qpa-plugins
           Description: Parametric 3D CAD and technical drawings
           CONTROL
+          mv oidn oidn-disabled
           dpkg-deb --root-owner-group --build pkg "dist/$BASE-ubuntu26.04-amd64.deb"
       - if: runner.os == 'macOS'
         run: |
@@ -101,9 +130,16 @@ jobs:
           cp packaging/macos/Info.plist "$app/Contents/"
           plutil -insert CFBundleIdentifier -string org.forgecad.ForgeCAD "$app/Contents/Info.plist"
           plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
-          plutil -insert CFBundleVersion -string 0.1 "$app/Contents/Info.plist"
+          plutil -insert CFBundleVersion -string 0.1.1 "$app/Contents/Info.plist"
           cp build/forgecad "$app/Contents/MacOS/"
+          cp -R oidn-licenses "$app/Contents/Resources/"
           macdeployqt "$app" -always-overwrite
+          cp -a oidn/lib/*.dylib "$app/Contents/Frameworks/"
+          exe="$app/Contents/MacOS/forgecad"
+          if ! otool -l "$exe" | grep -F 'path @executable_path/../Frameworks ' >/dev/null; then
+            install_name_tool -add_rpath @executable_path/../Frameworks "$exe"
+          fi
+          mv oidn oidn-disabled
           otool -L "$app/Contents/MacOS/forgecad"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
@@ -112,7 +148,10 @@ jobs:
         shell: pwsh
         run: |
           mkdir ForgeCAD
-          Copy-Item build/Release/forgecad.exe, LICENSE, bgfx-LICENSE.txt ForgeCAD
+          Copy-Item build/forgecad.exe, LICENSE, bgfx-LICENSE.txt ForgeCAD
+          Copy-Item oidn-licenses ForgeCAD -Recurse
+          Copy-Item oidn/bin/OpenImageDenoise.dll, oidn/bin/OpenImageDenoise_core.dll, oidn/bin/OpenImageDenoise_device_cpu.dll, oidn/bin/tbb*.dll ForgeCAD
+          Move-Item oidn oidn-disabled
           $deps = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
           foreach ($lib in 'zlib', 'zstd') {
             Copy-Item "$deps/share/$lib/copyright" "ForgeCAD/$lib-LICENSE.txt"
@@ -123,7 +162,7 @@ jobs:
           windeployqt --release --no-translations --no-compiler-runtime ForgeCAD/forgecad.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive ForgeCAD "dist/$env:BASE-Windows-x64.zip"
-      - name: Check packaged Qt startup and rejection of missing part
+      - name: Check panel contrast, OIDN CPU and packaged Qt startup
         shell: bash
         run: |
           case "$RUNNER_OS" in
@@ -133,6 +172,8 @@ jobs:
           esac
           "$PYTHON" - "$exe" <<'PY'
           import subprocess, sys
+          for flag in ['--check-panel-contrast', '--check-oidn']:
+              subprocess.run([sys.argv[1], flag], timeout=120, check=True)
           result = subprocess.run([sys.argv[1], '--inspect-linked-part', 'missing.prt'], timeout=30)
           assert result.returncode == 1, result.returncode
           PY

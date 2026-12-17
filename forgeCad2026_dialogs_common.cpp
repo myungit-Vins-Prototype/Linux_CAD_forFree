@@ -928,7 +928,7 @@ void FunctionDialogPanel::applyTransparentStyle() {
     // richiedono Base opaco, altrimenti l'indicatore nativo diventa nero.
     const auto color = [this](QPalette::ColorRole role) { return palette().color(QPalette::Active, role).name(QColor::HexRgb); };
     const bool light = palette().color(QPalette::WindowText).lightness() < 128;
-    const QString sheet = QStringLiteral(R"(
+    QString sheet = QStringLiteral(R"(
         QDialog#functionDialogPanel, QScrollArea#functionDialogScroll,
         QScrollArea#functionDialogScroll > QWidget > QWidget, QWidget#functionDialogContents,
         QWidget#loftContents, QWidget#loftFooter { background: transparent; }
@@ -973,6 +973,33 @@ void FunctionDialogPanel::applyTransparentStyle() {
            color(QPalette::HighlightedText), color(QPalette::AlternateBase), color(QPalette::Midlight))
            .arg(color(QPalette::Link), palette().color(QPalette::Disabled, QPalette::Text).name(QColor::HexRgb))
            .arg(light ? "#205781" : "#9fc6e8", light ? "#216330" : "#8ee8a2", light ? "#a32620" : "#ff8a80");
+    // Su un pannello traslucido Windows può disegnare in nero il fondo
+    // trasparente dei pulsanti. Il tema dei controlli segue Base, non il
+    // colore del testo sovrapposto alla scena, che varia con lo sfondo.
+    if (palette().color(QPalette::Base).lightness() >= 128) {
+        sheet += QStringLiteral(R"(
+            QPushButton, QToolButton {
+                background-color: #edf3f9; color: #203246;
+                border: 1px solid #8499ad; border-radius: 3px;
+            }
+            QPushButton { padding: 1px 5px; }
+            QPushButton:focus, QPushButton:default, QToolButton:focus { border-color: #237ea4; }
+            QPushButton:enabled:hover, QToolButton:enabled:hover {
+                background-color: #dbe6f1; color: #203246; border-color: #237ea4;
+            }
+            QPushButton:enabled:pressed, QPushButton:checked, QToolButton:enabled:pressed, QToolButton:checked {
+                background-color: #c6e4f5; color: #16334b; border-color: #237ea4;
+            }
+            QPushButton:disabled, QToolButton:disabled { background-color: #e1e8ef; color: #536577; }
+            QAbstractSpinBox, QLineEdit, QComboBox {
+                background-color: #f4f8fc; color: #203246;
+                selection-background-color: #c6e4f5; selection-color: #16334b;
+            }
+            QAbstractSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled {
+                background-color: #e1e8ef; color: #536577;
+            }
+        )");
+    }
     if (styleSheet() != sheet) setStyleSheet(sheet);
 }
 

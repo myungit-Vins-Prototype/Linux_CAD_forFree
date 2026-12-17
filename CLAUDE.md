@@ -37,7 +37,7 @@ Qt6 2D/3D bgfx Metal/Vulkan NVIDIA, GL3.3. MacOsCad/overlay/Simmetria, 2550 mesh
 
 ## Build, prove e documentazione
 
-17/12 Revisioni su main, v0.1-alpha f013548 Latest (ex pre-release), titolo e 5 allegati invariati (4 pacchetti + SHA256), link About. packages.yml Ubuntu26 Vulkan (libwayland-dev), Mac26 arm64 Metal, Win x64 D3D11 (libz, <array> fk_draft_sections) + GL. Avvio Qt OK. CachyOS Qt6.12 separato (ABI), sonda VK Wayland RTX3000 OK. README IT/EN Windows, render.png utente, caustiche, ray/path CPU+GPU, OIDN opzionale escluso. CI 50045391478 Linux/Mac OK incl. local_tools (cad_drawing_sheet rifiuta schema centri >14). Mappa 940 OK.
+17/12 v0.1-alpha f013548 Latest, 4 pacchetti+SHA, CI 50045391478 OK local_tools (schema centri >14), mappa940. 0.1.1 richiesta Win pannelli chiari: pulsanti opachi, test raster chiaro/scuro/chiaro Linux OK. packages.yml, package_sdks.py OIDN CPU/Metal, CUDA Win12.9 sm52/Linux13.5, startup D3D11 NVIDIA/auto/GL. Da verificare.
 
 CMake ≥3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
 
