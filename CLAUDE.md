@@ -37,7 +37,7 @@ Qt6 2D/3D bgfx Metal/Vulkan NVIDIA, GL3.3. MacOsCad/overlay/Simmetria, 2550 mesh
 
 ## Build, prove e documentazione
 
-17/12 Commit revisioni locali, diff OK. Alpha 0.1 packages.yml Linux Vulkan, Mac Metal, Windows D3D11 + GL. CI Mac local_tools KO riprodotto Linux, cad_drawing_sheet rifiuta schema centri >14, local_tools e centers OK Linux Rel. README IT/EN Windows. ClangCL richiede <array> in fk_draft_sections. Mappa 940 OK. Pacchetti: libwayland-dev e prove Qt Cocoa/Windows.
+17/12 Commit revisioni locali, diff OK. Alpha 0.1 packages.yml Linux Vulkan, Mac Metal, Windows D3D11 + GL. CI Mac local_tools KO riprodotto Linux, cad_drawing_sheet rifiuta schema centri >14, local_tools e centers OK Linux Rel. README IT/EN Windows, render.png utente, caustiche, ray/path CPU+GPU e OIDN opzionale. ClangCL richiede <array> in fk_draft_sections. Mappa 940 OK. Pacchetti: libwayland-dev, Ubuntu26 e Cocoa26 avvio OK. CachyOS Qt6.12 separato (ABI), sonda VK Wayland RTX3000 OK. Win libz.
 
 CMake ≥3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
 

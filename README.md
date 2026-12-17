@@ -71,6 +71,22 @@ Screenshots from the application. Click the images to view them at full resoluti
 
 2D drawing with projected views, a section, a dimensioned detail and an isometric view.
 
+### Ray tracing and path tracing
+
+[![Transparent green hollow part with reflections along its curved walls and a shadow on the floor](docs/images/forgecad-render.png)](docs/images/forgecad-render.png)
+
+In this 2144 × 1080 render, notice the rim visible through the green wall and the reflections along the tube. For a similar effect, assign a transparent material, set its refractive index and position the scene lights. Open **Rendering → Render finale** with Metal, Vulkan or Direct3D 11 active.
+
+| Option | When to use it |
+| --- | --- |
+| **Ray tracing** | Inspect reflections, refraction through the walls and shadows cast by scene lights. |
+| **Path tracing** | Include indirect light bouncing between the part and the floor. Increase samples per pixel to reduce grain. |
+| **CPU + GPU (automatico)** | Under **Dispositivi di calcolo**, choose this mode with either method. ForgeCAD times both devices on the same region and assigns separate image tiles according to their speed. |
+
+Under **Riduzione grana**, version 0.1 alpha includes the **bgfx (GPU)** filter. To use **Intel Open Image Denoise (OIDN)**, [build with the OIDN SDK](#installing-open-image-denoise) and select **Open Image Denoise (CPU)** or **Open Image Denoise (Metal)** on supported Macs. The filter uses the complete HDR image, surface albedo and normals. For example, render on both CPU and GPU, then denoise on the CPU.
+
+[Render settings and PNG export](#final-render)
+
 ## Features
 
 ### 2D sketches and 3D curves
@@ -336,6 +352,12 @@ On Windows, `FORGECAD_RENDERER=bgfx-d3d11` selects Direct3D 11. Windows defaults
 
 ### Final render
 
+| Previous calculation | Caustics in 0.1 alpha |
+| --- | --- |
+| ![Previous calculation](docs/images/forgecad-caustiche-prima.png) | ![Caustics in 0.1 alpha](docs/images/forgecad-caustiche-dopo.png) |
+
+Two glass spheres focus light onto the floor. The updated caustics calculation reduces speckling while preserving the highlights. Both images use ray tracing, IOR 1.5, Abbe 50, 100% caustics, 32 samples per pixel and six bounces, with denoising off.
+
 With a bgfx viewport active, open **Rendering → Render finale (ray tracing e path tracing)…**
 to render the current camera and visible bodies or surfaces. Choose the
 resolution (up to 4096 pixels per side and 8.4 megapixels total, subject to the
@@ -507,7 +529,7 @@ For OpenGL, run `Remove-Item Env:FORGECAD_RENDERER` before restarting. The chang
 ```sh
 sudo apt update
 sudo apt install build-essential cmake git qt6-base-dev libqt6opengl6-dev zlib1g-dev libzstd-dev \
-  libgl1-mesa-dev
+  libgl1-mesa-dev libwayland-dev libegl-dev libvulkan-dev
 # Optional, only for the OCCT comparison tests (forgekernel_tests):
 sudo apt install libocct-foundation-dev libocct-modeling-data-dev \
   libocct-modeling-algorithms-dev libocct-data-exchange-dev \

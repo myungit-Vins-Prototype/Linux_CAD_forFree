@@ -71,6 +71,22 @@ Schermate reali dell’applicazione. Fare clic sulle immagini per aprirle a pien
 
 Tavola 2D con viste proiettate, sezione, dettaglio quotato e vista isometrica.
 
+### Rendering con ray tracing e path tracing
+
+[![Corpo cavo trasparente verde con riflessi sulle pareti curve e ombra sul piano](docs/images/forgecad-render.png)](docs/images/forgecad-render.png)
+
+Nel render da 2144 × 1080 pixel, osserva come il bordo dell’apertura si vede attraverso la parete verde e come le luci si riflettono lungo il tubo. Per ottenere un effetto simile, assegna un materiale trasparente al corpo, imposta l’indice di rifrazione e orienta le luci di scena. Apri **Rendering → Render finale** con Metal, Vulkan o Direct3D 11 attivo.
+
+| Scelta | Quando usarla |
+| --- | --- |
+| **Ray tracing** | Per controllare riflessi, rifrazione attraverso le pareti e ombre delle lampade. |
+| **Path tracing** | Per vedere anche la luce indiretta che rimbalza tra oggetto e pavimento. Aumenta i campioni per pixel per ridurre la grana. |
+| **CPU + GPU (automatico)** | In **Dispositivi di calcolo**, seleziona questa modalità per entrambi i metodi. ForgeCAD misura la velocità dei dispositivi sulla stessa zona e distribuisce fra loro tasselli distinti dell’immagine. |
+
+In **Riduzione grana**, il filtro **bgfx (GPU)** è già incluso nella 0.1 alpha. Per usare **Intel Open Image Denoise (OIDN)**, [compila con l’SDK OIDN](#installare-open-image-denoise) e scegli **Open Image Denoise (CPU)** oppure **Open Image Denoise (Metal)** sui Mac compatibili. Il filtro lavora sull’immagine HDR completa, usando anche il colore di base e le normali delle superfici. Puoi quindi calcolare il render con CPU e GPU insieme e applicare OIDN sulla CPU.
+
+[Impostazioni del render e salvataggio PNG](#render-finale)
+
 ## Funzionalità
 
 ### Schizzi 2D e curve 3D
@@ -347,6 +363,12 @@ per usare Direct3D 11. L’avvio predefinito su Windows usa OpenGL.
 
 ### Render finale
 
+| Calcolo precedente | Caustiche nella 0.1 alpha |
+| --- | --- |
+| ![Calcolo precedente](docs/images/forgecad-caustiche-prima.png) | ![Caustiche nella 0.1 alpha](docs/images/forgecad-caustiche-dopo.png) |
+
+Le due sfere concentrano la luce sul piano. Il confronto mostra come il nuovo calcolo delle caustiche attenua la puntinatura mantenendo i punti più luminosi. Ray tracing, IOR 1,5, Abbe 50, caustiche al 100%, 32 campioni per pixel e sei rimbalzi, senza filtro.
+
 Con un viewport bgfx attivo, apri **Rendering → Render finale (ray tracing e path tracing)…**
 per usare l’inquadratura corrente e i corpi o le superfici visibili. Imposta
 risoluzione (fino a 4096 pixel per lato e 8,4 megapixel complessivi, entro il
@@ -524,7 +546,7 @@ Per usare OpenGL esegui `Remove-Item Env:FORGECAD_RENDERER` prima di riavviare l
 ```sh
 sudo apt update
 sudo apt install build-essential cmake git qt6-base-dev libqt6opengl6-dev zlib1g-dev libzstd-dev \
-  libgl1-mesa-dev
+  libgl1-mesa-dev libwayland-dev libegl-dev libvulkan-dev
 # Facoltativo, solo per i test di confronto con OCCT (forgekernel_tests):
 sudo apt install libocct-foundation-dev libocct-modeling-data-dev \
   libocct-modeling-algorithms-dev libocct-data-exchange-dev \
