@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**15/12/2026**.
+**17/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -36,6 +36,8 @@ Qt6 2D/3D bgfx Metal/Vulkan NVIDIA, GL3.3. MacOsCad/overlay/Simmetria, 2550 mesh
 | Scambio e analisi | `kernel/fk_step*`, `fk_iges*`, `fk_exchange*`, `fk_mass*`: STEP/IGES propri, esportazione STL/OBJ, misure/massa, zebra e curvatura. Parsing numerico senza dipendenza dal locale, limiti su cicli/profondità/dimensioni in ingresso. STEP multibody: colori corpo persistenti. Release 8/8, 200 tinte, prova 3D e mappa OK. |
 
 ## Build, prove e documentazione
+
+17/12 Commit revisioni locali, diff OK. Alpha 0.1 OpenGL, workflow packages.yml Linux/Mac/Win da verificare. CI precedente Mac local_tools KO.
 
 CMake ≥3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
 
@@ -73,8 +75,7 @@ ctest --test-dir forgecad-release --output-on-failure
   Orfane/semplificazioni proposte. GL/pan Wayland/XCB; macOS/altri Qt/OCCT e CI storiche non ricertificati.
 - Accelerazione: 10× globale non dimostrato. Lock cooperativi, senza autenticazione di rete. ZIP x64/runner, Wine/DXVK PASS.
   VM RTX3000 D3D11/Venus 1352×926/4×: 68,5–71,3/61,7 fps. 2550 1319×933/8×: VM 33,03/56,78, Linux Vulkan 60/62,49.
-  5/12 7750 P630 eDP, RTX3000 IOMMU2/FLR, ISO26H2 SHA256 OK. Win11 Pro, backup XML/UEFI/TPM.
-  VFIO/KWin RTX. SPICE. vgpu3d 1.0.26313.18562 OK, TrustedPublisher creato. qcow2 /var/lib/forgecad-win11. 13/12 qemu:///session, backup ~/.local/share/forgecad-vm/backups/qga-20261213.qg1MJR, QGA persist./ping+SPICE OK. VirtIO 0.1.302. VioGpuDod/WARP→vgpu3d ripristinato da utente, DXGI desktop FL11 vgpu_d3d11+DXVK OK. X3511 bgfx_material.frag.sc LOD0, SM5 14/14 D3DCompiler47, Fix HLSL CONST materiali/PT/RT/filtro. ZIP x64 13/12 VM Download, 2 schede/render/OIDN/64 prove OK. Linux Rel 4CT/mappa/VK Xvfb OK. Wayland bloccato e virtuale timeout frameSwapped.
+  VM vgpu3d/QGA OK, backup locali conservati.
 
 - Snap Intersezione: app/11CT/Wayland/Undo/codec/mappa586-8138 OK, fixture legacy.
   [Dettagli](docs/snap-intersezione-2026-11-04.md). Divisione facce coincidenti rinviata.
