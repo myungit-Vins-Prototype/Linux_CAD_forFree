@@ -4,6 +4,10 @@
 
 namespace ForgeCad::Kernel {
 class BodyHistory;
+// Selezione automatica del comando Tutti i fianchi. Nei prismi curvi
+// e nelle rivoluzioni riconosciute esclude le basi anche con tiro obliquo.
+std::vector<FaceId> draftSideFaces(const Body &body,const Vec3 &pullDirection);
+
 // Sformo a piano neutro: angolo in radianti rispetto alla direzione di
 // estrazione (normale al piano). Positivo: restringe nella direzione data.
 // Facce piane su solidi anche concavi con supporti curvi; cilindri/coni
@@ -15,7 +19,7 @@ class BodyHistory;
 // anche quando le tracce entrano o escono da un rifilo laterale.
 // Ricostruisce contatti tra fianchi spline e fori, reti di tracce
 // rettilinee, paraboloidi con sezione circolare e fasce di rivoluzione
-// anche parziali con uno o piu' paralleli neutri. Le componenti
+// anche parziali con piu' tracce neutre assiali o oblique. Le componenti
 // solide separate occupano regioni distinte nel corpo risultante.
 // In assenza di cambiamenti conserva gli ID su poliedri e lamine piane;
 // sui solidi misti la genealogia registra gli ID ricostruiti.

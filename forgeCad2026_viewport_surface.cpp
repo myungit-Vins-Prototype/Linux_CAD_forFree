@@ -250,10 +250,45 @@ private:
 
 #ifdef FORGECAD_HAS_BGFX
 namespace {
+// Il gradiente è fisso nello spazio dello schermo. Mantieni una sola
+// immagine per vista finché dura la navigazione piana.
+struct SketchBackground {
+    QImage image;
+    QLinearGradient fill;
+
+    void paint(QPainter &painter, QSize size, const BackgroundSettings &background) {
+        const QRect bounds(QPoint(), size);
+        const QPointF center = QRectF(bounds).center();
+        const double angle = qDegreesToRadians(double(background.angle));
+        const QPointF direction(std::cos(angle), -std::sin(angle));
+        const auto offset = direction * (std::abs(direction.x()) * center.x() + std::abs(direction.y()) * center.y());
+        QLinearGradient gradient(center - offset, center + offset);
+        const auto start = background.startColor;
+        const auto end = background.gradient ? background.endColor : start;
+        gradient.setColorAt(0, start);
+        gradient.setColorAt(1, end);
+        gradient.setColorAt(background.position, QColor::fromRgbF((start.redF()+end.redF())*.5,
+                            (start.greenF()+end.greenF())*.5, (start.blueF()+end.blueF())*.5));
+        const auto dpr = painter.device()->devicePixelRatioF();
+        const QSize pixels = size * dpr;
+        if (image.size() != pixels || image.devicePixelRatio() != dpr || fill != gradient) {
+            image = QImage(pixels, QImage::Format_RGB32);
+            if (image.isNull()) {
+                painter.fillRect(bounds, gradient);
+                return;
+            }
+            image.setDevicePixelRatio(dpr);
+            fill = gradient;
+            QPainter raster(&image);
+            raster.fillRect(bounds, fill);
+        }
+        painter.drawImage(QPoint(), image);
+    }
+};
+
 // Il pan di uno schizzo senza solidi non richiede profondità. Riusa i
 // vertici già preparati per bgfx, compresi tratteggi e punti di costruzione.
-bool paintPlanarPan(QPainter &painter, const ForgeCad::Gui::ViewportFrame &frame,
-                    QSize size, const BackgroundSettings &background) {
+bool paintPlanarPan(QPainter &painter, const ForgeCad::Gui::ViewportFrame &frame, QSize size) {
     using Pass = ForgeCad::Gui::ViewportFrame::Pass;
     if (frame.renderCadScene || !frame.viewProjection.isAffine()) return false;
     for (size_t i = 0; i < frame.batches.size(); ++i) {
@@ -265,25 +300,14 @@ bool paintPlanarPan(QPainter &painter, const ForgeCad::Gui::ViewportFrame &frame
         default: return false;
         }
     }
-    const QRect bounds(QPoint(), size);
-    const QPointF center = QRectF(bounds).center();
-    const double angle = qDegreesToRadians(double(background.angle));
-    const QPointF direction(std::cos(angle), -std::sin(angle));
-    const auto offset = direction * (std::abs(direction.x()) * center.x() + std::abs(direction.y()) * center.y());
-    QLinearGradient gradient(center - offset, center + offset);
-    const auto start = background.startColor;
-    const auto end = background.gradient ? background.endColor : start;
-    gradient.setColorAt(0, start);
-    gradient.setColorAt(1, end);
-    gradient.setColorAt(background.position, QColor::fromRgbF((start.redF()+end.redF())*.5,
-                        (start.greenF()+end.greenF())*.5, (start.blueF()+end.blueF())*.5));
+    const QPointF center(size.width() * .5, size.height() * .5);
     painter.save();
-    painter.fillRect(bounds, gradient);
     painter.setRenderHint(QPainter::Antialiasing);
     const auto project = [&](const QVector3D &point) {
         const auto ndc = frame.viewProjection.map(point);
         return QPointF((1. + ndc.x()) * center.x(), (1. - ndc.y()) * center.y());
     };
+    QVector<QLineF> lines;
     for (const Pass pass : {Pass::GuideFaces, Pass::Guides, Pass::Overlay, Pass::PickHighlight, Pass::SketchStrokes}) {
         const auto &vertices = frame.batches[size_t(pass)];
         const bool faces = pass == Pass::GuideFaces || pass == Pass::PickHighlight;
@@ -299,7 +323,14 @@ bool paintPlanarPan(QPainter &painter, const ForgeCad::Gui::ViewportFrame &frame
             } else {
                 painter.setPen(QPen(color, pass == Pass::SketchStrokes ? frame.faceEdgeWidth + 1. : 1.,
                                     Qt::SolidLine, Qt::FlatCap));
-                painter.drawLine(a, b);
+                lines.append(QLineF(a, b));
+                // Mantieni l'ordine dei tratti anche se colori diversi si sovrappongono.
+                while (i + 3 < vertices.size() && vertices[i+2].color == c) {
+                    i += 2;
+                    lines.append(QLineF(project(vertices[i].position), project(vertices[i+1].position)));
+                }
+                painter.drawLines(lines);
+                lines.clear();
             }
         }
     }
@@ -341,17 +372,20 @@ void CadViewport::initializeRenderSurface() {
         if (rendererCallback_) rendererCallback_(description);
     };
     const auto createAnnotations = [this] {
-        annotationSurface_ = new ViewportAnnotations(this, [this](QPainter &painter) {
+        annotationSurface_ = new ViewportAnnotations(this, [this, background = SketchBackground{}](QPainter &painter) mutable {
             if (!painted_ || responsiveWork_) return;
             const bool rendering = renderMaterialsActive();
             if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) {
                 surface->glass().clipAnnotations(painter, rect());
-                if (const auto &sketch = surface->presentedSketch()) {
-                    if (sketch->logicalSize.isEmpty()) return;
-                    const auto &picture = sketch->drawing;
+                const auto &annotations = surface->presentedAnnotations();
+                if (annotations && annotations->direct) background.paint(painter, size(), background_);
+                else background.image = {};
+                if (annotations) {
+                    if (annotations->logicalSize.isEmpty()) return;
+                    const auto &picture = annotations->drawing;
                     // Come drawImage(rect(), displayed_) durante un resize.
-                    painter.scale(double(width()) / sketch->logicalSize.width(),
-                                  double(height()) / sketch->logicalSize.height());
+                    painter.scale(double(width()) / annotations->logicalSize.width(),
+                                  double(height()) / annotations->logicalSize.height());
                     // QPicture compensa automaticamente i DPI della destinazione.
                     // Qui le coordinate sono già in pixel logici del widget.
                     painter.scale(double(picture.logicalDpiX()) / painter.device()->logicalDpiX(),
@@ -359,9 +393,9 @@ void CadViewport::initializeRenderSurface() {
                     painter.drawPicture(0, 0, picture);
                     return;
                 }
-                // In ingresso attendi la prima scena dello schizzo. EGL invece
-                // compone direttamente nel paint di Qt.
-                if (sketchMode_ && !qobject_cast<QOpenGLWidget *>(bgfxSurface_)) return;
+                // Su QWidget la scena CAD e le sue annotazioni hanno la
+                // stessa lettura pendente. EGL compone nel paint di Qt.
+                if (!rendering && !qobject_cast<QOpenGLWidget *>(bgfxSurface_)) return;
                 const auto &preview = surface->pathPreviewState();
                 if (rendering && preview.bounces && (preview.samples || preview.refreshMs >= 0 || !preview.error.isEmpty())) {
                     const QString method = preview.mode == ForgeCad::Gui::TraceMode::Ray
@@ -393,13 +427,16 @@ void CadViewport::initializeRenderSurface() {
             surface->setGeometry(rect());
             createAnnotations();
             if (auto *bgfx = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(surface)) {
-                bgfx->recordSketch = [this](const ForgeCad::Gui::ViewportFrame &scene, QPicture &picture, bool interactive) {
-                    if (!sketchMode_) return false;
+                bgfx->recordAnnotations = [this](const ForgeCad::Gui::ViewportFrame &scene, QPicture &picture, bool interactive) {
+                    // Il contatore progressivo del render resta sul percorso live.
+                    if (scene.renderCadScene) return false;
+                    if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
                     QPainter painter(&picture);
                     painter.setFont(font());
-                    const bool direct = interactive && panning_ && sketchCameraLocked_ && !sketchViewUnlocked_
+                    const bool direct = sketchMode_ && interactive && (panning_ || wheelZoom_.timer()->isActive())
+                        && sketchCameraLocked_ && !sketchViewUnlocked_
                         && extrusions_.isEmpty() && !section_.enabled && preview_.key.isEmpty()
-                        && paintPlanarPan(painter, scene, size(), background_);
+                        && paintPlanarPan(painter, scene, size());
                     drawViewportAnnotations(painter);
                     return direct;
                 };
@@ -448,7 +485,10 @@ void CadViewport::update() {
 #ifdef FORGECAD_HAS_BGFX
     if (auto *surface = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(bgfxSurface_)) surface->requestFrame();
 #endif
-    if (annotationSurface_) annotationSurface_->update();
+    // Su QWidget il paint del fotogramma pubblicato ridisegna già il
+    // fratello trasparente. Evita di ripetere il fotogramma precedente.
+    if (annotationSurface_ && (renderMaterialsActive() || qobject_cast<QOpenGLWidget *>(bgfxSurface_)))
+        annotationSurface_->update();
 }
 
 void CadViewport::setGlassPanel(quintptr id, const QRect &rect, int blur, int radius, bool visible) {

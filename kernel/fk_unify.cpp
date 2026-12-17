@@ -1,3 +1,4 @@
+#include <set>
 #include "fk_unify.h"
 #include "fk_history.h"
 
@@ -61,7 +62,7 @@ double positiveModulo(double x, double period) {
 // Edge che unisce e1 (con il vertice v in comune) ed e2 sulla stessa curva:
 // curva, tratto e vertici, con il parametro crescente da start a end.
 // `samePointer`: stessa curva di prima (le SP-curve restano valide).
-bool mergeEdges(const Lists &lists, int e1, int e2, int v, double tolerance, Body::BuildEdge &merged, bool &samePointer, bool joinSplines, double &introducedError) {
+bool mergeEdges(const Lists &lists, int e1, int e2, int v, double tolerance, Body::BuildEdge &merged, bool &samePointer, std::optional<detail::JoinContinuity> joinSplines, double &introducedError) {
     const Body::BuildEdge &a = lists.edges[e1], &b = lists.edges[e2];
     const bool forward1 = a.end == v, forward2 = b.start == v;  // e1 va verso v, e2 parte da v
     const int far1 = forward1 ? a.start : a.end, far2 = forward2 ? b.end : b.start;
@@ -129,7 +130,7 @@ bool mergeEdges(const Lists &lists, int e1, int e2, int v, double tolerance, Bod
     if (joinSplines) {
         const double budget = scaledAccuracy(1e-9); // budget di fit dei trim, fissato prima della concatenazione
         if (std::max(lists.joinError[e1], lists.joinError[e2])+budget > linearResolution()) return false;
-        if (auto curve = detail::joinTangentSplineCurves(a.curve, a.range, forward1, b.curve, b.range, forward2, budget)) {
+        if (auto curve = detail::joinTangentSplineCurves(a.curve, a.range, forward1, b.curve, b.range, forward2, budget, *joinSplines)) {
             merged.curve = std::move(curve);
             merged.range = merged.curve->domain();
             merged.start = far1;
@@ -143,7 +144,7 @@ bool mergeEdges(const Lists &lists, int e1, int e2, int v, double tolerance, Bod
 }
 
 // Unisce gli edge nei vertici che separano solo due edge sulla stessa curva.
-void mergeCollinearEdges(Lists &lists, double tolerance, bool joinSplines) {
+void mergeCollinearEdges(Lists &lists, double tolerance, std::optional<detail::JoinContinuity> joinSplines, const std::set<int> &seam) {
     std::vector<std::vector<SurfacePole>> poles;
     for (const Body::BuildFace &face : lists.faces) poles.push_back(surfacePoles(*face.surface));
     for (bool changed = true; changed;) {
@@ -156,6 +157,7 @@ void mergeCollinearEdges(Lists &lists, double tolerance, bool joinSplines) {
             else incident[lists.edges[e].start].push_back(int(e));  // edge chiuso: il vertice resta
         }
         for (const auto &[v, edges] : incident) {
+            if (joinSplines==detail::JoinContinuity::Position && !seam.count(lists.vertexSources.at(v).index)) continue;
             if (edges.size() != 2 || edges[0] == edges[1]) continue;
             const int e1 = edges[0], e2 = edges[1];
             // Un vertice in un polo di una delle facce (sfera, vertice del
@@ -221,7 +223,7 @@ void mergeCollinearEdges(Lists &lists, double tolerance, bool joinSplines) {
 
 }
 
-static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, bool joinSplines) {
+static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, std::optional<detail::JoinContinuity> joinSplines) {
     if (history) *history = BodyHistory();
     const std::vector<FaceId> faceIds = body.faces();
     std::map<int, int> position;
@@ -365,7 +367,13 @@ static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, 
     }
 
     // 3. Edge sulla stessa curva separati da un vertice che non serve piu'.
-    mergeCollinearEdges(lists, tolerance, joinSplines);
+    std::set<int> seam;
+    if (joinSplines==detail::JoinContinuity::Position)
+        for (auto e : body.edges()) if (internal[e.index]) {
+            seam.insert(body.edgeStart(e).index);
+            seam.insert(body.edgeEnd(e).index);
+        }
+    mergeCollinearEdges(lists, tolerance, joinSplines, seam);
 
     // Solo gli edge e i vertici rimasti.
     std::vector<int> newEdge(lists.edges.size(), -1), newVertex(lists.vertices.size(), -1);
@@ -418,10 +426,10 @@ static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, 
 }
 
 Body unifySameDomain(const Body &body, double tolerance, BodyHistory *history) {
-    return unifyBody(body, tolerance, history, false);
+    return unifyBody(body, tolerance, history, std::nullopt);
 }
 
-std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *history) {
+static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, detail::JoinContinuity mode) {
     Body charts = input;
     bool any = false;
     for (bool changed = true; changed;) {
@@ -433,7 +441,7 @@ std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *hi
             const FaceId first = charts.finFace(edge.forward), second = charts.finFace(edge.backward);
             const auto a = charts.face(first).surface, b = charts.face(second).surface;
             if (a == b || a->type() != SurfaceType::BSpline || b->type() != SurfaceType::BSpline) continue;
-            const auto joined = detail::joinTangentNurbs(static_cast<const BSplineSurface &>(*a), static_cast<const BSplineSurface &>(*b));
+            const auto joined = detail::joinTangentNurbs(static_cast<const BSplineSurface &>(*a), static_cast<const BSplineSurface &>(*b),mode);
             if (!joined || (charts.face(first).sense != joined->reverseNormalA) != (charts.face(second).sense != joined->reverseNormalB)) continue;
             const auto onBoundary = [&](FinId id, const Surface &surface, int axis, double parameter) {
                 // La cucitura effettiva deve essere proprio il bordo
@@ -467,7 +475,7 @@ std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *hi
     }
     if (!any) return {};
     BodyHistory merged;
-    Body result = unifyBody(charts, linearResolution(), history ? &merged : nullptr, true);
+    Body result = unifyBody(charts, linearResolution(), history ? &merged : nullptr, mode);
     if (history) {
         BodyHistory atlas = makeHistory({&input}, charts);
         for (FaceId f : charts.faces()) atlas.declareOrigins(EntityKind::Face, f.index,
@@ -479,4 +487,12 @@ std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *hi
     return result;
 }
 
+
+std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *history) {
+    return unifyCharts(input,history,detail::JoinContinuity::Tangent);
+}
+
+std::optional<Body> detail::draftPositionAtlas(const Body &input, BodyHistory *history) {
+    return unifyCharts(input,history,JoinContinuity::Position);
+}
 }

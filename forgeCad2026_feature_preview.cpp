@@ -88,7 +88,8 @@ bool FeaturePreviewBuilder::localFeaturePreview(const ExtrusionObject &body) {
 }
 
 bool FeaturePreviewBuilder::fullPreviewGrid(const ExtrusionObject &body) {
-    return body.forgeBody && (localMergePreview(body) || (body.operation < 0 && body.feature == BodyFeature::Loft));
+    return body.forgeBody && body.operation < 0
+        && (localMergePreview(body) || body.feature == BodyFeature::Loft || body.feature == BodyFeature::Draft);
 }
 
 std::optional<PreparedDisplay> FeaturePreviewBuilder::cachedPreparedPreview(const ExtrusionObject &feature,
@@ -386,7 +387,7 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
                     ready.constructionCurves = std::move(cached->display.constructionCurves);
                 } else {
                     if (grid && ready.constructionCurves.isEmpty())
-                        forgeSurfaceConstructionCurves(*existing.forgeBody, ready, divisions, localMergePreview(existing));
+                        forgeSurfaceConstructionCurves(*existing.forgeBody, ready, divisions, existing.feature != BodyFeature::Loft);
                     if (!bases.isEmpty() || (grid && !local))
                         rememberPreparedPreview(existing, bases, in.calculationAccuracy, ready, {}, true);
                 }
@@ -421,7 +422,7 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
         ForgeCad::tessellateGeometry(body, in.quality, display);
     }
     if (!local && fullPreviewGrid(body)) {
-        forgeSurfaceConstructionCurves(*body.forgeBody, display, divisions, localMergePreview(body));
+        forgeSurfaceConstructionCurves(*body.forgeBody, display, divisions, body.feature != BodyFeature::Loft);
         rememberPreparedPreview(body, {}, in.calculationAccuracy, display, {}, true);
     }
     return true;

@@ -1301,12 +1301,12 @@ private:
         // Una sola lettura pendente: le annotazioni seguono lo stesso slot
         // dell'immagine, anche in caso di cattura o ridimensionamento.
         if (!preview) {
-            pendingSketch_.reset();
+            pendingAnnotations_.reset();
             QPicture picture;
-            const bool direct = recordSketch && recordSketch(scene, picture, interactive);
-            if (!picture.isNull()) pendingSketch_ = SketchFrame{std::move(picture), size(), direct};
+            const bool direct = recordAnnotations && recordAnnotations(scene, picture, interactive);
+            if (!picture.isNull()) pendingAnnotations_ = AnnotationFrame{std::move(picture), size(), direct};
             if (direct) {
-                presentedSketch_ = std::exchange(pendingSketch_, std::nullopt);
+                presentedAnnotations_ = std::exchange(pendingAnnotations_, std::nullopt);
                 awaitingPaint_ = true;
                 QWidget::update();
                 frame.complete();
@@ -1395,7 +1395,7 @@ private:
 
     void publish(QImage image) {
         if (image.isNull()) return;
-        presentedSketch_ = std::exchange(pendingSketch_, std::nullopt);
+        presentedAnnotations_ = std::exchange(pendingAnnotations_, std::nullopt);
         spare_ = std::move(displayed_);
         displayed_ = std::move(image);
         awaitingPaint_ = true;
@@ -1456,7 +1456,7 @@ private:
     bgfx::TextureHandle staging_ = BGFX_INVALID_HANDLE;
     QSize outputSize_;
     QImage readImage_, displayed_, spare_;
-    std::optional<SketchFrame> pendingSketch_;
+    std::optional<AnnotationFrame> pendingAnnotations_;
     std::optional<std::uint32_t> readFrame_;
     int requestedSamples_ = 1, sceneSamples_ = 1, maxSamples_ = 8;
     bool rendering_ = false, dirty_ = true, failed_ = false, awaitingPaint_ = false;

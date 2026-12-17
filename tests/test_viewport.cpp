@@ -6794,7 +6794,8 @@ static void solidTrims() {
     static void draftFeature() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
-        for (int scenario : {0,1,2,3,4,5,6}) {
+        for (int scenario : {0,1,2,3,4,5,6,7,8,9,10}) {
+            const bool closed=scenario==7 || scenario==8 || scenario==9;
             const bool split=scenario==5, curvedBore=scenario==6;
             const bool sheet = scenario==1, chamfer = scenario==2, bridge = scenario==3 || split, bore = scenario==4;
             QMainWindow host;
@@ -6802,12 +6803,27 @@ static void solidTrims() {
             host.setCentralWidget(view);
             SketchObject sketch;
             CurveObject curve;
+            if (scenario==9 || scenario==10) {
+                sketch.customFrame=true;
+                sketch.frame.normal[1]=.1;
+                sketch.frame.normal[2]=std::sqrt(.99);
+                sketch.frame.origin[2]=-2.;
+            }
             curve.tool = sheet ? DrawingTool::Spline : DrawingTool::Nurbs;
             curve.controlPoints = {{0,0},{3,-1},{7,-1},{10,0}};
             if (bridge) curve.controlPoints = {{0,8},{-1,6},{-1,2},{0,0}};
             if (bore) {
                 curve.tool = DrawingTool::Circle;
                 curve.controlPoints = {{4,5},{6,5}};
+            } else if (closed) {
+                curve.tool=DrawingTool::Spline;
+                curve.controlPoints={{0,0},{16,0},{20,12},{2,14},{0,0}};
+                initializeTangentHandles(curve);
+                if (scenario==8) {
+                    curve.tangentLinked[1]=curve.tangentLinked[2]=false;
+                    curve.tangentHandles[1].second={18,3};
+                    curve.tangentHandles[2].second={14,17};
+                }
             } else if (sheet) initializeTangentHandles(curve);
             else curve.weights = {1.,.85,1.1,1.};
             recalculateCurve(curve);
@@ -6821,7 +6837,7 @@ static void solidTrims() {
             else if (bridge) sketch.segments = {{{0,0},{8,0}},{{8,0},{8,3}},{{8,3},{14,3}},{{14,3},{14,0}},
                 {{14,0},{22,0}},{{22,0},{22,8}},{{22,8},{14,8}},{{14,8},{14,5}},{{14,5},{8,5}},{{8,5},{8,8}},{{8,8},{0,8}}};
             else if (chamfer) sketch.segments = {{{10,0},{10,9}},{{10,9},{9,10}},{{9,10},{0,10}},{{0,10},{0,0}}};
-            else if (!sheet) sketch.segments = {{{10,0},{10,8}},{{10,8},{0,8}},{{0,8},{0,0}}};
+            else if (!sheet && !closed) sketch.segments = {{{10,0},{10,8}},{{10,8},{0,8}},{{0,8},{0,0}}};
             if (split) sketch.segments.append(SketchSegment{{0,8},{0,0}});
             if (curvedBore) {
                 CurveObject hole;
@@ -6866,7 +6882,7 @@ static void solidTrims() {
             require(clicked && accepted, "Tutti i fianchi e conferma dal pannello Sformo");
             const auto &result = view->extrusions_.last();
             require(result.forgeBody && result.forgeBody->isSheet()==sheet
-                    && result.offsetFaces.size()==(sheet ? 1 : (chamfer || bore || curvedBore) ? 5 : bridge ? 12 : 4)
+                    && result.offsetFaces.size()==((sheet || closed) ? 1 : (chamfer || bore || curvedBore) ? 5 : bridge ? 12 : 4)
                     && checkBody(*result.forgeBody,{true,true}).empty(), "Sformo conserva lamina o solido ed esclude le basi");
             QByteArray bytes;
             DocumentState restored;
@@ -6877,6 +6893,10 @@ static void solidTrims() {
             const auto &rebuilt = reopened.extrusions_.last();
             require(rebuilt.forgeBody && rebuilt.forgeBody->isSheet()==sheet && rebuilt.error.isEmpty(),
                     "rigenerazione dello sformo curvo senza cache");
+            if (closed) {
+                require(rebuilt.forgeBody->faces().size()==3 && checkBody(*rebuilt.forgeBody,{true,true}).empty()
+                        && tessellate(*rebuilt.forgeBody,{}).failedFaces==0,"spline chiusa sformata dopo riapertura");
+            }
             if (bore || curvedBore) {
                 bool cone=false, opened=false, spline=false;
                 for (auto f : rebuilt.forgeBody->faces()) {
@@ -6940,11 +6960,27 @@ static void solidTrims() {
         QElapsedTimer timeout; timeout.start();
         while (!viewport.preview_.valid && viewport.preview_.error.isEmpty() && timeout.elapsed() < 10000) QApplication::processEvents();
         require(viewport.preview_.valid && viewport.preview_.geometry, "anteprima sformo valida");
+        const auto draftGrid = viewport.preview_.display.constructionCurves;
+        require(viewport.previewRenderStyle().transparent && !draftGrid.isEmpty(), "sformo semitrasparente con curve UV");
         require(viewport.createBody(draft).isEmpty(), "creazione sformo");
         viewport.clearPreview();
         require(viewport.extrusions_.size() == 2 && viewport.extrusions_[0].modelBodyId == viewport.extrusions_[1].modelBodyId,
                 "sformo eredita il corpo logico");
         require(viewport.resultBodiesBefore(-1) == QVector<int>{1}, "solo lo sformo e' lo stadio finale");
+        viewport.ensureBodyDisplay(1);
+        const auto savedDraft = viewport.extrusions_.at(1);
+        require(!savedDraft.display.vertices.isEmpty() && savedDraft.display.constructionCurves.isEmpty(),
+                "la griglia di sformo non modifica la mesh del documento");
+        viewport.requestPreview(savedDraft, 1);
+        timeout.restart();
+        while (!viewport.preview_.valid && viewport.preview_.error.isEmpty() && timeout.elapsed()<10000)
+            QApplication::processEvents();
+        require(viewport.preview_.valid && viewport.preview_.sceneResult && viewport.previewRenderStyle().transparent
+                && viewport.preview_.geometry == savedDraft.forgeBody
+                && viewport.preview_.display.vertices.constData() == savedDraft.display.vertices.constData()
+                && viewport.preview_.display.constructionCurves == draftGrid,
+                "modifica sformo riusa B-rep e mesh aggiungendo solo le curve UV");
+        viewport.clearPreview();
         const auto volume = [&] { return massProperties(*viewport.extrusions_.last().forgeBody).volume; };
         const double initialVolume = volume();
         ExtrusionObject edited = viewport.extrusions_.last(); edited.draftAngle = 8;
@@ -6968,6 +7004,20 @@ static void solidTrims() {
         CadViewport reopened; reopened.loadDocument(loaded);
         require(reopened.extrusions_.last().forgeBody && reopened.extrusions_.last().error.isEmpty(), "rigenerazione sformo riletto");
         require(std::fabs(massProperties(*reopened.extrusions_.last().forgeBody).volume-savedVolume)<1e-8, "volume conservato dopo riapertura");
+        reopened.ensureBodyDisplay(1);
+        const auto coldDraft = reopened.extrusions_.at(1);
+        reopened.requestPreview(coldDraft, 1);
+        timeout.restart();
+        while (!reopened.preview_.valid && reopened.preview_.error.isEmpty() && timeout.elapsed()<10000)
+            QApplication::processEvents();
+        const auto &coldDisplay = reopened.preview_.display;
+        require(reopened.preview_.valid && reopened.preview_.sceneResult && reopened.previewRenderStyle().transparent
+                && reopened.preview_.geometry == coldDraft.forgeBody && !coldDisplay.constructionCurves.isEmpty()
+                && coldDisplay.vertices.constData() == coldDraft.display.vertices.constData()
+                && coldDisplay.triangleFaces.constData() == coldDraft.display.triangleFaces.constData()
+                && reopened.extrusions_.at(1).display.constructionCurves.isEmpty(),
+                "riapertura sformo senza cache: aggiunta delle sole UV alla mesh esistente");
+        reopened.clearPreview();
         const auto before = writeBodyBinary(*viewport.extrusions_.last().forgeBody);
         edited = viewport.extrusions_.last(); edited.draftAngle = 88;
         require(!viewport.updateBody(1,edited).isEmpty(), "rifiuto sformo che collassa il corpo");

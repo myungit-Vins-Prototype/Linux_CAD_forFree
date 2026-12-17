@@ -1202,16 +1202,16 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
     const auto *sketch = activeSketchObject();
     if (!sketch) return;
 
-    QPainterPath controls, nurbs, endpoints, midpoints, pending, tangentArrows, tangentGuides;
-    for (auto *path : {&controls, &nurbs, &endpoints, &midpoints, &pending, &tangentArrows})
-        path->setFillRule(Qt::WindingFill);
+    QVector<QPointF> controls, nurbs, endpoints, midpoints, pending;
+    QPainterPath tangentArrows, tangentGuides;
+    tangentArrows.setFillRule(Qt::WindingFill);
     const auto project = [&](const QPointF &point) {
         return projectWorldPoint(mapSketchPoint(point, *sketch));
     };
     const QRectF markerBounds = QRectF(rect()).adjusted(-5.0, -5.0, 5.0, 5.0);
-    const auto addPoint = [&](QPainterPath &path, const QPointF &point, double radius = 3.5) {
+    const auto addPoint = [&](QVector<QPointF> &points, const QPointF &point) {
         const auto center = project(point);
-        if (markerBounds.contains(center)) path.addEllipse(center, radius, radius);
+        if (markerBounds.contains(center)) points.append(center);
     };
     for (int i = 0; i < sketch->curves.size(); ++i) {
         if (isHiddenSketchReference(*sketch, 1, i)) continue;
@@ -1269,11 +1269,18 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
     painter.setRenderHint(QPainter::Antialiasing);
     const QColor tangentColor(139, 91, 246);
     painter.strokePath(tangentGuides, QPen(tangentColor, 3.0, Qt::SolidLine, Qt::RoundCap));
-    painter.fillPath(controls, QColor(255, 89, 191));
-    painter.fillPath(nurbs, QColor(242, 89, 191));
-    painter.fillPath(endpoints, QColor(255, 217, 38));
-    painter.fillPath(midpoints, QColor(64, 255, 89));
-    painter.fillPath(pending, QColor(255, 115, 64));
+    // Un tratto tondo di diametro 7 per punto. Evita di tessellare un
+    // unico percorso con migliaia di ellissi a ogni movimento della camera.
+    const auto dots = [&](const QVector<QPointF> &points, QColor color) {
+        if (points.isEmpty()) return;
+        painter.setPen(QPen(color, 7.0, Qt::SolidLine, Qt::RoundCap));
+        painter.drawPoints(points.constData(), int(points.size()));
+    };
+    dots(controls, QColor(255, 89, 191));
+    dots(nurbs, QColor(242, 89, 191));
+    dots(endpoints, QColor(255, 217, 38));
+    dots(midpoints, QColor(64, 255, 89));
+    dots(pending, QColor(255, 115, 64));
     painter.fillPath(tangentArrows, tangentColor);
     painter.restore();
 }
@@ -2350,14 +2357,15 @@ void CadViewport::drawTrimPartLabel(QPainter &painter) const {
 
 ForgeCad::Gui::SceneRenderer::PreviewStyle CadViewport::previewRenderStyle() const {
     const BodyDisplay &retained = preview_.retainedDisplay;
-    const bool loft = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Loft;
+    const bool transparentResult = preview_.definition.operation < 0 &&
+        (preview_.definition.feature == BodyFeature::Loft || preview_.definition.feature == BodyFeature::Draft);
     const bool blend = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Blend;
     const bool extrusion = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Extrusion;
     const bool revolution = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Revolution;
     const bool nearestSurface = extrusion || revolution;
     ForgeCad::Gui::SceneRenderer::PreviewStyle style;
     style.displayMode = displayMode_;
-    style.transparent = loft || ((blend || extrusion || revolution) && !preview_.sceneResult);
+    style.transparent = transparentResult || ((blend || extrusion || revolution) && !preview_.sceneResult);
     style.nearestSurface = nearestSurface && !preview_.sceneResult;
     style.xray = blend && !preview_.sceneResult;
     style.spatial = preview_.definition.feature == BodyFeature::SpatialSketch

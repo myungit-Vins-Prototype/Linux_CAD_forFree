@@ -23,6 +23,7 @@ struct Side {
 struct Corner {
     Vec3 p;       // proiezione sul piano neutro
     int side;     // tratto uscente
+    bool apex=false;
 };
 using Ring=std::vector<Corner>;
 struct Link { int start,end,side; };
@@ -88,7 +89,7 @@ struct Front {
             const Vec3 tangent=cross(pull,s.normal);
             const double length=dot(tangent,ring[k].p-ring[j].p);
             const double rate=dot(tangent,speed[k]-speed[j]);
-            require(length>tol,"sformo: tratto di lunghezza nulla");
+            require(length>tol || (length==0. && rate>0. && ring[j].apex),"sformo: tratto di lunghezza nulla");
             if (rate<0.) first=std::min(first,-length/rate);
             for (int i=0;i<n;++i) {
                 if (i==j || i==k) continue;
@@ -214,12 +215,14 @@ struct Front {
             to.push_back(vertex(end[i].p+next*pull));
         }
         std::vector<Link> links;
+        bool collapsed=false;
         for (int i=0;i<n;++i) {
             const int j=successor[i];
             const int side=ring[i].side;
             const auto &s=sides[side];
             std::vector<int> cuts{to[i]};
-            if (to[i]!=to[j]) {
+            if (to[i]==to[j]) collapsed=true;
+            else {
                 const Vec3 a=points[to[i]], d=points[to[j]]-a;
                 const auto parameter=[&](int k) {return dot(points[k]-a,d)/dot(d,d);};
                 for (int k : to) {
@@ -237,6 +240,14 @@ struct Front {
             polygon(std::move(patch),normalized(s.normal+s.slope*pull),s.face);
         }
         if (!event) {
+            // Anche sulla base esatta un lato di lunghezza zero deve
+            // sparire prima della chiusura o del successivo avanzamento.
+            if (collapsed) {
+                changed=true;
+                auto remaining=reconnect(links,next);
+                if (capId>=0) cap(remaining,finish,capId,sign);
+                return remaining;
+            }
             auto finalRings=rings;
             int k=0;
             for (auto &loop : finalRings) for (auto &corner : loop) corner=end[k++];
@@ -249,8 +260,66 @@ struct Front {
 };
 }
 
+Body draftTipFront(const Body &body,const std::vector<RoundTip> &tips,const std::set<int> &chosen,
+                   Vec3 origin,Vec3 pull,double slope,BodyHistory &history) {
+    Front front{};
+    front.pull=pull;
+    front.tol=linearResolution();
+    FaceId base,opposite;
+    double height=0.;
+    for (auto id : body.faces()) {
+        const auto &s=*body.face(id).surface;
+        if (s.type()!=SurfaceType::Plane) continue;
+        const double a=std::abs(dot(s.normal(0,0),pull));
+        if (a<=angularResolution()) continue;
+        require(norm(cross(s.normal(0,0),pull))<=angularResolution(),"sformo: base inclinata alla punta");
+        const double h=dot(s.point(0,0)-origin,pull);
+        auto &cap=std::abs(h)<=front.tol ? base : opposite;
+        require(!cap.valid(),"sformo: più basi alla punta");
+        cap=id;
+        if (cap==opposite) height=h;
+    }
+    require(base.valid() && opposite.valid(),"sformo: base neutra mancante alla punta");
+    const int sign=height>0. ? 1 : -1;
+    std::vector<Ring> rings;
+    std::set<int> visited;
+    for (auto loop : body.face(base).loops) {
+        auto fins=body.loopFins(loop);
+        if (sign>0) std::reverse(fins.begin(),fins.end());
+        auto &ring=rings.emplace_back();
+        for (auto f : fins) {
+            const auto side=body.finFace(body.otherFin(f));
+            const Vec3 p=body.vertex(sign>0 ? body.finEnd(f) : body.finStart(f)).point;
+            const auto &face=body.face(side);
+            require(face.surface->type()==SurfaceType::Plane && visited.insert(side.index).second,
+                    "sformo: fianco non prismatico alla punta");
+            const auto n=face.surface->normal(0,0)*(face.sense ? 1. : -1.);
+            // La corda nasce solo nel verso divergente. I due estremi
+            // coincidono sulla base e seguono poi le velocità dei fianchi.
+            for (const auto &tip : tips) if (distance(tip.point,p)<=front.tol) {
+                require((side==tip.sideA || side==tip.sideB) && visited.insert(tip.face.index).second,
+                        "sformo: punta ambigua");
+                if (height*slope<0.) {
+                    const auto axis=normalized(tip.n+tip.m);
+                    ring.push_back({p,int(front.sides.size()),true});
+                    front.sides.push_back({tip.face.index,axis,slope*dot(axis,tip.n)});
+                }
+            }
+            ring.push_back({p,int(front.sides.size())});
+            front.sides.push_back({side.index,n,chosen.count(side.index) ? slope : 0.});
+        }
+    }
+    require(visited.size()+2==body.faces().size(),"sformo: fianchi mancanti alla punta");
+    front.cap(rings,0.,base.index,-sign);
+    front.sweep(rings,0.,height,opposite.index);
+    auto out=Body::build(front.points,front.edges,front.faces);
+    history=draftIncidenceHistory(body,out,front.parents);
+    return out;
+}
+
 std::optional<Body> draftConcave(const Body &body,const std::set<int> &chosen,const Vec3 &origin,
-                                 const Vec3 &pull,double angle,BodyHistory *history) {
+                                 const Vec3 &pull,double angle,BodyHistory *history,
+                                 const std::map<int,double> &rates) {
     const double tol=linearResolution();
     FaceId lower,upper;
     double low=0.,high=0.;
@@ -283,7 +352,9 @@ std::optional<Body> draftConcave(const Body &body,const std::set<int> &chosen,co
             const Vec3 d=body.vertex(body.finEnd(fin)).point-high*pull-p;
             if (norm(d)<=tol) return {};
             ring.push_back({p,int(front.sides.size())});
-            front.sides.push_back({id.index,normalized(cross(d,pull)),chosen.count(id.index) ? std::tan(angle) : 0.});
+            const auto rate=rates.find(id.index);
+            const double slope=rate!=rates.end() ? rate->second : (chosen.count(id.index) ? std::tan(angle) : 0.);
+            front.sides.push_back({id.index,normalized(cross(d,pull)),slope});
         }
         if (ring.size()<3) return {};
     }

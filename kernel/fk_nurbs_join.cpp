@@ -43,8 +43,8 @@ BSplineSurface orient(const BSplineSurface &s, bool swap, bool reverseU, bool re
 
 // Elevazione omogenea: preserva anche il parametro. standardBezierPieces
 // normalizza invece i pesi con una riparametrizzazione di Moebius.
-BSplineSurface elevateU(const BSplineSurface &s, int degree) {
-    if (s.uDegree() == degree) return s;
+BSplineSurface elevateU(const BSplineSurface &s, int degree, const std::vector<double> &breaks={}) {
+    if (s.uDegree() == degree && breaks.empty()) return s;
     std::vector<std::vector<Vec3>> columns;
     std::vector<std::vector<double>> columnWeights;
     std::vector<double> knots;
@@ -52,7 +52,14 @@ BSplineSurface elevateU(const BSplineSurface &s, int degree) {
         std::vector<Vec3> p;
         std::vector<double> w;
         for (int i = 0; i < s.uPoleCount(); ++i) { p.push_back(s.pole(i,j)); w.push_back(s.weight(i,j)); }
-        const BSplineCurve<3> curve(s.uDegree(), s.uKnots(), p, w);
+        BSplineCurve<3> curve(s.uDegree(), s.uKnots(), p, w);
+        for (double fraction : breaks) {
+            const double t=s.uDomain().lo+fraction*s.uDomain().length();
+            const auto &knots=s.uKnots();
+            if (std::none_of(knots.begin(),knots.end(),[&](double k){
+                return std::abs(t-k)<=coefficientRoundoff*s.uDomain().length();
+            })) curve=curve.insertKnot(t);
+        }
         p.clear(); w.clear();
         std::vector<double> ku;
         const auto segments = curve.bezierSegments();
@@ -94,7 +101,7 @@ HPoint homogeneous(const BSplineSurface &s, int i, int j, const Vec3 &origin, do
     return {p.x(),p.y(),p.z(),w};
 }
 
-std::shared_ptr<const BSplineSurface> concatenate(const BSplineSurface &left, const BSplineSurface &right) {
+std::shared_ptr<const BSplineSurface> concatenate(const BSplineSurface &left, const BSplineSurface &right, JoinContinuity mode) {
     if (left.vDegree() != right.vDegree() || left.vKnots().size() != right.vKnots().size()) return {};
     const double ratioV = left.vDomain().length()/right.vDomain().length();
     if (!(ratioV > 0.0) || !std::isfinite(ratioV)) return {};
@@ -123,38 +130,40 @@ std::shared_ptr<const BSplineSurface> concatenate(const BSplineSurface &left, co
         if (distance(a.pole(na-1,j),b.pole(0,j)) > coefficientRoundoff*coordinateScale
             || std::fabs(a.weight(na-1,j)-ratio*b.weight(0,j)) > coefficientRoundoff*std::max(a.weight(na-1,j),ratio*b.weight(0,j))) return {};
     }
-    const Vec3 origin = a.pole(na-1,0);
-    const double scale = std::max(bounds.diagonal(),1.0);
-    const double ka = degree/(a.uDomain().hi-a.uKnots()[std::size_t(na-1)]);
-    const double kb = degree/(b.uKnots()[std::size_t(degree+1)]-b.uDomain().lo);
-    std::vector<HPoint> seam, da, db;
-    double xx=0,xy=0,yy=0,xz=0,yz=0,coefficientMagnitude=1.0;
-    for (int j=0;j<nv;++j) {
-        const HPoint h=homogeneous(a,na-1,j,origin,scale), l=homogeneous(a,na-2,j,origin,scale);
-        const HPoint r0=homogeneous(b,0,j,origin,scale,ratio), r1=homogeneous(b,1,j,origin,scale,ratio);
-        for (int k=0;k<4;++k)
-            coefficientMagnitude=std::max({coefficientMagnitude,std::fabs(h[k]),std::fabs(l[k]),std::fabs(r0[k]),std::fabs(r1[k])});
-        HPoint u{},v{};
-        for (int k=0;k<4;++k) { u[k]=ka*(h[k]-l[k]); v[k]=kb*(r1[k]-r0[k]);
-            xx+=u[k]*u[k]; xy+=u[k]*h[k]; yy+=h[k]*h[k]; xz+=u[k]*v[k]; yz+=h[k]*v[k]; }
-        seam.push_back(h); da.push_back(u); db.push_back(v);
+    if (mode==JoinContinuity::Tangent) {
+        const Vec3 origin = a.pole(na-1,0);
+        const double scale = std::max(bounds.diagonal(),1.0);
+        const double ka = degree/(a.uDomain().hi-a.uKnots()[std::size_t(na-1)]);
+        const double kb = degree/(b.uKnots()[std::size_t(degree+1)]-b.uDomain().lo);
+        std::vector<HPoint> seam, da, db;
+        double xx=0,xy=0,yy=0,xz=0,yz=0,coefficientMagnitude=1.0;
+        for (int j=0;j<nv;++j) {
+            const HPoint h=homogeneous(a,na-1,j,origin,scale), l=homogeneous(a,na-2,j,origin,scale);
+            const HPoint r0=homogeneous(b,0,j,origin,scale,ratio), r1=homogeneous(b,1,j,origin,scale,ratio);
+            for (int k=0;k<4;++k)
+                coefficientMagnitude=std::max({coefficientMagnitude,std::fabs(h[k]),std::fabs(l[k]),std::fabs(r0[k]),std::fabs(r1[k])});
+            HPoint u{},v{};
+            for (int k=0;k<4;++k) { u[k]=ka*(h[k]-l[k]); v[k]=kb*(r1[k]-r0[k]);
+                xx+=u[k]*u[k]; xy+=u[k]*h[k]; yy+=h[k]*h[k]; xz+=u[k]*v[k]; yz+=h[k]*v[k]; }
+            seam.push_back(h); da.push_back(u); db.push_back(v);
+        }
+        const double determinant=xx*yy-xy*xy;
+        if (!(determinant > 0.0)) return {};
+        const double alpha=(xz*yy-yz*xy)/determinant, beta=(yz*xx-xz*xy)/determinant;
+        if (!(alpha > 0.0) || !std::isfinite(alpha) || !std::isfinite(beta)) return {};
+        double error=0.0;
+        for (int j=0;j<nv;++j) for (int k=0;k<4;++k) {
+            const double predicted=alpha*da[std::size_t(j)][k]+beta*seam[std::size_t(j)][k];
+            error=std::max(error,std::fabs(predicted-db[std::size_t(j)][k]));
+        }
+        // Il limite e' sui coefficienti, non sui jet gia' differenziati.
+        // Propaga lo stesso roundoff nelle sottrazioni dei poli e nei fattori
+        // grado/campata: confrontare direttamente il jet con il limite dei poli
+        // rendeva il certificato dipendente dal verso e dalla scala UV.
+        const double jetGain=2.0*(std::fabs(alpha*ka)+std::fabs(kb))+std::fabs(beta);
+        const double jetRoundoff=coefficientRoundoff*coefficientMagnitude*jetGain;
+        if (error > jetRoundoff) return {};
     }
-    const double determinant=xx*yy-xy*xy;
-    if (!(determinant > 0.0)) return {};
-    const double alpha=(xz*yy-yz*xy)/determinant, beta=(yz*xx-xz*xy)/determinant;
-    if (!(alpha > 0.0) || !std::isfinite(alpha) || !std::isfinite(beta)) return {};
-    double error=0.0;
-    for (int j=0;j<nv;++j) for (int k=0;k<4;++k) {
-        const double predicted=alpha*da[std::size_t(j)][k]+beta*seam[std::size_t(j)][k];
-        error=std::max(error,std::fabs(predicted-db[std::size_t(j)][k]));
-    }
-    // Il limite e' sui coefficienti, non sui jet gia' differenziati.
-    // Propaga lo stesso roundoff nelle sottrazioni dei poli e nei fattori
-    // grado/campata: confrontare direttamente il jet con il limite dei poli
-    // rendeva il certificato dipendente dal verso e dalla scala UV.
-    const double jetGain=2.0*(std::fabs(alpha*ka)+std::fabs(kb))+std::fabs(beta);
-    const double jetRoundoff=coefficientRoundoff*coefficientMagnitude*jetGain;
-    if (error > jetRoundoff) return {};
     auto knots=a.uKnots(); knots.pop_back();
     const double shift=a.uDomain().hi-b.uDomain().lo;
     for (std::size_t i=std::size_t(degree+1);i<b.uKnots().size();++i) knots.push_back(b.uKnots()[i]+shift);
@@ -191,12 +200,31 @@ CurvePtr<3> certifiedTrim(const CurvePtr<3> &curve, const Interval &range, doubl
 }
 }
 
-std::optional<JoinedNurbsSurface> joinTangentNurbs(const BSplineSurface &a, const BSplineSurface &b) {
+std::optional<JoinedNurbsSurface> joinTangentNurbs(const BSplineSurface &a, const BSplineSurface &b, JoinContinuity mode) {
     if (a.isUPeriodic() || a.isVPeriodic() || b.isUPeriodic() || b.isVPeriodic()) return {};
     for (bool swapA : {false,true}) for (bool swapB : {false,true})
         for (bool reverseA : {false,true}) for (bool reverseB : {false,true}) for (bool reverseV : {false,true}) {
-            const auto left=orient(a,swapA,reverseA,false), right=orient(b,swapB,reverseB,reverseV);
-            if (auto joined=concatenate(left,right)) {
+            auto left=orient(a,swapA,reverseA,false), right=orient(b,swapB,reverseB,reverseV);
+            if (mode==JoinContinuity::Position) {
+                // Nodi e gradi lungo il bordo possono differire. Costruisci
+                // la stessa partizione in coordinate locali, preservando
+                // le due parametrizzazioni e i pesi omogenei.
+                const int degree=std::max(left.vDegree(),right.vDegree());
+                std::vector<double> breaks{0.,1.};
+                for (auto chart : {&left,&right}) {
+                    const auto v=chart->vDomain();
+                    for (double t : chart->vBreakpoints(v)) breaks.push_back((t-v.lo)/v.length());
+                }
+                std::sort(breaks.begin(),breaks.end());
+                breaks.erase(std::unique(breaks.begin(),breaks.end(),[](double a,double b){
+                    return b-a<=coefficientRoundoff;
+                }),breaks.end());
+                for (auto chart : {&left,&right}) {
+                    const auto swapped=orient(*chart,true,false,false);
+                    *chart=orient(elevateU(swapped,degree,breaks),true,false,false);
+                }
+            }
+            if (auto joined=concatenate(left,right,mode)) {
                 const Interval da=swapA?a.vDomain():a.uDomain(), db=swapB?b.vDomain():b.uDomain();
                 return JoinedNurbsSurface{joined,swapA!=reverseA,(swapB!=reverseB)!=reverseV,
                     swapA?1:0,swapB?1:0,reverseA?da.lo:da.hi,reverseB?db.hi:db.lo};
@@ -206,7 +234,7 @@ std::optional<JoinedNurbsSurface> joinTangentNurbs(const BSplineSurface &a, cons
 }
 
 CurvePtr<3> joinTangentSplineCurves(const CurvePtr<3> &a, const Interval &rangeA, bool forwardA,
-                                  const CurvePtr<3> &b, const Interval &rangeB, bool forwardB, double budget) {
+                                  const CurvePtr<3> &b, const Interval &rangeB, bool forwardB, double budget, JoinContinuity mode) {
     const auto *sa=dynamic_cast<const BSplineCurve<3>*>(a.get()), *sb=dynamic_cast<const BSplineCurve<3>*>(b.get());
     if (!sa || !sb || sa->isRational() || sb->isRational()) return {};
     const double ta=forwardA?rangeA.hi:rangeA.lo, tb=forwardB?rangeB.lo:rangeB.hi;
@@ -216,15 +244,16 @@ CurvePtr<3> joinTangentSplineCurves(const CurvePtr<3> &a, const Interval &rangeA
         return jet[1];
     };
     const Vec3 da=(forwardA?1.:-1.)*tangent(*a,ta,forwardA), db=(forwardB?1.:-1.)*tangent(*b,tb,!forwardB);
-    if (!(norm(da)>0 && norm(db)>0) || dot(da,db)<=0.0 || distance(a->point(ta),b->point(tb))>0.5*budget
-        || norm(cross(normalized(da),normalized(db)))>std::sqrt(2e-9)) return {};
+    if (!(norm(da)>0 && norm(db)>0) || distance(a->point(ta),b->point(tb))>0.5*budget) return {};
+    if (mode==JoinContinuity::Tangent && (dot(da,db)<=0.0 ||
+        norm(cross(normalized(da),normalized(db)))>std::sqrt(2e-9))) return {};
     const int degree=std::max(sa->degree(),sb->degree());
     std::vector<BSplineCurve<3>> pieces;
     std::vector<double> breaks{0.0};
     const CurvePtr<3> curves[2]={certifiedTrim(a,rangeA,0.5*budget),certifiedTrim(b,rangeB,0.5*budget)};
     const Interval ranges[2]={rangeA,rangeB};
     const bool forward[2]={forwardA,forwardB};
-    const double speeds[2]={norm(da),norm(db)};
+    const double speeds[2]={mode==JoinContinuity::Position ? 1. : norm(da),mode==JoinContinuity::Position ? 1. : norm(db)};
     for (int k=0;k<2;++k) {
         auto segments=standardBezierPieces(*curves[k],ranges[k],degree);
         if (!forward[k]) std::reverse(segments.begin(),segments.end());

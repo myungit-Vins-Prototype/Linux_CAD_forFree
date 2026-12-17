@@ -38,6 +38,117 @@ Build Release Linux verificata con entrambi i backend. Superati i controlli
 sui pixel, le prove di schizzo e filettatura e 11 CTest di regressione.
 Metal e D3D11 non provati in questo intervento.
 
+## Rotazione della vista CAD 3D del 16 dicembre 2026
+
+Il contorno giallo del piano, le lettere degli assi e il manipolatore di
+sezione venivano proiettati usando la camera corrente, anche quando il
+widget mostrava ancora l'immagine GPU della camera precedente. Prima della
+correzione bastava cambiare orientamento e ridisegnare le annotazioni prima
+del nuovo fotogramma per riprodurre lo scarto.
+
+In `forgeCad2026_viewport_surface.cpp` la registrazione delle annotazioni
+ora copre anche la vista CAD 3D. `cad_bgfx_viewport.h/.cpp` associa il disegno
+Qt e le dimensioni logiche alla lettura GPU corrispondente. Durante la
+rotazione le due parti restano insieme anche se un altro movimento arriva
+prima della pubblicazione. Il disegno diretto senza lettura GPU rimane
+riservato alla navigazione dello schizzo piano. Il render materiali e le
+indicazioni progressive mantengono il proprio aggiornamento. OpenGL ed EGL
+conservano la composizione precedente. I widget di modifica dei valori
+sono separati dagli elementi disegnati e non sono oggetto di questa prova.
+
+### Verifiche Linux Release
+
+- In `tests/test_bgfx_workspace.h`, `bgfxRotationAnnotations` confronta il
+  livello Qt prima e dopo il cambio di camera. Controlla i pixel del contorno
+  giallo, della X e del centro bianco del gizmo a 25°, −35° e 50° con sezione
+  aperta. La sonda isolata falliva prima della modifica. Dopo la correzione
+  passa su Quadro RTX 3000 con Vulkan. La prova del pan simulato esclude
+  i movimenti fisici del puntatore durante le acquisizioni. In precedenza
+  potevano spostare insieme segmento e punto rispetto al campione atteso.
+- Sonda temporanea asincrona con nove viste di riferimento, finestra fissa
+  e input del mouse escluso. Una seconda rotazione è richiesta dopo 1 ms.
+  Le impronte delle due immagini corrispondono alla stessa vista in 45 prove
+  per configurazione, 135 in totale su Wayland 100% e 150% e XWayland 100%.
+  Nelle prime prove a finestra e input liberi alcune immagini differivano
+  dai riferimenti. Il confronto controllato misura la coerenza dei livelli
+  e non stabilisce il tempo fra input e monitor.
+- Suite grafica su due schede con `--bgfx-workspace-review Vulkan`, Wayland
+  100% e 150% e XWayland 150%. 21 CTest mirati su selezione, sezione, assiemi,
+  illuminazione, anteprime e schizzi. Direct3D 11 da verificare.
+
+### Verifica macOS su Apple M1 con Metal
+
+La Release ufficiale con composizione Qt ha superato i 21 CTest mirati,
+la prova dei bordi a due zoom e `--bgfx-workspace-review Metal` su Cocoa
+al 100%, 150% e 200%. Il contorno giallo del piano, la X e il centro del
+gizmo di sezione hanno superato i controlli alle tre angolazioni.
+La sonda temporanea sulle nove viste ha confermato 45 coppie coerenti
+per scala, 135 su 135. La latenza fisica dal mouse allo schermo resta
+da misurare.
+
+Il 16 dicembre 2026 è stata aggiornata `/Applications/MacOsCad.app`.
+Verificati UUID della Release, firma locale ad hoc con
+`codesign --verify --deep --strict` e avvio Metal tramite LaunchServices.
+Copia precedente verificata con confronto ricorsivo in
+`~/Library/Application Support/ForgeCAD/Backups/viewport-20261216-120758.synpLj/MacOsCad.app`.
+
+## Latenza dello schizzo del 16 dicembre 2026
+
+Il widget delle annotazioni ripeteva il fotogramma precedente prima di
+ricevere quello nuovo. In modalità schizzo con bgfx su QWidget ora lo
+ridisegna la pubblicazione della scena. OpenGL ed EGL conservano il loro
+aggiornamento. In `forgeCad2026_viewport_render.cpp` i punti di ciascun
+colore usano una penna tonda da 7 pixel logici in luogo del percorso unico
+di ellissi. Su 800 segmenti il solo disegno dei marcatori su QImage
+richiedeva 41–51 ms prima della modifica.
+
+In `forgeCad2026_viewport_surface.cpp` il disegno diretto del pan piano
+comprende anche i passi animati della rotella. Raggruppa segmenti consecutivi
+dello stesso colore e conserva durante il gesto una sola immagine RGB32 dello
+sfondo per vista (4 byte per pixel fisico). Dimensioni, scala e gradiente
+invalidano la cache. La scena completa torna alla GPU a fine animazione.
+Restano sul percorso GPU i solidi, lo zoom istantaneo e le viste sbloccate.
+
+### Confronto locale
+
+Linux Release, Vulkan, Quadro RTX 3000, Wayland 1500×850 al 100%, MSAA 8×.
+Sonda temporanea su CadViewport isolato. Confronto con i due sorgenti
+del viewport di `06c47c3`, stesso resto della build. Ordine nuova, precedente,
+precedente, nuova. Per ogni prova 6 passi di riscaldamento e 30 misure.
+Tempi dal movimento del mouse con tasto centrale o dall'evento rotella
+fino al termine del paint Qt delle annotazioni dopo frameSwapped.
+Per lo zoom il test avanza il controller a metà animazione senza attese reali.
+Gli intervalli riportano le due mediane in ms.
+
+| Scena | Operazione | Prima | Dopo |
+| --- | --- | ---: | ---: |
+| Rettangolo | Pan | 10,94–11,81 | 6,02–6,66 |
+| Rettangolo | Zoom | 6,37–6,76 | 5,90–8,08 |
+| Rettangolo e solido | Pan | 6,44–6,78 | 5,20–5,71 |
+| Rettangolo e solido | Zoom | 5,97–6,06 | 5,30–5,88 |
+| 800 segmenti | Pan | 103,30–103,76 | 14,01–14,13 |
+| 800 segmenti | Zoom | 102,65–105,10 | 13,26–14,21 |
+| Rettangolo quotato | Pan | 9,90–10,11 | 5,44–5,76 |
+| Rettangolo quotato | Zoom | 7,10–7,17 | 5,18–5,30 |
+
+Il rettangolo quotato aggiuntivo è di 150 × 75 mm con due quote, quattro
+coincidenze e quattro vincoli orizzontali/verticali. Ordine precedente,
+nuova, nuova, precedente. Stesse condizioni delle altre prove.
+
+In ogni serie i paint delle annotazioni sono scesi da 60 a 30. Nello zoom
+del solo rettangolo il vantaggio è incostante. Su 800 segmenti il P95
+arriva ancora a 17,98 ms nel pan e 20,48 ms nello zoom. Il confronto esclude
+compositore e monitor. I profili sono sintetici.
+Il tempo di risposta fisico al mouse e le prestazioni con molti vincoli
+restano da misurare.
+
+`tests/test_bgfx_workspace.h` verifica il punto medio e la linea anche a
+metà zoom e al ritorno alla GPU. Controllo manualmente avviabile con
+`FORGECAD_RENDERER=bgfx-vulkan ./forgecad-release/forgecad_view_tests --bgfx-workspace-review Vulkan`.
+Passati Wayland 100% e 150%, XWayland 150% e 12 CTest mirati. Su Metal M1
+il controllo di pan e zoom passa alle tre scale indicate sopra.
+Direct3D 11 resta da verificare.
+
 ## Pan dello schizzo del 14 dicembre 2026
 
 Nel WebM a 2,500 s il bordo era circa 145 pixel dietro il vertice indicato

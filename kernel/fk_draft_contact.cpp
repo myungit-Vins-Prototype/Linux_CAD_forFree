@@ -100,18 +100,115 @@ std::optional<ContourSolid> contourSolid(const Body &source,FaceId bottom,FaceId
     return ContourSolid{std::move(part),std::move(links)};
 }
 
+// Se la sottrazione sfiora un bordo, il foro e il contorno hanno un
+// punto comune. Dividi i due spigoli e percorri il foro da quel vertice
+// prima di riprendere il contorno, senza creare un ponte di lunghezza zero.
+bool joinTouch(ContourSolid &solid) {
+    auto &body=solid.body;
+    const double tol=linearResolution();
+    for (auto f : body.faces()) {
+        auto &loops=body.face(f).loops;
+        if (loops.size()<2 || body.face(f).surface->type()!=SurfaceType::Plane) continue;
+        for (std::size_t i=1;i<loops.size();++i) for (std::size_t j=0;j<i;++j) {
+            FinId first,second;
+            double s=0.,t=0.;
+            for (auto a : body.loopFins(loops[j])) for (auto b : body.loopFins(loops[i])) {
+                const auto &fa=body.fin(a),&fb=body.fin(b);
+                const auto &ea=body.edge(fa.edge),&eb=body.edge(fb.edge);
+                if (!fa.pcurve || !fb.pcurve) return false;
+                const auto hits=intersectCurves(*fa.pcurve,ea.range,*fb.pcurve,eb.range,tol);
+                if (hits.overlap) return false;
+                for (auto hit : hits.points) {
+                    const auto normal=body.face(f).surface->normal(0,0);
+                    if (!refineDraftTouch(ea,eb,normal,hit.s,hit.t)) return false;
+                    if (first.valid()) {
+                        if (distance(ea.curve->point(hit.s),body.edge(body.fin(first).edge).curve->point(s))>tol) return false;
+                        continue;
+                    }
+                    first=a; second=b; s=hit.s; t=hit.t;
+                }
+            }
+            if (!first.valid()) continue;
+            const auto a=body.fin(first).edge,b=body.fin(second).edge;
+            const auto p=body.edge(a).curve->point(s);
+            // I contorni della faccia devono percorrere la tangente in versi opposti.
+            const auto tangent=[&](FinId fin,double u) {
+                const auto &use=body.fin(fin);
+                return (use.sense ? 1. : -1.)*normalized(body.edge(use.edge).curve->derivative(u));
+            };
+            if (dot(tangent(first,s),tangent(second,t))>=0.) return false;
+            const Body before=body;
+            const auto split=[&](EdgeId edge,double u) {
+                // Il punto iniziale di una conica chiusa è arbitrario.
+                // Allinealo al contatto se non delimita altri spigoli.
+                auto &e=body.edge(edge);
+                const auto start=body.edgeStart(edge);
+                const auto isolated=[&]() {
+                    for (auto fin : body.fins())
+                        if (body.finStart(fin)==start && body.fin(fin).edge!=edge) return false;
+                    return true;
+                };
+                if (start==body.edgeEnd(edge) && e.curve->isPeriodic() && isolated() &&
+                    std::abs(e.range.length()-e.curve->period())<=angularResolution() &&
+                    body.fin(e.forward).next==e.forward && body.fin(e.backward).next==e.backward) {
+                    e.range={u,u+e.curve->period()};
+                    body.vertex(start).point=p;
+                    for (auto fin : {e.forward,e.backward}) {
+                        auto &use=body.fin(fin);
+                        use.pcurve.reset();
+                        use.pcurveTolerance=0.;
+                    }
+                    return Body::SemvResult{start,{}};
+                }
+                for (auto v : {body.edgeStart(edge),body.edgeEnd(edge)})
+                    if (distance(p,body.vertex(v).point)<=tol) return Body::SemvResult{v,{}};
+                return body.semv(edge,p,u);
+            };
+            const auto x=split(a,s),y=split(b,t);
+            if (x.vertex==y.vertex || computePCurves(body)!=0) return false;
+            const auto left=body.findFin(loops[j],x.vertex),right=body.findFin(loops[i],y.vertex);
+            for (auto id : body.fins()) if (body.finStart(id)==y.vertex) body.fin(id).vertex=x.vertex;
+            body.vertex(y.vertex).alive=false;
+            for (auto id : body.loopFins(loops[i])) body.fin(id).loop=loops[j];
+            std::swap(body.fin(left).previous,body.fin(right).previous);
+            body.fin(body.fin(left).previous).next=left;
+            body.fin(body.fin(right).previous).next=right;
+            body.loop(loops[i]).alive=false;
+            loops.erase(loops.begin()+i);
+
+            auto stage=makeHistory({&before},body);
+            const auto preserve=[&](EntityKind kind,int id,int parent) {
+                stage.declareOrigins(kind,id,{{0,kind,parent,HistoryRelation::Modified}});
+            };
+            for (auto id : body.faces()) preserve(EntityKind::Face,id.index,id.index);
+            for (auto id : body.edges()) {
+                const auto parent=id==x.edge ? a : id==y.edge ? b : id;
+                preserve(EntityKind::Edge,id.index,parent.index);
+            }
+            for (auto id : body.vertices()) if (id!=x.vertex)
+                preserve(EntityKind::Vertex,id.index,id.index);
+            std::vector<HistoryLink> origins;
+            for (auto v : {x.vertex,y.vertex}) if (before.contains(v))
+                origins.push_back({0,EntityKind::Vertex,v.index,HistoryRelation::Modified});
+            for (auto e : {a,b}) origins.push_back({0,EntityKind::Edge,e.index,HistoryRelation::Generated});
+            stage.declareOrigins(EntityKind::Vertex,x.vertex.index,std::move(origins));
+            solid.history=transportHistory(stage,{&solid.history});
+            return true;
+        }
+    }
+    return false;
+}
+
 // Ricondurre tutti i bordi al piano originale: dopo la divisione di
 // un collo possono esserci piu' regioni e riferimenti UV diversi.
 std::optional<Body> nestedContact(const Body &source,const std::set<int> &chosen,Vec3 origin,
                                   Vec3 pull,double angle,BodyHistory *history) {
     FaceId bottom,top;
-    bool curved=false;
     for (auto f : source.faces()) {
         const auto &face=source.face(f);
         const auto &s=*face.surface;
         if (s.type()==SurfaceType::Extrusion) {
             if (norm(cross(static_cast<const ExtrusionSurface &>(s).direction(),pull))>angularResolution()) return {};
-            curved=true;
         } else if (s.type()==SurfaceType::Cylinder) {
             if (norm(cross(static_cast<const CylindricalSurface &>(s).frame().zDir(),pull))>angularResolution()) return {};
         } else if (s.type()==SurfaceType::Plane) {
@@ -123,7 +220,7 @@ std::optional<Body> nestedContact(const Body &source,const std::set<int> &chosen
             cap=f;
         } else return {};
     }
-    if (!curved || !top.valid() || !bottom.valid()) return {};
+    if (!top.valid() || !bottom.valid()) return {};
     const auto &loops=source.face(bottom).loops;
     if (loops.size()<2 || loops.size()!=source.face(top).loops.size()) return {};
     std::vector<ContourSolid> solids;
@@ -176,7 +273,11 @@ std::optional<Body> nestedContact(const Body &source,const std::set<int> &chosen
         out.body=booleanOperation(out.body,solids[i].body,BooleanOperation::Subtract,{},&stage);
         out.history=transportHistory(stage,{&out.history,&solids[i].history});
     }
-    if (out.body.faces().empty() || out.body.isSheet() || !checkBody(out.body,{true,true}).empty() ||
+    auto issues=checkBody(out.body,{true,true});
+    while (!issues.empty() && std::all_of(issues.begin(),issues.end(),[](const auto &issue) {
+        return issue.code==CheckCode::LoopsCross;
+    }) && joinTouch(out)) issues=checkBody(out.body,{true,true});
+    if (out.body.faces().empty() || out.body.isSheet() || !issues.empty() ||
         out.history.deleted(EntityKind::Face,0,bottom.index) || out.history.deleted(EntityKind::Face,0,top.index))
         throw std::domain_error("sformo: il taglio dei fori elimina una base o genera un solido non valido");
     if (history) *history=std::move(out.history);
@@ -197,6 +298,102 @@ bool outside(const Edge &edge,Vec3 normal,Vec3 point) {
     for (std::size_t i=1;i<ts.size();++i)
         if (dot(normal,edge.curve->point(.5*(ts[i-1]+ts[i]))-point)>linearResolution()) return true;
     return false;
+}
+
+Body clipPlanes(const Body &body,Body out,BodyHistory current,const std::vector<Cut> &cuts,
+                const std::vector<FaceId> &caps,Vec3 pull,const Box &bounds,BodyHistory *history) {
+    const double tol=linearResolution();
+    const Vec3 center=.5*(bounds.lo+bounds.hi);
+    const double extent=bounds.diagonal()+16*tol;
+    for (const auto &cut : cuts) {
+        const Vec3 z=cut.normal, x=normalized(cross(pull,z));
+        const Vec3 top=center-dot(center-cut.point,z)*z;
+        const auto plane=makePlaneSheet(Frame3(top,z,x),extent);
+        BodyHistory stage;
+        out=clipSolidByFace(out,plane,false,{},&stage);
+        auto tool=generatedFaces(body,plane,{{0,EntityKind::Face,cut.face.index,HistoryRelation::Modified}});
+        current=transportHistory(stage,{&current,&tool});
+    }
+    if (out.faces().empty() || out.isSheet() || !checkBody(out,{true,true}).empty() ||
+        !(massProperties(out).volume>tol*tol*tol))
+        throw std::domain_error("sformo: contatto curvo non valido");
+    for (auto cap : caps) if (current.deleted(EntityKind::Face,0,cap.index))
+        throw std::domain_error("sformo: il contatto elimina una base");
+    if (history) *history=std::move(current);
+    return out;
+}
+
+// Un piano di appoggio estraneo alla catena tangente può raggiungere il
+// cono prima della base finale. Sforma prima il raccordo completo e poi
+// taglia il solido con i piani inclinati, conservando la curva di sezione.
+std::optional<Body> cutRounds(const Body &body,const std::set<int> &chosen,Vec3 origin,
+                              Vec3 pull,double angle,BodyHistory *history) {
+    const double tol=linearResolution(),slope=std::tan(angle);
+    std::vector<FaceId> caps,rounds;
+    std::set<int> chain=chosen;
+    double advance=0.;
+    for (auto f : body.faces()) {
+        const auto &face=body.face(f);
+        const auto &s=*face.surface;
+        if (face.loops.size()!=1) return {};
+        if (s.type()==SurfaceType::Cylinder) {
+            if (norm(cross(static_cast<const CylindricalSurface &>(s).frame().zDir(),pull))>angularResolution()) return {};
+            if (!face.sense) return {};
+            rounds.push_back(f);
+        } else if (s.type()==SurfaceType::Plane) {
+            if (std::abs(dot(s.normal(0,0),pull))<=angularResolution()) continue;
+            const double inset=dot(s.point(0,0)-origin,pull)*slope;
+            if (norm(cross(s.normal(0,0),pull))>angularResolution() || chosen.count(f.index) || inset< -tol) return {};
+            advance=std::max(advance,inset);
+            caps.push_back(f);
+        } else return {};
+    }
+    if (caps.size()!=2 || rounds.empty()) return {};
+    std::vector<Cut> cuts;
+    for (int id : chosen) {
+        const auto &face=body.face(FaceId(id));
+        if (face.surface->type()!=SurfaceType::Plane) continue;
+        const auto n=face.surface->normal(0,0)*(face.sense ? 1. : -1.);
+        const auto p=face.surface->point(0,0);
+        bool support=true,reached=false;
+        for (auto e : body.edges()) if (outside(body.edge(e),n,p)) {support=false;break;}
+        if (!support) continue;
+        for (auto r : rounds) {
+            const auto &wall=body.face(r);
+            const auto &frame=static_cast<const CylindricalSurface &>(*wall.surface).frame();
+            bool moving=chosen.count(r.index);
+            for (auto fin : body.loopFins(wall.loops.front())) {
+                const auto neighbor=body.finFace(body.otherFin(fin));
+                if (neighbor.index==id) {support=false;break;}
+                if (chosen.count(neighbor.index)) {
+                    const auto &adjacent=body.face(neighbor);
+                    if (adjacent.surface->type()!=SurfaceType::Plane) continue;
+                    const auto v=body.vertex(body.finStart(fin)).point-frame.origin();
+                    const auto radial=normalized(v-dot(v,pull)*pull);
+                    const auto normal=adjacent.surface->normal(0,0)*(adjacent.sense ? 1. : -1.);
+                    if (distance(radial,normal)<=angularResolution()) moving=true;
+                }
+            }
+            if (!support) break;
+            if (!moving) continue;
+            for (auto fin : body.loopFins(wall.loops.front())) {
+                const auto q=body.vertex(body.finStart(fin)).point;
+                const auto v=q-frame.origin();
+                const auto radial=normalized(v-dot(v,pull)*pull);
+                if (dot(n,q-p)+advance*(1.-dot(n,radial))>tol) reached=true;
+            }
+        }
+        if (!support || !reached) continue;
+        cuts.push_back({FaceId(id),normalized(n+slope*pull),p-dot(p-origin,pull)*pull});
+        chain.erase(id);
+    }
+    if (cuts.empty() || chain.empty()) return {};
+    BodyHistory current;
+    auto out=roundedStock(body,chain,origin,pull,angle,current);
+    if (!out) return {};
+    Box bounds;
+    for (auto e : out->edges()) bounds.add(curveBox(*out->edge(e).curve,out->edge(e).range));
+    return clipPlanes(body,std::move(*out),std::move(current),cuts,caps,pull,bounds,history);
 }
 
 // Un foro circolare passante selezionato diventa un cono. Se incontra
@@ -317,11 +514,16 @@ std::optional<Body> roundContact(const Body &body,const std::set<int> &chosen,co
 }
 
 std::optional<Body> draftContact(const Body &body,const std::set<int> &chosen,const Vec3 &origin,
-                                 const Vec3 &pull,double angle,BodyHistory *history) {
+                                 const Vec3 &pull,double angle,BodyHistory *history,bool tangentBoundary) {
     const double tol=linearResolution();
     if (auto split=nestedContact(body,chosen,origin,pull,angle,history)) return split;
+    if (auto clipped=cutRounds(body,chosen,origin,pull,angle,history)) return clipped;
+    // Solo il percorso per contorni separati propaga la tangenza
+    // prima del taglio. Una clip isolata interromperebbe la catena.
+    if (tangentBoundary) return {};
     for (int id : chosen) if (body.face(FaceId(id)).surface->type()==SurfaceType::Cylinder)
         return roundContact(body,chosen,origin,pull,angle,history);
+    bool external=true;
     Box bounds;
     std::vector<FaceId> caps;
     for (auto id : body.faces()) {
@@ -329,7 +531,9 @@ std::optional<Body> draftContact(const Body &body,const std::set<int> &chosen,co
         if (s.type()==SurfaceType::Plane) {
             const auto &frame=static_cast<const Plane &>(s).frame();
             if (norm(cross(frame.zDir(),pull))<=angularResolution()) {
-                if (chosen.count(id.index) || dot(frame.origin()-origin,pull)*std::tan(angle)< -tol) return {};
+                const double inset=dot(frame.origin()-origin,pull)*std::tan(angle);
+                if (chosen.count(id.index) || inset< -tol) return {};
+                if (inset<=tol) external=false;
                 caps.push_back(id);
             } else if (std::abs(dot(frame.zDir(),pull))>angularResolution()) return {};
         } else {
@@ -357,18 +561,38 @@ std::optional<Body> draftContact(const Body &body,const std::set<int> &chosen,co
         const Vec3 normal=normalized(n+std::tan(angle)*pull);
         const Vec3 neutral=frame.origin()-dot(frame.origin()-origin,pull)*pull;
         std::set<int> neighbors;
+        bool curvedNeighbor=false;
         for (auto loop : face.loops) for (auto fin : body.loopFins(loop)) {
             const auto other=body.otherFin(fin);
             if (!other.valid()) return {};
             const auto adjacent=body.finFace(other);
             // Conserva la propagazione G1 dei profili con raccordi.
-            if (body.face(adjacent).surface->type()!=SurfaceType::Plane) return {};
+            const auto &wall=body.face(adjacent);
+            if (wall.surface->type()!=SurfaceType::Plane) {
+                const auto &use=body.fin(other);
+                if (!use.pcurve) return {};
+                const auto range=body.edge(use.edge).range;
+                const auto uv=use.pcurve->point(range.lo+.5*range.length());
+                const auto outward=wall.surface->normal(uv.x(),uv.y())*(wall.sense ? 1. : -1.);
+                if (distance(n,outward)<=angularResolution()) return {};
+                curvedNeighbor=true;
+            }
             neighbors.insert(adjacent.index);
+        }
+        // Un bordo curvo adiacente viene normalmente accorciato dal
+        // giunto. Se entrambe le basi arretrano o il piano raggiunge
+        // il vertice successivo, rifilare sul supporto originale.
+        if (curvedNeighbor) {
+            if (external) contact=true;
+            for (auto v : body.vertices()) {
+                const auto p=body.vertex(v).point;
+                if (dot(n,p-frame.origin())< -tol && dot(normal,p-neutral)>=-tol) contact=true;
+            }
         }
         for (auto edge : body.edges()) {
             const auto &e=body.edge(edge);
             if (outside(e,n,frame.origin())) return {};
-            if (e.curve->type()!=CurveType::Line && outside(e,normal,neutral)) contact=true;
+            if (!curvedNeighbor && e.curve->type()!=CurveType::Line && outside(e,normal,neutral)) contact=true;
         }
         for (auto f : body.faces()) {
             if (f==id || neighbors.count(f.index)) continue;
@@ -383,23 +607,6 @@ std::optional<Body> draftContact(const Body &body,const std::set<int> &chosen,co
     if (!contact) return {};
     Body out=body;
     BodyHistory current=indexHistory(body,body,HistoryRelation::Same);
-    const Vec3 center=.5*(bounds.lo+bounds.hi);
-    const double extent=bounds.diagonal()+16*tol;
-    for (const auto &cut : cuts) {
-        const Vec3 z=cut.normal, x=normalized(cross(pull,z));
-        const Vec3 top=center-dot(center-cut.point,z)*z;
-        const auto plane=makePlaneSheet(Frame3(top,z,x),extent);
-        BodyHistory stage;
-        out=clipSolidByFace(out,plane,false,{},&stage);
-        auto tool=generatedFaces(body,plane,{{0,EntityKind::Face,cut.face.index,HistoryRelation::Modified}});
-        current=transportHistory(stage,{&current,&tool});
-    }
-    if (out.faces().empty() || out.isSheet() || !checkBody(out,{true,true}).empty() ||
-        !(massProperties(out).volume>tol*tol*tol))
-        throw std::domain_error("sformo: contatto curvo non valido");
-    for (auto cap : caps) if (current.deleted(EntityKind::Face,0,cap.index))
-        throw std::domain_error("sformo: il contatto elimina una base");
-    if (history) *history=std::move(current);
-    return out;
+    return clipPlanes(body,std::move(out),std::move(current),cuts,caps,pull,bounds,history);
 }
 }

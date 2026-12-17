@@ -67,7 +67,75 @@ static void meshEdgeReview() {
     }
 }
 
-// Incluso in ViewportInteractionTest per verificare lo stato dell'anteprima.
+// Nessun evento Qt fra il cambio camera e il primo controllo: la scena
+// visibile è ancora quella precedente, anche su una GPU molto veloce.
+static void bgfxRotationAnnotations(CadViewport &view) {
+    using namespace ForgeCad;
+    const auto camera = view.camera_;
+    const auto selection = view.selection_;
+    view.setReferencePlanesVisible(true);
+    view.setAxesVisible(true);
+    view.selection_ = {SceneObjectKind::Plane, 0};
+    view.camera_.autoFit_ = false;
+    view.camera_.zoom_ = float(3.5 * view.referencePlaneHalf(0));
+    view.camera_.panX_ = view.camera_.panY_ = 0;
+    view.setViewFrame({1,0,0}, {0,0,1});
+    view.setSectionDragCallback([](double) {});
+    view.setSection(true, {0,0,2}, {0,0,1});
+    const auto overlay = [&] {
+        const double scale = view.devicePixelRatioF();
+        QImage image(view.size() * scale, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(scale);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        view.annotationSurface_->render(&painter, {}, {}, QWidget::DrawChildren);
+        painter.end();
+        return image;
+    };
+    const auto check = [&](const QImage &image) {
+        const auto ink = [&](QPointF position, int radius, QColor color) {
+            const auto dpr = image.devicePixelRatio();
+            const auto center = (position * dpr).toPoint();
+            const int r = qCeil(radius * dpr);
+            const auto area = QRect(center-QPoint(r,r), center+QPoint(r,r)).intersected(image.rect());
+            for (int y=area.top(); y<=area.bottom(); ++y)
+                for (int x=area.left(); x<=area.right(); ++x) {
+                    const auto pixel = image.pixelColor(x,y);
+                    if (pixel.alpha()>100 && qAbs(pixel.red()-color.red())<10 &&
+                        qAbs(pixel.green()-color.green())<10 && qAbs(pixel.blue()-color.blue())<10) return true;
+                }
+            return false;
+        };
+        const auto corners = view.planeCorners(0);
+        require(ink(view.projectWorldPoint(.75f*corners[0]+.25f*corners[1]), 3, Gui::kSelectionColor),
+                "contorno giallo sul piano selezionato");
+        const auto x = view.projectWorldPoint({float(1.1*view.axisDisplayLength()),0,0});
+        require(ink(x, 10, CadViewport::axisColor(0)), "lettera X sulla proiezione dell'asse");
+        require(ink(view.projectWorldPoint(view.sectionCenter()), 2, Qt::white), "gizmo sul centro della sezione");
+    };
+    require(!view.grabFramebuffer().isNull(), "scena 3D iniziale");
+    auto previous = overlay();
+    check(previous);
+    for (const float angle : {25.f, -35.f, 50.f}) {
+        view.camera_.yaw_ = angle;
+        view.camera_.pitch_ = angle * .4f;
+        view.update();
+        require(overlay() == previous, "le annotazioni anticipano la rotazione della scena");
+        require(!view.grabFramebuffer().isNull(), "scena 3D ruotata");
+        auto current = overlay();
+        require(current != previous, "annotazioni ferme dopo la rotazione");
+        check(current);
+        previous = std::move(current);
+    }
+    view.setSection(false);
+    view.setSectionDragCallback({});
+    view.camera_ = camera;
+    view.selection_ = selection;
+    view.setReferencePlanesVisible(false);
+    view.setAxesVisible(false);
+    view.update();
+}
+
 static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
     using namespace ForgeCad;
     auto &view = *page.viewport_;
@@ -157,6 +225,7 @@ static void bgfxSketchStrokeReview(PdfWindow &page, PdfWindow &other) {
                 "la mesh nasconde i tratti 2D e 3D realmente occlusi");
         require(countColor(frame, {5, 0, 4}, edge) == 0.0, "il bordo coincidente resta sotto lo schizzo");
     }
+    bgfxRotationAnnotations(view);
     const double originalOpacity = view.sketchBodyOpacity();
     view.setHiddenEdgesVisible(false);
     view.sketches_[0].visible = false; // Evita la sovrapposizione con il segmento di prova precedente.
@@ -246,9 +315,20 @@ static void bgfxWorkspaceReview(const QString &backend) {
         view.selectSketch(0);
 #ifdef FORGECAD_TEST_BGFX
         if (auto *surface = dynamic_cast<Gui::BgfxViewport *>(view.bgfxSurface_)) {
+            const auto beforeSketch = view.renderedFrameSerial();
+            view.update();
             require(waitFor([&] {
-                return surface->presentedSketch() && surface->presentedSketch()->logicalSize == view.size();
+                return view.renderedFrameSerial() > beforeSketch && surface->presentedAnnotations()
+                    && surface->presentedAnnotations()->logicalSize == view.size();
             }), "prima scena dello schizzo");
+            // Il test muove la camera direttamente. Un movimento fisico
+            // del puntatore fra due acquisizioni introdurrebbe un secondo pan.
+            struct IgnorePointerMotion final : QObject {
+                bool eventFilter(QObject *, QEvent *event) override {
+                    return event->type() == QEvent::MouseMove;
+                }
+            } ignorePointerMotion;
+            view.installEventFilter(&ignorePointerMotion);
             const auto saved = view.camera_;
             view.camera_.zoom_ = 46.f;
             view.camera_.panX_ = -12.5f;
@@ -265,7 +345,7 @@ static void bgfxWorkspaceReview(const QString &backend) {
                             qAbs(c.blue()-target.blue()) < 15) return true;
                     }
                     qWarning() << "Pan: pixel assente" << target << pixel << image.size() << image.devicePixelRatio()
-                               << view.size() << surface->presentedSketch()->logicalSize;
+                               << view.size() << surface->presentedAnnotations()->logicalSize;
                     return false;
                 };
                 return hasColor(middle, QColor(64,255,89)) && hasColor(middle + QPointF(20,0), QColor(51,214,255));
@@ -277,8 +357,8 @@ static void bgfxWorkspaceReview(const QString &backend) {
             view.update();
             require(aligned(view.grab().toImage(), previous), "nessuna annotazione anticipa la scena");
             require(waitFor([&] {
-                return surface->presentedSketch() && surface->presentedSketch()->direct
-                    && surface->presentedSketch()->logicalSize == view.size();
+                return surface->presentedAnnotations() && surface->presentedAnnotations()->direct
+                    && surface->presentedAnnotations()->logicalSize == view.size();
             }), "pan piano disegnato senza lettura GPU");
             require(aligned(view.grab().toImage(), middle()), "punto medio e segmento allineati durante il pan");
             QElapsedTimer timer;
@@ -290,8 +370,8 @@ static void bgfxWorkspaceReview(const QString &backend) {
                 view.update();
                 while (view.renderedFrameSerial() == serial && timer.elapsed() < 5000)
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-                require(view.renderedFrameSerial() > serial && surface->presentedSketch()
-                        && surface->presentedSketch()->direct, "pan continuo senza lettura GPU");
+                require(view.renderedFrameSerial() > serial && surface->presentedAnnotations()
+                        && surface->presentedAnnotations()->direct, "pan continuo senza lettura GPU");
                 require(aligned(view.grab().toImage(), middle()), "punto medio e segmento durante il pan continuo");
             }
             std::cout << "Pan diretto, " << steps << " posizioni con acquisizione Qt in "
@@ -299,10 +379,34 @@ static void bgfxWorkspaceReview(const QString &backend) {
             view.panning_ = false;
             view.update();
             require(waitFor([&] {
-                return surface->presentedSketch() && !surface->presentedSketch()->direct
-                    && surface->presentedSketch()->logicalSize == view.size();
+                return surface->presentedAnnotations() && !surface->presentedAnnotations()->direct
+                    && surface->presentedAnnotations()->logicalSize == view.size();
             }), "ritorno alla scena GPU");
             require(aligned(view.grab().toImage(), middle()), "punto medio e segmento allineati al rilascio");
+
+            const auto preferences = view.wheelZoom_.preferences();
+            view.wheelZoom_.setPreferences({ZoomInputMode::AnimatedWheel, 1., .25});
+            const QPoint anchor = view.rect().center();
+            QWheelEvent wheel(anchor, view.mapToGlobal(anchor), {}, QPoint(0, 360),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            const auto startZoom = view.camera_.zoom_;
+            {
+                // Impone passi deterministici lasciando libero il ciclo di paint.
+                QSignalBlocker pause(view.wheelZoom_.timer());
+                QApplication::sendEvent(&view, &wheel);
+                view.advanceWheelZoom(.125);
+                require(waitFor([&] {
+                    return surface->presentedAnnotations() && surface->presentedAnnotations()->direct;
+                }), "zoom animato piano senza lettura GPU");
+                require(view.camera_.zoom_ < startZoom && aligned(view.grab().toImage(), middle()),
+                        "segmento e punto medio nello stesso fotogramma durante lo zoom");
+                view.advanceWheelZoom(.125);
+            }
+            require(waitFor([&] {
+                return surface->presentedAnnotations() && !surface->presentedAnnotations()->direct;
+            }), "ritorno alla GPU dopo lo zoom");
+            require(aligned(view.grab().toImage(), middle()), "allineamento a fine zoom");
+            view.wheelZoom_.setPreferences(preferences);
             view.camera_ = saved;
             view.update();
         }

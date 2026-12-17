@@ -34,6 +34,7 @@
 #include "cad_display_cache.h"
 #include "cad_shape_analysis.h"
 #include "fk_curve_ops.h"
+#include "fk_draft.h"
 #include "cad_overlay_renderer.h"
 #include <QScrollArea>
 #include <array>
@@ -1857,7 +1858,7 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     auto *faces = new QPushButton(QStringLiteral("Scegli facce"), &dialog); faces->setCheckable(true);
     auto *allSides = new QPushButton(QStringLiteral("Tutti i fianchi"), &dialog);
     allSides->setObjectName(QStringLiteral("draftAllSides"));
-    allSides->setToolTip(QStringLiteral("Seleziona le facce laterali del profilo, comprese quelle dei fori. Esclude le basi parallele al piano neutro."));
+    allSides->setToolTip(QStringLiteral("Seleziona le facce laterali del profilo, comprese quelle dei fori. Esclude le basi riconosciute anche con un piano neutro inclinato."));
     auto *clear = new QPushButton(QStringLiteral("Azzera facce"), &dialog);
     auto *faceCount = new QLabel(&dialog);
     auto *neutralBox = new QComboBox(&dialog);
@@ -1874,8 +1875,8 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     form->addRow(QStringLiteral("Piano neutro:"), neutralBox); form->addRow(neutralPick); form->addRow(neutralLabel);
     form->addRow(QStringLiteral("Angolo:"), angle); form->addRow(reverse);
     form->addRow(wrappedNote(QStringLiteral("Il piano neutro resta fisso. Un angolo positivo restringe il solido nel verso di estrazione, uno negativo lo allarga. "
-        "Per profili estrusi con segmenti, archi, spline e NURBS scegli un piano perpendicolare all’estrusione. La selezione si estende ai fianchi tangenti fino allo spigolo netto. "
-        "Per i fianchi di rivoluzione scegli un piano perpendicolare all’asse che attraversi il meridiano. "
+        "Per i profili estrusi con archi, spline e NURBS puoi inclinare il piano neutro se i fianchi conservano le giunzioni. La selezione si estende ai fianchi tangenti fino allo spigolo netto. "
+        "Su una rivoluzione il piano inclinato può tagliare più volte ogni meridiano. Le tracce possono uscire dalle basi se il meridiano si prolunga senza tangenze. "
         "Su una lamina con più sezioni neutre il segno dell’angolo deve far incontrare i fianchi. "
         "Un piano neutro esterno può separare un prisma concavo in più solidi. Con Tutti i fianchi si inclinano anche le pareti dei fori."), &dialog));
     form->addRow(status);
@@ -1966,11 +1967,7 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
         const auto shape = bodies.value(definition.firstBody).forgeBody;
         if (!shape) return;
         QVector<EdgePoint> selection;
-        for (auto id : shape->faces()) {
-            const auto &s = shape->face(id).surface;
-            if (!s || (s->type()==SurfaceType::Plane &&
-                    norm(cross(static_cast<const Plane &>(*s).frame().zDir(),neutral.direction))<=angularResolution()))
-                continue;
+        for (auto id : draftSideFaces(*shape,neutral.direction)) {
             Vec3 point;
             if (!faceInteriorPoint(*shape,id,point)) {
                 status->setText(QStringLiteral("Selezione automatica incompleta. Scegli le facce nella vista."));

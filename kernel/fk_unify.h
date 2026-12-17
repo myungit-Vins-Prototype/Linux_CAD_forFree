@@ -31,6 +31,9 @@ Body unifySameDomain(const Body &body, double tolerance = scaledAccuracy(1e-6), 
 // unifySameDomain: non cambia automaticamente la topologia delle booleane.
 std::optional<Body> unifyTangentNurbsSupports(const Body &body, BodyHistory *history = nullptr);
 
+namespace detail {
+std::optional<Body> draftPositionAtlas(const Body &input, BodyHistory *history);
+}
 }
 
 #endif

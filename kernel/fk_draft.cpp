@@ -15,6 +15,84 @@
 #include <stdexcept>
 
 namespace ForgeCad::Kernel {
+std::vector<FaceId> draftSideFaces(const Body &body,const Vec3 &pullDirection) {
+    const auto pull=normalized(pullDirection);
+    Vec3 axis{},center{};
+    bool common=true, radial=true;
+    std::vector<FaceId> curved,planes,ordinary;
+    for (auto id : body.faces()) {
+        const auto &s=body.face(id).surface;
+        if (!s) continue;
+        if (s->type()==SurfaceType::Plane) {
+            planes.push_back(id);
+            if (norm(cross(static_cast<const Plane &>(*s).frame().zDir(),pull))>angularResolution())
+                ordinary.push_back(id);
+            continue;
+        }
+        ordinary.push_back(id);
+        Vec3 direction,base;
+        switch (s->type()) {
+        case SurfaceType::BSpline: {
+            auto axisHint=detail::splineCapAxis(body,id);
+            if (!axisHint) {common=false;continue;}
+            direction=*axisHint;
+            radial=false;
+            break;
+        }
+        case SurfaceType::Extrusion:
+            direction=static_cast<const ExtrusionSurface &>(*s).direction();
+            radial=false;
+            break;
+        case SurfaceType::Cylinder: {
+            const auto &frame=static_cast<const CylindricalSurface &>(*s).frame();
+            direction=frame.zDir(); base=frame.origin(); break;
+        }
+        case SurfaceType::Cone: {
+            const auto &frame=static_cast<const ConicalSurface &>(*s).frame();
+            direction=frame.zDir(); base=frame.origin(); break;
+        }
+        case SurfaceType::Sphere: {
+            const auto &frame=static_cast<const SphericalSurface &>(*s).frame();
+            direction=frame.zDir(); base=frame.origin(); break;
+        }
+        case SurfaceType::Torus: {
+            const auto &frame=static_cast<const ToroidalSurface &>(*s).frame();
+            direction=frame.zDir(); base=frame.origin(); break;
+        }
+        case SurfaceType::Revolution: {
+            const auto &rev=static_cast<const RevolutionSurface &>(*s);
+            direction=rev.axisDirection(); base=rev.axisPoint(); break;
+        }
+        default: common=false; continue;
+        }
+        if (curved.empty()) {axis=direction;center=base;}
+        else {
+            if (norm(cross(direction,axis))>angularResolution()) common=false;
+            if (norm(cross(base-center,axis))>linearResolution()) radial=false;
+        }
+        curved.push_back(id);
+    }
+    if (!common || curved.empty() || std::abs(dot(axis,pull))<=angularResolution()) return ordinary;
+    // Un settore di rivoluzione ha due chiusure passanti per l'asse.
+    // Una parete piana tangente a un arco, invece, fa parte del profilo.
+    std::vector<FaceId> lateral;
+    int caps=0;
+    for (auto id : planes) {
+        const auto &frame=static_cast<const Plane &>(*body.face(id).surface).frame();
+        if (norm(cross(frame.zDir(),axis))<=angularResolution()) {++caps;continue;}
+        if (std::abs(dot(frame.zDir(),axis))>angularResolution()) return ordinary;
+        lateral.push_back(id);
+        if (std::abs(dot(frame.origin()-center,frame.zDir()))>linearResolution()) radial=false;
+    }
+    // Un meridiano che torna alla quota di partenza ha una sola
+    // base anulare anche quando il piano neutro lo taglia piu' volte.
+    if (radial && caps>0 && (lateral.empty() || lateral.size()==2)) return curved;
+    if (caps!=2) return ordinary;
+    if (norm(cross(axis,pull))<=angularResolution()) return ordinary;
+    curved.insert(curved.end(),lateral.begin(),lateral.end());
+    return curved;
+}
+
 static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
                 const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
     if(history)*history={};
@@ -47,10 +125,14 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
     }
     for (EdgeId e : input.edges())
         if (!input.edge(e).curve || input.edge(e).curve->type() != CurveType::Line) polyhedral = false;
-    bool freeform = false;
+    bool freeform = false, tiltedCylinder = false;
     for (auto f : input.faces()) {
         const auto &s = input.face(f).surface;
         if (!s) throw std::domain_error("sformo: supporto della faccia assente");
+        if (s->type()==SurfaceType::Cylinder) {
+            const auto axis=static_cast<const CylindricalSurface &>(*s).frame().zDir();
+            tiltedCylinder |= norm(cross(axis,pull))>angularResolution() && std::abs(dot(axis,pull))>angularResolution();
+        }
         freeform |= s->type()==SurfaceType::Extrusion || s->type()==SurfaceType::BSpline;
     }
     // Su un profilo di soli archi e segmenti usa la propagazione anche
@@ -78,11 +160,24 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
             break;
         }
     }
-    if (!polyhedral && !input.isSheet() && !tangentBoundary) {
-        if (auto result=detail::draftContact(input,chosen,origin,pull,angle,history))
+    if (!polyhedral && !input.isSheet()) {
+        if (auto result=detail::draftContact(input,chosen,origin,pull,angle,history,tangentBoundary))
             return std::move(*result);
     }
-    if (freeform || tangentBoundary || (input.isSheet() && !polyhedral)) {
+    // Anche con tutti i fianchi selezionati un raccordo puo' finire
+    // al vertice del cono. Il percorso a topologia fissa lo invertirebbe.
+    bool vanishingRound=false;
+    if (!input.isSheet() && !tiltedCylinder) for (int index : chosen) {
+        const auto &face=input.face(FaceId(index));
+        if (face.surface->type()!=SurfaceType::Cylinder || !face.sense || face.loops.size()!=1) continue;
+        const auto &c=static_cast<const CylindricalSurface &>(*face.surface);
+        if (norm(cross(c.frame().zDir(),pull))>angularResolution()) continue;
+        for (auto fin : input.loopFins(face.loops.front())) {
+            const auto p=input.vertex(input.finStart(fin)).point;
+            if (c.radius()-dot(p-origin,pull)*std::tan(angle)<=tolerance) vanishingRound=true;
+        }
+    }
+    if (freeform || tiltedCylinder || tangentBoundary || vanishingRound || (input.isSheet() && !polyhedral)) {
         if (auto result = detail::draftProfile(input,chosen,origin,pull,angle,history)) {
             return std::move(*result);
         }

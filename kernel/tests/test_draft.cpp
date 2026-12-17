@@ -1,10 +1,18 @@
+#include "fk_unify.h"
 #include "fk_test.h"
+#include "fk_curve_surface.h"
+#include <algorithm>
+#include <map>
 #include "fk_draft.h"
 #include "fk_intersect.h"
 #include "fk_offset.h"
 #include "fk_extrude.h"
 #include "fk_revolve.h"
+#include "fk_surface_algo.h"
 #include "fk_bspline.h"
+#include "fk_bernstein.h"
+#include "fk_pcurve.h"
+#include "fk_curve_ops.h"
 #include "fk_nurbs.h"
 #include "fk_sew.h"
 #include "fk_blend.h"
@@ -280,6 +288,63 @@ FK_TEST(DraftSplineChain) {
         else FK_CHECK_NEAR(std::abs(s.normal(.5,2.).z()),std::sin(.05),1e-6);
     }
 }
+FK_TEST(DraftObliqueMixedProfile) {
+    for (bool rational : {false,true}) {
+        const auto body=makeExtrusion(Frame3(),{mixedDraftLoop(rational),{}},5.);
+        for (bool all : {false,true}) {
+            std::vector<FaceId> selected;
+            for (auto f : body.faces()) {
+                const auto &s=*body.face(f).surface;
+                if (s.type()==SurfaceType::Extrusion || (all && std::abs(s.normal(0,0).z())<.1))
+                    selected.push_back(f);
+            }
+            for (double sign : {1.,-1.}) {
+                const auto pull=sign*normalized(Vec3{.1,.05,1});
+                const auto out=draftFaces(body,selected,{5,2,2},pull,sign*.06);
+                checkProfileDraft(out);
+                FK_CHECK(massProperties(out).volume>0.);
+                for (auto f : selected) {
+                    const auto &face=out.face(f);
+                    const auto &s=*face.surface;
+                    const auto u=s.uDomain();
+                    const auto n=s.normal(s.type()==SurfaceType::Plane ? 0. : u.lo+.5*u.length(),0.);
+                    FK_CHECK_NEAR(dot(n,pull)*(face.sense ? 1. : -1.),std::sin(sign*.06),1e-6);
+                }
+            }
+        }
+    }
+}
+FK_TEST(DraftClosedSplineCorners) {
+    // Un solo bordo con quattro campate e due coppie di maniglie scollegate.
+    for (bool rational : {false,true}) {
+        std::vector<Vec2> poles{{0,0},{5,0},{10,-3},{16,0},{18,3},{25,7},{20,12},
+                                {14,17},{8,18},{2,14},{-4,10},{0,5},{0,0}};
+        std::vector<double> weights;
+        if (rational) {
+            weights.assign(poles.size(),1.);
+            weights[4]=.9;
+            weights[7]=1.1;
+        }
+        auto spline=std::make_shared<BSplineCurve<2>>(3,expandKnots({0,1,2,3,4},{4,3,3,3,4}),poles,weights);
+        const auto body=makeExtrusion(Frame3(),{ProfileLoop{{{spline,spline->domain()}}},{}},5.);
+        FaceId side;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) side=f;
+        for (double angle : {.05,-.05}) {
+            BodyHistory history;
+            auto out=draftFaces(body,{side},{},{0,0,1},angle,&history);
+            checkProfileDraft(out);
+            FK_CHECK((massProperties(body).volume-massProperties(out).volume)*angle>0.);
+            FK_CHECK(history.descendants(EntityKind::Face,0,side.index).size()==1);
+            const auto &face=out.face(side);
+            FK_CHECK(face.surface->isUPeriodic());
+            for (double t : {0.,.5,1.,1.5,2.,2.5,3.,3.5,4.}) {
+                const auto p=spline->point(t);
+                FK_CHECK(distance(face.surface->point(t,0.),Vec3{p.x(),p.y(),0.})<linearResolution());
+                FK_CHECK_NEAR(face.surface->normal(t,2.).z()*(face.sense ? 1. : -1.),std::sin(angle),1e-5);
+            }
+        }
+    }
+}
 FK_TEST(DraftPeriodicAndPlane) {
     auto ellipse = std::make_shared<Ellipse<2>>(Vec2{},Vec2{1,0},Vec2{0,1},10.,6.);
     auto rational = std::make_shared<BSplineCurve<2>>(toBSpline(*ellipse,0.,kTwoPi));
@@ -294,6 +359,9 @@ FK_TEST(DraftPeriodicAndPlane) {
     checkProfileDraft(out);
     FK_CHECK(massProperties(out).volume<massProperties(body).volume);
     FK_CHECK(out.face(side).surface->isUPeriodic());
+    const auto tilted=draftFaces(body,{side},{0,0,2},{.1,.05,1},.08);
+    checkProfileDraft(tilted);
+    FK_CHECK(tilted.face(side).surface->isUPeriodic());
     const auto plane = facesAsSheet(body,{cap});
     checkProfileDraft(draftFaces(plane,plane.faces(),{},{1,0,0},.1));
     FK_CHECK_THROWS(draftFaces(body,{side},{},{0,0,1},1.2));
@@ -336,6 +404,53 @@ FK_TEST(DraftFreeNurbsNeutralSection) {
     for (double t : {.1,.3,.5,.75,.9}) {
         FK_CHECK(distance(out.face(id).surface->point(t,0.),s->point(t,2.5))<linearResolution());
         FK_CHECK_NEAR(out.face(id).surface->normal(t,1.).z(),std::sin(.08),1e-6);
+    }
+}
+
+FK_TEST(DraftNonIsoNurbsSolid) {
+    auto body=makeExtrusion(Frame3(),{mixedDraftLoop(true),{}},5.);
+    FaceId side;
+    for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) side=f;
+    auto &support=body.face(side).surface;
+    const auto base=toBSplineSurface(*support,{0,1},{0,5});
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i=0;i<4;++i) for (int j=0;j<3;++j) {
+        auto p=base.pole(i,0);
+        p[2]=2.5*j;
+        if ((i==1 || i==2) && j==1) {
+            p[1]-=1.5;
+            p[2]+=i==1 ? -1.5 : 1.5;
+        }
+        poles.push_back(p);
+        weights.push_back(base.weight(i,0));
+    }
+    support=std::make_shared<BSplineSurface>(3,2,base.uKnots(),std::vector<double>{0,0,0,5,5,5},4,3,poles,weights);
+    FK_CHECK(checkBody(body,{true,true}).empty());
+    for (double sign : {1.,-1.}) {
+        const auto out=draftFaces(body,{side},{0,0,2.5},{0,0,sign},.04);
+        checkProfileDraft(out);
+        const Vec3 pull=normalized(Vec3{.12,-.05,sign}), origin{5,0,2.5};
+        FK_CHECK(draftSideFaces(body,pull).size()==4);
+        const auto oblique=draftFaces(body,{side},origin,pull,.04);
+        checkProfileDraft(oblique);
+        const auto &tilted=oblique.face(side);
+        for (double t : {.15,.3,.5,.75,.9}) {
+            const auto meridian=tilted.surface->uIso(t);
+            const auto roots=planeRoots(*meridian,meridian->domain(),pull,dot(origin,pull),linearResolution()*.001);
+            FK_CHECK(roots.parameters.size()==1);
+            const double h=roots.parameters.at(0);
+            FK_CHECK(projectPoint(*support,meridian->point(h)).distance<=linearResolution());
+            FK_CHECK_NEAR(dot(tilted.surface->normal(t,h),pull)*(tilted.sense?1.:-1.),std::sin(.04),1e-6);
+        }
+        const auto &face=out.face(side);
+        for (double u : {.1,.3,.5,.7,.9}) {
+            const auto &s=*face.surface;
+            const auto p=s.point(u,0.);
+            FK_CHECK(projectPoint(*support,p).distance<linearResolution());
+            FK_CHECK_NEAR(p.z(),2.5,linearResolution());
+            FK_CHECK_NEAR(sign*s.normal(u,1.).z()*(face.sense?1.:-1.),std::sin(.04),1e-5);
+        }
     }
 }
 
@@ -497,6 +612,19 @@ FK_TEST(DraftArcAutomaticChain) {
         if (s.type()==SurfaceType::Plane && std::abs(std::abs(s.normal(0,0).z())-std::sin(.05))<1e-8) ++inclined;
     }
     FK_CHECK(inclined==2);
+    for (double sign : {1.,-1.}) {
+        const Vec3 pull=normalized(Vec3{.1,-.05,sign});
+        const auto tilted=draftFaces(body,{side},{5,4,2},pull,.05);
+        checkProfileDraft(tilted);
+        int count=0;
+        for (auto f : tilted.faces()) {
+            const auto &face=tilted.face(f);
+            const auto &s=*face.surface;
+            if (s.type()==SurfaceType::Plane &&
+                std::abs(dot(s.normal(0,0),pull)*(face.sense ? 1. : -1.)-std::sin(.05))<1e-8) ++count;
+        }
+        FK_CHECK(count==2);
+    }
     // Partendo da una parete piana deve attraversare l'arco e raggiungere l'altra.
     for (auto f : body.faces()) {
         const auto &wall = *body.face(f).surface;
@@ -536,6 +664,18 @@ FK_TEST(DraftTrimmedExtrusion) {
     const auto &s = *out.face(out.faces().front()).surface;
     FK_CHECK(distance(s.point(.5,2.),support->point(.5,2.))<linearResolution());
     FK_CHECK_NEAR(s.normal(.5,3.).z(),-std::sin(.09),1e-6);
+    const Vec3 origin{5,-1,2};
+    for (double sign : {1.,-1.}) {
+        const auto pull=sign*normalized(Vec3{.1,.05,1});
+        const auto tilted=draftFaces(body,body.faces(),origin,pull,.09);
+        checkProfileDraft(tilted);
+        const auto &wall=*tilted.face(tilted.faces().front()).surface;
+        for (double u : {.3,.4,.5,.6,.7}) {
+            const double v=dot(origin-support->point(u,0.),pull)/pull.z();
+            FK_CHECK(distance(wall.point(u,v),support->point(u,v))<linearResolution());
+            FK_CHECK_NEAR(dot(wall.normal(u,v),pull),std::sin(.09),1e-6);
+        }
+    }
     FK_CHECK_THROWS(draftFaces(body,body.faces(),{},{1,0,0},.09));
 }
 
@@ -916,6 +1056,88 @@ Body draftPatch(const std::shared_ptr<BSplineSurface> &s) {
                                   {2,false,draftLine({0,1},{1,1}).curve},{3,false,draftLine({0,0},{0,1}).curve}}}};
     return Body::buildSheet(vertices,edges,{face});
 }
+}
+
+FK_TEST(DraftPeriodicNurbsSheet) {
+    // L'anello non ha bordi di testa piani. La quota oscilla in U o in V.
+    const auto ring=toBSpline(Ellipse<2>({},{1,0},{0,1},6.,4.),0.,kTwoPi);
+    const auto k=ring.knots();
+    const std::vector<double> q{0,0,0,1,1,1};
+    const int n=ring.poleCount();
+    for (bool swap : {false,true}) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i=0;i<(swap?3:n);++i) for (int j=0;j<(swap?n:3);++j) {
+            const int a=swap ? j:i,b=swap ? i:j;
+            auto p=ring.poles()[a];
+            poles.push_back({p.x(),p.y(),3.*(b-1)+.3*p.x()});
+            weights.push_back(ring.weight(a));
+        }
+        auto s=std::make_shared<BSplineSurface>(2,2,swap?q:k,swap?k:q,swap?3:n,swap?n:3,
+                                                poles,weights,!swap,swap);
+        const auto iso=[&](double r){return swap ? s->uIso(r):s->vIso(r);};
+        const auto r=ring.domain();
+        const auto uv=[&](double h){return std::make_shared<Line<2>>(swap?Vec2{h,0}:Vec2{0,h},
+                                                                       swap?Vec2{0,1}:Vec2{1,0});};
+        Body::BuildFace face{s,!swap,{{{0,true,uv(0.)}},{{1,false,uv(1.)}}}};
+        const auto body=Body::buildSheet({iso(0)->point(r.lo),iso(1)->point(r.lo)},
+                                         {{0,0,iso(0),r},{1,1,iso(1),r}},{face});
+        FK_CHECK(checkBody(body,{true,true}).empty());
+        auto out=draftFaces(body,body.faces(),{},{0,0,1},.08);
+        checkProfileDraft(out);
+        const auto &wall=*out.face(out.faces().front()).surface;
+        FK_CHECK(wall.isUPeriodic()==!swap && wall.isVPeriodic()==swap);
+        for (double t : {.1,.3,.5,.75,.9}) {
+            const double a=r.lo+t*r.length(),b=.5-.05*ring.point(a).x();
+            const auto u=swap?b:a,v=swap?a:b;
+            FK_CHECK(distance(wall.point(u,v),s->point(u,v))<=linearResolution());
+            FK_CHECK_NEAR(wall.normal(u,v).z()*(swap ? -1.:1.),std::sin(.08),1e-6);
+        }
+    }
+}
+
+FK_TEST(DraftOverlappingNurbsRows) {
+    // Le file si sovrappongono in quota, ma sono ordinate per ogni isocurva.
+    const std::vector<double> k{0,0,0,1,1,1};
+    for (bool transpose : {false,true}) for (double sign : {1.,-1.}) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
+            const int a=transpose ? j : i, b=transpose ? i : j;
+            poles.push_back({5.*a,a==1 ? -1. : 0.,sign*(3.*a+4.*b-7.)});
+            weights.push_back(1.+.05*a*b);
+        }
+        auto s=std::make_shared<BSplineSurface>(2,2,k,k,3,3,poles,weights);
+        auto body=draftPatch(s);
+        const auto out=draftFaces(body,body.faces(),{},{0,0,1},.09);
+        checkProfileDraft(out);
+        const auto &wall=*out.face(out.faces().front()).surface;
+        for (double t : {.1,.3,.5,.7,.9}) {
+            const auto curve=transpose ? s->vIso(t) : s->uIso(t);
+            const auto roots=planeRoots(*curve,{0.,1.},{0,0,1},0.,linearResolution()*.001);
+            FK_CHECK(roots.parameters.size()==1);
+            const double r=roots.parameters.at(0);
+            FK_CHECK(distance(wall.point(transpose ? r:t,transpose ? t:r),curve->point(r))<linearResolution());
+            FK_CHECK_NEAR(wall.normal(transpose ? r:t,transpose ? t:r).z(),std::sin(.09),1e-6);
+        }
+    }
+}
+FK_TEST(DraftExteriorRuledPatch) {
+    const std::vector<double> k{0,0,1,1}, q{0,0,0,1,1,1};
+    auto s=std::make_shared<BSplineSurface>(2,1,q,k,3,2,
+        std::vector<Vec3>{{-4,0,0},{-4,4,3},{0,-1,3},{0,3,6},{4,0,6},{4,4,9}});
+    auto body=draftPatch(s);
+    for (double z : {-2.,11.}) {
+        const auto out=draftFaces(body,body.faces(),{0,0,z},{0,0,1},.08);
+        checkProfileDraft(out);
+        const auto &wall=*out.face(out.faces().front()).surface;
+        for (double t : {.1,.5,.9}) {
+            const auto p=s->point(t,0.),d=s->point(t,1.)-p;
+            const auto a=wall.point(t,0.),b=wall.point(t,1.);
+            FK_CHECK(distance(p+((z-p.z())/d.z())*d,a+((z-a.z())/(b.z()-a.z()))*(b-a))<linearResolution());
+            FK_CHECK_NEAR(wall.normal(t,.5).z(),std::sin(.08),1e-6);
+        }
+    }
 }
 
 FK_TEST(DraftNeutralSaddle) {
@@ -1350,5 +1572,2049 @@ FK_TEST(DraftRevolvedArc) {
         auto &face=out.face(out.faces().front());
         FK_CHECK(face.surface->type()==SurfaceType::Cone);
         FK_CHECK_NEAR(norm(face.surface->point(0.,0.)),2.+offset,linearResolution());
+    }
+}
+
+FK_TEST(DraftToroidalBranches) {
+    for (double sweep : {kTwoPi,kHalfPi,-1.5*kPi}) for (bool sheet : {false,true}) {
+        auto arc=std::make_shared<Circle<2>>(Vec2{6,0},Vec2{1,0},Vec2{0,1},2.);
+        const Interval span{-.45,kPi+.45};
+        ProfileLoop loop{{{arc,span},draftLine(arc->point(span.hi),arc->point(span.lo))}};
+        const std::vector<ProfileLoop> arcs{ProfileLoop{{{arc,span}}}};
+        const auto body=sheet ? makeSheetRevolution(Frame3(),arcs,sweep)
+                              : makeRevolution(Frame3(),{loop,{}},sweep);
+        FaceId side;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Torus) side=f;
+        FK_CHECK(side.valid());
+        for (double z : {0.,2.}) {
+            BodyHistory history;
+            auto out=draftFaces(body,{side},{0,0,z},{0,0,1},.4,&history);
+            checkProfileDraft(out);
+            FK_CHECK(history.descendants(EntityKind::Face,0,side.index).size()==2);
+            FK_CHECK(out.faces().size()==body.faces().size()+1);
+            int bands=0;
+            for (auto f : out.faces()) {
+                const auto &face=out.face(f);
+                if (face.surface->type()!=SurfaceType::Cone) continue;
+                const auto &cone=static_cast<const ConicalSurface &>(*face.surface);
+                FK_CHECK_NEAR(cone.referenceRadius(),z==2. ? 6. : face.sense ? 8. : 4.,linearResolution());
+                FK_CHECK_NEAR(cone.normal(0.,0.).z()*(face.sense?1.:-1.),std::sin(.4),1.e-8);
+                ++bands;
+            }
+            FK_CHECK(bands==2);
+            FK_CHECK_THROWS(draftFaces(body,{side},{0,0,z},{0,0,1},-.4));
+        }
+    }
+}
+
+FK_TEST(DraftObliqueTorusSeam) {
+    for (double offset : {0.,5.}) for (double sweep : {kTwoPi,kHalfPi,-1.5*kPi}) {
+        auto arc=std::make_shared<Circle<2>>(Vec2{offset,0},Vec2{1,0},Vec2{0,1},2.);
+        const ProfileLoop loop{{{arc,{-.6,.6}}}};
+        const auto body=makeSheetRevolution(Frame3(),{loop},sweep);
+        const Vec3 pull=normalized(Vec3{.05,.03,1});
+        const auto out=draftFaces(body,body.faces(),{},pull,.09);
+        checkProfileDraft(out);
+        const auto &face=out.face(out.faces().front());
+        const auto &wall=*face.surface;
+        const auto u=wall.uDomain();
+        for (double f : {.15,.5,.85}) {
+            const double a=u.lo+f*u.length();
+            auto line=wall.uIso(a);
+            auto roots=planeRoots(*line,wall.vDomain(),pull,0.,linearResolution()*.001);
+            FK_CHECK(roots.parameters.size()==1);
+            const auto v=roots.parameters.at(0);
+            const auto p=line->point(v);
+            const double r=std::hypot(p.x(),p.y())-offset;
+            FK_CHECK(r>0.);
+            FK_CHECK_NEAR(std::hypot(r,p.z()),2.,linearResolution());
+            FK_CHECK_NEAR(dot(wall.normal(a,v),pull)*(face.sense?1.:-1.),std::sin(.09),1e-6);
+        }
+    }
+}
+
+FK_TEST(DraftObliqueRevolution) {
+    for (double sweep : {kTwoPi,kHalfPi,-1.5*kPi}) for (bool sheet : {true,false}) for (bool spline : {false,true}) {
+        auto meridian=spline ? draftSpline({{5,0},{6,2},{7,4},{5,6}},true) : draftLine({5,0},{5,6});
+        ProfileLoop loop{{draftLine({2,0},{5,0}),meridian,draftLine({5,6},{2,6}),draftLine({2,6},{2,0})}};
+        auto body=sheet ? makeSheetRevolution(Frame3(),{ProfileLoop{{meridian}}},sweep)
+                        : makeRevolution(Frame3(),{loop,{}},sweep);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()!=SurfaceType::Plane) selected.push_back(f);
+        const Vec3 origin{0,0,3},pull=(sweep<0. ? -1. : 1.)*normalized(Vec3{.12,-.07,1});
+        FK_CHECK(draftSideFaces(body,pull)==selected);
+        BodyHistory history;
+        auto out=draftFaces(body,selected,origin,pull,.09,&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.isSheet()==sheet);
+        for (auto f : selected) {
+            const auto &face=out.face(f);
+            const auto &s=*face.surface;
+            FK_CHECK(s.type()==SurfaceType::BSpline);
+            FK_CHECK(s.isUPeriodic()==(sweep==kTwoPi));
+            const auto u=s.uDomain();
+            for (double t : {.1,.4,.7,.9}) {
+                const double a=u.lo+t*u.length();
+                const auto n=s.normal(a,.5)*(face.sense ? 1. : -1.);
+                FK_CHECK_NEAR(dot(n,pull),std::sin(.09),1.e-6);
+                const auto mer=s.uIso(a);
+                const auto roots=planeRoots(*mer,s.vDomain(),pull,dot(origin,pull),linearResolution()*.01);
+                FK_CHECK(roots.parameters.size()==1);
+                const auto q=mer->point(roots.parameters.at(0));
+                FK_CHECK(projectPoint(*body.face(f).surface,q).distance<=linearResolution());
+                const double z0=s.point(a,0.).z(),z1=s.point(a,1.).z();
+                FK_CHECK_NEAR(std::min(z0,z1),0.,linearResolution());
+                FK_CHECK_NEAR(std::max(z0,z1),6.,linearResolution());
+            }
+            FK_CHECK(history.descendants(EntityKind::Face,0,f.index).size()==1);
+        }
+    }
+}
+
+FK_TEST(DraftObliqueExternalPlane) {
+    for (const auto &body : {makeCylinder(Frame3(),4.,6.),makeCone(Frame3(),4.,5.,6.)}) {
+        FaceId side;
+        for (auto f : body.faces()) if (body.face(f).surface->type()!=SurfaceType::Plane) side=f;
+        const Vec3 origin{0,0,-2};
+        const auto out=draftFaces(body,{side},origin,normalized(Vec3{.12,-.07,1}),.08);
+        checkProfileDraft(out);
+        FK_CHECK(massProperties(out).volume<massProperties(body).volume);
+        FK_CHECK_THROWS(draftFaces(body,{side},origin,{1,0,0},.08));
+    }
+}
+
+FK_TEST(DraftObliqueBranches) {
+    for (bool torus : {false,true}) for (double sweep : {kTwoPi,kHalfPi,-1.5*kPi}) for (bool sheet : {true,false}) {
+        auto meridian=draftSpline({{3,-1},{5,2},{7,2},{9,-1}},true);
+        auto closing=draftLine({9,-1},{3,-1});
+        if (torus) {
+            auto arc=std::make_shared<Circle<2>>(Vec2{6,0},Vec2{1,0},Vec2{0,1},2.);
+            const Interval span{-.45,kPi+.45};
+            meridian={arc,span};
+            closing=draftLine(arc->point(span.hi),arc->point(span.lo));
+        }
+        auto body=sheet ? makeSheetRevolution(Frame3(),{ProfileLoop{{meridian}}},sweep)
+                        : makeRevolution(Frame3(),{ProfileLoop{{meridian,closing}},{}},sweep);
+        FaceId side;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==
+            (torus ? SurfaceType::Torus : SurfaceType::Revolution)) side=f;
+        const Vec3 pull=normalized(Vec3{.03,-.02,1.});
+        const double angle=torus ? .4 : sheet ? -.6 : .6;
+        BodyHistory history;
+        const auto sides=draftSideFaces(body,pull);
+        FK_CHECK(sides==std::vector<FaceId>{side});
+        auto out=draftFaces(body,sides,{},pull,angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK(history.descendants(EntityKind::Face,0,side.index).size()==2);
+        FK_CHECK(history.generated(EntityKind::Edge,EntityKind::Face,0,side.index).size()==1);
+        for (auto f : out.faces()) {
+            const auto &face=out.face(f);
+            const auto &wall=*face.surface;
+            if (wall.type()!=SurfaceType::BSpline) continue;
+            FK_CHECK(wall.isUPeriodic()==(sweep==kTwoPi));
+            const auto u=wall.uDomain();
+            for (double fraction : {.12,.5,.81}) {
+                const double a=u.lo+fraction*u.length();
+                auto roots=planeRoots(*wall.uIso(a),wall.vDomain(),pull,0.,linearResolution()*.001);
+                FK_CHECK(roots.parameters.size()==1);
+                const auto v=roots.parameters.at(0);
+                FK_CHECK(projectPoint(*body.face(side).surface,wall.point(a,v)).distance<=linearResolution());
+                FK_CHECK_NEAR(dot(wall.normal(a,v),pull)*(face.sense?1.:-1.),std::sin(angle),1e-6);
+            }
+        }
+        FK_CHECK_THROWS(draftFaces(body,{side},{},pull,-angle));
+    }
+}
+
+FK_TEST(DraftObliqueThreeBranches) {
+    auto meridian=draftSpline({{3,-1},{5,3},{7,-3},{9,1}},false);
+    const Frame3 frame({10,-4,7},{0,1,0},{1,0,0});
+    for (double sweep : {kTwoPi,-kHalfPi}) {
+        auto body=makeSheetRevolution(frame,{ProfileLoop{{meridian}}},sweep);
+        const auto side=body.faces().front();
+        const Vec3 pull=normalized(Vec3{.015,1.,-.01});
+        for (double sign : {1.,-1.}) {
+            BodyHistory history;
+            auto out=draftFaces(body,{side},frame.origin(),sign*pull,-sign*.6,&history);
+            checkProfileDraft(out);
+            FK_CHECK(out.faces().size()==3);
+            FK_CHECK(history.generated(EntityKind::Edge,EntityKind::Face,0,side.index).size()==2);
+            for (auto f : out.faces()) {
+                const auto &face=out.face(f);
+                const auto &s=*face.surface;
+                for (double fraction : {.17,.54,.91}) {
+                    const double a=s.uDomain().lo+fraction*s.uDomain().length();
+                    auto roots=planeRoots(*s.uIso(a),s.vDomain(),pull,dot(frame.origin(),pull),linearResolution()*.001);
+                    FK_CHECK(roots.parameters.size()==1);
+                    const auto v=roots.parameters.at(0);
+                    FK_CHECK(projectPoint(*body.face(side).surface,s.point(a,v)).distance<=linearResolution());
+                    FK_CHECK_NEAR(dot(s.normal(a,v),pull)*(face.sense?1.:-1.),std::sin(-.6),1.e-6);
+                }
+            }
+        }
+        FK_CHECK_THROWS(draftFaces(body,{side},frame.origin(),{.12,1.,0.},-.6));
+    }
+}
+
+FK_TEST(DraftObliqueClippedMeridian) {
+    for (double sweep : {kTwoPi,kHalfPi,-1.5*kPi}) for (int kind=0;kind<6;++kind) {
+        auto m=draftSpline({{5,0},{6,2},{7,4},{5,6}},kind==1);
+        if (kind==4) m.curve=std::make_shared<TrimmedCurve<2>>(m.curve,0.,1.);
+        else if (kind==5) m={std::make_shared<Ellipse<2>>(Vec2{5,0},Vec2{1,0},Vec2{0,1},3.,2.),{-.12,.12}};
+        else if (kind>=2) {
+            auto arc=std::make_shared<Circle<2>>(Vec2{kind==2 ? 0. : 5.,0},Vec2{1,0},Vec2{0,1},2.);
+            m={arc,{-.12,.12}};
+        }
+        const auto body=makeSheetRevolution(Frame3(),{ProfileLoop{{m}}},sweep);
+        const Vec3 pull=normalized(Vec3{.16,-.08,1.});
+        const auto out=draftFaces(body,body.faces(),{},pull,.09);
+        checkProfileDraft(out);
+        const auto &face=out.face(out.faces().front());
+        const auto &wall=*face.surface;
+        const auto u=wall.uDomain();
+        int hits=0,misses=0;
+        for (int i=0;i<32;++i) {
+            const double a=u.lo+u.length()*(i+.5)/32.;
+            auto roots=planeRoots(*wall.uIso(a),wall.vDomain(),pull,0.,linearResolution()*.001);
+            for (double b : roots.parameters) {
+                ++hits;
+                FK_CHECK(projectPoint(*body.face(body.faces().front()).surface,wall.point(a,b)).distance<=linearResolution());
+            }
+            if (roots.parameters.empty()) ++misses;
+            FK_CHECK_NEAR(dot(wall.normal(a,.5),pull)*(face.sense?1.:-1.),std::sin(.09),1e-6);
+            for (double b : {0.,1.}) {
+                const double z=wall.point(a,b).z();
+                FK_CHECK(std::min(std::abs(z-m.curve->point(m.range.lo).y()),
+                                  std::abs(z-m.curve->point(m.range.hi).y()))<=linearResolution());
+            }
+        }
+        FK_CHECK(hits>0 && misses>0);
+    }
+}
+
+FK_TEST(DraftObliqueClippedBranches) {
+    for (double sweep : {kTwoPi,kHalfPi,-1.5*kPi}) for (bool torus : {false,true}) {
+        auto m=draftSpline({{3,-1},{5,2},{7,2},{9,-1}},true);
+        if (torus) {
+            auto arc=std::make_shared<Circle<2>>(Vec2{6,0},Vec2{1,0},Vec2{0,1},2.);
+            m={arc,{-.35,kPi+.35}};
+        }
+        const auto close=draftLine(m.curve->point(m.range.hi),m.curve->point(m.range.lo));
+        const auto body=makeRevolution(Frame3(),{ProfileLoop{{m,close}},{}},sweep);
+        const Vec3 pull=normalized(Vec3{.13,-.04,1.});
+        const auto sides=draftSideFaces(body,pull);
+        FK_CHECK(sides.size()==1);
+        const double angle=torus ? .4 : .6;
+        BodyHistory history;
+        auto out=draftFaces(body,sides,{},pull,angle,&history);
+        checkProfileDraft(out);
+        const auto side=sides.at(0);
+        FK_CHECK(history.generated(EntityKind::Edge,EntityKind::Face,0,side.index).size()==1);
+        int clipped=0,hits=0;
+        for (auto f : out.faces()) {
+            const auto &face=out.face(f);
+            const auto &wall=*face.surface;
+            if (wall.type()!=SurfaceType::BSpline) continue;
+            const auto u=wall.uDomain();
+            for (int i=0;i<16;++i) {
+                const double a=u.lo+u.length()*(i+.5)/16.;
+                const auto roots=planeRoots(*wall.uIso(a),wall.vDomain(),pull,0.,linearResolution()*.001);
+                if (roots.parameters.empty()) ++clipped;
+                for (double b : roots.parameters) {
+                    ++hits;
+                    FK_CHECK(projectPoint(*body.face(side).surface,wall.point(a,b)).distance<=linearResolution());
+                }
+                FK_CHECK_NEAR(dot(wall.normal(a,.5),pull)*(face.sense?1.:-1.),std::sin(angle),1e-6);
+            }
+        }
+        FK_CHECK(clipped>0 && hits>0);
+        FK_CHECK_THROWS(draftFaces(body,sides,{},pull,-angle));
+    }
+}
+
+FK_TEST(DraftSphereOffAxisCircle) {
+    auto arc=std::make_shared<Circle<2>>(Vec2{},Vec2{1,0},Vec2{0,1},5.);
+    const Interval span{.25,1.3};
+    const ProfileSegment m{arc,span};
+    const auto a=arc->point(span.lo),b=arc->point(span.hi);
+    const Vec2 c{0,b.y()},d{0,a.y()};
+    ProfileLoop loop{{m,draftLine(b,c),draftLine(c,d),draftLine(d,a)}};
+    const Vec3 pull=normalized(Vec3{.8,0,.6});
+    for (double offset : {3.,4.}) {
+        const Vec3 origin=offset*pull;
+        for (bool sheet : {true,false}) {
+            auto body=sheet ? makeSheetRevolution(Frame3(),{ProfileLoop{{m}}},kTwoPi)
+                            : makeRevolution(Frame3(),{loop,{}},kTwoPi);
+            const auto sides=draftSideFaces(body,pull);
+            FK_CHECK(sides.size()==1);
+            for (double sign : {1.,-1.}) {
+                auto out=draftFaces(body,sides,origin,sign*pull,sign*.08);
+                checkProfileDraft(out);
+                const auto &face=out.face(sides.front());
+                const auto &wall=*face.surface;
+                int hits=0;
+                for (int i=0;i<32;++i) {
+                    const double u=wall.uDomain().lo+i*wall.uDomain().length()/32.;
+                    const auto roots=planeRoots(*wall.uIso(u),wall.vDomain(),pull,offset,linearResolution()*.001);
+                    for (double v : roots.parameters) {
+                        ++hits;
+                        FK_CHECK_NEAR(norm(wall.point(u,v)),5.,linearResolution());
+                    }
+                    FK_CHECK_NEAR(dot(wall.normal(u,.5),pull)*(face.sense?1.:-1.),std::sin(.08),1e-6);
+                }
+                FK_CHECK(hits>0 && hits<32);
+            }
+            FK_CHECK_THROWS(draftFaces(body,sides,5.*pull,pull,.08));
+            FK_CHECK_THROWS(draftFaces(body,sides,origin,pull,.8));
+        }
+    }
+}
+
+FK_TEST(DraftVanishingRound) {
+    auto arc=std::make_shared<Circle<2>>(Vec2{9,1},Vec2{1,0},Vec2{0,1},1.);
+    ProfileLoop loop{{draftLine({0,0},{9,0}),{arc,{-kHalfPi,0.}},draftLine({10,1},{10,8}),
+                      draftLine({10,8},{0,8}),draftLine({0,8},{0,0})}};
+    auto body=makeExtrusion(Frame3(),{loop,{}},5.);
+    FaceId side;
+    for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Cylinder) side=f;
+    for (bool all : {false,true}) for (double sign : {1.,-1.}) for (double offset : {0.,-6.}) {
+        const Vec3 pull{0,0,sign},origin{0,0,(sign>0 ? 0. : 5.)+sign*offset};
+        const auto sides=all ? draftSideFaces(body,pull) : std::vector<FaceId>{side};
+        BodyHistory history;
+        auto out=draftFaces(body,sides,origin,pull,std::atan(.25),&history);
+        checkProfileDraft(out);
+        FK_CHECK(massProperties(out).volume<massProperties(body).volume);
+        FK_CHECK(history.deleted(EntityKind::Face,0,side.index)==(offset<0.));
+        FK_CHECK(out.faces().size()==(offset<0. ? 6 : 7));
+        if (offset==0.) {
+            // Rettangolo a lati variabili meno il raccordo che si annulla
+            // dopo i primi quattro mm di altezza.
+            const double rate=all ? .5 : .25;
+            const double volume=400.-225.*rate+125.*rate*rate/3.-(1.-kPi/4.)*4./3.;
+            FK_CHECK_NEAR(massProperties(out).volume,volume,1.e-5);
+            const auto ids=history.descendants(EntityKind::Face,0,side.index);
+            const auto &face=out.face(FaceId(ids.at(0)));
+            FK_CHECK(face.surface->type()==SurfaceType::Cone);
+            bool apex=false;
+            for (auto v : out.vertices())
+                if (distance(out.vertex(v).point,Vec3{9,1,sign>0 ? 4. : 1.})<linearResolution()) apex=true;
+            FK_CHECK(apex);
+        }
+    }
+}
+
+FK_TEST(DraftObliqueMixedChamfer) {
+    ProfileLoop polygon{{draftSpline({{0,0},{3,-1},{7,-1},{10,0}},true),draftLine({10,0},{10,9}),
+                         draftLine({10,9},{9,10}),draftLine({9,10},{0,10}),draftLine({0,10},{0,0})}};
+    auto body=makeExtrusion(Frame3(),{polygon,{}},5.);
+    const Vec3 pull=normalized(Vec3{.03,.04,1.});
+    const auto selected=draftSideFaces(body,pull);
+    auto out=draftFaces(body,selected,{5,5,0},pull,std::atan(.45));
+    checkProfileDraft(out);
+    int peaks=0;
+    for (auto v : out.vertices()) {
+        const auto z=out.vertex(v).point.z();
+        if (z>linearResolution() && z<5.-linearResolution()) ++peaks;
+    }
+    FK_CHECK(peaks==1);
+}
+
+FK_TEST(DraftRoundTransitions) {
+    for (bool notch : {false,true}) for (double slope : {.2,.3,.4}) {
+        auto first=std::make_shared<Circle<2>>(Vec2{11,1},Vec2{1,0},Vec2{0,1},1.);
+        auto second=std::make_shared<Circle<2>>(Vec2{10.5,10.5},Vec2{1,0},Vec2{0,1},1.5);
+        ProfileLoop loop{{draftLine({0,0},{11,0}),{first,{-kHalfPi,0.}},draftLine({12,1},{12,10.5}),
+                          {second,{0.,kHalfPi}},draftLine({10.5,12},{0,12})}};
+        if (notch) {
+            loop.segments.back()=draftLine({10.5,12},{6,12});
+            loop.segments.push_back(draftLine({6,12},{6,7}));
+            loop.segments.push_back(draftLine({6,7},{0,7}));
+        }
+        loop.segments.push_back(draftLine(notch ? Vec2{0,7} : Vec2{0,12},{0,0}));
+        auto body=makeExtrusion(Frame3(),{loop,{}},5.);
+        const auto selected=draftSideFaces(body,{0,0,1});
+        auto out=draftFaces(body,selected,{},{0,0,1},std::atan(slope));
+        checkProfileDraft(out);
+        for (auto point : {Vec3{11,1,1./slope},Vec3{10.5,10.5,1.5/slope}}) {
+            if (point.z()>5.+linearResolution()) continue;
+            bool found=false;
+            for (auto v : out.vertices()) if (distance(out.vertex(v).point,point)<linearResolution()) found=true;
+            FK_CHECK(found);
+        }
+    }
+}
+
+FK_TEST(DraftTrimAdjacentSpline) {
+    for (auto [slope,offset] : {std::pair{.4,0.},std::pair{.2,0.},std::pair{.15,-1.}})
+    for (bool rational : {false,true}) for (double sign : {1.,-1.}) {
+        ProfileLoop loop{{draftLine({1,0},{10,0}),draftLine({10,0},{11,1}),draftLine({11,1},{11,8}),
+                          draftLine({11,8},{0,8}),draftLine({0,8},{0,1}),draftSpline({{0,1},{.2,.6},{.7,.1},{1,0}},rational)}};
+        auto body=makeExtrusion(Frame3(),{loop,{}},5.);
+        FaceId side,curve;
+        for (auto f : body.faces()) {
+            const auto &face=body.face(f);
+            if (face.surface->type()==SurfaceType::Extrusion) curve=f;
+            if (face.surface->type()==SurfaceType::Plane && face.surface->normal(0,0).y()*(face.sense?1.:-1.)<-.99) side=f;
+        }
+        BodyHistory history;
+        const Vec3 origin{0,0,(sign>0 ? 0. : 5.)+sign*offset};
+        auto out=draftFaces(body,{side},origin,{0,0,sign},std::atan(slope),&history);
+        checkProfileDraft(out);
+        FK_CHECK(!history.deleted(EntityKind::Face,0,curve.index));
+        FK_CHECK(!history.deleted(EntityKind::Face,0,side.index));
+        bool peak=false;
+        for (auto v : out.vertices()) {
+            const auto p=out.vertex(v).point;
+            FK_CHECK(p.y()>=slope*sign*(p.z()-origin.z())-linearResolution());
+            if (distance(p,origin+Vec3{11,1,sign/slope})<=linearResolution()) peak=true;
+        }
+        FK_CHECK(peak==(slope*(5.-offset)>=1.));
+    }
+}
+
+FK_TEST(DraftVariableFillet) {
+    auto box=makeBox(Frame3(),12,10,5);
+    for (bool smooth : {false,true}) for (bool both : {false,true}) {
+        BlendProfileSpec spec;
+        spec.radii={1.,1.5,.8};
+        spec.smooth=smooth;
+        std::vector<EdgeId> edges{nearestEdge(box,{12,0,2.5},.01)};
+        if (both) edges.push_back(nearestEdge(box,{0,10,2.5},.01));
+        auto body=blendProfileEdges(box,edges,1.5,spec,false);
+        std::vector<FaceId> blends;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) blends.push_back(f);
+        FK_CHECK(blends.size()==edges.size());
+        for (double z : {0.,2.5,5.}) {
+            const Vec3 origin{0,0,z},pull{0,0,z==5. ? -1. : 1.};
+            const double slope=z==2.5 ? .75 : .4;
+            BodyHistory history;
+            auto out=draftFaces(body,blends,origin,pull,std::atan(slope),&history);
+            checkProfileDraft(out);
+            for (auto blend : blends) {
+                const auto ids=history.descendants(EntityKind::Face,0,blend.index);
+                FK_CHECK(ids.size()==1);
+                const auto &face=out.face(FaceId(ids.at(0)));
+                FK_CHECK(face.surface->type()==SurfaceType::Cone);
+                const auto &cone=dynamic_cast<const ConicalSurface &>(*face.surface);
+                const auto &s=*body.face(blend).surface;
+                auto roots=planeRoots(*s.vIso(s.vDomain().lo),s.uDomain(),pull,dot(origin,pull),linearResolution()*.001);
+                const auto arc=s.uIso(roots.parameters.at(0));
+                for (double t : {.1,.5,.9}) {
+                    const auto p=arc->point(arc->domain().lo+t*arc->domain().length());
+                    FK_CHECK_NEAR(distance(p,cone.frame().origin()),cone.referenceRadius(),linearResolution());
+                }
+                bool apex=false;
+                for (auto v : out.vertices())
+                    if (distance(out.vertex(v).point,cone.frame().origin()+(cone.referenceRadius()/slope)*pull)<linearResolution()) apex=true;
+                FK_CHECK(apex);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftSplitMovingCurves) {
+    for (bool hole : {false,true}) for (bool both : {false,true}) for (bool rational : {false,true}) {
+        auto a=draftSpline({{-8,-4},{-4,0},{4,0},{8,-4}},rational);
+        auto b=draftSpline({{8,4},{4,0},{-4,0},{-8,4}},false);
+        ProfileLoop loop{{{a.curve,{0.,.5}},{a.curve,{.5,1.}},draftLine({8,-4},{8,4})}};
+        if (both) {
+            loop.segments.push_back({b.curve,{0.,.5}});
+            loop.segments.push_back({b.curve,{.5,1.}});
+        } else loop.segments.push_back(b);
+        loop.segments.push_back(draftLine({-8,4},{-8,-4}));
+        ProfileRegion profile{loop,{}};
+        if (hole) {
+            auto circle=std::make_shared<Circle<2>>(Vec2{-7,0},Vec2{1,0},Vec2{0,-1},.3);
+            profile.holes.push_back(ProfileLoop{{{circle,{0.,kTwoPi}}}});
+        }
+        auto body=makeExtrusion(Frame3(),profile,5.);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+        FK_CHECK(selected.size()==(both ? 4 : 3));
+        BodyHistory history;
+        auto out=draftFaces(body,selected,{},{0,0,1},std::atan(.3),&history);
+        checkProfileDraft(out);
+        for (auto f : selected) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+        int cylinders=0,seams=0;
+        for (auto f : out.faces()) if (out.face(f).surface->type()==SurfaceType::Cylinder) ++cylinders;
+        for (auto e : out.edges()) {
+            const auto &edge=out.edge(e);
+            const auto a=out.finFace(edge.forward),b=out.finFace(edge.backward);
+            if (out.face(a).surface->type()!=SurfaceType::BSpline ||
+                out.face(b).surface->type()!=SurfaceType::BSpline) continue;
+            ++seams;
+            for (auto f : {edge.forward,edge.backward}) {
+                const auto &face=out.face(out.finFace(f));
+                const auto uv=out.fin(f).pcurve->point(edge.range.lo+.5*edge.range.length());
+                FK_CHECK_NEAR(face.surface->normal(uv.x(),uv.y()).z()*(face.sense?1.:-1.),std::sin(std::atan(.3)),1e-6);
+            }
+        }
+        FK_CHECK(seams==1);
+        FK_CHECK(cylinders==(hole ? 1 : 0));
+    }
+}
+
+FK_TEST(DraftSimultaneousMovingChains) {
+    const std::vector<double> knots{0,0,0,0,0,1,1,1,1,1};
+    ProfileLoop loop;
+    for (double sign : {1.,-1.}) {
+        std::vector<Vec2> poles{{-10,-2.125},{-5,.875},{0,-83./24.},{5,.875},{10,-2.125}};
+        for (auto &point : poles) point=sign*point;
+        auto curve=std::make_shared<BSplineCurve<2>>(4,knots,poles);
+        for (auto r : {Interval{0,.25},Interval{.25,.75},Interval{.75,1.}})
+            loop.segments.push_back({curve,r});
+        loop.segments.push_back(draftLine(poles.back(),-poles.front()));
+    }
+    const auto body=makeExtrusion(Frame3(),{loop,{}},5.);
+    std::vector<FaceId> selected;
+    for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+    FK_CHECK(selected.size()==6);
+    for (double sign : {1.,-1.}) for (bool through : {false,true}) {
+        const Vec3 pull{0,0,sign};
+        const Vec3 origin=Vec3{0,0,sign>0 ? 0. : 5.}-(through ? 52. : 0.)*pull;
+        BodyHistory history;
+        auto out=draftFaces(body,selected,origin,pull,std::atan(through ? .0195 : .212),&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.shells().size()==(through ? 3 : 1));
+        for (auto f : selected) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+    }
+}
+
+FK_TEST(DraftFourVariableFilletsRotated) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    auto box=makeBox(frame,18,14,5);
+    BlendProfileSpec spec;
+    spec.radii={1.,1.5,.8};
+    std::vector<EdgeId> edges;
+    for (double x : {0.,18.}) for (double y : {0.,14.})
+        edges.push_back(nearestEdge(box,frame.toGlobal({x,y,2.5}),.01));
+    auto body=blendProfileEdges(box,edges,1.5,spec,false);
+    for (double z : {0.,2.,5.}) {
+        const auto origin=frame.toGlobal({0,0,z});
+        const auto pull=(z==5. ? -1. : 1.)*frame.zDir();
+        auto sides=draftSideFaces(body,pull);
+        if (z==2.) {
+            for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) {
+                sides={f};
+                break;
+            }
+        }
+        auto out=draftFaces(body,sides,origin,pull,std::atan(.6));
+        checkProfileDraft(out);
+        int cones=0;
+        for (auto f : out.faces()) {
+            const auto &s=*out.face(f).surface;
+            if (s.type()!=SurfaceType::Cone) continue;
+            const auto &cone=static_cast<const ConicalSurface &>(s);
+            FK_CHECK_NEAR(dot(cone.frame().origin()-origin,pull),0.,linearResolution());
+            FK_CHECK_NEAR(cone.semiAngle(),-std::atan(.6),1.e-8);
+            ++cones;
+        }
+        FK_CHECK(cones==4);
+    }
+}
+
+void checkDraftJunction(const Frame3 &frame,bool both,bool rational,double shift,bool reverse) {
+    auto a=draftSpline({{-8,-4},{-5,-2.5},{-2,-1.5},{shift,-1}},rational);
+    auto b=draftSpline({{shift,-1},{2,-1.5},{5,-2.5},{8,-4}},false);
+    auto c=draftSpline({{8,4},{4,0},{-4,0},{-8,4}},false);
+    ProfileLoop loop{{a,b,draftLine({8,-4},{8,4})}};
+    if (both) {
+        loop.segments.push_back(draftSpline({{8,4},{5,2.5},{2,1.5},{-shift,1}},false));
+        loop.segments.push_back(draftSpline({{-shift,1},{-2,1.5},{-5,2.5},{-8,4}},false));
+    } else loop.segments.push_back(c);
+    loop.segments.push_back(draftLine({-8,4},{-8,-4}));
+    auto body=makeExtrusion(frame,{loop,{}},5.);
+    std::vector<FaceId> selected;
+    for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+    BodyHistory history;
+    const double z=reverse ? 5. : 0.;
+    auto out=draftFaces(body,selected,frame.toGlobal({0,0,z}),(reverse ? -1. : 1.)*frame.zDir(),std::atan(.3),&history);
+    checkProfileDraft(out);
+    FK_CHECK(selected.size()==(both ? 4 : 3));
+    for (auto f : selected) {
+        const auto ids=history.descendants(EntityKind::Face,0,f.index);
+        FK_CHECK(ids.size()==1);
+        const auto loop=out.face(FaceId(ids.at(0))).loops.front();
+        for (auto fin : body.loopFins(body.face(f).loops.front())) {
+            const auto p=body.vertex(body.finStart(fin)).point;
+            if (std::abs(frame.toLocal(p).z()-z)<linearResolution()) {
+                bool found=false;
+                for (auto use : out.loopFins(loop))
+                    if (distance(p,out.vertex(out.finStart(use)).point)<linearResolution()) found=true;
+                FK_CHECK(found);
+            }
+        }
+    }
+    // Con due spigoli speculari le due confluenze coincidono.
+    const bool same=both && !rational && shift==0.;
+    int peaks=0;
+    for (auto v : out.vertices()) {
+        const double h=frame.toLocal(out.vertex(v).point).z();
+        if (h<=linearResolution() || h>=5.-linearResolution()) continue;
+        ++peaks;
+        int valence=0;
+        for (auto e : out.edges()) if (out.edgeStart(e)==v || out.edgeEnd(e)==v) ++valence;
+        FK_CHECK(valence==(same ? 4 : 3));
+    }
+    FK_CHECK(peaks==(both && !same ? 2 : 1));
+}
+
+FK_TEST(DraftTripleJunction) {
+    for (bool both : {false,true}) for (bool rational : {false,true}) for (double shift : {0.,.65})
+        checkDraftJunction(Frame3(),both,rational,shift,both);
+}
+
+FK_TEST(DraftExtendedJunction) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    for (bool reverse : {false,true}) for (bool both : {false,true}) for (bool rational : {false,true})
+        checkDraftJunction(frame,both,rational,.85,reverse);
+}
+
+FK_TEST(DraftTrimmedConicEnds) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    auto box=makeBox(frame,18,14,5);
+    std::vector<EdgeId> edges;
+    for (double x : {0.,18.}) for (double y : {0.,14.})
+        edges.push_back(nearestEdge(box,frame.toGlobal({x,y,2.5}),.01));
+    for (bool smooth : {false,true}) {
+        BlendProfileSpec spec;
+        spec.rho=.2;
+        spec.radii={1.,1.5,.8};
+        spec.smooth=smooth;
+        auto body=blendProfileEdges(box,edges,1.5,spec,false);
+        for (double z : {0.,5.}) {
+            const auto origin=frame.toGlobal({0,0,z});
+            const auto pull=(z==5. ? -1. : 1.)*frame.zDir();
+            auto out=draftFaces(body,draftSideFaces(body,pull),origin,pull,std::atan(.035));
+            checkProfileDraft(out);
+            int caps=0;
+            for (auto f : out.faces()) {
+                const auto &s=*out.face(f).surface;
+                if (s.type()!=SurfaceType::BSpline) continue;
+                ++caps;
+                const auto u=s.uDomain();
+                for (double h : {0.,5.}) {
+                    const auto a=frame.toLocal(s.point(u.lo,h)),b=frame.toLocal(s.point(u.hi,h));
+                    const double radius=z==0. ? 1. : .8;
+                    // I due punti di tangenza scorrono sui piani. Dopo il
+                    // taglio il contatto arretra rispetto alla tangente iniziale.
+                    const double chord=distance(a,b);
+                    if (h==0.) FK_CHECK_NEAR(chord,std::sqrt(2.)*radius,linearResolution());
+                    else FK_CHECK(chord>std::sqrt(2.)*(radius-h*.035)+linearResolution());
+                }
+            }
+            FK_CHECK(caps==4);
+        }
+    }
+}
+
+FK_TEST(DraftVariableConicFillet) {
+    auto box=makeBox(Frame3(),12,10,5);
+    for (double rho : {.33,.5,.56}) {
+        BlendProfileSpec spec;
+        spec.rho=rho;
+        spec.radii={1.,1.5,.8};
+        auto body=blendProfileEdges(box,{nearestEdge(box,{12,0,2.5},.01)},1.5,spec,false);
+        int count=0;
+        for (auto f : body.faces()) {
+            const auto &s=*body.face(f).surface;
+            if (s.type()!=SurfaceType::BSpline) continue;
+            ++count;
+            for (double z : {0.,2.5,5.}) for (double slope : {-.035,.035}) {
+                const Vec3 origin{0,0,z},pull{0,0,z==5. ? -1. : 1.};
+                BodyHistory history;
+                auto out=draftFaces(body,{f},origin,pull,std::atan(slope),&history);
+                checkProfileDraft(out);
+                const auto ids=history.descendants(EntityKind::Face,0,f.index);
+                FK_CHECK(ids.size()==1);
+                const auto &support=*out.face(FaceId(ids.at(0))).surface;
+                FK_CHECK(support.type()==SurfaceType::BSpline);
+                const auto roots=planeRoots(*s.vIso(s.vDomain().lo),s.uDomain(),pull,dot(origin,pull),linearResolution()*.001);
+                const auto arc=s.uIso(roots.parameters.at(0));
+                for (double t : {.1,.5,.9}) {
+                    const auto p=arc->point(arc->domain().lo+t*arc->domain().length());
+                    FK_CHECK(projectPoint(support,p).distance<linearResolution());
+                }
+            }
+        }
+        FK_CHECK(count==1);
+    }
+}
+
+FK_TEST(DraftConicCollapse) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    auto box=makeBox(frame,18,14,5);
+    for (double rho : {.2,.5,.56}) {
+        BlendProfileSpec spec;
+        spec.rho=rho;
+        spec.radii={1.,1.5,.8};
+        auto body=blendProfileEdges(box,{nearestEdge(box,frame.toGlobal({18,0,2.5}),.01)},1.5,spec,false);
+        FaceId blend;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) blend=f;
+        FK_CHECK(blend.valid());
+        for (double slope : {.165,.2,.35,-.35}) {
+            const double z=slope<0. ? 5. : 0.;
+            const auto origin=frame.toGlobal({0,0,z}),pull=frame.zDir();
+            BodyHistory history;
+            auto out=draftFaces(body,{blend},origin,pull,std::atan(slope),&history);
+            checkProfileDraft(out);
+            FK_CHECK(massProperties(out).volume>0.);
+            const double radius=slope<0. ? .8 : 1.;
+            const double weight=rho/(1.-rho);
+            const double tip=rho>.4 ? radius : radius*(1.-rho)/(2.-std::sqrt(2.));
+            const auto children=history.descendants(EntityKind::Face,0,blend.index);
+            FK_CHECK(children.size()==(rho>.4 ? 2 : 1));
+            const auto vertexAt=[&](Vec3 p) {
+                for (auto v : out.vertices())
+                    if (distance(out.vertex(v).point,frame.toGlobal(p))<linearResolution()) return true;
+                return false;
+            };
+            FK_CHECK(vertexAt({18.-radius,0,z}));
+            FK_CHECK(vertexAt({18.,radius,z}));
+            if (tip<=5.*std::abs(slope)) {
+                FK_CHECK(vertexAt({18.-tip,tip,z+tip/slope}));
+                const double d=5.*std::abs(slope);
+                FK_CHECK(vertexAt({18.-d,d,5.-z}));
+            }
+            if (rho>.4) {
+                const double first=radius/(std::sqrt(2.)*weight);
+                const double inset=.5*radius/(1.+weight)+first/std::sqrt(2.);
+                FK_CHECK(vertexAt({18.-inset,inset,z+first/slope}));
+            }
+        }
+    }
+}
+
+FK_TEST(DraftIndependentJunction) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    for (int count : {3,4,5,6}) for (bool reverse : {false,true}) {
+        ProfileLoop loop;
+        const double x=1.+13.*std::pow(1./std::tan(kPi/count),2),k=(4.-x)/3.;
+        const auto p=[&](int i,double a,double b) {
+            const double t=i*kTwoPi/count;
+            return Vec2{a*std::cos(t)-b*std::sin(t),a*std::sin(t)+b*std::cos(t)};
+        };
+        const bool rational=count==3 && reverse;
+        for (int i=0;i<count;++i) {
+            loop.segments.push_back(draftSpline({p(i,x,-6),p(i,k,-2),p(i,k,2),p(i,x,6)},rational && i==0));
+            loop.segments.push_back(draftLine(p(i,x,6),p((i+1)%count,x,-6)));
+        }
+        auto body=makeExtrusion(frame,{loop,{}},5.);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+        const auto origin=frame.toGlobal({0,0,reverse ? 5. : 0.});
+        const auto pull=(reverse ? -1. : 1.)*frame.zDir();
+        BodyHistory history;
+        auto out=draftFaces(body,selected,origin,pull,std::atan(.25),&history);
+        checkProfileDraft(out);
+        FK_CHECK(int(out.faces().size())==3*count+1);
+        for (auto f : selected) FK_CHECK(history.descendants(EntityKind::Face,0,f.index).size()==1);
+        int nodes=0;
+        for (auto v : out.vertices()) {
+            const auto p=out.vertex(v).point;
+            const double h=dot(p-origin,pull);
+            if (h<=linearResolution() || h>=5.-linearResolution()) continue;
+            ++nodes;
+            if (!rational) FK_CHECK(distance(p,origin+4.*pull)<linearResolution());
+            int degree=0;
+            for (auto e : out.edges()) if (out.edgeStart(e)==v || out.edgeEnd(e)==v) ++degree;
+            FK_CHECK(degree==count);
+        }
+        FK_CHECK(nodes==1);
+    }
+}
+
+FK_TEST(DraftAsymmetricConic) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    for (double a : {.7,1.3}) for (double weight : {.25,1.}) {
+        auto arc=std::make_shared<BSplineCurve<2>>(2,std::vector<double>{0,0,0,1,1,1},
+            std::vector<Vec2>{{-a,0},{0,0},{0,1}},std::vector<double>{1,weight,1});
+        ProfileLoop loop{{draftLine({-8,0},{-a,0}),{arc,{0,1}},draftLine({0,1},{0,8}),
+                          draftLine({0,8},{-8,8}),draftLine({-8,8},{-8,0})}};
+        auto body=makeExtrusion(frame,{loop,{}},5.);
+        FaceId side;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) side=f;
+        FK_CHECK(side.valid());
+        for (double d : {.8,1.2,1.8,-1.8}) {
+            const double z=d<0. ? 5. : 0.;
+            BodyHistory history;
+            auto out=draftFaces(body,{side},frame.toGlobal({0,0,z}),frame.zDir(),std::atan(d/5.),&history);
+            checkProfileDraft(out);
+            const auto children=history.descendants(EntityKind::Face,0,side.index);
+            const auto found=[&](Vec3 p) {
+                for (auto v : out.vertices()) if (distance(out.vertex(v).point,frame.toGlobal(p))<linearResolution()) return true;
+                return false;
+            };
+            FK_CHECK(found({-a,0,z}));
+            FK_CHECK(found({0,1,z}));
+            if (weight==1.) {
+                FK_CHECK(children.size()==2);
+                const double tip=std::max(a,1.);
+                if (std::abs(d)>=tip) {
+                    FK_CHECK(found({-tip,tip,z+5.*tip/d}));
+                    FK_CHECK(found({-std::abs(d),std::abs(d),5.-z}));
+                }
+            } else FK_CHECK(children.size()==1);
+        }
+    }
+}
+
+FK_TEST(DraftZeroRadius) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    auto box=makeBox(frame,12,10,5);
+    for (bool both : {false,true}) for (bool conic : {false,true}) {
+        BlendProfileSpec spec;
+        if (conic) spec.rho=.5;
+        spec.radii={0.,1.5,both ? 0. : .8};
+        auto body=blendProfileEdges(box,{nearestEdge(box,frame.toGlobal({12,0,2.5}),.01)},1.5,spec,false);
+        FaceId side;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) side=f;
+        FK_CHECK(side.valid());
+        for (double z : {0.,2.5,5.}) for (double slope : {-.035,.035}) {
+            BodyHistory history;
+            const auto origin=frame.toGlobal({0,0,z});
+            auto out=draftFaces(body,{side},origin,frame.zDir(),std::atan(slope),&history);
+            checkProfileDraft(out);
+            const bool pole=z==0. || (z==5. && both);
+            const bool gone=pole && ((z==0.)==(slope>0.));
+            const auto children=history.descendants(EntityKind::Face,0,side.index);
+            FK_CHECK(children.size()==(gone ? 0 : 1));
+            if (pole) {
+                bool apex=false;
+                for (auto v : out.vertices())
+                    if (distance(out.vertex(v).point,frame.toGlobal({12,0,z}))<linearResolution()) apex=true;
+                FK_CHECK(apex);
+            } else {
+                const auto &s=*body.face(side).surface;
+                const auto roots=planeRoots(*s.vIso(s.vDomain().lo),s.uDomain(),frame.zDir(),dot(origin,frame.zDir()),linearResolution()*.001);
+                const auto p=s.point(roots.parameters.at(0),s.vDomain().lo+.5*s.vDomain().length());
+                FK_CHECK(projectPoint(*out.face(FaceId(children.at(0))).surface,p).distance<linearResolution());
+            }
+        }
+    }
+}
+
+FK_TEST(DraftMultipleJunctions) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    for (int count : {4,5,6}) for (bool reverse : {false,true}) {
+        ProfileLoop loop;
+        const double x=1.+13.*std::pow(1./std::tan(kPi/count),2);
+        const auto p=[&](int i,double a,double b) {
+            const double t=i*kTwoPi/count;
+            return Vec2{a*std::cos(t)-b*std::sin(t),a*std::sin(t)+b*std::cos(t)};
+        };
+        for (int i=0;i<count;++i) {
+            const double k=(4.*(1.+.035*std::cos(i*2.7))-x)/3.;
+            loop.segments.push_back(draftSpline({p(i,x,-6),p(i,k,-2),p(i,k,2),p(i,x,6)},false));
+            loop.segments.push_back(draftLine(p(i,x,6),p((i+1)%count,x,-6)));
+        }
+        auto body=makeExtrusion(frame,{loop,{}},5.);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+        const auto origin=frame.toGlobal({0,0,reverse ? 5. : 0.});
+        const auto pull=(reverse ? -1. : 1.)*frame.zDir();
+        BodyHistory history;
+        auto out=draftFaces(body,selected,origin,pull,std::atan(.25),&history);
+        checkProfileDraft(out);
+        FK_CHECK(int(out.faces().size())==3*count+1);
+        for (auto f : selected) FK_CHECK(history.descendants(EntityKind::Face,0,f.index).size()==1);
+        int nodes=0;
+        for (auto v : out.vertices()) {
+            const auto p=out.vertex(v).point;
+            const double h=dot(p-origin,pull);
+            if (h<=linearResolution() || h>=5.-linearResolution()) continue;
+            ++nodes;
+            // Il nodo deve essere interno anche rispetto ai fianchi
+            // che non confluiscono in quel punto.
+            const auto local=frame.toLocal(p);
+            for (int i=0;i<count;++i) {
+                const double t=i*kTwoPi/count;
+                const double a=local.x()*std::cos(t)+local.y()*std::sin(t);
+                const double b=-local.x()*std::sin(t)+local.y()*std::cos(t);
+                const double start=1.+.035*std::cos(i*2.7),k=(x-start)/36.;
+                double l=-6.,r=6.;
+                for (int j=0;j<48;++j) {
+                    const double y=.5*(l+r);
+                    if (y+.25*h*2.*k*y/std::hypot(1.,2.*k*y)<b) l=y;
+                    else r=y;
+                }
+                FK_CHECK(a<=start+k*l*l-.25*h/std::hypot(1.,2.*k*l)+linearResolution());
+            }
+            int degree=0;
+            for (auto e : out.edges()) if (out.edgeStart(e)==v || out.edgeEnd(e)==v) ++degree;
+            FK_CHECK(degree==3);
+        }
+        FK_CHECK(nodes==count-2);
+    }
+}
+
+FK_TEST(DraftPerforatedNetwork) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    enum Case { Tangency, CentralIsland, OnCap, Arms, Ring, Crossings };
+    for (int count : {3,4,5}) for (auto mode : {Tangency,CentralIsland,OnCap,Arms,Ring,Crossings}) {
+        const double x=1.+13.*std::pow(1./std::tan(kPi/count),2),k=(4.-x)/3.;
+        const auto p=[&](double i,double a,double b) {
+            const double t=i*kTwoPi/count;
+            return Vec2{a*std::cos(t)-b*std::sin(t),a*std::sin(t)+b*std::cos(t)};
+        };
+        ProfileRegion profile;
+        const auto hole=[&](Vec2 q,double r) {
+            auto c=std::make_shared<Circle<2>>(q,Vec2{1,0},Vec2{0,-1},r);
+            profile.holes.push_back(ProfileLoop{{{c,{0.,kTwoPi}}}});
+        };
+        for (int i=0;i<count;++i) {
+            profile.outer.segments.push_back(draftSpline({p(i,x,-6),p(i,k,-2),p(i,k,2),p(i,x,6)},false));
+            profile.outer.segments.push_back(draftLine(p(i,x,6),p(i+1,x,-6)));
+            if (mode==Arms || mode==Ring) hole(p(i+.5,.8*std::hypot(x,6.),0),.12);
+            if (mode==Crossings) hole(p(i+.5,1.3,0),.15);
+        }
+        if (mode==Ring || mode==CentralIsland) hole({},.25);
+        auto body=makeExtrusion(frame,profile,5.);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+        // Il primo contatto è alla distanza della tangente parallela alla bisettrice.
+        const double advance=mode==Tangency ? 4.*std::sin(kPi/count)/13. :
+                             mode==CentralIsland ? .55 : mode==OnCap ? 1. : 1.25;
+        BodyHistory history;
+        auto out=draftFaces(body,selected,frame.origin(),frame.zDir(),std::atan(advance/5.),&history);
+        checkProfileDraft(out);
+        int regions=0,holes=0;
+        for (auto f : out.faces()) {
+            const auto &face=out.face(f);
+            if (face.surface->type()!=SurfaceType::Plane ||
+                std::abs(dot(face.surface->normal(0,0),frame.zDir()))<.99 ||
+                frame.toLocal(face.surface->point(0,0)).z()<4.) continue;
+            ++regions;
+            holes+=int(face.loops.size())-1;
+        }
+        FK_CHECK(regions==count+(mode==Tangency || mode==CentralIsland));
+        // A tre bracci il taglio supera anche i fori periferici.
+        const int surviving=(mode==Arms || mode==Ring) && count>3 ? count : 0;
+        FK_CHECK(holes==(mode==CentralIsland ? 1 : surviving));
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Cylinder)
+            FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+    }
+}
+
+FK_TEST(DraftFiveBores) {
+    ProfileLoop loop{{draftSpline({{-8,-4},{-4,0},{4,0},{8,-4}},false),draftLine({8,-4},{8,4}),
+                      draftSpline({{8,4},{4,0},{-4,0},{-8,4}},false),draftLine({-8,4},{-8,-4})}};
+    for (double y : {0.,.2}) {
+        ProfileRegion profile{loop,{}};
+        for (double x : {-3.7,-1.2,0.,1.2,3.7}) {
+            auto c=std::make_shared<Circle<2>>(Vec2{x,y},Vec2{1,0},Vec2{0,-1},.4);
+            profile.holes.push_back(ProfileLoop{{{c,{0.,kTwoPi}}}});
+        }
+        auto body=makeExtrusion(Frame3(),profile,5.);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+        BodyHistory history;
+        auto out=draftFaces(body,selected,{},{0,0,1},std::atan(.4),&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.faces().size()==12);
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Cylinder)
+            FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+    }
+}
+
+FK_TEST(DraftArcThroughHoles) {
+    for (bool rev : {false,true}) for (const Frame3 &frame : {Frame3(),Frame3({10,3,-8},{2,-3,1},{1,0,0}),
+                                                            Frame3({-45,100,21},{1,2,-1},{1,0,0})}) {
+        auto arc=std::make_shared<Circle<2>>(Vec2{8,2},Vec2{1,0},Vec2{0,1},2.);
+        ProfileLoop loop{{draftLine({0,0},{8,0}),{arc,{-kHalfPi,0.}},draftLine({10,2},{10,8}),
+                          draftLine({10,8},{0,8}),draftLine({0,8},{0,0})}};
+        ProfileRegion profile{loop,{}};
+        for (double x : {2.,4.,6.}) {
+            auto c=std::make_shared<Circle<2>>(Vec2{x,1.},Vec2{1,0},Vec2{0,-1},.4);
+            profile.holes.push_back(ProfileLoop{{{c,{0.,kTwoPi}}}});
+        }
+        for (bool rounded : {true,false}) {
+            if (!rounded) profile.outer={{draftLine({0,0},{10,0}),draftLine({10,0},{10,8}),
+                                         draftLine({10,8},{0,8}),draftLine({0,8},{0,0})}};
+            auto body=makeExtrusion(frame,profile,4.);
+            FaceId side;
+            std::vector<FaceId> holes;
+            for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Cylinder) {
+                if (body.face(f).loops.size()==1) side=f;
+                else holes.push_back(f);
+            }
+            if (!rounded) for (auto f : body.faces()) {
+                const auto &surface=*body.face(f).surface;
+                if (surface.type()==SurfaceType::Plane && std::abs(dot(surface.normal(0,0),frame.yDir()))>.99 &&
+                    std::abs(frame.toLocal(surface.point(0,0)).y())<linearResolution()) side=f;
+            }
+            FK_CHECK(side.valid() && holes.size()==3);
+            for (double slope : {.149,.15,.151,.25,.349,.35,.351,.45,.5,.6}) {
+                BodyHistory history;
+                auto out=draftFaces(body,{side},frame.toGlobal({0,0,rev ? 4. : 0.}),frame.zDir()*(rev ? -1. : 1.),std::atan(slope),&history);
+                checkProfileDraft(out);
+                for (auto f : holes) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+                int loops=0;
+                for (auto f : out.faces()) {
+                    const auto &face=out.face(f);
+                    if (face.surface->type()==SurfaceType::Plane && std::abs(dot(face.surface->normal(0,0),frame.zDir()))>.99 &&
+                        std::abs(frame.toLocal(face.surface->point(0,0)).z()-(rev ? 0. : 4.))<.01) loops+=int(face.loops.size());
+                }
+                FK_CHECK(loops==(slope<.15 ? 4 : 1));
+                if (slope==.15 || slope==.35) {
+                    int touches=0;
+                    for (auto v : out.vertices()) {
+                        const auto p=frame.toLocal(out.vertex(v).point);
+                        if (std::abs(p.z()-(rev ? 0. : 4.))<linearResolution() && std::abs(p.y()-4.*slope)<linearResolution()
+                            && p.x()>1. && p.x()<7.) ++touches;
+                    }
+                    FK_CHECK(touches==3);
+                }
+            }
+        }
+    }
+}
+
+FK_TEST(DraftThreeBoresTouch) {
+    ProfileLoop outer{{draftLine({0,0},{26,0}),draftLine({26,0},{26,14}),draftLine({26,14},{0,14}),draftLine({0,14},{0,0})}};
+    const auto hole=[](double x) {
+        auto circle=std::make_shared<Circle<2>>(Vec2{x,7},Vec2{1,0},Vec2{0,-1},2.);
+        return ProfileLoop{{{circle,{0.,kTwoPi}}}};
+    };
+    const auto body=makeExtrusion(Frame3(),{outer,{hole(8.),hole(14.),hole(20.)}},5.);
+    std::vector<FaceId> selected;
+    for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Cylinder) selected.push_back(f);
+    FK_CHECK(selected.size()==3);
+    BodyHistory history;
+    const auto result=draftFaces(body,selected,{},{0,0,1},std::atan(.2),&history);
+    checkProfileDraft(result);
+    for (auto f : selected) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+    for (auto f : result.faces()) {
+        const auto &face=result.face(f);
+        if (face.surface->type()!=SurfaceType::Plane) continue;
+        const double n=face.surface->normal(0,0).z()*(face.sense ? 1. : -1.);
+        if (std::abs(n)>.99) FK_CHECK(face.loops.size()==(n>0. ? 2u : 4u));
+    }
+}
+
+FK_TEST(DraftConcavePole) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    const auto polygon=[](std::vector<Vec2> pts) {
+        ProfileLoop loop;
+        for (std::size_t i=0;i<pts.size();++i)
+            loop.segments.push_back(draftLine(pts[i],pts[(i+1)%pts.size()]));
+        return loop;
+    };
+    ProfileRegion region{polygon({{0,0},{12,0},{12,5},{6,5},{6,10},{0,10}}),{}};
+    for (bool hole : {false,true}) {
+        if (hole) region.holes.push_back(polygon({{2,2},{2,4},{4,4},{4,2}}));
+        auto blank=makeExtrusion(frame,region,5.);
+        for (bool conic : {false,true}) {
+            BlendProfileSpec spec;
+            if (conic) spec.rho=.5;
+            spec.radii={0.,1.5,0.};
+            auto body=blendProfileEdges(blank,{nearestEdge(blank,frame.toGlobal({12,0,2.5}),.01),
+                                               nearestEdge(blank,frame.toGlobal({0,10,2.5}),.01)},1.5,spec,false);
+            std::vector<FaceId> sides;
+            for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) sides.push_back(f);
+            FK_CHECK(sides.size()==2);
+            for (double z : {0.,5.}) for (double slope : {-.035,.035}) {
+                BodyHistory history;
+                auto out=draftFaces(body,sides,frame.toGlobal({0,0,z}),frame.zDir(),std::atan(slope),&history);
+                checkProfileDraft(out);
+                for (auto side : sides)
+                    FK_CHECK(history.descendants(EntityKind::Face,0,side.index).size()==((z==0.)==(slope>0.) ? 0 : 1));
+            }
+        }
+    }
+}
+
+FK_TEST(DraftRadialFamily) {
+    for (bool triple : {false,true}) for (double dx : {0.,.35}) for (double sign : {1.,-1.}) {
+        const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+        const int degree=triple ? 6 : 4;
+        std::vector<double> knots(degree+1,0.);
+        knots.resize(2*(degree+1),1.);
+        const BernsteinPolynomial u({-4.-dx,4.-dx}),v({-4.,4.});
+        const auto x=(u*u).elevated(degree),y=(v*v).elevated(degree);
+        const auto xx=(u*u*u*u).elevated(degree),yy=(v*v*v*v).elevated(degree);
+        const auto xxx=u*u*u*u*u*u,yyy=v*v*v*v*v*v;
+        std::vector<Vec3> poles;
+        for (int i=0;i<=degree;++i) for (int j=0;j<=degree;++j) {
+            const double a=x.coefficients()[i],b=y.coefficients()[j];
+            const double ab=xx.coefficients()[i]+yy.coefficients()[j]+2*a*b;
+            const double cube=xxx.coefficients()[i]+yyy.coefficients()[j]+3*(xx.coefficients()[i]*b+yy.coefficients()[j]*a);
+            const double z=triple ? (cube-14*ab+49*(a+b)-36)/1000. : (ab-10*(a+b)+9)/100.;
+            poles.push_back(frame.toGlobal({8.*i/degree-4,8.*j/degree-4,z}));
+        }
+        auto body=draftPatch(std::make_shared<BSplineSurface>(degree,degree,knots,knots,degree+1,degree+1,poles));
+        BodyHistory history;
+        auto out=draftFaces(body,body.faces(),frame.origin(),sign*frame.zDir(),sign*.4,&history);
+        checkProfileDraft(out);
+        int ridges=0;
+        for (auto e : out.edges()) if (out.edge(e).curve->type()==CurveType::Circle) {
+            ++ridges;
+            const auto p=frame.toLocal(out.edge(e).curve->point(0.));
+            const double radius=std::hypot(p.x()-dx,p.y());
+            FK_CHECK_NEAR(std::abs(p.z()),(triple ? .5 : 1.)/std::tan(.4),linearResolution());
+            FK_CHECK_NEAR(triple ? std::abs(radius-2.) : radius,triple ? .5 : 2.,linearResolution());
+        }
+        FK_CHECK(ridges==(triple ? 2 : 1));
+        double area=0.;
+        for (auto f : out.faces()) {
+            FK_CHECK(out.face(f).surface->type()==SurfaceType::Cone);
+            area+=faceArea(out,f);
+        }
+        FK_CHECK(out.faces().size()==(triple ? 3 : 2));
+        FK_CHECK_NEAR(area,64./std::sin(.4),1.e-5);
+    }
+}
+
+FK_TEST(DraftSingularGrid) {
+    const std::vector<double> k{0,0,0,0,1,1,1,1};
+    const BernsteinPolynomial t({-1.,1.});
+    const auto a=(t*t).elevated(3),b=t.elevated(3),c=t*t*t;
+    std::vector<Vec3> poles;
+    for (int i=0;i<4;++i) for (int j=0;j<4;++j)
+        poles.push_back({2.*i-3,2.*j-3,a.coefficients()[i]*b.coefficients()[j]+.4*c.coefficients()[i]*a.coefficients()[j]});
+    auto body=draftPatch(std::make_shared<BSplineSurface>(3,3,k,k,4,4,poles));
+    auto out=draftFaces(body,body.faces(),{},{0,0,1},.4);
+    checkProfileDraft(out);
+    FK_CHECK(out.faces().size()==8);
+}
+
+FK_TEST(DraftHighOrderNecks) {
+    for (int degree : {4,6,8}) for (double offset : {0.,.13,.19,-.17}) {
+        const auto side=[&](double sign) -> ProfileSegment {
+            std::vector<double> knots(degree+1,0.);
+            knots.resize(2*(degree+1),1.);
+            std::vector<Vec2> poles;
+            const BernsteinPolynomial t({-sign-offset,sign-offset});
+            auto power=t;
+            for (int i=1;i<degree;++i) power=power*t;
+            for (int i=0;i<=degree;++i)
+                poles.push_back({sign*(12.*i/degree-6),-sign*(1.+power.coefficients()[i])});
+            return {std::make_shared<BSplineCurve<2>>(degree,knots,poles),{0,1}};
+        };
+        auto a=side(1),b=side(-1);
+        ProfileLoop loop{{a,draftLine(a.end(),b.start()),b,draftLine(b.end(),a.start())}};
+        auto body=makeExtrusion(Frame3(),{loop,{}},5.);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::Extrusion) selected.push_back(f);
+        for (double slope : {.199,.2,.201,.22,.25}) {
+            if (offset!=0. && slope!=.2) continue;
+            auto out=draftFaces(body,selected,{},{0,0,1},std::atan(slope));
+            checkProfileDraft(out);
+            FK_CHECK(out.faces().size()==(slope<.2 ? 6 : 7));
+            if (slope==.2) {
+                int tips=0;
+                for (auto v : out.vertices()) if (distance(out.vertex(v).point,{6.*offset,0,5})<linearResolution()) ++tips;
+                FK_CHECK(tips==1);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftClipRound) {
+    auto arc=std::make_shared<Circle<2>>(Vec2{1,2},Vec2{1,0},Vec2{0,1},2.);
+    for (double height : {3.,8.}) {
+        ProfileLoop loop{{draftLine({0,0},{1,0}),{arc,{-kHalfPi,0.}},draftLine({3,2},{3,height}),
+                          draftLine({3,height},{0,height}),draftLine({0,height},{0,0})}};
+        for (const auto &frame : {Frame3(),Frame3({-2,7,5},{1,2,-1},{1,0,0})}) {
+            auto body=makeExtrusion(frame,{loop,{}},4.);
+            std::vector<FaceId> sides;
+            FaceId round;
+            for (auto f : body.faces()) {
+                const auto &s=*body.face(f).surface;
+                if (s.type()==SurfaceType::Cylinder) round=f;
+                else if (height==3. && std::abs(dot(s.normal(0,0),frame.yDir()))>.99 &&
+                         frame.toLocal(s.point(0,0)).y()>2.99) sides.push_back(f);
+                else if (std::abs(dot(s.normal(0,0),frame.xDir()))>.99 &&
+                         std::abs(frame.toLocal(s.point(0,0)).x())<linearResolution()) sides.push_back(f);
+            }
+            sides.push_back(round);
+            for (double sign : {1.,-1.}) for (double slope : {.25,.251,.3,.35}) {
+                BodyHistory history;
+                auto out=draftFaces(body,sides,frame.toGlobal({0,0,sign>0 ? 0. : 4.}),sign*frame.zDir(),std::atan(slope),&history);
+                checkProfileDraft(out);
+                const auto ids=history.descendants(EntityKind::Face,0,round.index);
+                FK_CHECK(ids.size()==1);
+                FK_CHECK(massProperties(out).volume<massProperties(body).volume);
+                for (auto f : sides) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+                for (auto id : ids) FK_CHECK(out.face(FaceId(id)).surface->type()==SurfaceType::Cone);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftClipVariableRound) {
+    const Frame3 frame({10,3,-8},{2,-3,1},{1,0,0});
+    auto stock=makeBox(frame,3.,8.,4.);
+    BlendProfileSpec spec;
+    spec.radii={2.,1.5,2.};
+    auto body=blendProfileEdges(stock,{nearestEdge(stock,frame.toGlobal({3,0,2}),.01)},2.,spec,false);
+    std::vector<FaceId> sides;
+    for (auto f : body.faces()) {
+        const auto &s=*body.face(f).surface;
+        if (s.type()==SurfaceType::BSpline || (std::abs(dot(s.normal(0,0),frame.xDir()))>.99 &&
+             std::abs(frame.toLocal(s.point(0,0)).x())<linearResolution())) sides.push_back(f);
+    }
+    FK_CHECK(sides.size()==2);
+    for (double sign : {1.,-1.}) {
+        BodyHistory history;
+        auto out=draftFaces(body,sides,frame.toGlobal({0,0,sign>0 ? 0. : 4.}),sign*frame.zDir(),std::atan(.3),&history);
+        checkProfileDraft(out);
+        int cones=0;
+        for (auto f : out.faces()) if (out.face(f).surface->type()==SurfaceType::Cone) ++cones;
+        FK_CHECK(cones==1);
+        for (auto f : sides) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+    }
+}
+
+FK_TEST(DraftSolidRidges) {
+    for (bool radial : {false,true}) for (double weight : {1.,1.2}) {
+        if (radial && weight!=1.) continue;
+        const int n=radial ? 4 : 3;
+        std::vector<double> knots(n+1,0.);
+        knots.resize(2*(n+1),1.);
+        const BernsteinPolynomial t({-1.,1.});
+        const auto sq=(t*t).elevated(n),quartic=t*t*t*t,cube=t*t*t;
+        std::vector<Vec3> poles;
+        for (int i=0;i<=n;++i) for (int j=0;j<=n;++j) {
+            const double a=sq.coefficients()[i],b=sq.coefficients()[j];
+            const double h=radial ? (256*(quartic.coefficients()[i]+quartic.coefficients()[j]+2*a*b)-160*(a+b)+9)/100. :
+                a*(2.*j/n-1.)+.4*cube.coefficients()[i]*b;
+            poles.push_back({8.*i/n-4.,8.*j/n-4.,h});
+        }
+        std::vector<double> weights;
+        if (weight!=1.) for (int i=0;i<=n;++i) for (int j=0;j<=n;++j)
+            weights.push_back(std::pow(weight,i-j));
+        auto roof=std::make_shared<BSplineSurface>(n,n,knots,knots,n+1,n+1,poles,weights);
+        auto body=makeBox(Frame3({-4,-4,-12},{0,0,1},{1,0,0}),8.,8.,12.);
+        FaceId cap;
+        for (auto f : body.faces()) if (body.face(f).surface->point(0,0).z()>-1. &&
+            std::abs(body.face(f).surface->normal(0,0).z())>.99) cap=f;
+        const auto uv=[](Vec3 p){return Vec2{(p.x()+4.)/8.,(p.y()+4.)/8.};};
+        body.face(cap).surface=roof;
+        body.face(cap).sense=true;
+        for (auto v : body.vertices()) {
+            auto &p=body.vertex(v).point;
+            if (p.z()>-1.) p=roof->point(uv(p).x(),uv(p).y());
+        }
+        for (auto f : body.fins()) body.fin(f).pcurve.reset();
+        for (auto id : body.edges()) {
+            auto &e=body.edge(id);
+            const auto p=body.vertex(body.edgeStart(id)).point,q=body.vertex(body.edgeEnd(id)).point;
+            if (p.z()>-10. && q.z()>-10.) {
+                const auto a=uv(p),b=uv(q);
+                e.curve=a.x()==b.x() ? roof->uIso(a.x()) : roof->vIso(a.y());
+                e.range={0.,1.};
+                if (a.x()+a.y()>b.x()+b.y()) {
+                    e.curve=reversedCurve(e.curve);
+                    e.range={-1.,0.};
+                }
+                const auto f=body.finFace(e.forward)==cap ? e.forward : e.backward;
+                body.fin(f).pcurve=std::make_shared<Line<2>>(a-e.range.lo*(b-a),b-a);
+            } else {
+                e.curve=std::make_shared<Line<3>>(p,q-p);
+                e.range={0.,norm(q-p)};
+            }
+        }
+        FK_CHECK(computePCurves(body)==0);
+        checkProfileDraft(body);
+        for (double rot : {0.,.7,-1.2}) for (double sign : {1.,-1.}) {
+            const auto pose=Transform3::translation({12,-7,31})*Transform3::rotation({},{1,1,0},rot);
+            BodyHistory history;
+            auto out=draftFaces(transformBody(body,pose),{cap},pose.applyToPoint({}),
+                                pose.applyToVector({0,0,sign}),sign*.4,&history);
+            checkProfileDraft(out);
+            FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==(radial ? 2 : 8));
+            for (auto f : body.faces()) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+            FK_CHECK(massProperties(out).volume>0.);
+            if (!radial) FK_CHECK_NEAR(massProperties(out).volume,768.,1.e-6);
+            for (double angle : {.06,.08}) {
+                const double t=std::tan(angle);
+                BodyHistory trimmed;
+                auto cut=draftFaces(transformBody(body,pose),{cap},pose.applyToPoint({}),
+                                    pose.applyToVector({0,0,sign}),sign*angle,&trimmed);
+                checkProfileDraft(cut);
+                FK_CHECK(cut.shells().size()==(radial ? 2 : 1));
+                FK_CHECK(trimmed.descendants(EntityKind::Face,0,cap.index).size()==(radial ? 2 : 6));
+                for (auto f : body.faces()) FK_CHECK(!trimmed.deleted(EntityKind::Face,0,f.index));
+                // Volume sotto la calotta integra, più il materiale sotto
+                // il piano di taglio (due cunei o una gola anulare).
+                // Integrale di r−3 sul quadrato, corretto di 2(2−r) nel disco di raggio 2.
+                const double integral=radial ? 256./3*(std::sqrt(2.)+std::asinh(1.))-192.+16*std::acos(-1.)/3 : 0.;
+                const double removed=radial ? 4*std::acos(-1.)*std::pow(1.-12*t,2)
+                                            : 2*std::pow(4.-12*t,3)/3;
+                FK_CHECK_NEAR(massProperties(cut).volume,768.+(integral+removed)/t,1.e-6);
+            }
+        }
+    }
+}
+
+namespace {
+std::shared_ptr<BSplineSurface> ringPatch(const std::vector<Vec3> &rings,bool oval=false,bool tilted=false) {
+    const int n=2*int(rings.size());
+    std::vector<double> knots(n+1,0.);
+    knots.resize(2*(n+1),1.);
+    std::vector<double> h((n+1)*(n+1));
+    const int base=tilted ? 3 : 2;
+    const int combinations=int(std::pow(base,rings.size()));
+    for (int mask=0;mask<combinations;++mask) {
+        int terms=mask;
+        BernsteinPolynomial u({1.}),v({1.});
+        for (int k=0;k<int(rings.size());++k,terms/=base) {
+            const auto &p=rings[k];
+            const double cy=oval ? (tilted ? .1*k : 0.) : p.y();
+            const BernsteinPolynomial x({-4.-p.x(),4.-p.x()}),y({-4.-cy,4.-cy});
+            if (oval) {
+                const double r=tilted ? .25+.45*k : 0.,c=std::cos(r),s=std::sin(r);
+                const double A=1./(p.y()*p.y()),B=1./(p.z()*p.z());
+                if (terms%base==0) u=u*((x*x)*(c*c*A+s*s*B)-BernsteinPolynomial({1.}));
+                else if (terms%base==1) v=v*y*y*(s*s*A+c*c*B);
+                else {u=u*x*(2*c*s*(A-B));v=v*y;}
+            } else {
+                if (mask&(1<<k)) u=u*(x*x-BernsteinPolynomial({p.z()*p.z()}));
+                else v=v*y*y;
+            }
+        }
+        u=u.elevated(n);
+        v=v.elevated(n);
+        for (int i=0;i<=n;++i) for (int j=0;j<=n;++j)
+            h[i*(n+1)+j]+=u.coefficients()[i]*v.coefficients()[j];
+    }
+    std::vector<Vec3> poles;
+    for (int i=0;i<=n;++i) for (int j=0;j<=n;++j)
+        poles.push_back({8.*i/n-4.,8.*j/n-4.,h[i*(n+1)+j]/(oval ? 10. : std::pow(10.,rings.size()))});
+    return std::make_shared<BSplineSurface>(n,n,knots,knots,n+1,n+1,poles);
+}
+
+Body roofBody(SurfacePtr roof,SurfacePtr floor,FaceId &cap) {
+    auto body=makeBox(Frame3({-4,-4,-12},{0,0,1},{1,0,0}),8.,8.,12.);
+    FaceId bottom;
+    for (auto f : body.faces()) if (body.face(f).surface->point(0,0).z()<-11. &&
+        std::abs(body.face(f).surface->normal(0,0).z())>.99) bottom=f;
+    if (floor) {
+        body.face(bottom).surface=floor;
+        body.face(bottom).sense=false;
+    }
+    for (auto f : body.faces()) if (body.face(f).surface->point(0,0).z()>-1. &&
+        std::abs(body.face(f).surface->normal(0,0).z())>.99) cap=f;
+    const auto uv=[](Vec3 p){return Vec2{(p.x()+4.)/8.,(p.y()+4.)/8.};};
+    const auto floorUV=[&](Vec3 p) {
+        if (floor->type()==SurfaceType::Cylinder) return Vec2{std::asin(p.x()/10.),p.y()};
+        return uv(p);
+    };
+    body.face(cap).surface=roof;
+    body.face(cap).sense=true;
+    for (auto v : body.vertices()) {
+        auto &p=body.vertex(v).point;
+        if (p.z()>-1.) p=roof->point(uv(p).x(),uv(p).y());
+        else if (floor) p=floor->point(floorUV(p).x(),floorUV(p).y());
+    }
+    for (auto f : body.fins()) body.fin(f).pcurve.reset();
+    for (auto id : body.edges()) {
+        auto &e=body.edge(id);
+        const auto p=body.vertex(body.edgeStart(id)).point,q=body.vertex(body.edgeEnd(id)).point;
+        const auto left=body.finFace(e.forward),right=body.finFace(e.backward);
+        if (left==cap || right==cap || (floor && (left==bottom || right==bottom))) {
+            const auto f=left==cap || left==bottom ? e.forward : e.backward;
+            const auto &patch=body.finFace(f)==cap ? roof : floor;
+            const auto a=body.finFace(f)==cap ? uv(p) : floorUV(p);
+            const auto b=body.finFace(f)==cap ? uv(q) : floorUV(q);
+            e.curve=a.x()==b.x() ? patch->uIso(a.x()) : patch->vIso(a.y());
+            const int axis=a.x()==b.x() ? 1 : 0;
+            e.range={std::min(a[axis],b[axis]),std::max(a[axis],b[axis])};
+            if (a.x()+a.y()>b.x()+b.y()) {
+                e.curve=reversedCurve(e.curve);
+                e.range={-e.range.hi,-e.range.lo};
+            }
+            body.fin(f).pcurve=std::make_shared<Line<2>>(a-e.range.lo*normalized(b-a),b-a);
+        } else {
+            e.curve=std::make_shared<Line<3>>(p,q-p);
+            e.range={0.,norm(q-p)};
+        }
+    }
+    FK_CHECK(computePCurves(body)==0);
+    checkProfileDraft(body);
+    return body;
+}
+
+SurfacePtr bowl(double factor) {
+    std::vector<Vec3> poles;
+    if (factor==1.) return std::make_shared<CylindricalSurface>(Frame3({0,0,-22},{0,1,0},{0,0,1}),10.);
+    std::vector<double> knots{0,0,0,1,1,1};
+    for (int i=0;i<3;++i) for (int j=0;j<3;++j)
+        poles.push_back({4.*i-4.,4.*j-4.,-12.+factor*((i==1 ? -1. : 1.)+(j==1 ? -1. : 1.))});
+    return std::make_shared<BSplineSurface>(2,2,knots,knots,3,3,poles);
+}
+}
+
+// Ogni terna contiene centro XY e raggio di un fattore della quota.
+FK_TEST(DraftRingNetwork) {
+    for (const auto &rings : std::vector<std::vector<Vec3>>{
+         {{0,0,3},{1.6,1.2,1}},{{0,0,3},{-.6,0,.6},{.7,0,.7}},
+         {{0,0,3},{-1,0,.5},{1,0,.5},{0,1,.5},{0,-1,.5}},
+         {{0,0,3},{.45,.3,1}},{{0,0,3},{.45,.15,.035}},{{0,0,3},{1.,0,1.}},{{0,0,3},{.35,.2,2},{.1,-.2,1}},
+         {{0,0,3},{-1,0,.65},{1,0,.65}},{{0,0,3},{-1.1,.2,.6},{1,-.2,.7}},
+         {{0,0,3},{-1,-.5,.55},{1,-.5,.6},{.1,1,.65}}}) {
+        auto roof=ringPatch(rings);
+        auto sheet=draftPatch(roof);
+        for (double sign : {1.,-1.}) {
+            BodyHistory history;
+            const auto pose=Transform3::translation({1210,-700,3100})*Transform3::rotation({},{1,1,0},.7);
+            auto out=draftFaces(transformBody(sheet,pose),sheet.faces(),pose.applyToPoint({}),
+                                pose.applyToVector({0,0,sign}),sign*.4,&history);
+            checkProfileDraft(out);
+            FK_CHECK(history.descendants(EntityKind::Face,0,sheet.faces().front().index).size()==rings.size());
+            std::map<int,int> degree;
+            for (auto e : out.edges()) if (!out.isLaminar(e)) {
+                ++degree[out.edgeStart(e).index];
+                ++degree[out.edgeEnd(e).index];
+                const auto &edge=out.edge(e);
+                for (double t : {.1,.5,.9}) {
+                    const auto p=pose.inverted().applyToPoint(edge.curve->point(t));
+                    // La cresta è equidistante dalle due tracce più vicine.
+                    std::vector<double> distances;
+                    for (auto ring : rings)
+                        distances.push_back(std::abs(std::hypot(p.x()-ring.x(),p.y()-ring.y())-ring.z()));
+                    std::sort(distances.begin(),distances.end());
+                    FK_CHECK_NEAR(distances[0],distances[1],linearResolution());
+                    FK_CHECK_NEAR(distances[0],std::abs(p.z()*std::tan(.4)),linearResolution());
+                }
+            }
+            const auto nodes=std::count_if(degree.begin(),degree.end(),[](auto p){return p.second==3;});
+            if (rings.size()==5) {
+                FK_CHECK(nodes==4);
+                FK_CHECK(std::count_if(degree.begin(),degree.end(),[](auto p){return p.second==4;})==1);
+            } else {
+                const bool nested=rings.size()==2 || rings[1].z()>=1.;
+                FK_CHECK(nodes==(nested ? 0 : 2*int(rings.size())-4));
+            }
+        }
+    }
+}
+
+FK_TEST(DraftAtlasRidges) {
+    for (bool along : {false,true}) for (bool solid : {false,true}) {
+        auto roof=ringPatch({{0,0,3},{-1,0,.65},{1,0,.7}});
+        const auto parts=splitPatch(*roof,along);
+        auto piece=[&](const BSplineSurface &s,double k){
+            const int n=s.uDegree();
+            std::vector<double> knots(n+1,0.);
+            knots.resize(2*(n+1),1.);
+            const int nu=along ? n+2 : n,nv=along ? n : n+2;
+            std::vector<double> raised(n+3,0.);
+            raised.resize(2*(n+3),1.);
+            std::vector<Vec3> poles((nu+1)*(nv+1));
+            const BernsteinPolynomial factor(k>0 ? std::vector<double>{1.,1.,1.+k} :
+                                                   std::vector<double>{1.-k,1.,1.});
+            for (int j=0;j<=n;++j) {
+                std::vector<double> z;
+                for (int i=0;i<=n;++i) z.push_back((along ? s.pole(i,j) : s.pole(j,i)).z());
+                const auto scaled=BernsteinPolynomial(z)*factor;
+                for (int i=0;i<=n+2;++i) {
+                    const double f=double(i)/(n+2);
+                    auto p=(1-f)*(along ? s.pole(0,j) : s.pole(j,0))+f*(along ? s.pole(n,j) : s.pole(j,n));
+                    p[2]=scaled.coefficients()[i];
+                    poles[along ? i*(nv+1)+j : j*(nv+1)+i]=p;
+                }
+            }
+            return draftPatch(std::make_shared<BSplineSurface>(nu,nv,along ? raised : knots,
+                             along ? knots : raised,nu+1,nv+1,poles));
+        };
+        auto a=piece(parts.first,solid ? 0. : -.15),b=piece(parts.second,solid ? 0. : .35);
+        std::vector<const Body *> sheets{&a,&b};
+        Body rest;
+        if (solid) {
+            FaceId cap;
+            auto body=roofBody(roof,nullptr,cap);
+            auto sides=body.faces();
+            sides.erase(std::find(sides.begin(),sides.end(),cap));
+            rest=facesAsSheet(body,sides);
+            sheets.push_back(&rest);
+        }
+        auto joined=sewSheets(sheets,linearResolution(),solid);
+        auto &body=joined.body;
+        checkProfileDraft(body);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) selected.push_back(f);
+        FK_CHECK(selected.size()==2);
+        FK_CHECK(body.isSheet()!=solid);
+        BodyHistory history;
+        auto out=draftFaces(body,selected,{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        for (auto f : selected) FK_CHECK(history.descendants(EntityKind::Face,0,f.index).size()==3);
+    }
+}
+
+FK_TEST(DraftCurveBase) {
+    for (double offset : {0.,.4}) for (double factor : {1.,.4,-.4}) {
+        auto roof=ringPatch({{0,0,3},{offset,0,1}});
+        FaceId cap;
+        auto body=roofBody(roof,bowl(factor),cap);
+        for (double angle : {.4,.06}) {
+            BodyHistory history;
+            auto pose=Transform3::translation({12,-7,31})*Transform3::rotation({},{1,1,0},.7);
+            auto out=draftFaces(transformBody(body,pose),{cap},pose.applyToPoint({}),
+                                pose.applyToVector({0,0,1}),angle,&history);
+            checkProfileDraft(out);
+            FK_CHECK(out.shells().size()==(angle==.4 ? 1 : 2));
+            FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==2);
+            for (auto f : body.faces()) FK_CHECK(!history.deleted(EntityKind::Face,0,f.index));
+            if (angle==.4) {
+                // Integrale di r−3 sul quadrato, corretto sulla regione
+                // ellittica dove il cono interno sostituisce quello esterno.
+                const double roofIntegral=256./3*(std::sqrt(2.)+std::asinh(1.))-192.+
+                    kPi/12*std::pow(16.-offset*offset,1.5);
+                const double baseIntegral=factor==1. ? 8*(4*std::sqrt(84.)+100*std::asin(.4)-80) : 128*factor/3;
+                FK_CHECK_NEAR(massProperties(out).volume,768.+roofIntegral/std::tan(angle)-baseIntegral,1.e-6);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftObliqueContacts) {
+    for (double slope : {.5,1.}) for (int power : {1,2}) for (bool weighted : {false,true}) {
+        // (x-slope*y)^2 (x+y/2)^power, eventualmente moltiplicata per 1+xy/4.
+        const int n=2+power+int(weighted);
+        std::vector<double> knots(n+1,0.);
+        knots.resize(2*(n+1),1.);
+        const BernsteinPolynomial t({-1.,1.});
+        std::vector<double> h((n+1)*(n+1));
+        for (int mask=0;mask<(1<<n);++mask) {
+            BernsteinPolynomial u({1.}),v({1.});
+            for (int k=0;k<2+power;++k) {
+                if (mask&(1<<k)) u=u*t;
+                else v=v*t*(k<2 ? -slope : .5);
+            }
+            if (weighted && (mask&(1<<(n-1)))) {u=u*t;v=v*t*.25;}
+            u=u.elevated(n);
+            v=v.elevated(n);
+            for (int i=0;i<=n;++i) for (int j=0;j<=n;++j)
+                h[i*(n+1)+j]+=u.coefficients()[i]*v.coefficients()[j];
+        }
+        std::vector<Vec3> poles;
+        for (int i=0;i<=n;++i) for (int j=0;j<=n;++j)
+            poles.push_back({8.*i/n-4.,8.*j/n-4.,h[i*(n+1)+j]});
+        auto roof=std::make_shared<BSplineSurface>(n,n,knots,knots,n+1,n+1,poles);
+        for (bool solid : {false,true}) {
+            FaceId cap;
+            auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+            if (!solid) cap=body.faces().front();
+            BodyHistory history;
+            auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+            checkProfileDraft(out);
+            FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==8);
+            for (auto v : out.vertices()) {
+                const auto p=out.vertex(v).point;
+                if (p.z()<-11.9) continue;
+                const double a=p.x()-slope*p.y(),b=p.x()+.5*p.y();
+                const double h=std::min(std::abs(a)/std::hypot(1.,slope),std::abs(b)/std::sqrt(1.25))/std::tan(.4);
+                FK_CHECK_NEAR(p.z(),power==1 && b<0 ? -h : h,linearResolution());
+            }
+        }
+    }
+}
+
+FK_TEST(DraftFoldedBase) {
+    const std::vector<double> u{0,0,0,0,1,1,1,1},v{0,0,1,1};
+    std::vector<Vec3> poles;
+    const double xs[]={-4.,6.,-6.,4.};
+    for (int i=0;i<4;++i) for (double y : {-4.,4.})
+        poles.push_back({xs[i],y,-13.+2.*i/3});
+    auto base=std::make_shared<BSplineSurface>(3,1,u,v,4,2,poles);
+    auto roof=ringPatch({{0,0,3},{.4,0,1}});
+    FaceId cap;
+    auto body=roofBody(roof,base,cap);
+    BodyHistory history;
+    auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+    checkProfileDraft(out);
+    const double integral=256./3*(std::sqrt(2.)+std::asinh(1.))-192.+kPi/12*std::pow(16.-.16,1.5);
+    FK_CHECK_NEAR(massProperties(out).volume,768.+integral/std::tan(.4),1.e-6);
+    int unchanged=0;
+    for (auto f : out.faces()) if (out.face(f).surface==base) ++unchanged;
+    FK_CHECK(unchanged==1);
+    auto split=draftFaces(body,{cap},{},{0,0,1},.06,&history);
+    checkProfileDraft(split);
+    FK_CHECK(split.shells().size()==2);
+    // Quadratura indipendente del volume residuo con Jacobiano orientato della base.
+    FK_CHECK_NEAR(massProperties(split).volume,1126.34172938,1.e-5);
+}
+
+FK_TEST(DraftSharpRidges) {
+    for (bool along : {false,true}) for (bool solid : {false,true}) {
+        auto roof=ringPatch({{0,0,3},{-1,0,.65},{1,0,.7}});
+        const auto parts=splitPatch(*roof,along);
+        auto piece=[&](const BSplineSurface &s,double k){
+            const int n=s.uDegree();
+            std::vector<double> knots(n+3,0.);
+            knots.resize(2*(n+3),1.);
+            // La perturbazione si annulla sul perimetro di ciascuna
+            // carta, ma ha pendenza diversa ai due lati della giunzione.
+            const BernsteinPolynomial bump({0.,.5,0.});
+            std::vector<Vec3> poles;
+            std::vector<double> base((n+3)*(n+1));
+            std::vector<double> tmp((n+3)*(n+1));
+            for (int j=0;j<=n;++j) {
+                std::vector<double> col;
+                for (int i=0;i<=n;++i) col.push_back(s.pole(i,j).z());
+                const auto elevated=BernsteinPolynomial(col).elevated(n+2);
+                for (int i=0;i<=n+2;++i) base[i*(n+1)+j]=elevated.coefficients()[i];
+                const auto t=BernsteinPolynomial(col)*bump;
+                for (int i=0;i<=n+2;++i) tmp[i*(n+1)+j]=t.coefficients()[i];
+            }
+            for (int i=0;i<=n+2;++i) {
+                std::vector<double> col;
+                for (int j=0;j<=n;++j) col.push_back(tmp[i*(n+1)+j]);
+                const auto t=BernsteinPolynomial(col)*bump;
+                col.clear();
+                for (int j=0;j<=n;++j) col.push_back(base[i*(n+1)+j]);
+                const auto initial=BernsteinPolynomial(col).elevated(n+2);
+                for (int j=0;j<=n+2;++j) poles.push_back({s.pole(0,0).x()+double(i)/(n+2)*(s.pole(n,0).x()-s.pole(0,0).x()),
+                    s.pole(0,0).y()+double(j)/(n+2)*(s.pole(0,n).y()-s.pole(0,0).y()),initial.coefficients()[j]+k*t.coefficients()[j]});
+            }
+            return draftPatch(std::make_shared<BSplineSurface>(n+2,n+2,knots,knots,n+3,n+3,poles));
+        };
+        auto a=piece(parts.first,1.),b=piece(parts.second,2.);
+        std::vector<const Body *> sheets{&a,&b};
+        Body rest;
+        if (solid) {
+            FaceId cap;
+            auto body=roofBody(roof,nullptr,cap);
+            auto sides=body.faces();
+            sides.erase(std::find(sides.begin(),sides.end(),cap));
+            rest=facesAsSheet(body,sides);
+            sheets.push_back(&rest);
+        }
+        auto joined=sewSheets(sheets,linearResolution(),solid);
+        auto &body=joined.body;
+        checkProfileDraft(body);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) selected.push_back(f);
+        FK_CHECK(selected.size()==2);
+        FK_CHECK(!unifyTangentNurbsSupports(body));
+        FK_CHECK(body.isSheet()!=solid);
+        BodyHistory history;
+        auto out=draftFaces(body,selected,{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        for (auto f : selected) FK_CHECK(history.descendants(EntityKind::Face,0,f.index).size()==3);
+    }
+}
+
+FK_TEST(DraftCircleContacts) {
+    for (double d : {1.5,1.99,2.,2.5}) for(double diff : {0.,.2})  for(bool solid : {false,true}) {
+        const double spin=.45,angle=.4;
+        const double x=.5*d*std::cos(spin),y=.5*d*std::sin(spin);
+        auto roof=ringPatch({{-x,-y,1.-diff},{x,y,1.+diff}});
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==(d<2. ? 4 : 2));
+        if (!solid) for (auto e : out.edges()) {
+            const auto &edge=out.edge(e);
+            for (double t : {.1,.5,.9}) {
+                const auto p=edge.curve->point(edge.range.lo+t*edge.range.length());
+                const double a=std::hypot(p.x()+x,p.y()+y)-(1.-diff);
+                const double b=std::hypot(p.x()-x,p.y()-y)-(1.+diff);
+                FK_CHECK_NEAR(p.z()*std::tan(angle),std::copysign(std::min(std::abs(a),std::abs(b)),a*b),linearResolution());
+            }
+        }
+    }
+}
+
+FK_TEST(DraftEllipse) {
+    for(double rot : {0.,.35}) for(double offset : {0.,.4}) for(bool solid : {false,true})
+    for (double angle : {.12,.16,.4}) for (bool weighted : {false,true}) {
+        const std::vector<double> knots{0,0,0,1,1,1};
+        const BernsteinPolynomial x({-4.-offset,4.-offset}),y({-4.,4.});
+        const auto xx=x*x,yy=y*y;
+        const double c=std::cos(rot),s=std::sin(rot);
+        std::vector<Vec3> poles;
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j) {
+            double xy=x.elevated(2).coefficients()[i]*y.elevated(2).coefficients()[j];
+            double h=(c*c/9.+s*s/4.)*xx.coefficients()[i]+(s*s/9.+c*c/4.)*yy.coefficients()[j]+2*c*s*(1./9.-1./4.)*xy-1.;
+            poles.push_back({4.*i-4.,4.*j-4.,h});
+        }
+        auto roof=std::make_shared<BSplineSurface>(2,2,knots,knots,3,3,poles);
+        if (weighted) {
+            // La quota viene moltiplicata per 1 + x/8. La traccia resta invariata.
+            std::vector<Vec3> raised;
+            for (int i=0;i<4;++i) for (int j=0;j<3;++j) {
+                const auto q=BernsteinPolynomial({poles[j].z(),poles[3+j].z(),poles[6+j].z()})*BernsteinPolynomial({.5,1.5});
+                raised.push_back({8.*i/3.-4.,4.*j-4.,q.coefficients()[i]});
+            }
+            roof=std::make_shared<BSplineSurface>(3,2,std::vector<double>{0,0,0,0,1,1,1,1},knots,4,3,raised);
+        }
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()>=6);
+        if (solid) {
+            if (angle==.4) FK_CHECK_THROWS(draftFaces(body,{cap},{},{0,0,1},std::atan(1./6.)));
+            if (!rot && !offset && angle==.16)
+                FK_CHECK_NEAR(massProperties(out).volume,1022.839001856722,1.e-6);
+            int holes=0;
+            for (auto f : out.faces()) if (out.face(f).loops.size()==2) ++holes;
+            FK_CHECK(holes==(angle<.4 ? 1 : 0));
+        } else {
+            for (double sign : {-1.,1.}) {
+                Vec3 end{offset+sign*c*5./3.,sign*s*5./3.,-4./(3.*std::tan(angle))};
+                bool found=false;
+                for (auto v : out.vertices()) if (norm(out.vertex(v).point-end)<linearResolution()) found=true;
+                FK_CHECK(found);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftIntersectingRings) {
+    int k=0;
+    for (const auto &rings : std::vector<std::vector<Vec3>>{
+         {{-1.5,0,1},{0,0,1},{1.5,0,1}},
+         {{-.7,-.5,1.3},{.7,-.5,1.3},{0,.8,1.3}},
+         {{-.7,-.5,1.1},{.8,-.4,1.2},{.1,.8,1.3}},
+         {{-.8,-.8,1.4},{.8,-.8,1.4},{.8,.8,1.4},{-.8,.8,1.4}},
+         {{-2,0,.7},{0,0,.7},{2,0,.7}},
+         {{0,0,3},{-.6,0,1.},{.6,0,1.}},
+         {{-2,0,1},{-.7,0,1},{.7,0,1},{2,0,1}},
+         {{-1,-1,1.1},{1,-1,1.1},{1,1,1.1},{-1,1,1.1}},
+         {{-1,0,1.2},{1,0,1.2},{0,1,1.2},{0,-1,1.2}},
+         {{0,0,3.3},{-.7,-.5,1.3},{.7,-.5,1.3},{0,.8,1.3}},
+         {{-2.,0,1},{0,0,1},{2.,0,1}},
+         {{-1.,0,1},{.2,0,1},{2.2,0,1}},
+         {{-1.,0,1},{1.,0,1},{0,1,1}},
+         {{-1.,0,1},{.5,.8660254037844386,1},{.5,-.8660254037844386,1}},
+         {{-2.,.2,1.1},{-1.,-.1,1},{0.,.1,.8},{1.,0.,1.},{2.,0.,1.1}},
+         {{-1.1,0.,1.1},{0.,1.1,1.1},{1.1,0.,1.1},{0.,-1.1,1.1}}}) {
+        ++k;
+        for(bool solid : {false,true}) {
+            auto roof=ringPatch(rings);
+            FaceId cap;
+            auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+            if(!solid) cap=body.faces().front();
+            BodyHistory history;
+            auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+            checkProfileDraft(out);
+            FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()>=rings.size());
+            if (solid) {
+                // Quadratura sul quadrato della distanza minima con segno.
+                const double reference[]={976.2475302,950.1570515,961.4030901,898.2075724,1002.2131977,
+                                          823.3878659,957.9075857,899.4721260,941.6369689};
+                if (k<=9) FK_CHECK_NEAR(massProperties(out).volume,reference[k-1],3.e-5);
+                continue;
+            }
+            for (auto e : out.edges()) {
+                const auto &edge=out.edge(e);
+                for (double t : {.1,.5,.9}) {
+                    const auto p=edge.curve->point(edge.range.lo+t*edge.range.length());
+                    double nearest=100.,sign=1.;
+                    for (auto r : rings) {
+                        const double d=std::hypot(p.x()-r.x(),p.y()-r.y())-r.z();
+                        if (d<0.) sign=-sign;
+                        nearest=std::min(nearest,std::abs(d));
+                    }
+                    FK_CHECK_NEAR(p.z()*std::tan(.4),sign*nearest,linearResolution());
+                }
+            }
+        }
+    }
+}
+
+// Terne (ascissa del centro, semiasse maggiore, semiasse minore).
+FK_TEST(DraftOvals) {
+    for (const auto &rings : std::vector<std::vector<Vec3>>{
+         {{0,3,2.6},{0,1.8,1.45}},
+         {{0,3,2.6},{.2,1.8,1.45}},
+         {{0,3,2.6},{0,2.1,1.8},{0,1.15,.95}},
+         {{0,3,2.6},{-.15,2.1,1.8},{.1,1.15,.95}},
+         {{0,3,2.6},{0,2.4,2.05},{0,1.85,1.6},{0,1.25,1.05}}}) {
+        for (bool tilted : {false,true}) for (bool solid : {false,true}) {
+            auto roof=ringPatch(rings,true,tilted);
+            FaceId cap;
+            auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+            if(!solid) cap=body.faces().front();
+            BodyHistory history;
+            auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+            checkProfileDraft(out);
+            FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==(tilted ? 10 : 6)*rings.size());
+            const auto &inner=rings.back();
+            for (double dir : {-1.,1.}) {
+                const double r=inner.z()*inner.z()/inner.y();
+                const double t=tilted ? .25+.45*(rings.size()-1) : 0.;
+                const double y=tilted ? .1*(rings.size()-1) : 0.;
+                const Vec3 tip{inner.x()+dir*(inner.y()-r)*std::cos(t),y+dir*(inner.y()-r)*std::sin(t),
+                               (rings.size()%2 ? -r : r)/std::tan(.4)};
+                bool found=false;
+                for (auto v : out.vertices()) if (distance(tip,out.vertex(v).point)<linearResolution()) found=true;
+                FK_CHECK(found);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftRepeatedFolds) {
+    const std::vector<double> u{0,0,0,0,0,0,1,1,1,1,1,1},v{0,0,1,1};
+    std::vector<Vec3> poles;
+    const double xs[]={-4.,12.,-18.,18.,-12.,4.};
+    for (int i=0;i<6;++i) for (double y : {-4.,4.})
+        poles.push_back({xs[i],y,-13.+2.*i/5});
+    for (bool rational : {false,true}) {
+        // La riparametrizzazione cambia la velocità lungo la stessa curva.
+        std::vector<double> weights;
+        if (rational) for (int i=0;i<12;++i) weights.push_back(std::pow(1.05,i/2));
+        auto base=std::make_shared<BSplineSurface>(5,1,u,v,6,2,poles,weights);
+        auto roof=ringPatch({{0,0,3},{.4,0,1}});
+        FaceId cap;
+        auto body=roofBody(roof,base,cap);
+        BodyHistory history;
+        for (double angle : {.07,.06}) {
+            auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+            checkProfileDraft(out);
+            FK_CHECK(out.shells().size()==2);
+            FK_CHECK_NEAR(massProperties(out).volume,angle==.07 ? 1065.17811766 : 1126.27153324,1.e-5);
+        }
+    }
+}
+
+FK_TEST(DraftUnequalCharts) {
+    for (bool along : {false,true}) for (bool solid : {false,true}) {
+        auto roof=ringPatch({{0,0,3},{-1,0,.65},{1,0,.7}});
+        const auto parts=splitPatch(*roof,along);
+        auto piece=[&](const BSplineSurface &s,double k){
+            const int n=s.uDegree();
+            std::vector<double> knots(n+3,0.);
+            knots.resize(2*(n+3),1.);
+            // La perturbazione si annulla sul perimetro di ciascuna
+            // carta, ma ha pendenza diversa ai due lati della giunzione.
+            const BernsteinPolynomial bump({0.,.5,0.});
+            std::vector<Vec3> poles;
+            std::vector<double> base((n+3)*(n+1));
+            std::vector<double> tmp((n+3)*(n+1));
+            for (int j=0;j<=n;++j) {
+                std::vector<double> col;
+                for (int i=0;i<=n;++i) col.push_back(s.pole(i,j).z());
+                const auto elevated=BernsteinPolynomial(col).elevated(n+2);
+                for (int i=0;i<=n+2;++i) base[i*(n+1)+j]=elevated.coefficients()[i];
+                const auto t=BernsteinPolynomial(col)*bump;
+                for (int i=0;i<=n+2;++i) tmp[i*(n+1)+j]=t.coefficients()[i];
+            }
+            for (int i=0;i<=n+2;++i) {
+                std::vector<double> col;
+                for (int j=0;j<=n;++j) col.push_back(tmp[i*(n+1)+j]);
+                const auto t=BernsteinPolynomial(col)*bump;
+                col.clear();
+                for (int j=0;j<=n;++j) col.push_back(base[i*(n+1)+j]);
+                const auto initial=BernsteinPolynomial(col).elevated(n+2);
+                for (int j=0;j<=n+2;++j) poles.push_back({s.pole(0,0).x()+double(i)/(n+2)*(s.pole(n,0).x()-s.pole(0,0).x()),
+                    s.pole(0,0).y()+double(j)/(n+2)*(s.pole(0,n).y()-s.pole(0,0).y()),initial.coefficients()[j]+k*t.coefficients()[j]});
+            }
+            return draftPatch(std::make_shared<BSplineSurface>(n+2,n+2,knots,knots,n+3,n+3,poles));
+        };
+        auto a=piece(parts.first,1.);
+        const auto &s=parts.second;
+        const int n=s.uDegree();
+        std::vector<double> knots(n+1,0.);
+        knots.resize(2*(n+1),1.);
+        std::vector<double> extra=knots;
+        extra.insert(extra.begin()+n+1,.37);
+        std::vector<Vec3> poles((n+1)*(n+2));
+        for (int i=0;i<=n;++i) {
+            std::vector<Vec3> row;
+            for (int j=0;j<=n;++j) row.push_back(along ? s.pole(i,j) : s.pole(j,i));
+            const auto curve=BSplineCurve<3>(n,knots,row).insertKnot(.37);
+            for (int j=0;j<=n+1;++j) poles[along ? i*(n+2)+j : j*(n+1)+i]=curve.poles()[j];
+        }
+        auto b=draftPatch(std::make_shared<BSplineSurface>(n,n,along ? knots : extra,along ? extra : knots,
+                                                          n+1+int(!along),n+1+int(along),poles));
+        std::vector<const Body *> sheets{&a,&b};
+        Body rest;
+        if (solid) {
+            FaceId cap;
+            auto body=roofBody(roof,nullptr,cap);
+            auto sides=body.faces();
+            sides.erase(std::find(sides.begin(),sides.end(),cap));
+            rest=facesAsSheet(body,sides);
+            sheets.push_back(&rest);
+        }
+        auto joined=sewSheets(sheets,linearResolution(),solid);
+        auto &body=joined.body;
+        checkProfileDraft(body);
+        std::vector<FaceId> selected;
+        for (auto f : body.faces()) if (body.face(f).surface->type()==SurfaceType::BSpline) selected.push_back(f);
+        FK_CHECK(selected.size()==2);
+        FK_CHECK(!unifyTangentNurbsSupports(body));
+        FK_CHECK(body.isSheet()!=solid);
+        BodyHistory history;
+        auto out=draftFaces(body,selected,{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        for (auto f : selected) FK_CHECK(history.descendants(EntityKind::Face,0,f.index).size()==3);
+    }
+}
+
+FK_TEST(DraftRotatedRingFamilies) {
+    for(int count : {3,4,5,6}) for (int k=0;k<12;++k) {
+        std::vector<Vec3> rings;
+        for(int i=0;i<count;++i) {
+            double t=k*.137+i*kTwoPi/count;
+            rings.push_back({1.3*std::cos(t),1.1*std::sin(t),.95+.22*std::cos(2*t+.2)+.04*k});
+        }
+        auto roof=ringPatch(rings);
+        auto body=draftPatch(roof);
+        BodyHistory history;
+        auto out=draftFaces(body,body.faces(),{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        FK_CHECK(history.descendants(EntityKind::Face,0,body.faces().front().index).size()>=rings.size());
+    }
+}
+
+FK_TEST(DraftOvalIslands) {
+    for (bool tilted : {false,true}) {
+        // Dopo la separazione completa, traslare l'isola centrale
+        // lascia invariato il volume dei due componenti.
+        double initial=0.;
+        for (double offset : {0.,.2}) {
+            auto roof=ringPatch({{0,3,2.6},{offset,1.8,1.45}},true,tilted);
+            FaceId cap;
+            auto body=roofBody(roof,nullptr,cap);
+            auto out=draftFaces(body,{cap},{},{0,0,1},.025);
+            checkProfileDraft(out);
+            FK_CHECK(out.shells().size()==2);
+            if (!offset) initial=massProperties(out).volume;
+            else FK_CHECK_NEAR(massProperties(out).volume,initial,1.e-6);
+        }
+        auto roof=ringPatch({{0,3,2.6},{0,2.4,2.05},{0,1.85,1.6},{0,1.25,1.05}},true,tilted);
+        FaceId cap;
+        auto body=roofBody(roof,nullptr,cap);
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},.01,&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.shells().size()==3);
+        FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==(tilted ? 40 : 24));
+    }
+}
+
+FK_TEST(DraftEgg) {
+    for (bool swap : {false,true}) for (bool weights : {false,true}) for (bool solid : {false,true}) for (double angle : {.4,.12,.1,.075}) {
+        const double skew=angle<.12 ? -.035 : .05;
+        const BernsteinPolynomial X({-4.,4.}),Y({-4.,4.});
+        const auto f=(BernsteinPolynomial({1.})-X*X*(1./9.))*(BernsteinPolynomial({1.})+X*skew)*4.;
+        const auto square=Y*Y;
+        const std::vector<double> u{0,0,0,0,1,1,1,1},v{0,0,0,1,1,1};
+        std::vector<Vec3> poles(12);
+        std::vector<double> w;
+        if (weights) w.resize(12);
+        for (int i=0;i<4;++i) for (int j=0;j<3;++j) {
+            double x=8.*i/3.-4.,y=4.*j-4.;
+            const int k=swap ? j*4+i : i*3+j;
+            poles[k]={swap ? y : x,swap ? x : y,square.coefficients()[j]-f.coefficients()[i]};
+            if (weights) w[k]=std::pow(1.35,i)*std::pow(.7,j);
+        }
+        auto roof=std::make_shared<BSplineSurface>(swap ? 2 : 3,swap ? 3 : 2,swap ? v : u,swap ? u : v,swap ? 3 : 4,swap ? 4 : 3,poles,w);
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        if (solid) {
+            // Quadratura indipendente della distanza dalla curva neutra.
+            const double expected=angle==.4 ? 865.4368118 : angle==.12 ? 1114.1784603 :
+                                  angle==.1 ? 1191.75926175 : 1356.55038952;
+            FK_CHECK_NEAR(massProperties(out).volume,expected,1.e-5);
+        } else for (double x : {-3.,3.}) {
+            const double shift=-4.*x*(1.+skew*x)/9.;
+            const Vec3 end{swap ? 0. : x+shift,swap ? x+shift : 0.,-std::abs(shift)/std::tan(angle)};
+            bool found=false;
+            for (auto v : out.vertices()) if (distance(end,out.vertex(v).point)<linearResolution()) found=true;
+            FK_CHECK(found);
+        }
+    }
+}
+
+FK_TEST(DraftCrossOval) {
+    for (double rot : {0.,.23,.7853981633974483}) for (double offset : {0.,.3}) for (bool solid : {false,true}) {
+        const double a=2.7,b=2.;
+        const BernsteinPolynomial X({-4.-offset,4.-offset}),Y({-4.+offset*.5,4.+offset*.5});
+        const auto square=X*X,squareY=Y*Y;
+        const double A=1./(a*a),B=1./(b*b),c=std::cos(rot),s=std::sin(rot);
+        const auto fourth=square*square,fourthY=squareY*squareY;
+        const auto q=square.elevated(4),r=squareY.elevated(4);
+        std::vector<Vec3> poles;
+        for (int i=0;i<5;++i) for (int j=0;j<5;++j) {
+            double x=q.coefficients()[i],y=r.coefficients()[j];
+            const double higher=fourth.coefficients()[i]+fourthY.coefficients()[j];
+            const double odd=X.elevated(4).coefficients()[i]*(Y*squareY).elevated(4).coefficients()[j]
+                -(X*square).elevated(4).coefficients()[i]*Y.elevated(4).coefficients()[j];
+            const double mixed=c*c*s*s*(higher-2*x*y)+std::pow(c*c-s*s,2)*x*y+2*c*s*(c*c-s*s)*odd;
+            double h=1.-(x+y)*(A+B)+(higher+2*x*y)*A*B+mixed*(A-B)*(A-B);
+            poles.push_back({2.*i-4.,2.*j-4.,h});
+        }
+        const std::vector<double> knots{0,0,0,0,0,1,1,1,1,1};
+        auto roof=std::make_shared<BSplineSurface>(4,4,knots,knots,5,5,poles);
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()>=32);
+        const double radius=a*b/std::hypot(a,b);
+        for (double x : {-radius,radius}) for (double y : {-radius,radius}) {
+            const Vec3 point{offset+c*x-s*y,-offset*.5+s*x+c*y,0.};
+            bool found=false;
+            for (auto v : out.vertices()) if (distance(point,out.vertex(v).point)<linearResolution()) found=true;
+            FK_CHECK(found);
+        }
+        if (solid && rot==0. && offset==0.) {
+            FK_CHECK_NEAR(massProperties(out).volume,910.70537477,4.e-6);
+        }
+    }
+}
+
+FK_TEST(DraftDoubleFold) {
+    std::vector<double> knots{0,0,0,0,1,1,1,1};
+    std::vector<Vec3> poles;
+    const double xs[]={-4.,6.,-6.,4.};
+    for (int i=0;i<4;++i) for (int j=0;j<4;++j)
+        poles.push_back({j==0 ? xs[i] : 8.*i/3-4.,i==0 ? xs[j] : 8.*j/3-4.,-13.+(i+j)/3.});
+    auto base=std::make_shared<BSplineSurface>(3,3,knots,knots,4,4,poles);
+    auto roof=ringPatch({{0,0,3},{.4,0,1}});
+    FaceId cap;
+    auto body=roofBody(roof,base,cap);
+    BodyHistory history;
+    for (double angle : {.07,.06}) {
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.shells().size()==(angle==.07 ? 1u : 2u));
+        FK_CHECK_NEAR(massProperties(out).volume,angle==.07 ? 1066.97613336 : 1128.01627882,1.e-5);
+    }
+}
+
+FK_TEST(DraftNonlinearChart) {
+    // Carte quadratiche indipendenti in U e V, anche composte con Möbius.
+    const BernsteinPolynomial X({-4.,-1.,4.}),Y({-4.,1.5,4.});
+    const auto f=(BernsteinPolynomial({1.})-X*X*(1./9.))*(BernsteinPolynomial({1.})+X*.05)*4.;
+    const auto square=Y*Y,x=X.elevated(6),y=Y.elevated(4);
+    const std::vector<double> u{0,0,0,0,0,0,0,1,1,1,1,1,1,1},v{0,0,0,0,0,1,1,1,1,1};
+    for (bool rational : {false,true}) for (bool solid : {false,true}) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i=0;i<7;++i) for (int j=0;j<5;++j) {
+            poles.push_back({x.coefficients()[i],y.coefficients()[j],square.coefficients()[j]-f.coefficients()[i]});
+            if (rational) weights.push_back(std::pow(.85,i)*std::pow(1.2,j));
+        }
+        auto roof=std::make_shared<BSplineSurface>(6,4,u,v,7,5,poles,weights);
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        FK_CHECK(history.descendants(EntityKind::Face,0,cap.index).size()==6);
+        if (solid) FK_CHECK_NEAR(massProperties(out).volume,865.4368118,1.e-5);
     }
 }

@@ -46,14 +46,14 @@ public:
     virtual QImage capture() = 0;
 
     // Solo per la presentazione asincrona su QWidget. Se il callback disegna
-    // anche la scena piana, la picture basta da sola durante il pan.
-    struct SketchFrame {
+    // anche lo schizzo piano, la picture basta durante il pan e lo zoom.
+    struct AnnotationFrame {
         QPicture drawing;
         QSize logicalSize;
         bool direct = false;
     };
-    std::function<bool(const ViewportFrame &, QPicture &, bool)> recordSketch;
-    const std::optional<SketchFrame> &presentedSketch() const { return presentedSketch_; }
+    std::function<bool(const ViewportFrame &, QPicture &, bool)> recordAnnotations;
+    const std::optional<AnnotationFrame> &presentedAnnotations() const { return presentedAnnotations_; }
     virtual BgfxGlassCompositor &glass() = 0;
     QImage captureMaterialPreview(const MaterialPreviewOptions &options);
     PathTraceProgress advancePathTrace(const PathTraceSettings *settings, bool cancel);
@@ -62,7 +62,7 @@ public:
     const BgfxPathPreviewState &pathPreviewState() const { return pathPreview_; }
 
 protected:
-    std::optional<SketchFrame> presentedSketch_;
+    std::optional<AnnotationFrame> presentedAnnotations_;
     virtual void runPathTrace(PathTraceRequest &request) = 0;
     void schedulePathPreview(QWidget &surface);
     bool leaveRenderMode();
