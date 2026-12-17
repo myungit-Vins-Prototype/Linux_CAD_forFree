@@ -6,7 +6,7 @@
 
 Build parametric solids and freeform surfaces, edit their modeling history, and create 2D technical drawings. ForgeCAD is a free, open-source CAD application for Linux, macOS and Windows with its own B-rep geometry kernel.
 
-**[Download ForgeCAD 0.1 alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.1-alpha)**
+**[Download ForgeCAD 0.1.1 Alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.1.1-alpha)**
 
 **[Build on Linux](#installing-on-linux) · [Build on macOS](#installing-on-macos) · [Build on Windows](#building-on-windows) · [Create your first model](#your-first-model-and-controls) · [Report a problem](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/issues)**
 
@@ -83,7 +83,7 @@ In this 2144 × 1080 render, notice the rim visible through the green wall and t
 | **Path tracing** | Include indirect light bouncing between the part and the floor. Increase samples per pixel to reduce grain. |
 | **CPU + GPU (automatico)** | Under **Dispositivi di calcolo**, choose this mode with either method. ForgeCAD times both devices on the same region and assigns separate image tiles according to their speed. |
 
-Under **Riduzione grana**, version 0.1 alpha includes the **bgfx (GPU)** filter. To use **Intel Open Image Denoise (OIDN)**, [build with the OIDN SDK](#installing-open-image-denoise) and select **Open Image Denoise (CPU)** or **Open Image Denoise (Metal)** on supported Macs. The filter uses the complete HDR image, surface albedo and normals. For example, render on both CPU and GPU, then denoise on the CPU.
+**0.1.1 Alpha includes OIDN.** Under **Rendering → Render finale → Riduzione grana**, select **Open Image Denoise (CPU)** on Windows, Linux and macOS, or **Open Image Denoise (Metal)** on supported Macs. The filter uses the complete HDR image, surface albedo and normals. It also works with **CPU + GPU (automatico)**. The **bgfx (GPU)** filter remains available. The [SDK instructions](#installing-open-image-denoise) apply only to source builds.
 
 [Render settings and PNG export](#final-render)
 
@@ -347,7 +347,9 @@ that run. The explicit `bgfx-vulkan` and `bgfx-metal` requests still run the
 startup check. With Vulkan or Metal, the **Open** preview shares the bgfx
 session with the 3D workspace. With the OpenGL fallback, the dialog uses
 its own OpenGL surface.
-On Windows, `FORGECAD_RENDERER=bgfx-d3d11` selects Direct3D 11. Windows defaults to OpenGL.
+On **Windows x64**, extract the entire ZIP into a new folder and double-click **forgecad.exe**. ForgeCAD tries **Direct3D 11** on NVIDIA first, then on the default adapter, falling back to OpenGL if both fail. Remove any existing `FORGECAD_RENDERER` override to restore automatic selection.
+
+The Windows package includes CUDA 12.9 code for Maxwell 5.2 (Quadro M2200) and compatible newer architectures. Linux packages use CUDA 13.5 from Turing 7.5 onwards. A compatible NVIDIA driver is required. Check **Opzioni → Tassellazione con CUDA** and the status bar. Tessellation can run on CPU while the viewport and rendering use the GPU. Apple Silicon uses Metal.
 [Direct3D 11 build and tests](docs/viewport-performance.md#bgfxdirect3d-11-su-windows).
 
 ### Final render
@@ -492,6 +494,8 @@ If the repository is renamed or transferred, use the URL from the **Code** butto
 
 ## Building on Windows
 
+These commands build the base configuration without CUDA. To reproduce the CUDA and OIDN packages, see the [packaging workflow](.github/workflows/packages.yml) and [pinned SDKs](.github/package_sdks.py).
+
 Install Visual Studio 2022 with **Desktop development with C++**, Windows SDK, C++ Clang tools for Windows and MSBuild support for LLVM (ClangCL). Install CMake 3.21 or later, Qt 6.8.3 **MSVC 2022 x64** and [vcpkg](https://github.com/microsoft/vcpkg). Run `bootstrap-vcpkg.bat` in the vcpkg folder first.
 
 Open PowerShell in the ForgeCAD source directory. Adjust the first two paths. These commands download and verify the bgfx SDK and build the x64 application with Direct3D 11 and OpenGL.
@@ -514,11 +518,10 @@ cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 -T ClangCL `
   "-DCMAKE_PREFIX_PATH=$qt" "-Dbgfx_DIR=$PWD/build-windows/bgfx.cmake/lib/cmake/bgfx" `
   -DFORGECAD_ENABLE_BGFX=ON -DFORGECAD_ENABLE_CUDA=OFF -DFORGECAD_BUILD_OCCT_TESTS=OFF
 cmake --build build-windows --config Release --target forgecad --parallel 3
-$env:FORGECAD_RENDERER = 'bgfx-d3d11'
 .\build-windows\Release\forgecad.exe
 ```
 
-For OpenGL, run `Remove-Item Env:FORGECAD_RENDERER` before restarting. The changes to `Path` apply to this shell session. To run outside PowerShell, use `windeployqt --release build-windows\Release\forgecad.exe` and check that the zlib and zstd DLLs are next to the executable.
+For OpenGL, run `$env:FORGECAD_RENDERER = 'opengl'` before restarting. The changes to `Path` apply to this shell session. To run outside PowerShell, use `windeployqt --release build-windows\Release\forgecad.exe` and check that the zlib and zstd DLLs are next to the executable.
 
 ## Installing on Linux
 
