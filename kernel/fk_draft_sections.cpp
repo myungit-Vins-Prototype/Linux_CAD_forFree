@@ -17,6 +17,7 @@
 #include "fk_pcurve.h"
 #include "fk_precision.h"
 #include <algorithm>
+#include <array>
 #include <map>
 #include <stdexcept>
 

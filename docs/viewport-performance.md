@@ -3206,7 +3206,7 @@ a 10⁻¹² mm ha recepito l’annullamento dopo il ritardo di prova di
 unione automatica e sottrazione manuale su una lamina), la storia di
 Rivoluzione, le maniglie e le prestazioni dell’anteprima.
 
-### Prototipo bgfx/Direct3D 11 su Windows
+### bgfx/Direct3D 11 su Windows
 
 Le schede 3D e il dialogo **Apri** condividono il dispositivo Direct3D 11
 di bgfx. Qt compone il fotogramma letto dal framebuffer e gestisce ribbon

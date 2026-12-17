@@ -1,6 +1,12 @@
 name: ForgeCAD packages
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Target runner
+        type: choice
+        default: all
+        options: [all, ubuntu-26.04, macos-26, windows-2022]
 permissions:
   contents: read
 jobs:
@@ -8,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2022]
+        os: ${{ fromJSON(inputs.platform == 'all' && '["ubuntu-26.04","macos-26","windows-2022"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:

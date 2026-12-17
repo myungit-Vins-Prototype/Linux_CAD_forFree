@@ -1,12 +1,14 @@
-# ForgeCAD — Parametric 3D CAD for Linux and macOS
+# ForgeCAD — Parametric 3D CAD for Linux, macOS and Windows
 
 **Language:** English · [Leggi in italiano](README.it.md)
 
 [![CI Linux / macOS](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/workflows/ci.yml/badge.svg)](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/workflows/ci.yml)
 
-Build parametric solids and freeform surfaces, edit their modeling history, and create 2D technical drawings. ForgeCAD is a free, open-source CAD application for Linux and macOS with its own B-rep geometry kernel.
+Build parametric solids and freeform surfaces, edit their modeling history, and create 2D technical drawings. ForgeCAD is a free, open-source CAD application for Linux, macOS and Windows with its own B-rep geometry kernel.
 
-**[Build on Linux](#installing-on-linux) · [Build on macOS](#installing-on-macos) · [Create your first model](#your-first-model-and-controls) · [Report a problem](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/issues)**
+**[Download ForgeCAD 0.1 alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.1-alpha)**
+
+**[Build on Linux](#installing-on-linux) · [Build on macOS](#installing-on-macos) · [Build on Windows](#building-on-windows) · [Create your first model](#your-first-model-and-controls) · [Report a problem](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/issues)**
 
 [![A mouse model in ForgeCAD, with surfaces, its parametric storyboard, and the revision panel](docs/images/forgecad-3d.png)](docs/images/forgecad-3d.png)
 
@@ -263,7 +265,7 @@ During initial dimension placement and while dragging dimension text, blinking g
 
 ### Visualization and analysis
 
-ForgeCAD is written in **C++17** with **Qt 6** and a **bgfx** viewport on Metal and Vulkan, with **OpenGL 3.3 Core** as a fallback. The interface uses the common Fusion style and light/dark application palettes, with **Visualizza → Tema** offering **Chiaro** (light), **Scuro** (dark), and **Segui il desktop** (follow desktop, the default). The saved choice also updates open windows and panels while keeping the same control design across platforms. Color scheme detection uses Qt 6.5+; older backends depend on system palette notifications.
+ForgeCAD is written in **C++17** with **Qt 6** and a **bgfx** viewport on Metal, Vulkan and Direct3D 11, with **OpenGL 3.3 Core** as a fallback. The interface uses the common Fusion style and light/dark application palettes, with **Visualizza → Tema** offering **Chiaro** (light), **Scuro** (dark), and **Segui il desktop** (follow desktop, the default). The saved choice also updates open windows and panels while keeping the same control design across platforms. Color scheme detection uses Qt 6.5+; older backends depend on system palette notifications.
 
 - Rotation, panning, zooming, and fitting the scene into view.
 - Wireframe, shaded, and shaded-with-edges display modes.
@@ -299,8 +301,8 @@ ForgeCAD `.prt` documents have an internal `FCAD` signature: the extension does 
 
 | Component | Requirement |
 |---|---|
-| System | Linux with a graphical session, or macOS |
-| Compiler | C++17, GCC or Clang; on macOS, Objective-C++ and AppKit are also required |
+| System | Linux with a graphical session, macOS or Windows x64 |
+| Compiler | C++17, GCC or Clang (ClangCL on Windows), C++20 for bgfx; on macOS, Objective-C++ and AppKit are also required |
 | CMake | 3.21 or newer |
 | Qt | Qt 6 with Widgets, OpenGL, and OpenGLWidgets, including development files |
 | Graphics | Drivers and a desktop OpenGL 3.3 Core context |
@@ -329,9 +331,8 @@ that run. The explicit `bgfx-vulkan` and `bgfx-metal` requests still run the
 startup check. With Vulkan or Metal, the **Open** preview shares the bgfx
 session with the 3D workspace. With the OpenGL fallback, the dialog uses
 its own OpenGL surface.
-On Windows, `FORGECAD_RENDERER=bgfx-d3d11` requests the
-Direct3D 11 prototype. Windows defaults to OpenGL.
-[Direct3D 11 build and tests](docs/viewport-performance.md#prototipo-bgfxdirect3d-11-su-windows).
+On Windows, `FORGECAD_RENDERER=bgfx-d3d11` selects Direct3D 11. Windows defaults to OpenGL.
+[Direct3D 11 build and tests](docs/viewport-performance.md#bgfxdirect3d-11-su-windows).
 
 ### Final render
 
@@ -466,6 +467,36 @@ cd Linux_CAD_forFree
 ```
 
 If the repository is renamed or transferred, use the URL from the **Code** button on its GitHub page.
+
+## Building on Windows
+
+Install Visual Studio 2022 with **Desktop development with C++**, Windows SDK, C++ Clang tools for Windows and MSBuild support for LLVM (ClangCL). Install CMake 3.21 or later, Qt 6.8.3 **MSVC 2022 x64** and [vcpkg](https://github.com/microsoft/vcpkg). Run `bootstrap-vcpkg.bat` in the vcpkg folder first.
+
+Open PowerShell in the ForgeCAD source directory. Adjust the first two paths. These commands download and verify the bgfx SDK and build the x64 application with Direct3D 11 and OpenGL.
+
+```powershell
+$qt = 'C:\Qt\6.8.3\msvc2022_64'
+$vcpkg = 'C:\src\vcpkg'
+$env:Path = "$qt\bin;$vcpkg\installed\x64-windows\bin;$env:Path"
+& "$vcpkg\vcpkg.exe" install zlib:x64-windows zstd:x64-windows
+$version = 'v1.173.9671-623'
+$url = "https://github.com/bkaradzic/bgfx.cmake/releases/download/$version"
+New-Item -ItemType Directory -Force build-windows | Out-Null
+Invoke-WebRequest "$url/bgfx.cmake.binary.windows.$version.tar.gz" -OutFile build-windows\sdk.tar.gz
+if ((Get-FileHash build-windows\sdk.tar.gz).Hash -ne '1ea6fe848be2abb10f67b1010b54e5e05c57d20328902be676233af2acd960a5') {
+    throw 'bgfx SHA-256'
+}
+tar -xzf build-windows\sdk.tar.gz -C build-windows
+cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 -T ClangCL `
+  "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" `
+  "-DCMAKE_PREFIX_PATH=$qt" "-Dbgfx_DIR=$PWD/build-windows/bgfx.cmake/lib/cmake/bgfx" `
+  -DFORGECAD_ENABLE_BGFX=ON -DFORGECAD_ENABLE_CUDA=OFF -DFORGECAD_BUILD_OCCT_TESTS=OFF
+cmake --build build-windows --config Release --target forgecad --parallel 3
+$env:FORGECAD_RENDERER = 'bgfx-d3d11'
+.\build-windows\Release\forgecad.exe
+```
+
+For OpenGL, run `Remove-Item Env:FORGECAD_RENDERER` before restarting. The changes to `Path` apply to this shell session. To run outside PowerShell, use `windeployqt --release build-windows\Release\forgecad.exe` and check that the zlib and zstd DLLs are next to the executable.
 
 ## Installing on Linux
 
