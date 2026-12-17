@@ -349,7 +349,9 @@ QString decodeDrawingSheet(const QByteArray &bytes,DrawingSheet &sheet){
         }
         if(object.contains("centerMarks")){
             require(schema>=29&&object["centerMarks"].isArray()&&object["centerMarks"].toArray().size()<=10000&&object["centerReferenceSchema"].isDouble(),"Elenco centri non valido.");
-            auto support=object["drawing"].toObject();const int rs=object["centerReferenceSchema"].toInt(-1);support["schema"]=rs;QJsonArray definitions;
+            auto support=object["drawing"].toObject();const int rs=object["centerReferenceSchema"].toInt(-1);
+            require(rs<=14,"Schema degli agganci dei centri non supportato.");
+            support["schema"]=rs;QJsonArray definitions;
             for(const auto &entry:object["centerMarks"].toArray()){
                 require(entry.isObject()&&entry.toObject()["definition"].isObject()&&entry.toObject()["axes"].isBool(),"Record centro incompleto.");
                 DrawingCenterMark mark;mark.axes=entry.toObject()["axes"].toBool();prepared.centerMarks.append(mark);definitions.append(entry.toObject()["definition"]);

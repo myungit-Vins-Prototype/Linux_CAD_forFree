@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        os: [ubuntu-26.04, macos-26, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -20,8 +20,8 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qt6-base-dev libqt6opengl6-dev libgl1-mesa-dev zlib1g-dev libzstd-dev ninja-build
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y qt6-base-dev libqt6opengl6-dev libgl1-mesa-dev libegl-dev libvulkan-dev libx11-dev zlib1g-dev libzstd-dev ninja-build
       - if: runner.os == 'macOS'
         run: |
           brew install qtbase ninja zstd
@@ -35,6 +35,25 @@ jobs:
           vcpkg install zlib:x64-windows zstd:x64-windows
           echo "CMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64" >> $env:GITHUB_ENV
           echo "C:\Qt\6.8.3\msvc2022_64\bin" >> $env:GITHUB_PATH
+      - name: Verify bgfx SDK and prepare notices
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sha=831be407fd95822643d71981b7f7931f552464265145d42387690d56f033aba7 ;;
+            macOS) sha=bcc51edd492760fa45f748cfcbef10d0e3321dc81ad1564428c9e1a06d7b89a0 ;;
+            Windows) sha=1ea6fe848be2abb10f67b1010b54e5e05c57d20328902be676233af2acd960a5 ;;
+          esac
+          version=v1.173.9671-623
+          os=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+          curl -fL --retry 3 "https://github.com/bkaradzic/bgfx.cmake/releases/download/$version/bgfx.cmake.binary.$os.$version.tar.gz" -o sdk.tar.gz
+          py=python3
+          if [[ "$os" == windows ]]; then py=python; fi
+          echo "PYTHON=$py" >> "$GITHUB_ENV"
+          "$py" -c "import hashlib; assert hashlib.sha256(open('sdk.tar.gz','rb').read()).hexdigest() == '$sha'"
+          tar xzf sdk.tar.gz
+          if [[ "$os" != windows ]]; then chmod +x bgfx.cmake/bin/shaderc; fi
+          echo "bgfx, bx, bimg" > bgfx-LICENSE.txt
+          cat bgfx.cmake/share/licences/bgfx/LICENSE >> bgfx-LICENSE.txt
       - name: Configure and build
         shell: bash
         run: |
@@ -42,7 +61,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             args=(-G "Visual Studio 17 2022" -A x64 -T ClangCL "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake")
           fi
-          cmake -S . -B build "${args[@]}" -DCMAKE_BUILD_TYPE=Release -DFORGECAD_ENABLE_BGFX=OFF -DFORGECAD_ENABLE_CUDA=OFF -DFORGECAD_BUILD_OCCT_TESTS=OFF
+          cmake -S . -B build "${args[@]}" -DCMAKE_BUILD_TYPE=Release -Dbgfx_DIR=bgfx.cmake/lib/cmake/bgfx -DFORGECAD_ENABLE_BGFX=ON -DFORGECAD_ENABLE_CUDA=OFF -DFORGECAD_BUILD_OCCT_TESTS=OFF
           cmake --build build --config Release --target forgecad --parallel 3
           mkdir dist
       - if: runner.os == 'Linux'
@@ -53,6 +72,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           mkdir -p pkg/DEBIAN pkg/usr/share/doc/forgecad
+          cp bgfx-LICENSE.txt pkg/usr/share/doc/forgecad/
           cp LICENSE pkg/usr/share/doc/forgecad/copyright
           mkdir debian
           touch debian/control
@@ -65,13 +85,13 @@ jobs:
           Depends: ${deps#shlibs:Depends=}, qt6-qpa-plugins
           Description: Parametric 3D CAD and technical drawings
           CONTROL
-          dpkg-deb --root-owner-group --build pkg "dist/$BASE-ubuntu24.04-amd64.deb"
+          dpkg-deb --root-owner-group --build pkg "dist/$BASE-ubuntu26.04-amd64.deb"
       - if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
           app=ForgeCAD.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp LICENSE "$app/Contents/Resources/"
+          cp LICENSE bgfx-LICENSE.txt "$app/Contents/Resources/"
           cp packaging/macos/Info.plist "$app/Contents/"
           plutil -insert CFBundleIdentifier -string org.forgecad.ForgeCAD "$app/Contents/Info.plist"
           plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
@@ -86,7 +106,7 @@ jobs:
         shell: pwsh
         run: |
           mkdir ForgeCAD
-          Copy-Item build/Release/forgecad.exe, LICENSE ForgeCAD
+          Copy-Item build/Release/forgecad.exe, LICENSE, bgfx-LICENSE.txt ForgeCAD
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/z*.dll" ForgeCAD
           windeployqt --release --no-translations --no-compiler-runtime ForgeCAD/forgecad.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -99,7 +119,7 @@ jobs:
             macOS) exe=ForgeCAD.app/Contents/MacOS/forgecad ;;
             Windows) exe=ForgeCAD/forgecad.exe ;;
           esac
-          python - "$exe" <<'PY'
+          "$PYTHON" - "$exe" <<'PY'
           import subprocess, sys
           result = subprocess.run([sys.argv[1], '--inspect-linked-part', 'missing.prt'], timeout=30)
           assert result.returncode == 1, result.returncode

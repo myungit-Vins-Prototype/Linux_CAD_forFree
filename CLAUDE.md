@@ -37,7 +37,7 @@ Qt6 2D/3D bgfx Metal/Vulkan NVIDIA, GL3.3. MacOsCad/overlay/Simmetria, 2550 mesh
 
 ## Build, prove e documentazione
 
-17/12 Commit revisioni locali, diff OK. Alpha 0.1 OpenGL, workflow packages.yml Linux/Mac/Win da verificare. CI precedente Mac local_tools KO.
+17/12 Commit revisioni locali, diff OK. Alpha 0.1 packages.yml Linux Vulkan, Mac Metal, Windows D3D11 + GL. CI Mac local_tools KO riprodotto Linux, cad_drawing_sheet rifiuta schema centri >14, local_tools e centers OK Linux Rel.
 
 CMake ≥3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
 
@@ -75,7 +75,7 @@ ctest --test-dir forgecad-release --output-on-failure
   Orfane/semplificazioni proposte. GL/pan Wayland/XCB; macOS/altri Qt/OCCT e CI storiche non ricertificati.
 - Accelerazione: 10× globale non dimostrato. Lock cooperativi, senza autenticazione di rete. ZIP x64/runner, Wine/DXVK PASS.
   VM RTX3000 D3D11/Venus 1352×926/4×: 68,5–71,3/61,7 fps. 2550 1319×933/8×: VM 33,03/56,78, Linux Vulkan 60/62,49.
-  VM vgpu3d/QGA OK, backup locali conservati.
+  [VM e prove D3D11](docs/history/windows-2026-12-13.md).
 
 - Snap Intersezione: app/11CT/Wayland/Undo/codec/mappa586-8138 OK, fixture legacy.
   [Dettagli](docs/snap-intersezione-2026-11-04.md). Divisione facce coincidenti rinviata.
