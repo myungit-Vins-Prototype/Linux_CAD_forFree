@@ -113,7 +113,13 @@ jobs:
         run: |
           mkdir ForgeCAD
           Copy-Item build/Release/forgecad.exe, LICENSE, bgfx-LICENSE.txt ForgeCAD
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/z*.dll" ForgeCAD
+          $deps = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+          foreach ($lib in 'zlib', 'zstd') {
+            Copy-Item "$deps/share/$lib/copyright" "ForgeCAD/$lib-LICENSE.txt"
+          }
+          Copy-Item "$deps/bin/*z*.dll" ForgeCAD
+          Get-ChildItem ForgeCAD
+          llvm-readobj --coff-imports ForgeCAD/forgecad.exe | Select-String 'Name:'
           windeployqt --release --no-translations --no-compiler-runtime ForgeCAD/forgecad.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive ForgeCAD "dist/$env:BASE-Windows-x64.zip"
