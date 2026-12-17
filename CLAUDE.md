@@ -37,7 +37,7 @@ Qt6 2D/3D bgfx Metal/Vulkan NVIDIA, GL3.3. MacOsCad/overlay/Simmetria, 2550 mesh
 
 ## Build, prove e documentazione
 
-17/12 v0.1-alpha f013548 Latest, 4 pacchetti+SHA, CI 50045391478 OK local_tools (schema centri >14), mappa940. 0.1.1 richiesta Win pannelli chiari: pulsanti opachi, test raster chiaro/scuro/chiaro Linux OK. packages.yml, package_sdks.py OIDN CPU/Metal, CUDA Win12.9 sm52/Linux13.5, startup D3D11 NVIDIA/auto/GL. Pacchetti 3 OS avvio/contrasto/OIDN CPU OK. Win cuobjdump sm52, M2200 fisica e OIDN Metal non provati. CachyOS RTX3000 CUDA/VK 3CT OK. Mappa 942.
+17/12 v0.1-alpha f013548 Latest, 4 pacchetti+SHA, CI 50045391478 OK local_tools (schema centri >14), mappa940. 0.1.1 Latest 7d42849 HTTP+SHA OK. Win pannelli chiari: pulsanti opachi, test raster chiaro/scuro/chiaro Linux OK. packages.yml, package_sdks.py OIDN CPU/Metal, CUDA Win12.9 sm52/Linux13.5, startup D3D11 NVIDIA/auto/GL. Pacchetti 3 OS avvio/contrasto/OIDN CPU OK. Win cuobjdump sm52, M2200 fisica e OIDN Metal non provati. CachyOS RTX3000 CUDA/VK 3CT OK. Mappa 942.
 
 CMake ≥3.21, C++17, Qt6 Widgets/OpenGL/OpenGLWidgets, zlib/zstd. [README](README.it.md), [CI](docs/ci.md).
 
