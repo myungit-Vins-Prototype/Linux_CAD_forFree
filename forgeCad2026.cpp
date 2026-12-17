@@ -18,12 +18,6 @@
 #include "cad_macos_menu.h"
 #endif
 
-#ifdef Q_OS_WIN
-extern "C" {
-__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
-__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
-}
-#endif
 
 // Tutta la scena usa shader, VAO e VBO OpenGL 3.3; il profilo Core impedisce
 // che nuovi percorsi ricadano accidentalmente nella pipeline fissa.
