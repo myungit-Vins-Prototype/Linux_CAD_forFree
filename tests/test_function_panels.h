@@ -1,5 +1,6 @@
 #include <QStyleHints>
 #include <QStyleOptionButton>
+#include <QStyleOptionSpinBox>
 #include <QToolButton>
 
 static void functionPanelsReview() {
@@ -51,6 +52,12 @@ static void functionPanelsReview() {
         panel.setSizeIdentity(token + "-style");
         auto *fields = panel.createScrollableForm();
         auto *amount = new QDoubleSpinBox(&panel);
+        amount->setValue(12.5);
+        auto *name = new QLineEdit(QStringLiteral("Profilo 1"), &panel);
+        auto *mode = new QComboBox(&panel);
+        mode->addItem(QStringLiteral("Distanza"));
+        auto *count = new QSpinBox(&panel);
+        count->setButtonSymbols(QAbstractSpinBox::NoButtons);
         auto *disabled = new QDoubleSpinBox(&panel); disabled->setEnabled(false);
         auto *enabled = new QCheckBox(QStringLiteral("Opzione"), &panel);
         enabled->setFocusPolicy(Qt::NoFocus);
@@ -58,6 +65,9 @@ static void functionPanelsReview() {
         auto *face = new QListWidgetItem(QStringLiteral("F0"), faces); face->setCheckState(Qt::Unchecked);
         fields->addRow(QStringLiteral("Facce"), faces);
         fields->addRow(QStringLiteral("Valore"), amount); fields->addRow(disabled); fields->addRow(enabled);
+        fields->addRow(QStringLiteral("Nome"), name);
+        fields->addRow(QStringLiteral("Tipo"), mode);
+        fields->addRow(QStringLiteral("Numero"), count);
         QVector<FunctionMessage *> messages;
         for (auto role : {FunctionMessageRole::Information, FunctionMessageRole::Success, FunctionMessageRole::Error, FunctionMessageRole::Hint}) {
             auto *message = new FunctionMessage(QStringLiteral("Stato della funzione"), &panel);
@@ -84,6 +94,35 @@ static void functionPanelsReview() {
             require(disabled->palette().color(QPalette::Disabled, QPalette::Text)
                     != amount->palette().color(QPalette::Active, QPalette::Text), "campi disabilitati distinguibili");
             require(faces->palette().color(QPalette::Base) == amount->palette().color(QPalette::Base), "elenchi con lo stesso fondo dei campi");
+            // Un pixel per punto logico evita errori di arrotondamento a scala frazionaria.
+            const auto checkCorners = [](QWidget *widget, bool arrows) {
+                QImage image(widget->size(), QImage::Format_ARGB32_Premultiplied);
+                image.fill(Qt::transparent);
+                widget->render(&image);
+                for (int y : {0, image.height()-1}) {
+                    const auto edge = image.pixelColor(image.width()/2, y);
+                    require(image.pixelColor(0, y) != edge && (image.pixelColor(image.width()-1, y) == edge) == arrows,
+                            "angoli arrotondati salvo il lato delle frecce numeriche");
+                }
+            };
+            checkCorners(amount, true);
+            checkCorners(disabled, true);
+            checkCorners(count, false);
+            checkCorners(name, false);
+            checkCorners(mode, false);
+            checkCorners(actions->button(QDialogButtonBox::Ok), false);
+            QStyleOptionSpinBox spin;
+            spin.initFrom(amount);
+            spin.buttonSymbols = amount->buttonSymbols();
+            spin.stepEnabled = QAbstractSpinBox::StepUpEnabled | QAbstractSpinBox::StepDownEnabled;
+            for (auto part : {QStyle::SC_SpinBoxUp, QStyle::SC_SpinBoxDown}) {
+                const auto button = amount->style()->subControlRect(QStyle::CC_SpinBox, &spin, part, amount);
+                const auto icon = amount->grab(button.adjusted(3, 1, -3, -1)).toImage();
+                require(std::abs(icon.pixelColor(icon.width()/2, icon.height()/2).lightness()
+                                 - icon.pixelColor(0, 0).lightness()) > 60, "freccia numerica visibile");
+                QTest::mouseClick(amount, Qt::LeftButton, Qt::NoModifier, button.center());
+                require(amount->value() == (part == QStyle::SC_SpinBoxUp ? 13.5 : 12.5), "clic freccia numerica");
+            }
             for (auto *message : messages) {
                 const double foreground=luminance(message->palette().color(QPalette::Text));
                 const double background=luminance(panel.panelColor());

@@ -35,11 +35,17 @@ static void filletRefinements() {
     panel.createScrollableForm()->addRow(new QLineEdit(&panel));
     panel.show();
     QApplication::processEvents();
-    require(panel.contentsMargins().top() == 36,
-            "intestazione compatta condivisa di 36 px");
+    require(panel.contentsMargins().top() == 30,
+            "intestazione compatta condivisa di 30 px");
     auto *menu = panel.findChild<QToolButton *>("functionPanelDockMenu");
     require(menu && menu->isVisible(),
             "menu aggancio raggiungibile nell'intestazione");
+    auto *close = panel.findChild<QToolButton *>("functionPanelHeaderClose");
+    const QRect header(0, 0, panel.width(), panel.contentsMargins().top());
+    require(close && close->isVisible() && header.contains(menu->geometry()) &&
+                header.contains(close->geometry()) &&
+                !menu->geometry().intersects(close->geometry()),
+            "aggancio e chiusura distinti e interni alla barra del comando");
     panel.findChild<QAction *>("functionPanelDockRight")->trigger();
     require(panel.dockSide() == 2 &&
                 panel.x() + panel.width() == view.width() - 8,

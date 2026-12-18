@@ -921,8 +921,9 @@ QColor FunctionDialogPanel::readableText(const QColor &background) {
 }
 
 void FunctionDialogPanel::applyTransparentStyle() {
-    // Trasferisce lo stile della prima anteprima Raggio ai contenitori reali;
-    // Fusion conserva frecce, spinner, spunte e stati nativi dei controlli.
+    // Il bordo appartiene al controllo esterno, non al suo editor interno.
+    // Con un bordo QSS Fusion perde le frecce native. I due settori conici
+    // disegnano i triangoli nella palette del pannello anche ad alto DPI.
     // Il colore QSS di QCheckBox sovrascrive anche Text, usato da Fusion per
     // la spunta: lasciare WindowText e Text distinti nella palette. Le liste
     // richiedono Base opaco, altrimenti l'indicatore nativo diventa nero.
@@ -932,16 +933,45 @@ void FunctionDialogPanel::applyTransparentStyle() {
         QDialog#functionDialogPanel, QScrollArea#functionDialogScroll,
         QScrollArea#functionDialogScroll > QWidget > QWidget, QWidget#functionDialogContents,
         QWidget#loftContents, QWidget#loftFooter { background: transparent; }
-        QDialog#functionDialogPanel, QLabel, QRadioButton, QToolButton { color: %1; }
-        QAbstractSpinBox, QLineEdit { background: %4; color: %2; }
-        QPushButton { background: transparent; color: %2; }
-        QAbstractSpinBox, QComboBox { min-height: 20px; }
-        QPushButton { min-height: 20px; }
+        QDialog#functionDialogPanel, QLabel, QRadioButton { color: %1; }
+        QPushButton, QToolButton, QLineEdit, QComboBox, QAbstractSpinBox {
+            background: %4; color: %2; border: 1px solid %5; border-radius: 6px;
+        }
+        QAbstractSpinBox, QComboBox, QPushButton { min-height: 20px; }
+        QLineEdit { padding: 2px 5px; }
+        QComboBox { padding: 2px 22px 2px 5px; }
+        QAbstractSpinBox { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-left: 5px; }
+        QAbstractSpinBox[buttonSymbols="NoButtons"] { border-radius: 6px; }
+        QComboBox::drop-down { border: none; width: 20px; }
+        QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+            width: 16px; border-left: 1px solid %5; background: %15;
+        }
+        QAbstractSpinBox::up-button:enabled:hover, QAbstractSpinBox::down-button:enabled:hover { background: %9; }
+        QAbstractSpinBox::up-button:enabled:pressed, QAbstractSpinBox::down-button:enabled:pressed { background: %6; }
+        QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow, QComboBox::down-arrow {
+            width: 9px; height: 5px;
+        }
+        QAbstractSpinBox::up-arrow {
+            background: qconicalgradient(cx:0.5, cy:0, angle:180,
+                stop:0.17 transparent, stop:0.18 %3, stop:0.32 %3, stop:0.33 transparent);
+        }
+        QAbstractSpinBox::down-arrow, QComboBox::down-arrow {
+            background: qconicalgradient(cx:0.5, cy:1, angle:0,
+                stop:0.17 transparent, stop:0.18 %3, stop:0.32 %3, stop:0.33 transparent);
+        }
+        QAbstractSpinBox QLineEdit, QComboBox QLineEdit { border: none; background: transparent; padding: 0; }
+        QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus,
+        QPushButton:focus, QPushButton:default, QToolButton:focus { border-color: %10; }
+        QPushButton, QToolButton { background: %15; }
+        QPushButton { padding: 1px 5px; }
+        QPushButton:enabled:hover, QToolButton:enabled:hover { background: %9; border-color: %10; }
+        QPushButton:enabled:pressed, QPushButton:checked, QToolButton:enabled:pressed, QToolButton:checked {
+            background: %6; color: %7; border-color: %10;
+        }
         QAbstractSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled, QPushButton:disabled,
         QToolButton:disabled, QCheckBox:disabled, QRadioButton:disabled { color: %11; }
         QPlainTextEdit { background: transparent; color: %1; border: none; }
         QPlainTextEdit#functionPreviewMessage, QLabel[functionHint="true"] { color: %3; font-size: 11px; }
-        QComboBox { background: %4; color: %2; border: 1px solid %5; padding: 2px 22px 2px 5px; }
         QComboBox QAbstractItemView { background: %4; color: %2; border: 1px solid %5; outline: 0; }
         QComboBox QAbstractItemView::item { min-height: 21px; padding: 2px 5px; }
         QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected { background: %6; color: %7; }
@@ -956,7 +986,7 @@ void FunctionDialogPanel::applyTransparentStyle() {
         QTabWidget::pane { border: 0; background: transparent; }
         QGroupBox { font-weight: 600; }
         QToolButton#functionPanelHeaderClose { color: %3; border: none; background: transparent; }
-        QToolButton#functionPanelHeaderClose:hover { color: %2; background: %9; border-radius: 4px; }
+        QToolButton#functionPanelHeaderClose:hover { color: %2; background: %9; }
         QScrollBar:vertical { background: transparent; width: 9px; margin: 0; }
         QScrollBar:horizontal { background: transparent; height: 9px; margin: 0; }
         QScrollBar::handle { background: %5; border-radius: 4px; min-width: 20px; min-height: 20px; }
@@ -972,27 +1002,16 @@ void FunctionDialogPanel::applyTransparentStyle() {
            color(QPalette::Base), color(QPalette::Mid), color(QPalette::Highlight),
            color(QPalette::HighlightedText), color(QPalette::AlternateBase), color(QPalette::Midlight))
            .arg(color(QPalette::Link), palette().color(QPalette::Disabled, QPalette::Text).name(QColor::HexRgb))
-           .arg(light ? "#205781" : "#9fc6e8", light ? "#216330" : "#8ee8a2", light ? "#a32620" : "#ff8a80");
+           .arg(light ? "#205781" : "#9fc6e8", light ? "#216330" : "#8ee8a2", light ? "#a32620" : "#ff8a80")
+           .arg(color(QPalette::Button));
     // Su un pannello traslucido Windows può disegnare in nero il fondo
     // trasparente dei pulsanti. Il tema dei controlli segue Base, non il
     // colore del testo sovrapposto alla scena, che varia con lo sfondo.
     if (palette().color(QPalette::Base).lightness() >= 128) {
         sheet += QStringLiteral(R"(
-            QPushButton, QToolButton {
-                background-color: #edf3f9; color: #203246;
-                border: 1px solid #8499ad; border-radius: 3px;
-            }
-            QPushButton { padding: 1px 5px; }
-            QPushButton:focus, QPushButton:default, QToolButton:focus { border-color: #237ea4; }
-            QPushButton:enabled:hover, QToolButton:enabled:hover {
-                background-color: #dbe6f1; color: #203246; border-color: #237ea4;
-            }
-            QPushButton:enabled:pressed, QPushButton:checked, QToolButton:enabled:pressed, QToolButton:checked {
-                background-color: #c6e4f5; color: #16334b; border-color: #237ea4;
-            }
+            QPushButton, QToolButton { border-color: #8499ad; }
             QPushButton:disabled, QToolButton:disabled { background-color: #e1e8ef; color: #536577; }
             QAbstractSpinBox, QLineEdit, QComboBox {
-                background-color: #f4f8fc; color: #203246;
                 selection-background-color: #c6e4f5; selection-color: #16334b;
             }
             QAbstractSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled {

@@ -2,6 +2,8 @@
 #include "cad_expression.h"
 #include "cad_fillet_paths.h"
 #include "cad_icons.h"
+#include "cad_topology_ref.h"
+#include "fk_blend.h"
 #include "forgeCad2026_dialogs.h"
 #include <QHeaderView>
 #include <QScrollArea>
@@ -52,15 +54,43 @@ QIcon modeIcon(int mode) {
   return QIcon(px);
 }
 
+QIcon mixedVertexIcon() {
+  QPixmap px(96, 96);
+  px.fill(Qt::transparent);
+  QPainter p(&px);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.scale(2.4, 2.4);
+  const QPointF center(20, 19);
+  const QPointF ends[] = {{2, 11}, {26, 3}, {38, 25}, {14, 35}};
+  const QColor faces[] = {{70, 126, 160}, {35, 68, 96}, {53, 99, 135}, {40, 78, 111}};
+  for (int i = 0; i < 4; ++i) {
+    p.setPen(QPen(QColor(23, 51, 75), 1));
+    p.setBrush(faces[i]);
+    p.drawPolygon(QPolygonF{center, ends[i], ends[(i + 1) % 4]});
+  }
+  p.setPen(Qt::NoPen);
+  for (int i = 0; i < 4; ++i) {
+    const auto d = ends[i] - center;
+    const QPointF w(-d.y() * .13, d.x() * .13);
+    p.setBrush(i % 2 ? green : cyan);
+    p.drawPolygon(QPolygonF{center, ends[i] - w, ends[i] + w});
+  }
+  p.setPen(QPen(QColor(70, 48, 16), 1.2));
+  p.setBrush(amber);
+  p.drawEllipse(center, 3.2, 3.2);
+  return QIcon(px);
+}
+
 class BlendDiagram final : public QWidget {
 public:
   int mode;
   int count = 5;
+  bool showMixed = false;
+  bool completeVertex = false;
   double rho = .4;
   explicit BlendDiagram(int m, QWidget *parent = nullptr)
       : QWidget(parent), mode(m) {
-    setMinimumHeight(211);
-    setMaximumHeight(211);
+    setFixedHeight(mode == 0 || mode == 2 ? 172 : 211);
   }
   QPointF project(double x, double y, double z) const {
     return {118 + 34 * x - 18 * y, 166 - 25 * z - 9 * y};
@@ -87,9 +117,56 @@ public:
     p.scale(width() / 510., 1.);
     p.setPen(Qt::NoPen);
     p.setBrush(light ? QColor(Qt::white) : QColor(21, 29, 40));
-    p.drawRoundedRect(QRectF(0, 0, 510, 211), 9, 9);
+    p.drawRoundedRect(QRectF(0, 0, 510, height()), 9, 9);
     p.setPen(ink);
     p.setFont(QFont("Sans", 8));
+    if (showMixed) {
+      // Quattro fasce rastremate, in vista obliqua, su fianchi alternati.
+      p.setFont(QFont("Sans", 10, QFont::DemiBold));
+      p.drawText(QRectF(15, 8, 480, 20), completeVertex
+          ? QStringLiteral("RAGGIO A ZERO   ·   VERTICE SELEZIONATO")
+          : QStringLiteral("SELEZIONA TUTTI I RAMI DI UN VERTICE (ALMENO 4)"));
+      const QPointF center(190, 97);
+      const QPointF tips[] = {{39,64},{243,40},{339,123},{135,156}};
+      const QColor sides[] = {QColor(82,141,177), QColor(37,71,99),
+                              QColor(54,101,135), QColor(43,83,115)};
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(23,51,75));
+      p.drawPolygon(QPolygonF{tips[0], tips[3], tips[2], tips[2]+QPointF(0,14),
+                              tips[3]+QPointF(0,14), tips[0]+QPointF(0,14)});
+      for (int i=0; i<4; ++i) {
+        p.setPen(QPen(sides[i],1));
+        p.setBrush(sides[i]);
+        p.drawPolygon(QPolygonF{center,tips[i],tips[(i+1)%4]});
+      }
+      for (int i=0; i<4; ++i) {
+        const QPointF d = tips[i]-center;
+        const QPointF offset(-d.y()*.064,d.x()*.064);
+        const QColor color = i%2 ? ::green : ::cyan;
+        QLinearGradient g(tips[i]-offset,tips[i]+offset);
+        g.setColorAt(0,color.darker(165));
+        g.setColorAt(i%2 ? .72 : .28,color.lighter(135));
+        g.setColorAt(1,color.darker(125));
+        QPainterPath strip(center);
+        strip.cubicTo(center+.42*d, tips[i]-.35*d-offset, tips[i]-offset);
+        strip.lineTo(tips[i]+offset);
+        strip.cubicTo(tips[i]-.35*d+offset,center+.42*d,center);
+        p.fillPath(strip,g);
+      }
+      const QColor highlight = light ? QColor(155,76,0) : amber;
+      p.setPen(QPen(highlight,1.8));
+      p.drawLine(center,QPointF(370,97));
+      p.setBrush(amber);
+      p.drawEllipse(center,5,5);
+      p.setFont(QFont("Sans",12,QFont::Bold));
+      p.drawText(QRectF(382,82,110,30),Qt::AlignVCenter,QStringLiteral("R = 0"));
+      p.setFont(QFont("Sans",10,QFont::DemiBold));
+      p.setPen(cyan);
+      p.drawText(QRectF(369,44,135,25),Qt::AlignVCenter,QStringLiteral("Raggio"));
+      p.setPen(green);
+      p.drawText(QRectF(369,126,135,25),Qt::AlignVCenter,QStringLiteral("in punta"));
+      return;
+    }
     const QString titles[] = {
         "SEZIONE CIRCOLARE COSTANTE", "FORMA DELLA SEZIONE CONICA",
         "RAGGI AI PUNTI EQUIDISTANTI", "RACCORDO TRA DUE FACCE"};
@@ -185,10 +262,7 @@ public:
         p.drawText(QRectF(at.x() - 14, at.y() - 41, 35, 18), Qt::AlignCenter,
                    QString("R%1").arg(i + 1));
       }
-      p.setPen(light ? QColor(64, 84, 102) : QColor(166, 185, 202));
-      p.setFont(QFont("Sans", 8));
-      p.drawText(QRectF(15, 184, 480, 19), Qt::AlignCenter,
-                 "Posizioni distribuite in parti uguali lungo il bordo");
+
     } else if (mode == 3) {
       note({137, 58}, "Faccia 2", cyan);
       note({242, 132}, "Faccia 1", amber);
@@ -199,11 +273,6 @@ public:
       p.setPen(light ? QColor(64, 84, 102) : QColor(166, 185, 202));
       p.drawText(QRectF(15, 184, 480, 19), Qt::AlignCenter,
                  "Due facce selezionate · superficie di raccordo tangente");
-    } else {
-      p.setFont(QFont("Sans", 8));
-      p.setPen(light ? QColor(64, 84, 102) : QColor(166, 185, 202));
-      p.drawText(QRectF(15, 184, 480, 19), Qt::AlignCenter,
-                 "Seleziona i bordi e imposta un unico raggio");
     }
   }
 };
@@ -269,6 +338,7 @@ BlendDialogResult filletDialog(
   std::function<void(bool)> refresh;
   GeometryReferenceList *edgeLists[3] = {}, *faceLists[2] = {};
   BlendDiagram *diagrams[4] = {};
+  QCheckBox *saddles[4] = {};
   QFormLayout *forms[4] = {};
   QDoubleSpinBox *radiiBoxes[3] = {};
   QComboBox *type = nullptr, *control = nullptr, *interpolation = nullptr;
@@ -348,6 +418,20 @@ BlendDialogResult filletDialog(
     diagrams[mode]->setObjectName(
         QStringLiteral("filletIllustration%1").arg(mode));
     column->addWidget(diagrams[mode]);
+    if (mode == 0 || mode == 2) {
+      // La riga occupa lo spazio della precedente didascalia (172 + 7 + 32).
+      auto *saddle = new QCheckBox(QStringLiteral("Raggio a zero ai vertici"), content);
+      saddles[mode] = saddle;
+      saddle->setObjectName("filletSaddleRunout");
+      saddle->setIcon(mixedVertexIcon());
+      saddle->setIconSize(QSize(30, 30));
+      saddle->setFixedHeight(32);
+      saddle->setToolTip(QStringLiteral("Seleziona tutti gli spigoli di un vertice con almeno quattro rami, "
+                                       "anche tutti convessi o tutti concavi. La punta originale viene conservata."));
+      saddle->setChecked(values.saddleRunout);
+      diagrams[mode]->showMixed = saddle->isChecked();
+      column->addWidget(saddle);
+    }
     auto *form = new QFormLayout;
     forms[mode] = form;
     form->setSpacing(6);
@@ -485,8 +569,8 @@ BlendDialogResult filletDialog(
       form->addRow(QStringLiteral("Raggio"), radiiBoxes[2]);
       auto *hint = new QLabel(
           QStringLiteral(
-              "Seleziona due facce adiacenti dello stesso corpo. Il raccordo "
-              "rifila e unisce le facce lungo il bordo condiviso."),
+              "Clicca i lati da tenere sullo stesso corpo. Su una spline estrusa "
+              "scegli i rami esterni per togliere tutti i cappi."),
           content);
       hint->setWordWrap(true);
       hint->setProperty("functionHint", true);
@@ -541,6 +625,7 @@ BlendDialogResult filletDialog(
     f.conicControl = control->currentIndex();
     f.rho = rho->value();
     f.conicRadius = conicRadius->value();
+    f.saddleRunout = (f.mode == 0 || f.mode == 2) && saddles[f.mode]->isChecked();
     f.paths = f.mode == 2 ? variablePaths : QVector<FilletPathSpec>();
     const auto &legacy =
         variablePaths.isEmpty() ? draft : variablePaths.first();
@@ -588,6 +673,24 @@ BlendDialogResult filletDialog(
     if (!initialized)
       return;
     status->setToolTip(QString());
+    const int mode = tabs->currentIndex();
+    if (mode >= 0 && saddles[mode] && saddles[mode]->isChecked()) {
+      bool complete = false;
+      if (edges.size() >= 4 && body >= 0 && body < viewport->extrusions().size()) {
+        const auto source = viewport->extrusions()[body].forgeBody;
+        if (source) try {
+          std::vector<ForgeCad::Kernel::EdgeId> selected;
+          for (const auto &ref : edges)
+            if (ref.role == kEdgePointEdge)
+              selected.push_back(ForgeCad::resolveEdgeReference(*source, ref, 1e-4));
+          complete = ForgeCad::Kernel::hasBlendZeroVertex(*source, selected);
+        } catch (const std::domain_error &) {
+          // L'anteprima riporta l'eventuale errore geometrico.
+        }
+      }
+      diagrams[mode]->completeVertex = complete;
+      diagrams[mode]->update();
+    }
     for (auto *list : edgeLists)
       list->setEdges(body, edges);
     QVector<GeometryRef> marks;
@@ -950,7 +1053,22 @@ BlendDialogResult filletDialog(
     syncRunout();
     refresh(false);
   });
-  QObject::connect(runout, &QCheckBox::toggled, &dialog, [&] { refresh(false); });
+  for (int mode : {0,2}) {
+    QObject::connect(saddles[mode], &QCheckBox::toggled, &dialog, [&,mode](bool checked) {
+      const QSignalBlocker block(runout);
+      if (checked && mode == 0) runout->setChecked(false);
+      diagrams[mode]->showMixed = checked;
+      diagrams[mode]->update();
+      refresh(false);
+    });
+  }
+  QObject::connect(runout, &QCheckBox::toggled, &dialog, [&](bool checked) {
+    const QSignalBlocker block(saddles[0]);
+    if (checked) saddles[0]->setChecked(false);
+    diagrams[0]->showMixed = saddles[0]->isChecked();
+    diagrams[0]->update();
+    refresh(false);
+  });
   QObject::connect(automatic, &QCheckBox::toggled, &dialog,
                    [&] { refresh(false); });
   QObject::connect(calculate, &QPushButton::clicked, &dialog,

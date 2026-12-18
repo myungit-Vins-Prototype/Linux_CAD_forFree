@@ -51,6 +51,19 @@ static void advancedFillets() {
             checked = tabs->count() == 4 && tabs->currentIndex() == spec.fillet.mode;
             for (int i = 0; i < 4; ++i)
                 checked = checked && !tabs->tabIcon(i).isNull();
+            if (mode == 3 || mode == 5) {
+                auto *diagram = window.findChild<QWidget *>(QStringLiteral("filletIllustration%1").arg(spec.fillet.mode));
+                auto *toggle = diagram ? diagram->parentWidget()->findChild<QCheckBox *>("filletSaddleRunout", Qt::FindDirectChildrenOnly) : nullptr;
+                require(toggle && toggle->isVisible() && !toggle->isChecked(), "chiusura mista opzionale");
+                const QSize panel = tabs->parentWidget()->size(), minimum = tabs->parentWidget()->minimumSizeHint();
+                const auto before = diagram->grab().toImage();
+                toggle->click();
+                checked = checked && !toggle->icon().isNull() && toggle->iconSize().width()>=24
+                    && toggle->y()>diagram->geometry().bottom()
+                    && toggle->geometry().bottom()-diagram->y()+1==211
+                    && before.copy(0,0,diagram->width(),155)!=diagram->grab().toImage().copy(0,0,diagram->width(),155)
+                    && tabs->parentWidget()->size()==panel && tabs->parentWidget()->minimumSizeHint()==minimum;
+            }
             if (mode == 3) {
                 auto *count = window.findChild<QSpinBox *>("filletPointCount");
                 count->setValue(7);
@@ -102,12 +115,14 @@ static void advancedFillets() {
                 "parametri scelti raggiungono il modello");
         if (mode == 3)
             require(built.chamferSpec.fillet.radii.size() == 7, "spinner persistente sul modello");
+        require(built.chamferSpec.fillet.saddleRunout==(mode==3 || mode==5),"opzione mista registrata");
         const double volume = massProperties(*built.forgeBody).volume;
         for (bool cache : {false, true}) {
             QByteArray bytes;
             DocumentState restored;
             require(encodeDocument(view.currentDocument(), bytes, cache).isEmpty() &&
-                        decodeDocument(bytes, restored).isEmpty(),
+                        decodeDocument(bytes, restored).isEmpty()
+                        && restored.extrusions.last().chamferSpec.fillet.saddleRunout==built.chamferSpec.fillet.saddleRunout,
                     "salvataggio e riapertura nuovi raccordi");
             const auto &saved = restored.extrusions.last().chamferSpec.fillet;
             require(saved.mode == spec.fillet.mode && saved.conicControl == built.chamferSpec.fillet.conicControl &&
