@@ -708,6 +708,7 @@ struct FilletSpec {
     QVector<double> radii; // compatibilita con i documenti 58 a legge singola
     QVector<FilletPathSpec> paths;
     bool smooth = true, reverse = false, propagate = true;
+    bool saddleRunout = false; // R0 ai vertici misti con almeno quattro spigoli
 };
 
 // Parametri trasportati insieme per compatibilita' con i comandi smusso.

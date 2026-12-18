@@ -43,7 +43,13 @@
 // continuano nel contorno, passano a blendPlanarChains (fk_blend_loop.h):
 // palla rotolante, senza booleane.
 //
-// Non gestiti (std::domain_error): altri tipi di facce, spigoli
+// Nei poliedri convessi si intersecano i semispazi traslati del raggio:
+// cilindri sugli spigoli superstiti, calotte sui vertici di qualsiasi valenza,
+// tagli ellittici sui piani di arresto. Richiede che siano scelti tutti i
+// bordi comuni agli appoggi attivi. Per le altre selezioni restano le
+// costruzioni locali e le catene a palla rotolante.
+//
+// Limiti delle sole sezioni analitiche: altri tipi di facce, spigoli
 // circolari tra facce non coassiali, estremi contro facce curve non normali
 // o non tangenti, piu' di tre spigoli in un vertice o pezze d'angolo tra
 // facce curve, raggi che non stanno nelle facce.
@@ -53,6 +59,9 @@
 namespace ForgeCad::Kernel {
 
 class BodyHistory;
+
+// Verifica topologica della selezione esplicita, senza costruire il raccordo.
+bool hasBlendZeroVertex(const Body &body, const std::vector<EdgeId> &edges);
 
 // `size`: raggio del raccordo o distanza dello smusso dallo spigolo su
 // ciascuna faccia. history facoltativa: facce ereditate e facce generate
@@ -72,6 +81,7 @@ struct BlendProfileSpec {
     std::vector<double> radii;
     std::vector<BlendRadiusPath> paths;
     bool smooth = true, reverse = false;
+    bool saddleRunout = false; // chiusura a zero su stelle complete da quattro rami
 };
 Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
                        const BlendProfileSpec &profile, bool propagate = true, BodyHistory *history = nullptr);

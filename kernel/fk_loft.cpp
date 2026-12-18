@@ -936,14 +936,69 @@ BSplineCurve<3> refineLoftRow(BSplineCurve<3> curve, const std::vector<double> &
 Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, bool closed, const std::vector<Frame3> &capPlanes,
               double scale, const std::vector<std::vector<double>> &guideParameters, const std::vector<std::vector<GuideHit>> &guideHits, FaceAliases *labels);
 
+// Se i due profili piani hanno la stessa sequenza ciclica di svolte,
+// una rotazione automatica deve abbinare punte a punte e gole a gole.
+// Per sezioni diverse o prive di concavità resta il criterio angolare.
+std::vector<bool> compatibleStarts(const Section &from, const Section &to) {
+    const std::size_t n = from.pieces.size();
+    if (n < 4 || n != to.pieces.size() || from.spatial || to.spatial || from.point || to.point) return {};
+    const auto turns = [n](const Section &section) {
+        std::vector<int> result;
+        result.reserve(n);
+        bool positive = false, negative = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            cancellationPoint();
+            const auto &before = section.pieces[(i + n - 1) % n], &after = section.pieces[i];
+            Vec3 d[2];
+            before.curve->evaluateLeft(before.range.hi, 1, d);
+            const Vec3 out = after.curve->derivative(after.range.lo);
+            const double scale = norm(d[1]) * norm(out);
+            if (!(scale > 0.)) return std::vector<int>{};
+            const double sine = dot(cross(d[1], out), section.normal) / scale;
+            const int turn = sine > angularResolution() ? 1 : sine < -angularResolution() ? -1 : 0;
+            positive |= turn > 0;
+            negative |= turn < 0;
+            result.push_back(turn);
+        }
+        if (!positive || !negative) result.clear();
+        return result;
+    };
+    const auto pattern = turns(from);
+    if (pattern.empty()) return {};
+    const auto loop = turns(to);
+    if (loop.empty()) return {};
+    // KMP sul secondo ciclo ripetuto, senza provare n rotazioni di n lati.
+    std::vector<std::size_t> prefix(n);
+    for (std::size_t i = 1, j = 0; i < n; ++i) {
+        while (j && pattern[i] != pattern[j]) j = prefix[j - 1];
+        if (pattern[i] == pattern[j]) ++j;
+        prefix[i] = j;
+    }
+    std::vector<bool> matches(n, false);
+    bool found = false;
+    for (std::size_t i = 0, j = 0; i < 2 * n - 1; ++i) {
+        cancellationPoint();
+        const int turn = loop[i % n];
+        while (j && turn != pattern[j]) j = prefix[j - 1];
+        if (turn == pattern[j]) ++j;
+        if (j == n) {
+            matches[i + 1 - n] = true;
+            found = true;
+            j = prefix[j - 1];
+        }
+    }
+    if (!found) matches.clear();
+    return matches;
+}
+
 // Loft di sezioni piane: corrispondenza (verso, partenza, guide), poi loftCore.
 // `closed`: loop chiusi; `caps`: con le facce di testa (solido), altrimenti
 // lamina (tubo aperto alle estremita' se i loop sono chiusi).
 // Partenza di un loop chiuso allineata a `reference` (direzione dal
 // baricentro della partenza della sezione precedente), proiettata sul piano
-// del loop: il vertice con il coseno massimo (il loop ruota, senza dividere
+// del loop: il vertice compatibile con il coseno massimo (il loop ruota, senza dividere
 // tratti) o, su un loop di una curva sola, il suo punto con il coseno massimo.
-void alignStart(Section &s, const Vec3 &reference) {
+void alignStart(Section &s, const Vec3 &reference, const Section *previous = nullptr) {
     const auto planar = [&](const Vec3 &v) {
         const Vec3 w = v - dot(v, s.normal) * s.normal;
         return norm(w) > 0.0 ? w / norm(w) : w;
@@ -975,10 +1030,12 @@ void alignStart(Section &s, const Vec3 &reference) {
                 s.pieces = {{p.curve, {t, p.range.hi}, p.source}, {p.curve, {p.range.lo, t}, p.source}};
         }
     } else {
+        const auto compatible = previous ? compatibleStarts(*previous, s) : std::vector<bool>{};
         std::size_t bestIndex = 0;
         double best = -2.0;
         for (std::size_t k = 0; k < s.pieces.size(); ++k) {
             cancellationPoint();
+            if (!compatible.empty() && !compatible[k]) continue;
             const double c = dot(planar(s.pieces[k].curve->point(s.pieces[k].range.lo) - s.centroid), want);
             if (c > best) best = c, bestIndex = k;
         }
@@ -1185,13 +1242,15 @@ PreparedLoft prepareLoft(const std::vector<LoftSection> &rawInput, const LoftOpt
             for (std::size_t i = 0; i < sections.size(); ++i)
                 if(!sections[i].point) startAtGuide(sections[i], guideHits.front()[i].point, 1e-6 * scale);
     }
-    // Senza guida, punto di partenza dei loop: il piu' vicino (in direzione
+    // Senza guida, punto di partenza dei loop: il più vicino fra quelli compatibili (in direzione
     // dal baricentro) alla partenza della sezione precedente.
     if (closed && options.guides.empty() && options.correspondencePoints.empty())
         for (std::size_t i = 1; i < n; ++i) {
             cancellationPoint();
             const Section &previous = sections[i - 1];
-            alignStart(sections[i], previous.pieces.front().curve->point(previous.pieces.front().range.lo) - previous.centroid);
+            const bool manual = !options.reverseSections.empty() && (options.reverseSections[i-1] || options.reverseSections[i]);
+            alignStart(sections[i], previous.pieces.front().curve->point(previous.pieces.front().range.lo) - previous.centroid,
+                       manual ? nullptr : &previous);
         }
 
     if (closed && !options.correspondencePoints.empty())

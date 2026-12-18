@@ -100,6 +100,7 @@ constexpr char kMagic[4] = {'F', 'C', 'A', 'D'};
 // 93 divisione associativa di una superficie con tutte le facce mantenute.
 // 97 catene cinematiche piane chiuse.
 // 99 vincoli di coincidenza planare e fissaggio nel formato nativo.
+// 100 chiusura opzionale a raggio zero sui vertici misti di ordine superiore.
 // 98 materiale, texture e composizione fotografica del pavimento.
 // 96 soluzione simultanea dei vincoli e posa libera.
 // 95 vincoli di assieme.
@@ -691,6 +692,7 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     }
     if (version >= 77 && body.feature == BodyFeature::Blend && (version >= 78 || body.blendChamfer))
         out << body.chamferSpec.tangentRunout;
+    if (version >= 100 && body.feature == BodyFeature::Blend) out << body.chamferSpec.fillet.saddleRunout;
     if (version >= 84 && body.feature == BodyFeature::ExtractedCurve) {
         const auto &extraction = body.curveExtraction;
         out << extraction.retainedHint;
@@ -1174,6 +1176,11 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         if (body.chamferSpec.tangentRunout
             && (body.chamferSpec.fillet.propagate || (!body.blendChamfer && body.chamferSpec.fillet.mode != 0))) return false;
     }
+    if (version >= 100 && body.feature == BodyFeature::Blend) {
+        auto &f = body.chamferSpec.fillet;
+        in >> f.saddleRunout;
+        if (f.saddleRunout && (body.blendChamfer || body.chamferSpec.tangentRunout || (f.mode!=0 && f.mode!=2))) return false;
+    }
     if (version >= 84 && body.feature == BodyFeature::ExtractedCurve) {
         auto &extraction = body.curveExtraction;
         in >> extraction.retainedHint;
@@ -1247,7 +1254,21 @@ constexpr quint32 kBodyCacheTag = 0x46434332;  // "FCC2"
 // 9: raccordi ricalcolati sui nodi degli appoggi; derivate laterali corrette.
 // 11: griglie loft senza molteplicita' superflue nei nodi adattivi delle guide.
 // 12: lift G1 cubico indipendente dal grado e raccordi con jet unilaterali.
-constexpr quint32 kBodyCacheVersion = 23; // pose rigide relative al modello padre
+// 23: pose rigide relative al modello padre. 24: R0 su lamine e
+// vertici a concavità concorde, senza variazioni al formato dei record.
+// 25: corrispondenza automatica fra svolte di profili concavi.
+constexpr quint32 kBodyCacheVersion = 25;
+bool usesAutomaticLoftAlignment(const ExtrusionObject &body) {
+    if (body.feature != BodyFeature::Loft || !body.loftCorrespondences.isEmpty() || !body.loftGuides.isEmpty()
+        || !body.loftEdgeGuides.isEmpty() || !body.loftGuidePaths.isEmpty()) return false;
+    if (body.loftSections.isEmpty()) return body.loftSketches.size() >= 2;
+    return std::count_if(body.loftSections.cbegin(), body.loftSections.cend(), [](const GeometryRef &section) {
+        return section.kind == 7 && section.element.kind == -1;
+    }) >= 2;
+}
+bool usesVertexRunout(const ExtrusionObject &body) {
+    return body.feature == BodyFeature::Blend && !body.blendChamfer && body.chamferSpec.fillet.saddleRunout;
+}
 constexpr qsizetype kMaxDisplayValues = 200000000;
 
 QByteArray definitionHash(const QByteArray &payload) { return QCryptographicHash::hash(payload, QCryptographicHash::Sha256); }
@@ -1513,7 +1534,10 @@ QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quin
     QDataStream out(&buffer);
     out.setVersion(QDataStream::Qt_6_0);
     const bool instances=std::any_of(state.extrusions.cbegin(),state.extrusions.cend(),assemblyInstance);
-    out << QByteArray(FORGECAD_SOURCE_HASH) << definitionHash(payload) << kBodyCacheTag << (instances ? kBodyCacheVersion : quint32(22))
+    const bool runout = std::any_of(state.extrusions.cbegin(), state.extrusions.cend(), usesVertexRunout);
+    const bool autoLoft = std::any_of(state.extrusions.cbegin(), state.extrusions.cend(), usesAutomaticLoftAlignment);
+    const quint32 version = autoLoft ? kBodyCacheVersion : runout ? 24u : (instances ? 23u : 22u);
+    out << QByteArray(FORGECAD_SOURCE_HASH) << definitionHash(payload) << kBodyCacheTag << version
         << quint32(state.extrusions.size());
     SnapshotChunkWriter chunks(out);
     for (int index = 0; index < state.extrusions.size(); ++index) {
@@ -1805,10 +1829,16 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     // Cache 18 riusa gli attraversamenti del B-rep per il contorno campionato della TPMS.
     // I check-in mantengono sempre la propria geometria storica.
     QVector<bool> rebuildFeature(count, false);
-    if (cacheVersion < 22 && state.version.checkinId.isNull()) {
+    // Le copie di lavoro precedenti possono avere la spunta attiva ma
+    // una calotta già calcolata. Conserva gli snapshot degli altri rami.
+    // Rigenera anche i derivati di un loft con cucitura automatica precedente.
+    if (cacheVersion < 25 && state.version.checkinId.isNull()
+        && (cacheVersion < 22 || std::any_of(snapshotBodies.cbegin(), snapshotBodies.cend(), usesAutomaticLoftAlignment)
+            || (cacheVersion < 24 && std::any_of(snapshotBodies.cbegin(), snapshotBodies.cend(), usesVertexRunout)))) {
         for (quint32 i = 0; i < count; ++i) {
             const auto &feature = snapshotBodies.at(int(i));
-            bool obsolete = (cacheVersion < 16 && feature.feature == BodyFeature::Pattern && feature.pattern.featureOnly)
+            bool obsolete = usesAutomaticLoftAlignment(feature) || (cacheVersion < 24 && usesVertexRunout(feature))
+                || (cacheVersion < 16 && feature.feature == BodyFeature::Pattern && feature.pattern.featureOnly)
                 || (cacheVersion < 18 && feature.feature == BodyFeature::VolumetricStructure
                     && feature.volumeStructure.mode == VolumeStructureMode::CurvedGyroid);
             // Fino alla cache 19 il secondo raccordo poteva essere costruito
@@ -2217,6 +2247,9 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     return QStringLiteral("L'opzione di chiusura tangente non è valida.");
             }
             const auto &f=body.chamferSpec.fillet;
+            if (f.saddleRunout && (version<100 || body.feature!=BodyFeature::Blend || body.blendChamfer
+                || body.chamferSpec.tangentRunout || (f.mode!=0 && f.mode!=2)))
+                return QStringLiteral("Chiusura a zero dei vertici misti non valida o formato precedente al 100.");
             if(f.mode<0||f.mode>3||f.conicType<0||f.conicType>2||f.conicControl<0||f.conicControl>1
                 ||!std::isfinite(f.rho)||f.rho<=0||f.rho>=1||!std::isfinite(f.conicRadius)||f.conicRadius<=0
                 ||f.radii.size()>64||(f.mode==2&&f.paths.isEmpty()&&f.radii.size()<2))
@@ -2364,6 +2397,7 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
             version = std::max<quint16>(version, 79);
         if (body.feature == BodyFeature::ExtractedCurve && !body.curveExtraction.additionalTools.isEmpty())
             version = std::max<quint16>(version, 84);
+        if (body.chamferSpec.fillet.saddleRunout) version = std::max<quint16>(version,100);
         if (body.chamferSpec.tangentRunout)
             version = std::max<quint16>(version, body.blendChamfer ? 77 : 78);
     }

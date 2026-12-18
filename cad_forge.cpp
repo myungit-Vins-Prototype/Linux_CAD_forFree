@@ -25,6 +25,7 @@
 #include "cad_element_names.h"
 #include "fk_history_tools.h"
 #include "fk_blend.h"
+#include "fk_blend_crossing.h"
 #include "fk_boolean.h"
 #include "fk_bspline.h"
 #include "fk_bspline_surface.h"
@@ -563,11 +564,18 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
             if (points.size() != 2) {setError(error,QStringLiteral("Seleziona due facce dello stesso corpo."));return nullptr;}
             const auto state = sameState ? ReferenceState::Same : ReferenceState::Other;
             const FaceId a = resolveFaceReference(*base, points[0], reach, state), b = resolveFaceReference(*base, points[1], reach, state);
-            if (!a.valid() || !b.valid() || a == b) {setError(error,QStringLiteral("Seleziona due facce diverse e valide."));return nullptr;}
+            if (!a.valid() || !b.valid() || (a == b && !base->isSheet())) {setError(error,QStringLiteral("Seleziona due facce valide o i due rami di una lamina autointersecante."));return nullptr;}
             for (EdgeId e : base->edges()) {
                 const auto &edge = base->edge(e); if (base->isLaminar(e)) continue;
                 const FaceId x = base->finFace(edge.forward), y = base->finFace(edge.backward);
                 if ((x == a && y == b) || (x == b && y == a)) edges.push_back(e);
+            }
+            if (edges.empty() && base->isSheet()) {
+                const auto pick = [](const EdgePoint &p) { return Vec3{p.x, p.y, p.z}; };
+                BodyHistory declared;
+                auto built = std::make_shared<const Body>(blendCrossingSheets(*base, a, pick(points[0]), b, pick(points[1]), size, &declared));
+                registerDeclaredHistory(built, {base}, std::move(declared));
+                return built;
             }
             if (edges.empty()) {setError(error,QStringLiteral("Le due facce devono condividere un bordo: seleziona due facce adiacenti dello stesso corpo cucito."));return nullptr;}
         } else if (!resolveBlendEdges(*base, points, reach, edges, sameState ? ReferenceState::Same : ReferenceState::Other)) {
@@ -583,15 +591,16 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         }
         Body result;
         BodyHistory declared;
-        if (!chamfer && (spec.fillet.mode == 1 || spec.fillet.mode == 2)) {
+        if (!chamfer && (spec.fillet.mode == 1 || spec.fillet.mode == 2 || spec.fillet.saddleRunout)) {
             const auto &f = spec.fillet;
             if (f.mode == 1 && (!(f.rho > 0 && f.rho < 1) || !std::isfinite(f.rho)))
                 throw std::domain_error("coefficiente rho non valido");
             BlendProfileSpec profile;
+            profile.saddleRunout = f.saddleRunout;
             if (f.mode == 1) {
                 profile.rho = f.rho;
                 if (f.conicControl == 1) {profile.conicRadius = f.conicRadius;profile.conicFamily = f.conicType;}
-            } else {
+            } else if (f.mode == 2) {
                 profile.radii.assign(f.radii.begin(), f.radii.end());profile.smooth=f.smooth;profile.reverse=f.reverse;
                 for(const auto &path:f.paths) {
                     BlendRadiusPath law; law.radii.assign(path.radii.begin(),path.radii.end());law.smooth=path.smooth;law.reverse=path.reverse;

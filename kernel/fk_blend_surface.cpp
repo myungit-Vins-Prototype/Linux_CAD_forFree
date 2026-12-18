@@ -1,8 +1,10 @@
 #include "fk_blend_surface.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -22,6 +24,7 @@
 #include "fk_classify.h"
 #include "fk_curve_algo.h"
 #include "fk_intersect.h"
+#include "fk_marching.h"
 #include "fk_nurbs.h"
 #include "fk_offset.h"
 #include "fk_parallel.h"
@@ -182,7 +185,59 @@ public:
             knots_.push_back(0.5 * (lo + hi));
         }
     }
+    // Il raccordo converge alla sfera con derivata del raggio nulla.
+    // Ripristina la legge originale entro la prossima stazione superstite.
+    void join(double cut, double other, double radius, double hold = 0.) {
+        if (values_.empty() || std::all_of(values_.begin(), values_.end(), [radius](double r) { return r == radius; })) return;
+        const auto length = [&](double t) { return arcLength(*curve_, {std::min(cut,t), std::max(cut,t)}); };
+        // Il primo rifilo del triedro misto deve restare sul tratto
+        // costante. Riservare spazio alla transizione prima della prima
+        // stazione e non sovrapporre i due estremi sullo stesso ramo.
+        double budget = .4*length(other);
+        if (hold > 0.) {
+            double limit = other;
+            for (double t : knots_) if ((t - cut)*(t - limit) < 0.) limit = t;
+            const double maxWidth = .48*length(other);
+            const double extent = std::min(hold, std::min(.82*length(limit), .4*length(other)));
+            double lo = cut, hi = limit;
+            for (int i = 0; i < 48; ++i) {
+                const double t = .5*(lo+hi);
+                if (length(t) < extent) lo = t; else hi = t;
+            }
+            budget = maxWidth - extent;
+            cut = hi;
+            knots_.push_back(cut);
+        }
+        const double nominal = original(cut, cut > other, radius).first;
+        // Alle selle acute un tratto di due raggi puo' incrociare il
+        // fianco opposto. Usare tutta la lunghezza disponibile.
+        const double span = radius == 0. ? budget : std::min(2. * std::max(nominal, radius), budget);
+        double lo = cut, hi = other;
+        for (int i = 0; i < 48; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            if (length(mid) < span) lo = mid; else hi = mid;
+        }
+        for (double t : knots_)
+            if ((t - cut) * (t - hi) < 0.) hi = t;
+        const double width = length(hi);
+        if (!(width > linearResolution())) throw std::domain_error("blendEdges: spazio insufficiente per la transizione dei raggi");
+        joins_.push_back({cut, hi, radius, width});
+        knots_.push_back(hi);
+    }
     std::pair<double,double> at(double t, bool left, double fallback) const {
+        auto [r, dr] = original(t, left, fallback);
+        for (const auto &j : joins_) {
+            if ((t - j.end) * (j.end - j.cut) >= 0.) continue;
+            if ((t - j.cut) * (j.end - j.cut) <= 0.) return {j.radius, 0.};
+            const double u = arcLength(*curve_, {std::min(j.cut,t), std::max(j.cut,t)}) / j.width;
+            const double h = u * u * (3. - 2. * u);
+            const double du = std::copysign(detail::arcLengthSpeed(*curve_, t, left) / j.width, j.end - j.cut);
+            return {j.radius + h * (r - j.radius), h * dr + 6. * u * (1. - u) * du * (r - j.radius)};
+        }
+        return {r, dr};
+    }
+private:
+    std::pair<double,double> original(double t, bool left, double fallback) const {
         if (values_.empty()) return {fallback, 0.0};
         double along;
         if (t < range_.lo) along = -arcLength(*curve_, {t, range_.lo});
@@ -212,7 +267,9 @@ public:
             + (-6*a2+6*a)*values_[i+1] + (3*a2-2*a)*h*slopes_[i+1]) / h;
         return {value, speed * du};
     }
+public:
     bool zeroEndpoint(double t) const {
+        for (const auto &j : joins_) if (j.cut == t && j.radius == 0.) return true;
         if (values_.empty() || (t != range_.lo && t != range_.hi)) return false;
         const bool head = reversed_ ? t == range_.hi : t == range_.lo;
         return head ? offset_ == 0.0 && values_.front() == 0.0
@@ -224,6 +281,8 @@ private:
     CurvePtr<3> curve_; Interval range_; BlendProfileSpec spec_;
     double length_ = 0.0, edgeLength_ = 0.0, offset_ = 0.0;
     bool reversed_ = false;
+    struct Join { double cut, end, radius, width; };
+    std::vector<Join> joins_;
     std::vector<double> values_, slopes_, knots_;
 };
 
@@ -273,7 +332,31 @@ public:
         profile_ = profile;
         law_ = std::make_unique<RadiusLaw>(std::move(curve), range, profile,offset,total,reversed,closed);
     }
+    void join(double cut, double other, double radius) {
+        accurate_ = true;
+        ballCuts_.push_back(cut);
+        if (law_) law_->join(cut, other, radius);
+    }
+    void fadeEnd(double cut, double other) {
+        if (!law_) throw std::domain_error("blendEdges: manca la legge del ramo al vertice");
+        fade_ = true;
+        if (!law_->zeroEndpoint(cut)) law_->join(cut, other, 0.);
+    }
+    void flattenEnd(double cut, double other) {
+        if (law_) {
+            accurate_ = true;
+            ballCuts_.push_back(cut);
+            law_->join(cut, other, law_->at(cut, cut > other, size_).first, 1.25*size_);
+        }
+    }
+    // Su un innesto stazionario la derivazione amplifica lo scarto
+    // sulle sezioni corte. Riserva un ulteriore livello di raffinamento.
+    double fitTolerance() const { return ballCuts_.empty() ? kFitTolerance() : .05*kFitTolerance(); }
+    bool atBall(double t) const {
+        return std::find(ballCuts_.begin(), ballCuts_.end(), t) != ballCuts_.end();
+    }
     std::vector<double> profileBreaks() const { return law_ ? law_->knots() : std::vector<double>(); }
+    double radiusAt(double t, bool left) const { return law_ ? law_->at(t, left, size_).first : size_; }
     bool chamfer() const { return chamfer_; }
     bool zeroEndpoint(double t) const {
         if (runout_) return t == (runout_->zeroAtStart ? runout_->range.lo : runout_->range.hi);
@@ -536,12 +619,14 @@ private:
         s.dcenter = dc;
         // Arco dal contatto su A a quello su B: punto di mezzo e peso.
         const Vec3 dnA = pa.nu * rhs[0] + pa.nv * rhs[1], dnB = pb.nu * rhs[2] + pb.nv * rhs[3];
-        const Vec3 av = runout_ ? -k * pa.n : pa.p - center, bv = runout_ ? -k * pb.n : pb.p - center;
-        const Vec3 dav = runout_ ? -dk * pa.n - k * dnA : dpA - dc;
-        const Vec3 dbv = runout_ ? -dk * pb.n - k * dnB : dpB - dc;
+        // A raggio evanescente la sottrazione punto-centro perde cifre.
+        const bool fromNormals = runout_ || fade_;
+        const Vec3 av = fromNormals ? -k * pa.n : pa.p - center, bv = fromNormals ? -k * pb.n : pb.p - center;
+        const Vec3 dav = fromNormals ? -dk * pa.n - k * dnA : dpA - dc;
+        const Vec3 dbv = fromNormals ? -dk * pb.n - k * dnB : dpB - dc;
         const double r2 = radius * radius;
-        const double cosine = runout_ ? dot(pa.n, pb.n) : dot(av, bv) / r2;
-        const double dcosine = runout_ ? dot(dnA, pb.n) + dot(pa.n, dnB)
+        const double cosine = fromNormals ? dot(pa.n, pb.n) : dot(av, bv) / r2;
+        const double dcosine = fromNormals ? dot(dnA, pb.n) + dot(pa.n, dnB)
             : (dot(dav, bv) + dot(av, dbv)) / r2 - 2.0 * dot(av, bv) * dr / (r2 * radius);
         if (!(1.0 + cosine > 1e-3)) throw std::domain_error("blendEdges: le facce si ripiegano (arco del raccordo vicino a 180 gradi)");
         const Vec3 mid = center + (av + bv) / (1.0 + cosine);
@@ -679,7 +764,8 @@ private:
     CurvePtr<2> guide_;
     int guideAxis_ = 0;
     double guideMetric_ = 1.0;
-    bool accurate_ = false;
+    bool accurate_ = false, fade_ = false;
+    std::vector<double> ballCuts_;
 };
 
 // Righe della superficie lungo lo spigolo: cubiche di Hermite a tratti (omogenee).
@@ -789,6 +875,9 @@ public:
             pending.pop_back();
             const double h = b - a;
             const auto endpoint = [&](double t, int side) {
+                // La derivata implicita ha dr/dt nullo sul taglio della sfera.
+                // Una differenza finita qui introdurrebbe un angolo artificiale.
+                if (solver_.atBall(t)) return section(t, side < 0);
                 Section value = section(t);
                 if (knots.count(t) && !solver_.analyticRunout() && !solver_.tangentRunoutTip(t)) {
                     // Punto condiviso e jet dal lato interno. Derivare le
@@ -853,7 +942,7 @@ public:
             // alla soglia numerica, lo scarto e' il rumore delle sezioni (la
             // stima di Section::noise puo' essere ottimista di qualche volta).
             const bool noise = parentError > 0.0 && error >= 0.5 * parentError && error <= 16.0 * numericalFloor;
-            if (error > std::max({kFitTolerance(),numericalFloor,endpointUncertainty}) && !noise && h > 1e-9 * range_.length()) {
+            if (error > std::max({solver_.fitTolerance(),numericalFloor,endpointUncertainty}) && !noise && h > 1e-9 * range_.length()) {
                 const double m = 0.5 * (a + b);
                 pending.push_back({m, b, error});
                 pending.push_back({a, m, error});
@@ -2012,15 +2101,795 @@ bool completeCornerSideTrace(Body &result, EdgeId id, const CornerSideTrace &tra
     return true;
 }
 
+struct EdgeLaw { const BlendRadiusPath *law; BlendPathEdge piece; double total; bool closed; };
+
+// Una sola palla tangente a tutti gli appoggi. I contatti e le sezioni sono
+// condivisi per incidenza (una per faccia e una per spigolo rispettivamente).
+struct BallCorner {
+    Vec3 center;
+    double radius;
+    bool convex;
+    std::map<int, double> cuts;
+    std::map<int, int> contacts;
+    std::vector<int> arcs;
+};
+
+BallCorner solveBallCorner(const Body &body, Model &model, VertexId v, const std::set<int> &faces,
+                           const std::vector<EdgeId> &edges, bool convex, double radius) {
+    BallCorner ball{body.vertex(v).point, radius, convex, {}, {}, {}};
+    const double offset = convex ? -radius : radius;
+    // Newton sulle distanze orientate. Con piu' di tre appoggi il passo
+    // minimizza il residuo, ma OGNI contatto deve soddisfare l'offset.
+    for (int iteration = 0; ; ++iteration) {
+        cancellationPoint();
+        double matrix[3][3]{}, rhs[3]{};
+        double error = 0.;
+        std::map<int, Vec3> points;
+        for (int id : faces) {
+            const Face &face = body.face(FaceId(id));
+            const auto q = projectPoint(*face.surface, ball.center);
+            const Vec3 n = (face.sense ? 1. : -1.) * normalAt(*face.surface, q.u, q.v);
+            const Vec3 delta = q.point + offset * n - ball.center;
+            points.emplace(id, q.point);
+            error = std::max(error, norm(delta));
+            for (int i = 0; i < 3; ++i) {
+                rhs[i] += n[i] * dot(n, delta);
+                for (int j = 0; j < 3; ++j) matrix[i][j] += n[i] * n[j];
+            }
+        }
+        if (!solveLinear<3>(matrix, rhs) || iteration >= 32)
+            throw std::domain_error("blendEdges: gli appoggi del vertice non ammettono una sfera comune regolare");
+        if (error <= 0.1 * linearResolution()) {
+            for (const auto &[id, p] : points) {
+                if (classifyPointOnFace(body, FaceId(id), p, linearResolution()) != PointLocation::Inside)
+                    throw std::domain_error("blendEdges: contatto della sfera fuori dalla faccia o sul bordo");
+                ball.contacts.emplace(id, model.addPoint(p));
+            }
+            break;
+        }
+        ball.center += Vec3(rhs[0], rhs[1], rhs[2]);
+    }
+    for (EdgeId e : edges) {
+        const Edge &edge = body.edge(e);
+        // Il piano normale usato da SectionSolver deve passare per il centro.
+        const auto cut = projectPoint(*edge.curve, ball.center, edge.range);
+        if (!(cut.parameter > edge.range.lo && cut.parameter < edge.range.hi))
+            throw std::domain_error("blendEdges: la sfera di giunzione supera uno spigolo");
+        ball.cuts.emplace(e.index, cut.parameter);
+    }
+    return ball;
+}
+
+struct JunctionFan {
+    std::vector<EdgeId> convex, concave;
+    std::set<int> faces;
+    bool mixed() const { return !convex.empty() && !concave.empty(); }
+};
+
+// Solo stelle complete di spigoli vivi. Le cuciture e le continuazioni
+// tangenti restano di competenza della costruzione per catene.
+std::map<int, JunctionFan> junctionFans(const Body &body, const std::set<int> &selected) {
+    std::map<int, std::vector<EdgeId>> incident;
+    for (int id : selected) {
+        const EdgeId e(id);
+        incident[body.edgeStart(e).index].push_back(e);
+        incident[body.edgeEnd(e).index].push_back(e);
+    }
+    for (auto e : body.edges()) if (!selected.count(e.index)) {
+        incident.erase(body.edgeStart(e).index);
+        incident.erase(body.edgeEnd(e).index);
+    }
+    std::map<int, JunctionFan> fans;
+    for (const auto &[id, edges] : incident) {
+        if (edges.size() < 3) continue;
+        cancellationPoint();
+        JunctionFan fan;
+        const VertexId v(id);
+        const Vec3 p = body.vertex(v).point;
+        for (auto e : edges) {
+            const Edge &edge = body.edge(e);
+            if (!edge.curve || body.isLaminar(e) || body.edgeStart(e) == body.edgeEnd(e)) break;
+            const FaceId a = body.finFace(edge.forward), b = body.finFace(edge.backward);
+            const Vec3 t = finTangent(body, edge.forward, body.finEnd(edge.forward) == v);
+            const double side = dot(cross(faceNormal(body, b, p), -t), faceNormal(body, a, p));
+            if (std::abs(side) < angularResolution()) break;
+            (side < 0. ? fan.convex : fan.concave).push_back(e);
+            fan.faces.insert(a.index);
+            fan.faces.insert(b.index);
+        }
+        if (fan.faces.size() == edges.size() && fan.convex.size() + fan.concave.size() == edges.size())
+            fans.emplace(id, std::move(fan));
+    }
+    return fans;
+}
+
+std::map<int, BallCorner> ballCorners(const Body &body, Model &model, const std::set<int> &selected,
+                                      const std::map<int, EdgeLaw> &laws, double size, std::set<int> &stops) {
+    std::map<int, BallCorner> corners;
+    for (const auto &[id, fan] : junctionFans(body, selected)) {
+        if (fan.mixed() || stops.count(id)) continue;
+        const bool convex = fan.concave.empty();
+        const auto &edges = convex ? fan.convex : fan.concave;
+        const VertexId v(id);
+        double radius = std::numeric_limits<double>::infinity();
+        for (auto e : edges) {
+            double value = size;
+            if (const auto it = laws.find(e.index); it != laws.end()) {
+                const auto &entry = it->second;
+                const bool head = (body.edgeStart(e) == v) != entry.piece.reversed;
+                if (entry.closed || (head ? entry.piece.offset != 0. : entry.piece.offset + entry.piece.length != entry.total))
+                    throw std::domain_error("blendEdges: una legge continua attraversa il vertice della giunzione");
+                value = head != entry.law->reverse ? entry.law->radii.front() : entry.law->radii.back();
+            }
+            radius = std::min(radius, value);
+        }
+        if (!(radius > linearResolution())) continue;
+        corners.emplace(id, solveBallCorner(body, model, v, fan.faces, edges, convex, radius));
+        stops.insert(id);
+    }
+    return corners;
+}
+
+void closeBallCorner(const Body &body, Model &model, int vertex, const BallCorner &ball,
+                     const std::map<int, bool> &senses) {
+    const Vec3 x = normalized(body.vertex(VertexId(vertex)).point - ball.center);
+    const Vec3 ref = std::abs(x.z()) < 0.9 ? Vec3(0,0,1) : Vec3(1,0,0);
+    const Frame3 frame(ball.center, cross(x, ref), x);
+    std::map<int, Body::BuildFin> outgoing;
+    for (int arc : ball.arcs) {
+        const auto &edge = model.edges[std::size_t(arc)];
+        const auto arcUse = senses.find(arc);
+        if (arcUse == senses.end()) throw std::domain_error("blendEdges: arco scollegato dalla calotta");
+        const bool sense = !arcUse->second;
+        const int from = sense ? edge.start : edge.end, to = sense ? edge.end : edge.start;
+        const Vec3 a = model.points[std::size_t(from)] - ball.center;
+        const Vec3 b = model.points[std::size_t(to)] - ball.center;
+        if (!(dot(a, x) > 0. && (ball.convex ? 1. : -1.) * dot(cross(a, b), x) > 0.)
+            || !outgoing.emplace(from, Body::BuildFin{arc, sense, {}, 0.}).second)
+            throw std::domain_error("blendEdges: contorno della calotta invertito o ripiegato");
+    }
+    std::vector<Body::BuildFin> loop;
+    const int first = ball.contacts.begin()->second;
+    int at = first;
+    do {
+        const auto it = outgoing.find(at);
+        if (it == outgoing.end()) throw std::domain_error("blendEdges: giunzione sferica aperta");
+        loop.push_back(it->second);
+        const auto &edge = model.edges[std::size_t(it->second.edge)];
+        at = it->second.sense ? edge.end : edge.start;
+        outgoing.erase(it);
+    } while (at != first);
+    if (!outgoing.empty() || loop.size() != ball.cuts.size())
+        throw std::domain_error("blendEdges: giunzione sferica incompleta");
+    model.addGeneratedFace({std::make_shared<SphericalSurface>(frame, ball.radius), ball.convex, {loop}},
+                           EntityKind::Vertex, vertex);
+}
+
+// Calotta polare G1 fra spigoli di segno diverso. Le sezioni dei
+// raccordi e i ponti sugli appoggi formano un solo contorno tangente.
+struct SaddleCap {
+    Vec3 origin, normal;
+    bool curved = false;
+    std::map<int, Vec3> centers;
+    std::map<int, FacePoint> supports;
+    double reach = 0.;
+    std::map<int, double> cuts;
+    std::map<int, std::vector<int>> contacts;
+    std::map<int, Vec3> radial;
+    std::vector<int> arcs;
+};
+
+SaddleCap planSaddle(const Body &body, int id, const JunctionFan &fan, const std::map<int, EdgeLaw> &laws, double size, double fraction) {
+    SaddleCap cap;
+    const VertexId v(id);
+    cap.origin = body.vertex(v).point;
+    std::vector<Vec3> normals;
+    for (int f : fan.faces) {
+        if (body.face(FaceId(f)).surface->type() != SurfaceType::Plane) cap.curved = true;
+        normals.push_back(faceNormal(body, FaceId(f), cap.origin));
+        cap.normal += normals.back();
+    }
+    // Asse interno al cono delle direzioni di vista ammissibili.
+    for (int k = 0; k < 128; ++k) {
+        const auto n = *std::min_element(normals.begin(), normals.end(),
+                                         [&](Vec3 a, Vec3 b) { return dot(a, cap.normal) < dot(b, cap.normal); });
+        if (dot(n, cap.normal) > .05 * norm(cap.normal)) break;
+        cap.normal += n;
+    }
+    cap.normal = normalized(cap.normal);
+    for (auto n : normals)
+        if (dot(n, cap.normal) <= angularResolution()) throw std::domain_error("blendEdges: vertice misto senza vista comune");
+    std::vector<EdgeId> edges = fan.convex;
+    edges.insert(edges.end(), fan.concave.begin(), fan.concave.end());
+    double limit = std::numeric_limits<double>::max();
+    for (auto e : edges) {
+        const auto &edge = body.edge(e);
+        if (edge.curve->type() != CurveType::Line) cap.curved = true;
+        double r = size;
+        if (auto it = laws.find(e.index); it != laws.end()) {
+            const auto &law = *it->second.law;
+            r = *std::max_element(law.radii.begin(), law.radii.end());
+        }
+        const Vec3 a = faceNormal(body, body.finFace(edge.forward), cap.origin);
+        const Vec3 b = faceNormal(body, body.finFace(edge.backward), cap.origin);
+        const double lateral = norm(a - b) / norm(a + b);
+        limit = std::min(limit, .38 * distance(body.vertex(body.edgeStart(e)).point, body.vertex(body.edgeEnd(e)).point));
+        cap.reach = std::max(cap.reach, r * std::max(24., 6. * lateral));
+    }
+    // Riserva una parte centrale anche per due tagli sullo stesso ramo.
+    cap.reach = fraction * std::min(limit, cap.reach);
+    if (!(cap.reach > linearResolution())) throw std::domain_error("blendEdges: spazio insufficiente per la calotta mista");
+    for (auto e : edges) {
+        cancellationPoint();
+        const auto &edge = body.edge(e);
+        const bool start = body.edgeStart(e) == v;
+        if (edge.curve->type() == CurveType::Line) {
+            const double dt = cap.reach / norm(edge.curve->derivative(edge.range.lo));
+            cap.cuts[e.index] = start ? edge.range.lo + dt : edge.range.hi - dt;
+        } else {
+            double lo = edge.range.lo, hi = edge.range.hi;
+            for (int i = 0; i < 52; ++i) {
+                const double t = .5 * (lo + hi);
+                const double length = arcLength(*edge.curve, start ? Interval{edge.range.lo, t} : Interval{t, edge.range.hi});
+                if ((length < cap.reach) == start)
+                    lo = t;
+                else
+                    hi = t;
+            }
+            cap.cuts[e.index] = .5 * (lo + hi);
+        }
+    }
+    return cap;
+}
+
+// Grado limitato per evitare di accettare interpolazioni mal condizionate.
+constexpr int kBridgeDegree = 12;
+double saddleBinomial(int n, int i) {
+    double c = 1.;
+    for (int j = 1; j <= i; ++j) c = c * (n - j + 1) / j;
+    return c;
+}
+
+// Interpolazione su nodi di Chebyshev interni con posizione e derivata
+// prefissate alle due estremità (Hermite).
+template <class Sample> std::vector<Vec3> saddleHermite(Vec3 a, Vec3 da, Vec3 b, Vec3 db, Sample evaluate) {
+    constexpr int d = kBridgeDegree, m = d - 3;
+    std::vector<Vec3> poles(d + 1);
+    poles[0] = a;
+    poles[1] = a + da / d;
+    poles[d] = b;
+    poles[d - 1] = b - db / d;
+    double basis[m][d + 1];
+    Vec3 values[m];
+    for (int i = 0; i < m; ++i) {
+        const double t = .5 - .5 * std::cos(kPi * (i + 1) / (m + 1));
+        for (int j = 0; j <= d; ++j) basis[i][j] = saddleBinomial(d, j) * std::pow(t, j) * std::pow(1. - t, d - j);
+        values[i] = evaluate(t) - a;
+        for (int j : {1, d - 1, d}) values[i] -= basis[i][j] * (poles[j] - a);
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        double matrix[m][m], rhs[m];
+        for (int i = 0; i < m; ++i) {
+            rhs[i] = values[i][axis];
+            for (int j = 0; j < m; ++j) matrix[i][j] = basis[i][j + 2];
+        }
+        if (!solveLinear(matrix, rhs)) throw std::domain_error("blendEdges: interpolazione della calotta singolare");
+        for (int i = 0; i < m; ++i) poles[i + 2][axis] = a[axis] + rhs[i];
+    }
+    return poles;
+}
+
+// D è la derivata radiale (a meno di scala), twist la sua derivata
+// per unità di lunghezza lungo il bordo orientato.
+struct SaddleJet {
+    Vec3 d, twist;
+};
+struct SaddleBoundary {
+    std::vector<Vec3> points, directions;
+    std::vector<double> weights;
+};
+
+// Sul cerchio D è somma della direzione dei centri e di un termine
+// tangenziale. Si impone n·D' = -n'·D sull'appoggio e sul cerchio
+// per rendere compatibili le derivate miste agli estremi.
+SaddleBoundary saddleArc(const BSplineCurve<3> &arc, Vec3 center, Vec3 axis, const FacePoint &a, const FacePoint &b, SaddleJet &ja,
+                         SaddleJet &jb) {
+    if (arc.poleCount() != 3 || arc.degree() != 2) throw std::domain_error("blendEdges: sezione della calotta non circolare");
+    const auto z = normalized(axis);
+    const auto skew = [&](const FacePoint &f, double t) {
+        const auto tangent = normalized(arc.derivative(t));
+        const double area = dot(cross(f.su, f.sv), f.n);
+        const auto dn = (dot(cross(tangent, f.sv), f.n) * f.nu + dot(cross(f.su, tangent), f.n) * f.nv) / area;
+        const Vec3 w = cross(z, arc.point(t) - center);
+        const double denom = dot(dn, w) + dot(f.n, cross(z, tangent));
+        if (std::abs(denom) <= angularResolution()) throw std::domain_error("blendEdges: tangenza singolare sul raccordo misto");
+        return -dot(dn, axis) / denom;
+    };
+    const double s0 = skew(a, 0.), s1 = skew(b, 1.);
+    const auto jet = [&](double t, double s) {
+        const Vec3 w = cross(z, arc.point(t) - center), v = arc.derivative(t);
+        return SaddleJet{axis + s * w, ((s1 - s0) * w + s * cross(z, v)) / norm(v)};
+    };
+    ja = jet(0., s0);
+    jb = jet(1., s1);
+    // Prodotto esatto fra il numeratore quadratico e lo scalare lineare.
+    SaddleBoundary side;
+    for (int i = 0; i <= 3; ++i) {
+        const int l = std::max(0, i - 1), r = std::min(2, i);
+        const double u = i / 3. * arc.weight(l), v = (1. - i / 3.) * arc.weight(r);
+        const auto p = arc.poles()[l], q = arc.poles()[r];
+        side.weights.push_back(u + v);
+        side.points.push_back((u * p + v * q) / (u + v));
+        side.directions.push_back(axis + cross(z, (u * s1 * (p - center) + v * s0 * (q - center)) / (u + v)));
+    }
+    return side;
+}
+
+struct SaddleFitError : std::domain_error {
+    int vertex;
+    SaddleFitError(int id, const char *reason) : std::domain_error(reason), vertex(id) {}
+};
+
+// Dopo aver estratto il fattore u del polo resta un polinomio di
+// grado (4,3d-2). Se i coefficienti non decidono il segno, suddividi
+// esattamente in base Bernstein. Mai accettare per soli campioni.
+using SaddleJacobian = std::array<std::array<double, 3 * kBridgeDegree - 1>, 5>;
+bool positiveProjection(const SaddleJacobian &net, int degree, int depth, int &budget) {
+    if (--budget < 0) return false;
+    bool positive = true;
+    for (const auto &row : net)
+        for (int j = 0; j <= degree; ++j)
+            if (!(row[j] > 0.)) positive = false;
+    if (positive) return true;
+    if (depth >= 14) return false;
+    for (int i : {0, 4})
+        for (int j : {0, degree})
+            if (!(net[i][j] > 0.)) return false;
+    cancellationPoint();
+    SaddleJacobian left{}, right{};
+    const bool radial = depth % 2 == 0;
+    const int d = radial ? 4 : degree;
+    for (int i = 0; i <= (radial ? degree : 4); ++i) {
+        std::array<double, 3 * kBridgeDegree - 1> line{};
+        for (int j = 0; j <= d; ++j) line[j] = radial ? net[j][i] : net[i][j];
+        for (int k = 0; k <= d; ++k) {
+            (radial ? left[k][i] : left[i][k]) = line[0];
+            (radial ? right[d - k][i] : right[i][d - k]) = line[d - k];
+            for (int j = 0; j < d - k; ++j) line[j] = .5 * (line[j] + line[j + 1]);
+        }
+    }
+    return positiveProjection(left, degree, depth + 1, budget) && positiveProjection(right, degree, depth + 1, budget);
+}
+
+// I pesi dipendono solo da v. Il segno del Jacobiano proiettato e'
+// quello di (W Su x W² Sv)·asse. Accumula i coefficienti di Bernstein
+// usando per W² Sv le coppie i<j con fattore (j-i) Bi Bj / (v(1-v)).
+// I divisori binomiali finali sono positivi. La fila u=0 e' il polo.
+void checkSaddleProjection(int vertex, const std::vector<Vec3> &p, const std::vector<double> &w, int n, Vec3 axis) {
+    constexpr int choose[4][4] = {{1}, {1, 1}, {1, 2, 1}, {1, 3, 3, 1}};
+    const int d = n - 1;
+    double jac[6][3 * kBridgeDegree - 1]{};
+    std::vector<double> coeff(n);
+    for (int i = 0; i < n; ++i) coeff[i] = saddleBinomial(d, i) * w[i];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 1; b <= 3; ++b)
+            for (int k = 0; k < n; ++k) {
+                const Vec3 du = p[(a + 1) * n + k] - p[a * n + k];
+                const double scale = choose[2][a] * choose[3][b] * coeff[k];
+                for (int i = 0; i < n; ++i)
+                    for (int j = i + 1; j < n; ++j) {
+                        const Vec3 dv = p[b * n + j] - p[b * n + i];
+                        jac[a + b][k + i + j - 1] += scale * coeff[i] * coeff[j] * (j - i) * dot(cross(du, dv), axis);
+                    }
+            }
+    const int degree = 3 * d - 2;
+    SaddleJacobian net{};
+    // Il fattore u sposta la riga i+1 sulla riga i di grado quattro.
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j <= degree; ++j) net[i][j] = jac[i + 1][j] / (saddleBinomial(4, i) * saddleBinomial(degree, j));
+    int budget = 512;
+    if (!positiveProjection(net, degree, 0, budget))
+        throw SaddleFitError(vertex, "blendEdges: proiezione della calotta mista non regolare");
+}
+
+void closeSaddle(Model &model, int vertex, const SaddleCap &cap, const std::map<int, bool> &senses,
+                 const std::function<void(int, int)> &trim) {
+    struct Side {
+        int edge, from, to;
+        bool forward;
+    };
+    std::vector<Side> sides;
+    std::map<int, Vec3> incoming, outgoing;
+    std::map<int, SaddleJet> jets;
+    std::map<int, SaddleBoundary> boundaries;
+    for (int index : cap.arcs) {
+        const auto &e = model.edges.at(index);
+        const bool forward = !senses.at(index);
+        const int a = forward ? e.start : e.end, b = forward ? e.end : e.start;
+        const double sign = forward ? 1. : -1.;
+        outgoing[a] = sign * normalized(e.curve->derivative(forward ? 0. : 1.));
+        incoming[b] = sign * normalized(e.curve->derivative(forward ? 1. : 0.));
+        if (cap.curved) {
+            const auto &arc = static_cast<const BSplineCurve<3> &>(*e.curve);
+            boundaries[index] = saddleArc(arc, cap.centers.at(index), cap.radial.at(a), cap.supports.at(e.start),
+                                          cap.supports.at(e.end), jets[e.start], jets[e.end]);
+            if (!forward)
+                for (int id : {a, b}) jets[id].twist = -jets[id].twist;
+        }
+        sides.push_back({index, a, b, forward});
+    }
+    const std::vector<double> knots{0, 0, 0, 0, 1, 1, 1, 1};
+    for (const auto &[face, pair] : cap.contacts) {
+        if (pair.size() != 2) throw std::domain_error("blendEdges: contorno misto incompleto");
+        int a = pair[0], b = pair[1];
+        if (!incoming.count(a)) std::swap(a, b);
+        if (!incoming.count(a) || !outgoing.count(b)) throw std::domain_error("blendEdges: orientamento misto incompatibile");
+        const auto p = model.points[a], q = model.points[b];
+        const double h = distance(p, q) / 3.;
+        const std::vector<Vec3> poles{p, p + h * incoming.at(a), q - h * outgoing.at(b), q};
+        BSplineCurve<3> bridge(3, knots, poles);
+        SaddleBoundary boundary;
+        if (cap.curved) {
+            const auto &support = *model.faces.at(model.faceIndex.at(face)).surface;
+            const auto ja = jets.at(a), jb = jets.at(b);
+            const auto projected = [&](double t) { return projectPoint(support, bridge.point(t)); };
+            boundary.points =
+                saddleHermite(p, 3 * h * incoming.at(a), q, 3 * h * outgoing.at(b), [&](double t) { return projected(t).point; });
+            boundary.directions = saddleHermite(ja.d, 3 * h * ja.twist, jb.d, 3 * h * jb.twist, [&](double t) {
+                const auto uv = projected(t);
+                const auto n = normalAt(support, uv.u, uv.v);
+                const double u = 1. - t;
+                const Vec3 v =
+                    (1. + 2. * t) * u * u * ja.d + (1. + 2. * u) * t * t * jb.d + 3. * h * u * t * (u * ja.twist - t * jb.twist);
+                return v - dot(n, v) * n;
+            });
+            boundary.weights.assign(kBridgeDegree + 1, 1.);
+            std::vector<double> nodes(kBridgeDegree + 1, 0.);
+            nodes.resize(2 * (kBridgeDegree + 1), 1.);
+            bridge = BSplineCurve<3>(kBridgeDegree, nodes, boundary.points);
+            const BSplineCurve<3> radial(kBridgeDegree, nodes, boundary.directions);
+            for (int k = 1; k < 64; ++k) {
+                const double t = k / 64.;
+                const auto uv = projectPoint(support, bridge.point(t));
+                const auto n = normalAt(support, uv.u, uv.v);
+                if (uv.distance > linearResolution() || std::abs(dot(n, normalized(radial.point(t)))) > kSmooth)
+                    throw SaddleFitError(vertex, "blendEdges: contorno misto fuori tolleranza");
+            }
+        }
+        const int id = model.addEdge(a, b, std::make_shared<BSplineCurve<3>>(bridge), {0, 1});
+        if (cap.curved) boundaries.emplace(id, std::move(boundary));
+        trim(face, id);
+        sides.push_back({id, a, b, true});
+    }
+    // In u=0 la prima fila non collassata giace nel piano tangente.
+    // In u=1 la derivata è tangente al raccordo o all'appoggio.
+    // Sul piano bastano le direzioni degli spigoli con twist nullo.
+    const Vec3 center = cap.origin - .45 * cap.reach * cap.normal;
+    const int pole = model.addPoint(center);
+    std::map<int, int> spokes;
+    auto uv = [](double x, double y, double dx, double dy) { return std::make_shared<Line<2>>(Vec2{x, y}, Vec2{dx, dy}); };
+    for (const auto &side : sides) {
+        cancellationPoint();
+        const auto &curve = static_cast<const BSplineCurve<3> &>(*model.edges.at(side.edge).curve);
+        const auto *edge = cap.curved ? &boundaries.at(side.edge) : nullptr;
+        const int n = edge ? int(edge->points.size()) : curve.poleCount();
+        if (n < 3 || n > kBridgeDegree + 1 || (!edge && ((n != 3 && n != 4) || curve.degree() != n - 1)))
+            throw std::domain_error("blendEdges: sezione della calotta non Bézier");
+        std::vector<Vec3> poles(4 * n);
+        std::vector<double> weights(4 * n, 1.);
+        for (int j = 0; j < n; ++j) {
+            const int k = side.forward ? j : n - 1 - j;
+            const Vec3 p = edge ? edge->points[k] : curve.poles()[k], d = p - center;
+            const Vec3 tangent = edge ? edge->directions[k] : cap.radial.at(j < 2 ? side.from : side.to);
+            poles[j] = center;
+            poles[n + j] = center + (d - dot(d, cap.normal) * cap.normal) / 3.;
+            poles[2 * n + j] = p - tangent / 6.;
+            poles[3 * n + j] = p;
+            for (int i = 0; i < 4; ++i) weights[i * n + j] = edge ? edge->weights[k] : curve.weight(k);
+        }
+        std::vector<double> nodes(n, 0.);
+        nodes.resize(2 * n, 1.);
+        auto patch = std::make_shared<BSplineSurface>(3, n - 1, knots, nodes, 4, n, poles, weights);
+        checkSaddleProjection(cap.curved ? vertex : -1, poles, weights, n, cap.normal);
+        for (int id : {side.from, side.to})
+            if (!spokes.count(id))
+                spokes[id] =
+                    model.addEdge(pole, id, std::make_shared<BSplineCurve<3>>(patch->vIsoCurve(id == side.from ? 0. : 1.)), {0, 1});
+        model.addGeneratedFace({patch,
+                                true,
+                                {{{spokes.at(side.from), true, uv(0, 0, 1, 0)},
+                                  {side.edge, side.forward, side.forward ? uv(1, 0, 0, 1) : uv(1, 1, 0, -1)},
+                                  {spokes.at(side.to), false, uv(0, 1, 1, 0)}}}},
+                               EntityKind::Vertex, vertex);
+    }
+}
+
+// Un toro intero non ha bordi. La distanza dalla pezza al cerchio
+// direttore è 1-Lipschitz rispetto allo spostamento del centro del tubo.
+// Scarta un arco solo se anche i suoi estremi più lontani sono al sicuro.
+void checkTorusClearance(const Body &body, FaceId id, const ToroidalSurface &torus, const std::vector<EdgeId> &edges) {
+    const auto &frame = torus.frame();
+    const double r = torus.majorRadius(), limit = torus.minorRadius() + linearResolution();
+    const auto &surface = *body.face(id).surface;
+    std::vector<Interval> todo{{0., kTwoPi}};
+    int budget = 4096;
+    while (!todo.empty()) {
+        cancellationPoint();
+        const auto arc = todo.back();
+        todo.pop_back();
+        const double t = .5 * (arc.lo + arc.hi);
+        const auto p = frame.origin() + r * (std::cos(t) * frame.xDir() + std::sin(t) * frame.yDir());
+        const auto q = projectPoint(surface, p);
+        const double reach = 2. * r * std::sin(.25 * arc.length());
+        if (q.distance > limit + reach) continue;
+        double distanceToPatch = q.distance;
+        if (classifyPointOnFace(body, id, q.point, linearResolution()) == PointLocation::Outside) {
+            distanceToPatch = std::numeric_limits<double>::infinity();
+            for (auto e : edges) {
+                const auto &edge = body.edge(e);
+                distanceToPatch = std::min(distanceToPatch, projectPoint(*edge.curve, p, edge.range).distance);
+            }
+        }
+        if (distanceToPatch <= limit) throw std::domain_error("blendEdges: interferenza con una cavità toroidale");
+        if (distanceToPatch > limit + reach) continue;
+        if (--budget <= 0 || reach < linearResolution())
+            throw std::domain_error("blendEdges: distanza dalla cavità toroidale non risolta");
+        todo.push_back({arc.lo, t});
+        todo.push_back({t, arc.hi});
+    }
+}
+
+// Una cavità interamente asportata può non intersecare alcun bordo
+// del risultato. Le facce ereditate sono emesse nell'ordine del modello.
+void checkShellNesting(const Body &source, const Body &result, const std::vector<FaceId> &faces) {
+    if (source.isSheet() || source.shells().size() < 2) return;
+    const auto before = source.faces();
+    std::map<int, ShellId> original;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        const auto shell = result.face(faces.at(i)).shell;
+        const auto parent = source.face(before[i]).shell;
+        if (original.emplace(shell.index, parent).first->second != parent)
+            throw std::domain_error("blendEdges: fusione di gusci non prevista");
+    }
+    std::set<int> changed;
+    for (std::size_t i = before.size(); i < faces.size(); ++i) changed.insert(result.face(faces[i]).shell.index);
+    for (int id : changed) {
+        const ShellId shell(id);
+        const SolidClassifier was(source, original.at(id), linearResolution());
+        const SolidClassifier now(result, shell, linearResolution());
+        for (const auto &[other, parent] : original)
+            if (other != id) {
+                cancellationPoint();
+                const auto prior = was.classify(shellBoundaryPoint(source, parent));
+                const auto current = now.classify(shellBoundaryPoint(result, ShellId(other)));
+                if (current == PointLocation::Boundary || prior != current)
+                    throw std::domain_error("blendEdges: il raccordo invade o separa un guscio interno");
+            }
+    }
+}
+
+// Su gusci distinti una componente di intersezione può chiudersi
+// interamente dentro entrambe le facce, senza attraversare alcun bordo.
+bool interiorContact(const Body &body, FaceId a, FaceId b, const Box &bounds, double tol) {
+    const auto &sa = *body.face(a).surface, &sb = *body.face(b).surface;
+    const auto inside = [&](Vec3 p) {
+        return projectPoint(sa, p).distance <= tol && projectPoint(sb, p).distance <= tol &&
+               classifyPointOnFace(body, a, p, tol) == PointLocation::Inside &&
+               classifyPointOnFace(body, b, p, tol) == PointLocation::Inside;
+    };
+    // Alla tangenza il cerchio si riduce a un punto. Verificare anche
+    // il piede sul raccordo, sempre entro i due domini rifilati.
+    if (sb.type() == SurfaceType::Sphere) {
+        const auto &sphere = static_cast<const SphericalSurface &>(sb);
+        const auto q = projectPoint(sa, sphere.frame().origin());
+        if (std::abs(q.distance - sphere.radius()) <= tol && inside(q.point)) return true;
+    }
+    const auto hits = intersectSurfaces(sa, sb, bounds, {}, {tol, kFitTolerance()});
+    for (const auto *points : {&hits.isolatedPoints, &hits.tangentPoints, &hits.singularPoints})
+        for (auto p : *points)
+            if (inside(p)) return true;
+    for (const auto *curves : {&hits.curves, &hits.tangentCurves})
+        for (const auto &hit : *curves) {
+            cancellationPoint();
+            for (double f : {.5, .25, .75, 0.})
+                if (inside(hit.curve->point(hit.range.lo + f * hit.range.length()))) return true;
+        }
+    return false;
+}
+
+// I controlli dei loop non vedono una pezza che entra in una faccia
+// distante. I box scartano solo coppie disgiunte. Il test geometrico
+// richiede un contatto sul dominio rifilato, non sul supporto esteso.
+void checkJunctionObstacles(const Body &body, const Body &source) {
+    const auto inherited = source.faces().size();
+    const auto faces = body.faces();
+    const double tol = linearResolution();
+    std::vector<Box> boxes;
+    checkShellNesting(source, body, faces);
+    for (auto f : faces) boxes.push_back(faceBox(body, f).padded(tol));
+    const auto fail = [] { throw std::domain_error("blendEdges: interferenza della giunzione con una faccia non adiacente"); };
+    for (std::size_t i = inherited; i < faces.size(); ++i) {
+        cancellationPoint();
+        const Face &patch = body.face(faces[i]);
+        std::set<int> adjacent;
+        std::vector<EdgeId> boundary;
+        for (auto loop : patch.loops)
+            for (auto fin : body.loopFins(loop)) {
+                if (const auto mate = body.otherFin(fin); mate.valid()) adjacent.insert(body.finFace(mate).index);
+                boundary.push_back(body.fin(fin).edge);
+            }
+        for (std::size_t j = 0; j < faces.size(); ++j) {
+            if (i == j || adjacent.count(faces[j].index) || !boxes[i].overlaps(boxes[j])) continue;
+            const auto &face = body.face(faces[j]);
+            if (face.surface->type() == SurfaceType::Torus &&
+                (face.loops.empty() || (face.loops.size() == 1 && body.loop(face.loops.front()).isolatedVertex.valid())))
+                checkTorusClearance(body, faces[i], static_cast<const ToroidalSurface &>(*face.surface), boundary);
+            // Una cavita' sferica intera puo' attraversare la pezza senza
+            // tagliarne i bordi. Proiettare il centro sulla pezza rifilata.
+            if (face.surface->type() == SurfaceType::Sphere && face.loops.size() == 1 &&
+                body.loop(face.loops.front()).isolatedVertex.valid()) {
+                const auto &sphere = static_cast<const SphericalSurface &>(*face.surface);
+                const auto q = projectPoint(*patch.surface, sphere.frame().origin());
+                if (q.distance <= sphere.radius() + tol &&
+                    classifyPointOnFace(body, faces[i], q.point, tol) != PointLocation::Outside)
+                    fail();
+            }
+            if (patch.shell != face.shell && (j < inherited || i < j) && face.surface->type() != SurfaceType::Plane &&
+                patch.surface->type() != SurfaceType::Plane && !face.loops.empty() &&
+                !body.loop(face.loops.front()).isolatedVertex.valid()) {
+                Box overlap;
+                for (int k = 0; k < 3; ++k) {
+                    overlap.lo[k] = std::max(boxes[i].lo[k], boxes[j].lo[k]);
+                    overlap.hi[k] = std::min(boxes[i].hi[k], boxes[j].hi[k]);
+                }
+                if (interiorContact(body, faces[i], faces[j], overlap, tol)) fail();
+            }
+            const auto checkEdge = [&](EdgeId id, std::size_t target) {
+                const Edge &e = body.edge(id);
+                if (!curveBox(*e.curve, e.range).padded(tol).overlaps(boxes[target])) return;
+                cancellationPoint();
+                const auto hits = intersectCurveSurface(*e.curve, e.range, *body.face(faces[target]).surface, tol);
+                for (double t : hits.parameters) {
+                    const auto p = e.curve->point(t);
+                    if (distance(p, body.vertex(body.edgeStart(id)).point) <= tol ||
+                        distance(p, body.vertex(body.edgeEnd(id)).point) <= tol)
+                        continue;
+                    if (classifyPointOnFace(body, faces[target], p, tol) == PointLocation::Inside) fail();
+                }
+            };
+            for (auto id : boundary) checkEdge(id, j);
+            // Un foro o una cavità possono tagliare solo l'interno della
+            // pezza. Fra due pezze nuove il ciclo esterno prova già i due versi.
+            if (j < inherited)
+                for (auto loop : face.loops) {
+                    if (body.loop(loop).isolatedVertex.valid()) continue;
+                    for (auto fin : body.loopFins(loop)) checkEdge(body.fin(fin).edge, i);
+                }
+        }
+    }
+}
+
+// Variazione della normale uscente per unità di lunghezza nella
+// direzione interna m. Il segno distingue una punta da una gola.
+double normalTurn(const Body &body, FaceId id, Vec3 point, Vec3 m, double scale) {
+    const auto &face = body.face(id);
+    const auto uv = surfaceUV(*face.surface, point, scale);
+    const auto p = facePoint(*face.surface, face.sense, uv.x(), uv.y());
+    const auto normal = cross(p.su, p.sv);
+    const double du = dot(cross(m, p.sv), normal) / dot(normal, normal);
+    const double dv = dot(cross(p.su, m), normal) / dot(normal, normal);
+    return dot(m, du * p.nu + dv * p.nv);
+}
+
+// Il seno orientato del diedro distingue i due lati del raccordo.
+// Cercare anche gli estremi fra due stazioni: una coppia di inversioni
+// ravvicinate può lasciare invariato il segno ai bordi dell'intervallo.
+std::vector<double> inflectionCuts(const Body &body, EdgeId id) {
+    const auto &edge = body.edge(id);
+    if (body.isLaminar(id)) return {};
+    auto freeform = [&](FinId f) {
+        const auto type = body.face(body.finFace(f)).surface->type();
+        return type == SurfaceType::BSpline || type == SurfaceType::Revolution || type == SurfaceType::Extrusion;
+    };
+    if (!freeform(edge.forward) && !freeform(edge.backward)) return {};
+    struct Dihedral {
+        double sine, cosine, slope;
+    };
+    const auto angle = [&](double t) {
+        auto normal = [&](FinId fin) {
+            const auto &face = body.face(body.finFace(fin));
+            const auto &curve = *body.fin(fin).pcurve;
+            const auto uv = curve.point(t), d = curve.derivative(t);
+            const auto p = facePoint(*face.surface, face.sense, uv.x(), uv.y());
+            return std::make_pair(p.n, d.x() * p.nu + d.y() * p.nv);
+        };
+        const auto [a, da] = normal(edge.forward);
+        const auto [b, db] = normal(edge.backward);
+        const auto tangent = normalized(edge.curve->derivative(t));
+        // Il prodotto vettoriale delle normali è parallelo alla tangente.
+        return Dihedral{dot(cross(a, b), tangent), dot(a, b), dot(cross(da, b) + cross(a, db), tangent)};
+    };
+    const auto root = [&](double lo, double hi, double Dihedral::*field) {
+        const double left = angle(lo).*field;
+        for (int j = 0; j < 64; ++j) {
+            double m = .5 * (lo + hi);
+            if (m == lo || m == hi) break;
+            if (angle(m).*field * left > 0.)
+                lo = m;
+            else
+                hi = m;
+        }
+        return .5 * (lo + hi);
+    };
+    std::vector<double> cuts;
+    bool opposed = false;
+    double prev = 0., last = 0.;
+    const auto visit = [&](double t, Dihedral v) {
+        const auto folded = [&] {
+            throw std::domain_error("blendEdges: normali contrapposte lungo lo spigolo " + std::to_string(id.index) +
+                                    ", impossibile mantenere un raggio positivo");
+        };
+        if (std::abs(v.sine) <= angularResolution()) {
+            // Lungo una cuspide le normali restano opposte. Un
+            // ripiegamento isolato non ammette la stessa continuazione.
+            if (v.cosine < 0.) {
+                if (prev != 0.) folded();
+                opposed = true;
+            }
+            return;
+        }
+        if (opposed) folded();
+        if (prev * v.sine < 0.) {
+            const double m = root(last, t, &Dihedral::sine);
+            const auto a = angle(m);
+            if (a.cosine < 0.) folded();
+            if (std::abs(a.sine) > angularResolution()) throw std::domain_error("blendEdges: inversione discontinua del diedro");
+            cuts.push_back(m);
+        }
+        prev = v.sine;
+        last = t;
+    };
+    if (!body.fin(edge.forward).pcurve || !body.fin(edge.backward).pcurve) return {};
+    auto breaks = edge.curve->breakpoints(edge.range);
+    for (auto f : {edge.forward, edge.backward}) {
+        auto nodes = body.fin(f).pcurve->breakpoints(edge.range);
+        breaks.insert(breaks.end(), nodes.begin(), nodes.end());
+    }
+    std::sort(breaks.begin(), breaks.end());
+    breaks.erase(std::unique(breaks.begin(), breaks.end()), breaks.end());
+    double before = 0., slope = 0.;
+    for (std::size_t i = 1; i < breaks.size(); ++i) {
+        cancellationPoint();
+        double width = breaks[i] - breaks[i - 1];
+        const int steps = std::max(2, int(std::ceil(32. * width / edge.range.length())));
+        for (int j = 0; j <= steps; ++j) {
+            if (j == 0 && i != 1) continue;
+            double f = double(j) / steps;
+            if (j == 0) f = 1.e-6;
+            if (j == steps && i + 1 == breaks.size()) f = 1. - 1.e-6;
+            double t = breaks[i - 1] + width * f;
+            const auto v = angle(t);
+            if (slope * v.slope < 0. && prev * v.sine >= 0.) {
+                double m = root(before, t, &Dihedral::slope);
+                visit(m, angle(m));
+            }
+            visit(t, v);
+            slope = v.slope;
+            before = t;
+        }
+    }
+    return cuts;
+}
+
 Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *sides,
                                  BodyHistory *history, bool useGuide, bool boundaryMode = false, const BlendProfileSpec *profile = nullptr, bool propagate = true, bool trackContacts = true, bool consumeEnds = false,
-                                 bool tangentRunout = false) {
+                                 bool tangentRunout = false, const std::set<int> &stationary = {},
+                                 const std::map<int, double> &reachFractions = {}) {
 
     if (history) *history = BodyHistory();
     if (!(size > linearResolution())) throw std::domain_error("blendEdges: raggio o distanza non validi");
     Body body = input;
     std::map<int, int> edgeSources;
-    struct EdgeLaw { const BlendRadiusPath *law; BlendPathEdge piece; double total; bool closed; };
     std::map<int,EdgeLaw> edgeLaws;
     std::set<int> zeroEnds;
     if(profile)for(const auto &law:profile->paths) {
@@ -2028,8 +2897,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         if(paths.size()!=1)throw std::domain_error("raggio variabile: percorso non valido");
         for(const auto &piece:paths[0].edges)edgeLaws.emplace(piece.edge.index,EdgeLaw{&law,piece,paths[0].length,paths[0].closed});
         if (!paths[0].closed && !law.radii.empty()) {
-            // Catene diverse possono incontrarsi nello stesso vertice solo
-            // se ogni raccordo termina li' a zero: non occorre una pezza.
+            // Gli estremi a zero si chiudono sul vertice senza calotta.
             const auto &head = paths[0].edges.front(), &tail = paths[0].edges.back();
             if ((law.reverse ? law.radii.back() : law.radii.front()) == 0.0)
                 zeroEnds.insert((head.reversed ? input.edgeEnd(head.edge) : input.edgeStart(head.edge)).index);
@@ -2043,6 +2911,24 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         for (std::size_t k = 0; k < selected.size() && k < sides->size(); ++k) sideOf[selected[k].index] = (*sides)[k];
     const auto runouts = tangentRunout ? splitBlendRunouts(body, edges, size, chamfer, sideOf, edgeSources, zeroEnds)
                                       : std::map<int, BlendRunout>();
+    std::set<int> inflections;
+    computePCurves(body);
+    if (!chamfer && !tangentRunout && (!profile || (profile->rho == 0. && profile->conicRadius == 0.))) {
+        for (auto e : selected) {
+            cancellationPoint();
+            const auto cuts = inflectionCuts(body, e);
+            // semv lascia il tratto iniziale sull'identificatore di partenza.
+            // La legge e la storia restano riferite all'intero spigolo.
+            for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
+                const auto split = body.semv(e, body.edge(e).curve->point(*it), *it);
+                edgeSources[split.edge.index] = e.index;
+                if (auto law = edgeLaws.find(e.index); law != edgeLaws.end()) edgeLaws.emplace(split.edge.index, law->second);
+                edges.push_back(split.edge);
+                inflections.insert(split.vertex.index);
+                zeroEnds.insert(split.vertex.index);
+            }
+        }
+    }
     // Un edge chiuso da solo si divide in due: le facce dei raccordi sono pezze aperte.
     for (std::size_t k = 0, count = edges.size(); k < count; ++k) {
         const EdgeId e = edges[k];
@@ -2054,7 +2940,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         edges.push_back(half);
         if (sides) sideOf[half.index] = sideOf.at(e.index);
     }
-    computePCurves(body);
+    if (edges.size() != selected.size()) computePCurves(body);
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
     for (FaceId f : body.faces()) box.add(faceBox(body, f));
@@ -2062,13 +2948,48 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
 
     std::set<int> pending;
     for (EdgeId e : edges) pending.insert(e.index);
+    Model model(body, history ? &input : nullptr, edgeSources);
+    std::set<int> stops = zeroEnds, saddles;
+    if (profile && profile->saddleRunout && !profile->paths.empty() && profile->rho == 0. && profile->conicRadius == 0.
+        && pending.size() >= 4) {
+        for (const auto &[id, fan] : junctionFans(body, pending))
+            if (fan.faces.size() > 3) {
+                saddles.insert(id);
+                stops.insert(id);
+            }
+    }
+    std::map<int,SaddleCap> caps;
+    if (!chamfer && !tangentRunout && pending.size()>=4
+        && (!profile || (!profile->saddleRunout && profile->rho==0. && profile->conicRadius==0.))) {
+        for (const auto &[id,fan] : junctionFans(body,pending)) {
+            if (!fan.mixed() || fan.faces.size()<4 || stops.count(id)) continue;
+            const auto reach = reachFractions.find(id);
+            caps.emplace(id, planSaddle(body, id, fan, edgeLaws, size, reach == reachFractions.end() ? 1. : reach->second));
+            stops.insert(id);
+        }
+    }
+    std::map<int, BallCorner> corners;
+    // Anche su una lamina una stella interna completa ha due appoggi
+    // per ogni ramo. junctionFans esclude i bordi liberi al vertice.
+    if (!chamfer && !tangentRunout && pending.size() >= 3
+        && (!profile || (profile->rho == 0. && profile->conicRadius == 0.)))
+        corners = ballCorners(body, model, pending, edgeLaws, size, stops);
     std::vector<LoopChain> chains;
     while (!pending.empty()) {
-        LoopChain chain = chainOf(body, EdgeId(*pending.begin()), pending, propagate, &zeroEnds);
+        LoopChain chain = chainOf(body, EdgeId(*pending.begin()), pending, propagate, &stops);
+        if (!chain.closed) for (bool start : {true, false}) {
+            ChainFin &cf = start ? chain.fins.front() : chain.fins.back();
+            const int vertex = (start ? body.finStart(cf.fin) : body.finEnd(cf.fin)).index;
+            if (!caps.count(vertex) && !corners.count(vertex)) continue;
+            (start ? cf.start : cf.end) = caps.count(vertex) ? caps.at(vertex).cuts.at(cf.edge.index)
+                                                           : corners.at(vertex).cuts.at(cf.edge.index);
+            if ((cf.sense ? cf.end - cf.start : cf.start - cf.end) <= 0.
+                || arcLength(*body.edge(cf.edge).curve, {std::min(cf.start,cf.end), std::max(cf.start,cf.end)}) <= linearResolution())
+                throw std::domain_error("blendEdges: le giunzioni consumano lo stesso spigolo");
+        }
         for (const ChainFin &f : chain.fins) pending.erase(f.edge.index);
         chains.push_back(std::move(chain));
     }
-    Model model(body, history ? &input : nullptr, edgeSources);
     std::vector<detail::BlendMitreUse> mitreCertificates;
     std::vector<detail::BlendBoundaryUse> boundaryCertificates;
     std::set<const Curve<3> *> certifiedMitreCurves;
@@ -2083,6 +3004,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     std::vector<std::pair<int, FaceEdit>> newFaces;
     std::set<int> usedVertices, usedCollapsedVertices;
     bool approximateCross = false;
+    std::set<const Curve<3> *> ballArcs;
     std::set<const Surface *> guidedCaps;
     std::map<const Curve<3> *, CornerSideTrace> cornerSideTraces;
 
@@ -2099,8 +3021,15 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         const Vec3 mA = normalized(cross(nA, tA)), mB = normalized(cross(nB, -tA));  // verso l'interno delle facce
         const double angle = std::acos(std::clamp(dot(mA, mB), -1.0, 1.0));
         if (angle > kPi - 1e-6) throw std::domain_error("blendEdges: spigolo liscio (facce tangenti), niente da raccordare");
-        if (angle < 1e-6) throw std::domain_error("blendEdges: facce ripiegate sullo spigolo");
-        const bool convex = dot(mB, nA) < 0.0;
+        const bool cusp = angle < 1e-6;
+        double opening = 0.;
+        if (cusp) {
+            if (chamfer || n != 1 || chain.closed || (profile && (profile->rho != 0. || profile->conicRadius != 0.)))
+                throw std::domain_error("blendEdges: facce ripiegate sullo spigolo");
+            opening = normalTurn(body, first.a, pm, mA, scale) + normalTurn(body, first.b, pm, mB, scale);
+            if (!(std::abs(opening) * scale > angularResolution())) throw std::domain_error("blendEdges: cuspide senza apertura");
+        }
+        const bool convex = cusp ? opening < 0. : dot(mB, nA) < 0.0;
         // Distanze dello smusso sulle facce A e B (uguali lungo la catena).
         double sizeOnA = size, sizeOnB = size;
         bool haveSizes = false;
@@ -2162,7 +3091,18 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                     piece.solver->setProfile(local,original.curve,original.range,location.piece.offset,location.total,location.piece.reversed,location.closed);
                 }
             }
-            const auto runout = runouts.find(chain.fins[std::size_t(f)].edge.index);
+            const ChainFin &cf = chain.fins[std::size_t(f)];
+            for (bool start : {true, false}) {
+                const int vertex = (start ? body.finStart(cf.fin) : body.finEnd(cf.fin)).index;
+                if (caps.count(vertex)) piece.solver->flattenEnd(start ? cf.start : cf.end, start ? cf.end : cf.start);
+                if (saddles.count(vertex)) piece.solver->fadeEnd(start ? cf.start : cf.end, start ? cf.end : cf.start);
+                const auto it = corners.find(vertex);
+                if (it != corners.end())
+                    piece.solver->join(start ? cf.start : cf.end, start ? cf.end : cf.start, it->second.radius);
+            }
+            if (stationary.count(body.finStart(cf.fin).index)) piece.solver->flattenEnd(cf.start, cf.end);
+            if (stationary.count(body.finEnd(cf.fin).index)) piece.solver->flattenEnd(cf.end, cf.start);
+            const auto runout = runouts.find(cf.edge.index);
             if (runout != runouts.end()) piece.solver->setBlendRunout(runout->second, chain.fins[std::size_t(f)].sense);
             piece.blend = std::make_unique<EdgeBlend>(*piece.solver, curve, piece.rangeOf(), trackContacts && !piece.solver->analyticRunout());
             return piece;
@@ -2188,12 +3128,19 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             Section seed;
             bool found = false;
             for (double fraction : {1.0 / 64.0, 1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1.0}) {
+                // Alla cuspide i piani tangenti coincidono. La distanza
+                // fra gli appoggi cresce come |apertura| s²/2. Partire
+                // da una distanza di 2R direttamente al raggio locale,
+                // evitando archi quasi semicircolari a raggi intermedi fittizi.
+                if (cusp && fraction != 1.) continue;
                 const double r = fraction * reachA;
                 Section trial = seed;
                 bool ok = found && piece.solver->solve(t, false, trial, r);
                 if (!ok) {
                     trial = Section();
-                    const double reach = chamfer ? r : r / std::tan(0.5 * localAngle);
+                    const double reach = cusp      ? 2. * std::sqrt(piece.solver->radiusAt(t, false) / std::abs(opening))
+                                         : chamfer ? r
+                                                   : r / std::tan(0.5 * localAngle);
                     guess(pa, ma, reach, trial.x, uvA);
                     guess(pb, mb, chamfer ? r * sizeOnB / sizeOnA : reach, trial.x + 2, uvB);
                     ok = piece.solver->solve(t, false, trial, r);
@@ -2206,6 +3153,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 }
             }
             if (!found) throw std::domain_error("blendEdges: sezione del raccordo non trovata (raggio troppo grande?)");
+            if (cusp && (!(dot(seed.row[0].p - p, ma) > 0.) || !(dot(seed.row[2].p - p, mb) > 0.)))
+                throw std::domain_error("blendEdges: contatti dietro la cuspide");
             piece.blend->seed(seed);
         };
         // Seme dalla stessa palla su un'altra coppia di supporti (Split/SplitA).
@@ -2622,29 +3571,34 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 throw std::domain_error("blendEdges: passaggi tangenti senza avanzamento lungo la guida");
         }
 
-        // All'estremo tangente di piano e toro le due superfici offset
+        // Nelle inversioni e agli estremi tangenti piano/toro gli offset
         // hanno lo stesso centro. La sezione collassa nel vertice con
-        // raggio costante, senza attraversare le altre facce del ventaglio.
+        // il raggio locale, senza attraversare il ventaglio.
         std::array<bool, 2> tangentTips{};
-        if (!chain.closed && !chamfer && !profile) for (bool atStart : {true, false}) {
+        if (!chain.closed && !chamfer) for (bool atStart : {true, false}) {
             const ChainFin &cf = chain.fins[std::size_t(atStart ? 0 : n - 1)];
             Piece &piece = atStart ? pieces.front() : pieces.back();
             const auto a = body.face(piece.a).surface->type(), b = body.face(piece.b).surface->type();
-            if (!((a == SurfaceType::Plane && b == SurfaceType::Torus)
-                  || (a == SurfaceType::Torus && b == SurfaceType::Plane))) continue;
+            const bool inversion = inflections.count((atStart ? body.finStart(cf.fin) : body.finEnd(cf.fin)).index);
+            const bool planeTorus =
+                (a == SurfaceType::Plane && b == SurfaceType::Torus) || (a == SurfaceType::Torus && b == SurfaceType::Plane);
+            if (!inversion && (profile || !planeTorus)) continue;
             const double t = atStart ? cf.start : cf.end;
             if ((atStart ? piece.from : piece.to) != t || piece.solver->zeroEndpoint(t)) continue;
             const VertexId vertex = atStart ? body.finStart(cf.fin) : body.finEnd(cf.fin);
             const Vec3 point = body.vertex(vertex).point;
             const Vec3 normal = faceNormal(body, piece.a, point);
-            if (norm(normal - faceNormal(body, piece.b, point)) > angularResolution()) continue;
+            if (norm(normal - faceNormal(body, piece.b, point)) > angularResolution()) {
+                if (inversion) throw std::domain_error("blendEdges: tangenza non verificata nel cambio di concavità");
+                continue;
+            }
 
             const double step = 0.001 * ((atStart ? piece.to : piece.from) - t);
             const Section one = piece.blend->section(t + step), two = piece.blend->section(t + step / 2.0),
                           three = piece.blend->section(t + step / 4.0);
             Section limit = three;
             limit.t = t;
-            limit.center = point + (convex ? -size : size) * normal;
+            limit.center = point + (convex ? -1. : 1.) * piece.solver->radiusAt(t, step < 0.) * normal;
             limit.residual = limit.noise = 0.0;
             for (int row = 0; row < 3; ++row) {
                 const HPoint estimate = (1.0 / 3.0) * (one.row[row] - 6.0 * two.row[row] + 8.0 * three.row[row]);
@@ -2673,6 +3627,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             const int index = atStart ? 0 : int(pieces.size())-1;
             Piece &piece = pieces[std::size_t(index)];
             const VertexId vertex = atStart ? body.finStart(cf.fin) : body.finEnd(cf.fin);
+            if (corners.count(vertex.index) || caps.count(vertex.index)) continue;
             const FinId fin = onA ? cf.fin : body.otherFin(cf.fin);
             const FinId boundaryFin = (atStart == onA) ? body.fin(fin).previous : body.fin(fin).next;
             const EdgeId boundary = body.fin(boundaryFin).edge;
@@ -2885,6 +3840,12 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 const std::vector<EdgeId> at = edgesAtVertex(body, end.vertex);
                 Piece &terminal = pieces[std::size_t(end.piece)];
                 const double endParameter = atStart ? cf.start : cf.end;
+                if (corners.count(end.vertex.index) || caps.count(end.vertex.index)) {
+                    end.normal = true;
+                    end.tA = end.tB = endParameter;
+                    ends.push_back(end);
+                    continue;
+                }
                 end.collapsed = terminal.solver->zeroEndpoint(endParameter) || tangentTips[atStart];
                 if (!end.collapsed && at.size() != 3 && at.size() != 4)
                     throw std::domain_error("blendEdges: estremo della catena con piu' di quattro spigoli (caso non gestito)");
@@ -2982,7 +3943,9 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                     Interval window = edge.range;
                     const bool circle = edge.curve->type() == CurveType::Circle;
                     const bool spline = edge.curve->type() == CurveType::BSpline;
-                    if (end.stopPlane || body.isLaminar(id)) return window;
+                    // Una chiusura libera rientrante può allungare la retta
+                    // terminale. Nessuna estrapolazione di curve libere.
+                    if (end.stopPlane || (body.isLaminar(id) && (!end.free || edge.curve->type()!=CurveType::Line))) return window;
                     if (circle || ((!convex || reflex) && (edge.curve->type() == CurveType::Line || spline))) {
                         const VertexId vertex = id == end.onB ? end.vertexB : end.vertexA;
                         const bool start = body.edgeStart(id) == vertex;
@@ -3015,6 +3978,19 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 }
                 Piece &piece = pieces[std::size_t(end.piece)];
                 const double vertexParameter = atStart ? cf.start : cf.end;
+                // Il piano terminale può essere ortogonale allo spigolo
+                // senza contenere i contatti su un fianco torto. In tal
+                // caso cercare le due uscite e rifilare la pezza estesa.
+                if (end.normal && !chamfer &&
+                    (piece.tangentTip || body.face(piece.a).surface->type() == SurfaceType::BSpline ||
+                     body.face(piece.b).surface->type() == SurfaceType::BSpline)) {
+                    const auto &at = piece.blend->section(vertexParameter);
+                    const auto onBoundary = [&](EdgeId id, Interval window, Vec3 point) {
+                        return projectPoint(*body.edge(id).curve, point, window).distance <= linearResolution();
+                    };
+                    if (!onBoundary(end.onA, end.windowA, at.row[0].p) || !onBoundary(end.onB, end.windowB, at.row[2].p))
+                        end.normal = false;
+                }
                 if (end.normal) {
                     end.tA = end.tB = vertexParameter;
                 } else {
@@ -3243,9 +4219,10 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             refine(1.0, end.onB, end.windowB, end.tB, end.pointB, end.havePointB);
         }
         {
-            // Due catene non devono toccarsi (un vertice con tre spigoli scelti: pezza d'angolo, non gestita).
+            // Le catene si incontrano solo sulle calotte pianificate o a raggio nullo.
             std::set<int> own;
             for (const ChainFin &cf : chain.fins) own.insert({body.finStart(cf.fin).index, body.finEnd(cf.fin).index});
+            for (const auto &end : ends) if (corners.count(end.vertex.index) || caps.count(end.vertex.index)) own.erase(end.vertex.index);
             for (const auto &end : ends) if (end.collapsed) {
                 if (usedVertices.count(end.vertex.index))
                     throw std::domain_error("blendEdges: raccordi con e senza sezione collassata nello stesso vertice");
@@ -3254,7 +4231,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             }
             for (int v : own)
                 if (usedCollapsedVertices.count(v) || !usedVertices.insert(v).second)
-                    throw std::domain_error("blendEdges: catene di raccordi che si toccano (pezze d'angolo tra facce curve non gestite)");
+                    throw std::domain_error("blendEdges: catene di raccordi che si toccano senza una giunzione compatibile");
         }
 
         // Estremi dei contatti di ogni pezzo: [lo, hi] nel parametro dell'edge.
@@ -3516,6 +4493,43 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         for (const EndData &end : ends) {
             Junction &junction = junctions[std::size_t(end.atStart ? 0 : pieceCount)];
             Piece &piece = pieces[std::size_t(end.piece)];
+            if (auto it = caps.find(end.vertex.index); it!=caps.end()) {
+                auto &cap = it->second;
+                sectionJunction(junction,piece,end.tA,false,EdgeId(),VertexId());
+                const auto &cf = chain.fins.at(piece.chainFin);
+                Vec3 direction = body.edge(cf.edge).curve->point(end.tA)-cap.origin;
+                if(cap.curved) {
+                    const auto &sec=piece.blend->section(end.tA);
+                    cap.centers[junction.connector]=sec.center;
+                    auto &a=cap.supports[junction.pointA],&b=cap.supports[junction.pointB];
+                    a=facePoint(*body.face(piece.a).surface,true,sec.x[0],sec.x[1]);
+                    b=facePoint(*body.face(piece.b).surface,true,sec.x[2],sec.x[3]);
+                    const auto axis=normalized(cross(a.n,b.n));
+                    direction=(dot(axis,direction)>0.?1.:-1.)*cap.reach*axis;
+                }
+                cap.contacts[piece.a.index].push_back(junction.pointA);
+                cap.contacts[piece.b.index].push_back(junction.pointB);
+                cap.radial[junction.pointA] = cap.radial[junction.pointB] = direction;
+                cap.arcs.push_back(junction.connector);
+                continue;
+            }
+            if (auto it = corners.find(end.vertex.index); it != corners.end()) {
+                auto &ball = it->second;
+                const auto &s = piece.blend->section(end.tA);
+                if (ball.convex != convex || distance(s.center, ball.center) > linearResolution()
+                    || !ball.contacts.count(piece.a.index) || !ball.contacts.count(piece.b.index))
+                    throw std::domain_error("blendEdges: sezione incompatibile con la sfera di giunzione");
+                junction.pointA = ball.contacts.at(piece.a.index);
+                junction.pointB = ball.contacts.at(piece.b.index);
+                auto arc = std::make_shared<BSplineCurve<3>>(piece.surface->uIsoCurve(end.tA));
+                if (distance(arc->point(0.), model.points[std::size_t(junction.pointA)]) > linearResolution()
+                    || distance(arc->point(1.), model.points[std::size_t(junction.pointB)]) > linearResolution())
+                    throw std::domain_error("blendEdges: estremi incompatibili con i contatti della giunzione");
+                junction.connector = model.addEdge(junction.pointA, junction.pointB, arc, {0., 1.});
+                ballArcs.insert(arc.get());
+                ball.arcs.push_back(junction.connector);
+                continue;
+            }
             if (end.collapsed) {
                 junction.pointA = junction.pointB = model.vertexIndex.at(end.vertex.index);
                 setEnd(aLo, aHi, end.piece, !end.atStart, end.tA);
@@ -4110,6 +5124,18 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                                                       + " non collegato nella faccia " + std::to_string(face));
         model.faces[std::size_t(face)].loops = std::move(loops);
     };
+    for (auto &[face, edit] : newFaces) relink(face, edit.fixed, edit.free);
+    if (!caps.empty() || !corners.empty()) {
+        std::map<int, bool> senses;
+        for (const auto &entry : newFaces)
+            for (const auto &loop : model.faces[std::size_t(entry.first)].loops)
+                for (const auto &fin : loop) senses.emplace(fin.edge, fin.sense);
+        for (const auto &[id, cap] : caps)
+            closeSaddle(model,id,cap,senses,[&](int face,int edge) {
+                edits.at(model.faceIndex.at(face)).fixed.push_back({edge,false,{},0.});
+            });
+        for (const auto &[id, ball] : corners) closeBallCorner(body, model, id, ball, senses);
+    }
     for (auto &[face, edit] : edits) {
         std::vector<Body::BuildFin> fixed;
         for (const auto &loop : model.faces[std::size_t(face)].loops)
@@ -4118,7 +5144,6 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         fixed.insert(fixed.end(), edit.fixed.begin(), edit.fixed.end());
         relink(face, fixed, edit.free);
     }
-    for (auto &[face, edit] : newFaces) relink(face, edit.fixed, edit.free);
     // Preserve planned UV before automatic projection/refitting.
     detail::installBlendBoundaryCertificates(model, boundaryCertificates);
     detail::installBlendMitreCertificates(model.faces, mitreCertificates);
@@ -4183,6 +5208,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     });
     for (std::size_t k = 0; k < gapEdges.size(); ++k) {
         Edge &edge = result.edge(gapEdges[k]);
+        if (ballArcs.count(edge.curve.get()) && !(gaps[k] <= linearResolution()))
+            throw std::domain_error("blendEdges: arco fuori dalla calotta di giunzione");
         if (gaps[k] > std::max(linearResolution(), edge.tolerance) && gaps[k] <= admissible)
             edge.tolerance = 1.01 * gaps[k];
     }
@@ -4234,6 +5261,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         trimmedFaces.push_back(resultFaces.at(std::size_t(face)));
     }
     validateBlendTrimOrientation(result, trimmedFaces);
+    if (!caps.empty() || !corners.empty() || !saddles.empty() || !stationary.empty())
+        checkJunctionObstacles(result, body);
     CheckOptions checks;
     checks.loopCrossings = true;  // un raccordo che invade un altro contorno della faccia
     const std::vector<CheckIssue> issues = checkBody(result, checks);
@@ -4305,10 +5334,178 @@ SurfacePtr detail::polarBlendPatch(const Body &body, EdgeId id, const Interval &
     return result;
 }
 
+bool hasBlendZeroVertex(const Body &body, const std::vector<EdgeId> &edges) {
+    if(edges.size()<4) return false;
+    std::set<int> selected;
+    for(auto e:edges) {
+        if(!body.contains(e)) return false;
+        selected.insert(e.index);
+    }
+    const auto fans=junctionFans(body,selected);
+    return std::any_of(fans.begin(),fans.end(),[](const auto &entry){return entry.second.faces.size()>=4;});
+}
+
+// In un triedro misto la palla dovrebbe stare insieme dentro e fuori dal
+// materiale. Raccorda prima il ramo isolato, poi percorri l'arco generato
+// sul terzo appoggio. Ogni associazione deriva dalla storia e dall'incidenza.
+std::optional<Body> detail::blendJunctions(const Body &body, const std::vector<EdgeId> &edges, double size,
+                                           BodyHistory *history, const BlendProfileSpec *profile, bool propagate) {
+    if (edges.size() < 3 || (profile && (profile->rho != 0. || profile->conicRadius != 0.))) return {};
+    std::set<int> selected;
+    for (auto e : edges) selected.insert(e.index);
+    const auto fans = junctionFans(body, selected);
+    if (fans.empty()) return {};
+    if (profile && profile->saddleRunout && profile->paths.empty()
+        && std::none_of(fans.begin(), fans.end(), [](const auto &entry) {
+            return entry.second.faces.size() >= 4;
+        })) return {};
+
+    struct Bridge { int vertex; EdgeId stem, a, b; };
+    std::vector<Bridge> bridges;
+    std::set<int> firstIds;
+    for (const auto &[id, fan] : fans) if (fan.mixed()) {
+        if (fan.faces.size() != 3) continue;
+        const auto &pair = fan.convex.size() == 2 ? fan.convex : fan.concave;
+        const auto stem = fan.convex.size() == 1 ? fan.convex.front() : fan.concave.front();
+        bridges.push_back({id, stem, pair[0], pair[1]});
+        firstIds.insert(stem.index);
+    }
+    if (firstIds.empty()) {
+        if (profile && profile->saddleRunout && profile->paths.empty()) {
+            BlendProfileSpec constant = *profile;
+            for (int id : selected) constant.paths.push_back({{EdgeId(id)}, {size, size}});
+            return blendSurfaceChains(body, edges, size, false, nullptr, history, &constant, propagate);
+        }
+        return blendSurfaceChains(body, edges, size, false, nullptr, history, profile, propagate);
+    }
+    // Un ramo puo' finire in un'altra giunzione sul fondo della tasca.
+    // Completa il primo gruppo per adiacenza fino al prossimo vertice misto.
+    std::map<int, std::vector<int>> adjacent;
+    for (int id : selected) {
+        adjacent[body.edgeStart(EdgeId(id)).index].push_back(id);
+        adjacent[body.edgeEnd(EdgeId(id)).index].push_back(id);
+    }
+    std::vector<int> queue(firstIds.begin(), firstIds.end());
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        cancellationPoint();
+        const EdgeId e(queue[i]);
+        for (auto v : {body.edgeStart(e), body.edgeEnd(e)}) {
+            if (const auto it = fans.find(v.index); it != fans.end() && it->second.mixed()) continue;
+            for (int id : adjacent[v.index])
+                if (firstIds.insert(id).second) queue.push_back(id);
+            adjacent[v.index].clear();
+        }
+    }
+    for (const auto &joint : bridges)
+        if (firstIds.count(joint.a.index) || firstIds.count(joint.b.index))
+            throw std::domain_error("blendEdges: ordine incompatibile tra due giunzioni miste");
+    std::vector<EdgeId> first, second;
+    BlendProfileSpec firstProfile, secondProfile;
+    firstProfile.saddleRunout = secondProfile.saddleRunout = profile && profile->saddleRunout;
+    // Le stazioni dei rami superstiti sono riferite alla lunghezza dopo
+    // il primo rifilo. Conservare il percorso intero, inclusi verso e nodi.
+    std::vector<BlendRadiusPath> laws;
+    if (profile) laws = profile->paths;
+    if (laws.empty()) for (int id : selected) laws.push_back({{EdgeId(id)}, {size, size}});
+    std::map<std::pair<int,int>, double> terminal;
+    std::set<int> variable;
+    for (const auto &law : laws) {
+        const bool early = firstIds.count(law.edges.front().index);
+        const auto path = blendPaths(body, law.edges).at(0);
+        const auto &head = path.edges.front(), &tail = path.edges.back();
+        const auto start = head.reversed ? body.edgeEnd(head.edge) : body.edgeStart(head.edge);
+        const auto end = tail.reversed ? body.edgeStart(tail.edge) : body.edgeEnd(tail.edge);
+        terminal[{head.edge.index,start.index}] = law.reverse ? law.radii.back() : law.radii.front();
+        terminal[{tail.edge.index,end.index}] = law.reverse ? law.radii.front() : law.radii.back();
+        const bool varying = std::any_of(law.radii.begin(), law.radii.end(), [&](double r) { return r != law.radii.front(); });
+        for (auto e : law.edges) {
+            if (bool(firstIds.count(e.index)) != early) return {};
+            if (varying) variable.insert(e.index);
+        }
+        (early ? firstProfile : secondProfile).paths.push_back(law);
+    }
+    for (const auto &joint : bridges)
+        for (auto e : {joint.a, joint.b, joint.stem})
+            if (!(terminal[{e.index,joint.vertex}] > linearResolution())) return {};
+    for (int id : firstIds) first.emplace_back(id);
+    BodyHistory before, after;
+    std::set<int> stemEnds;
+    for (const auto &joint : bridges)
+        if (variable.count(joint.stem.index)) stemEnds.insert(joint.vertex);
+    auto mid = stemEnds.empty()
+        ? blendSurfaceChains(body, first, size, false, nullptr, &before, &firstProfile, false)
+        : blendSurfaceChainsWithGuide(body, first, size, false, nullptr, &before, false, false,
+                                      &firstProfile, false, true, false, false, stemEnds);
+    if (stemEnds.empty()) checkJunctionObstacles(mid, body);
+    std::map<int, EdgeId> mapped;
+    constexpr auto edge = EntityKind::Edge;
+    for (int id : selected) if (!firstIds.count(id)) {
+        const auto inherited = before.descendants(edge, 0, id);
+        if (inherited.size() != 1) throw std::domain_error("blendEdges: ramo consumato o diviso nella giunzione mista");
+        const auto e = EdgeId(inherited.front());
+        mapped.emplace(id, e);
+        second.push_back(e);
+    }
+    for (auto &law : secondProfile.paths)
+        for (auto &e : law.edges) e = mapped.at(e.index);
+    std::set<int> stationary;
+    std::set<int> used;
+    for (const auto &joint : bridges) {
+        cancellationPoint();
+        const auto a = mapped.at(joint.a.index), b = mapped.at(joint.b.index);
+        const auto endsAt = [&](EdgeId e, VertexId v) { return mid.edgeStart(e) == v || mid.edgeEnd(e) == v; };
+        EdgeId arc;
+        bool reverse = false;
+        for (int id : before.generated(edge, edge, 0, joint.stem.index)) {
+            const EdgeId candidate(id);
+            const auto v = mid.edgeStart(candidate), w = mid.edgeEnd(candidate);
+            const bool forward = endsAt(a,v) && endsAt(b,w), backward = endsAt(a,w) && endsAt(b,v);
+            if (!forward && !backward) continue;
+            if (arc.valid() || (forward && backward)) throw std::domain_error("blendEdges: arco di giunzione ambiguo");
+            arc = candidate;
+            reverse = backward;
+        }
+        if (!arc.valid() || !used.insert(arc.index).second || blendPaths(mid, {a,arc,b}).size() != 1)
+            throw std::domain_error("blendEdges: manca un arco tangente univoco nella giunzione mista");
+        const double ra = terminal.at({joint.a.index,joint.vertex}), rb = terminal.at({joint.b.index,joint.vertex});
+        if (variable.count(joint.a.index) || variable.count(joint.b.index)) {
+            stationary.insert(mid.edgeStart(arc).index);
+            stationary.insert(mid.edgeEnd(arc).index);
+        }
+        second.push_back(arc);
+        // Tratti costanti alle estremita' per fare coincidere anche le derivate.
+        secondProfile.paths.push_back({{arc}, {ra, ra, rb, rb}, true, reverse});
+        before.declareOrigins(edge, arc.index, {{0, EntityKind::Vertex, joint.vertex, HistoryRelation::Generated}});
+    }
+    auto result = stationary.empty()
+        ? blendSurfaceChains(mid, second, size, false, nullptr, history ? &after : nullptr, &secondProfile, false)
+        : blendSurfaceChainsWithGuide(mid, second, size, false, nullptr, history ? &after : nullptr, false, false,
+                                      &secondProfile, false, true, false, false, stationary);
+    if (stationary.empty()) checkJunctionObstacles(result, mid);
+    if (history) *history = BodyHistory::compose(before, after, 0);
+    return result;
+}
+
 static Body blendSurfaceChainsAttempts(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer,
                         const std::vector<ChamferSides> *sides, BodyHistory *history, const BlendProfileSpec *profile, bool propagate, bool trackContacts) {
     try {
-        return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, false, false, profile, propagate, trackContacts);
+        // Una torsione dell'appoggio può invertire la proiezione della calotta.
+        // Avvicinare il taglio al solo vertice interessato e ricalcolare le
+        // sezioni dalla B-rep originale, senza cambiare la legge del raggio.
+        std::map<int, double> reach;
+        for (int attempt = 0;; ++attempt) {
+            cancellationPoint();
+            try {
+                return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, false, false, profile, propagate,
+                                                   trackContacts, false, false, {}, reach);
+            } catch (const SaddleFitError &err) {
+                if (err.vertex < 0 || attempt >= 8) throw;
+                double &fraction = reach[err.vertex];
+                if (fraction == 0.) fraction = .55;
+                else if (fraction > .4) fraction = .32;
+                else throw;
+            }
+        }
     } catch (const std::domain_error &) {
         std::exception_ptr failure = std::current_exception();
         bool guided = false, boundary = false;

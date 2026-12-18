@@ -152,7 +152,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
             for(int edge:path.edges)parts << QString::number(edge);
             parts << QStringLiteral("radii"); for(double radius:path.radii)parts << n(radius);
         }
-        parts << QStringLiteral("fillet-end");
+        parts << QString::number(f.saddleRunout) << QStringLiteral("fillet-end");
     } else {
         parts << QString::number(d.chamferSpec.fillet.propagate) << QString::number(d.chamferSpec.tangentRunout);
     }

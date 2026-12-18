@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "fk_blend_convex.h"
 #include "fk_blend_loop.h"
 #include "fk_blend_polar.h"
 #include "fk_blend_surface.h"
@@ -867,13 +868,29 @@ void propagateTangent(const Body &body, std::vector<EdgeId> &edges, std::vector<
     }
 }
 
+// Una selezione locale può essere valida anche se il nucleo raggiunge
+// un arresto. Per il corpo intero il superamento del limite è definitivo.
+std::optional<Body> convexFillet(const Body &body, const std::vector<EdgeId> &edges,
+                                 double radius, BodyHistory *history) {
+    if (edges.size()<3) return {};
+    try {
+        return detail::blendConvexEdges(body,edges,radius,history);
+    } catch (const std::domain_error &) {
+        if (edges.size()==body.edges().size()) throw;
+    } catch (const std::invalid_argument &error) {
+        if (edges.size()==body.edges().size()) throw std::domain_error(error.what());
+    }
+    return {};
+}
+
 Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *selectedSides, BodyHistory *history, bool propagate, bool tangentRunout) {
     if (tangentRunout && propagate)
         throw std::invalid_argument("la chiusura tangente richiede la propagazione disattivata");
     for (EdgeId edge : selected)
         if (!body.contains(edge) || body.isLaminar(edge))
             throw std::domain_error("blendEdges: scegli uno spigolo condiviso da due facce cucite, non un bordo libero");
-    if (!(size > linearResolution())) throw std::domain_error("blendEdges: raggio o distanza non validi");
+    if (selected.empty()) throw std::domain_error("blendEdges: nessun bordo selezionato");
+    if (!std::isfinite(size) || !(size > linearResolution())) throw std::domain_error("blendEdges: raggio o distanza non validi");
     std::vector<EdgeId> edges = selected;
     std::vector<ChamferSides> propagatedSides;
     if (selectedSides) propagatedSides = *selectedSides;
@@ -906,6 +923,10 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
     }
 
     if (tangentRunout) return blendRunouts(body, edges, size, chamfer, sides, history);
+    if (!chamfer) {
+        if (auto rounded = convexFillet(body,edges,size,history)) return std::move(*rounded);
+        if (auto joined = detail::blendJunctions(body, edges, size, history, nullptr, propagate)) return std::move(*joined);
+    }
     if (!propagate) {
         try { return analyticBlend(body, edges, size, chamfer, sides, history); }
         catch (const std::domain_error &) { return blendSurfaceChains(body, edges, size, chamfer, sides, history, nullptr, false); }
@@ -1902,6 +1923,8 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
 
 Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &selected, double size,
                        const BlendProfileSpec &profile, bool propagate, BodyHistory *history) {
+    if (history) *history = BodyHistory();
+    if (!std::isfinite(size) || !(size > linearResolution())) throw std::domain_error("raccordo: raggio non valido");
     if (selected.empty()) throw std::domain_error("raccordo: nessun bordo selezionato");
     for (EdgeId e : selected)
         if (!body.contains(e) || body.isLaminar(e)) throw std::domain_error("raccordo: occorre un bordo tra due facce cucite");
@@ -1940,7 +1963,25 @@ Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &selected, do
         }
     }
     if(!resolved.paths.empty()&&covered.size()!=edges.size())throw std::domain_error("raggio variabile: manca la tabella di un percorso");
-    return blendSurfaceChains(body, edges, size, false, nullptr, history, &resolved, resolved.paths.empty() && propagate);
+    // Più leggi identicamente costanti descrivono lo stesso raccordo.
+    // Usa il valore della tabella, non la dimensione di riferimento del pannello.
+    if (edges.size()>=3 && !resolved.paths.empty() && resolved.rho==0. && resolved.conicRadius==0.
+        && !(resolved.saddleRunout && hasBlendZeroVertex(body,edges))) {
+        const double radius = resolved.paths.front().radii.front();
+        if (std::all_of(resolved.paths.begin(),resolved.paths.end(),[&](const BlendRadiusPath &law) {
+                return std::all_of(law.radii.begin(),law.radii.end(),[&](double r) { return r==radius; });
+            })) {
+            if (auto rounded = convexFillet(body,edges,radius,history)) return std::move(*rounded);
+        }
+    }
+    BodyHistory working;
+    if (auto joined = detail::blendJunctions(body, edges, size, history, &resolved, resolved.paths.empty() && propagate))
+        return std::move(*joined);
+    if (resolved.saddleRunout && resolved.paths.empty() && resolved.rho == 0. && resolved.conicRadius == 0.)
+        return blendEdges(body,selected,size,false,history,propagate);
+    Body out = blendSurfaceChains(body, edges, size, false, nullptr, history ? &working : nullptr, &resolved, resolved.paths.empty() && propagate);
+    if (history) *history = std::move(working);
+    return out;
 }
 
 }

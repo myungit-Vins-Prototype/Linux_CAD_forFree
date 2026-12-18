@@ -109,6 +109,13 @@ add_library(forgekernel STATIC
     fk_blend_paths.cpp
     fk_blend.h
     fk_blend.cpp
+    fk_blend_crossing.cpp
+    fk_blend_crossing.h
+    fk_blend_convex.cpp
+    fk_blend_limit.cpp
+    fk_blend_convex.h
+    fk_convex_hull.cpp
+    fk_convex_hull.h
     fk_blend_loop.h
     fk_blend_loop.cpp
     fk_blend_model.h
@@ -363,7 +370,7 @@ add_test(NAME forgekernel_surface_tools_tests COMMAND forgekernel_surface_tools_
 set_tests_properties(forgekernel_surface_tools_tests PROPERTIES TIMEOUT 180)
 
 # Raccordi conici e variabili: geometria e stazioni in lunghezza d'arco.
-add_executable(forgekernel_blend_profile_tests tests/fk_test_main.cpp tests/test_blend_profiles.cpp)
+add_executable(forgekernel_blend_profile_tests tests/fk_test_main.cpp tests/test_blend_profiles.cpp tests/test_blend_convex.cpp)
 target_link_libraries(forgekernel_blend_profile_tests PRIVATE forgekernel)
 target_compile_options(forgekernel_blend_profile_tests PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(forgekernel_blend_profile_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)

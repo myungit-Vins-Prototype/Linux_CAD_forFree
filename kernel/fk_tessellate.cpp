@@ -381,6 +381,23 @@ void subdivideCurve(const Curve<3> &curve, double a, double b, const Vec3 &pa, c
             curve.evaluate(a + h, 1, da);
             curve.evaluate(b - h, 1, db);
             split = angleBetween(da[1], db[1]) > options.angle;
+            // Su una sequenza di cappi i quarti possono cadere tutti sui
+            // nodi allineati, con tangenti estreme identiche. Verifica
+            // anche il centro delle singole campate attraversate.
+            if (!split && inside > 0) {
+                auto it = std::upper_bound(knots.begin(), knots.end(), a);
+                if (it != knots.end() && *it < b) {
+                    double start = a;
+                    while (start < b) {
+                        const double end = it == knots.end() ? b : std::min(b, *it++);
+                        if (distanceToSegment(curve.point(0.5 * (start + end)), pa, pb) > options.deflection) {
+                            split = true;
+                            break;
+                        }
+                        start = end;
+                    }
+                }
+            }
         }
     }
     if (split && depth < 20) {

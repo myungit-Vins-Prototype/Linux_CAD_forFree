@@ -1,5 +1,6 @@
 #pragma once
 #include "fk_draft.h"
+#include "fk_convex_hull.h"
 #include <map>
 #include <optional>
 #include <set>
@@ -16,7 +17,7 @@ struct RoundTip {
 
 Body draftTipFront(const Body &body,const std::vector<RoundTip> &tips,const std::set<int> &chosen,
                    Vec3 origin,Vec3 pull,double slope,BodyHistory &history);
-struct DraftPlane { Vec3 normal; double offset; };
+using DraftPlane = HalfSpace;
 // Solo per intersezioni convesse di semispazi, in coordinate relative al piano neutro.
 Body rebuildDraftHull(const Body &source, const std::map<int,DraftPlane> &planes,
                       const Vec3 &origin, const Vec3 &pull, double tolerance, BodyHistory *history);

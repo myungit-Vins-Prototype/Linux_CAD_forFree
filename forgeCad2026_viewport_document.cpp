@@ -1192,6 +1192,9 @@ bool CadViewport::unchangedFeature(const ExtrusionObject &definition, int index)
     // da quelli salvati anche quando sono gli stessi spigoli; conta lo
     // spigolo (e la faccia) che indicano sulla base.
     if (definition.operation >= 0 || definition.feature != BodyFeature::Blend || existing.feature != BodyFeature::Blend) return false;
+    // Tra facce i clic scelgono le regioni da tenere. A parità di facce
+    // e raggio, cambiare lobo deve rigenerare anche il rifilo.
+    if (!definition.blendChamfer && definition.chamferSpec.fillet.mode == 3 && !existing.solid) return false;
     normalized.blendEdges.clear();
     reference.blendEdges.clear();
     if (previewKey(normalized, index) != previewKey(reference, index)) return false;

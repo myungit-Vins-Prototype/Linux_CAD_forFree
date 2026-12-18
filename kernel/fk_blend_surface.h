@@ -57,6 +57,12 @@
 namespace ForgeCad::Kernel {
 
 namespace detail {
+// Giunzioni complete fra spigoli vivi di solidi e lamine. La calotta comune
+// usa il raggio minore e transizioni locali. Nei triedri misti si raccorda
+// prima lo spigolo isolato e poi il bordo tangente risultante.
+std::optional<Body> blendJunctions(const Body &body, const std::vector<EdgeId> &edges, double size,
+                                   BodyHistory *history, const BlendProfileSpec *profile, bool propagate);
+
 // Pezza costante fra due tangenze/collassi del ventaglio polare.
 SurfacePtr polarBlendPatch(const Body &body, EdgeId edge, const Interval &range, double radius,
                            bool convex, const std::array<std::optional<Vec3>,2> &collapsed,
