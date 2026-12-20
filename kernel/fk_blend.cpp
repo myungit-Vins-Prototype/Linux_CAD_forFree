@@ -25,6 +25,7 @@
 #include "fk_intersect.h"
 #include "fk_pcurve.h"
 #include "fk_parallel.h"
+#include "fk_vertex_edges.h"
 #include "fk_precision.h"
 #include "fk_primitives.h"
 #include "fk_profile.h"
@@ -505,7 +506,7 @@ Body sewBodies(const std::vector<const Body *> &bodies, double tolerance, const 
         cancellationPoint();
         const Body &body = *bodies[b];
         std::map<int, std::pair<int, bool>> edgeMap;  // edge del body -> (edge cucito, invertito)
-        for (EdgeId e : body.edges()) {
+        for (EdgeId e : body.edgeIds()) {
             cancellationPoint();
             const Edge &edge = body.edge(e);
             const int start = vertexIndex(body.vertex(body.edgeStart(e)).point), end = vertexIndex(body.vertex(body.edgeEnd(e)).point);
@@ -556,7 +557,7 @@ Body sewBodies(const std::vector<const Body *> &bodies, double tolerance, const 
             }
             edgeMap[e.index] = {found, reversed};
         }
-        for (FaceId f : body.faces()) {
+        for (FaceId f : body.faceIds()) {
             cancellationPoint();
             const Face &face = body.face(f);
             SewnFace sewn;
@@ -566,7 +567,7 @@ Body sewBodies(const std::vector<const Body *> &bodies, double tolerance, const 
             sewn.face.sense = face.sense;
             for (LoopId l : face.loops) {
                 std::vector<Body::BuildFin> loop;
-                for (FinId fin : body.loopFins(l)) {
+                for (FinId fin : body.finCycle(l)) {
                     const auto [index, reversed] = edgeMap.at(body.fin(fin).edge.index);
                     loop.push_back({index, body.fin(fin).sense != reversed, nullptr, 0.0});
                     sewn.edgeSet.push_back(index);
@@ -674,7 +675,7 @@ struct BlendEdge {
 EdgeId nearestEdge(const Body &body, const Vec3 &point, double tolerance) {
     EdgeId best;
     double closest = tolerance;
-    for (EdgeId e : body.edges()) {
+    for (EdgeId e : body.edgeIds()) {
         cancellationPoint();
         const Edge &edge = body.edge(e);
         if (!edge.curve) continue;
@@ -802,6 +803,7 @@ void propagateTangent(const Body &body, std::vector<EdgeId> &edges, std::vector<
         return dot(normalAtVertex(body.finFace(edge.forward), p), normalAtVertex(body.finFace(edge.backward), p)) >= 1.0 - tolerance;
     };
     // Direzione dell'edge nel vertice, verso l'interno dell'edge.
+    detail::VertexEdges adjacency(body);
     const auto into = [&](EdgeId e, VertexId v) {
         const Edge &edge = body.edge(e);
         const bool atStart = body.edgeStart(e) == v;
@@ -825,8 +827,8 @@ void propagateTangent(const Body &body, std::vector<EdgeId> &edges, std::vector<
             const Vec3 na = normalAtVertex(fa, p), nb = normalAtVertex(fb, p);
             EdgeId found;
             int candidates = 0;
-            for (EdgeId g : body.edges()) {
-                if (g == e || (body.edgeStart(g) != v && body.edgeEnd(g) != v) || body.isLaminar(g) || !body.edge(g).curve) continue;
+            for (EdgeId g : adjacency.at(v)) {
+                if (g == e || body.isLaminar(g) || !body.edge(g).curve) continue;
                 if (dot(te, into(g, v)) > -(1.0 - tolerance)) continue;
                 const Edge &ge = body.edge(g);
                 const Vec3 ga = normalAtVertex(body.finFace(ge.forward), p), gb = normalAtVertex(body.finFace(ge.backward), p);
@@ -876,9 +878,9 @@ std::optional<Body> convexFillet(const Body &body, const std::vector<EdgeId> &ed
     try {
         return detail::blendConvexEdges(body,edges,radius,history);
     } catch (const std::domain_error &) {
-        if (edges.size()==body.edges().size()) throw;
+        if (edges.size()==body.edgeIds().size()) throw;
     } catch (const std::invalid_argument &error) {
-        if (edges.size()==body.edges().size()) throw std::domain_error(error.what());
+        if (edges.size()==body.edgeIds().size()) throw std::domain_error(error.what());
     }
     return {};
 }
@@ -933,7 +935,7 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
     }
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
-    for (FaceId f : body.faces()) box.add(faceBox(body, f));
+    for (FaceId f : body.faceIds()) box.add(faceBox(body, f));
     const double scale = std::max(box.diagonal(), 1.0), tolerance = 1e-9 * scale;
 
     // Le superfici aperte usano la chirurgia locale: nessuna booleana di
@@ -1187,7 +1189,7 @@ void trimCircularBlendAtTangentPlanes(const Body &body, BlendEdge &info, VertexI
             || dot(normal, outwardNormal(body, cylinder, point)) < 1.0 - normalTolerance) continue;
 
         bool touchesCylinder = false;
-        for (LoopId loop : face.loops) for (FinId fin : body.loopFins(loop)) {
+        for (LoopId loop : face.loops) for (FinId fin : body.finCycle(loop)) {
             const EdgeId seam = body.fin(fin).edge;
             if (body.edgeStart(seam) != vertex && body.edgeEnd(seam) != vertex) continue;
             const FinId mate = body.otherFin(fin);
@@ -1220,7 +1222,7 @@ double convexRimExtension(const Body &body, const BlendEdge &info, VertexId vert
         if (!cylinder || !face.sense || size < cylinder->radius()
             || std::fabs(dot(outward, cylinder->frame().zDir())) > 1e-9) return 0.0;
         FaceId end;
-        for (LoopId loop : face.loops) for (FinId fin : body.loopFins(loop)) {
+        for (LoopId loop : face.loops) for (FinId fin : body.finCycle(loop)) {
             const FinId mate = body.otherFin(fin);
             if (!mate.valid()) continue;
             const FaceId neighbor = body.finFace(mate);
@@ -1261,7 +1263,7 @@ double convexRimExtension(const Body &body, const BlendEdge &info, VertexId vert
     double radius = 0.0;
     for (const Vec3 &q : section)
         radius = std::max({radius, distance(q, center), distance(q + extension * outward, center)});
-    for (FaceId f : body.faces()) {
+    for (FaceId f : body.faceIds()) {
         if (f == cap || f == info.faces[0] || f == info.faces[1]
             || std::find(rim.begin(), rim.end(), f) != rim.end()) continue;
         if (!addition.overlaps(faceBox(body, f))) continue;
@@ -1278,7 +1280,7 @@ double convexRimExtension(const Body &body, const BlendEdge &info, VertexId vert
 Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history) {
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
-    for (FaceId f : body.faces()) box.add(faceBox(body, f));
+    for (FaceId f : body.faceIds()) box.add(faceBox(body, f));
     const double scale = std::max(box.diagonal(), 1.0), tolerance = 1e-9 * scale, probe = 1e-4 * std::min(scale, size);
     const double normalTolerance = 1e-9;
     auto sidesOf = [&](EdgeId e) {
@@ -1875,7 +1877,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
     if (history)
         for (std::size_t k = 0; k < tools.size(); ++k) {
             tools[k].history = makeHistory({&body}, tools[k].body);
-            for (FaceId face : tools[k].body.faces()) tools[k].history.declareOrigins(EntityKind::Face, face.index,
+            for (FaceId face : tools[k].body.faceIds()) tools[k].history.declareOrigins(EntityKind::Face, face.index,
                 {{0, EntityKind::Edge, infos[k].id.index, HistoryRelation::Generated}});
         }
     // Gli utensili di ogni catena diventano uno.
@@ -1902,7 +1904,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
         Tool tool{std::move(corners[k]), false, -1, {}};
         if (history) {
             tool.history = makeHistory({&body}, tool.body);
-            for (FaceId face : tool.body.faces()) tool.history.declareOrigins(EntityKind::Face, face.index,
+            for (FaceId face : tool.body.faceIds()) tool.history.declareOrigins(EntityKind::Face, face.index,
                 {{0, EntityKind::Vertex, cornerSources[k], HistoryRelation::Generated}});
         }
         tools.push_back(std::move(tool));

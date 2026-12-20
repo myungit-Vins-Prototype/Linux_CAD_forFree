@@ -1,4 +1,5 @@
 #include "cad_bgfx_metal.h"
+#include "cad_memory.h"
 
 #import <Metal/Metal.h>
 
@@ -31,7 +32,8 @@ GraphicsMemoryBudget BgfxMetalDevice::memory() const {
     id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
     const auto kind = device.hasUnifiedMemory ? GraphicsMemoryBudget::Kind::MetalUnified
                                               : GraphicsMemoryBudget::Kind::MetalDedicated;
-    return {kind, device.currentAllocatedSize, device.recommendedMaxWorkingSetSize};
+    return {kind, device.currentAllocatedSize, device.recommendedMaxWorkingSetSize,
+            device.hasUnifiedMemory ? availableMemoryBytes() : 0};
 }
 
 }

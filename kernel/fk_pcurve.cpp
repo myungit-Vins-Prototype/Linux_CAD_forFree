@@ -1,4 +1,5 @@
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
 
 #include <algorithm>
 #include <functional>
@@ -442,15 +443,22 @@ CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, c
     }
 
     // Nodi con lo stesso parametro (infittimento fino all'arrotondamento): uno solo.
-    std::vector<HermiteNode> distinct;
-    for (const HermiteNode &node : nodes)
-        if (distinct.empty() || node.t > distinct.back().t) distinct.push_back(node);
-    nodes = std::move(distinct);
+    std::size_t kept = 1;
+    for (std::size_t i = 1; i < nodes.size(); ++i) {
+        if (!(nodes[i].t > nodes[kept - 1].t)) continue;
+        if (i != kept) nodes[kept] = nodes[i];
+        ++kept;
+    }
+    nodes.resize(kept);
     if (nodes.size() < 2) return nullptr;
     // Tratti di Bezier cubici; nodi interni di molteplicita' 3 (C1 perche'
     // le derivate nei nodi sono le stesse a sinistra e a destra).
     std::vector<double> knots(4, nodes.front().t);
-    std::vector<Vec2> poles{nodes.front().uv + shift};
+    std::vector<Vec2> poles;
+    // Un tratto aggiunge tre poli e tre nodi (quattro nell'ultimo).
+    poles.reserve(3 * nodes.size() - 2);
+    knots.reserve(3 * nodes.size() + 2);
+    poles.push_back(nodes.front().uv + shift);
     for (std::size_t i = 0; i + 1 < nodes.size(); ++i) {
         const HermiteNode &a = nodes[i], &b = nodes[i + 1];
         const double h = b.t - a.t;
@@ -460,7 +468,7 @@ CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, c
         knots.insert(knots.end(), i + 2 == nodes.size() ? 4 : 3, b.t);
     }
     auto fitted = std::make_shared<BSplineCurve<2>>(3, std::move(knots), std::move(poles));
-    const double measured = pcurveDeviation(surface, *curve, *fitted, range);
+    const double measured = pcurveDeviation(surface, *curve, *fitted, range, detail::PCurveChecks::fitSamples);
     if (!std::isfinite(measured) || !(measured <= residualCap)) return nullptr;
     if (deviation) *deviation = measured;
     return fitted;
@@ -522,8 +530,11 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
     for (std::size_t i = 1; i < ts.size(); ++i)
         if (!refine(ts[i - 1], uvs[i - 1], ts[i], uvs[i], 0)) return nullptr;
     const Vec2 shift = baseShift(surface, nodesUv.front());
-    std::vector<double> knots{nodesT.front()};
+    std::vector<double> knots;
+    knots.reserve(nodesT.size() + 2);
+    knots.push_back(nodesT.front());
     std::vector<Vec2> poles;
+    poles.reserve(nodesUv.size());
     for (std::size_t i = 0; i < nodesT.size(); ++i) {
         if (i > 0 && !(nodesT[i] > nodesT[i - 1])) continue;
         knots.push_back(nodesT[i]);
@@ -532,7 +543,7 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
     knots.push_back(nodesT.back());
     if (poles.size() < 2) return nullptr;
     auto fitted = std::make_shared<BSplineCurve<2>>(1, std::move(knots), std::move(poles));
-    const double measured = pcurveDeviation(surface, *curve, *fitted, range);
+    const double measured = pcurveDeviation(surface, *curve, *fitted, range, detail::PCurveChecks::fitSamples);
     if (!std::isfinite(measured) || !(measured <= 50.0 * residualCap)) return nullptr;
     if (deviation) *deviation = measured;
     return fitted;
@@ -550,6 +561,15 @@ CurvePtr<2> fitPCurve(const Surface &surface, const CurvePtr<3> &curve, const In
 }
 
 int computePCurves(Body &body, double tolerance) {
+    return detail::PCurveChecks::compute(body, tolerance, nullptr);
+}
+
+int detail::PCurveChecks::compute(Body &body, double tolerance, PCurveChecks *checks) {
+    if (checks) {
+        checks->fits_.clear();
+        checks->source_ = &body;
+        checks->precision_ = linearResolution();
+    }
     // Le fin sono indipendenti: si calcolano in parallelo (curve e superfici
     // si leggono soltanto) e si assegnano dopo, nell'ordine.
     struct Job {
@@ -559,11 +579,11 @@ int computePCurves(Body &body, double tolerance) {
         double pcurveTolerance = 0.0;
     };
     std::vector<Job> jobs;
-    for (FaceId f : body.faces()) {
+    for (FaceId f : body.faceIds()) {
         const SurfacePtr surface = body.face(f).surface;
         if (!surface) continue;
         for (LoopId l : body.face(f).loops)
-            for (FinId finId : body.loopFins(l))
+            for (FinId finId : body.finCycle(l))
                 if (!body.fin(finId).pcurve) jobs.push_back({finId, surface, nullptr, 0.0});
     }
     const Body &source = body;
@@ -590,7 +610,18 @@ int computePCurves(Body &body, double tolerance) {
             failures[k] = std::current_exception();  // si rilancia dopo, come in sequenza
         }
     };
-    parallelFor(jobs.size(), jobs.size() >= 64 ? threadCount(0) : 1u, compute);
+    unsigned workers = 1;
+    if (jobs.size() >= 64) {
+        workers = threadCount(0);
+    } else if (jobs.size() >= 8) {
+        // Il fit su una superficie libera costa anche con poche fin.
+        // Limita il lancio ai supporti onerosi e non moltiplica i piccoli lotti.
+        const auto splines = std::count_if(jobs.begin(), jobs.end(), [](const Job &job) {
+            return job.surface->type() == SurfaceType::BSpline;
+        });
+        if (splines >= 4) workers = std::min({threadCount(0), 8u, unsigned(splines)});
+    }
+    parallelFor(jobs.size(), workers, compute);
     for (const std::exception_ptr &failure : failures)
         if (failure) std::rethrow_exception(failure);
     int missing = 0;
@@ -602,8 +633,34 @@ int computePCurves(Body &body, double tolerance) {
         Fin &fin = body.fin(job.fin);
         fin.pcurve = std::move(job.pcurve);
         fin.pcurveTolerance = job.pcurveTolerance;
+        if (!checks || !(job.pcurveTolerance > 0.)) continue;
+        // Conserva una sola misura per fit costoso. Le curve brevi si
+        // controllano direttamente, senza allocare una voce per ogni fin.
+        const auto *spline = dynamic_cast<const BSplineCurve<2> *>(fin.pcurve.get());
+        const Edge &edge = body.edge(fin.edge);
+        if (!spline || spline->poleCount() < 256 ||
+            job.pcurveTolerance > std::max(linearResolution(), edge.tolerance)) continue;
+        const Face &face = body.face(body.finFace(job.fin));
+        checks->fits_.emplace(job.fin.index, Fit{job.surface, edge.curve, fin.pcurve, edge.range,
+            job.pcurveTolerance, face.sense, fin.sense});
     }
     return missing;
+}
+
+bool detail::PCurveChecks::covers(const Body &body, FinId id) const {
+    if (source_ != &body || precision_ != linearResolution()) return false;
+    const auto found = fits_.find(id.index);
+    if (found == fits_.end()) return false;
+    const Fit &fit = found->second;
+    const Fin &fin = body.fin(id);
+    const Face &face = body.face(body.finFace(id));
+    const Edge &edge = body.edge(fin.edge);
+    return face.surface == fit.surface && face.sense == fit.faceSense && fin.sense == fit.finSense &&
+           edge.curve == fit.curve && edge.range.lo == fit.range.lo && edge.range.hi == fit.range.hi &&
+           fin.pcurve == fit.pcurve && fin.pcurveTolerance == fit.deviation &&
+           // Il raccordo puo' aver aggiornato il budget dopo il fit.
+           // Confronta la misura col limite attuale, come nel controllo completo.
+           fit.deviation <= std::max(linearResolution(), edge.tolerance);
 }
 
 std::vector<LoopPoleWalk> loopPoleWalks(const Body &body, LoopId loop, double tolerance) {

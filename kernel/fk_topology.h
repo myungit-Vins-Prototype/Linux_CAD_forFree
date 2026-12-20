@@ -1,6 +1,15 @@
 #ifndef FORGECAD_FK_TOPOLOGY_H
 #define FORGECAD_FK_TOPOLOGY_H
 
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <cstdint>
+#include <initializer_list>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -88,9 +97,58 @@ struct Loop {
     bool alive = true;
 };
 
+// I contorni di una faccia sono ordinati. Il primo ID resta nel record
+// fino al secondo inserimento. Nessun valore di LoopId funge da sentinella.
+// Gli iteratori sono invalidati da riallocazione o ritorno al formato locale.
+class FaceLoops {
+public:
+    FaceLoops() = default;
+    friend bool operator==(const FaceLoops &a, const FaceLoops &b) noexcept;
+    friend bool operator!=(const FaceLoops &a, const FaceLoops &b) noexcept { return !(a == b); }
+    FaceLoops(std::initializer_list<LoopId> ids);
+    FaceLoops(const FaceLoops &other);
+    FaceLoops(FaceLoops &&other) noexcept { swap(other); }
+    FaceLoops &operator=(FaceLoops other) noexcept { swap(other); return *this; }
+    ~FaceLoops() { if (capacity_ > 1) delete[] storage_.heap; }
+
+    bool empty() const noexcept { return size_ == 0; }
+    std::size_t size() const noexcept { return size_; }
+    std::size_t capacity() const noexcept { return capacity_; }
+    LoopId *begin() noexcept { return capacity_ == 1 ? &storage_.local : storage_.heap; }
+    const LoopId *begin() const noexcept { return capacity_ == 1 ? &storage_.local : storage_.heap; }
+    LoopId *end() noexcept { return begin() + size_; }
+    const LoopId *end() const noexcept { return begin() + size_; }
+    LoopId &operator[](std::size_t i) noexcept { return begin()[i]; }
+    const LoopId &operator[](std::size_t i) const noexcept { return begin()[i]; }
+    LoopId &at(std::size_t i);
+    const LoopId &at(std::size_t i) const;
+    LoopId &front() noexcept { return *begin(); }
+    const LoopId &front() const noexcept { return *begin(); }
+    LoopId &back() noexcept { return end()[-1]; }
+    const LoopId &back() const noexcept { return end()[-1]; }
+
+    void push_back(LoopId id);
+    void resize(std::size_t count);
+    void clear() noexcept { *this = FaceLoops{}; }
+    LoopId *erase(const LoopId *first, const LoopId *last);
+    LoopId *erase(const LoopId *pos) { return erase(pos, pos + 1); }
+
+private:
+    // Unione di due tipi banalmente copiabili. La capacita' identifica il
+    // membro attivo anche nel breve intervallo fra riserva e inserimento.
+    union Storage {
+        LoopId local;
+        LoopId *heap;
+        constexpr Storage() : local{} {}
+    } storage_;
+    std::uint32_t size_ = 0, capacity_ = 1;
+    void reserve(std::size_t count);
+    void swap(FaceLoops &other) noexcept;
+};
+
 struct Face {
     ShellId shell;
-    std::vector<LoopId> loops;
+    FaceLoops loops;
     SurfacePtr surface;
     bool sense = true;  // true: la normale della faccia e' quella della superficie
     bool alive = true;
@@ -113,7 +171,176 @@ struct TopologyCounts {
     int rings() const { return loops - faces; }  // loop oltre al primo di ogni faccia
 };
 
+class Body;
+
+// Viste in sola lettura. Gli ID sono restituiti per valore, come nella
+// visita dei vettori di snapshot. Saltano gli slot cancellati senza rinumerarli.
+template <class Entity, class IdT>
+class LiveIds {
+    friend class Body;
+    const std::vector<Entity> &store_;
+    explicit LiveIds(const std::vector<Entity> &store) : store_(store) {}
+public:
+    class iterator {
+        const std::vector<Entity> *store_ = nullptr;
+        std::size_t pos_ = 0;
+        void skip() {
+            while (pos_ < store_->size() && !(*store_)[pos_].alive) ++pos_;
+        }
+    public:
+        using iterator_category = std::input_iterator_tag;
+        using value_type = IdT;
+        using difference_type = std::ptrdiff_t;
+        using pointer = void;
+        using reference = IdT;
+
+        iterator() = default;
+        iterator(const std::vector<Entity> &store, std::size_t pos) : store_(&store), pos_(pos) { skip(); }
+        IdT operator*() const { return IdT(static_cast<int>(pos_)); }
+        iterator &operator++() { ++pos_; skip(); return *this; }
+        iterator operator++(int) { auto old = *this; ++*this; return old; }
+        friend bool operator==(iterator a, iterator b) { return a.store_ == b.store_ && a.pos_ == b.pos_; }
+        friend bool operator!=(iterator a, iterator b) { return !(a == b); }
+    };
+
+    iterator begin() const { return {store_, 0}; }
+    iterator end() const { return {store_, store_.size()}; }
+    // Costo lineare, anche se ci sono slot cancellati.
+    std::size_t size() const { return static_cast<std::size_t>(std::distance(begin(), end())); }
+};
+
+// Visita il ciclo collegato senza materializzarlo. Il limite di passi
+// rileva anche i cicli corrotti che non tornano alla fin iniziale.
+class FinCycle {
+    friend class Body;
+    const std::vector<Fin> &store_;
+    FinId first_;
+    FinCycle(const std::vector<Fin> &store, FinId first) : store_(store), first_(first) {}
+public:
+    class iterator {
+        const std::vector<Fin> *store_ = nullptr;
+        FinId first_, current_;
+        std::size_t remaining_ = 0;
+        void validate() const;
+    public:
+        using iterator_category = std::input_iterator_tag;
+        using value_type = FinId;
+        using difference_type = std::ptrdiff_t;
+        using pointer = void;
+        using reference = FinId;
+
+        iterator() = default;
+        iterator(const std::vector<Fin> &store, FinId first);
+        FinId operator*() const { return current_; }
+        iterator &operator++();
+        iterator operator++(int) { auto old = *this; ++*this; return old; }
+        friend bool operator==(const iterator &a, const iterator &b) {
+            return a.store_ == b.store_ && a.current_ == b.current_;
+        }
+        friend bool operator!=(const iterator &a, const iterator &b) { return !(a == b); }
+    };
+
+    iterator begin() const { return {store_, first_}; }
+    iterator end() const { return {}; }
+};
+
 namespace detail {
+
+// I vettori locali possono avere riferimenti scrivibili ancora in uso: si
+// copiano sempre per valore. Solo publishBody trasferisce le righe in blocchi
+// immutabili. Un puntatore e una maschera per corpo, anche per i piccoli.
+template<class... Types>
+class RevisionTables {
+    template<class T> using Rows = std::vector<T>;
+    template<class T> using Block = std::shared_ptr<const Rows<T>>;
+    struct Snapshot {
+        std::tuple<Block<Types>...> blocks;
+    };
+    // Sincronizzare il corpo che riceve la copia, non la sorgente condivisa
+    // da tutte le istanze. Un numero primo evita alias regolari fra indirizzi
+    // a distanza multipla di una pagina. Le collisioni causano solo attesa.
+    std::mutex &firstWrite() {
+        static std::mutex locks[127];
+        const auto key = reinterpret_cast<std::uintptr_t>(this) / alignof(RevisionTables);
+        return locks[key % 127];
+    }
+    static_assert(sizeof...(Types) < 32);
+    static constexpr unsigned all = (1u << sizeof...(Types)) - 1;
+    template<class T> static constexpr unsigned bit() {
+        constexpr bool matches[] = {std::is_same_v<T, Types>...};
+        for (unsigned i = 0; i < sizeof...(Types); ++i)
+            if (matches[i]) return 1u << i;
+        return 0;
+    }
+
+    std::tuple<Rows<Types>...> local_;
+    std::shared_ptr<const Snapshot> source_;
+    std::atomic<unsigned> shared_{0};
+
+    template<class T> Block<T> freezeTable(unsigned mask) {
+        if (mask & bit<T>()) return std::get<Block<T>>(source_->blocks);
+        return std::make_shared<const Rows<T>>(std::move(std::get<Rows<T>>(local_)));
+    }
+
+public:
+    RevisionTables() = default;
+    RevisionTables(const RevisionTables &other)
+        : local_(other.local_), source_(other.source_),
+          shared_(other.shared_.load(std::memory_order_relaxed)) {
+        if (!shared_.load(std::memory_order_relaxed)) source_.reset();
+    }
+    RevisionTables(RevisionTables &&other) noexcept
+        : local_(std::move(other.local_)), source_(std::move(other.source_)),
+          shared_(other.shared_.load(std::memory_order_relaxed)) {
+        other.shared_.store(0, std::memory_order_relaxed);
+    }
+    RevisionTables &operator=(const RevisionTables &other) {
+        if (this != &other) *this = RevisionTables(other);
+        return *this;
+    }
+    RevisionTables &operator=(RevisionTables &&other) noexcept {
+        if (this != &other) {
+            local_ = std::move(other.local_);
+            source_ = std::move(other.source_);
+            shared_.store(other.shared_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            other.shared_.store(0, std::memory_order_relaxed);
+        }
+        return *this;
+    }
+
+    template<class T> const Rows<T> &read() const {
+        if (shared_.load(std::memory_order_acquire) & bit<T>())
+            return *std::get<Block<T>>(source_->blocks);
+        return std::get<Rows<T>>(local_);
+    }
+
+    template<class T> Rows<T> &edit() {
+        auto &rows = std::get<Rows<T>>(local_);
+        if (shared_.load(std::memory_order_acquire) & bit<T>()) {
+            // Uno stesso corpo puo' essere aperto da worker su ID distinti.
+            // Tutti i distacchi di questa revisione usano lo stesso mutex.
+            std::lock_guard<std::mutex> guard(firstWrite());
+            const unsigned mask = shared_.load(std::memory_order_relaxed);
+            if (mask & bit<T>()) {
+                rows = Rows<T>(*std::get<Block<T>>(source_->blocks));
+                shared_.store(mask & ~bit<T>(), std::memory_order_release);
+            }
+        }
+        return rows;
+    }
+
+    // Solo a costruzione terminata. Non creare catene di istantanee: il
+    // nuovo registro eredita i singoli blocchi rimasti invariati.
+    void freeze() {
+        const unsigned mask = shared_.load(std::memory_order_relaxed);
+        if (mask == all) return;
+        auto next = std::make_shared<Snapshot>();
+        ((std::get<Block<Types>>(next->blocks) = freezeTable<Types>(mask)), ...);
+        source_ = std::move(next);
+        shared_.store(all, std::memory_order_relaxed);
+    }
+};
+
 struct BodyIO;  // fk_body_io.cpp: scrittura e lettura delle entita' cosi' come sono
 }
 
@@ -121,8 +348,15 @@ class BodyHistory;
 
 class Body {
 public:
+    // Pubblicazione esclusiva a costruzione terminata. Come per il passaggio
+    // a shared_ptr<const Body>, non conservare riferimenti mutabili ai dati
+    // trasferiti. Per ogni modifica successiva fare una copia del Body.
+    friend std::shared_ptr<const Body> publishBody(Body body);
+
     Body();  // solo la region esterna
 
+    // L'accesso non const rende privata la tabella e puo' allocare.
+    // Riacquisire i riferimenti const dopo una modifica tramite l'ID.
     // Accesso (std::out_of_range per id non validi o entita' cancellate).
     const Vertex &vertex(VertexId id) const;
     Vertex &vertex(VertexId id);
@@ -148,6 +382,15 @@ public:
     bool contains(RegionId id) const;
 
     RegionId exteriorRegion() const { return RegionId(0); }
+
+    // Viste senza allocazioni. Il corpo deve rimanere vivo e la topologia
+    // invariata durante la visita. Per modifiche usare gli snapshot sotto.
+    LiveIds<Face, FaceId> faceIds() const & { return LiveIds<Face, FaceId>(tables_.read<Face>()); }
+    LiveIds<Edge, EdgeId> edgeIds() const & { return LiveIds<Edge, EdgeId>(tables_.read<Edge>()); }
+    FinCycle finCycle(LoopId l) const & { return FinCycle(tables_.read<Fin>(), loop(l).first); }
+    LiveIds<Face, FaceId> faceIds() const && = delete;
+    LiveIds<Edge, EdgeId> edgeIds() const && = delete;
+    FinCycle finCycle(LoopId) const && = delete;
 
     // Entita' vive.
     std::vector<VertexId> vertices() const;
@@ -309,14 +552,11 @@ private:
     void link(FinId from, FinId to);
     int finsAt(VertexId v) const;
 
-    std::vector<Vertex> vertices_;
-    std::vector<Edge> edges_;
-    std::vector<Fin> fins_;
-    std::vector<Loop> loops_;
-    std::vector<Face> faces_;
-    std::vector<Shell> shells_;
-    std::vector<Region> regions_;
+    detail::RevisionTables<Vertex, Edge, Fin, Loop, Face, Shell, Region> tables_;
 };
+
+// I corpi pubblicati hanno identita' distinte anche a topologia condivisa.
+std::shared_ptr<const Body> publishBody(Body body);
 
 }
 

@@ -8,6 +8,7 @@
 
 #include "fk_bspline.h"
 #include "fk_profile.h"
+#include "fk_ray_batch.h"
 #include "fk_topology.h"
 
 // Proiezione di curve su un body lungo una direzione: ogni punto C(t) va nel
@@ -32,6 +33,7 @@ struct ProjectionOptions {
     // lascerebbe solo una scheggia piu' stretta di questa distanza.
     double followTolerance = 1e-3;
     int threads = 0;              // 0 = i core della macchina
+    RayBatchOptions rays{};       // memoria e filtro locali alla proiezione
 };
 
 // Tratto della proiezione su una faccia.

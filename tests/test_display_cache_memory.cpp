@@ -1,4 +1,6 @@
 #include "cad_display_cache.h"
+#include "cad_mesh_upload_budget.h"
+#include "cad_gpu_mesh.h"
 #include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -61,6 +63,49 @@ int main(int argc,char **argv) {
         cache.beginFrame();cache.endFrame();
         require(cache.statistics().entries==0 && cache.statistics().sourceStorageBytes==0,
                 "scena vuota non trattiene mesh o VBO dei frame precedenti");
+        using namespace ForgeCad;
+        constexpr auto local = GraphicsMemoryBudget::Kind::VulkanLocal;
+        constexpr quint64 MiB = 1024 * 1024;
+        require(meshUploadAllowance({local, 6600*MiB, 6000*MiB})==0
+                && meshUploadAllowance({local, 5400*MiB, 6000*MiB})==0
+                && meshUploadAllowance({local, 5100*MiB, 6000*MiB})==300*MiB
+                && meshUploadAllowance({local, 800*MiB, 1024*MiB})==0,
+                "riserva VRAM e saturazione senza underflow");
+        for (const int count : {65536, 65537}) {
+            BodyDisplay indexed;
+            auto order=std::make_shared<DisplayIndices>(count, 3);
+            order->append(count-1);order->append(0);order->append(1);
+            QVector<QVector3D> vertices(count), normals(count, QVector3D(0,0,1));
+            vertices[count-1]={-1,-1,0};vertices[0]={1,-1,0};vertices[1]={0,1,0};
+            indexed.vertices=DisplayVectors(std::move(vertices),order);
+            indexed.normals=DisplayVectors(std::move(normals),order);
+            const auto view=GpuFaceView::from(indexed.vertices,indexed.normals);
+            require(view.indices && view.points==count && view.width==(count==65536?2:4)
+                    && view.corners==3 && view.positions[count-1]==indexed.vertices.first(),
+                    "canali compatti e ultimo indice a 16 e 32 bit");
+            auto detached=indexed.normals;
+            detached[0]=QVector3D(0,1,0);
+            require(!GpuFaceView::from(indexed.vertices,detached).indices,
+                    "normali separate richiedono il percorso diretto");
+            if (!gl) continue;
+            const QVector<QMatrix4x4> transforms{QMatrix4x4()};
+            cache.beginFrame();
+            cache.faces(indexed);
+            cache.instancedFaces(indexed,transforms);
+            for (const bool instance : {false,true}) {
+                context.functions()->glClearColor(0,0,0,1);
+                context.functions()->glClear(GL_COLOR_BUFFER_BIT);
+                const QVector4D color(1,0,0,1);
+                if(instance)cache.pickingInstancedFaces(indexed,transforms,color);
+                else cache.pickingFaces(indexed,color);
+                unsigned char pixel[4]{};
+                context.functions()->glReadPixels(32,32,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+                require(pixel[0]==255 && pixel[1]==0 && pixel[2]==0,"picking indicizzato in centro");
+            }
+            cache.endFrame();
+            require(cache.statistics().readyBufferBytes==count*2*sizeof(QVector3D)+3*view.width,
+                    "VBO e indici contati con la larghezza effettiva");
+        }
         cache.clear();
         if(gl)require(context.functions()->glGetError()==GL_NO_ERROR,"ciclo reale VBO/VAO senza errori GL");
         std::cout<<"PASS memoria cache, rilascio al frame e riuso"<<(gl?" con OpenGL":" senza GPU")<<"\n";

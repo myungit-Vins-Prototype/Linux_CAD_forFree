@@ -121,7 +121,7 @@ private:
 
 void refreshMemory(QLabel &label, const std::optional<ViewportMemory> &memory) {
     if (!memory) {
-        label.setText(QStringLiteral("Contatori di memoria disponibili dopo il primo frame bgfx/Metal o bgfx/Vulkan."));
+        label.setText(QStringLiteral("Contatori di memoria disponibili dopo il primo frame Metal, Vulkan o Direct3D 11."));
         return;
     }
     const auto format = [](std::uint64_t bytes) {
@@ -134,14 +134,19 @@ void refreshMemory(QLabel &label, const std::optional<ViewportMemory> &memory) {
              format(memory->blurBytes), format(memory->compositionBytes));
     if (memory->device) {
         const auto &device = *memory->device;
-        const bool vulkan = device.kind == GraphicsMemoryBudget::Kind::VulkanLocal;
+        using Kind = GraphicsMemoryBudget::Kind;
+        const bool metal = device.kind == Kind::MetalUnified || device.kind == Kind::MetalDedicated;
         auto name = QStringLiteral("Metal · memoria GPU");
-        if (vulkan) name = QStringLiteral("Vulkan · VRAM locale");
+        if (device.kind == Kind::D3D11Local) name = QStringLiteral("Direct3D 11 · memoria locale");
+        if (device.kind == Kind::D3D11Unified) name = QStringLiteral("Direct3D 11 · memoria unificata");
+        if (device.kind == Kind::VulkanLocal) name = QStringLiteral("Vulkan · VRAM locale");
         if (device.kind == GraphicsMemoryBudget::Kind::MetalUnified)
             name = QStringLiteral("Metal · memoria unificata");
         text += QStringLiteral("\n\n%1\n%2 in uso · %3 %4")
             .arg(name, format(device.usedBytes), format(device.budgetBytes),
-                 vulkan ? QStringLiteral("budget stimato") : QStringLiteral("limite consigliato"));
+                 metal ? QStringLiteral("limite consigliato") : QStringLiteral("budget stimato"));
+        if (device.availableSystemBytes)
+            text += QStringLiteral("\nRAM disponibile condivisa con la CPU %1").arg(format(device.availableSystemBytes));
     } else {
         text += QStringLiteral("\n\nDati di memoria del dispositivo non disponibili.");
     }

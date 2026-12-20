@@ -12,9 +12,11 @@ namespace ForgeCad {
 enum class CameraInput { None, Orbit, Zoom };
 
 struct GraphicsMemoryBudget {
-    enum class Kind { MetalUnified, MetalDedicated, VulkanLocal };
+    enum class Kind { MetalUnified, MetalDedicated, VulkanLocal, D3D11Local, D3D11Unified };
     Kind kind;
     std::uint64_t usedBytes, budgetBytes;
+    // Solo per memoria unificata. Zero se manca il campione della RAM.
+    std::uint64_t availableSystemBytes = 0;
 };
 
 struct ViewportMemory {

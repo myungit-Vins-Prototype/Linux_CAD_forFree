@@ -1,5 +1,6 @@
 #include "cad_render_metrics.h"
 #include "cad_display_cache.h"
+#include "cad_gpu_mesh.h"
 #include <QMatrix3x3>
 #include <QMatrix4x4>
 #include <QOpenGLContext>
@@ -28,7 +29,7 @@ DisplayCache::Statistics DisplayCache::statistics() const {
             result.sourceStorageBytes+=std::size_t(array.capacity())*sizeof(*array.constData());
     };
     const auto source=[&](auto &&visit,const BodyDisplay &display) -> void {
-        storage(display.vertices);storage(display.normals);storage(display.edges);
+        display.vertices.visitStorage(storage);display.normals.visitStorage(storage);storage(display.edges);
         for(const auto &edge:display.edges)storage(edge);
         storage(display.edgeIds);storage(display.faceIds);storage(display.triangleFaces);
         storage(display.faceLabelPoints);storage(display.constructionCurves);
@@ -40,7 +41,10 @@ DisplayCache::Statistics DisplayCache::statistics() const {
     for(const auto &entry:entries_) {
         source(source,entry->source);
         if(entry->ready) {
-            result.readyBufferBytes+=std::size_t(entry->source.vertices.size()+entry->source.normals.size())*sizeof(QVector3D);
+            const auto view = GpuFaceView::from(entry->source.vertices, entry->source.normals);
+            result.readyBufferBytes += entry->faceIndexType
+                ? 2 * view.points * sizeof(QVector3D) + view.indexBytes()
+                : std::size_t(entry->source.vertices.size()+entry->source.normals.size())*sizeof(QVector3D);
             result.readyBufferBytes+=std::size_t(entry->lineIndicesCount)*sizeof(GLuint);
             for(const auto &edge:entry->source.edges)if(edge.size()>=2)
                 result.readyBufferBytes+=std::size_t(edge.size())*sizeof(QVector3D);
@@ -51,7 +55,7 @@ DisplayCache::Statistics DisplayCache::statistics() const {
 
 void DisplayCache::clear() {
     if (auto *counts = RenderMeasurement::counters())
-        for (const auto &entry : entries_) if (entry->ready) counts->retiredBuffers += 4;
+        for (const auto &entry : entries_) if (entry->ready) counts->retiredBuffers += entry->faceIndexType ? 5 : 4;
     entries_.clear();
     faceShader_.reset();
     lineShader_.reset();
@@ -72,7 +76,7 @@ void DisplayCache::endFrame() {
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [this](const auto &entry) {
         const bool retired = entry->used != frame_;
         if (retired && entry->ready)
-            if (auto *counts = RenderMeasurement::counters()) counts->retiredBuffers += 4;
+            if (auto *counts = RenderMeasurement::counters()) counts->retiredBuffers += entry->faceIndexType ? 5 : 4;
         return retired;
     }), entries_.end());
 }
@@ -93,8 +97,8 @@ void DisplayCache::setClipPlane(const QVector4D &plane, bool enabled) {
 }
 DisplayCache::Entry &DisplayCache::get(const BodyDisplay &display) {
     for (const auto &entry : entries_)
-        if (entry->source.vertices.constData() == display.vertices.constData()
-            && entry->source.normals.constData() == display.normals.constData()
+        if (entry->source.vertices.storageKey() == display.vertices.storageKey()
+            && entry->source.normals.storageKey() == display.normals.storageKey()
             && entry->source.edges.constData() == display.edges.constData()) {
             if (auto *counts = RenderMeasurement::counters()) ++counts->meshHits;
             entry->used = frame_;
@@ -115,38 +119,43 @@ DisplayCache::Entry &DisplayCache::get(const BodyDisplay &display) {
         lineIndices.append(std::numeric_limits<GLuint>::max());
     }
     entry->lineIndicesCount = int(lineIndices.size());
-    const auto upload = [](QOpenGLBuffer &buffer, const QVector<QVector3D> &values) {
-        if (!buffer.create() || !buffer.bind()) return false;
+    const auto upload = [](QOpenGLBuffer &buffer, const void *data, quint64 bytes) {
+        if (bytes > std::numeric_limits<int>::max() || !buffer.create() || !buffer.bind()) return false;
         buffer.setUsagePattern(QOpenGLBuffer::StaticDraw);
-        const auto bytes = values.size() * sizeof(QVector3D);
-        buffer.allocate(values.constData(), int(bytes));
+        buffer.allocate(data, int(bytes));
+        const bool ok = buffer.size() == int(bytes);
+        buffer.release();
+        if (!ok) return false;
         if (auto *counts = RenderMeasurement::counters()) {
-            ++counts->vertexBuffers;
+            if (buffer.type() == QOpenGLBuffer::IndexBuffer) ++counts->indexBuffers;
+            else ++counts->vertexBuffers;
             counts->staticMeshBytes += bytes;
         }
-        buffer.release();
         return true;
     };
-    const auto uploadIndices = [](QOpenGLBuffer &buffer, const QVector<GLuint> &values) {
-        if (!buffer.create() || !buffer.bind()) return false;
-        buffer.setUsagePattern(QOpenGLBuffer::StaticDraw);
-        const auto bytes = values.size() * sizeof(GLuint);
-        buffer.allocate(values.constData(), int(bytes));
-        if (auto *counts = RenderMeasurement::counters()) {
-            ++counts->indexBuffers;
-            counts->staticMeshBytes += bytes;
-        }
-        buffer.release();
-        return true;
+    const auto uploadArray = [&](QOpenGLBuffer &buffer, const auto &array) {
+        return upload(buffer, array.constData(), array.size() * sizeof(*array.constData()));
     };
-    entry->ready = upload(entry->positions, display.vertices) && upload(entry->normals, display.normals)
-        && upload(entry->lines, lines) && uploadIndices(entry->lineIndices, lineIndices);
+    const auto view = GpuFaceView::from(display.vertices, display.normals);
+    if (view.indices) {
+        entry->faceIndexType = view.width == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+        const auto bytes = view.points * sizeof(QVector3D);
+        entry->ready = view.corners <= std::numeric_limits<GLsizei>::max()
+            && upload(entry->positions, view.positions, bytes)
+            && upload(entry->normals, view.normals, bytes)
+            && upload(entry->faceIndices, view.indices, view.indexBytes());
+    } else {
+        entry->ready = uploadArray(entry->positions, display.vertices.expanded())
+            && uploadArray(entry->normals, display.normals.expanded());
+    }
+    entry->ready = entry->ready && uploadArray(entry->lines, lines) && uploadArray(entry->lineIndices, lineIndices);
     if (entry->ready && ensureShaders()) {
         entry->faceArray.create();
         entry->lineArray.create();
         if (entry->faceArray.isCreated()) {
             QOpenGLVertexArrayObject::Binder array(&entry->faceArray);
             faceShader_->bind();
+            if (entry->faceIndexType) entry->ready = entry->faceIndices.bind();
             entry->positions.bind();
             faceShader_->enableAttributeArray(0);
             faceShader_->setAttributeBuffer(0, GL_FLOAT, 0, 3, sizeof(QVector3D));
@@ -349,7 +358,10 @@ void DisplayCache::faces(const BodyDisplay &display) {
     faceShader_->setUniformValue("useInstances", false);
     {
         QOpenGLVertexArrayObject::Binder array(&entry.faceArray);
-        QOpenGLContext::currentContext()->functions()->glDrawArrays(GL_TRIANGLES, 0, int(display.vertices.size()));
+        auto *functions = QOpenGLContext::currentContext()->functions();
+        if (entry.faceIndexType)
+            functions->glDrawElements(GL_TRIANGLES, int(display.vertices.size()), entry.faceIndexType, nullptr);
+        else functions->glDrawArrays(GL_TRIANGLES, 0, int(display.vertices.size()));
         if (auto *counts = RenderMeasurement::counters()) {
             ++counts->drawCalls;
             counts->submittedTriangles += std::uint64_t(display.vertices.size() / 3);
@@ -397,7 +409,9 @@ void DisplayCache::instancedFaces(const BodyDisplay &display, const QVector<QMat
     for (int first = 0; first < transforms.size(); first += 64) {
         const int count = qMin(64, transforms.size() - first);
         faceShader_->setUniformValueArray("instances", transforms.constData() + first, count);
-        functions->glDrawArraysInstanced(GL_TRIANGLES, 0, int(display.vertices.size()), count);
+        if (entry.faceIndexType)
+            functions->glDrawElementsInstanced(GL_TRIANGLES, int(display.vertices.size()), entry.faceIndexType, nullptr, count);
+        else functions->glDrawArraysInstanced(GL_TRIANGLES, 0, int(display.vertices.size()), count);
         if (auto *counts = RenderMeasurement::counters()) {
             ++counts->drawCalls;
             counts->submittedTriangles += std::uint64_t(display.vertices.size() / 3) * count;
@@ -457,7 +471,10 @@ void DisplayCache::pickingFaces(const BodyDisplay &display, const QVector4D &ide
     faceShader_->setUniformValue("useInstances", false);
     {
         QOpenGLVertexArrayObject::Binder array(&entry.faceArray);
-        QOpenGLContext::currentContext()->functions()->glDrawArrays(GL_TRIANGLES, 0, int(display.vertices.size()));
+        auto *functions = QOpenGLContext::currentContext()->functions();
+        if (entry.faceIndexType)
+            functions->glDrawElements(GL_TRIANGLES, int(display.vertices.size()), entry.faceIndexType, nullptr);
+        else functions->glDrawArrays(GL_TRIANGLES, 0, int(display.vertices.size()));
         if (auto *counts = RenderMeasurement::counters()) {
             ++counts->drawCalls;
         }
@@ -487,7 +504,9 @@ void DisplayCache::pickingInstancedFaces(const BodyDisplay &display, const QVect
     for (int first = 0; first < transforms.size(); first += 64) {
         const int count = qMin(64, transforms.size() - first);
         faceShader_->setUniformValueArray("instances", transforms.constData() + first, count);
-        functions->glDrawArraysInstanced(GL_TRIANGLES, 0, int(display.vertices.size()), count);
+        if (entry.faceIndexType)
+            functions->glDrawElementsInstanced(GL_TRIANGLES, int(display.vertices.size()), entry.faceIndexType, nullptr, count);
+        else functions->glDrawArraysInstanced(GL_TRIANGLES, 0, int(display.vertices.size()), count);
         if (auto *counts = RenderMeasurement::counters()) {
             ++counts->drawCalls;
         }

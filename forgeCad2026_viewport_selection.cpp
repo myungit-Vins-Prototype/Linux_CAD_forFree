@@ -1063,7 +1063,7 @@ bool CadViewport::meshRayHit(const BodyDisplay &display, const QVector3D &origin
     if (!rayMayReachDisplay(display, origin, d)) return false;
     bool found = false;
     float best = std::numeric_limits<float>::max();
-    const QVector<QVector3D> &v = display.vertices;
+    const auto &v = display.vertices;
     for (int k = 0; k + 2 < v.size(); k += 3) {
         // Moller-Trumbore, entrambe le facce del triangolo.
         const QVector3D e1 = v[k + 1] - v[k], e2 = v[k + 2] - v[k];
@@ -1109,7 +1109,7 @@ int CadViewport::gpuPickBody(const QPoint &position) const {
         // Come nella cache dei VBO, i vettori Qt condivisi identificano la
         // geometria immutabile. Le trasformazioni delle istanze sono invece
         // incluse per valore, anche se cambiano nello stesso vettore.
-        pickingKey = qHashMulti(pickingKey, index, quintptr(display.vertices.constData()), display.vertices.size(),
+        pickingKey = qHashMulti(pickingKey, index, quintptr(display.vertices.storageKey()), display.vertices.size(),
                                body.display.instanceTransforms.size());
         if (body.display.instancedBase)
             for (const auto &transform : body.display.instanceTransforms)
@@ -2221,7 +2221,7 @@ void CadViewport::setFeatureHighlights(const QVector<int> &features) {
                 // Mesh rifatta (cache senza triangleFaces): il corpo prende la stessa
                 // tassellazione dell'evidenziazione, cosi' le facce coincidono.
                 BodyDisplay &shown = extrusions_[target].display;
-                if (!fresh.vertices.isEmpty() && shown.vertices.constData() == previous.constData()
+                if (!fresh.vertices.isEmpty() && shown.vertices.storageKey() == previous.storageKey()
                     && fresh.vertices.size() > 0) {
                     fresh.rayIndex = shown.rayIndex ? shown.rayIndex : fresh.rayIndex;
                     shown = std::move(fresh);

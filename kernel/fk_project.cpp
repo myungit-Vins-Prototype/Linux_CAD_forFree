@@ -136,11 +136,17 @@ EdgeFoot nearestFaceEdge(const Body &body, FaceId face, const Vec3 &p) {
     return best;
 }
 
+// Il campionamento garantisce almeno 17 raggi per tratto. Per il
+// preventivo non contiamo continuazioni fallite e bisezioni facoltative.
+constexpr std::size_t minimumSamples = 128, anchorStride = 8;
+constexpr std::size_t minimumAnchors = minimumSamples / anchorStride + 1;
+
 class Projector {
 public:
-    Projector(const Body &body, const Curve<3> &curve, const Interval &range, const Vec3 &direction, const ProjectionOptions &options)
-        : body_(body), curve_(curve), range_(range), d_(normalized(direction)), originalDirection_(direction), options_(options), index_(body) {
-        scale_ = std::max(1.0, index_.bounds.diagonal());
+    Projector(const Body &body, const Curve<3> &curve, const Interval &range, const Vec3 &direction,
+              const ProjectionOptions &options, RayBatch &rays)
+        : body_(body), curve_(curve), range_(range), d_(normalized(direction)), originalDirection_(direction), options_(options), rays_(rays) {
+        scale_ = std::max(1.0, rays_.bounds().diagonal());
     }
 
     std::vector<ProjectedPiece> run();
@@ -159,7 +165,7 @@ private:
         const Vec3 o = curve_.point(t);
         double s = 0.0;
         FaceId f;
-        if (!firstRayHit(body_, o, d_, 1e-7, s, &f, &index_)) return h;
+        if (!rays_.firstHit(o, d_, 1e-7, s, &f)) return h;
         const Surface &surface = *body_.face(f).surface;
         const Vec3 p = o + s * d_;
         const SurfaceProjection projection = projectPoint(surface, p);
@@ -177,7 +183,7 @@ private:
         Hit h = from;
         const Vec3 o = curve_.point(t);
         if (!rayOnSurface(*body_.face(from.face).surface, o, d_, h.uv, h.s, scale_) || h.s < 0.0) return false;
-        if (classifyPointOnFace(body_, from.face, o + h.s * d_, 1e-7) == PointLocation::Outside) return false;
+        if (rays_.classify(from.face, o + h.s * d_, 1e-7) == PointLocation::Outside) return false;
         h.gap = -1.0;
         out = h;
         return true;
@@ -195,7 +201,7 @@ private:
         const Vec3 o = curve_.point(t);
         double s = 0.0;
         FaceId f;
-        if (!firstRayHit(body_, o, d_, 1e-7, s, &f, &index_)) return -1;
+        if (!rays_.firstHit(o, d_, 1e-7, s, &f)) return -1;
         return f.index;
     }
     // Punto proiettato sulla faccia, da un campione vicino.
@@ -232,7 +238,7 @@ private:
     Interval range_;
     Vec3 d_, originalDirection_;
     ProjectionOptions options_;
-    RayFaceIndex index_;
+    RayBatch &rays_;
     double scale_ = 1.0;
     std::vector<double> breaks_, samples_;
     std::vector<std::size_t> anchors_;
@@ -306,17 +312,16 @@ void Projector::prepare() {
     if (breaks_.size() < 2) breaks_ = {range_.lo, range_.hi};
     const std::vector<double> &breaks = breaks_;
     const std::size_t spans = breaks.size() - 1;
-    const int perSpan = int(std::max<std::size_t>(4, (128 + spans - 1) / spans));
+    const int perSpan = int(std::max<std::size_t>(4, (minimumSamples + spans - 1) / spans));
     for (std::size_t k = 0; k < spans; ++k)
         for (int j = 0; j < perSpan; ++j) samples_.push_back(breaks[k] + (breaks[k + 1] - breaks[k]) * j / perSpan);
     samples_.push_back(range_.hi);
     hits_.resize(samples_.size());
-    // Raggi esatti (firstRayHit) su un campione ogni kStride; in mezzo, se i
+    // Raggi esatti (firstRayHit) su un campione ogni anchorStride; in mezzo, se i
     // due estremi stanno sulla stessa faccia, Newton sulla faccia dal campione
     // precedente con il controllo che il punto vi resti dentro. Se il
     // controllo fallisce, raggi esatti su tutti i campioni dell'intervallo.
-    constexpr std::size_t kStride = 8;
-    for (std::size_t i = 0; i < samples_.size(); i += kStride) anchors_.push_back(i);
+    for (std::size_t i = 0; i < samples_.size(); i += anchorStride) anchors_.push_back(i);
     if (anchors_.back() != samples_.size() - 1) anchors_.push_back(samples_.size() - 1);
 }
 
@@ -597,16 +602,25 @@ std::vector<ProjectedPiece> projectCurve(const Body &body, const Curve<3> &curve
                                          const ProjectionOptions &options) {
     if (!(norm(direction) > 0.0)) throw std::invalid_argument("projectCurve: direzione nulla");
     if (!range.isFinite() || !(range.lo < range.hi)) throw std::invalid_argument("projectCurve: intervallo non valido");
-    return Projector(body, curve, range, direction, options).run();
+    const RayFaceIndex index(body);
+    RayBatch rays(body, index, minimumAnchors, options.rays);
+    return Projector(body, curve, range, direction, options, rays).run();
 }
 
-std::vector<std::vector<ProjectedPiece>> projectCurves(const Body &body, const std::vector<CurveSpan> &curves, const Vec3 &direction,
-                                                       const ProjectionOptions &options) {
-    if (!(norm(direction) > 0.0)) throw std::invalid_argument("projectCurve: direzione nulla");
+namespace {
+using ProjectionBatch = std::vector<std::vector<ProjectedPiece>>;
+
+void validateSpan(const CurveSpan &span) {
+    if (!span.curve || !span.range.isFinite() || !(span.range.lo < span.range.hi))
+        throw std::invalid_argument("projectCurve: intervallo non valido");
+}
+
+ProjectionBatch projectSpans(const Body &body, const std::vector<CurveSpan> &curves, const Vec3 &direction,
+                             const ProjectionOptions &options, RayBatch &rays) {
     std::vector<std::unique_ptr<Projector>> projectors;
     for (const CurveSpan &span : curves) {
-        if (!span.curve || !span.range.isFinite() || !(span.range.lo < span.range.hi)) throw std::invalid_argument("projectCurve: intervallo non valido");
-        projectors.push_back(std::make_unique<Projector>(body, *span.curve, span.range, direction, options));
+        validateSpan(span);
+        projectors.push_back(std::make_unique<Projector>(body, *span.curve, span.range, direction, options, rays));
         projectors.back()->prepare();
     }
     // Tutti i raggi di tutte le curve in un'unica coda, poi le continuazioni, poi i tratti.
@@ -633,6 +647,18 @@ std::vector<std::vector<ProjectedPiece>> projectCurves(const Body &body, const s
         result[index] = p.finish();
     });
     return result;
+}
+
+} // namespace
+
+std::vector<std::vector<ProjectedPiece>> projectCurves(const Body &body, const std::vector<CurveSpan> &curves, const Vec3 &direction,
+                                                       const ProjectionOptions &options) {
+    if (!(norm(direction) > 0.0)) throw std::invalid_argument("projectCurve: direzione nulla");
+    if (curves.empty()) return {};
+    validateSpan(curves.front());
+    const RayFaceIndex index(body);
+    RayBatch rays(body, index, minimumAnchors * curves.size(), options.rays);
+    return projectSpans(body, curves, direction, options, rays);
 }
 
 std::vector<ProjectedChain> joinProjectedPieces(const std::vector<ProjectedPiece> &pieces, double tolerance) {
@@ -708,7 +734,11 @@ Body projectedProfileCut(const Body &body, const Frame3 &frame, const std::vecto
             sources.push_back(segment.source);
         }
     }
-    const std::vector<std::vector<ProjectedPiece>> projected = projectCurves(body, spans, d, options);
+    if (spans.empty()) throw std::domain_error("la proiezione del profilo non incontra il corpo");
+    validateSpan(spans.front());
+    const RayFaceIndex index(body);
+    RayBatch rays(body, index, minimumAnchors * spans.size(), options.rays);
+    const auto projected = projectSpans(body, spans, d, options, rays);
     std::vector<ImprintCurve> curves;
     bool anyHit = false;
     for (std::size_t index = 0; index < projected.size(); ++index) {
@@ -740,7 +770,6 @@ Body projectedProfileCut(const Body &body, const Frame3 &frame, const std::vecto
 
     // Pezzi da togliere: dentro una regione (proiettati sul piano del profilo)
     // e sulla faccia colpita per prima dalla semiretta che parte dal piano.
-    RayFaceIndex index(body);
     const double scale = std::max(1.0, index.bounds.diagonal());
     const auto insideProfile = [&](FaceId face, const Vec3 &z) {
         const Vec3 local = frame.toLocal(z);
@@ -752,7 +781,7 @@ Body projectedProfileCut(const Body &body, const Frame3 &frame, const std::vecto
         // using the existing ray condition before classifying the profile.
         double s = 0.0;
         FaceId first;
-        if (!firstRayHit(body, origin, d, 1e-7, s, &first, &index)) return false;
+        if (!rays.firstHit(origin, d, 1e-7, s, &first)) return false;
         if (first != face || !(std::fabs(s - dot(z - origin, d)) <= 1e-6 * scale)) return false;
         bool inside = false;
         for (const ProfileRegion &region : regions) {

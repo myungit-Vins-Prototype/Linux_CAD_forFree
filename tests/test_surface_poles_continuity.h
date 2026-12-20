@@ -25,7 +25,9 @@ static void surfacePolesSphereContinuity(bool gl) {
         auto *g2=dialog->findChild<QCheckBox *>("surfacePolesKeepCurvature");require(g2&&!g2->isChecked(),"G2 opzionale inizialmente spenta");g2->setChecked(true);wait(200);
         require(dialog->findChild<QCheckBox *>("surfacePolesKeepTangent")->isChecked(),"G2 include G1");
         require(!m->automaticRows().isEmpty(),"G2 muove anche poli non selezionati");
-        auto *ok=dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+        auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+        require(buttons && buttons->button(QDialogButtonBox::Ok), "conferma del pannello poli disponibile");
+        auto *ok = buttons->button(QDialogButtonBox::Ok);
         QElapsedTimer ready;ready.start();while((view->previewPending()||!ok->isEnabled())&&ready.elapsed()<8000)QApplication::processEvents();
         require(ok->isEnabled()&&view->previewError().isEmpty(),"anteprima sfera G2 riuscita");
         if(gl){window.grab().save("/tmp/forgecad-sphere/panel-g2.png");view->grabFramebuffer().save("/tmp/forgecad-sphere/sphere-g2.png");}
@@ -165,7 +167,9 @@ static void surfacePolesContinuity(bool gl = false) {
             }
             model->dataChanged(model->index(driver, 0), model->index(other, model->columnCount() - 1));
             wait(120);
-            auto *ok = dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+            auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+            require(buttons && buttons->button(QDialogButtonBox::Ok), "conferma del pannello poli disponibile");
+            auto *ok = buttons->button(QDialogButtonBox::Ok);
             require(!ok->isEnabled(), "comandi incompatibili sui bordi impediscono conferma");
             model->restore(state);
             wait(150);

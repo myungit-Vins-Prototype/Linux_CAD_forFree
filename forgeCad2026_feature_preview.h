@@ -25,6 +25,8 @@ public:
         QVector<int> nextBodies;
         QVector<TopologyReferenceResolution> referenceResolutions;
     };
+    static qsizetype previewDisplayCost(const BodyDisplay &display);
+    static void trimPreparedPreviews();
     static QString previewKey(const ExtrusionObject &d, int index);
     static bool localMergePreview(const ExtrusionObject &body);
     struct PreparedDisplay {

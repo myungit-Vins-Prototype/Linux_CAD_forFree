@@ -1,4 +1,5 @@
 #include "cad_kernel.h"
+#include "cad_memory.h"
 #include "cad_performance_benchmark.h"
 #include "cad_performance_inspector.h"
 #include "cad_assembly_workspace.h"
@@ -19,12 +20,10 @@
 
 namespace ForgeCad {
 namespace {
-qint64 processKiB(const QByteArray &field) {
-    QFile status("/proc/self/status");
-    if (status.open(QIODevice::ReadOnly))
-        for (const auto &line:status.readAll().split('\n'))
-            if (line.startsWith(field)) return line.simplified().split(' ').value(1).toLongLong();
-    return -1;
+qint64 processKiB(bool peak = false) {
+    const auto sample = processMemory();
+    const auto bytes = peak ? sample.peakBytes : sample.residentBytes;
+    return bytes ? qint64(bytes / 1024) : -1;
 }
 
 void pump(int ms) {
@@ -317,7 +316,7 @@ int runGizmoBenchmark(const QStringList &args) {
     view.setWindowTitle("ForgeCAD · Prova GPU assiemi");
     view.resize(1280,800);
     view.setRendererCallback([&](const QString &name){renderer=name; resourceError|=name.startsWith("bgfx:");});
-    const auto before=processKiB("VmRSS:");
+    const auto before=processKiB();
     AssemblyGizmoBenchmark rig;
     if (real && qEnvironmentVariableIntValue("FORGECAD_GIZMO_FINE")==1) view.setTessellationQuality(2);
     QElapsedTimer load;
@@ -346,7 +345,7 @@ int runGizmoBenchmark(const QStringList &args) {
     }
     pump(300);
     const auto start=pick+QPoint(79,0);
-    const auto loaded=processKiB("VmRSS:");
+    const auto loaded=processKiB();
     const auto initialMemory=view.renderMemory();
     QElapsedTimer arm;
     arm.start();
@@ -385,7 +384,7 @@ int runGizmoBenchmark(const QStringList &args) {
     metrics.pause();
     const auto samples=metrics.snapshot();
     const auto memory=view.renderMemory();
-    const auto dragging=processKiB("VmRSS:");
+    const auto dragging=processKiB();
     const auto context=performanceContext(view,renderer,real ? QStringLiteral("Coassiale Z x%1").arg(side) : QStringLiteral("Gizmo %1x%1").arg(side));
     QElapsedTimer confirmation;
     confirmation.start();
@@ -438,8 +437,8 @@ int runGizmoBenchmark(const QStringList &args) {
        <<" release_ms="<<releaseMs<<" inputs="<<inputs<<" frames="<<samples.size()<<" fps="<<samples.size()/measuredSeconds
        <<" p50_ms="<<intervals.at(intervals.size()/2)/1000.<<" p95_ms="<<intervals.at(intervals.size()*95/100)/1000.
        <<" max_ms="<<intervals.last()/1000.<<" draws="<<draws/samples.size()<<Qt::endl;
-    log<<"rss_KiB before="<<before<<" ready="<<loaded<<" drag="<<dragging<<" after="<<processKiB("VmRSS:")
-       <<" peak="<<processKiB("VmHWM:")<<Qt::endl;
+    log<<"rss_KiB before="<<before<<" ready="<<loaded<<" drag="<<dragging<<" after="<<processKiB()
+       <<" peak="<<processKiB(true)<<Qt::endl;
     if (memory) {
         log<<"gpu_bytes mesh_ready="<<(initialMemory ? initialMemory->meshBytes : 0)
            <<" mesh_drag="<<memory->meshBytes<<" scene="<<memory->sceneBytes<<" composition="<<memory->compositionBytes;

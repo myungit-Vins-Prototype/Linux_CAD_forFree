@@ -52,7 +52,7 @@ void addFaces(ViewportFrame &frame, const BodyDisplay &display, Pass pass, const
     const auto &ids = display.triangleFaces;
     if (display.vertices.isEmpty() || (face >= 0 && ids.isEmpty())) return;
     const GeometryKey key{GeometryKey::Source::Faces,
-        {display.vertices.constData(), display.normals.constData(), face >= 0 ? ids.constData() : nullptr},
+        {display.vertices.storageKey(), display.normals.storageKey(), face >= 0 ? ids.constData() : nullptr},
         color, clip, material, face};
     frame.geometry[size_t(pass)].append({key, [positions = display.vertices, normals = display.normals,
                                                ids = face >= 0 ? ids : QVector<int>(), color, clip, material, face] {
@@ -71,7 +71,9 @@ void addFaces(ViewportFrame &frame, const BodyDisplay &display, Pass pass, const
         }
         return vertices;
     }, display.vertices.size() / 3});
-    frame.geometry[size_t(pass)].last().model=model;
+    auto &mesh = frame.geometry[size_t(pass)].last();
+    mesh.model = model;
+    if (face < 0) mesh.indexed = ForgeCad::GpuFaceView::from(display.vertices, display.normals);
 }
 
 void addEdges(ViewportFrame &frame, const QVector<QVector3D> &edge, Pass pass, const QVector4D &color, bool clip) {

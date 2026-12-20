@@ -27,6 +27,7 @@ public:
         RenderTexture texture{};
         float ior = 1.5f;
         QVector4D textureRect{};
+        bgfx::IndexBufferHandle indices = BGFX_INVALID_HANDLE;
     };
     bool draw(const QSize &pixels, const MaterialPreviewOptions &options);
     bool drawPreviewImage(QSize pixels, bgfx::TextureHandle image);

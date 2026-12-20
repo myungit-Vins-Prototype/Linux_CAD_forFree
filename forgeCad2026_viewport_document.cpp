@@ -1,4 +1,5 @@
 #include "cad_assembly_instance.h"
+#include "cad_memory.h"
 #include "cad_assembly_workspace.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_geometry_refs.h"
@@ -330,6 +331,12 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
     const std::size_t wave=replacesDisplay ? std::size_t(cores)*4 : pending.size();
     DeferredWork work(self,QStringLiteral("Preparazione di %1 mesh...").arg(pending.size()));
     QElapsedTimer timer;timer.start();
+    // La crescita dei canali misura il lavoro appena concluso. Anche se
+    // i dati finali hanno pagine dedicate, il raffinamento usa l'heap dei
+    // worker. Restituire solo pagine già libere, dopo il join del lotto.
+    constexpr quint64 largeBatch = 256ull * 1024 * 1024;
+    constexpr quint64 largeChange = 64ull * 1024 * 1024;
+    quint64 newBytes = 0;
     for (std::size_t offset=0;offset<pending.size();offset+=wave) {
         const auto count=std::min(wave,pending.size()-offset);
         // Nello stesso lotto, una copia FBR4 con il medesimo payload Qt e
@@ -393,10 +400,16 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
                 }
                 ForgeCad::tessellateGeometry(item.source,quality,item.display);
             }
+            if (current.display.quality >= 0 && current.display.quality < quality)
+                newBytes += quint64(item.display.vertexStorageBytes());
             self->extrusions_[item.index].display=std::move(item.display);
             ForgeCad::configurePatternInstances(self->extrusions_[item.index],item.index,self->sketches_,self->extrusions_);
         }
         if (currentPreviewBodies) self->previewCacheBodies_ = self->extrusions_;
+        if (newBytes >= largeBatch || (offset + count == pending.size() && newBytes >= largeChange)) {
+            ForgeCad::releaseUnusedHeapMemory();
+            newBytes = 0;
+        }
     }
     if (qEnvironmentVariableIsSet("FORGECAD_PROFILE"))
         std::fprintf(stderr,"PROFILO mesh richieste: %zu corpi, %u worker, %lld ms\n",pending.size(),cores,static_cast<long long>(timer.elapsed()));

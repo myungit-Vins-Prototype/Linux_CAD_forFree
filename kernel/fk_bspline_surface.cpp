@@ -151,7 +151,12 @@ void BSplineSurface::evaluate(double u, double v, int order, Vec3 *out) const {
     // Coordinate locali del blocco attivo: le somme delle derivate della
     // base sono nulle, ma sommarle sulle coordinate mondo amplifica la
     // cancellazione ai nodi stretti e nei gradi elevati.
-    const Vec3 origin = pole(su-pu,sv-pv);
+    // Le superfici con basis_ sono gia' state gestite all'ingresso.
+    // Sul blocco locale accediamo direttamente a poli e pesi, mantenendo
+    // le stesse origini di centratura e lo stesso ordine delle somme.
+    const int first = (su - pu) * vPoleCount_ + (sv - pv);
+    const Vec3 origin = poles_[first];
+    const bool rational = !weights_.empty();
     // Il solo punto usa gli stessi termini e lo stesso ordine di somma,
     // senza preparare i buffer e la ricorrenza delle derivate A4.4.
     if (order == 0) {
@@ -161,13 +166,13 @@ void BSplineSurface::evaluate(double u, double v, int order, Vec3 *out) const {
             const double bu = nu[i];
             if (bu == 0.0) continue;
             for (int j = 0; j <= pv; ++j) {
-                const int row = su - pu + i, column = sv - pv + j;
-                const double b = bu * nv[j] * weight(row, column);
-                sum += b * (pole(row,column)-origin);
+                const int pos = first + i * vPoleCount_ + j;
+                const double b = bu * nv[j] * (rational ? weights_[pos] : 1.0);
+                sum += b * (poles_[pos]-origin);
                 weightSum += b;
             }
         }
-        out[0] = origin + (isRational() ? sum / weightSum : sum);
+        out[0] = origin + (rational ? sum / weightSum : sum);
         return;
     }
 
@@ -179,22 +184,22 @@ void BSplineSurface::evaluate(double u, double v, int order, Vec3 *out) const {
         for (int l = 0; l <= dv && k + l <= order; ++l) {
             Vec3 sum;
             double weightSum = 0.0;
-            const bool centerInU = !isRational() && k > 0;
-            const bool centerInV = !isRational() && k == 0 && l > 0;
+            const bool centerInU = !rational && k > 0;
+            const bool centerInV = !rational && k == 0 && l > 0;
             for (int i = 0; i <= pu; ++i) {
                 const double bu = nu[k * (pu + 1) + i];
                 if (bu == 0.0) continue;
                 for (int j = 0; j <= pv; ++j) {
-                    const int row = su - pu + i, column = sv - pv + j;
-                    const double b = bu * nv[l * (pv + 1) + j] * weight(row, column);
+                    const int pos = first + i * vPoleCount_ + j;
+                    const double b = bu * nv[l * (pv + 1) + j] * (rational ? weights_[pos] : 1.0);
                     // For polynomial derivatives the basis sums to zero along
                     // the differentiated direction. Subtract the origin of that
                     // row or column before multiplying by the large derivatives
                     // on a short span. Variation in the other direction then
                     // cannot leak into this derivative through roundoff.
-                    const Vec3 localOrigin = centerInU ? pole(su - pu, column) :
-                                             centerInV ? pole(row, sv - pv) : origin;
-                    sum += b * (pole(row, column) - localOrigin);
+                    const Vec3 localOrigin = centerInU ? poles_[first + j] :
+                                             centerInV ? poles_[first + i * vPoleCount_] : origin;
+                    sum += b * (poles_[pos] - localOrigin);
                     weightSum += b;
                 }
             }
@@ -204,7 +209,7 @@ void BSplineSurface::evaluate(double u, double v, int order, Vec3 *out) const {
     }
 
     for (int i = 0; i < size * size; ++i) out[i] = Vec3();
-    if (!isRational()) {
+    if (!rational) {
         for (int k = 0; k <= order; ++k)
             for (int l = 0; k + l <= order; ++l) out[derivativeIndex(k, l, order)] = a[k * size + l];
         out[0] += origin;
@@ -360,6 +365,12 @@ std::shared_ptr<const BSplineSurface::SharpKnotLines> BSplineSurface::cachedShar
     const std::vector<double> us = uBreakpoints(uDomain()), vs = vBreakpoints(vDomain());
     const std::size_t nu = us.size() - 1, nv = vs.size() - 1;
     auto result = std::make_shared<SharpKnotLines>();
+    // Nodi finiti e ordinati, verificati da validateKnotVector.
+    // La ricerca mantiene distinti anche i nodi a un solo ULP di distanza.
+    const auto multiplicity = [](const std::vector<double> &knots, double value) {
+        const auto range = std::equal_range(knots.begin(), knots.end(), value);
+        return range.second - range.first;
+    };
     // Derivata prima omogenea (w P, w) lungo u o v sul lato di una pezza di Bezier.
     struct Homogeneous {
         Vec3 p;
@@ -375,7 +386,7 @@ std::shared_ptr<const BSplineSurface::SharpKnotLines> BSplineSurface::cachedShar
             // La molteplicita' certifica C1 o migliore: il confronto di jet
             // Bezier su campate a pochi ULP amplifica l'arrotondamento e
             // non puo' trasformare un nodo liscio in una piega reale.
-            if (std::count(uKnots().begin(),uKnots().end(),us[i+1]) < uDegree()) continue;
+            if (multiplicity(uKnots(), us[i+1]) < uDegree()) continue;
             bool sharp = false;
             for (std::size_t j = 0; j < nv && !sharp; ++j) {
                 const BSplineSurface &left = (*patches)[i * nv + j], &right = (*patches)[(i + 1) * nv + j];
@@ -390,7 +401,7 @@ std::shared_ptr<const BSplineSurface::SharpKnotLines> BSplineSurface::cachedShar
             if (sharp) result->u.push_back(us[i + 1]);
         }
         for (std::size_t j = 0; j + 1 < nv; ++j) {
-            if (std::count(vKnots().begin(),vKnots().end(),vs[j+1]) < vDegree()) continue;
+            if (multiplicity(vKnots(), vs[j+1]) < vDegree()) continue;
             bool sharp = false;
             for (std::size_t i = 0; i < nu && !sharp; ++i) {
                 const BSplineSurface &low = (*patches)[i * nv + j], &high = (*patches)[i * nv + j + 1];
@@ -407,9 +418,9 @@ std::shared_ptr<const BSplineSurface::SharpKnotLines> BSplineSurface::cachedShar
     } else {
         // Disposizione inattesa: solo le linee che possono essere C0.
         for (auto it = us.begin()+1; it != us.end()-1; ++it)
-            if (std::count(uKnots().begin(),uKnots().end(),*it) >= uDegree()) result->u.push_back(*it);
+            if (multiplicity(uKnots(), *it) >= uDegree()) result->u.push_back(*it);
         for (auto it = vs.begin()+1; it != vs.end()-1; ++it)
-            if (std::count(vKnots().begin(),vKnots().end(),*it) >= vDegree()) result->v.push_back(*it);
+            if (multiplicity(vKnots(), *it) >= vDegree()) result->v.push_back(*it);
     }
     lines = result;
     std::shared_ptr<const SharpKnotLines> expected;

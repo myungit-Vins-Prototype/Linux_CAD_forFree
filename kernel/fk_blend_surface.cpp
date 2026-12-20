@@ -1,4 +1,5 @@
 #include "fk_blend_surface.h"
+#include "fk_vertex_edges.h"
 
 #include <algorithm>
 #include <array>
@@ -29,6 +30,7 @@
 #include "fk_offset.h"
 #include "fk_parallel.h"
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
 #include "fk_precision.h"
 #include "fk_sheet.h"
 #include "fk_surface_algo.h"
@@ -996,13 +998,6 @@ private:
     std::map<double, Section> cache_, leftCache_;
 };
 
-std::vector<EdgeId> edgesAtVertex(const Body &body, VertexId v) {
-    std::vector<EdgeId> result;
-    for (EdgeId e : body.edges())
-        if (body.edgeStart(e) == v || body.edgeEnd(e) == v) result.push_back(e);
-    return result;
-}
-
 // Tangente della fin (nel suo verso) all'inizio o alla fine.
 Vec3 finTangent(const Body &body, FinId f, bool atEnd) {
     const Fin &fin = body.fin(f);
@@ -1026,7 +1021,8 @@ Vec3 faceNormal(const Body &body, FaceId f, const Vec3 &p) {
 // Lo spigolo c tra due facce B e i suoi prolungamenti tangenti tra le stesse
 // due facce attraverso vertici con due soli spigoli: una cucitura divisa da
 // un'estensione (fk_sheet) e' un solo bordo per il contatto che la attraversa.
-std::vector<EdgeId> seamChain(const Body &body, EdgeId c) {
+std::vector<EdgeId> seamChain(detail::VertexEdges &adjacency, EdgeId c) {
+    const Body &body = adjacency.body();
     std::vector<EdgeId> chain{c};
     const Edge &first = body.edge(c);
     if (!first.forward.valid() || !first.backward.valid()) return chain;
@@ -1044,8 +1040,9 @@ std::vector<EdgeId> seamChain(const Body &body, EdgeId c) {
     for (bool atEnd : {true, false}) {
         EdgeId current = c;
         VertexId v = atEnd ? body.edgeEnd(c) : body.edgeStart(c);
-        for (std::size_t guard = 0; guard < body.edges().size(); ++guard) {
-            const std::vector<EdgeId> at = edgesAtVertex(body, v);
+        // Ogni passo aggiunge uno spigolo nuovo. La prima ripetizione chiude la visita.
+        for (;;) {
+            const auto at = adjacency.at(v);
             if (at.size() != 2) break;
             const EdgeId next = at[0] == current ? at[1] : at[0];
             if (next == current || std::find(chain.begin(), chain.end(), next) != chain.end()) break;
@@ -1107,10 +1104,11 @@ ChainFin chainFin(const Body &body, FinId f) {
 }
 
 // Il giunto nel vertice tra la fin `in` e la fin `out` di A (eccezione se non gestito).
-Joint classifyJoint(const Body &body, FinId in, FinId out, EdgeId &third, bool allowConcave = false) {
+Joint classifyJoint(detail::VertexEdges &adjacency, FinId in, FinId out, EdgeId &third, bool allowConcave = false) {
+    const Body &body = adjacency.body();
     third = EdgeId();
     const VertexId v = body.finEnd(in);
-    const std::vector<EdgeId> at = edgesAtVertex(body, v);
+    const auto at = adjacency.at(v);
     const FaceId bIn = body.finFace(body.otherFin(in)), bOut = body.finFace(body.otherFin(out));
     const Vec3 tIn = finTangent(body, in, true), tOut = finTangent(body, out, false);
     const bool tangent = dot(tIn, tOut) >= 1.0 - kSmooth;
@@ -1144,9 +1142,10 @@ Joint classifyJoint(const Body &body, FinId in, FinId out, EdgeId &third, bool a
 // Continuazione tangente su un'altra coppia di facce nel vertice con quattro
 // spigoli alla fine (forward) o all'inizio della fin f: la fin di A' che
 // continua f e gli spigoli tra A e A' e tra B e B' (tangenti). Non valida se non c'e'.
-FinId crossContinuation(const Body &body, FinId f, bool forward, EdgeId &jA, EdgeId &jB, const std::set<int> &selected) {
+FinId crossContinuation(detail::VertexEdges &adjacency, FinId f, bool forward, EdgeId &jA, EdgeId &jB, const std::set<int> &selected) {
+    const Body &body = adjacency.body();
     const VertexId v = forward ? body.finEnd(f) : body.finStart(f);
-    const std::vector<EdgeId> at = edgesAtVertex(body, v);
+    const auto at = adjacency.at(v);
     if (at.size() != 4) return FinId();
     const FinId junction = forward ? body.fin(f).next : body.fin(f).previous;
     const FinId twin = body.otherFin(junction);
@@ -1185,11 +1184,12 @@ std::map<int, BlendRunout> splitBlendRunouts(Body &body, std::vector<EdgeId> &ed
     for (EdgeId e : edges) selected.insert(e.index);
     for (EdgeId e : edges) {
         const Edge &edge = body.edge(e);
+        detail::VertexEdges adjacency(body);
         for (bool forward : {false, true}) {
             cancellationPoint();
             EdgeId firstSeam, secondSeam;
             FinId source = edge.forward;
-            FinId next = crossContinuation(body, source, forward, firstSeam, secondSeam, selected);
+            FinId next = crossContinuation(adjacency, source, forward, firstSeam, secondSeam, selected);
             // Un supporto comune puo' continuare, mentre il fianco cambia.
             if (!next.valid()) for (FinId fin : {edge.forward, edge.backward}) {
                 const bool along = fin == edge.forward ? forward : !forward;
@@ -1315,9 +1315,10 @@ std::map<int, BlendRunout> splitBlendRunouts(Body &body, std::vector<EdgeId> &ed
 
 // Passaggio tangente con B comune e A divisa: percorri il loop opposto
 // al contrario, mantenendo A a sinistra e B a destra della catena.
-FinId splitAContinuation(const Body &body, FinId f, bool forward, EdgeId &third, const std::set<int> &selected, Joint &kind) {
+FinId splitAContinuation(detail::VertexEdges &adjacency, FinId f, bool forward, EdgeId &third, const std::set<int> &selected, Joint &kind) {
+    const Body &body = adjacency.body();
     const VertexId v = forward ? body.finEnd(f) : body.finStart(f);
-    if (edgesAtVertex(body, v).size() != 3) return FinId();
+    if (adjacency.at(v).size() != 3) return FinId();
     const FinId twin = body.otherFin(f);
     if (!twin.valid()) return FinId();
     const FinId alongB = forward ? body.fin(twin).previous : body.fin(twin).next;
@@ -1328,8 +1329,8 @@ FinId splitAContinuation(const Body &body, FinId f, bool forward, EdgeId &third,
         return FinId();
     // I giunti vivi sul supporto opposto richiedono la selezione esplicita.
     try {
-        const Joint j = forward ? classifyJoint(body, alongB, twin, third, selected.count(body.fin(g).edge.index))
-                                : classifyJoint(body, twin, alongB, third, selected.count(body.fin(g).edge.index));
+        const Joint j = forward ? classifyJoint(adjacency, alongB, twin, third, selected.count(body.fin(g).edge.index))
+                                : classifyJoint(adjacency, twin, alongB, third, selected.count(body.fin(g).edge.index));
         if (j == Joint::Split)
             return g;
         if (j == Joint::Mitre && selected.count(body.fin(g).edge.index)) {
@@ -1341,7 +1342,8 @@ FinId splitAContinuation(const Body &body, FinId f, bool forward, EdgeId &third,
 }
 
 // La catena lungo il loop della faccia della fin `seed` (A), con le fin i cui edge sono scelti.
-LoopChain chainAlong(const Body &body, FinId seed, const std::set<int> &selected, bool propagate, const std::set<int> *zeroEnds = nullptr) {
+LoopChain chainAlong(detail::VertexEdges &adjacency, FinId seed, const std::set<int> &selected, bool propagate, const std::set<int> *zeroEnds = nullptr) {
+    const Body &body = adjacency.body();
     LoopChain chain;
     chain.a = body.finFace(seed);
     if (body.finFace(body.otherFin(seed)) == chain.a) throw std::domain_error("blendEdges: spigolo interno a una faccia");
@@ -1366,12 +1368,12 @@ LoopChain chainAlong(const Body &body, FinId seed, const std::set<int> &selected
         Joint j = Joint::Smooth;
         if (continues(f, next, true)) {
             g = next;
-            j = classifyJoint(body, f, next, third, selected.count(body.fin(next).edge.index));
+            j = classifyJoint(adjacency, f, next, third, selected.count(body.fin(next).edge.index));
         } else {
             j = Joint::SplitA;
-            g = splitAContinuation(body, f, true, third, selected, j);
+            g = splitAContinuation(adjacency, f, true, third, selected, j);
             if (!g.valid()) {
-                g = crossContinuation(body, f, true, third, fourth, selected);
+                g = crossContinuation(adjacency, f, true, third, fourth, selected);
                 if (!g.valid()) break;
                 j = Joint::Cross;
             }
@@ -1398,12 +1400,12 @@ LoopChain chainAlong(const Body &body, FinId seed, const std::set<int> &selected
             Joint j = Joint::Smooth;
             if (previous != fins.back() && continues(f, previous, false)) {
                 g = previous;
-                j = classifyJoint(body, previous, f, third, selected.count(body.fin(previous).edge.index));
+                j = classifyJoint(adjacency, previous, f, third, selected.count(body.fin(previous).edge.index));
             } else {
                 j = Joint::SplitA;
-                g = splitAContinuation(body, f, false, third, selected, j);
+                g = splitAContinuation(adjacency, f, false, third, selected, j);
                 if (!g.valid()) {
-                    g = crossContinuation(body, f, false, third, fourth, selected);
+                    g = crossContinuation(adjacency, f, false, third, fourth, selected);
                     j = Joint::Cross;
                 }
                 if (!g.valid() || g == fins.back()) break;
@@ -1425,7 +1427,8 @@ LoopChain chainAlong(const Body &body, FinId seed, const std::set<int> &selected
 }
 
 // Catena dello spigolo `seed`: dalla parte di una delle sue facce (la piu' lunga; a parita' la faccia piana).
-LoopChain chainOf(const Body &body, EdgeId seed, const std::set<int> &selected, bool propagate = true, const std::set<int> *zeroEnds = nullptr) {
+LoopChain chainOf(detail::VertexEdges &adjacency, EdgeId seed, const std::set<int> &selected, bool propagate = true, const std::set<int> *zeroEnds = nullptr) {
+    const Body &body = adjacency.body();
     const Edge &edge = body.edge(seed);
     if (!edge.curve || body.isLaminar(seed)) throw std::domain_error("blendEdges: spigolo non valido");
     std::string failure;
@@ -1434,7 +1437,7 @@ LoopChain chainOf(const Body &body, EdgeId seed, const std::set<int> &selected, 
     int bestSelected = -1;
     for (FinId f : {edge.forward, edge.backward}) {
         try {
-            LoopChain chain = chainAlong(body, f, selected, propagate, zeroEnds);
+            LoopChain chain = chainAlong(adjacency, f, selected, propagate, zeroEnds);
             int selectedCount = 0;
             for (const ChainFin &fin : chain.fins)
                 if (selected.count(fin.edge.index)) ++selectedCount;
@@ -1495,10 +1498,11 @@ struct Junction {
 }  // namespace
 
 std::vector<EdgeId> surfaceChainRuns(const Body &body, const std::vector<EdgeId> &selected, const std::vector<EdgeId> &seeds) {
+    detail::VertexEdges adjacency(body);
     std::set<int> chosen, result;
     for (EdgeId e : selected) chosen.insert(e.index);
     for (EdgeId seed : seeds) {
-        const LoopChain chain = chainOf(body, seed, chosen);
+        const LoopChain chain = chainOf(adjacency, seed, chosen);
         for (const ChainFin &f : chain.fins) result.insert(f.edge.index);
     }
     std::vector<EdgeId> edges;
@@ -1507,12 +1511,13 @@ std::vector<EdgeId> surfaceChainRuns(const Body &body, const std::vector<EdgeId>
 }
 
 std::vector<std::vector<EdgeId>> surfaceChainGroups(const Body &body, const std::vector<EdgeId> &selected, bool &touching) {
+    detail::VertexEdges adjacency(body);
     std::set<int> chosen, pending, usedVertices;
     for (EdgeId e : selected) chosen.insert(e.index), pending.insert(e.index);
     std::vector<std::vector<EdgeId>> groups;
     touching = false;
     while (!pending.empty()) {
-        const LoopChain chain = chainOf(body, EdgeId(*pending.begin()), chosen);
+        const LoopChain chain = chainOf(adjacency, EdgeId(*pending.begin()), chosen);
         std::set<int> run;
         for (const ChainFin &fin : chain.fins) run.insert(fin.edge.index);
         std::vector<EdgeId> group;
@@ -2015,7 +2020,7 @@ void checkGuidedCap(const Body &body, FaceId cap, double scale) {
             BSplineCurve<2> curve(piece.degree(), piece.knots(), poles, piece.weights());
             spans.push_back({std::move(curve), box, spans.size()});
         };
-        for (FinId fin : body.loopFins(loop)) {
+        for (FinId fin : body.finCycle(loop)) {
             const Edge &edge = body.edge(body.fin(fin).edge);
             auto pieces = rationalBezierPieces(*edge.curve, edge.range);
             if (!body.fin(fin).sense) std::reverse(pieces.begin(), pieces.end());
@@ -2175,7 +2180,7 @@ std::map<int, JunctionFan> junctionFans(const Body &body, const std::set<int> &s
         incident[body.edgeStart(e).index].push_back(e);
         incident[body.edgeEnd(e).index].push_back(e);
     }
-    for (auto e : body.edges()) if (!selected.count(e.index)) {
+    for (auto e : body.edgeIds()) if (!selected.count(e.index)) {
         incident.erase(body.edgeStart(e).index);
         incident.erase(body.edgeEnd(e).index);
     }
@@ -2701,7 +2706,7 @@ bool interiorContact(const Body &body, FaceId a, FaceId b, const Box &bounds, do
 // distante. I box scartano solo coppie disgiunte. Il test geometrico
 // richiede un contatto sul dominio rifilato, non sul supporto esteso.
 void checkJunctionObstacles(const Body &body, const Body &source) {
-    const auto inherited = source.faces().size();
+    const auto inherited = source.faceIds().size();
     const auto faces = body.faces();
     const double tol = linearResolution();
     std::vector<Box> boxes;
@@ -2714,7 +2719,7 @@ void checkJunctionObstacles(const Body &body, const Body &source) {
         std::set<int> adjacent;
         std::vector<EdgeId> boundary;
         for (auto loop : patch.loops)
-            for (auto fin : body.loopFins(loop)) {
+            for (auto fin : body.finCycle(loop)) {
                 if (const auto mate = body.otherFin(fin); mate.valid()) adjacent.insert(body.finFace(mate).index);
                 boundary.push_back(body.fin(fin).edge);
             }
@@ -2763,7 +2768,7 @@ void checkJunctionObstacles(const Body &body, const Body &source) {
             if (j < inherited)
                 for (auto loop : face.loops) {
                     if (body.loop(loop).isolatedVertex.valid()) continue;
-                    for (auto fin : body.loopFins(loop)) checkEdge(body.fin(fin).edge, i);
+                    for (auto fin : body.finCycle(loop)) checkEdge(body.fin(fin).edge, i);
                 }
         }
     }
@@ -2941,9 +2946,10 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         if (sides) sideOf[half.index] = sideOf.at(e.index);
     }
     if (edges.size() != selected.size()) computePCurves(body);
+    detail::VertexEdges adjacency(body);
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
-    for (FaceId f : body.faces()) box.add(faceBox(body, f));
+    for (FaceId f : body.faceIds()) box.add(faceBox(body, f));
     const double scale = std::max(box.diagonal(), 1.0);
 
     std::set<int> pending;
@@ -2976,7 +2982,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         corners = ballCorners(body, model, pending, edgeLaws, size, stops);
     std::vector<LoopChain> chains;
     while (!pending.empty()) {
-        LoopChain chain = chainOf(body, EdgeId(*pending.begin()), pending, propagate, &stops);
+        LoopChain chain = chainOf(adjacency, EdgeId(*pending.begin()), pending, propagate, &stops);
         if (!chain.closed) for (bool start : {true, false}) {
             ChainFin &cf = start ? chain.fins.front() : chain.fins.back();
             const int vertex = (start ? body.finStart(cf.fin) : body.finEnd(cf.fin)).index;
@@ -3188,7 +3194,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             const bool gSense = body.fin(gFin).sense;
             const Edge &edge = body.edge(chain.fins[std::size_t(piece.chainFin)].edge);
             // Senza finestre speciali il bordo e' la cucitura intera (seamChain).
-            const std::vector<EdgeId> seam = extendBoundary ? std::vector<EdgeId>{boundary} : seamChain(body, boundary);
+            const std::vector<EdgeId> seam = extendBoundary ? std::vector<EdgeId>{boundary} : seamChain(adjacency, boundary);
             const auto sideOf = [&](const Vec3 &p) {
                 if (stop) return dot(stop->frame().zDir(), p - stop->frame().origin());
                 Interval window = g.range;
@@ -3255,7 +3261,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             // per tutte quale semipiano e' l'interno.
             const double insideSign = initialSide > 0.0 ? 1.0 : -1.0;
             const auto side = [&](double t) { return insideSign * rawSide(t); };
-            double g0 = side(t0);
+            double g0 = insideSign * initialSide;
             const double speed = norm(edge.curve->derivative(inside));
             // Passi al piu' di mezza misura (oltre il vertice le superfici si prolungano: non troppo lontano).
             const double largest = 0.5 * size / speed;
@@ -3435,7 +3441,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             const FaceId support = onA ? fi.a : fi.b;
             EdgeId nearestC = c;
             CurveProjection onC = projectPoint(*body.edge(c).curve, q, body.edge(c).range);
-            for (EdgeId other : seamChain(body, c)) {
+            for (EdgeId other : seamChain(adjacency, c)) {
+                if (other == c) continue;  // gia' proiettato sullo stesso intervallo
                 const CurveProjection candidate = projectPoint(*body.edge(other).curve, q, body.edge(other).range);
                 if (candidate.distance < onC.distance) onC = candidate, nearestC = other;
             }
@@ -3634,7 +3641,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             const FinId boundaryFin = (atStart == onA) ? body.fin(fin).previous : body.fin(fin).next;
             const EdgeId boundary = body.fin(boundaryFin).edge;
             const Edge &edge = body.edge(boundary);
-            if (!edge.curve || body.isLaminar(boundary) || edgesAtVertex(body, vertex).size() != 3) continue;
+            if (!edge.curve || body.isLaminar(boundary) || adjacency.at(vertex).size() != 3) continue;
             const double endpoint = atStart ? cf.start : cf.end;
             const int row = onA ? 0 : 2;
             const FaceId support = onA ? piece.a : piece.b, other = onA ? piece.b : piece.a;
@@ -3655,7 +3662,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             if (distance(closest.point, farPoint) > 1e-7*scale || dot(contact-farPoint, beyond) <= 1e-8*scale) continue;
             const VertexId far = boundaryStart ? body.edgeEnd(boundary) : body.edgeStart(boundary);
             const FaceId cap = body.finFace(body.otherFin(boundaryFin));
-            const auto at = edgesAtVertex(body, far);
+            const auto at = adjacency.at(far);
             if (at.size() != 3) continue;
             EdgeId seam, nextBoundary;
             FaceId nextSupport;
@@ -3839,7 +3846,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 end.piece = atStart ? 0 : pieceCount - 1;
                 const ChainFin &cf = chain.fins[std::size_t(atStart ? 0 : n - 1)];
                 end.vertex = atStart ? body.finStart(cf.fin) : body.finEnd(cf.fin);
-                const std::vector<EdgeId> at = edgesAtVertex(body, end.vertex);
+                const auto at = adjacency.at(end.vertex);
                 Piece &terminal = pieces[std::size_t(end.piece)];
                 const double endParameter = atStart ? cf.start : cf.end;
                 if (corners.count(end.vertex.index) || caps.count(end.vertex.index)) {
@@ -4020,7 +4027,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                         const VertexId vertex = onA ? end.vertexA : end.vertexB;
                         if (vertex != end.vertex) return; // non sovrapporre due tipi di avanzamento
                         const VertexId next = body.edgeStart(boundary) == vertex ? body.edgeEnd(boundary) : body.edgeStart(boundary);
-                        const auto incident = edgesAtVertex(body, next);
+                        const auto incident = adjacency.at(next);
                         if (incident.size() != 3) return;
                         for (const LoopChain &other : chains) for (const ChainFin &fin : other.fins)
                             if (std::find(incident.begin(), incident.end(), fin.edge) != incident.end()) return;
@@ -4195,7 +4202,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 // Il contatto puo' consumare uno o piu' tratti di un bordo
                 // liscio. La cucitura topologica resta la sorgente del cammino:
                 // non si cercano bordi vicini estranei alle due facce.
-                for (EdgeId candidate : end.stopPlane ? std::vector<EdgeId>{boundary} : seamChain(body, boundary)) {
+                for (EdgeId candidate : end.stopPlane ? std::vector<EdgeId>{boundary} : seamChain(adjacency, boundary)) {
                     const Edge &edge = body.edge(candidate);
                     const Interval localWindow = candidate == boundary ? window : edge.range;
                     const VertexId vertex = boundary == end.onB ? end.vertexB : end.vertexA;
@@ -5165,9 +5172,10 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                     if (link.relation == HistoryRelation::Generated) origins.push_back(link);
             if (!origins.empty()) declared.declareOrigins(EntityKind::Edge, e.index, std::move(origins));
         }
+        detail::VertexEdges resultAdjacency(result);
         for (VertexId v : result.vertices()) if (!declared.isDeclared(EntityKind::Vertex, v.index)) {
             std::vector<HistoryLink> origins;
-            for (EdgeId e : edgesAtVertex(result, v))
+            for (EdgeId e : resultAdjacency.at(v))
                 for (auto link : declared.origins(EntityKind::Edge, e.index)) {
                     link.relation = HistoryRelation::Generated;
                     origins.push_back(link);
@@ -5175,7 +5183,8 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             if (!origins.empty()) declared.declareOrigins(EntityKind::Vertex, v.index, std::move(origins));
         }
     }
-    computePCurves(result);
+    detail::PCurveChecks fitted;
+    int missing = detail::PCurveChecks::compute(result, pCurveTolerance(), &fitted);
     // Le curve di mitra tra due raccordi su pezze B-spline quasi singolari
     // sono approssimate. Registra sul B-rep lo scarto effettivo, come edge
     // tollerante, invece di scartare un raccordo topologicamente valido. Un
@@ -5219,7 +5228,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     // prima di conoscere lo scarto misurato. Completa quelle mancanti con la
     // tolleranza dell'edge: senza di loro il solido passa checkBody ma alcune
     // facce non sono triangolabili nell'anteprima e nel risultato finale.
-    int missing = computePCurves(result);
+    if (missing != 0) missing = computePCurves(result);
     if (missing != 0) {
         // Consider only the two new side boundaries created by the
         // triangular corner construction.
@@ -5267,7 +5276,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         checkJunctionObstacles(result, body);
     CheckOptions checks;
     checks.loopCrossings = true;  // un raccordo che invade un altro contorno della faccia
-    const std::vector<CheckIssue> issues = checkBody(result, checks);
+    const std::vector<CheckIssue> issues = fitted.check(result, checks);
     if (!issues.empty()) throw std::domain_error("blendEdges: raccordo non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     // computePCurves and all later checks must preserve actual controls,
     // parameter, UV maps and fixed budgets. This path performs no unify.

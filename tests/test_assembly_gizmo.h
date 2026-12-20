@@ -146,7 +146,7 @@ static void assemblyGizmoTests() {
         const auto sharedMesh=[&](const auto &features) {
             const auto &mesh=features.at(3).display;
             return mesh.instancedBase && mesh.instanceTransforms.size()==1 &&
-                   mesh.instancedBase->vertices.constData()==features.at(0).display.vertices.constData() &&
+                   mesh.instancedBase->vertices.storageKey()==features.at(0).display.vertices.storageKey() &&
                    mesh.instancedBase->edges.constData()==features.at(0).display.edges.constData() &&
                    (mesh.instanceTransforms.first().map(features.at(0).display.vertices.first())-
                     mesh.vertices.first()).length()<1.e-5;
@@ -410,8 +410,8 @@ static void assemblyGizmoTests() {
         preview.additionalDisplays.append(assemblyDisplay(base,pose.inverted(),&preview.assemblyModels));
         const auto &model=preview.assemblyModels.first();
         require(!base.vertices.isEmpty() && !base.normals.isEmpty() && !base.edges.isEmpty() &&
-                preview.display.vertices.constData()==base.vertices.constData() &&
-                preview.display.normals.constData()==base.normals.constData() &&
+                preview.display.vertices.storageKey()==base.vertices.storageKey() &&
+                preview.display.normals.storageKey()==base.normals.storageKey() &&
                 preview.display.edges.constData()==base.edges.constData(),"mesh e bordi residenti");
         for (int i=0;i<base.vertices.size();++i)
             require((model.map(base.vertices[i])-cpu.vertices[i]).length()<1.e-5f &&

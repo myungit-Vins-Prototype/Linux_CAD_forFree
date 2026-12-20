@@ -28,27 +28,42 @@ void CadViewport::refreshPreviewDragSource() {
     } else previewDragSource_.reset();
 }
 
+void CadViewport::trimPreviewCache() {
+    // Solo copie LRU. La preview visibile e il contesto di invalidazione
+    // restano validi anche se si deve svuotare del tutto lo storico locale.
+    while (!previewCache_.empty() && ForgeCad::Kernel::cacheUsage().trimPreviews())
+        previewCache_.erase(previewCache_.begin());
+}
+
 void CadViewport::rememberPreview() {
+    using ForgeCad::Gui::FeaturePreviewBuilder;
+    using ForgeCad::Kernel::CacheKind;
     if (!preview_.valid || !preview_.geometry) return;
-    const auto bytes=[](const BodyDisplay &display) {
-        std::size_t points=std::size_t(display.vertices.size()+display.normals.size());
-        for (const auto &line:display.edges) points+=std::size_t(line.size());
-        for (const auto &line:display.constructionCurves) points+=std::size_t(line.size());
-        return points*sizeof(QVector3D);
-    };
-    const auto size=[&](const Preview &preview) {
-        std::size_t total = bytes(preview.display)+bytes(preview.retainedDisplay)+bytes(preview.resultDisplay);
-        for (const auto &display : preview.additionalDisplays) total += bytes(display);
-        return total;
-    };
-    constexpr std::size_t budget=64*1024*1024;
-    if (size(preview_)>budget) return;
-    previewCache_.erase(std::remove_if(previewCache_.begin(),previewCache_.end(),
-        [&](const Preview &entry){return entry.key==preview_.key;}),previewCache_.end());
-    previewCache_.push_back(preview_);
-    std::size_t total=0;for(const auto &entry:previewCache_)total+=size(entry);
-    while(previewCache_.size()>4 || total>budget) {
-        total-=size(previewCache_.front());previewCache_.erase(previewCache_.begin());
+    const auto bytes = &FeaturePreviewBuilder::previewDisplayCost;
+    std::size_t cost = sizeof(CachedPreview) + bytes(preview_.display)
+        + bytes(preview_.retainedDisplay) + bytes(preview_.resultDisplay);
+    for (const auto &display : preview_.additionalDisplays) cost += bytes(display);
+    constexpr std::size_t budget = 64u * 1024 * 1024;
+    trimPreviewCache();
+    if (cost > budget || cost > ForgeCad::Kernel::cacheUsage().previewLimit()) return;
+    previewCache_.erase(std::remove_if(previewCache_.begin(), previewCache_.end(),
+        [&](const auto &entry) { return entry->value.key == preview_.key; }), previewCache_.end());
+    std::size_t total = 0;
+    for (const auto &entry : previewCache_) total += entry->lease.size();
+    ForgeCad::Kernel::detail::CacheLease lease;
+    while (previewCache_.size() >= 4 || total > budget - cost ||
+           !lease.acquire(CacheKind::ViewPreview, cost)) {
+        if (previewCache_.empty()) return;
+        total -= previewCache_.front()->lease.size();
+        previewCache_.erase(previewCache_.begin());
+    }
+    try {
+        auto entry = std::make_unique<CachedPreview>();
+        entry->lease = std::move(lease);
+        entry->value = preview_;
+        previewCache_.push_back(std::move(entry));
+    } catch (const std::bad_alloc &) {
+        // La preview attiva e' gia' completa.
     }
 }
 
@@ -300,11 +315,11 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         return;
     }
     const auto cached=std::find_if(previewCache_.begin(),previewCache_.end(),
-        [&](const Preview &entry){return entry.key==key;});
+        [&](const auto &entry){return entry->value.key==key;});
     if(cached!=previewCache_.end()) {
         const quint64 generation=preview_.generation;
-        Preview result=*cached;
-        previewCache_.erase(cached);previewCache_.push_back(result);
+        Preview result=(*cached)->value;
+        std::rotate(cached, std::next(cached), previewCache_.end());
         preview_=std::move(result);preview_.generation=generation;
         previewDragVisible_=false;refreshPreviewDragSource();
         if(previewTimer_)previewTimer_->stop();

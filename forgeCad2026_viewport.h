@@ -2,6 +2,7 @@
 #define FORGECAD2026_VIEWPORT_H
 
 #include "cad_render_metrics.h"
+#include "fk_cache_budget.h"
 #include "cad_scene_lighting.h"
 
 #include "forgeCad2026_gui_common.h"
@@ -537,6 +538,7 @@ public:
     bool preparePreviewCacheContext();
     void refreshPreviewDragSource();
     void rememberPreview();
+    void trimPreviewCache();
     // Durante il movimento una semplice estrusione varia solo lungo la normale.
     // Aggiorna la mesh grafica subito, senza promuoverla a geometria confermabile.
     void updateDragPreview(const ExtrusionObject &definition, int index);
@@ -2010,7 +2012,11 @@ private:
         quint64 generation = 0;
     };
     Preview preview_;
-    std::vector<Preview> previewCache_;
+    struct CachedPreview {
+        ForgeCad::Kernel::detail::CacheLease lease;
+        Preview value;
+    };
+    std::vector<std::unique_ptr<CachedPreview>> previewCache_;
     QVector<SketchObject> previewCacheSketches_;
     QVector<ExtrusionObject> previewCacheBodies_;
     int previewCacheQuality_=-1;

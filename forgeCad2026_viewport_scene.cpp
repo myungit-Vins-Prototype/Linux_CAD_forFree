@@ -246,7 +246,8 @@ QVector<QVector3D> CadViewport::sceneGeometryPoints(bool planesIfEmpty , bool da
     QVector<QVector3D> points;
     const auto addDisplay = [&](const BodyDisplay &display, bool includeFaces = false) {
         for (const auto &edge : display.edges) points += edge;
-        if (includeFaces || display.edges.isEmpty()) points += display.vertices;
+        if (includeFaces || display.edges.isEmpty())
+            for (const auto &point : display.vertices) points.append(point);
     };
     const bool choosingParts = !trimPartPickDisplays_.isEmpty();
     for (int index = 0; index < extrusions_.size(); ++index) {

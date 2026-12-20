@@ -53,6 +53,7 @@
 #include "fk_fill.h"
 #include "fk_curve_ops.h"
 #include "fk_project.h"
+#include "cad_memory.h"
 #include "fk_parallel.h"
 #include "fk_thicken.h"
 #include "fk_shell.h"
@@ -83,8 +84,7 @@ void reportCurvature(BuildDiagnostic *diagnostic, const OffsetCurvatureError &fa
 
 // Verifica le coordinate effettivamente inviate al renderer. Il B-rep e la
 // triangolazione double restano invariati; nessuna soglia elimina facce sottili.
-bool appendDisplayTriangle(BodyDisplay &display, int face, const std::array<QVector3D, 3> &points,
-                           const std::array<QVector3D, 3> &normals) {
+bool validDisplayTriangle(const std::array<QVector3D, 3> &points) {
     for (const QVector3D &point : points)
         if (!std::isfinite(point.x()) || !std::isfinite(point.y()) || !std::isfinite(point.z())) return false;
     // Distinzione esplicita anche su ARM con FMA, dove cross(v,v) puo'
@@ -95,6 +95,12 @@ bool appendDisplayTriangle(BodyDisplay &display, int face, const std::array<QVec
     const Vec3 v(double(c.x())-a.x(), double(c.y())-a.y(), double(c.z())-a.z());
     const Vec3 area=cross(u,v);
     if (area.x()==0.0 && area.y()==0.0 && area.z()==0.0) return false;
+    return true;
+}
+
+bool appendDisplayTriangle(BodyDisplay &display, int face, const std::array<QVector3D, 3> &points,
+                           const std::array<QVector3D, 3> &normals) {
+    if (!validDisplayTriangle(points)) return false;
     display.triangleFaces.append(face);
     for (int corner=0; corner<3; ++corner) {
         display.vertices.append(points[corner]);
@@ -189,14 +195,14 @@ static ForgeBody declaredRoot(Body body, FaceAliases labels) {
     }
     for(EdgeId e:body.edges())history.declareOrigins(EntityKind::Edge,e.index,{});
     for(VertexId v:body.vertices())history.declareOrigins(EntityKind::Vertex,v.index,{});
-    const auto result=std::make_shared<const Body>(std::move(body));
+    const auto result=Kernel::publishBody(std::move(body));
     registerDeclaredHistory(result,{},std::move(history),std::move(labels));return result;
 }
 template<class Build> static ForgeBody declaredConstruction(Build build) {
     FaceAliases labels;Body body=build(labels);return declaredRoot(std::move(body),std::move(labels));
 }
 template<class Build> static ForgeBody declaredModification(const std::vector<ForgeBody> &operands,Build build) {
-    BodyHistory history;Body body=build(history);const auto result=std::make_shared<const Body>(std::move(body));
+    BodyHistory history;Body body=build(history);const auto result=Kernel::publishBody(std::move(body));
     registerDeclaredHistory(result,operands,std::move(history));return result;
 }
 static ForgeBody declaredSheet(const ForgeBody &body) {
@@ -243,7 +249,7 @@ static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &pro
             labels.vertices.at(std::size_t(last.index)).push_back(level + ".last");
         }
     }
-    const ForgeBody result = std::make_shared<const Body>(std::move(body));
+    const ForgeBody result = Kernel::publishBody(std::move(body));
     registerDeclaredHistory(result, {}, std::move(history), std::move(labels));
     return result;
 }
@@ -292,7 +298,7 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
                 if (!sides.empty()) {
                     BodyHistory history;
                     Body body = facesAsSheet(*source, sides, &history);
-                    ForgeBody sheet = std::make_shared<const Body>(std::move(body));
+                    ForgeBody sheet = Kernel::publishBody(std::move(body));
                     registerDeclaredHistory(sheet, {source}, std::move(history));
                     sheets.push_back(std::move(sheet));
                 }
@@ -304,7 +310,7 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
             for (const auto &sheet : sheets) pointers.push_back(sheet.get());
             BodyHistory history;
             Body body = sewSheets(pointers, sketchConnectionTolerance(), false, &history).body;
-            const ForgeBody result = std::make_shared<const Body>(std::move(body));
+            const ForgeBody result = Kernel::publishBody(std::move(body));
             registerDeclaredHistory(result, sheets, std::move(history));
             return result;
         }
@@ -344,7 +350,7 @@ static ForgeBody declaredRevolutionRoot(Body body, const RevolutionProvenance &p
     }
     for (EdgeId e : body.edges()) history.declareOrigins(EntityKind::Edge, e.index, {});
     for (VertexId v : body.vertices()) history.declareOrigins(EntityKind::Vertex, v.index, {});
-    const ForgeBody result = std::make_shared<const Body>(std::move(body));
+    const ForgeBody result = Kernel::publishBody(std::move(body));
     registerDeclaredHistory(result, {}, std::move(history), std::move(labels));
     return result;
 }
@@ -573,7 +579,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
             if (edges.empty() && base->isSheet()) {
                 const auto pick = [](const EdgePoint &p) { return Vec3{p.x, p.y, p.z}; };
                 BodyHistory declared;
-                auto built = std::make_shared<const Body>(blendCrossingSheets(*base, a, pick(points[0]), b, pick(points[1]), size, &declared));
+                auto built = Kernel::publishBody(blendCrossingSheets(*base, a, pick(points[0]), b, pick(points[1]), size, &declared));
                 registerDeclaredHistory(built, {base}, std::move(declared));
                 return built;
             }
@@ -648,7 +654,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
             }
             result = chamferEdges(*base, edges, sides, &declared, spec.fillet.propagate, spec.tangentRunout);
         }
-        ForgeBody built = std::make_shared<const Body>(std::move(result));
+        ForgeBody built = Kernel::publishBody(std::move(result));
         if (!forgeBlendHasEffect(base, built)) {
             setError(error, QStringLiteral("%1 non riuscito: il calcolo non modifica il corpo; lo spigolo termina contro facce incompatibili.")
                                 .arg(chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo")));
@@ -712,7 +718,7 @@ ForgeBody forgeDivideSheet(const ForgeBody &sheet, const ForgeBody &tool, int pl
         BooleanOptions options;
         options.tolerance = scaledAccuracy(1e-6);
         BodyHistory history;
-        auto geometry = std::make_shared<const Body>(partitionSheet(*sheet, *cutter, options, &history));
+        auto geometry = Kernel::publishBody(partitionSheet(*sheet, *cutter, options, &history));
         const auto cutterAliases = constructionFaceAliases(cutter);
         const auto targetNames = cutterAliases.empty() ? nullptr : elementNamesOf(*sheet);
         std::map<std::string, int> faceNameCounts;
@@ -867,8 +873,10 @@ ForgeBody forgeProjectedCut(const ForgeBody &target, const SketchObject &sketch,
         ProjectedCutReport report;
         const ProjectedCutMode cutMode = mode == 1 ? ProjectedCutMode::KeepInside : (mode == 2 ? ProjectedCutMode::SplitOnly : ProjectedCutMode::RemoveInside);
         BodyHistory declared;
+        ProjectionOptions options;
+        options.rays.availableMemory = &availableMemoryBytes;
         Body result = projectedProfileCut(*target, axes, profile.regions, profile.chains, forgeProjectionDirection(*target, sketch, reverse),
-                                          cutMode,&report,{},&declared);
+                                          cutMode, &report, options, &declared);
         if (summary) {
             *summary = QStringLiteral("%1 tratti impressi, %2 su bordi esistenti (entro %5 mm), %3 pezzi di faccia tolti; scarto massimo %4 mm.")
                            .arg(report.cuts)
@@ -919,7 +927,7 @@ ForgeBody forgeProjectedCut(const ForgeBody &target, const SketchObject &sketch,
                 if (!names.empty()) declared.declareOrigins(EntityKind::Edge, edge.index, {});
             }
         }
-        auto geometry = std::make_shared<const Body>(std::move(result));
+        auto geometry = Kernel::publishBody(std::move(result));
         registerDeclaredHistory(geometry, {target}, std::move(declared), std::move(aliases));
         return geometry;
     } catch (const std::exception &failure) {
@@ -952,7 +960,9 @@ QVector<ForgeCurve> forgeProjectedCurves(const ForgeBody &target, const SketchOb
             for (const ProfileSegment &segment : loop->segments) spans.push_back({embedCurve(segment.curve, axes), segment.range});
             loopEnd.push_back(spans.size());
         }
-        const std::vector<std::vector<ProjectedPiece>> projected = projectCurves(*target, spans, direction);
+        ProjectionOptions options;
+        options.rays.availableMemory = &availableMemoryBytes;
+        const auto projected = projectCurves(*target, spans, direction, options);
         double deviation = 0.0;
         std::size_t next = 0;
         for (std::size_t end : loopEnd) {
@@ -981,8 +991,8 @@ SheetPiece describeSheetPiece(const ForgeBody &geometry) {
     double largest = -1.;
     for (int k = 0; k + 2 < info.display.vertices.size(); k += 3) {
         const auto toPoint = [](const QVector3D &p) { return Vec3(p.x(), p.y(), p.z()); };
-        const auto a = toPoint(info.display.vertices[k]), b = toPoint(info.display.vertices[k + 1]),
-                   c = toPoint(info.display.vertices[k + 2]);
+        const auto a = toPoint(info.display.vertices.at(k)), b = toPoint(info.display.vertices.at(k + 1)),
+                   c = toPoint(info.display.vertices.at(k + 2));
         const double twiceArea = norm(cross(b - a, c - a));
         info.area += .5 * twiceArea;
         if (twiceArea > largest) {
@@ -1001,7 +1011,7 @@ QVector<ForgeBody> splitTrimSurface(const ForgeBody &target, const ForgeBody &cu
     QVector<ForgeBody> result;
     result.reserve(qsizetype(split.size()));
     for (std::size_t i = 0; i < split.size(); ++i) {
-        auto piece = std::make_shared<const Body>(std::move(split[i]));
+        auto piece = Kernel::publishBody(std::move(split[i]));
         registerDeclaredHistory(piece, {target, cutter}, std::move(histories[i]));
         result.append(std::move(piece));
     }
@@ -1361,7 +1371,7 @@ ForgeBody forgeOffsetFaces(const ForgeBody &base, const QVector<EdgePoint> &poin
         if (distance == 0.0) {
             Body copy = facesAsSheet(*base, faces);
             if (summary) *summary = QStringLiteral("%1 facce copiate").arg(faces.size());
-            const ForgeBody result = std::make_shared<const Body>(std::move(copy));
+            const ForgeBody result = Kernel::publishBody(std::move(copy));
             BodyHistory declared = makeHistory({base.get()}, *result);
             const auto built = result->faces();
             std::size_t next = 0;
@@ -1381,7 +1391,7 @@ ForgeBody forgeOffsetFaces(const ForgeBody &base, const QVector<EdgePoint> &poin
             if (result.sharpEdges > 0)
                 *summary += QStringLiteral(" (%1 spigoli vivi tra le facce: li' le superfici a distanza si staccano)").arg(result.sharpEdges);
         }
-        const ForgeBody geometry = std::make_shared<const Body>(std::move(result.body));
+        const ForgeBody geometry = Kernel::publishBody(std::move(result.body));
         registerDeclaredHistory(geometry, {base}, std::move(result.history));
         return geometry;
     } catch (const OffsetCurvatureError &failure) {
@@ -1430,7 +1440,7 @@ ForgeBody forgeSew(const QVector<ForgeBody> &sheets, double tolerance, bool soli
                                                     : QStringLiteral("superficie con %1 bordi liberi").arg(result.freeEdges);
             if (result.shells > 1) *summary += QStringLiteral(", %1 parti non collegate").arg(result.shells);
         }
-        const auto geometry=std::make_shared<const Body>(result.body);
+        const auto geometry=Kernel::publishBody(result.body);
         registerDeclaredHistory(geometry,std::vector<ForgeBody>(sheets.begin(),sheets.end()),std::move(declared));return geometry;
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("Cucitura non riuscita: %1").arg(QString::fromUtf8(failure.what())));
@@ -1441,7 +1451,7 @@ ForgeBody forgeSew(const QVector<ForgeBody> &sheets, double tolerance, bool soli
 ForgeBody forgeBooleanWithHistory(const ForgeBody &first, const ForgeBody &second, Kernel::BooleanOperation operation) {
     Kernel::BodyHistory history;
     auto body = Kernel::booleanOperation(*first, *second, operation, {}, &history);
-    const auto result = std::make_shared<const Kernel::Body>(std::move(body));
+    const auto result = Kernel::publishBody(std::move(body));
     registerDeclaredHistory(result, {first, second}, std::move(history));
     return result;
 }
@@ -1483,7 +1493,7 @@ ForgeBody forgeImported(const QByteArray &data, QString *error) {
     try {
         if (data.startsWith("FBR1") || LinkedPart::linked(data)) {
             const auto start = LinkedPart::geometryOffset(data);
-            auto result = std::make_shared<const Kernel::Body>(Kernel::readBodyBinary(data.mid(start).toStdString()));
+            auto result = Kernel::publishBody(Kernel::readBodyBinary(data.mid(start).toStdString()));
             registerImportedHistory(result);
             return result;
         }
@@ -1492,7 +1502,7 @@ ForgeBody forgeImported(const QByteArray &data, QString *error) {
             setError(error, QStringLiteral("Il corpo importato non contiene geometria."));
             return nullptr;
         }
-        const auto body=std::make_shared<const Body>(std::move(read.bodies.front().body));
+        const auto body=Kernel::publishBody(std::move(read.bodies.front().body));
         registerImportedHistory(body);return body;
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("Il corpo importato non si legge (%1).").arg(QString::fromUtf8(failure.what())));
@@ -1749,7 +1759,7 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
         }
         (void)profileFrame;
         const Body cutter = sweptHelicalTool(helix, polygon, profileFrame);
-        const auto tool=std::make_shared<const Body>(cutter);
+        const auto tool=Kernel::publishBody(cutter);
         registerDeclaredHistory(tool,{baseBody},Kernel::detail::generatedFaces(*baseBody,*tool,{{0,EntityKind::Face,info.face,HistoryRelation::Generated}}));
         const auto result=forgeBooleanWithHistory(baseBody,tool,info.internal?Kernel::BooleanOperation::Subtract:Kernel::BooleanOperation::Unite);
         if (result->faces().empty()) throw std::domain_error("il filetto non interseca il corpo");
@@ -2331,7 +2341,7 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
     display.quality = quality;
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
-    for (EdgeId e : body.edges()) {
+    for (EdgeId e : body.edgeIds()) {
         const Edge &edge = body.edge(e);
         if (edge.curve) box.add(curveBox(*edge.curve, edge.range));
     }
@@ -2345,12 +2355,45 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
     options.faces = faces;
     const std::unique_ptr<SurfaceBatchEvaluator> accelerator = makeTessellationAccelerator();
     options.accelerator = accelerator.get();
-    const Tessellation mesh = tessellate(body, options);
-    for (const FaceMesh &face : mesh.faces) {
+    Tessellation mesh = tessellate(body, options);
+    qsizetype points = 0, corners = 0;
+    for (const auto &face : mesh.faces) {
+        points += qsizetype(face.points.size());
+        corners += 3 * qsizetype(face.triangles.size());
+    }
+
+    // Confronto sui conteggi reali. Nessuna saldatura geometrica fra facce.
+    MeshBuffer<QVector3D> positions, normals;
+    std::optional<DisplayIndices> indices;
+    if (DisplayIndices::worthwhile(points, corners)) {
+        const bool pages = DisplayIndices::usePages(quality, points, corners);
+        positions.prepare(points, pages);
+        normals.prepare(points, pages);
+        indices.emplace(points, corners, pages);
+    } else {
+        display.vertices.reserve(corners);
+        display.normals.reserve(corners);
+    }
+    display.triangleFaces.reserve(corners / 3);
+    display.faceIds.reserve(mesh.faces.size());
+    display.faceLabelPoints.reserve(mesh.faces.size());
+    for (FaceMesh &face : mesh.faces) {
+        const qsizetype base = positions.size();
+        if (indices) {
+            for (std::size_t k = 0; k < face.points.size(); ++k) {
+                positions.append(toDisplay(face.points[k]));
+                normals.append(toDisplay(face.normals[k]));
+            }
+        }
         Vec3 labelPoint;
         double largest = -1.0;
         for (const std::array<int, 3> &triangle : face.triangles) {
-            if (!appendDisplayTriangle(display, face, triangle)) continue;
+            if (indices) {
+                if (!validDisplayTriangle({positions.at(base + triangle[0]), positions.at(base + triangle[1]),
+                                           positions.at(base + triangle[2])})) continue;
+                for (int i : triangle) indices->append(base + i);
+                display.triangleFaces.append(face.face.index);
+            } else if (!appendDisplayTriangle(display, face, triangle)) continue;
             const Vec3 &a = face.points[std::size_t(triangle[0])];
             const Vec3 &b = face.points[std::size_t(triangle[1])];
             const Vec3 &c = face.points[std::size_t(triangle[2])];
@@ -2364,7 +2407,25 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
             display.faceIds.append(face.face.index);
             display.faceLabelPoints.append(toDisplay(labelPoint));
         }
+        face = {}; // libera subito punti double, UV e triangoli già convertiti
     }
+    const qsizetype accepted = 3 * display.triangleFaces.size();
+    if (indices) {
+        if (accepted < corners) indices->squeeze();
+        auto order = std::make_shared<const DisplayIndices>(std::move(*indices));
+        display.vertices = DisplayVectors(std::move(positions), order);
+        display.normals = DisplayVectors(std::move(normals), order);
+        if (!DisplayIndices::worthwhile(points, accepted)) {
+            display.vertices.writable();
+            display.normals.writable();
+        }
+    } else if (accepted < corners) {
+        display.vertices.writable().squeeze();
+        display.normals.writable().squeeze();
+    }
+    if (accepted < corners) display.triangleFaces.squeeze();
+    display.edges.reserve(mesh.edges.size());
+    display.edgeIds.reserve(mesh.edges.size());
     std::map<int, int> edgeDisplay;
     for (std::size_t e = 0; e < mesh.edges.size(); ++e) {
         const auto &topology=body.edge(mesh.edgeIds[e]);
@@ -2372,6 +2433,7 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
            && body.finFace(topology.forward)==body.finFace(topology.backward)) continue;
         const std::vector<Vec3> &edge = mesh.edges[e];
         QVector<QVector3D> polyline;
+        polyline.reserve(edge.size());
         for (const Vec3 &point : edge) polyline.append(toDisplay(point));
         if (polyline.size() >= 2) {
             edgeDisplay[mesh.edgeIds[e].index] = int(display.edges.size());
@@ -2384,7 +2446,7 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
         if (display.faceEdges.size() <= f.index) display.faceEdges.resize(f.index + 1);
         auto &indices = display.faceEdges[f.index];
         for (LoopId l : body.face(f).loops)
-            for (FinId fin : body.loopFins(l)) {
+            for (FinId fin : body.finCycle(l)) {
                 const auto found = edgeDisplay.find(body.fin(fin).edge.index);
                 if (found != edgeDisplay.end() && !indices.contains(found->second)) indices.append(found->second);
             }
@@ -2435,7 +2497,7 @@ void forgeTessellateFacetedSolid(const Body &body, int quality, BodyDisplay &dis
     }
     if (!exactFaces.empty()) tessellateFaces(body, quality, display, exactFaces);
     display.vertices.reserve(display.vertices.size() + 3 * qsizetype(facets.size()));
-    display.normals.reserve(display.vertices.capacity());
+    display.normals.reserve(display.vertices.size() + 3 * qsizetype(facets.size()));
     display.triangleFaces.reserve(display.triangleFaces.size() + qsizetype(facets.size()));
     for (const auto &facet : facets) {
         if (display.triangleFaces.size() % 4096 == 0) cancellationPoint();

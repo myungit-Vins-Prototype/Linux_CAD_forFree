@@ -2,6 +2,7 @@
 #define FORGECAD_VIEWPORT_FRAME_H
 
 #include "cad_render_scene_assets.h"
+#include "cad_gpu_mesh.h"
 
 #include <QHashFunctions>
 #include <QMatrix4x4>
@@ -74,6 +75,7 @@ struct ViewportFrame {
         // Indice valido solo nel frame corrente, escluso dalla chiave della mesh.
         int model = -1;
         float edgeBias = 0.f; // Unità mondo, dipende dallo zoom e non dalla chiave del VBO.
+        GpuFaceView indexed{}; // Valida finché pack conserva entrambi i canali.
     };
 
     struct Lighting {

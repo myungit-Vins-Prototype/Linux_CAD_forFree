@@ -85,12 +85,12 @@ ForgeBody collectSheets(const std::vector<ForgeBody> &bodies) {
     const auto fs=result.faces();for(std::size_t i=0;i<fs.size();++i)history.declareOrigins(EntityKind::Face,fs[i].index,{faceOrigins[i]});
     const auto es=result.edges();for(std::size_t i=0;i<edgeOrigins.size();++i)history.declareOrigins(EntityKind::Edge,es.at(i).index,{edgeOrigins[i]});
     const auto vs=result.vertices();for(std::size_t i=0;i<pointOrigins.size();++i)history.declareOrigins(EntityKind::Vertex,vs.at(i).index,{pointOrigins[i]});
-    const auto geometry=std::make_shared<const Body>(std::move(result));registerDeclaredHistory(geometry,bodies,std::move(history));return geometry;
+    const auto geometry=Kernel::publishBody(std::move(result));registerDeclaredHistory(geometry,bodies,std::move(history));return geometry;
 }
 
 static ForgeBody moved(const ForgeBody &base,const Transform3 &transform) {
     BodyHistory history;Body body=transformBody(*base,transform,&history);
-    const auto result=std::make_shared<const Body>(std::move(body));registerDeclaredHistory(result,{base},std::move(history));return result;
+    const auto result=Kernel::publishBody(std::move(body));registerDeclaredHistory(result,{base},std::move(history));return result;
 }
 // Unione a coppie (albero bilanciato): le booleane restano tra corpi piccoli.
 ForgeBody uniteAll(std::vector<ForgeBody> bodies) {
@@ -223,7 +223,7 @@ QVector<ForgeBody> forgePatternComponents(const ForgeBody &result, QString *erro
             if (!result->isSheet())
                 for (auto region : piece.regions())
                     if (region != piece.exteriorRegion()) piece.region(region).solid = true;
-            const auto body = std::make_shared<const Body>(std::move(piece));
+            const auto body = Kernel::publishBody(std::move(piece));
             registerDeclaredHistory(body, {result}, std::move(history));
             return body;
         };
@@ -329,7 +329,7 @@ ForgeBody forgeMoveBody(const ForgeBody &base, const TransformParameters &move, 
             if (!assemblyPlacement(move.mate, mobile, owner, sketches, bodies, pose, error)) return nullptr;
             if (mobile>=0 && mobile<bodies.size() && instanceSource(bodies.at(mobile),mobile,bodies)>=0) {
                 BodyHistory history;
-                auto result=std::make_shared<const Body>(placeInstance(*base,pose,&history));
+                auto result=Kernel::publishBody(placeInstance(*base,pose,&history));
                 registerDeclaredHistory(result,{base},std::move(history));
                 registerInstancePose(result,base,pose);
                 return result;

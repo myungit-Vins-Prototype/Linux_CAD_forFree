@@ -1620,6 +1620,14 @@ bool segmentsCross(const Vec2 &a, const Vec2 &b, const Vec2 &c, const Vec2 &d) {
 // anche senza incroci tra le corde, la corda di un bordo puo' passare oltre la
 // curva dell'altro (verso la punta della striscia).
 bool chordsCross(const UVChord &p, const UVChord &q) {
+    // I tre segmenti di ogni tratto giacciono nel box di a, m e b.
+    // Confronto dopo la traslazione periodica. In caso di contatto,
+    // conserva i predicati robusti e le tolleranze originali.
+    for (int d = 0; d < 2; ++d) {
+        if (std::max({p.a[d], p.b[d], p.m[d]}) < std::min({q.a[d], q.b[d], q.m[d]}) ||
+            std::max({q.a[d], q.b[d], q.m[d]}) < std::min({p.a[d], p.b[d], p.m[d]}))
+            return false;
+    }
     const auto against = [](const UVChord &x, const UVChord &y) {
         return segmentsCross(x.a, x.b, y.a, y.b) || segmentsCross(x.a, x.b, y.a, y.m) || segmentsCross(x.a, x.b, y.m, y.b);
     };
@@ -1845,24 +1853,21 @@ Tessellation tessellate(const Body &input, const TessellationOptions &options) {
     const Body &body = *bodyPointer;
 
     Tessellation result;
-    std::vector<FaceId> faces = options.faces;
-    if (faces.empty())
-        for (FaceId f : body.faces()) faces.push_back(f);
+    const auto faces = options.faces.empty() ? body.faces() : options.faces;
     std::size_t edgeSlots = 0;
-    for (EdgeId edge : body.edges())
+    for (EdgeId edge : body.edgeIds())
         if (edge.index >= 0) edgeSlots = std::max(edgeSlots, std::size_t(edge.index) + 1);
     std::vector<char> selectedEdges(edgeSlots, 0);
     for (FaceId f : faces)
         for (LoopId loop : body.face(f).loops)
-            for (FinId fin : body.loopFins(loop)) {
+            for (FinId fin : body.finCycle(loop)) {
                 const int edge = body.fin(fin).edge.index;
                 if (edge >= 0 && std::size_t(edge) < selectedEdges.size()) selectedEdges[std::size_t(edge)] = 1;
             }
-    std::vector<std::vector<double>> edgeSamples;
-    for (EdgeId e : body.edges()) {
+    std::vector<std::vector<double>> edgeSamples(edgeSlots);
+    for (EdgeId e : body.edgeIds()) {
         cancellationPoint();
         const Edge &edge = body.edge(e);
-        if (std::size_t(e.index) >= edgeSamples.size()) edgeSamples.resize(std::size_t(e.index) + 1);
         if (!edge.curve || e.index < 0 || std::size_t(e.index) >= selectedEdges.size()
             || !selectedEdges[std::size_t(e.index)]) continue;
         std::vector<double> &samples = edgeSamples[std::size_t(e.index)];
@@ -1876,19 +1881,21 @@ Tessellation tessellate(const Body &input, const TessellationOptions &options) {
             samples.insert(samples.begin() + 1, 0.5 * (samples[0] + samples[1]));
     }
     separateCrossingChords(body, faces, edgeSamples, options);
-    for (EdgeId e : body.edges()) {
+    for (EdgeId e : body.edgeIds()) {
         cancellationPoint();
         const Edge &edge = body.edge(e);
         if (!edge.curve || e.index < 0 || std::size_t(e.index) >= selectedEdges.size()
             || !selectedEdges[std::size_t(e.index)]) continue;
         std::vector<Vec3> polyline;
+        polyline.reserve(edgeSamples[std::size_t(e.index)].size());
         for (double t : edgeSamples[std::size_t(e.index)]) polyline.push_back(edge.curve->point(t));
         result.edges.push_back(std::move(polyline));
         result.edgeIds.push_back(e);
     }
     // Facce indipendenti (leggono solo il body e i campioni degli edge): in
     // parallelo, raccolte nell'ordine delle facce.
-    std::vector<FaceMesh> meshes(faces.size());
+    auto &meshes = result.faces;
+    meshes.resize(faces.size());
     std::vector<char> failed(faces.size(), 0);
     parallelFor(faces.size(), faces.size() < 4 ? 1u : threadCount(options.threads), [&](std::size_t i) {
         try {
@@ -1901,8 +1908,9 @@ Tessellation tessellate(const Body &input, const TessellationOptions &options) {
     for (std::size_t i = 0; i < faces.size(); ++i) {
         cancellationPoint();
         if (failed[i]) ++result.failedFaces;
-        else result.faces.push_back(std::move(meshes[i]));
+        else if (result.failedFaces) meshes[i - result.failedFaces] = std::move(meshes[i]);
     }
+    meshes.resize(faces.size() - result.failedFaces);
     return result;
 }
 

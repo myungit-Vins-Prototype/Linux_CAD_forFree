@@ -1,7 +1,9 @@
+#include "cad_gpu_mesh.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "forgeCad2026_ribbon_preview.h"
 #include "cad_memory.h"
 #include <QGraphicsDropShadowEffect>
+#include <QApplication>
 
 
 void CadViewport::calculateShapeAnalysis(const std::function<void()> &work) { runWhileResponsive(work); }
@@ -9,6 +11,35 @@ void CadViewport::calculateShapeAnalysis(const std::function<void()> &work) { ru
 void CadViewport::clearShapeAnalysis() { shapeAnalysisBody_ = -1; shapeAnalysisMode_ = -1; shapeAnalysisFace_ = -1; shapeAnalysisFaceDisplay_ = {}; shapeAnalysis_ = {}; update(); }
 
 CadViewport::CadViewport(QWidget *parent) : QWidget(parent) {
+    // Un solo campionamento per applicazione, anche con documenti nascosti.
+    // Il timer vive sul thread GUI e non tocca gli snapshot dei worker.
+    static QPointer<QTimer> pressureTimer;
+    if (!pressureTimer) {
+        const auto refresh = [] {
+            try {
+                ForgeCad::Kernel::updateCacheMemory(ForgeCad::availableMemoryBytes());
+            } catch (const std::bad_alloc &) {
+                ForgeCad::Kernel::updateCacheMemory(1);
+            }
+            const auto before = ForgeCad::Kernel::cacheUsage();
+            ForgeCad::Gui::FeaturePreviewBuilder::trimPreparedPreviews();
+            // Al prossimo evento anche le viste nascoste hanno rilasciato le
+            // copie. Evita il costo di malloc_trim per piccole oscillazioni.
+            constexpr std::size_t threshold = 16u * 1024 * 1024;
+            if (before.trimPreviews() && before.previews() >= threshold) {
+                QTimer::singleShot(0, qApp, [bytes = before.previews()] {
+                    if (ForgeCad::Kernel::cacheUsage().previews() <= bytes - threshold)
+                        ForgeCad::releaseUnusedHeapMemory();
+                });
+            }
+        };
+        refresh();
+        pressureTimer = new QTimer(qApp);
+        pressureTimer->setObjectName(QStringLiteral("ForgeCAD.cacheMemory"));
+        pressureTimer->callOnTimeout(refresh);
+        pressureTimer->start(1000);
+    }
+    connect(pressureTimer.data(), &QTimer::timeout, this, &CadViewport::trimPreviewCache);
     initializeRenderSurface();
     ForgeCad::setDisplayLengthUnit(lengthUnit_, this);
     wheelZoom_.scale = [this] { return 1.0 / camera_.zoom_; };
@@ -106,13 +137,18 @@ void CadViewport::setPolygonSides(int sides) { polygonSides_ = qBound(3, sides, 
 void CadViewport::setTessellationQuality(int quality) {
     ScopedWork work(workCallback_, QStringLiteral("Aggiornamento della qualita' della scena..."));
     const int previousQuality=tessellationQuality_;
+    struct MeshBytes { quint64 cpu=0, gpu=0; };
     const auto meshBytes=[this] {
-        quint64 result=0;
-        for(const auto &body:extrusions_)
-            result+=quint64(body.display.vertices.size()+body.display.normals.size())*sizeof(QVector3D);
+        MeshBytes result;
+        for(const auto &body:extrusions_) {
+            result.cpu+=quint64(body.display.vertexStorageBytes());
+            const auto view = ForgeCad::GpuFaceView::from(body.display.vertices, body.display.normals);
+            result.gpu += view.indices ? 2 * view.points * sizeof(QVector3D) + view.indexBytes()
+                : quint64(body.display.vertices.size()+body.display.normals.size())*sizeof(QVector3D);
+        }
         return result;
     };
-    const quint64 previousBytes=meshBytes();
+    const auto previousBytes=meshBytes();
     tessellationQuality_ = qBound(0, quality, 2);
     for (SketchObject &sketch : sketches_) {
         for (CurveObject &curve : sketch.curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
@@ -123,7 +159,9 @@ void CadViewport::setTessellationQuality(int quality) {
         if (eager || isBodyDrawn(index)) requested.append(index);
     ensureBodyDisplays(requested);
     constexpr quint64 largeReduction=64ull*1024*1024;
-    if(tessellationQuality_<previousQuality && previousBytes>meshBytes()+largeReduction) {
+    const auto currentBytes=meshBytes();
+    if(tessellationQuality_<previousQuality && (previousBytes.cpu>currentBytes.cpu+largeReduction
+                                               || previousBytes.gpu>currentBytes.gpu+largeReduction)) {
         // Anche a vista ferma/nascosta, le vecchie copie CPU non devono
         // restare vive nella cache GL. Gli snapshot Undo restano intatti.
         if(context() && isValid()) {

@@ -13,6 +13,7 @@
 #include "fk_classify_uv.h"
 #include "fk_parallel.h"
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
 #include "fk_surface_bound_math.h"
@@ -48,7 +49,7 @@ void checkTopology(const Body &body, Report &report) {
             report.add(CheckCode::BadReference, "loop ", l.index, ": faccia inesistente");
             continue;
         }
-        const std::vector<LoopId> &owner = body.face(lp.face).loops;
+        const auto &owner = body.face(lp.face).loops;
         if (std::find(owner.begin(), owner.end(), l) == owner.end())
             report.add(CheckCode::BadOwnership, "loop ", l.index, " non registrato nella faccia ", lp.face.index);
         if (!lp.first.valid()) {
@@ -200,7 +201,7 @@ std::vector<Vec3> sampleLoop(const Body &body, LoopId l, int samplesPerFin = 16)
     return points;
 }
 
-void checkEdge(const Body &body, EdgeId e, Report &report) {
+void checkEdge(const Body &body, EdgeId e, Report &report, const detail::PCurveChecks *checks) {
     const Edge &ed = body.edge(e);
     if (!ed.curve) {
         report.add(CheckCode::MissingGeometry, "edge ", e.index, " senza curva");
@@ -230,7 +231,11 @@ void checkEdge(const Body &body, EdgeId e, Report &report) {
         const Fin &fn = body.fin(f);
         double gap = -1.0;
         if (fn.pcurve) {
-            gap = pcurveDeviation(*fc.surface, *ed.curve, *fn.pcurve, ed.range, 8);
+            // Gli stessi intervalli del fit, ai soli indici pari. Se il
+            // massimo su tutti i 16 sottointervalli era gia' nel budget
+            // dell'edge, anche gli 8 del controllo lo sono.
+            if (checks && checks->covers(body, f)) continue;
+            gap = pcurveDeviation(*fc.surface, *ed.curve, *fn.pcurve, ed.range, detail::PCurveChecks::checkSamples);
             if (!(gap <= tolerance + fn.pcurveTolerance))
                 report.add(CheckCode::PCurveOffEdge, "fin ", f.index, " (edge ", e.index, "): SP-curve fino a ", gap,
                            " dalla curva");
@@ -250,17 +255,31 @@ void checkEdge(const Body &body, EdgeId e, Report &report) {
     }
 }
 
-void checkGeometry(const Body &body, Report &report) {
+void checkGeometry(const Body &body, Report &report, const detail::PCurveChecks *checks) {
     // Gli edge si controllano in parallelo (proiezioni sulle superfici: e' la
     // parte lunga sui corpi importati); i messaggi restano nell'ordine degli edge.
-    std::vector<EdgeId> edges;
-    for (EdgeId e : body.edges()) edges.push_back(e);
+    const auto edges = body.edges();
+    unsigned workers = 1;
+    if (edges.size() >= 256) {
+        workers = threadCount(0);
+    } else if (edges.size() >= 32) {
+        // Sui raccordi le spline richiedono controlli su ogni intervallo
+        // di nodo. Pochi spigoli analitici restano invece sul chiamante.
+        unsigned splines = 0;
+        for (EdgeId id : edges) {
+            const auto &curve = body.edge(id).curve;
+            if (curve && curve->type() == CurveType::BSpline && ++splines == 8) {
+                workers = std::min(threadCount(0), 8u);
+                break;
+            }
+        }
+    }
     std::vector<std::vector<CheckIssue>> found(edges.size());
     std::vector<std::exception_ptr> failures(edges.size());
-    parallelFor(edges.size(), edges.size() >= 256 ? threadCount(0) : 1u, [&](std::size_t k) {
+    parallelFor(edges.size(), workers, [&](std::size_t k) {
         try {
             Report local(found[k]);
-            checkEdge(body, edges[k], local);
+            checkEdge(body, edges[k], local, checks);
         } catch (...) {
             failures[k] = std::current_exception();  // si rilancia dopo, come in sequenza
         }
@@ -538,7 +557,8 @@ void checkLoopCrossings(const Body &body, Report &report) {
 
 }
 
-std::vector<CheckIssue> checkBody(const Body &body, const CheckOptions &options) {
+static std::vector<CheckIssue> checkBodyImpl(const Body &body, const CheckOptions &options,
+                                             const detail::PCurveChecks *checks) {
     std::vector<CheckIssue> issues;
     Report report(issues);
     checkTopology(body, report);
@@ -546,9 +566,17 @@ std::vector<CheckIssue> checkBody(const Body &body, const CheckOptions &options)
     checkTolerances(body, report);
     if (!issues.empty()) return issues;  // non usare budget numericamente invalidi
     checkEuler(body, report);
-    if (options.geometry) checkGeometry(body, report);
+    if (options.geometry) checkGeometry(body, report, checks);
     if (options.geometry && options.loopCrossings && issues.empty()) checkLoopCrossings(body, report);
     return issues;
+}
+
+std::vector<CheckIssue> checkBody(const Body &body, const CheckOptions &options) {
+    return checkBodyImpl(body, options, nullptr);
+}
+
+std::vector<CheckIssue> detail::PCurveChecks::check(const Body &body, const CheckOptions &options) const {
+    return checkBodyImpl(body, options, fits_.empty() ? nullptr : this);
 }
 
 std::string describe(CheckCode code) {

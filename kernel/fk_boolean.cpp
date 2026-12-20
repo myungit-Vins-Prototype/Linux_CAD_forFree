@@ -2202,7 +2202,13 @@ void BooleanBuilder::computeCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
     std::vector<PairResult> results(pairs.size());
     const auto compute = [&](std::size_t i) {
         try {
-            if (adjacentOnly_ && !coincident(*bodies_[0].face(pairs[i].first).surface,*bodies_[1].face(pairs[i].second).surface)) return;
+            const auto &a = *bodies_[0].face(pairs[i].first).surface;
+            const auto &b = *bodies_[1].face(pairs[i].second).surface;
+            if (adjacentOnly_ && !coincident(a, b)) return;
+            if (a.type() == SurfaceType::Plane && b.type() == SurfaceType::Torus &&
+                detail::tangentTorusPlane(static_cast<const Plane &>(a), static_cast<const ToroidalSurface &>(b))) return;
+            if (b.type() == SurfaceType::Plane && a.type() == SurfaceType::Torus &&
+                detail::tangentTorusPlane(static_cast<const Plane &>(b), static_cast<const ToroidalSurface &>(a))) return;
             pairArcs(pairs[i].first, pairs[i].second, results[i]);
         } catch (const OperationCancelled &) { throw; } catch (...) {
             results[i].error = std::current_exception();

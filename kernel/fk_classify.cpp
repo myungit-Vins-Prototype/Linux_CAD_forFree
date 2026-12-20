@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <limits>
 #include <stdexcept>
 #include "fk_cancel.h"
@@ -21,7 +20,7 @@ namespace ForgeCad::Kernel {
 double distanceToFaceBoundary(const Body &body, FaceId face, const Vec3 &point) {
     double best = 1e300;
     for (LoopId l : body.face(face).loops)
-        for (FinId f : body.loopFins(l)) {
+        for (FinId f : body.finCycle(l)) {
             const Edge &edge = body.edge(body.fin(f).edge);
             best = std::min(best, projectPoint(*edge.curve, point, edge.range).distance);
         }
@@ -52,44 +51,77 @@ bool conservativeBoundary(const Curve<2> &curve, const Interval &range) {
     }
 }
 struct PreparedFace {
-    std::vector<FinId> fins;
-    std::vector<LoopPoleWalk> walks;
-    std::vector<std::pair<EdgeId, Box>> boundaries;
-    std::map<int, std::pair<Vec2, Vec2>> limits;
-    struct SplineHull {Vec2 lo{1e300,1e300},hi{-1e300,-1e300};double weightRatio=1;};
-    std::map<int,SplineHull> splineHulls;
-    PreparedFace(const Body &body, FaceId face, double tolerance) {
+    std::pmr::vector<FinId> fins;
+    std::pmr::vector<LoopPoleWalk> walks;
+    std::pmr::vector<std::pair<EdgeId, Box>> boundaries;
+    // Stesso ordine di fins, indipendente dagli ID e dagli slot cancellati.
+    // Nessuna voce limits sui supporti aperti. Gli inviluppi esistono solo
+    // per le spline e sono visitati in ordine con un cursore locale al raggio.
+    std::pmr::vector<std::pair<Vec2, Vec2>> limits;
+    struct SplineHull {
+        std::size_t position;
+        Vec2 lo{1e300, 1e300}, hi{-1e300, -1e300};
+        double weightRatio = 1;
+    };
+    std::pmr::vector<SplineHull> splineHulls;
+
+    PreparedFace(const Body &body, FaceId face, double tolerance,
+                 std::pmr::memory_resource *memory = std::pmr::new_delete_resource())
+        : fins(memory), walks(memory), boundaries(memory), limits(memory), splineHulls(memory) {
+        const auto &surface = body.face(face).surface;
+        const bool periodic = surface && (surface->isUPeriodic() || surface->isVPeriodic());
+        std::size_t splineCount = 0;
         for (auto loop : body.face(face).loops) {
             const auto more = loopPoleWalks(body, loop, tolerance);
             walks.insert(walks.end(), more.begin(), more.end());
-            for (auto id : body.loopFins(loop)) {
+            for (auto id : body.finCycle(loop)) {
                 cancellationPoint();
                 fins.push_back(id);
-                const auto &fin = body.fin(id);
-                const auto &edge = body.edge(fin.edge);
-                Box box{{-1e300,-1e300,-1e300},{1e300,1e300,1e300}};
-                if (conservativeBoundary(*edge.curve,edge.range)) {
-                    box=curveBox(*edge.curve,edge.range);
-                    const double magnitude=std::max({1.,norm(box.lo),norm(box.hi)});
-                    box=box.padded(tolerance+64*std::numeric_limits<double>::epsilon()*magnitude);
-                } // Curve generiche: nessuna esclusione da un box solo campionato.
-                boundaries.emplace_back(fin.edge,box);
-                if (!fin.pcurve) continue; // il controllo resta nella classificazione
+                const auto &curve = body.fin(id).pcurve;
+                if (curve && curve->type() == CurveType::BSpline) ++splineCount;
+            }
+        }
+        boundaries.reserve(fins.size());
+        if (periodic) limits.resize(fins.size());
+        splineHulls.reserve(splineCount);
+        for (std::size_t pos = 0; pos < fins.size(); ++pos) {
+            cancellationPoint();
+            const auto &fin = body.fin(fins[pos]);
+            const auto &edge = body.edge(fin.edge);
+            Box box{{-1e300,-1e300,-1e300},{1e300,1e300,1e300}};
+            if (conservativeBoundary(*edge.curve, edge.range)) {
+                box = curveBox(*edge.curve, edge.range);
+                const double magnitude = std::max({1., norm(box.lo), norm(box.hi)});
+                box = box.padded(tolerance + 64 * std::numeric_limits<double>::epsilon() * magnitude);
+            } // Curve generiche: nessuna esclusione da un box solo campionato.
+            boundaries.emplace_back(fin.edge, box);
+            if (!fin.pcurve) continue; // il controllo resta nella classificazione
+            // Le copie traslate servono solo sulle superfici periodiche.
+            if (periodic) {
                 Vec2 lo(1e300, 1e300), hi(-1e300, -1e300);
-                for (int i=0;i<=32;++i) {
-                    const auto point=fin.pcurve->point(edge.range.lo+edge.range.length()*i/32.0);
-                    for (int axis=0;axis<2;++axis) {lo[axis]=std::min(lo[axis],point[axis]);hi[axis]=std::max(hi[axis],point[axis]);}
-                }
-                limits.emplace(id.index,std::make_pair(lo,hi));
-                if(fin.pcurve->type()==CurveType::BSpline){
-                    const auto &spline=static_cast<const BSplineCurve<2> &>(*fin.pcurve);
-                    SplineHull hull;double minWeight=1e300,maxWeight=0;
-                    for(int i=0;i<spline.poleCount();++i){
-                        for(int axis=0;axis<2;++axis){hull.lo[axis]=std::min(hull.lo[axis],spline.poles()[i][axis]);hull.hi[axis]=std::max(hull.hi[axis],spline.poles()[i][axis]);}
-                        minWeight=std::min(minWeight,spline.weight(i));maxWeight=std::max(maxWeight,spline.weight(i));
+                for (int i = 0; i <= 32; ++i) {
+                    const auto point = fin.pcurve->point(edge.range.lo + edge.range.length() * i / 32.0);
+                    for (int axis = 0; axis < 2; ++axis) {
+                        lo[axis] = std::min(lo[axis], point[axis]);
+                        hi[axis] = std::max(hi[axis], point[axis]);
                     }
-                    hull.weightRatio=maxWeight/minWeight;splineHulls.emplace(id.index,hull);
                 }
+                limits[pos] = {lo, hi};
+            }
+            if (fin.pcurve->type() == CurveType::BSpline) {
+                const auto &spline = static_cast<const BSplineCurve<2> &>(*fin.pcurve);
+                SplineHull hull{pos};
+                double minWeight = 1e300, maxWeight = 0;
+                for (int i = 0; i < spline.poleCount(); ++i) {
+                    for (int axis = 0; axis < 2; ++axis) {
+                        hull.lo[axis] = std::min(hull.lo[axis], spline.poles()[i][axis]);
+                        hull.hi[axis] = std::max(hull.hi[axis], spline.poles()[i][axis]);
+                    }
+                    minWeight = std::min(minWeight, spline.weight(i));
+                    maxWeight = std::max(maxWeight, spline.weight(i));
+                }
+                hull.weightRatio = maxWeight / minWeight;
+                splineHulls.push_back(hull);
             }
         }
     }
@@ -116,16 +148,16 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
         || (!surface.isVPeriodic() && !surface.vDomain().contains(knownParameters->y()))))
         return PointLocation::Outside;
 
-    std::vector<FinId> localFins;
+    std::pmr::vector<FinId> localFins(std::pmr::new_delete_resource());
     if (!prepared) for (LoopId l : face.loops)
-        for (FinId f : body.loopFins(l)) localFins.push_back(f);
+        for (FinId f : body.finCycle(l)) localFins.push_back(f);
     const auto &fins = prepared ? prepared->fins : localFins;
     if (fins.empty()) return PointLocation::Inside;  // faccia senza bordo
 
     const SurfaceProjection projection = knownParameters ? SurfaceProjection{knownParameters->x(), knownParameters->y(), point, 0.0} : projectPoint(surface, point);
     const double periods[2] = {surface.isUPeriodic() ? surface.uPeriod() : 0.0, surface.isVPeriodic() ? surface.vPeriod() : 0.0};
     // Cammini dei loop lungo le linee dei poli (tratti orizzontali in (u, v)).
-    std::vector<LoopPoleWalk> localWalks;
+    std::pmr::vector<LoopPoleWalk> localWalks(std::pmr::new_delete_resource());
     if (!prepared) for (LoopId l : face.loops) {
         const std::vector<LoopPoleWalk> more = loopPoleWalks(body, l, tolerance);
         localWalks.insert(localWalks.end(), more.begin(), more.end());
@@ -167,7 +199,9 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
         bool insidePlanarTrim = false;
         Vec2 normal;
         normal[across] = 1.0;
-        for (FinId f : fins) {
+        std::size_t nextHull = 0;
+        for (std::size_t pos = 0; pos < fins.size(); ++pos) {
+            const FinId f = fins[pos];
             const Fin &fin = body.fin(f);
             const Edge &edge = body.edge(fin.edge);
             if (!fin.pcurve) throw std::logic_error("classifyPointOnFace: fin senza SP-curve");
@@ -176,32 +210,31 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
             while (const auto *trimmed = dynamic_cast<const TrimmedCurve<2> *>(basis))
                 basis = trimmed->basis().get();
             const auto *spline = dynamic_cast<const BSplineCurve<2> *>(basis);
-            double lo = 1e300, hi = -1e300;
-            if (prepared) {
-                const auto &limits = prepared->limits.at(f.index);
-                lo = limits.first[across]; hi = limits.second[across];
-            } else for (int i = 0; i <= 32; ++i) {
-                const double value = pcurve.point(edge.range.lo + edge.range.length() * i / 32.0)[across];
-                lo = std::min(lo, value);
-                hi = std::max(hi, value);
-            }
             int kLo = 0, kHi = 0;
             if (period > 0.0) {
+                double lo = 1e300, hi = -1e300;
+                if (prepared) {
+                    const auto &limits = prepared->limits[pos];
+                    lo = limits.first[across]; hi = limits.second[across];
+                } else for (int i = 0; i <= 32; ++i) {
+                    const double value = pcurve.point(edge.range.lo + edge.range.length() * i / 32.0)[across];
+                    lo = std::min(lo, value);
+                    hi = std::max(hi, value);
+                }
                 kLo = int(std::floor((lo - c) / period)) - 1;
                 kHi = int(std::ceil((hi - c) / period)) + 1;
             }
+            const PreparedFace::SplineHull *hull = nullptr;
+            if (prepared && nextHull < prepared->splineHulls.size() && prepared->splineHulls[nextHull].position == pos)
+                hull = &prepared->splineHulls[nextHull++];
             for (int k = kLo; k <= kHi; ++k) {
-                const double offset=c+k*period,tol=1e-14*(1.0+std::fabs(c));
-                if(prepared){
-                    const auto found=prepared->splineHulls.find(f.index);
-                    if(found!=prepared->splineHulls.end()){
-                        // Esattamente il filtro iniziale di planeRoots, con la
-                        // proiezione dei poli gia' preparata sui due assi UV.
-                        const auto &hull=found->second;
-                        const double magnitude=std::max({std::fabs(offset),std::fabs(hull.lo[across]),std::fabs(hull.hi[across])});
-                        const double margin=std::max(tol,.1*tol*hull.weightRatio)+64*std::numeric_limits<double>::epsilon()*magnitude;
-                        if(hull.lo[across]-offset>margin || hull.hi[across]-offset< -margin)continue;
-                    }
+                const double offset = c + k * period, tol = 1e-14 * (1.0 + std::fabs(c));
+                if (hull) {
+                    // Stesso filtro iniziale di planeRoots, con la proiezione
+                    // dei poli gia' preparata sui due assi UV.
+                    const double magnitude = std::max({std::fabs(offset), std::fabs(hull->lo[across]), std::fabs(hull->hi[across])});
+                    const double margin = std::max(tol, .1 * tol * hull->weightRatio) + 64 * std::numeric_limits<double>::epsilon() * magnitude;
+                    if (hull->lo[across] - offset > margin || hull->hi[across] - offset < -margin) continue;
                 }
                 const PlaneRoots<2> roots = planeRoots<2>(pcurve, edge.range, normal, offset, tol);
                 if (!roots.coincident.empty()) return -2;
@@ -306,7 +339,7 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
     for (LoopId l : face.loops) {
         std::vector<Vec2> polygon;
         double open = 0.0;
-        for (FinId f : body.loopFins(l)) {
+        for (FinId f : body.finCycle(l)) {
             const Fin &fin = body.fin(f);
             const Edge &edge = body.edge(fin.edge);
             std::vector<Vec2> points;
@@ -345,10 +378,13 @@ struct FaceClassifier::Data {
     FaceId face;
     double tolerance;
     PreparedFace prepared;
-    Data(const Body &b, FaceId f, double t):body(b),face(f),tolerance(t),prepared(b,f,t){}
+    Data(const Body &b, FaceId f, double t, std::pmr::memory_resource *memory = std::pmr::new_delete_resource())
+        : body(b), face(f), tolerance(t), prepared(b, f, t, memory) {}
 };
 FaceClassifier::FaceClassifier(const Body &body, FaceId face, double tolerance)
     :data_(std::make_shared<const Data>(body,face,tolerance)){}
+FaceClassifier::FaceClassifier(const Body &body, FaceId face, double tolerance, std::pmr::memory_resource &memory)
+    : data_(std::allocate_shared<Data>(std::pmr::polymorphic_allocator<Data>(&memory), body, face, tolerance, &memory)) {}
 PointLocation FaceClassifier::classify(const Vec3 &point) const {
     return classifyFacePoint(data_->body,data_->face,point,data_->tolerance,&data_->prepared);
 }
@@ -448,7 +484,7 @@ Box faceBox(const Body &body, FaceId face) {
         return Box{sphere.frame().origin(), sphere.frame().origin()}.padded(sphere.radius());
     }
     for (LoopId l : body.face(face).loops) {
-        for (FinId f : body.loopFins(l)) {
+        for (FinId f : body.finCycle(l)) {
             const Edge &edge = body.edge(body.fin(f).edge);
             box.add(curveBox(*edge.curve, edge.range));
         }
@@ -469,7 +505,7 @@ Box faceBox(const Body &body, FaceId face) {
     for (LoopId l : body.face(face).loops) {
         double start = 0.0, travelled = 0.0;
         bool first = true;
-        for (FinId f : body.loopFins(l)) {
+        for (FinId f : body.finCycle(l)) {
             const Fin &fin = body.fin(f);
             if (!fin.pcurve) { boundedUV = false; continue; }
             const Edge &edge = body.edge(fin.edge);
@@ -504,7 +540,7 @@ Box faceBox(const Body &body, FaceId face) {
         Interval localU{1e300,-1e300}, localV{1e300,-1e300};
         const double periods[]{surface.isUPeriodic() ? surface.uPeriod() : 0.,
                                surface.isVPeriodic() ? surface.vPeriod() : 0.};
-        for (FinId id : body.loopFins(body.face(face).loops.front())) {
+        for (FinId id : body.finCycle(body.face(face).loops.front())) {
             const auto &fin = body.fin(id);
             ProfileSegment segment{fin.pcurve, body.edge(fin.edge).range};
             if (!fin.sense) segment = reversed(segment);
@@ -596,61 +632,14 @@ bool rayHitsBox(const Vec3 &origin, const Vec3 &direction, const Box &box) {
 }
 
 RayFaceIndex::RayFaceIndex(const Body &body) {
-    for (FaceId f : body.faces()) {
+    const auto ids = body.faceIds();
+    faces.reserve(ids.size());
+    for (FaceId f : ids) {
+        cancellationPoint();
         const Box box = faceBox(body, f);
         faces.emplace_back(f, box);
         bounds.add(box);
     }
-}
-
-bool firstRayHit(const Body &body, const Vec3 &origin, const Vec3 &direction, double tolerance, double &t,
-                 FaceId *face, const RayFaceIndex *index, const Interval *window) {
-    const Vec3 unit = normalized(direction);
-    const double scale = norm(direction);
-    double best = 1e300;
-    FaceId bestFace;
-    std::vector<std::pair<double, FaceId>> candidates;
-    const auto consider = [&](FaceId f, const Box &rawBox) {
-        const Box box = rawBox.padded(10.0 * tolerance);
-        Interval range;
-        if (!clipLineToBox(origin, unit, box, range) || range.hi < 0.0) return;
-        if (window && (range.hi < window->lo || range.lo > window->hi)) return;
-        candidates.emplace_back(std::max(0.0, range.lo), f);
-    };
-    if (index) {
-        Interval range;
-        if (!clipLineToBox(origin, unit, index->bounds.padded(10.0 * tolerance), range) || range.hi < 0.0) return false;
-        for (const auto &entry : index->faces) consider(entry.first, entry.second);
-    } else {
-        for (FaceId f : body.faces()) consider(f, faceBox(body, f));
-    }
-    std::stable_sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-    for (const auto &candidate : candidates) {
-        if (candidate.first > best) break;
-        const FaceId f = candidate.second;
-        bool grazing = false;
-        std::vector<double> hits;
-        try {
-            hits = intersectLineSurface(origin, unit, *body.face(f).surface, grazing, tolerance);
-        } catch (const std::domain_error &) {
-            continue;  // superficie non gestita: la faccia non si seleziona
-        }
-        for (double hit : hits) {
-            if (hit < 0.0 || hit >= best) continue;
-            if (window && (hit < window->lo || hit > window->hi)) continue;
-            try {
-                if (classifyPointOnFace(body, f, origin + hit * unit, tolerance) != PointLocation::Outside) {
-                    best = hit;
-                    bestFace = f;
-                }
-            } catch (const std::exception &) {
-            }
-        }
-    }
-    if (best == 1e300) return false;
-    t = best / scale;
-    if (face) *face = bestFace;
-    return true;
 }
 
 PointLocation SolidClassifier::classifyFace(FaceId face, const Vec3 &point) const {

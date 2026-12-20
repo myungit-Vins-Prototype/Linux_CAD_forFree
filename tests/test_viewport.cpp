@@ -28,6 +28,7 @@
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
+#include "../cad_memory.h"
 #include "../cad_gpu_broad_phase.h"
 #include "../cad_cuda_tessellation.h"
 #include "../cad_document_read.h"
@@ -1430,7 +1431,7 @@ static void solidTrims() {
                     "riuso conserva mesh e U/V");
             std::cout<<"preview cache mode="<<mode<<" hit_ms="<<hit.nsecsElapsed()/1e6<<std::endl;
             if(!qEnvironmentVariable("FORGECAD_PREVIEW_QA_DIR").isEmpty()) {
-                view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices);
+                view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices.expanded());
                 view.show();QApplication::processEvents();
                 require(view.grabFramebuffer().save(qEnvironmentVariable("FORGECAD_PREVIEW_QA_DIR")
                         +QString("/preview-%1.png").arg(mode)),"acquisizione anteprima nativa");view.hide();
@@ -1440,7 +1441,7 @@ static void solidTrims() {
                 // attivo: SketchViewUnlock sospende soltanto l'editing 2D.
                 view.selectSketch(0);
                 view.setSketchViewUnlocked(true);
-                view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices);
+                view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices.expanded());
                 view.show();QApplication::processEvents();
                 require(view.sketchMode_ && view.sketchViewUnlocked_ && view.preview_.valid,
                         "anteprima valida con schizzo attivo e vista sbloccata");
@@ -1491,6 +1492,22 @@ static void solidTrims() {
             view.tessellationQuality_=0;view.requestPreview(a);settle(view);
             require(view.preview_.geometry!=previous && view.preview_.display.quality==0,
                     "cambio qualita' invalida il risultato grafico");
+            if (mode == 0) {
+                const auto active = view.preview_.geometry;
+                const auto mesh = view.preview_.display.vertices;
+                require(cacheUsage().forKind(CacheKind::ViewPreview) > 0, "storico anteprime contabilizzato");
+                updateCacheMemory(1);
+                Gui::FeaturePreviewBuilder::trimPreparedPreviews();
+                view.trimPreviewCache();
+                view.rememberPreview();
+                require(view.previewCache_.empty() && !cacheUsage().previews(),
+                        "pressione RAM libera entrambe le cache di anteprima");
+                require(view.preview_.valid && view.preview_.geometry == active && view.preview_.display.vertices == mesh,
+                        "pressione RAM preserva geometria e mesh attive");
+                updateCacheMemory(8ull << 30);
+                view.rememberPreview();
+                require(view.previewCache_.size() == 1, "ripresa delle anteprime dopo la pressione");
+            }
             view.clearPreview();require(view.previewCache_.empty() && !view.previewCacheContextValid_,
                                         "chiusura funzione libera cache e contesto");
         }
@@ -1541,7 +1558,7 @@ static void solidTrims() {
                 require(view.extrusions_[0].display.quality==cachedQuality
                         && snapshot.extrusions[0].display.quality==cachedQuality,
                         "anteprima non materializza o modifica cache e snapshot dello stadio nascosto");
-                if(cachedQuality==1)require(display.vertices.constData()==snapshot.extrusions[0].display.vertices.constData(),
+                if(cachedQuality==1)require(display.vertices.storageKey()==snapshot.extrusions[0].display.vertices.storageKey(),
                                            "anteprima conserva il riuso del buffer gia' valido");
             }
         }
@@ -1554,7 +1571,7 @@ static void solidTrims() {
             require(view.preview_.sceneResult,"risultato reale riusato");
             require(!view.preview_.display.vertices.isEmpty() && view.preview_.display.quality==view.tessellationQuality_,
                     "superficie del modello reale pronta nell'anteprima riusata");
-            view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices);view.show();QApplication::processEvents();
+            view.resize(1000,750);view.setViewPreset(4);view.fitView(view.preview_.display.vertices.expanded());view.show();QApplication::processEvents();
             require(view.grabFramebuffer().save(qEnvironmentVariable("FORGECAD_PREVIEW_QA_DIR")+"/preview-real.png"),"acquisizione modello reale");view.hide();
             require(file.open(QIODevice::ReadOnly)&&file.readAll()==original,"modello QA originale invariato");
         }
@@ -1595,7 +1612,7 @@ static void solidTrims() {
             view.setModelBodyVisible(model,false);require(!view.isBodyDrawn(result),"risultato confermato rispetta il corpo nascosto dall'utente");
             view.setModelBodyVisible(model,true);require(view.isBodyDrawn(result),"corpo confermato nuovamente visibile");
             if(gl) {
-                view.resize(900,700);view.setViewPreset(4);view.fitView(view.extrusions_.at(result).display.vertices);
+                view.resize(900,700);view.setViewPreset(4);view.fitView(view.extrusions_.at(result).display.vertices.expanded());
                 view.show();QApplication::processEvents();const auto visible=view.grabFramebuffer();
                 require(!visible.isNull(),"framebuffer dopo OK disponibile");
                 view.sketchDisplayBodies_[result]=false;const auto hidden=view.grabFramebuffer();
@@ -2352,7 +2369,7 @@ static void solidTrims() {
                             dialog->resize(700,850);
                             if(auto *scroll=dialog->findChild<QScrollArea *>("functionDialogScroll"))
                                 scroll->ensureWidgetVisible(dialog->findChild<QWidget *>("patternVariations"),0,50);
-                            view->fitView(view->preview_.display.vertices);
+                            view->fitView(view->preview_.display.vertices.expanded());
                             view->zoomOut(); view->zoomOut();
                             QApplication::processEvents(); view->repaint();
                             require(window.grab().save(output),"screenshot del pannello variabile");
@@ -5792,10 +5809,10 @@ static void solidTrims() {
             require(base.error.isEmpty() && base.forgeBody && base.solid && !base.display.vertices.isEmpty(),
                     "modulo feature costruisce geometria e mesh senza viewport");
             const ForgeCad::ForgeBody geometry = base.forgeBody;
-            const auto *vertices = base.display.vertices.constData();
+            const auto *vertices = base.display.vertices.storageKey();
             base.cachedGeometry = true;
             ForgeCad::buildBody(base, 0, {}, bodies, 0);
-            require(base.forgeBody == geometry && base.display.vertices.constData() == vertices && !base.cachedGeometry,
+            require(base.forgeBody == geometry && base.display.vertices.storageKey() == vertices && !base.cachedGeometry,
                     "modulo feature riusa snapshot e mesh alla stessa qualita'");
             bodies.append(base);
             ExtrusionObject scale;
@@ -6978,7 +6995,7 @@ static void solidTrims() {
             QApplication::processEvents();
         require(viewport.preview_.valid && viewport.preview_.sceneResult && viewport.previewRenderStyle().transparent
                 && viewport.preview_.geometry == savedDraft.forgeBody
-                && viewport.preview_.display.vertices.constData() == savedDraft.display.vertices.constData()
+                && viewport.preview_.display.vertices.storageKey() == savedDraft.display.vertices.storageKey()
                 && viewport.preview_.display.constructionCurves == draftGrid,
                 "modifica sformo riusa B-rep e mesh aggiungendo solo le curve UV");
         viewport.clearPreview();
@@ -7014,7 +7031,7 @@ static void solidTrims() {
         const auto &coldDisplay = reopened.preview_.display;
         require(reopened.preview_.valid && reopened.preview_.sceneResult && reopened.previewRenderStyle().transparent
                 && reopened.preview_.geometry == coldDraft.forgeBody && !coldDisplay.constructionCurves.isEmpty()
-                && coldDisplay.vertices.constData() == coldDraft.display.vertices.constData()
+                && coldDisplay.vertices.storageKey() == coldDraft.display.vertices.storageKey()
                 && coldDisplay.triangleFaces.constData() == coldDraft.display.triangleFaces.constData()
                 && reopened.extrusions_.at(1).display.constructionCurves.isEmpty(),
                 "riapertura sformo senza cache: aggiunta delle sole UV alla mesh esistente");
@@ -18861,7 +18878,7 @@ static void solidTrims() {
                     "l'anteprima della modifica riusa il B-rep del corpo");
             require(!cachedBlend.preview_.sceneResult && !cachedBlend.previewRunning_
                         && cachedBlend.isBodyVisibleInScene(existing.firstBody)
-                        && cachedBlend.preview_.display.vertices.constData() == patch.vertices.constData()
+                        && cachedBlend.preview_.display.vertices.storageKey() == patch.vertices.storageKey()
                         && cachedBlend.preview_.display.constructionCurves.constData() == patch.constructionCurves.constData(),
                     "modifica riusa immediatamente patch e griglia del raccordo");
             require(cachedBlend.updateBody(blendIndex, existing).isEmpty()

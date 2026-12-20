@@ -331,4 +331,25 @@ double ellipseAffinePCurveError(const Ellipse<3> &ellipse, Interval range, const
                                 const Curve<2> &pcurve) {
     return boundaryCertificate::affinePCurveError(ellipse, range, surface, pcurve);
 }
+// Il piano di quota +/- r rispetto al centro di un toro incontra il
+// supporto lungo un parallelo tangente. Non esiste un ramo trasversale
+// da tagliare. Riservato ai tagli, mai alla richiesta di una sezione.
+bool tangentTorusPlane(const Plane &support, const ToroidalSurface &torus) {
+    const auto &plane = support.frame();
+    const auto &frame = torus.frame();
+    // Solo assi cartesiani esatti. Nessuna soglia angolare o di distanza:
+    // persino un piano appena interno puo' produrre due cerchi distinti.
+    for (int k = 0; k < 3; ++k) {
+        if (std::abs(plane.zDir()[k]) != 1. || std::abs(frame.zDir()[k]) != 1. ||
+            plane.xDir()[k] != 0. || plane.yDir()[k] != 0. ||
+            frame.xDir()[k] != 0. || frame.yDir()[k] != 0.) continue;
+        double x = plane.origin()[k], y = frame.origin()[k];
+        if (std::abs(x) < std::abs(y)) std::swap(x, y);
+        const double delta = x - y;
+        // FastTwoSum(x, -y): il residuo deve essere esattamente nullo.
+        return std::isfinite(delta) && std::abs(delta) == torus.minorRadius() && x - delta == y;
+    }
+    return false;
+}
+
 } // namespace ForgeCad::Kernel::detail

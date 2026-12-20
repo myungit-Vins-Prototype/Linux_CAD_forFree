@@ -15,6 +15,7 @@
 #include <optional>
 
 #include "cad_build_diagnostic.h"
+#include "cad_display_vectors.h"
 #include "cad_document_version.h"
 #include "cad_render_scene_assets.h"
 
@@ -316,8 +317,13 @@ enum class BooleanOperation { Union = 0, Intersection = 1, Difference = 2 };
 
 // Approssimazione della forma esatta usata SOLO per il disegno a schermo.
 struct BodyDisplay {
-    QVector<QVector3D> vertices;   // tre vertici per triangolo
-    QVector<QVector3D> normals;    // una normale per vertice
+    ForgeCad::DisplayVectors vertices;   // tre vertici logici per triangolo
+    ForgeCad::DisplayVectors normals;    // una normale per vertice
+    qsizetype vertexStorageBytes() const {
+        const auto *v = vertices.indices(), *n = normals.indices();
+        return vertices.valueBytes() + normals.valueBytes() + (v ? v->bytes() : 0)
+            + (n && n != v ? n->bytes() : 0);
+    }
     QVector<QVector<QVector3D>> edges;
     QVector<int> edgeIds;               // polilinea visualizzata -> EdgeId del B-rep
     QVector<int> faceIds;               // punto etichetta -> FaceId del B-rep

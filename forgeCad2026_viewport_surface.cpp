@@ -28,6 +28,20 @@
 #include <QVBoxLayout>
 #endif
 
+void ForgeCad::Gui::installMeshFallback(CadViewport *viewport, std::function<void()> fallback) {
+#ifdef FORGECAD_HAS_BGFX
+    for (auto *child : viewport->children()) {
+        if (auto *surface = dynamic_cast<BgfxViewport *>(child)) {
+            surface->setMeshFallback(std::move(fallback));
+            break;
+        }
+    }
+#else
+    Q_UNUSED(viewport);
+    Q_UNUSED(fallback);
+#endif
+}
+
 void ForgeCad::Gui::installMaterialPreviewAction(QMenu *menu, CadViewport *viewport) {
 #ifdef FORGECAD_HAS_BGFX
     BgfxViewport *surface = nullptr;

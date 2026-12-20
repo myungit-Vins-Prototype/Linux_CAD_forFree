@@ -170,7 +170,7 @@ static void lazyMeshTests() {
     require(instances.extrusions_[0].display.quality==0,"mesh batch: base della ripetizione preparata anche se non richiesta");
     const auto &display=instances.extrusions_[1].display;
     require(display.instancedBase && display.instanceTransforms.size()==3,"mesh batch: istanze configurate dopo la base");
-    require(display.instancedBase->vertices.constData()==instances.extrusions_[0].display.vertices.constData(),"mesh batch: istanze condividono il buffer della base");
+    require(display.instancedBase->vertices.storageKey()==instances.extrusions_[0].display.vertices.storageKey(),"mesh batch: istanze condividono il buffer della base");
     require(beforeInstances.extrusions[0].display.quality==-1 && beforeInstances.extrusions[1].display.quality==-1,"mesh batch: dipendenze non mutano snapshot");
     QVector<double> times[2];
     for(int repeat=0;repeat<3;++repeat)for(int pass=0;pass<2;++pass){

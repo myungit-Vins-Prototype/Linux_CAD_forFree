@@ -3,6 +3,10 @@
 #include "cad_bgfx_glass.h"
 #include "cad_bgfx_path_trace.h"
 #include "cad_render_metrics.h"
+#ifdef FORGECAD_HAS_BGFX_D3D11
+#include "cad_d3d11_memory.h"
+#endif
+#include "cad_mesh_upload_budget.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -193,12 +197,21 @@ struct StaticUploads {
     std::uint64_t budget;
     std::uint64_t pending = 0;
 
+    std::function<std::optional<GraphicsMemoryBudget>()> query{};
+    MeshUploadWindow window{};
+
+    void advance() {
+        flushBgfxFrame(frame);
+        pending = 0;
+    }
+
+    bool reserve(std::uint64_t bytes) {
+        return !query || window.reserve(bytes, query, [this] { advance(); });
+    }
+
     void beforeUpload(std::uint64_t bytes) {
         if (!budget) return;
-        if (pending && pending + bytes > budget) {
-            flushBgfxFrame(frame);
-            pending = 0;
-        }
+        if (pending && pending + bytes > budget) advance();
         pending += bytes;
     }
 };
@@ -261,7 +274,7 @@ public:
     std::uint64_t meshBytes() const {
         return std::accumulate(cache_.cbegin(), cache_.cend(), std::uint64_t{0},
             [](std::uint64_t total, const auto &entry) {
-                return total + std::uint64_t(entry.second.size) * sizeof(Vertex);
+                return total + entry.second.bytes;
             });
     }
 
@@ -276,7 +289,7 @@ public:
         finalTraceActive_ = false;
         releaseRenderMode();
         for (const auto &entry : cache_) {
-            if (bgfx::isValid(entry.second.buffer)) bgfx::destroy(entry.second.buffer);
+            destroyBuffers(entry.second, nullptr);
         }
         cache_.clear();
         for (auto &pages:assemblyPages_) pages.clear();
@@ -305,7 +318,9 @@ public:
     }
 
     bool draw(const ViewportFrame &frame, QSize pixels, QSize logicalSize, RenderMeasurement &measurement,
-              BgfxPathPreviewState &preview) {
+              BgfxPathPreviewState &preview,
+              std::function<std::optional<GraphicsMemoryBudget>()> query = {}) {
+        budgetExceeded_ = false;
         if (drawPathPreview(frame, pixels, preview)) return true;
         ++serial_;
         auto *metrics = RenderMeasurement::counters();
@@ -316,6 +331,8 @@ public:
         constexpr std::uint64_t vulkanUploadBudget = 24u * 1024 * 1024;
         StaticUploads uploads{measurement, bgfx::getRendererType() == bgfx::RendererType::Vulkan
                                           ? vulkanUploadBudget : 0};
+        uploads.query = std::move(query);
+        std::vector<Buffer *> missing;
         for (std::size_t index = 0; index < frame.geometry.size(); ++index) {
             const Pass pass = Pass(index);
             auto &buffers = drawBuffers_[index];
@@ -328,13 +345,13 @@ public:
                 const auto &first=items.at(i);
                 auto end=i+1;
                 float edgeBias = first.edgeBias;
-                if (first.assemblyGroup>=0) {
+                if (first.assemblyGroup>=0 && !first.indexed.indices) {
                     // Limita le copie temporanee e lo spazio di staging bgfx.
                     constexpr qsizetype capacity=4*1024*1024/sizeof(Vertex);
                     auto vertices=first.assemblyVertices;
                     while (end<items.size()) {
                         const auto &next=items.at(end);
-                        if (next.assemblyGroup!=first.assemblyGroup || next.key.source!=first.key.source
+                        if (next.indexed.indices || next.assemblyGroup!=first.assemblyGroup || next.key.source!=first.key.source
                             || next.assemblyVertices>capacity-vertices) break;
                         vertices+=next.assemblyVertices;
                         edgeBias = std::max(edgeBias, next.edgeBias);
@@ -346,15 +363,41 @@ public:
                     if (pages.size()==page) pages.append(AssemblyPage{});
                     geometry=&pages[page++].resolve(items,i,end);
                 }
-                const auto *entry = bufferFor(*geometry, metrics, uploads);
-                if (!entry) complete = false;
-                else if (entry->size) buffers.push_back({entry,first.model,edgeBias});
+                // I puntatori agli elementi restano validi anche dopo un rehash.
+                auto [it, added] = cache_.try_emplace(geometry->key, *geometry);
+                auto &entry = it->second;
+                entry.used = serial_;
+                if (added) {
+                    missing.push_back(&entry);
+                    if (metrics) ++metrics->meshMisses;
+                } else if (metrics) ++metrics->meshHits;
+                buffers.push_back({&entry,first.model,edgeBias});
                 i=end;
             }
             pages.resize(page);
         }
 
-        retireBuffers(metrics);
+        // Prima individua il riuso dell’intero frame, poi ritira la vecchia
+        // qualità. Evita la sovrapposizione di due scene da vari GiB.
+        const auto retired = retireBuffers(metrics);
+        if (!missing.empty() && retired && uploads.query) {
+            uploads.window.retired(retired);
+            // Conserva il drenaggio iniziale per i grandi cambi di scena.
+            // La finestra avanza ancora solo se manca spazio per un buffer.
+            if (retired >= 64ull * 1024 * 1024)
+                for (int i = 0; i < 3; ++i) uploads.advance();
+        }
+        for (auto *entry : missing) {
+            if (!upload(*entry, metrics, uploads)) {
+                // Non pubblicare né trattenere una scena parziale.
+                for (auto *item : missing) item->used = serial_ - 1;
+                for (auto &list : drawBuffers_) list.clear();
+                retireBuffers(metrics);
+                return false;
+            }
+        }
+        for (auto &list : drawBuffers_)
+            list.erase(std::remove_if(list.begin(), list.end(), [](const Draw &d) { return !d.entry->size; }), list.end());
         QMatrix4x4 projection = frame.viewProjection * frame.view.inverted();
         if (frame.renderCadScene && complete) {
             if (uploads.pending && materialPreview_.needsImageUpload(frame.renderAssets)) flushBgfxFrame(measurement);
@@ -442,6 +485,7 @@ public:
                 // non al buffer condiviso fra istanze e passate.
                 if (model>=0) bgfx::setTransform(frame.assemblyModels.at(model).constData());
                 bgfx::setVertexBuffer(0, entry->buffer);
+                if (bgfx::isValid(entry->indices)) bgfx::setIndexBuffer(entry->indices);
                 submit(pass, entry->size, isFaceStroke(entry->geometry.key), edgeBias);
                 if (pass == Pass::SectionMask) submitBatch(Pass::SectionCap, cap);
             }
@@ -453,19 +497,22 @@ public:
         return complete;
     }
 
+    bool budgetExceeded() const { return budgetExceeded_; }
+
 private:
-    void retireBuffers(RenderCounters *metrics) {
+    bool budgetExceeded_ = false;
+    std::uint64_t retireBuffers(RenderCounters *metrics) {
+        std::uint64_t retired = 0;
         for (auto it = cache_.begin(); it != cache_.end();) {
             if (it->second.used == serial_) {
                 ++it;
                 continue;
             }
-            if (bgfx::isValid(it->second.buffer)) {
-                bgfx::destroy(it->second.buffer);
-                if (metrics) ++metrics->retiredBuffers;
-            }
+            retired += it->second.bytes;
+            destroyBuffers(it->second, metrics);
             it = cache_.erase(it);
         }
+        return retired;
     }
 
     bool drawCad(const ViewportFrame &frame, QSize pixels, const QMatrix4x4 &projection, RenderCounters *metrics) {
@@ -484,7 +531,7 @@ private:
             growBounds(buffer.maximum, minimum, maximum);
             const auto &m = frame.renderMaterials.at(qsizetype(i));
             bodies.push_back({buffer.buffer, {}, m.color, m.metallic, m.roughness, m.opacity,
-                              (buffer.minimum + buffer.maximum) * .5f, m.solid, m.texture, m.ior});
+                              (buffer.minimum + buffer.maximum) * .5f, m.solid, m.texture, m.ior, {}, buffer.indices});
             if (metrics) {
                 ++metrics->drawCalls;
                 metrics->submittedTriangles += buffer.size / 3;
@@ -542,45 +589,83 @@ private:
     std::array<QVector<AssemblyPage>,std::size_t(Pass::Count)> assemblyPages_;
     struct Buffer {
         ViewportFrame::Geometry geometry;
-        bgfx::VertexBufferHandle buffer;
-        std::uint32_t size;
-        std::uint64_t used;
+        explicit Buffer(const ViewportFrame::Geometry &source) : geometry(source) {}
+        bgfx::VertexBufferHandle buffer = BGFX_INVALID_HANDLE;
+        bgfx::IndexBufferHandle indices = BGFX_INVALID_HANDLE;
+        std::uint32_t size = 0; // angoli logici, anche con buffer indicizzato
+        std::uint64_t used = 0, bytes = 0;
         QVector3D minimum, maximum;
     };
+
+    static void destroyBuffers(const Buffer &entry, RenderCounters *metrics) {
+        if (bgfx::isValid(entry.buffer)) {
+            bgfx::destroy(entry.buffer);
+            if (metrics) ++metrics->retiredBuffers;
+        }
+        if (bgfx::isValid(entry.indices)) {
+            bgfx::destroy(entry.indices);
+            if (metrics) ++metrics->retiredBuffers;
+        }
+    }
+
     static bool isFaceStroke(const ViewportFrame::GeometryKey &key) {
         return key.source == ViewportFrame::GeometryKey::Source::FaceEdges;
     }
 
-    const Buffer *bufferFor(const ViewportFrame::Geometry &geometry, RenderCounters *metrics,
-                            StaticUploads &uploads) {
-        auto entry = cache_.find(geometry.key);
-        if (entry == cache_.end()) {
-            if (metrics) ++metrics->meshMisses;
-            auto packed = geometry.pack();
-            if (isFaceStroke(geometry.key)) packed = packStrokes(packed, ViewportFrame::Material::FaceEdge);
-            const auto bytes = std::uint64_t(packed.size()) * sizeof(Vertex);
-            if (bytes > std::numeric_limits<std::uint32_t>::max()) return nullptr;
-            bgfx::VertexBufferHandle handle = BGFX_INVALID_HANDLE;
-            if (bytes) {
-                uploads.beforeUpload(bytes);
-                handle = bgfx::createVertexBuffer(bgfx::copy(packed.constData(), std::uint32_t(bytes)), layout_);
-                if (!bgfx::isValid(handle)) return nullptr;
-                if (metrics) {
-                    ++metrics->vertexBuffers;
-                    metrics->staticMeshBytes += bytes;
-                }
-            }
-            QVector3D minimum, maximum;
-            if (!packed.isEmpty() && geometry.key.material == ViewportFrame::Material::RenderSurface) {
-                minimum = maximum = packed.front().position;
-                for (const auto &vertex : packed) growBounds(vertex.position, minimum, maximum);
-            }
-            entry = cache_.emplace(geometry.key, Buffer{geometry, handle, std::uint32_t(packed.size()), serial_, minimum, maximum}).first;
-        } else if (metrics) {
-            ++metrics->meshHits;
+    bool upload(Buffer &entry, RenderCounters *metrics, StaticUploads &uploads) {
+        const auto &geometry = entry.geometry;
+        const auto &key = geometry.key;
+        const auto &view = geometry.indexed;
+        // Il displacement modifica la topologia. Le facce filtrate, le
+        // normali separate e le pagine di assieme mantengono il pack originale.
+        const bool indexed = view.indices && !key.heightMap && key.face < 0
+            && (view.width == 2 || (bgfx::getCaps()->supported & BGFX_CAPS_INDEX32));
+        QVector<Vertex> packed;
+        if (!indexed) {
+            packed = geometry.pack();
+            if (isFaceStroke(key)) packed = packStrokes(packed, ViewportFrame::Material::FaceEdge);
         }
-        entry->second.used = serial_;
-        return &entry->second;
+        const auto vertexBytes = std::uint64_t(indexed ? view.points : packed.size()) * sizeof(Vertex);
+        const auto indexBytes = indexed ? view.indexBytes() : 0;
+        constexpr auto maxBytes = std::numeric_limits<std::uint32_t>::max();
+        if (vertexBytes > maxBytes || indexBytes > maxBytes || !uploads.reserve(vertexBytes + indexBytes)) {
+            budgetExceeded_ = true;
+            return false;
+        }
+        if (!vertexBytes) return true;
+        if (indexed) {
+            packed.reserve(view.points);
+            for (qsizetype i = 0; i < view.points; ++i)
+                packed.append({view.positions[i], view.normals[i], key.color, float(key.clipped), float(key.material)});
+        }
+        uploads.beforeUpload(vertexBytes);
+        entry.buffer = bgfx::createVertexBuffer(bgfx::copy(packed.constData(), std::uint32_t(vertexBytes)), layout_);
+        if (!bgfx::isValid(entry.buffer)) return false;
+        if (indexed) {
+            uploads.beforeUpload(indexBytes);
+            entry.indices = bgfx::createIndexBuffer(bgfx::copy(view.indices, std::uint32_t(indexBytes)),
+                                                     view.width == 4 ? BGFX_BUFFER_INDEX32 : BGFX_BUFFER_NONE);
+            if (!bgfx::isValid(entry.indices)) return false;
+        }
+        entry.size = std::uint32_t(indexed ? view.corners : packed.size());
+        entry.bytes = vertexBytes + indexBytes;
+        if (metrics) {
+            ++metrics->vertexBuffers;
+            if (indexed) ++metrics->indexBuffers;
+            metrics->staticMeshBytes += entry.bytes;
+        }
+        if (key.material == ViewportFrame::Material::RenderSurface) {
+            // Solo i punti referenziati concorrono ai limiti del materiale.
+            const auto point = [&](std::uint32_t i) {
+                if (!indexed) return packed.at(i).position;
+                const auto j = view.width == 2 ? static_cast<const quint16 *>(view.indices)[i]
+                                               : static_cast<const quint32 *>(view.indices)[i];
+                return view.positions[j];
+            };
+            entry.minimum = entry.maximum = point(0);
+            for (std::uint32_t i = 1; i < entry.size; ++i) growBounds(point(i), entry.minimum, entry.maximum);
+        }
+        return true;
     }
 
     bool drawPathPreview(const ViewportFrame &frame, QSize pixels, BgfxPathPreviewState &preview) {
@@ -1081,7 +1166,13 @@ public:
 
     std::optional<GraphicsMemoryBudget> memory() const {
 #ifdef FORGECAD_HAS_BGFX_METAL
-        if (bgfx::getRendererType() == bgfx::RendererType::Metal) return metal_.memory();
+        if (bgfx::getRendererType() == bgfx::RendererType::Metal) {
+            const auto budget = metal_.memory();
+            if (budget.budgetBytes) return budget;
+        }
+#endif
+#ifdef FORGECAD_HAS_BGFX_D3D11
+        if (bgfx::getRendererType() == bgfx::RendererType::Direct3D11) return d3d11_.memory();
 #endif
 #ifdef FORGECAD_BGFX_VULKAN_DEVICE_INFO
         if (vulkanMemoryProperties_) {
@@ -1110,6 +1201,13 @@ private:
             .arg(caps->vendorId, 4, 16, QLatin1Char('0')).arg(caps->deviceId, 4, 16, QLatin1Char('0'));
 #ifdef FORGECAD_HAS_BGFX_METAL
         if (caps->rendererType == bgfx::RendererType::Metal) adapter_ = metal_.name();
+#endif
+#ifdef FORGECAD_HAS_BGFX_D3D11
+        // acquire() chiama renderFrame prima di init per D3D11. Solo in
+        // questo percorso il thread corrente è anche il thread di rendering.
+        if (caps->rendererType == bgfx::RendererType::Direct3D11) {
+            if (const auto *native = bgfx::getInternalData()) d3d11_.attach(native->context);
+        }
 #endif
 #ifdef FORGECAD_BGFX_VULKAN_DEVICE_INFO
         if (caps->rendererType == bgfx::RendererType::Vulkan) identifyVulkanDevice(*caps);
@@ -1155,6 +1253,9 @@ private:
 #endif
 #ifdef FORGECAD_HAS_BGFX_METAL
     BgfxMetalDevice metal_;
+#endif
+#ifdef FORGECAD_HAS_BGFX_D3D11
+    D3D11Memory d3d11_;
 #endif
     BgfxCallbacks callbacks_;
     QString adapter_;
@@ -1344,12 +1445,15 @@ private:
             return std::nullopt;
         }
         const bool drawn = preview ? renderer_.drawMaterialPreview(pixels, *materialPreview_)
-                                   : renderer_.draw(scene, pixels, size(), frame, pathPreview_);
+                                   : renderer_.draw(scene, pixels, size(), frame, pathPreview_, [this] { return session_->memory(); });
         if (!drawn || !glass_.compose()) {
             submitBgfxFrame(frame);
             // Durante la stabilizzazione della camera il raster può
             // aspettare che bgfx ritiri risorse del frame precedente.
-            if (!preview && pathPreview_.refreshMs >= 0)
+            if (!preview && renderer_.budgetExceeded()) {
+                if (!sceneResourceError_ && meshFallback_) meshFallback_();
+                resourceError(QStringLiteral("Memoria grafica insufficiente per le mesh. Ridurre la qualità o chiudere altre viste."));
+            } else if (!preview && pathPreview_.refreshMs >= 0)
                 schedulePathPreview(*this);
             else
                 resourceError(QStringLiteral("risorse della scena insufficienti"));

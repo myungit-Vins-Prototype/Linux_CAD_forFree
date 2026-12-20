@@ -1369,7 +1369,7 @@ bool readDisplay(ReadStream &in, BodyDisplay &display, quint32 cacheVersion) {
     qint32 quality = -1;
     const auto precision = in.floatingPointPrecision();
     if (cacheVersion >= 5) in.setFloatingPointPrecision(QDataStream::SinglePrecision);
-    in >> quality >> display.vertices >> display.normals >> display.edges >> display.edgeIds
+    in >> quality >> display.vertices.writable() >> display.normals.writable() >> display.edges >> display.edgeIds
        >> display.constructionCurves >> display.faceEdges;
     if (cacheVersion >= 3) in >> display.faceIds >> display.faceLabelPoints;
     if (cacheVersion >= 4) in >> display.triangleFaces;
@@ -1779,7 +1779,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     Kernel::parallelFor(count, Kernel::threadCount(0), [&](std::size_t i) {
         if (!records[i].hasBody || passThrough.at(int(i)) >= 0) return;
         try {
-            bodies[i] = std::make_shared<const Kernel::Body>(
+            bodies[i] = Kernel::publishBody(
                 Kernel::readBodyBinary(std::string_view(records[i].data.constData(), std::size_t(records[i].data.size())), *geometryPool));
             if (records[i].hasDisplay) {
                 try {
@@ -1811,7 +1811,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
             const auto &parent=bodies[feature.firstBody];
             if (!parent || records[i].hasDisplay) return;
             try {
-                bodies[i]=std::make_shared<const Kernel::Body>(Kernel::placeInstance(*parent,*records[i].pose));
+                bodies[i]=Kernel::publishBody(Kernel::placeInstance(*parent,*records[i].pose));
             } catch (const std::exception &) { return; }
         } else if (!bodies[i] && assemblyInstance(feature) && feature.firstBody >= 0 && feature.firstBody < int(i))
             bodies[i] = bodies[feature.firstBody];
@@ -1922,7 +1922,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
             auto active = state.extrusions.at(saved.index);
             active.suppressed = false;
             active.error.clear();
-            active.forgeBody = std::make_shared<const Kernel::Body>(
+            active.forgeBody = Kernel::publishBody(
                 Kernel::readBodyBinary(std::string_view(saved.data.constData(), std::size_t(saved.data.size())), *geometryPool));
             const auto retained = makeSuppressedBodyCache(active, saved.index, state.extrusions, state.calculationAccuracy);
             if (!retained) continue;

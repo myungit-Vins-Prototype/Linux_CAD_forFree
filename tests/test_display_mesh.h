@@ -23,6 +23,84 @@ static void displayMeshTests() {
         for(int face:mesh.faceIds) require(mesh.triangleFaces.contains(face), "etichetta soltanto su faccia con triangoli visibili");
         require(mesh.edgeIds.size()==mesh.edges.size(), "ID dei bordi conservati");
     };
+    // Soglia esatta dei 16 bit, identità della cache e separazione in scrittura.
+    require(!DisplayIndices::worthwhile(8,36) && !DisplayIndices::worthwhile(998,999),
+            "mesh piccole o senza riuso restano dirette");
+    for (int count : {65536,65537}) {
+        DisplayIndices order(count,3);
+        order.append(count-1);order.append(0);order.append(count-1);
+        require(order.at(0)==count-1 && order.at(1)==0 && order.bytes()==3*(count==65536?2:4),
+                "ultimo indice a 16 bit e primo indice a 32 bit");
+    }
+    // Il blocco resta disponibile dopo la distruzione del produttore e
+    // delle copie non più usate. I canali si separano solo alla scrittura.
+    {
+        constexpr qsizetype count=65537;
+        require(!DisplayIndices::usePages(1, count, 3 * count)
+                && DisplayIndices::usePages(2, count, 3 * count)
+                && !DisplayIndices::usePages(1, 200000, 897151)
+                && DisplayIndices::usePages(1, 200000, 897152),
+                "decisione per qualità e dimensione complessiva a 8 MiB");
+        MeshBuffer<quint16> ordinary;
+        ordinary.prepare(65536, false);
+        require(!ordinary.mapped(), "blocco da 128 KiB su heap per corpo ordinario");
+        MeshBuffer<quint16> small, boundary;
+        small.prepare(32767);boundary.prepare(131072);
+        require(!small.mapped(),"sotto 64 KiB resta il vettore Qt");
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+        require(boundary.mapped(),"256 KiB usa sempre pagine dedicate se ammesse");
+#endif
+        boundary.append(7);
+        boundary.squeeze();
+        require(!boundary.mapped() && boundary.size()==1 && boundary.at(0)==7,
+                "dopo il filtro un blocco piccolo torna diretto");
+        DisplayVectors saved;
+        {
+            MeshBuffer<QVector3D> points;
+            points.prepare(count);
+            DisplayIndices order(count,count);
+            for (qsizetype k=0;k<count;++k) {
+                points.append(QVector3D(float(k),1,2));
+                order.append(count-1-k);
+            }
+            saved=DisplayVectors(std::move(points),std::make_shared<const DisplayIndices>(std::move(order)));
+        }
+        const auto snapshot=saved;
+        require(snapshot.first().x()==65536 && snapshot.at(count-1).x()==0
+                && snapshot.storageKey()==saved.storageKey(),"snapshot dei blocchi grandi");
+        saved[0]=QVector3D(1,2,3);
+        require(!saved.indices() && snapshot.first().x()==65536 && saved.first().x()==1,
+                "scrittura privata dopo il rilascio del produttore");
+        saved.clear();
+        require(saved.isEmpty() && snapshot.at(2).x()==65534,"rilascio indipendente dei canali");
+    }
+    const auto sphere=makeSphere(Frame3(),10);
+    BodyDisplay indexed;
+    forgeTessellate(sphere,2,indexed);
+    check(sphere,indexed);
+    const auto &v=indexed.vertices;
+    const auto &n=indexed.normals;
+    require(v.indices() && v.indices()==n.indices() && indexed.vertexStorageBytes()<v.size()*qsizetype(2*sizeof(QVector3D)),
+            "posizioni e normali condividono un solo ordine compatto");
+    const auto points=v.expanded(), normals=n.expanded();
+    qsizetype i=0;
+    for(const auto &point:v) {
+        require(point==points.at(i) && n.at(i)==normals.at(i), "lettura indicizzata e iterazione in ordine");
+        ++i;
+    }
+    require(i==v.size(),"iterazione completa");
+    QByteArray compact, direct;
+    QDataStream out(&compact,QIODevice::WriteOnly), reference(&direct,QIODevice::WriteOnly);
+    out.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    reference.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    out<<v<<n; reference<<points<<normals;
+    require(compact==direct,"formato della cache indipendente dagli indici");
+    auto copy=indexed;
+    const auto originalPoint=v.first();
+    copy.vertices[0]=originalPoint+QVector3D(1,0,0);
+    require(!copy.vertices.indices() && copy.vertices.storageKey()!=v.storageKey() && v.first()==originalPoint
+            && copy.normals.indices()==n.indices() && copy.normals.storageKey()==n.storageKey(),
+            "scrittura locale separa solo il canale modificato e preserva lo snapshot");
     for(int quality:{0,1,2}) {
         // La larghezza resta esatta in double, ma a x=1e8 i due lati
         // coincidono in float: quattro facce collassano, due rimangono.
@@ -85,7 +163,7 @@ static void displayMeshTests() {
             "riuso cache precedente filtra degeneri e non finiti ma conserva triangolo piccolissimo");
     require(reused.vertices.mid(0,fresh.vertices.size())==fresh.vertices && reused.normals.mid(0,fresh.normals.size())==fresh.normals,
             "riuso preserva ordine e normali dei triangoli validi");
-    require(old.vertices.constData()==snapshot.constData() && old.vertices.size()==full.vertices.size()+12,
+    require(old.vertices.storageKey()==snapshot.storageKey() && old.vertices.size()==full.vertices.size()+12,
             "filtro anteprima non modifica cache sorgente o snapshot");
     std::cout << "PASS display float, anteprime, cache precedenti e picking\n";
 }

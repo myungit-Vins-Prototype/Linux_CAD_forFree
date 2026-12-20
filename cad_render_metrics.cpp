@@ -86,13 +86,17 @@ void RenderMetrics::submitted() {
     if (session.lastSubmission != Clock::time_point{})
         sample.intervalUs = microseconds(now - session.lastSubmission);
     session.lastSubmission = now;
-    if (session.input != CameraInput::None && session.inputTime <= session.frameStarted) {
+    // Su alcuni orologi due eventi consecutivi possono avere la stessa
+    // lettura. In quel caso conta se l'input era già noto all'inizio del frame.
+    const bool ready = session.inputTime < session.frameStarted
+        || (session.inputTime == session.frameStarted && sample.input == session.input);
+    if (session.input != CameraInput::None && ready) {
         sample.input = session.input;
         sample.inputToSignalUs = microseconds(now - session.inputTime);
         sample.idleBeforeInputUs = session.inputIdle;
         session.input = CameraInput::None;
         session.inputIdle = -1;
-    }
+    } else sample.input = CameraInput::None;
     const auto total = tessellations.load(std::memory_order_relaxed);
     sample.tessellations = total - session.lastTessellations;
     session.lastTessellations = total;
@@ -117,7 +121,10 @@ std::uint64_t RenderMetrics::overwrittenSamples() const {
 RenderMeasurement::RenderMeasurement(RenderMetrics *metrics)
     : metrics_(metrics && metrics->running() ? metrics : nullptr), previous_(counters_) {
     counters_ = metrics_ ? &sample_.counters : nullptr;
-    if (metrics_) start_ = RenderMetrics::Clock::now();
+    if (metrics_) {
+        start_ = RenderMetrics::Clock::now();
+        sample_.input = metrics_->session_->input;
+    }
 }
 
 RenderMeasurement::~RenderMeasurement() { counters_ = previous_; }

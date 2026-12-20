@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 class QMenu;
 class QByteArray;
@@ -13,6 +14,7 @@ struct MaterialPreviewOptions {
     bool floor = true;
 };
 
+void installMeshFallback(CadViewport *viewport, std::function<void()> fallback);
 void installMaterialPreviewAction(QMenu *menu, CadViewport *viewport);
 QString validateRenderImage(const QByteArray &bytes, bool environment);
 using RenderImageValidator = QString (*)(const QByteArray &, bool);

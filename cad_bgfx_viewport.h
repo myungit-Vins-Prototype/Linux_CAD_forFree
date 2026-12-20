@@ -59,6 +59,7 @@ public:
     QImage captureMaterialPreview(const MaterialPreviewOptions &options);
     PathTraceProgress advancePathTrace(const PathTraceSettings *settings, bool cancel);
     void setPathTracePreview(int bounces, TraceMode mode, int caustics, int abbe);
+    void setMeshFallback(std::function<void()> fallback) { meshFallback_ = std::move(fallback); }
     void setRenderModeFallback(std::function<bool()> fallback);
     const BgfxPathPreviewState &pathPreviewState() const { return pathPreview_; }
 
@@ -70,6 +71,7 @@ protected:
     void reportSceneResourceError(const QString &message, const BgfxViewport::ReportDevice &report);
     bool sceneResourceError_ = false;
     std::function<bool()> renderModeFallback_;
+    std::function<void()> meshFallback_;
     BgfxPathPreviewState pathPreview_;
     bool pathPreviewUpdatePending_ = false;
     std::optional<MaterialPreviewOptions> materialPreview_;

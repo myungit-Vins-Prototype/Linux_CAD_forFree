@@ -69,7 +69,7 @@ static void reopenedPreviewGrid(bool gl) {
             view.requestPreview(existing, 0);
             settle(view);
             require(view.preview_.sceneResult && view.preview_.geometry == existing.forgeBody
-                    && view.preview_.display.vertices.constData() == existing.display.vertices.constData(),
+                    && view.preview_.display.vertices.storageKey() == existing.display.vertices.storageKey(),
                     "Modifica conserva il B-rep e la mesh della funzione");
             const auto grid = view.preview_.display.constructionCurves;
             require(grid == expected, qPrintable(QStringLiteral("griglia U/V di %1 dopo la riapertura").arg(int(type))));
@@ -167,7 +167,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
                     if (existing.feature == BodyFeature::Blend)
                         require(view.isBodyVisibleInScene(existing.firstBody), "la patch conserva il corpo d'ingresso");
                     if (repeat == 0) cachedPatch = view.preview_.display;
-                    else require(view.preview_.display.vertices.constData() == cachedPatch.vertices.constData()
+                    else require(view.preview_.display.vertices.storageKey() == cachedPatch.vertices.storageKey()
                                  && view.preview_.display.constructionCurves.constData() == cachedPatch.constructionCurves.constData(),
                                  "riapertura riusa patch e isoparametriche");
                 } else {
@@ -176,7 +176,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
                         if (operand >= 0 && operand < i && existing.modelBodyId
                             && view.extrusions_.at(operand).modelBodyId == existing.modelBodyId)
                             require(!view.isBodyVisibleInScene(operand), "risultato completo non sovrappone gli stadi dello stesso corpo");
-                    require(view.preview_.display.vertices.constData() == existing.display.vertices.constData()
+                    require(view.preview_.display.vertices.storageKey() == existing.display.vertices.storageKey()
                             && view.preview_.display.edges.constData() == existing.display.edges.constData(),
                             "buffer di scena condivisi senza ritassellazione");
                 }
@@ -188,7 +188,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
                         const auto &part = view.extrusions_.at(k);
                         if (part.feature == BodyFeature::Pattern && part.patternComponent > 0 && part.firstBody == i && !part.suppressed) {
                             require(expected < view.preview_.additionalDisplays.size(), "ogni istanza presente nell'anteprima");
-                            require(view.preview_.additionalDisplays.at(expected).vertices.constData() == part.display.vertices.constData(),
+                            require(view.preview_.additionalDisplays.at(expected).vertices.storageKey() == part.display.vertices.storageKey(),
                                     "istanza disegnata dal buffer esistente");
                             ++expected;
                         }
@@ -393,7 +393,7 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             combined.clearPreview();
             combined.requestPreview(result, 1);
             require(combined.preview_.valid && !combined.previewRunning_
-                    && combined.preview_.display.vertices.constData() == patch.vertices.constData(),
+                    && combined.preview_.display.vertices.storageKey() == patch.vertices.storageKey(),
                     "riapertura della rivoluzione riusa la patch senza worker");
         }
         // Corpo nuovo e funzione additiva, compresi risultati multipli/esclusioni.

@@ -45,6 +45,8 @@ add_library(forgekernel STATIC
     fk_surface_distance.h
     fk_surface_distance.cpp
     fk_topology.h
+    fk_vertex_edges.h
+    fk_vertex_edges.cpp
     fk_topology.cpp
     fk_body_check.h
     fk_body_check.cpp
@@ -55,6 +57,7 @@ add_library(forgekernel STATIC
     fk_primitives.h
     fk_primitives.cpp
     fk_pcurve.h
+    fk_pcurve_checks.h
     fk_pcurve.cpp
     fk_micro.h
     fk_micro.cpp
@@ -71,6 +74,10 @@ add_library(forgekernel STATIC
     fk_classify.h
     fk_classify_uv.h
     fk_classify.cpp
+    fk_cache_budget.h
+    fk_cache_budget.cpp
+    fk_ray_batch.h
+    fk_ray_batch.cpp
     fk_quantize.h
     fk_quantize.cpp
     fk_sheet_gyroid.h
@@ -272,6 +279,22 @@ set_target_properties(forgekernel PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF
 if(FORGECAD_BUILD_OCCT_TESTS)
     add_subdirectory(occt_tests)
 endif()
+
+# Confronto del primo impatto fra scansione, BVH e selezione automatica.
+add_executable(forgekernel_ray_batch_tests tests/fk_test_main.cpp tests/test_ray_batch.cpp)
+target_link_libraries(forgekernel_ray_batch_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_ray_batch_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_ray_batch_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_ray_batch_tests COMMAND forgekernel_ray_batch_tests)
+set_tests_properties(forgekernel_ray_batch_tests PROPERTIES TIMEOUT 90)
+
+# Contorni permanenti, operatori di Eulero e riuso dei classificatori.
+add_executable(forgekernel_adaptive_faces_tests tests/fk_test_main.cpp tests/test_adaptive_faces.cpp)
+target_link_libraries(forgekernel_adaptive_faces_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_adaptive_faces_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_adaptive_faces_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_adaptive_faces_tests COMMAND forgekernel_adaptive_faces_tests)
+set_tests_properties(forgekernel_adaptive_faces_tests PROPERTIES TIMEOUT 90)
 
 # Offset/spessore di lamine e continuazione dei supporti, senza OCCT.
 add_executable(forgekernel_quantize_tests tests/fk_test_main.cpp tests/test_quantize.cpp)

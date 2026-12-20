@@ -1623,6 +1623,17 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     backgroundAction = viewMenu->addAction(QStringLiteral("Sfondo e luce ambiente..."));
     connect(backgroundAction, &QAction::triggered, this, &PdfWindow::editBackground);
     ForgeCad::Gui::installMaterialPreviewAction(viewMenu, viewport);
+    ForgeCad::Gui::installMeshFallback(viewport, [this, viewport, mediumQuality, lowQuality] {
+        const auto quality = viewport->tessellationQuality();
+        if (!quality) return;
+        // Mai ricostruire durante un draw. Rispetta eventuali azioni intervenute.
+        QTimer::singleShot(0, viewport, [this, viewport, quality, mediumQuality, lowQuality] {
+            if (viewport->tessellationQuality() != quality) return;
+            auto *action = quality == 2 ? mediumQuality : lowQuality;
+            action->trigger();
+            statusBar()->showMessage(tr("Memoria grafica insufficiente. Qualità ridotta a %1.").arg(action->text()), 10000);
+        });
+    });
     historyGraphAction = viewMenu->addAction(QStringLiteral("Debug history / storyboard..."));
     historyGraphAction->setToolTip(QStringLiteral("Grafo di feature, schizzi, operandi, riferimenti topologici ed errori di rigenerazione"));
     connect(historyGraphAction, &QAction::triggered, this, [this, viewport] {

@@ -122,7 +122,7 @@ void SurfacePolesVisibility::update(const QVector<QVector3D> &points, const QVec
     key = qHashMulti(key,pixels.width(),pixels.height(),clip,plane.x(),plane.y(),plane.z(),plane.w(),bool(QOpenGLContext::currentContext()));
     for (const auto &display : occluders) {
         const auto &base = display.instancedBase && !display.instanceTransforms.isEmpty() ? *display.instancedBase : display;
-        key = qHashMulti(key,quintptr(base.vertices.constData()),base.vertices.size(),display.instanceTransforms.size());
+        key = qHashMulti(key,quintptr(base.vertices.storageKey()),base.vertices.size(),display.instanceTransforms.size());
         for (const auto &transform : display.instanceTransforms) key = qHashBits(transform.constData(),16*sizeof(float),key);
     }
     if (!through && (!depthValid_ || quint64(key) != depthKey_)) {

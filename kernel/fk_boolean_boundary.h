@@ -12,5 +12,7 @@ bool certifyEllipseBoundarySegment(const Ellipse<3> &ellipse, Interval range, bo
 // limite continuo, oppure infinito se dati/famiglia/budget non sono risolti.
 double ellipseAffinePCurveError(const Ellipse<3> &ellipse, Interval range, const Surface &surface,
                                 const Curve<2> &pcurve);
+// Tangenza esatta per i tagli booleani fra piano e toro ad asse cartesiano.
+bool tangentTorusPlane(const Plane &support, const ToroidalSurface &torus);
 } // namespace ForgeCad::Kernel::detail
 #endif

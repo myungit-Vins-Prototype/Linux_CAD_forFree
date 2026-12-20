@@ -53,7 +53,9 @@ static void surfacePolesSoft(bool gl=false) {
                 require(!interaction->interacting()&&model->values(driver)==baseline&&model->values(nearby)==oldNeighbor&&model->automaticRows().isEmpty(),"Esc ripristina anche il campo morbido");}
             else {send(QEvent::MouseButtonRelease,point+QPointF(0,-12));require(!interaction->interacting(),"rilascio termina il gesto morbido");}
         }
-        auto *ok=dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);wait(120);
+        auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+        require(buttons && buttons->button(QDialogButtonBox::Ok), "conferma del pannello poli disponibile");
+        auto *ok = buttons->button(QDialogButtonBox::Ok);wait(120);
         QElapsedTimer ready;ready.start();while((!ok->isEnabled()||view->previewPending())&&ready.elapsed()<10000)QApplication::processEvents();
         require(ok->isEnabled()&&view->previewError().isEmpty(),"anteprima morbida valida");
         driverResult=model->values(driver);neighborResult=model->values(nearby);

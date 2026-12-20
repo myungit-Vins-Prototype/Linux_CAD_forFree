@@ -570,7 +570,7 @@ struct BodyIO {
         Writer out;
         out.raw(kMagic, 4);
         std::uint32_t version = 2;
-        for (const Face &face : body.faces_)
+        for (const Face &face : body.tables_.read<Face>())
             if (const auto spline = std::dynamic_pointer_cast<const BSplineSurface>(face.surface))
                 if (spline->isUPeriodic() || spline->isVPeriodic()) version = 3;
         out.u32(version);
@@ -578,20 +578,20 @@ struct BodyIO {
         // Prima tutta la geometria, poi la topologia con gli indici.
         GeometryWriter geometry(out, version);
         std::vector<int> edgeCurves, finCurves, faceSurfaces;
-        for (const Edge &e : body.edges_) edgeCurves.push_back(geometry.curve<3>(e.curve));
-        for (const Fin &f : body.fins_) finCurves.push_back(geometry.curve<2>(f.pcurve));
-        for (const Face &f : body.faces_) faceSurfaces.push_back(geometry.surface(f.surface));
+        for (const Edge &e : body.tables_.read<Edge>()) edgeCurves.push_back(geometry.curve<3>(e.curve));
+        for (const Fin &f : body.tables_.read<Fin>()) finCurves.push_back(geometry.curve<2>(f.pcurve));
+        for (const Face &f : body.tables_.read<Face>()) faceSurfaces.push_back(geometry.surface(f.surface));
         out.u8(EndOfGeometry);
 
-        out.u32(std::uint32_t(body.vertices_.size()));
-        for (const Vertex &v : body.vertices_) {
+        out.u32(std::uint32_t(body.tables_.read<Vertex>().size()));
+        for (const Vertex &v : body.tables_.read<Vertex>()) {
             out.vec(v.point);
             out.f64(v.tolerance);
             out.flag(v.alive);
         }
-        out.u32(std::uint32_t(body.edges_.size()));
-        for (std::size_t i = 0; i < body.edges_.size(); ++i) {
-            const Edge &e = body.edges_[i];
+        out.u32(std::uint32_t(body.tables_.read<Edge>().size()));
+        for (std::size_t i = 0; i < body.tables_.read<Edge>().size(); ++i) {
+            const Edge &e = body.tables_.read<Edge>()[i];
             out.i32(e.forward.index);
             out.i32(e.backward.index);
             out.i32(edgeCurves[i]);
@@ -600,25 +600,25 @@ struct BodyIO {
             out.f64(e.tolerance);
             out.flag(e.alive);
         }
-        out.u32(std::uint32_t(body.fins_.size()));
-        for (std::size_t i = 0; i < body.fins_.size(); ++i) {
-            const Fin &f = body.fins_[i];
+        out.u32(std::uint32_t(body.tables_.read<Fin>().size()));
+        for (std::size_t i = 0; i < body.tables_.read<Fin>().size(); ++i) {
+            const Fin &f = body.tables_.read<Fin>()[i];
             for (int id : {f.loop.index, f.edge.index, f.next.index, f.previous.index, f.vertex.index}) out.i32(id);
             out.flag(f.sense);
             out.i32(finCurves[i]);
             out.f64(f.pcurveTolerance);
             out.flag(f.alive);
         }
-        out.u32(std::uint32_t(body.loops_.size()));
-        for (const Loop &l : body.loops_) {
+        out.u32(std::uint32_t(body.tables_.read<Loop>().size()));
+        for (const Loop &l : body.tables_.read<Loop>()) {
             out.i32(l.face.index);
             out.i32(l.first.index);
             out.i32(l.isolatedVertex.index);
             out.flag(l.alive);
         }
-        out.u32(std::uint32_t(body.faces_.size()));
-        for (std::size_t i = 0; i < body.faces_.size(); ++i) {
-            const Face &f = body.faces_[i];
+        out.u32(std::uint32_t(body.tables_.read<Face>().size()));
+        for (std::size_t i = 0; i < body.tables_.read<Face>().size(); ++i) {
+            const Face &f = body.tables_.read<Face>()[i];
             out.i32(f.shell.index);
             out.u32(std::uint32_t(f.loops.size()));
             for (LoopId l : f.loops) out.i32(l.index);
@@ -626,15 +626,15 @@ struct BodyIO {
             out.flag(f.sense);
             out.flag(f.alive);
         }
-        out.u32(std::uint32_t(body.shells_.size()));
-        for (const Shell &s : body.shells_) {
+        out.u32(std::uint32_t(body.tables_.read<Shell>().size()));
+        for (const Shell &s : body.tables_.read<Shell>()) {
             out.i32(s.region.index);
             out.u32(std::uint32_t(s.faces.size()));
             for (FaceId f : s.faces) out.i32(f.index);
             out.flag(s.alive);
         }
-        out.u32(std::uint32_t(body.regions_.size()));
-        for (const Region &r : body.regions_) {
+        out.u32(std::uint32_t(body.tables_.read<Region>().size()));
+        for (const Region &r : body.tables_.read<Region>()) {
             out.flag(r.solid);
             out.u32(std::uint32_t(r.shells.size()));
             for (ShellId s : r.shells) out.i32(s.index);
@@ -655,14 +655,14 @@ struct BodyIO {
         geometry.readAll();
 
         Body body;
-        body.vertices_.resize(in.count(33));
-        for (Vertex &v : body.vertices_) {
+        body.tables_.edit<Vertex>().resize(in.count(33));
+        for (Vertex &v : body.tables_.edit<Vertex>()) {
             v.point = in.vec<3>();
             v.tolerance = in.f64();
             v.alive = in.flag();
         }
-        body.edges_.resize(in.count(37));
-        for (Edge &e : body.edges_) {
+        body.tables_.edit<Edge>().resize(in.count(37));
+        for (Edge &e : body.tables_.edit<Edge>()) {
             e.forward = FinId(in.i32());
             e.backward = FinId(in.i32());
             e.curve = geometry.curve<3>(in.i32());
@@ -671,8 +671,8 @@ struct BodyIO {
             e.tolerance = in.f64();
             e.alive = in.flag();
         }
-        body.fins_.resize(in.count(34));
-        for (Fin &f : body.fins_) {
+        body.tables_.edit<Fin>().resize(in.count(34));
+        for (Fin &f : body.tables_.edit<Fin>()) {
             f.loop = LoopId(in.i32());
             f.edge = EdgeId(in.i32());
             f.next = FinId(in.i32());
@@ -683,15 +683,15 @@ struct BodyIO {
             f.pcurveTolerance = in.f64();
             f.alive = in.flag();
         }
-        body.loops_.resize(in.count(13));
-        for (Loop &l : body.loops_) {
+        body.tables_.edit<Loop>().resize(in.count(13));
+        for (Loop &l : body.tables_.edit<Loop>()) {
             l.face = FaceId(in.i32());
             l.first = FinId(in.i32());
             l.isolatedVertex = VertexId(in.i32());
             l.alive = in.flag();
         }
-        body.faces_.resize(in.count(14));
-        for (Face &f : body.faces_) {
+        body.tables_.edit<Face>().resize(in.count(14));
+        for (Face &f : body.tables_.edit<Face>()) {
             f.shell = ShellId(in.i32());
             f.loops.resize(in.count(4));
             for (LoopId &l : f.loops) l = LoopId(in.i32());
@@ -699,15 +699,15 @@ struct BodyIO {
             f.sense = in.flag();
             f.alive = in.flag();
         }
-        body.shells_.resize(in.count(9));
-        for (Shell &s : body.shells_) {
+        body.tables_.edit<Shell>().resize(in.count(9));
+        for (Shell &s : body.tables_.edit<Shell>()) {
             s.region = RegionId(in.i32());
             s.faces.resize(in.count(4));
             for (FaceId &f : s.faces) f = FaceId(in.i32());
             s.alive = in.flag();
         }
-        body.regions_.resize(in.count(6));
-        for (Region &r : body.regions_) {
+        body.tables_.edit<Region>().resize(in.count(6));
+        for (Region &r : body.tables_.edit<Region>()) {
             r.solid = in.flag();
             r.shells.resize(in.count(4));
             for (ShellId &s : r.shells) s = ShellId(in.i32());
@@ -725,39 +725,39 @@ struct BodyIO {
             if ((optional && index == -1) || (index >= 0 && std::size_t(index) < size)) return;
             throw std::invalid_argument("readBodyBinary: indice di un'entita' non valido");
         };
-        for (const Edge &e : body.edges_) {
+        for (const Edge &e : body.tables_.read<Edge>()) {
             if (!e.alive) continue;
-            check(e.forward.index, body.fins_.size(), true);
-            check(e.backward.index, body.fins_.size(), true);
+            check(e.forward.index, body.tables_.read<Fin>().size(), true);
+            check(e.backward.index, body.tables_.read<Fin>().size(), true);
         }
-        for (const Fin &f : body.fins_) {
+        for (const Fin &f : body.tables_.read<Fin>()) {
             if (!f.alive) continue;
-            check(f.loop.index, body.loops_.size(), false);
-            check(f.edge.index, body.edges_.size(), false);
-            check(f.next.index, body.fins_.size(), false);
-            check(f.previous.index, body.fins_.size(), false);
-            check(f.vertex.index, body.vertices_.size(), false);
+            check(f.loop.index, body.tables_.read<Loop>().size(), false);
+            check(f.edge.index, body.tables_.read<Edge>().size(), false);
+            check(f.next.index, body.tables_.read<Fin>().size(), false);
+            check(f.previous.index, body.tables_.read<Fin>().size(), false);
+            check(f.vertex.index, body.tables_.read<Vertex>().size(), false);
         }
-        for (const Loop &l : body.loops_) {
+        for (const Loop &l : body.tables_.read<Loop>()) {
             if (!l.alive) continue;
-            check(l.face.index, body.faces_.size(), false);
-            check(l.first.index, body.fins_.size(), true);
-            check(l.isolatedVertex.index, body.vertices_.size(), true);
+            check(l.face.index, body.tables_.read<Face>().size(), false);
+            check(l.first.index, body.tables_.read<Fin>().size(), true);
+            check(l.isolatedVertex.index, body.tables_.read<Vertex>().size(), true);
         }
-        for (const Face &f : body.faces_) {
+        for (const Face &f : body.tables_.read<Face>()) {
             if (!f.alive) continue;
-            check(f.shell.index, body.shells_.size(), false);
-            for (LoopId l : f.loops) check(l.index, body.loops_.size(), false);
+            check(f.shell.index, body.tables_.read<Shell>().size(), false);
+            for (LoopId l : f.loops) check(l.index, body.tables_.read<Loop>().size(), false);
         }
-        for (const Shell &s : body.shells_) {
+        for (const Shell &s : body.tables_.read<Shell>()) {
             if (!s.alive) continue;
-            check(s.region.index, body.regions_.size(), false);
-            for (FaceId f : s.faces) check(f.index, body.faces_.size(), false);
+            check(s.region.index, body.tables_.read<Region>().size(), false);
+            for (FaceId f : s.faces) check(f.index, body.tables_.read<Face>().size(), false);
         }
-        for (const Region &r : body.regions_)
+        for (const Region &r : body.tables_.read<Region>())
             if (r.alive)
-                for (ShellId s : r.shells) check(s.index, body.shells_.size(), false);
-        if (body.regions_.empty()) throw std::invalid_argument("readBodyBinary: manca la region esterna");
+                for (ShellId s : r.shells) check(s.index, body.tables_.read<Shell>().size(), false);
+        if (body.tables_.read<Region>().empty()) throw std::invalid_argument("readBodyBinary: manca la region esterna");
     }
 };
 

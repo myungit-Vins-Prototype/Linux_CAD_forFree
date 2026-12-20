@@ -56,6 +56,12 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
+add_library(forgecad_memory STATIC cad_memory.cpp cad_memory.h cad_mesh_page_policy.h)
+set_target_properties(forgecad_memory PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+if(WIN32)
+    target_link_libraries(forgecad_memory PRIVATE psapi)
+endif()
+
 add_library(forgecad_render_metrics STATIC cad_render_metrics.cpp cad_render_metrics.h)
 set_target_properties(forgecad_render_metrics PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets)
@@ -110,7 +116,7 @@ if(forgecad_bgfx_enabled)
         cad_path_trace_oidn.cpp cad_path_trace_oidn.h)
     set_property(SOURCE forgeCad2026_viewport_surface.cpp forgeCad2026_viewport_frame.cpp forgeCad2026.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS FORGECAD_HAS_BGFX=1)
-    target_link_libraries(forgecad_bgfx PRIVATE bgfx::bgfx bgfx::bimg_decode Qt6::Widgets forgecad_render_metrics)
+    target_link_libraries(forgecad_bgfx PRIVATE bgfx::bgfx forgecad_memory bgfx::bimg_decode Qt6::Widgets forgecad_render_metrics)
     target_compile_options(forgecad_bgfx PRIVATE -Wall -Wextra -Wpedantic)
     # Il decoder del SDK bgfx usa le utility bx C++20.
     set_property(TARGET forgecad_bgfx PROPERTY CXX_STANDARD 20)
@@ -135,6 +141,8 @@ if(forgecad_bgfx_enabled)
             COMMAND /bin/chmod u+x "${bgfx_shaderc}"
             DEPENDS bgfx::shaderc VERBATIM)
     elseif(WIN32)
+        target_sources(forgecad_bgfx PRIVATE cad_d3d11_memory.h cad_d3d11_memory.cpp)
+        target_link_libraries(forgecad_bgfx PRIVATE dxguid)
         target_compile_definitions(forgecad_bgfx PRIVATE FORGECAD_HAS_BGFX_D3D11=1)
         set(bgfx_shader_platform windows)
         set(bgfx_shader_profiles s_5_0)
@@ -245,6 +253,7 @@ else()
     set(FORGECAD_ZSTD_TARGET forgecad_zstd)
 endif()
 find_package(Threads REQUIRED)
+target_link_libraries(forgecad_memory PRIVATE Threads::Threads)
 # OpenCASCADE (OCCT) serve solo ai test di confronto del kernel
 # (kernel/occt_tests): l'applicazione usa soltanto il kernel proprio, non
 # collega OCCT e si configura e compila anche senza.
@@ -392,8 +401,6 @@ add_executable(forgecad
     cad_performance_benchmark.h
     cad_performance_inspector.cpp
     cad_performance_inspector.h
-    cad_memory.h
-    cad_memory.cpp
     cad_overlay_renderer.h
     cad_overlay_renderer.cpp
     cad_curve_solver.h
@@ -569,7 +576,7 @@ add_executable(forgecad
     ${FORGE_CAD_CUDA_SOURCE}
     icons/forgecad.qrc
 )
-target_link_libraries(forgecad PRIVATE forgecad_compute forgecad_render_metrics)
+target_link_libraries(forgecad PRIVATE forgecad_compute forgecad_memory forgecad_render_metrics)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(forgecad PRIVATE cad_macos_menu.h cad_macos_menu.mm)
@@ -767,14 +774,36 @@ endif()
 # Algebra del solver senza Qt/GPU: riferimento indipendente e componenti connesse.
 add_executable(forgecad_constraint_linear_tests tests/test_constraint_linear.cpp)
 target_include_directories(forgecad_constraint_linear_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_compile_options(forgecad_constraint_linear_tests PRIVATE -Wall -Wextra -Wpedantic)
+# Stesse regole del kernel per il confronto esatto fra i due percorsi QR.
+target_compile_options(forgecad_constraint_linear_tests PRIVATE -Wall -Wextra -Wpedantic
+    "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
 add_test(NAME forgecad_constraint_linear_tests COMMAND forgecad_constraint_linear_tests)
 set_tests_properties(forgecad_constraint_linear_tests PROPERTIES TIMEOUT 30)
 
-# Durata delle mesh CPU/VBO della cache; la variante --gl e' una prova nativa manuale.
+# Pagine native e budget. Le prove su dispositivo restano separate dalla RAM.
+add_executable(forgecad_native_memory_tests tests/test_native_memory.cpp)
+target_include_directories(forgecad_native_memory_tests PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(forgecad_native_memory_tests PRIVATE forgecad_memory)
+set_target_properties(forgecad_native_memory_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgecad_native_memory_tests COMMAND forgecad_native_memory_tests)
+set_tests_properties(forgecad_native_memory_tests PROPERTIES TIMEOUT 30)
+if(WIN32)
+    target_sources(forgecad_native_memory_tests PRIVATE cad_d3d11_memory.cpp)
+    target_link_libraries(forgecad_native_memory_tests PRIVATE d3d11 dxguid)
+    add_test(NAME forgecad_dxgi_memory_tests COMMAND forgecad_native_memory_tests --device)
+    add_test(NAME forgecad_warp_memory_tests COMMAND forgecad_native_memory_tests --warp)
+    set_tests_properties(forgecad_dxgi_memory_tests forgecad_warp_memory_tests PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+elseif(APPLE AND TARGET forgecad_bgfx)
+    target_compile_definitions(forgecad_native_memory_tests PRIVATE FORGECAD_TEST_METAL=1)
+    target_compile_features(forgecad_native_memory_tests PRIVATE cxx_std_20)
+    target_link_libraries(forgecad_native_memory_tests PRIVATE forgecad_bgfx bgfx::bgfx Qt6::Core)
+    add_test(NAME forgecad_metal_memory_tests COMMAND forgecad_native_memory_tests --metal)
+    set_tests_properties(forgecad_metal_memory_tests PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(forgecad_display_cache_memory_tests tests/test_display_cache_memory.cpp cad_display_cache.cpp)
 target_include_directories(forgecad_display_cache_memory_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(forgecad_display_cache_memory_tests PRIVATE Qt6::Gui Qt6::OpenGL OpenGL::GL forgecad_render_metrics)
+target_link_libraries(forgecad_display_cache_memory_tests PRIVATE Qt6::Gui forgecad_memory Qt6::OpenGL OpenGL::GL forgecad_render_metrics)
 target_compile_options(forgecad_display_cache_memory_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME forgecad_display_cache_memory_tests COMMAND forgecad_display_cache_memory_tests)
 set_tests_properties(forgecad_display_cache_memory_tests PROPERTIES TIMEOUT 30
@@ -784,7 +813,7 @@ set_tests_properties(forgecad_display_cache_memory_tests PROPERTIES TIMEOUT 30
 add_executable(forgecad_mesh_export_backend_tests tests/test_mesh_export_backends.cpp
     cad_export.cpp cad_cuda_tessellation.cpp ${FORGE_CAD_CUDA_SOURCE})
 target_include_directories(forgecad_mesh_export_backend_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(forgecad_mesh_export_backend_tests PRIVATE forgekernel Qt6::Core Qt6::Gui)
+target_link_libraries(forgecad_mesh_export_backend_tests PRIVATE forgecad_memory forgekernel Qt6::Core Qt6::Gui)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(forgecad_mesh_export_backend_tests PRIVATE ${FORGECAD_METAL_FRAMEWORK} ${FORGECAD_FOUNDATION_FRAMEWORK})
     add_test(NAME forgecad_mesh_export_metal_tests COMMAND forgecad_mesh_export_backend_tests --require-gpu)
@@ -804,7 +833,7 @@ if(FORGECAD_ENABLE_CUDA AND CMAKE_CUDA_COMPILER)
         ENVIRONMENT "FORGECAD_CUDA_SPECIALIZED=1;FORGECAD_CUDA_GENERIC=0")
 endif()
 
-# Durata delle mesh CPU/VBO della cache; la variante --gl e' una prova nativa manuale.
+# Pagine native e budget. Le prove su dispositivo restano separate dalla RAM.
 
 # Test delle interazioni del viewport (Qt offscreen); --gl verifica anche i VBO
 # quando e' disponibile una sessione grafica con OpenGL desktop.
@@ -839,7 +868,7 @@ if(FORGECAD_BUILD_VIEW_TESTS)
     add_executable(forgecad_view_tests tests/test_viewport.cpp tests/test_document_theme_tabs.h tests/test_declared_history_cache.h tests/test_boolean_history.h tests/test_blend_history.h tests/test_extrusion_history.h tests/test_revolution_history.h tests/test_all_history.h tests/test_native_revisions.h tests/test_workspace_revisions.h tests/test_linked_drawing.h tests/test_drawing_workflow.h tests/test_drawing_revisions.h tests/test_projected_drawing_file.h tests/test_drawing_multisheet.h tests/test_drawing_revision_restore.h tests/test_drawing_release.h tests/test_catalog_recovery_gui.h tests/test_surface_tools_gui.h tests/test_document_units.h tests/test_history_suppression.h tests/test_function_panels.h tests/test_preview_selection_state.h tests/test_chamfer_preview_editing.h tests/test_sketch_projection_fit_validation.h tests/test_advanced_fillets.h tests/test_fillet_refinements.h tests/test_drawing_mouse.h tests/test_drawing_section_model.h tests/test_drawing_performance.h cuda_support_cpu.cpp ${FORGECAD_VIEW_TEST_SOURCES})
     add_dependencies(forgecad_view_tests forgecad) # genera l'impronta una sola volta, prima dei test
     target_include_directories(forgecad_view_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    target_link_libraries(forgecad_view_tests PRIVATE Qt6::Test forgecad_compute forgecad_render_metrics Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets OpenGL::GL forgekernel ZLIB::ZLIB ${FORGECAD_ZSTD_TARGET})
+    target_link_libraries(forgecad_view_tests PRIVATE Qt6::Test forgecad_memory forgecad_compute forgecad_render_metrics Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets OpenGL::GL forgekernel ZLIB::ZLIB ${FORGECAD_ZSTD_TARGET})
     if(TARGET forgecad_bgfx)
         target_link_libraries(forgecad_view_tests PRIVATE forgecad_bgfx)
         add_executable(forgecad_trace_optics_tests tests/test_trace_optics.cpp)
@@ -1099,14 +1128,14 @@ set_tests_properties(forgecad_application_theme_tests PROPERTIES TIMEOUT 15 ENVI
 
 add_executable(forgecad_expression_tests tests/test_expression.cpp cad_expression.cpp)
 target_include_directories(forgecad_expression_tests PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/kernel)
-target_link_libraries(forgecad_expression_tests PRIVATE Qt6::Widgets)
+target_link_libraries(forgecad_expression_tests PRIVATE forgecad_memory Qt6::Widgets)
 target_compile_options(forgecad_expression_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME forgecad_expression_tests COMMAND forgecad_expression_tests)
 set_tests_properties(forgecad_expression_tests PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(forgecad_shape_analysis_tests tests/test_shape_analysis.cpp cad_shape_analysis.cpp cad_draft_analysis.cpp)
 target_include_directories(forgecad_shape_analysis_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(forgecad_shape_analysis_tests PRIVATE Qt6::Widgets Qt6::OpenGL forgekernel)
+target_link_libraries(forgecad_shape_analysis_tests PRIVATE forgecad_memory Qt6::Widgets Qt6::OpenGL forgekernel)
 add_test(NAME forgecad_shape_analysis_tests COMMAND forgecad_shape_analysis_tests)
 
 add_executable(forgecad_document_compression_tests tests/test_document_compression.cpp cad_document_read.cpp)
@@ -1151,12 +1180,12 @@ set_tests_properties(forgecad_catalog_recovery_tests PROPERTIES TIMEOUT 60)
 # Dipendenze del modello: test autonomo, senza includere la GUI o il kernel.
 add_executable(forgecad_feature_dependencies_tests tests/test_feature_dependencies.cpp cad_feature_dependencies.cpp)
 target_include_directories(forgecad_feature_dependencies_tests PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(forgecad_feature_dependencies_tests PRIVATE Qt6::Gui)
+target_link_libraries(forgecad_feature_dependencies_tests PRIVATE forgecad_memory Qt6::Gui)
 add_test(NAME forgecad_feature_dependencies_tests COMMAND forgecad_feature_dependencies_tests)
 
 add_executable(forgecad_geometry_refs_tests tests/test_geometry_refs.cpp cad_model_history.cpp cad_feature_dependencies.cpp)
 target_include_directories(forgecad_geometry_refs_tests PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/kernel)
-target_link_libraries(forgecad_geometry_refs_tests PRIVATE Qt6::Gui)
+target_link_libraries(forgecad_geometry_refs_tests PRIVATE forgecad_memory Qt6::Gui)
 target_compile_options(forgecad_geometry_refs_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME forgecad_geometry_refs_tests COMMAND forgecad_geometry_refs_tests)
 set_tests_properties(forgecad_geometry_refs_tests PROPERTIES TIMEOUT 30)
@@ -1337,7 +1366,7 @@ set_source_files_properties(cad_sketch_offset.cpp cad_mass.cpp PROPERTIES COMPIL
 add_executable(forgecad_sketch_offset_validation_tests tests/test_sketch_offset_validation.cpp cad_sketch_offset.cpp cad_curve_solver.cpp cad_ellipse.cpp)
 target_include_directories(forgecad_sketch_offset_validation_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(forgecad_sketch_offset_validation_tests SYSTEM PRIVATE "$<TARGET_PROPERTY:Qt6::Gui,INTERFACE_INCLUDE_DIRECTORIES>")
-target_link_libraries(forgecad_sketch_offset_validation_tests PRIVATE forgekernel Qt6::Core)
+target_link_libraries(forgecad_sketch_offset_validation_tests PRIVATE forgecad_memory forgekernel Qt6::Core)
 target_compile_options(forgecad_sketch_offset_validation_tests PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(forgecad_sketch_offset_validation_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 add_test(NAME forgecad_sketch_offset_validation_tests COMMAND forgecad_sketch_offset_validation_tests)

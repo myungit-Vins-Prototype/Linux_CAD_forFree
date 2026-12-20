@@ -325,6 +325,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
             bgfx::setUniform(properties_, &properties);
             bgfx::setTransform(body.transform.constData());
             bgfx::setVertexBuffer(0, body.buffer);
+            if (bgfx::isValid(body.indices)) bgfx::setIndexBuffer(body.indices);
             bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
             bgfx::submit(shadowView, depth_);
         }
@@ -361,6 +362,7 @@ bool BgfxMaterialPreview::drawCad(const QSize &pixels, const MaterialPreviewOpti
         const QVector4D properties(body.metallic, body.roughness, body.opacity, groundSurface ? -body.ior : body.ior);
         bgfx::setTransform(body.transform.constData());
         bgfx::setVertexBuffer(0, body.buffer);
+        if (bgfx::isValid(body.indices)) bgfx::setIndexBuffer(body.indices);
         bgfx::setUniform(camera_, &camera);
         bgfx::setUniform(light_, &lampInfo);
         bgfx::setTexture(3, lightSampler_, lightData_);

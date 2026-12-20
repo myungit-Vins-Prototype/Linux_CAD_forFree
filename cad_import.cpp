@@ -66,7 +66,7 @@ QString importCadFile(const QString &path, QVector<ImportedPart> &parts, QString
                 failures[i] = QStringLiteral("%1: non si salva nel documento (%2)").arg(part.name, QString::fromUtf8(failure.what()));
                 return;
             }
-            part.body = std::make_shared<const Kernel::Body>(std::move(b.body));
+            part.body = Kernel::publishBody(std::move(b.body));
             registerImportedHistory(part.body);
         } catch (...) { unexpected[i] = std::current_exception(); }
     });

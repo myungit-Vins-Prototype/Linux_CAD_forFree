@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <memory>
+#include <memory_resource>
 #include <utility>
 
 #include "fk_intersect.h"
@@ -30,6 +31,9 @@ PointLocation classifyPointOnFace(const Body &body, FaceId face, const Vec3 &poi
 class FaceClassifier {
 public:
     FaceClassifier(const Body &body, FaceId face, double tolerance);
+    // Per un lotto con budget. La risorsa deve sopravvivere al classificatore
+    // e a tutte le sue copie, inclusa la distruzione dell'ultimo riferimento.
+    FaceClassifier(const Body &body, FaceId face, double tolerance, std::pmr::memory_resource &memory);
     PointLocation classify(const Vec3 &point) const;
 private:
     struct Data;

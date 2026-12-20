@@ -1,6 +1,8 @@
 #include "fk_topology.h"
 
 #include <algorithm>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 
 #include "fk_curve_ops.h"
@@ -35,55 +37,142 @@ std::vector<IdT> aliveIds(const std::vector<T> &store) {
     return result;
 }
 
-template <class IdT>
-void eraseValue(std::vector<IdT> &values, IdT value) {
+template <class Container, class IdT>
+void eraseValue(Container &values, IdT value) {
     values.erase(std::remove(values.begin(), values.end(), value), values.end());
 }
 
 }
 
-Body::Body() { regions_.push_back(Region{}); }  // region 0: esterno
+FaceLoops::FaceLoops(std::initializer_list<LoopId> ids) {
+    reserve(ids.size());
+    std::copy(ids.begin(), ids.end(), begin());
+    size_ = static_cast<std::uint32_t>(ids.size());
+}
 
-const Vertex &Body::vertex(VertexId id) const { return entity(vertices_, id, "vertice"); }
-Vertex &Body::vertex(VertexId id) { return entity(vertices_, id, "vertice"); }
-const Edge &Body::edge(EdgeId id) const { return entity(edges_, id, "edge"); }
-Edge &Body::edge(EdgeId id) { return entity(edges_, id, "edge"); }
-const Fin &Body::fin(FinId id) const { return entity(fins_, id, "fin"); }
-Fin &Body::fin(FinId id) { return entity(fins_, id, "fin"); }
-const Loop &Body::loop(LoopId id) const { return entity(loops_, id, "loop"); }
-Loop &Body::loop(LoopId id) { return entity(loops_, id, "loop"); }
-const Face &Body::face(FaceId id) const { return entity(faces_, id, "faccia"); }
-Face &Body::face(FaceId id) { return entity(faces_, id, "faccia"); }
-const Shell &Body::shell(ShellId id) const { return entity(shells_, id, "shell"); }
-Shell &Body::shell(ShellId id) { return entity(shells_, id, "shell"); }
-const Region &Body::region(RegionId id) const { return entity(regions_, id, "region"); }
-Region &Body::region(RegionId id) { return entity(regions_, id, "region"); }
+FaceLoops::FaceLoops(const FaceLoops &other) {
+    reserve(other.size());
+    std::copy(other.begin(), other.end(), begin());
+    size_ = other.size_;
+}
 
-bool Body::contains(VertexId id) const { return isAlive(vertices_, id); }
-bool Body::contains(EdgeId id) const { return isAlive(edges_, id); }
-bool Body::contains(FinId id) const { return isAlive(fins_, id); }
-bool Body::contains(LoopId id) const { return isAlive(loops_, id); }
-bool Body::contains(FaceId id) const { return isAlive(faces_, id); }
-bool Body::contains(ShellId id) const { return isAlive(shells_, id); }
-bool Body::contains(RegionId id) const { return isAlive(regions_, id); }
+bool operator==(const FaceLoops &a, const FaceLoops &b) noexcept {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end());
+}
 
-std::vector<VertexId> Body::vertices() const { return aliveIds<VertexId>(vertices_); }
-std::vector<EdgeId> Body::edges() const { return aliveIds<EdgeId>(edges_); }
-std::vector<FinId> Body::fins() const { return aliveIds<FinId>(fins_); }
-std::vector<LoopId> Body::loops() const { return aliveIds<LoopId>(loops_); }
-std::vector<FaceId> Body::faces() const { return aliveIds<FaceId>(faces_); }
-std::vector<ShellId> Body::shells() const { return aliveIds<ShellId>(shells_); }
-std::vector<RegionId> Body::regions() const { return aliveIds<RegionId>(regions_); }
+void FaceLoops::swap(FaceLoops &other) noexcept {
+    std::swap(storage_, other.storage_);
+    std::swap(size_, other.size_);
+    std::swap(capacity_, other.capacity_);
+}
+
+void FaceLoops::reserve(std::size_t count) {
+    if (count <= capacity_) return;
+    if (count > std::size_t(std::numeric_limits<int>::max()))
+        throw std::length_error("FaceLoops: troppi contorni");
+    auto next = std::make_unique<LoopId[]>(count);
+    std::copy(begin(), end(), next.get());
+    if (capacity_ > 1) delete[] storage_.heap;
+    storage_.heap = next.release();
+    capacity_ = static_cast<std::uint32_t>(count);
+}
+
+void FaceLoops::push_back(LoopId id) {
+    if (size_ == capacity_) {
+        const auto limit = std::size_t(std::numeric_limits<int>::max());
+        reserve(std::max(size() + 1, std::min(capacity() * 2, limit)));
+    }
+    begin()[size_++] = id;
+}
+
+void FaceLoops::resize(std::size_t count) {
+    if (count <= 1 && capacity_ > 1) {
+        const LoopId kept = count ? front() : LoopId{};
+        clear();
+        storage_.local = kept;
+    } else if (count > size_) {
+        reserve(count);
+        std::fill(begin() + size_, begin() + count, LoopId{});
+    }
+    size_ = static_cast<std::uint32_t>(count);
+}
+
+LoopId *FaceLoops::erase(const LoopId *first, const LoopId *last) {
+    const auto offset = first - begin();
+    const auto removed = last - first;
+    if (removed) {
+        std::copy(last, static_cast<const LoopId *>(end()), begin() + offset);
+        resize(size_ - removed);
+    }
+    return begin() + offset;
+}
+
+const LoopId &FaceLoops::at(std::size_t i) const {
+    if (i >= size_) throw std::out_of_range("FaceLoops: indice non valido");
+    return (*this)[i];
+}
+LoopId &FaceLoops::at(std::size_t i) {
+    if (i >= size_) throw std::out_of_range("FaceLoops: indice non valido");
+    return (*this)[i];
+}
+
+std::shared_ptr<const Body> publishBody(Body body) {
+    // Stimare gli slot reali, inclusi quelli morti. Per i piccoli primitivi
+    // non conviene creare sette blocchi con controllo di condivisione.
+    const std::size_t bytes =
+        body.tables_.read<Vertex>().size() * sizeof(Vertex) + body.tables_.read<Edge>().size() * sizeof(Edge) +
+        body.tables_.read<Fin>().size() * sizeof(Fin) + body.tables_.read<Loop>().size() * sizeof(Loop) +
+        body.tables_.read<Face>().size() * sizeof(Face) + body.tables_.read<Shell>().size() * sizeof(Shell) +
+        body.tables_.read<Region>().size() * sizeof(Region);
+    if (bytes >= 8192) body.tables_.freeze();
+    return std::make_shared<const Body>(std::move(body));
+}
+
+Body::Body() { tables_.edit<Region>().push_back(Region{}); }  // region 0: esterno
+
+const Vertex &Body::vertex(VertexId id) const { return entity(tables_.read<Vertex>(), id, "vertice"); }
+Vertex &Body::vertex(VertexId id) { return entity(tables_.edit<Vertex>(), id, "vertice"); }
+const Edge &Body::edge(EdgeId id) const { return entity(tables_.read<Edge>(), id, "edge"); }
+Edge &Body::edge(EdgeId id) { return entity(tables_.edit<Edge>(), id, "edge"); }
+const Fin &Body::fin(FinId id) const { return entity(tables_.read<Fin>(), id, "fin"); }
+Fin &Body::fin(FinId id) { return entity(tables_.edit<Fin>(), id, "fin"); }
+const Loop &Body::loop(LoopId id) const { return entity(tables_.read<Loop>(), id, "loop"); }
+Loop &Body::loop(LoopId id) { return entity(tables_.edit<Loop>(), id, "loop"); }
+const Face &Body::face(FaceId id) const { return entity(tables_.read<Face>(), id, "faccia"); }
+Face &Body::face(FaceId id) { return entity(tables_.edit<Face>(), id, "faccia"); }
+const Shell &Body::shell(ShellId id) const { return entity(tables_.read<Shell>(), id, "shell"); }
+Shell &Body::shell(ShellId id) { return entity(tables_.edit<Shell>(), id, "shell"); }
+const Region &Body::region(RegionId id) const { return entity(tables_.read<Region>(), id, "region"); }
+Region &Body::region(RegionId id) { return entity(tables_.edit<Region>(), id, "region"); }
+
+bool Body::contains(VertexId id) const { return isAlive(tables_.read<Vertex>(), id); }
+bool Body::contains(EdgeId id) const { return isAlive(tables_.read<Edge>(), id); }
+bool Body::contains(FinId id) const { return isAlive(tables_.read<Fin>(), id); }
+bool Body::contains(LoopId id) const { return isAlive(tables_.read<Loop>(), id); }
+bool Body::contains(FaceId id) const { return isAlive(tables_.read<Face>(), id); }
+bool Body::contains(ShellId id) const { return isAlive(tables_.read<Shell>(), id); }
+bool Body::contains(RegionId id) const { return isAlive(tables_.read<Region>(), id); }
+
+std::vector<VertexId> Body::vertices() const { return aliveIds<VertexId>(tables_.read<Vertex>()); }
+std::vector<EdgeId> Body::edges() const { return aliveIds<EdgeId>(tables_.read<Edge>()); }
+std::vector<FinId> Body::fins() const { return aliveIds<FinId>(tables_.read<Fin>()); }
+std::vector<LoopId> Body::loops() const { return aliveIds<LoopId>(tables_.read<Loop>()); }
+std::vector<FaceId> Body::faces() const { return aliveIds<FaceId>(tables_.read<Face>()); }
+std::vector<ShellId> Body::shells() const { return aliveIds<ShellId>(tables_.read<Shell>()); }
+std::vector<RegionId> Body::regions() const { return aliveIds<RegionId>(tables_.read<Region>()); }
 
 TopologyCounts Body::counts() const {
+    const auto count = [](const auto &store) {
+        return static_cast<int>(std::count_if(store.begin(), store.end(), [](const auto &e) { return e.alive; }));
+    };
     TopologyCounts result;
-    result.vertices = int(vertices().size());
-    result.edges = int(edges().size());
-    result.fins = int(fins().size());
-    result.loops = int(loops().size());
-    result.faces = int(faces().size());
-    result.shells = int(shells().size());
-    result.regions = int(regions().size());
+    result.vertices = count(tables_.read<Vertex>());
+    result.edges = count(tables_.read<Edge>());
+    result.fins = count(tables_.read<Fin>());
+    result.loops = count(tables_.read<Loop>());
+    result.faces = count(tables_.read<Face>());
+    result.shells = count(tables_.read<Shell>());
+    result.regions = count(tables_.read<Region>());
     return result;
 }
 
@@ -92,23 +181,40 @@ FinId Body::otherFin(FinId f) const {
     return e.forward == f ? e.backward : e.forward;
 }
 
+FinCycle::iterator::iterator(const std::vector<Fin> &store, FinId first) {
+    if (!first.valid()) return; // loop ridotto a un vertice
+    store_ = &store;
+    current_ = first_ = first;
+    remaining_ = store.size();
+    validate();
+}
+
+void FinCycle::iterator::validate() const {
+    if (!current_.valid() || std::size_t(current_.index) >= store_->size() || !(*store_)[current_.index].alive)
+        throw std::out_of_range("Body: fin non valido");
+}
+
+FinCycle::iterator &FinCycle::iterator::operator++() {
+    current_ = (*store_)[current_.index].next;
+    if (current_ == first_) {
+        *this = iterator{};
+    } else {
+        validate();
+        if (--remaining_ == 0) throw std::logic_error("Body::loopFins: ciclo non chiuso");
+    }
+    return *this;
+}
+
 std::vector<FinId> Body::loopFins(LoopId l) const {
-    std::vector<FinId> result;
-    const FinId first = loop(l).first;
-    if (!first.valid()) return result;
-    FinId f = first;
-    do {
-        result.push_back(f);
-        f = fin(f).next;
-        if (result.size() > fins_.size()) throw std::logic_error("Body::loopFins: ciclo non chiuso");
-    } while (f != first);
-    return result;
+    const auto cycle = finCycle(l);
+    return {cycle.begin(), cycle.end()};
 }
 
 FinId Body::findFin(LoopId l, VertexId v) const {
-    for (FinId f : loopFins(l))
-        if (fin(f).vertex == v) return f;
-    return FinId();
+    FinId found;
+    for (FinId f : finCycle(l))
+        if (!found.valid() && fin(f).vertex == v) found = f;
+    return found;
 }
 
 Vec3 Body::finPoint(FinId f, double s) const {
@@ -144,13 +250,13 @@ void Body::reverseEdge(EdgeId e) {
 VertexId Body::newVertex(const Vec3 &point) {
     Vertex v;
     v.point = point;
-    vertices_.push_back(v);
-    return VertexId(int(vertices_.size()) - 1);
+    tables_.edit<Vertex>().push_back(v);
+    return VertexId(int(tables_.read<Vertex>().size()) - 1);
 }
 
 EdgeId Body::newEdge() {
-    edges_.push_back(Edge{});
-    return EdgeId(int(edges_.size()) - 1);
+    tables_.edit<Edge>().push_back(Edge{});
+    return EdgeId(int(tables_.read<Edge>().size()) - 1);
 }
 
 FinId Body::newFin(LoopId l, EdgeId e, VertexId v, bool sense) {
@@ -159,17 +265,17 @@ FinId Body::newFin(LoopId l, EdgeId e, VertexId v, bool sense) {
     f.edge = e;
     f.vertex = v;
     f.sense = sense;
-    fins_.push_back(f);
-    const FinId id(int(fins_.size()) - 1);
-    fins_.back().next = fins_.back().previous = id;
+    tables_.edit<Fin>().push_back(f);
+    const FinId id(int(tables_.read<Fin>().size()) - 1);
+    tables_.edit<Fin>().back().next = tables_.edit<Fin>().back().previous = id;
     return id;
 }
 
 LoopId Body::newLoop(FaceId faceId) {
     Loop l;
     l.face = faceId;
-    loops_.push_back(l);
-    const LoopId id(int(loops_.size()) - 1);
+    tables_.edit<Loop>().push_back(l);
+    const LoopId id(int(tables_.read<Loop>().size()) - 1);
     face(faceId).loops.push_back(id);
     return id;
 }
@@ -177,8 +283,8 @@ LoopId Body::newLoop(FaceId faceId) {
 FaceId Body::newFace(ShellId shellId) {
     Face f;
     f.shell = shellId;
-    faces_.push_back(f);
-    const FaceId id(int(faces_.size()) - 1);
+    tables_.edit<Face>().push_back(f);
+    const FaceId id(int(tables_.read<Face>().size()) - 1);
     shell(shellId).faces.push_back(id);
     return id;
 }
@@ -186,8 +292,8 @@ FaceId Body::newFace(ShellId shellId) {
 ShellId Body::newShell(RegionId regionId) {
     Shell s;
     s.region = regionId;
-    shells_.push_back(s);
-    const ShellId id(int(shells_.size()) - 1);
+    tables_.edit<Shell>().push_back(s);
+    const ShellId id(int(tables_.read<Shell>().size()) - 1);
     region(regionId).shells.push_back(id);
     return id;
 }
@@ -195,8 +301,8 @@ ShellId Body::newShell(RegionId regionId) {
 RegionId Body::newRegion(bool solid) {
     Region r;
     r.solid = solid;
-    regions_.push_back(r);
-    return RegionId(int(regions_.size()) - 1);
+    tables_.edit<Region>().push_back(r);
+    return RegionId(int(tables_.read<Region>().size()) - 1);
 }
 
 void Body::link(FinId from, FinId to) {
@@ -206,7 +312,7 @@ void Body::link(FinId from, FinId to) {
 
 int Body::finsAt(VertexId v) const {
     int count = 0;
-    for (const Fin &f : fins_)
+    for (const Fin &f : tables_.read<Fin>())
         if (f.alive && f.vertex == v) ++count;
     return count;
 }
@@ -567,8 +673,8 @@ FaceId Body::mfkrh(LoopId ring) {
     Face created;
     created.shell = face(f).shell;
     created.loops = {ring};
-    faces_.push_back(created);
-    const FaceId id(int(faces_.size()) - 1);
+    tables_.edit<Face>().push_back(created);
+    const FaceId id(int(tables_.read<Face>().size()) - 1);
     shell(created.shell).faces.push_back(id);
     loop(ring).face = id;
     return id;

@@ -61,7 +61,9 @@ static void surfacePolesAnalytic(bool gl = false) {
             dialog->findChild<QCheckBox *>("surfacePolesKeepTangent")->setChecked(true);
             model->setData(model->index(5, model->coordinateColumn() + 2), QLocale().toString(.2, 'g', 17));
             wait(150);
-            auto *ok = dialog->findChild<QDialogButtonBox *>("surfaceToolButtons")->button(QDialogButtonBox::Ok);
+            auto *buttons = dialog->findChild<QDialogButtonBox *>("functionCommitButtons");
+            require(buttons && buttons->button(QDialogButtonBox::Ok), "conferma del pannello poli disponibile");
+            auto *ok = buttons->button(QDialogButtonBox::Ok);
             QElapsedTimer ready;
             ready.start();
             while ((!ok->isEnabled() || view->previewPending()) && ready.elapsed() < 10000)

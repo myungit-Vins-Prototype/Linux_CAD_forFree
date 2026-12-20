@@ -54,6 +54,8 @@ private:
     struct Entry {
         BodyDisplay source; // mantiene vivi i dati implicitamente condivisi della chiave
         QOpenGLBuffer positions, normals, lines;
+        QOpenGLBuffer faceIndices{QOpenGLBuffer::IndexBuffer};
+        GLenum faceIndexType = 0;
         QOpenGLBuffer lineIndices{QOpenGLBuffer::IndexBuffer};
         QOpenGLVertexArrayObject faceArray, lineArray;
         int lineIndicesCount = 0;

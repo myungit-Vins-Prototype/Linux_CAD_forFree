@@ -99,6 +99,10 @@ static void failedFeatureRepair() {
                 clear->click(); pick->click();
                 require(view.referenceBodyEligible(0) && bool(view.refPickFinished_), "base selezionabile dal pannello fallito");
                 for (const auto &ref : edges) view.refPickFinished_(true, ref);
+                // Il pannello genera l'anteprima solo al termine della scelta.
+                require(pick->isChecked(), "scelta dei bordi ancora attiva");
+                pick->click();
+                require(!pick->isChecked(), "scelta dei bordi terminata");
                 phase = 1;
             } else if (view.preview_.valid && !view.previewRunning_) {
                 dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();

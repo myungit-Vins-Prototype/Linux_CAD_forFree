@@ -19,32 +19,32 @@ Body Body::collect(const std::vector<const Body *> &bodies, BodyHistory *history
     for (const auto *body:bodies) {
         cancellationPoint();
         if (!body) throw std::invalid_argument("Collezione: corpo nullo.");
-        const Offsets o{size(result.vertices_),size(result.edges_),size(result.fins_),size(result.loops_),
-                        size(result.faces_),size(result.shells_),size(result.regions_)-1};
+        const Offsets o{size(result.tables_.read<Vertex>()),size(result.tables_.read<Edge>()),size(result.tables_.read<Fin>()),size(result.tables_.read<Loop>()),
+                        size(result.tables_.read<Face>()),size(result.tables_.read<Shell>()),size(result.tables_.read<Region>())-1};
         offsets.push_back(o);
-        for (const auto &v:body->vertices_) result.vertices_.push_back(v);
-        for (auto e:body->edges_) {
-            e.forward=shifted(e.forward,o.fin);e.backward=shifted(e.backward,o.fin);result.edges_.push_back(std::move(e));
+        for (const auto &v:body->tables_.read<Vertex>()) result.tables_.edit<Vertex>().push_back(v);
+        for (auto e:body->tables_.read<Edge>()) {
+            e.forward=shifted(e.forward,o.fin);e.backward=shifted(e.backward,o.fin);result.tables_.edit<Edge>().push_back(std::move(e));
         }
-        for (auto f:body->fins_) {
+        for (auto f:body->tables_.read<Fin>()) {
             f.loop=shifted(f.loop,o.loop);f.edge=shifted(f.edge,o.edge);f.vertex=shifted(f.vertex,o.vertex);
-            f.next=shifted(f.next,o.fin);f.previous=shifted(f.previous,o.fin);result.fins_.push_back(std::move(f));
+            f.next=shifted(f.next,o.fin);f.previous=shifted(f.previous,o.fin);result.tables_.edit<Fin>().push_back(std::move(f));
         }
-        for (auto l:body->loops_) {
-            l.face=shifted(l.face,o.face);l.first=shifted(l.first,o.fin);l.isolatedVertex=shifted(l.isolatedVertex,o.vertex);result.loops_.push_back(std::move(l));
+        for (auto l:body->tables_.read<Loop>()) {
+            l.face=shifted(l.face,o.face);l.first=shifted(l.first,o.fin);l.isolatedVertex=shifted(l.isolatedVertex,o.vertex);result.tables_.edit<Loop>().push_back(std::move(l));
         }
-        for (auto f:body->faces_) {
-            f.shell=shifted(f.shell,o.shell);for(auto &l:f.loops)l=shifted(l,o.loop);result.faces_.push_back(std::move(f));
+        for (auto f:body->tables_.read<Face>()) {
+            f.shell=shifted(f.shell,o.shell);for(auto &l:f.loops)l=shifted(l,o.loop);result.tables_.edit<Face>().push_back(std::move(f));
         }
-        for (auto s:body->shells_) {
+        for (auto s:body->tables_.read<Shell>()) {
             if(s.region.index>0)s.region=shifted(s.region,o.region);
             for(auto &f:s.faces)f=shifted(f,o.face);
-            result.shells_.push_back(std::move(s));
+            result.tables_.edit<Shell>().push_back(std::move(s));
         }
         for (const auto shell:body->region(body->exteriorRegion()).shells)
-            result.regions_[0].shells.push_back(shifted(shell,o.shell));
-        for (std::size_t i=1;i<body->regions_.size();++i) {
-            auto r=body->regions_[i];for(auto &s:r.shells)s=shifted(s,o.shell);result.regions_.push_back(std::move(r));
+            result.tables_.edit<Region>()[0].shells.push_back(shifted(shell,o.shell));
+        for (std::size_t i=1;i<body->tables_.read<Region>().size();++i) {
+            auto r=body->tables_.read<Region>()[i];for(auto &s:r.shells)s=shifted(s,o.shell);result.tables_.edit<Region>().push_back(std::move(r));
         }
     }
     if (history) {
