@@ -1,3 +1,4 @@
+#include "cad_constraints.h"
 #include "cad_datum.h"
 #include "fk_precision.h"
 #include "forgeCad2026_viewport_internal.h"
@@ -1302,8 +1303,26 @@ QString CadViewport::setConstraintValue(int index, double value, std::optional<C
     if (!solveActive({}, before, &failure, index)) return failure;
     remapSketchReferences(activeSketch_, {}, {}, {}, &before);
     history_.record(snapshot);
-    sketchEdited();
-    selectionChanged();
+    // La quota locale lascia invariati storia, indici, appoggi e corpi.
+    // Nessuna scorciatoia per riferimenti, rimappature o ricostruzioni pendenti.
+    const bool local = sketchMode_ && !assemblyDocument_ && !assemblyBatch_ && !sketchOffsetSelectionCallback_
+        && preview_.key.isEmpty() && insertionSourceSize_ < 0 && insertionSketchSourceSize_ < 0
+        && historyPosition_ < 0 && storyPosition_ < 0 && !historyBuildFeedbackPending_
+        && sketch.linkedReferences.isEmpty() && sketch.referenceError.isEmpty()
+        && !sketch.support && sketch.supportError.isEmpty() && before.referenceError.isEmpty()
+        && std::none_of(sketches_.cbegin(), sketches_.cend(), [](const auto &s) { return s.historyRebuildPending; })
+        && std::none_of(extrusions_.cbegin(), extrusions_.cend(), [](const auto &body) {
+            return body.historyRebuildPending || body.feature == BodyFeature::SpatialSketch;
+        });
+    if (local) {
+        clearBuildFeedback();
+        sketchReferenceHoverLabels_.clear();
+        sketchReferenceHoverSource_ = {};
+        finishSketchEdit(DocumentChange::LocalDimension);
+    } else {
+        sketchEdited();
+        selectionChanged();
+    }
     return {};
 }
 
@@ -2685,7 +2704,7 @@ void CadViewport::showSketchSolveFailure(const SketchObject &sketch, const Forge
 }
 
 bool CadViewport::solveActive(const QVector<ForgeCad::PointTarget> &targets, const SketchObject &before, QString *error,
-                             int editedConstraint) {
+                             int editedConstraint, bool curvesSampled) {
     if (activeSketch_ < 0 || activeSketch_ >= sketches_.size()) return false;
     SketchObject &sketch = sketches_[activeSketch_];
     ForgeCad::refreshLinkedSketchReferences(sketch, sketches_, extrusions_);
@@ -2698,7 +2717,19 @@ bool CadViewport::solveActive(const QVector<ForgeCad::PointTarget> &targets, con
         sketch = before;
         if (error) *error = result.error;
     } else clearBuildDiagnostic();
-    for (CurveObject &curve : sketch.curves) ForgeCad::recalculateCurve(curve, tessellationQuality_);
+    for (int i = 0; i < sketch.curves.size(); ++i) {
+        // Il primo solve della quota ha appena campionato la curva. Il
+        // secondo conserva la verifica completa anche se non deve spostarla.
+        const auto &curve = sketch.curves.at(i);
+        if (curvesSampled && i < before.curves.size() && curve.tool == DrawingTool::Circle
+            && before.curves.at(i).tool == DrawingTool::Circle
+            && curve.controlPoints.size() == before.curves.at(i).controlPoints.size()
+            && std::equal(curve.controlPoints.cbegin(), curve.controlPoints.cend(),
+                          before.curves.at(i).controlPoints.cbegin(), [](QPointF a, QPointF b) {
+                              return a.x() == b.x() && a.y() == b.y();
+                          })) continue;
+        ForgeCad::recalculateCurve(sketch.curves[i], tessellationQuality_);
+    }
     return result.ok;
 }
 
@@ -3033,20 +3064,30 @@ int CadViewport::dimensionAt(const QPoint &position) const {
 }
 
 QVector<CadViewport::ConstraintGlyph> CadViewport::constraintGlyphs() const {
+    return constraintGlyphs(nullptr);
+}
+
+QVector<CadViewport::ConstraintGlyph> CadViewport::constraintGlyphs(const QVector<bool> *dimensions) const {
     QVector<ConstraintGlyph> glyphs;
     const SketchObject *sketch = activeSketchObject();
     if (!sketch || !constraintsVisible_) return glyphs;
     const QFontMetricsF metrics(uiFont(8, QFont::DemiBold));
-    QHash<QString, int> stacked;  // quante etichette ci sono gia' accanto allo stesso punto
+    QHash<QString, QSizeF> sizes;
+    const auto anchors = ForgeCad::constraintAnchorGroups(*sketch);
+    QHash<QPoint, int> stacked;  // quante etichette ci sono gia' accanto allo stesso punto
     for (int index = 0; index < sketch->geometricConstraints.size(); ++index) {
         const SketchConstraint &c = sketch->geometricConstraints.at(index);
-        DimensionGraphic dimension;
-        if (dimensionGraphic(*sketch, index, dimension)) continue;  // quota disegnata come nel disegno tecnico
+        if (dimensions) {
+            if (dimensions->value(index)) continue;
+        } else if (ForgeCad::isDimension(c.type)) {
+            DimensionGraphic dimension;
+            if (dimensionGraphic(*sketch, index, dimension)) continue;
+        }
         QString text = ForgeCad::constraintSymbol(c.type);
         if (c.type == ConstraintType::Pattern) text += QLatin1Char(' ') + ForgeCad::patternSummary(c.pattern);
         else if (c.type == ConstraintType::Angle) text += QStringLiteral(" %1\u00B0").arg(c.value, 0, 'f', 2);
         else if (ForgeCad::isDimension(c.type)) text += QLatin1Char(' ') + ForgeCad::formatLength(c.value, 3, true, this);
-        for (const ForgeCad::ConstraintAnchor &anchor : ForgeCad::constraintAnchors(*sketch, c)) {
+        for (const ForgeCad::ConstraintAnchor &anchor : anchors.at(index)) {
             const QPointF screen = projectWorldPoint(mapSketchPoint(anchor.point, *sketch));
             ConstraintGlyph glyph;
             glyph.constraint = index;
@@ -3057,7 +3098,8 @@ QVector<CadViewport::ConstraintGlyph> CadViewport::constraintGlyphs() const {
                 continue;
             }
             glyph.text = text;
-            const QSizeF size(metrics.horizontalAdvance(text) + 8.0, metrics.height() + 2.0);
+            auto &size = sizes[text];
+            if (!size.isValid()) size = QSizeF(metrics.horizontalAdvance(text) + 8.0, metrics.height() + 2.0);
             QPointF along(1.0, 0.0), side(0.0, -1.0);
             if (!anchor.onPoint && pointLength(anchor.direction) > 0.0) {
                 const QPointF ahead = projectWorldPoint(mapSketchPoint(anchor.point + anchor.direction * (1.0 / pointLength(anchor.direction)), *sketch)) - screen;
@@ -3067,9 +3109,8 @@ QVector<CadViewport::ConstraintGlyph> CadViewport::constraintGlyphs() const {
                     if (side.y() > 0.0) side = -side;  // le etichette sopra le entita'
                 }
             }
-            const QString key = QStringLiteral("%1,%2").arg(qRound(screen.x() / 4.0)).arg(qRound(screen.y() / 4.0));
-            const int k = stacked.value(key, 0);
-            stacked[key] = k + 1;
+            const QPoint key(qRound(screen.x() / 4.0), qRound(screen.y() / 4.0));
+            const int k = stacked[key]++;
             const QPointF center = anchor.onPoint ? screen + QPointF(12.0 + 0.5 * size.width(), -12.0 - k * (size.height() + 2.0))
                                                   : screen + side * (4.0 + 0.5 * size.height()) + along * (k * (size.width() + 4.0));
             glyph.rect = QRectF(center - QPointF(0.5 * size.width(), 0.5 * size.height()), size);
@@ -3090,13 +3131,17 @@ int CadViewport::constraintAt(const QPoint &position) const {
 
 void CadViewport::sketchEdited() {
     pruneActiveSketchReferences(false);
+    finishSketchEdit(DocumentChange::General);
+}
+
+void CadViewport::finishSketchEdit(DocumentChange change) {
     QString failure;
     ForgeCad::BuildDiagnostic diagnostic;
     // I vincoli dello schizzo restano soddisfatti (se l'ultima modifica li
     // ha rotti il risolutore li rimette a posto, se puo').
     if (activeSketch_ >= 0 && activeSketch_ < sketches_.size() && !sketches_.at(activeSketch_).geometricConstraints.isEmpty()) {
         const SketchObject before = sketches_.at(activeSketch_);
-        if (!solveActive({}, before, &failure)) diagnostic = buildDiagnostic_;
+        if (!solveActive({}, before, &failure, -1, change == DocumentChange::LocalDimension)) diagnostic = buildDiagnostic_;
     }
     // I vincoli selezionati possono non esserci piu'.
     const int count = activeSketch_ >= 0 && activeSketch_ < sketches_.size() ? sketches_.at(activeSketch_).geometricConstraints.size() : 0;
@@ -3105,7 +3150,10 @@ void CadViewport::sketchEdited() {
     if (constraintHover_ >= count) constraintHover_ = -1;
     if(sketchMode_&&activeSketch_>=0)deferredSketches_.insert(activeSketch_);
     else regenerateDependents(activeSketch_);
-    documentChanged();
+    if (change == DocumentChange::LocalDimension && failure.isEmpty()) {
+        sketchReferenceCacheValid_ = false;
+        notifyDocumentChange(change, true);
+    } else documentChanged();
     if (!failure.isEmpty()) {
         showBuildDiagnostic(failure, diagnostic);
         showStatus(failure);

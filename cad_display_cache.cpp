@@ -216,10 +216,12 @@ uniform float zebraFrequency;
 uniform float zebraAngle;
 out vec4 fragmentColor;
 
-float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec2 halfExtent) {
+float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec4 panel) {
     float z = max(abs(ray.z), 0.0001);
     float t = (center.z - position.z) * (ray.z < 0.0 ? -1.0 : 1.0) / z;
-    vec2 uv = abs((position.xy + t * ray.xy - center.xy) / halfExtent);
+    vec2 delta = position.xy + t * ray.xy - center.xy;
+    vec2 localPoint = vec2(dot(delta, panel.zw), dot(delta, vec2(-panel.w, panel.z)));
+    vec2 uv = abs(localPoint / panel.xy);
     float edge = max(uv.x, uv.y);
     float aa = clamp(fwidth(edge), 0.002, 0.10);
     return (1.0 - smoothstep(1.0 - aa, 1.0 + aa, edge))
@@ -254,11 +256,11 @@ void main() {
         vec3 toLight = source.xyz - source.w * eyePosition;
         vec3 lightDirection = toLight * inversesqrt(max(dot(toLight, toLight), 1e-12));
         float diffuse = max(dot(n, lightDirection), 0.0);
-        vec2 halfExtent = lightRectangle[i].xy;
-        bool rectangle = halfExtent.x > 0.0;
+        vec4 panel = lightRectangle[i];
+        bool rectangle = panel.x > 0.0;
         rgb += diffuse * lightColor[i].rgb * baseColor.rgb * (rectangle ? 0.32 : 1.0);
         if (rectangle) {
-            float gloss = rectangleReflection(eyePosition, reflect(-viewDirection, n), source.xyz, halfExtent);
+            float gloss = rectangleReflection(eyePosition, reflect(-viewDirection, n), source.xyz, panel);
             rgb += gloss * lightColor[i].rgb * specularColor.rgb;
         } else if (diffuse > 0.0 && shininess > 0.0) {
             vec3 reflected = reflect(-lightDirection, n);

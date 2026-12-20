@@ -37,6 +37,7 @@
 #include "../forgeCad2026_gui.h"
 #include "../forgeCad2026_viewport.h"
 #include "../cad_viewport_frame.h"
+#include "../cad_sketch_markers.h"
 #include "../cad_assembly_display.h"
 #ifdef FORGECAD_TEST_BGFX
 #include "../cad_bgfx_viewport.h"

@@ -12,7 +12,11 @@
 
 // Superficie originale ForgeCAD, delimitata da curve 3D esatte e vincoli
 // sulle facce adiacenti. Il contorno proiettato sul piano medio di Newell
-// deve essere semplice; le guide devono proiettarsi al suo interno.
+// deve essere semplice e contenere le guide. Se si sovrappone e non
+// ci sono guide o controllo direzionale, con vertici complanari si prova
+// un dominio alternativo. Gli archi in piani ortogonali, monotoni sulla
+// corda, sono parametrizzati sulla corda mantenendo il bordo 3D esatto.
+// Restano attive le verifiche di regolarita e la misura degli scarti.
 //
 // Raccordo a pendenza finita: S(u,v) = O + u X + v Y + h(u,v) N, con h
 // B-spline bicubica. Le ascisse di Greville fissano la proiezione all'identita'

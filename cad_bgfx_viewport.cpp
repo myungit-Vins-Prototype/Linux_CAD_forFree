@@ -1058,7 +1058,9 @@ public:
         init.profile = RenderMetrics::gpuTimingRequested();
         init.swapChain = offscreenSize({0, 0});
         init.swapChain.maxFrameLatency = 2;
-        bgfx::renderFrame();
+        // Metal e Vulkan usano il thread di rendering bgfx: la lettura GPU puo'
+        // procedere mentre Qt prepara le annotazioni della stessa scena.
+        if (type != bgfx::RendererType::Metal && type != bgfx::RendererType::Vulkan) bgfx::renderFrame();
         session->initialized_ = bgfx::init(init);
         if (!session->initialized_ || bgfx::getRendererType() != type
             || (requireNvidia && bgfx::getCaps()->vendorId != BGFX_PCI_ID_NVIDIA))
@@ -1289,7 +1291,14 @@ private:
                 if (const auto frame = submitScene(true)) publish(takeImage(*frame));
             }
         }
-        if (!failed_ && (readFrame_ || dirty_)) refresh_.start(readFrame_ ? 1 : 16);
+        if (!failed_ && (readFrame_ || dirty_)) {
+            // Avanza i primi due frame bgfx senza attese artificiali. Per
+            // letture piu' lunghe torna al timer normale, senza attesa attiva.
+            if (readFrame_ && immediateReads_ > 0) {
+                --immediateReads_;
+                refresh_.start(0);
+            } else refresh_.start(readFrame_ ? 1 : 16);
+        }
     }
 
     std::optional<std::uint32_t> submitScene(bool interactive = false) {
@@ -1300,12 +1309,20 @@ private:
         const auto scene = preview ? ViewportFrame{} : build_();
         // Una sola lettura pendente: le annotazioni seguono lo stesso slot
         // dell'immagine, anche in caso di cattura o ridimensionamento.
-        if (!preview) {
+        // Con i corpi visibili serve comunque la scena GPU. Registriamo i
+        // simboli dopo l'invio, nella stessa chiamata e prima di pubblicare.
+        const bool overlap = interactive && scene.sketchThroughBodies
+            && !scene.geometry[size_t(Pass::TransparentFaces)].isEmpty();
+        const auto record = [&](bool allowDirect) {
             pendingAnnotations_.reset();
-            QPicture picture;
-            const bool direct = recordAnnotations && recordAnnotations(scene, picture, interactive);
-            if (!picture.isNull()) pendingAnnotations_ = AnnotationFrame{std::move(picture), size(), direct};
-            if (direct) {
+            AnnotationFrame annotations;
+            annotations.logicalSize = size();
+            annotations.direct = recordAnnotations && recordAnnotations(scene, annotations, allowDirect);
+            if (!annotations.drawing.isNull()) pendingAnnotations_ = std::move(annotations);
+        };
+        if (!preview && !overlap) {
+            record(interactive);
+            if (pendingAnnotations_ && pendingAnnotations_->direct) {
                 presentedAnnotations_ = std::exchange(pendingAnnotations_, std::nullopt);
                 awaitingPaint_ = true;
                 QWidget::update();
@@ -1354,6 +1371,8 @@ private:
         bgfx::blit(imageReadView, destination, source);
         readFrame_ = bgfx::read(destination, readImage_.bits());
         const auto submitted = submitBgfxFrame(frame);
+        if (overlap) record(false);
+        immediateReads_ = overlap ? 2 : 0;
         sceneSamples_ = samples;
         if (preview) {
             materialPreviewDrawn_ = true;
@@ -1448,6 +1467,7 @@ private:
     Submitted submitted_;
     RenderMetrics &metrics_;
     const bool requireNvidia_;
+    int immediateReads_ = 0;
     QTimer refresh_;
     std::shared_ptr<BgfxDeviceSession> session_;
     BgfxSceneRenderer renderer_;

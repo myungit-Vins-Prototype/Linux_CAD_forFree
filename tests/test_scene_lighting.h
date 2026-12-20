@@ -17,6 +17,10 @@ static void sceneLightingEditor(bool native) {
     require(original[0].size.height() > 5 * original[0].size.width()
         && original[1].size.height() > 5 * original[1].size.width(), "due sorgenti rettangolari allungate");
 
+    const auto initial = view->sceneLighting(QMatrix4x4());
+    require(initial.shininess == 0 && initial.enabled[2] && initial.enabled[3]
+            && initial.rectangles[0].z() == 1 && initial.rectangles[0].w() == 0,
+            "Ispezione mantiene la luce diffusa, senza riflessi dello sfondo e con angolo iniziale nullo");
     const auto annotations = [&] {
         QImage image(view->size(), QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
@@ -36,6 +40,7 @@ static void sceneLightingEditor(bool native) {
                 require(panel, "pannello luci aperto");
                 auto *x = panel->findChild<QDoubleSpinBox *>(QStringLiteral("sceneLightX"));
                 auto *intensity = panel->findChild<QDoubleSpinBox *>(QStringLiteral("sceneLightIntensity"));
+                auto *rotation = panel->findChild<QDoubleSpinBox *>(QStringLiteral("sceneLightRotation"));
                 auto *width = panel->findChild<QDoubleSpinBox *>(QStringLiteral("sceneLightWidth"));
                 auto *choice = panel->findChild<QComboBox *>(QStringLiteral("sceneLightChoice"));
                 auto *enabled = panel->findChild<QCheckBox *>(QStringLiteral("sceneLightEnabled"));
@@ -43,7 +48,7 @@ static void sceneLightingEditor(bool native) {
                 auto *buttons = panel->findChild<QDialogButtonBox *>();
                 auto *configurations = panel->findChild<QComboBox *>(QStringLiteral("sceneLightConfigurations"));
                 auto *saveAs = panel->findChild<QPushButton *>(QStringLiteral("sceneLightSaveAs"));
-                require(x && intensity && width && choice && enabled && color && buttons && configurations && saveAs,
+                require(x && intensity && width && rotation && choice && enabled && color && buttons && configurations && saveAs,
                     "posizione, intensità, colore, dimensioni e scelta sorgente");
                 const auto before = view->sceneLighting(QMatrix4x4());
                 const auto beforeGuide = annotations();
@@ -53,10 +58,23 @@ static void sceneLightingEditor(bool native) {
                 require(annotations() != beforeGuide, "la guida segue lo spostamento X in anteprima");
                 intensity->setValue(42);
                 width->setValue(.6);
+                const auto upright = annotations();
+                rotation->setValue(30);
+                require(annotations() != upright, "il contorno della guida ruota in anteprima");
                 choice->setCurrentIndex(1);
+                require(rotation->value() == 0, "il secondo pannello ha un angolo indipendente");
+                rotation->setValue(-45);
                 require(view->property("sceneLightGuideIndex").toInt() == 1, "il viewport indica la seconda lampada selezionata");
                 enabled->setChecked(false);
                 const auto after = view->sceneLighting(QMatrix4x4());
+                require(std::abs(after.rectangles[0].z() - std::sqrt(.75)) < 1e-5
+                        && std::abs(after.rectangles[0].w() - .5) < 1e-5
+                        && std::abs(after.rectangles[1].w() + std::sqrt(.5)) < 1e-5,
+                        "i due orientamenti arrivano al renderer anche con la seconda luce spenta");
+                const auto copied = view->copyModelLights();
+                const auto axis = view->sceneModelViewMatrix().mapVector(copied[0].orientation.rotatedVector({1, 0, 0}));
+                require((axis - QVector3D(after.rectangles[0].z(), after.rectangles[0].w(), 0)).length() < 1e-5f,
+                        "la copia in Vista rendering conserva la rotazione nel piano della vista");
                 require(after.positions[0].x() > before.positions[0].x() && after.colors[0].x() < before.colors[0].x()
                     && after.rectangles[0].x() > before.rectangles[0].x() && !after.enabled[1],
                     "posizione, intensità, dimensioni e accensione passano al renderer durante la modifica");
@@ -77,6 +95,7 @@ static void sceneLightingEditor(bool native) {
                     choice->setCurrentIndex(0);
                     x->setValue(-.55);
                     width->setValue(.28);
+                    rotation->setValue(-12.5);
                     save(secondName);
                 } else {
                     const auto recall = [&](const QString &name) {
@@ -86,6 +105,8 @@ static void sceneLightingEditor(bool native) {
                         configurations->activated(index);
                     };
                     recall(secondName);
+                    require(view->sceneLights()[0].rotationDegrees == -12.5f && rotation->value() == -45,
+                            "richiamo delle rotazioni indipendenti");
                     require(view->sceneLights()[0].offset.x() == -.55f && view->sceneLights()[0].size.width() == .28,
                             "la seconda configurazione richiama la propria posizione e larghezza");
                     recall(firstName);
@@ -94,6 +115,7 @@ static void sceneLightingEditor(bool native) {
                     require(!QSettings().contains(QStringLiteral("interface/sceneLights/2/0/x")),
                             "il richiamo è temporaneo fino alla conferma");
                     choice->setCurrentIndex(0);
+                    require(rotation->value() == 30, "il cambio di pannello aggiorna il campo rotazione");
                     QTimer::singleShot(0, panel, [panel] {
                         auto *picker = panel->findChild<QColorDialog *>();
                         if (!picker) return;
@@ -117,6 +139,7 @@ static void sceneLightingEditor(bool native) {
         QSettings settings;
         if (!confirm) {
             require(view->sceneLights()[0].offset == original[0].offset && view->sceneLights()[1].enabled
+                && view->sceneLights()[0].rotationDegrees == 0 && view->sceneLights()[1].rotationDegrees == 0
                 && !settings.contains(QStringLiteral("interface/sceneLights/2/0/x")),
                 "Annulla ripristina i riflessi e non registra le modifiche");
         } else {
@@ -127,9 +150,13 @@ static void sceneLightingEditor(bool native) {
             CadViewport reloaded;
             reloaded.setLightingPreset(2);
             require(reloaded.sceneLights()[0].color == saved[0].color
-                && reloaded.sceneLights()[0].size == saved[0].size,
+                && reloaded.sceneLights()[0].size == saved[0].size
+                && reloaded.sceneLights()[0].rotationDegrees == 30 && reloaded.sceneLights()[1].rotationDegrees == -45,
                 "un'altra vista ricarica il preset personalizzato");
+            reloaded.setLightingPreset(1);
+            require(reloaded.sceneLighting(QMatrix4x4()).shininess == 36, "Morbida mantiene i riflessi ambiente");
             reloaded.setLightingPreset(0);
+            require(reloaded.sceneLighting(QMatrix4x4()).shininess == 110, "Studio mantiene i riflessi ambiente");
             require(reloaded.sceneLights()[0].offset == defaultSceneLights(0)[0].offset
                 && reloaded.sceneLighting(QMatrix4x4()).rectangles[0].isNull(), "Studio conserva luci puntiformi e regolazioni proprie");
         }
@@ -190,5 +217,45 @@ static void sceneLightingEditor(bool native) {
         "il riflesso rettangolare segue la posizione X");
     const auto screenshot = qEnvironmentVariable("FORGECAD_SCENE_LIGHTS_SCREENSHOT");
     if (!screenshot.isEmpty()) require(second.save(screenshot), "cattura del riflesso rettangolare");
-    std::cout << "PASS luci: editor, preferenze, rettangoli, colore e posizione nella vista reale" << std::endl;
+    lights[0].rotationDegrees = 45;
+    const auto diagonal = capture();
+    require(sample(diagonal, {center - 2, 2, 0}).red() > sample(diagonal, {center + 2, 2, 0}).red() + 85,
+            "rotazione antioraria a centro fisso del pannello sulla piastra");
+
+    // Sulla sfera la bisettrice fra osservatore e luce direzionale individua
+    // il massimo del riflesso dello sfondo. Isoliamolo spegnendo i pannelli.
+    view->loadDocument(DocumentState{});
+    PrimitiveParameters sphere;
+    sphere.kind = PrimitiveKind::Sphere;
+    sphere.size[0] = 10;
+    require(view->createPrimitive(sphere, QStringLiteral("Sfera")).isEmpty(), "sfera per la luce ambiente");
+    view->setViewFrame({1, 0, 0}, {0, 0, 1});
+    view->fitAll();
+    BackgroundSettings background;
+    background.angle = 65;
+    background.startColor = Qt::white;
+    background.endColor = QColor(0, 25, 74);
+    background.lightingStrength = .7f;
+    view->setBackground(background);
+    lights[0].enabled = lights[1].enabled = false;
+    const auto direction = view->sceneLighting(QMatrix4x4()).positions[2].toVector3D().normalized();
+    const auto peak = 10.f * (direction + QVector3D(0, 0, 1)).normalized();
+    const int diffuse = sample(capture(), peak).red();
+    view->setLightingPreset(0);
+    const int glossy = sample(capture(), peak).red();
+    require(diffuse > 15 && glossy > diffuse + 60, "sfondo diffuso in Ispezione e riflesso in Studio");
+    const auto output = qEnvironmentVariable("FORGECAD_INSPECTION_OUTPUT");
+    if (!output.isEmpty()) {
+        QDir dir(output);
+        require(dir.mkpath(".") && saveDocumentFile(dir.filePath("Sfera.prt"), view->documentState()).isEmpty(),
+                "esempio di ispezione");
+        view->setLightingPreset(2);
+        lights = defaultSceneLights(2);
+        require(capture().save(dir.filePath("verticale.png")), "pannelli verticali");
+        lights[0].rotationDegrees = 35;
+        lights[1].rotationDegrees = -25;
+        require(capture().save(dir.filePath("ruotati.png")), "pannelli ruotati");
+    }
+    std::cout << "PASS luci: rotazione, riflessi e sfondo, rosso Ispezione/Studio "
+              << diffuse << "/" << glossy << std::endl;
 }

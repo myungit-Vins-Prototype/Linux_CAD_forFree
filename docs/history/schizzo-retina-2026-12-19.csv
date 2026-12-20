@@ -1,0 +1,191 @@
+sistema,versione,prova,segmenti,gesto,serie,vista_logica,scala,MSAA,campioni_o_frame,mediana_ms,aggiornamenti_s,p95_ms,massimo_ms
+Mac,before,single,800,Puntatore,1,1280x720,2.00,4,40,23.56,,33.49,33.70
+Mac,before,single,800,Pan,1,1280x720,2.00,4,40,21.32,,21.66,21.77
+Mac,before,single,800,Zoom diretto,1,1280x720,2.00,4,40,23.46,,23.89,24.27
+Mac,before,single,800,Zoom animato,1,1280x720,2.00,4,40,21.82,,24.11,24.17
+Mac,before,single,800,Polilinea,1,1280x720,2.00,4,40,23.36,,23.70,23.93
+Mac,after,single,800,Puntatore,1,1280x720,2.00,4,40,12.25,,22.98,24.74
+Mac,after,single,800,Pan,1,1280x720,2.00,4,40,9.51,,10.03,10.60
+Mac,after,single,800,Zoom diretto,1,1280x720,2.00,4,40,11.33,,11.77,12.03
+Mac,after,single,800,Zoom animato,1,1280x720,2.00,4,40,9.90,,11.92,12.07
+Mac,after,single,800,Polilinea,1,1280x720,2.00,4,40,11.41,,12.11,12.34
+Mac,before,single,4,Puntatore,1,1280x720,2.00,4,40,10.22,,11.17,12.12
+Mac,before,single,4,Pan,1,1280x720,2.00,4,40,7.01,,7.19,7.48
+Mac,before,single,4,Zoom diretto,1,1280x720,2.00,4,40,10.14,,10.87,12.05
+Mac,before,single,4,Zoom animato,1,1280x720,2.00,4,40,7.16,,8.93,9.01
+Mac,before,single,4,Polilinea,1,1280x720,2.00,4,40,10.41,,11.71,12.76
+Mac,after,single,4,Puntatore,1,1280x720,2.00,4,40,10.17,,11.53,12.24
+Mac,after,single,4,Pan,1,1280x720,2.00,4,40,6.96,,7.23,7.29
+Mac,after,single,4,Zoom diretto,1,1280x720,2.00,4,40,10.23,,12.02,12.92
+Mac,after,single,4,Zoom animato,1,1280x720,2.00,4,40,7.21,,8.83,8.89
+Mac,after,single,4,Polilinea,1,1280x720,2.00,4,40,10.30,,11.86,13.17
+Mac,before,single,100,Puntatore,1,1280x720,2.00,4,40,11.62,,12.70,13.24
+Mac,before,single,100,Pan,1,1280x720,2.00,4,40,8.71,,9.02,9.30
+Mac,before,single,100,Zoom diretto,1,1280x720,2.00,4,40,11.74,,12.26,12.47
+Mac,before,single,100,Zoom animato,1,1280x720,2.00,4,40,9.26,,10.84,11.18
+Mac,before,single,100,Polilinea,1,1280x720,2.00,4,40,11.74,,12.50,12.56
+Mac,after,single,100,Puntatore,1,1280x720,2.00,4,40,10.03,,11.03,11.96
+Mac,after,single,100,Pan,1,1280x720,2.00,4,40,7.21,,7.39,7.64
+Mac,after,single,100,Zoom diretto,1,1280x720,2.00,4,40,10.27,,11.85,13.01
+Mac,after,single,100,Zoom animato,1,1280x720,2.00,4,40,7.54,,9.11,9.29
+Mac,after,single,100,Polilinea,1,1280x720,2.00,4,40,10.45,,11.41,11.84
+Mac,before,single,300,Puntatore,1,1280x720,2.00,4,40,14.63,,15.21,15.36
+Mac,before,single,300,Pan,1,1280x720,2.00,4,40,12.29,,13.11,13.28
+Mac,before,single,300,Zoom diretto,1,1280x720,2.00,4,40,15.01,,15.50,15.61
+Mac,before,single,300,Zoom animato,1,1280x720,2.00,4,40,12.59,,14.87,14.93
+Mac,before,single,300,Polilinea,1,1280x720,2.00,4,40,14.87,,15.36,15.46
+Mac,after,single,300,Puntatore,1,1280x720,2.00,4,40,10.23,,10.88,12.51
+Mac,after,single,300,Pan,1,1280x720,2.00,4,40,7.58,,7.86,8.08
+Mac,after,single,300,Zoom diretto,1,1280x720,2.00,4,40,10.44,,12.05,12.49
+Mac,after,single,300,Zoom animato,1,1280x720,2.00,4,40,7.69,,9.92,9.94
+Mac,after,single,300,Polilinea,1,1280x720,2.00,4,40,10.54,,11.69,12.88
+Mac,before,stream,800,Puntatore,1,784x755,2.00,4,81,,40.32,25.34,26.32
+Mac,before,stream,800,Pan,1,784x755,2.00,4,86,,42.02,24.40,25.40
+Mac,before,stream,800,Zoom diretto,1,784x755,2.00,4,79,,40.46,25.31,25.86
+Mac,before,stream,800,Zoom animato,1,784x755,2.00,4,81,,41.27,24.82,27.10
+Mac,before,stream,800,Polilinea,1,784x755,2.00,4,78,,39.99,25.37,25.62
+Mac,after,stream,800,Puntatore,1,784x755,2.00,4,144,,71.41,15.89,16.34
+Mac,after,stream,800,Pan,1,784x755,2.00,4,146,,74.49,14.60,15.81
+Mac,after,stream,800,Zoom diretto,1,784x755,2.00,4,141,,71.61,14.40,16.07
+Mac,after,stream,800,Zoom animato,1,784x755,2.00,4,147,,71.78,14.98,15.77
+Mac,after,stream,800,Polilinea,1,784x755,2.00,4,140,,71.31,15.63,16.30
+Mac,before,stream,4,Puntatore,1,784x755,2.00,4,153,,80.08,13.84,13.90
+Mac,before,stream,4,Pan,1,784x755,2.00,4,179,,91.24,12.18,12.98
+Mac,before,stream,4,Zoom diretto,1,784x755,2.00,4,164,,79.97,13.76,13.91
+Mac,before,stream,4,Zoom animato,1,784x755,2.00,4,184,,89.86,12.63,13.60
+Mac,before,stream,4,Polilinea,1,784x755,2.00,4,157,,80.14,13.71,13.82
+Mac,after,stream,4,Puntatore,1,784x755,2.00,4,161,,80.06,13.75,13.96
+Mac,after,stream,4,Pan,1,784x755,2.00,4,186,,95.12,12.37,13.74
+Mac,after,stream,4,Zoom diretto,1,784x755,2.00,4,160,,81.72,13.46,13.92
+Mac,after,stream,4,Zoom animato,1,784x755,2.00,4,194,,98.43,11.95,12.99
+Mac,after,stream,4,Polilinea,1,784x755,2.00,4,166,,80.19,13.60,13.80
+Mac,after,single,800,Puntatore,2,1280x720,2.00,4,40,11.98,,20.93,23.14
+Mac,after,single,800,Pan,2,1280x720,2.00,4,40,9.17,,9.65,9.89
+Mac,after,single,800,Zoom diretto,2,1280x720,2.00,4,40,11.10,,11.64,11.74
+Mac,after,single,800,Zoom animato,2,1280x720,2.00,4,40,9.99,,11.48,11.52
+Mac,after,single,800,Polilinea,2,1280x720,2.00,4,40,11.24,,11.90,12.23
+Mac,before,single,800,Puntatore,2,1280x720,2.00,4,40,23.42,,30.56,32.61
+Mac,before,single,800,Pan,2,1280x720,2.00,4,40,20.95,,21.22,21.30
+Mac,before,single,800,Zoom diretto,2,1280x720,2.00,4,40,23.24,,23.70,23.78
+Mac,before,single,800,Zoom animato,2,1280x720,2.00,4,40,21.87,,24.05,24.85
+Mac,before,single,800,Polilinea,2,1280x720,2.00,4,40,23.18,,23.46,23.48
+Mac,after,stream,800,Puntatore,2,784x755,2.00,4,148,,72.83,15.34,15.84
+Mac,after,stream,800,Pan,2,784x755,2.00,4,147,,74.80,14.52,16.24
+Mac,after,stream,800,Zoom diretto,2,784x755,2.00,4,139,,70.66,15.89,16.50
+Mac,after,stream,800,Zoom animato,2,784x755,2.00,4,141,,72.22,15.00,15.91
+Mac,after,stream,800,Polilinea,2,784x755,2.00,4,141,,70.90,15.68,16.04
+Mac,before,stream,800,Puntatore,2,784x755,2.00,4,80,,40.05,25.22,25.68
+Mac,before,stream,800,Pan,2,784x755,2.00,4,87,,42.25,24.22,25.83
+Mac,before,stream,800,Zoom diretto,2,784x755,2.00,4,83,,40.51,25.23,25.53
+Mac,before,stream,800,Zoom animato,2,784x755,2.00,4,80,,40.70,25.30,25.52
+Mac,before,stream,800,Polilinea,2,784x755,2.00,4,79,,39.94,25.43,27.47
+Linux,before,single,800,Puntatore,1,1280x720,1.00,4,40,13.15,,13.44,14.05
+Linux,before,single,800,Pan,1,1280x720,1.00,4,40,17.22,,18.08,18.12
+Linux,before,single,800,Zoom diretto,1,1280x720,1.00,4,40,22.20,,32.19,34.86
+Linux,before,single,800,Zoom animato,1,1280x720,1.00,4,40,17.75,,19.40,20.27
+Linux,before,single,800,Polilinea,1,1280x720,1.00,4,40,28.93,,30.13,40.16
+Linux,after,single,800,Puntatore,1,1280x720,1.00,4,40,6.59,,10.89,11.56
+Linux,after,single,800,Pan,1,1280x720,1.00,4,40,9.91,,10.19,10.33
+Linux,after,single,800,Zoom diretto,1,1280x720,1.00,4,40,6.06,,10.29,11.23
+Linux,after,single,800,Zoom animato,1,1280x720,1.00,4,40,11.17,,12.82,23.09
+Linux,after,single,800,Polilinea,1,1280x720,1.00,4,40,10.26,,11.33,11.62
+Linux,before,single,4,Puntatore,1,1280x720,1.00,4,40,7.00,,7.61,8.53
+Linux,before,single,4,Pan,1,1280x720,1.00,4,40,7.00,,11.56,15.70
+Linux,before,single,4,Zoom diretto,1,1280x720,1.00,4,40,5.22,,7.66,8.27
+Linux,before,single,4,Zoom animato,1,1280x720,1.00,4,40,5.63,,13.99,15.60
+Linux,before,single,4,Polilinea,1,1280x720,1.00,4,40,10.52,,11.12,11.18
+Linux,after,single,4,Puntatore,1,1280x720,1.00,4,40,7.23,,7.97,9.97
+Linux,after,single,4,Pan,1,1280x720,1.00,4,40,5.67,,7.28,7.58
+Linux,after,single,4,Zoom diretto,1,1280x720,1.00,4,40,7.35,,7.73,7.76
+Linux,after,single,4,Zoom animato,1,1280x720,1.00,4,40,5.65,,15.50,16.74
+Linux,after,single,4,Polilinea,1,1280x720,1.00,4,40,10.52,,11.02,11.42
+Linux,before,single,100,Puntatore,1,1280x720,1.00,4,40,7.08,,10.77,11.44
+Linux,before,single,100,Pan,1,1280x720,1.00,4,40,6.97,,7.46,8.97
+Linux,before,single,100,Zoom diretto,1,1280x720,1.00,4,40,7.24,,10.93,12.29
+Linux,before,single,100,Zoom animato,1,1280x720,1.00,4,40,7.04,,19.07,20.07
+Linux,before,single,100,Polilinea,1,1280x720,1.00,4,40,13.65,,14.79,15.39
+Linux,after,single,100,Puntatore,1,1280x720,1.00,4,40,7.48,,8.77,8.96
+Linux,after,single,100,Pan,1,1280x720,1.00,4,40,5.86,,6.61,10.28
+Linux,after,single,100,Zoom diretto,1,1280x720,1.00,4,40,7.84,,8.12,8.42
+Linux,after,single,100,Zoom animato,1,1280x720,1.00,4,40,6.00,,7.76,13.30
+Linux,after,single,100,Polilinea,1,1280x720,1.00,4,40,11.18,,11.62,11.80
+Linux,before,single,300,Puntatore,1,1280x720,1.00,4,40,8.04,,17.07,17.33
+Linux,before,single,300,Pan,1,1280x720,1.00,4,40,10.03,,11.57,25.43
+Linux,before,single,300,Zoom diretto,1,1280x720,1.00,4,40,19.36,,20.27,20.76
+Linux,before,single,300,Zoom animato,1,1280x720,1.00,4,40,10.30,,11.78,11.95
+Linux,before,single,300,Polilinea,1,1280x720,1.00,4,40,21.46,,23.32,23.64
+Linux,after,single,300,Puntatore,1,1280x720,1.00,4,40,5.49,,8.52,8.92
+Linux,after,single,300,Pan,1,1280x720,1.00,4,40,7.01,,7.42,9.53
+Linux,after,single,300,Zoom diretto,1,1280x720,1.00,4,40,6.72,,7.47,7.83
+Linux,after,single,300,Zoom animato,1,1280x720,1.00,4,40,7.45,,8.19,9.68
+Linux,after,single,300,Polilinea,1,1280x720,1.00,4,40,11.90,,12.49,12.64
+Linux,before,stream,800,Puntatore,1,776x798,1.00,4,111,,56.35,23.76,33.09
+Linux,before,stream,800,Pan,1,776x798,1.00,4,96,,48.42,21.34,23.52
+Linux,before,stream,800,Zoom diretto,1,776x798,1.00,4,59,,29.86,45.44,45.95
+Linux,before,stream,800,Zoom animato,1,776x798,1.00,4,88,,45.26,26.53,43.33
+Linux,before,stream,800,Polilinea,1,776x798,1.00,4,55,,27.82,46.87,50.72
+Linux,after,stream,800,Puntatore,1,776x798,1.00,4,132,,68.42,22.48,23.48
+Linux,after,stream,800,Pan,1,776x798,1.00,4,131,,66.13,18.33,23.75
+Linux,after,stream,800,Zoom diretto,1,776x798,1.00,4,82,,41.37,27.31,30.01
+Linux,after,stream,800,Zoom animato,1,776x798,1.00,4,131,,66.69,16.15,17.73
+Linux,after,stream,800,Polilinea,1,776x798,1.00,4,71,,35.67,30.63,37.89
+Linux,before,stream,4,Puntatore,1,776x798,1.00,4,102,,52.21,19.99,20.70
+Linux,before,stream,4,Pan,1,776x798,1.00,4,184,,92.74,15.21,25.64
+Linux,before,stream,4,Zoom diretto,1,776x798,1.00,4,117,,59.04,22.63,23.24
+Linux,before,stream,4,Zoom animato,1,776x798,1.00,4,179,,90.11,15.69,16.58
+Linux,before,stream,4,Polilinea,1,776x798,1.00,4,92,,46.30,23.00,27.85
+Linux,after,stream,4,Puntatore,1,776x798,1.00,4,104,,52.16,20.55,21.31
+Linux,after,stream,4,Pan,1,776x798,1.00,4,195,,98.21,11.08,12.35
+Linux,after,stream,4,Zoom diretto,1,776x798,1.00,4,94,,47.07,21.98,23.27
+Linux,after,stream,4,Zoom animato,1,776x798,1.00,4,191,,96.57,11.76,12.39
+Linux,after,stream,4,Polilinea,1,776x798,1.00,4,90,,45.61,23.42,25.36
+Linux,after,single,800,Puntatore,2,1280x720,1.00,4,40,10.23,,10.69,11.47
+Linux,after,single,800,Pan,2,1280x720,1.00,4,40,9.97,,11.23,11.45
+Linux,after,single,800,Zoom diretto,2,1280x720,1.00,4,40,6.15,,10.51,11.08
+Linux,after,single,800,Zoom animato,2,1280x720,1.00,4,40,10.24,,10.65,10.77
+Linux,after,single,800,Polilinea,2,1280x720,1.00,4,40,14.78,,16.33,16.66
+Linux,before,single,800,Puntatore,2,1280x720,1.00,4,40,13.97,,15.39,15.87
+Linux,before,single,800,Pan,2,1280x720,1.00,4,40,17.27,,18.14,18.48
+Linux,before,single,800,Zoom diretto,2,1280x720,1.00,4,40,19.01,,34.16,34.47
+Linux,before,single,800,Zoom animato,2,1280x720,1.00,4,40,17.63,,21.05,22.84
+Linux,before,single,800,Polilinea,2,1280x720,1.00,4,40,28.81,,38.44,41.00
+Linux,after,stream,800,Puntatore,2,776x798,1.00,4,171,,86.91,14.09,22.43
+Linux,after,stream,800,Pan,2,776x798,1.00,4,130,,65.62,17.35,17.82
+Linux,after,stream,800,Zoom diretto,2,776x798,1.00,4,76,,38.14,27.58,29.16
+Linux,after,stream,800,Zoom animato,2,776x798,1.00,4,130,,65.74,16.39,18.36
+Linux,after,stream,800,Polilinea,2,776x798,1.00,4,72,,36.22,29.23,29.66
+Linux,before,stream,800,Puntatore,2,776x798,1.00,4,114,,56.58,24.28,34.03
+Linux,before,stream,800,Pan,2,776x798,1.00,4,92,,46.47,24.06,27.31
+Linux,before,stream,800,Zoom diretto,2,776x798,1.00,4,53,,26.48,46.36,46.57
+Linux,before,stream,800,Zoom animato,2,776x798,1.00,4,96,,46.31,24.31,24.97
+Linux,before,stream,800,Polilinea,2,776x798,1.00,4,56,,28.34,46.02,46.98
+Linux,after,single,4,Puntatore,2,1280x720,1.00,4,40,7.20,,8.17,8.27
+Linux,after,single,4,Pan,2,1280x720,1.00,4,40,5.44,,8.35,16.10
+Linux,after,single,4,Zoom diretto,2,1280x720,1.00,4,40,7.38,,8.28,8.52
+Linux,after,single,4,Zoom animato,2,1280x720,1.00,4,40,6.42,,15.36,97.52
+Linux,after,single,4,Polilinea,2,1280x720,1.00,4,40,9.55,,10.05,10.43
+Linux,before,single,4,Puntatore,2,1280x720,1.00,4,40,7.09,,7.84,7.94
+Linux,before,single,4,Pan,2,1280x720,1.00,4,40,6.20,,7.06,11.17
+Linux,before,single,4,Zoom diretto,2,1280x720,1.00,4,40,5.20,,7.74,7.87
+Linux,before,single,4,Zoom animato,2,1280x720,1.00,4,40,5.72,,14.56,14.89
+Linux,before,single,4,Polilinea,2,1280x720,1.00,4,40,9.58,,10.02,10.08
+Linux,after,single,100,Puntatore,2,1280x720,1.00,4,40,3.88,,8.07,138.55
+Linux,after,single,100,Pan,2,1280x720,1.00,4,40,6.21,,8.66,15.45
+Linux,after,single,100,Zoom diretto,2,1280x720,1.00,4,40,7.55,,7.93,8.02
+Linux,after,single,100,Zoom animato,2,1280x720,1.00,4,40,5.98,,7.20,10.26
+Linux,after,single,100,Polilinea,2,1280x720,1.00,4,40,9.98,,10.42,11.01
+Linux,before,single,100,Puntatore,2,1280x720,1.00,4,40,7.26,,11.07,11.90
+Linux,before,single,100,Pan,2,1280x720,1.00,4,40,7.62,,8.43,10.08
+Linux,before,single,100,Zoom diretto,2,1280x720,1.00,4,40,10.37,,11.01,11.94
+Linux,before,single,100,Zoom animato,2,1280x720,1.00,4,40,7.18,,9.49,19.18
+Linux,before,single,100,Polilinea,2,1280x720,1.00,4,40,13.47,,14.20,14.68
+Linux,after,stream,4,Puntatore,2,776x798,1.00,4,105,,51.67,20.50,21.47
+Linux,after,stream,4,Pan,2,776x798,1.00,4,109,,54.81,21.86,115.74
+Linux,after,stream,4,Zoom diretto,2,776x798,1.00,4,98,,48.95,21.83,22.99
+Linux,after,stream,4,Zoom animato,2,776x798,1.00,4,195,,98.56,12.51,14.82
+Linux,after,stream,4,Polilinea,2,776x798,1.00,4,95,,48.01,21.99,22.69
+Linux,before,stream,4,Puntatore,2,776x798,1.00,4,102,,51.95,19.80,21.41
+Linux,before,stream,4,Pan,2,776x798,1.00,4,182,,91.79,14.21,16.17
+Linux,before,stream,4,Zoom diretto,2,776x798,1.00,4,94,,46.74,22.36,23.35
+Linux,before,stream,4,Zoom animato,2,776x798,1.00,4,168,,85.89,16.61,26.88
+Linux,before,stream,4,Polilinea,2,776x798,1.00,4,100,,48.02,21.98,24.12

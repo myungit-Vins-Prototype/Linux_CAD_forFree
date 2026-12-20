@@ -1619,8 +1619,9 @@ bool chooseAngleSector(const SketchObject &sketch, SketchConstraint &constraint,
     return false;
 }
 
-double constraintError(const SketchObject &sketch, const SketchConstraint &constraint) {
-    if (!finiteSketchGeometry(sketch) || !finiteConstraintNumbers(constraint)) return std::numeric_limits<double>::infinity();
+static double constraintErrorWithSystem(const SketchObject &sketch, const SketchConstraint &constraint,
+                                        const System &s) {
+    if (!finiteConstraintNumbers(constraint)) return std::numeric_limits<double>::infinity();
     if(constraint.type==ConstraintType::Offset) {
         SketchObject expected=sketch;expected.geometricConstraints={constraint};
         if(!refreshSketchOffsets(expected).isEmpty() || !finiteSketchNumbers(expected)) return std::numeric_limits<double>::infinity();
@@ -1638,7 +1639,6 @@ double constraintError(const SketchObject &sketch, const SketchConstraint &const
         return worst;
     }
     if (!wellFormed(sketch, constraint)) return constraint.type==ConstraintType::Pierce ? std::numeric_limits<double>::infinity() : 0.0;
-    const System s(sketch);
     QVector<double> r;
     equations(s, constraint, r);
     double worst = 0.0;
@@ -1647,6 +1647,24 @@ double constraintError(const SketchObject &sketch, const SketchConstraint &const
         worst = std::max(worst, std::fabs(v));
     }
     return worst;
+}
+
+double constraintError(const SketchObject &sketch, const SketchConstraint &constraint) {
+    if (!finiteSketchGeometry(sketch)) return std::numeric_limits<double>::infinity();
+    return constraintErrorWithSystem(sketch, constraint, System(sketch));
+}
+
+QVector<double> constraintErrors(const SketchObject &sketch, const QVector<int> &indices) {
+    if (indices.isEmpty()) return {};
+    const double invalid = std::numeric_limits<double>::infinity();
+    if (!finiteSketchGeometry(sketch)) return QVector<double>(indices.size(), invalid);
+    const System system(sketch);
+    QVector<double> errors;
+    errors.reserve(indices.size());
+    for (int i : indices)
+        errors.append(i < 0 || i >= sketch.geometricConstraints.size() ? invalid
+            : constraintErrorWithSystem(sketch, sketch.geometricConstraints.at(i), system));
+    return errors;
 }
 
 bool refersTo(const SketchConstraint &c, int kind, int element) {
@@ -1675,10 +1693,9 @@ bool refPoint(const SketchObject &sketch, const ConstraintRef &ref, QPointF &poi
     return true;
 }
 
-QVector<ConstraintAnchor> constraintAnchors(const SketchObject &sketch, const SketchConstraint &c) {
+static QVector<ConstraintAnchor> anchorsFor(const SketchObject &sketch, const SketchConstraint &c, const System &s) {
     QVector<ConstraintAnchor> result;
     if (!wellFormed(sketch, c)) return result;
-    const System s(sketch);
     const auto anchorOf = [&](const ConstraintRef &ref) {
         ConstraintAnchor anchor;
         switch (shapeOf(sketch, ref)) {
@@ -1740,6 +1757,20 @@ QVector<ConstraintAnchor> constraintAnchors(const SketchObject &sketch, const Sk
     if (c.second.kind >= 0 && c.second.kind != 2 && c.type != ConstraintType::Coincident) result.append(anchorOf(c.second));
     if (result.isEmpty() && c.second.kind >= 0) result.append(anchorOf(c.second));
     return result;
+}
+
+QVector<ConstraintAnchor> constraintAnchors(const SketchObject &sketch, const SketchConstraint &c) {
+    return anchorsFor(sketch, c, System(sketch));
+}
+
+QVector<QVector<ConstraintAnchor>> constraintAnchorGroups(const SketchObject &sketch) {
+    QVector<QVector<ConstraintAnchor>> groups;
+    if (sketch.geometricConstraints.isEmpty()) return groups;
+    const System system(sketch);
+    groups.reserve(sketch.geometricConstraints.size());
+    for (const auto &constraint : sketch.geometricConstraints)
+        groups.append(anchorsFor(sketch, constraint, system));
+    return groups;
 }
 
 namespace {
@@ -1861,13 +1892,14 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
     for (const SketchConstraint &c : sketch.geometricConstraints)
         if (wellFormed(sketch, c)) active.append(&c);
     QVector<Block> blocks;
+    blocks.reserve(active.size() + targets.size());
     for (const SketchConstraint *c : active) {
         if (directFix(*c)) continue;
         Block block;
         if (c->type == ConstraintType::Pattern) {
             patternDependencies(system, *c, block.points);
             block.evaluate = [&system, c](QVector<double> &out) { patternEquations(system, *c, out); };
-            blocks.append(block);
+            blocks.append(std::move(block));
             continue;
         }
         system.dependencies(c->first, block.points);
@@ -1894,14 +1926,14 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
             equations(system, *c, out, &contact, separationSide);
         };
         block.linearDerivatives=linearDerivatives(system,*c);
-        blocks.append(block);
+        blocks.append(std::move(block));
     }
     for (int curve = 0; curve < sketch.curves.size(); ++curve) {
         Block block;
         implicitDependencies(system, curve, block.points);
         if (block.points.isEmpty()) continue;
         block.evaluate = [&system, curve](QVector<double> &out) { implicitEquations(system, curve, out); };
-        blocks.append(block);
+        blocks.append(std::move(block));
     }
     // La chiusura di una spline duplicata negli estremi resta un solo nodo,
     // anche quando una quota o il solver sposta uno dei due riferimenti.
@@ -1934,7 +1966,7 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
                 const QPointF in = system.point(base + 2 * point), away = system.point(base + 2 * point + 1);
                 out << cross(in, away) / std::max({length(in), length(away), 1e-9});
             };
-            blocks.append(block);
+            blocks.append(std::move(block));
         }
     }
     for (const PointTarget &target : targets) {
@@ -1950,7 +1982,7 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
         };
         block.linearDerivatives.resize(2);
         for(int axis=0;axis<2;++axis)pointDerivative(system,point,axis,1,block.linearDerivatives[axis]);
-        blocks.append(block);
+        blocks.append(std::move(block));
     }
     if (gauges) {
         // Le copie delle ripetizioni sono determinate dalla ripetizione: niente
@@ -1975,7 +2007,7 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
             block.evaluate = [&system, curve, u](QVector<double> &out) {
                 out << cross(u, system.point(system.curvePoint(curve, 1)) - system.point(system.curvePoint(curve, 0)));
             };
-            blocks.append(block);
+            blocks.append(std::move(block));
         }
         // Le maniglie delle spline che nessun vincolo usa restano dove sono:
         // non sono gradi di liberta' (come in SolidWorks, finche' non si vincolano).
@@ -2009,7 +2041,7 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
                     const QPointF d = system.point(base + h) - current;
                     out << d.x() << d.y();
                 };
-                blocks.append(block);
+                blocks.append(std::move(block));
             }
         }
     }
@@ -2062,21 +2094,30 @@ Kernel::ConstraintLinear::Rows sparseJacobian(const QVector<Block> &blocks, QVec
         if(block.linearDerivatives.size()==std::size_t(base.size()) && !block.linearDerivatives.empty()) {
             for(std::size_t k=0;k<block.linearDerivatives.size();++k) {
                 auto &output=rows[std::size_t(row)+k];
+                output.reserve(block.linearDerivatives[k].size());
                 for(const auto &entry:block.linearDerivatives[k]) {
                     const int mapped=columns.at(entry.column);
                     if(mapped>=0)output.push_back({mapped,entry.value});
                 }
                 std::sort(output.begin(),output.end(),[](const auto &a,const auto &b){return a.column<b.column;});
-                Kernel::ConstraintLinear::Row merged;
-                for(const auto &entry:output) {
-                    if(!merged.empty() && merged.back().column==entry.column)merged.back().value+=entry.value;
-                    else merged.push_back(entry);
+                // Compatta nella stessa memoria, con lo stesso ordine di somma.
+                std::size_t count = 0;
+                for (const auto &entry : output) {
+                    if (count && output[count - 1].column == entry.column) output[count - 1].value += entry.value;
+                    else output[count++] = entry;
                 }
-                merged.erase(std::remove_if(merged.begin(),merged.end(),[](const auto &entry){return entry.value==0;}),merged.end());
-                output=std::move(merged);
+                output.resize(count);
+                output.erase(std::remove_if(output.begin(), output.end(), [](const auto &entry) {
+                    return entry.value == 0;
+                }), output.end());
             }
             row+=base.size();continue;
         }
+        // Prenota solo per blocchi locali piccoli. Una ripetizione puo'
+        // invece avere molte colonne ma pochissimi coefficienti per riga.
+        if (block.points.size() <= 8)
+            for (int k = 0; k < base.size(); ++k)
+                rows[std::size_t(row + k)].reserve(2 * block.points.size());
         for (int point : block.points)
             for (int axis = 0; axis < 2; ++axis) {
                 const int column = 2 * point + axis, target = columns.at(column);
@@ -2190,7 +2231,11 @@ bool constraintLines(const SketchObject &sketch, const SketchConstraint &c, QPoi
 
 bool circleOf(const SketchObject &sketch, const ConstraintRef &ref, QPointF &center, double &radius) {
     if (shapeOf(sketch, ref) != Shape::Circle) return false;
-    System(sketch).circle(ref, center, radius);
+    // Stessi due punti di System::circle, senza parametrizzare l'intero
+    // schizzo per ogni singola quota radiale.
+    const auto &points = sketch.curves.at(ref.element).controlPoints;
+    center = points.at(0);
+    radius = length(points.at(1) - center);
     return true;
 }
 
@@ -2428,14 +2473,15 @@ SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &target
         if (!fixed.contains(k / 2)) { columnMap[k] = int(freeColumns.size()); freeColumns.append(k); }
     const int n = int(freeColumns.size());
     QVector<Block> blocks;
-    const auto all = buildBlocks(system, sketch, targets, false);
-    for (const Block &block : all) {
+    auto all = buildBlocks(system, sketch, targets, false);
+    blocks.reserve(all.size());
+    for (Block &block : all) {
         bool variable = false, touchesRigid = false;
         for (int point : block.points) {
             variable = variable || !fixed.contains(point);
             touchesRigid = touchesRigid || rigid.contains(point);
         }
-        if (variable) blocks.append(block);
+        if (variable) blocks.append(std::move(block));
         // Un vincolo tra curve rigide non si puo' correggere muovendo altro:
         // resta com'e' (non soddisfatto lo mostra la finestra Vincoli) e non
         // impedisce di modificare il resto dello schizzo.

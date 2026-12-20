@@ -149,7 +149,7 @@ In **Draft**, choose the neutral plane, then select faces or use **All sides** (
 - On a spline sheet or a cap between walls parallel to the pull direction, keep neutral circles inside the boundary. The circles can be separate, tangent or intersecting, even without a common outer circle. Select all compatible NURBS patches of the support. Draft can align degrees and knots along the join even at a sharp edge.
 - Caps with affine projection can also have nested ellipses with different centers and axis directions. Each inner ellipse must enclose the medial ridge of its predecessor. Preview the number of islands when a groove cuts through a flat base perpendicular to the pull direction. Adjust the angle if the thickness reaches zero at a single point.
 - When you edit Draft without changing its parameters, the preview reuses the result and its mesh at the current display quality. It draws translucent faces and adds UV curves only to the preview.
-- Draft also supports some asymmetric polynomial ovals and pairs of intersecting congruent ellipses with a common center, perpendicular major axes and an axis ratio below 2. See [verified cases and limitations](docs/sformo-verifiche.md) (in Italian).
+- Draft also supports asymmetric ovals with polynomial or rational squared width and pairs of intersecting congruent ellipses with a common center and an axis ratio below 2. The major axes can meet at an oblique angle. See [verified cases and limitations](docs/sformo-verifiche.md) (in Italian).
 - Draft can trim a cap against a planar base, a cylindrical patch or a spline base. A groove that cuts through the base can separate the part into several solids. Check the component count in the preview.
 - A supporting plane tilted by draft can cut a conical fillet even after the intervening wall disappears. Check the preview to make sure both caps retain positive area.
 - Two chains of moving spline or NURBS walls can close several necks at once. Adjacent walls can merge when a ridge crosses a tangent joint. If the walls meet at a sharp edge, select both. The edge can end on the ridge where a third wall cuts across them. If a spline extension folds back, Draft can adjust the extension beyond the endpoint without moving the original control points. Curved walls separated by straight segments can meet at a single interior vertex or form several vertices connected by ridges. On a split cap, preview which holes remain closed in each region. When a cut reaches several through holes, the kernel subtracts their volumes after propagating the draft along tangent fillets. A point contact can join two contours on a plane. Concave prisms with planar sides can also have several fillets tapering to a point on the neutral plane. Select the affected walls and check the separate regions on the cap in the preview. First contact at a cap creates a shared vertex. When the walls intersect on both caps, the part can split into separate solids. Each hole stays with the region that fully contains it. A moving wall can also open a through hole onto a curved side, including holes with mixed profiles.
@@ -293,7 +293,11 @@ ForgeCAD is written in **C++17** with **Qt 6** and a **bgfx** viewport on Metal,
 - A section view with editable parameters.
 - Configurable grid, planes, and axes, with an option to draw axes on top.
 - Low, medium, or high tessellation quality; MSAA antialiasing.
-- Studio, Soft, and Inspection lighting; configurable background, ambient light, and colors.
+- Studio, Soft, and Inspection lighting with configurable background, ambient light, and colors.
+  In **Inspection**, the background provides diffuse light and only the two panels produce highlights.
+  Under **Visualizza → Luci scena → Modifica luci…**, select a panel and set **Rotazione pannello**.
+  Positive angles rotate the panel counterclockwise about its center in the view plane.
+  Saved configurations keep both angles independently.
 - Body transparency while sketching and customization of operation panels.
 - Measurement of selected geometry.
 - Geometric and mass properties: volume, area, length, centroid, inertia tensor, and principal moments, depending on the geometry type.

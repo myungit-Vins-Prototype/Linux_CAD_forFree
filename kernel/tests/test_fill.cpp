@@ -493,3 +493,23 @@ FK_TEST(FillPerFaceContinuityOverrides) {
     FK_CHECK_THROWS(fillSurface(boundary,{},{{tube,side,-1,0}},global));
     (void)legacy;
 }
+
+FK_TEST(FillRaisedArches) {
+    // Tre sezioni verticali con estremi complanari. La proiezione media
+    // incrocia i fianchi mentre le corde delle sezioni sono disgiunte.
+    std::vector<PathSegment> boundary;
+    const Vec3 v[] = {{10, 0, 0}, {-10, 0, 0}, {-16, 12, 0}, {-11, 18, 0}, {11, 18, 0}, {16, 12, 0}};
+    for (int k = 0; k < 6; ++k) {
+        const Vec3 a = v[k], b = v[(k + 1) % 6];
+        if (k % 2)
+            boundary.push_back(line(a, b));
+        else
+            boundary.push_back(circle(.5 * (a + b), normalized(a - b), {0, 0, 1}, .5 * distance(a, b), 0, kPi));
+    }
+    FillReport report;
+    auto body = fillSurface(boundary, {}, {}, {}, &report);
+    FK_CHECK(report.boundaryDeviation < 1.e-4);
+    FK_CHECK(body.edges().size() == 6);
+    checkValid(body);
+    FK_CHECK(checkBody(body, {true, true}).empty());
+}

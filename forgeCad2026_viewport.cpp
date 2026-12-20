@@ -328,6 +328,11 @@ void CadViewport::setSketchEntityPickCallback(std::function<void(int, int, int)>
 }
 
 void CadViewport::setDocumentChangedCallback(std::function<void()> callback) {
+    if (!callback) documentChangedCallback_ = {};
+    else documentChangedCallback_ = [callback = std::move(callback)](DocumentChange) { callback(); };
+}
+
+void CadViewport::setDocumentChangeHandler(std::function<void(DocumentChange)> callback) {
     documentChangedCallback_ = std::move(callback);
 }
 

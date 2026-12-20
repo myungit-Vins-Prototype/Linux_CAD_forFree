@@ -2884,7 +2884,7 @@ std::vector<double> inflectionCuts(const Body &body, EdgeId id) {
 Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *sides,
                                  BodyHistory *history, bool useGuide, bool boundaryMode = false, const BlendProfileSpec *profile = nullptr, bool propagate = true, bool trackContacts = true, bool consumeEnds = false,
                                  bool tangentRunout = false, const std::set<int> &stationary = {},
-                                 const std::map<int, double> &reachFractions = {}) {
+                                 const std::map<int, double> &reachFractions = {}, bool acrossCorner = false) {
 
     if (history) *history = BodyHistory();
     if (!(size > linearResolution())) throw std::domain_error("blendEdges: raggio o distanza non validi");
@@ -3132,7 +3132,9 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 // fra gli appoggi cresce come |apertura| s²/2. Partire
                 // da una distanza di 2R direttamente al raggio locale,
                 // evitando archi quasi semicircolari a raggi intermedi fittizi.
-                if (cusp && fraction != 1.) continue;
+                // Il contatto può saltare una piega C0. I raggi intermedi
+                // possono non avere soluzione anche se quello richiesto esiste.
+                if ((cusp || acrossCorner) && fraction != 1.) continue;
                 const double r = fraction * reachA;
                 Section trial = seed;
                 bool ok = found && piece.solver->solve(t, false, trial, r);
@@ -5558,6 +5560,11 @@ Body blendSurfaceChains(const Body &input, const std::vector<EdgeId> &selected, 
     auto result = blendSurfaceChainsAttempts(input, selected, size, chamfer, sides, target, profile, propagate, false);
     if (history) *history = std::move(working);
     return result;
+}
+
+Body detail::blendAcrossCorner(const Body &body, const std::vector<EdgeId> &edges, double size, BodyHistory *history) {
+    return blendSurfaceChainsWithGuide(body, edges, size, false, nullptr, history, false, false, nullptr, false, true, false,
+                                       false, {}, {}, true);
 }
 
 Body blendRunouts(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,

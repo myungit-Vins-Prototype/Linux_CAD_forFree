@@ -5,7 +5,7 @@
 #include "cad_render_material_preview.h"
 #include "cad_path_trace_dialog.h"
 #include "cad_viewport_frame.h"
-#include <QPicture>
+#include "cad_sketch_markers.h"
 
 #ifdef FORGECAD_HAS_BGFX_EGL
 #include <QOpenGLWidget>
@@ -51,8 +51,9 @@ public:
         QPicture drawing;
         QSize logicalSize;
         bool direct = false;
+        SketchMarkerLayer markers;
     };
-    std::function<bool(const ViewportFrame &, QPicture &, bool)> recordAnnotations;
+    std::function<bool(const ViewportFrame &, AnnotationFrame &, bool)> recordAnnotations;
     const std::optional<AnnotationFrame> &presentedAnnotations() const { return presentedAnnotations_; }
     virtual BgfxGlassCompositor &glass() = 0;
     QImage captureMaterialPreview(const MaterialPreviewOptions &options);

@@ -79,8 +79,50 @@ static void near(const std::vector<double> &actual, const std::vector<double> &e
                 "passo diverso dal riferimento indipendente");
 }
 
+// Riferimento denso senza partizione: conserva entrambe le passate e la
+// sequenza delle righe, anche quando il riempimento collega estremi lontani.
+static RowSpace denseRowSpace(const Rows &rows, int columns) {
+    double largest = 0;
+    for (const auto &row : rows)
+        for (const auto &e : row) largest = std::max(largest, std::abs(e.value));
+    std::vector<std::vector<double>> basis;
+    for (const auto &row : rows) {
+        std::vector<double> v(columns, 0);
+        for (const auto &e : row) v[e.column] = e.value;
+        const double original = std::sqrt(std::inner_product(v.begin(), v.end(), v.begin(), 0.0));
+        if (!(original > 1e-12 * std::max(largest, 1e-300))) continue;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const auto &b : basis) {
+                const double d = std::inner_product(b.begin(), b.end(), v.begin(), 0.0);
+                for (int k = 0; k < columns; ++k) v[k] -= d * b[k];
+            }
+        }
+        const double length = std::sqrt(std::inner_product(v.begin(), v.end(), v.begin(), 0.0));
+        if (length <= 1e-8 * original) continue;
+        for (double &x : v) x /= length;
+        basis.push_back(std::move(v));
+    }
+    RowSpace result{int(basis.size()), std::vector<double>(columns, 0)};
+    for (const auto &b : basis)
+        for (int k = 0; k < columns; ++k) result.projection[k] += b[k] * b[k];
+    return result;
+}
+
+static void checkRowSpace(const Rows &rows, int columns) {
+    const auto expected = denseRowSpace(rows, columns);
+    const auto actual = rowSpace(rows, columns);
+    require(actual.rank == expected.rank, "rango diverso dal riferimento denso");
+    require(actual.projection.size() == expected.projection.size(), "numero di proiezioni");
+    for (int k = 0; k < columns; ++k) {
+        const double a = actual.projection[k], b = expected.projection[k];
+        require(std::abs(a - b) <= 1e-13, "proiezione diversa dal riferimento denso");
+        require((a >= 1.0 - 1e-6) == (b >= 1.0 - 1e-6), "stato della coordinata cambiato");
+    }
+}
+
 static Statistics check(const Rows &rows, int columns, bool knownSolution = true) {
     const auto original = rows;
+    checkRowSpace(rows, columns);
     const auto p = problem(rows, columns);
     std::vector<double> step, dense;
     Statistics stats, denseStats;
@@ -88,6 +130,8 @@ static Statistics check(const Rows &rows, int columns, bool knownSolution = true
     require(minimumNormStep(rows, p.residuals.data(), columns, dense, &denseStats, StepMode::DenseComponents), "riferimento locale fallito");
     near(step, reference(rows,p.residuals,columns), 1e-7);
     near(step,dense,1e-7);
+    if (!stats.reorderedComponents)
+        require(step == dense, "stesso passo della fattorizzazione per righe in ordine naturale");
     if (knownSolution) near(step,p.expected,1e-7);
     require(stats.components == denseStats.components && stats.largest == denseStats.largest
         && stats.nonZeros == denseStats.nonZeros, "partizione invariata");
@@ -101,6 +145,51 @@ static Statistics check(const Rows &rows, int columns, bool knownSolution = true
 }
 
 static void tests() {
+    checkRowSpace({{{1, 1}, {9, 2}}, {{4, 1}, {7, 3}}, {{7, 1}, {9, 1}},
+                   {{4, 1}}, {{1, 1}}, {}, {{3, 0}}}, 13);
+    // Dipendenze ai due lati della soglia di rango e proiezioni prossime
+    // al limite che distingue le coordinate definite da quelle libere.
+    for (double offset : {0.0, 0.99e-8, 1.01e-8}) {
+        const Rows rows{{{1, 1}}, {{1, 1}, {3, offset}}, {{0, 1}, {4, .000999}},
+                        {{5, 1}, {7, .001001}}};
+        checkRowSpace(rows, 8);
+        const auto space = rowSpace(rows, 8);
+        require(space.rank == (offset > 1e-8 ? 4 : 3), "rango vicino alla soglia");
+        require(space.projection[0] >= 1 - 1e-6 && space.projection[5] < 1 - 1e-6,
+                "coordinate ai lati della soglia di definizione");
+    }
+    // Componente quasi determinata, con un grado libero distribuito.
+    // Verifica anche il ritorno alle due passate senza contaminare il rango.
+    {
+        constexpr int n = 128;
+        std::vector<int> active(n), group(n - 1);
+        std::iota(active.begin(), active.end(), 0);
+        std::iota(group.begin(), group.end(), 0);
+        auto rows = chain(n - 1);
+        for (auto &row : rows) row[0].value = 1.;
+        RowSpace space{0, std::vector<double>(n)};
+        require(projectedFreeSpace(rows, group, active, 1., space), "QR su una catena libera");
+        require(space.rank == n - 1, "rango della catena");
+        for (double p : space.projection)
+            require(std::abs(p - (1. - 1. / n)) < 1e-13, "proiezione della traslazione libera");
+        checkRowSpace(rows, n);
+        const auto fallback = [&](const Rows &input) {
+            RowSpace result{0, std::vector<double>(n)};
+            require(!projectedFreeSpace(input, group, active, 1., result), "atteso percorso di riferimento");
+            require(!result.rank && result.projection == std::vector<double>(n), "nessuna scrittura parziale");
+            checkRowSpace(input, n);
+        };
+        rows.back() = rows.front();
+        fallback(rows);
+        rows.back().push_back({n - 1, 1e-9});
+        fallback(rows);
+        for (int i = 0; i < n - 1; ++i) rows[i] = {{i, 1.}};
+        rows[0].push_back({n - 1, .001});
+        fallback(rows);
+        rows[0] = {{0, .5}};
+        for (int i = 1; i < n - 1; ++i) rows[i] = {{i - 1, 1.}, {i, .5}};
+        fallback(rows);
+    }
     check({},0);
     check(Rows(3),4);
     Rows independent;
@@ -124,6 +213,14 @@ static void tests() {
     for (int i = 0; i < 64; ++i) wide.push_back({{0,1.0},{i+1,2.0}});
     stats = check(wide,65);
     require(stats.denseComponents == 1 && stats.bandedComponents == 0 && stats.matrixEntries == 64*64, "clique resta densa");
+    // Un collegamento a distanza allarga la banda e il riempimento
+    // genera coefficienti anche per coppie di righe inizialmente disgiunte.
+    for (int count : {31, 32, 33, 75}) {
+        auto coupled = chain(count);
+        for (int i = 0; i < count; i += 3) coupled[i].push_back({count + 1, .125});
+        coupled.push_back(coupled.front());
+        check(coupled, count + 2);
+    }
     auto mixed = chain(64,true);
     for (auto row : chain(40)) { for (auto &entry : row) { entry.column += 65; entry.value *= .001; } mixed.push_back(row); }
     mixed.push_back({}); mixed.push_back({{106,100.0}});

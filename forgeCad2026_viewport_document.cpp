@@ -2338,6 +2338,10 @@ void CadViewport::documentChanged(bool showHistoryBuildFailure) {
                 sketchSessionFeatures_.insert(feature.featureId);
     refreshSketchContext();
     ensureVisibleBodyDisplays();
+    notifyDocumentChange(DocumentChange::General, showHistoryBuildFailure);
+}
+
+void CadViewport::notifyDocumentChange(DocumentChange change, bool showHistoryBuildFailure) {
     sceneBoundsDirty_ = true;
     raySelectionCache_.clear();
     projectedEdges_.clear();
@@ -2359,7 +2363,7 @@ void CadViewport::documentChanged(bool showHistoryBuildFailure) {
         }
     }
     if (!geometryOnly_) warmPickCaches();
-    if (documentChangedCallback_) documentChangedCallback_();
+    if (documentChangedCallback_) documentChangedCallback_(change);
     update();
 }
 

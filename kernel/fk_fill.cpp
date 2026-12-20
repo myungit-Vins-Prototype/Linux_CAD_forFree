@@ -558,21 +558,70 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     double size = 0.0;
     for (const Vec3 &p : polygon3) size = std::max(size, norm(p - center));
     if (!(norm(newell) > 1e-9 * size * size)) throw std::domain_error("riempimento: il contorno non racchiude un'area (visto da ogni direzione)");
-    const Vec3 normal = normalized(newell);
-    const Frame3 frame(center, normal, std::fabs(normal.x()) < 0.9 ? Vec3(1, 0, 0) : Vec3(0, 1, 0));
+    Vec3 normal = normalized(newell);
+    Frame3 frame(center, normal, std::fabs(normal.x()) < 0.9 ? Vec3(1, 0, 0) : Vec3(0, 1, 0));
     const auto project = [&](const Vec3 &p) {
         const Vec3 q = frame.toLocal(p);
         return Vec2(q.x(), q.y());
     };
     std::vector<Vec2> polygon;
     for (const Vec3 &p : polygon3) polygon.push_back(project(p));
-    for (std::size_t a = 0; a < polygon.size(); ++a)
-        for (std::size_t b = a + 2; b < polygon.size(); ++b) {
-            cancellationPoint();
-            if (a == 0 && b + 1 == polygon.size()) continue;
-            if (segmentsCross(polygon[a], polygon[a + 1], polygon[b], polygon[(b + 1) % polygon.size()]))
-                throw std::domain_error("riempimento: il contorno, visto dalla sua normale media, si sovrappone a se stesso");
+    const auto overlaps = [&] {
+        for (std::size_t a = 0; a < polygon.size(); ++a)
+            for (std::size_t b = a + 2; b < polygon.size(); ++b) {
+                cancellationPoint();
+                if (a == 0 && b + 1 == polygon.size()) continue;
+                if (segmentsCross(polygon[a], polygon[a + 1], polygon[b], polygon[(b + 1) % polygon.size()])) return true;
+            }
+        return false;
+    };
+    const bool lifted = overlaps();
+    std::vector<bool> arch(loop.size(), false);
+    auto uvAt = [&](int k, double s) {
+        const Piece &p = loop[k];
+        if (arch[k]) return project((1 - s) * p.start() + s * p.end());
+        return project(p.at(s));
+    };
+    // Archi in piani ortogonali al piano dei vertici: la proiezione media
+    // può incrociare i fianchi. Usa la corda solo come dominio UV monotono.
+    // Il vincolo spaziale rimane la curva originale, anche per la SP-curve.
+    if (lifted) {
+        const auto failure = []() {
+            throw std::domain_error("riempimento: il contorno, visto dalla sua normale media, si sovrappone a se stesso");
+        };
+        if (!guides.empty() || loop.size() < 4 || options.shapeContact >= 0) failure();
+        Vec3 area;
+        for (auto &p : loop) area = area + cross(p.start() - loop[0].start(), p.end() - loop[0].start());
+        if (!(norm(area) > 1.e-9 * size * size)) failure();
+        normal = normalized(area);
+        frame = Frame3(loop[0].start(), normal, std::fabs(normal.x()) < .9 ? Vec3(1, 0, 0) : Vec3(0, 1, 0));
+        polygon.clear();
+        for (int k = 0; k < pieceCount; ++k) {
+            const auto &p = loop[k];
+            if (std::abs(frame.toLocal(p.start()).z()) > tolerance) failure();
+            const Vec3 chord = p.end() - p.start();
+            if (norm(chord) <= join) failure();
+            for (int i = 1; i < perPiece; ++i)
+                if (std::abs(frame.toLocal(p.at(double(i) / perPiece)).z()) > tolerance) arch[k] = true;
+            if (arch[k]) {
+                // Controlla anche le campate corte delle spline importate.
+                const Vec2 axis = project(p.end()) - project(p.start());
+                for (double s : pieceSamples(p, p.length / perPiece)) {
+                    const Vec3 velocity = p.tangent(s);
+                    if (!(norm(velocity) > 0.) ||
+                        std::abs(cross(project(p.at(s)) - project(p.start()), axis)) > tolerance * norm(chord) ||
+                        dot(velocity, chord) < -1.e-7 * norm(chord) * norm(velocity))
+                        failure();
+                }
+            }
+            for (int i = 0; i < perPiece; ++i) {
+                const double s = double(i) / perPiece;
+                polygon.push_back(uvAt(k, s));
+            }
         }
+        if (std::none_of(arch.begin(), arch.end(), [](bool v) { return v; }) || overlaps()) failure();
+        out.notes.push_back("Archi verticali parametrizzati sulle corde. Verificare gli scarti misurati sui bordi 3D.");
+    }
     double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300;
     for (const Vec2 &q : polygon) u0 = std::min(u0, q.x()), u1 = std::max(u1, q.x()), v0 = std::min(v0, q.y()), v1 = std::max(v1, q.y());
     const double width = std::max(u1 - u0, v1 - v0);
@@ -639,8 +688,8 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     for (int k = 0; k < pieceCount; ++k)
         if (pieceContact[std::size_t(k)] >= 0)
             for (int i = 0; i < 64; ++i) {
-                contactPolygon.push_back(project(loop[std::size_t(k)].at(i / 64.0)));
-                contactPolygon.push_back(project(loop[std::size_t(k)].at((i + 1) / 64.0)));
+                contactPolygon.push_back(uvAt(k,i/64.));
+                contactPolygon.push_back(uvAt(k,(i+1)/64.));
             }
 
     // Peso delle guide vicino ai tratti in tangenza: nullo nel primo terzo
@@ -653,6 +702,12 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
 
     bool foldsBack = false;  // una faccia adiacente prosegue verso l'esterno del contorno proiettato
 
+    const auto uvVelocity=[&](int k,double s){
+        const auto &p=loop[k];
+        if(arch[k])return project(p.end())-project(p.start());
+        const Vec3 v=p.range.length()*p.tangent(s);
+        return Vec2(dot(v,frame.xDir()),dot(v,frame.yDir()));
+    };
     // Campioni di un tratto del contorno.
     const auto boundarySample = [&](int k, double s) {
         const Piece &piece = loop[std::size_t(k)];
@@ -668,9 +723,9 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         fade = std::clamp(fade, 0.0, 1.0);
         sample.cornerFade = fade * fade * (3.0 - 2.0 * fade);
         sample.point = piece.at(s);
-        sample.uv = project(sample.point);
+        sample.uv = uvAt(k,s);
         const Vec3 t = piece.tangent(s);
-        const Vec2 q(dot(t, frame.xDir()), dot(t, frame.yDir()));
+        const Vec2 q=arch[k]?project(piece.end())-project(piece.start()):Vec2(dot(t, frame.xDir()), dot(t, frame.yDir()));
         if (norm(q) > 1e-6 * norm(t)) sample.inward = normalized(Vec2(-q.y(), q.x()));
         const int c = pieceContact[std::size_t(k)];
         if (c >= 0 && norm(sample.inward) > 0.0) {
@@ -679,17 +734,40 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             sample.contact = faces[std::size_t(c)].at(sample.point, scale, t);
             if (sample.contact.valid) {
                 const Vec3 d3 = sample.inward.x() * frame.xDir() + sample.inward.y() * frame.yDir();
-                if (dot(sample.contact.continuation, d3) < 0.0) foldsBack = true;
+                if (!lifted && dot(sample.contact.continuation, d3) < 0.0) foldsBack = true;
                 // G1 fissa il piano tangente. La derivata nel verso `inward`
                 // deve conservare anche la proiezione d3; normalizzarla in 3D
                 // imponeva una velocita' artificiale e faceva ripiegare l'interno.
                 const double nz = dot(sample.contact.normal, normal);
-                if (std::fabs(nz) > 1e-6 && dot(sample.contact.continuation, d3) > 0.0) {
+                if (!lifted && std::fabs(nz) > 1e-6 && dot(sample.contact.continuation, d3) > 0.0) {
                     sample.transverse = d3 - dot(d3, sample.contact.normal) / nz * normal;
                 } else {
                     // Contatto verticale: nessuna derivata finita di un grafico.
                     // Mantiene la continuazione parametrica (es. tappo cilindrico).
                     sample.transverse = sample.influence * sample.contact.continuation;
+                    if (lifted) {
+                        // Il differenziale ai vertici è fissato dalle due tangenti
+                        // del contorno. Trasporta velocità e componente tangenziale
+                        // nel piano del supporto, sfumando verso il centro del tratto.
+                        for (int end : {0, 1}) {
+                            const int j = (k + (end ? 1 : pieceCount - 1)) % pieceCount;
+                            const Vec2 a = uvVelocity(k, end), b = uvVelocity(j, 1 - end);
+                            const Vec2 inward = normalized(Vec2(-a.y(), a.x()));
+                            const double det = cross(a, b);
+                            if (std::abs(det) <= 1.e-6 * norm(a) * norm(b))
+                                throw std::domain_error("riempimento: angolo parametrico degenere");
+                            const Vec3 ta = piece.tangent(end);
+                            const Vec3 wanted = (cross(inward, b) * piece.range.length() * ta +
+                                                 cross(a, inward) * loop[j].range.length() * loop[j].tangent(1 - end)) /
+                                                det;
+                            const Vec3 axis = normalized(ta);
+                            const double t = std::min(1.0, std::abs(s - end) * 3.);
+                            const double weight = (1 - t) * (1 - t) * (1 + 2 * t);
+                            sample.transverse = sample.transverse + weight * ((norm(cross(axis, wanted)) - sample.influence) *
+                                                                                  sample.contact.continuation +
+                                                                              dot(axis, wanted) * normalized(piece.tangent(s)));
+                        }
+                    }
                 }
             }
         }
@@ -824,7 +902,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     // soltanto h(u,v): S = O + u X + v Y + h N. La proiezione e' identita'
     // anche fra i campioni. I contatti quasi verticali mantengono il percorso
     // parametrico 3D, necessario per esempio per i tappi cilindrici.
-    bool graph = true;
+    bool graph = !lifted;
     for (int k = 0; k < pieceCount; ++k)
         for (int i = 0; i <= 64; ++i) {
             cancellationPoint();
@@ -881,7 +959,11 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             if (s.contact.valid && (std::fabs(dot(s.contact.normal, normal)) < 0.05
                 || dot(s.contact.continuation, s.inward.x() * frame.xDir() + s.inward.y() * frame.yDir()) <= 0.0)) graph = false;
         if (!graph && !shapeSections.empty()) throw std::domain_error("riempimento: il controllo direzionale richiede un contorno e contatti proiettabili");
-        const double variation = graph ? std::pow(0.15 * width * (out.contactPieces ? 1.0 : options.influence), 2) : 0.0;
+        // Nel dominio a corde il fit è vettoriale. Limita la variazione di
+        // curvatura fra i bordi verticali senza imporre un grafico piano.
+        const double variation = lifted  ? .001 * width * width
+                                 : graph ? std::pow(0.15 * width * (out.contactPieces ? 1.0 : options.influence), 2)
+                                         : 0.0;
         if (options.guideWeight > 0.0)
             for (const PathSegment &guide : guides) {
                 const int count = std::max(8, int(std::ceil(4.0 * arcLength(*guide.curve, guide.range) / h)));
@@ -907,7 +989,8 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                 system.add(r, local, w, p);
                 hard.push_back({r, local, w});
             };
-            for (const Sample &s : edgeSamples) addHard(rowAt(grid, s.uv.x(), s.uv.y(), {{0, 0, 1.0}}), s.point, graph ? kBoundaryWeight : 1.0, true);
+            const double boundaryWeight = lifted ? kBoundaryWeight * kBoundaryWeight : graph ? kBoundaryWeight : 1.0;
+            for (const Sample &s : edgeSamples) addHard(rowAt(grid, s.uv.x(), s.uv.y(), {{0, 0, 1.0}}), s.point, boundaryWeight, true);
             for (const Sample &s : guideSamples) {
                 const Row row = rowAt(grid, s.uv.x(), s.uv.y(), {{0, 0, 1.0}});
                 if (s.weight >= 1.0) addHard(row, s.point, s.weight, true);
@@ -1018,7 +1101,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             addEnergy(grid, energy, 1.0);
             double energyTrace = 0.0;
             for (int i = 0; i < energy.matrix.size(); ++i) energyTrace += energy.matrix.at(i, i);
-            const double alpha = (graph ? kFairSmoothing : kSmoothing) * dataTrace / energyTrace;
+            const double alpha = (lifted ? .003 : graph ? kFairSmoothing : kSmoothing) * dataTrace / energyTrace;
             addEnergy(grid, system, (1.0 - 0.5 * fairing) * alpha, (1.0 - 0.5 * fairing) * variation);
             if (metric) addGraphCurvatureEnergy(grid, system, *metric, normal, width, 25.0 * fairing * alpha, polygon);
             for (int i = 0; i < system.matrix.size(); ++i) system.matrix.at(i, i) += 1e-12 * alpha * energyTrace / system.matrix.size();
@@ -1029,7 +1112,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                 // Pesi molto diversi (contorno ed energia): due passi di raffinamento iterativo.
                 std::vector<double> x = system.rhs[c];
                 system.matrix.solve(x);
-                if (graph) {
+                if (graph || lifted) {
                     // Aggiornamenti del termine duale, con la stessa matrice
                     // fattorizzata. Aumentano la priorita' di bordo e G1 senza
                     // annullare l'energia di forma. Numero limitato di passi;
@@ -1100,7 +1183,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                 cancellationPoint();
                 for(double s : pieceSamples(loop[std::size_t(k)],h,true)) {
                     const Vec3 p = loop[std::size_t(k)].at(s);
-                    const Vec2 q = project(p);
+                    const Vec2 q = uvAt(k,s);
                     boundaryError = std::max(boundaryError, distance(candidate.point(q.x(), q.y()), p));
                 }
             }
@@ -1215,7 +1298,13 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         // SP-curve: la proiezione della curva sul piano dei parametri, nello
         // stesso parametro (i campioni sono stati presi cosi'). Proiettare i
         // punti sulla superficie potrebbe trovare la parte prolungata oltre il bordo.
-        auto pcurve = projectCurveAffine(piece.curve, piece.range, frame);
+        CurvePtr<2> pcurve;
+        if (arch[k]) {
+            const Vec2 a = uvAt(k, piece.forward ? 0. : 1.), b = uvAt(k, piece.forward ? 1. : 0.);
+            pcurve = std::make_shared<BSplineCurve<2>>(
+                1, std::vector<double>{piece.range.lo, piece.range.lo, piece.range.hi, piece.range.hi}, std::vector<Vec2>{a, b});
+        } else
+            pcurve = projectCurveAffine(piece.curve, piece.range, frame);
         if (!pcurve) {
             // Angular conics and unknown procedural curves retain the legacy
             // sampled fit; a conic-to-NURBS conversion changes the parameter.

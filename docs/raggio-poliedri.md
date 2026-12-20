@@ -84,7 +84,6 @@ cmake --build forgecad-release --target forgekernel_blend_profile_tests forgecad
 ctest --test-dir forgecad-release -R 'forgecad_blend_history_tests' --output-on-failure
 ```
 
-
 ## Prima revisione del 17 dicembre 2026 sui poliedri
 
 Linux Release, build `forgecad-release`, eseguibile e runner ricompilati. Il confronto iniziale ha riprodotto i 16 errori con il kernel precedente. Tutte le 16 configurazioni e i quattro controlli a tre lati riescono con il percorso nuovo.
@@ -184,10 +183,11 @@ In `kernel/tests/test_blend_convex.cpp`, `BlendInflectionLoft` verifica una e du
 
 Prima del rifilo terminale descritto sotto, il loft simmetrico a doppia inversione falliva con R0,4 e R0,5 sia su lamina sia su solido (36 risultati validi su 40). Anche la legge 0,2–0,4 mm poteva fallire. Rendere più fine la sola approssimazione della superficie non risolveva il problema.
 
-### Esempi locali per ForgeCAD
+### Prove storiche in ForgeCAD
 
-Nella cartella locale `docs/esempi` sono disponibili `Raggio-doppia-inversione.prt` (R0,3 costante) e `Raggio-variabile-doppia-inversione.prt` (legge lineare 0,2–0,3 mm). I file .prt sono esclusi da Git. Entrambi contengono tre schizzi a quota 0, 10 e 20 mm, un loft solido e una funzione Raggio modificabile. Per vedere i due cambi di concavità, guarda lo spigolo verticale al centro del lato ondulato e disattiva temporaneamente l’ultima funzione. Riattivandola compaiono tre tratti. Entrambi i file sono salvati senza cache e sono stati riaperti in ForgeCAD Release. Il corpo passa da 7 a 10 facce. Sul primo file è stata verificata anche la modifica da R0,3 a R0,2 e il ritorno a R0,3.
+La cartella dei modelli di prova è stata eliminata su richiesta. I riferimenti ai file e alle verifiche precedenti documentano le versioni già provate. Le nuove geometrie di test sono costruite in memoria.
 
+Due prove di doppia inversione hanno usato tre schizzi a quota 0, 10 e 20 mm, un loft solido e un raccordo, rispettivamente R0,3 costante e con legge lineare 0,2–0,3 mm. Il corpo è passato da 7 a 10 facce. Sul primo modello è stata verificata anche la modifica da R0,3 a R0,2 e il ritorno a R0,3.
 
 ### Cuspidi e rifilo terminale sui loft torti
 
@@ -197,16 +197,15 @@ Sul loft a doppia inversione il piano di estremità è perpendicolare allo spigo
 
 In `kernel/tests/test_blend_convex.cpp`, `BlendOpposedCusp` verifica il raggio e la posizione di contatto attesa sul piano per una cuspide esterna e una interna tra piano e cilindro R5. R2 supera lo spazio disponibile e deve fallire senza storia parziale. `BlendTwistedTerminalTrim` ripete i quattro casi falliti e controlla che i vertici restino tra i piani terminali. Descrizioni in `tools/generate_architecture.py`. Prove aggiuntive in Release su 40 loft a raggio costante e 8 a raggio variabile, tutti validi e tassellati.
 
-I file in `docs/esempi` sono modificabili. Per vedere la zona interessata, disattivare temporaneamente l'ultima funzione Raggio e riattivarla. Le cuspidi si vedono bene in pianta, il loft sul lato ondulato fra i due piani terminali.
+Per vedere la zona interessata, disattivare temporaneamente l'ultima funzione Raggio e riattivarla. Le cuspidi si vedono bene in pianta, il loft sul lato ondulato fra i due piani terminali.
 
-| Modello locale | Prova |
+| Geometria | Prova |
 | --- | --- |
-| [Punta esterna](esempi/Raggio-cuspide.prt) | Arco R5 e piano tangenti, R0,5 modificato a R0,2 e ripristinato |
-| [Cava passante](esempi/Raggio-cuspide-interna.prt) | Cuspide interna, R0,5 modificato a R0,2 e ripristinato |
-| [Punta a raggio variabile](esempi/Raggio-cuspide-variabile.prt) | Da 0,5 a 0,35 mm |
-| [Loft simmetrico](esempi/Raggio-rifilo-R05.prt) | Due inversioni, R0,5 modificato a R0,4 e ripristinato |
-| [Loft a raggio variabile](esempi/Raggio-rifilo-variabile.prt) | Due inversioni, da 0,2 a 0,4 mm |
-
+| Punta esterna | Arco R5 e piano tangenti, R0,5 modificato a R0,2 e ripristinato |
+| Cava passante | Cuspide interna, R0,5 modificato a R0,2 e ripristinato |
+| Punta a raggio variabile | Da 0,5 a 0,35 mm |
+| Loft simmetrico | Due inversioni, R0,5 modificato a R0,4 e ripristinato |
+| Loft a raggio variabile | Due inversioni, da 0,2 a 0,4 mm |
 
 ### Otto rami con torsione alternata e calotte a dodici rami
 
@@ -220,28 +219,26 @@ I file in `docs/esempi` sono modificabili. Per vedere la zona interessata, disat
 
 **Prove.** In `kernel/tests/test_blend_convex.cpp`, `BlendTwistedStarSolid` esercita i due versi di torsione, `BlendJunctionOpenMixed` controlla la lamina con calotta, punta R0 e legge variabile, `BlendTwelveBranchProjection` verifica la proiezione a dodici rami. `BlendOppositeNormals` impone la vecchia cucitura con corrispondenze manuali per controllare che il kernel rifiuti ancora un attraversamento effettivo senza pubblicare risultati parziali. La modifica non risolve automaticamente intersezioni arbitrarie di superfici importate o fissate dall’utente. Descrizioni aggiornate in `tools/generate_architecture.py`.
 
-**Esempi locali** in `docs/esempi`. Aprire il modello e modificare l’ultima funzione Raggio. Disattivandola temporaneamente si vedono gli spigoli originali. I file sono privi di cache geometrica per consentire il ricalcolo completo.
+Le prove sono state eseguite senza cache geometrica per consentire il ricalcolo completo.
 
 | Configurazione | Solido | Lamina |
 | --- | --- | --- |
-| Otto rami, calotta R0,3 | [33 facce](esempi/Otto-rami-solido-calotta.prt) | [32 facce](esempi/Otto-rami-lamina-calotta.prt) |
-| Otto rami, punta R0 | [17 facce](esempi/Otto-rami-solido-punta.prt) | [16 facce](esempi/Otto-rami-lamina-punta.prt) |
-| Otto rami, raggio 0,2 / 0,3 / 0,25 mm | [33 facce](esempi/Otto-rami-solido-variabile.prt) | [32 facce](esempi/Otto-rami-lamina-variabile.prt) |
-| Dodici rami, calotta R0,3 | [49 facce](esempi/Dodici-rami-solido-calotta.prt) | Prova nel kernel |
+| Otto rami, calotta R0,3 | 33 facce | 32 facce |
+| Otto rami, punta R0 | 17 facce | 16 facce |
+| Otto rami, raggio 0,2 / 0,3 / 0,25 mm | 33 facce | 32 facce |
+| Dodici rami, calotta R0,3 | 49 facce | Prova nel kernel |
 
 ## 18 dicembre · Incroci selezionati in Raggio → Tra facce
 
 Per superfici importate o disegnate, usa due lamine distinte dello stesso corpo. Con oggetti separati, usa prima **Cuci** con **Crea un solido** disattivato. In **Tra facce** clicca all'interno di ciascuna regione da mantenere. Le porzioni scartate si recuperano tornando prima del raccordo nella storia. Per facce già adiacenti resta il raccordo sul bordo comune.
 
-[Pacchetto con 11 PRT, 6 STEP, schema e guida](esempi/Raggio-incroci.zip) · [Guida](esempi/Guida-incroci.txt) · [Punti di selezione](esempi/Punti-di-selezione.svg)
-
 | Prova | Variante A | Variante B |
 | --- | --- | --- |
-| Schizzi obliqui, R1 | [Y positivo](esempi/Incrocio-schizzi-obliqui-A.prt) | [Y negativo](esempi/Incrocio-schizzi-obliqui-B.prt) |
-| Spline importata, sezione retta, R1 | [A](esempi/Incrocio-STEP-spline-A.prt) | [B](esempi/Incrocio-STEP-spline-B.prt) |
-| Spline importata, sezione curva, R1 | [A](esempi/Incrocio-STEP-curvo-A.prt) | [B](esempi/Incrocio-STEP-curvo-B.prt) |
-| Tre tagli, R0,15 | [Lobo destro](esempi/Incrocio-STEP-triplo-A.prt) | [Lobo sinistro](esempi/Incrocio-STEP-triplo-B.prt) |
-| Otto tagli, R0,15, [stato iniziale](esempi/Incrocio-STEP-otto-tagli-iniziale.prt) | [Centro](esempi/Incrocio-STEP-otto-tagli-A.prt) | [Accanto](esempi/Incrocio-STEP-otto-tagli-B.prt) |
+| Schizzi obliqui, R1 | Y positivo | Y negativo |
+| Spline importata, sezione retta, R1 | A | B |
+| Spline importata, sezione curva, R1 | A | B |
+| Tre tagli, R0,15 | Lobo destro | Lobo sinistro |
+| Otto tagli, R0,15, stato iniziale | Centro | Accanto |
 
 Prima, cad_forge.cpp richiedeva un bordo comune. Per le lamine non adiacenti il nuovo fk_blend_crossing (kernel/CMakeLists.txt) usa splitSheet nelle due direzioni, proietta i clic e classifica i domini discendenti, cuce le porzioni e raccorda i bordi fra le facce scelte con blendSurfaceChains. Il percorso analitico dei volumi in due orientamenti lasciava soltanto le due facce rifilate. La genealogia composta collega la fascia a entrambe le facce. Le altre shell sono conservate. forgeCad2026_dialogs_fillet.cpp spiega i clic. In forgeCad2026_viewport_document.cpp il riuso basato solo sugli spigoli poteva conservare il lobo precedente con clic nuovi. Per Tra facce sulle lamine vale la chiave completa. Descrizioni aggiornate in tools/generate_architecture.py.
 
@@ -269,11 +266,9 @@ Riaperti il precedente G1 e la variante e verificati B-rep e triangolazione. Con
 
 Estensione del comando **Raggio → Tra facce**. In precedenza entrambi i supporti dovevano essere separati dal taglio e appartenere a due gusci distinti. Ora si possono indicare anche due facce non adiacenti della stessa lamina che si attraversano, oppure il lembo di una T che termina esattamente sul supporto da rifilare.
 
-[Otto PRT, quattro STEP, schema e guida](esempi/Raggio-lembi.zip) · [Punti di selezione](esempi/Raggio-lembi.png) · [Guida](esempi/Guida-lembi.txt)
-
-- [Ripiegamento su B-spline, partenza](esempi/Ripiegamento-spline-incrocio-iniziale.prt) e [raccordo](esempi/Ripiegamento-spline-incrocio.prt). Selezionare le zone ancora collegate ai due fianchi.
-- [T da schizzi, partenza](esempi/Giunto-T-destra-iniziale.prt), [lato destro](esempi/Giunto-T-destra.prt) e [lato sinistro](esempi/Giunto-T-sinistra.prt). Cambia solo il punto sulla traversa.
-- [Lembi piani passanti](esempi/Ripiegamento-piano-incrocio.prt), [T piana](esempi/Ripiegamento-piano-T.prt) e [T su B-spline](esempi/Ripiegamento-spline-T.prt).
+- Ripiegamento su B-spline, partenza e raccordo. Selezionare le zone ancora collegate ai due fianchi.
+- T da schizzi, partenza, lato destro e lato sinistro. Cambia solo il punto sulla traversa.
+- Lembi piani passanti, T piana e T su B-spline.
 
 In kernel/fk_blend_crossing.cpp e .h per la stessa lamina si isolano le due facce con genealogia, si rifilano le regioni indicate e si ricuciono le facce intermedie. Si controllano connessione e molteplicità dei bordi fra coppie di facce di origine prima del raccordo. Nella T il lembo già delimitato resta integro prima dell'arrotondamento. La classificazione sul bordo comune distingue il lato rifilato da quello già delimitato. Almeno una delle due facce deve dividersi. Se esiste già un bordo condiviso rimane il comportamento precedente. Non si risolvono autointersezioni interne a una singola faccia, sovrapposizioni estese o casi che richiedono la rimozione di facce intermedie.
 
@@ -285,14 +280,12 @@ Build Release completata. Superati 147 casi distinti nei filtri del kernel, 15 t
 
 In **Raggio → Tra facce**, su una singola lamina estrusa da una spline piana aperta che si attraversa una volta, scegliere i due rami esterni. Il cappio interno viene scartato. In presenza di fasce rettangolari complanari allineate nello stesso guscio scegliere un lato della fascia e la faccia trasversale. Le fasce sovrapposte vengono unite sul dominio coperto. Una cucitura interna senza sovrapposizione resta se il raccordo diretto riesce.
 
-[Pacchetto con 8 PRT e 9 STEP](esempi/Raggio-autoincroci.zip) · [Punti di selezione](esempi/Raggio-autoincroci.png) · [Guida](esempi/Guida-autoincroci.txt)
-
-| Caso | Prima | Dopo |
-| --- | --- | --- |
-| Un solo incrocio della spline | [Partenza](esempi/Autoincrocio-spline-iniziale.prt) | [R1](esempi/Autoincrocio-spline.prt) |
-| Sovrapposizione di 6 mm | [Partenza](esempi/Fasce-sovrapposte-iniziale.prt) | [R3](esempi/Fasce-sovrapposte.prt) |
-| Cucitura a 1 mm dal taglio | [Partenza](esempi/Raggio-oltre-cucitura-iniziale.prt) | [R3](esempi/Raggio-oltre-cucitura.prt) |
-| Tre fasce inclinate, centrale invertita | [Partenza](esempi/Fasce-inclinate-iniziale.prt) | [R8](esempi/Fasce-inclinate.prt) |
+| Caso | Raggio verificato |
+|---|---|
+| Un solo incrocio della spline | R1 |
+| Sovrapposizione di 6 mm | R3 |
+| Cucitura a 1 mm dal taglio | R3 |
+| Tre fasce inclinate, centrale invertita | R8 |
 
 Prima cad_forge.cpp rifiutava sempre una coppia di riferimenti alla stessa faccia. Ora inoltra i due punti sulle lamine. forgeCad2026_dialogs_fillet.cpp indica i rami esterni. In kernel/fk_blend_crossing.cpp e .h si separano i tratti di Bézier in intervalli monotoni, si intersecano in 2D e si isolano i rami mediante inserimento di nodi. Il caso singolo richiede un supporto di estrusione a profilo planare con dominio rettangolare completo, quattro bordi parametrici rettilinei e un incrocio trasversale interno. Due clic sullo stesso ramo o sul cappio non definiscono la transizione.
 
@@ -306,15 +299,13 @@ Release ricompilata. Superati 149 casi distinti nei filtri del kernel, 15 test a
 
 In **Raggio → Tra facce**, su una sola lamina estrusa da spline piana aperta selezionare il ramo prima del primo incrocio e quello dopo l'ultimo. Con questi due clic si eliminano tutti i cappi separati. Il pannello lo indica nel suggerimento. Sulle fasce curve si selezionano la faccia da conservare e la trasversale. Il file iniziale contiene già la cucitura.
 
-[Guida grafica](esempi/Raggio-cappi-nurbs.png) · [Punti di selezione](esempi/Guida-cappi-nurbs.txt) · [Archivio con STEP e PRT](esempi/Raggio-cappi-nurbs.zip)
-
-| Caso | Iniziale | Modificabile |
-|---|---|---|
-| Due cappi | [PRT](esempi/Due-cappi-iniziale.prt) | [R1](esempi/Due-cappi.prt) |
-| Otto cappi | [PRT](esempi/Otto-cappi-iniziale.prt) | [R1](esempi/Otto-cappi.prt) |
-| Fasce sovrapposte su una B-spline a doppia curvatura | [PRT](esempi/Fasce-NURBS-sovrapposte-iniziale.prt) | [R2](esempi/Fasce-NURBS-sovrapposte.prt) |
-| Cucitura a 1 mm dal piano trasversale | [PRT](esempi/Cucitura-curva-iniziale.prt) | [R2](esempi/Cucitura-curva.prt) |
-| Due patch distinte tangenti | [PRT](esempi/Patch-distinte-G1-iniziale.prt) | [R2](esempi/Patch-distinte-G1.prt) |
+| Caso | Raggio verificato |
+|---|---|
+| Due cappi | R1 |
+| Otto cappi | R1 |
+| Fasce sovrapposte su una B-spline a doppia curvatura | R2 |
+| Cucitura a 1 mm dal piano trasversale | R2 |
+| Due patch distinte tangenti | R2 |
 
 In kernel/fk_blend_crossing.cpp, profileCrossings ordina le coppie di parametri degli incroci trasversali e rifiuta intervalli annidati o intrecciati. Il taglio per inserimento di nodi conserva i tratti intermedi. Il raccordo agisce su tutte le giunzioni insieme, con una faccia di raccordo per ogni cappio. La ricerca ha un limite di 256 tratti monotoni. Le superfici libere generiche con autointersezioni interne restano aperte.
 
@@ -325,3 +316,107 @@ Il caso a otto cappi mostrava una retta nella vista iniziale perché i quarti de
 Prova supplementare con 3, 5, 7, 9, 12, 16 e 20 cappi a R1. Un solo profilo a 20 cappi produce 41 facce senza errori B-rep o di triangolazione. Verificati anche l'ordine opposto di selezione sulla sovrapposizione e i rifiuti di una fascia a gradino e del raggio eccessivo R30.
 
 Release ricompilata. Passati 188 test distinti nei filtri del kernel e 15 suite applicative più 16 suite kernel in CTest, con copertura parzialmente sovrapposta. Riaperti i dieci nuovi PRT e 27 precedenti. Modifiche R1 → R1,25 → R1 e R2 → R2,5 → R2 verificate dopo la riapertura senza cache, con controllo B-rep e triangolazione. Verificati archivio, mappa e git diff --check.
+
+### 18 dicembre · Annidamenti, cambi di parametro e discontinuità angolari
+
+Prima dell'estensione, pubblicati su main i commit 690a003 (motore dei raggi, persistenza, test ed esempi) e 27527e7 (pannelli e controlli grafici). Le modifiche successive sono locali.
+
+**Raggio → Tra facce**.
+
+| Caso | Raggio verificato |
+|---|---|
+| Due cappi annidati | R2 |
+| Sette livelli | R2 |
+| Scambio, inversione e riscalamento UV | R2 |
+| Pesi variati lungo entrambi gli assi | R2 |
+| Piega positiva | R2 |
+| Piega negativa | R2 |
+
+In kernel/fk_blend_crossing.cpp e .h gli intervalli dei tagli sono ordinati e verificati con una pila. I due clic esterni scartano l'intero cappio padre, compresi i figli. Si raccorda ogni taglio esterno. Restano esclusi incroci intrecciati o multipli nello stesso punto, profili singolari e superfici non estruse per il caso di una sola faccia.
+
+Per coppie di fasce NURBS non periodiche, mapSplineBox confronta gradi, nodi normalizzati, poli e pesi. Consentiti cambi affini separati dei parametri, assi scambiati e invertiti. Su una pezza di Bézier per direzione è ammesso anche un cambio frazionario lineare con fattore positivo. I pesi devono seguire la corrispondente progressione geometrica. Il poligono di controllo delle pcurve di cucitura deve descrivere un lato rettilineo senza inversioni. L'unione deve restare rettangolare in UV. Non sono coperte riparametrizzazioni generiche accoppiate o reti di controllo arbitrarie.
+
+La ricostruzione oltre una piega fra due patch complete usa joinTangentNurbs con continuità di posizione dopo il tentativo tangente. In kernel/fk_blend_surface.cpp e .h, blendAcrossCorner riprova al raggio finale se la continuazione per raggi intermedi fallisce. consumedCorner richiede che il contorno residuo sia tutto oltre il nodo della piega. Resta invariato il requisito G1 della fusione ordinaria in kernel/fk_nurbs_join.h. Con R0,4 conserva la piega, con R2 e R2,5 la consuma. Sulla piega negativa R1 lascia parte della piega e R1,25 non trova la sezione. Il comando rifiuta questi casi, senza prova di impossibilità geometrica.
+
+In kernel/tests/test_blend_convex.cpp, BlendCrossingNestedLoops controlla la scelta dei rami e BlendCrossingReparameterizedAndSharp verifica i due cambi UV e le pieghe di segno opposto. Aggiornate le descrizioni della mappa in tools/generate_architecture.py.
+
+Release ricompilata. Passati 153 test distinti nei filtri del kernel, 15 suite applicative e 16 suite del kernel in CTest, in parte sovrapposte. Un timeout iniziale sui profili è rientrato nella verifica finale in 36,65 s con il limite invariato di 60 s. Riaperti 12 PRT nuovi e 37 precedenti, oltre al modello utente. Provati R2 → R2,5 → R2 su tutti i sei risultati. Verificati archivio, grafo e diff.
+
+### 18 dicembre · Intrecci, coordinate accoppiate e piega negativa
+
+| Caso | Raggio verificato |
+|---|---|
+| Intreccio, da sinistra | R2 |
+| Intreccio, ordine inverso | R2 |
+| Coordinate UV accoppiate, prima fascia | R2 |
+| Coordinate UV accoppiate, seconda fascia | R2 |
+| Piega negativa | R1 · R1,25 |
+
+In kernel/fk_blend_crossing.cpp e .h gli autoincroci della spline estrusa si percorrono dal primo clic. Il salto alla seconda visita elimina l'intervallo e tutti gli incroci aperti nel tratto scartato. I due clic devono restare esterni a tutti gli incroci originari. Il suggerimento in forgeCad2026_dialogs_fillet.cpp segnala la scelta del verso. Restano esclusi attraversamenti multipli nello stesso punto, tangenze e profili singolari.
+
+Per le sovrapposizioni oltre i casi affini e di Möbius, graphBox usa un supporto polinomiale di Bézier che è un grafico in una base affine. La seconda pezza completa può avere una parametrizzazione razionale accoppiata. La proiezione fornisce i due parametri. Si controllano i lati del rettangolo UV, il segno del determinante jacobiano e la coincidenza della quota per composizione in base di Bernstein omogenea. La verifica è sufficiente ma non necessaria. Il grado di composizione è limitato a 48 per asse. Non copre superfici arbitrarie o trim curvilinei. In prove separate la verifica ha scartato due cambi con ripiegamento e un'alterazione di 0,0001 mm di un polo interno.
+
+Sul modello Piega-negativa il contatto R1 arrivava al bordo con possibile residuo numerico e R1,25 non trovava una sezione. Si inizializza il tentativo diretto dal piano. Solo dopo il fallimento delle costruzioni precedenti, transitionStrip ricostruisce una fascia C1 tra due campate quadratiche, con pesi costanti nella direzione trasversale e avanzamento monotono rispetto al piano. La fascia esclude il piano di taglio. Dopo inserimento dei nodi si elimina una riga di controllo e un nodo della piega. Ai bordi della fascia restano invariati posizione e derivata. La forma può cambiare entro il 2% del raggio, limite controllato sul polo sostituito. Le tolleranze del kernel restano invariate.
+
+I modelli R1 e R1,25 sono modifiche del precedente Piega-negativa.prt. Su 99 sezioni interne per raggio, errore massimo misurato del raggio inferiore a 3 × 10⁻¹⁰ mm e seno dello scarto angolare al contatto inferiore a 3 × 10⁻⁸. Spostamento alla cucitura di circa 0,01095 e 0,01369 mm. Sono verifiche numeriche sul caso illustrato. In kernel/tests/test_blend_convex.cpp aggiunti BlendCrossingInterleaved, BlendCrossingCoupledUV e BlendCrossingNegativeFold. Descrizioni aggiornate in tools/generate_architecture.py.
+
+Release ricompilata. Passati 156 test distinti nei filtri del kernel, 15 suite applicative e 16 suite del kernel in CTest, con copertura parzialmente sovrapposta. Verificati 11 PRT nuovi e 49 precedenti, più il modello utente. Provati R1 ↔ R1,25 e R2 ↔ R2,5 dopo riapertura. Archivio, mappa e diff verificati.
+
+### 18 dicembre · Attraversamenti nello stesso punto, UV a più campate e pieghe ripide
+
+| Caso | Raggio verificato |
+|---|---|
+| Tre passaggi nel nodo | R1 |
+| Otto passaggi | R1 |
+| Dodici passaggi | R1 |
+| Parametrizzazione con verifica adattiva | R2 |
+| Tre campate in U | R2 |
+| Piega cubica | R1 |
+| Piega quartica | R1,25 |
+| Piega con fascia ridotta | R1 |
+
+In kernel/fk_blend_crossing.cpp e .h gli attraversamenti di una spline piana estrusa sono raggruppati per nodo. Si verificano le coppie di visite e la trasversalità per ogni coppia. Nel verso scelto dal primo clic si raggiunge l'ultima uscita libera. Restano esclusi passaggi tangenti o coincidenti e nodi incompleti. Sui profili con tre e cinque passaggi l'inversione puntuale sul bordo poteva cambiare ramo. In kernel/fk_pcurve.cpp exactPCurve riconosce le traslazioni della direttrice lungo l'asse di estrusione confrontando nodi, pesi, poli e scarto geometrico.
+
+In graphBox e regularMap i limiti di Bernstein dello jacobiano si raffinano per suddivisione di de Casteljau se il segno è incerto. La seconda superficie può comprendere più campate continue. Tutte le celle devono dimostrare la stessa orientazione e la coincidenza della quota. La prima superficie resta un grafico polinomiale di Bézier. Il dominio deve risultare rettangolare. La verifica si ferma a 256 pezze, 1024 celle di controllo e profondità 18. Oltre i limiti o in assenza di prova si esclude la fusione automatica. Nei test il fattore 3,2 produce un'inversione e viene rifiutato.
+
+In transitionStrip il grado trasversale può superare due. Su due campate di grado p si ritaglia la fascia locale in funzione della velocità e del salto delle derivate. Il controllo finale sul polo rimosso mantiene il limite di spostamento del 2% del raggio. Si conservano i vincoli di monotonia rispetto al piano, pesi costanti in U e disponibilità di una fascia non degenere. Verificate pieghe con gradi 2, 3 e 4, pendenze -0,35 e -0,7, R1 e R1,25. Su 99 sezioni interne per ciascuna delle sei combinazioni con pendenza -0,7 lo scarto massimo misurato del raggio resta inferiore a 3 × 10⁻¹⁰ mm. Gli spostamenti misurati alla cucitura vanno da 0,0130 a 0,0244 mm.
+
+I nuovi test BlendCrossingSharedNode, BlendCrossingUVSubdivision e BlendCrossingSteepFolds in kernel/tests/test_blend_convex.cpp fallivano con le precedenti implementazioni del raccordo e delle pcurve. Ora passano. Aggiornate le descrizioni della mappa in tools/generate_architecture.py.
+
+Release ricompilata. Passati 170 test distinti nei filtri del kernel incluse 11 prove sulle pcurve e 49 sui profili. CTest ha superato 15 suite applicative e 16 del kernel in parte sovrapposte. Riaperti i 16 nuovi PRT e 60 precedenti, oltre al modello utente. Provati R1 ↔ R1,25 e R2 ↔ R2,5. Verificati mappa, diff e archivio con 18 STEP.
+
+### 18 dicembre · Contatti interni, carte proiettive e pieghe NURBS
+
+In **Raggio → Tra facce**, i clic sui due rami esterni della stessa lamina estrusa consentono di scartare un cappio con contatti interni. In `kernel/fk_blend_crossing.cpp` la verifica dell’angolo usa le derivate unilaterali dei rami superstiti. Per ogni coppia coincidente rilevata almeno una campata monotona deve essere eliminata per intero. I clic sul tratto doppio, le coincidenze ambigue e una giunzione finale senza angolo utile restano esclusi.
+
+Se una carta di Bézier razionale ha pesi in progressione geometrica sui due assi, `polynomialChart` verifica la conversione del ritaglio sulla carta polinomiale. Il cambio di supporto avviene solo dopo il confronto con la seconda carta accoppiata e la verifica dell’unione rettangolare. Resta necessaria una prova di equivalenza e regolarità. Durante la prova STEP, estremi UV appena esterni o interni al dominio impedivano il riconoscimento del bordo completo. `parameterBox` ora riporta gli estremi al dominio solo entro la tolleranza UV già in uso e entro la risoluzione lineare. La stima fisica usa grado, intervallo minimo dei nodi, rapporto dei pesi e dimensione della rete di controllo.
+
+Per le pieghe a due campate con pesi positivi separabili, `transitionStrip` conserva le coordinate omogenee durante l’inserimento dei nodi. La fascia C1 si restringe in funzione dello spazio verso il piano e della variazione dei pesi. Il limite di spostamento del supporto è 0,02 R sulla fascia, inclusa la variazione della componente razionale. La piega quartica di prova lascia 0,01 mm verso il piano. Quando la fascia è nulla o scende sotto risoluzione il metodo si ferma. Un raccordo diretto che consuma la piega ha ancora precedenza.
+
+Il contratto è descritto in `kernel/fk_blend_crossing.h`. In `kernel/tests/test_blend_convex.cpp` le prove BlendCrossingDiscardedContacts, BlendCrossingProjectiveGraph, BlendCrossingWeightedFolds e BlendCrossingStepDomainRoundoff coprono i due versi di selezione, i clic ambigui, le carte ripiegate, i gradi 2–4 e la rilettura STEP. Aggiornata la descrizione in `tools/generate_architecture.py`.
+
+Release ricompilata. Passati 174 test distinti nei filtri del kernel. CTest ha superato 15 suite applicative e 16 del kernel, in parte sovrapposte. La suite profili ha superato il limite di 60 secondi sotto carico concorrente ed è passata isolatamente con lo stesso limite. Riaperti i 76 PRT precedenti, i 12 nuovi e Senza nome 2.prt. Per ciascuno dei sei risultati verificati modifica e ripristino del raggio, tre facce, un guscio, controlli del corpo e tessellazione. Verificati i 28 elementi dello ZIP e la mappa architetturale.
+
+### 18 dicembre · Percorsi doppi, fattori comuni e piano sulla piega
+
+In **Raggio → Tra facce** la prima prova del profilo con due passaggi nello stesso verso falliva perché l’ingresso tangente era scelto come uscita del cappio. In `kernel/fk_blend_crossing.cpp`, `blendSelfCrossing` seleziona le uscite trasversali e verifica poi che almeno una visita di ciascun contatto tangente cada strettamente dentro un tratto scartato. Per ogni coincidenza rilevata resta necessaria l’eliminazione di una delle due campate. Il test copre i clic in entrambi gli ordini e il rifiuto del clic sul tratto doppio.
+
+Per alcune carte razionali la forma della superficie è nascosta da un fattore lineare comune in U al numeratore e al denominatore. `polynomialChart` ricostruisce una candidata di grado inferiore e verifica i pesi, l’ultimo polo e l’identità geometrica mediante `graphBox`. La riduzione riguarda carte di Bézier di grado U da 2 a 16. Anche quando il primo clic è sulla carta accoppiata, `curvedStrip` prova a normalizzare l’altra carta e trasferisce il suo ritaglio. Non si autorizza una fusione per sola prossimità.
+
+Quando il piano contiene la linea di piega il vecchio metodo non trovava spazio per la transizione. `planeAtFold` controlla la copertura della cucitura C0 nel rettangolo del piano e la separazione dei poli dei due lembi in semispazi opposti. Su un guscio composto dai due soli lembi e con piano su un guscio distinto, il clic seleziona il lembo da conservare. L’altro viene eliminato e registrato in cronologia. Il raccordo usa il bordo esistente senza deformazione di transizione. La soluzione non copre una piega arbitraria senza spazio. Nel prototipo con il lembo sinistro il raccordo si suddivideva in 48 facce valide. Nei PRT con il lembo destro il risultato comprende tre facce.
+
+Aggiunti BlendCrossingDoubleTrack, BlendCrossingFactoredChart e BlendCrossingPlaneAtFold in `kernel/tests/test_blend_convex.cpp`. Aggiornati descrizione e collegamenti della vista generata da `tools/generate_architecture.py`.
+
+Release ricompilata. Passati 177 test distinti nei filtri del kernel e 15 suite applicative più 16 del kernel in CTest, in parte sovrapposte. Riaperti i 100 PRT di esempio, inclusi i 12 nuovi, e Senza nome 2.prt. Per ciascuno dei sei risultati verificati variazione e ripristino del raggio, tre facce, un guscio, corpo e tessellazione. Verificati i 28 elementi dello ZIP e la vista architetturale.
+
+### 18 dicembre · Rami ripercorsi, fattori bilineari e taglio fra superfici curve
+
+In **Raggio → Tra facce** selezionare i due rami esterni, lontano dai tratti ripercorsi. Se una curva attraversa più volte lo stesso punto su tratti coincidenti, l’intersezione può mancare nell’elenco dei punti isolati. In `kernel/fk_blend_crossing.cpp`, `profileCrossings` accetta la coppia mancante solo se i parametri delle due visite ricadono in una coppia di campate sovrapposte rilevata dal motore. Il rifilo deve ancora rimuovere per intero almeno una campata della coppia. Un clic con più proiezioni coincidenti sui tratti ripetuti viene rifiutato.
+
+`polynomialChart` cerca un fattore comune di primo grado in U, in V o in entrambe le direzioni. Ricostruisce i poli della carta ridotta dai coefficienti di Bernstein, controlla i pesi e il bordo residuo e richiede la verifica geometrica di `graphBox`. Questo estende le equivalenze dimostrabili. Il solo accordo su alcuni campioni non autorizza la fusione.
+
+Per la piega senza fascia di transizione selezionare il lembo da conservare e il lato desiderato della seconda superficie. `curvedFold` tratta un corpo di tre facce in due gusci, con due lembi uniti lungo una cucitura C0 che coincide con una isoparametrica interna della seconda superficie. Richiede carte polinomiali a pesi costanti, una coordinata monotona comune e direzioni trasversali separate. Confronta i poli dell’intera cucitura e rifila il secondo supporto direttamente nel dominio parametrico. Elimina il lembo opposto e conserva la genealogia. Restano esclusi da questo percorso i contatti tangenti, le intersezioni ulteriori e le cuciture non isoparametriche.
+
+Le prove BlendCrossingRepeatedVisits, BlendCrossingBilinearFactor e BlendCrossingCurvedFold in `kernel/tests/test_blend_convex.cpp` verificano anche i clic ambigui, la scelta del lembo, la cronologia, il corpo originale e la tessellazione. Aggiornata la descrizione in `tools/generate_architecture.py`.
+
+Release ricompilata. Passati 180 test distinti nei filtri del kernel e 15 suite applicative più 16 del kernel in CTest, in parte sovrapposte. Verificata la vista architetturale. Rimossi i 142 file della cartella dei modelli di prova e i relativi collegamenti. Nessun nuovo modello di esempio generato.

@@ -6,8 +6,8 @@
 
 namespace ForgeCad::Kernel::detail {
 
-// Il percorso C0 è riservato alla ricostruzione delle sezioni di
-// sformo. La fusione ordinaria continua a richiedere la tangenza.
+// Il percorso C0 serve per sezioni di sformo e pieghe interamente
+// assorbite dal raccordo. La fusione ordinaria richiede la tangenza.
 enum class JoinContinuity { Tangent, Position };
 
 struct JoinedNurbsSurface {

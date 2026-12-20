@@ -315,6 +315,14 @@ static void bgfxWorkspaceReview(const QString &backend) {
         view.selectSketch(0);
 #ifdef FORGECAD_TEST_BGFX
         if (auto *surface = dynamic_cast<Gui::BgfxViewport *>(view.bgfxSurface_)) {
+            // La seconda scheda esercita anche i marcatori memorizzati a
+            // risoluzione nativa. Ripristina il profilo prima della feature.
+            if (page == second) {
+                for (int i = 0; i < 24; ++i) {
+                    const double y = 10. + i * .35;
+                    view.sketches_[0].segments.append({{6., y}, {8., y}});
+                }
+            }
             const auto beforeSketch = view.renderedFrameSerial();
             view.update();
             require(waitFor([&] {
@@ -360,6 +368,8 @@ static void bgfxWorkspaceReview(const QString &backend) {
                 return surface->presentedAnnotations() && surface->presentedAnnotations()->direct
                     && surface->presentedAnnotations()->logicalSize == view.size();
             }), "pan piano disegnato senza lettura GPU");
+            require(surface->presentedAnnotations()->markers.batches.isEmpty() == (page != second),
+                    "marcatori della scena densa associati alla scheda corretta");
             require(aligned(view.grab().toImage(), middle()), "punto medio e segmento allineati durante il pan");
             QElapsedTimer timer;
             timer.start();
@@ -407,6 +417,7 @@ static void bgfxWorkspaceReview(const QString &backend) {
             }), "ritorno alla GPU dopo lo zoom");
             require(aligned(view.grab().toImage(), middle()), "allineamento a fine zoom");
             view.wheelZoom_.setPreferences(preferences);
+            if (page == second) view.sketches_[0].segments = work.segments;
             view.camera_ = saved;
             view.update();
         }

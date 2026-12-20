@@ -120,32 +120,159 @@ inline BandOrder bandOrder(const Rows &rows, const std::vector<int> &group, int 
 }
 
 struct RowSpace { int rank = 0; std::vector<double> projection; };
-inline RowSpace rowSpace(const Rows &rows,int columns) {
-    RowSpace result;result.projection.resize(std::size_t(columns),0);
-    double largest=0;
-    for(const auto &row:rows)for(const auto &entry:row)largest=std::max(largest,std::abs(entry.value));
-    for(const auto &group:components(rows,columns)) {
-        std::vector<int> active;
-        for(int row:group)for(const auto &entry:rows[row])active.push_back(entry.column);
-        std::sort(active.begin(),active.end());active.erase(std::unique(active.begin(),active.end()),active.end());
-        std::vector<std::vector<double>> basis;
-        for(int row:group) {
-            std::vector<double> value(active.size(),0);
-            for(const auto &entry:rows[row])value[std::lower_bound(active.begin(),active.end(),entry.column)-active.begin()]=entry.value;
-            double original=0;for(double v:value)original+=v*v;original=std::sqrt(original);
-            if(!(original>1e-12*std::max(largest,1e-300)))continue;
-            for(int pass=0;pass<2;++pass)for(const auto &b:basis) {
-                double d=0;for(std::size_t k=0;k<value.size();++k)d+=b[k]*value[k];
-                for(std::size_t k=0;k<value.size();++k)value[k]-=d*b[k];
-            }
-            double remaining=0;for(double v:value)remaining+=v*v;remaining=std::sqrt(remaining);
-            if(remaining<=1e-8*original)continue;
-            for(double &v:value)v/=remaining;
-            basis.push_back(std::move(value));
+
+// QR della trasposta con rotazioni di Givens sulle colonne del Jacobiano.
+// Si ricostruiscono solo le direzioni libere. Su righe dipendenti, pivot
+// deboli o classificazioni prossime alla soglia si usa il percorso originale.
+inline bool projectedFreeSpace(const Rows &rows, const std::vector<int> &group,
+                               const std::vector<int> &active, double largest, RowSpace &result) {
+    const std::size_t n = active.size();
+    if (n < 96 || group.size() > n || n - group.size() > 32) return false;
+    struct Rotation { int a, b; double c, s; };
+    std::vector<Rotation> rotations;
+    // Il limite superiore sulla norma delle righe dell'inversa triangolare
+    // (righe di partenza normalizzate) evita catene mal condizionate
+    // anche quando ciascun pivot, preso da solo, e' accettabile.
+    std::vector<double> inverseBound(n);
+    std::vector<double> v(n);
+    // Nelle catene di quote poche colonne partecipano a ciascuna riga.
+    // Una rotazione non puo' influire prima del primo contatto con una
+    // colonna della riga. L'ordine di somme e pivot resta quello naturale.
+    std::vector<std::size_t> firstRotation(n, std::size_t(-1));
+    std::vector<int> touched;
+    std::vector<unsigned char> present(n);
+    const auto touch = [&](int k) {
+        if (present[k]) return;
+        present[k] = true;
+        touched.push_back(k);
+    };
+    for (int row : group) {
+        for (int k : touched) { v[k] = 0.; present[k] = false; }
+        touched.clear();
+        std::size_t first = rotations.size();
+        for (const auto &entry : rows[row]) {
+            const int k = int(std::lower_bound(active.begin(), active.end(), entry.column) - active.begin());
+            touch(k);
+            v[k] = entry.value;
+            first = std::min(first, firstRotation[k]);
         }
-        result.rank+=int(basis.size());
-        for(std::size_t k=0;k<active.size();++k)
-            for(const auto &b:basis)result.projection[active[k]]+=b[k]*b[k];
+        std::sort(touched.begin(), touched.end());
+        double norm2 = 0;
+        for (int k : touched) norm2 += v[k] * v[k];
+        if (!std::isfinite(norm2) || !(std::sqrt(norm2) > 1e-12 * std::max(largest, 1e-300))) return false;
+        for (std::size_t i = first; i < rotations.size(); ++i) {
+            const auto &r = rotations[i];
+            const double a = v[r.a], b = v[r.b];
+            if (a == 0 && b == 0) continue;
+            touch(r.a);
+            touch(r.b);
+            v[r.a] = r.c * a + r.s * b;
+            v[r.b] = r.c * b - r.s * a;
+        }
+        std::sort(touched.begin(), touched.end());
+        double bound = std::sqrt(norm2);
+        int pivot = -1;
+        for (int k : touched) {
+            if (v[k] == 0) continue;
+            if (inverseBound[k]) {
+                bound += std::abs(v[k]) * inverseBound[k];
+                continue;
+            }
+            if (pivot < 0) { pivot = k; continue; }
+            const double length = std::hypot(v[pivot], v[k]);
+            firstRotation[pivot] = std::min(firstRotation[pivot], rotations.size());
+            firstRotation[k] = std::min(firstRotation[k], rotations.size());
+            rotations.push_back({pivot, k, v[pivot] / length, v[k] / length});
+            v[pivot] = length;
+        }
+        if (pivot < 0 || !(std::abs(v[pivot]) > 1e-5 * std::sqrt(norm2)) || rotations.size() > 12 * n)
+            return false;
+        inverseBound[pivot] = bound / std::abs(v[pivot]);
+        if (!(inverseBound[pivot] < 1e6)) return false;
+    }
+    std::vector<double> projection(n, 1.0);
+    for (std::size_t k = 0; k < n; ++k) {
+        if (inverseBound[k]) continue;
+        std::fill(v.begin(), v.end(), 0.0);
+        v[k] = 1;
+        for (auto it = rotations.rbegin(); it != rotations.rend(); ++it) {
+            const double a = v[it->a], b = v[it->b];
+            v[it->a] = it->c * a - it->s * b;
+            v[it->b] = it->c * b + it->s * a;
+        }
+        for (std::size_t j = 0; j < n; ++j) projection[j] -= v[j] * v[j];
+    }
+    for (double p : projection)
+        if (!std::isfinite(p) || std::abs(p - (1 - 1e-6)) < 1e-8) return false;
+    for (std::size_t j = 0; j < n; ++j) result.projection[active[j]] = std::clamp(projection[j], 0., 1.);
+    result.rank += int(group.size());
+    return true;
+}
+
+inline RowSpace rowSpace(const Rows &rows, int columns) {
+    RowSpace result;
+    result.projection.resize(std::size_t(columns), 0);
+    double largest = 0;
+    for (const auto &row : rows)
+        for (const auto &entry : row) largest = std::max(largest, std::abs(entry.value));
+
+    // Gram-Schmidt modificato, due passate nello stesso ordine. Gli intervalli
+    // escludono solo zeri esatti. Una proiezione puo' estendere il supporto
+    // del vettore di lavoro, anche durante la seconda passata.
+    struct BasisVector {
+        std::size_t first;
+        std::vector<double> values;
+    };
+    for (const auto &group : components(rows, columns)) {
+        std::vector<int> active;
+        for (int row : group)
+            for (const auto &entry : rows[row]) active.push_back(entry.column);
+        std::sort(active.begin(), active.end());
+        active.erase(std::unique(active.begin(), active.end()), active.end());
+        if (projectedFreeSpace(rows, group, active, largest, result)) continue;
+        std::vector<BasisVector> basis;
+        std::vector<double> value(active.size());
+        for (int row : group) {
+            std::fill(value.begin(), value.end(), 0.0);
+            std::size_t first = active.size(), end = 0;
+            for (const auto &entry : rows[row]) {
+                const std::size_t k = std::lower_bound(active.begin(), active.end(), entry.column) - active.begin();
+                value[k] = entry.value;
+                first = std::min(first, k);
+                end = std::max(end, k + 1);
+            }
+            double original = 0;
+            for (std::size_t k = first; k < end; ++k) original += value[k] * value[k];
+            original = std::sqrt(original);
+            if (!(original > 1e-12 * std::max(largest, 1e-300))) continue;
+            for (int pass = 0; pass < 2; ++pass) {
+                for (const auto &b : basis) {
+                    const std::size_t bEnd = b.first + b.values.size();
+                    if (first >= bEnd || end <= b.first) continue;
+                    double d = 0;
+                    const std::size_t stop = std::min(end, bEnd);
+                    for (std::size_t k = std::max(first, b.first); k < stop; ++k)
+                        d += b.values[k - b.first] * value[k];
+                    if (d == 0) continue;
+                    for (std::size_t j = 0; j < b.values.size(); ++j)
+                        value[b.first + j] -= d * b.values[j];
+                    first = std::min(first, b.first);
+                    end = std::max(end, bEnd);
+                }
+            }
+            double remaining = 0;
+            for (std::size_t k = first; k < end; ++k) remaining += value[k] * value[k];
+            remaining = std::sqrt(remaining);
+            if (remaining <= 1e-8 * original) continue;
+            while (first < end && value[first] == 0) ++first;
+            while (first < end && value[end - 1] == 0) --end;
+            for (std::size_t k = first; k < end; ++k) {
+                value[k] /= remaining;
+                result.projection[active[k]] += value[k] * value[k];
+            }
+            basis.push_back({first, {value.begin() + first, value.begin() + end}});
+        }
+        result.rank += int(basis.size());
     }
     return result;
 }
@@ -155,30 +282,38 @@ inline RowSpace rowSpace(const Rows &rows,int columns) {
 inline bool bandSolve(const Rows &rows, const double *residuals, double mu,
                       const BandOrder &band, std::vector<double> &z) {
     const std::size_t m = band.rows.size(), stride = band.width + 1;
-    std::vector<double> lower(m * stride, 0), y(m);
+    // Memoria per colonne: gli aggiornamenti di una riga di lavoro sono
+    // contigui. I contributi si sottraggono nello stesso ordine crescente
+    // di k della fattorizzazione per righe, saltando solo fattori nulli.
+    std::vector<double> lower(m * stride, 0), work(stride);
     z.resize(m);
-    const auto at = [&](std::size_t i, std::size_t j) -> double & { return lower[i * stride + i - j]; };
     for (std::size_t i = 0; i < m; ++i) {
         const std::size_t first = i > band.width ? i - band.width : 0;
-        for (std::size_t j = first; j <= i; ++j) {
-            double sum = dot(rows[band.rows[i]], rows[band.rows[j]]) + (i == j ? mu : 0);
-            for (std::size_t k = first; k < j; ++k) sum -= at(i,k) * at(j,k);
-            if (i == j) {
-                if (!(sum > 0) || !std::isfinite(sum)) return false;
-                at(i,i) = std::sqrt(sum);
-            } else at(i,j) = sum / at(j,j);
+        const auto &row = rows[band.rows[i]];
+        for (std::size_t j = first; j < i; ++j)
+            work[j - first] = dot(row, rows[band.rows[j]]);
+        double pivot = dot(row, row) + mu;
+        double rhs = residuals[band.rows[i]];
+        for (std::size_t k = first; k < i; ++k) {
+            if (work[k - first] == 0) continue;
+            double *column = lower.data() + k * stride;
+            const double factor = work[k - first] / column[0];
+            column[i - k] = factor;
+            for (std::size_t j = k + 1; j < i; ++j)
+                work[j - first] -= factor * column[j - k];
+            pivot -= factor * factor;
+            rhs -= factor * z[k];
         }
-    }
-    for (std::size_t i = 0; i < m; ++i) {
-        double sum = residuals[band.rows[i]];
-        const std::size_t first = i > band.width ? i - band.width : 0;
-        for (std::size_t k = first; k < i; ++k) sum -= at(i,k) * y[k];
-        y[i] = sum / at(i,i);
+        if (!(pivot > 0) || !std::isfinite(pivot)) return false;
+        lower[i * stride] = std::sqrt(pivot);
+        z[i] = rhs / lower[i * stride];
     }
     for (std::size_t i = m; i-- > 0;) {
-        double sum = y[i];
-        for (std::size_t k = i + 1; k < std::min(m, i + stride); ++k) sum -= at(k,i) * z[k];
-        z[i] = sum / at(i,i);
+        const double *column = lower.data() + i * stride;
+        double sum = z[i];
+        for (std::size_t k = i + 1; k < std::min(m, i + stride); ++k)
+            sum -= column[k - i] * z[k];
+        z[i] = sum / column[0];
     }
     return std::all_of(z.begin(), z.end(), [](double value) { return std::isfinite(value); });
 }
@@ -199,21 +334,26 @@ inline bool minimumNormStep(const Rows &rows, const double *residuals, int colum
     for (const auto &group : groups) {
         const std::size_t m = group.size();
         stats.largest = std::max(stats.largest, int(m));
-        const auto band = mode == StepMode::Automatic && m >= 32
-            ? bandOrder(rows, group, columns) : BandOrder{{}, m - 1};
-        // La banda deve almeno dimezzare lo storage; altrimenti manteniamo
-        // ordine e fattorizzazione piena precedenti. Nessuna allocazione del
-        // grafo/ordine per le numerose componenti piccole.
-        if (band.width + 1 <= m / 2) {
+        if (mode == StepMode::Automatic && m >= 32) {
+            auto band = bandOrder(rows, group, columns);
+            const bool narrow = band.width + 1 <= m / 2;
+            if (!narrow) {
+                // In banda larga manteniamo l'ordine naturale e la matrice
+                // piena. Anche qui i fattori esattamente nulli sono frequenti.
+                band.rows = group;
+                band.width = m - 1;
+            }
             std::vector<double> z;
             if (bandSolve(rows, residuals, mu, band, z)) {
-                ++stats.bandedComponents;
+                if (narrow) ++stats.bandedComponents;
+                else ++stats.denseComponents;
                 if (band.rows != group) ++stats.reorderedComponents;
                 stats.matrixEntries += m * (band.width + 1);
                 for (std::size_t i = 0; i < m; ++i)
                     for (const Entry &entry : rows[band.rows[i]]) step[entry.column] -= entry.value * z[i];
                 continue;
             }
+            if (!narrow) return false;
             ++stats.bandFallbacks;
         }
         ++stats.denseComponents;

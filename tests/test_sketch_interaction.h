@@ -98,7 +98,152 @@
                 && !hasInk(capture(), nextMidpoint, 80, 155), "Esc toglie l'anteprima e conserva il tratto confermato");
     }
 
+    static void sketchMarkerPixels() {
+        using namespace ForgeCad::Gui;
+        CadViewport view;
+        view.resize(800, 570);
+        SketchObject work;
+        for (int i = 0; i < 80; ++i) {
+            const double x = (i % 10) * 8.13 - 38., y = (i / 10) * 7.07 - 25.;
+            work.segments.append({{x, y}, {x + 5.32, y + 1.17}});
+        }
+        view.sketches_ = {work};
+        view.selectSketch(0);
+        view.camera_.autoFit_ = false;
+        view.camera_.zoom_ = 72;
+        view.camera_.panX_ = view.camera_.panY_ = 0;
+        SketchMarkerLayer markers;
+        QPicture base;
+        {
+            QPainter painter(&base);
+            view.drawViewportAnnotations(painter, &markers);
+        }
+        require(markers.batches.size() == 2 && markers.batches[0].points.size() == 160
+                && markers.batches[1].points.size() == 80 && !markers.foreground.isNull(),
+                "il fotogramma conserva tutti gli estremi, punti medi e annotazioni");
+        const auto first = view.projectWorldPoint(view.mapActiveSketchPoint(work.segments.first().first));
+        require(markers.batches.first().points.first() == first, "posizione subpixel registrata");
+        view.camera_.panX_ += 5;
+        require(markers.batches.first().points.first() == first, "un pan non altera la scena già pubblicata");
+        // Riferimento vettoriale allo stesso diametro. Incluse fasi frazionarie,
+        // cambio di schermo e riuso a scala costante.
+        for (double dpr : {1., 1.5, 2., 2., 1.}) {
+            QImage reference(view.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+            reference.setDevicePixelRatio(dpr);
+            reference.fill(Qt::transparent);
+            auto actual = reference;
+            {
+                QPainter painter(&reference);
+                painter.setRenderHint(QPainter::Antialiasing);
+                for (const auto &batch : markers.batches) {
+                    painter.setPen(QPen(batch.color, 7., Qt::SolidLine, Qt::RoundCap));
+                    painter.drawPoints(batch.points.constData(), int(batch.points.size()));
+                }
+            }
+            {
+                QPainter painter(&actual);
+                markers.paint(painter);
+            }
+            for (const auto &batch : markers.batches)
+                for (const auto &point : batch.points)
+                    require(actual.pixelColor((point * dpr).toPoint()) == batch.color, "colore pieno al centro di ogni punto");
+            qint64 error = 0, coverage = 0;
+            for (int y = 0; y < actual.height(); ++y) {
+                const auto *a = reinterpret_cast<const QRgb *>(actual.constScanLine(y));
+                const auto *b = reinterpret_cast<const QRgb *>(reference.constScanLine(y));
+                for (int x = 0; x < actual.width(); ++x) {
+                    const int delta = qAbs(qAlpha(a[x]) - qAlpha(b[x]));
+                    require(delta <= 12, "antialias del bordo dei punti entro 12 livelli su 255");
+                    error += delta;
+                    coverage += qAlpha(b[x]);
+                }
+            }
+            require(error * 200 < coverage, "scarto di copertura dei marcatori inferiore allo 0,5%");
+        }
+        // Il fotogramma dei vincoli deve sopravvivere al cambio di camera,
+        // selezione e visibilita' fino all'arrivo della lettura GPU.
+        for (int i = 0; i < work.segments.size(); ++i)
+            work.geometricConstraints.append(ForgeCad::makeConstraint(work, ConstraintType::Fix, {{0, i, 0}}));
+        work.geometricConstraints.append(ForgeCad::makeConstraint(work, ConstraintType::Coincident, {{0, 0, 1}, {0, 1, 0}}));
+        view.sketches_[0] = work;
+        view.constraintsVisible_ = true;
+        view.selectedConstraints_ = {1, 3};
+        view.constraintHover_ = 2;
+        SketchMarkerLayer frame;
+        {
+            QPainter painter(&base);
+            view.drawViewportAnnotations(painter, &frame);
+        }
+        require(frame.paintConstraints && !frame.overlay.isNull(), "simboli e selezione nello stesso fotogramma");
+        QVector<QImage> expected;
+        for (double dpr : {1., 1.5, 2.}) {
+            QImage image(view.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(dpr);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            view.drawSketchConstraints(painter);
+            painter.end();
+            expected.append(image);
+        }
+        view.camera_.panX_ += 5;
+        view.constraintsVisible_ = false;
+        view.selectedConstraints_.clear();
+        view.constraintHover_ = -1;
+        for (const auto &reference : expected) {
+            QImage image(reference.size(), reference.format());
+            image.setDevicePixelRatio(reference.devicePixelRatioF());
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            frame.paintConstraints(painter);
+            painter.end();
+            require(image == reference, "simboli, punti, hover e selezione identici alla pittura diretta");
+        }
+
+        // Ancore condivise e individuali devono produrre gli stessi dati.
+        const auto groups = ForgeCad::constraintAnchorGroups(work);
+        require(groups.size() == work.geometricConstraints.size(), "numero gruppi di ancore");
+        for (int i = 0; i < groups.size(); ++i) {
+            const auto one = ForgeCad::constraintAnchors(work, work.geometricConstraints.at(i));
+            require(one.size() == groups.at(i).size(), "numero di simboli per vincolo");
+            for (int j = 0; j < one.size(); ++j) {
+                const auto &anchor = groups.at(i).at(j);
+                require(anchor.point == one.at(j).point && anchor.direction == one.at(j).direction
+                        && anchor.onPoint == one.at(j).onPoint, "ancora del simbolo invariata");
+            }
+        }
+        // Tutti i punti di fissaggio sono distinti. Due gruppi piccoli forzano
+        // il riferimento vettoriale senza cambiare disposizione ne' ordine.
+        view.constraintsVisible_ = true;
+        for (double dpr : {1., 1.5, 2.}) {
+            QImage native(view.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+            native.setDevicePixelRatio(dpr);
+            native.fill(Qt::transparent);
+            auto cached = native;
+            auto &constraints = view.sketches_[0].geometricConstraints;
+            QPainter raster(&cached), vector(&native);
+            constraints = work.geometricConstraints;
+            view.drawSketchConstraints(raster);
+            raster.end();
+            constraints = work.geometricConstraints.mid(0, 40);
+            view.drawSketchConstraints(vector);
+            constraints = work.geometricConstraints.mid(40);
+            view.drawSketchConstraints(vector);
+            vector.end();
+            qint64 error = 0, ink = 0;
+            for (int y = 0; y < native.height(); ++y) {
+                const auto *a = native.constScanLine(y);
+                const auto *b = cached.constScanLine(y);
+                for (int x = 0; x < native.width() * 4; ++x) {
+                    error += qAbs(int(a[x]) - int(b[x]));
+                    ink += a[x];
+                }
+            }
+            require(ink > 0 && error * 200 < ink, "scarto RGBA dei simboli rispetto al vettoriale sotto lo 0,5%");
+        }
+    }
+
     static void sketchEditOverlayFeedback() {
+        sketchMarkerPixels();
         SketchObject sketch;
         sketch.segments = {{{12, -9}, {32, -19}}, {{-34, -28}, {25, -28}}, {{-30, 39}, {23, 39}}};
         sketch.constructionSegments = {1, 2};

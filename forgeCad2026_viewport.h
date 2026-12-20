@@ -47,7 +47,7 @@
 #include <optional>
 
 class QPainter;
-namespace ForgeCad::Gui { struct ViewportFrame; }
+namespace ForgeCad::Gui { struct ViewportFrame; struct SketchMarkerLayer; }
 namespace ForgeCad { class ExpressionSpinBox; class AssemblyGizmoBenchmark; struct FlexibleSourceCache; struct AssemblyLoader; struct FlexibleDrag; struct AssemblyMotion; }
 
 struct SelectedPoint {
@@ -215,6 +215,8 @@ public:
     // loft) senza sostituire la selezione permanente della finestra principale.
     void setSketchPickCallback(std::function<void(int)> callback);
     void setSketchEntityPickCallback(std::function<void(int, int, int)> callback);
+    enum class DocumentChange { General, LocalDimension };
+    void setDocumentChangeHandler(std::function<void(DocumentChange)> callback);
     void setDocumentChangedCallback(std::function<void()> callback);
     void setPlaneContextCallback(std::function<void(int)> callback);
     // Lo strumento dello schizzo e' cambiato dal viewport (apertura dello
@@ -1100,7 +1102,7 @@ private:
     QString solveNewSketchConstraint(SketchConstraint constraint);
     void keepScaledSketchVisible(const SketchObject &sketch);
     bool solveActive(const QVector<ForgeCad::PointTarget> &targets, const SketchObject &before, QString *error = nullptr,
-                     int editedConstraint = -1);
+                     int editedConstraint = -1, bool curvesSampled = false);
     void showSketchSolveFailure(const SketchObject &sketch, const ForgeCad::SolveResult &result,
                                 const QVector<ForgeCad::PointTarget> &targets = {}, const SketchConstraint *edited = nullptr);
     // Il cursore e' un obiettivo di trascinamento, non un nuovo vincolo:
@@ -1146,7 +1148,7 @@ private:
                           const OffsetDimensionMeasurement *offset = nullptr) const;
     // Quota sotto il puntatore (testo o linee), -1 se nessuna.
     int dimensionAt(const QPoint &position) const;
-    void drawDimensions(QPainter &painter) const;
+    void drawDimensions(QPainter &painter, QVector<bool> *dimensions = nullptr) const;
     bool parameterDimensionGraphic(int index, DimensionGraphic &graphic, int *sketch = nullptr,
                                    int *constraint = nullptr) const;
     int parameterDimensionAt(const QPointF &position) const;
@@ -1163,6 +1165,7 @@ private:
         QString text;
     };
     QVector<ConstraintGlyph> constraintGlyphs() const;
+    QVector<ConstraintGlyph> constraintGlyphs(const QVector<bool> *dimensions) const;
     int constraintAt(const QPoint &position) const;
     void drawSketchConstraints(QPainter &painter) const;
     // Entita' e punti del vincolo evidenziati.
@@ -1183,6 +1186,8 @@ private:
 
     // Modifica allo schizzo attivo: rigenera i corpi che ne dipendono.
     void sketchEdited();
+    void finishSketchEdit(DocumentChange change);
+    void notifyDocumentChange(DocumentChange change, bool showHistoryBuildFailure);
 
     // Rigenerazione parametrica: le estrusioni dello schizzo indicato e, a
     // cascata, le booleane che usano corpi rigenerati. I corpi dipendono solo
@@ -1364,7 +1369,7 @@ private:
 
     QPointF projectWorldPoint(const QVector3D &point) const;
 
-    void drawReferenceLabels(QPainter &painter);
+    void drawReferenceLabels(QPainter &painter, QVector<bool> *dimensions);
 
     struct TopologyLabelItem {
         QRectF box;
@@ -1406,7 +1411,7 @@ private:
     // esatta). Restituisce l'indice della curva (-1 nessuna).
     int nearestCurvePoint(const SketchObject &sketch, const QPointF &point, double tolerance, QPointF &result) const;
 
-    void drawSketchEditMarkers(QPainter &painter) const;
+    void drawSketchEditMarkers(QPainter &painter, ForgeCad::Gui::SketchMarkerLayer *markers) const;
 
     // Raggio di vista (proiezione ortografica) che passa per un pixel.
     void viewRay(const QPoint &position, QVector3D &origin, QVector3D &direction) const;
@@ -2072,7 +2077,7 @@ private:
     int trimPartFocusBody_ = -1;
     int trimPartHover_ = -1;
     std::function<void(int, int, EdgePoint)> trimPartPickFinished_;
-    std::function<void()> documentChangedCallback_;
+    std::function<void(DocumentChange)> documentChangedCallback_;
     std::function<void(int)> planeContextCallback_;
     std::function<void(bool)> sketchModeCallback_;
     std::function<void(DrawingTool)> toolChangedCallback_;
@@ -2182,7 +2187,7 @@ private:
     QWidget *glPaintDevice() const;
     bool displayPreparationQueued_ = false;
     bool prepareDisplayFrame(bool deferMeshes = false);
-    void drawViewportAnnotations(QPainter &painter);
+    void drawViewportAnnotations(QPainter &painter, ForgeCad::Gui::SketchMarkerLayer *markers = nullptr);
     ForgeCad::Gui::ViewportFrame buildViewportFrame();
     quint64 renderedFrameSerial_ = 0;
     ForgeCad::RenderMetrics renderMetrics_;

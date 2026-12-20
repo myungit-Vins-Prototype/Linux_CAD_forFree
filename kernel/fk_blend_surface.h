@@ -57,6 +57,10 @@
 namespace ForgeCad::Kernel {
 
 namespace detail {
+// Solo per una piega C0 ricostruita. Il chiamante verifica che il
+// rifilo finale abbia consumato l'intera cucitura angolare.
+Body blendAcrossCorner(const Body &body, const std::vector<EdgeId> &edges, double size, BodyHistory *history);
+
 // Giunzioni complete fra spigoli vivi di solidi e lamine. La calotta comune
 // usa il raggio minore e transizioni locali. Nei triedri misti si raccorda
 // prima lo spigolo isolato e poi il bordo tangente risultante.

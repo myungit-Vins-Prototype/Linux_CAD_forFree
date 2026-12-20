@@ -1,6 +1,7 @@
 #include "fk_blend.h"
 #include "fk_blend_crossing.h"
 #include "fk_sheet.h"
+#include "fk_step.h"
 #include "fk_sew.h"
 #include "fk_blend_model.h"
 #include <set>
@@ -1320,5 +1321,589 @@ FK_TEST(BlendCrossingCurvedStrips) {
         FK_CHECK(checkBody(out, {true, true}).empty() && tessellate(out, {}).failedFaces == 0);
         for (auto f : src.faces()) FK_CHECK(!history.deleted(EntityKind::Face, 0, f.index));
         FK_CHECK(writeBodyBinary(src) == original);
+    }
+}
+
+namespace {
+auto nestedProfile(int count) {
+    std::vector<Vec2> p{{-10, -10}, {8, 8}};
+    for (int i = 1; i <= count; ++i) p.push_back({i % 2 ? -6. : 6., 8. + 4 * i});
+    auto half = p;
+    for (auto i = half.rbegin(); i != half.rend(); ++i) p.push_back({-i->x(), i->y()});
+    std::vector<double> k{0};
+    for (size_t i = 0; i < p.size(); ++i) k.push_back(double(i));
+    k.push_back(k.back());
+    return std::make_shared<BSplineCurve<2>>(1, k, p);
+}
+auto tiltedPatch(const BSplineSurface &s, double slope) {
+    std::vector<Vec3> p;
+    for (int i = 0; i < s.uPoleCount(); ++i)
+        for (int j = 0; j < s.vPoleCount(); ++j) {
+            auto q = s.pole(i, j);
+            p.push_back(q + Vec3(0, slope * q.x(), 0));
+        }
+    return std::make_shared<BSplineSurface>(s.uDegree(), s.vDegree(), s.uKnots(), s.vKnots(), s.uPoleCount(), s.vPoleCount(), p);
+}
+auto mappedPatch(const BSplineSurface &s, double k) {
+    std::vector<Vec3> p;
+    std::vector<double> w;
+    for (int j = 0; j < 5; ++j)
+        for (int i = 2; i >= 0; --i) {
+            p.push_back(s.pole(i, j));
+            w.push_back(std::pow(k, i) * std::pow(k, -j));
+        }
+    return std::make_shared<BSplineSurface>(4, 2, std::vector<double>{3, 3, 3, 3, 3, 9, 9, 9, 9, 9},
+                                            std::vector<double>{-2, -2, -2, 6, 6, 6}, 5, 3, p, w);
+}
+Body crossingPatches(bool mapped, double factor) {
+    auto surf = curvedSupport(1.5);
+    auto halves = splitPatch(static_cast<const BSplineSurface &>(*surf), true);
+    double plane = mapped ? -6. : -1.;
+    auto a = splineRectangle(std::make_shared<BSplineSurface>(halves.first), halves.first.uDomain(), {0, 1}),
+         b = makePlaneSheet(Frame3({plane, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+    auto c = mapped ? splineRectangle(mappedPatch(static_cast<const BSplineSurface &>(*surf), factor), {3, 9}, {-2, 4})
+                    : splineRectangle(tiltedPatch(halves.second, factor), halves.second.uDomain(), {0, 1});
+    if (mapped) a = splineRectangle(surf, {0, .55}, {0, 1});
+    return sewSheets({&a, &b, &c}, linearResolution(), false).body;
+}
+} // namespace
+FK_TEST(BlendCrossingNestedLoops) {
+    for (int n : {1, 2, 6}) {
+        auto c = nestedProfile(n);
+        ProfileLoop chain;
+        chain.segments = {{c, c->domain()}};
+        auto s = makeSheetExtrusion(Frame3(), {chain}, 20);
+        auto f = s.faces().front();
+        BodyHistory h;
+        auto b = blendCrossingSheets(s, f, {-6, -6, 10}, f, {6, -6, 10}, 2., &h);
+        FK_CHECK(b.faces().size() == 3 && b.shells().size() == 1);
+        FK_CHECK(checkBody(b, {true, true}).empty() && tessellate(b, {}).failedFaces == 0);
+        for (auto v : b.vertices()) FK_CHECK(b.vertex(v).point.y() < 0);
+        FK_CHECK_THROWS(blendCrossingSheets(s, f, {-6, -6, 10}, f, {4, 4, 10}, 2., &h));
+        FK_CHECK(h.operandCount() == 0);
+    }
+}
+FK_TEST(BlendCrossingReparameterizedAndSharp) {
+    for (double factor : {.25, -.25, 1., 2.}) {
+        bool mapped = factor >= 1;
+        auto src = crossingPatches(mapped, factor);
+        auto original = writeBodyBinary(src);
+        auto p = curvedSupport(1.5)->point(mapped ? .225 : .475, .5);
+        Vec3 q{mapped ? -6. : -1., 7, 0};
+        BodyHistory h;
+        auto b = blendCrossingSheets(src, src.faces()[0], p, src.faces()[1], q, 2., &h);
+        FK_CHECK(b.faces().size() == 3 && b.shells().size() == 1);
+        FK_CHECK(checkBody(b, {true, true}).empty() && tessellate(b, {}).failedFaces == 0);
+        for (auto f : src.faces()) FK_CHECK(!h.deleted(EntityKind::Face, 0, f.index));
+        if (!mapped) {
+            // Le soluzioni ai raggi intermedi non sono necessarie
+            // quando il contatto finale è oltre la piega.
+            auto large = blendCrossingSheets(src, src.faces()[1], q, src.faces()[0], p, 2.5);
+            FK_CHECK(large.faces().size() == 3 && checkBody(large, {true, true}).empty());
+            FK_CHECK(tessellate(large, {}).failedFaces == 0);
+            auto small = blendCrossingSheets(src, src.faces()[1], q, src.faces()[0], p, .4);
+            FK_CHECK(small.faces().size() == 4 && checkBody(small, {true, true}).empty());
+        }
+        FK_CHECK(writeBodyBinary(src) == original);
+    }
+}
+
+namespace {
+auto braidCurve(bool flip) {
+    std::vector<Vec2> p{{-12, 0}, {12, 0}, {12, 10}, {-6, 10}, {-6, -8}, {6, -8}, {6, 6}};
+    if (flip) std::reverse(p.begin(), p.end());
+    return std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0, 0, 1, 2, 3, 4, 5, 6, 6}, p);
+}
+auto coupledChart(double k) {
+    std::vector<Vec3> p;
+    for (int i = 0; i <= 4; i++)
+        for (int j = 0; j <= 4; j++) {
+            double s = i / 4., t = j / 4., s2 = i * (i - 1) / 12., t2 = j * (j - 1) / 12., s3 = i * (i - 1) * (i - 2) / 24.;
+            double u = .25 + .75 * s + k * (s - s2) * (t - t2);
+            double uu = .0625 + .375 * s + .5625 * s2 + 2 * k * (.25 * (s - s2) + .75 * (s2 - s3)) * (t - t2) +
+                        (i == 2 && j == 2 ? k * k / 36. : 0.);
+            p.push_back({20 * u - 10, 6 * (u - uu) + (j == 2 ? 1.5 : 0.), 20 * t - 10});
+        }
+    std::vector<double> knots{0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
+    return std::make_shared<BSplineSurface>(4, 4, knots, knots, 5, 5, p);
+}
+} // namespace
+FK_TEST(BlendCrossingInterleaved) {
+    for (bool flip : {false, true}) {
+        auto c = braidCurve(flip);
+        ProfileLoop chain;
+        chain.segments = {{c, c->domain()}};
+        auto s = makeSheetExtrusion(Frame3(), {chain}, 20);
+        auto f = s.faces().front();
+        Vec3 p{-10, 0, 10}, q{6, 4, 10};
+        for (bool reverse : {false, true}) {
+            BodyHistory h;
+            auto b = blendCrossingSheets(s, f, p, f, q, 2., &h);
+            FK_CHECK(b.faces().size() == 3 && b.shells().size() == 1);
+            FK_CHECK(checkBody(b, {true, true}).empty() && tessellate(b, {}).failedFaces == 0);
+            bool lower = false;
+            for (auto v : b.vertices())
+                if (b.vertex(v).point.y() < -1) lower = true;
+            FK_CHECK(lower != reverse);
+            for (auto r : b.faces()) FK_CHECK(!h.origins(EntityKind::Face, r.index).empty());
+            std::swap(p, q);
+        }
+        FK_CHECK_THROWS(blendCrossingSheets(s, f, p, f, {6, -3, 10}, 2.));
+    }
+}
+FK_TEST(BlendCrossingCoupledUV) {
+    for (double k : {.6, -1.2}) {
+        auto surf = curvedSupport(1.5);
+        auto a = splineRectangle(surf, {0, .55}, {0, 1}), c = splineRectangle(coupledChart(k), {0, 1}, {0, 1}),
+             b = makePlaneSheet(Frame3({-6, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto original = writeBodyBinary(src);
+        BodyHistory h;
+        auto r = blendCrossingSheets(src, src.faces()[k > 0 ? 0 : 2], surf->point(k > 0 ? .225 : .8, .5), src.faces()[1],
+                                     {-6, 7, 0}, 2., &h);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        for (auto f : src.faces()) FK_CHECK(!h.deleted(EntityKind::Face, 0, f.index));
+        FK_CHECK(writeBodyBinary(src) == original);
+    }
+}
+FK_TEST(BlendCrossingNegativeFold) {
+    auto src = crossingPatches(false, -.25);
+    auto original = writeBodyBinary(src);
+    auto p = curvedSupport(1.5)->point(.475, .5);
+    for (double radius : {1., 1.25}) {
+        auto b = blendCrossingSheets(src, src.faces()[0], p, src.faces()[1], {-1, 7, 0}, radius);
+        FK_CHECK(b.faces().size() == 3 && b.shells().size() == 1);
+        FK_CHECK(checkBody(b, {true, true}).empty() && tessellate(b, {}).failedFaces == 0);
+        bool checked = false, transition = false;
+        for (auto f : b.faces()) {
+            auto s = dynamic_cast<const BSplineSurface *>(b.face(f).surface.get());
+            if (!s) continue;
+            if (s->vPoleCount() == 3) {
+                auto mid = .5 * (s->uDomain().lo + s->uDomain().hi);
+                auto section = [&](double v) { return s->point(mid, s->vDomain().lo + v * s->vDomain().length()); };
+                auto a = section(0), b1 = section(.5), c = section(1);
+                auto r = distance(a, b1) * distance(b1, c) * distance(a, c) / (2 * norm(cross(b1 - a, c - a)));
+                FK_CHECK_NEAR(r, radius, linearResolution());
+                checked = true;
+            } else {
+                auto base = curvedSupport(1.5);
+                for (double v : {0., .5, 1.}) {
+                    auto far = base->point(.75, v) + Vec3(0, -1.25, 0);
+                    FK_CHECK(distance(s->point(.75, v), far) < linearResolution());
+                    FK_CHECK(distance(s->point(.5, v), base->point(.5, v)) <= .02 * radius);
+                }
+                transition = true;
+            }
+        }
+        FK_CHECK(checked && transition);
+        FK_CHECK(writeBodyBinary(src) == original);
+    }
+}
+
+namespace {
+auto sharedNode(int count) {
+    std::vector<Vec2> p;
+    std::vector<double> k{0.};
+    for (int i = 0; i < count; ++i) {
+        double t = i * (kPi + kPi / count);
+        Vec2 q{12 * std::cos(t), 12 * std::sin(t)};
+        p.push_back(-q);
+        p.push_back(q);
+        k.push_back(2. * i);
+        k.push_back(2. * i + 1);
+    }
+    k.push_back(k.back());
+    return std::make_shared<BSplineCurve<2>>(1, k, p);
+}
+auto refinedChart(double factor) {
+    auto s = coupledChart(factor);
+    std::vector<Vec3> p;
+    std::vector<double> u;
+    for (int j = 0; j < 5; j++) {
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 5; i++) poles.push_back(s->pole(i, j));
+        auto column = BSplineCurve<3>(4, s->uKnots(), poles).insertKnot(.37).insertKnot(.8);
+        u = column.knots();
+        for (auto v : column.poles()) p.push_back(v);
+    }
+    std::vector<Vec3> rows;
+    for (int i = 0; i < 7; i++)
+        for (int j = 0; j < 5; j++) rows.push_back(p[j * 7 + i]);
+    return std::make_shared<BSplineSurface>(4, 4, u, s->vKnots(), 7, 5, rows);
+}
+auto steepPatch(int degree, double slope) {
+    std::vector<Vec3> p;
+    for (int i = 0; i <= degree; ++i)
+        for (int j = 0; j < 5; ++j) {
+            double t = double(i) / degree, t2 = double(i * (i - 1)) / (degree * (degree - 1));
+            p.push_back({10 * t, 1.5 - 1.5 * t2 + 10 * t * slope + (j == 2 ? 1.5 : 0.) + (degree > 2 && i == degree ? .4 : 0.),
+                         5. * (j - 2)});
+        }
+    std::vector<double> u(degree + 1, .5);
+    u.resize(2 * degree + 2, 1.);
+    return std::make_shared<BSplineSurface>(degree, 4, u, std::vector<double>{0, 0, 0, 0, 0, 1, 1, 1, 1, 1}, degree + 1, 5, p);
+}
+} // namespace
+FK_TEST(BlendCrossingSharedNode) {
+    for (int n : {3, 4, 5, 8, 12}) {
+        auto c = sharedNode(n);
+        ProfileLoop chain;
+        chain.segments = {{c, c->domain()}};
+        auto s = makeSheetExtrusion(Frame3(), {chain}, 20);
+        auto f = s.faces().front();
+        auto pick = [&](double t) {
+            auto p = c->point(t);
+            return Vec3(p.x(), p.y(), 10);
+        };
+        FK_CHECK(checkBody(s, {true, true}).empty() && tessellate(s, {}).failedFaces == 0);
+        auto original = writeBodyBinary(s);
+        for (bool reverse : {false, true}) {
+            Vec3 p = pick(.1), q = pick(c->domain().hi - .1);
+            if (reverse) std::swap(p, q);
+            BodyHistory h;
+            auto b = blendCrossingSheets(s, f, p, f, q, 1., &h);
+            FK_CHECK(b.faces().size() == 3 && b.shells().size() == 1);
+            FK_CHECK(checkBody(b, {true, true}).empty() && tessellate(b, {}).failedFaces == 0);
+            for (auto r : b.faces()) FK_CHECK(!h.origins(EntityKind::Face, r.index).empty());
+            FK_CHECK_THROWS(blendCrossingSheets(s, f, p, f, pick(.5), 1., &h));
+            FK_CHECK(h.operandCount() == 0);
+        }
+        FK_CHECK(writeBodyBinary(s) == original);
+    }
+}
+FK_TEST(BlendCrossingUVSubdivision) {
+    for (double k : {2.95, -2.99, 3.2}) {
+        auto surf = curvedSupport(1.5);
+        auto a = splineRectangle(surf, {0, .55}, {0, 1}),
+             c = splineRectangle(k > 0 ? coupledChart(k) : refinedChart(k), {0, 1}, {0, 1}),
+             b = makePlaneSheet(Frame3({-6, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto apply = [&]() {
+            return blendCrossingSheets(src, src.faces()[0], surf->point(.225, .5), src.faces()[1], {-6, 7, 0}, 2.);
+        };
+        if (k > 3) {
+            FK_CHECK_THROWS(apply());
+            continue;
+        }
+        auto r = apply();
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+    }
+}
+FK_TEST(BlendCrossingSteepFolds) {
+    for (int degree : {2, 3, 4}) {
+        auto surf = curvedSupport(1.5);
+        auto halves = splitPatch(static_cast<const BSplineSurface &>(*surf), true);
+        auto a = splineRectangle(std::make_shared<BSplineSurface>(halves.first), halves.first.uDomain(), {0, 1});
+        auto second = steepPatch(degree, -.7);
+        auto c = splineRectangle(second, {.5, 1.}, {0, 1}), b = makePlaneSheet(Frame3({-1, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto original = writeBodyBinary(src);
+        double radius = degree == 3 ? 1. : 1.25;
+        auto r = blendCrossingSheets(src, src.faces()[0], surf->point(.475, .5), src.faces()[1], {-1, 7, 0}, radius);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        bool support = false;
+        for (auto face : r.faces()) {
+            const auto *s = dynamic_cast<const BSplineSurface *>(r.face(face).surface.get());
+            if (!s || s->vPoleCount() != 5) continue;
+            support = true;
+            for (double v : {0., .5, 1.}) {
+                FK_CHECK(distance(s->point(.75, v), second->point(.75, v)) < linearResolution());
+                FK_CHECK(distance(s->point(.5, v), second->point(.5, v)) <= .02 * radius);
+            }
+        }
+        FK_CHECK(support && writeBodyBinary(src) == original);
+    }
+}
+
+namespace {
+auto contactProfile(bool retrace) {
+    using C = BSplineCurve<2>;
+    if (retrace)
+        return std::make_shared<C>(1, std::vector<double>{0, 0, 1, 2, 3, 3}, std::vector<Vec2>{{-12, 0}, {8, 0}, {0, 0}, {0, 12}});
+    return std::make_shared<C>(
+        2, std::vector<double>{0, 0, 0, 1, 1, 2, 2, 2.5, 2.5, 3, 3, 4, 4, 5, 5, 5},
+        std::vector<Vec2>{
+            {-12, 0}, {0, 0}, {12, 0}, {10, 3}, {8, 6}, {6.5, 0}, {5, 0}, {3.5, 0}, {2, 6}, {1, 5.5}, {0, 5}, {0, -3.5}, {0, -12}});
+}
+auto projectiveSupport(double k) {
+    auto original = curvedSupport(1.5);
+    const auto &s = static_cast<const BSplineSurface &>(*original);
+    std::vector<Vec3> p;
+    std::vector<double> w;
+    for (int i = 0; i < s.uPoleCount(); i++)
+        for (int j = 0; j < s.vPoleCount(); j++) {
+            p.push_back(s.pole(i, j));
+            w.push_back(std::pow(k, i));
+        }
+    return std::make_shared<BSplineSurface>(s.uDegree(), s.vDegree(), s.uKnots(), s.vKnots(), s.uPoleCount(), s.vPoleCount(), p, w);
+}
+auto weightedFold(int degree) {
+    auto s = steepPatch(degree, -.7);
+    std::vector<Vec3> p;
+    std::vector<double> w;
+    for (int i = 0; i <= degree; i++)
+        for (int j = 0; j < 5; j++) {
+            p.push_back(s->pole(i, j));
+            w.push_back(i == degree ? 1.1 : 1.);
+        }
+    return std::make_shared<BSplineSurface>(degree, 4, s->uKnots(), s->vKnots(), degree + 1, 5, p, w);
+}
+} // namespace
+FK_TEST(BlendCrossingDiscardedContacts) {
+    for (bool retrace : {false, true}) {
+        auto c = contactProfile(retrace);
+        ProfileLoop chain;
+        chain.segments = {{c, c->domain()}};
+        auto s = makeSheetExtrusion(Frame3(), {chain}, 20);
+        auto f = s.faces().front();
+        auto original = writeBodyBinary(s);
+        Vec3 p{-8, 0, 10}, q{0, retrace ? 8. : -8., 10};
+        for (bool reverse : {false, true}) {
+            auto r = blendCrossingSheets(s, f, reverse ? q : p, f, reverse ? p : q, 1.);
+            FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+            FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        }
+        FK_CHECK_THROWS(blendCrossingSheets(s, f, p, f, {5, 0, 10}, 1.));
+        FK_CHECK(writeBodyBinary(s) == original);
+    }
+}
+FK_TEST(BlendCrossingProjectiveGraph) {
+    for (double k : {2.95, -2.99, 3.2}) {
+        auto surf = curvedSupport(1.5);
+        auto a = splineRectangle(projectiveSupport(k > 0 ? 2. : 1.5), {0, .4}, {0, 1}),
+             c = splineRectangle(k > 0 ? coupledChart(k) : refinedChart(k), {0, 1}, {0, 1}),
+             b = makePlaneSheet(Frame3({-6, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto apply = [&]() {
+            return blendCrossingSheets(src, src.faces()[0], surf->point(.225, .5), src.faces()[1], {-6, 7, 0}, 2.);
+        };
+        if (k > 3) {
+            FK_CHECK_THROWS(apply());
+            continue;
+        }
+        auto r = apply();
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+    }
+}
+FK_TEST(BlendCrossingWeightedFolds) {
+    for (int degree : {2, 3, 4}) {
+        auto surf = curvedSupport(1.5);
+        auto halves = splitPatch(static_cast<const BSplineSurface &>(*surf), true);
+        auto a = splineRectangle(std::make_shared<BSplineSurface>(halves.first), halves.first.uDomain(), {0, 1});
+        auto second = weightedFold(degree);
+        auto c = splineRectangle(second, {.5, 1.}, {0, 1}), b = makePlaneSheet(Frame3({-.01, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto original = writeBodyBinary(src);
+        double radius = degree == 3 ? 1. : 1.25;
+        auto r = blendCrossingSheets(src, src.faces()[0], surf->point(.49975, .5), src.faces()[1], {-.01, 7, 0}, radius);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        bool support = false;
+        for (auto face : r.faces()) {
+            const auto *s = dynamic_cast<const BSplineSurface *>(r.face(face).surface.get());
+            if (!s || s->vPoleCount() != 5) continue;
+            support = true;
+            for (double v : {0., .5, 1.}) {
+                FK_CHECK(distance(s->point(.75, v), second->point(.75, v)) < linearResolution());
+                FK_CHECK(distance(s->point(.5, v), second->point(.5, v)) <= .02 * radius);
+            }
+        }
+        FK_CHECK(support && writeBodyBinary(src) == original);
+    }
+}
+
+
+FK_TEST(BlendCrossingStepDomainRoundoff) {
+    auto surf = curvedSupport(1.5);
+    auto halves = splitPatch(static_cast<const BSplineSurface &>(*surf), true);
+    for (bool fold : {false, true}) {
+        double plane = fold ? -.01 : -6.;
+        auto a = fold ? splineRectangle(std::make_shared<BSplineSurface>(halves.first), halves.first.uDomain(), {0, 1})
+                      : splineRectangle(projectiveSupport(2.), {0, .4}, {0, 1});
+        auto c = fold ? splineRectangle(weightedFold(4), {.5, 1.}, {0, 1}) : splineRectangle(coupledChart(2.95), {0, 1}, {0, 1});
+        auto b = makePlaneSheet(Frame3({plane, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        for (auto ptr : {&a, &b, &c}) {
+            ExchangeBody part;
+            part.body = *ptr;
+            *ptr = readStep(writeStep({part})).bodies.at(0).body;
+        }
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto r = blendCrossingSheets(src, src.faces()[0], surf->point(fold ? .49975 : .225, .5), src.faces()[1], {plane, 7, 0},
+                                     fold ? 1.25 : 2.);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+    }
+}
+
+namespace {
+auto doubleTrack(double h) {
+    return std::make_shared<BSplineCurve<2>>(
+        1, std::vector<double>{0, 0, 1, 2, 3, 4, 5, 6, 6},
+        std::vector<Vec2>{{-12, 0}, {8, 0}, {8, h}, {-4, h}, {-4, 0}, {4, 0}, {4, h > 0 ? -12. : 12.}});
+}
+auto factoredChart(double factor) {
+    auto surf = curvedSupport(1.5);
+    const auto &s = static_cast<const BSplineSurface &>(*surf);
+    std::vector<Vec3> p;
+    std::vector<double> w;
+    for (int i = 0; i <= 3; i++)
+        for (int j = 0; j < 5; j++) {
+            double a = 3. - i, b = i * factor;
+            w.push_back((a + b) / 3.);
+            p.push_back((a * s.pole(std::min(i, 2), j) + b * s.pole(std::max(i - 1, 0), j)) / (a + b));
+        }
+    return std::make_shared<BSplineSurface>(3, 4, std::vector<double>{0, 0, 0, 0, 1, 1, 1, 1}, s.vKnots(), 4, 5, p, w);
+}
+} // namespace
+FK_TEST(BlendCrossingDoubleTrack) {
+    for (double h : {4., -6.}) {
+        auto c = doubleTrack(h);
+        ProfileLoop chain;
+        chain.segments = {{c, c->domain()}};
+        auto s = makeSheetExtrusion(Frame3(), {chain}, 20);
+        auto f = s.faces().front();
+        Vec3 p{-8, 0, 10}, q{4, h > 0 ? -8. : 8., 10};
+        for (bool reverse : {false, true}) {
+            auto r = blendCrossingSheets(s, f, reverse ? q : p, f, reverse ? p : q, 1.);
+            FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+            FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        }
+        FK_CHECK_THROWS(blendCrossingSheets(s, f, {0, 0, 10}, f, q, 1.));
+    }
+}
+FK_TEST(BlendCrossingFactoredChart) {
+    auto surf = curvedSupport(1.5);
+    for (double k : {2., 1.5}) {
+        auto a = splineRectangle(factoredChart(k), {0, .4}, {0, 1});
+        auto c = splineRectangle(refinedChart(-1.2), {0, 1}, {0, 1});
+        auto b = makePlaneSheet(Frame3({-3, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto r = blendCrossingSheets(src, src.faces()[2], surf->point(.5, .5), src.faces()[1], {-3, 7, 0}, 2.);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+    }
+}
+FK_TEST(BlendCrossingPlaneAtFold) {
+    auto surf = curvedSupport(1.5);
+    auto halves = splitPatch(static_cast<const BSplineSurface &>(*surf), true);
+    for (int degree : {3, 4}) {
+        auto patch = weightedFold(degree);
+        auto a = splineRectangle(std::make_shared<BSplineSurface>(halves.first), halves.first.uDomain(), {0, 1});
+        auto c = splineRectangle(patch, {.5, 1.}, {0, 1});
+        auto b = makePlaneSheet(Frame3({0, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto saved = writeBodyBinary(src);
+        BodyHistory history;
+        auto p = patch->point(.75, .5);
+        Vec3 q{0, 7, 0};
+        auto f = src.faces()[2], g = src.faces()[1];
+        auto r =
+            degree == 3 ? blendCrossingSheets(src, f, p, g, q, 1., &history) : blendCrossingSheets(src, g, q, f, p, 1.25, &history);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(history.deleted(EntityKind::Face, 0, src.faces()[0].index));
+        FK_CHECK(!history.deleted(EntityKind::Face, 0, f.index));
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        FK_CHECK(saved == writeBodyBinary(src));
+    }
+}
+
+namespace {
+auto crossWeightedChart(bool bilinear) {
+    auto original = curvedSupport(1.5);
+    const auto &s = static_cast<const BSplineSurface &>(*original);
+    std::vector<Vec3> p;
+    std::vector<double> w;
+    int degree = bilinear ? 3 : 2;
+    for (int i = 0; i <= degree; i++)
+        for (int j = 0; j <= 5; j++) {
+            double sum = 0;
+            Vec3 point{0, 0, 0};
+            for (int a = 0; a <= int(bilinear); a++)
+                for (int b = 0; b <= 1; b++) {
+                    if (i - a < 0 || i - a > 2 || j - b < 0 || j - b > 4) continue;
+                    double weight = (bilinear ? (a ? i : 3 - i) : 1) * (b ? j : 5 - j) * (1. + .25 * a + .5 * b + .5 * a * b);
+                    sum += weight;
+                    point += weight * s.pole(i - a, j - b);
+                }
+            w.push_back(sum);
+            p.push_back(point / sum);
+        }
+    std::vector<double> u(degree + 1, 0.), v(6, 0.);
+    u.resize(2 * degree + 2, 1.);
+    v.resize(12, 1.);
+    return std::make_shared<BSplineSurface>(degree, 5, u, v, degree + 1, 6, p, w);
+}
+auto bentPanel(int side, double bow) {
+    std::vector<Vec3> p;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            double t = i * .5;
+            double x = side ? (side > 0 ? 10 * t : 10 * (t - 1)) : (i == 1 ? -1. : 1.);
+            double y = side ? (side > 0 ? -2 * t - (i == 2 ? 1. : 0.) : (i == 0 ? -1. : 0.)) : 20 * t - 10;
+            p.push_back({x, y + (j == 1 ? bow : 0.), 10. * (j - 1)});
+        }
+    std::vector<double> k{0, 0, 0, 1, 1, 1};
+    return std::make_shared<BSplineSurface>(2, 2, k, k, 3, 3, p);
+}
+auto repeatedTrack(int n) {
+    std::vector<Vec2> p{{-12, 0}, {8, 0}};
+    for (int i = 0; i < n; ++i) p.insert(p.end(), {{-4, 0}, {6, 0}});
+    p.insert(p.end(), {{-2, 0}, {4, 0}, {4, -12}});
+    std::vector<double> k{0};
+    for (int i = 0; i < int(p.size()); ++i) k.push_back(i);
+    k.push_back(k.back());
+    return std::make_shared<BSplineCurve<2>>(1, k, p);
+}
+} // namespace
+FK_TEST(BlendCrossingBilinearFactor) {
+    auto surf = curvedSupport(1.5);
+    for (bool bilinear : {false, true}) {
+        auto a = splineRectangle(crossWeightedChart(bilinear), {0, .4}, {0, 1});
+        auto c = splineRectangle(refinedChart(-1.2), {0, 1}, {0, 1});
+        auto b = makePlaneSheet(Frame3({-3, 0, 0}, {1, 0, 0}, {0, 1, 0}), 10);
+        auto src = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto r = blendCrossingSheets(src, src.faces()[2], surf->point(.5, .5), src.faces()[1], {-3, 7, 0}, 2.);
+        FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+        FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+    }
+}
+FK_TEST(BlendCrossingRepeatedVisits) {
+    for (int n : {2, 6}) {
+        auto c = repeatedTrack(n);
+        ProfileLoop chain;
+        chain.segments = {{c, c->domain()}};
+        auto s = makeSheetExtrusion(Frame3(), {chain}, 20);
+        auto f = s.faces().front();
+        Vec3 p{-8, 0, 10}, q{4, -8, 10};
+        for (bool reverse : {false, true}) {
+            auto r = blendCrossingSheets(s, f, reverse ? q : p, f, reverse ? p : q, 1.);
+            FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+            FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+        }
+        FK_CHECK_THROWS(blendCrossingSheets(s, f, {0, 0, 10}, f, q, 1.));
+    }
+}
+FK_TEST(BlendCrossingCurvedFold) {
+    for (double bow : {0., 1.}) {
+        auto x = bentPanel(-1, bow), y = bentPanel(0, bow), z = bentPanel(1, bow);
+        auto a = splineRectangle(x, {0, 1}, {0, 1}), b = splineRectangle(y, {0, 1}, {0, 1}), c = splineRectangle(z, {0, 1}, {0, 1});
+        auto s = sewSheets({&a, &b, &c}, linearResolution(), false).body;
+        auto saved = writeBodyBinary(s);
+        for (bool left : {false, true}) {
+            auto f = s.faces()[left ? 0 : 2], g = s.faces()[1];
+            auto p = (left ? x : z)->point(.5, .5), q = y->point(.85, .5);
+            BodyHistory history;
+            auto r = left ? blendCrossingSheets(s, g, q, f, p, 1., &history) : blendCrossingSheets(s, f, p, g, q, 1., &history);
+            FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
+            FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
+            FK_CHECK(history.deleted(EntityKind::Face, 0, s.faces()[left ? 2 : 0].index));
+            FK_CHECK(!history.deleted(EntityKind::Face, 0, f.index) && !history.deleted(EntityKind::Face, 0, g.index));
+            FK_CHECK_THROWS(blendCrossingSheets(s, f, p, g, y->point(.5, .5), 1.));
+            FK_CHECK(writeBodyBinary(s) == saved);
+        }
     }
 }

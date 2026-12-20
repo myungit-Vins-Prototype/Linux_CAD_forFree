@@ -4,10 +4,12 @@ $input v_color, v_normal, v_position, v_clip
 
 uniform vec4 u_forgeLighting[15];
 
-float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec2 halfExtent) {
+float rectangleReflection(vec3 position, vec3 ray, vec3 center, vec4 panel) {
     float z = max(abs(ray.z), 0.0001);
     float t = (center.z - position.z) * (ray.z < 0.0 ? -1.0 : 1.0) / z;
-    vec2 uv = abs((position.xy + t * ray.xy - center.xy) / halfExtent);
+    vec2 delta = position.xy + t * ray.xy - center.xy;
+    vec2 localPoint = vec2(dot(delta, panel.zw), dot(delta, vec2(-panel.w, panel.z)));
+    vec2 uv = abs(localPoint / panel.xy);
     float edge = max(uv.x, uv.y);
     float aa = clamp(fwidth(edge), 0.002, 0.10);
     return (1.0 - smoothstep(1.0 - aa, 1.0 + aa, edge))
@@ -53,11 +55,11 @@ void main()
         vec3 toLight = source.xyz - source.w * v_position;
         vec3 direction = toLight * inversesqrt(max(dot(toLight, toLight), 1e-12));
         float diffuse = max(dot(n, direction), 0.0);
-        vec2 halfExtent = u_forgeLighting[11 + i].xy;
-        bool rectangle = halfExtent.x > 0.0;
+        vec4 panel = u_forgeLighting[11 + i];
+        bool rectangle = panel.x > 0.0;
         rgb += diffuse * lightColor.rgb * v_color.rgb * (rectangle ? 0.32 : 1.0);
         if (rectangle) {
-            float gloss = rectangleReflection(v_position, reflect(vec3(0.0, 0.0, -1.0), n), source.xyz, halfExtent);
+            float gloss = rectangleReflection(v_position, reflect(vec3(0.0, 0.0, -1.0), n), source.xyz, panel);
             rgb += gloss * lightColor.rgb * specular.rgb;
         } else if (diffuse > 0.0 && specular.w > 0.0) {
             float gloss = pow(max(reflect(-direction, n).z, 0.0), specular.w);

@@ -3618,3 +3618,179 @@ FK_TEST(DraftNonlinearChart) {
         if (solid) FK_CHECK_NEAR(massProperties(out).volume,865.4368118,1.e-5);
     }
 }
+
+FK_TEST(DraftObliqueEllipses) {
+    for (double rot : {.17,.43,.65,.7853981633974483}) for (double offset : {0.,.3}) for (bool solid : {false,true}) {
+        const double a=2.7,b=2.;
+        const BernsteinPolynomial X({-4.-offset,4.-offset}),Y({-4.+offset*.5,4.+offset*.5});
+        const auto square=X*X,squareY=Y*Y;
+        const double A=1./(a*a),B=1./(b*b),c=std::cos(rot),s=std::sin(rot);
+        const auto fourth=square*square,fourthY=squareY*squareY;
+        const auto q=square.elevated(4),r=squareY.elevated(4);
+        std::vector<Vec3> poles;
+        for (int i=0;i<5;++i) for (int j=0;j<5;++j) {
+            double x=q.coefficients()[i],y=r.coefficients()[j];
+            const double U=A*c*c+B*s*s,V=B*c*c+A*s*s,C=(A-B)*c*s;
+            const double h=1.-2*(U*x+V*y)+U*U*fourth.coefficients()[i]+V*V*fourthY.coefficients()[j]+(2*U*V-4*C*C)*x*y;
+            poles.push_back({2.*i-4.,2.*j-4.,h});
+        }
+        const std::vector<double> knots{0,0,0,0,0,1,1,1,1,1};
+        auto roof=std::make_shared<BSplineSurface>(4,4,knots,knots,5,5,poles);
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        const double u=1./std::sqrt(A*c*c+B*s*s),v=1./std::sqrt(B*c*c+A*s*s);
+        for (auto delta : {Vec3{u,0,0},Vec3{-u,0,0},Vec3{0,v,0},Vec3{0,-v,0}}) {
+            const auto point=Vec3{offset,-.5*offset,0}+delta;
+            bool found=false;
+            for (auto id : out.vertices()) if (distance(point,out.vertex(id).point)<linearResolution()) found=true;
+            FK_CHECK(found);
+        }
+        if (solid && offset==0.) {
+            const double expected=rot==.17 ? 929.137966604 : rot==.43 ? 913.024227624 :
+                                  rot==.65 ? 905.053395858 : 903.631996669;
+            FK_CHECK_NEAR(massProperties(out).volume,expected,1.e-5);
+        }
+    }
+}
+
+FK_TEST(DraftRationalWidth) {
+    for (bool swap : {false,true}) for (bool weights : {false,true}) for (bool solid : {false,true}) for (double angle : {.4,.12}) {
+        const BernsteinPolynomial X({-4.,4.}),Y({-4.,4.});
+        const auto f=(BernsteinPolynomial({1.})-X*X*(1./9.))*(BernsteinPolynomial({1.})+X*.05)*4.;
+        const auto square=Y*Y;
+        const std::vector<double> u{0,0,0,0,1,1,1,1},v{0,0,0,1,1,1};
+        std::vector<Vec3> poles(12);
+        std::vector<double> w;
+        if (weights) w.resize(12);
+        for (int i=0;i<4;++i) for (int j=0;j<3;++j) {
+            double x=8.*i/3.-4.,y=4.*j-4.;
+            const int k=swap ? j*4+i : i*3+j;
+            poles[k]={swap ? y : x,swap ? x : y,(1.+.025*x)*square.coefficients()[j]-f.coefficients()[i]};
+            if (weights) w[k]=std::pow(1.35,i)*std::pow(.7,j);
+        }
+        auto roof=std::make_shared<BSplineSurface>(swap ? 2 : 3,swap ? 3 : 2,swap ? v : u,swap ? u : v,swap ? 3 : 4,swap ? 4 : 3,poles,w);
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        if (solid) {
+            FK_CHECK_NEAR(massProperties(out).volume,angle==.4 ? 865.451276522 : 1114.20725421,1.e-5);
+        } else for (double x : {-3.,3.}) {
+            const double shift=-4.*x*(1.+.05*x)/(9.*(1.+.025*x));
+            const Vec3 tip{swap ? 0. : x+shift,swap ? x+shift : 0.,-std::abs(shift)/std::tan(angle)};
+            bool found=false;
+            for (auto id : out.vertices()) if (distance(tip,out.vertex(id).point)<linearResolution()) found=true;
+            FK_CHECK(found);
+        }
+    }
+}
+
+FK_TEST(DraftHiddenFold) {
+    std::vector<double> knots{0,0,0,0,1,1,1,1};
+    std::vector<Vec3> poles;
+    const double xs[]={-4.,6.,-6.,4.};
+    for (int i=0;i<4;++i) for (int j=0;j<4;++j)
+        poles.push_back({j==1 || j==2 ? 1.5*xs[i]-(8.*i/3-4.)*.5 : 8.*i/3-4.,8.*j/3-4.,-13.+(i+j)/3.});
+    auto base=std::make_shared<BSplineSurface>(3,3,knots,knots,4,4,poles);
+    Vec3 d[4];
+    for (double v : {0.,.5,1.}) {
+        base->evaluate(.5,v,1,d);
+        FK_CHECK((v==.5 ? -1. : 1.)*cross(d[2],d[1]).z()>0.);
+    }
+    auto roof=ringPatch({{0,0,3},{.4,0,1}});
+    FaceId cap;
+    auto body=roofBody(roof,base,cap);
+    BodyHistory history;
+    for (double angle : {.07,.06}) {
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.shells().size()==(angle==.07 ? 1u : 2u));
+        FK_CHECK_NEAR(massProperties(out).volume,angle==.07 ? 1065.96826677 : 1127.05022989,1.e-5);
+    }
+}
+
+FK_TEST(DraftCoupledChart) {
+    // X e Y contengono entrambi la bolla u(1-u)v(1-v).
+    const BernsteinPolynomial T({-4.,4.}),W({0.,.5,0.}),one({1.});
+    const auto F=(one-T*T*(1./9.))*(one+T*.05)*4.;
+    const auto F1=F.derivative()*(1./8.),F2=F1.derivative()*(1./16.),F3=F2.derivative()*(1./24.);
+    const auto W2=W*W,W3=W2*W;
+    const std::vector<double> knots{0,0,0,0,0,0,0,1,1,1,1,1,1,1};
+    for (bool solid : {false,true}) for (bool rational : {false,true}) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i=0;i<7;++i) for (int j=0;j<7;++j) {
+            const auto term=[&](const BernsteinPolynomial &a,const BernsteinPolynomial &b){
+                return a.elevated(6).coefficients()[i]*b.elevated(6).coefficients()[j];
+            };
+            const double h=term(one,T*T)-4*term(W,T*W)+4*term(W2,W2)
+                -term(F,one)-3*term(F1*W,W)-9*term(F2*W2,W2)-27*term(F3*W3,W3);
+            poles.push_back({term(T,one)+3*term(W,W),term(one,T)-2*term(W,W),h});
+            if (rational) weights.push_back(std::pow(.9,i)*std::pow(1.1,j));
+        }
+        auto roof=std::make_shared<BSplineSurface>(6,6,knots,knots,7,7,poles,weights);
+        FaceId cap;
+        auto body=solid ? roofBody(roof,nullptr,cap) : draftPatch(roof);
+        if (!solid) cap=body.faces().front();
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},.4,&history);
+        checkProfileDraft(out);
+        if (solid) FK_CHECK_NEAR(massProperties(out).volume,865.4368118,1.e-5);
+    }
+}
+
+FK_TEST(DraftOvalDegree) {
+    const BernsteinPolynomial T({-4.,4.}),one({1.});
+    const auto F=(one-T*T*(1./9.))*4.,W=one+T*.025;
+    const std::vector<double> u{0,0,0,1,1,1};
+    for (int degree : {2,4}) for (bool swap : {false,true}) for (double angle : {.4,.1}) {
+        std::vector<double> v(degree+1,0.);
+        v.insert(v.end(),degree+1,1.);
+        const auto square=(T*T).elevated(degree),y=T.elevated(degree);
+        std::vector<Vec3> poles(3*(degree+1));
+        for (int i=0;i<3;++i) for (int j=0;j<=degree;++j) {
+            const double x=4.*i-4.,t=y.coefficients()[j];
+            const double h=W.elevated(2).coefficients()[i]*square.coefficients()[j]-F.coefficients()[i];
+            poles[swap ? 3*j+i : (degree+1)*i+j]={swap ? t : x,swap ? x : t,h};
+        }
+        auto roof=std::make_shared<BSplineSurface>(swap ? degree : 2,swap ? 2 : degree,
+            swap ? v : u,swap ? u : v,swap ? degree+1 : 3,swap ? 3 : degree+1,poles);
+        FaceId cap;
+        auto body=roofBody(roof,nullptr,cap);
+        BodyHistory history;
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK_NEAR(massProperties(out).volume,angle==.4 ? 865.166477228 : 1191.02425944,1.e-5);
+    }
+}
+
+FK_TEST(DraftNarrowFold) {
+    std::vector<double> knots{0,0,0,0,1,1,1,1};
+    std::vector<Vec3> poles;
+    const double xs[]={-4.,6.,-6.,4.};
+    for (int i=0;i<4;++i) for (int j=0;j<4;++j)
+        poles.push_back({j==1 ? (5.*xs[i]-2.*(8.*i/3-4.))/3. : 8.*i/3-4.,8.*j/3-4.,-13.+(i+j)/3.});
+    auto base=std::make_shared<BSplineSurface>(3,3,knots,knots,4,4,poles);
+    // La piega cade fra le isoparametriche a un quarto e a metà.
+    Vec3 d[4];
+    for (double v : {0.,.25,1./3.,.5,.75,1.}) {
+        base->evaluate(.5,v,1,d);
+        FK_CHECK((v==1./3. ? -1. : 1.)*cross(d[2],d[1]).z()>0.);
+    }
+    auto roof=ringPatch({{0,0,3},{.4,0,1}});
+    FaceId cap;
+    auto body=roofBody(roof,base,cap);
+    BodyHistory history;
+    for (double angle : {.07,.06}) {
+        auto out=draftFaces(body,{cap},{},{0,0,1},angle,&history);
+        checkProfileDraft(out);
+        FK_CHECK(out.shells().size()==(angle==.07 ? 1u : 2u));
+        FK_CHECK_NEAR(massProperties(out).volume,angle==.07 ? 1066.1310589 : 1127.21642748,1.e-5);
+    }
+}

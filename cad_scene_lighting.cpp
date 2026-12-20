@@ -87,6 +87,7 @@ SceneLights readSceneLights(QSettings &settings, int preset, const QString &path
         light.intensity = float(readNumber(settings, key + QStringLiteral("intensity"), light.intensity, 0, maxIntensity));
         light.enabled = settings.value(key + QStringLiteral("enabled"), light.enabled).toBool();
         if (preset == 2) {
+            light.rotationDegrees = float(readNumber(settings, key + QStringLiteral("rotationDegrees"), 0, -180, 180));
             light.size = {
                 readNumber(settings, key + QStringLiteral("width"), light.size.width(), minPanelSize, maxPanelSize),
                 readNumber(settings, key + QStringLiteral("height"), light.size.height(), minPanelSize, maxPanelSize)
@@ -107,6 +108,7 @@ void writeSceneLights(QSettings &settings, int preset, const QString &path, cons
         settings.setValue(key + QStringLiteral("intensity"), light.intensity);
         settings.setValue(key + QStringLiteral("enabled"), light.enabled);
         if (preset == 2) {
+            settings.setValue(key + QStringLiteral("rotationDegrees"), light.rotationDegrees);
             settings.setValue(key + QStringLiteral("width"), light.size.width());
             settings.setValue(key + QStringLiteral("height"), light.size.height());
         }
@@ -187,9 +189,15 @@ void editSceneLights(QMainWindow *window, CadViewport *viewport) {
     form->addRow(QStringLiteral("Colore"), color);
     auto *width = spin(QStringLiteral("sceneLightWidth"), minPanelSize, maxPanelSize, .1, units);
     auto *height = spin(QStringLiteral("sceneLightHeight"), minPanelSize, maxPanelSize, .1, units);
+    QDoubleSpinBox *rotation = nullptr;
     if (rectangular) {
+        rotation = spin(QStringLiteral("sceneLightRotation"), -180, 180, 1, QStringLiteral("°"));
+        rotation->setWrapping(true);
+        rotation->setToolTip(QStringLiteral("Ruota il pannello attorno al suo centro nel piano della vista. "
+                                            "Gli angoli positivi sono antiorari."));
         form->addRow(QStringLiteral("Larghezza pannello"), width);
         form->addRow(QStringLiteral("Altezza pannello"), height);
+        form->addRow(QStringLiteral("Rotazione pannello"), rotation);
     } else {
         width->hide();
         height->hide();
@@ -216,6 +224,8 @@ void editSceneLights(QMainWindow *window, CadViewport *viewport) {
         if (rectangular) {
             width->setValue(light.size.width());
             height->setValue(light.size.height());
+            const QSignalBlocker blockRotation(rotation);
+            rotation->setValue(light.rotationDegrees);
         }
     };
     QObject::connect(configurations, &QComboBox::activated, &dialog, [&](int index) {
@@ -286,6 +296,12 @@ void editSceneLights(QMainWindow *window, CadViewport *viewport) {
         current().size.setHeight(value);
         preview();
     });
+    if (rotation) {
+        QObject::connect(rotation, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
+            current().rotationDegrees = float(value);
+            preview();
+        });
+    }
     QObject::connect(color, &QPushButton::clicked, &dialog, [&] {
         const QColor selected = QColorDialog::getColor(current().color, &dialog, QStringLiteral("Colore luce"));
         if (!selected.isValid()) return;

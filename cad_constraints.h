@@ -48,6 +48,8 @@ double currentMeasure(const SketchObject &sketch, const SketchConstraint &constr
 
 // Scarto massimo delle equazioni del vincolo (0 se soddisfatto).
 double constraintError(const SketchObject &sketch, const SketchConstraint &constraint);
+// Errori in ordine di richiesta. Condivide controllo geometrico e incognite.
+QVector<double> constraintErrors(const SketchObject &sketch, const QVector<int> &indices);
 
 // Il riferimento usa l'entita' (segmento o curva).
 bool refersTo(const SketchConstraint &constraint, int kind, int element);
@@ -60,6 +62,9 @@ struct ConstraintAnchor {
     bool onPoint = false;
 };
 QVector<ConstraintAnchor> constraintAnchors(const SketchObject &sketch, const SketchConstraint &constraint);
+
+// Mantiene l'ordine dei vincoli e condivide la parametrizzazione dello schizzo.
+QVector<QVector<ConstraintAnchor>> constraintAnchorGroups(const SketchObject &sketch);
 
 struct PointTarget {
     ConstraintRef point;

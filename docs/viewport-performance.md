@@ -1,5 +1,900 @@
 # Viewport: assi, piani, selezione e GPU
 
+## Quote, pannello vincoli e cronologia del 19 dicembre 2026
+
+Il riferimento è la versione già ottimizzata per scena, annotazioni e gradi
+di libertà descritta sotto. Le due versioni sono state rimisurate sulla
+stessa macchina, con la stessa scena e la stessa scala per ciascuna coppia.
+Il pannello dei vincoli resta aperto nella finestra completa.
+
+### Cadenza nella finestra completa
+
+| Gesto | Mac FPS prima | Mac FPS dopo | Mac p95 ms dopo | Linux FPS prima | Linux FPS dopo | Linux p95 ms dopo |
+|---|---:|---:|---:|---:|---:|---:|
+| Pan | 92,78 | 99,98 | 10,97 | 119,87 | 118,56 | 12,23 |
+| Zoom diretto | 91,81 | 99,91 | 10,91 | 123,79 | 121,06 | 10,77 |
+| Trascinamento | 59,87 | 61,71 | 18,59 | 61,56 | 65,25 | 16,82 |
+| Quota | 16,19 | 59,37 | 19,86 | 20,42 | 66,98 | 17,35 |
+| Zoom diretto variabile | 60,13 | 62,79 | 22,56 | 118,03 | 115,47 | 15,13 |
+| Trascinamento variabile | 61,30 | 65,52 | 17,48 | 70,37 | 76,40 | 14,94 |
+
+Nelle due serie dopo la modifica le quote misurano 59,30 e 59,43 FPS sul Mac,
+65,40 e 68,55 su Linux. Gli intervalli oltre 25 ms nelle due serie
+di quote passano da 64 a 0 sul Mac e da 80 a 0 su Linux.
+Per mantenere 60 FPS ogni intervallo dovrebbe restare entro 16,67 ms.
+Il p95 indica il tempo entro cui si completa il 95% degli intervalli.
+In questa prova il Mac si ferma a 59,37 FPS di media sulle quote e Linux
+arriva a 66,98. Entrambi superano il budget di tempo al p95. Su Linux
+pan e zoom diretto perdono rispettivamente circa l'1% e il 2% di FPS.
+Con due serie per versione è difficile distinguere variazioni così piccole
+dalle normali oscillazioni fra le prove.
+[Serie e conteggi](history/schizzo-quote-cadenza-2026-12-19.csv).
+
+La sonda Release conta una volta la fine della pittura Qt delle annotazioni
+dopo il segnale di invio della scena. Questi FPS applicativi possono superare
+la frequenza del monitor. Sono escluse composizione del desktop e scansione
+fisica. Più eventi possono confluire in uno stesso fotogramma. Si alternano
+due valori tramite `setConstraintValue`, senza aprire la finestra di input
+a ogni modifica. Il costo comprende l'aggiornamento della cronologia e
+del pannello, con la normale rigenerazione dei dipendenti a fine schizzo
+esclusa dal tempo del gesto.
+
+Il timer Qt richiede un evento ogni 8 ms per 2,3 s. Scartati i primi
+300 ms, si dividono gli intervalli per la durata complessiva. Le prime
+quattro righe sono medie delle due frequenze e dei due p95 per versione
+nell'ordine prima, dopo, dopo, prima. Le due traiettorie variabili sono
+quelle della prova precedente, una serie per versione.
+
+- MacBook Air M1, Metal, Retina 2×, alimentazione da rete, risparmio
+  disattivato e swap a zero. Vista nella finestra di 784×755 punti.
+- Linux, Quadro RTX 3000 con Vulkan, alimentazione da rete, scala 1×.
+  Il blocco dello schermo interrompeva i fotogrammi della sessione fisica.
+  Entrambe le versioni girano sotto KWin Wayland virtuale con GPU reale,
+  vista di 792×800 punti. Il confronto vale all'interno di questa coppia.
+- MSAA 4× su entrambi. Piastra e 16 cilindri al 50% di opacità, 17.556
+  triangoli su Mac e 17.558 su Linux. I 25 profili combinano coincidenze,
+  parallelismi, perpendicolarità, uguaglianze, punti medi e diametri.
+  Ci sono 600 variabili, 373 vincoli e due gradi liberi. La quota aggiunge
+  il 374° vincolo e lascia un grado libero.
+
+### Tempi per singolo evento
+
+Mediane in millisecondi dall'input alla fine del disegno Qt. I primi
+otto eventi di ogni gesto sono esclusi. Le viste isolate di 1280×720
+punti usano 16 eventi misurati per serie, la finestra completa 12.
+I 16 profili partono da 384 variabili e 238 vincoli. Per 25 profili
+isolati si fa la media di due mediane per versione in ordine prima,
+dopo, dopo, prima. Gli altri casi hanno una serie per versione.
+La scena comprende il tempo tra fine input e segnale di invio,
+inclusa l'attesa della GUI. Analisi e risoluzione sono interne al gesto.
+Le mediane delle fasi non si sommano.
+[960 eventi, 64 aggregati](history/schizzo-quote-2026-12-19.csv).
+
+| Profili | Misura | Mac prima | Mac dopo | Δ Mac | Linux prima | Linux dopo | Δ Linux |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 16 | Pan | 13,17 | 12,84 | -2,5% | 3,20 | 3,26 | +1,9% |
+| 16 | Zoom diretto | 12,74 | 13,00 | +2,0% | 3,34 | 3,09 | -7,5% |
+| 16 | Trascinamento | 15,80 | 15,77 | -0,2% | 6,46 | 6,54 | +1,2% |
+| 16 | Quota | 15,72 | 15,42 | -1,9% | 7,17 | 6,55 | -8,6% |
+| 25 | Pan | 13,22 | 13,68 | +3,4% | 4,35 | 4,04 | -7,0% |
+| 25 | Zoom diretto | 13,48 | 13,34 | -1,0% | 4,49 | 4,42 | -1,7% |
+| 25 | Trascinamento | 17,93 | 17,30 | -3,5% | 10,21 | 9,06 | -11,2% |
+| 25 | Quota | 18,71 | 17,29 | -7,6% | 11,75 | 10,32 | -12,1% |
+| 25, finestra completa | Pan | 13,44 | 13,09 | -2,6% | 5,06 | 4,73 | -6,5% |
+| 25, finestra completa | Zoom diretto | 13,34 | 13,23 | -0,8% | 5,02 | 4,53 | -9,8% |
+| 25, finestra completa | Trascinamento | 17,22 | 16,62 | -3,5% | 10,58 | 9,68 | -8,5% |
+| 25, finestra completa | Quota | 35,50 | 18,92 | -46,7% | 26,48 | 9,31 | -64,8% |
+| 25, finestra completa | Input quota | 8,89 | 3,86 | -56,6% | 11,14 | 4,58 | -58,9% |
+| 25, finestra completa | Scena quota | 22,78 | 10,96 | -51,9% | 12,88 | 2,61 | -79,7% |
+| 25, finestra completa | Paint quota | 3,83 | 3,84 | +0,3% | 2,16 | 2,08 | -3,7% |
+| 25, finestra completa | Analisi durante il trascinamento | 1,12 | 0,62 | -45,0% | 1,21 | 0,68 | -44,1% |
+| 25, finestra completa | Analisi durante la quota | 1,12 | 0,61 | -45,3% | 1,25 | 0,67 | -46,8% |
+| 25, finestra completa | Risoluzione durante la quota | 2,27 | 2,13 | -6,3% | 2,66 | 2,55 | -4,3% |
+
+### Cosa cambia e cosa è stato verificato
+
+- Il pannello aggiorna le righe in posizione e conserva pulsanti e misure
+  del testo. Rilegge le descrizioni con riferimenti esterni, curve,
+  ripetizioni o Pierce. Calcola i residui in gruppo e mantiene aggiornati
+  selezione, filtri, errori e suggerimenti. Le quote e i simboli condividono
+  le informazioni sulle annotazioni dello stesso fotogramma.
+- Una quota locale conserva l'albero quando le sue voci e il cursore
+  restano invariati. Ogni modifica riuscita mantiene la propria voce
+  nella cronologia. Appoggi, riferimenti esterni e ricostruzioni pendenti
+  seguono il percorso completo. Rimangono entrambe le risoluzioni e le
+  stesse tolleranze. La QR evita operazioni sulle colonne inattive.
+- Confronto prima/dopo per sistema su coordinate in formato esadecimale,
+  rango e stato di ogni segmento e cerchio, incluso il riscaldamento.
+  Nessuna differenza. Residuo massimo nelle prove singole
+  6.75e-12. Su ciascun sistema 3.000 matrici di confronto
+  con la QR precedente, con proiezioni e classificazioni identiche.
+- Dodici acquisizioni per sistema, tre per gesto, confrontate pixel per
+  pixel nella vista isolata. Nessuna differenza sui 496 marcatori né nel
+  resto delle immagini, a 2560×1440 su Mac e 1280×720 su Linux.
+- In finestra completa, 20 quote successive, 20 annullamenti, 20 ripristini
+  e una nuova modifica dopo Annulla. Verificati i 17 solidi, il conteggio
+  delle righe, la quota visualizzata, il rango 599 e le 600 coordinate.
+  Il test di regressione in `tests/test_sketch_build_diagnostic.h` copre anche
+  selezione, indici filtrati, errori e interruzione dei riferimenti.
+  AddressSanitizer sul Mac ha rilevato un accesso alla cache durante la
+  distruzione della lista. La disconnessione preventiva dei segnali del
+  modello ha superato la ripetizione del test. Su Linux, dopo aver
+  ricompilato la GUI per includere il controllo sui riferimenti esterni,
+  sono passati tutti i 40 test selezionati su schizzi, algebra e cronologia.
+
+## Scena, annotazioni e gradi di libertà del 19 dicembre 2026
+
+Nella finestra completa con 17 solidi e 373 vincoli il trascinamento
+passa da 20,11 a 60,00 fotogrammi/s sul Mac e da 22,51 a 61,71 su Linux.
+La media raggiunge 60 su entrambi, ma il 95° percentile degli intervalli
+tra fotogrammi resta sopra 16,67 ms. Le modifiche di quota con il
+pannello aperto restano il caso più lento.
+
+### Frequenza durante il movimento continuo
+
+Le colonne FPS contano i fotogrammi completati dall’applicazione.
+Le colonne p95 riportano in millisecondi il 95° percentile degli
+intervalli dopo le modifiche. Un intervallo più basso è migliore.
+
+| Gesto | Mac FPS prima | Mac FPS dopo | Mac p95 ms | Linux FPS prima | Linux FPS dopo | Linux p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Pan | 33,17 | 94,20 | 11,65 | 49,58 | 121,77 | 11,11 |
+| Zoom diretto | 32,14 | 93,77 | 11,64 | 45,44 | 120,86 | 11,40 |
+| Trascinamento | 20,11 | 60,00 | 18,95 | 22,51 | 61,71 | 17,66 |
+| Quota | 8,78 | 16,16 | 66,29 | 10,56 | 19,99 | 51,93 |
+| Zoom diretto variabile | 32,79 | 60,39 | 23,12 | 56,98 | 117,98 | 16,50 |
+| Trascinamento variabile | 19,93 | 61,91 | 17,43 | 23,64 | 71,99 | 16,34 |
+
+Per ogni fotogramma la sonda aspetta il segnale di invio della scena e
+conta una sola volta la fine della pittura Qt delle annotazioni. Pertanto
+i valori possono superare la frequenza fisica dello schermo. La misura
+esclude il tempo del compositore di sistema e la scansione del pannello.
+Un evento può arrivare mentre la GPU sta ancora elaborando la scena
+precedente. La frequenza a regime e la latenza del singolo gesto
+rispondono quindi a domande diverse.
+
+- Timer Qt preciso con periodo richiesto di 8 ms per 2,3 s a gesto.
+  Si escludono i primi 300 ms e si divide il numero di intervalli
+  successivi per la loro durata totale. I conteggi di eventi includono
+  il riscaldamento. La cadenza effettiva dipende dalla disponibilità
+  del thread della GUI. Più eventi possono convergere in un solo frame.
+- Quattro serie in ordine prima, dopo, dopo, prima. La tabella usa la
+  media delle due frequenze e la media dei due p95 per versione.
+  Il trascinamento dopo le modifiche misura 60,06 e 59,94 sul Mac,
+  61,78 e 61,64 su Linux. Le prime prove alternano due spostamenti di
+  trascinamento, due versi dello zoom diretto e due valori di quota.
+- Nelle due righe aggiuntive, una serie per versione, lo zoom cambia
+  verso ogni 20 eventi e il trascinamento segue due onde triangolari
+  di periodo 48 e 32 eventi, ampiezza 12 e 8 pixel logici. Il costo dei
+  simboli dipende anche da quante posizioni frazionarie si possono
+  riusare. Sul Mac lo zoom variabile supera 60 FPS di poco, con p95
+  a 23,12 ms. [Dati delle prove continue](history/schizzo-cadenza-2026-12-19.csv).
+
+### Tempi dei singoli eventi
+
+Stessa sonda Release usata nella prova precedente, con il riferimento
+già ottimizzato per Cholesky e simboli diretti. Entrambi i portatili
+erano collegati alla rete elettrica. Le misure iniziali sono state
+ripetute, perché Linux era a batteria nella prova precedente.
+MacBook Air M1 con Metal, risparmio disattivato, swap a zero e Retina 2×.
+Linux Wayland con Quadro RTX 3000, Vulkan e scala 1×. MSAA 4× su entrambi.
+Le misure sono confrontabili prima e dopo per lo stesso sistema.
+
+La piastra e 16 cilindri al 50% di opacità comprendono 17.556 triangoli
+sul Mac e 17.558 su Linux. I profili collegati hanno 238 o 373 vincoli,
+384 o 600 variabili e due gradi di libertà. La modifica di quota aggiunge
+un vincolo e lascia un grado libero. La vista isolata misura 1280×720
+punti logici. Nella finestra completa con pannello vincoli la vista
+misura 784×755 sul Mac e 776×798 su Linux.
+
+Mediane in millisecondi dall’evento alla fine del disegno Qt, dopo
+otto eventi di riscaldamento. Si raccolgono 16 eventi nella vista
+isolata e 12 in finestra completa. Per 25 profili isolati si usa la
+media delle mediane di due serie per versione in ordine prima, dopo,
+dopo, prima. Gli altri casi hanno una serie per versione. Le righe di
+analisi, risoluzione e pittura sono misure interne allo stesso evento.
+Le mediane non sono additive. Sono esclusi il tempo di visualizzazione
+fisica e la rigenerazione delle lavorazioni successive.
+
+| Profili | Operazione | Mac prima | Mac dopo | Δ Mac | Linux prima | Linux dopo | Δ Linux |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 16 | Pan | 22,06 | 12,72 | -42,3% | 9,50 | 3,17 | -66,6% |
+| 16 | Zoom diretto | 22,42 | 12,80 | -42,9% | 9,39 | 3,33 | -64,5% |
+| 16 | Trascinamento | 29,00 | 15,23 | -47,5% | 17,47 | 6,25 | -64,2% |
+| 16 | Quota | 29,70 | 15,85 | -46,6% | 21,85 | 8,48 | -61,2% |
+| 16 | Analisi durante il trascinamento | 4,49 | 0,54 | -88,0% | 4,60 | 0,59 | -87,2% |
+| 16 | Analisi durante la quota | 4,58 | 0,53 | -88,5% | 4,96 | 0,58 | -88,2% |
+| 16 | Risoluzione durante il trascinamento | 1,46 | 1,46 | +0,3% | 1,64 | 1,68 | +2,6% |
+| 16 | Risoluzione durante la quota | 1,22 | 1,22 | +0,1% | 1,39 | 1,41 | +1,8% |
+| 16 | Paint Qt durante il pan | 6,86 | 1,17 | -82,9% | 3,32 | 0,86 | -74,1% |
+| 16 | Paint Qt durante il trascinamento | 7,10 | 1,17 | -83,5% | 3,40 | 0,86 | -74,7% |
+| 25 | Pan | 28,02 | 13,36 | -52,3% | 12,80 | 4,08 | -68,1% |
+| 25 | Zoom diretto | 28,45 | 13,48 | -52,6% | 12,93 | 4,37 | -66,2% |
+| 25 | Trascinamento | 48,51 | 17,88 | -63,1% | 37,62 | 9,93 | -73,6% |
+| 25 | Quota | 48,64 | 18,62 | -61,7% | 40,00 | 11,05 | -72,4% |
+| 25 | Analisi durante il trascinamento | 16,91 | 1,12 | -93,4% | 17,57 | 1,23 | -93,0% |
+| 25 | Analisi durante la quota | 16,46 | 1,10 | -93,3% | 18,06 | 1,20 | -93,3% |
+| 25 | Risoluzione durante il trascinamento | 2,81 | 2,80 | -0,2% | 3,29 | 3,38 | +2,8% |
+| 25 | Risoluzione durante la quota | 2,27 | 2,26 | -0,4% | 2,66 | 2,71 | +1,9% |
+| 25 | Paint Qt durante il pan | 10,93 | 1,69 | -84,6% | 5,05 | 1,22 | -75,9% |
+| 25 | Paint Qt durante il trascinamento | 10,98 | 1,70 | -84,5% | 4,91 | 1,29 | -73,7% |
+| 25, finestra completa | Pan | 27,41 | 12,79 | -53,3% | 13,99 | 4,94 | -64,7% |
+| 25, finestra completa | Zoom diretto | 27,85 | 12,94 | -53,5% | 13,81 | 4,75 | -65,6% |
+| 25, finestra completa | Trascinamento | 45,96 | 17,35 | -62,2% | 35,80 | 10,65 | -70,3% |
+| 25, finestra completa | Quota | 73,47 | 35,84 | -51,2% | 57,08 | 28,91 | -49,4% |
+| 25, finestra completa | Analisi durante il trascinamento | 14,44 | 1,12 | -92,2% | 17,64 | 1,24 | -93,0% |
+| 25, finestra completa | Analisi durante la quota | 17,27 | 1,12 | -93,5% | 17,63 | 1,27 | -92,8% |
+| 25, finestra completa | Risoluzione durante il trascinamento | 2,81 | 2,79 | -0,7% | 3,29 | 3,36 | +2,3% |
+| 25, finestra completa | Risoluzione durante la quota | 2,28 | 2,29 | +0,3% | 2,68 | 3,01 | +12,4% |
+| 25, finestra completa | Paint Qt durante il pan | 11,74 | 2,49 | -78,8% | 6,41 | 2,05 | -68,0% |
+| 25, finestra completa | Paint Qt durante il trascinamento | 12,12 | 2,50 | -79,4% | 6,19 | 2,02 | -67,4% |
+
+[Dettaglio dei 960 eventi per serie](history/schizzo-60fps-2026-12-19.csv).
+Il trascinamento in finestra completa sul Mac richiede ancora 17,35 ms
+per evento isolato, pur raggiungendo 60 FPS medi a regime. La quota
+invia due risoluzioni per modifica e conserva la cronologia e gli
+aggiornamenti del documento. In finestra completa su Linux il tempo
+di risoluzione della quota è aumentato da 2,68 a 3,01 ms mentre
+il tempo totale è sceso da 57,08 a 28,91 ms. La sonda non isola
+tutto il lavoro dei pannelli dal resto della GUI.
+
+### Implementazione e verifiche
+
+- In `cad_bgfx_viewport.cpp` Metal e Vulkan usano il thread di rendering
+  bgfx. Quando ci sono facce traslucide in schizzo, Qt prepara le
+  annotazioni dopo l’invio GPU, nello stesso giro della GUI. Resta una
+  sola lettura pendente per vista. I primi due avanzamenti della
+  lettura non aggiungono un ritardo fisso. In `forgeCad2026_viewport_frame.cpp`
+  i segmenti consecutivi condividono la proiezione dell’estremo comune.
+- `cad_constraints` e `forgeCad2026_viewport_sketch.cpp` calcolano le
+  ancore di tutti i simboli con una sola parametrizzazione. In
+  `forgeCad2026_viewport_render.cpp` il motore raster riusa i simboli
+  a partire da 64 elementi. La cache da 16 MiB per thread tiene conto
+  di font, DPI, scala, opzioni di disegno, testo, dimensione e posizione
+  frazionaria a 1/256 di pixel fisico. Selezione e hover mantengono il
+  disegno diretto. Nessuna modifica alle coordinate di selezione.
+- In `kernel/fk_constraint_linear.h` una QR con rotazioni di Givens
+  ricostruisce solo le direzioni libere delle componenti grandi quasi
+  determinate. Gram-Schmidt a due passate resta il riferimento per
+  dipendenze, rischio di malcondizionamento, proiezioni vicine alla
+  soglia o troppe rotazioni. Restano invariati soluzione geometrica
+  in double, tolleranze e criteri di classificazione.
+- Confronto di rango, stati dei segmenti e dei cerchi, estremi e punti
+  di controllo in formato esadecimale a ogni passo di trascinamento
+  e quota, incluso il riscaldamento. Risultati identici tra versioni
+  sullo stesso sistema, propagazione fino all’ultimo profilo,
+  residuo massimo 6,75 × 10⁻¹². Su ciascun sistema altre 3.000 matrici
+  con 404.994 coordinate hanno dato rango e classificazione identici,
+  scarto massimo delle proiezioni 1,56 × 10⁻¹⁵.
+- Confronto a parte di 12 immagini per sistema, tre per gesto con 25
+  profili. In ciascuna ci sono 496 simboli di vincolo. Nessuna differenza
+  fuori dai riquadri dei simboli estesi di due punti logici. Scarto
+  massimo fra immagini, calcolato come somma delle differenze assolute
+  RGBA divisa per la somma dei canali originali, inferiore a 0,0061%
+  sul Mac a 2560×1440 e a 0,034% su Linux a 1280×720. Nessun pixel con
+  differenza di canale superiore a 12 su 255 sul Mac. Su Linux fino a
+  560 pixel su 921.600 superano 12, tutti nelle aree dei simboli.
+  Il test permanente confronta anche i simboli col disegno vettoriale
+  a 1×, 1,5× e 2×.
+- Copia Mac separata `forgecad-release/MacOsCad-Retina-Scena.app`
+  con firma locale verificata, prova Metal, ancore e pixel, anteprime
+  di estrusione e rivoluzione, cambio scheda e anteprima file riusciti.
+  Il bundle è costruito dalla Release del Mac con le unità modificate
+  ricompilate. I sorgenti del Mac e l’applicazione installata rimangono
+  intatti.
+- Release Linux ricompilata, prova Vulkan e 27 CTest su algebra,
+  schizzo e vincoli superati. Test algebrico superato anche con
+  ASan, LSan e UBSan. Anteprime, cambio scheda e apertura file
+  verificati su Vulkan. Verifiche aggiuntive dei materiali superate
+  su Vulkan e su Metal. Nella sonda temporanea Mac è stato necessario
+  aspettare la visibilità del dialogo prima di eseguire il controllo.
+- Prova di ray tracing e path tracing superata su Metal. Su Vulkan al
+  primo avvio il confronto esatto dell’immagine dopo una modifica
+  delle luci CAD è fallito. Lo stesso test è passato usando il renderer
+  precedente e per tre esecuzioni consecutive sulla nuova Release,
+  anche ripetendo la sequenza iniziale. La causa resta da identificare.
+  Il test è separato dalle misure dello schizzo.
+- Mappa aggiornata e verificata su 951 file e 14.153 relazioni, senza
+  diagnostica di analisi. Controllati i collegamenti in ingresso e in
+  uscita. Il passaggio delle annotazioni tramite callback è stato
+  verificato nel sorgente, poiché la mappa non ne risolve la destinazione.
+
+## Risolutore dei vincoli e composizione Qt del 19 dicembre 2026
+
+Nella finestra completa con 17 solidi e 373 vincoli il trascinamento
+passa da 78,16 a 45,97 ms sul Mac e da 123,14 a 66,62 ms su Linux.
+Il tempo del solo risolutore scende rispettivamente da 26,25 a 2,80 ms
+e da 51,46 a 6,05 ms. Il gesto resta sopra i 16,67 ms disponibili per
+un aggiornamento a 60 Hz.
+
+### Che cosa cambia
+
+- In `kernel/fk_constraint_linear.h` la fattorizzazione di Cholesky
+  delle componenti di almeno 32 righe lavora per colonne. Ogni coefficiente
+  aggiorna una porzione contigua della riga di lavoro. Si saltano soltanto
+  i contributi di coefficienti esattamente nulli. La sostituzione in avanti
+  viene eseguita durante la fattorizzazione. L’ordine delle sottrazioni,
+  il riordino per la banda stretta, la regolarizzazione globale, i controlli
+  sui pivot e la precisione `double` rimangono invariati. Il percorso per
+  righe resta disponibile per le componenti piccole, per il ripiego dalla
+  banda e per il confronto numerico.
+- In `forgeCad2026_viewport_sketch.cpp` le dimensioni dei testi uguali
+  si calcolano una sola volta per elenco di simboli. La pila di simboli
+  vicini usa una chiave a coordinate intere al posto di una stringa.
+- In `cad_sketch_markers.h` e nei moduli di disegno e superficie della
+  vista, gli schizzi con almeno 64 marcatori visibili conservano nel
+  fotogramma Qt posizioni e testi dei vincoli, font, selezione ed elemento
+  sotto il puntatore. Il disegno vettoriale diretto evita di serializzare
+  e rileggere i simboli in QPicture. Le quote precedono i simboli, poi
+  vengono le evidenziazioni. Le coordinate e la selezione del fotogramma
+  restano stabili durante la lettura asincrona dalla GPU. Nessuna riduzione
+  dei marcatori, della risoluzione o dell’antialiasing.
+
+### Prove e limiti
+
+Il riferimento è la versione con i gradi di libertà già ottimizzati.
+Le due sonde Release ripetono lo stesso scenario in memoria della sezione
+successiva, con gli stessi eventi e la stessa strumentazione. Le prove
+preliminari in cui la sonda includeva ancora il vecchio risolutore sono
+escluse. Le serie finali comprendono 960 eventi misurati. La piastra e
+i 16 cilindri sono visibili al 50%. I 16 e i 25 profili hanno 238 e 373
+vincoli rispettivamente. La modifica della quota ne aggiunge uno.
+
+- MacBook Air M1 su rete, risparmio energetico disattivato, swap a zero,
+  Metal e Retina 2×. Linux con Quadro RTX 3000 su batteria, Vulkan e
+  Wayland 1×. MSAA 4× su entrambi. La vista isolata misura 1280×720
+  punti logici, quella nella finestra completa con pannello vincoli
+  misura 784×755 sul Mac e 776×798 su Linux.
+- Mediane in ms su 16 eventi nella vista isolata e 12 nella finestra
+  completa dopo 8 di riscaldamento. Con 25 profili nella vista isolata
+  si riporta la media delle mediane di due serie per versione, in ordine
+  prima, dopo, dopo, prima. Gli altri casi hanno una serie per versione.
+  Le percentuali sono calcolate prima dell’arrotondamento.
+- Tempi dall’evento sintetico o dalla modifica di quota fino al termine
+  del disegno Qt. Le righe di analisi, risoluzione e paint sono misure
+  interne allo stesso evento. Il paint Qt misura il solo disegno delle
+  annotazioni. Le mediane non sono additive. Sono esclusi la presentazione
+  fisica a monitor e la rigenerazione delle lavorazioni successive.
+- Il pan nella finestra completa Linux include 6,27 ms di gestione
+  dell’input prima e 0,04 ms dopo. Il guadagno complessivo del pan non
+  è quindi attribuibile interamente al disegno. Nella vista isolata a
+  25 profili il paint del pan diminuisce del 15,9% sul Mac e del 30,5%
+  su Linux. Durante pan e zoom i contatori del risolutore sono a zero.
+- I confronti prima e dopo su ciascuna piattaforma hanno dato lo stesso
+  rango, lo stesso stato per ogni segmento e cerchio e le stesse coordinate
+  di tutti gli estremi e punti di controllo a ogni passo di trascinamento
+  e di quota, incluso il riscaldamento. La modifica raggiunge l’ultimo
+  profilo e il residuo massimo osservato è 6,75 × 10⁻¹².
+- Una prova differenziale su 3.000 matrici per sistema ha confrontato
+  l’intero vettore del passo prima e dopo con uguaglianza esatta, anche
+  con righe ridondanti, banda riordinata e matrici piene. I campioni
+  generati localmente comprendono 206.695 valori sul Mac e 207.450 su
+  Linux. I test permanenti confrontano anche il percorso per righe e la
+  composizione dei simboli dopo una modifica di camera e selezione.
+- App e test Linux Release ricompilati, 27 CTest superati. Il test di
+  algebra passa anche con AddressSanitizer, LeakSanitizer e UBSan. Sul
+  Mac passano il test di algebra e le prove Metal con cambio scheda e
+  anteprime. I test grafici controllano i marcatori e confrontano i
+  simboli con il disegno vettoriale diretto a 1×, 1,5× e 2×.
+  I due eseguibili superano la verifica del renderer. Sul Mac la copia
+  firmata localmente è `forgecad-release/MacOsCad-Retina-Solver.app`.
+  La versione installata resta invariata.
+
+### Tempi prima e dopo
+
+| Profili | Voce | Mac prima | Mac dopo | Δ Mac | Linux prima | Linux dopo | Δ Linux |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | Pan | 26,38 | 22,30 | -15,5% | 27,37 | 16,25 | -40,6% |
+| 16 | Zoom diretto | 26,82 | 22,51 | -16,1% | 26,60 | 20,87 | -21,5% |
+| 16 | Trascinamento | 38,60 | 29,23 | -24,3% | 52,93 | 32,38 | -38,8% |
+| 16 | Quota | 37,31 | 29,72 | -20,3% | 47,43 | 33,18 | -30,0% |
+| 16 | Analisi durante il trascinamento | 4,50 | 4,50 | +0,1% | 8,88 | 8,66 | -2,4% |
+| 16 | Analisi durante la quota | 4,59 | 4,60 | +0,0% | 8,88 | 8,84 | -0,5% |
+| 16 | Risoluzione durante il trascinamento | 6,86 | 1,45 | -78,9% | 15,58 | 3,23 | -79,2% |
+| 16 | Risoluzione durante la quota | 4,56 | 1,22 | -73,3% | 9,93 | 2,67 | -73,1% |
+| 16 | Paint Qt durante il pan | 8,19 | 6,91 | -15,6% | 9,02 | 6,50 | -27,9% |
+| 16 | Paint Qt durante il trascinamento | 8,38 | 7,10 | -15,3% | 9,33 | 6,38 | -31,6% |
+| 25 | Pan | 34,45 | 28,10 | -18,4% | 39,11 | 22,71 | -41,9% |
+| 25 | Zoom diretto | 34,73 | 28,46 | -18,0% | 37,54 | 23,58 | -37,2% |
+| 25 | Trascinamento | 79,13 | 48,73 | -38,4% | 135,40 | 67,55 | -50,1% |
+| 25 | Quota | 70,41 | 48,68 | -30,9% | 113,17 | 67,76 | -40,1% |
+| 25 | Analisi durante il trascinamento | 16,76 | 16,80 | +0,2% | 32,59 | 33,58 | +3,0% |
+| 25 | Analisi durante la quota | 16,45 | 16,42 | -0,2% | 33,39 | 33,40 | +0,0% |
+| 25 | Risoluzione durante il trascinamento | 26,91 | 2,81 | -89,6% | 60,66 | 6,41 | -89,4% |
+| 25 | Risoluzione durante la quota | 17,41 | 2,26 | -87,0% | 37,97 | 5,04 | -86,7% |
+| 25 | Paint Qt durante il pan | 13,00 | 10,93 | -15,9% | 14,08 | 9,79 | -30,5% |
+| 25 | Paint Qt durante il trascinamento | 13,06 | 10,95 | -16,2% | 13,59 | 9,67 | -28,8% |
+| 25, finestra completa | Pan | 33,98 | 27,57 | -18,9% | 40,56 | 24,74 | -39,0% |
+| 25, finestra completa | Zoom diretto | 34,37 | 27,83 | -19,0% | 36,18 | 23,25 | -35,7% |
+| 25, finestra completa | Trascinamento | 78,16 | 45,97 | -41,2% | 123,14 | 66,62 | -45,9% |
+| 25, finestra completa | Quota | 94,60 | 73,98 | -21,8% | 164,59 | 101,09 | -38,6% |
+| 25, finestra completa | Analisi durante il trascinamento | 14,43 | 14,42 | -0,1% | 32,20 | 32,30 | +0,3% |
+| 25, finestra completa | Analisi durante la quota | 17,21 | 17,27 | +0,4% | 34,52 | 33,28 | -3,6% |
+| 25, finestra completa | Risoluzione durante il trascinamento | 26,25 | 2,80 | -89,3% | 51,46 | 6,05 | -88,2% |
+| 25, finestra completa | Risoluzione durante la quota | 16,67 | 2,27 | -86,4% | 38,85 | 5,03 | -87,1% |
+| 25, finestra completa | Paint Qt durante il pan | 13,79 | 11,86 | -14,0% | 14,81 | 12,19 | -17,7% |
+| 25, finestra completa | Paint Qt durante il trascinamento | 14,01 | 12,13 | -13,4% | 14,34 | 11,70 | -18,4% |
+[Dati delle singole serie e tempi delle fasi interne](history/schizzo-solver-2026-12-19.csv).
+Nel CSV `full` indica la finestra completa, `touch` lo zoom diretto e
+`drag` il trascinamento. Con il metodo del rango intero superiore il
+95° percentile di 12 o 16 campioni coincide con il massimo.
+
+## Ottimizzazione dei gradi di libertà del 19 dicembre 2026
+
+**Il trascinamento con 17 solidi e 373 vincoli nella finestra completa
+passa da 215 a 76 ms su Mac e da 316 a 119 ms su Linux.**
+Il risparmio viene soprattutto dal calcolo del rango e dello stato delle
+entità. Il gesto resta sopra i 16,67 ms disponibili per un aggiornamento a
+60 Hz. La risoluzione dei vincoli e il ridisegno continuano a incidere.
+
+### Modifica e precisione
+
+In `kernel/fk_constraint_linear.h`, `rowSpace` conserva per ogni vettore
+della base solo l’intervallo compreso tra il primo e l’ultimo valore
+diversi da zero. Calcola i prodotti scalari nella parte comune e aggiorna
+l’intero intervallo del vettore di base quando il coefficiente è diverso
+da zero. Il vettore di lavoro può quindi estendersi in entrambe le direzioni
+durante ciascuna passata. L’accumulo delle proiezioni avviene quando si
+accetta il vettore.
+
+Il calcolo continua a usare `double`, due passate di Gram-Schmidt modificato,
+lo stesso ordine e le stesse soglie. Anche valori piccolissimi diversi da
+zero partecipano al calcolo. Ogni modifica ricalcola l’analisi. Restano
+invariati il Jacobiano, il passo del risolutore, la geometria, lo snap e
+la grafica. Entrambe le versioni includono la cache dei marcatori.
+
+- `tests/test_constraint_linear.cpp` confronta il risultato con un
+  riferimento denso su componenti separate, catene, righe ridondanti,
+  riempimento e casi vicini alle soglie di rango e di definizione.
+- Una prova differenziale temporanea su 3.000 matrici per sistema ha
+  restituito gli stessi ranghi e le stesse 122.658 proiezioni per sistema,
+  identiche a quelle della versione precedente in un confronto esatto.
+- Le prove grafiche hanno confrontato per ciascun sistema il rango, lo
+  stato di ogni segmento e cerchio e tutti i valori delle coordinate di
+  estremi e punti di controllo, serializzati in esadecimale a ogni passo
+  di trascinamento e modifica della quota. Tutti i confronti coincidono,
+  inclusi i passi di riscaldamento. La modifica si propaga fino all’ultimo
+  profilo. Il residuo massimo osservato è 6,75 × 10⁻¹².
+- Marcatori verificati in sequenza al 100%, 150%, 200%, 200% e 100%.
+  La copia di prova Mac è `forgecad-release/MacOsCad-Retina-GDL.app`,
+  firmata localmente. La versione installata resta invariata.
+- Build Release Linux di app e test, 27 CTest superati. Il test di algebra
+  è passato anche con AddressSanitizer, LeakSanitizer e UBSan. Sul Mac
+  sono passati il test di algebra e la verifica grafica Metal con anteprime
+  e cambio scheda. Entrambi gli eseguibili hanno superato la verifica
+  del renderer, Metal sul Mac e Vulkan su Linux.
+
+### Confronto prima e dopo
+
+Si riprende la scena descritta nella sezione successiva. Le due serie
+di prove sono distinte. Qui il confronto isola la modifica a `rowSpace`
+con due sonde Release identiche per il resto. La piastra e i 16 cilindri
+restano visibili al 50%. I 16 profili partono da 238 vincoli e i 25 da 373.
+La quota di larghezza aggiunge un vincolo e porta i gradi di libertà da
+due a uno. La vista isolata misura 1280×720 punti logici. Con il pannello
+dei vincoli aperto nella finestra completa la vista misura 784×755 sul
+Mac e 776×798 su Linux.
+
+MacBook Air M1 con Metal, Retina 2×, alimentazione da rete, risparmio
+energetico disattivato e swap a zero. Linux con Quadro RTX 3000, Vulkan,
+Wayland 1× e alimentazione a batteria. MSAA 4× su entrambi. Le misure
+interrotte dal blocco dello schermo o dalla finestra di recupero sono
+state escluse e ripetute. Per la ripetizione nella finestra completa sul
+Mac ogni processo ha usato una cartella di recupero temporanea distinta.
+
+Tempi in ms, dall’invio sintetico dell’evento o della modifica della quota
+alla fine del paint Qt delle annotazioni. Sono esclusi il ritardo fisico
+di mouse e monitor e la rigenerazione di lavorazioni successive. La sonda
+misura anche il tempo cumulativo di analisi e risoluzione nello stesso
+evento. Le mediane dei singoli tempi non sono additive.
+
+Si scartano otto passi iniziali per gesto, poi si misura la mediana su
+16 eventi nella vista isolata e su 12 nella finestra completa. Nella
+vista isolata con 25 profili si riporta la media delle mediane di due
+serie per versione in ordine prima, dopo, dopo, prima. Gli altri casi
+hanno una serie per versione. Percentuali calcolate prima di arrotondare.
+
+| Profili | Voce | Mac prima | Mac dopo | Δ Mac | Linux prima | Linux dopo | Δ Linux |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | Pan | 26,48 | 26,64 | +0,6% | 21,55 | 21,53 | -0,1% |
+| 16 | Zoom diretto | 26,72 | 26,68 | -0,1% | 30,36 | 21,87 | -28,0% |
+| 16 | Trascinamento | 74,44 | 38,42 | -48,4% | 117,87 | 52,08 | -55,8% |
+| 16 | Quota | 73,11 | 37,12 | -49,2% | 115,21 | 49,86 | -56,7% |
+| 16 | Analisi durante il trascinamento | 40,34 | 4,48 | -88,9% | 73,89 | 8,86 | -88,0% |
+| 16 | Analisi durante la quota | 40,57 | 4,58 | -88,7% | 74,67 | 9,10 | -87,8% |
+| 16 | Risoluzione durante il trascinamento | 6,82 | 6,85 | +0,5% | 15,01 | 15,23 | +1,4% |
+| 16 | Risoluzione durante la quota | 4,56 | 4,55 | -0,2% | 10,21 | 10,16 | -0,5% |
+| 25 | Pan | 34,45 | 34,49 | +0,1% | 31,75 | 30,45 | -4,1% |
+| 25 | Zoom diretto | 34,67 | 34,73 | +0,2% | 37,76 | 37,25 | -1,4% |
+| 25 | Trascinamento | 216,26 | 79,97 | -63,0% | 323,63 | 127,47 | -60,6% |
+| 25 | Quota | 208,08 | 70,42 | -66,2% | 303,32 | 110,76 | -63,5% |
+| 25 | Analisi durante il trascinamento | 153,61 | 16,89 | -89,0% | 236,85 | 31,46 | -86,7% |
+| 25 | Analisi durante la quota | 154,20 | 16,48 | -89,3% | 237,99 | 32,83 | -86,2% |
+| 25 | Risoluzione durante il trascinamento | 27,06 | 26,90 | -0,6% | 51,31 | 57,61 | +12,3% |
+| 25 | Risoluzione durante la quota | 17,38 | 17,42 | +0,2% | 31,33 | 37,07 | +18,3% |
+| 25, finestra completa | Pan | 33,92 | 33,96 | +0,1% | 38,30 | 39,07 | +2,0% |
+| 25, finestra completa | Zoom diretto | 34,34 | 34,15 | -0,6% | 38,77 | 39,22 | +1,2% |
+| 25, finestra completa | Trascinamento | 215,15 | 75,57 | -64,9% | 315,64 | 118,81 | -62,4% |
+| 25, finestra completa | Quota | 222,93 | 94,80 | -57,5% | 323,21 | 139,81 | -56,7% |
+| 25, finestra completa | Analisi durante il trascinamento | 153,54 | 14,41 | -90,6% | 236,37 | 30,84 | -87,0% |
+| 25, finestra completa | Analisi durante la quota | 154,17 | 17,23 | -88,8% | 238,30 | 31,81 | -86,7% |
+| 25, finestra completa | Risoluzione durante il trascinamento | 26,16 | 26,11 | -0,2% | 43,94 | 49,71 | +13,1% |
+| 25, finestra completa | Risoluzione durante la quota | 16,66 | 16,68 | +0,1% | 30,59 | 35,69 | +16,7% |
+Il pan e lo zoom diretto sono controlli. Nei campioni di questi gesti
+i contatori di analisi e risoluzione sono entrambi a zero. Le differenze
+osservate, incluso il calo dello zoom con 16 profili su Linux, non si
+possono attribuire al nuovo calcolo. Nella vista isolata con 25 profili
+la sola risoluzione su Linux risulta più lenta del 12,3% durante il
+trascinamento e del 18,3% durante la quota. Il costo totale di entrambi
+i gesti scende di oltre il 60%. La causa della variazione dei tempi del
+risolutore resta da isolare.
+
+[Dati delle singole serie con percentili e massimi](history/schizzo-gdl-2026-12-19.csv).
+Nel CSV `full` indica la finestra completa, `touch` lo zoom diretto e
+`drag` il trascinamento. Il 95° percentile con 12 o 16 campioni coincide
+con il massimo usando il rango intero superiore.
+
+## Schizzo con solidi e vincoli collegati, 19 dicembre 2026
+
+**Il calcolo dei gradi di libertà è la fase più costosa del trascinamento.**
+In questa prova il tempo per spostare un vertice rimane elevato anche
+togliendo tutti i solidi. La cache dei marcatori riduce parte del tempo
+di disegno, ma lascia invariati i calcoli geometrici.
+
+### Scene e verifiche
+
+- Modello temporaneo in memoria con una piastra e 16 cilindri distinti.
+  Tutti i 17 corpi hanno una B-rep e una mesh attiva in vista, con 17.556
+  triangoli su Metal e 17.558 su Vulkan. Opacità dei solidi al 50%.
+- Ogni profilo comprende quattro lati, una diagonale di costruzione e
+  un cerchio quotato sul punto medio. Coincidenze, punti fissi, orizzontalità,
+  perpendicolarità e parallelismo determinano la forma. Vincoli di
+  uguaglianza collegano la larghezza e l’altezza di ciascun profilo al primo.
+  La griglia 4×4 parte da 238 vincoli e 384 variabili, la 5×5 da 373 vincoli e
+  600 variabili. Entrambe partono con due gradi di libertà.
+- Si trascina il vertice del primo profilo alternando due posizioni
+  distanti 6 pixel logici in X e 4 in Y, con gli agganci disattivati durante
+  il trascinamento per isolare il movimento. Si aggiunge poi una quota di
+  larghezza e si varia il valore di ±0,2 mm tramite `setConstraintValue`.
+  La quota porta il totale a 239 o 374 vincoli. Per la polilinea si
+  riattivano gli agganci. Tutti i marcatori restano visibili e MSAA resta a 4×.
+- A ogni passo si verifica che anche l’ultimo profilo si muova, che abbia
+  le stesse dimensioni del primo e che la quota richiesta sia rispettata.
+  Massimo residuo assoluto restituito da `constraintError` inferiore a
+  7 × 10⁻¹² nelle serie riportate.
+- Misure Release nella vista a 1280×720 logici. MacBook Air M1 a 2× su
+  rete, risparmio energetico disattivato, swap usato e contatori di swap
+  a zero. Linux a 1× su batteria con Quadro RTX 3000 e Wayland.
+  La scena misura la modifica dello schizzo sopra solidi esistenti.
+  Restano fuori la rigenerazione delle lavorazioni successive, i vincoli
+  esterni sulle facce e gli assiemi.
+
+### Confronto della cache con 17 solidi
+
+Millisecondi dall’invio dell’evento alla fine del paint Qt delle annotazioni.
+Per la quota si parte dalla chiamata di modifica del valore. Anche un
+risultato superiore a 16,67 ms può produrre un fotogramma, ma supera
+il budget per un aggiornamento a 60 Hz. Questi tempi escludono la
+presentazione fisica sul monitor.
+
+Ogni serie ha 8 passi di riscaldamento e 20 misurati per gesto.
+Per 16 profili si riporta la mediana della serie. Per 25 si usa la media
+delle due mediane per versione. Sul Mac il secondo giro inverte
+l’ordine delle versioni. Su Linux è stato ripetuto il giro prima e dopo
+per evitare la sovrapposizione con altre prove.
+Le piccole differenze tra versioni vanno lette alla luce della variabilità
+tra le serie, in particolare su Linux.
+
+| Profili | Gesto | Mac prima | Mac dopo | Linux prima | Linux dopo |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 16 | Puntatore | 31,04 | 30,18 | 26,68 | 26,44 |
+| 16 | Pan | 28,91 | 26,37 | 29,52 | 28,36 |
+| 16 | Zoom diretto | 29,76 | 26,63 | 32,01 | 31,34 |
+| 16 | Zoom animato | 29,45 | 28,64 | 32,49 | 31,70 |
+| 16 | Trascinamento | 79,02 | 78,66 | 117,03 | 119,70 |
+| 16 | Quota | 76,98 | 76,88 | 116,34 | 109,64 |
+| 16 | Polilinea | 28,62 | 28,18 | 39,28 | 30,32 |
+| 25 | Puntatore | 44,34 | 40,28 | 45,01 | 44,19 |
+| 25 | Pan | 38,61 | 36,62 | 41,13 | 38,39 |
+| 25 | Zoom diretto | 38,87 | 36,94 | 40,82 | 39,98 |
+| 25 | Zoom animato | 38,54 | 36,86 | 42,12 | 40,54 |
+| 25 | Trascinamento | 228,06 | 227,90 | 339,26 | 352,44 |
+| 25 | Quota | 219,38 | 218,35 | 329,55 | 330,48 |
+| 25 | Polilinea | 38,98 | 36,22 | 41,30 | 41,02 |
+Con 25 profili il pan scende del 5,2% sul Mac e del 6,7% su Linux.
+Il trascinamento resta intorno a 228 ms sul Mac. Su Linux peggiora
+in media del 3,9%, con scarti diversi nei due giri (+24,88 e +1,48 ms).
+Queste misure non permettono di attribuire lo scarto alla sola cache.
+
+### Controllo senza solidi
+
+Mediane in ms della prima serie con la cache attiva e del controllo con
+lo stesso schizzo senza corpi. Lo zoom animato senza solidi non ha
+prodotto un campione valido ed è escluso dal confronto.
+
+| Profili | Gesto | Mac senza | Mac con | Linux senza | Linux con |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 16 | Pan | 20,10 | 26,37 | 26,69 | 28,36 |
+| 16 | Trascinamento | 75,51 | 78,66 | 116,09 | 119,70 |
+| 16 | Quota | 74,22 | 76,88 | 114,32 | 109,64 |
+| 25 | Pan | 32,46 | 36,31 | 38,55 | 38,47 |
+| 25 | Trascinamento | 228,15 | 224,11 | 364,69 | 371,90 |
+| 25 | Quota | 209,53 | 218,67 | 334,47 | 333,14 |
+### Tempi interni nella versione ottimizzata
+
+Una seconda sonda temporanea misura all’interno degli stessi eventi
+il tempo cumulativo di `analyzeSketch` e `solveSketch` sul thread
+dell’interfaccia. Mediane in ms su 15 passi nella vista isolata e 12
+nella finestra completa con il pannello dei vincoli aperto. Nella
+finestra completa la vista misura 784×755 punti sul Mac e 776×798
+su Linux. Le mediane dei singoli tempi non sono additive.
+
+| Sistema | Profili | Finestra | Gesto | Totale | Analisi dei GDL | Risoluzione |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| Mac | 16 | Vista | Trascinamento | 78,84 | 40,88 | 7,05 |
+| Mac | 16 | Vista | Quota | 79,32 | 41,69 | 5,03 |
+| Mac | 25 | Vista | Trascinamento | 232,01 | 162,70 | 30,18 |
+| Mac | 25 | Vista | Quota | 219,91 | 163,11 | 20,23 |
+| Mac | 25 | Completa | Trascinamento | 230,41 | 163,57 | 28,02 |
+| Mac | 25 | Completa | Quota | 239,29 | 163,37 | 17,68 |
+| Linux | 16 | Vista | Trascinamento | 117,60 | 74,39 | 15,62 |
+| Linux | 16 | Vista | Quota | 112,14 | 72,50 | 10,49 |
+| Linux | 25 | Vista | Trascinamento | 349,62 | 257,19 | 56,89 |
+| Linux | 25 | Vista | Quota | 325,15 | 249,56 | 38,91 |
+| Linux | 25 | Completa | Trascinamento | 331,37 | 248,11 | 46,82 |
+| Linux | 25 | Completa | Quota | 331,58 | 241,51 | 32,84 |
+Nella finestra completa il rapporto tra le mediane di analisi e
+trascinamento raggiunge il 71% sul Mac e il 75% su Linux.
+Per ogni trascinamento si registrano una risoluzione e un’analisi.
+La quota richiede due chiamate al risolutore e un’analisi per passo.
+Durante il pan entrambe le funzioni restano inattive.
+`solveActiveDrag` invalida l’analisi. Alla richiesta successiva
+`sketchAnalysis` ricostruisce il rango e determina quali entità sono
+completamente vincolate. Il prossimo punto da profilare è il costo
+del Jacobiano e di `rowSpace` dentro `analyzeSketch`. Qualunque
+ottimizzazione deve conservare il rango e lo stato di ciascuna entità
+anche nelle configurazioni singolari.
+
+[Dati per serie, percentili, massimi e chiamate](history/schizzo-solidi-2026-12-19.csv).
+Nel CSV `before` e `after` distinguono le versioni, `control` indica
+la versione con cache senza corpi, `timed` e `full` le misure interne
+con 17 corpi. Le prove Linux senza aggiornamenti durante il blocco
+della sessione e il tentativo su desktop virtuale sono stati scartati.
+Le serie riportate sono state misurate sul desktop attivo.
+
+## Ottimizzazione dei marcatori del 19 dicembre 2026
+
+Il confronto prima e dopo è stato ripetuto **con risparmio energetico
+disattivato sul Mac** in entrambe le versioni. Il primo studio più sotto
+usava il risparmio energetico. I suoi numeri non entrano nelle tabelle
+di questa sezione. Il MacBook Air M1 è rimasto collegato alla corrente,
+con zero swap. Linux è rimasto a batteria. Le prove misurano il cambiamento
+su ciascuna macchina, con i rispettivi hardware e driver.
+
+### Modifica e qualità
+
+A partire da 64 marcatori visibili, la superficie bgfx su QWidget conserva
+le posizioni proiettate e i colori nello stesso fotogramma dei tratti.
+Le guide rimangono dietro i punti, le frecce e le annotazioni in primo piano.
+La cache delle immagini di Qt ha un limite di 12 MiB di dati pixel per thread
+e viene invalidata al cambio di scala. Ogni disco usa la stessa penna tonda
+antialias da 7 punti logici del disegno vettoriale. Il centro è quantizzato
+a 1/64 di pixel fisico, con errore massimo di 1/128 per coordinata.
+La geometria, il rilevamento dei punti e lo snap mantengono le coordinate
+originali. Per pochi punti, trasformazioni non uniformi, scale fuori
+dall'intervallo 1×–4× e disegno OpenGL resta il percorso vettoriale.
+
+### Metodo
+
+Sonde temporanee collegate agli oggetti Release. Su Mac è stata usata una
+copia dei sorgenti di `27527e7` con le sole modifiche pertinenti, su Linux
+la copia di lavoro corrente, comprese le modifiche locali precedenti.
+Per ogni sistema e versione le prove usano gli stessi eventi sintetici
+in memoria e MSAA 4×. Il Mac usa Metal con Qt 6.12.0 e scala 2×, Linux
+Vulkan su Quadro RTX 3000 con Qt 6.12.1, Wayland e scala 1×. I tratti
+obliqui sono disposti su righe di 40. Il rettangolo ha quattro lati.
+
+- **Evento singolo.** Vista isolata di 1280 × 720 punti logici. Mediana
+  di 40 eventi dopo 8 di riscaldamento. Dal movimento all'ultima operazione
+  di paint Qt delle annotazioni del fotogramma. Meno tempo è meglio.
+- **Movimento continuo.** Finestra completa, Vincoli aperto, traiettoria
+  nella zona libera della vista. Timer a 8 ms per 2,3 s con i primi 300 ms
+  esclusi. Frequenza degli aggiornamenti della superficie Qt calcolata dagli
+  intervalli tra segnali `frameSwapped`. Più aggiornamenti sono meglio.
+  Il segnale precede il termine del paint delle annotazioni e la presentazione
+  sul monitor. Lo schermo del Mac arriva a 60 Hz.
+- A 800 segmenti si riporta la media dei risultati di due serie per versione
+  in ordine prima, dopo, dopo, prima. Su Linux a 4 e 100 segmenti si è
+  ripetuto lo stesso confronto in ordine inverso. Per gli altri casi una serie per
+  versione. Le percentuali sono calcolate prima dell'arrotondamento.
+  Nel caso di 4 segmenti entrambi i programmi disegnano i punti con la
+  stessa penna vettoriale. Le differenze su questo caso di controllo
+  richiedono quindi una valutazione separata.
+- [Dati per serie, con 95° percentile e massimo](history/schizzo-retina-2026-12-19.csv).
+  Per il movimento continuo il percentile si riferisce all'intervallo
+  tra aggiornamenti. I tempi non includono il ritardo fisico di mouse,
+  compositore e monitor. Le scene non hanno corpi né vincoli.
+
+### Tempo per evento in millisecondi
+
+| Segmenti | Gesto | Mac prima | Mac dopo | Δ Mac | Linux prima | Linux dopo | Δ Linux |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | Puntatore | 10,22 | 10,17 | -0,5% | 7,05 | 7,22 | +2,4% |
+| 4 | Pan | 7,01 | 6,96 | -0,7% | 6,60 | 5,56 | -15,8% |
+| 4 | Zoom diretto | 10,14 | 10,23 | +0,9% | 5,21 | 7,37 | +41,4% |
+| 4 | Zoom animato | 7,16 | 7,21 | +0,7% | 5,68 | 6,04 | +6,3% |
+| 4 | Polilinea | 10,41 | 10,30 | -1,1% | 10,05 | 10,04 | -0,1% |
+| 100 | Puntatore | 11,62 | 10,03 | -13,7% | 7,17 | 5,68 | -20,8% |
+| 100 | Pan | 8,71 | 7,21 | -17,2% | 7,30 | 6,04 | -17,3% |
+| 100 | Zoom diretto | 11,74 | 10,27 | -12,5% | 8,81 | 7,70 | -12,6% |
+| 100 | Zoom animato | 9,26 | 7,54 | -18,6% | 7,11 | 5,99 | -15,8% |
+| 100 | Polilinea | 11,74 | 10,45 | -11,0% | 13,56 | 10,58 | -22,0% |
+| 300 | Puntatore | 14,63 | 10,23 | -30,1% | 8,04 | 5,49 | -31,7% |
+| 300 | Pan | 12,29 | 7,58 | -38,3% | 10,03 | 7,01 | -30,1% |
+| 300 | Zoom diretto | 15,01 | 10,44 | -30,4% | 19,36 | 6,72 | -65,3% |
+| 300 | Zoom animato | 12,59 | 7,69 | -38,9% | 10,30 | 7,45 | -27,7% |
+| 300 | Polilinea | 14,87 | 10,54 | -29,1% | 21,46 | 11,90 | -44,5% |
+| 800 | Puntatore | 23,49 | 12,12 | -48,4% | 13,56 | 8,41 | -38,0% |
+| 800 | Pan | 21,14 | 9,34 | -55,8% | 17,25 | 9,94 | -42,4% |
+| 800 | Zoom diretto | 23,35 | 11,22 | -52,0% | 20,61 | 6,11 | -70,4% |
+| 800 | Zoom animato | 21,85 | 9,95 | -54,5% | 17,69 | 10,71 | -39,5% |
+| 800 | Polilinea | 23,27 | 11,33 | -51,3% | 28,87 | 12,52 | -56,6% |
+
+### Aggiornamenti al secondo nella finestra completa
+
+| Segmenti | Gesto | Mac prima | Mac dopo | Δ Mac | Linux prima | Linux dopo | Δ Linux |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | Puntatore | 80,08 | 80,06 | 0,0% | 52,08 | 51,92 | -0,3% |
+| 4 | Pan | 91,24 | 95,12 | +4,3% | 92,27 | 76,51 | -17,1% |
+| 4 | Zoom diretto | 79,97 | 81,72 | +2,2% | 52,89 | 48,01 | -9,2% |
+| 4 | Zoom animato | 89,86 | 98,43 | +9,5% | 88,00 | 97,57 | +10,9% |
+| 4 | Polilinea | 80,14 | 80,19 | +0,1% | 47,16 | 46,81 | -0,7% |
+| 800 | Puntatore | 40,19 | 72,12 | +79,5% | 56,47 | 77,67 | +37,5% |
+| 800 | Pan | 42,14 | 74,65 | +77,2% | 47,45 | 65,88 | +38,8% |
+| 800 | Zoom diretto | 40,49 | 71,14 | +75,7% | 28,17 | 39,76 | +41,1% |
+| 800 | Zoom animato | 40,99 | 72,00 | +75,7% | 45,79 | 66,22 | +44,6% |
+| 800 | Polilinea | 39,97 | 71,11 | +77,9% | 28,08 | 35,95 | +28,0% |
+
+### Verifiche e limiti
+
+Il 95° percentile dell'intervallo tra aggiornamenti continui su Mac con
+800 tratti è inferiore a 16 ms nei cinque gesti, in entrambe le ripetizioni.
+Nella misura a eventi isolati il puntatore in Selezione mostra ancora un
+95° percentile di 20,93–22,98 ms. Sono prove a caldo. L'inserimento iniziale
+dei dischi nella cache e l'invalidazione al cambio di schermo non sono
+cronometrati separatamente.
+
+Per controllare che il guadagno non dipenda dalla disposizione regolare
+dei punti, sul Mac sono stati anche perturbati entrambi gli estremi di
+ciascuno degli 800 tratti con scarti sinusoidali diversi. Mediane di 40
+eventi singoli, stesso protocollo. Pan da 23,10 a 10,23 ms, zoom diretto
+da 24,24 a 11,48 ms, polilinea da 24,37 a 11,49 ms.
+
+La regressione sui marcatori controlla il colore di tutti i 240 centri
+di un profilo di 80 tratti, lo scarto massimo di alpha di 12/255 e la
+somma delle differenze assolute sotto lo 0,5% della copertura vettoriale.
+Controlla anche che la camera successiva non cambi i punti del fotogramma
+precedente. Superata su Mac e Linux alle scale 100%, 150%, 200%, 200% e
+100%. La prova nativa con due schede controlla l'allineamento dei punti
+medi sia con il percorso vettoriale sia con la cache, durante pan e zoom
+e al ritorno alla scena GPU. Passata su Metal a tre scale e Vulkan al
+100%. Su Linux superati 17 CTest mirati.
+
+Su Linux ricompilati app e runner Release. Sul Mac ricompilate le unità
+grafiche interessate e ricollegata l'app con gli altri oggetti Release,
+con runner mirato separato. Copia di prova `forgecad-release/MacOsCad-Retina.app`
+firmata localmente, verifica della firma e sonda Metal superate.
+L'app già presente in Applicazioni è rimasta invariata e non supera la
+verifica della firma delle risorse.
+
+Su Linux lo zoom diretto sul rettangolo è salito da 5,21 a 7,37 ms
+per evento in due serie, anche se la soglia per la cache non viene raggiunta.
+La causa della differenza resta aperta. Nel pan continuo sul rettangolo la
+nuova versione ha dato 98,21 e 54,81 aggiornamenti/s, con un intervallo
+massimo di 115,74 ms nella seconda serie. Anche a 100 tratti in Selezione
+si è verificato un evento isolato di 138,55 ms. Le medie su schizzi densi
+non garantiscono l'assenza di scatti su tutti i modelli.
+
+Sul desktop Linux al 150% una verifica di occlusione fallisce anche sulla
+versione precedente. A 696 × 593 il pixel esterno da controllare ha ascissa
+407,3 e cade nel pannello Vincoli, che inizia a 360. Con un display
+Wayland virtuale di 3200 × 2100, lo stesso test al 150% dà ascissa 517,5
+e inizio pannello 546, con campione leggibile su entrambe le versioni.
+Le prove virtuali a 100%, 150% e 200% hanno superato la parte di schizzo
+e poi fallito sul dialogo Apri durante la prima campagna. Ripetute al
+termine degli altri carichi, passano integralmente alle tre scale.
+Nessuna modifica alle asserzioni di occlusione o di anteprima.
+
+## Schizzo su Mac e Linux del 19 dicembre 2026
+
+Sul MacBook Air M1 da 16 GiB con macOS 27.3, schermo Retina a 60 Hz
+e Metal, il risparmio energetico era attivo anche su alimentatore.
+Su Linux, Xeon W-10885M e Quadro RTX 3000 con Vulkan su Wayland,
+il portatile era a batteria. Nessun cambio di profilo. Le due copie
+erano su `27527e7`, con modifiche locali preesistenti su Linux.
+Sonde temporanee collegate agli oggetti Release dell'app del 18 dicembre,
+Qt 6.12.0 su Mac e 6.12.1 su Linux. Non è un confronto fra sistemi
+operativi a parità di hardware o un test dei pacchetti distribuiti.
+
+### Tempo per un evento isolato
+
+Vista di 1280 × 720 punti logici, MSAA 4×. Il Mac disegna 2560 × 1440
+pixel, Linux 1280 × 720. Schizzi in memoria senza solidi e senza vincoli,
+con un rettangolo o 800 tratti obliqui disposti su 20 righe.
+Tempi in ms dal singolo evento sintetico al termine del paint Qt delle
+annotazioni dopo `frameSwapped`. Mediana di 40 eventi sul rettangolo
+e 30 sugli 800 tratti, esclusi 8 di riscaldamento per gesto.
+Lo zoom diretto usa delta in pixel, per la rotella animata il controller
+avanza di 125 ms senza attesa. La polilinea segue il primo clic.
+
+| Gesto | Mac 4 tratti | Linux 4 tratti | Mac 800 tratti | Linux 800 tratti |
+| --- | ---: | ---: | ---: | ---: |
+| Puntatore in Selezione | 11,67 | 7,38 | 37,31 | 13,26 |
+| Pan | 8,87 | 6,20 | 32,98 | 17,02 |
+| Zoom diretto | 11,62 | 5,14 | 33,82 | 20,04 |
+| Zoom animato | 9,46 | 5,58 | 33,25 | 17,64 |
+| Polilinea | 11,51 | 11,32 | 33,68 | 17,58 |
+
+### Peso della scala e dei marcatori
+
+Seconda serie sulla stessa vista, 30 eventi per gesto. Ogni coppia
+indica la mediana Mac / Linux in ms. Nella colonna finale solo la sonda
+sul Mac ha usato `QT_SCALE_FACTOR=0.5` per ottenere la scala effettiva 1×,
+verificata con `devicePixelRatioF()`. I valori Linux sono quelli della
+colonna precedente. Il percorso del puntatore della seconda serie torna
+indietro alle estremità invece di ripartire da sinistra.
+
+| Gesto | 100 tratti | 300 tratti | 800 tratti | 800 tratti a 1× su entrambi |
+| --- | ---: | ---: | ---: | ---: |
+| Puntatore | 13,94 / 6,13 | 19,43 / 8,49 | 33,90 / 13,68 | 13,48 / 13,68 |
+| Pan | 11,78 / 7,40 | 17,62 / 10,04 | 32,98 / 17,36 | 13,52 / 17,36 |
+| Zoom diretto | 14,07 / 6,11 | 19,77 / 8,62 | 33,96 / 22,28 | 13,52 / 22,28 |
+| Zoom animato | 12,21 / 7,20 | 18,15 / 12,02 | 33,24 / 17,62 | 13,68 / 17,62 |
+| Polilinea | 13,82 / 14,36 | 19,73 / 11,78 | 33,57 / 28,41 | 13,48 / 28,41 |
+
+Su Mac a 2× con 100 tratti ciascuno dei 150 eventi resta sotto 16,67 ms,
+con 300 tratti tutti li superano. Il limite dipende dalla scena. La polilinea
+su Linux con 800 tratti è variata da 17,58 a 28,41 ms tra serie.
+Anche portando Linux al 200% si osserva il costo della maggiore densità.
+A 896 × 504 logici e scala 2× su entrambi, pan su 800 tratti in 29,53 ms
+su Mac e 40,01 ms su Linux. Non emerge un vantaggio generale di un sistema.
+
+Con 800 tratti sono visibili 1.600 estremi e 800 punti medi.
+Sul Mac a 2×, in Selezione, la gestione dell'evento richiede circa 0,05 ms
+e il paint delle annotazioni circa 20 ms. In una copia temporanea
+di `forgeCad2026_viewport_render.cpp` è stato escluso solo il comando
+`drawPoints` di `CadViewport::drawSketchEditMarkers`, mantenendo proiezione
+e snap. A 1280 × 720 logici il pan passa da 32,98 a 12,42 ms, la polilinea
+da 33,57 a 12,58 ms. Questa esclusione è diagnostica. Per mantenere la
+qualità conviene sperimentare il riuso della rasterizzazione dei punti
+con prove su colori, posizioni subpixel e sincronizzazione con la scena.
+
+### Movimento continuo nella finestra completa
+
+Finestra richiesta di 1360 × 885, vista effettiva di 784 × 755 logici su Mac
+e 776 × 798 su Linux. Pannello Vincoli aperto. Movimento sintetico con timer
+a 8 ms per 2,3 s per gesto, esclusi i primi 300 ms. La prima traiettoria
+attraversava il pannello che intercettava gli eventi. Scartata e ripetuta
+nell'area libera. La tabella riporta gli aggiornamenti al secondo dal segnale
+`frameSwapped` della vista bgfx su QWidget. Il segnale precede il termine
+del paint delle annotazioni. I valori possono superare gli Hz dello schermo.
+
+| Gesto | Mac 4 tratti | Linux 4 tratti | Mac 800 tratti | Linux 800 tratti | Mac 800 senza punti, solo sonda |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Puntatore | 67,2 | 47,6 | 27,7 | 52,3 | 59,8 |
+| Pan | 67,4 | 95,7 | 27,1 | 46,8 | 55,3 |
+| Zoom diretto | 66,1 | 46,0 | 27,7 | 27,4 | 60,0 |
+| Zoom animato | 64,6 | 92,8 | 26,3 | 44,2 | 52,8 |
+| Polilinea | 66,8 | 43,2 | 27,7 | 27,6 | 60,0 |
+
+Sul Mac durante il pan il 95° percentile dell'intervallo tra aggiornamenti
+passa da 16,71 ms sul rettangolo a 37,78 ms su 800 tratti.
+`sysctl vm.swapusage` ha registrato 0 MiB usati e `vm_stat` zero
+ingressi e uscite di swap prima e dopo le prove. Nessuna modifica alle app
+installate o alle preferenze. Restano da provare un documento reale con
+vincoli e corpi, l'effetto del risparmio energetico e il ritardo fisico
+tra dispositivo di input e schermo.
+
 ## Bordi delle mesh del 14 dicembre 2026
 
 In **Mesh + linee esterne** il viewport sceglie il colore dei bordi di ogni

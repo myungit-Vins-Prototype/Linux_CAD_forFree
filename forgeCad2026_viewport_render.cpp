@@ -1,5 +1,9 @@
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_mesh_edges.h"
+#include "cad_sketch_markers.h"
+#include <QCache>
+#include <QPaintEngine>
+#include <memory>
 
 #include <QDialog>
 #include <QImage>
@@ -140,8 +144,12 @@ void paintSceneLightGuide(QPainter &painter, const QRectF &viewport, const QRect
     painter.setBrush(Qt::NoBrush);
     if (!panel.isEmpty()) {
         const QSizeF size = offscreen ? QSizeF(16, 28) : panel;
+        painter.save();
+        painter.translate(marker);
+        painter.rotate(-light.rotationDegrees); // Y dello schermo verso il basso
         painter.setPen(QPen(accent, 1.4, Qt::DashLine));
-        painter.drawRect(QRectF(marker - QPointF(size.width() / 2, size.height() / 2), size));
+        painter.drawRect(QRectF(-size.width() / 2, -size.height() / 2, size.width(), size.height()));
+        painter.restore();
     }
 
     const QPointF delta = target - source;
@@ -669,7 +677,9 @@ QVector<ForgeCad::RenderSceneLight> CadViewport::copyModelLights() const {
         const bool panel = extent.x() > 0.f && extent.y() > 0.f;
         const QString name = panel ? QStringLiteral("Pannello %1").arg(i + 1)
             : i == 0 ? QStringLiteral("Principale") : QStringLiteral("Riempimento");
-        lights.append({name, world.map(lighting.positions[i].toVector3D()), orientation,
+        const auto rotation = panel ? orientation * QQuaternion::fromAxisAndAngle(0, 0, 1, source.rotationDegrees)
+                                    : orientation;
+        lights.append({name, world.map(lighting.positions[i].toVector3D()), rotation,
                        source.color, source.intensity, source.enabled,
                        panel ? QVector2D(2.f * extent.x(), 2.f * extent.y()) : QVector2D()});
     }
@@ -759,15 +769,157 @@ void CadViewport::drawRenderLightGuides(QPainter &painter, int selected) const {
     painter.restore();
 }
 
-void CadViewport::drawViewportAnnotations(QPainter &painter) {
-    if (!renderMaterialsActive()) {
-        drawTopologyHighlight(painter);
-        drawSketchLoftFailure(painter);
-        drawSketchCurvature(painter);
-        drawSketchEditMarkers(painter);
+namespace {
+struct SymbolKey {
+    QString text;
+    QSizeF size;
+    QPointF phase;
+    bool dot;
+
+    bool operator==(const SymbolKey &other) const {
+        return dot == other.dot && text == other.text
+            && size.width() == other.size.width() && size.height() == other.size.height()
+            && phase.x() == other.phase.x() && phase.y() == other.phase.y();
+    }
+    friend size_t qHash(const SymbolKey &key, size_t seed) {
+        return qHashMulti(seed, key.text, key.dot, key.size.width(), key.size.height(),
+                          key.phase.x(), key.phase.y());
+    }
+};
+
+class SymbolCache {
+public:
+    bool prepare(QPainter &painter) {
+        transform_ = painter.deviceTransform();
+        const qreal scale = transform_.m11();
+        if (painter.paintEngine()->type() != QPaintEngine::Raster
+            || transform_.type() > QTransform::TxScale || scale < 1 || scale > 4
+            || scale != transform_.m22() || scale != painter.device()->devicePixelRatioF()
+            || painter.compositionMode() != QPainter::CompositionMode_SourceOver || painter.opacity() != 1)
+            return false;
+        const QSize dpi(painter.device()->logicalDpiX(), painter.device()->logicalDpiY());
+        if (scale_ != scale || dpi_ != dpi || font_ != painter.font() || hints_ != painter.renderHints()) {
+            images_.clear();
+            scale_ = scale;
+            dpi_ = dpi;
+            font_ = painter.font();
+            hints_ = painter.renderHints();
+        }
+        return true;
+    }
+
+    template<class Glyph, class Draw>
+    bool draw(QPainter &target, const Glyph &glyph, Draw paint) {
+        // Solo nel raster: fase a 1/256 di pixel fisico per riusare i
+        // simboli durante il pan. Coordinate di modello e hit-test intatte.
+        const auto corner = transform_.map(glyph.rect.topLeft());
+        const auto aligned = [](qreal x) { return std::round(x * 256) / 256; };
+        const QPointF pixel(aligned(corner.x()), aligned(corner.y()));
+        const QPointF origin(std::floor(pixel.x()) - 3, std::floor(pixel.y()) - 3);
+        const SymbolKey key{glyph.text, glyph.rect.size(), pixel - origin, glyph.dot};
+        auto *image = images_.object(key);
+        if (!image) {
+            const QSizeF extent = key.size * scale_;
+            if (extent.width() > 256 || extent.height() > 128) return false;
+            auto stamp = std::make_unique<QImage>(qCeil(extent.width()) + 7, qCeil(extent.height()) + 7,
+                                                  QImage::Format_ARGB32_Premultiplied);
+            if (stamp->isNull()) return false;
+            stamp->setDevicePixelRatio(scale_);
+            stamp->setDotsPerMeterX(qRound(dpi_.width() / 0.0254));
+            stamp->setDotsPerMeterY(qRound(dpi_.height() / 0.0254));
+            stamp->fill(Qt::transparent);
+            QPainter painter(stamp.get());
+            painter.setFont(font_);
+            painter.setRenderHints(hints_);
+            paint(painter, QRectF(key.phase / scale_, key.size));
+            painter.end();
+            image = stamp.release();
+            if (!images_.insert(key, image, image->sizeInBytes())) return false;
+        }
+        target.drawImage((origin - QPointF(transform_.dx(), transform_.dy())) / scale_, *image);
+        return true;
+    }
+
+private:
+    QTransform transform_;
+    qreal scale_ = 0;
+    QSize dpi_;
+    QFont font_;
+    QPainter::RenderHints hints_;
+    QCache<SymbolKey, QImage> images_{16 * 1024 * 1024};
+};
+
+template<class Glyph>
+void paintConstraintGlyphs(QPainter &painter, const QVector<Glyph> &glyphs, const QFont &font,
+                           const QVector<int> &selection, int hover) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setFont(font);
+    static thread_local SymbolCache cache;
+    const bool reuse = glyphs.size() >= 64 && cache.prepare(painter);
+    for (const auto &glyph : glyphs) {
+        const bool selected = selection.contains(glyph.constraint), hovered = glyph.constraint == hover;
+        const QColor color = selected ? kSelectionColor : hovered ? kHoverColor : QColor(150, 200, 235);
+        const auto paint = [&](QPainter &target, const QRectF &rect) {
+            if (glyph.dot) {
+                target.setPen(QPen(selected || hovered ? color : QColor(20, 30, 40), 1.2));
+                target.setBrush(selected || hovered ? color : QColor(120, 225, 150));
+                target.drawEllipse(rect.center(), 3.2, 3.2);
+                return;
+            }
+            target.setPen(QPen(color, selected ? 1.6 : 1.0));
+            target.setBrush(QColor(12, 20, 30, 215));
+            target.drawRoundedRect(rect, 3.0, 3.0);
+            target.drawText(rect, Qt::AlignCenter, glyph.text);
+        };
+        if (reuse && !selected && !hovered && cache.draw(painter, glyph, paint)) continue;
+        paint(painter, glyph.rect);
+    }
+    painter.restore();
+}
+}
+
+void CadViewport::drawSketchConstraints(QPainter &painter) const {
+    paintConstraintGlyphs(painter, constraintGlyphs(), uiFont(8, QFont::DemiBold), selectedConstraints_, constraintHover_);
+}
+
+void CadViewport::drawViewportAnnotations(QPainter &base, ForgeCad::Gui::SketchMarkerLayer *markers) {
+    const bool rendering = renderMaterialsActive();
+    QPainter foreground;
+    if (!rendering) {
+        drawTopologyHighlight(base);
+        drawSketchLoftFailure(base);
+        drawSketchCurvature(base);
+        drawSketchEditMarkers(base, markers);
+        if (markers && !markers->batches.isEmpty()) {
+            foreground.begin(&markers->foreground);
+            foreground.setFont(base.font());
+        }
+    }
+    QPainter &painter = foreground.isActive() ? foreground : base;
+    if (!rendering) {
         painter.save();
-        drawReferenceLabels(painter);
+        // Solo questo frame condivide i risultati fra quote e simboli.
+        // Una quota non rappresentabile conserva il simbolo di riserva.
+        QVector<bool> dimensions;
+        drawReferenceLabels(painter, foreground.isActive() ? &dimensions : nullptr);
+        if (sketchMode_ && !foreground.isActive()) drawSketchConstraints(painter);
         painter.restore();
+        // Evita la serializzazione in QPicture di centinaia di testi e simboli.
+        // La lettura GPU e' asincrona: posizione, font e colori devono restare
+        // quelli del frame inviato, anche se il puntatore si e' gia' mosso.
+        if (foreground.isActive() && constraintsVisible_) {
+            auto glyphs = constraintGlyphs(&dimensions);
+            if (!glyphs.isEmpty()) {
+                markers->paintConstraints = [glyphs = std::move(glyphs), font = uiFont(8, QFont::DemiBold),
+                                             selection = selectedConstraints_, hover = constraintHover_](QPainter &target) {
+                    paintConstraintGlyphs(target, glyphs, font, selection, hover);
+                };
+                foreground.end();
+                foreground.begin(&markers->overlay);
+                foreground.setFont(base.font());
+            }
+        }
         painter.save();
         drawSelectionHighlight(painter);
         drawAssemblyGizmo(painter);
@@ -917,7 +1069,7 @@ void CadViewport::drawInferenceTags(QPainter &painter) const {
     painter.setBrush(Qt::NoBrush);
 }
 
-void CadViewport::drawDimensions(QPainter &painter) const {
+void CadViewport::drawDimensions(QPainter &painter, QVector<bool> *dimensions) const {
     const SketchObject *sketch = activeSketchObject();
     if (!sketch || !constraintsVisible_) return;
     painter.save();
@@ -945,21 +1097,32 @@ void CadViewport::drawDimensions(QPainter &painter) const {
             drawSelection({point.kind, point.element, point.point}, selectedPointPosition(point), point.handleDirection, 4.0);
         }
     }
+    if (dimensions) dimensions->fill(false, sketch->geometricConstraints.size());
+    QVector<int> ordinary;
+    for (int i = 0; i < sketch->geometricConstraints.size(); ++i) {
+        const auto type = sketch->geometricConstraints.at(i).type;
+        if (type != ConstraintType::Offset && ForgeCad::isDimension(type)) ordinary.append(i);
+    }
+    const auto errors = ForgeCad::constraintErrors(*sketch, ordinary);
+    int nextError = 0;
     const int previewIndex = drawingTool_ == DrawingTool::Dimension && dimensionPreviewValid_ ? int(sketch->geometricConstraints.size()) : -1;
     for (int index = 0; index < sketch->geometricConstraints.size() || index == previewIndex; ++index) {
         DimensionGraphic g;
         const bool preview = index == previewIndex;
+        const double error = nextError < ordinary.size() && ordinary.at(nextError) == index
+            ? errors.at(nextError++) : 0.;
         if (preview ? !dimensionGraphic(*sketch, dimensionPreview_, g) : !dimensionGraphic(*sketch, index, g)) continue;
         const bool selected = !preview && selectedConstraints_.contains(index), hovered = index == constraintHover_;
         bool broken = false;
         if (!preview) {
+            if (dimensions) (*dimensions)[index] = true;
             const auto &constraint = sketch->geometricConstraints.at(index);
             if (constraint.type == ConstraintType::Offset) {
                 auto &measurement = offsetDimensionMeasurement(*sketch, index);
                 if (!measurement.error) measurement.error = ForgeCad::constraintError(*sketch, constraint);
                 broken = *measurement.error > 1e-7;
             } else {
-                broken = ForgeCad::constraintError(*sketch, constraint) > 1e-7;
+                broken = error > 1e-7;
             }
         }
         const QColor color = preview ? QColor(255, 170, 70) : selected ? kSelectionColor : hovered ? kHoverColor : broken ? QColor(255, 140, 90) : QColor(185, 215, 240);
@@ -979,26 +1142,6 @@ void CadViewport::drawDimensions(QPainter &painter) const {
         painter.setPen(color);
         painter.drawText(box, Qt::AlignCenter, g.text);
         painter.restore();
-    }
-    painter.restore();
-}
-
-void CadViewport::drawSketchConstraints(QPainter &painter) const {
-    painter.save();
-    painter.setFont(uiFont(8, QFont::DemiBold));
-    for (const ConstraintGlyph &glyph : constraintGlyphs()) {
-        const bool selected = selectedConstraints_.contains(glyph.constraint), hovered = glyph.constraint == constraintHover_;
-        const QColor color = selected ? kSelectionColor : hovered ? kHoverColor : QColor(150, 200, 235);
-        if (glyph.dot) {
-            painter.setPen(QPen(selected || hovered ? color : QColor(20, 30, 40), 1.2));
-            painter.setBrush(selected || hovered ? color : QColor(120, 225, 150));
-            painter.drawEllipse(glyph.rect.center(), 3.2, 3.2);
-            continue;
-        }
-        painter.setPen(QPen(color, selected ? 1.6 : 1.0));
-        painter.setBrush(QColor(12, 20, 30, 215));
-        painter.drawRoundedRect(glyph.rect, 3.0, 3.0);
-        painter.drawText(glyph.rect, Qt::AlignCenter, glyph.text);
     }
     painter.restore();
 }
@@ -1061,7 +1204,7 @@ void CadViewport::drawSketchCurvature(QPainter &painter) {
     painter.restore();
 }
 
-void CadViewport::drawReferenceLabels(QPainter &painter) {
+void CadViewport::drawReferenceLabels(QPainter &painter, QVector<bool> *dimensions) {
     painter.setRenderHint(QPainter::Antialiasing);
     // Lettere degli assi oltre la punta delle frecce.
     painter.setFont(uiFont(12, QFont::Bold));
@@ -1125,10 +1268,7 @@ void CadViewport::drawReferenceLabels(QPainter &painter) {
     drawTopologyLabels(painter);
     drawParameterDimensions(painter);
     drawTrimPartLabel(painter);
-    if (sketchMode_) {
-        drawDimensions(painter);
-        drawSketchConstraints(painter);
-    }
+    if (sketchMode_) drawDimensions(painter, dimensions);
 }
 
 void CadViewport::drawTopologyLabels(QPainter &painter) const {
@@ -1197,7 +1337,77 @@ void CadViewport::drawSketchDimensions(QPainter &painter) const {
     }
 }
 
-void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
+namespace {
+const QColor tangentColor(139, 91, 246);
+constexpr int markerDiameter = 7;
+
+// Un solo disco antialias per colore, scala e frazione del pixel fisico.
+// La precisione è 1/64 di pixel, indipendente dal rapporto Retina.
+class SketchDotCache {
+public:
+    bool draw(QPainter &painter, const QVector<QPointF> &points, QColor color) {
+        const auto transform = painter.deviceTransform();
+        const qreal scale = transform.m11();
+        if (transform.type() > QTransform::TxScale || scale < 1 || scale > 4
+            || !qFuzzyCompare(scale, transform.m22())) return false;
+        if (scale_ != scale) {
+            images_.clear();
+            scale_ = scale;
+        }
+        const int radius = qCeil(markerDiameter * scale / 2.) + 1;
+        painter.save();
+        painter.resetTransform();
+        const qreal dpr = painter.device()->devicePixelRatioF();
+        painter.scale(1. / dpr, 1. / dpr);
+        const auto origin = painter.deviceTransform().map(QPointF());
+        for (const QPointF &point : points) {
+            const auto pixel = transform.map(point);
+            const int x = qRound(pixel.x() * phases), y = qRound(pixel.y() * phases);
+            const int fx = x & (phases - 1), fy = y & (phases - 1);
+            const quint64 key = (quint64(color.rgba()) * phases + fy) * phases + fx;
+            auto *image = images_.object(key);
+            if (!image) {
+                image = new QImage(2 * radius, 2 * radius, QImage::Format_ARGB32_Premultiplied);
+                image->fill(Qt::transparent);
+                QPainter stamp(image);
+                stamp.setRenderHint(QPainter::Antialiasing);
+                stamp.scale(scale, scale);
+                stamp.setPen(QPen(color, markerDiameter, Qt::SolidLine, Qt::RoundCap));
+                const QPointF center(radius + fx / qreal(phases), radius + fy / qreal(phases));
+                stamp.drawPoint(center / scale);
+                stamp.end();
+                images_.insert(key, image, int(image->sizeInBytes()));
+            }
+            const QPointF topLeft((x - fx) / phases - radius, (y - fy) / phases - radius);
+            painter.drawImage(topLeft - origin, *image);
+        }
+        painter.restore();
+        return true;
+    }
+
+private:
+    static constexpr int phases = 64;
+    qreal scale_ = 0;
+    QCache<quint64, QImage> images_{12 * 1024 * 1024};
+};
+}
+
+void ForgeCad::Gui::SketchMarkerLayer::paint(QPainter &painter) const {
+    // Solo la superficie Qt raster riproduce questi lotti. Nessuna immagine
+    // serializzata dentro QPicture e nessuna nuova proiezione durante il paint.
+    static thread_local SketchDotCache cache;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (const auto &batch : batches) {
+        if (cache.draw(painter, batch.points, batch.color)) continue;
+        painter.setPen(QPen(batch.color, markerDiameter, Qt::SolidLine, Qt::RoundCap));
+        painter.drawPoints(batch.points.constData(), int(batch.points.size()));
+    }
+    painter.fillPath(arrows, tangentColor);
+    painter.restore();
+}
+
+void CadViewport::drawSketchEditMarkers(QPainter &painter, ForgeCad::Gui::SketchMarkerLayer *markers) const {
     if (!sketchMode_) return;
     const auto *sketch = activeSketchObject();
     if (!sketch) return;
@@ -1267,13 +1477,19 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    const QColor tangentColor(139, 91, 246);
     painter.strokePath(tangentGuides, QPen(tangentColor, 3.0, Qt::SolidLine, Qt::RoundCap));
     // Un tratto tondo di diametro 7 per punto. Evita di tessellare un
     // unico percorso con migliaia di ellissi a ogni movimento della camera.
-    const auto dots = [&](const QVector<QPointF> &points, QColor color) {
+    // Per pochi punti evita la seconda registrazione. OpenGL resta vettoriale.
+    const bool defer = markers && controls.size() + nurbs.size() + endpoints.size()
+        + midpoints.size() + pending.size() >= 64;
+    const auto dots = [&](QVector<QPointF> &points, QColor color) {
         if (points.isEmpty()) return;
-        painter.setPen(QPen(color, 7.0, Qt::SolidLine, Qt::RoundCap));
+        if (defer) {
+            markers->batches.append({std::move(points), color});
+            return;
+        }
+        painter.setPen(QPen(color, markerDiameter, Qt::SolidLine, Qt::RoundCap));
         painter.drawPoints(points.constData(), int(points.size()));
     };
     dots(controls, QColor(255, 89, 191));
@@ -1281,7 +1497,8 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter) const {
     dots(endpoints, QColor(255, 217, 38));
     dots(midpoints, QColor(64, 255, 89));
     dots(pending, QColor(255, 115, 64));
-    painter.fillPath(tangentArrows, tangentColor);
+    if (defer) markers->arrows = std::move(tangentArrows);
+    else painter.fillPath(tangentArrows, tangentColor);
     painter.restore();
 }
 
@@ -1764,7 +1981,9 @@ ForgeCad::DisplayCache::Lighting CadViewport::sceneLighting(const QMatrix4x4 &mo
     ForgeCad::DisplayCache::Lighting lighting;
     const bool inspection = lightingPreset_ == 2;
     lighting.ambient = inspection ? QVector4D(0.13f, 0.14f, 0.17f, 1.0f) : QVector4D(0.20f, 0.22f, 0.26f, 1.0f);
-    lighting.shininess = lightingPreset_ == 1 ? 36.0f : 110.0f;
+    // Lo zero disattiva solo il riflesso Phong. In Ispezione restano la luce
+    // diffusa dello sfondo e i riflessi geometrici dei due pannelli.
+    lighting.shininess = inspection ? 0.0f : (lightingPreset_ == 1 ? 36.0f : 110.0f);
     updateSceneBounds();
     const QVector3D centerEye = modelView.map(0.5f * (sceneMin_ + sceneMax_));
     const float radius = qMax(0.5f * (sceneMax_ - sceneMin_).length(), 4.0f);
@@ -1778,9 +1997,12 @@ ForgeCad::DisplayCache::Lighting CadViewport::sceneLighting(const QMatrix4x4 &mo
         lighting.colors[i] = QVector4D(light.color.redF() * strength, light.color.greenF() * strength,
                                        light.color.blueF() * strength, 1.0f);
         lighting.enabled[i] = light.enabled && strength > 0;
-        if (inspection)
+        if (inspection) {
+            const float angle = light.rotationDegrees * float(M_PI) / 180.0f;
             lighting.rectangles[i] = QVector4D(0.5f * radius * float(light.size.width()),
-                                              0.5f * radius * float(light.size.height()), 0.0f, 0.0f);
+                                              0.5f * radius * float(light.size.height()),
+                                              std::cos(angle), std::sin(angle));
+        }
     }
     configureEnvironmentLighting(lighting);
     return lighting;

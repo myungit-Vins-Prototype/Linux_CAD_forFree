@@ -115,6 +115,7 @@
 #include <QLocale>
 #include <QtMath>
 #include <QListWidget>
+#include <QScopedValueRollback>
 #include <QSlider>
 #include <QScrollBar>
 #include <QVBoxLayout>
@@ -678,14 +679,16 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
             if (kind != SceneObjectKind::None && objects.contains(SceneSelection{kind, itemIndex, -1})) item->setSelected(true);
         }
     });
-    viewport->setDocumentChangedCallback([this] {
+    viewport->setDocumentChangeHandler([this](CadViewport::DocumentChange change) {
         ForgeCad::setDisplayLengthUnit(viewport_->lengthUnit(), this);
         if (!loadingDocument_ && !viewport_->documentReadOnly()) recovery_->changed();
         if (!loadingDocument_ && !viewport_->documentReadOnly() && !documentModified_) {
             documentModified_ = true;
             updateWindowTitle();
         }
-        scheduleModelTreeRebuild();
+        // Una quota locale non cambia le voci o il cursore della storyboard.
+        // Eventuali ricostruzioni gia' in coda restano valide.
+        if (change == CadViewport::DocumentChange::General) scheduleModelTreeRebuild();
         updateUndoActions();
         if (historyGraphDialog_)
             static_cast<ForgeCad::HistoryGraphDialog *>(historyGraphDialog_)->setDocument(viewport_->currentDocument());
@@ -2985,6 +2988,102 @@ void PdfWindow::initializeOptions(WindowSetup &setup) {
     });
 }
 
+namespace {
+// Elenco di solo testo. Qt ricalcola l'ingombro di tutte le righe quando
+// cambia un valore. Conserviamo le misure native, comprese le larghezze
+// diverse necessarie per lo scorrimento orizzontale.
+class ConstraintList final : public QListWidget {
+    class Delegate final : public QStyledItemDelegate {
+    public:
+        using QStyledItemDelegate::QStyledItemDelegate;
+        QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+            if (option.features.testFlag(QStyleOptionViewItem::WrapText) || index.row() < 0)
+                return QStyledItemDelegate::sizeHint(option, index);
+            const int row = index.row();
+            if (row >= sizes.size()) sizes.resize(row + 1);
+            auto &entry = sizes[row];
+            const auto text = index.data().toString();
+            if (!entry.size.isValid() || entry.text != text || entry.font != option.font) {
+                entry = {text, option.font, QStyledItemDelegate::sizeHint(option, index)};
+            }
+            return entry.size;
+        }
+        struct Entry { QString text; QFont font; QSize size; };
+        mutable QVector<Entry> sizes;
+    };
+public:
+    explicit ConstraintList(QWidget *parent) : QListWidget(parent), delegate_(new Delegate(this)) {
+        setItemDelegate(delegate_);
+        connect(model(), &QAbstractItemModel::modelReset, this, [this] { delegate_->sizes.clear(); labels_.clear(); });
+        connect(model(), &QAbstractItemModel::rowsRemoved, this, [this] { delegate_->sizes.resize(count()); labels_.resize(count()); });
+    }
+
+    ~ConstraintList() override {
+        // QListWidget azzera il modello nel distruttore della classe base,
+        // quando le cache di questa sottoclasse sono gia' distrutte.
+        disconnect(model(), &QAbstractItemModel::modelReset, this, nullptr);
+        disconnect(model(), &QAbstractItemModel::rowsRemoved, this, nullptr);
+    }
+
+    // Per le entita' lineari la descrizione dipende dai riferimenti, non
+    // dalle coordinate. Curve, riferimenti esterni, serie e Pierce hanno nomi, passi
+    // o diagnostica esterni alla chiave, quindi vengono sempre ricalcolati.
+    QListWidgetItem *updateRow(int row, int index, const SketchObject &sketch) {
+        const auto &c = sketch.geometricConstraints.at(index);
+        auto *entry = item(row);
+        if (row >= labels_.size()) labels_.resize(row + 1);
+        auto &key = labels_[row];
+        const bool reusable = sketch.linkedReferences.isEmpty() && c.first.kind != 1 && c.second.kind != 1 && c.third.kind != 1
+            && c.type != ConstraintType::Pattern && c.type != ConstraintType::Pierce;
+        if (reusable && entry && key.index == index && key.type == c.type && key.value == c.value
+            && key.first == c.first && key.second == c.second && key.third == c.third)
+            return entry;
+        key = {reusable ? index : -1, c.type, c.value, c.first, c.second, c.third};
+        const auto text = QStringLiteral("%1. %2").arg(index + 1).arg(ForgeCad::describeConstraint(sketch, c));
+        if (!entry) entry = new QListWidgetItem(text, this);
+        else updateText(entry, text);
+        entry->setData(Qt::UserRole, index);
+        return entry;
+    }
+
+private:
+    struct Label {
+        int index = -1;
+        ConstraintType type{};
+        double value = 0;
+        ConstraintRef first, second, third;
+    };
+    QVector<Label> labels_;
+
+    void updateText(QListWidgetItem *item, const QString &text) {
+        if (item->text() == text) return;
+        const auto index = indexFromItem(item);
+        QScopedValueRollback guard(previous_, qMakePair(index, sizeHintForIndex(index)));
+        item->setText(text);
+    }
+
+protected:
+    void dataChanged(const QModelIndex &first, const QModelIndex &last, const QList<int> &roles) override {
+        // Se non cambia la misura, basta aggiornare la riga visibile.
+        if (first == last && first == previous_.first && roles.contains(Qt::DisplayRole)
+            && previous_.second == sizeHintForIndex(first)) {
+            QAbstractItemView::dataChanged(first, last, roles);
+            return;
+        }
+        QListWidget::dataChanged(first, last, roles);
+    }
+    bool event(QEvent *event) override {
+        if (event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange
+            || event->type() == QEvent::ScreenChangeInternal || event->type() == QEvent::LayoutDirectionChange)
+            delegate_->sizes.clear();
+        return QListWidget::event(event);
+    }
+private:
+    Delegate *delegate_;
+    QPair<QModelIndex, QSize> previous_;
+};
+}
+
 void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     auto &viewport = setup.viewport;
     auto &createSketchOnPlane = setup.createSketchOnPlane;
@@ -3338,9 +3437,10 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     panelLayout->addWidget(panelError);
     auto *onlySelection = new QCheckBox(QStringLiteral("Solo i vincoli delle entita' scelte"), constraintPanel);
     panelLayout->addWidget(onlySelection);
-    auto *constraintList = new QListWidget(constraintPanel);
+    auto *constraintList = new ConstraintList(constraintPanel);
     constraintList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     constraintList->setMinimumHeight(64);
+    constraintList->setObjectName(QStringLiteral("sketchConstraintList"));
     constraintList->setSelectionMode(QAbstractItemView::ExtendedSelection);
     constraintList->setToolTip(QStringLiteral("Selezione = vincolo evidenziato nella vista; doppio clic su una quota = valore; Canc = elimina"));
     panelLayout->addWidget(constraintList, 1);
@@ -3367,15 +3467,18 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
         if (*refreshingPanel) return;
         *refreshingPanel = true;
         const SketchObject *sketch = viewport->activeSketchObject();
-        while (QLayoutItem *item = addLayout->takeAt(0)) {
-            delete item->widget();
-            delete item;
-        }
-        constraintList->clear();
+        const auto clearChoices = [addLayout] {
+            while (auto *item = addLayout->takeAt(0)) {
+                delete item->widget();
+                delete item;
+            }
+        };
         const bool active = sketch != nullptr;
         addBox->setEnabled(active);
         constraintList->setEnabled(active);
         if (!active) {
+            clearChoices();
+            constraintList->clear();
             selectionLabel->setText(QStringLiteral("Entra in uno schizzo per definirne i vincoli."));
             *refreshingPanel = false;
             return;
@@ -3395,24 +3498,38 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
         selectionLabel->setText(freedom + QStringLiteral("<br>") + (refs.isEmpty() ? QStringLiteral("Nessuna entita' scelta.")
                                                                                    : QStringLiteral("Scelti: ") + names.join(QStringLiteral(", ")).toHtmlEscaped()));
         const QVector<ConstraintType> types = ForgeCad::applicableConstraints(*sketch, refs);
-        int column = 0, row = 0;
-        for (ConstraintType type : types) {
-            auto *button = new QPushButton(ForgeCad::constraintSymbol(type) + QLatin1Char(' ') + ForgeCad::constraintName(type), addBox);
-            connect(button, &QPushButton::clicked, constraintPanel, [=] {
-                const QString error = viewport->addConstraint(type);
-                panelError->setText(error);
-                panelError->setVisible(!error.isEmpty());
-                viewport->setFocus();
-            });
-            addLayout->addWidget(button, row, column);
-            if (++column == 2) column = 0, ++row;
+        const bool noChoice = types.isEmpty() && !refs.isEmpty();
+        bool rebuild = addLayout->count() != types.size() + int(noChoice);
+        for (int i = 0; !rebuild && i < types.size(); ++i) {
+            const auto *widget = addLayout->itemAt(i)->widget();
+            rebuild = !qobject_cast<const QPushButton *>(widget)
+                || widget->property("constraintType").toInt() != int(types.at(i));
         }
-        if (types.isEmpty() && !refs.isEmpty()) {
-            auto *none = new QLabel(QStringLiteral("Nessun vincolo per queste entita'."), addBox);
-            addLayout->addWidget(none, 0, 0, 1, 2);
+        if (noChoice && !rebuild) rebuild = !qobject_cast<QLabel *>(addLayout->itemAt(0)->widget());
+        if (rebuild) {
+            clearChoices();
+            int column = 0, row = 0;
+            for (ConstraintType type : types) {
+                auto *button = new QPushButton(ForgeCad::constraintSymbol(type) + QLatin1Char(' ') + ForgeCad::constraintName(type), addBox);
+                button->setProperty("constraintType", int(type));
+                connect(button, &QPushButton::clicked, constraintPanel, [=] {
+                    const QString error = viewport->addConstraint(type);
+                    panelError->setText(error);
+                    panelError->setVisible(!error.isEmpty());
+                    viewport->setFocus();
+                });
+                addLayout->addWidget(button, row, column);
+                if (++column == 2) column = 0, ++row;
+            }
+            if (types.isEmpty() && !refs.isEmpty()) {
+                auto *none = new QLabel(QStringLiteral("Nessun vincolo per queste entita'."), addBox);
+                addLayout->addWidget(none, 0, 0, 1, 2);
+            }
         }
         // Elenco: tutti i vincoli o solo quelli delle entita' scelte.
         const QVector<int> selected = viewport->selectedConstraints();
+        QVector<int> visible;
+        visible.reserve(sketch->geometricConstraints.size());
         for (int index = 0; index < sketch->geometricConstraints.size(); ++index) {
             const SketchConstraint &c = sketch->geometricConstraints.at(index);
             if (onlySelection->isChecked() && !refs.isEmpty()) {
@@ -3421,18 +3538,29 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
                     related = related || (ref.kind == 2 ? (c.first == ref || c.second == ref) : ForgeCad::refersTo(c, ref.kind, ref.element));
                 if (!related) continue;
             }
-            auto *item = new QListWidgetItem(QStringLiteral("%1. %2").arg(index+1).arg(ForgeCad::describeConstraint(*sketch, c)), constraintList);
-            item->setData(Qt::UserRole, index);
+            visible.append(index);
+        }
+        const auto residuals = ForgeCad::constraintErrors(*sketch, visible);
+        for (int row = 0; row < visible.size(); ++row) {
+            const int index = visible.at(row);
+            const auto &c = sketch->geometricConstraints.at(index);
+            auto *item = constraintList->updateRow(row, index, *sketch);
             QStringList errors;
             for(const auto &link:sketch->linkedReferences) if(link && !link->error.isEmpty())
                 for(const auto &entity:link->entities) if(ForgeCad::refersTo(c,entity.kind,entity.element)) {
                     errors.append(link->error);break;
                 }
-            item->setToolTip(errors.join(QLatin1Char('\n')));
-            if(!errors.isEmpty())item->setForeground(QColor(255,100,90));
-            if (ForgeCad::constraintError(*sketch, c) > 1e-7) item->setForeground(QColor(255, 140, 90));
-            item->setSelected(selected.contains(index));
+            const auto tip = errors.join(QLatin1Char('\n'));
+            if (item->toolTip() != tip) item->setToolTip(tip);
+            QBrush color;
+            if (residuals.at(row) > 1e-7) color = QColor(255, 140, 90);
+            else if (!errors.isEmpty()) color = QColor(255, 100, 90);
+            if (item->foreground() != color) item->setForeground(color);
+            const bool isSelected = selected.contains(index);
+            if (item->isSelected() != isSelected) item->setSelected(isSelected);
         }
+        while (constraintList->count() > visible.size())
+            delete constraintList->takeItem(constraintList->count() - 1);
         *refreshingPanel = false;
     };
     viewport->setConstraintPanelCallback([refreshPanel] { (*refreshPanel)(); });

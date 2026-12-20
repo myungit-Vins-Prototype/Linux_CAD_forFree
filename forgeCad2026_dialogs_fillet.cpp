@@ -569,8 +569,8 @@ BlendDialogResult filletDialog(
       form->addRow(QStringLiteral("Raggio"), radiiBoxes[2]);
       auto *hint = new QLabel(
           QStringLiteral(
-              "Clicca i lati da tenere sullo stesso corpo. Su una spline estrusa "
-              "scegli i rami esterni per togliere tutti i cappi."),
+              "Clicca i lati da tenere sullo stesso corpo. Sui rami esterni di una "
+              "spline intrecciata il primo clic decide il verso."),
           content);
       hint->setWordWrap(true);
       hint->setProperty("functionHint", true);

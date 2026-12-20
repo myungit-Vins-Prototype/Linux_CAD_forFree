@@ -366,6 +366,28 @@ double pcurveDeviation(const Surface &surface, const Curve<3> &curve, const Curv
 
 CurvePtr<2> exactPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance) {
     if (!curve || !range.isFinite() || !(range.lo < range.hi)) return nullptr;
+    // Su una direttrice autointersecante l'inversione puntuale può
+    // scegliere un'altra visita al nodo. Una traslazione lungo l'asse
+    // con la stessa base e gli stessi pesi conserva invece il parametro.
+    if (auto ext = dynamic_cast<const ExtrusionSurface *>(&surface); ext && !ext->isUPeriodic()) {
+        const auto *a = dynamic_cast<const BSplineCurve<3> *>(ext->curve().get());
+        const auto *b = dynamic_cast<const BSplineCurve<3> *>(curve.get());
+        if (a && b && a->degree() == b->degree() && a->knots() == b->knots() && a->domain().contains(range.lo) &&
+            a->domain().contains(range.hi)) {
+            double h = dot(b->poles().front() - a->poles().front(), ext->direction());
+            bool translated = std::isfinite(h);
+            for (int i = 0; i < a->poleCount() && translated; i++)
+                translated =
+                    a->weight(i) == b->weight(i) &&
+                    distance(a->poles()[i] + h * ext->direction(), b->poles()[i]) <=
+                        std::min(tolerance, 64 * kMachineEpsilon * std::max({1., norm(a->poles()[i]), norm(b->poles()[i])}));
+            if (translated) {
+                auto line = std::make_shared<Line<2>>(Vec2(0, h), Vec2(1, 0));
+                double error = pcurveDeviation(surface, *curve, *line, range);
+                if (std::isfinite(error) && error <= tolerance) return line;
+            }
+        }
+    }
     CurvePtr<2> candidate;
     if (surface.type() == SurfaceType::Plane) {
         candidate = planarCurve(static_cast<const Plane &>(surface).frame(), curve);

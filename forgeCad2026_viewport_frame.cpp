@@ -554,15 +554,19 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
                 addDashed(points, color);
                 continue;
             }
-            for (qsizetype sample = 1; sample < curve.samples.size(); ++sample)
-                frame.line(sketchPass, mapSketchPoint(curve.samples.at(sample - 1), sketch),
-                           mapSketchPoint(curve.samples.at(sample), sketch), color);
+            const auto polyline = [&](const QVector<QPointF> &points, const QVector4D &stroke) {
+                if (points.size() < 2) return;
+                auto previous = mapSketchPoint(points.first(), sketch);
+                for (qsizetype i = 1; i < points.size(); ++i) {
+                    const auto next = mapSketchPoint(points.at(i), sketch);
+                    frame.line(sketchPass, previous, next, stroke);
+                    previous = next;
+                }
+            };
+            polyline(curve.samples, color);
             if (curve.tool == DrawingTool::Converted || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle)
                 continue;
-            const QVector4D controlColor(0.75f, 0.75f, 0.80f, 1.0f);
-            for (qsizetype point = 1; point < curve.controlPoints.size(); ++point)
-                frame.line(sketchPass, mapSketchPoint(curve.controlPoints.at(point - 1), sketch),
-                           mapSketchPoint(curve.controlPoints.at(point), sketch), controlColor);
+            polyline(curve.controlPoints, QVector4D(0.75f, 0.75f, 0.80f, 1.0f));
         }
     }
 

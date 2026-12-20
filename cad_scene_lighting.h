@@ -17,6 +17,7 @@ struct SceneLight {
     float intensity = 1.0f;
     bool enabled = true;
     QSizeF size{0, 0};                // larghezza e altezza dei pannelli, in raggi
+    float rotationDegrees = 0.0f;      // attorno al centro del pannello, antioraria nella vista
 };
 
 using SceneLights = std::array<SceneLight, 2>;

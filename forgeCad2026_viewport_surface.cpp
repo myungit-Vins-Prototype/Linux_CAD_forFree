@@ -388,9 +388,22 @@ void CadViewport::initializeRenderSurface() {
                                   double(height()) / annotations->logicalSize.height());
                     // QPicture compensa automaticamente i DPI della destinazione.
                     // Qui le coordinate sono già in pixel logici del widget.
-                    painter.scale(double(picture.logicalDpiX()) / painter.device()->logicalDpiX(),
-                                  double(picture.logicalDpiY()) / painter.device()->logicalDpiY());
-                    painter.drawPicture(0, 0, picture);
+                    const auto replay = [&](const QPicture &layer) {
+                        painter.save();
+                        painter.scale(double(layer.logicalDpiX()) / painter.device()->logicalDpiX(),
+                                      double(layer.logicalDpiY()) / painter.device()->logicalDpiY());
+                        painter.drawPicture(0, 0, layer);
+                        painter.restore();
+                    };
+                    replay(picture);
+                    if (!annotations->markers.batches.isEmpty()) {
+                        annotations->markers.paint(painter);
+                        replay(annotations->markers.foreground);
+                        if (annotations->markers.paintConstraints) {
+                            annotations->markers.paintConstraints(painter);
+                            replay(annotations->markers.overlay);
+                        }
+                    }
                     return;
                 }
                 // Su QWidget la scena CAD e le sue annotazioni hanno la
@@ -427,17 +440,18 @@ void CadViewport::initializeRenderSurface() {
             surface->setGeometry(rect());
             createAnnotations();
             if (auto *bgfx = dynamic_cast<ForgeCad::Gui::BgfxViewport *>(surface)) {
-                bgfx->recordAnnotations = [this](const ForgeCad::Gui::ViewportFrame &scene, QPicture &picture, bool interactive) {
+                bgfx->recordAnnotations = [this](const ForgeCad::Gui::ViewportFrame &scene,
+                                                  ForgeCad::Gui::BgfxViewport::AnnotationFrame &frame, bool interactive) {
                     // Il contatore progressivo del render resta sul percorso live.
                     if (scene.renderCadScene) return false;
                     if (!surfacePoleOverlay_.isEmpty()) visibleSurfacePoles();
-                    QPainter painter(&picture);
+                    QPainter painter(&frame.drawing);
                     painter.setFont(font());
                     const bool direct = sketchMode_ && interactive && (panning_ || wheelZoom_.timer()->isActive())
                         && sketchCameraLocked_ && !sketchViewUnlocked_
                         && extrusions_.isEmpty() && !section_.enabled && preview_.key.isEmpty()
                         && paintPlanarPan(painter, scene, size());
-                    drawViewportAnnotations(painter);
+                    drawViewportAnnotations(painter, &frame.markers);
                     return direct;
                 };
             }

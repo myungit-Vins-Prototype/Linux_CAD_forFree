@@ -3,6 +3,7 @@
 #include "fk_history_tools.h"
 #include "fk_solid_trim.h"
 #include "fk_bernstein.h"
+#include "fk_bspline_basis.h"
 #include "fk_draft_convex.h"
 #include "fk_sew.h"
 #include "fk_mass.h"
@@ -977,12 +978,117 @@ std::optional<BSplineSurface> unwrapChart(const BSplineSurface &s,Vec3 z,bool al
                           along ? degree+1 : count,along ? count : degree+1,poles);
 }
 
+// Proiezione rettangolare con parametri accoppiati. Sui lati iniziali
+// X(0,v)=Y(u,0)=0. Il coefficiente (i,j) di X^i Y^j è quindi il
+// primo non nullo nella base delle potenze e si può risolvere per gradi.
+std::optional<BSplineSurface> coupledChart(const BSplineSurface &s,Vec3 z) {
+    const int n=s.uDegree(),m=s.vDegree();
+    if (n<2 || m<2) return {};
+    const auto flat=[&](Vec3 p){return p-dot(p,z)*z;};
+    const auto p=s.pole(0,0),x=flat(s.pole(n,0)-p),y=flat(s.pole(0,m)-p);
+    const double tol=linearResolution()*.001;
+    if (norm(x)<=linearResolution() || norm(y)<=linearResolution() ||
+        std::abs(dot(x,y))>angularResolution()*norm(x)*norm(y)) return {};
+    const auto uv=[&](int i,int j){
+        const auto d=s.pole(i,j)-p;
+        return Vec2{dot(d,x)/squaredNorm(x),dot(d,y)/squaredNorm(y)};
+    };
+    double xu=1.,yv=1.,xv=0.,yu=0.;
+    for (int i=0;i<=n;++i) for (int j=0;j<=m;++j) {
+        const auto a=uv(i,j);
+        if (((!i || i==n) && std::abs(a.x()-double(i)/n)*norm(x)>tol) ||
+            ((!j || j==m) && std::abs(a.y()-double(j)/m)*norm(y)>tol)) return {};
+        if (i) {
+            const auto d=n*(a-uv(i-1,j));
+            xu=std::min(xu,d.x());
+            yu=std::max(yu,std::abs(d.y()));
+        }
+        if (j) {
+            const auto d=m*(a-uv(i,j-1));
+            yv=std::min(yv,d.y());
+            xv=std::max(xv,std::abs(d.x()));
+        }
+    }
+    // Limiti di Bernstein delle quattro derivate del Jacobiano.
+    if (!(xu>0. && yv>0. && xu*yv>xv*yu+angularResolution()) ||
+        std::max(xv*norm(x),yu*norm(y))<=tol) return {};
+    constexpr int limit=6;
+    using Jet=std::array<std::array<double,limit+1>,limit+1>;
+    const auto choose=[](int n,int k){
+        double r=1.;
+        for (int i=1;i<=k;++i) r*=double(n-i+1)/i;
+        return r;
+    };
+    const int N=std::min(n,limit),M=std::min(m,limit);
+    Jet X{},Y{},H{};
+    for (int i=0;i<=N;++i) for (int j=0;j<=M;++j) {
+        for (int l=0;l<=i;++l) for (int k=0;k<=j;++k) {
+            const double c=((i+j-l-k)%2 ? -1. : 1.)*choose(i,l)*choose(j,k)*choose(n,i)*choose(m,j);
+            if (i) X[i][j]+=c*uv(l,k).x();
+            if (j) Y[i][j]+=c*uv(l,k).y();
+            H[i][j]+=c*dot(s.pole(l,k)-p,z);
+        }
+    }
+    const auto multiply=[&](const Jet &a,const Jet &b){
+        Jet result{};
+        for (int i=0;i<=N;++i) for (int j=0;j<=M;++j) if (a[i][j]!=0.)
+            for (int k=0;k<=N-i;++k) for (int l=0;l<=M-j;++l) result[i+k][j+l]+=a[i][j]*b[k][l];
+        return result;
+    };
+    Jet column{},height{};
+    column[0][0]=1.;
+    int nu=2,nv=2;
+    for (int i=0;i<=N;++i) {
+        Jet term=column;
+        for (int j=0;j<=M;++j) {
+            const double c=H[i][j]/term[i][j];
+            if (!std::isfinite(c)) return {};
+            if (std::abs(c)>linearResolution()) {
+                height[i][j]=c;
+                nu=std::max(nu,i);
+                nv=std::max(nv,j);
+            }
+            for (int k=i;k<=N;++k) for (int l=j;l<=M;++l) H[k][l]-=c*term[k][l];
+            term=multiply(term,Y);
+        }
+        column=multiply(column,X);
+    }
+    // Il residuo è un polinomio di grado al più n*(nu+nv) in U
+    // e m*(nu+nv) in V. Verifica anche i termini oltre il getto.
+    const auto u=s.uDomain(),v=s.vDomain();
+    const auto U=verificationNodes({u.lo,u.hi},n*(nu+nv)),V=verificationNodes({v.lo,v.hi},m*(nu+nv));
+    for (double t : U) for (double r : V) {
+        const auto d=s.point(t,r)-p;
+        double h=0.;
+        for (int i=nu;i>=0;--i) {
+            double a=0.;
+            for (int j=nv;j>=0;--j) a=a*dot(d,y)/squaredNorm(y)+height[i][j];
+            h=h*dot(d,x)/squaredNorm(x)+a;
+        }
+        if (!(std::abs(h-dot(d,z))<=tol)) return {};
+    }
+    const auto knots=[](int degree,Interval r){
+        std::vector<double> k(degree+1,r.lo);
+        k.insert(k.end(),degree+1,r.hi);
+        return k;
+    };
+    std::vector<Vec3> poles;
+    for (int i=0;i<=nu;++i) for (int j=0;j<=nv;++j) {
+        double h=0.;
+        for (int l=0;l<=i;++l) for (int k=0;k<=j;++k)
+            h+=height[l][k]*choose(i,l)*choose(j,k)/(choose(nu,l)*choose(nv,k));
+        poles.push_back(p+(double(i)/nu)*x+(double(j)/nv)*y+h*z);
+    }
+    return BSplineSurface(nu,nv,knots(nu,u),knots(nv,v),nu+1,nv+1,poles);
+}
+
 // I pesi geometrici di una Bézier razionale cambiano il parametro
 // con una trasformazione di Möbius, senza cambiare l'immagine.
 std::optional<BSplineSurface> polynomialChart(const BSplineSurface &s,Interval u,Interval v,Vec3 z) {
     if (s.uPoleCount()!=s.uDegree()+1 || s.vPoleCount()!=s.vDegree()+1 ||
         u.lo!=s.uDomain().lo || u.hi!=s.uDomain().hi || v.lo!=s.vDomain().lo || v.hi!=s.vDomain().hi) return {};
     if (!s.isRational()) {
+        if (auto chart=coupledChart(s,z)) return chart;
         auto first=unwrapChart(s,z,true);
         if (auto second=unwrapChart(first ? *first : s,z,false)) return second;
         return first;
@@ -1004,32 +1110,44 @@ std::optional<BSplineSurface> polynomialChart(const BSplineSurface &s,Interval u
 struct PolynomialOval {
     Vec3 center,x,y;
     double a,b,sign;
-    BernsteinPolynomial shape,halfSlope;
+    BernsteinPolynomial shape,halfSlope,denominator;
 };
-std::optional<PolynomialOval> polynomialOval(const BSplineSurface &s,Interval u,Interval v,Vec3 origin,Vec3 z) {
+std::optional<PolynomialOval> polynomialOval(const BSplineSurface &s,Interval u,Interval v,Vec3 origin,Vec3 z,bool swap) {
     if (s.isRational() || s.uPoleCount()!=s.uDegree()+1 || s.vPoleCount()!=s.vDegree()+1 ||
         u.lo!=s.uDomain().lo || u.hi!=s.uDomain().hi || v.lo!=s.vDomain().lo || v.hi!=s.vDomain().hi) return {};
-    const bool swap=s.uDegree()==2;
     const int n=swap ? s.vDegree() : s.uDegree();
-    if (n<3 || (swap ? s.uDegree() : s.vDegree())!=2) return {};
+    const int m=swap ? s.uDegree() : s.vDegree();
+    if (n<2 || m<2) return {};
     const auto pole=[&](int i,int j){return swap ? s.pole(j,i) : s.pole(i,j);};
     const auto flat=[&](Vec3 p){return p-dot(p,z)*z;};
-    const auto p0=pole(0,0),X=flat(pole(n,0)-p0),Y=flat(pole(0,2)-p0);
+    const auto p0=pole(0,0),X=flat(pole(n,0)-p0),Y=flat(pole(0,m)-p0);
     const double tol=linearResolution(),width=norm(X),height=norm(Y);
     if (width<=tol || height<=tol || std::abs(dot(X,Y))>angularResolution()*width*height) return {};
     const auto h=[&](int i,int j){return dot(pole(i,j)-origin,z);};
-    const double A=h(0,0)-2*h(0,1)+h(0,2);
+    // Recupera la quadratica trasversale anche dopo elevazione
+    // del grado. Il controllo sui poli distingue i termini superiori.
+    const auto linear=[&](int i){return m*(h(i,1)-h(i,0));};
+    const auto quadratic=[&](int i){return h(i,m)-h(i,0)-linear(i);};
+    const double A=quadratic(0);
     if (std::abs(A)<=tol) return {};
-    const double cy=(h(0,0)-h(0,1))/A;
+    const double cy=-.5*linear(0)/A;
     if (!(cy>0. && cy<1.)) return {};
-    std::vector<double> ordinates;
+    std::vector<double> ordinates,weights;
+    bool variable=false;
     for (int i=0;i<=n;++i) {
-        for (int j=0;j<=2;++j) {
-            if (norm(flat(pole(i,j)-p0)-(double(i)/n)*X-(.5*j)*Y)>tol*.01 ||
-                std::abs((h(i,j)-h(i,0))-(h(0,j)-h(0,0)))>tol*.01) return {};
+        const double w=quadratic(i)/A;
+        if (!(w>0.)) return {};
+        variable|=std::abs(quadratic(i)-A)>tol*.01;
+        for (int j=0;j<=m;++j) {
+            const double t=double(j)/m;
+            const double dy=quadratic(i)*t*((j-1.)/(m-1.)-2*cy);
+            if (norm(flat(pole(i,j)-p0)-(double(i)/n)*X-t*Y)>tol*.01 ||
+                std::abs(h(i,j)-h(i,0)-dy)>tol*.01) return {};
         }
-        ordinates.push_back(height*height*(cy*cy-h(i,0)/A));
+        weights.push_back(w);
+        ordinates.push_back(height*height*(w*cy*cy-h(i,0)/A));
     }
+    if (n==2 && !variable) return {}; // Lascia le coniche al percorso analitico.
     const BernsteinPolynomial F(ordinates);
     const auto roots=F.roots();
     if (roots.size()!=2 || roots.front()<=0. || roots.back()>=1.) return {};
@@ -1038,12 +1156,19 @@ std::optional<PolynomialOval> polynomialOval(const BSplineSurface &s,Interval u,
     BernsteinPolynomial before,inside,after,left;
     F.split(hi,before,after);
     before.split(lo/hi,left,inside);
-    const auto slope=inside.derivative()*(.5/diameter);
-    const auto curvature=slope.derivative()*(1./diameter);
-    for (double c : curvature.coefficients()) if (!(c<0. && c>-1.)) return {};
+    // Y²=F/W. W è positivo per costruzione. Controlla i due
+    // limiti di curvatura sui numeratori con denominatore comune.
+    BernsteinPolynomial W;
+    BernsteinPolynomial(weights).split(hi,before,after);
+    before.split(lo/hi,left,W);
+    const auto slope=(inside.derivative()*W-inside*W.derivative())*(.5/diameter);
+    const auto curvature=(slope.derivative()*W-slope*W.derivative()*2.)*(1./diameter);
+    const auto lower=curvature+W*W*W;
+    for (double c : curvature.coefficients()) if (!(c<0.)) return {};
+    for (double c : lower.coefficients()) if (!(c>0.)) return {};
     const auto peaks=slope.roots();
     if (peaks.size()!=1) return {};
-    const double b=std::sqrt(inside.evaluate(peaks.front()));
+    const double b=std::sqrt(inside.evaluate(peaks.front())/W.evaluate(peaks.front()));
     if (!(b>tol && b+tol<height*std::min(cy,1.-cy))) return {};
     // F(s)=4s(1-s)G(s). Evita la radice mal condizionata ai poli.
     std::vector<double> g;
@@ -1051,7 +1176,7 @@ std::optional<PolynomialOval> polynomialOval(const BSplineSurface &s,Interval u,
         g.push_back(inside.coefficients()[i]*n*(n-1)/(4.*i*(n-i)));
     const auto x=X/width;
     return PolynomialOval{origin+flat(p0-origin)+.5*(lo+hi)*X+cy*Y,x,cross(z,x),
-                          .5*diameter,b,std::copysign(1.,A),BernsteinPolynomial(g),slope};
+                          .5*diameter,b,std::copysign(1.,A),BernsteinPolynomial(g),slope,W};
 }
 
 std::optional<Body> ringNetwork(const Body &body,const BSplineSurface &s,Vec3 origin,
@@ -1597,9 +1722,8 @@ CurvePtr<2> uvLine(Interval r, Vec2 p, Vec2 q) {
     return std::make_shared<BSplineCurve<2>>(1,std::vector<double>{r.lo,r.lo,r.hi,r.hi},std::vector<Vec2>{p,q});
 }
 
-// Due ellissi congruenti con assi scambiati. Le diagonali separano
-// le regioni esterne e la lente centrale. Fra le due tracce occorre
-// invece risolvere la corrispondenza delle normali opposte.
+// Ellissi congruenti secanti con centro comune. Le bisettrici
+// degli assi separano i quattro settori del diagramma di distanza.
 std::optional<Body> crossingOvals(const Body &body,const BSplineSurface &s,Interval u,Interval v,
                                   Vec3 origin,Vec3 z,double angle,BodyHistory &history) {
     if (s.uDegree()<4 || s.vDegree()<4) return {};
@@ -1624,50 +1748,66 @@ std::optional<Body> crossingOvals(const Body &body,const BSplineSurface &s,Inter
     const auto rowCoeff=[&](double j){return coeff([&](double i){return level(i,j);});};
     const auto cu=rowCoeff(.5),cv=coeff([&](double j){return level(.5,j);});
     const double P=cu.x()/std::pow(L,4),D=(rowCoeff(1.).y()-rowCoeff(0.).y())/(2*H*L*L*L);
-    const double den=16*P*P+D*D;
-    if (!(den>0.)) return {};
+    // I termini cubici di una quartica a simmetria centrale danno
+    // il centro anche quando le due direzioni principali sono oblique.
+    const auto column=[&](double i){return coeff([&](double j){return level(i,j);});};
+    const double Q=cv.x()/std::pow(H,4),E=(column(1.).y()-column(0.).y())/(2*L*H*H*H);
+    const double den=16*P*Q-D*E;
+    if (den==0.) return {};
     const double q=-cu.y()/std::pow(L,3),r=-cv.y()/std::pow(H,3);
-    const double dx=(4*P*q-D*r)/den,dy=(D*q+4*P*r)/den;
+    const double dx=(4*Q*q-D*r)/den,dy=(4*P*r-E*q)/den;
     if (!(std::abs(dx)<L && std::abs(dy)<H)) return {};
     const auto center=origin+flat(p0-origin)+(dx+L)*ex+(dy+H)*ey;
     const auto eval=[&](double a,double b){return level(.5+.5*(dx+a)/L,.5+.5*(dy+b)/H);};
     const double scale=eval(0.,0.);
     if (std::abs(scale)<tol) return {};
     const double R=.8*std::min(L-std::abs(dx),H-std::abs(dy));
-    const double S=(1.-eval(R,0.)/scale+P/scale*std::pow(R,4))/(R*R);
-    const double A=(eval(R/std::sqrt(2.),R/std::sqrt(2.))-eval(R,0.))/(2*scale*std::pow(R,4));
-    const double B=-D/(4*scale);
-    const double phi=.25*std::atan2(B,A);
-    const double delta=std::sqrt(8*std::hypot(A,B));
-    if (!(S>delta && delta>0.)) return {};
-    const double a=std::sqrt(2./(S-delta)),b=std::sqrt(2./(S+delta));
+    // Nel riferimento delle bisettrici il prodotto ha forma
+    // (A X² + B Y² - 1)² - (2 C X Y)².
+    const auto quadratic=[&](double t){
+        const double a=R*std::cos(t),b=R*std::sin(t);
+        return (15*scale-16*eval(a*.5,b*.5)+eval(a,b))/(6*scale*R*R);
+    };
+    const double h=quadratic(0.),k=quadratic(.5*kPi),m=quadratic(.25*kPi)-.5*(h+k);
+    if (!(h+k>0.)) return {};
+    const double theta=std::hypot(h-k,2*m)>angularResolution()*(h+k) ?
+        .5*std::atan2(-2*m,k-h) :
+        .25*std::atan2(-D/(4*scale),(eval(R/std::sqrt(2.),R/std::sqrt(2.))-eval(R,0.))/(2*scale*std::pow(R,4)))+.25*kPi;
+    const auto x=std::cos(theta)*ex+std::sin(theta)*ey,y=std::cos(theta)*ey-std::sin(theta)*ex;
+    const double A=quadratic(theta),B=quadratic(theta+.5*kPi);
+    const double w=theta+.25*kPi;
+    const double square=std::pow(.5*(A+B)*R*R-1.,2)-eval(R*std::cos(w),R*std::sin(w))/scale;
+    if (!(square>0.)) return {};
+    const double C=std::sqrt(square)/(R*R),delta=std::hypot(A-B,2*C);
+    if (!(A+B>delta && C>angularResolution()*(A+B))) return {};
+    const double a=std::sqrt(2./(A+B-delta)),b=std::sqrt(2./(A+B+delta));
     if (!(a>b+tol && b>tol && a<2*b-tol)) return {};
-    const auto x=std::cos(phi)*ex+std::sin(phi)*ey,y=std::cos(phi)*ey-std::sin(phi)*ex;
     const double size=norm(U)+norm(V);
     const double sign=verifiedFactor(s,u,v,origin,z,tol,4,[&](Vec3 p){
         const double i=dot(p-center,x),j=dot(p-center,y);
-        return (i*i/(a*a)+j*j/(b*b)-1.)*(i*i/(b*b)+j*j/(a*a)-1.);
+        return std::pow(A*i*i+B*j*j-1.,2)-std::pow(2*C*i*j,2);
     });
     if (!sign) return {};
     require(dot(z,cross(x,y))*(face.sense ? angle : -angle)>0.,"sformo: invertire il segno delle ellissi secanti");
     const double rise=std::copysign(1./std::abs(std::tan(angle)),sign);
-    const double last=std::atan2(b,a),end=std::atan2(a,b);
-    struct Section {Vec2 p,n;double gap,diagonal;};
+    const double end=.5*kPi;
+    struct Section {Vec2 p,n;double gap;};
+    const auto spoke=[&](double t,double c){
+        const double u=std::cos(t),v=std::sin(t);
+        const auto p=Vec2{u,v}/std::sqrt(A*u*u+B*v*v+2*c*u*v);
+        return Section{p,normalized(Vec2{A*u+c*v,B*v+c*u}),0.};
+    };
     std::map<double,std::array<Section,2>> rows;
     const auto row=[&](double t,int lens)->const Section& {
         auto [it,inserted]=rows.try_emplace(t);
         auto &pair=it->second;
         if (inserted) {
-            const auto spoke=[](double t,double a,double b){
-                const double c=std::cos(t),d=std::sin(t);
-                return Section{{a*c,b*d},normalized(Vec2{b*c,a*d}),0.,0.};
-            };
             auto &outer=pair[0],&inner=pair[1];
-            outer=spoke(t,a,b);
-            double l=0.,r=last;
+            outer=spoke(t,-C);
+            double l=0.,r=end;
             for (int k=0;k<55;++k) {
                 const double m=.5*(l+r);
-                inner=spoke(m,b,a);
+                inner=spoke(m,C);
                 const auto n=outer.n+inner.n,d=outer.p-inner.p;
                 if (n.x()*d.y()>n.y()*d.x()) l=m;
                 else r=m;
@@ -1677,8 +1817,6 @@ std::optional<Body> crossingOvals(const Body &body,const BSplineSurface &s,Inter
             require(norm(outer.p-inner.p-gap*sum)<=tol*.01,"sformo: bisettrice delle ellissi ambigua");
             outer.gap=-gap;
             inner.gap=gap;
-            for (auto &q : pair) if (&q==&inner || q.n.y()>q.n.x())
-                q.diagonal=(q.p.x()-q.p.y())/(q.n.y()-q.n.x());
         }
         return pair[lens];
     };
@@ -1688,37 +1826,51 @@ std::optional<Body> crossingOvals(const Body &body,const BSplineSurface &s,Inter
     std::vector<HistoryLink> vLinks,eLinks;
     const HistoryLink generated{0,EntityKind::Face,id.index,HistoryRelation::Generated};
     std::map<std::pair<int,int>,int> indices;
-    for (bool swap : {false,true}) for (int i : {-1,1}) for (int j : {-1,1}) {
-        const auto X=i*(swap ? y : x),Y=j*(swap ? x : y);
-        struct Side {Vec3 p,n;int id;};
-        std::vector<Side> sides;
-        double reach=size;
-        std::vector<double> events{0.,end};
-        const auto corner=[&](double u,double v){
-            double l=0.,r=end;
-            for (int k=0;k<56;++k) {
-                const double t=.5*(l+r),c=std::cos(t),d=std::sin(t);
-                if (b*c*(v-b*d)>a*d*(u-a*c)) l=t;
-                else r=t;
-            }
-            return .5*(l+r);
-        };
-        for (auto fin : body.loopFins(face.loops.front())) {
-            const auto p=flat(body.vertex(body.finStart(fin)).point-center);
-            const auto q=flat(body.vertex(body.finEnd(fin)).point-center);
-            auto n=normalized(cross(z,q-p));
-            if (dot(n,p)<0.) n=-n;
-            const double h=dot(n,p);
-            if (h<=std::max(std::hypot(a*dot(n,x),b*dot(n,y)),std::hypot(b*dot(n,x),a*dot(n,y)))+tol) return {};
-            sides.push_back({p,n,body.fin(fin).edge.index});
-            if (dot(n,X+Y)>0.) reach=std::min(reach,h/dot(n,X+Y));
-            const double u=dot(p,X),v=dot(p,Y);
-            if (u>tol && v>tol) events.push_back(corner(std::max(u,v),std::min(u,v)));
+    // Tutti i quadranti condividono la stessa suddivisione. Anche
+    // il taglio di un solo angolo deve spezzare la cresta opposta.
+    struct Side {Vec3 p,n;int id;};
+    std::vector<Side> sides;
+    std::vector<double> events{0.,end};
+    const auto isolate=[&](const auto &f){
+        double lo=0.,hi=end;
+        if (f(lo)<=tol || f(hi)>=-tol) return;
+        for (int k=0;k<55;++k) {
+            const double t=.5*(lo+hi);
+            if (f(t)>0.) lo=t;
+            else hi=t;
         }
-        const double split=corner(reach,reach);
-        events.push_back(split);
-        std::sort(events.begin(),events.end());
-        events.erase(std::unique(events.begin(),events.end(),[](double l,double r){return r-l<=angularResolution();}),events.end());
+        events.push_back(.5*(lo+hi));
+    };
+    isolate([&](double t){
+        const auto &q=row(t,1);
+        return q.p.x()*q.n.y()-q.p.y()*q.n.x();
+    });
+    for (auto fin : body.loopFins(face.loops.front())) {
+        const auto p=flat(body.vertex(body.finStart(fin)).point-center);
+        const auto q=flat(body.vertex(body.finEnd(fin)).point-center);
+        auto n=normalized(cross(z,q-p));
+        if (dot(n,p)<0.) n=-n;
+        const double h=dot(n,p),u=dot(n,x),v=dot(n,y);
+        if (h<=std::sqrt((B*u*u+A*v*v+2*C*std::abs(u*v))/(A*B-C*C))+tol) return {};
+        sides.push_back({p,n,body.fin(fin).edge.index});
+    }
+    const auto corner=[&](double u,double v){
+        isolate([&](double t){
+            const auto q=spoke(t,-C);
+            return q.n.x()*(v-q.p.y())-q.n.y()*(u-q.p.x());
+        });
+    };
+    for (const auto &s : sides) corner(std::abs(dot(s.p,x)),std::abs(dot(s.p,y)));
+    for (auto axis : {x,-x,y,-y}) {
+        double reach=size;
+        for (const auto &s : sides) if (dot(s.n,axis)>0.)
+            reach=std::min(reach,dot(s.n,s.p)/dot(s.n,axis));
+        corner(reach*std::abs(dot(axis,x)),reach*std::abs(dot(axis,y)));
+    }
+    std::sort(events.begin(),events.end());
+    events.erase(std::unique(events.begin(),events.end(),[](double l,double r){return r-l<=angularResolution();}),events.end());
+    for (int i : {-1,1}) for (int j : {-1,1}) {
+        const auto X=i*x,Y=j*y;
         const bool sense=dot(z,cross(X,Y))*angle<0.;
         for (int lens : {0,1}) for (std::size_t part=1;part<events.size();++part) {
             const Interval range{events[part-1],events[part]};
@@ -1726,17 +1878,23 @@ std::optional<Body> crossingOvals(const Body &body,const BSplineSurface &s,Inter
             const auto wall=[&](const Section &q,const Side &s){
                 return dot(s.n,s.p-q.p.x()*X-q.p.y()*Y)/dot(s.n,q.n.x()*X+q.n.y()*Y);
             };
+            const auto &sample=row(mid,lens);
+            const bool cutX=lens ? sample.p.x()*sample.n.y()<sample.p.y()*sample.n.x() : sample.n.x()<0.;
+            const auto limit=[&](const Section &q){
+                return cutX ? -q.p.x()/q.n.x() : -q.p.y()/q.n.y();
+            };
             const Side *hit=nullptr;
-            if (!lens && mid<split) {
-                const auto &q=row(mid,0);
-                for (const auto &s : sides) if (dot(s.n,q.n.x()*X+q.n.y()*Y)>0. &&
-                    (!hit || wall(q,s)<wall(q,*hit))) hit=&s;
-                if (!hit) return {};
+            if (!lens) {
+                double best=sample.n.x()<0. || sample.n.y()<0. ? limit(sample) : size;
+                for (const auto &s : sides) if (dot(s.n,sample.n.x()*X+sample.n.y()*Y)>0. && wall(sample,s)<best) {
+                    hit=&s;
+                    best=wall(sample,s);
+                }
             }
             const int owner=hit ? hit->id : -1;
             const auto bounds=[&](double t,bool upper){
                 const auto &q=row(t,lens);
-                return lens ? (upper ? q.gap : q.diagonal) : (upper ? (hit ? wall(q,*hit) : q.diagonal) : q.gap);
+                return lens ? (upper ? q.gap : limit(q)) : (upper ? (hit ? wall(q,*hit) : limit(q)) : q.gap);
             };
             const auto map=[&](double t,double w){
                 const auto &q=row(t,lens);
@@ -1809,7 +1967,8 @@ std::optional<Body> ellipseSections(const Body &body,const BSplineSurface &s,Vec
     if (auto chart=polynomialChart(s,u,v,z))
         return ellipseSections(body,*chart,origin,z,angle,history,floorZ,floorRegions);
     if (auto pair=crossingOvals(body,s,u,v,origin,z,angle,history)) return pair;
-    const auto freeOval=polynomialOval(s,u,v,origin,z);
+    auto freeOval=polynomialOval(s,u,v,origin,z,false);
+    if (!freeOval) freeOval=polynomialOval(s,u,v,origin,z,true);
     const auto tol=linearResolution();
     const auto flat=[&](Vec3 d){return d-dot(d,z)*z;};
     Vec3 d[9];
@@ -1822,7 +1981,7 @@ std::optional<Body> ellipseSections(const Body &body,const BSplineSurface &s,Vec
     if (s.uDegree()<2 || s.vDegree()<2) return {};
     struct Chord { double v,sum,product; };
     std::vector<std::vector<Chord>> sections;
-    if (s.uDegree()>2 || s.vDegree()>2) {
+    if (!freeOval && (s.uDegree()>2 || s.vDegree()>2)) {
         for (int k=1;k<16;++k) {
             const double level=v.lo+v.length()*k/16.;
             const auto curve=s.vIso(level);
@@ -1928,8 +2087,9 @@ std::optional<Body> ellipseSections(const Body &body,const BSplineSurface &s,Vec
     const auto spoke=[&](const Oval &o,double t){
         const double c=std::cos(t),s=std::sin(t);
         if (freeOval) {
-            const double r=.5*(1.+c),h=s*std::sqrt(freeOval->shape.evaluate(r));
-            const auto n=-freeOval->halfSlope.evaluate(r)*o.x+h*o.y;
+            const double r=.5*(1.+c),w=freeOval->denominator.evaluate(r);
+            const double h=s*std::sqrt(freeOval->shape.evaluate(r)/w);
+            const auto n=-freeOval->halfSlope.evaluate(r)/(w*w)*o.x+h*o.y;
             return Spoke{o.center+o.a*c*o.x+h*o.y,normalized(n),-norm(n),0.};
         }
         const auto n=o.b*c*o.x+o.a*s*o.y;
@@ -2146,10 +2306,94 @@ std::optional<Body> ellipseSections(const Body &body,const BSplineSurface &s,Vec
 }
 
 namespace {
+// Cerca anche pieghe senza inversioni sui bordi. Sulle isoparametriche
+// interne il segno del Jacobiano proiettato è il segno del determinante
+// omogeneo [P, P_u, P_v], a meno dell'orientamento della sezione.
+std::vector<double> interiorFolds(const BSplineSurface &s,Vec3 axis,bool along) {
+    const int degree=along ? s.uDegree() : s.vDegree(),p=along ? s.vDegree() : s.uDegree();
+    if (degree<2 || p<2) return {};
+    const auto &knots=along ? s.uKnots() : s.vKnots();
+    const auto &across=along ? s.vKnots() : s.uKnots();
+    const int n=along ? s.uPoleCount() : s.vPoleCount(),count=along ? s.vPoleCount() : s.uPoleCount();
+    const auto frame=Frame3(s.pole(0,0),axis,std::abs(axis.x())<.8 ? Vec3{1,0,0} : Vec3{0,1,0});
+    std::vector<double> cuts,ders(2*(p+1));
+    // Le inversioni strette possono cadere fra le sezioni regolari.
+    // Cerca anche gli estremi della distanza orientata fra due file
+    // successive. Sono solo candidati, decide il Jacobiano effettivo.
+    const auto chord=along ? s.pole(n-1,0)-s.pole(0,0) : s.pole(0,n-1)-s.pole(0,0);
+    const auto direction=chord-dot(chord,axis)*axis;
+    const auto transverse=[&](int i){
+        std::vector<Vec3> data;
+        for (int j=0;j<count;++j) {
+            const int u=along ? i : j,v=along ? j : i;
+            const double h=dot(s.pole(u,v)-s.pole(0,0),direction);
+            data.push_back(s.weight(u,v)*Vec3{h,1.,0.});
+        }
+        return BSplineCurve<3>(p,across,data).bezierSegments();
+    };
+    std::vector<double> levels;
+    auto previous=transverse(0);
+    for (int i=1;i<n;++i) {
+        auto current=transverse(i);
+        for (std::size_t k=0;k<current.size();++k) {
+            const auto coefficients=[](const auto &piece,bool weight){
+                std::vector<double> data;
+                for (auto v : piece.poles()) data.push_back(weight ? v.y() : v.x());
+                return BernsteinPolynomial(data);
+            };
+            const auto a=coefficients(previous[k],true),b=coefficients(current[k],true);
+            const auto gap=coefficients(current[k],false)*a-coefficients(previous[k],false)*b;
+            const auto &h=gap.coefficients();
+            if (*std::min_element(h.begin(),h.end())>=0.) continue;
+            const auto w=a*b;
+            const auto derivative=gap.derivative()*w-gap*w.derivative();
+            for (double t : derivative.roots()) if (t>angularResolution() && t<1.-angularResolution() && gap.evaluate(t)<0.)
+                levels.push_back(current[k].domain().lo+t*current[k].domain().length());
+        }
+        previous=std::move(current);
+    }
+    for (int span=p;span<count;++span) if (across[span]<across[span+1])
+        for (double fraction : {.25,.5,.75})
+            levels.push_back(across[span]+fraction*(across[span+1]-across[span]));
+    std::sort(levels.begin(),levels.end());
+    const double eps=angularResolution()*(across[count]-across[p]);
+    levels.erase(std::unique(levels.begin(),levels.end(),[&](double l,double r){return r-l<=eps;}),levels.end());
+    for (double t : levels) {
+        const int span=findSpan(across,p,count,t);
+        basisFunctionDerivatives(across,span,t,p,1,ders.data());
+        std::vector<Vec3> positions(n),velocities(n);
+        for (int i=0;i<n;++i) for (int j=0;j<=p;++j) {
+            const int k=span-p+j,u=along ? i : k,v=along ? k : i;
+            const auto d=s.pole(u,v)-s.pole(0,0);
+            const auto h=s.weight(u,v)*Vec3{dot(d,frame.xDir()),dot(d,frame.yDir()),1.};
+            positions[i]+=ders[j]*h;
+            velocities[i]+=ders[p+1+j]*h;
+        }
+        const auto P=BSplineCurve<3>(degree,knots,positions).bezierSegments();
+        const auto D=BSplineCurve<3>(degree,knots,velocities).bezierSegments();
+        for (std::size_t k=0;k<P.size();++k) {
+            const auto coordinate=[](const auto &piece,int j){
+                std::vector<double> data;
+                for (auto v : piece.poles()) data.push_back(j==0 ? v.x() : j==1 ? v.y() : v.z());
+                return BernsteinPolynomial(data);
+            };
+            const auto x=coordinate(P[k],0),y=coordinate(P[k],1),w=coordinate(P[k],2);
+            const auto a=coordinate(D[k],0),b=coordinate(D[k],1),c=coordinate(D[k],2);
+            const auto jac=x.derivative()*(b*w-c*y)+y.derivative()*(c*x-a*w)+w.derivative()*(a*y-b*x);
+            const auto &values=jac.coefficients();
+            const auto bounds=std::minmax_element(values.begin(),values.end());
+            if (*bounds.first>=0. || *bounds.second<=0.) continue;
+            for (double r : jac.roots()) if (r>angularResolution() && r<1.-angularResolution())
+                cuts.push_back(P[k].domain().lo+r*P[k].domain().length());
+        }
+    }
+    return cuts;
+}
+
 // Le inversioni della proiezione dei bordi nelle due direzioni UV
 // separano i rami che possono sovrapporsi lungo il tiro. Inserire nodi
 // in tali parametri conserva sia il supporto sia le coordinate UV.
-BSplineSurface splitFoldDirection(const BSplineSurface &s,Vec3 axis,bool along) {
+BSplineSurface splitFoldDirection(const BSplineSurface &s,Vec3 axis,bool along,std::vector<double> cuts) {
     const int count=along ? s.vPoleCount() : s.uPoleCount();
     if ((along ? s.uDegree() : s.vDegree())<2) return s;
     const auto normal=cross(axis,(along ? s.pole(0,count-1) : s.pole(count-1,0))-s.pole(0,0));
@@ -2166,7 +2410,6 @@ BSplineSurface splitFoldDirection(const BSplineSurface &s,Vec3 axis,bool along) 
     };
     std::vector<BSplineCurve<3>> rails;
     for (int j=0;j<count;++j) rails.push_back(rail(j));
-    std::vector<double> cuts;
     for (int j : {0,count-1}) for (const auto &piece : rails[j].bezierSegments()) {
         std::vector<double> h,w;
         for (int i=0;i<piece.poleCount();++i) {
@@ -2235,7 +2478,8 @@ Body baseTool(const Body &source,FaceId base,Vec3 axis) {
     if (surface->type()==SurfaceType::BSpline) {
         const auto &s=static_cast<const BSplineSurface &>(*surface);
         const auto cover=[](Interval a,Interval b){return Interval{std::min(a.lo,b.lo),std::max(a.hi,b.hi)};};
-        surface=std::make_shared<BSplineSurface>(extendBSplineSurface(splitFoldDirection(splitFoldDirection(s,axis,true),axis,false),cover(u,s.uDomain()),cover(v,s.vDomain())));
+        surface=std::make_shared<BSplineSurface>(extendBSplineSurface(splitFoldDirection(
+            splitFoldDirection(s,axis,true,interiorFolds(s,axis,true)),axis,false,interiorFolds(s,axis,false)),cover(u,s.uDomain()),cover(v,s.vDomain())));
     }
     require((!surface->isUPeriodic() || u.length()<surface->uPeriod()) &&
             (!surface->isVPeriodic() || v.length()<surface->vPeriod()),
