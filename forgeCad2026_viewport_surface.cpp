@@ -3,6 +3,8 @@
 #include "cad_render_material_preview.h"
 #include "cad_path_trace_dialog.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QKeySequence>
 #include <QSettings>
 #include <algorithm>
@@ -39,6 +41,22 @@ void ForgeCad::Gui::installMeshFallback(CadViewport *viewport, std::function<voi
 #else
     Q_UNUSED(viewport);
     Q_UNUSED(fallback);
+#endif
+}
+
+// Nessun accesso esterno nel codec, nelle tavole o nelle aperture solo geometria.
+void CadViewport::loadLinkedEnvironment() {
+#ifdef FORGECAD_HAS_BGFX
+    const auto &path = renderAssets_.environmentLink;
+    if (path.isEmpty() || !renderAssets_.environment.isEmpty()) return;
+    const QFileInfo info(path);
+    if (!info.isAbsolute() || path.startsWith(QStringLiteral("//")) ||
+        !(path.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive) ||
+          path.endsWith(QStringLiteral(".hdr"), Qt::CaseInsensitive)) || !info.isFile()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return;
+    const auto data = file.read(ForgeCad::maxRenderAssetBytes + 1);
+    if (ForgeCad::Gui::validateRenderImage(data, true).isEmpty()) renderAssets_.environment = data;
 #endif
 }
 

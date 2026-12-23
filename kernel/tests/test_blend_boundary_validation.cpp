@@ -233,6 +233,13 @@ FK_TEST(BoundaryIsoHiddenSupportExtensionRejectsAtomically) {
     FK_CHECK(rejected);
     FK_CHECK(writeBodyBinary(f.body) == bodyBefore);
     FK_CHECK(modelBytes(model) == modelBefore);
+
+    // L’estremo da solo non rivela il rilievo intermedio. Anche le prove
+    // speculative devono fermarsi al primo tratto non certificato.
+    std::vector<detail::BlendBoundaryUse> certificates;
+    const auto window = detail::extendBoundaryWindow(f.body, model, f.seam, {0,2}, certificates);
+    FK_CHECK(window.lo == 0. && window.hi > 1. && window.hi <= 9./8);
+    FK_CHECK(certificates.size() == 2);
 }
 
 namespace {

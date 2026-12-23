@@ -51,6 +51,28 @@ double surfaceDeviationAboveTolerance(const Surface &surface, const Vec3 &p, dou
     return projection.distance <= tolerance ? 0.0 : projection.distance;
 }
 
+// Anche quando il punto è nel box cartesiano può essere esterno
+// al guscio convesso. Usa la normale del quadrilatero dei vertici
+// soltanto come direzione di prova. Per escludere la pezza TUTTI i
+// poli devono stare oltre la soglia dallo stesso lato del piano.
+static bool separatedByPoles(const BSplineSurface &patch, const Vec3 &p, double tolerance) {
+    const int u = patch.uDegree(), v = patch.vDegree();
+    const Vec3 a = patch.pole(0, 0), b = patch.pole(u, v);
+    const Vec3 axis = cross(b - a, patch.pole(0, v) - patch.pole(u, 0));
+    const double length = norm(axis);
+    if (!(length > 0.) || !std::isfinite(length)) return false;
+    const Vec3 direction = axis / length;
+    const double margin = 1e-10 * std::max({1., norm(a), norm(b), norm(p)});
+    const double limit = tolerance + margin;
+    const Vec3 n = dot(a - p, direction) < 0 ? -direction : direction;
+    for (int i = 0; i <= u; ++i)
+        for (int j = 0; j <= v; ++j) {
+            const Vec3 delta = patch.pole(i, j) - p;
+            if (!(dot(delta, n) > limit + 1e-10 * norm(delta))) return false;
+        }
+    return true;
+}
+
 bool surfaceMayBeWithinTolerance(const Surface &surface, const Vec3 &p, double tolerance) {
     cancellationPoint();
     if (!(tolerance >= 0.0) || !std::isfinite(tolerance) || !isFinite(p))
@@ -74,7 +96,10 @@ bool surfaceMayBeWithinTolerance(const Surface &surface, const Vec3 &p, double t
             outside = outside || node.lo[axis] - p[axis] > reach || p[axis] - node.hi[axis] > reach;
         }
         if (outside) continue;
-        if (node.leaf >= 0) return true;
+        if (node.leaf >= 0) {
+            if (!separatedByPoles((*spline.cachedBezierPatches())[std::size_t(node.leaf)], p, tolerance)) return true;
+            continue;
+        }
         pending.push_back(node.first);
         pending.push_back(node.second);
     }

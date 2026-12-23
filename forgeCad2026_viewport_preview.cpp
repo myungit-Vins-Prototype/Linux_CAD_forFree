@@ -249,8 +249,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     // Nell'unione la base resta opaca sotto la patch aggiunta. Nella
     // sottrazione viene invece sostituita dalle facce conservate del
     // risultato, gia' forate/tagliate, mentre la superficie di taglio e'
-    // la sola patch trasparente. Lo sweep conserva per ora la sostituzione
-    // completa del risultato.
+    // la sola patch trasparente.
     if (localMergePreview(definition)) {
         preview_.replaced.clear();
         if (!definition.mergeProbe) {
@@ -258,8 +257,6 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
             else if (definition.mergeOperation == 1 && definition.feature != BodyFeature::Revolution)
                 for (int body : definition.mergeBodies) preview_.restored.insert(body);
         }
-    } else if (definition.operation < 0 && definition.feature == BodyFeature::Sweep && !definition.mergeProbe) {
-        preview_.replaced = definition.mergeOperation != 0 ? definition.mergeBodies : QVector<int>();
     }
     preview_.valid = false;
     preview_.sceneResult = false;

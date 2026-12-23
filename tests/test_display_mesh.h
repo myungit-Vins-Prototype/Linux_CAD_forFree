@@ -163,6 +163,15 @@ static void displayMeshTests() {
             "riuso cache precedente filtra degeneri e non finiti ma conserva triangolo piccolissimo");
     require(reused.vertices.mid(0,fresh.vertices.size())==fresh.vertices && reused.normals.mid(0,fresh.normals.size())==fresh.normals,
             "riuso preserva ordine e normali dei triangoli validi");
+    BodyDisplay cut,rest;
+    const auto source=std::make_shared<const Body>(base);
+    forgeExtrusionPreviewDisplay({source},result,1,cut,3,&rest,&old);
+    require(cut.vertices==reused.vertices && rest.vertices==retained.vertices,
+            "taglio separa la mesh preesistente inclusi i triangoli validi della cache");
+    BodyDisplay recovered;
+    forgeExtrusionPreviewDisplay({source},result,1,cut,3,&recovered,&fresh);
+    require(recovered.vertices==retained.vertices && cut.vertices==fresh.vertices,
+            "cache parziale rigenera anche le facce conservate");
     require(old.vertices.storageKey()==snapshot.storageKey() && old.vertices.size()==full.vertices.size()+12,
             "filtro anteprima non modifica cache sorgente o snapshot");
     std::cout << "PASS display float, anteprime, cache precedenti e picking\n";

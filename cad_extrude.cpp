@@ -174,7 +174,7 @@ ForgeBody forgeKeepShells(const ForgeBody &body, const std::function<bool(const 
     std::vector<HistoryLink> origins;
     appendShells(*body, keep, vertices, edges, faces, &origins);
     if (faces.empty()) return nullptr;
-    const ForgeBody result = std::make_shared<const Body>(Body::build(vertices, edges, faces));
+    const ForgeBody result = Kernel::publishBody(Body::build(vertices, edges, faces));
     BodyHistory history = makeHistory({body.get()}, *result);
     const auto built = result->faces();
     if (built.size() != origins.size()) throw std::logic_error("estrusione: mappa delle shell incoerente");
@@ -630,7 +630,7 @@ ForgeBody mergeFeatureResult(ExtrusionObject &body, const ForgeBody &result, int
     };
     const auto disjointUnite = [&](const ForgeBody &first, const ForgeBody &second) {
         Kernel::BodyHistory history;
-        auto geometry = std::make_shared<const Body>(uniteDisjointBodies(*first, *second, {}, &history));
+        auto geometry = Kernel::publishBody(uniteDisjointBodies(*first, *second, {}, &history));
         registerDeclaredHistory(geometry, {first, second}, std::move(history));
         return geometry;
     };
@@ -698,7 +698,7 @@ ForgeBody mergeFeatureResult(ExtrusionObject &body, const ForgeBody &result, int
                 cut = forgeBooleanWithHistory(cut, piece, Kernel::BooleanOperation::Unite);
             } catch (const std::exception &) {
                 BodyHistory history;
-                const ForgeBody joined = std::make_shared<const Body>(combined(*cut, *piece, &history));
+                const ForgeBody joined = Kernel::publishBody(combined(*cut, *piece, &history));
                 registerDeclaredHistory(joined, {cut, piece}, std::move(history));
                 cut = joined;
             }
@@ -724,67 +724,52 @@ ForgeBody forgeMergeFeatureResult(ExtrusionObject &body, const ForgeBody &result
 void forgeComponentCounts(const ForgeBody &body, int &solids, int &sheets) {
     solids = sheets = 0;
     if (!body) return;
-    const std::vector<ShellId> shells = body->shells();
-    if (body->isSheet()) {
-        sheets = int(shells.size());
-        return;
-    }
-    if (shells.size() <= 1) {
-        solids = int(shells.size());
-        return;
-    }
-    // Un punto di ogni shell: se sta dentro un'altra shell, la shell e' una cavita'.
-    std::vector<Vec3> points;
-    for (ShellId shell : shells) {
-        Vec3 point;
-        bool found = false;
-        for (FaceId f : body->shell(shell).faces) {
-            for (LoopId l : body->face(f).loops)
-                if (body->loop(l).first.valid()) {
-                    point = body->vertex(body->fin(body->loop(l).first).vertex).point;
-                    found = true;
-                    break;
-                }
-            if (!found) {
-                const Surface &surface = *body->face(f).surface;
-                const Interval u = surface.uDomain(), v = surface.vDomain();
-                Vec3 out;
-                surface.evaluate(std::isfinite(u.lo + u.hi) ? 0.5 * (u.lo + u.hi) : 0.0, std::isfinite(v.lo + v.hi) ? 0.5 * (v.lo + v.hi) : 0.0, 0, &out);
-                point = out;
-                found = true;
-            }
-            if (found) break;
+    // Body::collect conserva le regioni dei singoli operandi. Una lamina
+    // può racchiudere nel proprio box molti solidi senza essere una cavità.
+    for (RegionId id : body->regions()) {
+        if (id == body->exteriorRegion()) continue;
+        const auto &region = body->region(id);
+        const auto &shells = region.shells;
+        if (!region.solid) {
+            sheets += int(shells.size());
+            continue;
         }
-        points.push_back(point);
-    }
-    // Una shell puo' stare dentro un'altra solo se il suo box sta nel box dell'altra.
-    std::vector<Box> boxes;
-    for (ShellId shell : shells) {
-        Box box;
-        for (FaceId f : body->shell(shell).faces) box.add(faceBox(*body, f));
-        boxes.push_back(box);
-    }
-    const auto inside = [](const Box &a, const Box &b) {
-        for (int k = 0; k < 3; ++k)
-            if (a.lo[k] < b.lo[k] - 1e-9 || a.hi[k] > b.hi[k] + 1e-9) return false;
-        return true;
-    };
-    std::vector<ForgeBody> single(shells.size());
-    for (std::size_t a = 0; a < shells.size(); ++a) {
-        bool cavity = false;
-        for (std::size_t b = 0; b < shells.size() && !cavity; ++b) {
-            if (a == b || !inside(boxes[a], boxes[b])) continue;
-            if (!single[b]) {
-                const ShellId shell = shells[b];
-                single[b] = forgeKeepShells(body, [shell](const Body &, ShellId s) { return s == shell; });
-            }
-            if (!single[b]) continue;
+        if (shells.size() <= 1) {
+            solids += int(shells.size());
+            continue;
+        }
+        // Solo i gusci della stessa regione solida delimitano le sue
+        // cavità. A profondità pari il materiale ricomincia (isole).
+        std::vector<Box> boxes(shells.size());
+        std::vector<std::unique_ptr<SolidClassifier>> classifiers(shells.size());
+        try {
+            for (std::size_t i = 0; i < shells.size(); ++i)
+                for (FaceId f : body->shell(shells[i]).faces) boxes[i].add(faceBox(*body, f));
+        } catch (const std::exception &) {
+            // Se mancano limiti geometrici affidabili, mostra il numero
+            // dei gusci senza dedurre cavità nella sola etichetta.
+            solids += int(shells.size());
+            continue;
+        }
+        for (std::size_t i = 0; i < shells.size(); ++i) {
+            bool cavity = false;
             try {
-                cavity = SolidClassifier(*single[b], 1e-7).classify(points[a]) == PointLocation::Inside;
+                const Vec3 point = shellBoundaryPoint(*body, shells[i]);
+                for (std::size_t j = 0; j < shells.size(); ++j) {
+                    if (i == j) continue;
+                    const auto box = boxes[j].padded(linearResolution());
+                    if (point.x() < box.lo.x() || point.x() > box.hi.x() ||
+                        point.y() < box.lo.y() || point.y() > box.hi.y() ||
+                        point.z() < box.lo.z() || point.z() > box.hi.z()) continue;
+                    if (!classifiers[j])
+                        classifiers[j] = std::make_unique<SolidClassifier>(*body, shells[j], linearResolution());
+                    if (classifiers[j]->classify(point) == PointLocation::Inside) cavity = !cavity;
+                }
             } catch (const std::exception &) {
+                cavity = false;
             }
+            if (!cavity) ++solids;
         }
-        if (!cavity) ++solids;
     }
 }
 

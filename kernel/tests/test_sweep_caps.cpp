@@ -147,3 +147,29 @@ FK_TEST(CapSideHoleBudgetAndCancellation) {
     }
     FK_CHECK(cancelled);
 }
+
+FK_TEST(CapLongPathKeepsInteriorContactsAndDepthLimit) {
+    CapDomainIndex cap({loop(Vec2(), 1)}, Frame3(), 1e-7);
+    auto side = sidePlane(0, -1, 1);
+    std::vector<double> knots{0.};
+    std::vector<Vec3> poles;
+    for (int i = 0; i <= 32; ++i) knots.push_back(i / 32.);
+    knots.push_back(1.);
+    // La striscia gira intorno al disco. Spostando il polo centrale di
+    // ogni lato, una porzione molto corta attraversa invece la testa.
+    for (bool crossing : {false, true}) {
+        poles.clear();
+        for (double x : {-.25, .25})
+            for (int i = 0; i <= 32; ++i)
+                poles.emplace_back(x, i == 16 && !crossing ? 3. : 0., (i - 16) / 8.);
+        side.surface = std::make_shared<BSplineSurface>(1, 1, std::vector<double>{0,0,1,1}, knots, 2, 33, poles);
+        SweepSurfaceValidationOptions options;
+        options.maxDepth = 12;
+        auto r = validateSweepSurfaceCap({side}, cap, {}, 0, 1e-7, options);
+        FK_CHECK((r.status == SweepSurfaceValidationStatus::Certified) == !crossing);
+        FK_CHECK(r.deepestSubdivision <= options.maxDepth);
+        options.maxDepth = 0;
+        FK_CHECK(validateSweepSurfaceCap({side}, cap, {}, 0, 1e-7, options).status ==
+                 SweepSurfaceValidationStatus::Unresolved);
+    }
+}

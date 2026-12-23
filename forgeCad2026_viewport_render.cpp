@@ -687,6 +687,7 @@ QVector<ForgeCad::RenderSceneLight> CadViewport::copyModelLights() const {
 }
 
 void CadViewport::initializeRenderLighting() {
+    loadLinkedEnvironment();
     if (renderAssets_.lights) return;
     if (documentReadOnly_) {
         renderAssets_.lights = copyModelLights();
@@ -2582,13 +2583,15 @@ ForgeCad::Gui::SceneRenderer::PreviewStyle CadViewport::previewRenderStyle() con
     const bool transparentResult = preview_.definition.operation < 0 &&
         (preview_.definition.feature == BodyFeature::Loft || preview_.definition.feature == BodyFeature::Draft);
     const bool blend = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Blend;
-    const bool extrusion = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Extrusion;
-    const bool revolution = preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::Revolution;
-    const bool nearestSurface = extrusion || revolution;
+    // Su un riempimento curvo due lembi possono sovrapporsi nella vista.
+    // Applica l'alpha una sola volta, come sulle sweep.
+    const bool nearestSurface = localMergePreview(preview_.definition)
+        || (preview_.definition.operation < 0 && preview_.definition.feature == BodyFeature::FillSurface);
     ForgeCad::Gui::SceneRenderer::PreviewStyle style;
     style.displayMode = displayMode_;
-    style.transparent = transparentResult || ((blend || extrusion || revolution) && !preview_.sceneResult);
-    style.nearestSurface = nearestSurface && !preview_.sceneResult;
+    // Il riuso della mesh di scena non cambia lo stile della lavorazione.
+    style.transparent = transparentResult || nearestSurface || (blend && !preview_.sceneResult);
+    style.nearestSurface = nearestSurface;
     style.xray = blend && !preview_.sceneResult;
     style.spatial = preview_.definition.feature == BodyFeature::SpatialSketch
                  || preview_.definition.feature == BodyFeature::ExtractedCurve;

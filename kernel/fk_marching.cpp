@@ -196,6 +196,237 @@ public:
     }
 };
 
+// Per una pezza polinomiale Su e Sv sono combinazioni convesse
+// (a meno di un fattore positivo) delle differenze dei poli. Se tutti
+// i loro prodotti vettoriali hanno una componente concorde sul piano
+// tangente analitico, la pezza non puo' contenere un contatto tangente.
+bool transversePatch(const BSplineSurface &patch, const Vec3 &normal, double noise) {
+    const int p = patch.uDegree(), q = patch.vDegree();
+    if (p < 1 || q < 1 || p > 5 || q > 5) return false;
+    const Vec3 origin = patch.pole(0, 0);
+    const Vec3 axis = cross(patch.pole(1, 0) - origin, patch.pole(0, 1) - origin);
+    const Vec3 tangent = axis - dot(axis, normal) * normal;
+    const double length = norm(tangent);
+    if (!(length > 0.)) return false;
+    const Vec3 direction = tangent / length;
+    Vec3 du[30], dv[30];
+    int nu = 0, nv = 0;
+    for (int i = 0; i <= p; ++i) {
+        for (int j = 0; j <= q; ++j) {
+            if (patch.weight(i, j) != patch.weight(0, 0)) return false;
+            const Vec3 point = patch.pole(i, j);
+            if (i) du[nu++] = point - patch.pole(i - 1, j);
+            if (j) dv[nv++] = point - patch.pole(i, j - 1);
+        }
+    }
+    for (int j = 0; j < nv; ++j) {
+        const double size = norm(dv[j]);
+        if (!(size > noise)) return false;
+        dv[j] = dv[j] / size;
+    }
+    for (int i = 0; i < nu; ++i) {
+        const double size = norm(du[i]);
+        if (!(size > noise)) return false;
+        const Vec3 test = cross(direction, du[i] / size);
+        for (int j = 0; j < nv; ++j)
+            if (!(dot(test, dv[j]) > 0.01)) return false;
+    }
+    return true;
+}
+
+// Su una pezza polinomiale Su x Sv è una combinazione a coefficienti
+// non negativi dei prodotti delle differenze di controllo. Se le loro
+// direzioni sono in una calotta più piccola di un emisfero, anche la
+// normale unitaria è nella calotta. Il raggio è una corda, non un angolo.
+struct NormalCap {
+    Vec3 axis;
+    double radius = 2.;
+};
+
+// Per una spline razionale S = H/W, le direzioni di Su sono quelle
+// di W Hu - H Wu. Raggruppando i prodotti delle basi di Bernstein
+// per i+k e j+l si ottengono pesi non negativi per ogni coefficiente.
+// Per i > k il contributo è (i-k) wij wkl (Pij - Pkl) moltiplicato
+// per i quattro binomiali. Il fattore comune 1/(u(1-u)) si semplifica
+// con le potenze del prodotto, anche agli estremi. Analogo in V.
+int rationalDirections(const BSplineSurface &s, bool alongU, Vec3 *out, Vec3 &sum, double noise) {
+    const int p = alongU ? s.uDegree() : s.vDegree(), q = alongU ? s.vDegree() : s.uDegree();
+    const auto pole = [&](int i, int j) { return alongU ? s.pole(i,j) : s.pole(j,i); };
+    const auto weight = [&](int i, int j) { return alongU ? s.weight(i,j) : s.weight(j,i); };
+    // Al massimo (2*5-1)*(2*5+1) coefficienti per direzione.
+    double a[6]{1.}, b[6]{1.}, factors[99]{};
+    for (int i = 1; i <= p; ++i) a[i] = a[i-1] * (p-i+1) / i;
+    for (int j = 1; j <= q; ++j) b[j] = b[j-1] * (q-j+1) / j;
+    for (int i = 1; i <= p; ++i)
+        for (int k = 0; k < i; ++k)
+            for (int j = 0; j <= q; ++j)
+                for (int l = 0; l <= q; ++l) {
+                    const int index = (i+k-1)*(2*q+1)+j+l;
+                    const double f = (i-k)*a[i]*a[k]*b[j]*b[l]*weight(i,j)*weight(k,l);
+                    if (!(f >= 1e-100 && f <= 1e100)) return 0;
+                    out[index] += f * (pole(i,j) - pole(k,l));
+                    factors[index] += f;
+                }
+    const int count = (2*p-1)*(2*q+1);
+    for (int i = 0; i < count; ++i) {
+        out[i] = out[i] / factors[i];
+        if (!(norm(out[i]) > noise)) return 0;
+        sum += out[i];
+    }
+    return count;
+}
+
+NormalCap patchNormals(const BSplineSurface &patch, double noise) {
+    const int p = patch.uDegree(), q = patch.vDegree();
+    if (p < 1 || q < 1 || p > 5 || q > 5) return {};
+    Vec3 du[99], dv[99], u, v;
+    int nu = 0, nv = 0;
+    if (patch.isRational()) {
+        nu = rationalDirections(patch, true, du, u, noise);
+        nv = rationalDirections(patch, false, dv, v, noise);
+        if (!nu || !nv) return {};
+    } else {
+        for (int i = 0; i <= p; ++i)
+            for (int j = 0; j <= q; ++j) {
+                const Vec3 point = patch.pole(i, j);
+                if (i) u += (du[nu++] = point - patch.pole(i - 1, j));
+                if (j) v += (dv[nv++] = point - patch.pole(i, j - 1));
+            }
+    }
+    const Vec3 axis = cross(u, v);
+    const double axisLength = norm(axis);
+    if (!(axisLength > noise * noise) || !std::isfinite(axisLength)) return {};
+    const Vec3 unit = axis / axisLength;
+    double limit = 0.;
+    for (int j = 0; j < nv; ++j) {
+        const double size = norm(dv[j]);
+        if (!(size > noise)) return {};
+        dv[j] = dv[j] / size;
+    }
+    for (int i = 0; i < nu; ++i) {
+        const double size = norm(du[i]);
+        if (!(size > noise)) return {};
+        const Vec3 a = du[i] / size;
+        for (int j = 0; j < nv; ++j) {
+            const Vec3 n = cross(a, dv[j]);
+            const double length = norm(n);
+            if (!(length > .01)) return {};
+            const double d = squaredNorm(n / length - unit);
+            if (!(d < 1.)) return {};
+            limit = std::max(limit, d);
+        }
+    }
+    return {unit, std::sqrt(limit)};
+}
+
+// Cache limitata alla coppia di superfici. Un seme può essere vicino
+// a più rami: per escludere la tangenza vanno verificate tutte le coppie.
+class PatchNormals {
+    struct Entry {
+        NormalCap cap;
+        std::vector<std::pair<Box, NormalCap>> parts;
+    };
+    std::map<int, Entry> caps_;
+
+    // Se l'intera pezza ammette normali quasi parallele, restringi
+    // il certificato alle sottoparti vicine al seme. Non vengono
+    // introdotti nodi sulla superficie usata per l'intersezione.
+    static void refine(const BSplineSurface &patch, double noise, int depth, Entry &entry) {
+        const auto span = depth % 2 ? patch.uDomain() : patch.vDomain();
+        const double mid = .5 * (span.lo + span.hi);
+        if (!depth || !(span.lo < mid && mid < span.hi)) {
+            entry.parts.emplace_back(patchBox(patch), patchNormals(patch, noise));
+            return;
+        }
+        auto parts = splitPatch(patch, depth % 2 != 0);
+        refine(parts.first, noise, depth - 1, entry);
+        refine(parts.second, noise, depth - 1, entry);
+    }
+public:
+    template<class Test>
+    bool allNear(const BSplineSurface &surface, const Vec3 &seed, double radius, const Test &test) {
+        const auto tree = surface.cachedPatchTree();
+        if (tree->nodes.empty()) return false;
+        const double scale = std::max({1., norm(tree->nodes[0].lo), norm(tree->nodes[0].hi)});
+        const double reach = radius + 1e-10 * scale;
+        bool found = false;
+        const auto visit = [&](const auto &self, int index) -> bool {
+            cancellationPoint();
+            const auto &node = tree->nodes[std::size_t(index)];
+            for (int d = 0; d < 3; ++d)
+                if (seed[d] < node.lo[d] - reach || seed[d] > node.hi[d] + reach) return true;
+            if (node.leaf < 0) return self(self, node.first) && self(self, node.second);
+            found = true;
+            if (caps_.size() >= 512) caps_.clear();
+            auto [it, fresh] = caps_.try_emplace(node.leaf);
+            Entry &entry = it->second;
+            const auto patches = surface.cachedBezierPatches();
+            const auto &patch = (*patches)[std::size_t(node.leaf)];
+            if (fresh) entry.cap = patchNormals(patch, 1e-9 * scale);
+            if (entry.cap.radius < 1. && test(entry.cap)) return true;
+            if (patch.uDegree() > 5 || patch.vDegree() > 5 || entry.cap.radius < .01) return false;
+            if (entry.parts.empty()) refine(patch, 1e-9 * scale, patch.isRational() ? 2 : 4, entry);
+            for (const auto &[box, cap] : entry.parts) {
+                bool near = true;
+                for (int d = 0; d < 3; ++d)
+                    if (seed[d] < box.lo[d] - reach || seed[d] > box.hi[d] + reach) near = false;
+                if (near && !(cap.radius < 1. && test(cap))) return false;
+            }
+            return true;
+        };
+        return visit(visit, 0) && found;
+    }
+};
+
+// Verifica tutte le pezze che potrebbero ricevere la proiezione, anche
+// se piu' rami della superficie passano per lo stesso punto.
+bool transverseSeed(const Surface &analytic, const Surface &freeform, const Vec3 &seed, double radius, PatchNormals &caps) {
+    if (freeform.type() != SurfaceType::BSpline) return false;
+    Vec3 normal;
+    if (analytic.type() == SurfaceType::Plane) {
+        normal = static_cast<const Plane &>(analytic).frame().zDir();
+    } else if (analytic.type() == SurfaceType::Cylinder) {
+        const auto &cylinder = static_cast<const CylindricalSurface &>(analytic);
+        const Vec3 axis = cylinder.frame().zDir(), delta = seed - cylinder.frame().origin();
+        const Vec3 radial = delta - dot(delta, axis) * axis;
+        const double r = norm(radial);
+        if (!(r > radius && std::abs(r - cylinder.radius()) <= radius && r > 1e-10 * norm(delta))) return false;
+        normal = radial / r;
+    } else if (analytic.type() == SurfaceType::Cone || analytic.type() == SurfaceType::Torus ||
+               analytic.type() == SurfaceType::Sphere) {
+        // Usa la stessa proiezione analitica e lo stesso jet di makeNode.
+        // Su poli e vertici rimane attiva la ricerca completa.
+        const auto q = projectPoint(analytic, seed);
+        if (q.distance > radius) return true;
+        Vec3 jet[4];
+        analytic.evaluate(q.u, q.v, 1, jet);
+        const Vec3 n = cross(jet[kU], jet[kV]);
+        const double length = norm(n);
+        if (!(length > 1e-12 * (squaredNorm(jet[kU]) + squaredNorm(jet[kV])))) return false;
+        normal = n / length;
+    } else return false;
+    const auto &spline = static_cast<const BSplineSurface &>(freeform);
+    const auto tree = spline.cachedPatchTree();
+    if (tree->nodes.empty()) return false;
+    const auto patches = spline.cachedBezierPatches();
+    const double scale = std::max({1., norm(seed), tree->largestPatchDiagonal});
+    const double reach = radius + 1e-10 * scale;
+    bool found = false;
+    const auto visit = [&](const auto &self, int index) -> bool {
+        cancellationPoint();
+        const auto &node = tree->nodes[std::size_t(index)];
+        for (int d = 0; d < 3; ++d)
+            if (seed[d] < node.lo[d] - reach || seed[d] > node.hi[d] + reach) return true;
+        if (node.leaf < 0) return self(self, node.first) && self(self, node.second);
+        found = true;
+        return transversePatch((*patches)[std::size_t(node.leaf)], normal, 1e-9 * scale);
+    };
+    if (visit(visit, 0) && found) return true;
+    return caps.allNear(spline, seed, radius, [&](const NormalCap &cap) {
+        return norm(cross(normal, cap.axis)) > cap.radius + .01;
+    });
+}
+
 class Marcher {
 public:
     Marcher(const Surface &a, const Surface &b, const Box &bounds, const SurfaceIntersectionOptions &options)
@@ -279,6 +510,7 @@ private:
 
     const Surface &a_, &b_;
     ProjectionWorkspace projectionA_, projectionB_;
+    PatchNormals normalsA_, normalsB_;
     Box bounds_;
     double tolerance_, fitTolerance_, scale_, h0_, hMax_, hMin_;
     double curveDeviation_ = 0.0, pcurveDeviation_ = 0.0;
@@ -1006,12 +1238,28 @@ bool Marcher::completeToContact(const Node &seed, std::vector<Node> &nodes, Vec3
 }
 
 void Marcher::traceFrom(const Vec3 &seedPoint, SurfaceIntersection &out, bool singularOnly) {
+    // Un seme già coperto non richiede due proiezioni globali. Tra
+    // questo controllo e la correzione regolare out non viene modificato.
+    if (knownPoint(seedPoint, out)) return;
+    // Solo la ricerca preliminare di tangenze. Il tracciamento conserva
+    // le due proiezioni globali e tutti i controlli di correzione e fit.
+    if (singularOnly && (transverseSeed(a_, b_, seedPoint, 100. * tolerance_, normalsB_)
+                      || transverseSeed(b_, a_, seedPoint, 100. * tolerance_, normalsA_))) return;
+    if (singularOnly && a_.type() == SurfaceType::BSpline && b_.type() == SurfaceType::BSpline) {
+        const auto &a = static_cast<const BSplineSurface &>(a_), &b = static_cast<const BSplineSurface &>(b_);
+        const double reach = 100. * tolerance_;
+        // Il seno può diminuire al massimo della somma delle due corde.
+        // Margine come in transversePatch, dieci volte la soglia del seme.
+        if (normalsA_.allNear(a, seedPoint, reach, [&](const NormalCap &na) {
+            return normalsB_.allNear(b, seedPoint, reach, [&](const NormalCap &nb) {
+                return norm(cross(na.axis, nb.axis)) > na.radius + nb.radius + .01;
+            });
+        })) return;
+    }
     const SurfaceProjection pa = projectionA_.project(seedPoint), pb = projectionB_.project(seedPoint);
     if (pa.distance > 100.0 * tolerance_ || pb.distance > 100.0 * tolerance_) return;
     Params x{pa.u, pa.v, pb.u, pb.v};
     Node seed;
-    // Gia' su una curva di tangenza (o su un punto noto).
-    if (knownPoint(seedPoint, out)) return;
     // Vicino a un punto di tangenza: lo si cerca e se ne tracciano i rami.
     const bool regular = makeNode(x, Vec3(), seed);
     if (!regular || seed.sine < 1e-3) {
@@ -1027,7 +1275,7 @@ void Marcher::traceFrom(const Vec3 &seedPoint, SurfaceIntersection &out, bool si
             return;
         }
     }
-    if (singularOnly || knownPoint(seedPoint, out)) return;
+    if (singularOnly) return;
     Constraint plane;
     plane.normal = seed.t;
     plane.origin = seedPoint;
@@ -1159,8 +1407,11 @@ void Marcher::traceCurve(const Node &seed, SurfaceIntersection &out) {
 
 bool Marcher::knownPoint(const Vec3 &p, const SurfaceIntersection &out) const {
     for (const std::vector<IntersectionCurve> *curves : {&out.curves, &out.tangentCurves})
-        for (const IntersectionCurve &curve : *curves)
-            if (projectPoint(*curve.curve, p, curve.range).distance <= 10.0 * tolerance_) return true;
+        for (const IntersectionCurve &curve : *curves) {
+            const auto candidates = projectPointCandidatesWithin(*curve.curve, p, curve.range, 10.0 * tolerance_);
+            for (const auto &q : candidates)
+                if (q.distance <= 10.0 * tolerance_) return true;
+        }
     for (const std::vector<Vec3> *points : {&out.tangentPoints, &out.isolatedPoints, &out.singularPoints})
         for (const Vec3 &q : *points)
             if (distance(p, q) <= 10.0 * tolerance_) return true;
@@ -1798,11 +2049,41 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
             if (distance(known, p) <= 1e-3 * leafSize) return;
         seeds.push_back(p);
     };
+    // Il cilindro non puo' tagliare una pezza interamente interna al
+    // cilindro o separata da un suo piano tangente. Il margine include
+    // anche la soglia d'accettazione di Newton e il rumore di coordinate.
+    const auto clearOfCylinder = [&](const Surface &analytic, const BSplineSurface &patch) {
+        if (analytic.type() != SurfaceType::Cylinder) return false;
+        const auto &c = static_cast<const CylindricalSurface &>(analytic);
+        const auto &frame = c.frame();
+        const Vec3 axis = frame.zDir();
+        const auto radial = [&](const Vec3 &point) {
+            const Vec3 delta = point - frame.origin();
+            return delta - dot(delta, axis) * axis;
+        };
+        Vec3 direction = radial(patch.pole(0, 0));
+        const double length = norm(direction);
+        if (!(length > 0.)) return false;
+        direction = direction / length;
+        bool inside = true, outside = true;
+        for (int i = 0; i < patch.uPoleCount(); ++i)
+            for (int j = 0; j < patch.vPoleCount(); ++j) {
+                const Vec3 point = patch.pole(i, j), r = radial(point);
+                const double pad = 100. * tolerance + 1e-9 * scale
+                    + 1e-12 * (norm(point) + norm(frame.origin()) + c.radius());
+                inside = inside && norm(r) < c.radius() - pad;
+                outside = outside && dot(direction, r) > c.radius() + pad;
+                if (!inside && !outside) return false;
+            }
+        return true;
+    };
     std::function<void(const BSplineSurface &, const BSplineSurface &, int)> search = [&](const BSplineSurface &pa, const BSplineSurface &pb,
                                                                                          int depth) {
         cancellationPoint();
         const Box boxA = patchBox(pa), boxB = patchBox(pb);
         if (!boxA.padded(tolerance).overlaps(boxB) || !boxA.overlaps(area) || !boxB.overlaps(area)) return;
+        if ((b.type() == SurfaceType::BSpline && clearOfCylinder(a, pb))
+            || (a.type() == SurfaceType::BSpline && clearOfCylinder(b, pa))) return;
         // Conta i nodi candidati anche nei livelli ricorsivi: i figli
         // disgiunti non richiedono alcuna ricerca o suddivisione.
         if (++visits > 400000) throw std::domain_error("intersectSurfaces: suddivisione per i semi troppo profonda");
@@ -2143,6 +2424,44 @@ static bool disjointSplineCarriers(const Surface &a, const Surface &b, const Box
 // nodo tra una pezza sopra e una fuori sono i tagli (isoparametriche esatte).
 // Vero se una parte coincide.
 static bool splineCoincidence(const Surface &a, const Surface &b, const Box &bounds, double tolerance, SurfaceIntersection &out) {
+    // La coincidenza richiede almeno un blocco 2 x 2 nella griglia
+    // 5 x 5 di una pezza vicina. Ogni blocco contiene uno dei quattro
+    // campioni con entrambi gli indici dispari. Prima delle proiezioni
+    // escludi solo per distanza o trasversalità su tutti i rami.
+    if (a.type() == SurfaceType::BSpline && b.type() == SurfaceType::BSpline) {
+        const auto possible = [&](const BSplineSurface &self, const BSplineSurface &other) {
+            const auto tree = self.cachedPatchTree();
+            const auto patches = self.cachedBezierPatches();
+            if (tree->nodes.empty()) return true;
+            PatchNormals normals;
+            const double factor = 512 * kMachineEpsilon * (self.uDegree()+1) * (self.vDegree()+1);
+            const auto visit = [&](const auto &recurse, int index) -> bool {
+                cancellationPoint();
+                const auto &node = tree->nodes[std::size_t(index)];
+                const double margin = factor * std::max({1., norm(node.lo), norm(node.hi)});
+                if (!Box{node.lo, node.hi}.padded(tolerance + margin).overlaps(bounds)) return false;
+                if (node.leaf < 0) return recurse(recurse, node.first) || recurse(recurse, node.second);
+                const auto &patch = (*patches)[std::size_t(node.leaf)];
+                const Interval us = patch.uDomain(), vs = patch.vDomain();
+                for (int i : {1, 3}) for (int j : {1, 3}) {
+                    const double u = us.lo + (.1 + .2 * i) * us.length();
+                    const double v = vs.lo + (.1 + .2 * j) * vs.length();
+                    const Vec3 point = self.point(u, v);
+                    if (!surfaceMayBeWithinTolerance(other, point, tolerance)) continue;
+                    Vec3 direction;
+                    try { direction = self.normal(u, v); }
+                    catch (const std::exception &) { return true; }
+                    if (!normals.allNear(other, point, tolerance, [&](const NormalCap &cap) {
+                        return norm(cross(direction, cap.axis)) > cap.radius + .01;
+                    })) return true;
+                }
+                return false;
+            };
+            return visit(visit, 0);
+        };
+        const auto &x = static_cast<const BSplineSurface &>(a), &y = static_cast<const BSplineSurface &>(b);
+        if (!possible(x,y) && !possible(y,x)) return false;
+    }
     enum class Cover { On, Off, Mixed };
     // Sopra l'altra e con la stessa normale (una curva di tangenza non basta:
     // serve un blocco 2 x 2 di campioni, che nessuna curva contiene).

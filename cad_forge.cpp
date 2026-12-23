@@ -54,6 +54,7 @@
 #include "fk_curve_ops.h"
 #include "fk_project.h"
 #include "cad_memory.h"
+#include "cad_projection_memory.h"
 #include "fk_parallel.h"
 #include "fk_thicken.h"
 #include "fk_shell.h"
@@ -848,15 +849,23 @@ ForgeBody forgeTrimSketchTool(const ForgeBody &target, const SketchObject &sketc
     }
 }
 
-Vec3 forgeProjectionDirection(const Body &target, const SketchObject &sketch, bool reverse) {
+static Vec3 projectionDirection(const Body &target, const SketchObject &sketch, bool reverse,
+                                std::size_t &faceCount) {
     const Frame3 axes = sketchAxes(sketch);
     Box box;
     for (VertexId vertex : target.vertices()) box.add(target.vertex(vertex).point);
-    for (FaceId face : target.faces()) box.add(faceBox(target, face));
+    const auto faces = target.faces();
+    faceCount = faces.size();
+    for (FaceId face : faces) box.add(faceBox(target, face));
     // Verso il corpo: dalla parte del piano dove sta il centro del suo box.
     const double side = dot(0.5 * (box.lo + box.hi) - axes.origin(), axes.zDir());
     Vec3 direction = side > 0.0 ? axes.zDir() : -1.0 * axes.zDir();
     return reverse ? -1.0 * direction : direction;
+}
+
+Vec3 forgeProjectionDirection(const Body &target, const SketchObject &sketch, bool reverse) {
+    std::size_t faceCount;
+    return projectionDirection(target, sketch, reverse, faceCount);
 }
 
 ForgeBody forgeProjectedCut(const ForgeBody &target, const SketchObject &sketch, int mode, bool reverse, QString *error, QString *summary) {
@@ -874,8 +883,10 @@ ForgeBody forgeProjectedCut(const ForgeBody &target, const SketchObject &sketch,
         const ProjectedCutMode cutMode = mode == 1 ? ProjectedCutMode::KeepInside : (mode == 2 ? ProjectedCutMode::SplitOnly : ProjectedCutMode::RemoveInside);
         BodyHistory declared;
         ProjectionOptions options;
-        options.rays.availableMemory = &availableMemoryBytes;
-        Body result = projectedProfileCut(*target, axes, profile.regions, profile.chains, forgeProjectionDirection(*target, sketch, reverse),
+        std::size_t faceCount;
+        const Vec3 direction = projectionDirection(*target, sketch, reverse, faceCount);
+        options.rays.availableMemory = NativeMemory::projectionMemoryProbe(segments.size(), faceCount);
+        Body result = projectedProfileCut(*target, axes, profile.regions, profile.chains, direction,
                                           cutMode, &report, options, &declared);
         if (summary) {
             *summary = QStringLiteral("%1 tratti impressi, %2 su bordi esistenti (entro %5 mm), %3 pezzi di faccia tolti; scarto massimo %4 mm.")
@@ -947,7 +958,8 @@ QVector<ForgeCurve> forgeProjectedCurves(const ForgeBody &target, const SketchOb
         if (segments.empty()) throw std::domain_error("lo schizzo non contiene curve utilizzabili");
         const Profile profile = buildProfile(segments, sketchConnectionTolerance());
         const Frame3 axes = sketchAxes(sketch);
-        const Vec3 direction = forgeProjectionDirection(*target, sketch, reverse);
+        std::size_t faceCount;
+        const Vec3 direction = projectionDirection(*target, sketch, reverse, faceCount);
         std::vector<const ProfileLoop *> loops;
         for (const ProfileRegion &region : profile.regions) {
             loops.push_back(&region.outer);
@@ -961,7 +973,7 @@ QVector<ForgeCurve> forgeProjectedCurves(const ForgeBody &target, const SketchOb
             loopEnd.push_back(spans.size());
         }
         ProjectionOptions options;
-        options.rays.availableMemory = &availableMemoryBytes;
+        options.rays.availableMemory = NativeMemory::projectionMemoryProbe(spans.size(), faceCount);
         const auto projected = projectCurves(*target, spans, direction, options);
         double deviation = 0.0;
         std::size_t next = 0;
@@ -2355,7 +2367,7 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
     options.faces = faces;
     const std::unique_ptr<SurfaceBatchEvaluator> accelerator = makeTessellationAccelerator();
     options.accelerator = accelerator.get();
-    Tessellation mesh = tessellate(body, options);
+    Tessellation mesh = tessellateForDisplay(body, options);
     qsizetype points = 0, corners = 0;
     for (const auto &face : mesh.faces) {
         points += qsizetype(face.points.size());
@@ -2760,7 +2772,14 @@ static void forgeLocalPreviewDisplay(const QVector<const Body *> &bases, const B
             patchFaces.append(face.index);
             patchFaceSet.insert(face.index);
             for (LoopId loop : result.face(face).loops)
-                for (FinId fin : result.loopFins(loop)) patchEdges.insert(result.fin(fin).edge.index);
+                for (FinId fin : result.loopFins(loop)) {
+                    const EdgeId id = result.fin(fin).edge;
+                    const auto &edge = result.edge(id);
+                    // La mesh di scena esclude le cuciture interne alla stessa faccia.
+                    if (edge.forward.valid() && edge.backward.valid()
+                        && result.finFace(edge.forward) == result.finFace(edge.backward)) continue;
+                    patchEdges.insert(id.index);
+                }
         }
     }
     if (patchFaces.isEmpty()) return;
@@ -2768,29 +2787,38 @@ static void forgeLocalPreviewDisplay(const QVector<const Body *> &bases, const B
     // In modifica la mesh dell'esatto stesso body e' gia' visualizzata.
     // Estrai la patch tramite gli ID topologici, senza proiezioni dei vertici
     // o nuova tassellazione. Cache vecchie senza ID usano il percorso normale.
-    if (existingDisplay && !retainedDisplay
+    if (existingDisplay && existingDisplay->quality == quality
         && existingDisplay->vertices.size() % 3 == 0
         && existingDisplay->normals.size() == existingDisplay->vertices.size()
         && existingDisplay->triangleFaces.size() == existingDisplay->vertices.size() / 3
         && existingDisplay->edgeIds.size() == existingDisplay->edges.size()) {
         std::set<int> availableFaces(existingDisplay->triangleFaces.begin(), existingDisplay->triangleFaces.end());
         std::set<int> availableEdges(existingDisplay->edgeIds.begin(), existingDisplay->edgeIds.end());
-        const bool complete = std::includes(availableFaces.begin(), availableFaces.end(), patchFaceSet.begin(), patchFaceSet.end())
+        // Un taglio richiede anche la parte opaca. Con una vecchia cache
+        // parziale non si devono perdere le facce conservate.
+        const auto faces = result.faces();
+        const bool complete = (!retainedDisplay || std::all_of(faces.begin(), faces.end(), [&](FaceId id) {
+                return availableFaces.count(id.index) != 0;
+            }))
+            && std::includes(availableFaces.begin(), availableFaces.end(), patchFaceSet.begin(), patchFaceSet.end())
             && std::includes(availableEdges.begin(), availableEdges.end(), patchEdges.begin(), patchEdges.end());
         if (complete) {
             display.quality = existingDisplay->quality;
             for (qsizetype triangle = 0; triangle < existingDisplay->triangleFaces.size(); ++triangle) {
                 const int face = existingDisplay->triangleFaces[triangle];
-                if (!patchFaceSet.count(face)) continue;
+                auto *target = patchFaceSet.count(face) ? &display : retainedDisplay;
+                if (!target) continue;
                 const qsizetype first = 3 * triangle;
-                appendDisplayTriangle(display, face,
+                appendDisplayTriangle(*target, face,
                     {existingDisplay->vertices[first], existingDisplay->vertices[first+1], existingDisplay->vertices[first+2]},
                     {existingDisplay->normals[first], existingDisplay->normals[first+1], existingDisplay->normals[first+2]});
             }
             for (qsizetype edge = 0; edge < existingDisplay->edgeIds.size(); ++edge) {
-                if (!patchEdges.count(existingDisplay->edgeIds[edge])) continue;
-                display.edgeIds.append(existingDisplay->edgeIds[edge]);
-                display.edges.append(existingDisplay->edges[edge]);
+                const int id = existingDisplay->edgeIds[edge];
+                auto *target = patchEdges.count(id) ? &display : retainedDisplay;
+                if (!target) continue;
+                target->edgeIds.append(id);
+                target->edges.append(existingDisplay->edges[edge]);
             }
             forgeSurfaceConstructionCurves(result, display, divisions, true, patchFaces);
             return;
@@ -2844,12 +2872,13 @@ void forgeBlendPreviewDisplay(const Body &base, const Body &result, int quality,
 }
 
 void forgeExtrusionPreviewDisplay(const QVector<ForgeBody> &bases, const Body &result, int quality,
-                                  BodyDisplay &display, int divisions, BodyDisplay *retainedDisplay) {
+                                  BodyDisplay &display, int divisions, BodyDisplay *retainedDisplay,
+                                  const BodyDisplay *existingDisplay) {
     QVector<const Body *> raw;
     raw.reserve(bases.size());
     for (const ForgeBody &base : bases)
         if (base) raw.append(base.get());
-    forgeLocalPreviewDisplay(raw, result, quality, display, divisions, retainedDisplay);
+    forgeLocalPreviewDisplay(raw, result, quality, display, divisions, retainedDisplay, existingDisplay);
 }
 
 void forgeWarmPickCaches(const Body &body) {

@@ -11,6 +11,8 @@
 #include "cad_workspace.h"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <cmath>
 #include <exception>
 #include <memory>
@@ -18,6 +20,7 @@
 #include <vector>
 
 #include <QBuffer>
+#include <QtEndian>
 #include <QElapsedTimer>
 #include <QSet>
 #include <QCryptographicHash>
@@ -100,6 +103,7 @@ constexpr char kMagic[4] = {'F', 'C', 'A', 'D'};
 // 93 divisione associativa di una superficie con tutte le facce mantenute.
 // 97 catene cinematiche piane chiuse.
 // 99 vincoli di coincidenza planare e fissaggio nel formato nativo.
+// 101 percorso HDRI opzionale nel blocco RND5.
 // 100 chiusura opzionale a raggio zero sui vertici misti di ordine superiore.
 // 98 materiale, texture e composizione fotografica del pavimento.
 // 96 soluzione simultanea dei vincoli e posa libera.
@@ -1257,7 +1261,7 @@ constexpr quint32 kBodyCacheTag = 0x46434332;  // "FCC2"
 // 23: pose rigide relative al modello padre. 24: R0 su lamine e
 // vertici a concavità concorde, senza variazioni al formato dei record.
 // 25: corrispondenza automatica fra svolte di profili concavi.
-constexpr quint32 kBodyCacheVersion = 25;
+constexpr quint32 kBodyCacheVersion = 26;
 bool usesAutomaticLoftAlignment(const ExtrusionObject &body) {
     if (body.feature != BodyFeature::Loft || !body.loftCorrespondences.isEmpty() || !body.loftGuides.isEmpty()
         || !body.loftEdgeGuides.isEmpty() || !body.loftGuidePaths.isEmpty()) return false;
@@ -1381,8 +1385,8 @@ bool readDisplay(ReadStream &in, BodyDisplay &display, quint32 cacheVersion) {
     return in.status() == QDataStream::Ok && quality >= 0 && reasonableDisplay(display);
 }
 
-// Solo copertura e origini dichiarate: nessuna inferenza al salvataggio.
-// Le dimensioni delle tabelle si ricavano dai B-rep al caricamento.
+// Schemi 1–3: origini dichiarate. Con operandi differiti lo schema 4
+// conserva anche dimensioni, origini inferite e nomi già risolti.
 QByteArray writeDeclaredHistory(const DeclaredHistorySnapshot &snapshot, const QVector<ExtrusionObject> &bodies) {
     if (!snapshot.history) return {};
     const auto &history = *snapshot.history;
@@ -1390,7 +1394,7 @@ QByteArray writeDeclaredHistory(const DeclaredHistorySnapshot &snapshot, const Q
     for (int k = 0; k < 3; ++k)
         for (int r = 0; r < history.resultSize(Kernel::EntityKind(k)); ++r)
             any = any || history.isDeclared(Kernel::EntityKind(k), r);
-    if (!any || history.operandCount() != snapshot.operandIndices.size()) return {};
+    if ((!any && !snapshot.names) || history.operandCount() != snapshot.operandIndices.size()) return {};
     QByteArray data;
     QDataStream out(&data, QIODevice::WriteOnly);
     out.setVersion(QDataStream::Qt_6_0);
@@ -1399,18 +1403,24 @@ QByteArray writeDeclaredHistory(const DeclaredHistorySnapshot &snapshot, const Q
     };
     const bool hasSubshapes = snapshot.labels && (hasAliases(snapshot.labels->edges) || hasAliases(snapshot.labels->vertices));
     const bool hasFaces = snapshot.labels && hasAliases(snapshot.labels->faces);
-    const quint32 schema = hasSubshapes ? 3 : hasFaces ? 2 : 1;
+    const quint32 schema = snapshot.names ? 4 : hasSubshapes ? 3 : hasFaces ? 2 : 1;
     out << schema << quint32(snapshot.operandIndices.size()); // Gli schemi 1 e 2 mantengono lo stesso formato.
-    for (int operand : snapshot.operandIndices) out << qint32(operand) << quint64(bodies.at(operand).featureId);
+    for (int n = 0; n < snapshot.operandIndices.size(); ++n) {
+        const int operand = snapshot.operandIndices.at(n);
+        out << qint32(operand) << quint64(bodies.at(operand).featureId);
+        if (schema == 4)
+            for (int k = 0; k < 3; ++k) out << qint32(history.operandSize(n, Kernel::EntityKind(k)));
+    }
     for (int k = 0; k < 3; ++k) {
         const auto kind = Kernel::EntityKind(k);
         QVector<int> covered;
         for (int r = 0; r < history.resultSize(kind); ++r)
-            if (history.isDeclared(kind, r)) covered.append(r);
+            if (history.isDeclared(kind, r) || (snapshot.names && !history.origins(kind, r).empty())) covered.append(r);
         out << quint32(covered.size());
         for (int r : covered) {
             const auto &links = history.origins(kind, r);
             out << qint32(r) << quint32(links.size());
+            if (schema == 4) out << history.isDeclared(kind, r);
             for (const auto &link : links)
                 out << qint32(link.operand) << quint8(link.kind) << qint32(link.index) << quint8(link.relation);
         }
@@ -1426,11 +1436,15 @@ QByteArray writeDeclaredHistory(const DeclaredHistorySnapshot &snapshot, const Q
             for (const auto &alias : aliases) out << QString::fromStdString(alias);
         }
     };
-    if (schema >= 2) writeAliases(snapshot.labels->faces);
-    if (schema == 3) {
-        writeAliases(snapshot.labels->edges);
-        writeAliases(snapshot.labels->vertices);
+    const DeclaredAliases empty;
+    const auto &labels = snapshot.labels ? *snapshot.labels : empty;
+    if (schema >= 2) writeAliases(labels.faces);
+    if (schema >= 3) {
+        writeAliases(labels.edges);
+        writeAliases(labels.vertices);
     }
+    if (snapshot.names)
+        for (int k = 0; k < 3; ++k) writeAliases(snapshot.names->table(Kernel::EntityKind(k)));
     return out.status() == QDataStream::Ok ? data : QByteArray();
 }
 
@@ -1443,14 +1457,23 @@ bool readDeclaredHistory(const QByteArray &data, const ExtrusionObject &body, in
     quint32 version = 0, count = 0;
     in >> version >> count;
     const auto expected = featureGenealogyOperandIndices(body, index, bodies);
-    if (in.status() != QDataStream::Ok || version < 1 || version > 3 || count != quint32(expected.size())) return false;
+    if (in.status() != QDataStream::Ok || version < 1 || version > 4 || count != quint32(expected.size())) return false;
     std::vector<const Kernel::Body *> operands;
+    std::vector<int> sizes[3];
     for (int operand : expected) {
         qint32 savedIndex = -1;
         quint64 savedId = 0;
         in >> savedIndex >> savedId;
         if (in.status() != QDataStream::Ok || savedIndex != operand || savedId != bodies.at(operand).featureId) return false;
         operands.push_back(bodies.at(operand).forgeBody.get());
+        if (version == 4) {
+            for (auto &table : sizes) {
+                qint32 size = 0;
+                in >> size;
+                if (size < 0 || in.status() != QDataStream::Ok) return false;
+                table.push_back(size);
+            }
+        } else if (!operands.back()) return false;
     }
     const auto alive = [](const Kernel::Body &shape, Kernel::EntityKind kind, int entity) {
         if (kind == Kernel::EntityKind::Face) return shape.contains(Kernel::FaceId(entity));
@@ -1458,16 +1481,31 @@ bool readDeclaredHistory(const QByteArray &data, const ExtrusionObject &body, in
         return shape.contains(Kernel::VertexId(entity));
     };
     Kernel::BodyHistory history = Kernel::makeHistory(operands, *body.forgeBody);
+    if (version == 4) {
+        for (int n = 0; n < int(count); ++n)
+            for (int k = 0; k < 3; ++k)
+                if (operands[n] && sizes[k][n] != history.operandSize(n, Kernel::EntityKind(k))) return false;
+        history = Kernel::BodyHistory(int(count), sizes[2], sizes[1], sizes[0],
+            history.resultSize(Kernel::EntityKind::Face), history.resultSize(Kernel::EntityKind::Edge),
+            history.resultSize(Kernel::EntityKind::Vertex));
+    }
     for (int k = 0; k < 3; ++k) {
         const auto kind = Kernel::EntityKind(k);
         quint32 entities = 0;
         in >> entities;
         if (in.status() != QDataStream::Ok || entities > quint32(history.resultSize(kind))
             || quint64(entities) * 8 > quint64(in.device()->bytesAvailable())) return false;
+        int previous = -1;
         for (quint32 r = 0; r < entities; ++r) {
             qint32 entity = -1;
             quint32 origins = 0;
             in >> entity >> origins;
+            bool declared = true;
+            if (version == 4) {
+                in >> declared;
+                if (entity <= previous || (!declared && !origins)) return false;
+                previous = entity;
+            }
             if (in.status() != QDataStream::Ok || !alive(*body.forgeBody, kind, entity) || history.isDeclared(kind, entity)
                 || quint64(origins) * 10 > quint64(in.device()->bytesAvailable())) return false;
             std::vector<Kernel::HistoryLink> links;
@@ -1476,29 +1514,32 @@ bool readDeclaredHistory(const QByteArray &data, const ExtrusionObject &body, in
                 quint8 sourceKind = 255, relation = 255;
                 in >> operand >> sourceKind >> source >> relation;
                 if (in.status() != QDataStream::Ok || operand < 0 || operand >= int(operands.size()) || sourceKind > 2 || relation > 2
-                    || !alive(*operands[std::size_t(operand)], Kernel::EntityKind(sourceKind), source)) return false;
+                    || source < 0 || source >= history.operandSize(operand, Kernel::EntityKind(sourceKind))
+                    || (operands[operand] && !alive(*operands[operand], Kernel::EntityKind(sourceKind), source))) return false;
                 links.push_back({operand, Kernel::EntityKind(sourceKind), source, Kernel::HistoryRelation(relation)});
             }
-            history.declareOrigins(kind, entity, std::move(links));
+            if (declared) history.declareOrigins(kind, entity, std::move(links));
+            else for (const auto &link : links) history.addOrigin(kind, entity, link);
             if (history.origins(kind, entity).size() != origins) return false; // origini duplicate
         }
     }
     DeclaredAliases labels;
-    const auto readAliases = [&](Kernel::EntityKind kind) {
+    auto names = version == 4 ? std::make_shared<Kernel::ElementNames>() : nullptr;
+    const auto readAliases = [&](Kernel::EntityKind kind, bool resolved = false) {
         quint32 count = 0;
         in >> count;
         const auto capacity = history.resultSize(kind);
         if (in.status() != QDataStream::Ok || count > quint32(capacity)
             || quint64(count) * 8 > quint64(in.device()->bytesAvailable())) return false;
         if (!count) return true;
-        auto &table = labels.table(kind);
+        auto &table = resolved ? names->table(kind) : labels.table(kind);
         table.resize(std::size_t(capacity));
         for (quint32 i = 0; i < count; ++i) {
             qint32 id = -1;
             quint32 aliases = 0;
             in >> id >> aliases;
             if (in.status() != QDataStream::Ok || !alive(*body.forgeBody, kind, id)
-                || !history.isDeclared(kind, id) || !table[std::size_t(id)].empty()
+                || (!resolved && !history.isDeclared(kind, id)) || !table[std::size_t(id)].empty()
                 || aliases == 0 || quint64(aliases) * 4 > quint64(in.device()->bytesAvailable())) return false;
             auto &cell = table[std::size_t(id)];
             for (quint32 a = 0; a < aliases; ++a) {
@@ -1513,7 +1554,17 @@ bool readDeclaredHistory(const QByteArray &data, const ExtrusionObject &body, in
         return true;
     };
     if (version >= 2 && !readAliases(Kernel::EntityKind::Face)) return false;
-    if (version == 3 && (!readAliases(Kernel::EntityKind::Edge) || !readAliases(Kernel::EntityKind::Vertex))) return false;
+    if (version >= 3 && (!readAliases(Kernel::EntityKind::Edge) || !readAliases(Kernel::EntityKind::Vertex))) return false;
+    if (names) {
+        names->body = body.forgeBody.get();
+        for (int k = 0; k < 3; ++k) {
+            const auto kind = Kernel::EntityKind(k);
+            if (!readAliases(kind, true)) return false;
+            for (int i = 0; i < history.resultSize(kind); ++i)
+                if (alive(*body.forgeBody, kind, i) && names->primary(kind, i).empty()) return false;
+        }
+        snapshot.names = names;
+    }
     if (in.status() != QDataStream::Ok || !in.atEnd()) return false;
     snapshot.history = std::make_shared<const Kernel::BodyHistory>(std::move(history));
     snapshot.operandIndices = expected;
@@ -1521,7 +1572,88 @@ bool readDeclaredHistory(const QByteArray &data, const ExtrusionObject &body, in
     return true;
 }
 
+// Il tip di un corpo nascosto a mano resta un risultato. Un utensile consumato
+// e uno stadio superato, invece, servono solo alla modifica o al rollback.
+QVector<bool> deferredStages(const DocumentState &state) {
+    const auto &features = state.extrusions;
+    QVector<bool> deferred(features.size(), false);
+    QSet<quint64> tips, consumed;
+    for (const auto &model : state.modelBodies) tips.insert(model.tipFeatureId);
+    for (const auto &f : features) {
+        if (f.suppressed || !f.error.isEmpty() || f.historyRebuildPending) continue;
+        for (int operand : hiddenOperands(f, features)) {
+            if (operand < 0 || operand >= features.size()) continue;
+            const auto id = features.at(operand).modelBodyId;
+            if (id && id != f.modelBodyId) consumed.insert(id);
+        }
+    }
+    for (int i = 0; i < features.size(); ++i) {
+        const auto &f = features.at(i);
+        deferred[i] = (!state.assemblyDocument && f.modelBodyId && (f.deferredGeometry || f.forgeBody)
+            && !f.suppressed && !f.historyRebuildPending && f.error.isEmpty()
+            && (!tips.contains(f.featureId) || consumed.contains(f.modelBodyId)));
+    }
+    // Mantieni l'identità di passaggio degli stadi soppressi e i prototipi
+    // condivisi dalle pose. Le sorgenti importate restano nella definizione.
+    QHash<quint64, int> previous;
+    for (int i = 0; i < features.size(); ++i) {
+        const auto &f = features.at(i);
+        const int base = f.suppressed ? previous.value(f.modelBodyId, -1) : instanceSource(f, i, features);
+        if (base >= 0 && features.at(base).forgeBody) deferred[base] = false;
+        previous.insert(f.modelBodyId, i);
+    }
+    return deferred;
+}
+
+// Le grandi griglie di poli sono terne di double. Raggruppare gli stessi
+// byte di coordinate successive aiuta Zstandard. Nessuna conversione numerica.
+// Blocchi indipendenti in cache CPU, coda incompleta invariata.
+constexpr int kByteLanes = 3 * sizeof(double);
+constexpr int kLaneBlock = 2048 * kByteLanes;
+
+template<bool encode>
+void transposeCoordinates(char *bytes, qsizetype size) {
+    // Anche una parte con un solo risultato grande distribuisce il lavoro
+    // per blocchi. Sui campioni piccoli evita di avviare altri thread.
+    const auto workers = std::min<unsigned>(Kernel::threadCount(0), unsigned(size / (512 * 1024)));
+    Kernel::parallelFor(size / kLaneBlock, workers, [bytes](std::size_t n) {
+        std::array<char, kLaneBlock> block;
+        auto *dest = bytes + n * kLaneBlock;
+        std::memcpy(block.data(), dest, kLaneBlock);
+        for (int lane = 0; lane < kByteLanes; ++lane)
+            for (int i = 0; i < kLaneBlock / kByteLanes; ++i) {
+                const int raw = i * kByteLanes + lane, grouped = lane * (kLaneBlock / kByteLanes) + i;
+                dest[encode ? grouped : raw] = block[encode ? raw : grouped];
+            }
+    });
+}
+
+bool preferGroupedCoordinates(const std::string &data, quint8 compression) {
+    if (data.size() < 4 * 1024 * 1024) return false;
+    QByteArray sample;
+    for (int i : {1, 3, 5, 7})
+        sample.append(data.data() + (data.size() / kLaneBlock * i / 8) * kLaneBlock, kLaneBlock);
+    const auto plain = DocumentReadDetail::compress(sample, compression, 1).size();
+    transposeCoordinates<true>(sample.data(), sample.size());
+    return DocumentReadDetail::compress(sample, compression, 1).size() * 10 < plain * 9;
+}
+
 QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quint8 compression) {
+    auto deferred = deferredStages(state);
+    // Anteprime non registrate e B-rep opachi (es. un passaggio identico
+    // alla base) non forniscono nomi risolti. Tieni i loro operandi, senza
+    // forzare l'inferenza al salvataggio.
+    for (int i = state.extrusions.size() - 1; i >= 0; --i) {
+        const auto &f = state.extrusions.at(i);
+        if (deferred.at(i) || !f.forgeBody || f.cachedGeometry) continue;
+        for (int operand : bodyOperands(f)) {
+            if (operand < 0 || operand >= i || !deferred.at(operand)) continue;
+            const auto &source = state.extrusions.at(operand);
+            if (source.forgeBody && (source.forgeBody == f.forgeBody || !elementNamesOf(*f.forgeBody)))
+                deferred[operand] = false;
+        }
+    }
+    const bool compact = deferred.contains(true);
     QVector<int> suppressedResults;
     for (int index = 0; index < state.extrusions.size(); ++index) {
         const auto &body = state.extrusions.at(index);
@@ -1536,12 +1668,19 @@ QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quin
     const bool instances=std::any_of(state.extrusions.cbegin(),state.extrusions.cend(),assemblyInstance);
     const bool runout = std::any_of(state.extrusions.cbegin(), state.extrusions.cend(), usesVertexRunout);
     const bool autoLoft = std::any_of(state.extrusions.cbegin(), state.extrusions.cend(), usesAutomaticLoftAlignment);
-    const quint32 version = autoLoft ? kBodyCacheVersion : runout ? 24u : (instances ? 23u : 22u);
-    out << QByteArray(FORGECAD_SOURCE_HASH) << definitionHash(payload) << kBodyCacheTag << version
-        << quint32(state.extrusions.size());
+    const quint32 version = compact ? kBodyCacheVersion : autoLoft ? 25u : runout ? 24u : (instances ? 23u : 22u);
+    out << QByteArray(FORGECAD_SOURCE_HASH) << definitionHash(payload) << kBodyCacheTag;
+    const auto versionOffset = buffer.pos();
+    out << version << quint32(state.extrusions.size());
+    bool resolved = false;
     SnapshotChunkWriter chunks(out);
     for (int index = 0; index < state.extrusions.size(); ++index) {
         const ExtrusionObject &body = state.extrusions.at(index);
+        if (deferred.at(index)) {
+            out << quint8(3) << quint8(0);
+            chunks.write({});
+            continue;
+        }
         std::string data;
         const bool shared = assemblyInstance(body) && body.firstBody >= 0 && body.firstBody < index &&
                             body.forgeBody && body.forgeBody == state.extrusions.at(body.firstBody).forgeBody;
@@ -1556,7 +1695,9 @@ QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quin
                 data.clear();  // geometria che il formato non conosce: si ricalcolera'
             }
         }
-        out << quint8(positioned ? 2 : data.empty() ? 0 : 1);
+        const bool grouped = compact && preferGroupedCoordinates(data, compression);
+        if (grouped) transposeCoordinates<true>(data.data(), qsizetype(data.size()));
+        out << quint8(positioned ? 2 : grouped ? 4 : data.empty() ? 0 : 1);
         if (positioned) for (int r=0;r<3;++r) {
             for (int c=0;c<3;++c) out << pose.matrix(r,c);
             out << pose.translationPart()[r];
@@ -1565,13 +1706,27 @@ QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quin
             out << body.error;
             chunks.write(QByteArray(data.data(), qsizetype(data.size())));
         }
-        // Gli stadi nascosti conservano il B-rep esatto; la loro mesh si
-        // rigenera rapidamente se servira' alla vista durante il rollback.
+        // I risultati nascosti a mano conservano la sola geometria esatta.
         const bool display = !shared && !body.historyRebuildPending && body.visible && hasDisplaySnapshot(body.display)
             && instanceSource(body,index,state.extrusions)<0;
         out << quint8(display ? 1 : 0);
         if (display) writeDisplay(out, body.display);
-        const auto declared = data.empty() && !positioned ? DeclaredHistorySnapshot() : declaredHistorySnapshot(body, index, state.extrusions);
+        auto declared = data.empty() && !positioned ? DeclaredHistorySnapshot() : declaredHistorySnapshot(body, index, state.extrusions);
+        if (compact && !shared && body.forgeBody && !body.suppressed && !declared.names) {
+            const auto indices = featureGenealogyOperandIndices(body, index, state.extrusions);
+            if (std::any_of(indices.cbegin(), indices.cend(), [&](int i) { return deferred.at(i); })) {
+                // Il salvataggio diretto di una cache legacy può precedere il viewport.
+                if (body.cachedGeometry)
+                    for (int i = 0; i <= index; ++i)
+                        registerFeatureGenealogy(state.extrusions.at(i), i, state.sketches, state.extrusions);
+                declared.names = elementNamesOf(*body.forgeBody);
+                declared.history = featureHistoryOf(*body.forgeBody);
+                declared.operandIndices = indices;
+                if (!declared.names || !declared.history || declared.history->operandCount() != indices.size())
+                    return {}; // nessuna cache parziale con una genealogia incompleta
+            }
+        }
+        resolved |= bool(declared.names);
         chunks.write(writeDeclaredHistory(declared, state.extrusions));
     }
     out << quint32(suppressedResults.size());
@@ -1588,8 +1743,15 @@ QByteArray bodyCache(const QByteArray &payload, const DocumentState &state, quin
         }
         out << qint32(index);
         chunks.write(geometry);
-        chunks.write(geometry.isEmpty() ? QByteArray()
-                      : writeDeclaredHistory(declaredHistorySnapshot(active, index, state.extrusions), state.extrusions));
+        const auto snapshot = declaredHistorySnapshot(active, index, state.extrusions);
+        resolved |= bool(snapshot.names);
+        chunks.write(geometry.isEmpty() ? QByteArray() : writeDeclaredHistory(snapshot, state.extrusions));
+    }
+    // Dopo un rollback tutti gli operandi possono essere tornati in RAM,
+    // ma una storia risolta richiede comunque un lettore dello schema 4.
+    if (resolved && !compact) {
+        if (!buffer.seek(versionOffset)) return {};
+        out << kBodyCacheVersion;
     }
     return out.status() == QDataStream::Ok ? DocumentReadDetail::compress(cache, compression, 9) : QByteArray();
 }
@@ -1689,6 +1851,8 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
         QByteArray declared;
         BodyDisplay display;
         std::optional<Kernel::Transform3> pose;
+        bool deferred = false;
+        bool grouped = false;
         bool hasBody = false;
         bool hasDisplay = false;
     };
@@ -1699,8 +1863,10 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
         CachedBody record;
         quint8 has = 0;
         in >> has;
-        if (has>(cacheVersion>=23 ? 2 : 1)) return;
-        record.hasBody = has==1;
+        if (has > (cacheVersion >= 26 ? 4 : cacheVersion >= 23 ? 2 : 1)) return;
+        record.deferred = has == 3;
+        record.grouped = has == 4;
+        record.hasBody = has == 1 || record.grouped;
         if (has==2) {
             const auto &feature=state.extrusions.at(int(i));
             if (feature.suppressed || assemblyInstance(feature) || instanceSource(feature,int(i),state.extrusions)<0) return;
@@ -1711,7 +1877,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
                 in >> translation[r];
             }
             record.pose=Kernel::Transform3::fromParts(matrix,translation);
-        } else if (has) {
+        } else if (record.hasBody) {
             in >> record.error;
             if (cacheVersion >= 5) record.data = chunks.read();
             else in >> record.data;
@@ -1731,6 +1897,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
         }
         if (cacheVersion >= 6) record.declared = chunks.read();
         if (in.status() != QDataStream::Ok) return;
+        if (record.deferred && (record.hasDisplay || !record.declared.isEmpty())) return;
         records.push_back(std::move(record));
     }
     struct SuppressedRecord {
@@ -1774,6 +1941,8 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     // picking vengono ricostruiti su tutti i core. Eventuali record non piu'
     // leggibili ricadranno nella normale rigenerazione parametrica.
     std::vector<ForgeBody> bodies(count);
+    for (auto &record : records)
+        if (record.grouped) transposeCoordinates<false>(record.data.data(), record.data.size());
     const auto geometryPool = Kernel::makeBodyReadPool();
     std::vector<std::shared_ptr<const Kernel::RayFaceIndex>> rayIndices(count);
     Kernel::parallelFor(count, Kernel::threadCount(0), [&](std::size_t i) {
@@ -1817,10 +1986,26 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
             bodies[i] = bodies[feature.firstBody];
     }
     QVector<ExtrusionObject> snapshotBodies = state.extrusions;
-    for (quint32 i = 0; i < count; ++i) snapshotBodies[int(i)].forgeBody = bodies[i];
+    for (quint32 i = 0; i < count; ++i) {
+        snapshotBodies[int(i)].forgeBody = bodies[i];
+        snapshotBodies[int(i)].deferredGeometry = records[i].deferred;
+    }
     std::vector<DeclaredHistorySnapshot> histories(count);
-    for (quint32 i = 0; i < count; ++i)
-        if (!readDeclaredHistory(records[i].declared, snapshotBodies.at(int(i)), int(i), snapshotBodies, histories[i])) return;
+    for (quint32 i = 0; i < count; ++i) {
+        const auto &f = snapshotBodies.at(int(i));
+        if (!readDeclaredHistory(records[i].declared, f, int(i), snapshotBodies, histories[i])) return;
+        if (histories[i].names && cacheVersion < 26) return;
+        if (cacheVersion >= 26 && bodies[i] && !f.suppressed && !histories[i].names)
+            for (int operand : featureGenealogyOperandIndices(f, int(i), snapshotBodies))
+                if (records[operand].deferred) return;
+    }
+    if (cacheVersion >= 26) {
+        auto check = state;
+        check.extrusions = snapshotBodies;
+        const auto allowed = deferredStages(check);
+        for (quint32 i = 0; i < count; ++i)
+            if (records[i].deferred && !allowed.at(i)) return;
+    }
     stage("storia");
     // Cache precedenti: le copie di una funzione potevano perdere le
     // dichiarazioni delle facce costruite dallo strumento. Il B-rep era
@@ -1891,6 +2076,7 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
     }
     for (quint32 i = 0; i < count; ++i) {
         ExtrusionObject &body = state.extrusions[int(i)];
+        if (records[i].deferred && !rebuildFeature[i]) body.deferredGeometry = true;
         if (!bodies[i] || rebuildFeature[i]) continue;
         body.forgeBody = std::move(bodies[i]);
         body.solid = !body.forgeBody->isSheet();
@@ -1904,7 +2090,11 @@ void applyBodyCache(const QByteArray &compressed, const QByteArray &payload, Doc
         // Alla prima modifica della storia cachedGeometry viene azzerato e il
         // corpo torna a essere calcolato dalla definizione parametrica.
         body.cachedGeometry = true;
-        if (histories[i].history) {
+        if (histories[i].names) {
+            registerResolvedHistory(body, snapshotBodies, histories[i]);
+            if (records[i].pose)
+                registerInstancePose(body.forgeBody, snapshotBodies.at(body.firstBody).forgeBody, *records[i].pose);
+        } else if (histories[i].history) {
             if (!previewCache && state.version.checkinId.isNull())
                 recoverLegacySheetRoles(state, snapshotBodies, int(i), histories[i]);
             std::vector<ForgeBody> operands;
@@ -2303,8 +2493,11 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
             if (version >= 86 && !assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
             if (version >= 86 && !assets.sameAppearance(RenderSceneAssets{})) {
                 out << quint32(0x524E4431) << assets.backgroundName << assets.background
-                    << assets.environmentName << assets.environment << assets.reflections << assets.floor << assets.floorMaterial.color;
+                    << assets.environmentName << (assets.environmentLink.isEmpty() ? assets.environment : QByteArray{})
+                    << assets.reflections << assets.floor << assets.floorMaterial.color;
                 if (version >= 89) out << assets.environmentIntensity;
+                if (version >= 101 && !assets.environmentLink.isEmpty())
+                    out << quint32(0x524E4435) << assets.environmentLink;
             }
             if (version >= 87 && (assets.hasFloorPose()
                 || std::any_of(normalized.modelBodies.begin(), normalized.modelBodies.end(), [](const auto &body) {
@@ -2586,6 +2779,11 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
                 if (version >= 89) in >> assets.environmentIntensity;
                 if (!assets.valid()) return QStringLiteral("Risorse di rendering non valide.");
                 haveRender = true;
+            } else if (tag == 0x524E4435 && version >= 101 && haveRender && loaded.renderAssets.environmentLink.isEmpty()) {
+                auto &assets = loaded.renderAssets;
+                in >> assets.environmentLink;
+                if (!assets.environment.isEmpty() || assets.environmentLink.isEmpty() || !assets.valid())
+                    return QStringLiteral("Collegamento HDRI non valido.");
             } else if (tag == 0x524E4432 && version >= 87 && !haveRenderPose && !haveLights) {
                 auto &assets = loaded.renderAssets;
                 in >> assets.floorOffset >> assets.floorRotation;
@@ -2670,6 +2868,15 @@ QString loadDocumentFile(const QString &path, DocumentState &state, const Docume
             if (chunk.size() > limits.fileBytes - data.size())
                 return QStringLiteral("Il file supera il limite di lettura (%1 byte).").arg(limits.fileBytes);
             data.append(chunk);
+            // La verifica preliminare della definizione non deve leggere anche
+            // la cache, spesso la quasi totalità del file.
+            if (!limits.cacheBytes && data.size() >= 11 && qFromBigEndian<quint16>(data.constData() + 4) >= 14) {
+                const qint64 end = 11LL + qFromBigEndian<quint32>(data.constData() + 7);
+                if (data.size() >= end) {
+                    data.truncate(end);
+                    break;
+                }
+            }
         }
         return decodeDocument(data, state, limits, previewCache);
     } catch (const std::bad_alloc &) {
@@ -2719,12 +2926,12 @@ QString decodeDocument(const QByteArray &data, DocumentState &state, const Docum
             if (error.isEmpty()) break;
         }
         if (!error.isEmpty()) return error;
+        loaded.assemblyDocument = assembly;
         if (!cache.isEmpty()) {
             applyBodyCache(cache, payload, loaded, previewCache, limits, compression);
             if (limits.migrateLegacySketchSupports && !previewCache && loaded.version.checkinId.isNull())
                 upgradeCachedLegacySketchSupports(loaded);
         }
-        loaded.assemblyDocument = assembly;
         state = std::move(loaded);
         return {};
     } catch (const std::bad_alloc &) {

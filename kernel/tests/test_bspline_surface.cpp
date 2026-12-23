@@ -34,6 +34,17 @@ FK_TEST(BSplineSurfaceMatchesOcct) {
             FK_CHECK(near(point, fromOcct(reference->Value(u, v)), 1e-13));
             FK_CHECK(std::memcmp(&point, &d[0], sizeof(Vec3)) == 0);
 
+            // La ricorrenza generale di ordine quattro fa da riferimento
+            // anche ai blocchi omogenei dei primi tre ordini.
+            for (int low : {1, 2, 3}) {
+                Vec3 packed[16];
+                surface.evaluate(u, v, low, packed);
+                for (int a = 0; a <= low; ++a)
+                    for (int b = 0; a + b <= low; ++b)
+                        FK_CHECK(std::memcmp(&packed[Surface::derivativeIndex(a, b, low)],
+                                             &d[Surface::derivativeIndex(a, b, order)], sizeof(Vec3)) == 0);
+            }
+
             // Isoparametriche esatte.
             FK_CHECK(near(surface.uIsoCurve(u).point(v), d[0], 1e-13));
             FK_CHECK(near(surface.vIsoCurve(v).point(u), d[0], 1e-13));
@@ -43,6 +54,55 @@ FK_TEST(BSplineSurfaceMatchesOcct) {
             FK_CHECK(near(surface.vIsoCurve(v).derivative(u, 1), d[Surface::derivativeIndex(1, 0, order)], 1e-11));
         }
     }
+}
+
+FK_TEST(BSplineDenseCubicMatchesCurveExtraction) {
+    // Nodi semplici, doppi e tripli, estremi bloccati e liberi.
+    const auto knots = [](bool clamped) {
+        std::vector<double> t;
+        if (clamped) t.assign(4, 0.);
+        else t = {-2., -1., -0.5, 0.};
+        for (int i = 1; i < 70; ++i)
+            t.insert(t.end(), i % 3 + 1, i / 73.);
+        if (clamped) t.insert(t.end(), 4, 1.);
+        else t.insert(t.end(), {1., 1.5, 2., 3.});
+        return t;
+    };
+    const auto u = knots(true), v = knots(false);
+    const int nu = int(u.size()) - 4, nv = int(v.size()) - 4;
+    std::mt19937 rng(627);
+    std::vector<Vec3> poles;
+    for (int i = 0; i < nu * nv; ++i)
+        poles.emplace_back(uniform(rng, -200., 300.), uniform(rng, -1., 1.), uniform(rng, 1e5, 2e5));
+    const BSplineSurface surface(3, 3, u, v, nu, nv, std::move(poles));
+    const auto patches = surface.bezierPatches();
+    std::vector<std::vector<BSplineCurve<3>>> columns;
+    for (int j = 0; j < nv; ++j) {
+        std::vector<Vec3> column;
+        for (int i = 0; i < nu; ++i) column.push_back(surface.pole(i, j));
+        columns.push_back(BSplineCurve<3>(3, u, std::move(column)).bezierSegments());
+    }
+    std::size_t offset = 0;
+    for (std::size_t k = 0; k < columns.front().size(); ++k) {
+        std::size_t width = 0;
+        for (int a = 0; a < 4; ++a) {
+            std::vector<Vec3> values;
+            for (const auto &column : columns) values.push_back(column[k].poles()[a]);
+            const auto rows = BSplineCurve<3>(3, v, std::move(values)).bezierSegments();
+            width = rows.size();
+            for (std::size_t m = 0; m < width; ++m) {
+                const auto &patch = patches.at(offset + m);
+                FK_CHECK(patch.uKnots() == columns.front()[k].knots());
+                FK_CHECK(patch.vKnots() == rows[m].knots());
+                for (int b = 0; b < 4; ++b) {
+                    const auto actual = patch.pole(a, b);
+                    FK_CHECK(std::memcmp(&actual, &rows[m].poles()[b], sizeof(Vec3)) == 0);
+                }
+            }
+        }
+        offset += width;
+    }
+    FK_CHECK(offset == patches.size());
 }
 
 FK_TEST(BSplineSurfaceBezierPatches) {
@@ -87,7 +147,7 @@ FK_TEST(BSplineSurfaceLowOrdersBernstein) {
         for (int k = 1; k <= i; ++k) choose *= (p - k + 1) / (long double)k;
         return choose * std::pow(t, i) * std::pow(1-t, p-i);
     };
-    for (const auto degrees : {std::pair<int,int>{1,1}, {2,3}, {3,5}, {5,3}, {7,9}, {15,2}, {31,3}})
+    for (const auto degrees : {std::pair<int,int>{1,1}, {2,3}, {3,5}, {5,3}, {6,5}, {7,9}, {15,2}, {31,3}})
         for (bool rational : {false,true}) {
             const int p = degrees.first, q = degrees.second;
             std::vector<double> u(p+1,0), v(q+1,0), weights;
@@ -108,7 +168,7 @@ FK_TEST(BSplineSurfaceLowOrdersBernstein) {
                     }
                     Vec3 expected;
                     for (int c=0;c<3;++c) expected[c]=double(rational?sum[c]/total:sum[c]);
-                    for (int order : {0,1,2,4}) {
+                    for (int order : {0,1,2,3,4}) {
                         Vec3 d[25]; s.evaluate(x,y,order,d);
                         FK_CHECK(near(d[0],expected,2e-13));
                     }
@@ -139,11 +199,11 @@ FK_TEST(BSplineSurfaceLowOrdersBoundsConcurrentAndCancelled) {
         const auto marker = [](const Vec3 &p) { return p.x()==123 && p.y()==456 && p.z()==789; };
         const auto check = [&] {
             for (int repeat=0;repeat<3;++repeat) for (std::size_t t=0;t<points.size();++t)
-                for (int order : {0,1,2}) {
-                    std::array<Vec3,11> d; d.fill(Vec3(123,456,789));
+                for (int order : {0,1,2,3}) {
+                    std::array<Vec3,18> d; d.fill(Vec3(123,456,789));
                     s.evaluate(points[t].first,points[t].second,order,d.data()+1);
                     if (!marker(d.front())) return false;
-                    for (int slot=(order+1)*(order+1)+1;slot<11;++slot)
+                    for (int slot=(order+1)*(order+1)+1;slot<18;++slot)
                         if (!marker(d[slot])) return false;
                     for (int k=0;k<=order;++k) for (int l=0;k+l<=order;++l)
                         if (std::memcmp(&d[1+Surface::derivativeIndex(k,l,order)],
@@ -153,7 +213,7 @@ FK_TEST(BSplineSurfaceLowOrdersBoundsConcurrentAndCancelled) {
         };
         auto first=std::async(std::launch::async,check), second=std::async(std::launch::async,check);
         FK_CHECK(first.get()); FK_CHECK(second.get());
-        for (int order : {0,1,2,4}) {
+        for (int order : {0,1,2,3,4}) {
             std::array<Vec3,25> d; d.fill(Vec3(123,456,789)); bool cancelled=false;
             try { CancellationScope scope(std::make_shared<std::atomic<bool>>(true)); s.evaluate(.4,.5,order,d.data()); }
             catch (const OperationCancelled &) { cancelled=true; }

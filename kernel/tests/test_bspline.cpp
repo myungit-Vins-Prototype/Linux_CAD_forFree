@@ -346,3 +346,63 @@ FK_TEST(BSplineRepeatedKnotOneSidedDerivatives) {
         FK_CHECK(near(curve.derivative(std::nextafter(1.0,2.0)),Vec2(0,p),1e-12));
     }
 }
+
+FK_TEST(BSplineBezierLocalInsertionOrder) {
+    std::mt19937 rng(217);
+    for (int p : {1, 2, 3, 5, 12, 34}) for (bool rational : {true, false}) {
+        std::vector<double> t;
+        for (int i = 0; i < 18; ++i)
+            t.insert(t.end(), i % 4 == 0 ? p : 1 + rng() % p, i * .137);
+        std::vector<Vec3> poles;
+        std::vector<double> w;
+        for (int i = 0; i < int(t.size()) - p - 1; ++i) {
+            poles.emplace_back(i, std::sin(i), std::cos(i));
+            if (rational) w.push_back(1. + .8 * std::sin(i));
+        }
+        const BSplineCurve<3> curve(p, t, poles, w);
+        const auto pieces = curve.bezierSegments();
+        std::size_t next = 0;
+        for (int k = p; k < curve.poleCount(); ++k) if (t[k] < t[k + 1]) {
+            std::vector<double> local;
+            if (rational) local.assign(w.begin() + k - p, w.begin() + k + 1);
+            const auto reference = BSplineCurve<3>(p, {t.begin() + k - p, t.begin() + k + p + 2},
+                {poles.begin() + k - p, poles.begin() + k + 1}, local).clamped();
+            const auto &piece = pieces.at(next++);
+            FK_CHECK(piece.knots() == reference.knots());
+            FK_CHECK(piece.weights() == reference.weights());
+            FK_CHECK(std::memcmp(piece.poles().data(), reference.poles().data(), sizeof(Vec3) * (p + 1)) == 0);
+            for (double x : {t[k], .5 * (t[k] + t[k + 1]), t[k + 1]}) {
+                Vec3 low[2], full[3];
+                piece.evaluate(x, 1, low);
+                piece.evaluate(x, 2, full);
+                FK_CHECK(std::memcmp(low, full, sizeof(low)) == 0);
+            }
+        }
+        FK_CHECK(next == pieces.size());
+    }
+}
+
+FK_TEST(BSplineHighDegreeWindowAndOrder) {
+    for (int p : {8, 12, 34, 64}) {
+        std::vector<double> knots(p + 1, 0.);
+        knots.insert(knots.end(), p + 1, 1.);
+        const auto row = [&](double u, int n) {
+            std::vector<double> r((p + 1) * (n + 1));
+            ForgeCad::Kernel::detail::basisFunctionDerivatives(knots, p, u, p, n, r.data());
+            return r;
+        };
+        for (int n = 0; n <= 3; ++n) {
+            const auto first = row(.25, n);
+            FK_CHECK(first == row(.25, n));
+            // Stesso indirizzo e parametro, ma finestra diversa.
+            knots[p + 1] = .5;
+            const auto changed = row(.25, n);
+            FK_CHECK(first != changed);
+            FK_CHECK_NEAR(changed.front(), std::pow(.5, p), 1e-20);
+            FK_CHECK(changed == row(.25, n));
+            knots[p + 1] = 1.;
+            FK_CHECK(first == row(.25, n));
+            FK_CHECK(first != row(.75, n));
+        }
+    }
+}

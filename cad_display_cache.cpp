@@ -28,26 +28,30 @@ DisplayCache::Statistics DisplayCache::statistics() const {
         if (!array.isEmpty() && seen.insert(array.constData()).second)
             result.sourceStorageBytes+=std::size_t(array.capacity())*sizeof(*array.constData());
     };
-    const auto source=[&](auto &&visit,const BodyDisplay &display) -> void {
+    const auto source=[&](auto &&visit,const BodyDisplay &display, bool ready) -> void {
         display.vertices.visitStorage(storage);display.normals.visitStorage(storage);storage(display.edges);
-        for(const auto &edge:display.edges)storage(edge);
+        // Il contenitore dei bordi fa parte della chiave. Scorrerlo su un
+        // BodyDisplay non const provocherebbe il distacco della copia Qt.
+        for (const auto &edge : display.edges) {
+            storage(edge);
+            if (ready && edge.size() >= 2)
+                result.readyBufferBytes += std::size_t(edge.size()) * sizeof(QVector3D);
+        }
         storage(display.edgeIds);storage(display.faceIds);storage(display.triangleFaces);
         storage(display.faceLabelPoints);storage(display.constructionCurves);
         for(const auto &curve:display.constructionCurves)storage(curve);
         storage(display.faceEdges);for(const auto &edges:display.faceEdges)storage(edges);
         storage(display.instanceTransforms);
-        if(display.instancedBase)visit(visit,*display.instancedBase);
+        if(display.instancedBase)visit(visit,*display.instancedBase,false);
     };
     for(const auto &entry:entries_) {
-        source(source,entry->source);
+        source(source,entry->source,entry->ready);
         if(entry->ready) {
             const auto view = GpuFaceView::from(entry->source.vertices, entry->source.normals);
             result.readyBufferBytes += entry->faceIndexType
                 ? 2 * view.points * sizeof(QVector3D) + view.indexBytes()
                 : std::size_t(entry->source.vertices.size()+entry->source.normals.size())*sizeof(QVector3D);
             result.readyBufferBytes+=std::size_t(entry->lineIndicesCount)*sizeof(GLuint);
-            for(const auto &edge:entry->source.edges)if(edge.size()>=2)
-                result.readyBufferBytes+=std::size_t(edge.size())*sizeof(QVector3D);
         }
     }
     return result;

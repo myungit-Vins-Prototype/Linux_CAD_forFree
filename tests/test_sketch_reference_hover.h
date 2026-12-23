@@ -26,6 +26,78 @@ static void sketchReferenceHover(bool gl) {
         QMouseEvent release(QEvent::MouseButtonRelease,QPointF(p),QPointF(p),Qt::LeftButton,Qt::NoButton,modifiers); view.mouseReleaseEvent(&release);
     };
     const auto definition = [](CadViewport &view) { QByteArray bytes; require(encodeDocument(view.currentDocument(),bytes,false).isEmpty(),"istantanea definizione"); return bytes; };
+    // Il profilo di partenza e' in un piano diverso da quello di schizzo.
+    // Sul fianco visibile non esiste uno spigolo topologico da scegliere.
+    ProfileLoop profile;
+    profile.segments.push_back({std::make_shared<BSplineCurve<2>>(2, std::vector<double>{0,0,0,1,1,1},
+        std::vector<Vec2>{{4,-5},{6,1},{4,7}}), {0,1}});
+    const auto sheet = makeSheetRevolution(Frame3({10,0,0},{0,1,0},{0,0,1}), {profile}, kTwoPi);
+    const auto cylinder = makeCylinder(Frame3({12,0,-3},{0,0,1},{1,0,0}),4,6);
+    for (bool apparent : {false,true}) for (auto tool : {DrawingTool::Polyline,DrawingTool::Spline,DrawingTool::ThreePointArc}) {
+        CadViewport view;
+        load(view, apparent ? sheet : cylinder);
+        view.setDrawingTool(tool);
+        const auto start = pixel(view, apparent ? Vec3(15,1,0) : Vec3(15.2,2.4,0));
+        move(view, start);
+        require(view.sketchReferenceHoverSource_.kind < 0, "snap disattivato durante il disegno");
+        view.setGeometrySnap(true);
+        move(view, start);
+        require(view.lastSnapKind_ == SnapKind::Nearest && view.lastSnapExternal_
+                && (apparent ? isSketchApparentReference(view.sketchReferenceHoverSource_) : view.sketchReferenceHoverSource_.kind == 4)
+                && view.activeSketchObject()->linkedReferences.isEmpty() && !view.canUndo(),
+                "anteprima del bordo o del meridiano senza modificare lo schizzo");
+        QImage preview(view.size(), QImage::Format_ARGB32_Premultiplied);
+        preview.fill(Qt::transparent);
+        QPainter painter(&preview);
+        view.drawSketchReferenceHover(painter);
+        painter.end();
+        require(preview.pixelColor(start + QPoint(0,7)).alpha() > 0, "anello di snap visibile sul punto scelto");
+        click(view, start);
+        click(view, pixel(view,{7,9,0}));
+        if (tool == DrawingTool::ThreePointArc) click(view, pixel(view,{13,8,0}));
+        if (tool == DrawingTool::Spline) view.finalizeCurve();
+        const auto &sketch = *view.activeSketchObject();
+        require(sketch.linkedReferences.size() == 1 && isSketchApparentReference(sketch.linkedReferences.first()->source) == apparent
+                && std::any_of(sketch.geometricConstraints.begin(),sketch.geometricConstraints.end(),[](const auto &c) {
+                    return c.type == ConstraintType::PointOnCurve;
+                }), "il clic senza Ctrl crea il vincolo al riferimento evidenziato");
+        view.setDrawingTool(DrawingTool::Select);
+        view.undo();
+        require(view.activeSketchObject()->linkedReferences.isEmpty(), "Undo rimuove anche il riferimento creato dallo snap");
+    }
+    for (int side : {0, 1}) {
+        CadViewport view;
+        load(view, makeCylinder(Frame3({12,0,-3},{0,0,1},{1,0,0}),4,6));
+        // La punta entrante e' sul bordo circolare, l'uscente sulla faccia.
+        const QPoint start = pixel(view, side ? Vec3(12,2,0) : Vec3(8,0,0));
+        view.updateSketchReferenceHover(start, false);
+        require(view.sketchReferenceHoverSource_.kind == (side ? 5 : 4), "riferimento del corpo sotto la maniglia");
+        CurveObject spline;
+        spline.tool = DrawingTool::Spline;
+        spline.controlPoints = {{3,5},{10,1},{15,-5}};
+        spline.tangentHandles = {{{2,5},{4,5}},{{8,0},{12,2}},{{14,-5},{16,-5}}};
+        spline.tangentLinked = {true,true,true};
+        recalculateCurve(spline);
+        view.sketches_[view.activeSketch_].curves = {spline};
+        move(view,start);
+        QMouseEvent press(QEvent::MouseButtonPress,QPointF(start),QPointF(start),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        view.mousePressEvent(&press);
+        require(view.draggingControlPoint_ && view.draggingControlIndex_ == 1
+                && view.draggingPointKind_ == (side ? EditablePointKind::TangentOut : EditablePointKind::TangentIn),
+                "la punta della spline precede il riferimento del corpo");
+        const QPoint end = start + QPoint(0,30);
+        QMouseEvent drag(QEvent::MouseMove,QPointF(end),QPointF(end),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        view.mouseMoveEvent(&drag);
+        QMouseEvent release(QEvent::MouseButtonRelease,QPointF(end),QPointF(end),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        view.mouseReleaseEvent(&release);
+        const auto &pair = view.activeSketchObject()->curves.first().tangentHandles.at(1);
+        require(QLineF(side ? pair.second : pair.first, view.screenToSketchPoint(end)).length() < 1e-6
+                && view.activeSketchObject()->linkedReferences.isEmpty() && view.canUndo(),
+                "la maniglia segue il mouse senza creare riferimenti");
+        view.undo();
+        require(view.activeSketchObject()->curves.first().tangentHandles == spline.tangentHandles && !view.canUndo(),
+                "Undo ripristina le due maniglie in un passo");
+    }
     {
         CadViewport view;
         const double t = std::sqrt(.5);

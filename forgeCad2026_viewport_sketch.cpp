@@ -2025,17 +2025,37 @@ int CadViewport::segmentAt(const QPointF &point, int exclude ) const {
 }
 
 void CadViewport::updateSnapReferenceNote(const ForgeCad::SnapResult &result) {
+    const bool drawing = drawingTool_ != DrawingTool::Select && drawingTool_ != DrawingTool::Dimension;
+    if (drawing) sketchReferenceHoverSource_ = {};
     if (!geometrySnap_ || !activeSketchObject() || result.kind==SnapKind::None) return;
     const auto &sketch=*activeSketchObject();const auto &cache=sketchReferenceCache();
     const double tolerance=ForgeCad::sketchConnectionTolerance();
+    // Evidenzia la stessa entita' scelta per il vincolo, anche quando
+    // il riferimento e' gia' nello schizzo come costruzione nascosta.
     const auto describe=[&](const ConstraintRef &ref,bool external) {
-        return ForgeCad::describeRef(external?cache:sketch,ref);
+        const auto &geometry = external ? cache : sketch;
+        if (drawing && sketchReferenceHoverSource_.kind < 0) {
+            for (const auto &link : geometry.linkedReferences) {
+                if (!link || link->source.kind < 3) continue;
+                if (!std::any_of(link->entities.begin(), link->entities.end(), [&](const ConstraintRef &entity) {
+                    return entity.kind == ref.kind && entity.element == ref.element;
+                })) continue;
+                sketchReferenceHoverKey_.clear(); // Quota ha una proiezione propria
+                sketchReferenceHoverSource_ = link->source;
+                sketchReferenceHoverGeometry_ = geometry;
+                sketchReferenceHoverTarget_ = ref;
+                sketchReferenceHoverContact_ = link->contact;
+                break;
+            }
+        }
+        return ForgeCad::describeRef(geometry,ref);
     };
     if (result.kind==SnapKind::Intersection) {
         const auto hit=ForgeCad::snapIntersection(result.point,sketch,cache,tolerance);
         if(hit.found) {
             lastSnapExternal_=hit.firstExternal || hit.secondExternal;
-            lastSnapNote_=QStringLiteral("× Intersezione · %1 / %2").arg(describe(hit.first,hit.firstExternal),describe(hit.second,hit.secondExternal));
+            const auto first = describe(hit.first, hit.firstExternal);
+            lastSnapNote_=QStringLiteral("× Intersezione · %1 / %2").arg(first,describe(hit.second,hit.secondExternal));
         }
         return;
     }

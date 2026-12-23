@@ -1,4 +1,4 @@
-#include "fk_sew.h"
+#include "fk_sew_volume.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +11,8 @@
 
 #include "fk_boolean.h"
 #include "fk_classify.h"
+#include "fk_bspline_surface.h"
+#include "fk_precision.h"
 #include "fk_curve_algo.h"
 #include "fk_history.h"
 #include "fk_exchange.h"
@@ -303,11 +305,106 @@ void classifySpheres(SewnShell &a, SewnShell &b, double tolerance) {
     inner.reverse = !inner.reverse;
 }
 
-std::set<int> shellsToReverse(const Body &body, double tolerance) {
+// Lungo una semiretta che parte dall'interno di una faccia piana,
+// attraversa la parete opposta e poi raggiunge l'infinito, la seconda
+// faccia espone il lato esterno. Basta escludere tutte le altre facce
+// dal percorso. Il box globale di un raccordo può contenere l'asse
+// anche se le singole pezze non lo incontrano.
+bool clearWallRay(const Body &body, FaceId first, FaceId second, const Frame3 &frame, double tolerance) {
+    const auto misses = [&](const Box &box) {
+        if (box.isEmpty()) return false;
+        const double margin = tolerance + 512 * kMachineEpsilon *
+            std::max({1., norm(frame.origin()), norm(box.lo), norm(box.hi)});
+        Box local;
+        for (int i = 0; i < 8; ++i)
+            local.add(frame.toLocal({i & 1 ? box.hi.x() : box.lo.x(), i & 2 ? box.hi.y() : box.lo.y(),
+                                     i & 4 ? box.hi.z() : box.lo.z()}));
+        return local.hi.z() < -margin || local.lo.x() > margin || local.hi.x() < -margin ||
+               local.lo.y() > margin || local.hi.y() < -margin;
+    };
+    for (FaceId id : body.shell(body.face(first).shell).faces) {
+        if (id == first || id == second) continue;
+        cancellationPoint();
+        if (misses(faceBox(body, id))) continue;
+        const auto *s = dynamic_cast<const BSplineSurface *>(body.face(id).surface.get());
+        if (!s || std::size_t(s->uPoleCount()) * s->vPoleCount() > 300000) return false;
+        const auto tree = s->cachedPatchTree();
+        if (tree->nodes.empty()) return false;
+        std::vector<int> pending{0};
+        while (!pending.empty()) {
+            cancellationPoint();
+            const auto &node = tree->nodes[pending.back()];
+            pending.pop_back();
+            if (misses({node.lo, node.hi})) continue;
+            if (node.leaf >= 0) return false;
+            pending.push_back(node.first);
+            pending.push_back(node.second);
+        }
+    }
+    return true;
+}
+
+std::optional<bool> thickeningInward(const Body &body, ShellId shell, double thickness, double tolerance) {
+    const auto &faces = body.shell(shell).faces;
+    // Anche i bordi tolleranti dei due offset devono restare lontani
+    // dal passaggio. Allarga soltanto la fascia di esclusione.
+    double clearance = tolerance;
+    for (FaceId id : faces) {
+        cancellationPoint();
+        for (auto loop : body.face(id).loops)
+            for (auto fin : body.loopFins(loop)) {
+                const auto &data = body.fin(fin);
+                clearance = std::max({clearance, data.pcurveTolerance, body.edge(data.edge).tolerance});
+            }
+    }
+    if (!(thickness > 4 * clearance)) return {};
+    // Limita il lavoro opzionale su modelli con molte facce piane.
+    int candidates = 0;
+    for (FaceId a : faces) {
+        const auto &face = body.face(a);
+        if (face.surface->type() != SurfaceType::Plane || face.loops.size() != 1) continue;
+        if (++candidates > 8) break;
+        const auto &frame = static_cast<const Plane &>(*face.surface).frame();
+        const auto box = faceBox(body, a);
+        if (box.isEmpty()) continue;
+        const auto center = .5 * (box.lo + box.hi);
+        const auto z = frame.zDir();
+        const auto p = center - dot(center - frame.origin(), z) * z;
+        if (classifyPointOnFace(body, a, p, clearance) != PointLocation::Inside) continue;
+        for (FaceId b : faces) {
+            cancellationPoint();
+            const auto &other = body.face(b);
+            if (a == b || other.surface->type() != SurfaceType::Plane || other.loops.size() != 1) continue;
+            const auto &opposite = static_cast<const Plane &>(*other.surface).frame();
+            const auto n = opposite.zDir();
+            if (norm((face.sense ? z : -z) + (other.sense ? n : -n)) > angularResolution()) continue;
+            const double t = dot(opposite.origin() - p, n) / dot(z, n);
+            if (!std::isfinite(t) || std::abs(std::abs(t) - thickness) > tolerance) continue;
+            if (classifyPointOnFace(body, b, p + t * z, clearance) != PointLocation::Inside) continue;
+            const auto direction = t > 0. ? z : -z;
+            if (clearWallRay(body, a, b, Frame3(p, direction, frame.xDir()), clearance))
+                return dot(direction, other.sense ? n : -n) < 0.;
+            break;
+        }
+    }
+    return {};
+}
+
+std::set<int> shellsToReverse(const Body &body, double tolerance, double *cavity, double thickness) {
     const auto ids = body.shells();
-    if (ids.size() == 1)
-        return detail::shellSignedVolume(body, ids.front(), tolerance) < 0.0
-            ? std::set<int>{ids.front().index} : std::set<int>{};
+    if (ids.size() == 1) {
+        if (thickness > 0.) {
+            try {
+                if (auto inward = thickeningInward(body, ids.front(), thickness, tolerance))
+                    return *inward ? std::set<int>{ids.front().index} : std::set<int>{};
+            } catch (const std::domain_error &) {
+                // Inversione o box inconcludenti: resta il volume orientato.
+            }
+        }
+        const double signedVolume = cavity ? detail::cavityOrientation(body, ids.front(), tolerance, *cavity)
+                                           : detail::shellSignedVolume(body, ids.front(), tolerance);
+        return signedVolume < 0.0 ? std::set<int>{ids.front().index} : std::set<int>{};
+    }
 
     std::vector<SewnShell> shells;
     for (ShellId id : ids) {
@@ -427,7 +524,8 @@ Body closedFacesAsSolid(const Body &body, const std::vector<FaceId> &faces) {
     return copyFaceSubset(body, faces, true, nullptr);
 }
 
-SewResult sewSheets(const std::vector<const Body *> &bodies, double tolerance, bool makeSolid, BodyHistory *history) {
+static SewResult sewSheetsImpl(const std::vector<const Body *> &bodies, double tolerance, bool makeSolid,
+                               BodyHistory *history, double *cavity, double thickness) {
     if (history) *history = {};
     if (bodies.empty()) throw std::domain_error("cucitura: nessuna superficie");
     std::vector<int> edgeBody;
@@ -466,7 +564,7 @@ SewResult sewSheets(const std::vector<const Body *> &bodies, double tolerance, b
     }
     if (result.solid) {
         const detail::PhaseTimer timer("cucitura: verso dei gusci");
-        const auto reversed = shellsToReverse(result.body, tolerance);
+        const auto reversed = shellsToReverse(result.body, tolerance, cavity, thickness);
         if (!reversed.empty()) {
             for (std::size_t i = 0; i < model.faces.size(); ++i) {
                 if (!reversed.count(result.body.face(assembled.faces.at(i)).shell.index)) continue;
@@ -490,6 +588,19 @@ SewResult sewSheets(const std::vector<const Body *> &bodies, double tolerance, b
         *history = std::move(declared);
     }
     return result;
+}
+
+SewResult sewSheets(const std::vector<const Body *> &bodies, double tolerance, bool makeSolid, BodyHistory *history) {
+    return sewSheetsImpl(bodies, tolerance, makeSolid, history, nullptr, 0.);
+}
+
+SewResult detail::sewThickening(const std::vector<const Body *> &layers, double tolerance, double thickness, BodyHistory *history) {
+    return sewSheetsImpl(layers, tolerance, true, history, nullptr, thickness);
+}
+
+SewResult detail::sewCavity(const Body &sheet, double tolerance, BodyHistory &history, double &volume) {
+    volume = 0.;
+    return sewSheetsImpl({&sheet}, tolerance, true, &history, &volume, 0.);
 }
 
 }

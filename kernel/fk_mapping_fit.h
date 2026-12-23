@@ -11,7 +11,8 @@ using MappingJetFunction = std::function<MappingJet(double, double, int, int)>;
 // Fit Hermite cubico/quintico adattivo; budget geometrico fissato prima della costruzione.
 SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
     const std::function<Vec3(double, double)> &value, const MappingJetFunction &jet, double tolerance,
-    double &deviation, double derivativeFraction = .001, int degree = 3);
+    double &deviation, double derivativeFraction = .001, int degree = 3,
+    double uPeriod = 0., double vPeriod = 0.);
 // Una faccia che cade esattamente su un carrier puo' conservarlo,
 // trasferendo le SP-curve mediante l'inversa nota della mappa.
 struct MappingFaceImage {

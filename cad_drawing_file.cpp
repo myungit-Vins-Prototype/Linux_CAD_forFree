@@ -136,6 +136,7 @@ QString drawingModelDefinitionHash(const DocumentState &document,QByteArray &has
         // normalizeModelHistory non deve scegliere un tip intermedio solo
         // perche' una parte della cache e' ancora da rigenerare.
         feature.forgeBody.reset();
+        feature.deferredGeometry=false;
     }
     for(auto &body:normalized.modelBodies)body.visible=true;
     QByteArray definition;const auto error=encodeDocumentDefinitionForDrawing(normalized,definition);if(!error.isEmpty())return error;
@@ -149,7 +150,7 @@ QString drawingModelDefinitionMatches(const DocumentState &document,const QByteA
         if (!feature.trimRegions.isEmpty()) return {};
     auto normalized=document;normalized.version.checkinId=QUuid{};normalized.baseCheckinId=QUuid{};normalized.orientation=AxesOrientation{};
     normalized.lengthUnit=LengthUnit::Millimeter;
-    for(auto &feature:normalized.extrusions)feature.forgeBody.reset();
+    for(auto &feature:normalized.extrusions){feature.forgeBody.reset();feature.deferredGeometry=false;}
     const auto legacyMatch=[&](const DocumentState &candidate){
         Kernel::cancellationPoint();QByteArray bytes;
         if(encodeDocumentDefinitionForDrawing(candidate,bytes).isEmpty()
@@ -255,7 +256,7 @@ QString prepareDrawingEditorModel(DocumentState &document,DrawingEditorModel &mo
             auto &feature=document.extrusions[index];
             Kernel::cancellationPoint();
             if (rebuild && feature.cachedGeometry && feature.forgeBody) cached.insert(feature.featureId);
-            if (!rebuild || feature.forgeBody) {
+            if (!rebuild || feature.forgeBody || feature.deferredGeometry) {
                 registerFeatureGenealogy(feature,index,document.sketches,document.extrusions);
                 continue;
             }
@@ -292,7 +293,7 @@ QString prepareDrawingEditorModel(DocumentState &document,DrawingEditorModel &mo
         normalizeModelHistory(document);
         QHash<quint64,quint64> parents;
         for(int index=0;index<document.extrusions.size();++index){const auto &feature=document.extrusions[index];
-            if(!feature.modelBodyId||feature.suppressed||!feature.error.isEmpty()||!feature.forgeBody)continue;
+            if(!feature.modelBodyId||feature.suppressed||!feature.error.isEmpty()||(!feature.forgeBody&&!feature.deferredGeometry))continue;
             for(int operand:hiddenOperands(feature,document.extrusions))if(operand>=0&&operand<index){const auto id=document.extrusions[operand].modelBodyId;
                 if(id&&id!=feature.modelBodyId&&!parents.contains(id))parents[id]=feature.modelBodyId;}}
         const auto root=[&](quint64 id){QSet<quint64> seen;while(parents.contains(id)){require(!seen.contains(id),QStringLiteral("Dipendenze cicliche dei corpi."));seen.insert(id);id=parents.value(id);}return id;};

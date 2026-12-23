@@ -27,7 +27,7 @@ void buildSolidTrim(ExtrusionObject &feature,int owner,const QVector<ExtrusionOb
         }
         BodyHistory history;
         auto result=trimSolidBetweenFaces(*source,*operands[1],*operands[2],p.trimReverseFirst,p.trimReverseSecond,{},&history);
-        feature.forgeBody=std::make_shared<const Body>(std::move(result));
+        feature.forgeBody=Kernel::publishBody(std::move(result));
         registerDeclaredHistory(feature.forgeBody,operands,std::move(history));
         feature.solid=true;feature.error.clear();
         feature.notice=QStringLiteral("%1 facce. Conservati tutti i volumi presenti tra le superfici; chiusure sui limiti esatti.").arg(feature.forgeBody->faces().size());

@@ -16,8 +16,8 @@
 // NURBS; i body senza questa restano scritti nel formato 2. Il lettore accetta
 // anche i formati 1 e 2. Non e' un formato di scambio (per quello fk_step, fk_iges).
 //
-// I costruttori delle curve normalizzano gli assi (cerchi, ellissi, rette,
-// direzioni delle estrusioni e delle rivoluzioni): su vettori gia' unitari
+// Il lettore preserva gli assi già normalizzati di cerchi, ellissi e rette.
+// Le direzioni delle estrusioni e rivoluzioni si normalizzano: su vettori gia' unitari
 // il risultato puo' differire dall'originale nell'ultimo bit. I sistemi di
 // riferimento delle superfici si rileggono esatti (Frame3::fromAxes).
 namespace ForgeCad::Kernel {

@@ -1035,6 +1035,7 @@ struct ExtrusionObject {
     // forgeBody, display ed error vengono dallo snapshot salvato: alla prima
     // apertura si usano invece di ricalcolare e ritassellare il corpo.
     bool cachedGeometry = false;
+    bool deferredGeometry = false; // stadio valido senza B-rep in RAM, distinto da una modifica pendente
     std::shared_ptr<const ForgeCad::SuppressedBodyCache> suppressedBodyCache;
     bool historyRebuildPending = false; // risultato da rigenerare quando il cursore raggiunge la feature
 };

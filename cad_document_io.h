@@ -15,6 +15,9 @@
 // viewport. La cache 5 condivide senza perdita i blocchi B-rep fra gli stadi
 // e salva i vettori float della mesh a 32 bit. Le mesh delle cache precedenti
 // si rigenerano per eliminare eventuali artefatti del vecchio upload CUDA.
+// La cache 26 distingue stadi a richiesta e risultati esatti. Al confine
+// conserva nomi risolti e provenienza senza richiedere i B-rep degli operandi.
+// Il formato 101 aggiunge il collegamento esterno opzionale all'HDRI.
 // La cache 6 aggiunge le origini dichiarate dagli algoritmi, con gli operandi
 // identificati da indice e ID della feature; la definizione resta formato 49.
 // La cache 7 conserva anche le etichette delle facce emesse dalla costruzione
@@ -56,7 +59,7 @@ namespace ForgeCad {
 
 inline constexpr const char *kAssemblySuffix = "asm";
 inline constexpr const char *kDocumentSuffix = "prt";
-inline constexpr quint16 kDocumentFormatVersion = 100;
+inline constexpr quint16 kDocumentFormatVersion = 101;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.

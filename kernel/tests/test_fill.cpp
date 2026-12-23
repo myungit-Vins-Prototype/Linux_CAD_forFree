@@ -1,3 +1,5 @@
+#include "fk_pcurve_checks.h"
+#include <array>
 #include <cmath>
 #include <algorithm>
 #include <stdexcept>
@@ -7,6 +9,8 @@
 
 #include "fk_body_check.h"
 #include "fk_fill.h"
+#include "fk_body_io.h"
+#include "fk_parallel.h"
 #include "fk_mass.h"
 #include "fk_primitives.h"
 #include "fk_revolve.h"
@@ -342,6 +346,20 @@ FK_TEST(FillNaturalG1FollowsSupportCurvature) {
     FillReport report;
     const Body body = fillSurface(boundary, {}, {{zone, zone->faces().front()}}, options, &report);
     checkValid(body);
+
+    std::array<std::string, 2> copies;
+    std::array<FillReport, 2> reports;
+    detail::AssemblyGaps gaps;
+    parallelFor(2, 2, [&](std::size_t job) {
+        detail::RebuildScope scope(gaps, job ? 3 : 1);
+        copies[job] = writeBodyBinary(fillSurface(boundary, {}, {{zone, zone->faces().front()}}, options, &reports[job]));
+    });
+    for (int i = 0; i < 2; ++i) {
+        FK_CHECK(copies[i] == writeBodyBinary(body));
+        FK_CHECK(reports[i].boundaryDeviation == report.boundaryDeviation);
+        FK_CHECK(reports[i].tangentAngle == report.tangentAngle);
+        FK_CHECK(reports[i].notes == report.notes);
+    }
     FK_CHECK(report.boundaryDeviation < 1e-6);
     FK_CHECK(report.tangentAngle < 0.05 * kPi / 180.0);
     const Surface &surface = *body.face(body.faces().front()).surface;
@@ -494,7 +512,7 @@ FK_TEST(FillPerFaceContinuityOverrides) {
     (void)legacy;
 }
 
-FK_TEST(FillRaisedArches) {
+static std::vector<PathSegment> raisedArches() {
     // Tre sezioni verticali con estremi complanari. La proiezione media
     // incrocia i fianchi mentre le corde delle sezioni sono disgiunte.
     std::vector<PathSegment> boundary;
@@ -506,10 +524,59 @@ FK_TEST(FillRaisedArches) {
         else
             boundary.push_back(circle(.5 * (a + b), normalized(a - b), {0, 0, 1}, .5 * distance(a, b), 0, kPi));
     }
+    return boundary;
+}
+
+FK_TEST(FillRaisedArches) {
+    const auto boundary = raisedArches();
     FillReport report;
     auto body = fillSurface(boundary, {}, {}, {}, &report);
+    // Stessi coefficienti da un worker gia' impegnato (percorso seriale).
+    const auto serial = [&] {
+        struct Nested {
+            Nested() { ++parallelDepth; }
+            ~Nested() { --parallelDepth; }
+        } nested;
+        return fillSurface(boundary, {}, {}, {}, nullptr);
+    };
+    FK_CHECK(writeBodyBinary(body) == writeBodyBinary(serial()));
     FK_CHECK(report.boundaryDeviation < 1.e-4);
     FK_CHECK(body.edges().size() == 6);
     checkValid(body);
     FK_CHECK(checkBody(body, {true, true}).empty());
+}
+
+FK_TEST(FillRaisedArchesFirstAcceptedGrid) {
+    const auto boundary = raisedArches();
+    FillOptions options;
+    options.tolerance = 1.25e-5;
+    options.maxSpans = 32;
+    FillReport coarse, result;
+    const auto expected = fillSurface(boundary, {}, {}, options, &coarse);
+    FK_CHECK(coarse.spans == 32 && coarse.boundaryDeviation <= options.tolerance);
+    // Lo scarto a 16 campate può avviare anche il fit a 48. Quello a
+    // 32 è già accettabile e deve conservare superficie e diagnostica.
+    options.maxSpans = 48;
+    const auto actual = fillSurface(boundary, {}, {}, options, &result);
+    FK_CHECK(writeBodyBinary(actual) == writeBodyBinary(expected));
+    FK_CHECK(result.spans == coarse.spans && result.notes == coarse.notes);
+    FK_CHECK(result.boundaryDeviation == coarse.boundaryDeviation);
+}
+
+FK_TEST(FillRaisedArchesRejectG2Fold) {
+    // Il vincolo G2 sul primo arco forza una piega interna. La verifica
+    // per righe deve ancora rilevarla nella parte interna al contorno.
+    FaceId side;
+    const auto tube = sideSheet(makeCylinder(Frame3({0, -2, 0}, {0, 1, 0}, {1, 0, 0}), 10, 2), SurfaceType::Cylinder, side);
+    FillOptions options;
+    options.continuity = 2;
+    options.maxSpans = 48;
+    options.tolerance = 1.e-7;
+    bool fold = false;
+    try {
+        (void)fillSurface(raisedArches(), {}, {{tube, side}}, options);
+    } catch (const std::domain_error &error) {
+        fold = std::string(error.what()).find("ripiegata") != std::string::npos;
+    }
+    FK_CHECK(fold);
 }

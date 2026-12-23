@@ -360,7 +360,7 @@ ImportedPart collectInstance(const QString &name,const DocumentState &state,cons
             solids.push_back(moved.last().get());
         } else solids.push_back(body.forgeBody.get());
     }
-    auto shape=std::make_shared<const Kernel::Body>(Kernel::Body::collect(solids,&history));
+    auto shape=Kernel::publishBody(Kernel::Body::collect(solids,&history));
     const auto records=LinkedTopology::records(state.extrusions,tips,*shape,&history);
     auto data=LinkedPart{state.version.documentId,0}.header(records);
     const bool configured=config.enabled || !config.poses.isEmpty() || !config.nested.isEmpty();

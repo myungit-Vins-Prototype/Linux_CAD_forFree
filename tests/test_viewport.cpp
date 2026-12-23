@@ -146,6 +146,7 @@ using ForgeCad::Gui::wrappedNote;
 #include <QSurfaceFormat>
 #include <QStyleHints>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QBuffer>
 #include <QFile>
 #include "../cad_element_names.h"
@@ -2617,6 +2618,11 @@ static void solidTrims() {
         QTemporaryDir directory; const auto file = directory.filePath(QStringLiteral("surface-pattern.prt"));
         require(saveDocumentFile(file, document).isEmpty(), "salva ripetizione superficie");
         DocumentState loaded; require(loadDocumentFile(file, loaded).isEmpty(), "riapre ripetizione superficie");
+        CadViewport reopened;
+        reopened.loadDocument(loaded);
+        check(reopened.extrusions()[1], 2);
+        reopened.prepareStoryboardEdit(false, 1);
+        loaded = reopened.currentDocument();
         loaded.extrusions[1].cachedGeometry = false;
         buildBody(loaded.extrusions[1], 1, loaded.sketches, loaded.extrusions, 0);
         check(loaded.extrusions[1], 2);
@@ -3176,6 +3182,41 @@ static void solidTrims() {
         require(submitted.fillShapeFace==0&&submitted.fillShapeWeight==1,"shape reference remaps across removed face");
         buildGeometry(submitted,4,view.sketches_,view.extrusions_);require(submitted.forgeBody && submitted.error.isEmpty(),"fill built with individual support influences");
         require(checkBody(*submitted.forgeBody).empty(),"individual fill body valid");
+        view.clearPreview();
+        const auto previewFill = [&](const ExtrusionObject &definition, int index) {
+            view.requestPreview(definition, index);
+            QElapsedTimer timer;
+            timer.start();
+            while (!view.preview_.valid && view.preview_.error.isEmpty() && timer.elapsed() < 15000)
+                QApplication::processEvents();
+            require(view.preview_.valid && view.previewRenderStyle().transparent
+                    && view.preview_.display.constructionCurves.size() >= 4, "riempimento trasparente con griglia U/V");
+        };
+        auto fresh = submitted;
+        fresh.forgeBody.reset();
+        fresh.display = {};
+        previewFill(fresh, -1);
+        const auto grid = view.preview_.display.constructionCurves;
+        view.clearPreview();
+        // Corpo costruito indipendentemente, senza griglia nella cache di anteprima.
+        view.extrusions_.append(submitted);
+        view.ensureBodyDisplay(4);
+        const auto saved = view.extrusions_.at(4);
+        for (int pass = 0; pass < 2; ++pass) {
+            previewFill(saved, 4);
+            require(view.preview_.sceneResult && view.preview_.geometry == saved.forgeBody
+                    && view.preview_.display.vertices.storageKey() == saved.display.vertices.storageKey()
+                    && view.preview_.display.constructionCurves == grid
+                    && view.extrusions_.at(4).display.constructionCurves.isEmpty(),
+                    "modifica riempimento riusa B-Rep e mesh e mantiene la griglia separata");
+            view.clearPreview();
+        }
+        auto edited = saved;
+        edited.fillFaceInfluences[0] *= 0.75;
+        previewFill(edited, 4);
+        require(!view.preview_.sceneResult && view.preview_.geometry != saved.forgeBody, "nuova anteprima dopo modifica influenza");
+        view.clearPreview();
+        view.extrusions_.removeLast();
         DocumentState document;document.extrusions=view.extrusions_;document.extrusions.append(submitted);
         QTemporaryDir dir;DocumentState loaded;const QString path=dir.filePath("individual.prt");
         require(saveDocumentFile(path,document,false).isEmpty() && loadDocumentFile(path,loaded).isEmpty(),"save and reopen individual fill");

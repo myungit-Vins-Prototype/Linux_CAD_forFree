@@ -1,5 +1,6 @@
 #include "fk_blend_section_curve.h"
 #include "fk_bspline.h"
+#include "fk_parallel.h"
 #include "fk_curve_algo.h"
 #include "fk_sheet.h"
 #include "fk_precision.h"
@@ -109,8 +110,47 @@ double outwardSum(double a, double b) {
         return std::numeric_limits<double>::infinity();
     return std::nextafter(a + b, std::numeric_limits<double>::infinity());
 }
+// Due catene di Bezier C0 possono avere code diverse ma coincidere
+// esattamente sul tratto interno. Richiedere i nodi ripetuti p volte
+// isola i poli usati su [lo,hi], inclusi i due estremi condivisi.
+bool identicalArc(const BSplineCurve<3> &a, const BSplineCurve<3> &b, const Interval &range) {
+    const int p = a.degree();
+    if (p < 1 || p != b.degree() || !a.isClamped() || !b.isClamped()) return false;
+    const auto block = [&](const BSplineCurve<3> &c, int &first, int &last) {
+        const auto &k = c.knots();
+        const auto lo = std::equal_range(k.begin(), k.end(), range.lo);
+        const auto hi = std::equal_range(k.begin(), k.end(), range.hi);
+        if (lo.second - lo.first != p + (range.lo == c.domain().lo)
+            || hi.second - hi.first != p + (range.hi == c.domain().hi)) return false;
+        first = int(lo.second - k.begin()) - 1 - p;
+        last = int(hi.first - k.begin()) - 1;
+        return first >= 0 && last < c.poleCount() && last >= first + p;
+    };
+    int i, j, m, n;
+    if (!block(a, i, j) || !block(b, m, n) || j - i != n - m) return false;
+    for (; i <= j; ++i, ++m) {
+        if (a.knots()[i + p] != b.knots()[m + p] || a.weight(i) != b.weight(m)) return false;
+        for (int d = 0; d < 3; ++d)
+            if (a.poles()[i][d] != b.poles()[m][d]) return false;
+    }
+    return true;
+}
+
 void requireCurveAgreement(const CurvePtr<3> &actual, const CurvePtr<3> &original,
                            const Interval &range, double budget) {
+    const auto *ca = dynamic_cast<const BSplineCurve<3> *>(actual.get());
+    const auto *cb = dynamic_cast<const BSplineCurve<3> *>(original.get());
+    if (ca && cb && !ca->isPeriodic() && !cb->isPeriodic()
+        && range.lo >= cb->domain().lo && range.hi <= cb->domain().hi) {
+        const auto &k = cb->knots();
+        const auto first = std::lower_bound(k.begin(), k.end(), range.lo);
+        const auto end = std::upper_bound(k.begin(), k.end(), range.hi);
+        if (first < end && *first < end[-1] && identicalArc(*ca, *cb, {*first, end[-1]})) {
+            if (range.lo < *first) requireCurveAgreement(actual, original, {range.lo, *first}, budget);
+            if (end[-1] < range.hi) requireCurveAgreement(actual, original, {end[-1], range.hi}, budget);
+            return;
+        }
+    }
     const auto a = curvePositionErrorBound({{actual, range, range, false}});
     const auto b = curvePositionErrorBound({{original, range, range, false}});
     if (!a || !b) throw std::domain_error("blendEdges: preservazione del parametro non certificabile");
@@ -338,7 +378,16 @@ static CurvePtr<3> sampledBoundaryIsoGuide(const Body &body, EdgeId id, const st
     return {};
 }
 
-void extendBlendBoundary(Body &body, BlendModel &model, EdgeId id, const Interval &window, bool tangentSeams, std::vector<BlendBoundaryUse> &certificates) {
+namespace {
+struct BoundaryPlan {
+    CurvePtr<3> curve;
+    std::array<SurfacePtr, 2> supports;
+    double tolerance = 0.;
+    std::vector<BlendBoundaryUse> certificates;
+};
+
+BoundaryPlan planBoundary(const Body &body, const BlendModel &model, EdgeId id, const Interval &window,
+                          bool tangentSeams, const std::vector<BlendBoundaryUse> &certificates, bool probe = false) {
     cancellationPoint();
     const Edge &edge = body.edge(id);
     if (!edge.curve || !edge.range.isFinite() || !(edge.range.lo < edge.range.hi)
@@ -398,6 +447,7 @@ void extendBlendBoundary(Body &body, BlendModel &model, EdgeId id, const Interva
     // failed recognized proof has already thrown and cannot arrive here.
     const CurvePtr<3> isoGuide = certified.curve ? certified.curve
         : tangentSeams ? sampledBoundaryIsoGuide(body, id, supports) : CurvePtr<3>();
+    if (probe && isoGuide) return {};
     double extensionDeviation = 0.0;
     const auto extension = [&](const Interval &range, bool head) -> CurvePtr<3> {
         if (certified.curve) return certified.curve;
@@ -454,6 +504,10 @@ void extendBlendBoundary(Body &body, BlendModel &model, EdgeId id, const Interva
             }
             throw std::domain_error("blendEdges: prolungamento dell'intersezione non convergente");
         };
+        if (probe) {
+            continuation(head ? range.lo : range.hi);
+            return {};
+        }
         return fitCurve(continuation, range, {}, scaledAccuracy(1e-9));
     };
     std::vector<CurvePtr<3>> curves;
@@ -468,6 +522,7 @@ void extendBlendBoundary(Body &body, BlendModel &model, EdgeId id, const Interva
         ranges.push_back({edge.range.hi, window.hi});
         curves.push_back(extension(ranges.back(), false));
     }
+    if (probe) return {};
     const std::size_t originalPiece = window.lo < edge.range.lo ? 1 : 0;
     const auto expanded = concatenateBoundary(curves, ranges, originalPiece);
     requireCurveAgreement(expanded, original, edge.range, budget);
@@ -489,26 +544,116 @@ void extendBlendBoundary(Body &body, BlendModel &model, EdgeId id, const Interva
                                        budget, edge.tolerance, vertexBudget});
         }
     }
-    // Commit only after construction and all proofs. Old SP-curves are reset
-    // for the sampled branch; recognized plans reinstall their actual UV maps
-    // after moveEnd has determined the final edge range.
-    body.edge(id).curve = expanded;
-    if (!certified.curve) // Legacy sampled compatibility, outside the certificate.
-        body.edge(id).tolerance = std::max(body.edge(id).tolerance, 2 * extensionDeviation);
-    model.edges[std::size_t(modelEdge)].curve = expanded;
+    return {expanded, supports, certified.curve ? edge.tolerance : std::max(edge.tolerance, 2 * extensionDeviation),
+            std::move(nextCertificates)};
+}
+
+void commitBoundary(Body &body, BlendModel &model, EdgeId id, BoundaryPlan plan,
+                    std::vector<BlendBoundaryUse> &certificates) {
+    const auto &edge = body.edge(id);
+    const FinId fins[] = {edge.forward, edge.backward};
+    const int modelEdge = model.edgeIndex.at(id.index);
+    body.edge(id).curve = plan.curve;
+    body.edge(id).tolerance = plan.tolerance;
+    model.edges[std::size_t(modelEdge)].curve = plan.curve;
     model.edges[std::size_t(modelEdge)].tolerance = body.edge(id).tolerance;
     for (int side = 0; side < 2; ++side) {
         const FaceId face = body.finFace(fins[side]);
-        body.face(face).surface = supports[side];
-        model.faces[std::size_t(model.faceIndex.at(face.index))].surface = supports[side];
+        body.face(face).surface = plan.supports[side];
+        model.faces[std::size_t(model.faceIndex.at(face.index))].surface = plan.supports[side];
     }
-    certificates.swap(nextCertificates);
+    certificates.swap(plan.certificates);
     for (auto &face : model.faces)
         for (auto &loop : face.loops)
             for (auto &fin : loop)
                 if (fin.edge == modelEdge) { fin.pcurve.reset(); fin.pcurveTolerance = 0.0; }
 }
 
+
+}
+
+void extendBlendBoundary(Body &body, BlendModel &model, EdgeId id, const Interval &window, bool tangentSeams, std::vector<BlendBoundaryUse> &certificates) {
+    commitBoundary(body, model, id, planBoundary(body, model, id, window, tangentSeams, certificates), certificates);
+}
+
+// La finestra richiesta e' preventiva (5 volte il raggio), non il tratto
+// effettivamente usato dalla chiusura. Un polo razionale o la fine del
+// supporto lontano dal contatto non devono far fallire tutto il raccordo.
+// Cerca la continuazione valida piu' lunga nella finestra, senza cambiare
+// appoggi/tolleranze dopo un tentativo fallito. La chiusura finale deve
+// comunque raggiungere il bordo costruito e superare tutti i controlli.
+Interval extendBoundaryWindow(Body &body, BlendModel &model, EdgeId id, const Interval &requested,
+                              std::vector<BlendBoundaryUse> &certificates) {
+    const Interval original = body.edge(id).range;
+    const auto window = [&](double f) {
+        return Interval{original.lo + f * (requested.lo - original.lo), original.hi + f * (requested.hi - original.hi)};
+    };
+    try {
+        auto plan = planBoundary(body, model, id, window(1.), true, certificates);
+        commitBoundary(body, model, id, std::move(plan), certificates);
+        return window(1.);
+    } catch (const std::domain_error &) {}
+
+    const auto search = [](const auto &accept) {
+        double low = 0.;
+        for (int attempt = 1; attempt <= 16; ++attempt) {
+            const double f = std::ldexp(1., -attempt);
+            if (accept(f)) { low = f; break; }
+        }
+        if (!low) return 0.;
+        double high = 2. * low;
+        for (int i = 0; i < 12; ++i) {
+            const double mid = .5 * (low + high);
+            if (accept(mid)) low = mid;
+            else high = mid;
+        }
+        return low;
+    };
+
+    // Il solo estremo predice quali frazioni provare in parallelo. Ogni
+    // decisione viene poi ripetuta con il fit e le certificazioni complete.
+    // Una previsione errata riprende la bisezione esatta al primo bivio.
+    struct Trial {
+        double fraction;
+        BoundaryPlan plan;
+        std::exception_ptr error;
+    };
+    std::vector<Trial> trials;
+    if (!parallelDepth && threadCount(0) > 1) {
+        search([&](double f) {
+            trials.push_back({f, {}, {}});
+            try {
+                planBoundary(body, model, id, window(f), true, certificates, true);
+                return true;
+            } catch (const std::domain_error &) { return false; }
+        });
+        parallelFor(trials.size(), std::min(8u, threadCount(0)), [&](std::size_t i) {
+            auto &trial = trials[i];
+            try {
+                trial.plan = planBoundary(body, model, id, window(trial.fraction), true, certificates);
+            } catch (const OperationCancelled &) { throw; }
+            catch (...) { trial.error = std::current_exception(); }
+        });
+    }
+    BoundaryPlan best;
+    std::size_t next = 0;
+    const double fraction = search([&](double f) {
+        try {
+            if (next < trials.size() && trials[next].fraction == f) {
+                auto &trial = trials[next++];
+                if (trial.error) std::rethrow_exception(trial.error);
+                best = std::move(trial.plan);
+            } else {
+                best = planBoundary(body, model, id, window(f), true, certificates);
+            }
+            return true;
+        } catch (const std::domain_error &) { return false; }
+    });
+    cancellationPoint();
+    if (!fraction) return original;
+    commitBoundary(body, model, id, std::move(best), certificates);
+    return window(fraction);
+}
 
 } // namespace ForgeCad::Kernel::detail
 

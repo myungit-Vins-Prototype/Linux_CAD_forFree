@@ -102,6 +102,51 @@ FK_TEST(RayBatchDirectionAndShortLots) {
     FK_CHECK(mixed.statistics().linear == 515 && mixed.statistics().bvh == 509);
 }
 
+FK_TEST(RayBatchRemainingWorkAndEarlySelectivity) {
+    for (const auto &size : {std::pair<int, int>{8, 15}, {16, 23}, {32, 31}, {40, 35}}) {
+        const auto body = blocks(size.first, size.first, 1);
+        const RayFaceIndex index(body);
+        const int threshold = size.second;
+        auto opts = options(RayFilter::Automatic);
+        opts.maxClassifierBytes = 0;
+        opts.availableMemory = ampleMemory;
+        for (int n : {threshold - 1, threshold}) {
+            probes = 0;
+            RayBatch batch(body, index, n, opts);
+            for (int i = 0; i < n; ++i)
+                FK_CHECK(equalHit(body, index, batch, {.5, .5, 2.}, {0, 0, -1}));
+            const auto stats = batch.statistics();
+            FK_CHECK(stats.linear == std::size_t(n < threshold ? n : 3));
+            FK_CHECK(stats.bvh == std::size_t(n < threshold ? 0 : n - 3));
+            FK_CHECK((stats.treeBytes > 0) == (n == threshold));
+            FK_CHECK(probes == (n == threshold ? 1 : 0));
+        }
+        FK_CHECK(!RayBatch::reservedTreeBytes());
+    }
+    const auto body = blocks(8, 8, 1);
+    const RayFaceIndex index(body);
+    const auto opts = options(RayFilter::Automatic);
+    for (int misses : {1, 2}) {
+        RayBatch batch(body, index, 24, opts);
+        for (int i = 0; i < 24; ++i)
+            FK_CHECK(equalHit(body, index, batch, {i < misses ? -1. : .5, .5, 2.}, {0, 0, -1}));
+        FK_CHECK(batch.statistics().rejected == std::size_t(misses));
+        FK_CHECK((batch.statistics().treeBytes > 0) == (misses == 1));
+    }
+    RayBatch shared(body, index, 34, opts);
+    std::atomic<int> errors{0};
+    parallelFor(34, 4, [&](std::size_t) {
+        if (!equalHit(body, index, shared, {.5, .5, 2.}, {0, 0, -1})) ++errors;
+    });
+    FK_CHECK(!errors && shared.statistics().linear == 34 && !shared.statistics().treeBytes);
+    auto denied = opts;
+    denied.maxTreeBytes = 1;
+    RayBatch batch(body, index, 16, denied);
+    for (int i = 0; i < 16; ++i)
+        FK_CHECK(equalHit(body, index, batch, {.5, .5, 2.}, {0, 0, -1}));
+    FK_CHECK(!batch.statistics().treeBytes && batch.statistics().linear == 16);
+}
+
 FK_TEST(RayBatchMatchesLinearWindowsAndTies) {
     const auto body = blocks(8, 8, 1);
     RayFaceIndex index(body);

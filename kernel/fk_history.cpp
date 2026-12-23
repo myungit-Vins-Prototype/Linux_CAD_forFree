@@ -6,12 +6,16 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
 #include "fk_classify.h"
+#include "fk_classify_uv.h"
 #include "fk_curve_algo.h"
 #include "fk_intersect.h"
+#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
 #include "fk_surface_algo.h"
 #include "fk_stored_surface.h"
 
@@ -193,6 +197,7 @@ bool faceInteriorPoint(const Body &body, FaceId face, Vec3 &point, Vec2 *uvOut) 
         if (uvOut) *uvOut = Vec2(uu, vv);
         return true;
     }
+    std::optional<FaceParameterClassifier> trim;
     for (double fraction : {0.5, 0.31, 0.69, 0.13, 0.87}) {
         for (FinId f : fins) {
             const Fin &fin = body.fin(f);
@@ -224,7 +229,11 @@ bool faceInteriorPoint(const Body &body, FaceId face, Vec3 &point, Vec2 *uvOut) 
                 const Vec3 p = surface.point(uv.x(), uv.y());
                 if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z())) continue;
                 try {
-                    if (classifyPointOnFace(body, face, p, boundary) == PointLocation::Inside) {
+                    const bool known = surface.type() == SurfaceType::BSpline && !surface.isUPeriodic()
+                        && !surface.isVPeriodic() && surface.uDomain().contains(uv.x()) && surface.vDomain().contains(uv.y());
+                    if (known && !trim) trim.emplace(body, face, boundary);
+                    const auto location = known ? trim->classify(uv) : classifyPointOnFace(body, face, p, boundary);
+                    if (location == PointLocation::Inside) {
                         point = p;
                         if (uvOut) *uvOut = uv;
                         return true;
@@ -246,7 +255,8 @@ struct BodyCache {
     std::vector<FaceId> faces;
     std::vector<EdgeId> edges;
     std::vector<VertexId> vertices;
-    std::vector<Box> faceBoxes, edgeBoxes;
+    std::vector<std::optional<Box>> faceBoxes;
+    std::vector<Box> edgeBoxes;
     std::vector<int> pointState;  // 0 non calcolato, 1 trovato, -1 non trovato
     std::vector<Vec3> facePoints;
     std::vector<std::array<Vec3, 5>> edgeSamples;  // inizio, 1/4, 1/2, 3/4, fine
@@ -256,25 +266,14 @@ struct BodyCache {
         faces = body->faces();
         edges = body->edges();
         vertices = body->vertices();
-        faceBoxes.resize(std::size_t(body->counts().faces) + 64);
         std::size_t faceSlots = 0, edgeSlots = 0;
         for (FaceId f : faces) faceSlots = std::max(faceSlots, std::size_t(f.index) + 1);
         for (EdgeId e : edges) edgeSlots = std::max(edgeSlots, std::size_t(e.index) + 1);
-        faceBoxes.assign(faceSlots, Box());
+        faceBoxes.resize(faceSlots);
         pointState.assign(faceSlots, 0);
         facePoints.assign(faceSlots, Vec3());
         edgeBoxes.assign(edgeSlots, Box());
         edgeSamples.assign(edgeSlots, {});
-        for (FaceId f : faces) {
-            try {
-                faceBoxes[std::size_t(f.index)] = faceBox(*body, f);
-            } catch (const std::exception &) {
-                Box box;
-                for (LoopId loop : body->face(f).loops)
-                    for (FinId fin : body->loopFins(loop)) box.add(body->vertex(body->fin(fin).vertex).point);
-                faceBoxes[std::size_t(f.index)] = box;
-            }
-        }
         for (EdgeId e : edges) {
             const Edge &edge = body->edge(e);
             auto &samples = edgeSamples[std::size_t(e.index)];
@@ -289,6 +288,24 @@ struct BodyCache {
             }
             edgeBoxes[std::size_t(e.index)] = box;
         }
+    }
+
+    // La genealogia esplicita spesso copre tutte le facce ma solo
+    // parte degli spigoli. Un box UV rifilato serve solo se si arriva
+    // davvero al confronto geometrico con quella faccia.
+    const Box &bounds(FaceId f) {
+        auto &slot = faceBoxes[std::size_t(f.index)];
+        if (!slot) {
+            try {
+                slot = faceBox(*body, f);
+            } catch (const std::exception &) {
+                Box box;
+                for (LoopId loop : body->face(f).loops)
+                    for (FinId fin : body->loopFins(loop)) box.add(body->vertex(body->fin(fin).vertex).point);
+                slot = box;
+            }
+        }
+        return *slot;
     }
 
     bool interior(FaceId face, Vec3 &point) {
@@ -318,12 +335,14 @@ bool pointOnFace(const Body &body, FaceId face, const Vec3 &point, double tolera
     }
 }
 
-double distanceToEdge(const Edge &edge, const Vec3 &point) {
-    if (!edge.curve) return std::numeric_limits<double>::infinity();
+bool withinEdge(const Edge &edge, const Vec3 &point, double tolerance) {
+    if (!edge.curve) return false;
     try {
-        return projectPoint(*edge.curve, point, edge.range).distance;
+        const auto candidates = projectPointCandidatesWithin(*edge.curve, point, edge.range, tolerance);
+        return std::any_of(candidates.begin(), candidates.end(),
+                           [&](const auto &p) { return p.distance <= tolerance; });
     } catch (const std::exception &) {
-        return std::numeric_limits<double>::infinity();
+        return false;
     }
 }
 
@@ -430,7 +449,7 @@ BodyHistory resolveHistory(const std::vector<const Body *> &operands, const Body
         if (history.isDeclared(EntityKind::Face, r.index)) continue;
         const Face &rf = result.face(r);
         if (!rf.surface) continue;
-        const Box rBox = own.faceBoxes[std::size_t(r.index)];
+        const Box rBox = own.bounds(r);
         const double rTolerance = tol + faceBoundaryTolerance(result, r);
         Vec3 rPoint;
         const bool rInterior = own.interior(r, rPoint);
@@ -444,7 +463,7 @@ BodyHistory resolveHistory(const std::vector<const Body *> &operands, const Body
                 const double fTolerance = tol + faceBoundaryTolerance(*cache.body, f);
                 const double t = rTolerance + fTolerance;
                 if (!identical) {
-                    if (!rBox.padded(t).overlaps(cache.faceBoxes[std::size_t(f.index)])) continue;
+                    if (!rBox.padded(t).overlaps(cache.bounds(f))) continue;
                     if (!surfacesMatch(*rf.surface, *of.surface, t)) continue;
                 }
                 bool linked = rInterior && pointOnFace(*cache.body, f, rPoint, t);
@@ -477,11 +496,12 @@ BodyHistory resolveHistory(const std::vector<const Body *> &operands, const Body
                 const auto &oSamples = cache.edgeSamples[std::size_t(e.index)];
                 const auto inside = [&](const std::array<Vec3, 5> &samples, const Edge &on) {
                     for (int k = 1; k <= 3; ++k)
-                        if (!(distanceToEdge(on, samples[std::size_t(k)]) <= t)) return false;
+                        if (!withinEdge(on, samples[std::size_t(k)], t)) return false;
                     return true;
                 };
-                const bool rInO = inside(rSamples, oe);
-                const bool oInR = inside(oSamples, re);
+                const bool identical = re.curve == oe.curve && re.range.lo == oe.range.lo && re.range.hi == oe.range.hi;
+                const bool rInO = identical || inside(rSamples, oe);
+                const bool oInR = identical || inside(oSamples, re);
                 if (!rInO && !oInR) continue;
                 const bool sameEnds = (distance(rSamples[0], oSamples[0]) <= t && distance(rSamples[4], oSamples[4]) <= t)
                                    || (distance(rSamples[0], oSamples[4]) <= t && distance(rSamples[4], oSamples[0]) <= t);
@@ -581,25 +601,41 @@ BodyHistory resolveHistory(const std::vector<const Body *> &operands, const Body
     }
 
     // Edge nuovi: le facce degli operandi su cui giacciono.
-    for (EdgeId r : own.edges) {
-        if (history.isDeclared(EntityKind::Edge, r.index)) continue;
-        if (inherited(EntityKind::Edge, r.index)) continue;
-        const Edge &re = result.edge(r);
-        const Vec3 middle = own.edgeSamples[std::size_t(r.index)][2];
-        for (std::size_t o = 0; o < caches.size(); ++o) {
-            const BodyCache &cache = caches[o];
-            if (!cache.body) continue;
-            for (FaceId f : cache.faces) {
-                const double t = 2.0 * tol + re.tolerance + faceBoundaryTolerance(*cache.body, f);
-                if (!cache.faceBoxes[std::size_t(f.index)].padded(t).overlaps(own.edgeBoxes[std::size_t(r.index)])) continue;
+    // Una faccia alla volta, per riusare i limiti e le isocurve. Tutti
+    // gli spigoli candidati sono noti prima di aggiungere nuove origini.
+    std::vector<EdgeId> generated;
+    for (EdgeId r : own.edges)
+        if (!history.isDeclared(EntityKind::Edge, r.index) && !inherited(EntityKind::Edge, r.index))
+            generated.push_back(r);
+    for (std::size_t o = 0; o < caches.size() && !generated.empty(); ++o) {
+        auto &cache = caches[o];
+        if (!cache.body) continue;
+        std::vector<std::vector<EdgeId>> matches(cache.faces.size());
+        const auto check = [&](std::size_t i) {
+            const FaceId f = cache.faces[i];
+            const Box &box = cache.bounds(f);
+            const double boundary = faceBoundaryTolerance(*cache.body, f);
+            for (EdgeId r : generated) {
+                cancellationPoint();
+                const double t = 2.0 * tol + result.edge(r).tolerance + boundary;
+                if (!box.padded(t).overlaps(own.edgeBoxes[std::size_t(r.index)])) continue;
+                bool onFace = false;
                 try {
+                    const Vec3 middle = own.edgeSamples[std::size_t(r.index)][2];
                     const SurfaceProjection projection = projectPoint(*cache.body->face(f).surface, middle);
-                    if (projection.distance <= t && pointOnFace(*cache.body, f, projection.point, t))
-                        history.addOrigin(EntityKind::Edge, r.index, {int(o), EntityKind::Face, f.index, HistoryRelation::Generated});
+                    onFace = projection.distance <= t && pointOnFace(*cache.body, f, projection.point, t);
                 } catch (const std::exception &) {
                 }
+                if (onFace) matches[i].push_back(r);
             }
-        }
+        };
+        const auto workers = cache.faces.size() >= 4 && generated.size() * cache.faces.size() >= 64
+            ? std::min(threadCount(0), 12u) : 1u;
+        parallelFor(cache.faces.size(), workers, check, detail::RebuildScope::reserved());
+        for (std::size_t i = 0; i < matches.size(); ++i)
+            for (EdgeId r : matches[i])
+                history.addOrigin(EntityKind::Edge, r.index,
+                                  {int(o), EntityKind::Face, cache.faces[i].index, HistoryRelation::Generated});
     }
 
     // Vertici nuovi: gli edge degli operandi su cui giacciono.
@@ -616,7 +652,7 @@ BodyHistory resolveHistory(const std::vector<const Body *> &operands, const Body
                 Box box;
                 box.add(rv.point);
                 if (!box.padded(t).overlaps(cache.edgeBoxes[std::size_t(e.index)])) continue;
-                if (distanceToEdge(oe, rv.point) <= t)
+                if (withinEdge(oe, rv.point, t))
                     history.addOrigin(EntityKind::Vertex, r.index, {int(o), EntityKind::Edge, e.index, HistoryRelation::Generated});
             }
         }

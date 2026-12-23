@@ -72,8 +72,7 @@ IncidentEdges VertexEdges::at(VertexId v) & {
         }
         return result;
     }
-    constexpr unsigned threshold = 4;
-    const bool measure = scans_ < threshold && ++scans_ == threshold && limit_;
+    const bool measure = scansUntilMeasure_ && --scansUntilMeasure_ == 0 && limit_;
     std::size_t incidences = 0;
     bool valid = true;
     int highest = -1;
@@ -87,7 +86,7 @@ IncidentEdges VertexEdges::at(VertexId v) & {
             incidences += a == b ? 1 : 2;
         }
     }
-    // Si costruisce solo se arriva una quinta richiesta senza riuso.
+    // La costruzione attende comunque la prossima richiesta senza riuso.
     if (valid && incidences >= 64) {
         vertices_ = std::size_t(highest) + 1;
         incidences_ = incidences;

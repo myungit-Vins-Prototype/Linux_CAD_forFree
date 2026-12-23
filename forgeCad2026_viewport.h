@@ -315,6 +315,7 @@ public:
     ForgeCad::RenderSceneLight newRenderLight(bool fill, bool area) const;
     QPointF renderLightHandle(const QVector3D &position, bool bounded = true) const;
     QVector3D translateRenderLight(const QVector3D &position, QPointF pixels) const;
+    void loadLinkedEnvironment();
     void setRenderAssets(const ForgeCad::RenderSceneAssets &assets);
     void previewRenderAssets(std::optional<ForgeCad::RenderSceneAssets> assets);
 
@@ -1223,6 +1224,7 @@ private:
     // appoggi oltre il cursore rimangono da rigenerare.
     void regenerateFrom(int from, QVector<bool> dirty, QSet<int> dirtySketches, bool all = false,
                         const std::function<void(int, int, const QString &)> &progress = {}, int throughPosition = -1);
+    void materializeHistory(const QVector<int> &features, const QSet<int> &sketches = {});
     void rebuildPendingHistory(bool throughEnd = false);
     bool rebuildPendingHistoryThrough(int position);
 

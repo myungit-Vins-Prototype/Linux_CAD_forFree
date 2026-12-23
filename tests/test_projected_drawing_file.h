@@ -82,7 +82,12 @@ void portableDrawingReferencesTests(){
     require(rebuilt.legacySnapshotNames.isEmpty(),"nessuna migrazione per indice sui corpi rigenerati");
     // Fixture legacy indipendente: riproduce la registrazione della sola punta.
     DocumentState legacy;clientOk(decodeDocument(cachedBytes,legacy));
-    const int last=legacy.extrusions.size()-1;registerFeatureGenealogy(legacy.extrusions[last],last,legacy.sketches,legacy.extrusions);
+    const int last=legacy.extrusions.size()-1;
+    // Un risultato compatto è già registrato con i nomi completi. Riproduci
+    // la vecchia registrazione su una copia indipendente, priva di genitori.
+    legacy.extrusions[last].forgeBody=std::make_shared<const Body>(*legacy.extrusions[last].forgeBody);
+    for (int i=0;i<last;++i) legacy.extrusions[i].deferredGeometry=false;
+    registerFeatureGenealogy(legacy.extrusions[last],last,legacy.sketches,legacy.extrusions);
     DrawingEditorModel old;old.snapshot.version=original.version;
     old.snapshot.bodies.push_back({tip,legacy.extrusions[last].forgeBody,elementNamesOf(*legacy.extrusions[last].forgeBody)});
     DrawingView view;view.kind=DrawingViewKind::ProjectedEdges;view.plane=Frame3(Vec3(0,0,2),Vec3(0,0,1),Vec3(1,0,0));

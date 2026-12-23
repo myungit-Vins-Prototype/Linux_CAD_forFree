@@ -1,5 +1,7 @@
 #include "fk_test.h"
 #include "fk_blend.h"
+#include "fk_pcurve.h"
+#include "fk_blend_band.h"
 #include "fk_boolean.h"
 #include "fk_primitives.h"
 #include "fk_blend_contour.h"
@@ -163,4 +165,91 @@ FK_TEST(BlendPlaneTorusTangentEndKeepsConstantRadius) {
     }
     FK_CHECK(closesAtTip);
     FK_CHECK(tessellate(result, TessellationOptions()).failedFaces == 0);
+}
+
+// Un anello piano e' diviso da una cucitura ondulata fra raggi 14 e 16.
+// Il contatto del raccordo R5 sul cilindro R20 la attraversa due volte.
+// Il contorno e le due fasce sono ciascuno suddivisi in due semicirconferenze.
+namespace {
+Body splitAnnulus(bool capped = false) {
+    const std::vector<Vec3> directions{{1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {-1, 1, 0}, {-1, 0, 0}};
+    std::vector<Vec3> vertices;
+    std::vector<Body::BuildEdge> edges;
+    std::vector<Body::BuildFace> faces;
+    const auto ringRadius = [](int ring, int k) { return ring == 0 ? 20. : ring == 2 ? 10. : 14. + .5 * k; };
+    for (int ring = 0; ring < 3; ++ring) {
+        vertices.emplace_back(ringRadius(ring, 0), 0., 0.);
+        vertices.emplace_back(-ringRadius(ring, 4), 0., 0.);
+    }
+    const auto patch = [&](int row, int half) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 5; ++i)
+            for (int j : {0, 1}) {
+                poles.push_back((half ? -1. : 1.) * ringRadius(row + j, half ? 4 - i : i) * directions[i]);
+                weights.push_back(i % 2 ? std::sqrt(.5) : 1.);
+            }
+        return std::make_shared<BSplineSurface>(2, 1, std::vector<double>{0, 0, 0, 1, 1, 2, 2, 2}, std::vector<double>{0, 0, 1, 1}, 5,
+                                                2, poles, weights);
+    };
+    for (int ring = 0; ring < 3; ++ring)
+        for (int half : {0, 1})
+            edges.push_back({2 * ring + half, 2 * ring + 1 - half, patch(std::min(ring, 1), half)->vIso(ring == 2 ? 1. : 0.), {0, 2}});
+    for (int row : {0, 1})
+        for (int half : {0, 1}) {
+            const int edge = 2 * row + half, next = 2 * row + 1 - half;
+            auto surface = patch(row, half);
+            edges.push_back({edge, edge + 2, surface->uIso(0.), {0, 1}});
+            faces.push_back(
+                {surface,
+                 true,
+                 {{{edge, true, {}, 0.}, {6 + next, true, {}, 0.}, {edge + 2, false, {}, 0.}, {6 + edge, false, {}, 0.}}}});
+        }
+    auto cylinder = std::make_shared<CylindricalSurface>(Frame3(), 20.);
+    vertices.emplace_back(20., 0., -15.);
+    edges.push_back({6, 6, cylinder->vIso(-15.), {0, kTwoPi}});
+    faces.push_back({cylinder, true, {{{1, false, {}, 0.}, {0, false, {}, 0.}}, {{10, true, {}, 0.}}}});
+    if (capped)
+        faces.push_back({std::make_shared<Plane>(Frame3({0, 0, -15.}, {0, 0, 1}, {1, 0, 0})),
+                         false, {{{10, false, {}, 0.}}}});
+    auto sheet = Body::buildSheet(vertices, edges, faces);
+    FK_CHECK(computePCurves(sheet) == 0);
+    FK_CHECK(checkBody(sheet, {true, true}).empty());
+    return sheet;
+}
+} // namespace
+
+FK_TEST(BlendCrossesTangentBand) {
+    const auto body = splitAnnulus();
+    const auto before = writeBodyBinary(body);
+    for (int seed : {0, 1}) {
+        BodyHistory history;
+        auto result = blendEdges(body, {EdgeId(seed)}, 5., false, &history);
+        FK_CHECK(result.faces().size() == 9);
+        for (auto e : result.edges())
+            FK_CHECK(history.isDeclared(EntityKind::Edge, e.index));
+        for (auto v : result.vertices())
+            FK_CHECK(history.isDeclared(EntityKind::Vertex, v.index));
+        FK_CHECK(checkBody(result, {true, true}).empty());
+        checkRadius(result, history, 5.);
+        FK_CHECK(tessellate(result, {}).failedFaces == 0);
+    }
+    FK_CHECK_THROWS(detail::blendTangentBand(body, {EdgeId(1)}, 5., nullptr));
+    FK_CHECK_THROWS(detail::blendTangentBand(body, {EdgeId(0), EdgeId(1)}, 12., nullptr));
+    FK_CHECK(writeBodyBinary(body) == before);
+}
+
+FK_TEST(BlendDisjointBandAndCap) {
+    const auto body = splitAnnulus(true);
+    const auto before = writeBodyBinary(body);
+    for (int first : {1, 10}) {
+        BodyHistory history;
+        auto result = blendEdges(body, {EdgeId(first), EdgeId(11 - first)}, 5., false, &history);
+        FK_CHECK(result.faces().size() > 10);
+        for (int seed : {0, 1, 10})
+            FK_CHECK(history.descendants(EntityKind::Edge, 0, seed).empty());
+        FK_CHECK(checkBody(result, {true, true}).empty());
+        FK_CHECK(tessellate(result, {}).failedFaces == 0);
+    }
+    FK_CHECK(writeBodyBinary(body) == before);
 }

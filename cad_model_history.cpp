@@ -21,7 +21,7 @@ bool isValidHistoryStage(const ExtrusionObject &feature) {
     if (feature.operation < 0 && feature.feature == BodyFeature::DatumPlane) return feature.datumValid;
     if (feature.operation < 0 && (feature.feature == BodyFeature::Helix || feature.feature == BodyFeature::ProjectedCurve || feature.feature == BodyFeature::ExtractedCurve || feature.feature == BodyFeature::SpatialSketch))
         return feature.curve != nullptr;
-    return feature.forgeBody != nullptr;
+    return feature.deferredGeometry || feature.forgeBody != nullptr;
 }
 
 quint64 inheritedBody(const QVector<ExtrusionObject> &features, const ExtrusionObject &feature) {

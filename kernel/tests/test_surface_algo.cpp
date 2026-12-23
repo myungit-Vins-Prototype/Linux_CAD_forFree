@@ -428,3 +428,46 @@ FK_TEST(SurfaceToleranceConservativeBounds) {
     catch(const OperationCancelled &){cancelled=true;}
     FK_CHECK(cancelled);
 }
+
+FK_TEST(ProjectOnDenseInfiniteExtrusion) {
+    std::vector<double> knots(4, 0.);
+    for (int j = 1; j < 80; ++j) knots.push_back(j / 80.);
+    knots.insert(knots.end(), 4, 1.);
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i = 0; i < int(knots.size()) - 4; ++i) {
+        poles.emplace_back(i, 3. * std::sin(i / 4.), std::cos(i));
+        weights.push_back(1. + .4 * std::sin(i));
+    }
+    const auto curve = std::make_shared<BSplineCurve<3>>(3, knots, poles, weights);
+    const ExtrusionSurface surface(curve, Vec3(.1, -.2, 1.));
+    for (int i = -10; i < 100; ++i) {
+        const Vec3 point(i, 8. * std::sin(i), .3 * i);
+        const auto all = projectPoint(surface, point, {0., 1.}, {-1000., 1000.});
+        const auto fast = projectPoint(surface, point);
+        FK_CHECK(fast.u == all.u && fast.v == all.v && fast.distance == all.distance);
+    }
+}
+
+FK_TEST(SurfaceObliqueControlHull) {
+    // z = x: dentro il box ma fuori dal piano dei poli.
+    const std::vector<double> k{0,0,1,1};
+    const std::vector<Vec3> poles{{0,0,0},{0,1,0},{1,0,1},{1,1,1}};
+    for (bool rational : {false,true}) {
+        const BSplineSurface s(1,1,k,k,2,2,poles,
+            rational ? std::vector<double>{1,2,3,4} : std::vector<double>{});
+        const Vec3 p = s.point(.4,.6);
+        const Vec3 n = normalized(Vec3(1.,0.,-1.));
+        for (double sign : {-1.,1.}) {
+            FK_CHECK(surfaceMayBeWithinTolerance(s, p + sign * 1e-6 * n, 1e-6));
+            FK_CHECK(!surfaceMayBeWithinTolerance(s, p + sign * .1 * n, 1e-6));
+        }
+    }
+    // I vertici sono complanari, il polo centrale sporge.
+    const std::vector<double> q{0,0,0,1,1,1};
+    std::vector<Vec3> raised;
+    for (int i=0;i<3;++i)
+        for (int j=0;j<3;++j) raised.emplace_back(.5*i,.5*j,i==1 && j==1 ? 2. : 0.);
+    const BSplineSurface s(2,2,q,q,3,3,raised);
+    FK_CHECK(surfaceMayBeWithinTolerance(s,s.point(.5,.5),1e-7));
+}

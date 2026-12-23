@@ -220,7 +220,8 @@ void forgeBlendPreviewDisplay(const Kernel::Body &base, const Kernel::Body &resu
 // risultato che non appartenevano ai corpi modificati. Questi possono cosi'
 // restare opachi sotto la patch dell'anteprima.
 void forgeExtrusionPreviewDisplay(const QVector<ForgeBody> &bases, const Kernel::Body &result, int quality,
-                                  BodyDisplay &display, int divisions = 4, BodyDisplay *retainedDisplay = nullptr);
+                                  BodyDisplay &display, int divisions = 4, BodyDisplay *retainedDisplay = nullptr,
+                                  const BodyDisplay *existingDisplay = nullptr);
 
 // Prepara le cache che la selezione esatta usa sulle facce B-spline (pezze di
 // Bezier, gerarchia dei loro box, linee di nodo non C1). Le superfici sono

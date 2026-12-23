@@ -2,8 +2,41 @@
 #define FORGECAD_TEST_EXTRUSION_HISTORY_H
 
 #include "fk_transform.h"
+#include "fk_body_io.h"
+#include "fk_primitives.h"
+
+static void extractedShellRevisionTest() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+    for (int count : {0, 8}) {
+        std::vector<std::vector<Vec2>> holes;
+        for (int i = 0; i < count; ++i) {
+            const double x = 1 + 2*i;
+            holes.push_back({{x,1},{x,2},{x+1,2},{x+1,1}});
+        }
+        const auto initial = publishBody(makePrism(Frame3(), {{0,0},{18,0},{18,3},{0,3}}, holes, 1.5));
+        const auto base = forgeKeepShells(initial, [](const Body &, ShellId) { return true; });
+        require(base && base != initial, "identita del corpo estratto");
+        const auto bytes = writeBodyBinary(*base);
+        const auto vertex = base->vertices().front();
+        const auto face = base->faces().front();
+        Body revision = *base;
+        const Body &read = revision;
+        const bool shared = count != 0;
+        require((&read.vertex(vertex) == &base->vertex(vertex)) == shared &&
+                (&read.face(face) == &base->face(face)) == shared, "condivisione adattiva del guscio");
+        const auto old = base->vertex(vertex).tolerance;
+        revision.vertex(vertex).tolerance = old + 1.e-8;
+        const auto next = publishBody(std::move(revision));
+        require(next != base && &next->vertex(vertex) != &base->vertex(vertex) &&
+                next->vertex(vertex).tolerance == old + 1.e-8 &&
+                (&next->face(face) == &base->face(face)) == shared, "distacco selettivo dei vertici");
+        require(writeBodyBinary(*base) == bytes, "guscio originale invariato");
+    }
+}
 
 static void extrusionHistoryTest() {
+    extractedShellRevisionTest();
     using namespace ForgeCad;
     using namespace ForgeCad::Kernel;
     const auto rectangle = [](double x, double y, double w, double h) {

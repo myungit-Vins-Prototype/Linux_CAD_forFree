@@ -26,6 +26,7 @@
 #include "fk_intersect.h"
 #include "fk_nurbs.h"
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
 #include "fk_unify.h"
@@ -916,7 +917,70 @@ BSplineCurve<3> followingGuide(const std::vector<PathSegment> &path, const std::
     return result;
 }
 
+// Riga di Hermite fra due sezioni. Inserendo i nodi da sinistra a
+// destra si modifica soltanto l'ultima campata. Le colonne gia' emesse
+// conservano anche gli arrotondamenti delle successive conversioni wP/w.
+BSplineCurve<3> refineHermiteRow(const BSplineCurve<3> &curve, const std::vector<double> &knots) {
+    constexpr int p = 5;
+    const auto end = knots.size() - (p + 1);
+    std::vector<Vec3> poles(end);
+    std::vector<double> weights(end);
+    std::copy_n(curve.poles().begin(), p + 1, poles.begin());
+    std::copy_n(curve.weights().begin(), p + 1, weights.begin());
+    const double hi = curve.domain().hi;
+    std::size_t groups = 0;
+    for (std::size_t i = p + 1; i < end; ++i)
+        if (knots[i] != knots[i - 1]) ++groups;
+    for (std::size_t base = 0; base + p + 1 < end;) {
+        cancellationPoint();
+        const double t = knots[base + p + 1];
+        int r = 1;
+        while (base + p + 1 + r < end && knots[base + p + 1 + r] == t) ++r;
+        if (r > p) throw std::invalid_argument("loft: molteplicita' interna della guida non valida");
+        Vec3 a[p + 1];
+        double w[p + 1];
+        for (int i = 0; i <= p; ++i) {
+            w[i] = weights[base + i];
+            a[i] = poles[base + i] * w[i];
+        }
+        const auto emit = [&](int i, int j) {
+            weights[base + i] = w[j];
+            poles[base + i] = a[j] / w[j];
+        };
+        emit(0, 0);
+        emit(p + r, p);
+        for (int j = 1; j <= r; ++j) {
+            for (int i = 0; i <= p - j; ++i) {
+                const double lo = knots[base + i + j];
+                const double alpha = (t - lo) / (hi - lo);
+                a[i] = alpha * a[i + 1] + (1. - alpha) * a[i];
+                w[i] = alpha * w[i + 1] + (1. - alpha) * w[i];
+            }
+            emit(j, 0);
+            emit(p + r - j, p - j);
+        }
+        for (int i = r + 1; i < p; ++i) emit(i, i - r);
+        --groups;
+        for (int i = 0; i < r; ++i) {
+            Vec3 &point = poles[base + i];
+            const double weight = weights[base + i];
+            for (std::size_t j = 0; j < groups; ++j) {
+                const Vec3 next = (point * weight) / weight;
+                if (next.x() == point.x() && next.y() == point.y() && next.z() == point.z()) break;
+                point = next;
+            }
+        }
+        base += r;
+    }
+    return BSplineCurve<3>(p, knots, std::move(poles), std::move(weights));
+}
+
 BSplineCurve<3> refineLoftRow(BSplineCurve<3> curve, const std::vector<double> &knots) {
+    // L'unione contiene i nodi delle sezioni e delle guide, ordinati.
+    if (curve.degree() == 5 && curve.poleCount() == 6 && curve.isClamped() &&
+        curve.isRational() && knots.size() > 24 && knots.front() == curve.domain().lo &&
+        knots.back() == curve.domain().hi && knots[6] > knots.front() && knots[knots.size() - 7] < knots.back())
+        return refineHermiteRow(curve, knots);
     // Vettore espanso: l'unione conserva la massima molteplicita' richiesta,
     // senza trasformare in giunti C0 i nodi C2 del fit adattivo.
     for (auto first = knots.begin(); first != knots.end();) {
@@ -2084,8 +2148,9 @@ Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, 
     }
     if (options.mergeTangentFaces) detail::mergeLoftTangentFaces(vertices, edges, faces, labels ? &emitted : nullptr);
     Body body = closed && capPlanes.size() == 2 ? Body::build(vertices, edges, faces) : Body::buildSheet(vertices, edges, faces);
-    computePCurves(body);
-    const std::vector<CheckIssue> issues = checkBody(body);
+    detail::PCurveChecks fitted;
+    detail::PCurveChecks::compute(body, pCurveTolerance(), &fitted);
+    const auto issues = fitted.check(body, {});
     if (!issues.empty()) throw std::domain_error("loft: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     // Pezze sulla stessa superficie (i lati piani di un loft rigato divisi dalle
     // frazioni di lunghezza delle altre sezioni) e spigoli allineati: una faccia e

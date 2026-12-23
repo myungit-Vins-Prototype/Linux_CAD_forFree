@@ -1,3 +1,4 @@
+#include "fk_bspline_surface.h"
 #include "fk_pcurve.h"
 #include "fk_bspline.h"
 #include "fk_cancel.h"
@@ -233,4 +234,77 @@ FK_TEST(PCurveFitRetainsWindingAtRoundedPhases) {
         FK_CHECK_NEAR(result->point(range.hi).x() - result->point(range.lo).x(), range.length(), 1e-8);
         FK_CHECK(pcurveDeviation(sphere, *edge, *result, range, 97) <= cap);
     }
+}
+
+FK_TEST(PCurveDeviationLargeTrimAcrossBlocks) {
+    const BSplineSurface surface(1, 1, {0,0,1,1}, {0,0,1,1}, 2, 2,
+        {{0,0,0}, {0,1,0}, {1,0,0}, {1,1,0}});
+    const Line<3> line(Vec3(), Vec3(1,0,0));
+    std::vector<double> knots{0.};
+    std::vector<Vec2> poles;
+    for (int i = 0; i <= 1024; ++i) {
+        knots.push_back(i / 1024.);
+        poles.emplace_back(knots.back(), i == 896 ? .5 : 0.);
+    }
+    knots.push_back(1.);
+    const BSplineCurve<2> trim(1, knots, poles);
+    FK_CHECK(pcurveDeviation(surface, line, trim, {0,1}, 64) == .5);
+    FK_CHECK(pcurveDeviation(surface, line, trim, {0,.75}, 64) == 0.);
+    CancellationScope cancelled(std::make_shared<std::atomic<bool>>(true));
+    FK_CHECK_THROWS(pcurveDeviation(surface, line, trim, {0,1}, 64));
+}
+
+FK_TEST(PCurveAffineScreenOnLongSpline) {
+    const BSplineSurface surface(1,1,{0,0,1,1},{0,0,1,1},2,2,
+        {{0,0,0},{0,1,0},{1,0,0},{1,1,0}});
+    std::vector<double> knots{0.};
+    std::vector<Vec3> poles;
+    for (int i = 0; i <= 128; ++i) {
+        knots.push_back(i/128.);
+        poles.emplace_back(knots.back(),.5,0.);
+    }
+    knots.push_back(1.);
+    auto edge = std::make_shared<BSplineCurve<3>>(1,knots,poles);
+    const auto exact = exactPCurve(surface,edge,{0,1},1e-8);
+    FK_CHECK(bool(exact));
+    if (exact) FK_CHECK(pcurveDeviation(surface,*edge,*exact,{0,1},16) <= 1e-8);
+    poles[65][1] += .125;
+    edge = std::make_shared<BSplineCurve<3>>(1,knots,poles);
+    FK_CHECK(!exactPCurve(surface,edge,{0,1},1e-8));
+}
+
+FK_TEST(PCurveLongHermiteBlocksMatchSequentialFit) {
+    const auto surface = std::make_shared<BSplineSurface>(1, 1, std::vector<double>{0,0,1,1},
+        std::vector<double>{0,0,1,1}, 2, 2, std::vector<Vec3>{{0,0,0},{0,1,0},{1,0,0},{1,1,0}});
+    std::vector<Vec3> vertices{{0,0,0},{1,0,0},{1,1,0},{0,1,0}};
+    std::vector<double> knots(3, 0.);
+    std::vector<Vec3> poles;
+    for (int i = 0; i < 80; ++i) {
+        const double a = i / 80., b = (i + 1) / 80.;
+        poles.emplace_back(a, a * (1 - a), 0.);
+        poles.emplace_back((a + b) / 2, (a + b) / 2 - a * b, 0.);
+        knots.insert(knots.end(), 2, b);
+    }
+    knots.push_back(1.);
+    poles.push_back(vertices[1]);
+    const auto curve = std::make_shared<BSplineCurve<3>>(2, knots, poles);
+    std::vector<Body::BuildEdge> edges{{0, 1, curve, {0,1}}};
+    for (int i = 1; i < 4; ++i) {
+        const int j = (i + 1) % 4;
+        edges.push_back({i, j, std::make_shared<Line<3>>(vertices[i], vertices[j] - vertices[i]), {0,1}});
+    }
+    Body::BuildFace face{surface, true, {{{0,true,{}},{1,true,{}},{2,true,{}},{3,true,{}}}}};
+    auto body = Body::buildSheet(vertices, edges, {face});
+    FK_CHECK(!exactPCurve(*surface, curve, {0,1}, 1e-8));
+    const auto reference = fitPCurve(*surface, curve, {0,1}, 1e-8);
+    FK_CHECK(computePCurves(body, 1e-8) == 0);
+    const auto result = body.fin(body.edge(body.edges().front()).forward).pcurve;
+    const auto *a = dynamic_cast<const BSplineCurve<2> *>(reference.get());
+    const auto *b = dynamic_cast<const BSplineCurve<2> *>(result.get());
+    FK_CHECK(a && b);
+    if (!a || !b) return;
+    FK_CHECK(a->degree() == 3 && a->knots() == b->knots());
+    FK_CHECK(a->poleCount() == b->poleCount());
+    for (int i = 0; i < std::min(a->poleCount(), b->poleCount()); ++i)
+        FK_CHECK(distance(a->poles()[i], b->poles()[i]) == 0.);
 }

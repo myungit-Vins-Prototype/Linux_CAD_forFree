@@ -583,13 +583,29 @@ static void filletCurrentStageRegression(bool openGl) {
     const auto bytes = file.readAll();
     file.close();
     const qsizetype cacheOffset = 11 + qsizetype(qFromBigEndian<quint32>(bytes.constData() + 7));
-    auto cache = testDocumentUncompress(bytes, cacheOffset);
-    QDataStream header(&cache, QIODevice::ReadWrite);
+    QDataStream header(testDocumentUncompress(bytes, cacheOffset));
+    header.setVersion(QDataStream::Qt_6_0);
     QByteArray sourceHash, definitionHash;
     quint32 tag = 0;
     header >> sourceHash >> definitionHash >> tag;
-    header << quint32(20); // stesso layout, poteva conservare il tappo piano interno al bordo
-    const auto legacyBytes = bytes.left(cacheOffset) + testDocumentCompress(cache, bytes);
+    // La cache 20 conservava anche gli intermedi. Cambiare soltanto la
+    // versione di una cache compatta lascerebbe record illeggibili in v20.
+    QByteArray fullCache;
+    QDataStream out(&fullCache, QIODevice::WriteOnly);
+    out.setVersion(QDataStream::Qt_6_0);
+    out << sourceHash << definitionHash << tag << quint32(20) << quint32(adjacent.extrusions().size());
+    SnapshotChunkWriter chunks(out);
+    for (const auto &step : adjacent.extrusions()) {
+        require(bool(step.forgeBody), "geometria completa per la cache 20");
+        const auto body = Kernel::writeBodyBinary(*step.forgeBody);
+        out << quint8(1) << step.error;
+        chunks.write(QByteArray(body.data(), qsizetype(body.size())));
+        out << quint8(0); // senza mesh
+        chunks.write({}); // senza genealogia dichiarata
+    }
+    out << quint32(0); // nessun risultato soppresso
+    require(out.status() == QDataStream::Ok, "codifica della cache 20");
+    const auto legacyBytes = bytes.left(cacheOffset) + testDocumentCompress(fullCache, bytes);
     require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(legacyBytes) == legacyBytes.size(),
             "prepara la cache storica dei raccordi");
     file.close();

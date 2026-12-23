@@ -238,11 +238,34 @@ bool CadViewport::selectSketchReferenceAt(const QPoint &position, bool pointMode
 }
 
 void CadViewport::drawSketchReferenceHover(QPainter &painter) const {
-    if (sketchReferenceHoverSource_.kind < 0 || sketchReferenceHoverLabels_.isEmpty()
-        || drawingTool_ != DrawingTool::Dimension) return;
-    drawGeometryRef(painter, sketchReferenceHoverSource_, kHoverColor);
+    if (sketchReferenceHoverSource_.kind < 0) return;
     const auto &geometry = sketchReferenceHoverGeometry_;
     const auto &target = sketchReferenceHoverTarget_;
+    if (drawingTool_ != DrawingTool::Dimension) {
+        if (!geometrySnap_ || drawingTool_ == DrawingTool::Select || lastSnapKind_ == SnapKind::None
+            || !sketchReferenceHoverLabels_.isEmpty() || target.kind < 0) return;
+        // La proiezione scelta resta nascosta nello schizzo. Mostra solo
+        // il suo tratto attivo, senza selezionare la faccia sottostante.
+        painter.save();
+        if (target.kind == 0) {
+            const auto &segment = geometry.segments.at(target.element);
+            if (segment.first == segment.second)
+                drawGeometryRef(painter, sketchReferenceHoverSource_, kHoverColor);
+            else strokeHighlight(painter, projectSketchPolyline({segment.first,segment.second}, geometry), false, kHoverColor);
+        } else if (target.kind == 1) {
+            strokeHighlight(painter, projectSketchPolyline(geometry.curves.at(target.element).samples, geometry), false, kHoverColor);
+        }
+        const auto point = projectWorldPoint(mapSketchPoint(lastSnapPoint_, geometry));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(20, 32, 46), 4.0));
+        painter.drawEllipse(point, 7., 7.);
+        painter.setPen(QPen(kHoverColor, 2.0));
+        painter.drawEllipse(point, 7., 7.);
+        painter.restore();
+        return;
+    }
+    if (sketchReferenceHoverLabels_.isEmpty()) return;
+    drawGeometryRef(painter, sketchReferenceHoverSource_, kHoverColor);
     if (target.kind < 0) return;
     painter.setPen(QPen(kHoverColor, 2.0, Qt::DashLine));
     painter.setBrush(Qt::NoBrush);

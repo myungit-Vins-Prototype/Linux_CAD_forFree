@@ -3,6 +3,13 @@
 static void meshMemoryBenchmark(const QString &path,bool gl) {
     using namespace ForgeCad;
     const bool trim=QApplication::arguments().contains(QStringLiteral("--memory-trim"));
+    const auto args = QApplication::arguments();
+    const auto at = args.indexOf(QStringLiteral("--mesh-cycles"));
+    const int cycles = at < 0 ? 1 : args.value(at + 1).toInt();
+    require(cycles > 0, "numero di cicli mesh non valido");
+    int cycle = 0;
+    QElapsedTimer elapsed;
+    elapsed.start();
     CadViewport view;
     view.resize(640,480);
     const auto request=qgetenv("FORGECAD_RENDERER").trimmed().toLower();
@@ -18,6 +25,8 @@ static void meshMemoryBenchmark(const QString &path,bool gl) {
     const auto snapshot=[&](const QString &stage) {
         QJsonObject row{{"stage",initial ? QString(stage).replace("low-","medium-") : stage},{"quality",view.tessellationQuality_},{"features",view.extrusions_.size()},
                         {"frames",double(view.renderedFrameSerial_)}};
+        row["cycle"] = cycle;
+        row["elapsed_ms"] = double(elapsed.elapsed());
         std::set<const void *> arrays;
         quint64 bytes=0,triangles=0,pageBytes=0,blocks=0;
         const auto account=[&](auto &&visit,const BodyDisplay &d) -> void {
@@ -115,15 +124,20 @@ static void meshMemoryBenchmark(const QString &path,bool gl) {
     const auto low=signature();
     if(gl) {view.show();QApplication::processEvents();for(int i=0;i<4;++i)paint();}
     snapshot(QStringLiteral("low-painted"));
-    view.setTessellationQuality(2);snapshot(QStringLiteral("high-updated"));paint();snapshot(QStringLiteral("high-frame1"));
-    for(int i=0;i<4;++i)paint();
-    snapshot(QStringLiteral("high-frame5"));
-    view.setTessellationQuality(initial);snapshot(QStringLiteral("low-updated"));paint();snapshot(QStringLiteral("low-frame1"));
-    for(int i=0;i<4;++i)paint();
-    snapshot(QStringLiteral("low-frame5"));
-    require(low==signature(),"ciclo qualita': mesh iniziale riprodotta esattamente");
-    for(int i=0;i<view.extrusions_.size();++i)require(geometry[std::size_t(i)]==view.extrusions_[i].forgeBody,"B-rep non sostituito dal cambio qualita'");
-    if(trim){releaseUnusedHeapMemory();snapshot(QStringLiteral("low-trimmed"));}
+    // Stesso documento e stessa vista: le cache restano vive tra due cicli.
+    while (cycle < cycles) {
+        ++cycle;
+        view.setTessellationQuality(2);snapshot(QStringLiteral("high-updated"));paint();snapshot(QStringLiteral("high-frame1"));
+        for(int i=0;i<4;++i)paint();
+        snapshot(QStringLiteral("high-frame5"));
+        view.setTessellationQuality(initial);snapshot(QStringLiteral("low-updated"));paint();snapshot(QStringLiteral("low-frame1"));
+        for(int i=0;i<4;++i)paint();
+        snapshot(QStringLiteral("low-frame5"));
+        require(low==signature(),"ciclo qualita': mesh iniziale riprodotta esattamente");
+        require(geometry.size()==std::size_t(view.extrusions_.size()),"numero di corpi immutato");
+        for(int i=0;i<view.extrusions_.size();++i)require(geometry[std::size_t(i)]==view.extrusions_[i].forgeBody,"B-rep non sostituito dal cambio qualita'");
+        if(trim){releaseUnusedHeapMemory();snapshot(QStringLiteral("low-trimmed"));}
+    }
     if(gl && !native){view.makeCurrent();view.displayCache_.clear();QOpenGLContext::currentContext()->functions()->glFinish();view.doneCurrent();}
     if(!native)snapshot(QStringLiteral("low-cache-cleared"));
     if(trim){releaseUnusedHeapMemory();snapshot(QStringLiteral("low-cleared-trimmed"));}

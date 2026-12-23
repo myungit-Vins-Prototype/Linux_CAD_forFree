@@ -1,4 +1,5 @@
 #include <atomic>
+#include <stdexcept>
 #include "fk_body_check.h"
 #include "fk_boolean.h"
 #include "fk_classify.h"
@@ -9,6 +10,8 @@
 #include "fk_surface_algo.h"
 #include "fk_surface_batch.h"
 #include "fk_tessellate.h"
+#include "fk_refinement_scratch.h"
+#include "fk_parallel.h"
 #include "fk_test_profiles.h"
 
 using namespace fktest;
@@ -423,7 +426,11 @@ FK_TEST(TessellateThreadsAndBatchEvaluator) {
         bool accept = true;
         std::atomic<std::size_t> points{0}, smallest{~std::size_t(0)};
         bool evaluate(const Surface &surface, const Vec2 *uv, std::size_t count, Vec3 *out, Vec3 *normals) override {
-            if (!accept) return false;
+            if (!accept) {
+                // Il backend puo' avere scritto risultati parziali prima del ripiego CPU.
+                if (count) normals[0] = Vec3(0.25, 0.5, 0.75);
+                return false;
+            }
             for (std::size_t i = 0; i < count; ++i) {
                 out[i] = surface.point(uv[i][0], uv[i][1]);
                 try {
@@ -443,34 +450,139 @@ FK_TEST(TessellateThreadsAndBatchEvaluator) {
     segments.push_back(arcSegment(Vec2(5, 0), 2.0, 0.0, kTwoPi));
     const Body body = makeExtrusion(Frame3(), buildProfile(segments, 1e-6).regions.front(), 5.0);
     const Body sphere = makeSphere(Frame3(Vec3(1, 2, 3), Vec3(0.2, -0.3, 1), Vec3(1, 0, 0)), 4.0);
+    const Body torus = makeTorus(Frame3(), 4, 1);
     const auto same = [](const Tessellation &a, const Tessellation &b) {
         if (a.faces.size() != b.faces.size() || a.failedFaces != b.failedFaces) return false;
         for (std::size_t f = 0; f < a.faces.size(); ++f) {
             const FaceMesh &x = a.faces[f], &y = b.faces[f];
             if (x.face != y.face || x.triangles != y.triangles || x.points.size() != y.points.size()) return false;
+            if (x.parameters.size() != y.parameters.size()) return false;
+            for (std::size_t i = 0; i < x.parameters.size(); ++i)
+                if (distance(x.parameters[i], y.parameters[i]) != 0.0) return false;
             for (std::size_t i = 0; i < x.points.size(); ++i)
                 if (distance(x.points[i], y.points[i]) != 0.0 || distance(x.normals[i], y.normals[i]) != 0.0) return false;
         }
         return true;
     };
-    for (const Body *input : {&body, &sphere}) {
+    for (const Body *input : {&body, &sphere, &torus}) {
         TessellationOptions options;
         options.deflection = 0.002;
         options.angle = 0.1;
         options.threads = 1;
         const Tessellation serial = tessellate(*input, options);
         FK_CHECK(serial.failedFaces == 0);
+        auto expectedDisplay = serial;
+        for (auto &face : expectedDisplay.faces) {
+            FK_CHECK(!face.points.empty() && face.parameters.size() == face.points.size());
+            face.parameters.clear();
+        }
         options.threads = 0;
+        const auto display = tessellateForDisplay(*input, options);
+        FK_CHECK(same(expectedDisplay, display));
+        {
+            // Le stesse facce sul chiamante con rilascio, riuso limitato e
+            // lavoro parallelo. Le posizioni e l'ordine devono coincidere.
+            for (std::size_t bytes : {0u, 32u * 1024, 512u * 1024}) {
+                RefinementBudget budget(bytes);
+                options.threads = 1;
+                FK_CHECK(same(serial, tessellate(*input, options)));
+                FK_CHECK(same(expectedDisplay, tessellateForDisplay(*input, options)));
+                options.threads = 4;
+                FK_CHECK(same(expectedDisplay, tessellateForDisplay(*input, options)));
+            }
+            options.threads = 0;
+        }
+        FK_CHECK(serial.edgeIds == display.edgeIds && serial.edges.size() == display.edges.size());
+        for (std::size_t e = 0; e < serial.edges.size(); ++e) {
+            FK_CHECK(serial.edges[e].size() == display.edges[e].size());
+            for (std::size_t i = 0; i < serial.edges[e].size(); ++i)
+                FK_CHECK(distance(serial.edges[e][i], display.edges[e][i]) == 0.0);
+        }
         FK_CHECK(same(serial, tessellate(*input, options)));
+        std::atomic<int> matched{0};
+        parallelFor(2, 2, [&](std::size_t) {
+            FaceWorkerScope reserved(2);
+            if (same(serial, tessellate(*input, options))) ++matched;
+        });
+        FK_CHECK(matched == 2);
         CpuEvaluator evaluator;
         options.accelerator = &evaluator;
         options.acceleratorMinimumBatch = 16;
         FK_CHECK(same(serial, tessellate(*input, options)));
         FK_CHECK(evaluator.points > 0);
         FK_CHECK(evaluator.smallest >= 16);
+        FK_CHECK(same(expectedDisplay, tessellateForDisplay(*input, options)));
         evaluator.accept = false;
         FK_CHECK(same(serial, tessellate(*input, options)));
     }
+}
+
+FK_TEST(TessellateScratchBudget) {
+    constexpr std::uint64_t GiB = 1024ull * 1024 * 1024;
+    FK_CHECK(RefinementBudget::allowance(0, 4) == 0);
+    FK_CHECK(RefinementBudget::allowance(1, 1) == 0);
+    FK_CHECK(RefinementBudget::allowance(GiB, 0) == 0);
+    FK_CHECK(RefinementBudget::allowance(GiB, 4) == 128 * 1024);
+    FK_CHECK(RefinementBudget::allowance(32 * GiB, 16) == 512 * 1024);
+    FK_CHECK(RefinementBudget::current() == 0);
+    try {
+        RefinementBudget outer(8192);
+        {
+            RefinementBudget nested(1024);
+            FK_CHECK(RefinementBudget::current() == 1024);
+        }
+        FK_CHECK(RefinementBudget::current() == 8192);
+        std::size_t observed = 1;
+        std::thread worker([&] { observed = RefinementBudget::current(); });
+        worker.join();
+        FK_CHECK(observed == 0);
+        throw std::runtime_error("uscita dal raffinamento");
+    } catch (const std::runtime_error &) {}
+    FK_CHECK(RefinementBudget::current() == 0);
+
+    ForgeCad::Kernel::detail::RefinementScratch work;
+    work.fresh.resize(8);
+    work.pending.resize(4);
+    work.visited.assign(256, 17);
+    work.candidates.resize(128);
+    work.samples.resize(8);
+    work.evaluated.resize(8);
+    work.evaluatedNormals.resize(8);
+    const auto bytes = work.bytes();
+    FK_CHECK(bytes > 0);
+    work.recycle(bytes);
+    FK_CHECK(work.bytes() == bytes && work.visited.empty() && work.candidates.empty());
+    FK_CHECK(work.fresh.empty() && work.pending.empty() && work.samples.empty());
+    FK_CHECK(work.evaluated.empty() && work.evaluatedNormals.empty());
+    work.visited.resize(256);
+    for (auto v : work.visited) FK_CHECK(v == 0);
+    work.recycle(bytes - 1);
+    FK_CHECK(work.bytes() == 0);
+    work.evaluated.resize(100);
+    work.recycle(0);
+    FK_CHECK(work.bytes() == 0);
+}
+
+FK_TEST(TessellateReservedWorkers) {
+    std::atomic<unsigned> serial{0}, nested{0}, restored{0};
+    parallelFor(4, 2, [&](std::size_t) {
+        const auto caller = std::this_thread::get_id();
+        parallelFor(8, 8, [&](std::size_t) {
+            if (caller == std::this_thread::get_id() && parallelDepth == 1) ++serial;
+        });
+        try {
+            FaceWorkerScope budget(2);
+            parallelFor(8, 8, [&](std::size_t) {
+                if (parallelDepth == 2 || std::this_thread::get_id() != caller) ++nested;
+            }, FaceWorkerScope::reserved());
+            FaceWorkerScope inner(1);
+            throw std::runtime_error("uscita dal lotto");
+        } catch (const std::runtime_error &) {
+            if (FaceWorkerScope::reserved() == 1 && parallelDepth == 1) ++restored;
+        }
+    });
+    FK_CHECK(serial == 32 && nested == 32 && restored == 4);
+    FK_CHECK(parallelDepth == 0 && FaceWorkerScope::reserved() == 1);
 }
 
 FK_TEST(PreparedFaceClassification) {

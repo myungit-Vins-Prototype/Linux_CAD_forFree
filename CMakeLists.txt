@@ -56,7 +56,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
-add_library(forgecad_memory STATIC cad_memory.cpp cad_memory.h cad_mesh_page_policy.h)
+add_library(forgecad_memory STATIC cad_memory.cpp cad_memory.h cad_mesh_heap.h cad_mesh_page_policy.h cad_projection_memory.h)
 set_target_properties(forgecad_memory PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 if(WIN32)
     target_link_libraries(forgecad_memory PRIVATE psapi)

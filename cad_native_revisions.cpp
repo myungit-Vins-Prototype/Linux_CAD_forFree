@@ -29,7 +29,7 @@ void validateArchive(RevisionStore &store, const NativeRevisionSession &session)
 }
 void validateSnapshot(const DocumentState &document) {
     for (const auto &body : document.extrusions)
-        require(isCurveBody(body) || isDatumBody(body) || body.suppressed || body.forgeBody,
+        require(isCurveBody(body) || isDatumBody(body) || body.suppressed || body.forgeBody || body.deferredGeometry,
                 "Geometria del documento non disponibile: rigenerare prima del check-in.");
 }
 QByteArray definitionPart(const QByteArray &bytes) {

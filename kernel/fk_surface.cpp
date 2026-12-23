@@ -1,4 +1,5 @@
 #include "fk_surface.h"
+#include "fk_surface_jet.h"
 
 #include "fk_cancel.h"
 
@@ -63,15 +64,7 @@ Vec3 Surface::normal(double u, double v) const {
     cancellationPoint();
     Vec3 d[4];
     evaluate(u, v, 1, d);
-    const Vec3 &su = d[derivativeIndex(1, 0, 1)];
-    const Vec3 &sv = d[derivativeIndex(0, 1, 1)];
-    const Vec3 n = cross(su, sv);
-    const double length = norm(n);
-    // Relativo alla derivata piu' grande: al polo della sfera Su -> 0.
-    const double scale = std::max(norm(su), norm(sv));
-    if (!(length > angularResolution() * scale * scale))
-        throw std::domain_error("Surface::normal: punto singolare");
-    return n / length;
+    return detail::normalFromFirstJet(d);
 }
 
 // --- Plane -----------------------------------------------------------------

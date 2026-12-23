@@ -10,6 +10,7 @@
 #include "fk_primitives.h"
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <map>
 #include <optional>
 #include <set>
@@ -18,7 +19,8 @@
 #include "fk_boolean.h"
 #include "fk_offset.h"
 #include "fk_precision.h"
-#include "fk_sew.h"
+#include "fk_sew_volume.h"
+#include "fk_parallel.h"
 
 namespace ForgeCad::Kernel {
 
@@ -109,7 +111,7 @@ bool supportingPlane(const Body &body, FaceId id) {
 // pelli senza intersecare di nuovo superfici libere quasi coincidenti.
 // Per aperture planari disgiunte si aggiungono i contorni interni come fori;
 // annidamento, chiusura, geometria e genealogia vengono verificati qui.
-std::optional<Body> nestedShell(const Body &outer, const Body &inner, const std::set<int> &openings, const BodyHistory &inside,
+std::optional<Body> nestedShell(const Body &outer, const Body &inner, const std::set<int> &openings, const BodyHistory &inside, double cavity,
                                 BodyHistory *history) {
     if (outer.shells().size() != 1 || inner.shells().size() != 1) return {};
     std::map<int, FaceId> caps;
@@ -135,22 +137,41 @@ std::optional<Body> nestedShell(const Body &outer, const Body &inner, const std:
                         return {};
             }
     }
-    SolidClassifier classify(outer, booleanConnectionTolerance(), true);
-    for (auto e : inner.edges()) {
-        const auto &edge = inner.edge(e);
-        for (int k = 0; k <= 8; ++k)
-            if (classify.classify(edge.curve->point(edge.range.lo + k * edge.range.length() / 8.)) == PointLocation::Outside)
-                return {};
-    }
-    for (auto f : inner.faces()) {
-        Vec3 p;
-        if (!faceInteriorPoint(inner, f, p) || classify.classify(p) == PointLocation::Outside) return {};
+    const SolidClassifier classify(outer, booleanConnectionTolerance(), true);
+    // Stessi punti di controllo su dati immutabili. Riduzione nell'ordine
+    // topologico, per conservare anche il primo errore del percorso seriale.
+    const auto innerEdges = inner.edges();
+    const auto innerFaces = inner.faces();
+    const std::size_t count = innerEdges.size() + innerFaces.size();
+    std::vector<unsigned char> accepted(count);
+    std::vector<std::exception_ptr> failures(count);
+    parallelFor(count, count >= 12 ? std::min(8u, threadCount(0)) : 1, [&](std::size_t i) {
+        try {
+            if (i < innerEdges.size()) {
+                const auto &edge = inner.edge(innerEdges[i]);
+                for (int k = 0; k <= 8; ++k)
+                    if (classify.classify(edge.curve->point(edge.range.lo + k * edge.range.length() / 8.)) == PointLocation::Outside)
+                        return;
+            } else {
+                Vec3 p;
+                if (!faceInteriorPoint(inner, innerFaces[i - innerEdges.size()], p)
+                    || classify.classify(p) == PointLocation::Outside) return;
+            }
+            accepted[i] = 1;
+        } catch (const OperationCancelled &) { throw; }
+        catch (...) { failures[i] = std::current_exception(); }
+    });
+    for (std::size_t i = 0; i < count; ++i) {
+        if (failures[i]) std::rethrow_exception(failures[i]);
+        if (!accepted[i]) return {};
     }
     // Qui serve un controllo di contenimento/segno, non il tensore alla
     // massima precisione. I gusci quasi degeneri usano la quadratura completa.
-    double innerVolume = massProperties(inner, 1e-7).volume;
-    double outerVolume = massProperties(outer, 1e-7).volume;
-    if (std::fabs(outerVolume - innerVolume) < 1e-5 * std::fabs(outerVolume)) {
+    double innerVolume = cavity > 0. ? cavity : detail::preliminaryVolume(inner);
+    double outerVolume = detail::preliminaryVolume(outer);
+    if (!std::isfinite(innerVolume) || !std::isfinite(outerVolume)
+        || innerVolume <= 1e-5 * std::fabs(outerVolume)
+        || std::fabs(outerVolume - innerVolume) < 1e-5 * std::fabs(outerVolume)) {
         innerVolume = massProperties(inner).volume;
         outerVolume = massProperties(outer).volume;
     }
@@ -273,12 +294,15 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
         freeform = freeform || solid.face(f).surface->type() == SurfaceType::BSpline;
     for (EdgeId e : solid.edges())
         tolerant = tolerant || solid.edge(e).tolerance > linearResolution();
-    const bool tolerantFreeform = freeform && tolerant && solid.shells().size() == 1;
+    // L'apertura planare permette di comporre i gusci usando la storia
+    // dell'offset anche con bordi esatti. nestedShell controlla i contorni,
+    // il contenimento e il volume prima di rinunciare alla sottrazione.
+    const bool nested = freeform && solid.shells().size() == 1 && (tolerant || !openings.empty());
     // Nel guscio chiuso il vincolo del fondo si applica dopo le giunzioni
     // delle pareti, con un taglio piano: evita una rifilatura mal condizionata
     // simultanea di tre supporti quasi tangenti.
     FaceId temporaryCap;
-    if (tolerantFreeform && openings.empty())
+    if (nested && openings.empty())
         for (FaceId f : solid.faces())
             if (supportingPlane(solid, f)) {
                 temporaryCap = f;
@@ -289,7 +313,10 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
             if (spec.face == temporaryCap) spec.distance = 0;
     const auto offset = offsetJoinedFaces(solid, offsets, linearResolution());
     BodyHistory sewn;
-    auto inner = sewSheets({&offset.body}, booleanConnectionTolerance(), true, &sewn);
+    double volume = 0.;
+    auto inner = nested && !temporaryCap.valid()
+        ? detail::sewCavity(offset.body, booleanConnectionTolerance(), sewn, volume)
+        : sewSheets({&offset.body}, booleanConnectionTolerance(), true, &sewn);
     if (!inner.solid) throw std::domain_error("guscio: la superficie interna non si chiude");
     auto insideDirect = detail::transportHistory(sewn, {&offset.history});
     if (temporaryCap.valid()) {
@@ -321,8 +348,8 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
         insideDirect = detail::transportHistory(cutHistory, {&insideDirect, &toolHistory});
         inner.body = std::move(clipped);
     }
-    if (tolerantFreeform)
-        if (auto result = nestedShell(solid, inner.body, openings, insideDirect, history)) return *result;
+    if (nested)
+        if (auto result = nestedShell(solid, inner.body, openings, insideDirect, volume, history)) return *result;
     BodyHistory cut;
     auto result = booleanOperation(solid, inner.body, BooleanOperation::Subtract, {}, history ? &cut : nullptr);
     if (history) {

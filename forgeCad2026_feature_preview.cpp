@@ -140,7 +140,7 @@ void prepareLocalDisplay(const ExtrusionObject &feature, const QVector<ForgeBody
         forgeBlendPreviewDisplay(*bases.front(), *feature.forgeBody, quality, patch, divisions, existing);
     } else {
         forgeExtrusionPreviewDisplay(bases, *feature.forgeBody, quality, patch, divisions,
-                                     feature.mergeOperation == 2 ? &retained : nullptr);
+                                     feature.mergeOperation == 2 ? &retained : nullptr, existing);
     }
 }
 }
@@ -153,7 +153,8 @@ bool FeaturePreviewBuilder::localFeaturePreview(const ExtrusionObject &body) {
 
 bool FeaturePreviewBuilder::fullPreviewGrid(const ExtrusionObject &body) {
     return body.forgeBody && body.operation < 0
-        && (localMergePreview(body) || body.feature == BodyFeature::Loft || body.feature == BodyFeature::Draft);
+        && (localMergePreview(body) || body.feature == BodyFeature::Loft
+            || body.feature == BodyFeature::FillSurface || body.feature == BodyFeature::Draft);
 }
 
 std::optional<PreparedDisplay> FeaturePreviewBuilder::cachedPreparedPreview(const ExtrusionObject &feature,
@@ -179,7 +180,8 @@ std::optional<PreparedDisplay> FeaturePreviewBuilder::cachedPreparedPreview(cons
 }
 
 bool FeaturePreviewBuilder::localMergePreview(const ExtrusionObject &body) {
-    return body.operation < 0 && (body.feature == BodyFeature::Extrusion || body.feature == BodyFeature::Revolution);
+    return body.operation < 0 && (body.feature == BodyFeature::Extrusion || body.feature == BodyFeature::Revolution
+                                  || body.feature == BodyFeature::Sweep);
 }
 
 QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {

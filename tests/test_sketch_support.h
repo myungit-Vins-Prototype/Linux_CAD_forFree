@@ -62,6 +62,29 @@ static void sketchSupportRegressions() {
     require(resolveSketchSupport(legacy,2,view.sketches(),view.extrusions(),resolved,&error) && resolved.hasPlane,
             "appoggi legacy senza nome ancora leggibili");
 
+    // Due isole nate dallo stesso profilo conservano il nome del coperchio.
+    // Una variazione di quota sposta il piano, compreso il punto sul bordo.
+    {
+        ExtrusionObject islands;
+        islands.featureId = 191;
+        islands.sketchIndex = 0;
+        islands.distance = 5;
+        SketchObject rectangles;
+        rectangles.segments = {{{0,0},{4,0}},{{4,0},{4,4}},{{4,4},{0,4}},{{0,4},{0,0}},
+                               {{8,0},{12,0}},{{12,0},{12,4}},{{12,4},{8,4}},{{8,4},{8,0}}};
+        buildGeometry(islands,0,{rectangles},{});
+        require(bool(islands.forgeBody),"due isole per appoggio traslato");
+        const auto names=elementNamesOf(*islands.forgeBody);
+        const auto caps=names->find(EntityKind::Face,"f191:cap.end");
+        require(caps.size()==2,"due coperchi omonimi");
+        GeometryRef ref;ref.kind=5;ref.index=0;ref.featureId=191;
+        ref.point=faceReference(*islands.forgeBody,FaceId(caps.front()),Vec3(8,2,4));
+        require(resolveSketchSupport(ref,1,{},{islands},resolved,&error) && resolved.hasPlane
+                && distance(resolved.point,Vec3(8,2,5))<1e-12,"il bordo proiettato appartiene a un solo coperchio");
+        ref.point.x=6;
+        require(!resolveSketchSupport(ref,1,{},{islands},resolved,&error),"fra i coperchi nessuna associazione per vicinanza");
+    }
+
     auto legacyState = state;
     legacyState.sketches[0].support = std::make_shared<GeometryRef>(legacy);
     const auto legacyRoundTrip = [](const DocumentState &document, bool cache, bool preview = false, bool migrate = true) {

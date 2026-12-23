@@ -101,6 +101,7 @@ struct RenderSceneAssets {
     QByteArray environment;
     QString backgroundName;
     QString environmentName;
+    QString environmentLink; // percorso esterno. Se presente, environment è solo la copia in RAM.
     RenderMaterial floorMaterial{QColor(132, 136, 141), 0., .82, 1.};
     bool floorShadowsOnPhoto = true;
     bool reflections = true;
@@ -119,7 +120,7 @@ struct RenderSceneAssets {
     }
     bool sameAppearance(const RenderSceneAssets &other) const {
         return background == other.background && environment == other.environment
-            && backgroundName == other.backgroundName && environmentName == other.environmentName
+            && backgroundName == other.backgroundName && environmentName == other.environmentName && environmentLink == other.environmentLink
             && floorMaterial == other.floorMaterial && floorShadowsOnPhoto == other.floorShadowsOnPhoto
             && reflections == other.reflections && floor == other.floor
             && floorOffset == other.floorOffset && floorRotation == other.floorRotation
@@ -132,7 +133,7 @@ struct RenderSceneAssets {
         };
         return finite(floorOffset) && finite(floorRotation) && background.size() <= maxAssetBytes && environment.size() <= maxAssetBytes
             && environmentIntensity >= 0.f && environmentIntensity <= maxEnvironmentIntensity
-            && backgroundName.size() <= 1024 && environmentName.size() <= 1024 && floorMaterial.color.isValid()
+            && backgroundName.size() <= 1024 && environmentName.size() <= 1024 && environmentLink.size() <= 4096 && floorMaterial.color.isValid()
             && floorMaterial.valid()
             && (!lights || (lights->size() <= maxLights && std::all_of(lights->cbegin(), lights->cend(),
                                                                     [](const auto &light) { return light.valid(); })));

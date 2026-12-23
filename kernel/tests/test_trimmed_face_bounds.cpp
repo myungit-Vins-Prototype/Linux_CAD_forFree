@@ -1,5 +1,7 @@
 #include <optional>
 #include "fk_classify.h"
+#include "fk_classify_uv.h"
+#include "fk_check_reuse.h"
 #include "fk_bspline_surface.h"
 #include "fk_curve_ops.h"
 #include "fk_pcurve.h"
@@ -614,7 +616,53 @@ void checkConicIntersectionAtTrimmedEnd() {
             "estremo separato oltre tolleranza non produce un contatto");
 }
 
+void checkSplineWindows() {
+    const auto uv = std::make_shared<BSplineCurve<2>>(2, std::vector<double>{0,0,0,.2,.6,.6,1,1,1},
+        std::vector<Vec2>{{0,1},{1,4},{2,-5},{3,0},{4,7},{5,2}}, std::vector<double>{1,.7,1,2,4,1});
+    for (const Interval range : {Interval{0,1}, Interval{.2,.6}, Interval{.24,.39}, Interval{.12,.82}, Interval{.6,.6}}) {
+        const auto box = conservativePCurveBox(uv, range);
+        const auto lifted = embedCurve(uv, Frame3());
+        const auto reference = curveBox(*lifted, range);
+        require(box && distance(box->lo, reference.lo) == 0. && distance(box->hi, reference.hi) == 0.,
+                "limiti UV equivalenti alla spline immersa nel piano XY");
+        for (int j = 0; j <= 100; ++j) {
+            const auto p = uv->point(range.lo + range.length() * j / 100.);
+            for (int d = 0; d < 2; ++d)
+                require(p[d] >= box->lo[d] - 1e-13 && p[d] <= box->hi[d] + 1e-13, "campata esclusa dal box UV");
+        }
+    }
+    require(!conservativePCurveBox(uv, {-.01,1}), "nessuna esclusione fuori dominio");
+}
+
+void checkMeasuredTrimReuse() {
+    const auto plane = [](double z) {
+        return std::make_shared<BSplineSurface>(1, 1, std::vector<double>{0,0,1,1}, std::vector<double>{0,0,1,1},
+            2, 2, std::vector<Vec3>{{0,0,z},{0,1,z},{1,0,z},{1,1,z}});
+    };
+    auto body = rectangle(plane(0), {0,1}, {0,1});
+    const auto face = body.faces().front();
+    detail::CheckReuse reuse(true);
+    require(checkBody(body).empty() && !reuse.previous.empty(), "misure memorizzate nella sequenza");
+    require(checkBody(body).empty(), "riuso sullo stesso corpo");
+    body.face(face).surface = plane(.01);
+    require(!checkBody(body).empty(), "il nuovo supporto invalida la misura precedente");
+    body.face(face).surface = plane(0);
+    require(checkBody(body).empty(), "ripristino del supporto");
+    const auto id = body.fins().front();
+    auto &fin = body.fin(id);
+    const auto &edge = body.edge(fin.edge);
+    const auto a = fin.pcurve->point(edge.range.lo), b = fin.pcurve->point(edge.range.hi);
+    fin.pcurve = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0,0,1,1},
+        std::vector<Vec2>{a + Vec2(.001,0), b + Vec2(.001,0)});
+    fin.pcurveTolerance = .002;
+    require(checkBody(body).empty(), "scarto dichiarato entro budget");
+    fin.pcurveTolerance = 0.;
+    require(!checkBody(body).empty(), "il budget si controlla di nuovo anche con la stessa geometria");
+}
+
 int main(){try{
+    checkSplineWindows();
+    checkMeasuredTrimReuse();
     checkConicIntersectionAtTrimmedEnd();
     checkClosedSplineExtentBetweenSeamSamples();
     checkSharedSplineVertices();
@@ -633,6 +681,11 @@ int main(){try{
     for(bool rational:{false,true}) {
         auto surface=std::make_shared<BSplineSurface>(2,2,knots,knots,3,3,poles,rational?weights:std::vector<double>{});
         const Interval u{.4,.43},v{.2,.22};const auto face=rectangle(surface,u,v);const auto box=faceBox(face,face.faces()[0]);
+        const auto other=rectangle(surface,{.6,.63},v);
+        const auto shifted=faceBox(other,other.faces()[0]);
+        const auto again=faceBox(face,face.faces()[0]);
+        require(shifted.lo.x()>box.hi.x(),"finestra UV cambiata ignorata");
+        require(distance(box.lo,again.lo)==0. && distance(box.hi,again.hi)==0.,"box di ritorno diverso");
         require(box.hi.x()-box.lo.x()<10&&box.hi.y()-box.lo.y()<10,"box locale invece del carrier intero");
         for(int i=0;i<=80;++i)for(int j=0;j<=80;++j){const auto p=surface->point(u.lo+u.length()*i/80.,v.lo+v.length()*j/80.);for(int axis=0;axis<3;++axis)require(p[axis]>=box.lo[axis]&&p[axis]<=box.hi[axis],"punto interno escluso dal box");}
         const auto whole=rectangle(surface,{0,1},{0,1});const auto all=faceBox(whole,whole.faces()[0]);require(all.lo.x()<=0&&all.hi.x()>=100,"carrier completo conservato quando richiesto");

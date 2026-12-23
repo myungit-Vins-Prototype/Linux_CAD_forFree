@@ -1,12 +1,17 @@
 #include "fk_fill.h"
 
 #include "fk_cancel.h"
+#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
+
+#include <atomic>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 
@@ -223,51 +228,84 @@ private:
 class BandMatrix {
 public:
     BandMatrix(int n, int band) : n_(n), b_(band), a_(std::size_t(n) * std::size_t(band + 1), 0.0) {}
-    double &at(int i, int j) { return a_[std::size_t(i) * std::size_t(b_ + 1) + std::size_t(i - j)]; }  // i >= j, i - j <= b
-    double get(int i, int j) const { return a_[std::size_t(i) * std::size_t(b_ + 1) + std::size_t(i - j)]; }
+    double &at(int i, int j) { return a_[std::size_t(j) * std::size_t(b_ + 1) + std::size_t(i - j)]; }  // i >= j, i - j <= b
     int size() const { return n_; }
     // y = A x (A simmetrica, prima della fattorizzazione).
     std::vector<double> multiply(const std::vector<double> &x) const {
         std::vector<double> y(std::size_t(n_), 0.0);
-        for (int i = 0; i < n_; ++i)
-            for (int j = std::max(0, i - b_); j <= i; ++j) {
-                const double a = get(i, j);
-                y[std::size_t(i)] += a * x[std::size_t(j)];
-                if (j != i) y[std::size_t(j)] += a * x[std::size_t(i)];
+        // Ogni y riceve i contributi da sinistra, la diagonale e infine
+        // quelli da destra, nello stesso ordine della scansione per righe.
+        for (int j = 0; j < n_; ++j) {
+            const double *column = &a_[std::size_t(j) * (b_ + 1)];
+            double sum = y[j] + column[0] * x[j];
+            const int last = std::min(n_ - 1 - j, b_);
+            for (int i = 1; i <= last; ++i) {
+                y[j + i] += column[i] * x[j];
+                sum += column[i] * x[j + i];
             }
+            y[j] = sum;
+        }
         return y;
     }
 
+    // Gli intervalli sono distinti. Esporre blocchi indipendenti permette
+    // il SIMD senza riassociare prodotti di pivot diversi.
+    static void subtract(double *dst, const double *src, double weight, int n) {
+        int i = 0;
+        for (; i + 4 <= n; i += 4) {
+            const double x0 = dst[i] - src[i] * weight;
+            const double x1 = dst[i + 1] - src[i + 1] * weight;
+            const double x2 = dst[i + 2] - src[i + 2] * weight;
+            const double x3 = dst[i + 3] - src[i + 3] * weight;
+            dst[i] = x0;
+            dst[i + 1] = x1;
+            dst[i + 2] = x2;
+            dst[i + 3] = x3;
+        }
+        for (; i < n; ++i) dst[i] -= src[i] * weight;
+    }
     // Cholesky in place; falso se la matrice non e' definita positiva.
     bool factor() {
-        for (int i = 0; i < n_; ++i) {
+        // Colonne contigue. Aggiornando la banda dal pivot verso destra
+        // ogni elemento riceve gli stessi prodotti in ordine crescente di k.
+        for (int k = 0; k < n_; ++k) {
             cancellationPoint();
-            const int first = std::max(0, i - b_);
-            for (int j = first; j <= i; ++j) {
-                double sum = at(i, j);
-                for (int k = std::max(first, j - b_); k < j; ++k) sum -= at(i, k) * at(j, k);
-                if (i == j) {
-                    if (!(sum > 0.0)) return false;
-                    at(i, i) = std::sqrt(sum);
-                } else {
-                    at(i, j) = sum / at(j, j);
-                }
+            double *column = &at(k, k);
+            if (!(column[0] > 0.0)) return false;
+            column[0] = std::sqrt(column[0]);
+            const int last = std::min(n_ - 1 - k, b_);
+            for (int i = 1; i <= last; ++i) column[i] /= column[0];
+            for (int j = 1; j <= last; ++j) {
+                double *target = &at(k + j, k + j);
+                const double factor = column[j];
+                subtract(target, column + j, factor, last - j + 1);
             }
         }
         return true;
     }
-    void solve(std::vector<double> &x) {
-        for (int i = 0; i < n_; ++i) {
+    void solve(std::vector<double> &x) const {
+        for (int k = 0; k < n_; ++k) {
             cancellationPoint();
-            double sum = x[std::size_t(i)];
-            for (int k = std::max(0, i - b_); k < i; ++k) sum -= at(i, k) * x[std::size_t(k)];
-            x[std::size_t(i)] = sum / at(i, i);
+            const double *column = &a_[std::size_t(k) * (b_ + 1)];
+            x[k] /= column[0];
+            const double value = x[k];
+            const int last = std::min(n_ - 1 - k, b_);
+            subtract(x.data() + k + 1, column + 1, value, last);
         }
         for (int i = n_ - 1; i >= 0; --i) {
             cancellationPoint();
-            double sum = x[std::size_t(i)];
-            for (int k = i + 1; k <= std::min(n_ - 1, i + b_); ++k) sum -= at(k, i) * x[std::size_t(k)];
-            x[std::size_t(i)] = sum / at(i, i);
+            const double *column = &a_[std::size_t(i) * (b_ + 1)];
+            const int last = std::min(n_ - 1 - i, b_);
+            double sum = x[i];
+            int j = 1;
+            for (; j + 3 <= last; j += 4) {
+                sum -= column[j] * x[i + j];
+                sum -= column[j + 1] * x[i + j + 1];
+                sum -= column[j + 2] * x[i + j + 2];
+                sum -= column[j + 3] * x[i + j + 3];
+            }
+            for (; j <= last; ++j) sum -= column[j] * x[i + j];
+            x[i] = sum / column[0];
         }
     }
 
@@ -391,10 +429,24 @@ std::vector<double> gram(const std::vector<double> &knots, int poles, int k) {
 // la regolarizzazione non privilegia una direzione del piano dei parametri.
 // L controlla la scala spaziale della variazione di curvatura (proxy di
 // curvatura nel piano medio, non energia intrinseca della superficie).
-void addEnergy(const Grid &grid, NormalSystem &system, double alpha, double variation = 0.0) {
+std::pair<double, double> addEnergy(const Grid &grid, NormalSystem &system, double smoothing, double variation, double fairing) {
     std::vector<double> u[4], v[4];
     for (int k = 0; k <= (variation > 0.0 ? 3 : 2); ++k) u[k] = gram(grid.uKnots, grid.nu, k), v[k] = gram(grid.vKnots, grid.nv, k);
-    const int width = 2 * kDegree + 1;
+    constexpr int width = 2 * kDegree + 1;
+    const auto g = [](const std::vector<double> &m, int a, int b) {
+        return m[std::size_t(a) * width + std::size_t(b - a + kDegree)];
+    };
+    const auto bending = [&](int i, int j, int k, int l) {
+        return g(u[2], i, k) * g(v[0], j, l) + 2.0 * g(u[1], i, k) * g(v[1], j, l) + g(u[0], i, k) * g(v[2], j, l);
+    };
+    // Per normalizzare basta la diagonale della flessione pura. Riusa le
+    // stesse matrici di Gram senza allocare una seconda matrice a banda.
+    double trace = 0.0;
+    for (int i = 0; i < grid.nu; ++i)
+        for (int j = 0; j < grid.nv; ++j) trace += bending(i, j, i, j);
+    const double alpha = smoothing * system.positionTrace / trace;
+    const double weight = (1.0 - 0.5 * fairing) * alpha;
+    variation *= 1.0 - 0.5 * fairing;
     for (int i = 0; i < grid.nu; ++i)
         for (int j = 0; j < grid.nv; ++j) {
             cancellationPoint();
@@ -407,14 +459,14 @@ void addEnergy(const Grid &grid, NormalSystem &system, double alpha, double vari
                     if (l < 0 || l >= grid.nv) continue;
                     const int col = k * grid.nv + l;
                     if (col > row) continue;
-                    const auto g = [&](const std::vector<double> &m, int a, int b) { return m[std::size_t(a) * std::size_t(width) + std::size_t(b - a + kDegree)]; };
-                    const double value = g(u[2], i, k) * g(v[0], j, l) + 2.0 * g(u[1], i, k) * g(v[1], j, l) + g(u[0], i, k) * g(v[2], j, l)
+                    const double value = bending(i, j, k, l)
                         + (variation > 0.0 ? variation * (g(u[3], i, k) * g(v[0], j, l) + 3 * g(u[2], i, k) * g(v[1], j, l)
                         + 3 * g(u[1], i, k) * g(v[2], j, l) + g(u[0], i, k) * g(v[3], j, l)) : 0.0);
-                    system.matrix.at(row, col) += alpha * value;
+                    system.matrix.at(row, col) += weight * value;
                 }
             }
         }
+    return {trace, alpha};
 }
 
 // Campione di una curva vincolata.
@@ -437,26 +489,72 @@ bool segmentsCross(const Vec2 &a, const Vec2 &b, const Vec2 &c, const Vec2 &d) {
     return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
 }
 
-int winding(const std::vector<Vec2> &polygon, const Vec2 &p) {
-    int count = 0;
-    for (std::size_t k = 0; k < polygon.size(); ++k) {
-        cancellationPoint();
-        const Vec2 &a = polygon[k], &b = polygon[(k + 1) % polygon.size()];
-        if (a.y() <= p.y()) {
-            if (b.y() > p.y() && cross(b - a, p - a) > 0) ++count;
-        } else if (b.y() <= p.y() && cross(b - a, p - a) < 0) {
-            --count;
+// Il contorno UV rimane fisso per tutte le griglie e le iterazioni.
+// Raggruppa segmenti consecutivi: solo i blocchi che tagliano la riga
+// possono contribuire al winding. Per la distanza includi anche a+(b-a):
+// può differire da b per arrotondamento, ed è il limite della formula
+// effettivamente valutata per la proiezione con 0 <= t <= 1.
+class FillBoundary {
+    struct Block {
+        std::size_t first, end;
+        Vec2 lo, hi;
+    };
+    const std::vector<Vec2> &polygon_;
+    std::vector<Block> blocks_;
+public:
+    explicit FillBoundary(const std::vector<Vec2> &polygon) : polygon_(polygon) {
+        for (std::size_t i = 0; i < polygon.size(); i += 16) {
+            Block block{i, std::min(i + 16, polygon.size()), polygon[i], polygon[i]};
+            for (auto k = i; k < block.end; ++k) {
+                const auto &a = polygon[k], &b = polygon[(k + 1) % polygon.size()];
+                const Vec2 end = a + (b - a);
+                for (int c = 0; c < 2; ++c) {
+                    block.lo[c] = std::min({block.lo[c], b[c], end[c]});
+                    block.hi[c] = std::max({block.hi[c], b[c], end[c]});
+                }
+            }
+            blocks_.push_back(block);
         }
     }
-    return count;
-}
+
+    int winding(const Vec2 &p) const {
+        int count = 0;
+        for (const auto &block : blocks_) {
+            cancellationPoint();
+            if (p.y() < block.lo.y() || p.y() >= block.hi.y()) continue;
+            for (auto k = block.first; k < block.end; ++k) {
+                const auto &a = polygon_[k], &b = polygon_[(k + 1) % polygon_.size()];
+                if (a.y() <= p.y()) {
+                    if (b.y() > p.y() && cross(b - a, p - a) > 0) ++count;
+                } else if (b.y() <= p.y() && cross(b - a, p - a) < 0) --count;
+            }
+        }
+        return count;
+    }
+
+    double nearest(const Vec2 &p) const {
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto &block : blocks_) {
+            cancellationPoint();
+            Vec2 delta;
+            for (int c = 0; c < 2; ++c) delta[c] = std::max({0., block.lo[c] - p[c], p[c] - block.hi[c]});
+            if (norm(delta) >= best) continue;
+            for (auto k = block.first; k < block.end; ++k) {
+                const Vec2 &a = polygon_[k], ab = polygon_[(k + 1) % polygon_.size()] - a;
+                const double t = std::clamp(dot(p - a, ab) / std::max(squaredNorm(ab), 1e-300), 0.0, 1.0);
+                best = std::min(best, norm(p - (a + t * ab)));
+            }
+        }
+        return best;
+    }
+};
 
 // Ai raccordi ripidi la norma del solo Hessiano della quota penalizza
 // troppo le zone inclinate. Congela la metrica della patch corrente e
 // integra la norma della seconda forma fondamentale nell'area rifilata.
 // Il peso cresce nei picchi per distribuirne la curvatura sui tratti vicini.
 void addGraphCurvatureEnergy(const Grid &grid, NormalSystem &system, const Surface &reference,
-                             const Vec3 &normal, double width, double alpha, const std::vector<Vec2> &polygon) {
+                             const Vec3 &normal, double width, double alpha, const FillBoundary &trimUV) {
     constexpr double gauss[] = {0.2113248654051871, 0.7886751345948129};
     for (int i = kDegree; i < grid.nu; ++i)
         for (int j = kDegree; j < grid.nv; ++j) {
@@ -466,7 +564,7 @@ void addGraphCurvatureEnergy(const Grid &grid, NormalSystem &system, const Surfa
                 for (double fv : gauss) {
                     const double u = grid.uKnots[i] + fu * du;
                     const double v = grid.vKnots[j] + fv * dv;
-                    if (winding(polygon, Vec2(u, v)) == 0) continue;
+                    if (trimUV.winding(Vec2(u, v)) == 0) continue;
                     Vec3 d[9];
                     reference.evaluate(u, v, 2, d);
                     const Vec2 gradient(dot(d[3], normal), dot(d[1], normal));
@@ -493,18 +591,6 @@ void addGraphCurvatureEnergy(const Grid &grid, NormalSystem &system, const Surfa
                     add(b, b, weight);
                 }
         }
-}
-
-double polygonDistance(const std::vector<Vec2> &polygon, const Vec2 &p) {
-    double best = std::numeric_limits<double>::infinity();
-    for (std::size_t k = 0; k < polygon.size(); ++k) {
-        cancellationPoint();
-        const Vec2 &a = polygon[k], &b = polygon[(k + 1) % polygon.size()];
-        const Vec2 ab = b - a;
-        const double t = std::clamp(dot(p - a, ab) / std::max(squaredNorm(ab), 1e-300), 0.0, 1.0);
-        best = std::min(best, norm(p - (a + t * ab)));
-    }
-    return best;
 }
 
 // Distanza da segmenti dati a coppie.
@@ -627,6 +713,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     const double width = std::max(u1 - u0, v1 - v0);
     u0 -= 0.03 * width, u1 += 0.03 * width, v0 -= 0.03 * width, v1 += 0.03 * width;
 
+    const FillBoundary trimUV(polygon);
     // Guide: dentro il contorno.
     for (std::size_t g = 0; g < guides.size(); ++g) {
         cancellationPoint();
@@ -635,7 +722,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         for (int k = 0; k <= 32; ++k) {
             cancellationPoint();
             const Vec2 q = project(guide.curve->point(guide.range.lo + guide.range.length() * k / 32.0));
-            if (polygonDistance(polygon, q) > 1e-3 * width && winding(polygon, q) == 0)
+            if (trimUV.nearest(q) > 1e-3 * width && trimUV.winding(q) == 0)
                 throw std::domain_error("riempimento: la curva guida " + std::to_string(g + 1) + " esce dal contorno");
         }
     }
@@ -700,7 +787,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         return f * f * (3.0 - 2.0 * f);
     };
 
-    bool foldsBack = false;  // una faccia adiacente prosegue verso l'esterno del contorno proiettato
+    std::atomic<bool> foldsBack{false};  // una faccia adiacente prosegue verso l'esterno del contorno proiettato
 
     const auto uvVelocity=[&](int k,double s){
         const auto &p=loop[k];
@@ -772,6 +859,18 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             }
         }
         return sample;
+    };
+
+    // Ogni proiezione cerca il minimo globale sul medesimo supporto.
+    // Distribuisci soltanto le letture: vincoli e massimi si applicano in
+    // ordine di parametro, indipendentemente dal numero di worker.
+    const auto samplePiece = [&](int k, const std::vector<double> &params, unsigned reserved) {
+        std::vector<Sample> samples(params.size());
+        const unsigned workers = pieceContact[k] >= 0 && params.size() >= 64 ? std::min(8u, threadCount(0)) : 1;
+        parallelFor(params.size(), workers, [&](std::size_t i) {
+            samples[i] = boundarySample(k, params[i]);
+        }, reserved);
+        return samples;
     };
 
     // Una patch regolare G1 ha un solo piano tangente al vertice. Anche la
@@ -903,14 +1002,15 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     // anche fra i campioni. I contatti quasi verticali mantengono il percorso
     // parametrico 3D, necessario per esempio per i tappi cilindrici.
     bool graph = !lifted;
+    const unsigned quota = detail::RebuildScope::reserved();
+    std::vector<double> probes;
+    for (int i = 0; i <= 64; ++i) probes.push_back(i / 64.0);
     for (int k = 0; k < pieceCount; ++k)
-        for (int i = 0; i <= 64; ++i) {
-            cancellationPoint();
-            const Sample s = boundarySample(k, i / 64.0);
+        for (const Sample &s : samplePiece(k, probes, quota)) {
             if (s.contact.valid && (std::fabs(dot(s.contact.normal, normal)) < 0.05
                 || dot(s.contact.continuation, s.inward.x() * frame.xDir() + s.inward.y() * frame.yDir()) <= 0.0)) graph = false;
         }
-    const auto measureContinuity = [&](const Surface &candidate, double h, FillReport &report) {
+    const auto measureContinuity = [&](const Surface &candidate, double h, FillReport &report, unsigned reserved) {
         for (int k = 0; k < pieceCount; ++k) {
             cancellationPoint();
             if (pieceContact[std::size_t(k)] < 0) continue;
@@ -918,8 +1018,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             for(int i=0;i<=64;++i)samples.push_back(i/64.0);
             std::sort(samples.begin(),samples.end());
             samples.erase(std::unique(samples.begin(),samples.end()),samples.end());
-            for(double at : samples) {
-                const Sample s = boundarySample(k,at);
+            for (const Sample &s : samplePiece(k, samples, reserved)) {
                 if (!s.contact.valid) continue;
                 Vec3 d[9];
                 candidate.evaluate(s.uv.x(), s.uv.y(), 2, d);
@@ -941,9 +1040,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     };
 
     // Soluzione su griglie sempre piu' fitte.
-    std::shared_ptr<BSplineSurface> surface;
-    int spans = std::min(8, options.maxSpans);
-    for (;;) {
+    const auto fit = [&](int spans, bool &graph, FillReport &out, unsigned reserved) -> std::shared_ptr<BSplineSurface> {
         cancellationPoint();
         const int uSpans = std::max(4, int(std::lround(spans * (u1 - u0) / width))), vSpans = std::max(4, int(std::lround(spans * (v1 - v0) / width)));
         const Grid grid(u0, u1, uSpans, v0, v1, vSpans);
@@ -951,7 +1048,8 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         std::vector<Sample> edgeSamples, guideSamples;
         for (int k = 0; k < pieceCount; ++k) {
             cancellationPoint();
-            for(double s : pieceSamples(loop[std::size_t(k)],h)) edgeSamples.push_back(boundarySample(k,s));
+            const auto part = samplePiece(k, pieceSamples(loop[std::size_t(k)], h), reserved);
+            edgeSamples.insert(edgeSamples.end(), part.begin(), part.end());
         }
         // Ricontrolla anche i campioni della griglia raffinata: un contatto
         // ripido molto localizzato puo' sfuggire alla preselezione a 64 punti.
@@ -976,6 +1074,9 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                 }
             }
 
+        // Sul percorso 3D i quattro aggiornamenti G2 cambiano solo i termini
+        // noti. La griglia, i pesi e le righe delle derivate restano invariati.
+        std::optional<BandMatrix> g2Factor;
         // Dati: contorno (peso 1), guide, derivate trasversali.
         const auto assemble = [&](const std::vector<Vec3> *second, const Surface *metric = nullptr, double fairing = 0.0) {
             NormalSystem system(grid);
@@ -1045,10 +1146,10 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                         const double fraction = (j + 0.5) / count;
                         const double offset = fraction * band;
                         const Vec2 uv = s.uv + offset * s.inward;
-                        if (winding(polygon, uv) == 0) continue;
+                        if (trimUV.winding(uv) == 0) continue;
                         // Attenua in C1 verso gli altri bordi; una soglia netta
                         // nella fascia creava un cambio brusco nell'interno.
-                        double clearance = std::clamp((polygonDistance(polygon, uv) / offset - 0.25) / 0.75, 0.0, 1.0);
+                        double clearance = std::clamp((trimUV.nearest(uv) / offset - 0.25) / 0.75, 0.0, 1.0);
                         clearance = clearance * clearance * (3.0 - 2.0 * clearance);
                         const double fade = (1.0 - fraction) * (1.0 - fraction) * clearance;
                         // Dove esistono guide di forma, la continuazione locale
@@ -1087,7 +1188,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                     for (int i = 1; i < count; ++i) {
                         const double t = double(i)/count;
                         const Vec2 uv = section.start.uv+(t*section.length)*flow;
-                        if (winding(polygon,uv)==0) continue;
+                        if (trimUV.winding(uv)==0) continue;
                         const double fade = (1-t)*(1-t)*(1+2*t);
                         const double weight = 0.5*options.shapeWeight*section.start.cornerFade*fade/count*(hasShapeGuides?0.02:1.0)*h*h*h*h;
                         system.add(rowAt(grid,uv.x(),uv.y(),{{2,0,profile.x()*profile.x()},{1,1,2*profile.x()*profile.y()},{0,2,profile.y()*profile.y()}}),Vec3(0,0,tt),weight);
@@ -1096,22 +1197,26 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                     }
                 }
             }
-            const double dataTrace = system.positionTrace;
-            NormalSystem energy(grid);
-            addEnergy(grid, energy, 1.0);
-            double energyTrace = 0.0;
-            for (int i = 0; i < energy.matrix.size(); ++i) energyTrace += energy.matrix.at(i, i);
-            const double alpha = (lifted ? .003 : graph ? kFairSmoothing : kSmoothing) * dataTrace / energyTrace;
-            addEnergy(grid, system, (1.0 - 0.5 * fairing) * alpha, (1.0 - 0.5 * fairing) * variation);
-            if (metric) addGraphCurvatureEnergy(grid, system, *metric, normal, width, 25.0 * fairing * alpha, polygon);
+            const double smoothing = lifted ? .003 : graph ? kFairSmoothing : kSmoothing;
+            const auto [energyTrace, alpha] = addEnergy(grid, system, smoothing, variation, fairing);
+            if (metric) addGraphCurvatureEnergy(grid, system, *metric, normal, width, 25.0 * fairing * alpha, trimUV);
             for (int i = 0; i < system.matrix.size(); ++i) system.matrix.at(i, i) += 1e-12 * alpha * energyTrace / system.matrix.size();
-            const BandMatrix original = system.matrix;
-            if (!system.matrix.factor()) throw std::domain_error("riempimento: sistema dei vincoli non risolvibile");
+            const BandMatrix &original = system.matrix;
+            const bool reuse = second && !graph && !metric && fairing == 0.0;
+            std::optional<BandMatrix> localFactor;
+            auto &factor = reuse ? g2Factor : localFactor;
+            if (!factor) {
+                factor.emplace(original);
+                if (!factor->factor()) throw std::domain_error("riempimento: sistema dei vincoli non risolvibile");
+            }
             std::vector<Vec3> poles(std::size_t(grid.nu * grid.nv));
-            for (int c = graph ? 2 : 0; c < 3; ++c) {
+            // Tre termini noti indipendenti condividono la stessa fattorizzazione.
+            const bool parallelAxes = system.matrix.size() >= (lifted ? 80 : 512);
+            parallelFor(graph ? 1 : 3, parallelAxes ? threadCount(0) : 1, [&](std::size_t axis) {
+                const int c = graph ? 2 : int(axis);
                 // Pesi molto diversi (contorno ed energia): due passi di raffinamento iterativo.
                 std::vector<double> x = system.rhs[c];
-                system.matrix.solve(x);
+                factor->solve(x);
                 if (graph || lifted) {
                     // Aggiornamenti del termine duale, con la stessa matrice
                     // fattorizzata. Aumentano la priorita' di bordo e G1 senza
@@ -1125,18 +1230,18 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                             for (int a = 0; a < (kDegree + 1) * (kDegree + 1); ++a) dual[constraint.row.index[a]] += constraint.weight * constraint.row.value[a] * (constraint.target[c] - value);
                         }
                         x = dual;
-                        system.matrix.solve(x);
+                        factor->solve(x);
                     }
                     system.rhs[c] = dual;
                 }
                 for (int step = 0; step < 2; ++step) {
                     std::vector<double> r = original.multiply(x);
                     for (std::size_t i = 0; i < r.size(); ++i) r[i] = system.rhs[c][i] - r[i];
-                    system.matrix.solve(r);
+                    factor->solve(r);
                     for (std::size_t i = 0; i < r.size(); ++i) x[i] += r[i];
                 }
                 for (std::size_t i = 0; i < poles.size(); ++i) poles[i][c] = x[i];
-            }
+            }, reserved);
             if (graph) {
                 for (int i = 0; i < grid.nu; ++i)
                     for (int j = 0; j < grid.nv; ++j) {
@@ -1152,7 +1257,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             }
             return std::make_shared<BSplineSurface>(kDegree, kDegree, grid.uKnots, grid.vKnots, grid.nu, grid.nv, std::move(poles));
         };
-        surface = assemble(nullptr);
+        auto surface = assemble(nullptr);
         std::vector<Vec3> second;
         if (out.curvaturePieces > 0) {
             // G2: sul grafico S_dd ha solo la componente N, quindi il target
@@ -1212,7 +1317,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         out.spans = spans;
         const bool guidesOk = options.guideWeight <= 0.0 || guides.empty() || out.guideDeviation <= tolerance;
         if ((boundaryError <= tolerance && guidesOk) || spans >= options.maxSpans) {
-            measureContinuity(*surface, h, out);
+            measureContinuity(*surface, h, out, reserved);
             if (graph && !hasShapeGuides && shapeSections.empty()) {
                 double steepness = 0.0;
                 for (const Sample &s : edgeSamples)
@@ -1225,7 +1330,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                         candidate = assemble(curvature, candidate.get(), steepness);
                     FillReport fair;
                     fair.boundaryDeviation = measureBoundary(*candidate);
-                    measureContinuity(*candidate, h, fair);
+                    measureContinuity(*candidate, h, fair, reserved);
                     // La forma interna e' secondaria rispetto ai contatti misurati.
                     // Per G2 la soglia assoluta scala con il raggio caratteristico.
                     const double curvatureAllowance = std::max(0.012 / width, 1.03 * out.curvatureDeviation);
@@ -1240,9 +1345,45 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                     }
                 }
             }
-            break;
+            return surface;
         }
-        spans = std::min(options.maxSpans, 2 * spans);
+        return {};
+    };
+
+    std::shared_ptr<BSplineSurface> surface;
+    for (int spans = std::min(8, options.maxSpans); !surface; spans = std::min(options.maxSpans, 2 * spans)) {
+        // Sulle corde il fit è sempre 3D e ogni livello riparte dai dati
+        // originali. Se lo scarto è ancora grande, anticipa l'ultima
+        // griglia mentre si controlla la penultima, con tre assi per fit.
+        // Limita il picco di memoria al caso standard (96 campate). La
+        // griglia meno fitta ha sempre priorità, anche in caso di errore.
+        if (lifted && spans >= 32 && spans < options.maxSpans
+            && 2 * spans >= options.maxSpans && options.maxSpans <= 96
+            && out.boundaryDeviation > 8 * tolerance && !parallelDepth && threadCount(0) >= 6) {
+            FillReport fine = out;
+            std::shared_ptr<BSplineSurface> candidate;
+            std::exception_ptr failure;
+            parallelFor(2, 2, [&](std::size_t level) {
+                if (!level) {
+                    surface = fit(spans, graph, out, 3);
+                } else {
+                    bool fineGraph = false;
+                    try {
+                        candidate = fit(options.maxSpans, fineGraph, fine, 3);
+                    } catch (...) {
+                        failure = std::current_exception();
+                    }
+                }
+            });
+            cancellationPoint();
+            if (!surface) {
+                if (failure) std::rethrow_exception(failure);
+                surface = std::move(candidate);
+                out = std::move(fine);
+            }
+        } else {
+            surface = fit(spans, graph, out, quota);
+        }
     }
 
     // Il B-rep puo' essere valido lungo gli edge e avere comunque una punta
@@ -1250,13 +1391,33 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     // campioni interni per ogni cella della griglia finale; non sulla mesh.
     const auto uBreaks = surface->uBreakpoints(surface->uDomain());
     const auto vBreaks = surface->vBreakpoints(surface->vDomain());
-    for (std::size_t i = 1; i < uBreaks.size(); ++i)
-        for (std::size_t j = 1; j < vBreaks.size(); ++j)
-            for (double fu : {0.2, 0.5, 0.8})
-                for (double fv : {0.2, 0.5, 0.8}) {
-                    const Vec2 uv(uBreaks[i - 1] + fu * (uBreaks[i] - uBreaks[i - 1]),
-                                  vBreaks[j - 1] + fv * (vBreaks[j] - vBreaks[j - 1]));
-                    if (winding(polygon, uv) == 0) continue;
+    // Su ogni riga V solo i lati che attraversano l'ordinata contano
+    // per il winding. Stesso intervallo semiaperto e stesso prodotto
+    // vettoriale anche sui vertici, senza calcolare ascisse arrotondate.
+    const auto workers = uBreaks.size() * vBreaks.size() > 512 ? std::min(16u, threadCount(0)) : 1;
+    parallelFor(vBreaks.size() - 1, workers, [&](std::size_t row) {
+        const auto j = row + 1;
+        std::vector<std::size_t> crossing;
+        for (double fv : {0.2, 0.5, 0.8}) {
+            const double v = vBreaks[j - 1] + fv * (vBreaks[j] - vBreaks[j - 1]);
+            crossing.clear();
+            for (std::size_t k = 0; k < polygon.size(); ++k) {
+                cancellationPoint();
+                const auto &a = polygon[k], &b = polygon[(k + 1) % polygon.size()];
+                if ((a.y() <= v) != (b.y() <= v)) crossing.push_back(k);
+            }
+            for (std::size_t i = 1; i < uBreaks.size(); ++i)
+                for (double fu : {0.2, 0.5, 0.8}) {
+                    cancellationPoint();
+                    const Vec2 uv(uBreaks[i - 1] + fu * (uBreaks[i] - uBreaks[i - 1]), v);
+                    int count = 0;
+                    for (auto k : crossing) {
+                        const auto &a = polygon[k], &b = polygon[(k + 1) % polygon.size()];
+                        if (a.y() <= v) {
+                            if (cross(b - a, uv - a) > 0) ++count;
+                        } else if (cross(b - a, uv - a) < 0) --count;
+                    }
+                    if (!count) continue;
                     Vec3 d[4];
                     surface->evaluate(uv.x(), uv.y(), 1, d);
                     for (const Vec3 &value : d)
@@ -1269,6 +1430,8 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                         throw std::domain_error("riempimento: superficie ripiegata o degenere nell'interno; "
                                                 "i vincoli non sono compatibili con la proiezione sul piano medio");
                 }
+        }
+    }, quota);
     if (foldsBack)
         out.notes.push_back("in qualche punto la faccia adiacente prosegue verso l'esterno del contorno (visto dalla sua normale media): "
                             "la tangenza obbliga la superficie a ripiegarsi");

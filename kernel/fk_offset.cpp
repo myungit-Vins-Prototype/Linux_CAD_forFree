@@ -8,6 +8,7 @@
 #include <optional>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -26,7 +27,8 @@
 #include "fk_curve_algo.h"
 #include "fk_exchange.h"
 #include "fk_intersect.h"
-#include "fk_parallel.h"
+#include "fk_parallel_ranges.h"
+#include "fk_surface_jet.h"
 #include "fk_planar_blend_trim.h"
 #include "fk_pcurve.h"
 #include "fk_surface.h"
@@ -77,9 +79,6 @@ struct OffsetJet {
 OffsetJet offsetJet(const Surface &surface, double d, double u, double v, int su, int sv, double eu, double ev) {
     OffsetJet jet;
     Vec3 s[16];
-    surface.evaluate(u, v, 0, s);
-    const Vec3 point = s[0];
-    for (Vec3 &x : s) x = Vec3();
     surface.evaluate(u + su * eu, v + sv * ev, 3, s);
     const auto at = [&](int k, int l) { return s[Surface::derivativeIndex(k, l, 3)]; };
     const Vec3 Su = at(1, 0), Sv = at(0, 1), Suu = at(2, 0), Suv = at(1, 1), Svv = at(0, 2), Suuv = at(2, 1), Suvv = at(1, 2);
@@ -92,14 +91,13 @@ OffsetJet offsetJet(const Surface &surface, double d, double u, double v, int su
     const double ru = -a * r3, rv = -b * r3;
     const double ruv = -(dot(nv, nu) + dot(n, nuv)) * r3 + 3.0 * a * b * r3 * r * r;
     const Vec3 N = n * r;
-    Vec3 nAt;
-    {
-        Vec3 t[4];
-        surface.evaluate(u, v, 1, t);
-        const Vec3 m = cross(t[Surface::derivativeIndex(1, 0, 1)], t[Surface::derivativeIndex(0, 1, 1)]);
-        nAt = norm(m) > 0.0 ? m / norm(m) : N;
-    }
-    jet.p = point + d * nAt;
+    // Il jet del nodo fornisce sia il punto sia la normale, distinti
+    // dal jet unilaterale usato per le derivate dell'offset.
+    Vec3 t[4];
+    surface.evaluate(u, v, 1, t);
+    const Vec3 m = cross(t[Surface::derivativeIndex(1, 0, 1)], t[Surface::derivativeIndex(0, 1, 1)]);
+    const Vec3 nAt = norm(m) > 0.0 ? m / norm(m) : N;
+    jet.p = t[0] + d * nAt;
     jet.pu = Su + d * (nu * r + n * ru);
     jet.pv = Sv + d * (nv * r + n * rv);
     jet.puv = Suv + d * (nuv * r + nu * rv + nv * ru + n * ruv);
@@ -299,11 +297,140 @@ std::vector<double> offsetParameterBreaks(const Surface &surface, const Interval
     return breaks;
 }
 
-SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw, const Interval &vw, double tolerance, bool preserveEndSections) {
+struct OffsetWork {
+    detail::RangeTeam *team = nullptr;
+    std::size_t owner = 0;
+
+    template<class Task>
+    void distribute(std::size_t count, unsigned threads, const Task &task, std::size_t grain = 16) const {
+        if (team && count >= 8 * grain)
+            team->share(owner, count, grain, [&](std::size_t i, std::size_t) { task(i); });
+        else
+            parallelFor(count, threads, task);
+    }
+};
+
+Vec3 offsetSample(const Surface &surface, double d, double u, double v) {
+    cancellationPoint();
+    Vec3 jet[4];
+    surface.evaluate(u, v, 1, jet);
+    return jet[0] + d * detail::normalFromFirstJet(jet);
+}
+
+// Il fit riusa gli stessi parametri lungo righe e colonne. Le basi
+// della superficie sorgente si calcolano una sola volta per parametro.
+// Per le istanze si trasformano i jet dopo la valutazione nella base.
+class OffsetGrid {
+    static constexpr int maxDegree = 40;
+    struct Axis {
+        int first;
+        double w[2 * (maxDegree + 1)];
+    };
+    using Table = std::vector<std::array<Axis, 5>>;
+    const BSplineSurface &source;
+    const BSplineSurface &base;
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    Table uBasis, vBasis;
+
+    static void tabulate(Table &table, const std::vector<double> &grid, const std::vector<double> &knots, int count, int degree) {
+        table.resize(grid.size() - 1);
+        for (std::size_t i = 0; i < table.size(); ++i)
+            for (int q = 0; q <= 4; ++q) {
+                auto &b = table[i][q];
+                const double t = grid[i] + (.25 * q) * (grid[i + 1] - grid[i]);
+                const int span = detail::findSpan(knots, degree, count, t);
+                b.first = span - degree;
+                detail::basisFunctionDerivatives(knots, span, t, degree, 1, b.w);
+            }
+    }
+
+    template<bool rational>
+    void evaluate(const Axis &u, const Axis &v, Vec3 *jet) const {
+        const int nu = base.uDegree() + 1, nv = base.vDegree() + 1, stride = base.vPoleCount();
+        const int first = u.first * stride + v.first;
+        const Vec3 *block = poles.data() + first;
+        const Vec3 origin = block[0];
+        Vec3 p, su, sv;
+        double w = 0., wu = 0., wv = 0.;
+        for (int i = 0; i < nu; ++i) {
+            const Vec3 *row = block + i * stride;
+            const double b = u.w[i], db = u.w[i + nu];
+            if (b != 0.) {
+                for (int j = 0; j < nv; ++j) {
+                    const double weight = rational ? weights[first + i * stride + j] : 1.;
+                    const double value = b * v.w[j] * weight, dv = b * v.w[j + nv] * weight;
+                    p += value * (row[j] - origin);
+                    sv += dv * (row[j] - (rational ? origin : row[0]));
+                    if constexpr (rational) { w += value; wv += dv; }
+                }
+            }
+            if (db != 0.) {
+                for (int j = 0; j < nv; ++j) {
+                    const double weight = rational ? weights[first + i * stride + j] : 1.;
+                    const double du = db * v.w[j] * weight;
+                    su += du * (row[j] - (rational ? origin : block[j]));
+                    if constexpr (rational) wu += du;
+                }
+            }
+        }
+        if constexpr (rational) {
+            p /= w;
+            sv = (sv - wv * p) / w;
+            su = (su - wu * p) / w;
+        }
+        jet[0] = p + origin;
+        jet[1] = sv;
+        jet[2] = su;
+    }
+public:
+    explicit OffsetGrid(const BSplineSurface &s) : source(s), base(s.basis() ? *s.basis() : s) {}
+
+    bool prepare(const std::vector<double> &us, const std::vector<double> &vs) {
+        if ((us.size() - 1) * (vs.size() - 1) < 128) return false;
+        const auto count = std::size_t(base.uPoleCount()) * base.vPoleCount();
+        // Limita sia la copia dei poli che le basi sulle griglie molto allungate.
+        if (count > 1500000 || us.size() + vs.size() > 10000 || base.uDegree() > maxDegree ||
+            base.vDegree() > maxDegree || base.isUPeriodic() || base.isVPeriodic()) return false;
+        if (poles.empty()) {
+            poles.reserve(count);
+            if (base.isRational()) weights.reserve(count);
+            for (int i = 0; i < base.uPoleCount(); ++i)
+                for (int j = 0; j < base.vPoleCount(); ++j) {
+                    poles.push_back(base.pole(i, j));
+                    if (base.isRational()) weights.push_back(base.weight(i, j));
+                }
+        }
+        tabulate(uBasis, us, base.uKnots(), base.uPoleCount(), base.uDegree());
+        tabulate(vBasis, vs, base.vKnots(), base.vPoleCount(), base.vDegree());
+        return true;
+    }
+    Vec3 point(double d, std::size_t i, std::size_t j, int a, int b) const {
+        cancellationPoint();
+        Vec3 jet[4];
+        if (weights.empty()) evaluate<false>(uBasis[i][a], vBasis[j][b], jet);
+        else evaluate<true>(uBasis[i][a], vBasis[j][b], jet);
+        if (source.basis()) {
+            jet[0] = source.placement().applyToPoint(jet[0]);
+            jet[1] = source.placement().applyToVector(jet[1]);
+            jet[2] = source.placement().applyToVector(jet[2]);
+        }
+        return jet[0] + d * detail::normalFromFirstJet(jet);
+    }
+};
+
+struct OffsetSamples {
+    std::vector<double> u, v;
+    struct Cell { std::array<Vec3, 21> o; };
+    std::vector<Cell> cells;
+};
+
+SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw, const Interval &vw, double tolerance, bool preserveEndSections, OffsetWork work,
+                            std::vector<OffsetSamples> &saved) {
     requireContinuousNormals(static_cast<const BSplineSurface &>(surface), d, uw, vw, tolerance);
     const std::vector<double> uSegments = sortedBreaks(uw, offsetParameterBreaks(surface, uw, true, preserveEndSections), 1e-9 * uw.length());
     const std::vector<double> vSegments = sortedBreaks(vw, offsetParameterBreaks(surface, vw, false, preserveEndSections), 1e-9 * vw.length());
-    const auto O = [&](double u, double v) { return surface.point(u, v) + d * surface.normal(u, v); };
+    const auto O = [&](double u, double v) { return offsetSample(surface, d, u, v); };
     std::vector<double> us = uSegments, vs = vSegments;
     // Nodi della griglia per tratto: [inizio, fine) degli indici in us/vs.
     // La prima e l'ultima cella di ogni tratto restano cubiche di Hermite
@@ -331,36 +458,60 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
     const unsigned threads = threadCount(0);
     // Derivate di O nei nodi, conservate tra un giro e l'altro (la griglia
     // cresce soltanto): chiave = (u, v, lato in u, lato in v).
-    using JetKey = std::tuple<double, double, int, int>;
-    std::map<JetKey, OffsetJet> jetCache;
-    const auto build = [&]() -> SurfacePtr {
+    // Una chiave per asse invece di due ricerche nell'albero per
+    // ogni coppia. Gli indici restano validi anche se un lato scompare
+    // da un giro e ritorna in quello successivo.
+    using Coordinates = std::map<std::pair<double, int>, std::size_t>;
+    Coordinates uKeys, vKeys;
+    struct Node {
+        double value, epsilon;
+        int side;
+        std::size_t index;
+    };
+    struct Axis {
+        std::vector<std::size_t> ids;
+        std::vector<Node> nodes;
+    };
+    std::vector<std::vector<std::optional<OffsetJet>>> jets;
+    const auto indices = [](Coordinates &keys, const std::vector<double> &grid, const auto &parts) {
+        Axis axis;
+        axis.ids.reserve(grid.size() + parts.size());
+        std::set<std::size_t> seen;
+        for (const auto &[a, b] : parts) {
+            const double epsilon = 1e-9 * (grid[b] - grid[a]);
+            for (std::size_t i = a; i <= b; ++i) {
+                const int side = i == b ? -1 : 1;
+                const auto id = keys.emplace(std::make_pair(grid[i], side), keys.size()).first->second;
+                axis.ids.push_back(id);
+                if (seen.insert(id).second) axis.nodes.push_back({grid[i], epsilon, side, id});
+            }
+        }
+        return axis;
+    };
+    const auto build = [&]() {
         const auto uPieces = pieces(us, uSegments), vPieces = pieces(vs, vSegments);
+        const auto u = indices(uKeys, us, uPieces), v = indices(vKeys, vs, vPieces);
+        // Ogni riga ha un solo proprietario. Per la chiave (u,v,lati)
+        // conserva gli incrementi del primo tratto, anche dopo i raffinamenti.
+        jets.resize(uKeys.size());
         {
-            // I nodi di ogni rettangolo, con il lato dei tratti; nuovi in parallelo.
-            std::vector<std::pair<JetKey, std::pair<double, double>>> missing;
-            std::set<JetKey> queued;
-            for (const auto &[ua, ub] : uPieces)
-                for (const auto &[va, vb] : vPieces) {
-                    const double eu = 1e-9 * (us[ub] - us[ua]), ev = 1e-9 * (vs[vb] - vs[va]);
-                    for (std::size_t i = ua; i <= ub; ++i)
-                        for (std::size_t j = va; j <= vb; ++j) {
-                            const JetKey key{us[i], vs[j], i == ub ? -1 : 1, j == vb ? -1 : 1};
-                            if (!jetCache.count(key) && queued.insert(key).second) missing.push_back({key, {eu, ev}});
-                        }
-                }
-            std::vector<OffsetJet> computed(missing.size());
-            std::vector<std::string> failure(missing.size());
-            parallelFor(missing.size(), threads, [&](std::size_t k) {
-                const auto &[key, steps] = missing[k];
+            std::vector<std::exception_ptr> failure(u.nodes.size());
+            work.distribute(u.nodes.size(), threads, [&](std::size_t k) {
+                const Node &x = u.nodes[k];
+                auto &row = jets[x.index];
+                row.resize(vKeys.size());
                 try {
-                    computed[k] = offsetJet(surface, d, std::get<0>(key), std::get<1>(key), std::get<2>(key), std::get<3>(key), steps.first, steps.second);
-                } catch (const std::exception &e) {
-                    failure[k] = e.what();
-                }
-            });
-            for (const std::string &message : failure)
-                if (!message.empty()) throw std::domain_error(message);
-            for (std::size_t k = 0; k < missing.size(); ++k) jetCache.emplace(missing[k].first, computed[k]);
+                    for (const auto &y : v.nodes) {
+                        auto &slot = row[y.index];
+                        if (slot) continue;
+                        cancellationPoint();
+                        slot = offsetJet(surface, d, x.value, y.value, x.side, y.side, x.epsilon, y.epsilon);
+                    }
+                } catch (const OperationCancelled &) { throw; }
+                catch (...) { failure[k] = std::current_exception(); }
+            }, 1);
+            for (const auto &error : failure)
+                if (error) std::rethrow_exception(error);
         }
         // Poli globali: tratti consecutivi condividono la riga del nodo triplo.
         std::vector<std::size_t> uStart, vStart;
@@ -369,17 +520,38 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
         for (const auto &[a, b] : vPieces) vStart.push_back(vCount - 1), vCount += (b - a) + 2;
         std::vector<Vec3> poles(uCount * vCount);
         std::vector<std::string> failure(uPieces.size() * vPieces.size());
-        parallelFor(uPieces.size() * vPieces.size(), threads, [&](std::size_t job) {
+        work.distribute(uPieces.size() * vPieces.size(), threads, [&](std::size_t job) {
             const std::size_t pu = job / vPieces.size(), pv = job % vPieces.size();
             try {
                 const auto [ua, ub] = uPieces[pu];
                 const auto [va, vb] = vPieces[pv];
+                const std::size_t n = ub - ua, m = vb - va;
+                const auto jet = [&](std::size_t i, std::size_t j) -> const OffsetJet & {
+                    return *jets[u.ids[ua + pu + i]][v.ids[va + pv + j]];
+                };
+                // Un solo intervallo per asse: il sistema non ha incognite
+                // interne. Stesse otto cubiche, senza vettori intermedi.
+                if (n == 1 && m == 1) {
+                    const double dx = (us[ub] - us[ua]) / 3., dy = (vs[vb] - vs[va]) / 3.;
+                    Vec3 rows[2][4], slopes[2][4];
+                    for (int j = 0; j < 2; ++j) {
+                        const auto &a = jet(0, j), &b = jet(1, j);
+                        rows[j][0] = a.p; rows[j][1] = a.p + dx * a.pu;
+                        rows[j][2] = b.p - dx * b.pu; rows[j][3] = b.p;
+                        slopes[j][0] = a.pv; slopes[j][1] = a.pv + dx * a.puv;
+                        slopes[j][2] = b.pv - dx * b.puv; slopes[j][3] = b.pv;
+                    }
+                    for (int k = pu ? 1 : 0; k < 4; ++k) {
+                        Vec3 *column = poles.data() + (uStart[pu] + k) * vCount + vStart[pv];
+                        if (!pv) column[0] = rows[0][k];
+                        column[1] = rows[0][k] + dy * slopes[0][k];
+                        column[2] = rows[1][k] - dy * slopes[1][k];
+                        column[3] = rows[1][k];
+                    }
+                    return;
+                }
                 const std::vector<double> x(us.begin() + std::ptrdiff_t(ua), us.begin() + std::ptrdiff_t(ub) + 1);
                 const std::vector<double> y(vs.begin() + std::ptrdiff_t(va), vs.begin() + std::ptrdiff_t(vb) + 1);
-                const std::size_t n = x.size() - 1, m = y.size() - 1;
-                const auto jet = [&](std::size_t i, std::size_t j) -> const OffsetJet & {
-                    return jetCache.at(JetKey{x[i], y[j], i == n ? -1 : 1, j == m ? -1 : 1});
-                };
                 const std::vector<double> xKnots = clampedKnots(x), yKnots = clampedKnots(y);
                 // Righe in u dei punti, poi dei O_v sui due bordi in v, poi colonne in v.
                 std::vector<std::vector<Vec3>> rows(m + 1);
@@ -424,66 +596,127 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
     };
     // Punti di controllo di una cella (3 per lato interno ai lati e 3 x 3 dentro): i
     // valori di O non cambiano da un giro all'altro, solo l'interpolante.
-    static constexpr double kQ[3] = {0.25, 0.5, 0.75};
-    struct CellSamples {
-        std::array<Vec3, 21> o;
+    // L'interpolante appena costruito e' bicubico polinomiale. Per ogni
+    // asse riusa le basi ai quarti, inclusi i due estremi calcolati dal
+    // lato della cella. Stessa centratura e ordine di BSplineSurface.
+    struct Basis {
+        double parameter, weights[4];
+        int first;
     };
-    std::map<std::array<double, 4>, CellSamples> sampleCache;
-    const auto samplePoint = [&](std::size_t i, std::size_t j, int k, double &u, double &v) {
-        // k: 0..5 lati u (q, 0/1), 6..11 lati v (0/1, q), 12..20 interno.
-        double s, t;
-        if (k < 6) s = kQ[k / 2], t = double(k % 2);
-        else if (k < 12) s = double((k - 6) % 2), t = kQ[(k - 6) / 2];
-        else s = kQ[(k - 12) / 3], t = kQ[(k - 12) % 3];
-        u = us[i] + s * (us[i + 1] - us[i]);
-        v = vs[j] + t * (vs[j + 1] - vs[j]);
+    const auto tabulate = [](const std::vector<double> &grid, const std::vector<double> &knots, int count) {
+        std::vector<std::array<Basis, 5>> rows(grid.size() - 1);
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            for (int q = 0; q <= 4; ++q) {
+                Basis &basis = rows[i][q];
+                basis.parameter = grid[i] + (0.25 * q) * (grid[i + 1] - grid[i]);
+                const int span = detail::findSpan(knots, 3, count, basis.parameter);
+                basis.first = span - 3;
+                detail::basisFunctionDerivatives(knots, span, basis.parameter, 3, 0, basis.weights);
+            }
+        return rows;
+    };
+    static constexpr int quarter[21][2] = {
+        {1,0}, {1,4}, {2,0}, {2,4}, {3,0}, {3,4},
+        {0,1}, {4,1}, {0,2}, {4,2}, {0,3}, {4,3},
+        {1,1}, {1,2}, {1,3}, {2,1}, {2,2}, {2,3}, {3,1}, {3,2}, {3,3}
+    };
+    using CellSamples = OffsetSamples::Cell;
+    std::size_t savedCells = 0;
+    OffsetGrid grid(static_cast<const BSplineSurface &>(surface));
+    std::vector<unsigned char> sameU, sameV;
+    // Ogni nodo originale separa due sistemi cubici indipendenti.
+    // Una divisione invalida l'intero tratto, inclusi i due vicini per
+    // i poli condivisi e per la scelta del lato sul nodo triplo.
+    const auto unchanged = [](const std::vector<double> &grid, const std::vector<double> &segments,
+                              const std::set<std::size_t> &split) {
+        std::vector<unsigned char> same(grid.size() - 1, 1);
+        // Se tutti gli intervalli si dividono non resta nulla da riusare.
+        if (split.size() == same.size()) return std::vector<unsigned char>(2 * same.size(), 0);
+        for (auto i : split) {
+            const auto upper = std::upper_bound(segments.begin(), segments.end(), grid[i]);
+            if (upper == segments.end()) return std::vector<unsigned char>(same.size() + split.size(), 0);
+            const auto first = upper - segments.begin() > 1 ? upper - 2 : segments.begin();
+            const auto last = upper + 1 == segments.end() ? upper : upper + 1;
+            const auto a = std::lower_bound(grid.begin(), grid.end(), *first) - grid.begin();
+            const auto b = std::lower_bound(grid.begin(), grid.end(), *last) - grid.begin();
+            std::fill(same.begin() + a, same.begin() + b, 0);
+        }
+        std::vector<unsigned char> next;
+        next.reserve(same.size() + split.size());
+        for (std::size_t i = 0; i < same.size(); ++i) {
+            next.push_back(same[i]);
+            if (split.count(i)) next.push_back(0);
+        }
+        return next;
     };
     for (int round = 0;; ++round) {
-        const SurfacePtr fitted = build();
+        const auto fitted = build();
+        const bool prepared = grid.prepare(us, vs);
+        const auto uTable = tabulate(us, fitted->uKnots(), fitted->uPoleCount());
+        const auto vTable = tabulate(vs, fitted->vKnots(), fitted->vPoleCount());
         const std::size_t nu = us.size() - 1, nv = vs.size() - 1;
-        {
-            std::vector<std::size_t> missing;
-            std::vector<std::array<double, 4>> keys(nu * nv);
-            for (std::size_t c = 0; c < nu * nv; ++c) {
-                const std::size_t i = c / nv, j = c % nv;
-                keys[c] = {us[i], us[i + 1], vs[j], vs[j + 1]};
-                if (!sampleCache.count(keys[c])) missing.push_back(c);
-            }
-            std::vector<CellSamples> computed(missing.size());
-            parallelFor(missing.size(), threads, [&](std::size_t m) {
-                const std::size_t c = missing[m], i = c / nv, j = c % nv;
-                for (int k = 0; k < 21; ++k) {
-                    double u, v;
-                    samplePoint(i, j, k, u, v);
-                    computed[m].o[std::size_t(k)] = O(u, v);
-                }
-            });
-            for (std::size_t m = 0; m < missing.size(); ++m) sampleCache.emplace(keys[missing[m]], computed[m]);
-        }
+        // Salva solo i campioni che potrebbero servire alla Hermite.
+        // Sulle reti dense bastano i lati comuni del blocco in corso.
+        const bool dense = (3 * nu + 1) * (3 * nv + 1) >= kDenseOffsetPoles;
+        if (dense) saved.clear();
+        // Circa 19 MiB al massimo per il riuso tra i due interpolanti.
+        constexpr std::size_t maxSavedCells = 40000;
+        const bool remember = !dense && savedCells + nu * nv <= maxSavedCells;
+        std::vector<CellSamples> samples(remember ? nu * nv : 0);
         std::vector<int> split(nu * nv, 0);
-        std::vector<std::string> failure(nu * nv);
-        parallelFor(nu * nv, threads, [&](std::size_t c) {
-            const std::size_t i = c / nv, j = c % nv;
-            try {
-                const CellSamples &exact = sampleCache.at({us[i], us[i + 1], vs[j], vs[j + 1]});
-                const auto error = [&](int k) {
-                    double u, v;
-                    samplePoint(i, j, k, u, v);
-                    return distance(fitted->point(u, v), exact.o[std::size_t(k)]);
-                };
-                double alongU = 0.0, alongV = 0.0, inside = 0.0;
-                for (int k = 0; k < 6; ++k) alongU = std::max(alongU, error(k));
-                for (int k = 6; k < 12; ++k) alongV = std::max(alongV, error(k));
-                for (int k = 12; k < 21; ++k) inside = std::max(inside, error(k));
-                if (inside <= tolerance && alongU <= tolerance && alongV <= tolerance) return;
-                const int mask = (alongU > 0.5 * tolerance ? 1 : 0) | (alongV > 0.5 * tolerance ? 2 : 0);
-                split[c] = mask ? mask : 3;
-            } catch (const std::exception &e) {
-                failure[c] = e.what();
+        constexpr std::size_t tile = 8;
+        const auto cols = (nv + tile - 1) / tile;
+        work.distribute(((nu + tile - 1) / tile) * cols, threads, [&](std::size_t block) {
+            const auto i0 = block / cols * tile, j0 = block % cols * tile;
+            std::array<Vec3, 3> left[tile], bottom;
+            bool haveLeft[tile]{};
+            for (auto i = i0; i < std::min(nu, i0 + tile); ++i) {
+                bool haveBottom = false;
+                for (auto j = j0; j < std::min(nv, j0 + tile); ++j) {
+                    const auto c = i * nv + j;
+                    if (!remember && !sameU.empty() && sameU[i] && sameV[j]
+                        && uTable[i][4].parameter <= us[i + 1] && vTable[j][4].parameter <= vs[j + 1]) {
+                        haveBottom = haveLeft[j - j0] = false;
+                        continue;
+                    }
+                    CellSamples exact;
+                    const bool useLeft = haveLeft[j - j0] && uTable[i - 1][4].parameter == uTable[i][0].parameter;
+                    const bool useBottom = haveBottom && vTable[j - 1][4].parameter == vTable[j][0].parameter;
+                    for (int k = 0; k < 21; ++k) {
+                        const int a = quarter[k][0], b = quarter[k][1];
+                        if (useLeft && a == 0) exact.o[k] = left[j - j0][b - 1];
+                        else if (useBottom && b == 0) exact.o[k] = bottom[a - 1];
+                        else exact.o[k] = prepared ? grid.point(d, i, j, a, b) : O(uTable[i][a].parameter, vTable[j][b].parameter);
+                        if (a == 4) left[j - j0][b - 1] = exact.o[k];
+                        if (b == 4) bottom[a - 1] = exact.o[k];
+                    }
+                    haveBottom = haveLeft[j - j0] = true;
+                    if (remember) samples[c] = exact;
+                    const auto error = [&](int k) {
+                        const Basis &u = uTable[i][quarter[k][0]], &v = vTable[j][quarter[k][1]];
+                        const Vec3 origin = fitted->pole(u.first, v.first);
+                        Vec3 sum;
+                        for (int a = 0; a < 4; ++a) {
+                            if (u.weights[a] == 0.) continue;
+                            for (int b = 0; b < 4; ++b)
+                                sum += (u.weights[a] * v.weights[b]) * (fitted->pole(u.first + a, v.first + b) - origin);
+                        }
+                        return distance(origin + sum, exact.o[k]);
+                    };
+                    double alongU = 0.0, alongV = 0.0, inside = 0.0;
+                    for (int k = 0; k < 6; ++k) alongU = std::max(alongU, error(k));
+                    for (int k = 6; k < 12; ++k) alongV = std::max(alongV, error(k));
+                    for (int k = 12; k < 21; ++k) inside = std::max(inside, error(k));
+                    if (inside <= tolerance && alongU <= tolerance && alongV <= tolerance) continue;
+                    const int mask = (alongU > 0.5 * tolerance ? 1 : 0) | (alongV > 0.5 * tolerance ? 2 : 0);
+                    split[c] = mask ? mask : 3;
+                }
             }
-        });
-        for (const std::string &message : failure)
-            if (!message.empty()) throw std::domain_error(message);
+        }, 1);
+        if (remember) {
+            saved.push_back({us, vs, std::move(samples)});
+            savedCells += nu * nv;
+        }
         std::set<std::size_t> splitU, splitV;
         for (std::size_t c = 0; c < split.size(); ++c) {
             if (split[c] & 1) splitU.insert(c / nv);
@@ -494,7 +727,7 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
             // prolungamenti e le giunzioni di extendSheet sulle meta' dei loft
             // sono verificati su quella; con la C2 la giunzione quasi tangente
             // di OffsetLoftExtendedSeamsTrimBoth non si approssima piu').
-            if ((3 * nu + 1) * (3 * nv + 1) < kDenseOffsetPoles) return nullptr;
+            if (!dense) return nullptr;
             return fitted;
         }
         // L'errore di un'interpolazione globale non dipende solo dalla cella:
@@ -513,6 +746,8 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
             if (splitV.count(j)) nextV.push_back(0.5 * (vs[j] + vs[j + 1]));
         }
         nextV.push_back(vs.back());
+        sameU = unchanged(us, uSegments, splitU);
+        sameV = unchanged(vs, vSegments, splitV);
         us = std::move(nextU);
         vs = std::move(nextV);
     }
@@ -526,9 +761,10 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
 // sono della cella. Nodi interni tripli: C0 garantita, C1 dove O lo e'. Le
 // celle si controllano in parallelo; si dividono solo nelle direzioni in cui
 // sbagliano (lo scarto lungo i bordi della cella dice quale).
-SurfacePtr offsetBSpline(const Surface &surface, double d, const Interval &uw, const Interval &vw, double tolerance, bool preserveEndSections) {
+SurfacePtr offsetBSpline(const Surface &surface, double d, const Interval &uw, const Interval &vw, double tolerance, bool preserveEndSections, OffsetWork work,
+                            std::vector<OffsetSamples> &saved) {
     requireContinuousNormals(static_cast<const BSplineSurface &>(surface), d, uw, vw, tolerance);
-    const auto O = [&](double u, double v) { return surface.point(u, v) + d * surface.normal(u, v); };
+    const auto O = [&](double u, double v) { return offsetSample(surface, d, u, v); };
     std::vector<double> us = sortedBreaks(uw, offsetParameterBreaks(surface, uw, true, preserveEndSections), 1e-9 * uw.length());
     std::vector<double> vs = sortedBreaks(vw, offsetParameterBreaks(surface, vw, false, preserveEndSections), 1e-9 * vw.length());
     using Cell = std::array<std::array<Vec3, 4>, 4>;
@@ -555,23 +791,34 @@ SurfacePtr offsetBSpline(const Surface &surface, double d, const Interval &uw, c
         return bezier(rows[0], rows[1], rows[2], rows[3], s);
     };
     const unsigned threads = threadCount(0);
+    // Recupera i poli Hermite appena verificati con un massimo di 12 MiB.
+    std::vector<Cell> checked;
     for (int round = 0;; ++round) {
         const std::size_t nu = us.size() - 1, nv = vs.size() - 1;
+        // Le suddivisioni di Hermite possono divergere dalla C2.
+        // Riusa solo S + d N su assi identici e ricontrolla tutti i poli.
+        const auto *reuse = std::size_t(round) < saved.size() && saved[round].u == us && saved[round].v == vs
+            ? &saved[round].cells : nullptr;
+
+        checked.resize(nu * nv <= 32768 ? nu * nv : 0);
         // 1: dividere lungo u, 2: lungo v (per cella); eccezioni raccolte per indice.
         std::vector<int> split(nu * nv, 0);
         std::vector<std::string> failure(nu * nv);
-        parallelFor(nu * nv, threads, [&](std::size_t c) {
+        work.distribute(nu * nv, threads, [&](std::size_t c) {
             const std::size_t i = c / nv, j = c % nv;
             try {
                 const Cell poles = cellPoles(i, j);
-                const auto error = [&](double s, double t) {
-                    return distance(evaluateCell(poles, s, t), O(us[i] + s * (us[i + 1] - us[i]), vs[j] + t * (vs[j + 1] - vs[j])));
+                if (!checked.empty()) checked[c] = poles;
+                const auto error = [&](int k, double s, double t) {
+                    const Vec3 exact = reuse ? (*reuse)[c].o[k] : O(us[i] + s * (us[i + 1] - us[i]), vs[j] + t * (vs[j + 1] - vs[j]));
+                    return distance(evaluateCell(poles, s, t), exact);
                 };
                 double alongU = 0.0, alongV = 0.0, inside = 0.0;
-                for (double q : {0.25, 0.5, 0.75}) {
-                    alongU = std::max({alongU, error(q, 0.0), error(q, 1.0)});
-                    alongV = std::max({alongV, error(0.0, q), error(1.0, q)});
-                    for (double t : {0.25, 0.5, 0.75}) inside = std::max(inside, error(q, t));
+                for (int a = 0; a < 3; ++a) {
+                    const double q = (a + 1) * .25;
+                    alongU = std::max({alongU, error(2 * a, q, 0.), error(2 * a + 1, q, 1.)});
+                    alongV = std::max({alongV, error(6 + 2 * a, 0., q), error(7 + 2 * a, 1., q)});
+                    for (int b = 0; b < 3; ++b) inside = std::max(inside, error(12 + 3 * a + b, q, (b + 1) * .25));
                 }
                 if (inside <= tolerance && alongU <= tolerance && alongV <= tolerance) return;
                 int mask = (alongU > 0.5 * tolerance ? 1 : 0) | (alongV > 0.5 * tolerance ? 2 : 0);
@@ -609,9 +856,9 @@ SurfacePtr offsetBSpline(const Surface &surface, double d, const Interval &uw, c
     const std::size_t nu = us.size() - 1, nv = vs.size() - 1;
     const int uCount = int(3 * nu + 1), vCount = int(3 * nv + 1);
     std::vector<Vec3> poles(std::size_t(uCount) * std::size_t(vCount));
-    parallelFor(nu * nv, threads, [&](std::size_t c) {
+    work.distribute(nu * nv, threads, [&](std::size_t c) {
         const std::size_t i = c / nv, j = c % nv;
-        const Cell cell = cellPoles(i, j);
+        const Cell cell = checked.empty() ? cellPoles(i, j) : checked[c];
         // Un solo proprietario per i poli sul confine: niente scritture
         // concorrenti e scelta deterministica della derivata al nodo.
         for (int a = 0; a < (i + 1 == nu ? 4 : 3); ++a)
@@ -736,29 +983,38 @@ void requireEmittedPlanePCurves(const detail::RawModel &model, const Body &body,
                                 double tolerance) {
     std::map<std::pair<int,int>,std::vector<double>> groups;
     for(const auto &c:contracts) groups[{c.face,c.edge}].push_back(c.budget);
-    for(auto &[key,budgets]:groups) {
-        cancellationPoint();
-        const auto [rf,re]=key;
-        if(rf<0 || re<0 || std::size_t(rf)>=map.faces.size() || std::size_t(re)>=map.edges.size()
-            || !map.faces[rf].valid() || !map.edges[re].valid())
-            throw std::domain_error("offset: provenienza SP-curve piana persa nell'assemblaggio");
-        const auto &face=body.face(map.faces[rf]); const auto &edge=body.edge(map.edges[re]);
-        if (edge.range.lo!=model.edges[re].range.lo || edge.range.hi!=model.edges[re].range.hi)
-            throw std::domain_error("offset: parametro SP-curve piana modificato nell'assemblaggio");
-        const auto data=detail::planePCurveErrorBound(edge.curve,face.surface,edge.range);
-        if(!data.projection || !data.residual)
-            throw std::domain_error("offset: famiglia SP-curve piana persa nell'assemblaggio");
-        std::vector<double> actualBudgets;
-        for(LoopId loop:face.loops) for(FinId id:body.loopFins(loop)) {
-            const auto &fin=body.fin(id); if(fin.edge!=map.edges[re])continue;
-            requirePlanePCurve(fin.pcurve,edge.range,data.projection,0.1*tolerance);
-            requirePlanePCurve(fin.pcurve,edge.range,data.residual,fin.pcurveTolerance);
-            actualBudgets.push_back(fin.pcurveTolerance);
-        }
-        std::sort(budgets.begin(),budgets.end()); std::sort(actualBudgets.begin(),actualBudgets.end());
-        if(actualBudgets!=budgets)
-            throw std::domain_error("offset: fin o budget SP-curve piane modificati nell'assemblaggio");
-    }
+    std::vector<decltype(groups)::iterator> tasks;
+    for (auto it = groups.begin(); it != groups.end(); ++it) tasks.push_back(it);
+    std::vector<std::exception_ptr> errors(tasks.size());
+    const unsigned threads = tasks.size() >= 4 ? std::min(threadCount(0), 8u) : 1u;
+    parallelFor(tasks.size(), threads, [&](std::size_t i) {
+        auto &[key, budgets] = *tasks[i];
+        try {
+            const auto [rf,re]=key;
+            if(rf<0 || re<0 || std::size_t(rf)>=map.faces.size() || std::size_t(re)>=map.edges.size()
+                || !map.faces[rf].valid() || !map.edges[re].valid())
+                throw std::domain_error("offset: provenienza SP-curve piana persa nell'assemblaggio");
+            const auto &face=body.face(map.faces[rf]); const auto &edge=body.edge(map.edges[re]);
+            if (edge.range.lo!=model.edges[re].range.lo || edge.range.hi!=model.edges[re].range.hi)
+                throw std::domain_error("offset: parametro SP-curve piana modificato nell'assemblaggio");
+            const auto data=detail::planePCurveErrorBound(edge.curve,face.surface,edge.range);
+            if(!data.projection || !data.residual)
+                throw std::domain_error("offset: famiglia SP-curve piana persa nell'assemblaggio");
+            std::vector<double> actualBudgets;
+            for(LoopId loop:face.loops) for(FinId id:body.loopFins(loop)) {
+                const auto &fin=body.fin(id); if(fin.edge!=map.edges[re])continue;
+                requirePlanePCurve(fin.pcurve,edge.range,data.projection,0.1*tolerance);
+                requirePlanePCurve(fin.pcurve,edge.range,data.residual,fin.pcurveTolerance);
+                actualBudgets.push_back(fin.pcurveTolerance);
+            }
+            std::sort(budgets.begin(),budgets.end()); std::sort(actualBudgets.begin(),actualBudgets.end());
+            if(actualBudgets!=budgets)
+                throw std::domain_error("offset: fin o budget SP-curve piane modificati nell'assemblaggio");
+        } catch (const OperationCancelled &) { throw; }
+        catch (...) { errors[i] = std::current_exception(); }
+    });
+    for (const auto &error : errors)
+        if (error) std::rethrow_exception(error);
 }
 CurvePtr<3> offsetCurve(const CurvePtr<3> &curve, const Interval &range, const std::function<Vec3(double)> &f,
                         std::vector<double> breaks, double tolerance, const detail::SurfaceCurveFitData &certificate = {}) {
@@ -845,19 +1101,17 @@ void seamJet(const Surface &surface, double d, double u, double v, Vec3 *out) {
 
 // Proiezione locale sul prolungamento della superficie: conserva il ramo UV
 // della faccia originale invece di saltare su un'altra parte del loft.
-Vec2 projectLocal(const Surface &surface, const Vec3 &point, Vec2 uv, double offset = 0.0) {
+Vec2 projectLocal(const Surface &surface, const Vec3 &point, Vec2 uv, double offset = 0.0, Vec3 *accepted = nullptr) {
     // Gauss-Newton con ricerca lineare: su una superficie a distanza molto
     // curva (offset verso l'interno vicino al raggio di curvatura) il passo
     // pieno usciva dal ramo e divergeva (u ~ 1e16).
-    const auto distanceAt = [&](const Vec2 &at) {
-        Vec3 jet[4];
-        seamJet(surface, offset, at.x(), at.y(), jet);
-        return norm(point - jet[0]);
-    };
-    double current = distanceAt(uv);
+    // Conserva il jet corrente anche se la ricerca lineare rifiuta
+    // tutti i tentativi. I solutori di giunzione lo usano subito.
+    Vec3 local[4], candidate[4];
+    Vec3 *jet = accepted ? accepted : local;
+    seamJet(surface, offset, uv.x(), uv.y(), jet);
+    double current = norm(point - jet[0]);
     for (int iteration = 0; iteration < 60; ++iteration) {
-        Vec3 jet[4];
-        seamJet(surface, offset, uv.x(), uv.y(), jet);
         const Vec3 a = jet[Surface::derivativeIndex(1, 0, 1)], b = jet[Surface::derivativeIndex(0, 1, 1)];
         const Vec3 r = point - jet[0];
         const double aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), det = aa * bb - ab * ab;
@@ -868,16 +1122,36 @@ Vec2 projectLocal(const Surface &surface, const Vec3 &point, Vec2 uv, double off
         // 1e-12*|uv| for the downstream pcurve fit. Continue while the existing
         // 3D distance line search improves; only an exactly zero step is done.
         if (step.x() == 0.0 && step.y() == 0.0) break;
+        // Il jet del tentativo accettato alimenta anche il passo successivo.
+        // Se l'incremento arrotonda a zero, neppure i dimezzamenti spostano UV.
         double factor = 1.0;
         Vec2 next = uv + step;
-        double trial = isFinite(next) ? distanceAt(next) : std::numeric_limits<double>::infinity();
-        while (!(trial < current) && factor > 1e-6) {
+        double trial = std::numeric_limits<double>::infinity();
+        for (;;) {
+            if (next.x() == uv.x() && next.y() == uv.y()) return uv;
+            if (isFinite(next) || factor < 1.0) {
+                // Nei dimezzamenti scartati basta il punto dell'offset.
+                // Per una B-spline usa lo stesso prefisso del jet di ordine
+                // due. Per ogni passo accettato calcola comunque il jet intero.
+                const bool preview = factor < 1. && offset != 0. && surface.type() == SurfaceType::BSpline;
+                if (preview) {
+                    Vec3 first[4];
+                    surface.evaluate(next.x(), next.y(), 1, first);
+                    const Vec3 on = first[0] + offset * normalized(cross(first[2], first[1]));
+                    trial = norm(point - on);
+                }
+                if (!preview || trial < current) {
+                    seamJet(surface, offset, next.x(), next.y(), candidate);
+                    trial = norm(point - candidate[0]);
+                }
+            }
+            if (trial < current || factor <= 1e-6) break;
             factor *= 0.5;
             next = uv + factor * step;
-            trial = distanceAt(next);
         }
         // Nessun miglioramento: il punto e' gia' il piu' vicino (residuo normale).
         if (!(trial < current)) break;
+        std::copy_n(candidate, 3, jet);
         uv = next;
         current = trial;
         if (!isFinite(uv)) throw std::domain_error("offset: estensione della cucitura divergente");
@@ -901,9 +1175,8 @@ Vec3 tolerantSeamPoint(Vec3 point, std::vector<SeamSurface> surfaces, double tol
         double system[3][4]{};
         double worst = 0.0;
         for (auto &entry : surfaces) {
-            entry.uv = projectLocal(*entry.surface, point, entry.uv, entry.offset);
             Vec3 jet[4];
-            seamJet(*entry.surface, entry.offset, entry.uv.x(), entry.uv.y(), jet);
+            entry.uv = projectLocal(*entry.surface, point, entry.uv, entry.offset, jet);
             const Vec3 n = normalized(cross(jet[Surface::derivativeIndex(1, 0, 1)],
                                              jet[Surface::derivativeIndex(0, 1, 1)]));
             const double residual = dot(n, jet[0] - point);
@@ -959,9 +1232,8 @@ Vec3 seamPoint(Vec3 point, std::vector<SeamSurface> surfaces, double tolerance, 
         int rank = 0;
         double worst = 0.0;
         for (auto &entry : surfaces) {
-            entry.uv = projectLocal(*entry.surface, point, entry.uv, entry.offset);
             Vec3 jet[4];
-            seamJet(*entry.surface, entry.offset, entry.uv.x(), entry.uv.y(), jet);
+            entry.uv = projectLocal(*entry.surface, point, entry.uv, entry.offset, jet);
             const Vec3 on = jet[0];
             const Vec3 n = normalized(cross(jet[Surface::derivativeIndex(1, 0, 1)], jet[Surface::derivativeIndex(0, 1, 1)]));
             const double residual = dot(n, on - point);
@@ -1277,83 +1549,131 @@ public:
 };
 static std::shared_ptr<BSplineCurve<3>> fitCurveImpl(const std::function<Vec3(double)> &f, const Interval &range, const std::vector<double> &breaks,
                                           double tolerance, double *deviation, const CurveFitErrorBound *certificate,
-                                          bool certificateOwnsMetric = false) {
+                                          bool certificateOwnsMetric = false, OffsetWork work = {}) {
     cancellationPoint();
     if (!(tolerance > 0) || !std::isfinite(tolerance)) throw std::domain_error("fitCurve: tolleranza non valida");
-    const auto checked = [&](double t) {
-        cancellationPoint();
-        const Vec3 value = f(t);
-        cancellationPoint();
-        for (int k = 0; k < 3; ++k) if (!std::isfinite(value[k])) throw std::domain_error("fitCurve: callback non finito");
-        return value;
-    };
     if (!range.isFinite() || !(range.lo < range.hi) || !std::isfinite(range.length())) throw std::domain_error("fitCurve: intervallo non valido");
     for (double value : breaks) if (!std::isfinite(value)) throw std::domain_error("fitCurve: nodi di raffinamento non finiti");
     const double h = 1e-6 * range.length();
     // Il passo delle derivate non e' la risoluzione minima della curva:
     // una campata stretta o molto curva puo' richiedere suddivisioni piu' fini.
     const std::vector<double> cuts = sortedBreaks(range, breaks, 1e-12 * range.length());
-    struct Node {
-        double t;
-        Vec3 p, d;
+    constexpr unsigned maxVisits = 32768;
+    struct Block {
+        std::vector<Vec3> poles;
+        std::vector<double> knots;
+        double worst = 0.;
+        std::exception_ptr error;
     };
-    std::vector<Vec3> poles{checked(range.lo)};
-    std::vector<double> knots(4, range.lo);
-    double worst = 0.0;
-    std::size_t visited = 0;
-    const std::function<void(const Node &, const Node &, int)> piece = [&](const Node &a, const Node &b, int depth) {
-        cancellationPoint();
-        if (++visited > 32768) throw CurveFitRefinementLimit("offset: curva a distanza non approssimabile entro il limite di raffinamento");
-        const double span = b.t - a.t;
-        const Vec3 p1 = a.p + (span / 3.0) * a.d, p2 = b.p - (span / 3.0) * b.d;
-        double error = 0.0;
-        for (double s : {0.25, 0.5, 0.75}) {
-            const Vec3 candidate = bezier(a.p, p1, p2, b.p, s);
-            for (int k = 0; k < 3; ++k) if (!std::isfinite(candidate[k]))
-                throw std::domain_error("fitCurve: valutazione cubica non finita");
-            const Vec3 exact = checked(a.t + s * span);
-            // Plane UV callbacks are parameter coordinates. Only their oracle
-            // measures the lifted residual in mm; no UV norm enters that budget.
-            if (!certificateOwnsMetric) {
-                const double sampleError = distance(candidate, exact);
-                if (!std::isfinite(sampleError)) throw std::domain_error("fitCurve: residuo non finito");
-                error = std::max(error, sampleError);
+    const auto fit = [&](Block &block, std::size_t first, std::size_t last, std::atomic<unsigned> *shared) {
+        // Il punto medio e i quarti di un padre ricompaiono nella suddivisione.
+        // Una piccola cache locale evita ripetute inversioni degli stessi punti.
+        struct Sample { double t; Vec3 value; };
+        std::array<Sample, 16> recent;
+        std::size_t written = 0;
+        const auto checked = [&](double t) {
+            cancellationPoint();
+            for (std::size_t i = 0; i < std::min(written, recent.size()); ++i)
+                if (recent[i].t == t && std::signbit(t) == std::signbit(recent[i].t)) return recent[i].value;
+            const Vec3 value = f(t);
+            recent[written++ % recent.size()] = {t, value};
+            cancellationPoint();
+            for (int k = 0; k < 3; ++k) if (!std::isfinite(value[k])) throw std::domain_error("fitCurve: callback non finito");
+            return value;
+        };
+        struct Node {
+            double t;
+            Vec3 p, d;
+        };
+        auto &poles = block.poles;
+        auto &knots = block.knots;
+        auto &worst = block.worst;
+        if (first == 0) {
+            poles.push_back(checked(range.lo));
+            knots.assign(4, range.lo);
+        }
+        std::size_t visited = 0;
+        const std::function<void(const Node &, const Node &, int)> piece = [&](const Node &a, const Node &b, int depth) {
+            cancellationPoint();
+            if (shared ? shared->fetch_add(1, std::memory_order_relaxed) >= maxVisits : ++visited > maxVisits)
+                throw CurveFitRefinementLimit("offset: curva a distanza non approssimabile entro il limite di raffinamento");
+            const double span = b.t - a.t;
+            const Vec3 p1 = a.p + (span / 3.0) * a.d, p2 = b.p - (span / 3.0) * b.d;
+            double error = 0.0;
+            for (double s : {0.25, 0.5, 0.75}) {
+                const Vec3 candidate = bezier(a.p, p1, p2, b.p, s);
+                for (int k = 0; k < 3; ++k) if (!std::isfinite(candidate[k]))
+                    throw std::domain_error("fitCurve: valutazione cubica non finita");
+                const Vec3 exact = checked(a.t + s * span);
+                // Plane UV callbacks are parameter coordinates. Only their oracle
+                // measures the lifted residual in mm; no UV norm enters that budget.
+                if (!certificateOwnsMetric) {
+                    const double sampleError = distance(candidate, exact);
+                    if (!std::isfinite(sampleError)) throw std::domain_error("fitCurve: residuo non finito");
+                    error = std::max(error, sampleError);
+                }
             }
+            for (int k = 0; k < 3; ++k) if (!std::isfinite(p1[k]) || !std::isfinite(p2[k]))
+                throw std::domain_error("fitCurve: poli non finiti");
+            if (certificate) {
+                cancellationPoint();
+                const double bound = (*certificate)({a.t, b.t}, {a.p, p1, p2, b.p});
+                cancellationPoint();
+                error = std::isfinite(bound) && bound >= 0.0
+                    ? (certificateOwnsMetric ? bound : std::max(error, bound)) : std::numeric_limits<double>::infinity();
+            }
+            if (error <= tolerance) {
+                poles.push_back(p1);
+                poles.push_back(p2);
+                poles.push_back(b.p);
+                knots.insert(knots.end(), 3, b.t);
+                worst = std::max(worst, error);
+                return;
+            }
+            const double mid = 0.5 * a.t + 0.5 * b.t;
+            if (depth >= 40 || span < 1e-12 * range.length() || !(a.t < mid && mid < b.t))
+                throw CurveFitRefinementLimit("fitCurve: impossibile rispettare la tolleranza entro il limite di raffinamento");
+            const Node m{mid, checked(mid), derivative(checked, mid, std::min(h, 0.01 * span), 0)};
+            piece(a, m, depth + 1);
+            piece(m, b, depth + 1);
+        };
+        for (std::size_t k = first; k < last; ++k) {
+            const double a = cuts[k], b = cuts[k + 1];
+            const double step = std::min(h, 0.01 * (b - a));
+            piece(Node{a, checked(a), derivative(checked, a, step, 1)}, Node{b, checked(b), derivative(checked, b, step, -1)}, 0);
         }
-        for (int k = 0; k < 3; ++k) if (!std::isfinite(p1[k]) || !std::isfinite(p2[k]))
-            throw std::domain_error("fitCurve: poli non finiti");
-        if (certificate) {
-            cancellationPoint();
-            const double bound = (*certificate)({a.t, b.t}, {a.p, p1, p2, b.p});
-            cancellationPoint();
-            error = std::isfinite(bound) && bound >= 0.0
-                ? (certificateOwnsMetric ? bound : std::max(error, bound)) : std::numeric_limits<double>::infinity();
-        }
-        if (error <= tolerance) {
-            poles.push_back(p1);
-            poles.push_back(p2);
-            poles.push_back(b.p);
-            knots.insert(knots.end(), 3, b.t);
-            worst = std::max(worst, error);
-            return;
-        }
-        const double mid = 0.5 * a.t + 0.5 * b.t;
-        if (depth >= 40 || span < 1e-12 * range.length() || !(a.t < mid && mid < b.t))
-            throw CurveFitRefinementLimit("fitCurve: impossibile rispettare la tolleranza entro il limite di raffinamento");
-        const Node m{mid, checked(mid), derivative(checked, mid, std::min(h, 0.01 * span), 0)};
-        piece(a, m, depth + 1);
-        piece(m, b, depth + 1);
     };
-    for (std::size_t k = 0; k + 1 < cuts.size(); ++k) {
-        const double a = cuts[k], b = cuts[k + 1];
-        const double step = std::min(h, 0.01 * (b - a));
-        piece(Node{a, checked(a), derivative(checked, a, step, 1)}, Node{b, checked(b), derivative(checked, b, step, -1)}, 0);
-    }
+    const std::size_t spans = cuts.size() - 1;
+    Block resultBlock;
+    if (work.team && spans >= 32 && spans <= 4096 && !certificate) {
+        // Solo il fit interno della cucitura legge geometrie immutabili.
+        // Ogni campata ha le sue derivate unilaterali. I blocchi usano
+        // il passo dell'intero bordo e un unico limite di raffinamento.
+        constexpr std::size_t grain = 4;
+        std::vector<Block> blocks((spans + grain - 1) / grain);
+        std::atomic<unsigned> visits{0};
+        work.team->share(work.owner, blocks.size(), 1, [&](std::size_t i, std::size_t) {
+            if (visits.load(std::memory_order_relaxed) > maxVisits) return;
+            try { fit(blocks[i], i * grain, std::min(spans, (i + 1) * grain), &visits); }
+            catch (const OperationCancelled &) { throw; }
+            catch (...) { blocks[i].error = std::current_exception(); }
+        });
+        if (visits > maxVisits)
+            throw CurveFitRefinementLimit("offset: curva a distanza non approssimabile entro il limite di raffinamento");
+        for (const auto &block : blocks) {
+            if (block.error) std::rethrow_exception(block.error);
+            resultBlock.poles.insert(resultBlock.poles.end(), block.poles.begin(), block.poles.end());
+            resultBlock.knots.insert(resultBlock.knots.end(), block.knots.begin(), block.knots.end());
+            resultBlock.worst = std::max(resultBlock.worst, block.worst);
+        }
+    } else fit(resultBlock, 0, spans, nullptr);
+    auto &poles = resultBlock.poles;
+    auto &knots = resultBlock.knots;
     knots.push_back(range.hi);
     cancellationPoint();
     auto result = std::make_shared<BSplineCurve<3>>(3, std::move(knots), std::move(poles));
     cancellationPoint();
-    if (deviation) *deviation = worst;
+    if (deviation) *deviation = resultBlock.worst;
     return result;
 }
 
@@ -1445,7 +1765,7 @@ double requirePCurveOnPlane(const CurvePtr<3> &edge, const SurfacePtr &surface, 
 }
 } // namespace detail
 
-static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Interval &uw, const Interval &vw, double tolerance, bool preserveEndSections, bool checkCurvature = true) {
+static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Interval &uw, const Interval &vw, double tolerance, bool preserveEndSections, bool checkCurvature = true, OffsetWork work = {}) {
     if (!(std::fabs(d) > 0.0)) throw std::domain_error("offset: distanza nulla");
     SurfacePtr result;
     switch (surface.type()) {
@@ -1570,8 +1890,11 @@ static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Inte
     case SurfaceType::BSpline:
         if (!uw.isFinite() || !vw.isFinite()) throw std::domain_error("offset: finestra della B-spline non limitata");
         if (checkCurvature) requireOffsetBelowCurvature(surface, d, uw, vw);
-        result = offsetBSplineC2(surface, d, uw, vw, tolerance, preserveEndSections);
-        if (!result) result = offsetBSpline(surface, d, uw, vw, tolerance, preserveEndSections);
+        {
+            std::vector<OffsetSamples> saved;
+            result = offsetBSplineC2(surface, d, uw, vw, tolerance, preserveEndSections, work, saved);
+            if (!result) result = offsetBSpline(surface, d, uw, vw, tolerance, preserveEndSections, work, saved);
+        }
         break;
     }
     if (!result) throw std::domain_error("offset: superficie non gestita");
@@ -2298,14 +2621,96 @@ OffsetResult detail::offsetWithExposedRails(const Body &body, const std::vector<
 }
 
 // Offset con intersezione dei supporti e contrazione dei raccordi collassati.
+// Per un inviluppo di sfere la normale passa per il centro dell'arco
+// trasversale. Il fit longitudinale dei raccordi può avere piccolissimi
+// salti di derivata ai nodi tripli: raffinando il fit di S+dN a UV fissi
+// si inseguirebbe il salto. Ricostruiamo invece le sezioni concentriche.
+// Solo per la cucitura, dove le curve UV vengono ricalcolate sul risultato.
+std::shared_ptr<const BSplineSurface> detail::circularSectionOffset(const BSplineSurface &source, double d, double tolerance) {
+    if (source.uDegree() != 3 || source.vDegree() != 2 || source.vPoleCount() != 3 ||
+        !source.isRational() || source.isUPeriodic() || source.isVPeriodic() || d == 0.) return {};
+    const auto vd = source.vDomain();
+    const auto us = source.uBreakpoints(source.uDomain());
+    const double middle = .5 * (vd.lo + vd.hi);
+    const Vec3 origin = source.pole(0, 0);
+    std::vector<Vec3> poles;
+    std::vector<double> weights, knots(4, us.front());
+    double radius = 0., sign = 0.;
+    for (std::size_t i = 1; i < us.size(); ++i) {
+        cancellationPoint();
+        Vec3 points[4][3];
+        double w[4][3];
+        for (int k = 0; k < 4; ++k) {
+            const double u = k == 3 ? us[i] : us[i-1] + (us[i] - us[i-1]) * k / 3.;
+            const auto arc = source.uIsoCurve(u);
+            if (!arc.isClamped()) return {};
+            const Vec3 m = arc.point(middle);
+            const Vec3 h = .5 * (arc.poles()[0] + arc.poles()[2]), q = m - h;
+            if (norm(q) <= tolerance) return {};
+            const Vec3 center = h + .5 * (1. - squaredNorm(arc.poles()[0] - h) / squaredNorm(q)) * q;
+            const double r = distance(center, m);
+            if (radius == 0.) {
+                radius = r;
+                sign = dot(m - center, source.normal(u, middle)) > 0. ? 1. : -1.;
+            }
+            if (!(r > tolerance && r + sign * d > tolerance) || std::abs(r - radius) > tolerance) return {};
+            for (double v : {vd.lo, vd.lo + .25 * vd.length(), vd.lo + .75 * vd.length(), vd.hi})
+                if (std::abs(distance(center, arc.point(v)) - r) > tolerance) return {};
+            for (int j = 0; j < 3; ++j) {
+                w[k][j] = arc.weight(j);
+                const auto p = arc.poles()[j];
+                points[k][j] = w[k][j] * ((p - origin) + (sign * d / r) * (p - center));
+            }
+        }
+        // Inversione della base di Bernstein cubica a 0, 1/3, 2/3, 1
+        // in coordinate omogenee. La sezione al nodo si conserva una volta.
+        for (int k = i == 1 ? 0 : 1; k < 4; ++k) for (int j = 0; j < 3; ++j) {
+            const auto coefficient = [&](const auto &x) {
+                if (k == 0 || k == 3) return x[k][j];
+                const int start = k == 1 ? 0 : 3;
+                return (-5.*x[start][j] + 18.*x[k][j] - 9.*x[3-k][j] + 2.*x[3-start][j]) / 6.;
+            };
+            const double weight = coefficient(w);
+            if (!(weight > 0.)) return {};
+            poles.push_back(origin + coefficient(points) / weight);
+            weights.push_back(weight);
+        }
+        knots.insert(knots.end(), 3, us[i]);
+    }
+    knots.push_back(us.back());
+    auto result = std::make_shared<BSplineSurface>(3, 2, knots, source.vKnots(), int(knots.size()) - 4, 3,
+                                                   std::move(poles), std::move(weights));
+    // Verifica campionata per campata, inclusi i due lati dei nodi.
+    // Una sezione circolare da sola non garantisce un inviluppo. Richiedi
+    // il verso, la distanza e l'appartenenza dell'offset normale al ramo locale.
+    for (std::size_t i = 1; i < us.size(); ++i) {
+        cancellationPoint();
+        for (double u : {us[i-1], us[i-1] + .25*(us[i]-us[i-1]), .5*(us[i]+us[i-1]),
+                         us[i-1] + .75*(us[i]-us[i-1]), std::nextafter(us[i], us[i-1]), us[i]}) {
+            for (double y : {0., .25, .5, .75, 1.}) {
+                const double v = vd.lo + y * vd.length();
+                const auto p = source.point(u, v), n = source.normal(u, v), shifted = result->point(u, v);
+                if (std::abs(distance(shifted,p) - std::abs(d)) > tolerance ||
+                    dot(shifted-p,n) / d < 1. - 1e-9 || dot(n,result->normal(u,v)) <= 0.) return {};
+                const auto exact = p + d * n;
+                if (distance(shifted, exact) <= tolerance) continue;
+                const auto uv = projectLocal(*result, exact, {u,v});
+                if (distance(result->point(uv.x(), uv.y()), exact) > tolerance) return {};
+            }
+        }
+    }
+    return result;
+}
+
 OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> &specifications, double tolerance, OffsetExtension extension) {
     const bool continueSupports=extension==OffsetExtension::CurvatureContinuous;
     const auto regular=[](const SeamSurface &entry) { return detail::regularOffset(*entry.surface,entry.offset,entry.uv); };
     if (specifications.empty() || !(tolerance > 0.0) || !std::isfinite(tolerance))
         throw std::invalid_argument("offset cucito: facce o tolleranza non valide");
-    Body body = input;
-    if (computePCurves(body) > 0)
+    Body prepared = input;
+    if (computePCurves(prepared) > 0)
         throw std::domain_error("offset cucito: SP-curve non calcolabili");
+    const Body &body = prepared;
     std::map<int, FaceOffset> specs;
     std::set<int> collapsed;
     double reach = 0.0;
@@ -2585,13 +2990,43 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         }
         model.points.push_back(point);
     }
-    std::map<int, double> edgeBudgets;
+    // La compressione dei cammini scrive anche in lettura. Congelare i
+    // rappresentanti prima dei fit, cosi' i worker leggono solo dati stabili.
+    for (int i = 0; i < vertexCapacity; ++i) parent[std::size_t(i)] = root(i);
+    const auto representative = [&](int i) { return parent[std::size_t(i)]; };
+    const auto fitOrdered = [](std::size_t size, unsigned owners, const auto &fit) {
+        // Limitare i fit simultanei: ognuno puo' generare una griglia NURBS.
+        if (size < 8 || parallelDepth != 0 || threadCount(0) == 1) {
+            for (std::size_t i = 0; i < size; ++i) {
+                cancellationPoint();
+                fit(i, OffsetWork{});
+            }
+            return;
+        }
+        std::vector<std::exception_ptr> errors(size);
+        // In presenza di grandi griglie limitare le reti aperte insieme.
+        // I worker rimanenti possono calcolare i campioni delle reti attive.
+        const unsigned threads = std::min(detail::RangeTeam::maxWorkers, threadCount(0));
+        detail::RangeTeam::run(size, threads, owners,
+                               [&](std::size_t i, detail::RangeTeam *team, std::size_t worker) {
+            try { fit(i, OffsetWork{team, worker}); }
+            catch (const OperationCancelled &) { throw; }
+            catch (...) { errors[i] = std::current_exception(); }
+        });
+        for (const auto &error : errors)
+            if (error) std::rethrow_exception(error);
+    };
     std::map<int, int> rawEdgeOf;
+    std::vector<int> edgeIds;
     for (const auto &entry : edgeUses) {
-        // Variabili ordinarie, non binding strutturati: le lambda sotto le
-        // catturano, cosa che C++17 non ammette per i binding.
-        const int index = entry.first;
-        const std::vector<FinId> &uses = entry.second;
+        rawEdgeOf.emplace(entry.first, int(edgeIds.size()));
+        edgeIds.push_back(entry.first);
+    }
+    std::vector<double> edgeBudgets(edgeIds.size());
+    model.edges.resize(edgeIds.size());
+    fitOrdered(edgeIds.size(), detail::RangeTeam::maxWorkers, [&](std::size_t slot, OffsetWork work) {
+        const int index = edgeIds[slot];
+        const auto &uses = edgeUses.at(index);
         const EdgeId e{index};
         const auto &edge = body.edge(e);
         if (uses.size() != 2)
@@ -2600,17 +3035,17 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         for (FinId fin : uses)
             localTolerance = std::max({localTolerance, body.edge(body.fin(fin).edge).tolerance,
                                        body.fin(fin).pcurveTolerance});
-        edgeBudgets[index] = localTolerance;
+        edgeBudgets[slot] = localTolerance;
         detail::RawEdge raw;
-        raw.start = pointOf.at(root(body.edgeStart(e).index));
-        raw.end = pointOf.at(root(body.edgeEnd(e).index));
+        raw.start = pointOf.at(representative(body.edgeStart(e).index));
+        raw.end = pointOf.at(representative(body.edgeEnd(e).index));
         const auto sourceUV = [&](FinId finId, double t) {
             const auto &fin = body.fin(finId);
             if (fin.edge == e) {
                 auto uv = supportUV(finId, t);
                 const auto surface = support(body.finFace(finId));
                 for (int endpoint = 0; endpoint < 2; ++endpoint) {
-                    const int v = root((endpoint == 0 ? body.edgeStart(e) : body.edgeEnd(e)).index);
+                    const int v = representative((endpoint == 0 ? body.edgeStart(e) : body.edgeEnd(e)).index);
                     auto moved = movedVertexUV.find({v, surface.get()});
                     if (moved != movedVertexUV.end()) {
                         double fraction = (t - edge.range.lo) / edge.range.length();
@@ -2694,7 +3129,9 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             // vertici: in quel caso resta il percorso generale parametrico.
             if (raw.curve && (distance(raw.curve->point(edge.range.lo), model.points[std::size_t(raw.start)]) > localTolerance
                 || distance(raw.curve->point(edge.range.hi), model.points[std::size_t(raw.end)]) > localTolerance)) raw.curve.reset();
-            if (!raw.curve) raw.curve = offsetCurve(edge.curve, edge.range, at, edge.curve->breakpoints(edge.range), tolerance);
+            if (!raw.curve)
+                raw.curve = fitCurveImpl(at, edge.range, edge.curve->breakpoints(edge.range), tolerance,
+                                         nullptr, nullptr, false, work);
         }
         // Un bordo che inverte il proprio verso segnala una cavita' che ha
         // superato le pareti opposte: non accettare un volume ripiegato.
@@ -2706,14 +3143,24 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         }
         raw.range = edge.range;
         raw.hasRange = true;
-        rawEdgeOf[index] = int(model.edges.size());
-        model.edges.push_back(std::move(raw));
-    }
+        model.edges[slot] = std::move(raw);
+    });
     std::vector<FaceId> sources;
-    std::vector<PlanePCurveContract> planeContracts;
-    for (const auto &[index, spec] : specs) {
-        if (spec.collapse)
-            continue;
+    for (const auto &[index, spec] : specs)
+        if (!spec.collapse) sources.push_back(FaceId{index});
+    std::vector<std::vector<PlanePCurveContract>> contracts(sources.size());
+    std::vector<detail::RawFace> fitted(sources.size());
+    const auto largeGrids = std::count_if(sources.begin(), sources.end(), [&](FaceId id) {
+        const auto target = support(id);
+        const auto *spline = dynamic_cast<const BSplineSurface *>(target.get());
+        return spline && specs.at(id.index).distance != 0. &&
+               std::size_t(spline->uPoleCount()) * spline->vPoleCount() >= 4096;
+    });
+    // Con molte reti grandi conservare il limite di quattro fit simultanei.
+    // Negli altri casi si sovrappongono anche i calcoli delle curve UV.
+    fitOrdered(sources.size(), largeGrids > 2 ? 4u : 8u, [&](std::size_t slot, OffsetWork work) {
+        const int index = sources[slot].index;
+        const auto &spec = specs.at(index);
         const auto &face = body.face(FaceId{index});
         detail::RawFace raw;
         raw.sense = face.sense;
@@ -2723,6 +3170,16 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         // i prolungamenti che la vecchia finestra campionata non comprendeva.
         const double signedDistance = face.sense ? spec.distance : -spec.distance;
         const auto targetSupport = support(FaceId{index});
+        std::shared_ptr<const BSplineSurface> round;
+        if (signedDistance != 0. && face.surface->type() == SurfaceType::BSpline) {
+            try {
+                round = detail::circularSectionOffset(static_cast<const BSplineSurface &>(*face.surface), signedDistance, tolerance);
+            } catch (const std::domain_error &) {
+                // Sezione singolare o non riconosciuta: resta il fit generale.
+            }
+        }
+        const Surface &projectionSupport = round ? *round : *targetSupport;
+        const double projectionDistance = round ? 0. : signedDistance;
         const auto planeSupport=targetSupport->type()==SurfaceType::Plane
             ? (spec.distance==0.0 ? targetSupport : offsetSurfaceImpl(*targetSupport,signedDistance,{}, {},tolerance,false,!continueSupports))
             : SurfacePtr{};
@@ -2749,14 +3206,14 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     const double source = sourceEdge.range.lo + (aligned ? fraction : 1.0 - fraction) * sourceEdge.range.length();
                     auto seed=supportUV(finId,source);
                     for(int endpoint=0;endpoint<2;++endpoint) {
-                        const int v=root((endpoint==0?body.edgeStart(fin.edge):body.edgeEnd(fin.edge)).index);
+                        const int v=representative((endpoint==0?body.edgeStart(fin.edge):body.edgeEnd(fin.edge)).index);
                         auto moved=movedVertexUV.find({v,targetSupport.get()});
                         if(moved!=movedVertexUV.end()) {
                             const double part=(source-sourceEdge.range.lo)/sourceEdge.range.length();
                             seed+=(endpoint==0?1-part:part)*(moved->second-supportUV(finId,endpoint==0?sourceEdge.range.lo:sourceEdge.range.hi));
                         }
                     }
-                    const Vec2 uv = projectLocal(*targetSupport,targetEdge.curve->point(t),seed,signedDistance);
+                    const Vec2 uv = projectLocal(projectionSupport, targetEdge.curve->point(t), seed, projectionDistance);
                     return Vec3(uv.x(), uv.y(), 0);
                 };
                 const auto planeData=planeSupport ? detail::planePCurveErrorBound(targetEdge.curve,planeSupport,targetEdge.range)
@@ -2765,20 +3222,29 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 for (int k = 0; !planeData.projection && k <= 16; ++k) {
                     const auto uv = uvAt(targetEdge.range.lo + targetEdge.range.length() * k / 16.0);
                     Vec3 jet[4];
-                    seamJet(*targetSupport, signedDistance, uv.x(), uv.y(), jet);
+                    seamJet(projectionSupport, projectionDistance, uv.x(), uv.y(), jet);
                     rate = std::max({rate, norm(jet[Surface::derivativeIndex(1, 0, 1)]), norm(jet[Surface::derivativeIndex(0, 1, 1)])});
                 }
-                const auto curve = planeData.projection
-                    ? fitPlanePCurveCertified(uvAt,targetEdge.range,planeData.breaks,0.1*tolerance,planeData.projection)
-                    : fitCurve(uvAt, targetEdge.range, {}, 0.1 * tolerance / rate);
+                std::shared_ptr<BSplineCurve<3>> curve;
+                if (planeData.projection)
+                    curve = fitPlanePCurveCertified(uvAt, targetEdge.range, planeData.breaks, 0.1 * tolerance, planeData.projection);
+                else {
+                    try {
+                        curve = fitCurve(uvAt, targetEdge.range, {}, 0.1 * tolerance / rate);
+                    } catch (const CurveFitRefinementLimit &) {
+                        if (!round) throw;
+                        // Derivate unilaterali sui nodi del bordo, stesso budget UV.
+                        curve = fitCurve(uvAt, targetEdge.range, targetEdge.curve->breakpoints(targetEdge.range), 0.1 * tolerance / rate);
+                    }
+                }
                 std::vector<Vec2> poles;
                 for (const auto &p : curve->poles())
                     poles.emplace_back(p.x(), p.y());
                 auto pc = std::make_shared<BSplineCurve<2>>(curve->degree(), curve->knots(), poles);
-                const double budget = fin.pcurveTolerance + std::max(edgeBudgets.at(e), 10.0 * tolerance);
+                const double budget = fin.pcurveTolerance + std::max(edgeBudgets[std::size_t(rawEdgeOf.at(e))], 10.0 * tolerance);
                 if(planeData.residual) {
                     requirePlanePCurve(pc,targetEdge.range,planeData.residual,budget);
-                    planeContracts.push_back({int(model.faces.size()),rawEdgeOf.at(e),budget});
+                    contracts[slot].push_back({int(slot),rawEdgeOf.at(e),budget});
                 }
                 for (const Vec2 &uv : pc->poles()) {
                     ur.lo = std::min(ur.lo, uv.x()); ur.hi = std::max(ur.hi, uv.x());
@@ -2811,7 +3277,11 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 raw.surface = planeSupport;
             else if (spec.distance == 0.0)
                 raw.surface = targetSupport;
-            else {
+            else if (round) {
+                if (!continueSupports) requireOffsetBelowCurvature(*targetSupport, signedDistance, ur, vr);
+                requireContinuousNormals(static_cast<const BSplineSurface &>(*targetSupport), signedDistance, ur, vr, tolerance);
+                raw.surface = std::make_shared<BSplineSurface>(extendBSplineSurface(*round, ur, vr));
+            } else {
                 auto fitSupport = targetSupport;
                 if (targetSupport->type() == SurfaceType::Revolution) {
                     const auto &revolution = static_cast<const RevolutionSurface &>(*targetSupport);
@@ -2826,7 +3296,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                                                                          revolution.axisDirection());
                     }
                 }
-                raw.surface = offsetSurfaceImpl(*fitSupport, signedDistance, ur, vr, tolerance, false, !continueSupports);
+                raw.surface = offsetSurfaceImpl(*fitSupport, signedDistance, ur, vr, tolerance, false, !continueSupports, work);
             }
         } catch (const OffsetCurvatureError &failure) {
             const auto point = spec.replacement ? std::nullopt : curvatureSourcePoint(body, FaceId{index}, failure);
@@ -2843,9 +3313,12 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     throw std::domain_error("offset cucito: bordo rifilato fuori tolleranza");
             }
         }
-        model.faces.push_back(std::move(raw));
-        sources.push_back(FaceId{index});
-    }
+        fitted[slot] = std::move(raw);
+    });
+    model.faces = std::move(fitted);
+    std::vector<PlanePCurveContract> planeContracts;
+    for (const auto &group : contracts)
+        planeContracts.insert(planeContracts.end(), group.begin(), group.end());
     OffsetResult result;
     detail::AssemblyMap emitted;
     result.body = detail::assembleBody(model, false, &result.notes, planeContracts.empty()?nullptr:&emitted);

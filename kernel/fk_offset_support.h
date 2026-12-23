@@ -5,6 +5,9 @@
 #include <array>
 #include <optional>
 namespace ForgeCad::Kernel::detail {
+// Candidato per offset cuciti di raccordi a sezioni circolari NURBS.
+// Valida il ramo a distanza, senza promettere uguaglianza di parametro UV.
+std::shared_ptr<const BSplineSurface> circularSectionOffset(const BSplineSurface &source, double distance, double tolerance);
 struct CollapsedPlanarBlend {
     EdgeId planarRail, oppositeRail;
     std::array<EdgeId, 2> transverse;

@@ -1,11 +1,14 @@
 #include "cad_datum.h"
+#include "cad_element_names.h"
 #include "cad_sketch_apparent.h"
 #include "cad_sketch_refs.h"
 #include "cad_sketch_reference_usage.h"
 #include "cad_features.h"
 #include "cad_spatial_sketch.h"
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
 #include <limits>
 
 #include "cad_curve_solver.h"
@@ -213,7 +216,37 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
     const double tolerance = 1e-6 * std::max(1.0, box.diagonal());
     TopologyReferenceResolution resolution;
-    const FaceId best = resolveFaceReference(body, reference, 1e3 * tolerance, ReferenceState::Same, &resolution);
+    FaceId best = resolveFaceReference(body, reference, 1e3 * tolerance, ReferenceState::Same, &resolution);
+    // Se il piano trasla, il punto salvato non giace più su nessuno
+    // dei pezzi omonimi. Solo con un unico piano orientato si può ripetere
+    // la risoluzione nominale proiettando il punto su quel piano. Il normale
+    // controllo dei contorni deve ancora individuare un solo pezzo.
+    if (sketchSupport && resolution.method == TopologyResolutionMethod::Ambiguous
+        && reference.geometry == int(SurfaceType::Plane) && !reference.name.isEmpty()) {
+        const auto names = elementNamesOf(body);
+        const auto faces = names ? names->find(EntityKind::Face, reference.name.toStdString()) : std::vector<int>{};
+        std::optional<Vec3> normal;
+        Vec3 projected;
+        const auto samePlane = [&](int index) {
+            const auto &face = body.face(FaceId(index));
+            const auto *plane = dynamic_cast<const Plane *>(face.surface.get());
+            if (!plane) return false;
+            const auto &frame = plane->frame();
+            const auto n = face.sense ? frame.zDir() : -frame.zDir();
+            if (!normal) {
+                normal = n;
+                projected = p - dot(p - frame.origin(), n) * n;
+                return true;
+            }
+            return norm(*normal - n) <= angularResolution()
+                && std::abs(dot(projected - frame.origin(), n)) <= linearResolution();
+        };
+        if (faces.size() > 1 && std::all_of(faces.begin(), faces.end(), samePlane)) {
+            auto moved = reference;
+            moved.x = projected.x(); moved.y = projected.y(); moved.z = projected.z();
+            best = resolveFaceReference(body, moved, 1e3 * tolerance, ReferenceState::Same, &resolution);
+        }
+    }
     // Un appoggio nominato non puo' cambiare piano per un indice riusato
     // o per il ripiego geometrico. I documenti legacy senza nome conservano
     // la risoluzione storica fino a una scelta esplicita dell'appoggio.

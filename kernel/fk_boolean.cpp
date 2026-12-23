@@ -1,4 +1,5 @@
 #include "fk_boolean.h"
+#include "fk_check_reuse.h"
 #include "fk_boolean_boundary.h"
 #include "fk_solid_trim.h"
 #include "fk_history.h"
@@ -32,6 +33,7 @@
 #include "fk_parallel.h"
 #include "fk_box_batch.h"
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
 #include "fk_surface_algo.h"
 #include "fk_surface_distance.h"
 #include "fk_unify.h"
@@ -326,6 +328,7 @@ private:
     // I contatti di area sono su carrier coincidenti: nessun attraversamento
     // trasversale va ricercato sui supporti estesi fuori dalle facce.
     bool adjacentOnly_ = false;
+    detail::CheckReuse *reuse_ = detail::CheckReuse::active;
     BooleanPass pass_;
     bool usedBoundary_ = false;
     bool failedCoincidentAssembly_ = false;
@@ -348,6 +351,14 @@ private:
     // in parallelo, ognuna nel suo PairResult; poi si uniscono nell'ordine
     // delle coppie, come se fossero state calcolate una dopo l'altra.
     struct PairResult {
+        // La coppia è immutabile durante il taglio. Prepara i contorni
+        // solo per le facce effettivamente interrogate, nel task della coppia.
+        std::unique_ptr<FaceClassifier> classifiers[2];
+        PointLocation locate(int k, const Body &body, FaceId face, const Vec3 &point, double tolerance) {
+            auto &classifier = classifiers[k];
+            if (!classifier) classifier = std::make_unique<FaceClassifier>(body, face, tolerance);
+            return classifier->classify(point);
+        }
         std::vector<Arc> arcs;
         std::multimap<const Curve<3> *, PCurves> pcurves;
         // Superfici che coincidono solo in parte e i tagli della loro zona comune.
@@ -382,14 +393,14 @@ private:
     std::vector<Interval> coincidentRanges(const Curve<3> &curve, const Interval &range, const Surface &surface, PairResult &out) const;
     void surfaceArcs(FaceId fa, FaceId fb, PairResult &out) const;
     Box commonBounds(FaceId fa, FaceId fb) const;
-    bool touchesBoth(FaceId fa, FaceId fb, const Vec3 &x) const;
+    bool touchesBoth(FaceId fa, FaceId fb, const Vec3 &x, PairResult &out) const;
     void addArcs(const CurvePtr<3> &curve, const Interval &range, const std::vector<double> &parameters, FaceId fa, FaceId fb,
                  PairResult &out, const IntersectionCurve *source = nullptr, const std::vector<Snap> &snaps = {}) const;
     std::vector<Interval> splitRange(const Curve<3> &curve, const Interval &range, std::vector<double> parameters) const;
     std::vector<Interval> splitAtPoints(const Curve<3> &curve, const Interval &range) const;
     std::vector<SubFace> buildSubFaces(int k, FaceId f, const std::vector<Piece> &cuts) const;
     std::vector<SubFace> buildSubFacesOnce(int k, FaceId f, const std::vector<Piece> &cuts, int polygonSamples, bool useInteriorTangents = false) const;
-    void finishCycle(const Surface &surface, bool sense, Cycle &cycle, int polygonSamples) const;
+    void finishCycle(const SurfacePtr &support, bool sense, Cycle &cycle, int polygonSamples) const;
     bool insideSubFace(const SubFace &subFace, const Vec2 &uv) const;
     Location classify(const SubFace &subFace, const SolidClassifier &other, std::vector<FaceId> *coincidentFaces = nullptr) const;
     bool keep(int k, Location location) const;
@@ -607,9 +618,9 @@ Box BooleanBuilder::commonBounds(FaceId fa, FaceId fb) const {
     return bounds.padded(1e-3 * scale_ + 100.0 * tolerance_);
 }
 
-bool BooleanBuilder::touchesBoth(FaceId fa, FaceId fb, const Vec3 &x) const {
-    return classifyPointOnFace(bodies_[0], fa, x, tolerance_) != PointLocation::Outside
-        && classifyPointOnFace(bodies_[1], fb, x, tolerance_) != PointLocation::Outside;
+bool BooleanBuilder::touchesBoth(FaceId fa, FaceId fb, const Vec3 &x, PairResult &out) const {
+    return out.locate(0, bodies_[0], fa, x, tolerance_) != PointLocation::Outside
+        && out.locate(1, bodies_[1], fb, x, tolerance_) != PointLocation::Outside;
 }
 
 // Tratti della curva (divisa nei parametri dati) che stanno in entrambe le facce.
@@ -689,9 +700,9 @@ void BooleanBuilder::addArcs(const CurvePtr<3> &curve, const Interval &range, co
             }
             if (alongBoundary) continue;
         }
-        const PointLocation in0 = classifyPointOnFace(bodies_[0], fa, middle, tolerance_);
+        const PointLocation in0 = out.locate(0, bodies_[0], fa, middle, tolerance_);
         if (in0 == PointLocation::Outside) continue;
-        const PointLocation in1 = classifyPointOnFace(bodies_[1], fb, middle, tolerance_);
+        const PointLocation in1 = out.locate(1, bodies_[1], fb, middle, tolerance_);
         if (in1 == PointLocation::Outside) continue;
         Arc arc;
         arc.curve = curve;
@@ -738,7 +749,7 @@ void BooleanBuilder::surfaceArcs(FaceId fa, FaceId fb, PairResult &out) const {
                 if(boundedCurve(*edge.curve,edge.range)&&
                     !curveBox(*edge.curve,edge.range).padded(tolerance_+vertexTolerance_+edgeTolerance).overlaps(boxes_[1-k].at(otherFace.index)))continue;
                 const auto cross = [&](const Vec3 &x) {
-                    if (classifyPointOnFace(other, otherFace, x, tolerance_) == PointLocation::Outside) return;
+                    if (out.locate(1 - k, other, otherFace, x, tolerance_) == PointLocation::Outside) return;
                     crossings.push_back(x);
                     crossingTolerances.push_back(edgeTolerance);
                 };
@@ -784,8 +795,8 @@ void BooleanBuilder::surfaceArcs(FaceId fa, FaceId fb, PairResult &out) const {
     // incrocio); un tracciamento fermato vicino al punto lascerebbe il taglio aperto.
     for (const Vec3 &x : intersection.tangentPoints) {
         cancellationPoint();
-        const PointLocation onFaceA = classifyPointOnFace(bodies_[0], fa, x, tolerance_);
-        const PointLocation onFaceB = classifyPointOnFace(bodies_[1], fb, x, tolerance_);
+        const PointLocation onFaceA = out.locate(0, bodies_[0], fa, x, tolerance_);
+        const PointLocation onFaceB = out.locate(1, bodies_[1], fb, x, tolerance_);
         if (onFaceA == PointLocation::Outside || onFaceB == PointLocation::Outside) continue;
         const Vec3 n = faceNormal(surfaceA, true, x, tolerance_);
         const Vec3 e1 = normalized(std::fabs(n.x()) < 0.9 ? cross(n, Vec3(1, 0, 0)) : cross(n, Vec3(0, 1, 0))), e2 = cross(n, e1);
@@ -826,7 +837,7 @@ void BooleanBuilder::surfaceArcs(FaceId fa, FaceId fb, PairResult &out) const {
     // Contatti isolati e rette di tangenza non dividono le facce; nei punti
     // in cui due rami si incrociano le curve vanno spezzate.
     for (const Vec3 &x : intersection.singularPoints)
-        if (touchesBoth(fa, fb, x)) crossings.push_back(x);
+        if (touchesBoth(fa, fb, x, out)) crossings.push_back(x);
 
     // Curve che si incrociano tra loro (punti di tangenza delle superfici
     // non segnalati dal tracciamento, per esempio i cerchi di Villarceau di un
@@ -860,7 +871,7 @@ void BooleanBuilder::surfaceArcs(FaceId fa, FaceId fb, PairResult &out) const {
                     bool atEnd = false;
                     for (const IntersectionCurve *c : {&ci, &cj})
                         for (double t : {c->range.lo, c->range.hi}) atEnd = atEnd || distance(x, c->curve->point(t)) <= 100.0 * tolerance_;
-                    if (!atEnd && distance(x, cj.curve->point(p.t)) <= 10.0 * tolerance_ && touchesBoth(fa, fb, x)) crossings.push_back(x);
+                    if (!atEnd && distance(x, cj.curve->point(p.t)) <= 10.0 * tolerance_ && touchesBoth(fa, fb, x, out)) crossings.push_back(x);
                 }
         }
 
@@ -1056,7 +1067,8 @@ std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const
 
 // --- 3. divisione delle facce -----------------------------------------------------
 
-void BooleanBuilder::finishCycle(const Surface &surface, bool sense, Cycle &cycle, int samples) const {
+void BooleanBuilder::finishCycle(const SurfacePtr &support, bool sense, Cycle &cycle, int samples) const {
+    const Surface &surface = *support;
     const double period = surface.isUPeriodic() ? surface.uPeriod() : 0.0;
     const double periodV = surface.isVPeriodic() ? surface.vPeriod() : 0.0;
     std::vector<Vec2> &polygon = cycle.polygon;
@@ -1091,24 +1103,51 @@ void BooleanBuilder::finishCycle(const Surface &surface, bool sense, Cycle &cycl
             const double accept = std::max({acceptOnSurface, 1.01 * piece.tolerance, 10.0 * std::max(piece.loTolerance, piece.hiTolerance)});
             std::vector<Vec2> uvs(samples + 1);
             const int middle = samples / 2;
-            // Una cucitura NURBS ha due immagini UV dello stesso punto 3D.
-            // La fin sorgente individua il lato corretto; la proiezione globale
-            // da sola sceglierebbe sempre lo stesso lato per entrambi gli usi.
-            if (piece.sourcePCurve) {
-                uvs[middle] = piece.sourcePCurve->point(piece.middleParameter());
-            } else {
-                const SurfaceProjection projection = projectPoint(surface, piece.pointAt(0.5));
-                uvs[middle] = Vec2(projection.u, projection.v);
+            // Le inversioni sul bordo non dipendono dagli altri tratti.
+            // Riusa solo coordinate grezze, prima dei raccordi ai poli e
+            // degli avvolgimenti periodici specifici di questo ciclo.
+            const bool cache = reuse_ && reuse_->accuracy == linearResolution() && piece.sourcePCurve
+                && surface.type() == SurfaceType::BSpline && samples <= 256;
+            bool found = false;
+            if (cache) {
+                std::lock_guard<std::mutex> lock(reuse_->mutex);
+                const auto it = reuse_->traces.find(piece.sourcePCurve.get());
+                if (it != reuse_->traces.end()) {
+                    const auto &v = it->second;
+                    if (v.surface == support && v.curve == piece.curve && v.forward == piece.forward
+                        && v.range.lo == piece.range.lo && v.range.hi == piece.range.hi
+                        && v.scale == scale_ && v.accept == accept && v.uv.size() == uvs.size()) {
+                        uvs = v.uv;
+                        found = true;
+                    }
+                }
             }
-            for (int j = middle + 1; j <= samples; ++j) {
-                uvs[j] = uvs[j - 1];
-                if (!invertPoint(surface, piece.pointAt(double(j) / samples), uvs[j], accept, scale_))
-                    throw std::domain_error("booleanOperation: bordo di una faccia fuori dalla superficie");
-            }
-            for (int j = middle; j-- > 0;) {
-                uvs[j] = uvs[j + 1];
-                if (!invertPoint(surface, piece.pointAt(double(j) / samples), uvs[j], accept, scale_))
-                    throw std::domain_error("booleanOperation: bordo di una faccia fuori dalla superficie");
+            if (!found) {
+                // Una cucitura NURBS ha due immagini UV dello stesso punto 3D.
+                // La fin sorgente individua il lato corretto; la proiezione globale
+                // da sola sceglierebbe sempre lo stesso lato per entrambi gli usi.
+                if (piece.sourcePCurve) {
+                    uvs[middle] = piece.sourcePCurve->point(piece.middleParameter());
+                } else {
+                    const SurfaceProjection projection = projectPoint(surface, piece.pointAt(0.5));
+                    uvs[middle] = Vec2(projection.u, projection.v);
+                }
+                for (int j = middle + 1; j <= samples; ++j) {
+                    uvs[j] = uvs[j - 1];
+                    if (!invertPoint(surface, piece.pointAt(double(j) / samples), uvs[j], accept, scale_))
+                        throw std::domain_error("booleanOperation: bordo di una faccia fuori dalla superficie");
+                }
+                for (int j = middle; j-- > 0;) {
+                    uvs[j] = uvs[j + 1];
+                    if (!invertPoint(surface, piece.pointAt(double(j) / samples), uvs[j], accept, scale_))
+                        throw std::domain_error("booleanOperation: bordo di una faccia fuori dalla superficie");
+                }
+                if (cache) {
+                    std::lock_guard<std::mutex> lock(reuse_->mutex);
+                    if (reuse_->traces.size() < 1024)
+                        reuse_->traces[piece.sourcePCurve.get()] = {support, piece.curve, piece.sourcePCurve,
+                            piece.range, piece.forward, scale_, accept, uvs};
+                }
             }
             const int poleStart = poleIndex(poles, piece.start(), tolerance_), poleEnd = poleIndex(poles, piece.end(), tolerance_);
             if (poleStart >= 0) uvs[0] = Vec2(2.0 * uvs[1][0] - uvs[2][0], poles[poleStart].v);
@@ -1362,7 +1401,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
             for (FinId finId : body.loopFins(loop))
                 while (offset < halfEdges.size() && halfEdges[offset].sourceFin == finId)
                     cycle.pieces.push_back(halfEdges[offset++]);
-            finishCycle(surface, face.sense, cycle, polygonSamples);
+            finishCycle(face.surface, face.sense, cycle, polygonSamples);
             kept.cycles.push_back(std::move(cycle));
         }
         return {std::move(kept)};
@@ -1589,7 +1628,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
     auto windsBothWays = [&](const std::vector<int> &sequence) {
         Cycle probe;
         for (int h : sequence) probe.pieces.push_back(halfEdges[h]);
-        finishCycle(surface, face.sense, probe, polygonSamples);
+        finishCycle(face.surface, face.sense, probe, polygonSamples);
         return probe.wrap != 0 && probe.wrapV != 0;
     };
     // Nei poli un contorno che ci ripassa (i rami di un contatto di ordine
@@ -1617,12 +1656,17 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
                 twin = twin || (g != h && halfEdges[h].cut && halfEdges[g].cut && distance(halfEdges[h].start(), halfEdges[g].end()) <= tolerance_
                                 && distance(halfEdges[h].end(), halfEdges[g].start()) <= tolerance_
                                 && distance(halfEdges[h].middle(), halfEdges[g].middle()) <= 10.0 * tolerance_);
-            slit = slit && twin;
+            // Basta un tratto privo di gemello per escludere un taglio
+            // ripercorso. Evita le valutazioni quadratiche dei tratti restanti.
+            if (!twin) {
+                slit = false;
+                break;
+            }
         }
         if (slit) return;
         Cycle cycle;
         for (int h : sequence) cycle.pieces.push_back(halfEdges[h]);
-        finishCycle(surface, face.sense, cycle, polygonSamples);
+        finishCycle(face.surface, face.sense, cycle, polygonSamples);
         cycles.push_back(std::move(cycle));
     };
     for (std::size_t start = 0; start < count; ++start) {
@@ -1758,9 +1802,10 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
             if (!(distance(a, b) > 0.0)) continue;
             const Vec2 middle = 0.5 * (a + b);
             double clearance = 1e300;
-            for (int su = -1; su <= 1; ++su)
-                for (int sv = -1; sv <= 1; ++sv)
-                    if ((su == 0 || periods[0] > 0.0) && (sv == 0 || periods[1] > 0.0))
+            // Il minimo può solo diminuire con le copie periodiche.
+            for (int su : {0, -1, 1})
+                for (int sv : {0, -1, 1})
+                    if (clearance > bestClearance && (su == 0 || periods[0] > 0.0) && (sv == 0 || periods[1] > 0.0))
                         clearance=std::min(clearance,cyclePointIndex.nearest(middle,h,Vec2(su*periods[0],sv*periods[1])));
             if (clearance > bestClearance) {
                 bestClearance = clearance;
@@ -2213,8 +2258,10 @@ void BooleanBuilder::computeCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
         } catch (const OperationCancelled &) { throw; } catch (...) {
             results[i].error = std::current_exception();
         }
+        // I contorni preparati servono solo durante il taglio della coppia.
+        for (auto &classifier : results[i].classifiers) classifier.reset();
     };
-    parallelFor(pairs.size(), workers(pairs.size()), compute);
+    parallelFor(pairs.size(), workers(pairs.size()), compute, detail::RebuildScope::reserved());
     // Unione nell'ordine delle coppie. Una coppia che ha usato i tagli delle
     // zone comuni delle precedenti (B-spline coincidenti in parte) senza
     // vederli, perche' calcolata in parallelo, si rifa' con quelli: il
@@ -2830,7 +2877,7 @@ std::vector<SubFace> BooleanBuilder::sheetPieces() {
         } catch (const OperationCancelled &) { throw; } catch (...) {
             job.error = std::current_exception();
         }
-    });
+    }, detail::RebuildScope::reserved());
     std::vector<SubFace> pieces;
     for (FaceResult &job : faceResults) {
         cancellationPoint();

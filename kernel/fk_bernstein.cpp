@@ -1,6 +1,7 @@
 #include "fk_bernstein.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -9,7 +10,7 @@
 namespace ForgeCad::Kernel {
 namespace {
 
-double binomial(int n, int k) {
+constexpr double binomial(int n, int k) {
     double result = 1.0;
     for (int i = 1; i <= k; ++i) result = result * (n - k + i) / i;
     return result;
@@ -71,7 +72,17 @@ BernsteinPolynomial::BernsteinPolynomial(std::vector<double> coefficients) : coe
 }
 
 double BernsteinPolynomial::evaluate(double s) const {
-    std::vector<double> work = coefficients_;
+    // La bisezione valuta decine di volte lo stesso polinomio.
+    // de Casteljau in loco su una riga di lavoro per chiamata.
+    double local[33];
+    local[0] = 0.;
+    std::vector<double> large;
+    double *work = local;
+    if (degree() <= 32) std::copy(coefficients_.begin(), coefficients_.end(), work);
+    else {
+        large = coefficients_;
+        work = large.data();
+    }
     for (int level = degree(); level > 0; --level)
         for (int i = 0; i < level; ++i) work[i] = (1.0 - s) * work[i] + s * work[i + 1];
     return work[0];
@@ -87,16 +98,15 @@ BernsteinPolynomial BernsteinPolynomial::derivative() const {
 
 BernsteinPolynomial BernsteinPolynomial::elevated(int target) const {
     if (target < degree()) throw std::invalid_argument("BernsteinPolynomial: grado di destinazione minore");
-    std::vector<double> current = coefficients_;
+    std::vector<double> current(std::size_t(target) + 1);
+    std::copy(coefficients_.begin(), coefficients_.end(), current.begin());
     for (int n = degree(); n < target; ++n) {
-        std::vector<double> next(n + 2);
-        next[0] = current[0];
-        next[n + 1] = current[n];
-        for (int i = 1; i <= n; ++i) {
+        // A ritroso entrambi i termini provengono ancora dal grado n.
+        current[n + 1] = current[n];
+        for (int i = n; i >= 1; --i) {
             const double alpha = double(i) / (n + 1);
-            next[i] = alpha * current[i - 1] + (1.0 - alpha) * current[i];
+            current[i] = alpha * current[i - 1] + (1.0 - alpha) * current[i];
         }
-        current.swap(next);
     }
     return BernsteinPolynomial(std::move(current));
 }
@@ -119,7 +129,9 @@ void BernsteinPolynomial::split(double s, BernsteinPolynomial &left, BernsteinPo
 BernsteinPolynomial BernsteinPolynomial::operator+(const BernsteinPolynomial &other) const {
     const int n = std::max(degree(), other.degree());
     std::vector<double> a = elevated(n).coefficients_;
-    const std::vector<double> b = other.elevated(n).coefficients_;
+    BernsteinPolynomial raised;
+    if (other.degree() < n) raised = other.elevated(n);
+    const auto &b = other.degree() == n ? other.coefficients_ : raised.coefficients_;
     for (int i = 0; i <= n; ++i) a[i] += b[i];
     return BernsteinPolynomial(std::move(a));
 }
@@ -137,6 +149,21 @@ BernsteinPolynomial BernsteinPolynomial::operator*(const BernsteinPolynomial &ot
     // di poli, soprattutto nelle proiezioni delle curve di grado elevato.
     // Stessa ricorrenza e stesso ordine dei prodotti/somme: nessuna variazione
     // dei coefficienti in virgola mobile rispetto al percorso precedente.
+    // Fino a 32 anche i prodotti intermedi della ricorrenza sono
+    // interi esatti in double. Riusa la tabella fra tutte le proiezioni.
+    if (m >= 0 && n >= 0 && m + n <= 32) {
+        static constexpr auto table = [] {
+            std::array<std::array<double, 33>, 33> rows{};
+            for (int i = 0; i <= 32; ++i)
+                for (int j = 0; j <= i; ++j) rows[i][j] = binomial(i, j);
+            return rows;
+        }();
+        for (int i = 0; i <= m; ++i)
+            for (int j = 0; j <= n; ++j)
+                result[i + j] += table[m][i] * table[n][j] * coefficients_[i] * other.coefficients_[j];
+        for (int k = 0; k <= m + n; ++k) result[k] /= table[m + n][k];
+        return BernsteinPolynomial(std::move(result));
+    }
     std::vector<double> left(m + 1), right(n + 1);
     for (int i = 0; i <= m; ++i) left[i] = binomial(m, i);
     for (int j = 0; j <= n; ++j) right[j] = binomial(n, j);

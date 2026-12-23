@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -23,9 +24,25 @@ inline bool finite(I value) {
 }
 inline bool exact(I value, double number) { return value.lo == number && value.hi == number; }
 inline I whole() { return {-infinity, infinity}; }
+// Successivo rappresentabile di un estremo finito. Per binary64 il
+// modulo cresce di un bit anche al passaggio subnormale/normale.
+// Entrambi gli zeri richiedono il primo subnormale nel verso richiesto.
+template<bool Up>
+inline double adjacentFinite(double x) {
+    if constexpr (std::numeric_limits<double>::is_iec559 && sizeof(double) == sizeof(std::uint64_t)) {
+        if (x == 0.) return Up ? std::numeric_limits<double>::denorm_min() : -std::numeric_limits<double>::denorm_min();
+        std::uint64_t bits;
+        std::memcpy(&bits, &x, sizeof(bits));
+        if ((x > 0.) == Up) ++bits;
+        else --bits;
+        std::memcpy(&x, &bits, sizeof(x));
+        return x;
+    }
+    return std::nextafter(x, Up ? infinity : -infinity);
+}
 inline I outward(double lo, double hi) {
     if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) return whole();
-    return {std::nextafter(lo, -infinity), std::nextafter(hi, infinity)};
+    return {adjacentFinite<false>(lo), adjacentFinite<true>(hi)};
 }
 // FastTwoSum recovers the exact addition error for finite binary64
 // operands in round-to-nearest, with the larger magnitude first.
@@ -34,8 +51,8 @@ inline I pointSum(double a, double b) {
     const double sum = a + b;
     if (!std::isfinite(sum)) return whole();
     const double error = b - (sum - a);
-    return {error < 0. ? std::nextafter(sum, -infinity) : sum,
-            error > 0. ? std::nextafter(sum, infinity) : sum};
+    return {error < 0. ? adjacentFinite<false>(sum) : sum,
+            error > 0. ? adjacentFinite<true>(sum) : sum};
 }
 inline I operator+(I a, I b) {
     if (!finite(a) || !finite(b)) return whole();
@@ -73,15 +90,17 @@ inline I operator/(I a, I b) {
 using P = std::vector<I>;
 
 inline P elevated(P values, std::size_t degree) {
+    if (values.size() > degree) return values;
+    // Calcolo a ritroso per mantenere entrambi gli operandi originali.
+    // Nessuna riallocazione tra due elevazioni successive.
+    values.reserve(degree + 1);
     while (values.size() <= degree) {
         const auto n = values.size();
-        P next(n + 1);
-        next.front() = values.front(); next.back() = values.back();
-        for (std::size_t i = 1; i < n; ++i) {
+        values.push_back(values.back());
+        for (std::size_t i = n - 1; i > 0; --i) {
             const I t = I(double(i)) / I(double(n));
-            next[i] = values[i - 1] * t + values[i] * (I(1) - t);
+            values[i] = values[i - 1] * t + values[i] * (I(1) - t);
         }
-        values = std::move(next);
     }
     return values;
 }
@@ -103,6 +122,23 @@ inline double choose(int n, int k) {
     return double(value);
 }
 inline I bernsteinProductFactor(int m, int n, int i, int j) {
+    // Rettangoli piccoli e ricorrenti nella composizione UV. Stessa
+    // aritmetica intervallare, inclusi gli arrotondamenti verso l'esterno.
+    constexpr int limit = 12;
+    if (m <= limit && n <= limit) {
+        constexpr int count = (limit + 1) * (limit + 2) / 2;
+        static const auto factors = [] {
+            std::array<I, count * count> table{};
+            for (int p = 0; p <= limit; ++p)
+                for (int q = 0; q <= limit; ++q)
+                    for (int a = 0; a <= p; ++a)
+                        for (int b = 0; b <= q; ++b)
+                            table[(p * (p + 1) / 2 + a) * count + q * (q + 1) / 2 + b] =
+                                I(choose(p, a)) * I(choose(q, b)) / I(choose(p + q, a + b));
+            return table;
+        }();
+        return factors[(m * (m + 1) / 2 + i) * count + n * (n + 1) / 2 + j];
+    }
     return I(choose(m, i)) * I(choose(n, j)) / I(choose(m + n, i + j));
 }
 inline constexpr int maxUnivariateProductDegree = 168;

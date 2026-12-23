@@ -552,6 +552,43 @@ FK_TEST(OffsetLoftExtendedSeamsTrimBoth) {
 // finestra allargata dalla cucitura mantenuta: la bicubica di Hermite aveva
 // 1180 x 520 poli. Le superfici cosi' fitte si danno come bicubica C2 (nodi
 // semplici dentro i tratti lisci): stessa tolleranza, circa un ottavo dei poli.
+FK_TEST(OffsetGridAgreesWithDirectSamples) {
+    // All'interno di questa finestra l'estensione periodica non avvolge
+    // alcun parametro. Forza il valutatore diretto come riferimento.
+    const auto knots = [](int degree) {
+        std::vector<double> t(degree + 1, 0.);
+        for (int i = 1; i < 16; ++i) t.push_back(i / 16.);
+        t.insert(t.end(), degree + 1, 1.);
+        return t;
+    };
+    const Interval window{.04, .96};
+    for (bool rational : {false, true}) {
+        const int p = rational ? 6 : 3, q = rational ? 5 : 3;
+        const int nu = p + 16, nv = q + 16;
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                poles.emplace_back(i, j, .15 * std::sin(.4 * i) * std::cos(.5 * j));
+                if (rational) weights.push_back(1. + .05 * std::cos(i + j));
+            }
+        const auto build = [&](bool periodic) {
+            const auto base = std::make_shared<BSplineSurface>(p, q, knots(p), knots(q), nu, nv,
+                                                              poles, weights, periodic, false);
+            const BSplineSurface support(base, Transform3::rotation(Vec3(1., 2., 3.), Vec3(1., 2., .1), .42));
+            return std::dynamic_pointer_cast<const BSplineSurface>(offsetSurface(support, .2, window, window, 1e-6));
+        };
+        const auto fitted = build(false), direct = build(true);
+        FK_CHECK(fitted && direct);
+        if (!fitted || !direct) return;
+        FK_CHECK(fitted->uKnots() == direct->uKnots() && fitted->vKnots() == direct->vKnots());
+        if (fitted->uPoleCount() != direct->uPoleCount() || fitted->vPoleCount() != direct->vPoleCount()) return;
+        for (int i = 0; i < fitted->uPoleCount(); ++i)
+            for (int j = 0; j < fitted->vPoleCount(); ++j)
+                FK_CHECK(distance(fitted->pole(i, j), direct->pole(i, j)) == 0.);
+    }
+}
+
 FK_TEST(OffsetDenseBSplineIsC2) {
     std::ifstream in(std::string(FORGECAD_SOURCE_DIR) + "/kernel/tests/data/loft_offset_base.body", std::ios::binary);
     FK_CHECK(bool(in));

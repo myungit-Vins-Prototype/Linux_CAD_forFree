@@ -503,9 +503,15 @@ SweepSurfaceValidationResult validateSweepSurfaceCap(const std::vector<SweepSurf
             result.visits = options.maxVisits - remaining;
             return result;
         }
-        // Alternare gli assi garantisce restringimento di entrambi anche con
-        // parametrizzazioni estremamente diverse; la scelta non certifica nulla.
-        const bool alongU = c.depth % 2 != 0;
+        // Sui percorsi molto più fitti del profilo isola prima le fasce
+        // in V. Sposta due tagli U in fondo per conservare la risoluzione
+        // massima su entrambi gli assi. La scelta non certifica nulla:
+        // ogni figlio deve superare gli stessi controlli geometrici.
+        bool alongU = c.depth % 2 != 0;
+        if (options.maxDepth >= 10 && chart.surface->vPoleCount() / chart.surface->uPoleCount() >= 8) {
+            if (c.depth < 4) alongU = false;
+            else if (c.depth >= options.maxDepth - 4) alongU = true;
+        }
         Cell left = c, right = c;
         auto &a = alongU ? left.u : left.v;
         auto &b = alongU ? right.u : right.v;

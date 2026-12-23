@@ -1,4 +1,6 @@
 #include "fk_cancel.h"
+#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
 #include "fk_sweep_surface_validation.h"
 #include "fk_test.h"
 #include <cmath>
@@ -57,6 +59,40 @@ FK_TEST(SweepAtlasChecksDeclaredPeriodicSeams) {
         ring.push_back(c);
     }
     FK_CHECK(certified(ring));
+    // Cambia i segni dei coefficienti e scambia U/V, incluso il seam.
+    for (auto &chart : ring) {
+        const auto &s = *chart.surface;
+        std::vector<Vec3> points;
+        std::vector<double> weights;
+        for (int j = 0; j < s.vPoleCount(); ++j)
+            for (int i = 0; i < s.uPoleCount(); ++i) {
+                points.push_back(s.pole(i,j) - Vec3(.25,.5,.75));
+                weights.push_back(s.weight(i,j));
+            }
+        chart.surface = std::make_shared<BSplineSurface>(s.vDegree(),s.uDegree(),s.vKnots(),s.uKnots(),
+                                                        s.vPoleCount(),s.uPoleCount(),points,weights);
+        std::swap(chart.u,chart.v);
+        std::swap(chart.uPeriod,chart.vPeriod);
+    }
+    FK_CHECK(certified(ring));
+}
+FK_TEST(SweepAtlasLongRationalStrip) {
+    // Un quarto di cilindro sottile e lungo, distante dall'origine.
+    // La direzione più lunga ha derivata costante.
+    SweepSurfaceChart chart;
+    const double q = std::sqrt(.5);
+    std::vector<Vec3> poles;
+    for (Vec3 v : {Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)}) {
+        poles.push_back(v + Vec3(-200, -300, -500));
+        poles.push_back(v + Vec3(-200, -300, 500));
+    }
+    chart.surface = std::make_shared<BSplineSurface>(2, 1, std::vector<double>{0, 0, 0, 1, 1, 1},
+        std::vector<double>{0, 0, 1, 1}, 3, 2, poles, std::vector<double>{1, 1, q, q, 1, 1});
+    chart.u = chart.v = {0, 1};
+    FK_CHECK(certified({chart}));
+    auto duplicate = chart;
+    duplicate.family = 1;
+    FK_CHECK(!certified({chart, duplicate}));
 }
 FK_TEST(SweepAtlasRejectsCoincidentAndOverlappingSheets) {
     const auto a = rectangle(0, 1, 0, 1);
@@ -140,4 +176,29 @@ FK_TEST(SweepAtlasQueryOwnsCarrierAndRemainsCancellable) {
         cancelled = true;
     }
     FK_CHECK(cancelled);
+}
+
+FK_TEST(SweepAtlasParallelBudgetsMatchSerial) {
+    std::vector<SweepSurfaceChart> charts;
+    for (int i=0; i<128; ++i) charts.push_back(rectangle(i,i+1,0,1));
+    SweepSurfaceValidationOptions options;
+    options.maxChartCells = 4;
+    const auto compare = [&](bool success) {
+        SweepSurfaceValidationResult results[2];
+        parallelFor(2, 2, [&](std::size_t k) {
+            AssemblyGaps gaps;
+            RebuildScope scope(gaps, k ? 4u : 1u);
+            results[k] = validateSweepSurfaces(charts, options);
+        });
+        const auto &a = results[0], &b = results[1];
+        FK_CHECK((a.status == SweepSurfaceValidationStatus::Certified) == success);
+        FK_CHECK(a.status == b.status && a.diagnostic == b.diagnostic);
+        FK_CHECK(a.visits == b.visits && a.cells == b.cells && a.deepestSubdivision == b.deepestSubdivision);
+        FK_CHECK(a.adjacencyDeviation == b.adjacencyDeviation);
+        return a.visits;
+    };
+    options.maxVisits = compare(true);
+    compare(true);
+    --options.maxVisits;
+    compare(false);
 }

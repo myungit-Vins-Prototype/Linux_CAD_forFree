@@ -13,6 +13,8 @@
 // con shared_ptr<const ...>, come gli Handle di OCCT.
 namespace ForgeCad::Kernel {
 
+namespace detail { struct CurveArchive; }
+
 // Other: curve definite altrove (per esempio le isoparametriche generiche delle superfici).
 enum class CurveType { Line, Circle, Ellipse, BSpline, Trimmed, Transformed, Other };
 
@@ -67,6 +69,7 @@ public:
     const Vec<N> &direction() const { return direction_; }
 
 private:
+    friend struct detail::CurveArchive;
     Vec<N> origin_;
     Vec<N> direction_;
 };
@@ -91,6 +94,7 @@ public:
     double radius() const { return radius_; }
 
 private:
+    friend struct detail::CurveArchive;
     Vec<N> center_, x_, y_;
     double radius_;
 };
@@ -116,6 +120,7 @@ public:
     double yRadius() const { return yRadius_; }
 
 private:
+    friend struct detail::CurveArchive;
     Vec<N> center_, x_, y_;
     double xRadius_, yRadius_;
 };

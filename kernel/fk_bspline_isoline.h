@@ -15,7 +15,20 @@ public:
     // preparata si usa direttamente la superficie originale.
     void evaluate(double v, Vec3 *out) const;
 
+    // Un campione della base V, riusabile fra iso-U della stessa superficie
+    // immutata. Il chiamante ne possiede una copia per worker e garantisce
+    // che la sorgente rimanga viva fino alla distruzione dei campioni.
+    class BasisSample {
+        friend class BSplineUIsoline;
+        const BSplineSurface *source = nullptr;
+        double parameter = 0.;
+        int span = 0;
+        double basis[12]{};
+    };
+    void evaluate(double v, Vec3 *out, BasisSample &sample) const;
+
 private:
+    void combine(int span, const double *basis, Vec3 *out) const;
     struct Column {
         Vec3 origin, value, du;
         double weight = 0.0, duWeight = 0.0;

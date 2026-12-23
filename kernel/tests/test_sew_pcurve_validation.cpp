@@ -11,7 +11,7 @@
 #include "fk_revolve.h"
 #include <cmath>
 #include "fk_pcurve.h"
-#include "fk_sew.h"
+#include "fk_sew_volume.h"
 #include "fk_surface.h"
 #include "fk_surface_curve_bounds.h"
 #include <algorithm>
@@ -56,6 +56,29 @@ Body boxSheet(Vec3 origin, double side, bool invert) {
   }
   return Body::buildSheet(points,edges,faces);
 }
+void thickeningOrientation() {
+  const auto compare=[](const Body &sheet, double thickness) {
+    BodyHistory history;
+    const auto expected=sewSheets({&sheet},1e-6,true);
+    const auto actual=detail::sewThickening({&sheet},1e-6,thickness,&history);
+    require(actual.solid && actual.freeEdges==0 && actual.shells==1,"thickening did not close");
+    require(writeBodyBinary(actual.body)==writeBodyBinary(expected.body),"orientation changed the sewn solid");
+    require(history.operandCount()==1,"thickening lost its source");
+    for(auto id:actual.body.faces())
+      require(history.origins(EntityKind::Face,id.index).size()==1,"thickening lost a face origin");
+  };
+  for(bool inverted:{false,true}) compare(boxSheet({10,-4,3},2,inverted),2.);
+  // Fra i bracci della U le due pareti della cavità distano 2.
+  // Oltre la seconda parete c'è ancora materiale, il raggio va scartato.
+  const auto u=makePrism(Frame3(),{{0,0},{4,0},{4,4},{3,4},{3,1},{1,1},{1,4},{0,4}}, {},4);
+  compare(facesAsSheet(u,u.faces()),2.);
+  // Il centro delle due facce parallele è nel foro.
+  const auto ring=makePrism(Frame3(),{{0,0},{6,0},{6,6},{0,6}},{{{2,2},{2,4},{4,4},{4,2}}},1.);
+  compare(facesAsSheet(ring,ring.faces()),1.);
+  const auto tilted=makeBox(Frame3({8,9,10},{.5,.4,1},{1,0,0}),6,4,.5);
+  compare(facesAsSheet(tilted,tilted.faces()),.5);
+}
+
 void multishellCase(int depth, unsigned mask, const std::vector<int> &order) {
   std::vector<Body> sheets;
   sheets.push_back(boxSheet({0,0,0},2,mask&1));
@@ -1475,6 +1498,7 @@ int main(int argc, char **argv) {
       std::cout << " FAIL unexpected cancellation\n";
     }
   };
+  run("thickening_orientation",thickeningOrientation);
   run("disjoint_shells_with_nested_AABB",[] {disjointShellsWithNestedBounds();});
   run("oblique_spheres_internal_point_tangency_rejected",[] {obliqueSpherePair(1,true);});
   run("oblique_spheres_external_point_tangency_rejected",[] {obliqueSpherePair(3,true);});

@@ -99,7 +99,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
             };
             FaceAliases labels;
             result = curveNetworkSheet(family(body.ruledFirst), family(body.ruledSecond), p.tolerance, &labels);
-            body.forgeBody = std::make_shared<const Body>(std::move(result));
+            body.forgeBody = Kernel::publishBody(std::move(result));
             registerDeclaredHistory(body.forgeBody, {}, makeHistory({}, *body.forgeBody), std::move(labels));
             body.notice = QStringLiteral("Rete a celle di Coons, continuita' interna G0. Curve interpolate entro %1 mm.").arg(p.tolerance);
         } else if (p.mode == 0) {
@@ -138,7 +138,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
             for (const auto &piece : pieces) operands.push_back(&piece);
             const Body cutter = pieces.size() == 1 ? pieces.front() : sewSheets(operands, p.tolerance, false).body;
             result = extendSheetTo(*source, edge, cutter, p.maximum, body.extendLinear, p.tolerance, &history);
-            body.forgeBody = std::make_shared<const Body>(std::move(result));
+            body.forgeBody = Kernel::publishBody(std::move(result));
             registerDeclaredHistory(body.forgeBody, {source}, std::move(history));
         } else {
             const auto source = base();
@@ -197,7 +197,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
                 .arg(selected.size()).arg(p.refitU).arg(p.refitV).arg(deviation,0,'g',6);
             if(checked.connected)body.notice+=QStringLiteral(" Giunti: %1; apertura campionata %2 mm; scarto G1 massimo %3° su %4 giunti tangenti; controllo campionato.")
                 .arg(checked.connected).arg(checked.gap,0,'g',6).arg(checked.angle*180/3.141592653589793,0,'g',6).arg(checked.tangent);
-            body.forgeBody = std::make_shared<const Body>(std::move(result));
+            body.forgeBody = Kernel::publishBody(std::move(result));
             registerDeclaredHistory(body.forgeBody, {source}, std::move(history));
         }
         body.solid = body.forgeBody && !body.forgeBody->isSheet();

@@ -25,6 +25,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QSaveFile>
 
 namespace ForgeCad::Gui {
 namespace {
@@ -334,6 +335,7 @@ void editRenderMaterials(CadViewport *viewport, QAction *render, RenderImageVali
 void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidator validate) {
     auto *window = qobject_cast<QMainWindow *>(viewport->parentWidget());
     if (!window || !validate || viewport->documentReadOnly()) return;
+    viewport->loadLinkedEnvironment();
     auto assets = viewport->renderAssets();
     FunctionDialogPanel dialog(window);
     dialog.setObjectName(QStringLiteral("renderSceneImagesDialog"));
@@ -350,6 +352,10 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
     QObject::connect(intensity, &QDoubleSpinBox::valueChanged, &dialog, [&](double value) {
         assets.environmentIntensity = float(value / 100);
     });
+    auto *embed = new QCheckBox(QStringLiteral("Incorpora HDRI nel documento"), &dialog);
+    embed->setObjectName(QStringLiteral("embedRenderHdri"));
+    embed->setChecked(assets.environmentLink.isEmpty() && !assets.environment.isEmpty());
+    embed->setToolTip(QStringLiteral("Disattiva per collegare il file esterno e ridurre la dimensione del documento."));
     const auto addImage = [&](bool environment) {
         auto *row = new QWidget(&dialog);
         auto *layout = new QHBoxLayout(row);
@@ -366,10 +372,16 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
         form->addRow(environment ? QStringLiteral("HDRI riflessi") : QStringLiteral("Immagine di sfondo"), row);
         auto &data = environment ? assets.environment : assets.background;
         auto &filename = environment ? assets.environmentName : assets.backgroundName;
-        const auto refresh = [name, clear, intensity, environment, &data, &filename] {
-            name->setText(data.isEmpty() ? QStringLiteral("Studio") : filename);
-            clear->setEnabled(!data.isEmpty());
-            if (environment) intensity->setEnabled(!data.isEmpty());
+        const auto refresh = [name, clear, intensity, environment, embed, &assets, &data, &filename] {
+            const bool missing = environment && !assets.environmentLink.isEmpty() && data.isEmpty();
+            name->setText(missing ? QStringLiteral("HDRI non disponibile. Ricarica %1").arg(filename)
+                                  : data.isEmpty() ? QStringLiteral("Studio") : filename);
+            clear->setEnabled(missing || !data.isEmpty());
+            if (environment) {
+                name->setToolTip(assets.environmentLink);
+                intensity->setEnabled(!data.isEmpty());
+                embed->setEnabled(!missing);
+            }
         };
         QObject::connect(choose, &QPushButton::clicked, &dialog, [&, environment, refresh] {
             const QString filter = environment ? QStringLiteral("Panorami HDRI (*.hdr *.exr)")
@@ -388,11 +400,13 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
                 QMessageBox::warning(&dialog, QStringLiteral("Immagine di scena"), error);
                 return;
             }
+            if (environment) assets.environmentLink = QFileInfo(path).absoluteFilePath();
             data = loaded;
             filename = QFileInfo(path).fileName();
             refresh();
         });
-        QObject::connect(clear, &QPushButton::clicked, &dialog, [&data, &filename, refresh] {
+        QObject::connect(clear, &QPushButton::clicked, &dialog, [&data, &filename, &assets, environment, embed, refresh] {
+            if (environment) { assets.environmentLink.clear(); embed->setChecked(false); }
             data.clear();
             filename.clear();
             refresh();
@@ -401,12 +415,28 @@ void editRenderImages(CadViewport *viewport, QAction *render, RenderImageValidat
     };
     addImage(false);
     addImage(true);
+    form->addRow(embed);
     form->addRow(QStringLiteral("Intensità HDRI"), intensity);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (runFunctionPanel(window, viewport, dialog, form, buttons, [&] {
+        if (embed->isChecked()) assets.environmentLink.clear();
+        else if (!assets.environment.isEmpty() && assets.environmentLink.isEmpty()) {
+            // Le vecchie parti conservano solo il nome. Esporta i byte originali alla conferma.
+            const auto path = QFileDialog::getSaveFileName(&dialog, QStringLiteral("Salva HDRI esterno"),
+                QFileInfo(assets.environmentName).fileName(), QStringLiteral("Panorami HDRI (*.hdr *.exr)"));
+            if (path.isEmpty()) return QStringLiteral("Scegli un file esterno oppure mantieni l’HDRI incorporato.");
+            if (!path.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
+                && !path.endsWith(QStringLiteral(".hdr"), Qt::CaseInsensitive))
+                return QStringLiteral("Usa l’estensione .exr o .hdr.");
+            QSaveFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(assets.environment) != assets.environment.size()
+                || !file.commit()) return file.errorString();
+            assets.environmentLink = QFileInfo(path).absoluteFilePath();
+            assets.environmentName = QFileInfo(path).fileName();
+        }
         viewport->setRenderAssets(assets);
         return QString();
     })) render->setChecked(true);

@@ -13,7 +13,8 @@ struct ApparentContour {
     Interval range;
     int side = 0;
 };
-// Cilindri e coni: generatrici; sfere: cerchio massimo; tori: meridiani
+// Cilindri e coni: generatrici; sfere: cerchio massimo; tori e rivoluzioni
+// con profilo in un piano assiale: meridiani
 // nella vista laterale. Ritaglio sui loop B-rep, senza mesh o fit grafici.
 // Per direzioni/superfici non supportate restituisce nessun contorno.
 std::vector<ApparentContour> faceApparentContours(const Body &body, FaceId face,

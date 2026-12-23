@@ -8,6 +8,7 @@
 #include <gp_Mat.hxx>
 
 #include "fk_body_check.h"
+#include "fk_bspline_surface.h"
 #include "fk_bspline.h"
 #include "fk_extrude.h"
 #include "fk_mass.h"
@@ -402,6 +403,32 @@ FK_TEST(QuadratureStopsOnIntegrandNoise) {
     FK_CHECK(evaluations < 100000);
 }
 
+FK_TEST(PreliminaryVolumeCubicCap) {
+    // Scatola unitaria con coperchio che si alza solo all'interno.
+    // Integrale di una base N_i di grado p = (t[i+p+1]-t[i])/(p+1).
+    const std::vector<double> u{0,0,0,1,1,1};
+    const std::vector<double> v{0,0,0,0,.125,.25,.5,.75,.875,1,1,1,1};
+    const int count = int(v.size()) - 4;
+    for (double height : {-.2, .3}) {
+        Body box = makeBox(Frame3(), 1, 1, 1);
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < count; ++j) {
+                const double y = (v[j+1] + v[j+2] + v[j+3]) / 3.;
+                const bool raised = i == 1 && j > 0 && j < count - 1;
+                poles.emplace_back(i * .5, y, raised ? 1. + height : 1.);
+            }
+        for (FaceId id : box.faces()) {
+            auto &surface = box.face(id).surface;
+            if (surface->type() == SurfaceType::Plane && static_cast<const Plane &>(*surface).frame().zDir().z() == 1.)
+                surface = std::make_shared<BSplineSurface>(2, 3, u, v, 3, count, poles);
+        }
+        const double expected = 1. + height / 3. * (1. - 2. * .125 / 4.);
+        FK_CHECK_NEAR(detail::preliminaryVolume(box), expected, 1e-11);
+        FK_CHECK_NEAR(massProperties(box).volume, expected, 1e-11);
+    }
+}
+
 FK_TEST(MassEdgeCases) {
     const double gap = 5e-7;
     const std::vector<ProfileSegment> segments = {lineSegment(Vec2(0, 0), Vec2(10, 0)), lineSegment(Vec2(10, gap), Vec2(10, 10)),
@@ -415,6 +442,7 @@ FK_TEST(MassEdgeCases) {
     const Body::MvfsResult start = open.mvfs(Vec3());
     open.face(start.face).surface = std::make_shared<Plane>(Frame3());
     FK_CHECK_THROWS(massProperties(open));
+    FK_CHECK_THROWS(detail::preliminaryVolume(open));
     Body noSurface = makeBox(Frame3(), 1, 1, 1);
     noSurface.face(noSurface.faces().front()).surface = nullptr;
     FK_CHECK_THROWS(massProperties(noSurface));
@@ -501,6 +529,7 @@ FK_TEST(MassParallelPreservesResultsAndInput) {
     MassProperties reference;
     {struct Local { unsigned saved=parallelDepth;Local(){++parallelDepth;}~Local(){parallelDepth=saved;} } local;reference=massProperties(curved);}
     equal(actual,reference);
+    FK_CHECK_NEAR(detail::preliminaryVolume(curved), 18*kPi, 1e-9);
     FK_CHECK(curved.faces().size()==10);
     FK_CHECK_NEAR(actual.volume,18*kPi,1e-9);
     FK_CHECK_NEAR(actual.area,30*kPi,1e-9);
@@ -530,4 +559,78 @@ FK_TEST(MassParallelPreservesFirstFailureAndCancellation) {
     {CancellationScope scope(token);try{massProperties(valid);}catch(const OperationCancelled &){cancelled=true;}}
     FK_CHECK(cancelled);
     FK_CHECK_NEAR(massProperties(valid).volume,3.,1e-10);
+}
+
+FK_TEST(MassShortInnerAxisCubicCap) {
+    // Calotta cubica su una rete allungata, con volume noto.
+    const std::vector<double> u{0,0,0,1,1,1};
+    std::vector<double> v(4, 0.);
+    for (int j = 1; j < 256; ++j) v.push_back(j / 256.);
+    v.insert(v.end(), 4, 1.);
+    const int count = int(v.size()) - 4;
+    for (bool rational : {false, true}) {
+        Body box = makeBox(Frame3(), 1, 1, 1);
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < count; ++j) {
+                const double y = (v[j+1] + v[j+2] + v[j+3]) / 3.;
+                poles.emplace_back(i * .5, y, i == 1 && j > 0 && j + 1 < count ? 1.3 : 1.);
+                if (rational) weights.push_back(2.);
+            }
+        for (FaceId id : box.faces()) {
+            auto &surface = box.face(id).surface;
+            if (surface->type() == SurfaceType::Plane && static_cast<const Plane &>(*surface).frame().zDir().z() == 1.)
+                surface = std::make_shared<BSplineSurface>(2, 3, u, v, 3, count, poles, weights);
+        }
+        const auto before = writeBodyBinary(box);
+        const double expected = 1. + .1 * (1. - 1. / 512.);
+        for (auto id : box.shells()) FK_CHECK_NEAR(detail::shellSignedVolume(box, id), expected, 1e-10);
+        FK_CHECK_NEAR(massProperties(box).volume, expected, 1e-11);
+        FK_CHECK(before == writeBodyBinary(box));
+        for (auto f : box.faces()) if (box.face(f).surface->type() == SurfaceType::BSpline) {
+            for (auto loop : box.face(f).loops) for (auto fin : box.loopFins(loop)) box.fin(fin).pcurve.reset();
+        }
+        for (auto id : box.shells()) FK_CHECK_NEAR(detail::shellSignedVolume(box, id), expected, 1e-10);
+    }
+}
+
+FK_TEST(MassTerminalInverseSpan) {
+    // Una campata in U, molte in V. Le guide orizzontali sono
+    // approssimate e richiedono l'inversione effettiva del bordo 3D.
+    constexpr int p = 9;
+    std::vector<double> u(p + 1, 0.), v(4, 0.);
+    u.insert(u.end(), p + 1, 1.);
+    for (int i = 1; i < 256; ++i) v.push_back(i / 256.);
+    v.insert(v.end(), 4, 1.);
+    const int count = int(v.size()) - 4;
+    std::vector<Vec3> poles;
+    for (int i = 0; i <= p; ++i) for (int j = 0; j < count; ++j) {
+        const double y = (v[j+1] + v[j+2] + v[j+3]) / 3.;
+        poles.emplace_back(double(i) / p, y, i && i < p && j && j + 1 < count ? 1.25 : 1.);
+    }
+    Body box = makeBox(Frame3(), 1, 1, 1);
+    int guides = 0;
+    for (auto id : box.faces()) {
+        auto &face = box.face(id);
+        if (face.surface->type() != SurfaceType::Plane || static_cast<const Plane &>(*face.surface).frame().zDir().z() != 1.) continue;
+        face.surface = std::make_shared<BSplineSurface>(p, 3, u, v, p + 1, count, poles, std::vector<double>(poles.size(), 2.));
+        for (auto l : face.loops) for (auto f : box.loopFins(l)) {
+            auto &fin = box.fin(f);
+            const auto &edge = box.edge(fin.edge);
+            const auto a = edge.curve->point(edge.range.lo), b = edge.curve->point(edge.range.hi);
+            if (a.y() != b.y()) continue;
+            const double y = a.y() ? 1. - 2e-8 : 2e-8;
+            fin.pcurve = std::make_shared<BSplineCurve<2>>(1,
+                std::vector<double>{edge.range.lo, edge.range.lo, edge.range.hi, edge.range.hi},
+                std::vector<Vec2>{{a.x(), y}, {b.x(), y}});
+            fin.pcurveTolerance = 3e-8;
+            ++guides;
+        }
+    }
+    FK_CHECK(guides == 2);
+    const auto before = writeBodyBinary(box);
+    const double volume = 1. + .25 * (p - 1) / (p + 1) * (1. - 1. / 512.);
+    for (auto id : box.shells()) FK_CHECK_NEAR(detail::shellSignedVolume(box, id), volume, 1e-10);
+    FK_CHECK(writeBodyBinary(box) == before);
 }

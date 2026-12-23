@@ -46,7 +46,7 @@ QVector<ForgeBody> draftComponents(const ExtrusionObject &body, int index, const
         Kernel::BodyHistory extraction;
         auto piece=Kernel::facesAsSheet(*shape,shape->shell(shell).faces,&extraction);
         for (auto r : piece.regions()) if (r!=piece.exteriorRegion()) piece.region(r).solid=true;
-        const auto part=std::make_shared<const Kernel::Body>(std::move(piece));
+        const auto part=Kernel::publishBody(std::move(piece));
         if (genealogy.history) {
             std::vector<ForgeBody> operands;
             for (int i : genealogy.operandIndices) operands.push_back(bodies.at(i).forgeBody);
@@ -163,6 +163,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
 // avvisi della risoluzione dei riferimenti (ambigui) vanno nell'esito.
 void buildGeometry(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies) {
     synchronizeSketchPlane(body, sketches);
+    body.deferredGeometry = false;
     body.buildDiagnostic = {};
     clearReferenceWarnings();
     body.referenceResolutions.clear();
@@ -319,7 +320,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 return;
             }
             const auto prepared = prepareVolumeStructure(Kernel::RayFaceIndex(*base->forgeBody).bounds, body.volumeStructure);
-            body.forgeBody = std::make_shared<const Kernel::Body>(prepared.build(*base->forgeBody));
+            body.forgeBody = Kernel::publishBody(prepared.build(*base->forgeBody));
             body.solid = true;
             return;
         }

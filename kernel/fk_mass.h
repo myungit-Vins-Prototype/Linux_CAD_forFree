@@ -42,6 +42,10 @@ MassProperties massProperties(const Body &body, double relativeTolerance = 1e-12
 double faceArea(const Body &body, FaceId face, double relativeTolerance = 1e-12);
 
 namespace detail {
+// Flusso orientato dei soli solidi, per il controllo di contenimento.
+// Per gusci quasi degeneri usare massProperties alla precisione completa.
+double preliminaryVolume(const Body &body);
+
 // Volume orientato di una singola shell chiusa nel suo riferimento locale.
 // Un segno numericamente indeterminato produce una diagnosi. In cucitura,
 // sewingTolerance abilita il budget preliminare certificato dei trim;

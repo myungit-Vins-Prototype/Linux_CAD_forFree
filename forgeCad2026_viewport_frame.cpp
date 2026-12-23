@@ -446,8 +446,16 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
                 addSketchEdges(display.edges, stroke);
             else
                 addFaceContours(display, linePass, stroke, model);
-            addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip,
-                         GeometryKey::Source::Polylines, model);
+            if (!display.constructionCurves.isEmpty()) {
+                // Il prepass di profondità può coprire i tratti U/V dove la
+                // superficie esatta si discosta dai triangoli della mesh.
+                const bool onFill = bgfxStrokes && preview_.definition.feature == BodyFeature::FillSurface;
+                addPolylines(frame, display.constructionCurves, linePass, {0.30f, 0.95f, 1.0f, 1.0f}, clip,
+                             onFill ? GeometryKey::Source::FaceEdges : GeometryKey::Source::Polylines, model);
+                if (onFill)
+                    frame.geometry[size_t(linePass)].last().edgeBias =
+                        ForgeCad::Gui::meshEdgeBias(display, pickTolerance(1.0), frame.faceEdgeWidth);
+            }
         };
         addPreview(previewDragVisible_ ? previewDragDisplay_ : preview_.display);
         if (!previewDragVisible_)

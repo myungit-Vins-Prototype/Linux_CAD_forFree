@@ -222,11 +222,39 @@ std::vector<BSplineCurve<N>> BSplineCurve<N>::bezierSegments() const {
     std::vector<BSplineCurve> result;
     for (int span = p; span < poleCount(); ++span) {
         if (!(knots_[span + 1] > knots_[span])) continue;
-        std::vector<double> knots(knots_.begin() + span - p, knots_.begin() + span + p + 2);
+        const double *t = knots_.data() + span - p;
+        const double lo = t[p], hi = t[p + 1];
         std::vector<Vec<N>> poles(poles_.begin() + span - p, poles_.begin() + span + 1);
         std::vector<double> weights;
         if (isRational()) weights.assign(weights_.begin() + span - p, weights_.begin() + span + 1);
-        result.push_back(BSplineCurve(p, std::move(knots), std::move(poles), std::move(weights)).clamped());
+        // Come clamped(), prima inserire lo stesso nodo a sinistra,
+        // poi a destra. In ciascun triangolo di Boehm resta solo il lato
+        // interno. Si scrive direttamente nei p+1 poli del risultato.
+        for (bool left : {true, false}) {
+            int s = 1;
+            while (s < p && (left ? t[p - s] == lo : t[p + 1 + s] == hi)) ++s;
+            if (s == p) continue;
+            if (isRational())
+                for (int i = 0; i <= p; ++i) poles[i] *= weights[i];
+            const auto mix = [&](int dst, int i, double alpha) {
+                poles[dst] = alpha * poles[i + 1] + (1. - alpha) * poles[i];
+                if (isRational()) weights[dst] = alpha * weights[i + 1] + (1. - alpha) * weights[i];
+            };
+            for (int j = 1; j <= p - s; ++j) {
+                if (left) {
+                    for (int i = 0; i <= p - s - j; ++i)
+                        mix(i, i, (lo - t[i + j]) / (t[p + 1 + i] - t[i + j]));
+                } else {
+                    for (int i = p; i >= s + j; --i)
+                        mix(i, i - 1, (hi - lo) / (t[p + 1 + i - j] - lo));
+                }
+            }
+            if (isRational())
+                for (int i = 0; i <= p; ++i) poles[i] /= weights[i];
+        }
+        std::vector<double> knots(2 * std::size_t(p + 1), hi);
+        std::fill_n(knots.begin(), p + 1, lo);
+        result.emplace_back(p, std::move(knots), std::move(poles), std::move(weights));
     }
     return result;
 }

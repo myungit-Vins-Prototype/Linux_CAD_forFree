@@ -33,8 +33,10 @@ inline unsigned threadCount(int requested) {
 // quelli lunghi non bloccano gli altri. Le eccezioni si rilanciano sul
 // chiamante solo dopo aver fermato e raggiunto tutti i worker.
 template <class Task>
-void parallelFor(std::size_t count, unsigned threads, const Task &task) {
-    if (parallelDepth != 0) threads = 1;
+void parallelFor(std::size_t count, unsigned threads, const Task &task, unsigned reserved = 1) {
+    // Solo il primo livello interno puo' usare worker gia' sottratti
+    // al gruppo esterno. Senza una riserva esplicita resta seriale.
+    if (parallelDepth != 0) threads = parallelDepth == 1 ? std::min(threads, reserved) : 1;
     threads = unsigned(std::min<std::size_t>(threads, count));
     if (threads <= 1) {
         for (std::size_t i = 0; i < count; ++i) { cancellationPoint(); task(i); }

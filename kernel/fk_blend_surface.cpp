@@ -1,4 +1,5 @@
 #include "fk_blend_surface.h"
+#include "fk_blend_band.h"
 #include "fk_vertex_edges.h"
 
 #include <algorithm>
@@ -77,6 +78,35 @@ FacePoint facePoint(const Surface &surface, bool sense, double u, double v) {
     return r;
 }
 
+// Su un raccordo precedente le sezioni sono archi razionali. I nodi
+// ravvicinati del fit longitudinale possono introdurre salti numerici
+// nelle derivate. Ricava centro e derivata da mezza corda d e freccia q.
+// Usa la normale radiale solo se concorda con quella del supporto effettivo.
+void circularNormal(const Surface &side, double u, FacePoint &p) {
+    Vec3 a[4], m[4], b[4];
+    side.evaluate(u, 0., 1, a);
+    side.evaluate(u, .5, 1, m);
+    side.evaluate(u, 1., 1, b);
+    const Vec3 h = .5 * (a[0] + b[0]), dh = .5 * (a[2] + b[2]);
+    const Vec3 q = m[0] - h, dq = m[2] - dh, d = a[0] - h, dd = a[2] - dh;
+    const double s2 = squaredNorm(q);
+    if (!(s2 > linearResolution() * linearResolution())) throw std::domain_error("blendEdges: sezione circolare degenere");
+    const double ratio = squaredNorm(d) / s2;
+    const double k = .5 * (1. - ratio), dk = (ratio * dot(q, dq) - dot(d, dd)) / s2;
+    const Vec3 center = h + k * q, dc = dh + k * dq + dk * q;
+    const Vec3 v = p.p - center;
+    const double r = norm(v);
+    if (!(r > linearResolution())) throw std::domain_error("blendEdges: raggio di appoggio nullo");
+    const double sign = dot(v, p.n) > 0. ? 1. : -1.;
+    const Vec3 n = (sign / r) * v;
+    if (!(dot(n, p.n) > 1. - 1.e-9) || std::abs(r - distance(center, a[0])) > linearResolution() ||
+        std::abs(r - distance(center, b[0])) > linearResolution())
+        throw std::domain_error("blendEdges: sezione del fianco non circolare");
+    p.n = n;
+    p.nu = (sign / r) * (p.su - dc - dot(p.su - dc, n) * n);
+    p.nv = (sign / r) * (p.sv - dot(p.sv, n) * n);
+}
+
 // Parametri vicino al dominio (le direzioni periodiche restano libere): un
 // po' oltre i bordi si prolunga la superficie (i raccordi negli angoli vivi e
 // contro le facce d'estremita' continuano oltre il vertice).
@@ -91,8 +121,11 @@ void clampToDomain(const Surface &surface, double &u, double &v) {
 }
 
 // Sistema lineare N x N con pivot parziale (falso se singolare).
-template <int N>
-bool solveLinear(double (&a)[N][N], double (&b)[N]) {
+// Il pivot dipende solo dalla matrice. Nella verifica finale del
+// raccordo la stessa eliminazione serve per le quattro perturbazioni
+// unitarie e per la derivata della sezione.
+template <int N, int M>
+bool solveSystems(double (&a)[N][N], double (&b)[M][N]) {
     for (int col = 0; col < N; ++col) {
         int pivot = col;
         for (int row = col + 1; row < N; ++row)
@@ -100,19 +133,29 @@ bool solveLinear(double (&a)[N][N], double (&b)[N]) {
         if (!(std::fabs(a[pivot][col]) > 0.0)) return false;
         if (pivot != col) {
             for (int k = 0; k < N; ++k) std::swap(a[col][k], a[pivot][k]);
-            std::swap(b[col], b[pivot]);
+            for (auto &rhs : b) std::swap(rhs[col], rhs[pivot]);
         }
         for (int row = col + 1; row < N; ++row) {
             const double f = a[row][col] / a[col][col];
             for (int k = col; k < N; ++k) a[row][k] -= f * a[col][k];
-            b[row] -= f * b[col];
+            for (auto &rhs : b) rhs[row] -= f * rhs[col];
         }
     }
-    for (int row = N - 1; row >= 0; --row) {
-        double s = b[row];
-        for (int k = row + 1; k < N; ++k) s -= a[row][k] * b[k];
-        b[row] = s / a[row][row];
-    }
+    for (auto &rhs : b)
+        for (int row = N - 1; row >= 0; --row) {
+            double s = rhs[row];
+            for (int k = row + 1; k < N; ++k) s -= a[row][k] * rhs[k];
+            rhs[row] = s / a[row][row];
+        }
+    return true;
+}
+
+template <int N>
+bool solveLinear(double (&a)[N][N], double (&b)[N]) {
+    double rhs[1][N];
+    std::copy_n(b, N, rhs[0]);
+    if (!solveSystems(a, rhs)) return false;
+    std::copy_n(rhs[0], N, b);
     return true;
 }
 
@@ -371,6 +414,7 @@ public:
         runoutDirection_ = forward ? 1.0 : -1.0;
     }
     double size() const { return size_; }
+    void followCircularSections() { circularSide_ = true; }
     bool intrinsicGuide() const { return bool(guide_); }
     std::vector<double> contactBreaks(const Interval &range, const std::vector<double> &breaks,
         const std::function<detail::BlendContactSample(double)> &sample) const {
@@ -503,6 +547,7 @@ private:
         auto residual = [&](const double *y, FacePoint &pa, FacePoint &pb, double *f) {
             pa = facePoint(*a_, senseA_, y[0], y[1]);
             pb = facePoint(*b_, senseB_, y[2], y[3]);
+            if (circularSide_) circularNormal(*b_, y[2], pb);
             const Vec3 ca = pa.p + k * pa.n, cb = pb.p + k * pb.n;
             const Vec3 d = ca - cb;
             f[0] = d.x();
@@ -597,20 +642,21 @@ private:
         // raccordo che svanisce dove l'angolo tra le facce va a zero) le due
         // superfici offset si tagliano di striscio e un residuo di 1e-13 sposta
         // la sezione di residuo / sin(angolo / 2). Il fit non puo' scendere sotto.
-        double amplification = 1.0;
-        for (int i = 0; i < 4; ++i) {
-            double copy[4][4], unit[4] = {0.0, 0.0, 0.0, 0.0};
-            std::copy(&J[0][0], &J[0][0] + 16, &copy[0][0]);
-            unit[i] = 1.0;
-            if (!solveLinear<4>(copy, unit)) return false;
-            amplification = std::max({amplification, norm(pa.su * unit[0] + pa.sv * unit[1]), norm(pb.su * unit[2] + pb.sv * unit[3])});
-        }
         const Vec3 ca = pa.p + k * pa.n, cb = pb.p + k * pb.n, center = 0.5 * (ca + cb);
         const double dk = convex_ ? -dr : dr;
         const Vec3 moving = -dk * (pa.n - pb.n);
-        double rhs[4] = {moving.x(), moving.y(), moving.z(), guide_ ? guideMetric_ * guide_->derivative(s.t)[guideAxis_]
-            : dot(e[1], T) - dot(center - e[0], dT) - dk * dot(pa.n, T)};
-        if (!solveLinear<4>(J, rhs)) return false;
+        double systems[5][4] = {
+            {1., 0., 0., 0.}, {0., 1., 0., 0.}, {0., 0., 1., 0.}, {0., 0., 0., 1.},
+            {moving.x(), moving.y(), moving.z(), guide_ ? guideMetric_ * guide_->derivative(s.t)[guideAxis_]
+                : dot(e[1], T) - dot(center - e[0], dT) - dk * dot(pa.n, T)}
+        };
+        if (!solveSystems(J, systems)) return false;
+        double amplification = 1.0;
+        for (int i = 0; i < 4; ++i) {
+            const auto &unit = systems[i];
+            amplification = std::max({amplification, norm(pa.su * unit[0] + pa.sv * unit[1]), norm(pb.su * unit[2] + pb.sv * unit[3])});
+        }
+        const auto &rhs = systems[4];
         std::copy(x, x + 4, s.x);
         std::copy(rhs, rhs + 4, s.dx);
         s.residual = error;
@@ -766,7 +812,7 @@ private:
     CurvePtr<2> guide_;
     int guideAxis_ = 0;
     double guideMetric_ = 1.0;
-    bool accurate_ = false, fade_ = false;
+    bool accurate_ = false, fade_ = false, circularSide_ = false;
     std::vector<double> ballCuts_;
 };
 
@@ -1914,63 +1960,6 @@ bool surfaceBoundaryMeet(const Surface &a, const Surface &b, double commonA, dou
     return true;
 }
 
-// La finestra richiesta e' preventiva (5 volte il raggio), non il tratto
-// effettivamente usato dalla chiusura. Un polo razionale o la fine del
-// supporto lontano dal contatto non devono far fallire tutto il raccordo.
-// Cerca la continuazione valida piu' lunga nella finestra, senza cambiare
-// appoggi/tolleranze dopo un tentativo fallito. La chiusura finale deve
-// comunque raggiungere il bordo costruito e superare tutti i controlli.
-Interval extendBoundaryWindow(Body &body, Model &model, EdgeId id, const Interval &requested,
-                              std::vector<detail::BlendBoundaryUse> &certificates) {
-    const Interval original = body.edge(id).range;
-    const auto beforeCertificates = certificates;
-    auto bestCertificates = certificates;
-    const Body beforeBody = body;
-    const Model beforeModel = model;
-    Body bestBody = body;
-    Model bestModel = model;
-    Interval best = original;
-    const auto tryFraction = [&](double fraction) {
-        const Interval proposed{original.lo + fraction * (requested.lo - original.lo), original.hi + fraction * (requested.hi - original.hi)};
-        Body trial = beforeBody;
-        Model trialModel = beforeModel;
-        auto trialCertificates = beforeCertificates;
-        try {
-            detail::extendBlendBoundary(trial, trialModel, id, proposed, true, trialCertificates);
-            bestCertificates = std::move(trialCertificates);
-            bestBody = std::move(trial);
-            bestModel = std::move(trialModel);
-            best = proposed;
-            return true;
-        } catch (const std::domain_error &) {
-            return false;
-        }
-    };
-    if (!tryFraction(1.0)) {
-        double low = 0.0, high = 1.0;
-        for (int attempt = 1; attempt <= 16; ++attempt) {
-            const double fraction = std::ldexp(1.0, -attempt);
-            if (tryFraction(fraction)) {
-                low = fraction;
-                high = 2.0 * fraction;
-                break;
-            }
-        }
-        if (low == 0.0) return original;
-        for (int attempt = 0; attempt < 12; ++attempt) {
-            const double middle = 0.5 * (low + high);
-            if (tryFraction(middle))
-                low = middle;
-            else
-                high = middle;
-        }
-    }
-    certificates = std::move(bestCertificates);
-    body = std::move(bestBody);
-    model = std::move(bestModel);
-    return best;
-}
-
 // Punto comune tra l'isoparametrica S(t, v) e una curva 3D. Risolve in
 // minimi quadrati le tre coordinate rispetto ai due parametri; serve nei
 // vertici dei loft, dove la continuazione della sezione a palla rotolante puo'
@@ -2804,7 +2793,9 @@ std::vector<double> inflectionCuts(const Body &body, EdgeId id) {
         auto normal = [&](FinId fin) {
             const auto &face = body.face(body.finFace(fin));
             const auto &curve = *body.fin(fin).pcurve;
-            const auto uv = curve.point(t), d = curve.derivative(t);
+            Vec2 jet[2];
+            curve.evaluate(t, 1, jet);
+            const auto &uv = jet[0], &d = jet[1];
             const auto p = facePoint(*face.surface, face.sense, uv.x(), uv.y());
             return std::make_pair(p.n, d.x() * p.nu + d.y() * p.nv);
         };
@@ -2886,6 +2877,36 @@ std::vector<double> inflectionCuts(const Body &body, EdgeId id) {
     return cuts;
 }
 
+void completeBlendHistory(const Body &result, BodyHistory &declared) {
+    // I contatti e le chiusure nuovi provengono dalle pezze che li
+    // usano. Dichiarali tramite l'incidenza, senza riassegnazioni per
+    // prossimita'. I bordi/vertici originali gia' dichiarati restano tali.
+    for (EdgeId e : result.edges()) if (!declared.isDeclared(EntityKind::Edge, e.index)) {
+        std::vector<HistoryLink> origins;
+        const Edge &edge = result.edge(e);
+        for (FinId fin : {edge.forward, edge.backward}) if (fin.valid())
+            for (const auto &link : declared.origins(EntityKind::Face, result.finFace(fin).index))
+                if (link.relation == HistoryRelation::Generated) origins.push_back(link);
+        if (!origins.empty()) declared.declareOrigins(EntityKind::Edge, e.index, std::move(origins));
+    }
+    // Riusa la lista gia' necessaria alla visita. Le dichiarazioni
+    // successive riguardano ciascuna un solo vertice distinto.
+    auto pendingVertices = result.vertices();
+    pendingVertices.erase(std::remove_if(pendingVertices.begin(), pendingVertices.end(), [&](VertexId v) {
+        return declared.isDeclared(EntityKind::Vertex, v.index);
+    }), pendingVertices.end());
+    detail::VertexEdges resultAdjacency(result, detail::VertexEdges::Distinct{pendingVertices.size()});
+    for (VertexId v : pendingVertices) {
+        std::vector<HistoryLink> origins;
+        for (EdgeId e : resultAdjacency.at(v))
+            for (auto link : declared.origins(EntityKind::Edge, e.index)) {
+                link.relation = HistoryRelation::Generated;
+                origins.push_back(link);
+            }
+        if (!origins.empty()) declared.declareOrigins(EntityKind::Vertex, v.index, std::move(origins));
+    }
+}
+
 Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *sides,
                                  BodyHistory *history, bool useGuide, bool boundaryMode = false, const BlendProfileSpec *profile = nullptr, bool propagate = true, bool trackContacts = true, bool consumeEnds = false,
                                  bool tangentRunout = false, const std::set<int> &stationary = {},
@@ -2919,9 +2940,28 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     std::set<int> inflections;
     computePCurves(body);
     if (!chamfer && !tangentRunout && (!profile || (profile->rho == 0. && profile->conicRadius == 0.))) {
-        for (auto e : selected) {
+        // Il dièdro dipende solo dalle curve e dai supporti dei due lati.
+        // Calcola le radici prima di modificare la topologia, poi applica
+        // gli split nello stesso ordine della selezione.
+        std::vector<std::vector<double>> roots(selected.size());
+        std::set<int> unique;
+        bool independent = selected.size() >= 2 && !parallelDepth;
+        for (auto e : selected)
+            if (!unique.insert(e.index).second) independent = false;
+        if (independent) {
+            std::vector<std::exception_ptr> failures(selected.size());
+            parallelFor(selected.size(), std::min(threadCount(0), 8u), [&](std::size_t i) {
+                try { roots[i] = inflectionCuts(body, selected[i]); }
+                catch (...) { failures[i] = std::current_exception(); }
+            });
+            for (const auto &failure : failures)
+                if (failure) std::rethrow_exception(failure);
+        }
+        for (std::size_t i = 0; i < selected.size(); ++i) {
             cancellationPoint();
-            const auto cuts = inflectionCuts(body, e);
+            const auto e = selected[i];
+            if (!independent) roots[i] = inflectionCuts(body, e);
+            const auto &cuts = roots[i];
             // semv lascia il tratto iniziale sull'identificatore di partenza.
             // La legge e la storia restano riferite all'intero spigolo.
             for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
@@ -3966,7 +4006,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                     }
                     if (spline && (window.lo < edge.range.lo || window.hi > edge.range.hi)) {
                         if (boundaryMode)
-                            window = extendBoundaryWindow(body, model, id, window, boundaryCertificates);
+                            window = detail::extendBoundaryWindow(body, model, id, window, boundaryCertificates);
                         else
                             detail::extendBlendBoundary(body, model, id, window, false, boundaryCertificates);
                     }
@@ -5160,29 +5200,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     Body result = model.build(history ? &declared : nullptr);
     detail::requireEmittedBlendMitres(result, mitreCertificates);
     detail::requireEmittedBlendBoundaries(result, boundaryCertificates);
-    if (history) {
-        // I contatti e le chiusure nuovi provengono dalle pezze che li
-        // usano. Dichiarali tramite l'incidenza, senza riassegnazioni per
-        // prossimita'. I bordi/vertici originali gia' dichiarati restano tali.
-        for (EdgeId e : result.edges()) if (!declared.isDeclared(EntityKind::Edge, e.index)) {
-            std::vector<HistoryLink> origins;
-            const Edge &edge = result.edge(e);
-            for (FinId fin : {edge.forward, edge.backward}) if (fin.valid())
-                for (const auto &link : declared.origins(EntityKind::Face, result.finFace(fin).index))
-                    if (link.relation == HistoryRelation::Generated) origins.push_back(link);
-            if (!origins.empty()) declared.declareOrigins(EntityKind::Edge, e.index, std::move(origins));
-        }
-        detail::VertexEdges resultAdjacency(result);
-        for (VertexId v : result.vertices()) if (!declared.isDeclared(EntityKind::Vertex, v.index)) {
-            std::vector<HistoryLink> origins;
-            for (EdgeId e : resultAdjacency.at(v))
-                for (auto link : declared.origins(EntityKind::Edge, e.index)) {
-                    link.relation = HistoryRelation::Generated;
-                    origins.push_back(link);
-                }
-            if (!origins.empty()) declared.declareOrigins(EntityKind::Vertex, v.index, std::move(origins));
-        }
-    }
+    if (history) completeBlendHistory(result, declared);
     detail::PCurveChecks fitted;
     int missing = detail::PCurveChecks::compute(result, pCurveTolerance(), &fitted);
     // Le curve di mitra tra due raccordi su pezze B-spline quasi singolari
@@ -5207,11 +5225,33 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         const Edge &edge = built.edge(edgeId);
         double gap = std::max(distance(built.vertex(built.edgeStart(edgeId)).point, edge.curve->point(edge.range.lo)),
                               distance(built.vertex(built.edgeEnd(edgeId)).point, edge.curve->point(edge.range.hi)));
+        const double limit = ballArcs.count(edge.curve.get()) ? linearResolution()
+            : std::max(linearResolution(), edge.tolerance);
         for (FinId fin : {edge.forward, edge.backward}) {
             if (!fin.valid()) continue;
             const Surface &surface = *built.face(built.finFace(fin)).surface;
+            const auto &uvCurve = built.fin(fin).pcurve;
             for (int sample = 0; sample <= 16; ++sample) {
-                const Vec3 point = edge.curve->point(edge.range.lo + edge.range.length() * sample / 16.0);
+                cancellationPoint();
+                const double t = edge.range.lo + edge.range.length() * sample / 16.0;
+                const Vec3 point = edge.curve->point(t);
+                // Un punto sul supporto entro il limite dimostra che la
+                // distanza minima non può aumentare la tolleranza. Verifica
+                // in 3D anche le SP-curve ereditate, senza fidarsi del fit.
+                // Vicino alla soglia conserva la proiezione globale.
+                if (surface.type() == SurfaceType::BSpline && uvCurve) {
+                    // L'ultimo parametro calcolato puo' superare di un ulp il
+                    // dominio. Basta un testimone sul supporto per il punto
+                    // 3D originale, anche quando si usa l'estremo della SP.
+                    Vec2 uv = uvCurve->point(uvCurve->domain().clamp(t));
+                    if (isFinite(uv)) {
+                        uv[0] = surface.uDomain().clamp(uv[0]);
+                        uv[1] = surface.vDomain().clamp(uv[1]);
+                        const Vec3 on = surface.point(uv.x(), uv.y());
+                        const double margin = 512. * kMachineEpsilon * std::max({1., norm(point), norm(on)});
+                        if (distance(point, on) + margin < 0.75 * limit) continue;
+                    }
+                }
                 gap = std::max(gap, projectPoint(surface, point).distance);
             }
         }
@@ -5287,6 +5327,35 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
 }
 
 }  // namespace
+
+SurfacePtr detail::fitBandPatch(const Face &base, const Face &side, double radius, const BandContact &start, const BandContact &end) {
+    // Il parametro U del fianco identifica la sezione anche quando la palla
+    // ha lasciato il fianco originale. La linea guida non e' un bordo del pezzo.
+    const Interval range{std::min(start.side.x(), end.side.x()), std::max(start.side.x(), end.side.x())};
+    const double middle = .5 * (range.lo + range.hi);
+    const auto guide = std::make_shared<Line<2>>(Vec2(0, 0), Vec2(1, 0));
+    const auto curve = side.surface->vIso(start.side.y());
+    const double scale = std::max({1., radius, arcLength(*curve, range)});
+    SectionSolver solver(curve, base.surface, base.sense, side.surface, side.sense, radius, false, true, scale, -1., guide, middle,
+                         range, true);
+    const auto &s = static_cast<const BSplineSurface &>(*side.surface);
+    if (s.isRational() && s.vDegree() == 2 && s.vPoleCount() == 3 && s.vDomain().lo == 0. && s.vDomain().hi == 1.)
+        solver.followCircularSections();
+    EdgeBlend blend(solver, curve, range, true);
+    for (const BandContact &cut : {start, end}) {
+        Section s;
+        s.x[0] = cut.base.x();
+        s.x[1] = cut.base.y();
+        s.x[2] = cut.side.x();
+        s.x[3] = cut.side.y();
+        if (!solver.solve(cut.side.x(), false, s) || distance(s.row[2].p, cut.point) > linearResolution())
+            throw std::domain_error("blendEdges: sezione non risolta sul cambio di appoggio");
+        blend.seed(s);
+    }
+    const auto fit = blend.fit();
+    if (!(fit.error <= linearResolution())) throw std::domain_error("blendEdges: errore di raccordo sul cambio di appoggio");
+    return EdgeBlend::surface(fit, false);
+}
 
 SurfacePtr detail::polarBlendPatch(const Body &body, EdgeId id, const Interval &range, double radius,
                                   bool convex, const std::array<std::optional<Vec3>,2> &collapsed,
@@ -5566,9 +5635,26 @@ Body blendSurfaceChains(const Body &input, const std::vector<EdgeId> &selected, 
             // l'intera operazione precedente, non mescolare pezzi dei tentativi.
         }
     }
-    auto result = blendSurfaceChainsAttempts(input, selected, size, chamfer, sides, target, profile, propagate, false);
-    if (history) *history = std::move(working);
-    return result;
+    try {
+        auto result = blendSurfaceChainsAttempts(input, selected, size, chamfer, sides, target, profile, propagate, false);
+        if (history) *history = std::move(working);
+        return result;
+    } catch (const std::domain_error &) {
+        if (chamfer || profile || !input.isSheet() || selected.size() < 2) throw;
+        const auto failure = std::current_exception();
+        try {
+            // Il contatto puo' superare il fianco e continuare sulla pezza
+            // tangente adiacente. Ripartire sempre dalla lamina originale.
+            auto result = detail::blendTangentBand(input, selected, size, target);
+            if (history) {
+                completeBlendHistory(result, working);
+                *history = std::move(working);
+            }
+            return result;
+        } catch (const std::domain_error &) {
+            std::rethrow_exception(failure);
+        }
+    }
 }
 
 Body detail::blendAcrossCorner(const Body &body, const std::vector<EdgeId> &edges, double size, BodyHistory *history) {

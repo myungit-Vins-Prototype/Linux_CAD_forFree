@@ -34,6 +34,8 @@
 #include "fk_curve_ops.h"
 #include "fk_parallel.h"
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
+#include "fk_parallel_ranges.h"
 #include "fk_offset.h"
 #include "fk_curve_fit_bounds.h"
 #include "fk_surface_algo.h"
@@ -603,15 +605,34 @@ Body assembleBody(const RawModel &input, bool solid, std::vector<std::string> *n
     std::vector<double> deviations(edgeIds.size(), 0.0);
     std::vector<std::exception_ptr> failures(edgeIds.size());
     const Body &measured = body;
-    const auto measure = [&](std::size_t i) {
+    auto *gaps = RebuildScope::gaps();
+    const auto gap64 = [&](const SurfacePtr &surface, const Edge &edge, const CurvePtr<2> &trim,
+                           RangeTeam *team, std::size_t owner) {
+        const auto *curve = dynamic_cast<const BSplineCurve<3> *>(edge.curve.get());
+        const auto *uv = dynamic_cast<const BSplineCurve<2> *>(trim.get());
+        const bool cache = gaps && curve && uv && (curve->poleCount() >= 256 || uv->poleCount() >= 256)
+            && dynamic_cast<const BSplineSurface *>(surface.get());
+        if (cache) {
+            if (const auto gap = gaps->measured64(surface, edge, trim)) return *gap;
+        }
+        const double gap = measurePCurve(*surface, *edge.curve, *trim, edge.range, 64, team, owner);
+        if (cache && std::isfinite(gap)) {
+            std::lock_guard<std::mutex> guard(gaps->mutex);
+            if (gaps->entries.size() < 4096)
+                gaps->entries[trim.get()] = {surface, edge.curve, trim, edge.range, gap};
+        }
+        return gap;
+    };
+    const auto measure = [&](std::size_t i, RangeTeam *team, std::size_t owner) {
         const Edge &edge = measured.edge(edgeIds[i]);
         double deviation = 0.0;
         for (FinId fin : {edge.forward, edge.backward}) {
             if (!fin.valid()) continue;
-            const Surface &surface = *measured.face(measured.finFace(fin)).surface;
+            const auto &support = measured.face(measured.finFace(fin)).surface;
+            const Surface &surface = *support;
             // SP-curve data: lo scarto e' |S(p(t)) - C(t)|, senza proiezioni.
             if (const CurvePtr<2> &pcurve = measured.fin(fin).pcurve) {
-                deviation = std::max(deviation, pcurveDeviation(surface, *edge.curve, *pcurve, edge.range, 64));
+                deviation = std::max(deviation, gap64(support, edge, pcurve, team, owner));
                 continue;
             }
             // Campioni fitti: lo scarto di una B-spline da una superficie libera cambia tra un nodo e l'altro.
@@ -627,13 +648,14 @@ Body assembleBody(const RawModel &input, bool solid, std::vector<std::string> *n
     };
     std::optional<detail::PhaseTimer> measureTimer;
     measureTimer.emplace("assemblaggio: scarti degli edge");
-    parallelFor(edgeIds.size(), edgeIds.size() >= 8 ? threadCount(0) : 1u, [&](std::size_t i) {
+    const unsigned threads = edgeIds.size() >= 8 ? std::min(threadCount(0), RangeTeam::maxWorkers) : 1u;
+    RangeTeam::run(edgeIds.size(), threads, threads, [&](std::size_t i, RangeTeam *team, std::size_t owner) {
         try {
-            measure(i);
+            measure(i, team, owner);
         } catch (...) {
             failures[i] = std::current_exception();  // si rilancia dopo, come in sequenza
         }
-    });
+    }, RebuildScope::reserved());
     for (const std::exception_ptr &failure : failures)
         if (failure) std::rethrow_exception(failure);
     double worst = 0.0;

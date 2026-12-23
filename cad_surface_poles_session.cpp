@@ -47,7 +47,7 @@ QString SurfacePolesSession::load(const ForgeBody &body, const QVector<Kernel::F
     qint64 rows = 0;
     try {
         if(originalSource_!=body || preparedFaces_!=faces) {
-            preparedSource_=std::make_shared<const Kernel::Body>(Kernel::prepareSurfacePoleBody(*body,{faces.cbegin(),faces.cend()},p.tolerance));
+            preparedSource_=Kernel::publishBody(Kernel::prepareSurfacePoleBody(*body,{faces.cbegin(),faces.cend()},p.tolerance));
             originalSource_=body;preparedFaces_=faces;
         }
         for (const auto face : faces) {

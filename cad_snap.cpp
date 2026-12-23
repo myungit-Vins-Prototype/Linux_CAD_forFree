@@ -1,6 +1,8 @@
 #include "cad_snap.h"
 
 #include <cmath>
+#include <deque>
+#include "fk_precision.h"
 #include "cad_curve_solver.h"
 #include "cad_kernel.h"
 #include "cad_sketch_refs.h"
@@ -88,6 +90,38 @@ ConstraintRef resolvePointAttachment(SketchObject &sketch, const PointAttachment
     return {};
 }
 
+// Le curve convertite della cache sono immutabili. Riusa le intersezioni
+// tra due proiezioni finche' le due curve esistono, anche se il puntatore
+// si sposta o il clic ricontrolla l'aggancio a tolleranza di connessione.
+static Kernel::CurveCurveIntersection snapCurveHits(const Kernel::ProfileSegment &a, const Kernel::ProfileSegment &b) {
+    const auto compute = [&] { return Kernel::intersectCurves(*a.curve, a.range, *b.curve, b.range, 1e-9); };
+    if (a.curve->type() != Kernel::CurveType::BSpline || b.curve->type() != Kernel::CurveType::BSpline)
+        return compute();
+    struct Entry {
+        std::weak_ptr<const Kernel::Curve<2>> first, second;
+        Kernel::Interval rangeA, rangeB;
+        double accuracy;
+        Kernel::CurveCurveIntersection hits;
+    };
+    static thread_local std::deque<Entry> cache;
+    for (const auto &item : cache)
+        if (item.accuracy == Kernel::linearResolution() && item.first.lock() == a.curve && item.second.lock() == b.curve
+            && item.rangeA.lo == a.range.lo && item.rangeA.hi == a.range.hi
+            && item.rangeB.lo == b.range.lo && item.rangeB.hi == b.range.hi)
+            return item.hits;
+    Kernel::CurveCurveIntersection hits;
+    try {
+        hits = compute();
+    } catch (const std::domain_error &) {
+        // Come nella ricerca non memorizzata, una coppia non risolvibile
+        // (ad es. sovrapposta) non fornisce punti di snap isolati.
+        hits = {};
+    }
+    if (cache.size() >= 128) cache.pop_front();
+    cache.push_back({a.curve, b.curve, a.range, b.range, Kernel::linearResolution(), hits});
+    return hits;
+}
+
 IntersectionSnap snapIntersection(const QPointF &point, const SketchObject &local,
                                   const SketchObject &external, double tolerance,
                                   const QVector<ConstraintRef> &excluded) {
@@ -129,7 +163,7 @@ IntersectionSnap snapIntersection(const QPointF &point, const SketchObject &loca
         const auto &a = candidates[i], &b = candidates[j];
         if (a.external == b.external && a.entity == b.entity) continue;
         try {
-            const auto hits = Kernel::intersectCurves(*a.span.curve, a.span.range, *b.span.curve, b.span.range, 1e-9);
+            const auto hits = snapCurveHits(a.span, b.span);
             // Un tratto sovrapposto non individua un punto d'intersezione unico.
             if (hits.overlap) continue;
             for (const auto &hit : hits.points) {

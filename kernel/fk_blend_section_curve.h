@@ -31,6 +31,8 @@ struct BlendBoundaryUse {
 // Other families retain the explicitly sampled Newton/legacy continuation.
 void extendBlendBoundary(Body &body, BlendModel &model, EdgeId edge, const Interval &window,
                          bool tangentSeams, std::vector<BlendBoundaryUse> &certificates);
+Interval extendBoundaryWindow(Body &body, BlendModel &model, EdgeId edge, const Interval &requested,
+                              std::vector<BlendBoundaryUse> &certificates);
 void installBlendBoundaryCertificates(BlendModel &model, std::vector<BlendBoundaryUse> &certificates);
 void requireEmittedBlendBoundaries(const Body &body, const std::vector<BlendBoundaryUse> &certificates);
 } // namespace ForgeCad::Kernel::detail

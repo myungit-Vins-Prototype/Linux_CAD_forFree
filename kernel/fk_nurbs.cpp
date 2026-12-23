@@ -1,4 +1,5 @@
 #include "fk_nurbs.h"
+#include "fk_bezier_range.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -8,20 +9,9 @@ namespace {
 
 std::vector<BSplineCurve<3>> splinePieces(const BSplineCurve<3> &spline, const Interval &range) {
     std::vector<BSplineCurve<3>> pieces;
-    // Il puntatore resta in vita per tutto il ciclo: se due thread calcolano
-    // la cache nello stesso momento, il secondo la sostituisce e il vettore
-    // del primo sparirebbe sotto il ciclo (range-for su *temporaneo).
-    const auto segments = spline.cachedBezierSegments();
-    for (BSplineCurve<3> segment : *segments) {
-        Interval dom = segment.domain();
-        if (dom.hi <= range.lo || dom.lo >= range.hi) continue;
-        if (dom.lo < range.lo) {
-            segment = segment.insertKnot(range.lo, segment.degree()).bezierSegments().back();
-            dom = segment.domain();
-        }
-        if (dom.hi > range.hi) segment = segment.insertKnot(range.hi, segment.degree()).bezierSegments().front();
-        pieces.push_back(std::move(segment));
-    }
+    detail::visitBezierRange(spline, range, [&](auto &&part) {
+        pieces.push_back(std::forward<decltype(part)>(part));
+    });
     return pieces;
 }
 

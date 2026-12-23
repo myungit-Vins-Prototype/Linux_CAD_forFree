@@ -1,6 +1,8 @@
 #include "fk_mass.h"
+#include "fk_sew_volume.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -9,7 +11,8 @@
 #include "fk_bspline_isoline.h"
 #include "fk_intersect.h"
 #include "fk_precision.h"
-#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
+#include "fk_parallel_ranges.h"
 #include "fk_quadrature.h"
 #include "fk_surface_algo.h"
 #include "fk_surface_curve_bounds.h"
@@ -23,12 +26,7 @@ using detail::Values;
 // x_i x_j (x.N) / 5 con ij = xx, yy, zz, xy, xz, yz. N = Su x Sv, x relativo
 // al punto di riferimento (vicino al body, per non perdere cifre).
 constexpr std::size_t kFaceValues = 11;
-// Lungo i loop, oltre a -G du: du, v du e dv (avvolgimenti e quota media).
-constexpr std::size_t kLoopValues = 14;
 using FaceValues = Values<kFaceValues>;
-using LoopValues = Values<kLoopValues>;
-using FaceEvaluation = detail::Evaluation<kFaceValues>;
-using LoopEvaluation = detail::Evaluation<kLoopValues>;
 
 // Arrotondamento ammesso, relativo alle grandezze: sulla quadratura interna
 // quello dei double; lungo i loop anche il rumore dell'inversione (u, v).
@@ -73,6 +71,7 @@ private:
 class SwappedCurve final : public Curve<2> {
 public:
     explicit SwappedCurve(CurvePtr<2> base) : base_(std::move(base)) {}
+    const Curve<2> *basis() const { return base_.get(); }
     CurveType type() const override { return base_->type(); }
     Interval domain() const override { return base_->domain(); }
     bool isPeriodic() const override { return base_->isPeriodic(); }
@@ -125,20 +124,45 @@ struct FinTrack {
     Vec2 shift;
     double acceptance = 0.0;      // distanza ammessa tra edge e superficie
     std::vector<Sample> samples;  // t crescente
+    std::optional<Interval> inverseSpan;  // campata U nella carta trasposta
 };
 
+// Ogni worker usa una sola tabella di basi V durante la riduzione del
+// guscio. Le superfici appartengono al corpo vivo fino al join. Il campione
+// verifica anche l'identita' del supporto prima di riusare i coefficienti.
+using PanelCache = std::vector<std::array<detail::BSplineUIsoline::BasisSample, 15>>;
+struct IntegrationWork {
+    detail::RangeTeam *team;
+    std::size_t owner;
+    PanelCache *caches;
+};
+
+// Il verso di una shell dipende solo dal flusso. Condividiamo dominio,
+// avvolgimenti e controllo dell'errore senza integrare area e momenti
+// (ne' far dipendere la suddivisione dalla loro convergenza).
+template<bool VolumeOnly>
 class FaceIntegrator {
+    static constexpr std::size_t count = VolumeOnly ? 1 : kFaceValues;
+    // Lungo i loop, oltre a -G du: du, v du e dv (avvolgimenti e quota media).
+    static constexpr std::size_t kLoopValues = count + 3;
+    using FaceValues = Values<count>;
+    using LoopValues = Values<kLoopValues>;
+    using FaceEvaluation = detail::Evaluation<count>;
+    using LoopEvaluation = detail::Evaluation<kLoopValues>;
+
 public:
-    FaceIntegrator(const Body &body, FaceId face, const Vec3 &reference, double scale, double tolerance, double trimBudget = 0.0);
+    FaceIntegrator(const Body &body, FaceId face, const Vec3 &reference, double scale, double tolerance, double trimBudget = 0.0,
+                   bool cavity = false, SurfacePtr transposed = {}, detail::AssemblyGaps *gaps = nullptr);
 
     // Integrali nello spazio dei parametri, sul dominio della faccia con
-    // l'orientamento di (u, v): \iint_D f du dv per gli 11 integrandi.
-    FaceValues domainIntegrals();
+    // l'orientamento di (u, v): flusso oppure tutte le proprieta'.
+    FaceValues domainIntegrals(IntegrationWork work = {});
 
 private:
     FaceEvaluation integrand(double u, double v) const;
     FaceEvaluation integrand(const Vec3 *jet) const;
-    FaceEvaluation inner(double u, double v) const;  // G(u, v)
+    FaceEvaluation inner(double u, double v, PanelCache &panels) const;  // G(u, v)
+    FaceEvaluation inner(double u, double v) const { return inner(u, v, work_.caches[work_.owner]); }
     FaceValues band(double vEnd) const;          // \int_{periodo} G(u, vEnd) du
     LoopValues finIntegral(const FinTrack &track) const;
 
@@ -155,7 +179,9 @@ private:
     bool sense_;
     Vec3 reference_;
     double scale_, tolerance_;
+    bool cavity_;
     double v0_ = 0.0;
+    IntegrationWork work_{};
     std::vector<std::vector<FinTrack>> loops_;
     // Cammini lungo la linea di un polo tra due fin del loop (u da `from` a `to`).
     struct Walk {
@@ -164,19 +190,69 @@ private:
     std::vector<std::vector<Walk>> walks_;
 };
 
-FaceIntegrator::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &reference, double scale, double tolerance,
-                               double trimBudget)
-    : reference_(reference), scale_(scale), tolerance_(tolerance) {
+// Il certificato continuo segue le geometrie immutabili, non l'identità
+// della fin. Una cucitura può conservare lo stesso bordo su un altro corpo.
+bool certifiedBoundary(const Edge &edge, const SurfacePtr &surface, const CurvePtr<2> &trim,
+                       double budget, detail::AssemblyGaps *gaps) {
+    cancellationPoint();
+    const bool reusable = gaps && budget > 0. && std::isfinite(budget) &&
+        dynamic_cast<const BSplineSurface *>(surface.get()) &&
+        dynamic_cast<const BSplineCurve<3> *>(edge.curve.get()) &&
+        dynamic_cast<const BSplineCurve<2> *>(trim.get());
+    if (reusable) {
+        std::lock_guard<std::mutex> guard(gaps->mutex);
+        const auto it = gaps->trimBounds.find(trim.get());
+        if (it != gaps->trimBounds.end()) {
+            const auto &v = it->second;
+            if (v.trim.lock() == trim && v.edge.lock() == edge.curve && v.surface.lock() == surface &&
+                edge.range.lo == v.range.lo && edge.range.hi == v.range.hi && v.gap <= budget) return true;
+        }
+    }
+    const auto proof = detail::surfaceCurveResidualBound(edge.curve, surface, trim, edge.range, budget);
+    if (proof.status != detail::SurfaceCurveBoundStatus::Certified) return false;
+    if (reusable && std::isfinite(proof.upperBound)) {
+        std::lock_guard<std::mutex> guard(gaps->mutex);
+        if (gaps->trimBounds.size() < 4096)
+            gaps->trimBounds[trim.get()] = {surface, edge.curve, trim, edge.range, proof.upperBound};
+    }
+    return true;
+}
+
+// L'inversione resta sulla superficie originale. Se la traccia guida
+// è contenuta in una sola cella terminale non introduce nodi interni.
+// Controlliamo anche tutti i punti invertiti (inclusi quelli adattivi).
+Interval terminalSpan(const BSplineSurface &s, const CurvePtr<2> &guide) {
+    const auto *curve = dynamic_cast<const BSplineCurve<2> *>(guide.get());
+    if (curve && s.vPoleCount() == s.vDegree() + 1) {
+        const auto &knots = s.uKnots();
+        const double left = knots[s.uDegree() + 1], right = knots[s.uPoleCount() - 1];
+        bool first = true, last = true;
+        for (const Vec2 &pole : curve->poles()) {
+            cancellationPoint();
+            first = first && pole.y() < left;
+            last = last && pole.y() > right;
+        }
+        constexpr double inf = std::numeric_limits<double>::infinity();
+        if (first) return {-inf, left};
+        if (last) return {right, inf};
+    }
+    throw std::domain_error("shellSignedVolume: bordo invertito su più campate");
+}
+
+template<bool VolumeOnly>
+FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &reference, double scale, double tolerance,
+                               double trimBudget, bool cavity, SurfacePtr transposed, detail::AssemblyGaps *gaps)
+    : swapped_(std::move(transposed)), reference_(reference), scale_(scale), tolerance_(tolerance), cavity_(cavity) {
     const Face &face = body.face(faceId);
     if (!face.surface) throw std::invalid_argument("massProperties: faccia senza superficie");
     surface_ = face.surface.get();
     base_ = surface_;
     sense_ = face.sense;
-    const bool swap = wrapsOnlyInV(body, face);
+    const bool swap = swapped_ || wrapsOnlyInV(body, face);
     if (swap) {
         // Nel piano (u', v') scambiato i loop girano al contrario: il verso
         // del dominio si inverte; la normale fisica resta quella di S (vedi integrand).
-        swapped_ = std::make_shared<SwappedSurface>(face.surface);
+        if (!swapped_) swapped_ = std::make_shared<SwappedSurface>(face.surface);
         surface_ = swapped_.get();
         sense_ = !sense_;
     }
@@ -219,12 +295,8 @@ FaceIntegrator::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &refe
 
             const CurvePtr<2> pcurve = fin.pcurve && swap ? std::make_shared<SwappedCurve>(fin.pcurve) : fin.pcurve;
             const bool useMassPCurve = pcurve && fin.pcurveTolerance <= kMassPCurveTolerance;
-            bool certifiedTrim = false;
-            if (pcurve && !useMassPCurve && fin.pcurveTolerance <= trimBudget) {
-                const auto proof = detail::surfaceCurveResidualBound(
-                    edge.curve, face.surface, fin.pcurve, edge.range, trimBudget);
-                certifiedTrim = proof.status == detail::SurfaceCurveBoundStatus::Certified;
-            }
+            const bool certifiedTrim = pcurve && !useMassPCurve && fin.pcurveTolerance <= trimBudget &&
+                certifiedBoundary(edge, face.surface, fin.pcurve, trimBudget, gaps);
             if (useMassPCurve || certifiedTrim) {
                 // SP-curve esatta, o approssimata molto da vicino (curve
                 // d'intersezione tracciate): niente inversione, solo lo
@@ -262,6 +334,11 @@ FaceIntegrator::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &refe
                 continue;
             }
 
+            if (swapped_) {
+                if (const auto *s = dynamic_cast<const BSplineSurface *>(surface_))
+                    track.inverseSpan = terminalSpan(*s, fin.pcurve);
+            }
+
             // Campioni nel verso della fin: nodi della curva, 4 per tratto.
             std::vector<double> ts;
             const std::vector<double> breaks = edge.curve->breakpoints(edge.range);
@@ -293,6 +370,8 @@ FaceIntegrator::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &refe
                     unwrap(guess, previous);
                     sample.uv = invert(p, guess, track.acceptance);
                 }
+                if (track.inverseSpan && !track.inverseSpan->contains(sample.uv.x()))
+                    throw std::domain_error("shellSignedVolume: inversione fuori campata");
                 if (!samples.empty()) refine(track, samples.back(), sample, 0, samples);
                 samples.push_back(sample);
                 previous = sample.uv;
@@ -343,13 +422,15 @@ FaceIntegrator::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &refe
     }
 }
 
-FaceEvaluation FaceIntegrator::integrand(double u, double v) const {
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::integrand(double u, double v) const -> FaceEvaluation {
     Vec3 d[4];
     surface_->evaluate(u, v, 1, d);
     return integrand(d);
 }
 
-FaceEvaluation FaceIntegrator::integrand(const Vec3 *d) const {
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::integrand(const Vec3 *d) const -> FaceEvaluation {
     const Vec3 &su = d[Surface::derivativeIndex(1, 0, 1)], &sv = d[Surface::derivativeIndex(0, 1, 1)];
     // Con i parametri scambiati Su' x Sv' = -N: si usa la normale di S.
     const Vec3 n = swapped_ ? cross(sv, su) : cross(su, sv);
@@ -360,12 +441,17 @@ FaceEvaluation FaceIntegrator::integrand(const Vec3 *d) const {
     // cono vicino al vertice) e N ha un rumore ben piu' grande di |N|.
     const double area = norm(n), r = norm(x);
     const double size = area + (norm(d[0]) + scale_) * std::max(norm(su), norm(sv));
-    const double m1 = r * size, m2 = r * m1, m3 = r * m2;
-    return {{area, w / 3.0,
-             x[0] * w / 4.0, x[1] * w / 4.0, x[2] * w / 4.0,
-             x[0] * x[0] * w / 5.0, x[1] * x[1] * w / 5.0, x[2] * x[2] * w / 5.0,
-             x[0] * x[1] * w / 5.0, x[0] * x[2] * w / 5.0, x[1] * x[2] * w / 5.0},
-            {size, m1, m2, m2, m2, m3, m3, m3, m3, m3, m3}};
+    const double m1 = r * size;
+    if constexpr (VolumeOnly) {
+        return {{w / 3.0}, {m1}};
+    } else {
+        const double m2 = r * m1, m3 = r * m2;
+        return {{area, w / 3.0,
+                 x[0] * w / 4.0, x[1] * w / 4.0, x[2] * w / 4.0,
+                 x[0] * x[0] * w / 5.0, x[1] * x[1] * w / 5.0, x[2] * x[2] * w / 5.0,
+                 x[0] * x[1] * w / 5.0, x[0] * x[2] * w / 5.0, x[1] * x[2] * w / 5.0},
+                {size, m1, m2, m2, m2, m3, m3, m3, m3, m3, m3}};
+    }
 }
 
 static bool hasIndivisibleSpan(const std::vector<double> &breaks) {
@@ -374,7 +460,35 @@ static bool hasIndivisibleSpan(const std::vector<double> &breaks) {
     }) != breaks.end();
 }
 
-FaceEvaluation FaceIntegrator::inner(double u, double v) const {
+// Su una campata polinomiale di grado q in V il flusso
+// (S-R).(Su x Sv)/3 ha grado al piu' 3q-1. Gauss a cinque punti
+// integra fino al grado 9. Limitato ai controlli preliminari di volume:
+// per intervalli mal condizionati o cancellazioni torna a Gauss-Kronrod.
+template<class Evaluate>
+bool cubicFlux(const Evaluate &at, double a, double b, detail::Evaluation<1> &piece) {
+    constexpr double nodes[] = {0.53846931010568309104, 0.90617984593866399280};
+    constexpr double weights[] = {0.47862867049936646804, 0.23692688505618908751};
+    constexpr double centerWeight = 0.56888888888888888889;
+    const double mid = 0.5 * (a + b), half = 0.5 * (b - a);
+    if (!(half > 1e-6 * std::max(std::abs(a), std::abs(b))) || !std::isfinite(mid)
+        || !std::isnormal(half)) return false;
+    cancellationPoint();
+    const auto center = at(mid);
+    double sum = centerWeight * center.value[0], magnitude = centerWeight * center.magnitude[0];
+    for (int j = 0; j < 2; ++j) {
+        const double dx = half * nodes[j];
+        const auto left = at(mid - dx), right = at(mid + dx);
+        sum += weights[j] * (left.value[0] + right.value[0]);
+        magnitude += weights[j] * (left.magnitude[0] + right.magnitude[0]);
+    }
+    piece.value[0] = half * sum;
+    piece.magnitude[0] = half * magnitude;
+    return std::isnormal(piece.value[0]) && std::isnormal(piece.magnitude[0])
+        && std::abs(sum) > 1e-7 * magnitude;
+}
+
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::inner(double u, double v, PanelCache &panels) const -> FaceEvaluation {
     FaceEvaluation total;
     if (v == v0_) return total;
     const Interval range{std::min(v0_, v), std::max(v0_, v)};
@@ -383,21 +497,51 @@ FaceEvaluation FaceIntegrator::inner(double u, double v) const {
     // contrazione U evita migliaia di rivalutazioni del prodotto tensoriale.
     // Su poche campate il percorso diretto evita il costo di preparazione.
     std::optional<detail::BSplineUIsoline> isoline;
-    if (breaks.size() > 4)
-        if (const auto *spline = dynamic_cast<const BSplineSurface *>(surface_)) isoline.emplace(*spline, u, range);
+    const auto *spline = dynamic_cast<const BSplineSurface *>(surface_);
+    // Sui loft di grado alto il costo di ricostruire il jet completo
+    // a ogni ascissa di Gauss domina anche su una sola campata.
+    if (breaks.size() <= 4 && !(VolumeOnly && tolerance_ == 1e-5 && spline &&
+        !spline->isUPeriodic() && !spline->isVPeriodic() && spline->isRational() &&
+        (spline->uDegree() >= 8 || spline->vDegree() >= 8))) spline = nullptr;
+    if (spline) isoline.emplace(*spline, u, range);
+    using Panel = PanelCache::value_type;
+    Panel *panel = nullptr;
+    std::size_t node = 0;
     const auto at = [&](double v) {
         if (!isoline) return integrand(u, v);
         Vec3 jet[4];
-        isoline->evaluate(v, jet);
+        if (panel && node < panel->size()) isoline->evaluate(v, jet, (*panel)[node++]);
+        else isoline->evaluate(v, jet);
         return integrand(jet);
     };
     if (hasIndivisibleSpan(breaks)) {
-        total = detail::integrateVectorPartition<kFaceValues>(at, breaks, tolerance_, kInnerRoundoff);
+        total = detail::integrateVectorPartition<count>(at, breaks, tolerance_, kInnerRoundoff);
     } else {
-        for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-            const FaceEvaluation piece = detail::integrateVector<kFaceValues>(
-                at, breaks[i], breaks[i + 1], tolerance_, kInnerRoundoff);
-            for (std::size_t k = 0; k < kFaceValues; ++k) {
+        const bool reuse = spline && spline->vDegree() <= 5;
+        constexpr std::size_t limit = (3 * 1024 * 1024) / sizeof(Panel);
+        const std::size_t spans = breaks.size() - 1;
+        if (reuse && panels.size() < std::min(spans, limit)) {
+            const auto target = std::min(limit, std::max(spans, 2 * panels.size()));
+            panels.reserve(target);
+            panels.resize(target);
+        }
+        for (std::size_t i = 0; i < spans; ++i) {
+            // Numero a partire da v0 fisso anche quando si integra a ritroso.
+            const std::size_t index = v < v0_ ? spans - 1 - i : i;
+            panel = reuse && index < panels.size() ? &panels[index] : nullptr;
+            node = 0;
+            FaceEvaluation piece;
+            bool exact = false;
+            if constexpr (VolumeOnly) {
+                if (spline && tolerance_ >= 1e-7 && spline->vDegree() <= 3 && !spline->isRational()
+                    && !spline->isVPeriodic() && range.lo >= spline->vDomain().lo && range.hi <= spline->vDomain().hi)
+                    exact = cubicFlux(at, breaks[i], breaks[i + 1], piece);
+            }
+            if (!exact) {
+                node = 0;
+                piece = detail::integrateVector<count>(at, breaks[i], breaks[i + 1], tolerance_, kInnerRoundoff);
+            }
+            for (std::size_t k = 0; k < count; ++k) {
                 total.value[k] += piece.value[k];
                 total.magnitude[k] += piece.magnitude[k];
             }
@@ -408,19 +552,21 @@ FaceEvaluation FaceIntegrator::inner(double u, double v) const {
     return total;
 }
 
-FaceValues FaceIntegrator::band(double vEnd) const {
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::band(double vEnd) const -> FaceValues {
     const double u0 = surface_->uDomain().lo;
     const std::vector<double> breaks = surface_->uBreakpoints({u0, u0 + surface_->uPeriod()});
     FaceValues total{};
     for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-        const FaceEvaluation piece = detail::integrateVector<kFaceValues>(
+        const FaceEvaluation piece = detail::integrateVector<count>(
             [&](double u) { return inner(u, vEnd); }, breaks[i], breaks[i + 1], tolerance_, kInnerRoundoff);
-        for (std::size_t k = 0; k < kFaceValues; ++k) total[k] += piece.value[k];
+        for (std::size_t k = 0; k < count; ++k) total[k] += piece.value[k];
     }
     return total;
 }
 
-void FaceIntegrator::unwrap(Vec2 &uv, const Vec2 &guess) const {
+template<bool VolumeOnly>
+void FaceIntegrator<VolumeOnly>::unwrap(Vec2 &uv, const Vec2 &guess) const {
     if (surface_->isUPeriodic()) {
         const double period = surface_->uPeriod();
         uv[0] += period * std::round((guess[0] - uv[0]) / period);
@@ -431,9 +577,50 @@ void FaceIntegrator::unwrap(Vec2 &uv, const Vec2 &guess) const {
     }
 }
 
-Vec2 FaceIntegrator::invert(const Vec3 &p, const Vec2 &guess, double acceptance) const {
+// Su un bordo parametrico il passo libero puo' puntare fuori a ogni
+// iterazione. Risolvi la condizione stazionaria lungo il bordo e verifica
+// che il residuo punti all'esterno. Solo per il volume preliminare.
+static bool boundaryFoot(const Surface &surface, const Vec3 &p, const Vec2 &guess,
+                         double scale, double budget, Vec2 &result) {
+    const Interval domain[] = {surface.uDomain(), surface.vDomain()};
+    for (int fixed = 0; fixed < 2; ++fixed) {
+        const auto &span = domain[fixed];
+        const bool low = guess[fixed] < span.lo + 0.5 * span.length();
+        const double end = low ? span.lo : span.hi;
+        if (std::abs(guess[fixed] - end) > 1e-6 * span.length()) continue;
+        const int freeAxis = 1 - fixed;
+        Vec2 uv = guess;
+        uv[fixed] = end;
+        for (int iteration = 0; iteration < 8; ++iteration) {
+            if (!domain[freeAxis].contains(uv[freeAxis])) break;
+            Vec3 jet[4];
+            surface.evaluate(uv.x(), uv.y(), 1, jet);
+            const Vec3 r = p - jet[0];
+            const Vec3 &t = jet[fixed ? 2 : 1], &side = jet[fixed ? 1 : 2];
+            const double tt = dot(t, t), ss = dot(side, side), st = dot(side, t);
+            if (!(tt * ss - st * st > 1e-12 * tt * ss) || !(norm(r) <= 10. * budget)) break;
+            const double step = dot(t, r) / tt;
+            if (norm(step * t) <= 1e-15 * (scale + norm(p))) {
+                if (!(norm(r) <= budget && (low ? -1. : 1.) * dot(side, r) > 0.)) break;
+                result = uv;
+                return true;
+            }
+            uv[freeAxis] += step;
+        }
+    }
+    return false;
+}
+
+template<bool VolumeOnly>
+Vec2 FaceIntegrator<VolumeOnly>::invert(const Vec3 &p, const Vec2 &guess, double acceptance) const {
     // Proiezione e inversione sulla superficie vera (i parametri scambiati si rigirano).
     Vec2 uv = swapped_ ? Vec2(guess[1], guess[0]) : guess;
+    if constexpr (VolumeOnly) {
+        Vec2 foot;
+        if (cavity_ && !swapped_ && base_->type() == SurfaceType::BSpline
+            && !base_->isUPeriodic() && !base_->isVPeriodic()
+            && boundaryFoot(*base_, p, uv, scale_, std::min(linearResolution(), acceptance), foot)) return foot;
+    }
     if (!invertPoint(*base_, p, uv, std::max(acceptance, 1e-4 * scale_), scale_))
         throw std::domain_error("massProperties: un edge non sta sulla superficie della sua faccia");
     if (swapped_) uv = Vec2(uv[1], uv[0]);
@@ -441,7 +628,8 @@ Vec2 FaceIntegrator::invert(const Vec3 &p, const Vec2 &guess, double acceptance)
     return uv;
 }
 
-Vec2 FaceIntegrator::invertAt(const FinTrack &track, double t, const Vec3 &p) const {
+template<bool VolumeOnly>
+Vec2 FaceIntegrator<VolumeOnly>::invertAt(const FinTrack &track, double t, const Vec3 &p) const {
     const std::vector<Sample> &s = track.samples;
     auto after = std::upper_bound(s.begin(), s.end(), t, [](double value, const Sample &sample) { return value < sample.t; });
     std::size_t j = std::size_t(after - s.begin());
@@ -451,14 +639,16 @@ Vec2 FaceIntegrator::invertAt(const FinTrack &track, double t, const Vec3 &p) co
     return invert(p, a.uv + (b.uv - a.uv) * w, track.acceptance);
 }
 
-bool FaceIntegrator::bigJump(const Vec2 &a, const Vec2 &b) const {
+template<bool VolumeOnly>
+bool FaceIntegrator<VolumeOnly>::bigJump(const Vec2 &a, const Vec2 &b) const {
     return (surface_->isUPeriodic() && std::fabs(a[0] - b[0]) > 0.1 * surface_->uPeriod())
         || (surface_->isVPeriodic() && std::fabs(a[1] - b[1]) > 0.1 * surface_->vPeriod());
 }
 
 // Infittisce i campioni finche' i parametri periodici avanzano poco tra uno e
 // l'altro: cosi' lo srotolamento non salta di un periodo.
-void FaceIntegrator::refine(const FinTrack &track, const Sample &a, const Sample &b, int depth, std::vector<Sample> &out) const {
+template<bool VolumeOnly>
+void FaceIntegrator<VolumeOnly>::refine(const FinTrack &track, const Sample &a, const Sample &b, int depth, std::vector<Sample> &out) const {
     if (depth >= 12 || !bigJump(a.uv, b.uv)) return;
     Sample middle{0.5 * (a.t + b.t), Vec2()};
     middle.uv = invert(track.curve->point(middle.t), a.uv + (b.uv - a.uv) * 0.5, track.acceptance);
@@ -467,7 +657,8 @@ void FaceIntegrator::refine(const FinTrack &track, const Sample &a, const Sample
     refine(track, middle, b, depth + 1, out);
 }
 
-LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> LoopValues {
     // Fin a u costante (SP-curve rettilinea verticale): du = 0, il termine -G du e'
     // nullo; resta solo l'avanzamento in v per contare gli avvolgimenti. Senza
     // questa scorciatoia G si calcolerebbe in ogni nodo della quadratura lungo
@@ -486,14 +677,13 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
         }
         if (vertical) {
             LoopValues total{};
-            total[13] = track.pcurve->point(track.range.hi).y() - track.pcurve->point(track.range.lo).y();
+            total[count + 2] = track.pcurve->point(track.range.hi).y() - track.pcurve->point(track.range.lo).y();
             if (!track.sense)
                 for (double &value : total) value = -value;
             return total;
         }
     }
-    double spanWidth = 1.0;  // tratto liscio corrente (vedi sotto)
-    auto f = [&](double t) {
+    const auto sample = [&](double t, double spanWidth, PanelCache &cache) {
         Vec3 c[2];
         track.curve->evaluate(t, 1, c);
         Vec2 uv;
@@ -503,6 +693,8 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
             uv = p[0] + track.shift;
         } else {
             uv = invertAt(track, t, c[0]);
+            if (track.inverseSpan && !track.inverseSpan->contains(uv.x()))
+                throw std::domain_error("shellSignedVolume: quadratura fuori campata");
         }
         Vec3 d[4];
         surface_->evaluate(uv[0], uv[1], 1, d);
@@ -540,21 +732,21 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
                              + std::fabs(dot(inverseU, du * suv + dv * svv)) * vMagnitude;
             }
         }
-        const FaceEvaluation g = inner(uv[0], uv[1]);
+        const FaceEvaluation g = inner(uv[0], uv[1], cache);
         // v e' noto a meno dell'arrotondamento delle coordinate: G ha quindi
         // un'incertezza f(u, v) dv, con dv ~ (|P| + dimensione) eps / |Sv|.
-        const FaceEvaluation local = integrand(uv[0], uv[1]);
+        const FaceEvaluation local = integrand(d);
         const double vExtent = (norm(c[0]) + scale_) / std::max(std::sqrt(cc), 1e-300);
         LoopEvaluation out;
-        for (std::size_t k = 0; k < kFaceValues; ++k) {
+        for (std::size_t k = 0; k < count; ++k) {
             out.value[k] = -g.value[k] * du;
             out.magnitude[k] = (g.magnitude[k] + local.magnitude[k] * vExtent) * duMagnitude;
         }
         // Servono solo a contare gli avvolgimenti: non guidano la quadratura.
         // La grandezza resta zero; il chiamante limita le componenti controllate.
-        out.value[11] = du;
-        out.value[12] = uv[1] * du;
-        out.value[13] = dv;
+        out.value[count] = du;
+        out.value[count + 1] = uv[1] * du;
+        out.value[count + 2] = dv;
         return out;
     };
     LoopValues total{};
@@ -562,8 +754,12 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
     if (track.pcurve) {
         const auto knots = track.pcurve->breakpoints(track.range);
         breaks.insert(breaks.end(), knots.begin(), knots.end());
-        const auto *spline = dynamic_cast<const BSplineCurve<2> *>(track.pcurve.get());
-        const bool affineSpans = dynamic_cast<const Line<2> *>(track.pcurve.get())
+        // Lo scambio degli assi conserva le campate affini. Riconosci
+        // il tipo originale, ma ricava le intersezioni dai valori scambiati.
+        const auto *swapped = dynamic_cast<const SwappedCurve *>(track.pcurve.get());
+        const auto *source = swapped ? swapped->basis() : track.pcurve.get();
+        const auto *spline = dynamic_cast<const BSplineCurve<2> *>(source);
+        const bool affineSpans = dynamic_cast<const Line<2> *>(source)
             || (spline && spline->degree() == 1 && spline->weights().empty());
         if (affineSpans && dynamic_cast<const BSplineSurface *>(surface_)) {
             // La primitiva di Green dipende dai jet del supporto. Per le
@@ -592,17 +788,43 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
         std::sort(breaks.begin(), breaks.end());
         breaks.erase(std::unique(breaks.begin(), breaks.end()), breaks.end());
     }
+    double spanWidth = 1.0;
+    const auto f = [&](double t) { return sample(t, spanWidth, work_.caches[work_.owner]); };
     if (hasIndivisibleSpan(breaks)) {
         // A cut parameter rounded next to a knot can leave a one-ULP
         // panel. Its error must fit the budget of the complete fin, not
         // a relative tolerance based on this panel's vanishing integral.
-        total = detail::integrateVectorPartition<kLoopValues>(f, breaks, tolerance_, kLoopRoundoff, kFaceValues,
+        total = detail::integrateVectorPartition<kLoopValues>(f, breaks, tolerance_, kLoopRoundoff, count,
             [&](double lo, double hi) { spanWidth = hi - lo; }).value;
+    } else if (work_.team && breaks.size() > 128 && dynamic_cast<const BSplineSurface *>(surface_)) {
+        // Solo campate con budget indipendente. I blocchi possono terminare
+        // in qualsiasi ordine, le somme e gli errori seguono sempre il bordo.
+        constexpr std::size_t batch = 8192;
+        const auto spans = breaks.size() - 1;
+        std::vector<LoopValues> pieces(std::min(batch, spans));
+        std::vector<std::exception_ptr> errors(pieces.size());
+        for (std::size_t start = 0; start < spans; start += batch) {
+            const auto size = std::min(batch, spans - start);
+            work_.team->share(work_.owner, size, 8, [&](std::size_t index, std::size_t worker) {
+                const auto i = start + index;
+                const double lo = breaks[i], hi = breaks[i + 1];
+                const auto at = [&](double t) { return sample(t, hi - lo, work_.caches[worker]); };
+                try {
+                    pieces[index] = detail::integrateVector<kLoopValues>(
+                        at, lo, hi, tolerance_, kLoopRoundoff, count).value;
+                } catch (const OperationCancelled &) { throw; }
+                catch (...) { errors[index] = std::current_exception(); }
+            });
+            for (std::size_t i = 0; i < size; ++i) {
+                if (errors[i]) std::rethrow_exception(errors[i]);
+                for (std::size_t k = 0; k < kLoopValues; ++k) total[k] += pieces[i][k];
+            }
+        }
     } else {
         for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
             spanWidth = breaks[i + 1] - breaks[i];
             const LoopEvaluation piece = detail::integrateVector<kLoopValues>(
-                f, breaks[i], breaks[i + 1], tolerance_, kLoopRoundoff, kFaceValues);
+                f, breaks[i], breaks[i + 1], tolerance_, kLoopRoundoff, count);
             for (std::size_t k = 0; k < kLoopValues; ++k) total[k] += piece.value[k];
         }
     }
@@ -611,14 +833,19 @@ LoopValues FaceIntegrator::finIntegral(const FinTrack &track) const {
     return total;
 }
 
-bool FaceIntegrator::degenerateAt(double v) const {
+template<bool VolumeOnly>
+bool FaceIntegrator<VolumeOnly>::degenerateAt(double v) const {
     const double period = surface_->uPeriod(), u0 = surface_->uDomain().lo;
     const Vec3 a = surface_->point(u0, v), b = surface_->point(u0 + period / 3.0, v), c = surface_->point(u0 + 2.0 * period / 3.0, v);
     const double limit = 1e-9 * scale_;
     return distance(a, b) <= limit && distance(a, c) <= limit;
 }
 
-FaceValues FaceIntegrator::domainIntegrals() {
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::domainIntegrals(IntegrationWork work) -> FaceValues {
+    PanelCache local;
+    if (!work.caches) work.caches = &local;
+    work_ = work;
     const double s = sense_ ? 1.0 : -1.0;
     std::vector<LoopValues> loopValues;
     FaceValues result{};
@@ -634,14 +861,14 @@ FaceValues FaceIntegrator::domainIntegrals() {
             const double lo = std::min(walk.from, walk.to), hi = std::max(walk.from, walk.to);
             const std::vector<double> breaks = surface_->uBreakpoints({lo, hi});
             for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-                const FaceEvaluation piece = detail::integrateVector<kFaceValues>(
+                const FaceEvaluation piece = detail::integrateVector<count>(
                     [&](double u) { return inner(u, walk.v); }, breaks[i], breaks[i + 1], tolerance_, kInnerRoundoff);
-                for (std::size_t k = 0; k < kFaceValues; ++k) sum[k] -= (walk.to > walk.from ? 1.0 : -1.0) * piece.value[k];
+                for (std::size_t k = 0; k < count; ++k) sum[k] -= (walk.to > walk.from ? 1.0 : -1.0) * piece.value[k];
             }
-            sum[11] += walk.to - walk.from;
-            sum[12] += walk.v * (walk.to - walk.from);
+            sum[count] += walk.to - walk.from;
+            sum[count + 1] += walk.v * (walk.to - walk.from);
         }
-        for (std::size_t k = 0; k < kFaceValues; ++k) result[k] += s * sum[k];
+        for (std::size_t k = 0; k < count; ++k) result[k] += s * sum[k];
         loopValues.push_back(sum);
     }
     if (!surface_->isUPeriodic()) {
@@ -660,18 +887,18 @@ FaceValues FaceIntegrator::domainIntegrals() {
     std::vector<Wrapping> wrapping;
     bool enclosing = false;  // un loop non avvolto che racchiude il dominio
     for (const LoopValues &values : loopValues) {
-        if (surface_->isVPeriodic() && std::lround(values[13] / surface_->vPeriod()) != 0)
+        if (surface_->isVPeriodic() && std::lround(values[count + 2] / surface_->vPeriod()) != 0)
             throw std::domain_error("massProperties: loop avvolto nella direzione v (non gestito)");
-        const long turns = std::lround(values[11] / uPeriod);
+        const long turns = std::lround(values[count] / uPeriod);
         if (turns == 0) {
-            enclosing = enclosing || s * -values[12] > 0.0;  // area con segno in (u, v)
+            enclosing = enclosing || s * -values[count + 1] > 0.0;  // area con segno in (u, v)
         } else {
             if (std::labs(turns) > 1) throw std::domain_error("massProperties: loop avvolto piu' volte");
-            wrapping.push_back({int(s * double(turns)), values[12] / values[11]});
+            wrapping.push_back({int(s * double(turns)), values[count + 1] / values[count]});
         }
     }
     auto add = [&](const FaceValues &values, double factor) {
-        for (std::size_t k = 0; k < kFaceValues; ++k) result[k] += factor * values[k];
+        for (std::size_t k = 0; k < count; ++k) result[k] += factor * values[k];
     };
 
     if (surface_->isVPeriodic()) {
@@ -743,10 +970,13 @@ template<class Integrate, class Accumulate>
 void orderedFaceIntegrals(const std::vector<FaceId> &faces, const Integrate &integrateFace,
                           const Accumulate &accumulate) {
     if (faces.size() >= 8 && parallelDepth == 0 && threadCount(0) > 1) {
-        std::vector<FaceValues> values(faces.size());
+        std::vector<decltype(integrateFace(faces.front(), IntegrationWork{}))> values(faces.size());
         std::vector<std::exception_ptr> failures(faces.size());
-        parallelFor(faces.size(), threadCount(0), [&](std::size_t i) {
-            try { values[i] = integrateFace(faces[i]); }
+        const unsigned threads = std::min(threadCount(0), detail::RangeTeam::maxWorkers);
+        std::vector<PanelCache> caches(threads);
+        detail::RangeTeam::run(faces.size(), threads, threads,
+                               [&](std::size_t i, detail::RangeTeam *team, std::size_t worker) {
+            try { values[i] = integrateFace(faces[i], {team, worker, caches.data()}); }
             catch (const OperationCancelled &) { throw; }
             catch (...) { failures[i] = std::current_exception(); }
         });
@@ -760,7 +990,7 @@ void orderedFaceIntegrals(const std::vector<FaceId> &faces, const Integrate &int
     } else {
         for (FaceId f : faces) {
             cancellationPoint();
-            accumulate(f, integrateFace(f));
+            accumulate(f, integrateFace(f, {}));
         }
     }
 
@@ -772,8 +1002,8 @@ FaceValues bodyIntegrals(const Body &body, double relativeTolerance, Vec3 &refer
     referenceFrame(body, reference, scale);
     FaceValues flux{};
     const auto faces = body.faces();
-    const auto integrateFace = [&](FaceId f) {
-        return FaceIntegrator(body, f, reference, scale, relativeTolerance).domainIntegrals();
+    const auto integrateFace = [&](FaceId f, IntegrationWork work) {
+        return FaceIntegrator<false>(body, f, reference, scale, relativeTolerance).domainIntegrals(work);
     };
     const auto accumulate = [&](FaceId f, const FaceValues &values) {
         const double s = body.face(f).sense ? 1.0 : -1.0;
@@ -788,7 +1018,55 @@ FaceValues bodyIntegrals(const Body &body, double relativeTolerance, Vec3 &refer
 
 }
 
-double detail::shellSignedVolume(const Body &body, ShellId shell, double sewingTolerance) {
+static double solidFlux(const Body &body, long double *magnitude) {
+    if (body.isSheet()) throw std::domain_error("preliminaryVolume: una lamina non ha volume");
+    constexpr double relativeTolerance = 1e-7;
+    Vec3 reference;
+    double scale;
+    referenceFrame(body, reference, scale);
+    double volume = 0.0;
+    orderedFaceIntegrals(body.faces(), [&](FaceId id, IntegrationWork work) {
+        return FaceIntegrator<true>(body, id, reference, scale, relativeTolerance, 0., magnitude != nullptr).domainIntegrals(work);
+    }, [&](FaceId id, const Values<1> &values) {
+        if (body.region(body.shell(body.face(id).shell).region).solid) {
+            volume += body.face(id).sense ? values[0] : -values[0];
+            if (magnitude) *magnitude += std::abs(values[0]);
+        }
+    });
+    return volume;
+}
+
+double detail::preliminaryVolume(const Body &body) {
+    return solidFlux(body, nullptr);
+}
+
+// Per il solo orientamento di un guscio chiuso la formula di Green
+// consente di integrare lungo l'asse con meno campate. La trasposizione
+// mantiene i pesi e la trasformazione della rete, senza ricampionarla.
+static SurfacePtr shortInnerAxis(const Surface &surface) {
+    const auto *b = dynamic_cast<const BSplineSurface *>(&surface);
+    if (!b || b->isUPeriodic() || b->isVPeriodic() || b->vPoleCount() <= 256 ||
+        b->uPoleCount() > b->vPoleCount() / 8 || std::size_t(b->uPoleCount()) * b->vPoleCount() > 300000)
+        return {};
+    const auto &s = b->basis() ? *b->basis() : *b;
+    const auto size = std::size_t(s.uPoleCount()) * s.vPoleCount();
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    poles.reserve(size);
+    if (s.isRational()) weights.reserve(size);
+    for (int j = 0; j < s.vPoleCount(); ++j) {
+        cancellationPoint();
+        for (int i = 0; i < s.uPoleCount(); ++i) {
+            poles.push_back(s.pole(i, j));
+            if (s.isRational()) weights.push_back(s.weight(i, j));
+        }
+    }
+    auto t = std::make_shared<BSplineSurface>(s.vDegree(), s.uDegree(), s.vKnots(), s.uKnots(),
+        s.vPoleCount(), s.uPoleCount(), std::move(poles), std::move(weights));
+    return b->basis() ? std::make_shared<BSplineSurface>(t, b->placement()) : t;
+}
+
+static double signedVolume(const Body &body, ShellId shell, double sewingTolerance, double *cavity) {
     const auto &faces = body.shell(shell).faces;
     Box box;
     for (FaceId id : faces) {
@@ -820,18 +1098,49 @@ double detail::shellSignedVolume(const Body &body, ShellId shell, double sewingT
     if (box.isEmpty()) throw std::domain_error("shellSignedVolume: shell senza riferimento geometrico");
     const Vec3 reference = 0.5 * (box.lo + box.hi);
     const double scale = std::max(box.diagonal(), 1e-3);
+    auto *gaps = detail::RebuildScope::gaps();
     const auto integrate = [&](double tolerance, double trimBudget) {
         long double volume = 0.0L, magnitude = 0.0L;
-        orderedFaceIntegrals(faces, [&](FaceId id) {
-            return FaceIntegrator(body, id, reference, scale, tolerance, trimBudget).domainIntegrals();
-        }, [&](FaceId id, const FaceValues &values) {
-            const double flux = values[1];
+        orderedFaceIntegrals(faces, [&](FaceId id, IntegrationWork work) {
+            const auto &surface = body.face(id).surface;
+            if (surface && tolerance == 1e-5) {
+                if (auto t = shortInnerAxis(*surface)) {
+                    // Le basi dei pannelli contengono puntatori al supporto.
+                    // Non conservarli oltre la vita della rete temporanea.
+                    try {
+                        std::array<PanelCache, detail::RangeTeam::maxWorkers> local;
+                        const auto result = FaceIntegrator<true>(body, id, reference, scale, tolerance, trimBudget,
+                            false, std::move(t), gaps).domainIntegrals({work.team, work.owner, local.data()});
+                        if (std::isfinite(result[0])) return result;
+                    } catch (const std::domain_error &) {
+                        // La quadratura ordinaria resta disponibile.
+                    }
+                }
+            }
+            return FaceIntegrator<true>(body, id, reference, scale, tolerance, trimBudget, false, {}, gaps).domainIntegrals(work);
+        }, [&](FaceId id, const Values<1> &values) {
+            const double flux = values[0];
             volume += body.face(id).sense ? flux : -flux;
             magnitude += std::abs(flux);
         });
         return std::isfinite(volume) && std::abs(volume) > tolerance * magnitude ? double(volume) : 0.0;
     };
     const double trimBudget = sewingTolerance > 0.0 ? std::min(sewingTolerance, 1e-5 * box.diagonal()) : 0.0;
+    // La cavita' richiede anche il confronto fra i due volumi. Calcola
+    // direttamente il flusso a 1e-7 senza il budget preliminare dei trim.
+    // In caso di cancellazione o segno incerto conserva il percorso usuale.
+    if (cavity) {
+        try {
+            long double magnitude = 0.;
+            const double strict = solidFlux(body, &magnitude);
+            if (std::isfinite(strict) && strict > 1e-5L * magnitude && strict > 1e-3L * scale * scale * scale) {
+                *cavity = strict;
+                return strict;
+            }
+        } catch (const std::domain_error &) {
+            // Una curva tollerante puo' richiedere la prova sul trim.
+        }
+    }
     double volume = integrate(1e-5, trimBudget);
     // Un volume sottile rispetto al guscio puo' risentire di cancellazioni
     // anche dentro la quadratura di una singola faccia.
@@ -842,6 +1151,15 @@ double detail::shellSignedVolume(const Body &body, ShellId shell, double sewingT
     if (!std::isfinite(volume) || volume == 0.0)
         throw std::domain_error("shellSignedVolume: orientamento della shell indeterminato");
     return volume;
+}
+
+double detail::shellSignedVolume(const Body &body, ShellId shell, double sewingTolerance) {
+    return signedVolume(body, shell, sewingTolerance, nullptr);
+}
+
+double detail::cavityOrientation(const Body &body, ShellId shell, double tolerance, double &volume) {
+    volume = 0.;
+    return signedVolume(body, shell, tolerance, &volume);
 }
 
 MassProperties massProperties(const Body &body, double relativeTolerance) {
@@ -872,7 +1190,7 @@ double faceArea(const Body &body, FaceId face, double relativeTolerance) {
     Vec3 reference;
     double scale;
     referenceFrame(body, reference, scale);
-    return FaceIntegrator(body, face, reference, scale, relativeTolerance).domainIntegrals()[0];
+    return FaceIntegrator<false>(body, face, reference, scale, relativeTolerance).domainIntegrals()[0];
 }
 
 }

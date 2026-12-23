@@ -1,3 +1,7 @@
+#include "fk_primitives.h"
+#include "fk_pcurve_checks.h"
+#include "fk_mass.h"
+#include "fk_surface_bound_math.h"
 #include "fk_surface_curve_bounds.h"
 #include "fk_bspline.h"
 #include "fk_bspline_surface.h"
@@ -523,4 +527,60 @@ FK_TEST(SplineOverlapPolynomialAcrossUnpairedTargetKnots) {
     const detail::PolynomialSplineOverlapMap map{{0., 0., 1.}};
     constexpr double tolerance = 1e-8;
     FK_CHECK(detail::splineOverlapBound(source, 0., 1., target, 0., 1., tolerance, tolerance, map));
+}
+
+FK_TEST(BernsteinOutwardAdjacentDouble) {
+    using Limits = std::numeric_limits<double>;
+    for (double value : {0., -0., Limits::denorm_min(), -Limits::denorm_min(), Limits::min(), -Limits::min(),
+                         .25, -.25, Limits::max(), -Limits::max()}) {
+        const auto interval = detail::surface_bounds::outward(value, value);
+        const double lo = std::nextafter(value, -Limits::infinity()), hi = std::nextafter(value, Limits::infinity());
+        FK_CHECK(interval.lo == lo && std::signbit(interval.lo) == std::signbit(lo));
+        FK_CHECK(interval.hi == hi && std::signbit(interval.hi) == std::signbit(hi));
+    }
+}
+
+FK_TEST(BernsteinShellCertificatesFollowLiveGeometry) {
+    Body box = makeBox(Frame3(), 1., 1., 1.);
+    detail::AssemblyGaps gaps;
+    detail::RebuildScope scope(gaps, 1);
+    for (auto id : box.faces()) {
+        auto &face = box.face(id);
+        const auto *plane = dynamic_cast<const Plane *>(face.surface.get());
+        if (!plane || plane->frame().zDir().z() != 1.) continue;
+        face.surface = std::make_shared<BSplineSurface>(tensor(), Transform3::translation({0., 0., 1.}));
+        const auto fins = box.loopFins(face.loops.front());
+        for (auto fid : fins) {
+            auto &fin = box.fin(fid);
+            auto &edge = box.edge(fin.edge);
+            std::vector<Vec2> uv;
+            for (int i = 0; i <= 3; ++i) {
+                const auto p = edge.curve->point(edge.range.lo + edge.range.length() * i / 3.);
+                uv.emplace_back(p.x(), p.y());
+            }
+            const auto trim = cubicUV(uv, edge.range);
+            fin.pcurve = trim;
+            fin.pcurveTolerance = 3e-8;
+            std::vector<Vec3> xyz;
+            for (const Vec2 &p : uv) xyz.emplace_back(p.x(), p.y(), 1.);
+            edge.curve = std::make_shared<BSplineCurve<3>>(3, trim->knots(), xyz);
+        }
+        const auto measure = [&](double budget) {
+            FK_CHECK_NEAR(detail::shellSignedVolume(box, box.shells().front(), budget), 1., 1e-10);
+        };
+        measure(1e-6);
+        FK_CHECK(gaps.trimBounds.size() == fins.size());
+        const auto &fin = box.fin(fins.front());
+        auto &edge = box.edge(fin.edge);
+        const auto &entry = gaps.trimBounds.at(fin.pcurve.get());
+        FK_CHECK(entry.edge.lock() == edge.curve && entry.gap <= 1e-6);
+        // Il controllo non deve trattenere una geometria scartata. A
+        // parità di intervallo e di UV occorre certificare la nuova curva.
+        edge.curve = std::make_shared<BSplineCurve<3>>(static_cast<const BSplineCurve<3> &>(*edge.curve));
+        FK_CHECK(entry.edge.expired());
+        measure(1e-5);
+        FK_CHECK(entry.edge.lock() == edge.curve && entry.gap <= 1e-5);
+        return;
+    }
+    FK_CHECK(false);
 }

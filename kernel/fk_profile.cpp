@@ -1,14 +1,35 @@
 #include "fk_profile.h"
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <limits>
 
+#include "fk_bspline.h"
 #include "fk_curve_ops.h"
+#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
 #include "fk_quadrature.h"
 
 namespace ForgeCad::Kernel {
 namespace {
+
+double areaIntegral(const Curve<2> &curve, double a, double b) {
+    // La differenza x*y' - y*x' puo' essere quasi nulla anche con
+    // termini grandi. Il valore assoluto del risultato non misura
+    // l'arrotondamento dei due prodotti: usa la quadratura che segue
+    // anche la loro grandezza e riconosce la stagnazione numerica.
+    const auto integrand = [&curve](double t) {
+        Vec2 d[2];
+        curve.evaluate(t, 1, d);
+        detail::Evaluation<1> result;
+        result.value[0] = cross(d[0], d[1]);
+        result.magnitude[0] = std::abs(d[0].x()*d[1].y()) + std::abs(d[0].y()*d[1].x());
+        return result;
+    };
+    return detail::adaptiveIntegral<1>(integrand, a, b,
+        detail::Values<1>{1.0e-13}, 50.0*std::numeric_limits<double>::epsilon(), 0).value[0];
+}
 
 // Integrale di f(t) sul tratto, spezzato ai breakpoint della curva.
 template <class F>
@@ -37,23 +58,47 @@ double signedArea(const ProfileLoop &loop) {
     double twice = 0.0;
     for (const ProfileSegment &segment : loop.segments) {
         const Curve<2> &curve = *segment.curve;
-        // La differenza x*y' - y*x' puo' essere quasi nulla anche con
-        // termini grandi. Il valore assoluto del risultato non misura
-        // l'arrotondamento dei due prodotti: usa la quadratura che segue
-        // anche la loro grandezza e riconosce la stagnazione numerica.
-        const auto integrand = [&curve](double t) {
-            Vec2 d[2];
-            curve.evaluate(t, 1, d);
-            detail::Evaluation<1> result;
-            result.value[0] = cross(d[0], d[1]);
-            result.magnitude[0] = std::abs(d[0].x()*d[1].y()) + std::abs(d[0].y()*d[1].x());
-            return result;
-        };
         const auto breaks = curve.breakpoints(segment.range);
-        for (std::size_t k = 1; k < breaks.size(); ++k)
-            if (breaks[k] > breaks[k-1])
-                twice += detail::adaptiveIntegral<1>(integrand, breaks[k-1], breaks[k],
-                    detail::Values<1>{1.0e-13}, 50.0*std::numeric_limits<double>::epsilon(), 0).value[0];
+        const auto integral = [&](std::size_t k) {
+            const double a = breaks[k-1], b = breaks[k];
+            // Se la sottrazione perde almeno metà della mantissa, i nodi
+            // della quadratura possono coincidere con gli estremi. Trasla
+            // il parametro del solo tratto attivo, senza spostare i poli.
+            if (curve.type() == CurveType::BSpline &&
+                b - a <= std::sqrt(std::numeric_limits<double>::epsilon()) * std::max(std::abs(a), std::abs(b))) {
+                const auto &spline = static_cast<const BSplineCurve<2> &>(curve);
+                const int p = spline.degree(), first = spline.findSpan(a) - p;
+                const auto knots = spline.knots().begin() + first;
+                const auto poles = spline.poles().begin() + first;
+                std::vector<double> local(knots, knots + 2 * (p + 1)), weights;
+                for (double &t : local) t -= a;
+                if (spline.isRational()) {
+                    const auto w = spline.weights().begin() + first;
+                    weights.assign(w, w + p + 1);
+                }
+                const BSplineCurve<2> span(p, std::move(local), std::vector<Vec2>(poles, poles + p + 1),
+                                           std::move(weights));
+                return areaIntegral(span, 0., b - a);
+            }
+            return areaIntegral(curve, a, b);
+        };
+        // Su un rifilo lungo ripartisci le sole quadrature. La somma segue
+        // gli stessi intervalli e lo stesso ordine del calcolo seriale.
+        constexpr std::size_t block = 64;
+        if (breaks.size() > 8 * block && curve.type() == CurveType::BSpline &&
+            (parallelDepth == 0 || (parallelDepth == 1 && detail::RebuildScope::reserved() > 1))) {
+            std::vector<double> terms(breaks.size());
+            parallelFor((breaks.size() - 2) / block + 1, std::min(threadCount(0), 8u), [&](std::size_t i) {
+                const auto end = std::min(breaks.size(), (i + 1) * block + 1);
+                for (std::size_t k = i * block + 1; k < end; ++k)
+                    if (breaks[k] > breaks[k-1]) terms[k] = integral(k);
+            }, detail::RebuildScope::reserved());
+            for (std::size_t k = 1; k < breaks.size(); ++k)
+                if (breaks[k] > breaks[k-1]) twice += terms[k];
+        } else {
+            for (std::size_t k = 1; k < breaks.size(); ++k)
+                if (breaks[k] > breaks[k-1]) twice += integral(k);
+        }
     }
     return 0.5 * twice;
 }

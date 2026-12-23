@@ -33,6 +33,24 @@ void expectRejected(const Value &value, const detail::MappingJetFunction &jet = 
 }
 }
 
+FK_TEST(MappingFitPeriodRequiresFullSpanAndMatchingSeam) {
+    for (int degree : {3, 5}) {
+        const auto fit = [&](double period, double gap) {
+            double deviation = 0;
+            return detail::fitMappingSurface({0., 1.}, {0., 1.}, [gap](double u, double v) {
+                const double y = v * (1. - v);
+                return Vec3(u, y, y * (1. - 2. * v) + gap * u * (1. - u) * v);
+            }, {}, 1e-6, deviation, .001, degree, 0., period);
+        };
+        const auto closed = fit(1., 0.);
+        FK_CHECK(closed->isVPeriodic() && !closed->isUPeriodic());
+        FK_CHECK(!fit(2., 0.)->isVPeriodic());
+        FK_CHECK(!fit(0., 0.)->isVPeriodic());
+        // I vertici coincidono, ma i due bordi divergono nel mezzo.
+        FK_CHECK(!fit(1., .01)->isVPeriodic());
+    }
+}
+
 FK_TEST(MappingFitFiniteCubicQuinticGridsAndDeviation) {
     for (int degree : {3, 5}) for (bool analytic : {false, true}) {
         const std::vector<double> us{-2, -.5, 1}, vs{3, 3.5, 5};

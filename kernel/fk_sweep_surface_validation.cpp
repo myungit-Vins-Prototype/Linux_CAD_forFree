@@ -1,8 +1,12 @@
 #include "fk_sweep_surface_validation.h"
 #include "fk_cancel.h"
+#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -18,8 +22,26 @@ struct I {
     I(double x) : lo(x), hi(x) {}
     I(double a, double b) : lo(a), hi(b) {}
 };
-double down(double x) { return std::nextafter(x, -inf); }
-double up(double x) { return std::nextafter(x, inf); }
+// Successore/predecessore IEEE 754. La normale nextafter continua a
+// gestire gli estremi e le piattaforme con diversa rappresentazione.
+template<bool increase> inline double adjacent(double x) {
+    if constexpr (std::numeric_limits<double>::is_iec559 && sizeof(double) == sizeof(std::uint64_t)) {
+        if (x == 0) return increase ? std::numeric_limits<double>::denorm_min() : -std::numeric_limits<double>::denorm_min();
+        if (std::isfinite(x)) {
+            std::uint64_t bits;
+            std::memcpy(&bits, &x, sizeof bits);
+            if ((x > 0) == increase)
+                ++bits;
+            else
+                --bits;
+            std::memcpy(&x, &bits, sizeof bits);
+            return x;
+        }
+    }
+    return std::nextafter(x, increase ? inf : -inf);
+}
+double down(double x) { return adjacent<false>(x); }
+double up(double x) { return adjacent<true>(x); }
 I entire() { return {-inf, inf}; }
 bool finite(I a) { return std::isfinite(a.lo) && std::isfinite(a.hi) && a.lo <= a.hi; }
 I checked(double lo, double hi) { return std::isfinite(lo) && std::isfinite(hi) && lo <= hi ? I(lo, hi) : entire(); }
@@ -36,6 +58,18 @@ I operator-(I a, I b) {
 I operator*(I a, I b) {
     if (!finite(a) || !finite(b))
         return entire();
+    if (b.lo >= 0) {
+        const double lo = a.lo * (a.lo < 0 ? b.hi : b.lo);
+        const double hi = a.hi * (a.hi < 0 ? b.lo : b.hi);
+        if (!std::isfinite(lo) || !std::isfinite(hi)) return entire();
+        return checked(down(lo), up(hi));
+    }
+    if (b.hi <= 0) {
+        const double lo = a.hi * (a.hi < 0 ? b.hi : b.lo);
+        const double hi = a.lo * (a.lo < 0 ? b.lo : b.hi);
+        if (!std::isfinite(lo) || !std::isfinite(hi)) return entire();
+        return checked(down(lo), up(hi));
+    }
     const double x[] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
     for (double y : x)
         if (!std::isfinite(y))
@@ -92,11 +126,21 @@ struct Cell {
     int entry = 0, family = 0;
     int depth = 0;
 };
+constexpr int maxDegree = 32;
 I choose(int n, int k) {
-    I v(1);
-    for (int i = 1; i <= k; ++i)
-        v = v * I(n - k + i) / I(i);
-    return v;
+    // I prodotti di Bernstein hanno grado al massimo doppio. Stessi
+    // prodotti e divisioni intervallari della ricorrenza, una sola volta.
+    static const auto values = [] {
+        constexpr int size = 2 * maxDegree + 1;
+        std::array<std::array<I, size>, size> table{};
+        for (int degree = 0; degree < size; ++degree) {
+            table[degree][0] = I(1);
+            for (int col = 1; col <= degree; ++col)
+                table[degree][col] = table[degree - 1][col - 1] * I(degree) / I(col);
+        }
+        return table;
+    }();
+    return values[n][k];
 }
 bool same(I a, I b) { return a.lo == b.lo && a.hi == b.hi; }
 Net geometryNet(const Net &n) {
@@ -109,23 +153,45 @@ Net geometryNet(const Net &n) {
     out.w = n.w;
     return out;
 }
-std::pair<Net, Net> splitNet(const Net &n, bool alongU, I t = I(.5)) {
-    Net a = geometryNet(n), b = geometryNet(n), tmp = geometryNet(n);
+// de Casteljau: se entrambi i pesi sono non negativi gli estremi
+// dei prodotti si determinano dal segno del coefficiente. Come negli
+// operatori generali si arrotondano verso l'esterno entrambi i prodotti
+// e poi la somma. Un estremo non finito rende il risultato illimitato.
+I interpolatePositive(I a, I b, I s, I t) {
+    const double lo = down(a.lo * (a.lo < 0 ? s.hi : s.lo)) + down(b.lo * (b.lo < 0 ? t.hi : t.lo));
+    const double hi = up(a.hi * (a.hi < 0 ? s.lo : s.hi)) + up(b.hi * (b.hi < 0 ? t.lo : t.hi));
+    return checked(down(lo), up(hi));
+}
+
+enum class Keep { Both, Left, Right };
+std::pair<Net, Net> splitNet(const Net &n, bool alongU, I t = I(.5), Keep keep = Keep::Both) {
+    // Ogni riga del triangolo lascia l’ultimo valore al suo posto:
+    // alla fine il buffer di lavoro è già la metà destra.
+    Net a = keep == Keep::Right ? Net{} : geometryNet(n);
+    Net b = geometryNet(n);
+    const bool weights = !n.w.empty() && !(alongU ? n.independentU : n.independentV);
     const int lines = alongU ? n.nv : n.nu, len = alongU ? n.nu : n.nv;
     const auto index = [&](int k, int l) { return alongU ? n.index(k, l) : n.index(l, k); };
+    const auto complement = I(1) - t;
+    const bool positive = finite(t) && finite(complement) && t.lo >= 0 && complement.lo >= 0;
     for (int l = 0; l < lines; ++l)
         for (int r = 1; r < len; ++r) {
             for (int i = 0; i + r < len; ++i) {
                 const auto x = index(i, l), y = index(i + 1, l);
-                tmp.h[x] = tmp.h[x] * (I(1) - t) + tmp.h[y] * t;
-                if (!(alongU ? n.independentU : n.independentV) &&
-                    !(tmp.w[x].lo == tmp.w[x].hi && same(tmp.w[x], tmp.w[y])))
-                    tmp.w[x] = tmp.w[x] * (I(1) - t) + tmp.w[y] * t;
+                if (positive) {
+                    for (int k = 0; k < 3; ++k)
+                        b.h[x][k] = interpolatePositive(b.h[x][k], b.h[y][k], complement, t);
+                } else {
+                    b.h[x] = b.h[x] * complement + b.h[y] * t;
+                }
+                if (weights &&
+                    !(b.w[x].lo == b.w[x].hi && same(b.w[x], b.w[y])))
+                    b.w[x] = b.w[x] * complement + b.w[y] * t;
             }
-            a.h[index(r, l)] = tmp.h[index(0, l)];
-            a.w[index(r, l)] = tmp.w[index(0, l)];
-            b.h[index(len - r - 1, l)] = tmp.h[index(len - r - 1, l)];
-            b.w[index(len - r - 1, l)] = tmp.w[index(len - r - 1, l)];
+            if (keep != Keep::Right) {
+                a.h[index(r, l)] = b.h[index(0, l)];
+                if (weights) a.w[index(r, l)] = b.w[index(0, l)];
+            }
         }
     if (n.ready) {
         // Numeratori Bernstein delle derivate razionali: la restrizione commuta
@@ -136,10 +202,11 @@ std::pair<Net, Net> splitNet(const Net &n, bool alongU, I t = I(.5)) {
             field.nu = independent ? (derivativeU ? n.nu - 1 : n.nu) : (derivativeU ? 2 * n.nu - 2 : 2 * n.nu - 1);
             field.nv = independent ? (derivativeU ? n.nv : n.nv - 1) : (derivativeU ? 2 * n.nv - 1 : 2 * n.nv - 2);
             field.h = derivativeU ? n.duCoeffs : n.dvCoeffs;
-            field.w.assign(field.h.size(), I(1));
+            // Il numeratore polinomiale non richiede una griglia di pesi.
             field.independentU = field.independentV = true;
-            auto split = splitNet(field, alongU, t);
+            auto split = splitNet(field, alongU, t, keep);
             for (int k = 0; k < 2; ++k) {
+                if (k ? keep == Keep::Left : keep == Keep::Right) continue;
                 Net &child = k ? b : a;
                 auto &coeffs = derivativeU ? child.duCoeffs : child.dvCoeffs;
                 coeffs = std::move(k ? split.second.h : split.first.h);
@@ -161,7 +228,8 @@ std::pair<Net, Net> splitNet(const Net &n, bool alongU, I t = I(.5)) {
         };
         carry(true);
         carry(false);
-        a.ready = b.ready = true;
+        a.ready = keep != Keep::Right;
+        b.ready = keep != Keep::Left;
     }
     return {std::move(a), std::move(b)};
 }
@@ -175,13 +243,13 @@ I ratio(double x, double lo, double hi) {
 Net restrictNet(const Net &input, I u0, I u1, I v0, I v1) {
     Net n = input;
     if (u1.lo != 1 || u1.hi != 1)
-        n = splitNet(n, true, u1).first;
+        n = splitNet(n, true, u1, Keep::Left).first;
     if (u0.lo != 0 || u0.hi != 0)
-        n = splitNet(n, true, u0 / u1).second;
+        n = splitNet(n, true, u0 / u1, Keep::Right).second;
     if (v1.lo != 1 || v1.hi != 1)
-        n = splitNet(n, false, v1).first;
+        n = splitNet(n, false, v1, Keep::Left).first;
     if (v0.lo != 0 || v0.hi != 0)
-        n = splitNet(n, false, v0 / v1).second;
+        n = splitNet(n, false, v0 / v1, Keep::Right).second;
     return n;
 }
 IV netBounds(const Net &n) {
@@ -193,36 +261,12 @@ IV netBounds(const Net &n) {
     }
     return out;
 }
-IV netMiddle(Net n) {
-    n.ready = false;
-    while (n.nu > 1 || n.nv > 1) {
-        if (n.nu > 1) {
-            auto p = splitNet(n, true);
-            for (int j = 0; j < n.nv; ++j) {
-                n.h[n.index(0, j)] = p.first.h[n.index(n.nu - 1, j)];
-                n.w[n.index(0, j)] = p.first.w[n.index(n.nu - 1, j)];
-            }
-            n.nu = 1;
-            n.h.resize(std::size_t(n.nv));
-            n.w.resize(std::size_t(n.nv));
-        }
-        if (n.nv > 1) {
-            auto p = splitNet(n, false);
-            n.h.resize(1);
-            n.h.front() = p.first.h.back();
-            n.w.resize(1);
-            n.w.front() = p.first.w.back();
-            n.nv = 1;
-        }
-    }
-    return n.h[0] / n.w[0];
-}
 IV derivative(const Net &net, bool alongU, std::vector<IV> *coeffs = nullptr, I *denominator = nullptr) {
     const int pu = net.nu - 1, pv = net.nv - 1, degree = alongU ? pu : pv;
     if (degree == 0)
         return vec(Vec3());
     const bool independent = alongU ? net.independentU : net.independentV;
-    Net n = net;
+    Net n = geometryNet(net);
     const Vec3 origin = midpoint(n.h.front() / n.w.front());
     for (std::size_t i = 0; i < n.h.size(); ++i)
         n.h[i] = n.h[i] - vec(origin) * n.w[i];
@@ -401,7 +445,17 @@ class Validator {
     SweepSurfaceValidationOptions options;
     SweepSurfaceValidationResult result;
     std::vector<Cell> cells;
+    std::vector<IV> cellBounds;
+    using LocalKey = std::pair<int, std::array<double, 4>>;
+    std::map<LocalKey, bool> localResults;
+    // Coppie di campate intere, senza restrizioni del bordo comune.
+    using SeamKey = std::array<std::size_t, 4>;
+    std::map<SeamKey, double> seamGaps;
     std::map<int, Family> families;
+    // I worker leggono solo le celle originali con i coefficienti già
+    // preparati. Le suddivisioni, i contatori e le cache restano locali.
+    const Validator *atlas = nullptr;
+    bool validateTree(Node &root, unsigned workers);
     bool extracted = false;
     bool visit() {
         cancellationPoint();
@@ -416,6 +470,7 @@ class Validator {
     bool coverage();
     std::unique_ptr<Node> build(std::vector<int> items);
     bool local(const Node &a, const Node &b);
+    bool certifyRegion(const Family &f, const Rect &r);
     bool monotone(const std::vector<Cell> &patches, double gap, double tolerance);
     bool separated(const Node &a, const Node &b);
     bool splitNode(Node &n);
@@ -445,7 +500,7 @@ bool Validator::extract() {
         const auto &uk = s.uKnots();
         const auto &vk = s.vKnots();
         const auto ud = s.uDomain(), vd = s.vDomain();
-        if (pu < 1 || pv < 1 || pu > 32 || pv > 32 || !ud.isFinite() || !vd.isFinite())
+        if (pu < 1 || pv < 1 || pu > maxDegree || pv > maxDegree || !ud.isFinite() || !vd.isFinite())
             return false;
         for (const auto *knots : {&uk, &vk}) {
             const int degree = knots == &uk ? pu : pv;
@@ -667,7 +722,7 @@ std::unique_ptr<Node> Validator::build(std::vector<int> items) {
         const auto &c = cells[std::size_t(i)];
         if (c.family != n->family)
             n->family = -1;
-        n->bounds = merge(n->bounds, {netBounds(c.net)});
+        n->bounds = merge(n->bounds, {cellBounds[i]});
         n->rect.u0 = std::min(n->rect.u0, c.box.u0);
         n->rect.u1 = std::max(n->rect.u1, c.box.u1);
         n->rect.v0 = std::min(n->rect.v0, c.box.v0);
@@ -682,7 +737,7 @@ std::unique_ptr<Node> Validator::build(std::vector<int> items) {
         if (n->bounds.xyz[k].hi - n->bounds.xyz[k].lo > n->bounds.xyz[axis].hi - n->bounds.xyz[axis].lo)
             axis = k;
     std::sort(items.begin(), items.end(), [&](int a, int b) {
-        return mid(netBounds(cells[std::size_t(a)].net)[axis]) < mid(netBounds(cells[std::size_t(b)].net)[axis]);
+        return mid(cellBounds[a][axis]) < mid(cellBounds[b][axis]);
     });
     const auto m = items.begin() + std::ptrdiff_t(items.size() / 2);
     n->a = build(std::vector<int>(items.begin(), m));
@@ -729,6 +784,9 @@ bool Validator::monotone(const std::vector<Cell> &patches, double gap, double to
                                            ((I(j == 0 ? p.box.u1 : p.box.v1) - I(j == 0 ? p.box.u0 : p.box.v0)) *
                                             I(j == 0 ? scaleU : scaleV)));
         }
+        // L'inviluppo può solo allargarsi e il test richiede diagonali positive.
+        if (matrix[0][0].lo <= 0 || matrix[1][1].lo <= 0)
+            return false;
         lipschitz = std::max(lipschitz, lip);
     }
     for (double s : {aa / bb, bb / aa, 1., .1, 10., .01, 100.}) {
@@ -758,7 +816,7 @@ bool Validator::monotone(const std::vector<Cell> &patches, double gap, double to
 bool Validator::local(const Node &a, const Node &b) {
     if (!visit() || a.family < 0 || a.family != b.family)
         return false;
-    const Family &f = families.at(a.family);
+    const Family &f = (atlas ? atlas->families : families).at(a.family);
     const auto shift = [&](double a0, double a1, double b0, double b1, double period) {
         double best = 0, size = std::max(a1, b1) - std::min(a0, b0);
         if (period > 0)
@@ -775,6 +833,21 @@ bool Validator::local(const Node &a, const Node &b) {
                  sv = shift(a.rect.v0, a.rect.v1, b.rect.v0, b.rect.v1, f.vp);
     const Rect r{std::min(a.rect.u0, b.rect.u0 + su), std::max(a.rect.u1, b.rect.u1 + su),
                  std::min(a.rect.v0, b.rect.v0 + sv), std::max(a.rect.v1, b.rect.v1 + sv)};
+    // Più coppie di nodi possono coprire lo stesso rettangolo. La prova
+    // dipende solo dalla famiglia e dal dominio, inclusa la traslazione.
+    // La cache vive per una sola validazione. Ogni visita resta a budget.
+    const LocalKey key{a.family, {r.u0, r.u1, r.v0, r.v1}};
+    const auto known = localResults.find(key);
+    if (known != localResults.end())
+        return known->second;
+    const bool certified = certifyRegion(f, r);
+    if (localResults.size() >= 2048)
+        localResults.clear();
+    localResults.emplace(key, certified);
+    return certified;
+}
+bool Validator::certifyRegion(const Family &f, const Rect &r) {
+    const auto &source = atlas ? atlas->cells : cells;
     std::vector<Cell> query;
     struct Candidate {
         const Cell *c;
@@ -792,7 +865,7 @@ bool Validator::local(const Node &a, const Node &b) {
             const auto start = std::upper_bound(f.maxV.begin(), f.maxV.end(), down(r.v0 - v));
             const std::size_t begin = std::size_t(start - f.maxV.begin());
             for (std::size_t oi = begin; oi < f.order.size(); ++oi) {
-                const auto &c = cells[std::size_t(f.order[oi])];
+                const auto &c = source[std::size_t(f.order[oi])];
                 if (c.box.v0 >= up(r.v1 - v))
                     break;
                 const Rect x{std::max(r.u0, c.box.u0 + u), std::min(r.u1, c.box.u1 + u), std::max(r.v0, c.box.v0 + v),
@@ -805,17 +878,28 @@ bool Validator::local(const Node &a, const Node &b) {
             }
         }
     }
+    query.reserve(candidates.size());
     for (const auto &candidate : candidates) {
         const auto &c = *candidate.c;
         const auto &x = candidate.box;
         const double u = candidate.u, v = candidate.v;
         prepare(c.net);
-        Cell p = c;
-        if (x.u0 != c.box.u0 + u || x.u1 != c.box.u1 + u || x.v0 != c.box.v0 + v || x.v1 != c.box.v1 + v)
-            p.net = restrictNet(c.net, (I(x.u0) - I(c.box.u0) - I(u)) / (I(c.box.u1) - I(c.box.u0)),
-                                (I(x.u1) - I(c.box.u0) - I(u)) / (I(c.box.u1) - I(c.box.u0)),
-                                (I(x.v0) - I(c.box.v0) - I(v)) / (I(c.box.v1) - I(c.box.v0)),
-                                (I(x.v1) - I(c.box.v0) - I(v)) / (I(c.box.v1) - I(c.box.v0)));
+        Cell p;
+        p.entry = c.entry;
+        p.family = c.family;
+        p.depth = c.depth;
+        if (x.u0 != c.box.u0 + u || x.u1 != c.box.u1 + u || x.v0 != c.box.v0 + v || x.v1 != c.box.v1 + v) {
+            // Senza traslazione periodica gli estremi comuni valgono
+            // esattamente 0 e 1, evitando tagli inutili di de Casteljau.
+            const auto relative = [](double x, double lo, double hi, double shift) {
+                if (shift == 0) return ratio(x, lo, hi);
+                return (I(x) - I(lo) - I(shift)) / (I(hi) - I(lo));
+            };
+            p.net = restrictNet(c.net, relative(x.u0, c.box.u0, c.box.u1, u), relative(x.u1, c.box.u0, c.box.u1, u),
+                                relative(x.v0, c.box.v0, c.box.v1, v), relative(x.v1, c.box.v0, c.box.v1, v));
+        } else {
+            p.net = c.net;
+        }
         p.box = x;
         query.push_back(std::move(p));
     }
@@ -855,8 +939,24 @@ bool Validator::local(const Node &a, const Node &b) {
             const bool ordinary = a.entry == b.entry && a.box.u0 >= e.u.lo && a.box.u1 <= e.u.hi &&
                                   b.box.u0 >= e.u.lo && b.box.u1 <= e.u.hi && a.box.v0 >= e.v.lo &&
                                   a.box.v1 <= e.v.hi && b.box.v0 >= e.v.lo && b.box.v1 <= e.v.hi;
-            if (!ordinary)
+            if (ordinary) continue;
+            const auto full = [&](std::size_t k) {
+                const auto &p = candidates[k];
+                const Rect &box = p.c->box;
+                return p.box.u0 == box.u0 + p.u && p.box.u1 == box.u1 + p.u
+                    && p.box.v0 == box.v0 + p.v && p.box.v1 == box.v1 + p.v
+                    && lo == (along ? p.box.v0 : p.box.u0) && hi == (along ? p.box.v1 : p.box.u1);
+            };
+            if (full(i) && full(j)) {
+                const SeamKey key{std::size_t(candidates[i].c - source.data()), std::size_t(candidates[j].c - source.data()),
+                                  std::size_t(along), std::size_t(ah)};
+                if (seamGaps.size() >= 4096) seamGaps.clear();
+                auto [it, fresh] = seamGaps.try_emplace(key);
+                if (fresh) it->second = edgeGap(trim(a), trim(b), along, ah, bh);
+                totalGap = totalGap + I(it->second);
+            } else {
                 totalGap = totalGap + I(edgeGap(trim(a), trim(b), along, ah, bh));
+            }
         }
     return finite(totalGap) && monotone(query, totalGap.hi, f.tolerance);
 }
@@ -865,13 +965,15 @@ bool Validator::separated(const Node &a, const Node &b) {
         return true;
     if (!a.part || !b.part)
         return false;
-    std::vector<Vec3> axes;
-    for (const Node *n : {&a, &b}) {
-        prepare(n->part->net);
-        axes.push_back(cross(midpoint(n->part->net.du), midpoint(n->part->net.dv)));
-    }
-    axes.push_back(midpoint(netMiddle(a.part->net)) - midpoint(netMiddle(b.part->net)));
-    for (Vec3 axis : axes) {
+    // I centri delle box suggeriscono solo un asse. La separazione
+    // richiede comunque proiezioni disgiunte di tutti i poli.
+    const auto normal = [](const Net &n) {
+        prepare(n);
+        return cross(midpoint(n.du), midpoint(n.dv));
+    };
+    for (int i = 0; i < 3; ++i) {
+        const Vec3 axis = i == 0 ? midpoint(a.bounds.xyz) - midpoint(b.bounds.xyz)
+                                 : normal(i == 1 ? a.part->net : b.part->net);
         if (!isFinite(axis) || !(norm(axis) > 0))
             continue;
         I ranges[2];
@@ -882,6 +984,7 @@ bool Validator::separated(const Node &a, const Node &b) {
                 const I x = project(n->part->net.h[i] / n->part->net.w[i], axis);
                 ranges[side] = first ? x : hull(ranges[side], x);
                 first = false;
+                if (side && ranges[1].lo <= ranges[0].hi && ranges[1].hi >= ranges[0].lo) break;
             }
             ++side;
         }
@@ -898,22 +1001,31 @@ bool Validator::splitNode(Node &n) {
         return false;
     }
     prepare(n.part->net);
-    const double u = norm(midpoint(n.part->net.du)),
-                 v = norm(
-                     midpoint(n.part->net.dv)); // On anisotropic rectangles, repeatedly bisecting the physically longer
-    // direction can leave the Jacobian variation in the other direction intact.
-    // Alternation only chooses the next subdivision; all certificates are unchanged.
-    const bool anisotropic = u / 4 > v || v / 4 > u;
-    const bool along = anisotropic ? n.part->depth % 2 == 0 : u >= v;
+    // Su una patch lunga e quasi rettilinea è più utile ridurre la
+    // variazione relativa delle derivate. Dopo i primi tagli alterniamo
+    // per garantire progresso in entrambe le direzioni parametriche.
+    const auto spread = [](const IV &d, double magnitude) {
+        double width = 0;
+        for (const auto r : d)
+            width += (r.hi - r.lo) * (r.hi - r.lo);
+        return width / (magnitude * magnitude);
+    };
+    const auto &net = n.part->net;
+    const double u = norm(midpoint(net.du)), v = norm(midpoint(net.dv));
+    const bool along = n.part->depth < 4 && u > 0 && v > 0
+        ? spread(net.du, u) > spread(net.dv, v)
+        : n.part->depth % 2 == 0;
     auto parts = splitNet(n.part->net, along);
     n.a = std::make_unique<Node>();
     n.b = std::make_unique<Node>();
     for (int k = 0; k < 2; ++k) {
         auto &child = k ? *n.b : *n.a;
         child.family = n.family;
-        child.part = std::make_unique<Cell>(*n.part);
+        child.part = std::make_unique<Cell>();
+        child.part->entry = n.part->entry;
+        child.part->family = n.part->family;
         child.part->net = k ? std::move(parts.second) : std::move(parts.first);
-        ++child.part->depth;
+        child.part->depth = n.part->depth + 1;
         child.rect = n.rect;
         if (along) {
             const double m = .5 * n.rect.u0 + .5 * n.rect.u1;
@@ -1044,6 +1156,55 @@ SweepSurfaceCapContactResult Validator::capContact(const Frame3 &plane, SweepSur
     out.confined = found;
     return out;
 }
+// Il test sul singolo nodo precede quelli sui figli. Il confronto
+// fra fratelli avviene solo dopo entrambe le verifiche, così le parti
+// modificate da splitNode appartengono sempre a un solo worker.
+bool Validator::validateTree(Node &root, unsigned workers) {
+    std::vector<Node *> level{&root};
+    std::vector<std::vector<Node *>> joins;
+    while (!level.empty() && level.size() < workers && level.front()->items.size() >= 64) {
+        auto &pairsAtLevel = joins.emplace_back();
+        std::vector<Node *> next;
+        for (auto *n : level) {
+            if (!visit()) return false;
+            if (local(*n, *n)) continue;
+            if (n->leaf()) return false;
+            pairsAtLevel.push_back(n);
+            next.push_back(n->a.get());
+            next.push_back(n->b.get());
+        }
+        level.swap(next);
+    }
+    const auto batch = [&](const std::vector<Node *> &nodes, bool cross) {
+        if (nodes.empty()) return true;
+        auto budget = options;
+        budget.maxVisits = (options.maxVisits - result.visits) / nodes.size();
+        budget.maxCells = (options.maxCells - result.cells) / nodes.size();
+        std::vector<SweepSurfaceValidationResult> results(nodes.size());
+        parallelFor(nodes.size(), workers, [&](std::size_t i) {
+            Validator task(entries, budget);
+            task.atlas = this;
+            Node &n = *nodes[i];
+            if (cross ? task.pairs(*n.a, *n.b) : task.self(n)) {
+                results[i] = task.result;
+                results[i].status = SweepSurfaceValidationStatus::Certified;
+            }
+        }, RebuildScope::reserved());
+        for (const auto &part : results) {
+            if (part.status != SweepSurfaceValidationStatus::Certified) return false;
+            result.cells += part.cells;
+            result.visits += part.visits;
+            result.deepestSubdivision = std::max(result.deepestSubdivision, part.deepestSubdivision);
+            result.adjacencyDeviation = std::max(result.adjacencyDeviation, part.adjacencyDeviation);
+        }
+        return true;
+    };
+    if (!batch(level, false)) return false;
+    for (auto it = joins.rbegin(); it != joins.rend(); ++it)
+        if (!batch(*it, true)) return false;
+    return true;
+}
+
 SweepSurfaceValidationResult Validator::run() {
     if (!extract() || !coverage()) {
         if (result.diagnostic.empty())
@@ -1053,8 +1214,33 @@ SweepSurfaceValidationResult Validator::run() {
     std::vector<int> ids(cells.size());
     for (std::size_t i = 0; i < ids.size(); ++i)
         ids[i] = int(i);
-    auto root = build(std::move(ids));
-    if (self(*root)) {
+    cellBounds.clear();
+    cellBounds.reserve(cells.size());
+    for (const auto &c : cells)
+        cellBounds.push_back(netBounds(c.net));
+    bool certified = false;
+    const unsigned workers = std::min({16u, threadCount(0), parallelDepth ? RebuildScope::reserved() : 16u});
+    // Limita la memoria per i numeratori delle derivate preparati insieme.
+    std::size_t coefficients = 0;
+    for (const auto &c : cells) coefficients += c.net.h.size();
+    const bool distribute = workers > 1 && cells.size() >= 128 && coefficients <= 131072 &&
+                            result.cells < options.maxCells && result.visits < options.maxVisits;
+    auto root = distribute ? build(ids) : build(std::move(ids));
+    if (distribute) {
+        const auto initial = result;
+        parallelFor(cells.size(), workers, [&](std::size_t i) { prepare(cells[i].net); }, RebuildScope::reserved());
+        certified = validateTree(*root, workers);
+        if (!certified) {
+            // Una quota locale può esaurirsi anche se il budget globale
+            // basta. Ripeti in ordine originale anche per le diagnostiche.
+            result = initial;
+            localResults.clear();
+            seamGaps.clear();
+            root.reset();
+            root = build(std::move(ids));
+        }
+    }
+    if (certified || self(*root)) {
         result.status = SweepSurfaceValidationStatus::Certified;
         result.diagnostic = "superfici sweep certificate";
     } else if (result.diagnostic.empty())

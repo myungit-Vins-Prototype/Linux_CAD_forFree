@@ -2,6 +2,7 @@
 #include "forgeCad2026_viewport_internal.h"
 #include "forgeCad2026_ribbon_preview.h"
 #include "cad_memory.h"
+#include "cad_mesh_heap.h"
 #include <QGraphicsDropShadowEffect>
 #include <QApplication>
 
@@ -158,18 +159,16 @@ void CadViewport::setTessellationQuality(int quality) {
     for (int index=0;index<extrusions_.size();++index)
         if (eager || isBodyDrawn(index)) requested.append(index);
     ensureBodyDisplays(requested);
-    constexpr quint64 largeReduction=64ull*1024*1024;
-    const auto currentBytes=meshBytes();
-    if(tessellationQuality_<previousQuality && (previousBytes.cpu>currentBytes.cpu+largeReduction
-                                               || previousBytes.gpu>currentBytes.gpu+largeReduction)) {
+    if(tessellationQuality_<previousQuality) {
+        const auto currentBytes=meshBytes();
+        const auto drop=[](quint64 oldBytes,quint64 bytes) { return oldBytes>bytes ? oldBytes-bytes : 0; };
+        const auto reduction=std::max(drop(previousBytes.cpu,currentBytes.cpu),drop(previousBytes.gpu,currentBytes.gpu));
         // Anche a vista ferma/nascosta, le vecchie copie CPU non devono
         // restare vive nella cache GL. Gli snapshot Undo restano intatti.
-        if(context() && isValid()) {
+        if(reduction>64ull*1024*1024 && context() && isValid()) {
             makeCurrent();displayCache_.clear();doneCurrent();
         }
-        // Le mesh temporanee dei worker sono gia' distrutte. Su glibc le
-        // loro arene possono trattenere molti GiB liberi senza restituirli.
-        ForgeCad::releaseUnusedHeapMemory();
+        ForgeCad::NativeMemory::MeshHeapPolicy::reduced(reduction);
     }
     update();
 }

@@ -19,7 +19,7 @@ static void reopenedPreviewGrid(bool gl) {
     };
     QTemporaryDir directory;
     require(directory.isValid(), "cartella per riaprire le anteprime U/V");
-    for (const BodyFeature type : {BodyFeature::Extrusion, BodyFeature::Revolution, BodyFeature::Loft}) {
+    for (const BodyFeature type : {BodyFeature::Extrusion, BodyFeature::Revolution, BodyFeature::Loft, BodyFeature::Sweep}) {
         SketchObject profile;
         profile.segments = {{{2,0},{4,0}},{{4,0},{4,2}},{{4,2},{2,2}},{{2,2},{2,0}}};
         if (type == BodyFeature::Revolution) profile.plane = 1;
@@ -31,6 +31,13 @@ static void reopenedPreviewGrid(bool gl) {
         definition.distance = 5.;
         definition.revolveAxis = -2;
         definition.revolveAngle = 90.;
+        if (type == BodyFeature::Sweep) {
+            SketchObject path;
+            path.plane = 1;
+            path.segments = {{{0,0},{0,6}}};
+            state.sketches.append(path);
+            definition.pathSketch = 1;
+        }
         if (type == BodyFeature::Loft) {
             auto upper = profile;
             upper.customFrame = true;
@@ -46,6 +53,7 @@ static void reopenedPreviewGrid(bool gl) {
             source.loadDocument(state);
             source.requestPreview(definition);
             settle(source);
+            require(source.previewRenderStyle().transparent, "anteprima trasparente in creazione");
             const auto expected = source.preview_.display.constructionCurves;
             require(!expected.isEmpty(), "griglia U/V disponibile in creazione");
             require((type == BodyFeature::Extrusion ? source.createExtrusion(definition, "Estrusione")
@@ -76,11 +84,13 @@ static void reopenedPreviewGrid(bool gl) {
 
             using Frame = Gui::ViewportFrame;
             const auto frame = view.buildViewportFrame();
+            require(view.previewRenderStyle().transparent && !frame.geometry[size_t(Frame::Pass::PreviewFaces)].empty(),
+                    "la modifica emette le facce nel passaggio trasparente");
             const auto &edges = frame.geometry[size_t(Frame::Pass::PreviewEdges)];
             require(std::any_of(edges.begin(), edges.end(), [&](const auto &item) {
                 return item.key.source == Frame::GeometryKey::Source::Polylines
                     && item.key.data[0] == grid.constData();
-            }), "la scena del viewport emette la griglia U/V anche sulla funzione opaca");
+            }), "la scena del viewport emette la griglia U/V sulla funzione riaperta");
 
             if (gl && withCache) {
                 view.setRendererCallback([](const QString &renderer) {
@@ -395,6 +405,65 @@ static void editPreviewReuse(const QString &path = {}, bool gl = false) {
             require(combined.preview_.valid && !combined.previewRunning_
                     && combined.preview_.display.vertices.storageKey() == patch.vertices.storageKey(),
                     "riapertura della rivoluzione riusa la patch senza worker");
+        }
+        for (const int operation : {1, 2}) {
+            CadViewport combined;
+            SketchObject profile, path;
+            CurveObject circle;
+            circle.tool = DrawingTool::Circle;
+            circle.controlPoints = {QPointF(0,0), QPointF(.5,0)};
+            recalculateCurve(circle, 1);
+            profile.curves.append(circle);
+            path.plane = 1;
+            path.segments = {{{0,0},{0,3}}};
+            combined.sketches_ = {profile, path};
+            PrimitiveParameters box;
+            box.size[0] = 4;
+            box.size[1] = 3;
+            box.size[2] = 1;
+            box.origin[0] = -2;
+            box.origin[1] = -1.5;
+            box.origin[2] = .7;
+            require(combined.createPrimitive(box, "Base").isEmpty(), "base della sweep combinata");
+            ExtrusionObject tool;
+            tool.feature = BodyFeature::Sweep;
+            tool.sketchIndex = 0;
+            tool.pathSketch = 1;
+            tool.mergeOperation = operation;
+            tool.mergeAuto = false;
+            tool.mergeBodies = {0};
+            combined.requestPreview(tool);
+            settle(combined);
+            const auto grid = combined.preview_.display.constructionCurves;
+            require(combined.previewRenderStyle().transparent && !grid.isEmpty(), "sweep combinata con griglia in creazione");
+            require(combined.createBody(tool).isEmpty(), "conferma della sweep combinata");
+            // Una nuova B-Rep evita di misurare soltanto la cache della creazione.
+            QTemporaryDir directory;
+            const auto file = directory.filePath("sweep.prt");
+            DocumentState restored;
+            require(saveDocumentFile(file, combined.currentDocument(), true).isEmpty()
+                    && loadDocumentFile(file, restored).isEmpty(), "riapertura sweep combinata");
+            CadViewport edited;
+            edited.loadDocument(restored);
+            require(edited.prepareStoryboardEdit(false, 1) == 1, "recupero della base come nel pannello Modifica");
+            edited.ensureBodyDisplay(1);
+            const auto result = edited.extrusions_.at(1);
+            edited.requestPreview(result, 1);
+            settle(edited);
+            const auto &preview = edited.preview_;
+            require(preview.geometry == result.forgeBody && !preview.sceneResult && edited.previewRenderStyle().transparent
+                    && preview.display.constructionCurves == grid, "patch trasparente e stesse U/V in modifica");
+            require(preview.retainedDisplay.vertices.isEmpty() == (operation == 1),
+                    "solo la sottrazione mostra le facce conservate del risultato");
+            if (operation == 2)
+                require(preview.display.vertices.size() + preview.retainedDisplay.vertices.size() == result.display.vertices.size(),
+                        "il taglio ripartisce tutti i triangoli della scena");
+            auto patch = preview.display;
+            edited.clearPreview();
+            edited.requestPreview(result, 1);
+            require(edited.preview_.valid && !edited.previewRunning_
+                    && edited.preview_.display.vertices.storageKey() == patch.vertices.storageKey(),
+                    "riapertura immediata della patch sweep");
         }
         // Corpo nuovo e funzione additiva, compresi risultati multipli/esclusioni.
         for (bool featureOnly : {false,true}) {

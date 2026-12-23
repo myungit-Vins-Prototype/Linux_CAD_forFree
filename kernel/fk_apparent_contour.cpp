@@ -2,6 +2,8 @@
 #include "fk_classify.h"
 #include "fk_intersect.h"
 #include "fk_cancel.h"
+#include "fk_curve_algo.h"
+#include "fk_nurbs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +31,57 @@ std::vector<Vec3> boundaryCuts(const Body &body, FaceId face, const Plane &plane
             for (double t : {range.lo, range.hi}) points.push_back(edge.curve->point(t));
     }
     return points;
+}
+// In vista laterale i due meridiani nel piano normale alla vista
+// sono contorni esatti se il profilo giace in un piano assiale.
+// Verifichiamo il piano su tutti i poli, anche per profili trimmati.
+void revolutionContours(const Body &body, FaceId face, const RevolutionSurface &surface,
+                        const Vec3 &direction, double tolerance, std::vector<ApparentContour> &out) {
+    const auto axis = surface.axisDirection(), origin = surface.axisPoint();
+    const auto domain = surface.vDomain();
+    if (std::abs(dot(axis, direction)) > 1e-10 || !domain.isFinite()) return;
+    std::vector<BSplineCurve<3>> pieces;
+    try {
+        pieces = rationalBezierPieces(*surface.meridian(), domain);
+    } catch (const std::domain_error &) { return; }
+    Vec3 radial;
+    double radius = 0;
+    for (const auto &piece : pieces) for (const auto &pole : piece.poles()) {
+        const auto d = pole - origin;
+        const auto r = d - dot(d, axis) * axis;
+        if (norm(r) > radius) { radius = norm(r); radial = r; }
+    }
+    if (radius <= tolerance) return;
+    radial = normalized(radial);
+    const auto normal = normalized(cross(axis, radial));
+    for (const auto &piece : pieces) for (const auto &pole : piece.poles())
+        if (std::abs(dot(pole - origin, normal)) > 256 * kMachineEpsilon * std::max({1., norm(pole), norm(origin)}))
+            return;
+
+    const auto across = normalized(cross(axis, direction));
+    const auto points = boundaryCuts(body, face, Plane(Frame3(origin, cross(axis, across), axis)), tolerance);
+    const FaceClassifier classifier(body, face, tolerance);
+    for (int side : {-1, 1}) {
+        const auto target = double(side) * across;
+        const auto curve = surface.uIso(std::atan2(dot(normal, target), dot(radial, target)));
+        std::vector<double> cuts{domain.lo, domain.hi};
+        for (const auto &point : points) {
+            const auto hit = projectPoint(*curve, point, domain);
+            if (hit.distance <= tolerance) cuts.push_back(hit.parameter);
+        }
+        std::sort(cuts.begin(), cuts.end());
+        for (std::size_t i = 1; i < cuts.size(); ++i) {
+            const Interval range{cuts[i-1], cuts[i]};
+            if (range.length() <= 0.) continue;
+            const auto mid = curve->point(.5 * (range.lo + range.hi));
+            if (distance(mid, curve->point(range.lo)) <= tolerance && distance(mid, curve->point(range.hi)) <= tolerance)
+                continue;
+            if (classifier.classify(mid) == PointLocation::Outside) continue;
+            if (!out.empty() && out.back().curve == curve && out.back().range.hi == range.lo)
+                out.back().range.hi = range.hi;
+            else out.push_back({curve, range, side});
+        }
+    }
 }
 void circleContours(const Body &body, FaceId face, const std::shared_ptr<const Circle<3>> &circle,
                     const Plane &plane, int side, double tolerance, std::vector<ApparentContour> &out) {
@@ -110,6 +163,8 @@ std::vector<ApparentContour> faceApparentContours(const Body &body, FaceId faceI
             }
             for (const auto range : retained) out.push_back({line, range, side});
         }
+    } else if (type == SurfaceType::Revolution) {
+        revolutionContours(body, faceId, static_cast<const RevolutionSurface &>(*face.surface), direction, tolerance, out);
     } else if (type == SurfaceType::Sphere) {
         const auto &sphere = static_cast<const SphericalSurface &>(*face.surface);
         const Frame3 plane(sphere.frame().origin(), direction,

@@ -23,7 +23,7 @@
 #include "fk_planar_blend_trim.h"
 #include "fk_ruled_wall.h"
 #include "fk_parallel.h"
-#include "fk_sew.h"
+#include "fk_sew_volume.h"
 #include "fk_surface.h"
 #include "fk_surface_algo.h"
 #include "fk_transform.h"
@@ -119,10 +119,13 @@ std::vector<std::pair<FaceId, Vec3>> facePoints(const Body &body, const std::vec
     return result;
 }
 
-Body sewSolid(std::vector<const Body *> sheets, double tolerance, const char *what, const std::vector<const BodyHistory *> &sources, BodyHistory *history) {
+Body sewSolid(const std::vector<const Body *> &sheets, double tolerance, const char *what,
+              const std::vector<const BodyHistory *> &sources, BodyHistory *history, double normalThickness = 0.) {
     const detail::PhaseTimer timer("spessore: cucitura finale");
     BodyHistory stage;
-    SewResult sewn = sewSheets(sheets, tolerance, true, history?&stage:nullptr);
+    SewResult sewn = normalThickness > 0.
+        ? detail::sewThickening(sheets, tolerance, normalThickness, history ? &stage : nullptr)
+        : sewSheets(sheets, tolerance, true, history ? &stage : nullptr);
     if (!sewn.solid)
         throw std::domain_error(std::string("spessore: ") + what + " non si chiude in un solido (" + std::to_string(sewn.freeEdges) + " bordi liberi)");
     if(history)*history=detail::transportHistory(stage,sources);
@@ -451,7 +454,7 @@ Body thickenAlongNormal(const Body &sheet, const std::vector<FreeEdge> &free, do
             for (const auto &wall : walls.histories) sources.push_back(&wall);
             BodyHistory sewnHistory;
             Body result = sewSolid(sheets, walls.sewTolerance, "la superficie ispessita lungo la normale", sources,
-                                   history ? &sewnHistory : nullptr);
+                                   history ? &sewnHistory : nullptr, s1 - s0);
             if (contracted && (result.shells().size() != sheet.shells().size() || !checkBody(result, {true, true}).empty()))
                 throw std::domain_error("spessore: la contrazione del raccordo non forma un solido valido");
             if (history) *history = std::move(sewnHistory);

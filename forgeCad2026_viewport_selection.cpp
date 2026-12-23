@@ -958,7 +958,7 @@ QPointF CadViewport::snapPoint(const QPointF &point, bool snapToGrid ) {
         }
     }
     if (geometrySnap_ && activeSketchObject()
-        && !(originSnap_ && result.kind == SnapKind::Endpoint && result.point == QPointF())) {
+        && result.kind != SnapKind::Endpoint) {
         const auto intersection = ForgeCad::snapIntersection(point, *activeSketchObject(), sketchReferenceCache(), tolerance);
         if (intersection.found && (result.kind == SnapKind::None || result.kind == SnapKind::Nearest
             || (result.kind!=SnapKind::Endpoint && pointDistance(point, intersection.point) <= pointDistance(point, result.point) + 1e-9))) {

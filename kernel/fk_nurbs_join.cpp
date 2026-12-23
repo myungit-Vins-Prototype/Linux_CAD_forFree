@@ -32,13 +32,15 @@ BSplineSurface orient(const BSplineSurface &s, bool swap, bool reverseU, bool re
     const int nu = swap ? s.vPoleCount() : s.uPoleCount(), nv = swap ? s.uPoleCount() : s.vPoleCount();
     std::vector<Vec3> poles;
     std::vector<double> weights;
+    poles.reserve(std::size_t(nu) * nv);
+    weights.reserve(std::size_t(nu) * nv);
     for (int i = 0; i < nu; ++i) for (int j = 0; j < nv; ++j) {
         const int a = reverseU ? nu - 1 - i : i, b = reverseV ? nv - 1 - j : j;
         poles.push_back(swap ? s.pole(b, a) : s.pole(a, b));
         weights.push_back(swap ? s.weight(b, a) : s.weight(a, b));
     }
     return BSplineSurface(swap ? s.vDegree() : s.uDegree(), swap ? s.uDegree() : s.vDegree(),
-                          u, v, nu, nv, std::move(poles), std::move(weights));
+                          std::move(u), std::move(v), nu, nv, std::move(poles), std::move(weights));
 }
 
 // Elevazione omogenea: preserva anche il parametro. standardBezierPieces
@@ -109,15 +111,14 @@ std::shared_ptr<const BSplineSurface> concatenate(const BSplineSurface &left, co
         const double mapped = left.vDomain().lo+ratioV*(right.vKnots()[i]-right.vDomain().lo);
         if (std::fabs(mapped-left.vKnots()[i]) > coefficientRoundoff*std::max({1.0,std::fabs(mapped),std::fabs(left.vKnots()[i])})) return {};
     }
-    std::vector<Vec3> rightPoles;
-    std::vector<double> rightWeights;
-    for (int i=0;i<right.uPoleCount();++i) for (int j=0;j<right.vPoleCount();++j) {
-        rightPoles.push_back(right.pole(i,j)); rightWeights.push_back(right.weight(i,j));
-    }
-    const BSplineSurface aligned(right.uDegree(),right.vDegree(),right.uKnots(),left.vKnots(),
-        right.uPoleCount(),right.vPoleCount(),rightPoles,rightWeights);
-    const int degree = std::max(left.uDegree(),right.uDegree());
-    const auto a = elevateU(left,degree), b = elevateU(aligned,degree);
+    // La griglia trasversale e' gia' verificata. L'elevazione usa
+    // solo i nodi U e il risultato prende i nodi V dalla carta sinistra.
+    const int degree = std::max(left.uDegree(), right.uDegree());
+    std::optional<BSplineSurface> raised;
+    if (left.uDegree() < degree) raised = elevateU(left, degree);
+    if (right.uDegree() < degree) raised = elevateU(right, degree);
+    const auto &a = left.uDegree() == degree ? left : *raised;
+    const auto &b = right.uDegree() == degree ? right : *raised;
     const int na = a.uPoleCount(), nb = b.uPoleCount(), nv = a.vPoleCount();
     const double ratio = a.weight(na-1,0)/b.weight(0,0);
     if (!(ratio > 0.0) || !std::isfinite(ratio)) return {};
@@ -169,11 +170,13 @@ std::shared_ptr<const BSplineSurface> concatenate(const BSplineSurface &left, co
     for (std::size_t i=std::size_t(degree+1);i<b.uKnots().size();++i) knots.push_back(b.uKnots()[i]+shift);
     std::vector<Vec3> poles;
     std::vector<double> weights;
+    poles.reserve(std::size_t(na+nb-1)*nv);
+    weights.reserve(std::size_t(na+nb-1)*nv);
     for (int i=0;i<na+nb-1;++i) for (int j=0;j<nv;++j) {
         poles.push_back(i<na ? a.pole(i,j) : b.pole(i-na+1,j));
         weights.push_back(i<na ? a.weight(i,j) : ratio*b.weight(i-na+1,j));
     }
-    return std::make_shared<BSplineSurface>(degree,a.vDegree(),knots,a.vKnots(),na+nb-1,nv,poles,weights);
+    return std::make_shared<BSplineSurface>(degree,a.vDegree(),knots,a.vKnots(),na+nb-1,nv,std::move(poles),std::move(weights));
 }
 
 bool withinPolynomialBudget(const Curve<3> &original, const Curve<3> &replacement, const Interval &range, double budget) {
@@ -204,6 +207,30 @@ std::optional<JoinedNurbsSurface> joinTangentNurbs(const BSplineSurface &a, cons
     if (a.isUPeriodic() || a.isVPeriodic() || b.isUPeriodic() || b.isVPeriodic()) return {};
     for (bool swapA : {false,true}) for (bool swapB : {false,true})
         for (bool reverseA : {false,true}) for (bool reverseB : {false,true}) for (bool reverseV : {false,true}) {
+            // In G1 concatenate richiede lo stesso grado e numero di nodi
+            // trasversali. Verificarli prima di trasporre due reti di poli.
+            // In G0 le partizioni invece vengono uniformate qui sotto.
+            if (mode == JoinContinuity::Tangent) {
+                if ((swapA ? a.uDegree() : a.vDegree()) != (swapB ? b.uDegree() : b.vDegree())) continue;
+                if ((swapA ? a.uKnots() : a.vKnots()).size() != (swapB ? b.uKnots() : b.vKnots()).size()) continue;
+                // Senza elevazione i poli della giunzione sono quelli
+                // originali. Applica lo stesso test di posizione prima
+                // di trasporre e copiare le due reti complete.
+                if ((swapA ? a.vDegree() : a.uDegree()) == (swapB ? b.vDegree() : b.uDegree())) {
+                    const int count = swapA ? a.uPoleCount() : a.vPoleCount();
+                    const int ia = reverseA ? 0 : (swapA ? a.vPoleCount() : a.uPoleCount()) - 1;
+                    const int ib = reverseB ? (swapB ? b.vPoleCount() : b.uPoleCount()) - 1 : 0;
+                    double scale = 1., gap = 0.;
+                    for (int j = 0; j < count; ++j) {
+                        const int k = reverseV ? count - 1 - j : j;
+                        const Vec3 x = swapA ? a.pole(j, ia) : a.pole(ia, j);
+                        const Vec3 y = swapB ? b.pole(k, ib) : b.pole(ib, k);
+                        scale = std::max({scale, norm(x), norm(y)});
+                        gap = std::max(gap, distance(x, y));
+                    }
+                    if (gap > coefficientRoundoff * scale) continue;
+                }
+            }
             auto left=orient(a,swapA,reverseA,false), right=orient(b,swapB,reverseB,reverseV);
             if (mode==JoinContinuity::Position) {
                 // Nodi e gradi lungo il bordo possono differire. Costruisci

@@ -313,18 +313,25 @@ std::pair<VP<3>, P> composeCarrier(const Carrier &surface, int ku, int kv,
     };
     VP<3> composed{P{I(0)}, P{I(0)}, P{I(0)}};
     P denominator{I(0)};
+    const auto accumulate = [](P &to, const P &factor, I multiplier) {
+        if (to.size() == factor.size()) {
+            for (std::size_t k = 0; k < to.size(); ++k) to[k] = to[k] + factor[k] * multiplier;
+        } else {
+            to = sum(std::move(to), scaled(factor, multiplier));
+        }
+    };
     for (int i = 0; i <= surface.pu; ++i)
         for (int j = 0; j <= surface.pv; ++j) {
             const P factor = product(u[std::size_t(i)], v[std::size_t(j)]);
             if (rationalCarrier) {
                 const I weight = coefficient(i, j, [&](std::size_t k) { return surface.weights[k]; });
-                denominator = sum(denominator, scaled(factor, weight));
+                accumulate(denominator, factor, weight);
             } else if (i == 0 && j == 0) {
                 denominator = factor;
             }
             for (std::size_t axis = 0; axis < composed.size(); ++axis) {
                 const I pole = coefficient(i, j, [&](std::size_t k) { return surface.poles[k][axis]; });
-                composed[axis] = sum(composed[axis], scaled(factor, pole));
+                accumulate(composed[axis], factor, pole);
             }
         }
     return {std::move(composed), std::move(denominator)};

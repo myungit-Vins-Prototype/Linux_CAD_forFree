@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <algorithm>
@@ -15,6 +16,31 @@
 #include "fk_helix.h"
 
 namespace ForgeCad::Kernel {
+
+namespace detail {
+// Il costruttore valida anche i vecchi archivi. Su assi già ortonormali,
+// ripetere Gram-Schmidt può cambiare qualche bit a ogni apertura.
+struct CurveArchive {
+    template<int N>
+    static CurvePtr<N> line(const Vec<N> &origin, const Vec<N> &direction) {
+        auto result = std::make_shared<Line<N>>(origin, direction);
+        if (norm(direction - result->direction_) <= 8 * std::numeric_limits<double>::epsilon())
+            result->direction_ = direction;
+        return result;
+    }
+
+    template<class Conic, int N, class... Radii>
+    static CurvePtr<N> conic(const Vec<N> &center, const Vec<N> &x, const Vec<N> &y, Radii... radii) {
+        auto result = std::make_shared<Conic>(center, x, y, radii...);
+        constexpr auto roundoff = 8 * std::numeric_limits<double>::epsilon();
+        if (norm(x - result->x_) <= roundoff && norm(y - result->y_) <= roundoff) {
+            result->x_ = x;
+            result->y_ = y;
+        }
+        return result;
+    }
+};
+}
 
 class BodyReadPool {
 public:
@@ -435,16 +461,16 @@ private:
         switch (kind) {
         case LineKind: {
             const Vec<N> origin = in_.vec<N>(), direction = in_.vec<N>();
-            return std::make_shared<Line<N>>(origin, direction);
+            return detail::CurveArchive::line(origin, direction);
         }
         case CircleKind: {
             const Vec<N> center = in_.vec<N>(), x = in_.vec<N>(), y = in_.vec<N>();
-            return std::make_shared<Circle<N>>(center, x, y, in_.f64());
+            return detail::CurveArchive::conic<Circle<N>>(center, x, y, in_.f64());
         }
         case EllipseKind: {
             const Vec<N> center = in_.vec<N>(), x = in_.vec<N>(), y = in_.vec<N>();
             const double a = in_.f64(), b = in_.f64();
-            return std::make_shared<Ellipse<N>>(center, x, y, a, b);
+            return detail::CurveArchive::conic<Ellipse<N>>(center, x, y, a, b);
         }
         case BSplineKind: {
             const int degree = in_.i32();

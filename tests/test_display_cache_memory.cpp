@@ -1,4 +1,5 @@
 #include "cad_display_cache.h"
+#include "cad_render_metrics.h"
 #include "cad_mesh_upload_budget.h"
 #include "cad_gpu_mesh.h"
 #include <QGuiApplication>
@@ -64,6 +65,42 @@ int main(int argc,char **argv) {
         require(cache.statistics().entries==0 && cache.statistics().sourceStorageBytes==0,
                 "scena vuota non trattiene mesh o VBO dei frame precedenti");
         using namespace ForgeCad;
+        if (gl) {
+            // Le letture diagnostiche fra due frame non devono invalidare
+            // il VBO. Solo la polilinea con due punti viene caricata.
+            auto mesh = triangles(1);
+            mesh.edges = {{QVector3D(0,0,0), QVector3D(1,0,0)}, {QVector3D(1,1,1)}};
+            auto base = std::make_shared<BodyDisplay>();
+            base->edges = mesh.edges;
+            mesh.instancedBase = base;
+            cache.beginFrame();
+            cache.faces(mesh);
+            cache.endFrame();
+            const auto stats = cache.statistics();
+            const auto repeated = cache.statistics();
+            constexpr auto bytes = 8 * sizeof(QVector3D) + 3 * sizeof(GLuint);
+            require(stats.readyBufferBytes == bytes && repeated.readyBufferBytes == bytes,
+                    "byte di linee e indici senza duplicare la base");
+            RenderMetrics metrics;
+            metrics.setEnabled(true);
+            RenderMeasurement measurement(&metrics);
+            cache.beginFrame();
+            cache.faces(mesh);
+            cache.endFrame();
+            const auto &counters = measurement.sample().counters;
+            require(counters.meshHits == 1 && counters.meshMisses == 0 &&
+                    !counters.staticMeshBytes && !counters.retiredBuffers,
+                    "le statistiche preservano il riuso della mesh al frame successivo");
+            require(repeated.sourceStorageBytes == stats.sourceStorageBytes,
+                    "i bordi condivisi con la base restano condivisi");
+            mesh.edges[0][1] = QVector3D(0,1,0);
+            cache.beginFrame();
+            cache.faces(mesh);
+            cache.endFrame();
+            require(counters.meshMisses == 1 && counters.staticMeshBytes == bytes,
+                    "una modifica reale dei bordi invalida la mesh");
+            cache.clear();
+        }
         constexpr auto local = GraphicsMemoryBudget::Kind::VulkanLocal;
         constexpr quint64 MiB = 1024 * 1024;
         require(meshUploadAllowance({local, 6600*MiB, 6000*MiB})==0

@@ -98,7 +98,8 @@ SurfacePtr fitMappedSurface(const Surface &source, Interval uw, Interval vw,
         }
     }
     return detail::fitMappingSurface(std::move(us),std::move(vs),
-        [&](double u,double v){return map(source.point(u,v));},{},tolerance,deviation,derivativeFraction,degree);
+        [&](double u,double v){return map(source.point(u,v));},{},tolerance,deviation,derivativeFraction,degree,
+        source.isUPeriodic()?source.uPeriod():0.,source.isVPeriodic()?source.vPeriod():0.);
 }
 // Il punto di appoggio e' il centro dell'ingombro esatto nel piano
 // sorgente, a quota zero. Lo spessore resta sullo stesso lato del piano.

@@ -108,3 +108,46 @@ FK_TEST(BSplineDenseTranslatedLengthConvergesWithoutChangingTolerance) {
     FK_CHECK_NEAR(cache.get(curve,curve.domain(),1e-13),length,0.);
     FK_CHECK(curve.calls==calls);
 }
+
+// L'ordine due forza il percorso A2.3 generale, anche sui nodi multipli.
+FK_TEST(HighDegreeBasisFirstJetMatchesFullTable) {
+    for (int p : {6, 8, 12, 33, 34, 64}) {
+        std::vector<double> knots(p + 1, 0.);
+        knots.insert(knots.end(), p - 1, .37);
+        knots.push_back(.37000001);
+        knots.insert(knots.end(), p + 1, 1.);
+        for (double t : {0., .18, .37, .370000001, .37000001, .8, 1.}) {
+            const int span = detail::findSpan(knots, p, int(knots.size()) - p - 1, t);
+            std::vector<double> full(3 * (p + 1));
+            detail::basisFunctionDerivatives(knots, span, t, p, 2, full.data());
+            for (int order : {0, 1}) {
+                std::vector<double> jet((order + 1) * (p + 1), -5.);
+                detail::basisFunctionDerivatives(knots, span, t, p, order, jet.data());
+                FK_CHECK(std::equal(jet.begin(), jet.end(), full.begin()));
+            }
+        }
+    }
+}
+
+FK_TEST(BezierSpanHintAndFirstJetMatchFullTable) {
+    for (int p : {2, 3, 4, 5}) {
+        std::vector<double> knots(p + 1, 0.);
+        for (int i = 1; i < 32; ++i) knots.insert(knots.end(), p, i);
+        knots.insert(knots.end(), p + 1, 32.);
+        const int poles = int(knots.size()) - p - 1;
+        for (double shift : {0., -3., 1.}) {
+            for (double &k : knots) k += shift;
+            for (double t : {1., 1.25, 2., 2.01, 20., 4., 3., 19.125, 19.25, 20.}) {
+                const int span = detail::findSpan(knots, p, poles, t);
+                FK_CHECK(span == int(std::upper_bound(knots.begin(), knots.end(), t) - knots.begin()) - 1);
+                std::vector<double> full(3 * (p + 1));
+                detail::basisFunctionDerivatives(knots, span, t, p, 2, full.data());
+                for (int n : {0, 1}) {
+                    std::vector<double> jet((n + 1) * (p + 1));
+                    detail::basisFunctionDerivatives(knots, span, t, p, n, jet.data());
+                    FK_CHECK(std::equal(jet.begin(), jet.end(), full.begin()));
+                }
+            }
+        }
+    }
+}

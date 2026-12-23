@@ -205,6 +205,9 @@ locale, elenca i vincoli compatibili. Il clic mantiene la selezione locale e
 sceglie un solo riferimento; applica poi il vincolo dal pannello **Vincoli**.
 **Ctrl + clic** permette anche di scegliere il centro di un cerchio. Le entità
 locali visibili hanno priorità quando sono sovrapposte alla geometria esterna.
+Per regolare una spline in **Selezione**, trascina la punta della freccia
+viola anche quando si trova sopra un bordo o una faccia. Per scegliere il
+riferimento sottostante, fai clic sul bordo o sulla faccia lontano dalla punta.
 Il riferimento scelto viene evidenziato; il passaggio del mouse non crea
 vincoli. Se la faccia non produce una sezione utilizzabile, il badge ne indica
 la ragione. La scelta esplicita è disponibile anche con gli snap disattivati.
@@ -219,8 +222,16 @@ Il badge riporta **Contorno apparente della faccia F… di …**, con la sorgent
 Il collegamento segue le variazioni della faccia, compreso il raggio, e usa
 un solo riferimento per la stessa faccia e lo stesso ramo. Il formato `.prt`
 **69** conserva questa distinzione; le versioni precedenti restano leggibili.
-Sono supportati cilindri, coni, sfere e i meridiani dei tori in vista laterale;
-le superfici libere e i contorni toroidali obliqui richiedono un'estensione.
+Sono supportati cilindri, coni e sfere. In vista laterale si possono agganciare
+anche i meridiani dei tori e delle superfici di rivoluzione con profilo in un
+piano passante per l'asse, comprese le spline. I contorni apparenti di
+superfici libere generiche e le viste oblique di questi meridiani restano esclusi.
+
+Con lo snap geometrico attivo, durante **Polilinea**, **Spline** o **Arco per
+tre punti** il tratto agganciato si illumina e un anello indica il punto di
+aggancio. Fai clic senza Ctrl. Alla conferma lo schizzo vincola gli estremi
+e i punti della spline al riferimento. Il terzo clic dell'arco ne determina
+la curvatura. In **Selezione** le maniglie della spline mantengono la priorità.
 
 Gli attraversamenti degli spigoli con il piano dello schizzo forniscono punti
 **Pierce** esatti. Resta disponibile **Pierce su superficie** per vincolare un

@@ -112,7 +112,10 @@ void invalidateHistoryCaches(DocumentState &state, const QVector<int> &changed) 
         if (index >= 0 && index < seeds.size()) seeds[index] = true;
     const auto affected = historyDependents(state.sketches, state.extrusions, seeds, {});
     for (int index = 0; index < affected.features.size(); ++index)
-        if (affected.features.at(index)) state.extrusions[index].cachedGeometry = false;
+        if (affected.features.at(index)) {
+            state.extrusions[index].cachedGeometry = false;
+            state.extrusions[index].deferredGeometry = false;
+        }
 }
 
 }

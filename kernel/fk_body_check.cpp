@@ -1,4 +1,5 @@
 #include "fk_body_check.h"
+#include "fk_check_reuse.h"
 
 #include <algorithm>
 #include <array>
@@ -9,9 +10,11 @@
 #include <sstream>
 
 #include "fk_bspline.h"
+#include "fk_bspline_surface.h"
 #include "fk_cancel.h"
 #include "fk_classify_uv.h"
 #include "fk_parallel.h"
+#include "fk_parallel_ranges.h"
 #include "fk_pcurve.h"
 #include "fk_pcurve_checks.h"
 #include "fk_precision.h"
@@ -201,7 +204,9 @@ std::vector<Vec3> sampleLoop(const Body &body, LoopId l, int samplesPerFin = 16)
     return points;
 }
 
-void checkEdge(const Body &body, EdgeId e, Report &report, const detail::PCurveChecks *checks) {
+void checkEdge(const Body &body, EdgeId e, Report &report, const detail::PCurveChecks *checks,
+               const detail::CheckReuse::Table *previous, detail::CheckReuse::Entry *measured, detail::AssemblyGaps *gaps,
+               detail::RangeTeam *team, std::size_t owner) {
     const Edge &ed = body.edge(e);
     if (!ed.curve) {
         report.add(CheckCode::MissingGeometry, "edge ", e.index, " senza curva");
@@ -235,7 +240,47 @@ void checkEdge(const Body &body, EdgeId e, Report &report, const detail::PCurveC
             // massimo su tutti i 16 sottointervalli era gia' nel budget
             // dell'edge, anche gli 8 del controllo lo sono.
             if (checks && checks->covers(body, f)) continue;
-            gap = pcurveDeviation(*fc.surface, *ed.curve, *fn.pcurve, ed.range, detail::PCurveChecks::checkSamples);
+            // Anche la griglia a 64 di assembleBody contiene gli otto
+            // sottointervalli del controllo. Usa il massimo solo come
+            // limite sufficiente: non memorizzarlo come misura a otto.
+            static_assert(detail::PCurveChecks::checkSamples == 8);
+            if (gaps && fn.pcurveTolerance >= 0. && fc.surface->type() == SurfaceType::BSpline) {
+                const auto limit = gaps->measured64(fc.surface, ed, fn.pcurve);
+                if (limit && *limit <= tolerance) continue;
+            }
+            const bool reuse = previous && (fc.surface->type() == SurfaceType::BSpline
+                || ed.curve->type() == CurveType::BSpline || fn.pcurve->type() == CurveType::BSpline);
+            if (reuse) {
+                const auto it = previous->find(fn.pcurve.get());
+                if (it != previous->end()) {
+                    const auto &v = it->second;
+                    if (v.surface == fc.surface && v.curve == ed.curve && v.range.lo == ed.range.lo && v.range.hi == ed.range.hi)
+                        gap = v.gap;
+                }
+            }
+            if (gap < 0.) {
+                // In una sequenza di raccordi restano spesso invariati i
+                // lunghi rifili sugli altri lati. Riusa la sola distanza,
+                // confrontandola sempre con i due budget della fin attuale.
+                const auto *trim = dynamic_cast<const BSplineCurve<2> *>(fn.pcurve.get());
+                const bool remember = gaps && trim && trim->poleCount() >= 128 &&
+                    dynamic_cast<const BSplineCurve<3> *>(ed.curve.get()) &&
+                    (dynamic_cast<const BSplineSurface *>(fc.surface.get()) ||
+                     dynamic_cast<const Plane *>(fc.surface.get()) ||
+                     dynamic_cast<const CylindricalSurface *>(fc.surface.get()) ||
+                     dynamic_cast<const ConicalSurface *>(fc.surface.get()));
+                if (remember) gap = gaps->measured8(fc.surface, ed, fn.pcurve).value_or(-1.);
+                if (gap < 0.) {
+                    gap = detail::measurePCurve(*fc.surface, *ed.curve, *fn.pcurve, ed.range,
+                                                detail::PCurveChecks::checkSamples, team, owner);
+                    if (remember && std::isfinite(gap)) {
+                        std::lock_guard<std::mutex> lock(gaps->mutex);
+                        if (gaps->checks.size() < 4096)
+                            gaps->checks[fn.pcurve.get()] = {fc.surface, ed.curve, fn.pcurve, ed.range, gap};
+                    }
+                }
+            }
+            if (reuse) measured[f == ed.forward ? 0 : 1] = {fc.surface, ed.curve, fn.pcurve, ed.range, gap};
             if (!(gap <= tolerance + fn.pcurveTolerance))
                 report.add(CheckCode::PCurveOffEdge, "fin ", f.index, " (edge ", e.index, "): SP-curve fino a ", gap,
                            " dalla curva");
@@ -274,18 +319,30 @@ void checkGeometry(const Body &body, Report &report, const detail::PCurveChecks 
             }
         }
     }
+    auto *gaps = detail::RebuildScope::gaps();
+    auto *reuse = detail::CheckReuse::active;
+    if (reuse && reuse->accuracy != linearResolution()) reuse = nullptr;
+    std::vector<detail::CheckReuse::Entry> measured(reuse ? 2 * edges.size() : 0);
     std::vector<std::vector<CheckIssue>> found(edges.size());
     std::vector<std::exception_ptr> failures(edges.size());
-    parallelFor(edges.size(), workers, [&](std::size_t k) {
+    detail::RangeTeam::run(edges.size(), workers, workers, [&](std::size_t k, detail::RangeTeam *team, std::size_t owner) {
         try {
             Report local(found[k]);
-            checkEdge(body, edges[k], local, checks);
+            checkEdge(body, edges[k], local, checks, reuse ? &reuse->previous : nullptr, reuse ? &measured[2 * k] : nullptr, gaps, team, owner);
         } catch (...) {
             failures[k] = std::current_exception();  // si rilancia dopo, come in sequenza
         }
-    });
+    }, detail::RebuildScope::reserved());
     for (const std::exception_ptr &failure : failures)
         if (failure) std::rethrow_exception(failure);
+    if (reuse) {
+        reuse->previous.clear();
+        for (auto &v : measured)
+            if (v.pcurve) {
+                const auto *key = v.pcurve.get();
+                reuse->previous.emplace(key, std::move(v));
+            }
+    }
     for (const std::vector<CheckIssue> &issues : found)
         for (const CheckIssue &issue : issues) report.add(issue.code, issue.message);
 

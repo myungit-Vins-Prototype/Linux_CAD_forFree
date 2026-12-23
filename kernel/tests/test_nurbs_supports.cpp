@@ -1,3 +1,4 @@
+#include "fk_pcurve_checks.h"
 #include "fk_test.h"
 #include "fk_blend.h"
 #include "fk_blend_model.h"
@@ -55,6 +56,24 @@ Body sweepFixture() {
     if(!in)throw std::runtime_error("fixture supporti raccordo mancante");
     return readBodyBinary(std::string(std::istreambuf_iterator<char>(in),{}));
 }
+// Controllo indipendente della scorciatoia UV. Misura sulle superfici
+// effettive anche dove il raccordo ha potuto evitare la proiezione globale.
+void checkSplineTrimDistances(const Body &body) {
+    int checked = 0;
+    for (FinId fin : body.fins()) {
+        const auto &surface = *body.face(body.finFace(fin)).surface;
+        if (surface.type() != SurfaceType::BSpline) continue;
+        const auto &edge = body.edge(body.fin(fin).edge);
+        const double limit = std::max(linearResolution(), edge.tolerance);
+        for (int i = 0; i <= 16; ++i) {
+            const auto point = edge.curve->point(edge.range.lo + edge.range.length() * i / 16.);
+            FK_CHECK(projectPoint(surface, point).distance <= limit);
+        }
+        ++checked;
+    }
+    FK_CHECK(checked > 0);
+}
+
 void checkCircularSections(const Body &body,const BodyHistory&history,double radius) {
     int generated=0;
     for(FaceId f:body.faces()) {
@@ -162,6 +181,7 @@ FK_TEST(BlendTangentSweepSurvivesRadiiPosesScaleAndFaceRenumbering) {
                 catch(const std::exception &error) { throw std::runtime_error("mode="+std::to_string(mode)+" R="+std::to_string(r*factor)+": "+error.what()); }
             }();
             FK_CHECK(checkBody(result,{true,true}).empty());
+            if (mode == 0) checkSplineTrimDistances(result);
             for(EdgeId e:result.edges())FK_CHECK(!result.isLaminar(e));
             for(FinId f:result.fins())FK_CHECK(bool(result.fin(f).pcurve));
             for(FaceId f:result.faces())FK_CHECK(history.isDeclared(EntityKind::Face,f.index));
@@ -284,4 +304,39 @@ FK_TEST(NurbsSupportJetCertificatePreservesCreasesAcrossParameterScales) {
         FK_CHECK(bool(reverse?detail::joinTangentNurbs(b,a):detail::joinTangentNurbs(a,b)));
         FK_CHECK(!(reverse?detail::joinTangentNurbs(crease,a):detail::joinTangentNurbs(a,crease)));
     }
+}
+
+FK_TEST(NurbsSupportDeferredTrimsPreserveBodyAndHistory) {
+    const Body source = adjacentCharts();
+    BodyHistory eagerHistory, history;
+    const auto eager = unifyTangentNurbsSupports(source, &eagerHistory);
+    auto atlas = detail::blendSupportAtlas(source, history);
+    FK_CHECK(eager && atlas);
+    if (!eager || !atlas) return;
+    for (auto face : source.faces())
+        FK_CHECK(history.descendants(EntityKind::Face, 0, face.index) ==
+                 eagerHistory.descendants(EntityKind::Face, 0, face.index));
+    const std::vector<FaceId> none, faces = atlas->faces();
+    FK_CHECK(detail::PCurveChecks::computeForFaces(*atlas, pCurveTolerance(), nullptr, &none) == 0);
+    for (auto fin : atlas->fins()) FK_CHECK(!atlas->fin(fin).pcurve);
+    FK_CHECK(detail::PCurveChecks::computeForFaces(*atlas, pCurveTolerance(), nullptr, &faces) == 0);
+    FK_CHECK(computePCurves(*atlas) == 0);
+    FK_CHECK(writeBodyBinary(*atlas) == writeBodyBinary(*eager));
+
+    const auto fin = atlas->fins().front();
+    const auto &trim = atlas->fin(fin).pcurve;
+    const auto &surface = atlas->face(atlas->finFace(fin)).surface;
+    auto edge = atlas->edge(atlas->fin(fin).edge);
+    detail::AssemblyGaps gaps;
+    const double gap = pcurveDeviation(*surface, *edge.curve, *trim, edge.range, 64);
+    gaps.entries[trim.get()] = {surface, edge.curve, trim, edge.range, gap};
+    FK_CHECK(!gaps.measured8(surface, edge, trim));
+    gaps.checks[trim.get()] = {surface, edge.curve, trim, edge.range, gap + 1.};
+    FK_CHECK(gaps.measured8(surface, edge, trim) == gap + 1.);
+    FK_CHECK(gaps.measured64(surface, edge, trim) == gap);
+    FK_CHECK(!gaps.measured8(source.face(source.faces().front()).surface, edge, trim));
+    FK_CHECK(!gaps.measured64(source.face(source.faces().front()).surface, edge, trim));
+    edge.range.lo = std::nextafter(edge.range.lo, edge.range.hi);
+    FK_CHECK(!gaps.measured64(surface, edge, trim));
+    FK_CHECK(!gaps.measured8(surface, edge, trim));
 }

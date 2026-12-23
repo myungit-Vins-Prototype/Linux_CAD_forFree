@@ -2,6 +2,7 @@
 #include "fk_pcurve_checks.h"
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <cmath>
 #include <exception>
@@ -9,7 +10,7 @@
 
 #include "fk_bspline.h"
 #include "fk_bspline_surface.h"
-#include "fk_parallel.h"
+#include "fk_parallel_ranges.h"
 #include "fk_surface_algo.h"
 
 namespace ForgeCad::Kernel {
@@ -111,20 +112,55 @@ Vec2 degenerateEnd(const DegenerateSide &side, const Vec2 &near, const Vec2 &nex
 // periodiche: si parte dal punto centrale (proiezione globale, senza
 // l'ambiguita' degli estremi di una curva chiusa) e si prosegue con Newton.
 bool sampleParameters(const Surface &surface, const Curve<3> &curve, const std::vector<double> &ts, double tolerance,
-                      double scale, std::vector<Vec2> &uvs) {
+                      double scale, std::vector<Vec2> &uvs, bool affineOnly = false,
+                      detail::RangeTeam *team = nullptr, std::size_t owner = 0) {
     const std::size_t count = ts.size(), middle = count / 2;
     uvs.assign(count, Vec2());
     const SurfaceProjection start = projectPoint(surface, curve.point(ts[middle]));
     if (!(start.distance <= tolerance)) return false;
     uvs[middle] = Vec2(start.u, start.v);
-    for (std::size_t i = middle + 1; i < count; ++i) {
-        uvs[i] = uvs[i - 1];
-        if (!invertPoint(surface, curve.point(ts[i]), uvs[i], tolerance, scale)) return false;
+    // Se la prova affine finale passasse, ogni campione avrebbe
+    // errore <= 1e-6 volte la distanza fra gli estremi UV. Rispetto
+    // alla corda di due campioni interni il limite è quindi doppio.
+    // Impiega un maggiorante prudente solo su domini finiti senza
+    // svolgimenti o estrapolazioni agli estremi.
+    double bound = std::numeric_limits<double>::infinity();
+    if (affineOnly && count >= 129 && surface.type() == SurfaceType::BSpline &&
+        !surface.isUPeriodic() && !surface.isVPeriodic() && degenerateSides(surface).empty()) {
+        const auto u = surface.uDomain(), v = surface.vDomain();
+        const double magnitude = std::max({1., std::abs(u.lo), std::abs(u.hi), std::abs(v.lo), std::abs(v.hi)});
+        const double diagonal = std::hypot(u.length(), v.length());
+        if (magnitude < 1e140 && diagonal > 0. && ts.back() - ts.front() > 1e-140 && ts.back() - ts.front() < 1e140)
+            bound = 4e-6 * diagonal + 1024 * kMachineEpsilon * magnitude;
     }
-    for (std::size_t i = middle; i-- > 0;) {
-        uvs[i] = uvs[i + 1];
-        if (!invertPoint(surface, curve.point(ts[i]), uvs[i], tolerance, scale)) return false;
-    }
+    const auto forward = [&] {
+        for (std::size_t i = middle + 1; i < count; ++i) {
+            uvs[i] = uvs[i - 1];
+            if (!invertPoint(surface, curve.point(ts[i]), uvs[i], tolerance, scale)) return false;
+            if (std::isfinite(bound) && (i-middle) % 16 == 0 && i+1 < count && ts[i] > ts[middle]) {
+                const auto m = middle + (i-middle)/2;
+                const double t = (ts[m] - ts[middle]) / (ts[i] - ts[middle]);
+                if (t >= 0. && t <= 1. && distance(uvs[m], uvs[middle] + t*(uvs[i]-uvs[middle])) > bound)
+                    return false;
+            }
+        }
+        return true;
+    };
+    const auto backward = [&] {
+        for (std::size_t i = middle; i-- > 0;) {
+            uvs[i] = uvs[i + 1];
+            if (!invertPoint(surface, curve.point(ts[i]), uvs[i], tolerance, scale)) return false;
+        }
+        return true;
+    };
+    // Le due catene di Newton leggono lo stesso punto centrale.
+    // In ciascuna direzione si mantiene il seme del vicino precedente.
+    if (team && count >= 257 && dynamic_cast<const BSplineSurface *>(&surface) &&
+        dynamic_cast<const BSplineCurve<3> *>(&curve)) {
+        bool ok[2]{};
+        team->share(owner, 2, 1, [&](std::size_t i, std::size_t) { ok[i] = i ? backward() : forward(); });
+        if (!ok[0] || !ok[1]) return false;
+    } else if (!forward() || !backward()) return false;
     // Estremi in un polo (sfera, vertice del cono): u vale il limite lungo la curva.
     if (count >= 3) {
         const std::vector<SurfacePole> poles = surfacePoles(surface);
@@ -204,6 +240,7 @@ Vec2 hermite(const HermiteNode &a, const HermiteNode &b, double t) {
 
 class Fitter {
 public:
+    static constexpr int limit = 16384;
     Fitter(const Surface &surface, const Curve<3> &curve, const Interval &range, double tolerance, double scale)
         : surface_(surface), curve_(curve), range_(range), tolerance_(tolerance), scale_(scale), poles_(surfacePoles(surface)),
           sides_(degenerateSides(surface)) {}
@@ -281,8 +318,7 @@ public:
     // (lo scarto totale resta sotto la tolleranza se d <= 2/3 tol).
     bool refine(const HermiteNode &a, const HermiteNode &b, int depth, std::vector<HermiteNode> &out) const {
         cancellationPoint();
-        if (budget_ == 0) return false;
-        --budget_;
+        if (budget_.fetch_sub(1, std::memory_order_relaxed) <= 0) return false;
         double worst = 0.0;
         bool close = true;
         for (double s : {0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9}) {
@@ -291,6 +327,8 @@ public:
             const Vec3 onSurface = surface_.point(uv[0], uv[1]), c = curve_.point(t);
             const double gap = distance(onSurface, c);
             worst = std::max(worst, gap);
+            // Oltre il limite la cubica deve comunque essere suddivisa.
+            if (gap > tolerance_) break;
             if (!close || gap <= 0.5 * tolerance_) continue;
             Vec2 foot = uv;
             if (!invertPoint(surface_, c, foot, tolerance_, scale_)) {
@@ -322,13 +360,18 @@ private:
     // Il limite di profondita' da solo consente milioni di suddivisioni.
     // Sui lati degeneri le derivate smorzate possono impedire la convergenza
     // cubica: limita il lavoro dell'intera curva e passa al ripiego lineare.
-    mutable std::size_t budget_ = 16384;
+    mutable std::atomic<int> budget_{limit};
 };
 
 }
 
 double pcurveDeviation(const Surface &surface, const Curve<3> &curve, const Curve<2> &pcurve, const Interval &range,
                        int samples) {
+    return detail::measurePCurve(surface, curve, pcurve, range, samples, nullptr, 0);
+}
+
+double detail::measurePCurve(const Surface &surface, const Curve<3> &curve, const Curve<2> &pcurve,
+                             const Interval &range, int samples, RangeTeam *team, std::size_t owner) {
     cancellationPoint();
     const double invalid = std::numeric_limits<double>::infinity();
     if (samples <= 0 || !range.isFinite() || !(range.lo < range.hi) || !std::isfinite(range.length()))
@@ -344,25 +387,55 @@ double pcurveDeviation(const Surface &surface, const Curve<3> &curve, const Curv
     std::sort(breaks.begin(), breaks.end());
     breaks.erase(std::unique(breaks.begin(), breaks.end()), breaks.end());
     if (breaks.size() < 2 || breaks.front() != range.lo || breaks.back() != range.hi) return invalid;
-    double worst = 0.0;
-    for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-        if (!std::isfinite(breaks[i + 1] - breaks[i])) return invalid;
-        for (int j = 0;; ++j) {
-            cancellationPoint();
-            const double t = breaks[i] + (breaks[i + 1] - breaks[i]) * j / samples;
-            if (!std::isfinite(t)) return invalid;
-            const Vec2 uv = pcurve.point(t);
-            if (!isFinite(uv)) return invalid;
-            const Vec3 onSurface = surface.point(uv[0], uv[1]), point = curve.point(t);
-            if (!isFinite(onSurface) || !isFinite(point)) return invalid;
-            const double gap = distance(onSurface, point);
-            if (!std::isfinite(gap)) return invalid;
-            worst = std::max(worst, gap);
-            if (j == samples) break; // Non incrementare INT_MAX.
+    const bool native = dynamic_cast<const BSplineSurface *>(&surface) &&
+                        dynamic_cast<const BSplineCurve<3> *>(&curve) && dynamic_cast<const BSplineCurve<2> *>(&pcurve);
+    const auto measure = [&](std::size_t first, std::size_t last) {
+        double previous = invalid;
+        double worst = 0.0;
+        for (std::size_t i = first; i < last; ++i) {
+            if (!std::isfinite(breaks[i + 1] - breaks[i])) return invalid;
+            for (int j = 0;; ++j) {
+                cancellationPoint();
+                const double t = breaks[i] + (breaks[i + 1] - breaks[i]) * j / samples;
+                if (!std::isfinite(t)) return invalid;
+                // Il calcolo del passo può arrotondare diversamente i
+                // due estremi. Riusa la misura solo a parametro identico.
+                if (native && j == 0 && t == previous && std::signbit(t) == std::signbit(previous)) continue;
+                if (j == samples) previous = t;
+                const Vec2 uv = pcurve.point(t);
+                if (!isFinite(uv)) return invalid;
+                const Vec3 onSurface = surface.point(uv[0], uv[1]), point = curve.point(t);
+                if (!isFinite(onSurface) || !isFinite(point)) return invalid;
+                const double gap = distance(onSurface, point);
+                if (!std::isfinite(gap)) return invalid;
+                worst = std::max(worst, gap);
+                if (j == samples) break; // Non incrementare INT_MAX.
+            }
         }
+        return worst;
+    };
+    // Le lunghe curve di rifilo sbilanciano il lavoro tra gli edge.
+    // Il massimo non dipende dal raggruppamento. Anche i due estremi
+    // di ogni intervallo sono calcolati con la formula originale.
+    const std::size_t spans = breaks.size() - 1;
+    if (spans < 512 || (!team && parallelDepth && RebuildScope::reserved() == 1) ||
+        !dynamic_cast<const BSplineSurface *>(&surface)) {
+        const double result = measure(0, spans);
+        cancellationPoint();
+        return result;
     }
+    constexpr std::size_t grain = 128;
+    const auto count = 1 + (spans - 1) / grain;
+    std::vector<double> maxima(count);
+    const auto block = [&](std::size_t i) {
+        maxima[i] = measure(i * grain, std::min(spans, (i + 1) * grain));
+    };
+    if (team)
+        team->share(owner, count, 1, [&](std::size_t i, std::size_t) { block(i); });
+    else
+        parallelFor(count, std::min(threadCount(0), RangeTeam::maxWorkers), block, RebuildScope::reserved());
     cancellationPoint();
-    return worst;
+    return *std::max_element(maxima.begin(), maxima.end());
 }
 
 CurvePtr<2> exactPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance) {
@@ -397,7 +470,7 @@ CurvePtr<2> exactPCurve(const Surface &surface, const CurvePtr<3> &curve, const 
         const double scale = modelScale(*curve, range);
         std::vector<Vec2> uvs;
         const std::vector<double> ts = sampleParametersOf(*curve, range, 8);
-        if (!sampleParameters(surface, *curve, ts, tolerance, scale, uvs)) return nullptr;
+        if (!sampleParameters(surface, *curve, ts, tolerance, scale, uvs, true)) return nullptr;
         const Vec2 shift = baseShift(surface, uvs.front());
         const Vec2 lo = uvs.front() + shift, hi = uvs.back() + shift;
         const Vec2 slope = (hi - lo) / range.length();
@@ -424,23 +497,44 @@ CurvePtr<2> exactPCurve(const Surface &surface, const CurvePtr<3> &curve, const 
 namespace {
 
 CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range,
-                                 double tolerance, double residualCap, double *deviation) {
-    if (!curve || !range.isFinite() || !(range.lo < range.hi)) return nullptr;
-    const double scale = modelScale(*curve, range);
-    const std::vector<double> ts = sampleParametersOf(*curve, range, 4);
-    std::vector<Vec2> uvs;
-    if (!sampleParameters(surface, *curve, ts, tolerance, scale, uvs)) return nullptr;
+                             double tolerance, double residualCap, double *deviation, double scale,
+                             const std::vector<double> &ts, const std::vector<Vec2> &uvs,
+                             detail::RangeTeam *team, std::size_t owner) {
     const Vec2 shift = baseShift(surface, uvs.front());
 
     const Fitter fitter(surface, *curve, range, tolerance, scale);
     std::vector<HermiteNode> nodes(1);
     if (!fitter.node(ts[0], uvs[0], nodes[0])) return nullptr;
-    for (std::size_t i = 1; i < ts.size(); ++i) {
-        HermiteNode next;
-        if (!fitter.node(ts[i], uvs[i], next)) return nullptr;
-        const HermiteNode previous = nodes.back();
-        if (!fitter.refine(previous, next, 0, nodes)) return nullptr;
-    }
+    // I semi UV sono già stati trasportati in ordine. Il raffinamento
+    // dipende solo dai due estremi originali e condivide il budget globale.
+    const auto fit = [&](std::size_t first, std::size_t last, std::vector<HermiteNode> &out) {
+        HermiteNode previous = nodes.front();
+        if (first && !fitter.node(ts[first], uvs[first], previous)) return false;
+        for (auto i = first + 1; i <= last; ++i) {
+            HermiteNode next;
+            if (!fitter.node(ts[i], uvs[i], next) || !fitter.refine(previous, next, 0, out)) return false;
+            previous = next;
+        }
+        return true;
+    };
+    constexpr std::size_t grain = 64;
+    const auto spans = ts.size() - 1;
+    if (team && spans >= 4 * grain && spans <= Fitter::limit &&
+        dynamic_cast<const BSplineSurface *>(&surface) && dynamic_cast<const BSplineCurve<3> *>(curve.get())) {
+        std::vector<std::vector<HermiteNode>> blocks((spans + grain - 1) / grain);
+        team->share(owner, blocks.size(), 1, [&](std::size_t i, std::size_t) {
+            auto &block = blocks[i];
+            block.reserve(grain);
+            if (!fit(i * grain, std::min(spans, (i + 1) * grain), block)) block.clear();
+        });
+        std::size_t total = 1;
+        for (const auto &block : blocks) {
+            if (block.empty()) return nullptr;
+            total += block.size();
+        }
+        nodes.reserve(total);
+        for (const auto &block : blocks) nodes.insert(nodes.end(), block.begin(), block.end());
+    } else if (!fit(0, spans, nodes)) return nullptr;
 
     // Nodi con lo stesso parametro (infittimento fino all'arrotondamento): uno solo.
     std::size_t kept = 1;
@@ -468,7 +562,7 @@ CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, c
         knots.insert(knots.end(), i + 2 == nodes.size() ? 4 : 3, b.t);
     }
     auto fitted = std::make_shared<BSplineCurve<2>>(3, std::move(knots), std::move(poles));
-    const double measured = pcurveDeviation(surface, *curve, *fitted, range, detail::PCurveChecks::fitSamples);
+    const double measured = detail::measurePCurve(surface, *curve, *fitted, range, detail::PCurveChecks::fitSamples, team, owner);
     if (!std::isfinite(measured) || !(measured <= residualCap)) return nullptr;
     if (deviation) *deviation = measured;
     return fitted;
@@ -486,12 +580,9 @@ CurvePtr<2> fitHermitePCurve(const Surface &surface, const CurvePtr<3> &curve, c
 // parametrici degli estremi in sampleParameters, senza usare derivate.
 // Restano esclusi i poli delle superfici analitiche.
 CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range,
-                                double tolerance, double residualCap, double *deviation) {
-    if (!surfacePoles(surface).empty()) return nullptr;
-    const double scale = modelScale(*curve, range);
-    const std::vector<double> ts = sampleParametersOf(*curve, range, 4);
-    std::vector<Vec2> uvs;
-    if (!sampleParameters(surface, *curve, ts, tolerance, scale, uvs)) return nullptr;
+                             double tolerance, double residualCap, double *deviation, double scale,
+                             const std::vector<double> &ts, const std::vector<Vec2> &uvs,
+                             detail::RangeTeam *team, std::size_t owner) {
     std::vector<double> nodesT{ts.front()};
     std::vector<Vec2> nodesUv{uvs.front()};
     std::size_t budget = 200000;
@@ -506,6 +597,9 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
             const Vec3 onSurface = surface.point(uv[0], uv[1]), point = curve->point(ta + s * (tb - ta));
             const double gap = distance(onSurface, point);
             worst = std::max(worst, gap);
+            // Al livello terminale serve invece il massimo completo
+            // anche sopra la tolleranza, per il controllo del residuo.
+            if (depth < 40 && gap > tolerance) break;
             if (!close || gap <= 0.5 * tolerance) continue;
             Vec2 foot = uv;
             if (!invertPoint(surface, point, foot, tolerance, scale)) {
@@ -543,7 +637,7 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
     knots.push_back(nodesT.back());
     if (poles.size() < 2) return nullptr;
     auto fitted = std::make_shared<BSplineCurve<2>>(1, std::move(knots), std::move(poles));
-    const double measured = pcurveDeviation(surface, *curve, *fitted, range, detail::PCurveChecks::fitSamples);
+    const double measured = detail::measurePCurve(surface, *curve, *fitted, range, detail::PCurveChecks::fitSamples, team, owner);
     if (!std::isfinite(measured) || !(measured <= 50.0 * residualCap)) return nullptr;
     if (deviation) *deviation = measured;
     return fitted;
@@ -551,13 +645,26 @@ CurvePtr<2> fitLinearPCurve(const Surface &surface, const CurvePtr<3> &curve, co
 
 }
 
-CurvePtr<2> fitPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance, double *deviation) {
+static CurvePtr<2> fitInTeam(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance,
+                             double *deviation, detail::RangeTeam *team, std::size_t owner) {
     // Un tetto infinito sul residuo non e' una tolleranza numerica
     // per l'inversione o per distinguere i punti regolari dai poli.
     const double fitTolerance = tolerance == std::numeric_limits<double>::infinity() ? pCurveTolerance() : tolerance;
-    if (CurvePtr<2> fitted = fitHermitePCurve(surface, curve, range, fitTolerance, tolerance, deviation)) return fitted;
     if (!curve || !range.isFinite() || !(range.lo < range.hi)) return nullptr;
-    return fitLinearPCurve(surface, curve, range, fitTolerance, tolerance, deviation);
+    // I due fit partono dalla stessa inversione a quattro suddivisioni.
+    // Nessuno dei due modifica la sequenza di parametri iniziale.
+    const double scale = modelScale(*curve, range);
+    const auto ts = sampleParametersOf(*curve, range, 4);
+    std::vector<Vec2> uvs;
+    if (!sampleParameters(surface, *curve, ts, fitTolerance, scale, uvs, false, team, owner)) return nullptr;
+    if (auto fitted = fitHermitePCurve(surface, curve, range, fitTolerance, tolerance, deviation, scale, ts, uvs, team, owner))
+        return fitted;
+    if (!surfacePoles(surface).empty()) return nullptr;
+    return fitLinearPCurve(surface, curve, range, fitTolerance, tolerance, deviation, scale, ts, uvs, team, owner);
+}
+
+CurvePtr<2> fitPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance, double *deviation) {
+    return fitInTeam(surface, curve, range, tolerance, deviation, nullptr, 0);
 }
 
 int computePCurves(Body &body, double tolerance) {
@@ -565,6 +672,11 @@ int computePCurves(Body &body, double tolerance) {
 }
 
 int detail::PCurveChecks::compute(Body &body, double tolerance, PCurveChecks *checks) {
+    return computeForFaces(body, tolerance, checks, nullptr);
+}
+
+int detail::PCurveChecks::computeForFaces(Body &body, double tolerance, PCurveChecks *checks,
+                                          const std::vector<FaceId> *faces) {
     if (checks) {
         checks->fits_.clear();
         checks->source_ = &body;
@@ -580,6 +692,7 @@ int detail::PCurveChecks::compute(Body &body, double tolerance, PCurveChecks *ch
     };
     std::vector<Job> jobs;
     for (FaceId f : body.faceIds()) {
+        if (faces && std::find(faces->begin(), faces->end(), f) == faces->end()) continue;
         const SurfacePtr surface = body.face(f).surface;
         if (!surface) continue;
         for (LoopId l : body.face(f).loops)
@@ -588,7 +701,7 @@ int detail::PCurveChecks::compute(Body &body, double tolerance, PCurveChecks *ch
     }
     const Body &source = body;
     std::vector<std::exception_ptr> failures(jobs.size());
-    const auto computeOne = [&](std::size_t k) {
+    const auto computeOne = [&](std::size_t k, RangeTeam *team, std::size_t owner) {
         Job &job = jobs[k];
         const Edge &edge = source.edge(source.fin(job.fin).edge);
         const double edgeTolerance = std::max(linearResolution(), edge.tolerance);
@@ -598,14 +711,14 @@ int detail::PCurveChecks::compute(Body &body, double tolerance, PCurveChecks *ch
             return;
         }
         double deviation = 0.0;
-        if (CurvePtr<2> fitted = fitPCurve(*job.surface, edge.curve, edge.range, std::max(tolerance, edgeTolerance), &deviation)) {
+        if (CurvePtr<2> fitted = fitInTeam(*job.surface, edge.curve, edge.range, std::max(tolerance, edgeTolerance), &deviation, team, owner)) {
             job.pcurve = std::move(fitted);
             job.pcurveTolerance = std::max(deviation, std::numeric_limits<double>::min());
         }
     };
-    const auto compute = [&](std::size_t k) {
+    const auto compute = [&](std::size_t k, RangeTeam *team, std::size_t owner) {
         try {
-            computeOne(k);
+            computeOne(k, team, owner);
         } catch (...) {
             failures[k] = std::current_exception();  // si rilancia dopo, come in sequenza
         }
@@ -613,15 +726,29 @@ int detail::PCurveChecks::compute(Body &body, double tolerance, PCurveChecks *ch
     unsigned workers = 1;
     if (jobs.size() >= 64) {
         workers = threadCount(0);
-    } else if (jobs.size() >= 8) {
+    } else if (jobs.size() >= 4) {
         // Il fit su una superficie libera costa anche con poche fin.
         // Limita il lancio ai supporti onerosi e non moltiplica i piccoli lotti.
         const auto splines = std::count_if(jobs.begin(), jobs.end(), [](const Job &job) {
             return job.surface->type() == SurfaceType::BSpline;
         });
-        if (splines >= 4) workers = std::min({threadCount(0), 8u, unsigned(splines)});
+        // Anche una singola pezza a quattro lati può richiedere
+        // decine di migliaia di tratti UV per lato.
+        if (splines >= 4) workers = std::min({threadCount(0), 12u, unsigned(splines)});
     }
-    parallelFor(jobs.size(), workers, compute);
+    // Avvia prima i fit più lunghi. Gli indici di pubblicazione e
+    // delle eccezioni restano quelli delle fin del corpo.
+    std::vector<std::pair<int, std::size_t>> order;
+    order.reserve(jobs.size());
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        const auto &edge = source.edge(source.fin(jobs[i].fin).edge);
+        const auto *curve = dynamic_cast<const BSplineCurve<3> *>(edge.curve.get());
+        order.emplace_back(curve ? -curve->poleCount() : 0, i);
+    }
+    if (workers > 1) std::sort(order.begin(), order.end());
+    RangeTeam::run(jobs.size(), workers, workers, [&](std::size_t i, RangeTeam *team, std::size_t owner) {
+        compute(order[i].second, team, owner);
+    }, RebuildScope::reserved());
     for (const std::exception_ptr &failure : failures)
         if (failure) std::rethrow_exception(failure);
     int missing = 0;

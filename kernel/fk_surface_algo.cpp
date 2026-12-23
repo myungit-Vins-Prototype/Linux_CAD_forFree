@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <queue>
+#include <vector>
 
 #include "fk_bspline_surface.h"
 #include "fk_bernstein.h"
@@ -307,11 +307,17 @@ struct BezierPatch {
     std::vector<Vec3> homogeneous;  // w P, indice i * (vDegree + 1) + j
     std::vector<double> weights;
 
-    Vec3 pole(int i, int j) const { return homogeneous[i * (vDegree + 1) + j] / weights[i * (vDegree + 1) + j]; }
+    Vec3 pole(int i, int j) const {
+        const int k = i * (vDegree + 1) + j;
+        return weights[k] == 1. ? homogeneous[k] : homogeneous[k] / weights[k];
+    }
 };
 
 BezierPatch toPatch(const BSplineSurface &surface) {
     BezierPatch patch{surface.uDegree(), surface.vDegree(), surface.uDomain(), surface.vDomain(), {}, {}};
+    const std::size_t count = std::size_t(patch.uDegree + 1) * (patch.vDegree + 1);
+    patch.homogeneous.reserve(count);
+    patch.weights.reserve(count);
     for (int i = 0; i <= patch.uDegree; ++i)
         for (int j = 0; j <= patch.vDegree; ++j) {
             patch.weights.push_back(surface.weight(i, j));
@@ -321,31 +327,27 @@ BezierPatch toPatch(const BSplineSurface &surface) {
 }
 
 // Divide a meta' lungo u (alongU) o lungo v.
-void splitPatch(const BezierPatch &patch, bool alongU, BezierPatch &first, BezierPatch &second) {
-    first = second = patch;
-    const int count = alongU ? patch.uDegree + 1 : patch.vDegree + 1;
-    const int lines = alongU ? patch.vDegree + 1 : patch.uDegree + 1;
-    auto index = [&](int along, int line) { return alongU ? along * (patch.vDegree + 1) + line : line * (patch.vDegree + 1) + along; };
-    std::vector<Vec3> h(count);
-    std::vector<double> w(count);
+void splitPatch(BezierPatch &&patch, bool alongU, BezierPatch &first, BezierPatch &second) {
+    // De Casteljau in loco. L'ultimo coefficiente di ciascun livello
+    // resta nella sua posizione nella metà destra. Per quella sinistra
+    // basta estrarre ogni volta il primo coefficiente.
+    first = patch;
+    second = std::move(patch);
+    const int stride = alongU ? first.vDegree + 1 : 1;
+    const int count = alongU ? first.uDegree + 1 : first.vDegree + 1;
+    const int lines = alongU ? first.vDegree + 1 : first.uDegree + 1;
+    auto &h = second.homogeneous;
+    auto &w = second.weights;
     for (int line = 0; line < lines; ++line) {
-        for (int k = 0; k < count; ++k) {
-            h[k] = patch.homogeneous[index(k, line)];
-            w[k] = patch.weights[index(k, line)];
-        }
-        first.homogeneous[index(0, line)] = h[0];
-        first.weights[index(0, line)] = w[0];
-        second.homogeneous[index(count - 1, line)] = h[count - 1];
-        second.weights[index(count - 1, line)] = w[count - 1];
+        const int start = alongU ? line : line * count;
         for (int level = 1; level < count; ++level) {
             for (int k = 0; k < count - level; ++k) {
-                h[k] = 0.5 * (h[k] + h[k + 1]);
-                w[k] = 0.5 * (w[k] + w[k + 1]);
+                const int i = start + k * stride;
+                h[i] = 0.5 * (h[i] + h[i + stride]);
+                w[i] = 0.5 * (w[i] + w[i + stride]);
             }
-            first.homogeneous[index(level, line)] = h[0];
-            first.weights[index(level, line)] = w[0];
-            second.homogeneous[index(count - 1 - level, line)] = h[count - 1 - level];
-            second.weights[index(count - 1 - level, line)] = w[count - 1 - level];
+            first.homogeneous[start + level * stride] = h[start];
+            first.weights[start + level * stride] = w[start];
         }
     }
     Interval &a = alongU ? first.u : first.v;
@@ -381,6 +383,9 @@ PatchBounds patchBounds(const BezierPatch &patch, const Vec3 &p, const Vec3 *cen
                 lo[c] = std::min(lo[c], q[c]);
                 hi[c] = std::max(hi[c], q[c]);
             }
+            // All'inserimento in coda basta il limite del box. Solo dopo
+            // l'estrazione con il centro noto si sceglie l'asse di taglio.
+            if (!center) continue;
             if (i > 0) uLength = std::max(uLength, distance(q, patch.pole(i - 1, j)));
             if (j > 0) vLength = std::max(vLength, distance(q, patch.pole(i, j - 1)));
         }
@@ -418,7 +423,12 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
         int tree = -1;
         bool operator<(const Node &other) const { return lowerBound > other.lowerBound; }
     };
-    std::priority_queue<Node> queue;
+    // Estrarre per move conserva l'ordine dell'heap senza duplicare i poli.
+    std::vector<Node> queue;
+    const auto push = [&](Node node) {
+        queue.push_back(std::move(node));
+        std::push_heap(queue.begin(), queue.end());
+    };
     double rootDiagonal = 0.0;
     // Le pezze si calcolano una volta per superficie: la proiezione si ripete
     // per ogni raggio della selezione a video e per ogni punto delle SP-curve.
@@ -443,7 +453,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
                 }
             if (nearestCorner < candidates.bestDistance()) candidates.consider(cornerU, cornerV);
         }
-        queue.push({bounds.lowerBound, std::move(patch), 0});
+        push({bounds.lowerBound, std::move(patch), 0});
     };
     const auto boxDistance = [&](const BSplineSurface::PatchTree::Node &node) {
         Vec3 outside;
@@ -454,7 +464,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
         // La soglia delle foglie resta quella della pezza piu' grande, come
         // quando le pezze si mettevano tutte in coda.
         rootDiagonal = tree->largestPatchDiagonal;
-        if (overlaps(tree->nodes.front().u, tree->nodes.front().v)) queue.push({boxDistance(tree->nodes.front()), {}, 0, 0});
+        if (overlaps(tree->nodes.front().u, tree->nodes.front().v)) push({boxDistance(tree->nodes.front()), {}, 0, 0});
     } else {
         for (const BSplineSurface &piece : *patches) {
             const BezierPatch patch = toPatch(piece);
@@ -478,8 +488,9 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
     const double leafDiagonal = std::max(1.0e-4 * rootDiagonal, linearResolution());
     while (!queue.empty()) {
         cancellationPoint();
-        const Node node = queue.top();
-        queue.pop();
+        std::pop_heap(queue.begin(), queue.end());
+        Node node = std::move(queue.back());
+        queue.pop_back();
         const double best = candidates.bestDistance();
         const double margin = 1.0e-12 * std::max(1.0, best);
         if (node.lowerBound >= best - margin) break;  // tutte le altre hanno un limite ancora piu' alto
@@ -491,7 +502,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
             }
             for (int child : {treeNode.first, treeNode.second}) {
                 const auto &childNode = tree->nodes[std::size_t(child)];
-                if (overlaps(childNode.u, childNode.v)) queue.push({std::max(node.lowerBound, boxDistance(childNode)), {}, 0, child});
+                if (overlaps(childNode.u, childNode.v)) push({std::max(node.lowerBound, boxDistance(childNode)), {}, 0, child});
             }
             continue;
         }
@@ -503,6 +514,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
         const Vec3 center = surface.point(u, v);
         const PatchBounds bounds = patchBounds(node.patch, p, &center);
         if (bounds.lowerBound >= candidates.bestDistance() - margin) continue;
+        const bool atCenter = uBox.contains(u) && vBox.contains(v);
         u = uBox.clamp(u);
         v = vBox.clamp(v);
         if (bounds.diagonal <= leafDiagonal || node.depth >= 60) {
@@ -510,12 +522,13 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
             candidates.consider(u, v);
             continue;
         }
-        candidates.consider(u, v);  // migliora il limite superiore
+        if (atCenter) candidates.consider({u, v, center, distance(center, p)});
+        else candidates.consider(u, v);
         BezierPatch first, second;
-        splitPatch(node.patch, bounds.splitAlongU, first, second);
+        splitPatch(std::move(node.patch), bounds.splitAlongU, first, second);
         const double firstBound = patchBounds(first, p).lowerBound, secondBound = patchBounds(second, p).lowerBound;
-        queue.push({std::max(firstBound, bounds.lowerBound), std::move(first), node.depth + 1});
-        queue.push({std::max(secondBound, bounds.lowerBound), std::move(second), node.depth + 1});
+        push({std::max(firstBound, bounds.lowerBound), std::move(first), node.depth + 1});
+        push({std::max(secondBound, bounds.lowerBound), std::move(second), node.depth + 1});
     }
     // Anche un minimo sul bordo resta candidato; ora i suoi box possono
     // scartare i lati sicuramente piu' lontani del minimo gia' trovato.
@@ -541,7 +554,29 @@ void projectOnExtrusion(const ExtrusionSurface &extrusion, const Vec3 &p, const 
     } else {
         projected = std::make_shared<TransformedCurve>(extrusion.curve(), projection);
     }
-    for (const CurveProjection<3> &candidate : projectPointCandidates(*projected, projection.applyToVector(p), uRange)) {
+    const Vec3 point = projection.applyToVector(p);
+    // Per un'estrusione illimitata V e' libero. Ogni piede su una
+    // generatrice da' un limite superiore alla distanza minima. Filtra
+    // i tratti lontani, conservando l'ordine originale anche nelle parità.
+    const auto *curve = dynamic_cast<const BSplineCurve<3> *>(extrusion.curve().get());
+    double bound = std::numeric_limits<double>::infinity();
+    if (curve && curve->poleCount() >= 32 && !extrusion.isUPeriodic() &&
+        uRange.lo == curve->domain().lo && uRange.hi == curve->domain().hi &&
+        std::isinf(vRange.lo) && vRange.lo < 0. && std::isinf(vRange.hi) && vRange.hi > 0.) {
+        double scale = std::max(1., norm(p));
+        for (const Vec3 &pole : curve->poles()) scale = std::max(scale, norm(pole));
+        const auto breaks = curve->breakpoints(uRange);
+        for (std::size_t i = 0; i < breaks.size(); i += 1 + breaks.size() / 64) {
+            cancellationPoint();
+            const Vec3 delta = p - curve->point(breaks[i]);
+            bound = std::min(bound, norm(delta - dot(delta, extrusion.direction()) * extrusion.direction()));
+        }
+        bound += 4096. * kMachineEpsilon * (curve->degree() + 1) * scale;
+    }
+    auto hits = std::isfinite(bound) ? projectPointCandidatesWithin(*projected, point, uRange, bound)
+                                     : projectPointCandidates(*projected, point, uRange);
+    if (hits.empty() && std::isfinite(bound)) hits = projectPointCandidates(*projected, point, uRange);
+    for (const CurveProjection<3> &candidate : hits) {
         const double u = candidate.parameter;
         candidates.considerInterior(u, dot(p - extrusion.curve()->point(u), extrusion.direction()));
     }

@@ -1,4 +1,7 @@
 #include "fk_blend.h"
+#include "fk_blend_contour.h"
+#include "fk_pcurve_checks.h"
+#include "fk_check_reuse.h"
 
 #include "fk_cancel.h"
 
@@ -690,19 +693,32 @@ EdgeId nearestEdge(const Body &body, const Vec3 &point, double tolerance) {
 
 namespace {
 
+// Il corpo composto può avere cuciture G1 certificate ma contorni
+// ancora privi di una curva parametrica sul nuovo supporto.
+bool completeTrimCurves(const Body &body) {
+    for (FaceId face : body.faceIds()) {
+        cancellationPoint();
+        for (LoopId loop : body.face(face).loops)
+            for (FinId fin : body.finCycle(loop))
+                if (!body.fin(fin).pcurve) return false;
+    }
+    return true;
+}
+
 Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history, bool propagate = true,
                     bool tangentRunout = false);
 Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history);
 
 }
 
-Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, BodyHistory *history, bool propagate, bool tangentRunout) {
+static Body blendTogether(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = BodyHistory();
     BodyHistory working, atlas;
     std::optional<Body> supports;
     std::vector<EdgeId> mapped;
     std::exception_ptr preparedFailure;
-    bool selectedJoin = false;
+    std::vector<FaceId> mergedFaces;
+    bool trimsReady = false;
     const bool eligible = !chamfer && propagate && size > linearResolution() && !edges.empty()
         && std::all_of(edges.begin(), edges.end(), [&](EdgeId e) { return body.contains(e) && !body.isLaminar(e); });
     bool prepared = false;
@@ -712,13 +728,17 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
             // Il certificato dipende dagli appoggi, non dal raggio. Se una
             // faccia scelta attraversa carte G1 gia' componibili, tentare
             // prima sulle carte separate ripete inutilmente fit e mitre.
-            supports = unifyTangentNurbsSupports(body, &atlas);
+            supports = detail::blendSupportAtlas(body, atlas);
             if (supports) {
                 std::set<int> used;
                 for (EdgeId original : edges) {
                     const Edge &old = body.edge(original);
-                    for (FinId fin : {old.forward, old.backward})
-                        selectedJoin = selectedJoin || atlas.evolution(EntityKind::Face, 0, body.finFace(fin).index) == Evolution::Merged;
+                    for (FinId fin : {old.forward, old.backward}) {
+                        const int face = body.finFace(fin).index;
+                        if (atlas.evolution(EntityKind::Face, 0, face) == Evolution::Merged)
+                            for (int id : atlas.descendants(EntityKind::Face, 0, face))
+                                mergedFaces.emplace_back(id);
+                    }
                     const auto descendants = atlas.descendants(EntityKind::Edge, 0, original.index);
                     if (descendants.empty()) {
                         const auto a = atlas.descendants(EntityKind::Face, 0, body.finFace(old.forward).index);
@@ -746,15 +766,47 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
             && (a == SurfaceType::BSpline || b == SurfaceType::BSpline);
     });
     if (curvedNurbs) prepare();
+    const auto completeAtlas = [&]() {
+        if (!trimsReady) {
+            computePCurves(*supports);
+            trimsReady = true;
+        }
+    };
     const auto onSupports = [&]() {
+        completeAtlas();
         Body result = blendEdgesWith(*supports, mapped, size, false, nullptr, history ? &working : nullptr, true);
         if (history) *history = BodyHistory::compose(atlas, working, 0);
         return result;
     };
     std::exception_ptr composedFailure;
-    if (selectedJoin && supports && !mapped.empty()) {
-        try { return onSupports(); }
-        catch (const std::domain_error &) { composedFailure = std::current_exception(); }
+    // Se l'unione ha perso delle SP-curve, ogni variante del raccordo
+    // riproverebbe anche i fit falliti su bordi estranei alla selezione.
+    // Prova prima il corpo completo. Il percorso composto resta disponibile
+    // se il raccordo ordinario fallisce (può consumare i bordi incompleti).
+    if (!mergedFaces.empty() && supports && !mapped.empty()) {
+        // Il certificato G1 garantisce il supporto, non il verso dei
+        // contorni nel nuovo dominio UV. Prova prima i soli appoggi
+        // scelti. Se un contorno è già invertito, dai precedenza alle
+        // carte originali. Il raccordo può consumare il difetto, quindi
+        // conserva comunque la via composta e tutti i controlli finali.
+        bool preferAtlas = true;
+        if (completeTrimCurves(body)) {
+            std::sort(mergedFaces.begin(), mergedFaces.end(), [](FaceId a, FaceId b) { return a.index < b.index; });
+            mergedFaces.erase(std::unique(mergedFaces.begin(), mergedFaces.end()), mergedFaces.end());
+            try {
+                const int missing = detail::PCurveChecks::computeForFaces(*supports, pCurveTolerance(), nullptr, &mergedFaces);
+                if (!missing) validateBlendTrimOrientation(*supports, mergedFaces);
+                preferAtlas = !missing;
+            } catch (const std::domain_error &) {
+                preferAtlas = false;
+            }
+        }
+        if (preferAtlas) {
+            try {
+                completeAtlas();
+                if (completeTrimCurves(*supports) || !completeTrimCurves(body)) return onSupports();
+            } catch (const std::domain_error &) { composedFailure = std::current_exception(); }
+        }
     }
     try {
         Body result = blendEdgesWith(body, edges, size, chamfer, nullptr, history ? &working : nullptr, propagate, tangentRunout);
@@ -869,6 +921,78 @@ void propagateTangent(const Body &body, std::vector<EdgeId> &edges, std::vector<
         }
     }
 }
+
+// La propagazione può unire due selezioni distanti. I vertici in comune
+// tengono insieme anche gli angoli che richiedono una mitra o una giunzione.
+// Conserviamo solo i semi: ogni solutore propaga sul proprio corpo aggiornato.
+std::vector<std::vector<EdgeId>> blendComponents(const Body &body, const std::vector<EdgeId> &selected,
+                                                 double radius, bool propagate) {
+    std::vector<EdgeId> expanded = selected;
+    if (propagate) propagateTangent(body, expanded, nullptr, radius);
+    std::set<int> seeds, pending;
+    for (auto e : selected) seeds.insert(e.index);
+    for (auto e : expanded) pending.insert(e.index);
+    detail::VertexEdges adjacency(body);
+    std::vector<std::vector<EdgeId>> groups;
+    while (!pending.empty()) {
+        cancellationPoint();
+        std::vector<EdgeId> queue{EdgeId(*pending.begin())};
+        pending.erase(pending.begin());
+        auto &group = groups.emplace_back();
+        for (std::size_t k = 0; k < queue.size(); ++k) {
+            const EdgeId edge = queue[k];
+            if (seeds.count(edge.index)) group.push_back(edge);
+            for (VertexId v : {body.edgeStart(edge), body.edgeEnd(edge)})
+                for (EdgeId next : adjacency.at(v))
+                    if (pending.erase(next.index)) queue.push_back(next);
+        }
+    }
+    return groups;
+}
+
+Body blendSeparately(const Body &body, const std::vector<std::vector<EdgeId>> &groups,
+                     double radius, BodyHistory *history, bool propagate) {
+    std::optional<Body> current;
+    BodyHistory combined;
+    for (auto group : groups) {
+        cancellationPoint();
+        if (current) for (auto &edge : group) {
+            auto ids = combined.descendants(EntityKind::Edge, 0, edge.index);
+            if (ids.size() != 1 || !combined.isDeclared(EntityKind::Edge, ids.front())
+                || combined.evolution(EntityKind::Edge, 0, edge.index) == Evolution::Merged)
+                throw std::domain_error("blendEdges: bordo non conservato tra due raccordi separati");
+            edge = EdgeId(ids.front());
+        }
+        BodyHistory step;
+        Body next = blendTogether(current ? *current : body, group, radius, false, &step, propagate, false);
+        combined = current ? BodyHistory::compose(combined, step, 0) : std::move(step);
+        current = std::move(next);
+    }
+    if (history) *history = std::move(combined);
+    return std::move(*current);
+}
+
+} // namespace
+
+Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
+                BodyHistory *history, bool propagate, bool tangentRunout) {
+    if (history) *history = BodyHistory();
+    if (!chamfer && !tangentRunout && edges.size() > 1 && std::isfinite(size) && size > linearResolution()
+        && std::all_of(edges.begin(), edges.end(), [&](EdgeId e) { return body.contains(e) && !body.isLaminar(e); })) {
+        const auto groups = blendComponents(body, edges, size, propagate);
+        if (groups.size() > 1) {
+            try {
+                return blendSeparately(body, groups, size, history, propagate);
+            } catch (const std::domain_error &) {
+                // Appoggi condivisi, fronti interferenti o cuciture lisce:
+                // riparti dall'ingresso integro con il solutore simultaneo.
+            }
+        }
+    }
+    return blendTogether(body, edges, size, chamfer, history, propagate, tangentRunout);
+}
+
+namespace {
 
 // Una selezione locale può essere valida anche se il nucleo raggiunge
 // un arresto. Per il corpo intero il superamento del limite è definitivo.
@@ -1912,6 +2036,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
     Body result = body;
     BodyHistory combined;
     if (history) combined = detail::blendIdentityHistory(body);
+    detail::CheckReuse reuse(tools.size() > 1);
     for (const Tool &tool : tools) {
         BodyHistory step;
         result = booleanOperation(result, tool.body, tool.add ? BooleanOperation::Unite : BooleanOperation::Subtract, {}, history ? &step : nullptr);

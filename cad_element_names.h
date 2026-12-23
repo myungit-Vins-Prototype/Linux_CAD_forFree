@@ -60,10 +60,16 @@ struct DeclaredHistorySnapshot {
     std::shared_ptr<const Kernel::BodyHistory> history;
     std::shared_ptr<const DeclaredAliases> labels;
     QVector<int> operandIndices;
+    std::shared_ptr<const Kernel::ElementNames> names; // schema 4, origini anche inferite
+
 };
 // Solo le dichiarazioni gia' emesse, senza calcolare nomi o inferenza.
 // Vuoto se il risultato o gli operandi non coincidono con i B-rep correnti.
 DeclaredHistorySnapshot declaredHistorySnapshot(const ExtrusionObject &body, int index, const QVector<ExtrusionObject> &bodies);
+
+// Confine fra un risultato salvato e gli operandi disponibili solo su richiesta.
+void registerResolvedHistory(const ExtrusionObject &body, const QVector<ExtrusionObject> &bodies,
+                             const DeclaredHistorySnapshot &snapshot);
 
 // Gli operandi effettivi della genealogia, nell'ordine dei legami del kernel.
 // I puntatori deboli non prolungano la vita dei risultati precedenti.

@@ -224,14 +224,17 @@ QVector<int> nextExtrusionCandidates(int index, const QVector<ExtrusionObject> &
     QVector<int> ungrouped;
     for (int i = 0; i < end; ++i) {
         const auto &feature = bodies.at(i);
-        if (feature.suppressed || !feature.error.isEmpty() || !feature.forgeBody || !feature.solid
-            || isCurveBody(feature) || isDatumBody(feature)) continue;
+        if (feature.suppressed || !feature.error.isEmpty() || isCurveBody(feature) || isDatumBody(feature)) continue;
+        if (!feature.deferredGeometry && (!feature.forgeBody || !feature.solid)) continue;
         for (int operand : hiddenOperands(feature, bodies)) if (operand >= 0 && operand < i) {
             if (bodies.at(operand).modelBodyId && bodies.at(operand).modelBodyId != feature.modelBodyId)
                 consumed.insert(bodies.at(operand).modelBodyId);
             else if (!bodies.at(operand).modelBodyId) consumedIndices.insert(operand);
         }
-        if (feature.modelBodyId) last.insert(feature.modelBodyId, i);
+        // Un risultato differito continua a consumare gli utensili. Un
+        // vecchio stadio residente dopo il rollback non è un candidato.
+        if (feature.deferredGeometry) last.remove(feature.modelBodyId);
+        else if (feature.modelBodyId) last.insert(feature.modelBodyId, i);
         else ungrouped.append(i);
     }
     QVector<int> result;

@@ -2934,7 +2934,7 @@ void PdfWindow::initializeOptions(WindowSetup &setup) {
     QAction *saveBodiesAction = optionsMenu->addAction(QStringLiteral("Salva nel documento i corpi calcolati"));
     saveBodiesAction->setCheckable(true);
     saveBodiesAction->setChecked(QSettings().value(QStringLiteral("document/saveBodies"), true).toBool());
-    saveBodiesAction->setToolTip(QStringLiteral("Il file e' piu' grande, ma all'apertura i corpi non si ricalcolano"));
+    saveBodiesAction->setToolTip(QStringLiteral("Conserva i risultati esatti e le mesh visibili per aprire rapidamente le parti. Gli stadi precedenti si ricostruiscono su richiesta."));
     connect(saveBodiesAction, &QAction::toggled, this, [](bool enabled) { QSettings().setValue(QStringLiteral("document/saveBodies"), enabled); });
     auto *cacheMenu=addCadMenu(optionsMenu,QStringLiteral("Memoria per la cache all'apertura"));
     auto *cacheGroup=new QActionGroup(cacheMenu);cacheGroup->setExclusive(true);
@@ -4788,6 +4788,9 @@ bool PdfWindow::openDocumentPathInPlace(const QString &path) {
     for (const ExtrusionObject &body : viewport_->extrusions()) failed += body.error.isEmpty() ? 0 : 1;
     statusBar()->showMessage(failed == 0 ? QStringLiteral("Aperto %1").arg(path)
                                          : QStringLiteral("Aperto %1: %2 corpi non si rigenerano (vedi l'albero)").arg(path).arg(failed), 6000);
+    const auto &link = viewport_->renderAssets().environmentLink;
+    if (!link.isEmpty() && !QFileInfo(link).isFile())
+        statusBar()->showMessage(QStringLiteral("HDRI mancante. Ricollega il file in Rendering → Sfondo e HDRI. %1").arg(link), 12000);
     return true;
 }
 

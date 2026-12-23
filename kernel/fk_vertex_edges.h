@@ -36,6 +36,13 @@ class VertexEdges {
 public:
     explicit VertexEdges(const Body &body, std::size_t maxBytes = 4u * 1024 * 1024)
         : body_(body), limit_(maxBytes) {}
+    // Solo per sequenze note di vertici distinti. Una scansione misura
+    // le incidenze e due costruiscono l'indice. Con meno di cinque visite
+    // si evita la preparazione e il suo costo di allocazione.
+    struct Distinct { std::size_t count; };
+    VertexEdges(const Body &body, Distinct requests, std::size_t maxBytes = 4u * 1024 * 1024)
+        : body_(body), limit_(maxBytes), scansUntilMeasure_(requests.count >= 5 ? 1 : 0) {}
+    VertexEdges(Body &&, Distinct, std::size_t = 0) = delete;
     VertexEdges(Body &&, std::size_t = 0) = delete;
     VertexEdges(const VertexEdges &) = delete;
     VertexEdges &operator=(const VertexEdges &) = delete;
@@ -49,7 +56,7 @@ public:
 private:
     const Body &body_;
     const std::size_t limit_;
-    unsigned scans_ = 0;
+    unsigned scansUntilMeasure_ = 4;
     std::size_t vertices_ = 0, incidences_ = 0;
     VertexId last_;
     IncidentEdges recent_;

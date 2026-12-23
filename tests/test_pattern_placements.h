@@ -429,7 +429,27 @@ void patternResultTests() {
         QByteArray bytes;
         require(encodeDocument(view.currentDocument(), bytes).isEmpty(), "salva componenti ed esclusioni");
         DocumentState restored; require(decodeDocument(bytes, restored).isEmpty(), "legge componenti ed esclusioni");
-        view.loadDocument(restored); check(2);
+        view.loadDocument(restored);
+        require(view.resultBodiesBefore(-1).size()==2,"copie finali disponibili alla riapertura");
+        view.prepareStoryboardEdit(false,1);
+        check(2);
+        if (!sheet) {
+            CadViewport branch;
+            branch.loadDocument(restored);
+            const int child=branch.resultBodiesBefore(-1).last();
+            ExtrusionObject scale; scale.feature=BodyFeature::Scale; scale.firstBody=child; scale.scaleFactor=1.5;
+            require(branch.createBody(scale,{child}).isEmpty(),"scala di una sola copia");
+            DocumentState scaled;
+            require(encodeDocument(branch.currentDocument(),bytes).isEmpty() && decodeDocument(bytes,scaled).isEmpty(),
+                    "salva una sola copia consumata");
+            branch.loadDocument(scaled);
+            const auto root=branch.extrusions()[1].forgeBody;
+            require(root && branch.extrusions()[child].deferredGeometry,"madre residente e copia differita");
+            branch.setHistoryPosition(child+1);
+            require(branch.extrusions()[1].forgeBody==root && branch.extrusions()[child].forgeBody
+                && writeBodyBinary(*branch.extrusions()[child].forgeBody)==writeBodyBinary(*view.extrusions()[child].forgeBody),
+                "rollback di una sola copia conserva la madre e recupera la geometria");
+        }
         require(view.rebuildAllFeatures() == 0, "rigenera componenti ed esclusioni"); check(2);
         changed = view.extrusions()[1]; changed.pattern.excluded.clear(); changed.pattern.count = 5;
         require(view.updateBody(1, changed).isEmpty(), "ripristina copie e aumenta conteggio"); check(5);

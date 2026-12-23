@@ -27,6 +27,59 @@ static void lazyMeshTests() {
     const double volume=Kernel::massProperties(*tip).volume;
     require(std::abs(volume-4.0/3.0*Kernel::kPi*1000*std::pow(1.001,3*(count-1)))<1e-6,"volume analitico indipendente dalla mesh");
     const auto old=view.documentState();
+    {
+        auto part=old;
+        auto hidden=base;
+        hidden.visible=false;
+        part.extrusions.append(hidden);
+        CadViewport original;original.tessellationQuality_=0;original.loadDocument(part);
+        QByteArray packed;
+        DocumentState decoded;
+        require(encodeDocument(original.evaluatedDocument(),packed).isEmpty()
+            && decodeDocument(packed,decoded).isEmpty(),"cache compatta in memoria");
+        const auto finalBody=decoded.extrusions[count-1].forgeBody;
+        const auto hiddenBody=decoded.extrusions[count].forgeBody;
+        require(finalBody && hiddenBody && !decoded.extrusions[count].visible
+            && decoded.extrusions[count].display.quality<0,"risultato nascosto senza mesh");
+        CadViewport loaded;loaded.tessellationQuality_=0;loaded.loadDocument(decoded);
+        const auto check=[&](int limit){
+            for(int i=0;i<count-1;++i)require(loaded.extrusions_[i].deferredGeometry==(i>=limit)
+                && bool(loaded.extrusions_[i].forgeBody)==(i<limit),"solo il prefisso richiesto");
+        };
+        check(0);
+        auto damaged=packed;
+        damaged[damaged.size()-1]^=1;
+        DocumentState recovered;
+        require(decodeDocument(damaged,recovered).isEmpty() && !recovered.extrusions[0].deferredGeometry,
+            "cache compatta danneggiata ignorata");
+        CadViewport fallback;fallback.tessellationQuality_=0;fallback.loadDocument(recovered);
+        require(fallback.extrusions_[0].forgeBody && fallback.extrusions_[count-1].forgeBody
+            && Kernel::massProperties(*fallback.extrusions_[count-1].forgeBody).volume==volume,
+            "ripristino integrale dalla definizione");
+        require(loaded.extrusions_[count-1].forgeBody==finalBody && Kernel::massProperties(*finalBody).volume==volume,
+            "riuso e misura esatta del risultato");
+        const auto names=elementNamesOf(*tip), restored=elementNamesOf(*finalBody);
+        require(names && restored && names->faces==restored->faces && names->edges==restored->edges
+            && names->vertices==restored->vertices,"nomi autosufficienti");
+        QByteArray second;
+        require(encodeDocument(loaded.evaluatedDocument(),second).isEmpty() && decodeDocument(second,decoded).isEmpty()
+            && decoded.extrusions[0].deferredGeometry && decoded.extrusions[count-1].forgeBody,"risalvataggio compatto");
+        check(0);
+        auto scale=source.extrusions.last();scale.firstBody=count-1;scale.featureId=scale.modelBodyId=0;
+        require(loaded.createBody(scale).isEmpty(),"nuova lavorazione sul risultato");
+        check(0);loaded.undo();check(0);loaded.redo();check(0);loaded.undo();
+        loaded.setHistoryPosition(5);check(5);
+        const auto stage=loaded.extrusions_[4].forgeBody;
+        loaded.setHistoryPosition(count+1);loaded.setHistoryPosition(5);check(5);
+        require(loaded.extrusions_[4].forgeBody==stage,"rollback ripetuto senza ricostruzione");
+        loaded.setHistoryPosition(count+1);
+        require(loaded.extrusions_[count-1].forgeBody==finalBody,"ritorno al risultato salvato");
+        auto changed=loaded.extrusions_[8];changed.scaleFactor=1.05;
+        require(loaded.updateBody(8,changed).isEmpty() && loaded.extrusions_[count].forgeBody==hiddenBody
+            && loaded.extrusions_[count-1].forgeBody!=finalBody
+            && Kernel::massProperties(*loaded.extrusions_[count-1].forgeBody).volume>volume,
+            "modifica a monte limitata al ramo interessato");
+    }
     view.setHistoryPosition(5);
     require(view.extrusions_[4].display.quality==0 && view.isBodyDrawn(4),"rollback materializza lo stadio richiesto");
     require(old.extrusions[4].display.quality==-1,"cache differita conserva snapshot precedente");
@@ -238,13 +291,76 @@ static void documentMeshBenchmark(const QString &path, bool inventory, bool rebu
     result["forced_rebuild"]=rebuild;
     if(!inventory) {
         if(rebuild) for(auto &body:source.extrusions) {
-            body.cachedGeometry=false;body.forgeBody.reset();body.display={};
+            body.cachedGeometry=false;body.deferredGeometry=false;body.forgeBody.reset();body.display={};
         }
         CadViewport view;view.tessellationQuality_=1;
+        const bool usable=QApplication::arguments().contains(QStringLiteral("--usable"));
+        if(usable) view.resize(1000,800);
         timer.restart();view.loadDocument(source);
         const double loadSeconds=timer.nsecsElapsed()/1e9;
         result["load_seconds"]=loadSeconds;
         result["open_seconds"]=readSeconds+loadSeconds;
+        result["deferred_stages"]=int(std::count_if(view.extrusions_.cbegin(),view.extrusions_.cend(),
+            [](const auto &body){ return body.deferredGeometry; }));
+        const bool roundtrip=QApplication::arguments().contains(QStringLiteral("--roundtrip"));
+        if (roundtrip && usable) throw std::invalid_argument("Misurare --roundtrip e --usable in processi separati");
+        if (roundtrip) {
+            QByteArray bytes;
+            timer.restart();
+            require(encodeDocument(view.evaluatedDocument(),bytes).isEmpty(),"codifica PRT");
+            result["save_seconds"]=timer.nsecsElapsed()/1e9;
+            result["saved_bytes"]=double(bytes.size());
+            QTemporaryFile file;
+            require(file.open() && file.write(bytes)==bytes.size() && file.flush(),"copia temporanea PRT");
+            DocumentState restored;
+            timer.restart();
+            require(loadDocumentFile(file.fileName(),restored).isEmpty(),"riapertura PRT");
+            result["reread_seconds"]=timer.nsecsElapsed()/1e9;
+            CadViewport reopened;
+            reopened.tessellationQuality_=1;
+            reopened.loadDocument(restored);
+            result["reopen_seconds"]=timer.nsecsElapsed()/1e9;
+            int deferred=0;
+            for (int i=0;i<view.extrusions_.size();++i) {
+                const auto &a=view.extrusions_.at(i), &b=reopened.extrusions_.at(i);
+                deferred+=b.deferredGeometry;
+                require(view.isBodyDrawn(i)==reopened.isBodyDrawn(i),"visibilità dopo riapertura");
+                if (!a.forgeBody || b.deferredGeometry) continue;
+                require(b.forgeBody && Kernel::writeBodyBinary(*a.forgeBody)==Kernel::writeBodyBinary(*b.forgeBody),
+                    "B-rep dopo riapertura");
+                const auto na=elementNamesOf(*a.forgeBody), nb=elementNamesOf(*b.forgeBody);
+                require(na && nb && na->faces==nb->faces && na->edges==nb->edges && na->vertices==nb->vertices,
+                    "nomi dopo riapertura");
+                if (a.visible) require(a.display.vertices==b.display.vertices && a.display.normals==b.display.normals
+                    && a.display.edges==b.display.edges && a.display.triangleFaces==b.display.triangleFaces,
+                    "mesh dopo riapertura");
+            }
+            result["reopened_deferred"]=deferred;
+        }
+        // Include il primo fotogramma e una selezione esatta prima di serializzare i corpi.
+        if(usable) {
+            view.show();
+            QApplication::processEvents();
+            view.fitAll();
+            require(view.isValid() && !view.grabFramebuffer().isNull(),"fotogramma iniziale non disponibile");
+            result["frame_seconds"]=readSeconds+timer.nsecsElapsed()/1e9;
+            bool found=false;
+            for(int radius=0;radius<=12 && !found;++radius)
+                for(int dy=-radius;dy<=radius && !found;++dy)
+                    for(int dx=-radius;dx<=radius;++dx) {
+                        if(std::max(std::abs(dx),std::abs(dy))!=radius) continue;
+                        const QPoint pixel(500+40*dx,400+40*dy);
+                        if(!view.rect().contains(pixel)) continue;
+                        const auto hit=view.pickSceneObject(pixel);
+                        FaceHit face;
+                        if(hit.kind!=SceneObjectKind::Extrusion || !view.pickBodyFace(hit.index,pixel,face)) continue;
+                        result["usable_seconds"]=readSeconds+timer.nsecsElapsed()/1e9;
+                        result["pick"]=QJsonArray{hit.index,pixel.x(),pixel.y()};
+                        found=true;
+                        break;
+                    }
+            require(found,"nessuna faccia selezionabile");
+        }
         result["gpu_pairs"]=double(gpuBoxPairsProcessed());
         result["cuda_points"]=double(cudaTessellationPoints());
         result["cuda_available"]=cudaTessellationAvailable();

@@ -12,6 +12,7 @@
 #include <cstdint>
 
 #include "fk_parallel.h"
+#include "fk_refinement_scratch.h"
 #include "fk_pcurve.h"
 #include "fk_predicates.h"
 #include "fk_surface_batch.h"
@@ -490,13 +491,31 @@ public:
     }
     const V *find(const Key &key) const { return const_cast<EdgeTable *>(this)->find(key); }
     bool count(const Key &key) const { return find(key) != nullptr; }
+
+    // Le posizioni valgono solo fino alla prossima modifica della tabella.
+    std::size_t slotsCount() const { return values_.size(); }
+    std::size_t position(const V *value) const { return std::size_t(value - values_.data()); }
     V &tryEmplace(const Key &key, const V &value) {
         const std::uint64_t packed = pack(key);
-        const std::size_t found = locate(packed);
-        if (found != kNone) return values_[found];
-        if (keys_.empty() || 4 * (used_ + 1) > 3 * keys_.size()) grow();
-        std::size_t slot = start(packed);
-        while (keys_[slot] != kEmpty && keys_[slot] != kDeleted) slot = (slot + 1) & mask_;
+        // Conserva il primo posto libero, continuando la ricerca oltre
+        // le cancellazioni per non inserire due volte la stessa chiave.
+        std::size_t slot = kNone;
+        if (!keys_.empty()) {
+            for (std::size_t i = start(packed);; i = (i + 1) & mask_) {
+                cancellationPoint();
+                if (keys_[i] == packed) return values_[i];
+                if (keys_[i] == kDeleted && slot == kNone) slot = i;
+                if (keys_[i] == kEmpty) {
+                    if (slot == kNone) slot = i;
+                    break;
+                }
+            }
+        }
+        if (keys_.empty() || 4 * (used_ + 1) > 3 * keys_.size()) {
+            grow();
+            slot = start(packed);
+            while (keys_[slot] != kEmpty) slot = (slot + 1) & mask_;
+        }
         if (keys_[slot] == kEmpty) ++used_;
         keys_[slot] = packed;
         values_[slot] = value;
@@ -504,12 +523,10 @@ public:
         return values_[slot];
     }
     void insert(const Key &key) { tryEmplace(key, V()); }
-    bool erase(const Key &key) {
-        const std::size_t slot = locate(pack(key));
-        if (slot == kNone) return false;
-        keys_[slot] = kDeleted;
+    // Come position(), solo per un elemento trovato prima di altre modifiche.
+    void eraseAt(const V *value) {
+        keys_[position(value)] = kDeleted;
         --size_;
-        return true;
     }
     void clear() {
         keys_.clear();
@@ -569,19 +586,21 @@ struct Cell {
     Vec2 center() const { return 0.5 * (lo + hi); }
 };
 
+using detail::RefinementScratch;
+
 class FaceTessellator {
 public:
     FaceTessellator(const Body &body, FaceId face, const std::vector<std::vector<double>> &edgeSamples,
-                    const TessellationOptions &options)
+                    const TessellationOptions &options, RefinementScratch &scratch)
         : body_(body), faceId_(face), face_(body.face(face)), surface_(*face_.surface), edgeSamples_(edgeSamples),
-          options_(options) {
+          options_(options), scratch_(scratch) {
         periodic_[0] = surface_.isUPeriodic();
         periodic_[1] = surface_.isVPeriodic();
         period_[0] = surface_.uPeriod();
         period_[1] = surface_.vPeriod();
     }
 
-    FaceMesh run();
+    FaceMesh run(bool keepParameters);
 
 private:
     const Body &body_;
@@ -589,7 +608,7 @@ private:
     const Face &face_;
     const Surface &surface_;
     const std::vector<std::vector<double>> &edgeSamples_;
-    TessellationOptions options_;
+    const TessellationOptions &options_;
     bool periodic_[2];
     double period_[2];
     double lo_[2] = {0.0, 0.0}, hi_[2] = {0.0, 0.0};  // finestra
@@ -608,9 +627,15 @@ private:
     std::vector<Vec2> uv_;
     std::vector<Vec3> points_, normals_;
     std::vector<std::array<int, 3>> triangles_;
+    // Gli indici del raffinamento sono accodati dopo tutti i punti del bordo.
+    // Una coppia ordinata che ne contiene uno non puo' essere un lato fisso.
+    std::size_t initialVertices_ = 0;
+    bool fixedEdge(const std::pair<int, int> &edge) const {
+        return std::size_t(edge.second) < initialVertices_ && fixed_.count(edge);
+    }
     EdgeTable<char> fixed_;  // lati del bordo (non si dividono ne' si scambiano)
     EdgeTable<std::array<int, 2>> adjacency_;  // triangoli ai due lati di ogni lato
-    std::vector<std::pair<int, int>> fresh_;  // lati toccati da link() dall'ultimo giro del raffinamento
+    RefinementScratch &scratch_;
 
     int strips(int d) const { return int(cuts_[d].size()) - 1; }
     int cellCount() const { return strips(0) * strips(1); }
@@ -1256,10 +1281,13 @@ int FaceTessellator::addRefined(const Vec2 &uv, const Vec3 &p, const Vec3 &norma
 // dei punti serve solo a decidere se dividere.
 void FaceTessellator::evaluateBatch(const std::vector<Vec2> &uv, std::vector<Vec3> &points, std::vector<Vec3> &normals) const {
     points.resize(uv.size());
-    normals.assign(uv.size(), Vec3());
-    if (options_.accelerator && uv.size() >= options_.acceleratorMinimumBatch &&
-        options_.accelerator->evaluate(surface_, uv.data(), uv.size(), points.data(), normals.data()))
-        return;
+    // Il percorso CPU valuta le normali solo per i vertici confermati.
+    normals.clear();
+    if (options_.accelerator && uv.size() >= options_.acceleratorMinimumBatch) {
+        normals.resize(uv.size());
+        if (options_.accelerator->evaluate(surface_, uv.data(), uv.size(), points.data(), normals.data())) return;
+        normals.clear();
+    }
     for (std::size_t i = 0; i < uv.size(); ++i) points[i] = surface_.point(uv[i][0], uv[i][1]);
 }
 
@@ -1269,7 +1297,7 @@ void FaceTessellator::link(int t) {
         const int a = triangles_[std::size_t(t)][std::size_t(k)], b = triangles_[std::size_t(t)][std::size_t((k + 1) % 3)];
         std::array<int, 2> &sides = adjacency_.tryEmplace(key(a, b), std::array<int, 2>{-1, -1});
         (sides[0] < 0 ? sides[0] : sides[1]) = t;
-        fresh_.push_back(key(a, b));
+        scratch_.fresh.push_back(key(a, b));
     }
 }
 
@@ -1283,7 +1311,7 @@ void FaceTessellator::unlink(int t) {
         if (sides[0] == t) sides[0] = sides[1];
         else if (sides[1] != t) continue;
         sides[1] = -1;
-        if (sides[0] < 0) adjacency_.erase(key(a, b));
+        if (sides[0] < 0) adjacency_.eraseAt(found);
     }
 }
 
@@ -1301,7 +1329,7 @@ void FaceTessellator::legalize(std::vector<std::pair<int, int>> &pending) {
         cancellationPoint();
         const std::pair<int, int> edge = pending.back();
         pending.pop_back();
-        if (fixed_.count(edge)) continue;
+        if (fixedEdge(edge)) continue;
         const std::array<int, 2> *found = adjacency_.find(edge);
         if (!found || (*found)[1] < 0) continue;
         const int t1 = (*found)[0], t2 = (*found)[1];
@@ -1338,12 +1366,41 @@ void FaceTessellator::legalize(std::vector<std::pair<int, int>> &pending) {
         // Nuovi triangoli (p, d, c) e (d, q, c): devono restare antiorari.
         if (orient(P, D, C) <= 1e-12 * size || orient(D, Q, C) <= 1e-12 * size) continue;
         if (adjacency_.count(key(c, d))) continue;
-        unlink(t1);
-        unlink(t2);
-        triangles_[std::size_t(t1)] = {p, d, c};
-        triangles_[std::size_t(t2)] = {d, q, c};
-        link(t1);
-        link(t2);
+        // Se i quattro lati esterni sono regolari rimangono nella
+        // tabella. Riprodurre l'ordine di unlink/link: prima il vicino
+        // invariato, poi il triangolo reinserito. Per incidenze anomale
+        // mantenere il percorso generale senza aggiornamenti parziali.
+        auto *pd = adjacency_.find(key(p, d));
+        auto *cp = adjacency_.find(key(c, p));
+        auto *dq = adjacency_.find(key(d, q));
+        auto *qc = adjacency_.find(key(q, c));
+        const auto has = [](const std::array<int, 2> *sides, int t) {
+            return sides && ((*sides)[0] == t || (*sides)[1] == t);
+        };
+        if (has(pd, t2) && has(cp, t1) && has(dq, t2) && has(qc, t1)) {
+            const auto replace = [](std::array<int, 2> &sides, int oldId, int newId) {
+                const int other = sides[sides[0] == oldId ? 1 : 0];
+                sides = other < 0 ? std::array<int, 2>{newId, -1} : std::array<int, 2>{other, newId};
+            };
+            replace(*pd, t2, t1);
+            replace(*cp, t1, t1);
+            replace(*dq, t2, t2);
+            replace(*qc, t1, t2);
+            adjacency_.eraseAt(found);
+            adjacency_.tryEmplace(key(c, d), {t1, t2});
+            triangles_[std::size_t(t1)] = {p, d, c};
+            triangles_[std::size_t(t2)] = {d, q, c};
+            // La seconda occorrenza della nuova diagonale sarebbe duplicata.
+            for (const auto &side : {key(p, d), key(d, c), key(c, p), key(d, q), key(q, c)})
+                scratch_.fresh.push_back(side);
+        } else {
+            unlink(t1);
+            unlink(t2);
+            triangles_[std::size_t(t1)] = {p, d, c};
+            triangles_[std::size_t(t2)] = {d, q, c};
+            link(t1);
+            link(t2);
+        }
         for (const std::pair<int, int> &outer : {key(p, d), key(d, q), key(q, c), key(c, p)}) pending.push_back(outer);
     }
 }
@@ -1353,21 +1410,16 @@ void FaceTessellator::legalize(std::vector<std::pair<int, int>> &pending) {
 // bordo si dividono nel baricentro. Dopo ogni giro, scambi di Delaunay.
 void FaceTessellator::refine() {
     constexpr std::size_t kMaxVertices = 200000;
+    initialVertices_ = uv_.size();
     adjacency_.clear();
-    fresh_.clear();
     for (std::size_t t = 0; t < triangles_.size(); ++t) link(int(t));
-    std::vector<std::pair<int, int>> pending;
+    auto &pending = scratch_.pending;
     adjacency_.forEachKey([&](const std::pair<int, int> &edge) { pending.push_back(edge); });
     std::sort(pending.begin(), pending.end());  // ordine che non dipende dalla tabella
     legalize(pending);
     // A ogni giro i punti medi dei lati e i baricentri da provare si valutano
     // in un lotto solo (anche sulla GPU), poi si decide e si divide: il punto
     // valutato diventa il vertice nuovo.
-    struct Candidate {
-        double length;
-        std::pair<int, int> edge;
-        std::size_t sample;
-    };
     // La decisione su un lato dipende solo dai suoi estremi, che non si
     // muovono: si prende una volta (i lati che restano dopo gli scambi non si
     // rivalutano a ogni giro). Per quelli da dividere si tiene il punto medio.
@@ -1377,29 +1429,41 @@ void FaceTessellator::refine() {
     };
     EdgeTable<char> accepted;
     EdgeTable<Split> splits;
-    std::vector<Vec2> samples;
-    std::vector<Vec3> evaluated, evaluatedNormals;
-    for (int round = 0; round < 60 && uv_.size() < kMaxVertices; ++round) {
+    // Un byte per posizione di adiacenza. Il giro cambia prima che si
+    // rileggano le posizioni, anche se legalize ha riordinato la tabella.
+    constexpr int maxRounds = 60;
+    static_assert(maxRounds <= std::numeric_limits<std::uint8_t>::max());
+    constexpr auto deferred = std::numeric_limits<std::size_t>::max();
+    using Candidate = RefinementScratch::Candidate;
+    auto &visited = scratch_.visited;
+    auto &candidates = scratch_.candidates;
+    auto &samples = scratch_.samples;
+    auto &evaluated = scratch_.evaluated;
+    auto &evaluatedNormals = scratch_.evaluatedNormals;
+    for (int round = 0; round < maxRounds && uv_.size() < kMaxVertices; ++round) {
         cancellationPoint();
-        std::vector<Candidate> edges;
         std::vector<std::pair<int, std::size_t>> faces;
-        std::vector<Candidate> candidates;
+        candidates.clear();
         samples.clear();
         // Solo i lati nati o cambiati dall'ultimo giro (e quelli da dividere
         // rimandati): gli altri hanno gia' la loro decisione.
         // L'ordine non conta: i candidati si ordinano per lunghezza e per lato.
-        std::vector<std::pair<int, int>> work;
-        work.swap(fresh_);
-        EdgeTable<char> queued;
-        for (const std::pair<int, int> &edge : work) {
+        const auto mark = static_cast<std::uint8_t>(round + 1);
+        visited.resize(adjacency_.slotsCount());
+        // Nessun link/unlink durante questa visita. Si conserva l'ordine
+        // della prima occorrenza per ogni lato, anche nei lotti GPU.
+        for (const std::pair<int, int> &edge : scratch_.fresh) {
             cancellationPoint();
             const std::array<int, 2> *found = adjacency_.find(edge);
-            if (!found || (*found)[1] < 0 || fixed_.count(edge) || accepted.count(edge) || queued.count(edge)) continue;
-            queued.insert(edge);
+            if (!found || (*found)[1] < 0) continue;
+            auto &seen = visited[adjacency_.position(found)];
+            if (seen == mark) continue;
+            seen = mark;
+            if (fixedEdge(edge) || accepted.count(edge)) continue;
             const int a = edge.first, b = edge.second;
             const double length = distance(points_[std::size_t(a)], points_[std::size_t(b)]);
             if (splits.count(edge)) {
-                candidates.push_back({length, edge, 0});
+                candidates.push_back({length, edge, deferred});
                 continue;
             }
             if (length <= 0.5 * options_.deflection
@@ -1407,9 +1471,10 @@ void FaceTessellator::refine() {
                 accepted.insert(edge);
                 continue;
             }
-            edges.push_back({length, edge, samples.size()});
+            candidates.push_back({length, edge, samples.size()});
             samples.push_back(0.5 * (uv_[std::size_t(a)] + uv_[std::size_t(b)]));
         }
+        scratch_.fresh.clear();
         // I triangoli di soli lati del bordo vengono dalla triangolazione
         // iniziale (i lati nuovi sono interni): si provano al primo giro.
         for (std::size_t t = 0; round == 0 && t < triangles_.size(); ++t) {
@@ -1421,19 +1486,27 @@ void FaceTessellator::refine() {
         }
         if (samples.empty() && candidates.empty()) break;
         evaluateBatch(samples, evaluated, evaluatedNormals);
+        const auto evaluatedNormal = [&](std::size_t i) {
+            return evaluatedNormals.empty() ? Vec3() : evaluatedNormals[i];
+        };
 
-        for (const Candidate &edge : edges) {
+        // Prima di ordinare i lati da valutare e quelli rinviati condividono
+        // un solo vettore. L'indice di scrittura non supera mai quello letto.
+        std::size_t retained = 0;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
             cancellationPoint();
+            const auto &edge = candidates[i];
             const int a = edge.edge.first, b = edge.edge.second;
-            if ((options_.maxEdgeLength > 0.0 && edge.length > options_.maxEdgeLength) ||
+            if (edge.sample == deferred || (options_.maxEdgeLength > 0.0 && edge.length > options_.maxEdgeLength) ||
                 distanceToSegment(evaluated[edge.sample], points_[std::size_t(a)], points_[std::size_t(b)]) > options_.deflection ||
                 angleBetween(normals_[std::size_t(a)], normals_[std::size_t(b)]) > options_.angle) {
-                splits.tryEmplace(edge.edge, Split{samples[edge.sample], evaluated[edge.sample], evaluatedNormals[edge.sample]});
-                candidates.push_back(edge);
+                if (retained != i) candidates[retained] = edge;
+                ++retained;
             } else {
                 accepted.insert(edge.edge);
             }
         }
+        candidates.resize(retained);
         std::vector<std::pair<int, std::size_t>> centroids;
         for (const std::pair<int, std::size_t> &face : faces) {
             cancellationPoint();
@@ -1453,7 +1526,7 @@ void FaceTessellator::refine() {
             cancellationPoint();
             const int t = centroid.first;
             const std::array<int, 3> tri = triangles_[std::size_t(t)];
-            const int m = addRefined(samples[centroid.second], evaluated[centroid.second], evaluatedNormals[centroid.second]);
+            const int m = addRefined(samples[centroid.second], evaluated[centroid.second], evaluatedNormal(centroid.second));
             unlink(t);
             triangles_[std::size_t(t)] = {tri[0], tri[1], m};
             triangles_.push_back({tri[1], tri[2], m});
@@ -1466,17 +1539,35 @@ void FaceTessellator::refine() {
         }
         for (const Candidate &candidate : candidates) {
             cancellationPoint();
+            // Il campione del giro corrente e' gia' nel lotto. Conservare
+            // una copia soltanto se la divisione deve attendere un altro giro.
+            const auto sample = [&] {
+                const auto i = candidate.sample;
+                return Split{samples[i], evaluated[i], evaluatedNormal(i)};
+            };
+            const auto defer = [&] {
+                if (candidate.sample != deferred) splits.tryEmplace(candidate.edge, sample());
+            };
             const std::array<int, 2> *found = adjacency_.find(candidate.edge);
-            if (!found || (*found)[1] < 0) continue;
+            if (!found || (*found)[1] < 0) {
+                defer();
+                continue;
+            }
             const int t1 = (*found)[0], t2 = (*found)[1];
             if (touched.size() < triangles_.size()) touched.resize(triangles_.size(), true);  // nuovi in questo giro
             if (touched[std::size_t(t1)] || touched[std::size_t(t2)]) {
-                fresh_.push_back(candidate.edge);  // al prossimo giro
+                defer();
+                scratch_.fresh.push_back(candidate.edge);  // al prossimo giro
                 continue;
             }
             touched[std::size_t(t1)] = touched[std::size_t(t2)] = true;
-            const Split split = *splits.find(candidate.edge);
-            splits.erase(candidate.edge);
+            const Split split = [&] {
+                if (candidate.sample != deferred) return sample();
+                const auto *saved = splits.find(candidate.edge);
+                const Split value = *saved;
+                splits.eraseAt(saved);
+                return value;
+            }();
             const int m = addRefined(split.uv, split.point, split.normal);
             for (int t : {t1, t2}) {
                 const std::array<int, 3> tri = triangles_[std::size_t(t)];
@@ -1497,7 +1588,7 @@ void FaceTessellator::refine() {
     }
 }
 
-FaceMesh FaceTessellator::run() {
+FaceMesh FaceTessellator::run(bool keepParameters) {
     // Una faccia esattamente triangolare con lati già campionati non richiede
     // earcut. Il filtraggio dei quasi-collineari può perdere la faccia sottile
     // pur lasciando intatti i tre bordi che la collegano alle altre facce.
@@ -1526,7 +1617,7 @@ FaceMesh FaceTessellator::run() {
                 FaceMesh mesh;
                 mesh.face = faceId_;
                 mesh.points.assign(points.begin(), points.end());
-                mesh.parameters.assign(parameters.begin(), parameters.end());
+                if (keepParameters) mesh.parameters.assign(parameters.begin(), parameters.end());
                 mesh.normals.assign(3, normal);
                 mesh.triangles.push_back({0, 1, 2});
                 return mesh;
@@ -1573,7 +1664,7 @@ FaceMesh FaceTessellator::run() {
     mesh.face = faceId_;
     mesh.points = std::move(points_);
     mesh.normals = std::move(normals_);
-    mesh.parameters = std::move(uv_);
+    if (keepParameters) mesh.parameters = std::move(uv_);
     if (!face_.sense)
         for (Vec3 &normal : mesh.normals) normal = -normal;
     mesh.triangles = std::move(triangles_);
@@ -1839,7 +1930,7 @@ void separateCrossingChords(const Body &body, const std::vector<FaceId> &selecte
 
 }
 
-Tessellation tessellate(const Body &input, const TessellationOptions &options) {
+static Tessellation tessellateImpl(const Body &input, const TessellationOptions &options, bool keepParameters) {
     // Servono le SP-curve di tutte le fin.
     const Body *bodyPointer = &input;
     Body completed;
@@ -1897,14 +1988,23 @@ Tessellation tessellate(const Body &input, const TessellationOptions &options) {
     auto &meshes = result.faces;
     meshes.resize(faces.size());
     std::vector<char> failed(faces.size(), 0);
-    parallelFor(faces.size(), faces.size() < 4 ? 1u : threadCount(options.threads), [&](std::size_t i) {
+    const unsigned threads = faces.size() < 4 ? 1u : threadCount(options.threads);
+    // Come parallelFor, il primo livello interno senza riserva resta seriale.
+    // Imporre esplicitamente un solo worker prima di riusare i vettori.
+    const bool serial = threads == 1 || (parallelDepth != 0 && FaceWorkerScope::reserved() == 1);
+    const auto limit = serial ? RefinementBudget::current() : 0;
+    RefinementScratch reusable;
+    parallelFor(faces.size(), serial ? 1u : threads, [&](std::size_t i) {
+        RefinementScratch local;
+        auto &scratch = limit ? reusable : local;
         try {
             if (!body.face(faces[i]).surface) throw std::invalid_argument("tessellate: faccia senza superficie");
-            meshes[i] = FaceTessellator(body, faces[i], edgeSamples, options).run();
+            meshes[i] = FaceTessellator(body, faces[i], edgeSamples, options, scratch).run(keepParameters);
         } catch (const std::exception &) {
             failed[i] = 1;
         }
-    });
+        if (limit && i + 1 < faces.size()) scratch.recycle(failed[i] ? 0 : limit);
+    }, FaceWorkerScope::reserved());
     for (std::size_t i = 0; i < faces.size(); ++i) {
         cancellationPoint();
         if (failed[i]) ++result.failedFaces;
@@ -1912,6 +2012,14 @@ Tessellation tessellate(const Body &input, const TessellationOptions &options) {
     }
     meshes.resize(faces.size() - result.failedFaces);
     return result;
+}
+
+Tessellation tessellate(const Body &body, const TessellationOptions &options) {
+    return tessellateImpl(body, options, true);
+}
+
+Tessellation tessellateForDisplay(const Body &body, const TessellationOptions &options) {
+    return tessellateImpl(body, options, false);
 }
 
 }

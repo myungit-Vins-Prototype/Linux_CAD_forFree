@@ -96,6 +96,10 @@ void circularPatternFitTests() {
     }
     QByteArray cached;DocumentState legacy;
     auto migration=view.currentDocument();
+    // Una cache 13 usa solo record completi. Riproduci la vecchia fixture
+    // con B-rep indipendenti, senza genealogie registrate dello schema 4.
+    for (auto &f : migration.extrusions)
+        if (f.forgeBody) f.forgeBody=std::make_shared<const Body>(*f.forgeBody);
     require(encodeDocument(migration,cached,true).isEmpty()
         && decodeDocument(documentWithCacheVersion(cached,13),legacy).isEmpty(),"lettura cache13 ripetizioni");
     for(const auto &body:legacy.extrusions)require(!body.cachedGeometry&&!body.forgeBody,"cache13 di lavoro rigenera trim e mesh delle ripetizioni");

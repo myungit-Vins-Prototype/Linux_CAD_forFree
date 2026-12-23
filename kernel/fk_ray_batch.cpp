@@ -11,6 +11,7 @@
 
 #include "fk_cancel.h"
 #include "fk_cache_budget.h"
+#include "fk_parallel.h"
 #include "fk_precision.h"
 
 namespace ForgeCad::Kernel {
@@ -18,8 +19,19 @@ namespace {
 
 constexpr std::size_t globalLimit = 64u * 1024 * 1024;
 constexpr std::size_t globalClassifierLimit = 32u * 1024 * 1024;
-constexpr std::size_t minimumRemaining = 32;
 constexpr unsigned sparseThreshold = 3;
+constexpr std::size_t conservativeRemaining = 32;
+
+// Il costo di partizione cresce con la profondita' del BVH. Anticipare
+// solo quando tre dei primi quattro raggi hanno gia' escluso oltre l'80%
+// delle facce. Su campioni tardivi o misti resta il margine di 32 raggi.
+constexpr std::size_t minimumRemaining(std::size_t faces, std::size_t sampled) {
+    if (sampled > 4) return conservativeRemaining;
+    if (faces <= 512) return 12;
+    if (faces <= 2048) return 20;
+    if (faces <= 8192) return 28;
+    return conservativeRemaining;
+}
 
 int directionGroup(const Vec3 &u, bool window) {
     int axis = 0;
@@ -156,10 +168,17 @@ struct RayBatch::ClassifierCache final : std::pmr::memory_resource {
     std::array<std::atomic<std::uint64_t>, 61> recent{};
     std::mutex mutex;
     bool full = false;
-    std::pmr::map<int, Entry> entries{this};
+    using Table = std::pmr::map<int, Entry>;
+    Table entries{this};
+
+    // Solo rimandi a nodi pronti. Inserire in map non sposta i nodi e il
+    // lotto li conserva immutabili fino alla fine di tutti i worker.
+    // 11 posizioni per distribuire anche serie di solidi da 6 facce.
+    std::array<std::atomic<const Table::value_type *>, 11> published{};
 
     ClassifierCache(std::size_t local, std::size_t shared, double tol)
         : limit(local), sharedLimit(shared), tolerance(tol), precision(linearResolution()) {
+        for (auto &slot : published) slot.store(nullptr, std::memory_order_relaxed);
         for (auto &slot : recent) slot.store(0, std::memory_order_relaxed);
     }
 
@@ -186,13 +205,20 @@ struct RayBatch::ClassifierCache final : std::pmr::memory_resource {
     // gia' pubblicati. Il puntatore resta valido fino al join dei worker.
     const FaceClassifier *lookup(const Body &body, FaceId face, bool count, bool sparseBatch) {
         if (!repeated(body, face, sparseBatch)) return nullptr;
-        Entry *entry;
+        auto &slot = published[static_cast<std::uint32_t>(face.index) % published.size()];
+        const auto *node = slot.load(std::memory_order_acquire);
+        if (node && node->first == face.index) {
+            if (count) hits.fetch_add(1, std::memory_order_relaxed);
+            return &*node->second.ready;
+        }
+        Table::value_type *entry;
         {
             std::lock_guard<std::mutex> lock(mutex);
             const auto it = entries.find(face.index);
             if (it != entries.end()) {
                 // Dopo un rifiuto o durante la costruzione si va in diretta.
                 if (!it->second.ready) return nullptr;
+                slot.store(&*it, std::memory_order_release);
                 if (count) hits.fetch_add(1, std::memory_order_relaxed);
                 return &*it->second.ready;
             }
@@ -200,7 +226,7 @@ struct RayBatch::ClassifierCache final : std::pmr::memory_resource {
             try {
                 // Una sola prenotazione alla soglia. La preparazione
                 // avviene fuori dal lock per non fermare gli altri worker.
-                entry = &entries.try_emplace(face.index).first->second;
+                entry = &*entries.try_emplace(face.index).first;
             } catch (const std::bad_alloc &) {
                 full = true;
                 return nullptr;
@@ -210,9 +236,10 @@ struct RayBatch::ClassifierCache final : std::pmr::memory_resource {
             cancellationPoint();
             FaceClassifier prepared(body, face, tolerance, *this);
             std::lock_guard<std::mutex> lock(mutex);
-            entry->ready.emplace(std::move(prepared));
+            entry->second.ready.emplace(std::move(prepared));
             built.fetch_add(1, std::memory_order_relaxed);
-            return &*entry->ready;
+            slot.store(entry, std::memory_order_release);
+            return &*entry->second.ready;
         } catch (const std::exception &) {
             // Le ottimizzazioni facoltative non devono impedire il percorso
             // diretto, anche se la preparazione incontra geometria non valida.
@@ -299,7 +326,7 @@ RayBatch::RayBatch(const Body &body, const RayFaceIndex &index, std::size_t expe
     if (options_.filter == RayFilter::Linear || !options_.maxTreeBytes || index.faces.empty()) return;
     if (options_.filter == RayFilter::Bvh) {
         if (build()) state_.store(State::Ready, std::memory_order_release);
-    } else if (index.faces.size() >= 64 && expectedRays >= minimumRemaining + sparseThreshold) {
+    } else if (index.faces.size() >= 64 && expectedRays >= minimumRemaining(index.faces.size(), 0) + sparseThreshold) {
         state_.store(State::Sampling, std::memory_order_relaxed);
     }
 }
@@ -386,11 +413,13 @@ bool RayBatch::firstHit(const Vec3 &origin, const Vec3 &direction, double tolera
     cancellationPoint();
     RayQuery query(origin, direction, tolerance, window);
     State state = state_.load(std::memory_order_acquire);
-    std::size_t remaining = 0;
     if (state == State::Sampling) {
         const auto ordinal = sampled_.fetch_add(1, std::memory_order_relaxed);
-        if (ordinal < expected_) remaining = expected_ - ordinal;
-        if (remaining < minimumRemaining && state_.compare_exchange_strong(state, State::Linear))
+        const auto remaining = ordinal < expected_ ? expected_ - ordinal : 0;
+        // In parallelFor gli altri worker consumano il lotto mentre uno
+        // costruisce. Per i lotti brevi rimane la scansione condivisa.
+        const auto required = parallelDepth ? conservativeRemaining : minimumRemaining(index_.faces.size(), ordinal);
+        if (remaining < required && state_.compare_exchange_strong(state, State::Linear))
             state = State::Linear;
     }
     Interval range;

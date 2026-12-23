@@ -1,4 +1,6 @@
 #include "cad_memory.h"
+#include "cad_mesh_heap.h"
+#include "cad_projection_memory.h"
 #include "cad_mesh_page_policy.h"
 #include <chrono>
 #include <mutex>
@@ -31,12 +33,14 @@ struct PageState {
     std::mutex mutex;
     NativeMemory::MeshPagePolicy policy;
     NativeMemory::MeshPageStats stats;
+    std::size_t newPageBytes = 0;
     Clock::time_point nextSample = Clock::time_point::min();
 };
 
 // Il gestore precede le cache di anteprime create al primo utilizzo.
 // La loro distruzione può ancora restituire pagine al sistema.
 PageState pageState;
+NativeMemory::ProjectionMemorySampler projectionSampler;
 
 std::int64_t milliseconds(Clock::time_point t) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
@@ -93,11 +97,18 @@ NativeMemory::MeshPageStats NativeMemory::meshPageStats() noexcept {
 void *NativeMemory::allocateMeshPages(std::size_t bytes) noexcept {
     const auto start = Clock::now();
     void *p = mapPages(bytes);
+    if (!p) projectionSampler.invalidate();
     if (p) {
         const auto cost = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
         auto &state = pageState;
         std::lock_guard<std::mutex> lock(state.mutex);
         state.policy.acquired(bytes, cost.count());
+        // Anche molti blocchi piccoli possono ridurre il margine fra due letture.
+        constexpr std::size_t refreshBytes = 8u * 1024 * 1024;
+        if (bytes >= refreshBytes - state.newPageBytes) {
+            state.newPageBytes = 0;
+            projectionSampler.invalidate();
+        } else state.newPageBytes += bytes;
     }
     return p;
 }
@@ -119,7 +130,7 @@ void NativeMemory::freeMeshPages(void *address, std::size_t bytes) noexcept {
     state.policy.released(bytes, milliseconds(Clock::now()), cost.count());
 }
 
-std::uint64_t availableMemoryBytes() {
+static std::uint64_t readSystemMemory() {
 #if defined(_WIN32)
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
@@ -157,6 +168,19 @@ std::uint64_t availableMemoryBytes() {
 #endif
 }
 
+std::uint64_t availableMemoryBytes() {
+    // Conserva il contratto della lettura puntuale (zero se sconosciuta).
+    // Anche un errore invalida la stima delle proiezioni successive.
+    struct Invalidate {
+        ~Invalidate() { projectionSampler.invalidate(); }
+    } invalidate;
+    return readSystemMemory();
+}
+
+std::uint64_t NativeMemory::projectionMemoryBytes() {
+    return projectionSampler.sample(readSystemMemory, [] { return Clock::now(); });
+}
+
 ProcessMemory processMemory() {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS counters{};
@@ -181,6 +205,51 @@ ProcessMemory processMemory() {
     return memory;
 #endif
     return {};
+}
+
+NativeMemory::HeapSample NativeMemory::heapSample() noexcept {
+#if defined(__linux__) && defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 33)
+    const auto heap = mallinfo2();
+    return {heap.arena, heap.fordblks};
+#endif
+#elif defined(__APPLE__)
+    malloc_statistics_t stats{};
+    malloc_zone_statistics(malloc_default_zone(), &stats);
+    if (stats.size_allocated >= stats.size_in_use)
+        return {stats.size_allocated, stats.size_allocated - stats.size_in_use};
+#endif
+    // Su Windows evitare di bloccare ed enumerare gli heap del processo.
+    return {};
+}
+
+void NativeMemory::MeshHeapPolicy::publish(std::uint64_t &published, bool last, std::uint64_t available) noexcept {
+    if (!due(published, last, available)) return;
+    const auto heap = last ? HeapSample{} : heapSample();
+    if (!useful(heap, last, available)) {
+        observe(0, 0);
+        return;
+    }
+    const auto resident = [] {
+        try { return processMemory().residentBytes; }
+        catch (const std::bad_alloc &) { return std::uint64_t(0); }
+    };
+    const auto before = last ? 0 : resident();
+    releaseUnusedHeapMemory();
+    published = 0;
+    if (!last) observe(before, resident(), heap);
+}
+
+void NativeMemory::MeshHeapPolicy::reduced(std::uint64_t drop) noexcept {
+    if (drop < 16 * MiB) return;
+    if (drop > 64 * MiB) {
+        releaseUnusedHeapMemory();
+        return;
+    }
+    std::uint64_t available;
+    try { available = availableMemoryBytes(); }
+    catch (const std::bad_alloc &) { available = 1; }
+    if (reclaimReduction(drop, available, heapSample())) releaseUnusedHeapMemory();
 }
 
 bool releaseUnusedHeapMemory() {

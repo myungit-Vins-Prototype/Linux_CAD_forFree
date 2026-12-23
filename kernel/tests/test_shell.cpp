@@ -1,3 +1,4 @@
+#include "fk_bspline.h"
 #include <cmath>
 #include <limits>
 #include <fstream>
@@ -12,9 +13,12 @@
 #include "fk_extrude.h"
 #include "fk_history.h"
 #include "fk_mass.h"
+#include "fk_offset.h"
+#include "fk_parallel.h"
 #include "fk_primitives.h"
 #include "fk_profile.h"
 #include "fk_shell.h"
+#include "fk_sew_volume.h"
 #include "fk_surface_algo.h"
 #include "fk_tessellate.h"
 #include "fk_test.h"
@@ -65,6 +69,26 @@ const Frame3 kFrame(Vec3(1, -2, 0.5), Vec3(0.2, 0.1, 1.0), Vec3(1, 0, 0));
 } // namespace
 
 // Scatola 10 x 8 x 6 aperta in alto, spessore 1: cavita' 8 x 6 x 5.
+FK_TEST(ShellCavityReusesOnlyReliableVolume) {
+    for (double height : {6., 0.001}) {
+        const Body box = makeBox(kFrame, 10., 8., height);
+        const Body sheet = facesAsSheet(box, box.faces());
+        BodyHistory history;
+        double volume = -1.;
+        const auto cavity = detail::sewCavity(sheet, 1e-6, history, volume);
+        const auto reference = sewSheets({&sheet}, 1e-6, true);
+        FK_CHECK(cavity.solid && reference.solid);
+        FK_CHECK(writeBodyBinary(cavity.body) == writeBodyBinary(reference.body));
+        if (height == 6.) {
+            FK_CHECK_NEAR(volume, 480., 1e-9);
+            FK_CHECK_NEAR(volume, detail::preliminaryVolume(cavity.body), 1e-10);
+        } else {
+            FK_CHECK(volume == 0.);
+            FK_CHECK_NEAR(massProperties(cavity.body).volume, 80. * height, 1e-9);
+        }
+    }
+}
+
 FK_TEST(ShellOpenBox) {
     const Body box = makeBox(kFrame, 10.0, 8.0, 6.0);
     const FaceId top = faceAt(box, kFrame.toGlobal(Vec3(5, 4, 6)));
@@ -309,4 +333,52 @@ FK_TEST(ShellStitchedTolerantTangencies) {
     }
     for (int opened = 0; opened < 2; ++opened) FK_CHECK(volumes[1][opened] > volumes[0][opened]);
     for (int t = 0; t < 2; ++t) FK_CHECK(volumes[t][0] > volumes[t][1]);
+}
+
+FK_TEST(JoinedOffsetPreservesSerialTopologyAndInput) {
+    std::vector<Vec2> polygon;
+    for (int i = 0; i < 12; ++i) {
+        const double t = kTwoPi * i / 12.;
+        polygon.emplace_back(3. * std::cos(t), 3. * std::sin(t));
+    }
+    const Body body = makePrism(kFrame, polygon, {}, 4.);
+    const auto before = writeBodyBinary(body);
+    std::vector<FaceOffset> specs;
+    for (FaceId id : body.faces()) specs.push_back({id, -.1, false, {}});
+    const auto serial = [&] {
+        struct Nested {
+            Nested() { ++parallelDepth; }
+            ~Nested() { --parallelDepth; }
+        } nested;
+        return offsetJoinedFaces(body, specs, 1e-7);
+    }();
+    const auto parallel = offsetJoinedFaces(body, specs, 1e-7);
+    FK_CHECK(writeBodyBinary(serial.body) == writeBodyBinary(parallel.body));
+    FK_CHECK(writeBodyBinary(body) == before);
+}
+
+FK_TEST(JoinedOffsetDenseEdgesInOrder) {
+    Body box = makeBox(Frame3(), 3., 4., 5.);
+    for (EdgeId id : box.edges()) {
+        auto &edge = box.edge(id);
+        std::vector<double> knots{edge.range.lo};
+        std::vector<Vec3> poles;
+        for (int i = 0; i <= 37; ++i) {
+            const double t = i == 37 ? edge.range.hi : edge.range.lo + edge.range.length() * i / 37.;
+            knots.push_back(t);
+            poles.push_back(edge.curve->point(t));
+        }
+        knots.push_back(edge.range.hi);
+        edge.curve = std::make_shared<BSplineCurve<3>>(1, knots, poles);
+    }
+    const auto input = writeBodyBinary(box);
+    std::vector<FaceOffset> specs;
+    for (auto id : box.faces()) specs.push_back({id, -.1, false, {}});
+    const auto serial = [&] {
+        struct Nested { Nested() { ++parallelDepth; } ~Nested() { --parallelDepth; } } nested;
+        return offsetJoinedFaces(box, specs, 1e-7);
+    }();
+    const auto parallel = offsetJoinedFaces(box, specs, 1e-7);
+    FK_CHECK(writeBodyBinary(serial.body) == writeBodyBinary(parallel.body));
+    FK_CHECK(writeBodyBinary(box) == input);
 }

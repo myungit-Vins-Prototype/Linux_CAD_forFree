@@ -223,7 +223,7 @@ void mergeCollinearEdges(Lists &lists, double tolerance, std::optional<detail::J
 
 }
 
-static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, std::optional<detail::JoinContinuity> joinSplines) {
+static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, std::optional<detail::JoinContinuity> joinSplines, bool deferTrims = false) {
     if (history) *history = BodyHistory();
     const std::vector<FaceId> faceIds = body.faces();
     std::map<int, int> position;
@@ -399,7 +399,7 @@ static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, 
     const auto resultVertices = result.vertices();
     for (std::size_t i = 0; i < newVertex.size(); ++i)
         if (newVertex[i] >= 0) result.vertex(resultVertices.at(std::size_t(newVertex[i]))).tolerance = lists.vertexTolerance[i];
-    computePCurves(result);
+    if (!deferTrims) computePCurves(result);
     if (history) {
         BodyHistory declared = makeHistory({&body}, result);
         const auto faces = result.faces();
@@ -429,7 +429,7 @@ Body unifySameDomain(const Body &body, double tolerance, BodyHistory *history) {
     return unifyBody(body, tolerance, history, std::nullopt);
 }
 
-static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, detail::JoinContinuity mode) {
+static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, detail::JoinContinuity mode, bool deferTrims = false) {
     Body charts = input;
     bool any = false;
     for (bool changed = true; changed;) {
@@ -475,7 +475,7 @@ static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, 
     }
     if (!any) return {};
     BodyHistory merged;
-    Body result = unifyBody(charts, linearResolution(), history ? &merged : nullptr, mode);
+    Body result = unifyBody(charts, linearResolution(), history ? &merged : nullptr, mode, deferTrims);
     if (history) {
         BodyHistory atlas = makeHistory({&input}, charts);
         for (FaceId f : charts.faces()) atlas.declareOrigins(EntityKind::Face, f.index,
@@ -490,6 +490,10 @@ static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, 
 
 std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *history) {
     return unifyCharts(input,history,detail::JoinContinuity::Tangent);
+}
+
+std::optional<Body> detail::blendSupportAtlas(const Body &input, BodyHistory &history) {
+    return unifyCharts(input, &history, JoinContinuity::Tangent, true);
 }
 
 std::optional<Body> detail::draftPositionAtlas(const Body &input, BodyHistory *history) {

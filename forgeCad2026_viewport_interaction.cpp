@@ -462,8 +462,6 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             return;
         }
         if (drawingTool_ == DrawingTool::Select) {
-            if (!sketchOffsetSelectionCallback_
-                && selectSketchReferenceAt(lastMousePosition_, event->modifiers() & Qt::ControlModifier, false)) return;
             if (sketchOffsetSelectionCallback_) {
                 // Nel pannello Offset si scelgono entita', senza muovere
                 // poli, estremi o simboli dei vincoli.
@@ -473,14 +471,21 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
                     armBoxSelection(lastMousePosition_, event->modifiers() & Qt::ShiftModifier);
                 return;
             }
+            // Come al passaggio del mouse, le punte delle maniglie e gli altri
+            // punti modificabili precedono anche il corpo sotto lo schizzo.
+            QPointF endpoint;
+            int editCurve = -1, editControl = -1;
+            EditablePointKind editKind = EditablePointKind::Control;
+            const bool onEndpoint = segmentEndpointAt(rawPoint, endpoint);
+            const bool onEditablePoint = onEndpoint || findCurveEditPoint(rawPoint, editCurve, editControl, editKind);
+            if (!onEditablePoint
+                && selectSketchReferenceAt(lastMousePosition_, event->modifiers() & Qt::ControlModifier, false)) return;
             // Ctrl indica in modo esplicito la scelta di un punto per i
             // vincoli. Deve vincere sulle etichette delle quote che
             // possono coprire il centro di cerchi e poligoni.
             if ((event->modifiers() & Qt::ControlModifier) && selectPointWithControl(rawPoint)) return;
             // Un clic sul simbolo di un vincolo lo seleziona (Maiusc aggiunge o toglie).
-            QPointF endpoint;int editCurve=-1,editControl=-1;EditablePointKind editKind;
-            const bool onEditablePoint=segmentEndpointAt(rawPoint,endpoint)||findCurveEditPoint(rawPoint,editCurve,editControl,editKind);
-            const int glyph = onEditablePoint?-1:constraintAt(lastMousePosition_);
+            const int glyph = onEditablePoint ? -1 : constraintAt(lastMousePosition_);
             if (glyph >= 0) {
                 // Una quota si sposta trascinandola.
                 if (ForgeCad::isDimension(sketches_.at(activeSketch_).geometricConstraints.at(glyph).type)) {
@@ -500,9 +505,9 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
                 update();
                 return;
             }
-            int referenceKind = -1, referenceIndex = -1, pointCurve=-1,pointControl=-1;EditablePointKind pointKind;
-            const bool editablePoint=findCurveEditPoint(rawPoint,pointCurve,pointControl,pointKind);
-            if (!editablePoint&&findSketchElement(rawPoint).kind < 0 && pickSketchReferencePlaneAxis(lastMousePosition_, referenceKind, referenceIndex)) {
+            int referenceKind = -1, referenceIndex = -1;
+            if (!onEditablePoint && findSketchElement(rawPoint).kind < 0
+                && pickSketchReferencePlaneAxis(lastMousePosition_, referenceKind, referenceIndex)) {
                 selectSketchReference(referenceKind, referenceIndex);
                 return;
             }
@@ -514,11 +519,15 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             // segmento lo seleziona e, trascinando, lo sposta.
             if (event->modifiers() & Qt::ControlModifier) {
                 selectSketchElement(rawPoint, true);
-            } else if (segmentEndpointAt(rawPoint, pointDragPosition_)) {
+            } else if (onEndpoint) {
+                pointDragPosition_ = endpoint;
                 pointDragActive_ = true;
                 dragSnapshot_ = documentState();
                 dragRecorded_ = false;
-            } else if (findCurveEditPoint(rawPoint, draggingCurveIndex_, draggingControlIndex_, draggingPointKind_)) {
+            } else if (onEditablePoint) {
+                draggingCurveIndex_ = editCurve;
+                draggingControlIndex_ = editControl;
+                draggingPointKind_ = editKind;
                 draggingControlPoint_ = true;
                 dragSnapshot_ = documentState();
                 dragRecorded_ = false;

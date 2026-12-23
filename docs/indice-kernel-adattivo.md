@@ -1,5 +1,39 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+23/12/2026 · [Raccordo R1 sui rilievi di Bottle2 e confronto con la versione precedente alle ottimizzazioni](bottle2-deformazione.md#raccordo-r1-sui-rilievi).
+
+23/12/2026 · [Bottle2, piegatura di 49 corpi e conteggio di solidi e superfici](bottle2-deformazione.md).
+
+23/12/2026 · [Bottle2, Spessore e Svuota da 1 mm](bottle2-spessore.md). [Orientamento nella cucitura finale di Spessore](bottle2-spessore.md#tempi-della-cucitura-di-spessore-1).
+
+23/12/2026 · [Raccordo su fascia tangente e scelta del metodo per bordi separati, Bottle2 R5 dopo R3](raccordo-fascia-tangente.md).
+
+23/12/2026 · [Applicatore4 in Documenti, Raccordo 22 e Rivoluzione 19](applicatore4-raccordo-rivoluzione.md).
+
+23/12/2026 · [Applicatore4 in Documenti, criteri di scelta degli algoritmi e nuovo confronto](applicatore4-algoritmi.md).
+
+23/12/2026 · [Applicatore4 in Documenti, sweep, raccordi, booleane e limiti delle facce](velocita-applicatore4-documenti.md).
+
+22/12/2026 · [Applicatore4, ricalcolo della storia, sweep, intersezioni e reticolo TPMS](velocita-applicatore4.md).
+
+22/12/2026 · [SurfaceModellingExample219, ricostruzione delle superfici e del solido](velocita-219.md). [Secondo intervento su Svuota 1 e Solido cucito 40](velocita-219-gusci.md). [Raccordo 27, Riempimento 1, Taglio 32 e Loft 36](velocita-219-raccordo-taglio-loft-riempimento.md).
+
+22/12/2026 · [Riempimento 1 di Fionda, anteprima U/V, Cholesky G2 e griglie](velocita-riempimento-fionda.md).
+
+22/12/2026 · [Offset di Svuota 1, griglie e derivate NURBS](velocita-offset-fionda.md).
+
+22/12/2026 · [Svuota 1 di Fionda, offset e verifiche della cavità](velocita-svuota.md).
+
+22/12/2026 · [Fionda per lavorazione, raccordo 37 e filettatura 1 del collettore](velocita-fionda.md).
+
+22/12/2026 · [Ricostruzione del collettore, profilo per lavorazione e riuso delle verifiche](velocita-collettore.md).
+
+22/12/2026 · [Raccordi 38 e 39, scelta dei supporti e verifica delle distanze](velocita-raccordi.md).
+
+22/12/2026 · [Velocità delle sweep e anteprima U/V](velocita-sweep.md).
+
+22/12/2026 · [Cache parti e conservazione degli assi delle curve](cache-prt.md).
+
 Indice operativo richiesto il 20 dicembre 2026. Consultare e aggiornare questa tabella prima di procedere con le ottimizzazioni successive. La [prima integrazione](kernel-adattivo.md) descrive le tre ottimizzazioni di base, l’indice di proiezione, il BVH, FaceLoops e i classificatori per operazione. Riferimenti nello ZIP di contesto del 19 dicembre, studio `ForgeCAD_studio_rappresentazioni_adattive.md` e prove in `ForgeCAD_prove` e `kit`. Base locale `main` a partire da `5fba53e` più le modifiche della prima integrazione.
 
 | Ordine | Intervento e criterio | Stato |
@@ -11,6 +45,18 @@ Indice operativo richiesto il 20 dicembre 2026. Consultare e aggiornare questa t
 | 5 | Indici di adiacenza adattivi. Usare visite dirette per poche richieste e indici solo quando si ripagano su un corpo immutabile. | Integrato e verificato. [Tempi, RAM e test](adiacenze-priorita-5.md) |
 | 6 | Gestione globale delle cache facoltative. Considerare RAM disponibile, memoria occupata, frequenza di uso e costo di ricostruzione. Ridurre e rilasciare le cache quando serve. | Integrato e verificato. [Tempi, RAM e test](memoria-priorita-6.md) |
 | 7 | Condivisione della topologia tra revisioni mediante copia alla scrittura. Misurare Undo/Redo, anteprime, cronologia e assiemi. Verificare ID stabili, concorrenza, isolamento delle revisioni e genealogia. | Integrato e verificato nei percorsi selezionati. [Misure iniziali](revisioni-priorita-7.md) e [assiemi e costo dei metadati](assiemi-metadati.md) |
+| 8 | Misurare il costo delle decisioni, del campionamento RAM e della concorrenza. | Analisi Linux completata. Varianti solo sperimentali. |
+| 9A | Riutilizzare la lettura RAM nelle proiezioni brevi e aggiornare sotto pressione. | Integrata. [Misure e verifiche](campionamento-ram.md). |
+| 9B | Ridurre la contesa nel riuso dei classificatori senza duplicarli per thread. | Integrata. [Misure e verifiche](contesa-classificatori.md). |
+| 9C | Stimare il lavoro residuo prima di costruire BVH e indici di adiacenza. | Integrata. [Misure e verifiche](costo-indici.md). |
+| 9D | Grandi assiemi. Raffinamento delle mesh in double, costo in byte dei lotti e numero di worker. | Integrata. [Misure sul 2550 e verifiche](grandi-assiemi-9d.md). |
+| 10 | Ridurre il picco di RAM e VRAM della cache OpenGL nei grandi assiemi. | Integrata. [Misure sul 2550 e verifiche](picco-opengl-10.md). |
+| 11 | Tarare i lotti di tassellazione sugli assiemi oltre il 2550. | Integrata. [Misure e verifiche](lotti-assiemi-11.md). |
+| 12 | Estendere la copia alla scrittura ai risultati riutilizzati di modellazione e assieme. | Integrata. [Verifiche e misure](cow-e-tassellazione-2550.md). |
+| 13 | Adattare la memoria temporanea del tassellatore e misurarla su più cicli nello stesso processo. | Integrata. [Verifiche e misure](memoria-temporanea-13.md). |
+| 14 | Limitare la frammentazione delle arene e restituire la RAM dopo le grandi transizioni. | Integrata. [Verifiche e misure](arene-mesh-14.md). |
+| 15 | Apertura di SurfaceModellingExample219 senza cache geometrica. | Integrata. [Misure e verifiche](apertura-219.md). |
+| 16 | Ripartire le campate di cucitura e le celle di svuotamento fra i worker liberi e limitare la memoria delle griglie. | Integrata. [Misure e verifiche](distribuzione-219.md). |
 
 ## Come scegliere il prossimo intervento
 
@@ -272,4 +318,54 @@ Il [rapporto sulle transizioni](transizione-vram.md) documenta il recupero del b
 
 Vulkan a budget reale, 85,89 → 86,52 s e 4.512,00 → 4.436,15 MiB di picco RSS. Su Metal, mediana di 80,99 s e 8.853,77 MiB RSS dopo la modifica. Confronti interni a ciascuna piattaforma. Linux 279 prove superate. Mac 274 superate, una saltata e un errore geometrico di Applicatore. Windows verificato su WARP e desktop VirtIO con buffer reali e carico sintetico.
 
-**Stato dell’indice.** Completati i sette interventi e le estensioni su assiemi, mesh, pagine e transizioni grafiche. Restano prioritari i due punti fuori tolleranza su Applicatore Mac, la build Windows completa con Qt e bgfx, la regressione Windows e il 2550 sul percorso Direct3D. Restano da approfondire il dimensionamento dei lotti per byte stimati, il costo del raffinamento in double e i picchi temporanei OpenGL.
+## Priorità 8 · Costo delle decisioni
+
+[Misure e limiti](costo-decisioni.md). 21 dicembre 2026, Linux, base bda227c. Venti scenari di raggi con ripetizione delle scelte. Su un core i due selettori isolati incidono per meno dell’1% nei casi osservati. La lettura della RAM impiega invece il 15,95% della CPU nella proiezione ripetuta di una curva sul cubo e lo 0,91% sullo STEP AP0730. La sonda con riuso per 100 ms riduce il tempo del primo caso del 18,29%. Sullo STEP non emerge un beneficio stabile. Restano da verificare memoria sotto pressione e contesa a più thread prima di integrare qualsiasi modifica.
+
+Quattro cicli completi sul 2550 in Vulkan. Nelle due misure CPU, conteggi e scelta del formato, controllo delle pagine, letture RAM e prenotazioni GPU sommano circa 32 ms per ciclo, compresa la strumentazione. Il carico concorrente suggerisce ulteriori prove sulle cache condivise. Nessun cambiamento alle strategie operative.
+
+## Priorità 9A · Campionamento RAM nelle proiezioni
+
+[Confronto fra le due versioni](campionamento-ram.md). Riuso fino a 100 ms con almeno 4 GiB liberi e fino a 16 ms fra 2 e 4 GiB. Sotto i 2 GiB e oltre 8 curve o 2.048 facce si misura direttamente. Le letture puntuali e le grandi allocazioni di pagine invalidano il campione. Su una curva ripetuta il tempo CPU della proiezione scende del 18,62% sul cubo e del 7,85% sulla griglia a 384 facce. Sullo STEP e nell’intera funzione applicativa i tempi restano nella variabilità. Linux 279 prove superate, incluso OCCT. Superato il test nativo della memoria su Windows. Mac da verificare.
+
+## Priorità 9B · Concorrenza nelle proiezioni
+
+[Confronto con la 9A](contesa-classificatori.md). Undici puntatori atomici per lotto ai classificatori immutabili già preparati. Le collisioni tornano alla mappa protetta. A otto thread la durata su 32 curve scende del 26,25% sul cubo e del 24,33% sulla griglia a 384 facce. Su STEP e piastra forata il vantaggio a otto thread rimane incerto. Picco RSS stabile, 88 byte fissi in più per cache su Linux x86-64. Nessun cambiamento alle soglie di preparazione o alle prenotazioni globali.
+
+## Priorità 9C · Costo di costruzione degli indici
+
+[Confronto con la 9B](costo-indici.md). Margine di costruzione BVH per classi di costo, con 32 raggi residui nei cicli paralleli. Per 34 raggi a un thread sulla griglia da 384 facce il tempo CPU scende del 52,55% con 7.632 byte aggiuntivi. Adiacenze per vertici distinti noti nella genealogia dei raccordi. Su otto vertici della piastra a 64 fori il costo scende del 51,38% a parità di byte. Release Linux 279 prove superate. MinGW x64 compilazione degli oggetti, Windows e macOS nativi da verificare.
+
+## Priorità 9D · Grandi assiemi
+
+[Confronto con la 9C](grandi-assiemi-9d.md). Sul 2550, tre cicli per versione. Preparazione di Alta da 55,34 a 38,95 s (−29,6%), picco RSS da 4.082,7 a 3.982,6 MiB e CPU cumulata del ciclo +1,0%. Sette lotti adattivi con tetto indicativo di 1.536 MiB. Stessi triangoli, UV e normali nelle verifiche. Linux 279/279 e Vulkan superati. Esecuzione nativa Windows e macOS da verificare.
+
+## Priorità 10 · Picco OpenGL
+
+[Confronto con la 9D](picco-opengl-10.md). Sul 2550 il secondo fotogramma in Alta dopo la lettura diagnostica evita 2.476.486.724 byte di caricamenti. Tre cicli per versione sulla Quadro. Picco scheda da 5.258 a 2.932 MiB e RSS da 8.543,4 a 6.274,3 MiB. Nessuna ricarica aggiuntiva senza la lettura nella prova a 32 frame. Linux 279/279. Da approfondire il controllo di pan Vulkan intermittente anche sulla 9D.
+
+## Priorità 11 · Lotti di tassellazione su più assiemi
+
+[Confronto con la 10](lotti-assiemi-11.md). Mediane del passaggio ad Alta su cinque coppie per modello. Astina −31,3%, Scatola +12,4%, Piastra −10,3%, 1476 −28,3%. Su Scatola, ampliando a 20 coppie, Alta scende dell’8,0% con circa 4 MiB di picco in più. Sul 2550 un solo controllo, 48,15 → 47,88 s e +22,7 MiB di picco. Da verificare su macOS e Windows. Linux 279/279, incluse le prove OCCT (616/616).
+
+## Priorità 12 · Copia alla scrittura e successivo intervento sul 2550
+
+[Metodo, misure e verifiche](cow-e-tassellazione-2550.md). Su AP0730, 64 revisioni locali dopo l’estrazione dei gusci passano da 10,71 a 1,16 MiB di heap aggiuntivo. Dopo la 12, sul 2550 il ciclo completo passa da 48,38 a 42,70 s e la CPU cumulata scende dell’11,5%. La capacità cumulata dei vettori intermedi scende del 18,3%. Il picco RSS mediano cala di 37,0 MiB. Al ritorno a Bassa restano 20,4 MiB residenti in più. Superati i 279 test Linux. Una delle tre prove supplementari Vulkan ha mancato il controllo sullo spessore di un bordo.
+
+## Priorità 13 · Memoria temporanea del tassellatore
+
+[Metodo, misure e verifiche](memoria-temporanea-13.md). Sul 2550, tre cicli Alta → Bassa per processo. Tempo totale 114,19 → 114,35 s, picco RSS 4022,7 → 3906,2 MiB, RSS al ritorno 532,2 → 502,1 MiB. Crescite dei vettori di raffinamento −76,0%, capacità cumulata −20,8%. Su sei cicli consecutivi il picco scende di 54,6 MiB, il tempo aumenta dell’1,6% e la RAM al ritorno resta variabile. Linux 279/279. 3/3 prove supplementari Vulkan completate.
+
+## Priorità 14 · Frammentazione e restituzione della RAM
+
+[Metodo, misure e verifiche](arene-mesh-14.md). Due coppie di processi sul 2550 con sei cicli Alta → Bassa per processo. Mediane del tempo totale 204,86 → 203,94 s, del picco RSS 4017,7 → 4011,1 MiB e della RAM al ritorno 540,2 → 557,1 MiB. Al sesto ritorno la mediana scende di 79,0 MiB. Su tutti i ritorni aumenta di 16,8 MiB. Il picco cambia poco e la riduzione della frammentazione resta da dimostrare. Linux 279/279. 3/3 prove supplementari Vulkan completate.
+
+## Priorità 15 · Apertura senza cache
+
+[Metodo, misure e verifiche](apertura-219.md). Su Linux, primo fotogramma e prima selezione esatta in 94,75 s contro 242,43 s (−60,9%). Picco RSS +127,45 MiB. Identiche le firme dei 28 corpi e delle due mesh visibili.
+
+## Priorità 16 · Distribuzione del lavoro sulle superfici dense
+
+[Metodo, misure e verifiche](distribuzione-219.md). Su SurfaceModellingExample219 senza cache, due aperture per versione su Linux. Geometria selezionabile in 82,70 s contro 96,87 s. Picco RSS medio 3455,43 MiB contro 3828,48 MiB. Identiche le firme dei corpi e delle mesh.
+
+**Stato dell’indice.** Misurata la priorità 8 e integrate 9A, 9B, 9C, 9D, 10, 11, 12, 13, 14, 15 e 16. Completati i sette interventi e le estensioni su assiemi, mesh, pagine e transizioni grafiche. Restano prioritari i due punti fuori tolleranza su Applicatore Mac, la build Windows completa con Qt e bgfx, la regressione Windows e il 2550 sul percorso Direct3D. Restano da approfondire il comportamento OpenGL su altre GPU e la stabilità del pan e dello spessore dei bordi in Vulkan. Analizzare il picco dell’ultimo lotto in Alta e la variabilità della RAM in Bassa su altre configurazioni e sessioni più lunghe.

@@ -6,6 +6,7 @@
 #include "fk_extrude.h"
 #include "fk_mass.h"
 #include "fk_offset.h"
+#include "fk_offset_support.h"
 #include "fk_revolve.h"
 #include "fk_shell.h"
 #include "fk_surface.h"
@@ -230,4 +231,38 @@ FK_TEST(OffsetValidationRotatedCircularConstructions) {
         double u = kTwoPi * i / 100.;
         FK_CHECK(distance(out->point(u, .5), oblique.point(u, .5) + .1 * oblique.normal(u, .5)) < 1e-7);
     }
+}
+
+FK_TEST(OffsetCircularSectionsAcrossTripleKnot) {
+    // Due campate cubiche longitudinali, sezioni a quarto di cerchio.
+    // Una perturbazione sul primo polo interno cambia la tangente al nodo.
+    auto band = [](double shift, double weight) {
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < 7; ++i) {
+            double x = i == 4 ? shift : 0.;
+            poles.emplace_back(x + 3., 0., i);
+            poles.emplace_back(x + 3., 3., i);
+            poles.emplace_back(x, 3., i);
+            weights.insert(weights.end(), {1., weight, 1.});
+        }
+        return BSplineSurface(3, 2, {0,0,0,0,1,1,1,2,2,2,2}, {0,0,0,1,1,1}, 7, 3, poles, weights);
+    };
+    const double w = std::sqrt(.5);
+    const auto source = band(3e-7, w);
+    for (double d : {1., -1.}) {
+        auto shifted = detail::circularSectionOffset(source, d, 1e-7);
+        FK_CHECK(shifted != nullptr);
+        if (!shifted) continue;
+        for (int i = 0; i <= 40; ++i) for (int j = 0; j <= 10; ++j) {
+            const double u = i / 20., v = j / 10.;
+            const Vec3 center(source.point(u, 1.).x(), 0., 3. * u);
+            FK_CHECK_NEAR(distance(shifted->point(u,v), center), 3. - d, 1e-10);
+            FK_CHECK_NEAR(distance(shifted->point(u,v), source.point(u,v)), 1., 1e-10);
+        }
+    }
+    FK_CHECK(!detail::circularSectionOffset(source, 3., 1e-7));
+    FK_CHECK(!detail::circularSectionOffset(source, 4., 1e-7));
+    FK_CHECK(!detail::circularSectionOffset(band(0., .85), 1., 1e-7));
+    FK_CHECK(!detail::circularSectionOffset(band(.1, w), 1., 1e-7));
 }

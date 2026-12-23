@@ -40,6 +40,7 @@ struct Entry {
     };
     std::shared_ptr<const Placement> placement;
     bool registered = false;
+    bool resolvedSnapshot = false;
     quint64 featureId = 0; // zero: registrazione provvisoria di un'anteprima
     std::shared_ptr<const BodyHistory> declared;
     std::shared_ptr<const DeclaredAliases> declaredLabels;
@@ -220,7 +221,7 @@ void compute(Entry &entry) {
 std::shared_ptr<Entry> computed(const Body &body) {
     std::shared_ptr<Entry> entry = entryOf(body);
     if (!entry) return nullptr;
-    std::call_once(entry->once, [&] { compute(*entry); });
+    if (!entry->resolvedSnapshot) std::call_once(entry->once, [&] { compute(*entry); });
     return entry;
 }
 
@@ -423,7 +424,7 @@ void registerImportedHistory(const ForgeBody &body) {
 
 QVector<int> featureGenealogyOperandIndices(const ExtrusionObject &body, int index, const QVector<ExtrusionObject> &bodies) {
     QVector<int> indices;
-    if (!body.forgeBody) return indices;
+    if (!body.forgeBody && !body.deferredGeometry) return indices;
     if (body.operation < 0 && body.feature == BodyFeature::Pattern && body.patternComponent > 0
         && body.firstBody >= 0 && body.firstBody < index && body.firstBody < bodies.size())
         return featureGenealogyOperandIndices(bodies.at(body.firstBody), body.firstBody, bodies);
@@ -436,7 +437,8 @@ QVector<int> featureGenealogyOperandIndices(const ExtrusionObject &body, int ind
     for (int operand : operands) {
         if (operand < 0 || operand >= index || operand >= bodies.size()) continue;
         const ForgeBody &geometry = bodies.at(operand).forgeBody;
-        if (geometry && geometry != body.forgeBody) indices.append(operand);
+        if ((bodies.at(operand).deferredGeometry && bodies.at(operand).modelBodyId)
+            || (geometry && geometry != body.forgeBody)) indices.append(operand);
     }
     return indices;
 }
@@ -450,6 +452,12 @@ DeclaredHistorySnapshot declaredHistorySnapshot(const ExtrusionObject &body, int
     if (found == registry.end()) return snapshot;
     const Entry &entry = *found->second;
     if (entry.body.lock() != body.forgeBody || !entry.declared) return snapshot;
+    if (entry.resolvedSnapshot) {
+        if (indices.size() != entry.operandInfo.size()) return {};
+        for (int i = 0; i < indices.size(); ++i)
+            if (entry.operandInfo.at(i).featureId != bodies.at(indices.at(i)).featureId) return {};
+        return {entry.history, entry.declaredLabels, indices, entry.names};
+    }
     std::vector<ForgeBody> expected;
     for (int operand : indices) expected.push_back(bodies.at(operand).forgeBody);
     DeclaredAliases labels;
@@ -457,6 +465,26 @@ DeclaredHistorySnapshot declaredHistorySnapshot(const ExtrusionObject &body, int
     if (!labels.empty()) snapshot.labels = std::make_shared<const DeclaredAliases>(std::move(labels));
     snapshot.operandIndices = indices;
     return snapshot;
+}
+
+void registerResolvedHistory(const ExtrusionObject &body, const QVector<ExtrusionObject> &bodies,
+                             const DeclaredHistorySnapshot &snapshot) {
+    auto entry = std::make_shared<Entry>();
+    entry->body = body.forgeBody;
+    entry->registered = entry->cachedGeometry = entry->resolvedSnapshot = true;
+    entry->featureId = body.featureId;
+    entry->tag = "f" + std::to_string(body.featureId);
+    entry->history = entry->declared = snapshot.history;
+    entry->declaredLabels = snapshot.labels;
+    entry->names = snapshot.names;
+    for (int index : snapshot.operandIndices) {
+        const auto &operand = bodies.at(index);
+        entry->operandInfo.append({index, operand.featureId, operand.name, operand.forgeBody});
+    }
+    std::lock_guard<std::mutex> lock(registryMutex);
+    for (auto it = registry.begin(); it != registry.end();)
+        it = it->second->body.expired() ? registry.erase(it) : std::next(it);
+    registry.emplace(body.forgeBody.get(), std::move(entry));
 }
 
 FaceAliases constructionFaceAliases(const ForgeBody &body) {

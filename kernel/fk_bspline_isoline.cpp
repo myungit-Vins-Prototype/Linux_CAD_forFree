@@ -17,26 +17,27 @@ BSplineUIsoline::BSplineUIsoline(const BSplineSurface &surface, double u, const 
     first_ = findSpan(source_.vKnots(), q, source_.vPoleCount(), vRange.lo) - q;
     const int last = findSpan(source_.vKnots(), q, source_.vPoleCount(), vRange.hi);
     columns_.resize(last - first_ + 1);
-    for (int j = first_; j <= last; ++j) {
+    const bool rational = source_.isRational();
+    // Attraversa le righe contigue della rete, mantenendo la somma
+    // in ordine crescente di i per ciascuna colonna della isolinea.
+    for (int j = first_; j <= last; ++j) columns_[j - first_].origin = source_.pole(su - p, j);
+    for (int i = 0; i <= p; ++i) {
         cancellationPoint();
-        auto &column = columns_[j - first_];
-        // Un'origine per colonna conserva la stabilita' sui nodi U stretti,
-        // anche quando la superficie e' molto lontana dall'origine mondo.
-        column.origin = source_.pole(su - p, j);
-        for (int i = 0; i <= p; ++i) {
-            const double weight = source_.weight(su - p + i, j);
-            const double a = basis[i] * weight, b = basis[p + 1 + i] * weight;
+        const double a = basis[i], b = basis[p + 1 + i];
+        for (int j = first_; j <= last; ++j) {
+            auto &column = columns_[j - first_];
             const Vec3 delta = source_.pole(su - p + i, j) - column.origin;
-            column.value += a * delta;
-            column.du += b * delta;
-            column.weight += a;
-            column.duWeight += b;
-        }
-        if (!source_.isRational()) {
-            // A polynomial column has exact homogeneous weight one.
-            // The zero derivative prevents large V offsets from entering Su.
-            column.weight = 1.;
-            column.duWeight = 0.;
+            if (rational) {
+                const double weight = source_.weight(su - p + i, j);
+                column.value += (a * weight) * delta;
+                column.du += (b * weight) * delta;
+                column.weight += a * weight;
+                column.duWeight += b * weight;
+            } else {
+                column.value += a * delta;
+                column.du += b * delta;
+                column.weight = 1.;
+            }
         }
     }
 }
@@ -51,6 +52,11 @@ void BSplineUIsoline::evaluate(double v, Vec3 *out) const {
     const int sv = findSpan(source_.vKnots(), q, source_.vPoleCount(), v);
     ScratchBuffer<double> basis(2 * (q + 1));
     basisFunctionDerivatives(source_.vKnots(), sv, v, q, std::min(1, q), basis.data());
+    combine(sv, basis.data(), out);
+}
+
+void BSplineUIsoline::combine(int sv, const double *basis, Vec3 *out) const {
+    const int q = source_.vDegree();
     const Vec3 origin = columns_[sv - q - first_].origin;
     Vec3 a, au, av;
     double w = 0.0, wu = 0.0, wv = 0.0;
@@ -70,6 +76,46 @@ void BSplineUIsoline::evaluate(double v, Vec3 *out) const {
     out[2] = source_.isRational() ? (au - wu * out[0]) / w : au;
     out[1] = source_.isRational() ? (av - wv * out[0]) / w : av;
     out[0] += origin;
+    out[3] = Vec3();
+    if (placed_.basis()) {
+        out[0] = placed_.placement().applyToPoint(out[0]);
+        out[1] = placed_.placement().applyToVector(out[1]);
+        out[2] = placed_.placement().applyToVector(out[2]);
+    }
+}
+
+void BSplineUIsoline::evaluate(double v, Vec3 *out, BasisSample &sample) const {
+    const int q = source_.vDegree();
+    if (q > 5 || !(v >= range_.lo && v <= range_.hi)) {
+        evaluate(v, out);
+        return;
+    }
+    cancellationPoint();
+    if (sample.source != &source_ || sample.parameter != v) {
+        const int span = findSpan(source_.vKnots(), q, source_.vPoleCount(), v);
+        basisFunctionDerivatives(source_.vKnots(), span, v, q, 1, sample.basis);
+        sample.span = span;
+        sample.parameter = v;
+        sample.source = &source_;
+    }
+    if (q != 3 || source_.isRational()) {
+        combine(sample.span, sample.basis, out);
+        return;
+    }
+    // Nel caso cubico polinomiale i pesi di colonna sono esattamente
+    // uno e le derivate dei pesi zero.
+    const Column *columns = columns_.data() + (sample.span - 3 - first_);
+    const Vec3 origin = columns[0].origin;
+    Vec3 a, au, av;
+    for (int j = 0; j < 4; ++j) {
+        const Vec3 point = columns[j].value + (columns[j].origin - origin);
+        a += sample.basis[j] * point;
+        au += sample.basis[j] * columns[j].du;
+        av += sample.basis[4 + j] * point;
+    }
+    out[0] = a + origin;
+    out[1] = av;
+    out[2] = au;
     out[3] = Vec3();
     if (placed_.basis()) {
         out[0] = placed_.placement().applyToPoint(out[0]);

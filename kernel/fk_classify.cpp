@@ -1,7 +1,9 @@
 #include "fk_classify.h"
+#include "fk_bezier_range.h"
 #include "fk_classify_uv.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -422,7 +424,37 @@ bool degenerateAt(const Surface &surface, double v) {
 
 namespace {
 Box splineWindowBox(const BSplineSurface &surface,const Interval &u,const Interval &v) {
-    const auto tree=surface.cachedPatchTree();const auto patches=surface.cachedBezierPatches();Box result;
+    // Se la finestra tocca tutte le campate di una grande superficie,
+    // basta l'inviluppo dei poli originali (pesi positivi). Non costruire
+    // centinaia di migliaia di pezze per ottenere un box conservativo.
+    const int nu = surface.uPoleCount(), nv = surface.vPoleCount();
+    if (std::size_t(nu) * nv >= 16384 && !surface.isUPeriodic() && !surface.isVPeriodic()
+        && u.lo < surface.uKnots()[surface.uDegree() + 1] && u.hi > surface.uKnots()[nu - 1]
+        && v.lo < surface.vKnots()[surface.vDegree() + 1] && v.hi > surface.vKnots()[nv - 1]) {
+        Box hull;
+        for (int i = 0; i < nu; ++i) {
+            cancellationPoint();
+            for (int j = 0; j < nv; ++j) hull.add(surface.pole(i, j));
+        }
+        return hull.padded(512 * kMachineEpsilon * std::max({1., norm(hull.lo), norm(hull.hi)}));
+    }
+    cancellationPoint();
+    const auto tree = surface.cachedPatchTree();
+    // L'albero appartiene alla decomposizione immutabile. Un supporto
+    // sostituito ha un altro albero anche se rioccupa lo stesso indirizzo.
+    // Nessun arrotondamento della finestra e nessuna B-Rep trattenuta.
+    struct Window {
+        std::weak_ptr<const BSplineSurface::PatchTree> tree;
+        Interval u, v;
+        Box box;
+    };
+    static thread_local std::array<Window, 64> recent;
+    static thread_local unsigned next = 0;
+    for (const auto &w : recent)
+        if (w.u.lo == u.lo && w.u.hi == u.hi && w.v.lo == v.lo && w.v.hi == v.hi && w.tree.lock() == tree)
+            return w.box;
+    const auto patches = surface.cachedBezierPatches();
+    Box result;
     const auto overlaps=[&](const Interval &a,const Interval &b){
         const double roundoff=64*kMachineEpsilon*std::max({1.,std::fabs(a.lo),std::fabs(a.hi),std::fabs(b.lo),std::fabs(b.hi)});
         return a.hi+roundoff>=b.lo&&b.hi+roundoff>=a.lo;
@@ -444,7 +476,10 @@ Box splineWindowBox(const BSplineSurface &surface,const Interval &u,const Interv
         if(node.leaf>=0)clip((*patches)[std::size_t(node.leaf)],0);
         else {pending.push_back(node.first);pending.push_back(node.second);}
     }
-    if(!result.isEmpty())result=result.padded(512*kMachineEpsilon*std::max({1.,norm(result.lo),norm(result.hi)}));
+    if (!result.isEmpty()) {
+        result = result.padded(512*kMachineEpsilon*std::max({1.,norm(result.lo),norm(result.hi)}));
+        recent[next++ % recent.size()] = {tree, u, v, result};
+    }
     return result;
 }
 }
@@ -468,7 +503,23 @@ Vec3 shellBoundaryPoint(const Body &body, ShellId shell) {
 std::optional<Box> conservativePCurveBox(const CurvePtr<2> &curve, const Interval &range) {
     if (!curve || !range.isFinite() || !conservativeBoundary(*curve, range)) return std::nullopt;
     try {
-        const Box box = curveBox(*embedCurve(curve, Frame3()), range);
+        // Il piano XY ha coordinate identiche alla curva UV. Conserva la
+        // decomposizione della spline sorgente anche nei rifili successivi.
+        const Curve<2> *base = curve.get();
+        while (base->type() == CurveType::Trimmed)
+            base = static_cast<const TrimmedCurve<2> &>(*base).basis().get();
+        Box box;
+        if (base->type() == CurveType::BSpline && range.lo < range.hi) {
+            const auto &spline = static_cast<const BSplineCurve<2> &>(*base);
+            const auto add = [&](const BSplineCurve<2> &part) {
+                for (const auto &p : part.poles()) box.add(Vec3(p.x(), p.y(), 0.));
+            };
+            const auto domain = spline.domain();
+            if (range.lo == domain.lo && range.hi == domain.hi) add(spline);
+            else detail::visitBezierRange(spline, range, add);
+        } else {
+            box = curveBox(*embedCurve(curve, Frame3()), range);
+        }
         if (!box.isEmpty() && isFinite(box.lo) && isFinite(box.hi)) return box;
     } catch (const std::logic_error &) {
         // Un inviluppo non disponibile non permette di scartare la curva.
@@ -561,14 +612,24 @@ Box faceBox(const Body &body, FaceId face) {
         if (localPeriodic) {
             // I raccordi fra estremi UV coprono il piccolo scarto delle
             // SP-curve tolleranti e sono inclusi nel loro inviluppo.
-            double twiceArea = 2.0 * signedArea(boundary);
-            for (std::size_t i=0;i<boundary.segments.size();++i)
-                twiceArea += cross(boundary.segments[i].end(),
-                                   boundary.segments[(i+1)%boundary.segments.size()].start());
-            const double magnitude = std::max({1.,std::fabs(localU.lo),std::fabs(localU.hi),std::fabs(localV.lo),std::fabs(localV.hi)});
-            localPeriodic = (body.face(face).sense ? twiceArea : -twiceArea)
-                > 512.0*kMachineEpsilon*magnitude*magnitude;
-            if (localPeriodic) { pu=localU; pv=localV; }
+            std::optional<double> orientedArea;
+            try {
+                orientedArea = signedArea(boundary);
+            } catch (const std::domain_error &) {
+                // Il restringimento è facoltativo. Senza orientamento
+                // affidabile, il box deve coprire il periodo completo.
+            }
+            localPeriodic = orientedArea.has_value();
+            if (orientedArea) {
+                double twiceArea = 2.0 * *orientedArea;
+                for (std::size_t i=0;i<boundary.segments.size();++i)
+                    twiceArea += cross(boundary.segments[i].end(),
+                                       boundary.segments[(i+1)%boundary.segments.size()].start());
+                const double magnitude = std::max({1.,std::fabs(localU.lo),std::fabs(localU.hi),std::fabs(localV.lo),std::fabs(localV.hi)});
+                localPeriodic = (body.face(face).sense ? twiceArea : -twiceArea)
+                    > 512.0*kMachineEpsilon*magnitude*magnitude;
+                if (localPeriodic) { pu=localU; pv=localV; }
+            }
         }
     }
     if (surface.isUPeriodic()) u = localPeriodic ? pu : Interval{u.lo, u.lo + surface.uPeriod()};

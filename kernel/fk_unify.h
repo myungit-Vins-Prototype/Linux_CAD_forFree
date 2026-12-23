@@ -32,6 +32,9 @@ Body unifySameDomain(const Body &body, double tolerance = scaledAccuracy(1e-6), 
 std::optional<Body> unifyTangentNurbsSupports(const Body &body, BodyHistory *history = nullptr);
 
 namespace detail {
+// Solo per il raccordo. Completa con computePCurves prima di usare
+// il corpo: le nuove facce non hanno ancora i trim ricostruiti.
+std::optional<Body> blendSupportAtlas(const Body &input, BodyHistory &history);
 std::optional<Body> draftPositionAtlas(const Body &input, BodyHistory *history);
 }
 }

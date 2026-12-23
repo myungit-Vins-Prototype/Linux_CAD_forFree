@@ -2749,6 +2749,20 @@ int main(){try{
     require(std::fabs(massProperties(wrapped,1e-8).volume-8.2)<1e-4,"volume deformazione cilindrica errato");
     for(auto face:wrapped.faces())require(history.isDeclared(EntityKind::Face,face.index),"genealogia deformazione assente");
     SurfaceQuiltMap quilt({{&cylinder,side}},Vec2(kHalfPi,10));
+    {
+        const auto button=makeCylinder(Frame3(),1.,.5);
+        const auto bent=readBodyBinary(writeBodyBinary(quilt.bend(button,options)));
+        require(checkBody(bent,{true,true}).empty(),"cilindro piegato non valido");
+        bool periodicWall=false;
+        for(auto f:bent.faces()) {
+            const auto &face=bent.face(f);
+            if(face.loops.size()==2 && face.surface->isUPeriodic())periodicWall=true;
+        }
+        require(periodicWall,"perso il periodo della parete piegata fra due anelli");
+        const auto mesh=tessellate(bent,{});
+        require(!mesh.failedFaces && mesh.faces.size()==3,"facce mancanti nella mesh del cilindro piegato");
+        for(const auto &face:mesh.faces)require(!face.triangles.empty(),"faccia piegata vuota");
+    }
     for(double x:{-2.,0.,2.})for(double y:{-1.,0.,1.}) {
         const Vec2 uv(kHalfPi+x/10.,10+y);const auto flat=quilt.flatten(0,uv);
         require(distance(flat,Vec2(x,y))<1e-9,"sviluppo metrico cilindrico");

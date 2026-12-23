@@ -1099,7 +1099,7 @@ Body trimmedSplineGyroidSolid(const Body &source, double pitch, const SheetGyroi
         if (!channel->faces().empty()) channels.push_back(channel);
     if (channels.empty()) throw std::domain_error("TPMS: nell’intervallo non ci sono canali da asportare.");
     const Body tools = Body::collect(channels);
-    const BooleanOptions options{tolerance, false, int(std::min(6u, threadCount(0))), true};
+    const BooleanOptions options{tolerance, false, int(std::min(12u, threadCount(0))), true};
     Body result = connectedGyroidMaterial(booleanOperation(source, tools, BooleanOperation::Subtract, options),
                                          axis, from, to);
     if (lower) result = restoreGyroidSection(result, *lower);

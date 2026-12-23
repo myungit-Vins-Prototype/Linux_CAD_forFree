@@ -413,6 +413,28 @@ FK_TEST(MarchingGeneralSurfacesAgainstOcct) {
     FK_CHECK(compared >= 24);
 }
 
+// x=1+u^2+v^2, y=u, z=v. La pezza e' esterna al cilindro
+// unitario salvo il contatto isolato in (1,0,0). I suoi poli da soli
+// non possono certificare ne' separazione ne' trasversalita'.
+FK_TEST(MarchingCylinderPolynomialContact) {
+    std::vector<Vec3> poles;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            poles.emplace_back(1. + (i == 1 ? -1. : 1.) + (j == 1 ? -1. : 1.), i - 1., j - 1.);
+    const std::vector<double> knots{-1,-1,-1,1,1,1};
+    const BSplineSurface patch(2, 2, knots, knots, 3, 3, poles);
+    const CylindricalSurface cylinder(Frame3(), 1.);
+    const Vec3 contact(1., 0., 0.);
+    for (bool reverse : {false, true}) {
+        const Surface &a = reverse ? static_cast<const Surface &>(patch) : cylinder;
+        const Surface &b = reverse ? static_cast<const Surface &>(cylinder) : patch;
+        const auto result = intersectSurfaces(a, b, cube(2.), {contact});
+        FK_CHECK(result.curves.empty() && result.tangentCurves.empty());
+        FK_CHECK(result.isolatedPoints.size() == 1);
+        FK_CHECK_NEAR(distance(result.isolatedPoints.front(), contact), 0., 1e-8);
+    }
+}
+
 // Contatto di ordine superiore lontano dai poli: il piano z = 0 tangente alla
 // "sella di scimmia" z = u^3 - 3 u v^2 (pezza di Bezier esatta, poli dai
 // blossom) nell'origine. Le superfici coincidono al secondo ordine e vi si
@@ -510,4 +532,29 @@ FK_TEST(MarchingProjectionCacheOverflow) {
             }
         }
     }
+}
+
+FK_TEST(MarchingSplineContactBothOrders) {
+    // Piano x=1 e paraboloide x=1+u²+v². Il contatto cade al
+    // confine di quattro sottoparti usate dal filtro delle normali.
+    const std::vector<double> k{-1,-1,1,1}, q{-1,-1,-1,1,1,1};
+    const BSplineSurface flat(1,1,k,k,2,2,{{1,-1,-1},{1,-1,1},{1,1,-1},{1,1,1}});
+    std::vector<Vec3> poles;
+    for (int i=0;i<3;++i)
+        for (int j=0;j<3;++j)
+            poles.emplace_back(1. + (i==1 ? -1. : 1.) + (j==1 ? -1. : 1.), i-1., j-1.);
+    const BSplineSurface patch(2,2,q,q,3,3,poles);
+    const SphericalSurface sphere(Frame3(),1.);
+    const BSplineSurface rational(1,1,k,k,2,2,{{1,-1,-1},{1,-1,1},{1,1,-1},{1,1,1}},{1,2,2,1});
+    FK_CHECK(intersectSurfaces(flat,rational,cube(2.),{}).coincident);
+    FK_CHECK(intersectSurfaces(rational,flat,cube(2.),{}).coincident);
+    const Vec3 p(1.,0.,0.);
+    for (const Surface *s : {static_cast<const Surface *>(&flat),static_cast<const Surface *>(&sphere),
+                             static_cast<const Surface *>(&rational)})
+        for (bool reverse : {false,true}) {
+            const auto result = intersectSurfaces(reverse ? *s : patch, reverse ? patch : *s, cube(2.), {p});
+            FK_CHECK(result.curves.empty() && result.tangentCurves.empty());
+            FK_CHECK(result.isolatedPoints.size()==1);
+            if (!result.isolatedPoints.empty()) FK_CHECK_NEAR(distance(result.isolatedPoints.front(),p),0.,1e-8);
+        }
 }

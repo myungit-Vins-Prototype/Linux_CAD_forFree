@@ -33,6 +33,8 @@
 #include "fk_offset.h"
 #include "fk_pcurve.h"
 #include "fk_primitives.h"
+#include "fk_pcurve_checks.h"
+#include "fk_parallel.h"
 #include "fk_revolve.h"
 #include "fk_surface_algo.h"
 #include "fk_transform.h"
@@ -1124,4 +1126,33 @@ FK_TEST(HistoryTransportDoesNotInventMissingBranches) {
     stage.declareOrigins(EntityKind::Face,face,{{0,EntityKind::Face,face,HistoryRelation::Same},{1,EntityKind::Face,face,HistoryRelation::Modified}});
     const auto missing=ForgeCad::Kernel::detail::transportHistory(stage,{&a,&b});FK_CHECK(!missing.isDeclared(EntityKind::Face,face));
     b.declareOrigins(EntityKind::Face,face,{});const auto known=ForgeCad::Kernel::detail::transportHistory(stage,{&a,&b});FK_CHECK(known.isDeclared(EntityKind::Face,face));FK_CHECK(known.origins(EntityKind::Face,face).size()==1);
+}
+
+FK_TEST(HistoryGeneratedEdgesKeepOperandOrder) {
+    // Solo i quattro spigoli inferiori giacciono sui due operandi.
+    const Body a = makeBox(frameAt(0, 0, 0), 10, 10, 10);
+    const Body b = makeBox(frameAt(-1, -1, 0), 12, 12, 12);
+    const Body result = makeBox(frameAt(2, 2, 0), 3, 3, 3);
+    BodyHistory histories[2];
+    parallelFor(2, 2, [&](std::size_t k) {
+        detail::AssemblyGaps gaps;
+        detail::RebuildScope scope(gaps, k ? 4u : 1u);
+        histories[k] = inferHistory({&a, &b}, result);
+    });
+    int matches = 0;
+    for (auto edge : result.edges()) {
+        const auto &serial = histories[0].origins(EntityKind::Edge, edge.index);
+        const auto &parallel = histories[1].origins(EntityKind::Edge, edge.index);
+        FK_CHECK(serial.size() == parallel.size());
+        if (serial.empty()) continue;
+        ++matches;
+        FK_CHECK(serial.size() == 2);
+        for (int i = 0; i < 2; ++i) {
+            FK_CHECK(serial[i].operand == i && parallel[i].operand == i);
+            FK_CHECK(serial[i].kind == EntityKind::Face && serial[i].kind == parallel[i].kind);
+            FK_CHECK(serial[i].relation == HistoryRelation::Generated && serial[i].relation == parallel[i].relation);
+            FK_CHECK(serial[i].index == parallel[i].index);
+        }
+    }
+    FK_CHECK(matches == 4);
 }

@@ -64,7 +64,13 @@ static void booleanHistoryTest() {
         require(loadDocumentFile(path, loaded).isEmpty() && loaded.extrusions.last().cachedGeometry, "booleana ripristinata dalla cache 6");
         const auto snapshot = declaredHistorySnapshot(loaded.extrusions.last(), 3, loaded.extrusions);
         require(snapshot.history && snapshot.operandIndices == QVector<int>({0, 1, 2}), "metadati dei tre operandi persistenti");
-        CadViewport reopened; reopened.loadDocument(loaded); verify(reopened.currentDocument());
+        CadViewport reopened; reopened.loadDocument(loaded);
+        for (int operand = 0; operand < 3; ++operand)
+            require(reopened.extrusions()[operand].deferredGeometry, "operando consumato ricostruibile su richiesta");
+        const auto exact = reopened.extrusions().last().forgeBody;
+        reopened.prepareStoryboardEdit(false, 3);
+        require(reopened.extrusions().last().forgeBody == exact, "recupero operandi senza sostituire la booleana");
+        verify(reopened.currentDocument());
         require(reopened.rebuildAllFeatures() == 0, "rigenerazione della booleana multistrumento");
         verify(reopened.currentDocument());
 

@@ -164,6 +164,24 @@ static void mappingAndFillTools() {
     require(multi.createBody(many).isEmpty(),"deformazione di due solidi e una faccia");
     const auto combined=multi.extrusions().last().forgeBody;
     require(combined&&combined->faces().size()==13&&checkBody(*combined,{true,true}).empty(),"due solidi e lamina conservati");
+    require(multi.bodyComponents(4)==qMakePair(2,1),"albero della deformazione mista");
+    // Una lamina cilindrica aperta con box che contiene il solido
+    // riproduce il tentativo di ricostruire la lamina come solido.
+    {
+        const Body skin=facesAsSheet(*carrier,{side});
+        const Body inside=makeBox(Frame3({0,0,1},{0,0,1},{1,0,0}),1,1,1);
+        for(bool reverse:{false,true}) {
+            const auto part=publishBody(reverse?Body::collect({&skin,&inside}):Body::collect({&inside,&skin}));
+            int solids=0,sheets=0;
+            forgeComponentCounts(part,solids,sheets);
+            require(solids==1&&sheets==1,"la lamina avvolgente resta una superficie indipendente");
+        }
+        const Body outer=makeBox(Frame3({-2,-2,-2},{0,0,1},{1,0,0}),6,6,6);
+        const auto hollow=sewSheets({&outer,&inside},1e-6,true);
+        int solids=0,sheets=0;
+        forgeComponentCounts(publishBody(Body::collect({&hollow.body,&skin})),solids,sheets);
+        require(solids==1&&sheets==1,"la cavità resta esclusa dal conteggio misto");
+    }
     require(std::fabs(massProperties(*combined).volume-16.8)<2e-4,"volume dei soli solidi nella selezione mista");
     const auto ancestry=featureHistoryOf(*combined);require(ancestry&&ancestry->operandCount()==3,"genealogia dichiarata di tutte le sorgenti");
     std::set<int> parents;for(auto f:combined->faces())for(const auto &link:ancestry->origins(EntityKind::Face,f.index))parents.insert(link.operand);
@@ -176,6 +194,10 @@ static void mappingAndFillTools() {
     for(auto &object:reread.extrusions){object.cachedGeometry=false;object.forgeBody.reset();object.display={};}
     CadViewport remapped;remapped.loadDocument(reread);require(remapped.extrusions().last().error.isEmpty()&&remapped.extrusions().last().forgeBody,"rigenerazione sorgenti multiple senza cache");
     multi.undo();require(multi.extrusions().size()==4,"Undo multi sorgente");multi.redo();require(multi.extrusions().size()==5,"Redo multi sorgente");
+    require(remapped.bodyComponents(4)==qMakePair(2,1)&&multi.bodyComponents(4)==qMakePair(2,1),"componenti dopo riapertura e Redo");
+    auto reduced=many;reduced.surfaceTool.sources={onlyFace,bodyA};
+    require(multi.updateBody(4,reduced).isEmpty()&&multi.bodyComponents(4)==qMakePair(1,1),"tolto un solido dalla piegatura mista");
+    multi.undo();require(multi.bodyComponents(4)==qMakePair(2,1),"ripristino componenti misti");
     auto islands=flat;islands.firstBody=1;islands.surfaceTool.targets={firstPlane,plane};islands.surfaceTool.sources={firstPlane,secondPlane};
     require(multi.createBody(islands).isEmpty(),"sviluppo facce multiple");
     const auto developed=multi.extrusions().last().forgeBody;

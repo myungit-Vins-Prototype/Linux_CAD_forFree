@@ -219,6 +219,48 @@ FK_TEST(AdaptiveClassifierConcurrencyAndCancellation) {
     FK_CHECK(RayBatch::reservedClassifierBytes() == 0 && RayBatch::reservedTreeBytes() == 0);
 }
 
+FK_TEST(AdaptiveClassifierPublishedCollisions) {
+    // Le facce superiori di 12 cubi contendono 11 posizioni. Le impronte
+    // disgiunte rendono osservabile anche uno scambio fra due piani identici.
+    std::vector<Body> cubes;
+    std::vector<const Body *> parts;
+    for (int i = 0; i < 12; ++i)
+        cubes.push_back(makeBox(Frame3({2. * i, 0, 0}, {0, 0, 1}, {1, 0, 0}), 1, 1, 1));
+    for (const auto &cube : cubes) parts.push_back(&cube);
+    const auto body = Body::collect(parts);
+    const RayFaceIndex index(body);
+    std::vector<FaceId> faces;
+    std::vector<Vec3> points;
+    const auto before = RayBatch::reservedClassifierBytes();
+    {
+        RayBatch batch(body, index, 8192, tracked());
+        for (int i = 0; i < 12; ++i) {
+            double t;
+            FaceId face;
+            const double x = 2. * i + .25;
+            FK_CHECK(firstRayHit(body, {x,.25,2}, {0,0,-1}, 1e-7, t, &face));
+            faces.push_back(face);
+            points.emplace_back(x,.25,1.);
+            for (int j = 0; j < 3; ++j)
+                FK_CHECK(batch.classify(face, points.back(), 1e-7) == PointLocation::Inside);
+        }
+        const auto initial = batch.statistics();
+        FK_CHECK(initial.classifiers == faces.size() && initial.classifierHits == 0);
+        std::atomic<int> errors{0};
+        parallelFor(4096, 8, [&](std::size_t k) {
+            const auto i = k % faces.size();
+            if (batch.classify(faces[i], points[i], 1e-7) != PointLocation::Inside ||
+                batch.classify(faces[i], points[(i+1) % faces.size()], 1e-7) != PointLocation::Outside)
+                ++errors;
+        });
+        const auto end = batch.statistics();
+        FK_CHECK(errors == 0 && end.classifierHits == 8192);
+        FK_CHECK(end.classifiers == initial.classifiers && end.classifierBytes == initial.classifierBytes);
+        FK_CHECK(RayBatch::reservedClassifierBytes() == before + initial.classifierBytes);
+    }
+    FK_CHECK(RayBatch::reservedClassifierBytes() == before);
+}
+
 FK_TEST(AdaptiveClassifierSparsePlanes) {
     const auto b = makeBox(Frame3(),1,1,1);
     const auto face = top(b);
@@ -525,6 +567,24 @@ bool sameEdges(const Body &body, VertexId v, const detail::IncidentEdges &actual
         if (body.edgeStart(e) == v || body.edgeEnd(e) == v) expected.push_back(e);
     return std::equal(expected.begin(), expected.end(), actual.begin(), actual.end());
 }
+}
+
+FK_TEST(VertexEdgesKnownDistinctWork) {
+    const Body body = plate(3);
+    const auto vertices = body.vertices();
+    using Index = detail::VertexEdges;
+    const auto before = cacheUsage().used;
+    for (std::size_t n : {1u, 4u, 5u, 8u, 64u}) {
+        Index index(body, Index::Distinct{n});
+        Index denied(body, Index::Distinct{n}, 1);
+        for (std::size_t i = 0; i < n; ++i) {
+            FK_CHECK(sameEdges(body, vertices[i], index.at(vertices[i])));
+            FK_CHECK(sameEdges(body, vertices[i], denied.at(vertices[i])));
+            FK_CHECK((index.indexBytes() > 0) == (n >= 5 && i > 0));
+            FK_CHECK(!denied.indexBytes());
+        }
+    }
+    FK_CHECK(cacheUsage().used == before);
 }
 
 FK_TEST(VertexEdgesScanReuseIndexAndBudget) {

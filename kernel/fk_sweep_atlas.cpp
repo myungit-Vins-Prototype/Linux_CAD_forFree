@@ -1,5 +1,7 @@
 #include "fk_sweep_atlas.h"
 #include "fk_nurbs.h"
+#include "fk_parallel.h"
+#include "fk_pcurve_checks.h"
 #include <map>
 #include <stdexcept>
 namespace ForgeCad::Kernel::detail {
@@ -73,13 +75,26 @@ void requireProfileNesting(const std::vector<ProfileLoop> &loops, const std::vec
 void requireDisjointSweepCaps(const Body &body, const std::vector<SweepSurfaceChart> &charts,
                               const std::vector<SweepCap> &caps) {
     std::vector<CapDomainIndex> domains;
-    for (const auto &cap : caps) {
-        domains.emplace_back(body, cap.face, linearResolution());
-        const auto validation =
-            validateSweepSurfaceCap(charts, domains.back(), cap.families, cap.boundaryV, linearResolution());
-        if (validation.status != SweepSurfaceValidationStatus::Certified)
-            throw std::domain_error("sweep: intersezione testa/lato non esclusa (" + validation.diagnostic + ")");
-    }
+    for (const auto &cap : caps) domains.emplace_back(body, cap.face, linearResolution());
+    // Ogni testa ha un proprio indice e budget. Le due verifiche
+    // condividono solo le superfici immutabili dei fianchi.
+    const bool large = std::any_of(charts.begin(), charts.end(), [](const auto &chart) {
+        return chart.surface && std::size_t(chart.surface->uPoleCount()) * chart.surface->vPoleCount() >= 256;
+    });
+    std::vector<std::exception_ptr> failures(caps.size());
+    parallelFor(caps.size(), large ? std::min(2u, threadCount(0)) : 1u, [&](std::size_t i) {
+        try {
+            const auto &cap = caps[i];
+            const auto validation =
+                validateSweepSurfaceCap(charts, domains[i], cap.families, cap.boundaryV, linearResolution());
+            if (validation.status != SweepSurfaceValidationStatus::Certified)
+                throw std::domain_error("sweep: intersezione testa/lato non esclusa (" + validation.diagnostic + ")");
+        } catch (...) {
+            failures[i] = std::current_exception();
+        }
+    }, RebuildScope::reserved());
+    for (const auto &failure : failures)
+        if (failure) std::rethrow_exception(failure);
     for (std::size_t i = 0; i < domains.size(); ++i)
         for (std::size_t j = i + 1; j < domains.size(); ++j)
             if (!capDomainsDisjoint(domains[i], domains[j], linearResolution()))

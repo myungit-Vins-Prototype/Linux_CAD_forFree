@@ -1,5 +1,8 @@
 #include "cad_assembly_instance.h"
 #include "cad_memory.h"
+#include "cad_mesh_heap.h"
+#include "cad_mesh_batch.h"
+#include <new>
 #include "cad_assembly_workspace.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_geometry_refs.h"
@@ -10,6 +13,9 @@
 #include "cad_spatial_sketch.h"
 #include "cad_topology_ref.h"
 #include "fk_precision.h"
+#include "fk_pcurve_checks.h"
+#include "fk_tessellate.h"
+#include "fk_refinement_scratch.h"
 
 #include <utility>
 
@@ -33,6 +39,7 @@ QColor stepBodyColor(quint64 index) {
 
 void deferHistoryFeature(ExtrusionObject &feature) {
     feature.historyRebuildPending = true;
+    feature.deferredGeometry = false;
     feature.cachedGeometry = false;
     feature.forgeBody.reset();
     feature.curve.reset();
@@ -163,7 +170,30 @@ void CadViewport::loadDocument(DocumentState state,
     });
     const int totalBodies = qMax(1, int(extrusions_.size()));
     if (progress) progress(0, totalBodies, QStringLiteral("Preparazione degli schizzi..."));
-    regenerateAll(progress);
+    const bool compact = reconnected.isEmpty() && state.pendingSketchChanges.isEmpty()
+        && std::any_of(extrusions_.cbegin(), extrusions_.cend(), [](const auto &f) { return f.deferredGeometry; })
+        && std::all_of(extrusions_.cbegin(), extrusions_.cend(), [](const auto &f) {
+            return f.deferredGeometry || f.suppressed || (f.cachedGeometry && f.forgeBody)
+                || ForgeCad::isCurveBody(f) || ForgeCad::isDatumBody(f);
+        });
+    if (compact) {
+        // Gli schizzi salvati includono il piano risolto. Seguirne ora gli
+        // appoggi costringerebbe a ricreare gli stadi che li hanno generati.
+        QVector<int> references;
+        for (int i = 0; i < extrusions_.size(); ++i) {
+            auto &f = extrusions_[i];
+            if (!f.suppressed && !f.forgeBody && (ForgeCad::isCurveBody(f) || ForgeCad::isDatumBody(f))) {
+                // Le curve estratte nascoste possono dipendere da un'intera catena.
+                f.deferredGeometry = true;
+                if (f.visible) references.append(i);
+            }
+            if (f.operation < 0 && (f.feature == BodyFeature::Extrusion || f.feature == BodyFeature::Revolution)
+                && f.sketchIndex >= 0 && f.sketchIndex < sketches_.size()) f.plane = sketches_.at(f.sketchIndex).plane;
+            f.cachedGeometry = false;
+        }
+        materializeHistory(references);
+        if (progress) progress(totalBodies, totalBodies, QStringLiteral("Risultati caricati"));
+    } else regenerateAll(progress);
     if (progress && extrusions_.isEmpty()) progress(1, 1, QStringLiteral("Preparazione della scena..."));
     restoreDocument(documentState());
     if (geometryOnly_) return;
@@ -309,16 +339,20 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
         bool instance=false;
         int translatedFrom=-1;
         QVector3D offset{};
+        std::uint64_t estimate=0;
     };
     std::vector<MeshWork> pending;
     pending.reserve(ordered.size());
-    bool replacesDisplay=false;
+    bool replacesDisplay=false, increasing=false;
     for (int index:ordered) {
         const auto &old=extrusions_.at(index).display;
         replacesDisplay=replacesDisplay || !old.vertices.isEmpty() || !old.edges.isEmpty() || bool(old.instancedBase);
         pending.push_back({index,extrusions_.at(index),{}});
         // Non trattenere una seconda copia delle vecchie mesh fino alla fine del gruppo.
         pending.back().source.display={};
+        increasing = increasing || (old.quality >= 0 && old.quality < tessellationQuality_);
+        pending.back().estimate=ForgeCad::MeshBatch::estimate(
+            std::uint64_t(old.vertices.size()/3),old.quality,tessellationQuality_);
         pending.back().instance=ForgeCad::instanceSource(pending.back().source,index,extrusions_)>=0;
     }
     const int quality=tessellationQuality_;
@@ -327,18 +361,66 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
     // Le mesh nuove sono memoria finale della scena: coda continua per non
     // attendere il corpo piu' lento a ogni gruppo. Nel cambio qualita' i gruppi
     // limitano invece la sovrapposizione delle vecchie cache con le nuove.
-    // Il limite e' in risultati in attesa, non in byte.
+    // Per le copie FBR4 i confini determinano il prototipo condiviso.
+    // Mantenerli come prima, anche per incrementi di qualita'.
     const std::size_t wave=replacesDisplay ? std::size_t(cores)*4 : pending.size();
+    const bool smallAssembly=assemblyDocument_ && pending.size()>1 && pending.size()<=cores/2;
+    const bool adaptive=increasing && replacesDisplay && (pending.size()>=32 || smallAssembly);
     DeferredWork work(self,QStringLiteral("Preparazione di %1 mesh...").arg(pending.size()));
     QElapsedTimer timer;timer.start();
-    // La crescita dei canali misura il lavoro appena concluso. Anche se
-    // i dati finali hanno pagine dedicate, il raffinamento usa l'heap dei
-    // worker. Restituire solo pagine già libere, dopo il join del lotto.
-    constexpr quint64 largeBatch = 256ull * 1024 * 1024;
-    constexpr quint64 largeChange = 64ull * 1024 * 1024;
-    quint64 newBytes = 0;
-    for (std::size_t offset=0;offset<pending.size();offset+=wave) {
-        const auto count=std::min(wave,pending.size()-offset);
+    // Il piano vive quanto la transizione. Campiona le arene solo dopo
+    // il join, senza bloccare i worker durante il raffinamento.
+    ForgeCad::NativeMemory::MeshHeapPolicy heap;
+    std::uint64_t newBytes = 0, publishedBytes = 0;
+    const bool profile=qEnvironmentVariableIsSet("FORGECAD_PROFILE");
+    unsigned peakWorkers=0;
+    for (std::size_t offset=0;offset<pending.size();) {
+        auto count=std::min(wave,pending.size()-offset);
+        ForgeCad::MeshBatch::WorkSplit split{count>=cores ? cores : 1u};
+        std::vector<std::size_t> order;
+        std::uint64_t available=0;
+        if (adaptive) {
+            try { available=ForgeCad::availableMemoryBytes(); }
+            catch (const std::bad_alloc &) { available=1; }
+            // Le copie FBR4 conservano gli stessi confini di condivisione.
+            const auto budget=ForgeCad::MeshBatch::byteBudget(available);
+            const auto limit=assemblyDocument_ ? budget : heap.batchLimit(budget,publishedBytes);
+            const auto plan=ForgeCad::MeshBatch::plan(assemblyDocument_ ? count : pending.size()-offset,cores,available,
+                [&](std::size_t k) { return pending[offset+k].estimate; },limit);
+            if (!assemblyDocument_) count=plan.count;
+            split.bodies=plan.workers;
+            // Il lavoro piu' lungo parte prima. L'ordine di pubblicazione
+            // e l'indice della base delle istanze rimangono invariati.
+            if (plan.workers>1) {
+                try {
+                    order.reserve(count);
+                    for (std::size_t k=0;k<count;++k) order.push_back(offset+k);
+                    std::sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b) {
+                        const auto x=pending[a].estimate, y=pending[b].estimate;
+                        return x!=y ? x>y : a<b;
+                    });
+                } catch (const std::bad_alloc &) {
+                    order.clear(); // L'ordine originale e' sempre valido.
+                }
+            }
+            // Se il prefisso non copre tutte le copie FBR4 o l'ordinamento
+            // non e' disponibile, conservare il solo parallelismo esterno.
+            if (!order.empty() && plan.count==count)
+                split=ForgeCad::MeshBatch::split(plan,cores,available,assemblyDocument_,
+                    [&](unsigned k) { return pending[order[k]].estimate; });
+            // Oltre il budget di un intero lotto gia' pubblicato, lasciare
+            // margine ai temporanei dei corpi piu' costosi. Conservare i
+            // piani con parallelismo interno e i limiti gia' piu' stretti.
+            if (!split.leading && available && publishedBytes >= budget)
+                split.bodies=std::min(split.bodies,std::max(2u,cores*3/4));
+            if (profile)
+                std::fprintf(stderr,"PROFILO lotto mesh: %zu corpi, %u worker, prefisso %zu, %llu byte stimati, %u esterni, %u corpi con %u thread\n",
+                             count,split.total(),plan.count,static_cast<unsigned long long>(plan.bytes),
+                             split.bodies,split.leading,split.faces);
+        }
+        const auto scratchBytes=ForgeCad::Kernel::RefinementBudget::allowance(available,split.total());
+        const unsigned threads=split.bodies;
+        peakWorkers=std::max(peakWorkers,split.total());
         // Nello stesso lotto, una copia FBR4 con il medesimo payload Qt e
         // una sola traslazione ha la stessa triangolazione della prima.
         QHash<const char *,int> prototypes;
@@ -361,16 +443,25 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
             for (int j=0;j<3;++j) item.offset[j]=float(body.move.translation[j]-ref.move.translation[j]);
             copies.push_back(k);
         }
-        // Con pochi corpi resta disponibile il parallelismo interno sulle facce.
-        const unsigned threads=count>=cores ? cores : 1u;
+
         self->runWhileResponsive([&] {
             ForgeCad::Kernel::CancellationScope scope(cancellation);
+            // Con un solo worker per scarsita' di memoria evitare che
+            // parallelFor riattivi tutti i core sulle facce interne.
+            struct SerialScope {
+                unsigned saved=ForgeCad::Kernel::parallelDepth;
+                explicit SerialScope(bool serial) { if (serial) ++ForgeCad::Kernel::parallelDepth; }
+                ~SerialScope() { ForgeCad::Kernel::parallelDepth=saved; }
+            } serial(adaptive && threads==1);
             ForgeCad::Kernel::parallelFor(count,threads,[&](std::size_t k) {
-                auto &item=pending[offset+k];
-                if (item.translatedFrom<0 && !item.instance)
+                auto &item=pending[order.empty() ? offset+k : order[k]];
+                if (item.translatedFrom<0 && !item.instance) {
+                    ForgeCad::Kernel::RefinementBudget scratch(scratchBytes);
+                    ForgeCad::Kernel::FaceWorkerScope budget(k<split.leading ? split.faces : 1u);
                     ForgeCad::tessellateGeometry(item.source,quality,item.display);
+                }
             });
-            if (!copies.empty()) ForgeCad::Kernel::parallelFor(copies.size(),cores,[&](std::size_t k) {
+            if (!copies.empty()) ForgeCad::Kernel::parallelFor(copies.size(),adaptive ? threads : cores,[&](std::size_t k) {
                 auto &item=pending[copies[k]];
                 auto &display=item.display;
                 display=pending[item.translatedFrom].display;
@@ -400,19 +491,20 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
                 }
                 ForgeCad::tessellateGeometry(item.source,quality,item.display);
             }
-            if (current.display.quality >= 0 && current.display.quality < quality)
-                newBytes += quint64(item.display.vertexStorageBytes());
+            if (current.display.quality >= 0 && current.display.quality < quality) {
+                const auto bytes=quint64(item.display.vertexStorageBytes());
+                newBytes += bytes;
+                publishedBytes += bytes;
+            }
             self->extrusions_[item.index].display=std::move(item.display);
             ForgeCad::configurePatternInstances(self->extrusions_[item.index],item.index,self->sketches_,self->extrusions_);
         }
         if (currentPreviewBodies) self->previewCacheBodies_ = self->extrusions_;
-        if (newBytes >= largeBatch || (offset + count == pending.size() && newBytes >= largeChange)) {
-            ForgeCad::releaseUnusedHeapMemory();
-            newBytes = 0;
-        }
+        heap.publish(newBytes,offset + count == pending.size(),available);
+        offset+=count;
     }
-    if (qEnvironmentVariableIsSet("FORGECAD_PROFILE"))
-        std::fprintf(stderr,"PROFILO mesh richieste: %zu corpi, %u worker, %lld ms\n",pending.size(),cores,static_cast<long long>(timer.elapsed()));
+    if (profile)
+        std::fprintf(stderr,"PROFILO mesh richieste: %zu corpi, %u worker, %lld ms\n",pending.size(),peakWorkers,static_cast<long long>(timer.elapsed()));
 }
 
 void CadViewport::refreshSketchContext() {
@@ -473,6 +565,18 @@ void CadViewport::applyHistoryPosition() {
     for (int i = 0; i < historyPosition(); ++i)
         if (ForgeCad::isExposedPatternAggregate(i, extrusions_, historyPosition())) extrusions_[i].visible = false;
     const auto roots = storyboardRoots();
+    QVector<int> requested;
+    QSet<quint64> seen;
+    for (int i = historyPosition() - 1; i >= 0; --i) {
+        const auto &f = extrusions_.at(i);
+        const auto id = f.modelBodyId;
+        if (!id && f.visible && f.deferredGeometry && !f.suppressed) requested.append(i);
+        if (!id || seen.contains(id) || f.suppressed || !f.error.isEmpty() || f.historyRebuildPending
+            || roots.value(id, id) != id) continue;
+        seen.insert(id);
+        if (f.deferredGeometry) requested.append(i);
+    }
+    materializeHistory(requested);
     consumedBodies_.clear();
     for (ExtrusionObject &feature : extrusions_)
         if (feature.modelBodyId && roots.value(feature.modelBodyId, feature.modelBodyId) != feature.modelBodyId) {
@@ -518,7 +622,14 @@ void CadViewport::setStoryboardPosition(int position) {
 int CadViewport::prepareStoryboardEdit(bool sketch, int index) {
     if (index < 0 || index >= (sketch ? sketches_.size() : extrusions_.size())) return -1;
     const int position = storyboardIndex(sketch, index);
-    if (position < 0 || position < storyboardPosition()) return index;
+    if (position < 0) return index;
+    if (sketch) materializeHistory({}, {index});
+    else {
+        auto needed = ForgeCad::bodyOperands(extrusions_.at(index));
+        needed.append(index);
+        materializeHistory(needed);
+    }
+    if (position < storyboardPosition()) return index;
     if (sketch) {
         if (rebuildPendingHistoryThrough(position + 1)) applyHistoryPosition();
         return index;
@@ -606,7 +717,8 @@ QVector<int> CadViewport::resultBodiesBefore(int position, const QSet<quint64> &
     for (int index = 0; index < end; ++index) {
         const ExtrusionObject &feature = extrusions_.at(index);
         if (position >= 0 && index >= position && !extraFeatures.contains(feature.featureId)) continue;
-        if (!feature.modelBodyId || feature.historyRebuildPending || feature.suppressed || !feature.error.isEmpty() || !feature.forgeBody) continue;
+        if (!feature.modelBodyId || feature.historyRebuildPending || feature.suppressed || !feature.error.isEmpty()
+            || (!feature.forgeBody && !feature.deferredGeometry)) continue;
         for (int operand : ForgeCad::hiddenOperands(feature, extrusions_))
             if (operand >= 0 && operand < extrusions_.size() && extrusions_.at(operand).modelBodyId != feature.modelBodyId)
                 consumed.insert(extrusions_.at(operand).modelBodyId);
@@ -625,7 +737,8 @@ QHash<quint64, quint64> CadViewport::storyboardRoots() const {
     QHash<quint64, quint64> parent;
     for (int index = 0; index < historyPosition(); ++index) {
         const ExtrusionObject &feature = extrusions_.at(index);
-        if (!feature.modelBodyId || feature.suppressed || !feature.error.isEmpty() || !feature.forgeBody) continue;
+        if (!feature.modelBodyId || feature.suppressed || !feature.error.isEmpty()
+            || (!feature.forgeBody && !feature.deferredGeometry)) continue;
         for (int operand : ForgeCad::hiddenOperands(feature, extrusions_)) {
             if (operand < 0 || operand >= extrusions_.size()) continue;
             const quint64 consumed = extrusions_.at(operand).modelBodyId;
@@ -1294,6 +1407,8 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input,
             definition = std::move(definitions.front());
         }
     }
+    materializeHistory(ForgeCad::bodyOperands(definition));
+    definition.deferredGeometry = false;
     const auto fail = [&](const QString &error) { return presentBuildFailure(definition, index, error); };
     const QString positionError = sketchPositionError(*this, definition, storyboardIndex(false, index));
     if (!positionError.isEmpty()) return fail(positionError);
@@ -1318,7 +1433,7 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input,
     if (candidate.feature == BodyFeature::Pattern && candidate.operation < 0)
         candidate.patternComponent = extrusions_.at(index).patternComponent < 0 ? -1 : 0;
     candidate.visible = extrusions_.at(index).visible;
-    const bool unchanged = unchangedFeature(candidate, index);
+    const bool unchanged = !extrusions_.at(index).deferredGeometry && unchangedFeature(candidate, index);
     if (unchanged) {
         // Nessun valore cambiato: il corpo e quelli che ne dipendono restano come sono.
         const ExtrusionObject &existing = extrusions_.at(index);
@@ -2443,6 +2558,70 @@ void CadViewport::refreshHistorySketchReferences(int index) {
     analysisDirty_ = true;
 }
 
+// Recuperare una geometria valida non invalida i risultati a valle. Chiude
+// il grafo a ritroso fino ai primi B-rep residenti, poi usa l'ordine di storia.
+void CadViewport::materializeHistory(const QVector<int> &features, const QSet<int> &sketches) {
+    if (features.isEmpty() && sketches.isEmpty()) return;
+    QVector<int> queue = features;
+    QSet<int> visitedSketches;
+    const auto includeSketch = [&](int index) {
+        if (index < 0 || index >= sketches_.size() || visitedSketches.contains(index)) return;
+        visitedSketches.insert(index);
+        const auto &sketch = sketches_.at(index);
+        queue.append(sketch.datumPlane);
+        ForgeCad::visitSketchGeometryRefs(sketch, [&](const GeometryRef &ref, ForgeCad::SketchGeometryRefFamily, int) {
+            if (ForgeCad::isBodyRef(ref)) queue.append(ForgeCad::sketchReferenceSourceIndex(ref, sketches_, extrusions_));
+        });
+    };
+    for (int index : sketches) includeSketch(index);
+    QSet<int> needed;
+    QHash<int, ExtrusionObject> patternRoots;
+    while (!queue.isEmpty()) {
+        const int index = queue.takeLast();
+        if (index < 0 || index >= extrusions_.size() || needed.contains(index)) continue;
+        const auto &f = extrusions_.at(index);
+        if (f.historyRebuildPending) continue;
+        if (!f.deferredGeometry && !patternRoots.contains(index)) {
+            // La B-rep distesa può essere già residente mentre il piano
+            // nascosto, necessario per la mappa inversa, è ancora differito.
+            if (f.feature == BodyFeature::SurfaceTools && f.surfaceTool.mode == 3
+                && f.surfaceTool.mappingQuilt && f.surfaceTool.targets.size() == 2) {
+                const auto &plane = f.surfaceTool.targets.at(1);
+                if (plane.kind == 8) {
+                    const int support = ForgeCad::sketchReferenceSourceIndex(plane, sketches_, extrusions_);
+                    if (support >= 0 && support < index && extrusions_.at(support).deferredGeometry)
+                        queue.append(support);
+                }
+            }
+            continue;
+        }
+        // La madre può essere un risultato esatto residente anche se una
+        // singola copia è stata consumata a valle. Le copie usano la tabella
+        // prodotta dalla madre, assente nella cache dei soli risultati.
+        if (f.feature == BodyFeature::Pattern && f.patternComponent > 0 && f.firstBody >= 0 && f.firstBody < index) {
+            const auto &root = extrusions_.at(f.firstBody);
+            if (root.forgeBody && root.patternResults.isEmpty() && !root.historyRebuildPending)
+                patternRoots.insert(f.firstBody, root);
+        }
+        needed.insert(index);
+        queue += ForgeCad::bodyOperands(f);
+        for (int sketch : ForgeCad::sketchesOf(f)) includeSketch(sketch);
+    }
+    if (needed.isEmpty()) return;
+    auto indices = needed.values();
+    std::sort(indices.begin(), indices.end());
+    rebuildParallel(indices);
+    // Il calcolo delle copie non deve sostituire la B-rep salvata della madre.
+    for (auto it = patternRoots.begin(); it != patternRoots.end(); ++it) {
+        auto &root = extrusions_[it.key()];
+        auto parts = std::move(root.patternResults);
+        if (root.patternComponent == 0 && root.forgeBody)
+            for (auto &part : parts) if (part == root.forgeBody) part = it.value().forgeBody;
+        root = std::move(it.value());
+        root.patternResults = std::move(parts);
+    }
+}
+
 void CadViewport::rebuildPendingHistory(bool throughEnd) {
     rebuildPendingHistoryThrough(throughEnd ? std::numeric_limits<int>::max() : storyPosition_);
 }
@@ -2496,10 +2675,24 @@ void CadViewport::regenerateFrom(int from, QVector<bool> dirty, QSet<int> dirtyS
 
     for (int index = 0; index < extrusions_.size(); ++index) {
         if (!affected.features.at(index) || (index < from && dirty.at(index))) continue;
-        if (index < featureLimit) extrusions_[index].historyRebuildPending = true;
+        if (index < featureLimit) {
+            extrusions_[index].historyRebuildPending = true;
+            extrusions_[index].deferredGeometry = false;
+        }
         else deferHistoryFeature(extrusions_[index]);
     }
     for (int sketch : affected.sketches) sketches_[sketch].historyRebuildPending = true;
+    if (!all) {
+        QVector<int> operands;
+        QSet<int> supports;
+        for (int i = 0; i < featureLimit; ++i)
+            if (extrusions_.at(i).historyRebuildPending) operands += ForgeCad::bodyOperands(extrusions_.at(i));
+        for (int step = 0; step < storyLimit; ++step) {
+            const auto &item = steps.at(step);
+            if (item.sketch && affected.sketches.contains(item.index)) supports.insert(item.index);
+        }
+        materializeHistory(operands, supports);
+    }
 
     int completed = 0;
     const int total = qMax(1, featureLimit);
@@ -2606,6 +2799,7 @@ void CadViewport::rebuildParallel(const QVector<int> &indices,
         requested[index] = index < historyPosition() && extrusions_.at(index).visible
             && extrusions_.at(index).feature != BodyFeature::Pattern;
     const auto cores=ForgeCad::Kernel::threadCount(0);
+    ForgeCad::Kernel::detail::AssemblyGaps gaps;
     for (int l = 0; l < levels; ++l) {
         std::vector<int> batch;
         for (int index : indices)
@@ -2614,8 +2808,14 @@ void CadViewport::rebuildParallel(const QVector<int> &indices,
         for (std::size_t offset = 0; offset < batch.size(); offset += wave) {
             const std::size_t count = std::min(wave, batch.size() - offset);
             runWhileResponsive([&] {
-                ForgeCad::Kernel::parallelFor(count, ForgeCad::Kernel::threadCount(0), [&](std::size_t k) {
+                // Un piano di riferimento non deve occupare un livello
+                // parallelo e serializzare la booleana dell'unico solido.
+                const auto modelJobs = std::count_if(batch.begin() + offset, batch.begin() + offset + count,
+                    [&](int i) { return all.at(i).feature != BodyFeature::DatumPlane; });
+                ForgeCad::Kernel::parallelFor(count, modelJobs == 1 ? 1u : cores, [&](std::size_t k) {
                     const int index = batch[offset + k];
+                    const unsigned quota = count < cores ? cores / unsigned(count) : 1u;
+                    ForgeCad::Kernel::detail::RebuildScope workers(gaps, quota);
                     // Nei gruppi grandi la mesh gia' richiesta usa lo stesso
                     // worker della geometria: nessuna barriera globale B-rep/mesh.
                     // Le ripetizioni aspettano la coda che prepara anche le basi.

@@ -84,6 +84,38 @@ static void cadRenderMaterials(bool native) {
         require(legacy.modelBodies[i].renderMaterial == expected, "IOR predefinito nei PRT93");
     }
     require(saved.renderAssets == scene, "sfondo, HDRI, intensità e posa del pavimento conservati nel .prt");
+    {
+        auto linked = saved;
+        auto &assets = linked.renderAssets;
+        assets.environmentLink = directory.filePath(assets.environmentName);
+        QByteArray bytes;
+        DocumentState restored;
+        require(encodeDocument(linked, bytes, false).isEmpty() && decodeDocument(bytes, restored).isEmpty()
+            && restored.renderAssets.environment.isEmpty() && restored.renderAssets.environmentLink == assets.environmentLink,
+            "HDRI assente, collegamento conservato senza byte anche senza cache");
+        CadViewport other;
+        other.loadDocument(restored);
+        other.loadLinkedEnvironment();
+        require(other.renderAssets().environment.isEmpty() && other.renderAssets().environmentLink==assets.environmentLink,
+            "collegamento assente conservato");
+        require(QDir(directory.path()).mkdir("copia"),"cartella Salva con nome");
+        const auto copy=directory.filePath("copia/nuovo.prt");
+        require(saveDocumentFile(copy,other.documentState()).isEmpty() && loadDocumentFile(copy,restored).isEmpty()
+            && restored.renderAssets.environmentLink==assets.environmentLink && restored.renderAssets.environment.isEmpty(),
+            "Salva con nome mantiene il collegamento esterno");
+        QFile external(assets.environmentLink);
+        require(external.open(QIODevice::WriteOnly) && external.write(assets.environment)==assets.environment.size(),"HDRI esterno");
+        external.close();
+        other.loadDocument(restored);
+        other.loadLinkedEnvironment();
+#ifdef FORGECAD_HAS_BGFX
+        require(other.renderAssets().environment==scene.environment,"ripristino HDRI esterno");
+#endif
+        other.setRenderAssets(scene);other.undo();
+        require(other.renderAssets().environmentLink==assets.environmentLink,"annulla incorporamento");
+        other.redo();
+        require(other.renderAssets()==scene,"ripeti incorporamento");
+    }
     auto tiled = saved;
     auto &ground = tiled.renderAssets.floorMaterial;
     ground = {QColor(29, 119, 200), .42, .24, .83, RenderMaterial::Plastic,
@@ -360,8 +392,10 @@ static void cadRenderMaterials(bool native) {
             environmentFound |= label->text() == scene.environmentName;
         }
         auto *intensity = panel->findChild<QDoubleSpinBox *>(QStringLiteral("renderHdriIntensity"));
-        labelsRestored = backgroundFound && environmentFound && intensity
+        auto *embed = panel->findChild<QCheckBox *>(QStringLiteral("embedRenderHdri"));
+        labelsRestored = backgroundFound && environmentFound && intensity && embed && embed->isChecked()
             && std::abs(intensity->value() - 65.) < .01;
+        if (embed) embed->setChecked(false); // Annulla non deve esportare nulla.
         panel->reject();
     });
     editImages->trigger();

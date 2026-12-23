@@ -6,6 +6,8 @@
 
 #include "fk_curve_algo.h"
 #include "fk_curve_length_cache.h"
+#include "fk_profile.h"
+#include "fk_parallel.h"
 #include <future>
 #include <cstring>
 #include "fk_test_util.h"
@@ -371,4 +373,82 @@ FK_TEST(ProjectBoundedRangeKnotEndpoints) {
             }
         }
     }
+}
+
+FK_TEST(ProjectMinimumPrefersFirstOfEqualBezierBounds) {
+    // Stesso box e stessa distanza, due visite al punto interno.
+    const BSplineCurve<3> curve(1, {0, 0, 1, 2, 2}, {{-1, 0, 0}, {1, 0, 0}, {-1, 0, 0}});
+    const auto hit = projectPoint(curve, Vec3(0, 1, 0), curve.domain());
+    FK_CHECK(hit.parameter == .5);
+    FK_CHECK(hit.distance == 1.);
+}
+
+FK_TEST(ProjectGroupedCandidatesKeepRepeatedVisits) {
+    // Visite ripetute alla frontiera dei gruppi e intervallo tagliato.
+    std::vector<double> knots{0.};
+    std::vector<Vec3> poles;
+    for (int i = 0; i <= 275; ++i) {
+        knots.push_back(i);
+        poles.emplace_back(i % 64, i % 2, 0.);
+    }
+    knots.push_back(275.);
+    const BSplineCurve<3> curve(1, knots, poles);
+    for (auto r : {curve.domain(), Interval{15.25,249.75}})
+        for (double t : {31.75,32.,63.5,64.,128.,193.})
+            checkBoundedCandidates(curve,curve.point(t),r,1e-8);
+}
+
+FK_TEST(ProjectMinimumTiesAcrossSplineGroups) {
+    std::vector<double> knots{0.};
+    std::vector<Vec3> poles;
+    for (int i = 0; i <= 275; ++i) {
+        knots.push_back(i);
+        poles.emplace_back(i % 2 ? 1. : -1., 0., 0.);
+    }
+    knots.push_back(275.);
+    const BSplineCurve<3> curve(1, knots, poles);
+    for (double start : {1.25, 31.25, 32.25, 65.25}) {
+        const auto hit = projectPoint(curve, Vec3(0., 1., 0.), {start, 249.75});
+        FK_CHECK(hit.distance == 1.);
+        FK_CHECK(hit.parameter == start + .25);
+    }
+}
+
+FK_TEST(ProfileAreaOnAdjacentSplineKnots) {
+    // Nessun double tra a e b. La cubica x=3t(1-t), y=t²(3-2t)
+    // tra due tratti verticali ha area 3/5 anche su questa campata.
+    const double a = 1., b = std::nextafter(a, 2.);
+    const auto cubic = std::make_shared<BSplineCurve<2>>(3,
+        std::vector<double>{0,0,0,0,a,a,a,b,b,b,2,2,2,2},
+        std::vector<Vec2>{{0,.5},{0,.4},{0,.2},{0,0},{1,0},{1,1},{0,1},{0,.9},{0,.7},{0,.5}});
+    const ProfileLoop loop{{{cubic, cubic->domain()}}};
+    FK_CHECK_NEAR(signedArea(loop), .6, 1e-13);
+    FK_CHECK_NEAR(signedArea(reversed(loop)), -.6, 1e-13);
+
+    const auto arc = std::make_shared<BSplineCurve<2>>(2,
+        std::vector<double>{a,a,a,b,b,b}, std::vector<Vec2>{{1,0},{1,1},{0,1}},
+        std::vector<double>{1.,std::sqrt(.5),1.});
+    const auto radii = std::make_shared<BSplineCurve<2>>(1,
+        std::vector<double>{0,0,1,2,2}, std::vector<Vec2>{{0,1},{0,0},{1,0}});
+    const ProfileLoop sector{{{arc,arc->domain()},{radii,radii->domain()}}};
+    FK_CHECK_NEAR(signedArea(sector), kPi/4., 1e-13);
+}
+
+FK_TEST(LongSplineProfileAreaKeepsSummationOrder) {
+    std::vector<double> knots{0.};
+    std::vector<Vec2> poles;
+    constexpr int n = 777;
+    for (int i = 0; i <= n; ++i) {
+        knots.push_back(i);
+        const double t = (i % n) * (2. * std::acos(-1.) / n);
+        poles.emplace_back(3. + std::cos(t), -4. + std::sin(t));
+    }
+    knots.push_back(n);
+    const auto spline = std::make_shared<BSplineCurve<2>>(1, knots, poles);
+    const ProfileLoop loop{{{spline, spline->domain()}}};
+    double serial[2];
+    parallelFor(2, 2, [&](std::size_t i) { serial[i] = signedArea(loop); });
+    const double area = signedArea(loop);
+    FK_CHECK(area > 3.14 && area < 3.15);
+    FK_CHECK(area == serial[0] && area == serial[1]);
 }

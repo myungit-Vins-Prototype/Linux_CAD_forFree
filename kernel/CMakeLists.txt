@@ -28,6 +28,7 @@ add_library(forgekernel STATIC
     fk_bspline_basis.h
     fk_bspline_basis.cpp
     fk_bspline.h
+    fk_bezier_range.h
     fk_bspline.cpp
     fk_surface.h
     fk_surface.cpp
@@ -49,6 +50,7 @@ add_library(forgekernel STATIC
     fk_vertex_edges.cpp
     fk_topology.cpp
     fk_body_check.h
+    fk_check_reuse.h
     fk_body_check.cpp
     fk_profile.h
     fk_profile.cpp
@@ -103,6 +105,7 @@ add_library(forgekernel STATIC
     fk_unify.cpp
     fk_history.h
     fk_history.cpp
+    fk_refinement_scratch.h
     fk_tessellate.h
     fk_tessellate.cpp
     fk_nurbs.h
@@ -128,6 +131,8 @@ add_library(forgekernel STATIC
     fk_blend_model.h
     fk_blend_polar.h
     fk_blend_polar.cpp
+    fk_blend_band.h
+    fk_blend_band.cpp
     fk_blend_surface.h
     fk_blend_surface.cpp
     fk_blend_contour.h
@@ -185,6 +190,7 @@ add_library(forgekernel STATIC
     fk_offset_support.h
     fk_offset_support.cpp
     fk_sew.h
+    fk_sew_volume.h
     fk_sew.cpp
     fk_planar.h
     fk_planar.cpp
@@ -267,7 +273,7 @@ target_compile_options(forgekernel PUBLIC
 # Intervalli outward e predicati esatti richiedono le operazioni indicate,
 # anche se una configurazione esterna abilita fast-math.
 set_source_files_properties(fk_predicates.cpp fk_body_check.cpp fk_mass.cpp fk_profile.cpp fk_curve_algo.cpp fk_loft.cpp fk_sweep_surface_validation.cpp fk_sweep_caps.cpp
-    fk_sweep_analytic_bridge.cpp fk_curve_fit_bounds.cpp fk_helix_projection.cpp fk_project.cpp fk_mapping_carrier.cpp fk_surface_mapping.cpp fk_sheet.cpp fk_blend_mitre.cpp fk_blend_surface.cpp fk_blend_section_curve.cpp fk_affine_surface_fit.cpp fk_surface_curve_bounds.cpp fk_surface_mapping_bounds.cpp fk_mapping_trim_witness.cpp fk_open_offset.cpp fk_offset_support.cpp fk_sheet_join_validation.cpp fk_planar_flatten.cpp fk_quilt_mapping.cpp fk_boolean_boundary.cpp PROPERTIES COMPILE_OPTIONS
+    fk_sweep_analytic_bridge.cpp fk_curve_fit_bounds.cpp fk_helix_projection.cpp fk_project.cpp fk_mapping_carrier.cpp fk_surface_mapping.cpp fk_sheet.cpp fk_blend_mitre.cpp fk_blend_band.cpp fk_blend_surface.cpp fk_blend_section_curve.cpp fk_affine_surface_fit.cpp fk_surface_curve_bounds.cpp fk_surface_mapping_bounds.cpp fk_mapping_trim_witness.cpp fk_open_offset.cpp fk_offset_support.cpp fk_sheet_join_validation.cpp fk_planar_flatten.cpp fk_quilt_mapping.cpp fk_boolean_boundary.cpp PROPERTIES COMPILE_OPTIONS
     "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>")
 set_target_properties(forgekernel PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 

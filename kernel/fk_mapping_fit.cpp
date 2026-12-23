@@ -3,6 +3,7 @@
 #include "fk_cancel.h"
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <stdexcept>
@@ -47,7 +48,7 @@ std::array<Vec3, 6> quintic(const std::array<Vec3, 6> &f) {
 // La griglia e' raffinata in base allo scarto misurato nello stesso dominio UV.
 SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
     const std::function<Vec3(double, double)> &f, const MappingJetFunction &analyticJet, double tolerance,
-    double &deviation, double derivativeFraction, int degree) {
+    double &deviation, double derivativeFraction, int degree, double uPeriod, double vPeriod) {
     require(us.size() >= 2 && vs.size() >= 2, "Deformazione: dominio senza campate.");
     require(std::isfinite(tolerance) && tolerance > 0, "Deformazione: tolleranza di fit non valida.");
     const auto validGrid = [](const std::vector<double> &grid) {
@@ -272,7 +273,24 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
                     for (int a = 0; a <= degree; ++a)
                         for (int b = 0; b <= degree; ++b)
                             poles[(degree * i + a) * npv + degree * j + b] = cells[i * nv + j][a][b];
-            const auto surface = std::make_shared<BSplineSurface>(degree, degree, knots(us), knots(vs), npu, npv, poles);
+            // Due anelli di bordo delimitano una fascia solo se il fit
+            // conserva il periodo del supporto. Controlliamo anche tutta
+            // la cucitura Bézier, senza saldare né spostare i poli.
+            const auto periodic = [&](const std::vector<double> &grid, double period,
+                                      int count, int stride, std::size_t offset) {
+                if (!(period > 0.) || !std::isfinite(period) ||
+                    std::abs((grid.back() - grid.front()) - period) >
+                        64 * std::numeric_limits<double>::epsilon() * period) return false;
+                for (int k = 0; k < count; ++k) {
+                    const auto i = std::size_t(k) * stride;
+                    if (!(distance(poles[i], poles[i + offset]) <= tolerance)) return false;
+                }
+                return true;
+            };
+            const bool closedU = periodic(us, uPeriod, npv, 1, std::size_t(npu - 1) * npv);
+            const bool closedV = periodic(vs, vPeriod, npu, npv, npv - 1);
+            const auto surface = std::make_shared<BSplineSurface>(degree, degree, knots(us), knots(vs),
+                npu, npv, std::move(poles), std::vector<double>{}, closedU, closedV);
             deviation = std::max(deviation, worst);
             return surface;
         }

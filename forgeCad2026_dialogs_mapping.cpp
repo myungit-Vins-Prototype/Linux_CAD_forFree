@@ -277,7 +277,11 @@ bool surfaceMappingDialog(QMainWindow *window,CadViewport *view,const QString &t
                 choosing = 0;
                 view->cancelReferencePick();
             }
-            const auto &flat=view->extrusions()[planes[plane->currentIndex()].index].surfaceTool;
+            // Anche una nuova piegatura può scegliere una mappa salvata
+            // con appoggi differiti. Recuperarli prima dello snapshot.
+            const int flatIndex=planes[plane->currentIndex()].index;
+            view->prepareStoryboardEdit(false,flatIndex);
+            const auto &flat=view->extrusions()[flatIndex].surfaceTool;
             targetFaces=flat.sources;
             auto params=current().surfaceTool;GeometryRef basePlane;QString reason;
             if(resolveFlattenedMapping(params,owner,view->extrusions(),basePlane,&reason)) {

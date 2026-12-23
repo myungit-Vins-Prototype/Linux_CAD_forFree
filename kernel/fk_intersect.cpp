@@ -1,4 +1,5 @@
 #include "fk_intersect.h"
+#include "fk_bezier_range.h"
 #include "fk_precision.h"
 #include "fk_sketch_projection.h"
 
@@ -73,7 +74,9 @@ Box curveBox(const Curve<3> &curve, const Interval &range) {
         const auto &spline=static_cast<const BSplineCurve<3> &>(curve);const auto domain=spline.domain();
         if(range.lo==range.hi){box.add(spline.point(range.lo));return box;}
         if(range.lo>=domain.lo&&range.hi<=domain.hi&&(range.lo>domain.lo||range.hi<domain.hi)) {
-            for(const auto &piece:rationalBezierPieces(spline,range))for(const auto &pole:piece.poles())box.add(pole);
+            detail::visitBezierRange(spline, range, [&](const auto &piece) {
+                for (const auto &pole : piece.poles()) box.add(pole);
+            });
         } else for(const auto &pole:spline.poles())box.add(pole);
         return box;
     }

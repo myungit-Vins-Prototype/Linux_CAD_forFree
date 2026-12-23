@@ -2,10 +2,12 @@
 #include "fk_body_io.h"
 #include "fk_boolean.h"
 #include "fk_mass.h"
-#include "fk_parallel.h"
+#include "fk_parallel_ranges.h"
+#include "fk_offset.h"
 #include "fk_primitives.h"
 #include "fk_test.h"
 #include <array>
+#include <chrono>
 #include <future>
 
 using namespace ForgeCad::Kernel;
@@ -85,6 +87,8 @@ FK_TEST(BSplineIsolineMassAnalyticAndParallel) {
         body.face(f).surface = std::make_shared<const BSplineSurface>(3, 3, u, v, 4, nv, poles);
     }
     const auto before = writeBodyBinary(body);
+    for (ShellId id : body.shells())
+        FK_CHECK_NEAR(detail::shellSignedVolume(body, id), 24000., 2.4e-5);
     const auto parallel = massProperties(body, 1e-10);
     ++parallelDepth;const auto serial = massProperties(body, 1e-10);--parallelDepth;
     FK_CHECK_NEAR(parallel.volume, 48000., 4.8e-5);
@@ -158,4 +162,165 @@ FK_TEST(BSplineShortSpanKeepsTransverseVariationOutOfTheDerivative) {
             }
         }
     }
+}
+
+FK_TEST(BSplineBasisSampleTracksSurfaceAndParameter) {
+    const auto a = fixture(3, false, 1., false), b = fixture(34, false, 1., true);
+    const auto rational = fixture(3, true, 1., false);
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 6; ++j) {
+        poles.emplace_back(i, j, .3 * i * j);
+        weights.push_back(1. + .1 * j);
+    }
+    const BSplineSurface quintic(1, 5, {1., 1., 2., 2.}, {0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1.},
+                                  2, 6, poles, weights);
+    const BSplineSurface placed(std::make_shared<const BSplineSurface>(a),
+                                Transform3::translation(Vec3(1., -3., 7.)));
+    detail::BSplineUIsoline::BasisSample sample;
+    for (const auto *surface : {&a, &b, &placed, &rational, &quintic, &a}) {
+        for (double u : {1.125, 1.875}) {
+            const detail::BSplineUIsoline iso(*surface, u, {.2, .8});
+            for (double v : {.3, .3, .300000005, .6, .9, .3}) {
+                Vec3 direct[4], cached[4];
+                iso.evaluate(v, direct);
+                iso.evaluate(v, cached, sample);
+                for (int i = 0; i < 4; ++i) FK_CHECK(norm(direct[i] - cached[i]) == 0.);
+            }
+        }
+    }
+    const detail::BSplineUIsoline iso(a, 1.5, {.2, .8});
+    Vec3 jet[4];
+    iso.evaluate(.3, jet, sample);
+    CancellationScope cancelled(std::make_shared<std::atomic<bool>>(true));
+    bool stopped = false;
+    try { iso.evaluate(.3, jet, sample); } catch (const OperationCancelled &) { stopped = true; }
+    FK_CHECK(stopped);
+}
+
+FK_TEST(SharedRangesHaveBoundedOwnersAndPropagateFailures) {
+    std::array<std::atomic<int>, 7 * 257> visits{};
+    for (auto &v : visits) v.store(0);
+    std::atomic<int> active{0};
+    std::atomic<bool> invalid{false};
+    PrecisionScope precision(kMinimumCalculationAccuracy);
+    const double accuracy = linearResolution();
+    detail::RangeTeam::run(7, 4, 2, [&](std::size_t face, detail::RangeTeam *team, std::size_t worker) {
+        if (!team) throw std::logic_error("gruppo mancante");
+        if (++active > 2) invalid = true;
+        team->share(worker, 257, 13, [&](std::size_t i, std::size_t slot) {
+            if (slot >= 4 || parallelDepth != 1 || linearResolution() != accuracy) invalid = true;
+            ++visits[face * 257 + i];
+        });
+        --active;
+    });
+    FK_CHECK(!invalid && active == 0);
+    for (const auto &v : visits) FK_CHECK(v == 1);
+
+    // In un worker gia' attivo non si crea un altro gruppo.
+    std::atomic<int> nested{0};
+    parallelFor(2, 2, [&](std::size_t) {
+        detail::RangeTeam::run(3, 4, 2, [&](std::size_t, detail::RangeTeam *team, std::size_t worker) {
+            if (team || worker != 0 || parallelDepth != 1) invalid = true;
+            ++nested;
+        });
+    });
+    FK_CHECK(!invalid && nested == 6);
+
+    // Con una riserva esplicita solo i due slot assegnati possono
+    // partecipare. Ogni blocco di ogni proprietario è eseguito una volta.
+    std::array<std::atomic<int>, 2 * 7 * 257> counts{};
+    for (auto &v : counts) v.store(0);
+    parallelFor(2, 2, [&](std::size_t job) {
+        detail::RangeTeam::run(7, 8, 8, [&](std::size_t face, detail::RangeTeam *team, std::size_t owner) {
+            if (!team) throw std::logic_error("riserva non utilizzata");
+            team->share(owner, 257, 13, [&](std::size_t i, std::size_t slot) {
+                if (slot >= 2 || linearResolution() != accuracy) invalid = true;
+                ++counts[(job * 7 + face) * 257 + i];
+            });
+        }, 2);
+    });
+    FK_CHECK(!invalid && parallelDepth == 0);
+    for (const auto &v : counts) FK_CHECK(v == 1);
+
+    // L'unico proprietario lascia un blocco all'aiutante. Un errore
+    // nell'aiutante deve essere osservato prima del ritorno di share.
+    std::promise<void> taken;
+    auto ready = taken.get_future();
+    bool caught = false;
+    try {
+        detail::RangeTeam::run(1, 2, 1, [&](std::size_t, detail::RangeTeam *team, std::size_t owner) {
+            if (!team) throw std::logic_error("gruppo mancante");
+            team->share(owner, 2, 1, [&](std::size_t i, std::size_t worker) {
+                if (owner != worker) {
+                    taken.set_value();
+                    throw std::domain_error("assistente");
+                }
+                if (!i && ready.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+                    throw std::runtime_error("lavoro non condiviso");
+            });
+        });
+    } catch (const std::domain_error &error) { caught = std::string(error.what()) == "assistente"; }
+    FK_CHECK(caught);
+
+    auto token = std::make_shared<std::atomic<bool>>(false);
+    CancellationScope scope(token);
+    bool cancelled = false;
+    try {
+        detail::RangeTeam::run(1, 3, 1, [&](std::size_t, detail::RangeTeam *team, std::size_t owner) {
+            if (!team) throw std::logic_error("gruppo mancante");
+            team->share(owner, 256, 8, [&](std::size_t, std::size_t) {
+                token->store(true);
+                cancellationPoint();
+            });
+        });
+    } catch (const OperationCancelled &) { cancelled = true; }
+    FK_CHECK(cancelled && parallelDepth == 0);
+}
+
+FK_TEST(DenseFaceSpansKeepOrderedFluxAndMoments) {
+    const Frame3 frame(Vec3(), Vec3(0., 0., 1.), Vec3(1., 0., 0.));
+    std::vector<Vec2> polygon;
+    for (int i = 0; i < 10; ++i) {
+        const double t = i * kTwoPi / 10.;
+        polygon.emplace_back(10. * std::cos(t), 10. * std::sin(t));
+    }
+    Body body = makePrism(frame, polygon, {}, 8.);
+    // Piani lineari a nodi fitti, con centinaia di campate lungo il bordo.
+    std::vector<double> u{-20.}, v{-20.};
+    for (int i = -640; i <= 640; ++i) u.push_back(i / 32.);
+    for (int j = -10; j <= 10; ++j) v.push_back(j * 2.);
+    u.push_back(20.);
+    v.push_back(20.);
+    const int nu = int(u.size()) - 2, nv = int(v.size()) - 2;
+    const auto face = body.faces().front();
+    const auto &support = dynamic_cast<const Plane &>(*body.face(face).surface);
+    std::vector<Vec3> poles;
+    for (int i = 0; i < nu; ++i) for (int j = 0; j < nv; ++j)
+        poles.push_back(support.point(u[i + 1], v[j + 1]));
+    body.face(face).surface = std::make_shared<BSplineSurface>(1, 1, u, v, nu, nv, poles);
+    const auto shell = body.shells().front();
+    const auto measure = [&] { return std::make_pair(detail::shellSignedVolume(body, shell), massProperties(body)); };
+    struct Nested { Nested() { ++parallelDepth; } ~Nested() { --parallelDepth; } };
+    const auto serial = [&] { Nested nested; return measure(); }();
+    const auto parallel = measure();
+    FK_CHECK_NEAR(parallel.first, 4000. * std::sin(kTwoPi / 10.), 1e-6);
+    FK_CHECK(serial.first == parallel.first);
+    FK_CHECK(serial.second.volume == parallel.second.volume && serial.second.area == parallel.second.area);
+    FK_CHECK(norm(serial.second.centroid - parallel.second.centroid) == 0.);
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j)
+        FK_CHECK(serial.second.inertia[i][j] == parallel.second.inertia[i][j]);
+
+    // La stessa superficie ha oltre 4096 poli. Il fit dei bordi e
+    // delle celle deve preservare anche la topologia della lamina.
+    const auto input = writeBodyBinary(body);
+    std::vector<FaceOffset> specs;
+    for (auto id : body.faces()) specs.push_back({id, -.1, false, {}});
+    const auto local = [&] {
+        Nested nested;
+        return offsetJoinedFaces(body, specs, 1e-7);
+    }();
+    const auto fitted = offsetJoinedFaces(body, specs, 1e-7);
+    FK_CHECK(writeBodyBinary(local.body) == writeBodyBinary(fitted.body));
+    FK_CHECK(writeBodyBinary(body) == input);
 }

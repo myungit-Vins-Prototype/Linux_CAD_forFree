@@ -25,6 +25,20 @@ class SurfaceBatchEvaluator;
 // restano sotto i limiti, con scambi di diagonale di Delaunay.
 namespace ForgeCad::Kernel {
 
+// Il pianificatore puo' riservare parte del lotto alle facce del corpo
+// corrente. Il limite include il chiamante, vale solo nel suo thread e
+// viene ripristinato anche in caso di annullamento o eccezione.
+class FaceWorkerScope {
+    inline static thread_local unsigned current_ = 1;
+    unsigned previous_ = current_;
+public:
+    explicit FaceWorkerScope(unsigned count) { current_ = count ? count : 1; }
+    ~FaceWorkerScope() { current_ = previous_; }
+    FaceWorkerScope(const FaceWorkerScope &) = delete;
+    FaceWorkerScope &operator=(const FaceWorkerScope &) = delete;
+    static unsigned reserved() { return current_; }
+};
+
 struct TessellationOptions {
     double deflection = 0.01;  // scarto massimo tra corde/triangoli e geometria esatta
     double angle = 0.25;       // angolo massimo (radianti) tra tangenti o normali vicine
@@ -60,6 +74,10 @@ struct Tessellation {
 };
 
 Tessellation tessellate(const Body &body, const TessellationOptions &options);
+
+// La vista consuma punti, normali e triangoli. Gli UV restano in double
+// durante la costruzione ma non vengono trattenuti dopo ogni faccia.
+Tessellation tessellateForDisplay(const Body &body, const TessellationOptions &options);
 
 // Parametri degli edge usati per campionare la curva (nel verso della curva).
 std::vector<double> sampleCurve(const Curve<3> &curve, const Interval &range, const TessellationOptions &options);
