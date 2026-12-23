@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+23/12/2026 · [Stabilità del kernel e ottimizzazioni adattive](stabilita-kernel.md).
+
 23/12/2026 · [Raccordo R1 sui rilievi di Bottle2 e confronto con la versione precedente alle ottimizzazioni](bottle2-deformazione.md#raccordo-r1-sui-rilievi).
 
 23/12/2026 · [Bottle2, piegatura di 49 corpi e conteggio di solidi e superfici](bottle2-deformazione.md).
