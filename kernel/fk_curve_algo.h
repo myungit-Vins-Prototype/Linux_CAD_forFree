@@ -20,6 +20,10 @@ struct CurveProjection {
 // le altre curve (ellisse) con campionamento per tratti lisci e Newton.
 template <int N>
 CurveProjection<N> projectPoint(const Curve<N> &curve, const Vec<N> &p, const Interval &range);
+// projectPoint(curve, p, range).distance <= distance, senza cercare il minimo:
+// sulle B-spline guarda solo i tratti il cui box arriva a quella distanza.
+template <int N>
+bool curveWithin(const Curve<N> &curve, const Vec<N> &p, const Interval &range, double distance);
 // Tutti i minimi locali della distanza su range, estremi e spigoli compresi
 // (in ordine qualsiasi, con possibili doppioni): servono quando il minimo
 // globale da solo non basta, per esempio nelle proiezioni su superfici che

@@ -30,16 +30,44 @@ int signChanges(const std::vector<double> &coefficients) {
 }
 
 // Una sola radice semplice in (lo, hi), con segno `startSign` in lo.
-double bisect(const BernsteinPolynomial &polynomial, double lo, double hi, int startSign) {
+template <class Value>
+double bisectWith(const Value &value, double lo, double hi, int startSign) {
     for (int iteration = 0; iteration < 200; ++iteration) {
         const double middle = 0.5 * (lo + hi);
         if (middle <= lo || middle >= hi) break;
-        const int s = sign(polynomial.evaluate(middle));
-        if (s == 0) return middle;
-        if (s == startSign) lo = middle;
-        else hi = middle;
+        const double at = value(middle);
+        if (sign(at) == 0) return middle;
+        // Il lato e' imprevedibile: scelta senza salto.
+        const bool start = (at > 0.0) == (startSign > 0);
+        lo = start ? middle : lo;
+        hi = start ? hi : middle;
     }
     return 0.5 * (lo + hi);
+}
+// de Casteljau di grado noto al compilatore: stesse operazioni e stesso
+// ordine di BernsteinPolynomial::evaluate, senza copie a ogni passo.
+template <int Degree>
+double bisectFixed(const double *coefficients, double lo, double hi, int startSign) {
+    return bisectWith([&](double s) {
+        double work[Degree + 1];
+        const double r = 1.0 - s;
+        for (int i = 0; i < Degree; ++i) work[i] = r * coefficients[i] + s * coefficients[i + 1];
+        for (int level = Degree - 1; level > 0; --level)
+            for (int i = 0; i < level; ++i) work[i] = r * work[i] + s * work[i + 1];
+        return work[0];
+    }, lo, hi, startSign);
+}
+double bisect(const BernsteinPolynomial &polynomial, double lo, double hi, int startSign) {
+    const double *c = polynomial.coefficients().data();
+    switch (startSign ? polynomial.degree() : 0) {
+        case 1: return bisectFixed<1>(c, lo, hi, startSign);
+        case 2: return bisectFixed<2>(c, lo, hi, startSign);
+        case 3: return bisectFixed<3>(c, lo, hi, startSign);
+        case 4: return bisectFixed<4>(c, lo, hi, startSign);
+        case 5: return bisectFixed<5>(c, lo, hi, startSign);
+        case 6: return bisectFixed<6>(c, lo, hi, startSign);
+    }
+    return bisectWith([&](double s) { return polynomial.evaluate(s); }, lo, hi, startSign);
 }
 
 void isolate(const BernsteinPolynomial &original, const BernsteinPolynomial &local, double lo, double hi,

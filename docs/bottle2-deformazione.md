@@ -18,6 +18,8 @@ Il fit della parete perdeva il periodo. Su 148 facce valide, 30 fallivano la tri
 
 cad_surface_mapping riusa la mappa in sola lettura per lotti di al massimo sei corpi. Ogni calcolo conserva il proprio risultato e la propria storia, con cancellazione condivisa. La pubblicazione e gli errori seguono l’ordine delle sorgenti. Le facce singole rimangono separate.
 
+Dal 24 dicembre i lotti di sei sono sostituiti dalla divisione del lavoro descritta in [Velocità di Deforma](velocita-deforma.md).
+
 ## Verifica su Bottle2 aggiornato
 
 Linux Release, 23 dicembre, Qt offscreen. Caricata una copia dell’originale e applicata in CadViewport la mappa di Distendi superficie sulla faccia F0 di Divisione 67. Rotazione, traslazione e distanza normale nulle. Conservate e nascoste le sorgenti. Nessuna unione booleana con il flacone.

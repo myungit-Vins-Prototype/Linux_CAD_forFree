@@ -395,8 +395,12 @@ PatchBounds patchBounds(const BezierPatch &patch, const Vec3 &p, const Vec3 *cen
     return {lowerBound, distance(lo, hi), uLength * patch.uDegree >= vLength * patch.vDegree};
 }
 
-void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const Interval &uRange,
-                             const Interval &vRange, Candidates &candidates) {
+// Con una soglia finita `beyond` basta sapere se il minimo la supera: true, e
+// la ricerca finisce, appena ogni zona ancora aperta ne sta certamente fuori.
+// In ogni altro caso restituisce false con gli stessi candidati di sempre.
+bool projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const Interval &uRange,
+                             const Interval &vRange, Candidates &candidates,
+                             double beyond = std::numeric_limits<double>::infinity()) {
     if (!uRange.isFinite() || !vRange.isFinite())
         throw std::invalid_argument("projectPoint: questa superficie richiede intervalli finiti");
     // Primo limite superiore: i bordi del dominio e gli angoli delle pezze (punti
@@ -486,6 +490,9 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
                 projectOnIso(surface, p, false, v, uSpan, candidates);
     };
     const double leafDiagonal = std::max(1.0e-4 * rootDiagonal, linearResolution());
+    // Una zona chiusa con Newton senza un limite inferiore oltre la soglia puo'
+    // ancora migliorare con i bordi: allora serve la proiezione completa.
+    bool unresolved = false;
     while (!queue.empty()) {
         cancellationPoint();
         std::pop_heap(queue.begin(), queue.end());
@@ -493,6 +500,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
         queue.pop_back();
         const double best = candidates.bestDistance();
         const double margin = 1.0e-12 * std::max(1.0, best);
+        if (!unresolved && node.lowerBound > beyond + margin && best > beyond + margin) return true;
         if (node.lowerBound >= best - margin) break;  // tutte le altre hanno un limite ancora piu' alto
         if (node.tree >= 0) {
             const auto &treeNode = tree->nodes[std::size_t(node.tree)];
@@ -518,6 +526,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
         u = uBox.clamp(u);
         v = vBox.clamp(v);
         if (bounds.diagonal <= leafDiagonal || node.depth >= 60) {
+            unresolved = unresolved || !(std::max(node.lowerBound, bounds.lowerBound) > beyond + margin);
             refineProjection(surface, p, u, v, uBox, vBox);
             candidates.consider(u, v);
             continue;
@@ -533,6 +542,7 @@ void projectOnBSplineSurface(const BSplineSurface &surface, const Vec3 &p, const
     // Anche un minimo sul bordo resta candidato; ora i suoi box possono
     // scartare i lati sicuramente piu' lontani del minimo gia' trovato.
     projectOnBoundary(surface, p, uRange, vRange, candidates);
+    return false;
 }
 
 // --- Estrusione: riduzione esatta a una curva --------------------------------
@@ -794,6 +804,18 @@ SurfaceProjection projectPoint(const Surface &surface, const Vec3 &p, const Inte
 
 SurfaceProjection projectPoint(const Surface &surface, const Vec3 &p) {
     return projectPoint(surface, p, surface.uDomain(), surface.vDomain());
+}
+
+bool projectPointWithin(const Surface &surface, const Vec3 &p, double distance, SurfaceProjection &projection) {
+    const Interval u = surface.uDomain(), v = surface.vDomain();
+    if (surface.type() == SurfaceType::BSpline && u.lo <= u.hi && v.lo <= v.hi) {
+        Candidates candidates(surface, p, u, v);
+        if (projectOnBSplineSurface(static_cast<const BSplineSurface &>(surface), p, u, v, candidates, distance)) return false;
+        projection = candidates.best();
+    } else {
+        projection = projectPoint(surface, p, u, v);
+    }
+    return projection.distance <= distance;
 }
 
 namespace {

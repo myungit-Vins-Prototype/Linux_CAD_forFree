@@ -180,7 +180,7 @@ using surface_bounds::bernsteinProductFactor;
 
 struct BlendPolynomial {
     int u, v;
-    std::vector<I> poles;
+    surface_bounds::P poles;
     BlendPolynomial(int uDegree, int vDegree) : u(uDegree), v(vDegree), poles((u + 1) * (v + 1)) {}
     I &at(int i, int j) { return poles[i * (v + 1) + j]; }
     I at(int i, int j) const { return poles[i * (v + 1) + j]; }
@@ -232,7 +232,7 @@ double absoluteBound(const BlendPolynomial &p) {
 std::array<BlendPolynomial, 2> splitV(const BlendPolynomial &p) {
     std::array<BlendPolynomial, 2> halves{p, p};
     for (int i = 0; i <= p.u; ++i) {
-        std::vector<I> row(p.v + 1);
+        surface_bounds::P row(p.v + 1);
         for (int j = 0; j <= p.v; ++j)
             row[j] = p.at(i, j);
         for (int level = 1; level <= p.v; ++level) {

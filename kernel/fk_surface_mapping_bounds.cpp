@@ -336,7 +336,7 @@ std::vector<TargetCell> cells(const std::vector<double> &k, int p, int n, I quer
 // can reach degree 20 on either axis.
 struct Polynomial {
     int u = 0, v = 0;
-    std::vector<I> values{I(0)};
+    P values{I(0)};
     Polynomial() = default;
     explicit Polynomial(I value) : values{value} {}
     Polynomial(int du, int dv, int limit = maxPolynomialDegree)

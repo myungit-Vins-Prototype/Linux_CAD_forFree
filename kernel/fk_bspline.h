@@ -1,13 +1,59 @@
 #ifndef FORGECAD_FK_BSPLINE_H
 #define FORGECAD_FK_BSPLINE_H
 
+#include <algorithm>
 #include <memory>
 
 #include "fk_curve.h"
+#include "fk_published_cache.h"
 
 // Curve B-spline e NURBS non periodiche. Riferimento per gli algoritmi:
 // Piegl & Tiller, "The NURBS Book" (2a ed.), citati come A2.1, A2.3, ...
 namespace ForgeCad::Kernel {
+
+// Gerarchia implicita di box: il livello 0 ha un box per tratto, ogni livello
+// seguente uno per gruppo di otto. Coordinate affiancate per confrontare gli
+// otto figli insieme. I box contengono i poli, quindi (pesi positivi) i tratti.
+template <int N>
+class BSplineCurve;
+template <int N>
+struct SegmentBoxTree {
+    static constexpr std::size_t kWidth = 8;
+    struct Block {
+        double lo[N][kWidth], hi[N][kWidth];
+    };
+    std::vector<std::vector<Block>> levels;  // l'ultimo ha un solo blocco
+    std::shared_ptr<const std::vector<BSplineCurve<N>>> segments;
+    std::size_t count = 0;                   // tratti
+    double minWeight = 1.0, maxWeight = 1.0;
+
+    // Visita in ordine di indice i tratti [first, last) non esclusi.
+    // keep(blocco, esito) scrive per ciascuno degli otto box se va aperto:
+    // deve accettare ogni box che ne contiene uno accettato.
+    // visit(indice) restituisce false per fermare la visita.
+    template <class Keep, class Visit>
+    void forEach(std::size_t first, std::size_t last, const Keep &keep, const Visit &visit) const {
+        last = std::min(last, count);
+        if (first < last) descend(levels.size() - 1, 0, first, last, keep, visit);
+    }
+
+private:
+    template <class Keep, class Visit>
+    bool descend(std::size_t level, std::size_t block, std::size_t first, std::size_t last,
+                 const Keep &keep, const Visit &visit) const {
+        std::size_t span = 1;
+        for (std::size_t k = 0; k < level; ++k) span *= kWidth;
+        bool open[kWidth];
+        keep(levels[level][block], open);
+        for (std::size_t child = 0; child < kWidth; ++child) {
+            const std::size_t index = block * kWidth + child, begin = index * span;
+            if (begin >= last) break;
+            if (!open[child] || begin + span <= first) continue;
+            if (level == 0 ? !visit(index) : !descend(level - 1, index, first, last, keep, visit)) return false;
+        }
+        return true;
+    }
+};
 
 // Vettore dei nodi "espanso": ogni nodo ripetuto quante volte vale la sua
 // molteplicita' (formato del NURBS Book e di IGES/STEP). OCCT invece separa
@@ -62,6 +108,13 @@ public:
     // La stessa, calcolata una volta per curva e conservata (le curve sono
     // immutabili; la cache si legge e si scrive in modo atomico).
     std::shared_ptr<const std::vector<BSplineCurve>> cachedBezierSegments() const;
+    // Box dei poli dei tratti di Bezier, in ordine di parametro, raccolti in
+    // una gerarchia a otto rami. Calcolata una volta come la decomposizione;
+    // chi la usa scende solo nei box utili invece di guardare ogni tratto.
+    // Il riferimento vale quanto la curva.
+    const SegmentBoxTree<N> &segmentBoxes() const;
+    // La stessa gerarchia, soltanto se qualcuno l'ha gia' richiesta.
+    const SegmentBoxTree<N> *readySegmentBoxes() const { return boxCache_.get(); }
 
 private:
     void validate() const;
@@ -72,6 +125,7 @@ private:
     std::vector<Vec<N>> poles_;
     std::vector<double> weights_;
     mutable std::shared_ptr<const std::vector<BSplineCurve>> bezierCache_;
+    detail::PublishedCache<SegmentBoxTree<N>> boxCache_;
 };
 
 template <int N>

@@ -28,6 +28,10 @@ struct SurfaceProjection {
 //    intervalli finiti; qui un minimo molto stretto puo' ancora sfuggire.
 SurfaceProjection projectPoint(const Surface &surface, const Vec3 &p, const Interval &uRange, const Interval &vRange);
 SurfaceProjection projectPoint(const Surface &surface, const Vec3 &p);
+// Vero se la proiezione precedente dista al piu' `distance`: allora la scrive in
+// projection. Sulle B-spline si ferma appena e' certo il contrario, senza
+// raffinare un minimo che non serve; projection in quel caso resta com'era.
+bool projectPointWithin(const Surface &surface, const Vec3 &p, double distance, SurfaceProjection &projection);
 
 // Parametri di un punto che sta sulla superficie (entro `tolerance`), vicino
 // a `uv` (in ingresso la stima, in uscita il risultato): Gauss-Newton dalla

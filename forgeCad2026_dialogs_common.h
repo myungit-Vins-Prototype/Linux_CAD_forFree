@@ -130,6 +130,8 @@ private:
     QSize preferredPanelSize_;
     QSize preferredMinimumSize_;
     bool exclusive_ = true;
+    // Prima dei membri con padre `this`: la loro costruzione chiama gia' event().
+    bool compact_ = false;
     std::unique_ptr<WindowLock> windowLock_;
     static QWidget *overlayParent(QWidget *requested);
     QRect availableViewportRect() const;
@@ -170,7 +172,6 @@ private:
     bool fullHeight_ = false, applyingDock_ = false, movedPanel_ = false;
     QPoint moveStartGlobal_;
     bool headerVisible_ = true;
-    bool compact_ = false;
     QPoint dragOffset_;
     QPoint resizeStartGlobal_;
     QSize resizeStartSize_;

@@ -241,12 +241,83 @@ std::vector<int> cells(const std::vector<double> &knots, int count, I image, int
         }
     return result;
 }
+// Read placement links BEFORE any recursive knot/weight/pole accessor.
+// The public constructor already canonicalizes to one native base. This
+// bounded walk also fails closed if a future representation adds links.
+struct CarrierSource {
+    const BSplineSurface *base = nullptr;
+    std::array<const Transform3 *, 32> placements{};
+    std::size_t count = 0;
+};
+bool carrierSource(const BSplineSurface &surface, CarrierSource &source) {
+    source.base = &surface;
+    while (source.base->basis()) {
+        cancellationPoint();
+        if (source.count == source.placements.size()) return false;
+        const auto &placement = source.base->placement();
+        if (!isFinite(placement.translationPart())) return false;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                if (!std::isfinite(placement.matrix(i, j))) return false;
+        source.placements[source.count++] = &placement;
+        source.base = source.base->basis().get();
+    }
+    return true;
+}
+bool centeredCarrierPole(const CarrierSource &source, int u, int v,
+                         const Point<3> &origin, Point<3> &point) {
+    const auto original = source.base->pole(u, v);
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!std::isfinite(original[axis])) return false;
+        point[std::size_t(axis)] = I(original[axis]);
+    }
+    // Original IEEE matrices and base coefficients, NOT the rounded public
+    // pole() image. No double matrix composition or similarity-scale bound.
+    for (std::size_t level = source.count; level > 0; --level) {
+        cancellationPoint();
+        const auto &placement = *source.placements[level - 1];
+        Point<3> transformed;
+        for (int row = 0; row < 3; ++row) {
+            I value(placement.translationPart()[row]);
+            // Center the outermost affine expression before its sums. This
+            // is exactly M*P+(t-origin), with outward rounding throughout.
+            if (level == 1) value = value - origin[std::size_t(row)];
+            for (int column = 0; column < 3; ++column)
+                value = value + I(placement.matrix(row, column)) * point[std::size_t(column)];
+            if (!finite(value)) return false;
+            transformed[std::size_t(row)] = value;
+        }
+        point = transformed;
+    }
+    if (!source.count)
+        for (int axis = 0; axis < 3; ++axis)
+            point[std::size_t(axis)] = point[std::size_t(axis)] - origin[std::size_t(axis)];
+    return std::all_of(point.begin(), point.end(), [](I value) { return finite(value); });
+}
+// The certificate reads the original poles of the visited cells only. One edge
+// crosses a few cells of a carrier that can have hundreds of thousands of
+// poles: centering all of them for every edge use cost more than the proof.
 struct Carrier {
-    std::vector<double> u, v;
+    const std::vector<double> &u, &v;
     int nu = 0, nv = 0, pu = 3, pv = 3;
-    std::vector<Point<3>> poles;
-    std::vector<I> weights; // Empty preserves the polynomial fast path.
+    CarrierSource source;
+    Point<3> origin;
+    bool rational = false; // false preserves the polynomial fast path.
     double minimumWeight = 1;
+
+    I weight(std::size_t index) const {
+        return I(source.base->weight(int(index) / nv, int(index) % nv));
+    }
+    // Centered on the common origin, times its original weight if rational.
+    Point<3> pole(std::size_t index) const {
+        Point<3> point;
+        if (!centeredCarrierPole(source, int(index) / nv, int(index) % nv, origin, point)) throw ProofFailed{};
+        if (rational) {
+            const I factor = weight(index);
+            for (I &coordinate : point) coordinate = coordinate * factor;
+        }
+        return point;
+    }
 };
 // Refine ambiguous cell selection with the original binary64 data.
 bool disjointCell(const Carrier &surface, int ku, int kv, const BSplineCurve<2> &trace,
@@ -289,7 +360,7 @@ double normUpperFromMaxCoordinate(double largest) {
 // control net. Apply the same expansion to the carrier weights.
 std::pair<VP<3>, P> composeCarrier(const Carrier &surface, int ku, int kv,
                                    std::vector<P> u, std::vector<P> v, const P &uvDenominator) {
-    const bool rationalCarrier = !surface.weights.empty();
+    const bool rationalCarrier = surface.rational;
     const auto basisSum = [&](int degree) {
         P result{I(1.)};
         if (!uvDenominator.empty())
@@ -302,15 +373,21 @@ std::pair<VP<3>, P> composeCarrier(const Carrier &surface, int ku, int kv,
         return std::size_t((ku - surface.pu + i) * surface.nv + kv - surface.pv + j);
     };
     const auto coefficient = [&](int i, int j, const auto &values) {
-        I value = values(index(i, j));
-        if (i) value = value - values(index(0, j));
+        I value = values(i, j);
+        if (i) value = value - values(0, j);
         if (j) {
-            I reference = values(index(i, 0));
-            if (i) reference = reference - values(index(0, 0));
+            I reference = values(i, 0);
+            if (i) reference = reference - values(0, 0);
             value = value - reference;
         }
         return value;
     };
+    std::array<Point<3>, 16> poles;
+    if ((surface.pu + 1) * (surface.pv + 1) > int(poles.size())) throw ProofFailed{};
+    const auto local = [&](int i, int j) { return std::size_t(i * (surface.pv + 1) + j); };
+    for (int i = 0; i <= surface.pu; ++i)
+        for (int j = 0; j <= surface.pv; ++j)
+            poles[local(i, j)] = surface.pole(index(i, j));
     VP<3> composed{P{I(0)}, P{I(0)}, P{I(0)}};
     P denominator{I(0)};
     const auto accumulate = [](P &to, const P &factor, I multiplier) {
@@ -324,13 +401,13 @@ std::pair<VP<3>, P> composeCarrier(const Carrier &surface, int ku, int kv,
         for (int j = 0; j <= surface.pv; ++j) {
             const P factor = product(u[std::size_t(i)], v[std::size_t(j)]);
             if (rationalCarrier) {
-                const I weight = coefficient(i, j, [&](std::size_t k) { return surface.weights[k]; });
+                const I weight = coefficient(i, j, [&](int a, int b) { return surface.weight(index(a, b)); });
                 accumulate(denominator, factor, weight);
             } else if (i == 0 && j == 0) {
                 denominator = factor;
             }
             for (std::size_t axis = 0; axis < composed.size(); ++axis) {
-                const I pole = coefficient(i, j, [&](std::size_t k) { return surface.poles[k][axis]; });
+                const I pole = coefficient(i, j, [&](int a, int b) { return poles[local(a, b)][axis]; });
                 accumulate(composed[axis], factor, pole);
             }
         }
@@ -340,7 +417,7 @@ double residual(const Carrier &surface, int ku, int kv, const VP<2> &uv, const V
                 const P *edgeDenominator, double edgeLower, double budget) {
     const auto [composed, denominator] = composeCarrier(surface, ku, kv,
         basis(surface.u, ku, uv[0], surface.pu), basis(surface.v, kv, uv[1], surface.pv), {});
-    const bool rational = !surface.weights.empty();
+    const bool rational = surface.rational;
     double lower = 1;
     if (rational) {
         const I bounds = hull(denominator);
@@ -488,7 +565,7 @@ double rationalUVResidual(const Carrier &surface, int ku, int kv,
         homogeneousBasis(surface.u, ku, uvNumerator[0], uvDenominator, surface.pu),
         homogeneousBasis(surface.v, kv, uvNumerator[1], uvDenominator, surface.pv),
         uvDenominator);
-    const bool rational = !surface.weights.empty();
+    const bool rational = surface.rational;
     const int power = surface.pu + surface.pv;
     const I denominatorHull = hull(denominator);
     if (!finite(denominatorHull)) return infinity;
@@ -533,13 +610,13 @@ double carrierPoleResidual(const Carrier &surface, int ku, int kv, const VP<3> &
                            const P *edgeDenominator, double edgeLower, Work &work) {
     work.visit(1);
     Point<3> carrierHull{I(infinity, -infinity), I(infinity, -infinity), I(infinity, -infinity)};
-    const bool rational = !surface.weights.empty();
+    const bool rational = surface.rational;
     for (int i = ku - surface.pu; i <= ku; ++i)
         for (int j = kv - surface.pv; j <= kv; ++j) {
             const auto index = std::size_t(i * surface.nv + j);
-            const auto &point = surface.poles[index];
+            const auto point = surface.pole(index);
             for (std::size_t axis = 0; axis < point.size(); ++axis) {
-                const I value = rational ? point[axis] / surface.weights[index] : point[axis];
+                const I value = rational ? point[axis] / surface.weight(index) : point[axis];
                 auto &bounds = carrierHull[axis];
                 bounds.lo = std::min(bounds.lo, value.lo);
                 bounds.hi = std::max(bounds.hi, value.hi);
@@ -596,11 +673,12 @@ double carrierRowResidual(const Carrier &surface, int ku, int kv, const VP<2> &u
         for (int col = 0; col <= degree; ++col) {
             const auto index = std::size_t(firstPole + row * rowStride + col * columnStride);
             const auto &factor = rowBasis[std::size_t(col)];
-            const I weight = surface.weights[index];
+            const I weight = surface.weight(index);
+            const auto pole = surface.pole(index);
             minimumWeight = std::min(minimumWeight, weight.lo);
             denominator = sum(denominator, scaled(factor, weight));
             for (std::size_t axis = 0; axis < numerator.size(); ++axis)
-                numerator[axis] = sum(numerator[axis], scaled(factor, surface.poles[index][axis]));
+                numerator[axis] = sum(numerator[axis], scaled(factor, pole[axis]));
         }
         const I lower = I(minimumWeight) * minimumDenominatorFactor;
         const P commonDenominator = edgeDenominator ? product(denominator, *edgeDenominator) : denominator;
@@ -656,7 +734,7 @@ double clippedCellResidual(const Carrier &surface, int ku, int kv,
         : rationalUVResidual(surface, ku, kv, localUV, localDenominator, uvLower, localEdge, weight, edgeLower);
     if (bound <= budget) return bound;
     const double poleBound = carrierPoleResidual(surface, ku, kv, localEdge, weight, edgeLower, work);
-    if (poleBound <= budget || surface.weights.empty()) return poleBound;
+    if (poleBound <= budget || !surface.rational) return poleBound;
     return carrierRowResidual(surface, ku, kv, localUV, localDenominator, uvLower, localEdge, weight,
                               edgeLower, work, cellCost, budget);
 }
@@ -739,59 +817,6 @@ bool centeredEdgePoint(const CurveSource<3> &source, const Point<3> &origin, Poi
     }
     return true;
 }
-// Read placement links BEFORE any recursive knot/weight/pole accessor.
-// The public constructor already canonicalizes to one native base. This
-// bounded walk also fails closed if a future representation adds links.
-struct CarrierSource {
-    const BSplineSurface *base = nullptr;
-    std::array<const Transform3 *, 32> placements{};
-    std::size_t count = 0;
-};
-bool carrierSource(const BSplineSurface &surface, CarrierSource &source) {
-    source.base = &surface;
-    while (source.base->basis()) {
-        cancellationPoint();
-        if (source.count == source.placements.size()) return false;
-        const auto &placement = source.base->placement();
-        if (!isFinite(placement.translationPart())) return false;
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j)
-                if (!std::isfinite(placement.matrix(i, j))) return false;
-        source.placements[source.count++] = &placement;
-        source.base = source.base->basis().get();
-    }
-    return true;
-}
-bool centeredCarrierPole(const CarrierSource &source, int u, int v,
-                         const Point<3> &origin, Point<3> &point) {
-    const auto original = source.base->pole(u, v);
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!std::isfinite(original[axis])) return false;
-        point[std::size_t(axis)] = I(original[axis]);
-    }
-    // Original IEEE matrices and base coefficients, NOT the rounded public
-    // pole() image. No double matrix composition or similarity-scale bound.
-    for (std::size_t level = source.count; level > 0; --level) {
-        cancellationPoint();
-        const auto &placement = *source.placements[level - 1];
-        Point<3> transformed;
-        for (int row = 0; row < 3; ++row) {
-            I value(placement.translationPart()[row]);
-            // Center the outermost affine expression before its sums. This
-            // is exactly M*P+(t-origin), with outward rounding throughout.
-            if (level == 1) value = value - origin[std::size_t(row)];
-            for (int column = 0; column < 3; ++column)
-                value = value + I(placement.matrix(row, column)) * point[std::size_t(column)];
-            if (!finite(value)) return false;
-            transformed[std::size_t(row)] = value;
-        }
-        point = transformed;
-    }
-    if (!source.count)
-        for (int axis = 0; axis < 3; ++axis)
-            point[std::size_t(axis)] = point[std::size_t(axis)] - origin[std::size_t(axis)];
-    return std::all_of(point.begin(), point.end(), [](I value) { return finite(value); });
-}
 }
 
 bool splineOverlapBound(const BSplineCurve<2> &a, double a0, double a1,
@@ -811,7 +836,7 @@ bool splineOverlapBound(const BSplineCurve<2> &a, double a0, double a1,
             !std::is_sorted(controls.begin(), controls.end())) return false;
         for (double control : controls) {
             if (!std::isfinite(control)) return false;
-            polynomialControls.emplace_back(control);
+            polynomialControls.push_back(I(control));
         }
     } else {
         projectiveScale = std::get<ProjectiveSplineOverlapMap>(map).scale;
@@ -1166,12 +1191,7 @@ CurvePtr<2> surfaceCurvePCurveCandidate(const CurvePtr<3> &curve, const SurfaceP
         || (q && (range.lo < q->domain().lo || range.hi > q->domain().hi))) return original;
     if (weights(ne, [&](int i) { return e->weight(i); }) < 0
         || (q && weights(nq, [&](int i) { return q->weight(i); }) < 0)) return original;
-    for (int i = 0; i < nu; ++i)
-        for (int j = 0; j < nv; ++j) {
-            cancellationPoint();
-            const double weight = base->weight(i, j);
-            if (!(weight > 0) || !std::isfinite(weight)) return original;
-        }
+    if (base->isRational() && weights(nu * nv, [&](int i) { return base->weight(i / nv, i % nv); }) < 0) return original;
     const Interval domain[] = {base->uDomain(), base->vDomain()};
     for (const auto &range : domain)
         if (!range.isFinite() || !(range.lo < range.hi)) return original;
@@ -1252,7 +1272,9 @@ SurfaceCurveBoundResult surfaceCurveResidualBound(const CurvePtr<3> &edge, const
         || (q && (range.lo < q->domain().lo || range.hi > q->domain().hi))) return failed;
     const int ew = weights(ne, [&](int i) { return e->weight(i); });
     const int qw = q ? weights(nq, [&](int i) { return q->weight(i); }) : 1;
-    const int sw = weights(nu * nv, [&](int i) { return base->weight(i / nv, i % nv); });
+    // The surface constructor accepts only positive finite weights: without
+    // stored weights they are all one.
+    const int sw = base->isRational() ? weights(nu * nv, [&](int i) { return base->weight(i / nv, i % nv); }) : 1;
     if (ew < 0 || qw < 0 || sw < 0) return failed;
     // A rational E adds Source<1>: two interval scalars and one copied knot
     // per pole, plus the remaining knots and its two hull scalars.
@@ -1307,22 +1329,13 @@ SurfaceCurveBoundResult surfaceCurveResidualBound(const CurvePtr<3> &edge, const
             for (I &coordinate : uvData.poles[std::size_t(i)]) coordinate = coordinate * I(weight);
         }
     }
-    Carrier carrier{base->uKnots(), base->vKnots(), nu, nv, base->uDegree(), base->vDegree(), {}, {}, infinity};
-    if (!sw) carrier.weights.reserve(std::size_t(nu) * std::size_t(nv));
-    carrier.poles.reserve(std::size_t(nu) * std::size_t(nv));
-    for (int i = 0; i < nu; ++i)
-        for (int j = 0; j < nv; ++j) {
-            cancellationPoint();
-            Point<3> centered;
-            if (!centeredCarrierPole(source, i, j, origin, centered)) return failed;
-            if (!sw) {
-                const double weight = base->weight(i, j);
-                carrier.minimumWeight = std::min(carrier.minimumWeight, weight);
-                carrier.weights.push_back(I(weight));
-                for (I &coordinate : centered) coordinate = coordinate * I(weight);
+    Carrier carrier{base->uKnots(), base->vKnots(), nu, nv, base->uDegree(), base->vDegree(), source, origin, !sw, infinity};
+    if (!sw)
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                cancellationPoint();
+                carrier.minimumWeight = std::min(carrier.minimumWeight, base->weight(i, j));
             }
-            carrier.poles.push_back(centered);
-        }
     std::array<I, 2> uvHull;
     if (q) uvHull = uvData.originalHull;
     else {

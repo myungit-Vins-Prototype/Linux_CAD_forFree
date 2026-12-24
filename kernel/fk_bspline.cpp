@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 
 #include "fk_bspline_basis.h"
 #include "fk_precision.h"
@@ -18,7 +19,7 @@ BSplineCurve<N>::BSplineCurve(int degree, std::vector<double> knots, std::vector
 template <int N>
 BSplineCurve<N>::BSplineCurve(const BSplineCurve &other)
     : Curve<N>(other), degree_(other.degree_), knots_(other.knots_), poles_(other.poles_), weights_(other.weights_),
-      bezierCache_(std::atomic_load(&other.bezierCache_)) {
+      bezierCache_(std::atomic_load(&other.bezierCache_)), boxCache_(other.boxCache_) {
 }
 
 template <int N>
@@ -268,6 +269,52 @@ std::shared_ptr<const std::vector<BSplineCurve<N>>> BSplineCurve<N>::cachedBezie
         if (!std::atomic_compare_exchange_strong(&bezierCache_, &expected, segments)) segments = std::move(expected);
     }
     return segments;
+}
+
+template <int N>
+const SegmentBoxTree<N> &BSplineCurve<N>::segmentBoxes() const {
+    if (const auto *ready = boxCache_.get()) return *ready;
+    using Tree = SegmentBoxTree<N>;
+    constexpr std::size_t width = Tree::kWidth;
+    Tree tree;
+    tree.segments = cachedBezierSegments();
+    const auto &segments = tree.segments;
+    tree.count = segments->size();
+    if (isRational()) {
+        const auto range = std::minmax_element(weights_.begin(), weights_.end());
+        tree.minWeight = *range.first;
+        tree.maxWeight = *range.second;
+    }
+    // Posti vuoti con estremi invertiti: non allargano il gruppo.
+    typename Tree::Block empty;
+    for (int axis = 0; axis < N; ++axis)
+        for (std::size_t k = 0; k < width; ++k) {
+            empty.lo[axis][k] = std::numeric_limits<double>::infinity();
+            empty.hi[axis][k] = -std::numeric_limits<double>::infinity();
+        }
+    const auto blocks = [&](std::size_t items) { return (items + width - 1) / width; };
+    tree.levels.emplace_back(blocks(tree.count), empty);
+    for (std::size_t i = 0; i < tree.count; ++i) {
+        auto &block = tree.levels[0][i / width];
+        for (const Vec<N> &pole : (*segments)[i].poles())
+            for (int axis = 0; axis < N; ++axis) {
+                block.lo[axis][i % width] = std::min(block.lo[axis][i % width], pole[axis]);
+                block.hi[axis][i % width] = std::max(block.hi[axis][i % width], pole[axis]);
+            }
+    }
+    while (tree.levels.back().size() > 1) {
+        const auto &below = tree.levels.back();
+        std::vector<typename Tree::Block> above(blocks(below.size()), empty);
+        for (std::size_t i = 0; i < below.size(); ++i)
+            for (int axis = 0; axis < N; ++axis)
+                for (std::size_t k = 0; k < width; ++k) {
+                    double &lo = above[i / width].lo[axis][i % width], &hi = above[i / width].hi[axis][i % width];
+                    lo = std::min(lo, below[i].lo[axis][k]);
+                    hi = std::max(hi, below[i].hi[axis][k]);
+                }
+        tree.levels.push_back(std::move(above));
+    }
+    return *boxCache_.publish(std::move(tree));
 }
 
 std::vector<double> expandKnots(const std::vector<double> &distinctKnots, const std::vector<int> &multiplicities) {

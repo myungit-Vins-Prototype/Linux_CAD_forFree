@@ -623,3 +623,45 @@ FK_TEST(PreparedFaceClassification) {
         }
     }
 }
+
+FK_TEST(TessellationStopsOnUnboundedParameterCurves) {
+    // SP-curve corrotte che percorrono un numero enorme di periodi: prima
+    // celle e attraversamenti crescevano senza limite. La sola faccia laterale
+    // puo' mancare, le altre restano.
+    for (const double turns : {1e3, 1e7, 1e15}) {
+        Body body = makeCylinder(Frame3(), 2.0, 3.0);
+        FaceId side;
+        for (FaceId f : body.faces())
+            if (body.face(f).surface->type() == SurfaceType::Cylinder) side = f;
+        for (LoopId l : body.face(side).loops)
+            for (FinId f : body.loopFins(l)) {
+                auto &fin = body.fin(f);
+                if (!fin.pcurve) continue;
+                const Interval t = body.edge(fin.edge).range;
+                const Vec2 a = fin.pcurve->point(t.lo), b = fin.pcurve->point(t.hi);
+                if (std::fabs(b.x() - a.x()) < 1.0) continue;
+                const Vec2 step = (b - a) * (turns / t.length());
+                fin.pcurve = std::make_shared<Line<2>>(a - step * t.lo, step);
+            }
+        const Tessellation mesh = tessellate(body, {});
+        FK_CHECK(mesh.failedFaces <= 1);
+        FK_CHECK(mesh.faces.size() + std::size_t(mesh.failedFaces) == body.faces().size());
+        std::size_t complete = 0;
+        for (const FaceMesh &face : mesh.faces) complete += face.face != side && !face.triangles.empty();
+        FK_CHECK(complete == 2);
+    }
+}
+
+FK_TEST(TessellationBoundsOutOfScaleEdges) {
+    // Un raggio corrotto porta la suddivisione a 2^20 corde per bordo; la mesh
+    // resta limitata, mentre chi chiede la curva esatta riceve un errore.
+    const Circle<3> huge(Vec3(), Vec3(1, 0, 0), Vec3(0, 1, 0), 1e13);
+    FK_CHECK_THROWS(sampleCurve(huge, huge.domain(), {}));
+    Body body = makeCylinder(Frame3(), 1e13, 3.0);
+    TessellationOptions options;
+    for (FaceId f : body.faces())
+        if (body.face(f).surface->type() == SurfaceType::Plane) options.faces.push_back(f);
+    const Tessellation mesh = tessellate(body, options);
+    FK_CHECK(mesh.failedFaces == 0);
+    for (const FaceMesh &face : mesh.faces) FK_CHECK(face.triangles.size() > 1000 && face.triangles.size() < 20000);
+}

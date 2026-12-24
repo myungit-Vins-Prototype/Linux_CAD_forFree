@@ -138,7 +138,7 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
             const auto &box = boundary.second;
             if (point.x()<box.lo.x() || point.x()>box.hi.x() || point.y()<box.lo.y() || point.y()>box.hi.y() || point.z()<box.lo.z() || point.z()>box.hi.z()) continue;
             const auto &edge = body.edge(boundary.first);
-            if (projectPoint(*edge.curve, point, edge.range).distance <= tolerance) return PointLocation::Boundary;
+            if (curveWithin(*edge.curve, point, edge.range, tolerance)) return PointLocation::Boundary;
         }
     } else if (distanceToFaceBoundary(body, faceId, point) <= tolerance) return PointLocation::Boundary;
 

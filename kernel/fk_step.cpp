@@ -611,7 +611,30 @@ private:
         for (char &c : word) c = char(std::toupper(static_cast<unsigned char>(c)));
         return word;
     }
+    // Un'etichetta malformata non deve impedire la lettura della geometria.
+    static unsigned hexadecimal(const std::string &digits) {
+        unsigned value = 0;
+        for (const char c : digits) {
+            const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (digit < 0) return 0xFFFD;
+            value = value * 16 + unsigned(digit);
+        }
+        return value;
+    }
+    // Numero di istanza dopo '#'. Fuori dagli int due istanze distinte
+    // finirebbero sullo stesso numero.
+    int identifier() {
+        const std::size_t start = pos_;
+        long long id = 0;
+        while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+            id = 10 * id + (s_[pos_++] - '0');
+            if (id > std::numeric_limits<int>::max()) fail("numero di istanza fuori intervallo");
+        }
+        if (pos_ == start) fail("numero di istanza atteso");
+        return int(id);
+    }
     static void appendUtf8(std::string &out, unsigned code) {
+        if (code > 0x10FFFF || (code >= 0xD800 && code < 0xE000)) code = 0xFFFD;
         if (code < 0x80) out += char(code);
         else if (code < 0x800) out += char(0xC0 | (code >> 6)), out += char(0x80 | (code & 0x3F));
         else if (code < 0x10000) out += char(0xE0 | (code >> 12)), out += char(0x80 | ((code >> 6) & 0x3F)), out += char(0x80 | (code & 0x3F));
@@ -641,17 +664,18 @@ private:
                 i += 4;
                 std::vector<unsigned> units;
                 while (i + std::size_t(width) <= raw.size() && raw.compare(i, 4, "\\X0\\") != 0) {
-                    units.push_back(unsigned(std::stoul(raw.substr(i, std::size_t(width)), nullptr, 16)));
+                    units.push_back(hexadecimal(raw.substr(i, std::size_t(width))));
                     i += std::size_t(width);
                 }
                 i += 4;
                 for (std::size_t k = 0; k < units.size(); ++k) {
                     unsigned code = units[k];
-                    if (width == 4 && code >= 0xD800 && code < 0xDC00 && k + 1 < units.size()) code = 0x10000 + ((code - 0xD800) << 10) + (units[++k] - 0xDC00);
+                    if (width == 4 && code >= 0xD800 && code < 0xDC00 && k + 1 < units.size()
+                        && units[k + 1] >= 0xDC00 && units[k + 1] < 0xE000) code = 0x10000 + ((code - 0xD800) << 10) + (units[++k] - 0xDC00);
                     appendUtf8(out, code);
                 }
             } else if (raw.compare(i, 3, "\\X\\") == 0 && i + 5 <= raw.size()) {
-                appendUtf8(out, unsigned(std::stoul(raw.substr(i + 3, 2), nullptr, 16)));
+                appendUtf8(out, hexadecimal(raw.substr(i + 3, 2)));
                 i += 5;
             } else if (raw.compare(i, 3, "\\S\\") == 0 && i + 4 <= raw.size()) {
                 appendUtf8(out, unsigned(static_cast<unsigned char>(raw[i + 3])) + 128);
@@ -678,8 +702,7 @@ private:
         } else if (c == '#') {
             ++pos_;
             p.kind = Param::Ref;
-            p.ref = int(std::strtol(s_.c_str() + pos_, nullptr, 10));
-            while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+            p.ref = identifier();
         } else if (c == '\'') {
             p.kind = Param::String;
             p.text = string();
@@ -758,8 +781,7 @@ private:
             if (s_.compare(pos_, 7, "ENDSEC;") == 0) break;
             if (s_[pos_] != '#') fail("istanza attesa");
             ++pos_;
-            const int id = int(std::strtol(s_.c_str() + pos_, nullptr, 10));
-            while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+            const int id = identifier();
             skipSpace();
             if (pos_ >= s_.size() || s_[pos_] != '=') fail("'=' atteso");
             ++pos_;
@@ -1209,8 +1231,11 @@ double unitFactor(const StepFile &file, int unitId, bool angle, int depth = 0) {
     }
     if (const std::vector<Param> *conversion = u.part("CONVERSION_BASED_UNIT")) {
         const Entity &measure = file.at(reference(conversion->at(1)));
-        const double value = number(measure.args().at(0));
-        return value * unitFactor(file, reference(measure.args().at(1)), angle, depth + 1);
+        // Anche in forma complessa: (LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(...)).
+        const std::vector<Param> *common = measure.part("MEASURE_WITH_UNIT");
+        const std::vector<Param> &values = common ? *common : measure.args();
+        const double value = number(values.at(0));
+        return value * unitFactor(file, reference(values.at(1)), angle, depth + 1);
     }
     return 1.0;
 }
@@ -1271,17 +1296,22 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
         const std::vector<Param> &a = *e.part("STYLED_ITEM");
         if (a.size() < 3 || a[2].kind != Param::Ref) continue;
         double rgb[3];
-        for (const Param &p : items(a.at(1)))
-            if (p.kind == Param::Ref && styledColour(file, p.ref, rgb)) {
-                colours[a[2].ref] = {rgb[0], rgb[1], rgb[2]};
-                break;
-            }
+        try {
+            for (const Param &p : items(a.at(1)))
+                if (p.kind == Param::Ref && styledColour(file, p.ref, rgb)) {
+                    colours[a[2].ref] = {rgb[0], rgb[1], rgb[2]};
+                    break;
+                }
+        } catch (const std::logic_error &) {
+            // Stile malformato: il corpo si legge senza colore.
+        }
     }
 
     // Body di un solido (o di una shell) di una rappresentazione.
     const auto buildShells = [&](const StepGeometry &geometry, const std::vector<std::pair<int, bool>> &shells, bool solid, std::vector<std::string> &notes) {
         RawModel model;
         std::map<int, int> vertexIndex, edgeIndex;
+        std::map<std::pair<int, int>, int> polyEdgeIndex;  // lati dei POLY_LOOP
         const auto vertexOf = [&](int id) {
             const auto it = vertexIndex.find(id);
             if (it != vertexIndex.end()) return it->second;
@@ -1357,10 +1387,9 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
                         for (std::size_t k = 0; k < ids.size(); ++k) {
                             const int pa = ids[k], pb = ids[(k + 1) % ids.size()];
                             const auto key = std::make_pair(std::min(pa, pb), std::max(pa, pb));
-                            const int keyId = -(key.first * 100003 + key.second) - 1;
                             int index;
-                            const auto found = edgeIndex.find(keyId);
-                            if (found != edgeIndex.end()) {
+                            const auto found = polyEdgeIndex.find(key);
+                            if (found != polyEdgeIndex.end()) {
                                 index = found->second;
                             } else {
                                 const auto pointIndex = [&](int pointId) {
@@ -1378,7 +1407,7 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
                                 edge.hasRange = true;
                                 edge.range = {0.0, distance(p0, p1)};
                                 model.edges.push_back(edge);
-                                index = edgeIndex[keyId] = int(model.edges.size()) - 1;
+                                index = polyEdgeIndex[key] = int(model.edges.size()) - 1;
                             }
                             fins.push_back({index, pa == key.first});
                         }
@@ -1418,8 +1447,14 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
         const Entity *source = file.find(a[2].ref);
         if (!source || source->type() != "SHAPE_REPRESENTATION") relatedReps[a[3].ref].push_back(a[2].ref);
     }
-    std::function<void(int, const Transform3 &, std::vector<Placed> &, const std::vector<int> &, int)> collect = [&](int rep, const Transform3 &transform, std::vector<Placed> &out, const std::vector<int> &path, int depth) {
-        if (depth > 32) return;
+    // Le relazioni si percorrono nei due versi: `visited` contiene le
+    // rappresentazioni gia' raccolte per la stessa istanza, altrimenti ogni
+    // coppia rimbalza fino al limite e i percorsi crescono in modo esponenziale.
+    // `mapping` contiene gli oggetti mappati aperti: uno che contiene se stesso
+    // non e' valido e si salta.
+    std::set<int> mapping;
+    std::function<void(int, const Transform3 &, std::vector<Placed> &, const std::vector<int> &, std::set<int> &, int)> collect = [&](int rep, const Transform3 &transform, std::vector<Placed> &out, const std::vector<int> &path, std::set<int> &visited, int depth) {
+        if (depth > 32 || !visited.insert(rep).second) return;
         const Entity &r = file.at(rep);
         const std::vector<Param> *args = r.part(r.type());
         if (!args || args->size() < 3) return;
@@ -1432,6 +1467,7 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
                 || t == "FACETED_BREP_AND_BREP_WITH_VOIDS") {
                 out.push_back({itemRef.ref, transform, context, path});
             } else if (t == "MAPPED_ITEM") {
+                if (!mapping.insert(itemRef.ref).second) continue;
                 const Entity &map = file.at(reference(item.args().at(1)));
                 double length = 1.0, angle = 1.0;
                 contextUnits(file, context, length, angle);
@@ -1440,14 +1476,16 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
                 const Frame3 target = g.placement(reference(item.args().at(2)));
                 auto mappedPath = path;
                 mappedPath.push_back(itemRef.ref);
-                collect(reference(map.args().at(1)), transform * Transform3::fromFrame(target) * Transform3::fromFrame(origin).inverted(), out, mappedPath, depth + 1);
+                std::set<int> mappedVisited;
+                collect(reference(map.args().at(1)), transform * Transform3::fromFrame(target) * Transform3::fromFrame(origin).inverted(), out, mappedPath, mappedVisited, depth + 1);
+                mapping.erase(itemRef.ref);
             }
         }
         // Stesso ordine e verso delle relazioni del file, senza una scansione
         // globale per ogni rappresentazione visitata.
         const auto related = relatedReps.find(rep);
         if (related != relatedReps.end())
-            for (int other : related->second) collect(other, transform, out, path, depth + 1);
+            for (int other : related->second) collect(other, transform, out, path, visited, depth + 1);
     };
 
     // Prodotti: nome di una definizione di prodotto.
@@ -1515,10 +1553,12 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
     }
     // Istanziazione dalle radici.
     std::vector<std::pair<std::string, Placed>> placed;
+    std::set<int> open;  // definizioni aperte: un componente non puo' contenere se stesso
     std::function<void(int, const Transform3 &, const std::vector<int> &, int)> instantiate = [&](int definition, const Transform3 &transform, const std::vector<int> &path, int depth) {
-        if (depth > 32) return;
+        if (depth > 32 || !open.insert(definition).second) return;
         std::vector<Placed> items;
-        for (int rep : repsOf[definition]) collect(rep, transform, items, {}, 0);
+        std::set<int> visited;
+        for (int rep : repsOf[definition]) collect(rep, transform, items, {}, visited, 0);
         const std::string name = productName(definition);
         for (Placed &p : items) {
             p.instancePath.insert(p.instancePath.begin(), path.begin(), path.end());
@@ -1529,6 +1569,7 @@ StepReadResult readStep(const std::string &content, const StepReadOptions &optio
             childPath.push_back(o.id);
             instantiate(o.child, transform * o.transform, childPath, depth + 1);
         }
+        open.erase(definition);
     };
     const std::vector<int> definitions = file.ofType("PRODUCT_DEFINITION");
     for (int d : definitions)

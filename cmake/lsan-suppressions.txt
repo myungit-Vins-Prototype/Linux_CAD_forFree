@@ -1,0 +1,3 @@
+# Tabella globale di OpenCASCADE (TPrsStd_DriverTable::Get), 8 byte mai
+# rilasciati alla lettura degli assiemi di confronto.
+leak:TPrsStd_DriverTable::Get

@@ -182,25 +182,28 @@ void rootsOf(const Curve<N> &curve, const Interval &range, const Vec<N> &n, doub
         // Rifiuta il tratto intero prima di visitare tutti i suoi Bezier. Il
         // margine conserva sia i coincidenti sia i quasi-contatti razionali
         // accettati da rootsAndTouchings, inclusi normali non unitarie.
-        double low = 1e300, high = -1e300, magnitude = std::fabs(offset);
-        double minWeight = 1e300, maxWeight = 0.0;
-        for (int j = 0; j < spline.poleCount(); ++j) {
-            const double projection = dot(n, spline.poles()[j]);
-            low = std::min(low, projection - offset);
-            high = std::max(high, projection - offset);
-            magnitude = std::max(magnitude, std::fabs(projection));
-            minWeight = std::min(minWeight, spline.weight(j));
-            maxWeight = std::max(maxWeight, spline.weight(j));
+        // Con la gerarchia dei tratti gia' pronta fa lo stesso la sua radice.
+        const auto *boxes = spline.readySegmentBoxes();
+        if (!boxes) {
+            double low = 1e300, high = -1e300, magnitude = std::fabs(offset);
+            double minWeight = 1e300, maxWeight = 0.0;
+            for (int j = 0; j < spline.poleCount(); ++j) {
+                const double projection = dot(n, spline.poles()[j]);
+                low = std::min(low, projection - offset);
+                high = std::max(high, projection - offset);
+                magnitude = std::max(magnitude, std::fabs(projection));
+                minWeight = std::min(minWeight, spline.weight(j));
+                maxWeight = std::max(maxWeight, spline.weight(j));
+            }
+            const double margin = std::max(tolerance, 0.1 * tolerance * (maxWeight / minWeight) * norm(n))
+                + 64 * std::numeric_limits<double>::epsilon() * magnitude;
+            if (low > margin || high < -margin) return;
         }
-        const double margin = std::max(tolerance, 0.1 * tolerance * (maxWeight / minWeight) * norm(n))
-            + 64 * std::numeric_limits<double>::epsilon() * magnitude;
-        if (low > margin || high < -margin) return;
-        const auto segments = spline.cachedBezierSegments();
         std::vector<double> coefficients;
         coefficients.reserve(std::size_t(spline.degree()+1));
-        for (const BSplineCurve<N> &segment : *segments) {
+        const auto segmentRoots = [&](const BSplineCurve<N> &segment) {
             const Interval dom = segment.domain();
-            if (dom.hi < range.lo || dom.lo > range.hi) continue;
+            if (dom.hi < range.lo || dom.lo > range.hi) return;
             coefficients.clear();
             bool onPlane = true;
             double largestWeight = 0.0;
@@ -212,13 +215,54 @@ void rootsOf(const Curve<N> &curve, const Interval &range, const Vec<N> &n, doub
             }
             if (onPlane) {
                 out.coincident.push_back({std::max(dom.lo, range.lo), std::min(dom.hi, range.hi)});
-                continue;
+                return;
             }
             const double valueTolerance=0.1*tolerance*largestWeight*norm(n);
-            if (outsideBernsteinHull(coefficients,valueTolerance)) continue;
+            if (outsideBernsteinHull(coefficients,valueTolerance)) return;
             for (double s : rootsAndTouchings(BernsteinPolynomial(coefficients), valueTolerance))
                 addInRange(out.parameters, dom.lo + s * dom.length(), range);
+        };
+        // Poche campate: il giro diretto costa meno della gerarchia.
+        if (!boxes && spline.poleCount() < 48) {
+            const auto segments = spline.cachedBezierSegments();
+            for (const BSplineCurve<N> &segment : *segments) segmentRoots(segment);
+            return;
         }
+        if (!boxes) boxes = &spline.segmentBoxes();
+        // Esclude un gruppo solo con un margine piu' largo di quello dei
+        // singoli tratti: radici, tangenze e coincidenze restano le stesse.
+        const double ratio = boxes->maxWeight / boxes->minWeight;
+        const double reach = std::max(tolerance, tolerance * ratio * norm(n));
+        using Tree = SegmentBoxTree<N>;
+        const auto keep = [&](const typename Tree::Block &block, bool *open) {
+            double low[Tree::kWidth], high[Tree::kWidth], magnitude[Tree::kWidth];
+            for (std::size_t k = 0; k < Tree::kWidth; ++k) {
+                low[k] = high[k] = -offset;
+                magnitude[k] = std::fabs(offset);
+            }
+            for (int axis = 0; axis < N; ++axis) {
+                if (n[axis] == 0.0) continue;
+                const double *lo = n[axis] > 0.0 ? block.lo[axis] : block.hi[axis];
+                const double *hi = n[axis] > 0.0 ? block.hi[axis] : block.lo[axis];
+                for (std::size_t k = 0; k < Tree::kWidth; ++k) {
+                    const double a = n[axis] * lo[k], b = n[axis] * hi[k];
+                    low[k] += a;
+                    high[k] += b;
+                    magnitude[k] += std::fabs(a) + std::fabs(b);
+                }
+            }
+            for (std::size_t k = 0; k < Tree::kWidth; ++k) {
+                const double margin = reach + 256 * std::numeric_limits<double>::epsilon() * ratio * magnitude[k];
+                open[k] = !(low[k] > margin || high[k] < -margin);
+            }
+        };
+        const auto &segments = *boxes->segments;
+        const auto first = std::partition_point(segments.begin(), segments.end(),
+            [&](const BSplineCurve<N> &s) { return s.domain().hi < range.lo; });
+        const auto last = std::partition_point(first, segments.end(),
+            [&](const BSplineCurve<N> &s) { return !(s.domain().lo > range.hi); });
+        boxes->forEach(std::size_t(first - segments.begin()), std::size_t(last - segments.begin()), keep,
+            [&](std::size_t i) { segmentRoots(segments[i]); return true; });
         return;
     }
     case CurveType::Trimmed: {

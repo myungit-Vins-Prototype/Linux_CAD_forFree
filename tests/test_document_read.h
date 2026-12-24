@@ -126,6 +126,29 @@ void documentSketchReferenceNameTests() {
     require(!encodeDocumentDefinition53ForHash(original, retained).isEmpty() && retained == "non modificare",
             "encoder storico non scarta i nuovi nomi per produrre un falso hash equivalente");
 }
+// Il tipo del colore e' un byte del file: fuori dall'enum non si converte.
+void documentColorReadTests() {
+    using ForgeCad::DocumentReadDetail::DataStream;
+    for (const QColor &color : {QColor(), QColor(10, 20, 30, 40), QColor::fromHsvF(.2f, .3f, .4f)}) {
+        QByteArray bytes;
+        QDataStream out(&bytes, QIODevice::WriteOnly);
+        out.setVersion(QDataStream::Qt_6_0);
+        out << color;
+        DataStream in(bytes);
+        in.setVersion(QDataStream::Qt_6_0);
+        QColor read;
+        in >> read;
+        require(in.status() == QDataStream::Ok && in.atEnd() && read == color, "colore valido conservato");
+        for (char spec : {char(6), char(-1), char(127)}) {
+            bytes[0] = spec;
+            DataStream corrupt(bytes);
+            corrupt.setVersion(QDataStream::Qt_6_0);
+            QColor kept(Qt::red);
+            corrupt >> kept;
+            require(corrupt.status() == QDataStream::ReadCorruptData && kept == QColor(Qt::red), "tipo di colore corrotto rifiutato");
+        }
+    }
+}
 // Oracolo indipendente: QDataStream scalare, due endian e due precisioni.
 // I vettori attraversano piu' blocchi; inclusi bit speciali e indici negativi.
 void documentBulkMeshReadTests() {
@@ -516,6 +539,7 @@ void documentReadTests() {
     using namespace ForgeCad;
     using DocumentReadDetail::DataStream;
     documentSketchReferenceNameTests();
+    documentColorReadTests();
     documentBulkMeshReadTests();
     documentLoftCacheMigrationTests();
     documentBlendCacheMigrationTests();

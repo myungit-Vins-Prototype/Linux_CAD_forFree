@@ -12,11 +12,12 @@
 #include "fk_intersect.h"
 #include "fk_curve_ops.h"
 #include "fk_cancel.h"
-#include "fk_parallel.h"
 #include <algorithm>
 #include <cmath>
 #include <exception>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -48,6 +49,53 @@ QString obstacle(const Body &source,FaceId face) {
         }
     }
     return QStringLiteral("carrier non riconosciuto come sviluppabile; sviluppo esatto non disponibile");
+}
+// Mappa piano/superfici gia' preparata. Spostamento, rotazione, quota e corpi non
+// la cambiano: le anteprime successive e la coppia Distendi/Deforma sulle
+// stesse facce la riusano. Dipende solo dai B-rep destinazione, immutabili e
+// riconosciuti per identita', dalle facce, dall'origine e dalla precisione.
+// La memoria non tiene in vita i corpi: con uno di loro scade anche la voce.
+struct MappedTarget {
+    ForgeBody body;
+    FaceId face;
+};
+std::shared_ptr<const SurfaceQuiltMap> quiltMap(const std::vector<MappedTarget> &targets,const Vec2 &anchor) {
+    struct Entry {
+        std::vector<std::pair<std::weak_ptr<const Body>,int>> targets;
+        Vec2 anchor;
+        double accuracy=0;
+        std::shared_ptr<const SurfaceQuiltMap> map;
+    };
+    static std::mutex mutex;
+    static std::vector<Entry> recent; // la piu' recente in testa
+    constexpr std::size_t capacity=3;
+    const auto matches=[&](const Entry &entry) {
+        if(entry.targets.size()!=targets.size()||entry.accuracy!=linearResolution()||
+            entry.anchor.x()!=anchor.x()||entry.anchor.y()!=anchor.y())return false;
+        for(std::size_t i=0;i<targets.size();++i)
+            if(entry.targets[i].first.lock()!=targets[i].body||entry.targets[i].second!=targets[i].face.index)return false;
+        return true;
+    };
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        recent.erase(std::remove_if(recent.begin(),recent.end(),[](const Entry &entry) {
+            return std::any_of(entry.targets.begin(),entry.targets.end(),[](const auto &target){return target.first.expired();});
+        }),recent.end());
+        const auto found=std::find_if(recent.begin(),recent.end(),matches);
+        if(found!=recent.end()){std::rotate(recent.begin(),found,found+1);return recent.front().map;}
+    }
+    // Fuori dal lock: un errore o un annullamento non lasciano voci.
+    std::vector<SurfaceTargetFace> faces;Entry fresh;
+    for(const auto &target:targets){faces.push_back({target.body.get(),target.face});fresh.targets.push_back({target.body,target.face.index});}
+    fresh.anchor=anchor;fresh.accuracy=linearResolution();
+    fresh.map=std::make_shared<const SurfaceQuiltMap>(faces,anchor);
+    const auto map=fresh.map;
+    const std::lock_guard<std::mutex> lock(mutex);
+    if(std::none_of(recent.begin(),recent.end(),matches)) {
+        recent.insert(recent.begin(),std::move(fresh));
+        if(recent.size()>capacity)recent.pop_back();
+    }
+    return map;
 }
 }
 
@@ -171,11 +219,11 @@ void buildSurfaceMapping(ExtrusionObject &feature,int owner,const QVector<Sketch
             if(p.mappingQuilt) {
                 require(faces.size()<=2&&selected.size()==1,
                     QStringLiteral("Appiattimento: scegli una faccia oppure due facce tangenti dello stesso corpo."));
-                std::vector<SurfaceTargetFace> patches;
-                for(const auto &[ref,face]:faces)patches.push_back({bodies[ref.index].forgeBody.get(),face});
-                SurfaceQuiltMap map(patches,Vec2(p.mappingU,p.mappingV));
+                std::vector<MappedTarget> patches;
+                for(const auto &[ref,face]:faces)patches.push_back({bodies[ref.index].forgeBody,face});
+                const auto map=quiltMap(patches,Vec2(p.mappingU,p.mappingV));
                 SurfaceFlattenStats stats;BodyHistory history;
-                auto flattened=map.flattenSheet(plane,p.tolerance,&stats,&history);
+                auto flattened=map->flattenSheet(plane,p.tolerance,&stats,&history);
                 results.push_back(declared(std::move(flattened),{bodies[faces.front().first.index].forgeBody},std::move(history)));
                 feature.notice=QStringLiteral("%1 facce appiattite con deformazione, unite lungo il bordo comune. Variazione lineare locale campionata: %2% / %3%; area locale: %4% / %5% (%6 punti). Scarto dei contorni: %7 mm. Non e' uno sviluppo esatto; i campioni non certificano estremi globali.")
                     .arg(faces.size()).arg(100*(stats.minimumStretch-1),0,'f',2).arg(100*(stats.maximumStretch-1),0,'f',2)
@@ -206,6 +254,7 @@ void buildSurfaceMapping(ExtrusionObject &feature,int owner,const QVector<Sketch
             }
         } else {
             std::vector<SurfaceTargetFace> targetFaces;
+            std::vector<MappedTarget> mappedTargets;
             std::set<std::pair<int,int>> targetKeys;
             for(int slot=0;slot<p.targets.size();++slot) {
                 if(slot==1)continue;
@@ -214,7 +263,7 @@ void buildSurfaceMapping(ExtrusionObject &feature,int owner,const QVector<Sketch
                 const auto carrier=bodies[ref.index].forgeBody;const auto face=resolveFaceReference(*carrier,ref.point,1e-6);
                 require(face.valid(),QStringLiteral("Faccia destinazione mancante o ambigua in %1.").arg(bodies[ref.index].name));
                 require(targetKeys.insert({ref.index,face.index}).second,QStringLiteral("Superficie destinazione duplicata."));
-                targetFaces.push_back({carrier.get(),face});
+                targetFaces.push_back({carrier.get(),face});mappedTargets.push_back({carrier,face});
             }
             const auto &primary=targetFaces.front();const bool sense=primary.body->face(primary.face).sense;
             require(!p.mappingQuilt||!p.mappingRigid,QStringLiteral("Scegli un solo metodo di mappatura."));
@@ -222,50 +271,46 @@ void buildSurfaceMapping(ExtrusionObject &feature,int owner,const QVector<Sketch
             SurfaceWrapOptions options;options.sourcePlane=plane;options.anchor=Vec2(p.mappingU,p.mappingV);
             options.shift=Vec2(p.mappingX,p.mappingY);options.angle=p.mappingAngle*kPi/180.;
             options.rigid=p.mappingRigid;options.quilt=p.mappingQuilt;
-            std::unique_ptr<SurfaceQuiltMap> quilt;
-            if(p.mappingQuilt)quilt=std::make_unique<SurfaceQuiltMap>(targetFaces,options.anchor);
+            std::shared_ptr<const SurfaceQuiltMap> quilt;
+            if(p.mappingQuilt)quilt=quiltMap(mappedTargets,options.anchor);
             options.normalOffset=p.mappingOffset*(p.mappingQuilt||p.mappingRigid||targetFaces.size()>1||sense?1.:-1.);options.tolerance=p.tolerance;
             double worst=0;
-            struct Mapped {
-                Body body;
-                BodyHistory history;
-                double deviation=0;
-                std::exception_ptr error;
-            };
-            const auto deform=[&](const ForgeBody &source,const QString &label,Mapped &out) {
-                try {
-                    cancellationPoint();
-                    out.body=quilt?quilt->bend(*source,options,&out.history,&out.deviation):targetFaces.size()==1&&!p.mappingRigid
-                        ?wrapBodyOnSurface(*source,*primary.body->face(primary.face).surface,options,&out.history,&out.deviation)
-                        :wrapBodyOnFaces(*source,targetFaces,options,&out.history,&out.deviation);
-                } catch(const OperationCancelled &){throw;}
-                catch(const std::exception &e){throw std::domain_error((label+QStringLiteral(": ")+QString::fromUtf8(e.what())).toStdString());}
-            };
-            const auto append=[&](const ForgeBody &source,Mapped &out) {
-                if(out.error)std::rethrow_exception(out.error);
+            const auto append=[&](const ForgeBody &source,SurfaceBendResult &out) {
                 results.push_back(declared(std::move(out.body),{source},std::move(out.history)));
                 worst=std::max(worst,out.deviation);
             };
-            // La mappa è immutabile. Limitiamo i fit simultanei e pubblichiamo
-            // storia, risultati ed eventuali errori in ordine di sorgente.
-            const std::vector<int> indices(whole.begin(),whole.end());
-            const unsigned workers=quilt?std::min(6u,threadCount(0)):1u;
-            for(std::size_t first=0;first<indices.size();first+=workers) {
-                const auto n=std::min<std::size_t>(workers,indices.size()-first);
-                std::vector<Mapped> batch(n);
-                parallelFor(n,workers,[&](std::size_t i) {
-                    const auto &src=bodies[indices[first+i]];
-                    try {deform(src.forgeBody,src.name,batch[i]);}
-                    catch(const OperationCancelled &){throw;}
-                    catch(...){batch[i].error=std::current_exception();}
-                });
-                for(std::size_t i=0;i<n;++i)append(bodies[indices[first+i]].forgeBody,batch[i]);
-            }
+            // Corpi interi, poi le facce scelte come lamine, in ordine di indice.
+            std::vector<ForgeBody> inputs;
+            std::vector<QString> labels;
+            for(int index:whole){inputs.push_back(bodies[index].forgeBody);labels.push_back(bodies[index].name);}
             for(const auto &[index,group]:selected) {
                 BodyHistory history;const auto source=bodies[index].forgeBody;
                 auto sheet=facesAsSheet(*source,group,&history);
-                auto input=declared(std::move(sheet),{source},std::move(history));
-                Mapped out;deform(input,bodies[index].name,out);append(input,out);
+                inputs.push_back(declared(std::move(sheet),{source},std::move(history)));labels.push_back(bodies[index].name);
+            }
+            const auto rethrow=[&](const std::exception_ptr &error,const QString &label) {
+                try {std::rethrow_exception(error);}
+                catch(const OperationCancelled &){throw;}
+                catch(const std::exception &e){throw std::domain_error((label+QStringLiteral(": ")+QString::fromUtf8(e.what())).toStdString());}
+            };
+            if(quilt) {
+                // La mappa e' immutabile: corpi e parti dei corpi si dividono i core.
+                // Storia, risultati ed errori escono in ordine di sorgente.
+                std::vector<const Body *> pointers;for(const auto &input:inputs)pointers.push_back(input.get());
+                auto bent=quilt->bendAll(pointers,options);
+                for(std::size_t i=0;i<bent.size();++i) {
+                    if(bent[i].error)rethrow(bent[i].error,labels[i]);
+                    append(inputs[i],bent[i]);
+                }
+            } else for(std::size_t i=0;i<inputs.size();++i) {
+                SurfaceBendResult out;cancellationPoint();
+                try {
+                    out.body=targetFaces.size()==1&&!p.mappingRigid
+                        ?wrapBodyOnSurface(*inputs[i],*primary.body->face(primary.face).surface,options,&out.history,&out.deviation)
+                        :wrapBodyOnFaces(*inputs[i],targetFaces,options,&out.history,&out.deviation);
+                } catch(const OperationCancelled &){throw;}
+                catch(...){rethrow(std::current_exception(),labels[i]);}
+                append(inputs[i],out);
             }
             feature.notice=p.mappingQuilt
                 ?QStringLiteral("%1 sorgenti piegate mediante una mappa comune piano/superfici su %2 facce. Piano sorgente piegato sulle superfici, quota lungo le normali; scarto B-rep misurato: %3 mm. Nessuna isometria generale garantita.").arg(results.size()).arg(targetFaces.size()).arg(worst,0,'g',6)

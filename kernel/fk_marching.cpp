@@ -2470,7 +2470,7 @@ static bool splineCoincidence(const Surface &a, const Surface &b, const Box &bou
         // verificato sul carrier e' un certificato positivo di distanza.
         if(!surfaceMayBeWithinTolerance(other,p,tolerance))return false;
         Vec2 uv=hint?*hint:Vec2(NAN,NAN);
-        if(surfaceDeviationAboveTolerance(other,p,tolerance,&uv)>0)return false;
+        if(!surfaceWithinTolerance(other,p,tolerance,&uv))return false;
         if(hint)*hint=uv;
         try {
             if(norm(cross(self.normal(u,v),normalAt(other,uv.x(),uv.y())))<=1e-6)return true;
@@ -2535,7 +2535,7 @@ static bool splineCoincidence(const Surface &a, const Surface &b, const Box &bou
                     double u, v;
                     const Vec3 center = sampleAt(i, j, 2, 2, u, v);
                     if (!surfaceMayBeWithinTolerance(other,center,tolerance+box.diagonal()) ||
-                        surfaceDeviationAboveTolerance(other,center,tolerance+box.diagonal(),&hint)>0) continue;  // Cover::Off
+                        !surfaceWithinTolerance(other,center,tolerance+box.diagonal(),&hint)) continue;  // Cover::Off
                 }
                 int on = 0, total = 0;
                 bool grid[5][5];

@@ -554,6 +554,22 @@ set_target_properties(forgekernel_bspline_cache_tests PROPERTIES AUTOMOC OFF AUT
 add_test(NAME forgekernel_bspline_cache_tests COMMAND forgekernel_bspline_cache_tests)
 set_tests_properties(forgekernel_bspline_cache_tests PROPERTIES TIMEOUT 60)
 
+# Gerarchia dei tratti e prove intervallari: stessi risultati della visita completa.
+add_executable(forgekernel_segment_boxes_tests tests/fk_test_main.cpp tests/test_segment_boxes.cpp)
+target_link_libraries(forgekernel_segment_boxes_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_segment_boxes_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_segment_boxes_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_segment_boxes_tests COMMAND forgekernel_segment_boxes_tests)
+set_tests_properties(forgekernel_segment_boxes_tests PROPERTIES TIMEOUT 60)
+
+# Deformazione di piu corpi: bit, errori e annullamento indipendenti dai thread.
+add_executable(forgekernel_quilt_batch_tests tests/fk_test_main.cpp tests/test_quilt_batch.cpp)
+target_link_libraries(forgekernel_quilt_batch_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_quilt_batch_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_quilt_batch_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_quilt_batch_tests COMMAND forgekernel_quilt_batch_tests)
+set_tests_properties(forgekernel_quilt_batch_tests PROPERTIES TIMEOUT 120)
+
 # Classificazione UV ai bordi NURBS: budget fisico e domini periodici.
 add_executable(forgekernel_face_parameter_tests tests/fk_test_main.cpp tests/test_face_parameter_classify.cpp)
 target_link_libraries(forgekernel_face_parameter_tests PRIVATE forgekernel)

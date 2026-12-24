@@ -337,7 +337,7 @@ struct NumericSearch {
             if (!maybeOnSurface(piece.point(dom.lo + dom.length() * i / 8.0))) return false;
         Vec2 hint(NAN, NAN);
         for (int i = 0; i <= 8; ++i)
-            if (surfaceDeviationAboveTolerance(surface, piece.point(dom.lo + dom.length() * i / 8.0), tolerance, &hint) > 0.0) return false;
+            if (!surfaceWithinTolerance(surface, piece.point(dom.lo + dom.length() * i / 8.0), tolerance, &hint)) return false;
         return true;
     }
 
@@ -375,7 +375,7 @@ struct NumericSearch {
         // esatta della superficie: non serve proiettarlo.
         if (!converged) {
             // Newton non converge nelle tangenze: basta la distanza dalla superficie.
-            if (!maybeOnSurface(x) || surfaceDeviationAboveTolerance(surface, x, tolerance) > 0.0) return;
+            if (!maybeOnSurface(x) || !surfaceWithinTolerance(surface, x, tolerance)) return;
             touching = true;
         }
         out.parameters.push_back(curveParameter(curve, range, piece, converged ? s : 0.5 * (ds.lo + ds.hi)));
@@ -477,7 +477,7 @@ std::vector<Interval> curveOnSurface(const Curve<3> &curve, const Interval &rang
         const Vec3 x = curve.point(t);
         if (surface.type() == SurfaceType::BSpline) {
             if (!surfaceMayBeWithinTolerance(surface, x, tolerance) ||
-                surfaceDeviationAboveTolerance(surface, x, tolerance, &hint) > 0.0) return false;
+                !surfaceWithinTolerance(surface, x, tolerance, &hint)) return false;
             return distance(surface.point(ud.clamp(hint.x()), vd.clamp(hint.y())), x) <= tolerance;
         }
         const SurfaceProjection q = projectPoint(surface, x);

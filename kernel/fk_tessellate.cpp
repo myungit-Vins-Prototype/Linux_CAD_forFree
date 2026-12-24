@@ -358,11 +358,18 @@ double angleBetween(const Vec3 &a, const Vec3 &b) {
     return std::atan2(norm(cross(a, b)), dot(a, b));
 }
 
+// Campioni oltre i quali la tolleranza chiesta e' fuori scala per il bordo:
+// anche una filettatura di migliaia di giri resta sotto. Un raggio o un polo
+// corrotto ne produrrebbe 2^20 per tratto, e i passi successivi sono piu' che
+// lineari.
+constexpr std::size_t kMaximumCurveSamples = std::size_t(1) << 18;
+
 // `knots`: nodi della curva dentro l'intervallo. Un intervallo con molti nodi
 // (le curve d'intersezione tracciate ne hanno centinaia) si divide comunque:
 // il controllo su tre punti vale per un tratto quasi polinomiale.
 void subdivideCurve(const Curve<3> &curve, double a, double b, const Vec3 &pa, const Vec3 &pb, const TessellationOptions &options,
-                    const std::vector<double> &knots, int depth, std::vector<double> &out) {
+                    const std::vector<double> &knots, int depth, int maximumDepth, std::vector<double> &out) {
+    if (out.size() > kMaximumCurveSamples) return;
     const auto inside = std::upper_bound(knots.begin(), knots.end(), b) - std::lower_bound(knots.begin(), knots.end(), a);
     const double chordLength = distance(pa, pb);
     // Una curva chiusa richiede almeno due tratti. Il lato di un triangolo
@@ -370,7 +377,7 @@ void subdivideCurve(const Curve<3> &curve, double a, double b, const Vec3 &pa, c
     bool split = (depth < 1 && chordLength <= options.deflection && curve.type() != CurveType::Line)
         || inside > 10;
     split = split || (options.maxEdgeLength > 0.0 && chordLength > options.maxEdgeLength);
-    if (!split && depth < 20) {
+    if (!split && depth < maximumDepth) {
         for (double s : {0.25, 0.5, 0.75})
             if (distanceToSegment(curve.point(a + s * (b - a)), pa, pb) > options.deflection) {
                 split = true;
@@ -401,19 +408,18 @@ void subdivideCurve(const Curve<3> &curve, double a, double b, const Vec3 &pa, c
             }
         }
     }
-    if (split && depth < 20) {
+    if (split && depth < maximumDepth) {
         const double m = 0.5 * (a + b);
         const Vec3 pm = curve.point(m);
-        subdivideCurve(curve, a, m, pa, pm, options, knots, depth + 1, out);
-        subdivideCurve(curve, m, b, pm, pb, options, knots, depth + 1, out);
+        subdivideCurve(curve, a, m, pa, pm, options, knots, depth + 1, maximumDepth, out);
+        subdivideCurve(curve, m, b, pm, pb, options, knots, depth + 1, maximumDepth, out);
         return;
     }
     out.push_back(b);
 }
 
-}
-
-std::vector<double> sampleCurve(const Curve<3> &curve, const Interval &range, const TessellationOptions &options) {
+// Vuoto se i campioni superano kMaximumCurveSamples.
+std::vector<double> sampleToDepth(const Curve<3> &curve, const Interval &range, const TessellationOptions &options, int maximumDepth) {
     std::vector<double> breaks = curve.breakpoints(range);
     if (breaks.size() < 2) breaks = {range.lo, range.hi};
     // Si parte solo dai nodi in cui la tangente gira (spigoli della curva).
@@ -430,8 +436,27 @@ std::vector<double> sampleCurve(const Curve<3> &curve, const Interval &range, co
     for (std::size_t i = 0; i + 1 < hard.size(); ++i) {
         cancellationPoint();
         if (hard[i + 1] <= hard[i]) continue;
-        subdivideCurve(curve, hard[i], hard[i + 1], curve.point(hard[i]), curve.point(hard[i + 1]), options, breaks, 0, ts);
+        subdivideCurve(curve, hard[i], hard[i + 1], curve.point(hard[i]), curve.point(hard[i + 1]), options, breaks, 0, maximumDepth, ts);
     }
+    if (ts.size() > kMaximumCurveSamples) ts.clear();
+    return ts;
+}
+
+// Per la sola mesh: un bordo fuori scala si campiona con meno corde per tratto
+// (2^12, poi 2^6), cosi' il resto del corpo resta visibile.
+std::vector<double> sampleEdge(const Curve<3> &curve, const Interval &range, const TessellationOptions &options) {
+    for (int maximumDepth : {20, 12, 6}) {
+        std::vector<double> ts = sampleToDepth(curve, range, options, maximumDepth);
+        if (!ts.empty()) return ts;
+    }
+    throw std::domain_error("tessellate: bordo fuori scala per la tolleranza");
+}
+
+}
+
+std::vector<double> sampleCurve(const Curve<3> &curve, const Interval &range, const TessellationOptions &options) {
+    std::vector<double> ts = sampleToDepth(curve, range, options, 20);
+    if (ts.empty()) throw std::domain_error("sampleCurve: bordo fuori scala per la tolleranza");
     return ts;
 }
 
@@ -750,7 +775,9 @@ void FaceTessellator::buildRings() {
             } catch (const std::exception &) {
                 return false;
             }
-            const int steps = std::max(1, int(std::ceil(distance(from, to) / std::max(0.5 * options_.angle, 1e-3))));
+            const double count = std::ceil(distance(from, to) / std::max(0.5 * options_.angle, 1e-3));
+            if (!(count <= 1e6)) throw std::domain_error("tessellate: lato collassato fuori dal dominio");
+            const int steps = std::max(1, int(count));
             for (int k = 0; k < steps; ++k) {
                 LoopSample sample;
                 sample.uv = from + (to - from) * (double(k) / steps);
@@ -980,6 +1007,10 @@ void FaceTessellator::cutRing(const LoopRing &ring) {
                     crossings.push_back({(line - a[d]) / (b[d] - a[d]), d, line, positive});
             };
             if (periodic_[d]) {
+                // SP-curve corrotte: attraversamenti senza limite oppure un
+                // indice di periodo che non puo' piu' avanzare di uno.
+                if (!(upper - lower <= 64.0 * period_[d]) || std::max(std::fabs(lower), std::fabs(upper)) > 1e9 * period_[d])
+                    throw std::domain_error("tessellate: loop fuori dai periodi della superficie");
                 for (int c = 0; c < strips(d); ++c) {
                     const double base = cuts_[d][std::size_t(c)];
                     for (double k = std::ceil((lower - base) / period_[d]); base + k * period_[d] <= upper; k += 1.0)
@@ -1204,23 +1235,62 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
     // poligoni semplici: earcut non gestisce i poligoni che si toccano.
     std::vector<std::vector<BoundaryPoint>> polygons;
     const double gap = 1e-7 * (std::fabs(center[0]) + std::fabs(center[1]) + 1.0);
-    std::function<void(std::vector<BoundaryPoint>)> simple = [&](std::vector<BoundaryPoint> polygon) {
-        for (std::size_t i = 0; i < polygon.size(); ++i) {
+    const auto touching = [&](const BoundaryPoint &a, const BoundaryPoint &b) {
+        return !(distance(a.uv, b.uv) > gap) && !(distance(a.p, b.p) > 1e-9 * (1.0 + norm(a.p)));
+    };
+    // Quasi tutti i contorni non si toccano: lo si verifica ordinando i punti
+    // lungo una direzione obliqua ai lati della finestra, senza le coppie.
+    std::vector<std::pair<double, std::size_t>> order;
+    const auto pinched = [&](const std::vector<BoundaryPoint> &polygon) {
+        const std::size_t n = polygon.size();
+        if (n < 64) return true;
+        order.clear();
+        for (std::size_t i = 0; i < n; ++i) {
+            const double along = 0.8 * polygon[i].uv[0] + 0.6 * polygon[i].uv[1];
+            if (!std::isfinite(along)) return true;
+            order.push_back({along, i});
+        }
+        std::sort(order.begin(), order.end());
+        for (std::size_t a = 0; a < n; ++a) {
             cancellationPoint();
-            for (std::size_t j = i + 2; j < polygon.size(); ++j) {
-                if (i == 0 && j + 1 == polygon.size()) continue;
-                if (distance(polygon[i].uv, polygon[j].uv) > gap || distance(polygon[i].p, polygon[j].p) > 1e-9 * (1.0 + norm(polygon[i].p))) continue;
-                std::vector<BoundaryPoint> inner(polygon.begin() + std::ptrdiff_t(i), polygon.begin() + std::ptrdiff_t(j));
-                std::vector<BoundaryPoint> outer(polygon.begin(), polygon.begin() + std::ptrdiff_t(i));
-                outer.insert(outer.end(), polygon.begin() + std::ptrdiff_t(j), polygon.end());
-                simple(std::move(inner));
-                simple(std::move(outer));
-                return;
+            for (std::size_t b = a + 1; b < n && order[b].first - order[a].first <= 2.0 * gap; ++b) {
+                const auto [i, j] = std::minmax(order[a].second, order[b].second);
+                if (j - i >= 2 && !(i == 0 && j + 1 == n) && touching(polygon[i], polygon[j])) return true;
             }
         }
-        polygons.push_back(std::move(polygon));
+        return false;
     };
-    for (const std::vector<BoundaryPoint> &polygon : input) simple(polygon);
+    // Pila esplicita: un contorno corrotto puo' toccarsi migliaia di volte.
+    // Il secondo campo e' il primo punto non ancora confrontato: quelli prima
+    // non toccano nessun altro punto del poligono.
+    std::vector<std::pair<std::vector<BoundaryPoint>, std::size_t>> pending;
+    for (const std::vector<BoundaryPoint> &source : input) {
+        if (!pinched(source)) {
+            polygons.push_back(source);
+            continue;
+        }
+        pending.push_back({source, 0});
+        while (!pending.empty()) {
+            auto [polygon, i] = std::move(pending.back());
+            pending.pop_back();
+            std::size_t j = 0;
+            for (; i < polygon.size(); ++i) {
+                cancellationPoint();
+                for (j = i + 2; j < polygon.size(); ++j)
+                    if (!(i == 0 && j + 1 == polygon.size()) && touching(polygon[i], polygon[j])) break;
+                if (j < polygon.size()) break;
+            }
+            if (i >= polygon.size()) {
+                polygons.push_back(std::move(polygon));
+                continue;
+            }
+            const auto from = polygon.begin() + std::ptrdiff_t(i), to = polygon.begin() + std::ptrdiff_t(j);
+            std::vector<BoundaryPoint> inner(from, to);
+            polygon.erase(from, to);
+            pending.push_back({std::move(polygon), i});
+            pending.push_back({std::move(inner), 1});
+        }
+    }
     std::vector<std::size_t> outers, holes;
     std::vector<double> areas;
     for (std::size_t i = 0; i < polygons.size(); ++i) {
@@ -1783,6 +1853,9 @@ void crossingChords(const Body &body, FaceId f, const std::vector<std::vector<do
             for (const Vec2 &p : {c.a, c.b, c.m}) values.push_back(p[d] - P * std::floor(p[d] / P));
             extent = std::max(extent, std::max({c.a[d], c.b[d], c.m[d]}) - std::min({c.a[d], c.b[d], c.m[d]}));
         }
+        // Una corda di molti giri viene da SP-curve corrotte: visiterebbe un
+        // numero illimitato di celle, con indici fuori dagli interi.
+        if (!(extent <= 64.0 * P)) return;
         std::sort(values.begin(), values.end());
         double gap = values.front() + P - values.back(), begin = values.front();
         for (std::size_t k = 0; k + 1 < values.size(); ++k)
@@ -1857,11 +1930,17 @@ void crossingChords(const Body &body, FaceId f, const std::vector<std::vector<do
     // Ogni coppia una volta sola (segno dell'ultima corda confrontata).
     std::vector<int> stamp(chords.size(), -1);
     std::vector<char> marked(chords.size(), 0);
-    for (std::size_t i = 0; i < chords.size(); ++i)
+    // Un contorno regolare confronta poche decine di coppie per corda. Se la
+    // griglia non separa le corde (contorni corrotti) il confronto sarebbe
+    // quadratico a ogni giro: la faccia si tassella senza questo raffinamento.
+    std::size_t pairs = 10000000 + 1024 * chords.size();
+    for (std::size_t i = 0; i < chords.size(); ++i) {
+        cancellationPoint();
         for (int cell : chordCells[i])
             for (int j : grid[std::size_t(cell)]) {
                 if (j <= int(i) || stamp[std::size_t(j)] == int(i)) continue;
                 stamp[std::size_t(j)] = int(i);
+                if (pairs-- == 0) return;
                 if (marked[i] && marked[std::size_t(j)]) continue;
                 UVChord q = chords[std::size_t(j)];
                 for (int d = 0; d < 2; ++d)
@@ -1872,6 +1951,7 @@ void crossingChords(const Body &body, FaceId f, const std::vector<std::vector<do
                 if (!chordsCross(chords[i], q)) continue;
                 marked[i] = marked[std::size_t(j)] = 1;
             }
+    }
     for (std::size_t i = 0; i < chords.size(); ++i)
         if (marked[i]) marks.push_back({chords[i].edge, chords[i].interval});
 }
@@ -1892,7 +1972,13 @@ void separateCrossingChords(const Body &body, const std::vector<FaceId> &selecte
             }
     }
     std::vector<char> dirty(faces.size(), 1);
-    for (int round = 0; round < 12; ++round) {
+    // Un giro puo' raddoppiare i campioni: su un bordo corrotto che si
+    // incrocia ovunque dodici giri li moltiplicherebbero per migliaia. Gli
+    // incroci da sciogliere sono pochi rispetto ai campioni di partenza.
+    std::size_t budget = 4096;
+    for (const std::vector<double> &ts : samples) budget += 2 * ts.size();
+    std::size_t added = 0;
+    for (int round = 0; round < 12 && added <= budget; ++round) {
         cancellationPoint();
         std::vector<std::pair<int, std::size_t>> marks;
         for (std::size_t k = 0; k < faces.size(); ++k) {
@@ -1921,6 +2007,7 @@ void separateCrossingChords(const Body &body, const std::vector<FaceId> &selecte
             const double limit = std::max(0.5 * options.deflection, 10.0 * edge.tolerance);
             if (distance(edge.curve->point(a), edge.curve->point(b)) <= limit) continue;
             ts.insert(ts.begin() + std::ptrdiff_t(interval) + 1, 0.5 * (a + b));
+            ++added;
             for (int k : edgeFaces[std::size_t(e)]) dirty[std::size_t(k)] = 1;
             changed = true;
         }
@@ -1962,7 +2049,7 @@ static Tessellation tessellateImpl(const Body &input, const TessellationOptions 
         if (!edge.curve || e.index < 0 || std::size_t(e.index) >= selectedEdges.size()
             || !selectedEdges[std::size_t(e.index)]) continue;
         std::vector<double> &samples = edgeSamples[std::size_t(e.index)];
-        samples = sampleCurve(*edge.curve, edge.range, options);
+        samples = sampleEdge(*edge.curve, edge.range, options);
         // Una curva con freccia sotto la deflessione diventa la sua corda: in
         // un loop di un segmento e di un arco poco curvo (le facce sottili
         // degli STEP) il poligono avrebbe area nulla e la faccia non si

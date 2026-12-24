@@ -9,6 +9,7 @@
 #include "fk_intersect.h"
 #include "fk_offset.h"
 #include "fk_pcurve.h"
+#include "fk_pcurve_checks.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
 #include "fk_classify.h"
@@ -85,21 +86,29 @@ std::pair<Interval,Interval> faceWindow(const Body &body, FaceId f) {
     return {{box.lo.x(),box.hi.x()},{box.lo.y(),box.hi.y()}};
 }
 SurfacePtr fitMappedSurface(const Surface &source, Interval uw, Interval vw,
-                           const std::function<Vec3(const Vec3 &)> &map,double tolerance,double &deviation,const std::vector<Plane> &cuts,double derivativeFraction,int degree) {
+                           const std::function<Vec3(const Vec3 &)> &map,double tolerance,double &deviation,const std::vector<Plane> &cuts,double derivativeFraction,int degree,
+                           const detail::MappingWork &work) {
     auto us=source.uBreakpoints(uw),vs=source.vBreakpoints(vw);
     const bool affine=source.type()==SurfaceType::Plane||(source.type()==SurfaceType::Extrusion&&static_cast<const ExtrusionSurface &>(source).curve()->type()==CurveType::Line);
     if(affine) {
         Vec3 d[4];source.evaluate(0,0,1,d);
-        const auto insert=[](std::vector<double> &grid,double value){if(value>grid.front()&&value<grid.back()){grid.push_back(value);std::sort(grid.begin(),grid.end());grid.erase(std::unique(grid.begin(),grid.end()),grid.end());}};
+        std::vector<double> moreU,moreV;
+        const auto insert=[](std::vector<double> &grid,const std::vector<double> &more) {
+            const double first=grid.front(),last=grid.back();
+            for(double value:more)if(value>first&&value<last)grid.push_back(value);
+            std::sort(grid.begin(),grid.end());grid.erase(std::unique(grid.begin(),grid.end()),grid.end());
+        };
         for(const auto &cut:cuts) {
             const auto &f=cut.frame();const double a=dot(f.zDir(),d[2]),b=dot(f.zDir(),d[1]),c=dot(f.zDir(),d[0]-f.origin());
-            if(std::fabs(b)<=angularResolution()&&std::fabs(a)>angularResolution())insert(us,-c/a);
-            if(std::fabs(a)<=angularResolution()&&std::fabs(b)>angularResolution())insert(vs,-c/b);
+            if(std::fabs(b)<=angularResolution()&&std::fabs(a)>angularResolution())moreU.push_back(-c/a);
+            if(std::fabs(a)<=angularResolution()&&std::fabs(b)>angularResolution())moreV.push_back(-c/b);
         }
+        if(!moreU.empty())insert(us,moreU);
+        if(!moreV.empty())insert(vs,moreV);
     }
     return detail::fitMappingSurface(std::move(us),std::move(vs),
         [&](double u,double v){return map(source.point(u,v));},{},tolerance,deviation,derivativeFraction,degree,
-        source.isUPeriodic()?source.uPeriod():0.,source.isVPeriodic()?source.vPeriod():0.);
+        source.isUPeriodic()?source.uPeriod():0.,source.isVPeriodic()?source.vPeriod():0.,work);
 }
 // Il punto di appoggio e' il centro dell'ingombro esatto nel piano
 // sorgente, a quota zero. Lo spessore resta sullo stesso lato del piano.
@@ -127,7 +136,7 @@ using CarrierCheck = std::function<detail::SurfaceMappingBoundResult(
 Body mapBody(const Body &source,const std::function<Vec3(const Vec3 &)> &map,double tolerance,
              BodyHistory *history,double *deviation,const std::function<Vec3(const Vec3 &)> &carrierMap={},const std::vector<Plane> &cuts={},double derivativeFraction=.001,int degree=3,const detail::MappingFaceFunction &faceImage={},
              const std::function<std::optional<Body>()> &carrierBody={},
-             const CarrierCheck &carrierProof={}) {
+             const CarrierCheck &carrierProof={},const detail::MappingWork &work={}) {
     // Guardie locali sul volume sorgente; le degenerazioni non diventano
     // corpi validi soltanto perche' il fit riesce.
     Box box;for(auto e:source.edges())box.add(curveBox(*source.edge(e).curve,source.edge(e).range));
@@ -180,39 +189,74 @@ Body mapBody(const Body &source,const std::function<Vec3(const Vec3 &)> &map,dou
     std::map<int, SurfacePtr> mappedImages;
     std::map<std::tuple<int, int, bool>, std::vector<FinContract>> finOrigins;
     for(auto v:source.vertices()){vertexOf[v.index]=int(vertices.size());vertices.push_back(map(source.vertex(v).point));}
-    for(auto id:source.edges()) {
-        cancellationPoint();const auto &edge=source.edge(id);double error=0;
-        auto curve=fitCurve([&](double t){return map(edge.curve->point(t));},edge.range,edge.curve->breakpoints(edge.range),fitBudget,&error);
-        worst=std::max(worst,error);edgeOf[id.index]=int(edges.size());
+    // Con un gruppo di worker i bordi molto suddivisi si dividono per campate,
+    // uno alla volta; gli altri lavori interi fra i worker. Un solo livello:
+    // chi aiuta non chiede a sua volta aiuto.
+    constexpr std::size_t wideSpans=32;
+    const auto sourceEdges=source.edges();
+    std::vector<std::vector<double>> edgeBreaks(sourceEdges.size());
+    std::vector<std::shared_ptr<BSplineCurve<3>>> edgeCurves(sourceEdges.size());
+    std::vector<double> edgeErrors(sourceEdges.size());
+    bool wide=false;
+    for(std::size_t i=0;i<sourceEdges.size();++i) {
+        const auto &edge=source.edge(sourceEdges[i]);edgeOf[sourceEdges[i].index]=int(i);
+        edgeBreaks[i]=edge.curve->breakpoints(edge.range);wide=wide||edgeBreaks[i].size()>wideSpans;
+    }
+    // Lavori dello stesso tipo: interi fra i worker, oppure in fila con le
+    // campate divise quando qualcuno e' lungo.
+    const auto distribute=[&](std::size_t count,const auto &task) {
+        if(wide||!work.team)for(std::size_t i=0;i<count;++i){cancellationPoint();task(i,work);}
+        else work.share(count,1,[&](std::size_t i){task(i,detail::MappingWork{});});
+    };
+    distribute(sourceEdges.size(),[&](std::size_t i,const detail::MappingWork &inside) {
+        const auto &edge=source.edge(sourceEdges[i]);
+        edgeCurves[i]=detail::fitCurveInTeam([&](double t){return map(edge.curve->point(t));},edge.range,edgeBreaks[i],fitBudget,&edgeErrors[i],
+            inside.team,inside.owner);
+    });
+    for(std::size_t i=0;i<sourceEdges.size();++i) {
+        const auto id=sourceEdges[i];const auto &edge=source.edge(id);const auto &curve=edgeCurves[i];
+        worst=std::max(worst,edgeErrors[i]);
         const int a=vertexOf.at(source.edgeStart(id).index),b=vertexOf.at(source.edgeEnd(id).index);
         const double gap=std::max(distance(curve->point(edge.range.lo),vertices[a]),distance(curve->point(edge.range.hi),vertices[b]));
         require(gap<=fitBudget,"Deformazione: bordo sorgente non collegato ai vertici.");
         edges.push_back({a,b,curve,edge.range,gap>linearResolution()?gap*1.01:0.});
     }
-    for(auto id:source.faces()) {
-        const auto &face=source.face(id);const auto window=faceWindow(source,id);
-        Body::BuildFace mapped;mapped.sense=face.sense;
-        const auto image=faceImage?faceImage(id):detail::MappingFaceImage{};
-        const bool planeImage = image.surface && image.surface->type() == SurfaceType::Plane;
-        double faceDeviation = 0.;
+    struct FaceWork {
+        FaceId id;
+        std::pair<Interval,Interval> window;
+        detail::MappingFaceImage image;
+        SurfacePtr surface;
+        bool sense=true,planeImage=false,certified=false;
+        double deviation=0.;
+    };
+    struct FinWork {
+        std::size_t face;
+        FinId use;
+        CurvePtr<2> pcurve;
+        double error=0.;
+        FinProof proof=FinProof::Legacy;
+    };
+    const auto surfaceOf=[&](FaceWork &item,const detail::MappingWork &inside) {
+        const auto id=item.id;const auto &face=source.face(id);const auto &window=item.window;const auto &image=item.image;
+        double &faceDeviation=item.deviation;
         const auto fit = [&](double tolerance) {
             faceDeviation = 0.;
             try {
                 return fitMappedSurface(*face.surface, window.first, window.second, differentialMap,
-                    tolerance, faceDeviation, cuts, derivativeFraction, degree);
+                    tolerance, faceDeviation, cuts, derivativeFraction, degree, inside);
             } catch (const std::domain_error &e) {
                 throw std::domain_error("Faccia F" + std::to_string(id.index) + ": " + e.what());
             }
         };
         if (image.surface) {
-            mapped.surface = image.surface;
-            mapped.sense = image.sense;
+            item.surface = image.surface;
+            item.sense = image.sense;
         } else {
-            mapped.surface = fit(fitBudget);
+            item.surface = fit(fitBudget);
         }
         if (carrierProof) {
             const auto verify = [&] {
-                return carrierProof(id, *mapped.surface, window.first, window.second, fitBudget, faceDeviation);
+                return carrierProof(id, *item.surface, window.first, window.second, fitBudget, faceDeviation);
             };
             auto proof = verify();
             if (proof.status != detail::SurfaceMappingBoundStatus::Unsupported) {
@@ -221,8 +265,8 @@ Body mapBody(const Body &source,const std::function<Vec3(const Vec3 &)> &map,dou
                 // the original budget before recording any deviation.
                 if (proof.status == detail::SurfaceMappingBoundStatus::Failed && !image.surface) {
                     auto refined = fit(.5 * fitBudget);
-                    if (!sameSurfaceParameterization(*mapped.surface, *refined)) {
-                        mapped.surface = std::move(refined);
+                    if (!sameSurfaceParameterization(*item.surface, *refined)) {
+                        item.surface = std::move(refined);
                         proof = verify();
                     }
                 }
@@ -231,67 +275,120 @@ Body mapBody(const Body &source,const std::function<Vec3(const Vec3 &)> &map,dou
                         && proof.upperBound <= fitBudget,
                     "Deformazione: residuo globale del carrier fuori dal budget continuo.");
                 faceDeviation = std::max(faceDeviation, proof.upperBound);
-                hasCertifiedCarrier = true;
+                item.certified = true;
             }
         }
-        worst = std::max(worst, faceDeviation);
-        mappedImages.emplace(id.index, mapped.surface);
-        for(auto loop:face.loops) {
+    };
+    const auto finOf=[&](FinWork &item,const FaceWork &owner,const detail::MappingWork &inside) {
+        const auto &image=owner.image;const auto &surface=owner.surface;
+        const auto &fin=source.fin(item.use);const std::size_t edgeIndex=std::size_t(edgeOf.at(fin.edge.index));
+        const auto &edge=edges[edgeIndex];auto &pc=item.pcurve;pc=fin.pcurve;
+        double planeError = 0;
+        if (owner.planeImage) {
+            // Parametro originale del bordo effettivamente emesso.
+            // Il provider conserva coefficienti e supporto originali;
+            // il residuo fisico continuo include lo scarto normale.
+            pc = detail::fitPCurveOnPlane(edge.curve, surface, edge.range,
+                std::min(1e-10, .05 * fitBudget), pcurveBudget, &planeError);
+            require(bool(pc), "Deformazione: trasferimento SP-curve Plane non supportato.");
+        } else if(image.surface) {
+            const auto &original=source.edge(fin.edge);
+            // Fit in UV seguito dalla verifica nello spazio fisico;
+            // il carrier e i suoi nodi non vengono riapprossimati.
+            double metric=1.;
+            for(int i=0;i<=16;++i) {
+                const auto uv=image.parameters(original.curve->point(original.range.lo+(original.range.hi-original.range.lo)*i/16.));
+                Vec3 d[4];image.surface->evaluate(uv.x(),uv.y(),1,d);metric=std::max({metric,norm(d[1]),norm(d[2])});
+            }
+            double uvError=0;
+            const auto curve=detail::fitCurveInTeam([&](double t){const auto uv=image.parameters(original.curve->point(t));return Vec3(uv.x(),uv.y(),0);},original.range,
+                edgeBreaks[edgeIndex],std::min(1e-10,.05*fitBudget/metric),&uvError,inside.team,inside.owner);
+            const auto planar=planarImage(*curve,original.range,Frame3());pc=planar.curve;
+            require(bool(pc),"Deformazione: trasferimento SP-curve non riuscito.");
+        }
+        item.proof = owner.planeImage ? FinProof::Plane : FinProof::Legacy;
+        item.error = planeError;
+        if (!owner.planeImage) {
+            // Costruzione privata prima dell'UNICA prova; un Failed
+            // riconosciuto e' terminale e non torna ai campioni.
+            const auto candidate = detail::surfaceCurvePCurveCandidate(edge.curve, surface, pc, edge.range);
+            const auto proof = detail::surfaceCurveResidualBound(edge.curve, surface, candidate, edge.range, pcurveBudget);
+            if (proof.status == detail::SurfaceCurveBoundStatus::Unsupported) {
+                item.error = detail::measurePCurve(*surface, *edge.curve, *pc, edge.range, 32, inside.team, inside.owner);
+            } else {
+                require(proof.status == detail::SurfaceCurveBoundStatus::Certified
+                        && std::isfinite(proof.upperBound) && proof.upperBound >= 0
+                        && proof.upperBound <= pcurveBudget,
+                    "Deformazione: SP-curve fuori dal budget continuo.");
+                pc = candidate;
+                item.error = proof.upperBound;
+                item.proof = FinProof::Surface;
+            }
+        }
+        require(item.error <= pcurveBudget, "Deformazione: SP-curve fuori tolleranza.");
+    };
+    const auto sourceFaces=source.faces();
+    std::vector<FaceWork> faceWorks(sourceFaces.size());
+    std::vector<FinWork> finWorks;
+    std::vector<std::size_t> firstFin{0};
+    for(std::size_t i=0;i<sourceFaces.size();++i) {
+        faceWorks[i].id=sourceFaces[i];faceWorks[i].sense=source.face(sourceFaces[i]).sense;
+        for(auto loop:source.face(sourceFaces[i]).loops)for(auto use:source.loopFins(loop))finWorks.push_back({i,use,nullptr});
+        firstFin.push_back(finWorks.size());
+    }
+    const auto imageOf=[&](FaceWork &item) {
+        item.window=faceWindow(source,item.id);
+        if(faceImage)item.image=faceImage(item.id);
+        item.planeImage=item.image.surface&&item.image.surface->type()==SurfaceType::Plane;
+    };
+    if(!work.team) {
+        for(std::size_t i=0;i<faceWorks.size();++i) {
+            cancellationPoint();imageOf(faceWorks[i]);surfaceOf(faceWorks[i],{});
+            for(std::size_t k=firstFin[i];k<firstFin[i+1];++k){cancellationPoint();finOf(finWorks[k],faceWorks[i],{});}
+        }
+    } else {
+        // Stesse operazioni a fasi. L'errore resta quello della prima faccia che
+        // fallisce, come nel giro in sequenza.
+        std::vector<std::exception_ptr> failed(faceWorks.size());
+        const auto attempt=[&](std::exception_ptr &error,const auto &task) {
+            if(error)return;
+            try{task();}catch(const OperationCancelled &){throw;}catch(...){error=std::current_exception();}
+        };
+        distribute(faceWorks.size(),[&](std::size_t i,const detail::MappingWork &) {
+            attempt(failed[i],[&]{imageOf(faceWorks[i]);});
+        });
+        for(std::size_t i=0;i<faceWorks.size();++i)
+            if(!faceWorks[i].image.surface)attempt(failed[i],[&]{surfaceOf(faceWorks[i],work);});
+        for(std::size_t i=0;i<faceWorks.size();++i)
+            if(faceWorks[i].image.surface)attempt(failed[i],[&]{surfaceOf(faceWorks[i],work);});
+        std::vector<std::exception_ptr> finErrors(finWorks.size());
+        distribute(finWorks.size(),[&](std::size_t k,const detail::MappingWork &inside) {
+            const auto owner=finWorks[k].face;
+            if(!failed[owner])attempt(finErrors[k],[&]{finOf(finWorks[k],faceWorks[owner],inside);});
+        });
+        for(std::size_t i=0;i<faceWorks.size();++i) {
+            if(failed[i])std::rethrow_exception(failed[i]);
+            for(std::size_t k=firstFin[i];k<firstFin[i+1];++k)if(finErrors[k])std::rethrow_exception(finErrors[k]);
+        }
+    }
+    for(std::size_t i=0,next=0;i<faceWorks.size();++i) {
+        const auto &item=faceWorks[i];
+        Body::BuildFace mapped;mapped.sense=item.sense;mapped.surface=item.surface;
+        hasCertifiedCarrier=hasCertifiedCarrier||item.certified;
+        worst=std::max(worst,item.deviation);
+        mappedImages.emplace(item.id.index,mapped.surface);
+        for(auto loop:source.face(item.id).loops) {
             std::vector<Body::BuildFin> fins;
             for(auto use:source.loopFins(loop)) {
-                const auto &fin=source.fin(use);const auto &edge=edges[edgeOf.at(fin.edge.index)];auto pc=fin.pcurve;
-                double planeError = 0;
-                if (planeImage) {
-                    // Parametro originale del bordo effettivamente emesso.
-                    // Il provider conserva coefficienti e supporto originali;
-                    // il residuo fisico continuo include lo scarto normale.
-                    pc = detail::fitPCurveOnPlane(edge.curve, mapped.surface, edge.range,
-                        std::min(1e-10, .05 * fitBudget), pcurveBudget, &planeError);
-                    require(bool(pc), "Deformazione: trasferimento SP-curve Plane non supportato.");
-                } else if(image.surface) {
-                    const auto &original=source.edge(fin.edge);
-                    // Fit in UV seguito dalla verifica nello spazio fisico;
-                    // il carrier e i suoi nodi non vengono riapprossimati.
-                    double metric=1.;
-                    for(int i=0;i<=16;++i) {
-                        const auto uv=image.parameters(original.curve->point(original.range.lo+(original.range.hi-original.range.lo)*i/16.));
-                        Vec3 d[4];image.surface->evaluate(uv.x(),uv.y(),1,d);metric=std::max({metric,norm(d[1]),norm(d[2])});
-                    }
-                    double uvError=0;
-                    const auto curve=fitCurve([&](double t){const auto uv=image.parameters(original.curve->point(t));return Vec3(uv.x(),uv.y(),0);},original.range,
-                        original.curve->breakpoints(original.range),std::min(1e-10,.05*fitBudget/metric),&uvError);
-                    const auto planar=planarImage(*curve,original.range,Frame3());pc=planar.curve;
-                    require(bool(pc),"Deformazione: trasferimento SP-curve non riuscito.");
-                }
-                FinProof proofKind = planeImage ? FinProof::Plane : FinProof::Legacy;
-                double error = planeError;
-                if (!planeImage) {
-                    // Costruzione privata prima dell'UNICA prova; un Failed
-                    // riconosciuto e' terminale e non torna ai campioni.
-                    const auto candidate = detail::surfaceCurvePCurveCandidate(
-                        edge.curve, mapped.surface, pc, edge.range);
-                    const auto proof = detail::surfaceCurveResidualBound(
-                        edge.curve, mapped.surface, candidate, edge.range, pcurveBudget);
-                    if (proof.status == detail::SurfaceCurveBoundStatus::Unsupported) {
-                        error = pcurveDeviation(*mapped.surface, *edge.curve, *pc, edge.range, 32);
-                    } else {
-                        require(proof.status == detail::SurfaceCurveBoundStatus::Certified
-                                && std::isfinite(proof.upperBound) && proof.upperBound >= 0
-                                && proof.upperBound <= pcurveBudget,
-                            "Deformazione: SP-curve fuori dal budget continuo.");
-                        pc = candidate;
-                        error = proof.upperBound;
-                        proofKind = FinProof::Surface;
-                    }
-                }
-                require(error <= pcurveBudget, "Deformazione: SP-curve fuori tolleranza.");
-                worst = std::max(worst, error);
-                const double pcurveTolerance = proofKind == FinProof::Surface ? pcurveBudget :
-                    (planeImage ? std::max(error, 1e-14) : std::max(error * 1.01, 1e-14));
-                hasCertifiedFin = hasCertifiedFin || proofKind != FinProof::Legacy;
-                finOrigins[{id.index, fin.edge.index, fin.sense}].push_back(
-                    {edge.curve, pc, edge.range, edge.tolerance, pcurveTolerance, proofKind});
-                fins.push_back({edgeOf.at(fin.edge.index),fin.sense,pc,pcurveTolerance});
+                const auto &done=finWorks[next++];
+                const auto &fin=source.fin(use);const auto &edge=edges[edgeOf.at(fin.edge.index)];
+                worst = std::max(worst, done.error);
+                const double pcurveTolerance = done.proof == FinProof::Surface ? pcurveBudget :
+                    (item.planeImage ? std::max(done.error, 1e-14) : std::max(done.error * 1.01, 1e-14));
+                hasCertifiedFin = hasCertifiedFin || done.proof != FinProof::Legacy;
+                finOrigins[{item.id.index, fin.edge.index, fin.sense}].push_back(
+                    {edge.curve, done.pcurve, edge.range, edge.tolerance, pcurveTolerance, done.proof});
+                fins.push_back({edgeOf.at(fin.edge.index),fin.sense,done.pcurve,pcurveTolerance});
             }
             mapped.loops.push_back(std::move(fins));
         }
@@ -365,8 +462,8 @@ Body mapBody(const Body &source,const std::function<Vec3(const Vec3 &)> &map,dou
 
 }
 Body detail::mapBodyByFunction(const Body &source,const std::function<Vec3(const Vec3&)> &map,
-    const std::function<Vec3(const Vec3&)> &carrierMap,double tolerance,BodyHistory *history,double *deviation,const std::vector<Plane> &cuts,double derivativeFraction,int degree,const MappingFaceFunction &faceImage) {
-    return mapBody(source,map,tolerance,history,deviation,carrierMap,cuts,derivativeFraction,degree,faceImage);
+    const std::function<Vec3(const Vec3&)> &carrierMap,double tolerance,BodyHistory *history,double *deviation,const std::vector<Plane> &cuts,double derivativeFraction,int degree,const MappingFaceFunction &faceImage,const MappingWork &work) {
+    return mapBody(source,map,tolerance,history,deviation,carrierMap,cuts,derivativeFraction,degree,faceImage,{},{},work);
 }
 Body unrollFace(const Body &source, FaceId id, const Frame3 &plane, BodyHistory *history) {
     require(source.contains(id),"Sviluppo: faccia sorgente non valida.");

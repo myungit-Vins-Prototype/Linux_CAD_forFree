@@ -120,3 +120,10 @@ FK_TEST(QuadrantBreakpointsKeepLargeRepresentablePhasesPartitioned) {
         }
     }
 }
+
+// Un tratto di 1e12 giri riempiva la memoria: il controllo di un corpo con un
+// bordo corrotto non terminava.
+FK_TEST(QuadrantBreakpointsRejectUnboundedTurns) {
+    for (const auto &consumer : consumers()) FK_CHECK_THROWS(consumer.breaks({0., 1e12}));
+    FK_CHECK(detail::quadrantBreakpoints({0., 1000 * kTwoPi}).size() == 4001);
+}

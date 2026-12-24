@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+24/12/2026 · [Deforma corpo su superficie, Bottle2 e KnifeHandle](velocita-deforma.md). Gerarchia dei box di campata, decisioni di distanza senza cercare il minimo, prova delle SP-curve sulle sole celle attraversate, worker condivisi fra corpi e dentro i corpi, riuso della mappa.
+
+24/12/2026 · [Seconda analisi di stabilità su Linux](stabilita-kernel.md#seconda-analisi-del-24-dicembre-2026-linux). Limiti a tempo e memoria della mesh su bordi corrotti, contatti dei contorni senza confronto di tutte le coppie, lettori STEP e IGES. Mesh identiche al bit.
+
 24/12/2026 · [Stabilità del kernel e ottimizzazioni adattive](stabilita-kernel.md). Sanitizer sul kernel e correzione delle SP-curve con nodi a un ulp. Nessuna nuova ottimizzazione.
 
 23/12/2026 · [Raccordo R1 sui rilievi di Bottle2 e confronto con la versione precedente alle ottimizzazioni](bottle2-deformazione.md#raccordo-r1-sui-rilievi).

@@ -65,6 +65,14 @@ SurfacePtr offsetSurface(const Surface &surface, double distance, const Interval
 // Per un limite sull'intera campata usare fitCurveCertified e un provider valido.
 std::shared_ptr<BSplineCurve<3>> fitCurve(const std::function<Vec3(double)> &f, const Interval &range,
                                           const std::vector<double> &breaks, double tolerance, double *deviation = nullptr);
+namespace detail {
+class RangeTeam;
+// Lo stesso fit con le campate divise fra i worker del gruppo (nullo: in
+// sequenza). f deve essere una funzione pura; poli e nodi non cambiano.
+std::shared_ptr<BSplineCurve<3>> fitCurveInTeam(const std::function<Vec3(double)> &f, const Interval &range,
+                                                const std::vector<double> &breaks, double tolerance, double *deviation,
+                                                RangeTeam *team, std::size_t owner);
+}
 
 struct OffsetResult {
     Body body;                       // lamina (o piu' lamine nello stesso body)

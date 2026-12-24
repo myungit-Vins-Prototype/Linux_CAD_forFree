@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -30,13 +32,15 @@ inline I whole() { return {-infinity, infinity}; }
 template<bool Up>
 inline double adjacentFinite(double x) {
     if constexpr (std::numeric_limits<double>::is_iec559 && sizeof(double) == sizeof(std::uint64_t)) {
-        if (x == 0.) return Up ? std::numeric_limits<double>::denorm_min() : -std::numeric_limits<double>::denorm_min();
+        // Senza salti: il segno di un estremo non e' prevedibile. La somma con
+        // zero riporta i due zeri a +0, il cui successivo e' il primo subnormale.
+        // Il precedente di x e' l'opposto del successivo di -x.
+        double y = Up ? x + 0. : 0. - x;
         std::uint64_t bits;
-        std::memcpy(&bits, &x, sizeof(bits));
-        if ((x > 0.) == Up) ++bits;
-        else --bits;
-        std::memcpy(&x, &bits, sizeof(x));
-        return x;
+        std::memcpy(&bits, &y, sizeof(bits));
+        bits += std::uint64_t{1} - ((bits >> 63) << 1);
+        std::memcpy(&y, &bits, sizeof(y));
+        return Up ? y : -y;
     }
     return std::nextafter(x, Up ? infinity : -infinity);
 }
@@ -54,7 +58,29 @@ inline I pointSum(double a, double b) {
     return {error < 0. ? adjacentFinite<false>(sum) : sum,
             error > 0. ? adjacentFinite<true>(sum) : sum};
 }
+// Vero se tutti i valori sono finiti: infinito e NaN per zero danno NaN.
+template<class... T>
+inline bool allFinite(T... values) { return (0. + ... + (values * 0.)) == 0.; }
+// Intervalli non degeneri: nessuno dei casi esatti qui sotto e' possibile.
+inline bool wide(I a, I b) { return (a.lo < a.hi) & (b.lo < b.hi); }
+// Estremi di quattro prodotti o quozienti p, q (primo estremo di a) e r, s
+// (secondo). Il segno di uno zero non conta: l'arrotondamento verso l'esterno
+// lo porta allo stesso valore. Un operando infinito rende infinito almeno un
+// valore della propria coppia e al piu' NaN l'altro. std::min e std::max
+// restituiscono il primo argomento se il confronto e' falso: con questo ordine
+// un NaN in testa a p, q arriva a lo e uno in testa a r, s arriva a hi, mentre
+// uno in coda lascia passare l'infinito che lo accompagna.
+inline I outward4(double p, double q, double r, double s) {
+    const double lo = std::min(std::min(p, q), std::min(r, s));
+    const double hi = std::max(std::max(r, s), std::max(p, q));
+    return allFinite(lo, hi) ? I{adjacentFinite<false>(lo), adjacentFinite<true>(hi)} : whole();
+}
 inline I operator+(I a, I b) {
+    if (wide(a, b)) {
+        // Un operando infinito rende non finita la sua somma.
+        const double lo = a.lo + b.lo, hi = a.hi + b.hi;
+        return allFinite(lo, hi) ? I{adjacentFinite<false>(lo), adjacentFinite<true>(hi)} : whole();
+    }
     if (!finite(a) || !finite(b)) return whole();
     if (exact(a, 0)) return b;
     if (exact(b, 0)) return a;
@@ -62,6 +88,10 @@ inline I operator+(I a, I b) {
     return outward(a.lo + b.lo, a.hi + b.hi);
 }
 inline I operator-(I a, I b) {
+    if (wide(a, b)) {
+        const double lo = a.lo - b.hi, hi = a.hi - b.lo;
+        return allFinite(lo, hi) ? I{adjacentFinite<false>(lo), adjacentFinite<true>(hi)} : whole();
+    }
     if (!finite(a) || !finite(b)) return whole();
     if (exact(b, 0)) return a;
     if (a.lo == a.hi && b.lo == b.hi && a.lo == b.lo) return I(0);
@@ -69,26 +99,122 @@ inline I operator-(I a, I b) {
     return outward(a.lo - b.hi, a.hi - b.lo);
 }
 inline I operator*(I a, I b) {
+    // Ogni estremo entra in due prodotti: se sono finiti lo e' anche lui.
+    if (wide(a, b)) return outward4(a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi);
     if (!finite(a) || !finite(b)) return whole();
     if (exact(a, 0) || exact(b, 0)) return I(0);
     if (exact(a, 1)) return b;
     if (exact(b, 1)) return a;
     if (exact(a, -1)) return {-b.hi, -b.lo};
     if (exact(b, -1)) return {-a.hi, -a.lo};
-    const double products[] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
-    for (double value : products) if (!std::isfinite(value)) return whole();
-    return outward(*std::min_element(products, products + 4), *std::max_element(products, products + 4));
+    return outward4(a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi);
 }
 inline I operator/(I a, I b) {
     if (!finite(a) || !finite(b) || !(b.lo > 0)) return whole();
     if (exact(a, 0)) return I(0);
     if (exact(b, 1)) return a;
-    const double quotients[] = {a.lo / b.lo, a.lo / b.hi, a.hi / b.lo, a.hi / b.hi};
-    for (double value : quotients) if (!std::isfinite(value)) return whole();
-    return outward(*std::min_element(quotients, quotients + 4), *std::max_element(quotients, quotients + 4));
+    return outward4(a.lo / b.lo, a.lo / b.hi, a.hi / b.lo, a.hi / b.hi);
 }
-using P = std::vector<I>;
+// Coefficienti di un polinomio. I gradi usuali stanno nell'oggetto: la prova di
+// una campata crea migliaia di polinomi brevi e non deve passare dall'allocatore.
+class IntervalPolynomial {
+public:
+    using value_type = I;
+    IntervalPolynomial() = default;
+    explicit IntervalPolynomial(std::size_t count, I value = I()) {
+        reserve(count);
+        std::fill_n(data(), count, value);
+        size_ = count;
+    }
+    IntervalPolynomial(std::initializer_list<I> values) {
+        reserve(values.size());
+        std::copy(values.begin(), values.end(), data());
+        size_ = values.size();
+    }
+    IntervalPolynomial(const IntervalPolynomial &other) { assign(other); }
+    IntervalPolynomial(IntervalPolynomial &&other) noexcept { take(other); }
+    IntervalPolynomial &operator=(const IntervalPolynomial &other) {
+        if (this != &other) assign(other);
+        return *this;
+    }
+    IntervalPolynomial &operator=(IntervalPolynomial &&other) noexcept {
+        if (this != &other) take(other);
+        return *this;
+    }
 
+    std::size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    I *data() { return wide_ ? wide_.get() : local_.data(); }
+    const I *data() const { return wide_ ? wide_.get() : local_.data(); }
+    I *begin() { return data(); }
+    I *end() { return data() + size_; }
+    const I *begin() const { return data(); }
+    const I *end() const { return data() + size_; }
+    I &operator[](std::size_t i) { return data()[i]; }
+    const I &operator[](std::size_t i) const { return data()[i]; }
+    I &front() { return data()[0]; }
+    const I &front() const { return data()[0]; }
+    I &back() { return data()[size_ - 1]; }
+    const I &back() const { return data()[size_ - 1]; }
+
+    void reserve(std::size_t count) {
+        if (count <= capacity_) return;
+        count = std::max(count, 2 * capacity_);
+        std::unique_ptr<I[]> grown(new I[count]);
+        std::copy(begin(), end(), grown.get());
+        wide_ = std::move(grown);
+        capacity_ = count;
+    }
+    void push_back(I value) {
+        reserve(size_ + 1);
+        data()[size_++] = value;
+    }
+
+private:
+    static constexpr std::size_t kLocal = 12;
+    void assign(const IntervalPolynomial &other) {
+        size_ = 0;
+        reserve(other.size_);
+        std::copy(other.begin(), other.end(), data());
+        size_ = other.size_;
+    }
+    void take(IntervalPolynomial &other) noexcept {
+        if (other.wide_) {
+            wide_ = std::move(other.wide_);
+            capacity_ = std::exchange(other.capacity_, kLocal);
+        } else {
+            // La capacita' propria basta sempre per i coefficienti locali.
+            std::copy(other.begin(), other.end(), data());
+        }
+        size_ = std::exchange(other.size_, 0);
+    }
+    struct Storage { // non azzerata: vale solo fino a size_
+        alignas(I) unsigned char bytes[kLocal * sizeof(I)];
+        I *data() { return reinterpret_cast<I *>(bytes); }
+        const I *data() const { return reinterpret_cast<const I *>(bytes); }
+    } local_;
+    std::unique_ptr<I[]> wide_;
+    std::size_t size_ = 0, capacity_ = kLocal;
+};
+using P = IntervalPolynomial;
+
+// Pesi t = i/n e 1 - t dell'elevazione di grado, con la stessa aritmetica.
+struct ElevationWeight { I t, rest; };
+inline ElevationWeight elevationWeight(std::size_t i, std::size_t n) {
+    constexpr std::size_t limit = 32;
+    const auto compute = [](std::size_t a, std::size_t b) {
+        const I t = I(double(a)) / I(double(b));
+        return ElevationWeight{t, I(1) - t};
+    };
+    if (n >= limit) return compute(i, n);
+    static const auto table = [&] {
+        std::array<ElevationWeight, limit * limit> weights{};
+        for (std::size_t b = 1; b < limit; ++b)
+            for (std::size_t a = 0; a < b; ++a) weights[b * limit + a] = compute(a, b);
+        return weights;
+    }();
+    return table[n * limit + i];
+}
 inline P elevated(P values, std::size_t degree) {
     if (values.size() > degree) return values;
     // Calcolo a ritroso per mantenere entrambi gli operandi originali.
@@ -98,8 +224,8 @@ inline P elevated(P values, std::size_t degree) {
         const auto n = values.size();
         values.push_back(values.back());
         for (std::size_t i = n - 1; i > 0; --i) {
-            const I t = I(double(i)) / I(double(n));
-            values[i] = values[i - 1] * t + values[i] * (I(1) - t);
+            const auto weight = elevationWeight(i, n);
+            values[i] = values[i - 1] * weight.t + values[i] * weight.rest;
         }
     }
     return values;

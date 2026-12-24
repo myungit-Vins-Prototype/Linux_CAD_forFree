@@ -26,6 +26,7 @@ static bool exceptionsCrossQt() {
             _Unwind_Backtrace([](_Unwind_Context *context, void *data) {
                 // Il frame di main si raggiunge solo superando quelli di Qt.
                 const auto ip = reinterpret_cast<char *>(_Unwind_GetIP(context));
+                if (!ip) return _URC_NO_REASON;
                 const auto start = _Unwind_FindEnclosingFunction(ip - 1);
                 if (start == reinterpret_cast<void *>(&exceptionsCrossQt)) *static_cast<bool *>(data) = true;
                 return _URC_NO_REASON;

@@ -71,6 +71,21 @@ static void mappingAndFillTools() {
     auto quiltRead=decoded;quiltRead.extrusions.last().cachedGeometry=false;quiltRead.extrusions.last().forgeBody.reset();quiltRead.extrusions.last().display={};
     CadViewport quiltAgain;quiltAgain.loadDocument(quiltRead);
     require(quiltAgain.extrusions().last().forgeBody&&quiltAgain.extrusions().last().error.isEmpty(),"quilt rigenerato senza cache");
+    // La mappa piano/superfici si riusa finche' vivono i corpi destinazione: a ogni
+    // spostamento il risultato e' quello di una mappa costruita da capo su una copia.
+    {
+        const auto live=cylinder.extrusions();const int owner=live.size()-1;
+        auto separate=live;
+        for(auto &body:separate)if(body.forgeBody)body.forgeBody=Kernel::publishBody(Kernel::Body(*body.forgeBody));
+        for(double shift:{0.,.05,0.}) {
+            auto reused=live[owner],rebuilt=separate[owner];
+            reused.surfaceTool.mappingX=rebuilt.surfaceTool.mappingX=quiltDefinition.surfaceTool.mappingX+shift;
+            buildSurfaceMapping(reused,owner,cylinder.sketches(),live);
+            buildSurfaceMapping(rebuilt,owner,cylinder.sketches(),separate);
+            require(reused.forgeBody&&rebuilt.forgeBody&&reused.error.isEmpty()&&reused.notice==rebuilt.notice,"piegatura con mappa riusata");
+            require(Kernel::writeBodyBinary(*reused.forgeBody)==Kernel::writeBodyBinary(*rebuilt.forgeBody),"mappa riusata identica a quella nuova");
+        }
+    }
     cylinder.undo();require(cylinder.extrusions().size()==4,"Undo piegatura quilt");cylinder.redo();require(cylinder.extrusions().last().surfaceTool.mappingQuilt,"Redo piegatura quilt");
     // Il nuovo appiattimento usa schema7; i vecchi metodi restano distinti.
     DocumentState flattenState;flattenState.extrusions={seedBox};CadViewport flattenView;flattenView.loadDocument(flattenState);

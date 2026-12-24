@@ -3760,7 +3760,8 @@ static void solidTrims() {
                 "storia parametrica Mouse conservata");
         for (int i = 0; i < geometry.size(); ++i) {
             const auto &feature = loaded.extrusions[i];
-            require(bool(feature.forgeBody) == !geometry[i].empty(), "snapshot Mouse conservato");
+            require((bool(feature.forgeBody) || feature.deferredGeometry) == !geometry[i].empty()
+                    && !(feature.forgeBody && feature.deferredGeometry), "snapshot Mouse conservato, residente o differito");
             if (feature.forgeBody) {
                 require(Kernel::writeBodyBinary(*state.extrusions[i].forgeBody) == geometry[i], "tassellazione non modifica il B-rep Mouse");
                 // Anche la lettura binaria ordinaria normalizza i frame analitici:
@@ -3771,7 +3772,7 @@ static void solidTrims() {
             }
             require(feature.featureId == original.extrusions[i].featureId
                     && feature.modelBodyId == original.extrusions[i].modelBodyId, "identita' storia Mouse");
-            if (feature.visible && !state.extrusions[i].display.vertices.isEmpty()) {
+            if (!feature.deferredGeometry && feature.visible && !state.extrusions[i].display.vertices.isEmpty()) {
                 const auto &expected = state.extrusions[i].display;
                 require(feature.display.vertices == expected.vertices && feature.display.normals == expected.normals
                         && feature.display.edges == expected.edges && feature.display.faceLabelPoints == expected.faceLabelPoints

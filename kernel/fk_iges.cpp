@@ -416,17 +416,6 @@ private:
         // Global: separatori e unita'.
         char delimiter = ',', record = ';';
         std::size_t pos = 0;
-        const auto readHollerith = [&](std::size_t &at) -> std::string {
-            std::size_t digits = at;
-            while (digits < global.size() && std::isdigit(static_cast<unsigned char>(global[digits]))) ++digits;
-            if (digits < global.size() && (global[digits] == 'H' || global[digits] == 'h') && digits > at) {
-                const int n = std::atoi(global.substr(at, digits - at).c_str());
-                std::string s = global.substr(digits + 1, std::size_t(n));
-                at = digits + 1 + std::size_t(n);
-                return s;
-            }
-            return {};
-        };
         {
             std::size_t at = 0;
             while (at < global.size() && global[at] == ' ') ++at;
@@ -442,7 +431,6 @@ private:
         std::vector<std::string> fields = split(global.substr(pos), delimiter, record);
         // Dopo i due separatori: 3 prodotto, ..., 13 scala, 14 unita', 19 risoluzione.
         const auto field = [&](int index) { return index - 3 >= 0 && std::size_t(index - 3) < fields.size() ? fields[std::size_t(index - 3)] : std::string(); };
-        (void)readHollerith;
         const double scale = field(13).empty() ? 1.0 : toNumber(field(13));
         const int units = field(14).empty() ? 2 : int(toNumber(field(14)));
         static const std::map<int, double> factors = {{1, 25.4}, {2, 1.0}, {4, 304.8}, {5, 1609344.0}, {6, 1000.0}, {7, 1e6}, {8, 0.0254}, {9, 1e-3}, {10, 10.0}, {11, 2.54e-5}};
@@ -450,10 +438,12 @@ private:
         if (units == 3) {
             std::string name = field(15);
             for (char &c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
-            if (name.find("IN") != std::string::npos) unit_ = 25.4;
-            else if (name.find("FT") != std::string::npos) unit_ = 304.8;
-            else if (name.find("CM") != std::string::npos) unit_ = 10.0;
-            else if (name == "M") unit_ = 1000.0;
+            // Unita' indicata per nome (MIL-STD-12): vale anche qui la scala del modello.
+            static const std::map<std::string, double> named = {{"IN", 25.4}, {"INCH", 25.4}, {"INCHES", 25.4}, {"MM", 1.0},
+                {"FT", 304.8}, {"FEET", 304.8}, {"FOOT", 304.8}, {"MI", 1609344.0}, {"M", 1000.0}, {"KM", 1e6}, {"MIL", 0.0254},
+                {"UM", 1e-3}, {"CM", 10.0}, {"UIN", 2.54e-5}};
+            const auto unit = named.find(name);
+            if (unit != named.end()) unit_ *= unit->second;
         }
         resolution_ = field(19).empty() ? 1e-6 : std::fabs(toNumber(field(19))) * unit_;
         for (std::size_t k = 0; k + 1 < dLines.size(); k += 2) {
@@ -496,7 +486,11 @@ private:
                 bool onlySpaces = true;
                 for (char x : current) onlySpaces = onlySpaces && x == ' ';
                 if (j < data.size() && (data[j] == 'H' || data[j] == 'h') && onlySpaces) {
-                    const std::size_t n = std::size_t(std::atoi(data.substr(i, j - i).c_str()));
+                    // Lunghezza limitata ai dati rimasti: una dichiarazione
+                    // enorme non deve riportare l'indice all'indietro.
+                    std::size_t n = 0;
+                    for (std::size_t k = i; k < j && n < data.size(); ++k) n = 10 * n + std::size_t(data[k] - '0');
+                    n = std::min(n, data.size() - j - 1);
                     current = data.substr(j + 1, n);
                     i = j + n;
                     continue;
@@ -586,9 +580,14 @@ public:
         Interval range;
     };
     // Una curva (anche composta: piu' tratti) nello spazio del modello.
-    std::vector<Piece> curve(int de, int depth = 0) const {
-        // Una composta (102) che rimanda a se stessa non deve ricorrere all'infinito.
-        if (depth > 64) throw std::domain_error("IGES: curva composta ciclica o annidata troppo a fondo");
+    std::vector<Piece> curve(int de) const {
+        int visits = 0;
+        return curve(de, 0, visits);
+    }
+    std::vector<Piece> curve(int de, int depth, int &visits) const {
+        // Una composta (102) che rimanda a se stessa non deve ricorrere
+        // all'infinito, ne' moltiplicare le visite a ogni livello.
+        if (depth > 64 || ++visits > 1000000) throw std::domain_error("IGES: curva composta ciclica o annidata troppo a fondo");
         const Directory &d = f_.at(de);
         const Transform3 t = transform(d.transform);
         const auto transformed = [&](CurvePtr<3> c) -> CurvePtr<3> {
@@ -611,7 +610,7 @@ public:
             std::vector<Piece> all;
             const int n = IgesFile::count(d, 0, 0, 1, 1);
             for (int k = 0; k < n; ++k) {
-                const std::vector<Piece> p = curve(IgesFile::integer(d, std::size_t(1 + k)), depth + 1);
+                const std::vector<Piece> p = curve(IgesFile::integer(d, std::size_t(1 + k)), depth + 1, visits);
                 all.insert(all.end(), p.begin(), p.end());
             }
             // La composta dentro una trasformazione propria.
@@ -1322,6 +1321,9 @@ IgesReadResult readIges(const std::string &content, const IgesReadOptions &optio
                     const auto it = vertexOf.find(key);
                     if (it != vertexOf.end()) return it->second;
                     const Directory &d = file.at(list);
+                    // Un indice fuori lista leggerebbe zeri: un vertice inventato nell'origine.
+                    if (index < 1 || index > IgesFile::count(d, 0, 1, 1, 3))
+                        throw std::domain_error("IGES: vertice inesistente nella lista (502)");
                     Vec3 p = geometry.point(d, std::size_t(1 + 3 * (index - 1)));
                     if (d.transform > 0) p = geometry.transform(d.transform).applyToPoint(p);
                     model.points.push_back(p);
@@ -1332,6 +1334,8 @@ IgesReadResult readIges(const std::string &content, const IgesReadOptions &optio
                     const auto it = edgeOf.find(key);
                     if (it != edgeOf.end()) return it->second;
                     const Directory &d = file.at(list);
+                    if (index < 1 || index > IgesFile::count(d, 0, 1, 1, 5))
+                        throw std::domain_error("IGES: edge inesistente nella lista (504)");
                     const std::size_t at = std::size_t(1 + 5 * (index - 1));
                     const std::vector<IgesGeometry::Piece> pieces = geometry.curve(IgesFile::integer(d, at));
                     if (pieces.size() != 1) throw std::domain_error("IGES: edge con una curva composta");

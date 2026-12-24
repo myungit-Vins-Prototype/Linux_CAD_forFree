@@ -70,7 +70,9 @@ def main():
     tests = commands(options.build.resolve())[index - 1::count]
     if not tests:
         sys.exit("Nessun test del kernel trovato")
-    environment = dict(os.environ, UBSAN_OPTIONS="print_stacktrace=1")
+    suppressions = Path(__file__).resolve().parent.parent / "cmake/lsan-suppressions.txt"
+    environment = dict(os.environ, UBSAN_OPTIONS="print_stacktrace=1",
+                       LSAN_OPTIONS=f"suppressions={suppressions}:print_suppressions=0")
     failed, slowest = [], []
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for done in concurrent.futures.as_completed(

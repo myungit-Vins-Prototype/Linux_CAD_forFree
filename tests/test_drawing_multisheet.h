@@ -11,12 +11,27 @@
 #include <QProgressDialog>
 #include "fk_cancel.h"
 namespace {
-QByteArray drawingLegacyPatternCache(const QByteArray &bytes){
+QByteArray drawingLegacyPatternCache(const DocumentState &state,const QByteArray &bytes){
  using namespace ForgeCad;
- QDataStream header(bytes);header.skipRawData(7);quint32 size=0;header>>size;
- const auto offset=11+qsizetype(size);QByteArray cache;
- require(DocumentReadDetail::uncompress(bytes.mid(offset),256*1024*1024,cache,quint8(bytes[6])),"decompressione cache della fixture");
- QDataStream input(cache);QByteArray sourceHash,payloadHash;quint32 marker=0;input>>sourceHash>>payloadHash>>marker;
+ const auto split=[](const QByteArray &file,qsizetype &offset,QByteArray &cache){
+     QDataStream header(file);header.skipRawData(7);quint32 size=0;header>>size;offset=11+qsizetype(size);
+     require(DocumentReadDetail::uncompress(file.mid(offset),256*1024*1024,cache,quint8(file[6])),"decompressione cache della fixture");
+ };
+ // Dal formato 26 gli stadi consumati di una parte si scrivono senza
+ // geometria; una cache 15 li conteneva tutti, come ancora negli assiemi.
+ // Si usano quei record con le impronte del documento di partenza.
+ auto complete=state;complete.assemblyDocument=true;
+ QByteArray full;clientOk(encodeDocument(complete,full));
+ qsizetype offset=0,ignored=0;QByteArray cache,hashes;split(bytes,offset,hashes);split(full,ignored,cache);
+ QByteArray sourceHash,payloadHash;
+ {
+     QDataStream original(hashes);original>>sourceHash>>payloadHash;
+     QByteArray first,second;QDataStream records(cache);records>>first>>second;
+     const auto recordOffset=records.device()->pos();
+     QByteArray prefix;QDataStream out(&prefix,QIODevice::WriteOnly);out<<sourceHash<<payloadHash;
+     cache.replace(0,recordOffset,prefix);
+ }
+ QDataStream input(cache);quint32 marker=0;input>>sourceHash>>payloadHash>>marker;
  const auto versionOffset = input.device()->pos();
  quint32 currentVersion = 0;
  input >> currentVersion;
@@ -38,7 +53,7 @@ QByteArray drawingLegacyPatternCache(const QByteArray &bytes){
 }
 void drawingPatternCacheIdentityReview(){
  using namespace ForgeCad;using namespace ForgeCad::Kernel;
- DocumentState source;auto base=clientModel().extrusions[0];base.featureId=901;base.forgeBody.reset();base.cachedGeometry=false;
+ DocumentState source;auto base=clientModel().extrusions[0];base.featureId=901;base.modelBodyId=0;base.forgeBody.reset();base.cachedGeometry=false;
  auto tool=base;tool.featureId=902;tool.forgeBody.reset();tool.cachedGeometry=false;tool.primitive.origin[0]=6;tool.primitive.size[0]=8;
  ExtrusionObject united;united.featureId=903;united.operation=0;united.firstBody=0;united.secondBody=1;
  ExtrusionObject pattern;pattern.featureId=904;pattern.feature=BodyFeature::Pattern;pattern.firstBody=2;
@@ -51,7 +66,7 @@ void drawingPatternCacheIdentityReview(){
  const auto geometry=writeBodyBinary(*source.extrusions[4].forgeBody);
  const auto names=elementNamesOf(*source.extrusions[4].forgeBody);
  QByteArray bytes;clientOk(encodeDocument(source,bytes));
- DocumentState old;clientOk(decodeDocument(drawingLegacyPatternCache(bytes),old));
+ DocumentState old;clientOk(decodeDocument(drawingLegacyPatternCache(source,bytes),old));
  require(old.extrusions[0].forgeBody&&old.extrusions[1].forgeBody&&old.extrusions[2].forgeBody&&old.extrusions[5].forgeBody,
      "migrazione della cache conserva gli stadi precedenti e indipendenti");
  require(!old.extrusions[3].forgeBody&&!old.extrusions[4].forgeBody,"cache15 rigenera la funzione ripetuta e i derivati");
@@ -60,11 +75,12 @@ void drawingPatternCacheIdentityReview(){
  require(writeBodyBinary(*old.extrusions[4].forgeBody)==geometry&&restored->faces==names->faces&&restored->edges==names->edges&&restored->vertices==names->vertices,
      "migrazione ripristina gli stessi nomi sul B-rep identico");
  clientOk(encodeDocument(old,bytes));DocumentState current;clientOk(decodeDocument(bytes,current));
- for(const auto &feature:current.extrusions)require(feature.forgeBody&&feature.cachedGeometry,"cache corrente conserva tutti i B-rep alla riapertura");
+ for(const auto &feature:current.extrusions)require((feature.forgeBody&&feature.cachedGeometry)!=feature.deferredGeometry,"cache corrente conserva ogni stadio, residente o differito");
+ require(current.extrusions[4].forgeBody&&current.extrusions[5].forgeBody,"cache corrente conserva i B-rep finali alla riapertura");
  DrawingEditorModel reopened;clientOk(prepareDrawingEditorModel(current,reopened));
  const auto persisted=elementNamesOf(*current.extrusions[4].forgeBody);
  require(persisted->faces==names->faces&&persisted->edges==names->edges&&persisted->vertices==names->vertices,"nomi persistiti identici dopo salvataggio e nuova lettura");
- source.version.checkinId=QUuid::createUuid();clientOk(encodeDocument(source,bytes));DocumentState archived;clientOk(decodeDocument(drawingLegacyPatternCache(bytes),archived));
+ source.version.checkinId=QUuid::createUuid();clientOk(encodeDocument(source,bytes));DocumentState archived;clientOk(decodeDocument(drawingLegacyPatternCache(source,bytes),archived));
  for(const auto &feature:archived.extrusions)require(feature.forgeBody&&feature.cachedGeometry,"check-in storico conserva la cache15 senza migrazione");
  std::cout<<"PASS pattern cache identity: selective migration, geometry/names invariant, current cache and archived snapshots\n";
 }

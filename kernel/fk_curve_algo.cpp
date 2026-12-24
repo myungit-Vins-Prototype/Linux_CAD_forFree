@@ -4,6 +4,7 @@
 #include <array>
 #include <functional>
 #include <limits>
+#include <tuple>
 
 #include "fk_cancel.h"
 
@@ -157,41 +158,38 @@ void segmentCandidates(const BSplineCurve<N> &curve, const BSplineCurve<N> &segm
     }
 }
 
-// Gruppi consecutivi: il filtro mantiene l'ordine dei tratti e le
-// due visite ai nodi. Conserva solo i box e un'identità debole della
-// decomposizione immutabile. Costo limitato anche per curve molto fitte.
-template <int N>
-struct SegmentGroups {
-    using Segments = std::vector<BSplineCurve<N>>;
-    static constexpr std::size_t width = 32;
-    struct Bounds { Vec<N> lo, hi; };
-    std::weak_ptr<const Segments> source;
-    std::vector<Bounds> boxes;
+// Sotto questa soglia i box si ricavano dai poli a ogni richiesta; oltre conviene
+// la gerarchia conservata nella curva (sempre usata se qualcuno l'ha gia' pronta).
+constexpr std::ptrdiff_t kBoxTreeSegments = 32;
 
-    static const SegmentGroups &get(const std::shared_ptr<const Segments> &segments) {
-        static thread_local std::array<SegmentGroups, 8> cache;
-        static thread_local unsigned next = 0;
-        for (const auto &item : cache)
-            if (item.source.lock() == segments) return item;
-        auto &slot = cache[next++ % cache.size()];
-        slot.source.reset();
-        slot.boxes.clear();
-        for (std::size_t i = 0; i < segments->size(); i += width) {
-            cancellationPoint();
-            const Vec<N> p = (*segments)[i].poles().front();
-            Bounds box{p,p};
-            for (std::size_t j = i; j < std::min(i + width, segments->size()); ++j)
-                for (const auto &pole : (*segments)[j].poles())
-                    for (int c = 0; c < N; ++c) {
-                        box.lo[c] = std::min(box.lo[c], pole[c]);
-                        box.hi[c] = std::max(box.hi[c], pole[c]);
-                    }
-            slot.boxes.push_back(box);
-        }
-        slot.source = segments;
-        return slot;
-    }
-};
+template <int N>
+const SegmentBoxTree<N> *segmentBoxesFor(const BSplineCurve<N> &curve, std::ptrdiff_t count) {
+    return count >= kBoxTreeSegments ? &curve.segmentBoxes() : curve.readySegmentBoxes();
+}
+
+// Pesi NURBS positivi: il tratto e' nel convex hull dei poli. Il box allargato
+// contiene anche la sfera di distanza ammessa; margine prudenziale per gli
+// arrotondamenti di valutazione e dei nodi.
+template <int N>
+double boxReach(const BSplineCurve<N> &curve, double maximumDistance, double lo, double hi, double p) {
+    const double magnitude = std::max({1.0, std::fabs(lo), std::fabs(hi), std::fabs(p)});
+    return maximumDistance + 256.0 * kMachineEpsilon * (curve.degree() + 1) * magnitude;
+}
+template <int N>
+auto withinBoxes(const BSplineCurve<N> &curve, const Vec<N> &p, double maximumDistance) {
+    using Tree = SegmentBoxTree<N>;
+    return [&curve, p, maximumDistance](const typename Tree::Block &block, bool *open) {
+        cancellationPoint();
+        bool outside[Tree::kWidth] = {};
+        for (int axis = 0; axis < N; ++axis)
+            for (std::size_t k = 0; k < Tree::kWidth; ++k) {
+                const double lo = block.lo[axis][k], hi = block.hi[axis][k];
+                const double reach = boxReach(curve, maximumDistance, lo, hi, p[axis]);
+                outside[k] |= bool((lo - p[axis] > reach) | (p[axis] - hi > reach));
+            }
+        for (std::size_t k = 0; k < Tree::kWidth; ++k) open[k] = !outside[k];
+    };
+}
 
 template <int N>
 void bsplineCandidates(const BSplineCurve<N> &curve, const Vec<N> &p, const Interval &range, Candidates<N> &out,
@@ -205,49 +203,31 @@ void bsplineCandidates(const BSplineCurve<N> &curve, const Vec<N> &p, const Inte
         [](const BSplineCurve<N> &s, double t) { return s.domain().hi < t; });
     const auto last = std::upper_bound(first, segments->end(), range.hi,
         [](double t, const BSplineCurve<N> &s) { return t < s.domain().lo; });
-    using Groups = SegmentGroups<N>;
-    const auto *groups = std::isfinite(maximumDistance) && last - first >= 128 && segments->size() <= 65536
-        ? &Groups::get(segments) : nullptr;
-    auto endGroup = first;
-    for (auto it = first; it != last; ) {
-        if (groups && it == endGroup) {
-            cancellationPoint();
-            const auto group = std::size_t(it - segments->begin()) / Groups::width;
-            const auto &box = groups->boxes[group];
-            bool outside = false;
-            for (int c = 0; c < N; ++c) {
-                const double magnitude = std::max({1., std::abs(box.lo[c]), std::abs(box.hi[c]), std::abs(p[c])});
-                const double reach = maximumDistance + 256. * kMachineEpsilon * (curve.degree()+1) * magnitude;
-                if (box.lo[c] - p[c] > reach || p[c] - box.hi[c] > reach) outside = true;
+    if (!std::isfinite(maximumDistance)) {
+        for (auto it = first; it != last; ++it) segmentCandidates(curve, *it, p, range, out);
+        return;
+    }
+    if (const auto *boxes = segmentBoxesFor(curve, last - first)) {
+        boxes->forEach(std::size_t(first - segments->begin()), std::size_t(last - segments->begin()),
+            withinBoxes(curve, p, maximumDistance), [&](std::size_t i) {
+                segmentCandidates(curve, (*segments)[i], p, range, out);
+                return true;
+            });
+        return;
+    }
+    for (auto it = first; it != last; ++it) {
+        cancellationPoint();
+        const BSplineCurve<N> &segment = *it;
+        bool outside = false;
+        for (int axis = 0; axis < N; ++axis) {
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+            for (const auto &pole : segment.poles()) {
+                lo = std::min(lo, pole[axis]); hi = std::max(hi, pole[axis]);
             }
-            endGroup = segments->begin() + std::min((group + 1) * Groups::width, std::size_t(last - segments->begin()));
-            if (outside) {
-                it = endGroup;
-                continue;
-            }
+            const double reach = boxReach(curve, maximumDistance, lo, hi, p[axis]);
+            outside = outside || lo - p[axis] > reach || p[axis] - hi > reach;
         }
-        const BSplineCurve<N> &segment = *it++;
-        if (std::isfinite(maximumDistance)) {
-            cancellationPoint();
-            const auto span = segment.domain();
-            if (span.hi < range.lo || span.lo > range.hi) continue;
-            // Pesi NURBS positivi: il tratto e' nel convex hull dei poli.
-            // Il box allargato contiene anche la sfera di distanza ammessa;
-            // margine prudenziale per arrotondamenti di valutazione/nodi.
-            bool outside = false;
-            for (int axis = 0; axis < N; ++axis) {
-                double lo = std::numeric_limits<double>::infinity(), hi = -lo;
-                for (const auto &pole : segment.poles()) {
-                    lo = std::min(lo, pole[axis]); hi = std::max(hi, pole[axis]);
-                }
-                const double magnitude = std::max({1.0, std::fabs(lo), std::fabs(hi), std::fabs(p[axis])});
-                const double roundoff = 256.0 * kMachineEpsilon * (segment.degree() + 1) * magnitude;
-                const double reach = maximumDistance + roundoff;
-                outside = outside || lo - p[axis] > reach || p[axis] - hi > reach;
-            }
-            if (outside) continue;
-        }
-        segmentCandidates(curve, segment, p, range, out);
+        if (!outside) segmentCandidates(curve, segment, p, range, out);
     }
 }
 
@@ -284,22 +264,13 @@ CurveProjection<N> bsplineMinimum(const BSplineCurve<N> &curve, const Vec<N> &p,
         return std::sqrt(gap);
     };
     const std::greater<> nearer;
-    using Groups = SegmentGroups<N>;
+    using Tree = SegmentBoxTree<N>;
     const auto begin = std::size_t(first - segments->begin()), end = std::size_t(last - segments->begin());
-    std::vector<std::pair<double, std::size_t>> pending;
-    if (end - begin >= 128 && segments->size() <= 65536 && isFinite(p)) {
-        const auto &boxes = Groups::get(segments).boxes;
-        for (auto g = begin / Groups::width; g * Groups::width < end; ++g) {
-            double gap = 0.;
-            for (int c = 0; c < N; ++c) {
-                const double lo = std::min(1e300, boxes[g].lo[c]), hi = std::max(-1e300, boxes[g].hi[c]);
-                const double outside = std::max({lo - p[c], p[c] - hi, 0.});
-                gap += outside * outside;
-            }
-            pending.emplace_back(std::sqrt(gap), g);
-        }
-        std::make_heap(pending.begin(), pending.end(), nearer);
-    } else {
+    // Gruppi ancora chiusi: distanza dal box, livello dei figli, blocco.
+    std::vector<std::tuple<double, std::size_t, std::size_t>> pending;
+    const Tree *boxes = isFinite(p) ? segmentBoxesFor(curve, last - first) : nullptr;
+    if (boxes && begin < end) pending.emplace_back(0., boxes->levels.size() - 1, 0);
+    else {
         order.reserve(end - begin);
         for (auto i = begin; i < end; ++i) order.emplace_back(distanceToSegmentBox(i), i);
         std::make_heap(order.begin(), order.end(), nearer);
@@ -312,17 +283,33 @@ CurveProjection<N> bsplineMinimum(const BSplineCurve<N> &curve, const Vec<N> &p,
         // Il box del gruppo contiene i box dei singoli tratti. Anche a
         // parità di distanza apri prima il gruppo, così il minimo e lo
         // spareggio per indice restano quelli della coda completa.
-        if (!pending.empty() && pending.front().first <= best &&
-            (order.empty() || pending.front().first <= order.front().first)) {
+        if (!pending.empty() && std::get<0>(pending.front()) <= best &&
+            (order.empty() || std::get<0>(pending.front()) <= order.front().first)) {
             cancellationPoint();
-            const auto start = pending.front().second * Groups::width;
+            const std::size_t level = std::get<1>(pending.front()), block = std::get<2>(pending.front());
             std::pop_heap(pending.begin(), pending.end(), nearer);
             pending.pop_back();
-            for (auto i = std::max(start, begin); i < std::min(start + Groups::width, end); ++i) {
-                const double bound = distanceToSegmentBox(i);
-                if (bound <= best) {
-                    order.emplace_back(bound, i);
+            const auto &group = boxes->levels[level][block];
+            double gaps[Tree::kWidth] = {};
+            for (int c = 0; c < N; ++c)
+                for (std::size_t k = 0; k < Tree::kWidth; ++k) {
+                    const double outside = std::max(std::max(group.lo[c][k] - p[c], p[c] - group.hi[c][k]), 0.0);
+                    gaps[k] += outside * outside;
+                }
+            std::size_t span = 1;
+            for (std::size_t k = 0; k < level; ++k) span *= Tree::kWidth;
+            for (std::size_t k = 0; k < Tree::kWidth; ++k) {
+                const std::size_t index = block * Tree::kWidth + k;
+                if (index * span >= end) break;
+                if ((index + 1) * span <= begin) continue;
+                const double bound = std::sqrt(gaps[k]);
+                if (!(bound <= best)) continue;
+                if (level == 0) {
+                    order.emplace_back(bound, index);
                     std::push_heap(order.begin(), order.end(), nearer);
+                } else {
+                    pending.emplace_back(bound, level - 1, index);
+                    std::push_heap(pending.begin(), pending.end(), nearer);
                 }
             }
             continue;
@@ -428,6 +415,42 @@ CurveProjection<N> projectPoint(const Curve<N> &curve, const Vec<N> &p, const In
     const Candidates<N> candidates = projectPointCandidates(curve, p, range);
     return *std::min_element(candidates.begin(), candidates.end(),
                              [](const CurveProjection<N> &a, const CurveProjection<N> &b) { return a.distance < b.distance; });
+}
+
+template <int N>
+bool curveWithin(const Curve<N> &curve, const Vec<N> &p, const Interval &range, double distance) {
+    const Curve<N> *base = &curve;
+    Interval baseRange = range;
+    while (base->type() == CurveType::Trimmed) {
+        const auto &trimmed = static_cast<const TrimmedCurve<N> &>(*base);
+        const Interval domain = trimmed.domain();
+        baseRange = Interval{std::max(baseRange.lo, domain.lo), std::min(baseRange.hi, domain.hi)};
+        base = trimmed.basis().get();
+    }
+    if (base->type() == CurveType::BSpline && baseRange.isFinite() && baseRange.lo <= baseRange.hi
+        && isFinite(p) && std::isfinite(distance)) {
+        const auto &spline = static_cast<const BSplineCurve<N> &>(*base);
+        const auto segments = spline.cachedBezierSegments();
+        const auto first = std::lower_bound(segments->begin(), segments->end(), baseRange.lo,
+            [](const BSplineCurve<N> &s, double t) { return s.domain().hi < t; });
+        const auto last = std::upper_bound(first, segments->end(), baseRange.hi,
+            [](double t, const BSplineCurve<N> &s) { return t < s.domain().lo; });
+        if (const auto *boxes = segmentBoxesFor(spline, last - first)) {
+            if (projectionAt(spline, p, baseRange.lo).distance <= distance
+                || projectionAt(spline, p, baseRange.hi).distance <= distance) return true;
+            bool found = false;
+            Candidates<N> candidates;
+            boxes->forEach(std::size_t(first - segments->begin()), std::size_t(last - segments->begin()),
+                withinBoxes(spline, p, distance), [&](std::size_t i) {
+                    candidates.clear();
+                    segmentCandidates(spline, (*segments)[i], p, baseRange, candidates);
+                    for (const auto &candidate : candidates) found = found || candidate.distance <= distance;
+                    return !found;
+                });
+            return found;
+        }
+    }
+    return projectPoint(curve, p, range).distance <= distance;
 }
 
 template <int N>
@@ -538,6 +561,8 @@ template std::vector<CurveProjection<3>> projectPointCandidates<3>(const Curve<3
 template std::vector<CurveProjection<2>> projectPointCandidatesWithin<2>(const Curve<2> &, const Vec2 &, const Interval &, double);
 template std::vector<CurveProjection<3>> projectPointCandidatesWithin<3>(const Curve<3> &, const Vec3 &, const Interval &, double);
 template CurveProjection<2> projectPoint<2>(const Curve<2> &, const Vec2 &, const Interval &);
+template bool curveWithin<2>(const Curve<2> &, const Vec2 &, const Interval &, double);
+template bool curveWithin<3>(const Curve<3> &, const Vec3 &, const Interval &, double);
 template CurveProjection<3> projectPoint<3>(const Curve<3> &, const Vec3 &, const Interval &);
 template CurveProjection<2> projectPoint<2>(const Curve<2> &, const Vec2 &);
 template CurveProjection<3> projectPoint<3>(const Curve<3> &, const Vec3 &);

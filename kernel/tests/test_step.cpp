@@ -29,6 +29,7 @@
 #include "fk_transform.h"
 #include "fk_sweep.h"
 #include "fk_tessellate.h"
+#include "fk_test_path.h"
 #include "fk_test_profiles.h"
 
 using namespace fktest;
@@ -78,7 +79,7 @@ std::vector<std::pair<std::string, Body>> sampleBodies() {
 }
 
 TopoDS_Shape readWithOcct(const std::string &content) {
-    const std::string path = std::string(P_tmpdir) + "/forgekernel_step_test.step";
+    const std::string path = fktest::temporaryPath("forgekernel_step_test.step");
     {
         std::ofstream file(path, std::ios::binary);
         file << content;
@@ -149,7 +150,7 @@ FK_TEST(StepWriteReadByOcct) {
 namespace {
 
 std::string writeWithOcct(const TopoDS_Shape &shape, const char *unit = "MM") {
-    const std::string path = std::string(P_tmpdir) + "/forgekernel_step_occt.step";
+    const std::string path = fktest::temporaryPath("forgekernel_step_occt.step");
     Interface_Static::SetCVal("write.step.unit", unit);
     STEPControl_Writer writer;
     writer.Transfer(shape, STEPControl_AsIs);
@@ -273,7 +274,7 @@ FK_TEST(StepReadAssembly) {
     tool->AddComponent(assembly, pin, TopLoc_Location(c));
     tool->AddComponent(assembly, block, TopLoc_Location());
     tool->UpdateAssemblies();
-    const std::string path = std::string(P_tmpdir) + "/forgekernel_step_assembly.step";
+    const std::string path = fktest::temporaryPath("forgekernel_step_assembly.step");
     STEPCAFControl_Writer writer;
     writer.Transfer(document, STEPControl_AsIs);
     writer.Write(path.c_str());

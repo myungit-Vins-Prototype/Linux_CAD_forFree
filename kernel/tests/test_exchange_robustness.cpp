@@ -15,6 +15,7 @@
 #include <new>
 #include <map>
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <string>
 
@@ -35,6 +36,10 @@ void *operator new(std::size_t size) {
     }
     if (void *p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
+}
+// std::stable_sort di libstdc++ alloca con nothrow e libera con delete.
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
+    try { return ::operator new(size); } catch (...) { return nullptr; }
 }
 // Mantiene visibile al compilatore il confine della sostituzione new/delete:
 // l'inlining di free produce falsi avvisi mismatched-new-delete con GCC.
@@ -574,4 +579,174 @@ FK_TEST(ExchangeStepDiagnosesZeroVolumeClosedShell) {
     }
     // Altri tipi d'eccezione non soddisfano il contratto sul segno incerto.
     FK_CHECK(diagnosed);
+}
+
+// Le chiavi a.first * 100003 + a.second dei lati (10, 100015) e (11, 12)
+// coincidevano: due lati distinti di un poliedro diventavano lo stesso edge.
+FK_TEST(ExchangeStepKeepsDistinctPolyLoopEdges) {
+    const auto tetrahedron = [](int a, int b, int c, int d) {
+        std::string s = "ISO-10303-21;\nDATA;\n";
+        int index = 0;
+        for (int p : {a, b, c, d}) {
+            const char *coordinates[] = {"0.,0.,0.", "1.,0.,0.", "0.,1.,0.", "0.,0.,1."};
+            s += ref(p) + "=CARTESIAN_POINT('',(" + coordinates[index++] + "));\n";
+        }
+        s += "#500=DIRECTION('',(0.,0.,-1.));\n#501=DIRECTION('',(0.,-1.,0.));\n#502=DIRECTION('',(-1.,0.,0.));\n"
+             "#503=DIRECTION('',(1.,1.,1.));\n#504=DIRECTION('',(1.,-1.,0.));\n";
+        const int faces[4][3] = {{a, c, b}, {a, b, d}, {a, d, c}, {b, c, d}};
+        const char *axes[4] = {"#500,$", "#501,$", "#502,$", "#503,#504"};
+        std::string shell;
+        for (int f = 0; f < 4; ++f) {
+            const int id = 600 + 10 * f;
+            s += ref(id) + "=POLY_LOOP('',(" + ref(faces[f][0]) + "," + ref(faces[f][1]) + "," + ref(faces[f][2]) + "));\n";
+            s += ref(id + 1) + "=FACE_OUTER_BOUND(''," + ref(id) + ",.T.);\n";
+            s += ref(id + 2) + "=AXIS2_PLACEMENT_3D(''," + ref(faces[f][0]) + "," + axes[f] + ");\n";
+            s += ref(id + 3) + "=PLANE(''," + ref(id + 2) + ");\n";
+            s += ref(id + 4) + "=FACE_SURFACE('',(" + ref(id + 1) + ")," + ref(id + 3) + ",.T.);\n";
+            shell += (f ? "," : "") + ref(id + 4);
+        }
+        return s + "#700=CLOSED_SHELL('',(" + shell + "));\n#701=FACETED_BREP('',#700);\nENDSEC;\nEND-ISO-10303-21;\n";
+    };
+    // Anche numeri il cui prodotto supera gli int.
+    for (const auto &ids : {std::array<int, 4>{1, 2, 3, 4}, {10, 100015, 11, 12}, {900001, 900002, 900003, 900004}}) {
+        const auto result = readStep(tetrahedron(ids[0], ids[1], ids[2], ids[3]), {1});
+        FK_CHECK(result.bodies.size() == 1);
+        if (result.bodies.size() != 1) continue;
+        FK_CHECK(result.bodies[0].body.edges().size() == 6);
+        FK_CHECK_NEAR(massProperties(result.bodies[0].body).volume, 1. / 6., 1e-12);
+    }
+}
+
+// Una relazione tra rappresentazioni si segue nei due versi. Ogni corpo si
+// raccoglie una volta: niente suffisso " (1)" e nessuna crescita con le relazioni.
+FK_TEST(ExchangeStepVisitsRelatedRepresentationsOnce) {
+    const std::string original = cubeStep();
+    const int definition = firstId(original, "SHAPE_DEFINITION_REPRESENTATION");
+    const int brep = firstId(original, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    const auto context = argument(original, brep, 2);
+    int id = nextId(original);
+    const int shared = id++;
+    std::string s = append(original, ref(shared) + "=SHAPE_REPRESENTATION('',()," + context + ");");
+    s = replaceArgument(s, openOf(s, definition), 1, ref(shared));
+    const auto relate = [&](int rep) {
+        s = append(s, ref(id++) + "=SHAPE_REPRESENTATION_RELATIONSHIP('',''," + ref(rep) + "," + ref(shared) + ");");
+    };
+    relate(brep);
+    for (int i = 0; i < 40; ++i) {
+        const int empty = id++;
+        s = append(s, ref(empty) + "=GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION('',()," + context + ");");
+        relate(empty);
+    }
+    const auto result = readStep(s, {1});
+    FK_CHECK(result.bodies.size() == 1);
+    if (result.bodies.size() == 1) FK_CHECK(result.bodies[0].name == "cube");
+}
+
+FK_TEST(ExchangeStepSkipsCyclicAssembliesAndMaps) {
+    // group contiene due volte se stesso oltre al cubo.
+    std::string s = assembly("5.", true);
+    const auto first = s.find("NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+    const std::string group = argument(s, std::atoi(s.c_str() + s.rfind('#', first) + 1), 3);
+    int id = nextId(s);
+    for (int i = 0; i < 2; ++i)
+        s = append(s, ref(id++) + "=NEXT_ASSEMBLY_USAGE_OCCURRENCE('occ','occ',''," + group + "," + group + ",$);");
+    FK_CHECK(readStep(s, {1}).bodies.size() == 2);
+
+    s = cubeStep();
+    const int brep = firstId(s, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    id = nextId(s);
+    const int point = id++, axes = id++, map = id++, left = id++, right = id++;
+    s = append(s, ref(point) + "=CARTESIAN_POINT('',(0.,0.,0.));" + ref(axes) + "=AXIS2_PLACEMENT_3D(''," + ref(point) + ",$,$);"
+        + ref(map) + "=REPRESENTATION_MAP(" + ref(axes) + "," + ref(brep) + ");" + ref(left) + "=MAPPED_ITEM(''," + ref(map) + "," + ref(axes) + ");"
+        + ref(right) + "=MAPPED_ITEM(''," + ref(map) + "," + ref(axes) + ");");
+    const auto items = argument(s, brep, 1);
+    s = replaceArgument(s, openOf(s, brep), 1, items.substr(0, items.size() - 1) + "," + ref(left) + "," + ref(right) + ")");
+    const auto mapped = readStep(s, {1});
+    // Il corpo diretto e le sole combinazioni senza ripetizioni dello stesso oggetto.
+    FK_CHECK(mapped.bodies.size() == 5);
+}
+
+FK_TEST(ExchangeStepReadsComplexUnitsAndBrokenLabels) {
+    std::string s = cubeStep();
+    const int brep = firstId(s, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    int id = nextId(s);
+    const int metre = id++, measure = id++, inch = id++, context = id++;
+    s = append(s, ref(metre) + "=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));"
+        + ref(measure) + "=(LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4)," + ref(metre) + "));"
+        + ref(inch) + "=(CONVERSION_BASED_UNIT('INCH'," + ref(measure) + ") LENGTH_UNIT() NAMED_UNIT(*));"
+        + ref(context) + "=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((" + ref(inch) + ")) REPRESENTATION_CONTEXT('',''));");
+    s = replaceArgument(s, openOf(s, brep), 2, ref(context));
+    const auto scaled = readStep(s, {1});
+    FK_CHECK(scaled.bodies.size() == 1);
+    if (scaled.bodies.size() == 1)
+        FK_CHECK_NEAR(massProperties(scaled.bodies[0].body).volume, 6. * 25.4 * 25.4 * 25.4, 1e-6);
+
+    // Codifica non esadecimale in un nome: resta leggibile la geometria.
+    s = cubeStep();
+    for (auto at = s.find("'cube'"); at != std::string::npos; at = s.find("'cube'", at + 1)) s.replace(at, 6, "'\\X2\\zzzz\\X0\\'");
+    FK_CHECK(readStep(s, {1}).bodies.size() == 1);
+    // Un numero di istanza oltre gli int non puo' sostituire l'istanza 1.
+    s = append(cubeStep(), "#4294967297=CARTESIAN_POINT('',(0.,0.,0.));");
+    FK_CHECK_THROWS(readStep(s, {1}));
+}
+
+namespace {
+std::string igesLine(const std::string &data, char section, int number) {
+    std::string line = data;
+    line.resize(72, ' ');
+    const std::string sequence = std::to_string(number);
+    return line + section + std::string(7 - sequence.size(), ' ') + sequence + "\n";
+}
+struct IgesRecord { int type, form; std::string parameters; };
+// File minimo; `units` sono i campi 14 e 15 della sezione globale.
+std::string igesFile(const std::vector<IgesRecord> &records, const std::string &units, const std::string &scale = "1.") {
+    const std::string global = "1H,,1H;,1Ha,1Hb,1Hc,1Hd,32,38,6,308,15,1He," + scale + "," + units + ",1,0.01,1Hf,1E-6,100.;";
+    std::string out = igesLine("prova", 'S', 1), directory, data;
+    int line = 0;
+    for (std::size_t at = 0; at < global.size(); at += 72) out += igesLine(global.substr(at, 72), 'G', ++line);
+    int number = 1, parameter = 1;
+    const auto field = [](int value) { const std::string s = std::to_string(value); return std::string(8 - s.size(), ' ') + s; };
+    for (const auto &record : records) {
+        directory += igesLine(field(record.type) + field(parameter) + field(0) + field(0) + field(0) + field(0) + field(0) + field(0) + field(0), 'D', number);
+        directory += igesLine(field(record.type) + field(0) + field(0) + field(1) + field(record.form) + std::string(32, ' '), 'D', number + 1);
+        std::string text = std::to_string(record.type) + "," + record.parameters;
+        for (std::size_t at = 0; at < text.size(); at += 64) {
+            std::string part = text.substr(at, 64);
+            part.resize(64, ' ');
+            data += igesLine(part + field(number), 'P', parameter++);
+        }
+        number += 2;
+    }
+    return out + directory + data + igesLine("S      1", 'T', 1);
+}
+std::vector<IgesRecord> igesTriangle(const std::string &boundary) {
+    return {{190, 0, "3,5;"}, {116, 0, "0.,0.,0.;"}, {123, 0, "0.,0.,1.;"}, {110, 0, "0.,0.,0.,1.,0.,0.;"},
+            {110, 0, "1.,0.,0.,0.,1.,0.;"}, {110, 0, "0.,1.,0.,0.,0.,0.;"}, {102, 0, boundary}, {142, 0, "0,1,0,13,2;"}, {144, 0, "1,1,0,15;"}};
+}
+}
+
+FK_TEST(ExchangeIgesNamedUnitsKeepTheModelScale) {
+    const auto size = [](const std::string &units, const std::string &scale) {
+        const auto result = readIges(igesFile(igesTriangle("3,7,9,11;"), units, scale), {1});
+        FK_CHECK(result.bodies.size() == 1);
+        if (result.bodies.size() != 1) return 0.;
+        double largest = 0.;
+        for (VertexId v : result.bodies[0].body.vertices()) largest = std::max(largest, result.bodies[0].body.vertex(v).point.x());
+        return largest;
+    };
+    FK_CHECK_NEAR(size("2,2HMM", "1."), 1., 1e-12);
+    FK_CHECK_NEAR(size("3,4HINCH", "1."), 25.4, 1e-12);
+    FK_CHECK_NEAR(size("3,2HIN", "0.5"), 50.8, 1e-12);
+    FK_CHECK_NEAR(size("3,2HMM", "0.5"), 2., 1e-12);
+    FK_CHECK_NEAR(size("3,2HKM", "1."), 1e6, 1e-3);
+}
+
+FK_TEST(ExchangeIgesStopsOnMalformedRecords) {
+    // La lunghezza dichiarata riportava l'indice all'inizio della stringa stessa.
+    auto records = igesTriangle("3,7,9,11;");
+    records.push_back({406, 15, "1,4294967285H"});
+    FK_CHECK(readIges(igesFile(records, "2,2HMM"), {1}).bodies.size() == 1);
+    // Una composta che contiene due volte se stessa raddoppia le visite a ogni livello.
+    const auto cyclic = readIges(igesFile(igesTriangle("2,13,13;"), "2,2HMM"), {1});
+    FK_CHECK(cyclic.bodies.empty() && !cyclic.notes.empty());
 }

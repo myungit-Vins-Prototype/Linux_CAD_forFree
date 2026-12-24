@@ -11,9 +11,10 @@
 #include "fk_pcurve.h"
 #include "fk_body_check.h"
 #include <algorithm>
+#include <atomic>
 #include <map>
+#include <numeric>
 #include <limits>
-#include <tuple>
 #include <stdexcept>
 namespace ForgeCad::Kernel {
 namespace {
@@ -38,6 +39,13 @@ std::vector<double> uniform(Interval range, int n) {
         out.push_back(i == n ? range.hi : range.lo + (range.hi - range.lo) * i / n);
     return out;
 }
+// Lunghezza dentro una sola campata liscia [lo, hi] gia' ricavata dai nodi della
+// curva: arcLength(curve, {a, b}, 1e-11) senza ricercare i nodi interni a ogni
+// passo delle inversioni. Fuori dalla campata vale la forma generale.
+double spanLength(const Curve<3> &curve, double lo, double hi, double a, double b) {
+    if (lo <= a && a < b && b <= hi) return detail::integrateArcLengthSpan(curve, {a, b}, 1e-11);
+    return arcLength(curve, { a, b }, 1e-11);
+}
 // Lunghezze integrate sulle isocurve esatte, con prefissi per campata.
 // Nessuna derivata mista viene integrata: sulle NURBS molto fitte puo'
 // essere dominata dalla cancellazione numerica senza migliorare la mappa.
@@ -56,7 +64,7 @@ struct ArcSlice {
         lengths.push_back(0);
         for (std::size_t i = 1; i < cuts.size(); ++i) {
             cancellationPoint();
-            sum += arcLength(*curve, { cuts[i - 1], cuts[i] }, 1e-11);
+            sum += spanLength(*curve, cuts[i - 1], cuts[i], cuts[i - 1], cuts[i]);
             lengths.push_back(double(sum));
         }
         origin = at(u0);
@@ -65,7 +73,7 @@ struct ArcSlice {
         auto it = std::upper_bound(cuts.begin(), cuts.end(), u);
         const auto i = std::min(std::size_t(it == cuts.begin() ? 0 : it - cuts.begin() - 1), cuts.size() - 2);
         return lengths[i]
-            + (u >= cuts[i] ? arcLength(*curve, { cuts[i], u }, 1e-11) : -arcLength(*curve, { u, cuts[i] }, 1e-11));
+            + (u >= cuts[i] ? spanLength(*curve, cuts[i], cuts[i + 1], cuts[i], u) : -arcLength(*curve, { u, cuts[i] }, 1e-11));
     }
     double distanceAt(double u) const { return at(u) - origin; }
 };
@@ -84,7 +92,7 @@ struct Meridian {
         lengths.push_back(0);
         for (std::size_t i = 1; i < cuts.size(); ++i) {
             cancellationPoint();
-            sum += arcLength(*curve, { cuts[i - 1], cuts[i] }, 1e-11);
+            sum += spanLength(*curve, cuts[i - 1], cuts[i], cuts[i - 1], cuts[i]);
             lengths.push_back(double(sum));
         }
         require(std::isfinite(lengths.back()) && lengths.back() > linearResolution(), "Insieme di superfici: meridiana degenere.");
@@ -94,7 +102,7 @@ struct Meridian {
         auto it = std::upper_bound(cuts.begin(), cuts.end(), t);
         const auto i = std::min(std::size_t(it == cuts.begin() ? 0 : it - cuts.begin() - 1), cuts.size() - 2);
         return lengths[i]
-            + (t >= cuts[i] ? arcLength(*curve, { cuts[i], t }, 1e-11) : -arcLength(*curve, { t, cuts[i] }, 1e-11));
+            + (t >= cuts[i] ? spanLength(*curve, cuts[i], cuts[i + 1], cuts[i], t) : -arcLength(*curve, { t, cuts[i] }, 1e-11));
     }
     double parameter(double y) const {
         const double value = y + zero;
@@ -106,7 +114,7 @@ struct Meridian {
         double lo = cuts[i], hi = cuts[i + 1],
                t = lo + (hi - lo) * (target - lengths[i]) / (lengths[i + 1] - lengths[i]);
         for (int n = 0; n < 35; ++n) {
-            const double residual = lengths[i] + arcLength(*curve, { cuts[i], t }, 1e-11) - target;
+            const double residual = lengths[i] + spanLength(*curve, cuts[i], cuts[i + 1], cuts[i], t) - target;
             if (std::fabs(residual) <= 1e-12)
                 return t;
             if (residual > 0)
@@ -129,7 +137,7 @@ struct Chart {
     bool affinePlane = false;
     double planeSpeedU = 0, planeSpeedV = 0;
     FaceParameterClassifier classifier;
-    Chart(SurfaceTargetFace t, Interval uw, Interval vw, double origin, bool useAffinePlane = false)
+    Chart(SurfaceTargetFace t, Interval uw, Interval vw, double origin, const detail::MappingWork &work, bool useAffinePlane = false)
         : target(t)
         , u(uw)
         , v(vw)
@@ -146,25 +154,34 @@ struct Chart {
                 "Appiattimento: metrica piana degenere.");
             return;
         }
-        std::map<double, std::shared_ptr<ArcSlice>> slices;
-        std::size_t cachedIntervals = 0;
-        const auto slice = [&](double value) {
-            auto it = slices.find(value);
-            if (it != slices.end())
-                return it->second;
-            auto result = std::make_shared<ArcSlice>(surface, u, value, u0);
-            cachedIntervals += result->cuts.size();
-            require(cachedIntervals <= 4000000, "Insieme di superfici: cache della parametrizzazione oltre il budget.");
-            slices.emplace(value, result);
-            return result;
+        // Una sezione per ogni v del giro, preparate insieme e poi solo lette.
+        std::map<double, std::shared_ptr<const ArcSlice>> slices;
+        std::atomic<std::size_t> cachedIntervals { 0 };
+        const auto prepare = [&](const std::vector<double> &values) {
+            std::vector<double> missing;
+            for (double value : values)
+                if (!slices.count(value))
+                    missing.push_back(value);
+            std::vector<std::shared_ptr<const ArcSlice>> fresh(missing.size());
+            work.share(missing.size(), 1, [&](std::size_t i) {
+                fresh[i] = std::make_shared<ArcSlice>(surface, u, missing[i], u0);
+                require((cachedIntervals += fresh[i]->cuts.size()) <= 4000000,
+                    "Insieme di superfici: cache della parametrizzazione oltre il budget.");
+            });
+            for (std::size_t i = 0; i < missing.size(); ++i)
+                slices.emplace(missing[i], std::move(fresh[i]));
         };
-        const auto f = [&](double a, double b) { return Vec3(slice(b)->distanceAt(a), b, 0); };
+        const auto f = [&](double a, double b) {
+            const auto it = slices.find(b);
+            return Vec3(it != slices.end() ? it->second->distanceAt(a) : ArcSlice(surface, u, b, u0).distanceAt(a), b, 0);
+        };
         // Budget di approssimazione delle coordinate del piano (non un
         // allentamento della connessione del B-rep piegato). La mappa finale
         // e' la NURBS qui costruita; il contatto usa sempre il carrier esatto.
         const double chartBudget = 1e-6 * std::max(1., faceBox(*t.body, t.face).diagonal());
         double deviation = 0;
-        flat = detail::fitMappingSurface(uniform(u, 4), uniform(v, 8), f, { }, chartBudget, deviation);
+        flat = detail::fitMappingSurface(uniform(u, 4), uniform(v, 8), f, { }, chartBudget, deviation,
+            .001, 3, 0., 0., work, prepare);
         // Per una B-spline polinomiale la derivata e' combinazione convessa
         // delle differenze dei poli. Positivita' di tutte le differenze X
         // certifica la monotonia trasversale, non soltanto lungo Newton.
@@ -226,6 +243,31 @@ struct SurfaceQuiltMap::Data {
     std::vector<Chart> charts;
     std::shared_ptr<Meridian> meridian;
     double sense = 1, primarySide = 1, planeAnchorY = 0;
+    std::vector<double> longitudinal; // y del piano ai nodi in v di carrier e mappa
+    // La coordinata longitudinale e' indipendente da X: i nodi dei
+    // carrier e della mappa appiattita hanno controimmagini piane esatte.
+    // Il fit deve conservarle; raffinare attraverso tali discontinuita'
+    // di derivata produce griglie enormi senza raggiungere il budget.
+    void prepareLongitudinal(const detail::MappingWork &work) {
+        std::vector<double> nodes = meridian->cuts;
+        for (const auto &chart : charts) {
+            if (chart.affinePlane)
+                continue;
+            for (double v : chart.flat->vBreakpoints(chart.v))
+                nodes.push_back((v - chart.vOffset) / chart.vScale);
+        }
+        std::sort(nodes.begin(), nodes.end());
+        nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+        nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [&](double v) {
+            return v < meridian->cuts.front() || v > meridian->cuts.back();
+        }), nodes.end());
+        longitudinal.resize(nodes.size());
+        work.share(nodes.size(), 16, [&](std::size_t i) {
+            longitudinal[i] = charts.front().affinePlane
+                ? sense * charts.front().planeSpeedV * (nodes[i] - planeAnchorY)
+                : sense * (meridian->lengthAt(nodes[i]) - meridian->zero);
+        });
+    }
     Vec2 flatPoint(std::size_t patch, const Vec2 &uv) const {
         const auto &c = charts[patch];
         if (c.affinePlane)
@@ -238,11 +280,13 @@ struct SurfaceQuiltMap::Data {
         Vec2 uv;
         std::size_t patch;
     };
-    Contact contact(const Vec2 &flat, bool carrierOnly, std::map<double, double> *parameters = nullptr) const {
+    // Quota v gia' trovata per ogni lunghezza longitudinale: l'inversione della
+    // meridiana e' la parte costosa e molti punti hanno la stessa y.
+    using Parameters = detail::SharedMemo<1, double>;
+    Contact contact(const Vec2 &flat, bool carrierOnly, Parameters *parameters = nullptr) const {
         cancellationPoint();
         require(isFinite(flat), "Insieme di superfici: punto non finito.");
         double v;
-        const auto found = parameters ? parameters->find(flat.y()) : std::map<double, double>::iterator { };
         if (charts.front().affinePlane) {
             const auto &chart = charts.front();
             v = planeAnchorY + sense * flat.y() / chart.planeSpeedV;
@@ -252,15 +296,10 @@ struct SurfaceQuiltMap::Data {
             require(std::isfinite(v) && std::isfinite(margin) && chart.v.contains(v, margin),
                 "Insieme di superfici: lunghezza fuori dominio.");
             v = std::clamp(v, chart.v.lo, chart.v.hi);
-        } else if (parameters && found != parameters->end())
-            v = found->second;
-        else {
+        } else if (!parameters || !parameters->find({ flat.y() }, v)) {
             v = meridian->parameter(sense * flat.y());
-            if (parameters) {
-                if (parameters->size() >= 65536)
-                    parameters->clear();
-                parameters->emplace(flat.y(), v);
-            }
+            if (parameters)
+                parameters->store({ flat.y() }, v);
         }
         const auto index = charts.size() > 1 && flat.x() * primarySide < 0 ? 1 : 0;
         const auto &c = charts[index];
@@ -368,15 +407,19 @@ SurfaceQuiltMap::SurfaceQuiltMap(const std::vector<SurfaceTargetFace> &targets, 
         wa.first.contains(originA, 1e-12) && wa.second.contains(anchor.y(), 1e-12), "Insieme di superfici: ancoraggio fuori dominio.");
     data->meridian = std::make_shared<Meridian>(a.surface->uIso(originA), wa.second, anchor.y());
     data->planeAnchorY = anchor.y();
-    data->charts.emplace_back(targets[0], wa.first, wa.second, originA, targets.size() == 1);
-    if (targets.size() == 2) {
-        const auto w = window(first, targets[1].face);
-        data->charts.emplace_back(targets[1], w.first, w.second, originB);
-        auto &c = data->charts.back();
-        c.sign = sign;
-        c.vScale = scale;
-        c.vOffset = offset;
-    }
+    detail::RangeTeam::run(1, threadCount(0), 1, [&](std::size_t, detail::RangeTeam *team, std::size_t owner) {
+        const detail::MappingWork work { team, owner };
+        data->charts.emplace_back(targets[0], wa.first, wa.second, originA, work, targets.size() == 1);
+        if (targets.size() == 2) {
+            const auto w = window(first, targets[1].face);
+            data->charts.emplace_back(targets[1], w.first, w.second, originB, work);
+            auto &c = data->charts.back();
+            c.sign = sign;
+            c.vScale = scale;
+            c.vOffset = offset;
+        }
+        data->prepareLongitudinal(work);
+    });
     data_ = std::move(data);
 }
 Vec2 SurfaceQuiltMap::flatten(std::size_t patch, const Vec2 &uv) const {
@@ -614,6 +657,56 @@ Body SurfaceQuiltMap::flattenSheet(const Frame3 &plane, double tolerance,
 }
 Body SurfaceQuiltMap::bend(
     const Body &source, const SurfaceWrapOptions &options, BodyHistory *history, double *deviation) const {
+    auto result = std::move(bendAll({ &source }, options).front());
+    if (result.error)
+        std::rethrow_exception(result.error);
+    if (history)
+        *history = std::move(result.history);
+    if (deviation)
+        *deviation = result.deviation;
+    return std::move(result.body);
+}
+std::vector<SurfaceBendResult> SurfaceQuiltMap::bendAll(
+    const std::vector<const Body *> &sources, const SurfaceWrapOptions &options) const {
+    std::vector<SurfaceBendResult> results(sources.size());
+    // Prima i corpi con i bordi piu' suddivisi: quando non ne restano da
+    // iniziare, i worker liberi aiutano dentro quelli ancora in corso.
+    std::vector<std::size_t> cost(sources.size()), order(sources.size());
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        require(sources[i], "Insieme di superfici: corpo sorgente assente.");
+        for (auto id : sources[i]->edges()) {
+            const auto &edge = sources[i]->edge(id);
+            cost[i] += edge.curve->breakpoints(edge.range).size();
+        }
+    }
+    std::iota(order.begin(), order.end(), std::size_t(0));
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return cost[a] > cost[b]; });
+    const unsigned threads = threadCount(0);
+    // Le coordinate gia' trovate restano entro un tetto comune ai corpi in corso.
+    const std::size_t owners = std::max<std::size_t>(1, std::min<std::size_t>(threads, sources.size()));
+    const std::size_t memory = std::min<std::size_t>(200000, 1200000 / owners);
+    // Oltre il primo errore in ordine di sorgente non serve iniziare altri corpi.
+    std::atomic<std::size_t> failed { sources.size() };
+    detail::RangeTeam::run(sources.size(), threads, unsigned(owners),
+        [&](std::size_t slot, detail::RangeTeam *team, std::size_t owner) {
+            const std::size_t i = order[slot];
+            if (i > failed.load(std::memory_order_acquire))
+                return;
+            auto &result = results[i];
+            try {
+                result.body = bendOne(*sources[i], options, result.history, result.deviation, { team, owner }, memory);
+            } catch (const OperationCancelled &) {
+                throw;
+            } catch (...) {
+                result.error = std::current_exception();
+                std::size_t seen = failed.load(std::memory_order_relaxed);
+                while (i < seen && !failed.compare_exchange_weak(seen, i, std::memory_order_acq_rel)) { }
+            }
+        });
+    return results;
+}
+Body SurfaceQuiltMap::bendOne(const Body &source, const SurfaceWrapOptions &options, BodyHistory &history,
+    double &deviation, const detail::MappingWork &work, std::size_t memory) const {
     require(std::isfinite(options.tolerance) && options.tolerance >= 1e-9 && options.tolerance <= .01,
         "Insieme di superfici: budget di fit non valido.");
     require(!options.rigid && std::isfinite(options.angle) && isFinite(options.shift)
@@ -631,24 +724,24 @@ Body SurfaceQuiltMap::bend(
             x = 0;
         return Vec3(x, s * q.x() + c * q.y() + options.shift.y(), q.z() + options.normalOffset);
     };
-    // Cache locale alla singola piegatura: nessuno stato condiviso mutabile,
-    // nessun riuso dopo modifiche di riferimenti o parametri.
-    std::map<double, double> parameters;
-    std::map<std::tuple<double, double, bool>, Data::Contact> contacts;
+    // Cache locale alla singola piegatura: nessun riuso dopo modifiche di
+    // riferimenti o parametri. contact e' una funzione pura, quindi i worker
+    // che aiutano su questo corpo possono condividerla.
+    Data::Parameters parameters(65536);
+    detail::SharedMemo<3, Data::Contact> contacts(memory);
+    const auto contactAt = [&](const Vec3 &q, bool carrier) {
+        const std::array<double, 3> key { q.x(), q.y(), carrier ? 1. : 0. };
+        Data::Contact hit;
+        if (!contacts.find(key, hit)) {
+            hit = data_->contact(Vec2(q.x(), q.y()), carrier, &parameters);
+            contacts.store(key, hit);
+        }
+        return hit;
+    };
     const auto mapped = [&](const Vec3 &p, bool carrier) {
         cancellationPoint();
         const auto q = flat(p);
-        const auto key = std::make_tuple(q.x(), q.y(), carrier);
-        auto it = contacts.find(key);
-        Data::Contact hit;
-        if (it != contacts.end())
-            hit = it->second;
-        else {
-            hit = data_->contact(Vec2(q.x(), q.y()), carrier, &parameters);
-            if (contacts.size() >= 200000)
-                contacts.clear();
-            contacts.emplace(key, hit);
-        }
+        const auto hit = contactAt(q, carrier);
         return hit.point + q.z() * hit.normal;
     };
     std::vector<Plane> cuts;
@@ -656,27 +749,11 @@ Body SurfaceQuiltMap::bend(
         const auto n = c * options.sourcePlane.xDir() - s * options.sourcePlane.yDir();
         cuts.emplace_back(Frame3(options.sourcePlane.origin() - options.shift.x() * n, n, options.sourcePlane.zDir()));
     }
-    // La coordinata longitudinale e' indipendente da X: i nodi dei
-    // carrier e della mappa appiattita hanno controimmagini piane esatte.
-    // Il fit deve conservarle; raffinare attraverso tali discontinuita'
-    // di derivata produce griglie enormi senza raggiungere il budget.
-    std::vector<double> longitudinal=data_->meridian->cuts;
-    for (const auto &chart : data_->charts) {
-        if (chart.affinePlane)
-            continue;
-        for (double v : chart.flat->vBreakpoints(chart.v))
-            longitudinal.push_back((v-chart.vOffset)/chart.vScale);
-    }
-    std::sort(longitudinal.begin(),longitudinal.end());
-    longitudinal.erase(std::unique(longitudinal.begin(),longitudinal.end()),longitudinal.end());
+    // Le controimmagini piane dei nodi longitudinali sono della mappa.
     const auto along=s*options.sourcePlane.xDir()+c*options.sourcePlane.yDir();
-    for(double v:longitudinal) {
-        if(v<data_->meridian->cuts.front()||v>data_->meridian->cuts.back())continue;
-        const double y = data_->charts.front().affinePlane
-            ? data_->sense * data_->charts.front().planeSpeedV * (v-data_->planeAnchorY)
-            : data_->sense*(data_->meridian->lengthAt(v)-data_->meridian->zero);
+    cuts.reserve(cuts.size()+data_->longitudinal.size());
+    for(double y:data_->longitudinal)
         cuts.emplace_back(Frame3(options.sourcePlane.origin()+(y-options.shift.y())*along,along,options.sourcePlane.zDir()));
-    }
     const auto faceImage=[&](FaceId id) {
         detail::MappingFaceImage image;
         const auto &face=source.face(id);
@@ -699,7 +776,7 @@ Body SurfaceQuiltMap::bend(
         image.surface=carrier.surface;
         image.sense=dot((face.sense?1.:-1.)*plane.zDir(),options.sourcePlane.zDir())>0?carrier.sense:!carrier.sense;
         image.parameters=[&,patch](const Vec3 &p) {
-            const auto q=flat(p);const auto hit=data_->contact(Vec2(q.x(),q.y()),false,&parameters);
+            const auto q=flat(p);const auto hit=contactAt(q,false);
             require(hit.patch==patch||q.x()==0,"Insieme di superfici: faccia attraversa la giunzione.");
             if(hit.patch==patch)return hit.uv;
             const auto &from=data_->charts[hit.patch];const auto &to=data_->charts[patch];
@@ -717,8 +794,8 @@ Body SurfaceQuiltMap::bend(
             } else {
                 for(auto loop:face.loops)for(auto use:source.loopFins(loop)) {
                     const auto &edge=source.edge(source.fin(use).edge);
-                    const auto uvCurve=fitCurve([&](double t){const auto uv=image.parameters(edge.curve->point(t));return Vec3(uv.x(),uv.y(),0);},
-                        edge.range,edge.curve->breakpoints(edge.range),1e-12);
+                    const auto uvCurve=detail::fitCurveInTeam([&](double t){const auto uv=image.parameters(edge.curve->point(t));return Vec3(uv.x(),uv.y(),0);},
+                        edge.range,edge.curve->breakpoints(edge.range),1e-12,nullptr,work.team,work.owner);
                     uvBounds.add(curveBox(*uvCurve,edge.range));
                 }
                 image.surface=offsetSurface(*carrier.surface,(carrier.sense?1.:-1.)*height,
@@ -729,6 +806,6 @@ Body SurfaceQuiltMap::bend(
     };
     return detail::mapBodyByFunction(
         source, [&](const Vec3 &p) { return mapped(p, false); }, [&](const Vec3 &p) { return mapped(p, true); },
-        options.tolerance, history, deviation, cuts, .01, 5, faceImage);
+        options.tolerance, &history, &deviation, cuts, .01, 5, faceImage, work);
 }
 }

@@ -1645,8 +1645,8 @@ static std::shared_ptr<BSplineCurve<3>> fitCurveImpl(const std::function<Vec3(do
     };
     const std::size_t spans = cuts.size() - 1;
     Block resultBlock;
-    if (work.team && spans >= 32 && spans <= 4096 && !certificate) {
-        // Solo il fit interno della cucitura legge geometrie immutabili.
+    if (work.team && spans >= 32 && spans <= maxVisits && !certificate) {
+        // Solo i fit interni di cucitura e deformazione leggono geometrie immutabili.
         // Ogni campata ha le sue derivate unilaterali. I blocchi usano
         // il passo dell'intero bordo e un unico limite di raffinamento.
         constexpr std::size_t grain = 4;
@@ -1680,6 +1680,10 @@ static std::shared_ptr<BSplineCurve<3>> fitCurveImpl(const std::function<Vec3(do
 std::shared_ptr<BSplineCurve<3>> fitCurve(const std::function<Vec3(double)> &f, const Interval &range,
     const std::vector<double> &breaks, double tolerance, double *deviation) {
     return fitCurveImpl(f, range, breaks, tolerance, deviation, nullptr);
+}
+std::shared_ptr<BSplineCurve<3>> detail::fitCurveInTeam(const std::function<Vec3(double)> &f, const Interval &range,
+    const std::vector<double> &breaks, double tolerance, double *deviation, RangeTeam *team, std::size_t owner) {
+    return fitCurveImpl(f, range, breaks, tolerance, deviation, nullptr, false, {team, owner});
 }
 std::shared_ptr<BSplineCurve<3>> fitCurveCertified(const std::function<Vec3(double)> &f, const Interval &range,
     const std::vector<double> &breaks, double tolerance, const CurveFitErrorBound &bound, double *deviation) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QColor>
 #include <QDataStream>
 #include <QIODevice>
 #include <QList>
@@ -43,6 +44,14 @@ public:
     }
     DataStream &operator>>(QString &value) {
         if (checkBytes(true)) static_cast<QDataStream &>(*this) >> value;
+        return *this;
+    }
+    // Qt converte il primo byte in QColor::Spec senza controllarlo.
+    DataStream &operator>>(QColor &value) {
+        char spec = 0;
+        if (status() == Ok && device() && device()->peek(&spec, 1) == 1 && (spec < QColor::Invalid || spec > QColor::ExtendedRgb))
+            setStatus(ReadCorruptData);
+        if (status() == Ok) static_cast<QDataStream &>(*this) >> value;
         return *this;
     }
     DataStream &operator>>(QStringList &values) {

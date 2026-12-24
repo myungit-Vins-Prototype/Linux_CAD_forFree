@@ -43,6 +43,10 @@ std::vector<double> quadrantBreakpoints(const Interval &range) {
     cancellationPoint();
     if (!range.isFinite() || range.lo > range.hi)
         throw std::invalid_argument("quadrantBreakpoints: intervallo non valido");
+    // Oltre un milione di quadranti il tratto viene da dati corrotti: la
+    // tabella occuperebbe tutta la memoria prima di qualunque controllo.
+    if (range.length() > kHalfPi * (1 << 20))
+        throw std::domain_error("quadrantBreakpoints: troppi giri nell'intervallo");
     std::vector<double> result{range.lo};
     // At large phases the endpoint slack must not consume whole quadrants.
     const double tolerance = std::min(1.0e-12 * std::max(1.0, std::fabs(range.hi)), 0.25 * kHalfPi);

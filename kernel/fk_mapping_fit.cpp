@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <map>
-#include <tuple>
 #include <stdexcept>
 namespace ForgeCad::Kernel::detail {
 namespace {
@@ -48,7 +46,8 @@ std::array<Vec3, 6> quintic(const std::array<Vec3, 6> &f) {
 // La griglia e' raffinata in base allo scarto misurato nello stesso dominio UV.
 SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
     const std::function<Vec3(double, double)> &f, const MappingJetFunction &analyticJet, double tolerance,
-    double &deviation, double derivativeFraction, int degree, double uPeriod, double vPeriod) {
+    double &deviation, double derivativeFraction, int degree, double uPeriod, double vPeriod,
+    const MappingWork &work, const MappingPrepareFunction &prepareV) {
     require(us.size() >= 2 && vs.size() >= 2, "Deformazione: dominio senza campate.");
     require(std::isfinite(tolerance) && tolerance > 0, "Deformazione: tolleranza di fit non valida.");
     const auto validGrid = [](const std::vector<double> &grid) {
@@ -72,8 +71,6 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
         return error;
     };
     using Jet = MappingJet;
-    using Key = std::tuple<double, double, int, int>;
-    std::map<Key, Jet> jets;
     const auto originalU = us, originalV = vs;
     struct Stencil {
         std::array<double, 5> positions, weights;
@@ -102,20 +99,12 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
         }
         return out;
     };
-    const auto jet = [&](double u, double v, int su, int sv) {
-        if (!std::binary_search(originalU.begin(), originalU.end(), u))
-            su = 0;
-        if (!std::binary_search(originalV.begin(), originalV.end(), v))
-            sv = 0;
-        const Key key { u, v, su, sv };
-        const auto found = jets.find(key);
-        if (found != jets.end())
-            return found->second;
+    // Derivate da un lato solo sui nodi sorgenti; altrove il lato non conta.
+    const auto computeJet = [&](double u, double v, int su, int sv) {
         if (analyticJet) {
             auto result = analyticJet(u, v, su, sv);
             require(isFinite(result.p) && isFinite(result.pu) && isFinite(result.pv) && isFinite(result.puv),
                 "Deformazione: jet analitico non finito.");
-            jets.emplace(key, result);
             return result;
         }
         const auto a = stencil(u, su, us), b = stencil(v, sv, vs);
@@ -147,27 +136,96 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
         }
         require(
             isFinite(result.pu) && isFinite(result.pv) && isFinite(result.puv), "Deformazione: derivate non finite.");
-        jets.emplace(key, result);
         return result;
     };
     const std::vector<double> probes = degree == 5 ? std::vector<double> { .1, .2, .3, .4, .5, .6, .7, .8, .9 }
                                                    : std::vector<double> { .125, .25, .5, .75, .875 };
     for (int round = 0; round < 24; ++round) {
         cancellationPoint();
-        // Il passo delle derivate segue il raffinamento: un passo fisso sul
-        // dominio iniziale attraversava dettagli NURBS anche nelle celle fini.
-        jets.clear();
         const std::size_t nu = us.size() - 1, nv = vs.size() - 1;
         require(nu <= 65536 / nv && (degree * nu + 1) <= 200000 / (degree * nv + 1),
             "Deformazione: griglia NURBS oltre il budget.");
+        // Il passo delle derivate segue il raffinamento: un passo fisso sul
+        // dominio iniziale attraversava dettagli NURBS anche nelle celle fini.
+        // I jet di un giro si calcolano una volta per nodo e per lato: due posti
+        // per nodo in ogni direzione (lato sinistro e destro, lo stesso posto
+        // quando il lato non conta).
+        struct Side { double at; int side; };
+        const auto sidesOf = [](const std::vector<double> &grid, const std::vector<double> &original) {
+            std::vector<Side> sides;
+            sides.reserve(2 * grid.size());
+            for (double t : grid) {
+                const bool source = std::binary_search(original.begin(), original.end(), t);
+                sides.push_back({ t, source ? -1 : 0 });
+                sides.push_back({ t, source ? 1 : 0 });
+            }
+            return sides;
+        };
+        const auto sideU = sidesOf(us, originalU), sideV = sidesOf(vs, originalV);
+        const auto slot = [](std::size_t node, int side, const std::vector<Side> &sides) {
+            return 2 * node + (side > 0 && sides[2 * node].side ? 1 : 0);
+        };
+        if (prepareV) {
+            std::vector<double> needed;
+            for (std::size_t j = 0; j <= nv; ++j)
+                for (int side : { -1, 1 }) {
+                    if (j == (side < 0 ? 0 : nv)) continue;
+                    const auto &at = sideV[slot(j, side, sideV)];
+                    needed.push_back(at.at);
+                    if (!analyticJet)
+                        for (double t : stencil(at.at, at.side, vs).positions) needed.push_back(t);
+                }
+            for (std::size_t j = 0; j < nv; ++j) {
+                for (double q : { 0., 1. }) needed.push_back(vs[j] + (vs[j + 1] - vs[j]) * q);
+                for (double q : probes) needed.push_back(vs[j] + (vs[j + 1] - vs[j]) * q);
+            }
+            std::sort(needed.begin(), needed.end());
+            needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
+            prepareV(needed);
+        }
+        // Un jet mancato si segnala dalla cella che lo usa, come in sequenza.
+        struct Node { Jet jet; std::exception_ptr error; bool ready = false; };
+        std::vector<Node> jets;
+        const std::size_t jetColumns = sideV.size();
+        const auto prepareJet = [&](std::size_t a, std::size_t b) {
+            Node &node = jets[a * jetColumns + b];
+            if (node.ready) return;
+            node.ready = true;
+            try { node.jet = computeJet(sideU[a].at, sideV[b].at, sideU[a].side, sideV[b].side); }
+            catch (const OperationCancelled &) { throw; }
+            catch (...) { node.error = std::current_exception(); }
+        };
+        jets.resize(sideU.size() * jetColumns);
+        // In sequenza ogni jet nasce quando serve; il gruppo li prepara prima.
+        if (work.team && nu * nv > 1) {
+            // Lati presenti: gli estremi ne hanno uno, i nodi aggiunti uno solo.
+            const auto present = [](const std::vector<Side> &sides) {
+                std::vector<std::size_t> slots;
+                for (std::size_t a = 0; a < sides.size(); ++a)
+                    if (a % 2 ? sides[a].side && a + 1 < sides.size() : !sides[a].side || a > 0) slots.push_back(a);
+                return slots;
+            };
+            const auto rows = present(sideU), columns = present(sideV);
+            work.share(rows.size() * columns.size(), 4, [&](std::size_t k) {
+                prepareJet(rows[k / columns.size()], columns[k % columns.size()]);
+            });
+        }
+        const auto jet = [&](std::size_t i, std::size_t j, int su, int sv) -> Jet {
+            const auto a = slot(i, su, sideU), b = slot(j, sv, sideV);
+            prepareJet(a, b);
+            const Node &node = jets[a * jetColumns + b];
+            if (node.error) std::rethrow_exception(node.error);
+            return node.jet;
+        };
         std::vector<Cell> cells(nu * nv);
         std::vector<bool> splitU(nu, false), splitV(nv, false);
         bool done = true;
         double worst = 0;
-        for (std::size_t i = 0; i < nu; ++i)
-            for (std::size_t j = 0; j < nv; ++j) {
-                cancellationPoint();
-                Cell &cell = cells[i * nv + j];
+        struct Outcome { double worst = 0; bool splitU = false, splitV = false; };
+        std::vector<Outcome> outcomes(nu * nv);
+        work.share(nu * nv, 1, [&](std::size_t index) {
+                const std::size_t i = index / nv, j = index % nv;
+                Cell &cell = cells[index];
                 const double hu = us[i + 1] - us[i], hv = vs[j + 1] - vs[j];
                 require(hu > 0 && hv > 0, "Deformazione: campata nulla.");
                 // Hermite: le celle lisce condividono punti e derivate, evitando
@@ -183,7 +241,7 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
                             if (!du && !dv)
                                 functional[a][b] = value(u, v);
                             else if (du && dv)
-                                functional[a][b] = (hu * hv) * jet(u, v, a == 1 ? 1 : -1, b == 1 ? 1 : -1).puv;
+                                functional[a][b] = (hu * hv) * jet(a <= 1 ? i : i + 1, b <= 1 ? j : j + 1, a == 1 ? 1 : -1, b == 1 ? 1 : -1).puv;
                             else {
                                 const bool derivativeU = du;
                                 const double t = du ? u : v;
@@ -222,9 +280,8 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
                 } else
                     for (int cu = 0; cu < 2; ++cu)
                         for (int cv = 0; cv < 2; ++cv) {
-                            const double u = cu ? us[i + 1] : us[i], v = cv ? vs[j + 1] : vs[j];
                             const int su = cu ? -1 : 1, sv = cv ? -1 : 1;
-                            const auto data = jet(u, v, su, sv);
+                            const auto data = jet(i + cu, j + cv, su, sv);
                             const int a = cu ? 3 : 0, b = cv ? 3 : 0, a2 = cu ? 2 : 1, b2 = cv ? 2 : 1;
                             cell[a][b] = data.p;
                             cell[a2][b] = data.p + (su * hu / 3.) * data.pu;
@@ -247,16 +304,23 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
                         inside = std::max(
                             inside, finiteDistance(cellPoint(cell, q, r, degree), value(us[i] + hu * q, vs[j] + hv * r)));
                 }
-                worst = std::max({ worst, alongU, alongV, inside });
-                if (std::max({ alongU, alongV, inside }) > tolerance) {
-                    done = false;
-                    bool u = alongU > .5 * tolerance, v = alongV > .5 * tolerance;
-                    if (!u && !v)
-                        u = v = true;
-                    splitU[i] = splitU[i] || u;
-                    splitV[j] = splitV[j] || v;
+                Outcome &outcome = outcomes[index];
+                outcome.worst = std::max({ alongU, alongV, inside });
+                if (outcome.worst > tolerance) {
+                    outcome.splitU = alongU > .5 * tolerance;
+                    outcome.splitV = alongV > .5 * tolerance;
+                    if (!outcome.splitU && !outcome.splitV)
+                        outcome.splitU = outcome.splitV = true;
                 }
-            }
+        });
+        for (std::size_t index = 0; index < outcomes.size(); ++index) {
+            const Outcome &outcome = outcomes[index];
+            worst = std::max(worst, outcome.worst);
+            if (!outcome.splitU && !outcome.splitV) continue;
+            done = false;
+            splitU[index / nv] = splitU[index / nv] || outcome.splitU;
+            splitV[index % nv] = splitV[index % nv] || outcome.splitV;
+        }
         if (done) {
             const auto knots = [degree](const std::vector<double> &grid) {
                 std::vector<double> k { grid.front() };

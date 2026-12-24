@@ -40,6 +40,7 @@
 #include "fk_occt_import.h"
 #include "fk_tessellate.h"
 #include "fk_test.h"
+#include "fk_test_path.h"
 #include "fk_test_util.h"
 
 using namespace fktest;
@@ -187,7 +188,7 @@ FK_TEST(OcctImportStepRoundTrip) {
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Pnt(-2, -2, 0), 4.0, 4.0, 2.0).Shape();
     const TopoDS_Shape sphere = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 2), 1.2).Shape();
     const TopoDS_Shape shape = BRepAlgoAPI_Cut(box, sphere).Shape();
-    const std::string path = std::string(P_tmpdir) + "/forgekernel_occt_import_test.step";
+    const std::string path = fktest::temporaryPath("forgekernel_occt_import_test.step");
     STEPControl_Writer writer;
     FK_CHECK(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
     FK_CHECK(writer.Write(path.c_str()) == IFSelect_RetDone);
