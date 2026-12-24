@@ -87,8 +87,11 @@ std::size_t parseReal(const char *begin, const char *end, double &value) {
     if (p < end && *p == '+') ++p;
     // La grammatica decimale dei file ("1.", ".5", "2.E-07").
 #if FORGEKERNEL_HAS_FLOAT_FROM_CHARS
-    const std::from_chars_result r = std::from_chars(p, end, value, std::chars_format::general);
+    // La libc++ di macOS modifica il risultato anche fuori intervallo.
+    double parsed = 0.0;
+    const std::from_chars_result r = std::from_chars(p, end, parsed, std::chars_format::general);
     if (r.ec != std::errc() || r.ptr == p) return 0;
+    value = parsed;
     return std::size_t(r.ptr - begin);
 #else
     // Alcune libc++ Apple non hanno ancora from_chars(double). Isolare il

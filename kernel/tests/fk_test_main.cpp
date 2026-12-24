@@ -23,11 +23,17 @@ void reportFailure(const char *file, int line, const std::string &message) {
 }
 
 // Uso: forgekernel_tests [filtro]  (esegue i test il cui nome contiene il filtro)
+//      forgekernel_tests --list | --exact nome  (per dividere la suite in processi)
 int main(int argc, char **argv) {
-    const char *filter = argc > 1 ? argv[1] : nullptr;
+    if (argc == 2 && !std::strcmp(argv[1], "--list")) {
+        for (const fktest::TestCase &test : fktest::registry()) std::cout << test.name << "\n";
+        return 0;
+    }
+    const bool exact = argc == 3 && !std::strcmp(argv[1], "--exact");
+    const char *filter = exact ? argv[2] : argc > 1 ? argv[1] : nullptr;
     int run = 0, failed = 0;
     for (const fktest::TestCase &test : fktest::registry()) {
-        if (filter && !std::strstr(test.name, filter)) continue;
+        if (filter && (exact ? std::strcmp(test.name, filter) != 0 : !std::strstr(test.name, filter))) continue;
         ++run;
         fktest::failures = 0;
         try {

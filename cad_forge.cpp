@@ -2368,6 +2368,7 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
     const std::unique_ptr<SurfaceBatchEvaluator> accelerator = makeTessellationAccelerator();
     options.accelerator = accelerator.get();
     Tessellation mesh = tessellateForDisplay(body, options);
+    display.failedFaces = mesh.failedFaces;
     qsizetype points = 0, corners = 0;
     for (const auto &face : mesh.faces) {
         points += qsizetype(face.points.size());

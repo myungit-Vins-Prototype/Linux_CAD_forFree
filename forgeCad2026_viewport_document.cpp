@@ -227,7 +227,7 @@ void CadViewport::loadPreviewDocument(DocumentState state) {
     for (ExtrusionObject &body : extrusions_) {
         if (body.forgeBody) {
             body.solid = !body.forgeBody->isSheet();
-            if (body.display.quality != 0) ForgeCad::tessellateGeometry(body, 0, body.display);
+            if (body.display.quality != 0) ForgeCad::tessellateForScene(body, 0, body.display);
         } else {
             body.display = {};
         }
@@ -458,7 +458,7 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
                 if (item.translatedFrom<0 && !item.instance) {
                     ForgeCad::Kernel::RefinementBudget scratch(scratchBytes);
                     ForgeCad::Kernel::FaceWorkerScope budget(k<split.leading ? split.faces : 1u);
-                    ForgeCad::tessellateGeometry(item.source,quality,item.display);
+                    ForgeCad::tessellateForScene(item.source,quality,item.display);
                 }
             });
             if (!copies.empty()) ForgeCad::Kernel::parallelFor(copies.size(),adaptive ? threads : cores,[&](std::size_t k) {
@@ -469,7 +469,9 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
                 for (auto &edge:display.edges) for (auto &point:edge) point+=item.offset;
                 for (auto &point:display.faceLabelPoints) point+=item.offset;
                 for (auto &curve:display.constructionCurves) for (auto &point:curve) point+=item.offset;
-                display.rayIndex=std::make_shared<ForgeCad::Kernel::RayFaceIndex>(*item.source.forgeBody);
+                // Con la base non disponibile la copia ne riporta lo stesso esito.
+                if (display.failure.isEmpty())
+                    display.rayIndex=std::make_shared<ForgeCad::Kernel::RayFaceIndex>(*item.source.forgeBody);
             });
         });
         if (self->tessellationQuality_!=quality) return;
@@ -489,14 +491,21 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
                     self->extrusions_[item.index].display=std::move(item.source.display);
                     continue;
                 }
-                ForgeCad::tessellateGeometry(item.source,quality,item.display);
+                ForgeCad::tessellateForScene(item.source,quality,item.display);
             }
             if (current.display.quality >= 0 && current.display.quality < quality) {
                 const auto bytes=quint64(item.display.vertexStorageBytes());
                 newBytes += bytes;
                 publishedBytes += bytes;
             }
-            self->extrusions_[item.index].display=std::move(item.display);
+            auto &shown=self->extrusions_[item.index].display;
+            if (!item.display.failure.isEmpty() && shown.quality>=0) {
+                // Lo stesso B-rep ha gia' una mesh a un'altra qualita': resta in vista.
+                shown.quality=quality;
+                shown.failure=std::move(item.display.failure);
+                continue;
+            }
+            shown=std::move(item.display);
             ForgeCad::configurePatternInstances(self->extrusions_[item.index],item.index,self->sketches_,self->extrusions_);
         }
         if (currentPreviewBodies) self->previewCacheBodies_ = self->extrusions_;
@@ -505,6 +514,30 @@ void CadViewport::ensureBodyDisplays(const QVector<int> &indices) const {
     }
     if (profile)
         std::fprintf(stderr,"PROFILO mesh richieste: %zu corpi, %u worker, %lld ms\n",pending.size(),peakWorkers,static_cast<long long>(timer.elapsed()));
+    self->reportDisplayIssues();
+}
+
+// Un solo avviso per situazione. Gli errori di costruzione hanno la precedenza;
+// l'albero mantiene comunque il segnale sul corpo.
+void CadViewport::reportDisplayIssues() {
+    QStringList lines;
+    int hidden = 0;
+    for (int index = 0; index < extrusions_.size(); ++index) {
+        const auto &body = extrusions_.at(index);
+        const QString issue = ForgeCad::displayIssue(body.display);
+        if (issue.isEmpty() || !isBodyDrawn(index)) continue;
+        if (lines.size() < 3) lines.append(QStringLiteral("%1: %2.").arg(body.name, issue));
+        else ++hidden;
+    }
+    if (hidden) lines.append(QStringLiteral("Altri %1 corpi con lo stesso problema.").arg(hidden));
+    QString message;
+    if (!lines.isEmpty())
+        message = QStringLiteral("Vista incompleta. La geometria esatta non è cambiata.\n") + lines.join(QLatin1Char('\n'));
+    if (message == displayIssueReported_) return;
+    const bool ownPanel = !displayIssueReported_.isEmpty() && buildDiagnosticError_ == displayIssueReported_;
+    if (!ownPanel && !buildDiagnosticError_.isEmpty()) return;
+    displayIssueReported_ = message;
+    showBuildDiagnostic(message, {});
 }
 
 void CadViewport::refreshSketchContext() {
@@ -1888,7 +1921,7 @@ QString CadViewport::createSheetExtend(int sheet, const QVector<EdgePoint> &edge
     if (takePreviewResult(body, -1, &previewError)) {
         if (!previewError.isEmpty()) return previewError;
         if (body.display.vertices.isEmpty() && body.display.edges.isEmpty())
-            ForgeCad::tessellateGeometry(body, tessellationQuality_, body.display);
+            ForgeCad::tessellateForScene(body, tessellationQuality_, body.display);
     } else {
         rebuildBody(body, int(extrusions_.size()));
     }
@@ -2209,7 +2242,7 @@ QStringList CadViewport::importParts(const QVector<ForgeCad::ImportedPart> &part
                 ForgeCad::registerImportedHistory(body.forgeBody);
                 ForgeCad::registerFeatureGenealogy(body,int(extrusions_.size()+prepared.size()),sketches_,extrusions_);
             }
-            ForgeCad::tessellateGeometry(body, quality, body.display);
+            ForgeCad::tessellateForScene(body, quality, body.display);
             prepared.append(std::move(body));
             ++completed;
         }
@@ -2490,7 +2523,10 @@ void CadViewport::notifyDocumentChange(DocumentChange change, bool showHistoryBu
             break;
         }
     }
-    if (!geometryOnly_) warmPickCaches();
+    if (!geometryOnly_) {
+        reportDisplayIssues();
+        warmPickCaches();
+    }
     if (documentChangedCallback_) documentChangedCallback_(change);
     update();
 }
@@ -3115,7 +3151,7 @@ void CadViewport::runWhileResponsive(const std::function<void()> &task) {
 }
 
 void CadViewport::tessellateBody(ExtrusionObject &body, int index ) const {
-    ForgeCad::tessellateGeometry(body, tessellationQuality_, body.display);
+    ForgeCad::tessellateForScene(body, tessellationQuality_, body.display);
     if (index >= 0) ForgeCad::configurePatternInstances(body, index, sketches_, extrusions_);
 }
 

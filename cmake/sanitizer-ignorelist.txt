@@ -1,0 +1,4 @@
+# OpenCASCADE serve solo ai confronti: i suoi header generano segnalazioni
+# UBSan estranee al kernel. AddressSanitizer resta attivo anche li'.
+[undefined]
+src:*/opencascade/*

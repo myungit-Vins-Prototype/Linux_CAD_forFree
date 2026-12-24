@@ -122,3 +122,90 @@ jobs:
             ${{ runner.temp }}/ctest.xml
             build-ci/Testing/Temporary/LastTest.log
             build-ci/Testing/Temporary/LastTestsFailed.log
+
+  kernel-sanitizers:
+    name: Linux kernel ASan e UBSan (${{ matrix.shard }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Scarica i sorgenti
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Installa le dipendenze
+        timeout-minutes: 15
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          # I mirror cloud Azure ed EC2 possono bloccarsi durante i download.
+          # Cambia solo quei mirror sui runner effimeri; firme APT invariate.
+          sudo python3 - <<'PYAPT'
+          import re
+          from pathlib import Path
+          cloud_archive = re.compile(
+              r"https?://(?:azure|[a-z0-9-]+\.ec2)\.archive\.ubuntu\.com/ubuntu(?=/|\s|$)")
+          directory = Path('/etc/apt/sources.list.d')
+          # Ubuntu usa anche mirror+file:/etc/apt/apt-mirrors.txt:
+          # cambiare solo .list/.sources lascia Azure attivo nei download.
+          paths = [Path('/etc/apt/sources.list'), Path('/etc/apt/apt-mirrors.txt'),
+                   Path('/etc/apt/apt-security-mirrors.txt'), *directory.glob('*.list'), *directory.glob('*.sources')]
+          for path in paths:
+              if not path.is_file():
+                  continue
+              original = path.read_text()
+              updated = cloud_archive.sub("https://archive.ubuntu.com/ubuntu", original)
+              if updated != original:
+                  path.write_text(updated)
+                  print('Mirror Ubuntu principale:', path)
+          PYAPT
+          forgecad_apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${forgecad_apt_options[@]}" update 2>&1 | tee "$RUNNER_TEMP/dependencies.log"
+          sudo apt-get "${forgecad_apt_options[@]}" install --no-install-recommends -y \
+            build-essential clang cmake ninja-build qt6-base-dev libqt6opengl6-dev \
+            libgl1-mesa-dev zlib1g-dev libzstd-dev \
+            libocct-foundation-dev libocct-modeling-data-dev \
+            libocct-modeling-algorithms-dev libocct-data-exchange-dev \
+            libocct-visualization-dev \
+            2>&1 | tee -a "$RUNNER_TEMP/dependencies.log"
+
+      - name: Configura il kernel con i sanitizer
+        run: |
+          cmake -S . -B build-sanitizer -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fsanitize-ignorelist=$PWD/cmake/sanitizer-ignorelist.txt" \
+            -DFORGECAD_ENABLE_CUDA=OFF \
+            -DFORGECAD_BUILD_VIEW_TESTS=OFF \
+            -DFORGECAD_BUILD_RIBBON_PREVIEW=OFF \
+            2>&1 | tee "$RUNNER_TEMP/configure.log"
+
+      - name: Compila il kernel e i suoi test
+        run: cmake --build build-sanitizer --parallel 4 --target kernel/all 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Esegui i test del kernel
+        run: |
+          python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 4 \
+            --shard ${{ matrix.shard }}/3 --logs "$RUNNER_TEMP/sanitizer" \
+            2>&1 | tee "$RUNNER_TEMP/sanitizer.log"
+
+      - name: Conserva i risultati e i log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-sanitizer-${{ matrix.shard }}-logs
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/dependencies.log
+            ${{ runner.temp }}/configure.log
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/sanitizer.log
+            ${{ runner.temp }}/sanitizer

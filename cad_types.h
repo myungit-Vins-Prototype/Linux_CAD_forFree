@@ -338,6 +338,10 @@ struct BodyDisplay {
     std::shared_ptr<const BodyDisplay> instancedBase;
     QVector<QMatrix4x4> instanceTransforms;
     int quality = -1;
+    // Esito dell'ultima preparazione, non salvato nei documenti: facce rimaste
+    // senza triangoli e motivo di una mesh mancante. Il B-rep resta valido.
+    int failedFaces = 0;
+    QString failure;
 };
 
 // Funzione che genera un corpo che non e' una booleana (operation = -1).

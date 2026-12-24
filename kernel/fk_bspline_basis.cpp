@@ -42,7 +42,9 @@ int findSpan(const std::vector<double> &knots, int degree, int poleCount, double
         while (knots[span] >= knots[n + 1]) --span;
         return span;
     }
-    if (t <= knots[p]) {
+    // Forma negata: anche NaN usa il primo tratto e produce un risultato NaN,
+    // mentre la ricerca darebbe un indice oltre l'ultimo polo.
+    if (!(t > knots[p])) {
         int span = p;
         while (knots[span + 1] <= knots[p]) ++span;
         return span;
@@ -69,7 +71,7 @@ int findSpan(const std::vector<double> &knots, int degree, int poleCount, double
 int findSpanLeft(const std::vector<double> &knots, int degree, int poleCount, double t) {
     const int p = degree;
     const int n = poleCount - 1;
-    if (t <= knots[p] || t > knots[n + 1]) return findSpan(knots, degree, poleCount, t);
+    if (!(t > knots[p] && t <= knots[n + 1])) return findSpan(knots, degree, poleCount, t);
     const auto begin = knots.begin();
     return int(std::lower_bound(begin + p, begin + n + 2, t) - begin) - 1;
 }

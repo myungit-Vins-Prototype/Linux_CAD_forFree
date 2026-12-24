@@ -20,6 +20,11 @@ void buildGeometry(ExtrusionObject &body, int index, const QVector<SketchObject>
 void buildBody(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches,
                const QVector<ExtrusionObject> &bodies, int quality, bool prepareDisplay = true);
 void tessellateGeometry(const ExtrusionObject &body, int quality, BodyDisplay &display);
+// Come tessellateGeometry, ma un errore resta in display.failure: la mesh di
+// un corpo non deve interrompere il documento. L'annullamento si propaga.
+void tessellateForScene(const ExtrusionObject &body, int quality, BodyDisplay &display);
+// Avviso per una mesh mancante o incompleta, vuoto se la mesh e' completa.
+QString displayIssue(const BodyDisplay &display);
 void configurePatternInstances(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches,
                                const QVector<ExtrusionObject> &bodies);
 

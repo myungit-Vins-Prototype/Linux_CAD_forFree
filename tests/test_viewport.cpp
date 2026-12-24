@@ -1248,6 +1248,7 @@ static void solidTrims() {
 #include "test_advanced_fillets.h"
 #include "test_fillet_refinements.h"
 #include "test_lazy_mesh.h"
+#include "test_display_failure.h"
 #include "test_display_mesh.h"
 #include "test_thread_edges.h"
 #include "test_mesh_memory.h"
@@ -19018,6 +19019,11 @@ int main(int argc, char **argv) {
     }
     if (app.arguments().contains(QStringLiteral("--lazy-mesh"))) {
         try { ViewportInteractionTest::lazyMeshTests(); }
+        catch(const std::exception &error){std::cerr<<error.what()<<std::endl;return 1;}
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--display-failure"))) {
+        try { ViewportInteractionTest::displayFailureTests(); }
         catch(const std::exception &error){std::cerr<<error.what()<<std::endl;return 1;}
         return 0;
     }

@@ -5,12 +5,12 @@
 #endif
 #include "cad_document_tabs.h"
 #include "cad_performance_benchmark.h"
+#include "forgeCad2026_application.h"
 #include "forgeCad2026_application_theme.h"
 #ifdef FORGECAD_HAS_BGFX
 #include "cad_bgfx_startup.h"
 #endif
 
-#include <QApplication>
 #include "cad_gpu_broad_phase.h"
 #include <QIcon>
 #include <QSurfaceFormat>
@@ -34,7 +34,7 @@ static void requestCoreContext() {
 int main(int argc, char **argv) {
     requestCoreContext();
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
-    QApplication application(argc, argv);
+    ForgeCad::Application application(argc, argv);
     const QStringList arguments = application.arguments();
 #ifdef FORGECAD_PACKAGE_CHECK
     if (arguments.value(1) == "--check-oidn") return checkOidnFilter();

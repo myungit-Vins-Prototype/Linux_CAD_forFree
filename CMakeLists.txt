@@ -313,6 +313,8 @@ add_executable(forgecad
     cad_document_tabs.cpp
     cad_document_tabs.h
     cad_widget_context.h
+    forgeCad2026_application.cpp
+    forgeCad2026_application.h
     forgeCad2026_application_theme.cpp
     forgeCad2026_application_theme.h
     forgeCad2026_menu.cpp
@@ -1053,6 +1055,8 @@ if(FORGECAD_BUILD_VIEW_TESTS)
     forgecad_add_view_test(forgecad_thread_edge_tests --thread-edges)
     set_tests_properties(forgecad_thread_edge_tests PROPERTIES TIMEOUT 60)
     forgecad_add_view_test(forgecad_lazy_mesh_tests --lazy-mesh)
+    forgecad_add_view_test(forgecad_display_failure_tests --display-failure)
+    set_tests_properties(forgecad_display_failure_tests PROPERTIES TIMEOUT 30)
     set_tests_properties(forgecad_lazy_mesh_tests PROPERTIES TIMEOUT 120)
     set_tests_properties(forgecad_solver_partition_tests PROPERTIES TIMEOUT 120)
     set_tests_properties(forgecad_handle_constraints_tests PROPERTIES TIMEOUT 30)
@@ -1125,6 +1129,13 @@ target_link_libraries(forgecad_application_theme_tests PRIVATE Qt6::Widgets)
 target_compile_options(forgecad_application_theme_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME forgecad_application_theme_tests COMMAND forgecad_application_theme_tests)
 set_tests_properties(forgecad_application_theme_tests PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(forgecad_application_guard_tests tests/test_application_guard.cpp forgeCad2026_application.cpp)
+target_include_directories(forgecad_application_guard_tests PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/kernel)
+target_link_libraries(forgecad_application_guard_tests PRIVATE Qt6::Widgets)
+target_compile_options(forgecad_application_guard_tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME forgecad_application_guard_tests COMMAND forgecad_application_guard_tests)
+set_tests_properties(forgecad_application_guard_tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(forgecad_expression_tests tests/test_expression.cpp cad_expression.cpp)
 target_include_directories(forgecad_expression_tests PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/kernel)

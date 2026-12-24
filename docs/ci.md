@@ -72,6 +72,29 @@ personali. Il token temporaneo fornito da GitHub viene usato dalle azioni;
 la procedura non esegue push, pubblicazioni o installazioni sulle macchine
 degli utenti.
 
+## Sanitizer del kernel
+
+Il job **Linux kernel ASan e UBSan** compila con clang il kernel e i suoi test,
+compresi i confronti con OpenCASCADE, e li divide in tre parti parallele.
+Ogni segnalazione fa fallire il job. Le segnalazioni UBSan negli header di
+OpenCASCADE sono escluse da `cmake/sanitizer-ignorelist.txt`.
+`tools/run_sanitizer_tests.py` prende i comandi da CTest ma applica un unico
+limite di 25 minuti per processo, perché i `TIMEOUT` delle suite sono tarati
+sulla build Release. Se un test non è compilato lo segnala come errore.
+
+```sh
+cmake -S . -B build-sanitizer -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fsanitize-ignorelist=$PWD/cmake/sanitizer-ignorelist.txt" \
+  -DFORGECAD_ENABLE_CUDA=OFF
+cmake --build build-sanitizer --parallel 2 --target kernel/all
+python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 2
+```
+
+Con i Makefile al posto di Ninja compilare con `make -C build-sanitizer/kernel all`.
+Il 24 dicembre 2026 i 713 processi sono passati su macOS arm64, circa 86 minuti
+di CPU in totale. L'esecuzione su GitHub deve ancora avvenire.
+
 ## Riprodurre la verifica su Linux
 
 Installare le dipendenze elencate nel workflow su Ubuntu 26.04, quindi:

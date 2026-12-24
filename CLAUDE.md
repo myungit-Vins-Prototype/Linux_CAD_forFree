@@ -1,6 +1,6 @@
 # CLAUDE.md — memoria operativa ForgeCAD
 
-**23/12/2026**.
+**24/12/2026**.
 
 [Cronologia](docs/history/claude-2026-11-02.md); [prima di Part23](docs/history/claude-prima-part23-2026-11-14.md).
 
@@ -89,17 +89,13 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-23/12 [Bottle2](docs/bottle2-deformazione.md) R5 e [Spessore](docs/bottle2-spessore.md) 23,812→1,816 s. Deforma 49 solidi ±lamina, conteggio per regione. R1 (quadratura anche 5fba53e) risolto 36/49, 639 test. Pubblicato 14a0db6 su main. [Stabilità](docs/stabilita-kernel.md) Verifica ASan/UBSan avviata, nessuna attribuzione aggiuntiva.
+24/12 [Stabilità](docs/stabilita-kernel.md). Mac Release 639/639, 273/279 CTest (3 saltati, 3 falliti anche su a5d56af: file di esempio assenti e multisheet cache 15 da correggere), sanitizer 713/713. Linux, Bottle2 e CI remota da provare. Non pubblicato. Nodi SP-curve a un ulp davano NaN e lettura oltre i poli (anche 5fba53e). fk_pcurve, fk_bspline_basis. Errore di mesh confinato al corpo (`tessellateForScene`), facce mancanti segnalate, non salvate in cache. `Application::notify` inefficace con Qt 6.12 Homebrew. CI ASan/UBSan, tools/run_sanitizer_tests.py. parseReal su libc++.
 
-22/12 [SurfaceModellingExample219](docs/velocita-219.md) 57,673 → 38,623 s. Esclusa copia storica con vincolo irrisolto. [Gusci](docs/velocita-219-gusci.md) 39,036 → 33,097 s. [Raccordo, riempimento, taglio e loft](docs/velocita-219-raccordo-taglio-loft-riempimento.md) 31,638 → 25,571 s, impronte invariate, kernel 632/632 e CTest 80/80. [Applicatore4](docs/velocita-applicatore4.md) Doc. 5,067 → 4,166 s, Desktop 56,536 → 23,507 s, TPMS sperimentale 50,404 → 18,094 s. 23/12 [Solo Documenti](docs/velocita-applicatore4-documenti.md) 4,182 → 2,375 s. [Algoritmi](docs/applicatore4-algoritmi.md) fasce V, fit UV e Bernstein 2,426 → 2,088 s. Release, 635/635, 82/82, mappa OK. Impronte invariate sui quattro modelli. [Raccordo 22 e Rivoluzione 19](docs/applicatore4-raccordo-rivoluzione.md). In Documenti, escluso TPMS. Genealogia per faccia, aree ordinate, sezioni, gemelli e proiezioni. 5/5 sotto 2 s, mediana 2,367 → 1,915 s, 1,859–1,988 s. R22 427 → 311 ms, Riv19 393 → 221 ms. Release compilata, 638/638, 82/82, mappa e 7.080 confronti numerici OK. Impronte identiche su quattro modelli. Tempi variabili con carico.
+23/12 [Bottle2](docs/bottle2-deformazione.md) R5 e [Spessore](docs/bottle2-spessore.md) 23,812→1,816 s. Deforma 49 solidi ±lamina, conteggio per regione. R1 (quadratura anche 5fba53e) risolto 36/49, 639 test. Pubblicato 14a0db6 su main. [Stabilità](docs/stabilita-kernel.md)
 
-22/12 [Fionda, R37 e filetto](docs/velocita-fionda.md). Linux Release app e runner. Bezier, tangenze, jet, Cholesky e flusso. Tre prove, Fionda 14,61→7,16 s, collettore 9,60→8,89 s, R37 831→614 ms, filetto 825→528 ms. 54 B-Rep e mesh visibili identiche, 16.966 proiezioni nei limiti. 52/52 CTest, 182/182 casi kernel OK. [Svuota](docs/velocita-svuota.md) 4,436→2,275 s, apertura 6,898→4,492 s. 54 B-Rep e mesh uguali, 55 CTest, 184 casi OK. [Offset](docs/velocita-offset-fionda.md) Release app e runner, blocchi e NURBS. 1,595→0,888 s, Svuota 1,483 s, apertura 3,590 s. 54 B-Rep uguali, 8,65M punti OK. 185 casi, 56 CTest (1 ripetuto), mappa e diff OK.
-
-22/12 Conteggio locale con Python e wc, inclusi sorgenti nuovi, test, shader, script e CMake, esclusi docs e build. 974 file, 339.757 righe totali, stima 308.796 senza vuote e soli commenti, di cui 192.692 app e kernel. Aggiornato solo CLAUDE.md.
+22/12 Velocità di [219](docs/velocita-219.md), [Applicatore4](docs/velocita-applicatore4.md) e [Fionda](docs/velocita-fionda.md), riempimento, offset, svuota e conteggio righe. Impronte B-Rep e mesh invariate. [Storico](docs/history/claude-velocita-2026-12-22.md).
 
 22/12 [Sweep, raccordi 38/39 e collettore](docs/history/claude-collettore-2026-12-22.md). 72,90→35,88→18,12→9,78 s. 38 B-Rep e mesh uguali. Sweep U/V trasparente GL/VK RTX. RAM e storia differita da seguire.
-
-22/12 [Riempimento Fionda](docs/velocita-riempimento-fionda.md). Anteprima trasparente U/V corretta in creazione e modifica. Release Linux individual-fill offscreen OK. Su Fionda 8 curve, mesh riusata, alpha unico, bias dei bordi in viewport_frame. GL/VK RTX su Wayland virtuale OK. fk_fill, Cholesky G2 riusato, ultime griglie indipendenti e controllo per righe V. App e runner Release Linux. Mediane 5 coppie 2,118→1,067 s, apertura 4,009→2,991 s. 54 B-Rep e mesh uguali, 1.542 proiezioni OK, invariato avviso contorno 1,25e-5 mm. 45 CT, 20 casi e 38 superfici identiche. Mappa 977/14518 e diff OK. Metal/D3D non provati.
 
 15/12 Assiemi [guida](docs/assiemi.md), [storico](docs/history/claude-assiemi-2026-12-13.md). Mesh bgfx residenti, pose per istanza, fallback CPU. [Prove Astina](docs/assiemi-gpu.md). Rel FASM99, cronologia, vincoli rapidi, Distanza planare, suggerimenti al cursore e fisso 0 GDL. Cache flessibili, storia async, 32CT/mappa. Astina x4 fine aggancio 96–121 ms con cache, 42,46/60/60,49 fps, pausa 866 ms da indagare. Cache vuota ~3 s. Piastra concatenati OK, Coassiale 6 e 10, 10CT. Copia rapida Assieme, due riferimenti, ripeti, undo unico. Rel 19CT. Assieme_Piastra fine, 2 viti coassiali con battuta riaperte OK. VK RTX3000 15,86 MiB mesh a 2 e 20 copie (due fori), mediana 32 ms, +43 MiB RSS a 20. Configurazione interna condivisa, posa esterna locale. FPS ignoti. Gizmo sezione: Normale locale, campi con ombra. application_theme seleziona numeri, quote e XYZ al clic. Test poli multi usa functionCommitButtons. Release, 20 test e mappa OK. Apertura componente: Apri in modifica da vista e albero, schede PRT/ASM o Modello locale. Release 8/8, prova 6→11 mm con fisso e copia OK, guida e mappa verificate.
 

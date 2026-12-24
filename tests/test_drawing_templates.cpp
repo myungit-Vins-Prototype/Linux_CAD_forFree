@@ -80,6 +80,9 @@ void checks() {
     qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config.path());
+    // Su macOS QStandardPaths ignora XDG_CONFIG_HOME: la cartella riservata a
+    // questo test conserva i predefiniti dell'esecuzione precedente.
+    for (const QSizeF &size : {QSizeF(420, 297), QSizeF(297, 420)}) ok(removeDefaultDrawingTemplate(size));
     DrawingSheet sheet;
     sheet.size = {420, 297};
     sheet.drawing.model.documentId = QUuid::createUuid();

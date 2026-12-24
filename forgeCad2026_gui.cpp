@@ -5246,6 +5246,11 @@ void PdfWindow::rebuildModelTree() {
             item->setToolTip(0, tip >= 0 ? QStringLiteral("Risultato di \"%1\" nella storia").arg(extrusions.at(tip).name)
                                          : QStringLiteral("Tutte le feature del corpo sono soppresse"));
             if (tip >= 0 && !extrusions.at(tip).error.isEmpty()) item->setForeground(0, QColor(255, 150, 90));
+            if (const QString issue = tip >= 0 ? ForgeCad::displayIssue(extrusions.at(tip).display) : QString(); !issue.isEmpty()) {
+                item->setText(0, item->text(0) + QStringLiteral("  \u26A0"));
+                item->setForeground(0, QColor(255, 150, 90));
+                item->setToolTip(0, item->toolTip(0) + QStringLiteral("\nVista incompleta: %1").arg(issue));
+            }
         }
         bodiesRoot->setData(0, kTreeBadgeRole, QString::number(bodiesRoot->childCount()));
         bodiesRoot->setToolTip(0, QStringLiteral("%1 corpi alla fine della storia").arg(bodiesRoot->childCount()));

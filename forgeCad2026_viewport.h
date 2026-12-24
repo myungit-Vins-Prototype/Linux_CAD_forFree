@@ -1280,6 +1280,7 @@ private:
     // dell'utente; ritorna quando ha finito, come una chiamata diretta. `task`
     // non deve toccare lo stato che il thread dell'interfaccia disegna.
     void runWhileResponsive(const std::function<void()> &task);
+    void reportDisplayIssues();
     void tessellateBody(ExtrusionObject &body, int index = -1) const;
     void restoreDocument(DocumentState state);
     void resetDocumentForLoad();
@@ -2045,6 +2046,7 @@ private:
     void prepareLoftDiagnostics(const QString &error, const ExtrusionObject &definition, int index);
     void drawLoftDiagnostics(QPainter &painter) const;
     QString buildDiagnosticError_;
+    QString displayIssueReported_; // ultimo avviso sulle mesh, per non ripeterlo
     ForgeCad::BuildDiagnostic buildDiagnostic_;
     quint64 buildDiagnosticRevision_ = 0;
     QPointer<QObject> buildDiagnosticPanel_;

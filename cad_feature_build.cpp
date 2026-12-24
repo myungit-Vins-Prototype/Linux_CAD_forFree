@@ -140,7 +140,7 @@ void buildBody(ExtrusionObject &body, int index, const QVector<SketchObject> &sk
     if (!usedSnapshot) body.display = {}; // nessuna mesh della geometria precedente
     if (prepareDisplay) {
         if (reuseInstanceMesh(body,index,sketches,bodies,quality)) return;
-        if (body.display.quality != quality) tessellateGeometry(body, quality, body.display);
+        if (body.display.quality != quality) tessellateForScene(body, quality, body.display);
         configurePatternInstances(body, index, sketches, bodies);
     }
     if (qEnvironmentVariableIsSet("FORGECAD_PROFILE"))
@@ -927,6 +927,32 @@ void tessellateGeometry(const ExtrusionObject &body, int quality, BodyDisplay &d
         else
             ForgeCad::forgeTessellate(*body.forgeBody, quality, display);
     } else display = {};
+}
+
+void tessellateForScene(const ExtrusionObject &body, int quality, BodyDisplay &display) {
+    QString failure;
+    try {
+        tessellateGeometry(body, quality, display);
+        return;
+    } catch (const Kernel::OperationCancelled &) {
+        throw;
+    } catch (const std::bad_alloc &) {
+        failure = QStringLiteral("memoria insufficiente");
+    } catch (const std::exception &error) {
+        failure = QString::fromUtf8(error.what());
+    } catch (...) {
+        failure = QStringLiteral("errore non previsto");
+    }
+    display = {};
+    display.quality = quality; // tentativo concluso: si riprova solo a un'altra qualita'
+    display.failure = failure.isEmpty() ? QStringLiteral("errore non previsto") : failure;
+}
+
+QString displayIssue(const BodyDisplay &display) {
+    if (!display.failure.isEmpty()) return QStringLiteral("mesh non aggiornata (%1)").arg(display.failure);
+    if (display.failedFaces == 1) return QStringLiteral("1 faccia non è visualizzata");
+    if (display.failedFaces > 1) return QStringLiteral("%1 facce non sono visualizzate").arg(display.failedFaces);
+    return {};
 }
 
 // Le copie separate di una ripetizione condividono la stessa mesh sulla

@@ -7,6 +7,8 @@ La viewport mostra la spiegazione dell'errore durante l'anteprima, alla conferma
 - **Loft e schizzi.** Il loft mantiene i richiami a sezioni e guide. Il risolutore può evidenziare le entità di un vincolo coinvolto, il punto Pierce o gli elementi scelti per la modifica.
 - **Riferimenti persi o posizione incerta.** Il messaggio distingue l'ultima posizione conosciuta, i riferimenti usati dalla funzione e il riquadro degli operandi. Se non è disponibile alcuna posizione affidabile compare la spiegazione testuale.
 
+- **Vista incompleta.** Se la mesh di un corpo non si calcola o alcune facce restano senza triangoli, il riquadro indica il corpo e il motivo. L'albero aggiunge un segnale sulla voce del corpo. La geometria esatta non cambia. L'avviso non si ripete finché la situazione resta la stessa. [Dettagli](stabilita-kernel.md).
+
 La diagnostica geometrica è transitoria. Dopo aver riaperto un documento, la rigenerazione della funzione ricalcola i dettagli forniti dal kernel.
 
 ## Verifica su Superfici_Riv_Tut

@@ -319,6 +319,12 @@ public:
     bool refine(const HermiteNode &a, const HermiteNode &b, int depth, std::vector<HermiteNode> &out) const {
         cancellationPoint();
         if (budget_.fetch_sub(1, std::memory_order_relaxed) <= 0) return false;
+        // Nodi separati da un ulp: il campione intermedio coincide con un
+        // estremo e l'Hermite sul tratto nullo sarebbe 0/0.
+        if (!(b.t > a.t)) {
+            out.push_back(b);
+            return true;
+        }
         double worst = 0.0;
         bool close = true;
         for (double s : {0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9}) {

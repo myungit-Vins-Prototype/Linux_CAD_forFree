@@ -1,6 +1,6 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
-23/12/2026 · [Stabilità del kernel e ottimizzazioni adattive](stabilita-kernel.md).
+24/12/2026 · [Stabilità del kernel e ottimizzazioni adattive](stabilita-kernel.md). Sanitizer sul kernel e correzione delle SP-curve con nodi a un ulp. Nessuna nuova ottimizzazione.
 
 23/12/2026 · [Raccordo R1 sui rilievi di Bottle2 e confronto con la versione precedente alle ottimizzazioni](bottle2-deformazione.md#raccordo-r1-sui-rilievi).
 

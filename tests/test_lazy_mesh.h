@@ -156,7 +156,7 @@ static void lazyMeshTests() {
     for (int i=0;i<parallelCount;++i)
         require(batch.extrusions_[i].display.quality==1 && previousQuality.extrusions[i].display.quality==0,"mesh batch: sostituzione a gruppi conserva la vecchia istantanea");
     batch.tessellationQuality_=0;
-    // Una cancellazione o un errore non pubblicano risultati parziali del gruppo.
+    // Una cancellazione non pubblica risultati parziali del gruppo.
     for (auto &curve:batch.extrusions_) curve.display={};
     bool cancelled=false;
     try {
@@ -166,10 +166,13 @@ static void lazyMeshTests() {
     require(cancelled,"mesh batch: cancellazione propagata");
     for (const auto &curve:batch.extrusions_) require(curve.display.quality==-1,"mesh batch: cancellazione senza pubblicazione parziale");
     batch.extrusions_[0].curve=std::make_shared<ObservedCurve>(observation,0,true);
-    bool failed=false;
-    try { batch.ensureVisibleBodyDisplays(); } catch (const std::runtime_error &) { failed=true; }
-    require(failed,"mesh batch: errore worker propagato");
-    for (const auto &curve:batch.extrusions_) require(curve.display.quality==-1,"mesh batch: errore senza pubblicazione parziale");
+    // L'errore di un corpo resta suo: gli altri del gruppo vengono pubblicati.
+    batch.ensureVisibleBodyDisplays();
+    for (int i=0;i<parallelCount;++i) {
+        const auto &display=batch.extrusions_[i].display;
+        require(display.quality==0 && display.failure.isEmpty()==(i!=0) && display.edges.isEmpty()==(i==0),
+                "mesh batch: errore del worker confinato al suo corpo");
+    }
     // Il worker mantiene la GUI attiva: un cambio qualita' rende superato il
     // gruppo in corso e un paint/richiesta rientrante non lo avvia di nuovo.
     auto liveObservation=std::make_shared<Observation>();

@@ -840,6 +840,13 @@ add_test(NAME forgekernel_invert_point_validation_tests COMMAND forgekernel_inve
 set_tests_properties(forgekernel_invert_point_validation_tests PROPERTIES TIMEOUT 120)
 
 # Residui SP-curve: misure finite e rifiuto delle verifiche prive di campioni.
+add_executable(forgekernel_parameter_validation_tests tests/fk_test_main.cpp tests/test_parameter_validation.cpp)
+target_link_libraries(forgekernel_parameter_validation_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_parameter_validation_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_parameter_validation_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_parameter_validation_tests COMMAND forgekernel_parameter_validation_tests)
+set_tests_properties(forgekernel_parameter_validation_tests PROPERTIES TIMEOUT 30)
+
 add_executable(forgekernel_pcurve_deviation_validation_tests tests/fk_test_main.cpp
     tests/test_pcurve_deviation_validation.cpp)
 target_link_libraries(forgekernel_pcurve_deviation_validation_tests PRIVATE forgekernel)

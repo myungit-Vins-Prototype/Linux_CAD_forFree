@@ -1344,7 +1344,8 @@ bool suppressedBodyCacheMatches(const ExtrusionObject &body, int index,
 }
 
 bool hasDisplaySnapshot(const BodyDisplay &display) {
-    return display.quality >= 0
+    // Una mesh incompleta si ricalcola all'apertura, cosi' l'avviso non si perde.
+    return display.quality >= 0 && !display.failedFaces && display.failure.isEmpty()
         && (!display.vertices.isEmpty() || !display.edges.isEmpty() || !display.constructionCurves.isEmpty());
 }
 
