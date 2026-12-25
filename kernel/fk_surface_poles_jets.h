@@ -19,6 +19,7 @@ struct SurfacePoleJetRow {
 struct SurfacePoleJetLink {
     bool tangent = false, curvature = false, compatible = false;
     bool protectedBand = false;
+    SurfacePoleJetSide location{-1}; // -1 per il ventaglio di un polo degenere
     std::vector<SurfacePoleJetTerm> support;
     std::vector<SurfacePoleJetRow> rows;
 };

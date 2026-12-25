@@ -4,6 +4,7 @@
 #include <vector>
 #include <optional>
 
+#include "fk_surface_tangency.h"
 #include "fk_profile.h"
 #include "fk_sweep.h"
 #include "fk_topology.h"
@@ -94,6 +95,11 @@ struct LoftOptions {
     double endInfluence = 1.0;
     std::vector<LoftContact> startFaces, endFaces;
 };
+
+// Versi di uscita dai profili e tangenti delle guide nell'ordine delle sezioni.
+SurfaceTangencies loftTangencies(const std::vector<LoftSection> &input, const LoftOptions &options);
+SurfaceTangencies ruledTangencies(const std::vector<PathSegment> &first, const std::vector<PathSegment> &second,
+                                  const LoftOptions &options);
 
 // Percorso canonico della sezione originale e coordinate curvilinee esatte.
 std::vector<PathSegment> loftSectionPath(const LoftSection &section);

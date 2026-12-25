@@ -2,6 +2,7 @@
 #define FORGECAD2026_VIEWPORT_H
 
 #include "cad_render_metrics.h"
+#include "fk_surface_tangency.h"
 #include "fk_cache_budget.h"
 #include "cad_scene_lighting.h"
 
@@ -561,6 +562,7 @@ public:
     bool previewPending() const;
     void setPreviewCallback(std::function<void(const QString &)> callback);
     const QString &previewNotice() const;
+    const ForgeCad::Kernel::Body *previewGeometry() const { return preview_.valid ? preview_.geometry.get() : nullptr; }
     // Operazione applicata dall'anteprima conclusa (-1: nessun esito).
     int previewMergeOperation() const;
 
@@ -651,6 +653,7 @@ public:
     void setReferenceMarks(const QVector<GeometryRef> &marks);
     void setCurveTrimPreview(const QVector<ForgeCad::ForgeCurve> &kept, const QVector<ForgeCad::ForgeCurve> &discarded);
     void setLoftCorrespondenceOverlay(std::function<void(QPainter &)> draw);
+    void setSurfaceTangencies(ForgeCad::Kernel::SurfaceTangencies arrows);
     void setLoftGuideNormal(std::optional<QPair<QVector3D, QVector3D>> arrow);
     // Quote temporanee per scegliere parametri, senza entrare in modifica schizzo.
     void setParameterDimensions(const QVector<PatternVariation> &dimensions,
@@ -1674,7 +1677,7 @@ private:
     QVector<int> drawExtrusions();
     void drawExtractedCurves(const QVector<int> &bodies);
     void drawCurveTrimPreview(QPainter &painter);
-    void drawLoftGuideNormal(QPainter &painter);
+    void drawSurfaceTangencies(QPainter &painter);
 
     void drawTrimParts();
     void drawTrimPartLabel(QPainter &painter) const;
@@ -1940,6 +1943,7 @@ private:
     QVector<GeometryRef> refMarks_;
     QVector<QVector<QVector3D>> keptCurveTrim_, discardedCurveTrim_;
     std::function<void(QPainter &)> loftCorrespondenceOverlay_;
+    ForgeCad::Kernel::SurfaceTangencies surfaceTangencies_;
     std::optional<QPair<QVector3D, QVector3D>> loftGuideNormal_;
     mutable ForgeCad::Gui::SurfacePolesVisibility surfacePoleVisibility_;
     bool surfacePoleHiddenVisible_ = false;

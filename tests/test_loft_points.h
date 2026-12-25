@@ -20,6 +20,9 @@ static void loftPointsAndPlanes() {
     requireOk(view.createBody(datum));
     GeometryRef plane;plane.kind=8;plane.index=0;plane.featureId=view.extrusions_[0].featureId;
     definition.loftEndContinuity=4;definition.loftEndFaces={plane};
+    const auto arrows = surfaceTangencies(definition,-1,view.sketches(),view.extrusions());
+    require(!arrows.empty() && distance(arrows.front().point, Vec3(0,0,10)) < 1e-10
+            && std::abs(arrows.front().direction.z()) < 1e-10, "freccia G1 sul piano tangente alla punta");
     requireOk(view.createBody(definition));
     const auto good=[&]{require(view.extrusions_.size()==2 && view.extrusions_.last().error.isEmpty() && view.extrusions_.last().forgeBody,"loft con punta e piano disponibile");};good();
     require(bodyOperands(view.extrusions_.last()).contains(0) && sketchesOf(view.extrusions_.last()).contains(1),"dipendenze punto e piano");

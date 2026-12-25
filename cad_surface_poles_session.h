@@ -16,6 +16,9 @@ class SurfacePolesSession {
     void setDrivers(const QVector<int> &rows) { drivers_=rows;hasDrivers_=true; }
     QString constrain(SurfacePolesModel &model, SurfaceToolParameters &parameters);
     QString continuityText() const;
+    Kernel::SurfaceTangencies tangencies(const Kernel::Body *edited = nullptr) const {
+        return constraints_ ? constraints_->tangencies(edited) : Kernel::SurfaceTangencies{};
+    }
     double deviation() const { return deviation_; }
     QString details() const { return details_; }
     void reset() { cache_.clear();originalSource_.reset();preparedSource_.reset();preparedFaces_.clear(); }

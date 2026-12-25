@@ -402,6 +402,52 @@ static void functionPanelsReview() {
     loft.loftStartContinuity=loft.loftEndContinuity=1;
     require(viewport.createBody(loft).isEmpty(),"loft di superficie per i controlli di verso");
     const auto defaultLoft=viewport.extrusions()[0];
+    {
+        auto check = defaultLoft;
+        check.loftEndContinuity = 2;
+        viewport.requestPreview(check, 0);
+        const auto &arrows = viewport.surfaceTangencies_;
+        require(arrows.size() == 6 && arrows.front().continuity == 1 && arrows.back().continuity == 2,
+                "G1 e G2 sui due profili del loft");
+        require(arrows.front().direction.z() > .99 && arrows.back().direction.z() < -.99,
+                "versi entranti dai due bordi");
+        viewport.resize(720, 540);
+        viewport.setViewPreset(4);
+        viewport.fitAll();
+        QImage image(viewport.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        viewport.drawSurfaceTangencies(painter);
+        painter.end();
+        bool g1 = false, g2 = false;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const auto color = image.pixelColor(x, y);
+                g1 |= color == QColor(100, 235, 255);
+                g2 |= color == QColor(255, 190, 64);
+            }
+        require(g1 && g2, "frecce G1 e G2 visibili nel raster");
+        const auto screenshot = qEnvironmentVariable("FORGECAD_TANGENCY_OVERLAY");
+        if (!screenshot.isEmpty()) require(image.save(screenshot), "cattura frecce di tangenza");
+        check.loftStartInfluence = 0;
+        check.loftEndContinuity = 0;
+        viewport.requestPreview(check, 0);
+        require(arrows.empty(), "influenza nulla e G0 senza frecce");
+        check.feature = BodyFeature::Ruled;
+        GeometryRef ref; ref.kind = 7; ref.index = 0; ref.element = {-1,-1,-1};
+        check.ruledFirst = {ref}; ref.index = 1; check.ruledSecond = {ref};
+        check.loftStartInfluence = 1;
+        check.loftStartContinuity = 2;
+        viewport.requestPreview(check, -1);
+        require(!arrows.empty() && arrows.front().continuity == 2, "rigata G2 sul primo bordo");
+        const auto before = arrows.front();
+        check.loftStartReverse = true;
+        viewport.requestPreview(check, -1);
+        require(!arrows.empty() && distance(before.point, arrows.front().point) < 1e-10
+            && dot(before.direction, arrows.front().direction) < -.999, "inversione della rigata sul posto");
+        viewport.clearPreview();
+        require(arrows.empty(), "chiusura anteprima rigata senza frecce residue");
+    }
     auto reverseKey=defaultLoft;reverseKey.loftStartReverse=true;
     require(CadViewport::previewKey(defaultLoft,0)!=CadViewport::previewKey(reverseKey,0),"verso iniziale invalida la cache anteprima");
     reverseKey=defaultLoft;reverseKey.loftEndReverse=true;
@@ -413,6 +459,8 @@ static void functionPanelsReview() {
         auto *end=dialog->findChild<QPushButton *>("surfaceEndReverse");
         require(start&&end&&start->isEnabled()&&end->isEnabled()&&!start->isChecked()&&!end->isChecked(),"due pulsanti G1 indipendenti");
         start->click();require(start->isChecked()&&!end->isChecked(),"inversione iniziale indipendente");
+        require(!viewport.surfaceTangencies_.empty() && viewport.surfaceTangencies_.front().direction.z() < -.99
+            && viewport.surfaceTangencies_.back().direction.z() < -.99, "solo la prima freccia cambia verso");
         end->click();end->click();toggled=true;
         const auto qa=qEnvironmentVariable("FORGECAD_UI_PANEL_QA");
         if(!qa.isEmpty()) {
@@ -425,6 +473,7 @@ static void functionPanelsReview() {
     require(loftDialog(&window,&viewport,QStringLiteral("Modifica loft"),0,defaultLoft,[&](const auto &definition) {
         return viewport.updateBody(0,definition);
     })&&toggled,"Conferma loft con normale iniziale invertita");
+    require(viewport.surfaceTangencies_.empty(), "Conferma rimuove le frecce del loft");
     require(viewport.extrusions()[0].loftStartReverse&&!viewport.extrusions()[0].loftEndReverse,"verso salvato nella feature");
     viewport.undo();require(!viewport.extrusions()[0].loftStartReverse,"Undo del verso G1");
     viewport.redo();require(viewport.extrusions()[0].loftStartReverse,"Redo del verso G1");

@@ -3016,6 +3016,15 @@ static void solidTrims() {
         auto invalidOrder=ordered; invalidOrder.loftGuideOrder={0,0,2};
         require(!forgeReferencedLoft(invalidOrder,1,orderedView.sketches_,orderedView.extrusions_,&error),"duplicate guide order rejected");
         ordered.loftGuideOrder={2,1,0};
+        orderedView.requestPreview(ordered);
+        QElapsedTimer guideWait;
+        guideWait.start();
+        while (orderedView.previewPending() && guideWait.elapsed() < 15000) QApplication::processEvents();
+        const auto &guideArrows = orderedView.surfaceTangencies_;
+        require(guideArrows.size() == 2 && guideArrows[0].continuity == 2 && guideArrows[1].continuity == 1
+            && std::abs(guideArrows[0].point.y()-2) < 1e-8 && std::abs(guideArrows[1].point.x()+2) < 1e-8,
+            "anteprima asincrona con guida da bordo G2, catena G1 e guida intera G0");
+        orderedView.clearPreview();
         require(orderedView.createBody(ordered).isEmpty(),"create mixed ordered guide loft");
         DocumentState orderedLoaded;
         require(saveDocumentFile(dir.filePath("ordered-guides.prt"),orderedView.documentState(),false).isEmpty(),"save mixed guide order");
@@ -3167,6 +3176,11 @@ static void solidTrims() {
                 auto *list=dialog->findChild<QListWidget *>("fillContactFaces");
                 auto *influence=dialog->findChild<QDoubleSpinBox *>("fillFaceInfluence");
                 require(list && influence && list->count()==4,"four independently editable supports");
+                require(view.surfaceTangencies_.size()==3,"solo i tre contatti G1/G2 espliciti o ereditati hanno frecce");
+                for (const auto &arrow : view.surfaceTangencies_) {
+                    require(dot(arrow.direction,Vec3(5,5,0)-arrow.point)>4.99,"verso dalla faccia al riempimento");
+                    require(arrow.continuity==(arrow.point.y()>9.99?2:1),"colore secondo la singola faccia");
+                }
                 list->setCurrentRow(1);require(std::fabs(influence->value()-1.2)<1e-9,"selected face restores its value");
                 influence->setValue(2.5);
                 auto *continuity=dialog->findChild<QComboBox *>("fillContactContinuity");require(continuity&&continuity->currentIndex()==2,"G1 della faccia selezionata");continuity->setCurrentIndex(3);
@@ -3194,6 +3208,7 @@ static void solidTrims() {
             timer.start();
             while (!view.preview_.valid && view.preview_.error.isEmpty() && timer.elapsed() < 15000)
                 QApplication::processEvents();
+            require(view.surfaceTangencies_.size()==3,"frecce del riempimento con anteprima nuova e riusata");
             require(view.preview_.valid && view.previewRenderStyle().transparent
                     && view.preview_.display.constructionCurves.size() >= 4, "riempimento trasparente con griglia U/V");
         };
@@ -3341,6 +3356,12 @@ static void solidTrims() {
                 if (projectPoint(*b.face(f).surface, Vec3(x,0,5)).distance < 1e-6) found = true;
             require(found, "guide on first/interior/last open-section vertex");
             checked(loftSheet({section(10), section(0)}, o));
+            o.guideContinuity = 2;
+            const auto arrows = loftTangencies({section(10), section(0)}, o);
+            require(arrows.size() == 1 && arrows[0].continuity == 2 && arrows[0].direction.z() < -.99,
+                    "guida G2 orientata secondo le sezioni, anche se disegnata al contrario");
+            o.guideContinuity = 0;
+            require(loftTangencies({section(10),section(0)},o).empty(),"guida G0 senza frecce");
         }
         LoftOptions multiple;
         multiple.guides = {{line(Vec3(3, 0, 0), Vec3(4, 0, 10))}, {line(Vec3(7, 0, 0), Vec3(8, 0, 10))}};
@@ -3386,6 +3407,12 @@ static void solidTrims() {
         tangentOptions.startContinuity = tangentOptions.endContinuity = 1;
         tangentOptions.startFaces = {{adjacent, face}}; tangentOptions.endFaces = {{adjacentEnd, endFace}};
         checked(loftSheet({startSection,endSection},tangentOptions));
+        for (const auto &arrows : {loftTangencies({startSection,endSection},tangentOptions),
+                                   ruledTangencies(first,second,tangentOptions)}) {
+            require(!arrows.empty() && arrows.front().direction.y() > .999 &&
+                    dot(arrows.back().direction,normalized(Vec3(0,-1,-1)))>.999,
+                    "uscita nel piano tangente della faccia adiacente su loft e rigata");
+        }
         tangentOptions.ruled = true;
         checked(loftSheet({startSection,endSection},tangentOptions));
 
@@ -10565,6 +10592,8 @@ static void solidTrims() {
                     distance->setValue(mode == 1 ? 2 : 3);
                     type->setCurrentIndex(mode < 2 ? 1 : 0);
                     waitPreview();
+                    require(view.surfaceTangencies_.size() == (mode < 2 ? 1u : 0u),
+                            "estensione lineare tangente con freccia sul bordo libero");
                     previewGeometry = view.preview_.geometry;
                     auto *scroll=panel->findChild<QScrollArea *>("functionDialogScroll");
                     require(scroll&&distance->isVisibleTo(panel)&&type->isVisibleTo(panel)&&edges->isVisibleTo(panel),

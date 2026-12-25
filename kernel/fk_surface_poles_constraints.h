@@ -1,4 +1,5 @@
 #pragma once
+#include "fk_surface_tangency.h"
 #include "fk_surface_tools.h"
 #include <array>
 #include <memory>
@@ -24,6 +25,7 @@ class SurfacePoleConstraints {
                                                  const std::vector<std::array<int, 3>> *active = nullptr) const;
     SurfacePoleContinuityReport report() const;
     double refitDeviation() const;
+    SurfaceTangencies tangencies(const Body *edited = nullptr) const;
 
   private:
     struct Data;

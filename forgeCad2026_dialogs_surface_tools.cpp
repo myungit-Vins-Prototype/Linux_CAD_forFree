@@ -149,8 +149,10 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     auto *keepConnected=new QCheckBox(QStringLiteral("Mantieni i bordi connessi (G0)"),poleControls);
     keepConnected->setObjectName("surfacePolesKeepConnected");keepConnected->setChecked(definition.surfaceTool.poleContinuity>=1);
     auto *keepTangent=new QCheckBox(QStringLiteral("Mantieni la tangenza (G1)"),poleControls);
+    keepTangent->setToolTip(QStringLiteral("Le frecce a due punte indicano la tangenza attraverso il giunto. Azzurro per G1, ambra per G2."));
     keepTangent->setObjectName("surfacePolesKeepTangent");keepTangent->setChecked(definition.surfaceTool.poleContinuity>=2);
     auto *keepCurvature=new QCheckBox(QStringLiteral("Mantieni la curvatura esistente (G2)"),poleControls);
+    keepCurvature->setToolTip(keepTangent->toolTip());
     keepCurvature->setObjectName("surfacePolesKeepCurvature");keepCurvature->setChecked(definition.surfaceTool.poleContinuity==4);
     auto *continuityInfo = new FunctionMessage(poleControls);
     continuityInfo->setObjectName("surfacePolesContinuityInfo");
@@ -703,6 +705,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
             if (definition.surfaceTool.edits.isEmpty() && definition.surfaceTool.refitU == 0 &&
                 std::none_of(definition.surfaceTool.poleFaces.cbegin(),definition.surfaceTool.poleFaces.cend(),[](const SurfacePoleFace &f){return !f.edits.isEmpty();})) {
                 fail(QStringLiteral("Sposta un polo o modifica un peso."), true);
+                viewport->setSurfaceTangencies(poleSession.tangencies());
                 return;
             }
         }
@@ -830,6 +833,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         drag.setEnabled(false);
     else viewport->setPreviewCallback([&](const QString &error){
         setFunctionPreviewResult(preview.label, error);
+        if (error.isEmpty()) viewport->setSurfaceTangencies(poleSession.tangencies(viewport->previewGeometry()));
         if(error.isEmpty()&&!viewport->previewNotice().isEmpty())continuityInfo->setText(poleSession.continuityText()+QStringLiteral("\n")+viewport->previewNotice());
     });
     QObject::connect(poleModel, &QAbstractItemModel::dataChanged, &dialog, [&](const QModelIndex &first,const QModelIndex &last) {
@@ -948,6 +952,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         viewport->setPickBodies({});
     viewport->setReferenceMarks({});
     viewport->setSurfacePoleOverlay({});
+    viewport->setSurfaceTangencies({});
     viewport->setPreviewCallback({});
     return accepted;
 }

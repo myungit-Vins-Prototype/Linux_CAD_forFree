@@ -143,6 +143,14 @@ struct SurfacePoleConstraints::Data {
     std::vector<Pole> poles;
     std::vector<Row> equations;
     std::set<Pole> protectedPoles;
+    struct Joint {
+        FaceId face;
+        Vec2 uv, along;
+        int order;
+        CurvePtr<2> curve;
+        double parameter;
+    };
+    std::vector<Joint> joints;
     SurfacePoleContinuityReport info;
     double residualTolerance = 1e-8, refitDeviation = 0;
     Vec3 point(Pole p) const { return surfaces.at(p.face)->pole(p.u, p.v); }
@@ -321,6 +329,14 @@ SurfacePoleConstraints::SurfacePoleConstraints(const Body &body, const std::vect
         } else
             ++data->info.sharp;
         auto fa = data->surfaces.find(a.index), fb = data->surfaces.find(b.index);
+        Data::Joint *joint = nullptr;
+        if (smooth && mode >= 2 && data->joints.size() < 96) {
+            const bool first = fa != data->surfaces.end();
+            const auto &curve = first ? ca : cb;
+            const double mid = edge.range.lo + edge.range.length() * .5;
+            data->joints.push_back({first ? a : b, {}, {}, 1, curve, mid});
+            joint = &data->joints.back();
+        }
         const auto protectRefit = [&](bool tangency) {
             if (!data->replacements.count(a.index) && !data->replacements.count(b.index))
                 return;
@@ -361,6 +377,7 @@ SurfacePoleConstraints::SurfacePoleConstraints(const Body &body, const std::vect
                 data->protect(a.index,sa,2,ca,edge.range);data->protect(b.index,sb,2,cb,edge.range);
             } else {
                 ++data->info.curvature;
+                if (joint) joint->order = 2;
                 for(const auto &jet:link.rows) {
                     std::vector<std::pair<Pole,double>> terms;
                     for(const auto &term:jet.terms)terms.push_back({{term.side==0?a.index:b.index,term.u,term.v},term.coefficient});
@@ -386,6 +403,13 @@ SurfacePoleConstraints::SurfacePoleConstraints(const Body &body, const std::vect
         const int f=entry.first;const auto &s=*entry.second;
         if(mode>=3)for(const auto &link:surfacePoleInternalJets(s,mode==4?2:1)) {
             ++data->info.internal;
+            if (link.tangent && link.location.axis >= 0 && data->joints.size() < 96) {
+                const bool u = link.location.axis == 0;
+                const auto domain = u ? s.vDomain() : s.uDomain();
+                const double mid = domain.lo + .5 * domain.length(), at = link.location.parameter;
+                data->joints.push_back({FaceId(f), u ? Vec2(at, mid) : Vec2(mid, at),
+                                        u ? Vec2(0, 1) : Vec2(1, 0), mode == 4 && link.curvature ? 2 : 1, {}, 0});
+            }
             if(mode==4&&link.curvature)++data->info.curvature;
             if(link.protectedBand) {
                 require(!data->replacements.count(f),"Continuita' G1/G2: la griglia approssimata non conserva un passaggio interno o una cucitura; disattivare Semplifica la griglia.");
@@ -455,6 +479,25 @@ SurfacePoleConstraints::SurfacePoleConstraints(const Body &body, const std::vect
         }
 }
 double SurfacePoleConstraints::refitDeviation() const { return data_->refitDeviation; }
+SurfaceTangencies SurfacePoleConstraints::tangencies(const Body *edited) const {
+    SurfaceTangencies result;
+    for (const auto &joint : data_->joints) try {
+        const Surface &surface = edited && edited->contains(joint.face)
+            ? *edited->face(joint.face).surface : *data_->surfaces.at(joint.face.index);
+        Vec3 d[4];
+        const Vec2 uv = joint.curve ? joint.curve->point(joint.parameter) : joint.uv;
+        const Vec2 along = joint.curve ? joint.curve->derivative(joint.parameter) : joint.along;
+        surface.evaluate(uv.x(), uv.y(), 1, d);
+        const Vec3 du = d[Surface::derivativeIndex(1, 0, 1)], dv = d[Surface::derivativeIndex(0, 1, 1)];
+        const Vec3 transverse = cross(cross(du, dv), along.x() * du + along.y() * dv);
+        if (norm(transverse) > 0 && std::isfinite(norm(transverse)))
+            result.push_back({d[0], normalized(transverse), joint.order, true});
+    } catch (const std::domain_error &) {
+        // Un parametro singolare non ha un verso trasversale da mostrare.
+    }
+    return result;
+}
+
 SurfacePoleContinuityReport SurfacePoleConstraints::report() const { return data_->info; }
 std::vector<SurfaceFacePoleChange>
 SurfacePoleConstraints::propagate(const std::vector<SurfaceFacePoleChange> &drivers,

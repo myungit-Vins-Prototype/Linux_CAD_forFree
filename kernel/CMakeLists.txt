@@ -198,6 +198,7 @@ add_library(forgekernel STATIC
     fk_planar.cpp
     fk_boundary.h
     fk_boundary.cpp
+    fk_surface_tangency.h
     fk_fill.h
     fk_fill.cpp
     fk_project.h

@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
-      BASE: ForgeCAD-0.1.1-alpha
+      BASE: ForgeCAD-0.2.0-alpha
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -117,7 +117,7 @@ jobs:
           deps=$(dpkg-shlibdeps -O -l"$libs" -S"$PWD/pkg" pkg/usr/bin/forgecad)
           cat > pkg/DEBIAN/control <<CONTROL
           Package: forgecad
-          Version: 0.1.1~alpha
+          Version: 0.2.0~alpha
           Architecture: amd64
           Maintainer: ForgeCAD <myungit-Vins-Prototype@users.noreply.github.com>
           Depends: ${deps#shlibs:Depends=}, qt6-qpa-plugins
@@ -134,7 +134,7 @@ jobs:
           cp packaging/macos/Info.plist "$app/Contents/"
           plutil -insert CFBundleIdentifier -string org.forgecad.ForgeCAD "$app/Contents/Info.plist"
           plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
-          plutil -insert CFBundleVersion -string 0.1.1 "$app/Contents/Info.plist"
+          plutil -insert CFBundleVersion -string 0.2.0 "$app/Contents/Info.plist"
           cp build/forgecad "$app/Contents/MacOS/"
           cp -R oidn-licenses "$app/Contents/Resources/"
           macdeployqt "$app" -always-overwrite

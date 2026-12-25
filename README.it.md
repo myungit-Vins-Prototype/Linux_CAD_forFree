@@ -6,7 +6,7 @@
 
 Costruisci solidi parametrici e superfici a forma libera, modifica la storia delle operazioni e crea tavole tecniche 2D. ForgeCAD è un CAD gratuito e open source per Linux, macOS e Windows, con un kernel geometrico B-rep proprio.
 
-**[Scarica ForgeCAD 0.1.1 Alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.1.1-alpha)**
+**[Scarica ForgeCAD 0.2.0 Alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.2.0-alpha)**
 
 **[Compila su Linux](#installazione-su-linux) · [Compila su macOS](#installazione-su-macos) · [Compila su Windows](#compilazione-su-windows) · [Crea il primo modello](#primo-modello-e-comandi) · [Segnala un problema](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/issues)**
 
@@ -83,7 +83,7 @@ Nel render da 2144 × 1080 pixel, osserva come il bordo dell’apertura si vede 
 | **Path tracing** | Per vedere anche la luce indiretta che rimbalza tra oggetto e pavimento. Aumenta i campioni per pixel per ridurre la grana. |
 | **CPU + GPU (automatico)** | In **Dispositivi di calcolo**, seleziona questa modalità per entrambi i metodi. ForgeCAD misura la velocità dei dispositivi sulla stessa zona e distribuisce fra loro tasselli distinti dell’immagine. |
 
-**OIDN è incluso nella 0.1.1 Alpha.** In **Rendering → Render finale → Riduzione grana**, scegli **Open Image Denoise (CPU)** su Windows, Linux e macOS oppure **Open Image Denoise (Metal)** sui Mac compatibili. Il filtro riceve l’immagine HDR completa, il colore di base e le normali delle superfici. Funziona anche con **CPU + GPU (automatico)**. Puoi scegliere in alternativa **bgfx (GPU)**. Le [istruzioni per l’SDK](#installare-open-image-denoise) servono solo per compilare dai sorgenti.
+**OIDN è incluso nella 0.2.0 Alpha.** In **Rendering → Render finale → Riduzione grana**, scegli **Open Image Denoise (CPU)** su Windows, Linux e macOS oppure **Open Image Denoise (Metal)** sui Mac compatibili. Il filtro riceve l’immagine HDR completa, il colore di base e le normali delle superfici. Funziona anche con **CPU + GPU (automatico)**. Puoi scegliere in alternativa **bgfx (GPU)**. Le [istruzioni per l’SDK](#installare-open-image-denoise) servono solo per compilare dai sorgenti.
 
 [Impostazioni del render e salvataggio PNG](#render-finale)
 

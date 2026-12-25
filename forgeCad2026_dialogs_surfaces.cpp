@@ -1742,6 +1742,7 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     auto *continuityBox = new QComboBox(&dialog);
     continuityBox->addItems({QStringLiteral("Contatto (G0)"), QStringLiteral("Tangenza (G1)"), QStringLiteral("Curvatura (G2)")});
     continuityBox->setCurrentIndex(qBound(0, definition.fillContinuity, 2));
+    continuityBox->setToolTip(QStringLiteral("Le frecce indicano come proseguono le facce sul bordo. Azzurro per G1, ambra per G2."));
     continuityBox->setToolTip(QStringLiteral("Raccordo con le facce adiacenti lungo i tratti del contorno che stanno sul loro bordo"));
     auto *contactContinuity=new QComboBox(&dialog);contactContinuity->setObjectName("fillContactContinuity");contactContinuity->addItems({QStringLiteral("Eredita continuita comune"),QStringLiteral("Contatto G0"),QStringLiteral("Tangenza G1"),QStringLiteral("Curvatura G2")});
     auto *influenceBox = new ForgeCad::ExpressionSpinBox(&dialog);

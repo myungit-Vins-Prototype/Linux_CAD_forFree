@@ -613,6 +613,61 @@ std::string degrees(double radians) {
 
 }
 
+namespace {
+std::vector<int> matchFillContacts(const std::vector<Piece> &loop, const std::vector<ContactFace> &faces,
+                                   const std::vector<int> &faceContinuities, double match) {
+    const int pieceCount = int(loop.size());
+    std::vector<int> pieceContact(std::size_t(pieceCount), -1);
+    for (int k = 0; k < pieceCount; ++k)
+        for (std::size_t f = 0; f < faces.size() && pieceContact[std::size_t(k)] < 0; ++f) {
+            cancellationPoint();
+            if(faceContinuities[f]==0)continue;
+            bool all = true;
+            for (double s : {0.2, 0.5, 0.8}) {
+                FinId fin;
+                double t;
+                if (faces[f].nearest(loop[std::size_t(k)].at(s), fin, t) > match) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) pieceContact[std::size_t(k)] = int(f);
+        }
+    return pieceContact;
+}
+}
+
+SurfaceTangencies fillTangencies(const std::vector<PathSegment> &boundary,
+                                 const std::vector<FillContact> &contacts, int continuity) {
+    std::vector<ContactFace> faces;
+    std::vector<int> orders;
+    for (const auto &contact : contacts) {
+        const int order = contact.continuity < 0 ? continuity : contact.continuity;
+        if (!order || !contact.body || !contact.face.valid()) continue;
+        faces.emplace_back(contact.body, contact.face);
+        orders.push_back(order);
+    }
+    if (faces.empty() || boundary.empty()) return {};
+    double scale = 1.0;
+    for (const auto &segment : boundary)
+        if (segment.curve) scale = std::max({scale, norm(segment.curve->point(segment.range.lo)), norm(segment.curve->point(segment.range.hi))});
+    const auto loop = chainLoop(boundary, 1e-6 * scale);
+    const auto matches = matchFillContacts(loop, faces, orders, 10.0 * (1e-6 * scale));
+    SurfaceTangencies result;
+    for (std::size_t i = 0; i < loop.size() && result.size() < 96; ++i) {
+        const int face = matches[i];
+        if (face < 0) continue;
+        const int count = loop.size() == 1 ? 4 : 1;
+        for (int j = 0; j < count; ++j) {
+            const double t = (j + 0.5) / count;
+            const Vec3 point = loop[i].at(t);
+            const auto contact = faces[face].at(point, scale, loop[i].tangent(t));
+            if (contact.valid) result.push_back({point, contact.continuation, orders[face]});
+        }
+    }
+    return result;
+}
+
 Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<PathSegment> &guides,
                  const std::vector<FillContact> &contacts, const FillOptions &options, FillReport *report, FaceAliases *labels) {
     if(labels)labels->clear();
@@ -749,22 +804,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         }
     }
     const double match = 10.0 * join;
-    std::vector<int> pieceContact(std::size_t(pieceCount), -1);
-    for (int k = 0; k < pieceCount && maximumContinuity > 0; ++k)
-        for (std::size_t f = 0; f < faces.size() && pieceContact[std::size_t(k)] < 0; ++f) {
-            cancellationPoint();
-            if(faceContinuities[f]==0)continue;
-            bool all = true;
-            for (double s : {0.2, 0.5, 0.8}) {
-                FinId fin;
-                double t;
-                if (faces[f].nearest(loop[std::size_t(k)].at(s), fin, t) > match) {
-                    all = false;
-                    break;
-                }
-            }
-            if (all) pieceContact[std::size_t(k)] = int(f);
-        }
+    const auto pieceContact = matchFillContacts(loop, faces, faceContinuities, match);
     for (int c : pieceContact) {
         if (c < 0) continue;
         ++out.contactPieces;

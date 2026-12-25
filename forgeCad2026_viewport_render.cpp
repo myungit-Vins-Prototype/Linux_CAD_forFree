@@ -934,7 +934,7 @@ void CadViewport::drawViewportAnnotations(QPainter &base, ForgeCad::Gui::SketchM
         drawBuildDiagnostic(painter);
         drawCurveTrimPreview(painter);
         if (loftCorrespondenceOverlay_) loftCorrespondenceOverlay_(painter);
-        drawLoftGuideNormal(painter);
+        drawSurfaceTangencies(painter);
     } else if (section_.angleEditor) {
         section_.angleEditor->hide();
     }
@@ -2516,35 +2516,68 @@ void CadViewport::setLoftGuideNormal(std::optional<QPair<QVector3D, QVector3D>> 
     update();
 }
 
-void CadViewport::drawLoftGuideNormal(QPainter &painter) {
-    if (!loftGuideNormal_) return;
-    const auto &[origin, normal] = *loftGuideNormal_;
-    const QPointF base = projectWorldPoint(origin);
-    const QPointF projected = projectWorldPoint(origin + normal * float(pickTolerance(46.0))) - base;
-    const double length = std::hypot(projected.x(), projected.y());
-    if (!std::isfinite(length)) return;
+void CadViewport::setSurfaceTangencies(ForgeCad::Kernel::SurfaceTangencies arrows) {
+    surfaceTangencies_ = std::move(arrows);
+    update();
+}
+
+void CadViewport::drawSurfaceTangencies(QPainter &painter) {
+    if (!loftGuideNormal_ && surfaceTangencies_.empty()) return;
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    const QColor color(100, 235, 255);
-    painter.setPen(QPen(color, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (length <= 3.0) {
-        painter.setBrush(Qt::NoBrush);
-        painter.drawEllipse(base, 8, 8);
-        if (QVector3D::dotProduct(viewerDirection(), normal) > 0) {
-            painter.setBrush(color);
-            painter.drawEllipse(base, 2, 2);
-        } else {
-            painter.drawLine(base - QPointF(3, 3), base + QPointF(3, 3));
-            painter.drawLine(base + QPointF(-3, 3), base + QPointF(3, -3));
+    const QColor outline(16, 36, 52, 225);
+    const QColor cyan(100, 235, 255), amber(255, 190, 64);
+    QVector<QLineF> drawn;
+    const auto view = camera_.modelViewMatrix();
+    const auto draw = [&](QVector3D origin, QVector3D normal, int order, bool bilateral) {
+        const QPointF base = projectWorldPoint(origin);
+        if (!QRectF(rect()).adjusted(-46, -46, 46, 46).contains(base)) return;
+        const QVector3D axis = view.mapVector(normal);
+        const QPointF delta(axis.x(), -axis.y());
+        const double length = pointLength(delta);
+        if (!std::isfinite(length)) return;
+        const QPointF dir = length > .08 ? delta / length : QPointF();
+        const QPointF side(-dir.y(), dir.x());
+        const QPointF tip = base + (bilateral ? 22 : 40) * dir;
+        for (const auto &line : drawn)
+            if (QLineF(line.p1(), base).length() < 16 && QLineF(line.p2(), tip).length() < 16) return;
+        drawn.append(QLineF(base, tip));
+        const QColor color = order == 2 ? amber : cyan;
+        if (dir.isNull()) {
+            painter.setPen(QPen(color, 2));
+            for (int sign : {1, -1}) {
+                if (sign < 0 && !bilateral) break;
+                const auto center = base + QPointF(bilateral ? sign * 8.0 : 0.0, 0);
+                painter.setBrush(outline);
+                painter.drawEllipse(center, 7, 7);
+                if (sign * axis.z() > 0) {
+                    painter.setBrush(color);
+                    painter.drawEllipse(center, 1.6, 1.6);
+                } else {
+                    painter.drawLine(center - QPointF(3, 3), center + QPointF(3, 3));
+                    painter.drawLine(center + QPointF(-3, 3), center + QPointF(3, -3));
+                }
+            }
+            return;
         }
-    } else {
-        const QPointF dir = projected / length;
-        const QPointF cross(-dir.y(), dir.x());
-        const QPointF tip = base + 46 * dir;
-        painter.drawLine(base, tip);
-        painter.setBrush(color);
-        painter.drawPolygon(QPolygonF({tip, tip - 10 * dir + 5 * cross, tip - 10 * dir - 5 * cross}));
-    }
+        for (bool halo : {true, false}) {
+            const QColor ink = halo ? outline : color;
+            painter.setPen(QPen(ink, halo ? 4.5 : 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const QPointF start = bilateral ? base - 22 * dir : base;
+            painter.drawLine(start, tip);
+            painter.setBrush(ink);
+            const auto head = [&](QPointF end, QPointF forward) {
+                painter.drawPolygon(QPolygonF({end, end - 9 * forward + 4 * side, end - 9 * forward - 4 * side}));
+            };
+            head(tip, dir);
+            if (bilateral) head(start, -dir);
+            else painter.drawEllipse(base, 1.8, 1.8);
+        }
+    };
+    const auto vector = [](const auto &v) { return QVector3D(float(v.x()), float(v.y()), float(v.z())); };
+    for (const auto &arrow : surfaceTangencies_)
+        draw(vector(arrow.point), vector(arrow.direction), arrow.continuity, arrow.bilateral);
+    if (loftGuideNormal_ && surfaceTangencies_.empty()) draw(loftGuideNormal_->first, loftGuideNormal_->second, 1, false);
     painter.restore();
 }
 

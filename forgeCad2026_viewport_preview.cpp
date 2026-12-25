@@ -185,6 +185,16 @@ void CadViewport::updateOffsetDirection(const ExtrusionObject &definition, int i
     }
 }
 
+namespace {
+// Le intersezioni fra guide e sezioni possono richiedere un fit di curve
+// implicite. Per le nuove anteprime le risolviamo sullo snapshot del worker.
+bool deferredTangencies(const ExtrusionObject &d) {
+    return d.operation < 0 && ((d.feature == BodyFeature::Loft &&
+        (!d.loftGuides.isEmpty() || !d.loftGuidePaths.isEmpty() || !d.loftEdgeGuides.isEmpty())) ||
+        (d.feature == BodyFeature::FillSurface && d.planarRefs.size() > 16));
+}
+}
+
 void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) {
     updateOffsetDirection(definition, index);
     const bool contextChanged=preparePreviewCacheContext();
@@ -210,6 +220,11 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     }
     previewHandlePending_ = false;
     cancelPreviewJob();
+    surfaceTangencies_.clear();
+    const auto prepareTangencies = [&] {
+        ForgeCad::Kernel::PrecisionScope precision(calculationAccuracy_);
+        surfaceTangencies_ = ForgeCad::surfaceTangencies(definition, index, sketches_, extrusions_);
+    };
     preview_.key = key;
     preview_.notice.clear();
     preview_.definition = definition;
@@ -283,6 +298,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
             && (!body.display.vertices.isEmpty() || !body.display.edges.isEmpty());
     });
     if (ready || patchReady) {
+        prepareTangencies();
         preview_.geometry = existing.first().forgeBody;
         preview_.display = patchReady ? std::move(cachedDisplay->display) : existing.first().display;
         if (cachedDisplay && !patchReady)
@@ -314,6 +330,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     const auto cached=std::find_if(previewCache_.begin(),previewCache_.end(),
         [&](const auto &entry){return entry->value.key==key;});
     if(cached!=previewCache_.end()) {
+        prepareTangencies();
         const quint64 generation=preview_.generation;
         Preview result=(*cached)->value;
         std::rotate(cached, std::next(cached), previewCache_.end());
@@ -323,6 +340,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         if(previewCallback_)previewCallback_(preview_.error);
         update();return;
     }
+    if (!deferredTangencies(definition)) prepareTangencies();
     if (!previewTimer_) {
         previewTimer_ = new QTimer(this);
         previewTimer_->setSingleShot(true);
@@ -391,6 +409,7 @@ void CadViewport::closeFunctionPreview() { resetPreview(!buildDiagnosticFromHist
 
 void CadViewport::resetPreview(bool clearDiagnostic) {
     offsetDirection_.reset();
+    surfaceTangencies_.clear();
     // Il risultato viene invalidato subito; il worker esce al prossimo
     // checkpoint e solo allora libera previewRunning_ e la barra di lavoro.
     if (previewTimer_) previewTimer_->stop();
@@ -698,6 +717,13 @@ void CadViewport::startPreviewJob() {
             ForgeCad::Kernel::cancellationPoint();
             if (const auto inputs = queuedInputs.lock()) {
                 ForgeCad::Kernel::cancellationPoint();
+                if (deferredTangencies(inputs->definition)) {
+                    ForgeCad::Kernel::PrecisionScope precision(inputs->calculationAccuracy);
+                    auto arrows = ForgeCad::surfaceTangencies(inputs->definition, inputs->index, inputs->sketches, inputs->bodies);
+                    deliverResult(guard, [this, generation, arrows = std::move(arrows)]() mutable {
+                        if (generation == preview_.generation) setSurfaceTangencies(std::move(arrows));
+                    });
+                }
                 ok = ForgeCad::Gui::FeaturePreviewBuilder::computePreview(
                     *inputs, display, retainedDisplay, resultDisplay, geometry, error, diagnostic,
                     resolvedExtrusion, &merged, &notice, &additionalDisplays, &sceneResult);

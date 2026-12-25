@@ -1809,7 +1809,8 @@ SurfaceEndControls::SurfaceEndControls(QDialog &dialog, QFormLayout &form, CadVi
     }
     status_ = new FunctionMessage(&dialog);
     form.addRow(status_);
-    auto *note = new QLabel(QStringLiteral("La tangenza alle facce richiede che il profilo coincida con il loro bordo. "
+    auto *note = new QLabel(QStringLiteral("Frecce azzurre per G1, ambra per G2. Indicano il verso dal profilo verso la superficie. "
+                                          "La tangenza alle facce richiede che il profilo coincida con il loro bordo. "
                                           "Per la tangenza a un piano, la sezione deve appartenere al piano scelto. "
                                           "Con tangenza attiva i collegamenti tra i profili diventano curvi. "
                                           "Per G1 alle facce l'influenza regola la lunghezza della tangente."), &dialog);

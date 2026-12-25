@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+25/12/2026 · [Frecce di tangenza G1 e G2](frecce-tangenza.md). Le anteprime condividono la preparazione dei profili, il riconoscimento dei contatti e i giunti dei poli con il kernel. Nessuna modifica alle condizioni geometriche.
+
 24/12/2026 · [Deforma corpo su superficie, Bottle2 e KnifeHandle](velocita-deforma.md). Gerarchia dei box di campata, decisioni di distanza senza cercare il minimo, prova delle SP-curve sulle sole celle attraversate, worker condivisi fra corpi e dentro i corpi, riuso della mappa.
 
 24/12/2026 · [Seconda analisi di stabilità su Linux](stabilita-kernel.md#seconda-analisi-del-24-dicembre-2026-linux). Limiti a tempo e memoria della mesh su bordi corrotti, contatti dei contorni senza confronto di tutte le coppie, lettori STEP e IGES. Mesh identiche al bit.

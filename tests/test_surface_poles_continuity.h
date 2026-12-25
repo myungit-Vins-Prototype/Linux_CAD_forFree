@@ -30,6 +30,8 @@ static void surfacePolesSphereContinuity(bool gl) {
         auto *ok = buttons->button(QDialogButtonBox::Ok);
         QElapsedTimer ready;ready.start();while((view->previewPending()||!ok->isEnabled())&&ready.elapsed()<8000)QApplication::processEvents();
         require(ok->isEnabled()&&view->previewError().isEmpty(),"anteprima sfera G2 riuscita");
+        require(!view->surfaceTangencies_.empty() && view->surfaceTangencies_.front().bilateral
+            && view->surfaceTangencies_.front().continuity == 2, "frecce G2 sui giunti interni della sfera");
         if(gl){window.grab().save("/tmp/forgecad-sphere/panel-g2.png");view->grabFramebuffer().save("/tmp/forgecad-sphere/sphere-g2.png");}
         ok->click();
     }catch(...){failure=std::current_exception();dialog->reject();}});
@@ -145,6 +147,7 @@ static void surfacePolesContinuity(bool gl = false) {
             }
             g1->setChecked(false);
             require(g0->isChecked(), "G1 disattivabile mantenendo G0");
+            require(view->surfaceTangencies_.empty(), "disattivare G1 elimina le frecce dei poli");
             wait(100);
             require(std::abs(model->values(21)[2] - .2) < 1e-12,
                     "disattivare G1 conserva la forma attuale senza imporla ai gesti futuri");

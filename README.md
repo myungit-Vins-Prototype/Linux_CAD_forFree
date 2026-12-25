@@ -6,7 +6,7 @@
 
 Build parametric solids and freeform surfaces, edit their modeling history, and create 2D technical drawings. ForgeCAD is a free, open-source CAD application for Linux, macOS and Windows with its own B-rep geometry kernel.
 
-**[Download ForgeCAD 0.1.1 Alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.1.1-alpha)**
+**[Download ForgeCAD 0.2.0 Alpha](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/releases/tag/v0.2.0-alpha)**
 
 **[Build on Linux](#installing-on-linux) · [Build on macOS](#installing-on-macos) · [Build on Windows](#building-on-windows) · [Create your first model](#your-first-model-and-controls) · [Report a problem](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/issues)**
 
@@ -83,7 +83,7 @@ In this 2144 × 1080 render, notice the rim visible through the green wall and t
 | **Path tracing** | Include indirect light bouncing between the part and the floor. Increase samples per pixel to reduce grain. |
 | **CPU + GPU (automatico)** | Under **Dispositivi di calcolo**, choose this mode with either method. ForgeCAD times both devices on the same region and assigns separate image tiles according to their speed. |
 
-**0.1.1 Alpha includes OIDN.** Under **Rendering → Render finale → Riduzione grana**, select **Open Image Denoise (CPU)** on Windows, Linux and macOS, or **Open Image Denoise (Metal)** on supported Macs. The filter uses the complete HDR image, surface albedo and normals. It also works with **CPU + GPU (automatico)**. The **bgfx (GPU)** filter remains available. The [SDK instructions](#installing-open-image-denoise) apply only to source builds.
+**0.2.0 Alpha includes OIDN.** Under **Rendering → Render finale → Riduzione grana**, select **Open Image Denoise (CPU)** on Windows, Linux and macOS, or **Open Image Denoise (Metal)** on supported Macs. The filter uses the complete HDR image, surface albedo and normals. It also works with **CPU + GPU (automatico)**. The **bgfx (GPU)** filter remains available. The [SDK instructions](#installing-open-image-denoise) apply only to source builds.
 
 [Render settings and PNG export](#final-render)
 

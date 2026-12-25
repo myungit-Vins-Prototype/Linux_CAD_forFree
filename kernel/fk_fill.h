@@ -1,3 +1,4 @@
+#include "fk_surface_tangency.h"
 #include "fk_precision.h"
 #ifndef FORGECAD_FK_FILL_H
 #define FORGECAD_FK_FILL_H
@@ -79,6 +80,9 @@ struct FillOptions {
     double shapeWeight = 1.0;   // forza del controllo direzionale, separata dalla tangenza
     int maxSpans = 96;           // celle per lato al massimo
 };
+
+SurfaceTangencies fillTangencies(const std::vector<PathSegment> &boundary,
+                                 const std::vector<FillContact> &contacts, int continuity);
 
 struct FillReport {
     double boundaryDeviation = 0.0;  // scarto massimo dal contorno (mm)

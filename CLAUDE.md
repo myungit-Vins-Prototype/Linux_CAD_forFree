@@ -89,6 +89,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
+25/12 [Frecce di tangenza](docs/frecce-tangenza.md). Dalla sola normale della guida ai profili e guide Loft, Rigata, Riempimento, Estendi lineare e giunti dei poli. G1 azzurro e G2 ambra. cad_loft_diagnostics, viewport_preview/render, pannelli, fk_surface_tangency, fk_loft (suddivisione condivisa), fk_fill e fk_surface_poles. Release Linux app e runner, 25/25 CTest, raster Qt offscreen verificato. Versi richiesti prima del fit. Desktop e Win/Mac da provare. Mappa 1001 file, 15030 relazioni, 481 unità, chiamate e diff OK. Richiesti push, monitoraggio CI e minor 0.2.0 Alpha per i tre sistemi. Aggiornati packages.yml e README.
+
 25/12 [Aree racchiuse dello schizzo](docs/aree-schizzo.md) selezionabili e usate da Estrusione e Rivoluzione, non pubblicata. kernel/fk_arrangement, cad_sketch_regions, viewport_regions, formato 102. Riferimenti per lati, mai per vicinanza. `windingNumber` robusto vicino al bordo. Release, 287 CTest, 1 saltato (OpenGL), kernel compreso. Offscreen, desktop e Win/Mac da provare.
 
 24/12 [Verso dalla maniglia e sottrazione automatica](docs/estrusione-verso-e-sottrazione.md) in Estrusione e Rivoluzione, non pubblicata. La maniglia attraversa il piano dello schizzo, `mergeCutOnOverlap` decide nella costruzione dal volume comune, scelta a mano prioritaria, OK riusa l’anteprima anche nelle fusioni automatiche. 207 CTest dell’app. Offscreen, desktop e Win/Mac da provare.
@@ -105,7 +107,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 22/12 [Sweep, raccordi 38/39 e collettore](docs/history/claude-collettore-2026-12-22.md). 72,90→35,88→18,12→9,78 s. 38 B-Rep e mesh uguali. Sweep U/V trasparente GL/VK RTX. RAM e storia differita da seguire.
 
-15/12 Assiemi [guida](docs/assiemi.md), [storico](docs/history/claude-assiemi-2026-12-13.md). Mesh bgfx residenti, pose per istanza, fallback CPU. [Prove Astina](docs/assiemi-gpu.md). Rel FASM99, cronologia, vincoli rapidi, Distanza planare, suggerimenti al cursore e fisso 0 GDL. Cache flessibili, storia async, 32CT/mappa. Astina x4 fine aggancio 96–121 ms con cache, 42,46/60/60,49 fps, pausa 866 ms da indagare. Cache vuota ~3 s. Piastra concatenati OK, Coassiale 6 e 10, 10CT. Copia rapida Assieme, due riferimenti, ripeti, undo unico. Rel 19CT. Assieme_Piastra fine, 2 viti coassiali con battuta riaperte OK. VK RTX3000 15,86 MiB mesh a 2 e 20 copie (due fori), mediana 32 ms, +43 MiB RSS a 20. Configurazione interna condivisa, posa esterna locale. FPS ignoti. Gizmo sezione: Normale locale, campi con ombra. application_theme seleziona numeri, quote e XYZ al clic. Test poli multi usa functionCommitButtons. Release, 20 test e mappa OK. Apertura componente: Apri in modifica da vista e albero, schede PRT/ASM o Modello locale. Release 8/8, prova 6→11 mm con fisso e copia OK, guida e mappa verificate.
+15/12 [Assiemi, prove e limiti](docs/history/claude-assiemi-2026-12-25.md).
 
 13/12 [Pavimento, caustiche e ray tracing](docs/history/claude-render-2026-12-13.md).
 

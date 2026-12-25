@@ -440,6 +440,15 @@ bool anyActiveGuide(const LoftOptions &options) {
     return false;
 }
 
+Vec3 contactDirection(const Vec3 &natural, const Vec3 &normal, const Vec3 &tangent) {
+    Vec3 direction = natural - dot(natural, normal) * normal;
+    if (!(norm(cross(direction, tangent)) > 1e-10 * std::max(1.0, norm(natural) * norm(tangent)))) {
+        direction = cross(normal, tangent);
+        if (dot(direction, natural) < 0.0) direction = -direction;
+    }
+    return direction;
+}
+
 // Interpola la derivata trasversale nello stesso spazio B-spline del bordo,
 // mantenendo esatte posizione e pesi del profilo. La tangenza e' verificata
 // anche fra i punti di collocazione: non si accetta una faccia incompatibile.
@@ -552,11 +561,7 @@ std::vector<Homogeneous> contactDerivatives(const std::vector<BSplineCurve<3>> &
                 natural+=entry.influence*weight*(speed*tangent-original);
             }
         }
-        Vec3 direction = natural - dot(natural, normal) * normal;
-        if (!(norm(cross(direction, tangent)) > 1e-10 * std::max(1.0, norm(natural) * norm(tangent)))) {
-            direction = cross(normal, tangent);
-            if (dot(direction, natural) < 0.0) direction = -direction;
-        }
+        const Vec3 direction = contactDirection(natural, normal, tangent);
         const bool endpoint = j == 0 || j + 1 == count;
         const bool collapsed = endpoint && speed <= 1e-12
             && distance(p, neighbor.point(t)) <= 1e-12 * scale;
@@ -1345,15 +1350,15 @@ Body loft(const std::vector<LoftSection> &input, const LoftOptions &options, boo
                     prepared.guideParameters, prepared.guideHits, labels);
 }
 
-// Parte comune del loft e della superficie rigata: sezioni gia' nello spazio,
-// orientate e con la partenza scelta (pieces 3D qualsiasi: `normal` e
-// `centroid` servono solo al loft liscio). Divisione nelle frazioni comuni,
-// NURBS compatibili, superfici tra le righe dei poli, topologia. `capPlanes`
-// vuoto: lamina; altrimenti i piani delle facce di testa della prima e
-// dell'ultima sezione (solido, solo con `closed`).
-Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, bool closed, const std::vector<Frame3> &capPlanes,
-              double scale, const std::vector<std::vector<double>> &guideParameters, const std::vector<std::vector<GuideHit>> &guideHits, FaceAliases *labels) {
-    const bool ruled = options.ruled && options.startContinuity == 0 && options.endContinuity == 0;
+// Mappa comune dei tratti per la costruzione e per il verso trasversale
+// sui contatti, anche fra profili con numeri diversi di spigoli.
+struct LoftSplit {
+    std::vector<std::vector<Piece>> pieces;
+    std::vector<double> cuts;
+};
+
+LoftSplit splitLoftSections(const std::vector<Section> &sections, const LoftOptions &options, bool closed,
+                            double scale, const std::vector<std::vector<GuideHit>> &guideHits) {
     const std::size_t n = sections.size();
     LengthCache lengthCache;
     // Sezioni con lo stesso numero di tratti (piu' di uno): tratto con tratto,
@@ -1525,6 +1530,24 @@ Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, 
             else throw std::logic_error("loft: divisione delle sezioni non riuscita");
         }
     }
+
+    return {std::move(split), std::move(cuts)};
+}
+
+// Parte comune del loft e della superficie rigata: sezioni gia' nello spazio,
+// orientate e con la partenza scelta (pieces 3D qualsiasi: `normal` e
+// `centroid` servono solo al loft liscio). Divisione nelle frazioni comuni,
+// NURBS compatibili, superfici tra le righe dei poli, topologia. `capPlanes`
+// vuoto: lamina; altrimenti i piani delle facce di testa della prima e
+// dell'ultima sezione (solido, solo con `closed`).
+Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, bool closed, const std::vector<Frame3> &capPlanes,
+              double scale, const std::vector<std::vector<double>> &guideParameters, const std::vector<std::vector<GuideHit>> &guideHits, FaceAliases *labels) {
+    const bool ruled = options.ruled && options.startContinuity == 0 && options.endContinuity == 0;
+    const std::size_t n = sections.size();
+    const auto mapping = splitLoftSections(sections, options, closed, scale, guideHits);
+    const auto &split = mapping.pieces;
+    const auto &cuts = mapping.cuts;
+    const auto M = split.front().size();
 
     FaceAliases emitted;
     const auto sideLabels=[&](std::size_t m,std::size_t first,std::size_t last) {
@@ -2360,8 +2383,9 @@ Body ruledSurface(const std::vector<PathSegment> &first, const std::vector<PathS
     return ruledSurface(first, second, options, labels);
 }
 
-Body ruledSurface(const std::vector<PathSegment> &first, const std::vector<PathSegment> &second, const LoftOptions &inputOptions, FaceAliases *labels) {
-    if(labels)labels->clear();
+namespace {
+PreparedLoft prepareRuled(const std::vector<PathSegment> &first, const std::vector<PathSegment> &second,
+                          const LoftOptions &inputOptions, bool &closed) {
     if (!inputOptions.correspondencePoints.empty() || !inputOptions.reverseSections.empty())
         throw std::domain_error("superficie rigata: usare loftSheet per corrispondenze manuali");
     // Scala dai campioni delle due catene (prima di concatenarle: serve alla tolleranza).
@@ -2381,7 +2405,7 @@ Body ruledSurface(const std::vector<PathSegment> &first, const std::vector<PathS
     std::vector<Section> sections(2);
     sections[0].pieces = chainPieces(first, tolerance);
     sections[1].pieces = chainPieces(second, tolerance);
-    const bool closed = distance(chainStart(sections[0].pieces), chainEnd(sections[0].pieces)) <= tolerance;
+    closed = distance(chainStart(sections[0].pieces), chainEnd(sections[0].pieces)) <= tolerance;
     if (closed != (distance(chainStart(sections[1].pieces), chainEnd(sections[1].pieces)) <= tolerance))
         throw std::domain_error("superficie rigata: le due catene devono essere entrambe aperte o entrambe chiuse");
     for (Section &s : sections) s.centroid = sectionCentroid(s.pieces);
@@ -2405,12 +2429,10 @@ Body ruledSurface(const std::vector<PathSegment> &first, const std::vector<PathS
         const Vec3 b0 = chainStart(sections[1].pieces), b1 = chainEnd(sections[1].pieces);
         if (distance(a0, b0) + distance(a1, b1) > distance(a0, b1) + distance(a1, b0)) reverseChain(sections[1].pieces);
     }
-    LoftOptions options = inputOptions;
-    options.ruled = true;
     for (std::size_t i = 0; i < 2; ++i) {
         cancellationPoint();
-        const int continuity = i == 0 ? options.startContinuity : options.endContinuity;
-        const auto &contacts = i == 0 ? options.startFaces : options.endFaces;
+        const int continuity = i == 0 ? inputOptions.startContinuity : inputOptions.endContinuity;
+        const auto &contacts = i == 0 ? inputOptions.startFaces : inputOptions.endFaces;
         if (continuity == 0 || !contacts.empty()) continue;
         Vec3 normal = newellNormal(sections[i].pieces, sections[i].centroid);
         if (!(norm(normal) > 1e-12 * scale * scale)) normal = sections[1].centroid - sections[0].centroid;
@@ -2418,7 +2440,112 @@ Body ruledSurface(const std::vector<PathSegment> &first, const std::vector<PathS
         if (dot(normal, sections[1].centroid - sections[0].centroid) < 0.0) normal = -normal;
         sections[i].normal = normalized(normal);
     }
-    return loftCore(sections, options, closed, {}, scale, {}, {}, labels);
+    return {std::move(sections), {}, scale, {}, {}};
+}
+
+SurfaceTangencies profileTangencies(const PreparedLoft &prepared, const LoftOptions &options, bool closed) {
+    SurfaceTangencies result;
+    const auto &sections = prepared.sections;
+    LoftSplit split;
+    if (!options.startFaces.empty() || !options.endFaces.empty())
+        split = splitLoftSections(sections, options, closed, prepared.scale, prepared.guideHits);
+    for (bool end : {false, true}) {
+        const int order = end ? options.endContinuity : options.startContinuity;
+        if (!order || (end ? options.endInfluence : options.startInfluence) <= 0) continue;
+        const auto &section = end ? sections.back() : sections.front();
+        const auto &neighbor = sections[end ? sections.size() - 2 : 1];
+        const auto &faces = end ? options.endFaces : options.startFaces;
+        const bool reverse = end ? options.endReverse : options.startReverse;
+        // La derivata V cresce dalla prima all'ultima sezione. La maniglia
+        // all'ultima sezione parte dal bordo e rientra nella pezza.
+        const Vec3 axis = end != reverse ? -section.normal : section.normal;
+        const auto &pieces = faces.empty() ? section.pieces : (end ? split.pieces.back() : split.pieces.front());
+        const std::size_t count = std::min<std::size_t>(pieces.size(), 12);
+        for (std::size_t k = 0; k < count; ++k) {
+            const auto index = k * pieces.size() / count;
+            const auto &piece = pieces[index];
+            const int samples = pieces.size() == 1 && !section.point ? 3 : 1;
+            for (int i = 0; i < samples; ++i) {
+                const double fraction = (i + 0.5) / samples;
+                const double t = piece.range.lo + fraction * piece.range.length();
+                const Vec3 p = section.point ? *section.point : piece.curve->point(t);
+                Vec3 direction = axis;
+                if (!faces.empty()) {
+                    // Direzione di contatto nel piano locale, prima del fit.
+                    const auto &other = split.pieces[end ? sections.size() - 2 : 1][index];
+                    const Vec3 next = neighbor.point ? *neighbor.point :
+                        other.curve->point(other.range.lo + fraction * other.range.length());
+                    const Vec3 natural = next - p;
+                    const Vec3 normal = contactNormal(faces, p, 1e-6 * prepared.scale);
+                    direction = section.point ? natural - dot(natural, normal) * normal
+                                              : contactDirection(natural, normal, piece.curve->derivative(t));
+                }
+                if (norm(direction) > 1e-12) result.push_back({p, normalized(direction), order});
+            }
+            if (section.point && faces.empty()) break;
+        }
+    }
+    return result;
+}
+}
+
+Body ruledSurface(const std::vector<PathSegment> &first, const std::vector<PathSegment> &second, const LoftOptions &inputOptions, FaceAliases *labels) {
+    if (labels) labels->clear();
+    bool closed;
+    const auto prepared = prepareRuled(first, second, inputOptions, closed);
+    LoftOptions options = inputOptions;
+    options.ruled = true;
+    return loftCore(prepared.sections, options, closed, {}, prepared.scale, {}, {}, labels);
+}
+
+SurfaceTangencies ruledTangencies(const std::vector<PathSegment> &first, const std::vector<PathSegment> &second,
+                                  const LoftOptions &options) {
+    bool closed;
+    const auto prepared = prepareRuled(first, second, options, closed);
+    return profileTangencies(prepared, options, closed);
+}
+
+SurfaceTangencies loftTangencies(const std::vector<LoftSection> &input, const LoftOptions &options) {
+    const auto sections = detail::prepareLoftSections(input);
+    const auto first = std::find_if(sections.begin(), sections.end(), [](const auto &s) { return !s.point; });
+    if (first == sections.end() || sections.size() < 2) return {};
+    const bool closed = sectionClosed(*first);
+    for (const auto &section : sections)
+        if (!section.point && sectionClosed(section) != closed) return {};
+    const auto prepared = prepareLoft(sections, options, closed, false);
+    auto result = profileTangencies(prepared, options, closed);
+    if (options.ruled && !options.startContinuity && !options.endContinuity) return result;
+    for (std::size_t g = 0; g < prepared.guideHits.size(); ++g) {
+        if (!activeGuide(options, g)) continue;
+        const auto condition = guideCondition(options, g);
+        const auto &hits = prepared.guideHits[g];
+        // Solo il tratto compreso fra le sezioni, anche se la guida e' inversa.
+        const bool increasing = hits.front().progress < hits.back().progress;
+        const auto &a = increasing ? hits.front() : hits.back();
+        const auto &b = increasing ? hits.back() : hits.front();
+        const auto index = (a.segment + b.segment) / 2;
+        const auto &piece = options.guides[g][index];
+        const double lo = index == a.segment ? a.parameter : piece.range.lo;
+        const double hi = index == b.segment ? b.parameter : piece.range.hi;
+        const double t = (lo + hi) / 2;
+        const Vec3 p = piece.curve->point(t);
+        const Vec3 tangent = piece.curve->derivative(t);
+        if (norm(tangent) > 1e-12)
+            result.push_back({p, normalized(increasing ? tangent : -tangent), condition.continuity});
+        if (condition.crossMode == 1)
+            result.push_back({p, normalized(condition.reverse ? -condition.profileNormal : condition.profileNormal), 1});
+        if (condition.crossMode == 2) {
+            const Vec3 normal = contactNormal(condition.faces, p, 1e-6 * prepared.scale);
+            const auto &profile = prepared.sections.front().pieces;
+            const bool right = distance(chainEnd(profile), hits.front().point) < distance(chainStart(profile), hits.front().point);
+            const auto &edge = right ? profile.back() : profile.front();
+            const Vec3 du = edge.curve->derivative(right ? edge.range.hi : edge.range.lo);
+            Vec3 transverse = cross(tangent, normal);
+            if (dot(transverse, du) < 0) transverse = -transverse;
+            if (norm(transverse) > 1e-12) result.push_back({p, normalized(transverse), 1});
+        }
+    }
+    return result;
 }
 
 }

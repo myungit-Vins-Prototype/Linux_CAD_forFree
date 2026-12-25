@@ -56,6 +56,7 @@ SurfacePoleJetLink surfacePoleJetLink(const BSplineSurface &a, SurfacePoleJetSid
                                       SurfacePoleJetSide sb, int order) {
     if(order<1||order>2)throw std::invalid_argument("Jet poli: ordine deve essere G1 o G2.");
     SurfacePoleJetLink link;
+    link.location = sa;
     const auto ja = jets(a, sa), jb = jets(b, sb);
     if (ja.size() != jb.size())
         return link;

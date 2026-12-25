@@ -49,6 +49,11 @@ FK_TEST(SurfacePolesAutomaticConnectionAndTangency) {
     FK_CHECK(info.followers == 1);
     const auto c1 = editBodyFacesPoles(source, tangent.propagate(driver, &info));
     FK_CHECK(info.followers == 3);
+    FK_CHECK(connected.tangencies().empty());
+    const auto arrows = tangent.tangencies(&c1);
+    FK_CHECK(!arrows.empty() && arrows.front().bilateral && arrows.front().continuity == 1);
+    FK_CHECK_NEAR(norm(arrows.front().direction), 1.0, 1e-12);
+    FK_CHECK(distance(arrows.front().point, tangent.tangencies().front().point) > .01);
     const auto report0 = checkSurfacePoleContinuity(source, c0, faces, 1e-6),
                report1 = checkSurfacePoleContinuity(source, c1, faces, 1e-6);
     FK_CHECK(report0.gap < 1e-10 && report0.angle > .01);
@@ -183,6 +188,9 @@ FK_TEST(SurfacePolesSphereInternalG1AndG2) {
         SurfacePoleContinuityReport info;
         const auto edits=constraints.propagate(driver,&info);
         FK_CHECK(info.internal>=6&&info.followers>0);
+        const auto arrows = constraints.tangencies();
+        FK_CHECK(!arrows.empty());
+        FK_CHECK(arrows.front().bilateral && arrows.front().continuity == (mode == 4 ? 2 : 1));
         const auto changed=editBodyFacesPoles(source,edits);
         const auto report=checkSurfacePoleContinuity(source,changed,{face},1e-6);
         FK_CHECK(report.internalTangentError<1e-9);
