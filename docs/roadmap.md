@@ -1055,7 +1055,7 @@ rivendicazione statunitense sulla geometria dell'applicatore
 | --- | --- | --- |
 | Sviluppo e portabilità | Un solo `main`, backend CPU con CUDA/Metal opzionali, CI Linux/macOS. L'unificazione è stata verificata sui due sistemi. | [CI](ci.md), [rapporto unificazione](unificazione-main-2026-10-30.json) |
 | Storia e documenti | Storyboard, rigenerazione, soppressione, ripetizioni, riferimenti topologici, recupero e compressione Zstandard. | [Storia](storyboard-history.md), [README](../README.it.md) |
-| Superfici 3D | Estensione fino a riferimento, reti U/V a celle Coons, continuità per contatto, modifica poli/pesi NURBS, con i limiti documentati. | [Superfici](../README.it.md#modellazione-di-superfici) |
+| Superfici 3D | Estensione fino a riferimento, reti U/V a celle Coons, continuità per contatto, modifica poli/pesi NURBS, con i limiti documentati. | [Superfici](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/wiki/Superfici) |
 | Viste 2D | Proiezioni, sezioni, ausiliarie, dettagli con contorno circolare/rettangolare/libero, collegamenti alla madre e viste interrotte. | [Studio 2D](drawing-revisions-study.md), [interruzioni](drawing-breaks.md) |
 | Sezioni composte | Gradini multipli e allineata a due piani, creazione con mouse e snap oltre all'opzione numerica. Restano i limiti delle sezioni rimosse. | [Registro](../CLAUDE.md), [studio 2D](drawing-revisions-study.md) |
 | Quotatura e tavole | Catene/ordinate, tolleranze dimensionali, datum e sei caratteristiche GD&T, badge persistenti, fogli multipli, scala foglio/vista, richiami obliqui e PDF. | [Studio 2D](drawing-revisions-study.md) |
