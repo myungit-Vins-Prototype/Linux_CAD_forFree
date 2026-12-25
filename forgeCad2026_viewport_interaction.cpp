@@ -291,7 +291,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
     if ((!sketchMode_ || sketchViewUnlocked_) && refPicking_ && event->button() == Qt::LeftButton) {
         // Riferimento di un piano di costruzione; lontano da tutto il trascinamento ruota la vista.
         GeometryRef ref;
-        if (pickReference(lastMousePosition_, ref)) {
+        if (pickReference(lastMousePosition_, ref, nullptr, nullptr, &pickedThreadCenter_)) {
             cancelReferencePick();
             if (refPickFinished_) {
                 const auto finished = refPickFinished_;  // il callback puo' sostituirsi (o togliersi) mentre gira
@@ -1511,7 +1511,7 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
         if (dragged) finishBoxSelection();
         else if (refPicking_ && bodyBoxPickFinished_) {
             GeometryRef ref;
-            if (pickReference(event->position().toPoint(), ref)) {
+            if (pickReference(event->position().toPoint(), ref, nullptr, nullptr, &pickedThreadCenter_)) {
                 cancelReferencePick();
                 const auto finished = refPickFinished_;
                 if (finished) finished(true, ref);

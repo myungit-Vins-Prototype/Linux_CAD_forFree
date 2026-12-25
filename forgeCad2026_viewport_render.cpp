@@ -1,5 +1,6 @@
 #include "forgeCad2026_viewport_internal.h"
 #include "cad_mesh_edges.h"
+#include "cad_thread.h"
 #include "cad_sketch_markers.h"
 #include <QCache>
 #include <QPaintEngine>
@@ -1870,6 +1871,23 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
         painter.drawEllipse(q, 5.0, 5.0);
     };
     const QVector3D point(float(ref.point.x), float(ref.point.y), float(ref.point.z));
+    if (ref.kind == 5 && ref.element.kind == ForgeCad::kThreadCenterRole) {
+        const auto center = projectWorldPoint(point);
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(Qt::NoBrush);
+        if (ref.element.point & 2) {
+            painter.setPen(QPen(QColor(246,164,45),2));
+            painter.drawEllipse(center,15,15);
+        }
+        painter.setPen(QPen((ref.element.point & 1) ? QColor(60,225,164) : color,2));
+        painter.drawEllipse(center,7,7);
+        painter.drawLine(center-QPointF(12,0),center+QPointF(12,0));
+        painter.drawLine(center-QPointF(0,12),center+QPointF(0,12));
+        if (ref.element.element >= 0) painter.drawText(center+QPointF(15,-10),QString::number(ref.element.element+1));
+        painter.restore();
+        return;
+    }
     switch (ref.kind) {
     case 0: dot(QVector3D()); break;
     case 1:
@@ -2201,7 +2219,9 @@ std::map<int, QColor> CadViewport::referenceFaceColors(int index) const {
     const auto &body = extrusions_.at(index);
     const auto collect = [&](const QVector<GeometryRef> &refs, const QColor &color) {
         for (const auto &ref : refs) {
-            if (ref.kind != 5 || ref.index != index || !body.forgeBody) continue;
+            // I mirini numerati sono già in coordinate modello. Una ricerca
+            // della faccia per ogni centro ad ogni fotogramma sarebbe inutile.
+            if (ref.kind != 5 || ref.element.kind == ForgeCad::kThreadCenterRole || ref.index != index || !body.forgeBody) continue;
             const auto face = ForgeCad::resolveFaceReference(*body.forgeBody, ref.point,
                                                              std::numeric_limits<double>::max());
             if (face.valid()) colors[face.index] = color;

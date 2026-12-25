@@ -74,6 +74,8 @@ struct ThreadFaceInfo {
     double taper = 0.0;  // angolo del raggio rispetto all'asse, radianti
     bool internal = false;
     bool conical = false;
+    bool planar = false;
+    int exitFace = -1; // prima uscita lungo la normale entrante
 };
 // Dati nominali della faccia scelta e filettatura modellata mediante profilo
 // elicoidale: aggiunto all'esterno di un albero, sottratto all'interno di un foro.

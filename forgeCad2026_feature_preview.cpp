@@ -407,10 +407,18 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     for (const GeometryRef &g : d.planarRefs) ref(g);
     const ThreadParameters &thread = d.thread;
     parts << QStringLiteral("TH") << QString::number(thread.standard) << thread.designation << n(thread.pitch) << n(thread.length)
+          << QString::number(thread.legacySweep) << n(thread.nominalDiameter)
+          << QString::number(thread.pilotClass) << n(thread.manualPilot)
+          << n(thread.holeDepth) << n(thread.tipAngle) << QString::number(thread.throughHole)
           << QString::number(thread.leftHanded) << QString::number(thread.reverse)
           << n(thread.face.x) << n(thread.face.y) << n(thread.face.z)
           << QString::number(thread.face.subshape) << QString::number(thread.face.geometry) << QString::number(thread.face.context)
           << topologyName(thread.face);
+    for (const auto &center : thread.centers) {
+        ref(center.source);
+        parts << QString::number(center.firstId) << QString::number(center.secondId)
+              << QString::number(center.second.kind) << QString::number(center.second.element);
+    }
     return parts.join(QLatin1Char(','));
 }
 

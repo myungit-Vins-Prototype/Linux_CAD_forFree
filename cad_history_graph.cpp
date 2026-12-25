@@ -447,6 +447,7 @@ QVector<Dependency> dependencies(int index, const DocumentState &document) {
                           QStringLiteral("solido • spessore %1 • %2 facce aperte").arg(feature.distance).arg(feature.offsetFaces.size()));
         break;
     case BodyFeature::Thread:
+        addRefs(Family::ThreadCenters, QStringLiteral("centro foro %1"), true);
         addBodyDependency(result, features, index, feature.firstBody,
                           QStringLiteral("faccia • passo %1 • lunghezza %2").arg(feature.thread.pitch).arg(feature.thread.length));
         break;

@@ -4,6 +4,7 @@
 #include "cad_memory.h"
 #include <QSettings>
 #include "cad_document_io.h"
+#include "cad_thread.h"
 #include "cad_spatial_sketch.h"
 #include "cad_sketch_apparent.h"
 #include "cad_surface_tools.h"
@@ -510,6 +511,28 @@ void forEachEdgePoint(Body &body, Visit visit) {
     visit(body.sweepPathRef.point);
 }
 
+bool validThreadPilot(const ThreadParameters &t, quint16 version) {
+    if (!t.centers.isEmpty() && (t.nominalDiameter <= 0 || (!t.throughHole && t.holeDepth <= 0))) return false;
+    for (const auto &c : t.centers) {
+        const auto &r = c.source;
+        if (!std::isfinite(r.point.x) || !std::isfinite(r.point.y) || !std::isfinite(r.point.z)) return false;
+        if (wholeThreadSketch(t)) {
+            if (version < 105 || r.element != ConstraintRef{} || c.second != ConstraintRef{} || (r.index < 0 && !r.featureId)) return false;
+            continue;
+        }
+        if (r.kind != -1 && r.kind != 6 && r.kind != 7 && r.kind != 10) return false;
+        if ((r.kind == 6 || r.kind == 7) && (r.element.kind < 0 || r.element.kind > 1)) return false;
+        if (c.second.kind != -1 && (r.kind != 7 || c.second.kind < 0 || c.second.kind > 1)) return false;
+    }
+    return std::isfinite(t.holeDepth) && t.holeDepth >= 0
+        && std::isfinite(t.tipAngle) && t.tipAngle > 0 && t.tipAngle <= 180
+        && std::isfinite(t.nominalDiameter) && t.nominalDiameter >= 0
+        && std::isfinite(t.manualPilot) && t.manualPilot >= 0
+        && (t.manualPilot == 0 || t.manualPilot < t.nominalDiameter)
+        && t.pilotClass >= 4 && t.pilotClass <= 8
+        && (t.nominalDiameter == 0 || (!t.legacySweep && t.standard == 0));
+}
+
 void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     out << body.name << qint32(body.sketchIndex) << qint32(body.plane) << body.distance << body.visible
         << qint32(body.operation) << qint32(body.feature) << qint32(body.revolveAxis) << body.revolveAngle;
@@ -720,6 +743,19 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
                     for (double angle : mate.chainAngles) out << angle;
                 }
             }
+        }
+    }
+    if (version >= 103 && body.feature == BodyFeature::Thread)
+        out << t.legacySweep << t.nominalDiameter << qint32(t.pilotClass) << t.manualPilot
+            << t.holeDepth << t.tipAngle << t.throughHole;
+    if (version >= 104 && body.feature == BodyFeature::Thread) {
+        QVector<GeometryRef> sources;
+        sources.reserve(t.centers.size());
+        for (const auto &c : t.centers) sources.append(c.source);
+        writeRefs(out, sources);
+        for (const auto &c : t.centers) {
+            writeRef(out, c.second);
+            out << c.firstId << c.secondId;
         }
     }
     if (version >= 102 && (body.feature == BodyFeature::Extrusion || body.feature == BodyFeature::Revolution)) {
@@ -1248,6 +1284,25 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
                     }
                 }
             } else mate.legacyDirect = true;
+        }
+    }
+    if (body.feature == BodyFeature::Thread) {
+        auto &t = body.thread;
+        t.legacySweep = version < 103;
+        if (version >= 103) {
+            qint32 pilotClass = 0;
+            in >> t.legacySweep >> t.nominalDiameter >> pilotClass >> t.manualPilot >> t.holeDepth >> t.tipAngle >> t.throughHole;
+            t.pilotClass = pilotClass;
+            if (version >= 104) {
+                QVector<GeometryRef> sources;
+                if (!readRefs(in, sources, version) || !in.readRecords(t.centers, sources.size(), [&](ThreadCenter &c) {
+                    readRef(in, c.second);
+                    in >> c.firstId >> c.secondId;
+                    return in.status() == QDataStream::Ok;
+                })) return false;
+                for (int i = 0; i < sources.size(); ++i) t.centers[i].source = sources.at(i);
+            }
+            if (!validThreadPilot(t,version)) return false;
         }
     }
     if (version >= 102 && (body.feature == BodyFeature::Extrusion || body.feature == BodyFeature::Revolution)) {
@@ -2442,6 +2497,13 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     || !std::all_of(chain.chainAngles.begin(),chain.chainAngles.end(),[](double a){ return std::isfinite(a); }))
                     return QStringLiteral("Catena chiusa non valida o formato precedente al 97.");
             }
+            if (body.feature == BodyFeature::Thread) {
+                if (!validThreadPilot(body.thread,version)) return QStringLiteral("Parametri del preforo non validi.");
+                if (!body.thread.centers.isEmpty() && version < 104)
+                    return QStringLiteral("I centri della filettatura richiedono il formato 104.");
+                if (!body.thread.legacySweep && version < 103)
+                    return QStringLiteral("La nuova filettatura richiede il formato 103.");
+            }
             if (body.move.mate.kind != MateKind::None && version < 96)
                 return QStringLiteral("I vincoli di assieme richiedono il formato 96.");
             if (body.trimKeepAll) {
@@ -2616,6 +2678,8 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
         }
     }
     for (const auto &body : drawing.extrusions) {
+        if (body.feature == BodyFeature::Thread && !body.thread.legacySweep)
+            version = std::max<quint16>(version, wholeThreadSketch(body.thread) ? 105 : body.thread.centers.isEmpty() ? 103 : 104);
         if (body.move.mate.kind>=MateKind::Coincident) version=std::max<quint16>(version,99);
         if (body.move.mate.kind == MateKind::ClosedChain) version = std::max<quint16>(version, 97);
         if (body.move.mate.kind != MateKind::None) version = std::max<quint16>(version, 96);

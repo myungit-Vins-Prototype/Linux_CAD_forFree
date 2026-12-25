@@ -31,6 +31,7 @@
 #include "cad_extrude.h"
 #include "cad_sketch_refs.h"
 #include "cad_forge.h"
+#include "cad_thread.h"
 #include "cad_display_cache.h"
 #include "cad_shape_analysis.h"
 #include "fk_curve_ops.h"
@@ -1584,15 +1585,77 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     dialog.setWindowTitle(title);
     dialog.setModal(false);
     auto *form = dialog.createScrollableForm();
-    auto *surfaceDiagram = new ThreadDiagram(ThreadDiagram::Surface, &dialog);
-    auto *profileDiagram = new ThreadDiagram(ThreadDiagram::Profile, &dialog);
-    auto *extentDiagram = new ThreadDiagram(ThreadDiagram::Extent, &dialog);
+    auto *diagram = new ThreadDiagram(&dialog);
+    auto *through = new QCheckBox(QStringLiteral("Foro passante"), &dialog);
+    through->setObjectName(QStringLiteral("threadThrough"));
+    through->setChecked(definition.thread.throughHole);
+    auto *hole = new ForgeCad::ExpressionSpinBox(&dialog);
+    hole->setObjectName(QStringLiteral("threadHoleDepth"));
+    hole->setDecimals(6);
+    hole->setRange(0.001,1e6);
+    hole->setKeyboardTracking(false);
+    hole->setToolTip(QStringLiteral("Profondità della parte cilindrica, esclusa la punta."));
+    auto *tip = new ForgeCad::ExpressionSpinBox(&dialog);
+    tip->setObjectName(QStringLiteral("threadTipAngle"));
+    tip->setLengthMeasurement(false);
+    tip->setSuffix(QStringLiteral(" °"));
+    tip->setRange(1,180);
+    tip->setValue(definition.thread.tipAngle);
+    tip->setKeyboardTracking(false);
+    tip->setToolTip(QStringLiteral("Angolo incluso della punta. Usa 180° per il fondo piano."));
     auto *bodyBox = new QComboBox(&dialog);
     for (int index : candidates) bodyBox->addItem(logicalBodyLabel(viewport, index));
     bodyBox->setCurrentIndex(selected);
     bodyBox->setEnabled(replaced < 0);
-    auto *faceButton = new QPushButton(QStringLiteral("Scegli faccia nella vista…"), &dialog);
+    const int owner = replaced < 0 ? int(viewport->extrusions().size()) : replaced;
+    auto *pointSketch = new QComboBox(&dialog);
+    pointSketch->setObjectName(QStringLiteral("threadPointSketch"));
+    pointSketch->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    pointSketch->setMinimumContentsLength(12);
+    pointSketch->setToolTip(QStringLiteral("Tutti i punti dello schizzo seguono aggiunte, spostamenti ed eliminazioni."));
+    pointSketch->addItem(QStringLiteral("Punti singoli"),-1);
+    const bool savedSketch = ForgeCad::wholeThreadSketch(initial.thread);
+    const auto selection = viewport->selection();
+    const int preferred = savedSketch
+        ? ForgeCad::sketchReferenceSourceIndex(initial.thread.centers.first().source,viewport->sketches(),viewport->extrusions())
+        : replaced < 0 && selection.kind == SceneObjectKind::Sketch && initial.thread.face.subshape < 0 ? selection.index : -1;
+    const auto steps = viewport->storyboard();
+    const int stop = replaced < 0 ? viewport->storyboardPosition() : viewport->storyboardIndex(false,replaced);
+    for (int pos = 0; pos < stop && pos < steps.size(); ++pos) {
+        if (!steps.at(pos).sketch) continue;
+        const int i = steps.at(pos).index;
+        const auto &sketch = viewport->sketches().at(i);
+        const int count = ForgeCad::threadSketchPointCount(sketch);
+        if (!count && !(savedSketch && preferred == i)) continue;
+        const auto name = sketch.name.isEmpty() ? QStringLiteral("Schizzo %1").arg(i+1) : sketch.name;
+        pointSketch->addItem(QStringLiteral("Tutti i punti · %1 (%2)").arg(name).arg(count),i);
+        pointSketch->setItemData(pointSketch->count()-1,name,Qt::ToolTipRole);
+    }
+    int chosenSketch = pointSketch->findData(preferred);
+    if (savedSketch && chosenSketch <= 0) {
+        pointSketch->addItem(QStringLiteral("Schizzo non disponibile"),-2);
+        chosenSketch = pointSketch->count()-1;
+    }
+    pointSketch->setCurrentIndex(qMax(0,chosenSketch));
+    const auto whole = [&] { return pointSketch->currentIndex() > 0; };
+    ThreadCenter sketchSource;
+    QString sketchError;
+    auto *faceButton = new QPushButton(QStringLiteral("Scegli punto o cilindro…"), &dialog);
     faceButton->setCheckable(true);
+    faceButton->setObjectName(QStringLiteral("threadSelect"));
+    auto *centerList = new QListWidget(&dialog);
+    centerList->setObjectName(QStringLiteral("threadCenters"));
+    centerList->setMaximumHeight(94);
+    centerList->setMinimumHeight(52);
+    auto *actions = new QWidget(&dialog);
+    auto *actionLayout = new QHBoxLayout(actions);
+    actionLayout->setContentsMargins(0,0,0,0);
+    auto *replace = new QPushButton(QStringLiteral("Sostituisci"), actions);
+    replace->setObjectName(QStringLiteral("threadReplace"));
+    auto *remove = new QPushButton(QStringLiteral("Rimuovi"), actions);
+    remove->setObjectName(QStringLiteral("threadRemove"));
+    actionLayout->addWidget(replace);
+    actionLayout->addWidget(remove);
     auto *faceInfoLabel = new QLabel(&dialog); faceInfoLabel->setWordWrap(true);
     auto *standardBox = new QComboBox(&dialog);
     standardBox->addItems({QStringLiteral("ISO metrico M (60°)"), QStringLiteral("Unified UNC (60°)"), QStringLiteral("Unified UNF (60°)"),
@@ -1604,45 +1667,116 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     sizeBox->setMaxVisibleItems(15);
     auto *pitchBox = new ForgeCad::ExpressionSpinBox(&dialog);
     pitchBox->setDecimals(6); pitchBox->setRange(0.01, 100.0); pitchBox->setValue(definition.thread.pitch); pitchBox->setKeyboardTracking(false);
+    pitchBox->setObjectName(QStringLiteral("threadPitch"));
+    auto *legacy = new QCheckBox(QStringLiteral("Mantieni il profilo storico dello sweep"), &dialog);
+    legacy->setChecked(definition.thread.legacySweep);
+    legacy->setToolTip(QStringLiteral("Disattiva per usare i nuovi fianchi assiali rifilati alle estremità. Verifica le lavorazioni successive."));
+    auto *usePilot = new QCheckBox(QStringLiteral("Imposta il preforo ISO sul foro selezionato"), &dialog);
+    usePilot->setObjectName(QStringLiteral("threadPilotEnabled"));
+    usePilot->setChecked(replaced < 0 || definition.thread.nominalDiameter > 0);
+    auto *gradeBox = new QComboBox(&dialog);
+    gradeBox->setObjectName(QStringLiteral("threadPilotClass"));
+    auto *manual = new QCheckBox(QStringLiteral("Diametro manuale"), &dialog);
+    manual->setObjectName(QStringLiteral("threadPilotManual"));
+    manual->setChecked(definition.thread.manualPilot > 0);
+    auto *pilotBox = new ForgeCad::ExpressionSpinBox(&dialog);
+    pilotBox->setObjectName(QStringLiteral("threadPilotDiameter"));
+    pilotBox->setDecimals(6);
+    pilotBox->setSingleStep(0.01);
+    pilotBox->setRange(0.000001, 1e6);
+    pilotBox->setValue(definition.thread.manualPilot);
+    pilotBox->setKeyboardTracking(false);
+    auto *pilotNote = new QLabel(&dialog);
+    pilotNote->setWordWrap(true);
+    pilotNote->setObjectName(QStringLiteral("threadPilotLimits"));
     auto *lengthBox = new ForgeCad::ExpressionSpinBox(&dialog);
+    lengthBox->setObjectName(QStringLiteral("threadLength"));
     lengthBox->setDecimals(6); lengthBox->setRange(0.001, 1e6); lengthBox->setKeyboardTracking(false);
     auto *handBox = new QComboBox(&dialog); handBox->addItems({QStringLiteral("Destrorsa"), QStringLiteral("Sinistrorsa")}); handBox->setCurrentIndex(definition.thread.leftHanded ? 1 : 0);
     auto *reverseBox = new QCheckBox(QStringLiteral("Parti dall'altra estremita' della faccia"), &dialog); reverseBox->setChecked(definition.thread.reverse);
-    auto *status = new FunctionMessage(&dialog); form->addRow(surfaceDiagram);
+    auto *status = new FunctionMessage(&dialog);
+    status->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    form->addRow(diagram);
     form->addRow(QStringLiteral("Corpo:"), bodyBox);
-    form->addRow(QStringLiteral("Superficie:"), faceButton);
+    form->addRow(QStringLiteral("Centri:"), pointSketch);
+    form->addRow(QStringLiteral("Posizione:"), faceButton);
+    form->addRow(centerList);
+    form->addRow(actions);
     form->addRow(faceInfoLabel);
-    form->addRow(profileDiagram);
     form->addRow(QStringLiteral("Standard:"), standardBox);
     form->addRow(QStringLiteral("Misura nominale:"), sizeBox);
     form->addRow(QStringLiteral("Passo:"), pitchBox);
-    form->addRow(extentDiagram);
-    form->addRow(QStringLiteral("Lunghezza:"), lengthBox);
+    form->addRow(legacy);
+    form->addRow(usePilot);
+    form->addRow(QStringLiteral("Classe D1:"), gradeBox);
+    form->addRow(manual);
+    form->addRow(QStringLiteral("Ø preforo:"), pilotBox);
+    form->addRow(pilotNote);
+    form->addRow(through);
+    form->addRow(QStringLiteral("Profondità foro:"), hole);
+    form->addRow(QStringLiteral("Profondità filetto:"), lengthBox);
+    form->addRow(QStringLiteral("Angolo punta:"), tip);
     form->addRow(QStringLiteral("Verso:"), handBox);
     form->addRow(reverseBox);
-    form->addRow(wrappedNote(QStringLiteral("La geometria usa il profilo nominale. Tolleranze, giochi e maggiorazioni di lavorazione restano a carico del processo produttivo."), &dialog));
+    form->addRow(wrappedNote(QStringLiteral("Profilo nominale semplificato. La classe del preforo riguarda solo il diametro minore D1. Verifica la punta e le tolleranze di lavorazione."), &dialog));
     form->addRow(status);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog); form->addRow(buttons);
     std::unique_ptr<PreviewScope> scope;
 
     ForgeCad::ThreadFaceInfo faceInfo;
     bool faceValid = false, picking = false, initializing = true;
-    const auto angle = [&] { const int s = standardBox->currentIndex(); return (s == 3 || s == 4) ? 55.0 : s == 6 ? 30.0 : s == 7 ? 29.0 : 60.0; };
     const auto setStatus = [status](const QString &text, bool error) { setFunctionMessageRole(status, error ? FunctionMessageRole::Error : FunctionMessageRole::Information); status->setText(text); };
-    const auto readFace = [&] {
+    auto &centers = definition.thread.centers;
+    int replacing = -1;
+    const auto fmt = [&](double value) { return ForgeCad::formatLength(value,4,true,&dialog); };
+    const auto listCenters = [&](int selected) {
+        const QSignalBlocker block(centerList);
+        centerList->clear();
+        for (int i = 0; i < centers.size(); ++i) {
+            const auto &c = centers.at(i);
+            const auto &r = c.source;
+            const auto &pt = r.point;
+            const auto type = r.kind == 6 ? QStringLiteral("Punto") : r.kind == 10 ? QStringLiteral("Nodo 3D")
+                : r.kind != 7 ? QStringLiteral("Libero") : c.second.kind >= 0 ? QStringLiteral("Intersezione") : QStringLiteral("Punto medio");
+            auto *item = new QListWidgetItem(QStringLiteral("%1 · %2   X %3   Y %4   Z %5")
+                .arg(i+1).arg(type,fmt(pt.x),fmt(pt.y),fmt(pt.z)),centerList);
+            if (r.kind >= 0) item->setToolTip(ForgeCad::geometryRefText(r,viewport->sketches(),viewport->extrusions()));
+        }
+        centerList->setCurrentRow(std::min(selected,int(centers.size())-1));
+    };
+    const auto readFace = [&](bool resetDepth = true) {
         faceValid = false;
         const int body = candidates.at(bodyBox->currentIndex());
         const ForgeCad::ForgeBody &shape = viewport->extrusions().at(body).forgeBody;
         QString error;
-        if (shape) faceValid = ForgeCad::forgeThreadFaceInfo(*shape, definition.thread.face, faceInfo, &error);
-        if (faceValid) {
+        faceInfo = {};
+        if (shape && (definition.thread.face.subshape >= 0 || !definition.thread.face.name.isEmpty() || (replaced >= 0 && initializing)))
+            faceValid = ForgeCad::forgeThreadFaceInfo(*shape, definition.thread.face, faceInfo, &error);
+        if (faceValid && faceInfo.planar) {
+            if (centers.isEmpty() && !whole()) {
+                // Il formato 103 ha solo le coordinate del centro.
+                ThreadCenter fixed;
+                fixed.source.point = definition.thread.face;
+                centers.append(fixed);
+            }
+            faceInfoLabel->setText(centers.isEmpty() ? QStringLiteral("Nessun foro attivo")
+                : centers.size() == 1 ? QStringLiteral("Spessore %1").arg(fmt(faceInfo.length))
+                : QStringLiteral("%1 centri · Spessore al primo centro %2").arg(centers.size()).arg(fmt(faceInfo.length)));
+            const QSignalBlocker block(standardBox);
+            standardBox->setCurrentIndex(0);
+            if (!resetDepth) return error;
+            const double initialDepth = definition.thread.holeDepth > 0 ? definition.thread.holeDepth : std::min(16.,faceInfo.length*.65);
+            hole->setValue(initialDepth);
+            lengthBox->setMaximum(1e6);
+            lengthBox->setValue(definition.thread.length > 0 ? definition.thread.length : initialDepth*.75);
+        } else if (faceValid) {
             faceInfoLabel->setText(QStringLiteral("%1 • diametro %2 • lunghezza disponibile %3%4")
                                    .arg(faceInfo.internal ? QStringLiteral("Foro interno") : QStringLiteral("Albero esterno"),
                                         ForgeCad::formatLength(faceInfo.diameter, 6, true, &dialog), ForgeCad::formatLength(faceInfo.length, 6, true, &dialog),
                                         faceInfo.conical ? QStringLiteral(" • conica") : QString()));
             lengthBox->setMaximum(qMax(0.001, faceInfo.length));
-            if (initializing || lengthBox->value() > faceInfo.length) lengthBox->setValue(definition.thread.length > 0.0 ? qMin(definition.thread.length, faceInfo.length) : faceInfo.length);
-        } else faceInfoLabel->setText(QStringLiteral("Nessuna faccia cilindrica o conica selezionata."));
+            if (initializing || replaced < 0 || lengthBox->value() > faceInfo.length) lengthBox->setValue(definition.thread.length > 0.0 ? qMin(definition.thread.length, faceInfo.length) : faceInfo.length);
+        } else faceInfoLabel->setText(QStringLiteral("Scegli un punto su una faccia piana per forare, oppure una superficie cilindrica o conica."));
         return error;
     };
     const auto populateSizes = [&] {
@@ -1653,82 +1787,342 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         for (int k = 0; k < choices.size(); ++k) {
             const ThreadChoice &choice = choices.at(k);
             sizeBox->addItem(QString::fromLatin1(choice.name), choice.pitch);
-            const double d = faceValid ? std::fabs(choice.diameter - faceInfo.diameter) : double(k);
+            sizeBox->setItemData(k, choice.diameter, Qt::UserRole + 1);
+            // Per il foro confronta la misura del preforo, non il diametro maggiore.
+            const bool hole = faceValid && faceInfo.internal && standardBox->currentIndex() == 0;
+            const double target = hole ? choice.diameter - choice.pitch : choice.diameter;
+            const double d = faceValid && faceInfo.planar ? std::abs(choice.diameter - 6.) : faceValid ? std::fabs(target - faceInfo.diameter) : double(k);
             if (!definition.thread.designation.isEmpty() && QString::fromLatin1(choice.name) == definition.thread.designation) exact = k;
             if (d < delta) best = k, delta = d;
         }
         if (exact >= 0) best = exact;
         sizeBox->setCurrentIndex(best);
-        if (initializing && definition.thread.pitch > 0.0) pitchBox->setValue(definition.thread.pitch);
+        if (initializing && replaced >= 0 && definition.thread.pitch > 0.0) pitchBox->setValue(definition.thread.pitch);
         else if (!choices.isEmpty()) pitchBox->setValue(choices.at(best).pitch);
+    };
+    const auto supportsPilot = [&] {
+        return faceValid && faceInfo.internal && !faceInfo.conical && standardBox->currentIndex() == 0;
+    };
+    const auto nominal = [&] { return sizeBox->currentData(Qt::UserRole + 1).toDouble(); };
+    const auto drilling = [&] { return faceValid && faceInfo.planar; };
+    int requestedGrade = definition.thread.pilotClass;
+    const auto updatePilot = [&] {
+        const bool available = supportsPilot(), active = available && (drilling() || usePilot->isChecked());
+        standardBox->setEnabled(!drilling());
+        form->setRowVisible(through,drilling());
+        form->setRowVisible(hole,drilling());
+        form->setRowVisible(tip,drilling() && !through->isChecked());
+        form->setRowVisible(reverseBox,!drilling());
+        hole->setEnabled(!through->isChecked());
+        if (drilling() && through->isChecked()) hole->setValue(faceInfo.length);
+        form->setRowVisible(legacy, definition.thread.legacySweep && !active && faceValid && !faceInfo.conical && standardBox->currentIndex() <= 3);
+        form->setRowVisible(usePilot, available && !drilling());
+        for (QWidget *widget : std::array<QWidget*,4>{gradeBox, manual, pilotBox, pilotNote})
+            form->setRowVisible(widget, active);
+        if (!active) return;
+        const QSignalBlocker block(gradeBox);
+        gradeBox->clear();
+        for (int grade = 4; grade <= 8; ++grade)
+            if (ForgeCad::threadPilot(nominal(), pitchBox->value(), grade).diameter > 0)
+                gradeBox->addItem(QString::number(grade) + QStringLiteral("H"), grade);
+        const int chosen = gradeBox->findData(requestedGrade);
+        gradeBox->setCurrentIndex(chosen >= 0 ? chosen : std::min(2, gradeBox->count()-1));
+        gradeBox->setEnabled(gradeBox->count() > 0);
+        const auto limit = ForgeCad::threadPilot(nominal(), pitchBox->value(), gradeBox->currentData().toInt());
+        const auto fmt = [&](double mm) { return ForgeCad::formatLength(mm, 6, true, &dialog); };
+        pilotBox->setEnabled(manual->isChecked());
+        if (!manual->isChecked()) pilotBox->setValue(limit.diameter > 0 ? limit.diameter : faceInfo.diameter);
+        if (!(limit.diameter > 0)) {
+            pilotNote->setText(QStringLiteral("Passo non tabulato. Usa il diametro manuale senza classe ISO."));
+            return;
+        }
+        QString note = QStringLiteral("D1 da %1 a %2. Centro campo %3.").arg(fmt(limit.minimum), fmt(limit.maximum), fmt(limit.diameter));
+        if (manual->isChecked() && (pilotBox->value() < limit.minimum - 1e-10 || pilotBox->value() > limit.maximum + 1e-10))
+            note += QStringLiteral(" Attenzione, valore fuori classe.");
+        if (!drilling() && std::abs(pilotBox->value()-faceInfo.diameter) > ForgeCad::Kernel::linearResolution())
+            note += QStringLiteral(" Il foro cambia su tutta la lunghezza della faccia.");
+        pilotNote->setText(note);
     };
     const auto current = [&] {
         ExtrusionObject d = definition;
         d.firstBody = candidates.at(bodyBox->currentIndex());
+        if (whole()) d.thread.centers = {sketchSource};
         d.thread.standard = standardBox->currentIndex();
         d.thread.designation = sizeBox->currentText();
         d.thread.pitch = pitchBox->value();
+        const bool pilot = supportsPilot() && (drilling() || usePilot->isChecked());
+        d.thread.holeDepth = drilling() ? hole->value() : 0;
+        d.thread.tipAngle = tip->value();
+        d.thread.throughHole = drilling() && through->isChecked();
+        d.thread.nominalDiameter = pilot ? nominal() : 0;
+        d.thread.pilotClass = pilot && gradeBox->count() ? gradeBox->currentData().toInt() : 6;
+        d.thread.manualPilot = pilot && manual->isChecked() ? pilotBox->value() : 0;
+        d.thread.legacySweep = legacy->isChecked() && !pilot;
         d.thread.length = lengthBox->value();
         d.thread.leftHanded = handBox->currentIndex() == 1;
-        d.thread.reverse = reverseBox->isChecked();
+        d.thread.reverse = !drilling() && reverseBox->isChecked();
         return d;
     };
-    const auto refresh = [&] {
-        const double a = angle(), p = pitchBox->value(), l = lengthBox->value();
-        for (ThreadDiagram *diagram : {surfaceDiagram, profileDiagram, extentDiagram}) diagram->setValues(faceInfo.internal, a, p, l, handBox->currentIndex() == 1);
-        faceButton->setChecked(picking);
+    const auto showCenters = [&] {
         QVector<GeometryRef> marks;
-        if (faceValid) marks.append(GeometryRef{5, candidates.at(bodyBox->currentIndex()), {}, definition.thread.face});
+        if (!centers.isEmpty()) {
+            for (int i = 0; i < centers.size(); ++i) {
+                const auto &source = centers.at(i).source;
+                GeometryRef mark{5, candidates.at(bodyBox->currentIndex()), {}, source.point};
+                const int flags = (source.kind >= 0 ? 1 : 0) | (centerList->currentRow() == i ? 2 : 0);
+                mark.element = {ForgeCad::kThreadCenterRole,i,flags};
+                marks.append(mark);
+            }
+        } else if (faceValid) marks.append({5, candidates.at(bodyBox->currentIndex()), {}, definition.thread.face});
         viewport->setReferenceMarks(marks);
-        if (picking) { setStatus(QStringLiteral("Clicca la faccia cilindrica o conica del foro o dell'albero; Esc annulla la scelta."), false); scope->label->setText(QStringLiteral("scegli la faccia nella vista")); viewport->clearPreview(); return; }
-        if (!faceValid) { setStatus(QStringLiteral("Seleziona una faccia cilindrica o conica."), true); scope->label->setText(QStringLiteral("seleziona una faccia cilindrica o conica")); viewport->clearPreview(); return; }
-        setStatus(QString(), false);
+    };
+    QObject::connect(centerList,&QListWidget::currentRowChanged,&dialog,showCenters);
+    const auto refresh = [&] {
+        updatePilot();
+        const double diameter = supportsPilot() && (drilling() || usePilot->isChecked()) ? pilotBox->value() : faceInfo.diameter;
+        diagram->setValues(faceInfo.internal,pitchBox->value(),lengthBox->value(),
+                           drilling() ? hole->value() : faceInfo.length,
+                           drilling() ? tip->value() : 0.,diameter,drilling() && through->isChecked());
+        diagram->setVisible(faceValid);
+        const bool hasCenters = !centers.isEmpty();
+        form->setRowVisible(centerList,hasCenters);
+        form->setRowVisible(actions,hasCenters && !whole());
+        form->setRowVisible(faceButton,!whole());
+        faceButton->setChecked(picking);
+        faceButton->setText(!hasCenters ? QStringLiteral("Scegli punto o cilindro…")
+            : picking ? QStringLiteral("Fine selezione") : QStringLiteral("Aggiungi centri…"));
+        showCenters();
+        if (!sketchError.isEmpty()) {
+            setStatus(sketchError,true);
+            scope->label->setText(QStringLiteral("controlla schizzo e corpo"));
+            viewport->clearPreview();
+            return;
+        }
+        if (picking && !hasCenters) {
+            setStatus(QStringLiteral("Scegli uno schizzo dall’albero o clicca i centri su un piano. Il mirino verde indica un aggancio. Puoi anche scegliere un cilindro."),false);
+            scope->label->setText(QStringLiteral("scegli il centro o il cilindro"));
+            viewport->clearPreview();
+            return;
+        }
+        if (!faceValid) { setStatus(QStringLiteral("Seleziona un punto su un piano o un cilindro."), true); scope->label->setText(QStringLiteral("seleziona una posizione")); viewport->clearPreview(); return; }
+        setStatus(whole() ? (hasCenters ? QStringLiteral("Tutti i punti sono associativi. Modifica lo schizzo per aggiungere o eliminare fori.")
+                                       : QStringLiteral("Schizzo senza punti. Il gruppo rimane attivo e attende nuovi punti."))
+            : !picking ? QString() : replacing >= 0
+            ? QStringLiteral("Scegli la nuova posizione del centro %1.").arg(replacing+1)
+            : QStringLiteral("Clicca altri centri sulla stessa faccia. Esc termina la selezione. Conferma crea i fori."),false);
         scope->request(current());
     };
-    const auto beginPick = [&] {
-        picking = true; refresh();
-        const QString error = viewport->beginReferencePick(ForgeCad::DatumRoleFace, replaced);
-        if (!error.isEmpty()) { picking = false; setStatus(error, true); }
+    const auto beginPick = [&](int slot = -1) {
+        replacing = slot;
+        const QString error = viewport->beginReferencePick(ForgeCad::DatumRoleFace | ForgeCad::kThreadCenterRole, replaced);
+        picking = error.isEmpty();
+        refresh();
+        if (!picking) setStatus(error, true);
+    };
+    const auto setFirst = [&] {
+        if (centers.isEmpty()) { definition.thread.face = {}; return; }
+        const auto &first = centers.constFirst().source.point;
+        definition.thread.face.x = first.x;
+        definition.thread.face.y = first.y;
+        definition.thread.face.z = first.z;
+    };
+    // La lista mostra il risultato dell'espansione. La definizione consegnata
+    // al modello da current() conserva soltanto lo schizzo.
+    const auto loadSketch = [&](bool autoBody) {
+        picking = false;
+        replacing = -1;
+        viewport->cancelReferencePick();
+        const bool keepSettings = faceValid && faceInfo.planar && !initializing;
+        const int index = pointSketch->currentData().toInt();
+        centers.clear();
+        sketchError.clear();
+        faceValid = false;
+        if (index < 0) {
+            sketchError = QStringLiteral("Scegli un altro schizzo per ripristinare il gruppo.");
+        } else {
+            const auto &sketch = viewport->sketches().at(index);
+            sketchSource.source = {7,index,{},{},sketch.storyId};
+            centers.append(sketchSource);
+            sketchError = ForgeCad::resolveThreadCenters(definition.thread,owner,viewport->sketches(),viewport->extrusions());
+            if (sketchError.isEmpty() && !centers.isEmpty()) {
+                const auto match = [&](int row) {
+                    const auto &body = viewport->extrusions().at(candidates.at(row));
+                    return body.solid && body.forgeBody && ForgeCad::threadSketchFace(*body.forgeBody,sketch,centers,definition.thread.face);
+                };
+                int row = bodyBox->currentIndex();
+                // Se due corpi hanno facce sovrapposte, privilegia il corpo
+                // logico che porta lo schizzo, anche dopo altre lavorazioni.
+                if (autoBody && replaced < 0 && sketch.support && sketch.support->kind == 5) {
+                    const auto &bodies = viewport->extrusions();
+                    const int support = ForgeCad::sketchReferenceSourceIndex(*sketch.support,viewport->sketches(),bodies);
+                    if (support >= 0) {
+                        const auto id = bodies.at(support).modelBodyId;
+                        for (int i = 0; i < candidates.size(); ++i)
+                            if (candidates.at(i) == support || (id && bodies.at(candidates.at(i)).modelBodyId == id)) {
+                                row = i;
+                                break;
+                            }
+                    }
+                }
+                if (!match(row)) {
+                    row = -1;
+                    if (autoBody && replaced < 0) {
+                        for (int i = 0; i < candidates.size(); ++i) {
+                            if (!match(i)) continue;
+                            if (row >= 0) { row = -1; break; }
+                            row = i;
+                        }
+                    }
+                }
+                if (row < 0) sketchError = QStringLiteral("Scegli un corpo con una faccia sul piano dello schizzo che contenga i punti.");
+                else {
+                    const QSignalBlocker block(bodyBox);
+                    bodyBox->setCurrentIndex(row);
+                    definition.firstBody = candidates.at(row);
+                }
+            } else if (sketchError.isEmpty() && savedSketch && index == preferred) {
+                definition.thread.face = initial.thread.face;
+            } else if (sketchError.isEmpty()) sketchError = QStringLiteral("Lo schizzo non contiene punti.");
+        }
+        if (sketchError.isEmpty()) {
+            sketchError = readFace(!keepSettings);
+            if (!faceValid || !faceInfo.planar) sketchError = QStringLiteral("Verifica il piano di foratura e il corpo selezionato.");
+        }
+        if (!sketchError.isEmpty()) {
+            faceValid = false;
+            faceInfoLabel->clear();
+        } else if (!keepSettings) populateSizes();
+        listCenters(0);
         refresh();
     };
+    QObject::connect(pointSketch,&QComboBox::currentIndexChanged,&dialog,[&] {
+        if (whole()) { loadSketch(true); return; }
+        sketchError.clear();
+        // Passando ai singoli, restano selezionati i punti attuali con i loro legami.
+        if (centers.isEmpty() || !faceValid) {
+            centers.clear();
+            definition.thread.face = {};
+            listCenters(0);
+            beginPick();
+        } else refresh();
+    });
     const auto installPicker = [&] {
         viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
             picking = false;
-            if (picked && ref.kind == 5) {
-                const int body = resultBodyForPick(viewport, candidates, ref.index);
-                if (body >= 0) {
-                    bodyBox->setCurrentIndex(candidates.indexOf(body));
-                    definition.firstBody = body;
-                    definition.thread.face = ref.point;
-                    const QString error = readFace();
-                    populateSizes();
-                    if (!faceValid) setStatus(error, true);
-                }
+            const int slot = replacing;
+            replacing = -1;
+            if (picked && ref.kind == 7 && ref.element.kind == -1) {
+                const int item = pointSketch->findData(ref.index);
+                if (item > 0) pointSketch->setCurrentIndex(item);
+                else { beginPick(); setStatus(QStringLiteral("Scegli uno schizzo precedente con punti."),true); }
+                return;
             }
-            refresh();
+            if (!picked || ref.kind != 5) { refresh(); return; }
+            const int body = resultBodyForPick(viewport,candidates,ref.index);
+            const bool planar = ref.element.kind == ForgeCad::kThreadCenterRole;
+            if (body < 0 || (!centers.isEmpty() && (!planar || body != definition.firstBody
+                || ref.point.subshape != faceInfo.face))) {
+                beginPick(slot);
+                setStatus(QStringLiteral("Scegli un centro sulla stessa faccia del primo foro."),true);
+                return;
+            }
+            const bool first = centers.isEmpty();
+            if (planar) {
+                ThreadCenter center = viewport->pickedThreadCenter();
+                for (int i = 0; i < centers.size(); ++i) {
+                    const auto &p = centers.at(i).source.point;
+                    if (i != slot && std::hypot(p.x-ref.point.x,p.y-ref.point.y,p.z-ref.point.z) <= ForgeCad::sketchConnectionTolerance()) {
+                        centerList->setCurrentRow(i);
+                        beginPick(slot);
+                        setStatus(QStringLiteral("Centro %1 già selezionato.").arg(i+1),true);
+                        return;
+                    }
+                }
+                if (slot >= 0) centers[slot] = center;
+                else centers.append(center);
+            }
+            if (first) {
+                const QSignalBlocker block(bodyBox);
+                bodyBox->setCurrentIndex(candidates.indexOf(body));
+                definition.firstBody = body;
+                definition.thread.face = ref.point;
+            }
+            if (planar) setFirst();
+            const QString error = readFace(first);
+            if (first) populateSizes();
+            listCenters(slot >= 0 ? slot : int(centers.size())-1);
+            if (planar && slot < 0 && faceValid) beginPick();
+            else refresh();
+            if (!error.isEmpty()) setStatus(error,true);
         });
     };
-    QObject::connect(faceButton, &QPushButton::clicked, &dialog, [&] { if (picking) { picking = false; viewport->cancelReferencePick(); refresh(); } else beginPick(); });
-    QObject::connect(bodyBox, &QComboBox::currentIndexChanged, &dialog, [&] { definition.thread.face = {}; readFace(); populateSizes(); refresh(); });
+    QObject::connect(faceButton, &QPushButton::clicked, &dialog, [&] {
+        if (picking) { replacing = -1; picking = false; viewport->cancelReferencePick(); refresh(); }
+        else beginPick();
+    });
+    QObject::connect(replace,&QPushButton::clicked,&dialog,[&] {
+        if (centerList->currentRow() >= 0) beginPick(centerList->currentRow());
+    });
+    QObject::connect(remove,&QPushButton::clicked,&dialog,[&] {
+        const int row = centerList->currentRow();
+        if (row < 0) return;
+        centers.removeAt(row);
+        replacing = -1;
+        setFirst();
+        readFace(false);
+        listCenters(row);
+        if (centers.isEmpty()) beginPick();
+        else refresh();
+    });
+    QObject::connect(bodyBox, &QComboBox::currentIndexChanged, &dialog, [&] {
+        if (whole()) { loadSketch(false); return; }
+        centers.clear(); replacing = -1; listCenters(0);
+        definition.thread.face = {}; readFace(); populateSizes(); refresh();
+    });
     QObject::connect(standardBox, &QComboBox::currentIndexChanged, &dialog, [&] { definition.thread.designation.clear(); populateSizes(); refresh(); });
     QObject::connect(sizeBox, &QComboBox::currentIndexChanged, &dialog, [&] { if (sizeBox->currentIndex() >= 0) pitchBox->setValue(sizeBox->currentData().toDouble()); refresh(); });
-    pitchBox->onReturn = refresh;
-    lengthBox->onReturn = refresh;
+    QObject::connect(legacy, &QCheckBox::toggled, &dialog, refresh);
+    QObject::connect(usePilot, &QCheckBox::toggled, &dialog, refresh);
+    QObject::connect(manual, &QCheckBox::toggled, &dialog, refresh);
+    QObject::connect(gradeBox, &QComboBox::currentIndexChanged, &dialog, [&] {
+        requestedGrade = gradeBox->currentData().toInt();
+        refresh();
+    });
+    double blindDepth = 0;
+    QObject::connect(through, &QCheckBox::toggled, &dialog, [&](bool on) {
+        if (on) blindDepth = hole->value();
+        else hole->setValue(blindDepth > 0 ? blindDepth : faceInfo.length*.65);
+        refresh();
+    });
+    for (auto *field : {pitchBox, lengthBox, pilotBox, hole, tip}) {
+        field->onReturn = refresh;
+        QObject::connect(field, &QDoubleSpinBox::editingFinished, &dialog, refresh);
+    }
     QObject::connect(handBox, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(reverseBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     const auto commit = [&]() -> QString {
-        if (!faceValid) return QStringLiteral("Seleziona prima una faccia cilindrica o conica.");
+        if (!sketchError.isEmpty()) return sketchError;
+        if (!faceValid) return QStringLiteral("Seleziona il centro o il cilindro.");
         return apply(current());
     };
     const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
         installPicker();
+        if (whole()) {
+            loadSketch(true);
+            initializing = false;
+            return;
+        }
+        const auto error = ForgeCad::resolveThreadCenters(definition.thread,
+            replaced < 0 ? int(viewport->extrusions().size()) : replaced, viewport->sketches(),viewport->extrusions());
         readFace();
+        listCenters(0);
         populateSizes();
         initializing = false;
         if (!faceValid && replaced < 0) beginPick();
         else refresh();
+        if (!error.isEmpty()) setStatus(error,true);
     });
     viewport->cancelReferencePick(); viewport->setReferencePickCallback(nullptr); viewport->setReferenceMarks({});
     return accepted;

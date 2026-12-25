@@ -1,4 +1,5 @@
 #include "cad_assembly.h"
+#include "cad_thread.h"
 #include "cad_closed_chain.h"
 #include "forgeCad2026_viewport_internal.h"
 
@@ -382,6 +383,7 @@ QString CadViewport::beginReferencePick(int roles, int owner) {
     if (edgePicking_) cancelEdgePick();
     refPicking_ = true;
     refPickRoles_ = roles;
+    pickedThreadCenter_ = {};
     refPickOwner_ = owner;
     refPickContextBodies_.clear();
     // Una nuova feature ha owner == size(): anche in creazione serve la
@@ -1423,7 +1425,8 @@ bool CadViewport::curveBodyEndpoint(int index, int end, QVector3D &point, int en
     return true;
 }
 
-bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHit *faceHit , int *faceBody ) const {
+bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHit *faceHit, int *faceBody,
+                                ThreadCenter *threadCenter) const {
     if (spatialBridgeVertex_ && !spatialBridgeVertex_->point) return false;
     if (pickLocalSpatialBridge(position, ref)) return true;
     const int roles = refPickRoles_;
@@ -1730,6 +1733,87 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
             if (faceHit) *faceHit = hit;
             if (faceBody) *faceBody = b;
             found = true;
+        }
+        // Solo Filettatura: la faccia sotto il puntatore definisce corpo e
+        // normale. Gli agganci devono appartenere al piano e al suo contorno.
+        if (found && (roles & ForgeCad::kThreadCenterRole) && ref.point.geometry == int(ForgeCad::Kernel::SurfaceType::Plane)) {
+            using namespace ForgeCad;
+            using namespace ForgeCad::Kernel;
+            const auto &shape = *extrusions_.at(ref.index).forgeBody;
+            const FaceId id(ref.point.subshape);
+            const auto &plane = static_cast<const Plane&>(*shape.face(id).surface).frame();
+            const Vec3 raw(ref.point.x,ref.point.y,ref.point.z);
+            const Vec3 center = raw - dot(raw-plane.origin(),plane.zDir())*plane.zDir();
+            Vec3 chosen = center;
+            double best = 10.;
+            ThreadCenter target;
+            const auto offer = [&](const Vec3 &candidate, bool intersection = false) {
+                if (std::abs(dot(candidate-center,plane.zDir())) > sketchConnectionTolerance()) return false;
+                const double d = pointDistance(cursor,projectWorldPoint(QVector3D(candidate.x(),candidate.y(),candidate.z())));
+                // Incrocio esattamente sul punto medio: deve seguire entrambi i tratti.
+                if (d >= best && !(intersection && norm(candidate-chosen) <= linearResolution() && best < 10.)) return false;
+                if (classifyPointOnFace(shape,id,candidate,linearResolution()) != PointLocation::Inside) return false;
+                best = d;
+                chosen = candidate;
+                return true;
+            };
+            for (int i = 0; i < sketches_.size(); ++i) {
+                if (!referenceSketchEligible(i)) continue;
+                const auto &sketch = sketches_.at(i);
+                const auto axes = sketchAxes(sketch);
+                const bool onPlane = norm(cross(axes.zDir(),plane.zDir())) < angularResolution()
+                    && std::abs(dot(axes.origin()-center,plane.zDir())) <= sketchConnectionTolerance();
+                const auto attach = [&](const QPointF &pt, ConstraintRef first, ConstraintRef second = {}) {
+                    if (!offer(sketchToWorld(pt,sketch),second.kind >= 0)) return;
+                    const auto identity = [&](ConstraintRef key) {
+                        return (key.kind == 0 ? sketch.segmentSources : sketch.curveSources).id(key.element);
+                    };
+                    target = {};
+                    target.source = {first.point >= 0 ? 6 : 7, i, first, {}, sketch.storyId};
+                    target.firstId = identity(first);
+                    target.second = second;
+                    if (second.kind >= 0) target.secondId = identity(second);
+                };
+                QVector<ConstraintRef> hidden;
+                for (int j = 0; j < sketch.segments.size(); ++j) {
+                    if (!isSketchEntityDisplayed(sketch,0,j)) { hidden.append({0,j,-1}); continue; }
+                    const auto &line = sketch.segments.at(j);
+                    attach(line.first,{0,j,0});
+                    attach(line.second,{0,j,1});
+                    attach((line.first+line.second)*.5,{0,j,-1});
+                }
+                for (int j = 0; j < sketch.curves.size(); ++j) {
+                    if (!isSketchEntityDisplayed(sketch,1,j)) { hidden.append({1,j,-1}); continue; }
+                    const auto &pts = sketch.curves.at(j).controlPoints;
+                    for (int k = 0; k < pts.size(); ++k) attach(pts.at(k),{1,j,k});
+                }
+                if (onPlane) {
+                    const auto hit = snapIntersection(worldToSketch(center,sketch),sketch,{},pickTolerance(16),hidden);
+                    if (hit.found) attach(hit.point,hit.first,hit.second);
+                }
+            }
+            for (int i = 0; i < owner && i < extrusions_.size(); ++i) {
+                const auto &source = extrusions_.at(i);
+                if (!isBodyDrawn(i) || source.feature != BodyFeature::SpatialSketch) continue;
+                for (const auto &entity : source.spatialSketch.entities)
+                    for (int j = 0; j < entity.points.size(); ++j) {
+                        const auto &node = entity.points.at(j);
+                        if (!offer({node.x,node.y,node.z})) continue;
+                        target = {};
+                        target.source = {10,i,{-1,j,-1},{},source.featureId};
+                        target.source.point.geometry = kSpatialCurveReference;
+                        target.source.point.subshape = entity.id;
+                    }
+            }
+            if (threadCenter) {
+                target.source.point.x = chosen.x();
+                target.source.point.y = chosen.y();
+                target.source.point.z = chosen.z();
+                *threadCenter = target;
+            }
+            ref.element.kind = kThreadCenterRole;
+            ref.element.point = best < 10. ? 1 : 0;
+            ref.point = faceReference(shape,id,chosen);
         }
         if (pickBodies_.isEmpty() && (roles & ForgeCad::DatumRolePlane)) {
             double distance = 0.0;

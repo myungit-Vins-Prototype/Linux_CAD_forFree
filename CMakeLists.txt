@@ -528,6 +528,8 @@ add_executable(forgecad
     cad_kernel.cpp
     cad_forge.h
     cad_forge.cpp
+    cad_thread.h
+    cad_thread.cpp
     cad_sketch_regions.h
     cad_sketch_regions.cpp
     cad_feature_faces.cpp

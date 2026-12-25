@@ -667,7 +667,16 @@ struct TransformParameters {
     bool copy = false;
 };
 
-// Filettatura reale ricavata da una faccia cilindrica o conica del corpo
+// Il centro libero (kind -1) usa le coordinate modello di source.point.
+// 6 = punto, 7 = punto medio o intersezione con second nello stesso schizzo,
+// 10 = nodo 3D. Le identita' dei tratti sopravvivono alla compattazione.
+struct ThreadCenter {
+    GeometryRef source;
+    ConstraintRef second;
+    quint64 firstId = 0, secondId = 0;
+};
+
+// Filettatura reale da piano o faccia cilindrica o conica del corpo
 // `firstBody`. Standard: 0 ISO M, 1 UNC, 2 UNF, 3 BSPP/G, 4 BSPT/R,
 // 5 NPT, 6 ISO trapezoidale Tr, 7 ACME. Il diametro e il verso interno/esterno
 // sono letti dalla faccia; pitch e length sono sempre millimetri.
@@ -679,6 +688,16 @@ struct ThreadParameters {
     bool leftHanded = false;
     bool reverse = false;
     EdgePoint face;
+    // Formato 103. I file precedenti conservano sweep e dimensioni originali.
+    bool legacySweep = false;
+    double nominalDiameter = 0.0; // 0: usa direttamente la faccia
+    int pilotClass = 6;          // 4..8: grado H del diametro minore D1
+    double manualPilot = 0.0;    // 0: automatico, altrimenti diametro in mm
+    // Su piano face contiene anche il centro scelto, in coordinate modello.
+    double holeDepth = 0.0;      // profondita' cilindrica, esclusa la punta
+    double tipAngle = 118.0;     // angolo incluso, 180 = fondo piano
+    bool throughHole = false;    // fino alla prima uscita del corpo
+    QVector<ThreadCenter> centers; // formato 104, tutti sulla stessa faccia piana
 };
 
 // Corpo della scena, definito in modo parametrico:

@@ -1945,57 +1945,111 @@ int resultBodyForPick(CadViewport *viewport, const QVector<int> &candidates, int
     return -1;
 }
 
-ThreadDiagram::ThreadDiagram(Phase phase, QWidget *parent ) : QWidget(parent), phase_(phase) {
-    setMinimumSize(280, 88);
-    setMaximumWidth(360);
+ThreadDiagram::ThreadDiagram(QWidget *parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("threadDiagram"));
+    setMinimumSize(272, 204);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 }
 
-void ThreadDiagram::setValues(bool internal, double angle, double pitch, double length, bool leftHanded) {
-    internal_ = internal, angle_ = angle, pitch_ = pitch, length_ = length, leftHanded_ = leftHanded;
+void ThreadDiagram::setValues(bool internal, double pitch, double length, double hole, double tip, double diameter, bool through) {
+    internal_ = internal;
+    pitch_ = pitch;
+    length_ = length;
+    hole_ = hole;
+    tip_ = tip;
+    diameter_ = diameter;
+    through_ = through;
     update();
 }
 
 void ThreadDiagram::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen); p.setBrush(palette().color(QPalette::Window).lightness()>=128 ? QColor(Qt::white) : QColor(21, 29, 40));
-    p.drawRoundedRect(QRectF(rect()), 9, 9);
-    p.setPen(QPen(QColor(116, 155, 184), 1.0));
-    p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 7, 7);
-    const bool light=palette().color(QPalette::Window).lightness()>=128;
-    const QColor ink=light?QColor(64,84,102):QColor(220,234,244), accent=light?QColor(146,87,0):QColor(255,166,70), material(105,137,174,180);
-    p.setFont(uiFont(8, QFont::DemiBold));
-    if (phase_ == Surface) {
-        p.setPen(QPen(ink, 1.3)); p.setBrush(material);
-        p.drawRoundedRect(QRectF(45, 17, 190, 54), 24, 24);
-        if (internal_) { p.setBrush(QColor(24, 35, 47)); p.drawRoundedRect(QRectF(83, 28, 114, 32), 15, 15); }
-        p.setBrush(Qt::NoBrush); p.setPen(QPen(accent, 4.0));
-        p.drawLine(internal_ ? QPointF(84, 31) : QPointF(46, 20), internal_ ? QPointF(84, 57) : QPointF(46, 68));
-        p.setPen(ink); p.drawText(QRectF(12, 3, width() - 24, 18), Qt::AlignLeft, QStringLiteral("1  Seleziona la faccia %1").arg(internal_ ? QStringLiteral("del foro") : QStringLiteral("dell'albero")));
-    } else if (phase_ == Profile) {
-        p.setPen(QPen(ink, 1.2)); p.drawLine(30, 67, width() - 25, 67);
-        QPainterPath teeth(QPointF(45, 67));
-        for (int k = 0; k < 5; ++k) { teeth.lineTo(58 + 38 * k, 35); teeth.lineTo(77 + 38 * k, 67); }
-        p.setPen(QPen(accent, 2.1)); p.drawPath(teeth);
-        p.setPen(ink); p.drawText(QRectF(12, 3, width() - 24, 18), Qt::AlignLeft,
-                                  QStringLiteral("2  Profilo %1°   passo %2").arg(angle_, 0, 'f', 0).arg(ForgeCad::formatLength(pitch_, 6, true, this)));
-        p.setPen(QPen(QColor(130, 205, 255), 1.0));
-        p.drawLine(77, 29, 115, 29); p.drawLine(77, 25, 77, 33); p.drawLine(115, 25, 115, 33);
-        p.drawText(QRectF(77, 12, 38, 15), Qt::AlignCenter, QStringLiteral("P"));
-    } else {
-        p.setPen(QPen(ink, 1.2)); p.setBrush(material); p.drawRoundedRect(QRectF(45, 25, 190, 40), 18, 18);
-        p.setBrush(Qt::NoBrush); p.setPen(QPen(accent, 1.8));
-        QPainterPath helix(QPointF(leftHanded_ ? 220 : 60, 29));
-        for (int k = 0; k < 9; ++k) {
-            const qreal x = leftHanded_ ? 220 - 18 * k : 60 + 18 * k;
-            helix.lineTo(x + (leftHanded_ ? -9 : 9), 61); helix.lineTo(x + (leftHanded_ ? -18 : 18), 29);
+    const bool light = palette().color(QPalette::Window).lightness() >= 128;
+    const QColor ink = light ? QColor("#243e54") : QColor("#dfedf6");
+    const QColor blue = light ? QColor("#006799") : QColor("#69cef5");
+    const QColor gold = light ? QColor("#a04d00") : QColor("#ffb465");
+    const QColor background = light ? QColor("#f5f9fc") : QColor("#14202c");
+    const QColor steel = light ? QColor("#ccdeea") : QColor("#364c60");
+    p.setPen(QPen(steel,1));
+    p.setBrush(background);
+    p.drawRoundedRect(rect().adjusted(1,1,-1,-1),8,8);
+    const double scale = std::min(width()/320., height()/224.);
+    p.translate((width()-320*scale)/2,(height()-224*scale)/2);
+    p.scale(scale,scale);
+    QFont font = p.font();
+    font.setPixelSize(13);
+    font.setWeight(QFont::DemiBold);
+    p.setFont(font);
+    const auto fmt = [&](double mm) { return ForgeCad::formatLength(mm,3,true,this); };
+    const double cx = 139, r = 30, top = 36, bottom = 148;
+    const double h = std::max(0.001,hole_);
+    const double threadEnd = top+(bottom-top)*std::clamp(length_/h,0.,1.);
+    const bool open = through_ || tip_ <= 0;
+    const double tip = internal_ && !open && tip_ < 180 ? 1/std::tan(tip_*std::acos(-1.)/360) : 0.;
+    const double apex = bottom+std::min(40.,r*tip);
+    QPainterPath section;
+    if (internal_) {
+        if (open) {
+            section.addRect(QRectF(81,top,cx-r-81,bottom-top));
+            section.addRect(QRectF(cx+r,top,197-cx-r,bottom-top));
+        } else {
+            section.moveTo(81,top); section.lineTo(cx-r,top); section.lineTo(cx-r,bottom);
+            section.lineTo(cx,apex); section.lineTo(cx+r,bottom); section.lineTo(cx+r,top);
+            section.lineTo(197,top); section.lineTo(197,191);
+            section.lineTo(81,191); section.closeSubpath();
         }
-        p.drawPath(helix);
-        p.setPen(QPen(QColor(130, 205, 255), 1.0)); p.drawLine(55, 73, 225, 73); p.drawLine(55, 69, 55, 78); p.drawLine(225, 69, 225, 78);
-        p.setPen(ink); p.drawText(QRectF(12, 3, width() - 24, 18), Qt::AlignLeft,
-                                  QStringLiteral("3  Lunghezza %1   %2").arg(ForgeCad::formatLength(length_, 6, true, this), leftHanded_ ? QStringLiteral("sinistrorsa") : QStringLiteral("destrorsa")));
+    } else section.addRect(QRectF(cx-r,top,2*r,bottom-top));
+    p.fillPath(section,steel);
+    p.fillPath(section,QBrush(QColor(84,127,158,105),Qt::BDiagPattern));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(ink,1.4));
+    p.drawPath(section);
+    p.setPen(QPen(ink,0.8,Qt::DashDotLine));
+    p.drawLine(QPointF(cx,26),QPointF(cx,192));
+    const int teeth = std::clamp(int(std::min(15.,length_/std::max(.001,pitch_))),1,15);
+    const double step = (threadEnd-top)/teeth;
+    for (int sign : {-1,1}) {
+        const double x = cx+sign*r;
+        QPainterPath flank(QPointF(x,top));
+        for (int i=0; i<teeth; ++i) {
+            flank.lineTo(x+sign*7,top+step*(i+.5));
+            flank.lineTo(x,top+step*(i+1));
+        }
+        p.fillPath(flank,internal_ ? background : steel);
+        p.setPen(QPen(gold,1.8));
+        p.drawPath(flank);
     }
+    const auto dimension = [&](double x,double end,double from,const QColor &color,const QString &label) {
+        p.setPen(QPen(color,1));
+        for (double y : {top,end}) p.drawLine(QPointF(from,y),QPointF(x+(x<cx?-3:5),y));
+        p.drawLine(QPointF(x,top),QPointF(x,end));
+        const double a = std::min(6.,(end-top)/2);
+        for (double sign : {-1.,1.}) {
+            p.drawLine(QPointF(x,top),QPointF(x+sign*2,top+a));
+            p.drawLine(QPointF(x,end),QPointF(x+sign*2,end-a));
+        }
+        p.save();
+        p.translate(x-15,(top+bottom)/2);
+        p.rotate(-90);
+        p.drawText(QRectF(-73,-10,146,20),Qt::AlignCenter,label);
+        p.restore();
+    };
+    dimension(53,threadEnd,cx-r-9,gold,QStringLiteral("Filetto  ")+fmt(length_));
+    dimension(246,bottom,cx+r+9,blue,(internal_ ? QStringLiteral("Foro  ") : QStringLiteral("Albero  "))+fmt(h));
+    p.setPen(ink);
+    p.drawText(QRectF(8,4,304,20),Qt::AlignCenter,QStringLiteral("Ø %1    ·    P %2").arg(fmt(diameter_),fmt(pitch_)));
+    QString caption;
+    if (internal_ && !open) {
+        if (tip > 0) {
+            p.setPen(QPen(blue,1.3));
+            p.drawArc(QRectF(cx-15,apex-15,30,30),qRound((90-tip_/2)*16),qRound(tip_*16));
+        }
+        caption = QStringLiteral("Punta %1°    ·    Totale %2").arg(tip_,0,'g',5).arg(fmt(h+diameter_*tip/2));
+    } else if (internal_) caption = through_ ? QStringLiteral("Foro passante") : QStringLiteral("Foro esistente");
+    else caption = QStringLiteral("Filettatura esterna");
+    p.setPen(blue);
+    p.drawText(QRectF(5,197,310,21),Qt::AlignCenter,caption);
 }
 
 bool sameCurveRef(const GeometryRef &a, const GeometryRef &b) {

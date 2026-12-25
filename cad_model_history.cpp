@@ -399,8 +399,8 @@ void normalizeSketchHistory(QVector<SketchObject> &sketches, QVector<ExtrusionOb
             if (sketches.at(i).storyId == ref.featureId) { ref.index = i; break; }
     };
     for (int i = 0; i < features.size(); ++i)
-        if (features.at(i).feature == BodyFeature::SpatialSketch)
-            visitGeometryRefs(features[i], GeometryRefFamily::SpatialBridgeSources,
+        if (features.at(i).feature == BodyFeature::SpatialSketch || features.at(i).feature == BodyFeature::Thread)
+            visitGeometryRefs(features[i], {GeometryRefFamily::SpatialBridgeSources, GeometryRefFamily::ThreadCenters},
                               [&](GeometryRef &ref, GeometryRefFamily, int) { bindSketchOwner(ref); });
     for (auto &sketch : sketches) visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, SketchGeometryRefFamily, int) {
         if (isBodyRef(ref)) {

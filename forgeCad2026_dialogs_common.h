@@ -322,15 +322,13 @@ struct SketchViewUnlock {
 
 class ThreadDiagram final : public QWidget {
 public:
-    enum Phase { Surface, Profile, Extent };
-    explicit ThreadDiagram(Phase phase, QWidget *parent = nullptr);
-    void setValues(bool internal, double angle, double pitch, double length, bool leftHanded);
+    explicit ThreadDiagram(QWidget *parent = nullptr);
+    void setValues(bool internal, double pitch, double length, double hole, double tip, double diameter, bool through);
 protected:
     void paintEvent(QPaintEvent *) override;
 private:
-    Phase phase_;
-    bool internal_ = false, leftHanded_ = false;
-    double angle_ = 60.0, pitch_ = 1.5, length_ = 10.0;
+    bool internal_ = true, through_ = false;
+    double pitch_ = 1.5, length_ = 10, hole_ = 14, tip_ = 118, diameter_ = 8.5;
 };
 
 // Scelta nella vista di catene di curve (spigoli dei corpi, entita' degli

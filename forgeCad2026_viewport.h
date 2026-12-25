@@ -642,6 +642,7 @@ public:
     void cancelReferencePick();
     bool referencePicking() const;
     void setReferencePickCallback(std::function<void(bool, GeometryRef)> callback);
+    const ThreadCenter &pickedThreadCenter() const { return pickedThreadCenter_; }
     // La vista e il picking condividono le regioni e il filtro per operando.
     void setTrimPartPickCallback(const QVector<int> &bodies, const QVector<QVector<SheetPiece>> &pieces,
                                  std::function<void(int, int, EdgePoint)> callback);
@@ -1525,7 +1526,9 @@ private:
     bool referenceSketchEligible(int index) const;
     bool curveBodyEndpoint(int index, int end, QVector3D &point, int entity=0) const;
     // Riferimento sotto il puntatore, con la priorita': punti, poi rette e curve, poi facce e piani.
-    bool pickReference(const QPoint &position, GeometryRef &ref, FaceHit *faceHit = nullptr, int *faceBody = nullptr) const;
+    ThreadCenter pickedThreadCenter_;
+    bool pickReference(const QPoint &position, GeometryRef &ref, FaceHit *faceHit = nullptr, int *faceBody = nullptr,
+                       ThreadCenter *threadCenter = nullptr) const;
     // Il riferimento evidenziato (QPainter): punto, polilinea, bordo del piano o della faccia.
     void drawGeometryRef(QPainter &painter, const GeometryRef &ref, const QColor &color, const FaceHit *face = nullptr, int faceBody = -1) const;
     // Posizione a video dei punti medi e dei centri degli spigoli (misura).

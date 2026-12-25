@@ -60,7 +60,10 @@ namespace ForgeCad {
 
 inline constexpr const char *kAssemblySuffix = "asm";
 inline constexpr const char *kDocumentSuffix = "prt";
-inline constexpr quint16 kDocumentFormatVersion = 102;
+// Il formato 103 conserva classe e diametro del preforo e la costruzione storica.
+// Il formato 104 conserva i centri multipli e le sorgenti della filettatura.
+// Il formato 105 ammette un riferimento all'intero schizzo per i fori.
+inline constexpr quint16 kDocumentFormatVersion = 105;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.

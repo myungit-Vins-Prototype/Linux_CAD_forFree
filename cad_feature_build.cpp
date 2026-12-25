@@ -22,6 +22,7 @@
 #include "cad_extrude.h"
 #include "cad_features.h"
 #include "cad_forge.h"
+#include "cad_thread.h"
 #include "cad_pattern.h"
 #include "cad_pattern_variation.h"
 #include "cad_sketch_refs.h"
@@ -427,7 +428,22 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 body.error = QStringLiteral("Il solido da filettare non esiste piu' o non e' un solido.");
                 return;
             }
-            body.forgeBody = ForgeCad::forgeThread(base->forgeBody, body.thread, &body.error);
+            // Le posizioni derivate non devono sostituire il riferimento
+            // all'intero schizzo nella storia, neppure dopo il primo calcolo.
+            const bool whole = wholeThreadSketch(body.thread);
+            ThreadParameters expanded;
+            if (whole) expanded = body.thread;
+            auto &parameters = whole ? expanded : body.thread;
+            body.error = resolveThreadCenters(parameters, index, sketches, bodies);
+            if (!body.error.isEmpty()) return;
+            if (whole && parameters.centers.isEmpty()) {
+                body.forgeBody = base->forgeBody;
+                body.solid = true;
+                body.notice = QStringLiteral("Schizzo senza punti. Il gruppo si aggiornerà quando aggiungi un punto.");
+                return;
+            }
+            const auto *source = whole ? &sketches.at(parameters.centers.first().source.index) : nullptr;
+            body.forgeBody = ForgeCad::forgeThread(base->forgeBody, parameters, &body.error, source);
             body.solid = hasGeometry(body);
             return;
         }

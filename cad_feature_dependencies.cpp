@@ -81,9 +81,13 @@ QVector<int> bodyOperands(const ExtrusionObject &body) {
     case BodyFeature::SurfaceOffset:
     case BodyFeature::DeleteFace:
     case BodyFeature::Shell:
-    case BodyFeature::Thread:
     case BodyFeature::VolumetricStructure:
     case BodyFeature::Scale: return {body.firstBody};
+    case BodyFeature::Thread: {
+        QVector<int> refs{body.firstBody};
+        appendRefs(refs, {Family::ThreadCenters});
+        return refs;
+    }
     case BodyFeature::ProjectedCurve: return body.projectionMode == 1 ? QVector<int>{} : QVector<int>{body.firstBody};
     case BodyFeature::Sew: return QVector<int>{body.firstBody} + body.booleanTools;
     case BodyFeature::SheetTrim:
@@ -171,6 +175,11 @@ QVector<int> sketchesOf(const ExtrusionObject &body) {
     }
     case BodyFeature::Transform: {
         QVector<int> refs; appendRefs(refs, {Family::MoveAxis, Family::Assembly}); return refs;
+    }
+    case BodyFeature::Thread: {
+        QVector<int> refs;
+        appendRefs(refs, {Family::ThreadCenters});
+        return refs;
     }
     case BodyFeature::Helix: return body.helix.source == 0 ? QVector<int>{body.sketchIndex} : QVector<int>{};
     case BodyFeature::SheetTrim: return body.sketchIndex >= 0 ? QVector<int>{body.sketchIndex} : QVector<int>{};

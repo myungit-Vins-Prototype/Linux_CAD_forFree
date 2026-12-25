@@ -59,6 +59,7 @@
 #include "fk_curve_ops.h"
 #include "fk_bspline.h"
 #include "../cad_forge.h"
+#include "../cad_thread.h"
 #include "../cad_pattern.h"
 #include "../cad_surface_tools.h"
 #include "../cad_surface_poles_model.h"

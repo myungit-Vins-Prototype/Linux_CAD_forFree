@@ -1,5 +1,6 @@
 #include "forgeCad2026_viewport.h"
 #include "cad_datum.h"
+#include "cad_thread.h"
 #include "cad_features.h"
 #include "cad_topology_ref.h"
 #include "cad_spatial_sketch.h"
@@ -70,6 +71,10 @@ QVector<GeometryRef> CadViewport::storyboardReferences(SceneObjectKind kind, int
         if (sketch.historyRebuildPending || !sketch.supportError.isEmpty() || (sketch.datumPlane>=limit && sketch.datumPlane>=0)
             || (before>=0 && position>=before) || (!editing && storyPosition_>=0 && position>=storyPosition_)) return result;
         GeometryRef ref;ref.kind=7;ref.index=index;ref.featureId=sketch.storyId;ref.element={-1,-1,-1};
+        if (roles & kThreadCenterRole) {
+            if (threadSketchPointCount(sketch)) result.append(ref);
+            return result;
+        }
         if (roles & DatumRoleCurve) result.append(ref);
         for (int i=0;i<sketch.segments.size();++i) {
             if (!isSketchEntityDisplayed(sketch, 0, i)) continue;

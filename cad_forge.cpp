@@ -3,6 +3,7 @@
 #include "fk_body_io.h"
 #include "cad_linked_part.h"
 #include "cad_forge.h"
+#include "cad_thread.h"
 #include "cad_extrude.h"
 #include "cad_sketch_regions.h"
 #include "cad_build_diagnostic.h"
@@ -1683,18 +1684,24 @@ ForgeCurve forgeBodyHelix(const Body &body, const HelixParameters &parameters, Q
         ? helixCurve(parameters, base, error) : nullptr;
 }
 
-bool forgeThreadFaceInfo(const Body &body, const EdgePoint &reference, ThreadFaceInfo &info, QString *error) {
+static bool resolveThreadBase(const Body &body, const EdgePoint &reference, ThreadFaceInfo &info,
+                              HelixBase &base, QString *error) {
     info = {};
     try {
         const FaceId face = resolveFaceReference(body, reference, std::numeric_limits<double>::max());
         if (!face.valid()) throw std::domain_error("la faccia scelta non esiste piu'");
         const Face &data = body.face(face);
+        if (data.surface && data.surface->type() == SurfaceType::Plane) {
+            info.face = face.index;
+            if (threadPlaneInfo(body,reference,info,base)) return true;
+            setError(error,QStringLiteral("Scegli un punto interno alla faccia piana."));
+            return false;
+        }
         if (!data.surface || (data.surface->type() != SurfaceType::Cylinder && data.surface->type() != SurfaceType::Cone)) {
             setError(error, QStringLiteral("Scegli una faccia cilindrica o conica."));
             return false;
         }
-        HelixBase base;
-        if (!forgeHelixBase(body, 2, reference, base, error)) return false;
+        if (!forgeHelixBase(body, 2, reference, base, error, face)) return false;
         info.face=face.index;
         info.diameter = 2.0 * base.radius;
         info.length = base.length;
@@ -1710,7 +1717,20 @@ bool forgeThreadFaceInfo(const Body &body, const EdgePoint &reference, ThreadFac
     }
 }
 
+bool forgeThreadFaceInfo(const Body &body, const EdgePoint &reference, ThreadFaceInfo &info, QString *error) {
+    HelixBase base;
+    return resolveThreadBase(body,reference,info,base,error);
+}
+
 ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &parameters, QString *error) {
+    return forgeThread(baseBody,parameters,error,nullptr);
+}
+
+ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch) {
+    if (wholeThreadSketch(parameters)) {
+        setError(error,QStringLiteral("Risolvi prima i punti dello schizzo."));
+        return nullptr;
+    }
     if (!baseBody) {
         setError(error, QStringLiteral("Il corpo da filettare non ha geometria valida."));
         return nullptr;
@@ -1725,7 +1745,15 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
     }
     try {
         ThreadFaceInfo info;
-        if (!forgeThreadFaceInfo(*baseBody, parameters.face, info, error)) return nullptr;
+        HelixBase base;
+        if (!resolveThreadBase(*baseBody, parameters.face, info, base, error)) return nullptr;
+        if (info.planar) {
+            if (parameters.legacySweep || !(parameters.holeDepth > 0 || parameters.throughHole))
+                throw std::domain_error("scegli il centro del foro e la sua profondità");
+            return drillThread(baseBody,info,base,parameters,pointSketch);
+        }
+        if (parameters.holeDepth > 0 || parameters.throughHole)
+            throw std::domain_error("il piano di foratura non è più disponibile");
         const bool taperedStandard = parameters.standard == 4 || parameters.standard == 5;
         if (taperedStandard && !info.conical) {
             setError(error, QStringLiteral("BSPT e NPT richiedono una faccia conica (conicita' nominale 1:16 sul diametro)."));
@@ -1741,8 +1769,6 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
             return nullptr;
         }
 
-        HelixBase base;
-        if (!forgeHelixBase(*baseBody, 2, parameters.face, base, error)) return nullptr;
         double length = parameters.length > 0.0 ? parameters.length : base.length;
         if (!(length > linearResolution())) throw std::domain_error("lunghezza della faccia nulla");
         if (base.length > 0.0) length = std::min(length, base.length);
@@ -1763,6 +1789,36 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
                      : (info.internal ? 0.54127 : 0.61343) * pitch;
         depth = std::min(depth, 0.45 * info.diameter);
         if (!(depth > linearResolution())) throw std::domain_error("profondita' del filetto nulla");
+
+        const bool pilot = info.internal && parameters.standard == 0 && parameters.nominalDiameter > 0;
+        if (pilot) {
+            if (!std::isfinite(parameters.nominalDiameter) || !std::isfinite(parameters.manualPilot) || parameters.manualPilot < 0
+                || parameters.pilotClass < 4 || parameters.pilotClass > 8)
+                throw std::domain_error("diametro o classe del preforo non validi");
+            const auto limits = threadPilot(parameters.nominalDiameter, pitch, parameters.pilotClass);
+            if (!parameters.manualPilot && !limits.diameter)
+                throw std::domain_error("passo o grado ISO non tabulato, imposta il diametro manuale");
+            const double diameter = parameters.manualPilot > 0 ? parameters.manualPilot : limits.diameter;
+            if (!(diameter > linearResolution() && diameter < parameters.nominalDiameter - linearResolution()))
+                throw std::domain_error("scegli un preforo positivo e inferiore al diametro nominale");
+            base.radius = diameter / 2;
+            depth = (parameters.nominalDiameter - diameter) / 2;
+            if (depth / std::sqrt(3.) >= 0.5 * pitch - linearResolution())
+                throw std::domain_error("preforo troppo piccolo, le spire si sovrappongono");
+        }
+        if (!(length / pitch < std::numeric_limits<int>::max() / 64)) throw std::domain_error("numero di spire eccessivo");
+        if ((!parameters.legacySweep || pilot) && !info.conical && parameters.standard <= 3) {
+            const double half = depth * std::tan(0.5 * angle * kPi / 180.0);
+            try {
+                if (auto result = directThread(baseBody, info, base, parameters, length, depth, half)) return result;
+            } catch (const std::logic_error &) {
+                // Il rifilo locale non e' riuscito. La booleana resta possibile
+                // soltanto quando non deve ridimensionare anche il foro.
+                if (pilot && std::abs(2 * base.radius - info.diameter) > linearResolution()) throw;
+            }
+        }
+        if (pilot && std::abs(2 * base.radius - info.diameter) > linearResolution())
+            throw std::domain_error("per cambiare il preforo serve un cilindro intero fra due piani senza interferenze");
 
         // Per i filetti interni il tagliente oltrepassa le estremita', cosi'
         // non lascia una gola incompleta.  Su un filetto esterno, invece,

@@ -42,6 +42,7 @@
 #include "cad_extrude.h"
 #include "cad_sketch_refs.h"
 #include "cad_forge.h"
+#include "cad_thread.h"
 #include "cad_display_cache.h"
 #include "cad_shape_analysis.h"
 #include "cad_draft_analysis.h"
@@ -5534,8 +5535,32 @@ void PdfWindow::rebuildModelTree() {
             } else if (body.feature == BodyFeature::Thread) {
                 if (!previousStage(body.firstBody)) children.append(QStringLiteral("Solido: ") + extrusions.value(body.firstBody).name);
                 children.append(QStringLiteral("Standard: ") + body.thread.designation);
+                if (ForgeCad::wholeThreadSketch(body.thread)) {
+                    const auto &ref = body.thread.centers.first().source;
+                    const int s = ForgeCad::sketchReferenceSourceIndex(ref,sketches,extrusions);
+                    children.append(s < 0 ? QStringLiteral("Schizzo dei centri mancante")
+                        : QStringLiteral("%1 · Tutti i punti (%2)").arg(sketches.at(s).name)
+                            .arg(ForgeCad::threadSketchPointCount(sketches.at(s))));
+                } else if (!body.thread.centers.isEmpty()) {
+                    int linked = 0;
+                    for (const auto &center : body.thread.centers) linked += center.source.kind >= 0;
+                    children.append(QStringLiteral("Fori %1 · Centri associativi %2").arg(body.thread.centers.size()).arg(linked));
+                }
+                if (body.thread.nominalDiameter > 0) {
+                    const auto &t = body.thread;
+                    const auto pilot = ForgeCad::threadPilot(t.nominalDiameter,t.pitch,t.pilotClass);
+                    const QString grade = pilot.diameter > 0 ? QString::number(t.pilotClass) + QStringLiteral("H ") : QString();
+                    children.append(QStringLiteral("Preforo %1Ø%2%3").arg(grade,
+                        ForgeCad::formatLength(t.manualPilot > 0 ? t.manualPilot : pilot.diameter,6,true,this),
+                        t.manualPilot > 0 ? QStringLiteral(" (manuale)") : QString()));
+                }
                 children.append(QStringLiteral("Passo: %1").arg(ForgeCad::formatLength(body.thread.pitch, 6, true, this)));
-                children.append(QStringLiteral("Lunghezza: %1").arg(ForgeCad::formatLength(body.thread.length, 6, true, this)));
+                children.append(QStringLiteral("Profondità filetto: %1").arg(ForgeCad::formatLength(body.thread.length, 6, true, this)));
+                if (body.thread.throughHole) children.append(QStringLiteral("Foro passante"));
+                else if (body.thread.holeDepth > 0) {
+                    children.append(QStringLiteral("Profondità foro: %1").arg(ForgeCad::formatLength(body.thread.holeDepth,6,true,this)));
+                    children.append(QStringLiteral("Angolo punta: %1°").arg(body.thread.tipAngle));
+                }
             } else if (body.feature == BodyFeature::BoundarySurface) {
                 for (const GeometryRef &ref : body.planarRefs) children.append(QStringLiteral("Curva: ") + ForgeCad::geometryRefText(ref, sketches, extrusions));
             } else if (body.feature == BodyFeature::FillSurface) {
