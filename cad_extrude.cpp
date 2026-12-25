@@ -127,8 +127,8 @@ void appendShells(const Body &source, const std::function<bool(const Body &, She
     }
 }
 
-// Due solidi in un body solo senza booleana (pezzi separati, anche se si
-// toccano lungo uno spigolo): quando l'unione non si puo' fare.
+// Due solidi o due lamine in un body solo senza booleana (pezzi separati, anche
+// se si toccano lungo uno spigolo): quando l'unione non si puo' fare.
 Body combined(const Body &a, const Body &b, BodyHistory *history) {
     std::vector<Vec3> vertices;
     std::vector<Body::BuildEdge> edges;
@@ -137,7 +137,7 @@ Body combined(const Body &a, const Body &b, BodyHistory *history) {
     std::vector<HistoryLink> origins;
     appendShells(a, all, vertices, edges, faces, history ? &origins : nullptr, 0);
     appendShells(b, all, vertices, edges, faces, history ? &origins : nullptr, 1);
-    Body result = Body::build(vertices, edges, faces);
+    Body result = a.isSheet() && b.isSheet() ? Body::buildSheet(vertices, edges, faces) : Body::build(vertices, edges, faces);
     if (history) {
         *history = makeHistory({&a, &b}, result);
         const auto built = result.faces();
@@ -185,8 +185,18 @@ ForgeBody forgeKeepShells(const ForgeBody &body, const std::function<bool(const 
 
 bool forgeSharesMaterial(const ForgeBody &tool, const ForgeBody &body, bool subtract) {
     if (!tool || !body || tool->isSheet() || body->isSheet()) return false;
-    const double scale = std::max(1.0, bodyBox(*tool).diagonal());
-    if (!bodyBox(*tool).padded(1e-6 * scale).overlaps(bodyBox(*body))) return false;
+    const Box a = bodyBox(*tool), b = bodyBox(*body);
+    const double scale = std::max(1.0, a.diagonal());
+    if (!a.padded(1e-6 * scale).overlaps(b)) return false;
+    if (subtract) {
+        // Il volume comune sta nell'intersezione dei box: se questa non ha
+        // spessore i solidi al piu' si toccano e la booleana non serve.
+        const Vec3 lo = a.lo, hi = a.hi;
+        const double depth = std::min({std::min(hi.x(), b.hi.x()) - std::max(lo.x(), b.lo.x()),
+                                       std::min(hi.y(), b.hi.y()) - std::max(lo.y(), b.lo.y()),
+                                       std::min(hi.z(), b.hi.z()) - std::max(lo.z(), b.lo.z())});
+        if (depth <= linearResolution()) return false;
+    }
     try {
         if (subtract) return !booleanOperation(*tool, *body, Kernel::BooleanOperation::Intersect).faces().empty();
         const Body united = booleanOperation(*tool, *body, Kernel::BooleanOperation::Unite);
@@ -342,13 +352,16 @@ ForgeBody extrusionUntilNext(ExtrusionObject &body, int index, const SketchObjec
         setError(error, QStringLiteral("Il verso dell'estrusione non e' valido.")); return nullptr;
     }
     const double side = body.distance < 0 ? -1.0 : 1.0;
-    const Profile profile = buildProfile(forgeSketchSegments(sketch), sketchConnectionTolerance());
-    if (profile.regions.empty() || profile.openChains > 0) {
-        setError(error, QStringLiteral("Fino al prossimo corpo richiede solo contorni chiusi del profilo.")); return nullptr;
+    // Le aree scelte sono sempre contorni chiusi.
+    if (body.sketchRegions.isEmpty()) {
+        const Profile profile = buildProfile(forgeSketchSegments(sketch), sketchConnectionTolerance());
+        if (profile.regions.empty() || profile.openChains > 0) {
+            setError(error, QStringLiteral("Fino al prossimo corpo richiede solo contorni chiusi del profilo.")); return nullptr;
+        }
     }
     const Vec3 origin = sketchAxes(sketch).origin();
     const Vec3 direction = side * normalized(extrusionVector(sketch, 1.0));
-    const ForgeBody unit = forgeExtrusion(sketch, side, error);
+    const ForgeBody unit = forgeExtrusion(sketch, side, error, 0, false, false, body.sketchRegions);
     if (!unit) return nullptr;
     if (unit->isSheet()) {
         setError(error, QStringLiteral("Fino al prossimo corpo richiede un profilo chiuso solido.")); return nullptr;
@@ -383,7 +396,7 @@ ForgeBody extrusionUntilNext(ExtrusionObject &body, int index, const SketchObjec
     // La bbox serve solo a dimensionare il prisma di ricerca. Tutti i limiti
     // effettivi e la copertura sono decisi dalle booleane sulle superfici esatte.
     const double length = reach + std::max(1.0, bodyBox(*unit).diagonal() + reach) * 0.01;
-    ForgeBody result = forgeExtrusion(sketch, side * length, error);
+    ForgeBody result = forgeExtrusion(sketch, side * length, error, 0, false, false, body.sketchRegions);
     if (!result) return nullptr;
     const auto base = [&](const Body &shape, ShellId shell) { return touchesPlane(shape, shell, origin, direction, linearResolution()); };
     bool encountered = false;
@@ -434,6 +447,13 @@ ForgeBody extrusionUntilNext(ExtrusionObject &body, int index, const SketchObjec
 
 }
 
+ForgeBody forgeCombined(const ForgeBody &first, const ForgeBody &second) {
+    BodyHistory history;
+    const ForgeBody joined = Kernel::publishBody(combined(*first, *second, &history));
+    registerDeclaredHistory(joined, {first, second}, std::move(history));
+    return joined;
+}
+
 ForgeBody forgeExtrusionFeature(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                                 QString *error) {
     if (body.sketchIndex < 0 || body.sketchIndex >= sketches.size()) {
@@ -443,7 +463,7 @@ ForgeBody forgeExtrusionFeature(ExtrusionObject &body, int index, const QVector<
     const SketchObject &sketch = sketches.at(body.sketchIndex);
     // Con "Solo superficie" anche i contorni chiusi danno una lamina.
     const auto extrude = [&](double d, QString *why, double start = 0.0) {
-        return forgeExtrusion(sketch, d, why, start, body.extrudeSurface);
+        return forgeExtrusion(sketch, d, why, start, body.extrudeSurface, false, body.sketchRegions);
     };
     ForgeBody result;
     DisjointLimits disjoint;
@@ -591,7 +611,7 @@ ForgeBody forgeExtrusionFeature(ExtrusionObject &body, int index, const QVector<
                     return nullptr;
                 }
                 const double s = body.distance > 0.0 ? 1.0 : -1.0;
-                const ForgeBody back = forgeExtrusion(sketch, -s * body.distance2, error, 0, body.extrudeSurface, true);
+                const ForgeBody back = forgeExtrusion(sketch, -s * body.distance2, error, 0, body.extrudeSurface, true, body.sketchRegions);
                 if (!back) return nullptr;
                 if (result->isSheet() || back->isSheet()) {
                     setError(error, QStringLiteral("Una superficie nei due versi si estrude solo a distanza."));
@@ -613,14 +633,6 @@ ForgeBody mergeFeatureResult(ExtrusionObject &body, const ForgeBody &result, int
                              const QVector<ExtrusionObject> &bodies, QString *error,
                              const DisjointLimits &disjoint) {
     if (!result) return nullptr;
-    if (body.mergeOperation == 0) return result;
-
-    // Fusione con gli altri solidi.
-    if (result->isSheet()) {
-        setError(error, QStringLiteral("Un profilo aperto da' una superficie: non si unisce ne' si sottrae."));
-        return nullptr;
-    }
-    const bool subtract = body.mergeOperation == 2;
     const auto provenDisjoint = [&](int target) {
         if (body.operation >= 0 || body.feature != BodyFeature::Extrusion || body.extent != 4) return false;
         return std::any_of(disjoint.begin(), disjoint.end(), [&](const DisjointLimit &proof) {
@@ -628,6 +640,63 @@ ForgeBody mergeFeatureResult(ExtrusionObject &body, const ForgeBody &result, int
                 && proof.geometry == bodies.at(target).forgeBody;
         });
     };
+    // Vuoto: la funzione toglie tutto il materiale.
+    const auto subtractFrom = [&](const QVector<int> &targets) {
+        ForgeBody cut;
+        for (int target : targets) {
+            ForgeBody piece = forgeBooleanWithHistory(bodies.at(target).forgeBody, result, Kernel::BooleanOperation::Subtract);
+            if (piece->faces().empty()) continue;
+            if (!cut) {
+                cut = std::move(piece);
+                continue;
+            }
+            // I pezzi dei solidi diversi: uniti, o insieme come pezzi separati se si toccano solo lungo uno spigolo.
+            try {
+                cut = forgeBooleanWithHistory(cut, piece, Kernel::BooleanOperation::Unite);
+            } catch (const std::exception &) {
+                cut = forgeCombined(cut, piece);
+            }
+        }
+        return cut;
+    };
+    const auto mergeFailed = [&](const std::exception &failure) -> ForgeBody {
+        setError(error, QStringLiteral("Fusione con i corpi non riuscita: %1").arg(QString::fromUtf8(failure.what())));
+        return nullptr;
+    };
+    if (body.mergeCutOnOverlap && !result->isSheet()) {
+        QVector<int> overlapping;
+        for (int target : body.mergeBodies)
+            if (target >= 0 && target < index && target < bodies.size() && !provenDisjoint(target)
+                && forgeSharesMaterial(result, bodies.at(target).forgeBody, true)) overlapping.append(target);
+        if (!overlapping.isEmpty()) {
+            ForgeBody cut;
+            try {
+                cut = subtractFrom(overlapping);
+            } catch (const std::exception &failure) {
+                mergeFailed(failure);
+                body.mergeOperation = 2;
+                body.mergeBodies = overlapping;
+                return nullptr;
+            }
+            // Un solido tutto dentro la funzione sparirebbe: resta l'operazione scelta.
+            if (cut) {
+                body.mergeOperation = 2;
+                body.mergeBodies = overlapping;
+                return cut;
+            }
+        }
+    }
+    if (body.mergeOperation == 0) {
+        if (body.mergeCutOnOverlap) body.mergeBodies.clear();
+        return result;
+    }
+
+    // Fusione con gli altri solidi.
+    if (result->isSheet()) {
+        setError(error, QStringLiteral("Un profilo aperto da' una superficie: non si unisce ne' si sottrae."));
+        return nullptr;
+    }
+    const bool subtract = body.mergeOperation == 2;
     const auto disjointUnite = [&](const ForgeBody &first, const ForgeBody &second) {
         Kernel::BodyHistory history;
         auto geometry = Kernel::publishBody(uniteDisjointBodies(*first, *second, {}, &history));
@@ -685,32 +754,11 @@ ForgeBody mergeFeatureResult(ExtrusionObject &body, const ForgeBody &result, int
             for (int target : targets) united = forgeBooleanWithHistory(united, bodies.at(target).forgeBody, Kernel::BooleanOperation::Unite);
             return united;
         }
-        ForgeBody cut;
-        for (int target : targets) {
-            ForgeBody piece = forgeBooleanWithHistory(bodies.at(target).forgeBody, result, Kernel::BooleanOperation::Subtract);
-            if (piece->faces().empty()) continue;
-            if (!cut) {
-                cut = std::move(piece);
-                continue;
-            }
-            // I pezzi dei solidi diversi: uniti, o insieme come pezzi separati se si toccano solo lungo uno spigolo.
-            try {
-                cut = forgeBooleanWithHistory(cut, piece, Kernel::BooleanOperation::Unite);
-            } catch (const std::exception &) {
-                BodyHistory history;
-                const ForgeBody joined = Kernel::publishBody(combined(*cut, *piece, &history));
-                registerDeclaredHistory(joined, {cut, piece}, std::move(history));
-                cut = joined;
-            }
-        }
-        if (!cut) {
-            setError(error, QStringLiteral("La sottrazione toglie tutto il materiale."));
-            return nullptr;
-        }
+        const ForgeBody cut = subtractFrom(targets);
+        if (!cut) setError(error, QStringLiteral("La sottrazione toglie tutto il materiale."));
         return cut;
     } catch (const std::exception &failure) {
-        setError(error, QStringLiteral("Fusione con i corpi non riuscita: %1").arg(QString::fromUtf8(failure.what())));
-        return nullptr;
+        return mergeFailed(failure);
     }
 }
 

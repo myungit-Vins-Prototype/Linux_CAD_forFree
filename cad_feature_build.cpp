@@ -880,9 +880,9 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                         return;
                     }
                     if (!ForgeCad::sketchLineFromWorld(*s, axis.point, axis.direction, point, direction, &body.error)) return;
-                    body.forgeBody = ForgeCad::forgeRevolution(*s, point, direction, body.revolveAngle, &body.error);
+                    body.forgeBody = ForgeCad::forgeRevolution(*s, point, direction, body.revolveAngle, &body.error, body.sketchRegions);
                 } else {
-                    body.forgeBody = ForgeCad::forgeRevolution(*s, body.revolveAxis, body.revolveAngle, &body.error);
+                    body.forgeBody = ForgeCad::forgeRevolution(*s, body.revolveAxis, body.revolveAngle, &body.error, body.sketchRegions);
                 }
                 if (body.forgeBody && body.forgeBody->isSheet()) {
                     // Gli operandi di fusione non si applicano a un profilo aperto.

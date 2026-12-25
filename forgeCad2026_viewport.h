@@ -48,6 +48,7 @@
 #include <optional>
 
 class QPainter;
+struct SketchAreaView;
 namespace ForgeCad::Gui { struct ViewportFrame; struct SketchMarkerLayer; }
 namespace ForgeCad { class ExpressionSpinBox; class AssemblyGizmoBenchmark; struct FlexibleSourceCache; struct AssemblyLoader; struct FlexibleDrag; struct AssemblyMotion; }
 
@@ -560,6 +561,8 @@ public:
     bool previewPending() const;
     void setPreviewCallback(std::function<void(const QString &)> callback);
     const QString &previewNotice() const;
+    // Operazione applicata dall'anteprima conclusa (-1: nessun esito).
+    int previewMergeOperation() const;
 
     // Non serve scegliere prima il corpo: se quello selezionato va bene si parte
     // da lui, altrimenti lo decide il primo spigolo cliccato (su qualsiasi
@@ -838,7 +841,21 @@ public:
     void setFeatureHandle(const ExtrusionObject &definition, std::function<void(double)> changed);
     double featureHandleValue() const;
     void commitFeatureHandleValue();
-    QVector3D featureHandleSketchCenter(const SketchObject &sketch) const;
+    QVector3D featureHandleSketchCenter(const ExtrusionObject &definition) const;
+    // Aree racchiuse dello schizzo (cad_sketch_regions). In Selezione un clic
+    // dentro un'area la sceglie, Maiusc aggiunge o toglie; la scelta vale per
+    // la prossima estrusione o rivoluzione.
+    const QVector<SketchRegionRef> &selectedSketchRegions() const;
+    void clearSketchRegions();
+    int sketchAreaCount(int sketch) const;
+    // Scelta con cui aprire il pannello: quella dello schizzo attivo o, se i
+    // tratti sporgono da un solo contorno chiuso, la sua area. Vuota: tutto il profilo.
+    QVector<SketchRegionRef> initialSketchRegions(int sketch) const;
+    QString sketchAreasText(int sketch, const QVector<SketchRegionRef> &references) const;
+    // Con un pannello aperto ogni clic su un'area dello schizzo la aggiunge o la toglie.
+    void beginSketchAreaPick(int sketch, const QVector<SketchRegionRef> &references,
+                             std::function<void(const QVector<SketchRegionRef> &)> changed);
+    void endSketchAreaPick();
     bool featureHandleGeometry(QVector3D &origin, QVector3D &axis, QVector3D &radial) const;
     QVector3D featureHandleRadialAt(double degrees) const;
     void drawFeatureHandle(QPainter &painter);
@@ -1205,8 +1222,9 @@ private:
     const SketchObject &sketchReferenceCache();
     void updateSnapReferenceNote(const ForgeCad::SnapResult &result);
     GeometryRef sketchReferenceSourceForHit(const SketchReferenceHit &hit, QString &error) const;
-    void updateSketchReferenceHover(const QPoint &position, bool pointMode);
-    bool selectSketchReferenceAt(const QPoint &position, bool pointMode, bool dimension);
+    void updateSketchReferenceHover(const QPoint &position, bool pointMode, bool faces = true);
+    // faces: anche la sezione della faccia sotto il puntatore, oltre ai bordi.
+    bool selectSketchReferenceAt(const QPoint &position, bool pointMode, bool dimension, bool faces = true);
     void drawSketchReferenceHover(QPainter &painter) const;
     GeometryRef sketchReferenceHoverSource_;
     SketchObject sketchReferenceHoverGeometry_;
@@ -1398,6 +1416,7 @@ private:
     // Intersezione del raggio del puntatore con il piano dello schizzo attivo
     // (falso se il piano si vede di taglio).
     bool rayToSketchPlane(const QPoint &position, QPointF &point) const;
+    bool rayToSketchPlane(const QPoint &position, const SketchObject &sketch, QPointF &point) const;
 
     // Punti esatti a cui agganciarsi oltre ai segmenti: estremi delle curve,
     // centri di cerchi/archi/poligoni e vertici dei poligoni.
@@ -1441,6 +1460,16 @@ private:
 
     bool pickVisibleSketchEntity(const QPoint &position, int &sketchIndex, int &kind, int &entityIndex) const;
 
+    const SketchAreaView *sketchAreaView(int sketch) const;
+    QVector<int> sketchAreasOf(int sketch, const QVector<SketchRegionRef> &references, int *missing = nullptr) const;
+    QVector<SketchRegionRef> toggledSketchRegions(int sketch, int area, const QVector<SketchRegionRef> &current) const;
+    int shownAreaSketch() const;
+    int sketchAreaAtPointer(const QPoint &position) const;
+    void hoverSketchArea(int area);
+    void selectSketchArea(int area, bool additive);
+    bool pickSketchArea(const QPoint &position);
+    bool sketchRegionsCenter(int sketch, const QVector<SketchRegionRef> &references, QPointF &center) const;
+    void drawSketchAreas(QPainter &painter);
     static void strokeHighlight(QPainter &painter, const QVector<QPointF> &points,
                                 bool closed, const QColor &color, bool soften = true);
 
@@ -1804,6 +1833,12 @@ private:
     SceneSelection selection_, hover_;
     SketchElementSelection sketchHover_;
     QVector<SketchElementSelection> sketchSelections_;
+    QVector<SketchRegionRef> sketchRegions_;  // aree scelte nello schizzo attivo
+    int sketchAreaHover_ = -1, sketchAreaPress_ = -1;
+    mutable std::shared_ptr<const SketchAreaView> sketchAreaView_;
+    int areaPickSketch_ = -1;
+    QVector<SketchRegionRef> areaPickReferences_;
+    std::function<void(const QVector<SketchRegionRef> &)> areaPickChanged_;
     QVector<SelectedPoint> selectedPoints_;
     QVector<int> selectedConstraints_;  // vincoli selezionati (indici in geometricConstraints dello schizzo attivo)
     int constraintHover_ = -1;

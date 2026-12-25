@@ -54,6 +54,8 @@ add_library(forgekernel STATIC
     fk_body_check.cpp
     fk_profile.h
     fk_profile.cpp
+    fk_arrangement.h
+    fk_arrangement.cpp
     fk_extrude.h
     fk_extrude.cpp
     fk_primitives.h
@@ -272,7 +274,7 @@ target_compile_options(forgekernel PUBLIC
 )
 # Intervalli outward e predicati esatti richiedono le operazioni indicate,
 # anche se una configurazione esterna abilita fast-math.
-set_source_files_properties(fk_predicates.cpp fk_body_check.cpp fk_mass.cpp fk_profile.cpp fk_curve_algo.cpp fk_loft.cpp fk_sweep_surface_validation.cpp fk_sweep_caps.cpp
+set_source_files_properties(fk_predicates.cpp fk_body_check.cpp fk_mass.cpp fk_profile.cpp fk_arrangement.cpp fk_curve_algo.cpp fk_loft.cpp fk_sweep_surface_validation.cpp fk_sweep_caps.cpp
     fk_sweep_analytic_bridge.cpp fk_curve_fit_bounds.cpp fk_helix_projection.cpp fk_project.cpp fk_mapping_carrier.cpp fk_surface_mapping.cpp fk_sheet.cpp fk_blend_mitre.cpp fk_blend_band.cpp fk_blend_surface.cpp fk_blend_section_curve.cpp fk_affine_surface_fit.cpp fk_surface_curve_bounds.cpp fk_surface_mapping_bounds.cpp fk_mapping_trim_witness.cpp fk_open_offset.cpp fk_offset_support.cpp fk_sheet_join_validation.cpp fk_planar_flatten.cpp fk_quilt_mapping.cpp fk_boolean_boundary.cpp PROPERTIES COMPILE_OPTIONS
     "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>")
 set_target_properties(forgekernel PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -285,6 +287,14 @@ set_target_properties(forgekernel PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF
 if(FORGECAD_BUILD_OCCT_TESTS)
     add_subdirectory(occt_tests)
 endif()
+
+# Aree racchiuse dai tratti di uno schizzo: incroci, tangenze, sovrapposizioni e fori.
+add_executable(forgekernel_arrangement_tests tests/fk_test_main.cpp tests/test_arrangement.cpp)
+target_link_libraries(forgekernel_arrangement_tests PRIVATE forgekernel)
+target_compile_options(forgekernel_arrangement_tests PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_arrangement_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_arrangement_tests COMMAND forgekernel_arrangement_tests)
+set_tests_properties(forgekernel_arrangement_tests PROPERTIES TIMEOUT 90)
 
 # Confronto del primo impatto fra scansione, BVH e selezione automatica.
 add_executable(forgekernel_ray_batch_tests tests/fk_test_main.cpp tests/test_ray_batch.cpp)

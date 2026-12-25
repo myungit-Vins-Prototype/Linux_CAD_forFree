@@ -25,6 +25,11 @@ public:
         QVector<int> nextBodies;
         QVector<TopologyReferenceResolution> referenceResolutions;
     };
+    // Fusione automatica: operazione applicata e solidi effettivamente coinvolti.
+    struct ResolvedMerge {
+        int operation = 0;
+        QVector<int> bodies;
+    };
     static qsizetype previewDisplayCost(const BodyDisplay &display);
     static void trimPreparedPreviews();
     static QString previewKey(const ExtrusionObject &d, int index);
@@ -40,7 +45,7 @@ public:
         const QVector<ExtrusionObject> &bodies, int quality, double accuracy);
     static bool computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
                                BodyDisplay &resultDisplay, ForgeBody &geometry, QString &error, BuildDiagnostic &diagnostic,
-                               std::optional<ResolvedExtrusion> &resolvedExtrusion, QVector<int> *merged = nullptr,
+                               std::optional<ResolvedExtrusion> &resolvedExtrusion, ResolvedMerge *merged = nullptr,
                                QString *notice = nullptr, QVector<BodyDisplay> *additionalDisplays = nullptr,
                                bool *sceneResult = nullptr);
 };

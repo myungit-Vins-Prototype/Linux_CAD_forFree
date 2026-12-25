@@ -1645,6 +1645,7 @@ void CadViewport::selectSketch(int index) {
 
 void CadViewport::beginSketchMode(int plane) {
     if(documentReadOnly_)return;
+    clearSketchRegions();
     clearBuildFeedback();
     activePlane_ = plane;
     selectedPlane_ = plane < 3 ? plane : -1;
@@ -1689,6 +1690,7 @@ void CadViewport::beginSketchMode(int plane) {
 
 void CadViewport::endSketchMode() {
     clearBuildDiagnostic();
+    clearSketchRegions();
     pruneActiveSketchReferences(false);
     int discard = -1;
     if(sketchMode_ && newSketchStoryId_ && activeSketch_>=0 && activeSketch_<sketches_.size()) {

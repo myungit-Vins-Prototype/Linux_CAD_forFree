@@ -838,6 +838,31 @@ struct LoftSectionCorrespondence {
     QVector<double> positions;
 };
 
+// Area racchiusa di uno schizzo: i lati del suo contorno, riconosciuti dalle
+// identita' persistenti dei tratti (SketchProfileSources) e non da un punto.
+// Un lato puo' avere piu' alternative: tratti sovrapposti.
+struct SketchRegionSide {
+    int kind = 0;           // 0 segmento, 1 curva
+    quint64 source = 0;
+    int part = 0;           // pezzo della curva (CurveObject con piu' tratti)
+    bool reversed = false;  // l'area sta a destra del tratto
+    int fragment = 0;       // posto lungo il tratto diviso dagli altri lati
+
+    bool operator==(const SketchRegionSide &o) const {
+        return kind == o.kind && source == o.source && part == o.part && reversed == o.reversed && fragment == o.fragment;
+    }
+    bool operator!=(const SketchRegionSide &o) const { return !(*this == o); }
+};
+struct SketchRegionRef {
+    QVector<QVector<SketchRegionSide>> sides;
+    // Aree con gli stessi lati (per esempio fra un'onda e una retta) alla
+    // scelta: oltre una le distinguono i frammenti.
+    int siblings = 1;
+
+    bool operator==(const SketchRegionRef &o) const { return siblings == o.siblings && sides == o.sides; }
+    bool operator!=(const SketchRegionRef &o) const { return !(*this == o); }
+};
+
 struct ExtrusionObject {
     // Identita' persistente della feature e del corpo logico a cui appartiene.
     // Gli indici nel vettore restano il formato operativo delle dipendenze;
@@ -847,6 +872,8 @@ struct ExtrusionObject {
     bool suppressed = false;
     QString name;
     int sketchIndex = -1;
+    // Extrusion e Revolution: le aree dello schizzo da usare (vuoto: tutto il profilo).
+    QVector<SketchRegionRef> sketchRegions;
     int plane = 0;
     double distance = 1.0;
     bool solid = false;
@@ -976,6 +1003,9 @@ struct ExtrusionObject {
     bool mergeAuto = true;
     QVector<int> mergeBodies;
     bool mergeProbe = false;
+    // Non salvato: se la funzione si sovrappone a un candidato la costruzione
+    // passa alla sottrazione, altrimenti applica mergeOperation (0 o 1).
+    bool mergeCutOnOverlap = false;
     // Booleane: gli strumenti oltre a secondBody (A op B op C ...).
     QVector<int> booleanTools;
     // Transform: spostamento del corpo firstBody.

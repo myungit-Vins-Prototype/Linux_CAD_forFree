@@ -331,6 +331,7 @@ add_executable(forgecad
     forgeCad2026_zoom.h
     forgeCad2026_viewport_sketch.cpp
     forgeCad2026_viewport_sketch_reference.cpp
+    forgeCad2026_viewport_regions.cpp
     forgeCad2026_viewport_document.cpp
     forgeCad2026_viewport_document_lifetime.cpp
     forgeCad2026_viewport_selection.cpp
@@ -527,6 +528,8 @@ add_executable(forgecad
     cad_kernel.cpp
     cad_forge.h
     cad_forge.cpp
+    cad_sketch_regions.h
+    cad_sketch_regions.cpp
     cad_feature_faces.cpp
     cad_features.h
     cad_features.cpp
@@ -917,6 +920,10 @@ if(FORGECAD_BUILD_VIEW_TESTS)
                          forgecad_history_graph_next_body_tests PROPERTIES TIMEOUT 60)
     set_tests_properties(forgecad_sketch_projection_tests PROPERTIES TIMEOUT 60)
     forgecad_add_view_test(forgecad_extrusion_next_body_gui_tests --extrusion-next-body-gui)
+    forgecad_add_view_test(forgecad_extrude_direction_cut_tests --extrude-direction-cut)
+    set_tests_properties(forgecad_extrude_direction_cut_tests PROPERTIES TIMEOUT 120)
+    forgecad_add_view_test(forgecad_sketch_areas_tests --sketch-areas)
+    set_tests_properties(forgecad_sketch_areas_tests PROPERTIES TIMEOUT 120)
     forgecad_add_view_test(forgecad_fillet_selection_review_tests --fillet-selection-review)
     forgecad_add_view_test(forgecad_fillet_current_stage_tests --fillet-current-stage)
     set_tests_properties(forgecad_fillet_current_stage_tests PROPERTIES TIMEOUT 60)

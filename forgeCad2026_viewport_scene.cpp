@@ -163,17 +163,20 @@ QPointF CadViewport::screenToSketchPoint(const QPoint &position) const {
 
 bool CadViewport::rayToSketchPlane(const QPoint &position, QPointF &point) const {
     const SketchObject *sketch = activeSketchObject();
-    if (!sketch) return false;
+    return sketch && rayToSketchPlane(position, *sketch, point);
+}
+
+bool CadViewport::rayToSketchPlane(const QPoint &position, const SketchObject &sketch, QPointF &point) const {
     QVector3D origin, direction;
     viewRay(position, origin, direction);
-    const ForgeCad::Kernel::Frame3 axes = ForgeCad::sketchAxes(*sketch);
+    const ForgeCad::Kernel::Frame3 axes = ForgeCad::sketchAxes(sketch);
     const ForgeCad::Kernel::Vec3 &o = axes.origin(), &n = axes.zDir();
     const double ox = double(origin.x()), oy = double(origin.y()), oz = double(origin.z());
     const double dx = double(direction.x()), dy = double(direction.y()), dz = double(direction.z());
     const double dn = dx * n.x() + dy * n.y() + dz * n.z();
     if (std::fabs(dn) < 1e-6 * std::sqrt(dx * dx + dy * dy + dz * dz)) return false;
     const double t = ((o.x() - ox) * n.x() + (o.y() - oy) * n.y() + (o.z() - oz) * n.z()) / dn;
-    point = ForgeCad::worldToSketch(ForgeCad::Kernel::Vec3(ox + t * dx, oy + t * dy, oz + t * dz), *sketch);
+    point = ForgeCad::worldToSketch(ForgeCad::Kernel::Vec3(ox + t * dx, oy + t * dy, oz + t * dz), sketch);
     return true;
 }
 

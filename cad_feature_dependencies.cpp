@@ -37,14 +37,14 @@ QVector<int> bodyOperands(const ExtrusionObject &body) {
     if (body.operation >= 0) return QVector<int>{body.firstBody, body.secondBody} + body.booleanTools;
     switch (body.feature) {
     case BodyFeature::Extrusion: {
-        QVector<int> bodies = body.mergeOperation != 0 ? body.mergeBodies : QVector<int>();
+        QVector<int> bodies = body.mergeOperation != 0 || body.mergeCutOnOverlap ? body.mergeBodies : QVector<int>();
         if (body.extent == 4) {
             for (int target : body.booleanTools) if (!bodies.contains(target)) bodies.append(target);
         } else if (body.extent != 0) appendRefs(bodies, {Family::Extent}, false);
         return bodies;
     }
     case BodyFeature::Revolution: {
-        QVector<int> bodies = body.mergeOperation != 0 ? body.mergeBodies : QVector<int>();
+        QVector<int> bodies = body.mergeOperation != 0 || body.mergeCutOnOverlap ? body.mergeBodies : QVector<int>();
         if (body.revolveAxis == kRevolveAxisReference) appendRefs(bodies, {Family::RevolveAxis}, false);
         return bodies;
     }

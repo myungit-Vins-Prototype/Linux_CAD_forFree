@@ -27,6 +27,7 @@ namespace ForgeCad::Kernel::detail {
 // Restrizione esatta ai soli nodi e poli usati dal tratto di un bordo.
 // Conserva pesi, parametro e continuita'; fuori dominio lascia la base intera.
 BSplineCurve<3> boundedExchangeSpline(const BSplineCurve<3> &spline, const Interval &range);
+BSplineCurve<2> boundedExchangeSpline(const BSplineCurve<2> &spline, const Interval &range);
 
 struct RawEdge {
     int start = -1, end = -1;  // la curva va da start a end nel verso del parametro

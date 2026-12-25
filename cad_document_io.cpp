@@ -722,6 +722,16 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
             }
         }
     }
+    if (version >= 102 && (body.feature == BodyFeature::Extrusion || body.feature == BodyFeature::Revolution)) {
+        out << quint32(body.sketchRegions.size());
+        for (const SketchRegionRef &region : body.sketchRegions) {
+            out << qint32(region.siblings) << quint32(region.sides.size());
+            for (const auto &side : region.sides) {
+                out << quint32(side.size());
+                for (const SketchRegionSide &s : side) out << quint8(s.kind) << s.source << qint32(s.part) << s.reversed << qint32(s.fragment);
+            }
+        }
+    }
 }
 
 bool validSheetDivision(const ExtrusionObject &body) {
@@ -1239,6 +1249,30 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
                 }
             } else mate.legacyDirect = true;
         }
+    }
+    if (version >= 102 && (body.feature == BodyFeature::Extrusion || body.feature == BodyFeature::Revolution)) {
+        const auto readSide = [&](SketchRegionSide &side) {
+            quint8 kind = 0;
+            qint32 part = 0, fragment = 0;
+            in >> kind >> side.source >> part >> side.reversed >> fragment;
+            side.kind = kind;
+            side.part = part;
+            side.fragment = fragment;
+            return kind <= 1 && part >= 0 && fragment >= 0;
+        };
+        const auto readAlternatives = [&](QVector<SketchRegionSide> &side) {
+            quint32 count = 0;
+            return readCount(in, count, 18) && count > 0 && in.readRecords(side, count, readSide);
+        };
+        const auto readRegion = [&](SketchRegionRef &region) {
+            qint32 siblings = 0;
+            in >> siblings;
+            region.siblings = siblings;
+            quint32 count = 0;
+            return siblings >= 1 && readCount(in, count, 22) && count > 0 && in.readRecords(region.sides, count, readAlternatives);
+        };
+        quint32 count = 0;
+        if (!readCount(in, count, 30) || !in.readRecords(body.sketchRegions, count, readRegion)) return false;
     }
     const BodyFeature last = version >= 72 ? BodyFeature::VolumetricStructure : version >= 53 ? BodyFeature::SurfaceTools : version >= 45 ? BodyFeature::SpatialSketch : version >= 44 ? BodyFeature::ExtractedCurve : version >= 39 ? BodyFeature::Thicken : version >= 38 ? BodyFeature::ProjectedCurve : version >= 36 ? BodyFeature::Draft : version >= 35 ? BodyFeature::FillSurface : version >= 27 ? BodyFeature::Thread : version >= 25 ? BodyFeature::Shell : BodyFeature::PlanarSurface;
     if (int(body.feature) < 0 || int(body.feature) > int(last)) return false;

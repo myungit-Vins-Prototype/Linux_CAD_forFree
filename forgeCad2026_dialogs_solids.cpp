@@ -804,6 +804,118 @@ bool patternDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
     return accepted;
 }
 
+namespace {
+
+// Risultato di estrusione e rivoluzione. In automatico la costruzione decide
+// sulla geometria: sottrae se la funzione interseca un solido, altrimenti
+// applica l'operazione di partenza. La scelta a mano ha sempre la precedenza.
+class ResultOperation {
+public:
+    ResultOperation(QDialog &dialog, const ExtrusionObject &initial, int replaced, int withoutOverlap)
+        : box(new QComboBox(&dialog)), automatic(new QCheckBox(QStringLiteral("Sottrai in automatico se interseca un solido"), &dialog)),
+          chosen_(qBound(0, initial.mergeOperation, 2)), withoutOverlap_(withoutOverlap),
+          creating_(replaced < 0 && initial.mergeOperation != 2) {
+        box->setObjectName(QStringLiteral("resultOperation"));
+        box->addItems({QStringLiteral("Corpo nuovo"), QStringLiteral("Unisci ai solidi"), QStringLiteral("Sottrai dai solidi")});
+        automatic->setObjectName(QStringLiteral("resultAutomaticCut"));
+        automatic->setToolTip(QStringLiteral("Il risultato segue la geometria: Sottrai dove la funzione entra in un solido visibile,\n"
+                                             "altrimenti l'operazione scelta. Scegliere un risultato dall'elenco disattiva l'automatico."));
+        refresh(false);
+    }
+    void connect(QDialog &dialog, const std::function<void()> &changed) {
+        const auto choose = [this, &changed](int index) {
+            if (preference_ == false && chosen_ == index) return;
+            chosen_ = index;
+            preference_ = false;
+            changed();
+        };
+        QObject::connect(box, &QComboBox::currentIndexChanged, &dialog, choose);
+        QObject::connect(box, &QComboBox::activated, &dialog, choose);  // anche la voce gia' mostrata
+        QObject::connect(automatic, &QCheckBox::toggled, &dialog, [this, &changed](bool on) {
+            chosen_ = box->currentIndex();
+            preference_ = on;
+            changed();
+        });
+    }
+    // In modifica resta l'operazione salvata finche' non si inverte il verso.
+    bool isAutomatic() const { return preference_.value_or(creating_ || reversed_); }
+    void refresh(bool reversed) {
+        reversed_ = reversed;
+        const QSignalBlocker boxBlocker(box), automaticBlocker(automatic);
+        automatic->setChecked(isAutomatic());
+        if (!isAutomatic() || !shown_) box->setCurrentIndex(chosen_);
+        shown_ = true;
+    }
+    void apply(ExtrusionObject &definition) const {
+        definition.mergeCutOnOverlap = isAutomatic();
+        definition.mergeOperation = isAutomatic() && chosen_ == 2 ? withoutOverlap_ : chosen_;
+    }
+    void showResult(int operation) {
+        if (!isAutomatic() || operation < 0) return;
+        const QSignalBlocker blocker(box);
+        box->setCurrentIndex(operation);
+    }
+
+    QComboBox *box;
+    QCheckBox *automatic;
+
+private:
+    int chosen_, withoutOverlap_;
+    bool creating_, reversed_ = false, shown_ = false;
+    std::optional<bool> preference_;
+};
+
+}
+
+// Aree dello schizzo usate dalla funzione: finche' il pannello e' aperto ogni
+// clic nella vista aggiunge o toglie un'area. Senza scelta vale tutto il profilo.
+struct SketchAreaChoice {
+    CadViewport *viewport;
+    QVector<SketchRegionRef> references;
+    QWidget *row;
+    QLabel *text;
+    QPushButton *all;
+    std::function<void()> changed;
+
+    SketchAreaChoice(QDialog &dialog, CadViewport *target, const QVector<SketchRegionRef> &initial) : viewport(target), references(initial) {
+        row = new QWidget(&dialog);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        text = new QLabel(row);
+        text->setObjectName(QStringLiteral("sketchAreas"));
+        text->setWordWrap(true);
+        all = new QPushButton(QStringLiteral("Tutto il profilo"), row);
+        all->setObjectName(QStringLiteral("sketchAreasAll"));
+        all->setToolTip(QStringLiteral("Toglie la scelta delle aree e usa l'intero schizzo"));
+        layout->addWidget(text, 1);
+        layout->addWidget(all);
+        row->setToolTip(QStringLiteral("Clicca nella vista dentro le aree racchiuse dello schizzo per usare solo quelle.\n"
+                                       "Un secondo clic toglie l'area."));
+    }
+    ~SketchAreaChoice() { viewport->endSketchAreaPick(); }
+    SketchAreaChoice(const SketchAreaChoice &) = delete;
+    SketchAreaChoice &operator=(const SketchAreaChoice &) = delete;
+
+    void begin(int sketch) {
+        viewport->beginSketchAreaPick(sketch, references, [this, sketch](const QVector<SketchRegionRef> &chosen) {
+            references = chosen;
+            show(sketch);
+            changed();
+        });
+        show(sketch);
+    }
+    void clear(int sketch) {
+        references.clear();
+        begin(sketch);
+    }
+    void show(int sketch) {
+        const bool several = viewport->sketchAreaCount(sketch) > 1;
+        text->setText(references.isEmpty() && several ? QStringLiteral("Tutto il profilo. Clicca un'area nella vista per usare solo quella.")
+                                                      : viewport->sketchAreasText(sketch, references));
+        all->setVisible(!references.isEmpty());
+    }
+};
+
 bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
                             const std::function<QString(const ExtrusionObject &)> &apply) {
     const QVector<ExtrusionObject> &bodies = viewport->extrusions();
@@ -861,9 +973,8 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     auto *refButton = new QPushButton(&dialog);
     refButton->setObjectName(QStringLiteral("extrusionExtentReference"));
     refButton->setToolTip(QStringLiteral("Scegli nella vista"));
-    auto *operationBox = new QComboBox(&dialog);
-    operationBox->addItems({QStringLiteral("Corpo nuovo"), QStringLiteral("Unisci ai solidi"), QStringLiteral("Sottrai dai solidi")});
-    operationBox->setCurrentIndex(qBound(0, definition.mergeOperation, 2));
+    ResultOperation operation(dialog, definition, replaced,
+                              viewport->sketches().value(definition.sketchIndex).plane == kFacePlane ? 1 : 0);
     auto *surfaceBox = new QCheckBox(QStringLiteral("Solo superficie (senza base e coperchio)"), &dialog);
     surfaceBox->setObjectName(QStringLiteral("extrusionSurface"));
     surfaceBox->setChecked(definition.extrudeSurface);
@@ -875,6 +986,8 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     bodyList->setMinimumHeight(110);
     BodyPicker picker(dialog, viewport, replaced, fillMergeBodyList(bodyList, viewport, replaced, definition.mergeBodies), nullptr, bodyList);
     QWidget *bodyRow = picker.row(bodyList);
+    SketchAreaChoice areas(dialog, viewport, definition.sketchRegions);
+    form->addRow(QStringLiteral("Aree:"), areas.row);
     form->addRow(QStringLiteral("Versi:"), sidesBox);
     form->addRow(QStringLiteral("Fine:"), extentBox);
     form->addRow(QStringLiteral("Direzione:"), directionBox);
@@ -883,7 +996,8 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     form->addRow(QStringLiteral("Secondo verso:"), distance2Box);
     form->addRow(QString(), flipButton);
     form->addRow(QString(), surfaceBox);
-    form->addRow(QStringLiteral("Risultato:"), operationBox);
+    form->addRow(QStringLiteral("Risultato:"), operation.box);
+    form->addRow(QString(), operation.automatic);
     form->addRow(QString(), autoBox);
     form->addRow(QStringLiteral("Solidi:"), bodyRow);
     auto *status = new FunctionMessage(&dialog);
@@ -893,6 +1007,7 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     std::unique_ptr<PreviewScope> scope;
+    const bool initiallyReversed = flipButton->isChecked();
     bool picking = false;
     const auto roles = [&] {
         const int extent = extentBox->currentIndex();
@@ -906,6 +1021,7 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     };
     const auto current = [&] {
         ExtrusionObject d = definition;
+        d.sketchRegions = areas.references;
         d.extent = extentBox->currentIndex();
         double magnitude = distanceBox->value();
         if (d.extent == 4) {
@@ -917,8 +1033,9 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
         d.distance2 = distance2Box->value();
         // La superficie non si fonde con i solidi.
         d.extrudeSurface = surfaceBox->isChecked();
-        d.mergeOperation = d.extrudeSurface ? 0 : operationBox->currentIndex();
         d.mergeAuto = autoBox->isChecked();
+        if (d.extrudeSurface) d.mergeOperation = 0;
+        else operation.apply(d);
         d.mergeBodies.clear();
         for (int row = 0; row < bodyList->count() && !d.extrudeSurface; ++row)
             if (bodyList->item(row)->checkState() == Qt::Checked) d.mergeBodies.append(bodyList->item(row)->data(Qt::UserRole).toInt());
@@ -958,8 +1075,11 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
         flipButton->setEnabled(extent == 0 && sides != 1);
         flipButton->setText(flipButton->isEnabled() && flipButton->isChecked()
             ? QStringLiteral("Verso invertito") : QStringLiteral("Inverti il verso"));
-        operationBox->setEnabled(!surfaceBox->isChecked());
-        const bool merge = !surfaceBox->isChecked() && operationBox->currentIndex() != 0;
+        operation.refresh(flipButton->isChecked() != initiallyReversed);
+        operation.box->setEnabled(!surfaceBox->isChecked());
+        operation.automatic->setEnabled(!surfaceBox->isChecked());
+        // In automatico i solidi li trova la costruzione.
+        const bool merge = !surfaceBox->isChecked() && !operation.isAutomatic() && operation.box->currentIndex() != 0;
         form->setRowVisible(autoBox, merge);
         form->setRowVisible(bodyRow, merge);
         bodyRow->setEnabled(!autoBox->isChecked());
@@ -979,6 +1099,7 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
             viewport->setFeatureHandle(d, [&](double value) {
                 const QSignalBlocker blocker(distanceBox);
                 distanceBox->setValue(std::abs(value));
+                if (sidesBox->currentIndex() != 1) flipButton->setChecked(std::signbit(value));
                 refresh();
             });
         } else viewport->clearFeatureHandle();
@@ -1030,7 +1151,11 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
         flipButton->setChecked(direction == 1);
         refresh();
     });
-    QObject::connect(operationBox, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(areas.all, &QPushButton::clicked, &dialog, [&] {
+        areas.clear(definition.sketchIndex);
+        refresh();
+    });
+    operation.connect(dialog, refresh);
     QObject::connect(surfaceBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(autoBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(bodyList, &QListWidget::itemChanged, &dialog, [&] {
@@ -1063,7 +1188,10 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     };
     const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
+        scope->finished = [&] { operation.showResult(viewport->previewMergeOperation()); };
         installPicker();
+        areas.changed = refresh;
+        areas.begin(definition.sketchIndex);
         refresh();
     });
     viewport->cancelReferencePick();
@@ -2060,9 +2188,7 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     reverseBox->setChecked(initial.revolveAngle < 0.0);
     // Come nei raccordi: l'anteprima si calcola con Invio (o con le frecce), non a ogni carattere.
     angleBox->setKeyboardTracking(false);
-    auto *operationBox = new QComboBox(&dialog);
-    operationBox->addItems({QStringLiteral("Corpo nuovo"), QStringLiteral("Unisci ai solidi"), QStringLiteral("Sottrai dai solidi")});
-    operationBox->setCurrentIndex(qBound(0, initial.mergeOperation, 2));
+    ResultOperation operation(dialog, initial, replaced, 1);
     auto *autoBox = new QCheckBox(QStringLiteral("Automatico: i solidi che hanno punti in comune con la rivoluzione"), &dialog);
     autoBox->setChecked(initial.mergeAuto);
     auto *bodyList = new QListWidget(&dialog);
@@ -2071,27 +2197,33 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     QWidget *bodyRow = picker.row(bodyList);
     auto *pickStatus = new FunctionMessage(&dialog);
     setFunctionMessageRole(pickStatus, FunctionMessageRole::Hint);
+    SketchAreaChoice areas(dialog, viewport, initial.sketchRegions);
     form->addRow(QStringLiteral("Schizzo:"), sketchBox);
+    form->addRow(QStringLiteral("Aree:"), areas.row);
     form->addRow(QStringLiteral("Asse:"), axisBox);
     form->addRow(QString(), pickButton);
     form->addRow(QString(), pickStatus);
     form->addRow(QStringLiteral("Angolo:"), angleBox);
     form->addRow(QString(), reverseBox);
-    form->addRow(QStringLiteral("Risultato:"), operationBox);
+    form->addRow(QStringLiteral("Risultato:"), operation.box);
+    form->addRow(QString(), operation.automatic);
     form->addRow(QString(), autoBox);
     form->addRow(QStringLiteral("Solidi:"), bodyRow);
-    const PreviewScope scope(viewport, dialog, form, replaced);
+    PreviewScope scope(viewport, dialog, form, replaced);
+    scope.finished = [&] { operation.showResult(viewport->previewMergeOperation()); };
+    const bool initiallyReversed = reverseBox->isChecked();
     const auto current = [&] {
         ExtrusionObject d = initial;
         d.operation = -1;
         d.feature = BodyFeature::Revolution;
         d.sketchIndex = sketchBox->currentIndex();
+        d.sketchRegions = areas.references;
         d.plane = sketches.value(d.sketchIndex).plane;
         d.revolveAxis = axisBox->currentIndex() >= 0 ? axisBox->currentData().toInt() : -1;
         d.revolveAxisRef = d.revolveAxis == kRevolveAxisReference ? axisRef : GeometryRef();
         d.revolveAngle = reverseBox->isChecked() ? -angleBox->value() : angleBox->value();
-        d.mergeOperation = operationBox->currentIndex();
         d.mergeAuto = autoBox->isChecked();
+        operation.apply(d);
         d.mergeBodies.clear();
         for (int row = 0; row < bodyList->count(); ++row)
             if (bodyList->item(row)->checkState() == Qt::Checked) d.mergeBodies.append(bodyList->item(row)->data(Qt::UserRole).toInt());
@@ -2112,7 +2244,8 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     };
     std::function<void()> refresh;
     refresh = [&] {
-        const bool merge = operationBox->currentIndex() != 0;
+        operation.refresh(reverseBox->isChecked() != initiallyReversed);
+        const bool merge = !operation.isAutomatic() && operation.box->currentIndex() != 0;
         form->setRowVisible(autoBox, merge);
         form->setRowVisible(bodyRow, merge);
         bodyRow->setEnabled(!autoBox->isChecked());
@@ -2181,6 +2314,7 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     QObject::connect(pickButton, &QPushButton::toggled, &dialog, setPicking);
     QObject::connect(sketchBox, &QComboBox::currentIndexChanged, &dialog, [&](int index) {
         // Un asse dell'elenco vale per lo schizzo; quello della vista resta.
+        areas.clear(index);
         fillAxes(index);
         if (axisRef.kind >= 0) axisBox->setCurrentIndex(axisBox->findData(kRevolveAxisReference));
         refresh();
@@ -2189,7 +2323,7 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     QObject::connect(angleBox, &QDoubleSpinBox::valueChanged, &dialog, refresh);
     angleBox->onReturn = refresh;
     QObject::connect(reverseBox, &QPushButton::toggled, &dialog, refresh);
-    QObject::connect(operationBox, &QComboBox::currentIndexChanged, &dialog, refresh);
+    operation.connect(dialog, refresh);
     QObject::connect(autoBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(bodyList, &QListWidget::itemChanged, &dialog, [&] {
         if (!picker.handling()) refresh();
@@ -2198,6 +2332,12 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
+    QObject::connect(areas.all, &QPushButton::clicked, &dialog, [&] {
+        areas.clear(sketchBox->currentIndex());
+        refresh();
+    });
+    areas.changed = refresh;
+    areas.begin(sketchBox->currentIndex());
     refresh();
     const auto run = [&] {
         angleBox->interpretText();  // il valore scritto vale anche senza Invio

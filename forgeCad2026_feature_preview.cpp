@@ -278,8 +278,16 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     for (int occurrence : excluded) parts << QStringLiteral("skip%1").arg(occurrence);
     for (const GeometryRef &g : r.refs) ref(g);
     parts << QStringLiteral("E") << QString::number(d.extent) << QString::number(d.mergeOperation) << QString::number(d.mergeAuto)
-          << QString::number(d.mergeProbe) << QString::number(d.extrudeSides) << n(d.distance2)
+          << QString::number(d.mergeProbe) << QString::number(d.mergeCutOnOverlap) << QString::number(d.extrudeSides) << n(d.distance2)
           << QString::number(d.extrudeSurface);
+    for (const SketchRegionRef &region : d.sketchRegions) {
+        parts << QStringLiteral("A%1").arg(region.siblings);
+        for (const auto &side : region.sides) {
+            parts << QStringLiteral("a");
+            for (const SketchRegionSide &s : side)
+                parts << QStringLiteral("%1.%2.%3.%4.%5").arg(s.kind).arg(s.source).arg(s.part).arg(int(s.reversed)).arg(s.fragment);
+        }
+    }
     ref(d.extentRef);
     for (int body : d.mergeBodies) parts << QString::number(body);
     parts << QStringLiteral("T");
@@ -409,7 +417,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
 bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay &display, BodyDisplay &retainedDisplay,
                                BodyDisplay &resultDisplay, ForgeCad::ForgeBody &geometry,
                                QString &error, BuildDiagnostic &diagnostic, std::optional<ResolvedExtrusion> &resolvedExtrusion,
-                               QVector<int> *merged, QString *notice, QVector<BodyDisplay> *additionalDisplays,
+                               ResolvedMerge *merged, QString *notice, QVector<BodyDisplay> *additionalDisplays,
                                bool *sceneResult) {
     if (sceneResult) *sceneResult = in.reuse;
     diagnostic = {};
@@ -424,7 +432,7 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
         if (in.existingResults.isEmpty()) return false;
         geometry = in.existingResults.first().forgeBody;
         if (notice) *notice = in.existingResults.first().notice;
-        if (merged) *merged = in.existingResults.first().mergeBodies;
+        if (merged) *merged = {in.existingResults.first().mergeOperation, in.existingResults.first().mergeBodies};
         const auto &existing = in.existingResults.first();
         auto cached = cachedPreparedPreview(existing, in.bodies, in.quality, in.calculationAccuracy);
         if (cached && !cached->sceneResult) {
@@ -470,7 +478,7 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
         return true;
     }
     ForgeCad::buildGeometry(body, in.index, in.sketches, in.bodies);
-    if (merged && body.mergeProbe) *merged = body.mergeBodies;  // i corpi toccati dalla fusione automatica
+    if (merged && body.mergeProbe) *merged = {body.mergeOperation, body.mergeBodies};
     if (notice) *notice = body.notice;
     if (!ForgeCad::hasGeometry(body)) {
         error = body.error;
@@ -479,7 +487,7 @@ bool FeaturePreviewBuilder::computePreview(const PreviewInputs &in, BodyDisplay 
     }
     geometry = body.forgeBody;
     if (geometry && body.operation < 0 && body.feature == BodyFeature::Extrusion
-        && body.extent != 0 && !body.mergeProbe && !body.suppressed) {
+        && body.extent != 0 && !body.suppressed) {
         resolvedExtrusion = ResolvedExtrusion{body.distance, body.plane,
             body.extent == 4 ? std::move(body.booleanTools) : QVector<int>{}, std::move(body.referenceResolutions)};
     }

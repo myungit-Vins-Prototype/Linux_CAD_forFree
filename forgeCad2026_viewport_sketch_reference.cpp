@@ -39,7 +39,7 @@ QString referenceProjectionKey(const GeometryRef &source, const SketchObject &sk
 }
 }
 
-void CadViewport::updateSketchReferenceHover(const QPoint &position, bool pointMode) {
+void CadViewport::updateSketchReferenceHover(const QPoint &position, bool pointMode, bool faces) {
     using namespace ForgeCad;
     const auto *active = activeSketchObject();
     const auto previousKey = sketchReferenceHoverKey_;
@@ -106,7 +106,7 @@ void CadViewport::updateSketchReferenceHover(const QPoint &position, bool pointM
             }
         }
     }
-    if (source.kind < 0) {
+    if (source.kind < 0 && faces) {
         double nearest = std::numeric_limits<double>::max();
         for (int i = 0; i < extrusions_.size(); ++i) {
             if (!referenceBodyEligible(i) || !extrusions_.at(i).forgeBody) continue;
@@ -193,9 +193,9 @@ void CadViewport::updateSketchReferenceHover(const QPoint &position, bool pointM
         : QStringLiteral("Vincoli disponibili: ") + names.join(QStringLiteral(" · ")));
 }
 
-bool CadViewport::selectSketchReferenceAt(const QPoint &position, bool pointMode, bool dimension) {
+bool CadViewport::selectSketchReferenceAt(const QPoint &position, bool pointMode, bool dimension, bool faces) {
     using namespace ForgeCad;
-    updateSketchReferenceHover(position, pointMode);
+    updateSketchReferenceHover(position, pointMode, faces);
     if (sketchReferenceHoverSource_.kind < 0) return false;
     if (!sketchReferenceHoverError_.isEmpty() || sketchReferenceHoverTarget_.kind < 0) {
         showStatus(sketchReferenceHoverError_); return true;

@@ -363,6 +363,9 @@ BSplineCurve<N> restrictExchangeSpline(const BSplineCurve<N> &spline, const Inte
 BSplineCurve<3> boundedExchangeSpline(const BSplineCurve<3> &spline, const Interval &range) {
     return restrictExchangeSpline(spline, range);
 }
+BSplineCurve<2> boundedExchangeSpline(const BSplineCurve<2> &spline, const Interval &range) {
+    return restrictExchangeSpline(spline, range);
+}
 
 namespace {
 void requireSewnPCurves(const RawModel &model,const Body &body,const AssemblyMap &map) {

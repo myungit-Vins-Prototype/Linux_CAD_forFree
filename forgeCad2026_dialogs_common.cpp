@@ -1469,9 +1469,9 @@ PreviewScope::PreviewScope(CadViewport *target, QDialog &dialog, QFormLayout *fo
     }
     if (!outside && dialog.isVisible() && dynamic_cast<FunctionDialogPanel *>(&dialog))
         movePreviewMessageToFooter(dialog, form);
-    FunctionMessage *status = label;
-    viewport->setPreviewCallback([status](const QString &error) {
-        setFunctionPreviewResult(status, error);
+    viewport->setPreviewCallback([this](const QString &error) {
+        setFunctionPreviewResult(label, error);
+        if (finished) finished();
     });
 }
 

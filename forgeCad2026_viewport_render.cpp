@@ -477,7 +477,7 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
     const float unit = camera_.zoom_ / qMax(1, height());
     featureHandleRadius_ = 90.0f * unit;
     featureHandlePath_.clear();
-    const QPointF sketchCenter = projectWorldPoint(featureHandleSketchCenter(sketches_.at(featureHandleDefinition_.sketchIndex)));
+    const QPointF sketchCenter = projectWorldPoint(featureHandleSketchCenter(featureHandleDefinition_));
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QPen(QColor(255, 194, 100), 1.5, Qt::DashLine));
@@ -888,6 +888,7 @@ void CadViewport::drawViewportAnnotations(QPainter &base, ForgeCad::Gui::SketchM
     const bool rendering = renderMaterialsActive();
     QPainter foreground;
     if (!rendering) {
+        drawSketchAreas(base);  // sotto punti, quote e simboli
         drawTopologyHighlight(base);
         drawSketchLoftFailure(base);
         drawSketchCurvature(base);

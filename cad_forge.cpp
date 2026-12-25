@@ -3,6 +3,8 @@
 #include "fk_body_io.h"
 #include "cad_linked_part.h"
 #include "cad_forge.h"
+#include "cad_extrude.h"
+#include "cad_sketch_regions.h"
 #include "cad_build_diagnostic.h"
 #include "cad_loft_diagnostics.h"
 #include "cad_loft_correspondence.h"
@@ -261,7 +263,14 @@ void forgeSketchFrame(const SketchObject &sketch, double distance, Frame3 &frame
     height = dot(extrusionVector(sketch, distance), frame.zDir());
 }
 
-ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *error, double start, bool surfaceOnly, bool reverseCaps) {
+// Le regioni delle aree scelte hanno interni disgiunti e al piu' vertici in
+// comune: i solidi restano pezzi separati dello stesso body, senza booleana.
+static ForgeBody unitedAreas(const ForgeBody &first, const ForgeBody &second, bool areas) {
+    return areas ? forgeCombined(first, second) : forgeBooleanWithHistory(first, second, Kernel::BooleanOperation::Unite);
+}
+
+ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *error, double start, bool surfaceOnly, bool reverseCaps,
+                         const QVector<SketchRegionRef> &areas) {
     if (std::abs(distance) <= linearResolution()) {
         setError(error, QStringLiteral("La distanza di estrusione e' nulla."));
         return nullptr;
@@ -273,7 +282,9 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
             setError(error, QStringLiteral("Lo schizzo non contiene geometria."));
             return nullptr;
         }
-        const Profile profile = buildProfile(segments, sketchConnectionTolerance());
+        Profile profile;
+        if (areas.isEmpty()) profile = buildProfile(segments, sketchConnectionTolerance());
+        else if (!sketchAreaRegions(sketch, areas, profile.regions, error)) return nullptr;
         Frame3 frame;
         double height;
         forgeSketchFrame(sketch, distance, frame, height);
@@ -307,6 +318,11 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
             if (!profile.chains.empty()) sheets.push_back(open());
             if (sheets.empty()) throw std::domain_error("lo schizzo non produce superfici");
             if (sheets.size() == 1) return sheets.front();
+            if (!areas.isEmpty()) {
+                ForgeBody result = sheets.front();
+                for (std::size_t i = 1; i < sheets.size(); ++i) result = forgeCombined(result, sheets[i]);
+                return result;
+            }
             std::vector<const Body *> pointers;
             for (const auto &sheet : sheets) pointers.push_back(sheet.get());
             BodyHistory history;
@@ -319,7 +335,7 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
         ForgeBody result = solid(profile.regions.front(), origins);
         for (std::size_t i = 1; i < profile.regions.size(); ++i) {
             const auto next = solid(profile.regions[i], origins);
-            result = forgeBooleanWithHistory(result, next, Kernel::BooleanOperation::Unite);
+            result = unitedAreas(result, next, !areas.isEmpty());
         }
         return result;
     } catch (const std::exception &failure) {
@@ -328,10 +344,10 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
     }
 }
 
-ForgeBody forgeRevolution(const SketchObject &sketch, int axis, double angleDegrees, QString *error) {
+ForgeBody forgeRevolution(const SketchObject &sketch, int axis, double angleDegrees, QString *error, const QVector<SketchRegionRef> &areas) {
     QPointF point, direction;
     if (!sketchRevolutionAxis(sketch, axis, point, direction, error)) return nullptr;
-    return forgeRevolution(sketch, point, direction, angleDegrees, error);
+    return forgeRevolution(sketch, point, direction, angleDegrees, error, areas);
 }
 
 static ForgeBody declaredRevolutionRoot(Body body, const RevolutionProvenance &provenance, const std::vector<std::string> &keys) {
@@ -377,12 +393,13 @@ bool sketchLineFromWorld(const SketchObject &sketch, const Vec3 &point, const Ve
     return true;
 }
 
-ForgeBody forgeRevolution(const SketchObject &sketch, const QPointF &point, const QPointF &direction, double angleDegrees, QString *error) {
+ForgeBody forgeRevolution(const SketchObject &sketch, const QPointF &point, const QPointF &direction, double angleDegrees, QString *error,
+                          const QVector<SketchRegionRef> &areas) {
     if (std::abs(angleDegrees) <= 1.0e-9) {
         setError(error, QStringLiteral("L'angolo di rivoluzione e' nullo."));
         return nullptr;
     }
-    const int side = revolutionProfileSide(sketch, point, direction, error);
+    const int side = revolutionAreaSide(sketch, areas, point, direction, error);
     if (side == 0) return nullptr;
     // Il kernel vuole il profilo nel semipiano x >= 0 del piano XZ del suo
     // sistema, con l'asse lungo Z: coordinate (x, y) = (distanza dall'asse,
@@ -413,7 +430,15 @@ ForgeBody forgeRevolution(const SketchObject &sketch, const QPointF &point, cons
     try {
         std::vector<std::string> keys;
         const std::vector<ProfileSegment> segments = sketchSegmentsWithSources(profileSketch, &keys);
-        const Profile profile = buildProfile(segments, sketchConnectionTolerance());
+        Profile profile;
+        if (areas.isEmpty()) profile = buildProfile(segments, sketchConnectionTolerance());
+        else {
+            // Le aree si riconoscono nello schizzo e si riportano nel sistema dell'asse.
+            SketchAreaSelection selection;
+            if (!selectSketchAreas(sketch, areas, selection, error)) return nullptr;
+            for (Vec2 &p : selection.points) p = toVec(localHandle(QPointF(p.x(), p.y())));
+            profile.regions = selectedRegions(segments, selection);
+        }
         if (profile.regions.empty() && profile.chains.empty()) {
             setError(error, QStringLiteral("Lo schizzo non ha un profilo da far ruotare."));
             return nullptr;
@@ -435,7 +460,7 @@ ForgeBody forgeRevolution(const SketchObject &sketch, const QPointF &point, cons
         };
         ForgeBody result = solid(profile.regions.front());
         for (std::size_t i = 1; i < profile.regions.size(); ++i)
-            result = forgeBooleanWithHistory(result, solid(profile.regions[i]), Kernel::BooleanOperation::Unite);
+            result = unitedAreas(result, solid(profile.regions[i]), !areas.isEmpty());
         return result;
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("Rivoluzione non riuscita: %1").arg(QString::fromUtf8(failure.what())));

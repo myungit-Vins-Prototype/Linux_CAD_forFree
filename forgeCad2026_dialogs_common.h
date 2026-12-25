@@ -194,6 +194,7 @@ struct PreviewScope {
     CadViewport *viewport = nullptr;
     FunctionMessage *label = nullptr;
     int index = -1;  // corpo che l'anteprima sostituisce (modifica), -1 nuovo
+    std::function<void()> finished;  // dopo ogni esito, valido o meno
     PreviewScope(CadViewport *target, QDialog &dialog, QFormLayout *form, int replacedIndex, QBoxLayout *outside = nullptr);
     void request(const ExtrusionObject &definition) const;
     ~PreviewScope();

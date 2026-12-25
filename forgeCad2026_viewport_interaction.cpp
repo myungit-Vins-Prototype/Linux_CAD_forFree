@@ -132,7 +132,8 @@ void CadViewport::keyPressEvent(QKeyEvent *event) {
             update();
         } else if (drawingTool_ != DrawingTool::Select) {
             setDrawingTool(DrawingTool::Select);
-        } else if (!selectedConstraints_.isEmpty() || !selectedPoints_.isEmpty() || !sketchSelections_.isEmpty()) {
+        } else if (!selectedConstraints_.isEmpty() || !selectedPoints_.isEmpty() || !sketchSelections_.isEmpty() || !sketchRegions_.isEmpty()) {
+            clearSketchRegions();
             selectedConstraints_.clear();
             selectedPoints_.clear();
             sketchSelections_.clear();
@@ -478,8 +479,15 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             EditablePointKind editKind = EditablePointKind::Control;
             const bool onEndpoint = segmentEndpointAt(rawPoint, endpoint);
             const bool onEditablePoint = onEndpoint || findCurveEditPoint(rawPoint, editCurve, editControl, editKind);
+            // Dentro un'area racchiusa il clic sceglie l'area: della geometria
+            // esterna restano proponibili i bordi, non l'interno delle facce.
+            const bool control = event->modifiers() & Qt::ControlModifier;
+            sketchAreaPress_ = onEditablePoint || control || findSketchElement(rawPoint).kind >= 0 ? -1 : sketchAreaAtPointer(lastMousePosition_);
             if (!onEditablePoint
-                && selectSketchReferenceAt(lastMousePosition_, event->modifiers() & Qt::ControlModifier, false)) return;
+                && selectSketchReferenceAt(lastMousePosition_, control, false, sketchAreaPress_ < 0)) {
+                sketchAreaPress_ = -1;
+                return;
+            }
             // Ctrl indica in modo esplicito la scelta di un punto per i
             // vincoli. Deve vincere sulle etichette delle quote che
             // possono coprire il centro di cerchi e poligoni.
@@ -519,6 +527,8 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             // segmento lo seleziona e, trascinando, lo sposta.
             if (event->modifiers() & Qt::ControlModifier) {
                 selectSketchElement(rawPoint, true);
+                if (findSketchElement(rawPoint).kind < 0 && (sketchAreaPress_ = sketchAreaAtPointer(lastMousePosition_)) >= 0)
+                    armBoxSelection(lastMousePosition_, true);
             } else if (onEndpoint) {
                 pointDragPosition_ = endpoint;
                 pointDragActive_ = true;
@@ -533,6 +543,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
                 dragRecorded_ = false;
             } else {
                 selectSketchElement(rawPoint, event->modifiers() & Qt::ShiftModifier);
+                if (!(event->modifiers() & Qt::ShiftModifier)) sketchRegions_.clear();
                 const SketchElementSelection hit = findSketchElement(rawPoint);
                 // Dal vuoto il trascinamento e' un riquadro di selezione.
                 if (hit.kind < 0) armBoxSelection(lastMousePosition_, event->modifiers() & Qt::ShiftModifier);
@@ -1067,6 +1078,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
         return;
     }
     if (!event->buttons() && featureHandleAt(event->position())) { setCursor(Qt::OpenHandCursor); return; }
+    if (areaPickChanged_ && !event->buttons()) hoverSketchArea(sketchAreaAtPointer(event->position().toPoint()));
     if (selectionPending_ && (event->buttons() & Qt::LeftButton)
         && (event->position().toPoint() - selectionPress_).manhattanLength() >= QApplication::startDragDistance())
         selectionDragged_ = true;
@@ -1331,6 +1343,12 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
                     }
                 }
             }
+            // L'area si evidenzia solo dove il clic la sceglierebbe.
+            if (!event->buttons()) {
+                const bool free = drawingTool_ == DrawingTool::Select && sketchHover_.kind < 0 && hover_.kind == SceneObjectKind::None
+                    && constraintHover_ < 0 && cursor().shape() != Qt::SizeAllCursor;
+                hoverSketchArea(free ? sketchAreaAtPointer(currentPosition) : -1);
+            }
             trimPreview_.clear();
             if (drawingTool_ == DrawingTool::Trim && sketchHover_.kind >= 0)
                 trimPreview_ = ForgeCad::trimPreview(sketches_.at(activeSketch_), {sketchHover_.kind, sketchHover_.index}, rawPoint);
@@ -1459,6 +1477,7 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
             && (event->position().toPoint() - selectionPress_).manhattanLength() < QApplication::startDragDistance()) {
             QMouseEvent click(QEvent::MouseButtonPress, event->position(), event->globalPosition(),
                               Qt::LeftButton, Qt::LeftButton, event->modifiers());
+            if (pickSketchArea(event->position().toPoint())) return;
             releasingSelection_ = true;
             mousePressEvent(&click);
             releasingSelection_ = false;
@@ -1500,6 +1519,8 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
             update();
             return;
         } else if (!sketchMode_) toggleObjectAt(event->position().toPoint());
+        else if (sketchAreaPress_ >= 0) selectSketchArea(sketchAreaPress_, boxAdditive_);
+        sketchAreaPress_ = -1;
         update();
         if (!sketchMode_ || dragged) return;  // nello schizzo un clic nel vuoto prosegue come prima
     }
@@ -1587,6 +1608,7 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void CadViewport::leaveEvent(QEvent *event) {
+    hoverSketchArea(-1);
     if (sectionHover_ != SectionHandle::None && sectionDrag_ == SectionHandle::None) {
         sectionHover_ = SectionHandle::None;
         unsetCursor();

@@ -120,6 +120,12 @@ gli strumenti di quota e vincolo già presenti: una quota di raggio su un arco
 regola metà della larghezza; i centri degli archi permettono di quotare
 l'interasse. Le entità restano modificabili singolarmente.
 
+## Aree racchiuse
+
+In Selezione un clic dentro un contorno chiuso, anche formato da tratti che si
+incrociano, ne sceglie l'area per l'estrusione o la rivoluzione. Lo stesso
+schizzo può così servire a più funzioni. [Guida](aree-schizzo.md).
+
 ## Punto autonomo
 
 Ogni clic inserisce un punto nel piano dello schizzo, usando gli snap correnti.

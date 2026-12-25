@@ -16,7 +16,9 @@ namespace ForgeCad {
 // Corpo dell'estrusione `body` (BodyFeature::Extrusion, indice `index`): i
 // riferimenti e i corpi da fondere vengono da `sketches` e `bodies` (indici
 // minori). Con `body.mergeProbe` i corpi di mergeBodies sono candidati e vi
-// restano solo quelli che hanno punti in comune con l'estrusione.
+// restano solo quelli che hanno punti in comune con l'estrusione. Con
+// `body.mergeCutOnOverlap` la sovrapposizione con un candidato cambia
+// mergeOperation in sottrazione e lascia in mergeBodies i soli solidi tagliati.
 ForgeBody forgeExtrusionFeature(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                                 QString *error);
 
@@ -29,6 +31,10 @@ ForgeBody forgeMergeFeatureResult(ExtrusionObject &body, const ForgeBody &result
 // Estrusione e corpo hanno punti in comune: per l'unione si toccano (il
 // risultato ha meno componenti), per la sottrazione si sovrappongono.
 bool forgeSharesMaterial(const ForgeBody &tool, const ForgeBody &body, bool subtract);
+
+// Due body in uno solo senza booleana: pezzi separati, anche se si toccano
+// lungo uno spigolo o in un vertice, dove l'unione non e' un solido.
+ForgeBody forgeCombined(const ForgeBody &first, const ForgeBody &second);
 
 // Solo le shell di `body` per cui `keep` e' vero, come body nuovo (vuoto: nessuna).
 ForgeBody forgeKeepShells(const ForgeBody &body, const std::function<bool(const Kernel::Body &, Kernel::ShellId)> &keep);

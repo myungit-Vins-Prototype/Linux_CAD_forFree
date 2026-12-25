@@ -429,6 +429,9 @@ void CadViewport::resetPreview(bool clearDiagnostic) {
 void CadViewport::clearBlendPreview() { clearPreview(); }
 
 QString CadViewport::previewError() const { return ForgeCad::visibleLoftError(preview_.error); }
+int CadViewport::previewMergeOperation() const {
+    return preview_.key.isEmpty() || previewPending() ? -1 : preview_.definition.mergeOperation;
+}
 bool CadViewport::previewPending() const { return !preview_.key.isEmpty() && !preview_.valid && preview_.error.isEmpty(); }
 
 void CadViewport::setPreviewCallback(std::function<void(const QString &)> callback) { previewCallback_ = std::move(callback); }
@@ -436,7 +439,7 @@ void CadViewport::setPreviewCallback(std::function<void(const QString &)> callba
 const QString &CadViewport::previewNotice() const { return preview_.notice; }
 
 bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QString *error) {
-    if (body.mergeProbe || preview_.key.isEmpty() || preview_.key != previewKey(body, previewIndex)) return false;
+    if (preview_.key.isEmpty() || preview_.key != previewKey(body, previewIndex)) return false;
     const bool associative = body.operation < 0 && body.feature == BodyFeature::Extrusion && body.extent != 0;
     // Un limite geometrico si puo' pubblicare solo insieme ai dati risolti.
     // Senza un risultato pronto, la conferma segue il normale calcolo.
@@ -485,6 +488,10 @@ bool CadViewport::takePreviewResult(ExtrusionObject &body, int previewIndex, QSt
             resolution.sourceIndex = int(owner - first);
             resolution.sourceFeatureId = owner->featureId;
         }
+    }
+    if (body.mergeProbe) {
+        body.mergeOperation = preview_.definition.mergeOperation;
+        body.mergeBodies = preview_.definition.mergeBodies;
     }
     body.forgeBody = preview_.geometry;
     body.solid = !preview_.geometry->isSheet();
@@ -686,7 +693,7 @@ void CadViewport::startPreviewJob() {
         ForgeCad::BuildDiagnostic diagnostic;
         bool ok = false;
         bool sceneResult = false;
-        QVector<int> merged;
+        ForgeCad::Gui::FeaturePreviewBuilder::ResolvedMerge merged;
         try {
             ForgeCad::Kernel::cancellationPoint();
             if (const auto inputs = queuedInputs.lock()) {
@@ -715,6 +722,12 @@ void CadViewport::startPreviewJob() {
             previewJobInputs_.reset();
             if (workCallback_) workCallback_(false, workText, true);
             if (generation == preview_.generation && (ok || !previewHandlePending_)) {
+                // L'operazione automatica si conosce solo a calcolo finito. La
+                // chiave resta quella della richiesta.
+                if (probe && (ok || merged.operation != 0)) {
+                    preview_.definition.mergeOperation = merged.operation;
+                    preview_.definition.mergeBodies = merged.bodies;
+                }
                 const auto &definition = preview_.definition;
                 if (ok && geometry && definition.operation < 0 && definition.feature == BodyFeature::Revolution
                     && geometry->isSheet()) {
@@ -724,15 +737,15 @@ void CadViewport::startPreviewJob() {
                         && preview_.definition.mergeOperation != 0;
                     if (localExtrusion) {
                         if (preview_.definition.mergeOperation == 2) {
-                            preview_.replaced = ok ? merged : QVector<int>();
-                            for (int body : merged) preview_.restored.remove(body);
+                            preview_.replaced = ok ? merged.bodies : QVector<int>();
+                            for (int body : merged.bodies) preview_.restored.remove(body);
                         } else {
                             preview_.replaced.clear();
                             if (ok)
-                                for (int body : merged) preview_.restored.insert(body);
+                                for (int body : merged.bodies) preview_.restored.insert(body);
                         }
                     } else {
-                        preview_.replaced = ok ? merged : QVector<int>();
+                        preview_.replaced = ok ? merged.bodies : QVector<int>();
                     }
                 } else if (ok && definition.operation < 0 && definition.feature == BodyFeature::Revolution
                            && definition.mergeOperation == 1) {

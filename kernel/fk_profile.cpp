@@ -31,16 +31,6 @@ double areaIntegral(const Curve<2> &curve, double a, double b) {
         detail::Values<1>{1.0e-13}, 50.0*std::numeric_limits<double>::epsilon(), 0).value[0];
 }
 
-// Integrale di f(t) sul tratto, spezzato ai breakpoint della curva.
-template <class F>
-double integrateSegment(const ProfileSegment &segment, const F &f, double tolerance) {
-    const std::vector<double> breaks = segment.curve->breakpoints(segment.range);
-    double sum = 0.0;
-    for (std::size_t i = 0; i + 1 < breaks.size(); ++i)
-        if (breaks[i + 1] > breaks[i]) sum += detail::integrate(f, breaks[i], breaks[i + 1], tolerance);
-    return sum;
-}
-
 }
 
 ProfileSegment reversed(const ProfileSegment &segment) {
@@ -113,12 +103,24 @@ int windingNumber(const ProfileLoop &loop, const Vec2 &p) {
     double angle = 0.0;
     for (const ProfileSegment &segment : loop.segments) {
         const Curve<2> &curve = *segment.curve;
-        angle += integrateSegment(segment, [&curve, &p](double t) {
+        // Con il punto vicino alla curva r = C - p perde cifre e l'integrando
+        // e' rumoroso: la grandezza dei termini fissa l'arrotondamento, senza
+        // cercare una precisione che i double non hanno.
+        const auto integrand = [&curve, &p](double t) {
             Vec2 d[2];
             curve.evaluate(t, 1, d);
             const Vec2 r = d[0] - p;
-            return cross(r, d[1]) / squaredNorm(r);
-        }, 1.0e-6);
+            detail::Evaluation<1> result;
+            result.value[0] = cross(r, d[1]) / squaredNorm(r);
+            result.magnitude[0] = ((std::abs(d[0].x()) + std::abs(p.x())) * std::abs(d[1].y())
+                                   + (std::abs(d[0].y()) + std::abs(p.y())) * std::abs(d[1].x())) / squaredNorm(r);
+            return result;
+        };
+        const std::vector<double> breaks = curve.breakpoints(segment.range);
+        for (std::size_t i = 0; i + 1 < breaks.size(); ++i)
+            if (breaks[i + 1] > breaks[i])
+                angle += detail::adaptiveIntegral<1>(integrand, breaks[i], breaks[i + 1], detail::Values<1>{1.0e-6},
+                                                     50.0 * std::numeric_limits<double>::epsilon(), 0).value[0];
     }
     return int(std::lround(angle / kTwoPi));
 }

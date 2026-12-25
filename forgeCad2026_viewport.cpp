@@ -1,4 +1,5 @@
 #include "cad_gpu_mesh.h"
+#include "cad_sketch_regions.h"
 #include "forgeCad2026_viewport_internal.h"
 #include "forgeCad2026_ribbon_preview.h"
 #include "cad_memory.h"
@@ -596,7 +597,8 @@ void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::funct
     if (angular) featureHandleBox_->setSuffix(QStringLiteral(" °"));
     featureHandleBox_->setToolTip(angular
         ? QStringLiteral("Quota con segno: un valore negativo inverte il verso. Invio applica il valore all'anteprima.")
-        : QStringLiteral("Distanza assoluta. Per cambiare verso usa Inverti il verso nel pannello."));
+        : QStringLiteral("Distanza assoluta. Per cambiare verso trascina la freccia oltre lo schizzo "
+                         "o usa Inverti il verso nel pannello."));
     if (!featureHandleBox_->hasFocus()) {
         const double value = featureHandleValue();
         featureHandleBox_->setValue(angular ? value : std::abs(value));
@@ -620,7 +622,10 @@ void CadViewport::commitFeatureHandleValue() {
     changed(value);
 }
 
-QVector3D CadViewport::featureHandleSketchCenter(const SketchObject &sketch) const {
+QVector3D CadViewport::featureHandleSketchCenter(const ExtrusionObject &definition) const {
+    const SketchObject &sketch = sketches_.at(definition.sketchIndex);
+    QPointF chosen;
+    if (sketchRegionsCenter(definition.sketchIndex, definition.sketchRegions, chosen)) return ForgeCad::sketchToDisplay(chosen, sketch);
     // Centro dell'ingombro del profilo nel suo piano, senza riferimenti
     // di costruzione che possono estendersi molto oltre il profilo.
     QPointF minimum, maximum;
@@ -650,7 +655,7 @@ bool CadViewport::featureHandleGeometry(QVector3D &origin, QVector3D &axis, QVec
     const auto &d = featureHandleDefinition_;
     if (!featureHandleChanged_ || d.sketchIndex < 0 || d.sketchIndex >= sketches_.size()) return false;
     const auto &sketch = sketches_.at(d.sketchIndex);
-    origin = featureHandleSketchCenter(sketch);
+    origin = featureHandleSketchCenter(d);
     const auto display = [](const ForgeCad::Kernel::Vec3 &p) { return QVector3D(p.x(), p.y(), p.z()); };
     if (d.feature == BodyFeature::Extrusion) {
         axis = display(ForgeCad::extrusionVector(sketch, 1.0)).normalized();
@@ -669,7 +674,7 @@ bool CadViewport::featureHandleGeometry(QVector3D &origin, QVector3D &axis, QVec
     const auto foot = axisPoint + axis * QVector3D::dotProduct(origin - axisPoint, axis);
     radial = origin - foot;
     if (radial.lengthSquared() < 1e-10f) {
-        int side = ForgeCad::revolutionProfileSide(sketch, point, direction, &error);
+        int side = ForgeCad::revolutionAreaSide(sketch, d.sketchRegions, point, direction, &error);
         const QPointF perpendicular(-direction.y(), direction.x());
         radial = (ForgeCad::sketchToDisplay(point + perpendicular, sketch) - axisPoint) * (side < 0 ? -1.0f : 1.0f);
     }
@@ -722,8 +727,11 @@ void CadViewport::dragFeatureHandle(const QPointF &position) {
         const double movement = squared > 144.0 ? QPointF::dotProduct(delta, screen) * length / squared
                                                : -delta.y() * camera_.zoom_ / qMax(1, height());
         value += movement * (featureHandleDefinition_.extrudeSides == 1 ? 2 : 1);
-        const double sign = std::copysign(1.0, featureHandleValue());
-        value = sign * qBound(0.0, sign * value, 100000.0);
+        if (featureHandleDefinition_.extrudeSides == 1) {
+            // La simmetrica non ha un verso da invertire.
+            const double sign = std::copysign(1.0, featureHandleValue());
+            value = sign * qBound(0.0, sign * value, 100000.0);
+        } else value = qBound(-100000.0, value, 100000.0);
     }
     featureHandleLastMouse_ = position;
     featureHandleDragValue_ = value;

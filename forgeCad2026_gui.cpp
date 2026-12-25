@@ -2232,8 +2232,10 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
         // Uno schizzo su una faccia di un solido: di default si unisce a lui.
         initial.mergeOperation = viewport->sketches().at(initial.sketchIndex).plane == kFacePlane ? 1 : 0;
         const SketchViewUnlock unlock(viewport);  // la vista si ruota per vedere il verso dell'estrusione
-        extrusionDialog(this, viewport, QStringLiteral("Estrusione"), -1, initial,
-                        [viewport, name](const ExtrusionObject &values) { return viewport->createExtrusion(values, name); });
+        initial.sketchRegions = viewport->initialSketchRegions(sketchIndex);
+        if (extrusionDialog(this, viewport, QStringLiteral("Estrusione"), -1, initial,
+                            [viewport, name](const ExtrusionObject &values) { return viewport->createExtrusion(values, name); }))
+            viewport->clearSketchRegions();  // lo schizzo e' pronto per la funzione successiva
     });
     const auto runBoolean = [this, viewport](BooleanOperation operation, const QString &title) {
         ExtrusionObject initial;
@@ -2269,11 +2271,12 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
             }
         const QString name = QStringLiteral("Rivoluzione %1").arg(viewport->extrusions().size() + 1);
         const SketchViewUnlock unlock(viewport);  // la vista si ruota per vedere il verso della rivoluzione
-        revolutionDialog(this, viewport, QStringLiteral("Rivoluzione"), -1, initial, false, [viewport, name](const ExtrusionObject &d) {
+        initial.sketchRegions = viewport->initialSketchRegions(initial.sketchIndex);
+        if (revolutionDialog(this, viewport, QStringLiteral("Rivoluzione"), -1, initial, false, [viewport, name](const ExtrusionObject &d) {
             ExtrusionObject body = d;
             body.name = name;
             return viewport->createBody(body);
-        });
+        })) viewport->clearSketchRegions();
     });
 
     // Primitive: piano di riferimento (orientamento), origine e dimensioni.

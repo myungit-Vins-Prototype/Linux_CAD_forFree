@@ -1313,9 +1313,14 @@ ExtrusionObject CadViewport::withMergeCandidates(ExtrusionObject definition, int
     if (definition.operation < 0 && definition.feature == BodyFeature::Extrusion && definition.extent == 4)
         definition.booleanTools = ForgeCad::nextExtrusionCandidates(
             index >= 0 && index < extrusions_.size() ? index : historyPosition(), extrusions_);
-    if (ForgeCad::mergingFeature(definition) && definition.mergeOperation != 0 && definition.mergeAuto) {
+    const bool automaticCut = std::exchange(definition.mergeCutOnOverlap, false)
+        && ForgeCad::mergingFeature(definition) && !definition.extrudeSurface;
+    if (automaticCut) definition.mergeAuto = true;
+    if (ForgeCad::mergingFeature(definition) && (automaticCut || definition.mergeOperation != 0) && definition.mergeAuto) {
         definition.mergeBodies = mergeCandidates(index);
-        definition.mergeProbe = true;
+        // Senza solidi un corpo nuovo resta il normale corpo nuovo.
+        definition.mergeCutOnOverlap = automaticCut && !definition.mergeBodies.isEmpty();
+        definition.mergeProbe = definition.mergeOperation != 0 || definition.mergeCutOnOverlap;
     }
     return definition;
 }
@@ -1325,6 +1330,8 @@ bool CadViewport::unchangedFeature(const ExtrusionObject &definition, int index)
     const ExtrusionObject &existing = extrusions_.at(index);
     if (existing.suppressed || !existing.error.isEmpty() || !ForgeCad::hasGeometry(existing))
         return false;
+    // L'operazione automatica si decide solo sulla geometria.
+    if (definition.mergeCutOnOverlap) return false;
     // Le vecchie unioni automatiche fino al prossimo corpo potevano salvare
     // il solo prisma: il contatto sul cap veniva scartato e mergeBodies
     // restava vuoto. Se un limite e' ancora candidato alla fusione, la
@@ -1492,7 +1499,7 @@ QString CadViewport::updateBody(int index, const ExtrusionObject &input,
             QApplication::restoreOverrideCursor();
         }
     }
-    candidate.mergeProbe = false;
+    candidate.mergeProbe = candidate.mergeCutOnOverlap = false;
     candidate.historyRebuildPending = false;
     if (!ForgeCad::hasGeometry(candidate))
         return candidate.error.isEmpty() ? QStringLiteral("La lavorazione non ha prodotto geometria.")
@@ -1724,8 +1731,7 @@ QString CadViewport::createExtrusion(const ExtrusionObject &definition, const QS
     const QString positionError = sketchPositionError(*this, extrusion);
     if (!positionError.isEmpty()) return presentBuildFailure(extrusion, -1, positionError);
     extrusion.plane = sketches_.at(sketch).plane;
-    // La ricerca degli operandi della fusione automatica resta nel calcolo di conferma.
-    const bool reuse = !extrusion.mergeProbe && !extrusion.suppressed
+    const bool reuse = !extrusion.suppressed
         && extrusion.featureId == 0 && !extrusion.cachedGeometry && preview_.valid && preview_.geometry
         && !preview_.definition.suppressed && preview_.definition.featureId == 0
         && takePreviewResult(extrusion, -1, nullptr);
@@ -1739,7 +1745,7 @@ QString CadViewport::createExtrusion(const ExtrusionObject &definition, const QS
     } else {
         rebuildBody(extrusion, int(extrusions_.size()));
     }
-    extrusion.mergeProbe = false;
+    extrusion.mergeProbe = extrusion.mergeCutOnOverlap = false;
     if (!ForgeCad::hasGeometry(extrusion)) return extrusion.error;
     recordUndo();
     for (int body : ForgeCad::hiddenOperands(extrusion, extrusions_))
@@ -1974,7 +1980,7 @@ QString CadViewport::createBody(ExtrusionObject body, const QVector<int> &hide )
     } else {
         rebuildBody(body, int(extrusions_.size()));
     }
-    body.mergeProbe = false;
+    body.mergeProbe = body.mergeCutOnOverlap = false;
     if (!ForgeCad::hasGeometry(body)) return ForgeCad::visibleLoftError(body.error);
     QVector<ForgeCad::ForgeBody> parts;
     if (body.feature==BodyFeature::Draft && body.deleteComponent<0 && body.solid && body.forgeBody
@@ -3189,6 +3195,7 @@ void CadViewport::restoreDocument(DocumentState state) {
     curveControlPoints_.clear();
     sketchSelections_.clear();
     selectedPoints_.clear();
+    clearSketchRegions();
     selectedConstraints_.clear();
     constraintHover_ = -1;
     sketchHover_ = {};

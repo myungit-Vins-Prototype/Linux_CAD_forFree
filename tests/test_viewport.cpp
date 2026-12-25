@@ -32,6 +32,7 @@
 #include "../cad_gpu_broad_phase.h"
 #include "../cad_cuda_tessellation.h"
 #include "../cad_document_read.h"
+#include "../cad_sketch_regions.h"
 #include "../cuda_support.h"
 #include <QSaveFile>
 // I componenti GUI sono dichiarati negli header e compilati separatamente.
@@ -1264,6 +1265,8 @@ static void solidTrims() {
 #include "test_history_graph_next_body.h"
 #include "test_revision_access_gui.h"
 #include "test_extrusion_next_body_gui.h"
+#include "test_extrude_direction_cut.h"
+#include "test_sketch_areas.h"
 #include "test_extrusion_next_body.h"
 #include "test_storyboard_review.h"
 #include "test_bridge_projected_partition.h"
@@ -1712,14 +1715,15 @@ static void solidTrims() {
         const QPointF delta = std::hypot(screen.x(),screen.y()) > 12 ? -2 * screen : QPointF(0, 10 * v.height()/v.camera_.zoom_);
         move(tip + delta);
         release(tip + delta);
-        require(definition.distance == 0.0 && !std::signbit(definition.distance),
-                "la maniglia si ferma sul piano senza invertire il verso");
+        require(std::abs(definition.distance + 5) < 0.02, "la maniglia attraversa il piano e inverte il verso");
         draw();
         if (qEnvironmentVariableIsSet("FORGECAD_HANDLE_QA")) {
             v.featureHandleBox_->render(&image, v.featureHandleBox_->pos());
             image.save(QStringLiteral("/tmp/forgecad-feature-handles-extrusion.png"));
         }
-        require(v.featureHandleBox_->value() == 0.0 && !v.featureHandleDragging_, "quota assoluta e fine drag");
+        require(std::abs(v.featureHandleBox_->value() - 5) < 0.02 && !v.featureHandleDragging_, "quota assoluta e fine drag");
+        definition.distance = 1;
+        v.setFeatureHandle(definition, changed);
         v.featureHandleBox_->setValue(7.25);
         require(definition.distance == 7.25, "la quota nella vista conserva il verso positivo");
         definition.distance = -5;
@@ -19101,6 +19105,16 @@ int main(int argc, char **argv) {
     }
     if (app.arguments().contains(QStringLiteral("--revision-access-gui"))) {
         try { ViewportInteractionTest::revisionAccessGuiRegressions(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--sketch-areas"))) {
+        try { ViewportInteractionTest::sketchAreaRegressions(); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--extrude-direction-cut"))) {
+        try { ViewportInteractionTest::extrudeDirectionCutRegressions(); }
         catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }
