@@ -6,7 +6,7 @@ on:
         description: Target runner
         type: choice
         default: all
-        options: [all, ubuntu-26.04, macos-26, windows-2022]
+        options: [all, ubuntu-26.04, macos-26, macos-15, windows-2022]
 permissions:
   contents: read
 jobs:
