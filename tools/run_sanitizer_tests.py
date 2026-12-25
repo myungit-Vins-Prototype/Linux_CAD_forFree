@@ -56,6 +56,47 @@ def execute(item, timeout, environment):
     return name, code, bool(REPORT.search(output)), time.monotonic() - start, output
 
 
+# Queste suite lunghe si sovrapponevano tutte nello stesso shard (oltre
+# 12 GiB RSS complessivi con quattro processi). Distribuirle prima delle
+# altre rende la separazione indipendente dai nomi dei nuovi test CTest.
+HEAVY_SUITES = {"forgekernel_draft_tests", "forgekernel_nurbs_support_tests",
+                "forgekernel_quantize_tests"}
+
+
+def shard_tests(tests, index, count):
+    if count > 1:
+        tests = sorted(tests, key=lambda item: item[0] not in HEAVY_SUITES)
+    return tests[index - 1::count]
+
+
+def available_memory():
+    # Informazione diagnostica del runner Linux, facoltativa sugli altri sistemi.
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return f", RAM disponibile {int(line.split()[1]) // 1024} MiB"
+    except (OSError, ValueError, IndexError):
+        pass
+    return ""
+
+
+def with_progress(futures, interval=60):
+    pending = set(futures)
+    start = time.monotonic()
+    report_at = start + interval
+    while pending:
+        done, pending = concurrent.futures.wait(
+            pending, timeout=max(0, report_at - time.monotonic()),
+            return_when=concurrent.futures.FIRST_COMPLETED)
+        yield from done
+        now = time.monotonic()
+        if pending and now >= report_at:
+            active = sorted(futures[f] for f in pending if f.running())
+            print(f"[{now - start:.0f} s] {len(futures) - len(pending)}/{len(futures)} terminati"
+                  f"{available_memory()}. In corso: {', '.join(active) or '-'}", flush=True)
+            report_at = now + interval
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("build", type=Path)
@@ -67,7 +108,7 @@ def main():
     index, count = map(int, options.shard.split("/"))
     if not 1 <= index <= count:
         parser.error("--shard richiede i/n con 1 <= i <= n")
-    tests = commands(options.build.resolve())[index - 1::count]
+    tests = shard_tests(commands(options.build.resolve()), index, count)
     if not tests:
         sys.exit("Nessun test del kernel trovato")
     suppressions = Path(__file__).resolve().parent.parent / "cmake/lsan-suppressions.txt"
@@ -75,8 +116,10 @@ def main():
                        LSAN_OPTIONS=f"suppressions={suppressions}:print_suppressions=0")
     failed, slowest = [], []
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
-        for done in concurrent.futures.as_completed(
-                pool.submit(execute, item, options.timeout, environment) for item in tests):
+        print(f"Gruppo {index}/{count}, {len(tests)} prove, fino a {options.jobs} processi"
+              f"{available_memory()}", flush=True)
+        futures = {pool.submit(execute, item, options.timeout, environment): item[0] for item in tests}
+        for done in with_progress(futures):
             name, code, reported, seconds, output = done.result()
             slowest.append((seconds, name))
             if code == 0 and not reported:

@@ -93,7 +93,32 @@ python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 2
 
 Con i Makefile al posto di Ninja compilare con `make -C build-sanitizer/kernel all`.
 Il 24 dicembre 2026 i 713 processi sono passati su macOS arm64, circa 86 minuti
-di CPU in totale. L'esecuzione su GitHub deve ancora avvenire.
+di CPU in totale.
+
+### Gruppi, memoria e interruzioni
+
+`--shard 3/3` seleziona il terzo gruppo di test. GitHub numera separatamente
+i tentativi di esecuzione. Per riprodurre questo gruppo con il parallelismo
+della CI, dopo la compilazione esegui il comando seguente.
+
+```sh
+python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 4 --shard 3/3
+```
+
+Con tre gruppi, lo script assegna `forgekernel_draft_tests`,
+`forgekernel_nurbs_support_tests` e `forgekernel_quantize_tests` a tre
+runner diversi. Distribuisce poi le altre prove a turno in ordine alfabetico.
+Ogni minuto il log riporta quante prove sono terminate, quali sono in corso
+e, su Linux, la memoria disponibile per l'intero sistema (`MemAvailable`).
+
+Nel [job 160016430767](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/51761110227/job/160016430767)
+il runner ha segnalato lo spegnimento subito prima del codice 143 (SIGTERM).
+Al [secondo tentativo](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/51761110227/job/160030387941)
+GitHub ha perso il contatto con il runner. Sul commit `1424428` le tre suite
+lunghe ricadevano nel gruppo 3/3. In locale la somma delle memorie residenti
+dei processi di quel gruppo ha superato 13 GiB. La misura può includere pagine
+condivise più volte. I log remoti non permettono di confermare la causa dello
+spegnimento. Ripetere un vecchio job riutilizza lo script di quel commit.
 
 ## Riprodurre la verifica su Linux
 

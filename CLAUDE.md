@@ -45,7 +45,7 @@ CMake ≥3.21, C++17, Qt6, zlib/zstd. [CI](docs/ci.md).
 
 ```sh
 cmake -S . -B forgecad-release -DCMAKE_BUILD_TYPE=Release -DFORGECAD_BUILD_VIEW_TESTS=ON
-cmake --build forgecad-release --parallel 2
+cmake --build forgecad-release --parallel 10
 ctest --test-dir forgecad-release --output-on-failure
 ./forgecad-release/kernel/forgekernel_tests Shell
 ./forgecad-release/forgecad
@@ -53,7 +53,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 - `FORGECAD_BUILD_OCCT_TESTS=OFF`: salta confronti/`forgekernel_tests` come senza OCCT. Test indipendenti attivi. `FORGECAD_ENABLE_CUDA=OFF`: CPU.
 - **17/11:** test/UI mirati, piattaforma/esito. Offscreen ≠ GL.
-- 17/11: build/analisi seriali; in `/tmp` pulire solo ELF/archive ricreabili, conservare sorgenti/CAD/log/prove.
+- 25/12: build locali almeno --parallel 10, analisi separate; in `/tmp` pulire solo ELF/archive ricreabili, conservare sorgenti/CAD/log/prove.
 - Release `forgecad-release/forgecad`: CUDA/RTX3000 VK `e7b7948`, EGL Mesa 21/11 OK. Esclusi backup/cache Python. README IT/EN VK, Metal/Dock, render, OIDN/licenze. CMake VK+OIDN, RTX3000 Wl/XW OK, Mac da fonti. Commit unico.
 - [Mappa](docs/architecture/README.md), [roadmap](docs/roadmap.md), [schizzi](docs/sketch-tools.md), [storia](docs/storyboard-history.md), [tavole](docs/drawing-revisions-study.md), [prestazioni](docs/viewport-performance.md), [review](docs/code-review-2026-11-15.md).
 
@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-25/12 [Frecce di tangenza](docs/frecce-tangenza.md). Loft, guide, Rigata, Riempimento, Estendi e poli. G1 azzurro e G2 ambra prima del fit. cad_loft_diagnostics, viewport, pannelli, fk_surface_tangency, fk_loft, fk_fill e fk_surface_poles. Release Linux app/runner, 25 CTest e raster Qt offscreen OK. Desktop da provare. Mappa 1001 file, 15030 relazioni, 481 unità, diff OK. Push 8cf5dfe e 1424428 con tutte le modifiche inclusa Filettatura v105. Pubblicata v0.2.0-alpha su 1424428, 4 download HTTP 200 e SHA256SUMS OK. CI 51761110227 4/5, Linux 130/Mac 133 OK (+3 saltati per OS), ASan 3/3 runner 143 poi disconnesso senza report, locale 239/239 OK. Pacchetti Qt/contrasto/OIDN CPU OK. CachyOS locale, 51761134305 Win/Ubuntu, Mac 26 cancellato 3 volte in coda, packages.yml e155d9a Mac 15 OK 51767076868. ee6db87 README IT/EN sintetici e roadmap collegati alla Wiki 915fd73, saluto sostituito. 11 guide/lingua e indice, 23/23 HTTP OK. GIF prevista dall’utente.
+25/12 [Frecce di tangenza](docs/frecce-tangenza.md). Loft, guide, Rigata, Riempimento, Estendi e poli. G1 azzurro e G2 ambra prima del fit. cad_loft_diagnostics, viewport, pannelli, fk_surface_tangency, fk_loft, fk_fill e fk_surface_poles. Release Linux app/runner, 25 CTest e raster Qt offscreen OK. Desktop da provare. Mappa 1001 file, 15030 relazioni, 481 unità, diff OK. Push 8cf5dfe e 1424428 incl. Filettatura v105. Pubblicata v0.2.0-alpha su 1424428, 4 download HTTP 200 e SHA256SUMS OK. CI 51761110227 4/5 Linux 130/Mac 133 (+3 skip/OS), 3/3 SIGTERM 143 poi disconnesso, causa ignota. Locale 239/239 RSS 13,8 GiB. run_sanitizer_tests.py separa 3 suite, log/min. 718 unici, errori simulati, docs/ci e mappa OK. Pacchetti Qt/contrasto/OIDN CPU OK. CachyOS locale, 51761134305 Win/Ubuntu, Mac 26 cancellato 3 volte in coda, packages.yml e155d9a Mac 15 OK 51767076868. ee6db87 README IT/EN sintetici e roadmap collegati alla Wiki 915fd73, saluto sostituito. 11 guide/lingua e indice, 23/23 HTTP OK. GIF prevista dall’utente.
 
 25/12 [Filettatura](docs/filettatura.md). cad_thread, D1 e punta. Linux 103 278 ISO e 341→32 ms. 104 punti multipli, 16 M6 307→56 ms, PRT e STEP. 105 schizzo intero da albero o pannello, punti dinamici e nomi stabili. Release app e runner, Qt offscreen, PRT vuoto, 37 CTest OK. Mappa OK.
 
