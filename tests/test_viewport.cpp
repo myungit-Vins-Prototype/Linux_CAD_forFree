@@ -5428,7 +5428,7 @@ static void solidTrims() {
             target.storyId = 902;
             view.sketches_ = {target};
             view.selectSketch(0);
-            view.setSketchOffsetSelectionCallback([] {});
+            view.setSketchEditSelectionCallback([] {}, true);
             QVector<SketchEntity> selected;
             require(appendLinkedSketchReference(view.sketches_[0], ref, view.sketches_, view.extrusions_,
                         false, true, 100.0, &selected, true).isEmpty()
@@ -5440,7 +5440,7 @@ static void solidTrims() {
             arcOffset.distance = offsetDistance;
             arcOffset.dimensioned = true;
             require(view.applySketchOffset(arcOffset).isEmpty(), "conferma offset associativo con quota");
-            view.setSketchOffsetSelectionCallback({});
+            view.setSketchEditSelectionCallback({});
 
             const auto checkedArc = [&](const SketchObject &s) {
                 require(s.referenceError.isEmpty() && s.linkedReferences.size() == 1 && s.linkedReferences.front()
@@ -7293,7 +7293,7 @@ static void solidTrims() {
             });
             require(!sketchOffsetDialog(&window,&viewport),"annulla offset");
             require(opened && selected && preview && toggled,"pannello offset immediato e selezione per clic");
-            require(!viewport.sketchOffsetSelectionCallback_ && viewport.sketchPatternPreview_.isEmpty()
+            require(!viewport.sketchEditSelectionCallback_ && viewport.sketchPatternPreview_.isEmpty()
                     && viewport.sketches_[0].curves.size()==1,"annulla ripulisce selezione offset e anteprima");
             viewport.sketchSelections_={{1,0}};
             QTimer::singleShot(0,&window,[&] {
@@ -7301,7 +7301,7 @@ static void solidTrims() {
                     if(auto *buttons=dialog->findChild<QDialogButtonBox *>()) buttons->button(QDialogButtonBox::Ok)->click();
             });
             require(sketchOffsetDialog(&window,&viewport),"conferma offset con preselezione");
-            require(viewport.sketches_[0].curves.size()==2 && !viewport.sketchOffsetSelectionCallback_
+            require(viewport.sketches_[0].curves.size()==2 && !viewport.sketchEditSelectionCallback_
                     && viewport.sketchPatternPreview_.isEmpty(),"offset confermato e callback rimossa");
             viewport.undo();
             require(viewport.sketches_[0].curves.size()==1,"undo offset da pannello");
@@ -9747,7 +9747,7 @@ static void solidTrims() {
             CadViewport view;
             const auto first = anchor(2, .25);
             startDrawing(view, first, fixedEnd());
-            view.setSketchOffsetSelectionCallback([] {});
+            view.setSketchEditSelectionCallback([] {}, true);
             view.sketches_.front().segments.append({{20,0},{21,0}});
             view.sketches_.front().constructionSegments.append(3);
             view.sketchSelections_ = {{0, 0}};
@@ -9759,7 +9759,7 @@ static void solidTrims() {
                     && current(view).source.element == ConstraintRef{0,2,-1},
                     "Offset conserva l'aggancio e scarta la geometria provvisoria non scelta");
             compare(first, {chain}, current(view), view.sketches_, "la copia a distanza lascia l'aggancio sul tratto originario");
-            view.setSketchOffsetSelectionCallback({});
+            view.setSketchEditSelectionCallback({});
         }
         for (const bool copy : {false,true}) {
             CadViewport view;
@@ -19574,7 +19574,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--sketch-editing"))){
-        try{ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::spatialBridgeSplineKnotFractions(); ViewportInteractionTest::spatialBridgeReversedSplineKnotFractions(); ViewportInteractionTest::spatialBridgeSplineInteriorFractions(); ViewportInteractionTest::spatialBridgeDirectSplineInterior(); ViewportInteractionTest::spatialBridgeReversedAfterDisconnect(); ViewportInteractionTest::spatialBridgeReorientedSpline(); ViewportInteractionTest::spatialBridgeUnrepresentableKnot(); ViewportInteractionTest::wholeSketchBridgeAfterSplit(); ViewportInteractionTest::bridgeSectionRefresh(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
+        try{
+            ViewportInteractionTest::sketchEqualDivision();
+            ViewportInteractionTest::sketchDividePanel();
+            ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::spatialBridgeSplineKnotFractions(); ViewportInteractionTest::spatialBridgeReversedSplineKnotFractions(); ViewportInteractionTest::spatialBridgeSplineInteriorFractions(); ViewportInteractionTest::spatialBridgeDirectSplineInterior(); ViewportInteractionTest::spatialBridgeReversedAfterDisconnect(); ViewportInteractionTest::spatialBridgeReorientedSpline(); ViewportInteractionTest::spatialBridgeUnrepresentableKnot(); ViewportInteractionTest::wholeSketchBridgeAfterSplit(); ViewportInteractionTest::bridgeSectionRefresh(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }

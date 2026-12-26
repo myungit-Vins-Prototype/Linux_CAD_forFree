@@ -593,14 +593,20 @@ QString CadViewport::toggleConstruction() {
         return QStringLiteral("Entra in modalita' schizzo e seleziona le entita' (clic o Ctrl+clic).");
     if (sketchSelections_.isEmpty()) return QStringLiteral("Seleziona prima le entita' dello schizzo (clic o Ctrl+clic).");
     const SketchObject before = sketches_.at(activeSketch_);
+    QVector<SketchElementSelection> targets;
+    for (const auto &element : sketchSelections_) {
+        if (const auto *d = before.divisionFor(element.kind, element.index)) {
+            for (int index : d->parts) targets.append({d->kind, index});
+        } else targets.append(element);
+    }
     bool allConstruction = true;
-    for (const SketchElementSelection &element : sketchSelections_) {
+    for (const SketchElementSelection &element : targets) {
         if (element.kind == 0 && element.index < before.segments.size()) allConstruction &= before.isConstructionSegment(element.index);
         if (element.kind == 1 && element.index < before.curves.size()) allConstruction &= before.curves.at(element.index).construction;
     }
     recordUndo();
     SketchObject &sketch = sketches_[activeSketch_];
-    for (const SketchElementSelection &element : sketchSelections_) {
+    for (const SketchElementSelection &element : targets) {
         if (element.kind == 0 && element.index >= 0 && element.index < sketch.segments.size()) {
             sketch.constructionSegments.removeAll(element.index);
             if (!allConstruction) sketch.constructionSegments.append(element.index);
@@ -1009,21 +1015,29 @@ QString CadViewport::applySketchPattern(const ForgeCad::SketchPattern &pattern, 
     });
 }
 
-void CadViewport::setSketchOffsetSelectionCallback(std::function<void()> callback) {
-    if(callback && !sketchOffsetSelectionCallback_) {
-        sketchOffsetOriginal_=sketches_.at(activeSketch_);
-        sketchOffsetOriginalSelection_=sketchSelections_;
+void CadViewport::setSketchDivisionPreview(const QVector<QPointF> &cuts) {
+    sketchDivisionPreview_ = cuts;
+    update();
+}
+
+void CadViewport::setSketchEditSelectionCallback(std::function<void()> callback, bool offset) {
+    if(callback && !sketchEditSelectionCallback_) {
+        if (offset) {
+            sketchOffsetOriginal_=sketches_.at(activeSketch_);
+            sketchOffsetOriginalSelection_=sketchSelections_;
+        }
         sketchOffsetViewUnlocked_=sketchViewUnlocked_;
         setSketchViewUnlocked(false);
-    } else if(!callback && sketchOffsetSelectionCallback_) {
+    } else if(!callback && sketchEditSelectionCallback_) {
         if(sketchOffsetOriginal_) {
             sketches_[activeSketch_]=*sketchOffsetOriginal_;
             sketchSelections_=sketchOffsetOriginalSelection_;
             sketchOffsetOriginal_.reset();
         }
+        sketchDivisionPreview_.clear();
         setSketchViewUnlocked(sketchOffsetViewUnlocked_);
     }
-    sketchOffsetSelectionCallback_ = std::move(callback);
+    sketchEditSelectionCallback_ = std::move(callback);
     update();
 }
 
@@ -1305,7 +1319,7 @@ QString CadViewport::setConstraintValue(int index, double value, std::optional<C
     history_.record(snapshot);
     // La quota locale lascia invariati storia, indici, appoggi e corpi.
     // Nessuna scorciatoia per riferimenti, rimappature o ricostruzioni pendenti.
-    const bool local = sketchMode_ && !assemblyDocument_ && !assemblyBatch_ && !sketchOffsetSelectionCallback_
+    const bool local = sketchMode_ && !assemblyDocument_ && !assemblyBatch_ && !sketchEditSelectionCallback_
         && preview_.key.isEmpty() && insertionSourceSize_ < 0 && insertionSketchSourceSize_ < 0
         && historyPosition_ < 0 && storyPosition_ < 0 && !historyBuildFeedbackPending_
         && sketch.linkedReferences.isEmpty() && sketch.referenceError.isEmpty()
@@ -1759,7 +1773,8 @@ bool CadViewport::segmentEndpointAt(const QPointF &point, QPointF &endpoint) con
     double best = pickTolerance();
     bool found = false;
     for (int index = 0; index < sketches_[activeSketch_].segments.size(); ++index) {
-        if (isLinkedSketchEntity(sketches_[activeSketch_], 0, index)) continue;
+        if (isLinkedSketchEntity(sketches_[activeSketch_], 0, index)
+            || sketches_.at(activeSketch_).isDivisionPart(0, index)) continue;
         const auto &segment = sketches_[activeSketch_].segments[index];
         for (const QPointF &candidate : {segment.first, segment.second})
             if (pointDistance(point, candidate) < best) {
@@ -1886,6 +1901,10 @@ void CadViewport::applyEditTool(const QPointF &point) {
     const SketchObject before = sketches_.at(activeSketch_);
     SketchObject edited = before;
     const SketchElementSelection hit = findSketchElement(point);
+    if (before.divisionFor(hit.kind, hit.index)) {
+        showStatus(QStringLiteral("Usa Dividi in parti uguali per modificare la divisione."));
+        return;
+    }
     QVector<ConstraintRef> refs;
     ForgeCad::SketchEditResult result;
     if (drawingTool_ == DrawingTool::Fillet || drawingTool_ == DrawingTool::Chamfer) {
@@ -2771,7 +2790,7 @@ bool CadViewport::solveActiveDrag(const QVector<ForgeCad::PointTarget> &targets,
     if(!result.ok){sketch=before;return false;}
     const auto changed=[&]{
         for(int i=0;i<work.segments.size();++i)if(pointDistance(work.segments[i].first,before.segments[i].first)>1e-12||pointDistance(work.segments[i].second,before.segments[i].second)>1e-12)return true;
-        for(int i=0;i<work.curves.size();++i){const auto &a=work.curves[i],&b=before.curves[i];for(int k=0;k<a.controlPoints.size();++k)if(pointDistance(a.controlPoints[k],b.controlPoints[k])>1e-12)return true;for(int k=0;k<a.tangentHandles.size();++k)if(pointDistance(a.tangentHandles[k].first,b.tangentHandles[k].first)>1e-12||pointDistance(a.tangentHandles[k].second,b.tangentHandles[k].second)>1e-12)return true;}
+        for(int i=0;i<work.curves.size();++i){const auto &a=work.curves[i],&b=before.curves[i];if(a.controlPoints.size()!=b.controlPoints.size() || a.tangentHandles.size()!=b.tangentHandles.size())return true;for(int k=0;k<a.controlPoints.size();++k)if(pointDistance(a.controlPoints[k],b.controlPoints[k])>1e-12)return true;for(int k=0;k<a.tangentHandles.size();++k)if(pointDistance(a.tangentHandles[k].first,b.tangentHandles[k].first)>1e-12||pointDistance(a.tangentHandles[k].second,b.tangentHandles[k].second)>1e-12)return true;}
         return false;
     };
     if(changed()){
@@ -2793,12 +2812,15 @@ QVector<ForgeCad::PointTarget> CadViewport::targetsAt(const SketchObject &sketch
     QVector<ForgeCad::PointTarget> targets;
     const double tolerance = ForgeCad::sketchConnectionTolerance();
     for (int i = 0; i < sketch.segments.size(); ++i) {
+        if (sketch.isDivisionPart(0, i)) continue;
         if (pointDistance(sketch.segments.at(i).first, position) <= tolerance) targets.append({{0, i, 0}, position});
         if (pointDistance(sketch.segments.at(i).second, position) <= tolerance) targets.append({{0, i, 1}, position});
     }
-    for (int c = 0; c < sketch.curves.size(); ++c)
+    for (int c = 0; c < sketch.curves.size(); ++c) {
+        if (sketch.isDivisionPart(1, c)) continue;
         for (int k = 0; k < sketch.curves.at(c).controlPoints.size(); ++k)
             if ((sketch.curves.at(c).tool!=DrawingTool::Circle||k==0)&&pointDistance(sketch.curves.at(c).controlPoints.at(k), position) <= tolerance) targets.append({{1, c, k}, position});
+    }
     return targets;
 }
 
@@ -3161,7 +3183,8 @@ void CadViewport::finishSketchEdit(DocumentChange change) {
     ForgeCad::BuildDiagnostic diagnostic;
     // I vincoli dello schizzo restano soddisfatti (se l'ultima modifica li
     // ha rotti il risolutore li rimette a posto, se puo').
-    if (activeSketch_ >= 0 && activeSketch_ < sketches_.size() && !sketches_.at(activeSketch_).geometricConstraints.isEmpty()) {
+    if (activeSketch_ >= 0 && activeSketch_ < sketches_.size()
+        && (!sketches_.at(activeSketch_).geometricConstraints.isEmpty() || !sketches_.at(activeSketch_).divisions.isEmpty())) {
         const SketchObject before = sketches_.at(activeSketch_);
         if (!solveActive({}, before, &failure, -1, change == DocumentChange::LocalDimension)) diagnostic = buildDiagnostic_;
     }
@@ -3219,6 +3242,7 @@ void CadViewport::moveSketchPoints(SketchObject &sketch, int edited, const QVect
         if (seen) continue;
         done.append(move.from);
         for (int index = 0; index < sketch.segments.size(); ++index) {
+            if (sketch.isDivisionPart(0, index)) continue;
             SketchSegment &segment = sketch.segments[index];
             for (int end = 0; end < 2; ++end) {
                 QPointF &point = end == 0 ? segment.first : segment.second;
@@ -3234,7 +3258,7 @@ void CadViewport::moveSketchPoints(SketchObject &sketch, int edited, const QVect
         for (int curve = 0; curve < sketch.curves.size(); ++curve)
             for (int control = 0; control < sketch.curves[curve].controlPoints.size(); ++control) {
                 // Le curve derivate sono rigide: chi vi e' collegato si adatta a loro.
-                if (sketch.curves.at(curve).tool == DrawingTool::Converted) break;
+                if (sketch.curves.at(curve).tool == DrawingTool::Converted || sketch.isDivisionPart(1, curve)) break;
                 if(sketch.curves.at(curve).tool==DrawingTool::Circle&&control>0)continue;
                 if (sketch.curves.at(curve).tool == DrawingTool::EllipseExtremes && !ellipseBefore.contains(curve))
                     ellipseBefore.insert(curve, sketch.curves.at(curve).controlPoints);
@@ -3309,7 +3333,8 @@ bool CadViewport::findCurveEditPoint(const QPointF &point, int &curveIndex,
     const QVector<CurveObject> &curves = sketches_.at(activeSketch_).curves;
     for (int curve = 0; curve < curves.size(); ++curve) {
         const CurveObject &candidate = curves.at(curve);
-        if (candidate.tool == DrawingTool::Converted || isLinkedSketchEntity(sketches_[activeSketch_], 1, curve)) continue;
+        if (candidate.tool == DrawingTool::Converted || isLinkedSketchEntity(sketches_[activeSketch_], 1, curve)
+            || sketches_.at(activeSketch_).isDivisionPart(1, curve)) continue;
         const bool hasHandles = candidate.tangentHandles.size() == candidate.controlPoints.size();
         for (int control = 0; control < candidate.controlPoints.size(); ++control) {
             if(!isPickableCurvePoint(candidate,control))continue;
@@ -3342,6 +3367,7 @@ int CadViewport::findNearestFreeCurve(const QPointF &point) const {
     int nearest = -1;
     const QVector<CurveObject> &curves = sketches_.at(activeSketch_).curves;
     for (int curve = 0; curve < curves.size(); ++curve) {
+        if (sketches_.at(activeSketch_).isDivisionPart(1, curve)) continue;
         if (curves.at(curve).tool != DrawingTool::Spline && curves.at(curve).tool != DrawingTool::Nurbs) continue;
         const auto &samples = curves.at(curve).samples;
         for (int sample = 1; sample < samples.size(); ++sample) {
@@ -3409,6 +3435,12 @@ void CadViewport::commitFreeCurveEdit(int curveIndex, const CurveObject &working
         || (!canChangeControlPointCount(before.curves.at(curveIndex)) && oldCount != validated.controlPoints.size())) {
         showStatus(QStringLiteral("Modifica non applicata: la curva risultante non e' valida o cambia i poli di una NURBS ritagliata."));
         return;
+    }
+    if (before.divisionFor(1, curveIndex)) {
+        auto check = before;
+        check.curves[curveIndex] = validated;
+        const QString failure = ForgeCad::refreshSketchDivisions(check);
+        if (!failure.isEmpty()) { showStatus(failure); return; }
     }
     ForgeCad::SketchPointRemap points;
     points.source = {1,curveIndex};

@@ -166,7 +166,8 @@ void CadViewport::finishBoxSelection() {
             selectedConstraints_.clear();
         }
         const auto add = [&](const SketchElementSelection &element) {
-            if (!sketchSelections_.contains(element)) sketchSelections_.append(element);
+            if (!sketch->isDivisionPart(element.kind, element.index) && !sketchSelections_.contains(element))
+                sketchSelections_.append(element);
         };
         for (int index = 0; index < sketch->segments.size(); ++index)
             if (polylineInBox(projectSketchPoints({sketch->segments.at(index).first, sketch->segments.at(index).second}, *sketch), r, window))
@@ -320,6 +321,7 @@ QString CadViewport::startEdgePick(bool chamfer, bool extend, bool helix, bool d
     if (!any) return helix ? QStringLiteral("Nella scena non ci sono corpi visibili per scegliere la base dell’elica.")
                  : extend ? QStringLiteral("Nella scena non ci sono superfici (estrusioni di profili aperti) visibili da estendere.")
                           : QStringLiteral("Nella scena non ci sono solidi o superfici cucite visibili da raccordare.");
+    clearFeatureHighlights();
     edgePicking_ = true;
     pickedEdges_.clear();
     pickedFaces_.clear();
@@ -518,7 +520,7 @@ bool CadViewport::selectedFaceReference(int &body, EdgePoint &reference) const {
 
 void CadViewport::updateHover(const QPoint &currentPosition) {
     if ((interactionLocked_ || documentReadOnly_) && !refPicking_ && !edgePicking_ && !trimPartPickFinished_
-        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchOffsetSelectionCallback_) { hover_ = {}; return; }
+        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchEditSelectionCallback_) { hover_ = {}; return; }
     if (QApplication::mouseButtons() & Qt::LeftButton) return;
     if (trimPartPickFinished_) {
         const int nearest = trimPartAt(currentPosition);
@@ -668,6 +670,9 @@ SketchElementSelection CadViewport::findSketchElement(const QPointF &point) cons
             considerSegment(samples.at(sample - 1), samples.at(sample), 1, index, hidden);
         }
     }
+    // I tratti sono selezionabili nel profilo. Nello schizzo si modifica
+    // la sorgente anche quando il campione più vicino appartiene a un tratto.
+    if (const auto *d = sketch.divisionFor(result.kind, result.index)) result.index = d->source;
     return result;
 }
 
@@ -730,18 +735,21 @@ bool CadViewport::selectPointWithControl(const QPointF &point) {
         }
     }
     for (int curve = 0; curve < sketch.curves.size(); ++curve) {
-        for (int control = 0; control < sketch.curves.at(curve).controlPoints.size(); ++control) {
-            // Curva derivata: i poli sono interni alla sua definizione,
-            // per i vincoli valgono solo gli estremi.
-            if (!isPickableCurvePoint(sketch.curves.at(curve), control)) continue;
-            const double distance = pointDistance(point, sketch.curves.at(curve).controlPoints.at(control));
+        const CurveObject &object = sketch.curves.at(curve);
+        const bool part = sketch.isDivisionPart(1, curve);
+        const int start = object.tool == DrawingTool::Arc ? 1 : 0;
+        for (int control = 0; control < object.controlPoints.size(); ++control) {
+            // Un tratto derivato espone solo gli estremi.
+            if (part && control != start && control + 1 != object.controlPoints.size()) continue;
+            if (!isPickableCurvePoint(object, control)) continue;
+            const double distance = pointDistance(point, object.controlPoints.at(control));
             if (distance < nearestDistance) {
                 nearestDistance = distance;
                 selected = {1, curve, control};
             }
         }
+        if (part) continue;
         // Le maniglie delle spline (estremi entrante e uscente di ogni punto).
-        const CurveObject &object = sketch.curves.at(curve);
         if (object.tool == DrawingTool::Spline && object.tangentHandles.size() == object.controlPoints.size())
             for (int control = 0; control < object.tangentHandles.size(); ++control)
                 for (int side = 0; side < 2; ++side) {
@@ -890,11 +898,13 @@ bool CadViewport::pickTopologyLabel(const QPoint &position, TopologyLabelItem &h
 
 QVector<QPointF> CadViewport::snapCandidates(const SketchObject &sketch) const {
     QVector<QPointF> points;
-    for (const CurveObject &curve : sketch.curves) {
+    for (int i = 0; i < sketch.curves.size(); ++i) {
+        const auto &curve = sketch.curves.at(i);
         if (curve.tool!=DrawingTool::Circle&&curve.samples.size() >= 2) {
             points.append(curve.samples.first());
             points.append(curve.samples.last());
         }
+        if (sketch.isDivisionPart(1, i)) continue;
         if ((curve.tool == DrawingTool::Circle || curve.tool == DrawingTool::Arc
              || curve.tool == DrawingTool::Polygon) && !curve.controlPoints.isEmpty())
             points.append(curve.controlPoints.first());

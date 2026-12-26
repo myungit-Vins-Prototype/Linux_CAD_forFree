@@ -111,7 +111,7 @@ int CadViewport::shownAreaSketch() const {
     if (areaPickChanged_) return refPicking_ || edgePicking_ ? -1 : areaPickSketch_;
     // Durante un trascinamento le aree cambiano a ogni passo: si ricalcolano al rilascio.
     const bool dragging = pointDragActive_ || draggingControlPoint_ || bodyDragSegment_ >= 0 || circleRadiusDrag_ >= 0;
-    if (!sketchMode_ || sketchViewUnlocked_ || drawingTool_ != DrawingTool::Select || dragging || sketchOffsetSelectionCallback_) return -1;
+    if (!sketchMode_ || sketchViewUnlocked_ || drawingTool_ != DrawingTool::Select || dragging || sketchEditSelectionCallback_) return -1;
     return activeSketch_;
 }
 

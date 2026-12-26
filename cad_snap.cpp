@@ -53,9 +53,11 @@ PointAttachment pointAttachment(const QPointF &point, const SketchObject &local,
         for (int i = 0; i < sketch.curves.size(); ++i) {
             if (skip(1,i)) continue;
             const auto &curve=sketch.curves[i];
+            const bool endsOnly = curve.tool == DrawingTool::Converted || sketch.isDivisionPart(1, i);
+            const int start = curve.tool == DrawingTool::Arc ? 1 : 0;
             for (int k=0;k<curve.controlPoints.size();++k) {
                 if ((curve.tool==DrawingTool::Circle || curve.tool==DrawingTool::Polygon) && k>0) continue;
-                if (curve.tool==DrawingTool::Converted && k!=0 && k!=curve.controlPoints.size()-1) continue;
+                if (endsOnly && k != start && k + 1 != curve.controlPoints.size()) continue;
                 consider({1,i,k},ConstraintType::Coincident,distance(point,curve.controlPoints[k]),0);
             }
             for (const auto &q:curveQuadrants(curve))

@@ -224,6 +224,10 @@ bool CadViewport::isEditingSketch(const SketchObject &sketch) const {
 }
 
 bool CadViewport::isSketchEntityDisplayed(const SketchObject &sketch, int kind, int element) const {
+    // I tratti coprono già tutta la sorgente. I suoi controlli rimangono
+    // disponibili in modifica senza sovrapporre un secondo profilo tratteggiato.
+    for (const auto &division : sketch.divisions)
+        if (division.kind == kind && division.source == element) return false;
     return ::isSketchEntityVisible(sketch, kind, element, isEditingSketch(sketch) || sketchConstructionVisible_);
 }
 

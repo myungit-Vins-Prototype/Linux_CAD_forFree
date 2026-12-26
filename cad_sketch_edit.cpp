@@ -9,6 +9,8 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <stdexcept>
+#include <utility>
 
 #include "cad_curve_solver.h"
 #include "cad_kernel.h"
@@ -885,8 +887,18 @@ bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior
     return true;
 }
 
-QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segments, const QSet<int> &curves,
+QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &selectedSegments, const QSet<int> &selectedCurves,
                                   QVector<int> *removedCurveMap) {
+    auto segments = selectedSegments, curves = selectedCurves;
+    // Un'eliminazione esplicita agisce su tutta la divisione. Il cambio di
+    // numero ha già tolto dalla relazione i soli indici da ritirare.
+    for (const auto &d : std::as_const(sketch.divisions)) {
+        auto &removed = d.kind ? curves : segments;
+        if (removed.contains(d.source) || std::any_of(d.parts.begin(), d.parts.end(), [&](int i) { return removed.contains(i); })) {
+            removed.insert(d.source);
+            for (int i : d.parts) removed.insert(i);
+        }
+    }
     auto remap = [](const QSet<int> &removed, int count) {
         QVector<int> map(count, -1);
         int next = 0;
@@ -922,6 +934,15 @@ QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segment
     for (int index : sketch.symmetryAxes)
         if (index >= 0 && index < segmentMap.size() && segmentMap.at(index) >= 0) axes.append(segmentMap.at(index));
     sketch.symmetryAxes = axes;
+    for (auto it = sketch.divisions.begin(); it != sketch.divisions.end();) {
+        const auto &map = it->kind ? curveMap : segmentMap;
+        it->source = map.value(it->source, -1);
+        if (it->source < 0) it = sketch.divisions.erase(it);
+        else {
+            for (int &index : it->parts) index = map.at(index);
+            ++it;
+        }
+    }
     remapConstraints(sketch, segmentMap, curveMap);
     if (removedCurveMap) *removedCurveMap = curves.isEmpty() ? QVector<int>() : curveMap;
     return segmentMap;
@@ -1047,6 +1068,263 @@ SketchEditResult extendSketchEntity(SketchObject &sketch, SketchEntity entity, c
         appendResizedEntity(result.pointMap, entity, newFirst, newLast);
     refreshCoincidences(work, {entity});
     sketch = work;
+    return result;
+}
+
+namespace {
+
+// Inverte la lunghezza solo nella campata che contiene il taglio. Newton
+// rimane racchiuso fra i due estremi anche in presenza di tangenti nulle.
+double lengthParameter(const Geometry &g, double a, double b, double spanLength, double target, double tolerance) {
+    if (target <= tolerance) return a;
+    if (spanLength - target <= tolerance) return b;
+    double lo = a, hi = b;
+    double t = std::fma(target / spanLength, b - a, a);
+    for (int step = 0; step < 100 && lo < t && t < hi; ++step) {
+        const double residual = Kernel::arcLength(*g.basis, {a, t}, tolerance * 0.1) - target;
+        if (std::abs(residual) <= tolerance) return t;
+        if (residual < 0.) lo = t;
+        else hi = t;
+        const double speed = Kernel::norm(g.basis->derivative(t));
+        const double next = speed > 0. ? t - residual / speed : t;
+        t = lo < next && next < hi ? next : lo + (hi - lo) * 0.5;
+    }
+    throw std::domain_error("Divisione non risolvibile alla precisione richiesta");
+}
+
+// L'anteprima e la modifica usano gli stessi limiti nel parametro nativo.
+// Le lunghezze cumulative evitano di integrare ogni volta l'intera curva.
+SketchDivisionPreview equalLengthCuts(const SketchObject &sketch, SketchEntity entity, int parts,
+                                      Geometry &g, QVector<double> &bounds) {
+    SketchDivisionPreview result;
+    if (parts < 2 || parts > kMaxSketchDivisionParts) {
+        result.error = QStringLiteral("Scegli da 2 a %1 parti.").arg(kMaxSketchDivisionParts);
+        return result;
+    }
+    if (isLinkedSketchEntity(sketch, entity.kind, entity.index)) {
+        result.error = QStringLiteral("Il riferimento associativo si modifica dalla geometria sorgente.");
+        return result;
+    }
+    g = geometryOf(sketch, entity);
+    if (!g.valid() || g.shape == Shape::Ellipse) {
+        result.error = QStringLiteral("Scegli un segmento, un cerchio, un arco, una spline o una NURBS validi.");
+        return result;
+    }
+    try {
+        double start = g.first;
+        if (g.shape == Shape::Circle) {
+            const QPointF radius = sketch.curves.at(entity.index).controlPoints.at(1) - g.center;
+            start = wrapAngle(std::atan2(radius.y(), radius.x()), 0.);
+        }
+        const double range = g.last - g.first;
+        const bool variable = g.shape == Shape::Spline || g.shape == Shape::Nurbs;
+        const double tolerance = Kernel::linearResolution() * 0.001;
+        std::vector<double> knots, lengths;
+        double total = g.shape == Shape::Segment ? range : range * g.radius;
+        if (variable) {
+            knots = g.basis->breakpoints({g.first, g.last});
+            lengths.push_back(0.);
+            for (std::size_t k = 1; k < knots.size(); ++k) {
+                const double span = Kernel::arcLength(*g.basis, {knots[k-1], knots[k]}, tolerance / knots.size());
+                lengths.push_back(lengths.back() + span);
+            }
+            total = lengths.back();
+        }
+        result.partLength = total / parts;
+        const QString tooSmall = QStringLiteral("Parti troppo piccole per lo schizzo. Riduci il numero di parti.");
+        if (!std::isfinite(total) || result.partLength <= connectionTolerance()) {
+            result.error = tooSmall;
+            return result;
+        }
+        bounds.append(start);
+        QPointF previous = g.point(start);
+        for (int i = 1; i <= parts; ++i) {
+            double t = i == parts ? start + range : std::fma(double(i) / parts, range, start);
+            if (variable && i < parts) {
+                const double target = total * (double(i) / parts);
+                const auto k = std::lower_bound(lengths.begin() + 1, lengths.end(), target) - lengths.begin();
+                t = lengthParameter(g, knots[k-1], knots[k], lengths[k] - lengths[k-1], target - lengths[k-1], tolerance);
+            }
+            if (i == parts && !g.closed()) t = g.last;
+            const QPointF point = g.point(t);
+            if (!(t > bounds.back()) || !(distance(point, previous) > connectionTolerance())) {
+                result.error = tooSmall;
+                result.cuts.clear();
+                return result;
+            }
+            if (g.closed() || i > 1) result.cuts.append(previous);
+            bounds.append(t);
+            previous = point;
+        }
+    } catch (const std::exception &) {
+        result.error = QStringLiteral("Impossibile calcolare i tagli alla precisione richiesta.");
+        result.cuts.clear();
+    }
+    return result;
+}
+
+}
+
+SketchDivisionPreview previewSketchDivision(const SketchObject &sketch, SketchEntity entity, int parts) {
+    Geometry g;
+    QVector<double> bounds;
+    if (const auto *d = sketch.divisionFor(entity.kind, entity.index)) entity.index = d->source;
+    return equalLengthCuts(sketch, entity, parts, g, bounds);
+}
+
+static QString divisionPieces(const SketchObject &sketch, SketchEntity entity, int parts, QVector<Piece> &pieces) {
+    Geometry g;
+    QVector<double> bounds;
+    const auto division = equalLengthCuts(sketch, entity, parts, g, bounds);
+    if (!division.error.isEmpty()) return division.error;
+    pieces.reserve(parts);
+    try {
+        for (int i = 0; i < parts; ++i) {
+            Piece piece = pieceOf(sketch, entity, g, bounds[i], bounds[i+1]);
+            if (!piece.segment && piece.curve.controlPoints.size() < 2)
+                return QStringLiteral("Tratto di curva non valido.");
+            if (g.shape == Shape::Circle) {
+                const auto &seam = sketch.curves.at(entity.index).controlPoints.at(1);
+                if (i == 0) piece.curve.controlPoints[1] = seam;
+                if (i == parts - 1) piece.curve.controlPoints[2] = seam;
+            } else if (g.shape == Shape::Spline || g.shape == Shape::Nurbs) {
+                if (i) {
+                    const auto &joint = pieces.back().curve.controlPoints.back();
+                    if (distance(joint, piece.curve.controlPoints.front()) > Kernel::linearResolution())
+                        return QStringLiteral("La curva non è continua al taglio.");
+                    piece.curve.controlPoints[0] = joint;
+                }
+                // Controlla il tratto effettivamente ricostruito, anche dopo
+                // la riparametrizzazione razionale delle campate NURBS.
+                const auto shape = curveGeometry(piece.curve);
+                if (shape.size() != 1 || std::abs(Kernel::arcLength(*shape.front().curve, shape.front().range)
+                                                  - division.partLength) > Kernel::linearResolution())
+                    return QStringLiteral("Lunghezza del tratto fuori dalla precisione richiesta.");
+            }
+            pieces.append(std::move(piece));
+        }
+    } catch (const std::exception &) {
+        return QStringLiteral("Impossibile separare i tratti della curva.");
+    }
+    return {};
+}
+
+bool validSketchDivisions(const SketchObject &sketch) {
+    QSet<int> used[2];
+    for (const auto &d : sketch.divisions) {
+        if ((d.kind != 0 && d.kind != 1) || d.parts.size() < 2 || d.parts.size() > kMaxSketchDivisionParts) return false;
+        const auto accept = [&](int i) {
+            if (i < 0 || i >= (d.kind ? sketch.curves.size() : sketch.segments.size())
+                || used[d.kind].contains(i) || isLinkedSketchEntity(sketch, d.kind, i)) return false;
+            used[d.kind].insert(i);
+            return true;
+        };
+        if (!accept(d.source)) return false;
+        const auto auxiliary = [&](int i) {
+            return d.kind ? sketch.curves.at(i).construction : sketch.isConstructionSegment(i);
+        };
+        if (!auxiliary(d.source)) return false;
+        for (int i : d.parts) if (!accept(i) || auxiliary(i) != auxiliary(d.parts.front())) return false;
+        if (d.kind) {
+            auto tool = sketch.curves.at(d.source).tool;
+            if (tool == DrawingTool::Circle) tool = DrawingTool::Arc;
+            if (tool != DrawingTool::Arc && tool != DrawingTool::Spline && tool != DrawingTool::Nurbs
+                && tool != DrawingTool::Converted) return false;
+            for (int i : d.parts) if (sketch.curves.at(i).tool != tool) return false;
+        }
+    }
+    return true;
+}
+
+// Il taglio resta lo stesso estremo anche se passa da una campata
+// all'altra e il numero di poli del tratto cambia.
+static void replaceDivisionCurve(SketchObject &sketch, int index, CurveObject curve) {
+    const int oldLast = int(sketch.curves.at(index).controlPoints.size()) - 1;
+    const int newLast = int(curve.controlPoints.size()) - 1;
+    if (oldLast != newLast) {
+        for (auto &constraint : sketch.geometricConstraints)
+            for (auto *ref : {&constraint.first, &constraint.second, &constraint.third})
+                if (ref->kind == 1 && ref->element == index && ref->point == oldLast) ref->point = newLast;
+    }
+    sketch.curves[index] = std::move(curve);
+}
+
+QString refreshSketchDivisions(SketchObject &sketch, bool *changed) {
+    if (changed) *changed = false;
+    if (sketch.divisions.isEmpty()) return {};
+    if (!validSketchDivisions(sketch)) return QStringLiteral("Riferimenti della divisione non validi.");
+    SketchObject work = sketch;
+    bool modified = false;
+    for (const auto &d : sketch.divisions) {
+        QVector<Piece> pieces;
+        const auto error = divisionPieces(sketch, {d.kind, d.source}, d.parts.size(), pieces);
+        if (!error.isEmpty()) return error;
+        for (int k = 0; k < d.parts.size(); ++k) {
+            const int index = d.parts[k];
+            if (d.kind == 0) {
+                if (sketch.segments.at(index) == pieces[k].line) continue;
+                work.segments[index] = pieces[k].line;
+            } else {
+                const auto &old = sketch.curves.at(index);
+                auto &next = pieces[k].curve;
+                if (old.controlPoints == next.controlPoints && old.tangentHandles == next.tangentHandles
+                    && old.weights == next.weights && old.knots == next.knots && old.degree == next.degree) continue;
+                next.construction = old.construction;
+                replaceDivisionCurve(work, index, std::move(next));
+            }
+            modified = true;
+        }
+    }
+    if (modified) sketch = std::move(work);
+    if (changed) *changed = modified;
+    return {};
+}
+
+SketchEditResult divideSketchEntity(SketchObject &sketch, SketchEntity entity, int parts, QVector<SketchEntity> *created) {
+    if (!validSketchDivisions(sketch)) return {QStringLiteral("Riferimenti della divisione non validi."), {}};
+    const auto *existing = sketch.divisionFor(entity.kind, entity.index);
+    if (existing) entity.index = existing->source;
+    QVector<Piece> pieces;
+    const auto error = divisionPieces(sketch, entity, parts, pieces);
+    if (!error.isEmpty()) return {error, {}};
+
+    SketchObject work = sketch;
+    SketchEditResult result;
+    const auto construction = [&](int index) {
+        return entity.kind ? sketch.curves.at(index).construction : sketch.isConstructionSegment(index);
+    };
+    const bool auxiliary = construction(existing ? existing->parts.front() : entity.index);
+    const int slot = existing ? int(existing - sketch.divisions.constData()) : int(work.divisions.size());
+    if (!existing) {
+        work.divisions.append(SketchDivision{entity.kind, entity.index, {}});
+        if (entity.kind) work.curves[entity.index].construction = true;
+        else if (!auxiliary) work.constructionSegments.append(entity.index);
+    }
+    // Conserva l'identità dei tratti superstiti e compatta una sola volta
+    // quelli in eccesso. La sorgente mantiene quote, poli e riferimenti.
+    if (work.divisions.at(slot).parts.size() > parts) {
+        QSet<int> segments, curves;
+        auto &indices = work.divisions[slot].parts;
+        while (indices.size() > parts) (entity.kind ? curves : segments).insert(indices.takeLast());
+        result.segmentMap = removeSketchEntities(work, segments, curves, &result.curveMap);
+    }
+    auto &d = work.divisions[slot];
+    for (int i = 0; i < parts; ++i) {
+        const bool append = i >= d.parts.size();
+        if (d.kind) {
+            auto &curve = pieces[i].curve;
+            curve.construction = auxiliary;
+            if (append) {
+                d.parts.append(work.curves.size());
+                work.curves.append(std::move(curve));
+            } else replaceDivisionCurve(work, d.parts[i], std::move(curve));
+        } else if (append) {
+            d.parts.append(work.segments.size());
+            appendSegment(work, pieces[i].line, -1, -1., auxiliary);
+        } else work.segments[d.parts[i]] = pieces[i].line;
+    }
+    if (created) *created = {{d.kind, d.source}};
+    sketch = std::move(work);
     return result;
 }
 

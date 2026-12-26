@@ -783,7 +783,9 @@ public:
     QString applySketchEdit(const SketchEdit &edit);
     QString previewSketchPattern(const ForgeCad::SketchPattern &pattern, int excluded);
     QString applySketchPattern(const ForgeCad::SketchPattern &pattern, int excluded);
-    void setSketchOffsetSelectionCallback(std::function<void()> callback);
+    // Selezione singola locale oppure multipla con riferimenti esterni per Offset.
+    void setSketchEditSelectionCallback(std::function<void()> callback, bool offset = false);
+    void setSketchDivisionPreview(const QVector<QPointF> &cuts);
     QString previewSketchOffset(const ForgeCad::SketchOffset &offset);
     QString applySketchOffset(const ForgeCad::SketchOffset &offset);
     QString previewSketchMove(const ForgeCad::SketchMove &move);
@@ -2115,7 +2117,7 @@ private:
     bool planeVisible_[3] = {true, true, true};
     BackgroundSettings background_;
     ForgeCad::SceneLights sceneLights_;
-    std::function<void()> sketchOffsetSelectionCallback_;
+    std::function<void()> sketchEditSelectionCallback_;
     std::optional<SketchObject> sketchOffsetOriginal_;
     QVector<SketchElementSelection> sketchOffsetOriginalSelection_;
     bool sketchOffsetViewUnlocked_ = false;
@@ -2161,6 +2163,7 @@ private:
     int blendFirst_ = -1;
     QPointF blendFirstPick_;
     QVector<QPointF> trimPreview_;
+    QVector<QPointF> sketchDivisionPreview_;
     QVector<QVector<QPointF>> sketchPatternPreview_;  // copie della ripetizione in anteprima
     std::function<void(const QString &)> statusCallback_;
     // Antialiasing: campioni MSAA (0 = spento). La scena OpenGL si disegna in

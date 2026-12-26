@@ -47,7 +47,7 @@ void CadViewport::updateSketchReferenceHover(const QPoint &position, bool pointM
     const auto previousTarget = sketchReferenceHoverTarget_;
     sketchReferenceHoverLabels_.clear();
     sketchReferenceHoverSource_ = {};
-    if (!active || sketchViewUnlocked_ || sketchOffsetSelectionCallback_
+    if (!active || sketchViewUnlocked_ || sketchEditSelectionCallback_
         || (drawingTool_ != DrawingTool::Select && drawingTool_ != DrawingTool::Dimension)) return;
     const QPointF raw = screenToSketchPoint(position);
     ConstraintRef localPoint;

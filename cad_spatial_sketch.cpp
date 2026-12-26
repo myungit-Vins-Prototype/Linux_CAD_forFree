@@ -423,8 +423,10 @@ bool spatialBridgePath(const SpatialBridgeEnd &end, int owner, const QVector<Ske
             return false;
         }
         path = {{source->curve, source->curve->domain()}};
-    } else if (!geometryRefPath(end.source, owner, sketches, bodies, path, error, GeometryRefTopology::RequireName)) {
-        return false;
+    } else {
+        const bool endpoint = end.source.kind == 4 && (end.position == 0. || end.position == 1.);
+        const auto topology = endpoint ? GeometryRefTopology::RequireNamedEndpoint : GeometryRefTopology::RequireName;
+        if (!geometryRefPath(end.source, owner, sketches, bodies, path, error, topology)) return false;
     }
     splitBridgePolyline(path);
     return !path.empty();

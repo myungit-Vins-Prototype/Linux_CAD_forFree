@@ -110,6 +110,8 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
 // un cerchio o arco selezionato, o coordinate.
 bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind);
 
+bool sketchDivideDialog(QWidget *parent, CadViewport *viewport);
+
 // Offset delle entita' selezionate dello schizzo attivo: distanza, verso, dalle
 // due parti, archi negli angoli, originali di costruzione. Anteprima
 // tratteggiata in arancio; un passo di Undo.

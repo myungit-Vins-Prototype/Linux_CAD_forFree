@@ -90,6 +90,20 @@ QVector<QPointF> trimPreview(const SketchObject &sketch, SketchEntity entity, co
 // allunga (lungo la retta o il cerchio) fino alla prima entita' che incontra.
 SketchEditResult extendSketchEntity(SketchObject &sketch, SketchEntity entity, const QPointF &pick);
 
+// Divisione per lunghezza d'arco. Il cerchio parte dal punto che definisce il raggio.
+constexpr int kMaxSketchDivisionParts = 1000;
+struct SketchDivisionPreview {
+    QString error;
+    QVector<QPointF> cuts;
+    double partLength = 0.;
+};
+SketchDivisionPreview previewSketchDivision(const SketchObject &sketch, SketchEntity entity, int parts);
+// Crea o aggiorna la relazione selezionando la sorgente o un suo tratto.
+bool validSketchDivisions(const SketchObject &sketch);
+QString refreshSketchDivisions(SketchObject &sketch, bool *changed = nullptr);
+SketchEditResult divideSketchEntity(SketchObject &sketch, SketchEntity entity, int parts,
+                                    QVector<SketchEntity> *created = nullptr);
+
 // Spezza: l'entita' si divide in due nel punto piu' vicino a `point`, che si
 // aggancia alle intersezioni con le altre entita' (e al punto medio dei
 // segmenti) entro `snapTolerance`. Un cerchio diventa un arco chiuso con un

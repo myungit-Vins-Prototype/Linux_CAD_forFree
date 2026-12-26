@@ -785,6 +785,76 @@ bool sketchPatternDialog(QWidget *parent, CadViewport *viewport, int kind) {
     return applied;
 }
 
+bool sketchDivideDialog(QWidget *parent, CadViewport *viewport) {
+    const QString title = QStringLiteral("Dividi in parti uguali");
+    if (!viewport->activeSketchObject()) {
+        QMessageBox::information(parent, title, QStringLiteral("Apri uno schizzo per dividere una curva."));
+        return false;
+    }
+    static int lastParts = 3;
+    FunctionDialogPanel dialog(parent);
+    dialog.setSizeIdentity(QStringLiteral("sketch-divide"));
+    dialog.setWindowTitle(title);
+    auto *form = dialog.createScrollableForm();
+    form->addRow(wrappedNote(QStringLiteral("Seleziona un segmento, un cerchio, un arco, una spline o una NURBS. "
+                                           "I tagli seguono la curva. Riapri questo comando per cambiare il numero di parti."), &dialog));
+    auto *count = new QSpinBox(&dialog);
+    count->setRange(2, ForgeCad::kMaxSketchDivisionParts);
+    count->setValue(lastParts);
+    form->addRow(QStringLiteral("Numero di parti"), count);
+    auto *status = new FunctionMessage(&dialog);
+    form->addRow(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    const auto selected = [&] {
+        const auto entities = viewport->patternEntities(-1);
+        return entities.size() == 1 ? entities.front() : ForgeCad::SketchEntity{};
+    };
+    ForgeCad::SketchEntity previous;
+    const auto refresh = [&] {
+        const auto *sketch = viewport->activeSketchObject();
+        const auto entity = selected();
+        const bool valid = sketch && entity.kind >= 0;
+        const auto *division = valid ? sketch->divisionFor(entity.kind, entity.index) : nullptr;
+        if (previous.kind != entity.kind || previous.index != entity.index) {
+            previous = entity;
+            const QSignalBlocker blocker(count);
+            if (division) count->setValue(division->parts.size());
+            dialog.setWindowTitle(division ? QStringLiteral("Modifica divisione") : title);
+        }
+        const auto preview = valid ? ForgeCad::previewSketchDivision(*sketch, entity, count->value())
+                                   : ForgeCad::SketchDivisionPreview{};
+        viewport->setSketchDivisionPreview(preview.cuts);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(valid && preview.error.isEmpty());
+        setFunctionMessageRole(status, preview.error.isEmpty() ? FunctionMessageRole::Information : FunctionMessageRole::Error);
+        if (!valid) status->setText(QStringLiteral("Scegli una sola entità nello schizzo."));
+        else if (!preview.error.isEmpty()) status->setText(preview.error);
+        else status->setText(QStringLiteral("Lunghezza di ogni parte   %1").arg(ForgeCad::formatLength(preview.partLength, 6, true, viewport)));
+    };
+    QObject::connect(count, &QSpinBox::valueChanged, &dialog, refresh);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    viewport->setDrawingTool(DrawingTool::Select);
+    viewport->setSketchEditSelectionCallback(refresh);
+    refresh();
+    const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] {
+        count->interpretText();
+        const auto entity = selected();
+        const QString error = viewport->applySketchEdit([&](SketchObject &work, QVector<ForgeCad::SketchEntity> *created) {
+            auto result = ForgeCad::divideSketchEntity(work, entity, count->value(), created);
+            if (result.error.isEmpty()) {
+                const auto solved = ForgeCad::solveSketch(work);
+                if (!solved.ok) result.error = solved.error;
+            }
+            return result;
+        });
+        if (error.isEmpty()) lastParts = count->value();
+        return error;
+    });
+    viewport->setSketchEditSelectionCallback({});
+    return applied;
+}
+
 bool sketchOffsetDialog(QWidget *parent, CadViewport *viewport) {
     const QString title = QStringLiteral("Offset entita'");
     if (!viewport->activeSketchObject()) {
@@ -855,7 +925,7 @@ bool sketchOffsetDialog(QWidget *parent, CadViewport *viewport) {
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     viewport->setDrawingTool(DrawingTool::Select);
-    viewport->setSketchOffsetSelectionCallback(refresh);
+    viewport->setSketchEditSelectionCallback(refresh, true);
     refresh();
     const bool applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, [&] {
         const ForgeCad::SketchOffset offset = current();
@@ -863,7 +933,7 @@ bool sketchOffsetDialog(QWidget *parent, CadViewport *viewport) {
         if (error.isEmpty()) last = offset;
         return error;
     });
-    viewport->setSketchOffsetSelectionCallback({});
+    viewport->setSketchEditSelectionCallback({});
     viewport->clearSketchPatternPreview();
     return applied;
 }

@@ -32,6 +32,7 @@
 #include <QSaveFile>
 
 #include "cad_constraints.h"
+#include "cad_sketch_edit.h"
 #include "cad_ellipse.h"
 #include "cad_model_history.h"
 #include "cad_history_chain.h"
@@ -281,6 +282,10 @@ void write(QDataStream &out, const SketchObject &sketch, quint16 version) {
     if (version >= 83)
         for (const auto *sources : {&sketch.segmentSources, &sketch.curveSources})
             out << sources->next << sources->ids;
+    if (version >= 106) {
+        out << quint32(sketch.divisions.size());
+        for (const auto &d : sketch.divisions) out << qint32(d.kind) << qint32(d.source) << d.parts;
+    }
 }
 
 // Dimensione minima serializzata, mai sizeof dell'oggetto in memoria.
@@ -440,6 +445,12 @@ bool read(ReadStream &in, SketchObject &sketch, quint16 version) {
         };
         if (!readSources(sketch.segmentSources, sketch.segments.size())
             || !readSources(sketch.curveSources, sketch.curves.size())) return false;
+    }
+    if (version >= 106) {
+        if (!readCount(in, count, 20) || !in.readRecords(sketch.divisions, count, [&](SketchDivision &d) {
+            in >> d.kind >> d.source >> d.parts;
+            return in.status() == QDataStream::Ok && d.parts.size() <= kMaxSketchDivisionParts;
+        }) || !validSketchDivisions(sketch)) return false;
     }
     for(int c=0;c<sketch.curves.size();++c) {
         const auto &curve=sketch.curves[c];
@@ -2399,6 +2410,8 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 : QStringLiteral("Definizione dell'ellisse per estremi non valida.");
         };
         for (const auto &sketch : state.sketches) {
+            if ((!sketch.divisions.isEmpty() && version < 106) || !validSketchDivisions(sketch))
+                return QStringLiteral("Divisione dello schizzo non valida o incompatibile con il formato.");
             if (!validProfileSources(sketch.segmentSources, sketch.segments.size())
                 || !validProfileSources(sketch.curveSources, sketch.curves.size()))
                 return QStringLiteral("Identificatori del profilo dello schizzo non validi.");
@@ -2672,6 +2685,7 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
     }
     quint16 version = hasProfileSourceHistory(drawing) ? 83 : 76;
     for (const auto &sketch : drawing.sketches) {
+        if (!sketch.divisions.isEmpty()) version = std::max<quint16>(version, 106);
         for (const auto &constraint : sketch.geometricConstraints) {
             if (minimumCircularDimension(constraint.type)) version = std::max<quint16>(version, 92);
             if (maximumCircularDimension(constraint.type)) version = std::max<quint16>(version, 91);
@@ -2932,7 +2946,9 @@ QString parsePayload(const QByteArray &payload, quint16 version, int extras, Doc
     if (!buffer.atEnd()) return QStringLiteral("Il file e' danneggiato (dati in piu' alla fine).");
     {
         Kernel::PrecisionScope precision(loaded.calculationAccuracy);
-        for (const auto &sketch : loaded.sketches) {
+        for (auto &sketch : loaded.sketches) {
+            const QString error = refreshSketchDivisions(sketch);
+            if (!error.isEmpty()) return error;
             for (const auto &curve : sketch.curves)
                 if (!validStoredEllipse(curve, version, true)) return QStringLiteral("Il file contiene un'ellisse per estremi non valida.");
             for (const auto &constraint : sketch.geometricConstraints) if (constraint.pierce)

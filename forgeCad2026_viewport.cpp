@@ -854,6 +854,7 @@ QVector<QPointF> CadViewport::projectSketchPolyline(const QVector<QPointF> &poin
 
 bool CadViewport::isSketchDrawn(int index) const {
     if (sketches_.at(index).historyRebuildPending) return false;
+    if (panelEditOwner_ >= 0 && !panelEditSketches_.contains(index)) return false;
     if(sketchMode_ && index==activeSketch_)return true;
     if(sketchMode_ && sketchContextEnd_>=0 && (index>=sketchContextSketches_.size() || !sketchContextSketches_.at(index)))return false;
     if (storyPosition_ >= 0 && storyboardIndex(true, index) >= storyPosition_) return false;

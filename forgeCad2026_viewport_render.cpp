@@ -1429,6 +1429,10 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter, ForgeCad::Gui::Sketch
     for (int i = 0; i < sketch->curves.size(); ++i) {
         if (isHiddenSketchReference(*sketch, 1, i)) continue;
         const auto &curve = sketch->curves.at(i);
+        if (sketch->isDivisionPart(1, i)) {
+            if (!curve.controlPoints.isEmpty()) addPoint(endpoints, curve.controlPoints.last());
+            continue;
+        }
         if (curve.tool == DrawingTool::Converted) {
             // Le curve derivate espongono solo gli estremi.
             if (!curve.controlPoints.isEmpty()) {
@@ -1475,7 +1479,7 @@ void CadViewport::drawSketchEditMarkers(QPainter &painter, ForgeCad::Gui::Sketch
         const auto &segment = sketch->segments.at(i);
         addPoint(endpoints, segment.first);
         addPoint(endpoints, segment.second);
-        addPoint(midpoints, (segment.first + segment.second) * 0.5);
+        if (!sketch->isDivisionPart(0, i)) addPoint(midpoints, (segment.first + segment.second) * 0.5);
     }
 
     painter.save();
@@ -1629,6 +1633,14 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
         if (constraintHover_ >= 0 && !selectedConstraints_.contains(constraintHover_)) highlightConstraintEntities(painter, sketch, constraintHover_, kHoverColor);
         for (int index : selectedConstraints_) highlightConstraintEntities(painter, sketch, index, kSelectionColor);
         drawCurvePreview(painter, sketch);
+        if (!sketchDivisionPreview_.isEmpty()) {
+            painter.save();
+            painter.setBrush(QColor(255, 170, 60));
+            painter.setPen(QPen(QColor(60, 40, 15), 1.2));
+            for (const QPointF &cut : sketchDivisionPreview_)
+                painter.drawEllipse(projectWorldPoint(mapSketchPoint(cut, sketch)), 4.5, 4.5);
+            painter.restore();
+        }
         if (!sketchPatternPreview_.isEmpty()) {
             painter.setPen(QPen(QColor(255, 170, 60), 1.8, Qt::DashLine, Qt::RoundCap));
             for (const QVector<QPointF> &polyline : sketchPatternPreview_)
@@ -2171,7 +2183,7 @@ void CadViewport::drawSketch() {
             else if (curve.tool == DrawingTool::Spline) overlayRenderer_.drawWideLineStrip(samples, color, 3.5f);
             else overlayRenderer_.draw(GL_LINE_STRIP, samples, color);
             // Le spline interpolano i nodi: la spezzata fra i nodi non e' una guida tangente.
-            if (curve.construction || curve.tool == DrawingTool::Converted || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle) continue;
+            if (curve.construction || sketch.isDivisionPart(1, curveIndex) || curve.tool == DrawingTool::Converted || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle) continue;
             QVector<QVector3D> controls;
             controls.reserve(curve.controlPoints.size());
             for (const QPointF &control : curve.controlPoints) {

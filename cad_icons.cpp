@@ -339,6 +339,13 @@ std::map<QString, Draw> &registry() {
         dot(p, {10.2, 13.2}, c.ink, 1.7);
         dot(p, {13.8, 10.8}, c.ink, 1.7);
     };
+    icons["sketchDivide"] = [](QPainter &p, const IconPalette &c) {
+        line(p, {3, 18}, {21, 6}, stroke(c.accent, 1.8));
+        for (int i = 0; i <= 3; ++i) {
+            const QPointF at(3 + 6 * i, 18 - 4 * i);
+            line(p, at - QPointF(1.6, 2.4), at + QPointF(1.6, 2.4), stroke(c.ink, 1.6));
+        }
+    };
     icons["sketchFillet"] = [](QPainter &p, const IconPalette &c) {
         p.setPen(stroke(c.ink, 0.9, Qt::DashLine));
         p.setBrush(Qt::NoBrush);

@@ -1,5 +1,34 @@
 # Strumenti e riferimenti dello schizzo
 
+## Dividi in parti uguali
+
+1. Apri uno schizzo e scegli **Schizzo → Modifica entità → Dividi in parti uguali**.
+   Nella barra dello schizzo trovi lo stesso comando accanto a **Spezza**.
+2. Clicca su un segmento, un cerchio, un arco, una spline o una NURBS dello schizzo.
+   Puoi anche selezionare la curva prima di aprire il comando.
+3. Imposta **Numero di parti** da 2 a 1000. Il pannello mostra la lunghezza di
+   ogni tratto e i punti arancioni indicano i tagli. Premi **Conferma**.
+
+Per cambiare la quantità, fai clic destro sulla curva e scegli **Modifica divisione**.
+Puoi anche selezionarla e riaprire **Dividi in parti uguali**. Il pannello ripropone
+il numero salvato per quella curva. Puoi annullare una modifica con **Ctrl+Z**.
+
+Per esempio, un segmento di 60 mm diviso in 4 parti produce tratti da 15 mm.
+Portando la quota a 80 mm ottieni 4 tratti da 20 mm. Cambiando il numero a 5
+ottieni 5 tratti da 16 mm.
+
+La sorgente conserva quote, vincoli e controlli. Modifica la curva come prima,
+anche trascinando le maniglie della spline o cambiando i pesi della NURBS.
+I tagli si aggiornano per lunghezza lungo la curva. Sul cerchio il primo taglio
+segue il punto che definisce il raggio. Solo i tratti risultanti entrano nel profilo,
+salvo il caso di geometria di costruzione. Una divisione si seleziona e si elimina
+come gruppo nello schizzo.
+
+Il legame viene salvato dal formato 106. Le divisioni già salvate come pezzi
+indipendenti dalle versioni precedenti non contengono la sorgente originale.
+I riferimenti esterni associativi si modificano alla sorgente. Se i tratti sono
+troppo piccoli per la precisione dello schizzo, riduci il numero di parti.
+
 ## Spline ponte in Schizzo 3D
 
 In **Nuovo schizzo 3D** o **Modifica schizzo 3D**, premi

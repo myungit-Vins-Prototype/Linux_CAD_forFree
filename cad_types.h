@@ -266,6 +266,14 @@ struct SketchProfileSources {
     }
 };
 
+// Il profilo usa i tratti. Le quote e i controlli restano sulla sorgente
+// di costruzione. Il numero di parti è la dimensione di parts, in ordine.
+struct SketchDivision {
+    int kind = -1;
+    int source = -1;
+    QVector<int> parts;
+};
+
 struct SketchObject {
     quint64 nextParameterId = 1;
 
@@ -286,6 +294,16 @@ struct SketchObject {
     QVector<double> segmentAngles;
     QVector<CurveObject> curves;
     SketchProfileSources segmentSources, curveSources;
+    QVector<SketchDivision> divisions;
+    const SketchDivision *divisionFor(int kind, int index) const {
+        for (const auto &d : divisions)
+            if (d.kind == kind && (d.source == index || d.parts.contains(index))) return &d;
+        return nullptr;
+    }
+    bool isDivisionPart(int kind, int index) const {
+        const auto *d = divisionFor(kind, index);
+        return d && d->source != index;
+    }
     QVector<CoincidentConstraint> coincidentConstraints;
     bool visible = true;
     // Segmenti di costruzione: indici in `segments` (linee di riferimento che

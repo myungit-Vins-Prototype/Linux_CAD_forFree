@@ -1,4 +1,5 @@
 #include <QAction>
+#include "forgeCad2026_dialogs.h"
 #include "cad_assembly_workspace.h"
 #include <QNativeGestureEvent>
 #include "cad_assembly.h"
@@ -241,7 +242,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
         event->accept();return;
     }
     if ((interactionLocked_ || documentReadOnly_) && !refPicking_ && !edgePicking_ && !trimPartPickFinished_
-        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchOffsetSelectionCallback_) {
+        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchEditSelectionCallback_) {
         if (event->button() == Qt::LeftButton && !releasingSelection_) {
             selectionPress_ = lastMousePosition_;
             selectionPending_ = true;
@@ -463,9 +464,13 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             return;
         }
         if (drawingTool_ == DrawingTool::Select) {
-            if (sketchOffsetSelectionCallback_) {
-                // Nel pannello Offset si scelgono entita', senza muovere
-                // poli, estremi o simboli dei vincoli.
+            if (sketchEditSelectionCallback_) {
+                // Dividi opera su una sola entità locale. Offset può aggiungere
+                // più entità e riferimenti esterni provvisori.
+                if (!sketchOffsetOriginal_) {
+                    selectSketchElement(rawPoint, false);
+                    return;
+                }
                 const auto hit = findSketchElement(rawPoint);
                 if (hit.kind >= 0) selectSketchElement(rawPoint, true);
                 else if(!selectOffsetReferenceAt(lastMousePosition_))
@@ -740,7 +745,7 @@ void CadViewport::mouseDoubleClickEvent(QMouseEvent *event) {
     // Fuori dallo schizzo, doppio clic su una parte del modello: si modifica
     // la funzione che l'ha creata (come dall'albero).
     if (!sketchMode_ && event->button() == Qt::LeftButton && editBodyCallback_ && !(interactionLocked_ || documentReadOnly_) && !refPicking_ && !edgePicking_ && !trimPartPickFinished_
-        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchOffsetSelectionCallback_) {
+        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchEditSelectionCallback_) {
         const SceneSelection hit = pickSceneObject(event->pos());
         if (hit.kind == SceneObjectKind::Sketch) {
             // Doppio clic su uno schizzo: lo si apre (come dall'albero).
@@ -814,6 +819,29 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
         EditablePointKind pointKind = EditablePointKind::Control;
         const bool onPoint = findCurveEditPoint(point, curveIndex, control, pointKind);
         if (!onPoint) curveIndex = findNearestFreeCurve(point);
+        const auto hit = onPoint ? SketchElementSelection{1, curveIndex} : findSketchElement(point);
+        const auto *active = activeSketchObject();
+        const auto *division = active ? active->divisionFor(hit.kind, hit.index) : nullptr;
+        const auto addDivisionAction = [&](CadMenu &menu) -> QAction * {
+            if (!division || interactionLocked_ || documentReadOnly_ || sketchEditSelectionCallback_) return nullptr;
+            return menu.addAction(ForgeCad::commandIcon(QStringLiteral("sketchDivide")),
+                                  QStringLiteral("Modifica divisione (%1 parti)…").arg(division->parts.size()));
+        };
+        const auto editDivision = [&] {
+            sketchSelections_ = {hit};
+            selectedPoints_.clear();
+            selectedConstraints_.clear();
+            selectionChanged();
+            sketchDivideDialog(window(), this);
+        };
+        if (division && (hit.kind == 0 || (active->curves.at(hit.index).tool != DrawingTool::Spline
+                                           && active->curves.at(hit.index).tool != DrawingTool::Nurbs))) {
+            CadMenu menu(this);
+            if (auto *action = addDivisionAction(menu))
+                if (menu.exec(event->globalPos()) == action) editDivision();
+            event->accept();
+            return;
+        }
         if (curveIndex >= 0) {
             CurveObject source = sketches_.at(activeSketch_).curves.at(curveIndex);
             if (source.tool == DrawingTool::Spline && source.tangentHandles.size() != source.controlPoints.size())
@@ -826,6 +854,7 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             const auto action = [&menu](const char *icon, const QString &label) {
                 return menu.addAction(ForgeCad::commandIcon(QLatin1String(icon)), label);
             };
+            QAction *divide = addDivisionAction(menu);
             QAction *edit = action("edit", QStringLiteral("Modifica punti e maniglie..."));
             QAction *insert = action("point", QStringLiteral("Aggiungi punto di controllo qui"));
             QAction *remove = onPoint && pointKind == EditablePointKind::Control
@@ -864,7 +893,9 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
                 event->accept();
                 return;
             }
-            if (chosen == edit || chosen == uniform || chosen == relax || chosen == limit) {
+            if (chosen == divide) {
+                editDivision();
+            } else if (chosen == edit || chosen == uniform || chosen == relax || chosen == limit) {
                 editFreeCurve(curveIndex, onPoint ? control : -1,
                               {chosen == uniform, chosen == relax, chosen == limit});
             } else if (chosen == comb) {
@@ -1140,7 +1171,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
         setCursor(Qt::CrossCursor);update();event->accept();return;
     }
     if ((assemblyBatch_ || interactionLocked_ || documentReadOnly_) && !refPicking_ && !edgePicking_ && !trimPartPickFinished_
-        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchOffsetSelectionCallback_) {
+        && !sketchPickCallback_ && !sketchEntityPickCallback_ && !sketchEditSelectionCallback_) {
         if (event->buttons() & Qt::LeftButton) {
             camera_.autoFit_ = false;
             orbitView(currentPosition - lastMousePosition_);
@@ -1326,7 +1357,7 @@ void CadViewport::mouseMoveEvent(QMouseEvent *event) {
             if (drawingTool_ == DrawingTool::Select) lastSnapKind_ = SnapKind::None;
             sketchHover_ = findSketchElement(rawPoint);
             if (drawingTool_ == DrawingTool::Select && !event->buttons()
-                && !sketchOffsetSelectionCallback_ && sketchHover_.kind < 0) {
+                && !sketchEditSelectionCallback_ && sketchHover_.kind < 0) {
                 int kind = -1, index = -1;
                 if (pickSketchReferencePlaneAxis(currentPosition, kind, index) && (kind == 1 || kind == 8)) {
                     int curve = -1, control = -1;

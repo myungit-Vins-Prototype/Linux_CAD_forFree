@@ -2373,7 +2373,7 @@ DocumentState CadViewport::documentState(bool normalizeVisibility ) const {
 void CadViewport::selectionChanged() {
     sketchReferenceHoverLabels_.clear(); sketchReferenceHoverSource_ = {};
     pruneActiveSketchReferences(true);
-    if (sketchOffsetSelectionCallback_) sketchOffsetSelectionCallback_();
+    if (sketchEditSelectionCallback_) sketchEditSelectionCallback_();
     if (constraintPanelCallback_) constraintPanelCallback_();
 }
 
@@ -2573,7 +2573,7 @@ static QString solveHistoryReferences(int index,QVector<SketchObject> &sketches_
         if (ref.kind == 9) ForgeCad::refreshCurvePierce(work, constraint, ref, sketches_, extrusions_);
         else ForgeCad::refreshSurfacePierce(work, constraint, *extrusions_.at(owner).forgeBody, ref, extrusions_.at(owner).name);
     }
-    if (!touched) return {};
+    if (!touched && work.divisions.isEmpty()) return {};
     const auto solved = ForgeCad::solveSketch(work);
     if (!solved.ok) {
         if (!work.linkedReferences.isEmpty() && work.referenceError.isEmpty()) work.referenceError = solved.error;

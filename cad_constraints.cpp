@@ -2276,6 +2276,12 @@ SketchAnalysis analyzeSketch(const SketchObject &sketch) {
             QVector<int> points; system.dependencies(entity, points);
             for (int point : points) fixedPoints.insert(point);
         }
+    for (const auto &division : sketch.divisions)
+        for (int i : division.parts) {
+            QVector<int> points;
+            system.dependencies({division.kind, i, -1}, points);
+            for (int point : points) fixedPoints.insert(point);
+        }
     fixedPoints.unite(rigidCurvePoints(system, sketch));
     const QVector<Block> blocks = buildBlocks(system, sketch, {}, true);
     QVector<double> r;
@@ -2344,7 +2350,7 @@ SketchAnalysis analyzeSketch(const SketchObject &sketch) {
     return analysis;
 }
 
-SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &targets) {
+static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<PointTarget> &targets) {
     SolveResult result;
     const auto nonFinite = [&] {
         result.ok = false;
@@ -2398,7 +2404,7 @@ SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &target
             const int ordinary=work.geometricConstraints.size();
             for(const auto &c:constraints) if(c.type==ConstraintType::Offset)
                 for(const auto &r:c.offset.copies) work.geometricConstraints.append(makeConstraint(work,ConstraintType::Fix,{r}));
-            result=solveSketch(work,targets);
+            result=solveSketchGeometry(work,targets);
             if(!result.ok) return result;
             int at=0;
             for(auto &c:constraints) if(c.type!=ConstraintType::Offset && at<ordinary) c=work.geometricConstraints[at++];
@@ -2462,6 +2468,14 @@ SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &target
     for (const auto &link : sketch.linkedReferences) if (link)
         for (const auto &entity : link->entities) {
             QVector<int> points; system.dependencies(entity, points);
+            for (int point : points) fixed.insert(point);
+        }
+    // I tratti divisi seguono la sorgente anche quando un altro elemento
+    // è vincolato a un punto di taglio.
+    for (const auto &division : sketch.divisions)
+        for (int i : division.parts) {
+            QVector<int> points;
+            system.dependencies({division.kind, i, -1}, points);
             for (int point : points) fixed.insert(point);
         }
     // Le curve derivate restano nella posizione attuale (rigide).
@@ -2652,6 +2666,30 @@ SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &target
         }
     }
     sketch = std::move(solved);
+    return result;
+}
+
+SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &targets) {
+    if (sketch.divisions.isEmpty()) return solveSketchGeometry(sketch, targets);
+    SketchObject work = sketch;
+    SolveResult result;
+    result.error = refreshSketchDivisions(work);
+    if (!result.error.isEmpty()) { result.ok = false; return result; }
+    // Una quota può spostare la sorgente. Al passaggio successivo anche
+    // gli elementi vincolati ai tagli seguono le nuove posizioni.
+    for (int pass = 0; pass < 8; ++pass) {
+        result = solveSketchGeometry(work, targets);
+        if (!result.ok) return result;
+        bool changed = false;
+        result.error = refreshSketchDivisions(work, &changed);
+        if (!result.error.isEmpty()) { result.ok = false; return result; }
+        if (!changed) {
+            sketch = std::move(work);
+            return result;
+        }
+    }
+    result.ok = false;
+    result.error = QStringLiteral("I vincoli collegati alla divisione non convergono.");
     return result;
 }
 

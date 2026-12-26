@@ -1,4 +1,223 @@
 // Incluso nel friend ViewportInteractionTest: esercita i veri gestori mouse.
+    static void sketchEqualDivision() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        SketchObject line;
+        line.segments = {{{0, 0}, {12, 16}}, {{10.5, 14}, {13, 14}}};
+        line.constructionSegments = {0};
+        SketchConstraint contact;
+        contact.type = ConstraintType::PointOnCurve;
+        contact.first = {0, 1, 0};
+        contact.second = {0, 0, -1};
+        contact.value = 1.;
+        line.geometricConstraints = {contact};
+        for (int n : {-1, 0, 1, kMaxSketchDivisionParts + 1})
+            require(!divideSketchEntity(line, {0, 0}, n).error.isEmpty() && line.segments.size() == 2,
+                    "numero di parti non valido senza modifiche");
+        const auto split = divideSketchEntity(line, {0, 0}, 4);
+        require(split.error.isEmpty() && line.divisions.size() == 1 && line.segments.size() == 6
+                && line.divisions.front().parts.size() == 4 && line.geometricConstraints.front().second == ConstraintRef{0, 0, -1},
+                "la divisione conserva la sorgente e i vincoli");
+        for (int i : line.divisions.front().parts) {
+            const auto &s = line.segments.at(i);
+            require(line.isConstructionSegment(i) && s.second - s.first == QPointF(3, 4),
+                    "segmenti uguali e di costruzione");
+        }
+        SketchObject measured;
+        measured.segments = {{{0, 0}, {20, 0}}};
+        auto dimension = makeConstraint(measured, ConstraintType::Distance, {{0, 0, -1}});
+        measured.geometricConstraints = {dimension};
+        require(divideSketchEntity(measured, {0, 0}, 4).error.isEmpty(), "divisione del segmento quotato");
+        measured.geometricConstraints[0].value = 36.;
+        require(solveSketch(measured).ok, "modifica della quota sorgente");
+        for (int i : measured.divisions[0].parts)
+            require(std::abs(QLineF(measured.segments[i].first, measured.segments[i].second).length() - 9.) < 1.e-8,
+                    "ogni tratto segue la quota sorgente");
+        measured.segments.append({{0, 2}, {5, 2}});
+        require(divideSketchEntity(measured, {0, 5}, 3).error.isEmpty()
+                && divideSketchEntity(measured, {0, 3}, 2).error.isEmpty() && measured.divisions.size() == 2
+                && measured.divisions[1].source == 3 && validSketchDivisions(measured), "due divisioni e compattazione");
+        removeSketchEntities(measured, {0}, {});
+        require(measured.divisions.size() == 1 && validSketchDivisions(measured) && measured.segments.size() == 4
+                && measured.divisions[0].source == 0, "elimina un gruppo e conserva la seconda divisione");
+        SketchObject small;
+        small.segments = {{{0, 0}, {3 * sketchConnectionTolerance(), 0}}};
+        require(!divideSketchEntity(small, {0, 0}, 4).error.isEmpty() && small.segments.size() == 1,
+                "rifiuta frammenti troppo corti");
+        auto link = std::make_shared<SketchLinkedReference>();
+        link->entities = {{0, 0, -1}};
+        line.linkedReferences = {link};
+        require(!divideSketchEntity(line, {0, 0}, 3).error.isEmpty() && line.segments.size() == 6,
+                "divisione bloccata sui riferimenti associativi");
+
+        const auto checkCurve = [](CurveObject curve, int n) {
+            recalculateCurve(curve);
+            SketchObject sketch;
+            sketch.curves = {curve};
+            const auto original = curveGeometry(curve).front();
+            const auto length = arcLength(*original.curve, original.range);
+            const auto preview = previewSketchDivision(sketch, {1, 0}, n);
+            const bool circle = curve.tool == DrawingTool::Circle;
+            require(preview.error.isEmpty() && preview.cuts.size() == (circle ? n : n - 1)
+                    && std::abs(preview.partLength - length / n) < 1.e-8, "tagli e lunghezza in anteprima");
+            const auto result = divideSketchEntity(sketch, {1, 0}, n);
+            require(result.error.isEmpty() && sketch.curves.size() == n + 1 && sketch.divisions.size() == 1
+                    && sketch.divisions[0].parts.size() == n && sketch.curves[0].construction,
+                    "sorgente di costruzione e tratti di profilo separati");
+            for (int i = 0; i < n; ++i) {
+                const auto &part = sketch.curves.at(i + 1);
+                require(part.tool == (circle ? DrawingTool::Arc : curve.tool) && part.construction == curve.construction,
+                        "tipo della curva divisa");
+                const auto geometry = curveGeometry(part).front();
+                require(std::abs(arcLength(*geometry.curve, geometry.range) - length / n) < 1.e-8,
+                        "lunghezza uniforme sulla geometria risultante");
+                for (double f : {0., 0.3, 0.7, 1.}) {
+                    const auto p = geometry.curve->point(geometry.range.lo + f * geometry.range.length());
+                    require(projectPoint(*original.curve, p, original.range).distance < 1.e-8, "forma della curva invariata");
+                }
+                const int start = part.tool == DrawingTool::Arc ? 1 : 0;
+                if (i || circle) {
+                    const auto &previous = sketch.curves.at(1 + (i + n - 1) % n);
+                    require(part.controlPoints[start] == previous.controlPoints.back()
+                            && QLineF(preview.cuts.at(circle ? i : i - 1), part.controlPoints[start]).length() < 1.e-8,
+                            "taglio comune identico e coerente con l'anteprima");
+                }
+            }
+            DocumentState document, restored;
+            document.sketches = {sketch};
+            QByteArray bytes;
+            require(encodeDocument(document, bytes, false).isEmpty() && decodeDocument(bytes, restored).isEmpty()
+                    && restored.sketches.size() == 1 && restored.sketches[0].divisions.size() == 1
+                    && restored.sketches[0].divisions[0].parts.size() == n, "divisione associativa PRT senza cache");
+            auto &loaded = restored.sketches.front();
+            if (circle) require(loaded.curves[1].controlPoints[1] == curve.controlPoints[1], "origine sul raggio del cerchio");
+            const auto checkLengths = [&](int count) {
+                const auto source = curveGeometry(loaded.curves.front()).front();
+                const double target = arcLength(*source.curve, source.range) / count;
+                require(loaded.divisions.size() == 1 && loaded.divisions[0].parts.size() == count
+                        && loaded.curves.size() == count + 1, "nessuna divisione annidata");
+                for (int i : loaded.divisions[0].parts) {
+                    const auto shape = curveGeometry(loaded.curves.at(i));
+                    require(shape.size() == 1 && std::abs(arcLength(*shape.front().curve, shape.front().range) - target) < 1.e-8,
+                            "lunghezza uniforme dopo modifica di numero o sorgente");
+                }
+            };
+            checkLengths(n);
+            require(divideSketchEntity(loaded, {1, 1}, n + 2).error.isEmpty(), "aumenta le parti dal tratto selezionato");
+            checkLengths(n + 2);
+            if (curve.tool == DrawingTool::Spline) loaded.curves[0].tangentHandles[0].second += QPointF(2, 6);
+            else if (curve.tool == DrawingTool::Nurbs) loaded.curves[0].weights[1] = 2.6;
+            else loaded.curves[0].controlPoints[1] += QPointF(0, -3);
+            require(solveSketch(loaded).ok, "rigenerazione della divisione dopo modifica della curva");
+            checkLengths(n + 2);
+            require(divideSketchEntity(loaded, {1, 0}, 3).error.isEmpty(), "riduci le parti dopo riapertura");
+            checkLengths(3);
+            loaded.divisions[0].parts[1] = 0;
+            require(!validSketchDivisions(loaded) && !encodeDocument(restored, bytes, false).isEmpty(),
+                    "esclusi cicli e indici duplicati");
+        };
+        CurveObject curve;
+        curve.tool = DrawingTool::Circle;
+        curve.controlPoints = {{3, 4}, {3, -6}};
+        checkCurve(curve, 2);
+        checkCurve(curve, 7);
+        curve.tool = DrawingTool::Arc;
+        curve.controlPoints.append({13, 4});
+        checkCurve(curve, 3);
+        curve = {};
+        curve.tool = DrawingTool::Spline;
+        curve.controlPoints = {{0, 0}, {1, 4}, {26, 6}, {28, -8}};
+        checkCurve(curve, 9);
+        curve.controlPoints = {{0, 0}, {5, 0}, {10, 0}};
+        checkCurve(curve, 2); // Divisione esatta su un nodo esistente.
+        curve = {};
+        curve.tool = DrawingTool::Nurbs;
+        curve.construction = true;
+        curve.degree = 2;
+        curve.controlPoints = {{0, 0}, {3, 8}, {12, 4}, {17, -6}, {30, 2}};
+        curve.weights = {1, .32, 2, 1.4, 1};
+        curve.knots = {2, 2, 2, 2.2, 7, 10, 10, 10};
+        checkCurve(curve, 11);
+    }
+
+    static void sketchDividePanel() {
+        QMainWindow window;
+        CadViewport view(&window);
+        view.resize(800, 600);
+        view.createSketch(0, QStringLiteral("Divisione"));
+        view.sketches_[0].segments = {{{-3, 0}, {3, 0}}};
+        bool opened = false, picked = false, preview = false;
+        const auto findPanel = [&] {
+            auto *panel = window.findChild<QDialog *>();
+            if (!panel)
+                for (auto *widget : QApplication::topLevelWidgets())
+                    if (auto *other = qobject_cast<QDialog *>(widget)) other->reject();
+            return panel;
+        };
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = findPanel();
+            if (!dialog) return;
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            auto *count = dialog->findChild<QSpinBox *>();
+            opened = buttons && count && !buttons->button(QDialogButtonBox::Ok)->isEnabled();
+            if (opened) {
+                const auto at = view.projectWorldPoint(view.mapSketchPoint(QPointF(2, 0), view.sketches_[0]));
+                QMouseEvent press(QEvent::MouseButtonPress, at, at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                view.mousePressEvent(&press);
+                QMouseEvent release(QEvent::MouseButtonRelease, at, at, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                view.mouseReleaseEvent(&release);
+                picked = buttons->button(QDialogButtonBox::Ok)->isEnabled();
+                count->setValue(5);
+                preview = view.sketchDivisionPreview_.size() == 4 && view.sketches_[0].segments.size() == 1;
+            }
+            dialog->reject();
+        });
+        require(!sketchDivideDialog(&window, &view) && opened && picked && preview && !view.sketchEditSelectionCallback_
+                && view.sketchDivisionPreview_.isEmpty() && view.sketches_[0].segments.size() == 1,
+                "Dividi selezione, anteprima e annullamento");
+        view.sketchSelections_ = {{0, 0}};
+        QTimer::singleShot(0, &window, [&] {
+            if (auto *dialog = findPanel()) {
+                dialog->findChild<QSpinBox *>()->setValue(4);
+                auto *ok = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+                if (ok->isEnabled()) ok->click();
+                else dialog->reject();
+            }
+        });
+        require(sketchDivideDialog(&window, &view) && view.sketches_[0].segments.size() == 5
+                && view.sketches_[0].divisions.size() == 1 && view.sketchDivisionPreview_.isEmpty(),
+                "Dividi conferma con preselezione e legame persistente");
+        view.undo();
+        require(view.sketches_[0].segments.size() == 1 && view.sketches_[0].divisions.isEmpty(), "Undo singolo di Dividi");
+        view.redo();
+        require(view.sketches_[0].segments.size() == 5, "Redo di Dividi");
+        view.selectSketch(0);
+        view.sketchSelections_ = {{0, 3}};
+        bool stored = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto *dialog = findPanel()) {
+                auto *box = dialog->findChild<QSpinBox *>();
+                stored = box->value() == 4 && view.sketchDivisionPreview_.size() == 3;
+                box->setValue(6);
+                dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            }
+        });
+        require(sketchDivideDialog(&window, &view) && stored && view.sketches_[0].divisions[0].parts.size() == 6,
+                "modifica da pannello della divisione esistente");
+        view.pointDragPosition_ = {3, 0};
+        view.dragSnapshot_ = view.documentState();
+        view.dragRecorded_ = false;
+        view.dragSketchPoint({9, 0});
+        for (int i : view.sketches_[0].divisions[0].parts)
+            require(view.sketches_[0].segments[i].second - view.sketches_[0].segments[i].first == QPointF(2, 0),
+                    "divisione uniforme durante il trascinamento");
+        view.undo();
+        require(view.sketches_[0].divisions[0].parts.size() == 6 && view.sketches_[0].segments[0].second == QPointF(3, 0),
+                "Undo del trascinamento conserva il numero di parti");
+        view.undo();
+        require(view.sketches_[0].divisions[0].parts.size() == 4, "Undo del numero di parti");
+    }
+
     static void sketchInputFeedback() {
         QString renderer;
         CadViewport view;

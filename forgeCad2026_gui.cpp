@@ -391,6 +391,7 @@ struct PdfWindow::WindowSetup {
     QAction * trimTool{};
     QAction * extendTool{};
     QAction * splitTool{};
+    QAction * sketchDivideAction{};
     QAction * sketchFilletTool{};
     QAction * sketchChamferTool{};
     QAction * snapAction{};
@@ -3128,6 +3129,7 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     auto &trimTool = setup.trimTool;
     auto &extendTool = setup.extendTool;
     auto &splitTool = setup.splitTool;
+    auto &sketchDivideAction = setup.sketchDivideAction;
     auto &sketchFilletTool = setup.sketchFilletTool;
     auto &sketchChamferTool = setup.sketchChamferTool;
     auto &snapAction = setup.snapAction;
@@ -3239,6 +3241,9 @@ void PdfWindow::initializeSketchCommands(WindowSetup &setup) {
     trimTool = addEditTool(QStringLiteral("Taglia"), DrawingTool::Trim, Qt::Key_T);
     extendTool = addEditTool(QStringLiteral("Estendi"), DrawingTool::Extend, Qt::Key_E);
     splitTool = addEditTool(QStringLiteral("Spezza"), DrawingTool::Split, Qt::Key_S);
+    sketchDivideAction = editToolMenu->addAction(QStringLiteral("Dividi in parti uguali…"));
+    sketchDivideAction->setToolTip(QStringLiteral("Dividi un segmento, cerchio, arco, spline o NURBS in tratti della stessa lunghezza"));
+    connect(sketchDivideAction, &QAction::triggered, this, [this, viewport] { sketchDivideDialog(this, viewport); });
     sketchFilletTool = addEditTool(QStringLiteral("Raccordo..."), DrawingTool::Fillet, Qt::Key_R);
     sketchChamferTool = addEditTool(QStringLiteral("Smusso..."), DrawingTool::Chamfer, Qt::Key_M);
     // Raggio o distanza chiesti quando si sceglie lo strumento.
@@ -3827,6 +3832,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     auto &trimTool = setup.trimTool;
     auto &extendTool = setup.extendTool;
     auto &splitTool = setup.splitTool;
+    auto &sketchDivideAction = setup.sketchDivideAction;
     auto &sketchFilletTool = setup.sketchFilletTool;
     auto &sketchChamferTool = setup.sketchChamferTool;
     auto &snapAction = setup.snapAction;
@@ -3889,6 +3895,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
         {tangentArcTool, QStringLiteral("arcTangent")}, {polygonTool, QStringLiteral("polygon")}, {polygonSidesAction, QStringLiteral("polygonSides")},
         {slotTool, QStringLiteral("slot")}, {pointTool, QStringLiteral("point")}, {rectangleTool, QStringLiteral("rectangle")}, {centerRectangleTool, QStringLiteral("centerRectangle")}, {ellipseTool, QStringLiteral("ellipse")}, {ellipseExtremesTool, QStringLiteral("ellipseExtremes")},
         {trimTool, QStringLiteral("trim")}, {extendTool, QStringLiteral("extend")}, {splitTool, QStringLiteral("split")},
+        {sketchDivideAction, QStringLiteral("sketchDivide")},
         {sketchFilletTool, QStringLiteral("sketchFillet")}, {sketchChamferTool, QStringLiteral("sketchChamfer")},
         {toggleConstruction, QStringLiteral("toggleConstruction")}, {symmetryAxisAction, QStringLiteral("symmetryAxis")}, {constraintsAction, QStringLiteral("constraints")},
         {sketchLinearPattern, QStringLiteral("sketchPatternLinear")}, {sketchCircularPattern, QStringLiteral("sketchPatternCircular")},
@@ -4141,7 +4148,7 @@ void PdfWindow::initializeToolbarsAndStatus(WindowSetup &setup) {
     drawingToolbar->addAction(ellipseExtremesTool);
     flyout(drawingToolbar, {splineTool, nurbsTool}, QStringLiteral("Curve: la freccia per le altre"));
     drawingToolbar->addSeparator();
-    flyout(drawingToolbar, {trimTool, extendTool, splitTool}, QStringLiteral("Taglia, estendi, spezza: la freccia per gli altri"));
+    flyout(drawingToolbar, {trimTool, extendTool, splitTool, sketchDivideAction}, QStringLiteral("Taglia, estendi, spezza o dividi in parti uguali"));
     flyout(drawingToolbar, {sketchFilletTool, sketchChamferTool}, QStringLiteral("Raccordo e smusso: la freccia per l'altro"));
     drawingToolbar->addAction(toggleConstruction); drawingToolbar->addAction(symmetryAxisAction);
     drawingToolbar->addAction(sketchOffsetAction);
