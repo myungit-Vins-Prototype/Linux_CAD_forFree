@@ -19085,6 +19085,16 @@ static void solidTrims() {
                             && std::all_of(mesh.faces.begin(), mesh.faces.end(),
                                 [](const Kernel::FaceMesh &face) { return !face.triangles.empty(); }),
                         "Flacone: tutte le facce del raccordo sono tassellate");
+                const auto mass = Kernel::massProperties(body, 1e-9);
+                double volume = 0.;
+                for (const auto &face : mesh.faces)
+                    for (const auto &t : face.triangles) {
+                        const auto &a = face.points[t[0]];
+                        volume += dot(a - mass.centroid, cross(face.points[t[1]] - a, face.points[t[2]] - a)) / 6.;
+                    }
+                require(std::isfinite(mass.volume) && mass.volume > 0.
+                            && std::abs(volume - mass.volume) < .01 * mass.volume,
+                        "Flacone: volume finito e coerente con la mesh del raccordo");
             };
             const Kernel::Body joined = Kernel::blendEdges(base, {singular, threadEnd}, 0.3, false);
             require(Kernel::checkBody(joined).empty() && joined.faces().size() == 35 && joined.edges().size() == 50,

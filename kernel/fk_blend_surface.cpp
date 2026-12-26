@@ -4855,8 +4855,19 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                     // approssimano il proprio supporto entro la tolleranza.
                     const Surface &E = *body.face(end.face).surface;
                     const Surface &supportB = *body.face(end.secondFace).surface;
-                    const SurfaceProjection ea = projectPoint(E, ra), eq = projectPoint(E, q);
-                    const SurfaceProjection eb = projectPoint(supportB, rb), eq2 = projectPoint(supportB, q);
+                    // Le proiezioni indipendenti possono cadere ai due lati
+                    // del taglio periodico. Conservare il ramo locale anche
+                    // nelle tracce UV usate per ricostruire le SP-curve.
+                    const auto localEnd = [&](const Surface &surface, const SurfaceProjection &from) {
+                        auto to = projectPoint(surface, q);
+                        if (surface.isUPeriodic())
+                            to.u = from.u + std::remainder(to.u - from.u, surface.uPeriod());
+                        if (surface.isVPeriodic())
+                            to.v = from.v + std::remainder(to.v - from.v, surface.vPeriod());
+                        return to;
+                    };
+                    const SurfaceProjection ea = projectPoint(E, ra), eq = localEnd(E, ea);
+                    const SurfaceProjection eb = projectPoint(supportB, rb), eq2 = localEnd(supportB, eb);
                     const double allowed = 0.01 * size;
                     const auto pathSample = [](const Surface &support, double u0, double v0, double u1, double v1,
                                                double f, Vec3 &p, Vec3 &dp) {
