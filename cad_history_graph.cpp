@@ -463,7 +463,7 @@ QVector<Dependency> dependencies(int index, const DocumentState &document) {
         addBodyDependency(result, features, index, feature.firstBody, QStringLiteral("superficie"));
         if (feature.secondBody >= 0) addBodyDependency(result, features, index, feature.secondBody, QStringLiteral("strumento"));
         for (int tool : feature.booleanTools)
-            addBodyDependency(result, features, index, tool, QStringLiteral("superficie di taglio"));
+            addBodyDependency(result, features, index, tool, feature.trimSharedTool ? QStringLiteral("corpo da tagliare") : QStringLiteral("superficie di taglio"));
         if (feature.sketchIndex >= 0)
             addSketchDependency(result, sketches, index, feature.sketchIndex,
                                 feature.trimKeepAll ? QStringLiteral("schizzo di divisione") : QStringLiteral("schizzo di taglio"));
@@ -516,6 +516,7 @@ QVector<Dependency> dependencies(int index, const DocumentState &document) {
         break;
     case BodyFeature::BoundarySurface:
         addRefs(Family::Planar, QStringLiteral("curva %1"), true);
+        addRefs(Family::RuledSecond, QStringLiteral("faccia adiacente %1"), true);
         break;
     case BodyFeature::FillSurface:
         addRefs(Family::Planar, QStringLiteral("contorno %1"), true);

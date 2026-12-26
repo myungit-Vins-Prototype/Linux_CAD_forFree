@@ -2520,10 +2520,12 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
         if (split && definition.sketchIndex < 0 && definition.firstBody >= 0) {
             bodies.removeAll(definition.firstBody);
             definition.secondBody = bodies.value(0, -1);
-        } else if (!split && definition.sketchIndex < 0 && bodies.size() >= 3 && bodies.front() == definition.firstBody) {
-            definition.secondBody = bodies.at(1);
-            definition.booleanTools = bodies.mid(2);
-            definition.trimRegions.resize(bodies.size());
+        } else if (!split && !bodies.isEmpty()) {
+            // Le superfici preselezionate sono tutte bersagli dello stesso
+            // strumento. La modalità con più strumenti si sceglie nel pannello.
+            definition.firstBody = bodies.front();
+            definition.booleanTools = bodies.mid(1);
+            definition.trimSharedTool = bodies.size() > 1;
         }
         const QString name = (split ? QStringLiteral("Divisione %1") : QStringLiteral("Taglio %1"))
             .arg(viewport->extrusions().size() + 1);
@@ -5373,7 +5375,8 @@ void PdfWindow::rebuildModelTree() {
                          ForgeCad::formatLength(body.thread.pitch, 6, true, this), ForgeCad::formatLength(body.thread.length, 6, true, this),
                          body.thread.leftHanded ? QStringLiteral(", sinistrorsa") : QString()));
             } else if (body.feature == BodyFeature::BoundarySurface) {
-                item->setToolTip(0, QStringLiteral("Superficie tra %1 curve").arg(body.planarRefs.size()));
+                item->setToolTip(0, QStringLiteral("Superficie tra %1 curve, %2 facce adiacenti%3").arg(body.planarRefs.size())
+                    .arg(body.ruledSecond.size()).arg(body.notice.isEmpty() ? QString() : QStringLiteral("\n") + body.notice));
             } else if (body.feature == BodyFeature::FillSurface) {
                 item->setToolTip(0, QStringLiteral("Riempimento di %1 curve, %2 guide, %3 facce adiacenti (%4)%5")
                     .arg(body.planarRefs.size()).arg(body.ruledFirst.size()).arg(body.ruledSecond.size())
@@ -5660,7 +5663,22 @@ void PdfWindow::rebuildModelTree() {
             if (body.feature == BodyFeature::SheetTrim) {
                 const QString tool = body.secondBody >= 0 ? extrusions.value(body.secondBody).name
                     : body.sketchIndex >= 0 ? sketches.value(body.sketchIndex).name : planeNames().value(body.trimPlane);
-                children.append(QStringLiteral("Strumento: ") + tool);
+                children.append(body.trimSharedTool && body.trimBoth
+                    ? QStringLiteral("Strumento rifilato: %1 · parti %2: %3").arg(tool,
+                        body.trimRemove ? QStringLiteral("eliminate") : QStringLiteral("conservate"))
+                        .arg(body.trimRegions.value(1 + body.booleanTools.size()).size())
+                    : QStringLiteral("Strumento: ") + tool);
+                if (body.trimRemove) children.append(QStringLiteral("Taglio · elimina le parti selezionate"));
+                if (body.trimSharedTool) {
+                    const auto targets = QVector<int>{body.firstBody} + body.booleanTools;
+                    for (int i = 0; i < targets.size(); ++i) {
+                        QString text = extrusions.value(targets[i]).name;
+                        if (i < body.trimRegions.size())
+                            text += (body.trimRemove ? QStringLiteral(" · parti eliminate: %1")
+                                                     : QStringLiteral(" · parti conservate: %1")).arg(body.trimRegions[i].size());
+                        children.append(text);
+                    }
+                }
                 if (body.secondBody < 0 && body.sketchIndex >= 0) {
                     static const char *modes[] = {"toglie le parti dentro il profilo", "tiene solo le parti dentro il profilo", "divide le facce"};
                     children.append(body.trimProject ? QStringLiteral("Proiezione sulla prima faccia: ") + QString::fromLatin1(modes[qBound(0, body.projectionMode, 2)])

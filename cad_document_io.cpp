@@ -709,6 +709,8 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
         out << quint32(body.loftCorrespondences.size());
         for (const auto &row : body.loftCorrespondences) out << row.reverse << row.positions;
     }
+    if (version >= 107 && body.feature == BodyFeature::SheetTrim) out << body.trimSharedTool;
+    if (version >= 108 && body.feature == BodyFeature::SheetTrim) out << body.trimRemove;
     if (version >= 71) {
         out << quint32(body.trimRegions.size());
         for (const auto &group : body.trimRegions) {
@@ -1194,10 +1196,12 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
             body.loftCorrespondences.append(std::move(row));
         }
     }
+    if (version >= 107 && body.feature == BodyFeature::SheetTrim) in >> body.trimSharedTool;
+    if (version >= 108 && body.feature == BodyFeature::SheetTrim) in >> body.trimRemove;
     if (version >= 71) {
         quint32 groups = 0;
         if (!readCount(in, groups, 4) ||
-            (groups && (body.feature != BodyFeature::SheetTrim || groups != quint32(2 + body.booleanTools.size()))))
+            (groups && (body.feature != BodyFeature::SheetTrim || groups != quint32((body.trimSharedTool && !body.trimBoth ? 1 : 2) + body.booleanTools.size()))))
             return false;
         if (!in.readRecords(body.trimRegions, groups, [&](QVector<SpatialPoint> &group) {
             quint32 points = 0;
@@ -1252,6 +1256,8 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
     if (version >= 93 && body.feature == BodyFeature::SheetTrim) {
         in >> body.trimKeepAll;
         if (body.trimKeepAll && !validSheetDivision(body)) return false;
+        if (body.trimSharedTool && ((body.trimBoth && version < 109) || !validSharedTrim(body))) return false;
+        if (!validTrimRemoval(body)) return false;
     }
     if (version >= 95 && body.feature == BodyFeature::Transform) {
         qint32 kind = 0;
@@ -2523,9 +2529,15 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 if (version < 93) return QStringLiteral("La divisione di superficie richiede il formato 93.");
                 if (!validSheetDivision(body)) return QStringLiteral("Riferimenti della divisione di superficie non validi.");
             }
+            if (body.trimRemove && (version < 108 || !validTrimRemoval(body)))
+                return QStringLiteral("Parti da eliminare non valide o formato precedente al 108.");
+            if (body.trimSharedTool && body.trimBoth && version < 109)
+                return QStringLiteral("Il rifilo dello strumento comune richiede il formato 109.");
+            if (body.trimSharedTool && (version < 107 || !validSharedTrim(body)))
+                return QStringLiteral("Taglio con strumento comune non valido o formato precedente al 107.");
             if (!body.trimRegions.isEmpty()) {
                 if (version < 71) return QStringLiteral("Il rifilo multiplo richiede il formato 71.");
-                if (body.feature != BodyFeature::SheetTrim || body.trimRegions.size() != 2 + body.booleanTools.size())
+                if (body.feature != BodyFeature::SheetTrim || body.trimRegions.size() != (body.trimSharedTool && !body.trimBoth ? 1 : 2) + body.booleanTools.size())
                     return QStringLiteral("Le regioni del rifilo non corrispondono ai corpi selezionati.");
                 for (const auto &group : body.trimRegions) for (const auto &p : group)
                     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
@@ -2697,6 +2709,8 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
         if (body.move.mate.kind>=MateKind::Coincident) version=std::max<quint16>(version,99);
         if (body.move.mate.kind == MateKind::ClosedChain) version = std::max<quint16>(version, 97);
         if (body.move.mate.kind != MateKind::None) version = std::max<quint16>(version, 96);
+        if (body.trimRemove) version = std::max<quint16>(version, 108);
+        if (body.trimSharedTool) version = std::max<quint16>(version, body.trimBoth ? 109 : 107);
         if (body.trimKeepAll) version = std::max<quint16>(version, 93);
         if (std::any_of(body.spatialSketch.entities.begin(), body.spatialSketch.entities.end(),
                         [](const SpatialCurve3D &entity) { return entity.bridge.has_value(); }))

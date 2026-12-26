@@ -7,6 +7,40 @@
 
 namespace ForgeCad {
 
+bool validTrimRemoval(const ExtrusionObject &body) {
+    if (!body.trimRemove) return true;
+    if (body.feature != BodyFeature::SheetTrim || body.operation >= 0 || body.trimKeepAll || body.trimProject)
+        return false;
+    if (body.trimSharedTool) return validSharedTrim(body);
+    if (body.firstBody < 0 || body.secondBody < 0 || body.firstBody == body.secondBody || body.sketchIndex >= 0)
+        return false;
+    // Il rifilo semplice di entrambi i corpi usa trimKeep e trimToolKeep.
+    if (body.trimRegions.isEmpty()) return body.trimBoth && body.booleanTools.isEmpty();
+    if (body.trimRegions.size() != 2 + body.booleanTools.size()) return false;
+    if (!body.trimBoth) return !body.trimRegions.front().isEmpty();
+    return std::any_of(body.trimRegions.cbegin(), body.trimRegions.cend(), [](const auto &group) { return !group.isEmpty(); });
+}
+
+bool validSharedTrim(const ExtrusionObject &body) {
+    if (!body.trimSharedTool || body.feature != BodyFeature::SheetTrim || body.operation >= 0 ||
+        body.trimKeepAll || body.firstBody < 0 || body.secondBody < -1 ||
+        body.sketchIndex < -1 || body.secondBody == body.firstBody ||
+        (body.secondBody >= 0 && body.sketchIndex >= 0) || body.trimPlane < 0 || body.trimPlane > 2) return false;
+    QSet<int> seen{body.firstBody, body.secondBody};
+    for (const int index : body.booleanTools) {
+        if (index < 0 || seen.contains(index)) return false;
+        seen.insert(index);
+    }
+    if (body.trimBoth) {
+        return body.secondBody >= 0 && !body.trimProject && body.trimRegions.size() == 2 + body.booleanTools.size()
+            && std::any_of(body.trimRegions.cbegin(), body.trimRegions.cend(), [](const auto &group) { return !group.isEmpty(); });
+    }
+    if (body.trimProject) return !body.trimRemove && body.sketchIndex >= 0 && body.trimRegions.isEmpty()
+        && body.projectionMode >= 0 && body.projectionMode <= 2;
+    return body.trimRegions.size() == 1 + body.booleanTools.size()
+        && std::all_of(body.trimRegions.cbegin(), body.trimRegions.cend(), [](const auto &group) { return !group.isEmpty(); });
+}
+
 bool hasGeometry(const ExtrusionObject &body) {
     if (isCurveBody(body)) return body.curve != nullptr;
     if (isDatumBody(body)) return body.datumValid;
@@ -91,6 +125,11 @@ QVector<int> bodyOperands(const ExtrusionObject &body) {
     case BodyFeature::ProjectedCurve: return body.projectionMode == 1 ? QVector<int>{} : QVector<int>{body.firstBody};
     case BodyFeature::Sew: return QVector<int>{body.firstBody} + body.booleanTools;
     case BodyFeature::SheetTrim:
+        if (body.trimSharedTool) {
+            auto result = QVector<int>{body.firstBody} + body.booleanTools;
+            if (body.secondBody >= 0) result.append(body.secondBody);
+            return result;
+        }
         if (!body.trimRegions.isEmpty()) return QVector<int>{body.firstBody, body.secondBody} + body.booleanTools;
         return body.secondBody >= 0 ? QVector<int>{body.firstBody, body.secondBody} : QVector<int>{body.firstBody};
     case BodyFeature::Helix: return body.helix.source != 0 ? QVector<int>{body.firstBody} : QVector<int>{};
@@ -285,6 +324,11 @@ QVector<int> hiddenOperands(const ExtrusionObject &body) {
     if (body.feature == BodyFeature::VolumetricStructure) return {body.firstBody};
     if (body.feature == BodyFeature::Sew) return QVector<int>{body.firstBody} + body.booleanTools;
     if (body.feature == BodyFeature::SheetTrim) {
+        if (body.trimSharedTool) {
+            auto hidden = QVector<int>{body.firstBody} + body.booleanTools;
+            if (body.trimBoth) hidden.append(body.secondBody);
+            return hidden;
+        }
         if (!body.trimBoth || body.secondBody < 0) return {body.firstBody};
         if (!body.trimRegions.isEmpty()) return QVector<int>{body.firstBody, body.secondBody} + body.booleanTools;
         return {body.firstBody, body.secondBody};

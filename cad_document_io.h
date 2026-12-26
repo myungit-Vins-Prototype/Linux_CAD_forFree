@@ -63,7 +63,10 @@ inline constexpr const char *kDocumentSuffix = "prt";
 // Il formato 103 conserva classe e diametro del preforo e la costruzione storica.
 // Il formato 104 conserva i centri multipli e le sorgenti della filettatura.
 // Formato 106: divisioni associative delle curve di schizzo.
-inline constexpr quint16 kDocumentFormatVersion = 106;
+// Formato 107: taglio di più corpi con un solo strumento e parti per corpo.
+// Formato 108: parti selezionate per eliminazione in Taglia superficie.
+// Formato 109: un gruppo finale per le parti dello strumento comune rifilato.
+inline constexpr quint16 kDocumentFormatVersion = 109;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.

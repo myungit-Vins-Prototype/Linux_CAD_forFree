@@ -1665,10 +1665,12 @@ bool BodyPicker::handle(bool picked, const GeometryRef &ref) {
         return true;
     }
     // Entita' (o punto) di uno schizzo, se l'elenco ha gli schizzi.
-    if (sketchStart_ >= 0 && combo_ && (ref.kind == 6 || ref.kind == 7) && ref.index >= 0 && sketchStart_ + ref.index < combo_->count()) {
+    const int sketchRow = sketchStart_ >= 0 && combo_ && (ref.kind == 6 || ref.kind == 7) && ref.index >= 0
+        ? combo_->findData(ref.index) : -1;
+    if (sketchRow >= 0 && sketchRow >= sketchStart_) {
         handling_ = true;
         waiting_ = false;
-        combo_->setCurrentIndex(sketchStart_ + ref.index);
+        combo_->setCurrentIndex(sketchRow);
         stop();
         handling_ = false;
         if (changed) changed();

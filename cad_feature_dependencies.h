@@ -11,6 +11,8 @@ bool isCurveBody(const ExtrusionObject &body);
 bool isDatumBody(const ExtrusionObject &body);
 bool isShapeBody(const ExtrusionObject &body);
 bool mergingFeature(const ExtrusionObject &body);
+bool validSharedTrim(const ExtrusionObject &body);
+bool validTrimRemoval(const ExtrusionObject &body);
 bool isBodyRef(const GeometryRef &ref);
 bool isSketchRef(const GeometryRef &ref);
 

@@ -292,6 +292,8 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     for (int body : d.mergeBodies) parts << QString::number(body);
     parts << QStringLiteral("T");
     for (int body : d.booleanTools) parts << QString::number(body);
+    if (d.trimRemove) parts << QStringLiteral("TrimRemove");
+    if (d.trimSharedTool) parts << QStringLiteral("TrimSharedTool");
     if (!d.trimRegions.isEmpty()) {
         parts << QStringLiteral("Rifilo") << QString::number(d.trimRegions.size());
         for (const auto &group : d.trimRegions) {

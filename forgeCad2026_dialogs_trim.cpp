@@ -15,14 +15,14 @@ using ForgeCad::Gui::runUntilApplied;
 
 bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, int replaced, ExtrusionObject definition,
                        const std::function<QString(const ExtrusionObject &)> &apply) {
-    // Superficie e strumento: i corpi che esistono in quel punto della storia, non le feature.
+    // Superfici e strumento: i corpi che esistono in quel punto della storia, non le feature.
     const QVector<int> savedBodies = QVector<int>{definition.firstBody, definition.secondBody} + definition.booleanTools;
     const bool split = definition.trimKeepAll;
     const QVector<int> sheets = operandBodies(viewport, replaced, savedBodies, [split](const ExtrusionObject &body) {
         return !split || (body.forgeBody && body.forgeBody->isSheet());
     });
     QVector<int> tools = operandBodies(viewport, replaced, savedBodies, [](const ExtrusionObject &) { return true; });
-    const int historyEnd = replaced >= 0 ? replaced : int(viewport->extrusions().size());
+    const int historyEnd = replaced >= 0 ? replaced : viewport->historyPosition();
     for (int index = 0; index < historyEnd; ++index)
         if (viewport->extrusions().at(index).feature == BodyFeature::DatumPlane
             && viewport->extrusions().at(index).datumValid && !tools.contains(index)) tools.append(index);
@@ -36,66 +36,67 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     dialog.setSizeIdentity(split ? QStringLiteral("splitSurface") : QStringLiteral("trim"));
     dialog.setObjectName(split ? QStringLiteral("splitSurfaceDialog") : QStringLiteral("trimDialog"));
     if (split) dialog.setMinimumHeight(350);
+    else {
+        // Anche una dimensione salvata dal pannello a un solo corpo deve
+        // lasciare visibili elenco e strumento. Il dock limita alla vista.
+        dialog.setMinimumSize(394, 750);
+        dialog.setProperty("functionPanelPreferredWidth", 414);
+    }
     if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
     dialog.setWindowTitle(title);
     auto *form = dialog.createScrollableForm();
     auto *modeBox = new QComboBox(&dialog);
     modeBox->setObjectName(QStringLiteral("trimMode"));
-    modeBox->addItems({QStringLiteral("Con uno strumento"), QStringLiteral("Tra due superfici (solidi)"),
-                       QStringLiteral("Con più superfici")});
-    modeBox->setCurrentIndex(!definition.trimRegions.isEmpty() ? 2 :
+    modeBox->addItems({QStringLiteral("Uno strumento, più superfici"), QStringLiteral("Tra due superfici (solidi)"),
+                       QStringLiteral("Più strumenti, una superficie")});
+    modeBox->setCurrentIndex(!definition.trimSharedTool && !definition.trimRegions.isEmpty() ? 2 :
                              definition.feature == BodyFeature::SurfaceTools && definition.surfaceTool.mode == 5 ? 1 : 0);
+    modeBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     form->addRow(QStringLiteral("Tipo di taglio:"), modeBox);
     form->setRowVisible(modeBox, !split);
     const auto betweenSurfaces = [&] { return !split && modeBox->currentIndex() == 1; };
     const auto multipleSurfaces = [&] { return !split && modeBox->currentIndex() == 2; };
-    auto *sheetBox = new QComboBox(&dialog), *toolBox = new QComboBox(&dialog), *partBox = new QComboBox(&dialog);
-    auto *bothBox = new QCheckBox(QStringLiteral("Rifila entrambi i corpi"), &dialog);
-    auto *toolPartBox = new QComboBox(&dialog);
+    const auto shared = [&] { return !split && modeBox->currentIndex() == 0; };
+    auto *sheetBox = new QComboBox(&dialog), *toolBox = new QComboBox(&dialog);
+    auto *bothBox = new QCheckBox(&dialog);
     sheetBox->setObjectName(QStringLiteral("trimSource"));
     toolBox->setObjectName(QStringLiteral("trimTool"));
-    partBox->setObjectName(QStringLiteral("trimPart"));
-    toolPartBox->setObjectName(QStringLiteral("trimToolPart"));
     bothBox->setObjectName(QStringLiteral("trimBoth"));
     bothBox->setChecked(definition.trimBoth);
-    for (auto *box : {partBox, toolPartBox})
-        box->setPlaceholderText(QStringLiteral("Scegli una parte"));
-    bothBox->setToolTip(QStringLiteral("Conserva una parte di ciascun corpo e rimuove da entrambi le porzioni oltre l'intersezione."));
     for (int index : sheets) sheetBox->addItem(label(index));
     for (int index : tools) toolBox->addItem(label(index));
     const int sketchStart = int(tools.size());
-    for (const SketchObject &sketch : viewport->sketches()) toolBox->addItem(QStringLiteral("Schizzo: ") + sketch.name);
-    const int planeStart = sketchStart + int(viewport->sketches().size());
+    const auto sketches = viewport->sketchesBefore(replaced);
+    for (int i = 0; i < viewport->sketches().size(); ++i)
+        if (sketches.contains(i)) toolBox->addItem(QStringLiteral("Schizzo: ") + viewport->sketches().at(i).name, i);
+    const int planeStart = toolBox->count();
     for (const QString &plane : planeNames()) toolBox->addItem(plane);
     sheetBox->setPlaceholderText(split ? QStringLiteral("Scegli una superficie") : QStringLiteral("Scegli un corpo"));
     toolBox->setPlaceholderText(QStringLiteral("Scegli uno strumento"));
-    if (split) toolBox->setCurrentIndex(-1);
+    for (auto *box : {toolBox, sheetBox}) {
+        box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        box->setMinimumContentsLength(12);
+        box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    toolBox->setCurrentIndex(-1);
     const int savedSheet = int(sheets.indexOf(definition.firstBody));
     sheetBox->setCurrentIndex(replaced >= 0 ? savedSheet : qMax(0, savedSheet));
     if (definition.secondBody >= 0 && (replaced >= 0 || tools.contains(definition.secondBody)))
         toolBox->setCurrentIndex(int(tools.indexOf(definition.secondBody)));
     else if (definition.sketchIndex >= 0 && definition.sketchIndex < viewport->sketches().size())
-        toolBox->setCurrentIndex(sketchStart + definition.sketchIndex);
-    else if (definition.secondBody < 0 && definition.firstBody >= 0 && (!split || replaced >= 0))
+        toolBox->setCurrentIndex(toolBox->findData(definition.sketchIndex));
+    else if (definition.secondBody < 0 && definition.firstBody >= 0 && replaced >= 0 && definition.feature == BodyFeature::SheetTrim)
         toolBox->setCurrentIndex(planeStart + qBound(0, definition.trimPlane, 2));
-    else if (!split) {
-        // Il primo corpo che non e' la superficie.
-        for (int k = 0; k < tools.size(); ++k)
-            if (tools.at(k) != sheets.value(sheetBox->currentIndex(), -1)) {
-                toolBox->setCurrentIndex(k);
-                break;
-            }
-    }
-    // Superficie e strumento si scelgono anche cliccandoli nella vista: per una
-    // funzione nuova senza superficie selezionata prima la superficie, poi lo strumento.
     BodyPicker sheetPicker(dialog, viewport, replaced, sheets, sheetBox), toolPicker(dialog, viewport, replaced, tools, toolBox);
     toolPicker.acceptSketches(sketchStart);
     sheetPicker.setActiveButtonText(QStringLiteral("Termina selezione"));
     toolPicker.setActiveButtonText(QStringLiteral("Termina selezione"));
-    form->addRow(split ? QStringLiteral("Superficie da dividere:") : QStringLiteral("Corpo o superficie da tagliare:"),
-                 sheetPicker.row(sheetBox, Qt::Vertical));
-    auto *toolRow = toolPicker.row(toolBox, Qt::Vertical);
-    form->addRow(QStringLiteral("Strumento (corpo, superficie, piano o schizzo):"), toolRow);
+    auto *sheetRow = sheetPicker.row(sheetBox);
+    form->addRow(split ? QStringLiteral("Superficie da dividere:") : QStringLiteral("Corpo da tagliare:"), sheetRow);
+    auto *targets = new QListWidget(&dialog);
+    targets->setObjectName(QStringLiteral("trimTargets"));
+    targets->setMinimumHeight(96);
+    targets->setMaximumHeight(114);
     QVector<int> surfaceTools;
     auto *multiTools = new QListWidget(&dialog);
     multiTools->setObjectName(QStringLiteral("trimMultipleTools"));
@@ -103,19 +104,49 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     for (int index : sheets) {
         if (split || !viewport->extrusions().at(index).forgeBody) continue;
         surfaceTools.append(index);
+        auto *target = new QListWidgetItem(resultBodyLabel(viewport, index, false), targets);
+        target->setData(Qt::UserRole, index);
+        target->setCheckState(index == definition.firstBody || (definition.trimSharedTool && definition.booleanTools.contains(index))
+                              ? Qt::Checked : Qt::Unchecked);
         auto *item = new QListWidgetItem(label(index), multiTools);
         item->setData(Qt::UserRole, index);
-        item->setCheckState(index != definition.firstBody && savedBodies.contains(index) ? Qt::Checked : Qt::Unchecked);
+        item->setCheckState(!definition.trimSharedTool && index != definition.firstBody && savedBodies.contains(index) ? Qt::Checked : Qt::Unchecked);
     }
+    BodyPicker targetPicker(dialog, viewport, replaced, surfaceTools, nullptr, targets);
+    targetPicker.setActiveButtonText(QStringLiteral("Termina selezione"));
+    auto *targetRow = targetPicker.row(targets);
+    auto *targetLayout = static_cast<QBoxLayout *>(targetRow->layout());
+    auto *pickTargets = targetRow->findChild<QPushButton *>();
+    pickTargets->setObjectName(QStringLiteral("trimPickTargets"));
+    targetLayout->removeWidget(pickTargets);
+    auto *targetActions = new QVBoxLayout();
+    auto *selectAll = new QPushButton(QStringLiteral("Tutte"), &dialog);
+    auto *clearAll = new QPushButton(QStringLiteral("Nessuna"), &dialog);
+    selectAll->setObjectName(QStringLiteral("trimSelectAll"));
+    clearAll->setObjectName(QStringLiteral("trimClearAll"));
+    targetActions->addWidget(pickTargets);
+    targetActions->addWidget(selectAll);
+    targetActions->addWidget(clearAll);
+    targetActions->addStretch();
+    targetRow->setFixedHeight(qMax(96, targetActions->minimumSize().height()));
+    targetLayout->setAlignment(targets, Qt::AlignTop);
+    targetLayout->addLayout(targetActions);
+    auto *targetLabel = new QLabel(QStringLiteral("Superfici da tagliare"), &dialog);
+    targetLabel->setBuddy(targets);
+    targetLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    form->addRow(targetLabel);
+    form->addRow(targetRow);
+    auto *toolRow = toolPicker.row(toolBox);
+    toolRow->findChild<QPushButton *>()->setObjectName(QStringLiteral("trimPickTool"));
+    toolBox->setToolTip(QStringLiteral("Scegli un corpo, una superficie, un piano o uno schizzo."));
+    toolRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    form->addRow(QStringLiteral("Strumento:"), toolRow);
     BodyPicker multiPicker(dialog, viewport, replaced, surfaceTools, nullptr, multiTools);
     multiPicker.setActiveButtonText(QStringLiteral("Termina selezione"));
-    auto *multiRow = multiPicker.row(multiTools, Qt::Vertical);
+    auto *multiRow = multiPicker.row(multiTools);
     form->addRow(QStringLiteral("Superfici di taglio:"), multiRow);
-    auto *regionTree = new QTreeWidget(&dialog);
-    regionTree->setObjectName(QStringLiteral("trimRegions"));
-    regionTree->setHeaderHidden(true);
-    regionTree->setMaximumHeight(235);
-    form->addRow(QStringLiteral("Regioni da conservare:"), regionTree);
+    bothBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    form->addRow(bothBox);
     std::array<GeometryRef, 2> limits;
     if (betweenSurfaces())
         for (int i = 0; i < qMin(2, int(definition.surfaceTool.targets.size())); ++i) limits[i] = definition.surfaceTool.targets[i];
@@ -172,19 +203,34 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     form->addRow(QString(), projectReverse);
     form->addRow(projectNote);
     form->addRow(QStringLiteral("Esito:"), projectResult);
-    form->addRow(QStringLiteral("Parte da tenere:"), partBox);
-    form->addRow(QString(), bothBox);
-    form->addRow(QStringLiteral("Parte del secondo corpo:"), toolPartBox);
+    auto *selectionMode = new QComboBox(&dialog);
+    selectionMode->setObjectName(QStringLiteral("trimSelectionMode"));
+    selectionMode->addItems({QStringLiteral("Conserva le parti selezionate"), QStringLiteral("Elimina le parti selezionate")});
+    selectionMode->setCurrentIndex(definition.trimRemove ? 1 : 0);
+    selectionMode->setToolTip(QStringLiteral("Cambiando modalità le spunte restano sulle stesse parti e si inverte il risultato."));
+    form->addRow(QStringLiteral("Selezione:"), selectionMode);
+    const auto removing = [&] { return selectionMode->currentIndex() == 1; };
     auto *focusBox = new QComboBox(&dialog);
     focusBox->setObjectName(QStringLiteral("trimRegionFocus"));
-    form->addRow(QStringLiteral("Mostra regioni di:"), focusBox);
-    form->setRowVisible(focusBox, false);
-    auto *choiceHelp = new QLabel(&dialog);
-    choiceHelp->setWordWrap(true);
-    setFunctionMessageRole(choiceHelp, FunctionMessageRole::Information, true);
-    choiceHelp->setMaximumWidth(360);
-    form->addRow(QStringLiteral("Scelta nella vista:"), choiceHelp);
+    focusBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    focusBox->setMinimumContentsLength(14);
+    selectionMode->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    focusBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    form->addRow(QStringLiteral("Mostra:"), focusBox);
+    auto *regionTree = new QTreeWidget(&dialog);
+    regionTree->setObjectName(QStringLiteral("trimRegions"));
+    regionTree->setHeaderHidden(true);
+    regionTree->setMinimumHeight(144);
+    regionTree->setMaximumHeight(194);
+    regionTree->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    regionTree->setToolTip(QStringLiteral("Spunta le parti oppure cliccale nella vista. Usa Mostra per isolare una superficie."));
+    form->addRow(regionTree);
+    // Lo spazio libero resta sotto i controlli durante la scelta dalla vista.
+    auto *space = new QWidget(&dialog);
+    space->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    form->addRow(space);
     const PreviewScope scope(viewport, dialog, form, replaced);
+    if (replaced >= 0) viewport->setPanelEditContext(replaced, sketches);
     {
         FunctionMessage *previewLabel = scope.label;
         viewport->setPreviewCallback([previewLabel, projectResult, viewport](const QString &error) {
@@ -192,8 +238,6 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             projectResult->setText(error.isEmpty() ? viewport->previewNotice() : QString());
         });
     }
-    QVector<SheetPiece> pieces, toolPieces;
-    QString piecesKey, toolPiecesKey, piecesError, toolPiecesError;
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->setObjectName(QStringLiteral("trimButtons"));
     auto *ok = buttons->button(QDialogButtonBox::Ok);
@@ -203,21 +247,28 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     QVector<int> multiBodies;
     QVector<QVector<SheetPiece>> multiPieces;
     bool multiReciprocal = false;
-    QString multiError;
+    QString multiError, sharedKey;
     const auto selectedBodies = [&] {
-        const int source = sheets.value(sheetBox->currentIndex(), -1);
-        if (source < 0) return QVector<int>{};
-        QVector<int> checked;
-        for (int i = 0; i < multiTools->count(); ++i) {
-            const auto *item = multiTools->item(i);
+        QVector<int> result, checked;
+        if (!shared()) {
+            const int source = sheets.value(sheetBox->currentIndex(), -1);
+            if (source < 0) return result;
+            result.append(source);
+            if (!multipleSurfaces()) return result;
+        }
+        auto *list = shared() ? targets : multiTools;
+        for (int i = 0; i < list->count(); ++i) {
+            const auto *item = list->item(i);
             const int index = item->data(Qt::UserRole).toInt();
-            if (index != source && item->checkState() == Qt::Checked) checked.append(index);
+            if (item->checkState() == Qt::Checked && !result.contains(index)) checked.append(index);
         }
-        QVector<int> result{source};
-        for (int index : savedBodies) {
-            if (checked.removeOne(index)) result.append(index);
-        }
+        for (int index : savedBodies) if (checked.removeOne(index)) result.append(index);
         return result + checked;
+    };
+    const auto regionBodies = [&] {
+        auto bodies = selectedBodies();
+        if (shared() && bothBox->isChecked()) bodies.append(tools.value(toolBox->currentIndex(), -1));
+        return bodies;
     };
     const auto chosenRegions = [&] {
         QVector<QVector<SpatialPoint>> result(multiBodies.size());
@@ -235,9 +286,11 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         ExtrusionObject d = definition;
         d.operation = -1;
         d.feature = BodyFeature::SheetTrim;
-        d.firstBody = sheets.value(sheetBox->currentIndex(), -1);
+        d.firstBody = selectedBodies().value(0, -1);
         // Only the active mode contributes operands to regeneration and persistence.
         d.surfaceTool = {};
+        d.trimSharedTool = false;
+        d.trimRemove = !split && !betweenSurfaces() && removing();
         d.trimRegions.clear();
         d.booleanTools.clear();
         if (multipleSurfaces()) {
@@ -266,10 +319,11 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         }
         const int tool = toolBox->currentIndex();
         d.secondBody = tool >= 0 && tool < tools.size() ? tools.at(tool) : -1;
-        d.sketchIndex = tool >= sketchStart && tool < planeStart ? tool - sketchStart : -1;
+        d.sketchIndex = tool >= sketchStart && tool < planeStart ? toolBox->currentData().toInt() : -1;
         d.trimPlane = tool >= planeStart ? tool - planeStart : 0;
         d.trimBoth = !split && bothBox->isChecked() && d.secondBody >= 0 && viewport->extrusions().at(d.secondBody).forgeBody;
         d.trimProject = d.sketchIndex >= 0 && methodBox->currentIndex() == 0;
+        if (d.trimProject) d.trimRemove = false;
         d.projectionMode = split ? 2 : projectModeBox->currentIndex();
         d.projectionReverse = projectReverse->isChecked();
         if (split) {
@@ -277,23 +331,29 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             d.trimToolKeep = {};
             return d;
         }
-        if (partBox->currentIndex() >= 0 && partBox->currentIndex() < pieces.size())
-            d.trimKeep = pieces.at(partBox->currentIndex()).point;
-        if (toolPartBox->currentIndex() >= 0 && toolPartBox->currentIndex() < toolPieces.size())
-            d.trimToolKeep = toolPieces.at(toolPartBox->currentIndex()).point;
+        d.booleanTools = selectedBodies().mid(1);
+        d.trimSharedTool = d.trimBoth || !d.booleanTools.isEmpty();
+        d.trimKeep = {};
+        d.trimToolKeep = {};
+        if (!d.trimProject && regionBodies() == multiBodies) {
+            auto groups = chosenRegions();
+            if (!d.trimRemove && !d.trimBoth && groups.size() == 1 && groups.front().size() == 1) {
+                const auto &p = groups.front().front();
+                d.trimKeep = {p.x, p.y, p.z};
+            } else {
+                d.trimSharedTool = true;
+                d.trimRegions = std::move(groups);
+            }
+        }
         return d;
     };
+    const auto retained = [&](bool selected) { return selected != removing(); };
     const auto updateRegionView = [&] {
-        QVector<QVector<int>> kept;
-        if (multipleSurfaces()) {
-            kept.resize(regionTree->topLevelItemCount());
-            for (int i = 0; i < kept.size(); ++i) {
-                const auto *group = regionTree->topLevelItem(i);
-                for (int j = 0; j < group->childCount(); ++j)
-                    if (group->child(j)->checkState(0) == Qt::Checked) kept[i].append(j);
-            }
-        } else {
-            kept = {{partBox->currentIndex()}, {toolPartBox->currentIndex()}};
+        QVector<QVector<int>> kept(regionTree->topLevelItemCount());
+        for (int i = 0; i < kept.size(); ++i) {
+            const auto *group = regionTree->topLevelItem(i);
+            for (int j = 0; j < group->childCount(); ++j)
+                if (retained(group->child(j)->checkState(0) == Qt::Checked)) kept[i].append(j);
         }
         viewport->setTrimPartView(focusBox->currentData().isValid() ? focusBox->currentData().toInt() : -1, kept);
     };
@@ -304,7 +364,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         focusBox->addItem(QStringLiteral("Tutti i corpi"), -1);
         for (int body : bodies) focusBox->addItem(label(body), body);
         focusBox->setCurrentIndex(qMax(0, focusBox->findData(previous)));
-        form->setRowVisible(focusBox, !bodies.isEmpty());
+        form->setRowVisible(focusBox, bodies.size() > 1);
         updateRegionView();
     };
     const auto sewRegions = [&](const QVector<ForgeCad::ForgeBody> &regions, QString &error) {
@@ -316,58 +376,70 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         ok->setEnabled(bool(geometry));
         viewport->showTrimPreview(d, geometry, display, replaced, error);
     };
-    const auto refreshPreview = [&] {
-        if (betweenSurfaces() || multipleSurfaces()) return;
-        updateRegionView();
-        const ExtrusionObject d = current();
-        const int firstPart = partBox->currentIndex();
-        const int secondPart = toolPartBox->currentIndex();
-        const bool divided = pieces.size() >= 2 && (!d.trimBoth || toolPieces.size() >= 2);
-        const bool selected = firstPart >= 0 && (!d.trimBoth || secondPart >= 0);
-        if (!divided) {
-            ok->setEnabled(false);
-            return;
-        }
-        if (!selected) {
-            publishRegionPreview(d, {}, {});
-            scope.label->setText(d.trimBoth ? QStringLiteral("Scegli una parte da conservare per ciascun corpo.")
-                                           : QStringLiteral("Scegli la parte da conservare nella vista o nell’elenco."));
-            return;
-        }
-        ForgeCad::ForgeBody geometry = pieces.at(firstPart).geometry;
-        BodyDisplay display = pieces.at(firstPart).display;
-        QString error;
-        if (d.trimBoth) {
-            geometry = sewRegions({geometry, toolPieces.at(secondPart).geometry}, error);
-            display = {};
-            if (geometry) ForgeCad::forgeTessellate(*geometry, 0, display);
-        }
-        publishRegionPreview(d, geometry, display, error);
+    const auto pickingOperands = [&] {
+        return sheetPicker.active() || toolPicker.active() || multiPicker.active() || targetPicker.active();
     };
-    const auto refreshMultiplePreview = [&] {
-        if (!multipleSurfaces() || sheetPicker.active() || multiPicker.active() || !multiError.isEmpty()) return;
-        updateRegionView();
-        QVector<ForgeCad::ForgeBody> kept;
+    // Valida le spunte anche alla conferma da tastiera, prima di riusare l’anteprima.
+    const auto regionSelectionError = [&]() -> QString {
+        int selected = 0, total = 0;
         for (int i = 0; i < regionTree->topLevelItemCount(); ++i) {
             const auto *group = regionTree->topLevelItem(i);
+            int count = 0;
             for (int j = 0; j < group->childCount(); ++j)
-                if (group->child(j)->checkState(0) == Qt::Checked) kept.append(multiPieces[i][j].geometry);
+                if (group->child(j)->checkState(0) == Qt::Checked) ++count;
+            if (shared() && !multiReciprocal && count == 0)
+                return (removing() ? QStringLiteral("Scegli almeno una parte di %1 da eliminare.")
+                                   : QStringLiteral("Scegli almeno una parte di %1 da conservare.")).arg(label(multiBodies[i]));
+            if (shared() && !multiReciprocal && removing() && count == group->childCount())
+                return QStringLiteral("Deve rimanere almeno una parte di %1.").arg(label(multiBodies[i]));
+            selected += count;
+            total += group->childCount();
         }
-        if (kept.isEmpty()) {
-            publishRegionPreview(current(), {}, {});
-            scope.label->setText(QStringLiteral("Spunta almeno una regione da conservare."));
+        if (!selected) return removing() ? QStringLiteral("Spunta almeno una regione da eliminare.")
+                                        : QStringLiteral("Spunta almeno una regione da conservare.");
+        if (removing() && selected == total) return QStringLiteral("Deve rimanere almeno una regione.");
+        return {};
+    };
+    const auto refreshMultiplePreview = [&] {
+        if ((!multipleSurfaces() && !shared()) || pickingOperands() || !multiError.isEmpty()) return;
+        updateRegionView();
+        const auto d = current();
+        QString error = regionSelectionError();
+        if (!error.isEmpty()) {
+            publishRegionPreview(d, {}, {});
+            scope.label->setText(error);
             return;
         }
-        QString error;
-        const auto geometry = kept.size() == 1 ? kept.front() : sewRegions(kept, error);
+        QVector<ForgeCad::ForgeBody> results;
+        const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
+        for (int i = 0; i < regionTree->topLevelItemCount(); ++i) {
+            const auto *group = regionTree->topLevelItem(i);
+            QVector<ForgeCad::ForgeBody> kept;
+            for (int j = 0; j < group->childCount(); ++j)
+                if (retained(group->child(j)->checkState(0) == Qt::Checked)) kept.append(multiPieces[i][j].geometry);
+            if (!shared()) {
+                results += kept;
+                continue;
+            }
+            if (kept.isEmpty()) continue;
+            auto body = kept.size() == 1 ? kept.front() : sewRegions(kept, error);
+            if (!body) {
+                publishRegionPreview(d, {}, {}, error);
+                return;
+            }
+            results.append(body);
+        }
+        const auto geometry = shared() ? ForgeCad::forgeCollectTrim(results, &error)
+            : results.size() == 1 ? results.front() : sewRegions(results, error);
         BodyDisplay display;
         if (geometry) ForgeCad::forgeTessellate(*geometry, 0, display);
-        publishRegionPreview(current(), geometry, display, error);
+        publishRegionPreview(d, geometry, display, error);
     };
     const auto refreshMultiple = [&] {
-        const auto bodies = selectedBodies();
+        const auto bodies = regionBodies();
+        const auto d = current();
         const bool reciprocal = bothBox->isChecked();
-        {
+        if (multipleSurfaces()) {
             const QSignalBlocker block(multiTools);
             for (int i = 0; i < multiTools->count(); ++i) {
                 auto *item = multiTools->item(i);
@@ -376,16 +448,64 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                 if (!enabled) item->setCheckState(Qt::Unchecked);
             }
         }
-        if (multiBodies != bodies || multiReciprocal != reciprocal) {
-            const bool restore = multiBodies.isEmpty() && replaced >= 0
-                && bodies == savedBodies && reciprocal == definition.trimBoth;
+        const QString key = shared() ? QStringLiteral("%1/%2/%3").arg(d.secondBody).arg(d.trimPlane).arg(d.sketchIndex) : QString();
+        if (multiBodies != bodies || multiReciprocal != reciprocal || key != sharedKey) {
+            QVector<int> previous;
+            QVector<QVector<SpatialPoint>> marks;
+            if (shared() && key == sharedKey) {
+                previous = multiBodies;
+                marks = chosenRegions();
+            } else if (multiBodies.isEmpty() && replaced >= 0 && definition.feature == BodyFeature::SheetTrim) {
+                if (shared() && !definition.trimProject
+                    && (definition.trimSharedTool || definition.trimRegions.isEmpty())
+                    && d.secondBody == definition.secondBody && d.trimPlane == definition.trimPlane
+                    && d.sketchIndex == definition.sketchIndex) {
+                    previous = QVector<int>{definition.firstBody} + definition.booleanTools;
+                    marks = definition.trimRegions;
+                    const auto &p = definition.trimKeep;
+                    if (!definition.trimSharedTool) marks = {{{p.x, p.y, p.z}}};
+                    if (definition.trimBoth) {
+                        previous.append(definition.secondBody);
+                        const auto &q = definition.trimToolKeep;
+                        if (!definition.trimSharedTool) marks.append(QVector<SpatialPoint>{{q.x, q.y, q.z}});
+                    }
+                } else if (multipleSurfaces() && !definition.trimSharedTool
+                           && bodies == savedBodies && reciprocal == definition.trimBoth) {
+                    previous = savedBodies;
+                    marks = definition.trimRegions;
+                }
+            }
+            sharedKey = key;
             multiBodies = bodies;
             multiReciprocal = reciprocal;
             multiPieces.clear();
             multiError.clear();
             const QSignalBlocker block(regionTree);
             regionTree->clear();
-            if (bodies.size() < 2) {
+            if (shared()) {
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                const auto sources = selectedBodies();
+                for (int body : sources) {
+                    QString error;
+                    auto parts = viewport->sheetPieces(body, d.secondBody, d.trimPlane, d.sketchIndex, &error);
+                    if (parts.size() < 2) {
+                        if (multiError.isEmpty()) multiError = QStringLiteral("%1: %2").arg(label(body), error);
+                        parts.clear();
+                    }
+                    multiPieces.append(std::move(parts));
+                }
+                if (reciprocal) {
+                    const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
+                    QVector<ForgeCad::ForgeBody> cutters{viewport->extrusions().at(d.secondBody).forgeBody};
+                    for (int body : sources) cutters.append(viewport->extrusions().at(body).forgeBody);
+                    QString error;
+                    const auto tool = ForgeCad::forgeTrimSurfacePieces(cutters, false, &error);
+                    if (tool.isEmpty() && multiError.isEmpty())
+                        multiError = QStringLiteral("Strumento %1: %2").arg(label(d.secondBody), error);
+                    multiPieces.append(tool.value(0));
+                }
+                QApplication::restoreOverrideCursor();
+            } else if (bodies.size() < 2) {
                 multiError = QStringLiteral("Scegli almeno una superficie di taglio.");
             } else {
                 QVector<ForgeCad::ForgeBody> operands;
@@ -398,13 +518,19 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                 QApplication::restoreOverrideCursor();
             }
             for (int i = 0; i < multiPieces.size(); ++i) {
-                auto *group = new QTreeWidgetItem(regionTree, {label(multiBodies[i])});
+                const bool toolGroup = shared() && reciprocal && i == multiPieces.size() - 1;
+                const auto title = resultBodyLabel(viewport, multiBodies[i], false);
+                auto *group = new QTreeWidgetItem(regionTree, {toolGroup ? QStringLiteral("Strumento · ") + title : title});
+                group->setData(0, Qt::UserRole, multiBodies[i]);
+                if (multiPieces[i].isEmpty()) group->setDisabled(true);
                 QVector<int> checked;
                 const auto &pieces = multiPieces.at(i);
-                if (restore && i < definition.trimRegions.size()) {
+                const int old = previous.indexOf(multiBodies[i]);
+                if (old >= 0 && old < marks.size()) {
+                    const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
                     QVector<ForgeCad::ForgeBody> geometries;
                     for (const auto &piece : pieces) geometries.append(piece.geometry);
-                    checked = ForgeCad::forgeTrimRegionIndices(geometries, definition.trimRegions.at(i));
+                    checked = ForgeCad::forgeTrimRegionIndices(geometries, marks.at(old));
                 }
                 for (int j = 0; j < pieces.size(); ++j) {
                     const auto &piece = pieces.at(j);
@@ -417,10 +543,10 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         }
         if (!multiError.isEmpty()) {
             publishRegionPreview(current(), {}, {}, multiError);
-            return;
+            if (std::none_of(multiPieces.cbegin(), multiPieces.cend(), [](const auto &parts) { return !parts.isEmpty(); })) return;
         }
+        form->setRowVisible(space, false);
         form->setRowVisible(regionTree, true);
-        form->setRowVisible(choiceHelp, true);
         viewport->setTrimPartPickCallback(multiBodies, multiPieces, [&](int body, int part, EdgePoint) {
             if (auto *group = regionTree->topLevelItem(body))
                 if (auto *item = group->child(part)) {
@@ -431,18 +557,40 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         setRegionBodies(multiBodies.mid(0, multiPieces.size()));
         refreshMultiplePreview();
     };
-    const auto pickingOperands = [&] {
-        return sheetPicker.active() || toolPicker.active() || multiPicker.active();
-    };
     bool chaining = false;  // superficie scelta nella vista, lo strumento segue
-    std::function<void()> installPartPicker;
     const auto refreshPieces = [&] {
-        if (chaining || sheetPicker.handling() || toolPicker.handling() || multiPicker.handling()) return;
+        if (chaining || sheetPicker.handling() || toolPicker.handling() || multiPicker.handling() || targetPicker.handling()) return;
         viewport->setTrimPartPickCallback({}, {}, {});
         form->setRowVisible(focusBox, false);
         const bool between = betweenSurfaces(), multiple = multipleSurfaces();
         form->setRowVisible(toolRow, !between && !multiple);
         form->setRowVisible(multiRow, multiple);
+        form->setRowVisible(sheetRow, !shared());
+        form->setRowVisible(targetLabel, shared());
+        form->setRowVisible(targetRow, shared());
+        const int tool = tools.value(toolBox->currentIndex(), -1);
+        const bool shapeTool = tool >= 0 && viewport->extrusions().at(tool).forgeBody;
+        if (shared()) {
+            const QSignalBlocker block(targets);
+            int count = 0, available = 0;
+            for (int i = 0; i < targets->count(); ++i) {
+                auto *item = targets->item(i);
+                const bool enabled = item->data(Qt::UserRole).toInt() != tool;
+                item->setFlags(item->flags().setFlag(Qt::ItemIsEnabled, enabled));
+                item->setHidden(!enabled);
+                if (!enabled) item->setCheckState(Qt::Unchecked);
+                available += enabled;
+                count += item->checkState() == Qt::Checked;
+            }
+            selectAll->setEnabled(count < available);
+            clearAll->setEnabled(count > 0);
+            targetLabel->setText(QStringLiteral("Superfici da tagliare (%1)").arg(count));
+            if (!shapeTool) {
+                const QSignalBlocker reset(bothBox);
+                bothBox->setChecked(false);
+            }
+        }
+        form->setRowVisible(space, true);
         form->setRowVisible(regionTree, false);
         for (auto *row : limitRows) form->setRowVisible(row, between);
         const ExtrusionObject d = current();
@@ -453,14 +601,19 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             form->setRowVisible(row, !between && d.trimProject);
         const bool picking = pickingOperands();
         const bool choosingRegions = !split && !between && !d.trimProject && !picking;
-        form->setRowVisible(partBox, choosingRegions && !multiple);
-        form->setRowVisible(toolPartBox, choosingRegions && !multiple && d.trimBoth);
-        form->setRowVisible(bothBox, !split && !between && !d.trimProject);
-        form->setRowVisible(choiceHelp, choosingRegions && !multiple);
-        finishToolPick->setVisible(multiPicker.active());
-        ok->setVisible(!multiPicker.active());
+        form->setRowVisible(selectionMode, choosingRegions && d.firstBody >= 0 && (multiple || toolBox->currentIndex() >= 0));
+        form->setRowVisible(bothBox, multiple || (shared() && shapeTool));
+        bothBox->setText(multiple ? QStringLiteral("Rifila tutti i corpi") :
+            d.booleanTools.isEmpty() ? QStringLiteral("Rifila entrambi i corpi") : QStringLiteral("Rifila anche lo strumento"));
+        bothBox->setToolTip(multiple ? QStringLiteral("Ogni superficie taglia tutte le altre.")
+            : QStringLiteral("Le superfici dividono anche lo strumento. Scegli liberamente le parti di ciascuno."));
+        const bool pickingList = multiPicker.active() || targetPicker.active();
+        finishToolPick->setText(targetPicker.active() && toolBox->currentIndex() < 0 ? QStringLiteral("Scegli strumento")
+            : targetPicker.active() && d.trimProject ? QStringLiteral("Mostra anteprima") : QStringLiteral("Mostra suddivisione"));
+        finishToolPick->setVisible(pickingList);
+        finishToolPick->setEnabled(!targetPicker.active() || d.firstBody >= 0);
+        ok->setVisible(!pickingList);
         ok->setEnabled(!picking);
-        bothBox->setText(multiple ? QStringLiteral("Rifila tutti i corpi") : QStringLiteral("Rifila entrambi i corpi"));
         QVector<GeometryRef> marks;
         for (int i = 0; i < 2; ++i) {
             limitLists[i]->setReferences(limits[i].kind == 5 ? QVector<GeometryRef>{limits[i]} : QVector<GeometryRef>{});
@@ -473,24 +626,26 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         }
         viewport->setReferenceMarks(marks);
         QVector<int> pickableTools;
-        if (multiPicker.active()) {
+        if (pickingList) {
             pickableTools = surfaceTools;
-            pickableTools.removeAll(d.firstBody);
+            if (multiPicker.active()) pickableTools.removeAll(d.firstBody);
+            if (targetPicker.active()) pickableTools.removeAll(d.secondBody);
         }
         viewport->setPickBodies(pickableTools);
         if (picking) {
             viewport->clearPreview();
             scope.label->setText(sheetPicker.active() ? (split ? QStringLiteral("Clicca nella vista la superficie da dividere.")
                                                                : QStringLiteral("Clicca nella vista la superficie da tagliare."))
+                : targetPicker.active() ? QStringLiteral("Clicca una o più superfici da tagliare.")
                 : multiPicker.active() ? QStringLiteral("Clicca i corpi di taglio nella vista.") :
-                  QStringLiteral("Clicca nella vista il corpo o lo schizzo che taglia (o scegli un piano nell’elenco)."));
+                  QStringLiteral("Scegli lo strumento nella vista o in elenco."));
             return;
         }
         if (d.firstBody < 0 || (!between && !multiple && toolBox->currentIndex() < 0)) {
             viewport->clearPreview();
             ok->setEnabled(false);
             scope.label->setText(d.firstBody < 0
-                ? (split ? QStringLiteral("Scegli la superficie da dividere.") : QStringLiteral("Scegli il corpo da tagliare."))
+                ? (split ? QStringLiteral("Scegli la superficie da dividere.") : QStringLiteral("Scegli le superfici da tagliare."))
                 : QStringLiteral("Scegli uno strumento."));
             return;
         }
@@ -510,136 +665,30 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             } else scope.request(d);
             return;
         }
-        if (multiple) {
-            bothBox->setEnabled(true);
-            bothBox->setToolTip(QStringLiteral("Taglia ciascun corpo con le altre superfici e scegli quali regioni conservare."));
-            choiceHelp->setText(QStringLiteral("Clicca una regione verde per aggiungerla o toglierla. Ambra indica le regioni da conservare. "
-                                               "Se si coprono, isola un corpo nell’elenco sopra."));
-            refreshMultiple();
-            return;
-        }
-        bothBox->setToolTip(QStringLiteral("Conserva una parte di ciascun corpo e rimuove da entrambi le porzioni oltre l’intersezione."));
         if (d.trimProject) {
             projectResult->clear();
             scope.request(d);
             return;
         }
-        const bool shapeTool = d.secondBody >= 0 && d.secondBody < viewport->extrusions().size()
-            && viewport->extrusions().at(d.secondBody).forgeBody;
-        bothBox->setEnabled(shapeTool);
-        if (!shapeTool) {
-            const QSignalBlocker blocker(bothBox);
-            bothBox->setChecked(false);
-        }
-        toolPartBox->setEnabled(bothBox->isChecked());
-        choiceHelp->setText(QStringLiteral("Clicca la regione verde per conservarla. Ambra indica la scelta corrente. "
-                                           "Se le regioni si coprono, isola un corpo nell’elenco sopra."));
-        const int previousPart = partBox->currentIndex();
-        const int previousToolPart = toolPartBox->currentIndex();
-        const QString splitKey = QStringLiteral("%1/%2/%3/%4").arg(d.firstBody).arg(d.secondBody).arg(d.trimPlane).arg(d.sketchIndex);
-        const bool sameSplit = piecesKey == splitKey;
-        const bool restore = piecesKey.isEmpty() && replaced >= 0 && definition.feature == BodyFeature::SheetTrim
-            && definition.trimRegions.isEmpty() && !definition.trimProject
-            && d.firstBody == definition.firstBody && d.secondBody == definition.secondBody
-            && d.trimPlane == definition.trimPlane && d.sketchIndex == definition.sketchIndex;
-        if (!sameSplit) {
-            QApplication::setOverrideCursor(Qt::WaitCursor);
-            piecesError.clear();
-            pieces = viewport->sheetPieces(d.firstBody, d.secondBody, d.trimPlane, d.sketchIndex, &piecesError);
-            QApplication::restoreOverrideCursor();
-            piecesKey = splitKey;
-        }
-        bool sameToolSplit = false;
-        if (d.trimBoth && shapeTool) {
-            const QString reverseKey = QStringLiteral("%1/%2").arg(d.secondBody).arg(d.firstBody);
-            sameToolSplit = toolPiecesKey == reverseKey;
-            if (!sameToolSplit) {
-                QApplication::setOverrideCursor(Qt::WaitCursor);
-                toolPiecesError.clear();
-                toolPieces = viewport->sheetPieces(d.secondBody, d.firstBody, 0, -1, &toolPiecesError);
-                QApplication::restoreOverrideCursor();
-                toolPiecesKey = reverseKey;
-            }
-        }
-        QStringList errors;
-        if (pieces.size() < 2)
-            errors.append(QStringLiteral("Primo corpo: %1").arg(piecesError.isEmpty()
-                ? QStringLiteral("lo strumento non divide la superficie.") : piecesError));
-        if (bothBox->isChecked() && toolPieces.size() < 2)
-            errors.append(QStringLiteral("Secondo corpo: %1").arg(toolPiecesError.isEmpty()
-                ? QStringLiteral("l'intersezione non divide la superficie.") : toolPiecesError));
-        const auto fillParts = [viewport](QComboBox *box, const QVector<SheetPiece> &regions,
-                                          int previous, const EdgePoint *saved) {
-            const QSignalBlocker block(box);
-            box->clear();
-            if (regions.size() < 2) return;
-            for (int i = 0; i < regions.size(); ++i)
-                box->addItem(QStringLiteral("Parte %1 (area %2)").arg(i + 1).arg(regions.at(i).area, 0, 'g', 6));
-            int selected = previous;
-            if (saved) {
-                QVector<ForgeCad::ForgeBody> geometries;
-                geometries.reserve(regions.size());
-                for (const auto &region : regions) geometries.append(region.geometry);
-                const ForgeCad::Kernel::PrecisionScope precision(viewport->calculationAccuracy());
-                const auto indices = ForgeCad::forgeTrimRegionIndices(geometries, {{saved->x, saved->y, saved->z}});
-                selected = indices.value(0, -1);
-            }
-            box->setCurrentIndex(selected < box->count() ? selected : -1);
-        };
-        fillParts(partBox, pieces, sameSplit ? previousPart : -1, restore ? &definition.trimKeep : nullptr);
-        fillParts(toolPartBox, d.trimBoth ? toolPieces : QVector<SheetPiece>{}, sameToolSplit ? previousToolPart : -1,
-                  restore && definition.trimBoth ? &definition.trimToolKeep : nullptr);
-        installPartPicker();
-        if (!errors.isEmpty()) {
-            publishRegionPreview(current(), {}, {}, errors.join(QLatin1Char('\n')));
-            choiceHelp->setText(QStringLiteral("Taglio non pronto: verifica che i corpi si intersechino e che l'intersezione divida ciascuno in almeno due regioni. Le eventuali regioni disponibili restano selezionabili."));
-            return;
-        }
-        scope.label->setText(bothBox->isChecked()
-            ? QStringLiteral("Clicca nella vista una parte da tenere per ciascun corpo.")
-            : QStringLiteral("Clicca nella vista la parte da tenere, oppure sceglila nell'elenco."));
-        refreshPreview();
+        refreshMultiple();
     };
-    installPartPicker = [&] {
-        const ExtrusionObject d = current();
-        const bool both = bothBox->isChecked();
-        viewport->setTrimPartPickCallback(d.firstBody, pieces.size() >= 2 ? pieces : QVector<SheetPiece>{},
-                                          both ? d.secondBody : -1, both && toolPieces.size() >= 2 ? toolPieces : QVector<SheetPiece>{},
-                                          [&](int side, int piece, EdgePoint) {
-            const QVector<SheetPiece> &selectedPieces = side == 1 ? toolPieces : pieces;
-            QComboBox *selectedBox = side == 1 ? toolPartBox : partBox;
-            if (piece < 0 || piece >= selectedPieces.size()) return;
-            {
-                const QSignalBlocker blocker(selectedBox);
-                selectedBox->setCurrentIndex(piece);
-            }
-            if (pieces.size() < 2 || (bothBox->isChecked() && toolPieces.size() < 2)) {
-                updateRegionView();
-                return;
-            }
-            scope.label->setText(QStringLiteral("Parte %1 del %2 corpo scelta nella vista.")
-                                 .arg(piece + 1).arg(side == 1 ? QStringLiteral("secondo") : QStringLiteral("primo")));
-            refreshPreview();
-        });
-        QVector<int> bodies;
-        if (pieces.size() >= 2) bodies.append(d.firstBody);
-        if (both && toolPieces.size() >= 2) bodies.append(d.secondBody);
-        setRegionBodies(bodies);
-    };
-    const std::array<BodyPicker *, 3> pickers{&sheetPicker, &toolPicker, &multiPicker};
+    const std::array<BodyPicker *, 4> pickers{&sheetPicker, &toolPicker, &multiPicker, &targetPicker};
     for (BodyPicker *picker : pickers) {
         picker->changed = refreshPieces;
         picker->message = [&](const QString &text, bool) { scope.label->setText(text); };
     }
-    multiPicker.changed = [&] {
+    targetPicker.changed = multiPicker.changed = [&] {
         refreshPieces();
-        if (!multiPicker.active() && regionTree->isVisibleTo(&dialog))
+        if (!pickingOperands() && regionTree->isVisibleTo(&dialog))
             if (auto *scroll = dialog.findChild<QScrollArea *>(QStringLiteral("functionDialogScroll")))
                 scroll->ensureWidgetVisible(regionTree);
     };
     QObject::connect(finishToolPick, &QPushButton::clicked, &dialog, [&] {
-        multiPicker.stop();
-        multiPicker.changed();
+        auto &picker = targetPicker.active() ? targetPicker : multiPicker;
+        const bool chooseTool = targetPicker.active() && toolBox->currentIndex() < 0;
+        picker.stop();
+        if (chooseTool) toolPicker.start(true);
+        picker.changed();
     });
     viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
         if (sheetPicker.active()) {
@@ -650,7 +699,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             refreshPieces();
             return;
         }
-        if (toolPicker.handle(picked, ref) || multiPicker.handle(picked, ref)) return;
+        if (toolPicker.handle(picked, ref) || multiPicker.handle(picked, ref) || targetPicker.handle(picked, ref)) return;
         const int slot = choosingLimit;
         choosingLimit = -1;
         if (betweenSurfaces() && picked && slot >= 0 && ref.kind == 5) limits[slot] = ref;
@@ -695,8 +744,26 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         });
         QObject::connect(reverse[i], &QCheckBox::toggled, &dialog, refreshPieces);
     }
+    QObject::connect(selectionMode, &QComboBox::currentIndexChanged, &dialog, refreshPieces);
     QObject::connect(sheetBox, &QComboBox::currentIndexChanged, &dialog, refreshPieces);
-    QObject::connect(toolBox, &QComboBox::currentIndexChanged, &dialog, refreshPieces);
+    QObject::connect(toolBox, &QComboBox::currentIndexChanged, &dialog, [&] {
+        if (!toolPicker.handling()) {
+            targetPicker.stop();
+            toolPicker.stop();
+        }
+        refreshPieces();
+    });
+    const auto setTargets = [&](Qt::CheckState state) {
+        const QSignalBlocker block(targets);
+        for (int i = 0; i < targets->count(); ++i) {
+            auto *item = targets->item(i);
+            if (item->flags().testFlag(Qt::ItemIsEnabled)) item->setCheckState(state);
+        }
+        refreshPieces();
+    };
+    QObject::connect(selectAll, &QPushButton::clicked, &dialog, [&] { setTargets(Qt::Checked); });
+    QObject::connect(clearAll, &QPushButton::clicked, &dialog, [&] { setTargets(Qt::Unchecked); });
+    QObject::connect(targets, &QListWidget::itemChanged, &dialog, refreshPieces);
     QObject::connect(multiTools, &QListWidget::itemChanged, &dialog, refreshPieces);
     QObject::connect(regionTree, &QTreeWidget::itemChanged, &dialog, refreshMultiplePreview);
     QObject::connect(focusBox, &QComboBox::currentIndexChanged, &dialog, updateRegionView);
@@ -704,16 +771,17 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     QObject::connect(methodBox, &QComboBox::currentIndexChanged, &dialog, refreshPieces);
     QObject::connect(projectModeBox, &QComboBox::currentIndexChanged, &dialog, refreshPieces);
     QObject::connect(projectReverse, &QCheckBox::toggled, &dialog, refreshPieces);
-    QObject::connect(partBox, &QComboBox::currentIndexChanged, &dialog, refreshPreview);
-    QObject::connect(toolPartBox, &QComboBox::currentIndexChanged, &dialog, refreshPreview);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
-    if (replaced < 0 && !sheets.contains(definition.firstBody)) sheetPicker.start(true);
+    if (initialSelectionPending) {
+        if (shared()) targetPicker.start(true);
+        else sheetPicker.start(true);
+    }
     refreshPieces();
     const auto run = [&] {
-        if (sheetBox->currentIndex() < 0)
-            return split ? QStringLiteral("Scegli la superficie da dividere.") : QStringLiteral("Scegli il corpo da tagliare.");
+        if (selectedBodies().isEmpty())
+            return split ? QStringLiteral("Scegli la superficie da dividere.") : QStringLiteral("Scegli le superfici da tagliare.");
         if (!betweenSurfaces() && !multipleSurfaces() && toolBox->currentIndex() < 0)
             return split ? QStringLiteral("Scegli uno strumento.") : QStringLiteral("Scegli uno strumento per il taglio.");
         if (pickingOperands()) return QStringLiteral("Completa la selezione dei corpi.");
@@ -725,21 +793,10 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             if (!body || body->isSheet()) return QStringLiteral("Scegli un corpo contenente solidi da tagliare.");
             return apply(current());
         }
-        if (multipleSurfaces()) {
-            if (multiBodies != selectedBodies() || multiReciprocal != bothBox->isChecked()) refreshPieces();
-            if (!multiError.isEmpty()) return multiError;
-            const auto d = current();
-            if (std::all_of(d.trimRegions.cbegin(), d.trimRegions.cend(), [](const auto &group) { return group.isEmpty(); }))
-                return QStringLiteral("Spunta almeno una regione da conservare.");
-            const QString error = viewport->previewError();
-            return error.isEmpty() ? apply(d) : error;
-        }
         if (current().trimProject) return apply(current());
-        if (pieces.size() < 2) return QStringLiteral("Lo strumento non divide la superficie: scegline un altro.");
-        if (current().trimBoth && toolPieces.size() < 2)
-            return QStringLiteral("L'intersezione non divide il secondo corpo: non si puo' rifilare da entrambi i lati.");
-        if (partBox->currentIndex() < 0 || (current().trimBoth && toolPartBox->currentIndex() < 0))
-            return QStringLiteral("Scegli le regioni da conservare.");
+        if (multiBodies != regionBodies() || multiReciprocal != bothBox->isChecked()) refreshPieces();
+        if (!multiError.isEmpty()) return multiError;
+        if (const auto message = regionSelectionError(); !message.isEmpty()) return message;
         const QString error = viewport->previewError();
         return error.isEmpty() ? apply(current()) : error;
     };
@@ -748,6 +805,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     viewport->setPickBodies({});
     viewport->cancelReferencePick();
     viewport->setReferencePickCallback(nullptr);
+    if (replaced >= 0) viewport->setPanelEditContext(-1);
     viewport->setReferenceMarks({});
     return applied;
 }

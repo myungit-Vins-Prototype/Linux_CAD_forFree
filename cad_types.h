@@ -936,9 +936,16 @@ struct ExtrusionObject {
     int trimPlane = 0;
     EdgePoint trimKeep;
     bool trimBoth = false;
+    // Un solo utensile (secondBody, piano o schizzo), applicato separatamente
+    // a firstBody e agli ulteriori bersagli di booleanTools. Un gruppo di
+    // regioni per bersaglio, oppure nessuno nella proiezione dello schizzo.
+    bool trimSharedTool = false;
+    // Le scelte indicano le parti da scartare. Il complemento va calcolato
+    // dopo ogni nuova suddivisione, anche se cambia il numero delle parti.
+    bool trimRemove = false;
     bool trimKeepAll = false; // Dividi: conserva tutte le facce della lamina con il bordo comune.
     EdgePoint trimToolKeep;
-    // Rifilo multiplo: punti delle regioni mantenute per firstBody, secondBody e booleanTools, in quest'ordine.
+    // Rifilo multiplo senza trimSharedTool: punti delle regioni selezionate per firstBody, secondBody e booleanTools, in quest'ordine.
     QVector<QVector<SpatialPoint>> trimRegions;
     bool extendLinear = false;  // SheetExtend: tangente (rigata) invece della stessa superficie
     // Scale: firstBody = corpo, fattore uniforme e centro (0 origine, 1 baricentro del solido, 2 il punto scaleCenter).

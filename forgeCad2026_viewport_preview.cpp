@@ -232,12 +232,14 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     preview_.replaced.clear();
     preview_.later.clear();
     preview_.restored.clear();
-    if (index >= 0 && index < extrusions_.size()) {
+    // In Taglia e Raccordo la scena è già limitata agli ingressi del pannello.
+    // Una cucitura successiva può consumare anche corpi creati dopo il taglio.
+    if (index >= 0 && index < extrusions_.size() && index != panelEditOwner_) {
         preview_.later = withDependentBodies({index});
         preview_.later.remove(index);
         for (int body : preview_.later)
             for (int operand : ForgeCad::bodyOperands(extrusions_.at(body)))
-                if (operand != index && !preview_.later.contains(operand) && operand >= 0 && operand < extrusions_.size()
+                if (operand != index && !preview_.later.contains(operand) && operand >= 0 && operand < historyPosition()
                     && !extrusions_.at(operand).suppressed)
                     preview_.restored.insert(operand);
     }
@@ -351,6 +353,35 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
     if (assemblyDrag_.index >= 0) {
         if (!previewTimer_->isActive()) previewTimer_->start(0);
     } else if ((!featureHandleDragging_ && filletRadiusDrag_ < 0) || !previewTimer_->isActive()) previewTimer_->start(firstRequest?0:120);
+    update();
+}
+
+QSet<int> CadViewport::sketchesBefore(int owner) const {
+    QSet<int> sketches;
+    const auto steps = storyboard();
+    const int end = owner >= 0 ? storyboardIndex(false, owner) : storyboardPosition();
+    for (int i = 0; i < end; ++i)
+        if (steps.at(i).sketch) sketches.insert(steps.at(i).index);
+    return sketches;
+}
+
+void CadViewport::setPanelEditContext(int owner, const QSet<int> &sketches) {
+    // Invalida anche un’evidenziazione della storia ancora in calcolo.
+    clearFeatureHighlights();
+    panelEditOwner_ = owner;
+    panelEditSketches_ = sketches;
+    panelEditBodies_.clear();
+    if (owner >= 0) {
+        QSet<quint64> hidden;
+        for (const auto &body : modelBodies_) if (!body.visible) hidden.insert(body.id);
+        for (int index : resultBodiesBefore(owner))
+            if (!hidden.contains(extrusions_.at(index).modelBodyId)) panelEditBodies_.insert(index);
+    } else {
+        // La conferma può finire mentre il pannello mostra ancora la base.
+        // Prepara anche il risultato appena tornato visibile, prima del paint.
+        ensureVisibleBodyDisplays();
+    }
+    sceneBoundsDirty_ = true;
     update();
 }
 

@@ -1110,23 +1110,101 @@ QVector<int> forgeTrimRegionIndices(const QVector<ForgeBody> &pieces, const QVec
     return result;
 }
 
+static QVector<int> retainedTrimIndices(const QVector<ForgeBody> &parts, const QVector<SpatialPoint> &marks,
+                                        bool removeSelected, bool requireDistinct) {
+    auto selected = forgeTrimRegionIndices(parts, marks);
+    if ((removeSelected || requireDistinct) && selected.size() != marks.size())
+        throw std::domain_error("alcune parti non sono più distinte. Riseleziona le parti");
+    std::sort(selected.begin(), selected.end());
+    if (!removeSelected) return selected;
+    QVector<int> kept;
+    for (int i = 0; i < parts.size(); ++i)
+        if (!std::binary_search(selected.cbegin(), selected.cend(), i)) kept.append(i);
+    return kept;
+}
+
 ForgeBody forgeTrimSurfaces(const QVector<ForgeBody> &operands, const QVector<QVector<SpatialPoint>> &regions,
-                            bool reciprocal, QString *error) {
+                            bool reciprocal, QString *error, bool removeSelected) {
     try {
         if (regions.size() != operands.size())
-            throw std::domain_error("le regioni da conservare non corrispondono ai corpi selezionati");
+            throw std::domain_error("le regioni scelte non corrispondono ai corpi selezionati");
         const auto split = splitTrimSurfaces(operands, reciprocal);
         QVector<ForgeBody> kept;
         for (int i = 0; i < split.size(); ++i) {
-            auto indices = forgeTrimRegionIndices(split[i], regions[i]);
-            std::sort(indices.begin(), indices.end());
+            const auto indices = retainedTrimIndices(split[i], regions[i], removeSelected, false);
             for (int index : indices) kept.append(split[i][index]);
         }
-        if (kept.isEmpty()) throw std::domain_error("scegli almeno una regione da conservare");
+        if (kept.isEmpty()) throw std::domain_error("deve rimanere almeno una regione");
         if (kept.size() == 1) return kept.front();
         return forgeSew(kept, scaledAccuracy(1e-6), false, error);
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("Taglio non riuscito: %1").arg(QString::fromUtf8(failure.what())));
+        return {};
+    }
+}
+
+ForgeBody forgeTrimSelected(const ForgeBody &sheet, const ForgeBody &tool, int plane,
+                            const QVector<SpatialPoint> &regions, QString *error, bool removeSelected) {
+    try {
+        if (!sheet || regions.isEmpty()) throw std::domain_error("scegli almeno una parte");
+        const auto target = declaredSheet(sheet);
+        const auto cutter = tool ? tool : declaredConstruction([&](FaceAliases &labels) {
+            labels = {{"plane"}};
+            return trimTool(*target, {}, plane);
+        });
+        const auto split = splitTrimSurface(target, cutter);
+        if (split.size() < 2) throw std::domain_error("lo strumento non divide il corpo");
+        const auto indices = retainedTrimIndices(split, regions, removeSelected, true);
+        if (indices.isEmpty()) throw std::domain_error("deve rimanere almeno una parte del corpo");
+        QVector<ForgeBody> kept;
+        for (int i : indices) kept.append(split[i]);
+        if (kept.size() == 1) return kept.front();
+        return forgeSew(kept, scaledAccuracy(1e-6), false, error);
+    } catch (const std::exception &failure) {
+        setError(error, QStringLiteral("Taglio non riuscito: %1").arg(QString::fromUtf8(failure.what())));
+        return {};
+    }
+}
+
+ForgeBody forgeTrimSharedBoth(const QVector<ForgeBody> &targets, const ForgeBody &tool,
+                              const QVector<QVector<SpatialPoint>> &regions, bool removeSelected, QString *error) {
+    try {
+        if (!tool || targets.isEmpty() || regions.size() != targets.size() + 1)
+            throw std::domain_error("controlla le superfici e lo strumento comune");
+        QVector<ForgeBody> results;
+        for (int i = 0; i < regions.size(); ++i) {
+            cancellationPoint();
+            // Non intersecare mai due bersagli tra loro. Solo l'ultimo gruppo
+            // viene suddiviso da più superfici, in ordine di selezione.
+            const auto cutters = i < targets.size() ? QVector<ForgeBody>{targets[i], tool}
+                                                   : QVector<ForgeBody>{tool} + targets;
+            const auto parts = splitTrimSurfaces(cutters, false).front();
+            const auto indices = retainedTrimIndices(parts, regions[i], removeSelected, true);
+            QVector<ForgeBody> kept;
+            for (int index : indices) kept.append(parts[index]);
+            if (kept.isEmpty()) continue;
+            const auto result = kept.size() == 1 ? kept.front() : forgeSew(kept, scaledAccuracy(1e-6), false, error);
+            if (!result) return {};
+            results.append(result);
+        }
+        if (results.isEmpty()) throw std::domain_error("deve rimanere almeno una parte");
+        return forgeCollectTrim(results, error);
+    } catch (const std::exception &failure) {
+        setError(error, QStringLiteral("Rifilo con strumento comune non riuscito: %1").arg(QString::fromUtf8(failure.what())));
+        return {};
+    }
+}
+
+ForgeBody forgeCollectTrim(const QVector<ForgeBody> &results, QString *error) {
+    try {
+        if (results.size() == 1) return results.front();
+        std::vector<const Body *> raw;
+        for (const auto &result : results) raw.push_back(result.get());
+        // Nessuna cucitura fra bersagli diversi, anche se hanno bordi coincidenti.
+        return declaredModification(std::vector<ForgeBody>(results.cbegin(), results.cend()),
+                                    [&](BodyHistory &history) { return Body::collect(raw, &history); });
+    } catch (const std::exception &failure) {
+        setError(error, QStringLiteral("Raccolta dei risultati non riuscita: %1").arg(QString::fromUtf8(failure.what())));
         return {};
     }
 }

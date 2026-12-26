@@ -262,6 +262,11 @@ QVector<int> historyOperands(const ExtrusionObject &body) {
         return operands;
     case BodyFeature::SheetTrim:
         add(body.firstBody);
+        if (body.trimSharedTool) {
+            for (int target : body.booleanTools) add(target);
+            if (body.secondBody >= 0) add(body.secondBody);
+            return operands;
+        }
         if (body.trimKeepAll || body.trimBoth || !body.trimRegions.isEmpty()) add(body.secondBody);
         if (!body.trimRegions.isEmpty()) for (int tool : body.booleanTools) add(tool);
         return operands;

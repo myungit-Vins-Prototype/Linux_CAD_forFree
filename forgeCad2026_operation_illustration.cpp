@@ -92,8 +92,8 @@ const QMap<QString, Description> &descriptions() {
        {"CUCITURA DELLE SUPERFICI",
         "Seleziona le superfici da unire lungo i bordi comuni"}},
       {"trim",
-       {"RIFILATURA DELLA SUPERFICIE",
-        "Scegli la superficie, il limite e la parte da conservare"}},
+       {"TAGLIA SUPERFICI",
+        "Scegli le superfici, lo strumento e le parti del taglio"}},
       {"surface-extend",
        {"ESTENSIONE DELLA SUPERFICIE",
         "Seleziona i bordi liberi e definisci l’estensione"}},
@@ -326,9 +326,6 @@ void surface(QPainter &p, const QString &operation) {
     p.restore();
     arrow(p, patch(.7, .5), patch(.7, .5) + QPointF(0, -28),
           QStringLiteral("Distanza"));
-  } else if (operation == "trim") {
-    p.setPen(QPen(canvasColor(p, amber), 2, Qt::DashLine));
-    p.drawLine(patch(.6, 0) + QPointF(0, 15), patch(.6, 1) + QPointF(0, -15));
   } else if (operation.startsWith("surface-extend")) {
     arrow(p, patch(1, .5), patch(1, .5) + QPointF(50, 0),
           QStringLiteral("Estensione"));
@@ -393,6 +390,39 @@ void paintOperationIllustration(QPainter &p, const QRectF &bounds,
   p.setBrush(lightCanvas(p) ? QColor(Qt::white) : QColor(21, 29, 40));
   p.drawRoundedRect(bounds, 9, 9);
   p.translate(bounds.topLeft());
+  if (operation == "trim") {
+    // Due superfici parallele, attraversate da un solo piano di taglio.
+    const QColor text = lightCanvas(p) ? QColor(64, 84, 102) : QColor(157, 176, 196);
+    p.setPen(text);
+    p.setFont(QFont("Sans", 8));
+    p.drawText(QRectF(10, 4, bounds.width() - 20, 17), Qt::AlignVCenter,
+               QString::fromUtf8(description.title));
+    p.drawText(QRectF(6, bounds.height() - 21, bounds.width() - 12, 17), Qt::AlignCenter,
+               QString::fromUtf8(description.caption));
+    p.translate(bounds.width() / 2, bounds.height() / 2);
+    const double scale = qMin(bounds.width() / 320., (bounds.height() - 34.) / 94.);
+    p.scale(scale, scale);
+    const QColor cut = canvasColor(p, amber);
+    for (int dy : {16, -16}) {
+      p.save();
+      p.translate(0, dy);
+      QLinearGradient surface(-102, -9, 96, 9);
+      surface.setColorAt(0, QColor(36, 79, 114));
+      surface.setColorAt(.55, QColor(61, 160, 201));
+      surface.setColorAt(1, QColor(48, 108, 143));
+      p.setPen(QPen(canvasColor(p, cyan), 1.2));
+      p.setBrush(surface);
+      p.drawPolygon(QPolygonF{{-110,-10},{70,-10},{110,10},{-70,10}});
+      p.setPen(QPen(cut, 1.8, Qt::DashLine));
+      p.drawLine(-4, -10, 36, 10);
+      p.restore();
+    }
+    p.setPen(QPen(cut, 1.5));
+    p.setBrush(QColor(246, 165, 52, 68));
+    p.drawPolygon(QPolygonF{{-14,-45},{46,-15},{46,45},{-14,15}});
+    p.restore();
+    return;
+  }
   p.scale(bounds.width() / 510., bounds.height() / 211.);
   p.setPen(lightCanvas(p) ? QColor(64, 84, 102) : QColor(157, 176, 196));
   p.setFont(QFont("Sans", 8));
@@ -602,7 +632,7 @@ OperationIllustration::OperationIllustration(const QString &operation,
                                              QWidget *parent)
     : QWidget(parent), operation_(operation) {
   setObjectName("operationIllustration");
-  setFixedHeight(211);
+  setFixedHeight(operation == "trim" ? 128 : 211);
   setMinimumWidth(280);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   setAttribute(Qt::WA_TransparentForMouseEvents);

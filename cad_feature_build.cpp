@@ -548,7 +548,33 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 body.error = QStringLiteral("Scegli un solo strumento valido per dividere la superficie.");
                 return;
             }
-            if (trim && !body.trimRegions.isEmpty()) {
+            if (trim && !validTrimRemoval(body)) {
+                body.error = QStringLiteral("Controlla le parti da eliminare.");
+                return;
+            }
+            if (trim && body.trimSharedTool && !validSharedTrim(body)) {
+                body.error = QStringLiteral("Controlla lo strumento e le parti selezionate.");
+                return;
+            }
+            if (trim && body.trimSharedTool && body.trimBoth) {
+                QVector<ForgeBody> targets;
+                for (int i : QVector<int>{body.firstBody} + body.booleanTools) {
+                    const auto *target = operand(i);
+                    if (!target || !target->forgeBody) {
+                        body.error = QStringLiteral("Una superficie da tagliare non è disponibile.");
+                        return;
+                    }
+                    targets.append(target->forgeBody);
+                }
+                if (!tool || !tool->forgeBody) {
+                    body.error = QStringLiteral("Scegli una superficie o un corpo come strumento da rifilare.");
+                    return;
+                }
+                body.forgeBody = forgeTrimSharedBoth(targets, tool->forgeBody, body.trimRegions, body.trimRemove, &body.error);
+                body.solid = body.forgeBody && !body.forgeBody->isSheet();
+                return;
+            }
+            if (trim && !body.trimSharedTool && !body.trimRegions.isEmpty()) {
                 QVector<ForgeCad::ForgeBody> operands;
                 const QVector<int> indices = QVector<int>{body.firstBody, body.secondBody} + body.booleanTools;
                 QSet<int> seen;
@@ -561,54 +587,83 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                     seen.insert(index);
                     operands.append(source->forgeBody);
                 }
-                body.forgeBody = ForgeCad::forgeTrimSurfaces(operands, body.trimRegions, body.trimBoth, &body.error);
+                body.forgeBody = ForgeCad::forgeTrimSurfaces(operands, body.trimRegions, body.trimBoth, &body.error, body.trimRemove);
                 return;
             }
             if (!sheet) body.error = QStringLiteral("La superficie non esiste piu'.");
             else if (trim && body.secondBody >= 0 && !tool) body.error = QStringLiteral("Lo strumento del taglio non esiste piu'.");
             else if (trim) {
-                ForgeCad::ForgeBody cutter;
-                if (tool && tool->forgeBody) cutter = tool->forgeBody;
-                else if (tool && tool->feature == BodyFeature::DatumPlane && tool->datumValid) {
-                    const SketchFrame &f = tool->datumFrame;
-                    const ForgeCad::Kernel::Frame3 frame(
-                        ForgeCad::Kernel::Vec3(f.origin[0], f.origin[1], f.origin[2]),
-                        ForgeCad::Kernel::Vec3(f.normal[0], f.normal[1], f.normal[2]),
-                        ForgeCad::Kernel::Vec3(f.xAxis[0], f.xAxis[1], f.xAxis[2]));
-                    cutter = ForgeCad::forgeTrimPlaneTool(sheet->forgeBody, frame, &body.error);
-                }
-                else if (body.sketchIndex >= 0) {
-                    const SketchObject *s = sketch(body.sketchIndex);
-                    if (!s) body.error = QStringLiteral("Lo schizzo di taglio non esiste piu'.");
-                    else if (body.trimProject) {
-                        // Proiezione sulla prima faccia incontrata: niente lame, niente parte da scegliere.
-                        body.forgeBody = ForgeCad::forgeProjectedCut(sheet->forgeBody, *s, divide ? 2 : body.projectionMode,
-                                                                     body.projectionReverse, &body.error, &body.notice);
-                        if (divide && body.forgeBody && body.forgeBody->faces().size() <= sheet->forgeBody->faces().size()) {
-                            body.forgeBody.reset();
-                            body.notice.clear();
-                            body.error = QStringLiteral("La proiezione non divide alcuna faccia della superficie.");
+                const auto trimOne = [&](const ExtrusionObject *sheet, int group) -> ForgeBody {
+                    ForgeBody result;
+                    ForgeCad::ForgeBody cutter;
+                    if (tool && tool->forgeBody) cutter = tool->forgeBody;
+                    else if (tool && tool->feature == BodyFeature::DatumPlane && tool->datumValid) {
+                        const SketchFrame &f = tool->datumFrame;
+                        const ForgeCad::Kernel::Frame3 frame(
+                            ForgeCad::Kernel::Vec3(f.origin[0], f.origin[1], f.origin[2]),
+                            ForgeCad::Kernel::Vec3(f.normal[0], f.normal[1], f.normal[2]),
+                            ForgeCad::Kernel::Vec3(f.xAxis[0], f.xAxis[1], f.xAxis[2]));
+                        cutter = ForgeCad::forgeTrimPlaneTool(sheet->forgeBody, frame, &body.error);
+                    }
+                    else if (body.sketchIndex >= 0) {
+                        const SketchObject *s = sketch(body.sketchIndex);
+                        if (!s) body.error = QStringLiteral("Lo schizzo di taglio non esiste piu'.");
+                        else if (body.trimProject) {
+                            // Proiezione sulla prima faccia incontrata: niente lame, niente parte da scegliere.
+                            result = ForgeCad::forgeProjectedCut(sheet->forgeBody, *s, divide ? 2 : body.projectionMode,
+                                                                         body.projectionReverse, &body.error, &body.notice);
+                            if (divide && result && result->faces().size() <= sheet->forgeBody->faces().size()) {
+                                result.reset();
+                                body.notice.clear();
+                                body.error = QStringLiteral("La proiezione non divide alcuna faccia della superficie.");
+                            }
+                            return result;
                         }
-                        body.solid = body.forgeBody && !body.forgeBody->isSheet();
-                        return;
+                        else cutter = ForgeCad::forgeTrimSketchTool(sheet->forgeBody, *s, &body.error);
                     }
-                    else cutter = ForgeCad::forgeTrimSketchTool(sheet->forgeBody, *s, &body.error);
-                }
-                if (body.error.isEmpty() && ((tool || body.sketchIndex >= 0) && !cutter))
-                    body.error = QStringLiteral("Lo strumento del taglio non ha geometria valida.");
-                if (body.error.isEmpty()) {
-                    if (body.trimBoth) {
-                        if (!tool || !tool->forgeBody)
-                            body.error = QStringLiteral("Il taglio reciproco richiede due corpi o superfici.");
-                        else body.forgeBody = ForgeCad::forgeTrimBoth(sheet->forgeBody, tool->forgeBody,
-                                                                     body.trimKeep, body.trimToolKeep, &body.error);
-                    } else if (divide) {
-                        body.forgeBody = ForgeCad::forgeDivideSheet(sheet->forgeBody, cutter, body.trimPlane, &body.error);
-                    } else {
-                        body.forgeBody = ForgeCad::forgeTrimSheet(sheet->forgeBody, cutter, body.trimPlane,
-                                                                 body.trimKeep, &body.error);
+                    if (body.error.isEmpty() && ((tool || body.sketchIndex >= 0) && !cutter))
+                        body.error = QStringLiteral("Lo strumento del taglio non ha geometria valida.");
+                    if (body.error.isEmpty()) {
+                        if (body.trimSharedTool) {
+                            result = ForgeCad::forgeTrimSelected(sheet->forgeBody, cutter, body.trimPlane,
+                                                                 body.trimRegions.at(group), &body.error, body.trimRemove);
+                        } else if (body.trimBoth) {
+                            if (!tool || !tool->forgeBody)
+                                body.error = QStringLiteral("Il taglio reciproco richiede due corpi o superfici.");
+                            else if (body.trimRemove) {
+                                const auto &a = body.trimKeep, &b = body.trimToolKeep;
+                                result = forgeTrimSurfaces({sheet->forgeBody, tool->forgeBody},
+                                    {{{a.x, a.y, a.z}}, {{b.x, b.y, b.z}}}, true, &body.error, true);
+                            } else result = ForgeCad::forgeTrimBoth(sheet->forgeBody, tool->forgeBody,
+                                                                         body.trimKeep, body.trimToolKeep, &body.error);
+                        } else if (divide) {
+                            result = ForgeCad::forgeDivideSheet(sheet->forgeBody, cutter, body.trimPlane, &body.error);
+                        } else {
+                            result = ForgeCad::forgeTrimSheet(sheet->forgeBody, cutter, body.trimPlane,
+                                                                     body.trimKeep, &body.error);
+                        }
                     }
-                }
+                    return result;
+                };
+                if (body.trimSharedTool) {
+                    const auto targets = QVector<int>{body.firstBody} + body.booleanTools;
+                    QVector<ForgeBody> results;
+                    for (int i = 0; i < targets.size(); ++i) {
+                        const auto *target = operand(targets[i]);
+                        if (!target || !target->forgeBody) {
+                            body.error = QStringLiteral("Il corpo da tagliare %1 non è disponibile.").arg(i + 1);
+                            return;
+                        }
+                        auto result = trimOne(target, i);
+                        if (!result) {
+                            body.error = QStringLiteral("%1: %2").arg(target->name, body.error);
+                            return;
+                        }
+                        results.append(std::move(result));
+                    }
+                    body.forgeBody = forgeCollectTrim(results, &body.error);
+                } else body.forgeBody = trimOne(sheet, 0);
+                body.solid = body.forgeBody && !body.forgeBody->isSheet();
             }
             else body.forgeBody = ForgeCad::forgeExtendSheet(sheet->forgeBody, body.blendEdges, body.blendSize, body.extendLinear, &body.error);
             return;

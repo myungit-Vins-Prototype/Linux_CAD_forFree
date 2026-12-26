@@ -219,8 +219,9 @@ public:
 protected:
     void changeEvent(QEvent *event) override;
     void hideEvent(QHideEvent *event) override;
-private:
+public:
     static bool sameReference(const GeometryRef &a, const GeometryRef &b);
+private:
     CadViewport *viewport_;
     QVector<GeometryRef> refs_;
 };
@@ -246,8 +247,8 @@ public:
     QWidget *row(QWidget *field, Qt::Orientation orientation = Qt::Horizontal) const;
     bool active() const;
     bool waiting() const;
-    // L'elenco contiene anche gli schizzi da `start` in poi (nell'ordine del
-    // documento): un clic su un'entita' di uno schizzo sceglie lo schizzo.
+    // Le righe di schizzo da `start` in poi riportano in Qt::UserRole
+    // l’indice originale, anche quando il pannello filtra la storia.
     void acceptSketches(int start);
     // Dentro `handle`: il cambio dell'elenco viene dal clic, la finestra si
     // aggiorna una volta sola alla fine (`changed`).

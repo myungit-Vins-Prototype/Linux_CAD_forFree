@@ -550,6 +550,9 @@ public:
     // Il pannello del taglio ha gia' calcolato e tassellato tutte le parti.
     // Installa direttamente quella scelta, annullando il job che rifarebbe la
     // stessa intersezione solo per l'anteprima.
+    // La scena del pannello resta attiva anche senza un’anteprima valida.
+    QSet<int> sketchesBefore(int owner) const;
+    void setPanelEditContext(int owner, const QSet<int> &sketches = {});
     void showTrimPreview(const ExtrusionObject &definition, const ForgeCad::ForgeBody &geometry,
                          const BodyDisplay &display, int index = -1, const QString &error = {});
     // Raccordo o smusso degli spigoli `edges` del corpo `base` (al posto del raccordo `hidden`, se c'e').
@@ -2124,6 +2127,8 @@ private:
     std::function<void(SceneSelection)> selectionCallback_;
     std::function<void(int)> sketchPickCallback_;
     std::function<void(int, int, int)> sketchEntityPickCallback_;
+    int panelEditOwner_ = -1;
+    QSet<int> panelEditBodies_, panelEditSketches_;
     QVector<int> trimPartPickBodies_;
     QVector<BodyDisplay> trimPartPickDisplays_;
     QVector<int> trimPartPickSides_, trimPartPickIndices_;

@@ -147,7 +147,7 @@ QString drawingModelDefinitionMatches(const DocumentState &document,const QByteA
     if(current==expected){matches=true;return {};}
     matches=false;
     for (const auto &feature : document.extrusions)
-        if (!feature.trimRegions.isEmpty()) return {};
+        if (feature.trimRemove || feature.trimSharedTool || !feature.trimRegions.isEmpty()) return {};
     auto normalized=document;normalized.version.checkinId=QUuid{};normalized.baseCheckinId=QUuid{};normalized.orientation=AxesOrientation{};
     normalized.lengthUnit=LengthUnit::Millimeter;
     for(auto &feature:normalized.extrusions){feature.forgeBody.reset();feature.deferredGeometry=false;}

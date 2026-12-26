@@ -88,11 +88,20 @@ ForgeBody forgeBoolean(const ForgeBody &first, const ForgeBody &second, BooleanO
 // Taglio della pelle di `sheet` col corpo `tool` (lamina o solido) o, se
 // `tool` e' nullo, col piano `plane`; resta la parte piu' vicina a `keep`.
 ForgeBody forgeTrimSheet(const ForgeBody &sheet, const ForgeBody &tool, int plane, const EdgePoint &keep, QString *error);
+// Rifila ogni bersaglio con lo stesso strumento. I risultati restano
+// componenti separate della funzione, con genealogia dei rispettivi corpi.
+ForgeBody forgeTrimSelected(const ForgeBody &sheet, const ForgeBody &tool, int plane,
+                            const QVector<SpatialPoint> &regions, QString *error, bool removeSelected = false);
+// I bersagli sono tagliati soltanto dallo strumento, che a sua volta
+// viene suddiviso da tutti i bersagli. L'ultimo gruppo è lo strumento.
+ForgeBody forgeTrimSharedBoth(const QVector<ForgeBody> &targets, const ForgeBody &tool,
+                              const QVector<QVector<SpatialPoint>> &regions, bool removeSelected, QString *error);
+ForgeBody forgeCollectTrim(const QVector<ForgeBody> &results, QString *error);
 ForgeBody forgeDivideSheet(const ForgeBody &sheet, const ForgeBody &tool, int plane, QString *error);
 QVector<QVector<SheetPiece>> forgeTrimSurfacePieces(const QVector<ForgeBody> &operands, bool reciprocal, QString *error);
 QVector<int> forgeTrimRegionIndices(const QVector<ForgeBody> &pieces, const QVector<SpatialPoint> &points);
 ForgeBody forgeTrimSurfaces(const QVector<ForgeBody> &operands, const QVector<QVector<SpatialPoint>> &regions,
-                            bool reciprocal, QString *error);
+                            bool reciprocal, QString *error, bool removeSelected = false);
 ForgeBody forgeTrimBoth(const ForgeBody &first, const ForgeBody &second, const EdgePoint &firstKeep,
                         const EdgePoint &secondKeep, QString *error);
 // Utensili di taglio temporanei: piano illimitato oppure schizzo estruso in

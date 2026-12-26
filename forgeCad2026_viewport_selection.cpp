@@ -2219,6 +2219,7 @@ void CadViewport::clearFeatureHighlights() {
 void CadViewport::setBodyHighlight(int body) {
     clearFeatureHighlights();
     if (sketchMode_ || body < 0 || body >= extrusions_.size() || !ForgeCad::isShapeBody(extrusions_.at(body))) return;
+    if (panelEditOwner_ >= 0 || edgePicking_) return;
     bodyHighlight_ = body;
     update();
 }

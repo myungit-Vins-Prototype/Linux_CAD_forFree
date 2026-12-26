@@ -868,11 +868,11 @@ static void solidTrims() {
         panel->findChild<QComboBox *>("trimMode")->setCurrentIndex(0);
         auto *tool = panel->findChild<QComboBox *>("trimTool");
         tool->setCurrentIndex(tool->count() - 2); // Main XZ plane, through the middle of the source.
-        auto *part = panel->findChild<QComboBox *>("trimPart");
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
         auto *ok = panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
-        require(part->count() == 2 && part->currentIndex() == -1 && !ok->isEnabled(),
+        require(parts->topLevelItemCount() == 1 && parts->topLevelItem(0)->childCount() == 2 && !ok->isEnabled(),
             "il taglio singolo richiede una parte scelta dall’utente");
-        part->setCurrentIndex(1);
+        parts->topLevelItem(0)->child(1)->setCheckState(0, Qt::Checked);
         require(ok->isEnabled() && gui->preview_.valid, "la scelta esplicita abilita la conferma");
         ok->click();
     });
@@ -882,8 +882,8 @@ static void solidTrims() {
         && gui->extrusions().last().surfaceTool.targets.isEmpty(), "conversione a standard elimina dipendenze inattive");
     nextPanel([&](QDialog *panel) {
         require(panel->findChild<QComboBox *>("trimMode")->currentIndex() == 0, "modifica standard apre la modalita corretta");
-        auto *part = panel->findChild<QComboBox *>("trimPart");
-        require(part->currentIndex() == 1 && gui->trimPartKept_.count(true) == 1,
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        require(parts->topLevelItem(0)->child(1)->checkState(0) == Qt::Checked && gui->trimPartKept_.count(true) == 1,
             "la modifica di un taglio singolo ripristina la regione scelta");
         panel->findChild<QComboBox *>("trimMode")->setCurrentIndex(1);
         pick(panel, 0, limitRef(1, 2)); pick(panel, 1, limitRef(2, 7));
@@ -930,6 +930,249 @@ static void solidTrims() {
         for (const auto face : feature.forgeBody->faces()) measured += faceArea(*feature.forgeBody, face);
         require(std::fabs(measured - area) < 1e-7, "area del rifilo");
     };
+    gui->loadDocument(sheets);
+    gui->selection_ = {SceneObjectKind::Extrusion, 0, -1};
+    nextPanel([&](QDialog *panel) {
+        auto *targets = panel->findChild<QListWidget *>("trimTargets");
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        auto *ok = panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
+        require(targets && targets->count() == 3 && targets->isVisibleTo(panel), "elenco unico dei corpi da tagliare");
+        panel->findChild<QComboBox *>("trimTool")->setCurrentIndex(2);
+        require(parts->topLevelItemCount() == 1 && parts->topLevelItem(0)->childCount() == 2, "parti del primo corpo");
+        gui->trimPartPickFinished_(0, 0, {});
+        gui->trimPartPickFinished_(0, 1, {});
+        require(ok->isEnabled() && gui->trimPartKept_.count(true) == 2, "due parti scelte nella vista sul primo corpo");
+        panel->findChild<QPushButton *>("trimPickTargets")->click();
+        require(gui->referencePicking() && !gui->isBodyVisibleInScene(2), "lo strumento è escluso dai corpi aggiuntivi");
+        GeometryRef ref; ref.kind = 5; ref.index = 1;
+        gui->refPickFinished_(true, ref);
+        panel->findChild<QPushButton *>("trimFinishToolPick")->click();
+        require(parts->topLevelItemCount() == 2 && parts->topLevelItem(0)->childCount() == 2
+            && parts->topLevelItem(1)->childCount() == 2 && gui->trimPartKept_.count(true) == 2
+            && !ok->isEnabled(), "lo strumento divide separatamente i due corpi e conserva le spunte");
+        parts->topLevelItem(1)->child(0)->setCheckState(0, Qt::Checked);
+        require(ok->isEnabled() && gui->preview_.valid && gui->trimPartKept_.count(true) == 3,
+            "anteprima con tre regioni da due corpi");
+        ok->click();
+    });
+    action->trigger();
+    clientOk(interactionError);
+    const auto shared = gui->extrusions().last();
+    require(shared.trimSharedTool && shared.booleanTools == QVector<int>{1} && shared.secondBody == 2
+        && shared.trimRegions.size() == 2 && !gui->isBodyVisibleInScene(0) && !gui->isBodyVisibleInScene(1)
+        && gui->isBodyVisibleInScene(2), "solo i corpi tagliati sono consumati");
+    checkTrimArea(shared, 150.);
+    gui->undo();
+    require(gui->extrusions().size() == 3 && gui->isBodyVisibleInScene(1), "annullamento unico del taglio");
+    gui->redo();
+    QByteArray sharedBytes;
+    DocumentState sharedRestored;
+    clientOk(encodeDocument(gui->currentDocument(), sharedBytes, false));
+    clientOk(decodeDocument(sharedBytes, sharedRestored));
+    gui->loadDocument(sharedRestored);
+    checkTrimArea(gui->extrusions().last(), 150.);
+    nextPanel([&](QDialog *panel) {
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        require(panel->findChild<QComboBox *>("trimMode")->currentIndex() == 0
+            && parts->topLevelItemCount() == 2 && gui->trimPartKept_.count(true) == 3, "ripristino corpi e regioni in modifica");
+        gui->trimPartPickFinished_(0, 1, {});
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
+    });
+    gui->editBodyCallback_(3);
+    clientOk(interactionError);
+    checkTrimArea(gui->extrusions().last(), 100.);
+    nextPanel([&](QDialog *panel) {
+        auto *mode = panel->findChild<QComboBox *>("trimSelectionMode");
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        auto *ok = panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
+        require(mode && mode->isVisibleTo(panel) && mode->currentIndex() == 0, "la selezione iniziale conserva");
+        const auto kept = gui->trimPartKept_;
+        mode->setCurrentIndex(1);
+        require(ok->isEnabled() && gui->preview_.valid && gui->trimPartKept_ == ~kept
+            && parts->topLevelItem(0)->child(0)->checkState(0) == Qt::Checked,
+            "Elimina inverte il risultato tenendo ferme le spunte");
+        gui->trimPartPickFinished_(0, 1, {});
+        require(!ok->isEnabled() && !gui->preview_.valid, "vietato eliminare tutte le parti di un bersaglio");
+        gui->trimPartPickFinished_(0, 0, {});
+        require(ok->isEnabled() && gui->trimPartKept_.testBit(0) && !gui->trimPartKept_.testBit(1),
+            "la vista rimuove la parte cliccata e conserva la sua complementare");
+        ok->click();
+    });
+    gui->editBodyCallback_(3);
+    clientOk(interactionError);
+    require(gui->extrusions().last().trimRemove, "conferma della modalità Elimina");
+    gui->undo();
+    require(!gui->extrusions().last().trimRemove, "annulla Elimina");
+    gui->redo();
+    for (bool cache : {false, true}) {
+        DocumentState restored;
+        QByteArray bytes;
+        clientOk(encodeDocument(gui->currentDocument(), bytes, cache));
+        clientOk(decodeDocument(bytes, restored));
+        gui->loadDocument(restored);
+        require(gui->extrusions().last().trimRemove, "persistenza della selezione per eliminazione");
+        checkTrimArea(gui->extrusions().last(), 100.);
+    }
+    nextPanel([&](QDialog *panel) {
+        auto *mode = panel->findChild<QComboBox *>("trimSelectionMode");
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        require(mode->currentIndex() == 1 && parts->topLevelItem(0)->child(1)->checkState(0) == Qt::Checked
+            && gui->trimPartKept_.testBit(0) && !gui->trimPartKept_.testBit(1), "ripristino parti da eliminare");
+        mode->setCurrentIndex(0);
+        require(!gui->trimPartKept_.testBit(0) && gui->trimPartKept_.testBit(1), "ritorno a Conserva");
+        panel->reject();
+    });
+    gui->editBodyCallback_(3);
+    clientOk(interactionError);
+    // Due bersagli che si incrociano. Solo lo strumento viene diviso da entrambi.
+    gui->loadDocument(sheets);
+    gui->selection_ = {SceneObjectKind::Extrusion, 0, -1};
+    nextPanel([&](QDialog *panel) {
+        auto *targets = panel->findChild<QListWidget *>("trimTargets");
+        auto *both = panel->findChild<QCheckBox *>("trimBoth");
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        auto *ok = panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
+        require(targets->isVisibleTo(panel) && !panel->findChild<QComboBox *>("trimSource")->isVisibleTo(panel)
+            && !panel->findChild<QComboBox *>("trimPart") && !panel->findChild<QComboBox *>("trimToolPart"),
+            "nessun selettore singolo ridondante");
+        panel->findChild<QComboBox *>("trimTool")->setCurrentIndex(2);
+        panel->findChild<QPushButton *>("trimClearAll")->click();
+        require(!ok->isEnabled(), "nessuna superficie selezionata");
+        panel->findChild<QPushButton *>("trimSelectAll")->click();
+        require(both->isVisibleTo(panel) && both->isEnabled() && targets->item(2)->checkState() == Qt::Unchecked,
+            "Tutte esclude lo strumento e consente di rifilarlo");
+        gui->trimPartPickFinished_(0, 0, {});
+        both->setChecked(true);
+        require(targets->isVisibleTo(panel) && parts->topLevelItemCount() == 3
+            && parts->topLevelItem(0)->childCount() == 2 && parts->topLevelItem(1)->childCount() == 2
+            && parts->topLevelItem(2)->childCount() == 4 && gui->trimPartKept_.count(true) == 1,
+            "le due superfici non si dividono a vicenda, lo strumento ha quattro parti e le spunte restano");
+        gui->trimPartPickFinished_(1, 0, {});
+        gui->trimPartPickFinished_(2, 0, {});
+        parts->topLevelItem(2)->child(1)->setCheckState(0, Qt::Checked);
+        require(ok->isEnabled() && gui->preview_.valid && gui->trimPartKept_.count(true) == 4, "due parti dello strumento in anteprima");
+        ok->click();
+    });
+    action->trigger();
+    clientOk(interactionError);
+    const auto reciprocal = gui->extrusions().last();
+    require(reciprocal.trimSharedTool && reciprocal.trimBoth && reciprocal.trimRegions.size() == 3
+        && reciprocal.trimRegions.last().size() == 2 && !gui->isBodyVisibleInScene(2), "strumento consumato dal rifilo comune");
+    checkTrimArea(reciprocal, 150.);
+    gui->undo();
+    require(gui->extrusions().size() == 3 && gui->isBodyVisibleInScene(2), "annullamento ripristina lo strumento");
+    gui->redo();
+    for (bool cache : {false,true}) {
+        DocumentState state;
+        QByteArray bytes;
+        clientOk(encodeDocument(gui->currentDocument(), bytes, cache));
+        clientOk(decodeDocument(bytes,state));
+        gui->loadDocument(state);
+        checkTrimArea(gui->extrusions().last(), 150.);
+    }
+    nextPanel([&](QDialog *panel) {
+        auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+        require(panel->findChild<QComboBox *>("trimMode")->currentIndex() == 0
+            && panel->findChild<QCheckBox *>("trimBoth")->isChecked() && parts->topLevelItemCount() == 3
+            && gui->trimPartKept_.count(true) == 4, "ripristino del rifilo con lo strumento comune");
+        gui->trimPartPickFinished_(0, 0, {});
+        gui->trimPartPickFinished_(1, 0, {});
+        require(gui->preview_.valid && gui->trimPartKept_.count(true) == 2, "si possono conservare solo parti dello strumento");
+        panel->findChild<QComboBox *>("trimSelectionMode")->setCurrentIndex(1);
+        require(gui->preview_.valid && gui->trimPartKept_.count(true) == 6, "Elimina inverte tutte le parti del rifilo comune");
+        panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok)->click();
+    });
+    gui->editBodyCallback_(3);
+    clientOk(interactionError);
+    checkTrimArea(gui->extrusions().last(), 250.);
+    require(gui->extrusions().last().trimRemove, "eliminazione libera anche sullo strumento");
+    QByteArray reciprocalBytes;
+    DocumentState reciprocalDoc;
+    clientOk(encodeDocument(gui->currentDocument(), reciprocalBytes, false));
+    clientOk(decodeDocument(reciprocalBytes, reciprocalDoc));
+    view.loadDocument(reciprocalDoc);
+    checkTrimArea(view.extrusions().last(), 250.);
+    // Due rette dividono il quadrato in fasce di area 40, 20 e 40.
+    auto bands = sheets;
+    SketchObject strip;
+    strip.name = QStringLiteral("Fasce");
+    strip.plane = kFacePlane;
+    strip.frame.origin[2] = 2.;
+    strip.segments = {{QPointF(-1,-6), QPointF(-1,6)}, {QPointF(1,-6), QPointF(1,6)}};
+    bands.sketches = {strip};
+    normalizeModelHistory(bands);
+    view.loadDocument(bands);
+    ExtrusionObject discard;
+    discard.feature = BodyFeature::SheetTrim;
+    discard.firstBody = 0;
+    discard.sketchIndex = 0;
+    discard.trimSharedTool = discard.trimRemove = true;
+    discard.trimRegions = {{{0.,0.,0.}}};
+    clientOk(view.createSheetTrim(discard, QStringLiteral("Elimina centrale")));
+    checkTrimArea(view.extrusions().last(), 80.);
+    view.undo();
+    discard.trimRegions = {{{-3.,0.,0.}, {3.,0.,0.}}};
+    clientOk(view.createSheetTrim(discard, QStringLiteral("Elimina esterne")));
+    checkTrimArea(view.extrusions().last(), 20.);
+    // La seconda lavorazione usa sia il taglio sia una superficie nata dopo.
+    // In modifica quest’ultima non deve riapparire come operando ripristinato.
+    auto staged = view.currentDocument();
+    SketchObject future = strip;
+    future.name = QStringLiteral("Schizzo successivo");
+    future.visible = true;
+    staged.sketches.prepend(future);
+    staged.extrusions[3].sketchIndex = 1;
+    gui->loadDocument(staged);
+    auto wall = sheets.extrusions.at(2);
+    wall.name = QStringLiteral("Superficie successiva");
+    wall.modelBodyId = wall.featureId = 0;
+    clientOk(gui->createBody(wall));
+    clientOk(gui->createSheetTrim(3, 4, 0, {0., 2., 0.}, QStringLiteral("Secondo taglio")));
+    require(gui->isBodyVisibleInScene(4) && gui->isBodyVisibleInScene(5)
+        && gui->isSketchDrawn(0), "strumento e schizzo successivi visibili a fine storia");
+    const int afterTrim = gui->storyboardIndex(false, 3) + 1;
+    for (int position : {gui->storyboardPosition(), afterTrim}) {
+        gui->setStoryboardPosition(position);
+        nextPanel([&](QDialog *panel) {
+            const auto checkScene = [&] {
+                require(!gui->isBodyVisibleInScene(3) && !gui->isBodyVisibleInScene(4)
+                    && !gui->isBodyVisibleInScene(5) && !gui->isSketchDrawn(0)
+                    && !gui->preview_.restored.contains(4) && gui->isBodyVisibleInScene(1),
+                    "in modifica solo superfici precedenti e regioni di taglio");
+            };
+            auto *tool = panel->findChild<QComboBox *>("trimTool");
+            require(tool->currentText() == QStringLiteral("Schizzo: Fasce")
+                && tool->findText(QStringLiteral("Schizzo: Schizzo successivo")) < 0
+                && gui->preview_.valid && gui->trimPartPickDisplays_.size() == 3,
+                "strumento precedente con indice originale e nessuno schizzo futuro");
+            checkScene();
+            tool->setCurrentIndex(-1);
+            require(gui->preview_.key.isEmpty(), "senza strumento anteprima sospesa");
+            checkScene();
+            panel->reject();
+        });
+        gui->editBodyCallback_(3);
+        clientOk(interactionError);
+        require(gui->storyboardPosition() == position && gui->isBodyVisibleInScene(position == afterTrim ? 3 : 5)
+            && gui->isBodyVisibleInScene(4) == (position != afterTrim), "annulla ripristina la storia iniziale");
+    }
+    gui->setStoryboardPosition(gui->storyboard().size());
+    view.undo();
+    discard.trimRegions[0].append({0.,0.,0.});
+    require(!view.createSheetTrim(discard, QStringLiteral("Tutto eliminato")).isEmpty()
+        && view.extrusions().size() == 3, "nessun risultato vuoto neanche in rigenerazione");
+    view.loadDocument(sheets);
+    ExtrusionObject planeTrim;
+    planeTrim.feature = BodyFeature::SheetTrim;
+    planeTrim.firstBody = 0;
+    planeTrim.trimPlane = 1;
+    planeTrim.trimSharedTool = true;
+    planeTrim.trimRegions = {{{2.,2.,0.}, {-2.,-2.,0.}}};
+    clientOk(view.createSheetTrim(planeTrim, QStringLiteral("Due parti con piano")));
+    checkTrimArea(view.extrusions().last(), 100.);
+    planeTrim.booleanTools = {1};
+    require(!view.createSheetTrim(planeTrim, QStringLiteral("Scelta incompleta")).isEmpty()
+        && view.extrusions().size() == 4, "nessun taglio parziale senza scelte sul secondo corpo");
     view.loadDocument(sheets);
     ExtrusionObject multiple;
     multiple.feature = BodyFeature::SheetTrim;
@@ -945,6 +1188,12 @@ static void solidTrims() {
     require(!view.isBodyVisibleInScene(0) && view.isBodyVisibleInScene(1) && view.isBodyVisibleInScene(2),
         "rifilo multiplo unidirezionale consuma solo il sorgente");
     require(bodyOperands(view.extrusions().last()) == QVector<int>({0,1,2}), "dipendenze di tutti gli strumenti");
+
+    view.loadDocument(sheets);
+    multiple.trimRemove = true;
+    multiple.trimRegions = {{{-2.,-2.,0.}}, {}, {}};
+    clientOk(view.createSheetTrim(multiple, QStringLiteral("Elimina una regione su quattro")));
+    checkTrimArea(view.extrusions().last(), 75.);
 
     CadViewport tight;
     tight.extrusions_ = sheets.extrusions.mid(0, 2);
@@ -1184,8 +1433,9 @@ static void solidTrims() {
             QTimer::singleShot(10000, panel, &QDialog::reject);
             try {
                 auto *tool = panel->findChild<QComboBox *>("trimTool");
-                auto *part = panel->findChild<QComboBox *>("trimPart");
-                require(tool && part && !part->isVisibleTo(panel)
+                auto *parts = panel->findChild<QTreeWidget *>("trimRegions");
+                require(tool && parts && !parts->isVisibleTo(panel)
+                        && !panel->findChild<QComboBox *>("trimSelectionMode")->isVisibleTo(panel)
                         && !panel->findChild<QCheckBox *>("trimBoth")->isVisibleTo(panel),
                         "Dividi mantiene le parti senza selezione delle regioni");
                 if (!editing) {
@@ -10805,16 +11055,14 @@ static void solidTrims() {
                 auto *dialog = parent.findChild<QDialog *>();
                 if (!dialog) return;
                 try {
-                    auto *partBox = dialog->findChild<QComboBox *>(QStringLiteral("trimPart"));
-                    auto *toolPartBox = dialog->findChild<QComboBox *>(QStringLiteral("trimToolPart"));
-                    require(partBox && toolPartBox && partBox->count() == (reverse ? 2 : 0)
-                                && toolPartBox->count() == (reverse ? 0 : 2),
+                    auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("trimRegions"));
+                    require(tree && tree->topLevelItemCount() == 2
+                            && tree->topLevelItem(0)->childCount() == (reverse ? 2 : 0)
+                            && tree->topLevelItem(1)->childCount() == (reverse ? 0 : 2),
                             "pannello conserva le regioni quando un solo corpo si divide");
                     require(bool(v.trimPartPickFinished_) && v.trimPartPickDisplays_.size() == 2,
                             "pannello mantiene attiva la scelta delle regioni disponibili");
-                    QPushButton *pick = nullptr;
-                    for (auto *button : dialog->findChildren<QPushButton *>())
-                        if (button->text() == QStringLiteral("Dalla vista")) { pick = button; break; }
+                    auto *pick = dialog->findChild<QPushButton *>(QStringLiteral("trimPickTargets"));
                     require(pick != nullptr, "pulsante scelta corpo");
                     pick->click();
                     require(v.refPicking_ && !v.trimPartPickFinished_, "Dalla vista sospende la scelta delle parti");
@@ -10822,10 +11070,10 @@ static void solidTrims() {
                     require(!v.refPicking_ && bool(v.trimPartPickFinished_), "ritorno alla scelta delle parti");
                     if (reverse) {
                         dialog->findChild<QCheckBox *>(QStringLiteral("trimBoth"))->setChecked(false);
-                        require(partBox->count() == 2 && toolPartBox->count() == 0 && partBox->currentIndex() == -1
+                        require(tree->topLevelItemCount() == 1 && tree->topLevelItem(0)->childCount() == 2
                                     && !v.preview_.valid && v.trimPartKept_.count(true) == 0,
                                 "taglio singolo disponibile in attesa della scelta della regione");
-                        partBox->setCurrentIndex(1);
+                        tree->topLevelItem(0)->child(1)->setCheckState(0, Qt::Checked);
                         require(v.preview_.valid && v.trimPartKept_.count(true) == 1,
                                 "anteprima singola solo dopo scelta esplicita");
                     }
@@ -10865,8 +11113,11 @@ static void solidTrims() {
                             ok->click();
                             return;
                         }
-                        auto *choice=dialog->findChild<QComboBox *>(missing==0 ? QStringLiteral("trimSource") : QStringLiteral("trimTool"));
-                        require(choice && choice->currentIndex()==-1 && !ok->isEnabled() && !edit.preview_.valid,
+                        auto *sources = dialog->findChild<QListWidget *>("trimTargets");
+                        bool checked = false;
+                        for (int i = 0; i < sources->count(); ++i) checked |= sources->item(i)->checkState() == Qt::Checked;
+                        const bool missingInput = missing == 0 ? !checked : dialog->findChild<QComboBox *>("trimTool")->currentIndex() == -1;
+                        require(missingInput && !ok->isEnabled() && !edit.preview_.valid,
                                 "operando storico non sostituito automaticamente");
                         inspected=true;
                     } catch (...) { failure=std::current_exception(); }

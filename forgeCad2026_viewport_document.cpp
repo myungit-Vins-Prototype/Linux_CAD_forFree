@@ -287,6 +287,10 @@ bool CadViewport::isBodyDrawn(int index, bool includeSketchResults) const {
     if (sketchMode_ && sketchContextEnd_ >= 0) referenceEnd = sketchContextEnd_;
     if (!extrusions_.at(index).modelBodyId && index >= referenceEnd) return false;
     bool drawn = extrusions_.at(index).visible;
+    if (panelEditOwner_ >= 0) {
+        if (index >= panelEditOwner_) return false;
+        if (extrusions_.at(index).modelBodyId) drawn = panelEditBodies_.contains(index);
+    }
     // La scelta in modifica usa la scena prima della feature, anche dopo
     // Azzera/anteprima fallita. Non altera i flag salvati del documento.
     if (refPicking_ && refPickOwner_ >= 0 && ForgeCad::isShapeBody(extrusions_.at(index)))
@@ -1863,12 +1867,17 @@ QString CadViewport::createSheetTrim(const ExtrusionObject &definition, const QS
     body.trimKeep = definition.trimKeep;
     body.trimBoth = both;
     body.trimKeepAll = definition.trimKeepAll;
+    body.trimSharedTool = definition.trimSharedTool;
+    body.trimRemove = definition.trimRemove;
     body.trimToolKeep = definition.trimToolKeep;
     body.trimRegions = definition.trimRegions;
     body.booleanTools = definition.booleanTools;
     body.trimProject = definition.trimProject && tool < 0 && definition.sketchIndex >= 0;
     body.projectionMode = body.trimKeepAll && body.trimProject ? 2 : definition.projectionMode;
     body.projectionReverse = definition.projectionReverse;
+    if (!ForgeCad::validTrimRemoval(body)) return QStringLiteral("Controlla le parti da eliminare.");
+    if (body.trimSharedTool && !ForgeCad::validSharedTrim(body))
+        return QStringLiteral("Controlla i corpi, lo strumento e le parti da conservare.");
     QString previewError;
     if (takePreviewResult(body, -1, &previewError)) {
         if (!previewError.isEmpty()) return previewError;
@@ -3053,7 +3062,7 @@ void CadViewport::removeBodies(const QSet<int> &removed, const QSet<quint64> &in
         if (removed.contains(index)) {
             const ExtrusionObject &body = extrusions_.at(index);
             auto hidden = ForgeCad::hiddenOperands(body, extrusions_);
-            if (body.feature != BodyFeature::SheetTrim || body.trimRegions.isEmpty()) {
+            if (body.feature != BodyFeature::SheetTrim || (!body.trimSharedTool && body.trimRegions.isEmpty())) {
                 hidden += QVector<int>{body.firstBody, body.secondBody};
                 if (!(body.operation < 0 && body.feature == BodyFeature::Extrusion && body.extent == 4)) hidden += body.booleanTools;
             }

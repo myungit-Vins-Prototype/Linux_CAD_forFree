@@ -12,6 +12,7 @@ bool CadViewport::isBodyVisibleInScene(int index) const {
         if (index >= owner || (!pickBodies_.isEmpty() && !pickBodies_.contains(index))) return false;
         return isBodyDrawn(index) || (!pickBodies_.isEmpty() && referenceBodyEligible(index));
     }
+    if (panelEditOwner_ >= 0 && index >= panelEditOwner_) return false;
     if (trimPartPickFinished_ && (trimPartFocusBody_ >= 0 || trimPartPickBodies_.contains(index))) return false;
     const bool previewing = (!sketchMode_ || sketchViewUnlocked_) && !preview_.key.isEmpty();
     const bool replaced = previewing && preview_.replaced.contains(index);
