@@ -1,7 +1,11 @@
 #ifndef FORGECAD_DOCUMENT_REGRESSION_H
 #define FORGECAD_DOCUMENT_REGRESSION_H
 #include "../cad_import.h"
+#include "fk_blend.h"
 #include "fk_body_io.h"
+#include "fk_parallel.h"
+#include "fk_transform.h"
+#include "../cad_topology_ref.h"
 #include "forgecad_source_hash.h"
 #include "../cad_model_history.h"
 #include <QCryptographicHash>
@@ -57,7 +61,7 @@ template<class Task> auto budgeted(int seconds,const Task &task) -> decltype(tas
 }
 inline QJsonObject snapshot(const DocumentState &state) {
     QJsonArray features, bodies;
-    int errors = 0, invalid = 0, incomplete = 0;
+    int errors = 0, invalid = 0, incomplete = 0, deferred = 0;
     for (int i = 0; i < state.extrusions.size(); ++i) {
         const auto &f = state.extrusions[i];
         progress(QStringLiteral("misura %1/%2: %3").arg(i+1).arg(state.extrusions.size()).arg(f.name));
@@ -65,6 +69,8 @@ inline QJsonObject snapshot(const DocumentState &state) {
             {"index",i},{"name",f.name},{"kind",int(f.feature)},{"suppressed",f.suppressed},
             {"error",f.error},{"notice",f.notice},{"has_shape",bool(f.forgeBody)},
             {"has_curve",bool(f.curve)||!f.curves.isEmpty()}};
+        row["deferred"]=f.deferredGeometry && !f.forgeBody;
+        if (row["deferred"].toBool()) ++deferred;
         if (!f.suppressed && !f.error.isEmpty()) ++errors;
         QJsonArray resolutions;
         for (const auto &ref : f.referenceResolutions) resolutions.append(QJsonObject{
@@ -95,21 +101,23 @@ inline QJsonObject snapshot(const DocumentState &state) {
                 }else{
                     const auto mass=budgeted(20,[&]{return massProperties(body,1e-8);});
                     if(!std::isfinite(mass.area)||!std::isfinite(mass.volume))throw std::runtime_error("massa non finita");
+                    if (!isFinite(mass.centroid)) throw std::runtime_error("baricentro non finito");
                     row["area"]=mass.area;row["volume"]=mass.volume;
+                    row["centroid"]=QJsonArray{mass.centroid.x(),mass.centroid.y(),mass.centroid.z()};
                 }
             } catch (const OperationCancelled &) { row["mass_error"]="timeout integrali dopo 20 s: volume non confrontabile"; }
             catch (const std::exception &e) { row["mass_error"] = QString::fromUtf8(e.what()); }
             try {
                 QJsonArray issues;
                 progress("  validita' B-rep");
-                for (const auto &issue : budgeted(20,[&]{return checkBody(body);})) issues.append(QJsonObject{
+                for (const auto &issue : budgeted(20,[&]{return checkBody(body,{true,true,true});})) issues.append(QJsonObject{
                     {"code",int(issue.code)},{"message",QString::fromStdString(issue.message)}});
                 row["check_issues"] = issues;
                 if (!issues.isEmpty()) ++invalid;
             } catch (const OperationCancelled &) { row["check_error"]="timeout checkBody dopo 20 s: validita' non certificata"; }
             catch (const std::exception &e) { row["check_error"] = QString::fromUtf8(e.what()); }
                 QJsonObject measured;
-                for(const auto *key:{"volume","area","mass_error","check_issues","check_error"})
+                for(const auto *key:{"volume","area","centroid","mass_error","check_issues","check_error"})
                     if(row.contains(key))measured[key]=row[key];
                 geometryMetrics[signature]=measured;
             }
@@ -140,9 +148,9 @@ inline QJsonObject snapshot(const DocumentState &state) {
     }
     for (const auto &body : state.modelBodies) bodies.append(QJsonObject{
         {"id",QString::number(body.id)},{"tip_feature_id",QString::number(body.tipFeatureId)}});
-    return QJsonObject{{"features",features},{"bodies",bodies},{"feature_errors",errors},{"invalid_shapes",invalid},{"incomplete_metrics",incomplete}};
+    return QJsonObject{{"features",features},{"bodies",bodies},{"feature_errors",errors},{"invalid_shapes",invalid},{"incomplete_metrics",incomplete},{"deferred_features",deferred}};
 }
-inline QJsonArray compare(const QJsonObject &before, const QJsonObject &after) {
+inline QJsonArray compare(const QJsonObject &before, const QJsonObject &after, bool fromCache=false) {
     std::map<QString,QJsonObject> old;
     for (const auto &v : before["features"].toArray()) { auto f=v.toObject(); old[f["id"].toString()]=f; }
     QJsonArray changes;
@@ -150,7 +158,17 @@ inline QJsonArray compare(const QJsonObject &before, const QJsonObject &after) {
         const auto f = v.toObject(); const auto id = f["id"].toString();
         if (!old.count(id)) { changes.append(QJsonObject{{"id",id},{"new_feature",true}}); continue; }
         const auto a = old.at(id); old.erase(id); QJsonObject delta{{"id",id},{"name",f["name"]}};
-        for (const auto *key : {"error","has_shape","has_curve","suppressed","faces","edges","vertices", "sheet", "mass_error","check_error","names_error","unnamed_entities"})
+        // Solo una cache compatta può omettere esplicitamente le geometrie
+        // intermedie. Verifica identità ed errori e richiedi che il ricalcolo
+        // le materializzi. Gli stadi ricostruiti si confrontano poi per intero.
+        if (fromCache && a["deferred"].toBool() && !a["has_shape"].toBool()) {
+            for (const auto *key : {"index","body_id","kind","error","suppressed"})
+                if (a[key]!=f[key]) delta[key]=QJsonObject{{"before",a[key]},{"after",f[key]}};
+            if (!f["has_shape"].toBool()) delta["missing_rebuild"]=true;
+            if (delta.size()>2) changes.append(delta);
+            continue;
+        }
+        for (const auto *key : {"index","body_id","kind","error","has_shape","has_curve","suppressed","faces","edges","vertices", "sheet", "mass_error","check_error","names_error","unnamed_entities"})
             if (a[key] != f[key]) delta[key]=QJsonObject{{"before",a[key]},{"after",f[key]}};
         for (const auto *key : {"volume","area"}) {
             if (a[key].isDouble() && f[key].isDouble()) {
@@ -159,6 +177,12 @@ inline QJsonArray compare(const QJsonObject &before, const QJsonObject &after) {
                     delta[key]=QJsonObject{{"before",x},{"after",y},{"relative",std::fabs(x-y)/std::max(1e-30,std::fabs(x))}};
             } else if (a[key]!=f[key]) delta[key]=QJsonObject{{"before",a[key]},{"after",f[key]}};
         }
+        // Distanza in mm, indipendente dalla distanza dall'origine.
+        const auto left=a["centroid"].toArray(), right=f["centroid"].toArray();
+        if (left.size()!=right.size() || (left.size()==3 &&
+            std::hypot(left[0].toDouble()-right[0].toDouble(), left[1].toDouble()-right[1].toDouble(),
+                       left[2].toDouble()-right[2].toDouble()) > linearResolution()))
+            delta["centroid"]=QJsonObject{{"before",left},{"after",right}};
         if (a["check_issues"]!=f["check_issues"]) delta["check_issues_changed"]=true;
         if (a["topology_names"]!=f["topology_names"]) {
             int same=0, lost=0, gained=0;
@@ -184,6 +208,23 @@ inline QJsonArray compare(const QJsonObject &before, const QJsonObject &after) {
     if(before["bodies"]!=after["bodies"])changes.append(QJsonObject{{"body_tips_changed",true}});
     return changes;
 }
+inline QString stability(bool unchanged, std::initializer_list<QJsonObject> stages) {
+    if (!unchanged) return "unstable";
+    bool incomplete=false;
+    for (const auto &stage : stages) {
+        if (stage["feature_errors"].toInt() || stage["invalid_shapes"].toInt()) return "stable_with_errors";
+        incomplete |= stage["incomplete_metrics"].toInt()!=0 || stage["deferred_features"].toInt()!=0;
+    }
+    return incomplete ? "stable_with_limits" : "stable";
+}
+
+inline QString baselineStatus(const QJsonObject &r) {
+    for (const char *name : {"snapshot_changes","repeat_changes","roundtrip_changes"})
+        if (!r[name].isArray() || !r[name].toArray().isEmpty()) return "unstable";
+    return stability(r["save_error"].toString().isEmpty() && !r["rebuild_errors"].toInt()
+                     && !r["repeat_errors"].toInt() && !r["roundtrip_errors"].toInt(),
+                     {r["before"].toObject(),r["after"].toObject(),r["repeat"].toObject(),r["roundtrip"].toObject()});
+}
 inline bool change(ExtrusionObject &f, double factor, QString &field, double &old, double &next) {
     if(f.operation>=0||f.suppressed)return false;
     double *value=nullptr;
@@ -208,7 +249,7 @@ inline bool change(ExtrusionObject &f, double factor, QString &field, double &ol
 inline void run(const QString &scenario,const QString &path,const QString &output,int maxBodies) {
     if(scenario=="variants"){
         QJsonArray cases;save(output,QJsonObject{{"source",path},{"scenario",scenario},{"cases",cases},{"status","running"}});
-        for(const QString &variant:QStringList{"parameter-early-plus","parameter-early-minus","parameter-late-plus","parameter-late-minus","reorder","suppress"}){
+        for(const QString &variant:QStringList{"parameter-early-plus","parameter-early-minus","parameter-late-plus","parameter-late-minus","parameter-early-wide-plus","parameter-early-wide-minus","parameter-late-wide-plus","parameter-late-wide-minus","reorder","suppress"}){
             progress("scenario "+variant);const QString child=output+"-"+variant+".json";
             try{run(variant,path,child,maxBodies);}catch(const std::exception &e){save(child,QJsonObject{
                 {"source",path},{"scenario",variant},{"status","exception"},{"error",QString::fromUtf8(e.what())}});}
@@ -247,27 +288,24 @@ inline void run(const QString &scenario,const QString &path,const QString &outpu
     if(scenario=="baseline"){
         progress("rigenerazione completa 1");result["rebuild_errors"]=view.rebuildAllFeatures();
         auto first=snapshot(view.currentDocument());result["after"]=first;
-        result["snapshot_changes"]=compare(before,first);save(output,result);
-        progress("rigenerazione completa 2");view.rebuildAllFeatures();auto second=snapshot(view.currentDocument());
+        result["snapshot_changes"]=compare(before,first,true);save(output,result);
+        progress("rigenerazione completa 2");result["repeat_errors"]=view.rebuildAllFeatures();auto second=snapshot(view.currentDocument());
         result["repeat"]=second;result["repeat_changes"]=compare(first,second);
         const QString rebuilt=output+".prt";const auto err=saveDocumentFile(rebuilt,view.currentDocument());
         result["rebuilt_document"]=rebuilt;result["save_error"]=err;
-        bool roundtripStable=err.isEmpty();
-        if(roundtripStable){
+        if(err.isEmpty()){
             progress("riapertura e rigenerazione della copia salvata");
-            QStringList reloadNotes;view.loadDocument(read(rebuilt,reloadNotes));view.rebuildAllFeatures();
+            QStringList reloadNotes;view.loadDocument(read(rebuilt,reloadNotes));result["roundtrip_errors"]=view.rebuildAllFeatures();
             auto reloaded=snapshot(view.currentDocument());result["roundtrip"]=reloaded;
             result["roundtrip_changes"]=compare(second,reloaded);
-            roundtripStable=result["roundtrip_changes"].toArray().isEmpty();
         }
-        result["status"]=roundtripStable&&result["repeat_changes"].toArray().isEmpty()
-            ? ((second["feature_errors"].toInt()||second["invalid_shapes"].toInt())?"stable_with_errors":
-                (second["incomplete_metrics"].toInt()?"stable_with_limits":"stable")) : "unstable";
+        result["status"]=baselineStatus(result);
         save(output,result);return;
     }
     QString operationError;bool applied=false;int target=-1;
     if(scenario.startsWith("parameter")){
-        const double factor=scenario.endsWith("minus")?0.999:1.001;
+        const double stepSize=scenario.contains("-wide-") ? .05 : .001;
+        const double factor=1.+(scenario.endsWith("minus")?-stepSize:stepSize);
         int start=scenario.contains("late")?int(base.extrusions.size())-1:0;
         int step=scenario.contains("late")?-1:1;
         QString field;double old=0,next=0;
@@ -310,8 +348,84 @@ inline void run(const QString &scenario,const QString &path,const QString &outpu
     result["restore_error"]=operationError;
     view.rebuildAllFeatures();auto restored=snapshot(view.currentDocument());result["restored"]=restored;
     result["restore_changes"]=compare(before,restored);
-    result["status"]=(!operationError.isEmpty()||!result["restore_changes"].toArray().isEmpty()||!result["repeat_changes"].toArray().isEmpty())?"unstable":(restored["incomplete_metrics"].toInt()?"stable_with_limits":"stable");
+    result["status"]=stability(operationError.isEmpty() && result["restore_changes"].toArray().isEmpty()
+        && result["repeat_changes"].toArray().isEmpty(),{before,mutated,repeated,restored});
     save(output,result);
 }
+// Stessa definizione in memoria, senza dipendenze da file CAD o dal desktop.
+inline void verifyRebuilds() {
+    auto check=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
+    auto ok=[](const QString &err){if(!err.isEmpty())throw std::runtime_error(err.toStdString());};
+    CadViewport source;
+    PrimitiveParameters box;
+    box.size[0]=box.size[1]=box.size[2]=10.;
+    ok(source.createPrimitive(box,QStringLiteral("Base")));
+    box.origin[0]=5.;
+    ok(source.createPrimitive(box,QStringLiteral("Estensione")));
+    ok(source.createBoolean(::BooleanOperation::Union,1,{0},QStringLiteral("Fusione")));
+    const auto body=source.currentDocument().extrusions[2].forgeBody;
+    check(bool(body),"fusione senza geometria");
+    const Vec3 point(15,5,10);
+    const auto edge=nearestEdge(*body,point,1e-8);
+    check(edge.valid(),"spigolo della fusione");
+    ok(source.createBlend(2,{edgeReference(*body,edge,point)},.5,false,QStringLiteral("Raccordo")));
+    const auto definition=source.currentDocument();
+    const auto reference=snapshot(definition);
+    auto verify=[&](const QJsonObject &current, const QJsonObject &expected){
+        const auto delta=compare(expected,current);
+        if (!delta.isEmpty()) progress(QString::fromUtf8(QJsonDocument(delta).toJson()));
+        check(stability(delta.isEmpty(),{current,expected})=="stable","rigenerazione diversa o incompleta");
+    };
+    check(reference["features"].toArray().size()==4,"numero lavorazioni");
+    for (auto v:reference["features"].toArray())
+        check(v.toObject()["centroid"].toArray().size()==3,"baricentro assente");
+    // Una traslazione altera soltanto il baricentro tra le misure di massa.
+    auto shifted=definition;
+    shifted.extrusions.last().forgeBody=std::make_shared<Body>(transformBody(*definition.extrusions.last().forgeBody,
+        Transform3::translation(Vec3(1.,0.,0.))));
+    const auto drift=compare(reference,snapshot(shifted));
+    check(drift.size()==1 && drift.at(0).toObject().contains("centroid"),"traslazione non rilevata");
+    QJsonObject report{{"snapshot_changes",drift},{"repeat_changes",QJsonArray{}},{"roundtrip_changes",QJsonArray{}}};
+    check(baselineStatus(report)=="unstable","cache diversa ignorata");
+    for(bool cache : {false,true}) {
+        QByteArray bytes;
+        ok(encodeDocument(definition,bytes,cache));
+        for(bool serial : {false,true}) {
+            // Le funzioni del kernel annidate al secondo livello non aprono worker.
+            struct DepthGuard {
+                unsigned previous=parallelDepth;
+                ~DepthGuard(){parallelDepth=previous;}
+            } guard;
+            if (serial) parallelDepth=2;
+            DocumentState state;
+            ok(decodeDocument(bytes,state));
+            check(state.extrusions.size()==4 && state.extrusions.last().cachedGeometry==cache,"cache inattesa");
+            CadViewport view;
+            view.loadDocument(state);
+            if (cache) {
+                const auto saved=snapshot(view.currentDocument());
+                check(saved["features"].toArray().last().toObject()["has_shape"].toBool(),"risultato finale assente");
+                check(compare(saved,reference,true).isEmpty(),"geometria salvata diversa");
+                check(!compare(saved,snapshot(shifted),true).isEmpty(),"deriva del risultato salvato ignorata");
+            }
+            check(view.rebuildAllFeatures()==0,"ricalcolo");
+            verify(snapshot(view.currentDocument()),reference);
+            const auto original=view.currentDocument().extrusions.last();
+            for(double factor : {.95,1.05}) {
+                auto edit=original;
+                edit.blendSize*=factor;
+                ok(view.updateBody(3,edit));
+                const auto changed=snapshot(view.currentDocument());
+                check(!compare(reference,changed).isEmpty(),"modifica senza effetto");
+                check(view.rebuildAllFeatures()==0,"ricalcolo modifica");
+                verify(snapshot(view.currentDocument()),changed);
+                ok(view.updateBody(3,original));
+                check(view.rebuildAllFeatures()==0,"ricalcolo ripristino");
+                verify(snapshot(view.currentDocument()),reference);
+            }
+        }
+    }
+}
+
 }
 #endif

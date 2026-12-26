@@ -362,6 +362,38 @@ set_target_properties(forgekernel_exchange_robustness_tests PROPERTIES AUTOMOC O
 add_test(NAME forgekernel_exchange_robustness_tests COMMAND forgekernel_exchange_robustness_tests)
 set_tests_properties(forgekernel_exchange_robustness_tests PROPERTIES TIMEOUT 30)
 
+# Il worker C++ funziona anche senza Python. CTest richiede il successo
+# di tutte le catene nominali, anche se la campagna estesa ammette rifiuti.
+add_executable(forgekernel_stress tests/stress_geometry.cpp)
+target_link_libraries(forgekernel_stress PRIVATE forgekernel)
+target_compile_options(forgekernel_stress PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_stress PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME forgekernel_geometry_stress_tests
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
+                $<TARGET_FILE:forgekernel_stress> --smoke --compare-pose --jobs 1)
+    add_test(NAME forgekernel_geometry_reread_tests
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
+                $<TARGET_FILE:forgekernel_stress> --smoke --compare-pose --reread --jobs 1)
+    foreach(id IN ITEMS 150 5856)
+        add_test(NAME forgekernel_geometry_reread_${id}_tests
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
+                    $<TARGET_FILE:forgekernel_stress> --case ${id} --compare-pose --reread --jobs 1)
+        set_tests_properties(forgekernel_geometry_reread_${id}_tests PROPERTIES TIMEOUT 60)
+    endforeach()
+    set_tests_properties(forgekernel_geometry_stress_tests forgekernel_geometry_reread_tests PROPERTIES TIMEOUT 150)
+else()
+    add_test(NAME forgekernel_geometry_stress_tests COMMAND forgekernel_stress DRSB 1 1 2 1)
+    add_test(NAME forgekernel_geometry_reread_tests COMMAND forgekernel_stress RDSB 1 1 2 1 --rotated-reread)
+    set_tests_properties(forgekernel_geometry_stress_tests forgekernel_geometry_reread_tests PROPERTIES TIMEOUT 30)
+endif()
+
+# Raccordo su pareti sformate. L'unione aggiunge esattamente il cilindro
+# esterno anche quando un estremo della sezione ellittica è stato unito.
+add_test(NAME forgekernel_stress_ellipse_tests COMMAND forgekernel_stress SDRU 1 -4.703060906962717 3.9489 1.97445)
+set_tests_properties(forgekernel_stress_ellipse_tests PROPERTIES TIMEOUT 30)
+
 # Sformo analitico e su profili misti, anche senza OCCT.
 add_executable(forgekernel_draft_tests tests/fk_test_main.cpp tests/test_draft.cpp)
 target_link_libraries(forgekernel_draft_tests PRIVATE forgekernel)
@@ -505,15 +537,26 @@ add_test(NAME forgekernel_offset_validation_tests COMMAND forgekernel_offset_val
 set_tests_properties(forgekernel_offset_validation_tests PROPERTIES TIMEOUT 60)
 
 # Proiezioni locali: svuotamento libero dopo scala e posa, genealogia e input immutato.
-add_executable(forgekernel_shell_pose_tests tests/fk_test_main.cpp tests/test_shell_pose.cpp)
+add_executable(forgekernel_shell_pose_tests tests/fk_test_main.cpp tests/test_shell_pose.cpp tests/test_geometry_chains.cpp)
 target_link_libraries(forgekernel_shell_pose_tests PRIVATE forgekernel)
 target_compile_options(forgekernel_shell_pose_tests PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(forgekernel_shell_pose_tests PRIVATE FORGEKERNEL_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 set_target_properties(forgekernel_shell_pose_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 # Each pose is an independent geometric regression with the same 180 s cap.
 # A single shared budget made the third case time out on CI runners.
+add_test(NAME forgekernel_shell_pose_extended_tests COMMAND forgekernel_shell_pose_tests ExtendedPose)
+add_test(NAME forgekernel_shell_pose_collapses_tests COMMAND forgekernel_shell_pose_tests ExtendedMultipleCollapses)
+add_test(NAME forgekernel_shell_pose_tangent_tests COMMAND forgekernel_shell_pose_tests ExtendedTangentProfile)
+add_test(NAME forgekernel_shell_pose_freeform_tests COMMAND forgekernel_shell_pose_tests ShellStitchedRotationReread)
+set_tests_properties(forgekernel_shell_pose_extended_tests forgekernel_shell_pose_collapses_tests
+    forgekernel_shell_pose_tangent_tests forgekernel_shell_pose_freeform_tests PROPERTIES TIMEOUT 240)
 add_test(NAME forgekernel_shell_pose_scaled_tests COMMAND forgekernel_shell_pose_tests ShellStitchedScaledSimilarity)
 add_test(NAME forgekernel_shell_pose_scaled_rotated_tests COMMAND forgekernel_shell_pose_tests ShellStitchedScaledAndRotatedSimilarity)
+add_test(NAME forgekernel_shell_pose_chains_tests COMMAND forgekernel_shell_pose_tests RigidPoseChains)
+add_test(NAME forgekernel_shell_pose_revision_tests COMMAND forgekernel_shell_pose_tests RigidPoseRevisionAndMass)
+add_test(NAME forgekernel_shell_pose_global_tests COMMAND forgekernel_shell_pose_tests GlobalPoseChains)
+add_test(NAME forgekernel_shell_pose_trims_tests COMMAND forgekernel_shell_pose_tests GlobalPoseCircularTrims)
+set_tests_properties(forgekernel_shell_pose_trims_tests forgekernel_shell_pose_global_tests forgekernel_shell_pose_chains_tests forgekernel_shell_pose_revision_tests PROPERTIES TIMEOUT 90)
 add_test(NAME forgekernel_shell_pose_rotation_tests COMMAND forgekernel_shell_pose_tests ShellStitchedRotationControl)
 set_tests_properties(forgekernel_shell_pose_scaled_tests forgekernel_shell_pose_scaled_rotated_tests
     forgekernel_shell_pose_rotation_tests PROPERTIES TIMEOUT 180)

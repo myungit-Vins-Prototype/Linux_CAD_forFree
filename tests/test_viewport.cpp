@@ -19863,6 +19863,11 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (app.arguments().contains(QStringLiteral("--document-rebuilds"))) {
+        try { DocumentRegression::verifyRebuilds(); }
+        catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--document-regression"))) {
         try {
             const int at=app.arguments().indexOf(QStringLiteral("--document-regression"));

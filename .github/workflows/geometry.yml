@@ -1,0 +1,77 @@
+name: Stress geometrico multipiattaforma
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  geometry:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepara ClangCL x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          foreach ($var in 'INCLUDE','LIB','LIBPATH','WindowsSdkDir','VCToolsInstallDir','WindowsSDKVersion') {
+            "$var=$([Environment]::GetEnvironmentVariable($var))" >> $env:GITHUB_ENV
+          }
+          foreach ($tool in 'cl.exe','rc.exe') {
+            Split-Path (Get-Command $tool).Source >> $env:GITHUB_PATH
+          }
+      - name: Configura e compila
+        shell: bash
+        run: |
+          args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DFORGECAD_KERNEL_ONLY=ON)
+          if [[ "$RUNNER_OS" == Windows ]]; then args+=(-DCMAKE_CXX_COMPILER=clang-cl); fi
+          cmake -S . -B geometry "${args[@]}"
+          cmake --build geometry --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests
+      - name: Confronta gli stessi casi e salva le misure
+        shell: bash
+        run: |
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          ctest --test-dir geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile)_tests$' --no-tests=error --output-on-failure --output-junit report.xml
+          python tools/run_geometry_stress.py "geometry/kernel/forgekernel_stress$suffix" --profiles 90 --jobs 2 --compare-pose --reread --output results.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: geometria-${{ matrix.os }}
+          path: |
+            results.jsonl
+            geometry/report.xml
+            geometry/Testing/Temporary/LastTest.log
+
+  compare:
+    needs: geometry
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: geometria-*
+          path: jobs
+      - name: Confronta gli stadi con il riferimento Linux
+        run: |
+          python3 tools/compare_geometry_stress.py jobs/geometria-ubuntu-24.04/results.jsonl \
+            jobs/geometria-macos-15/results.jsonl jobs/geometria-windows-2022/results.jsonl \
+            | tee confronto.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: confronto-geometria
+          path: confronto.txt

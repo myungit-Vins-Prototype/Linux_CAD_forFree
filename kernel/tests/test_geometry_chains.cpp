@@ -1,0 +1,267 @@
+#include "fk_blend.h"
+#include "fk_body_check.h"
+#include "fk_body_io.h"
+#include "fk_boolean.h"
+#include "fk_draft.h"
+#include "fk_mass.h"
+#include "fk_primitives.h"
+#include "fk_shell.h"
+#include "fk_step.h"
+#include "fk_test.h"
+#include "fk_transform.h"
+#include <algorithm>
+#include <cmath>
+
+using namespace ForgeCad::Kernel;
+namespace {
+const auto turn = Transform3::rotation(Vec3(12,-23,7), Vec3(1,2,.3), .42);
+
+Body inPose(const Body &b, bool rotated) {
+    return rotated ? readBodyBinary(writeBodyBinary(transformBody(b,turn))) : b;
+}
+
+Body elbow(double x, double y, double a, double c, double h) {
+    return makePrism(Frame3(), {Vec2(),Vec2(x,0),Vec2(x,c),Vec2(a,c),Vec2(a,y),Vec2(0,y)}, {}, h);
+}
+
+Body circular(double x, double y, double h, double r, bool boss) {
+    const Frame3 axis(Vec3(x/2,y/2,h*(boss ? .25 : .4)),Vec3(0,0,1),Vec3(1,0,0));
+    return booleanOperation(makeBox(Frame3(),x,y,boss ? h*.5 : h),makeCylinder(axis,r,boss ? h*.75 : h),
+                            boss ? BooleanOperation::Unite : BooleanOperation::Subtract);
+}
+
+// Le quote complete conservano le tangenze della sonda esterna. Ogni
+// lavorazione deve riuscire in entrambe le pose, con le stesse facce.
+void chain(const Body &base, const char *order, const std::vector<EdgeId> &edges,
+           double r, double t=0., int openFace=-1, double angle=0.) {
+    Body local = base, rotated = inPose(base,true);
+    for (; *order; ++order) {
+        if (*order=='D' && local.shells().size()==2) {
+            // Seme 10514, lo sformo richiede un solo guscio. Conserva lo
+            // stadio di rifiuto e gli operandi in entrambe le pose.
+            for (const auto *b : {&local,&rotated}) {
+                const auto before=writeBodyBinary(*b);
+                const Vec3 up=b==&local ? Vec3(0,0,1) : turn.applyToVector(Vec3(0,0,1));
+                bool rejected=false;
+                try {
+                    (void)draftFaces(*b,draftSideFaces(*b,up),b==&local ? Vec3() : turn.applyToPoint(Vec3()),up,angle);
+                } catch (const std::domain_error &error) {
+                    rejected=std::string(error.what()).find("unico corpo connesso")!=std::string::npos;
+                }
+                FK_CHECK(rejected && before==writeBodyBinary(*b));
+            }
+            return;
+        }
+        auto apply=[&](const Body &b, bool posed) {
+            const Vec3 up = posed ? turn.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
+            if (*order=='D')
+                return draftFaces(b,draftSideFaces(b,up),posed?turn.applyToPoint(Vec3()):Vec3(),up,angle);
+            if (*order=='R') return blendEdges(b,edges,r,false);
+            std::vector<FaceId> remove;
+            if (openFace>=0) remove.push_back(FaceId{openFace});
+            return shellBody(b,remove,t);
+        };
+        local=apply(local,false);
+        rotated=apply(rotated,true);
+        FK_CHECK(checkBody(local,{true,true,true}).empty());
+        FK_CHECK(checkBody(rotated,{true,true,true}).empty());
+        FK_CHECK(local.faces().size()==rotated.faces().size());
+        const auto a=massProperties(local,1e-9), b=massProperties(rotated,1e-9);
+        FK_CHECK(a.volume>0.);
+        FK_CHECK_NEAR(a.volume,b.volume,1e-6*a.volume);
+        FK_CHECK_NEAR(a.area,b.area,1e-6*a.area);
+        FK_CHECK(norm(turn.applyToPoint(a.centroid)-b.centroid)<1e-6);
+    }
+}
+} // namespace
+
+// Successi recuperati dalla stessa correzione in entrambe le pose.
+FK_TEST(ExtendedPose531) {
+    chain(makeBox(Frame3(),33.79615917801857,26.289372090250254,19.679132267832756),
+          "SR", {EdgeId{15},EdgeId{12},EdgeId{7},EdgeId{4}}, 2.9610814460087567,2.1884368536993861,0);
+}
+FK_TEST(ExtendedPose10743) {
+    chain(circular(29.806149560026824,22.226293166168034,26.680487845093012,5.682194113265723,true),
+          "RS", {EdgeId{13},EdgeId{9},EdgeId{7}}, .51237406998407098,2.1386575722135603,6);
+}
+FK_TEST(ExtendedPose6232) {
+    chain(circular(38.725088457576931, 30.660599572584033, 29.304352447390556, 5.6946158094797283, false),
+          "SR", {EdgeId{26}, EdgeId{8}}, 0.85629665195010607, 1.3460806445218623, 0);
+}
+FK_TEST(ExtendedPose6340) {
+    chain(elbow(39.20630085747689, 39.88756412640214, 20.459302401080475, 23.432724476451646, 27.165131848305464),
+          "RS", {EdgeId{4}, EdgeId{12}, EdgeId{10}, EdgeId{1}}, 2.5150739086791871, 2.418225318659097);
+}
+FK_TEST(ExtendedPose6450) {
+    chain(elbow(26.003302033059299, 28.737795618362725, 13.213656038723864, 17.817763236472203, 19.229862682521343),
+          "RS", {EdgeId{14}, EdgeId{15}, EdgeId{17}}, 2.4685127550736068, 2.3850157461129129);
+}
+FK_TEST(ExtendedPose6889) {
+    chain(elbow(31.434096675366163, 35.256986240856349, 15.377030224101965, 21.378245889689939, 23.219903971999884),
+          "DSR", {EdgeId{15}, EdgeId{1}, EdgeId{12}, EdgeId{14}}, 2.9939062987687066, 0.8193959966301918, 0, 0.047146647948208616);
+}
+FK_TEST(ExtendedPose9000) {
+    chain(circular(25.844496246427298, 22.303864485584199, 29.796911757439375, 5.6373198044020683, false),
+          "SR", {EdgeId{13}, EdgeId{22}}, 0.66286011000629519, 0.52368985628709197);
+}
+FK_TEST(ExtendedPose9570) {
+    chain(circular(37.95357184484601, 34.891106095165014, 14.394208692014217, 3.2057854011654854, false),
+          "RS", {EdgeId{9}, EdgeId{10}}, 1.7304735972778873, 1.5047734063118696, 0);
+}
+FK_TEST(ExtendedPose9834) {
+    chain(circular(20.924244937486947, 22.125171599909663, 19.51574717834592, 5.6467368139419705, true),
+          "RS", {EdgeId{11}, EdgeId{2}}, 2.8176177376415579, 1.6920048259198666);
+}
+FK_TEST(ExtendedPose10062) {
+    chain(makePrism(Frame3(), {{18.515315142827269,6.8660611701757226},{-5.7967894953889818,18.877418318640704},
+        {-19.446994260879983,-3.4313415813795842},{10.045825796357427,-17.001208042372848}}, {}, 21.646875191479921),
+          "RS", {EdgeId{5}, EdgeId{10}, EdgeId{7}}, 2.0059576862957331, 0.82110927673056722);
+}
+FK_TEST(ExtendedPose10514) {
+    chain(makePrism(Frame3(), {{-15.149108626894845,17.56210033795616},{-14.417787719574646,-18.16728537077519},
+        {22.55471824626937,-5.4044005496727614}}, {}, 14.787729892879725),
+          "RSD", {EdgeId{6}, EdgeId{5}, EdgeId{2}, EdgeId{7}}, 1.4115151816047729, 0.69019369641318917, -1, 0.060142045273907624);
+}
+FK_TEST(ExtendedPose10801) {
+    chain(elbow(32.880384265445173, 39.530507577583194, 20.825662445524141, 18.339338258409992, 29.807389844208956),
+          "RS", {EdgeId{14}, EdgeId{15}, EdgeId{8}}, 1.1522103261435406, 2.4831841825507581, 0);
+}
+FK_TEST(ExtendedPose11409) {
+    chain(circular(38.885539355687797, 28.629739028401673, 14.207379393279552, 5.1914812149479985, true),
+          "RS", {EdgeId{2}}, 1.9265527741285042, 1.846364825963974);
+}
+FK_TEST(ExtendedPose11815) {
+    chain(circular(27.836205642670393, 30.747616714797914, 17.948942344635725, 4.7365929849911481, false),
+          "R", {EdgeId{13}, EdgeId{8}}, 0.4740423690760508);
+}
+FK_TEST(ExtendedPose11850) {
+    chain(circular(37.596729430370033, 26.424076412804425, 26.304740313440561, 5.4876722451299429, false),
+          "R", {EdgeId{3}, EdgeId{10}, EdgeId{13}}, 0.49988282185513527);
+}
+
+// Due coppie di spigoli verticali, due soglie di collasso distinte.
+// La sezione della cavità perde (1-π/4)r² per ogni angolo ancora tondo.
+FK_TEST(ExtendedMultipleCollapses) {
+    Body base=makeBox(Frame3(),20,16,12);
+    for (double x : {0.,20.}) {
+        std::vector<EdgeId> edges;
+        for (double y : {0.,16.}) edges.push_back(nearestEdge(base,Vec3(x,y,6),linearResolution()));
+        base=blendEdges(base,edges,x==0.?1.:2.,false);
+    }
+    const double loss=2.*(1.-kPi/4);
+    const double outer=(20.*16.-loss*5.)*12.;
+    for (bool posed : {false,true}) {
+        const Body b=inPose(base,posed);
+        const auto tool=inPose(makeCylinder(Frame3(Vec3(10,8,-1),Vec3(0,0,1),Vec3(1,0,0)),1.,14.),posed);
+        const auto before=writeBodyBinary(b);
+        for (double t : {.8,1.,1.2,1.8,2.,2.2}) {
+            const double a=std::max(0.,1.-t), c=std::max(0.,2.-t);
+            const double cavity=((20.-2*t)*(16.-2*t)-loss*(a*a+c*c))*(12.-2*t);
+            const auto hollow=shellBody(b,{},t);
+            FK_CHECK(checkBody(hollow,{true,true,true}).empty());
+            FK_CHECK_NEAR(massProperties(hollow).volume,outer-cavity,1e-6);
+            const auto drilled=booleanOperation(hollow,tool,BooleanOperation::Subtract);
+            FK_CHECK(checkBody(drilled,{true,true,true}).empty());
+            FK_CHECK_NEAR(massProperties(drilled).volume,outer-cavity-2*t*kPi,1e-6);
+            FK_CHECK(before==writeBodyBinary(b));
+        }
+    }
+}
+
+// Un giro completo di otto bordi tangenti con legge non costante.
+// Il foro è interno alla zona piana, la perdita di volume è nota.
+FK_TEST(ExtendedTangentProfile) {
+    const Body box=makeBox(Frame3(),10,6,3);
+    std::vector<EdgeId> vertical;
+    for(double x:{0.,10.}) for(double y:{0.,6.})
+        vertical.push_back(nearestEdge(box,Vec3(x,y,1.5),linearResolution()));
+    const auto base=blendEdges(box,vertical,1.5,false);
+    const auto edge=nearestEdge(base,Vec3(5,0,3),linearResolution());
+    const auto top=blendTangentChain(base,edge);
+    FK_CHECK(top.size()==8);
+    BlendProfileSpec law;
+    law.radii={.5,.7,.5,.6,.5};
+    double volume=0.;
+    for (bool posed:{false,true}) {
+        const auto input=inPose(base,posed);
+        const auto tool=inPose(makeCylinder(Frame3(Vec3(5,3,-1),Vec3(0,0,1),Vec3(1,0,0)),.7,5.),posed);
+        const auto varied=blendProfileEdges(input,top,.7,law,false);
+        FK_CHECK(checkBody(varied,{true,true,true}).empty());
+        FK_CHECK(varied.faces().size()==18);
+        const double current=massProperties(varied).volume;
+        if(posed) FK_CHECK_NEAR(current,volume,1e-6);
+        volume=current;
+        const auto drilled=booleanOperation(varied,tool,BooleanOperation::Subtract);
+        FK_CHECK(checkBody(drilled,{true,true,true}).empty());
+        FK_CHECK_NEAR(massProperties(drilled).volume,current-3.*kPi*.7*.7,1e-6);
+    }
+}
+
+// Nessun riferimento locale disponibile. Il pezzo e l'utensile passano
+// separatamente dal codec STEP prima di raccordo, svuotamento e taglio.
+FK_TEST(ExtendedPoseStep) {
+    for (auto schema : {StepSchema::AP203, StepSchema::AP214, StepSchema::AP242}) {
+        for (bool posed : {false,true}) {
+            const Transform3 pose=posed ? turn : Transform3::translation(Vec3());
+            ExchangeBody part, tool;
+            part.name="base";
+            part.body=transformBody(makeBox(Frame3(),20,16,12),pose);
+            tool.name="tool";
+            tool.body=transformBody(makeCylinder(Frame3({10,8,-1},{0,0,1},{1,0,0}),1.,14.),pose);
+            StepWriteOptions options;
+            options.schema=schema;
+            const auto data=writeStep({part,tool},options);
+            for (int threads : {1,4}) {
+                const auto decoded=readStep(data,{threads});
+                FK_CHECK(decoded.bodies.size()==2 && decoded.notes.empty());
+                if (decoded.bodies.size()!=2) continue;
+                const Body &b=decoded.bodies[0].body;
+                const auto edge=nearestEdge(b,pose.applyToPoint(Vec3(0,0,6)),linearResolution());
+                FK_CHECK(edge.valid());
+                const auto rounded=blendEdges(b,{edge},2.,false);
+                const auto hollow=shellBody(rounded,{},1.);
+                const auto cut=booleanOperation(hollow,decoded.bodies[1].body,BooleanOperation::Subtract);
+                for (auto result : {&rounded,&hollow,&cut})
+                    FK_CHECK(checkBody(*result,{true,true,true}).empty());
+                const double expected=12.*(320.-4.+kPi)-10.*(252.-1.+kPi/4)-2.*kPi;
+                FK_CHECK(cut.faces().size()==16);
+                FK_CHECK_NEAR(massProperties(cut).volume,expected,1e-6);
+            }
+        }
+    }
+}
+
+// Seme 3272. Sul bordo aperto, la larghezza residua del ramo stretto
+// è a - 2 h tan(α) - 2 t / cos(α). A zero il ramo non è più aperto.
+FK_TEST(ExtendedPose3272) {
+    const double x=25.361849847249687, y=36.679465407505631;
+    const double a=9.7430576438111576, c=21.883796125937788, h=25.837416339665651;
+    const double angle=.13803717106141752;
+    const double limit=.5*a*std::cos(angle)-h*std::sin(angle);
+    const auto volume=[&](double t) {
+        const auto area=[&](double z) {
+            const double d=2*(z*std::tan(angle)+t/std::cos(angle));
+            return (a-d)*(y-d)+(x-a)*(c-d);
+        };
+        // Simpson è esatto per la sezione quadratica. Il fondo sale di t.
+        return (h-t)/6.*(area(t)+4.*area((h+t)/2.)+area(h));
+    };
+    for (bool posed : {false,true}) {
+        const auto base=inPose(elbow(x,y,a,c,h),posed);
+        const Vec3 up=posed ? turn.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
+        const auto body=draftFaces(base,draftSideFaces(base,up),posed ? turn.applyToPoint(Vec3()) : Vec3(),up,angle);
+        const auto original=writeBodyBinary(body);
+        FK_CHECK_NEAR(massProperties(body).volume,volume(0.),1e-6);
+        for (double t : {limit-.1,limit-.001,limit-.0001}) {
+            const auto hollow=shellBody(body,{FaceId{0}},t);
+            FK_CHECK(checkBody(hollow,{true,true,true}).empty());
+            FK_CHECK_NEAR(massProperties(hollow).volume,volume(0.)-volume(t),1e-6);
+        }
+        for (double t : {limit,limit+.0001,2.3878429341129959}) {
+            bool refused=false;
+            try { (void)shellBody(body,{FaceId{0}},t); }
+            catch (const std::domain_error &) { refused=true; }
+            FK_CHECK(refused && writeBodyBinary(body)==original);
+        }
+    }
+}
