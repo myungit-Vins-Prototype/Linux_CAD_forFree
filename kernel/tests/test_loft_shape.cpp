@@ -331,6 +331,44 @@ void tolerantGuideAnchors() {
     }
 }
 
+void coplanarOpenArch() {
+    // Bordo largo e quarto di cerchio complanari, con una tangente
+    // ortogonale alla mezzeria comune anche dopo la riflessione.
+    const auto rim = bezier({{-30,-40,0},{-58,-15,0},{-55,50,0},{0,50,0}});
+    const auto tip = bezier({{-5,-50,0},{-5,-55,0},{0,-55,0}}, {1, std::sqrt(.5), 1});
+    for (double influence : {.65, 1.}) {
+        LoftOptions options;
+        options.startContinuity = options.endContinuity = 1;
+        options.startInfluence = influence;
+        // L'orientamento automatico della seconda curva scambierebbe
+        // gli estremi. I due profili hanno già normali opposte.
+        options.reverseSections = {false, true};
+        options.correspondencePoints = {{rim->point(0), rim->point(1)}, {tip->point(0), tip->point(1)}};
+        const auto body = loftSheet({section(rim), section(tip)}, options);
+        const auto &s = surface(body);
+        regular(s, 1e-4);
+        for (double u : {0., 1.}) {
+            Vec3 start[4], end[4];
+            s.evaluate(u, 0, 1, start);
+            s.evaluate(u, 1, 1, end);
+            const double length = distance(start[0], end[0]);
+            require(distance(start[0], rim->point(u)) < 1e-9 && distance(end[0], tip->point(u)) < 1e-9,
+                    "estremi e corrispondenze conservati");
+            require(std::abs(std::abs(start[1].z()) - influence * length) < 1e-8
+                    && std::abs(std::abs(end[1].z()) - length) < 1e-8 && start[1].z() * end[1].z() < 0,
+                    "uscite contrapposte proporzionali alla rispettiva corda");
+        }
+        for (int j = 0; j <= 40; ++j) {
+            Vec3 jet[4];
+            s.evaluate(1, j / 40., 1, jet);
+            require(std::abs(normalized(jet[2]).z()) < 1e-9, "continuità sulla mezzeria specchiata");
+        }
+        const auto refined = std::make_shared<BSplineCurve<3>>(rim->insertKnot(.37));
+        const auto again = loftSheet({section(refined), section(tip)}, options);
+        sameShape(s, surface(again), 4e-9);
+    }
+}
+
 void reverseProfileNormals() {
     const auto a=bezier({{0,0,0},{2,2,0},{4,0,0}}), b=bezier({{2,0,5},{4,2,5},{6,0,5}});
     LoftOptions options;options.startContinuity=options.endContinuity=1;
@@ -380,6 +418,7 @@ int main() {
     run("three-guide-continuity", [] { threeGuideContinuity(); });
     run("perpendicular-G1-chord", [] { perpendicularChord(); });
     run("tolerant-guide-anchors", [] { tolerantGuideAnchors(); });
+    run("coplanar-open-arch", [] { coplanarOpenArch(); });
     run("reverse-profile-normals", [] { reverseProfileNormals(); });
     run("guide-parameter-invariance", [] { guideParameterInvariance(); });
     std::cout << passed << "/" << (passed + failed) << " gruppi di regressione superati" << std::endl;

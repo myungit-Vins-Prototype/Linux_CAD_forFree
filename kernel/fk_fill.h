@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "fk_boundary_profile.h"
 #include "fk_sweep.h"
 #include "fk_topology.h"
 #include "fk_history.h"
@@ -79,10 +80,11 @@ struct FillOptions {
     int shapeContact = -1;       // indice del contatto che guida le sezioni interne; -1 forma libera
     double shapeWeight = 1.0;   // forza del controllo direzionale, separata dalla tangenza
     int maxSpans = 96;           // celle per lato al massimo
+    std::vector<BoundaryProfile> profiles{};
 };
 
 SurfaceTangencies fillTangencies(const std::vector<PathSegment> &boundary,
-                                 const std::vector<FillContact> &contacts, int continuity);
+                                 const std::vector<FillContact> &contacts, int continuity, const std::vector<BoundaryProfile> &profiles = {});
 
 struct FillReport {
     double boundaryDeviation = 0.0;  // scarto massimo dal contorno (mm)

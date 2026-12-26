@@ -1,4 +1,5 @@
 #include "fk_fill.h"
+#include "fk_boundary.h"
 
 #include "fk_cancel.h"
 #include "fk_parallel.h"
@@ -54,6 +55,7 @@ struct Piece {
     Interval range;
     bool forward = true;
     double length = 0.0;
+    std::size_t source = 0;
 
     double parameter(double s) const { return forward ? range.lo + s * range.length() : range.hi - s * range.length(); }
     Vec3 at(double s) const { return curve->point(parameter(s)); }
@@ -98,6 +100,7 @@ std::vector<Piece> chainLoop(const std::vector<PathSegment> &input, double toler
         if (!segment.curve || !(segment.range.length() > 0.0)) throw std::domain_error("riempimento: tratto del contorno non valido");
         Piece piece{segment.curve, segment.range, true, arcLength(*segment.curve, segment.range)};
         if (!(piece.length > tolerance)) throw std::domain_error("riempimento: tratto del contorno di lunghezza nulla");
+        piece.source = pieces.size();
         pieces.push_back(piece);
     }
     if (pieces.empty()) throw std::domain_error("riempimento: nessuna curva del contorno");
@@ -149,6 +152,8 @@ struct ContactPoint {
 
 class ContactFace {
 public:
+    explicit ContactFace(Vec3 transverse) : transverse_(transverse) {}
+    bool freeProfile() const { return !body_; }
     ContactFace(std::shared_ptr<const Body> body, FaceId face) : body_(std::move(body)), face_(face) {
         for (LoopId loop : body_->face(face_).loops)
             for (FinId fin : body_->loopFins(loop)) fins_.push_back(fin);
@@ -180,6 +185,17 @@ public:
 
     ContactPoint at(const Vec3 &p, double scale, const Vec3 &boundaryTangent = Vec3()) const {
         ContactPoint result;
+        if (freeProfile()) {
+            const Vec3 n = cross(boundaryTangent, transverse_);
+            if (!(norm(n) > angularResolution() * norm(boundaryTangent)))
+                throw std::domain_error("Direzione G1 parallela alla curva. Scegli un altro asse.");
+            result.normal = normalized(n);
+            result.su = normalized(boundaryTangent);
+            result.finTangent = -result.su;
+            result.continuation = result.sv = normalized(cross(result.normal, result.su));
+            result.valid = true;
+            return result;
+        }
         FinId finId;
         double t = 0.0;
         if (!std::isfinite(nearest(p, finId, t, boundaryTangent, 1e-9 * scale))) return result;
@@ -220,6 +236,7 @@ public:
 
 private:
     std::shared_ptr<const Body> body_;
+    Vec3 transverse_;
     FaceId face_;
     std::vector<FinId> fins_;
 };
@@ -614,45 +631,69 @@ std::string degrees(double radians) {
 }
 
 namespace {
-std::vector<int> matchFillContacts(const std::vector<Piece> &loop, const std::vector<ContactFace> &faces,
-                                   const std::vector<int> &faceContinuities, double match) {
-    const int pieceCount = int(loop.size());
-    std::vector<int> pieceContact(std::size_t(pieceCount), -1);
-    for (int k = 0; k < pieceCount; ++k)
-        for (std::size_t f = 0; f < faces.size() && pieceContact[std::size_t(k)] < 0; ++f) {
-            cancellationPoint();
-            if(faceContinuities[f]==0)continue;
-            bool all = true;
-            for (double s : {0.2, 0.5, 0.8}) {
-                FinId fin;
-                double t;
-                if (faces[f].nearest(loop[std::size_t(k)].at(s), fin, t) > match) {
-                    all = false;
-                    break;
+// L'indice sorgente precede l'ordinamento e le inversioni del loop.
+// Clona il solo contatto locale per non alterare gli altri tratti della faccia.
+std::vector<int> matchFillContacts(const std::vector<Piece> &loop, std::vector<ContactFace> &faces,
+                                   std::vector<int> &orders, double match, const std::vector<BoundaryProfile> &profiles,
+                                   std::vector<double> *influences = nullptr) {
+    if (!profiles.empty() && profiles.size() != loop.size())
+        throw std::domain_error("Numero di profili diverso dai tratti del contorno.");
+    const auto supportCount = faces.size();
+    std::vector<int> pieceContact(loop.size(), -1);
+    Vec3 center;
+    if (!profiles.empty())
+        for (const auto &piece : loop) center += (1. / loop.size()) * piece.at(.5);
+    for (std::size_t k = 0; k < loop.size(); ++k) {
+        const auto &piece = loop[k];
+        const BoundaryProfile p = profiles.empty() ? BoundaryProfile{} : profiles[piece.source];
+        if (p.continuity == 0) continue;
+        if (p.continuity < -1 || p.continuity > 1 || !(p.influence > 0.) || !std::isfinite(p.influence))
+            throw std::domain_error("Continuità o influenza profilo non valida.");
+        if (p.continuity < 0 || !p.direction) {
+            for (std::size_t f = 0; f < supportCount; ++f) {
+                cancellationPoint();
+                if (orders[f] == 0 && p.continuity < 0) continue;
+                bool all = true;
+                for (double s : {0.2, 0.5, 0.8}) {
+                    FinId fin;
+                    double t;
+                    if (faces[f].nearest(piece.at(s), fin, t) > match) {
+                        all = false;
+                        break;
+                    }
                 }
+                if (all) { pieceContact[k] = int(f); break; }
             }
-            if (all) pieceContact[std::size_t(k)] = int(f);
         }
+        if (p.continuity == 1) {
+            const int f = pieceContact[k];
+            pieceContact[k] = int(faces.size());
+            if (f >= 0) faces.push_back(faces[f]);
+            else faces.emplace_back(boundaryProfileDirection({piece.curve, piece.range}, p.direction, center));
+            orders.push_back(1);
+            if (influences) influences->push_back(p.influence);
+        }
+    }
     return pieceContact;
 }
 }
 
 SurfaceTangencies fillTangencies(const std::vector<PathSegment> &boundary,
-                                 const std::vector<FillContact> &contacts, int continuity) {
+                                 const std::vector<FillContact> &contacts, int continuity, const std::vector<BoundaryProfile> &profiles) {
     std::vector<ContactFace> faces;
     std::vector<int> orders;
     for (const auto &contact : contacts) {
         const int order = contact.continuity < 0 ? continuity : contact.continuity;
-        if (!order || !contact.body || !contact.face.valid()) continue;
+        if ((!order && profiles.empty()) || !contact.body || !contact.face.valid()) continue;
         faces.emplace_back(contact.body, contact.face);
         orders.push_back(order);
     }
-    if (faces.empty() || boundary.empty()) return {};
+    if ((faces.empty() && profiles.empty()) || boundary.empty()) return {};
     double scale = 1.0;
     for (const auto &segment : boundary)
         if (segment.curve) scale = std::max({scale, norm(segment.curve->point(segment.range.lo)), norm(segment.curve->point(segment.range.hi))});
     const auto loop = chainLoop(boundary, 1e-6 * scale);
-    const auto matches = matchFillContacts(loop, faces, orders, 10.0 * (1e-6 * scale));
+    const auto matches = matchFillContacts(loop, faces, orders, 10.0 * (1e-6 * scale), profiles);
     SurfaceTangencies result;
     for (std::size_t i = 0; i < loop.size() && result.size() < 96; ++i) {
         const int face = matches[i];
@@ -804,9 +845,10 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
         }
     }
     const double match = 10.0 * join;
-    const auto pieceContact = matchFillContacts(loop, faces, faceContinuities, match);
+    const auto pieceContact = matchFillContacts(loop, faces, faceContinuities, match, options.profiles, &faceInfluences);
     for (int c : pieceContact) {
         if (c < 0) continue;
+        maximumContinuity = std::max(maximumContinuity, faceContinuities[c]);
         ++out.contactPieces;
         if (faceContinuities[std::size_t(c)] >= 2) ++out.curvaturePieces;
     }
@@ -861,6 +903,8 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             sample.contact = faces[std::size_t(c)].at(sample.point, scale, t);
             if (sample.contact.valid) {
                 const Vec3 d3 = sample.inward.x() * frame.xDir() + sample.inward.y() * frame.yDir();
+                if (faces[c].freeProfile() && dot(sample.contact.continuation, d3) < 0.)
+                    sample.contact.continuation = -sample.contact.continuation;
                 if (!lifted && dot(sample.contact.continuation, d3) < 0.0) foldsBack = true;
                 // G1 fissa il piano tangente. La derivata nel verso `inward`
                 // deve conservare anche la proiezione d3; normalizzarla in 3D
@@ -1003,7 +1047,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     int agree = 0, disagree = 0;
     for (int k = 0; k < pieceCount; ++k) {
         cancellationPoint();
-        if (pieceContact[std::size_t(k)] < 0) continue;
+        if (pieceContact[k] < 0 || faces[pieceContact[k]].freeProfile()) continue;
         const Sample sample = boundarySample(k, 0.5);
         if (!sample.contact.valid) continue;
         (dot(sample.contact.finTangent, loop[std::size_t(k)].tangent(0.5)) < 0.0 ? agree : disagree) += 1;
@@ -1025,8 +1069,10 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
                     const int c = pieceContact[std::size_t(k)];
                     if (c < 0) continue;
                     const Piece &piece = loop[std::size_t(k)];
-                    if (projectPoint(*piece.curve, d[0], piece.range).distance > match) continue;
-                    const ContactPoint contact = faces[std::size_t(c)].at(d[0], scale);
+                    const auto projection = projectPoint(*piece.curve, d[0], piece.range);
+                    if (projection.distance > match) continue;
+                    const ContactPoint contact = faces[std::size_t(c)].at(d[0], scale, faces[c].freeProfile()
+                        ? piece.curve->derivative(projection.parameter) : Vec3());
                     if (!contact.valid || !(norm(d[1]) > 0.0)) continue;
                     worst = std::max(worst, std::asin(std::min(1.0, std::fabs(dot(normalized(d[1]), contact.normal)))));
                     break;

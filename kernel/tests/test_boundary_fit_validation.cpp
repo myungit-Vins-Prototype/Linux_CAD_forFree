@@ -1,5 +1,6 @@
 #include "fk_body_check.h"
 #include "fk_boundary.h"
+#include "fk_fill.h"
 #include "fk_bspline.h"
 #include "fk_cancel.h"
 #include "fk_curve_algo.h"
@@ -128,6 +129,86 @@ void checkCircularRows(const Body &body, double tolerance) {
     FK_CHECK_NEAR(worst, 0., tolerance);
 }
 } // namespace
+FK_TEST(BoundaryFitQuinticLoftAndBridge) {
+    const std::vector<double> knots{0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1};
+    const auto a = std::make_shared<BSplineCurve<3>>(5, knots, std::vector<Vec3>{
+        {0,0,0}, {0,0,6}, {0,0,12}, {30,0,12}, {30,0,6}, {30,0,0}});
+    const auto b = std::make_shared<BSplineCurve<3>>(5, knots, std::vector<Vec3>{
+        {0,0,0}, {0,6,0}, {0,12,0}, {30,12,0}, {30,6,0}, {30,0,0}});
+    const Body body = boundarySheet({{a, {0,1}}, {b, {0,1}}}, 1e-9);
+    const auto *s = dynamic_cast<const BSplineSurface *>(body.face(body.faces().front()).surface.get());
+    FK_CHECK(s && s->uPoleCount() == 6 && s->vPoleCount() == 6);
+    for (int i = 0; i <= 100; ++i) {
+        const double t = i / 100.;
+        FK_CHECK(distance(a->point(t / 2), s->point(t, 0)) <= 1e-9);
+        FK_CHECK(distance(a->point((1 + t) / 2), s->point(1, t)) <= 1e-9);
+        FK_CHECK(distance(b->point(t / 2), s->point(0, t)) <= 1e-9);
+        FK_CHECK(distance(b->point((1 + t) / 2), s->point(t, 1)) <= 1e-9);
+    }
+    auto displaced = a->poles();
+    displaced[2][1] += .01;
+    FK_CHECK(detail::bezierPositionErrorBound({a, {0,1}, {0,1}}, displaced) > 1e-4);
+}
+FK_TEST(BoundaryQuinticContactAndReversedBridge) {
+    const std::vector<double> knots{0,0,0,0,0,0,1,1,1,1,1,1};
+    const std::vector<Vec3> rim{{0,0,0},{0,0,6},{0,0,12},{30,0,12},{30,0,6},{30,0,0}};
+    const auto a = std::make_shared<BSplineCurve<3>>(5, knots, rim);
+    const auto b = std::make_shared<BSplineCurve<3>>(5, knots, std::vector<Vec3>{
+        {30,0,0}, {30,6,0}, {30,12,0}, {0,12,0}, {0,6,0}, {0,0,0}});
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i = 0; i < 3; ++i)
+        for (auto v : rim) {
+            poles.push_back(v + Vec3(0, -4.*i, i==2 ? .4 : 0.));
+            weights.push_back(1. + .1*i);
+        }
+    auto s = std::make_shared<BSplineSurface>(2, 5, std::vector<double>{0,0,0,1,1,1}, knots, 3, 6, poles, weights);
+    const auto line = [](Vec3 x, Vec3 y) { return std::make_shared<Line<3>>(x, y-x); };
+    const auto c = std::make_shared<BSplineCurve<3>>(5, knots, std::vector<Vec3>(poles.begin()+12,poles.end()));
+    const auto sheet = Body::buildSheet({rim.front(),rim.back(),poles.back(),poles[12]},
+        {{0,1,a,{0,1}}, {1,2,line(rim.back(),poles.back()),{0,1}}, {3,2,c,{0,1}}, {0,3,line(rim.front(),poles[12]),{0,1}}},
+        {{s, false, {{{0,true,{},0},{1,true,{},0},{2,false,{},0},{3,false,{},0}}}}});
+    const std::vector<PathSegment> inputs{{b,{0,1}}, {a,{0,1}}};
+    double speed = 0.;
+    for (double strength : {.5, 1.}) {
+        std::vector<BoundaryProfile> profiles{{1, strength, 0}, {}};
+        auto body = boundaryContactPatch(inputs, sheet, sheet.faces().front(), 2, 1., 1e-9, profiles);
+        FK_CHECK(body && checkBody(*body).empty());
+        auto surface = body->face(body->faces().front()).surface;
+        for (int j = 1; j < 100; ++j) {
+            const double t = j / 100.;
+            Vec3 d[4];
+            surface->evaluate(1,t,1,d);
+            FK_CHECK(distance(d[0], b->point(1-t)) < 1e-9);
+            FK_CHECK(norm(cross(normalized(d[2]), Vec3(0,0,1))) < 1e-10);
+            if (j == 50) {
+                if (speed > 0.) FK_CHECK(std::abs(norm(d[2]) - 2*speed) < 1e-9);
+                speed = norm(d[2]);
+            }
+        }
+        profiles[1] = {1, 1., 2};
+        auto free = boundaryFreePatch(inputs, profiles, 1e-9);
+        FK_CHECK(free && checkBody(*free).empty());
+        auto arrows = fillTangencies(inputs, {}, 0, profiles);
+        FK_CHECK(arrows.size() == 2);
+    }
+    for (int order : {1,2}) {
+        auto body = boundaryContactPatch({{b,{0,1}}, {a,{0,1}}}, sheet, sheet.faces().front(), order, 1., 1e-9);
+        FK_CHECK(body && checkBody(*body).empty());
+        auto surface = body->face(body->faces().front()).surface;
+        for (int j = 1; j < 100; ++j) {
+            const double t = j / 100.;
+            Vec3 x[9], y[9];
+            surface->evaluate(0,t,2,x);
+            s->evaluate(0,t,2,y);
+            FK_CHECK(distance(x[0],y[0]) < 1e-9 && distance(surface->point(1,t),b->point(1-t)) < 1e-9);
+            const Vec3 normal = normalized(cross(y[3], y[1]));
+            FK_CHECK(dot(normal, normalized(cross(x[3], x[1]))) < -.9999999999);
+            if (order == 2)
+                FK_CHECK(std::abs(dot(normal,x[6])/dot(x[3],x[3]) - dot(normal,y[6])/dot(y[3],y[3])) < 1e-9);
+        }
+    }
+}
 FK_TEST(BoundaryFitHiddenSpansAndDegree27FinalSurface) {
     for (const auto &curve : {hiddenSpan(false), hiddenSpan(true), hiddenDegree27()}) {
         const double tolerance = 1e-7;

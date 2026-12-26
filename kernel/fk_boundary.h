@@ -2,8 +2,10 @@
 #ifndef FORGECAD_FK_BOUNDARY_H
 #define FORGECAD_FK_BOUNDARY_H
 
+#include <optional>
 #include <vector>
 
+#include "fk_boundary_profile.h"
 #include "fk_sweep.h"
 #include "fk_topology.h"
 #include "fk_history.h"
@@ -45,6 +47,15 @@
 // esaurito o bordo finale non certificabile. Il certificato dei bordi non
 // dimostra regolarita' o iniettivita' dell'interno della pezza.
 namespace ForgeCad::Kernel {
+
+Vec3 boundaryProfileDirection(const PathSegment &piece, int direction, const Vec3 &interior);
+std::optional<Body> boundaryFreePatch(const std::vector<PathSegment> &input,
+                                      const std::vector<BoundaryProfile> &profiles, double tolerance);
+
+// Due bordi Bézier con estremi comuni, uno sul limite isoparametrico
+// completo di una faccia B-spline. Vuoto se serve il fit generale.
+std::optional<Body> boundaryContactPatch(const std::vector<PathSegment> &input, const Body &body,
+                                         FaceId face, int order, double influence, double tolerance, const std::vector<BoundaryProfile> &profiles = {});
 
 Body boundarySheet(const std::vector<PathSegment> &pieces, double tolerance = scaledAccuracy(1e-9), FaceAliases *labels = nullptr);
 

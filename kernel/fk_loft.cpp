@@ -101,7 +101,8 @@ bool rationalSectionPlane(const Section &section, Frame3 &plane, Vec3 &secondNor
     plane=Frame3(origin,normal,direction);secondNormal=Vec3();return true;
 }
 
-std::vector<double> spatialGuideParameters(const PathSegment &guide, const Section &section, double tolerance) {
+std::vector<double> spatialGuideParameters(const PathSegment &guide, const Section &section, double tolerance,
+                                           bool lineTarget = false) {
     std::vector<double> result;
     const auto add = [&](double t) {
         const Vec3 p = guide.curve->point(t);
@@ -111,7 +112,10 @@ std::vector<double> spatialGuideParameters(const PathSegment &guide, const Secti
         if (nearest <= tolerance) result.push_back(t);
     };
     add(guide.range.lo); add(guide.range.hi);
-    if (isImplicitSketchProjection(*guide.curve)) {
+    // Per lo snap a un segmento, interseca i due piani della retta. Nelle
+    // sole viste coordinate una circonferenza vista di taglio può degenerare
+    // mentre nella vista di pianta lo spigolo verticale è un punto.
+    if (lineTarget || isImplicitSketchProjection(*guide.curve)) {
         Frame3 plane;Vec3 secondNormal;
         if (!rationalSectionPlane(section,plane,secondNormal,tolerance))
             throw std::domain_error("loft: una guida implicita richiede sezioni piane certificabili dai poli esatti");
@@ -1124,6 +1128,46 @@ struct PreparedLoft {
 };
 void reverseChain(std::vector<Piece> &pieces);
 
+// Il primo e l'ultimo collegamento delimitano la parte di profilo
+// aperto usata dalla loft. Opera sulla catena già orientata, senza
+// tagliare le curve sorgenti né modificare il verso dopo il taglio.
+void limitOpenSection(Section &section, const std::vector<Vec3> &points, std::size_t row) {
+    if (section.point || points.size() < 2) return;
+    auto &pieces = section.pieces;
+    const auto atStart = distance(points.front(), pieces.front().curve->point(pieces.front().range.lo)) <= linearResolution();
+    const auto atEnd = distance(points.back(), pieces.back().curve->point(pieces.back().range.hi)) <= linearResolution();
+    if (atStart && atEnd) return;
+    const auto locate = [&](const Vec3 &point) {
+        std::pair<std::size_t, double> result{};
+        double best = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            cancellationPoint();
+            const auto &p = pieces[i];
+            const auto hit = projectPoint(*p.curve, point, p.range);
+            if (hit.distance < best) {
+                best = hit.distance;
+                result = {i, hit.parameter};
+            }
+        }
+        return result;
+    };
+    auto [first, lo] = locate(points.front());
+    auto [last, hi] = locate(points.back());
+    // Un vertice di catena appartiene a due tratti. Scegli il lato
+    // conservato evitando un segmento nullo all'inizio o alla fine.
+    if (first < last && distance(points.front(), pieces[first].curve->point(pieces[first].range.hi)) <= linearResolution())
+        lo = pieces[++first].range.lo;
+    if (first < last && distance(points.back(), pieces[last].curve->point(pieces[last].range.lo)) <= linearResolution())
+        hi = pieces[--last].range.hi;
+    if (first > last || (first == last && !(lo < hi)) || distance(points.front(), points.back()) <= linearResolution())
+        throw std::domain_error("loft: estremi sovrapposti o invertiti [[loft-section=" + std::to_string(row) + "]]");
+    pieces[first].range.lo = lo;
+    pieces[last].range.hi = hi;
+    pieces.resize(last + 1);
+    pieces.erase(pieces.begin(), pieces.begin() + std::ptrdiff_t(first));
+    section.centroid = sectionCentroid(pieces);
+}
+
 PreparedLoft prepareLoft(const std::vector<LoftSection> &rawInput, const LoftOptions &options, bool closed, bool caps) {
     auto input=rawInput;
     const std::size_t n = input.size();
@@ -1325,6 +1369,10 @@ PreparedLoft prepareLoft(const std::vector<LoftSection> &rawInput, const LoftOpt
     if (closed && !options.correspondencePoints.empty())
         for (std::size_t i = 0; i < n; ++i)
             if(!sections[i].point) startAtGuide(sections[i], options.correspondencePoints[i].front(), 1e-6 * scale, true);
+
+    if (!closed && !options.correspondencePoints.empty())
+        for (std::size_t i = 0; i < n; ++i)
+            limitOpenSection(sections[i], options.correspondencePoints[i], i);
 
     for(std::size_t i=0;i<n;++i) if(sections[i].point)
         sections[i].pieces=sections[i==0?1:n-2].pieces;
@@ -1532,6 +1580,48 @@ LoftSplit splitLoftSections(const std::vector<Section> &sections, const LoftOpti
     }
 
     return {std::move(split), std::move(cuts)};
+}
+
+// Due profili aperti complanari con uscite contrapposte formano una volta.
+// Un modulo uniforme alza anche il lato corto quanto il lungo e può far
+// incrociare le nervature in prossimità del bordo più piccolo. Interpola
+// le due lunghezze terminali sulla proiezione della corda più lunga.
+// La legge affine, col denominatore comune, commuta con l'inserimento
+// dei nodi e conserva la tangente lungo un eventuale piano di simmetria.
+struct LoftChordSpeed {
+    Vec3 gradient;
+    double offset;
+    double operator()(const Vec3 &chord) const { return offset + dot(gradient, chord); }
+};
+
+std::optional<LoftChordSpeed> coplanarLoftSpeed(const std::vector<Section> &sections, const LoftOptions &options,
+        bool closed, const std::vector<std::vector<BSplineCurve<3>>> &patches) {
+    if (closed || sections.size() != 2 || options.ruled || !options.guides.empty()
+        || sections[0].point || sections[1].point || !options.startFaces.empty() || !options.endFaces.empty()
+        || options.startContinuity != 1 || options.endContinuity != 1
+        || options.startInfluence <= 0 || options.endInfluence <= 0) return {};
+    const Vec3 normal = options.startReverse ? -sections[0].normal : sections[0].normal;
+    const Vec3 end = options.endReverse ? -sections[1].normal : sections[1].normal;
+    if (norm(normal + end) > kAngularResolution) return {};
+    const auto &first = patches.front(), &last = patches.back();
+    const auto origin = first[0].poles().front();
+    Vec3 a = first[1].poles().front() - origin;
+    Vec3 b = last[1].poles().back() - last[0].poles().back();
+    if (norm(a) > norm(b)) std::swap(a, b);
+    const double small = norm(a), large = norm(b);
+    if (small <= linearResolution() || large - small <= linearResolution()) return {};
+    const Vec3 axis = b / large;
+    const double slope = (large - small) / (large - dot(axis, a));
+    const LoftChordSpeed law{axis * slope, large * (1.0 - slope)};
+    for (const auto &patch : patches) {
+        for (int j = 0; j < patch[0].poleCount(); ++j) {
+            const auto &p = patch[0].poles()[j], &q = patch[1].poles()[j];
+            if (std::abs(dot(normal, p - origin)) > linearResolution()
+                || std::abs(dot(normal, q - origin)) > linearResolution()
+                || law(q - p) <= linearResolution()) return {};
+        }
+    }
+    return law;
 }
 
 // Parte comune del loft e della superficie rigata: sezioni gia' nello spazio,
@@ -1848,6 +1938,7 @@ Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, 
                 const std::size_t first = i ? i - 1 : i, last = i + 1 < n ? i + 1 : i;
                 commonSpeed[i] = distance(sections[last].centroid, sections[first].centroid) / (v[last] - v[first]);
             }
+            const auto chordSpeed = coplanarLoftSpeed(sections, options, closed, nurbs);
             const auto interpolate = [&](std::size_t m, int j, std::vector<Vec3> &poles, std::vector<double> &weights, bool useGuide=true) {
                 std::vector<Homogeneous> values(n);
                 for (std::size_t i = 0; i < n; ++i) {
@@ -1855,6 +1946,10 @@ Body loftCore(const std::vector<Section> &sections, const LoftOptions &options, 
                     double w;
                     homogeneous(m, i, j, p, w);
                     values[i] = {w * p.x(), w * p.y(), w * p.z(), w};
+                }
+                if (chordSpeed) {
+                    const Vec3 chord = nurbs[m][1].poles()[j] - nurbs[m][0].poles()[j];
+                    commonSpeed[0] = commonSpeed[1] = (*chordSpeed)(chord);
                 }
                 const bool lastPole = j + 1 == nurbs[m][0].poleCount();
                 const auto *guide = j == 0 ? vertexGuide[m] : lastPole ? vertexGuide[nextVertex(m)] : nullptr;
@@ -2275,6 +2370,50 @@ std::vector<PathSegment> loftSectionPath(const LoftSection &section) {
         result.push_back({embedCurve(piece.curve, section.frame), piece.range});
     if (result.empty()) throw std::domain_error("loft: sezione vuota");
     return result;
+}
+
+std::vector<Vec3> detail::loftSnapPoints(const std::vector<PathSegment> &profile,
+                                          const std::vector<PathSegment> &targets) {
+    std::vector<Vec3> points;
+    if (targets.empty()) return points;
+    const double tolerance = linearResolution();
+    Box bounds;
+    std::vector<Box> boxes;
+    for (const auto &piece : profile) {
+        boxes.push_back(curveBox(*piece.curve, piece.range).padded(tolerance));
+        bounds.add(boxes.back());
+    }
+    for (const auto &target : targets) {
+        cancellationPoint();
+        if (!target.curve) continue;
+        try {
+            const auto box = curveBox(*target.curve, target.range);
+            if (!bounds.overlaps(box)) continue;
+            for (std::size_t i = 0; i < profile.size(); ++i) {
+                if (!boxes[i].overlaps(box)) continue;
+                const auto &piece = profile[i];
+                // Anche lungo un bordo coincidente rimangono agganciabili i vertici.
+                for (double t : {target.range.lo, target.range.hi}) {
+                    const auto q = projectPoint(*piece.curve, target.curve->point(t), piece.range);
+                    if (q.distance <= tolerance) points.push_back(q.point);
+                }
+                // Il parametro cercato appartiene alla sezione, anche per un
+                // bordo 3D trasversale. Usa la stessa verifica 3D delle guide.
+                Section other;
+                other.pieces.push_back({target.curve, target.range});
+                try {
+                    const bool line = target.curve->type() == CurveType::Line;
+                    for (double t : spatialGuideParameters(piece, other, tolerance, line))
+                        points.push_back(piece.curve->point(t));
+                } catch (const std::domain_error &) {
+                    // Una sovrapposizione non determina un'intersezione isolata.
+                }
+            }
+        } catch (const std::domain_error &) {
+            // Un bordo esterno non valutabile non deve impedire il trascinamento.
+        }
+    }
+    return points;
 }
 
 Vec3 loftSectionPoint(const LoftSection &section, double fraction) {

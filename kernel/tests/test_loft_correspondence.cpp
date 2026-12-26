@@ -2,6 +2,7 @@
 #include "fk_bspline.h"
 #include "fk_curve_algo.h"
 #include "fk_loft.h"
+#include "fk_loft_sections.h"
 #include "fk_mass.h"
 #include "fk_nurbs.h"
 #include "fk_test.h"
@@ -33,6 +34,39 @@ bool edgeConnects(const Body &body, Vec3 a, Vec3 b) {
     return false;
 }
 } // namespace
+FK_TEST(LoftCorrespondenceSnapCircleAndEdges) {
+    const auto circle = circleAt(0).path;
+    for (const Vec3 d : {Vec3(0,0,1), Vec3(1,0,0), Vec3(0,1,0), Vec3(2,-3,1)}) {
+        for (int k = 0; k < 32; ++k) {
+            const auto p = circle.front().curve->point(k * kTwoPi / 32);
+            const PathSegment edge{std::make_shared<Line<3>>(p - d, d), {0., 2 * norm(d)}};
+            const auto hits = detail::loftSnapPoints(circle, {edge});
+            FK_CHECK(std::any_of(hits.begin(), hits.end(), [&](const Vec3 &q) { return distance(q, p) < 1e-8; }));
+        }
+    }
+    const PathSegment above{std::make_shared<Line<3>>(Vec3(5, 0, 1), Vec3(0, 0, 1)), {0., 2.}};
+    FK_CHECK(detail::loftSnapPoints(circle, {above}).empty());
+}
+FK_TEST(LoftOpenLimitsOnReversedChain) {
+    auto first = lineAt(0);
+    first.path[0].range.hi = 4;
+    first.path.push_back({std::make_shared<Line<3>>(Vec3(4,0,0), Vec3(1,0,0)), {0.,6.}});
+    const std::vector<LoftSection> input{first, lineAt(10)};
+    LoftOptions opts;
+    opts.reverseSections = {true, true};
+    for (double x : {9., 4., 3., 10.}) {
+        opts.correspondencePoints = {{{x,0,0}, {1,0,0}}, {{10,0,10}, {0,0,10}}};
+        const auto shape = loftSheet(input, opts);
+        FK_CHECK(checkBody(shape).empty());
+        FK_CHECK(edgeConnects(shape, {x,0,0}, {10,0,10}));
+        FK_CHECK(edgeConnects(shape, {1,0,0}, {0,0,10}));
+        FK_CHECK(distance(loftSectionPoint(input[0], 1.), {10,0,0}) < 1e-9);
+    }
+    opts.correspondencePoints[0][0] = {1,0,0};
+    bool rejected = false;
+    try { (void)loftSheet(input, opts); } catch (const std::domain_error &) { rejected = true; }
+    FK_CHECK(rejected);
+}
 FK_TEST(LoftCorrespondenceOpenInterior) {
     std::vector<LoftSection> sections{lineAt(0), lineAt(10)};
     auto curve = std::make_shared<BSplineCurve<3>>(3, std::vector<double>{0, 0, 0, 0, 1, 1, 1, 1},

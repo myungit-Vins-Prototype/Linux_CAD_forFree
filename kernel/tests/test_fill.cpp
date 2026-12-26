@@ -57,6 +57,25 @@ double surfaceDistance(const Body &body, const Vec3 &p) {
 
 }
 
+FK_TEST(FillFreeProfilesFollowShuffledLoop) {
+    const Vec3 a(0,0,0), b(2,0,0), c(2,1,0), d(0,1,0);
+    const std::vector<PathSegment> pieces{line(a,b), line(d,c), line(b,c), line(a,d)};
+    FillOptions options;
+    options.continuity = 0;
+    options.profiles = {{0}, {1,.7,2}, {}, {1,1.3,0}};
+    const auto arrows = fillTangencies(pieces, {}, 0, options.profiles);
+    FK_CHECK(arrows.size() == 2);
+    FK_CHECK(distance(arrows[0].point, Vec3(1,1,0)) < 1e-10);
+    FK_CHECK(distance(arrows[1].point, Vec3(0,.5,0)) < 1e-10);
+    FillReport report;
+    checkValid(fillSurface(pieces, {}, {}, options, &report));
+    FK_CHECK(report.contactPieces == 2 && report.tangentAngle < 1e-6);
+    options.profiles[1].direction = 1;
+    bool rejected = false;
+    try { fillSurface(pieces, {}, {}, options); } catch (const std::domain_error &) { rejected = true; }
+    FK_CHECK(rejected);
+}
+
 // Contorno piano senza guide: il piano (la lastra di energia minima).
 FK_TEST(FillPlanarSquare) {
     const Frame3 frame(Vec3(1, -2, 0.5), Vec3(0.2, 0.3, 1.0), Vec3(1, 0, 0));

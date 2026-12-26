@@ -11,6 +11,7 @@
 #include "fk_curve_algo.h"
 #include "fk_curve_fit_bounds.h"
 #include "fk_exchange.h"
+#include "fk_nurbs.h"
 #include "fk_offset.h"
 #include <limits>
 
@@ -108,7 +109,7 @@ std::vector<Piece> chainLoop(const std::vector<PathSegment> &input, double toler
     return loop;
 }
 
-// Coppia di curve resa compatibile: stessi nodi (stesso grado 3, stesso dominio).
+// Coppia di curve resa compatibile: stessi nodi (stesso grado, stesso dominio).
 void makeCompatible(BSplineCurve<3> &a, BSplineCurve<3> &b) {
     std::vector<double> values;
     for (const BSplineCurve<3> *c : {&a, &b}) {
@@ -148,6 +149,31 @@ struct SideFit {
     std::vector<detail::CurveFitSourceSpan> maps;
 };
 
+// I bordi quartici e quintici della Loft possono richiedere migliaia di
+// poli se rifittati a cubiche. Conserva direttamente il parametro affine
+// quando ogni lato e' una singola Bezier polinomiale dello stesso grado.
+std::vector<BSplineCurve<3>> polynomialRows(const std::vector<SideFit> &sides) {
+    std::vector<BSplineCurve<3>> rows;
+    for (const auto &side : sides) {
+        if (!side.bound || side.maps.size() != 1)
+            return {};
+        const auto &map = side.maps.front();
+        const auto pieces = rationalBezierPieces(*map.source, map.sourceRange);
+        if (pieces.size() != 1 || pieces.front().isRational())
+            return {};
+        const int degree = pieces.front().degree();
+        if (degree < 4 || degree > 5 || (!rows.empty() && degree != rows.front().degree()))
+            return {};
+        auto poles = pieces.front().poles();
+        if (map.reversed)
+            std::reverse(poles.begin(), poles.end());
+        std::vector<double> knots(degree + 1, 0.);
+        knots.insert(knots.end(), degree + 1, 1.);
+        rows.emplace_back(degree, std::move(knots), std::move(poles));
+    }
+    return rows;
+}
+
 // FitCurve creates cubic Bezier spans with internal multiplicity3; knot
 // compatibility only inserts knots to that same multiplicity. Certify the
 // actual final carrier coefficients, including all assembly roundoff.
@@ -183,6 +209,251 @@ Vec2 sideUV(int side, double sigma) {
 }
 
 } // namespace
+
+namespace {
+using Row = std::vector<Vec3>;
+
+// Elevazione di grado e prodotto per 4t(1-t) in base Bernstein.
+// Il secondo annulla le derivate trasversali ai due vertici condivisi.
+Row elevateRow(Row p, int degree) {
+    for (int n = int(p.size()); n <= degree; ++n) {
+        p.push_back(p.back());
+        for (int i = n - 1; i > 0; --i)
+            p[i] += (double(i) / n) * (p[i - 1] - p[i]);
+    }
+    return p;
+}
+Row taperRow(const Row &p) {
+    const int n = int(p.size()) + 1;
+    Row result(n + 1);
+    for (int i = 1; i < n; ++i)
+        result[i] = (4. * i * (n - i) / (n * (n - 1))) * p[i - 1];
+    return result;
+}
+std::vector<double> unitKnots(int degree) {
+    std::vector<double> knots(degree + 1, 0.);
+    knots.insert(knots.end(), degree + 1, 1.);
+    return knots;
+}
+
+// Costruzione comune per due lati Bézier con estremi coincidenti.
+// La derivata trasversale si annulla solo ai due vertici collassati.
+std::optional<Body> bridgeRows(const PathSegment &edge, const PathSegment &bridge, const Row *rows,
+                               int order, double influence, double factor, double tolerance, const BoundaryProfile &other) {
+    const Row &a = rows[0];
+    const int q = int(a.size()) - 1;
+    if (distance(a.front(), a.back()) <= tolerance) return {};
+    const auto map = [&](const PathSegment &segment) {
+        return detail::CurveFitSourceSpan{segment.curve, segment.range, {0, 1},
+            distance(segment.curve->point(segment.range.hi), a.front()) <
+            distance(segment.curve->point(segment.range.lo), a.front())};
+    };
+    const auto first = map(edge), last = map(bridge);
+    if (!(detail::bezierPositionErrorBound(first, a) <= tolerance)) return {};
+    const auto pieces = rationalBezierPieces(*bridge.curve, bridge.range);
+    if (pieces.size() != 1 || pieces.front().isRational() || pieces.front().degree() > 5) return {};
+    Row b = pieces.front().poles();
+    if (last.reversed) std::reverse(b.begin(), b.end());
+    if (distance(b.front(), a.front()) > tolerance || distance(b.back(), a.back()) > tolerance) return {};
+    b.front() = a.front();
+    b.back() = a.back();
+
+    // La derivata verso l'esterno è un multiplo positivo di A-X.
+    // Per G2 basta riprodurre la seconda derivata modulo il piano
+    // tangente. Il fattore include pesi omogenei e larghezze dei nodi.
+    const int n = order == 1 ? 3 : 5;
+    const int m = std::max(q + 2 * order, int(b.size()) - 1);
+    Row r(q + 1), e(q + 1);
+    double width = 0., speed = 0.;
+    const Row base = elevateRow(a, m), end = elevateRow(b, m);
+    for (int j = 0; j <= m; ++j) width = std::max(width, distance(end[j], base[j]));
+    for (int j = 0; j <= q; ++j) {
+        r[j] = a[j] - rows[1][j];
+        speed = std::max(speed, norm(r[j]));
+        if (order == 2) e[j] = r[j] + (rows[2][j] - rows[1][j]);
+    }
+    if (!(width > tolerance && speed > linearResolution())) return {};
+    const double h = influence * width / (n * speed);
+    r = elevateRow(taperRow(r), m);
+    if (order == 2) {
+        e = elevateRow(taperRow(taperRow(e)), m);
+    }
+    Vec3 offset;
+    if (other.continuity == 1) {
+        if (!(other.influence > 0.) || !std::isfinite(other.influence)) return {};
+        const Vec3 interior = edge.curve->point(edge.range.lo + .5 * edge.range.length());
+        offset = (other.influence * width / n) * boundaryProfileDirection(bridge, other.direction, interior);
+    }
+    Row poles;
+    for (int i = 0; i <= n; ++i)
+        for (int j = 0; j <= m; ++j) {
+            Vec3 point = i == n ? end[j] : base[j] + (double(i) / n) * (end[j] - base[j]);
+            if (i == 1) point = base[j] + h * r[j];
+            if (i == 2 && order == 2) point = base[j] + (2 * h) * r[j] + (factor * h * h) * e[j];
+            if (i == n - 1 && other.continuity == 1)
+                point = end[j] + (4. * j * (m - j) / (m * (m - 1))) * offset;
+            poles.push_back(point);
+        }
+    if (!(detail::bezierPositionErrorBound(first, base) <= tolerance &&
+          detail::bezierPositionErrorBound(last, end) <= tolerance)) return {};
+    auto patch = std::make_shared<BSplineSurface>(n, m, unitKnots(n), unitKnots(m), n + 1, m + 1, std::move(poles));
+    // Verifica discreta di orientamento. I due lati collassati sono
+    // vertici topologici, come per una Loft a punto.
+    Vec3 axis;
+    std::vector<Vec3> normals;
+    for (int i = 0; i <= 24; ++i) {
+        cancellationPoint();
+        Vec3 prev;
+        for (int j = 1; j < 48; ++j) {
+            Vec3 d[4];
+            patch->evaluate(i / 24., j / 48., 1, d);
+            const Vec3 normal = cross(d[2], d[1]);
+            if (!(norm(normal) > linearResolution() * linearResolution())) return {};
+            if (j > 1 && dot(prev, normal) <= 0.) return {};
+            prev = normal;
+            normals.push_back(normalized(normal));
+            axis += normals.back();
+        }
+    }
+    for (const Vec3 &normal : normals)
+        if (!(dot(axis, normal) > 0.)) return {};
+    const auto fin = [&](int k, const detail::CurveFitSourceSpan &src) {
+        const auto range = src.sourceRange;
+        auto uv = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{range.lo, range.lo, range.hi, range.hi},
+            std::vector<Vec2>{{double(k), src.reversed ? 1. : 0.}, {double(k), src.reversed ? 0. : 1.}});
+        return Body::BuildFin{k, k == 0 ? src.reversed : !src.reversed, uv, tolerance};
+    };
+    Body::BuildFace face{patch, true, {{fin(0, first), fin(1, last)}}};
+    return Body::buildSheet({a.front(), a.back()},
+        {{int(first.reversed), int(!first.reversed), edge.curve, edge.range, tolerance},
+         {int(last.reversed), int(!last.reversed), bridge.curve, bridge.range, tolerance}}, {face});
+}
+// Prosegue un bordo isoparametrico intero. I pesi devono essere
+// costanti lungo ciascuna riga, anche se cambiano da riga a riga.
+std::optional<Body> continueRows(const PathSegment &edge, const PathSegment &bridge, const BSplineSurface &s,
+                                 bool alongV, bool high, int order, double influence, double tolerance, const BoundaryProfile &other) {
+    const int p = alongV ? s.uDegree() : s.vDegree(), q = alongV ? s.vDegree() : s.uDegree();
+    const int count = alongV ? s.uPoleCount() : s.vPoleCount();
+    if (p < order || q > 5 || (alongV ? s.vPoleCount() : s.uPoleCount()) != q + 1) return {};
+    const auto &knots = alongV ? s.uKnots() : s.vKnots();
+    const auto knot = [&](int i) { return high ? -knots[knots.size() - 1 - i] : knots[i]; };
+    if (knot(0) != knot(p) || !(knot(p + 1) > knot(p))) return {};
+    Row rows[3];
+    double weights[3]{};
+    for (int i = 0; i <= order; ++i) {
+        const int k = high ? count - 1 - i : i;
+        for (int j = 0; j <= q; ++j) {
+            const int a = alongV ? k : j, b = alongV ? j : k;
+            const double w = s.weight(a, b);
+            if (j == 0) weights[i] = w;
+            if (!(w > 0.) || w != weights[i]) return {};
+            rows[i].push_back(s.pole(a, b));
+        }
+    }
+    const auto &along = alongV ? s.vKnots() : s.uKnots();
+    if (along.front() != along[q] || along[q+1] != along.back()) return {};
+    double factor = 0.;
+    if (order == 2) {
+        constexpr int n = 5;
+        factor = (double(n) / (n - 1)) * (double(p - 1) / p) * weights[0] * weights[2] /
+                 (weights[1] * weights[1]) * (knot(p + 1) - knot(p)) / (knot(p + 2) - knot(p));
+    }
+    return bridgeRows(edge, bridge, rows, order, influence, factor, tolerance, other);
+}
+} // namespace
+
+Vec3 boundaryProfileDirection(const PathSegment &piece, int direction, const Vec3 &interior) {
+    if (direction < 0 || direction > 3 || !piece.curve)
+        throw std::domain_error("Direzione G1 del profilo non valida.");
+    const auto at = [&](double s) { return piece.curve->point(piece.range.lo + s * piece.range.length()); };
+    const Vec3 inside = interior - at(.5);
+    Vec3 axis(direction == 1, direction == 2, direction == 3);
+    if (!direction) {
+        // Piano dei poli di tutte le campate, anche sulle curve chiuse.
+        // Per rette e profili sghembi serve una direzione interna.
+        const auto spans = rationalBezierPieces(*piece.curve, piece.range);
+        const Vec3 origin = at(0.);
+        Vec3 chord;
+        for (const auto &span : spans)
+            for (const auto &pole : span.poles())
+                if (norm(pole - origin) > norm(chord)) chord = pole - origin;
+        if (norm(chord) > linearResolution()) {
+            chord = normalized(chord);
+            for (const auto &span : spans)
+                for (const auto &pole : span.poles()) {
+                    const Vec3 candidate = cross(chord, pole - origin);
+                    if (norm(candidate) > norm(axis)) axis = candidate;
+                }
+        }
+        if (norm(axis) > linearResolution()) {
+            axis = normalized(axis);
+            const auto outside = [&](const Vec3 &p) { return std::abs(dot(axis, p - origin)) > linearResolution(); };
+            for (const auto &span : spans)
+                if (std::any_of(span.poles().begin(), span.poles().end(), outside)) {
+                    axis = inside;
+                    break;
+                }
+        } else axis = inside;
+    }
+    const Vec3 tangent = piece.curve->derivative(piece.range.lo + .5 * piece.range.length());
+    if (!(norm(axis) > linearResolution()) || !(norm(cross(normalized(axis), tangent)) > angularResolution() * norm(tangent)))
+        throw std::domain_error("Direzione G1 indeterminata o parallela al profilo. Scegli un altro asse.");
+    return normalized(dot(axis, inside) < 0. ? -axis : axis);
+}
+
+std::optional<Body> boundaryFreePatch(const std::vector<PathSegment> &input,
+                                      const std::vector<BoundaryProfile> &profiles, double tolerance) {
+    if (input.size() != 2 || profiles.size() != 2 || !input[0].curve || !input[1].curve ||
+        !(tolerance > 0.) || !std::isfinite(tolerance)) return {};
+    const int i = profiles[0].continuity == 1 ? 0 : 1;
+    const auto &profile = profiles[i];
+    if (profile.continuity != 1 || !(profile.influence > 0.) || !std::isfinite(profile.influence)) return {};
+    const auto &edge = input[i], &bridge = input[1-i];
+    const auto pieces = rationalBezierPieces(*edge.curve, edge.range);
+    if (pieces.size() != 1 || pieces.front().isRational() || pieces.front().degree() > 5) return {};
+    const Vec3 interior = bridge.curve->point(bridge.range.lo + .5 * bridge.range.length());
+    const Vec3 axis = boundaryProfileDirection(edge, profile.direction, interior);
+    Row rows[2] = {pieces.front().poles(), {}};
+    for (const Vec3 &p : rows[0]) rows[1].push_back(p - axis);
+    return bridgeRows(edge, bridge, rows, 1, profile.influence, 0., tolerance, profiles[1-i]);
+}
+
+std::optional<Body> boundaryContactPatch(const std::vector<PathSegment> &input, const Body &body,
+                                         FaceId face, int order, double influence, double tolerance, const std::vector<BoundaryProfile> &profiles) {
+    if (input.size() != 2 || !body.contains(face) || (!profiles.empty() && profiles.size() != 2) ||
+        !(influence > 0.) || !std::isfinite(influence) || !(tolerance > 0.) || !std::isfinite(tolerance)) return {};
+    const auto *s = dynamic_cast<const BSplineSurface *>(body.face(face).surface.get());
+    if (!s || s->isUPeriodic() || s->isVPeriodic()) return {};
+    int support = -1;
+    for (auto loop : body.face(face).loops)
+        for (auto fin : body.loopFins(loop)) {
+            const auto &e = body.edge(body.fin(fin).edge);
+            for (int i : {0, 1})
+                if (e.curve == input[i].curve && e.range.lo == input[i].range.lo && e.range.hi == input[i].range.hi) {
+                    if (support >= 0) return {};
+                    support = i;
+                }
+        }
+    if (support < 0 || !input[1 - support].curve || !(input[1 - support].range.length() > 0)) return {};
+    BoundaryProfile other;
+    if (!profiles.empty()) {
+        const auto &p = profiles[support];
+        other = profiles[1-support];
+        if (p.continuity == 0 && other.continuity <= 0) return boundarySheet(input, tolerance);
+        if (p.continuity == 0 || (p.continuity == 1 && p.direction != 0) || (p.continuity < 0 && order == 0))
+            return boundaryFreePatch(input, profiles, tolerance);
+        if (p.continuity == 1) {
+            order = 1;
+            influence = p.influence;
+        }
+    }
+    if ((order != 1 && order != 2) || !(influence > 0.) || !std::isfinite(influence)) return {};
+    for (bool alongV : {true, false})
+        for (bool high : {false, true})
+            if (auto result = continueRows(input[support], input[1 - support], *s, alongV, high,
+                                           order, influence, tolerance, other)) return result;
+    return {};
+}
 
 Body boundarySheet(const std::vector<PathSegment> &input, double tolerance, FaceAliases *labels) {
     if (labels)
@@ -328,23 +599,27 @@ Body boundarySheet(const std::vector<PathSegment> &input, double tolerance, Face
         result.bound = detail::curvePositionErrorBound(result.maps);
         return result;
     };
-    const auto fit = [&](int side, bool reversed) {
-        SideFit &data = sideFits[std::size_t(side)];
-        data = sideFunction(sides[std::size_t(side)], reversed);
+    for (int i = 0; i < sideCount; ++i)
+        sideFits[i] = sideFunction(sides[i], i >= 2);
+    const auto exact = polynomialRows(sideFits);
+    const auto fit = [&](int side) {
+        if (!exact.empty())
+            return exact[side];
+        const SideFit &data = sideFits[side];
         return data.bound ? *fitCurveCertified(data.value, {0, 1}, data.breaks, .5 * tolerance, data.bound)
                           : *fitCurve(data.value, {0, 1}, data.breaks, tolerance);
     };
     // C0: lato 0 (v = 0), D1: lato 1 (u = 1), C1: lato 2 al contrario (v = 1),
     // D0: lato 3 al contrario (u = 0) o, con tre lati, il punto d'angolo.
-    BSplineCurve<3> c0 = fit(0, false), d1 = fit(1, false), c1 = fit(2, true);
+    BSplineCurve<3> c0 = fit(0), d1 = fit(1), c1 = fit(2);
     makeCompatible(c0, c1);
     std::shared_ptr<BSplineCurve<3>> d0;
     if (sideCount == 4) {
-        BSplineCurve<3> left = fit(3, true);
+        BSplineCurve<3> left = fit(3);
         makeCompatible(left, d1);
         d0 = std::make_shared<BSplineCurve<3>>(left);
     } else {
-        d0 = std::make_shared<BSplineCurve<3>>(3, d1.knots(),
+        d0 = std::make_shared<BSplineCurve<3>>(d1.degree(), d1.knots(),
                                                std::vector<Vec3>(std::size_t(d1.poleCount()), c0.poles().front()));
     }
     const Vec3 p00 = c0.poles().front(), p10 = c0.poles().back(), p01 = c1.poles().front(), p11 = c1.poles().back();
@@ -375,11 +650,17 @@ Body boundarySheet(const std::vector<PathSegment> &input, double tolerance, Face
         else
             for (int j = 0; j < nv; ++j)
                 points.push_back(poles[std::size_t(side == 3 ? 0 : nu - 1) * nv + j]);
-        return BSplineCurve<3>(3, (side == 0 || side == 2) ? c0.knots() : d1.knots(), std::move(points));
+        return BSplineCurve<3>(c0.degree(), (side == 0 || side == 2) ? c0.knots() : d1.knots(), std::move(points));
     };
-    for (int side = 0; side < sideCount; ++side)
-        certifyFinalRow(row(side), sideFits[std::size_t(side)].bound, tolerance);
-    const auto surface = std::make_shared<BSplineSurface>(3, 3, c0.knots(), d1.knots(), nu, nv, std::move(poles));
+    for (int side = 0; side < sideCount; ++side) {
+        const auto &data = sideFits[side];
+        if (exact.empty())
+            certifyFinalRow(row(side), data.bound, tolerance);
+        else if (!(detail::bezierPositionErrorBound(data.maps.front(), row(side).poles()) <= tolerance))
+            throw std::domain_error("superficie tra curve: il bordo finale non rispetta la tolleranza certificata");
+    }
+    const auto surface = std::make_shared<BSplineSurface>(c0.degree(), d1.degree(), c0.knots(), d1.knots(),
+                                                          nu, nv, std::move(poles));
 
     // Lamina: gli edge sono i pezzi delle curve date, nell'ordine del contorno.
     detail::RawModel model;
