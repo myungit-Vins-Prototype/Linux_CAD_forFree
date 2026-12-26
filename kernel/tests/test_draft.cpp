@@ -23,6 +23,7 @@
 #include "fk_body_io.h"
 #include "fk_tessellate.h"
 #include "fk_transform.h"
+#include "fk_shell.h"
 #include "fk_boolean.h"
 #include "fk_history.h"
 using namespace ForgeCad::Kernel;
@@ -62,6 +63,38 @@ FK_TEST(DraftBoxNeutralPlane) {
     const double width = std::fabs(n.x()) > 0.5 ? 10 : 20;
     FK_CHECK_NEAR(massProperties(one).volume, 1000 - width*25*std::tan(0.1)/2, 1e-7);
 }
+FK_TEST(DraftHollowWallInversion) {
+    // Alla quota h lo spessore è w - 2 h tan(a). Sopra la soglia il
+    // doppio contorno si scambia e il piano della bocca cambia verso.
+    const double h = 12., wall = 1.;
+    const Body box = makeBox(Frame3(),30.,22.,h);
+    FaceId top;
+    for (FaceId f : box.faces())
+        if (std::abs(box.face(f).surface->point(0,0).z()-h) < linearResolution() &&
+            std::abs(box.face(f).surface->normal(0,0).z()) > 0.99) top = f;
+    const auto hollow = shellBody(box,{top},wall);
+    const auto move = Transform3::translation(Vec3(6,-3,10))*Transform3::rotation(Vec3(),Vec3(1,2,0),0.4);
+    for (bool rotated : {false,true}) {
+        const Body part = rotated ? transformBody(hollow,move) : hollow;
+        const Vec3 origin = rotated ? move.applyToPoint(Vec3()) : Vec3();
+        const Vec3 pull = rotated ? move.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
+        const auto sides = draftSideFaces(part,pull);
+        const auto original = writeBodyBinary(part);
+        for (double factor : {-1.,0.99,1.01,1.68}) {
+            BodyHistory history;
+            bool rejected = false;
+            try {
+                const auto out = draftFaces(part,sides,origin,pull,std::atan(factor*wall/(2*h)),rotated ? &history : nullptr);
+                FK_CHECK(checkBody(out,{true,true}).empty());
+            } catch (const std::domain_error &) {
+                rejected = true;
+            }
+            FK_CHECK(rejected == (factor > 1.));
+            FK_CHECK(writeBodyBinary(part) == original);
+        }
+    }
+}
+
 FK_TEST(DraftRotatedAndInvalid) {
     const Body box = makeBox(Frame3(),20,10,5);
     const auto faces = sides(box);
@@ -3792,5 +3825,113 @@ FK_TEST(DraftNarrowFold) {
         checkProfileDraft(out);
         FK_CHECK(out.shells().size()==(angle==.07 ? 1u : 2u));
         FK_CHECK_NEAR(massProperties(out).volume,angle==.07 ? 1066.1310589 : 1127.21642748,1.e-5);
+    }
+}
+FK_TEST(StressHollowThresholds) {
+    // Le tre soglie della sonda esterna, sui due lati e nelle due pose.
+    const Vec3 z(0,0,1);
+    const auto pose = Transform3::rotation(Vec3(12,-23,7), Vec3(1,2,.3), .42);
+    const auto top = [](const Body &b) {
+        for (auto f : b.faces()) {
+            const auto &s = *b.face(f).surface;
+            if (s.type()==SurfaceType::Plane && std::abs(s.normal(0,0).z()) > .99 &&
+                std::abs(s.point(0,0).z()-20.) < linearResolution()) return f;
+        }
+        throw std::runtime_error("piano di apertura mancante");
+    };
+    const auto box = makeBox(Frame3(),30,30,20);
+    const auto pocket = booleanOperation(makeBox(Frame3(),20,30,20),
+        makeCylinder(Frame3(Vec3(10,15,8),z,Vec3(1,0,0)),5.4,20),BooleanOperation::Subtract);
+    const auto open = shellBody(box,{top(box)},1.);
+    const auto closed = shellBody(box,{},.7);
+    for (bool rotated : {false,true}) {
+        const auto up = rotated ? pose.applyToVector(z) : z;
+        const auto origin = rotated ? pose.applyToPoint(Vec3()) : Vec3();
+        const auto hollow = rotated ? transformBody(open,pose) : open;
+        const auto drilled = rotated ? transformBody(pocket,pose) : pocket;
+        const auto thin = rotated ? transformBody(closed,pose) : closed;
+        const auto edge = nearestEdge(thin,origin+10.*up,linearResolution());
+        FK_CHECK(edge.valid());
+        for (double degrees : {-2.,1.4,1.5,2.}) {
+            bool refused = false;
+            try {
+                auto out = draftFaces(hollow,draftSideFaces(hollow,up),origin,up,degrees*kPi/180.);
+                FK_CHECK(checkBody(out,{true,true,true}).empty());
+            } catch (const std::domain_error &) { refused = true; }
+            FK_CHECK(refused == (degrees*kPi/180. > std::atan(1./40.)));
+        }
+        for (double w : {2.2,2.29,2.31,2.5}) {
+            bool refused = false;
+            try {
+                auto out = shellBody(drilled,{top(pocket)},w);
+                FK_CHECK(checkBody(out,{true,true,true}).empty());
+            } catch (const std::domain_error &) { refused = true; }
+            FK_CHECK(refused == (2.*w > 10.-5.4));
+        }
+        for (double radius : {2.,2.35,2.42,4.}) {
+            const bool breaksThrough = radius*(1.-1./std::sqrt(2.)) > .7;
+            bool refused = false;
+            try {
+                auto out = blendEdges(thin,{edge},radius,false);
+                FK_CHECK(checkBody(out,{true,true,true}).empty());
+                FK_CHECK(out.shells().size() == (breaksThrough ? 1u : 2u));
+            } catch (const std::domain_error &) { refused = true; }
+            FK_CHECK(!refused || breaksThrough);
+        }
+    }
+}
+
+FK_TEST(StressFaceCrossingAndConcaveDraft) {
+    const auto box = makeBox(Frame3(),10,10,10);
+    const auto other = makeBox(Frame3(Vec3(7,7,7),Vec3(0,0,1),Vec3(1,0,0)),10,10,10);
+    const auto invalid = Body::collect({&box,&other});
+    FK_CHECK(checkBody(invalid,{true,true}).empty());
+    const auto issues = checkBody(invalid,{true,true,true});
+    FK_CHECK(!issues.empty() && issues.front().code==CheckCode::FaceCrossing);
+    const auto part = makePrism(Frame3(),{{0,0},{32,0},{32,13},{16,13},{16,28},{0,28}}, {},20);
+    const auto pose = Transform3::rotation(Vec3(12,-23,7), Vec3(1,2,.3), .42);
+    double reference=0.;
+    for (bool rotated : {false,true}) {
+        const auto b = rotated ? transformBody(part,pose) : part;
+        const auto up = rotated ? pose.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
+        const auto origin = rotated ? pose.applyToPoint(Vec3()) : Vec3();
+        const auto d = draftFaces(b,draftSideFaces(b,up),origin,up,3.*kPi/180.);
+        const auto s = shellBody(d,{},1.);
+        FK_CHECK(checkBody(s,{true,true,true}).empty());
+        const auto v = massProperties(s).volume;
+        if (rotated) FK_CHECK(std::abs(v-reference) < 1e-8*reference);
+        reference=v;
+    }
+}
+
+FK_TEST(StressDraftAfterOpenCornerCut) {
+    // ID 567. La parete piana è ancora positiva quando la diagonale
+    // dell'angolo interno raggiunge il raccordo esterno conico.
+    constexpr double w=.065716, h=1.2;
+    const Vec3 up(0,0,1);
+    const auto box=makeBox(Frame3(),3.,2.2,h);
+    FaceId top;
+    for (auto f : box.faces()) {
+        const auto &s=*box.face(f).surface;
+        if (std::abs(s.normal(0,0).z())>.99 && std::abs(s.point(0,0).z()-h)<linearResolution()) top=f;
+    }
+    const auto shell=shellBody(box,{top},w);
+    const auto rounded=blendEdges(shell,{nearestEdge(shell,Vec3(0,0,h/2),linearResolution())},w,false);
+    const auto tool=makeBox(Frame3(Vec3(-.1,-.4,-.1),up,Vec3(1,0,0)),2.5,3.,1.5);
+    const auto cut=booleanOperation(rounded,tool,BooleanOperation::Intersect);
+    const auto sides=draftSideFaces(cut,up);
+    for (double degrees : {1.27,1.4,1.5527774063436146}) {
+        const auto angle=degrees*kPi/180., shift=h*std::tan(angle);
+        FK_CHECK(w-2*shift>0.);
+        const auto margin=w-2*shift-(w-shift)*(1.-1./std::sqrt(2.));
+        bool crossing=false;
+        try {
+            const auto part=draftFaces(cut,sides,Vec3(),up,angle);
+            FK_CHECK(checkBody(part,{true,true,true}).empty());
+        } catch (const std::domain_error &error) {
+            crossing=std::string(error.what()).find("attraversa la faccia")!=std::string::npos;
+            FK_CHECK(crossing);
+        }
+        FK_CHECK(crossing==(margin<0.));
     }
 }

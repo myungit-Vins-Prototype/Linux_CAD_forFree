@@ -1285,6 +1285,38 @@ int FaceTessellator::addVertex(const Vec2 &uv, const Vec3 &p, const Vec2 &center
 
 // Poligoni di una cella: esterni antiorari, fori orari (assegnati
 // all'esterno piu' piccolo che li contiene).
+// Su un tronco di cono le due sezioni possono essere quasi orizzontali
+// in UV. Le minime oscillazioni del fit non devono creare diagonali fra
+// punti lontani dello stesso anello. Unire le due catene in ordine di u.
+// Sono ammessi solo due lati verticali di cucitura e triangoli positivi.
+static bool coneStrip(const std::vector<Vec2> &ring, std::vector<std::array<int, 3>> &strip) {
+    const int n = int(ring.size());
+    if (n < 4) return false;
+    int lower = -1, upper = -1;
+    for (int i = 0; i < n; ++i) {
+        const auto &a = ring[i], &b = ring[(i + 1) % n];
+        if (a.x() != b.x()) continue;
+        int &start = a.y() > b.y() ? lower : upper;
+        if (start >= 0) return false;
+        start = (i + 1) % n;
+    }
+    if (lower < 0 || upper < 0) return false;
+    int a = lower, b = (lower + n - 1) % n;
+    const int end = (upper + n - 1) % n;
+    while (a != end || b != upper) {
+        const int nextA = (a + 1) % n, nextB = (b + n - 1) % n;
+        if ((a != end && ring[nextA].x() <= ring[a].x()) || (b != upper && ring[nextB].x() <= ring[b].x())) return false;
+        const bool advance = b == upper || (a != end && ring[nextA].x() <= ring[nextB].x());
+        const int c = advance ? nextA : nextB;
+        const Vec2 u = ring[c] - ring[a], v = ring[b] - ring[a];
+        if (!(u.x() * v.y() > u.y() * v.x())) return false;
+        strip.push_back({a, c, b});
+        if (advance) a = c;
+        else b = c;
+    }
+    return int(strip.size()) == n - 2;
+}
+
 void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> &input, const Vec2 &center) {
     // Un poligono che ripassa per lo stesso punto (loop "pizzicato", per
     // esempio sul toro tagliato da un piano bitangente) si divide li' in
@@ -1388,7 +1420,11 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
             holeRings.emplace_back();
             addRing(polygons[hole], holeRings.back());
         }
-        for (const std::array<int, 3> &t : triangulatePolygon(outerRing, holeRings))
+        std::vector<std::array<int, 3>> initial;
+        if (surface_.type() != SurfaceType::Cone || !holeRings.empty() || rings_.size() != 2 ||
+            rings_[0].wrap.x() == 0. || rings_[0].wrap.x() != -rings_[1].wrap.x() || !coneStrip(outerRing, initial))
+            initial = triangulatePolygon(outerRing, holeRings);
+        for (const auto &t : initial)
             triangles_.push_back({ids[std::size_t(t[0])], ids[std::size_t(t[1])], ids[std::size_t(t[2])]});
     }
 }

@@ -1,3 +1,4 @@
+#include "fk_transform.h"
 #include "fk_boolean.h"
 #include "fk_check_reuse.h"
 #include "fk_boolean_boundary.h"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <exception>
 #include <cmath>
 #include <functional>
@@ -269,7 +271,7 @@ private:
     std::vector<Node> nodes_;
 };
 
-enum class BooleanPass { Standard, BoundarySubstitution, PreserveCoincidentEnds };
+enum class BooleanPass { Standard, BoundarySubstitution, PreserveCoincidentEnds, GeometricSplits };
 
 class BooleanBuilder {
 public:
@@ -310,6 +312,7 @@ public:
 
     Body run(BodyHistory *history);
     bool usedBoundarySubstitution() const { return usedBoundary_; }
+    bool failedNearSplit() const { return failedNearSplit_.load(); }
     bool failedCoincidentAssembly() const { return failedCoincidentAssembly_; }
     Body clipFace(bool positive, BodyHistory *history);
     Body adjacentRun(BodyHistory *history) { adjacentOnly_ = true; return run(history); }
@@ -332,6 +335,7 @@ private:
     BooleanPass pass_;
     bool usedBoundary_ = false;
     bool failedCoincidentAssembly_ = false;
+    mutable std::atomic<bool> failedNearSplit_{false};
     double splitEndpointTolerance() const {
         return pass_ == BooleanPass::PreserveCoincidentEnds ? tolerance_ : 2.0 * tolerance_;
     }
@@ -397,7 +401,7 @@ private:
     void addArcs(const CurvePtr<3> &curve, const Interval &range, const std::vector<double> &parameters, FaceId fa, FaceId fb,
                  PairResult &out, const IntersectionCurve *source = nullptr, const std::vector<Snap> &snaps = {}) const;
     std::vector<Interval> splitRange(const Curve<3> &curve, const Interval &range, std::vector<double> parameters) const;
-    std::vector<Interval> splitAtPoints(const Curve<3> &curve, const Interval &range) const;
+    std::vector<Interval> splitAtPoints(const Curve<3> &curve, const Interval &range, bool *near = nullptr) const;
     std::vector<SubFace> buildSubFaces(int k, FaceId f, const std::vector<Piece> &cuts) const;
     std::vector<SubFace> buildSubFacesOnce(int k, FaceId f, const std::vector<Piece> &cuts, int polygonSamples, bool useInteriorTangents = false) const;
     void finishCycle(const SurfacePtr &support, bool sense, Cycle &cycle, int polygonSamples) const;
@@ -733,6 +737,32 @@ void BooleanBuilder::addArcs(const CurvePtr<3> &curve, const Interval &range, co
     }
 }
 
+// Due cilindri di uguale raggio con assi incidenti. Sottraendo le
+// equazioni implicite si ottengono i due piani bisettori degli assi.
+static bool cylinderSections(const Surface &a, const Surface &b, double tolerance, SurfaceIntersection &out) {
+    if (a.type() != SurfaceType::Cylinder || b.type() != SurfaceType::Cylinder) return false;
+    const auto &ca = static_cast<const CylindricalSurface &>(a), &cb = static_cast<const CylindricalSurface &>(b);
+    const Vec3 u = ca.frame().zDir(), v = cb.frame().zDir(), w = cross(u, v);
+    const Vec3 delta = cb.frame().origin() - ca.frame().origin();
+    const double r = ca.radius(), sine = norm(w);
+    const double eps = std::min(tolerance, 64.0 * std::numeric_limits<double>::epsilon() * std::max({1., norm(delta), r}));
+    // Su assi quasi paralleli la divisione per il seno amplifica
+    // il residuo. Mantenere in quel caso il tracciamento generale.
+    if (sine < 0.1 || std::abs(r - cb.radius()) > eps || std::abs(dot(delta, w)) > eps * sine) return false;
+    const Vec3 center = ca.frame().origin() + u * (dot(cross(delta, v), w) / dot(w, w));
+    const Vec3 normal = w / sine;
+    for (double sign : {-1., 1.}) {
+        const Vec3 axis = normalized(u + sign*v);
+        IntersectionCurve section;
+        section.curve = std::make_shared<Ellipse<3>>(center, axis, normal, r / norm(cross(u, axis)), r);
+        section.range = {0., kTwoPi};
+        section.closed = true;
+        out.curves.push_back(std::move(section));
+        out.singularPoints.push_back(center + sign * r * normal);
+    }
+    return true;
+}
+
 // Due superfici non piane: curve d'intersezione tracciate (fk_marching) a
 // partire dai punti in cui gli edge di una faccia attraversano la superficie
 // dell'altra dentro di essa.
@@ -769,7 +799,9 @@ void BooleanBuilder::surfaceArcs(FaceId fa, FaceId fb, PairResult &out) const {
     SurfaceIntersectionOptions options;
     options.tolerance = tolerance_;
     const Surface &surfaceA = *bodies_[0].face(fa).surface, &surfaceB = *bodies_[1].face(fb).surface;
-    const SurfaceIntersection intersection = intersectSurfaces(surfaceA, surfaceB, commonBounds(fa, fb), crossings, options);
+    SurfaceIntersection intersection;
+    if (!cylinderSections(surfaceA, surfaceB, tolerance_, intersection))
+        intersection = intersectSurfaces(surfaceA, surfaceB, commonBounds(fa, fb), crossings, options);
     if (intersection.coincident) {
         // Solo i fianchi estrusi in direzioni parallele (le rette agli estremi
         // della striscia comune sono gia' tra le curve).
@@ -1033,7 +1065,7 @@ void BooleanBuilder::coincidentArcs(FaceId fa, FaceId fb, PairResult &out, bool 
 
 // --- 2. divisione di edge e archi ---------------------------------------------------
 
-std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const Interval &range) const {
+std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const Interval &range, bool *near) const {
     const Box box = curveBox(curve, range).padded(tolerance_);
     const Vec3 a = curve.point(range.lo), b = curve.point(range.hi);
     const double endpointTolerance = splitEndpointTolerance();
@@ -1049,7 +1081,16 @@ std::vector<Interval> BooleanBuilder::splitAtPoints(const Curve<3> &curve, const
         if (curve.type() != CurveType::Line && curve.type() != CurveType::Circle
             && projectPointCandidatesWithin(curve, x, range, tolerance_).empty()) continue;
         const CurveProjection<3> projection = projectPoint(curve, x, range);
-        if (projection.distance <= tolerance_) parameters.push_back(projection.parameter);
+        if (projection.distance > tolerance_) continue;
+        // Vicino a una tangenza un estremo può proiettarsi su due rami
+        // distinti entro il budget di cucitura, creando un falso nodo.
+        // Se la divisione fallisce, riprova con la precisione geometrica
+        // per i tagli interni. La cucitura degli estremi resta invariata.
+        if (projection.distance > linearResolution()) {
+            if (pass_ == BooleanPass::GeometricSplits) continue;
+            if (near) *near = true;
+        }
+        parameters.push_back(projection.parameter);
     }
     std::sort(parameters.begin(), parameters.end());
     std::vector<Interval> result;
@@ -1349,6 +1390,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
     const Surface &surface = *face.surface;
 
     // Semilati: pezzi di bordo nel verso della fin, tagli nei due versi.
+    bool nearSplit = false;
     std::vector<Piece> halfEdges;
     for (LoopId l : face.loops)
         for (FinId finId : body.loopFins(l)) {
@@ -1360,7 +1402,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
             const Vertex &startVertex = body.vertex(body.edgeStart(fin.edge)), &endVertex = body.vertex(body.edgeEnd(fin.edge));
             const double startTolerance = std::max({startVertex.tolerance, edge.tolerance, 1.01 * distance(startVertex.point, edge.curve->point(edge.range.lo))});
             const double endTolerance = std::max({endVertex.tolerance, edge.tolerance, 1.01 * distance(endVertex.point, edge.curve->point(edge.range.hi))});
-            for (const Interval &range : splitAtPoints(*edge.curve, edge.range)) {
+            for (const Interval &range : splitAtPoints(*edge.curve, edge.range, &nearSplit)) {
                 Piece piece;
                 piece.source = fin.edge;
                 piece.sourceFin = finId;
@@ -1677,6 +1719,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
         for (std::size_t guard = 0;; ++guard) {
             cancellationPoint();
             if (guard > count || h < 0 || used[h]) {
+                if (nearSplit) failedNearSplit_.store(true);
                 throw std::domain_error("booleanOperation: divisione di una faccia non riuscita");
             }
             used[h] = true;
@@ -2439,6 +2482,36 @@ void BooleanBuilder::collectCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
     for(const auto &box:bounds_)if(!box.isEmpty())magnitude=std::max({magnitude,norm(box.lo),norm(box.hi)});
     const double roundoff=512*std::numeric_limits<double>::epsilon()*magnitude;
     snapNearEnds();
+
+    // La fusione degli estremi può lasciare il parametro dell'ellisse
+    // sul vecchio punto. Se il vertice comune appartiene alla sezione
+    // piano-cilindro, usa il suo parametro sullo stesso ramo periodico
+    // prima di dividere le facce. Non toccare i bordi condivisi certificati.
+    for (Arc &arc : arcs_) {
+        if ((arc.loTolerance <= 0. && arc.hiTolerance <= 0.) ||
+            arc.curve->type() != CurveType::Ellipse || arc.coplanar || !arc.anchors.empty() ||
+            arc.imprintSource >= 0 || !bodies_[0].contains(arc.face[0]) || !bodies_[1].contains(arc.face[1])) continue;
+        const auto first = bodies_[0].face(arc.face[0]).surface->type();
+        const auto second = bodies_[1].face(arc.face[1]).surface->type();
+        if (!((first == SurfaceType::Plane && second == SurfaceType::Cylinder) ||
+              (second == SurfaceType::Plane && first == SurfaceType::Cylinder))) continue;
+        const auto &ellipse = static_cast<const Ellipse<3> &>(*arc.curve);
+        const auto align = [&](double t, const Vec3 &point, double budget) {
+            if (!(budget > 0.)) return t;
+            const double gap = distance(ellipse.point(t), point);
+            if (!(gap > linearResolution() && gap <= budget)) return t;
+            const Vec3 offset = point - ellipse.center();
+            const double u = std::atan2(dot(offset, ellipse.yAxis()) / ellipse.yRadius(),
+                                        dot(offset, ellipse.xAxis()) / ellipse.xRadius());
+            const double candidate = u + kTwoPi * std::round((t - u) / kTwoPi);
+            if (std::abs(candidate - t) >= 0.25 * arc.range.length() ||
+                distance(ellipse.point(candidate), point) > linearResolution()) return t;
+            return candidate;
+        };
+        const double lo = align(arc.range.lo, arc.loPoint, arc.loTolerance);
+        const double hi = align(arc.range.hi, arc.hiPoint, arc.hiTolerance);
+        if (hi > lo && hi - lo <= kTwoPi) arc.range = {lo, hi};
+    }
 
     for (const Arc &arc : arcs_) {
         cancellationPoint();
@@ -3402,7 +3475,8 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     }
     installBoundaryPCurves(result);
     tolerantEnds(result);
-    const std::vector<CheckIssue> issues = checkBody(result, {true, pass_ == BooleanPass::PreserveCoincidentEnds});
+    const std::vector<CheckIssue> issues = checkBody(result, {true, pass_ == BooleanPass::PreserveCoincidentEnds || pass_ == BooleanPass::GeometricSplits,
+                                                  pass_ == BooleanPass::GeometricSplits});
     if (!issues.empty())
         throw std::domain_error("booleanOperation: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     if (edgeSources) {
@@ -3430,6 +3504,15 @@ std::vector<BodySectionCurve> bodySectionCurvesWithOrigins(const Body &a, const 
 }
 
 Body booleanOperation(const Body &a, const Body &b, BooleanOperation operation, const BooleanOptions &options, BodyHistory *history) {
+    if (const auto *model = detail::RigidModel::of(a)) {
+        const auto *tool = detail::RigidModel::of(b);
+        if (tool && model->samePose(*tool)) {
+            if (history) *history = {};
+            BodyHistory raw;
+            auto result = booleanOperation(*model->local, *tool->local, operation, options, history ? &raw : nullptr);
+            return model->place(a, result, history, raw, &b);
+        }
+    }
     BooleanPass pass = BooleanPass::BoundarySubstitution;
     for (;;) {
         if (history) *history = BodyHistory();
@@ -3440,10 +3523,13 @@ Body booleanOperation(const Body &a, const Body &b, BooleanOperation operation, 
             throw;
         } catch (const std::domain_error &) {
             // Ogni prova ricostruisce l'output e la genealogia dagli operandi originali.
+            if (pass == BooleanPass::GeometricSplits) throw;
             if (pass == BooleanPass::BoundarySubstitution && builder.usedBoundarySubstitution())
                 pass = BooleanPass::Standard;
             else if (pass != BooleanPass::PreserveCoincidentEnds && builder.failedCoincidentAssembly())
                 pass = BooleanPass::PreserveCoincidentEnds;
+            else if (builder.failedNearSplit())
+                pass = BooleanPass::GeometricSplits;
             else
                 throw;
         }

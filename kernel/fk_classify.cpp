@@ -238,6 +238,12 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
                     const double margin = std::max(tol, .1 * tol * hull->weightRatio) + 64 * std::numeric_limits<double>::epsilon() * magnitude;
                     if (hull->lo[across] - offset > margin || hull->hi[across] - offset < -margin) continue;
                 }
+                // In due carte periodiche lo stesso vertice può differire di
+                // qualche ulp. Evita che il raggio passi tra le due immagini
+                // senza toccare nessun estremo. Usa il passo già previsto.
+                if (period > 0. && attempt == 0 &&
+                    (std::abs(pcurve.point(edge.range.lo)[across]-offset) < steps[across] ||
+                     std::abs(pcurve.point(edge.range.hi)[across]-offset) < steps[across])) return -2;
                 const PlaneRoots<2> roots = planeRoots<2>(pcurve, edge.range, normal, offset, tol);
                 if (!roots.coincident.empty()) return -2;
                 for (double t : roots.parameters) {
@@ -306,6 +312,9 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
                     }
                 }
             }
+        // Una pezza cilindrica finita non ha poli. Per ogni generatrice
+        // interna devono esserci un ingresso e un'uscita dal dominio.
+        if (surface.type() == SurfaceType::Cylinder && (!aboveOrientation || !belowOrientation)) return 0;
         if (aboveOrientation != 0) return aboveOrientation < 0 ? 1 : 0;
         if (belowOrientation != 0) return belowOrientation > 0 ? 1 : 0;
         return -1;

@@ -136,7 +136,12 @@ void trigRoots(double c0, double a, double b, const Interval &range, double tole
         if (std::fabs(c0) <= tolerance) out.coincident.push_back(range);
         return;
     }
-    const double k = -c0 / amplitude;
+    // Una tangenza arrotondata per difetto genera due radici separate
+    // di ordine sqrt(epsilon). Correggere solo l'errore di arrotondamento,
+    // senza fondere le secanti vicine entro la tolleranza geometrica.
+    const double roundoff = 64.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, amplitude);
+    const double k = std::abs(std::abs(c0) - amplitude) <= std::min(tolerance, roundoff)
+        ? std::copysign(1., -c0) : -c0 / amplitude;
     if (std::fabs(c0) > amplitude + tolerance) return;  // entro la tolleranza: tangenza
     const double phase = std::atan2(b, a), alpha = std::acos(std::clamp(k, -1.0, 1.0));
     for (double base : {phase - alpha, phase + alpha}) {

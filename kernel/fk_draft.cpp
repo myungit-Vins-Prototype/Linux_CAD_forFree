@@ -1,3 +1,4 @@
+#include "fk_transform.h"
 #include "fk_draft.h"
 #include "fk_draft_convex.h"
 #include "fk_draft_profile.h"
@@ -16,6 +17,8 @@
 
 namespace ForgeCad::Kernel {
 std::vector<FaceId> draftSideFaces(const Body &body,const Vec3 &pullDirection) {
+    if (const auto *model = detail::RigidModel::of(body))
+        return draftSideFaces(*model->local, model->localVector(pullDirection));
     const auto pull=normalized(pullDirection);
     Vec3 axis{},center{};
     bool common=true, radial=true;
@@ -226,11 +229,28 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
         }
         auto refitted = offsetJoinedFaces(input, specs, linearResolution());
         BodyHistory sewnHistory;
-        auto sewn = sewSheets({&refitted.body}, linearResolution(), true, history ? &sewnHistory : nullptr);
+        auto sewn = sewSheets({&refitted.body}, linearResolution(), true, &sewnHistory);
         if (!sewn.solid || sewn.shells != 1) throw std::domain_error("sformo: il risultato non e' un solido chiuso connesso");
         const auto issues = checkBody(sewn.body, {true, true});
         if (!issues.empty()) throw std::domain_error("sformo non valido: " + issues.front().message);
-        if (history) *history = detail::transportHistory(sewnHistory, {&refitted.history});
+        // Il rifilo a topologia fissa può scambiare il contorno esterno e
+        // quello interno di una parete sottile. Dopo la cucitura il piano
+        // può risultare orientato al contrario pur avendo loop coerenti.
+        // Un supporto piano non sformato deve conservare il lato materiale.
+        auto evolution = detail::transportHistory(sewnHistory, {&refitted.history});
+        for (FaceId id : sewn.body.faces()) {
+            const auto &face = sewn.body.face(id);
+            if (face.surface->type() != SurfaceType::Plane) continue;
+            const auto normal = face.surface->normal(0,0) * (face.sense ? 1. : -1.);
+            for (const auto &source : evolution.origins(EntityKind::Face, id.index)) {
+                if (source.kind != EntityKind::Face || chosen.count(source.index)) continue;
+                const Face &old = input.face(FaceId(source.index));
+                if (old.surface->type() != SurfaceType::Plane) continue;
+                if (dot(normal, old.surface->normal(0,0)) * (old.sense ? 1. : -1.) < 0.)
+                    throw std::domain_error("sformo: inversione di una faccia piana dopo il rifilo");
+            }
+        }
+        if (history) *history = std::move(evolution);
         return std::move(sewn.body);
     }
     using Support = detail::DraftPlane;
@@ -349,7 +369,16 @@ Body draftFaces(const Body &input,const std::vector<FaceId> &faces,
                 const Vec3 &origin,const Vec3 &direction,double angle,BodyHistory *history) {
     if (history) *history={};
     BodyHistory raw;
+    if (const auto *model = detail::RigidModel::of(input)) {
+        auto result = draftFaces(*model->local, faces, model->localVector(origin - model->pose.translationPart()),
+                                model->localVector(direction), angle, history ? &raw : nullptr);
+        return model->place(input, result, history, raw);
+    }
     Body result=draftConnected(input,faces,origin,direction,angle,history ? &raw : nullptr);
+    if (!result.isSheet()) {
+        const auto issues = checkFaceCrossings(result);
+        if (!issues.empty()) throw std::domain_error("sformo: " + issues.front().message);
+    }
     const auto shells=result.shells();
     if (result.isSheet() || shells.size()<=1) {
         if (history) *history=std::move(raw);

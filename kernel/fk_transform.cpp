@@ -2,6 +2,8 @@
 #include "fk_transform.h"
 #include "fk_history_tools.h"
 
+#include <algorithm>
+#include <limits>
 #include <cmath>
 #include <map>
 #include <set>
@@ -23,6 +25,13 @@ public:
         const Vec3 x = t.applyToVector(Vec3(1, 0, 0)), y = t.applyToVector(Vec3(0, 1, 0)), z = t.applyToVector(Vec3(0, 0, 1));
         improper_ = dot(cross(x, y), z) < 0.0;
     }
+    void reuse(const Body &local, const Body &world) {
+        for (auto f : local.faceIds())
+            if (local.face(f).surface) surfaces_[local.face(f).surface.get()] = world.face(f).surface;
+        for (auto e : local.edgeIds())
+            if (local.edge(e).curve) curves_[local.edge(e).curve.get()] = {world.edge(e).curve, 1.0};
+    }
+    void useUnitScale() { scale_ = 1.0; }
     double scale() const { return scale_; }
     // Determinante negativo (simmetria): i sistemi delle superfici analitiche
     // restano destrorsi (il parametro u gira), i loop cambiano verso.
@@ -253,19 +262,129 @@ Body mirroredBody(const Body &input, Transformer &t, BodyHistory *history) {
 
 }
 
+namespace {
+bool identical(const Vec3 &a, const Vec3 &b) {
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+}
+bool identical(const Vertex &a, const Vertex &b) {
+    return a.alive == b.alive && identical(a.point,b.point) && a.tolerance == b.tolerance;
+}
+bool identical(const Edge &a, const Edge &b) {
+    return a.alive == b.alive && a.forward == b.forward && a.backward == b.backward &&
+           a.curve == b.curve && a.range.lo == b.range.lo && a.range.hi == b.range.hi &&
+           a.tolerance == b.tolerance;
+}
+bool identical(const Fin &a, const Fin &b) {
+    return a.alive == b.alive && a.loop == b.loop && a.edge == b.edge &&
+           a.next == b.next && a.previous == b.previous && a.vertex == b.vertex &&
+           a.sense == b.sense && a.pcurve == b.pcurve && a.pcurveTolerance == b.pcurveTolerance;
+}
+bool identical(const Loop &a, const Loop &b) {
+    return a.alive == b.alive && a.face == b.face && a.first == b.first && a.isolatedVertex == b.isolatedVertex;
+}
+bool identical(const Face &a, const Face &b) {
+    return a.alive == b.alive && a.shell == b.shell && a.loops == b.loops &&
+           a.surface == b.surface && a.sense == b.sense;
+}
+bool identical(const Shell &a, const Shell &b) {
+    return a.alive == b.alive && a.region == b.region && a.faces == b.faces;
+}
+bool identical(const Region &a, const Region &b) {
+    return a.alive == b.alive && a.solid == b.solid && a.shells == b.shells;
+}
+
+// Solo errori di arrotondamento nella matrice. isSimilarity da sola
+// ammette anche scale e scostamenti maggiori dall'ortogonalità.
+bool rigid(const Transform3 &t) {
+    if (!isFinite(t.translationPart())) return false;
+    for (int i = 0; i < 3; ++i)
+        for (int j = i; j < 3; ++j) {
+            double product = 0;
+            for (int k = 0; k < 3; ++k) product += t.matrix(k,i) * t.matrix(k,j);
+            if (!(std::abs(product - (i == j)) <= 16 * std::numeric_limits<double>::epsilon())) return false;
+        }
+    return true; // il chiamante ha già escluso le simmetrie
+}
+}
+
+const detail::RigidModel *detail::RigidModel::of(const Body &body) {
+    return body.tables_.rigidModel([](const auto &rows, const auto &original) {
+        return rows.size() == original.size() &&
+               std::equal(rows.begin(), rows.end(), original.begin(),
+                          [](const auto &a, const auto &b) { return identical(a,b); });
+    });
+}
+
+void detail::RigidModel::attach(Body &world, const Body &input, const Transform3 &pose) {
+    auto model = std::make_shared<RigidModel>();
+    if (const auto *previous = of(input)) {
+        model->local = previous->local;
+        model->pose = pose * previous->pose;
+    } else {
+        Body local = input;
+        local.tables_.freeze();
+        model->local = std::make_shared<const Body>(std::move(local));
+        model->pose = pose;
+    }
+    world.tables_.freeze(std::move(model));
+}
+
+bool detail::RigidModel::samePose(const RigidModel &other) const {
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            if (pose.matrix(i,j) != other.pose.matrix(i,j)) return false;
+    return identical(pose.translationPart(), other.pose.translationPart());
+}
+
+Vec3 detail::RigidModel::localVector(const Vec3 &v) const {
+    // Conservare gli assi esatti quando il chiamante usa un asse della posa.
+    for (Vec3 axis : {Vec3(1,0,0), Vec3(0,1,0), Vec3(0,0,1)}) {
+        const Vec3 image = pose.applyToVector(axis);
+        if (identical(v,image)) return axis;
+        if (identical(v,-image)) return -axis;
+    }
+    return pose.inverted().applyToVector(v);
+}
+
+namespace {
+// Una rototraslazione conserva parametri, incidenze e tolleranze.
+// Lasciare intatte le SP-curve, anche ai poli e sulle cuciture.
+Body rigidBody(const Body &base, const Transform3 &pose, Transformer &t, bool validate) {
+    t.useUnitScale();
+    Body result = base;
+    for (auto v : result.vertices()) result.vertex(v).point = t.point(base.vertex(v).point);
+    for (auto e : result.edgeIds())
+        if (base.edge(e).curve) result.edge(e).curve = t.curve(base.edge(e).curve).first;
+    for (auto f : result.faceIds())
+        if (base.face(f).surface) result.face(f).surface = t.surface(base.face(f).surface);
+    if (validate) {
+        computePCurves(result);
+        const auto issues = checkBody(result);
+        if (!issues.empty()) throw std::domain_error("transformBody: risultato non valido (" +
+                describe(issues.front().code) + ": " + issues.front().message + ")");
+    }
+    if (rigid(pose)) detail::RigidModel::attach(result, base, pose);
+    return result;
+}
+}
+
+Body detail::RigidModel::place(const Body &input, const Body &result, BodyHistory *history,
+                               BodyHistory &raw, const Body *tool) const {
+    // Conservare l'identità delle superfici e delle curve non modificate.
+    Transformer t(pose);
+    t.reuse(*local, input);
+    if (tool) t.reuse(*of(*tool)->local, *tool);
+    Body world = rigidBody(result, pose, t, true);
+    if (history) *history = std::move(raw);
+    return world;
+}
+
 Body placeInstance(const Body &base,const Transform3 &pose,BodyHistory *history) {
     Transformer t(pose,true);
     if (t.improper() || !std::isfinite(t.scale()) || std::abs(t.scale()-1)>1.e-12 ||
         !std::isfinite(norm(pose.translationPart())))
         throw std::domain_error("Posa non rigida dell'istanza");
-    // Una rototraslazione conserva parametri, incidenze e tolleranze.
-    // Nessuna reinversione delle curve nello spazio UV.
-    Body result=base;
-    for (auto v:result.vertices()) result.vertex(v).point=t.point(base.vertex(v).point);
-    for (auto e:result.edges())
-        if (base.edge(e).curve) result.edge(e).curve=t.curve(base.edge(e).curve).first;
-    for (auto f:result.faces())
-        if (base.face(f).surface) result.face(f).surface=t.surface(base.face(f).surface);
+    Body result = rigidBody(base, pose, t, false);
     if (history) *history=detail::indexHistory(base,result);
     return result;
 }
@@ -280,6 +399,11 @@ Body transformBody(const Body &input, const Transform3 &transform, BodyHistory *
         const std::vector<CheckIssue> issues = checkBody(body);
         if (!issues.empty()) throw std::domain_error("transformBody: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
         if(history)*history=std::move(mirrored);
+        return body;
+    }
+    if (rigid(transform)) {
+        Body body = rigidBody(input, transform, t, true);
+        if (history) *history = detail::indexHistory(input, body);
         return body;
     }
     Body body = input;
@@ -315,8 +439,8 @@ Body transformBody(const Body &input, const Transform3 &transform, BodyHistory *
     computePCurves(body);
     const std::vector<CheckIssue> issues = checkBody(body);
     if (!issues.empty()) throw std::domain_error("transformBody: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
-    if(history)*history=detail::indexHistory(input,body);
-        return body;
+    if (history) *history = detail::indexHistory(input,body);
+    return body;
 }
 
 CurvePtr<3> transformCurve(const CurvePtr<3> &curve, const Transform3 &transform, double *parameterScale) {

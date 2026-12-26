@@ -1,3 +1,4 @@
+#include "fk_transform.h"
 #include "fk_blend.h"
 #include "fk_blend_contour.h"
 #include "fk_pcurve_checks.h"
@@ -1022,9 +1023,15 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
                 BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = {};
     BodyHistory raw;
+    if (const auto *model = detail::RigidModel::of(body)) {
+        auto result = blendEdges(*model->local, edges, size, chamfer, history ? &raw : nullptr,
+                                 propagate, tangentRunout);
+        return model->place(body, result, history, raw);
+    }
     auto result = blendEdgesUnchecked(body, edges, size, chamfer, history ? &raw : nullptr, propagate, tangentRunout);
     return checkedBlend(std::move(result), history, raw);
 }
+
 
 namespace {
 
@@ -1425,7 +1432,8 @@ double convexRimExtension(const Body &body, const BlendEdge &info, VertexId vert
     return extension;
 }
 
-Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history) {
+enum class SectionFrame { Default, Tangent, Diagonal };
+Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history, SectionFrame section) {
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
     for (FaceId f : body.faceIds()) box.add(faceBox(body, f));
@@ -1477,7 +1485,9 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
             // prove di appartenenza alle facce cadrebbero sui loro bordi).
             axis = normalized(end - start);
             origin = start;
-            e1 = anyPerpendicular(axis);
+            e1 = section == SectionFrame::Default ? anyPerpendicular(axis)
+                : normalized(cross(axis, outwardNormal(body, faces[0], at)));
+            if (section == SectionFrame::Diagonal) e1 = normalized(e1 + cross(axis, e1));
             e2 = cross(axis, e1);
             info.to = distance(start, end);
         } else {
@@ -1929,7 +1939,10 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
             for (const auto &[point, normal] : info.trims)
                 tool.body = booleanOperation(tool.body, halfSpace(point, normal, reach), BooleanOperation::Intersect);
         } else if (info.full) {
-            tool.body = makeRevolution(Frame3(info.origin, info.axis, info.e1), info.region);
+            Vec3 seam = info.e1;
+            if (section != SectionFrame::Default)
+                seam = normalized(cross(info.axis, info.e1) + (section == SectionFrame::Diagonal ? info.e1 : -info.e1));
+            tool.body = makeRevolution(Frame3(info.origin, info.axis, seam), info.region);
         } else {
             const Edge &edge = body.edge(info.id);
             const auto &circle = static_cast<const Circle<3> &>(*edge.curve);
@@ -2068,6 +2081,27 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
     }
     if (history) *history = std::move(combined);
     return result;
+}
+
+Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history) {
+    try {
+        return analyticBlendInFrame(body, edges, size, chamfer, sides, history, SectionFrame::Default);
+    } catch (const std::domain_error &) {
+        // La cucitura periodica può cadere sul contatto anche per un solo
+        // cerchio completo (tasca). Cambia carta, non le quote del raccordo.
+        if (chamfer || edges.empty()) throw;
+        if (edges.size() == 1) {
+            const Edge &edge = body.edge(edges.front());
+            if (!edge.curve || edge.curve->type() != CurveType::Circle || edge.range.length() < kTwoPi - 1e-9) throw;
+        }
+        // Operandi intatti, storia pubblicata solo dopo l'ultima booleana.
+        for (auto section : {SectionFrame::Tangent, SectionFrame::Diagonal}) {
+            try {
+                return analyticBlendInFrame(body, edges, size, chamfer, sides, history, section);
+            } catch (const std::domain_error &) {}
+        }
+        throw; // conserva la diagnosi originale
+    }
 }
 
 }  // namespace

@@ -1788,8 +1788,13 @@ static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Inte
         const auto &c = static_cast<const ConicalSurface &>(surface);
         const double a = c.semiAngle();
         const Frame3 &f = c.frame();
-        result = std::make_shared<ConicalSurface>(Frame3::fromAxes(f.origin() - d * std::sin(a) * f.zDir(), f.xDir(), f.yDir(), f.zDir()), a,
-                                                  c.referenceRadius() + d * std::cos(a));
+        // Il cono con riferimento all'apice è ammesso. Un raggio negativo
+        // richiederebbe una diversa origine dei parametri e dei rifili UV.
+        const double radius = c.referenceRadius() + d * std::cos(a);
+        if (radius < 0.)
+            throw std::domain_error("offset: raggio di riferimento del cono negativo dopo lo spostamento");
+        result = std::make_shared<ConicalSurface>(
+            Frame3::fromAxes(f.origin() - d * std::sin(a) * f.zDir(), f.xDir(), f.yDir(), f.zDir()), a, radius);
         break;
     }
     case SurfaceType::Sphere: {
@@ -2937,8 +2942,31 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         const Vec3 seed = vertexSeed.at(v) / double(vertexCount.at(v));
         const double localTolerance = std::max(seamTolerance, vertexBudgets.at(v));
         auto active = constraints;
-        Vec3 point = localTolerance > seamTolerance ? tolerantSeamPoint(seed, active, localTolerance, seamReach)
-                                                    : seamPoint(seed, active, seamTolerance, seamReach);
+        Vec3 point;
+        // Tre piani indipendenti determinano il vertice senza richiamo
+        // al seme, anche quando il budget delle SP-curve è più ampio.
+        const bool trihedral = active.size() == 3 && std::all_of(active.begin(), active.end(), [](const SeamSurface &at) {
+            return at.surface->type() == SurfaceType::Plane;
+        }) && std::abs(dot(active[0].surface->normal(0,0),
+                          cross(active[1].surface->normal(0,0),active[2].surface->normal(0,0)))) > kSeamAngularStabilization;
+        if (localTolerance > seamTolerance && !trihedral) {
+            try {
+                point = tolerantSeamPoint(seed, active, localTolerance, seamReach);
+            } catch (const std::domain_error &) {
+                // Il richiamo fisso al seme può fermare la correzione prima
+                // che il residuo raggiunga il budget. Su piani e cilindri
+                // riprova con la stabilizzazione dei bordi precisi. Stesso
+                // seme, stesso limite di spostamento e stessa tolleranza 3D.
+                if (!std::all_of(active.begin(), active.end(), [](const SeamSurface &at) {
+                    const auto type = at.surface->type();
+                    return type == SurfaceType::Plane || type == SurfaceType::Cylinder;
+                })) throw;
+                point = tolerantSeamPoint(seed, active, localTolerance, seamReach,
+                                          .01*kSeamAngularStabilization*kSeamAngularStabilization);
+            }
+        } else {
+            point = seamPoint(seed, active, seamTolerance, seamReach);
+        }
         const auto projected = [&](Vec3 p, std::vector<SeamSurface> entries) {
             for (auto &at : entries)
                 at.uv = projectLocal(*at.surface, p, at.uv, at.offset);
@@ -3102,7 +3130,9 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         const Vec3 delta1 = model.points[std::size_t(raw.end)] - initial(edge.range.hi);
         // Una scelta per l'intero bordo: alternare i solutori durante il
         // fit introdurrebbe una discontinuita' numerica vicino alla tangenza.
-        bool stabilize = localTolerance > seamTolerance;
+        const bool planar = support(body.finFace(uses[0]))->type() == SurfaceType::Plane &&
+                            support(body.finFace(uses[1]))->type() == SurfaceType::Plane;
+        bool stabilize = localTolerance > seamTolerance && !planar;
         for (int k = 0; k <= 16 && !stabilize; ++k) {
             const double t = edge.range.lo + edge.range.length() * k / 16.0;
             const auto constraints = incident(t, initial(t));
@@ -3125,7 +3155,14 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             && specs.at(body.finFace(uses[1]).index).distance == 0.0
             && distance(model.points[std::size_t(raw.start)], body.vertex(body.edgeStart(e)).point) < 1e-12
             && distance(model.points[std::size_t(raw.end)], body.vertex(body.edgeEnd(e)).point) < 1e-12;
-        if (unchanged) raw.curve = edge.curve;
+        // Due piani trasversali determinano una retta. Il fit indipendente
+        // in 3D e in UV separava i contatti tangenti al successivo rifilo.
+        const Vec3 from = model.points[std::size_t(raw.start)], to = model.points[std::size_t(raw.end)];
+        raw.range = edge.range;
+        if (!unchanged && planar && !stabilize && distance(from, to) > linearResolution()) {
+            raw.curve = std::make_shared<Line<3>>(from, to - from);
+            raw.range = {0., distance(from, to)};
+        } else if (unchanged) raw.curve = edge.curve;
         else {
             const auto first = body.finFace(uses[0]), second = body.finFace(uses[1]);
             raw.curve = sectionCircle(edge.curve,first,second);
@@ -3133,6 +3170,44 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             // vertici: in quel caso resta il percorso generale parametrico.
             if (raw.curve && (distance(raw.curve->point(edge.range.lo), model.points[std::size_t(raw.start)]) > localTolerance
                 || distance(raw.curve->point(edge.range.hi), model.points[std::size_t(raw.end)]) > localTolerance)) raw.curve.reset();
+            // Le ellissi dei due cilindri incidenti si riducono per omotetia
+            // quando entrambi i raggi cambiano della stessa quantità.
+            if (!raw.curve && edge.curve->type() == CurveType::Ellipse &&
+                support(first)->type() == SurfaceType::Cylinder && support(second)->type() == SurfaceType::Cylinder) {
+                const auto &ellipse = static_cast<const Ellipse<3> &>(*edge.curve);
+                const auto &a = static_cast<const CylindricalSurface &>(*support(first));
+                const auto &b = static_cast<const CylindricalSurface &>(*support(second));
+                const double da = specs.at(first.index).distance * (body.face(first).sense ? 1. : -1.);
+                const double db = specs.at(second.index).distance * (body.face(second).sense ? 1. : -1.);
+                // La proiezione dell'ellisse su ciascun piano normale
+                // all'asse deve essere il cerchio del cilindro, su tutto il giro.
+                const auto onCylinder = [&](const CylindricalSurface &c) {
+                    const Vec3 axis = c.frame().zDir();
+                    const Vec3 x = ellipse.xRadius() * cross(ellipse.xAxis(), axis);
+                    const Vec3 y = ellipse.yRadius() * cross(ellipse.yAxis(), axis);
+                    const double error = norm(cross(ellipse.center() - c.frame().origin(), axis))
+                        + std::abs(norm(x) - c.radius()) + std::abs(norm(y) - c.radius())
+                        + 2. * std::abs(dot(x, y)) / c.radius();
+                    return error <= std::min(tolerance, 512 * kMachineEpsilon * std::max(1., ellipse.xRadius()));
+                };
+                if (da == db && da < 0. && a.radius() + da > tolerance && a.radius() == b.radius()
+                    && onCylinder(a) && onCylinder(b)) {
+                    const double ratio = (a.radius() + da) / a.radius();
+                    auto candidate = std::make_shared<Ellipse<3>>(ellipse.center(), ellipse.xAxis(), ellipse.yAxis(),
+                                                                 ratio * ellipse.xRadius(), ratio * ellipse.yRadius());
+                    const auto project = [&](const Vec3 &p, double near) {
+                        const Vec3 v = p - ellipse.center();
+                        const double t = std::atan2(dot(v, ellipse.yAxis()) / ellipse.yRadius(), dot(v, ellipse.xAxis()) / ellipse.xRadius());
+                        return t + kTwoPi * std::round((near - t) / kTwoPi);
+                    };
+                    const double lo = project(from, edge.range.lo), hi = project(to, edge.range.hi);
+                    if (hi > lo && hi - lo <= kTwoPi && distance(candidate->point(lo), from) <= localTolerance
+                        && distance(candidate->point(hi), to) <= localTolerance) {
+                        raw.curve = std::move(candidate);
+                        raw.range = {lo, hi};
+                    }
+                }
+            }
             if (!raw.curve)
                 raw.curve = fitCurveImpl(at, edge.range, edge.curve->breakpoints(edge.range), tolerance,
                                          nullptr, nullptr, false, work);
@@ -3141,11 +3216,10 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         // superato le pareti opposte: non accettare un volume ripiegato.
         for (int k = 0; k <= 16; ++k) {
             const double t = edge.range.lo + edge.range.length() * k / 16.0;
-            const Vec3 a = edge.curve->derivative(t), b = raw.curve->derivative(t);
+            const Vec3 a = edge.curve->derivative(t), b = raw.curve->derivative(raw.range.lo + raw.range.length() * k / 16.0);
             if (dot(a, b) < -1e-8 * norm(a) * norm(b))
                 throw std::domain_error("offset cucito: lo spessore inverte un bordo della cavita'");
         }
-        raw.range = edge.range;
         raw.hasRange = true;
         model.edges[slot] = std::move(raw);
     });
@@ -3220,6 +3294,22 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     const Vec2 uv = projectLocal(projectionSupport, targetEdge.curve->point(t), seed, projectionDistance);
                     return Vec3(uv.x(), uv.y(), 0);
                 };
+                if (planeSupport && targetEdge.curve->type() == CurveType::Line) {
+                    const auto pc = exactPCurve(*planeSupport, targetEdge.curve, targetEdge.range, tolerance);
+                    if (pc && pc->type() == CurveType::Line) {
+                        // La differenza fra due mappe affini ha norma convessa.
+                        // I due estremi certificano l'intero intervallo.
+                        for (double t : {targetEdge.range.lo, targetEdge.range.hi}) {
+                            const Vec2 uv = pc->point(t);
+                            if (distance(planeSupport->point(uv.x(), uv.y()), targetEdge.curve->point(t)) > tolerance)
+                                throw std::domain_error("offset: proiezione della retta fuori tolleranza");
+                            ur.lo = std::min(ur.lo, uv.x()); ur.hi = std::max(ur.hi, uv.x());
+                            vr.lo = std::min(vr.lo, uv.y()); vr.hi = std::max(vr.hi, uv.y());
+                        }
+                        loop.push_back({rawEdgeOf.at(e), sense, pc, tolerance});
+                        continue;
+                    }
+                }
                 const auto planeData=planeSupport ? detail::planePCurveErrorBound(targetEdge.curve,planeSupport,targetEdge.range)
                                                    : detail::PlanePCurveFitData{};
                 double rate = 1.0;

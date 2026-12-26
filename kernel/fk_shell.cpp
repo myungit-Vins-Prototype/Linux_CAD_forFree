@@ -1,3 +1,4 @@
+#include "fk_transform.h"
 #include "fk_history_tools.h"
 #include "fk_shell.h"
 
@@ -261,7 +262,7 @@ std::optional<Body> nestedShell(const Body &outer, const Body &inner, const std:
 }
 } // namespace
 
-Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
+static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
     if (!(thickness > linearResolution()) || !std::isfinite(thickness))
@@ -358,5 +359,22 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
     }
     return result;
 }
+
+Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
+    if (history) *history = {};
+    BodyHistory raw;
+    if (const auto *model = detail::RigidModel::of(solid)) {
+        auto result = shellBody(*model->local, removed, thickness, history ? &raw : nullptr);
+        return model->place(solid, result, history, raw);
+    }
+    auto result = shellBodyUnchecked(solid, removed, thickness, history ? &raw : nullptr);
+    if (!result.isSheet()) {
+        const auto issues = checkBody(result, {true, true, true});
+        if (!issues.empty()) throw std::domain_error("svuotamento: " + issues.front().message);
+    }
+    if (history) *history = std::move(raw);
+    return result;
+}
+
 
 } // namespace ForgeCad::Kernel

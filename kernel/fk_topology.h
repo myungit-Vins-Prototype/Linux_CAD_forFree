@@ -245,6 +245,8 @@ public:
 };
 
 namespace detail {
+struct RigidModel;
+
 
 // I vettori locali possono avere riferimenti scrivibili ancora in uso: si
 // copiano sempre per valore. Solo publishBody trasferisce le righe in blocchi
@@ -255,6 +257,7 @@ class RevisionTables {
     template<class T> using Block = std::shared_ptr<const Rows<T>>;
     struct Snapshot {
         std::tuple<Block<Types>...> blocks;
+        std::shared_ptr<const RigidModel> model;
     };
     // Sincronizzare il corpo che riceve la copia, non la sorgente condivisa
     // da tutte le istanze. Un numero primo evita alias regolari fra indirizzi
@@ -331,10 +334,22 @@ public:
 
     // Solo a costruzione terminata. Non creare catene di istantanee: il
     // nuovo registro eredita i singoli blocchi rimasti invariati.
-    void freeze() {
+    // Un accesso mutabile può anche essere una lettura. Verificare le sole
+    // tabelle staccate prima di riutilizzare il riferimento della posa.
+    template<class Equal>
+    const RigidModel *rigidModel(Equal equal) const {
+        if (!source_ || !source_->model) return nullptr;
+        const auto mask = shared_.load(std::memory_order_acquire);
+        return ((bool(mask & bit<Types>()) ||
+                 equal(std::get<Rows<Types>>(local_), *std::get<Block<Types>>(source_->blocks))) && ...)
+               ? source_->model.get() : nullptr;
+    }
+
+    void freeze(std::shared_ptr<const RigidModel> model = {}) {
         const unsigned mask = shared_.load(std::memory_order_relaxed);
-        if (mask == all) return;
+        if (mask == all && !model) return;
         auto next = std::make_shared<Snapshot>();
+        next->model = std::move(model);
         ((std::get<Block<Types>>(next->blocks) = freezeTable<Types>(mask)), ...);
         source_ = std::move(next);
         shared_.store(all, std::memory_order_relaxed);
@@ -540,6 +555,7 @@ public:
 
 private:
     friend struct detail::BodyIO;
+    friend struct detail::RigidModel;
     static Body buildShells(const std::vector<Vec3> &vertices, const std::vector<BuildEdge> &edges,
                             const std::vector<BuildFace> &faces, bool sheet);
     VertexId newVertex(const Vec3 &point);

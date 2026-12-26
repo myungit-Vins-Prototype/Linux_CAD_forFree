@@ -151,6 +151,9 @@ FK_TEST(BlendProfilesTangentPropagationToggle) {
     if (std::fabs(base.vertex(base.edgeStart(e)).point.z() - 3) < 1e-8 &&
         std::fabs(base.vertex(base.edgeEnd(e)).point.z() - 3) < 1e-8)
       top.push_back(e);
+  const auto chain = blendTangentChain(base, seed);
+  FK_CHECK(chain.size() == top.size());
+  for (auto id : top) FK_CHECK(std::find(chain.begin(), chain.end(), id) != chain.end());
   const auto paths = blendPaths(base, top);
   FK_CHECK(top.size() == 8 && paths.size() == 1 && paths.front().closed);
   FK_CHECK_NEAR(paths.front().length, 20.0 + 3.0 * kPi, 1e-8);
@@ -168,6 +171,8 @@ FK_TEST(BlendProfilesTangentPathStations) {
   const double split = original.range.lo + .4 * original.range.length();
   const auto second =
       base.semv(first, original.curve->point(split), split).edge;
+  const auto chain = blendTangentChain(base, first);
+  FK_CHECK(chain.size() == 2 && chain[0] == first && chain[1] == second);
   const auto paths = blendPaths(base, {second, first});
   FK_CHECK(paths.size() == 1 && paths.front().edges.size() == 2 &&
            !paths.front().closed);
@@ -200,6 +205,7 @@ FK_TEST(BlendProfilesIndependentPaths) {
   const auto base = makeBox(Frame3(), 20, 16, 30);
   const auto a = nearestEdge(base, {0, 0, 15}, 1e-8),
              b = nearestEdge(base, {20, 16, 15}, 1e-8);
+  FK_CHECK(blendTangentChain(base, a).size() == 1);
   const auto paths = blendPaths(base, {a, b});
   FK_CHECK(paths.size() == 2);
   BlendProfileSpec spec;

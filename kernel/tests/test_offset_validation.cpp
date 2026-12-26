@@ -37,6 +37,22 @@ FK_TEST(OffsetValidationHiddenSpanAndScale) {
         FK_CHECK(worst < 1e-7);
     }
 }
+FK_TEST(OffsetConeReferenceRadius) {
+    for (double angle : {0.15, -0.15}) {
+        const ConicalSurface cone(Frame3(),angle,1.);
+        const auto limit = 1. / std::cos(angle);
+        const auto valid = offsetSurface(cone,-0.75*limit,{0.,1.},{-0.1,0.1});
+        FK_CHECK(distance(valid->point(0.5,0.),cone.point(0.5,0.)-0.75*limit*cone.normal(0.5,0.)) < linearResolution());
+        bool rejected = false;
+        try {
+            offsetSurface(cone,-1.25*limit,{0.,1.},{-0.1,0.1});
+        } catch (const std::domain_error &) {
+            rejected = true;
+        }
+        FK_CHECK(rejected);
+    }
+}
+
 FK_TEST(OffsetValidationToroidalDomain) {
     ToroidalSurface ring(Frame3(), 5, 1);
     FK_CHECK(offsetSurface(ring, 3, {0, kTwoPi}, {0, kTwoPi}) != nullptr);

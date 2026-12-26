@@ -13,6 +13,22 @@
 namespace ForgeCad::Kernel {
 class BodyHistory;
 
+namespace detail {
+// Per isometrie dirette gli ID locali e globali coincidono. Nessuna cache
+// di risultati: ogni operazione viene ricalcolata sulla definizione B-rep.
+struct RigidModel {
+    std::shared_ptr<const Body> local;
+    Transform3 pose;
+    static const RigidModel *of(const Body &body);
+    static void attach(Body &world, const Body &input, const Transform3 &pose);
+    bool samePose(const RigidModel &other) const;
+    Vec3 localVector(const Vec3 &v) const;
+    Body place(const Body &input, const Body &result, BodyHistory *history,
+               BodyHistory &raw, const Body *tool = nullptr) const;
+};
+}
+
+
 // `transform` deve essere una similitudine (rotazione, traslazione, scala
 // uniforme positiva, anche con una simmetria): altrimenti std::domain_error.
 // Con una simmetria (determinante negativo) le superfici analitiche hanno il

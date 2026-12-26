@@ -268,7 +268,19 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
         if (fins.empty()) continue;  // vertice isolato
         std::vector<FinTrack> tracks;
         std::vector<Walk> walks;
-        const auto walkCollapsed=[&](const Vec2 &from,const Vec2 &to) {
+        const auto joinEnds = [&](const Vec2 &from, const Vec2 &to, double budget) {
+            // Le inversioni dei due bordi tolleranti possono finire su UV
+            // leggermente diverse allo stesso vertice. Chiudere il cammino
+            // di Green sul periodo più vicino, entro il budget dei bordi.
+            const auto type = surface_->type();
+            if (type == SurfaceType::Plane || type == SurfaceType::Cylinder || type == SurfaceType::Cone) {
+                Vec2 end = to;
+                unwrap(end, from);
+                if (std::abs(from.x() - end.x()) <= 64 * kMachineEpsilon * std::max({1., std::abs(from.x()), std::abs(end.x())})) return;
+                if (distance(surface_->point(from.x(), from.y()), surface_->point(end.x(), end.y())) <= budget)
+                    walks.push_back({0.5 * (from.y() + end.y()), from.x(), end.x()});
+                return;
+            }
             if(surface_->type()!=SurfaceType::BSpline || from.x()==to.x() || from.y()!=to.y())return;
             const auto iso=surface_->vIso(from.y());
             const auto *curve=dynamic_cast<const BSplineCurve<3> *>(iso.get());
@@ -318,7 +330,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                     if (tracks.size() > 0 && startPole >= 0 && startPole == previousPole && uPeriod > 0.0) {
                         shifted[0] = poleWalk(previous[0], startUV[0], uPeriod, previousTop, sense_, previousNear, startNear);
                         walks.push_back({poles[startPole].v, previous[0], shifted[0]});
-                    } else if(!tracks.empty()) walkCollapsed(previous,shifted);
+                    } else if(!tracks.empty()) joinEnds(previous, shifted, tracks.back().acceptance + track.acceptance);
                     track.shift = shifted - startUV;
                 }
                 if (tracks.empty()) {
@@ -391,7 +403,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                 if (startPole >= 0 && startPole == previousPole && uPeriod > 0.0) {
                     target = poleWalk(previousEnd[0], target, uPeriod, previousTop, sense_, previousNear, startNear);
                     walks.push_back({poles[startPole].v, previousEnd[0], target});
-                } else walkCollapsed(previousEnd,samples.front().uv);
+                } else joinEnds(previousEnd, samples.front().uv, tracks.back().acceptance + track.acceptance);
                 const double delta = target - samples.front().uv[0];
                 if (delta != 0.0)
                     for (Sample &sample : samples) sample.uv[0] += delta;
@@ -412,7 +424,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
         // Chiusura del loop in un polo.
         if (loopStartPole >= 0 && loopStartPole == previousPole && uPeriod > 0.0)
             walks.push_back({poles[loopStartPole].v, previous[0], poleWalk(previous[0], loopStart[0], uPeriod, previousTop, sense_, previousNear, loopStartNear)});
-        if(!(loopStartPole>=0 && loopStartPole==previousPole && uPeriod>0.0))walkCollapsed(previous,loopStart);
+        if(!(loopStartPole>=0 && loopStartPole==previousPole && uPeriod>0.0))joinEnds(previous, loopStart, tracks.back().acceptance + tracks.front().acceptance);
         loops_.push_back(std::move(tracks));
         walks_.push_back(std::move(walks));
     }
@@ -959,9 +971,28 @@ void addEdgeMidpoint(Box &box, const Edge &edge) {
 
 void referenceFrame(const Body &body, Vec3 &reference, double &scale) {
     Box box;
-    for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
-    for (EdgeId e : body.edges()) addEdgeMidpoint(box, body.edge(e));
-    reference = box.isEmpty() ? Vec3() : 0.5 * (box.lo + box.hi);
+    // Su un guscio tollerante il flusso delle normali può non annullarsi
+    // esattamente. Il centro del box cambia rispetto al pezzo quando si
+    // ruotano gli assi. La media degli stessi campioni segue invece la
+    // rototraslazione anche dopo rilettura. Sommare scarti per grandi traslazioni.
+    Vec3 anchor{};
+    std::size_t count = 0;
+    long double sum[3] = {};
+    auto add = [&](const Vec3 &p) {
+        box.add(p);
+        if (count == 0) anchor = p;
+        ++count;
+        for (int i = 0; i < 3; ++i) sum[i] += p[i] - anchor[i];
+    };
+    for (VertexId v : body.vertices()) add(body.vertex(v).point);
+    for (EdgeId e : body.edgeIds()) {
+        const auto &edge = body.edge(e);
+        if (edge.curve && edge.range.isFinite())
+            add(edge.curve->point(0.5 * (edge.range.lo + edge.range.hi)));
+    }
+    reference = anchor;
+    if (count)
+        for (int i = 0; i < 3; ++i) reference[i] += double(sum[i] / count);
     scale = box.isEmpty() ? 1.0 : std::max(box.diagonal(), 1e-3);
 }
 
