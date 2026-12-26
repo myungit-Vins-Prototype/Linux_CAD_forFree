@@ -1,0 +1,374 @@
+# Consolidamento del kernel geometrico
+
+Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) riporta i passi e le prove filtrabili. Ogni passo si chiude con una prova o un risultato controllabile. Le campagne successive hanno righe distinte.
+
+| Passo | Attività e criterio di completamento | Stato | Riscontro |
+|---|---|---|---|
+| 1 | Censire API, test, controlli disponibili e vincoli del progetto | Completato | Mappa e test esaminati. API draftFaces, blendEdges, shellBody, booleanOperation, checkBody e massProperties. Checkout Linux con modifiche concorrenti. |
+| 2 | Generare in memoria sequenze ripetibili di Sformo, Raggio, Svuota e booleane. Controllare ogni stadio e gli operandi | Completato | Linux, eseguibile di prova C++17. Prototipo con sette ordini, poi esteso a 72, controlli B-rep, integrali, volumi analitici e operandi immutati. Verificata la soglia di spessore dopo SD. |
+| 3 | Isolare i casi, limitare i tempi, registrare parametri ed esiti e riprodurre i problemi con un comando | Completato | run_geometry_stress.py, isolamento per processo, timeout, JSONL e ripetizione per ID. Otto casi nominali obbligatori. ID 84 riproduce il rifiuto dello sformo. |
+| 4 | Eseguire la prima campagna e separare errori, rifiuti, casi incompleti e copertura effettiva | Completato | 432 catene, 275 completate, 125 rifiutate, 32 aperture invertite accettate dal kernel, zero crash e timeout. Segnalazione Claude separata. |
+| 5 | Isolare un difetto riproducibile, correggerne la causa nel kernel e vincolare la correzione con una regressione | Completato | DraftHollowWallInversion falliva 4 controlli, ora passa nelle due pose. Il kernel rifiuta il cambio di lato dei piani conservati. Il cono con riferimento negativo riceve una diagnosi di dominio. |
+| 6 | Ripetere la campagna a parità di parametri, verificare test mirati e integrare controlli brevi in CTest. Ripetere la sonda di Claude nelle due pose | Completato | 6.480 catene, 3.465 completate e 3.015 rifiutate. 25 falsi successi confermati analiticamente. 11 CTest superati. Sonda di Claude ripetuta su 6.000 semi in due pose. |
+| 7 | Documentare comandi, esiti, limiti residui, aggiornare e verificare la mappa architetturale | Completato | 647 test del kernel superati. Mappa verificata su 483 unità. Ripetizione dei 432 casi fissi identica. Restano 124 differenze di posa nella sonda e lo scarto mesh del seme 1102. |
+| 8 | Correggere le differenze di posa. Verificare anche la tassellazione, le superfici libere, i raggi variabili, le tangenze e i collassi multipli | Completato | Rilettura senza scarti a 0,42 rad (18.000), 2,13 rad (9.000) e X 45° e 90° (1.500 ciascuna). Verifica Claude e Offset 511 riportano i limiti. |
+| 9 | Confrontare rigenerazione senza cache, modifica e ripristino, seriale e parallela. Verificare volume, area, baricentro e numero di facce per lavorazione | Completato | Con e senza cache, esecuzione seriale e automatica. Rilevata una traslazione a volume invariato. Raggio ±5% e ripristino senza scarti sul PRT esistente. Vedi Misure PRT. |
+| 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | In corso | Linux Release, 303 CTest superati e overlay superato separatamente su XCB. Restano le esecuzioni native macOS e Windows con geometry.yml. |
+
+## Criteri
+
+Contano le sequenze completate e il primo stadio in cui ogni prova si arresta. Un rifiuto esplicito richiede verifica della fattibilità. Un risultato invalido, una modifica degli operandi, un arresto o un superamento del tempo richiedono indagine. Un caso nominale obbligatorio deve riuscire per intero. I controlli usano il B-rep in doppia precisione. Nessuna modifica alle tolleranze e nessun file CAD generato.
+
+## Segnalazione esterna
+
+Il rapporto di Claude descrive 6.000 catene su scatole, prismi, profili a L, risalti e fori ciechi. Ogni seme viene eseguito in due pose. La sonda esterna usa anche le triangolazioni per segnalare attraversamenti sospetti. Il suo registro originale contiene 3.510 successi, 2.377 rifiuti, 76 differenze di posa e 37 segnalazioni di interferenza. Non sono stati osservati crash o blocchi. I 37 casi non sono stati tutti confermati a mano. Nessuna prova della GUI. La matrice con le booleane e la sonda esterna usano campioni e criteri diversi e restano separati.
+
+## Riproduzione
+
+Richiede Python 3 e una build CMake Release. Dalla radice del progetto eseguire i comandi seguenti. Il programma C++ usa soltanto ForgeKernel. Il test parte da un parallelepipedo costruito in memoria e non legge né scrive documenti CAD. I percorsi JSONL devono essere nuovi.
+
+```sh
+cmake -S . -B forgecad-release -DCMAKE_BUILD_TYPE=Release
+cmake --build forgecad-release --parallel 10 --target forgekernel_stress forgekernel_draft_tests forgekernel_offset_validation_tests
+ctest --test-dir forgecad-release --output-on-failure -R '^forgekernel_(geometry_stress|stress_ellipse|draft|offset_validation)_tests$'
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --profiles 90 --seed 26 --jobs 4 --output prova-26.jsonl
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --case 1476 --seed 26
+forgecad-release/kernel/forgekernel_stress SD 1 4 2 1
+```
+
+Dopo una modifica, ripetere con gli stessi parametri e aggiungere `--baseline prova-26.jsonl --output confronto-26.jsonl` al posto del precedente `--output`. Lo script controlla l'identità di parametri e sequenze e segnala come regressione ogni ID riuscito che smette di riuscire. Per confronti tra versioni di Python si possono riusare i parametri espliciti del campo `command`. La catena ridotta SD sopra riportata deve terminare con rifiuto e codice 2 del programma C++.
+
+### Come leggere la campagna
+
+- Il runner [Python](../tools/run_geometry_stress.py) assegna un processo a ogni ID. Il limite predefinito è 20 s. Scrive esito, tempi, parametri, comando, ultimo stadio, volumi e conteggi delle facce per tutti gli stadi completati. `--case` isola un solo caso. `--smoke` impone otto sequenze valide. Un errore, un crash, un timeout, una regressione, un lotto senza successi o un rifiuto nella prova breve fanno fallire il comando.
+- L'[eseguibile](../kernel/tests/stress_geometry.cpp) riceve ordine, scala, gradi, raggio e spessore in mm già scalati. Il prisma di base misura 30 × 22 × 12 mm. D applica lo sformo automatico rispetto alla base, R raccorda lo spigolo uscente dall'origine, S apre il piano superiore. B sottrae un cilindro passante centrale, U unisce un risalto cilindrico al fondo e I ritaglia il lato opposto al raccordo con un parallelepipedo.
+- Sei profili fissi e 84 generati con seme 26. Per ciascuno, 24 permutazioni di D, R, S e una booleana, ripetute per tre booleane. Gli angoli generati esplorano anche il 99% e il 101% della soglia teorica della parete. Scala 0,1×, 1× e 10×. Il gruppo fisso da 432 prove è incluso nel totale.
+- Controlli a ogni stadio su chiusura del solido, topologia, curve UV e incroci tra contorni della stessa faccia, area, volume e baricentro finiti, direzione delle variazioni di volume dove prevista e confronto binario degli operandi anche al rifiuto. Alcune lavorazioni dispongono anche di una formula analitica indipendente, con soglia relativa di confronto 10⁻⁸. Le tolleranze del kernel restano invariate.
+
+### Difetti riprodotti e correzioni
+
+1. **Svuota → Sformo.** A quota z la parete del prisma misura `w − 2 z tan(α)` lungo l'asse trasversale. Con altezza 12 mm e parete 1 mm si annulla a circa 2,386°. A 4° la misura con segno in alto è −0,678 mm. Dopo la cucitura il piano superiore poteva risultare invertito con contorni coerenti e volume positivo. In [fk_draft.cpp](../kernel/fk_draft.cpp) il percorso a topologia fissa confronta il verso dei piani conservati con gli antenati dichiarati. Rifiuta l'inversione prima di restituire il solido. La regressione `DraftHollowWallInversion` prova anche rotazione, traslazione, storia facoltativa e immutabilità. ID 84.
+2. **Raggio → Sformo → Svuota.** Se il raggio di riferimento del cono traslato `r + d cos(α)` è negativo, il costruttore riceveva un parametro invalido. [fk_offset.cpp](../kernel/fk_offset.cpp) interrompe la costruzione con una diagnosi di dominio. Il riferimento all'apice resta ammesso. La riparametrizzazione del cono e la ricostruzione di una cresta diversa restano aperte. Test `OffsetConeReferenceRadius` e ID 942.
+3. **Svuota → Sformo → Raggio → Unione.** Il vertice comune era stato spostato dalla fusione di estremi vicini, il parametro della sezione ellittica restava quello precedente. In [fk_boolean.cpp](../kernel/fk_boolean.cpp) la correzione conserva il ramo periodico e richiede che il punto ricada sull'ellisse entro la risoluzione geometrica. Esclusi gli archi con vincoli di bordo, complanari o impressi. Nel caso 1476 la correzione riduce la distanza di un estremo dal vertice da 1,69 × 10⁻⁵ a 2,57 × 10⁻¹⁵ mm. Il volume aggiunto dal cilindro viene confrontato con la formula analitica.
+4. **Giunzioni.** Due catene già riuscite, 18 e 42, fallivano alla prima correzione ellittica. Il richiamo al punto iniziale poteva fermare il calcolo prima del raggiungimento del residuo richiesto. Per vertici tra piani e cilindri il secondo tentativo riduce il peso del richiamo senza allargare la tolleranza. Per tre piani indipendenti e bordi tra piani trasversali si usa direttamente l'intersezione senza richiamo. Per SD si confronta il volume esterno meno la cavità, integrando le due aree di sezione a partire dalle quote 0 e w.
+
+### Interferenze tra facce
+
+In [fk_body_check.h](../kernel/fk_body_check.h) l'opzione `CheckOptions::faceCrossings` è esplicita. Per analizzare un corpo già costruito usare `checkBody(body,{true,true,true})`. Il controllo ordinario senza opzioni conserva il comportamento precedente. La nuova verifica è attiva prima di restituire un solido da `draftFaces`, `shellBody` e `blendEdges`. Svuota verifica anche i contorni della stessa faccia, incluso il percorso tramite sottrazione booleana. La campagna richiede i tre controlli anche dopo ciascuna booleana. Il codice non cambia il formato PRT né salva mesh.
+
+[fk_body_check.cpp](../kernel/fk_body_check.cpp) ordina i volumi di ingombro lungo X. Solo per le coppie che si sovrappongono cerca le intersezioni fra bordi rettilinei, circolari, ellittici o B-spline e facce piane, cilindriche o coniche. Verifica il cambio di lato oltre la tolleranza, l'appartenenza al dominio rifilato e la distanza dal contorno. Sul piano conferma la classificazione da due punti interni al disco libero da bordi, per evitare falsi positivi quando un raggio UV passa per un vertice. Per cono contro piano controlla anche le generatrici estreme nella direzione della normale del piano. Per B-spline contro piano esamina le due isoparametriche centrali. Si ferma al primo riscontro.
+
+**Limiti.** Un esito pulito non dimostra l'assenza di tutte le autointersezioni. Restano scoperte intersezioni interne lontane dalle sezioni esaminate, tangenze, sovrapposizioni, superfici prive di curve UV utilizzabili e altre combinazioni di superfici libere. Il controllo si applica ai percorsi indicati. Non è stato misurato il costo su grandi parti di produzione.
+
+### Riscontri sulle soglie
+
+| Prova | Limite calcolato | Sotto soglia | Oltre soglia |
+|---|---|---|---|
+| Scatola aperta 30 × 30 × 20 mm, parete 1 mm, sformo positivo | atan(1/40) ≈ 1,4321° | 1,4° accettato | 1,5° e 2° rifiutati |
+| Scatola 20 × 30 × 20 mm, foro cieco centrale R5,4 con fondo a quota 8 mm | (10 − 5,4)/2 = 2,3 mm | 2,2 e 2,29 mm accettati | 2,31 e 2,5 mm rifiutati |
+| Guscio chiuso 30 × 30 × 20 mm, parete 0,7 mm | 0,7/(1 − 1/√2) ≈ 2,3899 mm | R2 e R2,35 mantengono la cavità chiusa | R2,42 e R4 aprono la cavità nella posa di riferimento |
+| Svuota, Raggio, Intersezione, Sformo con raggio e parete 0,065716 mm | ID 567, primo contatto a z ≈ 1,004159 mm su 1,2 mm | 1,27° accettato | 1,4° e 1,552777° rifiutati |
+
+Il collasso positivo della prima prova non si applica all'angolo opposto. Con −2° lo spessore aumenta. Nel terzo caso la soglia è reale, ma la booleana del raccordo può rifilare la zona di passaggio. A R2,42 la faccia cilindrica ha un secondo contorno chiuso e i due gusci diventano uno. Ho mantenuto questo comportamento. L'eventuale divieto di aprire cavità chiuse è un vincolo progettuale da decidere separatamente.
+
+Per le 25 catene passate da successo a rifiuto, tutte con spigolo interno vivo e sformo finale, siano `δ = z tan(α)`, `w` lo spessore e `r` il raggio. Alla quota superiore il residuo sul piano è `w − 2δ`. Lungo la bisettrice, espresso nella stessa coordinata trasversale, il margine è `w − 2δ − (r − δ)(1 − 1/√2)`. I 25 residui piani sono positivi e tutti i margini all'angolo sono negativi. I valori sono ricalcolabili nel foglio Soglie. Non applicare questa formula se anche l'interno è raccordato, ad esempio in RSID con raggio maggiore dello spessore.
+
+### Campagna locale con booleane
+
+| Kernel Linux Release, seme 26 | Completate | Rifiutate | Anomalie rilevate | Crash | Timeout |
+|---|---:|---:|---:|---:|---:|
+| Prima delle modifiche | 2.857 | 2.931 | 692 | 0 | 0 |
+| Con le correzioni e il controllo tra facce | 3.465 | 3.015 | 0 | 0 | 0 |
+
+- Delle 692 anomalie iniziali, 526 erano inversioni della bocca, 160 eccezioni interne sul cono e 6 volumi errati dopo unione. Le prime 686 ora generano rifiuti geometrici, le ultime 6 superano il confronto. Altre 627 catene prima rifiutate riescono. Il confronto con la versione iniziale restituisce intenzionalmente codice non nullo per i 25 rifiuti da esaminare, confermati sopra. Il saldo è +608 completamenti.
+- Le 3.465 catene coprono tutti i 72 ordini. Delle 540 che iniziano con SD, 306 hanno margine positivo e riescono, con scarto relativo massimo sul volume SD pari a 8,64 × 10⁻¹⁰ arrotondato per eccesso. Le 234 con parete invertita si fermano allo sformo. La matrice fissa da 432 passa a 318 successi e 114 rifiuti. Una ripetizione con tre processi restituisce per tutti gli ID gli stessi esiti, stadi, volumi, conteggi delle facce e diagnosi rispetto alla campagna con quattro processi.
+- Un secondo seme, 97 con 26 profili, dà 1.067 successi e 805 rifiuti su 1.872 sequenze. Include gli stessi sei profili fissi. Le cinque ulteriori sequenze fermate rispetto alla build intermedia hanno anch'esse margine negativo all'angolo.
+
+### Ripetizione della sonda esterna
+
+La replica usa i sorgenti temporanei indicati dall'utente, ricompilati separatamente contro la libreria Release. I 6.000 semi, ordini e descrizioni degli ingressi coincidono riga per riga con il registro originale. La sonda e le sue triangolazioni restano esterne al progetto. Il foglio Sonda contiene i 535 semi con cambiamenti di categoria o anomalie in almeno una versione.
+
+| Versione | Successi | Rifiuti | Pose discordanti | Interferenze segnalate | Volume mesh discordante | Crash o blocchi |
+|---|---:|---:|---:|---:|---:|---:|
+| Registro di Claude | 3.510 | 2.377 | 76 | 37 | 0 | 0 |
+| Replica dopo le correzioni | 3.872 | 2.003 | 124 | 0 | 1 | 0 |
+
+- Dei 37 casi iniziali, 35 si fermano in entrambe le pose. I semi 2134 e 4364 riescono nella posa iniziale e si fermano a Raggio in quella ruotata. La misura basata su triangoli è un segnale diagnostico. Non dimostra validità generale.
+- Dei 124 disaccordi di posa, 74 erano già presenti, 44 erano rifiuti in entrambe le pose, 4 erano successi e 2 avevano interferenze segnalate. Degli originali 3.510 successi, 3.502 restano successi, 4 diventano rifiuti e 4 richiedono un'indagine sulla posa. Priorità ai semi 3574, 4696, 5092 e 5267.
+- Nel gruppo DS su profilo a L i successi passano da 24 a 63 su 64. Resta il seme 3272 con inversione di un bordo della cavità. Scatole e prismi convessi restano a 127 su 127.
+- Il seme 1102 ruotato mostra volumi di 7.953,359 mm³ sul B-rep e 7.652,548 mm³ sulla mesh con freccia 0,01 mm. A 0,001 mm la mesh dà circa 7.953,22 mm³. Il difetto a 0,01 mm resta aperto. Nessuna modifica alle impostazioni di tassellazione.
+
+### Confronto di posa ripetibile nel progetto
+
+```sh
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --compare-pose --profiles 6 --jobs 4 --output pose-26.jsonl
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --compare-pose --case 150
+forgecad-release/kernel/forgekernel_stress RDS 1 -3 1 1 --rotated
+```
+
+La rotazione è di 0,42 radianti attorno all'asse (1, 2, 0,3) passante per (12, −23, 7). Si muovono insieme pezzo, utensili e riferimenti. Il confronto esamina esito, stadio, numero di facce e volume a ogni passo con soglia relativa 10⁻⁶. Dei 432 casi fissi, 306 riescono in entrambe le pose, 114 hanno rifiuti concordi e 12 cambiano esito. Tutti i 12 hanno Raggio prima di Sformo e poi Svuota, con raggio e parete pari a 1 mm e sformo di −3°. Nella posa ruotata l'offset segnala l'inversione di un bordo. Il comando restituisce un errore per evidenziare i disaccordi. Questi 12 casi appartengono alla matrice locale, distinta dai 124 della sonda esterna.
+
+### Verifiche al punto 7
+
+Su Linux Release sono stati ricompilati ForgeCAD, il kernel e i test. Superati 11 CTest mirati e 647 test del runner completo eseguiti per nome, compresi i tre nuovi test in [test_draft.cpp](../kernel/tests/test_draft.cpp). Le prove IGES che usano lo stesso file temporaneo sono state serializzate dopo un conflitto fra processi. Non sommare i due conteggi perché i gruppi si sovrappongono. La mappa architetturale locale è stata rigenerata e verificata. Nessuna verifica interattiva della GUI, su macOS o su Windows.
+
+Il foglio Piano e la tabella di questo rapporto vengono aggiornati alla chiusura di ogni passo. Le campagne da terminale producono JSONL e non sovrascrivono il registro Excel. Le verifiche successive sono raccolte nel punto 8.
+
+## Punto 8 · Indagine sulle differenze di orientamento
+
+### Perché le segnalazioni sono salite da 76 a 124
+
+Il confronto per seme separa gli effetti nascosti dal dato totale. Dei 76 casi iniziali, 74 presentavano ancora uno scarto dopo il punto 7. Uno era diventato un successo concorde e uno un rifiuto concorde. Ai 74 si sono aggiunti 50 casi.
+
+| Esito nel registro originale | Nuovi scarti al punto 7 | Che cosa è cambiato |
+|---|---:|---|
+| Rifiuto in entrambe le pose | 44 | 40 sequenze Sformo → Raggio → Svuota, 2 Sformo → Svuota → Raggio, una Raggio → Svuota → Sformo e una Svuota → Sformo → Raggio. Le lavorazioni prima interrotte possono proseguire in almeno una posa o fermarsi a stadi diversi. |
+| Successo in entrambe le pose | 4 | 3574 e 5092 hanno 12 e 13 facce. 4696 e 5267 si fermano in una sola posa. |
+| Interferenza segnalata nella posa ruotata | 2 | 2134 e 4364. Dopo il punto 7 il raccordo nella posa ruotata viene rifiutato dal controllo fra facce. |
+
+Su 124 semi, 78 cambiano tra successo e rifiuto, 23 si fermano a passi diversi, 13 hanno un diverso numero di facce e 10 superano la soglia di volume a parità di facce. Il foglio **Orientamento** consente di filtrare per tipo di scarto, seme e ordine. Riporta l'unione dei semi discordanti, compresi i due già risolti al punto 7. Nel confronto la prima posa è quella di costruzione.
+
+### Primo punto di divergenza
+
+- **33**, scatola aperta. Dopo Svuota, Raggio sugli spigoli 14, 4, 10 e 5 riesce in una posa e la booleana fallisce nella divisione di una faccia nell'altra.
+- **197**, profilo a L. Lo sformo lascia otto piani. Il raccordo sugli spigoli 17, 2, 4 e 16 produce quattro cilindri. Nella posa ruotata la booleana analitica trova uno spigolo senza due fin opposte e il percorso alternativo produce quattro superfici B-spline. Lo svuotamento segnala la mancata convergenza al passo successivo. La prima divergenza osservata precede l'errore.
+- Nel prototipo con le tre lavorazioni eseguite nel riferimento del pezzo restavano 17 differenze di volume sui 124 casi. Anche con la stessa geometria locale, rifare l'integrazione globale su bordi approssimati può dare risultati dipendenti dagli assi. Ad esempio il seme 691 ha 17 facce in entrambe le pose e volumi di circa 1.719,22 e 1.719,20 mm³. I 17 casi del prototipo includono catene che al punto 7 si fermavano prima di poter confrontare le masse.
+
+### Modifiche nel kernel per la prima prova in memoria
+
+- `transformBody` e `placeInstance` associano alle rototraslazioni dirette la definizione B-rep locale immutabile e la posa. Le pose successive si compongono. La revisione condivide i blocchi e verifica per uguaglianza esatta quelli staccati da un accesso mutabile. Se i dati cambiano, la lavorazione riparte dal corpo corrente. La definizione locale occupa memoria durante l'uso. Non viene scritta nel file e non contiene mesh.
+- `draftSideFaces`, `draftFaces`, `blendEdges` e `shellBody` usano la definizione locale ancora valida. Per lo sformo si riportano anche origine e direzione nel riferimento del pezzo. `booleanOperation` usa il riferimento comune solo se le pose dei due operandi coincidono. La trasformazione del risultato conserva gli ID, le SP-curve e l'identità delle superfici e delle curve invariate. La storia viene assegnata solo a trasformazione riuscita.
+- In `fk_mass.cpp` il punto di riferimento del flusso è la media di vertici e punti medi degli spigoli. Le somme sono calcolate per scarti dal primo punto, in precisione estesa dove disponibile. Su bordi tolleranti l'integrale delle normali del guscio può avere un piccolo residuo. Se si cambia riferimento di un vettore d, il volume calcolato cambia di −d · ∫ n dA / 3. Il centro della scatola allineata agli assi si sposta rispetto al pezzo in rotazione, la media degli stessi punti segue il pezzo. La diagonale del box serve ancora come scala numerica.
+- Il prototipo che integrava solo il corpo locale differiva dalla rilettura di una booleana tra cilindri di 6,51 × 10⁻¹⁰ mm³, oltre la soglia del test `BodyIORoundTrip`. La versione finale integra direttamente il B-rep corrente anche nella posa ruotata, senza consultare la definizione locale per le masse. La prova passa a soglia invariata. I test confrontano anche le masse di una scatola riletta senza riferimento locale e, sui due semi, superfici e punti degli spigoli dopo rilettura binaria.
+- Nessun cambio di tolleranza o formato PRT. Il controllo nominale CTest confronta entrambe le pose. Il confronto verifica anche la lunghezza delle sequenze completate. Una variazione di esito, stadio, numero di facce o volume oltre soglia resta un errore.
+
+**Limiti della prima prova in memoria.** Il sistema conserva l'invarianza quando è nota la rototraslazione del corpo. La costruzione indipendente di due B-rep già orientati, l'importazione di sole coordinate globali, le pose diverse fra utensile e pezzo e i corpi modificati fuori dalle operazioni coperte restano da verificare separatamente. La rilettura delle sole entità B-rep non recupera il riferimento originario. Scale e specchi seguono i percorsi geometrici dedicati. I test non dimostrano l'assenza generale di errori nelle intersezioni tangenti.
+
+### 8.5 · Risultato intermedio in memoria
+
+**124 → 0 valeva solo in memoria.** Con la definizione locale disponibile, la prima ripetizione della sonda dava 3.962 successi e 2.038 rifiuti. Dei 124 semi discordanti, 89 riuscivano e 35 venivano rifiutati in entrambe le pose. Tra questi ultimi, 12 prima riuscivano solo ruotati. L'assenza di scarti, da sola, non dimostrava che i calcoli sulle coordinate globali fossero corretti. I fogli **Orientamento** e **Masse** del file Excel conservano quella fotografia.
+
+La review di Claude ha segnalato il problema ripetendo la prova dopo la serializzazione. Sulla libreria ricompilata prima delle correzioni globali, `stress2.cpp` replica i 39 scarti sui semi 0–1499, di cui 23 di esito, 10 di stadio, 3 di facce e 3 di volume. La prova su tutti i semi ne trova **127 su 6.000**, con 77 differenze di esito, 27 di stadio, 13 di facce e 10 di volume. Dei 124 del punto 7 ne ricompaiono 118. Si aggiungono 9 semi, 4 prima riusciti e 5 prima rifiutati. La lista è cambiata fra le versioni. Il confronto prima/dopo le correzioni globali usa la stessa modalità di rilettura.
+
+### 8.6 · Raggi profilati e smussi
+
+La sonda esterna `paths.cpp` di Claude, ricompilata con la libreria locale, ha confermato sei interferenze ammesse su una scatola chiusa 30 × 30 × 20 mm con parete da 0,7 mm. Il controllo topologico non segnalava il problema. Il commit separato `a58ca3c` verifica il risultato prima di pubblicare la storia. Se la verifica rileva un attraversamento, il comando rifiuta il risultato e lascia intatto il corpo di partenza. La regressione `BlendProfileThinWallCrossings` controlla anche la storia preesistente.
+
+| Lavorazione | Quote in mm | Esito dopo la correzione |
+|---|---|---|
+| Raggio variabile con secondo valore pari a 1,2 volte il primo | 2,35 · 2,42 · 3 · 4 | Quattro rifiuti per interferenza fra le facce 12 e 6 |
+| Raggio conico con ρ = 0,5 | 2,35 · 3 · 4 | 2,35 valido, 3 e 4 rifiutati per interferenza |
+| Raggio costante | 2,35 · 2,42 · 3 · 4 | Quattro successi. Il primo mantiene due gusci, gli altri tre aprono la cavità con rifilo valido |
+| Smussi con `blendEdges` e `chamferEdges` | 1,30 · 1,50 · 2 · 3 | Otto successi, nessuna interferenza rilevata |
+
+### 8.7–8.9 · Correzioni sulle coordinate globali
+
+1. **Rette e tangenze.** Dopo l'offset di due piani trasversali, approssimare separatamente il bordo e la sua proiezione UV poteva generare due radici al posto di un contatto tangente. Sul seme 19 il taglio spurio misurava circa 0,000054 mm. In `fk_offset.cpp` ora si costruiscono la retta e la relativa proiezione affine sul piano, con verifica agli estremi. In `fk_intersect.cpp` una radice doppia delle coniche viene riconosciuta anche per arrotondamento per difetto, con un limite pari al minore fra l'errore numerico stimato e la tolleranza esistente.
+2. **Intersezione dei raccordi.** Al seme 33 il tracciamento di due cilindri generava frammenti di bordo quasi coincidenti. Per due cilindri di uguale raggio e assi incidenti, sottraendo le equazioni implicite si ottengono i piani bisettori. `fk_boolean.cpp` costruisce direttamente le due ellissi e i punti singolari. Restano sul percorso generale le coppie fuori condizione, inclusi gli assi quasi paralleli.
+3. **Svuotamento dopo i raggi.** I semi 106, 768, 795, 2490, 4093 e 4233 hanno rivelato una regressione del primo prototipo con ellissi. A parità di riduzione di raggio, la sezione interna è omotetica all'esterna. Il kernel verifica le proiezioni sui due cilindri, ricalcola i parametri degli estremi e controlla la direzione del bordo. Il caso generale resta soggetto al controllo di inversione. Nel seme 197 il primo errore dipendeva dal rifilo del raccordo a monte. Non è stato necessario allentare la convergenza di `tolerantSeamPoint`.
+4. **Rifilo degli utensili.** Nei raccordi multipli può restare ambiguo il contatto fra il bordo della sezione e una cucitura periodica. Se la costruzione analitica fallisce, `fk_blend.cpp` riprova dagli operandi originali, orientando la sezione con la normale della faccia e portando la cucitura del giro completo fuori dagli assi della sezione. La storia viene pubblicata solo dopo il successo. Al seme 3798 la prova controlla che il raccordo produca 11 facce in entrambe le pose. Il seme 2292 arriva allo sformo e viene rifiutato in entrambe perché l'asse della faccia curva non è parallelo all'estrazione.
+5. **Volumi.** Due bordi tolleranti possono arrivare allo stesso vertice con parametri UV leggermente diversi. Nei piani, cilindri e coni, `fk_mass.cpp` completa il cammino dell'integrale di Green sul periodo più vicino entro il budget degli estremi. La prova della quantità esatta aggiunta o asportata dalla booleana resta a errore relativo massimo 10⁻⁸. Sono stati ricontrollati gli ID interni 6, 30 e 5856.
+6. **Triangolazione.** Al seme 1102, con freccia 0,01 mm, la faccia conica interna 17 aveva area B-rep 778,93 mm² e area triangolata 955,11 mm² nella posa ruotata. Due anelli quasi orizzontali nel piano UV inducevano diagonali fra campioni lontani dello stesso anello. `fk_tessellate.cpp` collega le due catene in ordine angolare, solo quando le cuciture e il verso dei triangoli lo consentono. La verifica controlla la superficie dei coni e il volume della mesh senza aumentare la risoluzione e senza scrivere mesh nel PRT.
+
+### Come ripetere le verifiche
+
+Dalla radice del progetto, con la configurazione Linux Release. Usare un nome di output nuovo per ogni campagna.
+
+```bash
+cmake --build forgecad-release --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests
+ctest --test-dir forgecad-release -R 'forgekernel_(geometry_reread.*|shell_pose_global|shell_pose_trims|blend_profile)_tests' --output-on-failure
+forgecad-release/kernel/forgekernel_stress RDSB 1 -3 1 1 --rotated-reread
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --case 150 --compare-pose --reread
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --profiles 90 --compare-pose --reread --jobs 3 --output /tmp/forgecad-pose-riletta.jsonl
+```
+
+Per la modalità in memoria omettere `--reread`. La modalità con rilettura ruota il pezzo e gli utensili e applica `readBodyBinary(writeBodyBinary(...))` prima del loro impiego. Nessuna definizione locale è serializzata. Il runner confronta gli stadi completati, le facce e i volumi dopo ciascuna operazione. I riferimenti JSONL di modalità diverse non sono intercambiabili. Gli ID del runner interno sono distinti dai semi della sonda esterna.
+
+Per la sonda esterna fornita da Claude, con il percorso alla sorgente in `PROBE`, usare la libreria ricompilata. Il limite superiore è escluso.
+
+```bash
+g++ -O2 -std=c++17 -Ikernel "$PROBE/stress2.cpp" forgecad-release/kernel/libforgekernel.a -o /tmp/forgecad-stress2
+REREAD=1 /tmp/forgecad-stress2 33 34
+REREAD=1 /tmp/forgecad-stress2 0 6000
+/tmp/forgecad-stress2 0 6000
+```
+
+La sonda esterna resta in una cartella temporanea. Le regressioni permanenti in `kernel/tests/test_shell_pose.cpp` ricostruiscono con quote complete i semi 33, 197, 314, 486, 1102, 3798 e 4233, senza dipendere dalla sonda. Il primo gruppo richiede due successi oltre al confronto di topologia, posizione, massa e superficie.
+
+### 8.10 · Risultati sui primi 6.000 semi prima dell’estensione
+
+| Sonda esterna, semi 0–5999 | Successi | Rifiuti concordi | Scarti di posa | Altre anomalie |
+|---|---:|---:|---:|---:|
+| Punto 7, in memoria | 3.872 | 2.003 | 124 | 1 mesh |
+| Prima correzione in memoria, 8.5 | 3.962 | 2.038 | 0 | 0 |
+| Prima delle correzioni globali, dopo rilettura | 3.873 | 1.999 | 127 | 1 mesh |
+| Finale in memoria | 4.049 | 1.951 | 0 | 0 |
+| Finale dopo rilettura | 4.049 | 1.951 | 0 | 0 |
+
+- Dei 124 casi discordanti del punto 7, 101 riescono in entrambe le pose. Comprendono tutti i 78 che riuscivano in una sola posa e tutti i 23 che differivano per facce o volume. Gli altri 23 venivano già rifiutati in entrambe le pose, a passi diversi. Ora 21 si fermano allo sformo e 2 allo svuotamento in entrambe le pose.
+- Dei 127 casi discordanti dopo rilettura prima delle correzioni globali, 100 riescono in entrambe le pose e 27 vengono rifiutati allo stesso stadio. Tutti i 3.873 successi precedenti sono rimasti tali. Altri 75 semi prima rifiutati ora riescono. Il caso con anomalia di mesh è riuscito. I due registri finali della sonda esterna, in memoria e dopo rilettura, sono identici.
+- Sui primi 1.500 semi riletti, 39 → 0, con 997 successi e 503 rifiuti. Nelle campagne esterne finali non si sono osservati crash, blocchi, anomalie di volume mesh o interferenze segnalate dalla sonda.
+- Campagna interna con booleane e rilettura di pezzo e utensili, 3.517 successi, 2.963 rifiuti concordi e 21.577 stadi completati. Nessun errore e nessuno scarto. Conservati tutti i 3.465 successi del confronto interno 8.5.
+
+La replica interna finale in memoria dà gli stessi esiti e stadi della prova con rilettura. Il massimo scarto relativo di volume fra le pose dopo rilettura è circa 3,11 × 10⁻¹². La campagna interna verifica facce e volume dopo ogni passaggio completato. La sonda esterna confronta il risultato finale e lo stadio raggiunto.
+
+**Verifica Linux Release.** Ricompilati il kernel e l'eseguibile ForgeCAD. Superati 647 test del runner per nome e 18 CTest mirati, compreso quello dei profili eseguito separatamente. Mappa rigenerata su 483 unità senza diagnostica, verificati 1.006 file e 15.183 relazioni. Controllati i collegamenti delle operazioni modificate e quelli dei test con lettura binaria, controllo delle interferenze e tassellazione. I fogli **Sintesi 8** e **Rilettura** contengono il confronto delle campagne e le diagnosi per seme.
+
+**Limiti della misura.** I 6.000 semi esterni e i 6.480 ID interni non rappresentano tutti i modelli possibili. Il generatore esterno sceglie bordi dalla topologia prodotta ai passi precedenti. Fra versioni, uno stesso seme può quindi selezionare un bordo diverso se la topologia è cambiata. Nella stessa esecuzione la seconda posa ricerca geometricamente il bordo della prima. Un rifiuto concorde non certifica che il comando fosse impossibile. Le sezioni successive estendono la copertura a superfici libere, combinazioni di raggi variabili, collassi multipli e importazioni STEP sintetiche. Nessun cambio al formato PRT, nessun salvataggio della mesh o di `RigidModel`. La prova non include interazione con la GUI né verifica multipiattaforma.
+
+### 8.11 · Estensione ai semi 6000–11999
+
+La sonda esterna è stata ricollegata alla libreria Linux Release. Con la rotazione e la rilettura binaria del pezzo prima della catena, il secondo gruppo di 6.000 semi ha mostrato altri 13 scarti. Le quantità della prima campagna restano in 8.10 per rendere confrontabili le versioni.
+
+| Campione con rilettura | Successi | Rifiuti concordi | Scarti di posa | Altre anomalie |
+|---|---:|---:|---:|---:|
+| 0–5999 prima | 4.049 | 1.951 | 0 | 0 |
+| 0–5999 dopo | 4.050 | 1.950 | 0 | 0 |
+| 6000–11999 prima | 3.941 | 2.046 | 13 | 0 |
+| 6000–11999 dopo | 3.954 | 2.046 | 0 | 0 |
+| Totale dopo | 8.004 | 3.996 | 0 | 0 |
+
+I 7.990 successi iniziali sono rimasti tali. Dei 13 casi discordanti, 12 completano la catena. Il seme 10514 completa il raccordo e lo svuotamento e si ferma allo sformo in entrambe le pose. Il corpo ha un guscio esterno e una cavità chiusa. Lo sformo richiede un solo guscio. Altri due rifiuti, 531 e 10743, sono ora successi. Nessun rifiuto comune alle due versioni ha cambiato stadio.
+
+**Cause e controlli**
+
+- Classificazione UV dei cilindri. Le due immagini dello stesso vertice su carte periodiche possono differire negli ultimi bit. Al seme 6340 la semiretta passava fra le immagini e classificava come interno un punto 2,418 mm oltre il bordo. In [fk_classify.cpp](../kernel/fk_classify.cpp) si riusa il passo di riprova del classificatore e si verifica che la generatrice abbia contorni da entrambi i lati del punto interno.
+- Raccordi e cuciture. Per alcune tasche un raccordo circolare riusciva in forma analitica solo in una posa. Nell'altra il percorso alternativo produceva due pezze spline al posto di un toro, anche con volume quasi identico. [fk_blend.cpp](../kernel/fk_blend.cpp) riparametrizza la sezione dopo un fallimento, compresi i cerchi completi singoli. La storia del tentativo viene pubblicata solo al termine.
+- Divisione delle facce. Al seme 6889 un estremo vicino a una tangenza si proiettava su due rami diversi. Il budget di cucitura di 10⁻⁶ mm accettava scarti di 4,62 e 6,52 × 10⁻⁷ mm. [fk_boolean.cpp](../kernel/fk_boolean.cpp) ripete la divisione fallita in presenza di queste proiezioni, applicando la precisione geometrica del documento ai tagli interni. Il nuovo tentativo controlla anche i loop e le interferenze. Restano invariati i limiti di cucitura, il formato PRT e la persistenza del riferimento locale.
+
+**Rifiuti da distinguere dagli scarti di posa.** Sui 12.000 semi riletti, 1.528 rifiuti riguardano assi di superfici curve non paralleli all'estrazione, 1.125 il requisito di un solo guscio, 443 il rifilo e la cucitura degli offset e 68 la convergenza di intersezioni tolleranti. Il solo ordine Sformo → Svuota sui profili a L ha dato 123 successi su 124. Il rifiuto segnala l'inversione di un bordo della cavità. Nessuna delle 68 mancate convergenze ricade in questo sottogruppo. La fattibilità di tutti i rifiuti resta da stabilire.
+
+### 8.12 · Prove permanenti e formule di controllo
+
+[Le regressioni estese](../kernel/tests/test_geometry_chains.cpp) fissano le quote dei 13 scarti e dei due rifiuti recuperati. Dopo ogni stadio riuscito confrontano numero di facce, area, volume e baricentro riportato nella posa prevista. Richiedono l'esito atteso anche quando entrambe le pose darebbero lo stesso errore.
+
+| Prova | Riscontro |
+|---|---|
+| Superficie libera cucita | In [test_shell_pose.cpp](../kernel/tests/test_shell_pose.cpp) rotazione, codec binario e poi svuotamento a 0,5 mm. Controllo della storia, delle cuciture e di punti interni su almeno sei facce della cavità. |
+| Collassi a due soglie | Scatola 20 × 16 × 12 mm, due coppie di spigoli verticali con raggi 1 e 2 mm. Sei spessori da 0,8 a 2,2 mm, inclusi i due valori limite. Ogni angolo sottrae alla sezione interna (1 − π/4) max(0, R − t)². Dopo lo svuotamento il foro passante di raggio 1 toglie 2πt mm³. |
+| Tangenze e raggi variabili | Otto spigoli tangenti su un unico contorno chiuso, legge 0,5 / 0,7 / 0,5 / 0,6 / 0,5 mm. Il foro centrale di raggio 0,7 attraversa 3 mm di materiale. |
+| STEP in memoria | AP203, AP214 e AP242, due orientamenti, lettura con 1 e 4 thread richiesti. Raccordo, svuotamento e sottrazione dopo importazione di pezzo e cilindro. In 12 prove si ottengono 16 facce e uno scarto assoluto massimo di 1,14 × 10⁻¹² mm³ dal volume atteso. Sono modelli sintetici, senza verifica di file di terzi. |
+
+Le 6.480 catene interne con utensili riletti hanno dato 3.517 successi e 2.963 rifiuti, con gli stessi esiti, stadi, volumi entro il criterio del runner e numeri di facce del riferimento precedente. La campagna esterna considera volume e facce finali. I suoi test permanenti controllano anche i risultati intermedi.
+
+### 8.13 · Soglia del profilo a L e confronto in memoria
+
+A 0,42 rad, semi 0–11999, i registri completi in memoria e dopo rilettura coincidono, con 8.004 successi, 3.996 rifiuti concordi e zero scarti. I primi 1.500 sono ora 998 successi e 502 rifiuti. Il miglioramento rispetto a 8.10 deriva dal recupero del seme 531. I due gruppi di 12.000 condividono gli stessi semi.
+
+Sul seme 3272, il ramo stretto ha larghezza iniziale a = 9,74305764 mm e altezza h = 25,83741634 mm. Lo sformo positivo α restringe entrambe le pareti. Lo spessore t misurato normalmente alla parete sottrae t / cos(α) da ogni lato sul piano dell'apertura. La larghezza residua è a − 2 h tan(α) − 2 t / cos(α). Si annulla a t = 1,2699823813 mm. A 2,3878429341 mm richiesti dal seme sarebbe negativa di 2,25719 mm. È corretto impedire il ripiegamento della cavità.
+
+`ExtendedPose3272` controlla nelle due pose tre spessori sotto la soglia fino a 0,0001 mm di distanza, il limite, il superamento di 0,0001 mm e la quota originale. Il volume di riferimento sotto soglia deriva dall'integrazione esatta delle sezioni quadratiche. Al collasso e oltre si verifica il rifiuto con sorgente intatta. La suite dei casi di posa estesi è passata anche nella build del solo kernel e con ASan e UBSan.
+
+### 8.14 · Verifica indipendente del 26/12, libreria delle 20:26
+
+Dati di Claude prima delle correzioni, con rilettura binaria. Il risultato di 8.13 vale solo per la posa a 0,42 rad e i semi 0–11999. Nella stessa posa, sui semi 12000–17999 divergono 15231, 16162, 17363 e 17772. A 2,13 rad intorno all'asse (−0,7, 0,4, 1) passante per (−310, 95, 41), 59 divergenze e 12 errori mesh su 9000 (0–5999 e 12000–14999). Sui primi 1500 le differenze scendono da 64 in a58ca3c a 12, inclusi due nuovi rifiuti (255, 260). Attorno a X, 45° e 90°, zero su 1500 per posa. Suite esterna 298 superati, 2 falliti (Flacone e UV), 1 saltato (overlay).
+
+Gli anelli periodici di un cilindro possono oscillare in UV come quelli di un cono. La triangolazione per strisce unisce in ordine angolare i due anelli opposti senza fori. Restano i vincoli di monotonia e orientamento. Riprovati i 12 errori, nessuna discordanza mesh, 6 successi e 6 rifiuti successivi allo sformo. ExtendedPoseCylinderMesh controlla area di ogni faccia e volume a frecce 0,01 e 0,005 sui semi 972 e 2009. Il quilt razionale a UV 100000 senza rotazione supera la validazione completa. Restano tre rifiuti atomici, 22 prove UV superate.
+
+### 8.15 · Correzioni e verifica dei 511 rifiuti
+
+Il foglio **Offset 511** conserva il seme, l'ordine, le quote stampate dalla sonda e lo stadio del primo errore. Le quote visualizzate sono arrotondate. Per riprodurre le tangenze usare il seme o le costanti complete in `kernel/tests/test_geometry_chains.cpp`. D indica Sformo, R Raggio e S Svuotamento. La selezione è fissa sui 12.000 esiti iniziali della sezione 8.13. Un cambio di messaggio di errore da solo non conta come recupero.
+
+| Esito alla riprova | Rifilo | Convergenza | Totale |
+|---|---:|---:|---:|
+| Catena completata | 22 | 38 | 60 |
+| Svuotamento riuscito, sformo successivo rifiutato | 2 | 0 | 2 |
+| Supporti separati | 381 | 0 | 381 |
+| Sezione circolare chiusa prima della quota richiesta | 15 | 29 | 44 |
+| Spessore invertito | 18 | 1 | 19 |
+| Piano esterno al settore del raccordo concavo | 5 | 0 | 5 |
+| Totale | 443 | 68 | 511 |
+
+I due avanzamenti sono il 1221, con assi incompatibili con la direzione dello sformo successivo, e il 7595, con due gusci dopo lo svuotamento chiuso. I vincoli numerici riportati in Excel si riferiscono alla costruzione richiesta e alle adiacenze da conservare. Non dimostrano che sarebbe impossibile progettare una forma diversa.
+
+- **Supporti separati**. In 370 casi la proiezione sulla normale del piano lascia un intervallo vuoto. Per il cilindro si sottraggono il raggio residuo e lo spostamento assiale massimo nel campo di rifilo. Per il toro si sottraggono il raggio minore residuo e la proiezione del raggio maggiore. In un caso la retta dei due piani manca il cilindro. In altri cinque casi (1704, 3902, 5939, 8738, 11121) tutti i poli della pezza NURBS di offset a pesi positivi restano sotto l'apertura. Per 4137, 8709, 10276 e 10450 due piani paralleli separati di due spessori dovrebbero avere un vertice comune. Nel 236 i cilindri paralleli sono disgiunti.
+- **Apici e pareti**. Il raggio con segno alla quota h è r + h tan(a) + d / cos(a), con d orientato secondo la normale del supporto. Per un anello intero la chiusura prima della quota impedisce di mantenere l'apertura. Un settore di raccordo può invece terminare all'apice. Per le pareti opposte selezionate la distanza si annulla a t / (2 tan(a)). Nel 5168 si confrontano foro conico e faccia esterna alla quota del fondo interno, includendo il contributo di entrambi gli offset.
+- **Adiacenze da cambiare**. Nei semi 189, 4187, 4204, 10325 e 10768 lo spessore supera il raggio del raccordo convesso. Dopo la sua contrazione il piano e il raccordo concavo adiacente si spostano su lati opposti del contatto. La normale del piano è perpendicolare all’asse. Su ogni generatrice la proiezione è quindi costante e basta limitarla sui bordi. Proiettando i poli Bézier a pesi positivi e scalando la parte radiale di (r + t) / r si ottiene un limite superiore per tutto il settore. I distacchi minimi, nell’ordine, superano 0,58297, 1,43057, 0,78704, 1,06163 e 0,31005 mm. I rifiuti preservano le adiacenze richieste. Una diversa costruzione che eliminasse altre facce resterebbe da valutare separatamente.
+
+Nei semi 1547 e 17003 il messaggio passa da inversione del bordo a rifilo impossibile. Entrambi erano già rifiutati. Alla sommità della borchia il raggio residuo è rispettivamente −0,8440 e −0,4332 mm. Non fanno parte della selezione iniziale dei 511.
+
+Il rifilo usa la generatrice tangente e il terzo piano, conserva le sezioni ellittiche e confronta gli assi dei cerchi completi quando la posizione delle cuciture differisce. Se il raccordo conico si annulla solo per parte dell'altezza, si tagliano gli spigoli al punto di tangenza e si mantiene la faccia conica fino all'apice. Nei prismi con un unico sformo e apice concavo già presente, lo spostamento del piano neutro di t / sin(|a|) è subordinato alla verifica del profilo iniziale, dei vertici, degli integrali e del volume asportato. Le prove 4008 e 11526 aprono la faccia 16 dopo lo sformo.
+
+Per le tasche e i colli cavi si sformano separatamente i due contorni, con versi opposti. La sottrazione deve conservare il bordo di apertura e le facce piane. Il risultato passa i controlli B-rep e la storia viene trasferita solo a operazione riuscita. Non sono state modificate le tolleranze del kernel né la serializzazione di RigidModel.
+
+### 8.16 · Flacone e pose multiple
+
+Nel raccordo del flacone la curva di bordo della superficie di rivoluzione passava da un parametro vicino a 2π a uno vicino a zero. L'interpolazione attraversava il ramo lungo. La costruzione della pezza ora usa l'incremento angolare periodico locale, mantenendo il controllo delle interferenze. Per R0,3 si controllano la massa finita e l'accordo con il volume della mesh. Le riprove a due e tre bordi hanno restituito 35 facce e volume di circa 21.235,75 mm³.
+
+Le proiezioni nelle intersezioni propagano l'errore dei prodotti scalari prima della sottrazione. Le sezioni dei raccordi possono cambiare riferimento di calcolo usando la geometria dei supporti. Il contatto sul vertice terminale della spline viene controllato sui poli della campata. Su piccoli archi, prima del collasso, si ricava il parametro dal piede sul piano tangente e si verifica nuovamente la normale. Per i prismi convessi con un solo settore cilindrico si può ricostruire la corda dai due piani tangenti. Questo tratta anche 4181 e 14526, emersi dopo il recupero dello sformo interno.
+
+`--compare-pose` confronta la posa di partenza con quattro trasformazioni. `--reread` rilegge dal binario anche gli utensili prima delle booleane. I casi 2528 e 3534 esercitano due profili in scala 0,1. Il test indipendente usa il seme 731 e parte dal primo profilo casuale. Il comando completo per Linux è il seguente.
+
+```bash
+cmake --build forgecad-release --parallel 10
+ctest --test-dir forgecad-release -j4 --output-on-failure
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --compare-pose --reread --jobs 5 --profiles 90 --output esiti-26.jsonl
+python3 tools/run_geometry_stress.py forgecad-release/kernel/forgekernel_stress --compare-pose --reread --case 2528
+```
+
+### 8.17 · Misure Linux Release dopo le correzioni
+
+Sui primi 12.000 semi a 0,42 rad il conteggio passa da 8.004 a 8.104 successi, senza perdite. Dei 100 recuperi, 60 appartenevano alla lista dei 511. Gli altri 40 riportavano inizialmente inversione di un bordo della cavità (25), raggio conico di riferimento negativo (11) o vettore nullo o non finito (4). Dei quattro scarti sui nuovi semi 12000–17999, tre riescono. Il 15231 si ferma correttamente in entrambe le pose sullo svuotamento. La pezza di offset della faccia 9 ha quota massima dei poli 21,3371 mm e pesi positivi, mentre l'apertura è a 23,0475 mm.
+
+**Matrice interna con booleane.** Su 6.480 catene per ciascuna delle cinque pose, 4.484 completate, 1.996 rifiutate allo stesso stadio e 22.814 operazioni riuscite per posa. Confronto con i parametri del registro precedente, 3.517 successi confermati e 967 recuperi. Nessuno scarto di posa. Nessun errore di processo.
+
+**Verifica indipendente dei volumi.** Per una sezione rettangolare con un raccordo, dall'area del rettangolo si sottrae (1 − π/4) ρ², con ρ il raggio residuo positivo. Integrando a tratti fino all'apice e dopo l'apice si usa la regola di Simpson esatta sulle quadratiche. In RDS l'arretramento orizzontale è t / cos(a). In RSD e SRD i lati interni ed esterni si muovono in direzioni opposte. Il controllo riguarda il terzo stadio, anche se la booleana seguente è rifiutata. Sui registri delle cinque pose passano 1.350 confronti RDS, 555 RSD e 420 SRD. Scarto relativo massimo inferiore a 2,20 × 10⁻¹³. Copie con volume del terzo stadio azzerato hanno prodotto 2.325 segnalazioni su 2.325. Il controllo è presente sia nel runner Python sia nella lettura dei registri per il confronto fra piattaforme.
+
+**Sonda esterna con rilettura.** La riprova sulla libreria ricompilata comprende 30.000 confronti e 18.000 semi distinti. I campioni si sovrappongono. Si controllano gli identificativi, l’assenza di doppioni, l’esito e lo stadio raggiunto. Nei campioni comuni i registri coincidono. Nessun successo precedente perso a 0,42 o 2,13 rad.
+
+| Rotazione | Semi | Successi | Rifiuti concordi | Scarti di posa | Errori mesh |
+|---|---|---:|---:|---:|---:|
+| 0,42 rad | 0–11999 | 8.104 | 3.896 | 0 | 0 |
+| 0,42 rad | 12000–17999 | 4.064 | 1.936 | 0 | 0 |
+| 2,13 rad | 0–5999 e 12000–14999 | 6.140 | 2.860 | 0 | 0 |
+| X 45° | 0–1499 | 1.008 | 492 | 0 | 0 |
+| X 90° | 0–1499 | 1.008 | 492 | 0 | 0 |
+
+Dei 59 scarti a 2,13 rad, 47 catene riescono, comprese 255 e 260. Per le altre 12 lo svuotamento riesce ma lo sformo successivo richiede un solo guscio (6) o assi paralleli all’estrazione (6). Dei 12 errori mesh originari, 6 completano la catena, 4 incontrano il limite sui gusci e 2 quello sugli assi. La concordanza di posa riguarda le trasformazioni e i semi indicati. Un rifiuto concorde non basta per dedurre che la geometria sia impossibile.
+
+### 9 · Rigenerazione del documento
+
+Il test [document_regression.h](../tests/document_regression.h) valuta anche la differenza tra la geometria iniziale e la prima rigenerazione. Una discrepanza resta visibile anche se le ricostruzioni successive sono identiche. Il confronto include l'identità della lavorazione, l'ordine, il corpo proprietario, la topologia, le misure e i nomi. Per i solidi si confronta anche la distanza fra i baricentri in mm. L'esame B-rep include i loop e le interferenze supportate. Le prove parametriche aggiungono ±5% alle variazioni di ±0,1%.
+
+Il test CTest `forgecad_document_rebuild_tests` usa il codec in memoria su due primitive, una fusione e un raccordo. Confronta gli stadi con e senza cache e con i worker del kernel abilitati o inibiti sul thread chiamante. Cambia e ripristina il raggio. Una traslazione intenzionale deve far fallire il confronto con la geometria iniziale. Le impronte restano nella diagnosi del test. Non si aggiungono dati al PRT. Su un documento esterno senza cache e senza riferimento indipendente il solo file non consente di ricostruire le misure della versione precedente.
+
+La cache compatta rinvia esplicitamente le lavorazioni intermedie tramite `deferredGeometry`. All'apertura il confronto usa le geometrie presenti, controlla i riferimenti e richiede la ricostruzione delle forme rinviate. La ripetizione e il ripristino confrontano tutte le lavorazioni. Quando mancano le misure iniziali di uno stadio rinviato, il rapporto di base ne indica il limite. Il test sintetico dispone invece del riferimento completo precedente alla codifica.
+
+Sul documento di regressione esistente `tests/data/superfice_piana_influenzata.prt` si è variato il raccordo 6. Il volume iniziale di 24,687146174 mm³ passa a 24,725835672 mm³ con R0,475 e a 24,646564128 mm³ con R0,525. Le varianti si ripetono senza scarti e tornano alle misure iniziali ripristinando R0,5. Impronta del file invariata. Misure e aree nel foglio **Misure PRT**.
+
+La verifica automatica delle quattro combinazioni di cache e parallelismo è passata in CTest con Qt fuori schermo. L'esecuzione seriale inibisce i worker annidati del kernel sul thread chiamante. Il percorso automatico consente al kernel di scegliere i worker secondo la dimensione del problema. Non è una misura del numero di thread effettivamente utilizzati da ogni operazione.
+
+### 10 · Matrice della regressione
+
+Il [workflow manuale](../.github/workflows/geometry.yml) compila il solo kernel, esegue CTest e raccoglie i JSONL delle tre piattaforme. [Il confronto](../tools/compare_geometry_stress.py) verifica la completezza della matrice, i parametri, le cinque pose, gli esiti e gli stadi, poi volume e facce per lavorazione. La verifica locale su due campagne Linux ha dato zero scarti. Alterando appositamente l'ultimo stadio della posa ruotata di ID 0, il confronto rileva lo scarto e restituisce codice 1.
+
+Per rigiocare la verifica senza Qt, CUDA o file CAD, usare una directory dedicata.
+
+```bash
+cmake -S . -B forgecad-release/geometry -G Ninja -DCMAKE_BUILD_TYPE=Release -DFORGECAD_KERNEL_ONLY=ON
+cmake --build forgecad-release/geometry --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests
+ctest --test-dir forgecad-release/geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile)_tests$' --no-tests=error --output-on-failure
+forgecad-release/geometry/kernel/forgekernel_shell_pose_tests --exact ExtendedPose6889
+```
+
+Risultati precedenti alla verifica delle 20:26 per confronto storico.
+
+| Ambiente | Verifica | Esito |
+|---|---|---|
+| Linux Release | Applicazione, kernel e programma delle prove del documento ricompilati | 647 test del kernel, 21 CTest mirati, suite dei profili e test del documento superati |
+| Linux Release, solo kernel | 16 CTest della matrice e 10 aggiuntivi su classificazione, tangenze, rifilo e tolleranze | Tutti superati |
+| Linux Clang, ASan e UBSan | 13 CTest, 60 prove dei raccordi, 19 estese comprese le soglie | Superati senza segnalazioni dei sanitizer |
+| macOS | Esecuzione nativa prevista dal workflow manuale | Non eseguita |
+| Windows | Esecuzione nativa prevista dal workflow manuale | Non eseguita |
+
+I gruppi di test si sovrappongono. La scansione completa ha registrato 645 risultati prima dell’interruzione del processo di controllo. Le due prove rimanenti, `ShellStitchedTolerantTangencies` e `SweepLocalFoldUsesSectionGeometry`, sono state rilanciate per nome e superate. Anche il confronto in memoria è stato completato rilanciando i blocchi incompleti. Il controllo finale richiede tutti gli ID da 0 a 11999 una sola volta.
+
+L'esecuzione multipiattaforma richiede il workflow su host nativi. Il ramo locale non è stato pubblicato. Mancano pertanto i registri macOS e Windows. Nessuna prova interattiva del viewport. La copertura delle intersezioni fra superfici libere rimane parziale.
+
+La mappa di quella revisione contava 1.009 file e 15.225 relazioni.
+
+#### Esito Linux dopo la verifica esterna
+
+La build Release completa è stata eseguita senza selezione di target. Una prima esecuzione con sei processi durante le campagne e la generazione della mappa ha superato i 60 s del test dei profili di raccordo. Lo stesso test è passato isolato in 16,63 s. Nella suite successiva il test ha richiesto 33,16 s. Il limite è rimasto invariato. Nella verifica finale con quattro processi, 303 CTest superati, nessun fallimento e un test saltato su 304. Tra i test superati figurano il flacone, la validazione UV, la matrice con seme indipendente e il gruppo da 647 prove del kernel.
+
+Il test saltato, `forgecad_overlay_uniform_tests`, è passato separatamente con `QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1`. Il risultato riguarda il rendering software. Le 21 prove ExtendedPose sono state ricompilate con Clang, ASan e UBSan e superate senza segnalazioni, anche con la ricerca delle perdite attiva. Mappa rigenerata e verificata su 484 unità senza diagnostica, 1.009 file e 15.237 relazioni. La directory locale `forgecad-release/verifica-kernel-26-12/` conserva sonde esterne, registri e impronta SHA-256 della libreria. La cartella di build è esclusa da Git.

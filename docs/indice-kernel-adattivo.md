@@ -1,5 +1,17 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+26/12/2026 · [Stress geometrico](consolidamento-kernel.md) e [piano Excel](consolidamento-kernel.xlsx). Sul campione storico a 0,42 rad e semi 0–11999, dopo rilettura, i successi passano da 8.004 a 8.104 senza scarti di posa. Quattro trasformazioni nel runner. Cilindri, raccordo del flacone, rifilo dei coni e sformo delle cavità. Per i 511 rifiuti iniziali sono disponibili la diagnosi per seme e i limiti della costruzione nel rapporto.
+
+26/12/2026 · [Raggio e selezione dei bordi](raggio-selezione.md). Menu flottante di sole miniature a ogni variazione della selezione e da Estendi. Spigoli anche divergenti dello stesso foro riconosciuti dai due contorni interni. Annullamento delle risposte superate e controllo delle giunzioni G1 sul bordo più vicino, condiviso con il kernel. Paralleli sul B-rep. Miniature in colonna con zoom per gruppo, proiezione e illuminazione dei triangoli condivise in un solo passaggio sulla mesh. Catene tangenti senza misurare tutte le lunghezze e anteprima al passaggio del mouse senza ricostruire il corpo.
+
+26/12/2026 · [Taglia superficie](taglia-superficie.md). In modifica il pannello riusa la scena precedente senza caricare per il rifilo i corpi successivi. Uno strumento su più corpi. Nel rifilo reciproco soltanto lo strumento viene diviso da tutti gli altri. A suddivisione invariata Conserva ed Elimina riusano le parti B-rep. Alla rigenerazione Elimina ricalcola il complemento dopo il taglio. Cucitura interna a ciascun corpo e raccolta dei risultati con storia, alla precisione del documento.
+
+26/12/2026 · [Riflessi della Loft](loft-corrispondenze-2026-11-04.md). Media e Alta controllano la normale interpolata sulla corda delle superfici NURBS. Riuso delle derivate per punto e normale. Su Cucitura 9 diminuisce lo scarto del riflesso con una mesh più fitta. Bassa ed esportazione invariate.
+
+26/12/2026 · [Ponte e chiusura G1/G2](loft-corrispondenze-2026-11-04.md). Recupero dell’estremo per unico supporto omonimo e del contorno per incidenza. Due bordi Bézier compatibili con una faccia adiacente usano direttamente le derivate delle righe di poli. Verifica continua dei bordi fino al grado 9. G1 e influenza per ogni curva, anche il ponte libero. La direzione automatica si ricava dalla faccia o dai poli delle campate. Gli altri casi con vincoli usano il riempimento con rapporto degli scarti.
+
+25/12/2026 · [Loft aperta e superficie tra curve](loft-corrispondenze-2026-11-04.md). Gli estremi mobili limitano la catena orientata. Per quattro lati Bézier polinomiali dello stesso grado 4 o 5 la pezza di Coons usa i poli originali ritagliati, con controllo continuo dei bordi finali. Su conchiglia la pezza quintica passa da 1048 × 868 a 6 × 6 poli.
+
 25/12/2026 · [Frecce di tangenza G1 e G2](frecce-tangenza.md). Le anteprime condividono la preparazione dei profili, il riconoscimento dei contatti e i giunti dei poli con il kernel. Nessuna modifica alle condizioni geometriche.
 
 25/12/2026 · [Filettatura e preforo metrico](filettatura.md). Foratura multipla da punti e intersezioni associativi o da uno schizzo intero che segue anche aggiunte ed eliminazioni di punti. Schema quotato unico e classi ISO D1. Costruzione B-rep locale dei fianchi cilindrici in cad_thread, con controllo delle interferenze e sweep generale per i casi esclusi a diametro invariato.
