@@ -430,7 +430,8 @@ double positionOnOriginal(const Source &data, const Interval &query, const VP &c
             return inf;
         VP residual;
         for (int k = 0; k < 3; ++k) {
-            P q = affineBezier(candidate[k], (I(lo) - I(query.lo)) / (I(query.hi) - I(query.lo)),
+            P q = lo == query.lo && hi == query.hi ? candidate[k] :
+                  affineBezier(candidate[k], (I(lo) - I(query.lo)) / (I(query.hi) - I(query.lo)),
                                (I(hi) - I(query.lo)) / (I(query.hi) - I(query.lo)));
             residual[k] = sum(restrictP(s.h[k], a, b), product(q, weight), true);
         }
@@ -550,7 +551,8 @@ struct MappedPosition {
     CurveFitSourceSpan map;
     std::shared_ptr<Source> source;
 };
-CurveFitErrorBound positionFactory(const std::vector<CurveFitSourceSpan> &input) {
+template <typename Poles>
+std::function<double(const Interval &, const Poles &)> positionFactory(const std::vector<CurveFitSourceSpan> &input) {
     cancellationPoint();
     if (input.empty())
         throw std::domain_error("fit posizione: nessun tratto sorgente");
@@ -582,7 +584,7 @@ CurveFitErrorBound positionFactory(const std::vector<CurveFitSourceSpan> &input)
             throw std::domain_error("fit posizione: budget totale coefficienti esaurito");
         spans->push_back({map, std::move(data)});
     }
-    return [spans](const Interval &query, const std::array<Vec3, 4> &poles) {
+    return [spans](const Interval &query, const Poles &poles) {
         cancellationPoint();
         if (!query.isFinite() || !(query.lo < query.hi) || query.lo < spans->front().map.fitRange.lo ||
             query.hi > spans->back().map.fitRange.hi)
@@ -629,8 +631,16 @@ CurveFitErrorBound positionFactory(const std::vector<CurveFitSourceSpan> &input)
                 return (I(m.fitRange.lo) + fraction * targetWidth - I(query.lo)) / (I(query.hi) - I(query.lo));
             };
             VP pulledBack;
-            for (int k = 0; k < 3; ++k)
-                pulledBack[k] = affineBezier(candidate[k], toCandidate(sourceQuery.lo), toCandidate(sourceQuery.hi));
+            if (query.lo == m.fitRange.lo && query.hi == m.fitRange.hi) {
+                // Il dominio completo coincide esattamente. Evita la
+                // propagazione intervallare di due identità consecutive.
+                pulledBack = candidate;
+                if (m.reversed)
+                    for (auto &row : pulledBack) std::reverse(row.begin(), row.end());
+            } else {
+                for (int k = 0; k < 3; ++k)
+                    pulledBack[k] = affineBezier(candidate[k], toCandidate(sourceQuery.lo), toCandidate(sourceQuery.hi));
+            }
             const double error = positionOnOriginal(*it->source, sourceQuery, pulledBack);
             if (!std::isfinite(error))
                 return inf;
@@ -1657,7 +1667,13 @@ SurfaceCurveFitData surfaceCompositionErrorBound(const SurfacePtr &surface, cons
     return result.bound ? result : affineSurfaceCompositionErrorBound(surface, pcurve, range);
 }
 CurveFitErrorBound curvePositionErrorBound(const std::vector<CurveFitSourceSpan> &spans) {
-    return positionFactory(spans);
+    return positionFactory<std::array<Vec3, 4>>(spans);
+}
+double bezierPositionErrorBound(const CurveFitSourceSpan &source, const std::vector<Vec3> &poles) {
+    if (poles.size() < 2 || poles.size() > 10)
+        return inf;
+    const auto bound = positionFactory<std::vector<Vec3>>({source});
+    return bound ? bound(source.fitRange, poles) : inf;
 }
 CurveFitErrorBound planeProjectionErrorBound(const Curve<3> &source,const Interval &range,const Plane &plane,
                                               const Vec3 &direction) {

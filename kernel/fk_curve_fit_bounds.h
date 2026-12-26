@@ -48,6 +48,8 @@ struct CurveFitSourceSpan {
 // Line/NURBS and their Trimmed/Transformed wrappers preserve their original
 // parameter. Empty if any source kind is unsupported; never a partial bound.
 CurveFitErrorBound curvePositionErrorBound(const std::vector<CurveFitSourceSpan> &spans);
+// Single polynomial Bezier row through degree nine, on the full affine source map.
+double bezierPositionErrorBound(const CurveFitSourceSpan &source, const std::vector<Vec3> &poles);
 
 // Directional projection onto the ORIGINAL Plane parameterization. Line/
 // positive-weight NURBS with Trimmed/Transformed wrappers are snapshotted;
