@@ -42,7 +42,7 @@ struct ResolvedRef {
 };
 
 // Conserva il comportamento storico dei riferimenti privi di nome.
-enum class GeometryRefTopology { Legacy, RequireName };
+enum class GeometryRefTopology { Legacy, RequireName, RequireNamedEndpoint };
 
 // Risolve il riferimento per il corpo `owner` (i corpi usati devono avere indice minore).
 bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,

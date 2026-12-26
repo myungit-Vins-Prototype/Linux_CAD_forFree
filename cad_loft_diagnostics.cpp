@@ -91,7 +91,7 @@ Kernel::SurfaceTangencies surfaceTangencies(const ExtrusionObject &d, int owner,
     const bool extension = d.extendLinear && (d.feature == BodyFeature::SheetExtend ||
         (d.feature == BodyFeature::SurfaceTools && d.surfaceTool.mode == 0));
     if (d.operation >= 0 || (!extension && d.feature != BodyFeature::Loft && d.feature != BodyFeature::Ruled
-        && d.feature != BodyFeature::FillSurface)) return {};
+        && d.feature != BodyFeature::FillSurface && d.feature != BodyFeature::BoundarySurface)) return {};
     QString error;
     const auto path = [&](const QVector<GeometryRef> &refs) {
         std::vector<PathSegment> result;
@@ -148,17 +148,24 @@ Kernel::SurfaceTangencies surfaceTangencies(const ExtrusionObject &d, int owner,
             }
             return result;
         }
-        if (d.feature == BodyFeature::FillSurface) {
+        if (d.feature == BodyFeature::FillSurface || d.feature == BodyFeature::BoundarySurface) {
             std::vector<FillContact> contacts;
             for (int i = 0; i < d.ruledSecond.size(); ++i) {
                 int order = d.fillFaceContinuities.value(i, -1);
                 if (order < 0) order = d.fillContinuity;
-                if (!order) continue;
+                if (!order && d.boundaryProfiles.isEmpty()) continue;
                 const auto support = face(d.ruledSecond[i]);
                 if (support.face.valid()) contacts.push_back({support.body, support.face, -1, order});
             }
-            if (contacts.empty()) return {};
-            return fillTangencies(path(d.planarRefs), contacts, d.fillContinuity);
+            if (d.boundaryProfiles.isEmpty()) return fillTangencies(path(d.planarRefs), contacts, d.fillContinuity);
+            std::vector<PathSegment> boundary;
+            std::vector<BoundaryProfile> profiles;
+            for (int i = 0; i < d.planarRefs.size(); ++i) {
+                const auto pieces = path({d.planarRefs[i]});
+                boundary.insert(boundary.end(), pieces.begin(), pieces.end());
+                profiles.resize(boundary.size(), d.boundaryProfiles.value(i));
+            }
+            return fillTangencies(boundary, contacts, d.fillContinuity, profiles);
         }
         LoftOptions options;
         options.ruled = d.loftRuled;

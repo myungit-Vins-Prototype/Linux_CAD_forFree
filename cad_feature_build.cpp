@@ -66,6 +66,57 @@ void synchronizeSketchPlane(ExtrusionObject &body, const QVector<SketchObject> &
         body.plane = sketches.at(body.sketchIndex).plane;
 }
 
+// Un ponte e il bordo che chiude il contorno hanno gli stessi due
+// vertici. Fra i discendenti omonimi usa solo un'incidenza univoca.
+// Aggiorna i punti di riconoscimento su copie locali, senza riscrivere
+// i riferimenti memorizzati né usare gli indici precedenti.
+void locateBridgeBoundary(QVector<GeometryRef> &contour, QVector<GeometryRef> &supports, int owner,
+                          const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies) {
+    using namespace Kernel;
+    if (contour.size() != 2) return;
+    const int i = contour[0].kind == 4 ? 0 : 1;
+    auto &ref = contour[i];
+    const auto &other = contour[1-i];
+    if (ref.kind != 4 || ref.point.name.isEmpty() || other.kind != 9) return;
+    const int source = referenceBody(ref, owner, bodies);
+    if (source < 0 || !bodies[source].forgeBody) return;
+    const Body &shape = *bodies[source].forgeBody;
+    const auto names = elementNamesOf(shape);
+    if (!names) return;
+    const auto candidates = names->find(EntityKind::Edge, ref.point.name.toStdString());
+    if (candidates.size() < 2) return;
+    std::vector<PathSegment> path;
+    if (!geometryRefPath(other, owner, sketches, bodies, path, nullptr) || path.size() != 1) return;
+    const auto &piece = path.front();
+    const auto a = piece.curve->point(piece.range.lo), b = piece.curve->point(piece.range.hi);
+    if (distance(a, b) <= linearResolution()) return;
+    EdgeId match;
+    for (int candidate : candidates) {
+        const EdgeId id(candidate);
+        if (!shape.contains(id)) continue;
+        const auto &edge = shape.edge(id);
+        if (int(edge.curve->type()) != ref.point.geometry) continue;
+        const auto p = edge.curve->point(edge.range.lo), q = edge.curve->point(edge.range.hi);
+        const auto sameEnds = [&](const Vec3 &x, const Vec3 &y) {
+            return distance(a, x) <= linearResolution() && distance(b, y) <= linearResolution();
+        };
+        if (!sameEnds(p, q) && !sameEnds(q, p)) continue;
+        if (match.valid()) return;
+        match = id;
+    }
+    if (!match.valid()) return;
+    const auto &edge = shape.edge(match);
+    const auto mid = edge.curve->point(edge.range.lo + .5 * edge.range.length());
+    const auto anchor = [&](EdgePoint &point) { point.x = mid.x(); point.y = mid.y(); point.z = mid.z(); };
+    anchor(ref.point);
+    if (!shape.isLaminar(match) || supports.size() != 1) return;
+    auto &contact = supports.front();
+    if (contact.kind != 5 || contact.point.name.isEmpty() || referenceBody(contact, owner, bodies) != source) return;
+    const auto face = shape.finFace(edge.forward.valid() ? edge.forward : edge.backward);
+    const auto faces = names->find(EntityKind::Face, contact.point.name.toStdString());
+    if (std::find(faces.begin(), faces.end(), face.index) != faces.end()) anchor(contact.point);
+}
+
 // Tratti dei contorni senza ripetizioni: rigenerando la storia con una
 // topologia diversa a monte piu' riferimenti (frammenti di un vecchio
 // bordo) possono indicare lo stesso spigolo, che nel loop va una volta.
@@ -682,24 +733,16 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
             body.solid = false;
             return;
         }
-        case BodyFeature::BoundarySurface: {
-            std::vector<ForgeCad::Kernel::PathSegment> segments;
-            for (const GeometryRef &ref : body.planarRefs) {
-                std::vector<ForgeCad::Kernel::PathSegment> pieces;
-                QString reason;
-                if (!ForgeCad::geometryRefPath(ref, index, sketches, bodies, pieces, &reason)) {
-                    body.error = QStringLiteral("Curva del contorno: %1.").arg(reason);
-                    return;
-                }
-                appendDistinctSegments(segments, pieces);
-            }
-            body.forgeBody = ForgeCad::forgeBoundarySurface(segments, &body.error);
-            body.solid = false;
-            return;
-        }
+        case BodyFeature::BoundarySurface:
         case BodyFeature::FillSurface: {
+            std::vector<ForgeCad::Kernel::BoundaryProfile> profiles;
+            if (!body.boundaryProfiles.isEmpty() && body.boundaryProfiles.size() != body.planarRefs.size()) {
+                body.error = QStringLiteral("Numero di profili diverso dalle curve del contorno.");
+                return;
+            }
             const auto paths = [&](const QVector<GeometryRef> &refs, const QString &what, std::vector<ForgeCad::Kernel::PathSegment> &segments) {
-                for (const GeometryRef &ref : refs) {
+                for (int i = 0; i < refs.size(); ++i) {
+                    const auto &ref = refs[i];
                     std::vector<ForgeCad::Kernel::PathSegment> pieces;
                     QString reason;
                     if (!ForgeCad::geometryRefPath(ref, index, sketches, bodies, pieces, &reason)) {
@@ -707,14 +750,32 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                         return false;
                     }
                     appendDistinctSegments(segments, pieces);
+                    if (body.feature == BodyFeature::BoundarySurface && !body.boundaryProfiles.isEmpty())
+                        profiles.resize(segments.size(), body.boundaryProfiles[i]);
                 }
                 return true;
             };
             std::vector<ForgeCad::Kernel::PathSegment> boundary, guides;
-            if (!paths(body.planarRefs, QStringLiteral("Curva del contorno"), boundary)) return;
-            if (!paths(body.ruledFirst, QStringLiteral("Curva guida"), guides)) return;
+            const bool patch = body.feature == BodyFeature::BoundarySurface;
+            auto contour = body.planarRefs;
+            auto supports = body.ruledSecond;
+            if (patch) locateBridgeBoundary(contour, supports, index, sketches, bodies);
+            if (!paths(contour, QStringLiteral("Curva del contorno"), boundary)) return;
+            if (patch) {
+                bool constrained = std::any_of(profiles.begin(), profiles.end(), [](const auto &p) { return p.continuity == 1; });
+                const bool inherit = profiles.empty() || std::any_of(profiles.begin(), profiles.end(), [](const auto &p) { return p.continuity < 0; });
+                for (int i = 0; inherit && i < body.ruledSecond.size(); ++i) {
+                    const int order = body.fillFaceContinuities.value(i, -1);
+                    if ((order < 0 ? body.fillContinuity : order) > 0) constrained = true;
+                }
+                if (!constrained) {
+                    body.forgeBody = ForgeCad::forgeBoundarySurface(boundary, &body.error);
+                    body.solid = false;
+                    return;
+                }
+            } else if (!paths(body.ruledFirst, QStringLiteral("Curva guida"), guides)) return;
             QVector<QPair<ForgeCad::ForgeBody, EdgePoint>> contacts;
-            for (const GeometryRef &ref : body.ruledSecond) {
+            for (const GeometryRef &ref : std::as_const(supports)) {
                 if (ref.kind != 5 || ref.index < 0 || ref.index >= index || ref.index >= bodies.size() || !bodies.at(ref.index).forgeBody) {
                     body.error = QStringLiteral("Una faccia adiacente non esiste piu'.");
                     return;
@@ -722,7 +783,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 contacts.append({bodies.at(ref.index).forgeBody, ref.point});
             }
             body.forgeBody = ForgeCad::forgeFillSurface(boundary, guides, contacts, body.fillContinuity, body.fillInfluence,
-                                                        body.fillGuideWeight, &body.error, &body.notice, body.fillFaceInfluences, body.fillShapeFace, body.fillShapeWeight, body.fillFaceContinuities);
+                                                        body.fillGuideWeight, &body.error, &body.notice, body.fillFaceInfluences, body.fillShapeFace, body.fillShapeWeight, body.fillFaceContinuities, patch, profiles);
             body.solid = false;
             return;
         }

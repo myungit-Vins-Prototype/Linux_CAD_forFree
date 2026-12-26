@@ -56,6 +56,9 @@ struct TessellationOptions {
     // Vuoto = corpo intero. Le anteprime locali possono limitare sia la
     // triangolazione sia il campionamento dei bordi alle sole facce indicate.
     std::vector<FaceId> faces;
+    // Vista ombreggiata: scarto angolare della normale interpolata a metà
+    // delle corde NURBS (radianti). Zero conserva la sola verifica geometrica.
+    double normalInterpolationAngle = 0.;
 };
 
 struct FaceMesh {

@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 
+#include "kernel/fk_boundary_profile.h"
 #include "cad_build_diagnostic.h"
 #include "cad_display_vectors.h"
 #include "cad_document_version.h"
@@ -1006,6 +1007,7 @@ struct ExtrusionObject {
     QVector<double> fillFaceInfluences;
     int fillShapeFace = -1; // indice di ruledSecond, -1 forma libera
     double fillShapeWeight = 1.0;
+    QVector<ForgeCad::Kernel::BoundaryProfile> boundaryProfiles; // in ordine planarRefs
     QVector<int> fillFaceContinuities; // -1 eredita; altrimenti G0/G1/G2 per ruledSecond
     SurfaceToolParameters surfaceTool;
     VolumetricStructureParameters volumeStructure;

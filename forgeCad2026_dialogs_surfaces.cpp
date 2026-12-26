@@ -1602,103 +1602,23 @@ bool ruledDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     return accepted;
 }
 
-bool boundaryDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
-                           const std::function<QString(const ExtrusionObject &)> &apply) {
+static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
+                       const std::function<QString(const ExtrusionObject &)> &apply, bool patch) {
     ExtrusionObject definition = initial;
     definition.operation = -1;
-    definition.feature = BodyFeature::BoundarySurface;
+    definition.feature = patch ? BodyFeature::BoundarySurface : BodyFeature::FillSurface;
+    // Le superfici tra curve storiche non hanno supporti. Il valore
+    // predefinito G1 di Riempimento non deve alterarne la costruzione.
+    if (patch) {
+        definition.ruledFirst.clear();
+        definition.fillShapeFace = -1;
+        if (definition.ruledSecond.isEmpty()) definition.fillContinuity = 0;
+    }
     FunctionDialogPanel dialog(window);
-    dialog.setSizeIdentity(QStringLiteral("boundary"));
+    if (patch) dialog.setSizeIdentity(QStringLiteral("boundary"));
+    else dialog.setSizeIdentity(QStringLiteral("fill"), {QStringLiteral("fillDialog")});
     if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
-    dialog.setWindowTitle(title);
-    dialog.setModal(false);
-    auto *form = dialog.createScrollableForm();
-    auto *curvesLabel = new GeometryReferenceList(dialog, viewport, QStringLiteral("boundaryEdges"));
-    auto *pickButton = new QPushButton(QStringLiteral("Scegli nella vista"), &dialog);
-    pickButton->setCheckable(true);
-    auto *clearButton = new QPushButton(QStringLiteral("Azzera"), &dialog);
-    auto *pickRow = new QWidget(&dialog);
-    auto *pickLayout = new QHBoxLayout(pickRow);
-    pickLayout->setContentsMargins(0, 0, 0, 0);
-    pickLayout->addWidget(pickButton, 1);
-    pickLayout->addWidget(clearButton);
-    auto *loopBox = new QCheckBox(QStringLiteral("Bordo libero intero delle superfici"), &dialog);
-    loopBox->setChecked(true);
-    loopBox->setToolTip(QStringLiteral("Un clic su un bordo libero di una superficie sceglie (o toglie) tutto il suo loop"));
-    form->addRow(QStringLiteral("Contorno:"), curvesLabel);
-    form->addRow(QString(), pickRow);
-    form->addRow(QString(), loopBox);
-    form->addRow(wrappedNote(QStringLiteral("Le curve, in qualsiasi ordine, devono formare un contorno chiuso anche sghembo. Gli angoli vivi "
-                                           "dividono il contorno in 3 o 4 lati (un contorno liscio in 4 parti uguali); la superficie li "
-                                           "raccorda come una patch di Coons."), &dialog));
-    auto *status = new FunctionMessage(&dialog);
-    status->setMinimumWidth(280);
-    form->addRow(status);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    form->addRow(buttons);
-    std::unique_ptr<PreviewScope> scope;
-    const auto setStatus = [status](const QString &text, bool error) {
-        setFunctionMessageRole(status, error ? FunctionMessageRole::Error : FunctionMessageRole::Information);
-        status->setText(text);
-    };
-    CurvePicker picker;
-    picker.viewport = viewport;
-    picker.owner = replaced;
-    picker.status = setStatus;
-    picker.wholeLoop = loopBox;
-    const auto refresh = [&] {
-        curvesLabel->setReferences(definition.planarRefs);
-        pickButton->setChecked(picker.active != nullptr);
-        viewport->setReferenceMarks(definition.planarRefs);
-        if (definition.planarRefs.isEmpty()) {
-            scope->label->setText(QStringLiteral("scegli le curve del contorno"));
-            viewport->clearPreview();
-            return;
-        }
-        if (picker.active) {
-            scope->label->setText(QStringLiteral("termina la selezione per vedere l’anteprima"));
-            viewport->clearPreview();
-            return;
-        }
-        scope->request(definition);
-    };
-    picker.changed = refresh;
-    QObject::connect(pickButton, &QPushButton::clicked, &dialog, [&] {
-        if (picker.active) picker.stop();
-        else picker.start(&definition.planarRefs);
-        refresh();
-    });
-    QObject::connect(clearButton, &QPushButton::clicked, &dialog, [&] {
-        definition.planarRefs.clear();
-        refresh();
-    });
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    const auto commit = [&]() -> QString {
-        if (definition.planarRefs.isEmpty()) return QStringLiteral("Scegli le curve del contorno.");
-        return apply(definition);
-    };
-    const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
-        scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);
-        picker.install();
-        if (definition.planarRefs.isEmpty() && replaced < 0) picker.start(&definition.planarRefs);
-        refresh();
-    });
-    viewport->cancelReferencePick();
-    viewport->setReferencePickCallback(nullptr);
-    viewport->setReferenceMarks({});
-    scope.reset();
-    return accepted;
-}
-
-bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
-                       const std::function<QString(const ExtrusionObject &)> &apply) {
-    ExtrusionObject definition = initial;
-    definition.operation = -1;
-    definition.feature = BodyFeature::FillSurface;
-    FunctionDialogPanel dialog(window);
-    dialog.setSizeIdentity(QStringLiteral("fill"), {QStringLiteral("fillDialog")});
-    if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
-    dialog.setObjectName(QStringLiteral("fillDialog"));
+    dialog.setObjectName(patch ? QStringLiteral("boundaryDialog") : QStringLiteral("fillDialog"));
     dialog.setWindowTitle(title);
     dialog.setModal(false);
     auto *form = dialog.createScrollableForm();
@@ -1721,7 +1641,7 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
         layout->addWidget(r.clear);
         return r;
     };
-    const ListRow boundaryRow = listRow(QStringLiteral("Scegli il contorno"), QStringLiteral("fillBoundaryEdges")),
+    const ListRow boundaryRow = listRow(QStringLiteral("Scegli il contorno"), patch ? QStringLiteral("boundaryEdges") : QStringLiteral("fillBoundaryEdges")),
                   guideRow = listRow(QStringLiteral("Scegli le guide"), QStringLiteral("fillGuideEdges")),
                   faceRow = listRow(QStringLiteral("Scegli le facce"));
     auto *faceList = new QListWidget(&dialog);
@@ -1741,9 +1661,9 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     loopBox->setToolTip(QStringLiteral("Un clic su un bordo libero di una superficie sceglie (o toglie) tutto il suo loop"));
     auto *continuityBox = new QComboBox(&dialog);
     continuityBox->addItems({QStringLiteral("Contatto (G0)"), QStringLiteral("Tangenza (G1)"), QStringLiteral("Curvatura (G2)")});
+    continuityBox->setObjectName(patch ? "boundaryContinuity" : "fillContinuity");
     continuityBox->setCurrentIndex(qBound(0, definition.fillContinuity, 2));
-    continuityBox->setToolTip(QStringLiteral("Le frecce indicano come proseguono le facce sul bordo. Azzurro per G1, ambra per G2."));
-    continuityBox->setToolTip(QStringLiteral("Raccordo con le facce adiacenti lungo i tratti del contorno che stanno sul loro bordo"));
+    continuityBox->setToolTip(QStringLiteral("Le frecce indicano la continuazione delle facce adiacenti. Azzurro per G1, ambra per G2."));
     auto *contactContinuity=new QComboBox(&dialog);contactContinuity->setObjectName("fillContactContinuity");contactContinuity->addItems({QStringLiteral("Eredita continuita comune"),QStringLiteral("Contatto G0"),QStringLiteral("Tangenza G1"),QStringLiteral("Curvatura G2")});
     auto *influenceBox = new ForgeCad::ExpressionSpinBox(&dialog);
     influenceBox->setObjectName(QStringLiteral("fillFaceInfluence"));
@@ -1766,15 +1686,47 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     form->addRow(QStringLiteral("Contorno:"), boundaryRow.label);
     form->addRow(QString(), boundaryRow.row);
     form->addRow(QString(), loopBox);
-    form->addRow(QStringLiteral("Guide:"), guideRow.label);
-    form->addRow(QString(), guideRow.row);
+    using Profile = ForgeCad::Kernel::BoundaryProfile;
+    auto *edges = static_cast<GeometryReferenceList *>(boundaryRow.label);
+    auto previousContour = definition.planarRefs;
+    auto profiles = definition.boundaryProfiles;
+    profiles.resize(previousContour.size());
+    QComboBox *profileMode = nullptr, *profileDirection = nullptr;
+    ForgeCad::ExpressionSpinBox *profileInfluence = nullptr;
+    if (patch) {
+        profileMode = new QComboBox(&dialog);
+        profileMode->setObjectName("boundaryProfileContinuity");
+        profileMode->addItems({QStringLiteral("Eredita dalla faccia"), QStringLiteral("Contatto G0"), QStringLiteral("Tangenza G1")});
+        profileDirection = new QComboBox(&dialog);
+        profileDirection->setObjectName("boundaryProfileDirection");
+        profileDirection->addItems({QStringLiteral("Automatica"), QStringLiteral("Asse X"), QStringLiteral("Asse Y"), QStringLiteral("Asse Z")});
+        profileDirection->setToolTip(QStringLiteral("Direzione trasversale. Automatica usa la faccia adiacente, la normale al piano della curva libera o la direzione interna per rette e curve sghembe."));
+        profileInfluence = new ForgeCad::ExpressionSpinBox(&dialog);
+        profileInfluence->setObjectName("boundaryProfileInfluence");
+        profileInfluence->setLengthMeasurement(false);
+        profileInfluence->setRange(.05, 20.);
+        profileInfluence->setDecimals(3);
+        profileInfluence->setSingleStep(.1);
+        profileInfluence->setKeyboardTracking(false);
+        profileInfluence->setToolTip(QStringLiteral("1 equivale al 100% della forza naturale di tangenza."));
+        form->addRow(QStringLiteral("Curva selezionata:"), profileMode);
+        form->addRow(QStringLiteral("Direzione G1:"), profileDirection);
+        form->addRow(QStringLiteral("Influenza curva:"), profileInfluence);
+        guideRow.label->hide();
+        guideRow.row->hide();
+        form->addRow(QStringLiteral("Continuità facce:"), continuityBox);
+    } else {
+        form->addRow(QStringLiteral("Guide:"), guideRow.label);
+        form->addRow(QString(), guideRow.row);
+    }
     form->addRow(QStringLiteral("Facce adiacenti:"), faceRow.label);
     form->addRow(QString(), faceRow.row);
     form->addRow(QString(), faceList);
-    form->addRow(QStringLiteral("Continuita':"), continuityBox);
-    form->addRow(QStringLiteral("Continuita faccia selezionata:"),contactContinuity);
+    if (!patch) form->addRow(QStringLiteral("Continuità:"), continuityBox);
+    form->addRow(QStringLiteral("Continuità faccia selezionata:"),contactContinuity);
     form->addRow(QStringLiteral("Influenza faccia selezionata:"), influenceBox);
-    form->addRow(QStringLiteral("Peso delle guide:"), weightBox);
+    if (patch) weightBox->hide();
+    else form->addRow(QStringLiteral("Peso delle guide:"), weightBox);
     auto *shapeBox = new QCheckBox(QStringLiteral("Usa la faccia selezionata per guidare la forma"), &dialog);
     shapeBox->setObjectName(QStringLiteral("fillShapeFace"));
     shapeBox->setToolTip(QStringLiteral("Guida la curvatura interna dalla faccia scelta, mantenendo i contatti con le altre facce."));
@@ -1782,13 +1734,21 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     shapeWeightBox->setLengthMeasurement(false);
     shapeWeightBox->setObjectName(QStringLiteral("fillShapeWeight"));shapeWeightBox->setRange(0,10);shapeWeightBox->setDecimals(3);
     shapeWeightBox->setValue(definition.fillShapeWeight);shapeWeightBox->setKeyboardTracking(false);
-    form->addRow(shapeBox);form->addRow(QStringLiteral("Influenza sulla forma interna:"),shapeWeightBox);
-
-    form->addRow(wrappedNote(QStringLiteral("Il contorno chiuso (in qualsiasi ordine) delimita la superficie, che passa per le curve guida "
+    if (patch) {
+        shapeBox->hide();
+        shapeWeightBox->hide();
+        form->addRow(wrappedNote(QStringLiteral("Seleziona una curva del contorno per regolarne la G1 anche senza faccia. Il valore della curva prevale sulla faccia. "
+            "G1 prosegue la tangenza e G2 anche la curvatura sui bordi delle facce adiacenti. "
+            "Rileva le facce o sceglile nella vista. L’influenza 1 è quella naturale. Controlla gli scarti nell’esito."), &dialog));
+    } else {
+        form->addRow(shapeBox);
+        form->addRow(QStringLiteral("Influenza sulla forma interna:"),shapeWeightBox);
+        form->addRow(wrappedNote(QStringLiteral("Il contorno chiuso (in qualsiasi ordine) delimita la superficie, che passa per le curve guida "
                                            "interne. Dove il contorno sta sul bordo di una faccia adiacente la superficie la continua in "
                                            "tangenza o in curvatura; vicino a quei bordi le guide pesano meno, cosi' una guida che arriva "
                                            "con un'altra pendenza non crea una piega. In G1 la curvatura delle facce suggerisce la forma del "
                                            "raccordo; in G2 viene richiesta anche la continuita' di curvatura. L'influenza regola la forma."), &dialog));
+    }
     auto *result = new FunctionMessage(&dialog);
     setFunctionMessageRole(result, FunctionMessageRole::Information);
     form->addRow(QStringLiteral("Esito:"), result);
@@ -1809,7 +1769,7 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     picker.wholeLoop = loopBox;
     picker.faceList = &definition.ruledSecond;
     // Facce adiacenti proposte finche' non si scelgono a mano.
-    bool autoFaces = replaced < 0 && definition.ruledSecond.isEmpty();
+    bool autoFaces = (patch || replaced < 0) && definition.ruledSecond.isEmpty();
     const auto detect = [&] {
         definition.ruledSecond.clear();
         const int limit = replaced < 0 ? int(viewport->extrusions().size()) : replaced;
@@ -1843,6 +1803,20 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
         shapeWeightBox->setEnabled(definition.fillShapeFace>=0 && effective(definition.fillShapeFace)>0);
         influenceBox->setEnabled(effective(row) > 0 && row >= 0 && row < definition.fillFaceInfluences.size());
         if (row >= 0 && row < definition.fillFaceInfluences.size()) influenceBox->setValue(definition.fillFaceInfluences[row]);
+    };
+    const auto syncProfile = [&] {
+        const QSignalBlocker modeBlock(profileMode), directionBlock(profileDirection), strengthBlock(profileInfluence);
+        const int row = edges->currentRow();
+        const Profile p = profiles.value(row);
+        profileMode->setEnabled(row >= 0);
+        profileMode->setCurrentIndex(p.continuity + 1);
+        profileDirection->setEnabled(p.continuity == 1);
+        profileInfluence->setEnabled(p.continuity == 1);
+        profileDirection->setCurrentIndex(p.direction);
+        profileInfluence->setValue(p.influence);
+    };
+    const auto hasLocalG1 = [&] {
+        return std::any_of(profiles.cbegin(), profiles.cend(), [](const Profile &p) { return p.continuity == 1; });
     };
     const auto refresh = [&] {
         // Rileva/picking possono riordinare o rimuovere facce: conserva il
@@ -1878,11 +1852,34 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
             }
             faceList->setCurrentRow(selectedRow >= 0 ? selectedRow : faceList->count() ? 0 : -1);
         }
-        static_cast<GeometryReferenceList *>(boundaryRow.label)->setReferences(definition.planarRefs);
+        edges->setReferences(definition.planarRefs);
+        if (patch) {
+            QVector<Profile> mapped;
+            bool overridden = false;
+            for (int i = 0; i < definition.planarRefs.size(); ++i) {
+                Profile p;
+                for (int j = 0; j < previousContour.size(); ++j)
+                    if (GeometryReferenceList::sameReference(definition.planarRefs[i], previousContour[j])) {
+                        p = profiles.value(j);
+                        break;
+                    }
+                mapped.append(p);
+                if (p.continuity < 0) continue;
+                overridden = true;
+                auto *item = edges->item(i);
+                item->setText(item->text() + (p.continuity == 0 ? QStringLiteral(" — G0")
+                    : QStringLiteral(" — G1 × %1").arg(p.influence, 0, 'g', 4)));
+            }
+            previousContour = definition.planarRefs;
+            profiles = mapped;
+            definition.boundaryProfiles = overridden ? profiles : QVector<Profile>{};
+            if (edges->currentRow() < 0 && edges->count()) edges->setCurrentRow(0);
+            syncProfile();
+        }
         static_cast<GeometryReferenceList *>(guideRow.label)->setReferences(definition.ruledFirst);
         QStringList faceNames;
         for (const GeometryRef &ref : definition.ruledSecond) faceNames.append(ForgeCad::geometryRefText(ref, viewport->sketches(), viewport->extrusions()));
-        static_cast<QLabel *>(faceRow.label)->setText(faceNames.isEmpty() ? QStringLiteral("nessuna (solo contatto)") : faceNames.join(QStringLiteral(", ")));
+        static_cast<QLabel *>(faceRow.label)->setText(faceNames.isEmpty() ? (patch ? QStringLiteral("nessuna") : QStringLiteral("nessuna (solo contatto)")) : faceNames.join(QStringLiteral(", ")));
         boundaryRow.pick->setChecked(picker.active == &definition.planarRefs);
         guideRow.pick->setChecked(picker.active == &definition.ruledFirst);
         faceRow.pick->setChecked(picker.active == &definition.ruledSecond);
@@ -1903,11 +1900,33 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
             viewport->clearPreview();
             return;
         }
+        if (patch && definition.fillContinuity > 0 && definition.ruledSecond.isEmpty() && !hasLocalG1()) {
+            viewport->clearPreview();
+            result->setText(QStringLiteral("Scegli la faccia adiacente sul bordo da raccordare."));
+            return;
+        }
         result->setText(QStringLiteral("in calcolo..."));
         scope->request(definition);
     };
+    if (patch) {
+        const auto updateProfile = [&] {
+            const int row = edges->currentRow();
+            if (row < 0 || row >= profiles.size()) return;
+            const Profile previous = profiles[row];
+            const Profile p{profileMode->currentIndex() - 1, profileInfluence->value(), profileDirection->currentIndex()};
+            profiles[row] = p;
+            if (autoFaces && p.continuity == 1 && p.direction == 0 &&
+                (previous.continuity != 1 || previous.direction != 0) && definition.planarRefs[row].kind == 4) detect();
+            refresh();
+        };
+        QObject::connect(edges, &QListWidget::currentRowChanged, &dialog, syncProfile);
+        QObject::connect(profileMode, &QComboBox::currentIndexChanged, &dialog, updateProfile);
+        QObject::connect(profileDirection, &QComboBox::currentIndexChanged, &dialog, updateProfile);
+        QObject::connect(profileInfluence, &QDoubleSpinBox::valueChanged, &dialog, updateProfile);
+        profileInfluence->onReturn = updateProfile;
+    }
     picker.changed = [&] {
-        if (picker.active == &definition.planarRefs && autoFaces) detect();
+        if (picker.active == &definition.planarRefs && autoFaces && (!patch || continuityBox->currentIndex() > 0)) detect();
         refresh();
     };
     const auto toggle = [&](QVector<GeometryRef> *list) {
@@ -1944,7 +1963,10 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
         if (definition.ruledSecond.isEmpty()) setStatus(QStringLiteral("Nessuna faccia ha un bordo libero sul contorno."), false);
         refresh();
     });
-    QObject::connect(continuityBox, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(continuityBox, &QComboBox::currentIndexChanged, &dialog, [&](int order) {
+        if (patch && order > 0 && autoFaces) detect();
+        refresh();
+    });
     QObject::connect(contactContinuity,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,[&](int value){const int row=faceList->currentRow();if(row<0)return;if(previousContinuities.size()!=previousFaces.size())return;previousContinuities[row]=value-1;refresh();});
     const auto changeFaceInfluence = [&] {
         const int row = faceList->currentRow();
@@ -1966,11 +1988,14 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     weightBox->onReturn = refresh;
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     const auto commit = [&]() -> QString {
+        if (patch) profileInfluence->interpretText();
         influenceBox->interpretText();
         changeFaceInfluence();
         weightBox->interpretText();
         definition.fillContinuity = continuityBox->currentIndex();
         definition.fillGuideWeight = weightBox->value();
+        if (patch && definition.fillContinuity > 0 && definition.ruledSecond.isEmpty() && !hasLocalG1())
+            return QStringLiteral("Scegli la faccia adiacente sul bordo da raccordare.");
         if (definition.planarRefs.isEmpty()) return QStringLiteral("Scegli le curve del contorno.");
         return apply(definition);
     };
@@ -1990,6 +2015,16 @@ bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title
     viewport->setReferenceMarks({});
     scope.reset();
     return accepted;
+}
+
+bool boundaryDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
+                           const std::function<QString(const ExtrusionObject &)> &apply) {
+    return contourSurfaceDialog(window, viewport, title, replaced, initial, apply, true);
+}
+
+bool fillDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
+                       const std::function<QString(const ExtrusionObject &)> &apply) {
+    return contourSurfaceDialog(window, viewport, title, replaced, initial, apply, false);
 }
 
 bool planarDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,

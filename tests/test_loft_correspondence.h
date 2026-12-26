@@ -86,7 +86,54 @@ static void loftGuideChainControls() {
             && decoded.extrusions.front().loftGuidePaths == QVector<SketchPathRef>{expected},
             "il documento conserva la guida composta");
 }
+static void loftBridgeEndpoint() {
+    using namespace ForgeCad;
+    using namespace ForgeCad::Kernel;
+    LoftSection a, b;
+    for (auto *section : {&a, &b}) {
+        const double z = section == &a ? 0. : 10.;
+        auto curve = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0,0,0,1,1,1},
+            std::vector<Vec3>{{0,0,z}, {4,2,z}, {10,0,z}});
+        section->path = {{curve, {0,1}}};
+    }
+    const auto at = [&](double t) {
+        LoftOptions options;
+        options.reverseSections = {true, true};
+        options.correspondencePoints = {{a.path[0].curve->point(t), {0,0,0}}, {{10,0,10}, {0,0,10}}};
+        ExtrusionObject body;
+        body.feature = BodyFeature::Loft;
+        body.featureId = 852;
+        body.loftSurface = true;
+        body.forgeBody = std::make_shared<const Body>(loftSheet({a,b}, options));
+        registerFeatureGenealogy(body, 0, {}, {body});
+        return body;
+    };
+    const auto whole = at(1.);
+    const auto &shape = *whole.forgeBody;
+    SpatialBridgeEnd end;
+    end.source.kind = 4;
+    end.source.index = 0;
+    end.source.featureId = whole.featureId;
+    const auto mid = a.path[0].curve->point(.5);
+    for (auto id : shape.edges()) {
+        const auto &e = shape.edge(id);
+        if (projectPoint(*e.curve, mid, e.range).distance < 1e-9) end.source.point = edgeReference(shape, id, mid);
+    }
+    require(!end.source.point.name.isEmpty(), "nome del bordo della Loft aperta");
+    const auto trimmed = at(.25);
+    std::array<Vec3,3> jet;
+    require(spatialBridgeJet(end, 1, {}, {trimmed}, {}, jet) &&
+            distance(jet[0], a.path[0].curve->point(.25)) < 1e-9, "ponte solidale al limite mobile della Loft");
+    require(spatialBridgeJet(end, 1, {}, {whole}, {}, jet) &&
+            distance(jet[0], a.path[0].curve->point(1.)) < 1e-9, "ritorno all'estremo originale");
+    end.position = .5;
+    require(!spatialBridgeJet(end, 1, {}, {trimmed}, {}, jet), "un punto interno ambiguo non viene riagganciato");
+    end.position = 0.;
+    end.source.point.context = -1;
+    require(!spatialBridgeJet(end, 1, {}, {trimmed}, {}, jet), "nessuna scelta senza il contesto topologico");
+}
 static void loftCorrespondenceControls(bool native = false) {
+    loftBridgeEndpoint();
     loftGuideChainControls();
     using namespace ForgeCad; using namespace ForgeCad::Kernel;
     const auto check=[](bool ok,const char *text){if(!ok)throw std::runtime_error(text);};
@@ -271,7 +318,10 @@ static void loftCorrespondenceControls(bool native = false) {
         cornerEditor.copyTo(cornerLoft,{11,22});
         return cornerLoft.loftCorrespondences[0].positions[0];
     };
-    check(drag(0.12,Qt::NoModifier)==vertex,"aggancio al vertice del profilo");
+    check(view.beginReferencePick(DatumRoleCurve | DatumRoleLine, 0).isEmpty(), "picking continuo delle sezioni");
+    check(drag(0.12,Qt::NoModifier)==vertex,"presa del collegamento e aggancio al vertice durante il picking");
+    check(view.referencePicking(), "continua la scelta di sezioni fuori dalle maniglie");
+    view.cancelReferencePick();
     check(std::abs(drag(vertex,Qt::AltModifier)-vertex)>1e-5,"Alt esclude l'aggancio per tutto il trascinamento");
     cornerEditor.stop();
 
@@ -316,6 +366,85 @@ static void loftCorrespondenceControls(bool native = false) {
     check(std::abs(mixed.loftCorrespondences[0].positions[1] - extractedCorner) < 1e-8,
           "snap allo spigolo interno di una sezione estratta aperta");
     mixedEditor.stop();
+
+    // S1 C1 al 100% su una curva estratta aperta e invertita. La prima
+    // colonna può scorrere fino al vertice, ma non oltre il punto interno.
+    auto limited = mixed;
+    limited.loftCorrespondences = {{true, {1, .2, 0}}, {true, {1, .2, 0}}};
+    LoftCorrespondenceEditor limits(&view, 1, nullptr);
+    limits.initialize({11,22}, limited.loftCorrespondences);
+    limits.synchronize(limited, {11,22});
+    auto *percent = limits.findChild<QDoubleSpinBox *>("loftCorrespondencePosition");
+    auto *removeLimit = limits.findChild<QPushButton *>("loftCorrespondenceRemove");
+    auto *column = limits.findChild<QComboBox *>("loftCorrespondenceConnector");
+    check(percent && percent->isEnabled() && percent->value() == 100 && removeLimit && !removeLimit->isEnabled(),
+          "S1 C1 mobile e non eliminabile sul profilo invertito");
+    const auto startLimit = view.loftControlScreen({8, 10, 0});
+    const auto dragLimit = [&] {
+        QMouseEvent down(QEvent::MouseButtonPress, startLimit, startLimit, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove, toCorner, toCorner, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&view, &down);
+        QApplication::sendEvent(&view, &move);
+    };
+    dragLimit();
+    check(std::abs(percent->value() - 100 * extractedCorner) < 1e-5, "trascinamento S1 C1 con snap");
+    QKeyEvent cancelLimit(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&view, &cancelLimit);
+    check(percent->value() == 100, "Esc ripristina S1 C1");
+    dragLimit();
+    QMouseEvent finishLimit(QEvent::MouseButtonRelease, toCorner, toCorner, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&view, &finishLimit);
+    percent->setValue(10.);
+    limits.copyTo(limited, {11,22});
+    check(std::abs(limited.loftCorrespondences[0].positions[0] - extractedCorner) < 1e-8,
+          "il limite non scavalca il collegamento successivo");
+    percent->setValue(90.);
+    column->setCurrentIndex(2);
+    check(percent->isEnabled() && !removeLimit->isEnabled(), "anche l'ultimo limite è mobile");
+    percent->setValue(5.);
+    limits.copyTo(limited, {11,22});
+    check(limited.loftCorrespondences[0].positions == QVector<double>({.9, .2, .05}),
+          "percentuali riferite al profilo intero");
+    limits.stop();
+
+    // La sezione estratta a z=0 interseca un segmento e lo spigolo verticale
+    // del solido. Il segmento a z=10 è sovrapposto solo nella vista XY.
+    SketchObject crossing;
+    crossing.segments = {{{2, -1}, {2, 1}}};
+    view.sketches_.append(crossing);
+    crossing.customFrame = true;
+    crossing.frame.origin[2] = 10;
+    crossing.segments = {{{4, -1}, {4, 1}}};
+    view.sketches_.append(crossing);
+    ExtrusionObject block;
+    block.forgeBody = std::make_shared<const Body>(makeBox(Frame3({5, 0, -1}, {0, 0, 1}, {1, 0, 0}), 2, 1, 2));
+    view.extrusions_.append(block);
+    view.historyPosition_ = -1;
+    view.storyPosition_ = -1;
+    LoftCorrespondenceEditor contacts(&view, 2, nullptr);
+    contacts.initialize({11,22}, mixed.loftCorrespondences);
+    contacts.synchronize(mixed, {11,22});
+    const auto dragTo = [&](float x) {
+        const auto start = loftSectionPoint(mixedSections[0], mixed.loftCorrespondences[0].positions[1]);
+        const QPointF a = view.loftControlScreen({float(start.x()), float(start.y()), float(start.z())});
+        const QPointF b = view.loftControlScreen({x, 0, 0}) + QPointF(4, 0);
+        QMouseEvent down(QEvent::MouseButtonPress, a, a, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove, b, b, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent up(QEvent::MouseButtonRelease, b, b, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&view, &down);
+        QApplication::sendEvent(&view, &move);
+        QApplication::sendEvent(&view, &up);
+        contacts.copyTo(mixed, {11,22});
+        return loftSectionPoint(mixedSections[0], mixed.loftCorrespondences[0].positions[1]).x();
+    };
+    check(std::abs(dragTo(2) - 2.) < 1e-8, "snap al segmento di un altro schizzo");
+    check(std::abs(dragTo(5) - 5.) < 1e-8, "snap allo spigolo del corpo");
+    check(std::abs(dragTo(4) - 4.) > 1e-5, "nessuno snap a una falsa intersezione in proiezione");
+    view.extrusions_[1].visible = false;
+    check(std::abs(dragTo(5) - 5.) > 1e-5, "nessuno snap al corpo nascosto");
+    view.sketches_[1].visible = false;
+    check(std::abs(dragTo(2) - 2.) > 1e-5, "nessuno snap allo schizzo nascosto");
+    contacts.stop();
     std::cout<<"PASS corrispondenze: kernel, UI, riordino, codec, Undo/Redo, drag, annulla"<<std::endl;
     (void)original;
 }

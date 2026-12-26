@@ -1,6 +1,8 @@
 #include "cad_loft_correspondence_editor.h"
 #include "cad_datum.h"
 #include "cad_forge.h"
+#include "cad_kernel.h"
+#include "fk_loft_sections.h"
 #include "cad_loft_diagnostics.h"
 #include "forgeCad2026_viewport.h"
 #include <QCheckBox>
@@ -13,6 +15,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -22,6 +25,39 @@ using namespace Kernel;
 
 namespace {
 constexpr double kVertexSnapPixels = 10.0;
+
+// Costruisci i bersagli una volta alla presa del punto. Il movimento
+// successivo usa solo le proiezioni a schermo dei contatti sulla sezione.
+std::vector<PathSegment> loftSnapTargets(const CadViewport &view, int owner) {
+    std::vector<PathSegment> targets;
+    const auto &bodies = view.extrusions();
+    for (int i = 0; i < bodies.size() && (owner < 0 || i < owner); ++i) {
+        const auto &body = bodies[i].forgeBody;
+        if (!body || !view.isBodyDrawn(i)) continue;
+        for (auto id : body->edges()) {
+            const auto &edge = body->edge(id);
+            if (edge.curve) targets.push_back({edge.curve, edge.range});
+        }
+    }
+    const auto &sketches = view.sketches();
+    const auto steps = view.storyboard();
+    QSet<int> later;
+    for (int p = view.storyboardPosition(); p < steps.size(); ++p)
+        if (steps[p].sketch) later.insert(steps[p].index);
+    for (int i = 0; i < sketches.size(); ++i) {
+        const auto &sketch = sketches[i];
+        if (!sketch.visible || sketch.historyRebuildPending || later.contains(i)) continue;
+        for (int j = 0; j < sketch.segments.size(); ++j) {
+            if (!isSketchEntityVisible(sketch, 0, j, view.sketchConstructionVisible())) continue;
+            const auto &line = sketch.segments[j];
+            const auto a = sketchToWorld(line.first, sketch), b = sketchToWorld(line.second, sketch);
+            const double length = distance(a, b);
+            if (length > linearResolution())
+                targets.push_back({std::make_shared<Line<3>>(a, b - a), {0., length}});
+        }
+    }
+    return targets;
+}
 
 std::vector<Vec3> sectionSnapVertices(const std::vector<PathSegment> &path) {
     std::vector<Vec3> vertices;
@@ -203,9 +239,7 @@ LoftCorrespondenceEditor::LoftCorrespondenceEditor(CadViewport *viewport, int ow
     });
     connect(remove_, &QPushButton::clicked, this, [this] {
         const int c = connector_->currentIndex();
-        if (c < 0 || keys_.isEmpty() || locked(0, c))
-            return;
-        if (values_[keys_.front()].positions.size() <= (closed_ ? 1 : 2))
+        if (!canRemoveColumn(c))
             return;
         for (int key : keys_)
             values_[key].positions.removeAt(c);
@@ -323,8 +357,9 @@ void LoftCorrespondenceEditor::rebuild() {
             connector_->setCurrentIndex(qBound(0, column, connector_->count() - 1));
             updatePoints();
             status_->setText(QStringLiteral(
-                "Trascina i punti S · C per agganciarli ai vertici del profilo. Alt + clic e trascinamento "
-                "disattiva l’aggancio. Gli estremi delle sezioni aperte restano fissi. Esc annulla il trascinamento."));
+                "Trascina i punti S · C lungo la sezione. Aggancio a vertici, bordi dei corpi e segmenti "
+                "degli schizzi. Alt sospende gli agganci. Esc annulla. Sulle sezioni aperte il primo e "
+                "l’ultimo punto delimitano il tratto usato dalla Loft."));
         } else
             status_->setText(
                 QStringLiteral("Attiva i collegamenti per correggere cucitura, verso e corrispondenza dei profili."));
@@ -346,9 +381,15 @@ void LoftCorrespondenceEditor::updatePoints() {
     }
     viewport_->update();
 }
-bool LoftCorrespondenceEditor::locked(int r, int c) const {
-    if(r>=0 && r<int(sections_.size()) && sections_[r].point)return true;
-    return !closed_ && r >= 0 && r < keys_.size() && (c == 0 || c == values_[keys_[r]].positions.size() - 1);
+bool LoftCorrespondenceEditor::fixedSection(int r) const {
+    return r < 0 || r >= int(sections_.size()) || sections_[r].point.has_value();
+}
+bool LoftCorrespondenceEditor::canRemoveColumn(int c) const {
+    const int count = connector_->count();
+    // Sui profili aperti i limiti si spostano, ma una colonna di bordo
+    // deve esistere da entrambi i lati anche con collegamenti interni.
+    return !keys_.isEmpty() && c >= 0 && c < count
+        && (closed_ ? count > 1 : c > 0 && c + 1 < count);
 }
 void LoftCorrespondenceEditor::updateWidgets() {
     const int r = section_->currentIndex(), c = connector_->currentIndex();
@@ -356,10 +397,10 @@ void LoftCorrespondenceEditor::updateWidgets() {
     const QSignalBlocker block(position_), blockReverse(reverse_);
     section_->setEnabled(valid);
     connector_->setEnabled(valid);
-    position_->setEnabled(valid && !locked(r, c));
+    position_->setEnabled(valid && !fixedSection(r));
     reverse_->setEnabled(valid && !sections_[r].point);
     add_->setEnabled(valid && connector_->count() < 64);
-    remove_->setEnabled(valid && !locked(r, c) && connector_->count() > (closed_ ? 1 : 2));
+    remove_->setEnabled(valid && canRemoveColumn(c));
     if (valid) {
         position_->setValue(100 * values_[keys_[r]].positions[c]);
         reverse_->setChecked(values_[keys_[r]].reverse);
@@ -368,9 +409,23 @@ void LoftCorrespondenceEditor::updateWidgets() {
 }
 void LoftCorrespondenceEditor::setPosition(double value) {
     const int r = section_->currentIndex(), c = connector_->currentIndex();
-    if (r < 0 || c < 0 || r >= keys_.size() || locked(r, c))
+    if (r < 0 || c < 0 || r >= keys_.size() || fixedSection(r))
         return;
-    values_[keys_[r]].positions[c] = value;
+    auto &positions = values_[keys_[r]].positions;
+    if (c >= positions.size()) return;
+    if (!closed_) {
+        // La percentuale si riferisce sempre al profilo sorgente, anche
+        // quando l'orientamento della riga va dal 100% allo 0%.
+        const bool reversed = positions.first() > positions.last();
+        const auto before = [reversed](double a, double b) { return reversed ? a > b : a < b; };
+        if ((c > 0 && !before(positions[c - 1], value))
+            || (c + 1 < positions.size() && !before(value, positions[c + 1]))) {
+            snappedVertex_.reset();
+            updateWidgets();
+            return;
+        }
+    }
+    positions[c] = value;
     try {
         updatePoints();
         updateWidgets();
@@ -394,7 +449,7 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
         updateWidgets();
         return true;
     }
-    if (event->type() == QEvent::MouseButtonPress && enabled_->isChecked() && !viewport_->referencePicking()) {
+    if (event->type() == QEvent::MouseButtonPress && enabled_->isChecked() && !dragging_) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() != Qt::LeftButton)
             return false;
@@ -404,7 +459,9 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
             for (int c = 0; c < int(points_[r].size()); ++c) {
                 const auto delta = screen(points_[r][c]) - mouse->position();
                 const double score = QPointF::dotProduct(delta, delta);
-                if (score < best) {
+                if (fixedSection(r)) continue;
+                const bool selected = r == section_->currentIndex() && c == connector_->currentIndex();
+                if (score < best || (section >= 0 && selected && score == best)) {
                     best = score;
                     section = r;
                     column = c;
@@ -414,14 +471,24 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
             return false;
         section_->setCurrentIndex(section);
         connector_->setCurrentIndex(column);
-        if (locked(section, column))
-            return true;
+        // Il pannello riattiva il picking dopo ogni sezione o guida.
+        // Solo una maniglia mobile ha precedenza, altrove il picking continua.
+        viewport_->setFocus(Qt::MouseFocusReason);
         dragging_ = true;
         bypassSnap_ = mouse->modifiers().testFlag(Qt::AltModifier);
         snappedVertex_.reset();
         dragSection_ = section;
         dragColumn_ = column;
         dragOriginal_ = values_[keys_[section]].positions[column];
+        dragSnaps_ = snapVertices_[section];
+        if (!bypassSnap_) {
+            try {
+                const auto hits = detail::loftSnapPoints(paths_[section], loftSnapTargets(*viewport_, owner_));
+                dragSnaps_.insert(dragSnaps_.end(), hits.begin(), hits.end());
+            } catch (const std::domain_error &e) {
+                status_->setText(QString::fromUtf8(e.what()));
+            }
+        }
         viewport_->grabMouse();
         return true;
     }
@@ -432,7 +499,7 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
         try {
             if (!bypassSnap_ && !mouse->modifiers().testFlag(Qt::AltModifier)) {
                 double best = kVertexSnapPixels * kVertexSnapPixels;
-                for (const Vec3 &vertex : snapVertices_[dragSection_]) {
+                for (const Vec3 &vertex : dragSnaps_) {
                     const auto delta = screen(vertex) - target;
                     const double score = QPointF::dotProduct(delta, delta);
                     if (score < best) {
@@ -486,7 +553,8 @@ bool LoftCorrespondenceEditor::eventFilter(QObject *object, QEvent *event) {
         }
         return true;
     }
-    if (event->type() == QEvent::MouseButtonRelease && dragging_) {
+    if (event->type() == QEvent::MouseButtonRelease && dragging_
+        && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
         dragging_ = false;
         snappedVertex_.reset();
         viewport_->releaseMouse();

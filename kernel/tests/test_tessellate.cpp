@@ -1,6 +1,7 @@
 #include <atomic>
 #include <stdexcept>
 #include "fk_body_check.h"
+#include "fk_bspline_surface.h"
 #include "fk_boolean.h"
 #include "fk_classify.h"
 #include "fk_extrude.h"
@@ -421,6 +422,39 @@ FK_TEST(TessellateThinBandAcrossPeriods) {
 // Facce in parallelo e valutazione a lotti (l'interfaccia dell'acceleratore
 // CUDA dell'app): la mesh non dipende dal numero di thread, e un acceleratore
 // che da' gli stessi valori della CPU (o che rifiuta le superfici) non la cambia.
+FK_TEST(TessellateInterpolatedNormalsOnSpline) {
+    // Bordo rettilineo, ma la normale della superficie ha un massimo interno.
+    const std::vector<double> knots{0,0,0,0,1,1,1,1};
+    std::vector<Vec3> poles;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            poles.emplace_back(i/3., j/3., (i == 1 || i == 2) && j == 1 ? .2 : 0.);
+    auto s = std::make_shared<BSplineSurface>(3,3,knots,knots,4,4,poles);
+    const auto body = Body::buildSheet({poles[0],poles[12],poles[15],poles[3]},
+        {{0,1,s->vIso(0),{0,1}}, {1,2,s->uIso(1),{0,1}}, {3,2,s->vIso(1),{0,1}}, {0,3,s->uIso(0),{0,1}}},
+        {{s,true,{{{0,true,{},0},{1,true,{},0},{2,false,{},0},{3,false,{},0}}}}});
+    TessellationOptions options;
+    options.deflection = .01;
+    options.angle = .25;
+    const auto base = tessellate(body, options);
+    options.normalInterpolationAngle = .05 * options.angle;
+    const auto fine = tessellate(body, options);
+    FK_CHECK(!base.failedFaces && !fine.failedFaces && fine.faces.size() == 1);
+    FK_CHECK(fine.edges.front().size() > base.edges.front().size());
+    const auto worst = [&](const FaceMesh &mesh) {
+        double error = 0.;
+        for (auto t : mesh.triangles) {
+            const Vec2 uv = (mesh.parameters[t[0]] + mesh.parameters[t[1]] + mesh.parameters[t[2]]) / 3.;
+            const Vec3 n = normalized(mesh.normals[t[0]] + mesh.normals[t[1]] + mesh.normals[t[2]]);
+            error = std::max(error, norm(cross(n, s->normal(uv[0], uv[1]))));
+        }
+        return error;
+    };
+    FK_CHECK(worst(fine.faces.front()) < .02);
+    FK_CHECK(worst(fine.faces.front()) < worst(base.faces.front()));
+    FK_CHECK(tessellateForDisplay(body, options).faces.front().triangles == fine.faces.front().triangles);
+}
+
 FK_TEST(TessellateThreadsAndBatchEvaluator) {
     struct CpuEvaluator final : SurfaceBatchEvaluator {
         bool accept = true;

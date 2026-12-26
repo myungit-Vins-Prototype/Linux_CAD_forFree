@@ -50,7 +50,7 @@ void setLine(ResolvedRef &r, const Vec3 &point, const Vec3 &direction) {
 
 bool topologyNameResolved(const EdgePoint &point, GeometryRefTopology topology,
                           const TopologyReferenceResolution &resolution, QString *error) {
-    if (topology != GeometryRefTopology::RequireName || point.name.isEmpty()
+    if (topology == GeometryRefTopology::Legacy || point.name.isEmpty()
         || resolution.method == TopologyResolutionMethod::Name) return true;
     setError(error, QStringLiteral("Il riferimento topologico «%1» non è più risolvibile in modo univoco.").arg(point.name));
     return false;
@@ -58,7 +58,7 @@ bool topologyNameResolved(const EdgePoint &point, GeometryRefTopology topology,
 
 bool sketchReferenceResolved(const SketchObject &sketch, const ConstraintRef &ref,
                              GeometryRefTopology topology, QString *error) {
-    if (topology != GeometryRefTopology::RequireName) return true;
+    if (topology == GeometryRefTopology::Legacy) return true;
     if (!sketch.supportError.isEmpty()) {
         setError(error, sketch.supportError);
         return false;
@@ -619,7 +619,10 @@ bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObje
             }
             if (!body.forgeBody) return setError(error, QStringLiteral("il corpo \"%1\" non ha geometria").arg(body.name)), false;
             TopologyReferenceResolution resolution;
-            const EdgeId edge = resolveEdgeReference(*body.forgeBody, ref.point, std::numeric_limits<double>::max(), ReferenceState::Same, &resolution);
+            const auto attachment = topology == GeometryRefTopology::RequireNamedEndpoint
+                ? EdgeAttachment::Endpoint : EdgeAttachment::OnEdge;
+            const EdgeId edge = resolveEdgeReference(*body.forgeBody, ref.point, std::numeric_limits<double>::max(),
+                                                     ReferenceState::Same, &resolution, attachment);
             if (!topologyNameResolved(ref.point, topology, resolution, error)) return false;
             if (!edge.valid()) return setError(error, QStringLiteral("lo spigolo non esiste piu' in \"%1\"").arg(body.name)), false;
             const Edge &e = body.forgeBody->edge(edge);

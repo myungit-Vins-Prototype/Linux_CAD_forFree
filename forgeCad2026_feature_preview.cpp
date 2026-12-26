@@ -357,6 +357,8 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
               << topologyName(e);
     parts << n(d.sewTolerance) << QString::number(d.sewSolid) << QString::number(d.loftSurface) << QString::number(d.sweepSurface);
     parts << QStringLiteral("FS") << QString::number(d.fillContinuity) << n(d.fillInfluence) << n(d.fillGuideWeight);
+    for (const auto &p : d.boundaryProfiles)
+        parts << QStringLiteral("BP") << QString::number(p.continuity) << n(p.influence) << QString::number(p.direction);
     for(int value:d.fillFaceContinuities)parts << QStringLiteral("FC") << QString::number(value);
     if(d.feature==BodyFeature::SurfaceTools){
         parts << QStringLiteral("ST") << QString::number(d.surfaceTool.mode) << n(d.surfaceTool.maximum) << n(d.surfaceTool.tolerance) << QString::fromLatin1(d.surfaceTool.basis.toHex());

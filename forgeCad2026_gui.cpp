@@ -1562,7 +1562,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     ruledSurfaceAction = surfaceMenu->addAction(QStringLiteral("Superficie rigata..."));
     ruledSurfaceAction->setToolTip(QStringLiteral("Superficie di rette tra due curve scelte nella vista (spigoli, entita' degli schizzi, eliche)"));
     boundarySurfaceAction = surfaceMenu->addAction(QStringLiteral("Superficie tra curve..."));
-    boundarySurfaceAction->setToolTip(QStringLiteral("Superficie delimitata da un contorno chiuso di curve, anche sghembo (3 o 4 lati: patch di Coons)"));
+    boundarySurfaceAction->setToolTip(QStringLiteral("Superficie su un contorno chiuso, con contatto G0, tangenza G1 o curvatura G2 sulle facce adiacenti"));
     fillSurfaceAction = surfaceMenu->addAction(QStringLiteral("Superficie di riempimento..."));
     fillSurfaceAction->setToolTip(QStringLiteral("Superficie in un contorno chiuso che passa per curve guida e continua in tangenza o "
                                                  "curvatura le facce adiacenti"));
@@ -5561,10 +5561,14 @@ void PdfWindow::rebuildModelTree() {
                     children.append(QStringLiteral("Profondità foro: %1").arg(ForgeCad::formatLength(body.thread.holeDepth,6,true,this)));
                     children.append(QStringLiteral("Angolo punta: %1°").arg(body.thread.tipAngle));
                 }
-            } else if (body.feature == BodyFeature::BoundarySurface) {
-                for (const GeometryRef &ref : body.planarRefs) children.append(QStringLiteral("Curva: ") + ForgeCad::geometryRefText(ref, sketches, extrusions));
-            } else if (body.feature == BodyFeature::FillSurface) {
-                for (const GeometryRef &ref : body.planarRefs) children.append(QStringLiteral("Contorno: ") + ForgeCad::geometryRefText(ref, sketches, extrusions));
+            } else if (body.feature == BodyFeature::BoundarySurface || body.feature == BodyFeature::FillSurface) {
+                for (int i = 0; i < body.planarRefs.size(); ++i) {
+                    const auto p = body.boundaryProfiles.value(i);
+                    QString label = QStringLiteral("Contorno: ") + ForgeCad::geometryRefText(body.planarRefs[i], sketches, extrusions);
+                    if (p.continuity == 0) label += QStringLiteral(" — G0");
+                    if (p.continuity == 1) label += QStringLiteral(" — G1 × %1").arg(p.influence);
+                    children.append(label);
+                }
                 for (const GeometryRef &ref : body.ruledFirst) children.append(QStringLiteral("Guida: ") + ForgeCad::geometryRefText(ref, sketches, extrusions));
                 for (int i = 0; i < body.ruledSecond.size(); ++i)
                     children.append(QStringLiteral("Faccia adiacente: %1 — influenza %2 / G%3")

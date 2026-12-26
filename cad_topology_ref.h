@@ -28,8 +28,12 @@ QVector<EdgePoint> freeBoundaryLoop(const Kernel::Body &body, Kernel::EdgeId edg
 // solo se contiene il punto, altrimenti si cerca per geometria).
 enum class ReferenceState { Same, Other };
 
+// Il punto di riconoscimento del bordo può uscire dall'intervallo
+// rifilato. Un ponte fissato a un estremo segue l'estremo corrente.
+enum class EdgeAttachment { OnEdge, Endpoint };
 Kernel::EdgeId resolveEdgeReference(const Kernel::Body &body, const EdgePoint &reference, double legacyTolerance,
-                                    ReferenceState state = ReferenceState::Same, TopologyReferenceResolution *resolution = nullptr);
+                                    ReferenceState state = ReferenceState::Same, TopologyReferenceResolution *resolution = nullptr,
+                                    EdgeAttachment attachment = EdgeAttachment::OnEdge);
 Kernel::FaceId resolveFaceReference(const Kernel::Body &body, const EdgePoint &reference, double legacyTolerance,
                                     ReferenceState state = ReferenceState::Same, TopologyReferenceResolution *resolution = nullptr);
 Kernel::VertexId resolveVertexReference(const Kernel::Body &body, const EdgePoint &reference, double legacyTolerance,

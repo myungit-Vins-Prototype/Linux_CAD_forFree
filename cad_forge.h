@@ -200,7 +200,7 @@ ForgeBody forgePlanarCurves(const std::vector<Kernel::PathSegment> &segments, QS
 // scarti ottenuti e le incompatibilita' tra guide e tangenza.
 ForgeBody forgeFillSurface(const std::vector<Kernel::PathSegment> &boundary, const std::vector<Kernel::PathSegment> &guides,
                            const QVector<QPair<ForgeBody, EdgePoint>> &contacts, int continuity, double influence, double guideWeight,
-                           QString *error, QString *notice = nullptr, const QVector<double> &faceInfluences = {}, int shapeFace = -1, double shapeWeight = 1.0, const QVector<int> &faceContinuities = {});
+                           QString *error, QString *notice = nullptr, const QVector<double> &faceInfluences = {}, int shapeFace = -1, double shapeWeight = 1.0, const QVector<int> &faceContinuities = {}, bool boundaryPatch = false, const std::vector<Kernel::BoundaryProfile> &profiles = {});
 // Facce del corpo con un bordo libero su cui sta un tratto del contorno (le
 // facce adiacenti proposte per la superficie di riempimento).
 QVector<EdgePoint> forgeFillContactFaces(const std::vector<Kernel::PathSegment> &boundary, const Kernel::Body &body);

@@ -2294,7 +2294,7 @@ ForgeBody forgeBoundarySurface(const std::vector<PathSegment> &segments, QString
 
 ForgeBody forgeFillSurface(const std::vector<PathSegment> &boundary, const std::vector<PathSegment> &guides,
                            const QVector<QPair<ForgeBody, EdgePoint>> &contacts, int continuity, double influence, double guideWeight,
-                           QString *error, QString *notice, const QVector<double> &faceInfluences, int shapeFace, double shapeWeight, const QVector<int> &faceContinuities) {
+                           QString *error, QString *notice, const QVector<double> &faceInfluences, int shapeFace, double shapeWeight, const QVector<int> &faceContinuities, bool boundaryPatch, const std::vector<Kernel::BoundaryProfile> &profiles) {
     if (boundary.empty()) {
         setError(error, QStringLiteral("Scegli le curve del contorno."));
         return nullptr;
@@ -2319,7 +2319,24 @@ ForgeBody forgeFillSurface(const std::vector<PathSegment> &boundary, const std::
             }
             faces.push_back({body, face, faceInfluences.isEmpty() ? -1.0 : faceInfluences[int(faces.size())],faceContinuities.isEmpty()?-1:faceContinuities[int(faces.size())]});
         }
+        if (boundaryPatch && faces.empty() && guides.empty() && !profiles.empty()) {
+            if (auto patch = boundaryFreePatch(boundary, profiles, scaledAccuracy(1e-9))) {
+                if (notice) *notice = QStringLiteral("Tangenza G1 sui profili selezionati.");
+                return declaredRoot(std::move(*patch), {{"patch"}});
+            }
+        }
+        if (boundaryPatch && faces.size() == 1 && guides.empty()) {
+            const auto &contact = faces.front();
+            const int order = contact.continuity < 0 ? continuity : contact.continuity;
+            const double strength = contact.influence < 0. ? influence : contact.influence;
+            if (auto patch = boundaryContactPatch(boundary, *contact.body, contact.face, order, strength, scaledAccuracy(1e-9), profiles)) {
+                if (notice) *notice = profiles.empty() ? QStringLiteral("Raccordo G%1 sul bordo della faccia adiacente.").arg(order)
+                                                       : QStringLiteral("Raccordo Bézier con continuità per profilo.");
+                return declaredRoot(std::move(*patch), {{"patch"}});
+            }
+        }
         FillOptions options;
+        options.profiles = profiles;
         options.continuity = continuity;
         options.influence = influence;
         options.guideWeight = guideWeight;
@@ -2327,6 +2344,13 @@ ForgeBody forgeFillSurface(const std::vector<PathSegment> &boundary, const std::
         FillReport report;
         FaceAliases labels;
         Body result = fillSurface(boundary,guides,faces,options,&report,&labels);
+        if (boundaryPatch && report.contactPieces == 0) {
+            // Un G0 esplicito può disattivare l'ultimo contatto ereditato.
+            if (!profiles.empty() && std::none_of(profiles.begin(), profiles.end(), [](const auto &p){ return p.continuity == 1; }))
+                return forgeBoundarySurface(boundary, error);
+            setError(error, QStringLiteral("Scegli una faccia adiacente che condivida un bordo del contorno."));
+            return nullptr;
+        }
         if (notice) {
             QStringList parts;
             parts << QStringLiteral("contorno entro %1 mm").arg(report.boundaryDeviation, 0, 'g', 2);
@@ -2446,6 +2470,8 @@ static void tessellateFaces(const Body &body, int quality, BodyDisplay &display,
     options.deflection = meshDeflection(diagonal, quality);
     options.angle = quality <= 0 ? 0.5 : quality == 1 ? 0.25 : 0.1;
     options.faces = faces;
+    // La luce speculare amplifica la variazione della normale interna.
+    if (quality > 0) options.normalInterpolationAngle = .05 * options.angle;
     const std::unique_ptr<SurfaceBatchEvaluator> accelerator = makeTessellationAccelerator();
     options.accelerator = accelerator.get();
     Tessellation mesh = tessellateForDisplay(body, options);

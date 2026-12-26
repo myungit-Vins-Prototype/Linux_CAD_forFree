@@ -57,6 +57,7 @@
 #include "../cad_loft_diagnostics.h"
 #include "../forgeCad2026_dialogs_common.h"
 #include "fk_curve_ops.h"
+#include "fk_curve_algo.h"
 #include "fk_bspline.h"
 #include "../cad_forge.h"
 #include "../cad_thread.h"
@@ -3155,7 +3156,9 @@ static void solidTrims() {
         for(int i=0;i<4;++i) {
             const Vec3 start=a[i],end=a[(i+1)%4],mid=(start+end)/2;
             auto body=std::make_shared<const Body>(ruledSurface({line(start,end)},{line(start+offset[i],end+offset[i])}));
-            ExtrusionObject source;source.feature=BodyFeature::Imported;source.featureId=900+i;source.forgeBody=body;
+            ExtrusionObject source;source.feature=BodyFeature::Imported;source.featureId=900+i;
+            source.modelBodyId=100+i; // Quattro risultati indipendenti per il rilevamento dei supporti.
+            source.forgeBody=body;
             source.importData=QByteArray::fromStdString(writeStep({{"Supporto",*body, false, {0.0, 0.0, 0.0}, nullptr, {}}}));source.name=QStringLiteral("Supporto %1").arg(i+1);
             view.extrusions_.append(source);
             GeometryRef edge;edge.kind=4;edge.index=i;edge.featureId=source.featureId;
@@ -3165,6 +3168,66 @@ static void solidTrims() {
             fill.ruledSecond.append(face);
         }
         const auto originalFaces=fill.ruledSecond;
+        {
+            auto patch = fill;
+            patch.feature = BodyFeature::BoundarySurface;
+            patch.ruledSecond.clear();
+            ExtrusionObject result;
+            std::exception_ptr panelFailure;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("boundaryDialog");
+                try {
+                    require(dialog, "pannello Superficie tra curve");
+                    auto *common = dialog->findChild<QComboBox *>("boundaryContinuity");
+                    require(common && common->currentIndex() == 0, "Coons G0 predefinita");
+                    common->setCurrentIndex(1);
+                    auto *list = dialog->findChild<QListWidget *>("fillContactFaces");
+                    require(list && list->count() == 4, "rilevamento dei quattro supporti del contorno");
+                    list->setCurrentRow(0);
+                    dialog->findChild<QComboBox *>("fillContactContinuity")->setCurrentIndex(3);
+                    dialog->findChild<QDoubleSpinBox *>("fillFaceInfluence")->setValue(1.3);
+                    auto *edges = dialog->findChild<QListWidget *>("boundaryEdges");
+                    auto *mode = dialog->findChild<QComboBox *>("boundaryProfileContinuity");
+                    auto *direction = dialog->findChild<QComboBox *>("boundaryProfileDirection");
+                    auto *strength = dialog->findChild<QDoubleSpinBox *>("boundaryProfileInfluence");
+                    require(edges && mode && direction && strength && edges->count() == 4, "controlli per ogni curva");
+                    edges->setCurrentRow(1);
+                    mode->setCurrentIndex(2);
+                    strength->setValue(.75);
+                    direction->setCurrentIndex(1);
+                    edges->setCurrentRow(2);
+                    require(mode->currentIndex() == 0 && !strength->isEnabled(), "terza curva eredita");
+                    mode->setCurrentIndex(1);
+                    edges->setCurrentRow(1);
+                    require(direction->currentIndex() == 1 && strength->value() == .75, "direzione e influenza seconda curva");
+                    direction->setCurrentIndex(0);
+                    dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                } catch (...) { panelFailure = std::current_exception(); if (dialog) dialog->reject(); }
+            });
+            const auto accepted = boundaryDialog(&window, &view, "Superficie tra curve", 4, patch,
+                [&](const ExtrusionObject &d) { result = d; return QString(); });
+            if (panelFailure) std::rethrow_exception(panelFailure);
+            require(accepted && result.feature == BodyFeature::BoundarySurface && result.fillContinuity == 1
+                && result.fillFaceContinuities.value(0) == 2 && result.fillFaceInfluences.value(0) == 1.3,
+                "G1 comune e G2 locale su Superficie tra curve");
+            buildGeometry(result, 4, view.sketches_, view.extrusions_);
+            require(result.forgeBody && checkBody(*result.forgeBody).empty(), "chiusura raccordata valida");
+            DocumentState document, restored;
+            document.extrusions = view.extrusions_;
+            document.extrusions.append(result);
+            QByteArray bytes;
+            require(encodeDocument(document, bytes, false).isEmpty() && decodeDocument(bytes, restored, false).isEmpty()
+                && restored.extrusions.last().boundaryProfiles.size() == 4
+                && restored.extrusions.last().boundaryProfiles[1].influence == .75
+                && restored.extrusions.last().boundaryProfiles[1].continuity == 1
+                && restored.extrusions.last().boundaryProfiles[2].continuity == 0
+                && restored.extrusions.last().fillFaceContinuities == result.fillFaceContinuities
+                && restored.extrusions.last().fillFaceInfluences == result.fillFaceInfluences,
+                "continuità e influenze locali conservate senza cache");
+            auto changed = result;
+            changed.boundaryProfiles[1].influence = 1.5;
+            require(CadViewport::previewKey(changed,4) != CadViewport::previewKey(result,4), "influenza curva invalida anteprima");
+        }
         auto shapeChanged=fill;shapeChanged.fillShapeFace=1;require(CadViewport::previewKey(shapeChanged,4)!=CadViewport::previewKey(fill,4),"shape reference invalidates preview");
         fill.fillFaceInfluences={0.4,1.2,2.3,3.4};fill.fillFaceContinuities={0,1,2,-1};
         auto changed=fill;changed.fillFaceInfluences[1]=2.0;

@@ -102,7 +102,8 @@ bool isCompactName(const QString &name) {
 template <class Id, class Range, class TypeMatches, class ContextMatches, class Locate, class Metric>
 Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const Range &range,
            TypeMatches typeMatches, ContextMatches contextMatches, Locate locate, Metric metric,
-           double legacyTolerance, ReferenceState state, const std::vector<Id> &named, TopologyReferenceResolution &info) {
+           double legacyTolerance, ReferenceState state, const std::vector<Id> &named, TopologyReferenceResolution &info,
+           bool followEndpoint = false) {
     const auto finish = [&](Id id, TopologyResolutionMethod method, int candidates = 1, const QString &warning = QString()) {
         if (method == TopologyResolutionMethod::Geometry && candidates > 1) method = TopologyResolutionMethod::Ambiguous;
         const bool knownCandidates = id.valid() || method == TopologyResolutionMethod::Ambiguous;
@@ -139,17 +140,26 @@ Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const 
         if (candidates.size() == 1) return finish(candidates.front(), TopologyResolutionMethod::Name);
         if (candidates.size() > 1) {
             Id best;
-            int bestTier = 3, onCount = 0;
+            int bestTier = 3, onCount = 0, carriers = 0;
+            bool complete = true;
             double closest = std::numeric_limits<double>::max();
             for (Id id : candidates) {
                 try {
                     const int tier = int(locate(id));
                     const double d = metric(id);
                     if (tier == int(Placement::On)) ++onCount;
+                    if (tier == int(Placement::OnCarrier)) ++carriers;
                     if (tier < bestTier || (tier == bestTier && d < closest)) best = id, bestTier = tier, closest = d;
                 } catch (const std::exception &) {
+                    complete = false;
                 }
             }
+            // Il punto salvato identifica il bordo, mentre l'attacco del
+            // ponte è sul limite mobile. Escludere copie e tratti omonimi
+            // sullo stesso supporto, anche se uno risulta più vicino.
+            if (followEndpoint && persistent && state == ReferenceState::Same && !compact && complete
+                && onCount == 0 && carriers == 1 && best.valid() && contextMatches(best))
+                return finish(best, TopologyResolutionMethod::Name, int(candidates.size()));
             if (compact && onCount != 1)
                 return finish({}, TopologyResolutionMethod::Ambiguous, int(candidates.size()),
                     QStringLiteral("Alias topologico compatto ambiguo: %1 entità per «%2».")
@@ -425,7 +435,8 @@ QVector<EdgePoint> freeBoundaryLoop(const Body &body, EdgeId edge) {
     return result;
 }
 
-EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state, TopologyReferenceResolution *resolution) {
+EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state,
+                            TopologyReferenceResolution *resolution, EdgeAttachment attachment) {
     const Vec3 point(reference.x, reference.y, reference.z);
     const std::vector<EdgeId> named = namedEntities<EdgeId>(body, EntityKind::Edge, reference);
     if (named.empty() && reportMissingProfileSide(body, 4, reference, resolution)) return {};
@@ -446,7 +457,7 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
     }, [&](EdgeId edge) {
         const Edge &e = body.edge(edge);
         return projectPoint(*e.curve, point, e.range).distance;
-    }, legacyTolerance, state, named, info);
+    }, legacyTolerance, state, named, info, attachment == EdgeAttachment::Endpoint);
     recordResolution(body, 4, reference, info, resolution);
     return result;
 }

@@ -208,10 +208,11 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
 }
 QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
     QJsonArray records;
+    bool hasProfiles = false;
     bool mapping=false, multiple=false, targetSet=false, rigid=false, quilt=false, flatten=false, linked=false, solidTrim=false, refit=false, poleFaces=false;
     for (int i = 0; i < bodies.size(); ++i) {
         const auto &b = bodies[i];
-        if (b.feature != BodyFeature::SurfaceTools && b.fillFaceContinuities.isEmpty())
+        if (b.feature != BodyFeature::SurfaceTools && b.fillFaceContinuities.isEmpty() && b.boundaryProfiles.isEmpty())
             continue;
         const auto &p = b.surfaceTool;
         QJsonArray edits, contacts;
@@ -226,6 +227,13 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                                    {"basis", QString::fromLatin1(p.basis.toHex())},
                                    {"edits", edits},
                                    {"contacts", contacts}};
+        if (!b.boundaryProfiles.isEmpty()) {
+            QJsonArray profiles;
+            for (const auto &profile : b.boundaryProfiles)
+                profiles.append(QJsonArray{profile.continuity, profile.influence, profile.direction});
+            record["profiles"] = profiles;
+            hasProfiles = true;
+        }
         if(p.poleContinuity)record["continuity"]=p.poleContinuity;
         if(p.poleSoft)record["influence"]=QJsonArray{p.poleRadiusU,p.poleRadiusV};
         if (!p.poleFaces.isEmpty()) {
@@ -281,7 +289,7 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                (body.surfaceTool.refitU > 64 || body.surfaceTool.refitV > 64);
     });
     return records.isEmpty() ? QByteArray()
-                             : QJsonDocument(QJsonObject{{"schema", std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
+                             : QJsonDocument(QJsonObject{{"schema", hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
 }
 QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject> &output) {
     auto bodies = output;
@@ -291,7 +299,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             require(bytes.size() <= 4 * 1024 * 1024, "Estensioni superfici oltre4MiB.");
             QJsonParseError error;
             const auto root = QJsonDocument::fromJson(bytes, &error).object();
-            require(error.error == QJsonParseError::NoError && root.size() == 2 && (root["schema"].toDouble(-1) == 1 || root["schema"].toDouble(-1) == 2 || root["schema"].toDouble(-1) == 3 || root["schema"].toDouble(-1) == 4 || root["schema"].toDouble(-1) == 5 || root["schema"].toDouble(-1) == 6 || root["schema"].toDouble(-1) == 7 || root["schema"].toDouble(-1) == 8 || root["schema"].toDouble(-1) == 9 || root["schema"].toDouble(-1) == 10 || root["schema"].toDouble(-1) == 11 || root["schema"].toDouble(-1) == 12 || root["schema"].toDouble(-1) == 13 || root["schema"].toDouble(-1) == 14 || root["schema"].toDouble(-1) == 15 || root["schema"].toDouble(-1) == 16) &&
+            require(error.error == QJsonParseError::NoError && root.size() == 2 && (root["schema"].toDouble(-1) == 1 || root["schema"].toDouble(-1) == 2 || root["schema"].toDouble(-1) == 3 || root["schema"].toDouble(-1) == 4 || root["schema"].toDouble(-1) == 5 || root["schema"].toDouble(-1) == 6 || root["schema"].toDouble(-1) == 7 || root["schema"].toDouble(-1) == 8 || root["schema"].toDouble(-1) == 9 || root["schema"].toDouble(-1) == 10 || root["schema"].toDouble(-1) == 11 || root["schema"].toDouble(-1) == 12 || root["schema"].toDouble(-1) == 13 || root["schema"].toDouble(-1) == 14 || root["schema"].toDouble(-1) == 15 || root["schema"].toDouble(-1) == 16 || root["schema"].toDouble(-1) == 17) &&
                         root["features"].isArray(),
                     "Estensioni superfici danneggiate.");
             const auto integer = [](const QJsonValue &v, int low, int high) {
@@ -302,12 +310,12 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             for (const auto &entry : root["features"].toArray()) {
                 require(entry.isObject(), "Record superficie non valido.");
                 const auto o = entry.toObject();
-                require(o.size() == 7 + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
+                require(o.size() == 7 + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
                 const int i = integer(o["index"], 0, bodies.size() - 1);
                 require(!present.contains(i), "Estensione superficie duplicata.");
                 present.insert(i);
                 auto &b = bodies[i];
-                require(b.feature == BodyFeature::SurfaceTools || b.feature == BodyFeature::FillSurface,
+                require(b.feature == BodyFeature::SurfaceTools || b.feature == BodyFeature::FillSurface || b.feature == BodyFeature::BoundarySurface,
                         "Estensione su un tipo di funzione incompatibile.");
                 auto &p = b.surfaceTool;
                 p.mode = integer(o["mode"], 0, root["schema"].toInt()>=9?5:root["schema"].toInt()>=2?4:2);
@@ -449,11 +457,24 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                 };
                 readRefs("targets",p.targets,false);readRefs("sources",p.sources,true);
                 if(p.mode==0&&!p.targets.isEmpty())b.extentRef=p.targets.front();
+                b.boundaryProfiles.clear();
+                if (o.contains("profiles")) {
+                    const auto profiles = o["profiles"].toArray();
+                    require(root["schema"].toInt() >= 17 && b.feature == BodyFeature::BoundarySurface &&
+                            !profiles.isEmpty() && profiles.size() == b.planarRefs.size(), "Profili del contorno incompatibili.");
+                    for (const auto &entry : profiles) {
+                        const auto a = entry.toArray();
+                        require(a.size() == 3, "Profilo del contorno incompleto.");
+                        const double influence = a[1].toDouble(NAN);
+                        require(std::isfinite(influence) && influence >= .05 && influence <= 20., "Influenza profilo non valida.");
+                        b.boundaryProfiles.append(Kernel::BoundaryProfile{integer(a[0], -1, 1), influence, integer(a[2], 0, 3)});
+                    }
+                }
                 b.fillFaceContinuities.clear();
                 for (const auto &c : o["contacts"].toArray())
                     b.fillFaceContinuities.append(integer(c, -1, 2));
                 require(b.fillFaceContinuities.isEmpty() ||
-                            (b.feature == BodyFeature::FillSurface && b.fillFaceContinuities.size() == b.ruledSecond.size()),
+                            ((b.feature == BodyFeature::FillSurface || b.feature == BodyFeature::BoundarySurface) && b.fillFaceContinuities.size() == b.ruledSecond.size()),
                         "Continuita' per faccia incompatibili.");
                 if (b.feature == BodyFeature::SurfaceTools) {
                     require(b.fillFaceContinuities.isEmpty(), "Contatti fill su operazione superficie.");

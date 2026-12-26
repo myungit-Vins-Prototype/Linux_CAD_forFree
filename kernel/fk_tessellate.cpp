@@ -17,6 +17,7 @@
 #include "fk_predicates.h"
 #include "fk_surface_batch.h"
 #include "fk_surface_algo.h"
+#include "fk_surface_jet.h"
 
 namespace ForgeCad::Kernel {
 
@@ -440,6 +441,57 @@ std::vector<double> sampleToDepth(const Curve<3> &curve, const Interval &range, 
     }
     if (ts.size() > kMaximumCurveSamples) ts.clear();
     return ts;
+}
+
+// Il rasterizzatore interpola le normali sulla corda in spazio fisico.
+// Il punto a metà parametro può essere lontano dal centro della corda.
+bool interpolatedNormalMisses(const Vec3 &a, const Vec3 &b, const Vec3 &mid,
+                              const Vec3 &na, const Vec3 &nb, const Vec3 &nm, double angle) {
+    const Vec3 chord = b - a;
+    if (!(squaredNorm(chord) > 0.)) return false;
+    const double s = std::clamp(dot(mid - a, chord) / squaredNorm(chord), 0., 1.);
+    return angleBetween(na + s * (nb - na), nm) > angle;
+}
+
+// Le due facce devono ricevere gli stessi punti anche in anteprima parziale.
+// Suddividi prima dei trim, con il parametro della curva originale.
+void refineEdgeNormals(const Body &body, const Edge &edge, const TessellationOptions &options,
+                       std::vector<double> &samples) {
+    for (FinId id : {edge.forward, edge.backward}) {
+        if (!id.valid()) continue;
+        const auto &fin = body.fin(id);
+        if (!fin.loop.valid() || !fin.pcurve) continue;
+        const auto &surface = *body.face(body.loop(fin.loop).face).surface;
+        if (surface.type() != SurfaceType::BSpline) continue;
+        const auto normal = [&](double t) {
+            const auto q = fin.pcurve->point(t);
+            try { return surface.normal(q[0], q[1]); }
+            catch (const std::domain_error &) { return Vec3(); }
+        };
+        std::vector<double> refined;
+        refined.reserve(samples.size());
+        std::size_t budget = kMaximumCurveSamples - samples.size();
+        const auto split = [&](auto &&self, double a, double b, int depth) -> void {
+            cancellationPoint();
+            const Vec3 start = edge.curve->point(a), end = edge.curve->point(b);
+            const double mid = a + .5 * (b - a);
+            if (budget && depth < 8 && a < mid && mid < b && distance(start, end) > .5 * options.deflection) {
+                // Valori unilateri presso i nodi e gli estremi singolari.
+                const Vec3 na = normal(a + (b - a) * 1e-9), nb = normal(b - (b - a) * 1e-9);
+                if (angleBetween(na, nb) > options.angle ||
+                    interpolatedNormalMisses(start, end, edge.curve->point(mid), na, nb, normal(mid), options.normalInterpolationAngle)) {
+                    --budget;
+                    self(self, a, mid, depth + 1);
+                    self(self, mid, b, depth + 1);
+                    return;
+                }
+            }
+            refined.push_back(a);
+        };
+        for (std::size_t i = 1; i < samples.size(); ++i) split(split, samples[i - 1], samples[i], 0);
+        refined.push_back(samples.back());
+        samples.swap(refined);
+    }
 }
 
 // Per la sola mesh: un bordo fuori scala si campiona con meno corde per tratto
@@ -1089,6 +1141,10 @@ void FaceTessellator::subdividePath(const Vec2 &a, const Vec2 &b, const Vec3 &pa
                                 || distanceToSegment(pm, pa, pb) > options_.deflection
                                 || angleBetween(surfaceNormal(a, center), surfaceNormal(m, center)) > 0.5 * options_.angle
                                 || angleBetween(surfaceNormal(m, center), surfaceNormal(b, center)) > 0.5 * options_.angle);
+    if (!split && depth < 14 && options_.normalInterpolationAngle > 0. && surface_.type() == SurfaceType::BSpline &&
+        distance(pa, pb) > .5 * options_.deflection)
+        split = interpolatedNormalMisses(pa, pb, pm, surfaceNormal(a, center), surfaceNormal(b, center),
+                                         surfaceNormal(m, center), options_.normalInterpolationAngle);
     if (!split && depth < 14) {
         for (double s : {0.25, 0.75}) {
             cancellationPoint();
@@ -1351,12 +1407,24 @@ int FaceTessellator::addRefined(const Vec2 &uv, const Vec3 &p, const Vec3 &norma
 // dei punti serve solo a decidere se dividere.
 void FaceTessellator::evaluateBatch(const std::vector<Vec2> &uv, std::vector<Vec3> &points, std::vector<Vec3> &normals) const {
     points.resize(uv.size());
-    // Il percorso CPU valuta le normali solo per i vertici confermati.
+    // Senza controllo di interpolazione la CPU valuta solo le normali dei vertici confermati.
     normals.clear();
     if (options_.accelerator && uv.size() >= options_.acceleratorMinimumBatch) {
         normals.resize(uv.size());
         if (options_.accelerator->evaluate(surface_, uv.data(), uv.size(), points.data(), normals.data())) return;
         normals.clear();
+    }
+    if (options_.normalInterpolationAngle > 0. && surface_.type() == SurfaceType::BSpline) {
+        // Sul percorso CPU riusa la stessa valutazione per punto e normale.
+        normals.resize(uv.size());
+        for (std::size_t i = 0; i < uv.size(); ++i) {
+            Vec3 d[4];
+            surface_.evaluate(uv[i][0], uv[i][1], 1, d);
+            points[i] = d[0];
+            try { normals[i] = detail::normalFromFirstJet(d); }
+            catch (const std::domain_error &) { normals[i] = Vec3(); }
+        }
+        return;
     }
     for (std::size_t i = 0; i < uv.size(); ++i) points[i] = surface_.point(uv[i][0], uv[i][1]);
 }
@@ -1562,6 +1630,17 @@ void FaceTessellator::refine() {
 
         // Prima di ordinare i lati da valutare e quelli rinviati condividono
         // un solo vettore. L'indice di scrittura non supera mai quello letto.
+        // Limita il raffinamento di sola illuminazione vicino a poli e
+        // cordoni molto sottili. Freccia e angolo restano sempre attivi.
+        const auto missesNormal = [&](int a, int b, const Candidate &edge) {
+            if (!(options_.normalInterpolationAngle > 0.) || surface_.type() != SurfaceType::BSpline ||
+                edge.length <= 1.5 * options_.deflection) return false;
+            const auto i = edge.sample;
+            Vec3 exact = evaluatedNormal(i);
+            if (squaredNorm(exact) == 0.) exact = surfaceNormal(samples[i], samples[i]);
+            return interpolatedNormalMisses(points_[a], points_[b], evaluated[i], normals_[a], normals_[b],
+                                             exact, options_.normalInterpolationAngle);
+        };
         std::size_t retained = 0;
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             cancellationPoint();
@@ -1569,7 +1648,7 @@ void FaceTessellator::refine() {
             const int a = edge.edge.first, b = edge.edge.second;
             if (edge.sample == deferred || (options_.maxEdgeLength > 0.0 && edge.length > options_.maxEdgeLength) ||
                 distanceToSegment(evaluated[edge.sample], points_[std::size_t(a)], points_[std::size_t(b)]) > options_.deflection ||
-                angleBetween(normals_[std::size_t(a)], normals_[std::size_t(b)]) > options_.angle) {
+                angleBetween(normals_[std::size_t(a)], normals_[std::size_t(b)]) > options_.angle || missesNormal(a, b, edge)) {
                 if (retained != i) candidates[retained] = edge;
                 ++retained;
             } else {
@@ -2057,6 +2136,8 @@ static Tessellation tessellateImpl(const Body &input, const TessellationOptions 
         // dell'edge e per la sua polilinea, quindi niente crepe.
         if (samples.size() == 2 && edge.curve->type() != CurveType::Line)
             samples.insert(samples.begin() + 1, 0.5 * (samples[0] + samples[1]));
+        if (options.normalInterpolationAngle > 0. && samples.size() < kMaximumCurveSamples)
+            refineEdgeNormals(body, edge, options, samples);
     }
     separateCrossingChords(body, faces, edgeSamples, options);
     for (EdgeId e : body.edgeIds()) {

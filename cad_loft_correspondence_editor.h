@@ -29,7 +29,8 @@ private:
     void updateWidgets();
     void notifyChange();
     void setPosition(double fraction);
-    bool locked(int section, int column) const;
+    bool fixedSection(int section) const;
+    bool canRemoveColumn(int column) const;
     QPointF screen(const Kernel::Vec3 &point) const;
     CadViewport *viewport_;
     int owner_;
@@ -44,6 +45,7 @@ private:
     std::vector<Kernel::LoftSection> sections_;
     std::vector<std::vector<Kernel::PathSegment>> paths_;
     std::vector<std::vector<Kernel::Vec3>> points_, snapVertices_;
+    std::vector<Kernel::Vec3> dragSnaps_;
     std::optional<Kernel::Vec3> snappedVertex_;
     std::vector<bool> directions_;
     bool closed_ = false, updating_ = false, dragging_ = false, stopped_ = false;
