@@ -429,6 +429,7 @@ void failures() {
     }
     for (double far : {1e5, 1e6})
         for (bool pose : {false, true}) {
+            if (far == 1e5 && !pose) continue; // coperto da quilt_far_uv
             o.height = .2;
             o.normalOffset = .3;
             o.farUV = far;
@@ -463,6 +464,12 @@ int main(int argc, char **argv) {
             ++failed;
         }
     };
+    Options far;
+    far.rational = far.trim = true;
+    far.height = .2;
+    far.normalOffset = .3;
+    far.farUV = 1e5;
+    one(far, true, "quilt_far_uv");
     for (bool quilt : {false, true}) {
         const std::string p = quilt ? "quilt_" : "mapping_";
         Options o;
