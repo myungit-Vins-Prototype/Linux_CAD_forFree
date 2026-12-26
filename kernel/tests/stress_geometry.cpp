@@ -71,13 +71,20 @@ EdgeId corner(const Body &body, double height, const Vec3 &origin, const Vec3 &u
     return selected;
 }
 
-int run(const std::string &seq, double s, double angle, double radius, double wall, bool rotated, bool reread) {
+int run(const std::string &seq, double s, double angle, double radius, double wall, const std::string &placement, bool reread) {
     require(!seq.empty() && seq.find_first_not_of("DRSBUI") == std::string::npos &&
             s > 0 && wall > 0 && radius > 0 && std::isfinite(angle) &&
             std::isfinite(s) && std::isfinite(wall) && std::isfinite(radius), "parametri non validi");
     const double x = 30*s, y = 22*s, h = 12*s, drill = 2*s, t = std::tan(angle);
     Body part = makeBox(Frame3(), x, y, h);
-    const auto pose = Transform3::rotation(Vec3(12,-23,7), Vec3(1,2,.3), .42);
+    const bool rotated = !placement.empty();
+    const auto pose = [&] {
+        if (!rotated || placement == "standard") return Transform3::rotation(Vec3(12,-23,7), Vec3(1,2,.3), .42);
+        if (placement == "far") return Transform3::rotation(Vec3(-310,95,41), Vec3(-.7,.4,1), 2.13);
+        if (placement == "x45") return Transform3::rotation(Vec3(0,19,-37), Vec3(1,0,0), kPi/4);
+        if (placement == "x90") return Transform3::rotation(Vec3(0,-11,53), Vec3(1,0,0), kPi/2);
+        throw std::invalid_argument("posa sconosciuta");
+    }();
     const auto origin = rotated ? pose.applyToPoint(Vec3()) : Vec3();
     const auto up = rotated ? pose.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
     const auto placed = [&](const Body &source) {
@@ -165,10 +172,10 @@ int run(const std::string &seq, double s, double angle, double radius, double wa
 
 int main(int argc, char **argv) {
     try {
-        const bool reread = argc == 7 && std::string(argv[6]) == "--rotated-reread";
-        const bool rotated = reread || (argc == 7 && std::string(argv[6]) == "--rotated");
-        require(argc == 6 || rotated, "uso: forgekernel_stress sequenza scala gradi raggio_mm parete_mm [--rotated|--rotated-reread]");
-        return run(argv[1], std::stod(argv[2]), std::stod(argv[3])*kPi/180, std::stod(argv[4]), std::stod(argv[5]), rotated, reread);
+        const bool reread = argc >= 7 && std::string(argv[6]) == "--rotated-reread";
+        const bool rotated = reread || (argc >= 7 && std::string(argv[6]) == "--rotated");
+        require(argc == 6 || (rotated && argc <= 8 && (argc != 8 || *argv[7])), "uso: forgekernel_stress sequenza scala gradi raggio_mm parete_mm [--rotated|--rotated-reread [standard|far|x45|x90]]");
+        return run(argv[1], std::stod(argv[2]), std::stod(argv[3])*kPi/180, std::stod(argv[4]), std::stod(argv[5]), rotated ? (argc == 8 ? argv[7] : "standard") : "", reread);
     } catch (const std::exception &error) {
         std::cerr << "error " << error.what() << '\n';
         return 1;

@@ -2084,15 +2084,70 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
 }
 
 Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history) {
+    // Traslazioni lontane e coincidenze fra assi possono degradare
+    // le intersezioni tangenti degli utensili. Cambiare origine e base
+    // solo su insuccesso o su un risultato con spigoli imprecisi.
+    // Nessun riferimento conservato, anche per B-rep importati.
+    const auto conditioned = [&](double limit) -> std::optional<Body> {
+        if (chamfer || edges.empty()) return {};
+        const auto &anchor = body.edge(edges.front());
+        std::optional<Body> valid;
+        BodyHistory validHistory;
+        double best = limit;
+        if (!anchor.curve) return {};
+        for (bool bisect : {false,true}) {
+            for (auto fin : {anchor.forward, anchor.backward}) {
+                if (!fin.valid()) continue;
+                const auto &face = body.face(body.finFace(fin));
+                if (face.surface->type()!=SurfaceType::Plane) continue;
+                const auto &plane = static_cast<const Plane &>(*face.surface).frame();
+                const Vec3 origin = anchor.curve->point(anchor.range.lo);
+                const auto z = bisect ? normalized(plane.zDir()+plane.xDir()+plane.yDir()) : plane.zDir();
+                const auto pose = Transform3::fromFrame(Frame3(origin,z,plane.xDir()));
+                try {
+                    const auto local = detail::workingBody(body,pose.inverted());
+                    for (auto section : {SectionFrame::Tangent,SectionFrame::Default,SectionFrame::Diagonal}) {
+                        try {
+                            BodyHistory raw;
+                            const auto result = analyticBlendInFrame(local,edges,size,chamfer,sides,
+                                                                     history ? &raw : nullptr,section);
+                            auto world = detail::workingBody(result,pose,&local,&body);
+                            double error = 0.;
+                            for (auto e : world.edges()) error = std::max(error,world.edge(e).tolerance);
+                            if (error <= linearResolution()) {
+                                if (history) *history = std::move(raw);
+                                return world;
+                            }
+                            if (error < best) {
+                                best = error;
+                                valid = std::move(world);
+                                validHistory = std::move(raw);
+                            }
+                        } catch (const std::domain_error &) {}
+                    }
+                } catch (const std::domain_error &) {}
+            }
+        }
+        if (valid && history) *history = std::move(validHistory);
+        return valid;
+    };
     try {
-        return analyticBlendInFrame(body, edges, size, chamfer, sides, history, SectionFrame::Default);
+        auto result = analyticBlendInFrame(body, edges, size, chamfer, sides, history, SectionFrame::Default);
+        double error = 0.;
+        for (auto id : result.edges()) error = std::max(error,result.edge(id).tolerance);
+        if (error > linearResolution())
+            if (auto local = conditioned(error)) return std::move(*local);
+        return result;
     } catch (const std::domain_error &) {
         // La cucitura periodica può cadere sul contatto anche per un solo
         // cerchio completo (tasca). Cambia carta, non le quote del raccordo.
         if (chamfer || edges.empty()) throw;
         if (edges.size() == 1) {
             const Edge &edge = body.edge(edges.front());
-            if (!edge.curve || edge.curve->type() != CurveType::Circle || edge.range.length() < kTwoPi - 1e-9) throw;
+            if (!edge.curve || edge.curve->type() != CurveType::Circle || edge.range.length() < kTwoPi - 1e-9) {
+                if (auto local = conditioned(std::numeric_limits<double>::infinity())) return std::move(*local);
+                throw;
+            }
         }
         // Operandi intatti, storia pubblicata solo dopo l'ultima booleana.
         for (auto section : {SectionFrame::Tangent, SectionFrame::Diagonal}) {
@@ -2100,6 +2155,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
                 return analyticBlendInFrame(body, edges, size, chamfer, sides, history, section);
             } catch (const std::domain_error &) {}
         }
+        if (auto local = conditioned(std::numeric_limits<double>::infinity())) return std::move(*local);
         throw; // conserva la diagnosi originale
     }
 }

@@ -2691,6 +2691,38 @@ bool interiorContact(const Body &body, FaceId a, FaceId b, const Box &bounds, do
     return false;
 }
 
+// Su un estremo condiviso, un contatto doppio può separarsi in due
+// radici per l'arrotondamento dei poli. La proprietà dell'inviluppo
+// convesso certifica il lato del piano su tutta la campata terminale.
+bool terminalContact(const Body &body, EdgeId id, FaceId face, double t) {
+    const auto &edge = body.edge(id);
+    const auto &target = body.face(face);
+    if (target.surface->type()!=SurfaceType::Plane || edge.curve->type()!=CurveType::BSpline) return false;
+    const auto &frame = static_cast<const Plane &>(*target.surface).frame();
+    const bool start = t - edge.range.lo < edge.range.hi - t;
+    const auto vertex = start ? body.edgeStart(id) : body.edgeEnd(id);
+    bool shared = false;
+    for (auto loop : target.loops)
+        for (auto f : body.loopFins(loop))
+            if (body.finStart(f)==vertex) shared = true;
+    if (!shared) return false;
+    const auto pieces = rationalBezierPieces(*edge.curve,edge.range);
+    if (pieces.empty()) return false;
+    const auto &piece = start ? pieces.front() : pieces.back();
+    const auto &poles = piece.poles();
+    if (poles.size()<3 || t<piece.domain().lo || t>piece.domain().hi) return false;
+    int side = 0;
+    for (std::size_t i=0; i<poles.size(); ++i) {
+        const auto &p = poles[start ? i : poles.size()-1-i];
+        const double delta = dot(p-frame.origin(),frame.zDir());
+        const double error = std::min(linearResolution(), 16*kMachineEpsilon*(1.+norm(p)+norm(frame.origin())));
+        if (std::abs(delta)<=error) continue;
+        if (i<2 || side*delta<0.) return false;
+        side = delta>0. ? 1 : -1;
+    }
+    return side!=0;
+}
+
 // I controlli dei loop non vedono una pezza che entra in una faccia
 // distante. I box scartano solo coppie disgiunte. Il test geometrico
 // richiede un contatto sul dominio rifilato, non sul supporto esteso.
@@ -2748,7 +2780,8 @@ void checkJunctionObstacles(const Body &body, const Body &source) {
                     if (distance(p, body.vertex(body.edgeStart(id)).point) <= tol ||
                         distance(p, body.vertex(body.edgeEnd(id)).point) <= tol)
                         continue;
-                    if (classifyPointOnFace(body, faces[target], p, tol) == PointLocation::Inside) fail();
+                    if (classifyPointOnFace(body, faces[target], p, tol) == PointLocation::Inside &&
+                        !terminalContact(body,id,faces[target],t)) fail();
                 }
             };
             for (auto id : boundary) checkEdge(id, j);

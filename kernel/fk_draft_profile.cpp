@@ -1664,6 +1664,85 @@ std::optional<Body> joinedContact(const Body &source,const std::vector<Wall> &wa
     return result;
 }
 
+// Un raccordo cilindrico di un prisma convesso può avere archi rifilati
+// con parametri leggermente diversi sulle due basi. Al passaggio per
+// l'apice la corda esatta è determinata dai due piani tangenti, senza
+// dedurre l'angolo del settore dai parametri dei bordi.
+std::optional<Body> tangentHull(const Body &body,const std::set<int> &chosen,Vec3 origin,
+                                Vec3 pull,double slope,BodyHistory &history) {
+    if (body.isSheet() || body.shells().size()!=1) return {};
+    const double tol=linearResolution();
+    std::map<int,DraftPlane> planes;
+    FaceId fillet;
+    double top=0.,bottom=0.;
+    int caps=0;
+    for (auto id : body.faces()) {
+        const auto &face=body.face(id);
+        if (face.loops.size()!=1) return {};
+        if (face.surface->type()==SurfaceType::Cylinder && face.sense && chosen.count(id.index)) {
+            if (fillet.valid()) return {};
+            fillet=id;
+            continue;
+        }
+        if (face.surface->type()!=SurfaceType::Plane) return {};
+        const auto &plane=static_cast<const Plane &>(*face.surface).frame();
+        auto n=(face.sense ? 1. : -1.)*plane.zDir();
+        const auto p=plane.origin()-origin;
+        for (auto v : body.vertices())
+            if (dot(n,body.vertex(v).point-plane.origin())>tol) return {};
+        if (chosen.count(id.index)) {
+            if (std::abs(dot(n,pull))>angularResolution()) return {};
+            n=normalized(n+slope*pull);
+            planes[id.index]={n,dot(n,p-dot(p,pull)*pull)};
+        } else {
+            if (norm(cross(n,pull))>angularResolution()) return {};
+            (dot(n,pull)>0. ? top : bottom)=dot(p,pull);
+            planes[id.index]={n,dot(n,p)};
+            ++caps;
+        }
+    }
+    if (caps!=2 || !fillet.valid() || top<=bottom+tol) return {};
+    const auto &face=body.face(fillet);
+    const auto &c=static_cast<const CylindricalSurface &>(*face.surface);
+    if (norm(cross(c.frame().zDir(),pull))>angularResolution() ||
+        c.radius()-std::max(bottom*slope,top*slope)>tol) return {};
+    const auto center=c.frame().origin()-dot(c.frame().origin()-origin,pull)*pull;
+    std::vector<Vec3> normals;
+    int arcs=0;
+    for (auto fin : body.loopFins(face.loops.front())) {
+        const auto other=body.finFace(body.otherFin(fin));
+        const auto &edge=body.edge(body.fin(fin).edge);
+        if (!chosen.count(other.index)) {
+            if (edge.curve->type()!=CurveType::Circle || edge.range.length()>=kPi) return {};
+            ++arcs;
+            continue;
+        }
+        if (edge.curve->type()!=CurveType::Line) return {};
+        const auto &side=body.face(other);
+        const auto &plane=static_cast<const Plane &>(*side.surface).frame();
+        const auto n=(side.sense ? 1. : -1.)*plane.zDir();
+        const double roundoff=16.*std::numeric_limits<double>::epsilon()*
+                              (norm(plane.origin())+norm(center)+c.radius());
+        if (std::abs(dot(n,plane.origin()-center)-c.radius())>std::min(tol,roundoff)) return {};
+        normals.push_back(n);
+    }
+    if (arcs!=2 || normals.size()!=2 || norm(cross(normals[0],normals[1]))<=angularResolution()) return {};
+    const auto bisector=normalized(normals[0]+normals[1]);
+    const double cosine=dot(normals[0],bisector);
+    const auto chord=normalized(bisector+cosine*slope*pull);
+    planes[fillet.index]={chord,dot(chord,center-origin+c.radius()*cosine*bisector)};
+    auto out=rebuildDraftHull(body,planes,origin,pull,tol,&history);
+    for (auto id : out.fins()) {
+        out.fin(id).pcurve.reset();
+        out.fin(id).pcurveTolerance=0.;
+    }
+    std::set<int> assigned;
+    const auto angle=std::atan2(norm(cross(normals[0],normals[1])),dot(normals[0],normals[1]));
+    restoreCone(out,fillet,center,normals[0],c.radius(),angle,slope,pull,history,assigned);
+    validate(out);
+    return out;
+}
+
 std::optional<Body> profileWalls(const Body &body, const std::set<int> &chosen,
                                  const Vec3 &origin, const Vec3 &extraction, double angle, BodyHistory &changed,
                                  const std::set<int> &converted,bool analytic=false) {
@@ -1818,7 +1897,42 @@ std::optional<Body> profileWalls(const Body &body, const std::set<int> &chosen,
             const Vec3 tangent = section(*end.wall,parameter(end),0.,pull,low).tangent;
             return end.wall->sign*normalized(cross(tangent,pull));
         };
-        if (distance(normal(ends[0]),normal(ends[1]))>angularResolution()) continue;
+        // Su piccoli cerchi lontani dall'origine, sottrarre centro e
+        // vertice prima di normalizzare amplifica l'errore di posa.
+        // Il piede ortogonale del centro sul piano individua il contatto
+        // senza dividere per il raggio. Verificare anche il verso.
+        const auto tangentArc=[&](End arc,End side) {
+            const auto *c=dynamic_cast<const Circle<3> *>(arc.wall->curve.get());
+            const auto &face=body.face(side.wall->face);
+            if (!c || face.surface->type()!=SurfaceType::Plane ||
+                body.face(arc.wall->face).surface->type()!=SurfaceType::Cylinder ||
+                norm(cross(cross(c->xAxis(),c->yAxis()),pull))>angularResolution()) return false;
+            const auto &plane=static_cast<const Plane &>(*face.surface);
+            const auto n=(face.sense ? 1. : -1.)*plane.frame().zDir();
+            const auto p=c->point(parameter(arc));
+            const double r=body.face(arc.wall->face).sense ? c->radius() : -c->radius();
+            const double roundoff=std::min(tol,16.*std::numeric_limits<double>::epsilon()*
+                (norm(c->center())+norm(plane.frame().origin())+c->radius()));
+            if (dot(normal(arc),n)<=0. || dot(normal(side),n)<=0. ||
+                std::abs(dot(plane.frame().origin()-c->center(),n)-r)>roundoff ||
+                distance(p,c->center()+r*n)>tol) return false;
+            const auto v=(r>0. ? 1. : -1.)*n;
+            const double a=std::atan2(dot(v,c->yAxis()),dot(v,c->xAxis()));
+            const double t=a+2*kPi*std::round((parameter(arc)-a)/(2*kPi));
+            auto &w=*arc.wall;
+            const double rate=(r>0. ? 1. : -1.)*w.slope;
+            if (c->radius()-std::max(low*rate,high*rate)>tol || w.knots.size()<2 ||
+                (arc.side ? t<=w.knots[w.knots.size()-2] : t>=w.knots[1])) return false;
+            // Solo al collasso del raccordo. Correggi il parametro e
+            // verifica nuovamente la normale con la precisione ordinaria.
+            const auto corrected=w.sign*normalized(cross(c->derivative(t),pull));
+            if (distance(corrected,normal(side))>angularResolution()) return false;
+            if (arc.side) w.range.hi=w.knots.back()=t;
+            else w.range.lo=w.knots.front()=t;
+            return true;
+        };
+        if (distance(normal(ends[0]),normal(ends[1]))>angularResolution() &&
+            !tangentArc(ends[0],ends[1]) && !tangentArc(ends[1],ends[0])) continue;
         adjacent[ends[0].wall].push_back(ends[1].wall);
         adjacent[ends[1].wall].push_back(ends[0].wall);
     }
@@ -2144,6 +2258,7 @@ std::optional<Body> draftProfile(const Body &body, const std::set<int> &chosen,
         return chosen.count(i) && proxy->face(FaceId(i)).surface->type()==SurfaceType::Cylinder;
     })) result=draftContact(*proxy,chosen,origin,pull,angle,&changed,true);
     if (!result) result=profileWalls(proxy ? *proxy : body,chosen,origin,pull,angle,changed,converted);
+    if (!result && !proxy) result=tangentHull(body,chosen,origin,pull,std::tan(angle),changed);
     if (result && history && proxy && proxy->edges().size()!=body.edges().size()) {
         // Aprire una punta conserva tutti gli indici esistenti. Il nuovo
         // vertice e il bordo di base derivano dall'apice originale.

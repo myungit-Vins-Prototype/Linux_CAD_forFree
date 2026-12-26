@@ -349,7 +349,7 @@ Vec3 detail::RigidModel::localVector(const Vec3 &v) const {
 namespace {
 // Una rototraslazione conserva parametri, incidenze e tolleranze.
 // Lasciare intatte le SP-curve, anche ai poli e sulle cuciture.
-Body rigidBody(const Body &base, const Transform3 &pose, Transformer &t, bool validate) {
+Body rigidBody(const Body &base, const Transform3 &pose, Transformer &t, bool validate, bool remember=true) {
     t.useUnitScale();
     Body result = base;
     for (auto v : result.vertices()) result.vertex(v).point = t.point(base.vertex(v).point);
@@ -363,9 +363,16 @@ Body rigidBody(const Body &base, const Transform3 &pose, Transformer &t, bool va
         if (!issues.empty()) throw std::domain_error("transformBody: risultato non valido (" +
                 describe(issues.front().code) + ": " + issues.front().message + ")");
     }
-    if (rigid(pose)) detail::RigidModel::attach(result, base, pose);
+    if (remember && rigid(pose)) detail::RigidModel::attach(result, base, pose);
     return result;
 }
+}
+
+Body detail::workingBody(const Body &base, const Transform3 &pose, const Body *source, const Body *target) {
+    Transformer t(pose);
+    if (!rigid(pose)) throw std::invalid_argument("riferimento di lavoro non rigido");
+    if (source && target) t.reuse(*source,*target);
+    return rigidBody(base,pose,t,true,false);
 }
 
 Body detail::RigidModel::place(const Body &input, const Body &result, BodyHistory *history,

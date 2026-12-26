@@ -34,18 +34,19 @@ Body circular(double x, double y, double h, double r, bool boss) {
 // Le quote complete conservano le tangenze della sonda esterna. Ogni
 // lavorazione deve riuscire in entrambe le pose, con le stesse facce.
 void chain(const Body &base, const char *order, const std::vector<EdgeId> &edges,
-           double r, double t=0., int openFace=-1, double angle=0.) {
-    Body local = base, rotated = inPose(base,true);
+           double r, double t=0., int openFace=-1, double angle=0.,
+           const Transform3 &placement=turn) {
+    Body local = base, rotated = readBodyBinary(writeBodyBinary(transformBody(base,placement)));
     for (; *order; ++order) {
         if (*order=='D' && local.shells().size()==2) {
             // Seme 10514, lo sformo richiede un solo guscio. Conserva lo
             // stadio di rifiuto e gli operandi in entrambe le pose.
             for (const auto *b : {&local,&rotated}) {
                 const auto before=writeBodyBinary(*b);
-                const Vec3 up=b==&local ? Vec3(0,0,1) : turn.applyToVector(Vec3(0,0,1));
+                const Vec3 up=b==&local ? Vec3(0,0,1) : placement.applyToVector(Vec3(0,0,1));
                 bool rejected=false;
                 try {
-                    (void)draftFaces(*b,draftSideFaces(*b,up),b==&local ? Vec3() : turn.applyToPoint(Vec3()),up,angle);
+                    (void)draftFaces(*b,draftSideFaces(*b,up),b==&local ? Vec3() : placement.applyToPoint(Vec3()),up,angle);
                 } catch (const std::domain_error &error) {
                     rejected=std::string(error.what()).find("unico corpo connesso")!=std::string::npos;
                 }
@@ -54,9 +55,9 @@ void chain(const Body &base, const char *order, const std::vector<EdgeId> &edges
             return;
         }
         auto apply=[&](const Body &b, bool posed) {
-            const Vec3 up = posed ? turn.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
+            const Vec3 up = posed ? placement.applyToVector(Vec3(0,0,1)) : Vec3(0,0,1);
             if (*order=='D')
-                return draftFaces(b,draftSideFaces(b,up),posed?turn.applyToPoint(Vec3()):Vec3(),up,angle);
+                return draftFaces(b,draftSideFaces(b,up),posed?placement.applyToPoint(Vec3()):Vec3(),up,angle);
             if (*order=='R') return blendEdges(b,edges,r,false);
             std::vector<FaceId> remove;
             if (openFace>=0) remove.push_back(FaceId{openFace});
@@ -71,7 +72,7 @@ void chain(const Body &base, const char *order, const std::vector<EdgeId> &edges
         FK_CHECK(a.volume>0.);
         FK_CHECK_NEAR(a.volume,b.volume,1e-6*a.volume);
         FK_CHECK_NEAR(a.area,b.area,1e-6*a.area);
-        FK_CHECK(norm(turn.applyToPoint(a.centroid)-b.centroid)<1e-6);
+        FK_CHECK(norm(placement.applyToPoint(a.centroid)-b.centroid)<1e-6);
     }
 }
 } // namespace
@@ -298,6 +299,23 @@ FK_TEST(ExtendedPoseCylinderMesh) {
             FK_CHECK(std::abs(volume-mass.volume) < .01*mass.volume);
         }
     }
+}
+
+FK_TEST(ExtendedPoseRemote) {
+    const auto far=Transform3::rotation(Vec3(-310,95,41),Vec3(-.7,.4,1),2.13);
+    // 255, 260 e 5355. La posa lontana amplifica la cancellazione nelle tangenze.
+    chain(makeBox(Frame3(),29.278730391524732,26.800847840495408,17.56856619939208),
+          "DRS",{EdgeId{4},EdgeId{0}},1.5316542786313223,1.0171850556507707,0,-.11060761689895843,far);
+    chain(circular(21.93223481066525,21.212654779665172,2*8.7406347878277302,3.7780030597932637,true),
+          "RS",{EdgeId{3},EdgeId{4},EdgeId{10}},2.0211929951794447,1.8646133174188435,6,0.,far);
+    chain(circular(22.717769090086222,34.074357938952744,2*13.562031298875809,5.7916142523754388,true),
+          "DRS",{EdgeId{4},EdgeId{2},EdgeId{1}},1.2228616144973785,.61574669787660241,6,-.016285666769231339,far);
+    // 4181. Le basi del raccordo interno non hanno lo stesso intervallo.
+    chain(makeBox(Frame3(),32.211366654373705,36.265808767639101,26.860851481556892),
+          "SRD",{EdgeId{21}},.57517974860966214,2.0240552965551615,0,-.12409045822389465,far);
+    // 17772. Due circonferenze complete con cuciture diverse.
+    chain(circular(26.92943484056741,32.817496540956199,28.070773977786303,4.7397607290185988,false),
+          "DRS",{EdgeId{12},EdgeId{4},EdgeId{13}},.48991753568407148,1.6047734250314534,0,-.12756547245790018);
 }
 
 FK_TEST(ExtendedPoseConicalOffsets) {

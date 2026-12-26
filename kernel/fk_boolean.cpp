@@ -745,7 +745,8 @@ static bool cylinderSections(const Surface &a, const Surface &b, double toleranc
     const Vec3 u = ca.frame().zDir(), v = cb.frame().zDir(), w = cross(u, v);
     const Vec3 delta = cb.frame().origin() - ca.frame().origin();
     const double r = ca.radius(), sine = norm(w);
-    const double eps = std::min(tolerance, 64.0 * std::numeric_limits<double>::epsilon() * std::max({1., norm(delta), r}));
+    const double eps = std::min(tolerance, kMachineEpsilon * (64.0 * std::max({1., norm(delta), r})
+                                 + norm(ca.frame().origin()) + norm(cb.frame().origin())));
     // Su assi quasi paralleli la divisione per il seno amplifica
     // il residuo. Mantenere in quel caso il tracciamento generale.
     if (sine < 0.1 || std::abs(r - cb.radius()) > eps || std::abs(dot(delta, w)) > eps * sine) return false;

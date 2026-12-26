@@ -130,7 +130,7 @@ void addInRange(std::vector<double> &out, double t, const Interval &range) {
 
 // Radici di c0 + a cos t + b sin t = 0 (coniche).
 template <int N>
-void trigRoots(double c0, double a, double b, const Interval &range, double tolerance, PlaneRoots<N> &out) {
+void trigRoots(double c0, double projectionError, double a, double b, const Interval &range, double tolerance, PlaneRoots<N> &out) {
     const double amplitude = std::hypot(a, b);
     if (amplitude <= tolerance) {
         if (std::fabs(c0) <= tolerance) out.coincident.push_back(range);
@@ -139,7 +139,8 @@ void trigRoots(double c0, double a, double b, const Interval &range, double tole
     // Una tangenza arrotondata per difetto genera due radici separate
     // di ordine sqrt(epsilon). Correggere solo l'errore di arrotondamento,
     // senza fondere le secanti vicine entro la tolleranza geometrica.
-    const double roundoff = 64.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, amplitude);
+    const double roundoff = 64.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, amplitude)
+                          + projectionError;
     const double k = std::abs(std::abs(c0) - amplitude) <= std::min(tolerance, roundoff)
         ? std::copysign(1., -c0) : -c0 / amplitude;
     if (std::fabs(c0) > amplitude + tolerance) return;  // entro la tolleranza: tangenza
@@ -172,12 +173,16 @@ void rootsOf(const Curve<N> &curve, const Interval &range, const Vec<N> &n, doub
     }
     case CurveType::Circle: {
         const auto &c = static_cast<const Circle<N> &>(curve);
-        trigRoots(dot(n, c.center()) - offset, c.radius() * dot(n, c.xAxis()), c.radius() * dot(n, c.yAxis()), range, tolerance, out);
+        // L'errore dei prodotti scalari precede la sottrazione.
+        const double error = (N+1)*kMachineEpsilon*(norm(n)*norm(c.center())+std::abs(offset));
+        trigRoots(dot(n, c.center()) - offset, error, c.radius() * dot(n, c.xAxis()), c.radius() * dot(n, c.yAxis()), range, tolerance, out);
         return;
     }
     case CurveType::Ellipse: {
         const auto &e = static_cast<const Ellipse<N> &>(curve);
-        trigRoots(dot(n, e.center()) - offset, e.xRadius() * dot(n, e.xAxis()), e.yRadius() * dot(n, e.yAxis()), range,
+        // L'errore dei prodotti scalari precede la sottrazione.
+        const double error = (N+1)*kMachineEpsilon*(norm(n)*norm(e.center())+std::abs(offset));
+        trigRoots(dot(n, e.center()) - offset, error, e.xRadius() * dot(n, e.xAxis()), e.yRadius() * dot(n, e.yAxis()), range,
                   tolerance, out);
         return;
     }

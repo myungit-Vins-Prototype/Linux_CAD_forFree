@@ -376,7 +376,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME forgekernel_geometry_reread_tests
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
                 $<TARGET_FILE:forgekernel_stress> --smoke --compare-pose --reread --jobs 1)
-    foreach(id IN ITEMS 150 5856)
+    add_test(NAME forgekernel_geometry_holdout_tests
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
+                $<TARGET_FILE:forgekernel_stress> --seed 731 --profiles 1 --first-profile 6 --compare-pose --reread --jobs 2)
+    set_tests_properties(forgekernel_geometry_holdout_tests PROPERTIES TIMEOUT 180)
+    foreach(id IN ITEMS 150 2528 3534 5856)
         add_test(NAME forgekernel_geometry_reread_${id}_tests
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
                     $<TARGET_FILE:forgekernel_stress> --case ${id} --compare-pose --reread --jobs 1)

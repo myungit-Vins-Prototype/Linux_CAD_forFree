@@ -14,6 +14,9 @@ namespace ForgeCad::Kernel {
 class BodyHistory;
 
 namespace detail {
+// Cambio di coordinate temporaneo, senza conservare riferimenti al modello.
+Body workingBody(const Body &base, const Transform3 &pose, const Body *source=nullptr, const Body *target=nullptr);
+
 // Per isometrie dirette gli ID locali e globali coincidono. Nessuna cache
 // di risultati: ogni operazione viene ricalcolata sulla definizione B-rep.
 struct RigidModel {

@@ -33,10 +33,52 @@ def case(index, seed):
                 angle=angle, radius=radius*scale, wall=wall*scale)
 
 
-def execute(runner, row, timeout, rotated=False, reread=False):
+POSES = ('standard', 'far', 'x45', 'x90')
+
+
+def rounded_volume_error(row, completed):
+    """Integrale indipendente al terzo stadio, anche se la booleana successiva fallisce."""
+    seq = row['seq'][:3]
+    if seq not in ('RDS', 'RSD', 'SRD') or len(completed) < 3:
+        return ''
+    s, r, w = row['scale'], row['radius'], row['wall']
+    x, y, h = 30*s, 22*s, 12*s
+    angle = math.radians(row['angle'])
+    rate = math.tan(angle)
+
+    def integral(a, b, radius, lo, slope):
+        def area(z):
+            rho = 0. if radius is None else max(0., radius - z*slope)
+            return (a - 2*z*slope)*(b - 2*z*slope) - (1 - math.pi/4)*rho**2
+
+        # A tratti l'area è quadratica. Simpson è esatto separando l'apice.
+        cuts = [lo, h]
+        if radius is not None and slope and lo < radius/slope < h:
+            cuts.insert(1, radius/slope)
+        return sum((v-u)*(area(u) + 4*area((u+v)/2) + area(v))/6 for u, v in zip(cuts, cuts[1:]))
+
+    expected = integral(x, y, r, 0., rate)
+    if seq == 'RDS':
+        inset = w/math.cos(angle)
+        expected -= integral(x-2*inset, y-2*inset, r-inset, w, rate)
+    else:
+        if w <= 2*h*rate:
+            return 'spessore invertito alla bocca della cavità'
+        # Se il raccordo si è già esaurito durante S, il fianco interno
+        # è vivo. In SRD il raggio è applicato al solo spigolo esterno.
+        inside = r-w if seq == 'RSD' and r > w else None
+        expected -= integral(x-2*w, y-2*w, inside, w, -rate)
+    actual = float(completed[2].split()[2])
+    if not math.isclose(actual, expected, rel_tol=1e-8):
+        return f'{seq} volume {actual:.17g}, integrale delle sezioni {expected:.17g}'
+    return ''
+
+
+def execute(runner, row, timeout, placement=None, reread=False):
+    row = row.copy()
     cmd = [str(runner)] + [str(row[k]) for k in ('seq', 'scale', 'angle', 'radius', 'wall')]
-    if rotated:
-        cmd.append('--rotated-reread' if reread else '--rotated')
+    if placement:
+        cmd.extend(['--rotated-reread' if reread else '--rotated', placement])
     start = time.monotonic()
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
@@ -53,6 +95,10 @@ def execute(runner, row, timeout, rotated=False, reread=False):
         status, detail = 'error', 'risposta incompleta'
     if status == 'rejected' and not detail.startswith('rejected '):
         status = 'error'
+    if status in ('ok', 'rejected'):
+        error = rounded_volume_error(row, completed)
+        if error:
+            status, detail = 'error', error
     return dict(row, status=status, stage=stages[-1] if stages else '-', detail=detail,
                 completed=completed, seconds=round(time.monotonic()-start, 5), command=cmd)
 
@@ -75,14 +121,22 @@ def difference(original, rotated):
 
 def compare_pose(runner, row, timeout, reread=False):
     original = execute(runner, row, timeout)
-    rotated = execute(runner, row, timeout, rotated=True, reread=reread)
-    mismatch = difference(original, rotated)
-    result = dict(original, rotated=rotated, reread=reread, pose_difference=mismatch)
-    if original['status'] in ('ok', 'rejected'):
+    poses = {name: execute(runner, row, timeout, name, reread) for name in POSES}
+    result = dict(original, rotated=poses.pop('standard'), extra_poses=poses, reread=reread)
+    failures = []
+    for name, rotated in [('standard', result['rotated']), *poses.items()]:
+        mismatch = difference(original, rotated)
         if rotated['status'] not in ('ok', 'rejected'):
-            result.update(status=rotated['status'], detail='posa ruotata, ' + rotated['detail'])
+            failures.append(name + ' ' + rotated['status'] + ' ' + rotated['detail'])
+            if result['status'] in ('ok', 'rejected'):
+                result['status'] = rotated['status']
         elif mismatch:
-            result.update(status='pose', detail=mismatch)
+            failures.append(name + ' ' + mismatch)
+    result['pose_difference'] = ', '.join(failures)
+    if failures and original['status'] in ('ok', 'rejected'):
+        if result['status'] in ('ok', 'rejected'):
+            result['status'] = 'pose'
+        result['detail'] = result['pose_difference']
     return result
 
 
@@ -92,6 +146,7 @@ def main():
     parser.add_argument('--output', type=Path, help='nuovo file JSON Lines, uno per esecuzione')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--seed', type=int, default=26)
+    parser.add_argument('--first-profile', type=int, default=0, help='primo profilo della matrice, da 6 per quelli casuali')
     parser.add_argument('--timeout', type=float, default=20)
     parser.add_argument('--compare-pose', action='store_true',
                         help='ripeti con pezzo e utensili ruotati e confronta esiti, volumi e facce')
@@ -109,7 +164,9 @@ def main():
             (args.case is None or args.case >= 0)):
         parser.error('indici da zero, quantità e tempo positivi')
     runner = args.runner.resolve(strict=True)
-    ids = range(args.profiles * len(ORDERS))
+    if args.first_profile < 0 or (args.first_profile and (args.smoke or args.case is not None)):
+        parser.error("--first-profile richiede una matrice e un indice non negativo")
+    ids = range(args.first_profile * len(ORDERS), (args.first_profile + args.profiles) * len(ORDERS))
     if args.case is not None:
         ids = [args.case]
     if args.smoke:

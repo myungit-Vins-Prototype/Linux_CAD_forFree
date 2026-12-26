@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from run_geometry_stress import ORDERS, case, difference
+from run_geometry_stress import ORDERS, POSES, case, difference, rounded_volume_error
 
 
 def campaign(path, profiles, seed):
@@ -14,11 +14,16 @@ def campaign(path, profiles, seed):
             i = row['id']
             if i in data or not 0 <= i < profiles * len(ORDERS):
                 raise ValueError(f'{path}, ID duplicato o fuori matrice {i}')
-            for pose in (row, row['rotated']):
+            if set(row.get('extra_poses', {})) != set(POSES[1:]):
+                raise ValueError(f'{path}, pose incomplete per ID {i}')
+            for pose in (row, row['rotated'], *row['extra_poses'].values()):
                 if not row['reread'] or any(pose[k] != v for k, v in case(i, seed).items()):
                     raise ValueError(f'{path}, parametri o modalità diversi per ID {i}')
                 if pose['status'] not in ('ok', 'rejected'):
                     raise ValueError(f"{path}, ID {i}, esito {pose['status']}")
+                error = rounded_volume_error(pose, pose['completed'])
+                if error:
+                    raise ValueError(f'{path}, ID {i}, {error}')
             data[i] = row
     if len(data) != profiles * len(ORDERS):
         raise ValueError(f'{path}, campagna incompleta')
@@ -40,7 +45,8 @@ def main():
         rows = campaign(path, args.profiles, args.seed)
         for i, a in base.items():
             b = rows[i]
-            for label, x, y in (('base', a, b), ('ruotata', a['rotated'], b['rotated'])):
+            for label, x, y in (('base', a, b), ('standard', a['rotated'], b['rotated']),
+                                *((k, a['extra_poses'][k], b['extra_poses'][k]) for k in POSES[1:])):
                 delta = difference(x, y)
                 if delta:
                     print(path, i, a['seq'], label, delta, x['stage'], y['stage'])
