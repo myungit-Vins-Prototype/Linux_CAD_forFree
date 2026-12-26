@@ -1,6 +1,75 @@
 // Incluso nel friend ViewportInteractionTest.
 static void filletSelectionReviewRegressions(bool openGl) {
     using namespace ForgeCad;
+    {
+        using namespace ForgeCad::Kernel;
+        const auto frame = [](double x, double y, double z) {
+            return Frame3({x, y, z}, {0, 0, 1}, {1, 0, 0});
+        };
+        // Quattro archi e quattro pareti rettilinee nella prima tasca.
+        // La seconda ha la stessa profondità, ma anelli distinti.
+        auto tool = makeBox(frame(3, 3, 3), 13, 12, 5);
+        for (double x : {3., 16.}) for (double y : {3., 15.})
+            tool = booleanOperation(tool, makeCylinder(frame(x, y, 2), 2., 8.), Kernel::BooleanOperation::Subtract);
+        auto box = booleanOperation(makeBox(Frame3(), 30, 18, 6), tool, Kernel::BooleanOperation::Subtract);
+        const auto part = std::make_shared<Body>(
+            booleanOperation(box, makeBox(frame(19, 3, 3), 8, 12, 5), Kernel::BooleanOperation::Subtract));
+        const Vec3 point{5, 15, 4.5};
+        const auto seed = edgeReference(*part, nearestEdge(*part, point, 1e-7), point);
+        const auto choices = filletEdgeSuggestions(part, {seed}, 0);
+        require(choices.size() >= 2 && choices[0].selection.size() == 8 && choices[1].selection.size() == 12,
+                "otto spigoli della tasca e dodici paralleli di pari lunghezza sul corpo");
+        QSet<int> local;
+        for (const auto &edge : choices[0].selection) {
+            require(edge.x < 17 && edge.z == 4.5, "la selezione locale esclude la seconda tasca e gli orli");
+            local.insert(edge.subshape);
+        }
+        require(local.size() == 8 && local.contains(seed.subshape), "spigoli distinti incluso quello scelto");
+    }
+    {
+        using namespace ForgeCad::Kernel;
+        // Due fori nella stessa estrusione. Lo sformo inclina gli spigoli
+        // in direzioni diverse senza cambiare l'appartenenza ai contorni.
+        ExtrusionProvenance history;
+        const auto plate = std::make_shared<Body>(makePrism(Frame3(), {{0,0},{30,0},{30,18},{0,18}},
+            {{{3,4},{11,4},{11,14},{3,14}}, {{18,4},{26,4},{26,14},{18,14}}}, 3., &history));
+        QVector<EdgePoint> walls;
+        for (const auto &origin : history.faces) {
+            if (origin.role != ExtrusionFaceRole::Side || origin.loop == 0) continue;
+            Vec3 center;
+            for (auto fin : plate->loopFins(plate->face(origin.face).loops.front()))
+                center += plate->vertex(plate->fin(fin).vertex).point * .25;
+            walls.append(faceReference(*plate, origin.face, center));
+        }
+        QString error;
+        const auto tapered = forgeDraft(plate, walls, {}, {0,0,1}, 5., &error);
+        require(tapered && walls.size() == 8, "due fori passanti con fianchi inclinati");
+        for (const ForgeBody &part : {ForgeBody(plate), tapered}) {
+            QVector<EdgePoint> refs;
+            QSet<int> expected;
+            for (auto id : part->edges()) {
+                const auto a = part->vertex(part->edgeStart(id)).point;
+                const auto b = part->vertex(part->edgeEnd(id)).point;
+                const auto mid = (a+b)*.5;
+                if (std::abs(a.z()-b.z()) < 2. || mid.x() < 1. || mid.x() > 14.) continue;
+                refs.append(edgeReference(*part, id, mid));
+                expected.insert(id.index);
+            }
+            require(refs.size() == 4, "quattro spigoli trasversali del primo foro");
+            for (int count : {1, 2, 4}) {
+                int matches = 0;
+                for (const auto &choice : filletEdgeSuggestions(part, refs.mid(0, count), count-1)) {
+                    QSet<int> found;
+                    for (const auto &ref : choice.selection) found.insert(ref.subshape);
+                    if (found != expected) continue;
+                    ++matches;
+                    require(choice.caption.startsWith("Spigoli del foro") && choice.preview.size() == 4-count
+                            && choice.selection.size() == 4, "solo gli spigoli mancanti della stessa apertura");
+                }
+                require(matches == (count == 4 ? 0 : 1), "nessun duplicato fra foro e paralleli");
+            }
+        }
+    }
     const auto click = [](CadViewport &view, const QPoint &point) {
         QMouseEvent press(QEvent::MouseButtonPress, point, view.mapToGlobal(point), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease, point, view.mapToGlobal(point), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -185,6 +254,35 @@ static void filletSelectionReviewRegressions(bool openGl) {
     require(!view->isBodyDrawn(0) && view->isBodyDrawn(1), "base consumata e risultato visibile prima della modifica");
     const auto initialDocument = view->currentDocument();
     const auto initialGeometry = Kernel::writeBodyBinary(*view->extrusions_[1].forgeBody);
+    {
+        const auto rounded = view->extrusions_[1].forgeBody;
+        const auto seam = Kernel::nearestEdge(*rounded, {.2, 5, 2}, 1e-7);
+        const auto side = Kernel::nearestEdge(*rounded, {5, 0, 2}, 1e-7);
+        require(seam.valid() && side.valid(), "giunzione del cilindro e bordo vivo della faccia superiore");
+        const auto proposals = filletEdgeSuggestions(rounded, {edgeReference(*rounded, side, {5, 0, 2})}, 0);
+        require(!proposals.isEmpty(), "proposte sul bordo vivo accanto al raccordo");
+        for (const auto &proposal : proposals)
+            for (const auto &ref : proposal.selection)
+                require(ref.subshape != seam.index, "nessun gruppo aggiunge la giunzione del raccordo");
+        require(filletEdgeSuggestions(rounded, {edgeReference(*rounded, seam, {.2, 5, 2})}, 0).isEmpty(),
+                "nessuna proposta a partire da una giunzione liscia");
+        setCamera();
+        view->resumeEdgePick(1, {}, false, true);
+        const auto pixel = view->projectWorldPoint(QVector3D(.2f, 5, 2)).toPoint();
+        int hit = -1;
+        require(view->pickEdge(pixel, &hit) < 0 && hit == 1, "giunzione G1 riconosciuta sotto il puntatore");
+        view->updateHover(pixel);
+        require(view->hoverEdge_ < 0 && view->hoverFaceEdges_.isEmpty(), "nessuna evidenziazione della giunzione");
+        click(*view, pixel);
+        require(view->pickedEdges_.isEmpty() && view->pickedFaces_.isEmpty(), "clic sulla giunzione non sceglie la faccia");
+        click(*view, exposed);
+        require(view->pickedEdges_.size() == 3 && view->pickedFaces_.size() == 1,
+                "la faccia sopra il raccordo ha solo tre spigoli vivi");
+        const auto face = view->edgePickPoints();
+        view->resumeEdgePick(1, face, false, true);
+        require(view->pickedEdges_.size() == 3, "il ripristino del riferimento di faccia conserva il filtro");
+        view->endEdgePick();
+    }
     view->resumeEdgePick(0, {originalReference}, false, true);
     view->requestBlendPreview(0, {originalReference}, .2, false, 1);
     QElapsedTimer previewWait; previewWait.start();
@@ -204,8 +302,20 @@ static void filletSelectionReviewRegressions(bool openGl) {
     require(!view->isBodyVisibleInScene(0) && view->isBodyVisibleInScene(1), "Annulla ripristina la scena finale");
     // Il vero pannello attraversa schede, scelta facce, Esc e tutti i modi
     // di chiusura. L'owner non GL rende queste prove eseguibili anche offscreen.
+    // Due contorni di faccia possono essere sostituiti dall’intersezione.
+    QVector<EdgePoint> boundaries;
+    for (auto fin : {originalBase->edge(originalEdge).forward, originalBase->edge(originalEdge).backward}) {
+        const auto id = originalBase->finFace(fin);
+        Kernel::Vec3 p;
+        require(view->faceLabelPoint(0, id.index, p), "punto della faccia adiacente");
+        boundaries.append(view->faceBoundaryReference(0, id.index, p));
+    }
+    const auto common = filletEdgeSuggestions(originalBase, boundaries, 1);
+    require(common.size() == 1 && common.first().selection.size() == 1
+        && common.first().selection.first().subshape == originalEdge.index, "solo il bordo comune alle facce");
     QWidget plainOwner;
     for (int finish = 0; finish < 4; ++finish) {
+        view->selectObject(SceneObjectKind::Extrusion, 1, finish == 1);
         bool inspected = false, applied = false; std::exception_ptr failure;
         QTimer::singleShot(0, &window, [&] {
             QDialog *dialog = nullptr;
@@ -221,6 +331,107 @@ static void filletSelectionReviewRegressions(bool openGl) {
                 automatic->setChecked(false);
                 auto *list = dialog->findChild<QListWidget *>(QStringLiteral("filletEdges0"));
                 require(list && list->count() == 1 && view->pickedEdges_.size() == 1, "modifica riparte dal solo spigolo salvato");
+                require(view->bodyHighlight_ < 0 && view->featureHighlights_.isEmpty() && view->featureHighlightJobs_.isEmpty()
+                    && view->isBodyVisibleInScene(0) && !view->isBodyVisibleInScene(1),
+                    "anteprima manuale senza colore della storia o raccordo precedente");
+                if (finish == 0) {
+                    const auto groupMenu = [&]() -> FunctionDialogPanel * {
+                        for (auto *panel : view->findChildren<QDialog *>())
+                            if (panel->property("auxiliaryPanel").toBool()) return dynamic_cast<FunctionDialogPanel *>(panel);
+                        return nullptr;
+                    };
+                    require(!groupMenu(), "nessuna proposta automatica sul bordo già salvato");
+                    const auto waitMenu = [&] {
+                        QElapsedTimer timer;
+                        timer.start();
+                        while ((!groupMenu() || groupMenu()->isHidden()) && timer.elapsed() < 5000)
+                            QApplication::processEvents();
+                        auto *menu = groupMenu();
+                        require(menu && menu->isCompact() && menu->isEmbedded() && !menu->isHidden(),
+                                "menu Gruppi di bordi aperto nella vista");
+                        return menu;
+                    };
+                    dialog->findChild<QPushButton *>("filletClearEdges0")->click();
+                    view->pickReferences(0, {originalReference});
+                    view->edgePicked();
+                    auto *menu = waitMenu();
+                    const auto other = Kernel::nearestEdge(*originalBase, {10, 5, 2}, 1e-7);
+                    view->pickReferences(0, {originalReference, edgeReference(*originalBase, other, {10, 5, 2})});
+                    view->edgePicked();
+                    require(waitMenu() == menu && list->count() == 2, "anche il secondo bordo apre le proposte");
+                    auto *label = dialog->findChild<QLabel *>("filletEdgeLabel0");
+                    QMouseEvent press(QEvent::MouseButtonPress, QPoint(3, 3), label->mapToGlobal(QPoint(3, 3)),
+                                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(label, &press);
+                    require(menu->isHidden() && list->count() == 2, "un clic nel pannello chiude solo i gruppi");
+                    view->pickReferences(0, {originalReference});
+                    view->edgePicked();
+                    waitMenu();
+                    if (openGl) {
+                        require(menu->isVisible() && view->rect().contains(menu->geometry()), "menu nella vista");
+                        const auto from = menu->mapToGlobal(QPoint(44, 13));
+                        const auto before = menu->pos();
+                        menu->beginEmbeddedMove(from);
+                        menu->updateEmbeddedMove(from + QPoint(before.x() > 100 ? -50 : 50, 0));
+                        menu->endEmbeddedMove();
+                        require(before != menu->pos() && menu->dockSide() == 0, "il menu rimane flottante dopo il drag");
+                    }
+                    const auto contour = [&] {
+                        for (auto *card : menu->findChildren<QToolButton *>())
+                            if (card->toolTip().startsWith(QStringLiteral("Contorno della faccia"))) return card;
+                        return static_cast<QToolButton *>(nullptr);
+                    };
+                    auto *ring = contour();
+                    require(ring && !ring->icon().isNull() && ring->toolButtonStyle() == Qt::ToolButtonIconOnly
+                            && ring->text().isEmpty() && ring->toolTip().contains("+3")
+                            && ring->accessibleName() == ring->toolTip(), "solo miniatura, nome e conteggio disponibili");
+                    auto *page = menu->findChild<QWidget *>("filletGroupList");
+                    auto *rows = qobject_cast<QVBoxLayout *>(page->layout());
+                    require(rows && rows->count() >= 2, "una colonna di miniature");
+                    // Visto dall'alto il contorno laterale del blocco si proietta
+                    // tutto a sinistra nella vista intera, al centro nel dettaglio.
+                    int contours = 0;
+                    for (auto *card : page->findChildren<QToolButton *>()) {
+                        if (!card->toolTip().startsWith(QStringLiteral("Contorno della faccia"))) continue;
+                        const auto image = card->icon().pixmap(card->iconSize()).toImage();
+                        QRect marks;
+                        for (int y = 0; y < image.height(); ++y)
+                            for (int x = 0; x < image.width(); ++x) {
+                                const auto c = image.pixelColor(x, y);
+                                // Le linee sottili vengono miscelate con lo sfondo alla scala 1x.
+                                // L'ambra ha R > B, il ciano ha G-R molto maggiore della mesh blu (≤61).
+                                if (c.red() > c.blue() || c.green() - c.red() > 95)
+                                    marks |= QRect(x, y, 1, 1);
+                            }
+                        require(marks.height() > image.height() / 2
+                                && (marks.center() - image.rect().center()).manhattanLength() <= 4,
+                                "ogni proposta centra i propri bordi nella miniatura");
+                        ++contours;
+                    }
+                    require(contours == 2, "inquadrati entrambi i contorni");
+                    QEnterEvent enter({1,1}, {1,1}, ring->mapToGlobal(QPoint(1,1)));
+                    QApplication::sendEvent(ring, &enter);
+                    require(view->refMarks_.size() == 3 && list->count() == 1 && view->pickedEdges_.size() == 1,
+                        "il passaggio sulla proposta evidenzia soltanto i tre bordi aggiuntivi");
+                    menu->findChild<QToolButton *>("functionPanelHeaderClose")->click();
+                    require(menu->isHidden() && view->refMarks_.isEmpty() && list->count() == 1,
+                            "chiudere il menu non seleziona");
+                    dialog->findChild<QPushButton *>("filletExtendEdges0")->click();
+                    require(waitMenu() == menu, "riuso del pannello flottante");
+                    QKeyEvent dismiss(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QApplication::sendEvent(view, &dismiss);
+                    require(menu->isHidden() && dialog->isVisible() && list->count() == 1, "Esc chiude solo i gruppi");
+                    dialog->findChild<QPushButton *>("filletExtendEdges0")->click();
+                    waitMenu();
+                    ring = contour();
+                    require(ring, "Estendi riapre lo stesso menu di gruppi");
+                    ring->click();
+                    require(menu->isHidden() && view->refMarks_.isEmpty(), "scelta pulisce il menu e i colori");
+                    require(list->count() == 4 && view->pickedEdges_.size() == 4, "conferma del contorno con quattro bordi");
+                    for (int i = 1; i < 4; ++i) list->item(i)->setSelected(true);
+                    dialog->findChild<QPushButton *>("filletRemoveEdges0")->click();
+                    require(list->count() == 1 && view->pickedEdges_.size() == 1, "rimuove le sole righe scelte");
+                }
                 list->setCurrentRow(0);
                 require(view->referenceListHighlighted(list), "voce scelta evidenziata nella vista");
                 tabs->setCurrentIndex(3);
@@ -236,6 +447,13 @@ static void filletSelectionReviewRegressions(bool openGl) {
                         "ritorno ai bordi non aggiunge spigoli dopo scelta facce annullata");
                 inspected = true;
                 if (finish == 0) {
+                    automatic->setChecked(true);
+                    list->setCurrentRow(0);
+                    dialog->findChild<QPushButton *>("filletClearEdges0")->click();
+                    require(list->count() == 0 && view->pickedEdges_.isEmpty() && view->pickedFaces_.isEmpty()
+                        && view->referenceListMarks_.isEmpty() && view->refMarks_.isEmpty()
+                        && view->preview_.key.isEmpty() && view->isBodyVisibleInScene(0) && !view->isBodyVisibleInScene(1),
+                        "svuota lascia la base e rimuove anche l’anteprima pendente");
                     QKeyEvent escapePanel(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
                     QApplication::sendEvent(view, &escapePanel);
                 } else if (finish == 1) {
@@ -261,7 +479,7 @@ static void filletSelectionReviewRegressions(bool openGl) {
         require(inspected && result.applied == (finish == 3) && applied == (finish == 3), "esito atteso della chiusura del pannello raccordo");
         QElapsedTimer stopped; stopped.start();
         while (view->previewRunning_ && stopped.elapsed() < 10000) QApplication::processEvents();
-        require(!view->edgePicking_ && !view->referencePicking() && !view->edgePickChanged_ && !view->edgePickPanelAccept_
+        require(view->panelEditOwner_ == -1 && !view->edgePicking_ && !view->referencePicking() && !view->edgePickChanged_ && !view->edgePickPanelAccept_
                     && !view->edgePickPanelCancel_ && !view->refPickFinished_ && !view->previewCallback_
                     && view->preview_.key.isEmpty() && view->referenceListMarks_.isEmpty() && view->pickedEdges_.isEmpty(),
                 "chiusura ripulisce spigoli, evidenziazioni, timer e callback anche dopo anteprima pendente");

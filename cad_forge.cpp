@@ -29,6 +29,7 @@
 #include "fk_history_tools.h"
 #include "fk_blend.h"
 #include "fk_blend_crossing.h"
+#include "fk_blend_contour.h"
 #include "fk_boolean.h"
 #include "fk_bspline.h"
 #include "fk_bspline_surface.h"
@@ -614,6 +615,18 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         } else if (!resolveBlendEdges(*base, points, reach, edges, sameState ? ReferenceState::Same : ReferenceState::Other)) {
             setError(error, QStringLiteral("Uno degli spigoli o delle facce scelti non esiste in questo punto della storia: sceglili di nuovo."));
             return nullptr;
+        }
+        // Il riferimento associativo alla faccia si espande a ogni ricostruzione.
+        // Applica anche qui l'esclusione usata dal picker, anche senza propagazione.
+        if (!chamfer && spec.fillet.mode != 3 && std::any_of(points.begin(), points.end(),
+                [](const EdgePoint &point) { return point.role == kEdgePointFaceBoundary; })) {
+            edges.erase(std::remove_if(edges.begin(), edges.end(), [&](EdgeId e) {
+                return smoothBlendEdge(*base, e);
+            }), edges.end());
+            if (edges.empty()) {
+                setError(error, QStringLiteral("La faccia scelta ha solo giunzioni tangenti."));
+                return nullptr;
+            }
         }
         if (base->isSheet()) {
             edges.erase(std::remove_if(edges.begin(), edges.end(), [&](EdgeId e) { return base->isLaminar(e); }), edges.end());

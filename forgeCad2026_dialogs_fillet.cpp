@@ -5,10 +5,13 @@
 #include "cad_topology_ref.h"
 #include "fk_blend.h"
 #include "forgeCad2026_dialogs.h"
+#include "fk_precision.h"
 #include <QHeaderView>
+#include "forgeCad2026_fillet_suggestions.h"
 #include <QScrollArea>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -346,7 +349,7 @@ BlendDialogResult filletDialog(
   QSpinBox *number = nullptr;
   QTableWidget *table = nullptr;
   QLabel *pointInfo = nullptr;
-  QPushButton *completeContour = nullptr;
+  QPushButton *extendEdges[3] = {}, *clearEdges[3] = {}, *removeEdges[3] = {};
   QCheckBox *reverse = nullptr;
   const auto measure = [&](double value, QWidget *owner) {
     auto *spin = new ForgeCad::ExpressionSpinBox(owner);
@@ -446,30 +449,37 @@ BlendDialogResult filletDialog(
       edgeLists[mode] = new GeometryReferenceList(
           dialog, viewport, QStringLiteral("filletEdges%1").arg(mode));
       edgeLists[mode]->setFixedHeight(67);
-      auto *pick = new QPushButton(
-          ForgeCad::commandIcon("fillet"),
-          mode == 2 ? QStringLiteral("Seleziona…")
-                    : QStringLiteral("Seleziona bordi nella vista…"),
-          content);
-      pick->setObjectName(QStringLiteral("filletPickEdges%1").arg(mode));
-      if (mode == 2) {
-        auto *row = new QWidget(content);
-        auto *line = new QHBoxLayout(row);
-        line->setContentsMargins(0, 0, 0, 0);
-        line->addWidget(edgeLists[mode], 1);
-        line->addWidget(pick);
-        form->addRow(QStringLiteral("Bordi"), row);
-      } else {
-        form->addRow(QStringLiteral("Bordi"), edgeLists[mode]);
-        form->addRow(QString(), pick);
-      }
+      auto *list = edgeLists[mode];
+      list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+      auto *edgeRow = new QHBoxLayout;
+      edgeRow->setSpacing(8);
+      auto *label = new QLabel(QStringLiteral("Bordi"),content);
+      label->setBuddy(list);
+      label->setObjectName(QStringLiteral("filletEdgeLabel%1").arg(mode));
+      edgeRow->addWidget(label,0,Qt::AlignTop);
+      edgeRow->addWidget(list,1);
+      form->addRow(edgeRow);
+      auto *actions = new QHBoxLayout;
+      actions->setSpacing(4);
+      const auto button = [&](const QString &text, const QString &name, const QString &hint) {
+        auto *item = new QPushButton(text, content);
+        item->setObjectName(name.arg(mode));
+        item->setToolTip(hint);
+        actions->addWidget(item);
+        return item;
+      };
+      auto *pick = button(QStringLiteral("Dalla vista"), QStringLiteral("filletPickEdges%1"),
+                          QStringLiteral("Seleziona bordi o facce nella vista."));
+      extendEdges[mode] = button(QStringLiteral("Estendi"), QStringLiteral("filletExtendEdges%1"),
+          QStringLiteral("Usa la riga attiva o l’ultimo bordo. Passa sulle proposte per vederle in ambra."));
+      removeEdges[mode] = button(QStringLiteral("Rimuovi"), QStringLiteral("filletRemoveEdges%1"),
+          QStringLiteral("Rimuovi le righe selezionate (Canc)."));
+      clearEdges[mode] = button(QStringLiteral("Svuota"), QStringLiteral("filletClearEdges%1"),
+          QStringLiteral("Deseleziona tutti i bordi e le facce dell’elenco."));
+      form->addRow(actions);
       QObject::connect(pick, &QPushButton::clicked, &dialog, startEdges);
     }
     if (mode == 0) {
-      completeContour = new QPushButton(QStringLiteral("Completa contorno dell’incavo"), content);
-      completeContour->setObjectName("filletCompleteContour");
-      completeContour->setToolTip(QStringLiteral("Aggiunge i bordi del contorno chiuso dell’incavo estruso alla selezione."));
-      form->addRow(QString(), completeContour);
       radiiBoxes[0] = measure(size, content);
       radiiBoxes[0]->setObjectName("filletConstantRadius");
       form->addRow(QStringLiteral("Raggio"), radiiBoxes[0]);
@@ -691,8 +701,12 @@ BlendDialogResult filletDialog(
       diagrams[mode]->completeVertex = complete;
       diagrams[mode]->update();
     }
-    for (auto *list : edgeLists)
-      list->setEdges(body, edges);
+    for (int i = 0; i < 3; ++i) {
+      edgeLists[i]->setEdges(body, edges);
+      extendEdges[i]->setEnabled(!edges.isEmpty());
+      clearEdges[i]->setEnabled(!edges.isEmpty());
+      removeEdges[i]->setEnabled(!edgeLists[i]->selectedItems().isEmpty());
+    }
     QVector<GeometryRef> marks;
     for (int k = 0; k < 2; ++k) {
       faceLists[k]->setEdges(body, haveFace[k] ? QVector<EdgePoint>{faces[k]}
@@ -738,18 +752,36 @@ BlendDialogResult filletDialog(
     viewport->requestBlendPreview(body, currentEdges(), currentRadius(), false,
                                   hidden, currentSpec());
   };
-  QObject::connect(completeContour, &QPushButton::clicked, &dialog, [&] {
-    QString error;
-    const auto source = body >= 0 && body < viewport->extrusions().size()
-        ? viewport->extrusions()[body].forgeBody : ForgeCad::ForgeBody();
-    const auto completed = ForgeCad::filletCavityContours(source, edges, &error);
-    if (!error.isEmpty()) { status->setText(error); return; }
-    edges = completed;
-    synchronizing = true;
-    viewport->resumeEdgePick(body, edges, false, true);
-    synchronizing = false;
-    refresh(false);
-  });
+  ForgeCad::Gui::FilletSuggestionMenu groups(viewport, &dialog);
+  const auto replaceEdges = [&](QVector<EdgePoint> selection) {
+    groups.dismiss();
+    edges = std::move(selection);
+    viewport->setReferenceMarks({});
+    if (tabs->currentIndex() == 2) synchronizePaths();
+    startEdges();
+  };
+  groups.apply = replaceEdges;
+  for (int mode = 0; mode < 3; ++mode) {
+    auto *list = edgeLists[mode];
+    QObject::connect(clearEdges[mode], &QPushButton::clicked, &dialog, [&] { replaceEdges({}); });
+    QObject::connect(list, &QListWidget::itemSelectionChanged, &dialog, [&, mode, list] {
+      removeEdges[mode]->setEnabled(!list->selectedItems().isEmpty());
+    });
+    QObject::connect(removeEdges[mode], &QPushButton::clicked, &dialog, [&, list] {
+      auto kept = edges;
+      for (int i = list->count() - 1; i >= 0; --i)
+        if (list->item(i)->isSelected()) kept.removeAt(i);
+      replaceEdges(std::move(kept));
+    });
+    auto *remove = new QAction(list);
+    remove->setShortcut(QKeySequence::Delete);
+    remove->setShortcutContext(Qt::WidgetShortcut);
+    list->addAction(remove);
+    QObject::connect(remove, &QAction::triggered, removeEdges[mode], &QPushButton::click);
+    QObject::connect(extendEdges[mode], &QPushButton::clicked, &dialog, [&, list] {
+      groups.suggest(body, edges, list->currentRow());
+    });
+  }
   const auto changeRadius = [&](int pathIndex, int station, double radius) {
     auto &path = pathIndex >= 0 && pathIndex < variablePaths.size()
                      ? variablePaths[pathIndex]
@@ -1074,6 +1106,7 @@ BlendDialogResult filletDialog(
   QObject::connect(calculate, &QPushButton::clicked, &dialog,
                    [&] { refresh(true); });
   QObject::connect(tabs, &QTabWidget::currentChanged, &dialog, [&](int mode) {
+    groups.dismiss();
     if (mode == 2) {
       ordinaryPropagation = propagate->isChecked();
       const QSignalBlocker b(propagate);
@@ -1106,11 +1139,21 @@ BlendDialogResult filletDialog(
         if (synchronizing || tabs->currentIndex() == 3)
           return;
         if (hidden >= 0 && selected != base) {
+          groups.dismiss();
           startEdges();
           return;
         }
+        // Il picker accoda l'ultimo bordo cliccato. Un clic nel vuoto
+        // richiama anch'esso la callback, ma non deve riaprire i gruppi.
+        const bool different = body != selected || !std::equal(edges.begin(), edges.end(),
+            changed.begin(), changed.end(), [](const EdgePoint &a, const EdgePoint &b) {
+              return a.role == b.role && a.subshape == b.subshape;
+            });
+        groups.dismiss();
         body = selected;
         edges = std::move(changed);
+        if (different && !edges.isEmpty())
+          groups.suggest(body, edges, int(edges.size()) - 1, true);
         if (tabs->currentIndex() == 2)
           synchronizePaths();
         refresh(false);
@@ -1122,6 +1165,8 @@ BlendDialogResult filletDialog(
     viewport->clearBlendPreview();
     viewport->clearFilletRadiusHandles();
   });
+  if (hidden >= 0)
+    viewport->setPanelEditContext(hidden, viewport->sketchesBefore(hidden));
   synchronizePaths();
   initialized = true;
   tabs->setCurrentIndex(qBound(0, values.mode, 3));
@@ -1137,6 +1182,7 @@ BlendDialogResult filletDialog(
   };
   result.applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog,
                                     validationForm, buttons, commit);
+  groups.dismiss();
   result.size = currentRadius();
   result.chamfer = false;
   result.spec = currentSpec();
@@ -1149,5 +1195,7 @@ BlendDialogResult filletDialog(
   viewport->setEdgePickPanelKeyCallbacks({}, {});
   viewport->endEdgePick(true);
   viewport->clearBlendPreview();
+  if (hidden >= 0)
+    viewport->setPanelEditContext(-1);
   return result;
 }

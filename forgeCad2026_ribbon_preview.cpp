@@ -557,6 +557,8 @@ struct RibbonPreview::Impl {
         self->setProperty("ribbonOverflow",overflow!=nullptr);
     }
     void dialogShown(QDialog *dialog) {
+        // Un menu flottante accompagna il comando attivo e ne conserva Conferma e Annulla.
+        if (dialog->property("auxiliaryPanel").toBool()) return;
         if(!dynamic_cast<FunctionDialogPanel *>(dialog)||dynamic_cast<FloatingPanel *>(dialog)||dialog->parentWidget()!=viewport)return;
         if (panel == dialog) {
             syncFinishControls();

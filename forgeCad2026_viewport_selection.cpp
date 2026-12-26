@@ -1,6 +1,7 @@
 #include "cad_assembly.h"
 #include "cad_thread.h"
 #include "cad_closed_chain.h"
+#include "fk_blend_contour.h"
 #include "forgeCad2026_viewport_internal.h"
 
 
@@ -565,7 +566,7 @@ void CadViewport::updateHover(const QPoint &currentPosition) {
         QVector<int> faceEdges;
         FaceHit face;
         int hoverBody = edgeBody;
-        if (edge < 0) {
+        if (edge < 0 && edgeBody < 0) {
             hoverBody = edgePickFaceBody(currentPosition);
             if (pickBodyFace(hoverBody, currentPosition, face)) faceEdges = edgePickFaceEdges(hoverBody, face);
         }
@@ -2029,10 +2030,18 @@ bool CadViewport::edgeOccludedByMesh(const BodyDisplay &display, const QVector3D
 }
 
 bool CadViewport::edgePickDisplayEdgeEligible(int body, int displayEdge) const {
-    if (!edgePickExtend_) return true;
+    if (!edgePicking_ || edgePickChamfer_ || edgePickHelix_) return true;
     const auto &source = extrusions_.at(body);
     const ForgeCad::Kernel::EdgeId edge(source.display.edgeIds.value(displayEdge, -1));
-    return source.forgeBody && source.forgeBody->contains(edge) && source.forgeBody->isLaminar(edge);
+    if (!source.forgeBody || !source.forgeBody->contains(edge)) return !edgePickExtend_;
+    if (edgePickExtend_) return source.forgeBody->isLaminar(edge);
+    try {
+        const ForgeCad::Kernel::PrecisionScope precision(calculationAccuracy());
+        return !ForgeCad::Kernel::smoothBlendEdge(*source.forgeBody, edge);
+    } catch (const std::exception &) {
+        // Una normale non valutabile non deve interrompere il movimento del mouse.
+        return false;
+    }
 }
 
 QVector<int> CadViewport::edgePickFaceEdges(int body, const FaceHit &face) const {
@@ -2075,7 +2084,7 @@ int CadViewport::pickEdge(const QPoint &position, int *body ) const {
         const auto &edges = projected.lines;
         for (int index = 0; index < edges.size(); ++index) {
             if (!projected.bounds.at(index).adjusted(-9, -9, 9, 9).contains(position)
-                || !edgePickDisplayEdgeEligible(candidate, index)) continue;
+                || (edgePickExtend_ && !edgePickDisplayEdgeEligible(candidate, index))) continue;
             const auto &polyline = edges.at(index);
             for (int k = 1; k < polyline.size(); ++k) {
                 const QVector2D screenSegment(polyline.at(k) - polyline.at(k - 1));
@@ -2104,6 +2113,9 @@ int CadViewport::pickEdge(const QPoint &position, int *body ) const {
         }
     }
     if (body) *body = bestBody;
+    // Controlla solo il bordo più vicino. Con body valorizzato e bordo
+    // escluso, il clic non deve ricadere sull'intero contorno della faccia.
+    if (best >= 0 && !edgePickExtend_ && !edgePickDisplayEdgeEligible(bestBody, best)) return -1;
     return best;
 }
 
@@ -2234,7 +2246,7 @@ QThreadPool &featureHighlightPool() {
 
 void CadViewport::setFeatureHighlights(const QVector<int> &features) {
     clearFeatureHighlights();
-    if (features.isEmpty() || sketchMode_) return;
+    if (features.isEmpty() || sketchMode_ || panelEditOwner_ >= 0 || edgePicking_) return;
     const quint64 generation = featureHighlightGeneration_;
     const auto cancellation = std::make_shared<std::atomic<bool>>(false);
     featureHighlightCancellation_ = cancellation;
@@ -2408,9 +2420,11 @@ void CadViewport::pickReferences(int body, const QVector<EdgePoint> &references,
         if (reference.role == kEdgePointFaceBoundary) {
             const ForgeCad::Kernel::FaceId face = ForgeCad::resolveFaceReference(*object.forgeBody, reference, reach, ForgeCad::ReferenceState::Other);
             if (!face.valid() || face.index >= display.faceEdges.size()) continue;
-            const QVector<int> &border = display.faceEdges.at(face.index);
+            QVector<int> border = display.faceEdges.at(face.index);
+            if (edgePicking_ && !edgePickExtend_)
+                border.removeIf([&](int index) { return !edgePickDisplayEdgeEligible(body, index); });
             for (int index : border) add(index);
-            pickedFaces_.append({face.index, reference, border});
+            if (!border.isEmpty()) pickedFaces_.append({face.index, reference, border});
         } else {
             const ForgeCad::Kernel::EdgeId edge = ForgeCad::resolveEdgeReference(*object.forgeBody, reference, reach, state);
             if (edge.valid()) add(display.edgeIds.indexOf(edge.index));

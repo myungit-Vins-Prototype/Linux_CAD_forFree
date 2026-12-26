@@ -1,4 +1,5 @@
 #include "fk_blend_paths.h"
+#include "fk_blend_contour.h"
 #include "fk_cancel.h"
 #include "fk_curve_algo.h"
 #include <algorithm>
@@ -8,21 +9,13 @@
 #include <set>
 #include <stdexcept>
 namespace ForgeCad::Kernel {
-std::vector<BlendPath> blendPaths(const Body &body,
-                                  const std::vector<EdgeId> &selected) {
+namespace {
+// Le proposte usano le stesse continuazioni dei percorsi variabili, senza
+// integrare la lunghezza di tutte le curve del modello.
+std::vector<std::array<int, 2>> tangentLinks(const Body &body, const std::vector<EdgeId> &edges) {
   struct End {
     int edge, side;
   };
-  std::vector<EdgeId> edges;
-  std::set<int> unique;
-  for (EdgeId e : selected) {
-    if (!body.contains(e) || body.isLaminar(e))
-      throw std::domain_error(
-          "raggio variabile: seleziona bordi tra due facce cucite");
-    if (!unique.insert(e.index).second)
-      throw std::domain_error("raggio variabile: bordo selezionato due volte");
-    edges.push_back(e);
-  }
   std::map<int, std::vector<End>> vertices;
   std::vector<std::array<int, 2>> next(edges.size(), {-1, -1});
   const auto away = [&](End end) {
@@ -53,6 +46,52 @@ std::vector<BlendPath> blendPaths(const Body &body,
           next[std::size_t(other / 2)][std::size_t(other % 2)] != 2 * i + side)
         next[std::size_t(i)][std::size_t(side)] = -1;
     }
+  return next;
+}
+} // namespace
+
+std::vector<EdgeId> blendTangentChain(const Body &body, EdgeId seed) {
+  std::vector<EdgeId> edges;
+  int start = -1;
+  for (auto id : body.edges()) {
+    const auto &edge = body.edge(id);
+    if (!edge.curve || body.isLaminar(id) || body.finFace(edge.forward) == body.finFace(edge.backward))
+      continue;
+    if (id == seed) start = int(edges.size());
+    edges.push_back(id);
+  }
+  if (start < 0 || smoothBlendEdge(body, seed)) return {};
+  const auto next = tangentLinks(body, edges);
+  std::vector<EdgeId> chain{seed};
+  std::set<int> seen{start};
+  for (int side : {0, 1}) {
+    int cursor = 2 * start + side;
+    while (true) {
+      const int at = next[std::size_t(cursor / 2)][std::size_t(cursor % 2)];
+      if (at < 0 || !seen.insert(at / 2).second) break;
+      // Una cucitura G1 non è uno spigolo vivo. Non saltarla per
+      // raggiungere eventuali altri bordi oltre la superficie tangente.
+      if (smoothBlendEdge(body, edges[std::size_t(at / 2)])) break;
+      chain.push_back(edges[std::size_t(at / 2)]);
+      cursor = at ^ 1;
+    }
+  }
+  return chain;
+}
+
+std::vector<BlendPath> blendPaths(const Body &body,
+                                  const std::vector<EdgeId> &selected) {
+  std::vector<EdgeId> edges;
+  std::set<int> unique;
+  for (EdgeId e : selected) {
+    if (!body.contains(e) || body.isLaminar(e))
+      throw std::domain_error(
+          "raggio variabile: seleziona bordi tra due facce cucite");
+    if (!unique.insert(e.index).second)
+      throw std::domain_error("raggio variabile: bordo selezionato due volte");
+    edges.push_back(e);
+  }
+  const auto next = tangentLinks(body, edges);
   std::vector<bool> used(edges.size(), false);
   std::vector<BlendPath> paths;
   for (int seed = 0; seed < int(edges.size()); ++seed) {

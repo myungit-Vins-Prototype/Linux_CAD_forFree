@@ -377,6 +377,8 @@ add_executable(forgecad
     forgeCad2026_operation_illustration.cpp
     forgeCad2026_operation_illustration.h
     forgeCad2026_fillet_handles.cpp
+    forgeCad2026_fillet_suggestions.cpp
+    forgeCad2026_fillet_suggestions.h
     forgeCad2026_dialogs_fillet.cpp
     forgeCad2026_dialogs_solids.cpp
     forgeCad2026_dialogs_surfaces.cpp

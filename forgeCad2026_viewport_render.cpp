@@ -1705,7 +1705,8 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
             }
         }
         for (const GeometryRef &mark : refMarks_)
-            drawGeometryRef(painter, mark, referenceColor(mark, kSelectionColor));
+            drawGeometryRef(painter, mark, edgePicking_ && mark.kind == 4
+                ? QColor(255, 175, 40) : referenceColor(mark, kSelectionColor));
         if (refPicking_ && refHoverValid_ && !spatialBridgePicking_)
             drawGeometryRef(painter, refHover_, referenceColor(refHover_, kHoverColor),
                             &refHoverFace_, refHoverFaceBody_);

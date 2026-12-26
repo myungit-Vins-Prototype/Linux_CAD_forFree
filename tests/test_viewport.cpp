@@ -81,6 +81,7 @@
 #include "../cad_model_history.h"
 #include "../cad_history_chain.h"
 #include "../cad_topology_ref.h"
+#include "../cad_fillet_paths.h"
 #include "../cad_icons.h"
 #include "../cad_menu.h"
 #include "../cad_kernel.h"

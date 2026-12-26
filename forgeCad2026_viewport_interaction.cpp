@@ -306,6 +306,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
         // Clic su una faccia: tutti i suoi bordi (o nessuno, se c'erano gia' tutti).
         int edgeBody = -1;
         const int edge = pickEdge(lastMousePosition_, &edgeBody);
+        if (edge < 0 && edgeBody >= 0) return; // giunzione liscia, niente selezione della faccia
         FaceHit face;
         const int faceBody = edge >= 0 ? -1 : edgePickFaceBody(lastMousePosition_);
         if (edgePickHelix_) {
@@ -363,7 +364,7 @@ void CadViewport::mousePressEvent(QMouseEvent *event) {
             }
             for (int k = int(pickedFaces_.size()) - 1; k >= 0; --k)
                 if (pickedFaces_.at(k).face == face.face) pickedFaces_.removeAt(k);
-            if (!all && face.face >= 0 && !edgePickExtend_) {
+            if (!all && !border.isEmpty() && face.face >= 0 && !edgePickExtend_) {
                 // La faccia stessa, per il punto esatto lungo il raggio.
                 QVector3D origin, direction;
                 viewRay(lastMousePosition_, origin, direction);

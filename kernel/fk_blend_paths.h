@@ -15,6 +15,8 @@ struct BlendPath {
   double length = 0.0;
   bool closed = false;
 };
+// Catena del bordo iniziale, senza bordi liberi, cuciture periodiche o biforcazioni ambigue.
+std::vector<EdgeId> blendTangentChain(const Body &body, EdgeId seed);
 std::vector<BlendPath> blendPaths(const Body &body,
                                   const std::vector<EdgeId> &selected);
 struct BlendPathPoint {

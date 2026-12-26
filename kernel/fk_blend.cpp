@@ -986,6 +986,20 @@ Body blendSeparately(const Body &body, const std::vector<std::vector<EdgeId>> &g
 
 } // namespace
 
+bool smoothBlendEdge(const Body &body, EdgeId id) {
+    const auto &edge = body.edge(id);
+    if (!edge.curve || body.isLaminar(id)) return false;
+    const auto a = body.finFace(edge.forward), b = body.finFace(edge.backward);
+    if (a == b) return true;
+    constexpr double normalTolerance = 1e-9;
+    for (double fraction : {0.2, 0.5, 0.8}) {
+        const auto p = edge.curve->point(edge.range.lo + fraction * edge.range.length());
+        if (dot(outwardNormal(body, a, p), outwardNormal(body, b, p)) < 1.0 - normalTolerance)
+            return false;
+    }
+    return true;
+}
+
 static Body blendEdgesUnchecked(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
                 BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = BodyHistory();
@@ -1047,20 +1061,10 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
     // Spigoli tra facce tangenti (lisci): non c'e' niente da raccordare e si
     // lasciano (cliccando una faccia se ne prendono anche questi).
     if (propagate || chamfer || tangentRunout) {
-        const double normalTolerance = 1e-9;
-        auto smooth = [&](EdgeId e) {
-            const Edge &edge = body.edge(e);
-            if (!edge.curve || body.isLaminar(e)) return false;
-            for (double f : {0.2, 0.5, 0.8}) {
-                const Vec3 p = edge.curve->point(edge.range.lo + f * edge.range.length());
-                if (dot(outwardNormal(body, body.finFace(edge.forward), p), outwardNormal(body, body.finFace(edge.backward), p)) < 1.0 - normalTolerance) return false;
-            }
-            return true;
-        };
         std::vector<EdgeId> sharp;
         std::vector<ChamferSides> sharpSides;
         for (std::size_t k = 0; k < edges.size(); ++k)
-            if (!smooth(edges[k])) {
+            if (!smoothBlendEdge(body, edges[k])) {
                 sharp.push_back(edges[k]);
                 if (sides) sharpSides.push_back((*sides)[k]);
             }
