@@ -1161,6 +1161,52 @@ Vec2 projectLocal(const Surface &surface, const Vec3 &point, Vec2 uv, double off
 
 struct SeamSurface { SurfacePtr surface; Vec2 uv; double offset = 0.0; };
 
+// Un piano tangente e un cilindro o cono hanno una generatrice comune.
+// Due normali coincidenti rendono singolare il sistema di Newton. Intersecare
+// direttamente la generatrice con il terzo piano, nel riferimento del supporto.
+std::optional<Vec3> tangentVertex(const std::vector<SeamSurface> &entries, const Vec3 &seed,
+                                  double tolerance, double reach) {
+    if (entries.size() != 3) return {};
+    for (int i = 0; i < 3; ++i) {
+        const auto &at = entries[i];
+        const auto type = at.surface->type();
+        if (type != SurfaceType::Cylinder && type != SurfaceType::Cone) continue;
+        const auto &p = entries[(i+1)%3], &q = entries[(i+2)%3];
+        if (p.surface->type() != SurfaceType::Plane || q.surface->type() != SurfaceType::Plane) return {};
+        const bool cone = type == SurfaceType::Cone;
+        const auto &frame = cone ? static_cast<const ConicalSurface &>(*at.surface).frame()
+                                 : static_cast<const CylindricalSurface &>(*at.surface).frame();
+        const Vec3 axis = frame.zDir();
+        const double a = cone ? static_cast<const ConicalSurface &>(*at.surface).semiAngle() : 0.;
+        const double r = cone ? static_cast<const ConicalSurface &>(*at.surface).referenceRadius()
+                              : static_cast<const CylindricalSurface &>(*at.surface).radius();
+        const double c = std::cos(a), s = std::sin(a);
+        const Vec3 centre = frame.origin() - (at.offset*s)*axis;
+        const double radius = r + at.offset*c;
+        const Vec3 near = std::cos(at.uv.x())*frame.xDir() + std::sin(at.uv.x())*frame.yDir();
+        for (const auto *tangent : {&p,&q}) {
+            const auto &cap = tangent == &p ? q : p;
+            const auto &tf = static_cast<const Plane &>(*tangent->surface).frame();
+            const auto &cf = static_cast<const Plane &>(*cap.surface).frame();
+            const Vec3 n = tf.zDir();
+            if (std::abs(std::abs(dot(n,axis))-std::abs(s)) > angularResolution()) continue;
+            const Vec3 radial = normalized(n-dot(n,axis)*axis)*(dot(n,near)<0. ? -1. : 1.);
+            const Vec3 generator = c*axis + s*radial;
+            const double denom = dot(generator,cf.zDir());
+            if (std::abs(dot(generator,n)) > angularResolution() || std::abs(denom) < kSeamAngularStabilization)
+                continue;
+            const Vec3 base = centre + radius*radial;
+            const double v = (dot(cf.origin()-base,cf.zDir())+cap.offset)/denom;
+            const Vec3 point = base + v*generator;
+            if (radius+v*s <= linearResolution() || distance(point,seed)>reach) continue;
+            if (std::abs(dot(point-tf.origin(),n)-tangent->offset) <= .001*tolerance &&
+                std::abs(dot(point-cf.origin(),cf.zDir())-cap.offset) <= .001*tolerance)
+                return point;
+        }
+    }
+    return {};
+}
+
 // Una giunzione quasi tangente non determina una posizione tangenziale
 // precisa: il richiamo fisso al seme conserva il ramo lungo tutto l'edge.
 // Le connessioni con budget maggiore della cucitura conservano il peso originale;
@@ -2711,6 +2757,96 @@ std::shared_ptr<const BSplineSurface> detail::circularSectionOffset(const BSplin
     return result;
 }
 
+// Dopo la contrazione delle due generatrici la loro intersezione è
+// uno spigolo vivo. Se il cono si annulla solo per parte dell'altezza,
+// reinserire il triangolo fra apice e sezione circolare residua.
+static bool trimConeTip(detail::RawModel &model, int rail, const ConicalSurface &cone,
+                        double thickness, double tolerance) {
+    const auto &basis = cone.frame();
+    const Vec3 z = basis.zDir();
+    const double a = cone.semiAngle();
+    const auto &ridge = model.edges.at(rail);
+    const auto height = [&](int v) { return dot(model.points.at(v)-basis.origin(),z); };
+    const auto radius = [&](int v) {
+        return cone.referenceRadius()+height(v)*std::tan(a)-thickness/std::cos(a);
+    };
+    int corner = ridge.start, opposite = ridge.end;
+    if (radius(corner)<radius(opposite)) std::swap(corner,opposite);
+    const double r = radius(corner);
+    if (r<=tolerance) return false;
+    const auto require = [](bool ok) {
+        if (!ok) throw std::domain_error("offset: raccordo conico parzialmente collassato fuori dal vertice di appoggio");
+    };
+    require(radius(opposite)<-tolerance && ridge.curve->type()==CurveType::Line);
+    const Vec3 center = basis.origin()+height(corner)*z;
+    const Vec3 tip = center-(r/std::tan(a))*z;
+    struct Cut { int face, loop, after, first, last; };
+    std::vector<Cut> cuts;
+    std::map<int, Vec3> contact{{rail,tip}};
+    for (int i=0; i<int(model.faces.size()); ++i) {
+        const auto &face = model.faces[i];
+        for (int j=0; j<int(face.loops.size()); ++j) {
+            const auto &loop = face.loops[j];
+            for (int k=0; k<int(loop.size()); ++k) {
+                const auto &fin = loop[k];
+                const auto &edge = model.edges.at(fin.edge);
+                if ((fin.sense ? edge.end : edge.start)!=corner) continue;
+                require(face.surface->type()==SurfaceType::Plane);
+                const int next = loop[(k+1)%loop.size()].edge;
+                cuts.push_back({i,j,k,fin.edge,next});
+                const Vec3 n = (face.sense ? 1. : -1.)*face.surface->normal(0,0);
+                if (fin.edge==rail || next==rail) {
+                    const auto projection = n-dot(n,z)*z;
+                    require(norm(projection)>angularResolution());
+                    const Vec3 radial = normalized(projection);
+                    require(norm(n-(std::cos(a)*radial-std::sin(a)*z))<=angularResolution());
+                    contact[fin.edge==rail ? next : fin.edge] = center+r*radial;
+                } else require(norm(cross(n,z))<=angularResolution());
+            }
+        }
+    }
+    require(cuts.size()==3 && contact.size()==3);
+    std::map<int,int> vertices;
+    for (const auto &[id,p] : contact) {
+        auto &edge = model.edges.at(id);
+        require(edge.curve->type()==CurveType::Line);
+        const auto &line = static_cast<const Line<3> &>(*edge.curve);
+        const double t = dot(p-line.origin(),line.direction());
+        require(distance(p,line.point(t))<=tolerance && t>edge.range.lo+tolerance && t<edge.range.hi-tolerance);
+        const int v = vertices[id] = id==rail ? corner : int(model.points.size());
+        if (id==rail) model.points[corner] = p;
+        else model.points.push_back(p);
+        if (edge.start==corner) { edge.start=v; edge.range.lo=t; }
+        else { require(edge.end==corner); edge.end=v; edge.range.hi=t; }
+    }
+    std::vector<detail::RawFin> contour;
+    for (const auto &cut : cuts) {
+        auto &loop = model.faces[cut.face].loops[cut.loop];
+        const int i = vertices.at(cut.first), j = vertices.at(cut.last);
+        const auto &p = model.points[i], &q = model.points[j];
+        const int id = int(model.edges.size());
+        if (i==corner || j==corner)
+            model.edges.push_back({i,j,std::make_shared<Line<3>>(p,q-p),true,{0.,distance(p,q)}});
+        else {
+            const auto x = normalized(p-center);
+            auto y = cross(z,x);
+            if (dot(y,q-center)<0.) y = -y;
+            const double arc = std::atan2(dot(q-center,y),dot(q-center,x));
+            require(arc>angularResolution() && arc<kPi);
+            model.edges.push_back({i,j,std::make_shared<Circle<3>>(center,x,y,r),true,{0.,arc}});
+        }
+        loop.insert(loop.begin()+cut.after+1,detail::RawFin(id,true));
+        contour.emplace_back(id,false);
+    }
+    if (model.edges[contour[0].edge].start!=model.edges[contour[1].edge].end)
+        std::swap(contour[1],contour[2]);
+    for (int i=0; i<3; ++i)
+        require(model.edges[contour[i].edge].start==model.edges[contour[(i+1)%3].edge].end);
+    auto surface = std::make_shared<ConicalSurface>(Frame3(center,z,basis.xDir()),a,r);
+    model.faces.push_back({surface,true,{contour}});
+    return true;
+}
+
 OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> &specifications, double tolerance, OffsetExtension extension) {
     const bool continueSupports=extension==OffsetExtension::CurvatureContinuous;
     const auto regular=[](const SeamSurface &entry) { return detail::regularOffset(*entry.surface,entry.offset,entry.uv); };
@@ -2838,6 +2974,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     // Le due linee di tangenza diventano un unico bordo fra i supporti.
     // I bordi trasversali del raccordo (gli archi sulle facce di estremita')
     // si contraggono a vertici, senza inventare superfici cilindriche.
+    std::map<int,int> conicalRails;
     for (int index : collapsed) {
         const FaceId f{index};
         std::vector<EdgeId> rails;
@@ -2865,6 +3002,8 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             }
         if (rails.size() == 2) {
             const auto a = rails[0], b = rails[1];
+            if (body.face(f).surface->type()==SurfaceType::Cone && specs.at(index).distance<0.)
+                conicalRails[index]=a.index;
             auto a0 = body.edgeStart(a), a1 = body.edgeEnd(a), b0 = body.edgeStart(b), b1 = body.edgeEnd(b);
             if (distance(body.vertex(a0).point, body.vertex(b0).point) + distance(body.vertex(a1).point, body.vertex(b1).point) >
                 distance(body.vertex(a0).point, body.vertex(b1).point) + distance(body.vertex(a1).point, body.vertex(b0).point))
@@ -2949,23 +3088,22 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             return at.surface->type() == SurfaceType::Plane;
         }) && std::abs(dot(active[0].surface->normal(0,0),
                           cross(active[1].surface->normal(0,0),active[2].surface->normal(0,0)))) > kSeamAngularStabilization;
-        if (localTolerance > seamTolerance && !trihedral) {
-            try {
-                point = tolerantSeamPoint(seed, active, localTolerance, seamReach);
-            } catch (const std::domain_error &) {
-                // Il richiamo fisso al seme può fermare la correzione prima
-                // che il residuo raggiunga il budget. Su piani e cilindri
-                // riprova con la stabilizzazione dei bordi precisi. Stesso
-                // seme, stesso limite di spostamento e stessa tolleranza 3D.
-                if (!std::all_of(active.begin(), active.end(), [](const SeamSurface &at) {
-                    const auto type = at.surface->type();
-                    return type == SurfaceType::Plane || type == SurfaceType::Cylinder;
-                })) throw;
-                point = tolerantSeamPoint(seed, active, localTolerance, seamReach,
-                                          .01*kSeamAngularStabilization*kSeamAngularStabilization);
-            }
+        const bool analytic = std::all_of(active.begin(),active.end(),[](const auto &s) {
+            return s.surface->type() == SurfaceType::Plane || s.surface->type() == SurfaceType::Cylinder ||
+                   s.surface->type() == SurfaceType::Cone;
+        });
+        if (const auto exact = tangentVertex(active,seed,seamTolerance,seamReach)) {
+            point = *exact;
+        } else if (analytic && !trihedral) {
+            // Evita che il budget di una SP-curve decida come sono
+            // intersecati gli stessi supporti analitici in due pose.
+            // Se il sistema perde rango, minimizza il residuo in 3D.
+            try { point = seamPoint(seed,active,seamTolerance,seamReach); }
+            catch(const std::domain_error &) { point = tolerantSeamPoint(seed,active,localTolerance,seamReach,1e-10); }
+        } else if (localTolerance > seamTolerance && !trihedral) {
+            point = tolerantSeamPoint(seed,active,localTolerance,seamReach);
         } else {
-            point = seamPoint(seed, active, seamTolerance, seamReach);
+            point = seamPoint(seed,active,seamTolerance,seamReach);
         }
         const auto projected = [&](Vec3 p, std::vector<SeamSurface> entries) {
             for (auto &at : entries)
@@ -3132,7 +3270,12 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         // fit introdurrebbe una discontinuita' numerica vicino alla tangenza.
         const bool planar = support(body.finFace(uses[0]))->type() == SurfaceType::Plane &&
                             support(body.finFace(uses[1]))->type() == SurfaceType::Plane;
-        bool stabilize = localTolerance > seamTolerance && !planar;
+        const auto analyticEdge = [&](FinId id) {
+            const auto t = support(body.finFace(id))->type();
+            return t == SurfaceType::Cylinder || t == SurfaceType::Cone || t == SurfaceType::Plane;
+        };
+        const bool tolerantFit = localTolerance > seamTolerance && !(analyticEdge(uses[0]) && analyticEdge(uses[1]));
+        bool stabilize = tolerantFit && !planar;
         for (int k = 0; k <= 16 && !stabilize; ++k) {
             const double t = edge.range.lo + edge.range.length() * k / 16.0;
             const auto constraints = incident(t, initial(t));
@@ -3140,7 +3283,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             const Vec3 b = constraints[1].surface->normal(constraints[1].uv.x(), constraints[1].uv.y());
             stabilize = norm(cross(a, b)) < kSeamAngularStabilization;
         }
-        const double seamRegularization = (localTolerance>seamTolerance ? 1.0 : .01)
+        const double seamRegularization = (tolerantFit ? 1.0 : .01)
             * kSeamAngularStabilization*kSeamAngularStabilization;
         const auto at = [&](double t) {
             const double fraction = (t - edge.range.lo) / edge.range.length();
@@ -3170,6 +3313,47 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             // vertici: in quel caso resta il percorso generale parametrico.
             if (raw.curve && (distance(raw.curve->point(edge.range.lo), model.points[std::size_t(raw.start)]) > localTolerance
                 || distance(raw.curve->point(edge.range.hi), model.points[std::size_t(raw.end)]) > localTolerance)) raw.curve.reset();
+            // L'offset di un piano e di un cilindro conserva l'orientamento
+            // della loro sezione ellittica. Il piano normale al vecchio
+            // bordo, invece, può mancare completamente un raccordo sottile.
+            if (!raw.curve && edge.curve->type()==CurveType::Ellipse && !replacing) {
+                auto p = first, c = second;
+                if (support(p)->type()!=SurfaceType::Plane) std::swap(p,c);
+                if (support(p)->type()==SurfaceType::Plane && support(c)->type()==SurfaceType::Cylinder) {
+                    const auto &plane = static_cast<const Plane &>(*support(p)).frame();
+                    const auto &cylinder = static_cast<const CylindricalSurface &>(*support(c));
+                    const auto &ellipse = static_cast<const Ellipse<3> &>(*edge.curve);
+                    const Vec3 n = plane.zDir(), axis = cylinder.frame().zDir();
+                    const double cosine = dot(n,axis);
+                    const double dp = specs.at(p.index).distance*(body.face(p).sense ? 1. : -1.);
+                    const double dc = specs.at(c.index).distance*(body.face(c).sense ? 1. : -1.);
+                    const double ratio = (cylinder.radius()+dc)/cylinder.radius();
+                    if (std::abs(cosine)>angularResolution() && ratio>0.) {
+                        const Vec3 center = ellipse.center()+(dp/cosine)*axis;
+                        const Vec3 x = (ellipse.xRadius()*ratio)*ellipse.xAxis();
+                        const Vec3 y = (ellipse.yRadius()*ratio)*ellipse.yAxis();
+                        const auto a = cross(x,axis), b = cross(y,axis);
+                        const double r = cylinder.radius()+dc;
+                        const double error = std::abs(dot(center-plane.origin(),n)-dp) + std::abs(dot(x,n)) +
+                            std::abs(dot(y,n)) + norm(cross(center-cylinder.frame().origin(),axis)) +
+                            std::abs(norm(a)-r) + std::abs(norm(b)-r) + 2.*std::abs(dot(a,b))/r;
+                        if (error <= tolerance) {
+                            auto candidate = std::make_shared<Ellipse<3>>(center,ellipse.xAxis(),ellipse.yAxis(),
+                                                                         ratio*ellipse.xRadius(),ratio*ellipse.yRadius());
+                            const auto phase = [&](Vec3 v,double near) {
+                                const double t = std::atan2(dot(v,y)/squaredNorm(y),dot(v,x)/squaredNorm(x));
+                                return t + kTwoPi*std::round((near-t)/kTwoPi);
+                            };
+                            const double lo = phase(from-center,edge.range.lo), hi = phase(to-center,edge.range.hi);
+                            if (hi>lo && hi-lo<=kTwoPi && distance(candidate->point(lo),from)<=tolerance &&
+                                distance(candidate->point(hi),to)<=tolerance) {
+                                raw.curve = std::move(candidate);
+                                raw.range = {lo,hi};
+                            }
+                        }
+                    }
+                }
+            }
             // Le ellissi dei due cilindri incidenti si riducono per omotetia
             // quando entrambi i raggi cambiano della stessa quantità.
             if (!raw.curve && edge.curve->type() == CurveType::Ellipse &&
@@ -3268,17 +3452,29 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 if (removedEdges.count(fin.edge.index))
                     continue;
                 const int e = railParent.count(fin.edge.index) ? railRoot(fin.edge.index) : fin.edge.index;
+                // Due anelli completi possono avere cuciture diverse.
+                // La tangente a meta' intervallo non confronta lo stesso
+                // punto geometrico. Il verso e' quello del piano orientato.
+                const auto parallelSense = [](const auto &a, const auto &b) {
+                    if (a.curve->type()==CurveType::Circle && b.curve->type()==CurveType::Circle &&
+                        a.range.length()>=kTwoPi-angularResolution() && b.range.length()>=kTwoPi-angularResolution()) {
+                        const auto &x = static_cast<const Circle<3> &>(*a.curve);
+                        const auto &y = static_cast<const Circle<3> &>(*b.curve);
+                        return dot(cross(x.xAxis(),x.yAxis()),cross(y.xAxis(),y.yAxis())) >= 0.;
+                    }
+                    return dot(a.curve->derivative((a.range.lo+a.range.hi)*.5),
+                               b.curve->derivative((b.range.lo+b.range.hi)*.5)) >= 0.;
+                };
                 bool sense = fin.sense;
                 if (e != fin.edge.index) {
                     const auto &a = body.edge(EdgeId{e});
                     const auto &b = body.edge(fin.edge);
-                    if (dot(a.curve->derivative((a.range.lo + a.range.hi) * .5), b.curve->derivative((b.range.lo + b.range.hi) * .5)) < 0)
+                    if (!parallelSense(a,b))
                         sense = !sense;
                 }
                 const auto &targetEdge = model.edges[std::size_t(rawEdgeOf.at(e))];
                 const auto &sourceEdge = body.edge(fin.edge);
-                const bool aligned = dot(targetEdge.curve->derivative((targetEdge.range.lo + targetEdge.range.hi) * 0.5),
-                                         sourceEdge.curve->derivative((sourceEdge.range.lo + sourceEdge.range.hi) * 0.5)) >= 0.0;
+                const bool aligned = parallelSense(targetEdge,sourceEdge);
                 const auto uvAt = [&](double t) {
                     const double fraction = (t - targetEdge.range.lo) / targetEdge.range.length();
                     const double source = sourceEdge.range.lo + (aligned ? fraction : 1.0 - fraction) * sourceEdge.range.length();
@@ -3326,6 +3522,23 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     try {
                         curve = fitCurve(uvAt, targetEdge.range, {}, 0.1 * tolerance / rate);
                     } catch (const CurveFitRefinementLimit &) {
+                        // Il toro collassato puo' lasciare al cono un cerchio
+                        // con fase differente. Usare l'intero giro affine.
+                        if (targetSupport->type()==SurfaceType::Cone && targetEdge.curve->type()==CurveType::Circle &&
+                            targetEdge.start==targetEdge.end) {
+                            const auto shifted = signedDistance==0. ? targetSupport :
+                                offsetSurface(*targetSupport,signedDistance,targetSupport->uDomain(),targetSupport->vDomain(),tolerance);
+                            const auto pc = exactPCurve(*shifted,targetEdge.curve,targetEdge.range,tolerance);
+                            if (pc && pc->type()==CurveType::Line) {
+                                for (double t : {targetEdge.range.lo,targetEdge.range.hi}) {
+                                    const Vec2 uv = pc->point(t);
+                                    ur.lo = std::min(ur.lo,uv.x()); ur.hi = std::max(ur.hi,uv.x());
+                                    vr.lo = std::min(vr.lo,uv.y()); vr.hi = std::max(vr.hi,uv.y());
+                                }
+                                loop.push_back({rawEdgeOf.at(e),sense,pc,tolerance});
+                                continue;
+                            }
+                        }
                         if (!round) throw;
                         // Derivate unilaterali sui nodi del bordo, stesso budget UV.
                         curve = fitCurve(uvAt, targetEdge.range, targetEdge.curve->breakpoints(targetEdge.range), 0.1 * tolerance / rate);
@@ -3410,6 +3623,11 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         fitted[slot] = std::move(raw);
     });
     model.faces = std::move(fitted);
+    for (auto [face,edge] : conicalRails) {
+        const auto &cone = static_cast<const ConicalSurface &>(*body.face(FaceId{face}).surface);
+        if (trimConeTip(model,rawEdgeOf.at(railRoot(edge)),cone,-specs.at(face).distance,tolerance))
+            sources.emplace_back(face);
+    }
     std::vector<PlanePCurveContract> planeContracts;
     for (const auto &group : contracts)
         planeContracts.insert(planeContracts.end(), group.begin(), group.end());

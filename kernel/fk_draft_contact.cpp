@@ -27,8 +27,10 @@ struct ContourSolid {
 };
 
 std::optional<ContourSolid> contourSolid(const Body &source,FaceId bottom,FaceId top,LoopId loop,
-                                         const std::set<int> &chosen,Vec3 origin,Vec3 pull,double angle) {
-    const bool hole=loop!=source.face(bottom).loops.front();
+                                         const std::set<int> &chosen,Vec3 origin,Vec3 pull,double angle,bool pocket=false,bool reverse=false) {
+    // Per una tasca si inverte anche il fondo. Nel collo cavo si
+    // inverte l'intero contorno interno, comprese entrambe le basi.
+    const bool hole=pocket || loop!=source.face(bottom).loops.front();
     std::set<int> walls;
     for (auto fin : source.loopFins(loop))
         walls.insert(source.finFace(source.otherFin(fin)).index);
@@ -40,7 +42,7 @@ std::optional<ContourSolid> contourSolid(const Body &source,FaceId bottom,FaceId
         if (end.valid() || !std::all_of(fins.begin(),fins.end(),belongs)) return {};
         end=candidate;
     }
-    if (!end.valid() || hole!=(end!=source.face(top).loops.front())) return {};
+    if (!end.valid() || (hole && !reverse)!=(end!=source.face(top).loops.front())) return {};
     std::map<int,int> vertices,edgeIds;
     std::vector<Vec3> points;
     std::vector<Body::BuildEdge> edges;
@@ -55,7 +57,7 @@ std::optional<ContourSolid> contourSolid(const Body &source,FaceId bottom,FaceId
         const bool cap=id==bottom || id==top;
         if (!cap && !walls.count(id.index)) continue;
         const auto &face=source.face(id);
-        Body::BuildFace copy{face.surface,face.sense!=(!cap && hole),{}};
+        Body::BuildFace copy{face.surface,face.sense!=(hole && (!cap || reverse || (pocket && id==bottom))),{}};
         for (auto l : face.loops) {
             if (cap && l!=loop && l!=end) continue;
             auto &path=copy.loops.emplace_back();
@@ -513,9 +515,169 @@ std::optional<Body> roundContact(const Body &body,const std::set<int> &chosen,co
 }
 }
 
+namespace {
+// Una tasca aperta con raccordi verticali ha tre quote di chiusura.
+// Sformare i due contorni con segni opposti consente al raccordo interno
+// di terminare all'apice prima del bordo dell'apertura.
+std::optional<Body> pocketContact(const Body &body,const std::set<int> &chosen,Vec3 origin,
+                                  Vec3 pull,double angle,BodyHistory *history) {
+    FaceId base, floor, rim, ceiling, neck, outer, inner;
+    bool apex=false;
+    for (auto id : body.faces()) {
+        const auto &face=body.face(id);
+        const auto &s=*face.surface;
+        if (s.type()==SurfaceType::Cylinder) {
+            const auto &c=static_cast<const CylindricalSurface &>(s);
+            if (norm(cross(c.frame().zDir(),pull))>angularResolution()) return {};
+            if (face.loops.size()==2) {
+                auto &wall=face.sense ? outer : inner;
+                if (wall.valid()) return {};
+                wall=id;
+                continue;
+            }
+            if (face.loops.size()!=1) return {};
+            if (chosen.count(id.index)) for (auto fin : body.loopFins(face.loops.front())) {
+                const double h=dot(body.vertex(body.finStart(fin)).point-origin,pull);
+                if (c.radius()-(face.sense ? h : -h)*std::tan(angle)<=linearResolution()) apex=true;
+            }
+        } else if (s.type()==SurfaceType::Plane) {
+            const auto n=(face.sense ? 1. : -1.)*s.normal(0.,0.);
+            if (std::abs(dot(n,pull))<=angularResolution()) continue;
+            if (chosen.count(id.index) || norm(cross(n,pull))>angularResolution()) return {};
+            auto &cap=dot(n,pull)<0. ? (face.loops.size()==2 ? ceiling : base) :
+                      face.loops.size()==2 ? (rim.valid() ? neck : rim) : floor;
+            if (cap.valid() || face.loops.size()>2) return {};
+            cap=id;
+        } else return {};
+    }
+    if (!apex || !base.valid() || !floor.valid() || !rim.valid() || body.face(base).loops.size()!=1) return {};
+    const double tol=linearResolution();
+    const auto height=[&](FaceId id){return dot(body.face(id).surface->point(0,0)-origin,pull);};
+    if (height(base)<-tol || height(floor)<=height(base)+tol) return {};
+    const bool boss=neck.valid();
+    if (boss!=ceiling.valid() || boss!=inner.valid() || boss!=outer.valid()) return {};
+    if (boss && angle>=0.) return {};
+    if (boss && height(neck)<height(rim)) std::swap(neck,rim);
+    if (height(rim)<=height(floor)+tol) return {};
+    auto shell=contourSolid(body,base,rim,body.face(base).loops.front(),chosen,origin,pull,angle);
+    auto tool=contourSolid(body,floor,boss ? ceiling : rim,body.face(floor).loops.front(),chosen,origin,pull,angle,true,boss);
+    // Nel collo cavo ogni parete cilindrica termina sull'anello di apertura.
+    if (boss) {
+        if (height(ceiling)<=height(floor)+tol || height(ceiling)>=height(rim)-tol ||
+            height(neck)<=height(rim)+tol || !shell || !tool) return {};
+        const auto extend=[&](ContourSolid &part,FaceId wall,FaceId cap,FaceId low,double sign) {
+            for (auto loop : {body.face(cap).loops.back(),body.face(neck).loops[sign>0 ? 0 : 1]}) {
+                const auto fins=body.loopFins(loop);
+                if (fins.size()!=1 || body.finFace(body.otherFin(fins.front()))!=wall) return false;
+            }
+            const auto &c=static_cast<const CylindricalSurface &>(*body.face(wall).surface);
+            const double rate=chosen.count(wall.index) ? -sign*std::tan(angle) : 0.;
+            const double h=height(cap), z=height(neck), lo=h-.25*(h-height(low));
+            const Vec3 p=c.frame().origin();
+            const Frame3 axis(p+(lo-dot(p-origin,pull))*pull,pull,c.frame().xDir());
+            if (std::min(c.radius()+lo*rate,c.radius()+z*rate)<=tol) return false;
+            const auto cone=rate==0. ? makeCylinder(axis,c.radius(),z-lo)
+                                     : makeCone(axis,c.radius()+lo*rate,c.radius()+z*rate,z-lo);
+            BodyHistory merge;
+            part.body=booleanOperation(part.body,cone,BooleanOperation::Unite,{},&merge);
+            auto links=makeHistory({&body},cone);
+            for (auto f : cone.faces()) {
+                const auto id=cone.face(f).surface->type()==SurfaceType::Plane ? neck : wall;
+                links.declareOrigins(EntityKind::Face,f.index,{{0,EntityKind::Face,id.index,HistoryRelation::Modified}});
+            }
+            part.history=transportHistory(merge,{&part.history,&links});
+            return true;
+        };
+        if (!extend(*shell,outer,rim,base,1.) || !extend(*tool,inner,ceiling,floor,-1.)) return {};
+    }
+    if (!shell || !tool || shell->body.faces().empty() || tool->body.faces().empty()) return {};
+    BodyHistory stage;
+    auto out=booleanOperation(shell->body,tool->body,BooleanOperation::Subtract,{},&stage);
+    if (out.shells().size()!=1 || out.isSheet() || !checkBody(out,{true,true,true}).empty()) return {};
+    auto links=transportHistory(stage,{&shell->history,&tool->history});
+    for (auto f : body.faces())
+        if (body.face(f).surface->type()==SurfaceType::Plane && links.deleted(EntityKind::Face,0,f.index)) return {};
+    // La sottrazione non deve eliminare il bordo di apertura.
+    const auto ids=links.descendants(EntityKind::Face,0,(boss ? neck : rim).index);
+    if (ids.size()!=1 || out.face(FaceId(ids.front())).loops.size()!=2) return {};
+    if (history) *history=std::move(links);
+    return out;
+}
+
+// Un foro cieco o una borchia interrompe la sezione estrusa. Quando un
+// raccordo esterno termina all'apice del cono, sformare prima il contorno
+// esterno e poi rifare l'operazione assiale alla quota del fondo originale.
+std::optional<Body> steppedContact(const Body &body, const std::set<int> &chosen, Vec3 origin,
+                                   Vec3 pull, double angle, BodyHistory *history) {
+    const double tol = linearResolution(), slope = std::tan(angle);
+    FaceId bottom, top, end, wall;
+    bool disappearing = false;
+    for (auto id : body.faces()) {
+        const auto &face = body.face(id);
+        const auto &surface = *face.surface;
+        if (surface.type() == SurfaceType::Cylinder) {
+            const auto &c = static_cast<const CylindricalSurface &>(surface);
+            if (norm(cross(c.frame().zDir(),pull)) > angularResolution()) return {};
+            if (face.loops.size() == 2) {
+                if (wall.valid()) return {};
+                wall = id;
+            } else if (chosen.count(id.index)) {
+                for (auto fin : body.loopFins(face.loops.front())) {
+                    const auto h = dot(body.vertex(body.finStart(fin)).point-origin,pull);
+                    if (c.radius() - (face.sense ? h : -h)*slope <= tol) disappearing = true;
+                }
+            }
+        } else if (surface.type() == SurfaceType::Plane) {
+            const auto n = surface.normal(0,0)*(face.sense ? 1. : -1.);
+            if (std::abs(dot(n,pull)) <= angularResolution()) continue;
+            if (norm(cross(n,pull)) > angularResolution() || chosen.count(id.index)) return {};
+            auto &cap = dot(n,pull)<0. ? bottom : face.loops.size()==2 ? top : end;
+            if (cap.valid()) return {};
+            cap = id;
+        } else return {};
+    }
+    if (!disappearing || !wall.valid() || !bottom.valid() || !top.valid() || !end.valid() ||
+        body.face(bottom).loops.size()!=1 || body.face(end).loops.size()!=1) return {};
+    for (auto loop : {body.face(top).loops.back(),body.face(end).loops.front()}) {
+        const auto fins = body.loopFins(loop);
+        if (fins.size()!=1 || body.finFace(body.otherFin(fins.front()))!=wall) return {};
+    }
+    const auto &side = body.face(wall);
+    const auto &c = static_cast<const CylindricalSurface &>(*side.surface);
+    const auto height = [&](FaceId id) { return dot(body.face(id).surface->point(0,0)-origin,pull); };
+    const double h = height(top), z = height(end);
+    if ((side.sense ? z-h : h-z) <= tol || std::min(z,h)<=height(bottom)+tol) return {};
+    const double rate = chosen.count(wall.index) ? (side.sense ? -slope : slope) : 0.;
+    const double margin = std::min((h-height(bottom))*.25, .25*(c.radius()+h*rate)/(1.+std::abs(rate)));
+    const double lo = side.sense ? h-margin : z, hi = side.sense ? z : h+margin;
+    if (margin<=tol || c.radius()+lo*rate<=tol || c.radius()+hi*rate<=tol) return {};
+    auto part = contourSolid(body,bottom,top,body.face(bottom).loops.front(),chosen,origin,pull,angle);
+    if (!part) return {};
+    const auto centre = c.frame().origin();
+    const Frame3 axis(centre+(lo-dot(centre-origin,pull))*pull,pull,c.frame().xDir());
+    const Body tool = rate==0. ? makeCylinder(axis,c.radius(),hi-lo) :
+                      makeCone(axis,c.radius()+lo*rate,c.radius()+hi*rate,hi-lo);
+    BodyHistory stage;
+    auto out = booleanOperation(part->body,tool,side.sense ? BooleanOperation::Unite : BooleanOperation::Subtract,{},&stage);
+    auto links = makeHistory({&body},tool);
+    for (auto id : tool.faces()) {
+        const auto parent = tool.face(id).surface->type()==SurfaceType::Plane ? end : wall;
+        links.declareOrigins(EntityKind::Face,id.index,{{0,EntityKind::Face,parent.index,HistoryRelation::Modified}});
+    }
+    auto result = transportHistory(stage,{&part->history,&links});
+    for (auto id : {bottom,top,end,wall}) if (result.deleted(EntityKind::Face,0,id.index)) return {};
+    if (out.shells().size()!=1 || out.isSheet() || !checkBody(out,{true,true,true}).empty()) return {};
+    if (history) *history = std::move(result);
+    return out;
+}
+
+} // namespace
+
 std::optional<Body> draftContact(const Body &body,const std::set<int> &chosen,const Vec3 &origin,
                                  const Vec3 &pull,double angle,BodyHistory *history,bool tangentBoundary) {
     const double tol=linearResolution();
+    if (auto pocket=pocketContact(body,chosen,origin,pull,angle,history)) return pocket;
+    if (auto stepped=steppedContact(body,chosen,origin,pull,angle,history)) return stepped;
     if (auto split=nestedContact(body,chosen,origin,pull,angle,history)) return split;
     if (auto clipped=cutRounds(body,chosen,origin,pull,angle,history)) return clipped;
     // Solo il percorso per contorni separati propaga la tangenza

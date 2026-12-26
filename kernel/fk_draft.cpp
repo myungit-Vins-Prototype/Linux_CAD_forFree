@@ -172,12 +172,12 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
     bool vanishingRound=false;
     if (!input.isSheet() && !tiltedCylinder) for (int index : chosen) {
         const auto &face=input.face(FaceId(index));
-        if (face.surface->type()!=SurfaceType::Cylinder || !face.sense || face.loops.size()!=1) continue;
+        if (face.surface->type()!=SurfaceType::Cylinder || face.loops.size()!=1) continue;
         const auto &c=static_cast<const CylindricalSurface &>(*face.surface);
         if (norm(cross(c.frame().zDir(),pull))>angularResolution()) continue;
         for (auto fin : input.loopFins(face.loops.front())) {
             const auto p=input.vertex(input.finStart(fin)).point;
-            if (c.radius()-dot(p-origin,pull)*std::tan(angle)<=tolerance) vanishingRound=true;
+            if (c.radius()-(face.sense ? 1. : -1.)*dot(p-origin,pull)*std::tan(angle)<=tolerance) vanishingRound=true;
         }
     }
     if (freeform || tiltedCylinder || tangentBoundary || vanishingRound || (input.isSheet() && !polyhedral)) {

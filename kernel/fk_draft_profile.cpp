@@ -911,12 +911,12 @@ std::optional<Body> trimmedSheet(const Body &source, FaceId id, const Vec3 &orig
 // che termina al vertice ha un solo arco. Oltre il vertice i due
 // piani tangenti condividono direttamente lo spigolo.
 void restoreCone(Body &out,FaceId source,Vec3 center,Vec3 xAxis,double radius,double angle,double slope,
-                 Vec3 pull,const BodyHistory &changed,std::set<int> &assigned) {
+                 Vec3 pull,const BodyHistory &changed,std::set<int> &assigned, bool convex=true) {
     const double tol=linearResolution();
     for (int id : changed.descendants(EntityKind::Face,0,source.index)) {
         auto &face=out.face(FaceId(id));
         face.surface=std::make_shared<ConicalSurface>(Frame3(center,pull,xAxis),-std::atan(slope),radius);
-        face.sense=true;
+        face.sense=convex;
         for (auto fin : out.loopFins(face.loops.front())) {
             const auto key=out.fin(fin).edge;
             if (assigned.count(key.index)) continue;
@@ -964,7 +964,7 @@ Body profileHull(const Body &body, const std::vector<Wall> &walls, Vec3 origin,
             // Le due generatrici tangenti stanno sul piano della corda.
             // La distanza della corda dal centro scala come il raggio.
             const auto &c=static_cast<const Circle<3> &>(*w.curve);
-            normal=n+(w.slope*dot(p-c.center(),n)/c.radius())*pull;
+            normal=n+(w.slope*std::abs(dot(p-c.center(),n))/c.radius())*pull;
         } else if (w.apex) {
             normal=n+(w.slope*w.chordRate)*pull;
         } else if (w.tilted && w.slope!=0.) {
@@ -1010,7 +1010,7 @@ std::optional<Body> splitProfile(const Body &source, std::vector<Wall> &walls, s
         }
         if (rounds.count(w.face.index)) {
             const auto &c=static_cast<const Circle<3> &>(*w.curve);
-            rates[w.face.index]=w.slope*dot(p-c.center(),n)/c.radius();
+            rates[w.face.index]=w.slope*std::abs(dot(p-c.center(),n))/c.radius();
         }
         proxy.face(w.face).surface=std::make_shared<Plane>(Frame3(p,n,d));
         proxy.face(w.face).sense=true;
@@ -1029,7 +1029,8 @@ std::optional<Body> splitProfile(const Body &source, std::vector<Wall> &walls, s
         if (source.face(w.face).surface->type()==SurfaceType::Plane) continue;
         if (rounds.count(w.face.index)) {
             const auto &c=static_cast<const Circle<3> &>(*w.curve);
-            restoreCone(out,w.face,c.center()-low*pull,c.xAxis(),c.radius(),w.range.length(),w.slope,pull,history,assigned);
+            restoreCone(out,w.face,c.center()-low*pull,c.xAxis(),c.radius(),w.range.length(),
+                        source.face(w.face).sense ? w.slope : -w.slope,pull,history,assigned,source.face(w.face).sense);
             continue;
         }
         const auto lower=source.fin(w.lower).edge;
@@ -1878,7 +1879,8 @@ std::optional<Body> profileWalls(const Body &body, const std::set<int> &chosen,
         if (!c || w.slope==0. || w.range.length()>=kPi || adjacent[&w].size()!=2 ||
             body.face(w.face).surface->type()!=SurfaceType::Cylinder) continue;
         const auto mid=w.range.lo+.5*w.range.length();
-        if (dot(w.sign*cross(c->derivative(mid),pull),c->point(mid)-c->center())<=0.) continue;
+        if (dot(w.sign*cross(c->derivative(mid),pull),c->point(mid)-c->center())<=0. &&
+            c->radius()+std::min(low*w.slope,high*w.slope)>tol) continue;
         if (std::all_of(adjacent[&w].begin(),adjacent[&w].end(),[&](const Wall *neighbor) {
             return neighbor->slope==w.slope && body.face(neighbor->face).surface->type()==SurfaceType::Plane;
         })) rounds.insert(w.face.index);

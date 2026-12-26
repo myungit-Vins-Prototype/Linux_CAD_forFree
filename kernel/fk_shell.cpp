@@ -1,3 +1,5 @@
+#include "fk_draft.h"
+#include "fk_extrude.h"
 #include "fk_transform.h"
 #include "fk_history_tools.h"
 #include "fk_shell.h"
@@ -262,6 +264,107 @@ std::optional<Body> nestedShell(const Body &outer, const Body &inner, const std:
 }
 } // namespace
 
+// Su un prisma sformato con un solo angolo di apertura la traslazione
+// del piano neutro di t/sin(a) arretra tutti i fianchi di t. Lo sformo
+// ricalcola le quote di scomparsa anche se il primo apice ha già
+// spezzato le pareti. Il contorno inferiore deve essere quello neutro.
+static std::optional<Body> taperedCavity(const Body &solid, FaceId opening, double t, BodyHistory *history) {
+    const auto &top=solid.face(opening);
+    if (top.surface->type()!=SurfaceType::Plane || top.loops.size()!=1) return {};
+    const auto z=(top.sense ? 1. : -1.)*top.surface->normal(0,0);
+    FaceId base;
+    double sine=0.;
+    bool apex=false;
+    const auto tol=linearResolution();
+    for (auto id : solid.faces()) {
+        if (id==opening) continue;
+        const auto &f=solid.face(id);
+        if (f.loops.size()!=1) return {};
+        const auto &s=*f.surface;
+        double rate;
+        if (s.type()==SurfaceType::Plane) {
+            const auto n=(f.sense ? 1. : -1.)*s.normal(0,0);
+            if (norm(n+z)<angularResolution()) {
+                if (base.valid()) return {};
+                base=id;
+                continue;
+            }
+            rate=-dot(n,z);
+        } else if (s.type()==SurfaceType::Cone) {
+            const auto &c=static_cast<const ConicalSurface &>(s);
+            if (norm(cross(c.frame().zDir(),z))>angularResolution()) return {};
+            rate=(f.sense ? 1. : -1.)*dot(z,c.frame().zDir())*std::sin(c.semiAngle());
+            if (!f.sense && solid.loopFins(f.loops.front()).size()==3) apex=true;
+        } else return {};
+        if (rate<=angularResolution() || (sine>0. && std::abs(rate-sine)>angularResolution())) return {};
+        sine=rate;
+    }
+    if (!apex || !base.valid() || sine>=1.) return {};
+    const auto &plane=static_cast<const Plane &>(*solid.face(base).surface).frame();
+    const Frame3 frame(plane.origin(),z,plane.xDir());
+    const double height=dot(top.surface->point(0,0)-frame.origin(),z);
+    if (height<=t+tol) return {};
+    const auto xy=[&](Vec3 p) {
+        const auto q=frame.toLocal(p);
+        return Vec2(q.x(),q.y());
+    };
+    ProfileRegion profile;
+    const auto fins=solid.loopFins(solid.face(base).loops.front());
+    for (auto it=fins.rbegin();it!=fins.rend();++it) {
+        const auto fin=*it;
+        const auto &e=solid.edge(solid.fin(fin).edge);
+        const auto p=xy(solid.vertex(solid.finEnd(fin)).point), q=xy(solid.vertex(solid.finStart(fin)).point);
+        const int parent=solid.finFace(solid.otherFin(fin)).index;
+        if (e.curve->type()==CurveType::Line)
+            profile.outer.segments.push_back({std::make_shared<Line<2>>(p,q-p),{0.,distance(p,q)},parent});
+        else if (e.curve->type()==CurveType::Circle && e.range.length()<kPi) {
+            const auto &c=static_cast<const Circle<3> &>(*e.curve);
+            const auto center=xy(c.center()), x=normalized(p-center);
+            Vec2 y(-x.y(),x.x());
+            if (dot(y,q-center)<0.) y=-y;
+            profile.outer.segments.push_back({std::make_shared<Circle<2>>(center,x,y,c.radius()),{0.,e.range.length()},parent});
+        } else return {};
+    }
+    // Escludere altri tagli o cambi di sezione prima di traslare il
+    // piano neutro. Ricostruire il corpo di partenza e confrontare anche
+    // le posizioni dei vertici, indipendentemente dal loro ordine.
+    const auto prism=makeExtrusion(frame,profile,height);
+    const auto reference=draftFaces(prism,draftSideFaces(prism,z),frame.origin(),z,-std::asin(sine));
+    if (reference.faces().size()!=solid.faces().size() || reference.edges().size()!=solid.edges().size() ||
+        reference.vertices().size()!=solid.vertices().size()) return {};
+    auto vertices=reference.vertices();
+    for (auto v : solid.vertices()) {
+        auto it=std::find_if(vertices.begin(),vertices.end(),[&](VertexId u) {
+            return distance(reference.vertex(u).point,solid.vertex(v).point)<=tol;
+        });
+        if (it==vertices.end()) return {};
+        vertices.erase(it);
+    }
+    const auto original=massProperties(solid), computed=massProperties(reference);
+    if (std::abs(original.volume-computed.volume)>tol*original.area ||
+        std::abs(original.area-computed.area)>tol*std::sqrt(original.area)) return {};
+    ExtrusionProvenance provenance;
+    auto blank=makeExtrusion(Frame3(frame.origin()+t*z,z,frame.xDir()),profile,height-t,&provenance);
+    auto links=makeHistory({&solid},blank);
+    for (const auto &f : provenance.faces) {
+        const int parent=f.role==ExtrusionFaceRole::Start ? base.index :
+                         f.role==ExtrusionFaceRole::End ? opening.index : f.source;
+        links.declareOrigins(EntityKind::Face,f.face.index,{{0,EntityKind::Face,parent,HistoryRelation::Modified}});
+    }
+    BodyHistory stage;
+    auto cavity=draftFaces(blank,draftSideFaces(blank,z),frame.origin()+(t/sine)*z,z,-std::asin(sine),&stage);
+    if (cavity.shells().size()!=1 || cavity.isSheet() || !checkBody(cavity,{true,true,true}).empty()) return {};
+    auto inside=detail::transportHistory(stage,{&links});
+    auto outer=detail::indexHistory(solid,solid,HistoryRelation::Same);
+    BodyHistory cut;
+    auto result=booleanOperation(solid,cavity,BooleanOperation::Subtract,{},&cut);
+    if (result.shells().size()!=1 || result.isSheet() || !checkBody(result,{true,true,true}).empty()) return {};
+    const double residual=original.volume-massProperties(cavity).volume;
+    if (!(residual>0.) || std::abs(massProperties(result).volume-residual)>tol*original.area) return {};
+    if (history) *history=detail::transportHistory(cut,{&outer,&inside});
+    return result;
+}
+
 static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
@@ -287,6 +390,33 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         if (surface.type() == SurfaceType::Cylinder) radius = static_cast<const CylindricalSurface &>(surface).radius();
         else if (surface.type() == SurfaceType::Sphere) radius = static_cast<const SphericalSurface &>(surface).radius();
         else if (surface.type() == SurfaceType::Torus) radius = static_cast<const ToroidalSurface &>(surface).minorRadius();
+        else if (surface.type() == SurfaceType::Cone && face.loops.size()==1 && face.sense && !opening) {
+            // La sezione trasversa del cono arretra di t / cos(a).
+            // Quando una sezione si annulla, il rifilo ricostruisce
+            // il tratto residuo fra il piano di estremita' e l'apice.
+            const auto &cone = static_cast<const ConicalSurface &>(surface);
+            const auto &axis = cone.frame().zDir();
+            double minRadius = std::numeric_limits<double>::infinity();
+            int rails = 0, caps = 0;
+            bool planar = true;
+            for (auto fin : solid.loopFins(face.loops.front())) {
+                const auto other = solid.otherFin(fin);
+                if (!other.valid()) { planar=false; break; }
+                const auto id = solid.finFace(other);
+                const auto &adj = solid.face(id);
+                if (adj.surface->type()!=SurfaceType::Plane) { planar=false; break; }
+                const auto &plane = static_cast<const Plane &>(*adj.surface).frame();
+                const auto n = (adj.sense ? 1. : -1.) * plane.zDir();
+                if (norm(cross(n,axis))>angularResolution()) { ++rails; continue; }
+                const double shift = openings.count(id.index) ? 0. : -thickness;
+                const double h = dot(plane.origin()+shift*n-cone.frame().origin(),axis);
+                minRadius = std::min(minRadius, cone.referenceRadius()*std::cos(cone.semiAngle()) +
+                                                h*std::sin(cone.semiAngle()));
+                ++caps;
+            }
+            if (planar && rails==2 && (caps==1 || caps==2) && (caps==1 || minRadius<=thickness))
+                radius = thickness;
+        }
         const bool collapse = !opening && face.sense && radius > 0.0 && radius - thickness <= linearResolution();
         offsets.push_back({f, opening ? 0.0 : -thickness, collapse});
     }
@@ -306,13 +436,36 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
     if (nested && openings.empty())
         for (FaceId f : solid.faces())
             if (supportingPlane(solid, f)) {
+                const auto &face = solid.face(f);
+                // Un piano tangente perde il contatto quando si sposta
+                // solo il raccordo. Non usarlo come chiusura temporanea.
+                bool tangent = false;
+                for (auto fin : solid.loopFins(face.loops.front())) {
+                    const auto other = solid.otherFin(fin);
+                    if (!other.valid()) continue;
+                    const auto &use = solid.fin(other);
+                    const auto &adj = solid.face(solid.finFace(other));
+                    if (!use.pcurve) continue;
+                    const auto range = solid.edge(use.edge).range;
+                    const auto uv = use.pcurve->point((range.lo+range.hi)*.5);
+                    if (norm(cross(adj.surface->normal(uv.x(),uv.y()),face.surface->normal(0,0))) <= angularResolution())
+                        tangent = true;
+                }
+                if (tangent) continue;
                 temporaryCap = f;
                 break;
             }
     if (temporaryCap.valid())
         for (auto &spec : offsets)
             if (spec.face == temporaryCap) spec.distance = 0;
-    const auto offset = offsetJoinedFaces(solid, offsets, linearResolution());
+    OffsetResult offset;
+    try {
+        offset=offsetJoinedFaces(solid, offsets, linearResolution());
+    } catch (const std::domain_error &) {
+        if (removed.size()==1)
+            if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;
+        throw;
+    }
     BodyHistory sewn;
     double volume = 0.;
     auto inner = nested && !temporaryCap.valid()
