@@ -1285,11 +1285,11 @@ int FaceTessellator::addVertex(const Vec2 &uv, const Vec3 &p, const Vec2 &center
 
 // Poligoni di una cella: esterni antiorari, fori orari (assegnati
 // all'esterno piu' piccolo che li contiene).
-// Su un tronco di cono le due sezioni possono essere quasi orizzontali
+// Su un cilindro o tronco di cono le due sezioni possono essere quasi orizzontali
 // in UV. Le minime oscillazioni del fit non devono creare diagonali fra
 // punti lontani dello stesso anello. Unire le due catene in ordine di u.
 // Sono ammessi solo due lati verticali di cucitura e triangoli positivi.
-static bool coneStrip(const std::vector<Vec2> &ring, std::vector<std::array<int, 3>> &strip) {
+static bool periodicStrip(const std::vector<Vec2> &ring, std::vector<std::array<int, 3>> &strip) {
     const int n = int(ring.size());
     if (n < 4) return false;
     int lower = -1, upper = -1;
@@ -1421,8 +1421,9 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
             addRing(polygons[hole], holeRings.back());
         }
         std::vector<std::array<int, 3>> initial;
-        if (surface_.type() != SurfaceType::Cone || !holeRings.empty() || rings_.size() != 2 ||
-            rings_[0].wrap.x() == 0. || rings_[0].wrap.x() != -rings_[1].wrap.x() || !coneStrip(outerRing, initial))
+        if ((surface_.type() != SurfaceType::Cone && surface_.type() != SurfaceType::Cylinder) ||
+            !holeRings.empty() || rings_.size() != 2 ||
+            rings_[0].wrap.x() == 0. || rings_[0].wrap.x() != -rings_[1].wrap.x() || !periodicStrip(outerRing, initial))
             initial = triangulatePolygon(outerRing, holeRings);
         for (const auto &t : initial)
             triangles_.push_back({ids[std::size_t(t[0])], ids[std::size_t(t[1])], ids[std::size_t(t[2])]});

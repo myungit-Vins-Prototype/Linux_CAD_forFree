@@ -7,6 +7,7 @@
 #include "fk_primitives.h"
 #include "fk_shell.h"
 #include "fk_step.h"
+#include "fk_tessellate.h"
 #include "fk_test.h"
 #include "fk_transform.h"
 #include <algorithm>
@@ -262,6 +263,39 @@ FK_TEST(ExtendedPose3272) {
             try { (void)shellBody(body,{FaceId{0}},t); }
             catch (const std::domain_error &) { refused=true; }
             FK_CHECK(refused && writeBodyBinary(body)==original);
+        }
+    }
+}
+
+// Semi 972 e 2009. Le aree locali scoprono triangoli ripiegati anche
+// quando i contributi di volume di due facce si compensano.
+FK_TEST(ExtendedPoseCylinderMesh) {
+    const auto pose = Transform3::rotation(Vec3(-310,95,41),Vec3(-.7,.4,1),2.13);
+    struct Boss { double x, y, halfHeight, radius, wall; };
+    for (const Boss &b : {
+        Boss{39.866329105570912,25.565010099671781,14.244415123015642,4.6316912574693561,1.3667609430849552},
+        Boss{21.204516859725118,26.740618110634387,13.962795067578554,3.467291348380968,.58060325542464852}}) {
+        const Body base = circular(b.x,b.y,2*b.halfHeight,b.radius,true);
+        const Body body = shellBody(readBodyBinary(writeBodyBinary(transformBody(base,pose))),{},b.wall);
+        const auto mass = massProperties(body,1e-9);
+        for (double d : {.01,.005}) {
+            TessellationOptions options;
+            options.deflection = d;
+            const auto mesh = tessellate(body,options);
+            FK_CHECK(mesh.failedFaces == 0 && mesh.faces.size() == body.faces().size());
+            double volume = 0.;
+            for (const auto &f : mesh.faces) {
+                double area = 0.;
+                for (const auto &t : f.triangles) {
+                    const auto &a = f.points[t[0]];
+                    const auto n = cross(f.points[t[1]]-a,f.points[t[2]]-a);
+                    area += .5*norm(n);
+                    volume += dot(a-mass.centroid,n)/6.;
+                }
+                const double exact = faceArea(body,f.face);
+                FK_CHECK(std::abs(area-exact) < .01*exact);
+            }
+            FK_CHECK(std::abs(volume-mass.volume) < .01*mass.volume);
         }
     }
 }
