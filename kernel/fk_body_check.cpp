@@ -13,6 +13,7 @@
 #include "fk_bspline_surface.h"
 #include "fk_cancel.h"
 #include "fk_classify_uv.h"
+#include "fk_classify.h"
 #include "fk_parallel.h"
 #include "fk_parallel_ranges.h"
 #include "fk_pcurve.h"
@@ -614,6 +615,162 @@ void checkLoopCrossings(const Body &body, Report &report) {
 
 }
 
+// Una radice isolata è un attraversamento solo se la curva cambia lato
+// oltre il budget geometrico e cade dentro il rifilo, lontano dai bordi.
+// I punti medi tra radici consecutive escludono tangenze e coincidenze.
+template<class Side, class Inside>
+static bool transverseHit(const Curve<3> &curve, Interval span, const std::vector<double> &roots,
+                          double tol, Side side, Inside inside) {
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        const double t = roots[i];
+        const double lo = i ? roots[i - 1] : span.lo;
+        const double hi = i + 1 < roots.size() ? roots[i + 1] : span.hi;
+        if (!(lo < t && t < hi && std::abs(side(t)) <= tol)) continue;
+        const double a = side((lo+t)*.5), b = side((t+hi)*.5);
+        if (!((a < -tol && b > tol) || (a > tol && b < -tol))) continue;
+        const auto p = curve.point(t);
+        if (inside(p)) return true;
+    }
+    return false;
+}
+
+// Le semirette UV passanti per un vertice possono rendere il verdetto
+// sensibile alla posa. Conferma l'interno del piano anche ai due lati,
+// restando nel disco libero dal contorno misurato sulle curve esatte.
+static bool insideTrim(const Body &body, FaceId face, const Vec3 &p, double tol) {
+    if (classifyPointOnFace(body,face,p,tol) != PointLocation::Inside) return false;
+    const auto gap = distanceToFaceBoundary(body,face,p);
+    if (!(gap > tol)) return false;
+    const auto &s = *body.face(face).surface;
+    if (s.type() != SurfaceType::Plane) return true;
+    const auto delta = static_cast<const Plane &>(s).frame().xDir() * (.25*gap);
+    return classifyPointOnFace(body,face,p+delta,tol) == PointLocation::Inside
+        && classifyPointOnFace(body,face,p-delta,tol) == PointLocation::Inside;
+}
+
+static bool crossesTrim(const Body &body, const Edge &edge, FaceId face) {
+    if ((edge.forward.valid() && body.finFace(edge.forward) == face)
+        || (edge.backward.valid() && body.finFace(edge.backward) == face)) return false;
+    const auto &surface = *body.face(face).surface;
+    const double tol = std::max(linearResolution(), edge.tolerance);
+    const auto hits = intersectCurveSurface(*edge.curve, edge.range, surface, tol);
+    if (!hits.coincident.empty()) return false;
+    const auto side = [&](double t) {
+        const auto p = edge.curve->point(t);
+        if (surface.type() == SurfaceType::Plane) {
+            const auto &f = static_cast<const Plane &>(surface).frame();
+            return dot(p - f.origin(), f.zDir());
+        }
+        if (surface.type() == SurfaceType::Cone) {
+            const auto &c = static_cast<const ConicalSurface &>(surface);
+            const auto v = p - c.frame().origin();
+            const auto axis = c.frame().zDir();
+            return (norm(cross(v,axis)) - c.referenceRadius()) * std::cos(c.semiAngle())
+                   - dot(v,axis) * std::sin(c.semiAngle());
+        }
+        const auto &c = static_cast<const CylindricalSurface &>(surface);
+        return norm(cross(p - c.frame().origin(), c.frame().zDir())) - c.radius();
+    };
+    return transverseHit(*edge.curve, edge.range, hits.parameters, tol, side, [&](const Vec3 &p) {
+        return insideTrim(body,face,p,tol);
+    });
+}
+
+// Alcune interferenze cominciano e terminano su un bordo comune o
+// rimangono interne alla pezza. Cerca un testimone su sezioni esatte.
+// Una sezione non basta a escludere tutte le intersezioni.
+static bool sectionCrossing(const Body &body, FaceId source, FaceId target) {
+    const auto &s = *body.face(source).surface;
+    const auto &plane = static_cast<const Plane &>(*body.face(target).surface);
+    const auto n = plane.frame().zDir();
+    const double tol = linearResolution();
+    const auto test = [&](const CurvePtr<3> &curve, Interval span) {
+        if (!curve || !(span.hi > span.lo)) return false;
+        const auto roots = planeRoots<3>(*curve,span,n,dot(n,plane.frame().origin()),tol);
+        const auto side = [&](double t) { return dot(n,curve->point(t)-plane.frame().origin()); };
+        return transverseHit(*curve, span, roots.parameters, tol, side, [&](const Vec3 &p) {
+            return insideTrim(body,target,p,tol) && insideTrim(body,source,p,tol);
+        });
+    };
+    if (s.type()==SurfaceType::Cone) {
+        // Per una sezione circolare, il massimo scostamento dal piano
+        // è sul meridiano della normale proiettata.
+        const auto &c=static_cast<const ConicalSurface &>(s);
+        const auto &f=c.frame();
+        const auto u=std::atan2(dot(n,f.yDir()),dot(n,f.xDir()));
+        Interval v{1e300,-1e300};
+        for (auto l:body.face(source).loops)
+            for (auto fi:body.finCycle(l)) {
+                const auto &fin=body.fin(fi);
+                const auto &e=body.edge(fin.edge);
+                for (auto t : {e.range.lo,e.range.hi}) {
+                    const auto h=fin.pcurve->point(t).y();
+                    v.lo=std::min(v.lo,h);
+                    v.hi=std::max(v.hi,h);
+                }
+            }
+        return test(s.uIso(u),v) || test(s.uIso(u+kPi),v);
+    }
+    const auto u=s.uDomain(), v=s.vDomain();
+    return test(s.uIso((u.lo+u.hi)*.5),v) || test(s.vIso((v.lo+v.hi)*.5),u);
+}
+
+std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
+    // Scansione dei box ordinati lungo X. Una coppia viene esaminata
+    // solo all'ingresso del secondo elemento nella fascia attiva.
+    struct Item { Box box; FaceId face; EdgeId edge; };
+    std::vector<Item> items;
+    for (auto f : body.faces()) {
+        const auto &sf = body.face(f).surface;
+        if (!sf || (sf->type() != SurfaceType::Plane && sf->type() != SurfaceType::Cylinder &&
+                    sf->type() != SurfaceType::Cone && sf->type() != SurfaceType::BSpline)) continue;
+        bool ready = true;
+        for (auto l : body.face(f).loops)
+            for (auto fin : body.finCycle(l))
+                if (!body.fin(fin).pcurve || !body.edge(body.fin(fin).edge).curve) ready = false;
+        if (ready) items.push_back({faceBox(body,f), f, {}});
+    }
+    for (auto e : body.edges()) {
+        const auto &edge = body.edge(e);
+        if (!edge.curve) continue;
+        const auto kind = edge.curve->type();
+        if (kind == CurveType::Line || kind == CurveType::Circle || kind == CurveType::Ellipse || kind == CurveType::BSpline)
+            items.push_back({curveBox(*edge.curve,edge.range), {}, e});
+    }
+    std::stable_sort(items.begin(),items.end(),[](const Item &a,const Item &b) {
+        return a.box.lo.x() < b.box.lo.x();
+    });
+    std::vector<const Item *> active;
+    for (const auto &item : items) {
+        cancellationPoint();
+        active.erase(std::remove_if(active.begin(),active.end(),[&](const Item *at) {
+            return at->box.hi.x() < item.box.lo.x();
+        }),active.end());
+        for (const auto *at : active) {
+            if (!item.box.overlaps(at->box)) continue;
+            if (at->face.valid() && item.face.valid()) {
+                auto source=item.face, target=at->face;
+                if (body.face(source).surface->type()==SurfaceType::Plane) std::swap(source,target);
+                const auto kind=body.face(source).surface->type();
+                if (body.face(target).surface->type()==SurfaceType::Plane &&
+                    (kind==SurfaceType::Cone || kind==SurfaceType::BSpline) && sectionCrossing(body,source,target))
+                    return {{CheckCode::FaceCrossing, "interferenza fra le facce " + std::to_string(source.index)
+                             + " e " + std::to_string(target.index)}};
+                continue;
+            }
+            if (!at->face.valid() && !item.face.valid()) continue;
+            const auto e = item.edge.valid() ? item.edge : at->edge;
+            const auto f = item.face.valid() ? item.face : at->face;
+            if (body.face(f).surface->type()==SurfaceType::BSpline) continue;
+            if (crossesTrim(body, body.edge(e), f))
+                return {{CheckCode::FaceCrossing, "lo spigolo " + std::to_string(e.index)
+                         + " attraversa la faccia " + std::to_string(f.index)}};
+        }
+        active.push_back(&item);
+    }
+    return {};
+}
+
 static std::vector<CheckIssue> checkBodyImpl(const Body &body, const CheckOptions &options,
                                              const detail::PCurveChecks *checks) {
     std::vector<CheckIssue> issues;
@@ -625,6 +782,7 @@ static std::vector<CheckIssue> checkBodyImpl(const Body &body, const CheckOption
     checkEuler(body, report);
     if (options.geometry) checkGeometry(body, report, checks);
     if (options.geometry && options.loopCrossings && issues.empty()) checkLoopCrossings(body, report);
+    if (options.geometry && options.faceCrossings && issues.empty()) return checkFaceCrossings(body);
     return issues;
 }
 
@@ -651,6 +809,7 @@ std::string describe(CheckCode code) {
     case CheckCode::LoopOrientation: return "orientamento dei loop";
     case CheckCode::PCurveOffEdge: return "SP-curve lontana dall'edge";
     case CheckCode::InvalidTolerance: return "tolleranza locale non valida";
+    case CheckCode::FaceCrossing: return "attraversamento tra facce";
     case CheckCode::LoopsCross: return "loop della faccia che si incrociano";
     case CheckCode::LoopCrossingUnresolved: return "contatti fra loop non verificabili";
     }

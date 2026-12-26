@@ -27,6 +27,7 @@ enum class CheckCode {
     LoopOrientation,   // loop di una faccia piana orientato al contrario
     PCurveOffEdge,     // SP-curve di una fin che non ricade sulla curva dell'edge
     LoopsCross,        // due loop della stessa faccia si toccano o si incrociano (solo con CheckOptions::loopCrossings)
+    FaceCrossing,      // attraversamento trasversale fra facce rifilate
     InvalidTolerance,  // tolleranza locale negativa o non finita (anche senza geometry)
     LoopCrossingUnresolved, // il controllo richiesto non ha determinato se i contorni si incontrano
 };
@@ -44,7 +45,13 @@ struct CheckOptions {
     // accorciano, dove un raccordo che invade un altro contorno lascerebbe
     // altrimenti un body con i loop sovrapposti che i controlli non vedono.
     bool loopCrossings = false;
+    // Rette, coniche e spline contro piani, cilindri e coni. Anche sezioni
+    // interne di coni e spline contro piani. Non è un certificato generale.
+    bool faceCrossings = false;
 };
+
+// Solo su B-rep già verificati. Si ferma al primo attraversamento.
+std::vector<CheckIssue> checkFaceCrossings(const Body &body);
 
 std::vector<CheckIssue> checkBody(const Body &body, const CheckOptions &options = {});
 

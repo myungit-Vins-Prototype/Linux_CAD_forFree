@@ -1,3 +1,5 @@
+#include "fk_history.h"
+#include "fk_shell.h"
 #include "fk_blend.h"
 #include "fk_body_check.h"
 #include "fk_body_io.h"
@@ -221,4 +223,47 @@ FK_TEST(BlendProfilesIndependentPaths) {
   FK_CHECK(checkBody(restored, {true, true}).empty());
   FK_CHECK_NEAR(massProperties(restored).volume, massProperties(result).volume,
                 1e-6);
+}
+
+FK_TEST(BlendProfileThinWallCrossings) {
+  const Body body = shellBody(makeBox(Frame3(),30,30,20), {}, .7);
+  const auto original = writeBodyBinary(body);
+  const auto e = nearestEdge(body, Vec3(0,0,10), 1.e-6);
+  FK_CHECK(e.valid());
+  auto reject = [&](double r, const BlendProfileSpec &spec) {
+    BodyHistory history = makeHistory({&body,&body},body);
+    bool refused = false;
+    try {
+      (void)blendProfileEdges(body, {e}, r, spec, true, &history);
+    } catch (const std::domain_error &error) {
+      refused = std::string(error.what()).find("interferenza") != std::string::npos;
+    }
+    FK_CHECK(refused);
+    FK_CHECK(history.operandCount() == 2);
+    FK_CHECK(writeBodyBinary(body) == original);
+  };
+  BlendProfileSpec variable, conic;
+  conic.rho = .5;
+  for (double r : {2.35, 2.42, 3., 4.}) {
+    variable.radii = {r,1.2*r};
+    reject(r,variable);
+    const Body trimmed = blendEdges(body,{e},r,false);
+    FK_CHECK(trimmed.shells().size() == (r < 2.4 ? 2u : 1u));
+    FK_CHECK(checkFaceCrossings(trimmed).empty());
+  }
+  for (double r : {3.,4.}) reject(r,conic);
+  BodyHistory history;
+  variable.radii = {1.,1.2};
+  for (const auto &spec : {variable,conic}) {
+    const Body valid = blendProfileEdges(body,{e},spec.rho ? 2.35 : 1.,spec,true,&history);
+    FK_CHECK(checkBody(valid,{true,true,true}).empty());
+    FK_CHECK(history.operandCount() == 1);
+  }
+  for (double c : {1.3,1.5,2.,3.}) {
+    const auto bevel = chamferEdges(body,{e},{{Vec3(-1,0,0),c,c}},&history);
+    FK_CHECK(checkBody(bevel,{true,true,true}).empty());
+    FK_CHECK(bevel.shells().size() == (c < 1.4 ? 2u : 1u));
+    FK_CHECK(history.operandCount() == 1);
+  }
+  FK_CHECK(writeBodyBinary(body) == original);
 }

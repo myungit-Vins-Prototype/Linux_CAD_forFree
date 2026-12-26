@@ -824,9 +824,19 @@ static Body blendTogether(const Body &body, const std::vector<EdgeId> &edges, do
     }
 }
 
+// Non pubblicare né la geometria né le origini parziali se la
+// rifilatura ha lasciato due facce del solido compenetrate.
+static Body checkedBlend(Body result, BodyHistory *history, BodyHistory &raw) {
+    if (!result.isSheet()) {
+        const auto issues = checkFaceCrossings(result);
+        if (!issues.empty()) throw std::domain_error("raccordo: " + issues.front().message);
+    }
+    if (history) *history = std::move(raw);
+    return result;
+}
+
 Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std::vector<ChamferSides> &sides,
                   BodyHistory *history, bool propagate, bool tangentRunout) {
-    if (history) *history = BodyHistory();
     if (sides.size() != edges.size()) throw std::invalid_argument("chamferEdges: una coppia di distanze per spigolo");
     double size = 0.0;
     for (const ChamferSides &side : sides) {
@@ -834,7 +844,9 @@ Body chamferEdges(const Body &body, const std::vector<EdgeId> &edges, const std:
         if (!(side.onReference > linearResolution()) || !(side.onOther > linearResolution())) throw std::domain_error("blendEdges: distanze dello smusso non valide");
         size = std::max({size, side.onReference, side.onOther});
     }
-    return blendEdgesWith(body, edges, size, true, &sides, history, propagate, tangentRunout);
+    BodyHistory raw;
+    auto result = blendEdgesWith(body, edges, size, true, &sides, history ? &raw : nullptr, propagate, tangentRunout);
+    return checkedBlend(std::move(result), history, raw);
 }
 
 namespace {
@@ -974,7 +986,7 @@ Body blendSeparately(const Body &body, const std::vector<std::vector<EdgeId>> &g
 
 } // namespace
 
-Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
+static Body blendEdgesUnchecked(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
                 BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = BodyHistory();
     if (!chamfer && !tangentRunout && edges.size() > 1 && std::isfinite(size) && size > linearResolution()
@@ -990,6 +1002,14 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
         }
     }
     return blendTogether(body, edges, size, chamfer, history, propagate, tangentRunout);
+}
+
+Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
+                BodyHistory *history, bool propagate, bool tangentRunout) {
+    if (history) *history = {};
+    BodyHistory raw;
+    auto result = blendEdgesUnchecked(body, edges, size, chamfer, history ? &raw : nullptr, propagate, tangentRunout);
+    return checkedBlend(std::move(result), history, raw);
 }
 
 namespace {
@@ -2048,7 +2068,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
 
 }  // namespace
 
-Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &selected, double size,
+static Body blendProfileUnchecked(const Body &body, const std::vector<EdgeId> &selected, double size,
                        const BlendProfileSpec &profile, bool propagate, BodyHistory *history) {
     if (history) *history = BodyHistory();
     if (!std::isfinite(size) || !(size > linearResolution())) throw std::domain_error("raccordo: raggio non valido");
@@ -2109,6 +2129,21 @@ Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &selected, do
     Body out = blendSurfaceChains(body, edges, size, false, nullptr, history ? &working : nullptr, &resolved, resolved.paths.empty() && propagate);
     if (history) *history = std::move(working);
     return out;
+}
+
+Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &selected, double size,
+                       const BlendProfileSpec &profile, bool propagate, BodyHistory *history) {
+    BodyHistory raw;
+    Body result;
+    try {
+        result = blendProfileUnchecked(body, selected, size, profile, propagate, history ? &raw : nullptr);
+    } catch (...) {
+        // Come prima, un errore nei parametri o nella costruzione azzera
+        // l'uscita. Il controllo finale conserva la storia precedente.
+        if (history) *history = {};
+        throw;
+    }
+    return checkedBlend(std::move(result), history, raw);
 }
 
 }
