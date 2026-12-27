@@ -535,3 +535,16 @@ m="$d/matrici"
 python3 tools/compare_geometry_stress.py "$m/linux.jsonl" "$m/mac3.jsonl" "$m/wincheck-jobs.jsonl"
 python3 tools/compare_geometry_stress.py --seed 731 --first-profile 6 --profiles 1 "$m/linuxhold.jsonl" "$m/mac3hold.jsonl" "$m/wincheck-hold.jsonl"
 ```
+
+#### Diagnosi dei quattro primi errori storici
+
+Le misure sono state raccolte durante la rigenerazione su copie locali, prima del primo errore di ciascun documento. Lo stesso arresto era presente nella v0.2.0-alpha. I messaggi a valle dipendono da queste quattro lavorazioni.
+
+| Documento e prima lavorazione in errore | Riscontro | Classificazione e conseguenza |
+|---|---|---|
+| FlaconeSephora, Solido cucito 5 | Le due superfici cucite con tolleranza 0,00001 mm formano un guscio con 24 bordi liberi. I bordi formano un unico contorno esteso per oltre 34 mm. | Modello aperto. Per ottenere un solido occorre completare la copertura. Raccordo 9 resta valido. |
+| Flacone3, Riempimento 1 | Nello Schizzo 5 le curve collegate a E6 ed E7 di Raccordo 6 passano da 1.834 a 1.843 punti di controllo. La corrispondenza dei controlli salvati fallisce e Schizzo 7 perde la sorgente. | Compatibilità associativa dello schizzo salvato. Il problema si manifesta prima della chiamata al riempimento del kernel. Nessuna sostituzione per prossimità. |
+| Mouse, Raccordo 12 | Su Taglio 9, spigoli 2 e 12, la B-spline cambia normale ai nodi interni v=1 e v=2. Con punti distanti meno di 8 × 10⁻⁹ mm le normali differiscono di 0,001357 e 0,001419 in norma. A R2 il centro della sfera salta di 0,002713 e 0,002839 mm. | Geometria del supporto priva di continuità G1 in quei punti. Il metodo di raccordo continuo non può proseguire con lo stesso contatto. Servirebbe regolarizzare il supporto o progettare una transizione tra tratti. |
+| prova con loft, Superficie planare 1 | I sei bordi selezionati a y=100 hanno due estremi a z=24 e z=24,00667477 mm per x=9,09326674. Il divario supera circa 240 volte la tolleranza locale di 0,0000277804 mm. | Contorno del modello aperto. Chiuderlo automaticamente introdurrebbe un bordo o sposterebbe la geometria. |
+
+Nessuna di queste misure giustifica una modifica delle soglie del kernel. Restano da risolvere le definizioni dei modelli o il trasferimento dei vincoli fra rappresentazioni diverse della curva. Le sonde di misura sono diagnostiche locali. Il controllo ripetibile dei risultati è affidato a `tools/audit_prt.py`.
