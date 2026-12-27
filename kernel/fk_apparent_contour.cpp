@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_apparent_contour.h"
 #include "fk_classify.h"
 #include "fk_intersect.h"
@@ -162,6 +163,37 @@ std::vector<ApparentContour> faceApparentContours(const Body &body, FaceId faceI
                 else retained.push_back(range);
             }
             for (const auto range : retained) out.push_back({line, range, side});
+        }
+    } else if (type == SurfaceType::CapOffset || type == SurfaceType::BSpline) {
+        // La parallela regolare ha le stesse normali della base. Su
+        // un meridiano estremo, se le colonne adiacenti hanno pesi
+        // proporzionali e scarti paralleli alla vista, la derivata U è
+        // parallela alla vista sull'intera curva. Segui i trim reali.
+        const auto &s = type==SurfaceType::CapOffset ?
+            *static_cast<const CapOffsetSurface &>(*face.surface).basis() :
+            static_cast<const BSplineSurface &>(*face.surface);
+        if (s.uPoleCount()!=3 || s.vPoleCount()!=3 || s.uDegree()!=2 || s.vDegree()!=2 ||
+            s.isUPeriodic() || s.isVPeriodic() || s.uKnots()[0]!=s.uKnots()[2] ||
+            s.uKnots()[3]!=s.uKnots()[5]) return out;
+        for (int i : {0,2}) {
+            bool parallel=true;
+            const double ratio=s.weight(1,0)/s.weight(i,0);
+            for (int j=0;j<3;++j) {
+                const auto d=s.pole(1,j)-s.pole(i,j);
+                if (std::abs(s.weight(1,j)-ratio*s.weight(i,j))>angularResolution() ||
+                    (norm(d)>linearResolution() && norm(cross(d,direction))>angularResolution()*norm(d)))
+                    parallel=false;
+            }
+            if (!parallel) continue;
+            const double u=i==0 ? s.uDomain().lo : s.uDomain().hi;
+            for (auto loop : face.loops) for (auto id : body.loopFins(loop)) {
+                const auto &fin=body.fin(id);
+                const auto &edge=body.edge(fin.edge);
+                if (!edge.curve || !fin.pcurve || fin.pcurve->type()!=CurveType::Line) continue;
+                if (std::abs(fin.pcurve->point(edge.range.lo).x()-u)<=angularResolution() &&
+                    std::abs(fin.pcurve->point(edge.range.hi).x()-u)<=angularResolution())
+                    out.push_back({edge.curve,edge.range,i-1});
+            }
         }
     } else if (type == SurfaceType::Revolution) {
         revolutionContours(body, faceId, static_cast<const RevolutionSurface &>(*face.surface), direction, tolerance, out);

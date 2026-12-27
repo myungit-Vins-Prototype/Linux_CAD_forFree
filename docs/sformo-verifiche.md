@@ -18,6 +18,12 @@ La ricerca fra superfici suddivide la base della calotta con limiti sull'intera 
 
 Su `ops.cpp` riescono foro verticale e obliquo, tagli a x = 1,7 e z = 1,4 e nervatura diagonale. `ops2.cpp` restituisce 12, 12 e 16 curve sui piani x = 1,6, diagonale e z = 1,4. `DraftTrayCutsAndSections` controlla per entrambe le vaschette, nelle tre pose rilette, che i punti di sezione appartengano a entrambi i supporti. Controlla la somma dei volumi dopo divisione orizzontale e le curve del foro sia sul cilindro sia sulla parete. rb [0,2200) e sh [0,600) invariati.
 
+### Contorni e IGES
+
+Nella vista laterale i meridiani di bordo sono contorni esatti anche per la parallela. La proporzionalità delle colonne dei pesi e la direzione degli scarti dei poli danno un controllo sull’intero lato. Si restituiscono i tratti rifilati, otto su otto nella prova lungo X. Per direzioni arbitrarie il kernel non genera ancora tutte le curve di silhouette. Le tavole usano la mesh per individuare i candidati, poi valutano il supporto per il contorno. Anche le parallele richiedono la precisione delle superfici libere.
+
+[IGES 5.3 §4.146](https://paulbourke.net/dataformats/iges/IGES.pdf#page=549) ammette il supporto 140 per la faccia 510. Scrittura e lettura conservano la base 128, il versore indicatore al centro del dominio e la distanza firmata [§4.30](https://paulbourke.net/dataformats/iges/IGES.pdf#page=184). Sono escluse basi generiche o trasformazioni applicate direttamente all’entità 140. `DraftTrayIgesAndContours` controlla il contorno, il volume, la rilettura nativa nelle due modalità, lo specchio e la rotazione. Ripetuti rb [0,2200) e sh [0,600) invariati.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_iges.h"
 #include "fk_sketch_projection.h"
 
@@ -281,6 +282,20 @@ int writeIgesSurface(IgesWriter &w, const Surface &surface, const Interval &u, c
     case SurfaceType::Torus: {
         const auto &t = static_cast<const ToroidalSurface &>(surface);
         return analytic(198, t.frame(), {igesReal(t.majorRadius()), igesReal(t.minorRadius())}, true);
+    }
+    case SurfaceType::CapOffset: {
+        const auto &cap = static_cast<const CapOffsetSurface &>(surface);
+        const auto &base = *cap.basis();
+        const int support = writeIgesSurface(w,base,base.uDomain(),base.vDomain(),flipped);
+        if (cap.offset()==0.) return support;
+        // IGES 5.3 §4.30. Indicatore unitario al centro del dominio
+        // della base e distanza firmata rispetto all'indicatore.
+        const auto n = base.normal(.5,.5);
+        IgesEntity e;
+        e.type = 140;
+        e.subordinate = 1;
+        e.params = {igesReal(n.x()),igesReal(n.y()),igesReal(n.z()),igesReal(cap.offset()),std::to_string(support)};
+        return w.add(e);
     }
     default: break;
     }
@@ -770,6 +785,23 @@ public:
             Vec3 dir = end - start;
             if (d.transform > 0) c = std::make_shared<TransformedCurve>(c, t), dir = t.applyToVector(dir);
             return std::make_shared<ExtrusionSurface>(c, normalized(dir));
+        }
+        case 140: {
+            const int parent = IgesFile::integer(d,4);
+            // Solo la base biquadratica verificata. La restrizione al
+            // tipo 128 impedisce anche riferimenti ciclici fra offset.
+            if (f_.at(parent).type != 128 || d.transform > 0)
+                throw std::domain_error("IGES: base o trasformazione della parallela non supportata");
+            auto basis = std::dynamic_pointer_cast<const BSplineSurface>(surface(parent,flipped));
+            const Vec3 indicator(IgesFile::number(d,0),IgesFile::number(d,1),IgesFile::number(d,2));
+            if (!basis) throw std::domain_error("IGES: base della parallela non valida");
+            const auto u=basis->uDomain(),v=basis->vDomain();
+            const Vec3 n = basis->normal(.5*(u.lo+u.hi),.5*(v.lo+v.hi));
+            const double orientation = dot(n,normalized(indicator));
+            const double distance = IgesFile::number(d,3)*s_;
+            if (!(std::abs(orientation)>angularResolution()) || distance==0.)
+                throw std::domain_error("IGES: indicatore o distanza della parallela non valido");
+            return std::make_shared<CapOffsetSurface>(basis,orientation>0. ? distance : -distance);
         }
         case 128: {
             const int K1 = IgesFile::integer(d, 0), K2 = IgesFile::integer(d, 1), M1 = IgesFile::integer(d, 2), M2 = IgesFile::integer(d, 3);

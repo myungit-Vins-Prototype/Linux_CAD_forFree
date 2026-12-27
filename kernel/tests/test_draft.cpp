@@ -1,3 +1,5 @@
+#include "fk_apparent_contour.h"
+#include "fk_iges.h"
 #include "fk_classify.h"
 #include "fk_cap_offset.h"
 #include "fk_step.h"
@@ -5054,6 +5056,47 @@ FK_TEST(DraftTrayCutsAndSections) {
                 }
             }
             FK_CHECK(shared>0);
+        }
+    }
+}
+
+FK_TEST(DraftTrayIgesAndContours) {
+    for (double a : {0.,2.*kPi/180.}) {
+        const auto blank=draftTray(a,true);
+        const auto expected=massProperties(blank,1e-10).volume;
+        for (auto pose : {Transform3(),draftPose,capMirror}) {
+            const Body tray=readBodyBinary(writeBodyBinary(transformBody(blank,pose)));
+            const auto view=pose.applyToVector({1,0,0});
+            int count=0;
+            for (auto f:tray.faces()) {
+                const auto &s=*tray.face(f).surface;
+                if (s.type()!=SurfaceType::BSpline && s.type()!=SurfaceType::CapOffset && s.type()!=SurfaceType::Sphere) continue;
+                const auto contours=faceApparentContours(tray,f,view);
+                FK_CHECK(contours.size()==1);
+                for (const auto &line:contours) {
+                    ++count;
+                    for (int j=1;j<8;++j) {
+                        auto p=line.curve->point(line.range.lo+line.range.length()*j/8.);
+                        auto q=projectPoint(s,p);
+                        FK_CHECK_NEAR(q.distance,0.,linearResolution());
+                        FK_CHECK_NEAR(dot(s.normal(q.u,q.v),view),0.,linearResolution());
+                    }
+                }
+            }
+            FK_CHECK(count==8);
+            for (const auto mode:{IgesMode::Solids,IgesMode::Surfaces}) {
+                ExchangeBody item;
+                item.body=tray;
+                item.name="Guscio";
+                IgesWriteOptions options;
+                options.mode=mode;
+                const auto output=readIges(writeIges({item},options));
+                FK_CHECK(output.bodies.size()==1);
+                if (output.bodies.size()!=1) continue;
+                const auto &copy=output.bodies.front().body;
+                checkDraftVolume(copy,expected);
+                if (a!=0.) checkParallelCaps(copy,1.,4);
+            }
         }
     }
 }

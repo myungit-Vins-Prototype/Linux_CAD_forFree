@@ -102,7 +102,8 @@ QString drawingViewSilhouettes(const DrawingModelSnapshot &model,const DrawingVi
             // La sagoma di una NURBS puo' passare tra i campioni della
             // mesh grossolana. Usa gli stessi seed dell'occlusione.
             const bool freeForm=std::any_of(sourceFaces.begin(),sourceFaces.end(),[&](auto face){
-                return source.body->face(face).surface->type()==SurfaceType::BSpline;
+                const auto type=source.body->face(face).surface->type();
+                return type==SurfaceType::BSpline || type==SurfaceType::CapOffset;
             });
             const auto mesh=cache.seeds(source,freeForm?deflection:1.0);if(mesh->failedFaces)prepared.warnings.append(QStringLiteral("%1 facce senza contorno apparente nella sorgente %2.").arg(mesh->failedFaces).arg(source.featureId));
             for(const auto &face:mesh->faces){cancellationPoint();faceContours(source,face,view,deflection,prepared.paths);}}
