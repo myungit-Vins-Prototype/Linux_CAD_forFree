@@ -28,6 +28,12 @@ Raggio produce un **toro** di raggio maggiore 2 e minore 2 che collega il vertic
 
 La sonda invariata `rb.cpp` segnala **VOLUME al seme 911**. Si tratta di una tasca prima rifiutata. L'oracolo applica l'intersezione di raccordi indipendenti anche se Raggio ha propagato un unico raccordo toroidale. Lo scarto sulla sorgente è inferiore al suo filtro relativo 1e-6. Con b arretramento comune sul fondo, la sezione perde (1 − π/4)(Rv − b)². Integrando questa sezione si ottengono 75174,179537 sulla sorgente e 72025,459191 dopo lo sformo, in accordo con entrambe le pose. Il riferimento generico dà 72025,433661. `DraftRollingPocket911` riproduce il caso con dimensioni e formula indipendenti. Rimane separato dagli esatti di rb. Dopo il punto 3, 1515 esatti più 100 validi su rb e 425 esatti più 11 validi su sh. I nuovi rifiuti di guscio su sorgenti ora sformabili restano limiti aperti.
 
+### 4. Tasca senza raccordo trasversale
+
+Il trattamento dell'apice si attiva anche per un cono sostitutivo da solo. Serve ancora la verifica delle due generatrici, dei piani tangenti e della base. `DraftPocketAxialTip` controlla la tasca nel blocco 50×45×28 con R1 e R2,5 a −3°, −6°, −9°, −12° e a ±0,0001 rad dalla soglia in modulo atan(R/20). Il termine di volume del raccordo termina alla prima quota fra H e R/tan(|a|).
+
+Campagne dopo il punto 4 invariate rispetto al punto 3, compreso il rilievo 911.
+
 ## Intersezioni tra sformo e raccordi misti
 
 Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.

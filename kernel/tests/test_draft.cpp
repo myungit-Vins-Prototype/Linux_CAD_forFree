@@ -4416,3 +4416,39 @@ FK_TEST(DraftRollingPocket911) {
         checkDraftVolume(draftFaces(body,inside,pose.applyToPoint({}),up,a),expected);
     }
 }
+
+FK_TEST(DraftPocketAxialTip) {
+    const auto block=makeBox(Frame3({-10,-10,-8},draftZ,{1,0,0}),50,45,28);
+    const auto pocket=booleanOperation(block,makeBox(Frame3(),30,25,20),BooleanOperation::Subtract);
+    for (double r : {1.,2.5}) {
+        const auto src=roundAt(pocket,{{0,0,10}},r);
+        for (auto pose : {Transform3(),draftPose}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            std::vector<FaceId> inside;
+            for (auto id : draftSideFaces(body,up)) {
+                const auto f=body.loopFins(body.face(id).loops.front()).front();
+                const auto p=pose.inverted().applyToPoint(body.vertex(body.finStart(f)).point);
+                if (p.x()>-5. && p.x()<35. && p.y()>-5. && p.y()<30.) inside.push_back(id);
+            }
+            FK_CHECK(inside.size()==5);
+            const double limit=std::atan(r/20.);
+            for (double a : {3.*kPi/180.,6.*kPi/180.,9.*kPi/180.,12.*kPi/180.,limit-.0001,limit+.0001}) {
+                const auto out=draftFaces(body,inside,pose.applyToPoint({}),up,-a);
+                const double k=std::tan(a), h=std::min(20.,r/k);
+                const double sharp=30.*25.*20.-55.*k*400.+4.*k*k*8000./3.;
+                const double corner=(1.-kPi/4.)*h*(r*r-r*h*k+h*h*k*k/3.);
+                checkDraftVolume(out,50.*45.*28.-sharp+corner);
+                int rails=0;
+                for (auto id : out.faces()) if (out.face(id).surface->type()==SurfaceType::Cone)
+                    for (auto fin : out.loopFins(out.face(id).loops.front())) {
+                        const auto &adj=out.face(out.finFace(out.otherFin(fin)));
+                        if (adj.surface->type()!=SurfaceType::Plane || std::abs(dot(adj.surface->normal(0,0),up))>.99) continue;
+                        checkDraftTangency(out,fin);
+                        ++rails;
+                    }
+                FK_CHECK(rails==2);
+            }
+        }
+    }
+}

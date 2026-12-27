@@ -3230,13 +3230,14 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     std::map<int, FaceOffset> specs;
     std::set<int> collapsed;
     double reach = 0.0;
-    bool replacing = false, movingRounds = false;
+    bool replacing = false, movingRounds = false, movingCones = false;
     for (const auto &spec : specifications) {
         if (!body.contains(spec.face) || !std::isfinite(spec.distance) || !specs.emplace(spec.face.index, spec).second)
             throw std::invalid_argument("offset cucito: faccia duplicata, assente o distanza non finita");
         if (spec.replacement) {
             replacing = true;
             movingRounds |= spec.replacement->type() == SurfaceType::Cylinder;
+            movingCones |= spec.replacement->type() == SurfaceType::Cone;
             if (spec.distance != 0.0 || spec.collapse)
                 throw std::invalid_argument("rifilatura: supporto sostitutivo incompatibile con offset/contrazione");
         }
@@ -3409,7 +3410,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     std::set<int> generators;
     // Gli offset a distanza usano la propria legge di contrazione.
     // Qui i supporti sostitutivi incorporano già lo spostamento.
-    const bool draftRounds = movingRounds && !body.isSheet() &&
+    const bool draftRounds = (movingRounds || movingCones) && !body.isSheet() &&
         std::all_of(specs.begin(),specs.end(),[](const auto &entry) {
             return entry.second.collapse || entry.second.distance==0.;
         });
