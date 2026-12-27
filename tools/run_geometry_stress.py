@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Campagna B-rep ripetibile. Un solo caso per processo, nessun documento CAD."""
 import argparse
+from decimal import Decimal, localcontext
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import permutations
@@ -18,6 +19,17 @@ PROFILES = [(1, 1, 2, 1), (1, 4, 2, 1), (1, -3, 1, 1),
 ORDERS = [''.join(p) for op in 'BUI' for p in permutations('DRS' + op)]
 
 
+def collapse_angle(wall):
+    # Le libm possono arrotondare atan su due double diversi. Generiamo
+    # gli stessi ingressi anche su macOS. Per 0 < x <= 1/12 il resto
+    # della serie alternata è minore di (1/12)^35 / 35.
+    with localcontext() as ctx:
+        ctx.prec = 48
+        x = Decimal.from_float(wall / 24)
+        angle = sum((-1)**i * x**(2*i+1) / (2*i+1) for i in range(17))
+    return math.degrees(float(angle))
+
+
 def case(index, seed):
     profile, order = divmod(index, len(ORDERS))
     if profile < len(PROFILES):
@@ -28,7 +40,7 @@ def case(index, seed):
         wall = round(rng.uniform(0.5, 2), 5)
         radius = round(wall * rng.choice([0.8, 1, 1.2, 2]), 5)
         # Vicino all'incontro delle pareti del prisma di altezza 12.
-        angle = math.degrees(math.atan(wall / 24)) * rng.choice([0.99, 1.01, -1, 2])
+        angle = collapse_angle(wall) * rng.choice([0.99, 1.01, -1, 2])
     return dict(id=index, seq=ORDERS[order], seed=seed, scale=scale,
                 angle=angle, radius=radius*scale, wall=wall*scale)
 

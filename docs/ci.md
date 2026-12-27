@@ -41,10 +41,12 @@ un timeout di 30 secondi e fino a tre tentativi; il passaggio delle dipendenze
 ha un limite complessivo di 15 minuti. Anche `dependencies.log` viene conservato,
 per distinguere problemi di download dagli errori del compilatore e dei test.
 
-`FORGECAD_BUILD_VIEW_TESTS` e `FORGECAD_BUILD_RIBBON_PREVIEW` sono esplicitamente
-disattivati. La suite viewport comprende anche prove che richiedono documenti
-CAD esterni, non inclusi nel repository; la CI non la esegue. I runner
-autonomi delle tavole restano abilitati e usano Qt offscreen.
+Su Linux la CI abilita `FORGECAD_BUILD_VIEW_TESTS` e usa Qt offscreen.
+Il test del raccordo del flacone usa la fixture compressa nel repository.
+I due test separati per Mouse e Applicatore restituiscono 77 (skip CTest)
+quando manca il rispettivo documento in `FORGECAD_EXAMPLE_DIR`. Se il file è
+presente ma illeggibile il test fallisce. La build macOS lascia disattivati
+i test della vista. Entrambi i job disattivano `FORGECAD_BUILD_RIBBON_PREVIEW`.
 
 Un secondo job su macOS 15 Apple Silicon installa le dipendenze con Homebrew e compila anche il backend Metal. Entrambi i job impostano `FORGECAD_ENABLE_CUDA=OFF`; le prove Metal richiedono un dispositivo disponibile e distinguono SKIP da PASS. La CI verifica il codice sui runner ospitati; rendering OpenGL nativo, CUDA/NVIDIA e documenti personali richiedono prove separate. Non produce pacchetti installabili.
 
@@ -128,7 +130,7 @@ Installare le dipendenze elencate nel workflow su Ubuntu 26.04, quindi:
 cmake -S . -B build-ci -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DFORGECAD_ENABLE_CUDA=OFF \
-  -DFORGECAD_BUILD_VIEW_TESTS=OFF \
+  -DFORGECAD_BUILD_VIEW_TESTS=ON \
   -DFORGECAD_BUILD_RIBBON_PREVIEW=OFF
 cmake --build build-ci --parallel 2
 QT_QPA_PLATFORM=offscreen QT_QPA_OFFSCREEN_NO_GLX=1 \

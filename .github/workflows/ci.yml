@@ -92,7 +92,7 @@ jobs:
           cmake -S . -B build-ci -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DFORGECAD_ENABLE_CUDA=OFF \
-            -DFORGECAD_BUILD_VIEW_TESTS=OFF \
+            -DFORGECAD_BUILD_VIEW_TESTS=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} \
             -DFORGECAD_BUILD_RIBBON_PREVIEW=OFF \
             "${forgecad_prefix_args[@]}" \
             2>&1 | tee "$RUNNER_TEMP/configure.log"
