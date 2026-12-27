@@ -565,3 +565,54 @@ FK_TEST(ExtendedPoseCommonPlane) {
     const auto base=makeBox(Frame3(),32.838213737122715,35.451574893668294,19.84950839728117);
     chain(base,"RS",{EdgeId{4},EdgeId{2},EdgeId{3}},1.8013603871455417,1.5532528604380786,0,0.,other);
 }
+
+FK_TEST(ExtendedPoseDistantRounds) {
+    // 41575 e 42464. Preservare i riferimenti di uno sformo dopo il raccordo.
+    const auto a = Transform3::rotation({2600,1900,-750},{.45,.2,-1},.77);
+    const auto b = Transform3::rotation({-5200,300,4100},{1,.35,.6},2.35);
+    chain(elbow(28.713714084587991,21.428640587255359,10.749327628813504,13.122123153422788,16.332340326160192),
+          "RD",{EdgeId{10}},.65457246007863434,0.,-1,.055296116366279423,a);
+    for (auto pose : {b,Transform3::rotation({-1700,100,1350},{1,.35,.6},2.35)})
+        chain(elbow(28.87682618573308,22.851741807535291,15.679856991497232,9.9241967711101946,16.997009843587875),
+              "RSD",{EdgeId{10},EdgeId{8},EdgeId{11}},2.7519906538305805,1.7517655226401985,0,-.081724422879897868,pose);
+    // 43884. Svuotare la borchia fino al fondo dei raccordi.
+    chain(circular(37.927788277156651,25.501801664941013,2*7.6429466139525175,5.8536031683906913,true),
+          "RS",{EdgeId{12},EdgeId{6},EdgeId{0},EdgeId{7}},2.5618429355788974,1.7766099614091218,6,0.,b);
+}
+
+FK_TEST(ExtendedPoseDistantEllipses) {
+    // 42959 e 43812. Intersezioni fra cilindri di uguale raggio.
+    const auto pose = Transform3::rotation({-5200,300,4100},{1,.35,.6},2.35);
+    chain(makeBox(Frame3(),36.527661713771522,35.175351868383586,24.91219774261117),
+          "RS",{EdgeId{4},EdgeId{2},EdgeId{1}},1.1048285504803061,1.0714005380868912,0,0.,pose);
+    chain(makeBox(Frame3(),29.472529934719205,33.282989449799061,15.804665483534336),
+          "DRS",{EdgeId{0},EdgeId{4},EdgeId{1}},1.7078372409800069,1.5342207909561694,-1,.042802944577432764,pose);
+}
+
+FK_TEST(ExtendedPoseDistantPocket) {
+    // 47855 e 47861, emersi sulle pose di verifica.
+    const auto pose = Transform3::rotation({4720,-3700,-991},{1,.75,-.4},2.77);
+    chain(elbow(20.59146064799279,32.029298669658601,10.315386338406579,18.414911749475042,17.847982726991177),
+          "SR",{EdgeId{3},EdgeId{0},EdgeId{1},EdgeId{12}},2.8200485696084798,1.8874631295911968,0,0.,pose);
+    chain(circular(26.714911418966949,20.346256038174033,14.723909288644791,4.7762410689610988,false),
+          "DRS",{EdgeId{4},EdgeId{1},EdgeId{2},EdgeId{3}},.78872546092607076,.6851385310292244,-1,-.11258892710086207,pose);
+}
+
+FK_TEST(ExtendedPoseDistantObliqueCuts) {
+    // 41016. I tre tagli devono lasciare raccordi riducibili fino
+    // al collasso. Solo lo sformo successivo richiede un guscio unico.
+    const auto base = makePrism(Frame3(),{{4.2556682399739767,23.260149393086721},
+        {-21.662530156404014,9.4805089093530501},{-4.3700651505122483,-23.238928386173793},
+        {18.852178950942633,-14.273773529066212}}, {},27.857727501541376);
+    chain(base,"RSD",{EdgeId{8},EdgeId{11},EdgeId{5}},.35659288668539374,2.3034296720288694,
+          -1,7.290972*kPi/180.,Transform3::rotation({2600,1900,-750},{.45,.2,-1},.77));
+}
+
+FK_TEST(ExtendedPoseDistantProfile) {
+    // Due casi di controllo, 48885 e 48920, con apertura piana.
+    const auto pose = Transform3::rotation({-3680,4250,-2270},{-.55,.29,1},1.32);
+    chain(makeBox(Frame3(),26.595164709724486,24.345280383713543,17.329264421015978),
+          "RS",{EdgeId{9},EdgeId{1},EdgeId{5}},1.0058910647174344,1.1898192744702101,0,0.,pose);
+    chain(makeBox(Frame3(),32.616360629908741,27.869752971455455,29.206336572766304),
+          "RSD",{EdgeId{6},EdgeId{7}},2.6054439324885608,1.0214408137835562,0,-.056265326322526316,pose);
+}

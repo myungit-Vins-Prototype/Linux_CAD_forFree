@@ -3427,6 +3427,59 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     }
                 }
             }
+            // L'intersezione di due cilindri di pari raggio può essere
+            // rappresentata da una spline dopo una booleana. Ricostruire
+            // le due sezioni bisettrici dai supporti prima di ridurre il
+            // raggio, senza proiettare il vecchio bordo quasi tangente.
+            if (!raw.curve && edge.curve && edge.curve->type() == CurveType::BSpline &&
+                support(first)->type() == SurfaceType::Cylinder && support(second)->type() == SurfaceType::Cylinder) {
+                const auto &a = static_cast<const CylindricalSurface &>(*support(first));
+                const auto &b = static_cast<const CylindricalSurface &>(*support(second));
+                const double da = specs.at(first.index).distance * (body.face(first).sense ? 1. : -1.);
+                const double db = specs.at(second.index).distance * (body.face(second).sense ? 1. : -1.);
+                const Vec3 u = a.frame().zDir(), v = b.frame().zDir(), n = cross(u,v);
+                const Vec3 delta = b.frame().origin() - a.frame().origin();
+                const double scale = norm(a.frame().origin()) + norm(b.frame().origin());
+                const double noise = kMachineEpsilon * (scale + 64.*std::max({1., norm(delta), a.radius()}));
+                const double radius = a.radius()+da;
+                if (da==db && da<0. && radius>tolerance && a.radius()==b.radius() &&
+                    norm(n)>=.1 && std::abs(dot(delta,n))<=std::min(noise,tolerance)*norm(n)) {
+                    const Vec3 center = a.frame().origin()+u*(dot(cross(delta,v),n)/squaredNorm(n));
+                    for (double sign : {-1.,1.}) {
+                        // La distanza fra gli assi da sola non limita
+                        // l'errore della somma di coordinate lontane.
+                        if (norm(cross(center-a.frame().origin(),u)) > tolerance ||
+                            norm(cross(center-b.frame().origin(),v)) > tolerance) break;
+                        const Vec3 x = normalized(u+sign*v), y = normalized(n);
+                        const double ratio = norm(cross(u,x));
+                        const auto angle = [&](Vec3 q) {
+                            return std::atan2(dot(q-center,y),ratio*dot(q-center,x));
+                        };
+                        const double lo=angle(from);
+                        double end=angle(to);
+                        while (end-lo>kPi) end-=kTwoPi;
+                        while (end-lo< -kPi) end+=kTwoPi;
+                        if (std::abs(end-lo)<=angularResolution()) continue;
+                        const bool forward=end>lo;
+                        const auto candidate=std::make_shared<Ellipse<3>>(center,x,forward?y:-y,radius/ratio,radius);
+                        const Interval range=forward?Interval{lo,end}:Interval{-lo,-end};
+                        if (distance(candidate->point(range.lo),from)>localTolerance ||
+                            distance(candidate->point(range.hi),to)>localTolerance) continue;
+                        const auto *curve=dynamic_cast<const BSplineCurve<3> *>(edge.curve.get());
+                        if (!curve) continue;
+                        // La curva sorgente deve giacere sullo stesso piano
+                        // bisettore. Il limite sui poli copre tutta la spline.
+                        const Vec3 normal=cross(x,y);
+                        const auto onPlane=[&](Vec3 p) {
+                            return std::abs(dot(p-center,normal))<=localTolerance;
+                        };
+                        if (!std::all_of(curve->poles().begin(),curve->poles().end(),onPlane)) continue;
+                        raw.curve=candidate;
+                        raw.range=range;
+                        break;
+                    }
+                }
+            }
             if (!raw.curve)
                 raw.curve = fitCurveImpl(at, edge.range, edge.curve->breakpoints(edge.range), tolerance,
                                          nullptr, nullptr, false, work);

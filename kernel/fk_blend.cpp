@@ -1028,7 +1028,87 @@ Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
                                  propagate, tangentRunout);
         return model->place(body, result, history, raw);
     }
-    auto result = blendEdgesUnchecked(body, edges, size, chamfer, history ? &raw : nullptr, propagate, tangentRunout);
+    // Le booleane di un raccordo possono essere calcolate separatamente.
+    // Condizionare l'intera sequenza, non solo il singolo utensile.
+    const auto conditioned = [&](const Body *original) -> std::optional<Body> {
+        if (chamfer || tangentRunout || edges.empty() || body.isSheet()) return {};
+        Box bounds;
+        for (auto v : body.vertices()) bounds.add(body.vertex(v).point);
+        if (bounds.isEmpty()) return {};
+        if (norm(bounds.lo) <= 32. * std::max(1.,bounds.diagonal())) return {};
+        const auto freeforms = [](const Body &b) {
+            int count = 0;
+            for (auto f : b.faces()) count += b.face(f).surface->type() == SurfaceType::BSpline;
+            return count;
+        };
+        bool hasLine = false;
+        for (auto id : edges) {
+            if (!body.contains(id) || body.isLaminar(id)) return {};
+            const auto &e = body.edge(id);
+            if (e.curve && e.curve->type() == CurveType::Line) hasLine = true;
+        }
+        if (!hasLine) return {};
+        std::vector<Frame3> frames;
+        for (auto id : body.faces()) {
+            const auto &face = body.face(id);
+            if (face.surface->type() != SurfaceType::Plane) continue;
+            // Per una catena su una sola faccia preferire un riferimento
+            // esterno al rifilo, così la base resta stabile lungo gli archi.
+            if (edges.size() > 1 && std::all_of(edges.begin(),edges.end(),[&](EdgeId key) {
+                const auto &e = body.edge(key);
+                return body.finFace(e.forward) == id || body.finFace(e.backward) == id;
+            })) continue;
+            frames.push_back(static_cast<const Plane &>(*face.surface).frame());
+            break;
+        }
+        if (frames.empty()) return {};
+        if (!original) {
+            const auto f = frames.front();
+            for (double sign : {-1.,1.})
+                frames.emplace_back(f.origin(), f.zDir()+f.xDir()+sign*f.yDir(), f.xDir());
+        }
+        for (const auto &f : frames) {
+            try {
+                const auto placement = Transform3::fromFrame(f);
+                auto local = detail::workingBody(body,placement.inverted());
+                BodyHistory step;
+                auto rounded = blendEdgesUnchecked(local,edges,size,false,history ? &step : nullptr,propagate,false);
+                // Non perdere supporti analitici necessari agli offset.
+                if (original && freeforms(rounded) > freeforms(*original)) continue;
+                if (original) {
+                    // Con una curva di intersezione già approssimata, non
+                    // sommare un errore maggiore ai vertici di contatto.
+                    bool fitted = false;
+                    double error = 0.;
+                    for (auto id : original->edges()) {
+                        const auto &edge = original->edge(id);
+                        fitted |= edge.curve && edge.curve->type() == CurveType::BSpline;
+                        error = std::max(error,edge.tolerance);
+                    }
+                    if (fitted) {
+                        double candidate = 0.;
+                        for (auto id : rounded.edges()) candidate = std::max(candidate,rounded.edge(id).tolerance);
+                        if (candidate > error) continue;
+                    }
+                }
+                return checkedBlend(detail::workingBody(rounded,placement,&local,&body),history,step);
+            } catch (const std::domain_error &) {}
+        }
+        return {};
+    };
+    Body result;
+    try {
+        result = blendEdgesUnchecked(body, edges, size, chamfer, history ? &raw : nullptr, propagate, tangentRunout);
+    } catch (const std::domain_error &) {
+        if (auto local = conditioned(nullptr)) return std::move(*local);
+        throw;
+    }
+    if (!chamfer) {
+        double error = 0.;
+        for (auto e : result.edges()) error = std::max(error,result.edge(e).tolerance);
+        if (error > linearResolution())
+            if (auto local = conditioned(&result)) return std::move(*local);
+    }
     return checkedBlend(std::move(result), history, raw);
 }
 
@@ -1433,7 +1513,7 @@ double convexRimExtension(const Body &body, const BlendEdge &info, VertexId vert
 }
 
 enum class SectionFrame { Default, Tangent, Diagonal };
-Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history, SectionFrame section) {
+Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history, SectionFrame section, bool reverseCuts = false) {
     Box box;
     for (VertexId v : body.vertices()) box.add(body.vertex(v).point);
     for (FaceId f : body.faceIds()) box.add(faceBox(body, f));
@@ -2070,6 +2150,14 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
         }
         tools.push_back(std::move(tool));
     }
+    // A meno B meno C equivale ad A meno C meno B. I due ordini
+    // producono rifili intermedi diversi sulle tangenze multiple.
+    // Una fusione intercalata renderebbe illegittimo lo scambio.
+    if (reverseCuts) {
+        if (tools.size() < 2 || std::any_of(tools.begin(),tools.end(),[](const Tool &t) { return t.add; }))
+            throw std::domain_error("raccordo: sequenza di tagli non invertibile");
+        std::reverse(tools.begin(),tools.end());
+    }
     Body result = body;
     BodyHistory combined;
     if (history) combined = detail::blendIdentityHistory(body);
@@ -2088,7 +2176,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
     // le intersezioni tangenti degli utensili. Cambiare origine e base
     // solo su insuccesso o su un risultato con spigoli imprecisi.
     // Nessun riferimento conservato, anche per B-rep importati.
-    const auto conditioned = [&](double limit) -> std::optional<Body> {
+    const auto conditioned = [&](double limit, bool reverseCuts = false) -> std::optional<Body> {
         if (chamfer || edges.empty()) return {};
         const auto &anchor = body.edge(edges.front());
         std::optional<Body> valid;
@@ -2127,11 +2215,11 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
             try {
                 const auto local = detail::workingBody(body,pose.inverted());
                 for (auto section : {SectionFrame::Tangent,SectionFrame::Default,SectionFrame::Diagonal}) {
-                    if (extra && section!=SectionFrame::Tangent) continue;
+                    if ((extra || reverseCuts) && section!=SectionFrame::Tangent) continue;
                     try {
                         BodyHistory raw;
                         const auto result = analyticBlendInFrame(local,edges,size,chamfer,sides,
-                                                                 history ? &raw : nullptr,section);
+                                                                 history ? &raw : nullptr,section,reverseCuts);
                         auto world = detail::workingBody(result,pose,&local,&body);
                         double error = 0.;
                         bool spline = false;
@@ -2183,6 +2271,13 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
             } catch (const std::domain_error &) {}
         }
         if (auto local = conditioned(std::numeric_limits<double>::infinity())) return std::move(*local);
+        // Ultima possibilità prima della sostituzione con patch libere.
+        if (edges.size() > 1 && std::all_of(edges.begin(),edges.end(),[&](EdgeId key) {
+                const auto &edge = body.edge(key);
+                return edge.curve && edge.curve->type() == CurveType::Line;
+            })) {
+            if (auto local = conditioned(std::numeric_limits<double>::infinity(),true)) return std::move(*local);
+        }
         throw; // conserva la diagnosi originale
     }
 }

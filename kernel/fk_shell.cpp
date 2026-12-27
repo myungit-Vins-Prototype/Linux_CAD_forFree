@@ -520,6 +520,45 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
         auto result = shellBody(*model->local, removed, thickness, history ? &raw : nullptr);
         return model->place(solid, result, history, raw);
     }
+    // Su un profilo estruso i due contorni devono restare paralleli.
+    // Se i raccordi longitudinali sono tolleranti, calcolare la cavità
+    // nel riferimento del piano aperto, senza alterare la geometria.
+    if (removed.size() == 1 && solid.contains(removed.front()) && !solid.isSheet() &&
+        solid.face(removed.front()).surface->type() == SurfaceType::Plane) {
+        const auto &cap = static_cast<const Plane &>(*solid.face(removed.front()).surface).frame();
+        bool tolerant = false, rounded = false, prism = true;
+        for (auto id : solid.edges()) tolerant |= solid.edge(id).tolerance > linearResolution();
+        if (tolerant) {
+            Box bounds;
+            for (auto v : solid.vertices()) bounds.add(solid.vertex(v).point);
+            for (auto f : solid.faces()) {
+                const auto &surface = *solid.face(f).surface;
+                if (surface.type() == SurfaceType::Cylinder) {
+                    const auto &axis = static_cast<const CylindricalSurface &>(surface).frame().zDir();
+                    if (norm(cross(axis,cap.zDir())) > angularResolution()) prism = false;
+                    rounded = true;
+                } else if (surface.type() == SurfaceType::Plane) {
+                    const auto n = surface.normal(0,0);
+                    if (norm(cross(n,cap.zDir())) > angularResolution() &&
+                        std::abs(dot(n,cap.zDir())) > angularResolution()) prism = false;
+                } else prism = false;
+                if (!prism) break;
+            }
+            if (prism && rounded && !bounds.isEmpty() && norm(bounds.lo)>32.*std::max(1.,bounds.diagonal())) {
+                try {
+                    const auto frame = Transform3::fromFrame(cap);
+                    auto local = detail::workingBody(solid,frame.inverted());
+                    BodyHistory step;
+                    const auto cavity = shellBodyUnchecked(local,removed,thickness,history ? &step : nullptr);
+                    auto world = detail::workingBody(cavity,frame,&local,&solid);
+                    if (!world.isSheet() && checkBody(world,{true,true,true}).empty()) {
+                        if (history) *history = std::move(step);
+                        return world;
+                    }
+                } catch (const std::domain_error &) {}
+            }
+        }
+    }
     auto result = shellBodyUnchecked(solid, removed, thickness, history ? &raw : nullptr);
     if (!result.isSheet()) {
         const auto issues = checkBody(result, {true, true, true});
