@@ -13,6 +13,7 @@ set_source_files_properties(fk_exchange.cpp PROPERTIES COMPILE_DEFINITIONS
     FORGEKERNEL_HAS_FLOAT_FROM_CHARS=$<BOOL:${FORGEKERNEL_HAS_FLOAT_FROM_CHARS}>)
 
 add_library(forgekernel STATIC
+    fk_cancel.cpp
     fk_precision.h
     fk_math.h
     fk_math.cpp
