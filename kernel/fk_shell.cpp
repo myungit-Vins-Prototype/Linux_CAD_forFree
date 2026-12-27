@@ -95,8 +95,8 @@ bool supportingPlane(const Body &body, FaceId id) {
         const auto type = body.face(f).surface->type();
         if (type == SurfaceType::BSpline) {
             if (!splineAbovePlane(body, f, origin, inward, budget)) return false;
-        } else if (type != SurfaceType::Plane && type != SurfaceType::Extrusion && type != SurfaceType::Cylinder) return false;
-        // Piani, cilindri ed estrusioni hanno quota affine lungo ogni
+        } else if (type != SurfaceType::Plane && type != SurfaceType::Extrusion && type != SurfaceType::Cylinder && type != SurfaceType::Cone) return false;
+        // Piani, coni, cilindri ed estrusioni hanno quota affine lungo ogni
         // generatrice: il minimo sulla faccia limitata e' sul suo contorno.
         // I poli Bezier danno il limite nella direzione del piano, senza
         // dipendere dall'orientamento degli assi o da soli campioni.
@@ -398,7 +398,6 @@ static bool roundedOpening(const Body &solid, const Face &face, const std::set<i
 // Con soli supporti analitici regolari costruire gli offset esatti
 // prima del rifilo per usare la stessa intersezione dello sformo.
 static std::optional<OffsetResult> mixedCavity(const Body &solid, const std::vector<FaceOffset> &offsets) {
-    for (const auto &spec : offsets) if (spec.collapse) return {};
     bool mixed = false;
     for (auto e : solid.edges()) {
         const auto &edge = solid.edge(e);
@@ -415,7 +414,45 @@ static std::optional<OffsetResult> mixedCavity(const Body &solid, const std::vec
         const auto &s = *face.surface;
         if (s.type()!=SurfaceType::Plane && s.type()!=SurfaceType::Cone && s.type()!=SurfaceType::Cylinder)
             return {};
-        if (spec.distance==0.) continue;
+        if (spec.distance==0. || spec.collapse) continue;
+        if (s.type()==SurfaceType::Cone && face.sense && spec.distance<0.) {
+            const auto &c=static_cast<const ConicalSurface &>(s);
+            const auto &basis=c.frame();
+            const auto axis=basis.zDir();
+            const double a=c.semiAngle(), slope=std::tan(a);
+            const double r=c.referenceRadius()+spec.distance/std::cos(a);
+            // Se il piano di appoggio più largo è già oltre l'apice
+            // interno, il raccordo scompare in tutta la cavità.
+            for (const auto &other : offsets) {
+                const auto &base=solid.face(other.face);
+                if (base.surface->type()!=SurfaceType::Plane || other.collapse) continue;
+                const auto &plane=static_cast<const Plane &>(*base.surface).frame();
+                const auto n=(base.sense ? 1. : -1.)*plane.zDir();
+                if (norm(cross(n,axis))>angularResolution() || dot(n,axis)*slope<=0.) continue;
+                const double h=dot(plane.origin()+other.distance*n-basis.origin(),axis);
+                if (r+h*slope < -linearResolution() && supportingPlane(solid,other.face)) {
+                    spec.collapse=true;
+                    break;
+                }
+            }
+            if (spec.collapse) continue;
+            // Il riferimento neutro può essere esterno al tronco.
+            // Riparametrizzare sullo stesso asse, sulla falda positiva.
+            if (c.referenceRadius()+spec.distance*std::cos(a)<0.) {
+                double h=0.;
+                for (auto loop : face.loops) for (auto fin : solid.loopFins(loop)) {
+                    const auto p=solid.vertex(solid.finStart(fin)).point;
+                    const double level=dot(p-basis.origin(),axis);
+                    if (level*slope>h*slope) h=level;
+                }
+                if (r+h*slope<=linearResolution())
+                    throw std::domain_error("guscio: lo spessore esaurisce il raccordo conico prima dell'appoggio");
+                spec.replacement=std::make_shared<ConicalSurface>(
+                    Frame3(basis.origin()+h*axis,axis,basis.xDir()),a,r+h*slope);
+                spec.distance=0.;
+                continue;
+            }
+        }
         spec.replacement=offsetSurface(s,face.sense ? spec.distance : -spec.distance,
                                        s.uDomain(),s.vDomain(),linearResolution());
         spec.distance=0.;
@@ -525,8 +562,26 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
     if (temporaryCap.valid())
         for (auto &spec : offsets)
             if (spec.face == temporaryCap) spec.distance = 0;
+    // All'apice del cono non esiste una normale unica da traslare.
+    // Se il raccordo resta attivo occorre rifilare i supporti spostati.
+    bool singular=false;
+    for (const auto &spec : offsets) {
+        const auto &face=solid.face(spec.face);
+        if (spec.collapse || spec.distance==0. || face.surface->type()!=SurfaceType::Cone) continue;
+        const auto &c=static_cast<const ConicalSurface &>(*face.surface);
+        if (std::abs(std::sin(c.semiAngle()))<=angularResolution()) continue;
+        const auto tip=c.apex();
+        for (auto loop : face.loops) for (auto fin : solid.loopFins(loop))
+            singular |= distance(solid.vertex(solid.finStart(fin)).point,tip)<=linearResolution();
+    }
     OffsetResult offset;
-    try {
+    if (singular) {
+        if (removed.size()==1)
+            if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;
+        auto candidate=mixedCavity(solid,offsets);
+        if (!candidate) throw std::domain_error("guscio: impossibile rifilare il raccordo all'apice con lo spessore richiesto");
+        offset=std::move(*candidate);
+    } else try {
         offset=offsetJoinedFaces(solid, offsets, linearResolution());
     } catch (const std::domain_error &) {
         if (removed.size()==1)

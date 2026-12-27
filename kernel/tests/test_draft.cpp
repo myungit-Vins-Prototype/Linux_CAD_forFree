@@ -4280,3 +4280,81 @@ FK_TEST(DraftThreeRounds) {
         }
     }
 }
+
+namespace {
+// A quota z il raccordo verticale toglie al rettangolo un segmento
+// curvilineo. Il cilindro trasversale può tagliarlo solo in parte.
+double mixedVolume(double a,double t=0.,bool open=false) {
+    const double slope=std::tan(a), shift=t/std::cos(a), limit=open ? 20. : 20.-t;
+    const double r=open ? 2. : std::max(0.,2.-t), center=18.*slope+2./std::cos(a);
+    const double contact=18.+r*std::sin(a);
+    const auto area=[&](double z) {
+        const double d=z*slope+shift;
+        double b=d;
+        if (r>0. && z>contact)
+            b=std::max(d,center-std::sqrt(std::max(0.,r*r-(z-18.)*(z-18.))));
+        const double rho=2.-d, u=2.-b;
+        double section=(30.-b-d)*(25.-2.*d);
+        if (u>0.) section-=rho*u-.5*(u*std::sqrt(std::max(0.,rho*rho-u*u))+rho*rho*std::asin(u/rho));
+        return section;
+    };
+    std::vector<double> cuts{t,limit};
+    auto split=[&](double z){if (t<z && z<limit) cuts.push_back(z);};
+    split(contact);
+    split((2.-shift)/slope);
+    if (r>0. && std::abs(center-2.)<r) split(18.+std::sqrt(r*r-(center-2.)*(center-2.)));
+    if (open && t<2.) split(18.+2.*std::sin(a+std::acos(1.-t/2.)));
+    std::sort(cuts.begin(),cuts.end());
+    double sum=0.;
+    for (size_t i=1;i<cuts.size();++i) sum+=draftIntegral(cuts[i-1],cuts[i],area);
+    return sum;
+}
+
+Body mixedSource() {
+    return roundAt(makeBox(Frame3(),30,25,20),{{0,0,10},{0,12,20}},2.);
+}
+
+void checkConeRails(const Body &b) {
+    int rails=0;
+    for (auto f : b.faces()) if (b.face(f).surface->type()==SurfaceType::Cone)
+        for (auto fin : b.loopFins(b.face(f).loops.front())) {
+            if (b.edge(b.fin(fin).edge).curve->type()!=CurveType::Line) continue;
+            checkDraftTangency(b,fin);
+            ++rails;
+        }
+    FK_CHECK(rails>=2);
+}
+}
+
+FK_TEST(DraftMixedCavitySections) {
+    const auto source=mixedSource();
+    for (double degrees : {2.,5.,6.2}) {
+        const double a=degrees*kPi/180.;
+        const auto d=draftFaces(source,draftSideFaces(source,draftZ),{},draftZ,a);
+        for (auto pose : {Transform3(),draftPose}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(d,pose)));
+            FaceId top;
+            for (auto f : body.faces()) {
+                const auto &face=body.face(f);
+                if (face.surface->type()==SurfaceType::Plane &&
+                    dot(face.surface->normal(0,0),pose.applyToVector(draftZ))*(face.sense ? 1. : -1.)>.999) top=f;
+            }
+            FK_CHECK(top.valid());
+            for (bool open : {false,true}) {
+                std::vector<double> thickness{.5,1.,1.5,2.5};
+                if (degrees==2.) {
+                    const double threshold=(2.-20.*std::tan(a))*std::cos(a)/(open ? 1. : 1.-std::sin(a));
+                    thickness.push_back(threshold-.001);
+                    thickness.push_back(threshold+.001);
+                }
+                std::vector<FaceId> removed;
+                if (open) removed.push_back(top);
+                for (auto t : thickness) {
+                    const auto result=shellBody(body,removed,t);
+                    checkDraftVolume(result,mixedVolume(a)-mixedVolume(a,t,open));
+                    checkConeRails(result);
+                }
+            }
+        }
+    }
+}

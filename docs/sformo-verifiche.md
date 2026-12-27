@@ -12,6 +12,16 @@ Nel riferimento locale della sfera, z va verso la base e x e y sono le radiali e
 
 Rifiuto se la sezione è esaurita o se m non supera max(0,√2 δ), per evitare il ripiegamento al polo. Prove a atan(2/20) ± 0,0001 rad. Restano aperti i raccordi su supporti spline generici, i triedri obliqui e le transizioni che richiedono un'altra topologia. Prima campagna 1515 esatti più 4 validi, 386 svuotamenti esatti.
 
+### 2. Svuotamento con raccordi misti
+
+Risolti i 24 casi aperti e chiusi della matrice R2 a 2°, 5° e 6,2°, t = 0,5 / 1 / 1,5 / 2,5. `DraftMixedCavitySections` controlla per sezioni anche i due lati della transizione a 2° e la tangenza sulle generatrici. Il raggio residuo è R − z tan(a) − t/cos(a) per il piano neutro a zero. La sezione della cavità aperta è tagliata dal cilindro esterno, quella chiusa dal cilindro interno di raggio R − t finché positivo.
+
+- Se l'apertura elimina il cilindro tangente, la contrazione della diagonale può lasciare un cono attivo a entrambe le estremità. Si ricostruiscono le due generatrici e i due archi sui piani di appoggio. Restano distinti il triangolo che termina all'apice e l'estinzione completa.
+- Sui raccordi già conici si rifilano le generatrici inclinate. Il calcolo alternativo su supporti analitici ammette contrazioni e mantiene la distanza per le facce contratte. Si può cambiare sezione di riferimento del cono senza cambiarne il supporto. Per decidere l'estinzione completa serve un piano di appoggio verificato sul corpo.
+- Se un apice è già presente si evita di traslarne la normale singolare. I semi 3, 35, 223 tornano esatti. Non è garantita la ricostruzione di ogni rete con più arresti, né la chiusura di ogni sottrazione booleana.
+
+Campagne dopo il punto 2, 1515 esatti più 4 validi e 425 svuotamenti esatti (+39). Dei 56 rifiuti originari ne restano 17, di cui 15 misti. Il seme 596 resta rifiutato in entrambe le pose con diagnostiche diverse.
+
 ## Intersezioni tra sformo e raccordi misti
 
 Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.
