@@ -110,6 +110,19 @@ della CI, dopo la compilazione esegui il comando seguente.
 python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 4 --shard 3/3
 ```
 
+I gruppi 1/3 e 3/3 usano quattro processi. Il gruppo 2/3 ne usa due per
+contenere la memoria delle prove simultanee. Sul commit `2d824f6` il
+[primo tentativo](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/52092312089/job/161073732890)
+ha ricevuto un segnale di arresto del runner, codice 143. L’ultimo campione
+riportava 962 MiB disponibili. Il log non stabilisce la causa dell’arresto.
+In locale la singola prova `BlendTopContourWithCornerRadiusEqualToFillet`
+ha occupato oltre 7 GiB sotto ASan. Le 247 prove del gruppo sono passate
+con il comando seguente, senza modifiche alla selezione o ai timeout.
+
+```sh
+python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 2 --shard 2/3
+```
+
 Con tre gruppi, lo script assegna `forgekernel_draft_tests`,
 `forgekernel_nurbs_support_tests` e `forgekernel_quantize_tests` a tre
 runner diversi. Distribuisce poi le altre prove a turno in ordine alfabetico.

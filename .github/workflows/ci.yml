@@ -194,7 +194,7 @@ jobs:
 
       - name: Esegui i test del kernel
         run: |
-          python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 4 \
+          python3 tools/run_sanitizer_tests.py build-sanitizer --jobs ${{ matrix.shard == 2 && 2 || 4 }} \
             --shard ${{ matrix.shard }}/3 --logs "$RUNNER_TEMP/sanitizer" \
             2>&1 | tee "$RUNNER_TEMP/sanitizer.log"
 
