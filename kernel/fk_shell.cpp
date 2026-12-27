@@ -365,6 +365,64 @@ static std::optional<Body> taperedCavity(const Body &solid, FaceId opening, doub
     return result;
 }
 
+// Se l'apertura è tangente al raccordo convesso, il cilindro interno
+// di raggio r-t manca il piano di apertura di t. Prolungare il fianco
+// interno fino al piano. La sottrazione lo rifila sul raccordo esterno.
+static bool roundedOpening(const Body &solid, const Face &face, const std::set<int> &openings) {
+    if (openings.empty() || !face.sense || face.loops.size()!=1 ||
+        face.surface->type()!=SurfaceType::Cylinder) return false;
+    const auto &c = static_cast<const CylindricalSurface &>(*face.surface);
+    const auto axis = c.frame().zDir();
+    int rails=0, open=0;
+    for (auto fin : solid.loopFins(face.loops.front())) {
+        const auto other = solid.otherFin(fin);
+        if (!other.valid()) return false;
+        const auto id = solid.finFace(other);
+        const auto &adj = solid.face(id);
+        const auto &edge = solid.edge(solid.fin(fin).edge);
+        if (adj.surface->type()!=SurfaceType::Plane || !edge.curve || edge.curve->type()!=CurveType::Line) continue;
+        const auto &p = static_cast<const Plane &>(*adj.surface).frame();
+        const auto n = p.zDir()*(adj.sense ? 1. : -1.);
+        const auto base = c.frame().origin()+c.radius()*n;
+        if (std::abs(dot(n,axis))>angularResolution() ||
+            std::abs(dot(p.origin()-base,n))>linearResolution() ||
+            norm(cross(edge.curve->point(edge.range.lo)-base,axis))>linearResolution() ||
+            norm(cross(edge.curve->point(edge.range.hi)-base,axis))>linearResolution()) continue;
+        ++rails;
+        if (openings.count(id.index)) ++open;
+    }
+    return rails==2 && open==1;
+}
+
+// Anche sulla cavità il bordo cono-cilindro può cambiare arresto.
+// Con soli supporti analitici regolari costruire gli offset esatti
+// prima del rifilo per usare la stessa intersezione dello sformo.
+static std::optional<OffsetResult> mixedCavity(const Body &solid, const std::vector<FaceOffset> &offsets) {
+    for (const auto &spec : offsets) if (spec.collapse) return {};
+    bool mixed = false;
+    for (auto e : solid.edges()) {
+        const auto &edge = solid.edge(e);
+        if (!edge.forward.valid() || !edge.backward.valid()) return {};
+        auto a=solid.face(solid.finFace(edge.forward)).surface->type();
+        auto b=solid.face(solid.finFace(edge.backward)).surface->type();
+        if (a==SurfaceType::Cylinder) std::swap(a,b);
+        if (a==SurfaceType::Cone && b==SurfaceType::Cylinder) { mixed=true; break; }
+    }
+    if (!mixed) return {};
+    auto targets=offsets;
+    for (auto &spec : targets) {
+        const auto &face = solid.face(spec.face);
+        const auto &s = *face.surface;
+        if (s.type()!=SurfaceType::Plane && s.type()!=SurfaceType::Cone && s.type()!=SurfaceType::Cylinder)
+            return {};
+        if (spec.distance==0.) continue;
+        spec.replacement=offsetSurface(s,face.sense ? spec.distance : -spec.distance,
+                                       s.uDomain(),s.vDomain(),linearResolution());
+        spec.distance=0.;
+    }
+    return offsetJoinedFaces(solid,targets,linearResolution());
+}
+
 static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
@@ -397,13 +455,21 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
             const auto &cone = static_cast<const ConicalSurface &>(surface);
             const auto &axis = cone.frame().zDir();
             double minRadius = std::numeric_limits<double>::infinity();
-            int rails = 0, caps = 0;
+            int rails = 0, caps = 0, vanished = 0;
             bool planar = true;
             for (auto fin : solid.loopFins(face.loops.front())) {
                 const auto other = solid.otherFin(fin);
                 if (!other.valid()) { planar=false; break; }
                 const auto id = solid.finFace(other);
                 const auto &adj = solid.face(id);
+                // Se anche il raccordo trasversale scompare, il suo bordo
+                // comune col cono non è un vincolo della cavità residua.
+                if (adj.sense && !openings.count(id.index) && adj.surface->type()==SurfaceType::Cylinder &&
+                    (static_cast<const CylindricalSurface &>(*adj.surface).radius()-thickness<=linearResolution() ||
+                     roundedOpening(solid,adj,openings))) {
+                    ++vanished;
+                    continue;
+                }
                 if (adj.surface->type()!=SurfaceType::Plane) { planar=false; break; }
                 const auto &plane = static_cast<const Plane &>(*adj.surface).frame();
                 const auto n = (adj.sense ? 1. : -1.) * plane.zDir();
@@ -414,10 +480,11 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
                                                 h*std::sin(cone.semiAngle()));
                 ++caps;
             }
-            if (planar && rails==2 && (caps==1 || caps==2) && (caps==1 || minRadius<=thickness))
+            if (planar && rails==2 && ((caps==0 && vanished==1) || caps==1 || (caps==2 && minRadius<=thickness)))
                 radius = thickness;
         }
-        const bool collapse = !opening && face.sense && radius > 0.0 && radius - thickness <= linearResolution();
+        const bool collapse = !opening && face.sense && radius > 0.0 &&
+            (radius - thickness <= linearResolution() || roundedOpening(solid, face, openings));
         offsets.push_back({f, opening ? 0.0 : -thickness, collapse});
     }
     bool freeform = false, tolerant = false;
@@ -464,7 +531,9 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
     } catch (const std::domain_error &) {
         if (removed.size()==1)
             if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;
-        throw;
+        auto candidate=mixedCavity(solid,offsets);
+        if (!candidate) throw;
+        offset=std::move(*candidate);
     }
     BodyHistory sewn;
     double volume = 0.;

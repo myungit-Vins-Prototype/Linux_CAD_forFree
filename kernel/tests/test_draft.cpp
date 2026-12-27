@@ -3935,3 +3935,256 @@ FK_TEST(StressDraftAfterOpenCornerCut) {
         FK_CHECK(crossing==(margin<0.));
     }
 }
+
+namespace {
+// Il raccordo resta un cilindro tangente a due piani. Le rette di
+// contatto e le sezioni terminali sono verificate sul B-rep risultante.
+void checkDraftedRounds(const Body &before, const Body &out, const BodyHistory &history,
+                        int expected, double radius) {
+    FK_CHECK(!out.isSheet() && out.shells().size() == 1);
+    FK_CHECK(checkBody(out, {true,true,true}).empty());
+    FK_CHECK(massProperties(out).volume > 0.);
+    int count = 0;
+    for (auto id : before.faces()) {
+        if (before.face(id).surface->type() != SurfaceType::Cylinder) continue;
+        const auto mapped = history.descendants(EntityKind::Face, 0, id.index);
+        FK_CHECK(mapped.size() == 1);
+        if (mapped.size() != 1) continue;
+        const auto &face = out.face(FaceId(mapped.front()));
+        if (face.surface->type() != SurfaceType::Cylinder) continue; // Foro assiale diventato conico.
+        ++count;
+        const auto &c = static_cast<const CylindricalSurface &>(*face.surface);
+        FK_CHECK_NEAR(c.radius(), radius, linearResolution());
+        int rails = 0;
+        for (auto loop : face.loops) for (auto fin : out.loopFins(loop)) {
+            const auto &edge = out.edge(out.fin(fin).edge);
+            if (edge.curve->type() != CurveType::Line) {
+                FK_CHECK(edge.curve->type() == CurveType::Ellipse || edge.curve->type() == CurveType::Circle);
+                continue;
+            }
+            ++rails;
+            const auto &plane = out.face(out.finFace(out.otherFin(fin)));
+            FK_CHECK(plane.surface->type() == SurfaceType::Plane);
+            const Vec3 n = plane.surface->normal(0,0) * (plane.sense ? 1. : -1.);
+            FK_CHECK(std::abs(dot(n,c.frame().zDir())) <= angularResolution());
+            for (double t : {edge.range.lo, edge.range.hi}) {
+                const auto p = edge.curve->point(t) - c.frame().origin();
+                const auto radial = p - dot(p,c.frame().zDir())*c.frame().zDir();
+                FK_CHECK(distance(radial, n*(face.sense ? radius : -radius)) <= linearResolution());
+            }
+        }
+        FK_CHECK(rails == 2);
+    }
+    FK_CHECK(count == expected);
+}
+}
+
+FK_TEST(DraftAfterTransverseRound) {
+    const auto box = makeBox(Frame3(),40,30,20);
+    const Vec3 up(0,0,1);
+    for (double degrees : {2.,5.}) {
+        const double angle = degrees*kPi/180.;
+        const auto sharp = draftFaces(box,draftSideFaces(box,up),{},up,angle);
+        int cases = 0;
+        for (auto id : box.edges()) {
+            const auto &edge = box.edge(id);
+            if (std::abs(dot(edge.curve->derivative(edge.range.lo),up)) > angularResolution()) continue;
+            for (double radius : {1.,2.}) {
+                const auto source = blendEdges(box,{id},radius,false);
+                const auto bytes = writeBodyBinary(source);
+                BodyHistory history;
+                const auto result = draftFaces(source,draftSideFaces(source,up),{},up,angle,&history);
+                checkDraftedRounds(source,result,history,1,radius);
+                FK_CHECK(writeBodyBinary(source) == bytes);
+                // Le facce piane di questo prisma conservano gli indici.
+                const auto reference = blendEdges(sharp,{id},radius,false);
+                FK_CHECK_NEAR(massProperties(result).volume,massProperties(reference).volume,1e-6);
+                ++cases;
+            }
+        }
+        FK_CHECK(cases == 16);
+    }
+}
+
+FK_TEST(DraftAfterTransverseRoundProfiles) {
+    const auto box = makeBox(Frame3(),40,30,20);
+    const Vec3 up(0,0,1);
+    const auto pose = Transform3::rotation({-5200,300,4100},{1,.35,.6},2.35);
+    const auto exercise = [&](const Body &blank, bool rim) {
+        std::vector<EdgeId> picked;
+        for (auto id : blank.edges()) {
+            const auto &edge = blank.edge(id);
+            if (edge.curve->type() == CurveType::Line &&
+                edge.curve->point(edge.range.lo).z()>19. && edge.curve->point(edge.range.hi).z()>19.) {
+                picked.push_back(id);
+                if (!rim) break;
+            }
+        }
+        FK_CHECK(picked.size() == (rim ? 4u : 1u));
+        const auto source = blendEdges(blank,picked,1.,false);
+        const auto rotated = readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+        for (double degrees : {-3.,5.}) {
+            double volume = 0.;
+            for (bool placed : {false,true}) {
+                const auto &body = placed ? rotated : source;
+                const Vec3 axis = placed ? pose.applyToVector(up) : up;
+                const Vec3 origin = placed ? pose.applyToPoint({}) : Vec3();
+                BodyHistory history;
+                const auto out = draftFaces(body,draftSideFaces(body,axis),origin,axis,degrees*kPi/180.,&history);
+                checkDraftedRounds(body,out,history,int(picked.size()),1.);
+                FK_CHECK(tessellate(out,{}).failedFaces == 0);
+                if (placed) FK_CHECK_NEAR(massProperties(out).volume,volume,1e-6);
+                else volume = massProperties(out).volume;
+            }
+        }
+    };
+    exercise(box,true);
+    exercise(makePrism(Frame3(),{{0,0},{35,0},{43,21},{21,38},{0,29}},{},20),false);
+    exercise(makePrism(Frame3(),{{0,0},{40,0},{40,12},{16,12},{16,30},{0,30}},{},20),false);
+    exercise(booleanOperation(box,makeCylinder(Frame3({20,15,-1},up,{1,0,0}),5,22),BooleanOperation::Subtract),false);
+
+    // Foro passante trasversale: manca la coppia di appoggi tangenti.
+    const auto drilled = booleanOperation(box,makeCylinder(Frame3({-1,15,10},{1,0,0},up),3,42),BooleanOperation::Subtract);
+    const auto bytes = writeBodyBinary(drilled);
+    BodyHistory history;
+    FK_CHECK_THROWS(draftFaces(drilled,draftSideFaces(drilled,up),{},up,.05,&history));
+    FK_CHECK(history.operandCount() == 0 && writeBodyBinary(drilled) == bytes);
+}
+
+FK_TEST(DraftMixedRoundIntersection) {
+    const Vec3 up(0,0,1);
+    const auto pose = Transform3::rotation({2600,1900,-750},{.45,.2,-1},.77);
+    const auto exercise = [&](const Body &blank, double slope) {
+        const double cy=slope+std::hypot(1.,slope);
+        const auto corner = Vec3(0,0,20);
+        std::vector<EdgeId> picked;
+        for (auto e : blank.edges()) {
+            const auto p = blank.vertex(blank.edgeStart(e)).point;
+            const auto q = blank.vertex(blank.edgeEnd(e)).point;
+            if (std::min(distance(p,corner),distance(q,corner))<linearResolution() &&
+                std::abs(p.x()-q.x())<linearResolution()) picked.push_back(e);
+        }
+        FK_CHECK(picked.size()==2);
+        const auto source = blendEdges(blank,picked,1.,false);
+        const auto placed = readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+        for (double degrees : {-3.,2.,5.,12.}) {
+            const double angle = degrees*kPi/180.;
+            double volume = 0.;
+            for (bool moved : {false,true}) {
+                const auto &body = moved ? placed : source;
+                const auto axis = moved ? pose.applyToVector(up) : up;
+                const auto origin = moved ? pose.applyToPoint({}) : Vec3();
+                BodyHistory history;
+                const auto result = draftFaces(body,draftSideFaces(body,axis),origin,axis,angle,&history);
+                FK_CHECK(result.faces().size()==source.faces().size());
+                FK_CHECK(!result.isSheet() && result.shells().size()==1);
+                FK_CHECK(checkBody(result,{true,true,true}).empty());
+                FK_CHECK(tessellate(result,{}).failedFaces==0);
+                if (moved) FK_CHECK_NEAR(massProperties(result).volume,volume,1e-6);
+                else volume = massProperties(result).volume;
+                FaceId cone, cylinder;
+                for (auto id : body.faces()) {
+                    if (body.face(id).surface->type()!=SurfaceType::Cylinder) continue;
+                    const auto mapped = history.descendants(EntityKind::Face,0,id.index);
+                    FK_CHECK(mapped.size()==1);
+                    const FaceId f(mapped.at(0));
+                    if (result.face(f).surface->type()==SurfaceType::Cone) cone=f;
+                    else cylinder=f;
+                }
+                FK_CHECK(cone.valid() && cylinder.valid());
+                const auto &c = dynamic_cast<const CylindricalSurface &>(*result.face(cylinder).surface);
+                FK_CHECK_NEAR(c.radius(),1.,linearResolution());
+                bool shared=false;
+                for (auto e : result.edges()) {
+                    const auto &edge = result.edge(e);
+                    const auto a=result.finFace(edge.forward), b=result.finFace(edge.backward);
+                    if (!((a==cone && b==cylinder) || (a==cylinder && b==cone))) continue;
+                    shared=true;
+                    for (int i=0;i<=32;++i) {
+                        const auto p=edge.curve->point(edge.range.lo+edge.range.length()*i/32.);
+                        const auto q=moved ? pose.inverted().applyToPoint(p) : p;
+                        FK_CHECK_NEAR(std::hypot(q.x()-1.,q.y()-cy),1.-q.z()*std::tan(angle),linearResolution());
+                        FK_CHECK_NEAR(norm(cross(p-c.frame().origin(),c.frame().zDir())),1.,linearResolution());
+                    }
+                }
+                FK_CHECK(shared==(degrees<5.));
+                if (!shared) {
+                    const Vec3 tip = origin+axis/std::tan(angle)+(moved ? pose.applyToVector({1,cy,0}) : Vec3(1,cy,0));
+                    bool found=false;
+                    for (auto v : result.vertices()) found |= distance(result.vertex(v).point,tip)<=linearResolution();
+                    FK_CHECK(found);
+                }
+            }
+        }
+    };
+    for (double dy : {-16.,0.,16.})
+        exercise(makePrism(Frame3(),{{0,0},{40,dy},{40,35},{0,30}},{},20),dy/40.);
+    exercise(makePrism(Frame3(),{{0,0},{40,0},{40,12},{16,12},{16,30},{0,30}},{},20),0.);
+}
+
+FK_TEST(DraftRoundedOpening) {
+    const Vec3 up(0,0,1);
+    const auto box=makeBox(Frame3(),40,30,20);
+    const auto edge=nearestEdge(box,{20,0,20},linearResolution());
+    const auto rounded=blendEdges(box,{edge},2.,false);
+    for (double degrees : {-3.,4.}) {
+        const double angle=degrees*kPi/180.;
+        const auto solid=draftFaces(rounded,draftSideFaces(rounded,up),{},up,angle);
+        FaceId top;
+        for (auto f : solid.faces()) {
+            const auto &face=solid.face(f);
+            if (face.surface->type()==SurfaceType::Plane &&
+                dot(face.surface->normal(0,0),up)*(face.sense ? 1. : -1.)>.999) top=f;
+        }
+        FK_CHECK(top.valid());
+        const auto out=shellBody(solid,{top},1.);
+        FK_CHECK(!out.isSheet() && out.shells().size()==1);
+        FK_CHECK(checkBody(out,{true,true,true}).empty());
+        FK_CHECK(massProperties(out).volume<massProperties(solid).volume);
+        // Il piano interno taglia il cilindro esterno prima dell'apertura.
+        bool trimmed=false;
+        for (auto e : out.edges()) {
+            const auto &line=out.edge(e);
+            auto a=out.finFace(line.forward), b=out.finFace(line.backward);
+            if (out.face(b).surface->type()==SurfaceType::Cylinder) std::swap(a,b);
+            if (out.face(a).surface->type()!=SurfaceType::Cylinder ||
+                out.face(b).surface->type()!=SurfaceType::Plane || line.curve->type()!=CurveType::Line) continue;
+            const auto p=line.curve->point(line.range.lo+.5*line.range.length());
+            if (std::abs(p.y()*std::cos(angle)-p.z()*std::sin(angle)-1.)>linearResolution()) continue;
+            FK_CHECK(p.z()<20. && p.z()>18.);
+            trimmed=true;
+        }
+        FK_CHECK(trimmed);
+    }
+}
+
+FK_TEST(DraftMixedShell) {
+    const Vec3 up(0,0,1);
+    const auto box=makeBox(Frame3(),40,30,20);
+    const auto top = [&](const Body &body) {
+        for (auto f : body.faces()) {
+            const auto &face=body.face(f);
+            if (face.surface->type()==SurfaceType::Plane &&
+                dot(face.surface->normal(0,0),up)*(face.sense ? 1. : -1.)>.999) return f;
+        }
+        return FaceId{};
+    };
+    const auto open=shellBody(box,{top(box)},2.);
+    const auto inner=blendEdges(open,{nearestEdge(open,{2,2,11},linearResolution()),
+                                     nearestEdge(open,{40,15,0},linearResolution())},1.,false);
+    const double angle=4.*kPi/180.;
+    const auto drafted=draftFaces(inner,draftSideFaces(inner,up),{},up,-angle);
+    FK_CHECK(checkBody(drafted,{true,true,true}).empty());
+    bool tip=false;
+    for (auto v : drafted.vertices())
+        tip |= distance(drafted.vertex(v).point,Vec3(3,3,1./std::tan(angle)))<=linearResolution();
+    FK_CHECK(tip);
+
+    const auto mixed=blendEdges(box,{nearestEdge(box,{0,0,10},linearResolution()),
+                                     nearestEdge(box,{0,15,0},linearResolution())},1.,false);
+    const auto solid=draftFaces(mixed,draftSideFaces(mixed,up),{},up,angle);
+    const auto out=shellBody(solid,{top(solid)},1.5);
+    FK_CHECK(!out.isSheet() && out.shells().size()==1);
+    FK_CHECK(checkBody(out,{true,true,true}).empty());
+    FK_CHECK(massProperties(out).volume<massProperties(solid).volume);
+}

@@ -96,6 +96,54 @@ std::vector<FaceId> draftSideFaces(const Body &body,const Vec3 &pullDirection) {
     return curved;
 }
 
+// Un raccordo cilindrico trasversale non è un fianco da trasformare in
+// cono. Le due generatrici G1 identificano i piani da cui dipende.
+// L'asse è la loro intersezione dopo un offset di raggio con segno.
+static SurfacePtr draftedRound(const Body &body, FaceId id, const std::map<int, SurfacePtr> &planes) {
+    const auto &face = body.face(id);
+    const auto &cylinder = static_cast<const CylindricalSurface &>(*face.surface);
+    const auto &frame = cylinder.frame();
+    const Vec3 center = frame.origin(), axis = frame.zDir();
+    const double r = (face.sense ? 1. : -1.) * cylinder.radius();
+    std::set<int> contacts;
+    for (auto loop : face.loops) for (auto fin : body.loopFins(loop)) {
+        const auto &edge = body.edge(body.fin(fin).edge);
+        const auto other = body.otherFin(fin);
+        if (!other.valid() || !edge.curve || edge.curve->type() != CurveType::Line) continue;
+        const FaceId fid = body.finFace(other);
+        const auto &neighbour = body.face(fid);
+        if (neighbour.surface->type() != SurfaceType::Plane) continue;
+        const auto &plane = static_cast<const Plane &>(*neighbour.surface).frame();
+        const Vec3 n = plane.zDir() * (neighbour.sense ? 1. : -1.);
+        if (std::abs(dot(n, axis)) > angularResolution() ||
+            std::abs(dot(plane.origin() - center, n) - r) > linearResolution()) continue;
+        const Vec3 base = center + r*n;
+        if (norm(cross(edge.curve->point(edge.range.lo) - base, axis)) <= linearResolution() &&
+            norm(cross(edge.curve->point(edge.range.hi) - base, axis)) <= linearResolution())
+            contacts.insert(fid.index);
+    }
+    if (contacts.size() != 2) return {};
+    const int first = *contacts.begin(), second = *contacts.rbegin();
+    if (!planes.count(first) && !planes.count(second)) return {};
+    const auto support = [&](int index) {
+        const auto &f = body.face(FaceId(index));
+        const auto &surface = planes.count(index) ? planes.at(index) : f.surface;
+        const auto &p = static_cast<const Plane &>(*surface).frame();
+        const Vec3 n = p.zDir() * (f.sense ? 1. : -1.);
+        return detail::DraftPlane{n, dot(p.origin() - center, n) - r};
+    };
+    const auto a = support(first), b = support(second);
+    const Vec3 direction = cross(a.normal, b.normal);
+    const double denom = squaredNorm(direction);
+    if (denom <= angularResolution()*angularResolution()) return {};
+    const Vec3 shift = cross(a.offset*b.normal - b.offset*a.normal, direction) / denom;
+    if (std::abs(dot(shift, a.normal)-a.offset) > linearResolution() ||
+        std::abs(dot(shift, b.normal)-b.offset) > linearResolution()) return {};
+    const Vec3 moved = center + shift;
+    const Vec3 along = dot(direction, axis) < 0. ? -direction : direction;
+    return std::make_shared<CylindricalSurface>(Frame3(moved, along, frame.xDir()), cylinder.radius());
+}
+
 static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
                 const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
     if(history)*history={};
@@ -192,6 +240,8 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
     }
     if (!input.isSheet() && (!polyhedral || !convex)) {
         std::vector<FaceOffset> specs;
+        std::map<int, SurfacePtr> planes;
+        std::vector<std::size_t> rounds;
         for (FaceId f : input.faces()) {
             FaceOffset spec; spec.face = f;
             const auto &face = input.face(f);
@@ -207,12 +257,19 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     const double offset = dot(outward, frame.origin() - origin) * std::cos(angle) / length;
                     const Vec3 oriented = normal * (face.sense ? 1.0 : -1.0);
                     spec.replacement = std::make_shared<Plane>(Frame3(origin + normal * offset, oriented, frame.xDir()));
+                    planes.emplace(f.index, spec.replacement);
                 } else if (face.surface->type() == SurfaceType::Cylinder || face.surface->type() == SurfaceType::Cone) {
                     const bool cylinder = face.surface->type() == SurfaceType::Cylinder;
                     const Frame3 &frame = cylinder ? static_cast<const CylindricalSurface &>(*face.surface).frame()
                                                   : static_cast<const ConicalSurface &>(*face.surface).frame();
-                    if (norm(cross(frame.zDir(), pull)) > 1e-8)
-                        throw std::domain_error("sformo: l'asse della faccia curva deve essere parallelo all'estrazione");
+                    if (norm(cross(frame.zDir(), pull)) > 1e-8) {
+                        if (!cylinder)
+                            throw std::domain_error("sformo: l'asse della faccia curva deve essere parallelo all'estrazione");
+                        // I piani adiacenti possono seguire il raccordo nell'ordine delle facce.
+                        rounds.push_back(specs.size());
+                        specs.push_back(std::move(spec));
+                        continue;
+                    }
                     const double height = dot(origin - frame.origin(), frame.zDir());
                     const double radius = cylinder ? static_cast<const CylindricalSurface &>(*face.surface).radius()
                         : static_cast<const ConicalSurface &>(*face.surface).referenceRadius()
@@ -234,6 +291,12 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                 }
             }
             specs.push_back(std::move(spec));
+        }
+        for (auto index : rounds) {
+            auto &spec = specs[index];
+            spec.replacement = draftedRound(input, spec.face, planes);
+            if (!spec.replacement)
+                throw std::domain_error("sformo: l'asse della faccia curva deve essere parallelo all'estrazione");
         }
         auto refitted = offsetJoinedFaces(input, specs, linearResolution());
         BodyHistory sewnHistory;

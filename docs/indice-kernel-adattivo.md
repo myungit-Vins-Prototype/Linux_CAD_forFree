@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Intersezioni tra sformo e raccordi misti](sformo-verifiche.md#intersezioni-tra-sformo-e-raccordi-misti). Rifilo cono-cilindro con cambio di arresto, apici e aperture tangenti. Completate 313 delle 410 sequenze, 52 mancate convergenze residue. Sui 1.254 casi storici 954 superano Sformo e 916 completano la sequenza.
+
+27/12/2026 · [Sformo dopo Raggio](sformo-verifiche.md#sformo-dopo-raggio). Riposizionamento dei raccordi cilindrici fra due piani tangenti, rifili analitici e giunzioni a mitra. Risolti 32/32 casi iniziali. Sui 1.254 rifiuti storici per asse, 614 superano Sformo e 557 terminano la sequenza.
+
 27/12/2026 · [Sweep, rivoluzione e pose lontane](consolidamento-kernel.md#verifica-successiva-alla-revisione-esterna). Scale locali su griglie complete, verifica analitica delle soglie, raccordi e svuotamenti dopo rilettura. Il [piano Excel](consolidamento-kernel.xlsx) distingue prove integrate e campagne esterne.
 
 27/12/2026 · [Verifica su documenti e pose lontane](consolidamento-kernel.md#verifica-del-27-dicembre-su-documenti-e-pose-lontane). Tolleranza del bordo comune nei controlli NURBS, generatrici tangenti nello sformo e negli offset, cucitura periodica del toro. Confronto di copie locali tramite [audit_prt.py](../tools/audit_prt.py) e [piano Excel](consolidamento-kernel.xlsx).

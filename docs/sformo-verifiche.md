@@ -1,5 +1,99 @@
 # Sformo con cambi di topologia
 
+## Intersezioni tra sformo e raccordi misti
+
+Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.
+
+### Costruzione geometrica
+
+- [fk_offset.cpp](../kernel/fk_offset.cpp) riconosce le generatrici sul piano comune e i due appoggi all'estremo opposto. Segue le adiacenze del B-rep anche quando un arco di arresto separa già i due vertici. Nella sezione normale al cilindro, `x = dx + r cos(t)`. Sul cono la seconda coordinata soddisfa `y² = (ρ − x)(ρ + x)`, dove ρ è il raggio alla quota corrente. La forma al semiangolo per il primo fattore evita la cancellazione numerica presso la tangenza. Il ramo termina sulla base o sul meridiano di contatto con l'altro fianco. La curva spaziale è approssimata entro il budget geometrico con una B-spline, mentre i supporti rimangono analitici.
+- Se il raggio si esaurisce, le due generatrici arrivano all'apice. Si elimina l'arco oltre l'apice e si inserisce il tratto vivo fino alla base o al raccordo trasversale. Il parametro angolare di ciascuna generatrice resta costante anche nell'apice. Si chiudono i contorni solo attraverso i nuovi bordi dichiarati, con rifiuto dei collegamenti ambigui.
+- [fk_shell.cpp](../kernel/fk_shell.cpp) riconosce il bordo di un'apertura tangente a un cilindro convesso. Il cilindro interno di raggio ridotto non arriva al piano di apertura. Si prolunga il fianco interno e si lascia che la sottrazione lo rifili sul raccordo esterno. Il bordo utile può quindi trovarsi sotto il piano di apertura. Si considerano anche i raccordi trasversali che scompaiono accanto a un cono. Se l'offset ordinario fallisce su supporti analitici con giunzione mista e senza contrazioni, si riprova il rifilo con i supporti spostati esplicitamente.
+- Nessuna modifica alle tolleranze, ai formati, alla cache o al salvataggio delle mesh. Le verifiche di validità e incrocio restano attive. I test usano la tessellazione come controllo indipendente.
+
+### Prove ripetibili sui raccordi misti
+
+```sh
+cmake --build forgecad-release --parallel 10 --target forgekernel_draft_tests
+forgecad-release/kernel/forgekernel_draft_tests DraftMixed
+forgecad-release/kernel/forgekernel_draft_tests DraftRoundedOpening
+```
+
+[tests/test_draft.cpp](../kernel/tests/test_draft.cpp) contiene tre regressioni in memoria.
+
+- `DraftMixedRoundIntersection` controlla prismi con angolo acuto, retto e ottuso e un profilo a L. Usa R1, altezza 20 mm, angoli −3°, 2°, 5° e 12°. Ripete ogni prova dopo rotazione e rilettura binaria. Verifica genealogia delle facce, numero di facce, volume, tessellazione, appartenenza della curva ai due supporti oppure posizione dell'apice.
+- `DraftRoundedOpening` controlla per entrambi i segni dell'angolo che il piano interno disti 1 mm dal fianco e tagli il raccordo esterno R2 prima dell'apertura.
+- `DraftMixedShell` verifica il raccordo interno di una cavità che termina all'apice e uno svuotamento successivo allo sformo con contrazioni adiacenti.
+
+### Risultati sui 410 arresti
+
+Ripetute le stesse operazioni con gli stessi semi in posizione originale e dopo trasformazione rigida e rilettura binaria. La sonda controlla il B-rep, il volume positivo, la riduzione di volume dopo Svuota e la tessellazione. Confronta il volume della triangolazione entro l'1% e cerca incroci tra triangoli non adiacenti come controllo supplementare. Fra pose confronta anche lo stadio raggiunto, il numero di facce e il volume relativo entro 10⁻⁶. Queste prove sono mirate a rifiuti storici e non stimano la percentuale di successo su modelli generici.
+
+| Sequenza | Casi | Superano Sformo | Completano la sequenza | Ancora senza convergenza |
+|---|---:|---:|---:|---:|
+| Raggio, Sformo | 142 | 138 | 138 | 4 |
+| Raggio, Sformo, Svuota | 185 | 181 | 152 | 21 |
+| Svuota, Raggio, Sformo | 60 | 16 | 16 | 27 |
+| Raggio, Svuota, Sformo | 23 | 7 | 7 | 0 |
+| Totale | 410 | 342 | 313 | 52 |
+
+- Dei 360 arresti iniziali durante Sformo, 292 superano l'operazione e 263 completano la catena. Tutti i 50 arresti iniziali a Svuota sono risolti.
+- Dei 97 rifiuti residui, 68 avvengono a Sformo e 29 a Svuota. La mancata convergenza resta in 35 sformi e 17 svuotamenti. Gli altri 45 rifiuti riguardano soprattutto inversioni, incroci e collassi incompatibili con i supporti. Il solo cambio di diagnostica non conta come successo.
+- Otto rifiuti dopo il solo Raggio riguardano profili a L. Tra le configurazioni ancora aperte vi sono contatti puntuali tra un raccordo convesso e uno concavo, che non hanno la curva comune richiesta da questa costruzione. Per 45 dei 58 rifiuti a Sformo su corpi già aperti, la stima `spessore − 2 × quota × tan(angolo)` è non positiva. È un'indicazione per fianchi piani opposti alla quota riportata dal generatore, non una dimostrazione di collisione sul contorno effettivo.
+- Nell'intero gruppo storico di 1.254 casi, 954 superano Sformo (prima 614), 916 completano tutte le operazioni (prima 557). Conservati tutti i successi precedenti, anche al solo Sformo. Due casi fuori dai 410, semi 40001 e 42820, superano ora il fit dello sformo e si fermano all'intersezione nello svuotamento successivo. Si contano quindi 54 mancate convergenze sull'intero gruppo. Nessuna discordanza di esito fra pose o errore di validazione nella sonda.
+- Registri locali e sorgenti delle sonde in `forgecad-release/verifica-intersezioni-27/`, esclusi da Git. `analisi.tsv` riporta i 410 casi e `release.tsv` tutti i 1.254. Nessun esempio CAD scritto su disco.
+
+### Verifica della build Linux
+
+Ricompilati il kernel, l'applicazione e i runner Linux Release. Superati 653/653 test di `forgekernel_tests` e 34/34 CTest mirati, in parte sovrapposti. Gli 11 CTest dell'applicazione sono stati ripetuti dopo il collegamento finale di `forgecad_view_tests`, tutti superati. Rigenerata e verificata la mappa architetturale, 485 unità senza diagnostica. Ripetute anche le 48 configurazioni native e STEP e i 256 profili nelle due pose descritti nella prima verifica. Su cinque prismi con inclinazioni diverse del fianco, le 30 combinazioni con angoli −3°, −1°, 1°, 2°, 5° e 12° hanno restituito corpi validi e tessellabili in entrambe le pose. Nessuna verifica su desktop fisico, macOS o Windows in questa sessione.
+
+## Sformo dopo Raggio
+
+27 dicembre 2026, Linux Release. Con **Tutti i fianchi**, un raccordo cilindrico trasversale tra due piani segue le pareti sformate e mantiene il raggio. Si può anche selezionare il raccordo con il fianco interessato. Il piano neutro definisce la traccia fissa delle pareti. Il punto in cui il raccordo tocca la base può scorrere sulla base stessa. I fianchi cilindrici paralleli al tiro continuano a seguire la costruzione conica.
+
+### Costruzione
+
+In [fk_draft.cpp](../kernel/fk_draft.cpp) il vecchio controllo sull’asse respingeva anche i cilindri tangenti alle basi. Ora il kernel cerca due piani adiacenti con generatrici di contatto rettilinee. Controlla la posizione rispetto all’asse, il verso della normale uscente e la distanza con segno. Almeno un appoggio deve essere selezionato. Trasla i due piani risultanti del raggio verso l’asse, tenendo conto della concavità. La loro intersezione determina il nuovo asse. Il calcolo usa coordinate relative al cilindro e conserva il verso della parametrizzazione.
+
+In [fk_offset.cpp](../kernel/fk_offset.cpp) il rifilo usa rette di contatto, cerchi ed ellissi. Due cilindri incidenti di uguale raggio ammettono sezioni nei piani bisettori. Si controllano gli estremi per individuare il ramo. Dove due raccordi si incontrano su due pareti, il vertice comune risulta dall’intersezione delle generatrici di contatto. La fase locale della curva UV evita di proiettare sul ramo opposto quando il vecchio punto supera il nuovo asse. Restano attivi i controlli di orientamento, chiusura, incroci e genealogia. Tolleranze e formato dei documenti invariati.
+
+### Prove ripetibili
+
+Le regressioni [DraftAfterTransverseRound e DraftAfterTransverseRoundProfiles](../kernel/tests/test_draft.cpp) si eseguono dalla radice.
+
+```sh
+cmake --build forgecad-release --parallel 10 --target forgekernel_draft_tests
+./forgecad-release/kernel/forgekernel_draft_tests DraftAfterTransverseRound
+```
+
+- Parallelepipedo 40 × 30 × 20 mm, otto spigoli trasversali presi singolarmente, R1 e R2, 2° e 5°. Tutti i 32 rifiuti originari sono risolti. Si controllano i piani tangenti, il raggio, le curve di rifilo, la genealogia, l’integrità dell’operando e il volume rispetto a Sformo seguito da Raggio. L’equivalenza di volume riguarda questi spigoli trasversali.
+- Intero perimetro superiore, prisma pentagonale, profilo concavo a L e solido forato. Due angoli di segno opposto e due pose con rotazione e rilettura binaria. Controllo della tassellazione e del volume. Un foro trasversale senza piani tangenti resta escluso senza alterare operando o storia.
+
+### Verifiche aggiuntive locali
+
+Ricompilati applicazione e test Linux Release. Superati 649/649 test di `forgekernel_tests` e 34 CTest mirati, in parte sovrapposti. La mappa è stata rigenerata e verificata. Desktop fisico, macOS e Windows non provati in questo intervento.
+
+Le prove seguenti usano sonde esterne, separate dai test permanenti. Nessun file CAD generato. Sorgenti e registri locali in `forgecad-release/verifica-sformo-raggio-27/`, esclusi da Git. La tabella `esiti.tsv` riporta il singolo esito dopo le ripetizioni.
+
+- Ripetuti i 12 spigoli, due raggi e due angoli in entrambi gli ordini. 48/48 in ciascun ordine. Qt offscreen, comando Sformo con Tutti i fianchi su un bordo o quattro, sopra o sotto. Quattro conferme, salvataggio senza cache in memoria, riapertura, ricostruzione e modifica a monte da R1 a R1,5 riusciti.
+- 48 configurazioni con tasca a fondo raccordato (uno o quattro bordi), perimetro esagonale completo e bordo singolo su prisma rettangolare, R0,3 e R1,5, −5°, 3° e 7°, piano neutro a Z = 5 mm. Controllati anche dopo passaggio STEP in memoria, con numero di cilindri, raggio, validità, volume positivo e tessellazione.
+- 256 profili convessi da 3 a 9 lati con quote e scala variabili, un bordo o un perimetro, piano neutro interno. In tutte le coppie, prima e dopo rotazione e rilettura binaria, verificati raggi e numero dei raccordi, corpo valido e volumi concordi entro 10⁻⁷ relativo.
+- Ripetuti i 1.254 casi della [campagna di 10.000 sequenze](consolidamento-kernel.md#nuovi-semi-e-pose-di-controllo) che si arrestavano per l’asse della faccia curva. Usati gli stessi semi e pose, con rilettura. Il campione è selezionato per errore e non rappresenta una percentuale generale di successo.
+
+| Sequenza | Casi | Superano Sformo | Completano la sequenza |
+|---|---:|---:|---:|
+| Raggio, Sformo | 447 | 258 | 258 |
+| Raggio, Sformo, Svuota | 455 | 265 | 208 |
+| Raggio, Svuota, Sformo | 147 | 36 | 36 |
+| Svuota, Raggio, Sformo | 205 | 55 | 55 |
+| Totale | 1.254 | 614 | 557 |
+
+Tre esecuzioni oltre 40 s sotto carico (43955, 47678 e 48394) ripetute con limite diagnostico di 180 s. Le prime due riescono e la terza viene rifiutata. Nessuna divergenza di esito fra pose e nessun errore di validazione segnalato dalla sonda alla fine delle ripetizioni.
+
+### Limiti della prima verifica, prima della correzione delle intersezioni
+
+La costruzione richiede due appoggi piani tangenti riconoscibili e un rifilo compatibile con le adiacenze. Non copre in generale raccordi variabili, supporti liberi, vertici con calotte o cambi di topologia simultanei. Nella prova mista con un raccordo trasversale e uno verticale R1 su altezza 20 mm, 2° e −3° riescono. A 5° e 12° il raggio del fianco conico si esaurisce prima della base alta e la combinazione resta rifiutata. Dei 1.254 casi storici 640 si fermano ancora a Sformo e 57 al successivo Svuota. Un rifiuto non prova l’impossibilità della costruzione.
+
 ## Prove riproducibili
 
 Usare le unità del documento in millimetri. Per le prove sui solidi estrudere lungo Z e usare il piano XY come piano neutro, salvo dove indicato. Gli esempi sono definiti in [test_draft.cpp](../kernel/tests/test_draft.cpp).
