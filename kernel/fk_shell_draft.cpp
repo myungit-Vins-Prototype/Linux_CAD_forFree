@@ -497,12 +497,30 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     // senza propagare il secondo raggio lungo le tangenze del primo.
     // Sul toro, invece, la propagazione è richiesta e si parte dalla
     // base più larga. In entrambi i casi ricontrolliamo i supporti finali.
+    // Due cilindri che si tagliano sulla bisettrice non hanno una
+    // calotta fra loro e il cono. Conservare la mitra anche nel prisma
+    // ausiliario: applicare prima il raggio minore. L'ordine inverso
+    // propagherebbe il secondo raccordo sui bordi tangenti del primo.
+    bool mitre = false;
+    if (activeCaps.empty() && !toroidal)
+        for (const auto &[key, id] : cones)
+            for (auto cap : {start, end})
+                if (horizontal.count(pairOf(key.first, cap.index)) && horizontal.count(pairOf(key.second, cap.index)))
+                    mitre = true;
     double shift = 0.;
     if (!cones.empty() && !horizontal.empty() && !toroidal) {
         const auto &c = static_cast<const ConicalSurface &>(*b.face(cones.begin()->second).surface);
         shift = (c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine -
                  horizontal.begin()->second) /
                 std::tan(angle);
+        if (mitre) {
+            // Evitare la sezione di uguaglianza, dove il raccordo
+            // simultaneo costruirebbe una sfera. Nel prisma ausiliario
+            // fissare il doppio raggio: il centro della generatrice di
+            // testa dista così un raggio dall'asse del raccordo assiale.
+            // La traslazione del neutro conserva l'intero cono di arrivo.
+            shift -= horizontal.begin()->second/std::tan(angle);
+        }
     }
     int seen = 0;
     for (int i = 0; i < count; ++i) {
@@ -593,7 +611,10 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         requireSupport(next.size() == parents.size());
         parents = next;
     };
-    if (toroidal) {
+    if (mitre && !vertical.empty() && vertical.begin()->second > horizontal.begin()->second) {
+        roll(horizontal);
+        roll(vertical);
+    } else if (toroidal || mitre) {
         roll(vertical);
         roll(horizontal);
     } else {

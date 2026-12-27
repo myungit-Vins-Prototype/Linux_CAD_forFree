@@ -4834,7 +4834,7 @@ double capFlux(double R,double a,double delta,double t) {
 
 // Volume indipendente dalla B-rep. Si integra la sezione rettangolare
 // ritagliata dai cilindri e dai settori circolari ancora visibili.
-double draftShellSections(const DraftShellCase &c,double t) {
+double draftShellSections(const DraftShellCase &c,double t,bool mitre=false) {
     const double s=std::sin(c.a),co=std::cos(c.a),slope=std::tan(c.a);
     const double bottom=std::max(0.,c.r-t), top=c.open ? c.r : bottom;
     const double lo=c.r+bottom*s,hi=c.h-c.r+top*s,limit=c.h-(c.open ? 0. : t);
@@ -4867,6 +4867,13 @@ double draftShellSections(const DraftShellCase &c,double t) {
                 }
                 const double q=1.-u;
                 radius=((m+sign*h*slope)*q*q+2.*w*q*u*m)/(q*q+2.*w*q*u+u*u);
+            } else if (x && y && mitre) {
+                // Il quarto di disco è tagliato da entrambe le corde.
+                // Il settore oltre la bisettrice scompare per u <= rho/√2.
+                const double u=std::min(c.rv-inset,rho);
+                if (u>rho*std::sqrt(.5))
+                    section-=u*(u-std::sqrt(std::max(0.,rho*rho-u*u)))-rho*rho*(std::asin(u/rho)-kPi/4.);
+                continue;
             } else if (x && y) {
                 radius=std::max(0.,c.rv-inset);
             } else if (x || y) {
@@ -5511,6 +5518,55 @@ FK_TEST(DraftShellSmallConeSection) {
             auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,removed,t,&history)));
             checkDraftVolume(shell,draftShellSections(c,0.)-draftShellSections(c,t));
             checkShellRounds(shell,history,0);
+        }
+    }
+}
+
+FK_TEST(DraftMitreApexAndCavity) {
+    for (double rv : {1.,4.}) {
+        DraftShellCase c{0,30,25,20,1.5,rv,0.,0.,.3,5,0,1,rv<1.5,false,5,0};
+        const auto src=roundedBlank(c);
+        // Il residuo al contatto con la coppia di cilindri è
+        // rv - t/cos(a) - (H-R+(R-t)sin(a))tan(a).
+        auto threshold=[&](double t) {
+            double lo=0.,hi=.3;
+            for (int i=0;i<50;++i) {
+                const double a=.5*(lo+hi);
+                (rv-t/std::cos(a)>(c.h-c.r+(c.r-t)*std::sin(a))*std::tan(a) ? lo : hi)=a;
+            }
+            return lo;
+        };
+        for (auto pose:{Transform3(),draftPose,capMirror}) {
+            const auto part=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            auto check=[&](const Body &b, double volume) {
+                checkDraftVolume(b,volume);
+                int rails=0;
+                for (auto id:b.faces()) {
+                    auto &face=b.face(id);
+                    if (face.surface->type()!=SurfaceType::Cone) continue;
+                    for (auto f:b.loopFins(face.loops.front())) {
+                        auto &s=*b.face(b.finFace(b.otherFin(f))).surface;
+                        if (s.type()==SurfaceType::Plane && std::abs(dot(up,s.normal(0,0)))<.5) {
+                            checkDraftTangency(b,f);
+                            ++rails;
+                        }
+                    }
+                }
+                FK_CHECK(rails>=2);
+            };
+            for (double t : {0.,c.t}) for (double d : {-.001,.001}) {
+                c.a=threshold(t)+d;
+                const auto solid=readBodyBinary(writeBodyBinary(
+                    draftFaces(part,draftSideFaces(part,up),pose.applyToPoint({}),up,c.a)));
+                const double outer=draftShellSections(c,0.,true);
+                check(solid,outer);
+                if (t>0.) {
+                    auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
+                    FK_CHECK(shell.shells().size()==2);
+                    check(shell,outer-draftShellSections(c,t,true));
+                }
+            }
         }
     }
 }

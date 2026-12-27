@@ -3260,6 +3260,14 @@ static SurfacePtr draftedStop(const Body &b, FaceId id, const std::map<int,FaceO
     return {};
 }
 
+struct MitreTip {
+    EdgeId first, second, old, rail1, rail2, capRail;
+    VertexId start, end, joint, far;
+    Vec3 point, tip, pole;
+    CurvePtr<3> arc;
+    Interval range;
+};
+
 struct MitreCut {
     EdgeId old, capRail, seam;
     VertexId joint, far;
@@ -3274,7 +3282,7 @@ struct MitreCut {
 static void draftMitre(const Body &b, FinId first, const ConicalSurface &cone,
                        const std::map<int,FaceOffset> &specs, double tol,
                        std::map<int,Vec3> &anchors, std::set<int> &generators,
-                       std::map<int,CurvePtr<3>> &seams, std::vector<MitreCut> &cuts) {
+                       std::map<int,CurvePtr<3>> &seams, std::vector<MitreCut> &cuts, std::vector<MitreTip> &tips) {
     const auto next=b.fin(first).next;
     const bool hadArc=b.edge(b.fin(next).edge).curve->type()==CurveType::Circle;
     const auto second=hadArc ? b.fin(next).next : next;
@@ -3333,6 +3341,18 @@ static void draftMitre(const Body &b, FinId first, const ConicalSurface &cone,
     if (norm(cross(frame.zDir(),z))>angularResolution() ||
         std::abs(dot(base-frame.origin(),z)+dz+r)>tol) return;
     const double h0=dz+r*s, rho0=R-h0*s/c;
+    // Il cono si esaurisce prima delle due generatrici di contatto.
+    // Fino alla loro quota rimane lo spigolo vivo. Oltre, i cilindri
+    // si incontrano lungo l'ellisse intera sul piano bisettore.
+    if (rho0 < -tol && s>0.) {
+        const auto tip=cone.apex();
+        const auto contact=base+h0*z+(rho0/m)*mid;
+        const auto pole=base+(dz+r)*z+(dx/m)*mid;
+        const auto arc=std::make_shared<Ellipse<3>>(base+dz*z+(dx/m)*mid,mid,z,r/m,r);
+        tips.push_back({b.fin(first).edge,b.fin(second).edge,old,b.fin(g1).edge,b.fin(g2).edge,
+                        hadArc ? b.fin(rail(first)).edge : EdgeId{},end1,end2,joint,far,contact,tip,pole,arc,{a,kHalfPi}});
+        return;
+    }
     if (rho0<=tol)
         throw std::domain_error("sformo: il cono termina prima della mitra dei due raccordi");
     const double capRadius=R-(dz+r)*s/c;
@@ -3953,11 +3973,32 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     }
     std::map<int,CurvePtr<3>> mitreSeams;
     std::vector<MitreCut> cuts;
+    std::vector<MitreTip> tips;
     if (draftRounds && movingRounds && collapsed.empty()) for (const auto &[id,spec]:specs) {
         const auto *cone=dynamic_cast<const ConicalSurface *>(spec.replacement.get());
         if (!cone || body.face(spec.face).surface->type()!=SurfaceType::Cylinder) continue;
         for (auto loop:body.face(spec.face).loops) for (auto fin:body.loopFins(loop))
-            draftMitre(body,fin,*cone,specs,tolerance,anchors,generators,mitreSeams,cuts);
+            draftMitre(body,fin,*cone,specs,tolerance,anchors,generators,mitreSeams,cuts,tips);
+    }
+    for (const auto &t : tips) {
+        for (auto edge : {t.first,t.second,t.old})
+            if (!removedEdges.insert(edge.index).second) throw std::domain_error("sformo: mitre sovrapposte");
+        const auto start=t.start.index;
+        join(start,t.end.index);
+        join(start,t.joint.index);
+        // Se sul grezzo il cono arrivava alla base, anche il primo
+        // bordo di testa ora termina al polo della mitra.
+        if (t.capRail.valid()) redirects[{t.capRail.index,start}]=t.far.index;
+        anchors[start]=t.point;
+        anchors[t.far.index]=t.pole;
+        const int point=int(model.points.size());
+        model.points.push_back(t.tip);
+        for (auto e : {t.rail1,t.rail2}) {
+            generators.insert(e.index);
+            splitPoints[{e.index,start}]=point;
+        }
+        additions.push_back({start,point,true,std::make_shared<Line<3>>(t.point,t.tip-t.point),{0.,distance(t.point,t.tip)}});
+        additions.push_back({start,t.far.index,false,t.arc,t.range});
     }
     for (const auto &cut:cuts) {
         if (!removedEdges.insert(cut.old.index).second)

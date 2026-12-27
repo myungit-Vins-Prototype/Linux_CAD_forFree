@@ -6,6 +6,14 @@ Sul documento in memoria con Raccordo 12 limitato a E2 di Taglio 9 (R2, propagaz
 
 Rigenerazione Qt sulla copia con E2 solo riuscita fino a Raccordo 14 incluso. Spessore 1 rifiuta ancora 1,5 mm sulla faccia 17 per il limite di curvatura segnalato di 0,1166 mm. Il PRT di partenza è rimasto invariato. Test in memoria sul passaggio al bordo a 0,999 e 1,001 µm e controprova del volume della divisione nelle due pose. rb [0,2200) e sh [0,600) invariati sui successi.
 
+## Svuotamento con due cilindri a mitra
+
+Recuperati 18 dei 66 rifiuti. La cavità si ricostruisce dalle intersezioni dei piani arretrati, con associazione dei raccordi alla coppia di supporti di origine. Quando i due cilindri hanno una cucitura diretta, una sfera nel prisma ausiliario introdurrebbe una faccia estranea. Si sceglie la sezione del cono interno con raggio pari al doppio di quello trasversale residuo e si raccordano prima gli spigoli trasversali. Il neutro ausiliario conserva asse e pendenza del cono finale. Il risultato deve superare il controllo dei supporti e dei bordi.
+
+Quando il raggio residuo è negativo alla quota di contatto e la sezione si restringe verso la testa, le due generatrici finiscono all'apice. Fra l'apice e l'inizio della mitra rimane lo spigolo vivo. La bisettrice taglia i cilindri lungo un'ellisse. Si ricostruiscono i due tratti dagli estremi topologici, anche quando il piano di testa intercettava il raccordo iniziale. Si mantiene il rifiuto alla degenerazione del tratto. Resta distinto il caso di un cono assente anche sulla base larga.
+
+Volumi indipendenti per sezioni con disco del cono tagliato da entrambe le corde, confronto nelle due pose. Il test permanente verifica anche i due versi di costruzione, le tangenze, la riflessione e ±0,001 radianti attorno alla soglia esterna e interna. Su rb [0,2200) e sh [0,600) otto successi in più per serie senza perdere o cambiare i volumi riusciti.
+
 ## Raggi diversi dopo la versione 1e75756
 
 ### Esito sui 570 rifiuti
