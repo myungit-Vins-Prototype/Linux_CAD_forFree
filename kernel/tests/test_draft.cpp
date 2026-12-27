@@ -4795,3 +4795,31 @@ FK_TEST(DraftShellBevelledPolygon) {
         }
     }
 }
+
+FK_TEST(DraftShellMitreWithoutCone) {
+    // sh 746. L'asse viene dalla base aperta. Al collasso del
+    // cilindro inferiore può restare un taglio sul raccordo superiore.
+    const DraftShellCase c{746,22.673293021507561,32.879059477709234,21.624986757989973,
+        .8495352711528541,.8495352711528541,0.,-.16747596141034293,.9893031388521194,9,8,0,false,true,9,8};
+    const auto src=roundedBlank(c);
+    const double contact=c.r*(1.-std::sin(c.a)),volume=draftShellSections(c,0.);
+    for(auto pose:{Transform3(),draftPose}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        auto solid=draftFaces(blank,draftSideFaces(blank,up),pose.applyToPoint({}),up,c.a);
+        checkDraftVolume(solid,volume);
+        FaceId opening;
+        for(auto id:solid.faces()) {
+            const auto &face=solid.face(id);
+            if(face.surface->type()==SurfaceType::Plane && dot(up,face.surface->normal(0,0))*(face.sense?1.:-1.)>.999)
+                opening=id;
+        }
+        FK_CHECK(opening.valid());
+        for(double t:{c.t,c.r-.001,c.r+.001,contact-.001,contact+.001}) {
+            BodyHistory history;
+            auto shell=shellBody(solid,{opening},t,&history);
+            checkDraftVolume(shell,volume-draftShellSections(c,t));
+            checkShellRounds(shell,history,0);
+        }
+    }
+}

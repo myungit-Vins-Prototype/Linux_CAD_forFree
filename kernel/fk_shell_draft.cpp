@@ -351,7 +351,25 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         auto &rounds = type == SurfaceType::Cone ? cones : transverse;
         requireSupport(rounds.emplace(pairOf(supports[0], supports[1]), id).second);
     }
-    requireSupport(!cones.empty() && (!transverse.empty() || !patches.empty()));
+    requireSupport(!transverse.empty());
+    // Senza raccordi assiali è il piano rimosso a determinare l'asse.
+    // Il primo fianco ne fissa il verso dalla base larga alla stretta.
+    // Le verifiche successive richiedono la stessa pendenza su tutti i lati.
+    if (cones.empty()) {
+        requireSupport(removed.size() == 1 && patches.empty() &&
+                       b.face(removed.front()).surface->type() == SurfaceType::Plane);
+        z = outward(b.face(removed.front()));
+        for (auto f : planes) {
+            const auto n = outward(b.face(f));
+            if (norm(cross(n, z)) <= ang) continue;
+            const double rate = dot(n, z);
+            requireSupport(std::abs(rate) > ang && std::abs(rate) < 1.);
+            if (rate < 0.) z = -z;
+            angle = std::asin(std::abs(rate));
+            break;
+        }
+        requireSupport(angle > ang);
+    }
     const double sine = std::sin(angle), cosine = std::cos(angle);
     FaceId start, end;
     std::vector<FaceId> sides;
@@ -447,7 +465,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     // Sul toro, invece, la propagazione è richiesta e si parte dalla
     // base più larga. In entrambi i casi ricontrolliamo i supporti finali.
     double shift = 0.;
-    if (!horizontal.empty() && !toroidal) {
+    if (!cones.empty() && !horizontal.empty() && !toroidal) {
         const auto &c = static_cast<const ConicalSurface &>(*b.face(cones.begin()->second).surface);
         shift = (c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine -
                  horizontal.begin()->second) /

@@ -1,5 +1,13 @@
 # Sformo con cambi di topologia
 
+## Svuotamento dei tre casi residui
+
+### Mitra senza cono
+
+Il 746 si fermava nella sottrazione a quota di apertura. Il recupero esigeva almeno un raccordo conico anche se i cilindri trasversali avevano appoggi sufficienti. Ora ricava l’asse dal piano aperto, lo orienta con la normale di un fianco e verifica la conicità comune, le due basi e la convessità prima di prolungare l’utensile. Resta esclusa una pendenza incompatibile.
+
+`DraftShellMitreWithoutCone` verifica il volume 3262,523853 mm³ nelle due pose, la tangenza e le origini. Prova anche ±0,001 mm da t = R e t = R (1 − sin a). Dopo il punto, rb [0,2200) e sh [0,600) invariati. In sh [600,1200) 469 riusciti, +1, nessuna perdita o variazione dei volumi precedenti. Resta il 1043 in questa fase.
+
 ## Verifica esterna del 27 dicembre, seguito
 
 Le campagne `rb.cpp` [0,2200) e `sh.cpp` [0,600) partono da `30e9d74`. Controllo per seme delle due pose, dei volumi stampati e dell'esito. I conteggi «validi» riguardano casi privi di riferimento indipendente nella sonda, separati dagli «esatti». Prove permanenti in memoria in [test_draft.cpp](../kernel/tests/test_draft.cpp), con seconda posa trasformata, serializzata e riletta, controllo del corpo e volume per sezioni a errore relativo massimo 1e-7.
