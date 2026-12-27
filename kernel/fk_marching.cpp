@@ -2086,35 +2086,54 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
             }
         return true;
     };
-    std::function<void(const BSplineSurface &, const BSplineSurface &, int)> search = [&](const BSplineSurface &pa, const BSplineSurface &pb,
-                                                                                         int depth) {
-        cancellationPoint();
-        const Box boxA = enclosure(a,pa), boxB = enclosure(b,pb);
-        if (!boxA.padded(tolerance).overlaps(boxB) || !boxA.overlaps(area) || !boxB.overlaps(area)) return;
-        if ((b.type() == SurfaceType::BSpline && clearOfCylinder(a, pb))
-            || (a.type() == SurfaceType::BSpline && clearOfCylinder(b, pa))) return;
-        // Conta i nodi candidati anche nei livelli ricorsivi: i figli
-        // disgiunti non richiedono alcuna ricerca o suddivisione.
-        if (++visits > 400000) throw std::domain_error("intersectSurfaces: suddivisione per i semi troppo profonda");
-        const double da = boxA.diagonal(), db = boxB.diagonal();
-        if ((da <= leafSize && db <= leafSize) || depth > 40) {
-            newton(pa, pb);
-            return;
+    // Visita in profondità nello stesso ordine della versione ricorsiva.
+    // Ogni sequenza di rami produceva una traccia di allocazione diversa
+    // per ASan. Il registro delle tracce sopravvive alle pezze. Ora i
+    // figli vivono fino al ritorno al loro livello, con stack costante.
+    constexpr int maxDepth = 40;
+    struct Pair { const BSplineSurface *first, *second; int depth; };
+    std::vector<Pair> pending;
+    std::vector<std::pair<BSplineSurface,BSplineSurface>> children;
+    const auto search = [&](const BSplineSurface &rootA, const BSplineSurface &rootB) {
+        // Un solo split per livello 0..maxDepth. I puntatori in pending
+        // restano validi perché children non rialloca durante la visita.
+        children.reserve(maxDepth+1);
+        pending.push_back({&rootA,&rootB,0});
+        while (!pending.empty()) {
+            const auto [left,right,depth] = pending.back();
+            pending.pop_back();
+            while (children.size()>std::size_t(depth)) children.pop_back();
+            const auto &pa=*left, &pb=*right;
+            cancellationPoint();
+            const Box boxA = enclosure(a,pa), boxB = enclosure(b,pb);
+            if (!boxA.padded(tolerance).overlaps(boxB) || !boxA.overlaps(area) || !boxB.overlaps(area)) continue;
+            if ((b.type() == SurfaceType::BSpline && clearOfCylinder(a, pb))
+                || (a.type() == SurfaceType::BSpline && clearOfCylinder(b, pa))) continue;
+            // Conta i nodi candidati anche ai livelli interni: i figli
+            // disgiunti non richiedono alcuna ricerca o suddivisione.
+            if (++visits > 400000) throw std::domain_error("intersectSurfaces: suddivisione per i semi troppo profonda");
+            const double da = boxA.diagonal(), db = boxB.diagonal();
+            if ((da <= leafSize && db <= leafSize) || depth > maxDepth) {
+                newton(pa, pb);
+                continue;
+            }
+            const bool splitA = da >= db;
+            const BSplineSurface &patch = splitA ? pa : pb;
+            const double uLength = distance(patch.pole(patch.uPoleCount() - 1, 0), patch.pole(0, 0))
+                                 + distance(patch.pole(patch.uPoleCount() - 1, patch.vPoleCount() - 1), patch.pole(0, patch.vPoleCount() - 1));
+            const double vLength = distance(patch.pole(0, patch.vPoleCount() - 1), patch.pole(0, 0))
+                                 + distance(patch.pole(patch.uPoleCount() - 1, patch.vPoleCount() - 1), patch.pole(patch.uPoleCount() - 1, 0));
+            children.push_back(splitPatch(patch,uLength>=vLength));
+            const auto &[first,second] = children.back();
+            if (splitA) {
+                pending.push_back({&second,&pb,depth+1});
+                pending.push_back({&first,&pb,depth+1});
+            } else {
+                pending.push_back({&pa,&second,depth+1});
+                pending.push_back({&pa,&first,depth+1});
+            }
         }
-        const bool splitA = da >= db;
-        const BSplineSurface &patch = splitA ? pa : pb;
-        const double uLength = distance(patch.pole(patch.uPoleCount() - 1, 0), patch.pole(0, 0))
-                             + distance(patch.pole(patch.uPoleCount() - 1, patch.vPoleCount() - 1), patch.pole(0, patch.vPoleCount() - 1));
-        const double vLength = distance(patch.pole(0, patch.vPoleCount() - 1), patch.pole(0, 0))
-                             + distance(patch.pole(patch.uPoleCount() - 1, patch.vPoleCount() - 1), patch.pole(patch.uPoleCount() - 1, 0));
-        const auto [first, second] = splitPatch(patch, uLength >= vLength);
-        if (splitA) {
-            search(first, pb, depth + 1);
-            search(second, pb, depth + 1);
-        } else {
-            search(pa, first, depth + 1);
-            search(pa, second, depth + 1);
-        }
+        children.clear();
     };
     // Il budget ricorsivo riguarda coppie candidate, non il prodotto
     // cartesiano delle griglie NURBS. I box dei poli sono conservativi:
@@ -2130,7 +2149,7 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
         for (std::size_t j = 0; j < patchesB.size(); ++j) {
             cancellationPoint();
             if (boxesB[j].overlaps(area) && paddedA.overlaps(boxesB[j]))
-                search(pa, patchesB[j], 0);
+                search(pa, patchesB[j]);
         }
     }
 }

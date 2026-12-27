@@ -24,6 +24,10 @@ Nella vista laterale i meridiani di bordo sono contorni esatti anche per la para
 
 [IGES 5.3 §4.146](https://paulbourke.net/dataformats/iges/IGES.pdf#page=549) ammette il supporto 140 per la faccia 510. Scrittura e lettura conservano la base 128, il versore indicatore al centro del dominio e la distanza firmata [§4.30](https://paulbourke.net/dataformats/iges/IGES.pdf#page=184). Sono escluse basi generiche o trasformazioni applicate direttamente all’entità 140. `DraftTrayIgesAndContours` controlla il contorno, il volume, la rilettura nativa nelle due modalità, lo specchio e la rotazione. Ripetuti rb [0,2200) e sh [0,600) invariati.
 
+### Test concorrenti e memoria
+
+I test IGES creano una directory temporanea esclusiva per chiamata. Sedici coppie concorrenti con OCCT hanno superato 32 prove su 32. In BlendTopContourWithSmallerFillet le allocazioni vive erano circa 10–11 MiB. La suddivisione ricorsiva produceva moltissime tracce distinte conservate da ASan. La visita iterativa mantiene ordine, profondità e criteri di arresto. Sul caso isolato con Clang ASan e UBSan il picco RSS passa da 16 400 940 a 1 165 800 KiB. La prima misura termina dopo l’asserzione riuscita con ptrace vietato a LeakSanitizer nel sandbox. La seconda termina regolarmente anche con la ricerca delle perdite. rb [0,2200) e sh [0,600) invariati.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono
