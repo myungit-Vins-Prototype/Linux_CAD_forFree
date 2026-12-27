@@ -99,24 +99,18 @@ public:
             if (candidate->distance > best) break;
             const FaceId f = candidate->face;
             bool grazing = false;
-            std::vector<double> hits;
-            try {
-                hits = intersectLineSurface(origin, unit, *body.face(f).surface, grazing, tolerance);
-            } catch (const std::domain_error &) {
-                continue;
-            }
+            // Una faccia candidata irrisolta può nascondere la successiva.
+            // Propagare l'errore anziché selezionare la parete dietro.
+            const auto hits = intersectLineSurface(origin, unit, *body.face(f).surface, grazing, tolerance);
             for (double hit : hits) {
                 if (hit < 0.0 || hit >= best) continue;
                 if (window && (hit < window->lo || hit > window->hi)) continue;
-                try {
-                    const Vec3 point = origin + hit * unit;
-                    const auto location = batch ? batch->classify(f, point, tolerance)
-                                                : classifyPointOnFace(body, f, point, tolerance);
-                    if (location != PointLocation::Outside) {
-                        best = hit;
-                        bestFace = f;
-                    }
-                } catch (const std::exception &) {
+                const Vec3 point = origin + hit * unit;
+                const auto location = batch ? batch->classify(f, point, tolerance)
+                                            : classifyPointOnFace(body, f, point, tolerance);
+                if (location != PointLocation::Outside) {
+                    best = hit;
+                    bestFace = f;
                 }
             }
         }

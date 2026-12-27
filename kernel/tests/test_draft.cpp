@@ -1,3 +1,4 @@
+#include "fk_classify.h"
 #include "fk_cap_offset.h"
 #include "fk_step.h"
 #include "fk_unify.h"
@@ -4932,5 +4933,72 @@ FK_TEST(DraftShellParallelCaps) {
         const auto copy=readBodyBinary(writeBodyBinary(transformBody(shell,mirror)));
         checkDraftVolume(copy,expected);
         checkParallelCaps(copy,c.t,8);
+    }
+}
+
+namespace {
+const auto capMirror = Transform3::reflection({1.,3.,5.},{.3,-1.,.5});
+
+Body draftTray(double a, bool open) {
+    const DraftShellCase c{0,30,25,20,2.,2.,0.,a,1.,0,15,15,false,open,0,15};
+    auto blank=roundedBlank(c);
+    if (a!=0.) blank=draftFaces(blank,draftSideFaces(blank,draftZ),{},draftZ,a);
+    std::vector<FaceId> removed;
+    if (open) for (auto f:blank.faces()) {
+        const auto &face=blank.face(f);
+        if (face.surface->type()==SurfaceType::Plane &&
+            dot(face.surface->normal(0,0),draftZ)*(face.sense?1.:-1.)>.99) removed.push_back(f);
+    }
+    FK_CHECK(removed.size()==(open?1u:0u));
+    const auto shell=shellBody(blank,removed,c.t);
+    checkDraftVolume(shell,draftShellSections(c,0.)-draftShellSections(c,c.t));
+    if (a!=0.) checkParallelCaps(shell,c.t,4);
+    return shell;
+}
+
+// Parametri fisici della calotta di fondo. Calcola il bersaglio prima
+// della posa, senza interrogare la superficie o proiettare il raggio.
+Vec3 innerCorner(double a, double q, double phi) {
+    const double delta=2.-2.*std::tan(a)-2./std::cos(a), drift=delta/(1.+std::sin(a));
+    const double c=drift*(1.-std::cos(q+a)), co=std::cos(phi), si=std::sin(phi);
+    const double x=2.*std::cos(q), z=2.*std::sin(q), r=x+delta-c;
+    const Vec3 normal=normalized(Vec3(x*co,x*si,z-drift*std::sin(q+a)*(co+si-1.)));
+    return Vec3(2.-c-r*co,2.-c-r*si,2.-z)+normal;
+}
+}
+
+FK_TEST(DraftTrayRayAndClassifier) {
+    for (double a : {0.,2.*kPi/180.}) for (bool open : {false,true}) {
+        const auto tray=draftTray(a,open);
+        for (auto pose : {Transform3(),draftPose,capMirror}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(tray,pose)));
+            const auto center=pose.applyToPoint({15.,12.5,10.});
+            const SolidClassifier classifier(body,linearResolution(),true);
+            FaceId corner;
+            for (auto f:body.faces()) {
+                const auto &s=*body.face(f).surface;
+                if (a==0.) {
+                    if (s.type()!=SurfaceType::Sphere) continue;
+                    const auto &sphere=static_cast<const SphericalSurface &>(s);
+                    if (std::abs(sphere.radius()-1.)>linearResolution()) continue;
+                } else if (s.type()!=SurfaceType::CapOffset) continue;
+                const auto p=s.point(.5,.5)-center;
+                if (dot(p,pose.applyToVector({1,0,0}))<0. && dot(p,pose.applyToVector({0,1,0}))<0.) {
+                    FK_CHECK(!corner.valid());
+                    corner=f;
+                }
+            }
+            FK_CHECK(corner.valid());
+            for (double q : {.1,.55,1.3}) for (double phi : {.2,.85,1.3}) {
+                const Vec3 point=pose.applyToPoint(innerCorner(a,q,phi)), unit=normalized(point-center);
+                FaceId face;
+                double t=0.;
+                FK_CHECK(firstRayHit(body,center,unit,linearResolution(),t,&face));
+                FK_CHECK(face==corner);
+                FK_CHECK_NEAR(t,distance(point,center),linearResolution());
+                FK_CHECK(classifier.classify(point-.05*unit)==PointLocation::Outside);
+                FK_CHECK(classifier.classify(point+.05*unit)==PointLocation::Inside);
+            }
+        }
     }
 }

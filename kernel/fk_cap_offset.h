@@ -6,6 +6,8 @@
 
 namespace ForgeCad::Kernel {
 
+struct Box;
+
 // Parallela esatta della calotta biquadratica a sezioni circolari di
 // Sformo. La base e la distanza orientata definiscono il supporto.
 // Il costruttore verifica la forma e un limite sui raggi di curvatura.
@@ -17,6 +19,8 @@ class CapOffsetSurface final : public Surface {
     Interval vDomain() const override { return {0., 1.}; }
     void evaluate(double u, double v, int order, Vec3 *out) const override;
     const BSplineSurfacePtr &basis() const { return basis_; }
+    // Inviluppo della parallela su una sottopezza Bezier della base.
+    Box patchBounds(const BSplineSurface &patch) const;
     double offset() const { return offset_; }
 
   private:

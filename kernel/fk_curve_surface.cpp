@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_curve_surface.h"
 
 #include <algorithm>
@@ -290,6 +291,11 @@ struct NumericSearch {
     // Per le B-spline la gerarchia dei box delle pezze sostituisce `boxes`.
     std::shared_ptr<const BSplineSurface::PatchTree> tree;
 
+    Box bounds(const BSplineSurface &patch) const {
+        return surface.type() == SurfaceType::CapOffset
+            ? static_cast<const CapOffsetSurface &>(surface).patchBounds(patch) : patchBox(patch);
+    }
+
     bool overlapsLine(const Box &box) const {
         if(curve.type()!=CurveType::Line)return true;
         const auto &line=static_cast<const Line<3>&>(curve);Interval hit;
@@ -343,10 +349,13 @@ struct NumericSearch {
 
     bool newton(const BSplineCurve<3> &piece, const BSplineSurface &patch, double &s, double &u, double &v) const {
         const Interval ds = piece.domain(), du = patch.uDomain(), dv = patch.vDomain();
+        // Per una parallela si suddivide la base solo per i limiti UV.
+        // Tutte le valutazioni, comprese le derivate, usano S + d N.
+        const Surface &target = surface.type() == SurfaceType::CapOffset ? surface : patch;
         for (int iteration = 0; iteration < 30; ++iteration) {
             Vec3 c[2], p[4];
             piece.evaluate(s, 1, c);
-            patch.evaluate(u, v, 1, p);
+            target.evaluate(u, v, 1, p);
             const Vec3 f = c[0] - p[0];
             if (norm(f) <= 1e-3 * tolerance) return true;
             const Vec3 &cs = c[1], &pu = p[Surface::derivativeIndex(1, 0, 1)], &pv = p[Surface::derivativeIndex(0, 1, 1)];
@@ -361,7 +370,7 @@ struct NumericSearch {
         }
         Vec3 c[1], p[1];
         piece.evaluate(s, 0, c);
-        patch.evaluate(u, v, 0, p);
+        target.evaluate(u, v, 0, p);
         return distance(c[0], p[0]) <= tolerance;
     }
 
@@ -427,10 +436,10 @@ struct NumericSearch {
     void search(const BSplineCurve<3> &piece, const BSplineSurface &patch, int depth) {
         Box curveBox;
         for (const Vec3 &p : piece.poles()) curveBox.add(p);
-        const Box surfaceBox = patchBox(patch);
+        const Box surfaceBox = bounds(patch);
         if (!curveBox.padded(tolerance).overlaps(surfaceBox)) return;
         if (!overlapsLine(surfaceBox)) return;
-        if (uniqueLineHit(piece, patch)) return;
+        if (surface.type() != SurfaceType::CapOffset && uniqueLineHit(piece, patch)) return;
         const double dc = curveBox.diagonal(), dsurf = surfaceBox.diagonal();
         // Tratto (gia' diviso) che giace sulla superficie: un pezzo comune,
         // non una radice (la suddivisione non finirebbe mai).
@@ -590,7 +599,11 @@ CurveSurfaceIntersection numericCurveSurface(const Curve<3> &curve, const Interv
         tree = spline.cachedPatchTree();
         if (tree->nodes.empty()) tree = nullptr;
     }
-    if (tree) {
+    if (surface.type() == SurfaceType::CapOffset) {
+        const auto &cap = static_cast<const CapOffsetSurface &>(surface);
+        patches = cap.basis()->cachedBezierPatches();
+        onSurface = cap.patchBounds(*cap.basis());
+    } else if (tree) {
         onSurface.add(tree->nodes.front().lo);
         onSurface.add(tree->nodes.front().hi);
     } else {
@@ -604,7 +617,7 @@ CurveSurfaceIntersection numericCurveSurface(const Curve<3> &curve, const Interv
         for (const Vec3 &p : piece.poles()) all.add(p);
     NumericSearch search{curve, range, surface, tolerance, std::max(all.diagonal(), 1e-9), out, false, 0, {}, tree, {}};
     if (!tree)
-        for (const BSplineSurface &patch : *patches) search.boxes.push_back(patchBox(patch));
+        for (const BSplineSurface &patch : *patches) search.boxes.push_back(search.bounds(patch));
     for (const BSplineCurve<3> &piece : pieces) {
         // Tratto che giace sulla superficie: la suddivisione non finirebbe mai.
         const Interval dom = piece.domain();

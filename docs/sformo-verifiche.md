@@ -1,5 +1,17 @@
 # Sformo con cambi di topologia
 
+## Verifica delle operazioni successive e dei rifiuti di Sformo
+
+Base di confronto `a30fa6c`. Sonde e risultati per fase nella cartella locale `forgecad-release/verifica-sformo-v8`. Gli intervalli dei semi escludono l’estremo superiore.
+
+### Raggi e classificazione
+
+`RayQuery::resolve` scartava una faccia se l’intersezione o la classificazione falliva. Ora propaga l’errore. La preparazione facoltativa della cache può ancora riprovare il calcolo diretto. La selezione dell’app può segnalare un mancato colpo senza restituire la parete dietro.
+
+La parallela conserva la parametrizzazione della base. Per ogni sottopezza si restringe il polinomio della normale con la polarizzazione quadratica. La massima norma dei coefficienti maggiora la lunghezza, la minima proiezione su un asse unitario la minora. Se la proiezione non è positiva si usa il box della base ampliato di |d|. Le celle di Bézier delimitano la ricerca. Newton usa posizione e derivate della parallela analitica.
+
+`ray.cpp` aperto e chiuso, con e senza sformo, non registra errori di distanza, presenza o classificazione. Prima erano sbagliate 172 distanze su 200 verso l’angolo sformato e fallivano 333 classificazioni su 333 per ciascun guscio. `DraftTrayRayAndClassifier` confronta anche l’ID della faccia e la distanza con bersagli in coordinate fisiche, in posa originale, ruotata e specchiata dopo rilettura. Verifica volume, tangenze e i due lati della parete. Ripetuti rb [0,2200) e sh [0,600) senza perdite né variazioni dei volumi precedenti.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

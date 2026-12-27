@@ -1,5 +1,6 @@
 #include "fk_cap_offset.h"
 #include "fk_precision.h"
+#include "fk_intersect.h"
 #include <cmath>
 #include <stdexcept>
 
@@ -75,6 +76,45 @@ CapOffsetSurface::CapOffsetSurface(BSplineSurfacePtr basis, double d) : basis_(s
             normalNet_[3 * i + j] = sign * weight * (r * cx[j] * radial + (r * sy[j] - move) * z);
         }
     }
+}
+
+Box CapOffsetSurface::patchBounds(const BSplineSurface &patch) const {
+    // Restrizione del numeratore P della normale per polarizzazione
+    // quadratica. La norma massima è limitata dai nove coefficienti,
+    // la minima dalla proiezione su qualunque versore fisso.
+    const auto weights = [](Interval d, int i) {
+        const double a = i == 2 ? d.hi : d.lo, b = i == 0 ? d.lo : d.hi;
+        return std::array<double,3>{(1.-a)*(1.-b), a*(1.-b)+b*(1.-a), a*b};
+    };
+    Box base, normals;
+    double upper = 0., lower = 0.;
+    Vec3 axis;
+    for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) {
+        base.add(patch.pole(i,j));
+        const auto u = weights(patch.uDomain(),i), v = weights(patch.vDomain(),j);
+        Vec3 n;
+        for (int k=0; k<3; ++k)
+            for (int l=0; l<3; ++l) n += u[k]*v[l]*normalNet_[3*k+l];
+        if (!i && !j) {
+            lower = norm(n);
+            axis = normalized(n);
+        }
+        normals.add(n);
+        lower = std::min(lower,dot(axis,n));
+        upper = std::max(upper,norm(n));
+    }
+    const double d = std::abs(offset_);
+    if (!(lower > 0.)) return base.padded(d);
+    Box shift;
+    for (double length : {lower,upper}) {
+        shift.add((offset_/length)*normals.lo);
+        shift.add((offset_/length)*normals.hi);
+    }
+    for (int k=0; k<3; ++k) {
+        base.lo[k] += std::max(-d,shift.lo[k]);
+        base.hi[k] += std::min(d,shift.hi[k]);
+    }
+    return base;
 }
 
 namespace {

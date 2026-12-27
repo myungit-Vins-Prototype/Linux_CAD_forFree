@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Sformo e operazioni successive](sformo-verifiche.md#verifica-delle-operazioni-successive-e-dei-rifiuti-di-sformo). Intersezione diretta delle parallele, selezione e classificazione.
+
 27/12/2026 · [Svuotamento dei tre casi residui](sformo-verifiche.md#svuotamento-dei-tre-casi-residui). Mitre senza cono e parallela analitica delle calotte a sezioni circolari.
 
 27/12/2026 · [Svuotamento dopo Sformo](sformo-verifiche.md#svuotamento-dopo-sformo). Ricostruzione dalla sezione neutra, controllo dei supporti e dei tratti conici residui su profili convessi.

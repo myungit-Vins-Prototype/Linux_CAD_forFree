@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_intersect.h"
 #include "fk_bezier_range.h"
 #include "fk_precision.h"
@@ -1386,6 +1387,9 @@ std::vector<double> intersectLineSurface(const Vec3 &origin, const Vec3 &directi
                 const auto &torus = static_cast<const ToroidalSurface &>(surface);
                 box.add(torus.frame().origin());
                 box = box.padded(torus.majorRadius() + torus.minorRadius());
+            } else if (surface.type() == SurfaceType::CapOffset) {
+                const auto &cap = static_cast<const CapOffsetSurface &>(surface);
+                box = cap.patchBounds(*cap.basis());
             } else {
                 const BSplineSurface nurbs = toBSplineSurface(surface, surface.uDomain(), surface.vDomain());
                 for (int i = 0; i < nurbs.uPoleCount(); ++i)
