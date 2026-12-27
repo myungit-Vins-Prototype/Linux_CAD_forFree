@@ -97,14 +97,13 @@ void revolveLoops(const Frame3 &frame, const std::vector<ProfileLoop> &loops, bo
             const Curve<2> &basis = basisOf(*segment.curve);
             SurfacePtr surface;
             if (basis.type() == CurveType::Line) {
-                // Il meridiano è già in coordinate locali. Non sottrarre
-                // due punti quasi coincidenti per recuperare la pendenza.
-                const Vec2 d = static_cast<const Line<2> &>(basis).direction();
-                if (d.x() == 0.) {
+                const Vec2 d = b - a;
+                if (std::fabs(d.x()) <= 1e-12 * norm(d)) {
                     surface = std::make_shared<CylindricalSurface>(Frame3(O, Z, X), a.x());
-                } else if (d.y() == 0.) {
+                } else if (std::fabs(d.y()) <= 1e-12 * norm(d)) {
                     surface = std::make_shared<Plane>(Frame3(O + a.y() * Z, Z, X));
                 } else {
+                    // Generatrice orientata verso +Z: il semiangolo ha il coseno positivo.
                     const Vec2 g = d.y() > 0.0 ? d : -d;
                     const double angle = std::atan2(g.x(), g.y());
                     if (std::abs(angle) > angularResolution() && std::abs(angle) < kHalfPi - angularResolution())
