@@ -430,3 +430,57 @@ FK_TEST(ExtendedPoseFreeformPoleEdit) {
         FK_CHECK(writeBodyBinary(source)==saved);
     }
 }
+
+// Riproduce le due configurazioni di FlaconeSephora senza usare il PRT.
+// Le due strisce condividono y=0. z(t)=h*t*(t-.6) torna a zero
+// a distanza 0.6 h dal bordo. Solo il budget del bordo comune conta.
+FK_TEST(ExtendedPoseSharedTrimTolerance) {
+    for (bool both : {false,true}) {
+        const double budget=both ? 1.26864e-3 : 2.22015e-4; // E79 ed E751
+        const double h=budget*1.2;
+        const std::vector<double> knots{0,0,1,1};
+        const auto patch=[&](bool raised) {
+            std::vector<Vec3> poles;
+            for (double x : {0.,1.}) {
+                poles.emplace_back(x,0.,0.);
+                poles.emplace_back(x,h*.5,raised ? -.3*h : 0.);
+                poles.emplace_back(x,h,raised ? .4*h : 0.);
+            }
+            return std::make_shared<BSplineSurface>(1,2,knots,std::vector<double>{0,0,0,1,1,1},2,3,poles);
+        };
+        auto a=patch(true), b=patch(false);
+        const auto map=[&](Vec2 p,Vec2 q) {
+            return std::make_shared<BSplineCurve<2>>(1,knots,std::vector<Vec2>{p,q});
+        };
+        std::vector<Vec3> points{{0,0,0},{1,0,0},a->point(1,1),a->point(0,1),b->point(1,1),b->point(0,1)};
+        std::vector<Body::BuildEdge> edges{{0,1,a->vIso(0),{0,1},budget}};
+        const auto face=[&](bool upper) {
+            auto s=upper?a:b;
+            const int i=upper?2:4, e=int(edges.size());
+            const double v=upper || both ? 1. : h;
+            edges.push_back({1,i,s->uIso(1),{0,1}});
+            edges.push_back({i+1,i,s->vIso(1),{0,1}});
+            edges.push_back({0,i+1,s->uIso(0),{0,1}});
+            std::vector<Body::BuildFin> loop{{0,true,map({0,0},{1,0})},{e,true,map({1,0},{1,v})},
+                {e+1,false,map({0,v},{1,v})},{e+2,false,map({0,0},{0,v})}};
+            if (!upper) {
+                std::reverse(loop.begin(),loop.end());
+                for (auto &f:loop) f.sense=!f.sense;
+            }
+            SurfacePtr support=s;
+            if (!upper && !both) support=std::make_shared<Plane>(Frame3());
+            return Body::BuildFace{support,upper,{loop}};
+        };
+        const auto first=face(true),second=face(false);
+        auto part=Body::buildSheet(points,edges,{first,second});
+        for (auto pose : {Transform3(),turn}) {
+            auto placed=readBodyBinary(writeBodyBinary(transformBody(part,pose)));
+            FK_CHECK(checkBody(placed,{true,true}).empty());
+            FK_CHECK(checkFaceCrossings(placed).empty());
+            placed.edge(EdgeId{0}).tolerance=budget*.5;
+            placed.edge(EdgeId{1}).tolerance=budget*2.;
+            const auto issues=checkFaceCrossings(placed);
+            FK_CHECK(!issues.empty() && issues.front().code==CheckCode::FaceCrossing);
+        }
+    }
+}

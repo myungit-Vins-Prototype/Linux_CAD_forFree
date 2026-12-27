@@ -22,6 +22,7 @@
 #include "fk_surface_algo.h"
 #include "fk_surface_bound_math.h"
 #include "fk_curve_ops.h"
+#include "fk_curve_algo.h"
 #include "fk_curve_surface.h"
 #include "fk_intersect.h"
 
@@ -649,7 +650,36 @@ static bool insideTrim(const Body &body, FaceId face, const Vec3 &p, double tol)
         && classifyPointOnFace(body,face,p-delta,tol) == PointLocation::Inside;
 }
 
-static bool crossesTrim(const Body &body, const Edge &edge, FaceId face) {
+static bool onIncidentVertex(const Body &body, FaceId face, VertexId v, const Vec3 &p, const Vec3 &q) {
+    if (!v.valid()) return false;
+    const auto &vertex=body.vertex(v);
+    if (distance(p,vertex.point)>vertex.tolerance || distance(q,vertex.point)>vertex.tolerance) return false;
+    for (auto loop : body.face(face).loops)
+        for (auto fin : body.finCycle(loop))
+            if (body.finStart(fin)==v) return true;
+    return false;
+}
+
+// I supporti di due facce cucite possono attraversarsi nel tubo di
+// tolleranza del loro spigolo. Non attribuire la tolleranza a tutto il
+// contorno, né a spigoli vicini privi di una relazione topologica.
+static bool onSharedBoundary(const Body &body, FaceId first, FaceId second,
+                             const Vec3 &p, const Vec3 &q) {
+    for (auto loop : body.face(first).loops)
+        for (auto fin : body.finCycle(loop)) {
+            const auto id=body.fin(fin).edge;
+            const auto &edge=body.edge(id);
+            const auto other=edge.forward==fin ? edge.backward : edge.forward;
+            if (other.valid() && body.finFace(other)==second &&
+                curveWithin(*edge.curve,p,edge.range,edge.tolerance) &&
+                curveWithin(*edge.curve,q,edge.range,edge.tolerance)) return true;
+            if (onIncidentVertex(body,second,body.finStart(fin),p,q)) return true;
+        }
+    return false;
+}
+
+static bool crossesTrim(const Body &body, EdgeId id, FaceId face) {
+    const auto &edge=body.edge(id);
     if ((edge.forward.valid() && body.finFace(edge.forward) == face)
         || (edge.backward.valid() && body.finFace(edge.backward) == face)) return false;
     const auto &surface = *body.face(face).surface;
@@ -673,7 +703,9 @@ static bool crossesTrim(const Body &body, const Edge &edge, FaceId face) {
         return norm(cross(p - c.frame().origin(), c.frame().zDir())) - c.radius();
     };
     return transverseHit(*edge.curve, edge.range, hits.parameters, tol, side, [&](const Vec3 &p) {
-        return insideTrim(body,face,p,tol);
+        return insideTrim(body,face,p,tol)
+            && !onIncidentVertex(body,face,body.edgeStart(id),p,p)
+            && !onIncidentVertex(body,face,body.edgeEnd(id),p,p);
     });
 }
 
@@ -770,7 +802,8 @@ static bool splinePatchCrossing(const Body &body, FaceId first, FaceId second,
                 // Il punto su una pezza può risultare interno al dominio
                 // dell'altra solo per effetto del residuo di proiezione.
                 // Ciascun rifilo va interrogato sul proprio supporto.
-                return insideTrim(body,first,t.p,tol) && insideTrim(body,second,q.point,tol);
+                return insideTrim(body,first,t.p,tol) && insideTrim(body,second,q.point,tol)
+                    && !onSharedBoundary(body,first,second,t.p,q.point);
             }
             if ((l.h<0.)==(t.h<0.)) { x=m; l=t; }
             else { y=m; r=t; }
@@ -887,7 +920,8 @@ static bool sectionCrossing(const Body &body, FaceId source, FaceId target, cons
         const auto roots = planeRoots<3>(*curve,span,n,dot(n,plane.frame().origin()),tol);
         const auto side = [&](double t) { return dot(n,curve->point(t)-plane.frame().origin()); };
         return transverseHit(*curve, span, roots.parameters, tol, side, [&](const Vec3 &p) {
-            return insideTrim(body,target,p,tol) && insideTrim(body,source,p,tol);
+            return insideTrim(body,target,p,tol) && insideTrim(body,source,p,tol)
+                && !onSharedBoundary(body,source,target,p,p);
         });
     };
     if (s.type()==SurfaceType::Cone) {
@@ -963,7 +997,7 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
             const auto e = item.edge.valid() ? item.edge : at->edge;
             const auto f = item.face.valid() ? item.face : at->face;
             if (body.face(f).surface->type()==SurfaceType::BSpline) continue;
-            if (crossesTrim(body, body.edge(e), f))
+            if (crossesTrim(body, e, f))
                 return {{CheckCode::FaceCrossing, "lo spigolo " + std::to_string(e.index)
                          + " attraversa la faccia " + std::to_string(f.index)}};
         }
