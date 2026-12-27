@@ -4452,3 +4452,29 @@ FK_TEST(DraftPocketAxialTip) {
         }
     }
 }
+
+FK_TEST(DraftTipAtMovedContact) {
+    const auto source=mixedSource();
+    // (18 + 2 sin(a)) tan(a) = 2.
+    double lo=0., hi=.2;
+    for (int i=0;i<60;++i) {
+        const double a=.5*(lo+hi);
+        if ((18.+2.*std::sin(a))*std::tan(a)<2.) lo=a;
+        else hi=a;
+    }
+    const double axisLimit=std::atan(2./18.);
+    for (auto pose : {Transform3(),draftPose}) {
+        const auto body=readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        for (double a : {lo-.00001,hi+.00001,6.28*kPi/180.,6.31*kPi/180.,6.34*kPi/180.,
+                         axisLimit-.00001,axisLimit+.00001}) {
+            const auto result=draftFaces(body,draftSideFaces(body,up),pose.applyToPoint({}),up,a);
+            checkDraftVolume(result,mixedVolume(a));
+            checkConeRails(result);
+            const auto tip=pose.applyToPoint({2.,2.,2./std::tan(a)});
+            bool found=false;
+            for (auto v : result.vertices()) found|=distance(result.vertex(v).point,tip)<=linearResolution();
+            FK_CHECK(found==(a>hi));
+        }
+    }
+}

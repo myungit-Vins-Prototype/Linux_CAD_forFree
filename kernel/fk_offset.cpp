@@ -3518,8 +3518,11 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     generators.insert(fin.edge.index);
                 }
             }
-            if (radius(start)>=-tolerance || radius(end)>=-tolerance) continue;
             const auto cap = other(fid);
+            // Sul cilindro conta la quota di tangenza spostata,
+            // non quella del vecchio bordo (asse del cilindro).
+            if (support(cap)->type()!=SurfaceType::Cylinder &&
+                (radius(start)>=-tolerance || radius(end)>=-tolerance)) continue;
             const auto cornerData = support(cap)->type()==SurfaceType::Cylinder
                 ? mixedCorner(body,fin.edge,fid,body.otherFin(fid)) : std::nullopt;
             auto left = fin.previous, right = fin.next;
@@ -4209,17 +4212,24 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     loop.push_back({rawEdgeOf.at(e),sense,std::make_shared<Line<2>>(Vec2(u,v),Vec2(0.,slope)),tolerance});
                     continue;
                 }
+                // Vicino al polo pochi ulp sul punto globale diventano
+                // rumore angolare. Portare i poli nel sistema del cono
+                // prima di valutare la curva, senza cambiare il parametro.
+                CurvePtr<3> localSeam;
+                if (junctions.count(e) && targetSupport->type()==SurfaceType::Cone) {
+                    const auto &cone=static_cast<const ConicalSurface &>(*targetSupport);
+                    localSeam=transformCurve(targetEdge.curve,Transform3::fromFrame(cone.frame()).inverted());
+                }
                 const bool aligned = parallelSense(targetEdge,sourceEdge);
                 const auto uvAt = [&](double t) {
                     const double fraction = (t - targetEdge.range.lo) / targetEdge.range.length();
                     const double source = sourceEdge.range.lo + (aligned ? fraction : 1.0 - fraction) * sourceEdge.range.length();
-                    if (junctions.count(e) && targetSupport->type()==SurfaceType::Cone) {
+                    if (localSeam) {
                         // La vecchia quota può trovarsi oltre l'apice.
                         // Ricavare la fase sul ramo positivo del nuovo bordo.
                         const auto &cone = static_cast<const ConicalSurface &>(*targetSupport);
-                        const auto &frame = cone.frame();
-                        const auto p = frame.toLocal(targetEdge.curve->point(t));
-                        const auto mid = frame.toLocal(targetEdge.curve->point(.5));
+                        const auto p = localSeam->point(t);
+                        const auto mid = localSeam->point(.5);
                         const double phase = std::atan2(mid.y(),mid.x());
                         const double u = phase+std::remainder(std::atan2(p.y(),p.x())-phase,kTwoPi);
                         return Vec3(u,p.z()/std::cos(cone.semiAngle()),0.);

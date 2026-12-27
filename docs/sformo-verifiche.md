@@ -34,6 +34,12 @@ Il trattamento dell'apice si attiva anche per un cono sostitutivo da solo. Serve
 
 Campagne dopo il punto 4 invariate rispetto al punto 3, compreso il rilievo 911.
 
+### 5. Apice vicino all'inizio del raccordo
+
+Confermata la deduzione. Per il caso R2 l'apice è a z = 2/tan(a). Il contatto del cilindro superiore con il fianco è a z = 18 + 2 sin(a). La soglia è 6,2648458014°, mentre l'asse è raggiunto a 6,3401917459°. La decisione usa la distanza con segno del contatto ricostruito dall'apice. Per evitare perdita di precisione angolare vicino al polo, si trasformano i poli della curva nel riferimento del cono prima di valutarla. `DraftTipAtMovedContact` verifica il volume e la presenza o assenza dell'apice su entrambi i lati delle due quote (±0,00001 rad), oltre a 6,28°, 6,31° e 6,34°.
+
+Dopo il punto 5, rb invariato rispetto al punto 3 e sh a 426 esatti più 11 validi.
+
 ## Intersezioni tra sformo e raccordi misti
 
 Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.
