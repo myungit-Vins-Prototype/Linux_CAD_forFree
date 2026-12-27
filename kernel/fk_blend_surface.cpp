@@ -3089,6 +3089,12 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
 
     for (const LoopChain &chain : chains) {
         const int n = int(chain.fins.size());
+        // Nelle reti con calotte e mitre serve il supporto analitico dei
+        // rami. I contorni lisci isolati mantengono le isocurve della guida.
+        const bool analyticNetwork=!corners.empty() ||
+            std::any_of(chain.joints.begin(),chain.joints.end(),[](Joint j) {
+                return j==Joint::Mitre || j==Joint::MitreA;
+            });
         // Convessita' dalla sezione a meta' della prima fin, con le facce viste come piani.
         const ChainFin &first = chain.fins.front();
         const Edge &firstEdge = body.edge(first.edge);
@@ -5136,7 +5142,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             Body::BuildFace face;
             face.surface = piece.surface;
             face.sense = faceSense;
-            const bool analytic = !body.isSheet() && !chamfer && !profile && !tangentRunout && piece.contactA>=0 && piece.contactB>=0 &&
+            const bool analytic = analyticNetwork && !body.isSheet() && !chamfer && !profile && !tangentRunout && piece.contactA>=0 && piece.contactB>=0 &&
                 piece.a==cf.a && piece.b==cf.b &&
                 detail::rollingSupport(body.face(piece.a),body.face(piece.b),body.edge(cf.edge),size,convex,face,
                                        model.edges[std::size_t(piece.contactA)],model.edges[std::size_t(piece.contactB)]);

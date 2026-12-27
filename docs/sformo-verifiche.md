@@ -58,6 +58,12 @@ Sulla piccola sezione conica interna il bordo rettilineo rispettava lo scarto di
 
 Il volume passa da 1795,976109 e 1795,976315 nelle due pose a 1795,977004 mm³. Il riferimento per sezioni è 1795,977005. `DraftShellSmallConeSection` verifica il volume e la tangenza in tre pose con rilettura, allo spessore originale e a ±0,001 mm dalla scomparsa della sezione sul fondo. Nessun cambiamento nelle sonde rb [0,2200) e sh [0,600).
 
+### Compatibilità dei rifili dopo Raggio
+
+La prima applicazione delle primitive analitiche anche ai contorni lisci cambiava le isocurve di rifilo. Fallivano BlendJunctionSaddle e BlendClosedPlanarTangentContourUsesLocalTrims, cambiavano le dipendenze in Parallelepipedo e la topologia in L407-P3. I rami analitici sono ora circoscritti alle reti con calotte o tagli a mitra. Entrambi i test passano invariati. Le prove mirate sui due PRT ripristinano l’estensione e la topologia precedenti. Ripetuti rb [0,2200) e sh [0,600) senza perdite.
+
+Nel confronto esteso cambia un successo sperimentale, il seme 4077. Era già rifiutato in `a30fa6c`. Con quattro verticali raccordati e il bordo del fondo propagato su un contorno tutto tangente resta un limite di Sformo. La costruzione con supporti analitici è possibile, ma resta da conservare la parametrizzazione dei rifili per questa famiglia.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

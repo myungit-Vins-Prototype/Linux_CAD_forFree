@@ -828,6 +828,9 @@ Body blendPlanarChains(const Body &input, const std::vector<EdgeId> &selected, d
             }
         }
 
+        const bool hasMitre=std::any_of(vertices.begin(),vertices.end(),[](const ChainVertex &v) {
+            return v.joint==Joint::Sharp;
+        });
         // Topologia: T e fianchi accorciati, spigoli verticali e di estremita' accorciati, facce nuove.
         const int planeFace = model.faceIndex.at(chain.plane.index);
         for (int i = 0; i < n; ++i) {
@@ -866,7 +869,7 @@ Body blendPlanarChains(const Body &input, const std::vector<EdgeId> &selected, d
             loop.push_back({fin.wallEdge, fin.sense, nullptr, 0.0});
             loop.push_back({b.connector, b.connectorFromWall, nullptr, 0.0});
             auto &face=model.faces[std::size_t(fin.face)];
-            if (!body.isSheet() && !chamfer)
+            if (hasMitre && !body.isSheet() && !chamfer)
                 detail::rollingSupport(body.face(chain.plane),body.face(fin.wall),body.edge(fin.edge),
                                        size,convex,face,model.edges[std::size_t(fin.inPlaneEdge)],
                                        model.edges[std::size_t(fin.wallEdge)]);
