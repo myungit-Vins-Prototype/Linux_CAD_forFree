@@ -1,0 +1,590 @@
+#include "fk_shell_draft.h"
+#include "fk_blend.h"
+#include "fk_body_check.h"
+#include "fk_boolean.h"
+#include "fk_bspline_surface.h"
+#include "fk_draft.h"
+#include "fk_exchange.h"
+#include "fk_extrude.h"
+#include "fk_history_tools.h"
+#include "fk_offset.h"
+#include "fk_precision.h"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace ForgeCad::Kernel::detail {
+namespace {
+using Supports = std::pair<int, int>;
+Supports pairOf(int a, int b) { return std::minmax(a, b); }
+struct Unsupported {};
+void requireSupport(bool condition) {
+    if (!condition) throw Unsupported{};
+}
+
+Vec3 outward(const Face &face) { return face.surface->normal(0, 0) * (face.sense ? 1. : -1.); }
+
+std::vector<FaceId> neighbours(const Body &b, FaceId f) {
+    std::vector<FaceId> ids;
+    requireSupport(b.face(f).loops.size() == 1);
+    for (auto fin : b.loopFins(b.face(f).loops.front())) ids.push_back(b.finFace(b.otherFin(fin)));
+    return ids;
+}
+
+// Sezione estrema di un cono ritagliato da un cilindro sulla base larga.
+// Anche oltre l'apice apparente può restare una lente fra due arresti
+// sulla stessa generatrice. La sua presenza dipende dal massimo di
+// X - m rho, non dal solo raggio al contatto cilindro-fianco.
+struct Lens {
+    FaceId cone, cylinder, back;
+    Vec3 center, x, y, z;
+    double angle, radius, rho, dx, first, last;
+};
+
+void insertLens(RawModel &model, const Lens &lens, int cylinder, int back) {
+    const Vec3 o = lens.center, x = lens.x, y = lens.y, z = lens.z;
+    const double a = lens.angle, r = lens.radius, R = lens.rho, dx = lens.dx, lo = lens.first, hi = lens.last;
+    const auto at = [&](double u) {
+        const double h = -r * std::sin(u), d = dx + r * std::cos(u), rho = R - h * std::tan(a);
+        requireSupport(rho > linearResolution() && rho + d > 0.);
+        return o + d * x + h * z + std::sin(.5 * (u + a)) * std::sqrt(2. * r * (rho + d) / std::cos(a)) * y;
+    };
+    auto &wall = model.faces.at(back).loops.front(), &arc = model.faces.at(cylinder).loops.front();
+    int edge = -1;
+    for (auto &i : wall)
+        for (auto &j : arc)
+            if (i.edge == j.edge) {
+                requireSupport(edge < 0);
+                edge = i.edge;
+            }
+    requireSupport(edge >= 0);
+    const auto original = model.edges.at(edge);
+    requireSupport(original.curve->type() == CurveType::Ellipse || original.curve->type() == CurveType::Circle);
+    auto curve = original.curve;
+    auto bound = [&](double t) { return dot(curve->point(t) - o, z); };
+    auto domain = original.range;
+    const bool increasing = bound(domain.hi) > bound(domain.lo);
+    auto parameter = [&](const Vec3 &p) {
+        double u = domain.lo, v = domain.hi;
+        for (int i = 0; i < 60; ++i) {
+            double q = .5 * (u + v);
+            if ((bound(q) < dot(p - o, z)) == increasing)
+                u = q;
+            else
+                v = q;
+        }
+        requireSupport(distance(curve->point(v), p) <= linearResolution());
+        return v;
+    };
+    const auto p = at(increasing ? hi : lo), q = at(increasing ? lo : hi);
+    double u = parameter(p), v = parameter(q);
+    requireSupport(domain.lo < u && u < v && v < domain.hi && distance(p, q) > linearResolution());
+    auto seam = fitCurve([&](double t) { return at(increasing ? hi - t * (hi - lo) : lo + t * (hi - lo)); }, {0., 1.}, {},
+                         marchingFitTolerance());
+    const int first = int(model.points.size()), last = first + 1;
+    model.points.push_back(p);
+    model.points.push_back(q);
+    const int tail = int(model.edges.size()), rail = tail + 1, trim = tail + 2;
+    model.edges[edge] = {original.start, first, curve, true, {domain.lo, u}};
+    model.edges.push_back({last, original.end, curve, true, {v, domain.hi}});
+    model.edges.push_back({first, last, std::make_shared<Line<3>>(p, q - p), true, {0., distance(p, q)}});
+    model.edges.push_back({first, last, seam, true, {0., 1.}});
+    auto split = [&](std::vector<RawFin> &loop, int middle) {
+        auto it = std::find_if(loop.begin(), loop.end(), [&](const RawFin &fin) { return fin.edge == edge; });
+        requireSupport(it != loop.end());
+        const bool forward = it->sense;
+        loop.insert(loop.erase(it), {{forward ? edge : tail, forward}, {middle, forward}, {forward ? tail : edge, forward}});
+        return forward;
+    };
+    const bool forward = split(wall, rail);
+    requireSupport(split(arc, trim) != forward);
+    auto support = std::make_shared<ConicalSurface>(Frame3(o, z, x), -a, R);
+    model.faces.push_back({support, true, {{{trim, forward}, {rail, !forward}}}});
+}
+
+Body restoreLenses(const Body &b, const std::vector<Lens> &lenses, std::map<int, int> &parents) {
+    RawModel model;
+    std::map<int, int> points, edges, faces;
+    std::vector<int> origins;
+    for (auto id : b.vertices()) {
+        points.emplace(id.index, int(model.points.size()));
+        model.points.push_back(b.vertex(id).point);
+    }
+    for (auto id : b.edges()) {
+        const auto &e = b.edge(id);
+        edges.emplace(id.index, int(model.edges.size()));
+        model.edges.push_back({points.at(b.edgeStart(id).index), points.at(b.edgeEnd(id).index), e.curve, true, e.range});
+    }
+    for (auto id : b.faces()) {
+        const auto &f = b.face(id);
+        int parent = parents.at(id.index);
+        faces.emplace(parent, int(model.faces.size()));
+        origins.push_back(parent);
+        RawFace face{f.surface, f.sense, {}};
+        for (auto loop : f.loops) {
+            face.loops.emplace_back();
+            for (auto use : b.loopFins(loop)) {
+                const auto &fin = b.fin(use);
+                face.loops.back().emplace_back(edges.at(fin.edge.index), fin.sense, fin.pcurve, fin.pcurveTolerance);
+            }
+        }
+        model.faces.push_back(std::move(face));
+    }
+    for (const auto &lens : lenses) {
+        insertLens(model, lens, faces.at(lens.cylinder.index), faces.at(lens.back.index));
+        origins.push_back(lens.cone.index);
+    }
+    AssemblyMap map;
+    auto result = assembleBody(model, true, nullptr, &map);
+    parents.clear();
+    for (std::size_t i = 0; i < origins.size(); ++i) {
+        requireSupport(map.faces.at(i).valid());
+        parents.emplace(map.faces[i].index, origins[i]);
+    }
+    return result;
+}
+
+struct ActiveCap {};
+// La sola adiacenza a due cilindri non certifica la forma di una pezza
+// libera. Per contrarla riconoscere la rete omogenea di draftedCap,
+// compreso il polo comune. Un toro deve avere lo stesso asse del cono.
+void checkCorner(const Body &b, FaceId patch, const ConicalSurface &cone, FaceId base, Vec3 x, Vec3 y, double r) {
+    const auto &face = b.face(patch);
+    const auto &frame = cone.frame();
+    const auto z = outward(b.face(base));
+    const auto o = frame.origin() + z * (dot(b.face(base).surface->point(0, 0) - frame.origin(), z) - r);
+    const double a = dot(z, frame.zDir()) > 0. ? -cone.semiAngle() : cone.semiAngle();
+    const double rho = cone.referenceRadius() - (dot(o - frame.origin(), z) + r * std::sin(a)) * std::tan(a);
+    const double delta = rho - r * std::cos(a);
+    const double eps = linearResolution();
+    requireSupport(face.sense && rho > eps);
+    if (face.surface->type() == SurfaceType::Torus) {
+        const auto &t = static_cast<const ToroidalSurface &>(*face.surface);
+        requireSupport(distance(t.frame().origin(), o) <= eps && norm(cross(t.frame().zDir(), z)) <= angularResolution() &&
+                       std::abs(delta - t.majorRadius()) <= eps && std::abs(r - t.minorRadius()) <= eps);
+        return;
+    }
+    const auto &s = static_cast<const BSplineSurface &>(*face.surface);
+    requireSupport(!s.isUPeriodic() && !s.isVPeriodic() && s.uBreakpoints(s.uDomain()).size() == 2 &&
+                   s.vBreakpoints(s.vDomain()).size() == 2);
+    requireSupport(s.uDegree() == 2 && s.vDegree() == 2 && s.uPoleCount() == 3 && s.vPoleCount() == 3);
+    requireSupport(std::abs(dot(x, y)) <= angularResolution());
+    if (dot(cross(x, y), z) < 0.) std::swap(x, y);
+    const double mid = delta + r * (1. - std::sin(a)) / std::cos(a);
+    const double w = std::cos(.5 * (kHalfPi - a));
+    requireSupport(mid > std::max(0., std::sqrt(2.) * delta) + eps);
+    for (int i = 0; i < 3; ++i) {
+        Vec3 u = i == 0 ? x : i == 1 ? x + y : y;
+        requireSupport(distance(s.pole(i, 0), o + z * r * std::sin(a) + rho * u) <= eps &&
+                       distance(s.pole(i, 1), o + r * z + mid * u) <= eps &&
+                       distance(s.pole(i, 2), o + delta * (x + y) + r * z) <= eps);
+        for (int j = 0; j < 3; ++j)
+            requireSupport(std::abs(s.weight(i, j) - (i == 1 ? std::sqrt(.5) : 1.) * (j == 1 ? w : 1.)) <=
+                           angularResolution());
+    }
+}
+
+// I piani seguono la storia dell'estrusione. La coppia di appoggi tangenti
+// identifica il raccordo. Le quattro adiacenze identificano il toro.
+std::map<int, int> identifyFaces(const Body &b, const Body &inner, const BodyHistory &stage,
+                                 const std::map<int, int> &parents, const std::map<Supports, FaceId> &cones,
+                                 const std::map<Supports, FaceId> &transverse, const std::vector<FaceId> &patches,
+                                 const Vec3 &z, double sine) {
+    const double eps = linearResolution(), ang = angularResolution();
+    std::map<int, int> sources;
+    for (auto id : inner.faces())
+        if (inner.face(id).surface->type() == SurfaceType::Plane) {
+            for (auto link : stage.origins(EntityKind::Face, id.index))
+                if (link.kind == EntityKind::Face && parents.count(link.index))
+                    requireSupport(sources.emplace(id.index, parents.at(link.index)).second);
+        }
+    requireSupport(sources.size() == parents.size());
+    for (auto id : inner.faces()) {
+        const auto &f = inner.face(id);
+        auto type = f.surface->type();
+        if (type != SurfaceType::Cylinder && type != SurfaceType::Cone) continue;
+        std::set<int> rails;
+        for (auto fin : inner.loopFins(f.loops.front())) {
+            auto adj = inner.finFace(inner.otherFin(fin));
+            if (inner.face(adj).surface->type() != SurfaceType::Plane) continue;
+            const auto n = outward(inner.face(adj));
+            if (type == SurfaceType::Cylinder) {
+                auto &c = static_cast<const CylindricalSurface &>(*f.surface);
+                if (std::abs(dot(n, c.frame().zDir())) > ang ||
+                    std::abs(dot(n, inner.face(adj).surface->point(0, 0) - c.frame().origin()) - c.radius()) > eps)
+                    continue;
+            } else if (std::abs(dot(n, z) - sine) > ang)
+                continue;
+            rails.insert(sources.at(adj.index));
+        }
+        requireSupport(rails.size() == 2);
+        auto k = pairOf(*rails.begin(), *rails.rbegin());
+        const auto &rounds = type == SurfaceType::Cylinder ? transverse : cones;
+        requireSupport(rounds.count(k));
+        sources[id.index] = rounds.at(k).index;
+    }
+    for (auto id : inner.faces())
+        if (!sources.count(id.index)) {
+            requireSupport(inner.face(id).surface->type() == SurfaceType::Torus);
+            std::set<int> ids;
+            for (auto f : neighbours(inner, id)) ids.insert(sources.at(f.index));
+            for (auto patch : patches) {
+                std::set<int> orig;
+                for (auto f : neighbours(b, patch)) orig.insert(f.index);
+                if (ids == orig) requireSupport(sources.emplace(id.index, patch.index).second);
+            }
+            requireSupport(sources.count(id.index));
+        }
+    return sources;
+}
+
+void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &sources,
+                    const std::map<Supports, FaceId> &cones, const std::map<Supports, FaceId> &transverse,
+                    const std::map<Supports, double> &vertical, const std::map<Supports, double> &horizontal, const Vec3 &z,
+                    double angle, double t, const std::function<Vec3(FaceId)> &point) {
+    const double eps = linearResolution(), ang = angularResolution(), cosine = std::cos(angle);
+    // Ogni supporto deve coincidere con il parallelo della propria origine.
+    // Esclude anche propagazioni del Raggio su fianchi non richiesti.
+    std::set<int> used;
+    for (auto f : inner.faces()) {
+        const auto &face = inner.face(f);
+        const auto parent = FaceId(sources.at(f.index));
+        const auto &source = b.face(parent);
+        requireSupport(used.insert(parent.index).second && face.surface->type() == source.surface->type());
+        const auto &s = *face.surface;
+        switch (s.type()) {
+        case SurfaceType::Plane: {
+            auto n = outward(face);
+            requireSupport(distance(n, outward(source)) <= ang && std::abs(dot(n, point(parent) - s.point(0, 0))) <= eps);
+            for (auto v : inner.vertices()) requireSupport(dot(n, inner.vertex(v).point - point(parent)) <= eps);
+            break;
+        }
+        case SurfaceType::Cone: {
+            const auto &a = static_cast<const ConicalSurface &>(s),
+                       &c = static_cast<const ConicalSurface &>(*source.surface);
+            auto d = a.frame().origin() - c.frame().origin();
+            requireSupport(face.sense && norm(cross(a.frame().zDir(), z)) <= ang && norm(cross(d, z)) <= eps &&
+                           std::abs(a.semiAngle() * dot(a.frame().zDir(), z) + angle) <= ang &&
+                           std::abs(a.referenceRadius() - c.referenceRadius() + dot(d, z) * std::tan(angle) + t / cosine) <=
+                               eps);
+            break;
+        }
+        case SurfaceType::Cylinder: {
+            const auto &a = static_cast<const CylindricalSurface &>(s),
+                       &c = static_cast<const CylindricalSurface &>(*source.surface);
+            auto axis = c.frame().zDir();
+            requireSupport(face.sense && norm(cross(a.frame().zDir(), axis)) <= ang &&
+                           norm(cross(a.frame().origin() - c.frame().origin(), axis)) <= eps &&
+                           std::abs(a.radius() - c.radius() + t) <= eps);
+            break;
+        }
+        case SurfaceType::Torus: {
+            const auto &a = static_cast<const ToroidalSurface &>(s),
+                       &c = static_cast<const ToroidalSurface &>(*source.surface);
+            requireSupport(face.sense && distance(a.frame().origin(), c.frame().origin()) <= eps &&
+                           norm(cross(a.frame().zDir(), z)) <= ang && std::abs(a.majorRadius() - c.majorRadius()) <= eps &&
+                           std::abs(a.minorRadius() - c.minorRadius() + t) <= eps);
+            break;
+        }
+        default:
+            requireSupport(false);
+        }
+    }
+    for (auto e : inner.edges()) requireSupport(inner.edge(e).tolerance <= eps);
+    for (auto &entry : vertical) requireSupport(used.count(cones.at(entry.first).index));
+    for (auto &entry : horizontal) requireSupport(used.count(transverse.at(entry.first).index));
+}
+
+Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, BodyHistory *history) {
+    requireSupport(t > linearResolution() && b.shells().size() == 1 && removed.size() <= 1 && !b.isSheet());
+    const double eps = linearResolution(), ang = angularResolution();
+    Vec3 z;
+    double angle = 0.;
+    std::vector<FaceId> planes, patches;
+    std::map<Supports, FaceId> cones, transverse;
+    for (auto id : b.faces()) {
+        const auto &face = b.face(id);
+        requireSupport(bool(face.surface));
+        const auto &surface = *face.surface;
+        requireSupport(face.loops.size() == 1);
+        auto type = surface.type();
+        if (type == SurfaceType::Plane) {
+            planes.push_back(id);
+            continue;
+        }
+        if (type == SurfaceType::Torus || type == SurfaceType::BSpline) {
+            patches.push_back(id);
+            continue;
+        }
+        requireSupport(face.sense && (type == SurfaceType::Cone || type == SurfaceType::Cylinder));
+        if (type == SurfaceType::Cone) {
+            const auto &c = static_cast<const ConicalSurface &>(surface);
+            const auto axis = c.frame().zDir() * (c.semiAngle() > 0. ? -1. : 1.);
+            if (!angle) {
+                angle = std::abs(c.semiAngle());
+                z = axis;
+            }
+            requireSupport(angle > ang && norm(axis - z) <= ang && std::abs(angle - std::abs(c.semiAngle())) <= ang);
+        }
+        std::vector<int> supports;
+        for (auto other : neighbours(b, id)) {
+            const auto &p = b.face(other);
+            requireSupport(bool(p.surface));
+            if (p.surface->type() != SurfaceType::Plane) continue;
+            const auto n = outward(p);
+            if (type == SurfaceType::Cone) {
+                if (std::abs(dot(n, z) - std::sin(angle)) > ang) continue;
+                auto &c = static_cast<const ConicalSurface &>(surface);
+                requireSupport(std::abs(dot(n, p.surface->point(0, 0) - c.frame().origin()) -
+                                        c.referenceRadius() * std::cos(angle)) <= eps);
+            } else {
+                auto &c = static_cast<const CylindricalSurface &>(surface);
+                if (std::abs(dot(n, c.frame().zDir())) > ang ||
+                    std::abs(dot(n, p.surface->point(0, 0) - c.frame().origin()) - c.radius()) > eps)
+                    continue;
+            }
+            supports.push_back(other.index);
+        }
+        requireSupport(supports.size() == 2);
+        auto &rounds = type == SurfaceType::Cone ? cones : transverse;
+        requireSupport(rounds.emplace(pairOf(supports[0], supports[1]), id).second);
+    }
+    requireSupport(!cones.empty() && (!transverse.empty() || !patches.empty()));
+    const double sine = std::sin(angle), cosine = std::cos(angle);
+    FaceId start, end;
+    std::vector<FaceId> sides;
+    for (auto f : planes) {
+        for (auto v : b.vertices())
+            requireSupport(dot(b.vertex(v).point - b.face(f).surface->point(0, 0), outward(b.face(f))) <= eps);
+        const auto n = outward(b.face(f));
+        if (norm(n + z) <= ang) {
+            requireSupport(!start.valid());
+            start = f;
+        } else if (norm(n - z) <= ang) {
+            requireSupport(!end.valid());
+            end = f;
+        } else {
+            requireSupport(std::abs(dot(n, z) - sine) <= ang);
+            sides.push_back(f);
+        }
+    }
+    requireSupport(start.valid() && end.valid() && sides.size() >= 3);
+    const auto open = [&](FaceId f) { return !removed.empty() && f == removed.front(); };
+    requireSupport(removed.empty() || open(start) || open(end));
+    // L'utensile attraversa l'apertura: nessuna faccia coplanare
+    // artificiale nel taglio del bordo esterno eventualmente raccordato.
+    const auto point = [&](FaceId f) { return b.face(f).surface->point(0, 0) - outward(b.face(f)) * (open(f) ? -t : t); };
+    const auto origin = point(start);
+    const double height = dot(point(end) - origin, z);
+    requireSupport(height > eps && (removed.empty() || height > t + eps));
+    const Frame3 frame(origin, z, static_cast<const Plane &>(*b.face(start).surface).frame().xDir());
+    auto az = [&](FaceId id) {
+        auto n = outward(b.face(id));
+        return std::atan2(dot(n, frame.yDir()), dot(n, frame.xDir()));
+    };
+    std::sort(sides.begin(), sides.end(), [&](FaceId l, FaceId r) { return az(l) < az(r); });
+    int count = int(sides.size());
+    std::vector<Vec3> corners;
+    std::map<Supports, double> vertical, horizontal;
+    bool toroidal = false;
+    for (auto &[key, id] : transverse) {
+        requireSupport(key.first == start.index || key.first == end.index || key.second == start.index ||
+                       key.second == end.index);
+        if (!removed.empty() && (key.first == removed[0].index || key.second == removed[0].index)) continue;
+        double r = static_cast<const CylindricalSurface &>(*b.face(id).surface).radius() - t;
+        if (r > eps) horizontal.emplace(key, r);
+    }
+    for (auto patch : patches) {
+        FaceId base, cone, flat;
+        std::vector<FaceId> walls;
+        double radius = 0.;
+        bool active = false;
+        for (auto f : neighbours(b, patch)) {
+            const auto &s = *b.face(f).surface;
+            if (s.type() == SurfaceType::Cone) {
+                requireSupport(!cone.valid());
+                cone = f;
+                continue;
+            }
+            if (s.type() == SurfaceType::Plane) {
+                requireSupport(!flat.valid());
+                flat = f;
+                continue;
+            }
+            requireSupport(s.type() == SurfaceType::Cylinder);
+            double r = static_cast<const CylindricalSurface &>(s).radius();
+            requireSupport(!radius || std::abs(radius - r) <= eps);
+            radius = r;
+            for (auto &[key, id] : transverse)
+                if (f == id) {
+                    FaceId p(key.first), q(key.second);
+                    if (p != start && p != end) std::swap(p, q);
+                    requireSupport(!base.valid() || p == base);
+                    base = p;
+                    walls.push_back(q);
+                    active |= horizontal.count(key) != 0;
+                }
+        }
+        requireSupport(cone.valid() && walls.size() == 2 && base.valid());
+        auto key = pairOf(walls[0].index, walls[1].index);
+        requireSupport(cones.count(key) && cones.at(key) == cone);
+        requireSupport(b.face(patch).surface->type() == SurfaceType::Torus ? flat == base : !flat.valid());
+        checkCorner(b, patch, static_cast<const ConicalSurface &>(*b.face(cone).surface), base,
+                    normalized(outward(b.face(walls[0])) - sine * z), normalized(outward(b.face(walls[1])) - sine * z),
+                    radius);
+        if (active) {
+            if (b.face(patch).surface->type() == SurfaceType::BSpline) throw ActiveCap{};
+            toroidal = true;
+        }
+    }
+    std::vector<Lens> lenses;
+    // In sezione il raggio residuo è affine in z. Per le intersezioni
+    // miste scegliamo il piano in cui vale proprio il raggio trasversale
+    // residuo. Un unico raccordo sul prisma produce così la mitra corretta,
+    // senza propagare il secondo raggio lungo le tangenze del primo.
+    // Sul toro, invece, la propagazione è richiesta e si parte dalla
+    // base più larga. In entrambi i casi ricontrolliamo i supporti finali.
+    double shift = 0.;
+    if (!horizontal.empty() && !toroidal) {
+        const auto &c = static_cast<const ConicalSurface &>(*b.face(cones.begin()->second).surface);
+        shift = (c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine -
+                 horizontal.begin()->second) /
+                std::tan(angle);
+    }
+    int seen = 0;
+    for (int i = 0; i < count; ++i) {
+        auto l = sides[(i + count - 1) % count], r = sides[i];
+        const auto a = outward(b.face(l)), d = outward(b.face(r));
+        const double det = dot(cross(a, d), z);
+        requireSupport(det > ang);
+        auto p = origin + (cross(d, z) * dot(point(l) - origin - shift * z, a) +
+                           cross(z, a) * dot(point(r) - origin - shift * z, d)) /
+                              det;
+        corners.push_back(p);
+        auto key = pairOf(l.index, r.index);
+        if (!cones.count(key)) {
+            auto adj = neighbours(b, l);
+            requireSupport(std::find(adj.begin(), adj.end(), r) != adj.end());
+            continue;
+        }
+        ++seen;
+        const auto &c = static_cast<const ConicalSurface &>(*b.face(cones.at(key)).surface);
+        double radius = c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine;
+        double stop = 0.;
+        for (auto f : {l, r}) {
+            auto k = pairOf(start.index, f.index);
+            if (horizontal.count(k)) stop = horizontal.at(k) * (1. + sine);
+        }
+        if (radius - stop * std::tan(angle) > eps)
+            vertical.emplace(key, radius - shift * std::tan(angle));
+        else if (radius > eps && stop > 0.) {
+            const bool left = horizontal.count(pairOf(start.index, l.index)) != 0;
+            const auto back = left ? r : l;
+            const auto k = pairOf(start.index, left ? l.index : r.index);
+            requireSupport(!horizontal.count(pairOf(start.index, back.index)));
+            const double rr = horizontal.at(k), R = radius - rr * std::tan(angle), dx = R - rr / cosine;
+            const auto x = normalized((left ? a : d) - sine * z), radial = normalized((left ? d : a) - sine * z);
+            const double m = dot(x, radial);
+            const auto y = normalized(radial - m * x);
+            const double phase = -std::atan(m * std::tan(angle));
+            const double limit = (m * R - dx) * std::cos(phase) / rr;
+            if (limit < 1.) {
+                requireSupport(limit > -1.);
+                double span = std::acos(limit);
+                requireSupport(phase - span > -angle && phase + span < kHalfPi && R > eps);
+                auto center = c.frame().origin();
+                center += z * (rr + dot(origin - center, z));
+                lenses.push_back(
+                    {cones.at(key), transverse.at(k), back, center, x, y, z, angle, rr, R, dx, phase - span, phase + span});
+            }
+        }
+    }
+    requireSupport(seen == int(cones.size()));
+    ProfileRegion profile;
+    for (int i = 0; i < count; ++i) {
+        auto p = frame.toLocal(corners[i]), q = frame.toLocal(corners[(i + 1) % count]);
+        requireSupport(dot(q - p, frame.toLocal(origin + cross(z, outward(b.face(sides[i]))))) > eps);
+        Vec2 a(p.x(), p.y()), d(q.x() - p.x(), q.y() - p.y());
+        profile.outer.segments.push_back({std::make_shared<Line<2>>(a, d), {0., norm(d)}, sides[i].index});
+    }
+    ExtrusionProvenance provenance;
+    auto blank = makeExtrusion(frame, profile, height, &provenance);
+    std::map<int, int> parents;
+    for (auto &f : provenance.faces)
+        parents[f.face.index] = f.role == ExtrusionFaceRole::Start ? start.index
+                                : f.role == ExtrusionFaceRole::End ? end.index
+                                                                   : f.source;
+    auto roll = [&](const std::map<Supports, double> &rounds) {
+        if (rounds.empty()) return;
+        std::vector<EdgeId> edges;
+        const double size = rounds.begin()->second;
+        for (auto e : blank.edges()) {
+            auto &edge = blank.edge(e);
+            int i = blank.finFace(edge.forward).index, j = blank.finFace(edge.backward).index;
+            if (!parents.count(i) || !parents.count(j)) continue;
+            auto key = pairOf(parents.at(i), parents.at(j));
+            if (!rounds.count(key)) continue;
+            requireSupport(std::abs(rounds.at(key) - size) <= eps);
+            edges.push_back(e);
+        }
+        requireSupport(edges.size() == rounds.size());
+        BodyHistory stage;
+        blank = blendEdges(blank, edges, size, false, &stage);
+        std::map<int, int> next;
+        for (auto id : blank.faces())
+            if (blank.face(id).surface->type() == SurfaceType::Plane)
+                for (auto link : stage.origins(EntityKind::Face, id.index))
+                    if (link.kind == EntityKind::Face && parents.count(link.index))
+                        requireSupport(next.emplace(id.index, parents.at(link.index)).second);
+        requireSupport(next.size() == parents.size());
+        parents = next;
+    };
+    if (toroidal) {
+        roll(vertical);
+        roll(horizontal);
+    } else {
+        auto all = horizontal;
+        all.insert(vertical.begin(), vertical.end());
+        roll(all);
+    }
+    BodyHistory stage;
+    auto inner = draftFaces(blank, draftSideFaces(blank, z), origin + shift * z, z, angle, &stage);
+    auto sources = identifyFaces(b, inner, stage, parents, cones, transverse, patches, z, sine);
+    for (const auto &lens : lenses) {
+        for (auto parent : {lens.cylinder, lens.back})
+            requireSupport(std::count_if(sources.begin(), sources.end(),
+                                         [&](const auto &item) { return item.second == parent.index; }) == 1);
+    }
+    if (!lenses.empty()) inner = restoreLenses(inner, lenses, sources);
+    requireSupport(inner.shells().size() == 1 && checkBody(inner, {true, true, true}).empty());
+    verifySupports(b, inner, sources, cones, transverse, vertical, horizontal, z, angle, t, point);
+    BodyHistory cut;
+    auto result = booleanOperation(b, inner, BooleanOperation::Subtract, {}, history ? &cut : nullptr);
+    requireSupport(!result.isSheet() && result.shells().size() == (removed.empty() ? 2u : 1u));
+    if (history) {
+        auto links = makeHistory({&b}, inner);
+        for (auto [id, parent] : sources)
+            links.declareOrigins(EntityKind::Face, id, {{0, EntityKind::Face, parent, HistoryRelation::Modified}});
+        auto outer = indexHistory(b, b, HistoryRelation::Same);
+        *history = transportHistory(cut, {&outer, &links});
+    }
+    return result;
+}
+} // namespace
+
+std::optional<Body> draftedShell(const Body &solid, const std::vector<FaceId> &removed, double thickness,
+                                 BodyHistory *history) {
+    try {
+        return innerDraft(solid, removed, thickness, history);
+    } catch (const ActiveCap &) {
+        throw std::domain_error(
+            "guscio: la calotta di raccordo sformata richiede un offset non supportato a questo spessore");
+    } catch (const Unsupported &) {
+        return {};
+    } catch (const std::domain_error &) {
+        return {};
+    }
+}
+} // namespace ForgeCad::Kernel::detail

@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Svuotamento dopo Sformo](sformo-verifiche.md#svuotamento-dopo-sformo). Ricostruzione dalla sezione neutra, controllo dei supporti e dei tratti conici residui su profili convessi.
+
 27/12/2026 · [Intersezioni tra sformo e raccordi misti](sformo-verifiche.md#intersezioni-tra-sformo-e-raccordi-misti). Rifilo cono-cilindro con cambio di arresto, apici e aperture tangenti. Completate 313 delle 410 sequenze, 52 mancate convergenze residue. Sui 1.254 casi storici 954 superano Sformo e 916 completano la sequenza.
 
 27/12/2026 · [Sformo dopo Raggio](sformo-verifiche.md#sformo-dopo-raggio). Riposizionamento dei raccordi cilindrici fra due piani tangenti, rifili analitici e giunzioni a mitra. Risolti 32/32 casi iniziali. Sui 1.254 rifiuti storici per asse, 614 superano Sformo e 557 terminano la sequenza.

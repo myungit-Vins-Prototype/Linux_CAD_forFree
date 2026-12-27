@@ -4566,3 +4566,232 @@ FK_TEST(DraftMixedCavityMovedPlane) {
         }
     }
 }
+
+namespace {
+// Geometrie in memoria dalla campagna sh, in millimetri e radianti.
+// Maschere dei lati in ordine x-, x+, y-, y+. Per gli spigoli assiali
+// il bit 2*i+j indica il vertice (i*x,j*y). Le ultime due maschere
+// descrivono i fianchi effettivi dopo la propagazione del Raggio.
+struct DraftShellCase {
+    int seed;
+    double x,y,h,r,rv,z0,a,t;
+    int top,bottom,axial;
+    bool verticalFirst,open;
+    int topAfter,bottomAfter;
+};
+
+Body roundedBlank(const DraftShellCase &c) {
+    std::vector<Vec3> flat, vertical;
+    const Vec3 mid[]={{0,c.y/2,0},{c.x,c.y/2,0},{c.x/2,0,0},{c.x/2,c.y,0}};
+    for (int i=0;i<4;++i) {
+        if (c.top&(1<<i)) flat.push_back(mid[i]+draftZ*c.h);
+        if (c.bottom&(1<<i)) flat.push_back(mid[i]);
+        if (c.axial&(1<<i)) vertical.emplace_back(i/2 ? c.x : 0.,i%2 ? c.y : 0.,c.h/2.);
+    }
+    const auto box=makeBox(Frame3(),c.x,c.y,c.h);
+    if (c.r==c.rv) {
+        flat.insert(flat.end(),vertical.begin(),vertical.end());
+        return roundAt(box,flat,c.r);
+    }
+    if (c.verticalFirst) return roundAt(roundAt(box,vertical,c.rv),flat,c.r);
+    return roundAt(roundAt(box,flat,c.r),vertical,c.rv);
+}
+
+// Volume indipendente dalla B-rep. Si integra la sezione rettangolare
+// ritagliata dai cilindri e dai settori circolari ancora visibili.
+double draftShellSections(const DraftShellCase &c,double t) {
+    const double s=std::sin(c.a),co=std::cos(c.a),slope=std::tan(c.a);
+    const double bottom=std::max(0.,c.r-t), top=c.open ? c.r : bottom;
+    const double lo=c.r+bottom*s,hi=c.h-c.r+top*s,limit=c.h-(c.open ? 0. : t);
+    auto area=[&](double z) {
+        const double side=(z-c.z0)*slope+t/co, rho=c.rv-side;
+        const bool upper=z>hi;
+        const double center=upper ? c.h-c.r : c.r;
+        const double r=upper ? top : bottom;
+        const int mask=upper ? c.topAfter : c.bottomAfter;
+        const double inset=(center-c.z0)*slope+c.r/co-std::sqrt(std::max(0.,r*r-(z-center)*(z-center)));
+        const bool cut=r>0. && (upper || z<lo) && inset>side;
+        auto at=[&](int i){return cut && (mask&(1<<i)) ? inset : side;};
+        double section=(c.x-at(0)-at(1))*(c.y-at(2)-at(3));
+        if (rho<=0.) return section;
+        for(int i=0;i<4;++i) if(c.axial&(1<<i)) {
+            const bool x=at(i/2)>side,y=at(2+i%2)>side;
+            double radius=rho;
+            if (x && y && c.r==c.rv) {
+                // La calotta esterna ha sezioni circolari a centro mobile.
+                const double sign=upper ? 1. : -1., pole=upper ? c.h : 0.;
+                const double h=c.r*(1.-sign*s), m=c.rv-(pole-c.z0)*slope;
+                const double w=std::cos(.5*(kHalfPi-sign*c.a));
+                double l=0.,u=1.;
+                for(int j=0;j<52;++j) {
+                    const double v=.5*(l+u),q=1.-v;
+                    if(h*q*q>std::abs(z-pole)*(q*q+2.*w*q*v+v*v)) l=v; else u=v;
+                }
+                const double q=1.-u;
+                radius=((m+sign*h*slope)*q*q+2.*w*q*u*m)/(q*q+2.*w*q*u+u*u);
+            } else if (x && y) {
+                radius=std::max(0.,c.rv-inset);
+            } else if (x || y) {
+                const double d=std::clamp(c.rv-inset,0.,rho);
+                section-=rho*d-.5*(d*std::sqrt(std::max(0.,rho*rho-d*d))+rho*rho*std::asin(d/rho));
+                continue;
+            }
+            section-=(1.-kPi/4.)*radius*radius;
+        }
+        return section;
+    };
+    std::vector<double> cuts{t,limit};
+    auto split=[&](double z){if(t<z && z<limit) cuts.push_back(z);};
+    split(lo);split(hi);split(c.z0+(c.rv-t/co)/slope);
+    if (c.open && t<c.r) split(c.h-c.r+c.r*std::sin(c.a+std::acos(1.-t/c.r)));
+    for(bool upper:{false,true}) {
+        const double center=upper ? c.h-c.r : c.r;
+        const double r=upper ? top : bottom, gap=(center-c.z0)*slope+c.r/co-c.rv;
+        if(std::abs(gap)<r) for(double sign:{-1.,1.}) split(center+sign*std::sqrt(r*r-gap*gap));
+    }
+    std::sort(cuts.begin(),cuts.end());
+    double volume=0.;
+    for(size_t i=1;i<cuts.size();++i) volume+=draftIntegral(cuts[i-1],cuts[i],area);
+    return volume;
+}
+
+void checkShellRounds(const Body &shell,const BodyHistory &history,int lenses) {
+    int found=0;
+    for(auto id:shell.faces()) {
+        auto &face=shell.face(id);
+        FK_CHECK(!history.origins(EntityKind::Face,id.index).empty());
+        auto type=face.surface->type();
+        auto fins=shell.loopFins(face.loops.front());
+        if(type==SurfaceType::Cone && !face.sense && fins.size()==2) {
+            ++found;
+            bool seam=false,rail=false;
+            for(auto fin:fins) {
+                auto other=shell.otherFin(fin);
+                auto &adj=shell.face(shell.finFace(other));
+                if(adj.surface->type()==SurfaceType::Plane) {
+                    checkDraftTangency(shell,fin);
+                    rail=true;
+                } else {
+                    FK_CHECK(adj.surface->type()==SurfaceType::Cylinder);
+                    auto &edge=shell.edge(shell.fin(fin).edge);
+                    for(int i=1;i<16;++i) for(auto use:{fin,other}) {
+                        double u=edge.range.lo+edge.range.length()*i/16.;
+                        auto uv=shell.fin(use).pcurve->point(u);
+                        auto &s=*shell.face(shell.finFace(use)).surface;
+                        FK_CHECK_NEAR(distance(s.point(uv.x(),uv.y()),edge.curve->point(u)),0.,linearResolution());
+                    }
+                    seam=true;
+                }
+            }
+            FK_CHECK(rail && seam);
+        }
+        if(type==SurfaceType::Plane) continue;
+        for(auto fin:fins) {
+            auto &other=shell.face(shell.finFace(shell.otherFin(fin)));
+            if(face.sense!=other.sense) continue;
+            if(type==SurfaceType::Torus || type==SurfaceType::BSpline ||
+               (other.surface->type()==SurfaceType::Plane &&
+                shell.edge(shell.fin(fin).edge).curve->type()==CurveType::Line)) checkDraftTangency(shell,fin);
+        }
+    }
+    FK_CHECK(found==lenses);
+}
+}
+
+FK_TEST(DraftShellResidualRounds) {
+    const DraftShellCase cases[]={
+        {87, 35.74799953494221, 21.559480065479875, 25.516688246745616, 2.7587378543335945, 2.7587378543335945, 22.684983452414599, -0.084124983689145172, 1.3531817872077228, 7, 4, 10, 0, 1, 7, 4},
+        {89, 27.851914600469172, 38.504573334939778, 26.320439774543047, 1.1594197261612862, 2.4926884468412025, 9.6667255582954841, 0.13962240691329816, 1.1323610496241601, 1, 8, 14, 0, 1, 1, 8},
+        {106, 23.651157100684941, 38.401845269836485, 17.800295020919293, 1.7311818588757888, 0.92962075886316597, 0, 0.17936368355514679, 0.59409268018789585, 6, 8, 10, 1, 1, 6, 8},
+        {117, 21.355819273740053, 23.330436833202839, 16.331593566108495, 2.4281855880981311, 1.6323569724569098, 0, -0.021431538380200885, 0.3338114217855036, 1, 4, 1, 1, 1, 1, 4},
+        {131, 25.324472044594586, 28.20815528742969, 15.18812457844615, 0.97351673946250239, 1.1503774830373004, 0, -0.079458431869546653, 0.4472162892110646, 5, 1, 1, 1, 1, 5, 5},
+        {159, 34.280286617577076, 33.620296157896519, 21.253959045745432, 0.74279150292277341, 0.74279150292277341, 0, 0.043647879376676101, 2.374534729355946, 0, 6, 4, 0, 0, 0, 6},
+        {176, 25.978397880680859, 32.927023451775312, 17.079625693149865, 1.7507891057990492, 1.7507891057990492, 6.3183105160447131, 0.069404654355136042, 1.3829820170532914, 3, 12, 10, 0, 1, 3, 12},
+        {198, 37.516096481122077, 31.121333232149482, 22.298182826023549, 2.4381255035055802, 1.3155176492175089, 1.2724202911410565, 0.052484904642503376, 0.3829705466516316, 9, 2, 8, 1, 1, 9, 2},
+        {249, 26.674244641326368, 24.873931417241693, 17.16155803296715, 0.46285614303778855, 1.3585845889756458, 1.0996721575652364, -0.090183250800922599, 1.719646823918447, 1, 10, 3, 1, 0, 13, 15},
+        {255, 24.268575613386929, 22.524617118760943, 25.644286805763841, 0.70835282618645579, 1.3077954043401405, 18.602475053285218, 0.046124896283388651, 1.6521408860106022, 1, 4, 4, 1, 0, 1, 6},
+        {273, 28.896279456093907, 33.928905525244772, 16.435739316046238, 1.5960588629124688, 2.4252978284144775, 0, 0.021090535764136668, 2.285484414640814, 12, 0, 6, 1, 1, 15, 0},
+        {285, 22.239079056307673, 33.030638601630926, 26.053956001996994, 2.5234631246421486, 2.5345284526236354, 0, -0.1218476670461953, 1.9576023671310396, 1, 8, 3, 1, 1, 13, 13},
+        {353, 20.620624921284616, 23.217659643851221, 24.689809025265276, 0.63917800211347642, 0.63917800211347642, 1.7895639132121524, 0.19521261042980531, 1.1741945884190501, 1, 6, 4, 0, 1, 1, 6},
+        {362, 21.582309124059975, 37.590300370939076, 18.287626511417329, 2.6103337514447049, 1.2574647718342022, 0, -0.075544325986373395, 2.3637531464453785, 2, 5, 12, 1, 1, 2, 5},
+        {364, 25.431051370687783, 32.119141966104507, 18.928466455545276, 2.0344291453482586, 2.0344291453482586, 0, 0.19144457646171678, 1.595368941500783, 1, 3, 7, 0, 0, 1, 3},
+        {376, 27.075928603298962, 22.80384408775717, 25.865982728078961, 1.800627914001234, 2.5546936979284509, 0, 0.082894989565302044, 0.59225070169195537, 1, 8, 12, 1, 0, 1, 14},
+        {422, 22.762434156611562, 31.206822134554386, 19.288929902482778, 0.90714010982774207, 0.90714010982774207, 21.811584602778815, 0.1281955904178583, 1.0284711388871075, 2, 8, 1, 0, 1, 2, 8},
+        {444, 28.865351481363177, 20.723858922719955, 27.462371400557458, 0.66021820495370775, 0.66021820495370775, 0, -0.051910601012007521, 1.9630214043427261, 10, 0, 8, 0, 1, 10, 0},
+        {453, 32.210380653850734, 33.769053271971643, 14.992296801414341, 2.0086789700668306, 2.0086789700668306, 0, 0.046319979054702455, 0.46230251709930598, 4, 10, 6, 0, 1, 4, 10},
+        {456, 28.792096278630197, 37.660196316428483, 24.618968857452273, 2.7807745552388949, 2.9089543587528168, 0, 0.072196403884106572, 2.3717728129588069, 2, 2, 10, 0, 1, 2, 2},
+        {464, 33.153156721964478, 35.621837144717574, 15.947639918886125, 2.8858349986374376, 2.8858349986374376, 0, 0.082833279763349019, 1.770176707254723, 2, 3, 11, 0, 1, 2, 3},
+        {493, 21.038728803396225, 35.985483676195145, 19.015335089527071, 1.0141040274873376, 2.4530137487920003, 0, -0.10421763153397473, 0.89257107917219414, 2, 1, 9, 1, 1, 10, 5},
+        {501, 35.471951183862984, 29.082986456342041, 14.78738818038255, 2.1481420111376792, 2.1481420111376792, 0, 0.030267983078861083, 1.9205608899705113, 0, 6, 4, 0, 0, 0, 6},
+        {517, 28.470128285698593, 22.904137554578483, 18.584948942996562, 1.1434776298468934, 1.1434776298468934, 0, 0.036634525143019736, 0.74363993708975618, 12, 2, 12, 0, 1, 12, 2},
+        {520, 34.977448708377779, 37.549616945907474, 24.186759701464325, 1.6806094170548023, 1.7260583677561956, 0, -0.03233229933588741, 1.5468343355692924, 8, 11, 8, 1, 1, 10, 11},
+        {550, 26.095301927998662, 34.37994753010571, 14.423444965388626, 0.58263875751290473, 0.58263875751290473, 0, 0.042920089709442166, 1.3100399714428932, 3, 3, 2, 0, 0, 3, 3},
+        {560, 38.703467748127878, 33.592332215048373, 15.99560538912192, 1.7316623883554714, 2.0016995112178848, 0, -0.1335372368965258, 2.1262208480387925, 4, 4, 8, 1, 1, 4, 4},
+        {585, 25.087272925302386, 26.256818203255534, 18.031597509980202, 1.4808626278303565, 2.0702748760348189, 17.075631873904243, 0.079804682253153847, 0.32911240626126526, 6, 12, 12, 1, 1, 14, 14},
+        {587, 35.685746134258807, 37.16488937381655, 17.232582258991897, 2.4773463384713978, 2.4773463384713978, 0, 0.065427420017393378, 1.8982061924412847, 4, 1, 9, 0, 1, 4, 1},
+    };
+    for(const auto &c:cases) {
+        const auto src=roundedBlank(c);
+        const double volume=draftShellSections(c,0.);
+        std::vector<double> thickness{c.t};
+        const double touch=(c.rv-c.r*std::tan(c.a)*(1.+std::sin(c.a)))/std::cos(c.a);
+        const double vanish=c.rv-c.r*std::tan(c.a)-c.r/std::cos(c.a)+c.r;
+        if(c.seed==364) for(double q:{touch,vanish}) for(double d:{-.001,.001}) thickness.push_back(q+d);
+        if(c.seed==249) for(double d:{-.001,.001}) thickness.push_back(c.r+d);
+        for(auto pose:{Transform3(),draftPose}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            const auto solid=draftFaces(body,draftSideFaces(body,up),pose.applyToPoint(c.z0*draftZ),up,c.a);
+            checkDraftVolume(solid,volume);
+            std::vector<FaceId> removed;
+            if(c.open) for(auto id:solid.faces()) {
+                const auto &f=solid.face(id);
+                if(f.surface->type()==SurfaceType::Plane && dot(up,f.surface->normal(0,0))*(f.sense?1.:-1.)>.999)
+                    removed.push_back(id);
+            }
+            FK_CHECK(removed.size()==(c.open?1u:0u));
+            for(double t:thickness) {
+                if(c.seed==501) {
+                    bool rejected=false;
+                    try { (void)shellBody(solid,removed,t); }
+                    catch (const std::domain_error &error) {
+                        rejected=std::string(error.what()).find("calotta")!=std::string::npos;
+                    }
+                    FK_CHECK(rejected);
+                    continue;
+                }
+                BodyHistory history;
+                const auto shell=shellBody(solid,removed,t,&history);
+                checkDraftVolume(shell,volume-draftShellSections(c,t));
+                checkShellRounds(shell,history,c.seed==364 && t>touch && t<vanish ? 3 : 0);
+            }
+        }
+    }
+}
+
+FK_TEST(DraftShellBevelledPolygon) {
+    // Due smussi sul lato opposto. Il poligono di supporto ha sei lati.
+    DraftShellCase c{0,30,25,20,2.,2.,0.,.19,1.575,1,1,3,false,false,1,1};
+    const auto prism=makePrism(Frame3(),{{0,0},{25,0},{30,5},{30,20},{25,25},{0,25}},{},20.);
+    const auto src=roundAt(prism,{{0,12,0},{0,12,20},{0,0,10},{0,25,10}},2.);
+    auto volume=[&](double t) {
+        const double cut=draftIntegral(t,c.h-t,[&](double z) {
+            const double d=z*std::tan(c.a)+t/std::cos(c.a);
+            const double leg=5.+(std::sqrt(2.)-2.)*d;
+            return leg*leg;
+        });
+        return draftShellSections(c,t)-cut;
+    };
+    for(auto pose:{Transform3(),draftPose}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        auto solid=draftFaces(blank,draftSideFaces(blank,up),pose.applyToPoint({}),up,c.a);
+        checkDraftVolume(solid,volume(0.));
+        for(double t:{1.575,2.2}) {
+            BodyHistory history;
+            auto shell=shellBody(solid,{},t,&history);
+            checkDraftVolume(shell,volume(0.)-volume(t));
+            checkShellRounds(shell,history,t<2. ? 2 : 0);
+        }
+    }
+}

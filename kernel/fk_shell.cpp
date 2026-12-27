@@ -3,6 +3,7 @@
 #include "fk_transform.h"
 #include "fk_history_tools.h"
 #include "fk_shell.h"
+#include "fk_shell_draft.h"
 
 #include "fk_body_check.h"
 #include "fk_bspline_surface.h"
@@ -637,6 +638,38 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
     return result;
 }
 
+// Un arco meridiano approssimato entro la risoluzione lineare può
+// perdere la tangenza quando il raggio minore residuo è molto piccolo.
+// Confrontare lo scarto delle normali a 1 mm dal punto comune.
+static bool lostMeridianTangency(const Body &shell) {
+    for (auto id : shell.faces()) {
+        const auto &face = shell.face(id);
+        if (face.sense || !face.surface || face.surface->type()!=SurfaceType::Torus) continue;
+        const auto &torus = static_cast<const ToroidalSurface &>(*face.surface);
+        for (auto loop : face.loops) for (auto use : shell.loopFins(loop)) {
+            const auto &edge = shell.edge(shell.fin(use).edge);
+            if (!edge.curve || edge.curve->type()!=CurveType::BSpline) continue;
+            const auto other = shell.otherFin(use);
+            if (!other.valid()) continue;
+            const auto &adj = shell.face(shell.finFace(other));
+            if (adj.sense || !adj.surface || adj.surface->type()!=SurfaceType::Cylinder ||
+                !shell.fin(use).pcurve || !shell.fin(other).pcurve) continue;
+            const auto &cylinder = static_cast<const CylindricalSurface &>(*adj.surface);
+            const auto axis = cylinder.frame().zDir();
+            if (std::abs(torus.minorRadius()-cylinder.radius())>linearResolution() ||
+                std::abs(dot(axis,torus.frame().zDir()))>angularResolution() ||
+                std::abs(norm(cross(cylinder.frame().origin()-torus.frame().origin(),axis))-torus.majorRadius())
+                    >linearResolution()) continue;
+            for (int i=1;i<16;++i) {
+                const double t = edge.range.lo+edge.range.length()*i/16.;
+                const auto p = shell.fin(use).pcurve->point(t), q = shell.fin(other).pcurve->point(t);
+                if (distance(torus.normal(p.x(),p.y()),cylinder.normal(q.x(),q.y()))>linearResolution()) return true;
+            }
+        }
+    }
+    return false;
+}
+
 Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     BodyHistory raw;
@@ -683,7 +716,21 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
             }
         }
     }
-    auto result = shellBodyUnchecked(solid, removed, thickness, history ? &raw : nullptr);
+    Body result;
+    try {
+        result = shellBodyUnchecked(solid, removed, thickness, history ? &raw : nullptr);
+    } catch (const std::domain_error &) {
+        auto rebuilt = detail::draftedShell(solid, removed, thickness, history ? &raw : nullptr);
+        if (!rebuilt) throw;
+        result = std::move(*rebuilt);
+    }
+    if (removed.empty() && lostMeridianTangency(result)) {
+        BodyHistory corrected;
+        if (auto rebuilt = detail::draftedShell(solid, removed, thickness, history ? &corrected : nullptr)) {
+            result = std::move(*rebuilt);
+            raw = std::move(corrected);
+        }
+    }
     if (!result.isSheet()) {
         const auto issues = checkBody(result, {true, true, true});
         if (!issues.empty()) throw std::domain_error("svuotamento: " + issues.front().message);

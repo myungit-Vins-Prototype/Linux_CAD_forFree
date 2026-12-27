@@ -211,6 +211,8 @@ add_library(forgekernel STATIC
     fk_thicken.cpp
     fk_shell.h
     fk_shell.cpp
+    fk_shell_draft.cpp
+    fk_shell_draft.h
     fk_transform.h
     fk_transform.cpp
     fk_draft.h
