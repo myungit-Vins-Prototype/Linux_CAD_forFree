@@ -70,6 +70,53 @@ Su CT0578 il Raccordo 36 di indice 35 contiene una catena chiusa di 18 tratti. C
 
 La ricostruzione mirata ripristina i dati di tutte le 39 lavorazioni. `DraftMitreWithSplineGuideKeepsCommonTrims` usa un prisma con tre lati rettilinei e un lato cubico a velocità variabile. Verifica volume integrato in forma chiusa, otto contatti tangenti e tre pose rilette. Falliva su tutte le pose prima della correzione. rb [0,2200) e sh [0,600) confermati.
 
+### Bilancio delle campagne
+
+I conteggi di Sformo separano i semi scartati o con costruzione di partenza fallita. La colonna dei vincoli riguarda la topologia richiesta e comprende il raggio maggiore non positivo, il cono esaurito al contatto e la calotta ripiegata. La serie da 4200 include quella da 2200.
+
+| Sonda | Sorgenti escluse | Riusciti prima | Riusciti ora | Vincoli geometrici | Limiti del kernel |
+|---|---:|---:|---:|---:|---:|
+| rb [0,2200) | 25 | 1616 | 1784 | 86 | 305 |
+| rb [0,4200) | 56 | 3100 | 3419 | 149 | 576 |
+| sh [0,3000), solo Sformo | 46 | 2342 | 2519 | 130 | 305 |
+
+Sui 4200 semi i 461 vecchi errori di superficie si dividono in 319 recuperi, 86 vincoli geometrici e 56 limiti. In totale i vincoli sono 89 tori, 50 coni e 10 poli. Restano 226 configurazioni toroidali, 32 altre superfici o appoggi, 226 mancate convergenze, 81 fit, 10 inversioni di bordo e un rifilo. Sui 3419 risultati di Sformo il massimo scarto relativo per sezioni è 1,15e-9. Nessuna perdita o variazione dei volumi precedenti alla precisione stampata dalle sonde. La prova non garantisce il trattamento di tutte le reti a raggi diversi. Nella serie sh i semi 1575, 1846 e 2360 riuscivano solo nella variante sperimentale che modificava i contorni lisci. Restano fra i limiti del kernel insieme a rb 4077.
+
+**Ordine dei raccordi.** Fra i 4144 ingressi utilizzabili di rb, 570 dei 576 limiti di Sformo riguardano raggi diversi. I gruppi hanno geometrie diverse, quindi la tabella non è un confronto a parità di solido.
+
+| Raggio | Ingressi | Sformi riusciti | Vincoli geometrici | Limiti del kernel |
+|---|---:|---:|---:|---:|
+| Solo trasversali | 1447 | 1447 | 0 | 0 |
+| Insieme, raggio uguale | 1376 | 1310 | 60 | 6 |
+| Prima verticali | 700 | 455 | 89 | 156 |
+| Prima trasversali | 621 | 207 | 0 | 414 |
+
+Tutti i 226 rifiuti per configurazione toroidale non supportata hanno il trasversale per primo. Gli 89 casi con raggio maggiore esaurito hanno il verticale per primo. Nella serie sh si osserva la stessa distinzione (140 e 70). I 19 rifiuti a valle in Svuota appartengono invece al gruppo con raggi uguali.
+
+Fra le 2519 chiamate a Svuota, 2500 riescono (+158). Le 19 respinte provengono tutte dai nuovi sformi. Per 207, 359, 378, 935, 1105, 1889 e 2715 una valutazione puntuale dell’operatore di curvatura trova un raggio principale inferiore allo spessore. Una parallela regolare non può raggiungere la distanza richiesta senza attraversare un punto focale. I campioni bastano a dimostrare la violazione, mai a certificare la regolarità. Negli altri 12 restano problemi di rifilo o appoggi. Per 504, 2756 e 2879 le due pose vengono respinte con messaggi diversi. Anche il nuovo sformo simultaneo di interno ed esterno del guscio nella sonda ops resta escluso, con e senza sformo iniziale.
+
+**Controllo dei volumi.** Si conservano i risultati grezzi. La sonda rb segnala 33 differenze su 4200 semi. Con NQ=24 la sonda sh5 ne segnala 286 rispetto alla propria quadratura. L’integrazione indipendente per sezioni spezza alle quote di contatto, cambio dell’inviluppo e apice. Per le calotte chiuse integra la correzione di flusso della parallela, per l’apertura considera insieme il taglio del cono interno e della calotta esterna. Il massimo scarto relativo sulle due pose dei 2500 gusci è 5,45e-8, entro 1e-7. L’unico volume precedente cambiato è il 2983, già fuori soglia. In locale, nella cartella indicata sopra, restano le sonde, i dati grezzi, la controprova senza kernel e i due elenchi per seme `rifiuti-rb.csv` e `rifiuti-sh.csv`. Il confronto copre i risultati a sei decimali emessi dalle sonde. Per i solidi delle due serie i valori riportati sono i massimi arrotondati per eccesso.
+
+I CSV riportano i semi scartati e i rifiuti con fase, ordine di Raggio, parametri e messaggi prima e dopo. I quattro bit dopo `m` indicano le selezioni iniziali, prima della propagazione. Sui bordi alti e bassi l’ordine è x minimo, x massimo, y minimo, y massimo. Sui verticali è (min,min), (min,max), (max,min), (max,max). Nelle righe di preparazione fallita l’ordine è quello previsto dal generatore.
+
+**Altre geometrie.** poly sui 240 prismi conferma 238 riusciti e due rifiuti di Svuota (53 e 137). stress4 [63000,63300) passa da 228 a 230 catene complete senza perdite. Recuperati 63239 e 63261. Seconda posa impostata con rotazione di 2,1 rad attorno all’asse (1, 0,4, 0,7) passante per (9, −40, 12). La posa esterna originale non era specificata.
+
+**Linux, Qt.** Prova automatica offscreen e su Wayland con i moduli dell’app. Il pannello Sformo conferma tutti i fianchi a 2° sulle reti da 2, 3, 8 e 12 spigoli, con rilettura, ricostruzione e modifica R2 → R1,5. Nella vaschetta aperta `forgePickFace` seleziona la faccia 24 interna a 19,4535 mm, contro 19,5184 senza sformo. Attivazione della sezione 3D a x=1,6 e acquisizione del framebuffer Wayland 820×570. Le tre sezioni della tavola hanno 12, 12 e 16 curve sui piani attesi. In vista obliqua si ottengono 14 contorni senza avvisi, tre sulle parallele interne. Entrambi gli export IGES dell’app restituiscono un corpo alla rilettura nativa. Il controllo è automatico. Resta da ispezionare visivamente il disegno su una postazione fisica.
+
+**Lettore indipendente.** Su Linux, OpenCASCADE 7.9.3 legge in memoria entrambe le modalità IGES con e senza sformo, in posa originale, ruotata e ruotata con specchio. Le sei letture B-rep danno un solido valido, quelle in modalità superfici danno 35 facce e nessun solido, come previsto. Nelle vaschette sformate conserva quattro Geom_OffsetSurface. Volume del solido 2593,656128 mm³ contro 2593,656134 mm³ in ForgeCAD. Anche gli STEP diretti e specchiati danno un solido valido.
+
+**Altre piattaforme.** Rilanciato il job macOS dello storico e7bec5d (run 52125101530, nuovo job 161209250051). GitHub lo ha annullato senza assegnare un runner arm64. Nessun passo eseguito. Su macOS e su Windows questa revisione non è stata compilata né provata.
+
+**Mouse.prt.** Sformo 2 e Taglio 9 si ricostruiscono. Il primo errore è Raccordo 12, R2 su due riferimenti di Taglio 9. Sulla copia in memoria, il primo da solo riproduce la mancata sezione durante l’avanzamento del raccordo. Il secondo da solo corrisponde a un bordo libero della lamina, escluso da `forgeBlend`. Il mancato avanzamento non dimostra che R2 sia geometricamente impossibile. Seguendo gli operandi dal Taglio 11 al Raccordo 18 si contano otto errori dipendenti. Nessuna modifica al PRT.
+
+### Esito finale su Linux
+
+Audit su copie bloccate alle 23 impronte di riferimento. Durante il lavoro CT0578 era stato risalvato sul disco. Per il confronto finale è stata usata la copia che coincide con il riferimento SHA-256. Su 377 lavorazioni non cambiano errori, numero di facce, identificativi o stato. Tre differenze numeriche di volume, massimo 4,44e-9 mm³ (3,66e-11 relativo), entro la soglia originaria dell’audit. CT0578 39/39 e Scatola 17/17. Diciannove file puliti. Segnalazioni preesistenti in Flacone3 (10), FlaconeSephora (1), Mouse (9) e prova con loft (3).
+
+Sul kernel finale il test isolato BlendTopContourWithSmallerFillet con Clang ASan, UBSan e rilevamento delle perdite passa con RSS massimo di 1 140 696 KiB. Non è stata eseguita l’intera suite sotto sanitizzatori. Mappa rigenerata e verificata con 1016 file, 15377 relazioni e nessuna unità con diagnostica.
+
+CTest completo in Release, 304 superati, zero falliti e un test OpenGL saltato in modalità senza schermo. Lo stesso eseguibile `forgecad_overlay_uniform_tests` è passato separatamente su Wayland. Nella cartella locale di verifica i risultati finali sono `yrb.all`, `ysh5.all`, `volumi.log`, `audit23.json`, `diff5.log`, `full5` e `gl5.log`. I rapporti con altri nomi conservano le fasi intermedie.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono
