@@ -1,5 +1,45 @@
 # Sformo con cambi di topologia
 
+## Verifica dei 66 svuotamenti
+
+Il confronto parte da 4950212. [Tabella dei 66 semi](sformo-svuota-66.csv) con parametri, rifiuto iniziale, riferimento indipendente e volumi rilevati. Le maschere dei bordi alti e bassi seguono x minimo, x massimo, y minimo e y massimo. Per i verticali l'indice è 2i+j con i e j pari a 0 sul minimo e 1 sul massimo. La colonna Controllo ripete la prima posa della prova specchiata. Le sonde emettono i volumi a sei decimali.
+
+| Costruzione interna | Recuperi |
+|---|---:|
+| Mitra fra cilindri | 18 |
+| Canale interamente esaurito, anche con apertura | 23 |
+| Canale regolare, anche con apertura | 8 |
+| Solo canale sull'apertura | 10 |
+| Arresto con settore sul cono | 3 |
+| Arresto con settore sul cilindro minore | 4 |
+| **Totale** | **66** |
+
+### Arresto lungo il percorso
+
+Il raggio residuo q−t ha una radice semplice interna nei semi 90, 562, 995, 1253, 1497, 2336 e 2483. Oltre lo zero il prolungamento completo della superficie si ripiega. Si divide in coordinate omogenee alla radice isolata della cubica, tenendo solo il settore positivo. Si restringe allo stesso intervallo anche il polinomio che controlla il segno del Jacobiano. Il lato nullo è il polo della pezza, senza bordo di lunghezza zero. Non occorre un nuovo tipo di superficie.
+
+* Se resta il lato del cono, il cerchio di contatto sostituisce la vecchia cucitura fra cono e cilindro. Le due isoparametriche si chiudono sul bordo comune al cilindro e al piano.
+* Se resta il lato opposto, si ricostruisce il cilindro minore con i suoi due arresti, oppure con un arresto e un taglio su un altro fianco. Nel seme 995 questo taglio incontra un secondo cono prima di raggiungere il piano. I supporti sono analitici o razionali. Come per le altre mitre, il rifilo non razionale usa il fit alla precisione del kernel. Sul piccolo cilindro interno il budget della curva UV si riduce col raggio per controllare anche la rotazione della normale.
+
+Il controllo di volume integra solo le sezioni di raggio positivo. Raddoppiando gli intervalli da 1.600 a 3.200 la variazione massima sui sette riferimenti è inferiore a 3·10⁻⁸ mm³. Il test permanente include questi sette casi e i due lati della soglia di spessore di 1 mm. Sul prisma pentagonale si sottrae esattamente il cuneo del quinto fianco, integrando il quadrato del cateto affine in quota. Le verifiche di tangenza sulle curve restano campionate. A 0,999 mm si richiedono costruzione, volume e tangenza della parete residua.
+
+### Campagne Linux
+
+| Serie | Prima | Dopo | Successi persi | Volumi precedenti cambiati nei log |
+|---|---:|---:|---:|---:|
+| rb [0,2200) | 1989 | 1997 | 0 | 0 |
+| sh [0,600) | 516 | 534 | 0 | 0 |
+| rb [0,4200) | 3803 | 3825 | 0 | 0 |
+| sh5 [0,3000) | 2595 | 2676 | 0 | 0 |
+
+Ripetute le due serie brevi dopo ciascun intervento. Sono inclusi i successi che la vecchia quadratura etichetta VOLUME. Per i 22 nuovi sformi e gli 81 nuovi svuotamenti, compresi i 15 che prima si fermavano già a Sformo, si confrontano le due pose e la controprova specchiata con i riferimenti indipendenti per sezioni e flusso. Massimo errore relativo 5,58·10⁻¹¹ su rb e 3,73·10⁻⁹ su sh5, con soglia 10⁻⁷. Per la mitra vale il disco tagliato da entrambe le corde anche quando la sezione successiva raggiunge l'apice.
+
+### Rifiuti e limiti
+
+Il prolungamento a raggio negativo è geometricamente inammissibile. Un arresto con più zeri, un contatto degenere o un insieme di appoggi non riconosciuto resta fuori dalla ricostruzione verificata. I 19 rifiuti di Svuota già presenti prima dei 66 rimangono separati (207, 359, 368, 378, 474, 498, 504, 935, 1105, 1271, 1761, 1816, 1889, 1896, 2138, 2715, 2743, 2756 e 2879). Un errore di convergenza o un controllo inconcludente di regolarità non dimostra l'impossibilità di costruzione.
+
+Su rb 433 il percorso sperimentale esterno a raggio costante restituisce più gusci. Con lo sformo conico il raccordo è assente anche al contatto sulla base larga. Il kernel conserva il rifiuto. Rimane aperta la soppressione completa di quel raccordo. Non è stato cambiato il significato di Sformo né il suo metodo predefinito.
+
 ## Mouse, Taglio 11 dopo il solo E2
 
 Sul documento in memoria con Raccordo 12 limitato a E2 di Taglio 9 (R2, propagazione attiva), il primo campione del tratto non coincide con il punto di entrata. Il controllo della corda usa adesso gli estremi rifiniti e misura ogni intervallo della cubica sullo stesso bordo, con parametro monotono. Al vertice comune a due facce, due pezzi consecutivi dello stesso segmento possono seguire un solo spigolo incidente. Entrambi devono rientrare in edgeTolerance. Nessun punto viene spostato. Il controllo dello scarto resta campionato.

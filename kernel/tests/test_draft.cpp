@@ -5576,6 +5576,30 @@ FK_TEST(DraftShellCircularChannel) {
     // sul cerchio di contatto, calcolati senza interrogare la B-rep.
     struct Example { DraftShellCase c; double expected; };
     const Example examples[]={
+        {{90,27.804522044025362,35.788458050228655,16.497796113602817,2.0490876701194796,
+          1.8649359180126341,0,0.096671265280323507,1.6370549900457265,
+          6,0,8,false,false,0,0},5365.9648455875},
+        {{562,22.830234244465828,25.042697163298726,15.148045105859637,2.8534174761967734,
+          0.94390507335774609,16.435458776135675,-0.035996342450942659,0.75822045668028304,
+          8,3,8,false,true,0,0},1295.695369336},
+        {{995,28.468075296841562,29.934368818067014,25.642422640230507,2.8065407169051468,
+          1.4202406610827893,0,0.15949741104299656,1.0274229259230196,
+          4,5,10,false,true,0,0},3187.4043331901},
+        {{1253,33.617173237726092,39.705580696463585,27.848368639592081,2.624233649019152,
+          0.35771491338964551,20.128461397462665,0.065770547505713095,0.94413410983979706,
+          0,1,6,false,true,0,0},5104.5339832569},
+        {{1497,39.232905893586576,31.364998980425298,24.978575377259403,2.4686191308544947,
+          0.83739475349430004,0,-0.057413488265159213,1.8862214201129974,
+          6,2,8,false,false,0,0},10457.446491144},
+        {{2336,24.472116022370756,28.806226621381938,19.258273019921035,2.7964462584815921,
+          2.6743804733036085,6.2131881395542887,-0.088414101587740809,2.4566745809279382,
+          0,1,6,false,false,0,0},7004.2635145646},
+        {{2483,26.847346290014684,27.781367665156722,25.269577127415687,1.3766523162368687,
+          0.68055819722358146,-0.83063164114266952,-0.022123452054008071,0.71379997632466252,
+          1,0,7,false,false,0,0},2934.2928503954},
+        {{888,30,25,20,3,
+          1,0,.035,.999,
+          4,0,1,false,false,0,0},3244.2299370003},
         {{0,30,25,20,3.,1.,0.,.035,.2,4,0,1,false,false,0,0},692.5239544991},
         {{0,30,25,20,3.,1.,0.,.035,1.001,4,0,1,false,false,0,0},3250.1942485988},
         {{578,20.929077197797596,38.660100810229778,25.991280337795615,2.8849368605297059,
@@ -5613,11 +5637,40 @@ FK_TEST(DraftShellCircularChannel) {
                 }
             }
             FK_CHECK(contacts>0);
-            if (!c.seed && c.t>1.) {
-                bool refused=false;
-                try { (void)shellBody(solid,{},.999); }
-                catch (const std::domain_error &) {refused=true;}
-                FK_CHECK(refused);
+
+        }
+    }
+}
+
+FK_TEST(DraftShellChannelOnPentagonalPrism) {
+    ProfileLoop polygon;
+    const Vec2 p[]={{0,0},{30,0},{30,18},{23,25},{0,25},{0,0}};
+    for (int i=0;i<5;++i) {
+        const auto d=p[i+1]-p[i];
+        polygon.segments.push_back({std::make_shared<Line<2>>(p[i],d),{0.,norm(d)},i+1});
+    }
+    const auto prism=makeExtrusion(Frame3(),{polygon,{}},20.);
+    const auto src=roundAt(roundAt(prism,{{15,0,20}},3.),{{0,0,10}},1.);
+    const double a=.035;
+    // Alla sezione di quota z, il quinto fianco sottrae un triangolo
+    // di cateto 7 - (2-√2) d alla scatola di riferimento.
+    auto wedge=[&](double t) {
+        const double slope=(2.-std::sqrt(2.))*std::tan(a);
+        const double leg=7.-(2.-std::sqrt(2.))*t/std::cos(a);
+        const double x=leg-slope*t,y=leg-slope*(20.-t);
+        return (20.-2.*t)*(x*x+x*y+y*y)/6.;
+    };
+    for (auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto part=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        auto solid=draftFaces(part,draftSideFaces(part,up),pose.applyToPoint({}),up,a);
+        for (auto [t,v]:{std::pair{.2,692.5239544991},std::pair{.999,3244.2299370003},std::pair{1.001,3250.1942485988}}) {
+            const auto body=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
+            checkDraftVolume(body,v-wedge(0.)+wedge(t));
+            for (auto id:body.faces()) {
+                const auto &face=body.face(id);
+                if (face.surface->type()==SurfaceType::BSpline)
+                    for (auto fin:body.loopFins(face.loops.front())) checkDraftTangency(body,fin);
             }
         }
     }

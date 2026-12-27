@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Svuotamento dopo Sformo](sformo-verifiche.md#verifica-dei-66-svuotamenti). Mitre oltre l’apice, arresto dei canali variabili e controllo della proiezione sui bordi di Taglio 11.
+
 27/12/2026 · [Sformo con raggi diversi](sformo-verifiche.md#raggi-diversi-dopo-la-versione-1e75756). Arresti piani, mitre, canali razionali e paralleli conici.
 
 27/12/2026 · [Raccordo sulle pieghe del loft](sformo-verifiche.md#raccordo-su-una-piega-del-loft). Contatto della sfera sul settore delle normali.

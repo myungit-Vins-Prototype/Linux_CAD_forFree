@@ -294,7 +294,7 @@ static SurfacePtr draftedChannel(const Body &b,FaceId id,FinId foot,const Conica
 }
 
 std::shared_ptr<const BSplineSurface> detail::channelSurface(const ChannelFrame &frame,
-                                                            double thickness, ChannelState *state) {
+                                                            double thickness, ChannelState *state, bool truncate) {
     const auto &[base,x,y,z,a,L,R,r,dy,dz]=frame;
     const double s=std::sin(a), c=std::cos(a), g0=-dy/c, g1=R-r;
     if (g0<=linearResolution() || g1<=linearResolution() || R-g0<=linearResolution())
@@ -332,7 +332,8 @@ std::shared_ptr<const BSplineSurface> detail::channelSurface(const ChannelFrame 
     // dell'inviluppo. Portiamo tutto al denominatore W^4 (D.D).
     const auto acceleration=[&](const P &f){return f.derivative()*W-f*W.derivative()*2.;};
     const V B{acceleration(T[0]),acceleration(T[1]),acceleration(T[2])};
-    const P speed=scalar(T,T)-W*W*W*W*(q.derivative()*q.derivative()+q*q.derivative().derivative());
+    const auto offset=truncate ? q-one*thickness : q;
+    const P speed=scalar(T,T)-W*W*W*W*(q.derivative()*q.derivative()+offset*q.derivative().derivative());
     const auto positive=[](auto &&self,const P &p,int depth)->bool {
         const auto &coeff=p.coefficients();
         if (*std::min_element(coeff.begin(),coeff.end())>0.) return true;
@@ -349,6 +350,24 @@ std::shared_ptr<const BSplineSurface> detail::channelSurface(const ChannelFrame 
     if (!positive(positive,g,12) || !positive(positive,q,12) ||
         !positive(positive,scalar(T,T)-W*W*W*W*q.derivative()*q.derivative(),12))
         throw std::domain_error("sformo: sezione del canale degenere");
+    // Per un solo attraversamento semplice tagliare numeratori,
+    // denominatore e certificato di regolarità sullo stesso intervallo.
+    // La sezione di raggio zero diventa il polo della pezza triangolare.
+    double end=1.;
+    if (truncate) {
+        const auto roots=offset.roots();
+        if (roots.size()!=1 || std::abs(offset.derivative().evaluate(roots.front()))<=linearResolution() ||
+            offset.evaluate(0.)*offset.evaluate(1.)>=0. || std::abs(offset.evaluate(0.))<=linearResolution() ||
+            std::abs(offset.evaluate(1.))<=linearResolution())
+            throw std::domain_error("guscio: arresto del canale non isolato");
+        end=roots.front();
+    }
+    const auto segment=[&](const P &p) {
+        if (!truncate) return p;
+        P left,right;
+        p.split(end,left,right);
+        return offset.evaluate(0.)>0. ? left : right;
+    };
     for (int col=0;col<=2;++col) {
         const int row=reverse ? 2-col : col;
         const auto &d=D[row==2], &e=D[row!=0];
@@ -356,10 +375,10 @@ std::shared_ptr<const BSplineSurface> detail::channelSurface(const ChannelFrame 
         V normal,point;
         for (int i=0;i<3;++i) {
             normal[i]=den*A[i]-ad*e[i]-ae*d[i];
-            point[i]=(center[i]*den+q*W*normal[i]).elevated(degree);
+            point[i]=segment((center[i]*den+offset*W*normal[i]).elevated(degree));
         }
-        jac[col]=speed*den-q*W*scalar(B,normal);
-        const auto wt=(W*den).elevated(degree);
+        jac[col]=segment(speed*den-offset*W*scalar(B,normal));
+        const auto wt=segment((W*den).elevated(degree));
         for (int i=0;i<=degree;++i) {
             const double w=wt.coefficients()[i];
             if (!(w>0.)) throw std::domain_error("sformo: settore del canale non regolare");

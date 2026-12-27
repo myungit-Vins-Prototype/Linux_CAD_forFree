@@ -1,3 +1,5 @@
+#include "fk_pcurve.h"
+#include "fk_curve_algo.h"
 #include "fk_draft_channel.h"
 #include "fk_sheet.h"
 #include "fk_cap_offset.h"
@@ -107,7 +109,307 @@ void insertLens(RawModel &model, const Lens &lens, int cylinder, int back) {
     model.faces.push_back({support, true, {{{trim, forward}, {rail, !forward}}}});
 }
 
-Body restoreLenses(const Body &b, const std::vector<Lens> &lenses, std::map<int, int> &parents) {
+// Arresto all'unica radice semplice di q-t. Se resta la parte
+// adiacente al cono, sostituire la cucitura cono-cilindro con il
+// settore circolare e le due isoparametriche fino al polo comune.
+struct Pinch {
+    int patch, cone, cylinder, plane;
+    bool reverse;
+    std::shared_ptr<const BSplineSurface> surface;
+};
+
+void insertPinch(RawModel &model, const Pinch &item, const std::map<int, int> &faces) {
+    auto loop = [&](int origin) -> std::vector<RawFin> & {
+        requireSupport(faces.count(origin));
+        return model.faces.at(faces.at(origin)).loops.front();
+    };
+    auto common = [&](int a, int b) {
+        int found = -1;
+        for (auto &u : loop(a))
+            for (auto &v : loop(b))
+                if (u.edge == v.edge) {
+                    requireSupport(found < 0);
+                    found = u.edge;
+                }
+        requireSupport(found >= 0);
+        return found;
+    };
+    const int seam = common(item.cone, item.cylinder), side = common(item.cone, item.plane);
+    const int trim = common(item.cylinder, item.plane);
+    const auto &s = *item.surface;
+    const double x = item.reverse ? 1. : 0., y = 1. - x;
+    const auto old = model.edges[seam];
+    auto &rail = model.edges[side], &tail = model.edges[trim];
+    auto has = [](const RawEdge &e, int v) { return e.start == v || e.end == v; };
+    const int b = has(rail, old.start) ? old.start : old.end, a = b == old.start ? old.end : old.start;
+    requireSupport(has(rail, b) && has(tail, b) && distance(model.points[a], s.point(y, 0.)) <= linearResolution());
+    model.points[b] = s.point(x, 0.);
+    const int pole = int(model.points.size());
+    const auto tip = s.point(x, 1.);
+    model.points.push_back(tip);
+    const auto first = model.points[rail.start], last = model.points[rail.end];
+    requireSupport(rail.curve->type() == CurveType::Line && norm(last - first) > linearResolution());
+    rail.curve = std::make_shared<Line<3>>(first, last - first);
+    rail.range = {0., norm(last - first)};
+    const auto foot = projectPoint(*tail.curve, tip, tail.range);
+    requireSupport(foot.distance <= linearResolution());
+    if (tail.start == b) {
+        tail.start = pole;
+        tail.range.lo = foot.parameter;
+    } else {
+        tail.end = pole;
+        tail.range.hi = foot.parameter;
+    }
+    requireSupport(tail.range.length() > 0.);
+    const int planeArc = int(model.edges.size()), bigArc = planeArc + 1;
+    model.edges[seam] = {x == 0. ? b : a, x == 0. ? a : b, s.vIso(0.), true, {0., 1.}};
+    model.edges.push_back({b, pole, s.uIso(x), true, {0., 1.}});
+    model.edges.push_back({a, pole, s.uIso(y), true, {0., 1.}});
+    for (auto &u : loop(item.cone)) {
+        if (u.edge == seam) u = RawFin(seam, false);
+        if (u.edge == side) u = RawFin(side, u.sense);
+    }
+    for (auto &u : loop(item.cylinder))
+        if (u.edge == seam) u = RawFin(bigArc, y == 0.);
+    auto &wall = loop(item.plane);
+    auto pos = std::find_if(wall.begin(), wall.end(), [&](const RawFin &f) { return f.edge == side; });
+    requireSupport(pos != wall.end());
+    const bool arriving = (pos->sense ? model.edges[side].end : model.edges[side].start) == b;
+    *pos = RawFin(side, pos->sense);
+    wall.insert(arriving ? pos + 1 : pos, RawFin(planeArc, arriving));
+    const auto line = [](Vec2 a, Vec2 d) { return std::make_shared<Line<2>>(a, d); };
+    model.faces.push_back({item.surface,
+                           true,
+                           {{{seam, true, line({0, 0}, {1, 0})},
+                             {x == 1. ? planeArc : bigArc, true, line({1, 0}, {0, 1})},
+                             {x == 0. ? planeArc : bigArc, false, line({0, 0}, {0, 1})}}}});
+}
+
+// Nel caso opposto sopravvive la parte sul cilindro minore.
+// I suoi estremi possono essere due arresti, oppure un arresto
+// e il taglio su un altro fianco (eventualmente raccordato).
+struct Tail {
+    Pinch corner;
+    int base, small;
+    ChannelFrame frame;
+    SurfacePtr support;
+};
+
+void insertTail(RawModel &model, const std::vector<Tail> &ends, const std::map<int, int> &faces,
+                std::vector<int> &origins) {
+    const auto &item = ends.front();
+    const auto &g = item.frame;
+    requireSupport(faces.count(item.corner.plane) && faces.count(item.base));
+    for (const auto &t : ends)
+        requireSupport(faces.count(t.corner.cylinder));
+    const auto flat = faces.at(item.corner.plane), cap = faces.at(item.base);
+    auto loop = [&](int f) -> std::vector<RawFin> & {
+        requireSupport(model.faces.at(f).loops.size() == 1);
+        return model.faces[f].loops.front();
+    };
+    auto common = [&](int a, int b) {
+        int found = -1;
+        for (auto &u : loop(a))
+            for (auto &v : loop(b))
+                if (u.edge == v.edge) {
+                    requireSupport(found < 0);
+                    found = u.edge;
+                }
+        requireSupport(found >= 0);
+        return found;
+    };
+    auto use = [&](int face, int edge) -> RawFin & {
+        auto &l = loop(face);
+        auto it = std::find_if(l.begin(), l.end(), [&](const RawFin &f) { return f.edge == edge; });
+        requireSupport(it != l.end());
+        return *it;
+    };
+    auto across = [&](int face, int edge) {
+        for (int i = 0; i < int(model.faces.size()); ++i)
+            if (i != face)
+                for (auto &f : loop(i))
+                    if (f.edge == edge) return i;
+        throw Unsupported{};
+    };
+    auto vertex = [&](Vec3 p) {
+        model.points.push_back(p);
+        return int(model.points.size()) - 1;
+    };
+    const auto has = [](const RawEdge &e, int v) { return e.start == v || e.end == v; };
+    auto other = [&](int e, int v) {
+        auto &edge = model.edges[e];
+        requireSupport(has(edge, v));
+        return edge.start == v ? edge.end : edge.start;
+    };
+    auto outgoing = [&](int f, int old, int v) {
+        for (auto u : loop(f))
+            if (u.edge != old && has(model.edges[u.edge], v)) return u.edge;
+        throw Unsupported{};
+    };
+    auto straight = [&](int id, int old, int v) {
+        auto &e = model.edges[id];
+        requireSupport(e.curve->type() == CurveType::Line && has(e, old));
+        (e.start == old ? e.start : e.end) = v;
+        auto p = model.points[e.start], d = model.points[e.end] - p;
+        requireSupport(norm(d) > linearResolution() && dot(d, e.curve->derivative(e.range.lo)) > 0.);
+        e.curve = std::make_shared<Line<3>>(p, d);
+        e.range = {0., norm(d)};
+        for (auto &face : model.faces)
+            for (auto &f : face.loops.front())
+                if (f.edge == id) f = RawFin(id, f.sense);
+    };
+    auto add = [&](int i, int j, CurvePtr<3> c) {
+        model.edges.push_back({i, j, c, true, {0., 1.}});
+        return int(model.edges.size()) - 1;
+    };
+    // Inserire soltanto tra estremi noti nel ciclo orientato.
+    const auto link = [&](int f, int edge) {
+        auto &l = loop(f);
+        const auto &e = model.edges[edge];
+        for (size_t i = 0; i < l.size(); ++i) {
+            const auto &u = l[i], &v = l[(i + 1) % l.size()];
+            const auto &a = model.edges[u.edge], &b = model.edges[v.edge];
+            const int p = u.sense ? a.end : a.start, q = v.sense ? b.start : b.end;
+            if (p == q || !has(e, p) || !has(e, q)) continue;
+            l.emplace(l.begin() + i + 1, edge, e.start == p);
+            return;
+        }
+        throw Unsupported{};
+    };
+    const int rail = common(flat, cap);
+    const auto original = model.edges[rail];
+    const int top = int(model.edges.size());
+    model.edges.push_back(original);
+    const bool capSense = use(cap, rail).sense;
+    use(cap, rail) = RawFin(top, capSense);
+    const int small = int(model.faces.size());
+    model.faces.push_back({item.support, true, {{{rail, capSense}, {top, !capSense}}}});
+    origins.push_back(item.small);
+    int seen = 0;
+    for (auto v : {original.start, original.end}) {
+        const int e = outgoing(flat, rail, v), k = across(flat, e), c = outgoing(cap, top, v);
+        requireSupport(across(cap, c) == k);
+        const auto it =
+            std::find_if(ends.begin(), ends.end(), [&](const Tail &t) { return faces.at(t.corner.cylinder) == k; });
+        if (it != ends.end()) {
+            ++seen;
+            const auto &patch = it->corner;
+            const auto &s = *patch.surface;
+            const double x = patch.reverse ? 1. : 0., y = 1. - x;
+            const int tip = vertex(s.point(x, 0.)), b = vertex(s.point(y, 1.));
+            model.points[v] = s.point(x, 1.);
+            auto &tail = model.edges[e];
+            const auto foot = projectPoint(*tail.curve, model.points[tip], tail.range);
+            requireSupport(foot.distance <= linearResolution());
+            if (tail.start == v) {
+                tail.start = tip;
+                tail.range.lo = foot.parameter;
+            } else {
+                tail.end = tip;
+                tail.range.hi = foot.parameter;
+            }
+            requireSupport(tail.range.length() > 0.);
+            straight(c, v, b);
+            straight(top, v, b);
+            const int a1 = add(tip, v, s.uIso(x)), a2 = add(tip, b, s.uIso(y));
+            const int end = add(x == 0. ? v : b, x == 0. ? b : v, s.vIso(1.));
+            link(flat, a1);
+            link(k, a2);
+            link(small, end);
+            // Sul cilindro residuo uno scarto lineare e si traduce in
+            // una rotazione e/r. Controllare anche la parametrizzazione
+            // angolare quando lo spessore è quasi pari al raggio.
+            auto &contact = use(small, end);
+            const auto &cyl = static_cast<const CylindricalSurface &>(*item.support);
+            const auto &edge = model.edges[end];
+            const double budget = std::min(pCurveTolerance(), .1 * linearResolution() * cyl.radius());
+            contact.pcurve = fitPCurve(cyl, edge.curve, edge.range, budget, &contact.pcurveTolerance);
+            requireSupport(contact.pcurve && contact.pcurveTolerance <= budget);
+            const auto line = [](Vec2 a, Vec2 d) { return std::make_shared<Line<2>>(a, d); };
+            model.faces.push_back({patch.surface,
+                                   true,
+                                   {{{end, false, line({0, 1}, {1, 0})},
+                                     {x == 0. ? a1 : a2, false, line({0, 0}, {0, 1})},
+                                     {x == 1. ? a1 : a2, true, line({1, 0}, {0, 1})}}}});
+            origins.push_back(patch.patch);
+        } else {
+            const auto &s = static_cast<const CylindricalSurface &>(*item.support);
+            const auto radius = s.radius(), a = g.angle;
+            auto at = [&](double u, double w = 1.) {
+                return s.frame().origin() + (radius / w) * (std::cos(u) * g.x + std::sin(u) * g.z);
+            };
+            int stop = k, edge = c, start = v;
+            double lo = a;
+            if (const auto *cone = dynamic_cast<const ConicalSurface *>(model.faces[k].surface.get())) {
+                // Il cilindro parte dalla generatrice sul primo fianco,
+                // incontra il secondo poi prosegue fino al piano di testa.
+                start = other(c, v);
+                edge = outgoing(cap, c, start);
+                stop = across(cap, edge);
+                const auto second = common(k, stop);
+                requireSupport(has(model.edges[second], start));
+                const auto &f = cone->frame();
+                requireSupport(norm(cross(f.zDir(), g.z)) <= angularResolution());
+                const auto y = -1. * g.y;
+                const auto d = s.frame().origin() - f.origin();
+                const auto origin = f.origin() + dot(d, g.z) * g.z;
+                const double r = cone->referenceRadius() + dot(d, f.zDir()) * std::tan(cone->semiAngle());
+                const double dx = dot(d, g.x);
+                requireSupport(dx < 0. && dx > -radius &&
+                               std::abs(dx + radius / std::cos(a) - r) <= linearResolution());
+                lo = std::acos(-dx / radius);
+                requireSupport(lo > a && lo < kHalfPi);
+                const auto point = [&](double u) {
+                    const double theta = a + (lo - a) * u;
+                    const double h = radius * std::sin(theta), x = dx + radius * std::cos(theta);
+                    const double rho = r - h * std::tan(a);
+                    requireSupport(rho > linearResolution() && rho + x > 0.);
+                    return origin + h * g.z + x * g.x +
+                           std::sin(.5 * (theta - a)) * std::sqrt(2. * radius * (rho + x) / std::cos(a)) * y;
+                };
+                model.points[v] = point(0.);
+                model.points[start] = point(1.);
+                straight(e, v, v);
+                straight(second, start, start);
+                const bool forward = model.edges[c].start == v;
+                auto seam = fitCurve(point, {0., 1.}, {}, marchingFitTolerance());
+                model.edges[c] = {v, start, seam, true, {0., 1.}};
+                use(k, c) = RawFin(c, use(k, c).sense == forward);
+                auto &rim = loop(cap);
+                rim.erase(std::find_if(rim.begin(), rim.end(), [&](const RawFin &u) { return u.edge == c; }));
+                straight(top, v, start);
+                link(small, c);
+            }
+            const auto *back = dynamic_cast<const Plane *>(model.faces[stop].surface.get());
+            requireSupport(back);
+            const auto n = back->normal(0, 0);
+            const auto project = [&](Vec3 p) {
+                requireSupport(std::abs(dot(n, g.y)) > angularResolution());
+                return p + g.y * (dot(back->frame().origin() - p, n) / dot(n, g.y));
+            };
+            const double w = std::cos(.5 * (kHalfPi - lo));
+            const auto p = project(at(lo)), q = project(at(kHalfPi)), m = project(at(.5 * (kHalfPi + lo), w));
+            const int b = vertex(q);
+            if (v == start) {
+                model.points[v] = p;
+                straight(e, v, v);
+            } else
+                requireSupport(distance(model.points[start], p) <= linearResolution());
+            straight(edge, start, b);
+            straight(top, start, b);
+            const auto arc = std::make_shared<BSplineCurve<3>>(
+                2, std::vector<double>{0, 0, 0, 1, 1, 1}, std::vector<Vec3>{p, m, q}, std::vector<double>{1., w, 1.});
+            const int end = add(start, b, arc);
+            link(stop, end);
+            link(small, end);
+        }
+    }
+    requireSupport(seen == int(ends.size()));
+    straight(rail, original.start, original.start);
+}
+
+Body restoreTrims(const Body &b, const std::vector<Lens> &lenses, const std::vector<Pinch> &pinches,
+                  const std::map<int, std::vector<Tail>> &tails, std::map<int, int> &parents) {
     RawModel model;
     std::map<int, int> points, edges, faces;
     std::vector<int> origins;
@@ -139,6 +441,11 @@ Body restoreLenses(const Body &b, const std::vector<Lens> &lenses, std::map<int,
         insertLens(model, lens, faces.at(lens.cylinder.index), faces.at(lens.back.index));
         origins.push_back(lens.cone.index);
     }
+    for (const auto &pinch:pinches) {
+        insertPinch(model,pinch,faces);
+        origins.push_back(pinch.patch);
+    }
+    for (const auto &[id,ends]:tails) insertTail(model,ends,faces,origins);
     AssemblyMap map;
     auto result = assembleBody(model, true, nullptr, &map);
     parents.clear();
@@ -249,7 +556,7 @@ std::map<int, int> identifyFaces(const Body &b, const Body &inner, const BodyHis
 void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &sources,
                     const std::map<Supports, FaceId> &cones, const std::map<Supports, FaceId> &transverse,
                     const std::map<Supports, double> &vertical, const std::map<Supports, double> &horizontal, const Vec3 &z,
-                    double angle, double t, const std::function<Vec3(FaceId)> &point) {
+                    double angle, double t, const std::function<Vec3(FaceId)> &point, const std::set<int> &stopped) {
     const double eps = linearResolution(), ang = angularResolution(), cosine = std::cos(angle);
     // Ogni supporto deve coincidere con il parallelo della propria origine.
     // Esclude anche propagazioni del Raggio su fianchi non richiesti.
@@ -304,13 +611,14 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
         case SurfaceType::BSpline:
             // La rete del canale o il contorno della calotta sono
             // già stati verificati prima di controllare gli appoggi.
-            requireSupport(face.sense && neighbours(inner,f).size()==neighbours(b,parent).size());
+            requireSupport(face.sense && neighbours(inner,f).size()==(stopped.count(parent.index)?3:neighbours(b,parent).size()));
             break;
         default:
             requireSupport(false);
         }
     }
     for (auto e : inner.edges()) requireSupport(inner.edge(e).tolerance <= eps);
+    for (auto id : stopped) requireSupport(used.count(id));
     for (auto &entry : vertical) requireSupport(used.count(cones.at(entry.first).index));
     for (auto &entry : horizontal) requireSupport(used.count(transverse.at(entry.first).index));
 }
@@ -454,6 +762,9 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     std::map<Supports, double> vertical, horizontal;
     bool toroidal = false;
     std::set<int> activeCaps;
+    std::vector<Pinch> pinches;
+    std::set<int> stopped;
+    std::map<int,std::vector<Tail>> tails;
     std::set<Supports> generated;
     std::map<int, ChannelFrame> channels;
     for (auto &[key, id] : transverse) {
@@ -529,7 +840,19 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             // Sull'apertura il taglio agisce direttamente sull'esterno.
             // Se tutte le sfere sono esaurite restano solo gli appoggi.
             if (open(base) || state==ChannelState::Exhausted) continue;
-            if (state!=ChannelState::Regular) throw ChannelPinch{};
+            if (state!=ChannelState::Regular) {
+                stopped.insert(patch.index);
+                Pinch stop{patch.index,cone.index,transverse.at(pairOf(base.index,walls[1].index)).index,
+                    flat.index,dot(cross(x,y),axis)<0.,{}};
+                try {
+                    stop.surface=channelSurface(frame,t,nullptr,true);
+                } catch (const std::domain_error &) { throw ChannelPinch{}; }
+                if (frame.r>t) {
+                    const int id=transverse.at(smallKey).index;
+                    tails[id].push_back({stop,base.index,id,frame,std::make_shared<CylindricalSurface>(small.frame(),frame.r-t)});
+                } else pinches.push_back(stop);
+                continue;
+            }
             requireSupport(horizontal.count(smallKey));
             generated.insert(smallKey);
             frame.R-=t;
@@ -552,6 +875,8 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                 toroidal = true;
         }
     }
+    auto expectedRounds=horizontal;
+    for(auto &[key,id]:transverse) if(tails.count(id.index))horizontal.erase(key);
     std::vector<Lens> lenses;
     // In sezione il raggio residuo è affine in z. Per le intersezioni
     // miste scegliamo il piano in cui vale proprio il raggio trasversale
@@ -701,7 +1026,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             requireSupport(std::count_if(sources.begin(), sources.end(),
                                          [&](const auto &item) { return item.second == parent.index; }) == 1);
     }
-    if (!lenses.empty()) inner = restoreLenses(inner, lenses, sources);
+
     // La pezza di raggio ridotto ha gli stessi tre bordi della parallela:
     // delta e lo spostamento del centro sono invarianti, le meridiane
     // sui cilindri perdono t e il cerchio sul cono perde t*cos(a).
@@ -746,10 +1071,11 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             throw ActiveCap{};
         }
     }
+    if (!lenses.empty() || !pinches.empty() || !tails.empty()) inner = restoreTrims(inner, lenses, pinches, tails, sources);
     requireSupport(channels.empty());
     if (!activeCaps.empty()) throw ActiveCap{};
     requireSupport(inner.shells().size() == 1 && checkBody(inner, {true, true, true}).empty());
-    verifySupports(b, inner, sources, cones, transverse, vertical, horizontal, z, angle, t, point);
+    verifySupports(b, inner, sources, cones, transverse, vertical, expectedRounds, z, angle, t, point, stopped);
     BodyHistory cut;
     auto result = booleanOperation(b, inner, BooleanOperation::Subtract, {}, history || !exact.empty() ? &cut : nullptr);
     requireSupport(!result.isSheet() && result.shells().size() == (removed.empty() ? 2u : 1u));

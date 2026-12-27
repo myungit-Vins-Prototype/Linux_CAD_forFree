@@ -10,5 +10,5 @@ struct ChannelFrame {
 };
 enum class ChannelState { Regular, Exhausted, Partial };
 std::shared_ptr<const BSplineSurface> channelSurface(const ChannelFrame &frame,
-                                                     double thickness = 0., ChannelState *state = nullptr);
+                                                     double thickness = 0., ChannelState *state = nullptr, bool truncate = false);
 }
