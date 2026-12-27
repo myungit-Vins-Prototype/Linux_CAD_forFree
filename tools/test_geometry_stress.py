@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import unittest
 
-from run_geometry_stress import (POSES, case, compare_pose, difference, rounded_volume_error,
+from run_geometry_stress import (POSES, boss_closure, case, compare_pose, difference, rounded_volume_error,
                                  validate_record, validate_stage_data, wall_interference)
 
 
@@ -36,9 +36,32 @@ class GeometryComparison(unittest.TestCase):
                     m = record['metrics'][-1]
                     self.assertEqual((m['vertices'], m['edges']), (22, 31) if 'U' in row['seq'] else (18, 27))
 
+    @unittest.skipUnless(RUNNER, 'richiede forgekernel_stress')
+    def test_original_order(self):
+        # Foro chiuso e le sette permutazioni con cavità e apice.
+        for index in (442, 452, 1665, 1667, 1677, 1689, 1691, 1701, 1713):
+            with self.subTest(index=index):
+                record = compare_pose(RUNNER, case(index, 26), 20, reread=True)
+                self.assertEqual(record['status'], 'ok', record['detail'])
+                self.assertEqual(len(record['completed']), 4)
+
+    def test_boss_closure(self):
+        for index, stage, expected in ((385, 'S', 'senza sezione'), (394, 'S', 'senza sezione'),
+                                       (898, 'S', 'isolata'), (1115, 'D', 'isolata')):
+            self.assertIn(expected, boss_closure(dict(case(index, 26), stage=stage)))
+        for factor in (.9999, 1.0001):
+            # A S già eseguito la bocca si chiude a t = (w-R)/w.
+            row = dict(seq='RUSD', stage='D', scale=1., wall=1.9,
+                       angle=math.degrees(math.atan(-factor*.1/1.9)))
+            self.assertEqual(bool(boss_closure(row)), factor > 1.)
+            # A D già eseguito il limite è w = R cos(a)/(1+sin(a)).
+            a = math.radians(6.)
+            row = dict(seq='RUDS', stage='S', scale=1., angle=6.,
+                       wall=factor*2*math.cos(a)/(1+math.sin(a)))
+            self.assertEqual(bool(boss_closure(row)), factor > 1.)
+
     def test_independent_volumes(self):
         # Controprove B-rep: operandi sformati separatamente, poi booleana.
-        # Si verifica l'integrale anche finché la sequenza originale è rifiutata.
         for index, volume in ((442, 7006551.4769601636), (1665, 3337840.0820126981),
                               (1667, 3756265.2881658198), (1689, 3379212.1271922817),
                               (1691, 3377689.6433164221), (1713, 2426658.679592506)):
@@ -47,6 +70,12 @@ class GeometryComparison(unittest.TestCase):
                 prefix = [''] * row['seq'].index('D')
                 self.assertFalse(rounded_volume_error(row, prefix+[f'ok D {volume} 8']))
                 self.assertTrue(rounded_volume_error(row, prefix+[f'ok D {volume*1.001} 8']))
+
+        row = case(442, 26)
+        stages = ['', '', 'ok D 7006551.4769601636 8', 'ok S 2073156.8597562774 15']
+        self.assertFalse(rounded_volume_error(row, stages))
+        stages[-1] = 'ok S 2073157.8597562774 15'
+        self.assertTrue(rounded_volume_error(row, stages))
 
     def test_interference(self):
         row = dict(seq='SRDB', scale=1., angle=0., wall=1., radius=1.)

@@ -3902,11 +3902,12 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 const auto p=edge.curve->point(edge.range.lo), q=edge.curve->point(edge.range.hi);
                 if (distance(p,q)<=tolerance) return false;
                 const auto direction=normalized(q-p);
-                // Una giunzione tangente già calcolata può avere una
-                // rappresentazione spline della retta. Verificare tutti i poli.
+                // Anche lo svuotamento di un cilindro può restituire la
+                // generatrice come spline. Certificare la retta su tutti i
+                // poli prima dei controlli di direzione e tangenza al cono.
                 if (edge.curve->type()!=CurveType::Line) {
                     const auto *curve=dynamic_cast<const BSplineCurve<3> *>(edge.curve.get());
-                    if (!prior || !curve) return false;
+                    if (!curve) return false;
                     for (auto pole : curve->poles())
                         if (norm(cross(pole-p,direction))>tolerance) return false;
                 }

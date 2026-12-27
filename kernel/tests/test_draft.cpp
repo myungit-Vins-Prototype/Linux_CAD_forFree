@@ -4401,6 +4401,41 @@ FK_TEST(DraftVanishingRoundWithTwoBores) {
     }
 }
 
+FK_TEST(DraftInnerApexAfterShellWithTwoBores) {
+    constexpr double r=1.5,w=1.25,h=12.;
+    const auto source=drilledPentagon(r);
+    FaceId top;
+    for (auto f : source.faces()) {
+        const auto &s=*source.face(f).surface;
+        if (s.type()==SurfaceType::Plane && std::abs(s.point(0,0).z()-h)<linearResolution()) top=f;
+    }
+    const auto shell=shellBody(source,{top},w);
+    for (auto pose : {Transform3(),draftPose}) {
+        const auto b=readBodyBinary(writeBodyBinary(transformBody(shell,pose)));
+        const auto up=pose.applyToVector(draftZ), origin=pose.applyToPoint({});
+        for (double factor : {.9999,1.0001,2.5}) {
+            const double rate=-factor*(r-w)/h;
+            auto out=draftFaces(b,draftSideFaces(b,up),origin,up,std::atan(rate));
+            // I due tubi sono uniti al fondo. Le pareti della cavità
+            // seguono la pendenza opposta.
+            const double volume=draftedPentagon(0.,h,r,0.,rate)-draftedPentagon(w,h,r,w,-rate)
+                -2.*drilledVolume(1.5,rate,0.,h)+2.*drilledVolume(1.5+w,-rate,w,h);
+            checkDraftVolume(out,volume);
+            int rails=0;
+            for (auto id : out.faces()) {
+                const auto &face=out.face(id);
+                if (face.surface->type()!=SurfaceType::Cone || face.sense || face.loops.size()!=1) continue;
+                for (auto fin : out.loopFins(face.loops.front())) {
+                    if (out.edge(out.fin(fin).edge).curve->type()!=CurveType::Line) continue;
+                    checkDraftTangency(out,fin);
+                    ++rails;
+                }
+            }
+            FK_CHECK(rails==2);
+        }
+    }
+}
+
 FK_TEST(DraftMixedCavitySections) {
     const auto source=mixedSource();
     for (double degrees : {2.,5.,6.2}) {

@@ -71,6 +71,35 @@ def wall_interference(row):
     return ''
 
 
+def boss_closure(row):
+    """Stato della sezione interna del risalto nella matrice, non una regola di accettazione."""
+    seq, stage = row['seq'], row['stage']
+    if stage not in ('D', 'S') or 'U' not in seq or seq.index('U') > seq.index('S'):
+        return ''
+    w, radius = row['wall'], 2*row['scale']
+    angle = math.radians(row['angle'])
+    rate = math.tan(angle)
+    if stage == 'D':
+        if seq.index('D') < seq.index('S'):
+            return ''
+        # Foro già scavato da S. L'angolo è quello della parete interna.
+        base = radius-w
+    elif seq.index('U') < seq.index('D') < seq.index('S'):
+        # Offset normale del risalto conico prima di spostare i piani.
+        base, rate = radius-w/math.cos(angle), -rate
+    else:
+        base, rate = radius-w, 0.
+    bottom = base+(w-2*row['scale'])*rate
+    mouth = base+w*rate
+    if max(bottom, mouth) <= 0.:
+        return 'risalto senza sezione interna positiva'
+    if mouth <= 0.:
+        return 'risalto con cavità isolata'
+    if bottom <= 0.:
+        return 'risalto con apice prima del fondo'
+    return ''
+
+
 def section_volume(x, y, h, radius, lo, slope, clip=None):
     """Prisma sformato con un eventuale angolo arrotondato e taglio laterale."""
     def area(z):
@@ -110,7 +139,16 @@ def rounded_volume_error(row, completed):
 
     if prefix in ('RBD', 'BRD'):
         outer = section_volume(x, y, h, r, 0., rate)
-        return verify(outer-frustum(2*s, rate, 0., h), 3)
+        solid = outer-frustum(2*s, rate, 0., h)
+        error = verify(solid, 3)
+        if error or len(completed) < 4:
+            return error
+        # S lascia il tubo che circonda il foro. La sua parete esterna
+        # segue la stessa pendenza del cono a distanza normale w.
+        inset = w/math.cos(angle)
+        cavity = section_volume(x-2*inset, y-2*inset, h, r-inset, w, rate)
+        cavity -= frustum(2*s+inset, rate, w, h)
+        return verify(solid-cavity, 4)
 
     if prefix in ('RID', 'IRD', 'RUD', 'URD', 'RDS'):
         # Intersezione a x=24s prima dello sformo oppure risalto sotto la base.
@@ -367,7 +405,7 @@ def main():
                 counts[status] += 1
                 if status == 'rejected':
                     reason = wall_interference(record) if record['stage'] == 'D' else ''
-                    rejected[reason or record['stage'] + ' da verificare'] += 1
+                    rejected[reason or boss_closure(record) or record['stage'] + ' da verificare'] += 1
                 if baseline:
                     old = baseline[record['id']]
                     record['previous_status'] = old['status']
