@@ -42,6 +42,9 @@ ha un limite complessivo di 15 minuti. Anche `dependencies.log` viene conservato
 per distinguere problemi di download dagli errori del compilatore e dei test.
 
 Su Linux la CI abilita `FORGECAD_BUILD_VIEW_TESTS` e usa Qt offscreen.
+Il job Linux dispone di 90 minuti per installazione, compilazione e test
+inclusa la vista, quello macOS di 60. Il limite di CTest per singola prova
+rimane di 900 secondi su entrambi i sistemi.
 Il test del raccordo del flacone usa la fixture compressa nel repository.
 I due test separati per Mouse e Applicatore restituiscono 77 (skip CTest)
 quando manca il rispettivo documento in `FORGECAD_EXAMPLE_DIR`. Se il file è

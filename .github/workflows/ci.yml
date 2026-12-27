@@ -22,10 +22,12 @@ jobs:
         include:
           - os: ubuntu-26.04
             name: Linux CPU
+            job_timeout: 90
           - os: macos-15
             name: macOS CPU e Metal
+            job_timeout: 60
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.job_timeout }}
     defaults:
       run:
         shell: bash
