@@ -16,8 +16,8 @@ Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) r
 | 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | Completato | Linux, Windows 11 e macOS concordano su 6.480 catene × 5 pose e 72 catene indipendenti × 5. Il confronto nativo e la CI sono prove distinte. Vedi il foglio Punto 10. |
 | 11 | Confrontare ogni passaggio riuscito, anche se la catena si interrompe più avanti. Controllare le misure e la topologia in cinque pose. | Completato | Linux, 6.480 catene e 72 indipendenti in cinque pose. Nessuna perdita rispetto al punto 10. Il confronto include anche i passaggi prima del primo rifiuto. |
 | 12 | Correggere le differenze di topologia e di tangenza dopo booleana, sformo e svuotamento. Verificare il volume per sezioni. | Completato | Il calcolo analitico dei bordi ha eliminato 4 differenze di topologia e 124 scarti di tangenza. Su Linux si completano 4.500 catene principali e 34 indipendenti. |
-| 13 | Classificare i rifiuti per causa geometrica e per primo stadio. Riprodurre i casi costruibili su profili complessi. | In corso | Dei 1.980 rifiuti principali, 1.844 hanno pareti che si intersecano e 76 sono costruibili per altra via. Restano da valutare 60 collassi e da correggere le sequenze originali. |
-| 14 | Ripetere la matrice estesa su macOS e Windows e confrontarla con Linux. Ripetere le prove con i sanitizer. | In corso | Tre prove Linux superate con AddressSanitizer e UBSan. I risultati del passo 10 riguardano il kernel precedente. Mancano le nuove misure su macOS e Windows. |
+| 13 | Classificare i rifiuti per causa geometrica e per primo stadio. Riprodurre i casi costruibili su profili complessi. | Completato | Su Linux si completano 4.576 catene su 6.480 e 36 su 72, in cinque pose. Recuperate 76 e 2 catene. Restano 1.844 interferenze e 60 risalti con sezione interna nulla o cavità isolata. |
+| 14 | Ripetere la matrice estesa su macOS e Windows e confrontarla con Linux. Ripetere le prove con i sanitizer. | In corso | Linux, tre prove sui prismi a due fori e tre suite con AddressSanitizer e UBSan superate. Le nuove matrici per macOS e Windows restano da eseguire. |
 
 ## Criteri
 
@@ -645,6 +645,8 @@ Nessuna catena riuscita persa, nessuna variazione oltre soglia sugli stadi stori
 
 ### 13. Quali rifiuti sono giustificati
 
+La tabella seguente fotografa la revisione `586095e`. I [risultati successivi](#recupero-delle-sequenze-originali) distinguono i casi risolti dai cambi di topologia ancora rifiutati.
+
 | Primo arresto e causa | Seme 26 | Seme 731 | Evidenza |
 |---|---:|---:|---|
 | D, pareti invertite alla bocca | 1.400 | 36 | Spessore negativo lungo il fianco |
@@ -678,6 +680,48 @@ Per riprodurre le due famiglie si usa ID = 72 × profilo + indice. I numeri iden
 
 **Da decidere.** Nei 60 casi restanti la sezione interna del risalto si chiude o si annulla. La sola perdita della sezione non stabilisce se la cavità debba sparire, separarsi o imporre il rifiuto. La prossima verifica deve distinguere queste situazioni e ripetere le prove su profili non rettangolari con più contorni.
 
+#### Recupero delle sequenze originali
+
+In `125bbcc` lo sformo dei supporti analitici conserva gli anelli interi durante il cambio di topologia. La scelta richiede pareti piane o cilindriche e nessuna selezione da propagare oltre quella già esplicita. Un anello è identificato dalla coppia delle facce di origine, fianco e piano. Le coppie ambigue restano senza attribuzione. La sezione circolare conserva la fase del vertice di chiusura. In `e85e188` la verifica della generatrice rettilinea su tutti i poli della B-spline vale anche se la superficie iniziale è un cilindro. Restano le prove di direzione, tangenza dei piani al cono e incidenza dell’apice.
+
+Il test `DraftVanishingRoundWithTwoBores` verifica due fori su un prisma pentagonale, compresa la storia dei quattro anelli e dei vertici. `DraftInnerApexAfterShellWithTwoBores` parte dal prisma svuotato con due tubi e verifica le due generatrici interne. Per entrambi si controllano la validità, la tassellazione e l’integrale di sezioni quadratiche separate all’apice, nei due orientamenti dopo rilettura. Il rapporto fra avanzamento e raggio attraversa 1 da 0,9999 a 1,0001. Le prove Python vincolano i due ordini con foro, le sette sequenze con cavità e il volume di S dopo D.
+
+| Campagna in cinque pose | Prima | Dopo | Recuperate | Perdite o stadi precedenti modificati |
+|---|---:|---:|---:|---:|
+| 6.480 catene, seme 26 | 4.500 | 4.576 | 22 con anelli e 54 con cavità | 0 |
+| 72 catene, seme 731 | 34 | 36 | 2 con anelli | 0 |
+
+I 78 recuperi sono gli stessi ID dell’elenco precedente. Le cinque pose totalizzano 115.890 passaggi riusciti, di cui 23.650 prima di un arresto. Lo scarto relativo massimo sul volume dopo D rispetto agli integrali delle controprove è 1,46 × 10⁻¹³. Per le 390 esecuzioni recuperate una sonda aggiuntiva controlla a un quarto, metà e tre quarti di ogni generatrice le normali orientate del raccordo esterno dopo D e dopo l’eventuale S successivo. Dove S precede D verifica anche il raccordo interno dopo D. Nessuno scarto sopra 10⁻⁸. Le lavorazioni conservano l’ordine originale.
+
+**Due raccordi e pose lontane.** Su un pentagono con due fori e due raccordi a raggi diversi, la controprova ha fatto emergere una dipendenza dalla posa appena prima dell’apice. Dopo rilettura a distanza di metri, la proiezione punto per punto di un piccolo arco amplificava il rumore angolare. In `b9c04e1`, quando il fit raggiunge il limite, `coneSectionUV` ricava la longitudine e il verso dagli assi dell’arco. Per gli archi parziali confronta i coefficienti delle due parametrizzazioni 3D. Posto lo scarto pari a ΔC + ΔX cos(t) + ΔY sin(t), la somma delle tre norme deve rientrare nella tolleranza del bordo per accettare la retta UV. Il percorso per i cerchi interi è invariato.
+
+Il test `DraftTwoApexHeightsAfterReread` copre 36 combinazioni. Il prisma è pieno o svuotato, con due quote di esaurimento. Per ogni quota si provano i fattori 0,9999, 1,0001 e 1,2. Si rilegge la B-rep nel riferimento di partenza e in due pose ruotate, l’ultima intorno a (5000, −3200, 2100) mm. Sono verificati l’integrale a tratti del volume, la tangenza su quattro oppure otto generatrici e la tassellazione.
+
+**Classificazione dei 60 cambi di topologia.** Il risalto nella matrice si estende da −2s a 0 e ha raggio iniziale 2s. Dopo lo spostamento dei piani si valuta il raggio interno alle due estremità, z = w − 2s e z = w. La legge è affine, quindi i due valori determinano il segno su tutto l’intervallo.
+
+| Ordine relativo | Raggio interno richiesto | Chiusura prima della bocca | Nessuna sezione positiva |
+|---|---|---:|---:|
+| U, S, D con arresto in D | 2s − w + z tan(a) | 20 | 0 |
+| U, D, S con arresto in S | 2s − w / cos(a) − z tan(a) | 24 | 8 |
+| U, S su risalto ancora cilindrico | 2s − w | 0 | 8 |
+
+Nei 44 casi in cui il raggio è positivo al fondo e si annulla prima della bocca, il volume residuo sarebbe una cavità isolata. Negli altri 16 la cavità del risalto scompare. In entrambi i gruppi è impossibile conservare lo scavo comunicante con la cavità principale. Si mantiene il rifiuto. Lasciare un vuoto interno o un risalto pieno richiederebbe una decisione sulla funzione richiesta e sulla genealogia delle facce soppresse. Questi 60 casi restano distinti dalle 1.844 compenetrazioni. La classificazione del punto 13 è conclusa per questa matrice. La generalizzazione delle operazioni che cambiano la connettività resta aperta.
+
+Il seme aggiuntivo 915, profili 6–17 in cinque pose con rilettura, dà 648 catene complete su 864. Dei 216 rifiuti, 180 derivano dall’inversione delle pareti alla bocca, 24 dalla bisettrice, 8 dalla cavità isolata e 4 dalla perdita dell’intera sezione interna. Nessuna discordanza di posa. Questa prova non aveva una matrice precedente.
+
+Le tre campagne sono state ripetute con la correzione degli archi vicini al polo. Esiti e volumi registrati coincidono nei primi due gruppi. Nel terzo, il confronto di tutti gli stadi con il riferimento precedente non ha rilevato differenze oltre i limiti di controllo.
+
+Per ripetere le campagne dalla radice, con la sonda Release aggiornata e i registri precedenti disponibili localmente, si usano questi comandi. Senza archivio si può omettere `--baseline` per confrontare soltanto le cinque pose con gli integrali.
+
+```sh
+runner=forgecad-release/kernel/forgekernel_stress
+prima=forgecad-release/verifica-kernel-27-stadi/final
+python3 tools/run_geometry_stress.py "$runner" --profiles 90 --seed 26 --jobs 8 --timeout 90 --compare-pose --reread --baseline "$prima/after-main.jsonl" --output main.jsonl
+python3 tools/run_geometry_stress.py "$runner" --profiles 1 --first-profile 6 --seed 731 --jobs 8 --timeout 90 --compare-pose --reread --baseline "$prima/after-hold.jsonl" --output hold.jsonl
+python3 tools/run_geometry_stress.py "$runner" --profiles 12 --first-profile 6 --seed 915 --jobs 4 --timeout 90 --compare-pose --reread --output extra.jsonl
+```
+
+
 ### 14. Riproduzione e limiti di piattaforma
 
 ```bash
@@ -692,7 +736,15 @@ python3 -B tools/test_geometry_stress.py "$runner"
 
 I tre CTest mirati con AddressSanitizer e UBSan su Linux hanno superato le prove di confronto, posa e rilettura. Il nuovo lettore ha ricontrollato le campagne archiviate del punto 10 dei tre sistemi, senza scarti sulle misure allora registrate. Mancano esecuzioni native di questa revisione su macOS e Windows, inclusi i controlli estesi di area, baricentro e topologia.
 
-#### Verifiche finali Linux
+#### Verifiche Linux dopo il recupero delle sequenze originali
+
+Build Release di ForgeCAD e runner ricompilati con il kernel `b9c04e1`. I 95 test separati del kernel sono passati, compreso `forgekernel_blend_profile_tests` entro il limite di 60 secondi. Il primo processo del test aggregato si è interrotto con segnale 15. La nuova esecuzione dell’aggregato ha superato 685 controlli su 685. I 209 test applicativi eseguibili fuori schermo sono passati. Il controllo OpenGL escluso in quella configurazione è passato su Wayland. I tre test del pentagono e le tre suite geometriche mirate sono passati con ASan e UBSan. Mappa verificata su 487 unità di compilazione, 1.018 file e 15.401 relazioni.
+
+Il pannello Sformo è stato provato in automatico fuori schermo e su Wayland. Verificati modifica R2 → R1,5 e svuotamento su gruppi di 2, 3, 8 e 12 spigoli. Sulla copia di Mouse, con il solo E2, si completano Raccordo 12, Taglio 11, Superficie planare 1, Cucitura 14 e Raccordo 14. Nell’audit delle copie dei 23 PRT tutti i rapporti sono identici a quelli di partenza, comprese le impronte di ingresso e i volumi. Restano 18 errori su 377 lavorazioni, con 19 documenti senza errori. In Mouse il primo arresto resta Spessore 1.
+
+I rapporti locali sono in `forgecad-release/verifica-kernel-13-anelli/`. La tabella Excel riporta lo stato corrente nel foglio Piano e conserva le campagne storiche negli altri fogli. Resta aperto il punto 14 per le misure native su macOS e Windows.
+
+#### Verifiche Linux precedenti al recupero delle sequenze originali
 
 Build Release di ForgeCAD, sonda e test aggiornati. CTest è stato eseguito in due gruppi, 96 prove del kernel e 210 dell'applicazione. La suite del kernel ha avuto un timeout in `forgekernel_blend_profile_tests` dopo 60 secondi sotto carico. La ripetizione mirata ha richiesto 48,03 secondi e quella finale a macchina scarica 18,17 secondi con lo stesso limite. Il test aggregato ha superato 682 controlli su 682. Nell'applicazione sono passate 209 prove. L'unico test saltato fuori schermo, OpenGL, è passato separatamente su Wayland. La mappa è verificata su 487 unità di compilazione.
 
