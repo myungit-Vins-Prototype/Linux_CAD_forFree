@@ -218,6 +218,14 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                         : static_cast<const ConicalSurface &>(*face.surface).referenceRadius()
                           + height * std::tan(static_cast<const ConicalSurface &>(*face.surface).semiAngle());
                     if (radius <= tolerance) throw std::domain_error("sformo: sezione neutra degenere");
+                    // Il rifilo a topologia fissa conserva entrambi gli anelli.
+                    // Oltre il vertice del cono la seconda falda ribalterebbe il foro.
+                    if (cylinder && face.loops.size()==2 && !face.sense)
+                        for (auto loop : face.loops) for (auto fin : input.loopFins(loop)) {
+                            const auto p=input.vertex(input.finStart(fin)).point;
+                            if (radius+dot(p-origin,pull)*std::tan(angle)<=tolerance)
+                                throw std::domain_error("sformo: il foro si chiude prima della base");
+                        }
                     const double semiAngle = -angle * dot(frame.zDir(), pull) * (face.sense ? 1.0 : -1.0);
                     spec.replacement = std::make_shared<ConicalSurface>(Frame3(frame.origin() + frame.zDir() * height,
                         frame.zDir(), frame.xDir()), semiAngle, radius);

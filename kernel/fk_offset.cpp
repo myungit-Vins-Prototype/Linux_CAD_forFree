@@ -1167,6 +1167,36 @@ struct SeamSurface { SurfacePtr surface; Vec2 uv; double offset = 0.0; };
 std::optional<Vec3> tangentVertex(const std::vector<SeamSurface> &entries, const Vec3 &seed,
                                   double tolerance, double reach) {
     if (entries.size() != 3) return {};
+    // Due raccordi tangenti allo stesso piano. Le tre normali sono
+    // parallele nel vertice: il punto è l'intersezione delle due
+    // generatrici di contatto, non una proiezione iterativa del seme.
+    for (int i=0;i<3;++i) {
+        const auto &p=entries[i], &a=entries[(i+1)%3], &b=entries[(i+2)%3];
+        if (p.surface->type()!=SurfaceType::Plane || a.surface->type()!=SurfaceType::Cylinder ||
+            b.surface->type()!=SurfaceType::Cylinder) continue;
+        const auto &plane=static_cast<const Plane &>(*p.surface).frame();
+        const auto n=plane.zDir();
+        const auto contact=[&](const SeamSurface &at,Vec3 &base,Vec3 &axis) {
+            const auto &c=static_cast<const CylindricalSurface &>(*at.surface);
+            axis=c.frame().zDir();
+            if (std::abs(dot(axis,n))>angularResolution()) return false;
+            const auto center=c.frame().origin();
+            const double h=dot(plane.origin()-center,n)+p.offset;
+            const double radius=c.radius()+at.offset;
+            const double roundoff=16*kMachineEpsilon*(norm(center)+norm(plane.origin())+c.radius());
+            if (radius<=linearResolution() || std::abs(std::abs(h)-radius)>std::min(tolerance,roundoff)) return false;
+            base=center+h*n;
+            return true;
+        };
+        Vec3 u,v,x,y;
+        if (!contact(a,u,x) || !contact(b,v,y)) return {};
+        const double det=dot(cross(x,y),n);
+        if (std::abs(det)<kSeamAngularStabilization) return {};
+        const auto point=u+x*(dot(cross(v-u,y),n)/det);
+        if (distance(point,seed)<=reach && norm(cross(point-v,y))<=tolerance &&
+            std::abs(dot(point-plane.origin(),n)-p.offset)<=tolerance) return point;
+        return {};
+    }
     for (int i = 0; i < 3; ++i) {
         const auto &at = entries[i];
         const auto type = at.surface->type();
@@ -3369,10 +3399,15 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     const Vec3 axis = c.frame().zDir();
                     const Vec3 x = ellipse.xRadius() * cross(ellipse.xAxis(), axis);
                     const Vec3 y = ellipse.yRadius() * cross(ellipse.yAxis(), axis);
-                    const double error = norm(cross(ellipse.center() - c.frame().origin(), axis))
-                        + std::abs(norm(x) - c.radius()) + std::abs(norm(y) - c.radius())
+                    const double centerError = norm(cross(ellipse.center() - c.frame().origin(), axis));
+                    // Il centro deriva da coordinate globali, i semiassi
+                    // sono vettori locali. Certifica separatamente le due
+                    // quantità mantenendo il limite geometrico complessivo.
+                    const double error = std::abs(norm(x) - c.radius()) + std::abs(norm(y) - c.radius())
                         + 2. * std::abs(dot(x, y)) / c.radius();
-                    return error <= std::min(tolerance, 512 * kMachineEpsilon * std::max(1., ellipse.xRadius()));
+                    const double roundoff = 512 * kMachineEpsilon * std::max(1., ellipse.xRadius());
+                    const double placement = kMachineEpsilon * (norm(ellipse.center()) + norm(c.frame().origin()));
+                    return centerError + error <= tolerance && error <= roundoff && centerError <= roundoff + placement;
                 };
                 if (da == db && da < 0. && a.radius() + da > tolerance && a.radius() == b.radius()
                     && onCylinder(a) && onCylinder(b)) {

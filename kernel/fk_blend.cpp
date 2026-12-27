@@ -2095,38 +2095,65 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
         BodyHistory validHistory;
         double best = limit;
         if (!anchor.curve) return {};
+        std::vector<Frame3> frames;
+        const Vec3 origin = anchor.curve->point(anchor.range.lo);
         for (bool bisect : {false,true}) {
             for (auto fin : {anchor.forward, anchor.backward}) {
                 if (!fin.valid()) continue;
                 const auto &face = body.face(body.finFace(fin));
                 if (face.surface->type()!=SurfaceType::Plane) continue;
                 const auto &plane = static_cast<const Plane &>(*face.surface).frame();
-                const Vec3 origin = anchor.curve->point(anchor.range.lo);
                 const auto z = bisect ? normalized(plane.zDir()+plane.xDir()+plane.yDir()) : plane.zDir();
-                const auto pose = Transform3::fromFrame(Frame3(origin,z,plane.xDir()));
-                try {
-                    const auto local = detail::workingBody(body,pose.inverted());
-                    for (auto section : {SectionFrame::Tangent,SectionFrame::Default,SectionFrame::Diagonal}) {
-                        try {
-                            BodyHistory raw;
-                            const auto result = analyticBlendInFrame(local,edges,size,chamfer,sides,
-                                                                     history ? &raw : nullptr,section);
-                            auto world = detail::workingBody(result,pose,&local,&body);
-                            double error = 0.;
-                            for (auto e : world.edges()) error = std::max(error,world.edge(e).tolerance);
-                            if (error <= linearResolution()) {
-                                if (history) *history = std::move(raw);
-                                return world;
-                            }
-                            if (error < best) {
-                                best = error;
-                                valid = std::move(world);
-                                validHistory = std::move(raw);
-                            }
-                        } catch (const std::domain_error &) {}
-                    }
-                } catch (const std::domain_error &) {}
+                frames.emplace_back(origin,z,plane.xDir());
             }
+        }
+        // Un raccordo su più spigoli può essere scomposto in più
+        // booleane. Evita che le carte dipendano dai punti di tangenza
+        // prodotti dalla prima sottrazione.
+        const auto anchored = frames.size();
+        if (edges.size()>1 && norm(origin)*size*kMachineEpsilon>linearResolution()*linearResolution()) {
+            for (auto f : body.faces()) {
+                const auto &face=body.face(f);
+                if (face.surface->type()!=SurfaceType::Plane) continue;
+                const auto &plane=static_cast<const Plane &>(*face.surface).frame();
+                if (frames.size()==anchored+6) break;
+                frames.emplace_back(plane.origin(),normalized(plane.zDir()+plane.xDir()+plane.yDir()),plane.xDir());
+            }
+        }
+        for (std::size_t k=0; k<frames.size(); ++k) {
+            const bool extra = k>=anchored;
+            if (extra && !valid && !std::isfinite(limit)) break;
+            const auto pose = Transform3::fromFrame(frames[k]);
+            try {
+                const auto local = detail::workingBody(body,pose.inverted());
+                for (auto section : {SectionFrame::Tangent,SectionFrame::Default,SectionFrame::Diagonal}) {
+                    if (extra && section!=SectionFrame::Tangent) continue;
+                    try {
+                        BodyHistory raw;
+                        const auto result = analyticBlendInFrame(local,edges,size,chamfer,sides,
+                                                                 history ? &raw : nullptr,section);
+                        auto world = detail::workingBody(result,pose,&local,&body);
+                        double error = 0.;
+                        bool spline = false;
+                        for (auto e : world.edges()) {
+                            error = std::max(error,world.edge(e).tolerance);
+                            spline |= world.edge(e).curve->type()==CurveType::BSpline;
+                        }
+                        // Una spline approssimata perderebbe la sezione
+                        // ellittica necessaria all'offset successivo.
+                        if (extra && spline) continue;
+                        if (error <= linearResolution()) {
+                            if (history) *history = std::move(raw);
+                            return world;
+                        }
+                        if (error < best) {
+                            best = error;
+                            valid = std::move(world);
+                            validHistory = std::move(raw);
+                        }
+                    } catch (const std::domain_error &) {}
+                }
+            } catch (const std::domain_error &) {}
         }
         if (valid && history) *history = std::move(validHistory);
         return valid;

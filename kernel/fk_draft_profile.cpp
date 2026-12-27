@@ -1743,9 +1743,81 @@ std::optional<Body> tangentHull(const Body &body,const std::set<int> &chosen,Vec
     return out;
 }
 
-std::optional<Body> profileWalls(const Body &body, const std::set<int> &chosen,
+// Su un prisma raccordato il punto di tangenza è il piede dell'asse
+// sul piano. Una doppia radice numerica può lasciare sulle due basi
+// parametri diversi. Ricava la generatrice dai supporti analitici.
+static std::optional<Body> tangentRails(const Body &source, const Vec3 &pull) {
+    std::optional<Body> copy;
+    for (auto id : source.edges()) {
+        const auto &edge=source.edge(id);
+        if (!edge.forward.valid() || !edge.backward.valid() || !edge.curve) continue;
+        auto arc=source.finFace(edge.forward), side=source.finFace(edge.backward);
+        if (source.face(side).surface->type()==SurfaceType::Cylinder) std::swap(arc,side);
+        const auto *c=dynamic_cast<const CylindricalSurface *>(source.face(arc).surface.get());
+        const auto *p=dynamic_cast<const Plane *>(source.face(side).surface.get());
+        if (!c || !p || norm(cross(c->frame().zDir(),pull))>angularResolution()) continue;
+        const auto n=p->frame().zDir(), center=c->frame().origin();
+        const double r=dot(p->frame().origin()-center,n);
+        const double roundoff=16*kMachineEpsilon*(norm(p->frame().origin())+norm(center)+c->radius());
+        if (std::abs(dot(n,pull))>angularResolution() ||
+            std::abs(std::abs(r)-c->radius())>std::min(roundoff,linearResolution())) continue;
+        auto a=source.edgeStart(id), b=source.edgeEnd(id);
+        const auto point=[&](VertexId v) {
+            return center+r*n+dot(source.vertex(v).point-center,pull)*pull;
+        };
+        const auto ta=std::max(edge.tolerance,source.vertex(a).tolerance);
+        const auto tb=std::max(edge.tolerance,source.vertex(b).tolerance);
+        if (std::max(ta,tb)<=linearResolution()) continue;
+        const Vec3 u=point(a),v=point(b);
+        if (distance(u,v)<=linearResolution() ||
+            distance(u,source.vertex(a).point)>std::max(ta,linearResolution()) ||
+            distance(v,source.vertex(b).point)>std::max(tb,linearResolution())) continue;
+        // La curva esistente deve già appartenere alla generatrice
+        // entro la sua precisione. Una curva di rifilo libera resta intatta.
+        if (edge.curve->type()!=CurveType::Line && edge.curve->type()!=CurveType::BSpline) continue;
+        const auto along=[&](const Vec3 &q) {
+            return norm(cross(q-u,pull))<=std::max(edge.tolerance,linearResolution());
+        };
+        if (const auto *s=dynamic_cast<const BSplineCurve<3> *>(edge.curve.get())) {
+            if (!std::all_of(s->poles().begin(),s->poles().end(),along)) continue;
+        }
+        if (!copy) copy=source;
+        auto &body=*copy;
+        body.vertex(a).point=u;
+        body.vertex(b).point=v;
+        auto &rail=body.edge(id);
+        rail.curve=std::make_shared<Line<3>>(u,v-u);
+        rail.range={0.,distance(u,v)};
+        for (auto f : {arc,side}) for (auto l : body.face(f).loops) for (auto fin : body.loopFins(l)) {
+            const auto key=body.fin(fin).edge;
+            if (key==id) continue;
+            auto &e=body.edge(key);
+            for (bool end : {false,true}) {
+                const auto vertex=end ? body.edgeEnd(key) : body.edgeStart(key);
+                if (vertex!=a && vertex!=b) continue;
+                auto &t=end ? e.range.hi : e.range.lo;
+                const double previous=t;
+                const auto pt=body.vertex(vertex).point;
+                if (const auto *circle=dynamic_cast<const Circle<3> *>(e.curve.get())) {
+                    const auto q=pt-circle->center();
+                    double angle=std::atan2(dot(q,circle->yAxis()),dot(q,circle->xAxis()));
+                    t=angle+kTwoPi*std::round((t-angle)/kTwoPi);
+                } else if (e.curve->type()==CurveType::Line)
+                    t+=dot(pt-e.curve->point(t),e.curve->derivative(t));
+                else return {};
+                if (distance(e.curve->point(previous),pt)>std::max({linearResolution(),e.tolerance,body.vertex(vertex).tolerance})) return {};
+                if (distance(e.curve->point(t),pt)>linearResolution() || e.range.length()<=0.) return {};
+            }
+        }
+    }
+    return copy;
+}
+
+std::optional<Body> profileWalls(const Body &source, const std::set<int> &chosen,
                                  const Vec3 &origin, const Vec3 &extraction, double angle, BodyHistory &changed,
                                  const std::set<int> &converted,bool analytic=false) {
+    auto corrected=source.isSheet() ? std::optional<Body>{} : tangentRails(source,extraction);
+    const auto &body=corrected ? *corrected : source;
     Vec3 pull=extraction;
     const double slope = std::tan(angle), tol = linearResolution();
     const auto faces = body.faces();

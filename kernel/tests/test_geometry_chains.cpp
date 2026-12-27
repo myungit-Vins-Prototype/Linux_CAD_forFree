@@ -506,3 +506,62 @@ FK_TEST(ExtendedPoseSharedTrimTolerance) {
         }
     }
 }
+
+// Quote della campagna 20000–26999. La rilettura elimina il riferimento
+// alla geometria prima della trasformazione.
+FK_TEST(ExtendedPoseDistant) {
+    const auto far = Transform3::rotation({4000,2500,-3000},{.8,.6,-.2},2.9);
+    // 23340 e 24614, raccordi che terminano all'apice durante lo sformo.
+    chain(circular(25.239448565989733,33.18993887398392,2*10.142360301688313,3.4198965195100754,true),
+          "RD",{EdgeId{9},EdgeId{11}},.4923584718257189,0.,-1,.10550131246754929,far);
+    chain(makePrism(Frame3(),{{13.238467588192769,6.117248218141329},{-12.994882027952707,6.6189720444775624},
+           {.025028527106074398,-14.583453754814551}}, {},22.193577136844397),
+          "RSD",{EdgeId{5},EdgeId{3}},2.9482857619179414,2.3587534916587174,0,-.11773724821576806,far);
+    // 24823, anche con una traslazione dieci volte più piccola.
+    for (auto pose : {far,Transform3::rotation({400,250,-300},{.8,.6,-.2},2.9)})
+        chain(elbow(28.187234601937234,30.883996482007205,11.55672774843276,19.964618418628952,25.85098385065794),
+              "SRD",{EdgeId{22},EdgeId{30},EdgeId{34}},.55068578633945431,2.1678824815899134,0,-.097798563091405374,pose);
+    // 25343, l'ellisse fra due cilindri deve sopravvivere allo svuotamento.
+    chain(makePrism(Frame3(),{{15.266370806693924,.81530648066036571},{-6.8320233172537108,13.67663188279135},
+           {-13.91537221415164,-6.3316047260153363},{5.6556388769182906,-14.203540092483061}}, {},20.204802382737398),
+          "RSD",{EdgeId{2},EdgeId{3},EdgeId{6}},.75187186757102609,.6354188253171742,-1,.034229224521864061,far);
+}
+
+FK_TEST(ExtendedPoseBoreClosure) {
+    // 20545, il raggio interno al collo è R-t + 2h tan(angolo).
+    const double h=7.0124119333922863, r=3.0911900536157191, t=2.1238822098821402;
+    const auto boss=circular(32.716400288045406,36.751073175109923,2*h,r,true);
+    const auto pose=Transform3::rotation({700,-1200,350},{.3,-1,.55},1.13);
+    const double limit=-std::atan((r-t)/(2*h));
+    chain(boss,"SD",{},0.,t,6,limit+.001,pose);
+    for (bool placed : {false,true}) {
+        auto body=shellBody(placed ? readBodyBinary(writeBodyBinary(transformBody(boss,pose))) : boss,{FaceId{6}},t);
+        auto before=writeBodyBinary(body);
+        const auto up=placed ? pose.applyToVector({0,0,1}) : Vec3(0,0,1);
+        for (double angle : {limit-.001,-.12975930558461762}) {
+            bool refused=false;
+            try {
+                (void)draftFaces(body,draftSideFaces(body,up),placed ? pose.applyToPoint(Vec3()) : Vec3(),up,angle);
+            } catch (const std::domain_error &) { refused=true; }
+            FK_CHECK(refused && writeBodyBinary(body)==before);
+        }
+    }
+}
+
+// Campione indipendente 27000–28999: vertici con due cilindri
+// tangenti al medesimo piano, anche se il raggio residuo è piccolo.
+FK_TEST(ExtendedPoseCommonPlane) {
+    const auto pose=Transform3::rotation({-1800,3900,820},{-.9,.05,.74},1.97);
+    // 27245
+    chain(makeBox(Frame3(),34.417475396767259,37.579723629169166,14.535927627235651),
+          "DRS",{EdgeId{5},EdgeId{4},EdgeId{10},EdgeId{6}},2.5126665074843912,2.4501281813718379,
+          -1,.030890993219702404,pose);
+    // 27742
+    chain(circular(31.524773589335382,25.741948680952191,26.415371354669333,4.2967764639761299,false),
+          "RSD",{EdgeId{7},EdgeId{1},EdgeId{2}},1.0957920462358743,1.3069372540339828,0,-.13563684595062292,pose);
+    // 28778. I cilindri orizzontali impediscono lo sformo successivo,
+    // ma lo svuotamento deve comunque riuscire.
+    const auto other=Transform3::rotation({810,-430,33},{.6,.44,.7},2.4);
+    const auto base=makeBox(Frame3(),32.838213737122715,35.451574893668294,19.84950839728117);
+    chain(base,"RS",{EdgeId{4},EdgeId{2},EdgeId{3}},1.8013603871455417,1.5532528604380786,0,0.,other);
+}
