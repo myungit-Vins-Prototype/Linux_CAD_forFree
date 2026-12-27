@@ -97,6 +97,22 @@ def with_progress(futures, interval=60):
             report_at = now + interval
 
 
+# Il raccordo su 46 spigoli può saturare la memoria del runner ASan
+# se eseguito insieme alle suite lunghe. Isola ogni raggio nel suo gruppo.
+CONTOURS = {"forgekernel_tests/BlendTopContourWithCornerRadiusEqualToFillet",
+            "forgekernel_tests/BlendTopContourWithSmallerFillet"}
+
+
+def run_batches(pool, tests, timeout, environment):
+    regular = [item for item in tests if item[0] not in CONTOURS]
+    isolated = [[item] for item in tests if item[0] in CONTOURS]
+    for batch in [regular, *isolated]:
+        if batch and batch[0][0] in CONTOURS:
+            print(f"Prova isolata: {batch[0][0]}{available_memory()}", flush=True)
+        futures = {pool.submit(execute, item, timeout, environment): item[0] for item in batch}
+        yield from with_progress(futures)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("build", type=Path)
@@ -118,8 +134,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         print(f"Gruppo {index}/{count}, {len(tests)} prove, fino a {options.jobs} processi"
               f"{available_memory()}", flush=True)
-        futures = {pool.submit(execute, item, options.timeout, environment): item[0] for item in tests}
-        for done in with_progress(futures):
+        for done in run_batches(pool, tests, options.timeout, environment):
             name, code, reported, seconds, output = done.result()
             slowest.append((seconds, name))
             if code == 0 and not reported:

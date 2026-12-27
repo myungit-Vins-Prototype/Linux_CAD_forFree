@@ -1963,7 +1963,7 @@ FK_TEST(BlendSplitSeamPreservesKnotCorner) {
 // contatti si incrociano sul cilindro le tre superfici sono tangenti e le
 // curve toro/raccordo vi arrivano solo entro qualche tolleranza. Prima la
 // booleana falliva e la chirurgia lasciava due loop del cilindro sovrapposti.
-FK_TEST(BlendTopContourWithCornerRadiusEqualToFillet) {
+static void checkTopContourFillet(double radius, double occt, double relative) {
     // 1476.prt, corpo B175: bordo superiore (46 spigoli tangenti, archi R 7, 10
     // e 25) raccordato. Con R 7 gli archi convessi danno sfere; nella cucitura
     // degli utensili un meridiano della sezione di un segmento passava a 2.3e-7
@@ -1982,18 +1982,26 @@ FK_TEST(BlendTopContourWithCornerRadiusEqualToFillet) {
     const EdgeId top = nearestEdge(body, Vec3(0.0, 148.0, 54.0), 1e-6);
     FK_CHECK(top.valid());
     const double before = massProperties(body).volume;
-    for (const auto &[radius, occt, relative] : {std::tuple<double, double, double>{4.0, 3845.5484, 1e-6}, {7.0, 11721.471, 2e-3}}) {
-        Body result;
-        try {
-            result = blendEdges(body, {top}, radius, false);
-        } catch (const std::exception &failure) {
-            fktest::reportFailure(__FILE__, __LINE__, failure.what());
-            continue;
-        }
-        for (const CheckIssue &issue : checkBody(result)) fktest::reportFailure(__FILE__, __LINE__, describe(issue.code) + ": " + issue.message);
-        for (EdgeId e : result.edges()) FK_CHECK(result.edge(e).tolerance < 1e-6);
-        FK_CHECK_NEAR(before - massProperties(result).volume, occt, relative * occt);
+    Body result;
+    try {
+        result = blendEdges(body, {top}, radius, false);
+    } catch (const std::exception &failure) {
+        fktest::reportFailure(__FILE__, __LINE__, failure.what());
+        return;
     }
+    for (const CheckIssue &issue : checkBody(result)) fktest::reportFailure(__FILE__, __LINE__, describe(issue.code) + ": " + issue.message);
+    for (EdgeId e : result.edges()) FK_CHECK(result.edge(e).tolerance < 1e-6);
+    FK_CHECK_NEAR(before - massProperties(result).volume, occt, relative * occt);
+}
+
+// Con i sanitizer ogni raggio gira in un processo distinto, così la
+// memoria delle booleane sul primo contorno non si somma alla seconda.
+FK_TEST(BlendTopContourWithCornerRadiusEqualToFillet) {
+    checkTopContourFillet(7.0, 11721.471, 2e-3);
+}
+
+FK_TEST(BlendTopContourWithSmallerFillet) {
+    checkTopContourFillet(4.0, 3845.5484, 1e-6);
 }
 
 FK_TEST(BlendCapOverlappingPocketFillet) {

@@ -123,6 +123,12 @@ con il comando seguente, senza modifiche alla selezione o ai timeout.
 python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 2 --shard 2/3
 ```
 
+Il secondo tentativo si è fermato dopo 246 prove su 247, con 893 MiB
+disponibili all’ultimo campione. Restava attivo il solo test del contorno
+a 46 spigoli. Le prove R7 e R4 ora hanno processi distinti. Lo script
+attende la fine degli altri test del gruppo prima di avviare ciascun
+raggio. I volumi di riferimento e le soglie di verifica sono invariati.
+
 Con tre gruppi, lo script assegna `forgekernel_draft_tests`,
 `forgekernel_nurbs_support_tests` e `forgekernel_quantize_tests` a tre
 runner diversi. Distribuisce poi le altre prove a turno in ordine alfabetico.
