@@ -17215,14 +17215,16 @@ static void solidTrims() {
         const QSize panelBeforeGrip = embeddedPanel.size();
         const QPointF gripLocal(10, 10);
         const QPointF gripGlobal(panelGrip->mapToGlobal(gripLocal.toPoint()));
+        // In Qt 6.10 costruire il movimento prima di inviare la pressione
+        // ne aggiorna la posizione globale. Inviare ogni evento subito.
         QMouseEvent gripPress(QEvent::MouseButtonPress, gripLocal, gripGlobal,
                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(panelGrip, &gripPress);
         QMouseEvent gripMove(QEvent::MouseMove, gripLocal + QPointF(30, 20), gripGlobal + QPointF(30, 20),
                              Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(panelGrip, &gripMove);
         QMouseEvent gripRelease(QEvent::MouseButtonRelease, gripLocal + QPointF(30, 20), gripGlobal + QPointF(30, 20),
                                 Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(panelGrip, &gripPress);
-        QApplication::sendEvent(panelGrip, &gripMove);
         QApplication::sendEvent(panelGrip, &gripRelease);
         require(embeddedPanel.size() == panelBeforeGrip + QSize(30, 20) && v.size() == viewportBeforeGrip,
                 "il grip ridimensiona soltanto il pannello funzione");
