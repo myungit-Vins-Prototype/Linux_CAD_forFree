@@ -441,6 +441,36 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
     const std::vector<EdgeId> named = namedEntities<EdgeId>(body, EntityKind::Edge, reference);
     if (named.empty() && reportMissingProfileSide(body, 4, reference, resolution)) return {};
     TopologyReferenceResolution info;
+    // Prima degli offset analitici lo spigolo interno fra due piani
+    // era una B-spline. Solo sulla stessa base, con lo stesso nome, ID
+    // e contesto, la retta esatta ne conserva l'identità. Il punto-cache
+    // può appartenere a uno spessore precedente.
+    if (state==ReferenceState::Same && reference.geometry==int(CurveType::BSpline) &&
+        !isCompactName(reference.name) && !named.empty() &&
+        std::all_of(named.begin(),named.end(),[&](EdgeId id) {
+            return body.edge(id).curve->type()==CurveType::Line;
+        })) {
+        const EdgeId exact(reference.subshape);
+        if (std::find(named.begin(),named.end(),exact)!=named.end() && edgeContext(body,exact)==reference.context) {
+            const auto &e=body.edge(exact);
+            if (e.forward.valid() && e.backward.valid()) {
+                const auto &a=*body.face(body.finFace(e.forward)).surface;
+                const auto &b=*body.face(body.finFace(e.backward)).surface;
+                if (a.type()==SurfaceType::Plane && b.type()==SurfaceType::Plane &&
+                    norm(cross(a.normal(0,0),b.normal(0,0)))>angularResolution()) {
+                    info.method=TopologyResolutionMethod::Name;
+                    info.candidates=1;
+                    info.resolvedSubshape=exact.index;
+                    recordResolution(body,4,reference,info,resolution);
+                    return exact;
+                }
+            }
+        }
+        info.method=TopologyResolutionMethod::Missing;
+        info.warning=QStringLiteral("Riferimento alla retta fra i piani non confermato.");
+        recordResolution(body,4,reference,info,resolution);
+        return {};
+    }
     const EdgeId result = resolve<EdgeId>(body, EntityKind::Edge, reference, body.edges(), [&](EdgeId edge) {
         return int(body.edge(edge).curve->type()) == reference.geometry;
     }, [&](EdgeId edge) {

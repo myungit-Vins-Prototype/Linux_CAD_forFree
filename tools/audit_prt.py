@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Rigenera copie dei PRT locali e confronta i risultati per lavorazione."""
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        h = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def rebuild(path, runner, timeout):
+    with tempfile.TemporaryDirectory(prefix="forge-audit-") as directory:
+        root = Path(directory)
+        copy = root / path.name
+        output = root / "report.json"
+        sha = digest(path)
+        shutil.copyfile(path, copy)
+        if digest(copy) != sha:
+            raise RuntimeError(f"{path.name} modificato durante la copia")
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_STYLE_OVERRIDE="Fusion",
+                   QT_QPA_PLATFORMTHEME="", QT_QPA_OFFSCREEN_NO_GLX="1")
+        proc = subprocess.run([runner, "--audit-rebuild", copy, output], cwd=root,
+                              env=env, timeout=timeout, capture_output=True)
+        if proc.returncode:
+            raise RuntimeError(f"{path.name} (uscita {proc.returncode}) "
+                               + proc.stderr[-1024:].decode(errors="replace"))
+        if digest(path) != sha:
+            raise RuntimeError(f"{path.name} modificato durante la prova")
+        return {"sha256": sha, **json.loads(output.read_text(encoding="utf-8"))}
+
+
+def differences(before, after):
+    for name in sorted(before.keys() | after.keys()):
+        if name not in before or name not in after:
+            yield f"{name} assente in una delle campagne"
+            continue
+        a, b = before[name], after[name]
+        if a["sha256"] != b["sha256"]:
+            yield f"{name} contenuto del PRT cambiato, confronto impossibile"
+            continue
+        if a["rebuild_errors"] != b["rebuild_errors"]:
+            yield f"{name} errori {a['rebuild_errors']} → {b['rebuild_errors']}"
+        def features(report):
+            return {(f["index"], f["id"]): f for f in report["features"]}
+        old, new = features(a), features(b)
+        for key in sorted(old.keys() | new.keys()):
+            left, right = old.get(key, {}), new.get(key, {})
+            label = f"{name} [{key[0]}] ID {key[1]} {(right or left)['name']}"
+            if not left or not right:
+                yield f"{label} lavorazione mancante o spostata"
+                continue
+            for field in sorted(left.keys() | right.keys()):
+                x, y = left.get(field), right.get(field)
+                if field == "volume" and x is not None and y is not None:
+                    if math.isclose(x, y, rel_tol=1e-8, abs_tol=1e-6):
+                        continue
+                if x != y:
+                    yield f"{label} {field} {x!r} → {y!r}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runner", type=Path, help="forgecad_view_tests")
+    parser.add_argument("directory", type=Path, help="cartella locale, senza sottocartelle")
+    parser.add_argument("report", type=Path, help="nuovo file JSON fuori dai sorgenti")
+    parser.add_argument("--baseline", type=Path, help="rapporto precedente sugli stessi file")
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--timeout", type=int, default=1800, help="secondi per documento")
+    args = parser.parse_args()
+    files = sorted((p for p in args.directory.iterdir() if p.is_file() and p.suffix.lower() == ".prt"),
+                   key=lambda p: p.stat().st_size, reverse=True)
+    if not files or args.jobs < 1 or args.timeout < 1 or not args.runner.is_file():
+        parser.error("specificare eseguibile, almeno un PRT, parallelismo e timeout positivi")
+    if args.report.suffix.lower() != ".json" or args.report.exists():
+        parser.error("scegliere un nuovo rapporto .json")
+    before = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
+    results = {}
+    failed = False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        tasks = {pool.submit(rebuild, path, args.runner.resolve(), args.timeout): path.name for path in files}
+        for task in concurrent.futures.as_completed(tasks):
+            name = tasks[task]
+            try:
+                result = task.result()
+                results[name] = result
+                features = result["features"]
+                first = next((f for f in features if f["error"]), None)
+                print(name, result["rebuild_errors"], "errori su", len(features),
+                      f"da [{first['index']}] {first['name']} {first['error']}" if first else "", flush=True)
+                for f in features:
+                    if "mass_error" in f:
+                        print(name, f["index"], f["mass_error"], flush=True)
+                        failed = True
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                print(name, exc, flush=True)
+                failed = True
+    if len(results) != len(files):
+        return 2
+    with args.report.open("x", encoding="utf-8") as stream:
+        json.dump(results, stream, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
+        stream.write("\n")
+    print(sum(r["rebuild_errors"] == 0 for r in results.values()), "senza errori su", len(results))
+    if before is not None:
+        for delta in differences(before, results):
+            print(delta)
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

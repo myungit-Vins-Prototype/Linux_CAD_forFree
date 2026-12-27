@@ -204,6 +204,7 @@ static QString exampleDocumentPath(const char *name) {
 #include "test_drawing_performance.h"
 #include "test_pattern_variation.h"
 #include "document_regression.h"
+#include "document_rebuild_audit.h"
 #include "../cad_loft_correspondence_editor.h"
 #include "test_document_read.h"
 #include "test_history_suppression.h"
@@ -8012,6 +8013,21 @@ static void solidTrims() {
             registerFeatureGenealogy(root, 0, {}, {});
             const auto sourceNames = elementNamesOf(*root.forgeBody);
             require(bool(sourceNames), "nomi della base per l'offset dichiarato");
+            // Scatola. Il punto-cache è quello di un'altra quota.
+            const auto edge=nearestEdge(*root.forgeBody,Vec3(0,0,2),1e-8);
+            auto old=edgeReference(*root.forgeBody,edge,Vec3(.5,.5,2));
+            old.geometry=int(CurveType::BSpline);
+            require(!old.name.isEmpty() && resolveEdgeReference(*root.forgeBody,old,0.,ReferenceState::Same)==edge,
+                    "conversione spline-retta tra piani con nome, contesto e indice invariati");
+            require(!resolveEdgeReference(*root.forgeBody,old,0.,ReferenceState::Other).valid(),
+                    "dopo un riordino non vale il vecchio indice della spline");
+            ++old.context;
+            require(!resolveEdgeReference(*root.forgeBody,old,0.,ReferenceState::Same).valid(),
+                    "il solo nome non prova il contesto fra piani");
+            --old.context;
+            old.subshape=nearestEdge(*root.forgeBody,Vec3(2,3,2),1e-8).index;
+            require(!resolveEdgeReference(*root.forgeBody,old,0.,ReferenceState::Same).valid(),
+                    "un indice estraneo alla genealogia non riaggancia un bordo");
             for (double d : {0.0, 0.2, -0.2}) {
                 QString error;
                 ExtrusionObject offset;
@@ -19876,6 +19892,18 @@ int main(int argc, char **argv) {
     if (app.arguments().contains(QStringLiteral("--document-rebuilds"))) {
         try { DocumentRegression::verifyRebuilds(); }
         catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--audit-rebuild"))) {
+        QTemporaryDir settings;
+        try {
+            require(settings.isValid(), "cartella temporanea non disponibile");
+            QSettings::setDefaultFormat(QSettings::IniFormat);
+            QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
+            const int pos = app.arguments().indexOf(QStringLiteral("--audit-rebuild"));
+            require(pos+2 < app.arguments().size(), "documento e rapporto JSON richiesti");
+            auditRebuild(app.arguments()[pos+1],app.arguments()[pos+2]);
+        } catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--document-regression"))) {
