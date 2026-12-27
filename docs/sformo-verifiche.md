@@ -18,6 +18,16 @@ Su due trasversali uguali la cucitura incontra la bisettrice quando dx + r cos(t
 
 `DraftUnequalConeMitre` verifica entrambi i cambi, a ±0,001 radianti dalla soglia, su tre pose rilette. Controlla le sei generatrici tangenti e il volume per sezioni di disco tagliate da due rette. Sui 4200 semi si recuperano 83 pieni verificati per sezioni. In 23 il cono non raggiunge la generatrice iniziale, per cui la costruzione con i tre raccordi è impossibile. Restano distinti i limiti relativi al cambiamento della topologia. rb [0,2200) +38 e sh [0,600) +25, senza perdite né variazioni sui successi precedenti.
 
+## Toro trasversale e raccordo a raggio variabile
+
+Con il trasversale grande R eseguito per primo, l'altro raggio r può proseguire dal verticale sulla testa. Dopo lo sformo la sezione del cono al contatto impone alla sfera un raggio q₀ che in generale differisce da r. In questo caso un toro a raggio minore costante non garantisce le quattro tangenze.
+
+**Scelta geometrica.** Si conservano il cono, il fianco, entrambi i cilindri e il raggio r sul cilindro minore. Si sostituisce il solo toro intermedio con un inviluppo di sfere. È una scelta di raccordo G1, non univoca. Con origine sul centro neutro del cono e Z verso la testa, il centro P della sfera è all'intersezione delle parallele dei due appoggi. Il gioco g = R − q è una cubica di Hermite con valori g₀ = R − q₀, g₁ = R − r. All'ingresso P′ è assiale, all'uscita è parallelo all'asse del cilindro minore. Si parametrizza l'arco per tangente del semiangolo con rapporto min(g₁/g₀,(g₁/g₀)^(3/4)), attenuando la pendenza in espansione. Questa legge è parte della scelta geometrica.
+
+La seconda intersezione della retta nel piano caratteristico con la sfera unitaria fornisce la normale N. Si sviluppa P+qN esattamente in forma razionale di grado (2,17), senza interpolare campioni. I quattro bordi sono isoparametrici. Si controllano in Bernstein i pesi, g, q, la velocità e il segno di |P′|² − q′² − q(q″+P″·N) per escludere un ripiegamento locale. Il controllo è sufficiente e può respingere un caso regolare.
+
+`DraftCircularChannel` controlla le quattro tangenze e il volume su tre pose rilette, compresi i due lati dell'esaurimento della sezione. Il riferimento integra il flusso sul cerchio caratteristico in coordinate polari, indipendentemente dai poli e dal calcolo di massa del kernel. Sui 226 casi del gruppo si recuperano 110 volumi verificati, incluso il 254 con una calotta su un altro vertice. In 108 si annulla o cambia segno almeno uno dei raggi necessari al contatto. In sette manca la garanzia di regolarità, in uno rimane una calotta non gestita. rb [0,2200) +62, sh [0,600) +1, nessuno dei precedenti successi perso o cambiato.
+
 ## Verifica delle operazioni successive e dei rifiuti di Sformo
 
 Base di confronto `a30fa6c`. Sonde e risultati per fase nella cartella locale `forgecad-release/verifica-sformo-v8`. Gli intervalli dei semi escludono l’estremo superiore.

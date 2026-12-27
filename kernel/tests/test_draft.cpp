@@ -4513,6 +4513,95 @@ FK_TEST(DraftUnequalConeMitre) {
     }
 }
 
+// Flusso attraverso l'inviluppo calcolato in coordinate polari sul
+// cerchio caratteristico, indipendentemente dai poli della NURBS.
+// Il campo (x-piano(z),0,0) ha divergenza unitaria.
+double channelCut(double R,double r,double a,double dz) {
+    const double s=std::sin(a), c=std::cos(a);
+    const double g0=(R+dz*s-r*c)/(c*c), g1=R-r, factor=std::min(g1/g0,std::pow(g1/g0,.75));
+    const double k=factor*std::tan(.5*(kHalfPi-a)), start=2.*k*g0*s/c;
+    const Vec3 A(c,0.,s);
+    const auto integral=[](double hi,auto f) {
+        const int n=96;
+        double sum=f(0.)+f(hi);
+        for (int i=1;i<n;++i) sum+=(i%2 ? 4. : 2.)*f(hi*i/n);
+        return sum*hi/(3.*n);
+    };
+    const double flux=integral(1.,[&](double v) {
+        const double g=g0+(g1-g0)*v*v*(3.-2.*v)+start*v*(1.-v)*(1.-v);
+        const double q=R-g, d=6.*(g1-g0)*v*(1.-v)+start*(1.-v)*(1.-3.*v);
+        const double dd=6.*(g1-g0)*(1.-2.*v)+start*(6.*v-4.);
+        const double w=1.+(factor-1.)*v, den=w*w+k*k*v*v;
+        const double theta=a+2.*std::atan(k*v/w), dt=2.*k/den, ddt=-dt*2.*(w*(factor-1.)+k*k*v)/den;
+        const Vec3 N(0,std::cos(theta),std::sin(theta)), L(0,-N.z(),N.y());
+        auto dx=[&](Vec3 p,double h){return Vec3((h-s*p.z())/c,p.y(),p.z());};
+        const auto center=dx(g*N+Vec3(0,0,dz),r*c-q);
+        const auto t=dx(d*N+g*dt*L,d);
+        const auto acc=dx((dd-g*dt*dt)*N+(2.*d*dt+g*ddt)*L,dd);
+        const auto axis=normalized(t);
+        const double m=d/norm(t), l=std::sqrt(1.-m*m);
+        const auto U=(A-m*axis)/l,V=cross(axis,U);
+        const double angle=std::atan2(dot(N,V),dot(N,U));
+        return integral(angle,[&](double u) {
+            const auto normal=m*axis+l*(std::cos(u)*U+std::sin(u)*V);
+            const auto pt=center+q*normal;
+            const double speed=(dot(t,t)-d*d+q*(dd-dot(normal,acc)))/norm(t);
+            return (r-pt.z()*std::tan(a)-pt.x())*q*normal.x()*speed;
+        });
+    });
+    const auto excess=integral(kHalfPi-a,[&](double u) {
+        const double theta=u+a, h=r*(1.-std::sin(theta));
+        const double shift=r*((1.-s*std::sin(theta))/c-std::cos(theta));
+        return shift*std::sqrt(h*(2.*R-h))*r*std::cos(theta);
+    });
+    return flux-excess;
+}
+FK_TEST(DraftCircularChannel) {
+    // Il raccordo minore prosegue lungo la testa per tangenza.
+    const auto src=roundAt(roundAt(makeBox(Frame3(),30,25,20),{{15,0,20}},3.),{{0,0,10}},1.);
+    double lo=0.,hi=.1;
+    for (int i=0;i<50;++i) {
+        const double a=.5*(lo+hi), c=std::cos(a);
+        (3.+17.*std::sin(a)<3.*c*c+c ? lo : hi)=a;
+    }
+    for (double a:{-.04,.035,lo-.0005,hi+.0005}) for (auto pose:{Transform3(),draftPose,
+             Transform3::reflection({1,3,5},{.3,-1,.5})}) {
+        const auto b=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        const auto apply=[&](){return draftFaces(b,draftSideFaces(b,up),pose.applyToPoint({}),up,a);};
+        if (a>hi) {
+            bool refused=false;
+            try { (void)apply(); } catch (const std::domain_error &) { refused=true; }
+            FK_CHECK(refused);
+            continue;
+        }
+        const auto result=readBodyBinary(writeBodyBinary(apply()));
+        const double meet=17.+3.*std::sin(a), small=19.+std::sin(a);
+        const auto area=[&](double z) {
+            const double d=z*std::tan(a);
+            const auto trim=[&](double r) {
+                return z<=20.-r+r*std::sin(a) ? d : (20.-r)*std::tan(a)+r/std::cos(a)
+                    -std::sqrt((20.-z)*(z-20.+2.*r));
+            };
+            const double base=(30.-d-trim(1.))*(25.-d-trim(3.));
+            return z<=meet ? base-(1.-kPi/4.)*(1.-d)*(1.-d) : base;
+        };
+        const double expected=draftIntegral(0.,meet,area)+draftIntegral(meet,small,area)
+            +draftIntegral(small,20.,area)-channelCut(3.,1.,a,17.);
+        checkDraftVolume(result,expected);
+        int contacts=0;
+        for (auto id:result.faces()) {
+            const auto &face=result.face(id);
+            if (face.surface->type()!=SurfaceType::BSpline) continue;
+            for (auto fin:result.loopFins(face.loops.front())) {
+                checkDraftTangency(result,fin);
+                ++contacts;
+            }
+        }
+        FK_CHECK(contacts==4);
+    }
+}
+
 FK_TEST(DraftRollingPocket911) {
     // rb 911. Due raccordi del fondo proseguono l'uno nell'altro
     // sul toro. Nella sezione la riduzione del raggio è b, non d.

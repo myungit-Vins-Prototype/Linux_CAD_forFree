@@ -3625,6 +3625,38 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     if (draftRounds) for (const auto &[id,spec] : specs) {
         const auto &face = body.face(spec.face);
         if (face.surface->type()==SurfaceType::Torus && spec.replacement &&
+            spec.replacement->type()==SurfaceType::BSpline) {
+            const auto &patch=static_cast<const BSplineSurface &>(*spec.replacement);
+            const auto loop=body.loopFins(face.loops.front());
+            FinId foot;
+            for (auto f:loop) if (support(body.finFace(body.otherFin(f)))->type()==SurfaceType::Cone) foot=f;
+            if (loop.size()!=4 || !foot.valid())
+                throw std::domain_error("sformo: contorno del canale non riconosciuto");
+            const Vec2 uv[4]={{0,0},{1,0},{1,1},{0,1}};
+            auto f=foot;
+            for (int j=0;j<4;++j) {
+                const auto &fin=body.fin(f);
+                const auto e=fin.edge;
+                const bool along=fin.sense==face.sense;
+                const auto from=uv[along ? j : (j+1)%4], to=uv[along ? (j+1)%4 : j];
+                const auto step=to-from;
+                const auto curve=j%2 ? patch.uIsoCurve(from.x()) : patch.vIsoCurve(from.y());
+                auto poles=curve.poles();
+                auto weights=curve.weights();
+                if (step.x()+step.y()<0.) {
+                    std::reverse(poles.begin(),poles.end());
+                    std::reverse(weights.begin(),weights.end());
+                }
+                const auto path=std::make_shared<BSplineCurve<3>>(curve.degree(),curve.knots(),poles,weights);
+                capUV[f.index]=std::make_shared<Line<2>>(from,step);
+                capEdges[e.index]=path;
+                anchors[body.edgeStart(e).index]=path->point(0.);
+                anchors[body.edgeEnd(e).index]=path->point(1.);
+                f=face.sense ? fin.next : fin.previous;
+            }
+            continue;
+        }
+        if (face.surface->type()==SurfaceType::Torus && spec.replacement &&
             spec.replacement->type()==SurfaceType::Torus) {
             const auto &torus=static_cast<const ToroidalSurface &>(*spec.replacement);
             const auto &frame=torus.frame();
