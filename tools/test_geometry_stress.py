@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 import unittest
 
-from run_geometry_stress import POSES, case, compare_pose, difference, validate_record, validate_stage_data
+from run_geometry_stress import (POSES, case, compare_pose, difference, rounded_volume_error,
+                                 validate_record, validate_stage_data, wall_interference)
 
 
 RUNNER = Path(sys.argv.pop(1)).resolve() if __name__ == '__main__' and len(sys.argv) > 1 else None
@@ -34,6 +35,32 @@ class GeometryComparison(unittest.TestCase):
                     self.assertEqual(record['status'], 'ok', record['detail'])
                     m = record['metrics'][-1]
                     self.assertEqual((m['vertices'], m['edges']), (22, 31) if 'U' in row['seq'] else (18, 27))
+
+    def test_independent_volumes(self):
+        # Controprove B-rep: operandi sformati separatamente, poi booleana.
+        # Si verifica l'integrale anche finché la sequenza originale è rifiutata.
+        for index, volume in ((442, 7006551.4769601636), (1665, 3337840.0820126981),
+                              (1667, 3756265.2881658198), (1689, 3379212.1271922817),
+                              (1691, 3377689.6433164221), (1713, 2426658.679592506)):
+            with self.subTest(index=index):
+                row = case(index, 26)
+                prefix = [''] * row['seq'].index('D')
+                self.assertFalse(rounded_volume_error(row, prefix+[f'ok D {volume} 8']))
+                self.assertTrue(rounded_volume_error(row, prefix+[f'ok D {volume*1.001} 8']))
+
+    def test_interference(self):
+        row = dict(seq='SRDB', scale=1., angle=0., wall=1., radius=1.)
+        self.assertFalse(wall_interference(row))
+        row['angle'] = math.degrees(math.atan(1.01/24))
+        self.assertIn('bocca', wall_interference(row))
+        row['angle'] = 0.
+        critical = 1/(1-1/math.sqrt(2))
+        row['radius'] = critical*.9999
+        self.assertFalse(wall_interference(row))
+        row['radius'] = critical*1.0001
+        self.assertIn('bisettrice', wall_interference(row))
+        row['seq'] = 'RSDB'
+        self.assertFalse(wall_interference(row))
 
     def test_changed_prefix(self):
         for n in (2, 4):

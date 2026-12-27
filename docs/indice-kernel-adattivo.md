@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Consolidamento per stadio](consolidamento-kernel.md#verifica-per-stadio-del-27-dicembre). Misure B-rep nelle cinque pose, stabilità dei bordi piani e conici, classificazione dei rifiuti.
+
 27/12/2026 · [Svuotamento dopo Sformo](sformo-verifiche.md#verifica-dei-66-svuotamenti). Mitre oltre l’apice, arresto dei canali variabili e controllo della proiezione sui bordi di Taglio 11.
 
 27/12/2026 · [Sformo con raggi diversi](sformo-verifiche.md#raggi-diversi-dopo-la-versione-1e75756). Arresti piani, mitre, canali razionali e paralleli conici.

@@ -1,6 +1,6 @@
 # Consolidamento del kernel geometrico
 
-Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) riporta i passi e le prove filtrabili. Ogni passo si chiude con una prova o un risultato controllabile. Le campagne successive hanno righe distinte.
+Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) riporta i passi e le prove filtrabili. Ogni passo si chiude con una prova o un risultato controllabile. I dieci passi iniziali conservano i risultati storici. La [verifica per stadio del 27 dicembre](#verifica-per-stadio-del-27-dicembre) aggiunge quattro passi. I primi due sono conclusi su Linux.
 
 | Passo | Attività e criterio di completamento | Stato | Riscontro |
 |---|---|---|---|
@@ -14,6 +14,10 @@ Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) r
 | 8 | Correggere le differenze di posa. Verificare anche la tassellazione, le superfici libere, i raggi variabili, le tangenze e i collassi multipli | Completato | Rilettura senza scarti a 0,42 rad (18.000), 2,13 rad (9.000) e X 45° e 90° (1.500 ciascuna). Verifica Claude e Offset 511 riportano i limiti. |
 | 9 | Confrontare rigenerazione senza cache, modifica e ripristino, seriale e parallela. Verificare volume, area, baricentro e numero di facce per lavorazione | Completato | Con e senza cache, esecuzione seriale e automatica. Rilevata una traslazione a volume invariato. Raggio ±5% e ripristino senza scarti sul PRT esistente. Vedi Misure PRT. |
 | 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | Completato | Linux, Windows 11 e macOS concordano su 6.480 catene × 5 pose e 72 catene indipendenti × 5. Il confronto nativo e la CI sono prove distinte. Vedi il foglio Punto 10. |
+| 11 | Confrontare ogni passaggio riuscito, anche se la catena si interrompe più avanti. Controllare le misure e la topologia in cinque pose. | Completato | Linux, 6.480 catene e 72 indipendenti in cinque pose. Nessuna perdita rispetto al punto 10. Il confronto include anche i passaggi prima del primo rifiuto. |
+| 12 | Correggere le differenze di topologia e di tangenza dopo booleana, sformo e svuotamento. Verificare il volume per sezioni. | Completato | Il calcolo analitico dei bordi ha eliminato 4 differenze di topologia e 124 scarti di tangenza. Su Linux si completano 4.500 catene principali e 34 indipendenti. |
+| 13 | Classificare i rifiuti per causa geometrica e per primo stadio. Riprodurre i casi costruibili su profili complessi. | In corso | Dei 1.980 rifiuti principali, 1.844 hanno pareti che si intersecano e 76 sono costruibili per altra via. Restano da valutare 60 collassi e da correggere le sequenze originali. |
+| 14 | Ripetere la matrice estesa su macOS e Windows e confrontarla con Linux. Ripetere le prove con i sanitizer. | In corso | Tre prove Linux superate con AddressSanitizer e UBSan. I risultati del passo 10 riguardano il kernel precedente. Mancano le nuove misure su macOS e Windows. |
 
 ## Criteri
 
@@ -615,3 +619,83 @@ Su una copia isolata di 2d824f6 le 247 prove del gruppo 2/3 sono passate con ASa
 Sul contorno sono ora eseguiti due test distinti, uno per raggio. Lo script dei sanitizer attende che siano terminati gli altri processi del gruppo prima di avviare ciascuno dei due. Nella verifica locale con ASan e UBSan sono passati entrambi. R7 in 6:44,29 con picco RSS di 5,62 GiB. R4 in 10:10,57 con picco RSS di 11,54 GiB. La distribuzione del nuovo elenco è di 247 prove per gruppo, 741 in tutto, ognuna assegnata una sola volta. Dopo la separazione su Qt 6.10.2 la suite completa ha impiegato 1614,22 secondi sotto carico con 292 prove superate, cinque skip e 2 timeout. Le ripetizioni in serie con limiti invariati hanno portato a 294 superamenti. Tempi delle ripetizioni per forgekernel_blend_profile_tests (20,41 s), forgekernel_surface_mapping_tests (23,87 s).
 
 Entrambi i fallimenti grafici erano nella simulazione del trascinamento del pannello funzione. Su Qt 6.10.2 costruire i tre eventi prima di inviarli dava le stesse coordinate globali alla pressione e al movimento. L’invio immediato in cef0fdd preserva il delta originale e le asserzioni di 30 × 20 pixel con viewport invariato. In una build isolata su Qt 6.10.2 sono passati i due test grafici e, sull’intera suite, 294 test con cinque skip in 575,88 secondi. La selezione locale comprende anche il comparatore numerico delle mesh. Nella build Linux principale su Qt 6.12.1 la ripetizione completa senza audit concorrente su 2d824f6 ha dato 304 superamenti e un solo skip OpenGL in 453,96 secondi.
+
+## Verifica per stadio del 27 dicembre
+
+I passi 1–10 descrivono campagne concluse sulle rispettive revisioni. L'ultima matrice comune ai tre sistemi precede le correzioni di Sformo e Svuota. Questa ripresa parte da `80420a5`. I passi 11–14 estendono il piano originale. Il confronto con i vecchi registri misura i progressi dell'intero intervallo, non attribuisce alla correzione di oggi i successi recuperati nelle revisioni intermedie.
+
+### 11. Misure per ogni operazione
+
+Prima, `--baseline` contava solo le catene interamente riuscite divenute insuccessi. Per l'ID 432 del seme 731 bastava impostare nella copia di riferimento il primo volume a 7,4 mm³ anziché 7,0170376253632 in tutte le pose. Il processo terminava con codice 0. Ora esce con 1, indica posa, operazione e valori. Anche una traslazione di 0,001 mm a volume invariato viene rilevata, compreso il primo R dell'ID 440 prima di un rifiuto. Un elenco di misure troncato viene respinto prima dell'esecuzione.
+
+La sonda riusa gli integrali del B-rep e riporta il baricentro nel riferimento iniziale del pezzo. Confronta volume e area entro 10⁻⁶ relativo, baricentro entro 10⁻⁷ mm e conteggi esatti di facce, spigoli, vertici e gusci. Controlla l'ordine degli stadi e la coerenza con il primo rifiuto. Un progresso è ammesso solo se conserva tutti i passaggi già completati. Fra piattaforme è richiesta anche l'identità di esito e stadio. I vecchi registri consentono il confronto dei soli stadi, volumi e facce. Non c'è identificazione di entità per prossimità. Conteggi e integrali non dimostrano l'identità punto per punto di due solidi.
+
+| Matrice Linux, cinque pose | Successi al passo 10 | Successi attuali | Rifiuti attuali | Stadi confrontati misurati nelle cinque pose | Di cui prima di un rifiuto |
+|---|---:|---:|---:|---:|---:|
+| 90 profili, seme 26 | 4.484 | 4.500 | 1.980 | 114.260 | 24.260 |
+| Profilo 6, seme 731 | 32 | 34 | 38 | 1.120 | 440 |
+
+Nessuna catena riuscita persa, nessuna variazione oltre soglia sugli stadi storici, nessun errore, crash o timeout nelle due campagne finali. Rispetto alla posa iniziale, massimi relativi di 4,93 × 10⁻¹³ sul volume e 5,53 × 10⁻¹⁴ sull'area. Lo scarto massimo del baricentro è inferiore a 6,60 × 10⁻¹³ mm. Le quattro pose ruotate usano pezzo e utensili riletti dal B-rep prima della sequenza.
+
+### 12. Spigoli fra piani e tangenza al cono
+
+* Prima della correzione in `fk_offset.cpp`, nella posa lontana restavano 19 vertici anziché 18 per gli ID 3802 e 3812 del seme 26, 23 anziché 22 per gli ID 466 e 476 del seme 731. Due segmenti collineari restavano distinti. Nel caso 466 il prodotto vettoriale delle direzioni ricavate dagli estremi aveva norma 1,01519 × 10⁻¹², oltre il limite di unificazione di 10⁻¹². Ora la direzione è data dal prodotto vettoriale delle normali dei piani se trasversali e coerenti con gli estremi. Restano invariati limiti e controlli di unificazione.
+* Il piano tangente e il cono hanno un'intersezione doppia. Ricostruire il bordo per punti poteva spostare la normale vicino all'apice. Si verificano angolo, quota del piano e appartenenza di entrambi gli estremi allo stesso ramo positivo. La generatrice usa una retta e una curva UV a longitudine costante. In assenza della prova geometrica continua a valere il percorso generale.
+* Per RIDS, IRDS, RUDS e URDS si controllano le normali orientate a un quarto, metà e tre quarti di entrambe le generatrici esterne, dopo D e dopo S quando riesce. Il limite sulla norma della differenza è 10⁻⁸. Nella matrice principale gli scarti passano da 124 a zero su 360 catene. Le 16 interruzioni a S restano rifiuti. La sonda integra anche la sezione del prisma tagliato e i tronchi di cono del risalto e della cavità, con limite relativo 10⁻⁸. Le prove permanenti verificano i quattro ID e ripetono la prova per H tan(a) pari a 0,9999 e 1,0001 volte il raggio. Non sono cambiate le tolleranze del kernel.
+
+### 13. Quali rifiuti sono giustificati
+
+| Primo arresto e causa | Seme 26 | Seme 731 | Evidenza |
+|---|---:|---:|---|
+| D, pareti invertite alla bocca | 1.400 | 36 | Spessore negativo lungo il fianco |
+| D, interferenza nell'angolo | 444 | 0 | Sezione negativa sulla bisettrice |
+| D, contorno circolare chiuso | 22 | 2 | Costruzione alternativa verificata |
+| D, mancata convergenza con cavità | 54 | 0 | Costruzione alternativa verificata |
+| D, chiusura del foro interno del risalto | 20 | 0 | Cambio di topologia da valutare |
+| S, risalto già sformato | 32 | 0 | Raggio interno non positivo alla bocca |
+| S, risalto cilindrico | 8 | 0 | Spessore pari al raggio del cilindro |
+| Totale | 1.980 | 38 | Una sola causa per catena |
+
+**Interferenza dimostrata.** Vale per i prismi della matrice, con S prima di D. Posti t = tan(a), H altezza e w spessore, lo spazio residuo al bordo è w − 2Ht. Dove questo non basta a decidere, sulla bisettrice dell'angolo si valuta a z = w e z = H la differenza
+
+```text
+w − 2zt − (1 − 1/√2) (ρ_est − ρ_int)
+ρ_est = max(0, R − zt)
+ρ_int = max(0, R − w + zt) se R precede S e R > w, altrimenti 0
+```
+
+Un valore negativo dimostra intersezione per lo sformo richiesto. Un valore positivo non garantisce la validità dell'intero corpo. La verifica automatica segnala come errore anche un eventuale successo con questa interferenza.
+
+**Limiti dimostrati.** Nei 22 casi RBDS e BRDS più 2 indipendenti, `profileHull` in `fk_draft_profile.cpp` richiede una corda non nulla anche al bordo intero del foro. La controprova sforma il prisma raccordato e il cilindro con angoli opposti prima della sottrazione. Il raggio del foro è 2s + zt, con s scala. Lo scarto relativo massimo sul volume è inferiore a 3,7 × 10⁻¹⁵. Per i 54 casi RSBD, RBSD, BRSD, RSUD, RUSD, URSD e RSID si sforma prima il guscio raccordato. Si costruiscono poi il foro, il tubo o il risalto con i relativi coni, oppure si taglia con il piano x = 24s − zt. Si ottiene uno scarto relativo inferiore a 1,43 × 10⁻¹³. Entrambe le controprove usano due pose con rilettura, controllo del solido e tangenza sulle due generatrici esterne. Gli integrali sono ripetibili in `rounded_volume_error`. La sequenza originale resta rifiutata. Per risolverla occorre conservare contorni interni e storia delle entità durante il cambio di topologia. La controprova non viene usata per riordinare automaticamente le lavorazioni.
+
+Per riprodurre le due famiglie si usa ID = 72 × profilo + indice. I numeri identificano combinazioni di prova, mai entità del modello.
+
+| Serie | Profili | Indici nelle permutazioni |
+|---|---|---|
+| Contorno chiuso, seme 26 | 6, 12, 29, 30, 49, 52, 55, 63, 64, 76, 85 | 10 e 20 |
+| Contorno chiuso, seme 731 | 6 | 10 e 20 |
+| Convergenza, seme 26 | 23, 35, 36, 54, 60, 67, 73, 81 | 9, 11, 21, 33, 35, 45 e 57. Per il profilo 54 escludere 35 e 45, che chiudono il foro |
+
+**Da decidere.** Nei 60 casi restanti la sezione interna del risalto si chiude o si annulla. La sola perdita della sezione non stabilisce se la cavità debba sparire, separarsi o imporre il rifiuto. La prossima verifica deve distinguere queste situazioni e ripetere le prove su profili non rettangolari con più contorni.
+
+### 14. Riproduzione e limiti di piattaforma
+
+```bash
+cmake --build forgecad-release --parallel 10 --target forgekernel_stress
+d=$(mktemp -d)
+runner=forgecad-release/kernel/forgekernel_stress
+python3 tools/run_geometry_stress.py "$runner" --profiles 90 --seed 26 --jobs 5 --timeout 90 --compare-pose --reread --output "$d/main.jsonl"
+python3 tools/run_geometry_stress.py "$runner" --first-profile 6 --profiles 1 --seed 731 --jobs 5 --timeout 90 --compare-pose --reread --output "$d/hold.jsonl"
+python3 tools/run_geometry_stress.py "$runner" --case 466 --seed 731 --compare-pose --reread --baseline "$d/hold.jsonl"
+python3 -B tools/test_geometry_stress.py "$runner"
+```
+
+I tre CTest mirati con AddressSanitizer e UBSan su Linux hanno superato le prove di confronto, posa e rilettura. Il nuovo lettore ha ricontrollato le campagne archiviate del punto 10 dei tre sistemi, senza scarti sulle misure allora registrate. Mancano esecuzioni native di questa revisione su macOS e Windows, inclusi i controlli estesi di area, baricentro e topologia.
+
+#### Verifiche finali Linux
+
+Build Release di ForgeCAD, sonda e test aggiornati. CTest è stato eseguito in due gruppi, 96 prove del kernel e 210 dell'applicazione. La suite del kernel ha avuto un timeout in `forgekernel_blend_profile_tests` dopo 60 secondi sotto carico. La ripetizione mirata ha richiesto 48,03 secondi e quella finale a macchina scarica 18,17 secondi con lo stesso limite. Il test aggregato ha superato 682 controlli su 682. Nell'applicazione sono passate 209 prove. L'unico test saltato fuori schermo, OpenGL, è passato separatamente su Wayland. La mappa è verificata su 487 unità di compilazione.
+
+Il pannello Sformo è stato provato automaticamente fuori schermo e su Wayland, compresi modifica del raggio e svuotamento. Sulla copia di Mouse con il solo bordo E2, la sequenza passa da Raccordo 12 a Raccordo 14 incluso. L'audit dei 23 PRT con impronte di ingresso invariate conserva 18 errori su 377 lavorazioni e 19 documenti senza errori. Restano 10 errori in Flacone3, 4 in Mouse a partire da Spessore 1, 3 in prova con loft e 1 in FlaconeSephora. Rispetto all'audit precedente 22 rapporti sono identici. In CT0578 cambiano solo i volumi di Raccordo 35–38, con differenza assoluta massima inferiore a 10⁻¹² mm³. Nessuna differenza oltre la soglia dell'audit.
+
+I [controlli esterni di Sformo e Svuota](sformo-verifiche.md#stabilità-dei-bordi-del-27-dicembre) riportano separatamente integrali e campionamento. I registri locali sono in `forgecad-release/verifica-kernel-27-stadi/`, esclusi da Git. In `final/` si trovano le due matrici `after-main.jsonl` e `after-hold.jsonl` e le classificazioni `rejected-main.json` e `rejected-hold.json`. Le controprove `bore.cpp` e `cavity.cpp` condividono la sonda in `kernel/tests`. I risultati non contengono file CAD o mesh.

@@ -48,68 +48,116 @@ def case(index, seed):
 POSES = ('standard', 'far', 'x45', 'x90')
 
 
-def rounded_volume_error(row, completed):
-    """Integrale indipendente per sezioni prima e dopo la booleana."""
-    seq = row['seq'][:3]
-    before_draft = seq in ('RID', 'IRD', 'RUD', 'URD')
-    if len(completed) < 3 or (not before_draft and seq not in ('RDS', 'RSD', 'SRD')):
+def wall_interference(row):
+    """Test sufficiente di compenetrazione per la matrice di prismi, a S già eseguito."""
+    prefix = row['seq'].split('D')[0]
+    if 'S' not in prefix:
         return ''
+    h, w, r = 12*row['scale'], row['wall'], row['radius']
+    t = math.tan(math.radians(row['angle']))
+    if w < 2*h*t:
+        return 'pareti invertite alla bocca'
+    if 'R' not in prefix:
+        return ''
+    # Sul lato x=y il limite della sezione arrotondata avanza di
+    # (1-1/sqrt(2))*rho rispetto allo spigolo vivo. Se il raccordo è
+    # stato applicato dopo S, solo la parete esterna è arrotondata.
+    inner = prefix.index('R') < prefix.index('S') and r > w
+    for z in (w, h):
+        outer_radius = max(0., r-z*t)
+        inner_radius = max(0., r-w+z*t) if inner else 0.
+        if w-2*z*t < (1-1/math.sqrt(2))*(outer_radius-inner_radius):
+            return 'pareti invertite sulla bisettrice'
+    return ''
+
+
+def section_volume(x, y, h, radius, lo, slope, clip=None):
+    """Prisma sformato con un eventuale angolo arrotondato e taglio laterale."""
+    def area(z):
+        # Il piano di taglio segue il fianco esterno anche sulla cavità.
+        width = x-2*z*slope if clip is None else clip(z)-(lo+z*slope)
+        rho = 0. if radius is None else max(0., radius-z*slope)
+        return width*(y-2*z*slope)-(1-math.pi/4)*rho**2
+
+    # A tratti l'area è quadratica. Simpson è esatto separando l'apice.
+    cuts = [lo, h]
+    if radius is not None and slope and lo < radius/slope < h:
+        cuts.insert(1, radius/slope)
+    return sum((v-u)*(area(u) + 4*area((u+v)/2) + area(v))/6 for u, v in zip(cuts, cuts[1:]))
+
+
+def frustum(radius, rate, lo, hi):
+    a, b = radius+lo*rate, radius+hi*rate
+    return math.pi*(hi-lo)*(a*a+a*b+b*b)/3
+
+
+def rounded_volume_error(row, completed):
+    """Integrali indipendenti sullo stadio D o S, anche prima di un rifiuto."""
+    if len(completed) < 3:
+        return ''
+    seq = row['seq']
+    prefix = seq[:3]
     s, r, w = row['scale'], row['radius'], row['wall']
     x, y, h = 30*s, 22*s, 12*s
     angle = math.radians(row['angle'])
     rate = math.tan(angle)
 
-    def integral(a, b, radius, lo, slope):
-        def area(z):
-            rho = 0. if radius is None else max(0., radius - z*slope)
-            return (a - 2*z*slope)*(b - 2*z*slope) - (1 - math.pi/4)*rho**2
-
-        # A tratti l'area è quadratica. Simpson è esatto separando l'apice.
-        cuts = [lo, h]
-        if radius is not None and slope and lo < radius/slope < h:
-            cuts.insert(1, radius/slope)
-        return sum((v-u)*(area(u) + 4*area((u+v)/2) + area(v))/6 for u, v in zip(cuts, cuts[1:]))
-
-    # L'intersezione taglia a x=24s prima dello sformo. L'unione
-    # aggiunge un risalto sotto la base, anch'esso sformato.
-    if 'I' in seq:
-        x = 24*s
-    expected = integral(x, y, r, 0., rate)
-    if before_draft:
-        def boss(inset, top):
-            # Tronco di cono fra top-2s e top. Nella cavità entrambe
-            # le quote salgono di w e il raggio arretra di w/cos(a).
-            if 'U' not in seq:
-                return 0.
-            upper = 2*s - inset - top*rate
-            lower = upper + 2*s*rate
-            return math.pi*(2*s)/3 * (upper**2 + upper*lower + lower**2)
-
-        expected += boss(0., 0.)
-        actual = float(completed[2].split()[2])
+    def verify(expected, n):
+        actual = float(completed[n-1].split()[2])
         if not math.isclose(actual, expected, rel_tol=1e-8):
-            return f'{seq} volume {actual:.17g}, integrale delle sezioni {expected:.17g}'
-        if len(completed) < 4:
-            return ''
-        if 'U' in seq and 2*s - w/math.cos(angle) - w*rate <= 0.:
-            return 'cavità del risalto chiusa, verificare il cambio di topologia'
-        expected -= boss(w/math.cos(angle), w)
-    if before_draft or seq == 'RDS':
+            return f'{seq[:n]} volume {actual:.17g}, integrale delle sezioni {expected:.17g}'
+        return ''
+
+    if prefix in ('RBD', 'BRD'):
+        outer = section_volume(x, y, h, r, 0., rate)
+        return verify(outer-frustum(2*s, rate, 0., h), 3)
+
+    if prefix in ('RID', 'IRD', 'RUD', 'URD', 'RDS'):
+        # Intersezione a x=24s prima dello sformo oppure risalto sotto la base.
+        if 'I' in prefix:
+            x = 24*s
+        expected = section_volume(x, y, h, r, 0., rate)
+        if 'U' in prefix:
+            expected += frustum(2*s, -rate, -2*s, 0.)
+        if prefix != 'RDS':
+            error = verify(expected, 3)
+            if error or len(completed) < 4:
+                return error
         inset = w/math.cos(angle)
-        expected -= integral(x-2*inset, y-2*inset, r-inset, w, rate)
-    else:
-        if w <= 2*h*rate:
-            return 'spessore invertito alla bocca della cavità'
-        # Se il raccordo si è già esaurito durante S, il fianco interno
-        # è vivo. In SRD il raggio è applicato al solo spigolo esterno.
-        inside = r-w if seq == 'RSD' and r > w else None
-        expected -= integral(x-2*w, y-2*w, inside, w, -rate)
-    if before_draft:
-        seq = row['seq']
-    actual = float(completed[len(seq)-1].split()[2])
-    if not math.isclose(actual, expected, rel_tol=1e-8):
-        return f'{seq} volume {actual:.17g}, integrale delle sezioni {expected:.17g}'
-    return ''
+        expected -= section_volume(x-2*inset, y-2*inset, h, r-inset, w, rate)
+        if 'U' in prefix:
+            if min(2*s-inset-w*rate, 2*s-inset-(w-2*s)*rate) <= 0.:
+                return 'cavità del risalto chiusa, verificare il cambio di topologia'
+            expected -= frustum(2*s-inset, -rate, w-2*s, w)
+        return verify(expected, 3 if prefix == 'RDS' else 4)
+
+    # S precede D. Le pareti interne si muovono nel verso opposto.
+    if prefix not in ('RSD', 'SRD') and seq not in ('RSBD', 'RBSD', 'BRSD', 'RSUD', 'RUSD', 'URSD', 'RSID'):
+        return ''
+    n = seq.index('D')+1
+    if len(completed) < n:
+        return ''
+    if w <= 2*h*rate:
+        return 'spessore invertito alla bocca della cavità'
+    clip = (lambda z: 24*s-z*rate) if prefix == 'RSI' else None
+    inside = r-w if prefix != 'SRD' and r > w else None
+    expected = section_volume(x, y, h, r, 0., rate, clip)
+    expected -= section_volume(x-2*w, y-2*w, h, inside, w, -rate, clip)
+    if prefix == 'RSB':
+        expected -= frustum(2*s, rate, 0., w)
+    elif prefix in ('RBS', 'BRS'):
+        # S dopo il foro lascia un tubo sopra il fondo.
+        expected += frustum(2*s+w, -rate, w, h)-frustum(2*s, rate, 0., h)
+    elif prefix in ('RSU', 'RUS', 'URS'):
+        expected += frustum(2*s, -rate, -2*s, 0.)
+        if prefix == 'RSU':
+            if w < s:
+                expected += frustum(2*s, -rate, w, s)
+        else:
+            if min(2*s-w+rate*(w-2*s), 2*s-w+rate*w) <= 0.:
+                return 'foro interno chiuso, verificare il cambio di topologia'
+            expected -= frustum(2*s-w, rate, w-2*s, w)
+    return verify(expected, n)
 
 
 def execute(runner, row, timeout, placement=None, reread=False):
@@ -176,6 +224,10 @@ def validate_stage_data(row):
                     or not all(math.isfinite(x) for x in m['centroid'])
                     or any(type(m[k]) is not int or m[k] <= 0 for k in ('vertices', 'edges', 'shells'))):
                 raise ValueError(f'misure non valide dopo {op}')
+    if 'D' in seq[:len(done)]:
+        reason = wall_interference(row)
+        if reason:
+            raise ValueError(reason)
     error = rounded_volume_error(row, done)
     if error:
         raise ValueError(error)
@@ -301,6 +353,7 @@ def main():
             print(f'Riferimento storico per {legacy} ID: confronto limitato a stadi, volumi e facce')
     lost = regressions = 0
     counts = Counter()
+    rejected = Counter()
     output = args.output.open('x', encoding='utf-8') if args.output else None
     try:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -312,6 +365,9 @@ def main():
             for record in pool.map(test, ids):
                 status = record['status']
                 counts[status] += 1
+                if status == 'rejected':
+                    reason = wall_interference(record) if record['stage'] == 'D' else ''
+                    rejected[reason or record['stage'] + ' da verificare'] += 1
                 if baseline:
                     old = baseline[record['id']]
                     record['previous_status'] = old['status']
@@ -335,6 +391,8 @@ def main():
         if output:
             output.close()
     print(dict(counts))
+    if rejected:
+        print('Rifiuti:', dict(rejected))
     if baseline:
         print('Catene riuscite perse:', lost)
         print('Catene con stadi persi o modificati:', regressions)

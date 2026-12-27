@@ -1,5 +1,13 @@
 # Sformo con cambi di topologia
 
+## Stabilità dei bordi del 27 dicembre
+
+La [verifica per stadio](consolidamento-kernel.md#verifica-per-stadio-del-27-dicembre) descrive le direzioni ricavate dai due supporti piani, la generatrice analitica fra piano e cono e la distinzione fra interferenza e limiti del kernel. I casi su prismi forati o con risalto appartengono alla matrice di consolidamento e non ai 66 svuotamenti della campagna precedente.
+
+Confronto con `80420a5` dopo entrambi gli interventi, per singolo seme e per i due volumi stampati. Nessun successo perso, nessun cambio di diagnosi o di volume. Confermati 1.997 risultati su 2.200 in rb, 534 su 600 in sh, 3.825 su 4.200 in rb esteso e 2.676 su 3.000 in sh5. I totali comprendono casi senza integrale noto e segnalazioni di volume preesistenti. Nelle due serie estese la sonda generica classifica direttamente come esatti 3.013 e 2.248 risultati.
+
+In 68 gusci chiusi cambiano gli estremi stampati per lo spessore stimato dai piani tangenti della mesh. Riverifica su tutti i 110.547 punti tessellati delle facce interne riconosciute dalla sonda. Riportando ogni punto lungo la normale dello spessore richiesto, il massimo scarto dalla superficie di supporto più vicina è 9,5 × 10⁻⁸ mm. Per il seme 997 la stima massima da mesh passa da 0,47049 a 0,47217 mm. Lo scarto sul supporto è 4,4 × 10⁻¹⁰ mm su 1.293 punti. È una verifica campionata, senza certificazione continua delle distanze sulle facce rifilate.
+
 ## Verifica dei 66 svuotamenti
 
 Il confronto parte da 4950212. [Tabella dei 66 semi](sformo-svuota-66.csv) con parametri, rifiuto iniziale, riferimento indipendente e volumi rilevati. Le maschere dei bordi alti e bassi seguono x minimo, x massimo, y minimo e y massimo. Per i verticali l'indice è 2i+j con i e j pari a 0 sul minimo e 1 sul massimo. La colonna Controllo ripete la prima posa della prova specchiata. Le sonde emettono i volumi a sei decimali.
