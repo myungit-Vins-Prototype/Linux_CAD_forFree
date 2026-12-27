@@ -1028,6 +1028,26 @@ CurvePtr<3> offsetCurve(const CurvePtr<3> &curve, const Interval &range, const s
     return fitted;
 }
 
+// Su un arco piccolo lontano dall'origine, proiettare i punti amplifica
+// il rumore angolare come 1/r. Per una sezione assiale costante ricavare
+// fase e verso dagli assi del cerchio. I coefficienti di 1, cos(t) e
+// sin(t) limitano lo scarto su tutto l'arco, anche oltre la cucitura.
+CurvePtr<2> coneSectionUV(const ConicalSurface &cone,const Circle<3> &arc,double tolerance) {
+    const auto &frame=cone.frame();
+    const double v=dot(arc.center()-frame.origin(),frame.zDir())/std::cos(cone.semiAngle());
+    const double r=cone.referenceRadius()+v*std::sin(cone.semiAngle());
+    if (!(r>tolerance)) return {};
+    const double u=std::atan2(dot(arc.xAxis(),frame.yDir()),dot(arc.xAxis(),frame.xDir()));
+    const double sign=dot(cross(arc.xAxis(),arc.yAxis()),frame.zDir())>0. ? 1. : -1.;
+    const auto x=std::cos(u)*frame.xDir()+std::sin(u)*frame.yDir();
+    const auto y=sign*cross(frame.zDir(),x);
+    const auto center=frame.origin()+v*std::cos(cone.semiAngle())*frame.zDir();
+    const double bound=distance(arc.center(),center)+norm(r*x-arc.radius()*arc.xAxis())+
+                       norm(r*y-arc.radius()*arc.yAxis());
+    if (!(bound<=tolerance)) return {};
+    return std::make_shared<Line<2>>(Vec2(u,v),Vec2(sign,0.));
+}
+
 // Sezione circolare analitica dei supporti sostitutivi. Conserva il parametro
 // angolare della sorgente: la ricostruzione numerica della cucitura non deve
 // trasformare un cerchio in una spline che accumula errore a ogni sformo.
@@ -4749,13 +4769,15 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     try {
                         curve = fitCurve(uvAt, targetEdge.range, {}, 0.1 * tolerance / rate);
                     } catch (const CurveFitRefinementLimit &) {
-                        // Il toro collassato puo' lasciare al cono un cerchio
-                        // con fase differente. Usare l'intero giro affine.
-                        if (targetSupport->type()==SurfaceType::Cone && targetEdge.curve->type()==CurveType::Circle &&
-                            targetEdge.start==targetEdge.end) {
+                        // Conservare la fase anche per gli archi parziali vicini all'apice.
+                        if (targetSupport->type()==SurfaceType::Cone && targetEdge.curve->type()==CurveType::Circle) {
                             const auto shifted = signedDistance==0. ? targetSupport :
                                 offsetSurface(*targetSupport,signedDistance,targetSupport->uDomain(),targetSupport->vDomain(),tolerance);
-                            const auto pc = exactPCurve(*shifted,targetEdge.curve,targetEdge.range,tolerance);
+                            CurvePtr<2> pc;
+                            if (targetEdge.start==targetEdge.end)
+                                pc=exactPCurve(*shifted,targetEdge.curve,targetEdge.range,tolerance);
+                            else if (const auto *cone=dynamic_cast<const ConicalSurface *>(shifted.get()))
+                                pc=coneSectionUV(*cone,static_cast<const Circle<3> &>(*targetEdge.curve),tolerance);
                             if (pc && pc->type()==CurveType::Line) {
                                 for (double t : {targetEdge.range.lo,targetEdge.range.hi}) {
                                     const Vec2 uv = pc->point(t);

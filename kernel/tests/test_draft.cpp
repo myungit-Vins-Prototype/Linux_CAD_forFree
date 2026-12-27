@@ -4335,22 +4335,26 @@ namespace {
 // Sezione del prisma a cinque lati. Il piano obliquo si sposta della
 // stessa distanza normale degli altri quattro. Separando l'apice, l'area
 // è quadratica in quota e la formula di Simpson è esatta.
-double draftedPentagon(double lo, double h, double r, double inset, double rate) {
+double draftedPentagon(double lo, double h, double r, double inset, double rate, double second=0.) {
     auto area=[&](double z) {
         const double d=inset+rate*z, leg=5.+(std::sqrt(2.)-2.)*d;
         const double rho=std::max(0.,r-d);
-        return (30.-2.*d)*(22.-2.*d)-.5*leg*leg-(1.-kPi/4.)*rho*rho;
+        const double rho2=second>0. ? std::max(0.,second-d) : 0.;
+        return (30.-2.*d)*(22.-2.*d)-.5*leg*leg-(1.-kPi/4.)*(rho*rho+rho2*rho2);
     };
     auto integral=[&](double a,double b) {
         return (b-a)*(area(a)+4.*area((a+b)/2.)+area(b))/6.;
     };
     const double tip=std::clamp((r-inset)/rate,lo,h);
-    return integral(lo,tip)+integral(tip,h);
+    const double other=second>0. ? std::clamp((second-inset)/rate,lo,h) : tip;
+    const auto a=std::min(tip,other),b=std::max(tip,other);
+    return integral(lo,a)+integral(a,b)+integral(b,h);
 }
 
-Body drilledPentagon(double r) {
+Body drilledPentagon(double r,double second=0.) {
     auto b=makePrism(Frame3(),{{0,0},{30,0},{30,17},{25,22},{0,22}}, {},12.);
     b=roundAt(b,{{0,0,6}},r);
+    if (second>0.) b=roundAt(b,{{30,0,6}},second);
     for (double x : {8.,20.}) {
         auto bit=makeCylinder(Frame3({x,10,-1},draftZ,{1,0,0}),1.5,14.);
         b=booleanOperation(b,bit,BooleanOperation::Subtract);
@@ -4432,6 +4436,46 @@ FK_TEST(DraftInnerApexAfterShellWithTwoBores) {
                 }
             }
             FK_CHECK(rails==2);
+        }
+    }
+}
+
+FK_TEST(DraftTwoApexHeightsAfterReread) {
+    constexpr double h=12.;
+    const auto far=Transform3::rotation({5000,-3200,2100},{-.7,.4,1},2.13);
+    for (bool hollow : {false,true}) {
+        const double r=hollow ? 1.5 : 1., second=1.3*r, w=hollow ? 1.25 : 0.;
+        auto source=drilledPentagon(r,second);
+        if (hollow) {
+            FaceId top;
+            for (auto f : source.faces()) {
+                const auto &s=*source.face(f).surface;
+                if (s.type()==SurfaceType::Plane && std::abs(s.point(0,0).z()-h)<linearResolution()) top=f;
+            }
+            source=shellBody(source,{top},w);
+        }
+        for (auto pose : {Transform3(),draftPose,far}) {
+            const auto b=readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+            const auto up=pose.applyToVector(draftZ), origin=pose.applyToPoint({});
+            for (double radius : {r,second}) for (double factor : {.9999,1.0001,1.2}) {
+                const double rate=(hollow ? -1. : 1.)*factor*(radius-w)/h;
+                auto out=draftFaces(b,draftSideFaces(b,up),origin,up,std::atan(rate));
+                double expected=draftedPentagon(0.,h,r,0.,rate,second)-2.*drilledVolume(1.5,rate,0.,h);
+                if (hollow)
+                    expected-=draftedPentagon(w,h,r,w,-rate,second)-2.*drilledVolume(1.5+w,-rate,w,h);
+                checkDraftVolume(out,expected);
+                int rails=0;
+                for (auto id : out.faces()) {
+                    const auto &face=out.face(id);
+                    if (face.surface->type()!=SurfaceType::Cone || face.loops.size()!=1) continue;
+                    for (auto fin : out.loopFins(face.loops.front())) {
+                        if (out.edge(out.fin(fin).edge).curve->type()!=CurveType::Line) continue;
+                        checkDraftTangency(out,fin);
+                        ++rails;
+                    }
+                }
+                FK_CHECK(rails==(hollow ? 8 : 4));
+            }
         }
     }
 }
