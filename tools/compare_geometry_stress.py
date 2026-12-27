@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from run_geometry_stress import ORDERS, POSES, case, difference, rounded_volume_error
+from run_geometry_stress import ORDERS, case, difference, placements, validate_record
 
 
 def campaign(path, profiles, seed, first_profile=0):
@@ -15,19 +15,15 @@ def campaign(path, profiles, seed, first_profile=0):
             i = row['id']
             if i in data or i not in ids:
                 raise ValueError(f'{path}, ID duplicato o fuori matrice {i}')
-            if set(row.get('extra_poses', {})) != set(POSES[1:]):
-                raise ValueError(f'{path}, pose incomplete per ID {i}')
-            for pose in (row, row['rotated'], *row['extra_poses'].values()):
-                if not row['reread'] or any(pose[k] != v for k, v in case(i, seed).items()):
-                    raise ValueError(f'{path}, parametri o modalità diversi per ID {i}')
-                if pose['status'] not in ('ok', 'rejected'):
-                    raise ValueError(f"{path}, ID {i}, esito {pose['status']}")
-                error = rounded_volume_error(pose, pose['completed'])
-                if error:
-                    raise ValueError(f'{path}, ID {i}, {error}')
+            try:
+                validate_record(row, case(i, seed), True, True)
+            except (KeyError, TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f'{path}, ID {i}, {error}') from error
             data[i] = row
     if len(data) != len(ids):
         raise ValueError(f'{path}, campagna incompleta')
+    if len({'metrics' in row for row in data.values()}) != 1:
+        raise ValueError(f'{path}, formati delle misure misti')
     return data
 
 
@@ -44,13 +40,14 @@ def main():
     if args.first_profile < 0:
         parser.error('indice del primo profilo negativo')
     base = campaign(args.reference, args.profiles, args.seed, args.first_profile)
+    if 'metrics' not in next(iter(base.values())):
+        print('Formato storico: confronto limitato a stadi, volumi e facce')
     failures = 0
     for path in args.candidates:
         rows = campaign(path, args.profiles, args.seed, args.first_profile)
         for i, a in base.items():
             b = rows[i]
-            for label, x, y in (('base', a, b), ('standard', a['rotated'], b['rotated']),
-                                *((k, a['extra_poses'][k], b['extra_poses'][k]) for k in POSES[1:])):
+            for (label, x), (_, y) in zip(placements(a), placements(b)):
                 delta = difference(x, y)
                 if delta:
                     print(path, i, a['seq'], label, delta, x['stage'], y['stage'])

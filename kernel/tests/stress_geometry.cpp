@@ -23,7 +23,7 @@ void require(bool ok, const std::string &message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-double validate(const Body &body) {
+MassProperties validate(const Body &body) {
     require(!body.isSheet() && !body.faces().empty(), "risultato vuoto o lamina");
     for (const auto &issue : checkBody(body, {true, true, true}))
         throw std::runtime_error(describe(issue.code) + " " + issue.message);
@@ -32,7 +32,7 @@ double validate(const Body &body) {
             "volume o area non validi");
     for (double x : {mass.centroid.x(), mass.centroid.y(), mass.centroid.z()})
         require(std::isfinite(x), "baricentro non finito");
-    return mass.volume;
+    return mass;
 }
 
 void expectVolume(double actual, double expected) {
@@ -92,7 +92,8 @@ int run(const std::string &seq, double s, double angle, double radius, double wa
         return reread ? readBodyBinary(writeBodyBinary(world)) : std::move(world);
     };
     if (rotated) part = placed(part);
-    double volume = validate(part);
+    const auto local = rotated ? pose.inverted() : Transform3();
+    double volume = validate(part).volume;
     std::string done;
     for (char op : seq) {
         std::cout << "stage " << op << std::endl;
@@ -129,7 +130,8 @@ int run(const std::string &seq, double s, double angle, double radius, double wa
             throw;
         }
         unchanged();
-        const double next = validate(out);
+        const auto mass = validate(out);
+        const double next = mass.volume;
         // Un piano superiore conservato alla quota massima deve delimitare
         // il solido dall'alto anche dopo lo sformo delle pareti interne.
         if (op == 'D' && done.find('S') != std::string::npos) {
@@ -161,6 +163,11 @@ int run(const std::string &seq, double s, double angle, double radius, double wa
         if (op == 'B') expectVolume(next, volume - kPi*drill*drill*(done.find('S') == std::string::npos ? h : wall));
         if (op == 'U') expectVolume(next, volume + kPi*drill*drill*(done.find('S') == std::string::npos ? 2*s : 3*s-std::min(wall,s)));
         if (op == 'I' && done.empty()) expectVolume(next, 24*s*y*h);
+        // Confronto nel riferimento del pezzo senza ritrasformare il B-rep.
+        const Vec3 center = local.applyToPoint(mass.centroid);
+        std::cout << "metrics " << op << ' ' << std::setprecision(17) << mass.area << ' '
+                  << center.x() << ' ' << center.y() << ' ' << center.z() << ' '
+                  << out.vertices().size() << ' ' << out.edgeIds().size() << ' ' << out.shells().size() << '\n';
         std::cout << "ok " << op << ' ' << std::setprecision(17) << next << ' ' << out.faces().size() << std::endl;
         part = std::move(out);
         volume = next;
