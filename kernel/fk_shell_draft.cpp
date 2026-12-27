@@ -1,3 +1,5 @@
+#include "fk_draft_channel.h"
+#include "fk_sheet.h"
 #include "fk_cap_offset.h"
 #include "fk_shell_draft.h"
 #include "fk_blend.h"
@@ -148,6 +150,7 @@ Body restoreLenses(const Body &b, const std::vector<Lens> &lenses, std::map<int,
 }
 
 struct ActiveCap {};
+struct ChannelPinch {};
 // La sola adiacenza a due cilindri non certifica la forma di una pezza
 // libera. Per contrarla riconoscere la rete omogenea di draftedCap,
 // compreso il polo comune. Un toro deve avere lo stesso asse del cono.
@@ -299,8 +302,9 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
             break;
         }
         case SurfaceType::BSpline:
-            // Solo il bordo della calotta provvisoria serve al taglio.
-            requireSupport(face.sense && neighbours(inner,f).size()==3);
+            // La rete del canale o il contorno della calotta sono
+            // già stati verificati prima di controllare gli appoggi.
+            requireSupport(face.sense && neighbours(inner,f).size()==neighbours(b,parent).size());
             break;
         default:
             requireSupport(false);
@@ -309,6 +313,30 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
     for (auto e : inner.edges()) requireSupport(inner.edge(e).tolerance <= eps);
     for (auto &entry : vertical) requireSupport(used.count(cones.at(entry.first).index));
     for (auto &entry : horizontal) requireSupport(used.count(transverse.at(entry.first).index));
+}
+
+void checkChannel(const BSplineSurface &source, const ChannelFrame &frame, double t, ChannelState &state) {
+    // L'offset cucito prolunga il supporto fino alla finestra delle
+    // pcurve. Confrontare sulla stessa finestra, in coordinate omogenee
+    // normalizzate per il massimo peso (il fattore comune è arbitrario).
+    for (auto d : {source.uDomain(),source.vDomain()})
+        requireSupport(std::abs(d.lo)<=angularResolution() && std::abs(d.hi-1.)<=angularResolution());
+    const auto expected=extendBSplineSurface(*channelSurface(frame,t,&state),source.uDomain(),source.vDomain());
+    requireSupport(source.uDegree()==expected.uDegree() && source.vDegree()==expected.vDegree() &&
+                   source.uKnots()==expected.uKnots() && source.vKnots()==expected.vKnots() &&
+                   source.uPoleCount()==expected.uPoleCount() && source.vPoleCount()==expected.vPoleCount());
+    auto scale=[](const BSplineSurface &s) {
+        double w=0.;
+        for (int i=0;i<s.uPoleCount();++i)
+            for (int j=0;j<s.vPoleCount();++j) w=std::max(w,s.weight(i,j));
+        return w;
+    };
+    const double w=scale(source), e=scale(expected);
+    for (int i=0;i<source.uPoleCount();++i)
+        for (int j=0;j<source.vPoleCount();++j) {
+            requireSupport(distance(source.pole(i,j),expected.pole(i,j))<=linearResolution());
+            requireSupport(std::abs(source.weight(i,j)/w-expected.weight(i,j)/e)<=angularResolution());
+        }
 }
 
 Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, BodyHistory *history) {
@@ -426,6 +454,8 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     std::map<Supports, double> vertical, horizontal;
     bool toroidal = false;
     std::set<int> activeCaps;
+    std::set<Supports> generated;
+    std::map<int, ChannelFrame> channels;
     for (auto &[key, id] : transverse) {
         requireSupport(angle==0. || key.first == start.index || key.first == end.index || key.second == start.index ||
                        key.second == end.index);
@@ -464,7 +494,6 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             }
             requireSupport(s.type() == SurfaceType::Cylinder);
             double r = static_cast<const CylindricalSurface &>(s).radius();
-            requireSupport(!radius || std::abs(radius - r) <= eps);
             radius = r;
             for (auto &[key, id] : transverse)
                 if (f == id) {
@@ -479,6 +508,39 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         requireSupport(cone.valid() && walls.size() == 2 && base.valid());
         auto key = pairOf(walls[0].index, walls[1].index);
         requireSupport(cones.count(key) && cones.at(key) == cone);
+        // Il canale tocca un fianco, il cono e due cilindri. La
+        // circonferenza di contatto perde t, il centro non cambia.
+        if (flat.valid() && b.face(patch).surface->type()==SurfaceType::BSpline) {
+            requireSupport(b.face(patch).sense && (walls[0]==flat || walls[1]==flat));
+            if (walls[1]==flat) std::swap(walls[0],walls[1]);
+            auto smallKey=pairOf(base.index,flat.index);
+            const auto &small=static_cast<const CylindricalSurface &>(*b.face(transverse.at(smallKey)).surface);
+            const auto &big=static_cast<const CylindricalSurface &>(*b.face(transverse.at(pairOf(base.index,walls[1].index))).surface);
+            const auto &c=static_cast<const ConicalSurface &>(*b.face(cone).surface);
+            const auto axis=base==end ? z : -1.*z;
+            const auto x=normalized(outward(b.face(flat))-sine*z);
+            const auto y=normalized(outward(b.face(walls[1]))-sine*z);
+            const auto delta=big.frame().origin()-c.frame().origin();
+            requireSupport(std::abs(dot(x,y))<=ang && small.radius()<big.radius());
+            ChannelFrame frame{c.frame().origin(),x,y,axis,base==end ? angle : -angle,
+                               c.referenceRadius()*cosine,big.radius(),small.radius(),dot(delta,y),dot(delta,axis)};
+            ChannelState state;
+            checkChannel(static_cast<const BSplineSurface &>(*b.face(patch).surface),frame,t,state);
+            // Sull'apertura il taglio agisce direttamente sull'esterno.
+            // Se tutte le sfere sono esaurite restano solo gli appoggi.
+            if (open(base) || state==ChannelState::Exhausted) continue;
+            if (state!=ChannelState::Regular) throw ChannelPinch{};
+            requireSupport(horizontal.count(smallKey));
+            generated.insert(smallKey);
+            frame.R-=t;
+            frame.r-=t;
+            frame.L-=t;
+            channels.emplace(patch.index,frame);
+            continue;
+        }
+        for (auto wall : walls)
+            requireSupport(std::abs(static_cast<const CylindricalSurface &>(
+                *b.face(transverse.at(pairOf(base.index,wall.index))).surface).radius()-radius)<=eps);
         requireSupport(b.face(patch).surface->type() == SurfaceType::Torus ? flat == base : !flat.valid());
         checkCorner(b, patch, static_cast<const ConicalSurface &>(*b.face(cone).surface), base,
                     normalized(outward(b.face(walls[0])) - sine * z), normalized(outward(b.face(walls[1])) - sine * z),
@@ -502,7 +564,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     // ausiliario: applicare prima il raggio minore. L'ordine inverso
     // propagherebbe il secondo raccordo sui bordi tangenti del primo.
     bool mitre = false;
-    if (activeCaps.empty() && !toroidal)
+    if (channels.empty() && activeCaps.empty() && !toroidal)
         for (const auto &[key, id] : cones)
             for (auto cap : {start, end})
                 if (horizontal.count(pairOf(key.first, cap.index)) && horizontal.count(pairOf(key.second, cap.index)))
@@ -511,7 +573,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     if (!cones.empty() && !horizontal.empty() && !toroidal) {
         const auto &c = static_cast<const ConicalSurface &>(*b.face(cones.begin()->second).surface);
         shift = (c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine -
-                 horizontal.begin()->second) /
+                 (channels.empty() ? horizontal.begin()->second : channels.begin()->second.r)) /
                 std::tan(angle);
         if (mitre) {
             // Evitare la sezione di uguaglianza, dove il raccordo
@@ -611,7 +673,14 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         requireSupport(next.size() == parents.size());
         parents = next;
     };
-    if (mitre && !vertical.empty() && vertical.begin()->second > horizontal.begin()->second) {
+    if (!channels.empty()) {
+        // La propagazione del verticale crea già il cilindro minore.
+        // Inserirlo due volte cambierebbe la topologia agli estremi.
+        auto major=horizontal;
+        for (auto key : generated) major.erase(key);
+        roll(major);
+        roll(vertical);
+    } else if (mitre && !vertical.empty() && vertical.begin()->second > horizontal.begin()->second) {
         roll(horizontal);
         roll(vertical);
     } else if (toroidal || mitre) {
@@ -645,6 +714,13 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         if (face.surface->type()!=SurfaceType::BSpline) continue;
         const auto &source = b.face(FaceId(sources.at(id.index)));
         requireSupport(source.surface->type()==SurfaceType::BSpline && source.sense && face.sense);
+        if (auto it=channels.find(sources.at(id.index)); it!=channels.end()) {
+            ChannelState state;
+            checkChannel(static_cast<const BSplineSurface &>(*face.surface),it->second,0.,state);
+            requireSupport(state==ChannelState::Regular);
+            channels.erase(it);
+            continue;
+        }
         requireSupport(activeCaps.erase(sources.at(id.index))==1);
         const auto basis = std::static_pointer_cast<const BSplineSurface>(source.surface);
         const auto &reduced = static_cast<const BSplineSurface &>(*face.surface);
@@ -670,6 +746,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             throw ActiveCap{};
         }
     }
+    requireSupport(channels.empty());
     if (!activeCaps.empty()) throw ActiveCap{};
     requireSupport(inner.shells().size() == 1 && checkBody(inner, {true, true, true}).empty());
     verifySupports(b, inner, sources, cones, transverse, vertical, horizontal, z, angle, t, point);
@@ -723,6 +800,9 @@ std::optional<Body> draftedShell(const Body &solid, const std::vector<FaceId> &r
                                  BodyHistory *history) {
     try {
         return innerDraft(solid, removed, thickness, history);
+    } catch (const ChannelPinch &) {
+        throw std::domain_error("guscio: il raccordo a raggio variabile si chiude lungo il percorso. "
+                                "Impossibile garantire una parete regolare con questo spessore");
     } catch (const ActiveCap &) {
         throw std::domain_error(
             "guscio: impossibile garantire una calotta regolare con lo spessore richiesto");

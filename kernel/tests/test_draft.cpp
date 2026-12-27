@@ -5570,3 +5570,55 @@ FK_TEST(DraftMitreApexAndCavity) {
         }
     }
 }
+
+FK_TEST(DraftShellCircularChannel) {
+    // Volumi da sezioni rettangolari con segmenti circolari e flusso
+    // sul cerchio di contatto, calcolati senza interrogare la B-rep.
+    struct Example { DraftShellCase c; double expected; };
+    const Example examples[]={
+        {{0,30,25,20,3.,1.,0.,.035,.2,4,0,1,false,false,0,0},692.5239544991},
+        {{0,30,25,20,3.,1.,0.,.035,1.001,4,0,1,false,false,0,0},3250.1942485988},
+        {{578,20.929077197797596,38.660100810229778,25.991280337795615,2.8849368605297059,
+          1.1758981194812805,9.9611487429932879,.045066132104404466,1.1455071997828783,
+          8,2,5,false,true,0,0},4115.3934743658},
+        {{98,26.312483246438205,27.782937432639301,17.040742168668658,2.500479013239965,
+          2.000490080541931,13.048297869810678,-.017779808894502171,2.242311548162252,
+          3,5,10,false,true,0,0},4653.787645481}};
+    for (const auto &[c,expected]:examples) {
+        const auto src=roundedBlank(c);
+        for (auto pose:{Transform3(),draftPose,capMirror}) {
+            const auto part=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            const auto solid=readBodyBinary(writeBodyBinary(
+                draftFaces(part,draftSideFaces(part,up),pose.applyToPoint(draftZ*c.z0),up,c.a)));
+            std::vector<FaceId> removed;
+            if (c.open) for (auto id:solid.faces()) {
+                const auto &face=solid.face(id);
+                if (face.surface->type()==SurfaceType::Plane &&
+                    dot(face.surface->normal(0,0),up)*(face.sense?1.:-1.)>.99) removed.push_back(id);
+            }
+            FK_CHECK(removed.size()==(c.open?1u:0u));
+            BodyHistory history;
+            auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,removed,c.t,&history)));
+            checkDraftVolume(shell,expected);
+            int contacts=0;
+            for (auto id:shell.faces()) {
+                FK_CHECK(!history.origins(EntityKind::Face,id.index).empty());
+                const auto &face=shell.face(id);
+                if (face.surface->type()!=SurfaceType::BSpline) continue;
+                for (auto f:shell.loopFins(face.loops.front())) {
+                    if (c.open && shell.face(shell.finFace(shell.otherFin(f))).sense!=face.sense) continue;
+                    checkDraftTangency(shell,f);
+                    ++contacts;
+                }
+            }
+            FK_CHECK(contacts>0);
+            if (!c.seed && c.t>1.) {
+                bool refused=false;
+                try { (void)shellBody(solid,{},.999); }
+                catch (const std::domain_error &) {refused=true;}
+                FK_CHECK(refused);
+            }
+        }
+    }
+}

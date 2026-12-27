@@ -14,6 +14,12 @@ Quando il raggio residuo è negativo alla quota di contatto e la sezione si rest
 
 Volumi indipendenti per sezioni con disco del cono tagliato da entrambe le corde, confronto nelle due pose. Il test permanente verifica anche i due versi di costruzione, le tangenze, la riflessione e ±0,001 radianti attorno alla soglia esterna e interna. Su rb [0,2200) e sh [0,600) otto successi in più per serie senza perdere o cambiare i volumi riusciti.
 
+## Svuotamento dei canali variabili
+
+Altri 41 recuperi sui 66. Il riconoscimento usa i quattro supporti adiacenti e verifica gradi, nodi, poli e pesi della superficie razionale sulla stessa finestra di parametrizzazione. Per il raggio locale q e lo spessore t, le sfere interne hanno gli stessi centri e raggio q−t. Lo spostamento del neutro ausiliario conserva il cono e porta il suo raggio di riferimento al valore del cilindro minore ridotto. Il cilindro maggiore e quello minore perdono entrambi t. La differenza fra i raggi rimane invariata lungo la traiettoria.
+
+Quando q−t è positivo si verifica la rete completa anche dopo la ricostruzione. Se è sempre negativo, si ricostruiscono gli appoggi residui. Se il raccordo è sull’apertura lo rifila la sottrazione della cavità. I segni si controllano suddividendo i polinomi in base di Bernstein. Per il confronto indipendente si integra il flusso sul cerchio di contatto, limitando la striscia di integrazione ai fianchi e al cono della cavità sulle aperture. Verifica nelle due pose entro 10⁻⁷. Su rb [0,2200) e sh [0,600) nessuna perdita o variazione dei volumi già riusciti e otto nuovi successi di Svuota nella seconda serie.
+
 ## Raggi diversi dopo la versione 1e75756
 
 ### Esito sui 570 rifiuti

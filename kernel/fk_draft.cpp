@@ -1,3 +1,4 @@
+#include "fk_draft_channel.h"
 #include "fk_bernstein.h"
 #include "fk_bspline_surface.h"
 #include "fk_cap_offset.h"
@@ -283,13 +284,19 @@ static SurfacePtr draftedChannel(const Body &b,FaceId id,FinId foot,const Conica
     const auto &old=static_cast<const CylindricalSurface &>(*b.face(big).surface);
     const auto y=dot(base-old.frame().origin(),y0)>0. ? y0 : -y0;
     const auto dz=dot(large->frame().origin()-base,z), dy=dot(large->frame().origin()-base,y);
-    const double g0=-dy/c, g1=R-r;
     if (std::abs(dot(n,z)-s)>angularResolution() || norm(cross(x,large->frame().zDir()))>angularResolution() ||
         std::abs(dot(y,z))>angularResolution() || std::abs(dot(y,x))>angularResolution() ||
         std::abs(dot(n,plane->frame().origin()-base)-L)>linearResolution() ||
         std::abs(dy*c+dz*s+R-L)>linearResolution() ||
         std::abs(dot(n,small->frame().origin()-base)+r-L)>linearResolution() ||
-        std::abs(dot(small->frame().origin()-base,z)-dz-g1)>linearResolution()) return {};
+        std::abs(dot(small->frame().origin()-base,z)-dz-(R-r))>linearResolution()) return {};
+    return detail::channelSurface({base,x,y,z,a,L,R,r,dy,dz});
+}
+
+std::shared_ptr<const BSplineSurface> detail::channelSurface(const ChannelFrame &frame,
+                                                            double thickness, ChannelState *state) {
+    const auto &[base,x,y,z,a,L,R,r,dy,dz]=frame;
+    const double s=std::sin(a), c=std::cos(a), g0=-dy/c, g1=R-r;
     if (g0<=linearResolution() || g1<=linearResolution() || R-g0<=linearResolution())
         throw std::domain_error("sformo: il canale fra cono e cilindro si esaurisce al contatto");
     using P=BernsteinPolynomial;
@@ -334,6 +341,11 @@ static SurfacePtr draftedChannel(const Body &b,FaceId id,FinId foot,const Conica
         p.split(.5,lo,hi);
         return self(self,lo,depth-1) && self(self,hi,depth-1);
     };
+    if (state) {
+        const auto residual=q-one*thickness;
+        *state=positive(positive,residual-one*linearResolution(),12) ? ChannelState::Regular :
+               positive(positive,residual*(-1.),12) ? ChannelState::Exhausted : ChannelState::Partial;
+    }
     if (!positive(positive,g,12) || !positive(positive,q,12) ||
         !positive(positive,scalar(T,T)-W*W*W*W*q.derivative()*q.derivative(),12))
         throw std::domain_error("sformo: sezione del canale degenere");
