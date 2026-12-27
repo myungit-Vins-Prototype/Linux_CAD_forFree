@@ -212,6 +212,60 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
     return std::make_shared<BSplineSurface>(2,2,knots,knots,3,3,poles,weights);
 }
 
+// Il raccordo di raggio r che gira attorno allo spigolo assiale
+// è un toro. Si sposta il cerchio dei centri alla distanza r dal
+// cono, mantenendolo nel piano degli assi dei due cilindri.
+static SurfacePtr draftedTorus(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets) {
+    const auto &face=body.face(id);
+    if (face.loops.size()!=1) return {};
+    const auto fins=body.loopFins(face.loops.front());
+    if (fins.size()!=4) return {};
+    const auto &torus=static_cast<const ToroidalSurface &>(*face.surface);
+    const auto center=torus.frame().origin();
+    const double r=torus.minorRadius();
+    FinId foot;
+    for (auto f : fins) {
+        const auto other=body.otherFin(f);
+        if (!other.valid()) return {};
+        const auto adj=body.finFace(other);
+        if (targets.count(adj.index) && targets.at(adj.index)->type()==SurfaceType::Cone) {
+            if (foot.valid() || face.sense!=body.face(adj).sense) return {};
+            foot=f;
+        }
+    }
+    if (!foot.valid()) return {};
+    const auto across=[&](FinId f){return body.finFace(body.otherFin(f));};
+    const auto &cone=static_cast<const ConicalSurface &>(*targets.at(across(foot).index));
+    const auto left=body.fin(foot).previous, right=body.fin(foot).next;
+    const auto cap=across(body.fin(right).next);
+    const auto &base=body.face(cap);
+    if (base.surface->type()!=SurfaceType::Plane || targets.count(cap.index)) return {};
+    const auto z=(base.sense==face.sense ? 1. : -1.)*base.surface->normal(0,0);
+    const auto axis=cone.frame().zDir();
+    const auto d=center-cone.frame().origin();
+    if (norm(cross(z,axis))>angularResolution() || norm(cross(z,torus.frame().zDir()))>angularResolution() ||
+        norm(cross(d,z))>linearResolution() ||
+        std::abs(dot(base.surface->point(0,0)-center,z)-r)>linearResolution()) return {};
+    const double major=cone.referenceRadius()+dot(d,axis)*std::tan(cone.semiAngle())-r/std::cos(cone.semiAngle());
+    if (major<=linearResolution()) return {};
+    const auto radial=[&](FinId f){return (body.vertex(body.finStart(f)).point-center)/(torus.majorRadius()+r);};
+    const auto x=radial(face.sense ? foot : right), y=radial(face.sense ? right : foot);
+    if (std::abs(norm(x)-1.)>angularResolution() || std::abs(norm(y)-1.)>angularResolution() ||
+        std::abs(dot(x,z))>angularResolution() || std::abs(dot(y,z))>angularResolution() ||
+        dot(cross(x,y),z)<=angularResolution()) return {};
+    for (auto f : {left,right}) {
+        const auto adj=across(f);
+        if (!targets.count(adj.index) || face.sense!=body.face(adj).sense) return {};
+        const auto *c=dynamic_cast<const CylindricalSurface *>(targets.at(adj.index).get());
+        if (!c || std::abs(c->radius()-r)>linearResolution()) return {};
+        const auto u=radial(f==left ? foot : right);
+        const auto &frame=c->frame();
+        if (norm(cross(frame.zDir(),cross(z,u)))>angularResolution() ||
+            norm(cross(center+major*u-frame.origin(),frame.zDir()))>linearResolution()) return {};
+    }
+    return std::make_shared<ToroidalSurface>(Frame3(center,z,x),major,r);
+}
+
 static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
                 const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
     if(history)*history={};
@@ -354,7 +408,7 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     const double semiAngle = -angle * dot(frame.zDir(), pull) * (face.sense ? 1.0 : -1.0);
                     spec.replacement = std::make_shared<ConicalSurface>(Frame3(frame.origin() + frame.zDir() * height,
                         frame.zDir(), frame.xDir()), semiAngle, radius);
-                } else if (face.surface->type()==SurfaceType::Sphere) {
+                } else if (face.surface->type()==SurfaceType::Sphere || face.surface->type()==SurfaceType::Torus) {
                     caps.push_back(specs.size());
                 } else {
                     throw std::domain_error("sformo: la faccia scelta richiede una superficie di sformo non ancora supportata");
@@ -373,7 +427,11 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
             for (const auto &spec : specs) if (spec.replacement) targets.emplace(spec.face.index,spec.replacement);
             for (auto i : caps) {
                 auto &spec = specs[i];
-                spec.replacement = draftedCap(input,spec.face,targets);
+                if (input.face(spec.face).surface->type()==SurfaceType::Torus) {
+                    spec.replacement=draftedTorus(input,spec.face,targets);
+                    if (!spec.replacement)
+                        throw std::domain_error("sformo: il raccordo toroidale si esaurisce o perde gli appoggi tangenti");
+                } else spec.replacement = draftedCap(input,spec.face,targets);
                 if (!spec.replacement)
                     throw std::domain_error("sformo: calotta non compatibile con le tre tangenze o con l'apice del cono");
             }

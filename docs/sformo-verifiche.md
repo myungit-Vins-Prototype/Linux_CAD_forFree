@@ -22,6 +22,12 @@ Risolti i 24 casi aperti e chiusi della matrice R2 a 2°, 5° e 6,2°, t = 0,5 /
 
 Campagne dopo il punto 2, 1515 esatti più 4 validi e 425 svuotamenti esatti (+39). Dei 56 rifiuti originari ne restano 17, di cui 15 misti. Il seme 596 resta rifiutato in entrambe le pose con diagnostiche diverse.
 
+### 3. Verticale R4 poi superiore R2
+
+Raggio produce un **toro** di raggio maggiore 2 e minore 2 che collega il verticale, due cilindri trasversali e la base. Il cerchio dei centri resta alla quota H − r. Per raggio verticale R, neutro a zero e tiro verso la base superiore, il suo nuovo raggio è M = R − (H − r) tan(a) − r/cos(a). La fascia v tra a e π/2 è regolare anche se M < r perché M + r cos(v) resta positivo. Non si utilizza il resto del toro. Le quattro giunzioni sono archi isoparametrici. `DraftUnequalRollingRadii` controlla le normali, il volume per sezioni a 2° e il limite M = 0 dai due lati. Per M non positivo il contorno a quattro lati non esiste più. Rimangono fuori da questa costruzione i raccordi variabili e i supporti non riconosciuti.
+
+La sonda invariata `rb.cpp` segnala **VOLUME al seme 911**. Si tratta di una tasca prima rifiutata. L'oracolo applica l'intersezione di raccordi indipendenti anche se Raggio ha propagato un unico raccordo toroidale. Lo scarto sulla sorgente è inferiore al suo filtro relativo 1e-6. Con b arretramento comune sul fondo, la sezione perde (1 − π/4)(Rv − b)². Integrando questa sezione si ottengono 75174,179537 sulla sorgente e 72025,459191 dopo lo sformo, in accordo con entrambe le pose. Il riferimento generico dà 72025,433661. `DraftRollingPocket911` riproduce il caso con dimensioni e formula indipendenti. Rimane separato dagli esatti di rb. Dopo il punto 3, 1515 esatti più 100 validi su rb e 425 esatti più 11 validi su sh. I nuovi rifiuti di guscio su sorgenti ora sformabili restano limiti aperti.
+
 ## Intersezioni tra sformo e raccordi misti
 
 Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.

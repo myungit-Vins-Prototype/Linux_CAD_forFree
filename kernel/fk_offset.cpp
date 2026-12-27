@@ -3273,6 +3273,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     };
     std::map<int,CurvePtr<2>> capUV;
     std::map<int,CurvePtr<3>> capEdges;
+    std::map<int,Interval> capRanges;
     const auto supportUV = [&](FinId fin, double t) {
         if (capUV.count(fin.index)) return Vec2{};
         const FaceId f = body.finFace(fin);
@@ -3414,6 +3415,42 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         });
     if (draftRounds) for (const auto &[id,spec] : specs) {
         const auto &face = body.face(spec.face);
+        if (face.surface->type()==SurfaceType::Torus && spec.replacement &&
+            spec.replacement->type()==SurfaceType::Torus) {
+            const auto &torus=static_cast<const ToroidalSurface &>(*spec.replacement);
+            const auto &frame=torus.frame();
+            const auto &z=frame.zDir();
+            std::map<int,Vec2> corners;
+            for (auto f : body.loopFins(face.loops.front())) {
+                const auto adj=support(body.finFace(body.otherFin(f)));
+                const bool foot=adj->type()==SurfaceType::Cone;
+                if (!foot && adj->type()!=SurfaceType::Plane) continue;
+                const auto *cone=dynamic_cast<const ConicalSurface *>(adj.get());
+                const double v=foot ? (dot(cone->frame().zDir(),z)>0. ? -1. : 1.)*cone->semiAngle() : kHalfPi;
+                for (auto end : {body.finStart(f),body.finEnd(f)}) {
+                    const auto p=frame.toLocal(body.vertex(end).point);
+                    corners[end.index]={std::atan2(p.y(),p.x()),v};
+                }
+            }
+            for (auto f : body.loopFins(face.loops.front())) {
+                const auto e=body.fin(f).edge;
+                const int first=body.edgeStart(e).index, last=body.edgeEnd(e).index;
+                const auto uv=corners.at(first), delta=corners.at(last)-uv;
+                const bool parallel=std::abs(delta.x())>angularResolution();
+                const Vec2 step=parallel ? Vec2(std::copysign(1.,delta.x()),0.) : Vec2(0.,std::copysign(1.,delta.y()));
+                const auto iso=parallel ? torus.vIso(uv.y()) : torus.uIso(uv.x());
+                const auto &circle=static_cast<const Circle<3>&>(*iso);
+                const double phase=parallel ? uv.x() : uv.y();
+                const auto p=circle.point(phase);
+                const auto tangent=circle.derivative(phase)*(step.x()+step.y());
+                anchors[first]=p;
+                anchors[last]=torus.point(uv.x()+delta.x(),uv.y()+delta.y());
+                capUV[f.index]=std::make_shared<Line<2>>(uv,step);
+                capEdges[e.index]=std::make_shared<Circle<3>>(circle.center(),p-circle.center(),tangent,circle.radius());
+                capRanges[e.index]={0.,norm(delta)};
+            }
+            continue;
+        }
         if (face.surface->type()!=SurfaceType::Sphere || !spec.replacement ||
             spec.replacement->type()!=SurfaceType::BSpline) continue;
         const auto &patch = static_cast<const BSplineSurface &>(*spec.replacement);
@@ -3793,7 +3830,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         change(body.edgeEnd(e).index,raw.end);
         if (capEdges.count(index)) {
             raw.curve = capEdges.at(index);
-            raw.range = {0.,1.};
+            raw.range = capRanges.count(index) ? capRanges.at(index) : Interval{0.,1.};
             raw.hasRange = true;
             model.edges[slot] = std::move(raw);
             return;
@@ -4152,7 +4189,11 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 const auto &sourceEdge = body.edge(fin.edge);
                 if (capUV.count(finId.index)) {
                     loop.push_back({rawEdgeOf.at(e),sense,capUV.at(finId.index),tolerance});
-                    ur=vr={0.,1.};
+                    for (double t : {targetEdge.range.lo,targetEdge.range.hi}) {
+                        const auto uv=capUV.at(finId.index)->point(t);
+                        ur.lo=std::min(ur.lo,uv.x()); ur.hi=std::max(ur.hi,uv.x());
+                        vr.lo=std::min(vr.lo,uv.y()); vr.hi=std::max(vr.hi,uv.y());
+                    }
                     continue;
                 }
                 if (generators.count(e) && targetSupport->type()==SurfaceType::Cone) {

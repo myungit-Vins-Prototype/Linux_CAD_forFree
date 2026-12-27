@@ -4358,3 +4358,61 @@ FK_TEST(DraftMixedCavitySections) {
         }
     }
 }
+
+FK_TEST(DraftUnequalRollingRadii) {
+    const auto axial=roundAt(makeBox(Frame3(),30,25,20),{{0,0,10}},4.);
+    const auto source=roundAt(axial,{{0,12,20}},2.);
+    const double limit=std::acos(2./std::hypot(4.,18.))-std::atan2(18.,4.);
+    for (auto pose : {Transform3(),draftPose}) {
+        const auto body=readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        auto run=[&](double a){return draftFaces(body,draftSideFaces(body,up),pose.applyToPoint({}),up,a);};
+        for (double a : {2.*kPi/180.,limit-.0001}) {
+            const double meet=18.+2.*std::sin(a);
+            auto area=[&](double z) {
+                const double b=z<=meet ? z*std::tan(a) :
+                    18.*std::tan(a)+2./std::cos(a)-std::sqrt(4.-(z-18.)*(z-18.));
+                const double w=b+z*std::tan(a);
+                return (30.-w)*(25.-w)-(1.-kPi/4.)*(4.-b)*(4.-b);
+            };
+            const auto result=run(a);
+            checkDraftVolume(result,draftIntegral(0.,meet,area)+draftIntegral(meet,20.,area));
+            int seams=0;
+            for (auto f : result.faces()) if (result.face(f).surface->type()==SurfaceType::Torus)
+                for (auto fin : result.loopFins(result.face(f).loops.front())) {
+                    checkDraftTangency(result,fin);
+                    ++seams;
+                }
+            FK_CHECK(seams==4);
+        }
+        FK_CHECK_THROWS(run(limit+.0001));
+    }
+}
+
+FK_TEST(DraftRollingPocket911) {
+    // rb 911. Due raccordi del fondo proseguono l'uno nell'altro
+    // sul toro. Nella sezione la riduzione del raggio è b, non d.
+    const double x=37.836711723357439, y=37.382037285715342, h=25.525414117146283;
+    const double r=.3121415467467159, R=1.4531454124487937, a=.0627304460669363;
+    const auto block=makeBox(Frame3({-10,-10,-8},draftZ,{1,0,0}),x+20.,y+20.,h+8.);
+    const auto pocket=booleanOperation(block,makeBox(Frame3(),x,y,h),BooleanOperation::Subtract);
+    const auto src=roundAt(roundAt(pocket,{{0,0,h/2}},R),{{0,y/2,0},{x/2,0,0},{x/2,y,0}},r);
+    const double meet=r-r*std::sin(a);
+    auto area=[&](double z) {
+        const double d=-z*std::tan(a);
+        const double b=z>=meet ? d : r/std::cos(a)-r*std::tan(a)-std::sqrt(z*(2.*r-z));
+        return (x-b-d)*(y-2.*b)-(1.-kPi/4.)*(R-b)*(R-b);
+    };
+    const double expected=(x+20.)*(y+20.)*(h+8.)-draftIntegral(0.,meet,area)-draftIntegral(meet,h,area);
+    for (auto pose : {Transform3(),draftPose}) {
+        const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        std::vector<FaceId> inside;
+        for (auto id : draftSideFaces(body,up)) {
+            const auto f=body.loopFins(body.face(id).loops.front()).front();
+            const auto p=pose.inverted().applyToPoint(body.vertex(body.finStart(f)).point);
+            if (p.x()>-5. && p.x()<x+5. && p.y()>-5. && p.y()<y+5.) inside.push_back(id);
+        }
+        checkDraftVolume(draftFaces(body,inside,pose.applyToPoint({}),up,a),expected);
+    }
+}
