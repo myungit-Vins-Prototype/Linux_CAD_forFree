@@ -13,7 +13,7 @@ Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) r
 | 7 | Documentare comandi, esiti, limiti residui, aggiornare e verificare la mappa architetturale | Completato | 647 test del kernel superati. Mappa verificata su 483 unità. Ripetizione dei 432 casi fissi identica. Restano 124 differenze di posa nella sonda e lo scarto mesh del seme 1102. |
 | 8 | Correggere le differenze di posa. Verificare anche la tassellazione, le superfici libere, i raggi variabili, le tangenze e i collassi multipli | Completato | Rilettura senza scarti a 0,42 rad (18.000), 2,13 rad (9.000) e X 45° e 90° (1.500 ciascuna). Verifica Claude e Offset 511 riportano i limiti. |
 | 9 | Confrontare rigenerazione senza cache, modifica e ripristino, seriale e parallela. Verificare volume, area, baricentro e numero di facce per lavorazione | Completato | Con e senza cache, esecuzione seriale e automatica. Rilevata una traslazione a volume invariato. Raggio ±5% e ripristino senza scarti sul PRT esistente. Vedi Misure PRT. |
-| 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | In corso | Linux Release, 303 CTest superati e overlay superato separatamente su XCB. Restano le esecuzioni native macOS e Windows con geometry.yml. |
+| 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | In corso | Linux e Windows 11 concordano su 6.480 catene × 5 pose e 72 catene indipendenti × 5. Mancano macOS e il riscontro del workflow remoto. Vedi il foglio Punto 10. |
 
 ## Criteri
 
@@ -326,6 +326,22 @@ Sui primi 12.000 semi a 0,42 rad il conteggio passa da 8.004 a 8.104 successi, s
 
 Dei 59 scarti a 2,13 rad, 47 catene riescono, comprese 255 e 260. Per le altre 12 lo svuotamento riesce ma lo sformo successivo richiede un solo guscio (6) o assi paralleli all’estrazione (6). Dei 12 errori mesh originari, 6 completano la catena, 4 incontrano il limite sui gusci e 2 quello sugli assi. La concordanza di posa riguarda le trasformazioni e i semi indicati. Un rifiuto concorde non basta per dedurre che la geometria sia impossibile.
 
+### 8.18 · Superfici libere, 27 dicembre
+
+La prima selezione di 25 suite è passata anche sulla revisione c28497d. La sonda aggiuntiva ha però trovato 10 attraversamenti ignorati su 12, con 8 controlli separati o tangenti. Il controllo esaminava due sezioni centrali contro il piano e tralasciava le coppie NURBS. La modifica dei poli verificava i contorni ma ometteva la ricerca di interferenze.
+
+**Riferimento indipendente.** Una scatola alta 1 mm ha una o due pareti di grado 4, con una o quattro pezze. In una campata la funzione di Bernstein B₁⁴(t) = 4t(1−t)³ raggiunge 27/64 per t = 1/4. B₃⁴ raggiunge lo stesso valore per t = 3/4. Il massimo del prodotto è P = 729/4096. Se il peso di un solo polo interno è w e tutti gli altri valgono 1, il coefficiente razionale massimo è wP / (1 + (w−1)P). La soglia dello spostamento totale è quindi (1 + (w−1)P) / (wP) mm. Per due facce si applica metà spostamento per lato alla stessa posizione XY.
+
+Con quattro poli contigui di pari peso, la funzione per asse è F(t) = B₁⁴(t) + B₂⁴(t). La derivata 4[(1−t)³ − 3t²(1−t)] dà il massimo interno in t = 1/(1+√3), oppure nel punto speculare invertendo gli indici. Nella stessa formula di soglia si usa P = F(t)². Il campionamento iniziale non rilevava due attraversamenti dello 0,1% oltre la soglia per due pareti NURBS, sia a peso 1 sia a peso 2. Il controllo riutilizza le valutazioni nelle due direzioni UV e, se necessario, raffina un minimo interno della distanza lungo la normale di riferimento, dimezzando il passo per 12 iterazioni. Per segnalare l’interferenza serve comunque un cambio di lato confermato entro i rifili.
+
+**Regressione permanente.** `ExtendedPoseFreeformInterference` in `kernel/tests/test_geometry_chains.cpp` considera un polo o quattro poli vicini, due lati possibili per il picco, pesi 1 e 2, uno o due supporti NURBS, una o quattro pezze e quattro spostamenti relativi alla soglia (0,999, 1, 1,001 e 1,3). Le tre pose, compresa quella lontana, vengono rilette dal binario. Per sistema si verificano 192 attraversamenti, 96 distacchi e 96 tangenze. La tangenza esatta non è un attraversamento trasversale. Questa distinzione da sola non certifica che il solido sia producibile. `ExtendedPoseFreeformPoleEdit` verifica due modifiche valide e due rifiuti con operando e genealogia intatti. Entrambe le prove rientrano nella suite dei casi estesi.
+
+**Metodo e limiti.** Contro un piano si usano i poli di Bézier per escludere pezze da un lato solo e sezioni esatte sulle regioni residue. Si riutilizzano le sezioni coincidenti. Per due NURBS si confrontano le gerarchie dei box, invertendo localmente la proiezione sul piano tangente. Un cambio di segno richiede conferma del punto sul supporto e dell’appartenenza a entrambi i rifili. Ogni rifilo si valuta sul proprio supporto. Nel prototipo due raccordi vicini al bordo erano segnalati erroneamente con residuo di circa 9,7 × 10⁻⁸ mm. Le sette prove sui supporti NURBS ora passano. La suite dei raccordi, che nel prototipo aveva superato il limite di 60 s sotto carico, è passata in 30,20 s nella selezione Linux di 44 suite. I tempi dipendono dal carico.
+
+**Sformi già rifilati.** La prima suite completa ha segnalato tre falsi allarmi in `DraftDoubleSplineContact`, `DraftUnequalNecks` e `DraftSimultaneousMovingChains`. Fra pareti quasi tangenti un residuo normale di circa (0,9–1,25) × 10⁻⁸ mm lasciava il punto stimato a 1,03–1,43 × 10⁻⁷ mm dal bordo. La bisezione ora richiede anche che la corda fra gli estremi di segno opposto rientri nel budget già previsto per il fit delle intersezioni. Le tre prove originali passano senza escludere facce adiacenti.
+
+Per ogni coppia la ricerca aggiuntiva esamina al massimo 128 sottodomini candidati contro un piano, fino a profondità 12, oppure 24 coppie di pezze NURBS con una griglia legata al grado, fino a 8 intervalli per asse. Un incrocio molto localizzato, una singolarità, una piega interna della stessa faccia o una coppia oltre il limite di ricerca possono sfuggire. Il controllo resta una ricerca di attraversamenti dimostrabili. Il kernel non ricava le decisioni geometriche dalla mesh e le tolleranze sono invariate.
+
 ### 9 · Rigenerazione del documento
 
 Il test [document_regression.h](../tests/document_regression.h) valuta anche la differenza tra la geometria iniziale e la prima rigenerazione. Una discrepanza resta visibile anche se le ricostruzioni successive sono identiche. Il confronto include l'identità della lavorazione, l'ordine, il corpo proprietario, la topologia, le misure e i nomi. Per i solidi si confronta anche la distanza fra i baricentri in mm. L'esame B-rep include i loop e le interferenze supportate. Le prove parametriche aggiungono ±5% alle variazioni di ±0,1%.
@@ -342,12 +358,14 @@ La verifica automatica delle quattro combinazioni di cache e parallelismo è pas
 
 Il [workflow manuale](../.github/workflows/geometry.yml) compila il solo kernel, esegue CTest e raccoglie i JSONL delle tre piattaforme. [Il confronto](../tools/compare_geometry_stress.py) verifica la completezza della matrice, i parametri, le cinque pose, gli esiti e gli stadi, poi volume e facce per lavorazione. La verifica locale su due campagne Linux ha dato zero scarti. Alterando appositamente l'ultimo stadio della posa ruotata di ID 0, il confronto rileva lo scarto e restituisce codice 1.
 
+Il workflow comprende anche gli sformi, i supporti NURBS e una campagna indipendente con seme 731. Il generatore e il confronto accettano entrambi `--first-profile 6 --profiles 1 --seed 731` per ripetere i 72 ID da 432 a 503. Il confronto rifiuta omissioni, duplicati e ID esterni all’intervallo. Una prova con il numero di facce alterato sull’ultimo stadio di una posa ha prodotto uno scarto.
+
 Per rigiocare la verifica senza Qt, CUDA o file CAD, usare una directory dedicata.
 
 ```bash
 cmake -S . -B forgecad-release/geometry -G Ninja -DCMAKE_BUILD_TYPE=Release -DFORGECAD_KERNEL_ONLY=ON
-cmake --build forgecad-release/geometry --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests
-ctest --test-dir forgecad-release/geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile)_tests$' --no-tests=error --output-on-failure
+cmake --build forgecad-release/geometry --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests forgekernel_draft_tests forgekernel_nurbs_support_tests
+ctest --test-dir forgecad-release/geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile|draft|nurbs_support)_tests$' --no-tests=error --output-on-failure
 forgecad-release/geometry/kernel/forgekernel_shell_pose_tests --exact ExtendedPose6889
 ```
 
@@ -363,7 +381,7 @@ Risultati precedenti alla verifica delle 20:26 per confronto storico.
 
 I gruppi di test si sovrappongono. La scansione completa ha registrato 645 risultati prima dell’interruzione del processo di controllo. Le due prove rimanenti, `ShellStitchedTolerantTangencies` e `SweepLocalFoldUsesSectionGeometry`, sono state rilanciate per nome e superate. Anche il confronto in memoria è stato completato rilanciando i blocchi incompleti. Il controllo finale richiede tutti gli ID da 0 a 11999 una sola volta.
 
-L'esecuzione multipiattaforma richiede il workflow su host nativi. Il ramo locale non è stato pubblicato. Mancano pertanto i registri macOS e Windows. Nessuna prova interattiva del viewport. La copertura delle intersezioni fra superfici libere rimane parziale.
+Nella verifica del 26 dicembre mancavano i registri macOS e Windows. Nessuna prova interattiva del viewport. La copertura delle intersezioni fra superfici libere rimane parziale.
 
 La mappa di quella revisione contava 1.009 file e 15.225 relazioni.
 
@@ -372,3 +390,33 @@ La mappa di quella revisione contava 1.009 file e 15.225 relazioni.
 La build Release completa è stata eseguita senza selezione di target. Una prima esecuzione con sei processi durante le campagne e la generazione della mappa ha superato i 60 s del test dei profili di raccordo. Lo stesso test è passato isolato in 16,63 s. Nella suite successiva il test ha richiesto 33,16 s. Il limite è rimasto invariato. Nella verifica finale con quattro processi, 303 CTest superati, nessun fallimento e un test saltato su 304. Tra i test superati figurano il flacone, la validazione UV, la matrice con seme indipendente e il gruppo da 647 prove del kernel.
 
 Il test saltato, `forgecad_overlay_uniform_tests`, è passato separatamente con `QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1`. Il risultato riguarda il rendering software. Le 21 prove ExtendedPose sono state ricompilate con Clang, ASan e UBSan e superate senza segnalazioni, anche con la ricerca delle perdite attiva. Mappa rigenerata e verificata su 484 unità senza diagnostica, 1.009 file e 15.237 relazioni. La directory locale `forgecad-release/verifica-kernel-26-12/` conserva sonde esterne, registri e impronta SHA-256 della libreria. La cartella di build è esclusa da Git.
+
+#### Verifica locale del 27 dicembre
+
+**Risultato.** Linux e Windows 11 concordano su tutte le 6.480 catene del seme 26, ciascuna provata nella posa originale e in quattro trasformazioni con rilettura binaria del pezzo e degli utensili. Le 4.484 riuscite e i 1.996 rifiuti si riferiscono alle catene, che diventano 32.400 esecuzioni per sistema. Nessuna riuscita persa rispetto al riferimento Linux del 26 dicembre. I 114.070 stadi completati concordano per operazione, facce e volume entro soglia. Il seme indipendente 731 aggiunge 360 esecuzioni per sistema, con 32 catene riuscite, 40 rifiutate e nessuno scarto. Sono campioni distinti dalle sonde esterne del punto 8. Un rifiuto concorde può ancora riguardare un caso fattibile.
+
+**Misure.** Il confronto usa la soglia relativa preesistente di 10⁻⁶ sui volumi. La tabella riporta anche gli scarti minori fra i valori a 17 cifre delle lavorazioni corrispondenti. Il massimo relativo è calcolato rispetto a Linux e può trovarsi su una lavorazione diversa dal massimo assoluto.
+
+| Posa | Stadi confrontati | Volumi diversi in virgola mobile | Massimo assoluto (mm³) | ID e operazione | Massimo relativo |
+|---|---:|---:|---:|---|---:|
+| Riferimento | 22.814 | 150 | 1,863e-09 | 288, DRSB · S (3) | 1,454e-15 |
+| 0,42 rad | 22.814 | 417 | 1,863e-09 | 335, USRD · D (4) | 2,368e-15 |
+| 2,13 rad | 22.814 | 1.484 | 3,492e-09 | 6049, DRBS · S (4) | 2,962e-14 |
+| X 45° | 22.814 | 21.330 | 9,313e-09 | 2905, DRUS · U (3) | 2,03e-14 |
+| X 90° | 22.814 | 448 | 1,863e-09 | 5233, DRIS · S (4) | 1,807e-15 |
+
+**Windows 11.** Esecuzione nativa nella VM locale di binari x64 compilati su Linux con MinGW GCC 16.2. Una definizione unica del token di annullamento per thread risolve il collegamento su MinGW. Sono passate 225 prove mirate, di cui 123 sformi, 60 raccordi, 33 pose e svuotamenti, 7 supporti NURBS e 2 prove di annullamento. I 384 casi analitici della sezione 8.18 sono interni alla suite di posa.
+
+La prima matrice usava un processo per esecuzione. Dopo gli aggiornamenti di Windows si sono recuperate le righe complete, ripetendo le prove mancanti o scadute e verificando ogni ID con la sua posa e i parametri. Questa prima campagna precedeva le ultime correzioni sulle NURBS. La seconda ha usato il kernel finale e due processi persistenti, uno per gli indici pari e uno per i dispari, richiamando lo stesso ingresso C++ del programma di stress con gli stessi argomenti. Entrambe sono state confrontate con il riferimento Linux finale.
+
+**Linux.** Build Release completa senza selezione dei target, 303 CTest superati su 304, zero fallimenti. L’overlay saltato è passato separatamente su XCB con rendering software. I 21 CTest selezionati da `geometry.yml` sono passati anche nella configurazione solo kernel. Con Clang, ASan, UBSan e rilevamento delle perdite sono passate 103 prove, incluse le tre regressioni sugli sformi. Mappa rigenerata e verificata su 485 unità, 1.010 file, 15.247 relazioni e nessuna diagnostica.
+
+**Riproducibilità e limiti.** I dati locali sono in `forgecad-release/verifica-kernel-27-12/`, con JSONL, risultati Windows, programmi delle sonde, log e impronte SHA-256. I nomi `win-jobs` e `win2-jobs` distinguono la campagna a processi separati dalla ripetizione finale. Per ripetere il confronto dalla radice del progetto si possono usare i comandi seguenti.
+
+```bash
+d=forgecad-release/verifica-kernel-27-12
+python3 tools/compare_geometry_stress.py "$d/lgrid.jsonl" "$d/win-jobs.jsonl" "$d/win2-jobs.jsonl"
+python3 tools/compare_geometry_stress.py --seed 731 --first-profile 6 --profiles 1 "$d/lholdgrid.jsonl" "$d/win3-hold.jsonl"
+```
+
+Restano aperte la verifica nativa macOS e l’esecuzione remota del workflow, che su Windows usa ClangCL. Le prove Windows riguardano il kernel. L’interfaccia grafica non è stata provata sulla VM.
