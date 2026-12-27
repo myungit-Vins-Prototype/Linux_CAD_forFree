@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Raccordo sulle pieghe del loft](sformo-verifiche.md#raccordo-su-una-piega-del-loft). Contatto della sfera sul settore delle normali.
+
 27/12/2026 · [Sformo e operazioni successive](sformo-verifiche.md#verifica-delle-operazioni-successive-e-dei-rifiuti-di-sformo). Intersezione diretta delle parallele, selezione e classificazione.
 
 27/12/2026 · [Svuotamento dei tre casi residui](sformo-verifiche.md#svuotamento-dei-tre-casi-residui). Mitre senza cono e parallela analitica delle calotte a sezioni circolari.

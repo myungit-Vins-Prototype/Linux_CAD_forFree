@@ -38,27 +38,35 @@ std::vector<std::pair<int, double>> contactKnots(const Surface &a, const Surface
 // finite che attraverserebbero altre linee di nodo molto vicine.
 bool continuousContact(const Surface &surface, const BlendContactSample &at, int coordinate, double knot) {
     const auto &s = static_cast<const BSplineSurface &>(surface);
-    const auto us = s.uBreakpoints(s.uDomain()), vs = s.vBreakpoints(s.vDomain());
     const bool fixedU = coordinate % 2 == 0;
-    const auto &lines = fixedU ? us : vs;
-    const auto found = std::find(lines.begin(), lines.end(), knot);
-    if (found == lines.end() || found == lines.begin() || found + 1 == lines.end()) return false;
-    const std::size_t index = std::size_t(found - lines.begin());
-    const auto &transverse = fixedU ? vs : us;
     const double value = at.uv[std::size_t(coordinate ^ 1)];
-    const auto span = std::size_t(std::clamp(
-        std::upper_bound(transverse.begin(), transverse.end(), value) - transverse.begin() - 1,
-        std::ptrdiff_t(0), std::ptrdiff_t(transverse.size() - 2)));
-    const auto pieces = s.cachedBezierPatches();
-    const std::size_t nv = vs.size() - 1;
-    const auto &left = (*pieces)[fixedU ? (index - 1) * nv + span : span * nv + index - 1];
-    const auto &right = (*pieces)[fixedU ? index * nv + span : span * nv + index];
+    const auto pair=blendKnotSides(s,fixedU,knot,value);
+    if (!pair.first || !pair.second) return false;
+    const auto &left=*pair.first, &right=*pair.second;
     const auto na = left.normal(fixedU ? knot : value, fixedU ? value : knot);
     const auto nb = right.normal(fixedU ? knot : value, fixedU ? value : knot);
     // Filtro per il tentativo con eventi, non un budget geometrico del fit.
     return norm(na - nb) <= 1e-7;
 }
 
+}
+
+std::pair<const BSplineSurface *,const BSplineSurface *> blendKnotSides(
+    const BSplineSurface &s, bool fixedU, double knot, double value) {
+    const auto us = s.uBreakpoints(s.uDomain()), vs = s.vBreakpoints(s.vDomain());
+    const auto &lines = fixedU ? us : vs;
+    const auto found = std::find(lines.begin(), lines.end(), knot);
+    if (found == lines.end() || found == lines.begin() || found + 1 == lines.end()) return {};
+    const std::size_t index = std::size_t(found - lines.begin());
+    const auto &transverse = fixedU ? vs : us;
+    const auto span = std::size_t(std::clamp(
+        std::upper_bound(transverse.begin(), transverse.end(), value) - transverse.begin() - 1,
+        std::ptrdiff_t(0), std::ptrdiff_t(transverse.size() - 2)));
+    const std::size_t nv = vs.size() - 1;
+    const auto left = fixedU ? (index - 1) * nv + span : span * nv + index - 1;
+    const auto right = fixedU ? index * nv + span : span * nv + index;
+    const auto pieces = s.cachedBezierPatches();
+    return {&(*pieces)[left],&(*pieces)[right]};
 }
 
 std::vector<double> blendContactBreaks(const Surface &a, const Surface &b,
@@ -99,6 +107,20 @@ std::vector<double> blendContactBreaks(const Surface &a, const Surface &b,
             double lo = probes[k - 1], hi = probes[k];
             double fl = first.uv[c] - knot, fh = last.uv[c] - knot;
             if (fl == 0.0 && fh == 0.0) continue; // contatto lungo il nodo, senza attraversamento
+            // Il contatto può percorrere la piega per un intervallo.
+            // Isola entrata e uscita prima di interpolare le due falde.
+            auto limit = [&](double outside, double inside) {
+                for (int j=0; j<52; ++j) {
+                    const double mid=outside+.5*(inside-outside);
+                    if (mid==inside || mid==outside) break;
+                    const auto p=sample(mid);
+                    if (p.crease==coordinate && p.uv[c]==knot) inside=mid;
+                    else outside=mid;
+                }
+                result.push_back(inside);
+            };
+            if (fl==0. && first.crease==coordinate) {limit(hi,lo); continue;}
+            if (fh==0. && last.crease==coordinate) {limit(lo,hi); continue;}
             if (fl == 0.0) add(lo, coordinate, knot);
             if (fh == 0.0) add(hi, coordinate, knot);
             if (!(fl * fh < 0.0)) continue;
@@ -112,7 +134,10 @@ std::vector<double> blendContactBreaks(const Surface &a, const Surface &b,
                 const double next = t - f / at.derivative[c];
                 t = std::isfinite(next) && next > lo && next < hi ? next : 0.5 * (lo + hi);
             }
-            add(t, coordinate, knot);
+            if (sample(t).crease==coordinate && sample(t).uv[c]==knot) {
+                limit(probes[k-1],t);
+                limit(probes[k],t);
+            } else add(t, coordinate, knot);
         }
     }
     std::sort(result.begin(), result.end());

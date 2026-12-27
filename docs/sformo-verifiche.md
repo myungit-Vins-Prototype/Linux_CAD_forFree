@@ -1,5 +1,11 @@
 # Sformo con cambi di topologia
 
+## Raccordo su una piega del loft
+
+Base `1e75756`. Mouse, Raccordo 12, solo E2 di Taglio 9 a 2 mm, propagazione tangente attiva. In memoria la faccia superiore presenta due salti delle normali al contatto (circa 0,00136 e 0,00142 in norma). Dopo il fallimento delle costruzioni ordinarie si continua la direzione dei piani di sezione sui nodi. Quando Newton attraversa una piega aperta dal lato dell'offset si vincola il contatto al nodo e si cerca la normale fra le due normali unilaterali. Entrata e uscita separano i tratti del fit. Si conserva il raggio. La tangenza sulle falde regolari si estende al settore delle normali sulla piega, dove manca un unico piano tangente. La superficie finale segue le tolleranze originali del fit B-rep.
+
+`BlendInclinedCrease` controlla sezione circolare, contatti, normali e rilettura in tre pose, per due inclinazioni. Rimane il rifiuto della diversa configurazione di `BlendMouseInternalNormalJump`. Il corpo di Taglio 9 è una lamina, priva di volume. A 1,99, 2 e 2,01 mm in tre pose si ottengono 25 facce, senza errori di validità o triangolazione. Ricostruzione Qt su copia con E2 solo, Raccordo 12 riuscito. Il successivo Taglio 11 si arresta su una proiezione che segue il bordo solo in parte. E12 escluso dalla prova. rb [0,2200) e sh [0,600) invariati.
+
 ## Verifica delle operazioni successive e dei rifiuti di Sformo
 
 Base di confronto `a30fa6c`. Sonde e risultati per fase nella cartella locale `forgecad-release/verifica-sformo-v8`. Gli intervalli dei semi escludono l’estremo superiore.

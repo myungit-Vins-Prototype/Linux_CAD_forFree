@@ -170,6 +170,7 @@ HPoint operator*(double s, const HPoint &a) { return {s * a.p, s * a.w}; }
 
 // Sezione del raccordo (o dello smusso) nel parametro t dello spigolo.
 struct Section {
+    int crease = -1;
     double t = 0.0;
     double residual = 0.0;               // scarto numerico delle superfici offset
     double noise = 0.0;                  // incertezza dei contatti dovuta al residuo (condizionamento)
@@ -350,9 +351,18 @@ class SectionSolver {
 public:
     // Smusso: `size` sulla faccia A, `sizeB` sulla B (< 0: `size`).
   SectionSolver(CurvePtr<3> edge, SurfacePtr a, bool senseA, SurfacePtr b, bool senseB, double size, bool chamfer, bool convex, double scale,
-                double sizeB = -1.0, CurvePtr<2> guide = {}, double middle = 0.5, Interval guideRange = {0.0, 1.0}, bool accurate = false)
+                double sizeB = -1.0, CurvePtr<2> guide = {}, double middle = 0.5, Interval guideRange = {0.0, 1.0}, bool accurate = false, bool crease = false)
       : edge_(std::move(edge)), a_(std::move(a)), b_(std::move(b)), senseA_(senseA), senseB_(senseB), size_(size), sizeB_(sizeB < 0.0 ? size : sizeB),
-        chamfer_(chamfer), convex_(convex), scale_(scale), guide_(std::move(guide)), accurate_(accurate) {
+        chamfer_(chamfer), convex_(convex), scale_(scale), crease_(crease), guide_(std::move(guide)), accurate_(accurate) {
+      if (crease_ && !chamfer_ && !guide_ && (a_->type()==SurfaceType::BSpline || b_->type()==SurfaceType::BSpline)) {
+          for (double t:edge_->breakpoints(guideRange)) {
+              if (t<=guideRange.lo || t>=guideRange.hi) continue;
+              Vec3 q[2];edge_->evaluateLeft(t,1,q);
+              const auto jump=normalized(edge_->derivative(t))-normalized(q[1]);
+              if (norm(jump)>angularResolution())
+                  jumps_.push_back({t,std::min(t-guideRange.lo,guideRange.hi-t),jump});
+          }
+      }
       if (guide_) {
           const Vec2 d = guide_->derivative(middle);
           const double du = b_->uDomain().length(), dv = b_->vDomain().length();
@@ -442,7 +452,23 @@ public:
         else edge_->evaluate(t, 2, e);
         const double speed = norm(e[1]);
         if (!(speed > 0.0)) return false;
-        const Vec3 T = e[1] / speed, dT = (e[2] - dot(T, e[2]) * T) / speed;
+        Vec3 T = e[1] / speed, dT = (e[2] - dot(T, e[2]) * T) / speed;
+        // Un salto della tangente ruoterebbe di colpo il piano di sezione.
+        // Raccorda la sola direzione dei piani, simmetricamente sul nodo.
+        // Non si modifica né la guida né l'intersezione degli offset.
+        for (const auto &jump:jumps_) {
+            const double h=(t-jump.at)/jump.span;
+            if (std::abs(h)>=1.) continue;
+            const double sign=(h<0. || (t==jump.at && left)) ? -1. : 1.;
+            T-=.5*sign*(1.-std::abs(h))*(1.-std::abs(h))*jump.delta;
+            dT+=((1.-std::abs(h))/jump.span)*jump.delta;
+        }
+        if(!jumps_.empty()) {
+            const double length=norm(T);
+            if (!(length>angularResolution() && dot(T,e[1])>0.)) return false;
+            T=T/length;
+            dT=(dT-dot(T,dT)*T)/length;
+        }
         const double tolerance = 1e-14 * scale_;
         return chamfer_ ? solveChamfer(e, T, dT, radius, tolerance, s, value.second * factor) : solveFillet(e, T, dT, radius, tolerance, s, value.second * factor);
     }
@@ -541,12 +567,66 @@ private:
         return jump <= 0.1 * size_;
     }
 
+    struct Crease {
+        int axis;
+        double knot;
+    };
+
+    // Il centro di una palla a contatto con una piega percorre il settore
+    // delle normali tra le due falde. La coordinata trasversale diventa
+    // la frazione nel settore. Il contatto fisico resta sull'isoparametrica.
+    static FacePoint sector(const Surface &surface, bool sense, const double *x, const Crease &line, double k) {
+        const int axis=line.axis%2;
+        const double u=axis ? x[0] : line.knot, v=axis ? line.knot : x[1];
+        const auto sides=detail::blendKnotSides(static_cast<const BSplineSurface &>(surface),
+                                                axis==0,line.knot,x[1-axis]);
+        if (!sides.first || !sides.second) throw std::domain_error("blendEdges: nodo senza due falde");
+        const auto a=facePoint(*sides.first,sense,u,v);
+        auto b=facePoint(*sides.second,sense,u,v);
+        const Vec3 delta=b.n-a.n;
+        if (!(k*dot(delta,axis ? a.sv : a.su)>0. && k*dot(delta,axis ? b.sv : b.su)>0.) ||
+            distance(a.p,b.p)>linearResolution() || norm(delta)<=angularResolution())
+            throw std::domain_error("blendEdges: settore di normali non regolare");
+        const double f=x[axis];
+        const Vec3 m=a.n+f*delta;
+        const double length=norm(m);
+        if (!(length>angularResolution())) throw std::domain_error("blendEdges: piega singolare");
+        b.n=m/length;
+        auto derive=[&](const Vec3 &d){return (d-dot(d,b.n)*b.n)/length;};
+        if (axis) {
+            b.sv={}; b.nv=derive(delta); b.nu=derive(a.nu+f*(b.nu-a.nu));
+        } else {
+            b.su={}; b.nu=derive(delta); b.nv=derive(a.nv+f*(b.nv-a.nv));
+        }
+        return b;
+    }
+
     bool solveFillet(const Vec3 *e, const Vec3 &T, const Vec3 &dT, double radius, double tolerance, Section &s, double dr) const {
+        double lower[4], upper[4];
+        std::copy_n(s.x,4,lower);
+        std::copy_n(s.x,4,upper);
+        if (solveBranch(e,T,dT,radius,tolerance,s,dr,nullptr,lower,upper)) return true;
+        if (!crease_ || law_ || runout_ || guide_ || circularSide_) return false;
+        for (int side:{0,1}) {
+            const auto *patch=dynamic_cast<const BSplineSurface *>((side ? b_ : a_).get());
+            if (!patch) continue;
+            const auto lines=patch->cachedSharpKnotLines();
+            for (int i:{0,1}) for (double value:(i ? lines->v : lines->u)) {
+                const Crease line{side*2+i,value};
+                if (value < lower[line.axis] || value > upper[line.axis]) continue;
+                if (solveBranch(e,T,dT,radius,tolerance,s,dr,&line,nullptr,nullptr)) return true;
+            }
+        }
+        return false;
+    }
+
+    bool solveBranch(const Vec3 *e, const Vec3 &T, const Vec3 &dT, double radius, double tolerance, Section &s, double dr, const Crease *line, double *lower, double *upper) const {
         const double k = convex_ ? -radius : radius;
         double x[4] = {s.x[0], s.x[1], s.x[2], s.x[3]};
+        if (line) x[line->axis]=.5;
         auto residual = [&](const double *y, FacePoint &pa, FacePoint &pb, double *f) {
-            pa = facePoint(*a_, senseA_, y[0], y[1]);
-            pb = facePoint(*b_, senseB_, y[2], y[3]);
+            pa = line && line->axis<2 ? sector(*a_,senseA_,y,*line,k) : facePoint(*a_, senseA_, y[0], y[1]);
+            pb = line && line->axis>=2 ? sector(*b_,senseB_,y+2,*line,k) : facePoint(*b_, senseB_, y[2], y[3]);
             if (circularSide_) circularNormal(*b_, y[2], pb);
             const Vec3 ca = pa.p + k * pa.n, cb = pb.p + k * pb.n;
             const Vec3 d = ca - cb;
@@ -585,8 +665,14 @@ private:
             for (int attempt = 0; attempt < 12; ++attempt, lambda *= 0.5) {
                 double y[4];
                 for (int j = 0; j < 4; ++j) y[j] = x[j] + lambda * step[j];
+                const double phase=line ? y[line->axis] : 0.;
                 clampToDomain(*a_, y[0], y[1]);
                 clampToDomain(*b_, y[2], y[3]);
+                if (line) y[line->axis]=phase;
+                else if (crease_) for (int j=0;j<4;++j) {
+                    lower[j]=std::min(lower[j],y[j]);
+                    upper[j]=std::max(upper[j],y[j]);
+                }
                 FacePoint qa, qb;
                 double g[4];
                 double next;
@@ -622,6 +708,7 @@ private:
         // Le nuove continuazioni non possono sfruttare il residuo relativo
         // dei vecchi loft per accettare una palla con raggio diverso.
         if (!converged || (accurate_ && error > 1e-12 * scale_)) return false;
+        if (line && !(x[line->axis]>=0. && x[line->axis]<=1.)) return false;
         if (guide_) {
             // Le coordinate intrinseche evitano il ripiegamento dei piani
             // normali al vecchio bordo, ma non consentono di oltrepassare una
@@ -659,6 +746,11 @@ private:
         const auto &rhs = systems[4];
         std::copy(x, x + 4, s.x);
         std::copy(rhs, rhs + 4, s.dx);
+        s.crease=line ? line->axis : -1;
+        if (line) {
+            s.x[line->axis]=line->knot;
+            s.dx[line->axis]=0.;
+        }
         s.residual = error;
         s.noise = error * amplification;
         const Vec3 dpA = pa.su * rhs[0] + pa.sv * rhs[1], dpB = pb.su * rhs[2] + pb.sv * rhs[3];
@@ -809,6 +901,9 @@ private:
     double size_, sizeB_;
     bool chamfer_, convex_;
     double scale_;
+    bool crease_ = false;
+    struct Jump {double at,span; Vec3 delta;};
+    std::vector<Jump> jumps_;
     CurvePtr<2> guide_;
     int guideAxis_ = 0;
     double guideMetric_ = 1.0;
@@ -889,7 +984,7 @@ public:
             const auto roots = solver_.contactBreaks(range_, breaks, [&](double t) {
                 const auto &at = section(t);
                 return detail::BlendContactSample{{at.x[0], at.x[1], at.x[2], at.x[3]},
-                    {at.dx[0], at.dx[1], at.dx[2], at.dx[3]}};
+                    {at.dx[0], at.dx[1], at.dx[2], at.dx[3]}, at.crease};
             });
             breaks.insert(breaks.end(), roots.begin(), roots.end());
             std::sort(breaks.begin(), breaks.end());
@@ -2943,7 +3038,7 @@ void completeBlendHistory(const Body &result, BodyHistory &declared) {
 Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *sides,
                                  BodyHistory *history, bool useGuide, bool boundaryMode = false, const BlendProfileSpec *profile = nullptr, bool propagate = true, bool trackContacts = true, bool consumeEnds = false,
                                  bool tangentRunout = false, const std::set<int> &stationary = {},
-                                 const std::map<int, double> &reachFractions = {}, bool acrossCorner = false) {
+                                 const std::map<int, double> &reachFractions = {}, bool acrossCorner = false, bool crease = false) {
 
     if (history) *history = BodyHistory();
     if (!(size > linearResolution())) throw std::domain_error("blendEdges: raggio o distanza non validi");
@@ -3162,7 +3257,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                         piece.b == chain.fins[std::size_t(f)].b && piece.a == chain.fins[std::size_t(f)].a
                     ? body.fin(body.otherFin(chain.fins[std::size_t(f)].fin)).pcurve
                     : CurvePtr<2>(),
-                0.5 * (edge.range.lo + edge.range.hi), edge.range, boundaryMode);
+                0.5 * (edge.range.lo + edge.range.hi), edge.range, boundaryMode, crease);
             if (profile) {
                 const int index = chain.fins[std::size_t(f)].edge.index;
                 const EdgeId source(edgeSources.count(index) ? edgeSources.at(index) : index);
@@ -5677,8 +5772,27 @@ static Body blendSurfaceChainsAttempts(const Body &input, const std::vector<Edge
             // Evento topologico distinto: un bordo d'estremita' e' consumato
             // e il raccordo raggiunge una quarta faccia. Tentativo atomico,
             // con gli stessi budget delle pezze d'angolo gia' supportate.
-            if (!profile)
-                return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, false, true, profile, propagate, trackContacts, true);
+            if (!profile) {
+                try {
+                    return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, false, true, profile, propagate, trackContacts, true);
+                } catch (const std::domain_error &) { failure = std::current_exception(); }
+                bool crease = false;
+                for (EdgeId id : selected) {
+                    const Edge &edge = input.edge(id);
+                    for (FinId use : {edge.forward, edge.backward}) if (use.valid()) {
+                        const auto *patch = dynamic_cast<const BSplineSurface *>(input.face(input.finFace(use)).surface.get());
+                        if (!patch) continue;
+                        const auto lines = patch->cachedSharpKnotLines();
+                        crease |= !lines->u.empty() || !lines->v.empty();
+                    }
+                }
+                if (crease) try {
+                    return blendSurfaceChainsWithGuide(input, selected, size, false, sides, history, false, true,
+                                                       nullptr, propagate, trackContacts, false, false, {}, {}, false, true);
+                } catch (const std::domain_error &) {
+                    // Conserva la diagnosi della costruzione ordinaria.
+                }
+            }
         }
         std::rethrow_exception(failure);
     }

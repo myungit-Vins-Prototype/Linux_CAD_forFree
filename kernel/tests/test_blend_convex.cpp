@@ -19,6 +19,7 @@
 #include "fk_mass.h"
 #include "fk_loft.h"
 #include "fk_pcurve.h"
+#include "fk_precision.h"
 #include "fk_primitives.h"
 #include "fk_revolve.h"
 #include "fk_surface_algo.h"
@@ -1905,5 +1906,67 @@ FK_TEST(BlendCrossingCurvedFold) {
             FK_CHECK_THROWS(blendCrossingSheets(s, f, p, g, y->point(.5, .5), 1.));
             FK_CHECK(writeBodyBinary(s) == saved);
         }
+    }
+}
+
+static Body inclinedCrease(double tilt, double slope) {
+    std::vector<Vec3> poles;
+    for(double x:{-10.,0.,10.}) for(double y:{0.,6.})
+        poles.push_back({x+tilt*y,y,slope*std::abs(x)});
+    auto top=std::make_shared<BSplineSurface>(1,1,std::vector<double>{-10,-10,0,10,10},
+        std::vector<double>{0,0,6,6},3,2,poles);
+    auto side=std::make_shared<Plane>(Frame3({},{0,-1,0},{1,0,0}));
+    std::vector<Vec3> pts{poles[0],poles[4],poles[5],poles[1],{10,0,-6},{-10,0,-6}};
+    std::vector<Body::BuildEdge> edges{{0,1,top->vIso(0),{-10,10}},{1,2,top->uIso(10),{0,6}},
+        {3,2,top->vIso(6),{-10,10}},{0,3,top->uIso(-10),{0,6}}};
+    for(const auto &p:{std::pair<int,int>{0,5},{5,4},{4,1}}) {
+        auto a=pts[p.first],b=pts[p.second];
+        edges.push_back({p.first,p.second,std::make_shared<Line<3>>(a,b-a),{0,distance(a,b)}});
+    }
+    auto b=Body::buildSheet(pts,edges,{{top,true,{{{0,true,{}},{1,true,{}},{2,false,{}},{3,false,{}}}}},
+                                       {side,true,{{{0,false,{}},{4,true,{}},{5,true,{}},{6,true,{}}}}}});
+    computePCurves(b);
+    return b;
+}
+FK_TEST(BlendInclinedCrease) {
+    // Lamina aperta. Al centro della piega la normale nel settore è Z.
+    // La palla unitaria ha centro (tilt,1,-1) e sezione circolare in YZ.
+    for (double slope:{.001,.05}) for (auto pose:{Transform3(),
+             Transform3::rotation({9,-40,12},{1,.4,.7},2.1),
+             Transform3::reflection({1,3,5},{.3,-1,.5})}) {
+        const double tilt=.5;
+        auto b=readBodyBinary(writeBodyBinary(transformBody(inclinedCrease(tilt,slope),pose)));
+        const auto result=readBodyBinary(writeBodyBinary(blendEdges(b,{EdgeId(0)},1.,false)));
+        FK_CHECK(result.isSheet() && result.faces().size()==3);
+        FK_CHECK(checkBody(result,{true,true,true}).empty());
+        FK_CHECK(tessellate(result,{}).failedFaces==0);
+        int contacts=0;
+        for (auto id:result.faces()) {
+            const auto &face=result.face(id);
+            auto *patch=dynamic_cast<const BSplineSurface *>(face.surface.get());
+            if (!patch || patch->vDegree()!=2) continue;
+            for (double a:{.0,.25,.5,.75,1.}) {
+                auto p=pose.applyToPoint({tilt,1.-std::sin(a*kHalfPi),std::cos(a*kHalfPi)-1.});
+                FK_CHECK(projectPoint(*patch,p).distance<=linearResolution());
+            }
+            for (auto f:result.loopFins(face.loops.front())) {
+                auto other=result.otherFin(f);
+                if (!other.valid()) continue;
+                ++contacts;
+                const auto &edge=result.edge(result.fin(f).edge);
+                for (double fraction:{.2,.4,.6,.8}) {
+                    const double t=edge.range.lo+fraction*edge.range.length();
+                    auto normal=[&](FinId fin) {
+                        auto &parent=result.face(result.finFace(fin));
+                        auto uv=result.fin(fin).pcurve->point(t);
+                        auto p=parent.surface->point(uv.x(),uv.y());
+                        FK_CHECK(distance(p,edge.curve->point(t))<=linearResolution());
+                        return (parent.sense?1.:-1.)*parent.surface->normal(uv.x(),uv.y());
+                    };
+                    FK_CHECK(distance(normal(f),normal(other))<=linearResolution());
+                }
+            }
+        }
+        FK_CHECK(contacts==2);
     }
 }
