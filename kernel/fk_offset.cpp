@@ -3198,6 +3198,68 @@ static std::optional<MixedTrim> mixedTrim(const Body &body, EdgeId edge, FinId a
     return mixedSupports(body,v,h,*data,data->start==body.edgeStart(edge),specs,tolerance);
 }
 
+// La faccia di arresto ha un arco del secondo raccordo e una generatrice
+// del primo. Il vertice comune ha quattro facce incidenti. Il piano è
+// normale all'asse dell'arco, anche quando il selettore dei fianchi
+// comprende la chiusura verticale. Vale anche per due arresti a mitra.
+static SurfacePtr draftedStop(const Body &b, FaceId id, const std::map<int,FaceOffset> &specs,
+                              std::map<int,Vec3> &anchors) {
+    const auto target=[&](FaceId f) {return specs.at(f.index).replacement.get();};
+    const auto &face=b.face(id);
+    if (face.surface->type()!=SurfaceType::Plane || face.loops.size()!=1) return {};
+    const auto fins=b.loopFins(face.loops.front());
+    if (fins.size()!=3 && fins.size()!=4) return {};
+    const auto &frame=static_cast<const Plane &>(*face.surface).frame();
+    for (auto fin:fins) {
+        if (b.edge(b.fin(fin).edge).curve->type()!=CurveType::Circle) continue;
+        const auto arc=b.finFace(b.otherFin(fin));
+        const auto *a=dynamic_cast<const CylindricalSurface *>(b.face(arc).surface.get());
+        if (!a || !target(arc) || norm(cross(a->frame().zDir(),frame.zDir()))>angularResolution()) continue;
+        for (auto line:{b.fin(fin).previous,b.fin(fin).next}) {
+            if (b.edge(b.fin(line).edge).curve->type()!=CurveType::Line) continue;
+            const auto rail=b.finFace(b.otherFin(line));
+            const auto *r=dynamic_cast<const CylindricalSurface *>(b.face(rail).surface.get());
+            if (!r || !target(rail) || b.face(rail).sense!=b.face(arc).sense ||
+                std::abs(r->radius()-a->radius())<=linearResolution() ||
+                std::abs(dot(r->frame().zDir(),frame.zDir()))>angularResolution()) continue;
+            const auto end=b.finStart(line==b.fin(fin).previous ? fin : line);
+            const auto adjacent=[&](FinId f) {
+                const auto other=b.otherFin(f);
+                return b.finFace(b.otherFin(b.finStart(other)==end ? b.fin(other).previous : b.fin(other).next));
+            };
+            const auto side=adjacent(line);
+            if (side!=adjacent(fin) || !target(side) ||
+                b.face(side).surface->type()!=SurfaceType::Plane ||
+                target(side)->type()!=SurfaceType::Plane) continue;
+            const double sign=b.face(side).sense==b.face(rail).sense ? 1. : -1.;
+            const auto n0=sign*b.face(side).surface->normal(0,0);
+            const auto tangent=[&](const CylindricalSurface &c) {
+                const auto delta=b.vertex(end).point-c.frame().origin()-c.radius()*n0;
+                return norm(cross(delta,c.frame().zDir()))<=linearResolution();
+            };
+            if (!tangent(*a) || !tangent(*r)) continue;
+            const bool section=target(arc)->type()==SurfaceType::Cone;
+            const auto *cone=dynamic_cast<const ConicalSurface *>(target(section ? arc : rail));
+            const auto *cyl=dynamic_cast<const CylindricalSurface *>(target(section ? rail : arc));
+            if (!cone || !cyl) continue;
+            const auto axis=cyl->frame().zDir(), z=cone->frame().zDir();
+            const auto n=sign*target(side)->normal(0,0);
+            const auto p=cyl->frame().origin()+cyl->radius()*n;
+            const auto corner=p+axis*dot(axis,cone->frame().origin()-p);
+            const auto delta=corner-cone->frame().origin();
+            const double h=dot(delta,z), rho=cone->referenceRadius()+h*std::tan(cone->semiAngle());
+            if (rho<=linearResolution())
+                throw std::domain_error("sformo: il cono termina prima del piano di arresto del raccordo");
+            const auto radial=n-dot(n,z)*z;
+            if (norm(radial)<=angularResolution() ||
+                norm(delta-h*z-rho*normalized(radial))>linearResolution()) continue;
+            anchors.emplace(end.index,corner);
+            return std::make_shared<Plane>(Frame3(corner,frame.zDir(),frame.xDir()));
+        }
+    }
+    return {};
+}
+
 // Le sole lacune ammesse nei loop sono quelle collegate dai nuovi
 // bordi dichiarati. Non cercare vertici per prossimità nello spazio.
 static void closeDraftLoops(detail::RawModel &model, const std::map<std::pair<int,int>,int> &bridges) {
@@ -3429,6 +3491,11 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         std::all_of(specs.begin(),specs.end(),[](const auto &entry) {
             return entry.second.collapse || entry.second.distance==0.;
         });
+    if (draftRounds && movingRounds && movingCones && collapsed.empty())
+        for (auto &entry:specs) {
+            auto &spec=entry.second;
+            if (auto stop=draftedStop(body,spec.face,specs,anchors)) spec.replacement=std::move(stop);
+        }
     if (draftRounds) for (const auto &[id,spec] : specs) {
         const auto &face = body.face(spec.face);
         if (face.surface->type()==SurfaceType::Torus && spec.replacement &&

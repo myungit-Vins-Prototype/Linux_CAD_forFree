@@ -4394,6 +4394,69 @@ FK_TEST(DraftUnequalRollingRadii) {
     }
 }
 
+FK_TEST(DraftUnequalPocketStops) {
+    const auto block=makeBox(Frame3({-10,-10,-8},draftZ,{1,0,0}),50,45,28);
+    const auto pocket=booleanOperation(block,makeBox(Frame3(),30,25,20),BooleanOperation::Subtract);
+    for (bool axialFirst:{false,true}) for (bool pair:{false,true}) {
+        const double r=2., R=axialFirst ? 1.5 : 2.5;
+        std::vector<Vec3> bottom{{0,12,0}};
+        if (pair) bottom.push_back({15,0,0});
+        const auto src=axialFirst ? roundAt(roundAt(pocket,{{0,0,10}},R),bottom,r)
+                                  : roundAt(roundAt(pocket,bottom,r),{{0,0,10}},R);
+        for (auto pose:{Transform3(),draftPose,Transform3::reflection({1,3,5},{.3,-1,.5})}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            std::vector<FaceId> inside;
+            for (auto id:draftSideFaces(body,up)) {
+                const auto f=body.loopFins(body.face(id).loops.front()).front();
+                const auto p=pose.inverted().applyToPoint(body.vertex(body.finStart(f)).point);
+                if (p.x()>-5. && p.x()<35. && p.y()>-5. && p.y()<30.) inside.push_back(id);
+            }
+            const double a=.15, slope=std::tan(a), meet=r-r*std::sin(a);
+            const double limit=R/slope+(axialFirst ? 0. : meet);
+            for (double z0:{0.,limit-.1,limit+.1}) {
+                const auto apply=[&](){return draftFaces(body,inside,pose.applyToPoint({0,0,z0}),up,a);};
+                if (z0>limit) {
+                    bool rejected=false;
+                    try { (void)apply(); } catch (const std::domain_error &) { rejected=true; }
+                    FK_CHECK(rejected);
+                    continue;
+                }
+                const auto result=readBodyBinary(writeBodyBinary(apply()));
+                const auto area=[&](double z) {
+                    const double d=(z0-z)*slope, rho=R-d;
+                    const double b=z>=meet ? d : r/std::cos(a)+(z0-r)*slope-std::sqrt(z*(2.*r-z));
+                    const double p=b-d, q=pair ? p : 0.;
+                    double s=(30.-b-d)*(25.-2.*d-q);
+                    if (z>=meet || axialFirst) s-=(1.-kPi/4.)*rho*rho;
+                    if (axialFirst) s+=(p+q)*rho-p*q+std::max(0.,p-rho)*std::max(0.,q-rho);
+                    return s;
+                };
+                checkDraftVolume(result,50.*45.*28.-draftIntegral(0.,meet,area)-draftIntegral(meet,20.,area));
+                int contacts=0;
+                for (auto f:result.faces()) {
+                    const auto &face=result.face(f);
+                    if (face.surface->type()!=SurfaceType::Cone && face.surface->type()!=SurfaceType::Cylinder) continue;
+                    for (auto fin:result.loopFins(face.loops.front())) {
+                        const auto &other=result.face(result.finFace(result.otherFin(fin)));
+                        if (other.surface->type()!=SurfaceType::Plane) continue;
+                        if (face.surface->type()==SurfaceType::Cylinder &&
+                            std::abs(dot(static_cast<const CylindricalSurface &>(*face.surface).frame().zDir(),
+                                         other.surface->normal(0,0)))>angularResolution()) continue;
+                        const double nz=std::abs(dot(up,other.surface->normal(0,0)));
+                        if (std::abs(nz-std::sin(a))>angularResolution() &&
+                            !(face.surface->type()==SurfaceType::Cylinder && nz>1.-angularResolution() &&
+                              std::abs(dot(up,static_cast<const Plane &>(*other.surface).frame().origin()-pose.applyToPoint({})))<=linearResolution())) continue;
+                        checkDraftTangency(result,fin);
+                        ++contacts;
+                    }
+                }
+                FK_CHECK(contacts==(pair ? 6 : 4));
+            }
+        }
+    }
+}
+
 FK_TEST(DraftRollingPocket911) {
     // rb 911. Due raccordi del fondo proseguono l'uno nell'altro
     // sul toro. Nella sezione la riduzione del raggio è b, non d.

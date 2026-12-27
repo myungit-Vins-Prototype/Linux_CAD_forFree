@@ -6,6 +6,12 @@ Base `1e75756`. Mouse, Raccordo 12, solo E2 di Taglio 9 a 2 mm, propagazione tan
 
 `BlendInclinedCrease` controlla sezione circolare, contatti, normali e rilettura in tre pose, per due inclinazioni. Rimane il rifiuto della diversa configurazione di `BlendMouseInternalNormalJump`. Il corpo di Taglio 9 è una lamina, priva di volume. A 1,99, 2 e 2,01 mm in tre pose si ottengono 25 facce, senza errori di validità o triangolazione. Ricostruzione Qt su copia con E2 solo, Raccordo 12 riuscito. Il successivo Taglio 11 si arresta su una proiezione che segue il bordo solo in parte. E12 escluso dalla prova. rb [0,2200) e sh [0,600) invariati.
 
+## Arresti piani fra raccordi di raggio diverso
+
+La faccia triangolare o quadrilatera con un arco e una generatrice chiude il secondo raccordo sul primo. La si riconosce solo per incidenza e tangenza al medesimo fianco. Anche se compare nella selezione dei fianchi, resta una chiusura ortogonale all'asse dell'arco. Il nuovo piano passa per il contatto comune fra cono, cilindro e fianco, calcolato direttamente. Occorre un raggio positivo al contatto.
+
+`DraftUnequalPocketStops` prova i due ordini, arresti singoli e doppi, i due lati della quota limite del piano neutro e tre pose rilette. Nella sezione con verticale eseguito per primo, siano ρ il raggio residuo e p,q gli arretramenti trasversali oltre il fianco. Al rettangolo rifilato si somma (p+q)ρ − pq + max(0,p−ρ)max(0,q−ρ) − (1−π/4)ρ². Con i trasversali per primi si sottrae (1−π/4)ρ² solo dalla quota di contatto in su. Integrazione indipendente entro 1e−7 relativo su 191 tasche recuperate fra i 4200 semi. Il vecchio riferimento segnala anche il 1809, dove la sezione con arresto dà 51118,364613 contro 51118,453626 della formula di intersezione diretta. rb [0,2200) +105, sh [0,600) invariato. Nessuna perdita o variazione fra i successi precedenti.
+
 ## Verifica delle operazioni successive e dei rifiuti di Sformo
 
 Base di confronto `a30fa6c`. Sonde e risultati per fase nella cartella locale `forgecad-release/verifica-sformo-v8`. Gli intervalli dei semi escludono l’estremo superiore.
