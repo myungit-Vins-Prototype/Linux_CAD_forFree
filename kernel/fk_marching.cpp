@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_marching.h"
 
 #include "fk_cancel.h"
@@ -1994,9 +1995,17 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
     // Le B-spline portano gia' una cache immutabile delle pezze esatte:
     // ricostruire l'intera griglia per ogni coppia di piccoli ritagli
     // ripeteva estrazioni e allocazioni del carrier del manico.
+    // Per le parallele la base fornisce solo le celle UV. I limiti
+    // includono lo spostamento normale e Newton valuta la parallela.
+    const auto enclosure = [](const Surface &surface, const BSplineSurface &patch) {
+        return surface.type() == SurfaceType::CapOffset
+            ? static_cast<const CapOffsetSurface &>(surface).patchBounds(patch) : patchBox(patch);
+    };
     const auto pieces = [](const Surface &surface, const Interval &u, const Interval &v) {
         if (surface.type() == SurfaceType::BSpline)
             return static_cast<const BSplineSurface &>(surface).cachedBezierPatches();
+        if (surface.type() == SurfaceType::CapOffset)
+            return static_cast<const CapOffsetSurface &>(surface).basis()->cachedBezierPatches();
         return toBSplineSurface(surface, u, v).cachedBezierPatches();
     };
     const auto ownerA = pieces(a, ua, va), ownerB = pieces(b, ub, vb);
@@ -2012,10 +2021,10 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
                        0.5 * (pub.lo + pub.hi), 0.5 * (pvb.lo + pvb.hi)};
         // Sulle pezze NURBS i parametri sono quelli del carrier originale:
         // il centro e' gia' noto, non occorre invertirlo globalmente.
-        if (a.type() != SurfaceType::BSpline) {
+        if (a.type() != SurfaceType::BSpline && a.type() != SurfaceType::CapOffset) {
             const auto q = projectionA.project(pa.point(x[0], x[1])); x[0] = q.u; x[1] = q.v;
         }
-        if (b.type() != SurfaceType::BSpline) {
+        if (b.type() != SurfaceType::BSpline && b.type() != SurfaceType::CapOffset) {
             const auto q = projectionB.project(pb.point(x[2], x[3])); x[2] = q.u; x[3] = q.v;
         }
         for (int iteration = 0; iteration < 40; ++iteration) {
@@ -2080,7 +2089,7 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
     std::function<void(const BSplineSurface &, const BSplineSurface &, int)> search = [&](const BSplineSurface &pa, const BSplineSurface &pb,
                                                                                          int depth) {
         cancellationPoint();
-        const Box boxA = patchBox(pa), boxB = patchBox(pb);
+        const Box boxA = enclosure(a,pa), boxB = enclosure(b,pb);
         if (!boxA.padded(tolerance).overlaps(boxB) || !boxA.overlaps(area) || !boxB.overlaps(area)) return;
         if ((b.type() == SurfaceType::BSpline && clearOfCylinder(a, pb))
             || (a.type() == SurfaceType::BSpline && clearOfCylinder(b, pa))) return;
@@ -2112,10 +2121,10 @@ void subdivisionSeeds(const Surface &a, const Surface &b, const Box &bounds, dou
     // scartare qui le coppie gia' disgiunte non elimina intersezioni.
     // Il budget dei candidati e il limite di profondita' restano invariati.
     std::vector<Box> boxesB;
-    for (const BSplineSurface &pb : patchesB) boxesB.push_back(patchBox(pb));
+    for (const BSplineSurface &pb : patchesB) boxesB.push_back(enclosure(b,pb));
     for (const BSplineSurface &pa : patchesA) {
         cancellationPoint();
-        const Box boxA = patchBox(pa);
+        const Box boxA = enclosure(a,pa);
         if (!boxA.overlaps(area)) continue;
         const Box paddedA = boxA.padded(tolerance);
         for (std::size_t j = 0; j < patchesB.size(); ++j) {

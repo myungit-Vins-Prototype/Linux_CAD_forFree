@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 10k OK, 7k+3k 6→0 ×3. L304+1 GL. Prec. 6480×5, L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. App L653K/34CT mappa OK. V5 rb1616 (911 a parte) 150/150. Gusci937/937. L304+GL Qt8 PRT23. V8 raggi+class. OK.
+27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 10k OK, 7k+3k 6→0 ×3. L304+1 GL. Prec. 6480×5, L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. App L653K/34CT mappa OK. V5 rb1616 (911 a parte) 150/150. Gusci937/937. L304+GL Qt8 PRT23. V8 raggi, sez., bool. OK.
 
 26/12 [Raggio](docs/raggio-selezione.md). Svuota, Rimuovi, filtro G1. Cesto E244–247 divergenti, Spigoli del foro +3/+2 e R1 OK su Raccordo 14 ricostruito. fillet_suggestions, test_fillet_selection_review. Dettagli in colonna, E248 e scroll OK. Release Linux 73+1 CT (runner -O0), 200%, GL virtuale, mappa OK. Desktop fisico/Mac/Win aperti.
 

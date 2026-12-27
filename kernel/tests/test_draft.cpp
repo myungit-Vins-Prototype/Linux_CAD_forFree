@@ -5002,3 +5002,58 @@ FK_TEST(DraftTrayRayAndClassifier) {
         }
     }
 }
+
+FK_TEST(DraftTrayCutsAndSections) {
+    for (double a : {0.,2.*kPi/180.}) {
+        const Body tray=draftTray(a,true);
+        const double volume=massProperties(tray,1e-10).volume;
+        for (auto pose : {Transform3(),draftPose,capMirror}) {
+            const Body body=readBodyBinary(writeBodyBinary(transformBody(tray,pose)));
+            for (const Vec3 n : {Vec3(1,0,0),draftZ,normalized(Vec3(1,-1,0))}) {
+                const auto x=n.z()==1. ? Vec3(1,0,0) : draftZ, y=cross(n,x);
+                const auto o=(n.z()==1. ? 1.4 : n.x()==1. ? 1.6 : 0.)*n;
+                const auto cutter=transformBody(makeBox(Frame3(o-60.*(x+y),n,x),120,120,50),pose);
+                const auto sections=bodySectionCurvesWithOrigins(cutter,body);
+                int seen=0;
+                for (const auto &cut:sections) {
+                    const auto &s=*body.face(cut.secondFace).surface;
+                    if (s.type()==(a==0. ? SurfaceType::Sphere : SurfaceType::CapOffset)) ++seen;
+                    for (int i=1;i<8;++i) {
+                        const Vec3 p=cut.curve->point(cut.range.lo+cut.range.length()*i/8.);
+                        FK_CHECK_NEAR(dot(p-pose.applyToPoint(o),pose.applyToVector(n)),0.,booleanConnectionTolerance());
+                        FK_CHECK_NEAR(projectPoint(s,p).distance,0.,booleanConnectionTolerance());
+                    }
+                }
+                FK_CHECK(seen>0);
+                if (n.z()==1.) {
+                    const auto left=booleanOperation(body,cutter,BooleanOperation::Subtract);
+                    const auto right=booleanOperation(body,cutter,BooleanOperation::Intersect);
+                    FK_CHECK(checkBody(left,{true,true,true}).empty() && checkBody(right,{true,true,true}).empty());
+                    FK_CHECK_NEAR(massProperties(left,1e-10).volume+massProperties(right,1e-10).volume,volume,volume*1.e-7);
+                }
+            }
+            const auto hole=transformBody(makeCylinder(Frame3({1.6,1.6,-5},draftZ,{1,0,0}),.6,8),pose);
+            const auto cut=booleanOperation(body,hole,BooleanOperation::Subtract);
+            FK_CHECK(checkBody(cut,{true,true,true}).empty());
+            const auto axis=pose.applyToVector(draftZ), origin=pose.applyToPoint({1.6,1.6,0});
+            int shared=0;
+            for (auto f:cut.faces()) {
+                const auto &surface=*cut.face(f).surface;
+                if (surface.type()!=(a==0. ? SurfaceType::Sphere : SurfaceType::CapOffset)) continue;
+                for (auto loop:cut.face(f).loops) for (auto fin:cut.loopFins(loop)) {
+                    const auto &other=*cut.face(cut.loop(cut.fin(cut.otherFin(fin)).loop).face).surface;
+                    if (other.type()!=SurfaceType::Cylinder ||
+                        std::abs(static_cast<const CylindricalSurface &>(other).radius()-.6)>linearResolution()) continue;
+                    ++shared;
+                    const auto &e=cut.edge(cut.fin(fin).edge);
+                    for (int j=1;j<12;++j) {
+                        const auto p=e.curve->point(e.range.lo+e.range.length()*j/12.);
+                        FK_CHECK_NEAR(norm(cross(p-origin,axis)),.6,booleanConnectionTolerance());
+                        FK_CHECK_NEAR(projectPoint(surface,p).distance,0.,booleanConnectionTolerance());
+                    }
+                }
+            }
+            FK_CHECK(shared>0);
+        }
+    }
+}

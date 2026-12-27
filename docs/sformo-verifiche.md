@@ -12,6 +12,12 @@ La parallela conserva la parametrizzazione della base. Per ogni sottopezza si re
 
 `ray.cpp` aperto e chiuso, con e senza sformo, non registra errori di distanza, presenza o classificazione. Prima erano sbagliate 172 distanze su 200 verso l’angolo sformato e fallivano 333 classificazioni su 333 per ciascun guscio. `DraftTrayRayAndClassifier` confronta anche l’ID della faccia e la distanza con bersagli in coordinate fisiche, in posa originale, ruotata e specchiata dopo rilettura. Verifica volume, tangenze e i due lati della parete. Ripetuti rb [0,2200) e sh [0,600) senza perdite né variazioni dei volumi precedenti.
 
+### Booleane e sezioni
+
+La ricerca fra superfici suddivide la base della calotta con limiti sull'intera parallela. Per i punti iniziali conserva le coordinate UV della cella e valuta il supporto esatto. Le curve di intersezione seguono il tracciamento del kernel con il budget ordinario.
+
+Su `ops.cpp` riescono foro verticale e obliquo, tagli a x = 1,7 e z = 1,4 e nervatura diagonale. `ops2.cpp` restituisce 12, 12 e 16 curve sui piani x = 1,6, diagonale e z = 1,4. `DraftTrayCutsAndSections` controlla per entrambe le vaschette, nelle tre pose rilette, che i punti di sezione appartengano a entrambi i supporti. Controlla la somma dei volumi dopo divisione orizzontale e le curve del foro sia sul cilindro sia sulla parete. rb [0,2200) e sh [0,600) invariati.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono
