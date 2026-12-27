@@ -4478,3 +4478,91 @@ FK_TEST(DraftTipAtMovedContact) {
         }
     }
 }
+
+FK_TEST(DraftReopenCone) {
+    for (bool mixed : {false,true}) {
+        const auto src=roundAt(makeBox(Frame3(),30,25,20),{{mixed ? 0. : 30.,0,10},{0,12,20}},2.);
+        const auto apply=[](const Body &b,const Transform3 &pose,double a) {
+            const auto up=pose.applyToVector(draftZ);
+            return draftFaces(b,draftSideFaces(b,up),pose.applyToPoint({}),up,a);
+        };
+        const double limit=mixed ? 6.264845801378625*kPi/180. : std::atan(.1);
+        for (auto initial : {2.*kPi/180.,8.*kPi/180.}) {
+            const auto first=apply(src,Transform3(),initial);
+            for (auto pose : {Transform3(),draftPose}) {
+                const auto input=readBodyBinary(writeBodyBinary(transformBody(first,pose)));
+                for (auto a : {-3.*kPi/180.,limit-.0001,limit+.0001,9.*kPi/180.}) {
+                    const auto twice=apply(input,pose,a);
+                    const auto direct=apply(src,Transform3(),a);
+                    double expected=mixedVolume(a);
+                    if (!mixed) {
+                        auto area=[&](double z) {
+                            const double d=z*std::tan(a);
+                            const double b=z<18.+2.*std::sin(a) ? d : 18.*std::tan(a)+2./std::cos(a)-
+                                std::sqrt(std::max(0.,4.-(z-18.)*(z-18.)));
+                            const double r=std::max(0.,2.-d);
+                            return (30.-b-d)*(25.-2.*d)-(1.-kPi/4.)*r*r;
+                        };
+                        const double h=18.+2.*std::sin(a);
+                        expected=draftIntegral(0.,h,area)+draftIntegral(h,20.,area);
+                    }
+                    checkDraftVolume(twice,expected);
+                    FK_CHECK_NEAR(massProperties(direct,1.e-10).volume,expected,expected*1.e-7);
+                    const auto up=pose.applyToVector(draftZ);
+                    int rails=0;
+                    for (auto id : twice.faces()) if (twice.face(id).surface->type()==SurfaceType::Cone)
+                        for (auto fin : twice.loopFins(twice.face(id).loops.front())) {
+                            const auto &adj=twice.face(twice.finFace(twice.otherFin(fin)));
+                            if (adj.surface->type()!=SurfaceType::Plane || std::abs(dot(adj.surface->normal(0,0),up))>.99) continue;
+                            checkDraftTangency(twice,fin);
+                            ++rails;
+                        }
+                    FK_CHECK(rails==2);
+                }
+            }
+        }
+    }
+}
+
+FK_TEST(DraftMixedCavityMovedPlane) {
+    // sh 596. L'apice interno supera il nuovo coperchio, ma resta
+    // sotto il piano esterno. Il raccordo termina con un arco.
+    const double x=27.39166820421815, y=21.5370551450178, h=24.97409834852442;
+    const double r=1.181739853159524, R=1.860528515721671, t=.7784780849236995, a=.04387200275421915;
+    const auto top=roundAt(makeBox(Frame3(),x,y,h),{{0,y/2,h},{x/2,0,h}},r);
+    const auto source=roundAt(top,{{x,0,h/2},{x,y,h/2}},R);
+    const auto volume=[&](double offset) {
+        const double radius=r-offset, meet=h-r+radius*std::sin(a);
+        const auto area=[&](double z) {
+            const double d=z*std::tan(a)+offset/std::cos(a), rho=R-d;
+            const double b=z<=meet ? d : (h-r)*std::tan(a)+r/std::cos(a)-
+                std::sqrt(std::max(0.,radius*radius-(z-h+r)*(z-h+r)));
+            const double u=std::max(0.,R-b);
+            return (x-b-d)*(y-b-d)-(1.-kPi/4.)*rho*rho-
+                (rho*u-.5*(u*std::sqrt(std::max(0.,rho*rho-u*u))+rho*rho*std::asin(u/rho)));
+        };
+        return draftIntegral(offset,meet,area)+draftIntegral(meet,h-offset,area);
+    };
+    for (auto pose : {Transform3(),draftPose}) {
+        const auto body=readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        const auto result=shellBody(draftFaces(body,draftSideFaces(body,up),pose.applyToPoint({}),up,a),{},t);
+        const double expected=volume(0.)-volume(t);
+        checkDraftVolume(result,expected);
+        const auto mesh=tessellate(result,{});
+        double triangles=0.;
+        for (const auto &f : mesh.faces) for (auto tri : f.triangles)
+            triangles+=dot(f.points[tri[0]],cross(f.points[tri[1]],f.points[tri[2]]))/6.;
+        FK_CHECK_NEAR(triangles,expected,.01*expected);
+        for (auto id : result.faces()) {
+            const auto &face=result.face(id);
+            if (face.sense || face.surface->type()!=SurfaceType::Cone) continue;
+            for (auto fin : result.loopFins(face.loops.front())) {
+                const auto p=pose.inverted().applyToPoint(result.vertex(result.finStart(fin)).point);
+                FK_CHECK(p.z()<=h-t+linearResolution());
+                if (result.edge(result.fin(fin).edge).curve->type()==CurveType::Line)
+                    checkDraftTangency(result,fin);
+            }
+        }
+    }
+}

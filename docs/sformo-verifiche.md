@@ -40,6 +40,39 @@ Confermata la deduzione. Per il caso R2 l'apice è a z = 2/tan(a). Il contatto d
 
 Dopo il punto 5, rb invariato rispetto al punto 3 e sh a 426 esatti più 11 validi.
 
+### 6. Secondo sformo e riapertura del raccordo
+
+`t3.cpp` passa da 133 a 150 confronti uguali su 150. Se il secondo sformo esaurisce un cono già presente, una generatrice rappresentata come spline è ammessa solo dopo il controllo dei poli sulla retta e dell'inclinazione. Se il secondo sformo riapre il raccordo, si segue lo spigolo comune ai due piani fino all'arresto. Si ripristina l'arco sulla base oppure si ricostruiscono la giunzione col cilindro e il relativo arco di arresto. Le incidenze della B-rep stabiliscono gli estremi anche dopo rilettura. `DraftReopenCone` copre le due direzioni di attraversamento della soglia, il cambio di segno e il confronto col risultato diretto.
+
+Il controllo della mesh su sh 596 ha intercettato un apice a z ≈ 24,631 oltre il piano interno a z ≈ 24,196. Il volume della B-rep da solo non rilevava il difetto alla precisione richiesta. La quota effettiva del piano di arresto decide se conservare la sezione circolare. `DraftMixedCavityMovedPlane` verifica gli estremi sulla cavità, il volume per sezioni e il volume della triangolazione nelle due pose.
+
+### Esiti delle campagne
+
+Ogni riga corrisponde a entrambe le campagne complete. Per gli esatti della versione precedente, nessun passaggio a rifiuto e nessuna differenza nei volumi stampati (sei decimali). Gli esatti delle sonde originarie sono distinti dai riusciti che richiedono un altro calcolo per sezioni.
+
+| Passaggio | rb esatti | rb aggiuntivi | sh esatti | sh aggiuntivi |
+|---|---:|---:|---:|---:|
+| Iniziale | 1515 | 0 | 386 | 0 |
+| 1 | 1515 | 4 | 386 | 0 |
+| 2 | 1515 | 4 | 425 | 0 |
+| 3 | 1515 | 101 | 425 | 11 |
+| 4 | 1515 | 101 | 425 | 11 |
+| 5 | 1515 | 101 | 426 | 11 |
+| 6 | 1515 | 101 | 427 | 11 |
+
+**Volumi verificati.** Nei 101 sformi aggiuntivi rientrano i 100 `valido` e il 911. Due calcoli separati, compilati con la sola libreria standard, rigenerano i parametri dai semi. Per Raggio verticale seguito dal trasversale, i lati raccordati si propagano lungo le tangenti del profilo. Nelle sezioni che interessano il toro si sottrae il settore mancante di raggio Rv − b. Nelle calotte si ricava il parametro meridiano dalla quota e si usa il raggio della sezione razionale. Per lo svuotamento si sottrae l'integrale della cavità. Massimo scarto relativo sulle due pose stampate per gli aggiuntivi, 3,48·10⁻¹¹ su rb e 6,88·10⁻⁹ su sh. I sorgenti di queste verifiche e le campagne per punto sono conservati localmente in `forgecad-release/verifica-sformo-v5`. I test in memoria restano in Git.
+
+**Rifiuti geometrici.** Si rifiutano una falda invertita, un arco degenere, una calotta ripiegata o una sezione prevista positiva ma esaurita senza una transizione valida. Sono condizioni sulla costruzione richiesta. Un arresto di fit o di convergenza da solo non dimostra l'impossibilità geometrica.
+
+**Limiti aperti.** Su rb restano 559 rifiuti e 25 casi non utilizzabili. Su sh le due pose concordano per tutti i semi. Dei 56 rifiuti iniziali di Svuota, 40 sono recuperati. Dei 16 rimasti, 14 sono misti. Per 11 non converge l'intersezione, in due il rifilo invertirebbe un bordo, per due il riferimento del cono ha raggio negativo e per uno la sottrazione non si chiude. Semi 87, 89, 106, 117, 176, 198, 362, 364, 422, 453, 456, 464, 517, 550, 560 e 587. Fra i corpi che prima si fermavano a Sformo, il 208 arriva a svuotamento esatto, 11 richiedono il calcolo aggiuntivo e 13 si fermano a Svuota, soprattutto per contrazioni con più appoggi. Totale 438 successi su sh, 29 rifiuti a Svuota, 126 a Sformo e 7 sorgenti inutilizzabili.
+
+### Verifica della versione finale su Linux
+
+- Build Release completa con 10 processi. CTest definitivo in 652 s, 304 test superati su 305, nessun fallimento. `forgecad_overlay_uniform_tests` saltato da Qt offscreen e superato separatamente con Qt Wayland. Il test NURBS che non era partito durante una ricompilazione preliminare è passato sulla build completa.
+- Audit dei PRT su copie controllate con SHA-256. I 23 rapporti e tutte le 377 lavorazioni coincidono con la verifica esterna. Scatola 17/17. Restano 23 errori preesistenti in quattro documenti, ripartiti fra Flacone3 (10), FlaconeSephora (1), Mouse (9) e prova con loft (3).
+- Pannello Sformo automatizzato con Qt offscreen e su Wayland. Scatola 30×25×20, R2, 2°, 2/3/8/12 spigoli. Selezione di tutti i fianchi e conferma dal pannello, codifica e rilettura in memoria, rigenerazione, confronto del volume e modifica a R1,5. Otto esecuzioni riuscite. Nessuna prova manuale con il mouse.
+- Mappa architetturale rigenerata e verificata. Nessuna prova nativa su macOS o Windows, incluse compilazione, suite, documenti e pannello.
+
 ## Intersezioni tra sformo e raccordi misti
 
 Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.

@@ -3103,18 +3103,15 @@ struct MixedTrim {
     Interval range;
 };
 
-static std::optional<MixedTrim> mixedTrim(const Body &body, EdgeId edge, FinId axial, FinId transverse,
-                                          const std::map<int,FaceOffset> &specs, double tolerance) {
-    const auto &v = specs.at(body.finFace(axial).index);
-    const auto &h = specs.at(body.finFace(transverse).index);
+static std::optional<MixedTrim> mixedSupports(const Body &body, const FaceOffset &v, const FaceOffset &h,
+                                               const MixedCorner &data, bool forward,
+                                               const std::map<int,FaceOffset> &specs, double tolerance) {
     if (!v.replacement || v.replacement->type()!=SurfaceType::Cone ||
         !h.replacement || h.replacement->type()!=SurfaceType::Cylinder ||
         body.face(v.face).sense!=body.face(h.face).sense) return {};
     const auto &cone = static_cast<const ConicalSurface &>(*v.replacement);
     const auto &cylinder = static_cast<const CylindricalSurface &>(*h.replacement);
-    const auto cornerData = mixedCorner(body,edge,axial,transverse);
-    if (!cornerData) return {};
-    const auto &[start,end,side,cap,back,vertical,horizontal,previous] = *cornerData;
+    const auto &[start,end,side,cap,back,vertical,horizontal,previous] = data;
     const auto plane = [&](FaceId id) -> const Plane * {
         const auto &spec = specs.at(id.index);
         if (spec.distance!=0. || spec.collapse) return nullptr;
@@ -3176,11 +3173,21 @@ static std::optional<MixedTrim> mixedTrim(const Body &body, EdgeId edge, FinId a
         arc = std::make_shared<Circle<3>>(origin,radial,along,radius);
     } else arc = roundTrim(cylinder,*plane(back),corner,stop,tolerance,range);
     if (!arc || distance(arc->point(range.hi),stop)>tolerance) return {};
-    const bool forward = start==body.edgeStart(edge);
     const auto seam = fitCurve([&](double t) { return at(a+(last-a)*(forward ? t : 1.-t)); },
                                {0.,1.},{},.1*tolerance);
     return MixedTrim{start.index,end.index,body.fin(onCap ? horizontal : vertical).edge.index,
                      previous,corner,at(a),stop,seam,arc,range};
+}
+
+static std::optional<MixedTrim> mixedTrim(const Body &body, EdgeId edge, FinId axial, FinId transverse,
+                                          const std::map<int,FaceOffset> &specs, double tolerance) {
+    const auto &v = specs.at(body.finFace(axial).index);
+    const auto &h = specs.at(body.finFace(transverse).index);
+    if (!v.replacement || v.replacement->type()!=SurfaceType::Cone ||
+        !h.replacement || h.replacement->type()!=SurfaceType::Cylinder) return {};
+    const auto data=mixedCorner(body,edge,axial,transverse);
+    if (!data) return {};
+    return mixedSupports(body,v,h,*data,data->start==body.edgeStart(edge),specs,tolerance);
 }
 
 // Le sole lacune ammesse nei loop sono quelle collegate dai nuovi
@@ -3402,7 +3409,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     // Quando il cono si esaurisce prima della base, le sue generatrici
     // terminano all'apice. Fra l'apice e la base resta lo spigolo vivo.
     std::map<int,Vec3> anchors;
-    std::map<std::pair<int,int>,int> splitPoints;
+    std::map<std::pair<int,int>,int> splitPoints, redirects;
     // start e end dei raccordi sono indici di vertici originali.
     // Per lo spigolo vivo l'estremo è invece il punto apicale già creato.
     struct TipEdge { int start, end; bool toTip; CurvePtr<3> curve; Interval range; };
@@ -3512,10 +3519,86 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                         std::abs(dot(p->frame().origin()-tip,p->frame().zDir()))<=tolerance &&
                         std::abs(std::abs(dot(p->frame().zDir(),axis))-std::abs(std::sin(cone->semiAngle())))<=angularResolution();
                 };
-                if (radius(start)<-tolerance && tangent(before) && tangent(fid)) {
-                    anchors[start.index]=tip;
-                    generators.insert(body.fin(before).edge.index);
-                    generators.insert(fin.edge.index);
+                if (tangent(before) && tangent(fid)) {
+                    // Il tratto vivo esistente è comune ai due piani
+                    // tangenti. Il suo altro estremo identifica l'arresto.
+                    const auto first=body.fin(body.otherFin(fid)).next;
+                    const auto second=body.fin(body.otherFin(before)).previous;
+                    const auto ridge=body.fin(first).edge;
+                    if (body.fin(second).edge!=ridge || body.finStart(first)!=start ||
+                        body.edge(ridge).curve->type()!=CurveType::Line) continue;
+                    const auto stop=body.finEnd(first);
+                    auto left=body.fin(first).next, right=body.fin(second).previous;
+                    if (other(left)!=other(right)) continue;
+                    const auto limit=other(left);
+                    const int pole=start.index, contact=stop.index;
+                    const auto generator=[&](FinId f){return body.fin(f).edge.index;};
+                    const auto keep=[&] {
+                        anchors[pole]=tip;
+                        generators.insert(generator(before));
+                        generators.insert(generator(fid));
+                    };
+                    if (radius(start)<-tolerance) { keep(); continue; }
+                    if (const auto *plane=dynamic_cast<const Plane *>(support(limit).get())) {
+                        if (norm(cross(plane->frame().zDir(),axis))>angularResolution()) continue;
+                        const double h=dot(plane->frame().origin()-origin,axis);
+                        const double r=cone->referenceRadius()+h*slope;
+                        if (r<-tolerance) { keep(); continue; }
+                        if (r<=tolerance) throw std::domain_error("sformo: apice coincidente con la base");
+                        const auto radial=[&](FinId f) {
+                            const auto side=other(f);
+                            const auto n=support(side)->normal(0,0)*(body.face(side).sense==face.sense ? 1. : -1.);
+                            return normalized(n-dot(n,axis)*axis);
+                        };
+                        const auto x=radial(fid), y=radial(before), center=origin+h*axis;
+                        const auto along=dot(cross(axis,x),y)>0. ? cross(axis,x) : -cross(axis,x);
+                        const double arc=std::atan2(dot(along,y),dot(x,y));
+                        if (arc<=angularResolution() || arc>=kPi) continue;
+                        keep();
+                        anchors[pole]=center+r*x;
+                        anchors[contact]=center+r*y;
+                        redirects[{generator(left),contact}]=pole;
+                        redirects[{generator(before),pole}]=contact;
+                        removedEdges.insert(ridge.index);
+                        additions.push_back({pole,contact,false,std::make_shared<Circle<3>>(center,x,along,r),{0.,arc}});
+                    } else if (specs.at(limit.index).replacement && support(limit)->type()==SurfaceType::Cylinder) {
+                        // La generatrice e l'arco del cilindro portano
+                        // rispettivamente al fianco comune e alla base.
+                        auto side=fid, back=before;
+                        if (body.edge(body.fin(left).edge).curve->type()!=CurveType::Line) {
+                            std::swap(left,right);
+                            std::swap(side,back);
+                        }
+                        if (body.edge(body.fin(left).edge).curve->type()!=CurveType::Line ||
+                            body.edge(body.fin(right).edge).curve->type()==CurveType::Line) continue;
+                        const auto arc=body.otherFin(right);
+                        const bool forward=body.finStart(arc)==stop;
+                        const auto far=forward ? body.finEnd(arc) : body.finStart(arc);
+                        const auto horizontal=forward ? body.fin(arc).next : body.fin(arc).previous;
+                        const auto cap=other(horizontal);
+                        const auto &c=static_cast<const CylindricalSurface &>(*support(limit));
+                        if (support(cap)->type()!=SurfaceType::Plane) continue;
+                        const auto z=support(cap)->normal(0,0)*(body.face(cap).sense==face.sense ? 1. : -1.);
+                        const double h=dot(c.frame().origin()-origin,axis)-c.radius()*std::sin(cone->semiAngle());
+                        if (cone->referenceRadius()+h*slope < -tolerance && norm(cross(z,axis))<=angularResolution()) {
+                            keep();
+                            continue;
+                        }
+                        const MixedCorner data{start,far,other(side),cap,other(back),back,horizontal,{}};
+                        auto trim=mixedSupports(body,spec,specs.at(limit.index),data,true,specs,tolerance);
+                        if (!trim) throw std::domain_error("sformo: impossibile riaprire la giunzione del raccordo conico");
+                        keep();
+                        anchors[pole]=trim->contact;
+                        anchors[contact]=trim->stop;
+                        anchors[far.index]=trim->corner;
+                        redirects[{generator(left),contact}]=pole;
+                        redirects[{generator(back),pole}]=trim->rail==generator(back) ? contact : far.index;
+                        if (trim->rail==generator(horizontal)) redirects[{trim->rail,far.index}]=contact;
+                        removedEdges.insert(ridge.index);
+                        removedEdges.insert(body.fin(right).edge.index);
+                        additions.push_back({pole,contact,false,trim->seam,{0.,1.}});
+                        additions.push_back({far.index,contact,false,trim->arc,trim->range});
+                    }
                 }
             }
             const auto cap = other(fid);
@@ -3536,8 +3619,18 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             const auto rail = [&](FinId f) {
                 const auto &edge = body.edge(body.fin(f).edge);
                 const auto &plane = static_cast<const Plane &>(*support(other(f))).frame();
-                return edge.curve->type()==CurveType::Line &&
-                    std::abs(norm(cross(edge.curve->derivative(edge.range.lo),axis))-
+                const auto p=edge.curve->point(edge.range.lo), q=edge.curve->point(edge.range.hi);
+                if (distance(p,q)<=tolerance) return false;
+                const auto direction=normalized(q-p);
+                // Una giunzione tangente già calcolata può avere una
+                // rappresentazione spline della retta. Verificare tutti i poli.
+                if (edge.curve->type()!=CurveType::Line) {
+                    const auto *curve=dynamic_cast<const BSplineCurve<3> *>(edge.curve.get());
+                    if (!prior || !curve) return false;
+                    for (auto pole : curve->poles())
+                        if (norm(cross(pole-p,direction))>tolerance) return false;
+                }
+                return std::abs(norm(cross(direction,axis))-
                              (prior ? std::abs(std::sin(prior->semiAngle())) : 0.))<=angularResolution() &&
                     std::abs(dot(plane.origin()-tip,plane.zDir()))<=tolerance &&
                     std::abs(std::abs(dot(plane.zDir(),axis))-std::abs(std::sin(cone->semiAngle())))<=angularResolution();
@@ -3548,6 +3641,36 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             if (support(cap)->type()==SurfaceType::Plane) {
                 const auto &p = static_cast<const Plane &>(*support(cap)).frame();
                 if (norm(cross(p.zDir(),axis))>angularResolution()) continue;
+                // Anche il piano della cavità può arretrare oltre la vecchia
+                // sezione. Non inserire mai un apice esterno al nuovo limite.
+                const double h=dot(p.origin()-origin,axis);
+                const double residual=cone->referenceRadius()+h*slope;
+                if (residual>=-tolerance) {
+                    if (residual<=tolerance)
+                        throw std::domain_error("sformo: sezione conica degenere sul piano di arresto");
+                    const auto onPlane=[&](FaceId f) {
+                        auto n=support(f)->normal(0,0)*(body.face(f).sense==face.sense ? 1. : -1.);
+                        return origin+h*axis+residual*normalized(n-dot(n,axis)*axis);
+                    };
+                    anchors[start.index]=onPlane(a);
+                    anchors[end.index]=onPlane(b);
+                    const auto center=origin+h*axis;
+                    const auto x=normalized(anchors.at(body.edgeStart(fin.edge).index)-center);
+                    const auto y=normalized(anchors.at(body.edgeEnd(fin.edge).index)-center);
+                    const auto along=dot(cross(axis,x),y)>0. ? cross(axis,x) : -cross(axis,x);
+                    const double sweep=std::atan2(dot(along,y),dot(x,y));
+                    if (sweep<=angularResolution() || sweep>=kPi)
+                        throw std::domain_error("sformo: arco di arresto degenere");
+                    capEdges[fin.edge.index]=std::make_shared<Circle<3>>(center,x,along,residual);
+                    capRanges[fin.edge.index]={0.,sweep};
+                    const auto &frame=cone->frame();
+                    const double u=std::atan2(dot(x,frame.yDir()),dot(x,frame.xDir()));
+                    capUV[fid.index]=std::make_shared<Line<2>>(Vec2(u,h/std::cos(cone->semiAngle())),
+                        Vec2(dot(cross(axis,x),y)>0. ? 1. : -1.,0.));
+                    generators.insert(body.fin(left).edge.index);
+                    generators.insert(body.fin(right).edge.index);
+                    continue;
+                }
                 at = seamPoint(body.vertex(start).point,{constraint(a),constraint(b),constraint(cap)},tolerance,seamReach);
                 join(start.index,end.index);
                 anchors[root(start.index)] = at;
@@ -3803,6 +3926,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         rawEdgeOf.emplace(entry.first, int(edgeIds.size()));
         edgeIds.push_back(entry.first);
     }
+    for (const auto &[key,v] : redirects) splitPoints[key]=pointOf.at(root(v));
     std::map<std::pair<int,int>,int> bridges;
     for (const auto &[id,trim] : junctions) {
         const int point = int(model.points.size());
