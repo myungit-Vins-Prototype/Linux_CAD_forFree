@@ -1,5 +1,11 @@
 # Sformo con cambi di topologia
 
+## Mouse, Taglio 11 dopo il solo E2
+
+Sul documento in memoria con Raccordo 12 limitato a E2 di Taglio 9 (R2, propagazione attiva), il primo campione del tratto non coincide con il punto di entrata. Il controllo della corda usa adesso gli estremi rifiniti e misura ogni intervallo della cubica sullo stesso bordo, con parametro monotono. Al vertice comune a due facce, due pezzi consecutivi dello stesso segmento possono seguire un solo spigolo incidente. Entrambi devono rientrare in edgeTolerance. Nessun punto viene spostato. Il controllo dello scarto resta campionato.
+
+Rigenerazione Qt sulla copia con E2 solo riuscita fino a Raccordo 14 incluso. Spessore 1 rifiuta ancora 1,5 mm sulla faccia 17 per il limite di curvatura segnalato di 0,1166 mm. Il PRT di partenza è rimasto invariato. Test in memoria sul passaggio al bordo a 0,999 e 1,001 µm e controprova del volume della divisione nelle due pose. rb [0,2200) e sh [0,600) invariati sui successi.
+
 ## Raggi diversi dopo la versione 1e75756
 
 ### Esito sui 570 rifiuti

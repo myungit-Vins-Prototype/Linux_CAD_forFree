@@ -534,6 +534,74 @@ std::vector<ProjectedPiece> Projector::finish() {
         endOnEdge(hi, lastRun.face, hiEdge, hiPoint, piece.hiOnEdge, piece.hiPoint);
         result.push_back(std::move(piece));
     }
+    // L'estremo risolto sull'edge può cadere fra due raggi. Verificare la
+    // corda sull'intervallo effettivo, sempre sullo stesso bordo, includendo
+    // anche i tratti polinomiali a cavallo dei cambi di faccia.
+    const auto follows = [&](const ProjectedPiece &piece, EdgeId id, double limit, double &gap) {
+        const auto &edge = body_.edge(id);
+        const auto knots = piece.curve->breakpoints(piece.range);
+        int direction = 0;
+        double previous = 0.;
+        gap = 0.;
+        for (std::size_t k = 1; k < knots.size(); ++k) {
+            for (int i = k == 1 ? 0 : 1; i <= 32; ++i) {
+                const double t = knots[k-1] + (knots[k]-knots[k-1])*(i/32.);
+                const auto foot = projectPoint(*edge.curve, piece.curve->point(t), edge.range);
+                gap = std::max(gap, foot.distance);
+                if (gap > limit || ((i == 0 || (i == 32 && k+1 == knots.size())) &&
+                                    foot.distance > options_.edgeTolerance)) return false;
+                if (i && previous != foot.parameter) {
+                    const int sign = foot.parameter > previous ? 1 : -1;
+                    if (direction && direction != sign) return false;
+                    direction = sign;
+                }
+                previous = foot.parameter;
+            }
+        }
+        return direction != 0;
+    };
+    for (auto &piece : result) {
+        if (piece.onEdge || !piece.partialEdge || !piece.loOnEdge || !piece.hiOnEdge) continue;
+        for (auto loop : body_.face(piece.face).loops)
+            for (auto fin : body_.loopFins(loop)) {
+                double gap;
+                if (!follows(piece, body_.fin(fin).edge, options_.followTolerance, gap)) continue;
+                piece.partialEdge = false;
+                piece.onEdge = true;
+                piece.edgeGap = gap;
+            }
+    }
+    // Al vertice comune di facce tangenti il primo raggio può seguire
+    // una faccia diversa lungo lo stesso bordo. Ammettere
+    // soltanto la continuazione del bordo già percorso dallo stesso
+    // segmento, incidente a quel vertice e senza interruzioni.
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        auto &piece = result[i];
+        if (piece.onEdge || piece.loOnEdge == piece.hiOnEdge) continue;
+        const bool start = piece.loOnEdge;
+        if (start ? i+1 == result.size() : !i) continue;
+        const auto &next = result[start ? i+1 : i-1];
+        const double joint = start ? piece.range.hi : piece.range.lo;
+        if (!next.onEdge || next.face == piece.face || joint != (start ? next.range.lo : next.range.hi)) continue;
+        const auto p = start ? piece.loPoint : piece.hiPoint;
+        for (auto loop : body_.face(next.face).loops)
+            for (auto fin : body_.loopFins(loop)) {
+                const auto id = body_.fin(fin).edge;
+                for (auto v : {body_.finStart(fin), body_.finEnd(fin)}) {
+                    if (distance(p, body_.vertex(v).point) > linearResolution()) continue;
+                    bool shared = false;
+                    for (auto l : body_.face(piece.face).loops) shared |= body_.findFin(l,v).valid();
+                    if (!shared) continue;
+                    double gap;
+                    if (!follows(piece, id, options_.edgeTolerance, gap)) continue;
+                    double continuation;
+                    if (!follows(next, id, options_.edgeTolerance, continuation)) continue;
+                    if (distance(next.curve->point(joint),piece.curve->point(joint)) > options_.tolerance) continue;
+                    piece.onEdge = true;
+                    piece.edgeGap = gap;
+                }
+            }
+    }
     return result;
 }
 

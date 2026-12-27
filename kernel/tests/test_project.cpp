@@ -1,3 +1,5 @@
+#include "fk_body_io.h"
+#include "fk_transform.h"
 #include <cmath>
 
 #include "fk_body_check.h"
@@ -178,4 +180,32 @@ FK_TEST(ProjectedCurveClosedOnCylinder) {
         FK_CHECK(p.z() > 0.0);
     }
     FK_CHECK(worst <= 1e-7);
+}
+
+FK_TEST(ProjectedEdgeTransitionUsesTrimmedEnds) {
+    const auto box = makeBox(Frame3(),10.,6.,4.);
+    const auto move = Transform3::translation(Vec3(6,-3,10))*Transform3::rotation(Vec3(),Vec3(1,2,0),.4);
+    for (bool rotated : {false,true}) {
+        const auto part = rotated ? readBodyBinary(writeBodyBinary(transformBody(box,move))) : box;
+        auto at = [&](Vec3 p) {return rotated ? move.applyToPoint(p) : p;};
+        const auto down = at({0,0,-1})-at({});
+        for (double gap : {.000999,.001001}) {
+            // L'ingresso effettivo è fra i raggi. Il primo campione
+            // interno è oltre edgeTolerance, l'ultimo tratto è sul bordo.
+            const BSplineCurve<3> curve(1,{0.,0.,1.,2.,3.,3.},
+                {at({1.,-.006,8.}),at({3.,gap,8.}),at({5.,0.,8.}),at({8.,0.,8.})});
+            const auto pieces = projectCurve(part,curve,curve.domain(),down);
+            FK_CHECK(pieces.size()==1);
+            if (pieces.size()!=1) continue;
+            const auto &piece=pieces.front();
+            FK_CHECK(piece.onEdge==(gap<.001));
+            FK_CHECK(piece.partialEdge==(gap>.001));
+            if (piece.onEdge) FK_CHECK_NEAR(piece.edgeGap,gap,1e-8);
+        }
+        const auto region=rectangle(0.,0.,10.,.5);
+        const Frame3 frame(at({0.,0.,8.}),-1.*down,at({1,0,0})-at({}));
+        auto split=projectedProfileCut(part,frame,region.regions,{},down,ProjectedCutMode::SplitOnly);
+        checkValid(split);
+        FK_CHECK_NEAR(massProperties(split).volume,240.,1e-9);
+    }
 }
