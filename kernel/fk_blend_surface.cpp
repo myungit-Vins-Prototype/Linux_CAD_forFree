@@ -5088,6 +5088,16 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             if (!end.free && !end.seam.valid() && junction.connector >= 0) edits[model.faceIndex.at(end.face.index)].free.push_back(junction.connector);
         }
 
+        std::vector<detail::RollingSupport> rolling;
+        if (analyticNetwork && !body.isSheet() && !chamfer && !profile && !tangentRunout) {
+            for (const auto &fin:chain.fins) {
+                if (!detail::rollingSupport(body.face(fin.a),body.face(fin.b),body.edge(fin.edge),
+                                            size,convex,rolling.emplace_back())) {
+                    rolling.clear();
+                    break;
+                }
+            }
+        }
         // Contatti, facce nuove e modifiche di A e delle facce B.
         for (const ChainFin &cf : chain.fins) {
             const int old = model.edgeIndex.at(cf.edge.index);
@@ -5142,10 +5152,11 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             Body::BuildFace face;
             face.surface = piece.surface;
             face.sense = faceSense;
-            const bool analytic = analyticNetwork && !body.isSheet() && !chamfer && !profile && !tangentRunout && piece.contactA>=0 && piece.contactB>=0 &&
-                piece.a==cf.a && piece.b==cf.b &&
-                detail::rollingSupport(body.face(piece.a),body.face(piece.b),body.edge(cf.edge),size,convex,face,
-                                       model.edges[std::size_t(piece.contactA)],model.edges[std::size_t(piece.contactB)]);
+            const bool analytic = !rolling.empty() && piece.contactA>=0 && piece.contactB>=0 &&
+                                  piece.a==cf.a && piece.b==cf.b;
+            if (analytic)
+                rolling[std::size_t(piece.chainFin)].apply(face,model.edges[std::size_t(piece.contactA)],
+                                                           model.edges[std::size_t(piece.contactB)]);
             piece.face = int(model.faces.size());
             model.addGeneratedFace(std::move(face), EntityKind::Edge, edgeSources.count(cf.edge.index) ? edgeSources.at(cf.edge.index) : cf.edge.index);
             FaceEdit edit;

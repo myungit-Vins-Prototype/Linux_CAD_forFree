@@ -18,12 +18,27 @@
 // body come liste modificabili di Body::build, per la chirurgia topologica.
 namespace ForgeCad::Kernel::detail {
 
+// Preparare prima tutti gli appoggi della catena. Convertire solo i
+// tratti rettilinei tra guide libere cambia i rifili comuni ai giunti.
+struct RollingSupport {
+    SurfacePtr surface;
+    CurvePtr<3> first, second;
+    bool sense = true;
+
+    void apply(Body::BuildFace &face, Body::BuildEdge &a, Body::BuildEdge &b) const {
+        face.surface=surface;
+        face.sense=sense;
+        a.curve=first;
+        b.curve=second;
+    }
+};
+
 // Per una sfera a raggio costante il centro percorre l'intersezione
 // dei due appoggi traslati. Si usa il parametro della guida originale
 // anche per i due contatti, così i tagli a mitra restano invariati.
 inline bool rollingSupport(const Face &a, const Face &b, const Edge &guide,
-                           double radius, bool convex, Body::BuildFace &face,
-                           Body::BuildEdge &first, Body::BuildEdge &second) {
+                           double radius, bool convex, RollingSupport &support) {
+    auto &first=support.first, &second=support.second;
     const double r = convex ? radius : -radius;
     const auto normal = [](const Face &f) {
         return (f.sense ? 1. : -1.) * static_cast<const Plane &>(*f.surface).frame().zDir();
@@ -36,9 +51,9 @@ inline bool rollingSupport(const Face &a, const Face &b, const Edge &guide,
         if (denom<=angularResolution() || std::abs(dot(dir,u))>angularResolution() ||
             std::abs(dot(dir,v))>angularResolution()) return false;
         const Vec3 center=line.origin()-(r/denom)*(u+v);
-        face.surface=std::make_shared<CylindricalSurface>(Frame3(center,dir,u),radius);
-        first.curve=std::make_shared<Line<3>>(center+r*u,dir);
-        second.curve=std::make_shared<Line<3>>(center+r*v,dir);
+        support.surface=std::make_shared<CylindricalSurface>(Frame3(center,dir,u),radius);
+        first=std::make_shared<Line<3>>(center+r*u,dir);
+        second=std::make_shared<Line<3>>(center+r*v,dir);
     } else if (guide.curve->type()==CurveType::Circle) {
         const bool flip=a.surface->type()!=SurfaceType::Plane;
         const auto &plane=flip ? b : a, &wall=flip ? a : b;
@@ -53,11 +68,11 @@ inline bool rollingSupport(const Face &a, const Face &b, const Edge &guide,
         const double major=c.radius()-(wall.sense ? r : -r);
         if (major<=linearResolution()) return false;
         const Vec3 center=arc.center()-r*z;
-        face.surface=std::make_shared<ToroidalSurface>(Frame3(center,z,x),major,radius);
-        (flip ? second : first).curve=std::make_shared<Circle<3>>(arc.center(),x,y,major);
-        (flip ? first : second).curve=std::make_shared<Circle<3>>(center,x,y,c.radius());
+        support.surface=std::make_shared<ToroidalSurface>(Frame3(center,z,x),major,radius);
+        (flip ? second : first)=std::make_shared<Circle<3>>(arc.center(),x,y,major);
+        (flip ? first : second)=std::make_shared<Circle<3>>(center,x,y,c.radius());
     } else return false;
-    face.sense=convex;
+    support.sense=convex;
     return true;
 }
 

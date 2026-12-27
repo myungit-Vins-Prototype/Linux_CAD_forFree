@@ -64,6 +64,12 @@ La prima applicazione delle primitive analitiche anche ai contorni lisci cambiav
 
 Nel confronto esteso cambia un successo sperimentale, il seme 4077. Era già rifiutato in `a30fa6c`. Con quattro verticali raccordati e il bordo del fondo propagato su un contorno tutto tangente resta un limite di Sformo. La costruzione con supporti analitici è possibile, ma resta da conservare la parametrizzazione dei rifili per questa famiglia.
 
+### Catene con guide analitiche e libere
+
+Su CT0578 il Raccordo 36 di indice 35 contiene una catena chiusa di 18 tratti. Convertire solo i sei rettilinei modifica i rifili comuni con le guide spline. Alla quarta lavorazione interessata lo scarto raggiunge 0,00053731 mm³, oltre il limite dell’audit. La preparazione dei supporti e dei contatti avviene ora per l’intera catena, prima della modifica delle facce. Se una guida non ammette la costruzione analitica si mantengono le isocurve di tutta la catena. Questa scelta riguarda anche il ramo dei raccordi piani.
+
+La ricostruzione mirata ripristina i dati di tutte le 39 lavorazioni. `DraftMitreWithSplineGuideKeepsCommonTrims` usa un prisma con tre lati rettilinei e un lato cubico a velocità variabile. Verifica volume integrato in forma chiusa, otto contatti tangenti e tre pose rilette. Falliva su tutte le pose prima della correzione. rb [0,2200) e sh [0,600) confermati.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

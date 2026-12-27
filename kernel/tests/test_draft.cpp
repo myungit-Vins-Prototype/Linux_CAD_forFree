@@ -5152,6 +5152,37 @@ FK_TEST(DraftTrayStraightOpenRounds) {
     }
 }
 
+FK_TEST(DraftMitreWithSplineGuideKeepsCommonTrims) {
+    // Rettangolo con un lato cubico a velocità variabile. Le quattro
+    // guide devono conservare una parametrizzazione coerente ai giunti.
+    ProfileLoop loop{{draftSpline({{0,0},{3,0},{7,0},{10,0}},false),
+                      draftLine({10,0},{10,8}),draftLine({10,8},{0,8}),draftLine({0,8},{0,0})}};
+    const auto src=makeExtrusion(Frame3(),ProfileRegion{loop,{}},10.);
+    // R1 nella fascia superiore. A quota 9+t i lati sono
+    // 8+2 sqrt(1-t²) e 6+2 sqrt(1-t²).
+    const double volume=9.*80.+48.+7.*kPi+8./3.;
+    for (auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        std::vector<Vec3> points;
+        for (auto p:{Vec3(5,0,10),Vec3(10,4,10),Vec3(5,8,10),Vec3(0,4,10)})
+            points.push_back(pose.applyToPoint(p));
+        const auto solid=readBodyBinary(writeBodyBinary(roundAt(blank,points,1.)));
+        checkDraftVolume(solid,volume);
+        int contacts=0;
+        for (auto id:solid.faces()) {
+            const auto &face=solid.face(id);
+            if (face.surface->type()!=SurfaceType::BSpline) continue;
+            for (auto f:solid.loopFins(face.loops.front())) {
+                const auto adj=solid.face(solid.finFace(solid.otherFin(f))).surface->type();
+                if (adj!=SurfaceType::Plane && adj!=SurfaceType::Extrusion) continue;
+                checkDraftTangency(solid,f);
+                ++contacts;
+            }
+        }
+        FK_CHECK(contacts==8);
+    }
+}
+
 FK_TEST(DraftRollingMitres) {
     // Uno o due vertici raccordati nella stessa rete di tagli a mitra.
     for (double rv:{2.,4.}) for (int axial:{1,9}) {
