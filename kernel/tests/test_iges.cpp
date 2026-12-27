@@ -1,3 +1,10 @@
+#include <atomic>
+#include <filesystem>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -74,18 +81,46 @@ std::vector<std::pair<std::string, Body>> igesBodies() {
     return bodies;
 }
 
-std::string tempPath() { return std::string(P_tmpdir) + "/forgekernel_iges_test.igs"; }
+// Il lettore OCCT richiede un nome di file. Prenotare una directory
+// in modo atomico anche se un processo precedente ha lasciato residui.
+class TemporaryIges {
+    std::filesystem::path directory_;
+    std::string file_;
+public:
+    TemporaryIges() {
+        static std::atomic<unsigned long long> sequence{0};
+#ifdef _WIN32
+        const auto pid = _getpid();
+#else
+        const auto pid = getpid();
+#endif
+        const auto root = std::filesystem::temp_directory_path();
+        do {
+            directory_ = root / ("forgekernel-iges-" + std::to_string(pid) + "-" +
+                                 std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)));
+            file_ = (directory_ / "exchange.igs").string();
+        } while (!std::filesystem::create_directory(directory_));
+    }
+    TemporaryIges(const TemporaryIges &) = delete;
+    TemporaryIges &operator=(const TemporaryIges &) = delete;
+    const char *path() const { return file_.c_str(); }
+    ~TemporaryIges() {
+        std::error_code ec;
+        std::filesystem::remove(file_, ec);
+        std::filesystem::remove(directory_, ec);
+    }
+};
 
 TopoDS_Shape readWithOcct(const std::string &content) {
+    TemporaryIges temporary;
     {
-        std::ofstream file(tempPath(), std::ios::binary);
+        std::ofstream file(temporary.path(), std::ios::binary);
         file << content;
     }
     IGESControl_Controller::Init();
     IGESControl_Reader reader;
-    FK_CHECK(reader.ReadFile(tempPath().c_str()) == IFSelect_RetDone);
+    FK_CHECK(reader.ReadFile(temporary.path()) == IFSelect_RetDone);
     reader.TransferRoots();
-    std::remove(tempPath().c_str());
     return reader.OneShape();
 }
 
@@ -115,15 +150,15 @@ double occtVolume(const TopoDS_Shape &shape) {
 }
 
 std::string writeWithOcct(const TopoDS_Shape &shape, int brepMode) {
+    TemporaryIges temporary;
     IGESControl_Controller::Init();
     Interface_Static::SetIVal("write.iges.brep.mode", brepMode);
     IGESControl_Writer writer("MM", brepMode);
     writer.AddShape(shape);
     writer.ComputeModel();
-    writer.Write(tempPath().c_str());
-    std::ifstream file(tempPath(), std::ios::binary);
+    writer.Write(temporary.path());
+    std::ifstream file(temporary.path(), std::ios::binary);
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    std::remove(tempPath().c_str());
     return content;
 }
 
@@ -471,15 +506,15 @@ FK_TEST(IgesPlacedSplinePreservesLocalPoles) {
     exchange.curveRange = {0, 1};
 
     const auto check = [&](const BSplineCurve<3> &expected, const Transform3 &placement) {
+        TemporaryIges temporary;
         const std::string content = writeIges({exchange});
         {
-            std::ofstream file(tempPath(), std::ios::binary);
+            std::ofstream file(temporary.path(), std::ios::binary);
             file << content;
         }
         IGESControl_Controller::Init();
         IGESControl_Reader reader;
-        const auto status = reader.ReadFile(tempPath().c_str());
-        std::remove(tempPath().c_str());
+        const auto status = reader.ReadFile(temporary.path());
         FK_CHECK(status == IFSelect_RetDone);
         if (status != IFSelect_RetDone) return;
         const auto model = reader.IGESModel();
