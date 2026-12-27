@@ -46,7 +46,8 @@ struct CheckOptions {
     // altrimenti un body con i loop sovrapposti che i controlli non vedono.
     bool loopCrossings = false;
     // Rette, coniche e spline contro piani, cilindri e coni. Anche sezioni
-    // interne di coni e spline contro piani. Non è un certificato generale.
+    // interne di coni e spline contro piani e ricerca limitata fra pezze
+    // NURBS. Non è un certificato generale di assenza di intersezioni.
     bool faceCrossings = false;
 };
 

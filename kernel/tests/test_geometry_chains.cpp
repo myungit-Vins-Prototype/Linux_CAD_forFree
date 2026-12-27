@@ -7,6 +7,7 @@
 #include "fk_primitives.h"
 #include "fk_shell.h"
 #include "fk_step.h"
+#include "fk_surface_tools.h"
 #include "fk_tessellate.h"
 #include "fk_test.h"
 #include "fk_transform.h"
@@ -340,4 +341,92 @@ FK_TEST(ExtendedPoseConcaveApex) {
           "RDS",{EdgeId{8},EdgeId{9}},.66462882841005921,.96122453268617392,16,-.066787331966295715);
     chain(elbow(25.43292619753629,32.142612491734326,16.124688929967729,14.972367581262562,24.576613046228886),
           "RDS",{EdgeId{9},EdgeId{7}},.43111597057431938,2.4609167701564729,16,-.097113609455575206);
+}
+
+// La proiezione XY resta la stessa sui due lati, anche a peso variabile.
+// B_1^4 ha massimo 27/64 a un quarto della campata. B_3^4 è speculare.
+// La distanza minima fra i grafici si calcola senza proiettare né triangolare.
+namespace {
+Body freeformWalls(double depth, double weight, bool both, int i, int j, bool split, bool group=false) {
+    Body box=makeBox(Frame3(),20,20,1);
+    for (int k=0;k<=(both?1:0);++k) {
+        const int n=split?9:5;
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        std::vector<double> u(5,0.);
+        if (split) u.insert(u.end(),4,4.);
+        u.insert(u.end(),5,20.);
+        auto v=u;
+        if (k) for (int c=0;c<n+5;++c) v[c]=-u[n+4-c];
+        const auto coord=[split](int a) { return !split ? 5*a : a<=4 ? a : 4+4*(a-4); };
+        for (int a=0;a<n;++a)
+            for (int c=0;c<n;++c) {
+                const int b=k?n-1-c:c;
+                const bool changed=(a==i || (group && a==2)) && (b==j || (group && b==2));
+                const double dz=changed ? depth/(both?2:1) : 0.;
+                poles.emplace_back(coord(a),coord(b),k ? dz : 1.-dz);
+                weights.push_back(changed ? weight : 1.);
+            }
+        box.face(FaceId{k}).surface=std::make_shared<BSplineSurface>(4,4,u,v,n,n,poles,weights);
+    }
+    return box;
+}
+}
+
+FK_TEST(ExtendedPoseFreeformInterference) {
+    // Quattro poli contigui: (B1+B2)'=4(B0³-B2³) si annulla a
+    // t=1/(1+√3), fra due campioni. Invertendo l'indice si usa 1-t.
+    const double t=1./(1.+std::sqrt(3.));
+    const double f=4*t*std::pow(1.-t,3)+6*t*t*std::pow(1.-t,2);
+    const auto far=Transform3::rotation(Vec3(-310,95,41),Vec3(-.7,.4,1),2.13);
+    for (bool group : {false,true}) {
+        const double peak=group ? f*f : 729./4096.;
+        for (bool both : {false,true})
+            for (double weight : {1.,2.})
+                for (bool split : {false,true})
+                    for (int i : {1,3})
+                        for (double ratio : {.999,1.,1.001,1.3}) {
+                            const double threshold=(1.+(weight-1.)*peak)/(weight*peak);
+                            const auto source=freeformWalls(ratio*threshold,weight,both,i,4-i,split,group);
+                            for (const auto &pose : {Transform3(),turn,far}) {
+                                const Body part=readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+                                const auto saved=writeBodyBinary(part);
+                                FK_CHECK(checkBody(part,{true,true}).empty());
+                                const auto issues=checkBody(part,{true,true,true});
+                                if (ratio>1.) {
+                                    FK_CHECK(issues.size()==1 && issues.front().code==CheckCode::FaceCrossing);
+                                } else FK_CHECK(issues.empty());
+                                FK_CHECK(saved==writeBodyBinary(part));
+                            }
+                        }
+    }
+}
+
+FK_TEST(ExtendedPoseFreeformPoleEdit) {
+    for (bool both : {false,true}) {
+        const Body source=freeformWalls(0.,1.,both,1,1,false);
+        const auto saved=writeBodyBinary(source);
+        const auto move=[&](double dz,BodyHistory &history) {
+            std::vector<SurfaceFacePoleChange> edits{{FaceId{0},{{1,1,Vec3(0,0,-dz)}},{}}};
+            if (both) edits.push_back({FaceId{1},{{1,3,Vec3(0,0,dz)}},{}});
+            return editBodyFacesPoles(source,edits,1e-6,&history);
+        };
+        BodyHistory history=makeHistory({&source},source);
+        const auto good=move(both?2.:4.,history);
+        FK_CHECK(checkBody(good,{true,true,true}).empty());
+        FK_CHECK(history.operandCount()==1);
+        auto untouched=makeHistory({&source},source);
+        untouched.declareOrigins(EntityKind::Face,0,{{0,EntityKind::Face,1,HistoryRelation::Generated}});
+        bool rejected=false;
+        try { (void)move(both?3.:6.,untouched); }
+        catch (const std::domain_error &e) {
+            rejected=std::string(e.what()).find("interferenza")!=std::string::npos;
+        }
+        FK_CHECK(rejected);
+        FK_CHECK(untouched.operandCount()==1 && untouched.isDeclared(EntityKind::Face,0));
+        const auto &origins=untouched.origins(EntityKind::Face,0);
+        FK_CHECK(origins.size()==1 && origins.front().index==1 &&
+                 origins.front().relation==HistoryRelation::Generated);
+        FK_CHECK(writeBodyBinary(source)==saved);
+    }
 }

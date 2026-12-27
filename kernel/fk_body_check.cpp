@@ -22,6 +22,7 @@
 #include "fk_surface_algo.h"
 #include "fk_surface_bound_math.h"
 #include "fk_curve_ops.h"
+#include "fk_curve_surface.h"
 #include "fk_intersect.h"
 
 namespace ForgeCad::Kernel {
@@ -676,10 +677,207 @@ static bool crossesTrim(const Body &body, const Edge &edge, FaceId face) {
     });
 }
 
+// L'inviluppo dei poli razionali a pesi positivi esclude pezze che non
+// superano il piano. Sulle altre si provano sezioni esatte anche lontano
+// dal centro del dominio. Il limite contiene il costo dei contatti estesi.
+template<class Test>
+static bool planePatchCrossing(const BSplineSurface &s, const Frame3 &plane, const Box &bounds, Test test) {
+    const auto patches = s.cachedBezierPatches();
+    // La sezione è sul dominio intero. Pezze sorelle e campate
+    // allineate possono quindi riutilizzare lo stesso esito.
+    std::set<double> checkedU{(s.uDomain().lo+s.uDomain().hi)*.5};
+    std::set<double> checkedV{(s.vDomain().lo+s.vDomain().hi)*.5};
+    int budget = 128;
+    const auto visit = [&](const auto &self, const BSplineSurface &p, int depth) -> bool {
+        cancellationPoint();
+        if (budget <= 0 || !patchBox(p).overlaps(bounds)) return false;
+        double lo = 0., hi = 0.;
+        for (int i=0; i<p.uPoleCount(); ++i)
+            for (int j=0; j<p.vPoleCount(); ++j) {
+                const double h=dot(p.pole(i,j)-plane.origin(),plane.zDir());
+                lo=std::min(lo,h);
+                hi=std::max(hi,h);
+            }
+        if (lo >= -linearResolution() || hi <= linearResolution()) return false;
+        --budget;
+        const auto u=p.uDomain(), v=p.vDomain();
+        // La radice può trovarsi sul confine di due sottodomini.
+        const double um=(u.lo+u.hi)*.5, vm=(v.lo+v.hi)*.5;
+        if ((checkedU.insert(um).second && test(s.uIso(um),s.vDomain())) ||
+            (checkedV.insert(vm).second && test(s.vIso(vm),s.uDomain()))) return true;
+        if (depth>=12 || budget<=0) return false;
+        const auto halves=splitPatch(p,depth%2==0);
+        return self(self,halves.first,depth+1) || self(self,halves.second,depth+1);
+    };
+    if (patches)
+        for (const auto &p:*patches) {
+            if (visit(visit,p,0)) return true;
+            if (budget<=0) break;
+        }
+    return false;
+}
+
+// Per una coppia di pezze cerchiamo un cambio di lato su una linea UV
+// della prima. Si accetta solo un punto comune interno ai due rifili.
+// Un salto di ramo della proiezione non basta a dimostrare un incrocio.
+static bool splinePatchCrossing(const Body &body, FaceId first, FaceId second,
+                                const BSplineSurface &a, const BSplineSurface &b) {
+    const double tol=linearResolution();
+    const double fit=marchingFitTolerance();
+    // Invertiamo le due coordinate sul piano tangente, senza cercare
+    // il minimo globale a ogni passo. Una stima fuori dominio o singolare
+    // non può diventare una prova. La conferma usa il supporto esatto.
+    const auto bu=b.uDomain(), bv=b.vDomain();
+    const double uc=(bu.lo+bu.hi)*.5, vc=(bv.lo+bv.hi)*.5;
+    Vec3 center[4]{};
+    b.evaluate(uc,vc,1,center);
+    const auto axis=cross(center[2],center[1]);
+    if (!(norm(axis)>0.)) return false;
+    const auto n=axis/norm(axis);
+    struct Sample { Vec3 p; double h; bool valid; };
+    const auto sample=[&](const Vec2 &uv) {
+        const auto p=a.point(uv.x(),uv.y());
+        double u=uc,v=vc;
+        Vec3 d[4]{};
+        for (int step=0;step<10;++step) {
+            if (step==0) std::copy_n(center,3,d);
+            else b.evaluate(u,v,1,d);
+            const auto r=p-d[0];
+            const double det=dot(cross(d[2],d[1]),n);
+            if (!(det>angularResolution()*norm(d[2])*norm(d[1]))) break;
+            if (norm(cross(n,r))<=fit) return Sample{p,dot(n,r),true};
+            const double un=bu.clamp(u+dot(cross(r,d[1]),n)/det);
+            const double vn=bv.clamp(v+dot(cross(d[2],r),n)/det);
+            if (un==u && vn==v) break;
+            u=un;
+            v=vn;
+        }
+        return Sample{};
+    };
+    const auto test=[&](Vec2 x, Vec2 y, Sample l, Sample r) {
+        if (!l.valid || !r.valid ||
+            !((l.h < -tol && r.h > tol) || (r.h < -tol && l.h > tol))) return false;
+        for (int i=0;i<52;++i) {
+            const auto m=(x+y)*.5;
+            const auto t=sample(m);
+            if (!t.valid) return false;
+            // Uno scarto normale piccolo può ancora spostare la radice
+            // oltre il rifilo se le pareti sono quasi tangenti. Restringi
+            // anche la corda 3D fra i due campioni di segno opposto.
+            if (norm(l.p-r.p)<=fit && std::abs(t.h)<=fit) {
+                SurfaceProjection q;
+                if (!projectPointWithin(b,t.p,tol,q)) return false;
+                // Il punto su una pezza può risultare interno al dominio
+                // dell'altra solo per effetto del residuo di proiezione.
+                // Ciascun rifilo va interrogato sul proprio supporto.
+                return insideTrim(body,first,t.p,tol) && insideTrim(body,second,q.point,tol);
+            }
+            if ((l.h<0.)==(t.h<0.)) { x=m; l=t; }
+            else { y=m; r=t; }
+        }
+        return false;
+    };
+    // Valuta ogni nodo una volta per entrambe le direzioni. I quattro
+    // angoli non appartengono ad alcuna sezione interna.
+    constexpr int maxDegree=8;
+    const auto u=a.uDomain(), v=a.vDomain();
+    const int nu=std::clamp(a.uDegree(),2,maxDegree), nv=std::clamp(a.vDegree(),2,maxDegree);
+    const auto uvAt=[&](int i,int j) {
+        return Vec2(u.lo+u.length()*i/nu, v.lo+v.length()*j/nv);
+    };
+    Sample grid[maxDegree+1][maxDegree+1]{};
+    for (int i=0;i<=nu;++i) {
+        cancellationPoint();
+        for (int j=0;j<=nv;++j)
+            if ((i>0 && i<nu) || (j>0 && j<nv)) grid[i][j]=sample(uvAt(i,j));
+    }
+    for (int axis=0;axis<2;++axis) {
+        const int ni=axis?nv:nu, nj=axis?nu:nv;
+        for (int i=1;i<ni;++i) {
+            Sample prev{};
+            Vec2 last;
+            for (int j=0;j<=nj;++j) {
+                const auto uv=uvAt(axis?j:i,axis?i:j);
+                const auto &curr=grid[axis?j:i][axis?i:j];
+                if (curr.valid && std::abs(curr.h)<=tol) continue;
+                if (prev.valid && test(last,uv,prev,curr)) return true;
+                last=uv;
+                prev=curr;
+            }
+        }
+    }
+
+    // Più poli mossi insieme spostano l'estremo fra i nodi. Raffina
+    // il minimo interno più vicino allo zero, conservando il campione
+    // di partenza per dimostrare un eventuale cambio di lato.
+    Sample start{};
+    Vec2 origin;
+    for (int i=1;i<nu;++i)
+        for (int j=1;j<nv;++j) {
+            const auto &s=grid[i][j];
+            if (!s.valid || std::abs(s.h)<=tol || (start.valid && std::abs(s.h)>=std::abs(start.h))) continue;
+            const auto farther=[&](const Sample &t) {
+                return !t.valid || (s.h>0. ? t.h>s.h+tol : t.h<s.h-tol);
+            };
+            if ((grid[i-1][j].valid || grid[i+1][j].valid) &&
+                (grid[i][j-1].valid || grid[i][j+1].valid) &&
+                farther(grid[i-1][j]) && farther(grid[i+1][j]) &&
+                farther(grid[i][j-1]) && farther(grid[i][j+1])) {
+                start=s;
+                origin=uvAt(i,j);
+            }
+        }
+    if (!start.valid) return false;
+    auto best=start;
+    auto at=origin;
+    for (int step=0;step<12;++step) {
+        cancellationPoint();
+        const double scale=std::ldexp(1.,-step-1);
+        for (const Vec2 delta : {Vec2(u.length()*scale/nu,0.),Vec2(0.,v.length()*scale/nv)}) {
+            const auto base=at;
+            for (const auto uv : {base-delta,base+delta}) {
+                const auto t=sample(uv);
+                if (!t.valid || !(start.h>0. ? t.h<best.h : t.h>best.h)) continue;
+                if (start.h>0. ? t.h < -tol : t.h > tol) return test(origin,uv,start,t);
+                best=t;
+                at=uv;
+            }
+        }
+    }
+    return false;
+}
+
+// Gerarchie dei box delle pezze già in cache. Il costo della ricerca è
+// limitato anche per offset con decine di migliaia di campate.
+static bool splineCrossing(const Body &body, FaceId first, FaceId second) {
+    if (first.index>second.index) std::swap(first,second);
+    const auto &a=static_cast<const BSplineSurface &>(*body.face(first).surface);
+    const auto &b=static_cast<const BSplineSurface &>(*body.face(second).surface);
+    if (&a==&b) return false;
+    const auto ta=a.cachedPatchTree(), tb=b.cachedPatchTree();
+    const auto pa=a.cachedBezierPatches(), pb=b.cachedBezierPatches();
+    if (!ta || !tb || ta->nodes.empty() || tb->nodes.empty() || !pa || !pb) return false;
+    int budget=24;
+    const auto visit=[&](const auto &self, int i,int j) -> bool {
+        if (!budget) return false;
+        cancellationPoint();
+        const auto &x=ta->nodes[i], &y=tb->nodes[j];
+        const Box bx{x.lo,x.hi}, by{y.lo,y.hi};
+        if (!bx.overlaps(by)) return false;
+        if (x.leaf<0 && (y.leaf>=0 || bx.diagonal()>=by.diagonal()))
+            return self(self,x.first,j) || self(self,x.second,j);
+        if (y.leaf<0) return self(self,i,y.first) || self(self,i,y.second);
+        --budget;
+        const auto &p=(*pa)[x.leaf], &q=(*pb)[y.leaf];
+        return splinePatchCrossing(body,first,second,p,q) || splinePatchCrossing(body,second,first,q,p);
+    };
+    return visit(visit,0,0);
+}
+
 // Alcune interferenze cominciano e terminano su un bordo comune o
 // rimangono interne alla pezza. Cerca un testimone su sezioni esatte.
 // Una sezione non basta a escludere tutte le intersezioni.
-static bool sectionCrossing(const Body &body, FaceId source, FaceId target) {
+static bool sectionCrossing(const Body &body, FaceId source, FaceId target, const Box &bounds) {
     const auto &s = *body.face(source).surface;
     const auto &plane = static_cast<const Plane &>(*body.face(target).surface);
     const auto n = plane.frame().zDir();
@@ -712,7 +910,8 @@ static bool sectionCrossing(const Body &body, FaceId source, FaceId target) {
         return test(s.uIso(u),v) || test(s.uIso(u+kPi),v);
     }
     const auto u=s.uDomain(), v=s.vDomain();
-    return test(s.uIso((u.lo+u.hi)*.5),v) || test(s.vIso((v.lo+v.hi)*.5),u);
+    return test(s.uIso((u.lo+u.hi)*.5),v) || test(s.vIso((v.lo+v.hi)*.5),u)
+        || planePatchCrossing(static_cast<const BSplineSurface &>(s),plane.frame(),bounds,test);
 }
 
 std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
@@ -752,8 +951,10 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
                 auto source=item.face, target=at->face;
                 if (body.face(source).surface->type()==SurfaceType::Plane) std::swap(source,target);
                 const auto kind=body.face(source).surface->type();
-                if (body.face(target).surface->type()==SurfaceType::Plane &&
-                    (kind==SurfaceType::Cone || kind==SurfaceType::BSpline) && sectionCrossing(body,source,target))
+                const auto other=body.face(target).surface->type();
+                if ((other==SurfaceType::Plane && (kind==SurfaceType::Cone || kind==SurfaceType::BSpline)
+                     && sectionCrossing(body,source,target,target==at->face ? at->box : item.box)) ||
+                    (other==SurfaceType::BSpline && kind==SurfaceType::BSpline && splineCrossing(body,source,target)))
                     return {{CheckCode::FaceCrossing, "interferenza fra le facce " + std::to_string(source.index)
                              + " e " + std::to_string(target.index)}};
                 continue;

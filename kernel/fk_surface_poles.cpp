@@ -174,7 +174,7 @@ Body editBodyFacesPoles(const Body &source, const std::vector<SurfaceFacePoleCha
                            std::max({tolerance,source.vertex(entry.first).tolerance,source.edge(edge).tolerance}),
                        "poli: spostamento incompatibile con un vertice condiviso");
     }
-    const auto issues = checkBody(result, {true, true});
+    const auto issues = checkBody(result, {true, true, true});
     if (!issues.empty())
         throw std::domain_error("poli: superficie non valida: " + issues.front().message);
     if (history)
