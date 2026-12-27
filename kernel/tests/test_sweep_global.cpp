@@ -3,6 +3,8 @@
 #include "fk_mass.h"
 #include "fk_nurbs.h"
 #include "fk_sweep.h"
+#include "fk_revolve.h"
+#include "fk_precision.h"
 #include "fk_test.h"
 using namespace ForgeCad::Kernel;
 using namespace fktest;
@@ -200,13 +202,13 @@ struct SweepPath {
     Frame3 frame;
     bool rational;
     std::vector<PathSegment> segments;
+    int cuts = 2;
 
     Vec3 point(double x, double y) const { return frame.origin() + x * frame.xDir() + y * frame.yDir(); }
     void line(Vec3 p, Vec3 q) {
-        const auto middle = (p + q) * .5;
-        for (auto v : {middle, q}) {
-            segments.push_back({std::make_shared<Line<3>>(p, v-p), {0., distance(p,v)}});
-            p = v;
+        for (int i = 0; i < cuts; ++i) {
+            const auto u = p+(q-p)*(double(i)/cuts), v = p+(q-p)*(double(i+1)/cuts);
+            segments.push_back({std::make_shared<Line<3>>(u, v-u), {0., distance(u,v)}});
         }
     }
     void arc(Vec3 center, double radius, double start, double span) {
@@ -217,16 +219,16 @@ struct SweepPath {
             auto curve = std::make_shared<BSplineCurve<3>>(toBSpline(*circle,0,span));
             segments.push_back({curve,curve->domain()});
         } else {
-            segments.push_back({circle,{0.,span*.5}});
-            segments.push_back({circle,{span*.5,span}});
+            for (int i = 0; i < cuts; ++i)
+                segments.push_back({circle,{span*i/cuts,span*(i+1)/cuts}});
         }
     }
 };
 
 void checkRectangularSweep(const SweepPath &path, const Frame3 &start, double w, double outside, double height,
-                           double straight, double rho, double turn, bool valid) {
+                           double straight, double rho, double turn, bool valid, double below = 0.) {
     ProfileRegion profile;
-    const Vec2 p(-w,0), q(outside,0), r(outside,height), s(-w,height);
+    const Vec2 p(-w,-below), q(outside,-below), r(outside,height-below), s(-w,height-below);
     profile.outer.segments = {lineSegment(p,q),lineSegment(q,r),lineSegment(r,s),lineSegment(s,p)};
     try {
         const Body result = sweepRegions(start,{profile},path.segments);
@@ -273,5 +275,48 @@ FK_TEST(SweepOmegaRemoteIntersection) {
         path.arc(origin,rho,-d,kPi+2*d);
         path.line(q,q+length*radial(3*kHalfPi+d));
         checkRectangularSweep(path,Frame3(first,tangent,radial(-d)),w,.6,1.5,2*length,rho,kPi+2*d,ratio<1);
+    }
+}
+
+FK_TEST(SweepInclinedShortGenerators) {
+    // Omega 41 e 55. La quota assiale della parete è circa 1,5 mm,
+    // ma gli estremi sono ricavati a oltre 40 mm dall'origine.
+    struct Case {
+        double rho, d, w, outer, h1, h2, length;
+        int cuts;
+        Vec3 origin, axis;
+    };
+    for (const auto &c : {
+        Case{1.5088894906453789,.58417332037352021,1.3646750464444501,2.2539097917266191,
+             .32397605534642937,1.1722437722608448,.065438045128506761,2,
+             {-36.363294045440853,-17.071229079738259,-2.0947141340002418},
+             {-.53816751823570141,-.82329362375505599,.18045312798700514}},
+        Case{1.4602285691536965,.5764477928867564,1.3176185069714472,2.407244768552482,
+             1.2153525077505039,.22884979962836952,.065809576219118468,3,
+             {21.435362845659256,-37.76153395883739,-11.38429082930088},
+             {-.71304407113497148,.51615345152735026,.47450370609265968}}}) {
+        SweepPath path{Frame3(c.origin,c.axis,{1,.1,.2}),false,{},c.cuts};
+        const auto radial = [&](double t) { return std::cos(t)*path.frame.xDir()+std::sin(t)*path.frame.yDir(); };
+        const auto tangent = [&](double t) { return -std::sin(t)*path.frame.xDir()+std::cos(t)*path.frame.yDir(); };
+        const auto end = [&](double t, double offset) {
+            return path.point(c.rho*std::cos(t)-offset*std::sin(t),c.rho*std::sin(t)+offset*std::cos(t));
+        };
+        const auto first = end(-c.d,-c.length);
+        path.line(first,end(-c.d,0));
+        path.arc(c.origin,c.rho,-c.d,kPi+2*c.d);
+        path.line(end(kPi+c.d,0),end(kPi+c.d,c.length));
+        checkRectangularSweep(path,Frame3(first,tangent(-c.d),radial(-c.d)),c.w,c.outer,c.h1+c.h2,
+                              2*c.length,c.rho,kPi+2*c.d,true,c.h1);
+    }
+}
+
+FK_TEST(SweepRevolutionPreservesShallowCones) {
+    const Frame3 frame({40,-33,12},{.2,.9,.4},{1,.1,.2});
+    for (double slope : {0., 4.e-12, 4.e-9, -4.e-9}) {
+        const auto segment = lineSegment({2,0},{2+slope,1});
+        const auto body = makeSheetRevolution(frame,{ProfileLoop{{segment}}},kTwoPi);
+        const auto type = body.face(body.faces().front()).surface->type();
+        FK_CHECK(type == (slope == 0 ? SurfaceType::Cylinder :
+                         std::abs(slope) < angularResolution() ? SurfaceType::Revolution : SurfaceType::Cone));
     }
 }

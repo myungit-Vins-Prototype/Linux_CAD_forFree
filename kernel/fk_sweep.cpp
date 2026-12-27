@@ -553,7 +553,7 @@ void addLoop(ProfileData &data, const Frame3 &frame, const ProfileLoop &loop, bo
     data.region.push_back(region);
 }
 
-Body sweep(const Frame3 &profileFrame, const ProfileData &profile, bool sheet, const std::vector<PathSegment> &path, SweepOrientation orientation, FaceAliases *labels) {
+Body sweep(const Frame3 &profileFrame, const ProfileData &profile, bool sheet, const std::vector<PathSegment> &path, SweepOrientation orientation, FaceAliases *labels) try {
     const PathFrames frames(path, orientation, profileFrame.zDir());
     const int K = frames.count();
     const bool closedPath = frames.closed();
@@ -739,11 +739,24 @@ Body sweep(const Frame3 &profileFrame, const ProfileData &profile, bool sheet, c
                         Vec3 footB;
                         const double rhoB = radial(b, footB), zB = dot(b - center, axis);
                         const Vec2 d2(rhoB - rhoA, zB - zA);
-                        if (std::fabs(d2.x()) <= 64.0 * kMachineEpsilon * norm(d2)) surface = std::make_shared<CylindricalSurface>(Frame3(center, axis, xRef), rhoA);
-                        else if (std::fabs(d2.y()) <= 64.0 * kMachineEpsilon * norm(d2)) surface = std::make_shared<Plane>(Frame3(center + zA * axis, axis, xRef));
-                        else {
+                        // I raggi provengono da punti globali. La direzione della retta
+                        // conserva invece la pendenza anche quando si perdono cifre
+                        // sottraendo gli estremi. Richiedere entrambe le verifiche.
+                        const Vec3 tangent = static_cast<const Line<3> &>(basis).direction();
+                        const double roundoff = 64. * kMachineEpsilon;
+                        const double budget = std::min(angularResolution() * norm(d2),
+                            roundoff * (norm(a) + norm(center) + norm(dir)));
+                        if (std::abs(d2.x()) <= budget && norm(cross(tangent, axis)) <= roundoff) {
+                            surface = std::make_shared<CylindricalSurface>(Frame3(center, axis, xRef), rhoA);
+                        } else if (std::abs(d2.y()) <= budget && std::abs(dot(tangent, axis)) <= roundoff) {
+                            surface = std::make_shared<Plane>(Frame3(center + zA * axis, axis, xRef));
+                        } else {
                             const Vec2 g = d2.y() > 0.0 ? d2 : -d2;
-                            surface = std::make_shared<ConicalSurface>(Frame3(center + zA * axis, axis, xRef), std::atan2(g.x(), g.y()), rhoA);
+                            const double angle = std::atan2(g.x(), g.y());
+                            // Nel dominio escluso dal costruttore resta la superficie
+                            // razionale esatta, senza appiattire un cono molto sottile.
+                            if (std::abs(angle) > angularResolution() && std::abs(angle) < kHalfPi - angularResolution())
+                                surface = std::make_shared<ConicalSurface>(Frame3(center + zA * axis, axis, xRef), angle, rhoA);
                         }
                     }
                 } else if (basis.type() == CurveType::Circle) {
@@ -956,6 +969,8 @@ Body sweep(const Frame3 &profileFrame, const ProfileData &profile, bool sheet, c
     const std::vector<CheckIssue> issues = checkBody(body);
     if (!issues.empty()) throw std::domain_error("sweep: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     return body;
+} catch (const std::invalid_argument &e) {
+    throw std::domain_error(std::string("sweep: ") + e.what());
 }
 
 }

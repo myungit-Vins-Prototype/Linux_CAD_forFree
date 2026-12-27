@@ -97,15 +97,22 @@ void revolveLoops(const Frame3 &frame, const std::vector<ProfileLoop> &loops, bo
             const Curve<2> &basis = basisOf(*segment.curve);
             SurfacePtr surface;
             if (basis.type() == CurveType::Line) {
-                const Vec2 d = b - a;
-                if (std::fabs(d.x()) <= 1e-12 * norm(d)) {
+                // Il meridiano è già in coordinate locali. Non sottrarre
+                // due punti quasi coincidenti per recuperare la pendenza.
+                const Vec2 d = static_cast<const Line<2> &>(basis).direction();
+                if (d.x() == 0.) {
                     surface = std::make_shared<CylindricalSurface>(Frame3(O, Z, X), a.x());
-                } else if (std::fabs(d.y()) <= 1e-12 * norm(d)) {
+                } else if (d.y() == 0.) {
                     surface = std::make_shared<Plane>(Frame3(O + a.y() * Z, Z, X));
                 } else {
-                    // Generatrice orientata verso +Z: il semiangolo ha il coseno positivo.
                     const Vec2 g = d.y() > 0.0 ? d : -d;
-                    surface = std::make_shared<ConicalSurface>(Frame3(O + a.y() * Z, Z, X), std::atan2(g.x(), g.y()), a.x());
+                    const double angle = std::atan2(g.x(), g.y());
+                    if (std::abs(angle) > angularResolution() && std::abs(angle) < kHalfPi - angularResolution())
+                        surface = std::make_shared<ConicalSurface>(Frame3(O + a.y() * Z, Z, X), angle, a.x());
+                    else
+                        surface = std::make_shared<RevolutionSurface>(embedCurve(
+                            std::make_shared<TrimmedCurve<2>>(segment.curve, segment.range.lo, segment.range.hi),
+                            Frame3(O, -Y, X)), O, Z);
                 }
             } else if (basis.type() == CurveType::Circle) {
                 const auto &c = static_cast<const Circle<2> &>(basis);
