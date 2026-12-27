@@ -7,10 +7,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <set>
 namespace ForgeCad::Kernel::detail {
 namespace {
 const double inf = std::numeric_limits<double>::infinity();
@@ -794,7 +796,11 @@ bool Validator::monotone(const std::vector<Cell> &patches, double gap, double to
         const I determinant = x * z - sqr(y);
         if (!(x.lo > 0) || !(z.lo > 0) || !(determinant.lo > 0))
             continue;
-        const I eigen = determinant / (x + z);
+        // Due limiti inferiori indipendenti. Gershgorin evita di perdere
+        // un fattore due quando le diagonali sono quasi uguali.
+        const I traceBound = determinant / (x + z);
+        const I gershgorin = I(std::min(x.lo, z.lo)) - I(std::max(std::abs(y.lo), std::abs(y.hi)));
+        const I eigen = gershgorin.lo > traceBound.lo ? gershgorin : traceBound;
         if (!(eigen.lo > 0))
             continue;
         const auto boundNorm = [](Vec3 x) {
@@ -958,7 +964,43 @@ bool Validator::certifyRegion(const Family &f, const Rect &r) {
                 totalGap = totalGap + I(edgeGap(trim(a), trim(b), along, ah, bh));
             }
         }
-    return finite(totalGap) && monotone(query, totalGap.hi, f.tolerance);
+    if (!finite(totalGap) || query.empty())
+        return false;
+    if (monotone(query, totalGap.hi, f.tolerance))
+        return true;
+
+    // Una sola riparametrizzazione crescente per asse. Una giunzione
+    // a T darebbe due scale diverse allo stesso intervallo. In quel
+    // caso resta disponibile la normale suddivisione del validatore.
+    std::map<double, double> su, sv;
+    for (const auto &p : query) {
+        su.try_emplace(p.box.u0, 0.);
+        su.try_emplace(p.box.u1, 0.);
+        sv.try_emplace(p.box.v0, 0.);
+        sv.try_emplace(p.box.v1, 0.);
+    }
+    if (su.size() < 2 || sv.size() < 2 || query.size() != (su.size() - 1) * (sv.size() - 1))
+        return false;
+    std::set<std::pair<double, double>> used;
+    for (const auto &p : query) {
+        auto u = su.find(p.box.u0), v = sv.find(p.box.v0);
+        if (std::next(u) == su.end() || std::next(u)->first != p.box.u1 ||
+            std::next(v) == sv.end() || std::next(v)->first != p.box.v1 ||
+            !used.emplace(p.box.u0, p.box.v0).second)
+            return false;
+        prepare(p.net);
+        u->second = std::max(u->second, norm(midpoint(p.net.du)));
+        v->second = std::max(v->second, norm(midpoint(p.net.dv)));
+    }
+    for (auto &p : query) {
+        const double du = su.at(p.box.u0), dv = sv.at(p.box.v0);
+        if (!(du > 0) || !(dv > 0) || !std::isfinite(du) || !std::isfinite(dv))
+            return false;
+        // monotone usa solo le ampiezze. I net e i limiti delle
+        // discontinuità sui bordi rimangono quelli già verificati.
+        p.box = {0, du, 0, dv};
+    }
+    return monotone(query, totalGap.hi, f.tolerance);
 }
 bool Validator::separated(const Node &a, const Node &b) {
     if (apart(a.bounds, b.bounds))

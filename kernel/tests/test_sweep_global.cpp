@@ -194,3 +194,84 @@ FK_TEST(SweepGlobalFailureDoesNotPublishAliases) {
         sweepRegions(start, {circleRegion(.5)}, {{path, path->domain()}}, SweepOrientation::Frenet, &labels));
     FK_CHECK(labels.empty());
 }
+
+namespace {
+struct SweepPath {
+    Frame3 frame;
+    bool rational;
+    std::vector<PathSegment> segments;
+
+    Vec3 point(double x, double y) const { return frame.origin() + x * frame.xDir() + y * frame.yDir(); }
+    void line(Vec3 p, Vec3 q) {
+        const auto middle = (p + q) * .5;
+        for (auto v : {middle, q}) {
+            segments.push_back({std::make_shared<Line<3>>(p, v-p), {0., distance(p,v)}});
+            p = v;
+        }
+    }
+    void arc(Vec3 center, double radius, double start, double span) {
+        auto x = std::cos(start)*frame.xDir() + std::sin(start)*frame.yDir();
+        auto y = -std::sin(start)*frame.xDir() + std::cos(start)*frame.yDir();
+        auto circle = std::make_shared<Circle<3>>(center,x,y,radius);
+        if (rational) {
+            auto curve = std::make_shared<BSplineCurve<3>>(toBSpline(*circle,0,span));
+            segments.push_back({curve,curve->domain()});
+        } else {
+            segments.push_back({circle,{0.,span*.5}});
+            segments.push_back({circle,{span*.5,span}});
+        }
+    }
+};
+
+void checkRectangularSweep(const SweepPath &path, const Frame3 &start, double w, double outside, double height,
+                           double straight, double rho, double turn, bool valid) {
+    ProfileRegion profile;
+    const Vec2 p(-w,0), q(outside,0), r(outside,height), s(-w,height);
+    profile.outer.segments = {lineSegment(p,q),lineSegment(q,r),lineSegment(r,s),lineSegment(s,p)};
+    try {
+        const Body result = sweepRegions(start,{profile},path.segments);
+        FK_CHECK(valid);
+        FK_CHECK(checkBody(result,{true,true}).empty());
+        // Pappo: la lunghezza va misurata sul percorso del baricentro.
+        const double volume = (w+outside)*height*(straight + turn*(rho + (outside-w)*.5));
+        FK_CHECK_NEAR(massProperties(result).volume,volume,1.e-6*volume);
+    } catch (const std::domain_error &) {
+        FK_CHECK(!valid);
+    }
+}
+} // namespace
+
+FK_TEST(SweepRoundedRectangleCollapse) {
+    constexpr double rho = 3., a = 47., b = 22.;
+    for (bool rational : {false,true}) {
+        SweepPath path{rational ? Frame3({14,-7,31},{.3,-1,.8},{1,.1,.2}) : Frame3(), rational, {}};
+        const auto at = [&](double x,double y) { return path.point(x,y); };
+        path.line(at(a+rho,-b),at(a+rho,b));
+        path.arc(at(a,b),rho,0,kHalfPi);
+        path.line(at(a,b+rho),at(-a,b+rho));
+        path.arc(at(-a,b),rho,kHalfPi,kHalfPi);
+        path.line(at(-a-rho,b),at(-a-rho,-b));
+        path.arc(at(-a,-b),rho,kPi,kHalfPi);
+        path.line(at(-a,-b-rho),at(a,-b-rho));
+        path.arc(at(a,-b),rho,3*kHalfPi,kHalfPi);
+        const Frame3 start(at(a+rho,-b),path.frame.yDir(),path.frame.xDir());
+        for (double ratio : {.995,1.005})
+            checkRectangularSweep(path,start,ratio*rho,.4,2.5,4*(a+b),rho,kTwoPi,ratio<1);
+    }
+}
+
+FK_TEST(SweepOmegaRemoteIntersection) {
+    constexpr double rho = 4., w = 1.2, d = .52;
+    const double limit = (rho-w)*std::cos(d)/std::sin(d);
+    for (bool rational : {false,true}) for (double ratio : {.997,1.003}) {
+        SweepPath path{rational ? Frame3() : Frame3({37,-22,13},{.2,.9,.4},{1,.1,.2}), rational, {}};
+        const auto radial = [&](double t) { return std::cos(t)*path.frame.xDir()+std::sin(t)*path.frame.yDir(); };
+        const double length = ratio*limit;
+        const Vec3 origin = path.frame.origin(), p = origin+rho*radial(-d), q = origin+rho*radial(kPi+d);
+        const auto tangent = radial(kHalfPi-d), first = p-length*tangent;
+        path.line(first,p);
+        path.arc(origin,rho,-d,kPi+2*d);
+        path.line(q,q+length*radial(3*kHalfPi+d));
+        checkRectangularSweep(path,Frame3(first,tangent,radial(-d)),w,.6,1.5,2*length,rho,kPi+2*d,ratio<1);
+    }
+}

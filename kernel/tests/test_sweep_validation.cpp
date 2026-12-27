@@ -202,3 +202,25 @@ FK_TEST(SweepAtlasParallelBudgetsMatchSerial) {
     --options.maxVisits;
     compare(false);
 }
+
+FK_TEST(SweepRescaleRequiresAlignedIntervals) {
+    // Le due strisce hanno velocità parametriche molto diverse.
+    // Lo scarto ai bordi richiede il secondo certificato. Senza
+    // suddivisioni, la versione con giunzione a T deve fermarsi.
+    SweepSurfaceValidationOptions options;
+    options.maxDepth = 0;
+    for (bool transpose : {false, true}) {
+        const auto strip = [&](int side, double lo, double hi) {
+            double a = side ? 1. - 1.e-9 : 0., b = side ? 101. : 1.;
+            auto c = transpose ? rectangle(lo, hi, a, b) : rectangle(a, b, lo, hi);
+            (transpose ? c.v : c.u) = {double(side), double(side + 1)};
+            return c;
+        };
+        const auto a = strip(0, 0., 1.), b = strip(1, 0., .5), c = strip(1, .5, 1.);
+        const auto bad = validateSweepSurfaces({a, b, c}, options);
+        FK_CHECK(bad.status == SweepSurfaceValidationStatus::Unresolved);
+        FK_CHECK(bad.diagnostic == "limite suddivisione superfici sweep raggiunto");
+        const auto good = validateSweepSurfaces({strip(0, 0., .5), strip(0, .5, 1.), b, c}, options);
+        FK_CHECK(good.status == SweepSurfaceValidationStatus::Certified);
+    }
+}
