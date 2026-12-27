@@ -4644,7 +4644,10 @@ double draftShellSections(const DraftShellCase &c,double t) {
         for(int i=0;i<4;++i) if(c.axial&(1<<i)) {
             const bool x=at(i/2)>side,y=at(2+i%2)>side;
             double radius=rho;
-            if (x && y && c.r==c.rv) {
+            if (x && y && c.a==0. && c.open && upper && c.r==c.rv) {
+                // Senza pendenza le sezioni concentriche si scambiano a r=R-t.
+                radius=c.r-inset;
+            } else if (x && y && c.r==c.rv) {
                 // La calotta esterna ha sezioni circolari a centro mobile.
                 const double sign=upper ? 1. : -1., pole=upper ? limit : t;
                 const double h=r*(1.-sign*s), m=c.rv-(pole-c.z0)*slope-t/co;
@@ -4669,7 +4672,7 @@ double draftShellSections(const DraftShellCase &c,double t) {
     };
     std::vector<double> cuts{t,limit};
     auto split=[&](double z){if(t<z && z<limit) cuts.push_back(z);};
-    split(lo);split(hi);split(c.z0+(c.rv-t/co)/slope);
+    split(lo);split(hi);if (slope!=0.) split(c.z0+(c.rv-t/co)/slope);
     if (c.open && t<c.r) split(c.h-c.r+c.r*std::sin(c.a+std::acos(1.-t/c.r)));
     for(bool upper:{false,true}) {
         const double center=upper ? c.h-c.r : c.r;
@@ -5119,6 +5122,32 @@ FK_TEST(DraftTopCapCurvature) {
             const auto body=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
             checkParallelCaps(body,t,4);
             checkDraftVolume(body,draftShellSections(c,0.)-draftShellSections(c,t));
+        }
+    }
+}
+
+FK_TEST(DraftTrayStraightOpenRounds) {
+    for (int kind=0;kind<4;++kind) {
+        const int upper=kind==0 ? 1 : kind==1 ? 5 : 15;
+        const int lower=kind==3 ? 15 : 0;
+        const DraftShellCase c{0,30,25,20,2.,2.,0.,0.,1.,upper,lower,kind<2?1:15,false,true,upper,lower};
+        const auto src=roundedBlank(c);
+        const auto volume=draftShellSections(c,0.);
+        for (auto pose:{Transform3(),draftPose,capMirror}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            std::vector<FaceId> removed;
+            for (auto f:body.faces()) {
+                const auto &face=body.face(f);
+                if (face.surface->type()==SurfaceType::Plane &&
+                    dot(face.surface->normal(0,0),pose.applyToVector(draftZ))*(face.sense?1.:-1.)>.99) removed.push_back(f);
+            }
+            FK_CHECK(removed.size()==1);
+            for (double t:{.5,1.,1.5,1.999,2.001,2.5}) {
+                BodyHistory history;
+                const auto shell=shellBody(body,removed,t,&history);
+                checkDraftVolume(shell,volume-draftShellSections(c,t));
+                checkShellRounds(shell,history,0);
+            }
         }
     }
 }

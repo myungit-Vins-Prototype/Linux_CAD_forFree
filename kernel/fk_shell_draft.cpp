@@ -228,7 +228,9 @@ std::map<int, int> identifyFaces(const Body &b, const Body &inner, const BodyHis
     }
     for (auto id : inner.faces())
         if (!sources.count(id.index)) {
-            requireSupport(inner.face(id).surface->type() == SurfaceType::Torus || inner.face(id).surface->type() == SurfaceType::BSpline);
+            requireSupport(inner.face(id).surface->type() == SurfaceType::Torus ||
+                           inner.face(id).surface->type() == SurfaceType::Sphere ||
+                           inner.face(id).surface->type() == SurfaceType::BSpline);
             std::set<int> ids;
             for (auto f : neighbours(inner, id)) ids.insert(sources.at(f.index));
             for (auto patch : patches) {
@@ -281,6 +283,13 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
                            std::abs(a.radius() - c.radius() + t) <= eps);
             break;
         }
+        case SurfaceType::Sphere: {
+            const auto &a = static_cast<const SphericalSurface &>(s);
+            const auto &c = static_cast<const SphericalSurface &>(*source.surface);
+            requireSupport(face.sense && source.sense && distance(a.frame().origin(),c.frame().origin())<=eps &&
+                           std::abs(a.radius()-c.radius()+t)<=eps);
+            break;
+        }
         case SurfaceType::Torus: {
             const auto &a = static_cast<const ToroidalSurface &>(s),
                        &c = static_cast<const ToroidalSurface &>(*source.surface);
@@ -319,7 +328,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             planes.push_back(id);
             continue;
         }
-        if (type == SurfaceType::Torus || type == SurfaceType::BSpline) {
+        if (type == SurfaceType::Torus || type == SurfaceType::BSpline || type == SurfaceType::Sphere) {
             patches.push_back(id);
             continue;
         }
@@ -361,19 +370,23 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     // Il primo fianco ne fissa il verso dalla base larga alla stretta.
     // Le verifiche successive richiedono la stessa pendenza su tutti i lati.
     if (cones.empty()) {
-        requireSupport(removed.size() == 1 && patches.empty() &&
+        requireSupport(removed.size() == 1 &&
                        b.face(removed.front()).surface->type() == SurfaceType::Plane);
         z = outward(b.face(removed.front()));
         for (auto f : planes) {
             const auto n = outward(b.face(f));
             if (norm(cross(n, z)) <= ang) continue;
             const double rate = dot(n, z);
-            requireSupport(std::abs(rate) > ang && std::abs(rate) < 1.);
+            if (std::abs(rate)<=ang) break;
+            requireSupport(std::abs(rate)<1.);
             if (rate < 0.) z = -z;
             angle = std::asin(std::abs(rate));
             break;
         }
-        requireSupport(angle > ang);
+        // Nel prisma retto anche i raccordi assiali sono cilindri.
+        // La coppia dei piani tangenti identifica ciascun bordo.
+        for (auto id : patches)
+            requireSupport(angle==0. && b.face(id).surface->type()==SurfaceType::Sphere);
     }
     const double sine = std::sin(angle), cosine = std::cos(angle);
     FaceId start, end;
@@ -414,13 +427,25 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     bool toroidal = false;
     std::set<int> activeCaps;
     for (auto &[key, id] : transverse) {
-        requireSupport(key.first == start.index || key.first == end.index || key.second == start.index ||
+        requireSupport(angle==0. || key.first == start.index || key.first == end.index || key.second == start.index ||
                        key.second == end.index);
         if (!removed.empty() && (key.first == removed[0].index || key.second == removed[0].index)) continue;
         double r = static_cast<const CylindricalSurface &>(*b.face(id).surface).radius() - t;
         if (r > eps) horizontal.emplace(key, r);
     }
     for (auto patch : patches) {
+        if (b.face(patch).surface->type()==SurfaceType::Sphere) {
+            requireSupport(angle==0. && b.face(patch).sense);
+            const auto &sphere=static_cast<const SphericalSurface &>(*b.face(patch).surface);
+            const auto adjacent=neighbours(b,patch);
+            requireSupport(adjacent.size()==3);
+            for (auto f:adjacent) {
+                const auto *c=dynamic_cast<const CylindricalSurface *>(b.face(f).surface.get());
+                requireSupport(c && std::abs(c->radius()-sphere.radius())<=eps &&
+                               norm(cross(sphere.frame().origin()-c->frame().origin(),c->frame().zDir()))<=eps);
+            }
+            continue;
+        }
         FaceId base, cone, flat;
         std::vector<FaceId> walls;
         double radius = 0.;
@@ -490,6 +515,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                               det;
         corners.push_back(p);
         auto key = pairOf(l.index, r.index);
+        if (angle==0. && transverse.count(key)) continue;
         if (!cones.count(key)) {
             auto adj = neighbours(b, l);
             requireSupport(std::find(adj.begin(), adj.end(), r) != adj.end());
@@ -576,7 +602,9 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         roll(all);
     }
     BodyHistory stage;
-    auto inner = draftFaces(blank, draftSideFaces(blank, z), origin + shift * z, z, angle, &stage);
+    if (angle==0.) stage=sameIndexHistory(blank,blank);
+    auto inner = angle==0. ? std::move(blank) :
+        draftFaces(blank, draftSideFaces(blank, z), origin + shift * z, z, angle, &stage);
     auto sources = identifyFaces(b, inner, stage, parents, cones, transverse, patches, z, sine);
     for (const auto &lens : lenses) {
         for (auto parent : {lens.cylinder, lens.back})

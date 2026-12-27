@@ -34,6 +34,10 @@ Si maggiorano i coefficienti dell'operatore di curvatura per intervalli nella qu
 
 `DraftTopCapCurvature` e `DraftShellResidualRounds` provano i due lati a ±0,001 mm, anche su 501 e 1043, e conservano i controlli ai vecchi limiti. rb [0,2200) e sh [0,600) invariati.
 
+### Apertura senza sformo
+
+Il ricostruttore dell'utensile di svuotamento ammette pendenza nulla. Distingue i raccordi longitudinali dai trasversali tramite il piano aperto e gli appoggi. Verifica assi, raggi, incidenze e basi prima di prolungare l'utensile. `DraftTrayStraightOpenRounds` copre le quattro reti richieste con tre pose, volume e tangenze a sei spessori da 0,5 a 2,5 mm inclusi 1,999 e 2,001. rb [0,2200) e sh [0,600) invariati.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono
