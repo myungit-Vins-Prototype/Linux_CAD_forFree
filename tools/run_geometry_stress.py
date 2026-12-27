@@ -49,9 +49,10 @@ POSES = ('standard', 'far', 'x45', 'x90')
 
 
 def rounded_volume_error(row, completed):
-    """Integrale indipendente al terzo stadio, anche se la booleana successiva fallisce."""
+    """Integrale indipendente per sezioni prima e dopo la booleana."""
     seq = row['seq'][:3]
-    if seq not in ('RDS', 'RSD', 'SRD') or len(completed) < 3:
+    before_draft = seq in ('RID', 'IRD', 'RUD', 'URD')
+    if len(completed) < 3 or (not before_draft and seq not in ('RDS', 'RSD', 'SRD')):
         return ''
     s, r, w = row['scale'], row['radius'], row['wall']
     x, y, h = 30*s, 22*s, 12*s
@@ -69,8 +70,31 @@ def rounded_volume_error(row, completed):
             cuts.insert(1, radius/slope)
         return sum((v-u)*(area(u) + 4*area((u+v)/2) + area(v))/6 for u, v in zip(cuts, cuts[1:]))
 
+    # L'intersezione taglia a x=24s prima dello sformo. L'unione
+    # aggiunge un risalto sotto la base, anch'esso sformato.
+    if 'I' in seq:
+        x = 24*s
     expected = integral(x, y, r, 0., rate)
-    if seq == 'RDS':
+    if before_draft:
+        def boss(inset, top):
+            # Tronco di cono fra top-2s e top. Nella cavità entrambe
+            # le quote salgono di w e il raggio arretra di w/cos(a).
+            if 'U' not in seq:
+                return 0.
+            upper = 2*s - inset - top*rate
+            lower = upper + 2*s*rate
+            return math.pi*(2*s)/3 * (upper**2 + upper*lower + lower**2)
+
+        expected += boss(0., 0.)
+        actual = float(completed[2].split()[2])
+        if not math.isclose(actual, expected, rel_tol=1e-8):
+            return f'{seq} volume {actual:.17g}, integrale delle sezioni {expected:.17g}'
+        if len(completed) < 4:
+            return ''
+        if 'U' in seq and 2*s - w/math.cos(angle) - w*rate <= 0.:
+            return 'cavità del risalto chiusa, verificare il cambio di topologia'
+        expected -= boss(w/math.cos(angle), w)
+    if before_draft or seq == 'RDS':
         inset = w/math.cos(angle)
         expected -= integral(x-2*inset, y-2*inset, r-inset, w, rate)
     else:
@@ -80,7 +104,9 @@ def rounded_volume_error(row, completed):
         # è vivo. In SRD il raggio è applicato al solo spigolo esterno.
         inside = r-w if seq == 'RSD' and r > w else None
         expected -= integral(x-2*w, y-2*w, inside, w, -rate)
-    actual = float(completed[2].split()[2])
+    if before_draft:
+        seq = row['seq']
+    actual = float(completed[len(seq)-1].split()[2])
     if not math.isclose(actual, expected, rel_tol=1e-8):
         return f'{seq} volume {actual:.17g}, integrale delle sezioni {expected:.17g}'
     return ''

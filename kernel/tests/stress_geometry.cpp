@@ -71,6 +71,31 @@ EdgeId corner(const Body &body, double height, const Vec3 &origin, const Vec3 &u
     return selected;
 }
 
+// Fra i due fianchi piani e il raccordo sformato devono restare due
+// generatrici tangenti, anche quando il cono termina prima della bocca.
+void checkDraftContacts(const Body &body, const Vec3 &up) {
+    int rails = 0;
+    for (auto id : body.edgeIds()) {
+        const auto &edge = body.edge(id);
+        auto a = edge.forward, b = edge.backward;
+        if (body.face(body.finFace(a)).surface->type() == SurfaceType::Plane) std::swap(a,b);
+        const auto &cone = body.face(body.finFace(a)), &plane = body.face(body.finFace(b));
+        if (!cone.sense) continue;
+        if (cone.surface->type() != SurfaceType::Cone || plane.surface->type() != SurfaceType::Plane) continue;
+        const Vec3 n = plane.surface->normal(0.,0.) * (plane.sense ? 1. : -1.);
+        if (norm(cross(n, up)) <= angularResolution()) continue;
+        ++rails;
+        const auto &pc = body.fin(a).pcurve;
+        require(bool(pc), "raccordo conico privo di curva UV");
+        for (double fraction : {.25, .5, .75}) {
+            const auto uv = pc->point(edge.range.lo + fraction * edge.range.length());
+            const Vec3 m = cone.surface->normal(uv.x(),uv.y()) * (cone.sense ? 1. : -1.);
+            require(norm(n-m) <= 1e-8, "tangenza persa sul raccordo conico");
+        }
+    }
+    require(rails == 2, "contatti del raccordo conico incompleti");
+}
+
 int run(const std::string &seq, double s, double angle, double radius, double wall, const std::string &placement, bool reread) {
     require(!seq.empty() && seq.find_first_not_of("DRSBUI") == std::string::npos &&
             s > 0 && wall > 0 && radius > 0 && std::isfinite(angle) &&
@@ -132,6 +157,8 @@ int run(const std::string &seq, double s, double angle, double radius, double wa
         unchanged();
         const auto mass = validate(out);
         const double next = mass.volume;
+        if ((op == 'D' || op == 'S') && (seq == "RIDS" || seq == "IRDS" || seq == "RUDS" || seq == "URDS"))
+            checkDraftContacts(out, up);
         // Un piano superiore conservato alla quota massima deve delimitare
         // il solido dall'alto anche dopo lo sformo delle pareti interne.
         if (op == 'D' && done.find('S') != std::string::npos) {

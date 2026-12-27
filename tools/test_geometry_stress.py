@@ -1,9 +1,14 @@
 """Regressioni del confronto JSONL delle catene B-rep."""
 from copy import deepcopy
 import math
+from pathlib import Path
+import sys
 import unittest
 
-from run_geometry_stress import POSES, case, difference, validate_record, validate_stage_data
+from run_geometry_stress import POSES, case, compare_pose, difference, validate_record, validate_stage_data
+
+
+RUNNER = Path(sys.argv.pop(1)).resolve() if __name__ == '__main__' and len(sys.argv) > 1 else None
 
 
 def chain(n=4):
@@ -16,6 +21,20 @@ def chain(n=4):
 
 
 class GeometryComparison(unittest.TestCase):
+    @unittest.skipUnless(RUNNER, 'richiede forgekernel_stress')
+    def test_cone_at_opening(self):
+        for index, seed in ((466, 731), (476, 731), (3802, 26), (3812, 26)):
+            for factor in (None, .9999, 1.0001):
+                with self.subTest(index=index, factor=factor):
+                    row = case(index, seed)
+                    if factor:
+                        # Apice appena sopra e appena sotto il piano di apertura.
+                        row['angle'] = math.degrees(math.atan(row['radius']*factor/(12*row['scale'])))
+                    record = compare_pose(RUNNER, row, 20, reread=True)
+                    self.assertEqual(record['status'], 'ok', record['detail'])
+                    m = record['metrics'][-1]
+                    self.assertEqual((m['vertices'], m['edges']), (22, 31) if 'U' in row['seq'] else (18, 27))
+
     def test_changed_prefix(self):
         for n in (2, 4):
             for value in ('ok D 7.4 6', 'ok D 7 8'):

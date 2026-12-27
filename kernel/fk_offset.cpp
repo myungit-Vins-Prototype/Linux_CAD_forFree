@@ -1260,6 +1260,33 @@ static std::optional<Vec3> roundJunction(const std::vector<SeamSurface> &entries
     return point;
 }
 
+// Se un piano è tangente al cono su un'intera generatrice, l'intersezione
+// è doppia. Un fit punto per punto perde la longitudine di contatto vicino
+// al polo. Verificare anche la quota del piano e il ramo dei due estremi.
+bool tangentGenerator(const ConicalSurface &cone, const Plane &plane, const Vec3 &from, const Vec3 &to,
+                      double tolerance) {
+    const auto &axis = cone.frame().zDir(), &n = plane.frame().zDir();
+    const double s = std::sin(cone.semiAngle()), c = std::cos(cone.semiAngle());
+    const double nz = dot(n, axis);
+    if (std::abs(std::abs(nz) - std::abs(s)) > angularResolution() || c <= angularResolution()) return false;
+    const Vec3 transverse = n - nz * axis;
+    if (norm(transverse) <= angularResolution()) return false;
+    const Vec3 radial = normalized(transverse);
+    for (double sign : {1., -1.}) {
+        const Vec3 direction = c * axis + (sign * s) * radial;
+        if (std::abs(dot(direction,n)) > angularResolution()) continue;
+        const Vec3 base = cone.frame().origin() + (sign * cone.referenceRadius()) * radial;
+        if (std::abs(dot(base - plane.frame().origin(),n)) > .001 * tolerance) continue;
+        const auto onRail = [&](const Vec3 &p) {
+            const double v = dot(p - base, direction);
+            return cone.referenceRadius() + v * s > linearResolution() &&
+                   distance(p, base + v * direction) <= .001 * tolerance;
+        };
+        if (onRail(from) && onRail(to)) return true;
+    }
+    return false;
+}
+
 // Un piano tangente e un cilindro o cono hanno una generatrice comune.
 // Due normali coincidenti rendono singolare il sistema di Newton. Intersecare
 // direttamente la generatrice con il terzo piano, nel riferimento del supporto.
@@ -4225,6 +4252,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         model.points.push_back(trim.stop);
     }
     std::vector<double> edgeBudgets(edgeIds.size());
+    std::vector<char> contacts(edgeIds.size());
     model.edges.resize(edgeIds.size());
     fitOrdered(edgeIds.size(), detail::RangeTeam::maxWorkers, [&](std::size_t slot, OffsetWork work) {
         const int index = edgeIds[slot];
@@ -4348,7 +4376,16 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         // in 3D e in UV separava i contatti tangenti al successivo rifilo.
         const Vec3 from = model.points[std::size_t(raw.start)], to = model.points[std::size_t(raw.end)];
         raw.range = edge.range;
-        if (generators.count(index)) {
+        if (replacing && !unchanged && !planar && !generators.count(index) &&
+            !junctions.count(index) && !mitreSeams.count(index) && distance(from,to) > linearResolution()) {
+            auto a = body.finFace(uses[0]), b = body.finFace(uses[1]);
+            if (support(a)->type() == SurfaceType::Plane) std::swap(a,b);
+            if (specs.at(a.index).distance == 0. && specs.at(b.index).distance == 0. &&
+                support(a)->type() == SurfaceType::Cone && support(b)->type() == SurfaceType::Plane)
+                contacts[slot] = tangentGenerator(static_cast<const ConicalSurface &>(*support(a)),
+                                                  static_cast<const Plane &>(*support(b)), from, to, tolerance);
+        }
+        if (generators.count(index) || contacts[slot]) {
             raw.curve = std::make_shared<Line<3>>(from,to-from);
             raw.range = {0.,distance(from,to)};
         } else if (mitreSeams.count(index)) {
@@ -4358,8 +4395,21 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             raw.curve = junctions.at(index).seam;
             raw.range = {0.,1.};
         } else if (!unchanged && planar && !stabilize && distance(from, to) > linearResolution()) {
-            raw.curve = std::make_shared<Line<3>>(from, to - from);
-            raw.range = {0., distance(from, to)};
+            // Su tratti corti lontani dall'origine, sottrarre gli estremi
+            // amplifica l'errore angolare e può spezzare un'unica retta.
+            // Le parallele dei due piani conservano invece le loro normali.
+            const auto normal = [&](FinId use) {
+                return static_cast<const Plane &>(*support(body.finFace(use))).frame().zDir();
+            };
+            const Vec3 chord = to - from;
+            Vec3 direction = cross(normal(uses[0]), normal(uses[1]));
+            if (norm(direction) > angularResolution()) {
+                direction = normalized(direction);
+                if (dot(direction, chord) < 0.) direction = -direction;
+                if (norm(direction * norm(chord) - chord) > linearResolution()) direction = chord;
+            } else direction = chord;
+            raw.curve = std::make_shared<Line<3>>(from, direction);
+            raw.range = {0., norm(chord)};
         } else if (unchanged) raw.curve = edge.curve;
         else {
             const auto first = body.finFace(uses[0]), second = body.finFace(uses[1]);
@@ -4531,6 +4581,8 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         raw.hasRange = true;
         model.edges[slot] = std::move(raw);
     });
+    for (std::size_t i = 0; i < contacts.size(); ++i)
+        if (contacts[i]) generators.insert(edgeIds[i]);
     for (const auto &edge : additions) {
         const int from = pointOf.at(root(edge.start));
         const int to = edge.toTip ? edge.end : pointOf.at(root(edge.end));

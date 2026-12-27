@@ -377,7 +377,8 @@ set_target_properties(forgekernel_stress PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTO
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME forgekernel_geometry_comparison_tests
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_geometry_stress.py")
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_geometry_stress.py"
+                $<TARGET_FILE:forgekernel_stress>)
     set_tests_properties(forgekernel_geometry_comparison_tests PROPERTIES TIMEOUT 180)
     add_test(NAME forgekernel_geometry_stress_tests
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/run_geometry_stress.py"
