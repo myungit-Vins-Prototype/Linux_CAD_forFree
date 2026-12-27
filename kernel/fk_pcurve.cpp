@@ -710,14 +710,25 @@ int detail::PCurveChecks::computeForFaces(Body &body, double tolerance, PCurveCh
     const auto computeOne = [&](std::size_t k, RangeTeam *team, std::size_t owner) {
         Job &job = jobs[k];
         const Edge &edge = source.edge(source.fin(job.fin).edge);
-        const double edgeTolerance = std::max(linearResolution(), edge.tolerance);
+        // A raggio residuo piccolo l'errore angolare viene amplificato.
+        // Sulla giunzione G1 cono/parallela ricostruire entrambe le
+        // SP-curve con il budget più stretto usato per il tracciamento.
+        const auto other=source.otherFin(job.fin);
+        const auto type=job.surface->type();
+        bool capJoint=false;
+        if (other.valid() && (type==SurfaceType::Cone || type==SurfaceType::CapOffset)) {
+            const auto &adj=source.face(source.finFace(other)).surface;
+            capJoint=adj && adj->type()==(type==SurfaceType::Cone ? SurfaceType::CapOffset : SurfaceType::Cone);
+        }
+        const double edgeTolerance = capJoint ? std::min(linearResolution(),marchingFitTolerance()) :
+                                               std::max(linearResolution(), edge.tolerance);
         if (CurvePtr<2> exact = exactPCurve(*job.surface, edge.curve, edge.range, edgeTolerance)) {
             job.pcurve = std::move(exact);
             job.pcurveTolerance = 0.0;
             return;
         }
         double deviation = 0.0;
-        if (CurvePtr<2> fitted = fitInTeam(*job.surface, edge.curve, edge.range, std::max(tolerance, edgeTolerance), &deviation, team, owner)) {
+        if (CurvePtr<2> fitted = fitInTeam(*job.surface, edge.curve, edge.range, capJoint ? edgeTolerance : std::max(tolerance, edgeTolerance), &deviation, team, owner)) {
             job.pcurve = std::move(fitted);
             job.pcurveTolerance = std::max(deviation, std::numeric_limits<double>::min());
         }

@@ -4812,8 +4812,10 @@ FK_TEST(DraftShellResidualRounds) {
         if(c.seed==364) for(double q:{touch,vanish}) for(double d:{-.001,.001}) thickness.push_back(q+d);
         if(c.seed==249) for(double d:{-.001,.001}) thickness.push_back(c.r+d);
         // Limiti del certificato di curvatura calcolati sulle due basi.
-        const double bound=c.seed==501 ? 1.9890885414801576 : c.seed==1043 ? 1.4388580746567512 : 0.;
-        if(bound>0.) thickness.push_back(bound-.001);
+        const double previous=c.seed==501 ? 1.9890885414801576 : c.seed==1043 ? 1.4388580746567512 : 0.;
+        // Valori di curvatura al bordo (501) e al polo (1043).
+        const double bound=c.seed==501 ? 2.04582455 : c.seed==1043 ? 1.80274862 : 0.;
+        if(bound>0.) for (double t:{previous-.001,previous+.001,bound-.001}) thickness.push_back(t);
         for(auto pose:{Transform3(),draftPose}) {
             const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
             const auto up=pose.applyToVector(draftZ);
@@ -5097,6 +5099,26 @@ FK_TEST(DraftTrayIgesAndContours) {
                 checkDraftVolume(copy,expected);
                 if (a!=0.) checkParallelCaps(copy,1.,4);
             }
+        }
+    }
+}
+
+FK_TEST(DraftTopCapCurvature) {
+    const DraftShellCase c{0,30,25,20,2.,2.,0.,kPi/90.,1.,15,0,15,false,false,15,0};
+    const auto src=roundedBlank(c);
+    // Sul bordo g=0, al limite per q che tende al polo, L=R.
+    const double d=(c.r-(c.h-c.r)*std::tan(c.a)-c.r/std::cos(c.a))/(1.-std::sin(c.a));
+    const double A=1./(c.r+d*std::cos(c.a)), h=d*std::cos(c.a)/c.r, C=1./c.r;
+    const double limit=2./(A*(1.+h*h)+C+std::hypot(A*(1.-h*h)-C,2.*A*h));
+    for (auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto z=pose.applyToVector(draftZ);
+        const auto solid=draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,c.a);
+        FK_CHECK_THROWS(shellBody(solid,{},limit+.001));
+        for (double t:{.8,1.,limit-.001}) {
+            const auto body=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
+            checkParallelCaps(body,t,4);
+            checkDraftVolume(body,draftShellSections(c,0.)-draftShellSections(c,t));
         }
     }
 }

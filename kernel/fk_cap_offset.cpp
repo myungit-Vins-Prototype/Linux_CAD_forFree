@@ -61,8 +61,41 @@ CapOffsetSurface::CapOffsetSurface(BSplineSurfacePtr basis, double d) : basis_(s
     // tutto il dominio e verificare i minori principali di I-tK.
     require(length > eps && radialMin > eps);
     const double A = r / (radialMin * length), H = drift / length, C = r * (r + k * c) / (length * length * length);
-    if (!(t >= 0. && r - t > eps && 1. - t * A > angularResolution() &&
-          (1. - t * A) * (1. - t * C) - t * A * H * H > angularResolution()))
+    const auto positive = [t](double a, double h, double b) {
+        return 1.-t*a>angularResolution() &&
+               (1.-t*a)*(1.-t*b)-t*a*h*h>angularResolution();
+    };
+    // Se i massimi globali sono troppo pessimisti, si limita la
+    // curvatura per intervalli di q e g = cos(phi)+sin(phi)-1.
+    // L² = r² - 2*r*sin(q)*D*g + (D*g)², D=delta*sin(q-a)/(1-s).
+    // Il termine misto contiene sqrt(1-2g-g²): non si può combinare
+    // il suo massimo con la minima lunghezza alla bisettrice.
+    const double latitude = std::asin(s), move = delta/(1.-s);
+    int available = 8192;
+    const auto regular = [&](const auto &self, double lo, double hi, double g0, double g1, int depth) -> bool {
+        if (--available<0) return false;
+        const double left=std::sin(lo-latitude), right=std::sin(hi-latitude);
+        const double minD=drift*std::min(left,right);
+        const double maxD=drift*(lo-latitude<=kHalfPi && hi-latitude>=kHalfPi ? 1. : std::max(left,right));
+        const double z=delta<0. ? -std::sin(lo) : std::sin(hi);
+        const double low=minD*g0, high=maxD*g1, nearest=std::clamp(r*z,low,high);
+        const double L=std::max(length,std::sqrt(std::max(0.,r*r+nearest*(nearest-2.*r*z))));
+        const auto radius = [&](double q) {
+            return r+move*(c-s*std::cos(q)/(1.+std::sin(q)));
+        };
+        const double rho=std::max(radialMin,std::min(radius(lo),radius(hi)));
+        const double mixed=maxD*std::sqrt(std::max(0.,1.-2.*g0-g0*g0))/L;
+        const double meridian=r*(r-move*c*(delta<0. ? g1 : g0))/(L*L*L);
+        if (positive(r/(rho*L),mixed,meridian)) return true;
+        if (depth>=32) return false;
+        if (depth%2==0) {
+            const double mid=.5*(lo+hi);
+            return self(self,lo,mid,g0,g1,depth+1) && self(self,mid,hi,g0,g1,depth+1);
+        }
+        const double mid=.5*(g0+g1);
+        return self(self,lo,hi,g0,mid,depth+1) && self(self,lo,hi,mid,g1,depth+1);
+    };
+    if (!(t>=0. && r-t>eps && (positive(A,H,C) || regular(regular,latitude,kHalfPi,0.,std::sqrt(2.)-1.,0))))
         throw std::domain_error("calotta: regolarità della superficie interna non garantita a questo spessore");
 
     // Numeratore biquadratico della normale, nei parametri razionali

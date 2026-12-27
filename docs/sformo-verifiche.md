@@ -28,6 +28,12 @@ Nella vista laterale i meridiani di bordo sono contorni esatti anche per la para
 
 I test IGES creano una directory temporanea esclusiva per chiamata. Sedici coppie concorrenti con OCCT hanno superato 32 prove su 32. In BlendTopContourWithSmallerFillet le allocazioni vive erano circa 10–11 MiB. La suddivisione ricorsiva produceva moltissime tracce distinte conservate da ASan. La visita iterativa mantiene ordine, profondità e criteri di arresto. Sul caso isolato con Clang ASan e UBSan il picco RSS passa da 16 400 940 a 1 165 800 KiB. La prima misura termina dopo l’asserzione riuscita con ptrace vietato a LeakSanitizer nel sandbox. La seconda termina regolarmente anche con la ricerca delle perdite. rb [0,2200) e sh [0,600) invariati.
 
+### Spessore delle parallele
+
+Si maggiorano i coefficienti dell'operatore di curvatura per intervalli nella quota angolare e nell'azimut. Se il primo limite non dimostra la regolarità si suddivide il dominio fino a certificarla, altrimenti si rifiuta. Il mancato certificato da solo non prova una singolarità. R2 in alto a 2° supera 0,8 e 1 mm, con limite vicino a 1,092 mm contro 0,794. Per la tangenza dopo STEP la curva parametrica sul cono a contatto con la parallela richiede la precisione del tracciamento.
+
+`DraftTopCapCurvature` e `DraftShellResidualRounds` provano i due lati a ±0,001 mm, anche su 501 e 1043, e conservano i controlli ai vecchi limiti. rb [0,2200) e sh [0,600) invariati.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono
@@ -53,7 +59,7 @@ Sui due cilindri e sul cono le curve di bordo coincidono con quelle della calott
 
 **Scambio.** Il formato binario aggiunge il tipo in coda, senza rinumerare i precedenti. I vecchi lettori non riconoscono i nuovi supporti. STEP conserva base e distanza tramite `OFFSET_SURFACE`. La conversione esatta a NURBS generica resta esclusa per queste parallele non razionali, con conseguenze anche per i percorsi IGES e le operazioni che richiedono quella conversione.
 
-**Prove permanenti in memoria.** `DraftShellResidualRounds` confronta il volume per sezioni corretto con la differenza di flusso di (0,0,z) fra le due pezze, usando gli angoli fisici. Controlla la tangenza sui tre bordi, il polo, la posizione e la normale su una griglia 13×12, le origini, la seconda posa riletta e il ritorno da STEP. A ±0,001 mm dai limiti di regolarità di 1,9890885415 mm e 1,4388580747 mm verifica rispettivamente il risultato e il rifiuto motivato. `DraftShellParallelCaps` aggiunge otto calotte simultanee, dodici spigoli raccordati, piano neutro interno e copia specchiata riletta.
+**Prove permanenti in memoria.** `DraftShellResidualRounds` confronta il volume per sezioni corretto con la differenza di flusso di (0,0,z) fra le due pezze, usando gli angoli fisici. Controlla la tangenza sui tre bordi, il polo, la posizione e la normale su una griglia 13×12, le origini, la seconda posa riletta e il ritorno da STEP. Le soglie conservative iniziali di 1,9890885415 mm e 1,4388580747 mm sono state superate. I nuovi controlli a ±0,001 mm usano 2,04582455 mm e 1,80274862 mm. `DraftShellParallelCaps` aggiunge otto calotte simultanee, dodici spigoli raccordati, piano neutro interno e copia specchiata riletta.
 
 **Controllo esterno.** Per questi due semi `sh.cpp` indica volume ignoto. La verifica indipendente `cap-sections.cpp` nella cartella locale delle campagne ricava q a quota costante e integra l’area del taglio con la formula di Green. Con 64 e 128 suddivisioni angolari e `-DCOUNT=4096` si ottengono gli stessi valori a otto decimali. La tabella riporta il confronto a 128 suddivisioni. Tolleranza relativa invariata di 10⁻⁷.
 
