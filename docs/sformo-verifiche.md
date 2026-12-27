@@ -34,6 +34,13 @@ Il controllo di volume integra solo le sezioni di raggio positivo. Raddoppiando 
 
 Ripetute le due serie brevi dopo ciascun intervento. Sono inclusi i successi che la vecchia quadratura etichetta VOLUME. Per i 22 nuovi sformi e gli 81 nuovi svuotamenti, compresi i 15 che prima si fermavano già a Sformo, si confrontano le due pose e la controprova specchiata con i riferimenti indipendenti per sezioni e flusso. Massimo errore relativo 5,58·10⁻¹¹ su rb e 3,73·10⁻⁹ su sh5, con soglia 10⁻⁷. Per la mitra vale il disco tagliato da entrambe le corde anche quando la sezione successiva raggiunge l'apice.
 
+### Verifica della versione d538f72
+
+* Linux Release, compilazione completa. CTest 304 superati su 305 registrati. Il test OpenGL saltato in modalità senza schermo è passato a parte su Wayland. ASan e UBSan mirati su proiezione, apice e canali. Mappa architetturale rigenerata e verificata.
+* Pannelli Qt automatizzati in modalità senza schermo e su Wayland. Sformo con conferma e rilettura, Raccordo 12 sul solo E2 e rigenerazione della sequenza di Mouse fino a Raccordo 14. Taglio 11 produce 25 facce, senza anomalie rilevate da checkBody prima e dopo rilettura senza mesh.
+* Audit di 23 copie PRT e 377 funzioni. Confronto con 4950212, 22 documenti invariati, nessuna variazione dei volumi confrontabili. Mouse con riferimenti originali passa da otto errori a quattro, il primo in Spessore 1. L'audit restituisce 1 perché registra anche i miglioramenti come differenze. Gli errori complessivi scendono da 22 a 18. Scatola 17/17. Originali invariati.
+* Nessuna verifica nativa su macOS o Windows. I controlli Qt su Linux sono automatizzati.
+
 ### Rifiuti e limiti
 
 Il prolungamento a raggio negativo è geometricamente inammissibile. Un arresto con più zeri, un contatto degenere o un insieme di appoggi non riconosciuto resta fuori dalla ricostruzione verificata. I 19 rifiuti di Svuota già presenti prima dei 66 rimangono separati (207, 359, 368, 378, 474, 498, 504, 935, 1105, 1271, 1761, 1816, 1889, 1896, 2138, 2715, 2743, 2756 e 2879). Un errore di convergenza o un controllo inconcludente di regolarità non dimostra l'impossibilità di costruzione.
