@@ -38,20 +38,22 @@ jobs:
           args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DFORGECAD_KERNEL_ONLY=ON)
           if [[ "$RUNNER_OS" == Windows ]]; then args+=(-DCMAKE_CXX_COMPILER=clang-cl); fi
           cmake -S . -B geometry "${args[@]}"
-          cmake --build geometry --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests
+          cmake --build geometry --parallel 10 --target forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests forgekernel_draft_tests forgekernel_nurbs_support_tests
       - name: Confronta gli stessi casi e salva le misure
         shell: bash
         run: |
           suffix=""
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
-          ctest --test-dir geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile)_tests$' --no-tests=error --output-on-failure --output-junit report.xml
+          ctest --test-dir geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile|draft|nurbs_support)_tests$' --no-tests=error --output-on-failure --output-junit report.xml
           python tools/run_geometry_stress.py "geometry/kernel/forgekernel_stress$suffix" --profiles 90 --jobs 2 --compare-pose --reread --output results.jsonl
+          python tools/run_geometry_stress.py "geometry/kernel/forgekernel_stress$suffix" --seed 731 --first-profile 6 --profiles 1 --jobs 2 --compare-pose --reread --output independent.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: geometria-${{ matrix.os }}
           path: |
             results.jsonl
+            independent.jsonl
             geometry/report.xml
             geometry/Testing/Temporary/LastTest.log
 
@@ -69,6 +71,9 @@ jobs:
           python3 tools/compare_geometry_stress.py jobs/geometria-ubuntu-24.04/results.jsonl \
             jobs/geometria-macos-15/results.jsonl jobs/geometria-windows-2022/results.jsonl \
             | tee confronto.txt
+          python3 tools/compare_geometry_stress.py --seed 731 --first-profile 6 --profiles 1 \
+            jobs/geometria-ubuntu-24.04/independent.jsonl jobs/geometria-macos-15/independent.jsonl \
+            jobs/geometria-windows-2022/independent.jsonl | tee -a confronto.txt
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()

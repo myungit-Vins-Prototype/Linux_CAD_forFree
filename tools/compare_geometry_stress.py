@@ -6,13 +6,14 @@ from pathlib import Path
 from run_geometry_stress import ORDERS, POSES, case, difference, rounded_volume_error
 
 
-def campaign(path, profiles, seed):
+def campaign(path, profiles, seed, first_profile=0):
+    ids = range(first_profile * len(ORDERS), (first_profile + profiles) * len(ORDERS))
     data = {}
     with path.open(encoding='utf-8') as stream:
         for line in stream:
             row = json.loads(line)
             i = row['id']
-            if i in data or not 0 <= i < profiles * len(ORDERS):
+            if i in data or i not in ids:
                 raise ValueError(f'{path}, ID duplicato o fuori matrice {i}')
             if set(row.get('extra_poses', {})) != set(POSES[1:]):
                 raise ValueError(f'{path}, pose incomplete per ID {i}')
@@ -25,7 +26,7 @@ def campaign(path, profiles, seed):
                 if error:
                     raise ValueError(f'{path}, ID {i}, {error}')
             data[i] = row
-    if len(data) != profiles * len(ORDERS):
+    if len(data) != len(ids):
         raise ValueError(f'{path}, campagna incompleta')
     return data
 
@@ -35,14 +36,17 @@ def main():
     parser.add_argument('reference', type=Path)
     parser.add_argument('candidates', nargs='+', type=Path)
     parser.add_argument('--profiles', type=int, default=90)
+    parser.add_argument('--first-profile', type=int, default=0, help='primo profilo della matrice, come nel generatore')
     parser.add_argument('--seed', type=int, default=26)
     args = parser.parse_args()
     if args.profiles < 1:
         parser.error('numero di profili non positivo')
-    base = campaign(args.reference, args.profiles, args.seed)
+    if args.first_profile < 0:
+        parser.error('indice del primo profilo negativo')
+    base = campaign(args.reference, args.profiles, args.seed, args.first_profile)
     failures = 0
     for path in args.candidates:
-        rows = campaign(path, args.profiles, args.seed)
+        rows = campaign(path, args.profiles, args.seed, args.first_profile)
         for i, a in base.items():
             b = rows[i]
             for label, x, y in (('base', a, b), ('standard', a['rotated'], b['rotated']),
