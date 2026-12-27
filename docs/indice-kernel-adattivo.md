@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Sweep, rivoluzione e pose lontane](consolidamento-kernel.md#verifica-successiva-alla-revisione-esterna). Scale locali su griglie complete, verifica analitica delle soglie, raccordi e svuotamenti dopo rilettura. Il [piano Excel](consolidamento-kernel.xlsx) distingue prove integrate e campagne esterne.
+
 27/12/2026 · [Verifica su documenti e pose lontane](consolidamento-kernel.md#verifica-del-27-dicembre-su-documenti-e-pose-lontane). Tolleranza del bordo comune nei controlli NURBS, generatrici tangenti nello sformo e negli offset, cucitura periodica del toro. Confronto di copie locali tramite [audit_prt.py](../tools/audit_prt.py) e [piano Excel](consolidamento-kernel.xlsx).
 
 27/12/2026 · [Interferenze NURBS e confronto fra sistemi](consolidamento-kernel.md) e [piano Excel](consolidamento-kernel.xlsx). fk_body_check e fk_surface_poles verificano gli incroci decentrati e le coppie di pezze, con conferma sui rifili prima di pubblicare la genealogia. Limiti di ricerca e soglie analitiche nella sezione 8.18. Il token di annullamento MinGW ha una definizione unica.

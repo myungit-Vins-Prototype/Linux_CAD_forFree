@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT, 39→32 errori come in alpha. 0 scarti su 10.000. Linux 304+1 GL, ASan 7/7. Mac/Win/Linux 6.480×5 + 72×5. Scatola 17/17 solo in prova sweep (33/33).
+27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT 32→23 errori, Scatola 17/17. Sweep 38/38 e 220/220. 0 scarti su 10.000 storici. Altri 7.000+3.000, 6→0 con 3 ripetizioni. Linux 304+1 GL. Matrice 6.480×5 precedente.
 
 26/12 [Raggio](docs/raggio-selezione.md). Svuota, Rimuovi, filtro G1. Cesto E244–247 divergenti, Spigoli del foro +3/+2 e R1 OK su Raccordo 14 ricostruito. fillet_suggestions, test_fillet_selection_review. Dettagli in colonna, E248 e scroll OK. Release Linux 73+1 CT (runner -O0), 200%, GL virtuale, mappa OK. Desktop fisico/Mac/Win aperti.
 

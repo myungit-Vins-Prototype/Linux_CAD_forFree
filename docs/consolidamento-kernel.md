@@ -423,6 +423,8 @@ Il confronto seguente include macOS nativo. Resta separata l’esecuzione remota
 
 ### Verifica del 27 dicembre su documenti e pose lontane
 
+I dati iniziali su documenti e piattaforme descrivono lo stato di 4bb4c5e. Per il confronto dopo l’integrazione della sweep, vedere [Verifica successiva alla revisione esterna](#verifica-successiva-alla-revisione-esterna).
+
 #### Controllo degli incroci
 
 La verifica esterna su c28497d segnalava F305/F315 ed E751. Prima della correzione locale, sullo stesso FlaconeSephora comparivano F17/F147 ed E79. Il controllo esamina la curva **rifilata** dello spigolo condiviso o il vertice incidente e usa la tolleranza propria di quell'entità. Non si estende il margine al resto delle due facce. Nessun aumento della tolleranza globale.
@@ -516,13 +518,19 @@ La mappa locale è stata rigenerata e verificata su 485 unità di compilazione, 
 
 La verifica finale su Windows 11 ha usato il kernel MinGW x64 compilato da Linux ed eseguito nella VM. Passano i 28 test di `ExtendedPose`. Le 6.480 catene × 5 pose e le 72 × 5 del seme 731 concordano sui tre sistemi per esito, stadio, numero di facce e volume entro soglia. Su 114.070 stadi della matrice principale lo scarto massimo assoluto rispetto a Linux è 4,191 × 10⁻⁹ mm³ sul Mac e 9,313 × 10⁻⁹ mm³ su Windows. Un'ulteriore esecuzione integrale dei 1.000 semi indipendenti in Linux coincide riga per riga con i risultati verificati, senza scadenze.
 
-#### Perché Scatola si arresta su Sweep 9
+#### Scatola prima della correzione
 
-Il primo errore su ee3ea42 era Raccordo 2. Il riferimento recuperato consente ora di ricostruire le prime otto lavorazioni, compreso Piano 1. La nona si ferma nella verifica globale delle superfici, come in 1424428. Le otto successive riportano errori di dipendenza. Il primo è Unione 10, a cui manca il solido di Sweep 9.
+Il confronto precedente termina a 4bb4c5e. Su ee3ea42 il primo errore era Raccordo 2. Il recupero dei riferimenti ha riportato Scatola alle prime otto lavorazioni valide della versione alpha. La nona si fermava nella verifica globale delle superfici. Le otto successive dipendevano dalla sweep, a partire da Unione 10.
 
-La sweep chiusa ha quattro tratti di profilo e otto di percorso. Le due porzioni con indici 3 e 4 si incontrano alla chiusura del profilo, nel passaggio fra il rettilineo e la curva, intorno a (47, −25, 35) mm. Alla profondità 24 il controllo locale considera quattro porzioni, con velocità parametriche lungo il percorso di circa 94 e 4,24 mm per unità. Il limite superiore cumulato per le discontinuità di bordo è 8,35 × 10⁻⁹ mm. Nella stima conservativa della deviazione diventa 1,14 × 10⁻⁵ mm contro una tolleranza di 10⁻⁷ mm. È un limite superiore, non una penetrazione misurata. La stessa coppia resta irrisolta portando la profondità a 32 e a 40 in un eseguibile diagnostico.
+La sweep chiusa ha quattro tratti di profilo e otto di percorso. Le porzioni 3 e 4 si incontrano alla chiusura del profilo fra rettilineo e curva, intorno a (47, −25, 35) mm. Alla profondità 24 il controllo locale considera quattro porzioni, con velocità parametriche di circa 94 e 4,24 mm per unità. Nella stima conservativa il limite cumulato di 8,35 × 10⁻⁹ mm per le discontinuità di bordo diventava 1,14 × 10⁻⁵ mm contro una tolleranza di 10⁻⁷ mm. La verifica restava inconcludente anche con profondità 32 e 40. Il prototipo esterno certificava le 32 superfici a profondità 8 ma presupponeva che le celle fossero allineate.
 
-**Esperimento separato dal kernel corrente.** Un secondo tentativo con scale locali per ciascun intervallo del profilo e del percorso e un limite inferiore più preciso per l'autovalore minimo certifica le 32 superfici a profondità 8. Le tolleranze e il limite di 24 restano invariati. Sweep 9 ha 32 facce e volume 591,423 mm³. Riescono tutte e 17 le lavorazioni e i 33 test dedicati alle sweep. Il prototipo non è incluso nei commit del kernel né nei risultati dei 23 PRT. Richiede ancora la verifica della parametrizzazione in presenza di suddivisioni non allineate e regressioni dedicate prima di integrarlo.
+#### Sweep e rivoluzione integrate
+
+Il kernel usa scale locali per striscia di parametri e il limite inferiore di Gershgorin per l’autovalore minimo. Prima della riscalatura `certifyRegion` raccoglie tutti gli estremi in U e V. Richiede un intervallo elementare per direzione, numero esatto di celle e una sola occupazione di ogni posizione. Se la verifica fallisce, il certificato resta irrisolto. Il test a T sulle due direzioni distingue il codice integrato dal prototipo. Restano invariati le tolleranze e il limite di profondità 24.
+
+Nello sweep circolare la classificazione verifica sia la direzione della retta sia l’errore di sottrazione delle coordinate globali. I casi inclinati 41 e 55 generano cilindri. Le inclinazioni che escono dal dominio del cono analitico conservano la superficie razionale o la generatrice della rivoluzione. In Rivoluzione sostituire la soglia storica con l’uguaglianza esatta cambiava il tipo dei supporti e interrompeva cinque documenti. Quella variante è stata ritirata.
+
+La selezione permanente ha superato 38 test su 38. Comprende rettangoli raccordati con w/ρ di 0,995 e 1,005 e percorsi a omega con code di lunghezza 0,997 T e 1,003 T, dove T = (ρ − w) cos(d) / sin(d). Sono coperti archi analitici e NURBS, suddivisioni, pose inclinate e volume secondo Pappo. Le sonde esterne ricompilate sul kernel finale hanno accettato le 96 sweep valide con volume corretto e rifiutato tutte le 124 autointersecanti.
 
 #### Ripetizione delle verifiche
 
@@ -548,3 +556,50 @@ Le misure sono state raccolte durante la rigenerazione su copie locali, prima de
 | prova con loft, Superficie planare 1 | I sei bordi selezionati a y=100 hanno due estremi a z=24 e z=24,00667477 mm per x=9,09326674. Il divario supera circa 240 volte la tolleranza locale di 0,0000277804 mm. | Contorno del modello aperto. Chiuderlo automaticamente introdurrebbe un bordo o sposterebbe la geometria. |
 
 Nessuna di queste misure giustifica una modifica delle soglie del kernel. Restano da risolvere le definizioni dei modelli o il trasferimento dei vincoli fra rappresentazioni diverse della curva. Le sonde di misura sono diagnostiche locali. Il controllo ripetibile dei risultati è affidato a `tools/audit_prt.py`.
+
+### Verifica successiva alla revisione esterna
+
+#### Condizionamento geometrico dopo rilettura
+
+Le coordinate globali dei punti di contatto perdono precisione quando la loro distanza dall’origine è grande rispetto alle dimensioni del pezzo. In una sequenza di tagli tangenti l’ordine delle booleane può anche determinare se il raccordo resta analitico o viene sostituito da patch approssimate.
+
+- Per i raccordi su pezzi lontani si ripete la sequenza in una base piana del corpo quando fallisce o produce bordi imprecisi. Si mantengono gli ID e si controlla il risultato nella posa di ingresso. Si scartano sostituzioni con più facce B-spline o con errore aumentato su bordi già approssimati.
+- Fra cilindri dello stesso raggio che si riducono insieme, l’offset può ricostruire l’ellisse sul piano bisettore. Si controllano assi, centro, estremi e poli della B-spline sorgente. Restano attive le verifiche di orientamento e di compenetrazione.
+- Nel caso 41016 la sottrazione di tre utensili falliva vicino all’origine. La successiva approssimazione delle superfici impediva il collasso locale dei raggi. Solo se falliscono i tentativi precedenti e gli utensili sono tutti sottrattivi, si prova l’ordine inverso. Ora lo svuotamento riesce in entrambe le pose. Il successivo sformo richiede un solo guscio ed è rifiutato in entrambe.
+- Per i prismi con raccordi longitudinali e bordi tolleranti lontani dall’origine, lo svuotamento con una sola apertura piana può usare il riferimento di quella faccia. Il risultato deve superare il controllo B-rep nella posa finale.
+
+Le sei prove permanenti `ExtendedPoseDistant*` passano su Linux. Comprendono le nuove regressioni 41016, 41575, 42464 (anche con centro ridotto), 42959, 43812 e 43884, più 47855, 47861, 48885 e 48920 trovati nelle prove successive. Per ogni passaggio riuscito si confrontano facce, area, volume e baricentro. La rilettura binaria precede le lavorazioni. Non si aggiunge alcun riferimento persistente al formato del corpo.
+
+La variante sperimentale che ricalcolava sempre i raccordi lontani in una base locale è stata scartata. Aveva introdotto altri scarti e, sul 40764, un errore di volume della mesh.
+
+#### Nuovi semi e pose di controllo
+
+Le sonde esterne ricompilate con il kernel di c539e00 confrontano la catena all’origine con quella sul corpo ruotato e riletto da binario. Sono registrati esito e stadio di arresto, numero di facce e volume finale per le catene riuscite. A ogni passo la sonda verifica B-rep, massa positiva e finita, triangolazione, volume mesh entro l’1% del B-rep e incroci sulle triangolazioni. Queste prove non equivalgono a una certificazione analitica universale. La soglia dell’1% appartiene alla sonda esterna, non al kernel.
+
+| Semi inclusi | Centro di rotazione in mm | Asse | Radianti | Riuscite | Rifiutate | Scarti |
+|---|---|---|---:|---:|---:|---:|
+| 40000–41999 | (2600, 1900, −750) | (0.45, 0.2, −1) | 0,77 | 1384 | 616 | 0 |
+| 42000–43999 | (−5200, 300, 4100) | (1, 0.35, 0.6) | 2,35 | 1351 | 649 | 0 |
+| 44000–45499 | (12, −40, 7) | (0.1, 1, 0.4) | 1,71 | 988 | 512 | 0 |
+| 45500–46999 | (350, −220, 480) | (−0.5, 0.5, 0.9) | 0,63 | 1005 | 495 | 0 |
+| 47000–47499 | (−2360, 1200, 1870) | (0.15, −0.46, 0.92) | 1,26 | 334 | 166 | 0 |
+| 47500–47999 | (4720, −3700, −991) | (1, 0.75, −0.4) | 2,77 | 349 | 151 | 0 |
+| 48000–48499 | (2100, −3640, 1200) | (0.81, 0.3, −1.1) | 2,24 | 345 | 155 | 0 |
+| 48500–48999 | (−3680, 4250, −2270) | (−0.55, 0.29, 1) | 1,32 | 345 | 155 | 0 |
+| 49000–49499 | (980, −1050, 760) | (0.6, −0.73, 0.9) | 1,52 | 343 | 157 | 0 |
+| 49500–49999 | (−2110, 1710, 890) | (−0.79, 0.25, 1) | 1,88 | 329 | 171 | 0 |
+| **Totale** | | | | **6773** | **3227** | **0** |
+
+Le prime due pose riprendono quelle dei sei scarti segnalati su 4bb4c5e. Per i 3.000 semi vicini all’origine la revisione indicava solo una distanza massima. Qui sono state scelte due rotazioni esplicite. I semi 47000–48999 hanno contribuito al lavoro di correzione. Gli ultimi 1.000 semi, con due pose ulteriori, sono stati riservati alla verifica finale. La distanza del centro di rotazione non è una soglia di sicurezza per il pezzo.
+
+Al primo passaggio 9.997 catene si sono concluse entro 40 secondi. Con la stessa libreria e un limite diagnostico di 180 secondi, il 42119 è riuscito, il 43955 si è fermato allo sformo e il 47678 allo sformo dopo il raccordo. Le ripetizioni sotto carico hanno richiesto rispettivamente 115,4, 78,1 e 100,9 secondi. Gli esiti sono concordi. Resta un costo di calcolo da monitorare. Nessun crash né errore mesh rilevato sui 10.000 esiti completi. Un rifiuto concorde non dimostra l’impossibilità geometrica dell’operazione.
+
+#### Risultato della build e della rigenerazione
+
+La build Linux Release completa con almeno 10 processi, senza selezione dei target, è riuscita. La prima esecuzione dei 305 test in parallelo alla rigenerazione dei documenti ha dato 301 superamenti, tre timeout e un test OpenGL saltato. Ripetendo in serie soltanto i timeout con gli stessi limiti sono passati `forgekernel_blend_profile_tests` (17,42 s), `forgekernel_surface_mapping_tests` (21,98 s) e `forgekernel_mapping_global_validation_tests` (28,25 s). L’overlay è passato separatamente con X11 e rendering software. I 305 test hanno quindi avuto tutti un esito positivo, includendo le ripetizioni.
+
+Con `tools/audit_prt.py` e la baseline `pezzi/finale.json`, 22 documenti su 23 danno rapporti identici. **Scatola passa da 9 errori a 0 su 17 lavorazioni**. Le prime otto lavorazioni restano identiche. Sweep 9 produce 32 facce e 591,423024 mm³. Riescono anche tutte le otto lavorazioni dipendenti. Il totale scende da 32 a 23 errori su 377 lavorazioni e da cinque a quattro documenti con errori. I quattro primi arresti sono descritti sopra.
+
+La copia in uso di Scatola era cambiata durante le verifiche. La prima campagna finale ne ha ricostruito tutte le 18 lavorazioni. Per il confronto storico è stata eseguita una seconda campagna su copie di tutti e 23 i file, verificando la corrispondenza di ciascuna impronta con il riferimento. Solo quest’ultima entra nei conteggi su 377 lavorazioni. Nessun originale è stato sovrascritto.
+
+I risultati locali, esclusi da Git, sono in `forgecad-release/verifica-sweep-27/`. Le cartelle `pose/`, `sweep/`, `primi-errori/` e `log/` contengono le prove, le ripetizioni e il confronto con la baseline. Il file `SHA256SUMS` consente di verificarne l’integrità. La matrice Mac e Windows sopra riportata riguarda la revisione precedente. Non è stata ripetuta sul nuovo kernel. La CI del push è una verifica separata.
