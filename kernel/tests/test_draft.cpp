@@ -4331,6 +4331,76 @@ void checkConeRails(const Body &b) {
 }
 }
 
+namespace {
+// Sezione del prisma a cinque lati. Il piano obliquo si sposta della
+// stessa distanza normale degli altri quattro. Separando l'apice, l'area
+// è quadratica in quota e la formula di Simpson è esatta.
+double draftedPentagon(double lo, double h, double r, double inset, double rate) {
+    auto area=[&](double z) {
+        const double d=inset+rate*z, leg=5.+(std::sqrt(2.)-2.)*d;
+        const double rho=std::max(0.,r-d);
+        return (30.-2.*d)*(22.-2.*d)-.5*leg*leg-(1.-kPi/4.)*rho*rho;
+    };
+    auto integral=[&](double a,double b) {
+        return (b-a)*(area(a)+4.*area((a+b)/2.)+area(b))/6.;
+    };
+    const double tip=std::clamp((r-inset)/rate,lo,h);
+    return integral(lo,tip)+integral(tip,h);
+}
+
+Body drilledPentagon(double r) {
+    auto b=makePrism(Frame3(),{{0,0},{30,0},{30,17},{25,22},{0,22}}, {},12.);
+    b=roundAt(b,{{0,0,6}},r);
+    for (double x : {8.,20.}) {
+        auto bit=makeCylinder(Frame3({x,10,-1},draftZ,{1,0,0}),1.5,14.);
+        b=booleanOperation(b,bit,BooleanOperation::Subtract);
+    }
+    return b;
+}
+
+double drilledVolume(double r,double rate,double lo,double hi) {
+    const double a=r+rate*lo,b=r+rate*hi;
+    return kPi*(hi-lo)*(a*a+a*b+b*b)/3.;
+}
+}
+
+FK_TEST(DraftVanishingRoundWithTwoBores) {
+    constexpr double r=1.,h=12.;
+    const auto source=drilledPentagon(r);
+    for (auto pose : {Transform3(),draftPose}) {
+        const auto b=readBodyBinary(writeBodyBinary(transformBody(source,pose)));
+        const auto up=pose.applyToVector(draftZ), origin=pose.applyToPoint({});
+        for (double factor : {.9999,1.0001,1.2}) {
+            const double rate=factor*r/h;
+            BodyHistory history;
+            auto out=draftFaces(b,draftSideFaces(b,up),origin,up,std::atan(rate),&history);
+            checkDraftVolume(out,draftedPentagon(0.,h,r,0.,rate)-2.*drilledVolume(1.5,rate,0.,h));
+            checkConeRails(out);
+            int holes=0;
+            for (auto id : b.faces()) {
+                const auto &face=b.face(id);
+                if (face.surface->type()!=SurfaceType::Cylinder || face.loops.size()!=2) continue;
+                const auto ids=history.descendants(EntityKind::Face,0,id.index);
+                FK_CHECK(ids.size()==1);
+                const auto &cone=out.face(FaceId(ids.at(0)));
+                FK_CHECK(!cone.sense && cone.surface->type()==SurfaceType::Cone && cone.loops.size()==2);
+                for (auto loop : face.loops) {
+                    const auto edge=b.fin(b.loopFins(loop).front()).edge;
+                    const auto edges=history.descendants(EntityKind::Edge,0,edge.index);
+                    FK_CHECK(edges.size()==1);
+                    const EdgeId child(edges.at(0));
+                    FK_CHECK(out.edgeStart(child)==out.edgeEnd(child));
+                    const auto vertices=history.descendants(EntityKind::Vertex,0,b.edgeStart(edge).index);
+                    FK_CHECK(vertices.size()==1 && vertices.front()==out.edgeStart(child).index);
+                    FK_CHECK(out.edge(child).curve->type()==CurveType::Circle);
+                }
+                ++holes;
+            }
+            FK_CHECK(holes==2);
+        }
+    }
+}
+
 FK_TEST(DraftMixedCavitySections) {
     const auto source=mixedSource();
     for (double degrees : {2.,5.,6.2}) {

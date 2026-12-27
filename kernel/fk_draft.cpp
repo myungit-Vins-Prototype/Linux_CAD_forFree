@@ -462,6 +462,44 @@ static SurfacePtr draftedTorus(const Body &body, FaceId id, const std::map<int,S
     return std::make_shared<ToroidalSurface>(Frame3(center,z,x),major,r);
 }
 
+// La cucitura trasporta le facce. Su cilindri e coni la sezione circolare
+// intera è univoca per coppia di supporti (fianco, piano). La fase della
+// curva, e quindi il vertice di chiusura, è conservata da sectionCircle.
+static void draftRingHistory(const Body &input,const Body &out,BodyHistory &history) {
+    using Rings=std::map<std::pair<int,int>,EdgeId>;
+    auto rings=[](const Body &b,const BodyHistory *links) {
+        Rings ids;
+        for (auto e : b.edges()) {
+            const auto &edge=b.edge(e);
+            if (b.edgeStart(e)!=b.edgeEnd(e) || edge.curve->type()!=CurveType::Circle) continue;
+            auto side=b.finFace(edge.forward), cap=b.finFace(edge.backward);
+            if (b.face(side).surface->type()==SurfaceType::Plane) std::swap(side,cap);
+            const auto type=b.face(side).surface->type();
+            if ((type!=SurfaceType::Cylinder && type!=SurfaceType::Cone) ||
+                b.face(cap).surface->type()!=SurfaceType::Plane) continue;
+            auto source=[&](FaceId f) {
+                if (!links) return f.index;
+                const auto &from=links->origins(EntityKind::Face,f.index);
+                return from.size()==1 && from.front().kind==EntityKind::Face &&
+                       from.front().relation!=HistoryRelation::Generated ? from.front().index : -1;
+            };
+            const auto pair=std::make_pair(source(side),source(cap));
+            if (!ids.emplace(pair,e).second) ids[pair]={};
+        }
+        return ids;
+    };
+    const auto old=rings(input,nullptr);
+    if (old.empty()) return;
+    for (const auto &[pair,id] : rings(out,&history)) {
+        const auto it=old.find(pair);
+        if (!id.valid() || it==old.end() || !it->second.valid()) continue;
+        const auto e=it->second;
+        history.declareOrigins(EntityKind::Edge,id.index,{{0,EntityKind::Edge,e.index,HistoryRelation::Modified}});
+        history.declareOrigins(EntityKind::Vertex,out.edgeStart(id).index,
+            {{0,EntityKind::Vertex,input.edgeStart(e).index,HistoryRelation::Modified}});
+    }
+}
+
 static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
                 const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
     if(history)*history={};
@@ -656,7 +694,10 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     throw std::domain_error("sformo: inversione di una faccia piana dopo il rifilo");
             }
         }
-        if (history) *history = std::move(evolution);
+        if (history) {
+            draftRingHistory(input,sewn.body,evolution);
+            *history = std::move(evolution);
+        }
         return std::move(sewn.body);
     }
     using Support = detail::DraftPlane;

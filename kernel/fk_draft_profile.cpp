@@ -2132,6 +2132,19 @@ std::optional<Body> profileWalls(const Body &source, const std::set<int> &chosen
             if ((end-start)*norm(w.curve->derivative(start))<=tol) rebuild = true;
         }
     }
+    // Un anello intero non delimita un semispazio con la sua corda.
+    // Se la selezione è già completa, il rifilo dei supporti analitici
+    // può terminare i raccordi all'apice conservando gli anelli e la
+    // loro storia. Non perdere una propagazione G1 calcolata qui.
+    if (rebuild && !analytic && !tilted && converted.empty() &&
+        std::all_of(walls.begin(),walls.end(),[&](const Wall &w) {
+            const auto type=body.face(w.face).surface->type();
+            return (type==SurfaceType::Plane || type==SurfaceType::Cylinder) &&
+                   (!w.slope || chosen.count(w.face.index));
+        }) && std::any_of(walls.begin(),walls.end(),[&](const Wall &w) {
+            const auto edge=body.fin(w.lower).edge;
+            return w.curve->type()==CurveType::Circle && body.edgeStart(edge)==body.edgeEnd(edge);
+        })) return {};
     Body out = rebuild ? profileHull(body,walls,origin,pull,low,rounds,changed) : body;
     const auto descendant = [&](EntityKind kind,int index) {
         if (!rebuild) return index;
