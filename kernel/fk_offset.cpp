@@ -3260,6 +3260,132 @@ static SurfacePtr draftedStop(const Body &b, FaceId id, const std::map<int,FaceO
     return {};
 }
 
+struct MitreCut {
+    EdgeId old, capRail, seam;
+    VertexId joint, far;
+    CurvePtr<3> arc;
+    Interval range;
+    bool onCap;
+};
+
+// Due cilindri trasversali uguali si tagliano sulla bisettrice.
+// Le due cuciture sul cono vanno dalla generatrice tangente al
+// rispettivo fianco fino allo stesso punto di questa mitra.
+static void draftMitre(const Body &b, FinId first, const ConicalSurface &cone,
+                       const std::map<int,FaceOffset> &specs, double tol,
+                       std::map<int,Vec3> &anchors, std::set<int> &generators,
+                       std::map<int,CurvePtr<3>> &seams, std::vector<MitreCut> &cuts) {
+    const auto next=b.fin(first).next;
+    const bool hadArc=b.edge(b.fin(next).edge).curve->type()==CurveType::Circle;
+    const auto second=hadArc ? b.fin(next).next : next;
+    const auto across=[&](FinId f){return b.finFace(b.otherFin(f));};
+    const auto surface=[&](FaceId f){return specs.at(f.index).replacement.get();};
+    const auto f1=across(first), f2=across(second);
+    const auto *c1=dynamic_cast<const CylindricalSurface *>(surface(f1));
+    const auto *c2=dynamic_cast<const CylindricalSurface *>(surface(f2));
+    if (!c1 || !c2 || std::abs(c1->radius()-c2->radius())>tol) return;
+    if (b.edge(b.fin(first).edge).curve->type()!=CurveType::BSpline ||
+        b.edge(b.fin(second).edge).curve->type()!=CurveType::BSpline) return;
+    const auto joint=b.finStart(next);
+    const auto otherAt=[&](FinId f,VertexId v) {
+        const auto &o=b.fin(b.otherFin(f));
+        return o.vertex==v ? o.previous : o.next;
+    };
+    const auto old=hadArc ? b.fin(next).edge : b.fin(otherAt(first,joint)).edge;
+    if (!hadArc && old!=b.fin(otherAt(second,joint)).edge) return;
+    const auto far=b.edgeStart(old)==joint ? b.edgeEnd(old) : b.edgeStart(old);
+    const auto rail=[&](FinId f) {
+        if (hadArc) return otherAt(f,f==first ? joint : far);
+        const auto o=otherAt(f,joint);
+        const auto &fin=b.fin(o);
+        return fin.vertex==far ? fin.previous : fin.next;
+    };
+    const auto cap=across(rail(first));
+    if (cap!=across(rail(second)) || (hadArc && across(next)!=cap) || surface(cap) ||
+        b.face(cap).surface->type()!=SurfaceType::Plane) return;
+    const auto g1=b.fin(first).previous, g2=b.fin(second).next;
+    const auto end1=b.finStart(first), end2=b.finStart(g2);
+    const auto side1=across(g1), side2=across(g2);
+    if (side1!=across(otherAt(first,end1)) || side2!=across(otherAt(second,end2))) return;
+    const bool sense=b.face(b.finFace(first)).sense;
+    if (sense!=b.face(f1).sense || sense!=b.face(f2).sense) return;
+    const auto n=[&](FaceId id){return (b.face(id).sense==sense?1.:-1.)*surface(id)->normal(0,0);};
+    if (!dynamic_cast<const Plane *>(surface(side1)) || !dynamic_cast<const Plane *>(surface(side2))) return;
+    const auto axis=cone.frame().zDir(), base=cone.frame().origin();
+    const auto z=dot(axis,b.vertex(joint).point-b.vertex(end1).point)>0. ? axis : -axis;
+    const double a=dot(z,axis)>0. ? -cone.semiAngle() : cone.semiAngle();
+    const double s=std::sin(a), c=std::cos(a), R=cone.referenceRadius(), r=c1->radius();
+    const auto x1=(n(side1)-s*z)/c, x2=(n(side2)-s*z)/c;
+    const double m=.5*norm(x1+x2);
+    if (m<=angularResolution() || m>=1.-angularResolution()) return;
+    const auto mid=(x1+x2)/(2.*m);
+    const double dz=dot(c1->frame().origin()-base,z), dx=(R*c-dz*s-r)/c;
+    const auto tangent=[&](const CylindricalSurface &cy,Vec3 x,FaceId side) {
+        const auto dir=cy.frame().zDir();
+        const auto offset=cy.frame().origin()-base-dz*z-dx*x;
+        return std::abs(norm(x)-1.)<=angularResolution() && std::abs(dot(x,z))<=angularResolution() &&
+            std::abs(dot(dir,z))<=angularResolution() && std::abs(dot(dir,x))<=angularResolution() &&
+            norm(cross(offset,dir))<=tol && std::abs(dot(static_cast<const Plane *>(surface(side))->frame().origin()-base,n(side))-R*c)<=tol;
+    };
+    if (!tangent(*c1,x1,side1) || !tangent(*c2,x2,side2)) return;
+    // dx+r cos(t) = m rho(t), rho(t)=R-(dz+r sin(t)) tan(a).
+    const auto &frame=static_cast<const Plane &>(*b.face(cap).surface).frame();
+    if (norm(cross(frame.zDir(),z))>angularResolution() ||
+        std::abs(dot(base-frame.origin(),z)+dz+r)>tol) return;
+    const double h0=dz+r*s, rho0=R-h0*s/c;
+    if (rho0<=tol)
+        throw std::domain_error("sformo: il cono termina prima della mitra dei due raccordi");
+    const double capRadius=R-(dz+r)*s/c;
+    const bool onCap=dx>m*capRadius;
+    const double cosine=(m*(R*c-dz*s)-c*dx)/(r*std::hypot(c,m*s));
+    if (!onCap && std::abs(cosine)>1.) return;
+    const double last=onCap ? kHalfPi : std::atan2(m*s,c)+std::acos(cosine);
+    if (last<=a+angularResolution() || last>kHalfPi) return;
+    const double h=dz+r*std::sin(last), rho=R-h*s/c;
+    if (rho<=tol) return;
+    const auto center=base+h*z;
+    if (onCap) {
+        // Il piano della base intercetta entrambe le cuciture prima
+        // della bisettrice. L'ellisse fra cilindri cede il posto
+        // all'arco di sezione del cono fra le due generatrici di base.
+        const auto radial=[&](Vec3 x) {
+            return (dx*x+std::sqrt((rho-dx)*(rho+dx))*normalized(mid-m*x))/rho;
+        };
+        const auto u=radial(x1), v=radial(x2);
+        const auto span=std::atan2(norm(cross(u,v)),dot(u,v));
+        if (rho*span<=tol) throw std::domain_error("sformo: arco di arresto degenere sulla mitra");
+        const auto along=normalized(v-dot(u,v)*u);
+        if (!hadArc) cuts.push_back({old,b.fin(rail(first)).edge,b.fin(second).edge,joint,far,
+                        std::make_shared<Circle<3>>(center,u,along,rho),{0.,span},true});
+        anchors[joint.index]=center+rho*u;
+        anchors[far.index]=center+rho*v;
+    } else {
+        anchors[joint.index]=center+rho*mid;
+        if (hadArc) {
+            anchors[far.index]=base+(dz+r)*z+(dx/m)*mid;
+            cuts.push_back({old,b.fin(rail(first)).edge,b.fin(second).edge,joint,far,
+                            std::make_shared<Ellipse<3>>(base+dz*z+(dx/m)*mid,mid,z,r/m,r),{last,kHalfPi},false});
+        }
+    }
+    const auto seam=[&](FinId fin,VertexId start,Vec3 x) {
+        const auto y=normalized(mid-m*x);
+        const auto edge=b.fin(fin).edge;
+        const bool forward=b.edgeStart(edge)==start;
+        const auto point=[&](double u) {
+            const double t=a+(last-a)*(forward ? u : 1.-u);
+            const double level=dz+r*std::sin(t), d=dx+r*std::cos(t);
+            const double half=std::sin(.5*(t-a));
+            return base+d*x+level*z+(half*std::sqrt(2.*r*(R-level*s/c+d)/c))*y;
+        };
+        seams.emplace(edge.index,fitCurve(point,{0.,1.},{},.1*tol));
+        anchors[start.index]=base+h0*z+rho0*x;
+    };
+    seam(first,end1,x1);
+    seam(second,end2,x2);
+    generators.insert(b.fin(g1).edge.index);
+    generators.insert(b.fin(g2).edge.index);
+}
+
 // Le sole lacune ammesse nei loop sono quelle collegate dai nuovi
 // bordi dichiarati. Non cercare vertici per prossimità nello spazio.
 static void closeDraftLoops(detail::RawModel &model, const std::map<std::pair<int,int>,int> &bridges) {
@@ -3793,6 +3919,23 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             break;
         }
     }
+    std::map<int,CurvePtr<3>> mitreSeams;
+    std::vector<MitreCut> cuts;
+    if (draftRounds && movingRounds && collapsed.empty()) for (const auto &[id,spec]:specs) {
+        const auto *cone=dynamic_cast<const ConicalSurface *>(spec.replacement.get());
+        if (!cone || body.face(spec.face).surface->type()!=SurfaceType::Cylinder) continue;
+        for (auto loop:body.face(spec.face).loops) for (auto fin:body.loopFins(loop))
+            draftMitre(body,fin,*cone,specs,tolerance,anchors,generators,mitreSeams,cuts);
+    }
+    for (const auto &cut:cuts) {
+        if (!removedEdges.insert(cut.old.index).second)
+            throw std::domain_error("sformo: mitre sovrapposte");
+        const int from=cut.onCap ? cut.far.index : cut.joint.index;
+        const int to=cut.onCap ? cut.joint.index : cut.far.index;
+        redirects[{cut.capRail.index,from}]=to;
+        redirects[{cut.seam.index,to}]=from;
+        additions.push_back({cut.joint.index,cut.far.index,false,cut.arc,cut.range});
+    }
     std::map<int,MixedTrim> junctions;
     if (draftRounds) for (auto e : body.edges()) {
         const auto &edge = body.edge(e);
@@ -4135,6 +4278,9 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         if (generators.count(index)) {
             raw.curve = std::make_shared<Line<3>>(from,to-from);
             raw.range = {0.,distance(from,to)};
+        } else if (mitreSeams.count(index)) {
+            raw.curve=mitreSeams.at(index);
+            raw.range={0.,1.};
         } else if (junctions.count(index)) {
             raw.curve = junctions.at(index).seam;
             raw.range = {0.,1.};
@@ -4415,7 +4561,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 // rumore angolare. Portare i poli nel sistema del cono
                 // prima di valutare la curva, senza cambiare il parametro.
                 CurvePtr<3> localSeam;
-                if (junctions.count(e) && targetSupport->type()==SurfaceType::Cone) {
+                if ((junctions.count(e) || mitreSeams.count(e)) && targetSupport->type()==SurfaceType::Cone) {
                     const auto &cone=static_cast<const ConicalSurface &>(*targetSupport);
                     localSeam=transformCurve(targetEdge.curve,Transform3::fromFrame(cone.frame()).inverted());
                 }

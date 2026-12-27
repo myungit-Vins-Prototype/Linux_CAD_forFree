@@ -12,6 +12,12 @@ La faccia triangolare o quadrilatera con un arco e una generatrice chiude il sec
 
 `DraftUnequalPocketStops` prova i due ordini, arresti singoli e doppi, i due lati della quota limite del piano neutro e tre pose rilette. Nella sezione con verticale eseguito per primo, siano ρ il raggio residuo e p,q gli arretramenti trasversali oltre il fianco. Al rettangolo rifilato si somma (p+q)ρ − pq + max(0,p−ρ)max(0,q−ρ) − (1−π/4)ρ². Con i trasversali per primi si sottrae (1−π/4)ρ² solo dalla quota di contatto in su. Integrazione indipendente entro 1e−7 relativo su 191 tasche recuperate fra i 4200 semi. Il vecchio riferimento segnala anche il 1809, dove la sezione con arresto dà 51118,364613 contro 51118,453626 della formula di intersezione diretta. rb [0,2200) +105, sh [0,600) invariato. Nessuna perdita o variazione fra i successi precedenti.
 
+## Mitra di due cilindri sul cono
+
+Su due trasversali uguali la cucitura incontra la bisettrice quando dx + r cos(t) = m ρ(t), con m pari al coseno del semiangolo fra le normali trasverse. La sezione del cono ha raggio ρ. Si valuta la radice con il semiangolo alla partenza tangente e si rifila la curva entro il budget già usato per il raccordo misto. Se la testa interviene prima si chiude con un arco di cerchio sul cono. Nel verso opposto si ripristina l’ellisse fra cilindri. Le estremità sono determinate dai bordi incidenti.
+
+`DraftUnequalConeMitre` verifica entrambi i cambi, a ±0,001 radianti dalla soglia, su tre pose rilette. Controlla le sei generatrici tangenti e il volume per sezioni di disco tagliate da due rette. Sui 4200 semi si recuperano 83 pieni verificati per sezioni. In 23 il cono non raggiunge la generatrice iniziale, per cui la costruzione con i tre raccordi è impossibile. Restano distinti i limiti relativi al cambiamento della topologia. rb [0,2200) +38 e sh [0,600) +25, senza perdite né variazioni sui successi precedenti.
+
 ## Verifica delle operazioni successive e dei rifiuti di Sformo
 
 Base di confronto `a30fa6c`. Sonde e risultati per fase nella cartella locale `forgecad-release/verifica-sformo-v8`. Gli intervalli dei semi escludono l’estremo superiore.

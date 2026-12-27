@@ -4457,6 +4457,62 @@ FK_TEST(DraftUnequalPocketStops) {
     }
 }
 
+FK_TEST(DraftUnequalConeMitre) {
+    auto base=roundAt(makeBox(Frame3(),30,25,20),{{0,12,20},{15,0,20}},1.);
+    for (double R:{3.,4.}) {
+        const auto src=roundAt(base,{{0,0,10}},R);
+        // Il piano di testa taglia il cono prima della bisettrice
+        // quando la semilarghezza u supera rho/sqrt(2).
+        const auto gap=[&](double a) {
+            return (R-20.*std::tan(a))*(1.-std::sqrt(.5))+std::tan(a)-1./std::cos(a);
+        };
+        double lo=-.1,hi=.1;
+        for (int i=0;i<50;++i) {
+            const double a=.5*(lo+hi);
+            (gap(a)>0. ? lo : hi)=a;
+        }
+        for (double a:{lo-.001,hi+.001}) {
+            const double slope=std::tan(a), meet=19.+std::sin(a);
+            const auto area=[&](double z) {
+                const double d=z*slope, rho=R-d;
+                const double b=z<=meet ? d : 19.*slope+1./std::cos(a)-std::sqrt((20.-z)*(z-18.));
+                const double u=std::min(R-b,rho);
+                double s=(30.-b-d)*(25.-b-d);
+                if (u>rho*std::sqrt(.5))
+                    s-=u*(u-std::sqrt(std::max(0.,rho*rho-u*u)))-rho*rho*(std::asin(u/rho)-kPi/4.);
+                return s;
+            };
+            const double volume=draftIntegral(0.,meet,area)+draftIntegral(meet,20.,area);
+            for (auto pose:{Transform3(),draftPose,Transform3::reflection({1,3,5},{.3,-1,.5})}) {
+                const auto b=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+                const auto up=pose.applyToVector(draftZ);
+                const auto result=readBodyBinary(writeBodyBinary(
+                    draftFaces(b,draftSideFaces(b,up),pose.applyToPoint({}),up,a)));
+                checkDraftVolume(result,volume);
+                int contacts=0, arc=0;
+                for (auto f:result.faces()) {
+                    auto &face=result.face(f);
+                    if (face.surface->type()!=SurfaceType::Cone && face.surface->type()!=SurfaceType::Cylinder) continue;
+                    for (auto fin:result.loopFins(face.loops.front())) {
+                        auto &side=result.face(result.finFace(result.otherFin(fin)));
+                        if (side.surface->type()!=SurfaceType::Plane) continue;
+                        const auto n=side.surface->normal(0,0);
+                        if (face.surface->type()==SurfaceType::Cylinder) {
+                            if (std::abs(dot(n,static_cast<const CylindricalSurface &>(*face.surface).frame().zDir()))>angularResolution()) continue;
+                        } else if (std::abs(dot(n,up))>1.-angularResolution()) {
+                            if (dot(up,static_cast<const Plane &>(*side.surface).frame().origin()-pose.applyToPoint({}))>10.) ++arc;
+                            continue;
+                        }
+                        checkDraftTangency(result,fin);
+                        ++contacts;
+                    }
+                }
+                FK_CHECK(contacts==6 && arc==(gap(a)>0. ? 1 : 0));
+            }
+        }
+    }
+}
+
 FK_TEST(DraftRollingPocket911) {
     // rb 911. Due raccordi del fondo proseguono l'uno nell'altro
     // sul toro. Nella sezione la riduzione del raggio è b, non d.
