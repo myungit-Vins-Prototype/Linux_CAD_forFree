@@ -757,6 +757,30 @@ Vec3 FaceTessellator::surfaceNormal(const Vec2 &uv, const Vec2 &center) const {
     return Vec3(0, 0, 1);
 }
 
+// Un arco coassiale sul cono è un parallelo esatto. La SP-curve può
+// oscillare entro la sua tolleranza. Il taglio delle orecchie in UV
+// scambierebbe allora un intero arco per un triangolo quasi piatto.
+// Conserva i punti 3D condivisi e usa la quota analitica in UV fino
+// al vertice della fin successiva, solo se tutti i campioni concordano.
+static void conicalParallel(const ConicalSurface &cone,const Edge &edge,
+                            std::vector<LoopSample> &samples,std::size_t begin,std::size_t end) {
+    const auto *arc=dynamic_cast<const Circle<3> *>(edge.curve.get());
+    if (!arc || end-begin<2) return;
+    const auto &axis=cone.frame().zDir();
+    const auto center=arc->center()-cone.frame().origin();
+    const double h=dot(center,axis), v=h/std::cos(cone.semiAngle());
+    const double radius=cone.referenceRadius()+h*std::tan(cone.semiAngle());
+    const auto sine=norm(cross(cross(arc->xAxis(),arc->yAxis()),axis));
+    if (sine>angularResolution() || norm(cross(center,axis))+arc->radius()*sine+
+        std::abs(std::abs(radius)-arc->radius())>linearResolution()) return;
+    for (auto k=begin;k<=end;++k) {
+        const auto &p=samples[k%samples.size()];
+        if (std::abs(p.uv.y()-v)>linearResolution() ||
+            distance(cone.point(p.uv.x(),v),p.p)>linearResolution()) return;
+    }
+    for (auto k=begin;k<=end;++k) samples[k%samples.size()].uv[1]=v;
+}
+
 void FaceTessellator::buildRings() {
     // Poli: il loop che vi arriva cammina lungo la linea del polo (tratti
     // rettilinei in (u, v), infittiti con l'angolo) fino alla fin successiva.
@@ -894,6 +918,17 @@ void FaceTessellator::buildRings() {
             previous[0] = target;
         } else if (distance(previousPoint, ring.samples.front().p) <= 1e-6) {
             walkCollapsed(previous, firstUV, previousPoint, 1e-6);
+        }
+        if (surface_.type()==SurfaceType::Cone) {
+            for (std::size_t begin=0;begin<ring.samples.size();) {
+                const auto index=ring.samples[begin].fin;
+                std::size_t end=begin+1;
+                while (end<ring.samples.size() && ring.samples[end].fin==index) ++end;
+                if (index>=0)
+                    conicalParallel(static_cast<const ConicalSurface &>(surface_),body_.edge(fins_[index]->edge),
+                                    ring.samples,begin,end);
+                begin=end;
+            }
         }
         ring.wrap = previous - firstUV;
         for (int d = 0; d < 2; ++d) ring.wrap[d] = periodic_[d] ? period_[d] * std::round(ring.wrap[d] / period_[d]) : 0.0;

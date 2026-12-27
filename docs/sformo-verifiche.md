@@ -28,6 +28,12 @@ La seconda intersezione della retta nel piano caratteristico con la sfera unitar
 
 `DraftCircularChannel` controlla le quattro tangenze e il volume su tre pose rilette, compresi i due lati dell'esaurimento della sezione. Il riferimento integra il flusso sul cerchio caratteristico in coordinate polari, indipendentemente dai poli e dal calcolo di massa del kernel. Sui 226 casi del gruppo si recuperano 110 volumi verificati, incluso il 254 con una calotta su un altro vertice. In 108 si annulla o cambia segno almeno uno dei raggi necessari al contatto. In sette manca la garanzia di regolarità, in uno rimane una calotta non gestita. rb [0,2200) +62, sh [0,600) +1, nessuno dei precedenti successi perso o cambiato.
 
+## Triangolazione del parallelo sul cono
+
+Il seme sh5 2990 arriva a Svuota dopo il recupero della mitra. Nella posa specchiata le oscillazioni ammesse della SP-curve di un arco coassiale creavano in UV un triangolo quasi piatto che scavalcava l'arco in 3D. A parità di B-rep (1628,013995 mm³), il volume della triangolazione era 1645,084743 mm³. Si usa la quota costante del parallelo nel poligono UV solo se coincidono asse e raggio della sezione e ogni campione rispetta la risoluzione. Restano invariati i punti 3D condivisi. La mesh specchiata dà 1627,856189 mm³.
+
+`DraftMitreConicalParallelMesh` riproduce il superamento della freccia prima della correzione. Controlla in tre pose la distanza dei baricentri dal cono, la chiusura del solido e i volumi esatto e triangolato con le soglie originali. Ripetuti rb [0,2200) e sh [0,600), esiti e volumi invariati.
+
 ## Verifica delle operazioni successive e dei rifiuti di Sformo
 
 Base di confronto `a30fa6c`. Sonde e risultati per fase nella cartella locale `forgecad-release/verifica-sformo-v8`. Gli intervalli dei semi escludono l’estremo superiore.

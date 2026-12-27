@@ -4981,6 +4981,45 @@ void checkShellRounds(const Body &shell,const BodyHistory &history,int lenses) {
 }
 }
 
+FK_TEST(DraftMitreConicalParallelMesh) {
+    // sh 2990. Valore di riferimento per sezioni di disco ritagliate
+    // dai trasversali, integrato separatamente per esterno e cavità.
+    const DraftShellCase c{2990,23.927961755543947,23.269213056191802,22.503903045784682,
+        .37519868121016769,2.9754739687778056,-.0036250148345389199,-.11876937503377066,
+        .5921700110193342,2,7,5,false,true,2,7};
+    const auto src=roundedBlank(c);
+    const auto pose=Transform3::rotation({23.295467644929886,41.104682246223092,-42.880687024444342},
+        {-.76493091555312276,.95097610680386424,.23560534662101418},.81438355511054383);
+    for (auto tr:{Transform3(),pose,Transform3::reflection({1,3,5},{.3,-1,.5})*pose}) {
+        const auto b=readBodyBinary(writeBodyBinary(transformBody(src,tr)));
+        const auto up=tr.applyToVector(draftZ);
+        const auto out=draftFaces(b,draftSideFaces(b,up),tr.applyToPoint({0,0,c.z0}),up,c.a);
+        std::vector<FaceId> lid;
+        for (auto id:out.faces()) {
+            const auto &face=out.face(id);
+            if (face.surface->type()==SurfaceType::Plane &&
+                dot(face.surface->normal(0,0)*(face.sense?1.:-1.),up)>1.-angularResolution()) lid.push_back(id);
+        }
+        FK_CHECK(lid.size()==1);
+        auto shell=shellBody(out,lid,c.t);
+        const double expected=1628.013990688181;
+        checkDraftVolume(shell,expected);
+        const TessellationOptions options;
+        const auto mesh=tessellate(shell,options);
+        double volume=0.;
+        for (const auto &patch:mesh.faces) {
+            const auto &surface=*shell.face(patch.face).surface;
+            for (auto tri:patch.triangles) {
+                const auto p=patch.points[tri[0]], q=patch.points[tri[1]], r=patch.points[tri[2]];
+                volume+=dot(p,cross(q,r))/6.;
+                if (surface.type()==SurfaceType::Cone)
+                    FK_CHECK(projectPoint(surface,(p+q+r)/3.).distance<=options.deflection);
+            }
+        }
+        FK_CHECK_NEAR(volume,expected,.01*expected);
+    }
+}
+
 FK_TEST(DraftShellResidualRounds) {
     const DraftShellCase cases[]={
         {87, 35.74799953494221, 21.559480065479875, 25.516688246745616, 2.7587378543335945, 2.7587378543335945, 22.684983452414599, -0.084124983689145172, 1.3531817872077228, 7, 4, 10, 0, 1, 7, 4},
