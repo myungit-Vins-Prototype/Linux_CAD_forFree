@@ -3195,7 +3195,10 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         };
         return replacementSectionCircle(source, *shifted(first, a), *shifted(second, b));
     };
+    std::map<int,CurvePtr<2>> capUV;
+    std::map<int,CurvePtr<3>> capEdges;
     const auto supportUV = [&](FinId fin, double t) {
+        if (capUV.count(fin.index)) return Vec2{};
         const FaceId f = body.finFace(fin);
         if (!specs.at(f.index).replacement) return body.fin(fin).pcurve->point(t);
         const auto surface = support(f);
@@ -3330,6 +3333,42 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     // Gli offset a distanza usano la propria legge di contrazione.
     // Qui i supporti sostitutivi incorporano già lo spostamento.
     const bool draftRounds = movingRounds && !body.isSheet() && collapsed.empty() && reach==0.;
+    if (draftRounds) for (const auto &[id,spec] : specs) {
+        const auto &face = body.face(spec.face);
+        if (face.surface->type()!=SurfaceType::Sphere || !spec.replacement ||
+            spec.replacement->type()!=SurfaceType::BSpline) continue;
+        const auto &patch = static_cast<const BSplineSurface &>(*spec.replacement);
+        const auto &loop = body.loopFins(face.loops.front());
+        if (loop.size()!=3 || patch.uPoleCount()!=3 || patch.vPoleCount()!=3)
+            throw std::domain_error("sformo: contorno della calotta non riconosciuto");
+        FinId foot;
+        for (auto f : loop)
+            if (support(body.finFace(body.otherFin(f)))->type()==SurfaceType::Cone) foot=f;
+        if (!foot.valid()) throw std::domain_error("sformo: manca il fianco conico della calotta");
+        const auto left = face.sense ? body.fin(foot).previous : body.fin(foot).next;
+        // I tre bordi sono isoparametrici. Non proiettare il polo:
+        // in quel punto l'intero lato v=1 rappresenta lo stesso punto.
+        for (auto f : loop) {
+            const auto &fin = body.fin(f);
+            const bool along = (fin.sense==face.sense)!=(f==left);
+            const Vec2 p = f!=foot && f!=left ? Vec2(1,0) : Vec2(0,0);
+            const Vec2 step = f==foot ? Vec2(1,0) : Vec2(0,1);
+            const auto pc = std::make_shared<Line<2>>(along ? p : p+step,along ? step : -step);
+            std::vector<Vec3> poles;
+            std::vector<double> weights;
+            for (int j=0;j<3;++j) {
+                const auto uv = pc->point(.5*j);
+                const int u = int(2*uv.x()), v = int(2*uv.y());
+                poles.push_back(patch.pole(u,v));
+                weights.push_back(patch.weight(u,v));
+            }
+            const auto e = fin.edge;
+            anchors[body.edgeStart(e).index] = poles.front();
+            anchors[body.edgeEnd(e).index] = poles.back();
+            capUV[f.index] = pc;
+            capEdges[e.index] = std::make_shared<BSplineCurve<3>>(2,std::vector<double>{0,0,0,1,1,1},poles,weights);
+        }
+    }
     if (draftRounds) for (const auto &entry : specs) {
         const auto &spec = entry.second;
         const auto *cone = dynamic_cast<const ConicalSurface *>(spec.replacement.get());
@@ -3654,6 +3693,13 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         };
         change(body.edgeStart(e).index,raw.start);
         change(body.edgeEnd(e).index,raw.end);
+        if (capEdges.count(index)) {
+            raw.curve = capEdges.at(index);
+            raw.range = {0.,1.};
+            raw.hasRange = true;
+            model.edges[slot] = std::move(raw);
+            return;
+        }
         const auto sourceUV = [&](FinId finId, double t) {
             const auto &fin = body.fin(finId);
             if (fin.edge == e) {
@@ -4005,6 +4051,11 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 }
                 const auto &targetEdge = model.edges[std::size_t(rawEdgeOf.at(e))];
                 const auto &sourceEdge = body.edge(fin.edge);
+                if (capUV.count(finId.index)) {
+                    loop.push_back({rawEdgeOf.at(e),sense,capUV.at(finId.index),tolerance});
+                    ur=vr={0.,1.};
+                    continue;
+                }
                 if (generators.count(e) && targetSupport->type()==SurfaceType::Cone) {
                     // All’apice la proiezione non ha longitudine unica.
                     // La generatrice ha u costante e v affine in lunghezza.

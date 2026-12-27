@@ -1,5 +1,17 @@
 # Sformo con cambi di topologia
 
+## Verifica esterna del 27 dicembre, seguito
+
+Le campagne `rb.cpp` [0,2200) e `sh.cpp` [0,600) partono da `30e9d74`. Controllo per seme delle due pose, dei volumi stampati e dell'esito. I conteggi «validi» riguardano casi privi di riferimento indipendente nella sonda, separati dagli «esatti». Prove permanenti in memoria in [test_draft.cpp](../kernel/tests/test_draft.cpp), con seconda posa trasformata, serializzata e riletta, controllo del corpo e volume per sezioni a errore relativo massimo 1e-7.
+
+### 1. Tre raccordi concorrenti
+
+Risolti i tre esempi R2 a 2° (3, 8, 12 spigoli). `DraftThreeRounds` confronta il volume con l'integrale delle aree trasversali e le normali orientate lungo ogni giunzione. Il vincolo G1 non individua una superficie unica. Per un triedro ortogonale con una calotta sferica e tre cilindri analitici dello stesso raggio R, la scelta è una patch razionale biquadratica a sezioni circolari. Conserva il cono e i due cilindri trasversali. Una sfera di raggio R con centro all'incrocio degli assi trasversali in generale non è coassiale al cono.
+
+Nel riferimento locale della sfera, z va verso la base e x e y sono le radiali estreme. Con a inclinazione locale e ρ raggio del cono alla quota R sin(a), si pone δ = ρ − R cos(a). Le tre righe meridiane hanno quote R sin(a), R, R, raggi ρ, m = δ + R (1 − sin(a))/cos(a), 0 e pesi 1, cos((π/2 − a)/2), 1. Solo l'ultimo centro trasla di δ(x+y). La prima derivata segue la generatrice del cono. Sui due lati la proiezione normale all'asse del cilindro descrive l'arco di raggio R e la tangente trasversale è parallela all'asse. Al polo il piano limite è quello della base. Gli archi di bordo derivano dagli stessi poli e pesi.
+
+Rifiuto se la sezione è esaurita o se m non supera max(0,√2 δ), per evitare il ripiegamento al polo. Prove a atan(2/20) ± 0,0001 rad. Restano aperti i raccordi su supporti spline generici, i triedri obliqui e le transizioni che richiedono un'altra topologia. Prima campagna 1515 esatti più 4 validi, 386 svuotamenti esatti.
+
 ## Intersezioni tra sformo e raccordi misti
 
 Il campione di partenza contiene 410 sequenze che si fermavano con l'errore di mancata convergenza. In 360 l'arresto avveniva durante Sformo e in 50 durante Svuota, dopo uno sformo riuscito. In 227 dei 360 casi il calcolo chiedeva a due piani, un cono e un cilindro di condividere ancora un vertice. Dopo la variazione dell'angolo le due generatrici di tangenza possono raggiungere lo spigolo in punti distinti. In questa situazione aumentare le iterazioni non risolve il vincolo.

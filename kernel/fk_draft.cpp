@@ -1,3 +1,4 @@
+#include "fk_bspline_surface.h"
 #include "fk_transform.h"
 #include "fk_draft.h"
 #include "fk_draft_convex.h"
@@ -144,6 +145,73 @@ static SurfacePtr draftedRound(const Body &body, FaceId id, const std::map<int, 
     return std::make_shared<CylindricalSurface>(Frame3(moved, along, frame.xDir()), cylinder.radius());
 }
 
+// La sfera iniziale non segue in generale le tre tangenze. Per un
+// triedro ortogonale facciamo scorrere il centro delle sezioni circolari
+// fino al punto comune dei due cilindri sulla base. Le due prime righe
+// hanno centro in asse col cono: la derivata meridiana è la generatrice.
+static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets) {
+    const auto &face = body.face(id);
+    if (face.loops.size()!=1) return {};
+    const auto fins = body.loopFins(face.loops.front());
+    if (fins.size()!=3) return {};
+    const auto &sphere = static_cast<const SphericalSurface &>(*face.surface);
+    const auto o = sphere.frame().origin();
+    const double r = sphere.radius();
+    FinId foot;
+    const ConicalSurface *cone = nullptr;
+    for (auto f : fins) {
+        const auto other = body.otherFin(f);
+        if (!other.valid()) return {};
+        const auto adj = body.finFace(other);
+        if (!targets.count(adj.index) || face.sense!=body.face(adj).sense) return {};
+        const auto &s = *targets.at(adj.index);
+        if (s.type()==SurfaceType::Cone && !cone) {
+            cone = &static_cast<const ConicalSurface &>(s);
+            foot = f;
+        } else if (s.type()!=SurfaceType::Cylinder) return {};
+    }
+    if (!cone) return {};
+    const auto direction = [&](FinId fin) { return (body.vertex(body.finStart(fin)).point-o)/r; };
+    const auto left = body.fin(foot).previous, right = body.fin(foot).next;
+    const auto x = direction(face.sense ? foot : right);
+    const auto y = direction(face.sense ? right : foot);
+    const auto z = direction(left);
+    const auto &basis = cone->frame();
+    if (std::abs(norm(x)-1.)>angularResolution() || std::abs(norm(y)-1.)>angularResolution() ||
+        std::abs(norm(z)-1.)>angularResolution() || std::abs(dot(x,y))>angularResolution() ||
+        distance(cross(x,y),z)>angularResolution() || norm(cross(z,basis.zDir()))>angularResolution() ||
+        norm(cross(o-basis.origin(),z))>linearResolution()) return {};
+    const double a = dot(z,basis.zDir())>0. ? -cone->semiAngle() : cone->semiAngle();
+    const double h = r*std::sin(a);
+    const double rho = cone->referenceRadius()-(dot(o-basis.origin(),z)+h)*std::tan(a);
+    const double delta = rho-r*std::cos(a);
+    const double mid = delta+r*(1.-std::sin(a))/std::cos(a);
+    const auto tip = o+delta*(x+y)+r*z;
+    // Un polo ripiegato oppure una sezione già oltre l'apice richiedono
+    // un'altra topologia. Non prolungare il cono sulla falda opposta.
+    if (rho<=linearResolution() || mid<=std::max(0.,std::sqrt(2.)*delta)+linearResolution()) return {};
+    for (auto fin : {left,right}) {
+        const auto adj = body.finFace(body.otherFin(fin));
+        const auto &c = static_cast<const CylindricalSurface &>(*targets.at(adj.index));
+        const auto radial = fin==left ? direction(foot) : direction(right);
+        const auto &frame = c.frame();
+        if (std::abs(c.radius()-r)>linearResolution() ||
+            std::abs(dot(frame.zDir(),radial))>angularResolution() ||
+            std::abs(dot(frame.zDir(),z))>angularResolution() ||
+            norm(cross(tip-r*z-frame.origin(),frame.zDir()))>linearResolution()) return {};
+    }
+    const double w = std::cos(.5*(kHalfPi-a));
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (const Vec3 radial : {x,x+y,y}) {
+        const double u = dot(radial,radial)>1.5 ? std::sqrt(.5) : 1.;
+        poles.insert(poles.end(),{o+h*z+rho*radial,o+r*z+mid*radial,tip});
+        weights.insert(weights.end(),{u,u*w,u});
+    }
+    const std::vector<double> knots{0,0,0,1,1,1};
+    return std::make_shared<BSplineSurface>(2,2,knots,knots,3,3,poles,weights);
+}
+
 static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
                 const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
     if(history)*history={};
@@ -241,7 +309,7 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
     if (!input.isSheet() && (!polyhedral || !convex)) {
         std::vector<FaceOffset> specs;
         std::map<int, SurfacePtr> planes;
-        std::vector<std::size_t> rounds;
+        std::vector<std::size_t> rounds, caps;
         for (FaceId f : input.faces()) {
             FaceOffset spec; spec.face = f;
             const auto &face = input.face(f);
@@ -286,6 +354,8 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     const double semiAngle = -angle * dot(frame.zDir(), pull) * (face.sense ? 1.0 : -1.0);
                     spec.replacement = std::make_shared<ConicalSurface>(Frame3(frame.origin() + frame.zDir() * height,
                         frame.zDir(), frame.xDir()), semiAngle, radius);
+                } else if (face.surface->type()==SurfaceType::Sphere) {
+                    caps.push_back(specs.size());
                 } else {
                     throw std::domain_error("sformo: la faccia scelta richiede una superficie di sformo non ancora supportata");
                 }
@@ -297,6 +367,16 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
             spec.replacement = draftedRound(input, spec.face, planes);
             if (!spec.replacement)
                 throw std::domain_error("sformo: l'asse della faccia curva deve essere parallelo all'estrazione");
+        }
+        if (!caps.empty()) {
+            std::map<int,SurfacePtr> targets;
+            for (const auto &spec : specs) if (spec.replacement) targets.emplace(spec.face.index,spec.replacement);
+            for (auto i : caps) {
+                auto &spec = specs[i];
+                spec.replacement = draftedCap(input,spec.face,targets);
+                if (!spec.replacement)
+                    throw std::domain_error("sformo: calotta non compatibile con le tre tangenze o con l'apice del cono");
+            }
         }
         auto refitted = offsetJoinedFaces(input, specs, linearResolution());
         BodyHistory sewnHistory;

@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 0 scarti 10k storici, altri 7k+3k 6→0 (3 riprove). L304+1 GL. 6480×5 precedente. Parere L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. fk_offset mitra/apici, fk_shell G1 50/50. 313/410, 52 nonconv. Sformo 954/1254, completi 916. App L653K/34CT mappa OK.
+27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 10k OK, 7k+3k 6→0 ×3. L304+1 GL. Prec. 6480×5, L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. App L653K/34CT mappa OK. V5. Calotta G1, 1515+4/386 OK (kernel).
 
 26/12 [Raggio](docs/raggio-selezione.md). Svuota, Rimuovi, filtro G1. Cesto E244–247 divergenti, Spigoli del foro +3/+2 e R1 OK su Raccordo 14 ricostruito. fillet_suggestions, test_fillet_selection_review. Dettagli in colonna, E248 e scroll OK. Release Linux 73+1 CT (runner -O0), 200%, GL virtuale, mappa OK. Desktop fisico/Mac/Win aperti.
 

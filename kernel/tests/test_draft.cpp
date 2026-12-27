@@ -4188,3 +4188,95 @@ FK_TEST(DraftMixedShell) {
     FK_CHECK(checkBody(out,{true,true,true}).empty());
     FK_CHECK(massProperties(out).volume<massProperties(solid).volume);
 }
+
+namespace {
+const Vec3 draftZ(0,0,1);
+const auto draftPose = Transform3::rotation({-24,31,110},{1,.35,.6},2.35);
+
+Body roundAt(const Body &b, const std::vector<Vec3> &points, double r) {
+    std::vector<EdgeId> edges;
+    for (auto p : points) edges.push_back(nearestEdge(b,p,linearResolution()));
+    return blendEdges(b,edges,r,false);
+}
+
+template<class Area>
+double draftIntegral(double lo, double hi, Area area) {
+    // Sezioni esatte, cambio di variabile per le tangenti orizzontali.
+    constexpr int n=512;
+    double sum=0.;
+    for (int i=1;i<n;++i) {
+        const double a=i*kPi/n;
+        sum+=(i%2 ? 4. : 2.)*std::sin(a)*area(lo+.5*(hi-lo)*(1.-std::cos(a)));
+    }
+    return sum*kPi*(hi-lo)/(6.*n);
+}
+
+void checkDraftVolume(const Body &b, double volume) {
+    FK_CHECK(checkBody(b,{true,true,true}).empty());
+    FK_CHECK_NEAR(massProperties(b,1e-10).volume,volume,volume*1.e-7);
+    FK_CHECK(!tessellate(b,{}).failedFaces);
+}
+
+void checkDraftTangency(const Body &b, FinId fin) {
+    const auto &edge=b.edge(b.fin(fin).edge);
+    for (int j=1;j<16;++j) {
+        const double t=edge.range.lo+edge.range.length()*j/16.;
+        auto normal=[&](FinId f) {
+            const auto &face=b.face(b.finFace(f));
+            const auto uv=b.fin(f).pcurve->point(t);
+            FK_CHECK_NEAR(distance(face.surface->point(uv.x(),uv.y()),edge.curve->point(t)),0.,linearResolution());
+            return (face.sense ? 1. : -1.)*face.surface->normal(uv.x(),uv.y());
+        };
+        FK_CHECK_NEAR(distance(normal(fin),normal(b.otherFin(fin))),0.,linearResolution());
+    }
+}
+
+double capVolume(int count, double a) {
+    const double r=2., slope=std::tan(a);
+    const double lo=count==12 ? r+r*std::sin(a) : 0., hi=18.+r*std::sin(a);
+    auto area=[&](double z,double b,double rho) {
+        const double offset=b+(count==3 ? z*slope : b);
+        return (30.-offset)*(25.-offset)-(count==3 ? 1. : 4.)*(1.-kPi/4.)*rho*rho;
+    };
+    auto cap=[&](double seam,double pole,double angle) {
+        const double rho=r-seam*slope, m=r-pole*slope;
+        const double w=std::cos(.5*(kHalfPi-angle));
+        return draftIntegral(0.,1.,[&](double v) {
+            const double u=1.-v, d=u*u+2.*w*u*v+v*v;
+            const double z=pole+(seam-pole)*u*u/d;
+            const double dz=2.*std::abs(pole-seam)*u*(w*u+v)/(d*d);
+            const double h=z-(pole==0. ? 2. : 18.);
+            const double b=(z-h)*slope+r/std::cos(a)-std::sqrt(std::max(0.,r*r-h*h));
+            return dz*area(z,b,(rho*u*u+2.*w*m*u*v)/d);
+        });
+    };
+    return draftIntegral(lo,hi,[&](double z){return area(z,z*slope,r-z*slope);})+
+           cap(hi,20.,a)+(count==12 ? cap(lo,0.,-a) : 0.);
+}
+}
+
+FK_TEST(DraftThreeRounds) {
+    const auto box=makeBox(Frame3(),30,25,20);
+    const std::vector<Vec3> points{{0,0,10},{15,0,20},{0,12,20},{30,0,10},{0,25,10},{30,25,10},
+                                   {30,12,20},{15,25,20},{30,12,0},{15,25,0},{15,0,0},{0,12,0}};
+    for (int count : {3,8,12}) {
+        const auto src=roundAt(box,{points.begin(),points.begin()+count},2.);
+        for (auto pose : {Transform3(),draftPose}) {
+            const auto b=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ), origin=pose.applyToPoint({});
+            auto run=[&](double a){return draftFaces(b,draftSideFaces(b,up),origin,up,a);};
+            for (double a : {2.*kPi/180.,std::atan(.1)-1.e-4}) {
+                const auto out=run(a);
+                checkDraftVolume(out,capVolume(count,a));
+                int seams=0;
+                for (auto f : out.faces()) if (out.face(f).surface->type()==SurfaceType::BSpline)
+                    for (auto fin : out.loopFins(out.face(f).loops.front())) {
+                        checkDraftTangency(out,fin);
+                        ++seams;
+                    }
+                FK_CHECK(seams==(count==3 ? 3 : count==8 ? 12 : 24));
+            }
+            FK_CHECK_THROWS(run(std::atan(.1)+1.e-4));
+        }
+    }
+}
