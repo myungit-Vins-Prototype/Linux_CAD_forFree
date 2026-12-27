@@ -46,6 +46,12 @@ Sui solidi, nel percorso di Raggio a sezione circolare costante, l’intersezion
 
 rb [0,2200) da 1616 a 1784 riusciti. Per i 18 segnali VOLUME, incluso il 911 già noto, la quadratura con la legge della calotta e la propagazione dei bordi conferma i volumi entro 1e-7. sh [0,600) da 467 a 490, incluso il 455 verificato per sezioni (13448,631851 mm³). Nessuna perdita sui casi precedenti. I nuovi sformi portano anche altri sette casi al rifiuto in Svuota.
 
+### Secondo sformo e motivi di rifiuto
+
+Il secondo sformo ricava il contatto già inclinato del toro dalla latitudine del vecchio cono. Per la calotta verifica la rete razionale, i pesi, l’asse, il raggio, i tre vertici e gli appoggi adiacenti prima di ricostruire la pezza con la nuova inclinazione. `DraftRollingMitres` inverte il segno e confronta ancora con il volume diretto. `DraftTorusMajorLimit` controlla il contatto e i due lati a ±0,0001 rad dalla soglia.
+
+Per la topologia corrente il raggio maggiore deve essere positivo, il cono deve raggiungere il contatto e il polo della calotta deve restare regolare. Sono vincoli sulla costruzione richiesta. Un’altra rete con consumo o sostituzione di facce richiederebbe una regola geometrica ulteriore. Un toro trasversale creato raccordando prima la sommità, una giunzione a raggi diversi con appoggi non coassiali e una pezza libera non certificata sono invece limiti di copertura. Anche fit, mancata convergenza e inversione di un bordo nel rifilo non dimostrano l'impossibilità geometrica. Il messaggio generico del toro non dichiara più esaurito il raccordo. rb [0,2200) e sh [0,600) invariati rispetto al punto 9.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

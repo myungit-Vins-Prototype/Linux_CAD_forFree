@@ -3467,7 +3467,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             }
             continue;
         }
-        if (face.surface->type()!=SurfaceType::Sphere || !spec.replacement ||
+        if ((face.surface->type()!=SurfaceType::Sphere && face.surface->type()!=SurfaceType::BSpline) || !spec.replacement ||
             spec.replacement->type()!=SurfaceType::BSpline) continue;
         const auto &patch = static_cast<const BSplineSurface &>(*spec.replacement);
         const auto &loop = body.loopFins(face.loops.front());

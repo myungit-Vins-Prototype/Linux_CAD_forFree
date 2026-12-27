@@ -5177,8 +5177,36 @@ FK_TEST(DraftRollingMitres) {
             check(body,0.);
             for (double a:{-kPi/90.,kPi/90.}) {
                 const auto solid=draftFaces(body,draftSideFaces(body,z),pose.applyToPoint({}),z,a);
-                check(readBodyBinary(writeBodyBinary(solid)),a);
+                const auto again=readBodyBinary(writeBodyBinary(solid));
+                check(again,a);
+                const auto other=draftFaces(again,draftSideFaces(again,z),pose.applyToPoint({}),z,-a);
+                check(readBodyBinary(writeBodyBinary(other)),-a);
             }
         }
+    }
+}
+
+FK_TEST(DraftTorusMajorLimit) {
+    DraftShellCase c{0,30,25,20,2.,3.,0.,0.,1.,15,0,1,true,false,15,0};
+    const auto src=roundedBlank(c);
+    // M cos(a) = Rv cos(a) - (H-R) sin(a) - R.
+    const double limit=std::acos(c.r/std::hypot(c.rv,c.h-c.r))-std::atan2(c.h-c.r,c.rv);
+    for (auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto z=pose.applyToVector(draftZ);
+        auto at=[&](double angle) {
+            return draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,angle);
+        };
+        c.a=limit-1e-4;
+        const auto result=at(c.a);
+        checkDraftVolume(result,draftShellSections(c,0.));
+        for (auto id:result.faces()) if (result.face(id).surface->type()==SurfaceType::Torus)
+            for (auto fin:result.loopFins(result.face(id).loops.front())) checkDraftTangency(result,fin);
+        bool refused=false;
+        try { (void)at(limit+1e-4); }
+        catch (const std::domain_error &e) {
+            refused=std::string(e.what()).find("raggio maggiore")!=std::string::npos;
+        }
+        FK_CHECK(refused);
     }
 }
