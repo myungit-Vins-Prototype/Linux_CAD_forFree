@@ -1317,6 +1317,41 @@ static bool periodicStrip(const std::vector<Vec2> &ring, std::vector<std::array<
     return int(strip.size()) == n - 2;
 }
 
+// Sul toro la cucitura segue un meridiano curvo. Conservare tutti i
+// campioni dei due lati verticali suddividendo il triangolo incidente.
+static bool torusStrip(const std::vector<Vec2> &ring, std::vector<std::array<int,3>> &strip) {
+    const int n=int(ring.size());
+    std::vector<int> ids;
+    std::vector<Vec2> corners;
+    for (int i=0;i<n;++i) {
+        const auto &p=ring[(i+n-1)%n], &q=ring[i], &r=ring[(i+1)%n];
+        if (p.x()==q.x() && r.x()==q.x()) {
+            if ((q.y()-p.y())*(r.y()-q.y())<=0.) return false;
+            continue;
+        }
+        ids.push_back(i);
+        corners.push_back(q);
+    }
+    std::vector<std::array<int,3>> base;
+    if (!periodicStrip(corners,base)) return false;
+    for (auto t:base) {
+        for (auto &id:t) id=ids[id];
+        bool split=false;
+        for (int j=0;j<3;++j) {
+            const int a=t[j], b=t[(j+1)%3], c=t[(j+2)%3];
+            if (ring[a].x()!=ring[b].x() || (a+1)%n==b) continue;
+            for (int i=a;i!=b;i=(i+1)%n) {
+                if (ring[i].x()!=ring[a].x()) return false;
+                strip.push_back({i,(i+1)%n,c});
+            }
+            split=true;
+            break;
+        }
+        if (!split) strip.push_back(t);
+    }
+    return int(strip.size())==n-2;
+}
+
 void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> &input, const Vec2 &center) {
     // Un poligono che ripassa per lo stesso punto (loop "pizzicato", per
     // esempio sul toro tagliato da un piano bitangente) si divide li' in
@@ -1421,9 +1456,11 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
             addRing(polygons[hole], holeRings.back());
         }
         std::vector<std::array<int, 3>> initial;
-        if ((surface_.type() != SurfaceType::Cone && surface_.type() != SurfaceType::Cylinder) ||
+        const bool torus=surface_.type()==SurfaceType::Torus;
+        if ((!torus && surface_.type() != SurfaceType::Cone && surface_.type() != SurfaceType::Cylinder) ||
             !holeRings.empty() || rings_.size() != 2 ||
-            rings_[0].wrap.x() == 0. || rings_[0].wrap.x() != -rings_[1].wrap.x() || !periodicStrip(outerRing, initial))
+            rings_[0].wrap.x() == 0. || rings_[0].wrap.x() != -rings_[1].wrap.x() ||
+            !(torus ? torusStrip(outerRing,initial) : periodicStrip(outerRing,initial)))
             initial = triangulatePolygon(outerRing, holeRings);
         for (const auto &t : initial)
             triangles_.push_back({ids[std::size_t(t[0])], ids[std::size_t(t[1])], ids[std::size_t(t[2])]});

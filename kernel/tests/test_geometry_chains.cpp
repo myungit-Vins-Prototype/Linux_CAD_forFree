@@ -269,6 +269,47 @@ FK_TEST(ExtendedPose3272) {
     }
 }
 
+static void checkPeriodicMesh(const Body &body) {
+    const auto mass = massProperties(body,1e-9);
+    for (double d : {.01,.005}) {
+        TessellationOptions options;
+        options.deflection = d;
+        const auto mesh = tessellate(body,options);
+        FK_CHECK(mesh.failedFaces == 0 && mesh.faces.size() == body.faces().size());
+        double volume = 0., world = 0.;
+        for (const auto &f : mesh.faces) {
+            double area = 0.;
+            for (const auto &t : f.triangles) {
+                const auto &a = f.points[t[0]];
+                const auto n = cross(f.points[t[1]]-a,f.points[t[2]]-a);
+                area += .5*norm(n);
+                volume += dot(a-mass.centroid,n)/6.;
+                world += dot(a,n)/6.;
+            }
+            const double exact = faceArea(body,f.face);
+            FK_CHECK(std::abs(area-exact) < .01*exact);
+        }
+        FK_CHECK(std::abs(world-mass.volume) < .01*mass.volume);
+        FK_CHECK(std::abs(volume-mass.volume) < .01*mass.volume);
+    }
+}
+
+// 22933. Il meridiano della cucitura ha più campioni anche se la
+// faccia del raccordo è delimitata da due soli anelli completi.
+FK_TEST(ExtendedPoseTorusMesh) {
+    const auto base = circular(20.610176650807261,37.118385755456984,22.004832278937101,4.276248131878674,false);
+    for (double scale : {1.,.97,1.02}) {
+        const auto pose = Transform3::rotation(Vec3(4000,2500,-3000)*scale,Vec3(.8,.6,-.2),2.9);
+        const auto input = readBodyBinary(writeBodyBinary(transformBody(base,pose)));
+        const auto round = blendEdges(input,{EdgeId{7},EdgeId{13}},1.0096310986205936,false);
+        const auto body = shellBody(round,{FaceId{0}},1.9246255443431437);
+        FK_CHECK_NEAR(massProperties(body,1e-9).volume,6638.849151,.001);
+        FK_CHECK(body.face(FaceId{18}).surface->type()==SurfaceType::Torus);
+        FK_CHECK_NEAR(faceArea(body,FaceId{18}),148.698,.001);
+        checkPeriodicMesh(body);
+    }
+}
+
 // Semi 972 e 2009. Le aree locali scoprono triangoli ripiegati anche
 // quando i contributi di volume di due facce si compensano.
 FK_TEST(ExtendedPoseCylinderMesh) {
@@ -279,26 +320,7 @@ FK_TEST(ExtendedPoseCylinderMesh) {
         Boss{21.204516859725118,26.740618110634387,13.962795067578554,3.467291348380968,.58060325542464852}}) {
         const Body base = circular(b.x,b.y,2*b.halfHeight,b.radius,true);
         const Body body = shellBody(readBodyBinary(writeBodyBinary(transformBody(base,pose))),{},b.wall);
-        const auto mass = massProperties(body,1e-9);
-        for (double d : {.01,.005}) {
-            TessellationOptions options;
-            options.deflection = d;
-            const auto mesh = tessellate(body,options);
-            FK_CHECK(mesh.failedFaces == 0 && mesh.faces.size() == body.faces().size());
-            double volume = 0.;
-            for (const auto &f : mesh.faces) {
-                double area = 0.;
-                for (const auto &t : f.triangles) {
-                    const auto &a = f.points[t[0]];
-                    const auto n = cross(f.points[t[1]]-a,f.points[t[2]]-a);
-                    area += .5*norm(n);
-                    volume += dot(a-mass.centroid,n)/6.;
-                }
-                const double exact = faceArea(body,f.face);
-                FK_CHECK(std::abs(area-exact) < .01*exact);
-            }
-            FK_CHECK(std::abs(volume-mass.volume) < .01*mass.volume);
-        }
+        checkPeriodicMesh(body);
     }
 }
 
