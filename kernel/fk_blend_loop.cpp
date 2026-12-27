@@ -865,7 +865,12 @@ Body blendPlanarChains(const Body &input, const std::vector<EdgeId> &selected, d
             loop.push_back({a.connector, !a.connectorFromWall, nullptr, 0.0});
             loop.push_back({fin.wallEdge, fin.sense, nullptr, 0.0});
             loop.push_back({b.connector, b.connectorFromWall, nullptr, 0.0});
-            model.faces[std::size_t(fin.face)].loops.push_back(std::move(loop));
+            auto &face=model.faces[std::size_t(fin.face)];
+            if (!body.isSheet() && !chamfer)
+                detail::rollingSupport(body.face(chain.plane),body.face(fin.wall),body.edge(fin.edge),
+                                       size,convex,face,model.edges[std::size_t(fin.inPlaneEdge)],
+                                       model.edges[std::size_t(fin.wallEdge)]);
+            face.loops.push_back(std::move(loop));
         }
     }
     BodyHistory declared;

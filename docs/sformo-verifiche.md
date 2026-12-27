@@ -38,6 +38,14 @@ Si maggiorano i coefficienti dell'operatore di curvatura per intervalli nella qu
 
 Il ricostruttore dell'utensile di svuotamento ammette pendenza nulla. Distingue i raccordi longitudinali dai trasversali tramite il piano aperto e gli appoggi. Verifica assi, raggi, incidenze e basi prima di prolungare l'utensile. `DraftTrayStraightOpenRounds` copre le quattro reti richieste con tre pose, volume e tangenze a sei spessori da 0,5 a 2,5 mm inclusi 1,999 e 2,001. rb [0,2200) e sh [0,600) invariati.
 
+### Raggio nelle reti miste
+
+Sui solidi, nel percorso di Raggio a sezione circolare costante, l’intersezione degli appoggi traslati determina asse e raggio. Due piani con guida rettilinea producono un cilindro. Piano e cilindro coassiali con la guida circolare producono un toro se il raggio maggiore è positivo. I contatti hanno il parametro della guida. Nessuna ricerca per vicinanza. Il fit locale usato per i giunti non determina il tipo della faccia finale. Restano fuori lamine con parametrizzazione vincolata, leggi variabili, smussi e appoggi generici.
+
+`DraftRollingMitres` controlla volume per sezioni e tangenze nelle tre pose, con uno o due vertici raccordati in una rete di mitre. Il controllo della palla rotolante in `test_blend` verifica almeno due contatti, usando generatrici e paralleli sui supporti analitici e le isocurve originali sulle spline.
+
+rb [0,2200) da 1616 a 1784 riusciti. Per i 18 segnali VOLUME, incluso il 911 già noto, la quadratura con la legge della calotta e la propagazione dei bordi conferma i volumi entro 1e-7. sh [0,600) da 467 a 490, incluso il 455 verificato per sezioni (13448,631851 mm³). Nessuna perdita sui casi precedenti. I nuovi sformi portano anche altri sette casi al rifiuto in Svuota.
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

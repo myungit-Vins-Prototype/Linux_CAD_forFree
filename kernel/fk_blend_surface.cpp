@@ -5136,13 +5136,17 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             Body::BuildFace face;
             face.surface = piece.surface;
             face.sense = faceSense;
+            const bool analytic = !body.isSheet() && !chamfer && !profile && !tangentRunout && piece.contactA>=0 && piece.contactB>=0 &&
+                piece.a==cf.a && piece.b==cf.b &&
+                detail::rollingSupport(body.face(piece.a),body.face(piece.b),body.edge(cf.edge),size,convex,face,
+                                       model.edges[std::size_t(piece.contactA)],model.edges[std::size_t(piece.contactB)]);
             piece.face = int(model.faces.size());
             model.addGeneratedFace(std::move(face), EntityKind::Edge, edgeSources.count(cf.edge.index) ? edgeSources.at(cf.edge.index) : cf.edge.index);
             FaceEdit edit;
             // I contatti sono isocurve della pezza: il loro parametro UV e'
             // noto esattamente, anche vicino a nodi multipli o tratti corti.
-            if (piece.contactA >= 0) edit.fixed.push_back({piece.contactA, faceSense, std::make_shared<Line<2>>(Vec2(0,0),Vec2(1,0)), 0.0});
-            if (piece.contactB >= 0) edit.fixed.push_back({piece.contactB, !faceSense, std::make_shared<Line<2>>(Vec2(0,1),Vec2(1,0)), 0.0});
+            if (piece.contactA >= 0) edit.fixed.push_back({piece.contactA, faceSense, analytic ? nullptr : std::make_shared<Line<2>>(Vec2(0,0),Vec2(1,0)), 0.0});
+            if (piece.contactB >= 0) edit.fixed.push_back({piece.contactB, !faceSense, analytic ? nullptr : std::make_shared<Line<2>>(Vec2(0,1),Vec2(1,0)), 0.0});
             for (const Junction *j : {&startJ, &endJ}) {
                 if (j->gamma >= 0) {
                     edit.free.push_back(j->gamma);

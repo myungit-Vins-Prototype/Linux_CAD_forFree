@@ -5151,3 +5151,34 @@ FK_TEST(DraftTrayStraightOpenRounds) {
         }
     }
 }
+
+FK_TEST(DraftRollingMitres) {
+    // Uno o due vertici raccordati nella stessa rete di tagli a mitra.
+    for (double rv:{2.,4.}) for (int axial:{1,9}) {
+        DraftShellCase c{0,30,25,20,2.,rv,0.,0.,1.,15,0,axial,true,false,15,0};
+        const auto src=roundedBlank(c);
+        for (auto f:src.faces()) FK_CHECK(src.face(f).surface->type()!=SurfaceType::BSpline);
+        for (auto pose:{Transform3(),draftPose,capMirror}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto z=pose.applyToVector(draftZ);
+            auto check=[&](const Body &solid,double angle) {
+                c.a=angle;
+                checkDraftVolume(solid,draftShellSections(c,0.));
+                int corners=0;
+                for (auto f:solid.faces()) {
+                    auto kind=solid.face(f).surface->type();
+                    if (kind!=SurfaceType::BSpline && kind!=SurfaceType::Sphere && kind!=SurfaceType::Torus) continue;
+                    FK_CHECK(kind==(rv>c.r ? SurfaceType::Torus : angle!=0. ? SurfaceType::BSpline : SurfaceType::Sphere));
+                    ++corners;
+                    for (auto fin:solid.loopFins(solid.face(f).loops.front())) checkDraftTangency(solid,fin);
+                }
+                FK_CHECK(corners==(axial==1 ? 1 : 2));
+            };
+            check(body,0.);
+            for (double a:{-kPi/90.,kPi/90.}) {
+                const auto solid=draftFaces(body,draftSideFaces(body,z),pose.applyToPoint({}),z,a);
+                check(readBodyBinary(writeBodyBinary(solid)),a);
+            }
+        }
+    }
+}

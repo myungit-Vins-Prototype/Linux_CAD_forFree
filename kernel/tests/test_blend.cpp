@@ -1,3 +1,4 @@
+#include "fk_precision.h"
 #include <cmath>
 #include <fstream>
 #include <set>
@@ -850,14 +851,24 @@ double surfaceBlended(const Body &body, const std::vector<Vec3> &points, double 
         // Solo le curve di contatto (v = 0 o 1 sulla faccia nuova), non gli archi d'estremita'.
         const FinId onNew = a ? edge.forward : edge.backward;
         const double v = result.fin(onNew).pcurve->point(0.5 * (edge.range.lo + edge.range.hi)).y();
-        if (std::fabs(v) > 1e-6 && std::fabs(v - 1.0) > 1e-6) continue;
+        // Un toro coassiale usa angoli, non v normalizzata. Controlla
+        // entrambi i paralleli di contatto, anche per la parete del foro.
+        if (result.face(result.finFace(onNew)).surface->type()==SurfaceType::Torus) {
+            FK_CHECK(edge.curve->type()==CurveType::Circle);
+            FK_CHECK(std::abs(std::sin(2.*v))<=angularResolution());
+        } else if (result.face(result.finFace(onNew)).surface->type()==SurfaceType::Cylinder) {
+            // Le generatrici del cilindro sono rette a u costante.
+            if (edge.curve->type()!=CurveType::Line) continue;
+            const auto &pc=result.fin(onNew).pcurve;
+            FK_CHECK(std::abs(pc->point(edge.range.lo).x()-pc->point(edge.range.hi).x())<=angularResolution());
+        } else if (std::fabs(v) > 1e-6 && std::fabs(v - 1.0) > 1e-6) continue;
         ++contacts;
         for (double f : {0.1, 0.37, 0.5, 0.81}) {
             const double t = edge.range.lo + f * edge.range.length();
             worst = std::max(worst, norm(outward(edge.forward, t) - outward(edge.backward, t)));
         }
     }
-    if (!chamfer) FK_CHECK(contacts > 0);
+    if (!chamfer) FK_CHECK(contacts >= 2);
     FK_CHECK(worst < 1e-6);
     // Palla rotolante: da ogni punto P del raccordo il centro c = P -+ r n dista
     // esattamente r da entrambe le facce dello spigolo (le superfici vecchie).
