@@ -13,7 +13,7 @@ Piano operativo del 26/12/2026. La [tabella Excel](consolidamento-kernel.xlsx) r
 | 7 | Documentare comandi, esiti, limiti residui, aggiornare e verificare la mappa architetturale | Completato | 647 test del kernel superati. Mappa verificata su 483 unità. Ripetizione dei 432 casi fissi identica. Restano 124 differenze di posa nella sonda e lo scarto mesh del seme 1102. |
 | 8 | Correggere le differenze di posa. Verificare anche la tassellazione, le superfici libere, i raggi variabili, le tangenze e i collassi multipli | Completato | Rilettura senza scarti a 0,42 rad (18.000), 2,13 rad (9.000) e X 45° e 90° (1.500 ciascuna). Verifica Claude e Offset 511 riportano i limiti. |
 | 9 | Confrontare rigenerazione senza cache, modifica e ripristino, seriale e parallela. Verificare volume, area, baricentro e numero di facce per lavorazione | Completato | Con e senza cache, esecuzione seriale e automatica. Rilevata una traslazione a volume invariato. Raggio ±5% e ripristino senza scarti sul PRT esistente. Vedi Misure PRT. |
-| 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | In corso | Linux e Windows 11 concordano su 6.480 catene × 5 pose e 72 catene indipendenti × 5. Mancano macOS e il riscontro del workflow remoto. Vedi il foglio Punto 10. |
+| 10 | Ripetere con sanitizer e su Linux, macOS e Windows. Pubblicare la matrice delle differenze riproducibili | Completato | Linux, Windows 11 e macOS concordano su 6.480 catene × 5 pose e 72 catene indipendenti × 5. Il confronto nativo e la CI sono prove distinte. Vedi il foglio Punto 10. |
 
 ## Criteri
 
@@ -376,8 +376,8 @@ Risultati precedenti alla verifica delle 20:26 per confronto storico.
 | Linux Release | Applicazione, kernel e programma delle prove del documento ricompilati | 647 test del kernel, 21 CTest mirati, suite dei profili e test del documento superati |
 | Linux Release, solo kernel | 16 CTest della matrice e 10 aggiuntivi su classificazione, tangenze, rifilo e tolleranze | Tutti superati |
 | Linux Clang, ASan e UBSan | 13 CTest, 60 prove dei raccordi, 19 estese comprese le soglie | Superati senza segnalazioni dei sanitizer |
-| macOS | Esecuzione nativa prevista dal workflow manuale | Non eseguita |
-| Windows | Esecuzione nativa prevista dal workflow manuale | Non eseguita |
+| macOS | Prova iniziale del 26 dicembre | Mancava in questa campagna. Vedi sotto per CI e matrice del 27. |
+| Windows | Prova iniziale del 26 dicembre | Mancava in questa campagna. Vedi sotto per la VM Windows 11. |
 
 I gruppi di test si sovrappongono. La scansione completa ha registrato 645 risultati prima dell’interruzione del processo di controllo. Le due prove rimanenti, `ShellStitchedTolerantTangencies` e `SweepLocalFoldUsesSectionGeometry`, sono state rilanciate per nome e superate. Anche il confronto in memoria è stato completato rilanciando i blocchi incompleti. Il controllo finale richiede tutti gli ID da 0 a 11999 una sola volta.
 
@@ -419,4 +419,119 @@ python3 tools/compare_geometry_stress.py "$d/lgrid.jsonl" "$d/win-jobs.jsonl" "$
 python3 tools/compare_geometry_stress.py --seed 731 --first-profile 6 --profiles 1 "$d/lholdgrid.jsonl" "$d/win3-hold.jsonl"
 ```
 
-Restano aperte la verifica nativa macOS e l’esecuzione remota del workflow, che su Windows usa ClangCL. Le prove Windows riguardano il kernel. L’interfaccia grafica non è stata provata sulla VM.
+Il confronto seguente include macOS nativo. Resta separata l’esecuzione remota di geometry.yml con ClangCL su Windows. Le prove Windows riguardano il kernel. L’interfaccia grafica non è stata provata sulla VM.
+
+### Verifica del 27 dicembre su documenti e pose lontane
+
+#### Controllo degli incroci
+
+La verifica esterna su c28497d segnalava F305/F315 ed E751. Prima della correzione locale, sullo stesso FlaconeSephora comparivano F17/F147 ed E79. Il controllo esamina la curva **rifilata** dello spigolo condiviso o il vertice incidente e usa la tolleranza propria di quell'entità. Non si estende il margine al resto delle due facce. Nessun aumento della tolleranza globale.
+
+Sul B-rep ricevuto dalla verifica esterna, riducendo solo il margine di E79 ricompare 17/147, riducendo solo quello di E751 ricompare 305/315. Le prove permanenti in memoria ricreano entrambe le configurazioni, NURBS/NURBS e NURBS/piano, in due pose. Restano rilevati gli attraversamenti sulle superfici libere e quelli sulle pareti sottili. Una prova locale con la vecchia costruzione errata del flacone ha confermato il rifiuto dello spigolo 18 attraverso la faccia 28 con due e tre bordi selezionati.
+
+#### Documenti locali
+
+La sonda [audit_prt.py](../tools/audit_prt.py) copia un PRT alla volta in una directory temporanea, esegue il viewport offscreen e verifica l'impronta SHA-256 prima e dopo. Produce una riga per ogni lavorazione, anche se fallita o soppressa. Le lamine non hanno volume. Un errore di integrazione è esplicito. Non esiste un limite di quattro corpi. Il confronto richiede stessa impronta del documento, indice e ID della lavorazione. La soglia di segnalazione del confronto numerico è 10⁻⁸ relativa o 10⁻⁶ mm³ assoluta. Non influenza la costruzione del B-rep.
+
+Prima di una modifica e dopo la ricompilazione, usare nomi di rapporto distinti. La seconda esecuzione restituisce 1 per differenze da ispezionare, 2 se manca un documento del campione in esecuzione. Il rapporto completo viene comunque scritto in presenza di scarti misurati.
+
+```bash
+python3 tools/audit_prt.py forgecad-release/forgecad_view_tests "$PRT_DIR" /tmp/prima.json --jobs 2
+cmake --build forgecad-release --parallel 10
+python3 tools/audit_prt.py forgecad-release/forgecad_view_tests "$PRT_DIR" /tmp/dopo.json --baseline /tmp/prima.json --jobs 2
+```
+
+Per le revisioni precedenti alla modalità `--audit-rebuild` è stato collegato lo stesso rilevatore agli oggetti dei rispettivi runner. La base storica è v0.2.0-alpha (1424428), la misura prima delle correzioni è su ee3ea42. I dati dei clienti e i file PRT restano fuori da Git.
+
+| Documento | Errori alpha | Prima | Dopo | Primo errore residuo e diagnosi |
+|---|---:|---:|---:|---|
+| FlaconeSephora | 1/11 | 2/11 | 1/11 | Solido cucito 5, indice 10, lascia 24 bordi liberi. L'errore del raccordo all'indice 9 era una regressione. |
+| Scatola | 9/17 | 15/17 | 9/17 | Sweep 9 esaurisce le suddivisioni. Il riferimento perduto a Raccordo 2 era una regressione. |
+| Flacone3 | 10/17 | 10/17 | 10/17 | Riempimento 1, riferimento associativo non risolto nello schizzo 7, già presente. |
+| Mouse | 9/18 | 9/18 | 9/18 | Raccordo 12, sezione non trovata, già presente. |
+| prova con loft | 3/7 | 3/7 | 3/7 | Superficie planare 1, loop aperto, già presente. |
+
+Sulle 377 lavorazioni di 23 documenti, 18 file si rigenerano senza errori. Le lavorazioni in errore scendono da 39 a 32, lo stesso totale della versione alpha. I cinque file elencati conservano lo stesso primo errore che avevano in 1424428. Le due regressioni eliminate interrompevano prima la storia di FlaconeSephora e Scatola.
+
+Il confronto diretto con l'alpha mostra 28 differenze di volume su sette documenti. Per distinguere l'effetto del calcolo di massa da quello della costruzione ho collegato alle geometrie dell'alpha il calcolo di massa corrente, adattando l'accesso agli spigoli. Con questo controllo a parità di integratore, sui 23 documenti coincidono gli esiti, i messaggi, le facce e i volumi entro la soglia del confronto. L'accordo delle misure non certifica l'identità delle superfici.
+
+Su Scatola quattro spigoli interni fra piani hanno ora una retta esatta al posto della B-spline. Il punto salvato corrispondeva a uno spessore di 1 mm, quello ricostruito è 1,5 mm. Sulla stessa base si richiedono nome, indice persistente e contesto dei due piani non paralleli. Un riordino o un contesto diverso non autorizzano questa conversione. La prova in memoria verifica anche gli indici incoerenti.
+
+#### Nuove pose e tassellazione
+
+La sonda esterna usa le catene casuali D/R/S. È distinta dalla matrice interna con booleane. Si legge il corpo trasformato da binario senza salvare un riferimento locale. La correzione conservativa della generatrice tangente agisce su una copia per l'estrazione del profilo. Le proiezioni devono rientrare nella precisione già dichiarata da bordi e vertici.
+
+| Semi | Verifica |
+|---|---|
+| 20545 | Nel collo cavo il raggio residuo è R − t + 2h tan(α). Il rifilo che conserva due anelli rifiuta la seconda falda del cono. Prova anche sotto la soglia e con operando immutato. |
+| 23340, 24614, 24823 | Le due basi di un raccordo possono avere parametri diversi alla tangenza. La generatrice si ricava dai supporti prima dello sformo. Riescono anche con rilettura. 24823 è provato anche con centro diviso per dieci. |
+| 25343 | L'ellisse comune si restringe per omotetia. Il controllo distingue l'errore di rappresentazione del centro globale da quello dei semiassi locali, mantenendo il limite sulla somma. Riesce lo svuotamento chiuso. Lo sformo rifiuta due gusci. |
+| 27245, 28778 | Due cilindri tangenti allo stesso piano determinano il vertice tramite le generatrici. Il sistema iterativo delle tre normali perde rango. |
+| 27742 | Il rifilo su più lati usa anche basi dei supporti piani per ridurre l'errore dei contatti nelle booleane successive. |
+| 22933 | La cucitura meridiana del toro contiene più segmenti. La striscia triangolata reinserisce ogni campione. Area per faccia e volume orientato sono controllati a freccia 0,01 e 0,005, con centri moltiplicati per 0,97, 1 e 1,02. |
+
+Per il toro 22933 a freccia 0,01 il volume della mesh passa da −303,18 a 6.635,32 mm³ contro 6.638,85 del B-rep. La faccia 18 passa da 162,78 a circa 148,49 mm² contro 148,698. La discretizzazione resta approssimata.
+
+La ripetizione copre 10.000 semi distinti, ciascuno nella configurazione di partenza e in una seconda posa con rilettura. Il confronto della sonda riguarda esito e stadio, più facce e volume finale per le catene riuscite. Gli otto scarti iniziali comprendono i cinque della verifica esterna e tre emersi proseguendo su trasformazioni diverse.
+
+| Semi | Riuscite | Rifiuti | Differenze di posa iniziali | Differenze alla verifica |
+|---|---:|---:|---:|---:|
+| 20000–26999 | 4.668 | 2.332 | 5 | 0 |
+| 27000–28999 | 1.317 | 683 | 3 | 0 |
+| 29000–29999 | 663 | 337 | Campione indipendente | 0 |
+| Totale | 6.648 | 3.352 | | 0 |
+
+I risultati comprendono le quattro ripetizioni isolate e la controprova del 20798 descritte sotto. Un rifiuto concorde non implica che la forma richiesta sia impossibile. I 3.352 rifiuti non sono stati tutti classificati per fattibilità.
+
+| Semi | Centro di rotazione (mm) | Asse | Angolo (rad) |
+|---|---|---|---:|
+| 20000–21499 e 25500–26999 | (700, −1200, 350) | (0,3 · −1 · 0,55) | 1,13 |
+| 21500–22499 | (0, 0, 0) | (0 · 0 · 1) | 0,2967 |
+| 22500–23499 e 24500–25499 | (4000, 2500, −3000) | (0,8 · 0,6 · −0,2) | 2,9 |
+| 23500–24499 | (15, 8, 3) | (1 · −0,1 · 0,9) | 0,031 |
+| 27000–27999 | (−1800, 3900, 820) | (−0,9 · 0,05 · 0,74) | 1,97 |
+| 28000–28999 | (810, −430, 33) | (0,6 · 0,44 · 0,7) | 2,4 |
+| 29000–29499 | (185, −337, 91) | (0,72 · 0,09 · −0,3) | 1,53 |
+| 29500–29999 | (−830, 409, 1100) | (−0,4 · 0,9 · −0,61) | 2,71 |
+
+Nel gruppo 28000–28999 i semi 28547 e 28731 hanno superato i 40 s a bassa priorità. Eseguiti singolarmente senza modificare il limite, entrambi sono riusciti in circa 25 e 21 s rispettivamente.
+
+Il seme 20798 viene segnalato dalla sonda sulle facce 6 e 15 a freccia 0,01 mm. Nelle due pose lo scarto radiale fra lo spigolo 30 e il cilindro è 0,000446 mm. Ripetendo il controllo dei triangoli a freccia 0,0001 mm, il falso allarme scompare e lo sformo si arresta in entrambe le pose per asse non parallelo all’estrazione. Il registro grezzo conserva la prima segnalazione.
+
+Sul campione 29000–29999 i semi 29820 e 29895 sono scaduti sotto carico a 40 s. Ripetuti singolarmente con lo stesso limite, il secondo è riuscito. Nel primo il piano di apertura dista 2,095138 mm dagli assi dei due raccordi paralleli al piano. Dopo lo svuotamento il raggio è 1,272129 mm. Manca quindi un contatto di 0,823009 mm in entrambe le pose. Il rifiuto è necessario se si conserva quel rifilo.
+
+#### Piattaforme
+
+La [CI del gruppo Linux ASan e UBSan 2/3](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/52059367700/job/160968572837) su c28497d si è conclusa con successo. La [CI macOS](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/52059367700/job/160968572940) ha superato i 152 test configurati. Sono esiti storici, distinti dalle prove locali sulla revisione in lavorazione.
+
+Su Apple Silicon la prima matrice aveva gli stessi esiti ma 72 angoli differivano di un bit fra librerie matematiche. Il generatore calcola ora la serie di atan in aritmetica decimale a 48 cifre nel solo intervallo di generazione. Gli input di Linux e Windows sono rimasti invariati. Il confronto rigoroso con macOS passa per 6.480 catene × 5 pose e 72 × 5 con seme 731. La matrice contiene 4.484 successi e 1.996 rifiuti concordi per posa. Zero differenze su questo insieme non prova l'invarianza per tutte le trasformazioni.
+
+La CI Linux abilita il viewport offscreen. Mouse e Applicatore hanno test separati che riportano lo skip se manca il documento. La fixture compressa del raccordo del flacone resta obbligatoria. Il nuovo workflow non è stato pubblicato.
+
+La build Linux completa, senza selezione dei target, è seguita da 305 CTest. 304 superati, nessun fallimento, un test OpenGL saltato offscreen e superato separatamente su XCB con rendering software. Una prima suite sotto carico aveva segnalato un errore intermittente di rilascio del corpo in `forgecad_document_lifetime_tests`. Venti ripetizioni isolate e la suite finale sono passate. La causa non è stata accertata. Su Linux sono passate anche sette regressioni mirate con ASan e UBSan.
+
+Sul Mac sono passati i 28 casi di `ExtendedPose` e i 21 CTest della selezione geometrica. Il test dei profili di raccordo aveva superato il limite nella prima esecuzione. È passato isolatamente e nella selezione completa, mantenendo lo stesso limite di 60 s e tenendo attivo il Mac.
+
+La mappa locale è stata rigenerata e verificata su 485 unità di compilazione, 1.012 file e 15.266 relazioni, senza diagnostica. Dal viewport è risolta la chiamata al rilevatore di rigenerazione e da lì a caricamento, storia, viewport e calcolo di massa. Il programma Python è censito ma le chiamate esterne da Python non sono relazioni C++.
+
+La verifica finale su Windows 11 ha usato il kernel MinGW x64 compilato da Linux ed eseguito nella VM. Passano i 28 test di `ExtendedPose`. Le 6.480 catene × 5 pose e le 72 × 5 del seme 731 concordano sui tre sistemi per esito, stadio, numero di facce e volume entro soglia. Su 114.070 stadi della matrice principale lo scarto massimo assoluto rispetto a Linux è 4,191 × 10⁻⁹ mm³ sul Mac e 9,313 × 10⁻⁹ mm³ su Windows. Un'ulteriore esecuzione integrale dei 1.000 semi indipendenti in Linux coincide riga per riga con i risultati verificati, senza scadenze.
+
+#### Perché Scatola si arresta su Sweep 9
+
+Il primo errore su ee3ea42 era Raccordo 2. Il riferimento recuperato consente ora di ricostruire le prime otto lavorazioni, compreso Piano 1. La nona si ferma nella verifica globale delle superfici, come in 1424428. Le otto successive riportano errori di dipendenza. Il primo è Unione 10, a cui manca il solido di Sweep 9.
+
+La sweep chiusa ha quattro tratti di profilo e otto di percorso. Le due porzioni con indici 3 e 4 si incontrano alla chiusura del profilo, nel passaggio fra il rettilineo e la curva, intorno a (47, −25, 35) mm. Alla profondità 24 il controllo locale considera quattro porzioni, con velocità parametriche lungo il percorso di circa 94 e 4,24 mm per unità. Il limite superiore cumulato per le discontinuità di bordo è 8,35 × 10⁻⁹ mm. Nella stima conservativa della deviazione diventa 1,14 × 10⁻⁵ mm contro una tolleranza di 10⁻⁷ mm. È un limite superiore, non una penetrazione misurata. La stessa coppia resta irrisolta portando la profondità a 32 e a 40 in un eseguibile diagnostico.
+
+**Esperimento separato dal kernel corrente.** Un secondo tentativo con scale locali per ciascun intervallo del profilo e del percorso e un limite inferiore più preciso per l'autovalore minimo certifica le 32 superfici a profondità 8. Le tolleranze e il limite di 24 restano invariati. Sweep 9 ha 32 facce e volume 591,423 mm³. Riescono tutte e 17 le lavorazioni e i 33 test dedicati alle sweep. Il prototipo non è incluso nei commit del kernel né nei risultati dei 23 PRT. Richiede ancora la verifica della parametrizzazione in presenza di suddivisioni non allineate e regressioni dedicate prima di integrarlo.
+
+#### Ripetizione delle verifiche
+
+I risultati locali sono in `forgecad-release/verifica-kernel-27-review/`, esclusa da Git. In `pezzi/` le chiavi dei rapporti conservano i nomi originali. I rapporti includono le impronte dei documenti. Gli originali non sono inclusi. Per ripetere su un campione identico, indicare in `PRT_DIR` la cartella dei 23 documenti e scegliere un nome JSON non ancora esistente.
+
+```bash
+d=forgecad-release/verifica-kernel-27-review
+python3 tools/audit_prt.py forgecad-release/forgecad_view_tests "$PRT_DIR" /tmp/verifica-successiva.json --baseline "$d/pezzi/finale.json" --jobs 2
+m="$d/matrici"
+python3 tools/compare_geometry_stress.py "$m/linux.jsonl" "$m/mac3.jsonl" "$m/wincheck-jobs.jsonl"
+python3 tools/compare_geometry_stress.py --seed 731 --first-profile 6 --profiles 1 "$m/linuxhold.jsonl" "$m/mac3hold.jsonl" "$m/wincheck-hold.jsonl"
+```

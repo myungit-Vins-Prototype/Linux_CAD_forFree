@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-27/12 [Stress](docs/consolidamento-kernel.md) Excel 9/10, Mac aperto. 384 NURBS, 6.480×5 Linux/Win OK. 303 CT+XCB, 103 ASan. CI c28497d/147 vista OK. Da a58ca3c FlaconeSephora perde un raccordo, falso allarme 305/315. Pose lontane 5/7.000, toro 22933 KO.
+27/12 [Stress](docs/consolidamento-kernel.md) 10/10. 23 PRT, 39→32 errori come in alpha. 0 scarti su 10.000. Linux 304+1 GL, ASan 7/7. Mac/Win/Linux 6.480×5 + 72×5. Scatola 17/17 solo in prova sweep (33/33).
 
 26/12 [Raggio](docs/raggio-selezione.md). Svuota, Rimuovi, filtro G1. Cesto E244–247 divergenti, Spigoli del foro +3/+2 e R1 OK su Raccordo 14 ricostruito. fillet_suggestions, test_fillet_selection_review. Dettagli in colonna, E248 e scroll OK. Release Linux 73+1 CT (runner -O0), 200%, GL virtuale, mappa OK. Desktop fisico/Mac/Win aperti.
 
