@@ -1,5 +1,52 @@
 # Sformo con cambi di topologia
 
+## Raggi diversi dopo la versione 1e75756
+
+### Esito sui 570 rifiuti
+
+La classificazione riguarda esattamente i 156 limiti con i verticali per primi e i 414 con i trasversali per primi della serie rb [0,4200). I vincoli indicano un impedimento alla costruzione specificata, senza escludere una diversa topologia o una legge diversa del raccordo. I limiti del kernel restano rifiuti.
+
+| Gruppo | Risolti | Vincoli geometrici | Limiti del kernel |
+|---|---:|---:|---:|
+| Arresto piano | 191 | 10 | 0 |
+| Mitra di due cilindri sul cono | 83 | 23 | 0 |
+| Toro trasversale | 110 | 108 | 8 |
+| Superfici spline già presenti | 0 | 0 | 32 |
+| Rifili da ricostruire | 0 | 0 | 5 |
+| **Totale** | **384** | **141** | **45** |
+
+* In 10 arresti e 23 mitre il cono termina prima del contatto imposto. Dei 108 canali esauriti, 63 hanno g₀ ≤ 0, 43 hanno q₀ ≤ 0, altri due presentano entrambi i fenomeni in vertici distinti. Verifica diretta dai parametri. Per θ orientato verso la testa e quota del centro del cilindro grande Δz rispetto al neutro, g₀ = (R + Δz sin θ − r cos θ)/cos² θ e q₀ = R − g₀.
+* In sette casi (23, 532, 711, 1784, 2646, 3618, 4084) il controllo dell’inviluppo non garantisce la regolarità. Il seme 232 supera il controllo del canale ma ha anche una calotta non riconosciuta. Altre 32 configurazioni coinvolgono superfici già prodotte come B-spline, comprese due catene chiuse (3066 e 4077). Manca una ricostruzione esatta delle generatrici e delle loro tangenze a partire da quelle pezze. Approssimarle con cilindri e tori cambiando i supporti originali non è una soluzione verificata.
+* Nei semi 827, 1065, 1233 e 3119 il raggio residuo è negativo alla quota del contatto inferiore. Resta da determinare la porzione del cono che sopravvive al taglio oppure sopprimerla. Il solo segno alla quota di contatto non dimostra l'impossibilità di costruire il pezzo. Nel 3230 si inverte un bordo dell'arresto doppio. Restano cinque limiti di cambio di topologia.
+* I sei limiti con raggi uguali del rapporto precedente rimangono fuori dal gruppo dei 570.
+
+### Verifica numerica
+
+Le sonde originali restano invariate. Si confrontano per seme e nelle due pose tutti i successi della base, compresi quelli segnalati come VOLUME dal riferimento precedente. La nuova verifica usa le sezioni e i flussi delle singole costruzioni, senza richiamare l'integrazione di massa del kernel. I confronti sui log usano i sei decimali emessi dalle sonde. I test C++ usano la precisione interna.
+
+| Campagna | Prima | Dopo | Successi persi | Volumi precedenti cambiati |
+|---|---:|---:|---:|---:|
+| rb [0,2200) | 1784 | 1989 | 0 | 0 |
+| sh [0,600) | 490 | 516 | 0 | 0 |
+| rb [0,4200) | 3419 | 3803 | 0 | 0 |
+| sh5 [0,3000) | 2500 | 2595 | 0 | 0 |
+
+I 161 sformi in più nella controprova sh5 consentono 95 svuotamenti ulteriori. In 66 casi Svuota rifiuta il risultato. Rimangono anche i 19 rifiuti precedenti, quindi 85 in totale. I due nuovi svuotamenti su canali, 232 chiuso e 1320 aperto, sono verificati riducendo il raggio della sfera di contatto dello spessore e mantenendo i centri. I numeri dei semi si riferiscono alla singola campagna.
+
+### Mouse
+
+Per Raccordo 12 è stato selezionato esclusivamente E2, con propagazione tangente. Il raggio è misurato su 99 sezioni di ciascuna delle 16 pezze generate dagli spigoli, isolate con la genealogia. Il cerchio passa per tre punti di ciascuna sezione. A R2, in posizione originale, ruotata e specchiata con rilettura, lo scarto massimo misurato è inferiore a 1,2·10⁻¹⁰ mm. Su 3168 coppie di punti per posa la distanza massima fra i supporti è inferiore a 1,8·10⁻⁹ mm e la differenza in norma fra le normali è inferiore a 1,8·10⁻⁸. Sono misure campionate. Sul nodo di piega vale il settore delle normali descritto sotto.
+
+### Verifiche finali su Linux
+
+* Riferimenti indipendenti per tutti i successi, errore relativo massimo inferiore a 1,15·10⁻⁹ su rb e 5,45·10⁻⁸ su sh5, entro 10⁻⁷. Sulle tre pose dei soli recuperi i massimi sono inferiori a 6,41·10⁻¹⁰ e 1,24·10⁻⁸. Tutti i 384 sformi aggiuntivi e i 95 nuovi svuotamenti riescono anche dopo riflessione e rilettura. Gli altri 66 arrivano a Svuota anche in riflessione.
+* Build Release con 10 processi. CTest completo in 652,87 s, 304 superati, zero fallimenti, un solo test saltato. La prova OpenGL `forgecad_overlay_uniform_tests` passa separatamente su Wayland.
+* Pannelli Qt provati automaticamente fuori schermo e su Wayland. Raccordo sul solo E2, Sformo su mitra e canale, conferma e rilettura senza mesh salvata. Cinque nuovi test superati anche con Clang ASan, UBSan e rilevamento delle perdite. Mappa rigenerata e verificata, 1016 file, 15384 relazioni.
+* Audit di 23 copie con identità SHA-256, 377 lavorazioni. 22 documenti invariati, nessuna variazione di volume dei solidi confrontabili. Il confronto esce con codice 1 per la differenza su Mouse. Gli errori su Mouse passano da 9 a 8, da 23 a 22 nell'insieme dei documenti. Raccordo 12 produce la lamina di 25 facce, il primo errore residuo è Taglio 11 per un tratto di proiezione che segue un bordo solo in parte. Il controllo automatico dei documenti lascia le selezioni salvate inalterate. Scatola 17/17, 19 documenti completi su 23.
+* Nessun test nativo su macOS o Windows. Nessuna prova manuale con il mouse fisico.
+
+Nella cartella locale `forgecad-release/verifica-sformo-v9`, `sformo-570.csv` e `controprova-sh.csv` riportano le righe per seme. `class9` rigenera le tabelle dai log e controlla i recuperi specchiati. `checkfinal` confronta le campagne complete e genera `rifiuti-rb.csv` e `rifiuti-sh.csv`. Le cartelle di build non sono versionate.
+
 ## Raccordo su una piega del loft
 
 Base `1e75756`. Mouse, Raccordo 12, solo E2 di Taglio 9 a 2 mm, propagazione tangente attiva. In memoria la faccia superiore presenta due salti delle normali al contatto (circa 0,00136 e 0,00142 in norma). Dopo il fallimento delle costruzioni ordinarie si continua la direzione dei piani di sezione sui nodi. Quando Newton attraversa una piega aperta dal lato dell'offset si vincola il contatto al nodo e si cerca la normale fra le due normali unilaterali. Entrata e uscita separano i tratti del fit. Si conserva il raggio. La tangenza sulle falde regolari si estende al settore delle normali sulla piega, dove manca un unico piano tangente. La superficie finale segue le tolleranze originali del fit B-rep.
