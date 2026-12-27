@@ -52,6 +52,12 @@ Il secondo sformo ricava il contatto già inclinato del toro dalla latitudine de
 
 Per la topologia corrente il raggio maggiore deve essere positivo, il cono deve raggiungere il contatto e il polo della calotta deve restare regolare. Sono vincoli sulla costruzione richiesta. Un’altra rete con consumo o sostituzione di facce richiederebbe una regola geometrica ulteriore. Un toro trasversale creato raccordando prima la sommità, una giunzione a raggi diversi con appoggi non coassiali e una pezza libera non certificata sono invece limiti di copertura. Anche fit, mancata convergenza e inversione di un bordo nel rifilo non dimostrano l'impossibilità geometrica. Il messaggio generico del toro non dichiara più esaurito il raccordo. rb [0,2200) e sh [0,600) invariati rispetto al punto 9.
 
+### Caso 2983 emerso nella controprova
+
+Sulla piccola sezione conica interna il bordo rettilineo rispettava lo scarto di posizione ma la normale deviava di circa 8,4e-6. Cambiare soltanto il riferimento della primitiva di Green stabilizzava il volume senza correggere il contatto. Questa variante è stata scartata. Per un'apertura singola si verifica prima che piano e cono abbiano gli assi e la distanza di tangenza. Se la generatrice ha perso la tangenza si prova a ricostruire la cavità dagli appoggi, controllando di nuovo il risultato.
+
+Il volume passa da 1795,976109 e 1795,976315 nelle due pose a 1795,977004 mm³. Il riferimento per sezioni è 1795,977005. `DraftShellSmallConeSection` verifica il volume e la tangenza in tre pose con rilettura, allo spessore originale e a ±0,001 mm dalla scomparsa della sezione sul fondo. Nessun cambiamento nelle sonde rb [0,2200) e sh [0,600).
+
 ## Svuotamento dei tre casi residui
 
 ### Mitra senza cono

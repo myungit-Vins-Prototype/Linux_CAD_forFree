@@ -638,6 +638,35 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
     return result;
 }
 
+// Un generatore rifilato vicino all'apice può rispettare la distanza
+// lineare ma perdere la tangenza. La condizione sui due supporti
+// distingue un piano tangente da una sezione intenzionalmente secante.
+static bool lostConeTangency(const Body &shell) {
+    for (auto id:shell.faces()) {
+        const auto &face=shell.face(id);
+        const auto *cone=dynamic_cast<const ConicalSurface *>(face.surface.get());
+        if (!cone || face.sense) continue;
+        const double a=cone->semiAngle();
+        const auto &frame=cone->frame();
+        for (auto loop:face.loops) for (auto fin:shell.loopFins(loop)) {
+            const auto &use=shell.fin(fin);
+            const auto &edge=shell.edge(use.edge);
+            const auto other=shell.otherFin(fin);
+            if (!other.valid() || !use.pcurve || !edge.curve || edge.curve->type()!=CurveType::Line) continue;
+            const auto &adj=shell.face(shell.finFace(other));
+            const auto *plane=dynamic_cast<const Plane *>(adj.surface.get());
+            if (!plane) continue;
+            const Vec3 n=(adj.sense==face.sense ? 1. : -1.)*plane->frame().zDir();
+            if (std::abs(dot(n,frame.zDir())+std::sin(a))>angularResolution() ||
+                std::abs(dot(n,plane->frame().origin()-frame.origin())-cone->referenceRadius()*std::cos(a))>linearResolution())
+                continue;
+            const auto uv=use.pcurve->point(edge.range.lo+.5*edge.range.length());
+            if (distance(cone->normal(uv.x(),uv.y()),n)>linearResolution()) return true;
+        }
+    }
+    return false;
+}
+
 // Un arco meridiano approssimato entro la risoluzione lineare può
 // perdere la tangenza quando il raggio minore residuo è molto piccolo.
 // Confrontare lo scarto delle normali a 1 mm dal punto comune.
@@ -724,11 +753,14 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
         if (!rebuilt) throw;
         result = std::move(*rebuilt);
     }
-    if (removed.empty() && lostMeridianTangency(result)) {
+    if ((removed.empty() && lostMeridianTangency(result)) ||
+        (removed.size()==1 && lostConeTangency(result))) {
         BodyHistory corrected;
         if (auto rebuilt = detail::draftedShell(solid, removed, thickness, history ? &corrected : nullptr)) {
-            result = std::move(*rebuilt);
-            raw = std::move(corrected);
+            if (removed.empty() || !lostConeTangency(*rebuilt)) {
+                result = std::move(*rebuilt);
+                raw = std::move(corrected);
+            }
         }
     }
     if (!result.isSheet()) {

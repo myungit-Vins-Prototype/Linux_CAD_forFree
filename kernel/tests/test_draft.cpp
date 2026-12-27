@@ -5210,3 +5210,29 @@ FK_TEST(DraftTorusMajorLimit) {
         FK_CHECK(refused);
     }
 }
+
+FK_TEST(DraftShellSmallConeSection) {
+    const DraftShellCase c{2983,38.556390856392682,23.198629026301205,19.612206934485584,
+        1.6507051831344144,.440974608133547,0.,-.17369343230508902,.52311772308312354,
+        8,0,14,true,true,8,0};
+    const auto src=roundedBlank(c);
+    const double limit=c.rv*std::cos(c.a)/(1.+std::sin(c.a));
+    for (auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto z=pose.applyToVector(draftZ);
+        const auto solid=draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,c.a);
+        std::vector<FaceId> removed;
+        for (auto f:solid.faces()) {
+            const auto &face=solid.face(f);
+            if (face.surface->type()==SurfaceType::Plane &&
+                dot(face.surface->normal(0,0),z)*(face.sense?1.:-1.)>.99) removed.push_back(f);
+        }
+        FK_CHECK(removed.size()==1);
+        for (double t:{c.t,limit-.001,limit+.001}) {
+            BodyHistory history;
+            auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,removed,t,&history)));
+            checkDraftVolume(shell,draftShellSections(c,0.)-draftShellSections(c,t));
+            checkShellRounds(shell,history,0);
+        }
+    }
+}
