@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_step.h"
 #include "fk_sketch_projection.h"
 
@@ -267,6 +268,11 @@ int writeSurface(StepWriter &w, const Surface &surface, const Interval &uRange, 
         const int curve = writeCurve(w, r.meridian(), vRange);
         const int axis = w.add("AXIS1_PLACEMENT(''," + StepWriter::ref(w.point(r.axisPoint())) + "," + StepWriter::ref(w.direction(r.axisDirection())) + ")");
         return w.add("SURFACE_OF_REVOLUTION(''," + StepWriter::ref(curve) + "," + StepWriter::ref(axis) + ")");
+    }
+    case SurfaceType::CapOffset: {
+        const auto &cap = static_cast<const CapOffsetSurface &>(surface);
+        const int base = writeSurface(w, *cap.basis(), uRange, vRange, flipped);
+        return w.add("OFFSET_SURFACE(''," + StepWriter::ref(base) + "," + real(cap.offset()) + ",.F.)");
     }
     case SurfaceType::BSpline: {
         const auto &b = static_cast<const BSplineSurface &>(surface);
@@ -1183,6 +1189,8 @@ private:
                 const auto &c = static_cast<const ToroidalSurface &>(*base);
                 return std::make_shared<ToroidalSurface>(c.frame(), c.majorRadius(), c.minorRadius() + d);
             }
+            case SurfaceType::BSpline:
+                return std::make_shared<CapOffsetSurface>(std::static_pointer_cast<const BSplineSurface>(base),d);
             default: throw std::domain_error("STEP: superficie offset di una superficie libera (non gestita)");
             }
         }

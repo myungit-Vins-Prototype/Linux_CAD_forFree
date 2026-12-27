@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_curve_ops.h"
 #include "fk_offset.h"
 #include "fk_curve_fit_bounds.h"
@@ -2068,6 +2069,13 @@ static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Inte
                              : fitCurve(f, domain, r.meridian()->breakpoints(domain), tolerance);
         }
         result = std::make_shared<RevolutionSurface>(meridian, r.axisPoint(), r.axisDirection());
+        break;
+    }
+    case SurfaceType::CapOffset: {
+        const auto &cap = static_cast<const CapOffsetSurface &>(surface);
+        const double total = cap.offset() + d;
+        if (total == 0.) result = cap.basis();
+        else result = std::make_shared<CapOffsetSurface>(cap.basis(), total);
         break;
     }
     case SurfaceType::BSpline:

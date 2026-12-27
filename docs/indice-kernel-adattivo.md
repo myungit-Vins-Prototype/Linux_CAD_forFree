@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+27/12/2026 · [Svuotamento dei tre casi residui](sformo-verifiche.md#svuotamento-dei-tre-casi-residui). Mitre senza cono e parallela analitica delle calotte a sezioni circolari.
+
 27/12/2026 · [Svuotamento dopo Sformo](sformo-verifiche.md#svuotamento-dopo-sformo). Ricostruzione dalla sezione neutra, controllo dei supporti e dei tratti conici residui su profili convessi.
 
 27/12/2026 · [Intersezioni tra sformo e raccordi misti](sformo-verifiche.md#intersezioni-tra-sformo-e-raccordi-misti). Rifilo cono-cilindro con cambio di arresto, apici e aperture tangenti. Completate 313 delle 410 sequenze, 52 mancate convergenze residue. Sui 1.254 casi storici 954 superano Sformo e 916 completano la sequenza.

@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_shell_draft.h"
 #include "fk_blend.h"
 #include "fk_body_check.h"
@@ -227,7 +228,7 @@ std::map<int, int> identifyFaces(const Body &b, const Body &inner, const BodyHis
     }
     for (auto id : inner.faces())
         if (!sources.count(id.index)) {
-            requireSupport(inner.face(id).surface->type() == SurfaceType::Torus);
+            requireSupport(inner.face(id).surface->type() == SurfaceType::Torus || inner.face(id).surface->type() == SurfaceType::BSpline);
             std::set<int> ids;
             for (auto f : neighbours(inner, id)) ids.insert(sources.at(f.index));
             for (auto patch : patches) {
@@ -288,6 +289,10 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
                            std::abs(a.minorRadius() - c.minorRadius() + t) <= eps);
             break;
         }
+        case SurfaceType::BSpline:
+            // Solo il bordo della calotta provvisoria serve al taglio.
+            requireSupport(face.sense && neighbours(inner,f).size()==3);
+            break;
         default:
             requireSupport(false);
         }
@@ -407,6 +412,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     std::vector<Vec3> corners;
     std::map<Supports, double> vertical, horizontal;
     bool toroidal = false;
+    std::set<int> activeCaps;
     for (auto &[key, id] : transverse) {
         requireSupport(key.first == start.index || key.first == end.index || key.second == start.index ||
                        key.second == end.index);
@@ -453,8 +459,10 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                     normalized(outward(b.face(walls[0])) - sine * z), normalized(outward(b.face(walls[1])) - sine * z),
                     radius);
         if (active) {
-            if (b.face(patch).surface->type() == SurfaceType::BSpline) throw ActiveCap{};
-            toroidal = true;
+            if (b.face(patch).surface->type() == SurfaceType::BSpline)
+                activeCaps.insert(patch.index);
+            else
+                toroidal = true;
         }
     }
     std::vector<Lens> lenses;
@@ -576,11 +584,81 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                                          [&](const auto &item) { return item.second == parent.index; }) == 1);
     }
     if (!lenses.empty()) inner = restoreLenses(inner, lenses, sources);
+    // La pezza di raggio ridotto ha gli stessi tre bordi della parallela:
+    // delta e lo spostamento del centro sono invarianti, le meridiane
+    // sui cilindri perdono t e il cerchio sul cono perde t*cos(a).
+    // È solo una chiusura temporanea per la sottrazione. La parallela
+    // regolare con lo stesso bordo tangente resta sul lato interno del
+    // solido convesso. Non sostituire pezze intercettate dall'apertura.
+    std::map<int, SurfacePtr> exact;
+    for (auto id : inner.faces()) {
+        const auto &face = inner.face(id);
+        if (face.surface->type()!=SurfaceType::BSpline) continue;
+        const auto &source = b.face(FaceId(sources.at(id.index)));
+        requireSupport(source.surface->type()==SurfaceType::BSpline && source.sense && face.sense);
+        requireSupport(activeCaps.erase(sources.at(id.index))==1);
+        const auto basis = std::static_pointer_cast<const BSplineSurface>(source.surface);
+        const auto &reduced = static_cast<const BSplineSurface &>(*face.surface);
+        requireSupport(reduced.uPoleCount()==3 && reduced.vPoleCount()==3 &&
+                       reduced.uDegree()==2 && reduced.vDegree()==2);
+        // Verifica omogenea delle tre curve di bordo, inclusi i poli
+        // intermedi e il verso dei parametri prima del cambio di supporto.
+        const auto x=normalized(basis->pole(1,0)-basis->pole(2,0));
+        const auto y=normalized(basis->pole(1,0)-basis->pole(0,0));
+        const auto normal=normalized(cross(x,y));
+        const double w=basis->weight(0,1), s=2.*w*w-1., c=2.*w*std::sqrt(1.-w*w);
+        for (int i=0;i<3;++i) {
+            const auto u=i==0 ? x : i==1 ? x+y : y;
+            const Vec3 direction[]={c*u+s*normal,(1.-s)/c*u+normal,normal};
+            for (int j=0;j<3;++j) {
+                requireSupport(distance(basis->pole(i,j)-t*direction[j],reduced.pole(i,j))<=eps);
+                requireSupport(std::abs(basis->weight(i,j)-reduced.weight(i,j))<=ang);
+            }
+        }
+        try {
+            exact.emplace(id.index,std::make_shared<CapOffsetSurface>(basis, -t));
+        } catch (const std::domain_error &) {
+            throw ActiveCap{};
+        }
+    }
+    if (!activeCaps.empty()) throw ActiveCap{};
     requireSupport(inner.shells().size() == 1 && checkBody(inner, {true, true, true}).empty());
     verifySupports(b, inner, sources, cones, transverse, vertical, horizontal, z, angle, t, point);
     BodyHistory cut;
-    auto result = booleanOperation(b, inner, BooleanOperation::Subtract, {}, history ? &cut : nullptr);
+    auto result = booleanOperation(b, inner, BooleanOperation::Subtract, {}, history || !exact.empty() ? &cut : nullptr);
     requireSupport(!result.isSheet() && result.shells().size() == (removed.empty() ? 2u : 1u));
+    if (!exact.empty()) {
+        std::set<int> restored;
+        for (auto f : result.faces()) {
+            const auto &origins = cut.origins(EntityKind::Face,f.index);
+            for (const auto &o : origins) {
+                if (o.operand!=1 || o.kind!=EntityKind::Face || !exact.count(o.index)) continue;
+                auto &face = result.face(f);
+                requireSupport(origins.size()==1 && restored.insert(o.index).second && !face.sense &&
+                               face.loops.size()==1 && result.loopFins(face.loops.front()).size()==3);
+                // Una porzione della pezza richiederebbe una nuova curva di
+                // intersezione. Verificare le tre intere isoparametriche.
+                int mask=0;
+                for (auto fin : result.loopFins(face.loops.front())) {
+                    const auto &use=result.fin(fin);
+                    const auto &edge=result.edge(use.edge);
+                    requireSupport(use.pcurve && use.pcurve->type()==CurveType::Line);
+                    const auto a=use.pcurve->point(edge.range.lo), b=use.pcurve->point(edge.range.hi);
+                    const auto side=[&](int dim,double value) {
+                        return std::abs(a[dim]-value)<=ang && std::abs(b[dim]-value)<=ang &&
+                            std::abs(std::min(a[1-dim],b[1-dim]))<=ang &&
+                            std::abs(std::max(a[1-dim],b[1-dim])-1.)<=ang;
+                    };
+                    if (side(0,0.)) mask|=1;
+                    if (side(0,1.)) mask|=2;
+                    if (side(1,0.)) mask|=4;
+                }
+                requireSupport(mask==7);
+                face.surface=exact.at(o.index);
+            }
+        }
+        requireSupport(restored.size()==exact.size());
+    }
     if (history) {
         auto links = makeHistory({&b}, inner);
         for (auto [id, parent] : sources)
@@ -598,7 +676,7 @@ std::optional<Body> draftedShell(const Body &solid, const std::vector<FaceId> &r
         return innerDraft(solid, removed, thickness, history);
     } catch (const ActiveCap &) {
         throw std::domain_error(
-            "guscio: la calotta di raccordo sformata richiede un offset non supportato a questo spessore");
+            "guscio: impossibile garantire una calotta regolare con lo spessore richiesto");
     } catch (const Unsupported &) {
         return {};
     } catch (const std::domain_error &) {

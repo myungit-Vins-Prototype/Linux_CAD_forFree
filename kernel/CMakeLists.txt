@@ -33,6 +33,8 @@ add_library(forgekernel STATIC
     fk_bspline.cpp
     fk_surface.h
     fk_surface.cpp
+    fk_cap_offset.cpp
+    fk_cap_offset.h
     fk_bspline_surface.h
     fk_bspline_surface.cpp
     fk_curve_algo.h

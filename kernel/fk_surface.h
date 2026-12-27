@@ -12,7 +12,7 @@
 // shared_ptr<const ...>.
 namespace ForgeCad::Kernel {
 
-enum class SurfaceType { Plane, Cylinder, Cone, Sphere, Torus, Extrusion, Revolution, BSpline };
+enum class SurfaceType { Plane, Cylinder, Cone, Sphere, Torus, Extrusion, Revolution, BSpline, CapOffset };
 
 class Surface {
 public:

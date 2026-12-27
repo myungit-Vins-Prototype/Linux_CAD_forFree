@@ -8,6 +8,52 @@ Il 746 si fermava nella sottrazione a quota di apertura. Il recupero esigeva alm
 
 `DraftShellMitreWithoutCone` verifica il volume 3262,523853 mm³ nelle due pose, la tangenza e le origini. Prova anche ±0,001 mm da t = R e t = R (1 − sin a). Dopo il punto, rb [0,2200) e sh [0,600) invariati. In sh [600,1200) 469 riusciti, +1, nessuna perdita o variazione dei volumi precedenti. Resta il 1043 in questa fase.
 
+### Parallela esatta delle calotte, 501 e 1043
+
+Il 501 chiuso e il 1043 aperto conservano un raccordo sul fondo tra un cono e due cilindri. Il centro delle sezioni circolari della calotta si sposta con la quota. Ridurre il raggio di t produce i bordi corretti ma dà uno scarto interno di circa 0,000483 mm nel 501.
+
+**Costruzione.** `CapOffsetSurface` conserva la biquadratica razionale S e la distanza orientata d. Valuta S + d N con N normale unitaria della base. Con q latitudine, a latitudine di contatto, n = (cos φ, sin φ), e = (1,1) e δ scostamento del centro al polo, poniamo C = δ (1 − cos(q − a))/(1 − sin a). Nel riferimento locale la calotta è
+
+    S = (C e + (R cos q + δ − C) n, R sin q)
+    P = (R cos q n, R sin q − C′ (e·n − 1))
+
+Il verso di P segue la parametrizzazione. Cancellato il raggio della sezione dal prodotto vettoriale, P resta utilizzabile anche al polo. Il numeratore di P nei parametri razionali è biquadratico. Le identità P = L N e N·N = 1 danno per ricorrenza le derivate di L e N. Il kernel non campiona una nuova spline e non salva una mesh. La lettura verifica anche i nodi tripli, i nove poli e i pesi.
+
+Sui due cilindri e sul cono le curve di bordo coincidono con quelle della calotta di raggio ridotto. La sottrazione usa questa chiusura provvisoria. Il risultato riceve il supporto esatto solo per facce intere identificate in modo univoco dalla storia della sottrazione. Si verificano la rete ridotta, le tre isoparametriche complete e la corrispondenza uno a uno. Nessun riaggancio per vicinanza. Il calcolo usa le adiacenze del prisma convesso e ammette più vertici raccordati su entrambe le basi.
+
+**Quando fermarsi.** Si controllano il raggio residuo, la lunghezza della normale prima della normalizzazione e i minori principali di I − tK, con maggiorazioni su tutto il dominio della matrice di curvatura K. Il limite è sufficiente per escludere una piega locale. Superarlo non dimostra che la geometria sia impossibile. Restano fuori dal metodo le calotte tagliate dall’apertura, le reti arbitrarie, i profili concavi e le combinazioni di raggi incompatibili con i supporti. Restano validi i rifiuti geometrici per fianchi invertiti o spessore senza materiale residuo.
+
+**Scambio.** Il formato binario aggiunge il tipo in coda, senza rinumerare i precedenti. I vecchi lettori non riconoscono i nuovi supporti. STEP conserva base e distanza tramite `OFFSET_SURFACE`. La conversione esatta a NURBS generica resta esclusa per queste parallele non razionali, con conseguenze anche per i percorsi IGES e le operazioni che richiedono quella conversione.
+
+**Prove permanenti in memoria.** `DraftShellResidualRounds` confronta il volume per sezioni corretto con la differenza di flusso di (0,0,z) fra le due pezze, usando gli angoli fisici. Controlla la tangenza sui tre bordi, il polo, la posizione e la normale su una griglia 13×12, le origini, la seconda posa riletta e il ritorno da STEP. A ±0,001 mm dai limiti di regolarità di 1,9890885415 mm e 1,4388580747 mm verifica rispettivamente il risultato e il rifiuto motivato. `DraftShellParallelCaps` aggiunge otto calotte simultanee, dodici spigoli raccordati, piano neutro interno e copia specchiata riletta.
+
+**Controllo esterno.** Per questi due semi `sh.cpp` indica volume ignoto. La verifica indipendente `cap-sections.cpp` nella cartella locale delle campagne ricava q a quota costante e integra l’area del taglio con la formula di Green. Con 64 e 128 suddivisioni angolari e `-DCOUNT=4096` si ottengono gli stessi valori a otto decimali. La tabella riporta il confronto a 128 suddivisioni. Tolleranza relativa invariata di 10⁻⁷.
+
+| Seme | Sezioni indipendenti (mm³) | B-rep (mm³) |
+|---|---:|---:|
+| 501 | 6291,310373057 | 6291,310373057 |
+| 1043 | 4577,184850733 | 4577,184850732 |
+
+**Prova aggiuntiva in memoria.** `series9.cpp` nella cartella locale ripete il caso a otto calotte su un corpo 33×24×15 mm con piano neutro a 6 mm e R2,6. Superate tutte le 12 combinazioni di ±0,015, ±0,035 e ±0,055 radianti con spessori 0,28 e 0,5 mm. Per ciascuna si verificano due pose, la copia specchiata riletta, i volumi e le tangenze.
+
+### Campagne dopo i due interventi
+
+| Campagna | Esatti della sonda | Verificati a parte | Totale riusciti | Arresti a monte | Sorgenti inutilizzabili |
+|---|---:|---:|---:|---:|---:|
+| rb [0,2200) | 1515 | 101 | 1616 | 559 | 25 |
+| sh [0,600) | 443 | 24 | 467 | 126 | 7 |
+| sh [600,1200) | 447 | 23 | 470 | 122 | 8 |
+
+Nessun rifiuto a Svuota sui 937 corpi arrivati all’operazione. I 248 arresti a Sformo restano distinti dai 15 casi inutilizzabili. Nessun successo precedente perso e nessuna variazione dei volumi stampati nelle due pose. Fra i 101 aggiuntivi di rb è incluso il 911 segnalato dalla sonda e verificato separatamente. Gli scarti relativi massimi per i volumi aggiuntivi sono 3,48·10⁻¹¹ su rb, 6,88·10⁻⁹ su sh e 8,94·10⁻⁹ sulla controprova, arrotondati per eccesso.
+
+### Verifica Linux dei tre casi residui
+
+Build Release completa con 10 processi. Ripetute le tre campagne con la libreria definitiva. Su CTest 304 test superati e zero fallimenti in 648,74 s. Il 305º test OpenGL, saltato in offscreen, è passato separatamente su Wayland. Mappa rigenerata e controllata in entrambi i versi.
+
+Audit su copie dei 23 PRT con verifica SHA-256. I rapporti coincidono integralmente con i precedenti sulle 377 lavorazioni. Scatola 17/17, 19 documenti senza errori, 23 errori preesistenti in quattro documenti.
+
+La prova automatica ha selezionato tutti i fianchi e confermato il pannello Sformo a 2° in Qt offscreen e su Wayland. Per 2, 3, 8 e 12 spigoli ha riletto e rigenerato il documento e modificato R2 in R1,5. Prima e dopo la modifica ha eseguito Svuota tramite `shellBody`. A 2,5 mm sono passati tutti i 16 confronti con il volume per sezioni. A 0,25 mm ha riletto i gusci con 1, 4 e 8 calotte verificando 81 punti interni su ciascuna. Nessuna prova manuale con il mouse o tramite il pannello Svuota. Restano da verificare nativamente su macOS e su Windows la build, le sonde, CTest, i PRT e l’interfaccia.
+
 ## Verifica esterna del 27 dicembre, seguito
 
 Le campagne `rb.cpp` [0,2200) e `sh.cpp` [0,600) partono da `30e9d74`. Controllo per seme delle due pose, dei volumi stampati e dell'esito. I conteggi «validi» riguardano casi privi di riferimento indipendente nella sonda, separati dagli «esatti». Prove permanenti in memoria in [test_draft.cpp](../kernel/tests/test_draft.cpp), con seconda posa trasformata, serializzata e riletta, controllo del corpo e volume per sezioni a errore relativo massimo 1e-7.
@@ -75,6 +121,8 @@ Ogni riga corrisponde a entrambe le campagne complete. Per gli esatti della vers
 
 ### Svuotamento dopo Sformo
 
+Risultati intermedi della revisione `0709a49`, precedenti alla soluzione dei tre casi riportata in apertura.
+
 **Risolti 28 dei 29 rifiuti di Svuota della revisione `ad7e749`.** Recuperati gli ultimi 16 dei 56 originari e 12 dei 13 corpi arrivati a Svuota dopo le correzioni di Sformo. La campagna sh passa da 438 a 466 svuotamenti verificati. Rimangono un limite di Svuota, 126 rifiuti a monte in Sformo e 7 sorgenti inutilizzabili. Su rb restano 559 rifiuti e 25 casi non utilizzabili.
 
 | Gruppo | Semi recuperati |
@@ -93,11 +141,11 @@ Con z dalla base larga alla stretta, a positivo e ρ₀ raggio esterno alla quot
 
 **Rifiuti geometrici.** Si rifiutano una cavità che inverte i fianchi o non lascia materiale e le transizioni che richiedono la falda opposta. Un raggio negativo sul piano neutro esterno, da solo, non prova l'estinzione del raccordo.
 
-**Limite aperto nel 501.** La calotta G1 ha R = 2,1481420111 mm e t = 1,9205608900 mm. Il raccordo interno sopravvive. Poiché il centro delle sezioni si sposta (δ ≈ −0,06602418 mm), la normale unitaria della pezza contiene in generale una radice non razionale. La stessa rete biquadratica con raggio ridotto non realizza l'offset. Per esempio a u = v = 1/2, in coordinate locali rispetto al piano degli assi dei cilindri, il punto spostato lungo la normale ha quota 0,14977670 mm e coordinata radiale sulla bisettrice 0,09774389 mm. Alla stessa quota la rete ricostruita con R − t dà 0,09822691 mm. Lo scarto è circa 0,000483 mm. Manca una rappresentazione esatta verificata per questa superficie parallela. Il rifiuto esplicito descrive un limite del kernel. Rimangono da trattare anche profili concavi, raggi indipendenti non compatibili con la ricostruzione e pezze libere arbitrarie.
+**Diagnosi iniziale del 501.** La calotta G1 ha R = 2,1481420111 mm e t = 1,9205608900 mm. Il raccordo interno sopravvive. Poiché il centro delle sezioni si sposta (δ ≈ −0,06602418 mm), la normale unitaria della pezza contiene in generale una radice non razionale. La stessa rete biquadratica con raggio ridotto non realizza l'offset. Per esempio a u = v = 1/2, in coordinate locali rispetto al piano degli assi dei cilindri, il punto spostato lungo la normale ha quota 0,14977670 mm e coordinata radiale sulla bisettrice 0,09774389 mm. Alla stessa quota la rete ricostruita con R − t dà 0,09822691 mm. Lo scarto è circa 0,000483 mm. La nuova superficie parallela descritta a inizio pagina risolve questo limite. Rimangono da trattare anche profili concavi, raggi indipendenti non compatibili con la ricostruzione e pezze libere arbitrarie.
 
-**Prove permanenti.** `DraftShellResidualRounds` ricrea in memoria tutti i 29 casi. Verifica le sezioni, la tangenza sui raccordi, le curve sui due supporti, le origini delle facce, la tessellazione, la seconda posa riletta e il messaggio del 501. Sul 364 prova ±0,001 mm dalle due soglie di comparsa e scomparsa del tratto residuo e conta esplicitamente le tre facce. Sul 249 prova R ± 0,001 mm. `DraftShellBevelledPolygon` aggiunge un prisma a sei lati con due smussi, due tratti conici residui e un secondo spessore oltre il collasso. Un esperimento separato su un esagono regolare con tutti i verticali raccordati e propagazione sulla base si arresta già in Sformo per superficie non supportata.
+**Prove permanenti.** `DraftShellResidualRounds` ricrea in memoria tutti i 29 casi. Verifica le sezioni, la tangenza sui raccordi, le curve sui due supporti, le origini delle facce, la tessellazione, la seconda posa riletta e, in questa revisione, il messaggio del 501. Sul 364 prova ±0,001 mm dalle due soglie di comparsa e scomparsa del tratto residuo e conta esplicitamente le tre facce. Sul 249 prova R ± 0,001 mm. `DraftShellBevelledPolygon` aggiunge un prisma a sei lati con due smussi, due tratti conici residui e un secondo spessore oltre il collasso. Un esperimento separato su un esagono regolare con tutti i verticali raccordati e propagazione sulla base si arresta già in Sformo per superficie non supportata.
 
-**Controprova su altri 600 semi.** Su sh [600,1200) a parità di sorgente, i successi passano da 433 a 468 (446 esatti e 22 controllati per sezioni). Recuperati 35 dei 37 rifiuti a Svuota, senza perdite né cambi nei volumi stampati dei precedenti successi. Il 656 ora coincide nelle due pose. Restano il 746, mitra senza cono con sottrazione non chiusa, e il 1043, calotta razionale attiva. Sono limiti aperti. Questi semi non entrano nella tabella principale.
+**Controprova su altri 600 semi.** Su sh [600,1200) a parità di sorgente, i successi passano da 433 a 468 (446 esatti e 22 controllati per sezioni). Recuperati 35 dei 37 rifiuti a Svuota, senza perdite né cambi nei volumi stampati dei precedenti successi. Il 656 ora coincide nelle due pose. Restavano il 746, mitra senza cono con sottrazione non chiusa, e il 1043, calotta razionale attiva. Entrambi risolti nel seguito descritto a inizio pagina. Questi semi non entrano nella tabella principale.
 
 Nel caso aperto 811, la calotta esterna raggiunge l'angolo interno prima delle due pareti. Il confronto che applicava la calotta solo dopo il contatto su entrambi i lati dava uno scarto relativo di 8,77·10⁻⁴. Per ogni quota si integra il massimo dei due tagli circolari (calotta esterna e cono interno) rispetto al rettangolo residuo. Con 256, 1.024 e 4.096 suddivisioni si ottengono 6.288,748320 mm³ contro 6.288,748336 mm³ nelle due pose. Scarto relativo 2,51·10⁻⁹. Il massimo tra i 22 volumi aggiuntivi è 8,94·10⁻⁹ arrotondato per eccesso. La verifica indipendente è in `open-sections.cpp` nella cartella locale delle campagne, con `-DCOUNT=4096`.
 

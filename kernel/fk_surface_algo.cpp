@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_surface_algo.h"
 
 #include <algorithm>
@@ -1152,6 +1153,10 @@ bool sameSurfaceParameterization(const Surface &a, const Surface &b) {
         return sameParameterFrame(x.frame(),y.frame()) && sameParameterScalar(x.majorRadius(),y.majorRadius())
             && sameParameterScalar(x.minorRadius(),y.minorRadius());
     }
+    case SurfaceType::CapOffset: {
+        const auto &x=static_cast<const CapOffsetSurface &>(a), &y=static_cast<const CapOffsetSurface &>(b);
+        return sameParameterScalar(x.offset(),y.offset()) && sameSurfaceParameterization(*x.basis(),*y.basis());
+    }
     case SurfaceType::BSpline: {
         const auto &x=static_cast<const BSplineSurface &>(a), &y=static_cast<const BSplineSurface &>(b);
         if (x.uDegree()!=y.uDegree() || x.vDegree()!=y.vDegree() || x.uPoleCount()!=y.uPoleCount()
@@ -1210,6 +1215,7 @@ bool sameSurface(const Surface &a, const Surface &b, double tolerance) {
         const auto &ea = static_cast<const ExtrusionSurface &>(a), &eb = static_cast<const ExtrusionSurface &>(b);
         return sameExtrusions(ea, eb, tolerance);
     }
+    case SurfaceType::CapOffset:
     case SurfaceType::BSpline: return sameSurfaceParameterization(a,b);
     default:
         return false;

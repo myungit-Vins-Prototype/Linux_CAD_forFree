@@ -1,3 +1,5 @@
+#include "fk_cap_offset.h"
+#include "fk_step.h"
 #include "fk_unify.h"
 #include "fk_test.h"
 #include "fk_curve_surface.h"
@@ -4597,6 +4599,28 @@ Body roundedBlank(const DraftShellCase &c) {
     return roundAt(roundAt(box,flat,c.r),vertical,c.rv);
 }
 
+// Le due pezze hanno lo stesso contorno. Per correggere il volume
+// ottenuto dalle sezioni circolari basta integrare la differenza di
+// flusso di (0,0,z) fra la parallela e la pezza a raggio ridotto.
+// Coordinate angolari fisiche, indipendenti dai parametri razionali.
+double capFlux(double R,double a,double delta,double t) {
+    const double s=std::sin(a), c=std::cos(a), drift=delta/(1.-s);
+    return draftIntegral(a,kHalfPi,[&](double q) {
+        const double sn=std::sin(q), cs=std::cos(q);
+        const double C=drift*(1.-std::cos(q-a)), D=drift*std::sin(q-a);
+        return draftIntegral(0.,kHalfPi,[&](double phi) {
+            const double n=std::cos(phi)+std::sin(phi), m=std::cos(phi)-std::sin(phi);
+            const double x=R*cs,y=R*sn-D*(n-1.),L=std::hypot(x,y);
+            const double psiQ=R*(R-drift*(n-1.)*c)/(L*L),psiPhi=-x*D*m/(L*L);
+            const double b=x+delta-C-t*x/L, z=R*sn-t*y/L;
+            const double bPhi=t*y/L*psiPhi, bQ=-R*sn-D+t*y/L*psiQ;
+            const double reduced=(R-t)*cs+delta-C;
+            return z*(bPhi*D*m-b*(bQ+D*n))-
+                   (R-t)*sn*reduced*((R-t)*sn-D*(n-1.));
+        });
+    });
+}
+
 // Volume indipendente dalla B-rep. Si integra la sezione rettangolare
 // ritagliata dai cilindri e dai settori circolari ancora visibili.
 double draftShellSections(const DraftShellCase &c,double t) {
@@ -4619,8 +4643,8 @@ double draftShellSections(const DraftShellCase &c,double t) {
             double radius=rho;
             if (x && y && c.r==c.rv) {
                 // La calotta esterna ha sezioni circolari a centro mobile.
-                const double sign=upper ? 1. : -1., pole=upper ? c.h : 0.;
-                const double h=c.r*(1.-sign*s), m=c.rv-(pole-c.z0)*slope;
+                const double sign=upper ? 1. : -1., pole=upper ? limit : t;
+                const double h=r*(1.-sign*s), m=c.rv-(pole-c.z0)*slope-t/co;
                 const double w=std::cos(.5*(kHalfPi-sign*c.a));
                 double l=0.,u=1.;
                 for(int j=0;j<52;++j) {
@@ -4652,7 +4676,52 @@ double draftShellSections(const DraftShellCase &c,double t) {
     std::sort(cuts.begin(),cuts.end());
     double volume=0.;
     for(size_t i=1;i<cuts.size();++i) volume+=draftIntegral(cuts[i-1],cuts[i],area);
+    if (t>0. && t<c.r && c.rv==c.r) for (bool upper:{false,true}) {
+        if (upper && c.open) continue;
+        const int mask=upper ? c.topAfter : c.bottomAfter;
+        const double center=upper ? c.h-c.r : c.r;
+        const double delta=c.rv-(center-c.z0)*slope-c.r/co;
+        for(int i=0;i<4;++i)
+            if ((c.axial&(1<<i)) && (mask&(1<<(i/2))) && (mask&(1<<(2+i%2))))
+                volume+=capFlux(c.r,upper ? c.a : -c.a,delta,t);
+    }
     return volume;
+}
+
+void checkParallelCaps(const Body &shell,double t,int expected) {
+    int count=0;
+    for (auto id:shell.faces()) {
+        const auto &face=shell.face(id);
+        if (face.surface->type()!=SurfaceType::CapOffset) continue;
+        ++count;
+        const auto &cap=static_cast<const CapOffsetSurface &>(*face.surface);
+        const auto &base=*cap.basis();
+        FK_CHECK_NEAR(std::abs(cap.offset()),t,linearResolution());
+        FK_CHECK(offsetSurface(cap,-cap.offset(),cap.uDomain(),cap.vDomain())==cap.basis());
+        if (count==1) {
+            // Stesso dominio e rete ma un nodo esterno diverso. La
+            // B-spline risultante non conserva la curva di bordo.
+            auto knots=base.uKnots();
+            knots.front()-=1.;
+            std::vector<Vec3> poles;
+            std::vector<double> weights;
+            for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
+                poles.push_back(base.pole(i,j));
+                weights.push_back(base.weight(i,j));
+            }
+            auto other=std::make_shared<BSplineSurface>(2,2,knots,base.vKnots(),3,3,poles,weights);
+            FK_CHECK_THROWS(CapOffsetSurface(other,cap.offset()));
+        }
+        for (auto fin:shell.loopFins(face.loops.front())) checkDraftTangency(shell,fin);
+        for (int i=0;i<=12;++i) for (int j=0;j<12;++j) {
+            const double u=i/12.,v=j/12.;
+            const auto n=base.normal(u,v);
+            FK_CHECK_NEAR(distance(cap.point(u,v),base.point(u,v)+cap.offset()*n),0.,linearResolution());
+            FK_CHECK_NEAR(distance(cap.normal(u,v),n),0.,linearResolution());
+        }
+        FK_CHECK_NEAR(distance(cap.point(.5,1.),cap.point(0.,1.)),0.,linearResolution());
+    }
+    FK_CHECK(count==expected);
 }
 
 void checkShellRounds(const Body &shell,const BodyHistory &history,int lenses) {
@@ -4722,6 +4791,7 @@ FK_TEST(DraftShellResidualRounds) {
         {456, 28.792096278630197, 37.660196316428483, 24.618968857452273, 2.7807745552388949, 2.9089543587528168, 0, 0.072196403884106572, 2.3717728129588069, 2, 2, 10, 0, 1, 2, 2},
         {464, 33.153156721964478, 35.621837144717574, 15.947639918886125, 2.8858349986374376, 2.8858349986374376, 0, 0.082833279763349019, 1.770176707254723, 2, 3, 11, 0, 1, 2, 3},
         {493, 21.038728803396225, 35.985483676195145, 19.015335089527071, 1.0141040274873376, 2.4530137487920003, 0, -0.10421763153397473, 0.89257107917219414, 2, 1, 9, 1, 1, 10, 5},
+        {1043, 37.248379564844072, 27.020433791913092, 27.955600893124938, 2.0659532658755779, 2.0659532658755779, 0, -0.147045599593355, 0.96169694704003628, 4, 10, 8, 0, 1, 4, 10},
         {501, 35.471951183862984, 29.082986456342041, 14.78738818038255, 2.1481420111376792, 2.1481420111376792, 0, 0.030267983078861083, 1.9205608899705113, 0, 6, 4, 0, 0, 0, 6},
         {517, 28.470128285698593, 22.904137554578483, 18.584948942996562, 1.1434776298468934, 1.1434776298468934, 0, 0.036634525143019736, 0.74363993708975618, 12, 2, 12, 0, 1, 12, 2},
         {520, 34.977448708377779, 37.549616945907474, 24.186759701464325, 1.6806094170548023, 1.7260583677561956, 0, -0.03233229933588741, 1.5468343355692924, 8, 11, 8, 1, 1, 10, 11},
@@ -4738,6 +4808,9 @@ FK_TEST(DraftShellResidualRounds) {
         const double vanish=c.rv-c.r*std::tan(c.a)-c.r/std::cos(c.a)+c.r;
         if(c.seed==364) for(double q:{touch,vanish}) for(double d:{-.001,.001}) thickness.push_back(q+d);
         if(c.seed==249) for(double d:{-.001,.001}) thickness.push_back(c.r+d);
+        // Limiti del certificato di curvatura calcolati sulle due basi.
+        const double bound=c.seed==501 ? 1.9890885414801576 : c.seed==1043 ? 1.4388580746567512 : 0.;
+        if(bound>0.) thickness.push_back(bound-.001);
         for(auto pose:{Transform3(),draftPose}) {
             const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
             const auto up=pose.applyToVector(draftZ);
@@ -4750,19 +4823,34 @@ FK_TEST(DraftShellResidualRounds) {
                     removed.push_back(id);
             }
             FK_CHECK(removed.size()==(c.open?1u:0u));
-            for(double t:thickness) {
-                if(c.seed==501) {
-                    bool rejected=false;
-                    try { (void)shellBody(solid,removed,t); }
-                    catch (const std::domain_error &error) {
-                        rejected=std::string(error.what()).find("calotta")!=std::string::npos;
-                    }
-                    FK_CHECK(rejected);
-                    continue;
+            if(bound>0.) {
+                bool rejected=false;
+                try { (void)shellBody(solid,removed,bound+.001); }
+                catch (const std::domain_error &error) {
+                    rejected=std::string(error.what()).find("calotta")!=std::string::npos;
                 }
+                FK_CHECK(rejected);
+            }
+            for(double t:thickness) {
                 BodyHistory history;
                 const auto shell=shellBody(solid,removed,t,&history);
-                checkDraftVolume(shell,volume-draftShellSections(c,t));
+                const double expected=volume-draftShellSections(c,t);
+                checkDraftVolume(shell,expected);
+                if(c.seed==501 || c.seed==1043) {
+                    checkParallelCaps(shell,t,1);
+                    const auto moved=readBodyBinary(writeBodyBinary(transformBody(shell,draftPose)));
+                    checkDraftVolume(moved,expected);
+                    checkParallelCaps(moved,t,1);
+                    ExchangeBody item;
+                    item.name="Calotta";
+                    item.body=shell;
+                    const auto step=readStep(writeStep({item}));
+                    FK_CHECK(step.bodies.size()==1);
+                    if (step.bodies.size()==1) {
+                        checkDraftVolume(step.bodies.front().body,expected);
+                        checkParallelCaps(step.bodies.front().body,t,1);
+                    }
+                }
                 checkShellRounds(shell,history,c.seed==364 && t>touch && t<vanish ? 3 : 0);
             }
         }
@@ -4821,5 +4909,28 @@ FK_TEST(DraftShellMitreWithoutCone) {
             checkDraftVolume(shell,volume-draftShellSections(c,t));
             checkShellRounds(shell,history,0);
         }
+    }
+}
+
+FK_TEST(DraftShellParallelCaps) {
+    // Otto calotte sui due lati di un piano neutro interno.
+    const DraftShellCase c{0,30,25,20,2.,2.,10.,.02,.5,15,15,15,false,false,15,15};
+    const auto src=roundedBlank(c);
+    const double volume=draftShellSections(c,0.);
+    for(auto pose:{Transform3(),draftPose}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        auto solid=draftFaces(blank,draftSideFaces(blank,up),pose.applyToPoint(c.z0*draftZ),up,c.a);
+        checkDraftVolume(solid,volume);
+        BodyHistory history;
+        const auto shell=shellBody(solid,{},c.t,&history);
+        const double expected=volume-draftShellSections(c,c.t);
+        checkDraftVolume(shell,expected);
+        checkParallelCaps(shell,c.t,8);
+        checkShellRounds(shell,history,0);
+        const auto mirror=Transform3::reflection({1.,3.,5.},{.3,-1.,.5});
+        const auto copy=readBodyBinary(writeBodyBinary(transformBody(shell,mirror)));
+        checkDraftVolume(copy,expected);
+        checkParallelCaps(copy,c.t,8);
     }
 }

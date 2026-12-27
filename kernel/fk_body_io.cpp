@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_body_io.h"
 
 #include <cstdint>
@@ -300,6 +301,12 @@ public:
                 record.vec(r.axisDirection());
                 break;
             }
+            case SurfaceType::CapOffset: {
+                const auto &cap = static_cast<const CapOffsetSurface &>(s);
+                record.i32(this->surface(cap.basis()));
+                record.f64(cap.offset());
+                break;
+            }
             case SurfaceType::BSpline: {
                 const auto &b = static_cast<const BSplineSurface &>(s);
                 record.i32(b.uDegree());
@@ -522,6 +529,10 @@ private:
                                                     Transform3::fromParts(m, translation));
         }
         switch (SurfaceType(type)) {
+        case SurfaceType::CapOffset: {
+            auto basis = std::dynamic_pointer_cast<const BSplineSurface>(surface(in_.i32()));
+            return std::make_shared<CapOffsetSurface>(std::move(basis), in_.f64());
+        }
         case SurfaceType::Plane: return std::make_shared<Plane>(in_.frame());
         case SurfaceType::Cylinder: {
             const Frame3 frame = in_.frame();

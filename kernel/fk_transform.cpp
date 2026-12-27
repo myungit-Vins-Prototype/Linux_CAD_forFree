@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_instance.h"
 #include "fk_transform.h"
 #include "fk_history_tools.h"
@@ -128,6 +129,12 @@ public:
             result = std::make_shared<RevolutionSurface>(curve(revolution.meridian()).first, point(revolution.axisPoint()), unit(revolution.axisDirection()));
             break;
         }
+        case SurfaceType::CapOffset: {
+            const auto &cap = static_cast<const CapOffsetSurface &>(*s);
+            auto base = std::dynamic_pointer_cast<const BSplineSurface>(surface(cap.basis()));
+            result = std::make_shared<CapOffsetSurface>(std::move(base), cap.offset() * (improper_ ? -scale_ : scale_));
+            break;
+        }
         case SurfaceType::BSpline: {
             result = std::make_shared<BSplineSurface>(std::static_pointer_cast<const BSplineSurface>(s), t_);
             break;
@@ -229,7 +236,7 @@ Body mirroredBody(const Body &input, Transformer &t, BodyHistory *history) {
                 // Riutilizzare la SP-curve evita di approssimare di nuovo
                 // bordi esatti. Se cambia il parametro 3D si ricalcola.
                 const Fin &source = input.fin(*it);
-                if (face.surface->type() == SurfaceType::BSpline
+                if ((face.surface->type() == SurfaceType::BSpline || face.surface->type() == SurfaceType::CapOffset)
                     && t.curve(input.edge(source.edge).curve).second == 1.0) {
                     fin.pcurve = source.pcurve;
                     fin.pcurveTolerance = source.pcurveTolerance * t.scale();
@@ -433,7 +440,7 @@ Body transformBody(const Body &input, const Transform3 &transform, BodyHistory *
         // La posa dei poli NURBS conserva U/V. Reinvertire la superficie
         // perde il ramo della SP-curve nei lati collassati (la punta di un
         // loft): tutti i parametri di quel lato danno lo stesso punto 3D.
-        if (face.surface && face.surface->type() == SurfaceType::BSpline
+        if (face.surface && (face.surface->type() == SurfaceType::BSpline || face.surface->type() == SurfaceType::CapOffset)
             && t.curve(input.edge(fin.edge).curve).second == 1.0) {
             fin.pcurveTolerance *= t.scale();
         } else {

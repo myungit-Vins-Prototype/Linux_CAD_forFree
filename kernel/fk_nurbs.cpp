@@ -243,6 +243,8 @@ BSplineSurface toBSplineSurface(const Surface &surface, const Interval &uRange, 
         if (!curve.isRational()) weights.clear();
         return BSplineSurface(curve.degree(), 1, curve.knots(), {v.lo, v.lo, v.hi, v.hi}, nu, 2, std::move(poles), std::move(weights));
     }
+    case SurfaceType::CapOffset:
+        throw std::domain_error("NURBS: la parallela della calotta non è in generale razionale");
     case SurfaceType::BSpline:
         return static_cast<const BSplineSurface &>(surface);
     }

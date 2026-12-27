@@ -1,3 +1,4 @@
+#include "fk_cap_offset.h"
 #include "fk_classify.h"
 #include "fk_bezier_range.h"
 #include "fk_classify_uv.h"
@@ -539,6 +540,11 @@ std::optional<Box> conservativePCurveBox(const CurvePtr<2> &curve, const Interva
 Box faceBox(const Body &body, FaceId face) {
     Box box;
     const Surface &surface = *body.face(face).surface;
+    if (surface.type() == SurfaceType::CapOffset) {
+        const auto &cap = static_cast<const CapOffsetSurface &>(surface);
+        for (int i=0;i<3;++i) for (int j=0;j<3;++j) box.add(cap.basis()->pole(i,j));
+        return box.padded(std::abs(cap.offset()));
+    }
     if (surface.type() == SurfaceType::Sphere) {
         const auto &sphere = static_cast<const SphericalSurface &>(surface);
         return Box{sphere.frame().origin(), sphere.frame().origin()}.padded(sphere.radius());
