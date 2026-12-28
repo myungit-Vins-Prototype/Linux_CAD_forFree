@@ -1,5 +1,46 @@
 # Sformo con cambi di topologia
 
+## Raccordo tangente a tre supporti del 28 dicembre
+
+`blendThreeSupports` chiude tre bordi liberi su facce distinte, con
+la stessa incidenza, le stesse curve 3D e la genealogia dei tre spigoli.
+La condizione prescritta è G1 lungo ogni linea di contatto. Non determina
+un raggio costante o una sfera unica. In Riempimento, tre contatti G1
+naturali associati alle stesse curve e intervalli, senza guide o pesi
+personalizzati, usano lo stesso risolutore per generare la sola pezza.
+
+Per una curva omogenea (X,W) con campo normale N la prima fila interna
+deve appartenere al piano mobile (WN,−N·X). Il prodotto in Bernstein dà
+equazioni lineari simultanee sui tre lati, anche ai vertici condivisi.
+Si cerca dal grado 2 all'8 e si privilegia la rete più vicina a quella
+affine. La pezza triangolare si riscrive come NURBS tensoriale rifilata
+sulla diagonale. Dopo la conversione si limitano lo scarto di posizione
+e il seno dell'angolo fra normali lungo i lati tramite i coefficienti.
+La positività della parte simmetrica del differenziale della proiezione
+affine è una condizione sufficiente di iniettività sulla pezza.
+
+* Supporti con normale razionale verificabile su una campata NURBS,
+  anche per rifili UV obliqui, oppure piani, sfere, cilindri e coni.
+  Composizione UV fino al grado 32. Bordi rettilinei o Bézier razionali
+  fino al grado 8. Sulle quadriche anche archi minori di π. L'arco 3D
+  resta esatto, la sola conversione di parametro nella pcurve è cubica
+  a tratti con errore limitato. I controlli sono in doppia precisione.
+* Rifiuti geometrici per ciclo aperto o piani incompatibili. L'assenza
+  di una rete certificata entro i limiti di grado, campata o proiezione
+  è un limite del metodo. Non è una prova di impossibilità geometrica.
+  Restano aperti la scelta automatica delle tre linee di contatto e la
+  verifica globale delle collisioni con altre pareti del pezzo.
+* `BlendTriangleFreeSupports` integra la quota cubica in baricentriche
+  sulla pianta di area 178 e le tre pareti a dilatazione radiale.
+  Due parametrizzazioni, tre curvature centrali, difetto di compatibilità
+  ±0,001, ciclo errato e ordine di selezione permutato.
+  `BlendTriangleCylinders` parte dai tre cilindri reali di Raggio.
+  Per la cubica unitaria il flusso di X/3 è 0,523783711881473.
+  Le due prove verificano 24 volumi a 1e-7 relativo, normali orientate,
+  B-rep, mesh, storia, rotazione, riflessione e rilettura binaria.
+  Rispetto a 013baa1 nessuna perdita o variazione di volume stampato
+  nei risultati costruiti sui 2.200 rb e 600 semi per ciascuno di sh5 e sh2.
+
 ## Sformo e Svuota su superfici libere del 28 dicembre
 
 Estensione dopo 51da9f1. I due problemi da distinguere sono la scelta

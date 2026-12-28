@@ -1,4 +1,5 @@
 #include "fk_fill.h"
+#include "fk_blend_triangle.h"
 #include "fk_boundary.h"
 
 #include "fk_cancel.h"
@@ -728,6 +729,54 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     const std::vector<Piece> loop = chainLoop(boundary, join);
     const int pieceCount = int(loop.size());
     const double tolerance = std::max(options.tolerance, 1e-9 * scale);
+
+    // Su tre linee di contatto esplicite risolvere la G1 continua.
+    // La selezione deve fornire le stesse curve e gli stessi intervalli
+    // delle fin. Nessun recupero di un riferimento per distanza.
+    if (pieceCount == 3 && guides.empty() && contacts.size() == 3 && options.shapeContact < 0 && options.influence == 1. &&
+        (options.profiles.empty() || (options.profiles.size() == 3 && std::all_of(
+                                                                          options.profiles.begin(), options.profiles.end(),
+                                                                          [](const auto &p) {
+                                                                              return p.continuity == -1 && p.influence == 1. &&
+                                                                                     p.direction == 0;
+                                                                          })))) {
+        std::array<detail::TriangleContact, 3> triangle{};
+        std::array<int, 3> uses{};
+        bool applicable = true;
+        for (const auto &c : contacts) {
+            if (!c.body || !c.body->contains(c.face) || (c.continuity == -1 ? options.continuity : c.continuity) != 1 ||
+                (c.influence != -1. && c.influence != 1.)) {
+                applicable = false;
+                break;
+            }
+            int matched = 0;
+            for (auto ring : c.body->face(c.face).loops)
+                for (auto fin : c.body->loopFins(ring)) {
+                    const auto &edge = c.body->edge(c.body->fin(fin).edge);
+                    for (int i = 0; i < 3; ++i) {
+                        const auto &p = loop[i];
+                        if (edge.curve == p.curve && edge.range.lo == p.range.lo && edge.range.hi == p.range.hi) {
+                            ++uses[i];
+                            ++matched;
+                            triangle[i] = {c.body.get(), fin, p.forward};
+                        }
+                    }
+                }
+            applicable &= matched == 1;
+        }
+        if (applicable && uses == std::array<int, 3>{1, 1, 1}) {
+            double sine = 0.;
+            auto result =
+                detail::contactTriangle(triangle, std::min(options.tolerance, linearResolution()), out.boundaryDeviation, sine);
+            out.tangentAngle = std::asin(sine);
+            out.contactPieces = 3;
+            out.spans = 1;
+            out.notes.push_back("Raccordo G1 verificato lungo tutti e tre i bordi.");
+            if (labels)
+                *labels = {{"patch"}};
+            return result;
+        }
+    }
 
     // Piano dei parametri: normale di Newell del contorno (il contorno vi gira in senso antiorario).
     std::vector<Vec3> polygon3;

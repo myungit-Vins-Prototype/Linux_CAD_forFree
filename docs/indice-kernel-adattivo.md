@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+28/12/2026 · [Raccordo G1 a tre supporti](sformo-verifiche.md#raccordo-tangente-a-tre-supporti-del-28-dicembre). fk_blend_triangle risolve i piani tangenti simultanei su tre contatti assegnati. fk_fill lo usa per tre vincoli naturali.
+
 28/12/2026 · [Sformo e Svuota su superfici libere](sformo-verifiche.md#sformo-e-svuota-su-superfici-libere-del-28-dicembre). fk_draft_profile riconosce le tracce con normale razionale. fk_cap_offset conserva le parallele delle NURBS regolari, fk_offset rifinisce gli incontri trasversali. Rilettura binaria, STEP e IGES. Le verifiche coprono supporti liberi e profili tangenti. Il raccordo su tre appoggi generici rimane aperto.
 
 28/12/2026 · [Sformo e Svuota, canali a traccia convessa](sformo-verifiche.md#canali-con-traccia-convessa-del-28-dicembre). fk_draft_channel conserva la legge cubica certificata e costruisce la traccia polare quando il certificato fallisce. fk_shell_draft mantiene la legge esterna nella cavità. Recuperati gli ultimi cinque limiti dell'audit su 275 casi.

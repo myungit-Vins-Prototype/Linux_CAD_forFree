@@ -205,6 +205,7 @@ add_library(forgekernel STATIC
     fk_surface_tangency.h
     fk_fill.h
     fk_fill.cpp
+    fk_blend_triangle.cpp
     fk_project.h
     fk_project.cpp
     fk_planar_blend_trim.h

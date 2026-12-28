@@ -20,6 +20,11 @@
 // corda, sono parametrizzati sulla corda mantenendo il bordo 3D esatto.
 // Restano attive le verifiche di regolarita e la misura degli scarti.
 //
+// Tre bordi delle tre facce selezionate, G1 naturale e senza guide:
+// ricostruzione razionale dei piani tangenti in fk_blend_triangle.
+// Quando sono assegnati questi contatti espliciti, la costruzione
+// rifiuta una pezza non verificabile senza sostituirla con un fit.
+//
 // Raccordo a pendenza finita: S(u,v) = O + u X + v Y + h(u,v) N, con h
 // B-spline bicubica. Le ascisse di Greville fissano la proiezione all'identita'
 // sull'intero rettangolo, anche fra i campioni: l'influenza non puo' ripiegare

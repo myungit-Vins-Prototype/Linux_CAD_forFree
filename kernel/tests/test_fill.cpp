@@ -1,3 +1,7 @@
+#include "fk_blend_triangle.h"
+#include "fk_sew.h"
+#include "fk_blend.h"
+#include "fk_transform.h"
 #include "fk_pcurve_checks.h"
 #include <array>
 #include <cmath>
@@ -598,4 +602,181 @@ FK_TEST(FillRaisedArchesRejectG2Fold) {
         fold = std::string(error.what()).find("ripiegata") != std::string::npos;
     }
     FK_CHECK(fold);
+}
+
+namespace {
+const std::array<Vec3, 3> roofPoints{Vec3(0, 0, 0), Vec3(22, 3, 0), Vec3(6, 17, 0)};
+const std::array<double, 3> roofBend{4., 6., 3.};
+// Contorno a tre parabole nel piano di una pianta scalena.
+// Ogni appoggio ha una propria curvatura interna e lo stesso cambio
+// proiettivo v=cw/(1-w+cw), che conserva la parametrizzazione dei giunti.
+Body roofSupports(double crown, double c, double defect = 0.) {
+    std::vector<Vec3> points;
+    std::vector<Body::BuildEdge> edges(9);
+    std::vector<Body::BuildFace> faces;
+    const Vec3 center = (roofPoints[0] + roofPoints[1] + roofPoints[2]) / 3.;
+    for (double a : {1., 2.})
+        for (auto p : roofPoints)
+            points.push_back(center + a * (p - center) + Vec3(0, 0, (1. - a) * 8.));
+    const std::vector<double> u{0, 0, 0, 1, 1, 1}, v{0, 0, 0, 0, 1, 1, 1, 1};
+    const std::array<Vec2, 4> square{Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)};
+    auto lineUV = [](Vec2 a, Vec2 b) {
+        return std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0, 0, 1, 1}, std::vector<Vec2>{a, b});
+    };
+    std::vector<Body::BuildFin> base;
+    for (int e = 0; e < 3; ++e) {
+        int next = (e + 1) % 3, prev = (e + 2) % 3;
+        std::vector<Vec3> p;
+        std::vector<double> weights;
+        for (int i = 0; i < 3; ++i) {
+            const double t = .5 * i, b = i == 1 ? .5 : 0.;
+            const auto xy = roofPoints[e] * (1. - t) + roofPoints[next] * t;
+            const double h = roofBend[e] * b;
+            const double d =
+                2. * h - (roofBend[e] + roofBend[next] * t + roofBend[prev] * (1. - t) + (crown + (e == 0 ? defect : 0.)) * b) / 3.;
+            const double extra = (2. + e) * b;
+            std::array<double, 4> z{h, h + d / 3., (2. * h + d - 8. + extra) / 3., -8.};
+            for (int j = 0; j < 4; ++j) {
+                p.push_back(xy + (xy - center) * (j / 3.) + Vec3(0, 0, z[j]));
+                weights.push_back(std::pow(c, j));
+            }
+        }
+        auto s = std::make_shared<BSplineSurface>(2, 3, u, v, 3, 4, p, weights);
+        edges[e] = {e, next, std::make_shared<BSplineCurve<3>>(2, u, std::vector<Vec3>{p[0], p[4], p[8]}), {0., 1.}};
+        edges[3 + e] = {e,
+                        e + 3,
+                        std::make_shared<BSplineCurve<3>>(3, v, std::vector<Vec3>(p.begin(), p.begin() + 4),
+                                                          std::vector<double>(weights.begin(), weights.begin() + 4)),
+                        {0., 1.}};
+        edges[6 + e] = {e + 3,
+                        next + 3,
+                        std::make_shared<BSplineCurve<3>>(1, std::vector<double>{0., 0., 1., 1.},
+                                                          std::vector<Vec3>{points[e + 3], points[next + 3]}),
+                        {0., 1.}};
+        faces.push_back({s,
+                         false,
+                         {{{e, false, lineUV(square[0], square[1])},
+                           {3 + e, true, lineUV(square[0], square[3])},
+                           {6 + e, true, lineUV(square[3], square[2])},
+                           {3 + next, false, lineUV(square[1], square[2])}}}});
+        const auto a = points[e + 3], b = points[next + 3];
+        base.push_back({6 + e, false, lineUV({a.x(), a.y()}, {b.x(), b.y()})});
+    }
+    std::reverse(base.begin(), base.end());
+    faces.push_back({std::make_shared<Plane>(Frame3(Vec3(0, 0, -8.), Vec3(0, 0, 1), Vec3(1, 0, 0))), false, {base}});
+    return Body::buildSheet(points, edges, faces);
+}
+
+double roofVolume(double crown) {
+    double sum = 8. + 13. / 12. + crown / 60.;
+    for (double h : roofBend)
+        sum += 2. / 3. * ((8. + h / 6.) * 11. / 12. - ((13. - h) / 6. + crown / 18.) / 4.);
+    return 178. * (sum + 2. / 3. * 9. / 45.);
+}
+const std::array<EdgeId, 3> roofEdges{EdgeId{1}, EdgeId{0}, EdgeId{2}};
+} // namespace
+namespace {
+Body roundedRoof(double radius) {
+    auto box = makeBox(Frame3(), 30., 25., 20.);
+    std::vector<EdgeId> selected;
+    for (auto e : box.edgeIds())
+        if (norm(box.vertex(box.edgeStart(e)).point) < linearResolution() ||
+            norm(box.vertex(box.edgeEnd(e)).point) < linearResolution())
+            selected.push_back(e);
+    auto rounded = blendEdges(box, selected, radius, false);
+    std::vector<FaceId> faces;
+    for (auto f : rounded.faces())
+        if (rounded.face(f).surface->type() != SurfaceType::Sphere)
+            faces.push_back(f);
+    return facesAsSheet(rounded, faces);
+}
+std::array<EdgeId, 3> roofOpening(const Body &b) {
+    std::array<EdgeId, 3> selected;
+    int count = 0;
+    for (auto e : b.edgeIds())
+        if (b.isLaminar(e))
+            selected.at(count++) = e;
+    if (count != 3)
+        throw std::runtime_error("opening");
+    return selected;
+}
+
+void checkClosure(const Body &sheet, const std::array<EdgeId, 3> &edges, double expected) {
+    BodyHistory history;
+    const auto body = readBodyBinary(writeBodyBinary(blendThreeSupports(sheet, edges, &history)));
+    FK_CHECK(!body.isSheet());
+    FK_CHECK(checkBody(body, {true, true, true}).empty());
+    FK_CHECK(tessellate(body, {}).failedFaces == 0);
+    FK_CHECK_NEAR(massProperties(body, 1.e-11).volume, expected, expected * 1.e-7);
+    const auto generated = body.faces().back();
+    FK_CHECK(history.origins(EntityKind::Face, generated.index).size() == 3);
+    for (auto edge : edges) {
+        const auto faces = history.generated(EntityKind::Face, EntityKind::Edge, 0, edge.index);
+        FK_CHECK(faces == std::vector<int>{generated.index});
+    }
+    for (auto f : body.loopFins(body.face(generated).loops.front())) {
+        auto &edge = body.edge(body.fin(f).edge);
+        for (int i = 0; i <= 16; ++i) {
+            const auto t = edge.range.lo + edge.range.length() * i / 16.;
+            auto normal = [&](FinId fin) {
+                const auto p = body.fin(fin).pcurve->point(t);
+                const auto &s = body.face(body.finFace(fin));
+                FK_CHECK_NEAR(distance(s.surface->point(p.x(), p.y()), edge.curve->point(t)), 0., linearResolution());
+                return s.surface->normal(p.x(), p.y()) * (s.sense ? 1. : -1.);
+            };
+            FK_CHECK_NEAR(distance(normal(f), normal(body.otherFin(f))), 0., angularResolution());
+        }
+    }
+    auto part = std::make_shared<const Body>(sheet);
+    std::vector<PathSegment> path;
+    std::vector<FillContact> supports;
+    for (auto id : edges) {
+        auto &edge = part->edge(id);
+        path.push_back({edge.curve, edge.range});
+        supports.push_back({part, part->finFace(edge.forward.valid() ? edge.forward : edge.backward)});
+    }
+    std::rotate(supports.begin(), supports.begin() + 1, supports.end());
+    FillReport report;
+    auto face = fillSurface(path, {}, supports, {}, &report);
+    FK_CHECK(report.contactPieces == 3 && report.spans == 1);
+    FK_CHECK(report.boundaryDeviation <= linearResolution() && report.tangentAngle <= angularResolution());
+    checkValid(readBodyBinary(writeBodyBinary(face)));
+}
+const auto roofPoses = std::array<Transform3, 3>{Transform3(), Transform3::rotation({-2447, 1832, 3266}, {1., .2, .7}, 1.7),
+                                                 Transform3::reflection({1., 3., 5.}, {.3, -1., .5})};
+} // namespace
+
+FK_TEST(BlendTriangleFreeSupports) {
+    for (double c : {1., 1.35})
+        for (double k : {0., 12., -7.}) {
+            auto src = roofSupports(k, c);
+            FK_CHECK(checkBody(src, {true, true, true}).empty());
+            for (auto pose : roofPoses) {
+                auto sheet = readBodyBinary(writeBodyBinary(transformBody(src, pose)));
+                checkClosure(sheet, roofEdges, roofVolume(k));
+                const auto before = writeBodyBinary(sheet);
+                FK_CHECK_THROWS(blendThreeSupports(sheet, {EdgeId{0}, EdgeId{1}, EdgeId{4}}));
+                FK_CHECK(writeBodyBinary(sheet) == before);
+            }
+        }
+    // La perturbazione cambia il getto misto a un vertice, pur lasciando
+    // identici il bordo e il piano tangente ai due estremi.
+    for (double d : {-.001, .001})
+        for (auto pose : roofPoses) {
+            auto b = readBodyBinary(writeBodyBinary(transformBody(roofSupports(12., 1.35, d), pose)));
+            FK_CHECK_THROWS(blendThreeSupports(b, roofEdges));
+        }
+}
+
+FK_TEST(BlendTriangleCylinders) {
+    // Il raccordo G1 non impone la sfera iniziale. Il flusso della
+    // cubica razionale sul triangolo unitario vale 0.523783711881473.
+    for (double r : {2., 5.}) {
+        const auto blank = roundedRoof(r);
+        const auto V = 15000. - (1. - kPi / 4.) * (75. - 3. * r) * r * r - (1. - .523783711881473) * r * r * r;
+        for (auto pose : roofPoses) {
+            auto sheet = readBodyBinary(writeBodyBinary(transformBody(blank, pose)));
+            checkClosure(sheet, roofOpening(sheet), V);
+        }
+    }
 }
