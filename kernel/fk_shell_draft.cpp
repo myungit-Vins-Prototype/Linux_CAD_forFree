@@ -1,3 +1,4 @@
+#include "fk_cap_sector.h"
 #include "fk_transform.h"
 #include "fk_pcurve.h"
 #include "fk_curve_algo.h"
@@ -539,18 +540,18 @@ void checkCorner(const Body &b, FaceId patch, const ConicalSurface &cone, FaceId
     requireSupport(!s.isUPeriodic() && !s.isVPeriodic() && s.uBreakpoints(s.uDomain()).size() == 2 &&
                    s.vBreakpoints(s.vDomain()).size() == 2);
     requireSupport(s.uDegree() == 2 && s.vDegree() == 2 && s.uPoleCount() == 3 && s.vPoleCount() == 3);
-    requireSupport(std::abs(dot(x, y)) <= angularResolution());
+    const CapSector sector(x,y);
     if (dot(cross(x, y), z) < 0.) std::swap(x, y);
     const double mid = delta + r * (1. - std::sin(a)) / std::cos(a);
     const double w = std::cos(.5 * (kHalfPi - a));
-    requireSupport(mid > std::max(0., std::sqrt(2.) * delta) + eps);
+    requireSupport(mid > std::max(0., sector.length * delta) + eps);
     for (int i = 0; i < 3; ++i) {
-        Vec3 u = i == 0 ? x : i == 1 ? x + y : y;
+        Vec3 u = i == 0 ? x : i == 1 ? sector.b : y;
         requireSupport(distance(s.pole(i, 0), o + z * r * std::sin(a) + rho * u) <= eps &&
                        distance(s.pole(i, 1), o + r * z + mid * u) <= eps &&
-                       distance(s.pole(i, 2), o + delta * (x + y) + r * z) <= eps);
+                       distance(s.pole(i, 2), o + delta * sector.b + r * z) <= eps);
         for (int j = 0; j < 3; ++j)
-            requireSupport(std::abs(s.weight(i, j) - (i == 1 ? std::sqrt(.5) : 1.) * (j == 1 ? w : 1.)) <=
+            requireSupport(std::abs(s.weight(i, j) - (i == 1 ? sector.weight : 1.) * (j == 1 ? w : 1.)) <=
                            angularResolution());
     }
 }
@@ -1185,12 +1186,14 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                        reduced.uDegree()==2 && reduced.vDegree()==2);
         // Verifica omogenea delle tre curve di bordo, inclusi i poli
         // intermedi e il verso dei parametri prima del cambio di supporto.
-        const auto x=normalized(basis->pole(1,0)-basis->pole(2,0));
-        const auto y=normalized(basis->pole(1,0)-basis->pole(0,0));
+        const auto center=CapSector::center(*basis);
+        const auto x=normalized(basis->pole(0,0)-center);
+        const auto y=normalized(basis->pole(2,0)-center);
+        const CapSector sector(x,y);
         const auto normal=normalized(cross(x,y));
         const double w=basis->weight(0,1), s=2.*w*w-1., c=2.*w*std::sqrt(1.-w*w);
         for (int i=0;i<3;++i) {
-            const auto u=i==0 ? x : i==1 ? x+y : y;
+            const auto u=i==0 ? x : i==1 ? sector.b : y;
             const Vec3 direction[]={c*u+s*normal,(1.-s)/c*u+normal,normal};
             for (int j=0;j<3;++j) {
                 requireSupport(distance(basis->pole(i,j)-t*direction[j],reduced.pole(i,j))<=eps);

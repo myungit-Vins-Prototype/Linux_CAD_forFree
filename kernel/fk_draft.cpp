@@ -1,3 +1,4 @@
+#include "fk_cap_sector.h"
 #include "fk_bore_closure.h"
 #include "fk_draft_band.h"
 #include "fk_draft_triangle.h"
@@ -152,7 +153,7 @@ static SurfacePtr draftedRound(const Body &body, FaceId id, const std::map<int, 
 }
 
 // La sfera iniziale non segue in generale le tre tangenze. Per un
-// triedro ortogonale facciamo scorrere il centro delle sezioni circolari
+// settore anche obliquo facciamo scorrere il centro delle sezioni circolari
 // fino al punto comune dei due cilindri sulla base. Le due prime righe
 // hanno centro in asse col cono: la derivata meridiana è la generatrice.
 static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets) {
@@ -197,7 +198,7 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
         if (!old) return detail::draftTriangle(body,id,foot,*cone,targets);
         try { const CapOffsetSurface certificate(patch,0.); }
         catch (const std::domain_error &) { return {}; }
-        const Vec3 base=patch->pole(0,0)+patch->pole(2,0)-patch->pole(1,0);
+        const Vec3 base=detail::CapSector::center(*patch);
         const Vec3 axis=old->frame().zDir();
         const double h=dot(point(left)-base,axis);
         z=h>0. ? axis : -axis;
@@ -217,21 +218,27 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
     };
     const auto x=direction(face.sense ? foot : right), y=direction(face.sense ? right : foot);
     const double orientation=face.sense==outward ? 1. : -1.;
+    const double cosine=dot(x,y);
+    const bool oblique=std::abs(cosine)>angularResolution();
     if (std::abs(norm(x)-1.)>angularResolution() || std::abs(norm(y)-1.)>angularResolution() ||
-        std::abs(norm(z)-1.)>angularResolution() || std::abs(dot(x,y))>angularResolution() ||
-        distance(cross(x,y),orientation*z)>angularResolution() || norm(cross(z,basis.zDir()))>angularResolution() ||
+        std::abs(norm(z)-1.)>angularResolution() || norm(cross(z,basis.zDir()))>angularResolution() ||
         norm(cross(o-basis.origin(),z))>linearResolution()) return {};
+    if (oblique) {
+        if (!(1.+cosine>angularResolution()) || dot(cross(x,y),orientation*z)<=angularResolution() ||
+            std::abs(dot(x,z))>angularResolution() || std::abs(dot(y,z))>angularResolution()) return {};
+    } else if (distance(cross(x,y),orientation*z)>angularResolution()) return {};
+    const detail::CapSector sector(x,y);
     const double a = dot(z,basis.zDir())>0. ? -cone->semiAngle() : cone->semiAngle();
     const double h = r*std::sin(a);
     const double rho = cone->referenceRadius()-(dot(o-basis.origin(),z)+h)*std::tan(a);
     const double delta = rho-r*std::cos(a);
     const double mid = delta+r*(1.-std::sin(a))/std::cos(a);
-    const auto tip = o+delta*(x+y)+r*z;
+    const auto tip = o+delta*sector.b+r*z;
     // Un polo ripiegato oppure una sezione già oltre l'apice richiedono
     // un'altra topologia. Non prolungare il cono sulla falda opposta.
     if (rho<=linearResolution())
         throw std::domain_error("sformo: il cono termina prima del contatto con la calotta");
-    if (mid<=std::max(0.,std::sqrt(2.)*delta)+linearResolution())
+    if (mid<=std::max(0.,sector.length*delta)+linearResolution())
         throw std::domain_error("sformo: il polo della calotta si richiude o si ripiega");
     for (auto fin : {left,right}) {
         const auto adj = body.finFace(body.otherFin(fin));
@@ -246,8 +253,9 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
     const double w = std::cos(.5*(kHalfPi-a));
     std::vector<Vec3> poles;
     std::vector<double> weights;
-    for (const Vec3 radial : {x,x+y,y}) {
-        const double u = dot(radial,radial)>1.5 ? std::sqrt(.5) : 1.;
+    for (int i=0;i<3;++i) {
+        const auto radial=i==0?x:i==1?sector.b:y;
+        const double u = i==1 ? sector.weight : 1.;
         poles.insert(poles.end(),{o+h*z+rho*radial,o+r*z+mid*radial,tip});
         weights.insert(weights.end(),{u,u*w,u});
     }

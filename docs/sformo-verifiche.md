@@ -41,6 +41,47 @@ affine è una condizione sufficiente di iniettività sulla pezza.
   Rispetto a 013baa1 nessuna perdita o variazione di volume stampato
   nei risultati costruiti sui 2.200 rb e 600 semi per ciascuno di sh5 e sh2.
 
+### Rifili obliqui e secondo sformo
+
+Controprova del raccordo G1 con la stessa geometria delle pareti libere
+riscritta su NURBS di grado (5,3). Il cambio di variabili è U = u,
+V = (v + 1/8 + u/4)·2/3. Le tre parabole attraversano le griglie in
+diagonale. La matrice del cambio di base è calcolata in frazioni.
+Quattro pesi, otto quote centrali e tre pose danno altri 96 confronti
+positivi. La sonda è in `forgecad-release/verifica-tre/oblique.cpp`.
+
+### Calotta tra un cono e due cilindri obliqui
+
+Per lo Sformo di una calotta già raccordata si mantiene la famiglia a
+sezioni circolari, che ha un polo comune. Il nuovo risolutore triangolare
+richiede tre vertici regolari e non viene usato per il polo. Eliminata la
+condizione di perpendicolarità fra i due raggi estremi x e y unitari.
+Per γ fra 0 e π, c = x·y, il polo intermedio del settore unitario è
+b = (x+y)/(1+c) con peso w = cos(γ/2). Il centro dell'arco si recupera
+da P₁ + ((P₀−P₁)+(P₂−P₁))/(2(1−w²)). Il polo comune della calotta si
+sposta di δ b nel piano, così entrambi i meridiani restano sui cilindri
+mentre il primo parallelo resta sul cono. Restano necessari i controlli
+su raggi, assi, orientamento, estensione e regolarità della sezione.
+
+Svuota ricostruisce la parallela S−tN della superficie esterna.
+Con n versore radiale e g = b·n−1, l'intervallo di g è [0,1/w−1].
+Il quadrato della componente tangenziale di b vale tan²(γ/2)−2g−g².
+La stessa espressione entra nel controllo dei minori di I−tK.
+Il mancato certificato da solo non prova una piega. Una curvatura
+principale superiore a 1/t con l'altra inferiore prova l'inversione
+locale. Lo spessore di soglia delle prove viene dal limite di K lungo
+il meridiano estremo al polo.
+
+`DraftObliqueThreeSupports` usa prismi con il quarto vertice di base in
+(−8,25), (6,25) e (12,25), R2 e angoli 2° e −3°. Tutte e sei le
+combinazioni erano rifiutate prima. Si controllano i volumi per sezioni
+con correzione di flusso della parallela, le normali, la topologia, la
+mesh e la rilettura in tre pose. A 2° le soglie calcolate sono 1,183564,
+1,003375 e 0,904427 mm. A 0,001 mm sotto la soglia si ottiene il guscio.
+A 0,001 mm sopra il limite si rifiuta in tutte le pose. Il confronto
+sui 18 pieni e 27 gusci è ripetuto a parte anche dopo un primo sformo
+di −0,01 radianti. Scarto relativo massimo 6,8·10⁻¹² dall'integrale.
+
 ## Sformo e Svuota su superfici libere del 28 dicembre
 
 Estensione dopo 51da9f1. I due problemi da distinguere sono la scelta
@@ -197,8 +238,8 @@ parallele devono sopravvivere alla rilettura. La sonda indipendente
 
 L'esito certificato riguarda la regolarità locale sul rettangolo di
 supporto. Un'intersezione globale fra parti distanti richiede ancora
-i controlli del corpo. L'estensione non risolve in generale il problema
-di raccordare tre superfici arbitrarie con contatti prescritti. La
+i controlli del corpo. Per i progressi successivi sul problema
+di raccordare tre superfici con contatti prescritti si veda la sezione iniziale. La
 costruzione polare descritta sotto conserva le proprie ipotesi sugli
 appoggi. Non si presume che qualunque sezione neutra abbia una normale
 razionale. Per basi periodiche, angoli che richiedono giunti mobili o

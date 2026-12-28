@@ -6667,3 +6667,104 @@ FK_TEST(DraftPythagoreanWall) {
             FK_CHECK(contacts == 4);
         }
 }
+
+namespace {
+Body roundedSkewPrism(double shift) {
+    ProfileLoop p;
+    std::vector<Vec2> q{{0, 0}, {30, 0}, {30, 25}, {shift, 25}};
+    for (int i = 0; i < 4; i++) {
+        auto a = q[i], d = q[(i + 1) % 4] - a;
+        p.segments.push_back({std::make_shared<Line<2>>(a, d), {0., norm(d)}});
+    }
+    auto box = makeExtrusion(Frame3(), {p, {}}, 20.);
+    std::vector<EdgeId> rails;
+    for (auto e : box.edgeIds())
+        for (auto v : {box.edgeStart(e), box.edgeEnd(e)})
+            if (distance(box.vertex(v).point, {0, 0, 20}) < linearResolution())
+                rails.push_back(e);
+    return blendEdges(box, rails, 2., false);
+}
+
+// Le quote si riferiscono alla normale unitaria di ciascun fianco.
+// La correzione di flusso sostituisce la sezione circolare ausiliaria
+// con la vera parallela della pezza, a parità di contorno.
+double skewVolume(double shift, double a, double t) {
+    const double m = shift / 25., L = std::hypot(1., m), gamma = kHalfPi + std::atan(m);
+    const double r = 2. - t, s = std::sin(a), c = std::cos(a), drift = 2. - 18. * std::tan(a) - 2. / c;
+    const auto inset = [&](double z) { return z * std::tan(a) + t / c; };
+    const auto area = [&](double z, double h, double radius) {
+        const double b = inset(z);
+        return (30. - b - h * L) * (25. - b - h) - .5 * m * ((25. - b) * (25. - b) - h * h) -
+               (std::tan(gamma / 2.) - gamma / 2.) * radius * radius;
+    };
+    const double lower = draftIntegral(t, 18. + r * s, [&](double z) { return area(z, inset(z), 2. - inset(z)); });
+    const double cap = draftIntegral(a, kHalfPi, [&](double q) {
+        const double cs = std::cos(q), sn = std::sin(q);
+        const double h = 2. - drift - r * cs;
+        const double rho = r * cs + drift * (std::cos(q - a) - s) / (1. - s);
+        return r * cs * area(18. + r * sn, h, rho);
+    });
+    if (t == 0.)
+        return lower + cap;
+    const double half = gamma / 2., d = drift / (1. - s);
+    const double flux = draftIntegral(a, kHalfPi, [&](double q) {
+        const double sn = std::sin(q), cs = std::cos(q);
+        const double center = d * (1. - std::cos(q - a)), speed = d * std::sin(q - a);
+        return draftIntegral(-half, half, [&](double phi) {
+            const double n = std::cos(phi) / std::cos(half), m = -std::sin(phi) / std::cos(half);
+            const double x = 2. * cs, y = 2. * sn - speed * (n - 1.), length = std::hypot(x, y);
+            const double dq = 2. * (2. - d * (n - 1.) * c) / (length * length), dp = -x * speed * m / (length * length);
+            const double b = x + drift - center - t * x / length, z = 2. * sn - t * y / length;
+            const double bp = t * y / length * dp, bq = -2. * sn - speed + t * y / length * dq;
+            return z * (bp * speed * m - b * (bq + speed * n)) - r * sn * (r * cs + drift - center) * (r * sn - speed * (n - 1.));
+        });
+    });
+    return lower + cap + flux;
+}
+
+double skewLimit(double shift, double a) {
+    const double d = (2. - 18. * std::tan(a) - 2. / std::cos(a)) / (1. - std::sin(a));
+    const double A = 1. / (2. + d * std::cos(a)), C = .5;
+    const double h = .5 * d * std::cos(a) * std::tan((kHalfPi + std::atan(shift / 25.)) / 2.);
+    return 2. / (A * (1. + h * h) + C + std::hypot(A * (1. - h * h) - C, 2. * A * h));
+}
+} // namespace
+
+FK_TEST(DraftObliqueThreeSupports) {
+    auto check = [](const Body &b, double volume, int count) {
+        checkDraftVolume(b, volume);
+        int caps = 0;
+        for (auto id : b.faces()) {
+            const auto &face = b.face(id);
+            if (face.surface->type() != SurfaceType::BSpline && face.surface->type() != SurfaceType::CapOffset)
+                continue;
+            for (auto fin : b.loopFins(face.loops.front()))
+                checkDraftTangency(b, fin);
+            ++caps;
+        }
+        FK_CHECK(caps == count);
+    };
+    for (double shift : {-8., 6., 12.})
+        for (double angle : {2., -3.}) {
+            const double a = angle * kPi / 180., full = skewVolume(shift, a, 0.);
+            const auto src = roundedSkewPrism(shift);
+            for (auto pose : {Transform3(), draftPose, capMirror}) {
+                auto blank = readBodyBinary(writeBodyBinary(transformBody(src, pose)));
+                const auto z = pose.applyToVector(draftZ);
+                auto solid = readBodyBinary(writeBodyBinary(draftFaces(blank, draftSideFaces(blank, z), pose.applyToPoint({}), z, a)));
+                check(solid, full, 1);
+                auto cavity = [&](double t) {
+                    auto result = readBodyBinary(writeBodyBinary(shellBody(solid, {}, t)));
+                    check(result, full - skewVolume(shift, a, t), 2);
+                };
+                cavity(.5);
+                if (a > 0.) {
+                    // In queste sezioni il primo ripiegamento si trova al limite
+                    // del meridiano estremo, dove t raggiunge 1/k_max.
+                    const double limit = skewLimit(shift, a);
+                    cavity(limit - .001);
+                    FK_CHECK_THROWS(shellBody(solid, {}, limit + .001));
+                }
+            }
+        }
+}
