@@ -6138,3 +6138,236 @@ FK_TEST(DraftConeEndPentagon) {
         }
     }
 }
+
+// Prove delle giunzioni a tre raccordi
+namespace {
+// Volume mancante fra le due generatrici e la pezza, da un flusso
+// in coordinate polari sulla sfera, senza leggere la rete di controllo.
+// Il campo (x-b(z),0,0) ha divergenza 1. Sull'apertura il limite b
+// è il minimo fra il cilindro esterno e il piano della cavità.
+double triangularCut(double R,double r,double a,double dz,double t,bool opening) {
+    const double s=std::sin(a), c=std::cos(a), k=std::tan(.5*(kHalfPi-a));
+    const double g0=(R+dz*s-r*c)/(c*c), d0=2.*k*g0*s/c;
+    const double beta=d0>0. ? d0/(R-g0) : -d0/g0;
+    const double radius=opening ? R : R-t;
+    return draftIntegral(0.,1.,[&](double v) {
+        const double f=1.+beta*v,g=g0+d0*v/f,d=d0/(f*f),dd=-2.*beta*d/f;
+        const double q=radius-g;
+        if(q<=0.)return 0.;
+        const double theta=a+2.*std::atan(k*v),dt=2.*k/(1.+k*k*v*v),ddt=-k*v*dt*dt;
+        const double x=std::cos(theta),z=std::sin(theta);
+        const Vec3 A(x,0,z),B(0,x,z),radial(x,x,z),lateral(-z,-z,x);
+        const auto velocity=d*radial+g*dt*lateral;
+        const auto accel=(dd-g*dt*dt)*radial+(2.*d*dt+g*ddt)*lateral;
+        const auto axis=normalized(velocity);
+        const double m=d/norm(velocity),l=std::sqrt(1.-m*m);
+        const auto U=(A-m*axis)/l,V=cross(axis,U);
+        const double half=.5*std::atan2(dot(B,V),dot(B,U));
+        auto normal=[&](double u){return m*axis+l*(std::cos(u)*U+std::sin(u)*V);};
+        auto limit=[&](Vec3 n) {
+            const double h=g*z+q*n.z();
+            const double b=std::sqrt(std::max(0.,radius*radius-h*h));
+            return opening ? std::min(b,(R-t-s*h)/c) : b;
+        };
+        double start=0.;
+        if(opening && t>0.) {
+            auto outside=[&](double u){const auto n=normal(u);return g*x+q*n.x()>(R-t-s*(g*z+q*n.z()))/c;};
+            if(outside(half))return 0.;
+            if(outside(0.)){
+                double hi=half;
+                for(int i=0;i<50;++i) {
+                    const double mid=.5*(start+hi);
+                    (outside(mid)?start:hi)=mid;
+                }
+            }
+        }
+        // Somma dei due semiarchi per simmetria x,y.
+        return draftIntegral(start,half,[&](double u){
+            const auto n=normal(u);
+            const double speed=(dot(velocity,velocity)-d*d+q*(dd-dot(n,accel)))/norm(velocity);
+            return q*speed*((limit(n)-g*x)*(n.x()+n.y())-q*(n.x()*n.x()+n.y()*n.y()));
+        });
+    });
+}
+
+struct RollingCase {
+    DraftShellCase shape;
+    int axialAfter,topSmall,bottomSmall,triangles;
+};
+
+double rollingVolume(const RollingCase &data,double t) {
+    const auto &c=data.shape;
+    const double s=std::sin(c.a),co=std::cos(c.a),k=std::tan(c.a);
+    const double end=c.h-(c.open ? 0. : t);
+    std::vector<double> cuts{t,end};
+    auto split=[&](double z){if(t<z && z<end)cuts.push_back(z);};
+    if(k!=0.)split(c.z0+(c.rv-t/co)/k);
+    double loss=0.;
+    for(bool upper:{false,true}){
+        const int major=upper?c.top:c.bottom, minor=upper?data.topSmall:data.bottomSmall;
+        const bool open=upper && c.open;
+        for(auto R:{c.r,c.rv}) {
+            const double r=R-(open ? 0. : t);
+            if(r<=0.)continue;
+            split((upper?c.h-R:R)+r*s);
+            if(open && t<R)split(c.h-R+R*std::sin(c.a+std::acos(1.-t/R)));
+        }
+        const double a=upper?c.a:-c.a, dz=upper?c.h-c.r-c.z0:c.z0-c.r;
+        for(int i=0;i<4;++i)if(data.axialAfter&(1<<i)){
+            const int pair=(1<<(i/2))|(1<<(2+i%2));
+            if((major&pair)==pair)loss+=triangularCut(c.r,c.rv,a,dz,t,open);
+            else if((major&pair)&&(minor&pair)&&t==0.)loss+=channelCut(c.r,c.rv,a,dz);
+        }
+    }
+    auto area=[&](double z){
+        const double flat=(z-c.z0)*k+t/co;
+        const bool upper=z>c.h/2.;
+        const int major=upper?c.top:c.bottom,minor=upper?data.topSmall:data.bottomSmall;
+        auto at=[&](int side){
+            const double R=major&(1<<side)?c.r:minor&(1<<side)?c.rv:0.;
+            const double r=R-(upper && c.open?0.:t),center=upper?c.h-R:R;
+            if(r<=0. || (upper ? z<=center+r*s : z>=center+r*s))return flat;
+            return std::max(flat,(center-c.z0)*k+R/co-std::sqrt(std::max(0.,r*r-(z-center)*(z-center))));
+        };
+        double area=(c.x-at(0)-at(1))*(c.y-at(2)-at(3));
+        const double rho=c.rv-flat;
+        if(rho<=0.)return area;
+        for(int i=0;i<4;++i)if(data.axialAfter&(1<<i)){
+            const int l=i/2,r=2+i%2,pair=(1<<l)|(1<<r);
+            const double inset=std::max(at(l),at(r));
+            if(inset==flat)area-=(1.-kPi/4.)*rho*rho;
+            else if((major&pair)==pair || ((major&pair)&&(minor&pair)))continue;
+            else if((minor&pair)==pair){
+                // Alla base del 342 c'è anche la calotta di tre raggi uguali.
+                const double w=std::cos(.5*(kHalfPi+c.a)),h=c.rv*(1.+s);
+                double lo=0.,hi=1.;
+                for(int j=0;j<52;++j) {
+                    const double v=.5*(lo+hi),u=1.-v;
+                    (h*u*u>z*(u*u+2.*w*u*v+v*v)?lo:hi)=v;
+                }
+                const double u=1.-hi,m=c.rv+c.z0*k;
+                const double radius=((m-h*k)*u*u+2.*w*u*hi*m)/(u*u+2.*w*u*hi+hi*hi);
+                area-=(1.-kPi/4.)*radius*radius;
+            }else{
+                const double u=std::clamp(c.rv-inset,0.,rho);
+                area-=rho*u-.5*(u*std::sqrt(std::max(0.,rho*rho-u*u))+rho*rho*std::asin(u/rho));
+            }
+        }
+        return area;
+    };
+    std::sort(cuts.begin(),cuts.end());
+    double volume=0.;
+    for(size_t i=1;i<cuts.size();++i)volume+=draftIntegral(cuts[i-1],cuts[i],area);
+    return volume-loss;
+}
+}
+
+FK_TEST(DraftRollingTriangles) {
+    const RollingCase cases[]={
+        {{75,32.182686044834554,20.499077485874295,14.167059360537678,
+          2.4316820883192123,0.50956724553834642,0,-0.095357603283314135,2.3730846017599108,
+          5,0,3,false,true,5,0},3,8,0,1},
+        {{342,29.187802439555526,31.951808147132397,22.441815646830946,
+          2.2917795920278876,0.8992607721593231,0,-0.0412631751974449,1.8926175884902479,
+          3,10,6,false,true,3,10},15,12,5,1},
+        {{403,31.598274572752416,34.39745323266834,27.070043733809143,
+          1.7332453610608356,0.48473425875417886,0,-0.12161849231411608,1.6039271567482503,
+          0,10,12,false,true,0,10},12,0,4,1},
+        {{912,23.108453755266964,22.952860686928034,21.662626812234521,
+          2.8642334467498585,0.61625097461510459,0,0.030068930744357771,1.1250188586767764,
+          7,8,14,false,true,7,8},14,8,3,1},
+        {{2098,21.122442870400846,27.903427518904209,21.747677629347891,
+          2.7829312926856802,1.3819329397520053,0,-0.023657002971543446,2.1988749890588224,
+          14,2,12,false,true,14,2},12,0,12,2},
+        {{2192,35.294916895218194,31.807151222601533,17.500059540383518,
+          2.4394887781469152,0.87533438564278199,20.546584517392535,0.059873229365026967,1.9672066286206247,
+          7,0,4,false,true,7,0},4,0,0,1},
+        {{2205,25.115144904702902,38.976815701462328,26.282101556658745,
+          2.1430484610144052,0.82371930652298042,0,0.03350628727872132,0.60010576648637648,
+          8,15,1,false,true,8,15},1,0,0,1},
+    };
+    for(const auto &data:cases) {
+        const auto &c=data.shape;
+        const double outside=rollingVolume(data,0.),inside=rollingVolume(data,c.t);
+        const auto src=roundedBlank(c);
+        for(auto pose:{Transform3(),draftPose}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            const auto solid=draftFaces(body,draftSideFaces(body,up),pose.applyToPoint(c.z0*draftZ),up,c.a);
+            checkDraftVolume(solid,outside);
+            std::vector<FaceId> removed;
+            for(auto id:solid.faces()){
+                const auto &f=solid.face(id);
+                if(f.surface->type()==SurfaceType::Plane && dot(up,f.surface->normal(0,0))*(f.sense?1.:-1.)>.999)
+                    removed.push_back(id);
+            }
+            FK_CHECK(removed.size()==1);
+            const auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,removed,c.t)));
+            checkDraftVolume(shell,outside-inside);
+            for(const auto *part:{&solid,&shell}) {
+                int triangles=0;
+                for(auto id:part->faces()){
+                    const auto &f=part->face(id);
+                    const auto *patch=dynamic_cast<const BSplineSurface*>(f.surface.get());
+                    if(!patch || patch->vDegree()!=15)continue;
+                    ++triangles;
+                    int rails=0;
+                    for(auto fin:part->loopFins(f.loops.front())){
+                        const auto type=part->face(part->finFace(part->otherFin(fin))).surface->type();
+                        if(type==SurfaceType::Cylinder || type==SurfaceType::Cone){
+                            checkDraftTangency(*part,fin);
+                            ++rails;
+                        }
+                    }
+                    FK_CHECK(rails==3);
+                }
+                FK_CHECK(triangles==data.triangles+(part==&shell && c.t<c.rv?1:0));
+            }
+        }
+    }
+}
+
+FK_TEST(DraftTriangleOnPentagonalPrism) {
+    ProfileLoop polygon;
+    const Vec2 p[]={{0,0},{30,0},{30,18},{23,25},{0,25},{0,0}};
+    for (int i=0;i<5;++i) {
+        const auto d=p[i+1]-p[i];
+        polygon.segments.push_back({std::make_shared<Line<2>>(p[i],d),{0.,norm(d)},i+1});
+    }
+    const auto prism=makeExtrusion(Frame3(),{polygon,{}},20.);
+    const auto blank=roundAt(roundAt(prism,{{15,0,0},{0,12.5,0}},2.),{{0,0,10}},1.);
+    const double a=.035;
+    const RollingCase data{{0,30,25,20,2.,1.,0.,a,.2,0,5,1,false,false,0,5},1,0,0,1};
+    const auto volume=[&](double t) {
+        const double slope=(2.-std::sqrt(2.))*std::tan(a);
+        const double leg=7.-(2.-std::sqrt(2.))*t/std::cos(a);
+        const double x=leg-slope*t,y=leg-slope*(20.-t);
+        return rollingVolume(data,t)-(20.-2.*t)*(x*x+x*y+y*y)/6.;
+    };
+    const double g=(2.+2.*std::sin(a)-std::cos(a))/std::pow(std::cos(a),2);
+    const double q0=2.-g, q1=2.-g/(1.+2.*std::tan(.5*(kHalfPi+a))*std::tan(a));
+    const auto outside=volume(0.);
+    for(auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto body=readBodyBinary(writeBodyBinary(transformBody(blank,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        const auto solid=draftFaces(body,draftSideFaces(body,up),pose.applyToPoint({}),up,a);
+        checkDraftVolume(solid,outside);
+        for(double t:{.2,q0-.001,q0+.001,q1-.001,q1+.001}){
+            const bool partial=t>q0 && t<q1;
+            try {
+                const auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
+                FK_CHECK(!partial);
+                checkDraftVolume(shell,outside-volume(t));
+                int contacts=0;
+                for(auto id:shell.faces())if(shell.face(id).surface->type()==SurfaceType::BSpline)
+                    for(auto fin:shell.loopFins(shell.face(id).loops.front())){
+                        checkDraftTangency(shell,fin);
+                        ++contacts;
+                    }
+                FK_CHECK(contacts==(t<q0?6:3));
+            } catch(const std::domain_error &e) {
+                FK_CHECK(partial && std::string(e.what()).find("si chiude lungo il percorso")!=std::string::npos);
+            }
+        }
+    }
+}

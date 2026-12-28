@@ -1,16 +1,16 @@
-#include "fk_draft_band.h"
 #include "fk_bernstein.h"
 #include "fk_blend_section.h"
 #include "fk_body_check.h"
+#include "fk_draft_band.h"
 #include "fk_pcurve.h"
 #include <algorithm>
 #include <map>
 
 namespace ForgeCad::Kernel::detail {
-// Una pezza del raccordo deve occupare l'intero rettangolo parametrico.
-// Le sezioni terminali sono condivise solo con altre pezze selezionate.
+// Per gli anelli servono rettangoli interi. Su una catena con
+// giunzioni triangolari le sponde possono fermarsi alla mitra.
 // Le generatrici di contatto identificano gli appoggi, senza ricerca spaziale.
-static bool bandBoundary(const Body &b, const BSplineSurface &s, FinId fin, bool section) {
+static bool bandBoundary(const Body &b, const BSplineSurface &s, FinId fin, bool section, bool trimmed = false) {
     const auto &use = b.fin(fin);
     if (!use.pcurve || use.pcurve->type() != CurveType::Line)
         return false;
@@ -19,9 +19,12 @@ static bool bandBoundary(const Body &b, const BSplineSurface &s, FinId fin, bool
     auto fixed = section ? s.uDomain() : s.vDomain(), free = section ? s.vDomain() : s.uDomain();
     int k = section ? 0 : 1;
     const auto eps = angularResolution();
-    return std::abs(a[k] - d[k]) <= eps && std::min(std::abs(a[k] - fixed.lo), std::abs(a[k] - fixed.hi)) <= eps &&
-           std::abs(std::min(a[1 - k], d[1 - k]) - free.lo) <= eps &&
-           std::abs(std::max(a[1 - k], d[1 - k]) - free.hi) <= eps;
+    const double lo = std::min(a[1 - k], d[1 - k]), hi = std::max(a[1 - k], d[1 - k]);
+    if (std::abs(a[k] - d[k]) > eps || std::min(std::abs(a[k] - fixed.lo), std::abs(a[k] - fixed.hi)) > eps)
+        return false;
+    if (trimmed)
+        return lo >= free.lo - eps && hi <= free.hi + eps && hi > lo;
+    return std::abs(lo - free.lo) <= eps && std::abs(hi - free.hi) <= eps;
 }
 
 // Le tre righe omogenee sono le due sponde e l'intersezione dei
@@ -100,6 +103,14 @@ std::optional<Body> analyticBands(const Body &b, const std::set<int> &chosen) {
     std::map<int, SurfacePtr> replacements;
     const double eps = linearResolution();
     auto normal = [](const Face &f) { return (f.sense ? 1. : -1.) * f.surface->normal(0, 0); };
+    std::set<int> triangles, terminations;
+    for (int idx : chosen) {
+        const auto &f = b.face(FaceId(idx));
+        const auto *patch = dynamic_cast<const BSplineSurface *>(f.surface.get());
+        if (patch && patch->uDegree() == 3 && patch->vDegree() == 2 && f.loops.size() == 1 &&
+            b.loopFins(f.loops.front()).size() == 3)
+            triangles.insert(idx);
+    }
     for (int idx : chosen) {
         FaceId id(idx);
         auto &f = b.face(id);
@@ -113,15 +124,28 @@ std::optional<Body> analyticBands(const Body &b, const std::set<int> &chosen) {
             if (!other.valid())
                 return {};
             auto adj = b.finFace(other);
-            if (!bandBoundary(b, *s, fin, b.face(adj).surface->type() == SurfaceType::BSpline))
-                return {};
-            if (b.face(adj).surface->type() == SurfaceType::BSpline) {
+            const auto type = b.face(adj).surface->type();
+            const auto eid = b.fin(fin).edge.index;
+            const bool section = bandBoundary(b, *s, fin, true);
+            if (type == SurfaceType::BSpline) {
                 if (!chosen.count(adj.index))
                     return {};
-                touched.insert(adj.index);
+                if (!triangles.count(adj.index))
+                    touched.insert(adj.index);
+                // Fra due cilindri la mitra obliqua attraversa la fascia.
+                if (!section && (triangles.empty() || triangles.count(adj.index)))
+                    return {};
+                if (!section || triangles.count(adj.index))
+                    terminations.insert(eid);
                 ++stops;
-            } else
+            } else if (!triangles.empty() && section && (type == SurfaceType::Plane || type == SurfaceType::Sphere)) {
+                terminations.insert(eid);
+                ++stops;
+            } else {
+                if (!bandBoundary(b, *s, fin, false, !triangles.empty()))
+                    return {};
                 supports.push_back(adj);
+            }
             edges.insert(b.fin(fin).edge.index);
         }
         if (stops != 2 || supports.size() != 2)
@@ -155,7 +179,7 @@ std::optional<Body> analyticBands(const Body &b, const std::set<int> &chosen) {
         if (!certifiedBand(*s, p, n, adj, r))
             return {};
     }
-    if (touched.empty() || touched.size() != replacements.size())
+    if (replacements.empty() || (triangles.empty() && touched.size() != replacements.size()))
         return {};
     for (int id : touched)
         if (!replacements.count(id))
@@ -176,6 +200,23 @@ std::optional<Body> analyticBands(const Body &b, const std::set<int> &chosen) {
             std::swap(a, d);
         auto &fa = out.face(a), &fb = out.face(d);
         auto x = b.vertex(b.edgeStart(id)).point, y = b.vertex(b.edgeEnd(id)).point;
+        if (terminations.count(eid)) {
+            // Conservare la curva 3D del rifilo. Cambiano solo le
+            // coordinate parametriche sul cilindro appena certificato.
+            for (auto use : {e.forward, e.backward}) {
+                const auto index = out.finFace(use).index;
+                if (!replacements.count(index))
+                    continue;
+                auto &fin = out.fin(use);
+                const auto &support = *replacements.at(index);
+                if (support.type() != SurfaceType::Cylinder)
+                    return {};
+                fin.pcurve = fitPCurve(support, e.curve, e.range, eps, &fin.pcurveTolerance);
+                if (!fin.pcurve)
+                    return {};
+            }
+            continue;
+        }
         if (auto tor = dynamic_cast<const ToroidalSurface *>(fa.surface.get())) {
             auto center = tor->frame().origin();
             if (fb.surface->type() == SurfaceType::Plane)

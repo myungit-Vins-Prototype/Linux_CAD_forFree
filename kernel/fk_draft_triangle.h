@@ -1,0 +1,16 @@
+#pragma once
+#include "fk_draft_channel.h"
+#include "fk_topology.h"
+#include <map>
+
+namespace ForgeCad::Kernel::detail {
+// O è la proiezione dell'asse del cono sul piano dei due assi trasversali.
+// x e y sono le direzioni radiali dei contatti, z punta alla base.
+struct TriangleFrame {
+    Vec3 o, x, y, z;
+    double angle, radius, delta;
+};
+SurfacePtr draftTriangle(const Body &, FaceId, FinId, const ConicalSurface &, const std::map<int, SurfacePtr> &);
+std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &, double thickness = 0.,
+                                                      ChannelState *state = nullptr);
+} // namespace ForgeCad::Kernel::detail

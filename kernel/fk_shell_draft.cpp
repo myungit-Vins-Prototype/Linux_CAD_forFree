@@ -1,6 +1,7 @@
+#include "fk_transform.h"
 #include "fk_pcurve.h"
 #include "fk_curve_algo.h"
-#include "fk_draft_channel.h"
+#include "fk_draft_triangle.h"
 #include "fk_sheet.h"
 #include "fk_cap_offset.h"
 #include "fk_shell_draft.h"
@@ -668,7 +669,7 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
         case SurfaceType::BSpline:
             // La rete del canale o il contorno della calotta sono
             // già stati verificati prima di controllare gli appoggi.
-            requireSupport(face.sense && neighbours(inner,f).size()==(stopped.count(parent.index)?3:neighbours(b,parent).size()));
+            requireSupport((face.sense || static_cast<const BSplineSurface &>(s).vDegree()==15) && neighbours(inner,f).size()==(stopped.count(parent.index)?3:neighbours(b,parent).size()));
             break;
         default:
             requireSupport(false);
@@ -680,13 +681,13 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
     for (auto &entry : horizontal) requireSupport(used.count(transverse.at(entry.first).index));
 }
 
-void checkChannel(const BSplineSurface &source, const ChannelFrame &frame, double t, ChannelState &state) {
+void checkNet(const BSplineSurface &source, const BSplineSurface &basis) {
     // L'offset cucito prolunga il supporto fino alla finestra delle
     // pcurve. Confrontare sulla stessa finestra, in coordinate omogenee
     // normalizzate per il massimo peso (il fattore comune è arbitrario).
     for (auto d : {source.uDomain(),source.vDomain()})
         requireSupport(std::abs(d.lo)<=angularResolution() && std::abs(d.hi-1.)<=angularResolution());
-    const auto expected=extendBSplineSurface(*channelSurface(frame,t,&state),source.uDomain(),source.vDomain());
+    const auto expected=extendBSplineSurface(basis,source.uDomain(),source.vDomain());
     requireSupport(source.uDegree()==expected.uDegree() && source.vDegree()==expected.vDegree() &&
                    source.uKnots()==expected.uKnots() && source.vKnots()==expected.vKnots() &&
                    source.uPoleCount()==expected.uPoleCount() && source.vPoleCount()==expected.vPoleCount());
@@ -702,6 +703,10 @@ void checkChannel(const BSplineSurface &source, const ChannelFrame &frame, doubl
             requireSupport(distance(source.pole(i,j),expected.pole(i,j))<=linearResolution());
             requireSupport(std::abs(source.weight(i,j)/w-expected.weight(i,j)/e)<=angularResolution());
         }
+}
+
+void checkChannel(const BSplineSurface &source, const ChannelFrame &frame, double t, ChannelState &state) {
+    checkNet(source,*channelSurface(frame,t,&state));
 }
 
 Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, BodyHistory *history) {
@@ -838,6 +843,8 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     std::vector<Vec3> corners;
     std::map<Supports, double> vertical, horizontal;
     bool toroidal = false;
+    std::map<int,TriangleFrame> triangles;
+    double sectionRadius=0.;
     std::set<int> activeCaps;
     std::vector<Pinch> pinches;
     std::set<int> stopped;
@@ -942,6 +949,32 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             requireSupport(std::abs(static_cast<const CylindricalSurface &>(
                 *b.face(transverse.at(pairOf(base.index,wall.index))).surface).radius()-radius)<=eps);
         requireSupport(b.face(patch).surface->type() == SurfaceType::Torus ? flat == base : !flat.valid());
+        if (const auto *tri=dynamic_cast<const BSplineSurface *>(b.face(patch).surface.get());
+            tri && tri->vDegree()==15) {
+            const auto &c=static_cast<const ConicalSurface &>(*b.face(cone).surface);
+            const auto &cy=static_cast<const CylindricalSurface &>(
+                *b.face(transverse.at(pairOf(base.index,walls[0].index))).surface);
+            const auto axis=base==end ? z : -z;
+            const auto h=dot(cy.frame().origin()-c.frame().origin(),z);
+            const double delta=c.referenceRadius()-h*std::tan(angle)-radius/cosine;
+            auto x=normalized(outward(b.face(walls[0]))-sine*z);
+            auto y=normalized(outward(b.face(walls[1]))-sine*z);
+            if ((dot(cross(x,y),axis)>0.)!=b.face(patch).sense) std::swap(x,y);
+            requireSupport(std::abs(dot(x,y))<=ang);
+            TriangleFrame frame{c.frame().origin()+h*z,x,y,axis,base==end?angle:-angle,radius,delta};
+            ChannelState state;
+            checkNet(*tri,*triangleSurface(frame,t,&state));
+            if (open(base) || state==ChannelState::Exhausted) continue;
+            if (state==ChannelState::Partial) throw ChannelPinch{};
+            requireSupport(active);
+            // Fra zero e R-t la sezione del prisma ausiliario
+            // genera la stessa topologia. Scegliere il punto medio
+            // per non costruire archi quasi nulli vicino alla soglia.
+            // La rete finale viene poi verificata contro P+(q-t)N.
+            sectionRadius=.5*(radius-t);
+            triangles.emplace(patch.index,frame);
+            continue;
+        }
         checkCorner(b, patch, static_cast<const ConicalSurface &>(*b.face(cone).surface), base,
                     normalized(outward(b.face(walls[0])) - sine * z), normalized(outward(b.face(walls[1])) - sine * z),
                     radius);
@@ -968,7 +1001,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     // ausiliario: applicare prima il raggio minore. L'ordine inverso
     // propagherebbe il secondo raccordo sui bordi tangenti del primo.
     bool mitre = false;
-    if (channels.empty() && activeCaps.empty() && !toroidal)
+    if (triangles.empty() && channels.empty() && activeCaps.empty() && !toroidal)
         for (const auto &[key, id] : cones)
             for (auto cap : {start, end})
                 if (horizontal.count(pairOf(key.first, cap.index)) && horizontal.count(pairOf(key.second, cap.index)))
@@ -976,8 +1009,9 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     double shift = 0.;
     if (!cones.empty() && !horizontal.empty() && !toroidal) {
         const auto &c = static_cast<const ConicalSurface &>(*b.face(cones.begin()->second).surface);
-        shift = (c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine -
-                 (channels.empty() ? horizontal.begin()->second : channels.begin()->second.r)) /
+        const double target=sectionRadius>0. ? sectionRadius :
+            channels.empty() ? horizontal.begin()->second : channels.begin()->second.r;
+        shift = (c.referenceRadius() - dot(origin - c.frame().origin(), z) * std::tan(angle) - t / cosine - target) /
                 std::tan(angle);
         if (mitre) {
             // Evitare la sezione di uguaglianza, dove il raccordo
@@ -1046,7 +1080,11 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         profile.outer.segments.push_back({std::make_shared<Line<2>>(a, d), {0., norm(d)}, sides[i].index});
     }
     ExtrusionProvenance provenance;
-    auto blank = makeExtrusion(frame, profile, height, &provenance);
+    // Le sfere della giunzione raggiungono un polo comune. Costruire
+    // il prisma ausiliario nel piano della base per evitare la perdita
+    // di precisione sulle due guide tangenti in coordinate globali.
+    const bool local=!triangles.empty();
+    auto blank = makeExtrusion(local ? Frame3() : frame, profile, height, &provenance);
     std::map<int, int> parents;
     for (auto &f : provenance.faces)
         parents[f.face.index] = f.role == ExtrusionFaceRole::Start ? start.index
@@ -1077,7 +1115,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         requireSupport(next.size() == parents.size());
         parents = next;
     };
-    if (!channels.empty()) {
+    if (!triangles.empty() || !channels.empty()) {
         // La propagazione del verticale crea già il cilindro minore.
         // Inserirlo due volte cambierebbe la topologia agli estremi.
         auto major=horizontal;
@@ -1097,8 +1135,10 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     }
     BodyHistory stage;
     if (angle==0.) stage=sameIndexHistory(blank,blank);
+    const Vec3 pull=local?Vec3(0,0,1):z;
     auto inner = angle==0. ? std::move(blank) :
-        draftFaces(blank, draftSideFaces(blank, z), origin + shift * z, z, angle, &stage);
+        draftFaces(blank, draftSideFaces(blank, pull), (local?Vec3{}:origin) + shift * pull, pull, angle, &stage);
+    if (local) inner=workingBody(inner,Transform3::fromFrame(frame));
     auto sources = identifyFaces(b, inner, stage, parents, cones, transverse, patches, z, sine);
     for (const auto &lens : lenses) {
         for (auto parent : {lens.cylinder, lens.back})
@@ -1117,6 +1157,13 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         const auto &face = inner.face(id);
         if (face.surface->type()!=SurfaceType::BSpline) continue;
         const auto &source = b.face(FaceId(sources.at(id.index)));
+        if (auto it=triangles.find(sources.at(id.index)); it!=triangles.end()) {
+            auto frame=it->second;
+            if (face.sense!=source.sense) std::swap(frame.x,frame.y);
+            checkNet(static_cast<const BSplineSurface &>(*face.surface),*triangleSurface(frame,t));
+            triangles.erase(it);
+            continue;
+        }
         requireSupport(source.surface->type()==SurfaceType::BSpline && source.sense && face.sense);
         if (auto it=channels.find(sources.at(id.index)); it!=channels.end()) {
             ChannelState state;
@@ -1154,6 +1201,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     requireSupport(channels.empty());
     if (!activeCaps.empty()) throw ActiveCap{};
     requireSupport(inner.shells().size() == 1 && checkBody(inner, {true, true, true}).empty());
+    requireSupport(triangles.empty());
     verifySupports(b, inner, sources, cones, transverse, vertical, expectedRounds, z, angle, t, point, stopped);
     BodyHistory cut;
     auto result = booleanOperation(b, inner, BooleanOperation::Subtract, {}, history || !exact.empty() ? &cut : nullptr);

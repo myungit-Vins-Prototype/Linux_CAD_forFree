@@ -1,5 +1,6 @@
 #include "fk_bore_closure.h"
 #include "fk_draft_band.h"
+#include "fk_draft_triangle.h"
 #include "fk_shell_draft.h"
 #include "fk_draft_channel.h"
 #include "fk_bernstein.h"
@@ -194,7 +195,7 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
         // parametrizzazione specchiata. Il centro della prima sezione
         // è sul cono, a r*sin(a) dal piano degli assi trasversali.
         const auto *old=dynamic_cast<const ConicalSurface *>(across(foot).surface.get());
-        if (!old) return {};
+        if (!old) return detail::draftTriangle(body,id,foot,*cone,targets);
         try { const CapOffsetSurface certificate(patch,0.); }
         catch (const std::domain_error &) { return {}; }
         const Vec3 base=patch->pole(0,0)+patch->pole(2,0)-patch->pole(1,0);
@@ -671,8 +672,8 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                         throw std::domain_error("sformo: disposizione degli appoggi del raccordo toroidale non ancora supportata");
                 } else spec.replacement = draftedCap(input,spec.face,targets);
                 if (!spec.replacement) {
-                    // Riprova solo dopo aver eliminato almeno un anello
-                    // NURBS completo. La topologia e la selezione restano identiche.
+                    // Riprova solo dopo aver convertito almeno una fascia
+                    // NURBS. La topologia e la selezione restano identiche.
                     if (auto analytic=detail::analyticBands(input,chosen))
                         return draftConnected(*analytic,selected,origin,direction,angle,history);
                 }

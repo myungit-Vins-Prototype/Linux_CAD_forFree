@@ -3559,6 +3559,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         return replacementSectionCircle(source, *shifted(first, a), *shifted(second, b));
     };
     std::map<int,CurvePtr<2>> capUV;
+    std::set<int> exactIsos;
     std::map<int,CurvePtr<3>> capEdges;
     std::map<int,Interval> capRanges;
     const auto supportUV = [&](FinId fin, double t) {
@@ -3794,7 +3795,8 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             spec.replacement->type()!=SurfaceType::BSpline) continue;
         const auto &patch = static_cast<const BSplineSurface &>(*spec.replacement);
         const auto &loop = body.loopFins(face.loops.front());
-        if (loop.size()!=3 || patch.uPoleCount()!=3 || patch.vPoleCount()!=3)
+        if (loop.size()!=3 || patch.uDegree()!=2 || patch.uPoleCount()!=3 ||
+            (patch.vDegree()!=2 && patch.vDegree()!=15) || patch.vPoleCount()!=patch.vDegree()+1)
             throw std::domain_error("sformo: contorno della calotta non riconosciuto");
         FinId foot;
         for (auto f : loop)
@@ -3809,19 +3811,22 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             const Vec2 p = f!=foot && f!=left ? Vec2(1,0) : Vec2(0,0);
             const Vec2 step = f==foot ? Vec2(1,0) : Vec2(0,1);
             const auto pc = std::make_shared<Line<2>>(along ? p : p+step,along ? step : -step);
-            std::vector<Vec3> poles;
-            std::vector<double> weights;
-            for (int j=0;j<3;++j) {
-                const auto uv = pc->point(.5*j);
-                const int u = int(2*uv.x()), v = int(2*uv.y());
-                poles.push_back(patch.pole(u,v));
-                weights.push_back(patch.weight(u,v));
+            const auto curve=f==foot ? patch.vIsoCurve(0) : patch.uIsoCurve(p.x());
+            auto poles=curve.poles();
+            auto weights=curve.weights();
+            if(!along){
+                std::reverse(poles.begin(),poles.end());
+                std::reverse(weights.begin(),weights.end());
             }
             const auto e = fin.edge;
             anchors[body.edgeStart(e).index] = poles.front();
             anchors[body.edgeEnd(e).index] = poles.back();
             capUV[f.index] = pc;
-            capEdges[e.index] = std::make_shared<BSplineCurve<3>>(2,std::vector<double>{0,0,0,1,1,1},poles,weights);
+            // L'arco è estratto dalla stessa rete, senza fit. Una
+            // tolleranza di approssimazione indurrebbe l'integratore a
+            // invertire il polo, dove la coordinata u non è univoca.
+            exactIsos.insert(f.index);
+            capEdges[e.index] = std::make_shared<BSplineCurve<3>>(curve.degree(),curve.knots(),poles,weights);
         }
     }
     if (draftRounds) for (const auto &entry : specs) {
@@ -4724,7 +4729,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 const auto &targetEdge = model.edges[std::size_t(rawEdgeOf.at(e))];
                 const auto &sourceEdge = body.edge(fin.edge);
                 if (capUV.count(finId.index)) {
-                    loop.push_back({rawEdgeOf.at(e),sense,capUV.at(finId.index),tolerance});
+                    loop.push_back({rawEdgeOf.at(e),sense,capUV.at(finId.index),exactIsos.count(finId.index) ? std::min(tolerance,marchingFitTolerance()) : tolerance});
                     for (double t : {targetEdge.range.lo,targetEdge.range.hi}) {
                         const auto uv=capUV.at(finId.index)->point(t);
                         ur.lo=std::min(ur.lo,uv.x()); ur.hi=std::max(ur.hi,uv.x());

@@ -1,5 +1,111 @@
 # Sformo con cambi di topologia
 
+## Giunzioni triangolari a raggi diversi del 28 dicembre
+
+I sette limiti triangolari dell'audit su af2468a sono recuperati sia in
+Sformo sia in Svuota. Il gruppo comprende due raccordi trasversali dello
+stesso raggio R e un raccordo assiale minore di raggio r. Il seme 2098
+ha due giunzioni sullo stesso pezzo. Il 342 include una fascia che
+termina su una sfera. Il 912 arriva a q₀ ≈ 0,04826 mm. Nel 2205 rimane
+una giunzione anche sulla parete interna. Il conteggio sui 275 originari
+sale a 19 recuperi, con 251 vincoli della costruzione e 5 limiti della
+legge del canale ancora aperti. Il conteggio iniziale resta sotto per
+confronto.
+
+### Superficie e condizioni di arresto
+
+La tangenza a tre appoggi non determina una superficie unica. Scegliamo
+l'inviluppo della famiglia di sfere che toccano i due cilindri su
+meridiani corrispondenti. L'intero cerchio iniziale tocca il cono.
+Con angolo nullo si ritrova il raggio costante del raccordatore.
+
+Le coordinate locali hanno origine sull'asse conico alla quota degli
+assi trasversali e z verso la base raccordata. Le direzioni radiali
+x e y sono ortogonali. Siano a l'angolo orientato verso tale base,
+δ la coordinata radiale dei due assi trasversali rispetto al cono,
+k = tan((π/2 − a)/2), g₀ = −δ/cos(a) e q₀ = R − g₀. Per v in [0,1]
+
+    α = a + 2 atan(kv)
+    D = 2k g₀ tan(a)
+    β = D/q₀ per D > 0, altrimenti −D/g₀
+    g = g₀ + Dv/(1 + βv)         q = R − g
+    P = (δ + g cos α, δ + g cos α, g sin α)
+    S = P + qN                  |N| = 1,  P′·N = g′
+
+Le normali (cos α, 0, sin α) e (0, cos α, sin α) appartengono alla
+circonferenza caratteristica e coincidono con quelle dei cilindri.
+Al piede P′ è assiale e N ha componente z pari a sin(a), come sul
+cono. Al polo i due meridiani coincidono. La parametrizzazione razionale
+per corde produce una singola pezza di Bézier di grado 2 × 15.
+La forma è esatta per questa legge. La verifica della spline d'ingresso
+avviene entro la precisione del modello sui coefficienti omogenei
+dei tratti di Bézier. Le sole adiacenze individuano gli appoggi.
+
+Si controllano g e q positivi, i pesi, |P′|² − g′² e la regolarità
+dell'inviluppo mediante il segno di
+|P′|² − g′² + q (g″ − P″·N) in Bernstein. I tre bordi sono
+isoparametriche della stessa rete. Si verifica il loro scarto con il
+minimo fra il budget di cucitura e quello di fit già esistente.
+Altrimenti l'integratore può tentare di reinvertire il polo, perdere
+il tratto UV collassato e attribuire area quasi nulla alla faccia.
+
+Con spessore t la parallela regolare è P + (q − t)N. Si verificano
+tutti i poli e pesi normalizzati prima e dopo la ricostruzione.
+Per la cavità si costruisce il prisma ausiliario nel piano locale
+della base. Il neutro provvisorio sceglie un raggio a metà tra
+zero e R − t, lontano dai due cambi di topologia. Seguono il ritorno
+in posa e il controllo degli appoggi. Sull'apertura il taglio usa
+direttamente la pelle esterna. Se il raggio interno è ovunque negativo
+la pezza scompare e rimangono gli appoggi.
+
+- **Rifiuti geometrici per la costruzione richiesta.** Oltre gli
+  estremi g₀ = 0 e q₀ = 0 viene meno la sezione regolare con questi
+  contatti. La prosecuzione della stessa parallela attraverso q = t
+  incontra una singolarità.
+- **Limiti del kernel.** Quando q − t cambia segno resta da costruire
+  la porzione superstite con un nuovo arresto. Anche la mancata
+  certificazione di regolarità o di identità della parallela conserva
+  il rifiuto. Rimangono fuori dalla costruzione due raggi trasversali
+  diversi fra loro, assi obliqui e supporti liberi generici. Queste
+  condizioni non dimostrano l'impossibilità di altre costruzioni.
+
+### Riscontri indipendenti
+
+`DraftRollingTriangles` verifica i sette pieni e i sette gusci in due
+pose con rilettura, controllo B-rep, triangolazione e normali su 15 punti
+interni per ciascuna delle tre giunzioni di ogni pezza. Il volume usa
+sezioni analitiche e il flusso del campo (x − b(z), 0, 0) in coordinate
+polari sulle sfere, con limite b dato dal cilindro e dall'eventuale
+taglio dell'apertura. La quadratura numerica non legge il reticolo NURBS
+né usa le proprietà di massa come riferimento. Tolleranza relativa 10⁻⁷.
+
+| Seme | Pieno atteso in mm³ | Guscio atteso in mm³ | Guscio misurato in mm³ |
+|---:|---:|---:|---:|
+| 75 | 10291,944522749 | 4366,082803806 | 4366,082801556 |
+| 342 | 22025,094139326 | 6196,318592795 | 6196,318592334 |
+| 403 | 35631,781188055 | 7422,192186246 | 7422,192185757 |
+| 912 | 10698,742117892 | 2434,137036964 | 2434,137036627 |
+| 2098 | 13167,398740059 | 5032,603339610 | 5032,603339483 |
+| 2192 | 21229,891262788 | 6436,244476379 | 6436,244475637 |
+| 2205 | 24116,491942509 | 2388,700786306 | 2388,700786286 |
+
+`DraftTriangleOnPentagonalPrism` ripete tre pose compresa la simmetria,
+a spessore 0,2 mm e sui due lati degli estremi di q a distanza 0,001 mm.
+I due spessori con chiusura parziale verificano anche la diagnosi.
+Prova supplementare su 30 × 25 × 20, R2 e r0,75, con scarti angolari
+di ±0,0001 e ±0,0005 radianti alle due soglie, in tre pose.
+Dodici successi con volume e tangenze verificati e dodici rifiuti previsti.
+
+La controprova su 4 200 sformi recupera anche 232, 2376, 2895, 3836
+e 4139. Per questi cinque pieni il confronto indipendente arrotondato
+alle sei cifre decimali della sonda dà uno scarto relativo massimo
+inferiore a 2,7 × 10⁻⁹. Le due serie di 3 000 svuotamenti recuperano
+gli stessi sette semi, senza ulteriori successi persi né variazioni
+delle cifre stampate dei volumi precedenti. I riferimenti grezzi privi
+di volume atteso restano distinti dai controlli indipendenti. I risultati
+per posa sono in `forgecad-release/verifica-7/volumi.csv`.
+
+
 ## Audit dei 275 rifiuti di Svuota del 28 dicembre
 
 Il contatore di sh5 include l'intera catena. Sulla base db41e4c, 259 dei
@@ -52,11 +158,9 @@ sezione del canale si inverte internamente. Dati centro P, raggio q,
 normale N e derivate lungo la guida, il CSV riporta un testimone negativo
 di |P′|² − q′² − q (q″ + P″·N) per la legge cubica corrente.
 Non è una prova contro tutte le possibili leggi di raccordo.
-Per 75, 342, 403, 912, 2098, 2192 e 2205 rimane una pezza triangolare
+Nella versione af2468a per 75, 342, 403, 912, 2098, 2192 e 2205 rimaneva una pezza triangolare
 fra due raccordi trasversali e uno assiale di raggio diverso. Non è un
-rettangolo con guida circolare. Manca una ricostruzione verificata
-che conservi le tre tangenze e la regolarità interna. Nessuna sostituzione
-con una sfera o un toro stimati.
+rettangolo con guida circolare. La costruzione descritta sopra risolve questi sette casi.
 
 ### Parallela interna della calotta
 
@@ -83,7 +187,7 @@ DraftCircularBandChannels controlla anche le sedici tangenze.
 DraftCircularBands verifica due anelli sullo stesso solido e il cambio di
 segno del raggio maggiore. I semi 124 e 2101 restano oltre tale limite.
 
-Il percorso di recupero in fk_draft_band richiede rettangoli interi su
+Il percorso per gli anelli in fk_draft_band richiede rettangoli interi su
 appoggi incidenti e un anello chiuso fra facce selezionate. Controlla la
 sezione razionale, le direzioni e i coefficienti di ogni tratto di Bézier.
 Sulla guida curva il polinomio della distanza quadratica dall'asse deve
