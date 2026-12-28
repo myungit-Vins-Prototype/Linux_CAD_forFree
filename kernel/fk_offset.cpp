@@ -1794,6 +1794,10 @@ bool splitTrimmedCreases(const Body &body, const std::vector<FaceId> &faces, dou
 
 }  // namespace
 
+class TorusSourceDomainError : public std::domain_error {
+public:
+    using std::domain_error::domain_error;
+};
 class CurveFitRefinementLimit : public std::domain_error {
 public:
     using std::domain_error::domain_error;
@@ -2081,7 +2085,7 @@ static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Inte
             return 0;
         };
         const int sign = radialSign(t.minorRadius());
-        if (!sign) throw std::domain_error("offset: il dominio del toro sorgente contiene una singolarita'");
+        if (!sign) throw TorusSourceDomainError("offset: il dominio del toro sorgente contiene una singolarita'");
         const double radius = t.minorRadius() + sign * d;
         if (!(radius > tolerance))
             throw OffsetCurvatureError("offset: il dominio del toro a distanza si ripiega o diventa singolare", t.minorRadius());
@@ -3617,18 +3621,33 @@ static CurvePtr<3> commonOffsetCircle(const Body &b, const Edge &edge, const std
 
 
 static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> &specifications,
-                                double tolerance,OffsetExtension extension,bool exactShell);
+                                double tolerance,OffsetExtension extension,bool exactShell,bool analyticRings=false);
 
 OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> &specifications, double tolerance, OffsetExtension extension) {
     return joinedFaces(input,specifications,tolerance,extension,false);
 }
 
 OffsetResult detail::offsetShellFaces(const Body &body,const std::vector<FaceOffset> &faces,double tolerance) {
-    return joinedFaces(body,faces,tolerance,OffsetExtension::Polynomial,true);
+    // Conservare le rappresentazioni già valide. Solo un limite di
+    // raffinamento o una finestra toroidale singolare richiedono la
+    // ricostruzione delle carte circolari su tutto l'anello.
+    const auto hasTorus=[&] {
+        for (const auto &spec:faces)
+            if (body.face(spec.face).surface->type()==SurfaceType::Torus) return true;
+        return false;
+    };
+    try {
+        return joinedFaces(body,faces,tolerance,OffsetExtension::Polynomial,true);
+    } catch (const CurveFitRefinementLimit &) {
+        if (!hasTorus()) throw;
+    } catch (const TorusSourceDomainError &) {
+        if (!hasTorus()) throw;
+    }
+    return joinedFaces(body,faces,tolerance,OffsetExtension::Polynomial,true,true);
 }
 
 static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> &specifications,
-                                double tolerance,OffsetExtension extension,bool exactShell) {
+                                double tolerance,OffsetExtension extension,bool exactShell,bool analyticRings) {
     const bool continueSupports=extension==OffsetExtension::CurvatureContinuous;
     const auto regular=[](const SeamSurface &entry) { return detail::regularOffset(*entry.surface,entry.offset,entry.uv); };
     if (specifications.empty() || !(tolerance > 0.0) || !std::isfinite(tolerance))
@@ -3719,7 +3738,7 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
             spec.face = f;
             pieces.push_back(spec);
         }
-        auto result = joinedFaces(split, pieces, tolerance, extension, exactShell);
+        auto result = joinedFaces(split, pieces, tolerance, extension, exactShell, analyticRings);
         result.history = BodyHistory::compose(splitHistory, result.history, 0);
         return result;
     }
@@ -4638,7 +4657,7 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
         } else if (unchanged) raw.curve = edge.curve;
         else {
             const auto first = body.finFace(uses[0]), second = body.finFace(uses[1]);
-            if (exactShell && !replacing && !railParent.count(index) &&
+            if (analyticRings && !replacing && !railParent.count(index) &&
                 specs.at(first.index).distance==specs.at(second.index).distance) {
                 raw.curve=commonOffsetCircle(body,edge,uses,specs.at(first.index).distance,from,to,tolerance);
                 sameUV[slot]=bool(raw.curve);
@@ -5078,7 +5097,7 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
         };
         // Finestra continua del meridiano. La stessa fase può essere
         // scritta a un giro di distanza su due bordi adiacenti.
-        if (exactShell && !replacing && targetSupport->type()==SurfaceType::Torus &&
+        if (analyticRings && !replacing && targetSupport->type()==SurfaceType::Torus &&
             raw.loops.size()==1 && signedDistance!=0.) {
             Interval meridian{1e300,-1e300};
             bool valid=true;

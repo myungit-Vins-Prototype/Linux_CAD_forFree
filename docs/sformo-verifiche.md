@@ -1593,6 +1593,10 @@ I limiti di risoluzione restano errori se il budget è superato.
 
 ## Svuota con un fondo di raggio appena superiore allo spessore
 
+Si conserva il risultato ordinario quando riesce. Un limite di fit
+o un dominio toroidale singolare permettono di riprovare con le
+carte circolari, mantenendo le stesse tolleranze.
+
 Sui supporti paralleli il cerchio di contatto conserva il parametro.
 La carta viene ricavata dalla stessa fin. Su ciascuna faccia si controllano
 i tre coefficienti vettoriali di C + X cos(t) + Y sin(t) sia sulla sorgente
