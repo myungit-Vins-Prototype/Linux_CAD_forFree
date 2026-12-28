@@ -1,5 +1,6 @@
 #include "fk_bore_closure.h"
 #include "fk_draft_band.h"
+#include "fk_shell_draft.h"
 #include "fk_draft_channel.h"
 #include "fk_bernstein.h"
 #include "fk_bspline_surface.h"
@@ -679,7 +680,14 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     throw std::domain_error("sformo: superficie o disposizione degli appoggi della calotta non ancora supportata");
             }
         }
-        auto refitted = offsetJoinedFaces(input, specs, linearResolution());
+        OffsetResult refitted;
+        try {
+            refitted=offsetJoinedFaces(input, specs, linearResolution());
+        } catch (const std::domain_error &) {
+            auto trimmed=detail::retryDraftTrims(input,specs);
+            if (!trimmed) throw;
+            refitted=std::move(*trimmed);
+        }
         BodyHistory sewnHistory;
         auto sewn = sewSheets({&refitted.body}, linearResolution(), true, &sewnHistory);
         if (!sewn.solid || sewn.shells != 1) throw std::domain_error("sformo: il risultato non e' un solido chiuso connesso");

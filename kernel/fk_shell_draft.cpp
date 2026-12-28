@@ -447,7 +447,7 @@ Body restoreTrims(const Body &b, const std::vector<Lens> &lenses, const std::vec
     }
     for (const auto &[id,ends]:tails) insertTail(model,ends,faces,origins);
     AssemblyMap map;
-    auto result = assembleBody(model, true, nullptr, &map);
+    auto result = assembleBody(model, !b.isSheet(), nullptr, &map);
     parents.clear();
     for (std::size_t i = 0; i < origins.size(); ++i) {
         requireSupport(map.faces.at(i).valid());
@@ -753,6 +753,26 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                     continue;
             }
             supports.push_back(other.index);
+        }
+        // Una lente ha un solo bordo rettilineo. Il secondo fianco
+        // appartiene al cilindro di arresto ed è tangente anche al
+        // prolungamento del cono, fuori dalla porzione rimasta.
+        if (type==SurfaceType::Cone && supports.size()==1 && b.loopFins(face.loops.front()).size()==2) {
+            const auto &c=static_cast<const ConicalSurface&>(surface);
+            for (auto adj:neighbours(b,id)) {
+                const auto *cy=dynamic_cast<const CylindricalSurface*>(b.face(adj).surface.get());
+                if (!cy || !b.face(adj).sense) continue;
+                for (auto side:neighbours(b,adj)) {
+                    const auto &p=b.face(side);
+                    if (side.index==supports.front() || p.surface->type()!=SurfaceType::Plane) continue;
+                    const auto n=outward(p), q=p.surface->point(0,0);
+                    if (std::abs(dot(n,z)-std::sin(angle))<=ang &&
+                        std::abs(dot(n,cy->frame().zDir()))<=ang &&
+                        std::abs(dot(n,q-cy->frame().origin())-cy->radius())<=eps &&
+                        std::abs(dot(n,q-c.frame().origin())-c.referenceRadius()*std::cos(angle))<=eps)
+                        supports.push_back(side.index);
+                }
+            }
         }
         requireSupport(supports.size() == 2);
         auto &rounds = type == SurfaceType::Cone ? cones : transverse;
@@ -1164,7 +1184,193 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     }
     return result;
 }
+// Se il cono termina prima della generatrice di contatto, né il
+// mantenimento delle due estremità né la loro fusione all'apice sono
+// sempre corretti. Verificare il settore rimasto dalla parte larga.
+// z punta verso l'apice, x è la radiale di contatto della parete
+// raccordata, m il coseno fra le due radiali di contatto.
+bool trimWideEnd(const Body &b, const FaceOffset &spec, const std::map<int, SurfacePtr> &moved,
+                 std::vector<Lens> &lenses) {
+    const auto &face = b.face(spec.face);
+    if (face.surface->type() != SurfaceType::Cylinder || !face.sense || face.loops.size() != 1)
+        return false;
+    const auto &cone = static_cast<const ConicalSurface &>(*spec.replacement);
+    const double a = std::abs(cone.semiAngle()), s = std::sin(a), c = std::cos(a), slope = std::tan(a);
+    const double eps = linearResolution(), ang = angularResolution();
+    if (s <= ang || c <= ang)
+        return false;
+    const auto z = (cone.semiAngle() > 0. ? -1. : 1.) * cone.frame().zDir(), o = cone.frame().origin();
+    std::vector<FaceId> sides, rounds;
+    for (auto id : neighbours(b, spec.face)) {
+        auto it = moved.find(id.index);
+        if (it == moved.end()) {
+            if (b.face(id).surface->type() != SurfaceType::Plane || norm(cross(z, outward(b.face(id)))) > ang)
+                return false;
+        } else if (it->second->type() == SurfaceType::Plane) {
+            const auto n = (b.face(id).sense ? 1. : -1.) * it->second->normal(0, 0);
+            if (std::abs(dot(n, z) - s) > ang ||
+                std::abs(dot(it->second->point(0, 0) - o, n) - cone.referenceRadius() * c) > eps)
+                return false;
+            sides.push_back(id);
+        } else if (it->second->type() == SurfaceType::Cylinder && b.face(id).sense)
+            rounds.push_back(id);
+        else
+            return false;
+    }
+    if (sides.size() != 2 || rounds.empty())
+        return false;
+    auto radial = [&](FaceId id) {
+        return normalized((b.face(id).sense ? 1. : -1.) * moved.at(id.index)->normal(0, 0) - s * z);
+    };
+    const double m = dot(radial(sides[0]), radial(sides[1]));
+    if (std::abs(m) >= 1. - ang)
+        return false;
+    std::optional<Lens> lens;
+    int stops = 0;
+    for (auto id : rounds) {
+        const auto &cy = static_cast<const CylindricalSurface &>(*moved.at(id.index));
+        const auto p = cy.frame().origin(), axis = cy.frame().zDir();
+        const double r = cy.radius();
+        if (norm(cross(z, axis)) <= ang || std::abs(dot(z, axis)) > ang)
+            return false;
+        bool wide = false;
+        for (auto adj : neighbours(b, id)) {
+            const auto &base = b.face(adj);
+            if (moved.count(adj.index) || base.surface->type() != SurfaceType::Plane)
+                continue;
+            if (norm(outward(base) + z) <= ang && std::abs(dot(p - base.surface->point(0, 0), z) - r) <= eps)
+                wide = true;
+        }
+        if (!wide)
+            continue;
+        ++stops;
+        auto front = sides[0], back = sides[1];
+        if (std::abs(dot(radial(front), axis)) > ang)
+            std::swap(front, back);
+        const auto x = radial(front);
+        if (std::abs(dot(x, axis)) > ang ||
+            std::abs(dot(p - moved.at(front.index)->point(0, 0), c * x + s * z) + r) > eps)
+            return false;
+        const auto dz = dot(p - o, z);
+        const double R = cone.referenceRadius() - dz * slope, dx = R - r / c;
+        if (R - r * s * slope >= -eps)
+            continue;
+        // Alla quota -r sin(u) la corda del cilindro lascia un arco
+        // se dx+r cos(u) > m (R+r sin(u) tan(a)). Il massimo su tutto
+        // il periodo è già un limite superiore sul settore attivo.
+        const double h = std::hypot(1., m * slope), peak = dx - m * R + r * h;
+        if (peak < -eps)
+            return true;
+        if (peak <= eps || R <= eps)
+            return false;
+        const double phase = -std::atan(m * slope), limit = (m * R - dx) / (r * h);
+        if (std::abs(limit) >= 1.)
+            return false;
+        const double span = std::acos(limit);
+        if (phase - span <= -a || phase + span >= kHalfPi)
+            return false;
+        lens = Lens{spec.face, id, back, o + dz * z,   x,           normalized(radial(back) - m * x), z, a,
+                    r,         R,  dx,   phase - span, phase + span};
+    }
+    if (!lens || stops != 1)
+        return false;
+    lenses.push_back(*lens);
+    return true;
+}
+
+// Gli estremi e il verso di percorrenza scelgono il ramo dell'intersezione
+// piano-cilindro. Una spline di partenza può non essere più invertibile
+// per proiezione quando il raggio della sezione diventa molto piccolo.
+bool axialSections(Body &b, const std::map<int, SurfacePtr> &moved) {
+    bool changed = false;
+    for (auto id : b.edges()) {
+        auto &e = b.edge(id);
+        if (e.curve->type() != CurveType::BSpline)
+            continue;
+        auto f = b.finFace(e.forward), g = b.finFace(e.backward);
+        if (b.face(f).surface->type() != SurfaceType::Cylinder)
+            std::swap(f, g);
+        if (b.face(f).surface->type() != SurfaceType::Cylinder || b.face(g).surface->type() != SurfaceType::Plane ||
+            !moved.count(f.index) || moved.at(f.index)->type() != SurfaceType::Cone || moved.count(g.index))
+            continue;
+        const auto &c = static_cast<const CylindricalSurface &>(*b.face(f).surface);
+        const auto z = c.frame().zDir();
+        if (norm(cross(z, outward(b.face(g)))) > angularResolution())
+            continue;
+        const auto p = b.vertex(b.edgeStart(id)).point, q = b.vertex(b.edgeEnd(id)).point;
+        const auto o = c.frame().origin() + dot(p - c.frame().origin(), z) * z;
+        const auto u = p - o, v = q - o, axis = cross(u, v);
+        if (norm(axis) <= angularResolution() * squaredNorm(u) ||
+            dot(cross(axis, u), e.curve->derivative(e.range.lo)) <= 0. ||
+            dot(cross(axis, v), e.curve->derivative(e.range.hi)) <= 0.)
+            continue;
+        e.range = {0., std::atan2(norm(axis), dot(u, v))};
+        e.curve = std::make_shared<Circle<3>>(o, u, cross(axis, u), c.radius());
+        for (auto use : {e.forward, e.backward}) {
+            auto &fin = b.fin(use);
+            fin.pcurve = exactPCurve(*b.face(b.finFace(use)).surface, e.curve, e.range);
+            requireSupport(bool(fin.pcurve));
+            fin.pcurveTolerance = 0.;
+        }
+        changed = true;
+    }
+    return changed;
+}
+
 } // namespace
+
+std::optional<OffsetResult> retryDraftTrims(const Body &input, std::vector<FaceOffset> specs) {
+    try {
+        if (input.isSheet())
+            return {};
+        std::map<int, SurfacePtr> moved;
+        for (const auto &spec : specs) {
+            if (spec.distance != 0. || spec.collapse)
+                return {};
+            if (spec.replacement)
+                moved.emplace(spec.face.index, spec.replacement);
+        }
+        Body b = input;
+        bool changed = axialSections(b, moved);
+        if (changed)
+            requireSupport(checkBody(b, {true, true, true}).empty());
+        std::vector<Lens> lenses;
+        for (auto &spec : specs)
+            if (spec.replacement && spec.replacement->type() == SurfaceType::Cone &&
+                trimWideEnd(b, spec, moved, lenses)) {
+                spec.replacement.reset();
+                spec.collapse = true;
+                changed = true;
+            }
+        if (!changed)
+            return {};
+        auto out = offsetJoinedFaces(b, specs, linearResolution());
+        if (lenses.empty())
+            return out;
+        std::map<int, int> parents;
+        std::set<int> present;
+        for (auto id : out.body.faces()) {
+            const auto origins = out.history.origins(EntityKind::Face, id.index);
+            requireSupport(origins.size() == 1 && origins.front().kind == EntityKind::Face);
+            const int parent = origins.front().index;
+            requireSupport(present.insert(parent).second);
+            parents.emplace(id.index, parent);
+        }
+        for (const auto &item : lenses)
+            requireSupport(present.count(item.cylinder.index) && present.count(item.back.index));
+        out.body = restoreTrims(out.body, lenses, {}, {}, parents);
+        out.history = makeHistory({&input}, out.body);
+        for (auto [id, parent] : parents)
+            out.history.declareOrigins(EntityKind::Face, id,
+                                       {{0, EntityKind::Face, parent, HistoryRelation::Modified}});
+        out.shells = int(out.body.shells().size());
+        return out;
+    } catch (const Unsupported &) {
+        return {};
+    } catch (const std::domain_error &) {
+        return {};
+    }
+}
 
 std::optional<Body> draftedShell(const Body &solid, const std::vector<FaceId> &removed, double thickness,
                                  BodyHistory *history) {

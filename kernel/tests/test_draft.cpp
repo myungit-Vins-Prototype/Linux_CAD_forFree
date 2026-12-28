@@ -6039,3 +6039,102 @@ FK_TEST(DraftCircularBandChannels) {
         checkDraftVolume(shellBody(solid,{},c.t),outside-volume(c.t));
     }
 }
+
+FK_TEST(DraftConeEndTrims) {
+    const DraftShellCase cases[]={
+        {612,26.535059055313468,38.823943790048361,22.345221554394811,
+         .90993385284673423,.90975208457093681,15.758366140925535,-.12375527111356165,2.4935761739034206,
+         3,0,9,true,false,3,0},
+        {827,31.409571287222207,20.082476921379566,16.850455822888762,
+         2.5065847052028403,.56876195878721769,0.,.19639093313707257,.8219362559262664,12,1,11,true,false,12,1},
+        {1171,20.018220879137516,25.548417516984046,15.907669966574758,
+         .98418900920078167,.98418900920078167,18.621968658518526,-.049458382253157997,1.4651403794996443,
+         10,1,8,false,false,10,1},
+        {2893,29.323028586804867,28.08233582880348,27.353512425906956,
+         1.8674519801046701,1.8674519801046701,0.,.06652867194152777,2.4259412975981833,8,11,14,false,true,8,11},
+        {1233,31.99398354627192,23.819146016612649,23.809527259320021,
+         1.8322506830329077,.52169881761074066,-2.0039326107198274,.19975678836372282,2.160657105827704,
+         11,6,4,true,true,11,6}
+    };
+    for (auto c:cases) {
+        const auto src=roundedBlank(c);
+        std::vector<double> angles{c.a};
+        if (c.seed==827) {
+            // Le due radiali sono ortogonali. Il massimo si annulla
+            // quando Rv = r (tan(a) + sec(a) - 1).
+            const double limit=2.*std::atan(1.+c.rv/c.r)-kHalfPi;
+            angles.insert(angles.end(),{limit-.0005,limit+.0005});
+        }
+        for (auto pose:{Transform3(),draftPose}) for (double angle:angles) {
+            c.a=angle;
+            const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto z=pose.applyToVector(draftZ);
+            BodyHistory history;
+            const auto solid=draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({0,0,c.z0}),z,c.a,&history);
+            const auto outer=draftShellSections(c,0.,true);
+            checkDraftVolume(solid,outer);
+            int lenses=0;
+            std::vector<FaceId> removed;
+            for (auto id:solid.faces()) {
+                const auto &face=solid.face(id);
+                if (face.surface->type()==SurfaceType::Cone) {
+                    const auto fins=solid.loopFins(face.loops.front());
+                    if (fins.size()==2) {
+                        ++lenses;
+                        const auto parents=history.origins(EntityKind::Face,id.index);
+                        FK_CHECK(parents.size()==1 && parents.front().kind==EntityKind::Face);
+                        FK_CHECK(blank.face(FaceId(parents.front().index)).surface->type()==SurfaceType::Cylinder);
+                    }
+                    for (auto fin:fins) {
+                        const auto &other=solid.face(solid.finFace(solid.otherFin(fin)));
+                        if (other.surface->type()==SurfaceType::Plane && std::abs(dot(z,other.surface->normal(0,0)))<.9)
+                            checkDraftTangency(solid,fin);
+                    }
+                }
+                if (c.open && face.surface->type()==SurfaceType::Plane &&
+                    dot(z,face.surface->normal(0,0))*(face.sense?1.:-1.)>.99) removed.push_back(id);
+            }
+            if (c.seed==827) FK_CHECK(lenses==(c.rv>c.r*(std::tan(angle)+1./std::cos(angle)-1.)?2:0));
+            FK_CHECK(removed.size()==(c.open?1u:0u));
+            checkDraftVolume(shellBody(solid,removed,c.t),outer-draftShellSections(c,c.t,true));
+        }
+    }
+}
+
+FK_TEST(DraftConeEndPentagon) {
+    // Il piano obliquo tronca l'estremità opposta del raccordo.
+    // Alla base larga resta una lente solo sopra il raggio limite.
+    const double r=2.5,a=.2,k=std::tan(a),co=std::cos(a),s=std::sin(a);
+    const double limit=r*(k+1./co-1.);
+    for (double rv:{limit-.001,limit+.001}) {
+        const DraftShellCase c{0,30,22,12,r,rv,0.,a,.8,0,2,4,true,false,0,2};
+        const auto prism=makePrism(Frame3(),{{0,0},{30,0},{30,17},{25,22},{0,22}}, {},c.h);
+        const auto src=roundAt(roundAt(prism,{{30,0,6}},rv),{{30,8,0}},r);
+        auto volume=[&](double t) {
+            auto triangle=[&](double z) {
+                const double delta=z*k+t/co;
+                const double cut=z<r+(r-t)*s ? r*k+r/co-std::sqrt((r-t)*(r-t)-(z-r)*(z-r)) : delta;
+                const double leg=5.+(std::sqrt(2.)-2.)*delta-(cut-delta);
+                return .5*leg*leg;
+            };
+            const double meet=r+(r-t)*s;
+            return draftShellSections(c,t)-draftIntegral(t,meet,triangle)-draftIntegral(meet,c.h-t,triangle);
+        };
+        for (auto pose:{Transform3(),draftPose}) {
+            const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto z=pose.applyToVector(draftZ);
+            const auto body=draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,a);
+            int lenses=0;
+            for (auto id:body.faces()) if (body.face(id).surface->type()==SurfaceType::Cone) {
+                const auto fins=body.loopFins(body.face(id).loops.front());
+                FK_CHECK(fins.size()==2);
+                for (auto fin:fins) if (body.face(body.finFace(body.otherFin(fin))).surface->type()==SurfaceType::Plane)
+                    checkDraftTangency(body,fin);
+                ++lenses;
+            }
+            FK_CHECK(lenses==(rv>limit?1:0));
+            checkDraftVolume(body,volume(0.));
+            checkDraftVolume(shellBody(body,{},c.t),volume(0.)-volume(c.t));
+        }
+    }
+}

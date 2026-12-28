@@ -7,6 +7,57 @@ Il contatore di sh5 include l'intera catena. Sulla base db41e4c, 259 dei
 Solo 16 arrivano alla chiamata di Svuota. A parte ci sono 3 righe POSA
 (504, 2756 e 2879) con due rifiuti e messaggi diversi.
 
+### Esito del campione
+
+[Classificazione per seme](svuota-275.csv) con il primo vincolo dimostrato
+o il limite residuo. Se coesistono più vincoli si conta il pezzo una
+volta. Si valuta la costruzione con i raggi, i contatti e la topologia
+richiesti. Un'altra topologia può definire un pezzo diverso realizzabile.
+
+| Fase iniziale | Esito | Semi |
+|---|---|---:|
+| Sformo | Anelli o rifili recuperati, Svuota riuscito | 12 |
+| Sformo | Raggio maggiore del toro negativo | 72 |
+| Sformo | Contatto impossibile nel canale fra i raccordi | 103 |
+| Sformo | Cono esaurito al contatto con la calotta | 44 |
+| Sformo | Polo della calotta ripiegato | 16 |
+| Svuota | Parallela interna ripiegata | 16 |
+| Sformo | Limite della legge del canale | 5 |
+| Sformo | Giunzione triangolare non supportata | 7 |
+| | Totale | **275** |
+
+Per i raccordi trasversali di raggio R con asse a quota z, raggio
+assiale V al neutro z₀ e angolo a si valuta
+M = V − (z − z₀) tan(a) − R/cos(a) nel caso toroidale.
+Nell'ordine inverso il canale richiede
+0 < g₀ = (R + (z − z₀) sin(a) − V cos(a))/cos²(a) < R.
+Nel campione 55 casi hanno g₀ negativo e 48 hanno q₀ = R − g₀
+negativo. Quattordici riscontri riguardano il canale quadrangolare
+con sezioni circolari NURBS su cilindro e piano, anche se sul pezzo
+esiste un'altra giunzione non supportata. L'esito riguarda lo stesso
+schema di contatto, senza assimilare al toro la pezza triangolare.
+
+Sulla calotta si orienta l'angolo b verso la base considerata
+(b = a in alto e −a in basso). Il raggio al contatto è
+ρ = V − (z − z₀) tan(a) − R sin(b) tan(b).
+Per δ = ρ − R cos(b) si controlla che
+δ + R (1 − sin(b))/cos(b) superi sia zero sia √2 δ.
+Questi criteri riguardano la calotta con i tre lati tangenti.
+L'arresto fra cono e cilindro senza calotta richiede il massimo descritto
+sotto. Nel CSV q e g dei testimoni di ripiegamento della parallela
+indicano la latitudine e cos(φ) + sin(φ) − 1 sulla calotta esterna.
+
+**Limiti del kernel.** Per 23, 398, 2042, 2196 e 2315 il moto normale della
+sezione del canale si inverte internamente. Dati centro P, raggio q,
+normale N e derivate lungo la guida, il CSV riporta un testimone negativo
+di |P′|² − q′² − q (q″ + P″·N) per la legge cubica corrente.
+Non è una prova contro tutte le possibili leggi di raccordo.
+Per 75, 342, 403, 912, 2098, 2192 e 2205 rimane una pezza triangolare
+fra due raccordi trasversali e uno assiale di raggio diverso. Non è un
+rettangolo con guida circolare. Manca una ricostruzione verificata
+che conservi le tre tangenze e la regolarità interna. Nessuna sostituzione
+con una sfera o un toro stimati.
+
 ### Parallela interna della calotta
 
 In tutti i 16 casi e nei 3 aggiuntivi la parallela interna regolare della
@@ -41,6 +92,79 @@ la rappresentazione entro la precisione del modello, non l'identità
 simbolica fra una cubica approssimata e un cerchio. Gli appoggi determinano
 cilindri, tori e curve analitiche. Rimangono gli stessi vertici e gli stessi
 accoppiamenti. Si rigenerano entrambe le curve UV e si ricontrolla la B-rep.
+
+### Rifili del cono
+
+Recuperati 433, 612, 827, 1171, 1233, 2179, 2682 e 2893. Per il 612 un
+arco di arresto così corto da essere rappresentato da un segmento sembrava
+una seconda generatrice. In fk_offset si verifica la direzione rispetto
+all'asse del cilindro. Per il 1171 e il 2893, quando fallisce il rifilo,
+si ricava la sezione circolare dai supporti piano e cilindro ortogonali,
+dal verso e dagli estremi. La proiezione della vecchia spline poteva
+invertirsi durante il passaggio a una sezione conica molto piccola.
+
+Negli altri casi si orienta l'asse verso l'apice. Siano a il semiangolo
+positivo, r il raggio trasversale, R il raggio conico alla quota dell'asse
+del cilindro e m il coseno fra le due radiali di contatto. Alla quota
+−r sin(u) rispetto a questo asse, il bordo del cilindro ha ascissa
+X = R − r/cos(a) + r cos(u) e il raggio del cono è
+ρ = R + r sin(u) tan(a). Sul settore utile occorrono ρ > 0 e X > mρ.
+Quando il contatto originario supera l'apice, il massimo di X − mρ è
+
+    (1 − m) R − r/cos(a) + r √(1 + m² tan²(a)).
+
+Se il massimo è negativo, nessun bordo di questo settore può sopravvivere.
+Se è positivo si verificano le due radici nel dominio, la sezione e gli
+appoggi prima di ripristinare il tratto residuo fra le radici. Nel caso
+827 i tratti sono due sullo stesso cilindro. La cucitura e i controlli
+della B-rep restano obbligatori. Svuota identifica il secondo fianco di
+ciascun tratto dal cilindro incidente e dalla doppia tangenza. Il bordo
+d'intersezione curva usa il normale fit del kernel alle tolleranze vigenti.
+È analitica la scelta del tratto, non la rappresentazione polinomiale di
+ogni curva 3D.
+
+DraftConeEndTrims controlla anche la discendenza delle facce. Con
+DraftConeEndPentagon il piano obliquo tronca l'estremità opposta del
+raccordo. Le verifiche includono due pose rilette, volume per sezioni,
+tangenze ai fianchi e raggi ai due lati della soglia. Resta fuori da
+questa costruzione l'arresto con un piano aggiuntivo sul vertice obliquo
+stesso. Una prova con il raccordo sul vertice a 135° è stata rifiutata.
+
+### Confronti ripetuti per ciascuna delle tre modifiche
+
+In Linux, rispetto a db41e4c, nessun cambio di stato o di volume alle cifre
+registrate sui risultati già costruiti da rb [0,4200), sh5 [0,3000) e
+sh2 [0,3000). Compresi i casi VOLUME, che i programmi segnalano come
+discordanti dal loro integrale. I rifiuti di rb scendono da 319 a 306.
+I due programmi di Svuota recuperano gli stessi 12 semi. Ora riportano
+266 rifiuti l'uno, cioè i 263 residui della lista più le tre righe POSA
+prima contate a parte. Restano separati i 44 casi sorgente e i due esclusi.
+
+| Programma originale | esatto | valido senza riferimento | VOLUME |
+|---|---:|---:|---:|
+| rb | 3 018 | 783 | 37 |
+| sh5 | 2 258 | 128 | 302 |
+| sh2 | 2 517 | 128 | 43 |
+
+L'unica nuova riga VOLUME è il 433 in sh5. Il valore stampato è
+2 374,908388 mm³ in entrambe le pose. Il programma originale integra
+fino a 2 374,909094. Dividendo l'integrale anche al passaggio
+fra fianco interno e arco esterno della bocca, a quota
+H − R + (R − t) sin(a) + √(t (2R − t)) cos(a), si ottiene
+2 374,908388. Anche sh2 lo accetta. Nessun programma originale è stato
+modificato. Il confronto aggiuntivo per i 12 recuperi e per i 13 di rb
+è in [volumi per seme](svuota-275-volumi.csv). La colonna dello scarto
+usa i valori stampati. Lo zero indica accordo alle cifre disponibili.
+
+Su cinque pose con rilettura restano 4 576 successi su 6 480 e 36 su
+72 in controprova, senza stadi persi o modificati. Confermati i 198 pezzi
+in due pose. I pannelli Qt hanno ricostruito e riletto due anelli da otto
+pezze e il successivo guscio chiuso. Stesso volume nel kernel diretto,
+dal pannello e dopo riapertura, 8 565,011186274 mm³ contro 8 565,01110809
+per sezioni. Scarto relativo 9,13 × 10⁻⁹. Fallisce il controllo assoluto
+aggiuntivo di 10⁻⁵ mm³ sul nuovo esempio. La discrepanza resta aperta.
+Riusciti anche il controllo del raggio costante e quello del guscio con
+modifica del raccordo, annullamento e riapertura.
 
 ## Stabilità dei bordi del 27 dicembre
 
@@ -95,7 +219,7 @@ Ripetute le due serie brevi dopo ciascun intervento. Sono inclusi i successi che
 
 Il prolungamento a raggio negativo è geometricamente inammissibile. Un arresto con più zeri, un contatto degenere o un insieme di appoggi non riconosciuto resta fuori dalla ricostruzione verificata. I 19 rifiuti di Svuota già presenti prima dei 66 rimangono separati (207, 359, 368, 378, 474, 498, 504, 935, 1105, 1271, 1761, 1816, 1889, 1896, 2138, 2715, 2743, 2756 e 2879). Un errore di convergenza o un controllo inconcludente di regolarità non dimostra l'impossibilità di costruzione.
 
-Su rb 433 il percorso sperimentale esterno a raggio costante restituisce più gusci. Con lo sformo conico il raccordo è assente anche al contatto sulla base larga. Il kernel conserva il rifiuto. Rimane aperta la soppressione completa di quel raccordo. Non è stato cambiato il significato di Sformo né il suo metodo predefinito.
+Su rb 433 il percorso sperimentale esterno a raggio costante restituisce più gusci. Con lo sformo conico il raccordo è assente anche al contatto sulla base larga. Il 28 dicembre il controllo del massimo della sezione ha permesso di sopprimerlo e recuperare il seme nel percorso conico. Non è stato cambiato il significato di Sformo né il suo metodo predefinito.
 
 ## Mouse, Taglio 11 dopo il solo E2
 

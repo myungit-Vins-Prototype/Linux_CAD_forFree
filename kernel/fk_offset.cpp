@@ -3127,9 +3127,20 @@ static std::optional<MixedCorner> mixedCorner(const Body &body, EdgeId edge, Fin
     const auto across = [&](FinId f) { return body.finFace(body.otherFin(f)); };
     auto start = body.edgeStart(edge), end = body.edgeEnd(edge);
     const auto common = [&](VertexId p) { return across(adjacent(axial,p))==across(adjacent(transverse,p)); };
-    const auto line = [&](FinId id) { return body.edge(body.fin(id).edge).curve->type()==CurveType::Line; };
+    // Un arco di arresto molto corto può essere rappresentato da un
+    // segmento. Solo la generatrice ha la direzione dell'asse del
+    // cilindro. Verificarla a entrambe le estremità prima di scegliere
+    // il fianco comune e sostituire il vecchio arresto.
+    const auto generator = [&](FinId id) {
+        const auto &edge=body.edge(body.fin(id).edge);
+        if (edge.curve->type()!=CurveType::Line) return false;
+        const auto *cylinder=dynamic_cast<const CylindricalSurface*>(body.face(body.finFace(id)).surface.get());
+        if (!cylinder) return true;
+        const auto d=edge.curve->derivative(edge.range.lo);
+        return norm(cross(d,cylinder->frame().zDir()))<=angularResolution()*norm(d);
+    };
     const auto tangentEnd = [&](VertexId p) {
-        return common(p) && line(adjacent(axial,p)) && line(adjacent(transverse,p));
+        return common(p) && generator(adjacent(axial,p)) && generator(adjacent(transverse,p));
     };
     if (!tangentEnd(start)) std::swap(start,end);
     if (!tangentEnd(start)) return {};
@@ -3140,15 +3151,15 @@ static std::optional<MixedCorner> mixedCorner(const Body &body, EdgeId edge, Fin
     // il nuovo ramo termina sul piano opposto a quello precedente.
     EdgeId previous;
     if (common(end)) {
-        if (line(vertical)==line(horizontal)) return {};
-        auto &arc = line(vertical) ? horizontal : vertical;
+        if (generator(vertical)==generator(horizontal)) return {};
+        auto &arc = generator(vertical) ? horizontal : vertical;
         previous = body.fin(arc).edge;
         const auto &fin = body.fin(arc);
         arc = fin.vertex==end ? fin.next : fin.previous;
-        if (!line(arc)) return {};
+        if (!generator(arc)) return {};
     }
     const auto cap = across(horizontal), back = across(vertical);
-    if (!line(vertical) || !line(horizontal)) return {};
+    if (!generator(vertical) || !generator(horizontal)) return {};
     return MixedCorner{start,end,side,cap,back,vertical,horizontal,previous};
 }
 
