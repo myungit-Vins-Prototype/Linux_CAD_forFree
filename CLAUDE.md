@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-28/12 [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) Svuota NURBS, storia e archi. L 3 CT, 138/138, Qt Wayland + offscreen.
+28/12 [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) Svuota NURBS, storia e archi. L 3 CT, 138/138, Qt Wayland + offscreen. Pezzi comuni, semi riservati 900000–59.
 
 27/12 [Stress](docs/consolidamento-kernel.md) 13/14. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 10k OK, 7k+3k 6→0 ×3. L304+1 GL. Prec. 6480×5, L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. L653K/34CT. V5 rb1616 G937 V9 E2 384/570 V10 T11 66/66. 4576/6480+36/72. 44+16. L685K 305+GL Qt SAN PRT23=18err.
 

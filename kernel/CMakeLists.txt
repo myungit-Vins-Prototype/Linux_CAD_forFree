@@ -370,6 +370,15 @@ set_tests_properties(forgekernel_exchange_robustness_tests PROPERTIES TIMEOUT 30
 
 # Il worker C++ funziona anche senza Python. CTest richiede il successo
 # di tutte le catene nominali, anche se la campagna estesa ammette rifiuti.
+add_executable(forgekernel_common_parts tests/common_parts.cpp)
+target_link_libraries(forgekernel_common_parts PRIVATE forgekernel)
+target_compile_options(forgekernel_common_parts PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_common_parts PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+foreach(seed RANGE 600 605)
+    add_test(NAME forgekernel_geometry_part_${seed}_tests COMMAND forgekernel_common_parts ${seed} 1)
+    set_tests_properties(forgekernel_geometry_part_${seed}_tests PROPERTIES TIMEOUT 180)
+endforeach()
+
 add_executable(forgekernel_stress tests/stress_geometry.cpp)
 target_link_libraries(forgekernel_stress PRIVATE forgekernel)
 target_compile_options(forgekernel_stress PRIVATE -Wall -Wextra -Wpedantic)
