@@ -4058,20 +4058,61 @@ static void solidTrims() {
 
     static void mouseSnapshotRegression(const QString &output = {}) {
         using namespace ForgeCad;
-        const QString input = exampleDocumentPath("Mouse.prt");
+        // Genera in memoria uno snapshot nativo precedente con più stadi
+        // condivisi, una superficie consumata e una cucitura. Nessun file
+        // dell'utente fa parte della fixture o del criterio di successo.
+        CadViewport source;
+        for (int i=0;i<16;++i) {
+            PrimitiveParameters p;
+            p.size[0]=60; p.size[1]=40; p.size[2]=25;
+            require(source.createPrimitive(p,QStringLiteral("Grezzo %1").arg(i)).isEmpty(),
+                    "primitiva nello snapshot");
+        }
+        for (int k=0;k<2;++k) {
+            SketchObject s;
+            s.name=QStringLiteral("Profilo %1").arg(k);
+            const double x=k;
+            const QPointF points[]={{x,0},{x+1,0},{x+1,1},{x,1}};
+            for (int i=0;i<4;++i) {
+                s.segments.append({points[i],points[(i+1)%4]});
+                s.constraints.append(-1);
+                s.segmentLengths.append(0.);
+                s.segmentAngles.append(-1.);
+            }
+            source.sketches_.append(s);
+            ExtrusionObject plane;
+            plane.feature=BodyFeature::PlanarSurface;
+            plane.sketchIndex=k;
+            plane.name=QStringLiteral("Superficie planare %1").arg(2-k);
+            require(source.createBody(plane).isEmpty(),"planare nello snapshot");
+        }
+        ExtrusionObject sew;
+        sew.feature=BodyFeature::Sew;
+        sew.firstBody=16;
+        sew.booleanTools={17};
+        sew.sewSolid=false;
+        sew.name=QStringLiteral("Cucitura");
+        require(source.createBody(sew).isEmpty(),"cucitura nello snapshot");
+        auto model=source.currentDocument();
+        forkDocumentIdentity(model);
+        QByteArray modern, old;
+        require(encodeDocument(model,modern,true).isEmpty(),"snapshot con B-rep");
+        require(encodeDocumentDefinition53ForHash(model,old).isEmpty(),"definizione storica");
+        const auto definition=testDocumentUncompress(old,11);
+        const auto data=testDocumentUncompress(modern,11+qFromBigEndian<quint32>(modern.constData()+7));
+        QDataStream reader(data);
+        QByteArray sourceDigest,definitionDigest;
+        reader >> sourceDigest >> definitionDigest;
+        require(reader.status()==QDataStream::Ok,"intestazione cache di origine");
+        QByteArray restored;
+        QDataStream writer(&restored,QIODevice::WriteOnly);
+        writer << sourceDigest << QCryptographicHash::hash(definition,QCryptographicHash::Sha256);
+        const auto contents=data.mid(reader.device()->pos());
+        writer.writeRawData(contents.constData(),int(contents.size()));
+        const auto file=nativeFixture(definition,53,qCompress(restored,9));
         DocumentState original;
-        const auto loadError = loadDocumentFile(input, original);
-        require(loadError.isEmpty(), qPrintable(QStringLiteral("lettura Mouse cache precedente (%1): %2; configurare FORGECAD_EXAMPLE_DIR")
-                                               .arg(input, loadError)));
-        // Questa prova conserva lo snapshot storico, come un check-in: la
-        // migrazione delle copie di lavoro appartiene alle prove di rebuild.
-        // Cambiare soltanto l'identita' nella fixture in memoria permette di
-        // leggere i vecchi B-rep senza rigenerarli con algoritmi successivi.
-        if (std::none_of(original.extrusions.cbegin(), original.extrusions.cend(),
-                         [](const ExtrusionObject &body) { return bool(body.forgeBody); })) {
-            QFile fixture(input);
-            require(fixture.open(QIODevice::ReadOnly), "lettura snapshot storico Mouse");
-            const auto file = fixture.readAll();
+        require(decodeDocument(file,original).isEmpty(),"lettura snapshot precedente");
+        {
             require(file.size()>=11,"intestazione fixture Mouse completa");
             QDataStream header(file);
             header.skipRawData(4);
@@ -4105,6 +4146,11 @@ static void solidTrims() {
             require(decodeDocument(nativeFixture(payload,version,qCompress(prepared,9)),original).isEmpty(),
                     "lettura dei B-rep Mouse come snapshot immutabile");
             original.version.checkinId = QUuid{};
+            CadViewport restoredView;
+            restoredView.loadDocument(original);
+            restoredView.materializeHistory({16,17});
+            original = restoredView.currentDocument();
+            require(original.extrusions.at(16).forgeBody && original.extrusions.at(17).forgeBody, "sponde materializzate");
         }
         require(std::any_of(original.extrusions.cbegin(), original.extrusions.cend(),
                             [](const ExtrusionObject &body) { return bool(body.forgeBody); }), "snapshot Mouse con geometria effettiva");
@@ -4190,7 +4236,7 @@ static void solidTrims() {
         reopened.setModelBodyVisible(bodyIndex, true);
         reopened.setHistoryPosition(planar + 2);
         require(!reopened.extrusions_[planar].visible, "visibilita' Mouse dopo riapertura");
-        std::cout << "Mouse original=" << QFileInfo(input).size() << " compact=" << QFileInfo(path).size()
+        std::cout << "Mouse original=" << file.size() << " compact=" << QFileInfo(path).size()
                   << " geometry_unshared=" << unsharedGeometry.size() << " geometry_shared=" << sharedGeometry.size()
                   << " stages=" << geometry.size() << " exact_geometry=standard_binary_round_trip" << std::endl;
     }
@@ -19800,10 +19846,6 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--mouse-snapshot"))) {
-        if (!QFileInfo::exists(exampleDocumentPath("Mouse.prt"))) {
-            std::cerr << "Mouse.prt assente, configurare FORGECAD_EXAMPLE_DIR" << std::endl;
-            return 77;
-        }
         try { ViewportInteractionTest::mouseSnapshotRegression(app.arguments().value(app.arguments().indexOf(QStringLiteral("--mouse-snapshot")) + 1)); }
         catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
         return 0;

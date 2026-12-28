@@ -98,11 +98,12 @@ def main():
                 results[name] = result
                 features = result["features"]
                 first = next((f for f in features if f["error"]), None)
-                print(name, result["rebuild_errors"], "errori su", len(features),
+                print(name, result["sha256"], result["rebuild_errors"], "errori di ricostruzione su", len(features),
+                      sum("mass_error" in f for f in features), "mass_error",
                       f"da [{first['index']}] {first['name']} {first['error']}" if first else "", flush=True)
                 for f in features:
                     if "mass_error" in f:
-                        print(name, f["index"], f["mass_error"], flush=True)
+                        print(name, "mass_error", f["index"], f["name"], f["mass_error"], flush=True)
                         failed = True
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 print(name, exc, flush=True)
@@ -112,7 +113,9 @@ def main():
     with args.report.open("x", encoding="utf-8") as stream:
         json.dump(results, stream, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
         stream.write("\n")
-    print(sum(r["rebuild_errors"] == 0 for r in results.values()), "senza errori su", len(results))
+    print(len(results), "PRT,", sum(r["rebuild_errors"] for r in results.values()),
+          "errori di ricostruzione,", sum("mass_error" in f for r in results.values() for f in r["features"]),
+          "mass_error")
     if before is not None:
         for delta in differences(before, results):
             print(delta)
