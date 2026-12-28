@@ -13,3 +13,5 @@
 15/12 [Assiemi, prove e limiti](../history/claude-assiemi-2026-12-25.md).
 
 13/12 [Pavimento, caustiche e ray tracing](../history/claude-render-2026-12-13.md).
+
+24/12 [Deforma corpo](../velocita-deforma.md), 86b52e1. Bottle2 97,1→0,65 s kernel, 78,3→1,05 s app. KnifeHandle 14→3 s, storia 122→40 s. B-rep identici. Box di campata, celle SP-curve, worker bendAll, mappa riusata. TSan, ASan e UBSan mirati OK. Release, 641 kernel, 282 CT, 1 saltato. Unione 189 di KnifeHandle già falliva. Win/Mac aperti.

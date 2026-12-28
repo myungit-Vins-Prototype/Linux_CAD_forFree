@@ -585,6 +585,20 @@ static SewResult sewSheetsImpl(const std::vector<const Body *> &bodies, double t
         if (assembled.faces.size() != origins.size()) throw std::logic_error("sewSheets: mappa delle facce incoerente");
         for (std::size_t i = 0; i < origins.size(); ++i)
             declared.declareOrigins(EntityKind::Face, assembled.faces[i].index, {origins[i]});
+        // Per una lamina già chiusa l'assemblaggio non divide né unisce
+        // bordi liberi. La mappa dei bordi conserva la genealogia dei
+        // raccordi contratti, anche se il guscio è stato riorientato.
+        if (bodies.size()==1 && result.solid &&
+            std::none_of(boundary.begin(),boundary.end(),[](bool open){return open;})) {
+            const auto edges=bodies.front()->edges();
+            if (edges.size()==assembled.edges.size()) {
+                for (std::size_t i=0; i<edges.size(); ++i) {
+                    const auto e=assembled.edges[i];
+                    if (e.valid() && result.body.edge(e).curve==bodies.front()->edge(edges[i]).curve)
+                        declared.declareOrigins(EntityKind::Edge,e.index,{{0,EntityKind::Edge,edges[i].index,HistoryRelation::Same}});
+                }
+            }
+        }
         *history = std::move(declared);
     }
     return result;

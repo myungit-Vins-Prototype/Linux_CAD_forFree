@@ -89,6 +89,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
+28/12 [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) Svuota NURBS, storia e archi. L 3 CT, 138/138, Qt Wayland + offscreen.
+
 27/12 [Stress](docs/consolidamento-kernel.md) 13/14. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 10k OK, 7k+3k 6→0 ×3. L304+1 GL. Prec. 6480×5, L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. L653K/34CT. V5 rb1616 G937 V9 E2 384/570 V10 T11 66/66. 4576/6480+36/72. 44+16. L685K 305+GL Qt SAN PRT23=18err.
 
 26/12 [Raggio](docs/raggio-selezione.md). Svuota, Rimuovi, filtro G1. Cesto E244–247 divergenti, Spigoli del foro +3/+2 e R1 OK su Raccordo 14 ricostruito. fillet_suggestions, test_fillet_selection_review. Dettagli in colonna, E248 e scroll OK. Release Linux 73+1 CT (runner -O0), 200%, GL virtuale, mappa OK. Desktop fisico/Mac/Win aperti.
@@ -106,8 +108,6 @@ ctest --test-dir forgecad-release --output-on-failure
 25/12 [Aree racchiuse dello schizzo](docs/aree-schizzo.md) per Estrusione/Rivoluzione, 0.2.0 Alpha. kernel/fk_arrangement, cad_sketch_regions, viewport_regions, formato 102. Riferimenti per lati, mai per vicinanza. `windingNumber` robusto vicino al bordo. Release, 287 CTest, 1 saltato (OpenGL), kernel compreso. Offscreen, desktop e Win/Mac da provare.
 
 24/12 [Verso e sottrazione automatica](docs/estrusione-verso-e-sottrazione.md) Estrusione/Rivoluzione 0.2.0 Alpha. Maniglia oltre piano, `mergeCutOnOverlap` da volume comune, priorità manuale. OK riusa anteprima anche in fusione automatica. 207 CT app offscreen, desktop/Win/Mac aperti.
-
-24/12 [Deforma corpo](docs/velocita-deforma.md), 86b52e1. Bottle2 97,1→0,65 s kernel, 78,3→1,05 s app. KnifeHandle 14→3 s, storia 122→40 s. B-rep identici. Box di campata, celle SP-curve, worker bendAll, mappa riusata. TSan, ASan e UBSan mirati OK. Release, 641 kernel, 282 CT, 1 saltato. Unione 189 di KnifeHandle già falliva. Win/Mac aperti.
 
 [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).

@@ -551,7 +551,11 @@ add_test(NAME forgekernel_offset_validation_tests COMMAND forgekernel_offset_val
 set_tests_properties(forgekernel_offset_validation_tests PROPERTIES TIMEOUT 60)
 
 # Proiezioni locali: svuotamento libero dopo scala e posa, genealogia e input immutato.
-add_executable(forgekernel_shell_pose_tests tests/fk_test_main.cpp tests/test_shell_pose.cpp tests/test_geometry_chains.cpp)
+add_executable(forgekernel_shell_pose_tests tests/fk_test_main.cpp tests/test_shell_pose.cpp tests/test_geometry_chains.cpp tests/test_shell_ring.cpp)
+foreach(pose IN ITEMS Base Placed Mirror)
+    add_test(NAME forgekernel_shell_pose_ring_${pose}_tests COMMAND forgekernel_shell_pose_tests ShellRing${pose})
+    set_tests_properties(forgekernel_shell_pose_ring_${pose}_tests PROPERTIES TIMEOUT 480)
+endforeach()
 target_link_libraries(forgekernel_shell_pose_tests PRIVATE forgekernel)
 target_compile_options(forgekernel_shell_pose_tests PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(forgekernel_shell_pose_tests PRIVATE FORGEKERNEL_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

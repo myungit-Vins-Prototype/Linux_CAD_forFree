@@ -1076,15 +1076,20 @@ CurvePtr<3> replacementSectionCircle(const CurvePtr<3> &source, const Surface &a
 // tangenza non si determina con un solve di rango pieno. Per le sezioni
 // trasversali si conserva il ramo breve delimitato dai contatti.
 static CurvePtr<3> roundTrim(const CylindricalSurface &cylinder, const Surface &other,
-                            const Vec3 &from, const Vec3 &to, double tolerance, Interval &range) {
+                            const Vec3 &from, const Vec3 &to, double tolerance, Interval &range, const Vec3 *startTangent=nullptr) {
     const Vec3 center = cylinder.frame().origin(), u = cylinder.frame().zDir();
     const double r = cylinder.radius();
     if (distance(from, to) <= tolerance) return {};
     const auto section = [&](Vec3 origin, Vec3 x, Vec3 y, double ratio) -> CurvePtr<3> {
         const auto phase = [&](Vec3 v) { return std::atan2(dot(v,y), ratio*dot(v,x)); };
         const double a = phase(from-origin);
-        const double sweep = std::remainder(phase(to-origin)-a, kTwoPi);
-        if (std::abs(sweep) <= angularResolution() || std::abs(sweep) >= kPi-angularResolution()) return {};
+        double sweep = std::remainder(phase(to-origin)-a, kTwoPi);
+        if (std::abs(sweep) <= angularResolution()) return {};
+        if (startTangent) {
+            // La sponda orientata distingue i due rami anche a mezzo giro.
+            const Vec3 tangent = std::cos(a)*y - (std::sin(a)/ratio)*x;
+            if (dot(tangent,*startTangent)*sweep<0.) sweep-=std::copysign(kTwoPi,sweep);
+        } else if (std::abs(sweep) >= kPi-angularResolution()) return {};
         const double sign = sweep > 0. ? 1. : -1.;
         CurvePtr<3> curve;
         if (ratio == 1.) curve = std::make_shared<Circle<3>>(origin,x,sign*y,r);
@@ -3625,10 +3630,12 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
     // Le due linee di tangenza diventano un unico bordo fra i supporti.
     // I bordi trasversali del raccordo (gli archi sulle facce di estremita')
     // si contraggono a vertici, senza inventare superfici cilindriche.
-    std::map<int,int> conicalRails;
+    std::map<int,int> conicalRails, collapsedRails;
+    std::map<int,bool> railReversed;
     for (int index : collapsed) {
         const FaceId f{index};
-        std::vector<EdgeId> rails;
+        std::vector<FinId> rails;
+        int neighbours=0;
         for (LoopId l : body.face(f).loops)
             for (FinId fin : body.loopFins(l)) {
                 const EdgeId e = body.fin(fin).edge;
@@ -3636,6 +3643,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                 const Vec3 p = body.edge(e).curve->point((body.edge(e).range.lo + body.edge(e).range.hi) * 0.5);
                 bool tangent = false;
                 if (other.valid() && selected(body.finFace(other))) {
+                    ++neighbours;
                     const auto a = projectPoint(*body.face(f).surface, p), b = projectPoint(*body.face(body.finFace(other)).surface, p);
                     Vec3 na = normalAt(*body.face(f).surface, a.u, a.v), nb = normalAt(*body.face(body.finFace(other)).surface, b.u, b.v);
                     if (!body.face(f).sense)
@@ -3645,26 +3653,37 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     tangent = dot(na, nb) > 1.0 - 1e-6;
                 }
                 if (tangent)
-                    rails.push_back(e);
+                    rails.push_back(fin);
                 else {
                     removedEdges.insert(e.index);
                     join(body.edgeStart(e).index, body.edgeEnd(e).index);
                 }
             }
         if (rails.size() == 2) {
-            const auto a = rails[0], b = rails[1];
+            const auto &fa=body.fin(rails[0]), &fb=body.fin(rails[1]);
+            const auto a=fa.edge, b=fb.edge;
+            collapsedRails[index]=a.index;
             if (body.face(f).surface->type()==SurfaceType::Cone && specs.at(index).distance<0.)
                 conicalRails[index]=a.index;
             auto a0 = body.edgeStart(a), a1 = body.edgeEnd(a), b0 = body.edgeStart(b), b1 = body.edgeEnd(b);
-            if (distance(body.vertex(a0).point, body.vertex(b0).point) + distance(body.vertex(a1).point, body.vertex(b1).point) >
-                distance(body.vertex(a0).point, body.vertex(b1).point) + distance(body.vertex(a1).point, body.vertex(b0).point))
-                std::swap(b0, b1);
+            // Le due sponde sono percorse in versi opposti sul contorno.
+            // La corrispondenza resta valida anche su archi oltre 180°.
+            railReversed[b.index]=fa.sense==fb.sense;
+            if (railReversed.at(b.index)) std::swap(b0,b1);
             join(a0.index, b0.index);
             join(a1.index, b1.index);
             railParent.emplace(a.index, a.index);
             railParent.emplace(b.index, b.index);
             railParent[railRoot(b.index)] = railRoot(a.index);
-        } else if (!rails.empty()) {
+        } else if (rails.size()==1 && neighbours==1 && body.face(f).surface->type()==SurfaceType::BSpline) {
+            // Si esaurisce anche il raccordo longitudinale. Il quadrilatero
+            // di giunzione contrae tutti e quattro i lati allo stesso vertice.
+            const auto edge=body.fin(rails.front()).edge;
+            removedEdges.insert(edge.index);
+            join(body.edgeStart(edge).index,body.edgeEnd(edge).index);
+        } else if (!rails.empty() || body.face(f).surface->type()==SurfaceType::BSpline) {
+            if (body.face(f).surface->type()==SurfaceType::BSpline)
+                throw std::domain_error("guscio: raccordo parzialmente esaurito, transizione fra raggi residui non supportata");
             throw std::domain_error("offset cucito: raccordo collassato con appoggi non riconosciuti");
         }
     }
@@ -4439,6 +4458,22 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             // vertici: in quel caso resta il percorso generale parametrico.
             if (raw.curve && (distance(raw.curve->point(edge.range.lo), model.points[std::size_t(raw.start)]) > localTolerance
                 || distance(raw.curve->point(edge.range.hi), model.points[std::size_t(raw.end)]) > localTolerance)) raw.curve.reset();
+            // Una sponda NURBS può scomparire lasciando l'intersezione
+            // analitica fra piano di fondo e parete cilindrica arretrati.
+            if (!raw.curve && railParent.count(index) && !replacing && edge.curve->type()==CurveType::BSpline) {
+                auto p=first, c=second;
+                if (support(p)->type()!=SurfaceType::Plane) std::swap(p,c);
+                if (support(p)->type()==SurfaceType::Plane && support(c)->type()==SurfaceType::Cylinder) {
+                    const auto shifted=[&](FaceId f) {
+                        const auto s=support(f);
+                        const auto d=specs.at(f.index).distance*(body.face(f).sense ? 1. : -1.);
+                        return d==0. ? s : offsetSurface(*s,d,s->uDomain(),s->vDomain(),tolerance);
+                    };
+                    const Vec3 tangent=edge.curve->derivative(edge.range.lo);
+                    raw.curve=roundTrim(static_cast<const CylindricalSurface &>(*shifted(c)), *shifted(p),
+                                        from,to,tolerance,raw.range,&tangent);
+                }
+            }
             if (!raw.curve && movingRounds) {
                 for (const auto f : {first,second}) {
                     const auto &target = specs.at(f.index).replacement;
@@ -4673,13 +4708,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                     return dot(a.curve->derivative((a.range.lo+a.range.hi)*.5),
                                b.curve->derivative((b.range.lo+b.range.hi)*.5)) >= 0.;
                 };
-                bool sense = fin.sense;
-                if (e != fin.edge.index) {
-                    const auto &a = body.edge(EdgeId{e});
-                    const auto &b = body.edge(fin.edge);
-                    if (!parallelSense(a,b))
-                        sense = !sense;
-                }
+                const bool sense = fin.sense != (e != fin.edge.index && railReversed.at(fin.edge.index));
                 const auto &targetEdge = model.edges[std::size_t(rawEdgeOf.at(e))];
                 const auto &sourceEdge = body.edge(fin.edge);
                 if (capUV.count(finId.index)) {
@@ -4883,9 +4912,14 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
         planeContracts.insert(planeContracts.end(), group.begin(), group.end());
     OffsetResult result;
     detail::AssemblyMap emitted;
-    result.body = detail::assembleBody(model, false, &result.notes, planeContracts.empty()?nullptr:&emitted);
+    result.body = detail::assembleBody(model, false, &result.notes, planeContracts.empty() && collapsedRails.empty() ? nullptr : &emitted);
     requireEmittedPlanePCurves(model,result.body,emitted,planeContracts,tolerance);
     result.history = offsetFaceHistory(input, result.body, sources);
+    for (const auto &[face,rail] : collapsedRails) {
+        const auto edge=emitted.edges.at(rawEdgeOf.at(railRoot(rail)));
+        if (edge.valid()) result.history.declareOrigins(EntityKind::Edge,edge.index,
+            {{0,EntityKind::Face,face,HistoryRelation::Generated}});
+    }
     result.shells = int(result.body.shells().size());
     return result;
 }

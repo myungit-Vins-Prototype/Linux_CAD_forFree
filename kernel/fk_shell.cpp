@@ -257,6 +257,9 @@ std::optional<Body> nestedShell(const Body &outer, const Body &inner, const std:
         for (auto e : outer.edges())
             history->declareOrigins(EntityKind::Edge, edgeOf[0].at(e.index),
                                     {{0, EntityKind::Edge, e.index, HistoryRelation::Same}});
+        for (auto e : inner.edges())
+            if (edgeOf[1].count(e.index) && inside.isDeclared(EntityKind::Edge, e.index))
+                history->declareOrigins(EntityKind::Edge, edgeOf[1].at(e.index), inside.origins(EntityKind::Edge, e.index));
         for (auto v : outer.vertices())
             history->declareOrigins(EntityKind::Vertex, pointOf[0].at(v.index),
                                     {{0, EntityKind::Vertex, v.index, HistoryRelation::Same}});
@@ -461,6 +464,42 @@ static std::optional<OffsetResult> mixedCavity(const Body &solid, const std::vec
     return offsetJoinedFaces(solid,targets,linearResolution());
 }
 
+// blendSurface rappresenta anche un raccordo fra piano e cilindro con
+// sezioni razionali quadratiche. La normale parametrica può essere opposta
+// alla normale uscente. Verifichiamo la sezione su ogni tratto della guida,
+// compresi entrambi gli estremi, senza dedurre il raggio dalla freccia 3D.
+static bool exhaustedBlend(const Body &solid, const Face &face, double thickness) {
+    const auto *s = dynamic_cast<const BSplineSurface *>(face.surface.get());
+    if (!s || !s->isRational() || s->vDegree()!=2 || s->vPoleCount()!=3 ||
+        face.loops.size()!=1 || solid.loopFins(face.loops.front()).size()!=4) return false;
+    const auto &knots=s->uKnots();
+    const auto domain=s->vDomain();
+    const double tol=linearResolution();
+    double radius=0.;
+    for (int i=s->uDegree(); i<s->uPoleCount(); ++i) {
+        if (knots[i]==knots[i+1]) continue;
+        for (int j=0; j<=2*s->uDegree(); ++j) {
+            const double u=knots[i]+(knots[i+1]-knots[i])*j/(2*s->uDegree());
+            const auto arc=s->uIsoCurve(u);
+            const auto &p=arc.poles();
+            const double w2=arc.weight(1)*arc.weight(1)/(arc.weight(0)*arc.weight(2));
+            if (!(w2>0. && w2<1.)) return false;
+            // Per l'arco minore w=cos(apertura/2). Calcolo locale per
+            // conservare la precisione anche dopo traslazione del pezzo.
+            const Vec3 a=p[0]-p[1], b=p[2]-p[1], center=(a+b)/(2.*(1.-w2));
+            const Vec3 x=a-center, y=b-center;
+            const double r=norm(x);
+            if (!(r>tol && r<=thickness+tol) || std::abs(norm(y)-r)>tol ||
+                std::abs(dot(x,a))>tol*norm(a) || std::abs(dot(y,b))>tol*norm(b)) return false;
+            if (radius==0.) radius=r;
+            if (std::abs(radius-r)>tol) return false;
+            const double sign=face.sense ? 1. : -1.;
+            if (dot(x,s->normal(u,domain.lo))*sign<=0. || dot(y,s->normal(u,domain.hi))*sign<=0.) return false;
+        }
+    }
+    return radius>0.;
+}
+
 static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
@@ -523,22 +562,26 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         }
         const bool collapse = !opening && face.sense && radius > 0.0 &&
             (radius - thickness <= linearResolution() || roundedOpening(solid, face, openings));
-        offsets.push_back({f, opening ? 0.0 : -thickness, collapse});
+        offsets.push_back({f, opening ? 0.0 : -thickness, collapse || (!opening && exhaustedBlend(solid, face, thickness))});
     }
-    bool freeform = false, tolerant = false;
-    for (FaceId f : solid.faces())
-        freeform = freeform || solid.face(f).surface->type() == SurfaceType::BSpline;
+    bool freeform = false, tolerant = false, survivingSpline = false;
+    for (const auto &spec : offsets) {
+        if (solid.face(spec.face).surface->type() == SurfaceType::BSpline) {
+            freeform = true;
+            survivingSpline |= !spec.collapse;
+        }
+    }
     for (EdgeId e : solid.edges())
         tolerant = tolerant || solid.edge(e).tolerance > linearResolution();
     // L'apertura planare permette di comporre i gusci usando la storia
     // dell'offset anche con bordi esatti. nestedShell controlla i contorni,
     // il contenimento e il volume prima di rinunciare alla sottrazione.
-    const bool nested = freeform && solid.shells().size() == 1 && (tolerant || !openings.empty());
+    const bool nested = freeform && solid.shells().size() == 1 && (!survivingSpline || tolerant || !openings.empty());
     // Nel guscio chiuso il vincolo del fondo si applica dopo le giunzioni
     // delle pareti, con un taglio piano: evita una rifilatura mal condizionata
     // simultanea di tre supporti quasi tangenti.
     FaceId temporaryCap;
-    if (nested && openings.empty())
+    if (nested && survivingSpline && openings.empty())
         for (FaceId f : solid.faces())
             if (supportingPlane(solid, f)) {
                 const auto &face = solid.face(f);
@@ -750,8 +793,26 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
         result = shellBodyUnchecked(solid, removed, thickness, history ? &raw : nullptr);
     } catch (const std::domain_error &) {
         auto rebuilt = detail::draftedShell(solid, removed, thickness, history ? &raw : nullptr);
-        if (!rebuilt) throw;
-        result = std::move(*rebuilt);
+        if (rebuilt) result = std::move(*rebuilt);
+        else {
+            // Su piccoli raggi residui la sottrazione di coordinate a metri
+            // dall'origine può dominare il fit UV. Riprovare sugli stessi
+            // supporti in coordinate locali, poi ricontrollare nel mondo.
+            const BSplineSurface *placed=nullptr;
+            for (auto f : solid.faces()) {
+                const auto *patch=dynamic_cast<const BSplineSurface *>(solid.face(f).surface.get());
+                if (patch && patch->basis()) { placed=patch; break; }
+            }
+            if (!placed) throw;
+            const auto &frame=placed->placement();
+            const Vec3 x=frame.applyToVector({1,0,0}), y=frame.applyToVector({0,1,0});
+            if (dot(cross(x,y),frame.applyToVector({0,0,1}))<=0.) throw;
+            Body local;
+            try { local=detail::workingBody(solid,frame.inverted()); }
+            catch (const std::invalid_argument &) { throw std::domain_error("guscio: riferimento della superficie non rigido"); }
+            auto inside=shellBodyUnchecked(local,removed,thickness,history ? &raw : nullptr);
+            result=detail::workingBody(inside,frame,&local,&solid);
+        }
     }
     if ((removed.empty() && lostMeridianTangency(result)) ||
         (removed.size()==1 && lostConeTangency(result))) {
