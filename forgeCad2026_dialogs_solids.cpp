@@ -2396,6 +2396,12 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     form->addRow(QStringLiteral("Facce:"), faces); form->addRow(faceCount); form->addRow(allSides, clear);
     form->addRow(QStringLiteral("Piano neutro:"), neutralBox); form->addRow(neutralPick); form->addRow(neutralLabel);
     form->addRow(QStringLiteral("Angolo:"), angle); form->addRow(reverse);
+    auto *rounds = new QComboBox(&dialog);
+    rounds->setObjectName(QStringLiteral("draftRoundMode"));
+    rounds->addItems({QStringLiteral("Conico"), QStringLiteral("Raggio costante")});
+    rounds->setCurrentIndex(definition.draftConstantRadius ? 1 : 0);
+    rounds->setToolTip(QStringLiteral("Raggio costante rimuove e ricostruisce i raccordi cilindrici fra due piani tangenti."));
+    form->addRow(QStringLiteral("Raccordi:"), rounds);
     form->addRow(wrappedNote(QStringLiteral("Il piano neutro resta fisso. Un angolo positivo restringe il solido nel verso di estrazione, uno negativo lo allarga. "
         "Per i profili estrusi con archi, spline e NURBS puoi inclinare il piano neutro se i fianchi conservano le giunzioni. La selezione si estende ai fianchi tangenti fino allo spigolo netto. "
         "Su una rivoluzione il piano inclinato può tagliare più volte ogni meridiano. Le tracce possono uscire dalle basi se il meridiano si prolunga senza tangenze. "
@@ -2408,6 +2414,7 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     const auto current = [&] {
         ExtrusionObject d = definition;
         d.draftAngle = angle->value(); d.draftReverse = reverse->isChecked();
+        d.draftConstantRadius = rounds->currentIndex() == 1;
         return d;
     };
     const auto refresh = [&] {
@@ -2514,6 +2521,7 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     });
     QObject::connect(angle, &QDoubleSpinBox::valueChanged, &dialog, refresh);
     QObject::connect(reverse, &QCheckBox::toggled, &dialog, refresh);
+    QObject::connect(rounds, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     const auto commit = [&]() -> QString {
         viewport->cancelReferencePick();

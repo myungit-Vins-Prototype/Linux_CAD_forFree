@@ -318,7 +318,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     }
     ref(d.revolveAxisRef);
     ref(d.draftNeutral);
-    parts << n(d.draftAngle) << QString::number(d.draftReverse);
+    parts << n(d.draftAngle) << QString::number(d.draftReverse) << QString::number(d.draftConstantRadius);
     parts << QStringLiteral("TK") << QString::number(d.thickenSide);
     ref(d.thickenDirection);
     ref(d.sweepProfileRef); ref(d.sweepPathRef);

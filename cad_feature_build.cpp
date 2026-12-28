@@ -396,7 +396,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
             if (!ForgeCad::resolveGeometryRef(body.draftNeutral, index, sketches, bodies, neutral, &body.error)) return;
             if (!neutral.hasPlane) { body.error = QStringLiteral("Scegli un piano neutro o una faccia piana."); return; }
             body.forgeBody = ForgeCad::forgeDraft(base->forgeBody, body.offsetFaces, neutral.point,
-                neutral.direction * (body.draftReverse ? -1.0 : 1.0), body.draftAngle, &body.error);
+                neutral.direction * (body.draftReverse ? -1.0 : 1.0), body.draftAngle, &body.error, body.draftConstantRadius);
             if (body.forgeBody && body.deleteComponent>=0) {
                 const auto parts=draftComponents(body,index,bodies);
                 body.forgeBody=parts.value(body.deleteComponent);

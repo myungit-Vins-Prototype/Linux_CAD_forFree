@@ -634,6 +634,7 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     // Formato 36: sformo parametrico a piano neutro.
     writeRefs(out, {body.draftNeutral});
     out << body.draftAngle << body.draftReverse;
+    if (version >= 110 && body.feature == BodyFeature::Draft) out << body.draftConstantRadius;
     // Formato 38: proiezione di uno schizzo (taglio e curve).
     out << body.trimProject << qint32(body.projectionMode) << body.projectionReverse;
     // Formato 39: spessore delle superfici.
@@ -1009,6 +1010,7 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         if (!readRefs(in, refs, version) || refs.size() != 1) return false;
         body.draftNeutral = refs.first();
         in >> body.draftAngle >> body.draftReverse;
+        if (version >= 110 && body.feature == BodyFeature::Draft) in >> body.draftConstantRadius;
         if (!std::isfinite(body.draftAngle)) return false;
     }
     if (version >= 38) {
@@ -2523,6 +2525,8 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 if (!body.thread.legacySweep && version < 103)
                     return QStringLiteral("La nuova filettatura richiede il formato 103.");
             }
+            if (body.feature == BodyFeature::Draft && body.draftConstantRadius && version < 110)
+                return QStringLiteral("Lo sformo a raggio costante richiede il formato 110.");
             if (body.move.mate.kind != MateKind::None && version < 96)
                 return QStringLiteral("I vincoli di assieme richiedono il formato 96.");
             if (body.trimKeepAll) {
@@ -2709,6 +2713,7 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
         if (body.move.mate.kind>=MateKind::Coincident) version=std::max<quint16>(version,99);
         if (body.move.mate.kind == MateKind::ClosedChain) version = std::max<quint16>(version, 97);
         if (body.move.mate.kind != MateKind::None) version = std::max<quint16>(version, 96);
+        if (body.feature == BodyFeature::Draft && body.draftConstantRadius) version = std::max<quint16>(version, 110);
         if (body.trimRemove) version = std::max<quint16>(version, 108);
         if (body.trimSharedTool) version = std::max<quint16>(version, body.trimBoth ? 109 : 107);
         if (body.trimKeepAll) version = std::max<quint16>(version, 93);

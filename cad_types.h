@@ -1063,6 +1063,7 @@ struct ExtrusionObject {
     GeometryRef draftNeutral;
     double draftAngle = 3.0;  // gradi, positivo restringe lungo la direzione
     bool draftReverse = false;
+    bool draftConstantRadius = false;
     // SheetTrim con schizzo proiettato e ProjectedCurve: proiezione sulla
     // prima faccia (trimProject), modo del taglio e verso (di default verso il
     // corpo; vero: il verso opposto).

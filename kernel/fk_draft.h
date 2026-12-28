@@ -29,5 +29,9 @@ std::vector<FaceId> draftSideFaces(const Body &body,const Vec3 &pullDirection);
 // Rifiuta facce parallele al piano neutro, collassi e casi non supportati.
 Body draftFaces(const Body &body, const std::vector<FaceId> &faces,
                 const Vec3 &neutralPoint, const Vec3 &pullDirection, double angle, BodyHistory *history = nullptr);
+// Recupera la guida fra gli appoggi piani, esegue lo sformo e
+// ricostruisce i raccordi con i raggi originali. Rifiuta casi ambigui.
+Body draftConstantRadius(const Body &body, const std::vector<FaceId> &faces,
+                         const Vec3 &neutralPoint, const Vec3 &pullDirection, double angle, BodyHistory *history = nullptr);
 }
 #endif

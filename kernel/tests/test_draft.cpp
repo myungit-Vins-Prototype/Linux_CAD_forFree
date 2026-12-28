@@ -5824,3 +5824,101 @@ FK_TEST(DraftShellChannelOnPentagonalPrism) {
         }
     }
 }
+
+
+FK_TEST(DraftConstantRoundTrip) {
+    // L'area tagliata dal raccordo nel piano normale alla guida è
+    // R²(tan(beta/2)-beta/2). Proiezione obliqua sul piano di quota.
+    for (double angle : {-.04, .04})
+        for (int count : {1, 2, 4, 8, 12})
+            for (int pose = 0; pose < 2; ++pose) {
+                auto body = makeBox(Frame3(), 60, 40, 25);
+                std::vector<EdgeId> selected;
+                for (auto e : body.edges()) {
+                    const auto &edge = body.edge(e);
+                    auto m = edge.curve->point((edge.range.hi + edge.range.lo) / 2);
+                    if (count == 12 || (count == 8 && m.z() > 0) ||
+                        (m.z() == 12.5 && (count == 4 || (m.x() == 0 && m.y() == 0))))
+                        selected.push_back(e);
+                }
+                body = blendEdges(body, selected, 4, false);
+                if (count == 2)
+                    body = blendEdges(body, {nearestEdge(body, {60, 40, 12.5}, linearResolution())}, 2, false);
+                const auto T = Transform3::rotation({310, -270, 95}, {1, 2, .3}, pose ? .42 : 0.);
+                body = readBodyBinary(writeBodyBinary(transformBody(body, T)));
+                auto z = T.applyToVector({0, 0, 1});
+                BodyHistory h;
+                const auto out = draftConstantRadius(body, draftSideFaces(body, z), T.applyToPoint({}), z, angle, &h);
+                FK_CHECK(checkBody(out, {true, true, true}).empty());
+                int cylinders = 0, small = 0;
+                for (auto f : out.faces()) {
+                    auto c = dynamic_cast<const CylindricalSurface *>(out.face(f).surface.get());
+                    if (!c)
+                        continue;
+                    ++cylinders;
+                    if (std::abs(c->radius() - 2) < linearResolution())
+                        ++small;
+                    else
+                        FK_CHECK_NEAR(c->radius(), 4, linearResolution());
+                    bool named = false;
+                    for (auto link : h.origins(EntityKind::Face, f.index))
+                        if (link.kind == EntityKind::Face &&
+                            body.face(FaceId{link.index}).surface->type() == SurfaceType::Cylinder)
+                            named = true;
+                    FK_CHECK(named);
+                    for (auto l : out.face(f).loops)
+                        for (auto i : out.loopFins(l)) {
+                            auto j = out.otherFin(i);
+                            const auto &other = out.face(out.finFace(j));
+                            if (other.surface->type() != SurfaceType::Plane ||
+                                std::abs(dot(z, other.surface->normal(0, 0))) > .99)
+                                continue;
+                            const auto &edge = out.edge(out.fin(i).edge);
+                            const auto uv = out.fin(i).pcurve->point((edge.range.lo + edge.range.hi) / 2);
+                            FK_CHECK(norm(cross(c->normal(uv.x(), uv.y()), other.surface->normal(0, 0))) <
+                                     linearResolution());
+                        }
+                }
+                FK_CHECK(cylinders == count);
+                FK_CHECK(small == (count == 2 ? 1 : 0));
+                const auto v = massProperties(out, 1e-9).volume;
+                FK_CHECK_NEAR(massProperties(readBodyBinary(writeBodyBinary(out)), 1e-9).volume, v, 1e-7 * v);
+                if (count <= 4) {
+                    const double t = std::tan(angle), beta = std::acos(std::sin(angle) * std::sin(angle)), height = 25.;
+                    const double loss =
+                        (count == 2 ? 20. : count * 16.) * (std::tan(beta / 2) - beta / 2) * std::sqrt(1. + 2. * t * t);
+                    const double expected =
+                        height * (2400. - 100. * t * height + (4. / 3.) * t * t * height * height - loss);
+                    FK_CHECK_NEAR(v, expected, 1e-7 * expected);
+                }
+            }
+}
+
+FK_TEST(DraftConstantMixedRing) {
+    for (bool full : {false, true})
+        for (bool placed : {false, true}) {
+            const Vec3 up{0, 0, 1};
+            const auto box = makeBox(Frame3(), 60, 40, 25);
+            auto round = [&](Body b) {
+                std::vector<EdgeId> vertical;
+                for (auto e : b.edges()) {
+                    const auto p = b.vertex(b.edgeStart(e)).point, q = b.vertex(b.edgeEnd(e)).point;
+                    if (std::abs(p.z() - q.z()) < 24.)
+                        continue;
+                    if (full || ((p + q).x() < 5 && (p + q).y() < 5))
+                        vertical.push_back(e);
+                }
+                b = blendEdges(b, vertical, 4, false);
+                return blendEdges(b, {nearestEdge(b, {30, 0, 0}, linearResolution())}, 2, false);
+            };
+            auto ref = round(draftFaces(box, draftSideFaces(box, up), {}, up, .04));
+            const auto t = Transform3::rotation({310, -270, 95}, {1, 2, .3}, placed ? .42 : 0.);
+            auto b = readBodyBinary(writeBodyBinary(transformBody(round(box), t)));
+            const auto z = t.applyToVector(up);
+            auto d = draftConstantRadius(b, draftSideFaces(b, z), t.applyToPoint({}), z, .04);
+            FK_CHECK(d.faces().size() == ref.faces().size());
+            FK_CHECK(checkBody(d, {true, true, true}).empty());
+            auto v = massProperties(ref, 1e-9).volume;
+            FK_CHECK_NEAR(massProperties(d, 1e-9).volume, v, 1e-7 * v);
+        }
+}

@@ -1315,7 +1315,7 @@ ForgeBody forgeExtendSheet(const ForgeBody &sheet, const QVector<EdgePoint> &poi
 }
 
 ForgeBody forgeDraft(const ForgeBody &base, const QVector<EdgePoint> &points, const Vec3 &origin,
-                     const Vec3 &direction, double angleDegrees, QString *error) {
+                     const Vec3 &direction, double angleDegrees, QString *error, bool constantRadius) {
     if (!base) { setError(error, QStringLiteral("Il corpo da sformare non ha geometria valida.")); return nullptr; }
     try {
         Box box;
@@ -1326,7 +1326,10 @@ ForgeBody forgeDraft(const ForgeBody &base, const QVector<EdgePoint> &points, co
             if (!face.valid()) throw std::domain_error("una faccia scelta non esiste piu'");
             if (std::find(faces.begin(), faces.end(), face) == faces.end()) faces.push_back(face);
         }
-        return declaredModification({base},[&](BodyHistory &h){return draftFaces(*base,faces,origin,direction,angleDegrees*kPi/180.0,&h);});
+        return declaredModification({base},[&](BodyHistory &h){
+            const auto draft = constantRadius ? draftConstantRadius : draftFaces;
+            return draft(*base,faces,origin,direction,angleDegrees*kPi/180.0,&h);
+        });
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("Sformo non riuscito: %1").arg(QString::fromUtf8(failure.what())));
         return nullptr;

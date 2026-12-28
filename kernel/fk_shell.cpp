@@ -1,3 +1,4 @@
+#include "fk_blend_section.h"
 #include "fk_draft.h"
 #include "fk_extrude.h"
 #include "fk_transform.h"
@@ -464,42 +465,6 @@ static std::optional<OffsetResult> mixedCavity(const Body &solid, const std::vec
     return offsetJoinedFaces(solid,targets,linearResolution());
 }
 
-// blendSurface rappresenta anche un raccordo fra piano e cilindro con
-// sezioni razionali quadratiche. La normale parametrica può essere opposta
-// alla normale uscente. Verifichiamo la sezione su ogni tratto della guida,
-// compresi entrambi gli estremi, senza dedurre il raggio dalla freccia 3D.
-static bool exhaustedBlend(const Body &solid, const Face &face, double thickness) {
-    const auto *s = dynamic_cast<const BSplineSurface *>(face.surface.get());
-    if (!s || !s->isRational() || s->vDegree()!=2 || s->vPoleCount()!=3 ||
-        face.loops.size()!=1 || solid.loopFins(face.loops.front()).size()!=4) return false;
-    const auto &knots=s->uKnots();
-    const auto domain=s->vDomain();
-    const double tol=linearResolution();
-    double radius=0.;
-    for (int i=s->uDegree(); i<s->uPoleCount(); ++i) {
-        if (knots[i]==knots[i+1]) continue;
-        for (int j=0; j<=2*s->uDegree(); ++j) {
-            const double u=knots[i]+(knots[i+1]-knots[i])*j/(2*s->uDegree());
-            const auto arc=s->uIsoCurve(u);
-            const auto &p=arc.poles();
-            const double w2=arc.weight(1)*arc.weight(1)/(arc.weight(0)*arc.weight(2));
-            if (!(w2>0. && w2<1.)) return false;
-            // Per l'arco minore w=cos(apertura/2). Calcolo locale per
-            // conservare la precisione anche dopo traslazione del pezzo.
-            const Vec3 a=p[0]-p[1], b=p[2]-p[1], center=(a+b)/(2.*(1.-w2));
-            const Vec3 x=a-center, y=b-center;
-            const double r=norm(x);
-            if (!(r>tol && r<=thickness+tol) || std::abs(norm(y)-r)>tol ||
-                std::abs(dot(x,a))>tol*norm(a) || std::abs(dot(y,b))>tol*norm(b)) return false;
-            if (radius==0.) radius=r;
-            if (std::abs(radius-r)>tol) return false;
-            const double sign=face.sense ? 1. : -1.;
-            if (dot(x,s->normal(u,domain.lo))*sign<=0. || dot(y,s->normal(u,domain.hi))*sign<=0.) return false;
-        }
-    }
-    return radius>0.;
-}
-
 static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
@@ -562,7 +527,7 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         }
         const bool collapse = !opening && face.sense && radius > 0.0 &&
             (radius - thickness <= linearResolution() || roundedOpening(solid, face, openings));
-        offsets.push_back({f, opening ? 0.0 : -thickness, collapse || (!opening && exhaustedBlend(solid, face, thickness))});
+        offsets.push_back({f, opening ? 0.0 : -thickness, collapse || (!opening && detail::circularBlendRadius(solid, face, thickness)>0.)});
     }
     bool freeform = false, tolerant = false, survivingSpline = false;
     for (const auto &spec : offsets) {

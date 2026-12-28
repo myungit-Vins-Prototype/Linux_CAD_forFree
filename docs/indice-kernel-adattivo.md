@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+28/12/2026 · [Sformo a raggio costante](sformo-verifiche.md#sformo-a-raggio-costante). Ricostruzione delle guide dai due appoggi originali in fk_draft_constant.
+
 28/12/2026 · [Svuota su anelli di raccordi](consolidamento-kernel.md#svuota-su-anelli-di-raccordi). Sezioni razionali, contrazione topologica e storia in fk_shell, fk_offset e fk_sew.
 
 27/12/2026 · [Sformo, contorni chiusi e apici nelle cavità](consolidamento-kernel.md#recupero-delle-sequenze-originali). `fk_draft_profile` e `fk_draft` conservano gli anelli tramite i supporti e la storia delle facce. `fk_offset` verifica sui poli le rette di contatto dopo Svuota e ricava dagli assi la fase degli archi vicini all’apice. Recuperate 76 catene e 2 indipendenti in cinque pose. Nessun aumento delle tolleranze. Le cavità isolate o senza sezione restano escluse.

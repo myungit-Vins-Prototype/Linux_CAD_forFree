@@ -66,7 +66,8 @@ inline constexpr const char *kDocumentSuffix = "prt";
 // Formato 107: taglio di più corpi con un solo strumento e parti per corpo.
 // Formato 108: parti selezionate per eliminazione in Taglia superficie.
 // Formato 109: un gruppo finale per le parti dello strumento comune rifilato.
-inline constexpr quint16 kDocumentFormatVersion = 109;
+// Formato 110: ripristino dei raccordi a raggio costante dopo lo sformo.
+inline constexpr quint16 kDocumentFormatVersion = 110;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.

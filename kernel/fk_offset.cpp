@@ -3675,7 +3675,8 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             railParent.emplace(a.index, a.index);
             railParent.emplace(b.index, b.index);
             railParent[railRoot(b.index)] = railRoot(a.index);
-        } else if (rails.size()==1 && neighbours==1 && body.face(f).surface->type()==SurfaceType::BSpline) {
+        } else if (rails.size()==1 && neighbours==1 && (body.face(f).surface->type()==SurfaceType::BSpline ||
+                   (body.face(f).surface->type()==SurfaceType::Torus && specs.at(index).distance==0.))) {
             // Si esaurisce anche il raccordo longitudinale. Il quadrilatero
             // di giunzione contrae tutti e quattro i lati allo stesso vertice.
             const auto edge=body.fin(rails.front()).edge;

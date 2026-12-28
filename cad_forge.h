@@ -136,7 +136,7 @@ ForgeBody forgeExtendSheet(const ForgeBody &sheet, const QVector<EdgePoint> &poi
 // Il corpo senza le facce scelte: lamina con le facce restanti (fk_sew facesAsSheet).
 // Guscio: il solido svuotato con lo spessore verso l'interno, le facce scelte tolte (fk_shell).
 ForgeBody forgeDraft(const ForgeBody &base, const QVector<EdgePoint> &faces, const Kernel::Vec3 &origin,
-                     const Kernel::Vec3 &direction, double angleDegrees, QString *error);
+                     const Kernel::Vec3 &direction, double angleDegrees, QString *error, bool constantRadius = false);
 // Spessore (fk_thicken): le facce scelte del corpo (nessuna: tutta la
 // superficie) ispessite di `thickness`; side 0 nel verso, 1 opposto, 2 meta'
 // per parte; `direction` nullo: lungo la normale delle facce.
