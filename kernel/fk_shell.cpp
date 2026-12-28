@@ -6,6 +6,8 @@
 #include "fk_transform.h"
 #include "fk_history_tools.h"
 #include "fk_shell.h"
+#include "fk_blend.h"
+#include "fk_unify.h"
 #include "fk_shell_draft.h"
 
 #include "fk_body_check.h"
@@ -281,6 +283,8 @@ static std::optional<Body> taperedCavity(const Body &solid, FaceId opening, doub
     const auto z=(top.sense ? 1. : -1.)*top.surface->normal(0,0);
     FaceId base;
     double sine=0.;
+    double bottom=0.;
+    std::set<int> ring;
     bool apex=false;
     const auto tol=linearResolution();
     for (auto id : solid.faces()) {
@@ -302,7 +306,20 @@ static std::optional<Body> taperedCavity(const Body &solid, FaceId opening, doub
             if (norm(cross(c.frame().zDir(),z))>angularResolution()) return {};
             rate=(f.sense ? 1. : -1.)*dot(z,c.frame().zDir())*std::sin(c.semiAngle());
             if (!f.sense && solid.loopFins(f.loops.front()).size()==3) apex=true;
-        } else return {};
+        } else {
+            // Le pezze del fondo devono contrarsi tutte alla stessa quota.
+            double r=0.;
+            if (s.type()==SurfaceType::Cylinder && f.sense)
+                r=static_cast<const CylindricalSurface &>(s).radius();
+            else if (s.type()==SurfaceType::Torus && f.sense)
+                r=static_cast<const ToroidalSurface &>(s).minorRadius();
+            else r=detail::circularBlendRadius(solid,f,t);
+            if (!(r>tol && r<=t+tol) || (bottom && std::abs(r-bottom)>tol) ||
+                solid.loopFins(f.loops.front()).size()!=4) return {};
+            ring.insert(id.index);
+            bottom=r;
+            continue;
+        }
         if (rate<=angularResolution() || (sine>0. && std::abs(rate-sine)>angularResolution())) return {};
         sine=rate;
     }
@@ -319,6 +336,37 @@ static std::optional<Body> taperedCavity(const Body &solid, FaceId opening, doub
     const auto fins=solid.loopFins(solid.face(base).loops.front());
     for (auto it=fins.rbegin();it!=fins.rend();++it) {
         const auto fin=*it;
+        if (bottom>0.) {
+            const auto across=solid.otherFin(fin);
+            if (!across.valid() || !ring.erase(solid.finFace(across).index)) return {};
+            const auto side=solid.otherFin(solid.fin(solid.fin(across).next).next);
+            if (!side.valid()) return {};
+            const auto parent=solid.finFace(side);
+            const auto &surface=*solid.face(parent).surface;
+            // Prolungare le due generatrici incidenti fino al piano di
+            // appoggio. Restano fissati sia il verso sia le origini.
+            const auto foot=[&](FinId id) -> std::optional<Vec2> {
+                const auto *line=dynamic_cast<const Line<3>*>(solid.edge(solid.fin(id).edge).curve.get());
+                if (!line || std::abs(dot(z,line->direction()))<=angularResolution()) return {};
+                return xy(line->origin()+line->direction()*(dot(z,frame.origin()-line->origin())/dot(z,line->direction())));
+            };
+            const auto p=foot(solid.fin(side).previous), q=foot(solid.fin(side).next);
+            if (!p || !q || distance(*p,*q)<=tol) return {};
+            if (surface.type()==SurfaceType::Plane)
+                profile.outer.segments.push_back({std::make_shared<Line<2>>(*p,*q-*p),{0.,distance(*p,*q)},parent.index});
+            else if (surface.type()==SurfaceType::Cone) {
+                const auto &c=static_cast<const ConicalSurface &>(surface);
+                const auto center=xy(c.frame().origin()), x=normalized(*p-center);
+                const double r=distance(*p,center);
+                if (std::abs(r-distance(*q,center))>tol) return {};
+                Vec2 y(-x.y(),x.x());
+                if (dot(y,*q-center)<0.) y=-y;
+                const auto extent=std::atan2(dot(y,*q-center),dot(x,*q-center));
+                if (!(extent>0. && extent<kPi)) return {};
+                profile.outer.segments.push_back({std::make_shared<Circle<2>>(center,x,y,r),{0.,extent},parent.index});
+            } else return {};
+            continue;
+        }
         const auto &e=solid.edge(solid.fin(fin).edge);
         const auto p=xy(solid.vertex(solid.finEnd(fin)).point), q=xy(solid.vertex(solid.finStart(fin)).point);
         const int parent=solid.finFace(solid.otherFin(fin)).index;
@@ -336,7 +384,24 @@ static std::optional<Body> taperedCavity(const Body &solid, FaceId opening, doub
     // piano neutro. Ricostruire il corpo di partenza e confrontare anche
     // le posizioni dei vertici, indipendentemente dal loro ordine.
     const auto prism=makeExtrusion(frame,profile,height);
-    const auto reference=draftFaces(prism,draftSideFaces(prism,z),frame.origin(),z,-std::asin(sine));
+    if (!ring.empty()) return {};
+    auto reference=draftFaces(prism,draftSideFaces(prism,z),frame.origin(),z,-std::asin(sine));
+    if (bottom>0.) {
+        EdgeId seed;
+        for (auto f:reference.faces()) {
+            const auto &face=reference.face(f);
+            if (face.surface->type()!=SurfaceType::Plane ||
+                norm((face.sense ? 1.:-1.)*face.surface->normal(0,0)+z)>angularResolution()) continue;
+            if (seed.valid() || face.loops.size()!=1) return {};
+            for (auto id:reference.loopFins(face.loops.front()))
+                if (reference.edge(reference.fin(id).edge).curve->type()==CurveType::Line)
+                    seed=reference.fin(id).edge;
+        }
+        if (!seed.valid()) return {};
+        // Solo una controprova sul solido esterno, prima di traslare
+        // il neutro. Nessun riferimento deriva dal modello di verifica.
+        reference=blendEdges(reference,{seed},bottom,false);
+    }
     if (reference.faces().size()!=solid.faces().size() || reference.edges().size()!=solid.edges().size() ||
         reference.vertices().size()!=solid.vertices().size()) return {};
     auto vertices=reference.vertices();
@@ -467,18 +532,8 @@ static std::optional<OffsetResult> mixedCavity(const Body &solid, const std::vec
     return offsetJoinedFaces(solid,targets,linearResolution());
 }
 
-static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
-    if (history) *history = {};
-    if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
-    if (!(thickness > linearResolution()) || !std::isfinite(thickness))
-        throw std::domain_error("guscio: lo spessore deve essere positivo e finito");
-    std::set<int> openings;
-    for (FaceId f : removed) {
-        if (!solid.contains(f)) throw std::invalid_argument("guscio: faccia dell'apertura assente");
-        openings.insert(f.index);
-    }
-    if (openings.size() == solid.faces().size()) throw std::domain_error("guscio: non resta nessuna faccia");
-
+static std::vector<FaceOffset> cavityOffsets(const Body &solid, const std::set<int> &openings,
+                                             double thickness, bool retryReference=false) {
     // La cavita' conserva i supporti dell'esterno. Le facce dell'apertura
     // restano alla quota originale; le altre si spostano verso l'interno.
     // I raccordi analitici il cui raggio residuo e' nullo entro la risoluzione
@@ -546,7 +601,7 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
             // Il riferimento neutro del cono può essere esterno al
             // tronco. In quel caso riaprire la generatrice sul tratto
             // positivo anche se entrambe le basi sono superstiti.
-            const bool rebase = throughBase && cone.referenceRadius()<thickness*std::cos(cone.semiAngle());
+            const bool rebase = (throughBase || retryReference) && cone.referenceRadius()<thickness*std::cos(cone.semiAngle());
             if (planar && rails==2 && ((caps==0 && vanished==1) || caps==1 ||
                                        (caps==2 && (minRadius<=thickness || rebase))))
                 radius = thickness;
@@ -555,6 +610,61 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
             (radius - thickness <= linearResolution() || roundedOpening(solid, face, openings));
         offsets.push_back({f, opening ? 0.0 : -thickness, collapse || (!opening && detail::circularBlendRadius(solid, face, thickness)>0.)});
     }
+    return offsets;
+}
+
+// Uno sformo con più apici divide tutte le pareti a ogni cambio di
+// sezione. La contrazione ha bisogno dell'intera generatrice. Fondere
+// le fasce adiacenti solo per calcolare l'offset della cavità.
+static std::optional<OffsetResult> continuousCavity(const Body &solid, const std::set<int> &openings, double thickness) {
+    bool split=false;
+    for (auto e:solid.edges()) {
+        const auto &edge=solid.edge(e);
+        if (!edge.forward.valid() || !edge.backward.valid()) return {};
+        const auto &a=solid.face(solid.finFace(edge.forward)), &b=solid.face(solid.finFace(edge.backward));
+        if (a.surface->type()==SurfaceType::Cone && b.surface->type()==SurfaceType::Cone && a.sense==b.sense) {
+            split=true;
+            break;
+        }
+    }
+    if (!split) return {};
+    BodyHistory merge;
+    auto united=unifySameDomain(solid,linearResolution(),&merge);
+    if (united.faces().size()>=solid.faces().size() || united.isSheet() ||
+        united.shells().size()!=solid.shells().size() || !checkBody(united,{true,true,true}).empty()) return {};
+    std::set<int> lids, seen;
+    bool joinedCone=false;
+    for (auto f:united.faces()) {
+        const auto &links=merge.origins(EntityKind::Face,f.index);
+        if (links.empty()) return {};
+        const bool open=openings.count(links.front().index);
+        for (auto link:links) {
+            if (link.kind!=EntityKind::Face || link.operand!=0 || bool(openings.count(link.index))!=open) return {};
+            seen.insert(link.index);
+        }
+        if (open) lids.insert(f.index);
+        else if (links.size()>1 && united.face(f).surface->type()==SurfaceType::Cone) joinedCone=true;
+    }
+    if (!joinedCone || seen.size()!=solid.faces().size()) return {};
+    const auto offsets=cavityOffsets(united,lids,thickness,true);
+    auto result=detail::offsetShellFaces(united,offsets,linearResolution());
+    result.history=detail::transportHistory(result.history,{&merge});
+    return result;
+}
+
+static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
+    if (history) *history = {};
+    if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
+    if (!(thickness > linearResolution()) || !std::isfinite(thickness))
+        throw std::domain_error("guscio: lo spessore deve essere positivo e finito");
+    std::set<int> openings;
+    for (FaceId f : removed) {
+        if (!solid.contains(f)) throw std::invalid_argument("guscio: faccia dell'apertura assente");
+        openings.insert(f.index);
+    }
+    if (openings.size() == solid.faces().size()) throw std::domain_error("guscio: non resta nessuna faccia");
+
+    auto offsets=cavityOffsets(solid,openings,thickness);
     bool freeform = false, tolerant = false, survivingSpline = false;
     for (const auto &spec : offsets) {
         if (solid.face(spec.face).surface->type() == SurfaceType::BSpline) {
@@ -617,6 +727,8 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         if (removed.size()==1)
             if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;
         auto candidate=mixedCavity(solid,offsets);
+        if (!candidate && !concaveTip && !temporaryCap.valid())
+            candidate=continuousCavity(solid,openings,thickness);
         if (!candidate && concaveTip)
             throw std::domain_error("guscio: il raccordo conico concavo termina lungo la parete, prolungamento oltre l'apice non supportato");
         if (!candidate) throw std::domain_error("guscio: impossibile rifilare il raccordo all'apice con lo spessore richiesto");
@@ -627,6 +739,18 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         if (removed.size()==1)
             if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;
         auto candidate=mixedCavity(solid,offsets);
+        if (!candidate && !temporaryCap.valid())
+            candidate=continuousCavity(solid,openings,thickness);
+        // Se il riferimento di un cono è fuori dal tronco, un raggio
+        // negativo in quel piano non esclude un tratto regolare.
+        if (!candidate && !temporaryCap.valid()) {
+            const auto retry=cavityOffsets(solid,openings,thickness,true);
+            for (std::size_t i=0;i<retry.size();++i)
+                if (retry[i].collapse && !offsets[i].collapse) {
+                    candidate=detail::offsetShellFaces(solid,retry,linearResolution());
+                    break;
+                }
+        }
         if (!candidate) throw;
         offset=std::move(*candidate);
     }

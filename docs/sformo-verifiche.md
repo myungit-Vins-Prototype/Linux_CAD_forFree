@@ -1545,7 +1545,7 @@ alla quota h è R + h tan(a) − t/cos(a). Un raggio negativo nel
 riferimento originale non esclude un tratto positivo. In questo caso si
 restituiscono le generatrici e l'arco sulla base superstite. Il prolungamento
 del cono concavo oltre un apice preesistente può richiedere una diversa
-topologia. Rimane un limite esplicito, per esempio sul seme 2079.
+topologia. Il caso ad angolo uniforme è descritto sotto.
 Nessuno scambio di lavorazioni nella costruzione.
 
 La campagna ripetibile usa il target forgekernel_ring_cases e
@@ -1616,3 +1616,25 @@ l'ordine delle operazioni omette il raccordo interno e cambia il volume.
 La prova di soglia comprende R 1,99, 1,999, 2, 2,001 e 2,01 su spessore
 2 in entrambi i versi. Si confrontano anche le normali orientate dei
 bordi toroidali in ciascuna posa.
+
+## Apici multipli e contorno concavo
+
+Le pareti divise in fasce da più apici si possono riunire per la sola
+cavità quando i supporti adiacenti coincidono e ciascun gruppo ha
+un'unica condizione di apertura. Si trasportano tutte le origini attraverso
+la fusione e l'offset. L'esterno conserva le sue suddivisioni.
+Sui semi 18, 19 e 429 la quadratura impediva prima di raggiungere
+questo secondo problema. Per il confronto con l'ordine inverso si
+ritenta anche il riferimento conico esterno al tronco, a fondo vivo.
+
+Con un apice concavo, una sola apertura e un anello di fondo interamente
+contratto, si prolungano le generatrici incidenti fino al piano di base.
+Il profilo deriva dalla faccia opposta di ciascuna pezza. Si verifica il
+solido esterno ricostruito prima di traslare il piano neutro di t/sin(a).
+La cavità viene sottratta dal corpo originale. Rimangono obbligatori
+il controllo di chiusura e il bilancio di volume. L'operazione richiede
+sformo uniforme, contorno semplice, tratti rettilinei e archi minori.
+Fuori da queste ipotesi il prolungamento resta un limite del metodo.
+I semi 2039 e 2079 comprendono la scomparsa del raccordo concavo.
+Nelle sezioni di controllo si arresta anche il contributo concavo
+all'apice.
