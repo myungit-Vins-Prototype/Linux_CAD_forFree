@@ -1,4 +1,5 @@
 #include "fk_bore_closure.h"
+#include "fk_draft_band.h"
 #include "fk_draft_channel.h"
 #include "fk_bernstein.h"
 #include "fk_bspline_surface.h"
@@ -668,6 +669,12 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     if (!spec.replacement)
                         throw std::domain_error("sformo: disposizione degli appoggi del raccordo toroidale non ancora supportata");
                 } else spec.replacement = draftedCap(input,spec.face,targets);
+                if (!spec.replacement) {
+                    // Riprova solo dopo aver eliminato almeno un anello
+                    // NURBS completo. La topologia e la selezione restano identiche.
+                    if (auto analytic=detail::analyticBands(input,chosen))
+                        return draftConnected(*analytic,selected,origin,direction,angle,history);
+                }
                 if (!spec.replacement)
                     throw std::domain_error("sformo: superficie o disposizione degli appoggi della calotta non ancora supportata");
             }

@@ -23,6 +23,25 @@ testimoni non dà mai il via libera. Restano le verifiche di CapOffsetSurface.
 DraftShellFoldedCap copre un'inversione interna e una vicina al polo in
 due pose rilette. DraftTopCapCurvature verifica entrambi i lati della soglia.
 
+### Anelli di raccordi con sezioni razionali
+
+Recuperati i semi 756, 1575, 1846 e 2360. Sul primo, prima privo di un
+volume di riferimento, l'integrazione indipendente di sezioni e flussi dei
+quattro canali dà 5 180,941784 mm³ contro 5 180,941781 del guscio.
+DraftCircularBandChannels controlla anche le sedici tangenze.
+DraftCircularBands verifica due anelli sullo stesso solido e il cambio di
+segno del raggio maggiore. I semi 124 e 2101 restano oltre tale limite.
+
+Il percorso di recupero in fk_draft_band richiede rettangoli interi su
+appoggi incidenti e un anello chiuso fra facce selezionate. Controlla la
+sezione razionale, le direzioni e i coefficienti di ogni tratto di Bézier.
+Sulla guida curva il polinomio della distanza quadratica dall'asse deve
+restare nella fascia della risoluzione lineare esistente. Questo certifica
+la rappresentazione entro la precisione del modello, non l'identità
+simbolica fra una cubica approssimata e un cerchio. Gli appoggi determinano
+cilindri, tori e curve analitiche. Rimangono gli stessi vertici e gli stessi
+accoppiamenti. Si rigenerano entrambe le curve UV e si ricontrolla la B-rep.
+
 ## Stabilità dei bordi del 27 dicembre
 
 La [verifica per stadio](consolidamento-kernel.md#verifica-per-stadio-del-27-dicembre) descrive le direzioni ricavate dai due supporti piani, la generatrice analitica fra piano e cono e la distinzione fra interferenza e limiti del kernel. I casi su prismi forati o con risalto appartengono alla matrice di consolidamento e non ai 66 svuotamenti della campagna precedente.

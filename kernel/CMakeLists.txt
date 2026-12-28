@@ -220,6 +220,8 @@ add_library(forgekernel STATIC
     fk_draft.h
     fk_draft_channel.h
     fk_draft.cpp
+    fk_draft_band.cpp
+    fk_draft_band.h
     fk_draft_constant.cpp
     fk_blend_section.h
     fk_draft_convex.cpp

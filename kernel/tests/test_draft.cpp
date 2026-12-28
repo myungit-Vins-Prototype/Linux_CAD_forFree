@@ -4665,7 +4665,7 @@ FK_TEST(DraftUnequalConeMitre) {
 // Flusso attraverso l'inviluppo calcolato in coordinate polari sul
 // cerchio caratteristico, indipendentemente dai poli della NURBS.
 // Il campo (x-piano(z),0,0) ha divergenza unitaria.
-double channelCut(double R,double r,double a,double dz) {
+double channelCut(double R,double r,double a,double dz,double tOffset=0.) {
     const double s=std::sin(a), c=std::cos(a);
     const double g0=(R+dz*s-r*c)/(c*c), g1=R-r, factor=std::min(g1/g0,std::pow(g1/g0,.75));
     const double k=factor*std::tan(.5*(kHalfPi-a)), start=2.*k*g0*s/c;
@@ -4694,10 +4694,15 @@ double channelCut(double R,double r,double a,double dz) {
         return integral(angle,[&](double u) {
             const auto normal=m*axis+l*(std::cos(u)*U+std::sin(u)*V);
             const auto pt=center+q*normal;
-            const double speed=(dot(t,t)-d*d+q*(dd-dot(normal,acc)))/norm(t);
-            return (r-pt.z()*std::tan(a)-pt.x())*q*normal.x()*speed;
+            const double live=std::max(0.,q-tOffset);
+            const double speed=(dot(t,t)-d*d+live*(dd-dot(normal,acc)))/norm(t);
+            // La parallela sposta anche il piano di riferimento. Se
+            // il cerchio si esaurisce, il flusso residuo è nullo.
+            return (r-pt.z()*std::tan(a)-pt.x()+tOffset*(normal.x()+normal.z()*std::tan(a)-1./c))*live*normal.x()*speed;
         });
     });
+    R-=tOffset;
+    r-=tOffset;
     const auto excess=integral(kHalfPi-a,[&](double u) {
         const double theta=u+a, h=r*(1.-std::sin(theta));
         const double shift=r*((1.-s*std::sin(theta))/c-std::cos(theta));
@@ -5955,5 +5960,82 @@ FK_TEST(DraftShellFoldedCap) {
             }
             FK_CHECK(folded);
         }
+    }
+}
+
+FK_TEST(DraftCircularBands) {
+    DraftShellCase c{0,30,25,20,2.,3.,0.,0.,.5,15,15,15,true,false,15,15};
+    const auto src=roundedBlank(c);
+    int patches=0;
+    for (auto id:src.faces()) if (src.face(id).surface->type()==SurfaceType::BSpline) ++patches;
+    FK_CHECK(patches==16);
+    const double limit=std::acos(c.r/std::hypot(c.rv,c.h-c.r))-std::atan2(c.h-c.r,c.rv);
+    for (auto pose:{Transform3(),draftPose}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto z=pose.applyToVector(draftZ);
+        auto at=[&](double angle) {
+            return draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,angle);
+        };
+        for (double angle:{-.1,limit-1e-4}) {
+            c.a=angle;
+            const auto body=at(angle);
+            checkDraftVolume(body,draftShellSections(c,0.));
+            int tori=0;
+            for (auto id:body.faces()) if (body.face(id).surface->type()==SurfaceType::Torus) {
+                ++tori;
+                for (auto fin:body.loopFins(body.face(id).loops.front())) checkDraftTangency(body,fin);
+            }
+            FK_CHECK(tori==8);
+            checkDraftVolume(shellBody(body,{},c.t),draftShellSections(c,0.)-draftShellSections(c,c.t));
+        }
+        bool refused=false;
+        try { (void)at(limit+1e-4); }
+        catch (const std::domain_error &e) {
+            refused=std::string(e.what()).find("raggio maggiore")!=std::string::npos;
+        }
+        FK_CHECK(refused);
+    }
+}
+
+FK_TEST(DraftCircularBandChannels) {
+    // Il raccordo minore si propaga lungo entrambi i montanti
+    // e sulle due basi di uno stesso fianco (seme 756).
+    const DraftShellCase c{756,25.410707788541913,26.937361685559154,22.665803658775985,
+        2.0038970117457211,1.8205997655401007,0.,.073051123244312968,1.806908466620371,3,3,2,false,false,3,3};
+    const auto src=roundedBlank(c);
+    auto volume=[&](double t) {
+        const double s=std::sin(c.a),co=std::cos(c.a),k=std::tan(c.a);
+        const double lower=c.r+(c.r-t)*s,upper=c.h-c.r+(c.r-t)*s;
+        auto area=[&](double z) {
+            const double d=z*k+t/co;
+            auto cut=[&](double R) {
+                const double r=R-t;
+                if (z>=R+r*s && z<=c.h-R+r*s) return d;
+                const double zc=z<c.h/2.?R:c.h-R;
+                return zc*k+R/co-std::sqrt(std::max(0.,r*r-(z-zc)*(z-zc)));
+            };
+            const double rho=std::max(0.,c.rv-d);
+            const double corner=z>=lower && z<=upper ? (1.-kPi/4.)*rho*rho : 0.;
+            return (c.x-2.*cut(c.r))*(c.y-d-cut(c.rv))-2.*corner;
+        };
+        std::vector<double> cuts{t,c.rv+(c.rv-t)*s,lower,upper,c.h-c.rv+(c.rv-t)*s,c.h-t};
+        double v=0.;
+        for (std::size_t i=1;i<cuts.size();++i) v+=draftIntegral(cuts[i-1],cuts[i],area);
+        return v-2.*(channelCut(c.r,c.rv,c.a,c.h-c.r,t)+channelCut(c.r,c.rv,-c.a,-c.r,t));
+    };
+    const double outside=volume(0.);
+    for (auto pose:{Transform3(),draftPose}) {
+        const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto z=pose.applyToVector(draftZ);
+        const auto solid=draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,c.a);
+        checkDraftVolume(solid,outside);
+        int contacts=0;
+        for (auto id:solid.faces()) if (solid.face(id).surface->type()==SurfaceType::BSpline)
+            for (auto fin:solid.loopFins(solid.face(id).loops.front())) {
+                checkDraftTangency(solid,fin);
+                ++contacts;
+            }
+        FK_CHECK(contacts==16);
+        checkDraftVolume(shellBody(solid,{},c.t),outside-volume(c.t));
     }
 }
