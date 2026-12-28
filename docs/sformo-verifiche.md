@@ -1,5 +1,28 @@
 # Sformo con cambi di topologia
 
+## Audit dei 275 rifiuti di Svuota del 28 dicembre
+
+Il contatore di sh5 include l'intera catena. Sulla base db41e4c, 259 dei
+275 si fermano durante Sformo, anche quando il messaggio viene da offset.
+Solo 16 arrivano alla chiamata di Svuota. A parte ci sono 3 righe POSA
+(504, 2756 e 2879) con due rifiuti e messaggi diversi.
+
+### Parallela interna della calotta
+
+In tutti i 16 casi e nei 3 aggiuntivi la parallela interna regolare della
+calotta non è costruibile con lo spessore richiesto. Per una parametrizzazione
+S e normale uscente N si considera S − tN. Con le forme fondamentali I e II
+(il segno di II è dato da N · Sᵢⱼ), il rapporto orientato delle aree vale
+det(I + t II) / det(I). Un valore negativo all'interno prova che si è
+superato un punto focale. Ridurre lo spessore oppure cambiare la topologia
+della parete. Non è una prova che sia impossibile un guscio con altri rifili.
+
+Il recupero in fk_shell_draft verifica le tre isoparametriche intere e la
+rete della calotta prima di cercare il testimone. Un campionamento senza
+testimoni non dà mai il via libera. Restano le verifiche di CapOffsetSurface.
+DraftShellFoldedCap copre un'inversione interna e una vicina al polo in
+due pose rilette. DraftTopCapCurvature verifica entrambi i lati della soglia.
+
 ## Stabilità dei bordi del 27 dicembre
 
 La [verifica per stadio](consolidamento-kernel.md#verifica-per-stadio-del-27-dicembre) descrive le direzioni ricavate dai due supporti piani, la generatrice analitica fra piano e cono e la distinzione fra interferenza e limiti del kernel. I casi su prismi forati o con risalto appartengono alla matrice di consolidamento e non ai 66 svuotamenti della campagna precedente.

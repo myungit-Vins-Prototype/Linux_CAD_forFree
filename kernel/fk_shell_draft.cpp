@@ -458,6 +458,63 @@ Body restoreTrims(const Body &b, const std::vector<Lens> &lenses, const std::vec
 
 struct ActiveCap {};
 struct ChannelPinch {};
+struct FoldedCap {};
+
+bool wholeCap(const Body &body, const Face &face) {
+    if (face.loops.size() != 1 || body.loopFins(face.loops.front()).size() != 3)
+        return false;
+    const auto ang = angularResolution();
+    int mask = 0;
+    for (auto fin : body.loopFins(face.loops.front())) {
+        const auto &use = body.fin(fin);
+        const auto &edge = body.edge(use.edge);
+        if (!use.pcurve || use.pcurve->type() != CurveType::Line)
+            return false;
+        const auto a = use.pcurve->point(edge.range.lo), b = use.pcurve->point(edge.range.hi);
+        const auto side = [&](int dim, double value) {
+            return std::abs(a[dim] - value) <= ang && std::abs(b[dim] - value) <= ang &&
+                   std::abs(std::min(a[1 - dim], b[1 - dim])) <= ang &&
+                   std::abs(std::max(a[1 - dim], b[1 - dim]) - 1.) <= ang;
+        };
+        if (side(0, 0.))
+            mask |= 1;
+        if (side(0, 1.))
+            mask |= 2;
+        if (side(1, 0.))
+            mask |= 4;
+    }
+    return mask == 7;
+}
+
+// Per la parallela interna S-tN il Jacobiano relativo è negativo
+// quando det(I+t II) < 0, con I, II forme fondamentali e normale
+// uscente. Un solo punto interno basta a dimostrare il ripiegamento.
+// L'assenza di un testimone non certifica la regolarità: resta il
+// controllo sull'intero dominio in CapOffsetSurface.
+bool foldedInside(const Body &body, const Face &face, double t) {
+    if (!wholeCap(body, face))
+        return false;
+    const auto &s = *face.surface;
+    // Le direzioni principali possono variare rapidamente vicino al
+    // polo. Avvicinarsi dall'interno senza valutare la singolarità.
+    for (double dv : {.5, .25, .125, .0625, .03125, .015625, .00390625, .0009765625})
+        for (double u : {.5, .25, .125, .0625, .015625, .00390625, .0009765625}) {
+            Vec3 jet[9];
+            s.evaluate(u, 1. - dv, 2, jet);
+            auto d = [&](int i, int j) { return jet[Surface::derivativeIndex(i, j, 2)]; };
+            const auto x = d(1, 0), y = d(0, 1), normal = cross(x, y);
+            double area = norm(normal);
+            if (!(area > angularResolution() * norm(x) * norm(y)))
+                continue;
+            const auto n = (face.sense ? 1. : -1.) * normal / area;
+            const auto a = dot(x, x) + t * dot(n, d(2, 0)), b = dot(x, y) + t * dot(n, d(1, 1)),
+                       c = dot(y, y) + t * dot(n, d(0, 2));
+            if (a * c - b * b < -angularResolution() * (area * area + std::abs(a * c) + b * b))
+                return true;
+        }
+    return false;
+}
+
 // La sola adiacenza a due cilindri non certifica la forma di una pezza
 // libera. Per contrarla riconoscere la rete omogenea di draftedCap,
 // compreso il polo comune. Un toro deve avere lo stesso asse del cono.
@@ -869,8 +926,10 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                     normalized(outward(b.face(walls[0])) - sine * z), normalized(outward(b.face(walls[1])) - sine * z),
                     radius);
         if (active) {
-            if (b.face(patch).surface->type() == SurfaceType::BSpline)
+            if (b.face(patch).surface->type() == SurfaceType::BSpline) {
+                if (foldedInside(b,b.face(patch),t)) throw FoldedCap{};
                 activeCaps.insert(patch.index);
+            }
             else
                 toroidal = true;
         }
@@ -1090,22 +1149,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                                face.loops.size()==1 && result.loopFins(face.loops.front()).size()==3);
                 // Una porzione della pezza richiederebbe una nuova curva di
                 // intersezione. Verificare le tre intere isoparametriche.
-                int mask=0;
-                for (auto fin : result.loopFins(face.loops.front())) {
-                    const auto &use=result.fin(fin);
-                    const auto &edge=result.edge(use.edge);
-                    requireSupport(use.pcurve && use.pcurve->type()==CurveType::Line);
-                    const auto a=use.pcurve->point(edge.range.lo), b=use.pcurve->point(edge.range.hi);
-                    const auto side=[&](int dim,double value) {
-                        return std::abs(a[dim]-value)<=ang && std::abs(b[dim]-value)<=ang &&
-                            std::abs(std::min(a[1-dim],b[1-dim]))<=ang &&
-                            std::abs(std::max(a[1-dim],b[1-dim])-1.)<=ang;
-                    };
-                    if (side(0,0.)) mask|=1;
-                    if (side(0,1.)) mask|=2;
-                    if (side(1,0.)) mask|=4;
-                }
-                requireSupport(mask==7);
+                requireSupport(wholeCap(result, face));
                 face.surface=exact.at(o.index);
             }
         }
@@ -1129,6 +1173,8 @@ std::optional<Body> draftedShell(const Body &solid, const std::vector<FaceId> &r
     } catch (const ChannelPinch &) {
         throw std::domain_error("guscio: il raccordo a raggio variabile si chiude lungo il percorso. "
                                 "Impossibile garantire una parete regolare con questo spessore");
+    } catch (const FoldedCap &) {
+        throw std::domain_error("guscio: la calotta interna si ripiega con lo spessore richiesto. Ridurre lo spessore o modificare il raccordo");
     } catch (const ActiveCap &) {
         throw std::domain_error(
             "guscio: impossibile garantire una calotta regolare con lo spessore richiesto");

@@ -5922,3 +5922,38 @@ FK_TEST(DraftConstantMixedRing) {
             FK_CHECK_NEAR(massProperties(d, 1e-9).volume, v, 1e-7 * v);
         }
 }
+
+FK_TEST(DraftShellFoldedCap) {
+    // Con la prima configurazione il determinante cambia segno solo
+    // all'interno. I quattro limiti agli estremi sono tutti positivi.
+    const DraftShellCase cases[] = {
+        {207,38.502748487517238,23.942534462548792,14.453241537325084,
+         2.6963602858129887,2.6963602858129887,0.,.16117801518074595,2.0845834006555379,
+         9,10,13,false,true,9,10},
+        {368,28.161751683801413,25.490070725791156,23.902543700300157,
+         2.6677172795869408,2.6677172795869408,0.,-.12284826177437885,1.8582987583242359,
+         9,1,3,false,false,9,1}
+    };
+    for (const auto &c:cases) {
+        const auto src=roundedBlank(c);
+        for (auto pose:{Transform3(),draftPose}) {
+            const auto blank=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto z=pose.applyToVector(draftZ);
+            const auto solid=draftFaces(blank,draftSideFaces(blank,z),pose.applyToPoint({}),z,c.a);
+            checkDraftVolume(solid,draftShellSections(c,0.));
+            std::vector<FaceId> removed;
+            if (c.open) for (auto f:solid.faces()) {
+                const auto &face=solid.face(f);
+                if (face.surface->type()==SurfaceType::Plane &&
+                    dot(face.surface->normal(0,0),z)*(face.sense?1.:-1.)>.99) removed.push_back(f);
+            }
+            FK_CHECK(removed.size()==(c.open?1u:0u));
+            bool folded=false;
+            try { (void)shellBody(solid,removed,c.t); }
+            catch (const std::domain_error &error) {
+                folded=std::string(error.what()).find("calotta interna si ripiega")!=std::string::npos;
+            }
+            FK_CHECK(folded);
+        }
+    }
+}
