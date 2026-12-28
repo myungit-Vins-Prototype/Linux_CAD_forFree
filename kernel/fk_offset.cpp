@@ -3680,6 +3680,7 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
     // si contraggono a vertici, senza inventare superfici cilindriche.
     std::map<int,int> conicalRails, collapsedRails;
     std::map<int,bool> railReversed;
+    bool vanishedCorner=false;
     for (int index : collapsed) {
         const FaceId f{index};
         std::vector<FinId> rails;
@@ -3724,9 +3725,11 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
             railParent.emplace(b.index, b.index);
             railParent[railRoot(b.index)] = railRoot(a.index);
         } else if (rails.size()==1 && neighbours==1 && (body.face(f).surface->type()==SurfaceType::BSpline ||
-                   (body.face(f).surface->type()==SurfaceType::Torus && specs.at(index).distance==0.))) {
+                   (body.face(f).surface->type()==SurfaceType::Torus &&
+                    (specs.at(index).distance==0. || body.loopFins(body.face(f).loops.front()).size()==4)))) {
             // Si esaurisce anche il raccordo longitudinale. Il quadrilatero
             // di giunzione contrae tutti e quattro i lati allo stesso vertice.
+            vanishedCorner=true;
             const auto edge=body.fin(rails.front()).edge;
             removedEdges.insert(edge.index);
             join(body.edgeStart(edge).index,body.edgeEnd(edge).index);
@@ -3734,6 +3737,37 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
             if (body.face(f).surface->type()==SurfaceType::BSpline)
                 throw std::domain_error("guscio: raccordo parzialmente esaurito, transizione fra raggi residui non supportata");
             throw std::domain_error("offset cucito: raccordo collassato con appoggi non riconosciuti");
+        }
+    }
+    // Più pezze consecutive possono terminare sulla stessa coppia di
+    // piani. Dopo la contrazione del verticale, un punto di suddivisione
+    // non ha più un vincolo lungo la retta e può oltrepassare il vertice.
+    // Sopprimere solo i nodi bivalenti interni alla stessa intersezione.
+    if (vanishedCorner && !collapsedRails.empty()) {
+        std::map<int,std::vector<int>> incident, members, walls;
+        for (auto e:body.edges()) {
+            if (removedEdges.count(e.index)) continue;
+            const int key=railParent.count(e.index) ? railRoot(e.index) : e.index;
+            if (key==e.index) {
+                incident[root(body.edgeStart(e).index)].push_back(key);
+                incident[root(body.edgeEnd(e).index)].push_back(key);
+            }
+            if (!railParent.count(e.index)) continue;
+            members[key].push_back(e.index);
+            for (auto fin:{body.edge(e).forward,body.edge(e).backward})
+                if (fin.valid() && selected(body.finFace(fin)) && support(body.finFace(fin))->type()==SurfaceType::Plane)
+                    walls[key].push_back(body.finFace(fin).index);
+        }
+        for (auto &[key,faces]:walls) std::sort(faces.begin(),faces.end());
+        for (const auto &[v,edges]:incident) {
+            if (edges.size()!=2 || edges[0]==edges[1] || !members.count(edges[0]) || !members.count(edges[1])) continue;
+            const int a=railRoot(edges[0]), b=railRoot(edges[1]);
+            if (a==b || walls[a].size()!=2 || walls[a][0]==walls[a][1] || walls[a]!=walls[b]) continue;
+            for (int id:members[b]) {
+                removedEdges.insert(id);
+                join(body.edgeStart(EdgeId{id}).index,body.edgeEnd(EdgeId{id}).index);
+            }
+            railParent[b]=a;
         }
     }
     detail::RawModel model;
@@ -4998,11 +5032,13 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
     result.body = detail::assembleBody(model, false, &result.notes, planeContracts.empty() && collapsedRails.empty() ? nullptr : &emitted);
     requireEmittedPlanePCurves(model,result.body,emitted,planeContracts,tolerance);
     result.history = offsetFaceHistory(input, result.body, sources);
+    std::map<int,std::vector<HistoryLink>> origins;
     for (const auto &[face,rail] : collapsedRails) {
         const auto edge=emitted.edges.at(rawEdgeOf.at(railRoot(rail)));
-        if (edge.valid()) result.history.declareOrigins(EntityKind::Edge,edge.index,
-            {{0,EntityKind::Face,face,HistoryRelation::Generated}});
+        if (edge.valid()) origins[edge.index].push_back({0,EntityKind::Face,face,HistoryRelation::Generated});
     }
+    for (auto &[edge,links]:origins)
+        result.history.declareOrigins(EntityKind::Edge,edge,std::move(links));
     result.shells = int(result.body.shells().size());
     return result;
 }

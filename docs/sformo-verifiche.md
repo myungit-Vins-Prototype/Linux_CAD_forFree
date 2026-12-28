@@ -1528,3 +1528,39 @@ Il pannello offre **Conico** (predefinito anche sui documenti precedenti) e **Ra
 `draftConstantRadius` riconosce le due facce piane tangenti a un raccordo, incluse le sezioni razionali riconosciute da Svuota. Contrae i raccordi con offset nullo, cuce gli appoggi, sforma le facce originali superstiti e cerca ciascuna guida con la coppia di origini delle facce. Riapplica Raggio in ordine decrescente. Due guide candidate con gli stessi appoggi vengono rifiutate. Nessun recupero per distanza e nessun ritorno automatico a un raccordo conico. Questa prima implementazione è limitata a solidi con un guscio, raccordi con appoggi piani ricostruibili e chiusure che il raccordatore sa riprodurre. Non copre raccordi a raggio variabile né appoggi liberi generici.
 
 Linux, 20 casi con 1, 2, 4, 8 e 12 raccordi, due segni e due pose con rilettura. Verifiche di raggio, storia delle facce, tangenza e volume. Per le sole verticali il riferimento sottrae al volume del prisma sformato le aree asportate nei piani normali alle guide, moltiplicate per la loro lunghezza. Altri quattro casi con R4 e R2 verificano volume e numero di facce rispetto allo sformo seguito dai due raggi. Prova Qt automatica su Wayland e fuori schermo con selezione nel pannello, conferma e rigenerazione dei quattro R6 dopo rilettura.
+
+## Vaschette inclinate con anelli di fondo
+
+Con i verticali raccordati dopo lo sformo la sezione orizzontale è
+ellittica. Quando un verticale si esaurisce, le pezze contigue del fondo
+possono lasciare suddivisioni senza vincolo fra gli stessi due piani.
+Si riuniscono solo attraverso nodi bivalenti per incidenza. Lo spigolo
+conserva come origini tutte le pezze interessate. Rimane il controllo
+contro l'inversione degli spigoli della cavità.
+
+Con i verticali raccordati prima dello sformo la sezione ha raggio
+variabile. Attraversato il toro che si contrae si usa il piano opposto
+del quadrilatero per stabilire l'intervallo residuo del cono. Il raggio
+alla quota h è R + h tan(a) − t/cos(a). Un raggio negativo nel
+riferimento originale non esclude un tratto positivo. In questo caso si
+restituiscono le generatrici e l'arco sulla base superstite. Il prolungamento
+del cono concavo oltre un apice preesistente può richiedere una diversa
+topologia. Rimane un limite esplicito, per esempio sul seme 2079.
+Nessuno scambio di lavorazioni nella costruzione.
+
+La campagna ripetibile usa il target forgekernel_ring_cases e
+`python3 tools/run_ring_cases.py forgecad-release/kernel/forgekernel_ring_cases --series matrix --output matrix.tsv`.
+Le alternative sono review per i 264 casi esterni e reserved per la
+controprova. Le righe di rifiuto rendono non nullo il codice di uscita.
+Rapporti fra raggio verticale e spessore 0,3 / 0,5 / 0,95 / 1 / 1,05 /
+1,5, angoli ±0,5°, ±1°, ±3°, entrambi gli ordini dei verticali, raggi
+uniformi o misti, gusci aperti e chiusi, rettangoli, L e pentagoni.
+Sulla L della matrice si tiene R5 al concavo. Tre pose con rilettura.
+
+Per i coni il riferimento integra le sezioni arretrate, troncando
+sia i raggi convessi sia quelli concavi al loro annullamento. Per i
+cilindri inclinati con fondo interno vivo si confronta il volume
+asportato con l'integrale delle sezioni interne. Si proietta la
+differenza fra il settore e il cuneo dal piano normale all'asse del
+cilindro. L'ordine inverso costituisce anche una seconda verifica
+quando il fondo si esaurisce. Lo scarto relativo ammesso resta 1e-7.

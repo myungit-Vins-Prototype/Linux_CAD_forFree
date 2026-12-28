@@ -514,17 +514,38 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
                     ++vanished;
                     continue;
                 }
-                if (adj.surface->type()!=SurfaceType::Plane) { planar=false; break; }
-                const auto &plane = static_cast<const Plane &>(*adj.surface).frame();
-                const auto n = (adj.sense ? 1. : -1.) * plane.zDir();
-                if (norm(cross(n,axis))>angularResolution()) { ++rails; continue; }
-                const double shift = openings.count(id.index) ? 0. : -thickness;
+                FaceId cap=id;
+                // Il raccordo di fondo può terminare su un toro. Se il
+                // tubo scompare, il vincolo assiale è il piano della base
+                // opposto al cono, non il bordo alla quota del contatto.
+                if (adj.sense && !openings.count(id.index) && adj.surface->type()==SurfaceType::Torus &&
+                    static_cast<const ToroidalSurface &>(*adj.surface).minorRadius()-thickness<=linearResolution() &&
+                    adj.loops.size()==1 && solid.loopFins(adj.loops.front()).size()==4) {
+                    const auto across=solid.otherFin(solid.fin(solid.fin(other).next).next);
+                    if (!across.valid()) { planar=false; break; }
+                    cap=solid.finFace(across);
+                }
+                const auto &base=solid.face(cap);
+                if (base.surface->type()!=SurfaceType::Plane) { planar=false; break; }
+                const auto &plane = static_cast<const Plane &>(*base.surface).frame();
+                const auto n = (base.sense ? 1. : -1.) * plane.zDir();
+                if (norm(cross(n,axis))>angularResolution()) {
+                    if (cap!=id) { planar=false; break; }
+                    ++rails;
+                    continue;
+                }
+                const double shift = openings.count(cap.index) ? 0. : -thickness;
                 const double h = dot(plane.origin()+shift*n-cone.frame().origin(),axis);
                 minRadius = std::min(minRadius, cone.referenceRadius()*std::cos(cone.semiAngle()) +
                                                 h*std::sin(cone.semiAngle()));
                 ++caps;
             }
-            if (planar && rails==2 && ((caps==0 && vanished==1) || caps==1 || (caps==2 && minRadius<=thickness)))
+            // Il riferimento neutro del cono può essere esterno al
+            // tronco. In quel caso riaprire la generatrice sul tratto
+            // positivo anche se entrambe le basi sono superstiti.
+            const bool rebase = cone.referenceRadius()<thickness*std::cos(cone.semiAngle());
+            if (planar && rails==2 && ((caps==0 && vanished==1) || caps==1 ||
+                                       (caps==2 && (minRadius<=thickness || rebase))))
                 radius = thickness;
         }
         const bool collapse = !opening && face.sense && radius > 0.0 &&
@@ -575,7 +596,7 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
             if (spec.face == temporaryCap) spec.distance = 0;
     // All'apice del cono non esiste una normale unica da traslare.
     // Se il raccordo resta attivo occorre rifilare i supporti spostati.
-    bool singular=false;
+    bool singular=false, concaveTip=false;
     for (const auto &spec : offsets) {
         const auto &face=solid.face(spec.face);
         if (spec.collapse || spec.distance==0. || face.surface->type()!=SurfaceType::Cone) continue;
@@ -583,13 +604,18 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         if (std::abs(std::sin(c.semiAngle()))<=angularResolution()) continue;
         const auto tip=c.apex();
         for (auto loop : face.loops) for (auto fin : solid.loopFins(loop))
-            singular |= distance(solid.vertex(solid.finStart(fin)).point,tip)<=linearResolution();
+            if (distance(solid.vertex(solid.finStart(fin)).point,tip)<=linearResolution()) {
+                singular=true;
+                concaveTip |= !face.sense;
+            }
     }
     OffsetResult offset;
     if (singular) {
         if (removed.size()==1)
             if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;
         auto candidate=mixedCavity(solid,offsets);
+        if (!candidate && concaveTip)
+            throw std::domain_error("guscio: il raccordo conico concavo termina lungo la parete, prolungamento oltre l'apice non supportato");
         if (!candidate) throw std::domain_error("guscio: impossibile rifilare il raccordo all'apice con lo spessore richiesto");
         offset=std::move(*candidate);
     } else try {

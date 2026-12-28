@@ -378,6 +378,17 @@ set_tests_properties(forgekernel_exchange_robustness_tests PROPERTIES TIMEOUT 30
 
 # Il worker C++ funziona anche senza Python. CTest richiede il successo
 # di tutte le catene nominali, anche se la campagna estesa ammette rifiuti.
+add_executable(forgekernel_ring_cases tests/ring_cases.cpp)
+target_link_libraries(forgekernel_ring_cases PRIVATE forgekernel)
+target_compile_options(forgekernel_ring_cases PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_ring_cases PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+foreach(seed IN ITEMS 5 404 419 456)
+    add_test(NAME forgekernel_ring_case_${seed} COMMAND forgekernel_ring_cases ${seed})
+    set_tests_properties(forgekernel_ring_case_${seed} PROPERTIES TIMEOUT 120)
+endforeach()
+add_test(NAME forgekernel_ring_flared COMMAND forgekernel_ring_cases matrix 6)
+set_tests_properties(forgekernel_ring_flared PROPERTIES TIMEOUT 480)
+
 add_executable(forgekernel_common_parts tests/common_parts.cpp)
 target_link_libraries(forgekernel_common_parts PRIVATE forgekernel)
 target_compile_options(forgekernel_common_parts PRIVATE -Wall -Wextra -Wpedantic)
