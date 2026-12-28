@@ -386,6 +386,8 @@ foreach(seed IN ITEMS 5 404 419 456)
     add_test(NAME forgekernel_ring_case_${seed} COMMAND forgekernel_ring_cases ${seed})
     set_tests_properties(forgekernel_ring_case_${seed} PROPERTIES TIMEOUT 120)
 endforeach()
+add_test(NAME forgekernel_ring_mass COMMAND forgekernel_ring_cases mass)
+set_tests_properties(forgekernel_ring_mass PROPERTIES TIMEOUT 180)
 add_test(NAME forgekernel_ring_flared COMMAND forgekernel_ring_cases matrix 6)
 set_tests_properties(forgekernel_ring_flared PROPERTIES TIMEOUT 480)
 

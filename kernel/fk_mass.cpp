@@ -158,12 +158,15 @@ public:
     // l'orientamento di (u, v): flusso oppure tutte le proprieta'.
     FaceValues domainIntegrals(IntegrationWork work = {});
 
+
 private:
     FaceEvaluation integrand(double u, double v) const;
     FaceEvaluation integrand(const Vec3 *jet) const;
     FaceEvaluation inner(double u, double v, PanelCache &panels) const;  // G(u, v)
     FaceEvaluation inner(double u, double v) const { return inner(u, v, work_.caches[work_.owner]); }
     FaceValues band(double vEnd) const;          // \int_{periodo} G(u, vEnd) du
+    FaceValues integrateLoops(IntegrationWork work);
+    bool partitioned_ = false;
     LoopValues finIntegral(const FinTrack &track) const;
 
     Vec2 invert(const Vec3 &p, const Vec2 &guess, double acceptance) const;
@@ -512,7 +515,10 @@ auto FaceIntegrator<VolumeOnly>::inner(double u, double v, PanelCache &panels) c
     const auto *spline = dynamic_cast<const BSplineSurface *>(surface_);
     // Sui loft di grado alto il costo di ricostruire il jet completo
     // a ogni ascissa di Gauss domina anche su una sola campata.
-    if (breaks.size() <= 4 && !(VolumeOnly && tolerance_ == 1e-5 && spline &&
+    // Nella ripresa si contraggono prima le colonne U relative al
+    // loro polo iniziale. Sulle campate strette la derivata del
+    // prodotto tensoriale diretto perde cifre per cancellazione.
+    if (!partitioned_ && breaks.size() <= 4 && !(VolumeOnly && tolerance_ == 1e-5 && spline &&
         !spline->isUPeriodic() && !spline->isVPeriodic() && spline->isRational() &&
         (spline->uDegree() >= 8 || spline->vDegree() >= 8))) spline = nullptr;
     if (spline) isoline.emplace(*spline, u, range);
@@ -526,7 +532,7 @@ auto FaceIntegrator<VolumeOnly>::inner(double u, double v, PanelCache &panels) c
         else isoline->evaluate(v, jet);
         return integrand(jet);
     };
-    if (hasIndivisibleSpan(breaks)) {
+    if (partitioned_ || hasIndivisibleSpan(breaks)) {
         total = detail::integrateVectorPartition<count>(at, breaks, tolerance_, kInnerRoundoff);
     } else {
         const bool reuse = spline && spline->vDegree() <= 5;
@@ -669,6 +675,80 @@ void FaceIntegrator<VolumeOnly>::refine(const FinTrack &track, const Sample &a, 
     refine(track, middle, b, depth + 1, out);
 }
 
+// Conservare il budget di ogni componente sull'intera fin. Il costo
+// degli intervalli molto brevi non è proporzionale al loro contributo.
+template <std::size_t N, class F>
+Values<N> projectedIntegral(const F &f, const std::vector<double> &breaks, double rel, std::size_t count) {
+    using detail::Panel;
+    std::vector<Panel<N>> panels;
+    panels.reserve(breaks.size());
+    Values<N> budget{};
+    for (std::size_t i = 1; i < breaks.size(); ++i) {
+        Panel<N> p;
+        p.a = breaks[i - 1];
+        p.b = breaks[i];
+        if (p.a == p.b)
+            continue;
+        Values<N> absolute;
+        detail::gaussKronrod<N>(f, p.a, p.b, p.integral, p.error, absolute);
+        for (std::size_t k = 0; k < count; ++k)
+            budget[k] += rel * absolute[k];
+        panels.push_back(p);
+    }
+    // Gli errori, in valore assoluto, si sommano separatamente
+    // per ogni momento. Non compensare un eccesso con il suo segno.
+    Values<N> sum{}, spent{};
+    for (int depth = 0; !panels.empty(); ++depth) {
+        cancellationPoint();
+        Values<N> total = spent;
+        for (auto &p : panels) {
+            cancellationPoint();
+            for (std::size_t k = 0; k < N; ++k) {
+                if (!std::isfinite(p.error[k]) || !std::isfinite(p.integral.value[k]) ||
+                    !std::isfinite(p.integral.magnitude[k]) || p.integral.magnitude[k] < 0. ||
+                    !std::isfinite(budget[k]))
+                    throw std::domain_error("quadratura: pannello non finito");
+                if (p.error[k] <= kLoopRoundoff * p.integral.magnitude[k])
+                    p.error[k] = 0.;
+                total[k] += p.error[k];
+            }
+        }
+        bool done = true;
+        for (std::size_t k = 0; k < count; ++k)
+            if (total[k] > budget[k])
+                done = false;
+        if (!done && depth >= detail::kVectorQuadratureMaxDepth)
+            throw std::domain_error("quadratura: profondita massima prima della convergenza");
+        std::vector<Panel<N>> children;
+        for (const auto &p : panels) {
+            cancellationPoint();
+            bool split = false;
+            for (std::size_t k = 0; k < count; ++k)
+                if (p.error[k] > (budget[k] - spent[k]) / panels.size())
+                    split = true;
+            const double mid = detail::quadratureMiddle(p.a, p.b);
+            if (!done && split && p.a < mid && mid < p.b) {
+                children.push_back(detail::panel<N>(f, p.a, mid));
+                children.push_back(detail::panel<N>(f, mid, p.b));
+                if (children.size() > 65536)
+                    throw std::domain_error("quadratura: troppi intervalli");
+            } else {
+                for (std::size_t k = 0; k < N; ++k) {
+                    sum[k] += p.integral.value[k];
+                    spent[k] += p.error[k];
+                }
+            }
+        }
+        if (!done && children.empty())
+            throw std::domain_error("quadratura: suddivisione non rappresentabile");
+        panels = std::move(children);
+    }
+    for (double value : sum)
+        if (!std::isfinite(value))
+            throw std::domain_error("quadratura: somma non rappresentabile");
+    return sum;
+}
+
 template<bool VolumeOnly>
 auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> LoopValues {
     // Fin a u costante (SP-curve rettilinea verticale): du = 0, il termine -G du e'
@@ -800,9 +880,47 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         std::sort(breaks.begin(), breaks.end());
         breaks.erase(std::unique(breaks.begin(), breaks.end()), breaks.end());
     }
+    if (partitioned_ && !track.pcurve) {
+        // La curva 3D e il supporto hanno nodi distinti. Isolare i
+        // cambi di campata usando la stessa inversione del quadratore.
+        // Un attraversamento non rilevato resta sotto controllo adattivo.
+        for (std::size_t i = 1; i < track.samples.size(); ++i) {
+            const Sample &a = track.samples[i - 1], &b = track.samples[i];
+            if (!(a.t < b.t))
+                continue;
+            for (int axis = 0; axis < 2; ++axis) {
+                Interval span{std::min(a.uv[axis], b.uv[axis]), std::max(a.uv[axis], b.uv[axis])};
+                if (!(span.lo < span.hi))
+                    continue;
+                const auto cuts = axis ? surface_->vBreakpoints(span) : surface_->uBreakpoints(span);
+                for (double knot : cuts) {
+                    if (!(knot > span.lo && knot < span.hi))
+                        continue;
+                    double lo = a.t, hi = b.t;
+                    cancellationPoint();
+                    for (int iteration = 0; iteration < 64; ++iteration) {
+                        const double m = lo + (hi - lo) * .5;
+                        if (!(m > lo && m < hi))
+                            break;
+                        auto p = invertAt(track, m, track.curve->point(m));
+                        if ((p[axis] < knot) == (a.uv[axis] < b.uv[axis]))
+                            lo = m;
+                        else
+                            hi = m;
+                    }
+                    breaks.push_back(hi);
+                }
+            }
+        }
+        std::sort(breaks.begin(),breaks.end());
+        breaks.erase(std::unique(breaks.begin(),breaks.end()),breaks.end());
+    }
+
     double spanWidth = 1.0;
     const auto f = [&](double t) { return sample(t, spanWidth, work_.caches[work_.owner]); };
-    if (hasIndivisibleSpan(breaks)) {
+    if (partitioned_ && !track.pcurve) {
+        total=projectedIntegral<kLoopValues>(f,breaks,tolerance_,count);
+    } else if (hasIndivisibleSpan(breaks)) {
         // A cut parameter rounded next to a knot can leave a one-ULP
         // panel. Its error must fit the budget of the complete fin, not
         // a relative tolerance based on this panel's vanishing integral.
@@ -855,6 +973,19 @@ bool FaceIntegrator<VolumeOnly>::degenerateAt(double v) const {
 
 template<bool VolumeOnly>
 auto FaceIntegrator<VolumeOnly>::domainIntegrals(IntegrationWork work) -> FaceValues {
+    try {
+        return integrateLoops(work);
+    } catch (const detail::QuadratureResolutionError &) {
+        // Sul medesimo dominio UV e con il medesimo budget. Il calcolo
+        // preliminare del solo flusso ha criteri e cancellazione propri.
+        if (VolumeOnly || !dynamic_cast<const BSplineSurface *>(surface_)) throw;
+        partitioned_ = true;
+        return integrateLoops(work);
+    }
+}
+
+template<bool VolumeOnly>
+auto FaceIntegrator<VolumeOnly>::integrateLoops(IntegrationWork work) -> FaceValues {
     PanelCache local;
     if (!work.caches) work.caches = &local;
     work_ = work;

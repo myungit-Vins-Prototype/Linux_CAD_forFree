@@ -1017,6 +1017,14 @@ public:
             const auto [a, b, parentError] = pending.back();
             pending.pop_back();
             const double h = b - a;
+            // L'evento della sponda può cadere sul nodo della guida.
+            // Se il nuovo intervallo è sotto la risoluzione di entrambi
+            // i controlli del fit, le differenze unilaterali amplificano
+            // il rumore fino a invertire le normali. Scartare il tentativo
+            // con eventi e rifare il fit verificato sulla guida originale.
+            if (trackContacts && h <= 1e-9 * range_.length() &&
+                distance(curve_->point(a),curve_->point(b)) <= linearResolution())
+                throw std::domain_error("blendEdges: campata di contatto non risolvibile");
             const auto endpoint = [&](double t, int side) {
                 // La derivata implicita ha dr/dt nullo sul taglio della sfera.
                 // Una differenza finita qui introdurrebbe un angolo artificiale.

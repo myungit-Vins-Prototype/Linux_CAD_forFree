@@ -357,6 +357,11 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
     }
 }
 
+struct QuadratureResolutionError : std::domain_error {
+    using std::domain_error::domain_error;
+};
+inline constexpr int kVectorQuadratureMaxDepth = 30;
+
 // Regola 7-15 su un intervallo, con il suo errore.
 template <std::size_t N>
 struct Panel {
@@ -405,9 +410,9 @@ Evaluation<N> adaptivePanel(const F &f, const Panel<N> &p, const Values<N> &tole
         nearRoundoff = nearRoundoff && p.error[k] <= 1e4 * floor;
     }
     if (accepted) return p.integral;
-    if (depth >= 30) throw std::domain_error("quadratura: profondita massima prima della convergenza");
+    if (depth >= kVectorQuadratureMaxDepth) throw QuadratureResolutionError("quadratura: profondita massima prima della convergenza");
     const double middle = quadratureMiddle(p.a, p.b);
-    if (middle == p.a || middle == p.b) throw std::domain_error("quadratura: suddivisione non rappresentabile");
+    if (middle == p.a || middle == p.b) throw QuadratureResolutionError("quadratura: suddivisione non rappresentabile");
     const Panel<N> left = panel<N>(f, p.a, middle), right = panel<N>(f, middle, p.b);
     bool noise = nearRoundoff;
     for (std::size_t k = 0; k < controlled && noise; ++k) {

@@ -1564,3 +1564,29 @@ asportato con l'integrale delle sezioni interne. Si proietta la
 differenza fra il settore e il cuneo dal piano normale all'asse del
 cilindro. L'ordine inverso costituisce anche una seconda verifica
 quando il fondo si esaurisce. Lo scarto relativo ammesso resta 1e-7.
+
+## Proprietà di massa sulle campate brevi
+
+Sul prisma a L il fit con eventi di contatto produceva intervalli di
+parametro di circa 3·10⁻¹⁴. Le derivate alle estremità arrivavano a
+invertire le normali della pezza 28. Quando l'intervallo aggiunto è
+sotto entrambe le soglie già usate per il fit e per la risoluzione della
+guida, si scarta quel tentativo. Si ripete il fit sulla guida originale,
+con le verifiche di errore esistenti. Svuota riconosce anche le sezioni
+circolari NURBS che chiudono il cono. La riparametrizzazione del cono
+con riferimento negativo è circoscritta al fondo che si contrae.
+
+Su Mouse 110, impronta c9ffe9ddff3d30daa2d2ab9642417f75e5deb368356e96f0adffa0c8fd96c5df,
+la faccia 42 è già presente in Spessore 1. Dopo Raccordo 16 il suo
+rifilo comprende il bordo 145. La curva spaziale e la carta del supporto
+hanno partizioni diverse. Con la tolleranza predefinita sono coinvolte
+anche altre facce. Non si assimila un rifilo approssimato a uno esatto.
+
+Se la quadratura vettoriale esaurisce le suddivisioni su una NURBS, la
+ripresa contrae la rete per colonne locali e divide i tratti invertiti
+anche ai passaggi di campata delimitati dai campioni di inversione.
+Per ogni componente si sommano gli errori assoluti di Gauss–Kronrod
+sulla fin, tenendo conto dei tratti già accettati. Stesso limite 30,
+stessa tolleranza relativa e stesso criterio di arrotondamento.
+La stima di quadratura non è una prova dell'errore geometrico del modello.
+I limiti di risoluzione restano errori se il budget è superato.

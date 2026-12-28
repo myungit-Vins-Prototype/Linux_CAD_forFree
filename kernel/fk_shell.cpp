@@ -500,6 +500,7 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
             const auto &axis = cone.frame().zDir();
             double minRadius = std::numeric_limits<double>::infinity();
             int rails = 0, caps = 0, vanished = 0;
+            bool throughBase = false;
             bool planar = true;
             for (auto fin : solid.loopFins(face.loops.front())) {
                 const auto other = solid.otherFin(fin);
@@ -515,15 +516,17 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
                     continue;
                 }
                 FaceId cap=id;
-                // Il raccordo di fondo può terminare su un toro. Se il
+                // Il fondo può terminare su un toro o una pezza circolare. Se il
                 // tubo scompare, il vincolo assiale è il piano della base
                 // opposto al cono, non il bordo alla quota del contatto.
-                if (adj.sense && !openings.count(id.index) && adj.surface->type()==SurfaceType::Torus &&
+                if (!openings.count(id.index) && (detail::circularBlendRadius(solid,adj,thickness)>0. ||
+                    (adj.sense && adj.surface->type()==SurfaceType::Torus &&
                     static_cast<const ToroidalSurface &>(*adj.surface).minorRadius()-thickness<=linearResolution() &&
-                    adj.loops.size()==1 && solid.loopFins(adj.loops.front()).size()==4) {
+                    adj.loops.size()==1 && solid.loopFins(adj.loops.front()).size()==4))) {
                     const auto across=solid.otherFin(solid.fin(solid.fin(other).next).next);
                     if (!across.valid()) { planar=false; break; }
                     cap=solid.finFace(across);
+                    throughBase = true;
                 }
                 const auto &base=solid.face(cap);
                 if (base.surface->type()!=SurfaceType::Plane) { planar=false; break; }
@@ -543,7 +546,7 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
             // Il riferimento neutro del cono può essere esterno al
             // tronco. In quel caso riaprire la generatrice sul tratto
             // positivo anche se entrambe le basi sono superstiti.
-            const bool rebase = cone.referenceRadius()<thickness*std::cos(cone.semiAngle());
+            const bool rebase = throughBase && cone.referenceRadius()<thickness*std::cos(cone.semiAngle());
             if (planar && rails==2 && ((caps==0 && vanished==1) || caps==1 ||
                                        (caps==2 && (minRadius<=thickness || rebase))))
                 radius = thickness;

@@ -229,6 +229,18 @@ static std::string run(int seed, const Case *test = nullptr) {
         if (oracle) {
             st = "massa";
             double q = solid(S, 0, H, tn, 0, Rb), v = vol(b);
+            if (test && test->angle == 2.85) {
+                for (int pose = 0; pose < 3; ++pose) {
+                    Body other = b;
+                    if (pose == 1) other = transformBody(b, Transform3::rotation({1700,-2300,900}, {.3,-.5,.8}, 1.1));
+                    if (pose == 2) other = mirrorBody(b, {}, {1,0,0});
+                    other = readBodyBinary(writeBodyBinary(other));
+                    const auto before = writeBodyBinary(other);
+                    const auto mass = massProperties(other);
+                    if (!(std::abs(mass.volume-q) <= 1e-7*q && mass.area > 0) || before != writeBodyBinary(other))
+                        return "MASS\t" + d;
+                }
+            }
             if (std::fabs(q - v) > 1e-7 * q) {
                 snprintf(buf, 512, "%.9f atteso %.9f", v, q);
                 return "VOLUME-pieno\t" + d + "\t" + buf;
@@ -348,6 +360,15 @@ static std::string run(int seed, const Case *test = nullptr) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string(argv[1]) == "mass") {
+        for (double r : {.6, .8, 1.}) {
+            Case test{1, r, 2.85, true, true, false};
+            auto line = run(0, &test);
+            std::cout << line << std::endl;
+            if (line.rfind("ok-rif", 0) != 0) return 1;
+        }
+        return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "matrix") {
         int k = std::atoi(argv[2]);
         if (k < 0 || k >= 36)
