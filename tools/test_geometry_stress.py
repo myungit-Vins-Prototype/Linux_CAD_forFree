@@ -45,6 +45,24 @@ class GeometryComparison(unittest.TestCase):
                 self.assertEqual(record['status'], 'ok', record['detail'])
                 self.assertEqual(len(record['completed']), 4)
 
+    @unittest.skipUnless(RUNNER, 'richiede forgekernel_stress')
+    def test_boss_diagnostic(self):
+        for index in (385, 394, 898, 1115):
+            with self.subTest(index=index):
+                row = case(index, 26)
+                record = compare_pose(RUNNER, row, 20, reread=True)
+                self.assertEqual(record['status'], 'rejected')
+                self.assertIn('cavità del risalto', record['detail'])
+                if index in (385, 394):
+                    self.assertIn('da quota -2 a 0 mm', record['detail'])
+                    continue
+                a = math.radians(row['angle'])
+                w, r = row['wall'], 2 * row['scale']
+                # Svuota misura verso il risalto, Sformo lungo il tiro.
+                height = (w / math.cos(a) - r if index == 898 else w - r) / math.tan(a)
+                reported = float(record['detail'].split('quota ')[1].split()[0])
+                self.assertAlmostEqual(height, reported, places=7)
+
     def test_boss_closure(self):
         for index, stage, expected in ((385, 'S', 'senza sezione'), (394, 'S', 'senza sezione'),
                                        (898, 'S', 'isolata'), (1115, 'D', 'isolata')):

@@ -1,3 +1,4 @@
+#include "fk_bore_closure.h"
 #include "fk_draft_channel.h"
 #include "fk_bernstein.h"
 #include "fk_bspline_surface.h"
@@ -637,7 +638,7 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                         for (auto loop : face.loops) for (auto fin : input.loopFins(loop)) {
                             const auto p=input.vertex(input.finStart(fin)).point;
                             if (radius+dot(p-origin,pull)*std::tan(angle)<=tolerance)
-                                throw std::domain_error("sformo: il foro si chiude prima della base");
+                                throw detail::boreClosure(input,f,radius,std::tan(angle));
                         }
                     const double semiAngle = -angle * dot(frame.zDir(), pull) * (face.sense ? 1.0 : -1.0);
                     spec.replacement = std::make_shared<ConicalSurface>(Frame3(frame.origin() + frame.zDir() * height,

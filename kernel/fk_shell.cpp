@@ -1,3 +1,4 @@
+#include <sstream>
 #include "fk_blend_section.h"
 #include "fk_draft.h"
 #include "fk_extrude.h"
@@ -707,6 +708,54 @@ static bool lostMeridianTangency(const Body &shell) {
     return false;
 }
 
+// Un risalto chiuso ha una circonferenza sul fondo pieno e l'altra
+// come contorno interno del piano di parete. Misurare le quote lungo
+// la normale uscente della parete, dal piano originale verso il risalto.
+static std::string closedBoss(const Body &b,const std::vector<FaceId> &removed,double t) {
+    for(auto id:b.faces()) {
+        const auto &face=b.face(id);
+        if(!face.sense || face.loops.size()!=2 || std::find(removed.begin(),removed.end(),id)!=removed.end()) continue;
+        const auto *cylinder=dynamic_cast<const CylindricalSurface*>(face.surface.get());
+        const auto *cone=dynamic_cast<const ConicalSurface*>(face.surface.get());
+        if(!cylinder&&!cone)continue;
+        const auto &axis=cylinder?cylinder->frame():cone->frame();
+        FaceId cap,base;
+        for(auto loop:face.loops){
+            const auto fins=b.loopFins(loop);
+            if(fins.size()!=1) continue;
+            const auto other=b.otherFin(fins.front());
+            if(!other.valid())continue;
+            const auto adj=b.finFace(other);
+            const auto &p=b.face(adj);
+            if(p.surface->type()!=SurfaceType::Plane||std::find(removed.begin(),removed.end(),adj)!=removed.end())continue;
+            if(norm(cross(p.surface->normal(0,0),axis.zDir()))>angularResolution())continue;
+            if(p.loops.front()==b.fin(other).loop)cap=adj;
+            else base=adj;
+        }
+        if(!cap.valid()||!base.valid())continue;
+        const auto n=(b.face(base).sense?1.:-1.)*b.face(base).surface->normal(0,0);
+        const auto p=b.face(base).surface->point(0,0);
+        const double h=dot(b.face(cap).surface->point(0,0)-p,n);
+        if(!(h>linearResolution()))continue;
+        const double slope=cone?std::tan(cone->semiAngle()):0.;
+        const double m=slope*dot(axis.zDir(),n);
+        const double r=cylinder?cylinder->radius():cone->referenceRadius()+slope*dot(p-axis.origin(),axis.zDir());
+        const double intercept=r-t*std::hypot(1.,m);
+        const double lo=-t, hi=h-t;
+        if(intercept+m*lo>0.)continue;
+        std::ostringstream text;
+        text.precision(10);
+        if(m>0. && intercept+m*hi>0.)
+            text<<"guscio: la cavità del risalto si chiude a quota "<<-intercept/m<<" mm e rimarrebbe isolata";
+        else if(intercept+m*hi<=0.)
+            text<<"guscio: la cavità del risalto è chiusa su tutto il tratto da quota "<<lo<<" a "<<hi<<" mm";
+        else continue;
+        text<<" (zero sul piano di attacco, verso positivo verso il fondo del risalto)";
+        return text.str();
+    }
+    return {};
+}
+
 Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     BodyHistory raw;
@@ -768,7 +817,11 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
                 const auto *patch=dynamic_cast<const BSplineSurface *>(solid.face(f).surface.get());
                 if (patch && patch->basis()) { placed=patch; break; }
             }
-            if (!placed) throw;
+            if (!placed) {
+                const auto message=closedBoss(solid,removed,thickness);
+                if (!message.empty()) throw std::domain_error(message);
+                throw;
+            }
             const auto &frame=placed->placement();
             const Vec3 x=frame.applyToVector({1,0,0}), y=frame.applyToVector({0,1,0});
             if (dot(cross(x,y),frame.applyToVector({0,0,1}))<=0.) throw;

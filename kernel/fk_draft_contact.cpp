@@ -1,3 +1,4 @@
+#include "fk_bore_closure.h"
 #include "fk_draft_profile.h"
 #include "fk_body_check.h"
 #include "fk_boolean.h"
@@ -440,7 +441,7 @@ std::optional<Body> roundContact(const Body &body,const std::set<int> &chosen,co
         const double rate=chosen.count(id.index) ? slope : 0.;
         for (double h : {low,high}) {
             const double radius=s.radius()+h*rate;
-            if (radius<=tol) throw std::domain_error("sformo: il foro si chiude prima della base");
+            if (radius<=tol) throw detail::boreClosure(body,id,s.radius(),rate);
             for (auto f : planes) {
                 const auto &face=body.face(f);
                 const auto &plane=static_cast<const Plane &>(*face.surface).frame();
