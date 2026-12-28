@@ -1,4 +1,5 @@
 #include "fk_cap_offset.h"
+#include "fk_shell_draft.h"
 #include "fk_curve_ops.h"
 #include "fk_offset.h"
 #include "fk_curve_fit_bounds.h"
@@ -1394,18 +1395,26 @@ std::optional<Vec3> tangentVertex(const std::vector<SeamSurface> &entries, const
 // per un bordo preciso con piccolo diedro reale il chiamante lo riduce.
 // Il budget geometrico resta distinto e viene verificato sotto.
 Vec3 tolerantSeamPoint(Vec3 point, std::vector<SeamSurface> surfaces, double tolerance, double reach,
-                       double regularization = kSeamAngularStabilization*kSeamAngularStabilization) {
+                       double regularization = kSeamAngularStabilization*kSeamAngularStabilization,
+                       bool refineTransverse = false) {
     const Vec3 start = point;
     Vec3 best = point;
+    refineTransverse = refineTransverse && std::any_of(surfaces.begin(), surfaces.end(), [](const SeamSurface &at) {
+        return at.surface->type() == SurfaceType::BSpline;
+    });
+    bool refine = false;
     double bestResidual = std::numeric_limits<double>::infinity();
     for (int iteration = 0; iteration < 40; ++iteration) {
         double system[3][4]{};
         double worst = 0.0;
+        Vec3 normals[3];
+        int count=0;
         for (auto &entry : surfaces) {
             Vec3 jet[4];
             entry.uv = projectLocal(*entry.surface, point, entry.uv, entry.offset, jet);
             const Vec3 n = normalized(cross(jet[Surface::derivativeIndex(1, 0, 1)],
                                              jet[Surface::derivativeIndex(0, 1, 1)]));
+            if (count<3) normals[count++]=n;
             const double residual = dot(n, jet[0] - point);
             worst = std::max(worst, distance(jet[0], point));
             for (int i = 0; i < 3; ++i) {
@@ -1413,13 +1422,21 @@ Vec3 tolerantSeamPoint(Vec3 point, std::vector<SeamSurface> surfaces, double tol
                 system[i][3] += n[i] * residual;
             }
         }
+        // Per due appoggi trasversali o un vertice di rango pieno,
+        // il richiamo al seme può fermare la correzione prima della
+        // convergenza. Dopo lo stallo smorzare il passo, mantenendo
+        // lo stesso ramo UV, il raggio di ricerca e il residuo in 3D.
+        const bool transverse=refineTransverse && (surfaces.size()==2 ?
+            norm(cross(normals[0],normals[1]))>kSeamAngularStabilization :
+            surfaces.size()==3 && std::abs(dot(normals[2],cross(normals[0],normals[1])))>kSeamAngularStabilization);
+        if (refine && !transverse) break;
         if (worst < bestResidual) {
             bestResidual = worst;
             best = point;
         }
         for (int i = 0; i < 3; ++i) {
             system[i][i] += regularization;
-            system[i][3] -= regularization * (point-start)[i];
+            if (!refine) system[i][3] -= regularization * (point-start)[i];
         }
         // Sistema 3x3 definito positivo; pivot per evitare di dipendere
         // dall'orientamento del modello rispetto agli assi globali.
@@ -1438,6 +1455,13 @@ Vec3 tolerantSeamPoint(Vec3 point, std::vector<SeamSurface> surfaces, double tol
         }
         const Vec3 correction(system[0][3], system[1][3], system[2][3]);
         if (norm(correction) < 1e-10) {
+            // Applicare il secondo passo a tutto il tratto trasversale.
+            // Una soglia sul residuo lo attiverebbe solo a tratti e
+            // introdurrebbe un salto nella curva di intersezione.
+            if (transverse && !refine) {
+                refine=true;
+                continue;
+            }
             if (worst <= tolerance) return point;
             break;
         }
@@ -2127,7 +2151,7 @@ static SurfacePtr offsetSurfaceImpl(const Surface &surface, double d, const Inte
         const auto &cap = static_cast<const CapOffsetSurface &>(surface);
         const double total = cap.offset() + d;
         if (total == 0.) result = cap.basis();
-        else result = std::make_shared<CapOffsetSurface>(cap.basis(), total);
+        else result = std::make_shared<CapOffsetSurface>(cap.basis(), total, cap.kind());
         break;
     }
     case SurfaceType::BSpline:
@@ -3504,7 +3528,19 @@ static void closeDraftLoops(detail::RawModel &model, const std::map<std::pair<in
     }
 }
 
+static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> &specifications,
+                                double tolerance,OffsetExtension extension,bool exactShell);
+
 OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> &specifications, double tolerance, OffsetExtension extension) {
+    return joinedFaces(input,specifications,tolerance,extension,false);
+}
+
+OffsetResult detail::offsetShellFaces(const Body &body,const std::vector<FaceOffset> &faces,double tolerance) {
+    return joinedFaces(body,faces,tolerance,OffsetExtension::Polynomial,true);
+}
+
+static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> &specifications,
+                                double tolerance,OffsetExtension extension,bool exactShell) {
     const bool continueSupports=extension==OffsetExtension::CurvatureContinuous;
     const auto regular=[](const SeamSurface &entry) { return detail::regularOffset(*entry.surface,entry.offset,entry.uv); };
     if (specifications.empty() || !(tolerance > 0.0) || !std::isfinite(tolerance))
@@ -3595,7 +3631,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             spec.face = f;
             pieces.push_back(spec);
         }
-        auto result = offsetJoinedFaces(split, pieces, tolerance, extension);
+        auto result = joinedFaces(split, pieces, tolerance, extension, exactShell);
         result.history = BodyHistory::compose(splitHistory, result.history, 0);
         return result;
     }
@@ -4210,7 +4246,8 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             try { point = seamPoint(seed,active,seamTolerance,seamReach); }
             catch(const std::domain_error &) { point = tolerantSeamPoint(seed,active,localTolerance,seamReach,1e-10); }
         } else if (localTolerance > seamTolerance && !trihedral) {
-            point = tolerantSeamPoint(seed,active,localTolerance,seamReach);
+            point = tolerantSeamPoint(seed,active,localTolerance,seamReach,
+                                      kSeamAngularStabilization*kSeamAngularStabilization,exactShell);
         } else {
             point = seamPoint(seed,active,seamTolerance,seamReach);
         }
@@ -4420,7 +4457,7 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
             const double fraction = (t - edge.range.lo) / edge.range.length();
             const Vec3 seed = initial(t) + (1.0 - fraction) * delta0 + fraction * delta1;
             return stabilize
-                ? tolerantSeamPoint(seed, incident(t, seed), localTolerance, seamReach, seamRegularization)
+                ? tolerantSeamPoint(seed, incident(t, seed), localTolerance, seamReach, seamRegularization,exactShell)
                 : seamPoint(seed, incident(t, seed), seamTolerance, seamReach);
         };
         const bool unchanged = replacing && !specs.at(body.finFace(uses[0]).index).replacement
@@ -4898,7 +4935,27 @@ OffsetResult offsetJoinedFaces(const Body &input, const std::vector<FaceOffset> 
                                                                          revolution.axisDirection());
                     }
                 }
-                raw.surface = offsetSurfaceImpl(*fitSupport, signedDistance, ur, vr, tolerance, false, !continueSupports, work);
+                if (exactShell && fitSupport->type()==SurfaceType::BSpline &&
+                    !fitSupport->isUPeriodic() && !fitSupport->isVPeriodic()) {
+                    // L'intersezione ha già determinato le SP-curve su S+dN.
+                    // Conservarne la base anche sul dominio prolungato, se
+                    // il certificato copre ciascuna campata del supporto.
+                    const auto &s=static_cast<const BSplineSurface &>(*fitSupport);
+                    requireOffsetBelowCurvature(s,signedDistance,ur,vr);
+                    requireContinuousNormals(s,signedDistance,ur,vr,tolerance);
+                    try {
+                        auto basis=std::static_pointer_cast<const BSplineSurface>(fitSupport);
+                        if (ur.lo<s.uDomain().lo || ur.hi>s.uDomain().hi ||
+                            vr.lo<s.vDomain().lo || vr.hi>s.vDomain().hi)
+                            basis=std::make_shared<BSplineSurface>(extendBSplineSurface(s,ur,vr));
+                        raw.surface=std::make_shared<CapOffsetSurface>(basis,signedDistance,CapOffsetSurface::Kind::Freeform);
+                    } catch (const std::domain_error &) {
+                        // La finestra rettangolare può contenere singolarità
+                        // esterne al rifilo. Rimane il percorso preesistente.
+                    }
+                }
+                if (!raw.surface)
+                    raw.surface = offsetSurfaceImpl(*fitSupport, signedDistance, ur, vr, tolerance, false, !continueSupports, work);
             }
         } catch (const OffsetCurvatureError &failure) {
             const auto point = spec.replacement ? std::nullopt : curvatureSourcePoint(body, FaceId{index}, failure);

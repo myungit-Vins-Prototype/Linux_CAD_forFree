@@ -542,7 +542,8 @@ Box faceBox(const Body &body, FaceId face) {
     const Surface &surface = *body.face(face).surface;
     if (surface.type() == SurfaceType::CapOffset) {
         const auto &cap = static_cast<const CapOffsetSurface &>(surface);
-        for (int i=0;i<3;++i) for (int j=0;j<3;++j) box.add(cap.basis()->pole(i,j));
+        for (int i=0;i<cap.basis()->uPoleCount();++i)
+            for (int j=0;j<cap.basis()->vPoleCount();++j) box.add(cap.basis()->pole(i,j));
         return box.padded(std::abs(cap.offset()));
     }
     if (surface.type() == SurfaceType::Sphere) {

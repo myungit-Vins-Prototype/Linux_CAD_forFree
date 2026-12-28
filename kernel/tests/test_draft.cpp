@@ -6475,3 +6475,195 @@ FK_TEST(DraftPolarChannelOnPentagonalPrism) {
         }
     }
 }
+
+namespace {
+Body freeLid(int mode, std::vector<FaceId> &sides) {
+    auto part = makeBox(Frame3(), 30., 25., 20.);
+    for (auto id : part.faces()) {
+        auto &f = part.face(id);
+        const auto n = f.surface->normal(0, 0) * (f.sense ? 1. : -1.);
+        if (n.z() < -.5) continue;
+        if (n.z() < .5) {
+            sides.push_back(id);
+            continue;
+        }
+        auto knots = [&](double l) {
+            std::vector<double> k(4, 0.);
+            if (mode == 1)
+                for (int i = 0; i < 5; ++i)
+                    k.push_back(.5 * l + (i - 2) * 4.);
+            k.resize(k.size() + 4, l);
+            return k;
+        };
+        auto ku = knots(30.), kv = knots(25.);
+        const int size = int(ku.size()) - 4;
+        std::vector<Vec3> poles;
+        std::vector<double> weights;
+        for (int i = 0; i < size; ++i)
+            for (int j = 0; j < size; ++j) {
+                double x = (ku[i + 1] + ku[i + 2] + ku[i + 3]) / 3., y = (kv[j + 1] + kv[j + 2] + kv[j + 3]) / 3.;
+                bool bump = mode == 1 ? (i == 4 && j == 4) : (i && j && i < 3 && j < 3);
+                const double phase = 21. + 13.*i + 23.*j;
+                const double h = mode == 3 ? 4.*std::sin(phase) : 3.;
+                poles.push_back({x, y, 20. + (bump ? h : 0.)});
+                if (mode == 2) weights.push_back(bump ? 1.5 : 1.);
+                if (mode == 3) weights.push_back(bump ? 1. + .22*std::cos(phase) : 1.);
+            }
+        f.surface = std::make_shared<BSplineSurface>(3, 3, ku, kv, size, size, poles, weights);
+        f.sense = true;
+        for (auto fin : part.loopFins(f.loops.front()))
+            part.fin(fin).pcurve.reset();
+    }
+    computePCurves(part);
+    return part;
+}
+
+void verifyFreeParallel(const Body &shell, double t, int expected = 1) {
+    int count = 0;
+    for (auto id : shell.faces()) {
+        const auto *patch = dynamic_cast<const CapOffsetSurface *>(shell.face(id).surface.get());
+        if (!patch || patch->kind() != CapOffsetSurface::Kind::Freeform) continue;
+        ++count;
+        const auto &s = *patch->basis();
+        FK_CHECK_NEAR(std::abs(patch->offset()), t, linearResolution());
+        for (double a : {.07, .3, .5, .75, .93})
+            for (double b : {.1, .4, .5, .78, .9}) {
+                const double u = s.uDomain().lo + a * s.uDomain().length();
+                const double v = s.vDomain().lo + b * s.vDomain().length();
+                const auto n = s.normal(u, v);
+                FK_CHECK_NEAR(distance(patch->point(u, v), s.point(u, v) + patch->offset() * n), 0., linearResolution());
+                FK_CHECK_NEAR(distance(patch->normal(u, v), n), 0., linearResolution());
+            }
+    }
+    FK_CHECK(count == expected);
+}
+} // namespace
+
+FK_TEST(DraftFreeformParallel) {
+    // Il coperchio è rispettivamente una bicubica, una spline C2 a
+    // 36 campate e una NURBS razionale. I riferimenti sono integrali
+    // indipendenti in coordinate fisiche (docs/sformo-verifiche.md).
+    struct Case {
+        int mode;
+        double t, solid, closed, open;
+    };
+    for (const auto &test :
+         {Case{0, .7, 14908.8405174804, 2385.3584253017, 1913.6763499289}, Case{1, .7, 14397.6, 2371.7999037775, 1900.1178284047},
+          Case{2, .7, 14995.9537329229, 2388.5998249559, 1916.9177495831},
+          Case{3, .68, 14715.2557191758, 2360.8176741182, 1900.6188602681},
+          Case{1, 3.999, 14397.6, 10147.445376947, 8670.7010028902}}) {
+        std::vector<FaceId> sides;
+        const auto src = freeLid(test.mode, sides);
+        FK_CHECK(checkBody(src, {true, true, true}).empty());
+        for (auto pose : {Transform3(), draftPose, capMirror}) {
+            const auto part = readBodyBinary(writeBodyBinary(transformBody(src, pose)));
+            const auto up = pose.applyToVector(draftZ);
+            BodyHistory history;
+            const auto solid =
+                readBodyBinary(writeBodyBinary(draftFaces(part, sides, pose.applyToPoint({}), up, std::atan(test.mode == 3 ? .008 : .03), &history)));
+            checkDraftVolume(solid, test.solid);
+            for (bool open : {false, true}) {
+                std::vector<FaceId> removed;
+                if (open)
+                    for (auto id : solid.faces()) {
+                        auto &face = solid.face(id);
+                        if (face.surface->type() == SurfaceType::Plane &&
+                            dot(face.surface->normal(0, 0), up) * (face.sense ? 1. : -1.) < -.99)
+                            removed.push_back(id);
+                    }
+                FK_CHECK(removed.size() == (open ? 1u : 0u));
+                const auto shell = readBodyBinary(writeBodyBinary(shellBody(solid, removed, test.t, &history)));
+                checkDraftVolume(shell, open ? test.open : test.closed);
+                verifyFreeParallel(shell, test.t);
+                for (auto id : shell.faces())
+                    FK_CHECK(!history.origins(EntityKind::Face, id.index).empty());
+                if (test.t > 3.) FK_CHECK_THROWS(shellBody(solid, removed, 4.001));
+            }
+        }
+    }
+    // Due supporti biquadratici trasversali. Il tiro obliquo conserva
+    // il piano di simmetria x=z che separa i due integrali di volume.
+    auto box = makeBox(Frame3(), 20., 25., 20.);
+    std::vector<FaceId> sides;
+    for (auto id : box.faces()) {
+        auto &f = box.face(id);
+        const auto n = f.surface->normal(0, 0) * (f.sense ? 1. : -1.);
+        if (std::abs(n.y()) > .5) {
+            sides.push_back(id);
+            continue;
+        }
+        if (n.z() > .5 || n.x() > .5) continue;
+        const bool front = n.x() < -.5;
+        std::vector<double> ku{0, 0, 0, 20, 20, 20}, kv{0, 0, 0, 25, 25, 25};
+        std::vector<Vec3> poles;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const double x = i * 10., y = j * 12.5, z = (i == 1 && j == 1) ? -6. : 0.;
+                poles.push_back(front ? Vec3(z, y, x) : Vec3(x, y, z));
+            }
+        f.surface = std::make_shared<BSplineSurface>(2, 2, ku, kv, 3, 3, poles);
+        f.sense = front;
+        for (auto fin : box.loopFins(f.loops.front()))
+            box.fin(fin).pcurve.reset();
+    }
+    computePCurves(box);
+    FK_CHECK(checkBody(box, {true, true, true}).empty());
+    for (auto pose : {Transform3(), draftPose, capMirror}) {
+        const auto part = readBodyBinary(writeBodyBinary(transformBody(box, pose)));
+        const auto pull = pose.applyToVector(normalized(Vec3(1., 0., 1.)));
+        const auto solid = readBodyBinary(writeBodyBinary(
+            draftFaces(part, sides, pose.applyToPoint({}), pull, std::atan(.06 * std::sqrt(2.)))));
+        checkDraftVolume(solid, 9703.9890720435);
+        const auto shell = readBodyBinary(writeBodyBinary(shellBody(solid, {}, .7)));
+        checkDraftVolume(shell, 1727.5746699861);
+        verifyFreeParallel(shell, .7, 2);
+    }
+}
+
+FK_TEST(DraftPythagoreanWall) {
+    // C' = 12(1-u²,2u). Lunghezza 16. L'arco sostituisce un angolo
+    // retto e agli altri tre vertici l'offset si interseca a spigolo vivo.
+    ProfileLoop p{{draftLine({0, 0}, {12, 0}), draftSpline({{12, 0}, {16, 0}, {20, 4}, {20, 12}}, false),
+                   draftLine({20, 12}, {20, 25}), draftLine({20, 25}, {0, 25}), draftLine({0, 25}, {0, 0})}};
+    auto src = makeExtrusion(Frame3(), {p, {}}, 12.);
+    for (double rate : {.03, -.05})
+        for (auto pose : {Transform3(), draftPose, capMirror}) {
+            auto volume = [&](double t) {
+                const double d = t * std::hypot(1., rate);
+                auto primitive = [&](double z) {
+                    return 480.8 * z - 86. * (d * z + .5 * rate * z * z) +
+                           (3. + kPi / 4.) * (d * d * z + d * rate * z * z + rate * rate * z * z * z / 3.);
+                };
+                return primitive(12. - t) - primitive(t);
+            };
+            auto part = readBodyBinary(writeBodyBinary(transformBody(src, pose)));
+            const auto up = pose.applyToVector(draftZ);
+            auto solid = readBodyBinary(
+                writeBodyBinary(draftFaces(part, draftSideFaces(part, up), pose.applyToPoint({}), up, std::atan(rate))));
+            checkDraftVolume(solid, volume(0.));
+            int walls = 0;
+            for (auto id : solid.faces()) {
+                auto &face = solid.face(id);
+                const auto *s = dynamic_cast<const BSplineSurface *>(face.surface.get());
+                if (!s) continue;
+                FK_CHECK(s->uDegree() == 5 && s->vDegree() == 1 && s->isRational());
+                ++walls;
+            }
+            FK_CHECK(walls == 1);
+            auto shell = readBodyBinary(writeBodyBinary(shellBody(solid, {}, .7)));
+            verifyFreeParallel(shell, .7);
+            checkDraftVolume(shell, volume(0.) - volume(.7));
+            int contacts = 0;
+            for (auto id : shell.faces()) {
+                const auto &f = shell.face(id);
+                if (f.surface->type() == SurfaceType::Plane) continue;
+                for (auto fin : shell.loopFins(f.loops.front())) {
+                    const auto &adj = shell.face(shell.finFace(shell.otherFin(fin)));
+                    if (std::abs(dot(adj.surface->normal(0, 0), up)) > .9) continue;
+                    checkDraftTangency(shell, fin);
+                    ++contacts;
+                }
+            }
+            FK_CHECK(contacts == 4);
+        }
+}

@@ -441,6 +441,97 @@ struct Joint {
     }
 };
 
+// Sulle tracce con odografo pitagorico la normale è razionale.
+// Risolvere il quadrato in Bernstein dal primo coefficiente e
+// ricontrollare TUTTI i coefficienti, anche quelli non usati nel solve.
+std::optional<BernsteinPolynomial> speedFactor(const BernsteinPolynomial &square) {
+    const auto &c = square.coefficients();
+    if (!(c.front() > 0.)) return {};
+    const int n = square.degree() / 2;
+    auto choose = [](int n, int k) {
+        double value = 1.;
+        for (int i = 1; i <= k; ++i)
+            value = value * (n - i + 1) / i;
+        return value;
+    };
+    std::vector<double> a(n + 1);
+    a[0] = std::sqrt(c.front());
+    for (int k = 1; k <= n; ++k) {
+        double value = choose(2 * n, k) * c[k];
+        for (int j = 1; j < k; ++j)
+            value -= choose(n, j) * choose(n, k - j) * a[j] * a[k - j];
+        a[k] = value / (2. * choose(n, k) * a[0]);
+        if (!(a[k] > 0.)) return {};
+    }
+    const BernsteinPolynomial speed(a);
+    const auto check = speed * speed;
+    for (int j = 0; j <= 2 * n; ++j)
+        if (!(std::abs(check.coefficients()[j] - c[j]) <= angularResolution() * check.coefficients()[j])) return {};
+    return speed;
+}
+
+SurfacePtr rationalWall(const Wall &w, Joint &first, Joint &last, const Vec3 &pull, double low, double high) {
+    const auto *curve = dynamic_cast<const BSplineCurve<3> *>(w.curve.get());
+    if (!curve || w.slope == 0. || w.apex || w.tilted || w.neutralJet || w.knots.size() != 2 || first.conic || last.conic ||
+        curve->degree() < 3 || curve->degree() > 8)
+        return {};
+    const auto pieces = curve->cachedBezierSegments();
+    if (pieces->size() != 1) return {};
+    const auto &c = pieces->front();
+    if (c.domain().lo != w.range.lo || c.domain().hi != w.range.hi) return {};
+    // Con sezioni affini in h basta controllare i due estremi
+    // per escludere lo scorrimento dei giunti lungo la traccia.
+    for (auto *joint : {&first, &last})
+        for (auto end : joint->ends)
+            if (end.wall->tilted || end.wall->fold || end.wall->apex) return {};
+    using P = BernsteinPolynomial;
+    const auto origin = c.poles().front();
+    const P weight(c.isRational() ? c.weights() : std::vector<double>{1.});
+    std::array<P, 3> path, tangent, normal;
+    for (int k = 0; k < 3; ++k) {
+        std::vector<double> values;
+        for (int i = 0; i <= c.degree(); ++i)
+            values.push_back((c.poles()[i][k] - origin[k]) * c.weight(i));
+        path[k] = P(values);
+        tangent[k] = path[k].derivative() * weight;
+        if (c.isRational()) tangent[k] = tangent[k] - path[k] * weight.derivative();
+    }
+    for (int k = 0; k < 3; ++k) {
+        const int i = (k + 1) % 3, j = (k + 2) % 3;
+        normal[k] = tangent[i] * pull[j] - tangent[j] * pull[i];
+    }
+    auto speed = speedFactor(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+    if (!speed) return {};
+    for (double h : {low, high})
+        if (first.trim(w, 0, h, pull, low) != w.range.lo || last.trim(w, 1, h, pull, low) != w.range.hi) return {};
+    const int degree = c.degree() + speed->degree();
+    const auto den = (weight * (*speed)).elevated(degree);
+    std::vector<Vec3> poles(2 * (degree + 1));
+    std::vector<double> weights(poles.size());
+    for (int j : {0, 1}) {
+        const double h = j ? high : low;
+        P advance({0.});
+        for (int k = 0; k < 3; ++k) {
+            const auto num =
+                path[k] * (*speed) + den * ((h - low) * pull[k]) - (normal[k] * weight).elevated(degree) * (h * w.sign * w.slope);
+            advance = advance + (num.derivative() * den - num * den.derivative()) * tangent[k];
+            for (int i = 0; i <= degree; ++i) {
+                const double a = den.coefficients()[i];
+                weights[2 * i + j] = a;
+                poles[2 * i + j][k] = origin[k] + num.coefficients()[i] / a;
+            }
+        }
+        // Segno della proiezione della derivata lungo la tangente
+        // originaria. Una mancata prova rinvia ai controlli del profilo.
+        for (double a : advance.coefficients())
+            if (!(a > 0.)) return {};
+    }
+    std::vector<double> knots(degree + 1, w.range.lo);
+    knots.resize(2 * degree + 2, w.range.hi);
+    return std::make_shared<BSplineSurface>(degree, 1, knots, std::vector<double>{low, low, high, high}, degree + 1, 2, poles,
+                                            weights);
+}
+
 SurfacePtr fitWall(const Wall &w, Joint &first, Joint &last, const Vec3 &pull, double low, double high) {
     // low resta la quota della curva di riferimento anche se il
     // raccordo finisce prima della base dal lato negativo.
@@ -473,6 +564,7 @@ SurfacePtr fitWall(const Wall &w, Joint &first, Joint &last, const Vec3 &pull, d
         double deviation=0.;
         return fitMappingSurface({w.range.lo,middle,w.range.hi},levels,value,{},linearResolution()*.1,deviation,.005,5);
     }
+    if (auto wall=rationalWall(w,first,last,pull,low,high)) return wall;
     const auto &cuts = w.knots;
     // Una spline può contenere spigoli anche se forma un solo bordo chiuso.
     // Prolunga separatamente le due Bézier ai lati di ciascuno spigolo:

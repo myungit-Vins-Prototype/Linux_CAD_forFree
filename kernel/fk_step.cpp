@@ -1190,7 +1190,7 @@ private:
                 return std::make_shared<ToroidalSurface>(c.frame(), c.majorRadius(), c.minorRadius() + d);
             }
             case SurfaceType::BSpline:
-                return std::make_shared<CapOffsetSurface>(std::static_pointer_cast<const BSplineSurface>(base),d);
+                return CapOffsetSurface::fromSpline(std::static_pointer_cast<const BSplineSurface>(base),d);
             default: throw std::domain_error("STEP: superficie offset di una superficie libera (non gestita)");
             }
         }

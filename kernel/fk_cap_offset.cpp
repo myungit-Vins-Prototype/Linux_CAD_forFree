@@ -1,12 +1,224 @@
 #include "fk_cap_offset.h"
 #include "fk_precision.h"
 #include "fk_intersect.h"
+#include "fk_cancel.h"
+#include "fk_surface_bound_math.h"
 #include <cmath>
 #include <stdexcept>
 
 namespace ForgeCad::Kernel {
 
-CapOffsetSurface::CapOffsetSurface(BSplineSurfacePtr basis, double d) : basis_(std::move(basis)), offset_(d) {
+namespace {
+// Pezza omogenea locale. Gli intervalli includono l'arrotondamento
+// di differenze, divisioni e suddivisioni a partire dai poli Bezier.
+using namespace detail::surface_bounds;
+using H = std::array<I, 4>;
+using V = std::array<I, 3>;
+
+I square(I x) {
+    I q = x * x;
+    if (x.lo <= 0. && x.hi >= 0.) q.lo = 0.;
+    return q;
+}
+I scalar(const V &a, const V &b) {
+    I sum;
+    for (int k = 0; k < 3; ++k)
+        sum = sum + (&a == &b ? square(a[k]) : a[k] * b[k]);
+    return sum;
+}
+
+// Il certificato usa lo stesso riferimento per tutte le pezze.
+// Gli assi sono costruiti per intervalli: anche una rotazione con
+// arrotondamento non deve far sottostimare la curvatura.
+struct Axes {
+    V a, b, c;
+    bool valid = false;
+    static V unit(V x) {
+        const auto n = scalar(x, x);
+        if (!finite(n) || n.lo <= 0.) return {};
+        const auto len = outward(std::sqrt(n.lo), std::sqrt(n.hi));
+        for (auto &component : x)
+            component = component / len;
+        return x;
+    }
+    static V wedge(const V &x, const V &y) {
+        V z;
+        for (int k = 0; k < 3; ++k) {
+            const int i = (k + 1) % 3, j = (k + 2) % 3;
+            z[k] = x[i] * y[j] - x[j] * y[i];
+        }
+        return z;
+    }
+    explicit Axes(const BSplineSurface &s) {
+        const auto x = s.pole(s.uPoleCount() - 1, 0) - s.pole(0, 0);
+        const auto y = s.pole(0, s.vPoleCount() - 1) - s.pole(0, 0);
+        a = unit({I(x.x()), I(x.y()), I(x.z())});
+        c = unit(wedge(a, {I(y.x()), I(y.y()), I(y.z())}));
+        b = wedge(c, a);
+        valid = scalar(b, b).lo > 0.;
+    }
+};
+
+struct Net {
+    int m, n;
+    std::vector<H> poles;
+    Net(int rows, int cols) : m(rows), n(cols), poles(std::size_t(m) * n) {}
+    H &at(int i, int j) { return poles[i * n + j]; }
+    explicit Net(const BSplineSurface &s, const Axes *frame = nullptr) : Net(s.uPoleCount(), s.vPoleCount()) {
+        const auto origin = s.pole(0, 0);
+        for (int i = 0; i < m; ++i)
+            for (int j = 0; j < n; ++j) {
+                auto &a = at(i, j);
+                a[3] = I(s.weight(i, j));
+                auto p = s.pole(i, j);
+                V local;
+                for (int k = 0; k < 3; ++k)
+                    local[k] = (I(p[k]) - I(origin[k])) * a[3];
+                if (frame && frame->valid) local = {scalar(local, frame->a), scalar(local, frame->b), scalar(local, frame->c)};
+                for (int k = 0; k < 3; ++k)
+                    a[k] = local[k];
+            }
+    }
+    H hull() const {
+        H box = poles.front();
+        for (const auto &a : poles)
+            for (int k = 0; k < 4; ++k) {
+                box[k].lo = std::min(box[k].lo, a[k].lo);
+                box[k].hi = std::max(box[k].hi, a[k].hi);
+            }
+        return box;
+    }
+    Net derivative(bool u) const {
+        if ((u ? m : n) == 1) return Net(1, 1);
+        Net d(m - u, n - !u);
+        for (int i = 0; i < d.m; ++i)
+            for (int j = 0; j < d.n; ++j)
+                for (int k = 0; k < 4; ++k)
+                    d.at(i, j)[k] = (poles[(i + u) * n + j + !u][k] - poles[i * n + j][k]) * I((u ? m : n) - 1);
+        return d;
+    }
+    void split(bool u, Net &left, Net &right) const {
+        const int dim = u ? m : n;
+        std::vector<H> row(dim);
+        for (int j = 0; j < (u ? n : m); ++j) {
+            auto index = [&](int i) { return u ? i * n + j : j * n + i; };
+            for (int i = 0; i < dim; ++i)
+                row[i] = poles[index(i)];
+            for (int r = 0; r < dim; ++r) {
+                left.poles[index(r)] = row.front();
+                right.poles[index(dim - 1 - r)] = row[dim - 1 - r];
+                for (int i = 1; i < dim - r; ++i)
+                    for (int k = 0; k < 4; ++k)
+                        row[i - 1][k] = (row[i - 1][k] + row[i][k]) * I(.5);
+            }
+        }
+    }
+};
+
+// Derivate rispetto ai parametri normalizzati della sottocella.
+// Il segno dei minori non dipende dalla scala dei due parametri.
+struct Bounds {
+    V normal;
+    I minor, det;
+    bool regular = false;
+    Bounds(const Net &piece, double d) {
+        const auto a = piece.hull();
+        if (!(a[3].lo > 0.)) return;
+        const auto du = piece.derivative(true), dv = piece.derivative(false);
+        const auto b = du.hull(), c = dv.hull();
+        V p, u, v, w;
+        for (int k = 0; k < 3; ++k) {
+            p[k] = a[k] / a[3];
+            u[k] = (b[k] - p[k] * b[3]) / a[3];
+            v[k] = (c[k] - p[k] * c[3]) / a[3];
+        }
+        for (int k = 0; k < 3; ++k) {
+            const int i = (k + 1) % 3, j = (k + 2) % 3;
+            w[k] = u[i] * v[j] - u[j] * v[i];
+        }
+        const I area = scalar(w, w);
+        if (!finite(area) || !(area.lo > 0.)) return;
+        const I length = outward(std::sqrt(area.lo), std::sqrt(area.hi));
+        for (int k = 0; k < 3; ++k)
+            normal[k] = w[k] / length;
+        regular = true;
+        // I - d II definita positiva equivale a 1-d*k_i > 0
+        // su entrambe le direzioni principali, anche a metrica obliqua.
+        auto form = [&](const V &x, const V &y, const H &h) {
+            V second;
+            // I termini della regola del quoziente lungo Su e Sv
+            // hanno prodotto scalare nullo con la normale.
+            for (int k = 0; k < 3; ++k)
+                second[k] = (h[k] - p[k] * h[3]) / a[3];
+            return scalar(x, y) - I(d) * scalar(second, normal);
+        };
+        minor = form(u, u, du.derivative(true).hull());
+        const I mixed = form(u, v, du.derivative(false).hull());
+        det = minor * form(v, v, dv.derivative(false).hull()) - square(mixed);
+    }
+};
+
+bool certify(const Net &net, double d, int depth, int &remaining) {
+    cancellationPoint();
+    if (--remaining < 0) return false;
+    const Bounds b(net, d);
+    if (b.regular && finite(b.minor) && finite(b.det)) {
+        if (b.minor.lo > 0. && b.det.lo > 0.) return true;
+        if (b.minor.hi <= 0. || b.det.hi <= 0.) return false;
+    }
+    if (!depth) return false;
+    Net left(net.m, net.n), right(net.m, net.n);
+    net.split(depth % 2 == 0, left, right);
+    return certify(left, d, depth - 1, remaining) && certify(right, d, depth - 1, remaining);
+}
+Box freeBounds(const BSplineSurface &patch, double d) {
+    Box result;
+    for (int i = 0; i < patch.uPoleCount(); ++i)
+        for (int j = 0; j < patch.vPoleCount(); ++j)
+            result.add(patch.pole(i, j));
+    if (patch.uPoleCount() != patch.uDegree() + 1 || patch.vPoleCount() != patch.vDegree() + 1) return result.padded(std::abs(d));
+    const Bounds b(Net(patch), d);
+    if (!b.regular) return result.padded(std::abs(d));
+    for (int k = 0; k < 3; ++k) {
+        const I extent = I(result.lo[k], result.hi[k]) + I(d) * b.normal[k];
+        result.lo[k] = extent.lo;
+        result.hi[k] = extent.hi;
+    }
+    return result;
+}
+} // namespace
+
+SurfacePtr CapOffsetSurface::fromSpline(BSplineSurfacePtr basis, double d) {
+    try {
+        return std::make_shared<CapOffsetSurface>(basis, d);
+    } catch (const std::domain_error &) {
+        return std::make_shared<CapOffsetSurface>(std::move(basis), d, Kind::Freeform);
+    }
+}
+
+CapOffsetSurface::CapOffsetSurface(BSplineSurfacePtr basis, double d, Kind kind) : basis_(std::move(basis)), offset_(d), kind_(kind) {
+    if (kind_ == Kind::Freeform) {
+        if (!basis_ || !std::isfinite(d) || basis_->isUPeriodic() || basis_->isVPeriodic())
+            throw std::domain_error("parallela: serve una base NURBS non periodica e una distanza finita");
+        // Il limite di lavoro va applicato prima di allocare la cache
+        // delle pezze, anche quando si rilegge una base esterna.
+        const auto nu = basis_->uBreakpoints(basis_->uDomain()).size() - 1;
+        const auto nv = basis_->vBreakpoints(basis_->vDomain()).size() - 1;
+        if (!nu || !nv || nu > 32768 / nv ||
+            std::size_t(basis_->uDegree() + 1) > 4000000 / nu / nv / std::size_t(basis_->vDegree() + 1))
+            throw std::domain_error("parallela: troppe campate per certificare la curvatura");
+        const auto lines = basis_->cachedSharpKnotLines();
+        if (!lines->u.empty() || !lines->v.empty())
+            throw std::domain_error("parallela: dividere la superficie lungo le discontinuità di tangente");
+        const Axes frame(*basis_);
+        int budget = 32768;
+        const auto patches = basis_->cachedBezierPatches();
+        for (const auto &patch : *patches)
+            if (!certify(Net(patch, &frame), d, 24, budget))
+                throw std::domain_error("parallela: impossibile garantire una parete regolare su tutta la superficie");
+        return;
+    }
+
     auto require = [](bool ok) {
         if (!ok) throw std::domain_error("calotta: base incompatibile con la superficie parallela");
     };
@@ -112,6 +324,7 @@ CapOffsetSurface::CapOffsetSurface(BSplineSurfacePtr basis, double d) : basis_(s
 }
 
 Box CapOffsetSurface::patchBounds(const BSplineSurface &patch) const {
+    if (kind_ == Kind::Freeform) return freeBounds(patch, offset_);
     // Restrizione del numeratore P della normale per polarizzazione
     // quadratica. La norma massima è limitata dai nove coefficienti,
     // la minima dalla proiezione su qualunque versore fisso.
@@ -172,7 +385,18 @@ void bernstein(double u, double p[3][3]) {
 
 void CapOffsetSurface::evaluate(double u, double v, int order, Vec3 *out) const {
     if (order < 0 || order > 32) throw std::invalid_argument("calotta: ordine di derivazione non supportato");
-    basis_->evaluate(u, v, order, out);
+    std::array<Vec3, 16> buffer;
+    std::vector<Vec3> storage;
+    const bool freeform = kind_ == Kind::Freeform;
+    if (freeform && order > 2) storage.resize((order + 2) * (order + 2));
+    Vec3 *jet = storage.empty() ? buffer.data() : storage.data();
+    double factorial[34] = {1.};
+    if (freeform) {
+        basis_->evaluate(u, v, order + 1, jet);
+        for (int i = 1; i <= order + 1; ++i)
+            factorial[i] = i * factorial[i - 1];
+    } else
+        basis_->evaluate(u, v, order, out);
     double pu[3][3], pv[3][3];
     bernstein(u, pu);
     bernstein(v, pv);
@@ -191,9 +415,19 @@ void CapOffsetSurface::evaluate(double u, double v, int order, Vec3 *out) const 
             if (j > 0) fj *= j;
             auto &term = at(i, j);
             Vec3 p;
-            if (i <= 2 && j <= 2)
+            if (freeform) {
+                // Serie di Taylor di Su x Sv, poi normalizzazione con
+                // la stessa ricorrenza della calotta. Nessuna differenza finita.
+                const auto jetAt = [&](int a, int b) { return jet[derivativeIndex(a, b, order + 1)]; };
+                out[derivativeIndex(i, j, order)] = jetAt(i, j);
+                for (int l = 0; l <= i; ++l)
+                    for (int m = 0; m <= j; ++m)
+                        p += cross(jetAt(l + 1, m), jetAt(i - l, j - m + 1)) /
+                             (factorial[l] * factorial[m] * factorial[i - l] * factorial[j - m]);
+            } else if (i <= 2 && j <= 2)
                 for (int l = 0; l < 3; ++l)
-                    for (int m = 0; m < 3; ++m) p += pu[i][l] * pv[j][m] * normalNet_[l * 3 + m];
+                    for (int m = 0; m < 3; ++m)
+                        p += pu[i][l] * pv[j][m] * normalNet_[l * 3 + m];
             if (!i && !j) {
                 term.length = norm(p);
                 term.n = normalized(p);

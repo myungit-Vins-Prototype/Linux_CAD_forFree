@@ -130,6 +130,7 @@ constexpr std::uint32_t kByteOrder = 0x01020304;  // letto come e' scritto: stes
 enum Record : std::uint8_t { Curve2 = 1, Curve3 = 2, SurfaceRecord = 3, EndOfGeometry = 0 };
 // Tag del formato binario, distinto dai valori persistiti di SurfaceType.
 constexpr std::uint8_t kPlacedBSpline = 128;
+constexpr std::uint8_t kRegularParallel = 129;
 
 enum CurveKind : std::uint8_t { LineKind, CircleKind, EllipseKind, BSplineKind, TrimmedKind, TransformedKind, HelixKind };
 
@@ -259,7 +260,9 @@ public:
                 for (int j = 0; j < 3; ++j) record.f64(t.matrix(i, j));
             record.vec(t.translationPart());
         } else {
-            record.u8(std::uint8_t(s.type()));
+            const auto *parallel=dynamic_cast<const CapOffsetSurface *>(&s);
+            record.u8(parallel && parallel->kind()==CapOffsetSurface::Kind::Freeform ?
+                      kRegularParallel : std::uint8_t(s.type()));
             switch (s.type()) {
             case SurfaceType::Plane: record.frame(static_cast<const Plane &>(s).frame()); break;
             case SurfaceType::Cylinder: {
@@ -527,6 +530,10 @@ private:
             const Vec3 translation = in_.vec<3>();
             return std::make_shared<BSplineSurface>(std::static_pointer_cast<const BSplineSurface>(base),
                                                     Transform3::fromParts(m, translation));
+        }
+        if (type==kRegularParallel) {
+            auto basis=std::dynamic_pointer_cast<const BSplineSurface>(surface(in_.i32()));
+            return std::make_shared<CapOffsetSurface>(std::move(basis),in_.f64(),CapOffsetSurface::Kind::Freeform);
         }
         switch (SurfaceType(type)) {
         case SurfaceType::CapOffset: {

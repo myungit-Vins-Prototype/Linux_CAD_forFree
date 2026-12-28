@@ -132,7 +132,7 @@ public:
         case SurfaceType::CapOffset: {
             const auto &cap = static_cast<const CapOffsetSurface &>(*s);
             auto base = std::dynamic_pointer_cast<const BSplineSurface>(surface(cap.basis()));
-            result = std::make_shared<CapOffsetSurface>(std::move(base), cap.offset() * (improper_ ? -scale_ : scale_));
+            result = std::make_shared<CapOffsetSurface>(std::move(base), cap.offset() * (improper_ ? -scale_ : scale_), cap.kind());
             break;
         }
         case SurfaceType::BSpline: {

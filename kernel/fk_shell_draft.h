@@ -6,6 +6,8 @@
 #include <optional>
 
 namespace ForgeCad::Kernel::detail {
+// Mantiene le parallele procedurali certificate sui supporti liberi.
+OffsetResult offsetShellFaces(const Body &body,const std::vector<FaceOffset> &faces,double tolerance);
 // Il prisma ausiliario di Svuota sceglie la legge di canale sul
 // profilo esterno. Per lo sformo diretto la profondità è zero.
 Body draftParallel(const Body &input, const std::vector<FaceId> &faces,

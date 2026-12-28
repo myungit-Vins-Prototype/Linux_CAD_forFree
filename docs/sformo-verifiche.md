@@ -1,5 +1,174 @@
 # Sformo con cambi di topologia
 
+## Sformo e Svuota su superfici libere del 28 dicembre
+
+Estensione dopo 51da9f1. I due problemi da distinguere sono la scelta
+della parete sformata e la sua parallela interna. La seconda può essere
+esatta sulla superficie di ingresso anche quando la prima deriva da un
+fit. Per i profili a odografo pitagorico riconosciuti, entrambe le
+superfici sono costruite in forma esatta.
+
+### Parallela di un supporto NURBS
+
+In Svuota i vertici e le curve di rifilo vengono già cercati su
+
+    O(u,v) = S(u,v) + d N(u,v)
+    N = (Su × Sv) / |Su × Sv|
+
+dove d è orientata secondo il senso della faccia. Sulle basi regolari
+riconosciute, il supporto emesso mantiene questa definizione. Una
+B-spline razionale generica ha una normale che contiene una radice
+quadrata. Forzarne la parallela nella stessa classe può richiedere
+un'approssimazione. La rappresentazione procedurale memorizza la
+NURBS e la distanza e mantiene anche i domini UV diversi da [0,1].
+Il parametro e il supporto sono esatti nel senso geometrico della
+costruzione. Restano numerici il calcolo dei rifili, le verifiche di
+cucitura e l'integrazione dei volumi.
+
+Il ramo Freeform di CapOffsetSurface condivide le operazioni della
+parallela delle calotte. La base deve essere non periodica e priva
+di linee di nodo con discontinuità di tangente. La verifica della
+calotta con polo rimane separata. In formato binario un tag distinto
+identifica la nuova forma e impone di ripeterne i controlli in lettura.
+Le trasformazioni improprie invertono il segno orientato della distanza.
+STEP usa OFFSET_SURFACE e IGES usa la 140 con supporto 128 e indicatore
+di verso al centro del dominio effettivo.
+
+Per ogni campata di Bézier si verificano l'area della base e la
+positività della matrice
+
+    Mij = Si · Sj − d (N · Sij).
+
+Le due condizioni sui minori di M garantiscono che entrambi i fattori
+1 − d κᵢ siano positivi. Il criterio vale anche con direzioni di
+parametro oblique. I limiti delle derivate si ottengono dai poli
+omogenei per differenze e regola del quoziente. Gli intervalli sono
+arrotondati verso l'esterno a partire dalle pezze estratte in double.
+Per il prodotto con N i termini paralleli a Su e Sv si annullano.
+La suddivisione alterna le due direzioni in un riferimento locale
+ortonormale racchiuso per intervalli. Un esito inconcludente dopo
+24 livelli o 32 768 celle non è una prova di ripiegamento.
+
+La valutazione di O e delle derivate usa i coefficienti di Taylor
+del prodotto vettoriale, la divisione per la norma e l'identità
+N · N = 1. I limiti per le intersezioni usano i poli di tutta la
+base e, sulle celle regolari, un inviluppo delle normali. Gli offset
+successivi sommano le distanze orientate sulla stessa base.
+
+### Intersezioni trasversali
+
+Il richiamo al seme stabilizza gli incontri quasi tangenti ma introduce
+uno scarto sulle intersezioni trasversali distanti. Nello svuotamento
+con almeno un supporto spline, si controlla il rango delle normali.
+Per un bordo si include il piano trasversale già assegnato alla sezione.
+Quando il passo con richiamo si arresta a rango pieno, la seconda fase
+smorza l'incremento senza spostare la soluzione verso il seme. Si
+conservano parametri UV, raggio di ricerca, numero massimo di iterazioni
+e controllo del residuo tridimensionale. La seconda fase è uniforme sul
+tratto trasversale. Attivarla solo al superamento di uno scarto locale
+introduceva un salto che impediva il raffinamento di una curva.
+
+### Parete sformata esatta
+
+Per una campata C=P/W, con asse di tiro unitario Z, si formano
+
+    T = P′W − PW′
+    B = T × Z
+    L² = B · B.
+
+Si ricava L per convoluzione in Bernstein dal primo coefficiente.
+La verifica usa tutti i coefficienti di L² e la positività dei pesi.
+Il controllo del quadrato è relativo alla risoluzione angolare del
+kernel. Fra le quote di base h₀ e h₁ la superficie è
+
+    C + (h − h₀) Z − h σ tan(a) B/L
+
+con σ fissato dal senso del fianco. Il denominatore WL è positivo.
+Il controllo sulla derivata proiettata lungo T copre l'intera campata
+e basta alle due quote estreme perché il numeratore è affine in h.
+La costruzione si applica ai profili Bézier di grado da 3 a 8 con
+parametri di giunzione fissi. Le curve e i rifili dei percorsi già
+disponibili rimangono utilizzabili quando l'identità non è certificata.
+
+### Regressioni permanenti in memoria
+
+**DraftPythagoreanWall.** Profilo 20 × 25 con un raccordo a curvatura
+variabile fra due rette. La derivata della curva è 12(1−u², 2u), la sua
+lunghezza 16. L'area iniziale è 480,8 e il perimetro 86. Per
+x = z tan(a) + t/cos(a) l'area della sezione è
+
+    480,8 − 86 x + (3 + π/4) x².
+
+Si integra fra t e 12−t per la cavità, fra 0 e 12 per il pieno
+con t=0. Si provano entrambe le inclinazioni 0,03 e −0,05 come
+tangenti dell'angolo, parete da 0,7 mm, quattro giunzioni G1 con
+15 punti interni su ciascuna. La parete razionale 5 × 1 ha 12 poli.
+Sul caso di prova il fit precedente di grado 5 × 5 ne usava 246.
+
+**DraftFreeformParallel.** Sformo dei quattro fianchi di una scatola
+30 × 25 × 20 contro coperchi a doppia curvatura, con fondo aperto
+e chiuso. I volumi sono in mm³.
+
+| Coperchio | tan(a) | t in mm | Pieno | Chiuso | Aperto |
+|---|---:|---:|---:|---:|---:|
+| Bicubico | 0,03 | 0,7 | 14908,840517480 | 2385,358425302 | 1913,676349929 |
+| Spline C2, 36 campate | 0,03 | 0,7 | 14397,600000000 | 2371,799903777 | 1900,117828405 |
+| Razionale | 0,03 | 0,7 | 14995,953732923 | 2388,599824956 | 1916,917749583 |
+| Razionale asimmetrico | 0,008 | 0,68 | 14715,255719176 | 2360,817674118 | 1900,618860268 |
+| Spline C2, 36 campate | 0,03 | 3,999 | 14397,600000000 | 10147,445376947 | 8670,701002890 |
+
+La spline C2 ha una gobba 3 B₃((x−15)/4) B₃((y−12,5)/4), con B₃
+cubica cardinale centrata. Al centro entrambe le curvature nel verso
+interno valgono 1/4 mm⁻¹. A 3,999 mm la versione iniziale si fermava
+sull'intersezione degli appoggi, ora riesce. A 4,001 mm la parallela
+si ripiega e la costruzione viene rifiutata. Soglia e tangenze sono
+controllate nella posa iniziale, dopo rotazione e dopo riflessione,
+con rilettura binaria, verifica B-rep e triangolazione.
+
+I riferimenti numerici sono ottenuti senza le proprietà di massa del
+kernel. Per le cupole la quadratura usa le coordinate di sezione
+normalizzate rispetto alle quattro pareti inclinate. L'altezza sul
+supporto spostato deriva dalle equazioni delle basi cubiche e delle
+loro derivate. Si integra in z il prodotto delle due larghezze della
+sezione. Per la gobba si integra il contributo rispetto al piano
+superiore includendo il determinante della mappa orizzontale
+(x,y) ↦ (x,y) + t ∇f / √(1+|∇f|²). Le formule di confronto e i
+risultati per posa sono in `forgecad-release/verifica-libere/`.
+
+Un secondo corpo presenta due supporti biquadratici trasversali.
+Le facce sono z = −24u(1−u)v(1−v), u = x/20, v = y/25 e la simmetrica
+rispetto a x = z. Il tiro è parallelo a (1,0,1). Per una pendenza s
+e uno spessore t, il semilato disponibile lungo y è
+b = 12,5 − t√(1+2s²) − s(x+z). Su metà corpo si integra b in z
+dalla parallela fino a z = x a x e (y−12,5)/b fissati. La simmetria
+raddoppia il risultato. Con s = 0,06 il pieno vale 9703,989072044 mm³
+e il guscio chiuso di 0,7 mm vale 1727,574669986 mm³. Entrambe le
+parallele devono sopravvivere alla rilettura. La sonda indipendente
+`pairvolume.py` verifica anche s = 0 e 0,025.
+
+### Limiti aperti
+
+L'esito certificato riguarda la regolarità locale sul rettangolo di
+supporto. Un'intersezione globale fra parti distanti richiede ancora
+i controlli del corpo. L'estensione non risolve in generale il problema
+di raccordare tre superfici arbitrarie con contatti prescritti. La
+costruzione polare descritta sotto conserva le proprie ipotesi sugli
+appoggi. Non si presume che qualunque sezione neutra abbia una normale
+razionale. Per basi periodiche, angoli che richiedono giunti mobili o
+certificati inconcludenti resta il percorso precedente con i suoi
+controlli di approssimazione o di rifiuto. Un esito di quel percorso
+non è classificato come nuova costruzione esatta.
+
+
+Un limite misurato del certificato è la pezza NURBS di sfera R4
+della sonda `sphere.cpp`, trattata come superficie libera. La somma
+di due distanze interne di 0,45 e 0,25 mm riproduce il risultato
+analitico fino alle derivate di ordine cinque. A 3,999 mm la superficie
+è ancora regolare ma il costruttore diretto non riesce a certificarla
+entro il budget. Il caso è distinto dalla gobba C2 e dal percorso
+analitico nativo delle sfere. A 4 mm la superficie collassa e oltre
+4 mm la famiglia ha già attraversato la singolarità.
+
 ## Canali con traccia convessa del 28 dicembre
 
 I cinque limiti residui della legge cubica sulla base b29bc2b sono

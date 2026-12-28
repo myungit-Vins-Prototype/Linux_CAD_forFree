@@ -593,7 +593,7 @@ static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &rem
         if (!candidate) throw std::domain_error("guscio: impossibile rifilare il raccordo all'apice con lo spessore richiesto");
         offset=std::move(*candidate);
     } else try {
-        offset=offsetJoinedFaces(solid, offsets, linearResolution());
+        offset=detail::offsetShellFaces(solid, offsets, linearResolution());
     } catch (const std::domain_error &) {
         if (removed.size()==1)
             if (auto result=taperedCavity(solid,removed.front(),thickness,history)) return *result;

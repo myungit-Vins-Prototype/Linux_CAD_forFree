@@ -290,7 +290,8 @@ int writeIgesSurface(IgesWriter &w, const Surface &surface, const Interval &u, c
         if (cap.offset()==0.) return support;
         // IGES 5.3 §4.30. Indicatore unitario al centro del dominio
         // della base e distanza firmata rispetto all'indicatore.
-        const auto n = base.normal(.5,.5);
+        const auto u=base.uDomain(),v=base.vDomain();
+        const auto n = base.normal(.5*(u.lo+u.hi),.5*(v.lo+v.hi));
         IgesEntity e;
         e.type = 140;
         e.subordinate = 1;
@@ -788,7 +789,7 @@ public:
         }
         case 140: {
             const int parent = IgesFile::integer(d,4);
-            // Solo la base biquadratica verificata. La restrizione al
+            // Solo una base NURBS verificata. La restrizione al
             // tipo 128 impedisce anche riferimenti ciclici fra offset.
             if (f_.at(parent).type != 128 || d.transform > 0)
                 throw std::domain_error("IGES: base o trasformazione della parallela non supportata");
@@ -801,7 +802,7 @@ public:
             const double distance = IgesFile::number(d,3)*s_;
             if (!(std::abs(orientation)>angularResolution()) || distance==0.)
                 throw std::domain_error("IGES: indicatore o distanza della parallela non valido");
-            return std::make_shared<CapOffsetSurface>(basis,orientation>0. ? distance : -distance);
+            return CapOffsetSurface::fromSpline(basis,orientation>0. ? distance : -distance);
         }
         case 128: {
             const int K1 = IgesFile::integer(d, 0), K2 = IgesFile::integer(d, 1), M1 = IgesFile::integer(d, 2), M2 = IgesFile::integer(d, 3);
