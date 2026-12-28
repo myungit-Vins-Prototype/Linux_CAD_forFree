@@ -17,7 +17,10 @@ struct TriangleContact {
     bool forward;
 };
 
-// Per il riempimento G1 con lo stesso ordine del contorno richiesto.
+// Senza contorno segue una frontiera libera oppure costruisce le
+// tracce interne fra le tangenze isolate delle giunzioni comuni.
+Body automaticTriangle(const Body &b, std::array<FaceId, 3> faces, double tolerance, double &position, double &sine);
+// Con contorno esplicito mantiene l’ordine dei tratti selezionati.
 Body contactTriangle(const std::array<TriangleContact, 3> &contacts, double tolerance, double &positionBound, double &sineBound);
 } // namespace detail
 } // namespace ForgeCad::Kernel

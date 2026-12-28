@@ -2389,7 +2389,7 @@ ForgeBody forgeBoundarySurface(const std::vector<PathSegment> &segments, QString
 ForgeBody forgeFillSurface(const std::vector<PathSegment> &boundary, const std::vector<PathSegment> &guides,
                            const QVector<QPair<ForgeBody, EdgePoint>> &contacts, int continuity, double influence, double guideWeight,
                            QString *error, QString *notice, const QVector<double> &faceInfluences, int shapeFace, double shapeWeight, const QVector<int> &faceContinuities, bool boundaryPatch, const std::vector<Kernel::BoundaryProfile> &profiles) {
-    if (boundary.empty()) {
+    if (boundary.empty() && contacts.size() != 3) {
         setError(error, QStringLiteral("Scegli le curve del contorno."));
         return nullptr;
     }

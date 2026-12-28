@@ -20,6 +20,11 @@
 // corda, sono parametrizzati sulla corda mantenendo il bordo 3D esatto.
 // Restano attive le verifiche di regolarita e la misura degli scarti.
 //
+// Con contorno vuoto, tre contatti G1 naturali sullo stesso corpo
+// determinano il ciclo libero o le tre tracce interne in UV. Si ottiene
+// la sola pezza e si lasciano invariati i supporti. Ambiguità e lacune
+// nella verifica sono errori. Nessun recupero tramite punti vicini.
+//
 // Tre bordi delle tre facce selezionate, G1 naturale e senza guide:
 // ricostruzione razionale dei piani tangenti in fk_blend_triangle.
 // Quando sono assegnati questi contatti espliciti, la costruzione

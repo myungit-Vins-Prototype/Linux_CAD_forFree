@@ -1749,6 +1749,8 @@ static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, con
                                            "con un'altra pendenza non crea una piega. In G1 la curvatura delle facce suggerisce la forma del "
                                            "raccordo; in G2 viene richiesta anche la continuita' di curvatura. L'influenza regola la forma."), &dialog));
     }
+    form->addRow(wrappedNote(QStringLiteral("Per il raccordo automatico lascia vuoto il contorno e seleziona tre facce dello stesso corpo "
+                                           "in G1 con influenza 1, senza guide. La nuova superficie lascia intatte le facce di partenza."), &dialog));
     auto *result = new FunctionMessage(&dialog);
     setFunctionMessageRole(result, FunctionMessageRole::Information);
     form->addRow(QStringLiteral("Esito:"), result);
@@ -1888,7 +1890,7 @@ static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, con
 
         definition.fillGuideWeight = weightBox->value();
         syncFaceControls();
-        if (definition.planarRefs.isEmpty()) {
+        if (definition.planarRefs.isEmpty() && definition.ruledSecond.size() != 3) {
             scope->label->setText(QStringLiteral("scegli le curve del contorno"));
             result->clear();
             viewport->clearPreview();
@@ -1996,7 +1998,7 @@ static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, con
         definition.fillGuideWeight = weightBox->value();
         if (patch && definition.fillContinuity > 0 && definition.ruledSecond.isEmpty() && !hasLocalG1())
             return QStringLiteral("Scegli la faccia adiacente sul bordo da raccordare.");
-        if (definition.planarRefs.isEmpty()) return QStringLiteral("Scegli le curve del contorno.");
+        if (definition.planarRefs.isEmpty() && definition.ruledSecond.size() != 3) return QStringLiteral("Scegli le curve del contorno.");
         return apply(definition);
     };
     const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
@@ -2007,7 +2009,7 @@ static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, con
             result->setText(error.isEmpty() ? viewport->previewNotice() : QString());
         });
         picker.install();
-        if (definition.planarRefs.isEmpty() && replaced < 0) picker.start(&definition.planarRefs);
+        if (definition.planarRefs.isEmpty() && definition.ruledSecond.isEmpty() && replaced < 0) picker.start(&definition.planarRefs);
         refresh();
     });
     viewport->cancelReferencePick();

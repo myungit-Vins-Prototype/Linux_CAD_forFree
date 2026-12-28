@@ -721,9 +721,37 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     FillReport local;
     FillReport &out = report ? *report : local;
     out = FillReport();
+    auto natural = [&](const FillContact &c) {
+        return c.body && c.body->contains(c.face) && (c.continuity == -1 ? options.continuity : c.continuity) == 1 &&
+               (c.influence == -1. || c.influence == 1.);
+    };
+    const bool naturalTriangle = guides.empty() && contacts.size() == 3 && options.shapeContact < 0 && options.influence == 1. &&
+                                 std::all_of(contacts.begin(), contacts.end(), natural);
+    auto finish = [&](Body result, double sine) {
+        out.tangentAngle = std::asin(sine);
+        out.contactPieces = 3;
+        const auto &s = *result.face(result.faces().front()).surface;
+        out.spans = int(std::max(s.uBreakpoints(s.uDomain()).size(), s.vBreakpoints(s.vDomain()).size())) - 1;
+        out.notes.push_back("Raccordo G1 verificato lungo tutti e tre i bordi.");
+        if (labels)
+            *labels = {{"patch"}};
+        return result;
+    };
+    if (boundary.empty() && contacts.size() == 3) {
+        if (!naturalTriangle || !options.profiles.empty() || contacts[1].body != contacts[0].body ||
+            contacts[2].body != contacts[0].body)
+            throw std::domain_error(
+                "riempimento: per il contorno automatico scegliere tre facce dello stesso corpo in G1 naturale senza guide");
+        double sine = 0.;
+        auto result = detail::automaticTriangle(*contacts[0].body, {contacts[0].face, contacts[1].face, contacts[2].face},
+                                                std::min(options.tolerance, linearResolution()), out.boundaryDeviation, sine);
+        out.notes.push_back("Tre linee di contatto ricavate dalle facce selezionate.");
+        return finish(std::move(result), sine);
+    }
     double scale = 1.0;
     for (const PathSegment &segment : boundary)
-        if (segment.curve) scale = std::max({scale, norm(segment.curve->point(segment.range.lo)), norm(segment.curve->point(segment.range.hi))});
+        if (segment.curve)
+            scale = std::max({scale, norm(segment.curve->point(segment.range.lo)), norm(segment.curve->point(segment.range.hi))});
     const bool hasShapeGuides = options.guideWeight > 0.0 && !guides.empty();
     const double join = 1e-6 * scale;
     const std::vector<Piece> loop = chainLoop(boundary, join);
@@ -733,22 +761,15 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
     // Su tre linee di contatto esplicite risolvere la G1 continua.
     // La selezione deve fornire le stesse curve e gli stessi intervalli
     // delle fin. Nessun recupero di un riferimento per distanza.
-    if (pieceCount == 3 && guides.empty() && contacts.size() == 3 && options.shapeContact < 0 && options.influence == 1. &&
-        (options.profiles.empty() || (options.profiles.size() == 3 && std::all_of(
-                                                                          options.profiles.begin(), options.profiles.end(),
-                                                                          [](const auto &p) {
-                                                                              return p.continuity == -1 && p.influence == 1. &&
-                                                                                     p.direction == 0;
-                                                                          })))) {
+    if (pieceCount == 3 && naturalTriangle &&
+        (options.profiles.empty() ||
+         (options.profiles.size() == 3 && std::all_of(options.profiles.begin(), options.profiles.end(), [](const auto &p) {
+              return p.continuity == -1 && p.influence == 1. && p.direction == 0;
+          })))) {
         std::array<detail::TriangleContact, 3> triangle{};
         std::array<int, 3> uses{};
         bool applicable = true;
         for (const auto &c : contacts) {
-            if (!c.body || !c.body->contains(c.face) || (c.continuity == -1 ? options.continuity : c.continuity) != 1 ||
-                (c.influence != -1. && c.influence != 1.)) {
-                applicable = false;
-                break;
-            }
             int matched = 0;
             for (auto ring : c.body->face(c.face).loops)
                 for (auto fin : c.body->loopFins(ring)) {
@@ -768,13 +789,7 @@ Body fillSurface(const std::vector<PathSegment> &boundary, const std::vector<Pat
             double sine = 0.;
             auto result =
                 detail::contactTriangle(triangle, std::min(options.tolerance, linearResolution()), out.boundaryDeviation, sine);
-            out.tangentAngle = std::asin(sine);
-            out.contactPieces = 3;
-            out.spans = 1;
-            out.notes.push_back("Raccordo G1 verificato lungo tutti e tre i bordi.");
-            if (labels)
-                *labels = {{"patch"}};
-            return result;
+            return finish(std::move(result),sine);
         }
     }
 
