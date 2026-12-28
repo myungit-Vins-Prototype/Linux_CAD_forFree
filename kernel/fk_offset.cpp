@@ -4444,12 +4444,21 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
         };
         const bool tolerantFit = localTolerance > seamTolerance && !(analyticEdge(uses[0]) && analyticEdge(uses[1]));
         bool stabilize = tolerantFit && !planar;
-        for (int k = 0; k <= 16 && !stabilize; ++k) {
+        // Anche la seconda fase richiede una scelta uniforme. Se il
+        // bordo passa vicino alla tangenza, conservare il richiamo al
+        // seme su tutta la curva, inclusi i tratti di rango pieno.
+        bool refineEdge = exactShell && stabilize &&
+            (support(body.finFace(uses[0]))->type() == SurfaceType::BSpline ||
+             support(body.finFace(uses[1]))->type() == SurfaceType::BSpline);
+        for (int k = 0; k <= 16 && (!stabilize || refineEdge); ++k) {
             const double t = edge.range.lo + edge.range.length() * k / 16.0;
             const auto constraints = incident(t, initial(t));
             const Vec3 a = constraints[0].surface->normal(constraints[0].uv.x(), constraints[0].uv.y());
             const Vec3 b = constraints[1].surface->normal(constraints[1].uv.x(), constraints[1].uv.y());
-            stabilize = norm(cross(a, b)) < kSeamAngularStabilization;
+            if (norm(cross(a, b)) < kSeamAngularStabilization) {
+                stabilize = true;
+                refineEdge = false;
+            }
         }
         const double seamRegularization = (tolerantFit ? 1.0 : .01)
             * kSeamAngularStabilization*kSeamAngularStabilization;
@@ -4457,7 +4466,7 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
             const double fraction = (t - edge.range.lo) / edge.range.length();
             const Vec3 seed = initial(t) + (1.0 - fraction) * delta0 + fraction * delta1;
             return stabilize
-                ? tolerantSeamPoint(seed, incident(t, seed), localTolerance, seamReach, seamRegularization,exactShell)
+                ? tolerantSeamPoint(seed, incident(t, seed), localTolerance, seamReach, seamRegularization,refineEdge)
                 : seamPoint(seed, incident(t, seed), seamTolerance, seamReach);
         };
         const bool unchanged = replacing && !specs.at(body.finFace(uses[0]).index).replacement

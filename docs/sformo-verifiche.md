@@ -67,6 +67,12 @@ conservano parametri UV, raggio di ricerca, numero massimo di iterazioni
 e controllo del residuo tridimensionale. La seconda fase è uniforme sul
 tratto trasversale. Attivarla solo al superamento di uno scarto locale
 introduceva un salto che impediva il raffinamento di una curva.
+Il controllo preliminare già usato per scegliere la stabilizzazione
+viene applicato anche ai bordi cuciti di spline con tolleranza propria.
+Se uno dei 17 campioni indica una quasi tangenza, il richiamo al seme
+rimane attivo su tutto il bordo. Il controllo locale del rango resta
+attivo durante le iterazioni. Il test ShellStitchedTolerantTangencies
+copre questa distinzione con guscio aperto e chiuso a 0,5 e 1 mm.
 
 ### Parete sformata esatta
 
