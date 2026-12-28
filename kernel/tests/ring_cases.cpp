@@ -80,10 +80,47 @@ static std::string chk(const Body &b) {
 // Il seme controlla la sequenza originale della sonda del 28 dicembre.
 // Nella matrice sistematica si sostituiscono le dimensioni, senza
 // dipendere dall'ordine di numerazione degli spigoli.
+// Se il verticale è cilindrico, a ogni normale orizzontale u corrisponde
+// un piano tangente h(z) = a - k z. Integrare l'area orientata della
+// sezione (h² - h'²)/2 in angolo, con h' derivata angolare. L'integrale
+// verticale è elementare anche sul raccordo inferiore circolare.
+static double cylinderVolume(const std::vector<Vec2> &polygon, const Sec &sec,
+                             double slope, double bottom, double base, double top) {
+    double sum = 0.;
+    const double r = bottom - base;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const auto vertex = polygon[i], edge = vertex - polygon[(i + polygon.size() - 1) % polygon.size()];
+        const double turn = sec.th[i], half = turn / 2., sign = turn > 0. ? 1. : -1.;
+        const double axis = std::atan2(-edge.x(), edge.y()) + half;
+        const double rv = sign * sec.rv[i];
+        sum += sign * quad([&](double phi) {
+            const double x = std::cos(axis + phi), y = std::sin(axis + phi);
+            const double c = std::cos(phi) / std::cos(half), dc = -std::sin(phi) / std::cos(half);
+            const double k = slope * c, dk = slope * dc;
+            const double l = std::hypot(1., k), dl = k * dk / l;
+            const double scale = std::hypot(1., slope);
+            const double a = vertex.x()*x + vertex.y()*y - rv * (scale*c - l);
+            const double da = -vertex.x()*y + vertex.y()*x - rv * (scale*dc - dl);
+            const double u = r*k/l, z = bottom + u;
+            const double center = a - bottom*(k + l), derivative = da - bottom*(dk + dl);
+            const double arc = .5*(u*r/l + r*r*(std::atan(k) + kPi/2.));
+            const double lower = (r+u)*(center*center - derivative*derivative + r*r)
+                                 + 2.*center*arc - (u*u*u + r*r*r)/3.;
+            const auto square = [&](double value, double rate) {
+                const double mid = value - .5*(top+z)*rate;
+                return (top-z)*(mid*mid + (top-z)*(top-z)*rate*rate/12.);
+            };
+            return .5*(lower + square(a-base*l, k) - square(da-base*dl, dk));
+        }, -std::abs(half), std::abs(half));
+    }
+    return sum;
+}
+
 struct Case {
     int family;
     double radius, angle;
     bool mixed, cones, closed;
+    double bottom = .3;
 };
 static std::string run(int seed, const Case *test = nullptr) {
     Rng r(seed);
@@ -127,7 +164,7 @@ static std::string run(int seed, const Case *test = nullptr) {
         H = 25;
         fam = test->family;
         t = 2.;
-        Rb = .3;
+        Rb = test->bottom;
         closed = test->closed;
         first = test->cones;
         tn = std::tan(test->angle * kPi / 180.);
@@ -282,6 +319,28 @@ static std::string run(int seed, const Case *test = nullptr) {
                 BodyHistory history;
                 Body s = shellBody(c, closed ? std::vector<FaceId>{} : std::vector<FaceId>{lid(c, z)}, t, &history);
                 er = chk(s);
+                // Gli anelli toroidali regolari sono tangenti sui quattro
+                // lati, anche quando il raggio interno è appena positivo.
+                int toroidal = 0;
+                for (auto id : s.edges()) {
+                    const auto &edge = s.edge(id);
+                    const auto isTorus = [&](FinId i) {
+                        return s.face(s.finFace(i)).surface->type() == SurfaceType::Torus;
+                    };
+                    if (!isTorus(edge.forward) && !isTorus(edge.backward)) continue;
+                    ++toroidal;
+                    for (int k = 1; k < 8; ++k) {
+                        const auto normal = [&](FinId i) {
+                            const auto &face = s.face(s.finFace(i));
+                            const auto uv = s.fin(i).pcurve->point(edge.range.lo + edge.range.length() * k / 8.);
+                            return (face.sense ? 1. : -1.) * face.surface->normal(uv.x(), uv.y());
+                        };
+                        if (!(dot(normal(edge.forward), normal(edge.backward)) > 1. - 1.e-10))
+                            return "TANGENZA\t" + d;
+                    }
+                }
+                if (test && first && Rb > t && toroidal < 8 * n)
+                    return "ANELLO\t" + d;
                 if (test && !first) {
                     std::set<int> origins;
                     for (auto edge : s.edges())
@@ -349,6 +408,13 @@ static std::string run(int seed, const Case *test = nullptr) {
             ref = vol(b) - quad(section, t, h);
             snprintf(buf, 512, "V %.9f rif %.9f inv %.9f f%d", v0, ref, rev, f0);
         }
+        if (!oracle && Rb > t) {
+            const double full = cylinderVolume(p, S, tn, Rb, 0., H);
+            ref = full - cylinderVolume(p, S, tn, Rb, t, closed ? H-t : H);
+            if (std::abs(full - vol(b)) > 1e-7*full)
+                return "VOLUME-pieno\t" + d + "\t" + std::to_string(full) + " / " + std::to_string(vol(b));
+            snprintf(buf, 512, "V %.9f rif %.9f inv %.9f f%d", v0, ref, rev, f0);
+        }
         if (ref > 0 && std::fabs(ref - v0) > 1e-7 * ref)
             return "VOLUME\t" + d + "\t" + buf;
         if (rev > 0 && std::fabs(rev - v0) > 1e-7 * v0)
@@ -360,6 +426,16 @@ static std::string run(int seed, const Case *test = nullptr) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string(argv[1]) == "threshold") {
+        for (double angle : {-1.7, 1.7})
+            for (double radius : {1.99, 1.999, 2., 2.001, 2.01}) {
+                Case test{0, 5., angle, false, true, false, radius};
+                const auto line = run(0, &test);
+                std::cout << line << std::endl;
+                if (line.rfind("ok-rif", 0) != 0) return 1;
+            }
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "mass") {
         for (double r : {.6, .8, 1.}) {
             Case test{1, r, 2.85, true, true, false};

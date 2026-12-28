@@ -3528,6 +3528,94 @@ static void closeDraftLoops(detail::RawModel &model, const std::map<std::pair<in
     }
 }
 
+// Bordo di una pezza a sezioni circolari tangente a un cilindro.
+// circularSectionOffset produce campate cubiche di Bézier razionali.
+// Verificare su ogni campata |P_perp|² - R² W² in Bernstein, dividendo
+// per W² (pesi positivi) e usando |P_perp/W| + R >= R.
+static bool onOffsetCylinder(const BSplineCurve<3> &curve, const CylindricalSurface &cylinder,
+                             double radius, double tol) {
+    if (!(radius>tol) || curve.degree()!=3 || (curve.poleCount()-1)%3) return false;
+    const auto &frame=cylinder.frame();
+    constexpr int choose[] = {1,3,3,1};
+    for (int first=0; first+3<curve.poleCount(); first+=3) {
+        if (curve.knots()[first+1]!=curve.knots()[first+3]) return false;
+        Vec3 radial[4];
+        for (int i=0;i<4;++i)
+            radial[i]=cross(curve.poles()[first+i]-frame.origin(),frame.zDir());
+        for (int k=0;k<=6;++k) {
+            double residual=0., denominator=0.;
+            for (int i=std::max(0,k-3);i<=std::min(k,3);++i) {
+                const int j=k-i;
+                const double w=choose[i]*choose[j]*curve.weight(first+i)*curve.weight(first+j);
+                residual+=w*(dot(radial[i],radial[j])-radius*radius);
+                denominator+=w;
+            }
+            if (!(denominator>0. && std::abs(residual)<=tol*radius*denominator)) return false;
+        }
+    }
+    return true;
+}
+
+
+// Sulle parallele regolari le due carte di una linea di tangenza
+// conservano i parametri. Per un'isolinea circolare le coordinate sono
+// C + X cos(t) + Y sin(t). Si confrontano i tre coefficienti e si
+// conserva il parametro del bordo anche se il raggio residuo è minimo.
+static CurvePtr<2> circleChart(const Surface &s, const CurvePtr<2> &pc, const Interval &range) {
+    if (!pc) return {};
+    if (s.type()==SurfaceType::Plane)
+        return pc->type()==CurveType::Circle ? pc : nullptr;
+    if (s.type()!=SurfaceType::Torus && s.type()!=SurfaceType::Cylinder && s.type()!=SurfaceType::Cone) return {};
+    const double t=.5*(range.lo+range.hi);
+    const auto d=pc->derivative(t);
+    const bool parallel=std::abs(d.x())>std::abs(d.y());
+    if (!parallel && s.type()!=SurfaceType::Torus) return {};
+    const Vec2 axis=parallel ? Vec2{std::copysign(1.,d.x()),0.} : Vec2{0.,std::copysign(1.,d.y())};
+    return std::make_shared<Line<2>>(pc->point(t)-t*axis,axis);
+}
+
+static CurvePtr<3> commonOffsetCircle(const Body &b, const Edge &edge, const std::vector<FinId> &uses,
+                                     double distanceValue, Vec3 from, Vec3 to, double tol) {
+    if (edge.curve->type()!=CurveType::Circle || distanceValue==0.) return {};
+    bool hasTorus=false;
+    for(auto use:uses) hasTorus |= b.face(b.finFace(use)).surface->type()==SurfaceType::Torus;
+    if(!hasTorus) return {};
+    std::shared_ptr<const Circle<3>> first;
+    for(auto use:uses) {
+        const auto &face=b.face(b.finFace(use));
+        const auto &s=*face.surface;
+        if (b.fin(use).edge!=b.fin(uses.front()).edge) return {};
+        const auto pc=circleChart(s,b.fin(use).pcurve,edge.range);
+        if (!pc) return {};
+        const auto terms=[&](const Surface &surface) {
+            const auto at=[&](double t) {
+                const auto uv=pc->point(t);
+                return surface.point(uv.x(),uv.y());
+            };
+            const auto center=(at(0.)+at(kPi))*.5;
+            return std::array<Vec3,3>{center,at(0.)-center,at(.5*kPi)-center};
+        };
+        const auto matches=[&](const std::array<Vec3,3> &c,const Circle<3> &circle) {
+            return distance(c[0],circle.center()) + norm(c[1]-circle.radius()*circle.xAxis()) +
+                   norm(c[2]-circle.radius()*circle.yAxis()) <= tol;
+        };
+        if (!matches(terms(s),static_cast<const Circle<3>&>(*edge.curve))) return {};
+        const Vec2 p=pc->point(edge.range.lo), q=pc->point(edge.range.hi);
+        const Interval v{std::min(p.y(),q.y()),std::max(p.y(),q.y())};
+        SurfacePtr shifted;
+        try {
+            shifted=offsetSurface(s,(face.sense?1.:-1.)*distanceValue,s.uDomain(),v,tol);
+        } catch(const std::domain_error &) { return {}; }
+        const auto c=terms(*shifted);
+        if (!(norm(c[1])>tol && norm(c[2])>tol)) return {};
+        if (!first) first=std::make_shared<Circle<3>>(c[0],c[1],c[2],norm(c[1]));
+        if (!matches(c,*first)) return {};
+    }
+    if(distance(from,first->point(edge.range.lo))>tol || distance(to,first->point(edge.range.hi))>tol) return {};
+    return first;
+}
+
+
 static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> &specifications,
                                 double tolerance,OffsetExtension extension,bool exactShell);
 
@@ -4380,7 +4468,7 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
         model.points.push_back(trim.stop);
     }
     std::vector<double> edgeBudgets(edgeIds.size());
-    std::vector<char> contacts(edgeIds.size());
+    std::vector<char> contacts(edgeIds.size()), sameUV(edgeIds.size());
     model.edges.resize(edgeIds.size());
     fitOrdered(edgeIds.size(), detail::RangeTeam::maxWorkers, [&](std::size_t slot, OffsetWork work) {
         const int index = edgeIds[slot];
@@ -4550,11 +4638,19 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
         } else if (unchanged) raw.curve = edge.curve;
         else {
             const auto first = body.finFace(uses[0]), second = body.finFace(uses[1]);
-            raw.curve = sectionCircle(edge.curve,first,second);
+            if (exactShell && !replacing && !railParent.count(index) &&
+                specs.at(first.index).distance==specs.at(second.index).distance) {
+                raw.curve=commonOffsetCircle(body,edge,uses,specs.at(first.index).distance,from,to,tolerance);
+                sameUV[slot]=bool(raw.curve);
+            }
+            if (!raw.curve) raw.curve = sectionCircle(edge.curve,first,second);
             // Un supporto spostato puo' cambiare la posizione angolare dei
             // vertici: in quel caso resta il percorso generale parametrico.
             if (raw.curve && (distance(raw.curve->point(edge.range.lo), model.points[std::size_t(raw.start)]) > localTolerance
-                || distance(raw.curve->point(edge.range.hi), model.points[std::size_t(raw.end)]) > localTolerance)) raw.curve.reset();
+                || distance(raw.curve->point(edge.range.hi), model.points[std::size_t(raw.end)]) > localTolerance)) {
+                raw.curve.reset();
+                sameUV[slot]=false;
+            }
             // Una sponda NURBS può scomparire lasciando l'intersezione
             // analitica fra piano di fondo e parete cilindrica arretrati.
             if (!raw.curve && railParent.count(index) && !replacing && edge.curve->type()==CurveType::BSpline) {
@@ -4719,9 +4815,36 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
                     }
                 }
             }
-            if (!raw.curve)
+            if (!raw.curve) try {
                 raw.curve = fitCurveImpl(at, edge.range, edge.curve->breakpoints(edge.range), tolerance,
                                          nullptr, nullptr, false, work);
+            } catch (const CurveFitRefinementLimit &) {
+                // In tangenza il sistema di intersezione perde rango.
+                // Estrarre la stessa isoparametrica dalla pezza parallela.
+                if (!exactShell || replacing || railParent.count(index) || !stabilize ||
+                    edge.curve->type()!=CurveType::BSpline) throw;
+                auto a=uses[0], b=uses[1];
+                if (support(body.finFace(a))->type()!=SurfaceType::BSpline) std::swap(a,b);
+                const auto f=body.finFace(a), g=body.finFace(b);
+                const auto d=specs.at(f.index).distance;
+                if (support(f)->type()!=SurfaceType::BSpline || support(g)->type()!=SurfaceType::Cylinder ||
+                    d==0. || d!=specs.at(g.index).distance || body.fin(a).edge!=e || body.fin(b).edge!=e) throw;
+                const auto *line=dynamic_cast<const Line<2> *>(body.fin(a).pcurve.get());
+                if (!line || line->direction().x()!=1. || line->direction().y()!=0. || line->origin().x()!=0.) throw;
+                const auto &surf=static_cast<const BSplineSurface&>(*support(f));
+                const double v=line->origin().y();
+                if ((v!=surf.vDomain().lo && v!=surf.vDomain().hi) ||
+                    edge.range.lo<surf.uDomain().lo || edge.range.hi>surf.uDomain().hi) throw;
+                const auto round=detail::circularSectionOffset(surf,body.face(f).sense ? d:-d,tolerance);
+                if (!round) throw;
+                const auto &cylinder=static_cast<const CylindricalSurface&>(*support(g));
+                const double radius=cylinder.radius()+(body.face(g).sense ? d:-d);
+                const auto boundary=std::make_shared<BSplineCurve<3>>(round->vIsoCurve(v));
+                if (distance(boundary->point(edge.range.lo),from)>tolerance ||
+                    distance(boundary->point(edge.range.hi),to)>tolerance ||
+                    !onOffsetCylinder(*boundary,cylinder,radius,tolerance)) throw;
+                raw.curve=boundary;
+            }
         }
         // Un bordo che inverte il proprio verso segnala una cavita' che ha
         // superato le pareti opposte: non accettare un volume ripiegato.
@@ -4808,6 +4931,16 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
                 const bool sense = fin.sense != (e != fin.edge.index && railReversed.at(fin.edge.index));
                 const auto &targetEdge = model.edges[std::size_t(rawEdgeOf.at(e))];
                 const auto &sourceEdge = body.edge(fin.edge);
+                if (sameUV.at(rawEdgeOf.at(e))) {
+                    const auto pc=circleChart(*face.surface,fin.pcurve,sourceEdge.range);
+                    for(double t:{sourceEdge.range.lo,sourceEdge.range.hi}) {
+                        auto uv=pc->point(t);
+                        ur.lo=std::min(ur.lo,uv.x());ur.hi=std::max(ur.hi,uv.x());
+                        vr.lo=std::min(vr.lo,uv.y());vr.hi=std::max(vr.hi,uv.y());
+                    }
+                    loop.push_back({rawEdgeOf.at(e),sense,pc,tolerance});
+                    continue;
+                }
                 if (capUV.count(finId.index)) {
                     loop.push_back({rawEdgeOf.at(e),sense,capUV.at(finId.index),exactIsos.count(finId.index) ? std::min(tolerance,marchingFitTolerance()) : tolerance});
                     for (double t : {targetEdge.range.lo,targetEdge.range.hi}) {
@@ -4943,6 +5076,27 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
             const double margin = 64.0 * kMachineEpsilon * std::max({1.0, std::fabs(range.lo), std::fabs(range.hi)});
             range.lo -= margin; range.hi += margin;
         };
+        // Finestra continua del meridiano. La stessa fase può essere
+        // scritta a un giro di distanza su due bordi adiacenti.
+        if (exactShell && !replacing && targetSupport->type()==SurfaceType::Torus &&
+            raw.loops.size()==1 && signedDistance!=0.) {
+            Interval meridian{1e300,-1e300};
+            bool valid=true;
+            double first=0.,previous=0.;
+            for (const auto &fin:raw.loops.front()) {
+                const auto *line=dynamic_cast<const Line<2> *>(fin.pcurve.get());
+                if(!line){valid=false;break;}
+                const auto &r=model.edges.at(fin.edge).range;
+                double a=line->point(fin.sense ? r.lo:r.hi).y(), b=line->point(fin.sense ? r.hi:r.lo).y();
+                if(meridian.lo>meridian.hi) first=previous=a;
+                const auto shift=kTwoPi*std::round((previous-a)/kTwoPi);
+                a+=shift;b+=shift;
+                if(std::abs(a-previous)>angularResolution()){valid=false;break;}
+                meridian.lo=std::min({meridian.lo,a,b});meridian.hi=std::max({meridian.hi,a,b});
+                previous=b;
+            }
+            if(valid && std::abs(previous-first)<=angularResolution())vr=meridian;
+        }
         const Interval trimmedV = vr;
         pad(ur); pad(vr);
         if (face.surface->isUPeriodic() && ur.length() >= 0.98 * face.surface->uPeriod())

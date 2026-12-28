@@ -1590,3 +1590,29 @@ sulla fin, tenendo conto dei tratti già accettati. Stesso limite 30,
 stessa tolleranza relativa e stesso criterio di arrotondamento.
 La stima di quadratura non è una prova dell'errore geometrico del modello.
 I limiti di risoluzione restano errori se il budget è superato.
+
+## Svuota con un fondo di raggio appena superiore allo spessore
+
+Sui supporti paralleli il cerchio di contatto conserva il parametro.
+La carta viene ricavata dalla stessa fin. Su ciascuna faccia si controllano
+i tre coefficienti vettoriali di C + X cos(t) + Y sin(t) sia sulla sorgente
+sia sulla parallela. La somma degli scarti limita l'errore sull'intero
+intervallo. Sul toro le fasi consecutive si riportano allo stesso giro
+solo se l'anello lineare si chiude. Restano i controlli di regolarità.
+Il seme 2070 conserva il volume 11585,470297 mm³ anche nelle pose rilette.
+
+Sul contatto cilindro–NURBS del seme 2032 la ricerca dell'intersezione
+perde rango. Esaurito il fit, si può estrarre il bordo isoparametrico
+della pezza parallela a sezioni circolari. Il residuo radiale sul
+cilindro si limita in coordinate omogenee su ogni campata cubica.
+Restano i controlli della pezza e dei rifili. Il limite sul bordo non
+certifica tutta la superficie libera.
+
+La prova indipendente con raccordi cilindrici e fondo superstite integra
+l'area orientata delle sezioni per angolo della normale. Per ciascun
+piano tangente l'integrale in altezza comprende un arco circolare e
+un tratto lineare. Con R di fondo maggiore dello spessore, invertire
+l'ordine delle operazioni omette il raccordo interno e cambia il volume.
+La prova di soglia comprende R 1,99, 1,999, 2, 2,001 e 2,01 su spessore
+2 in entrambi i versi. Si confrontano anche le normali orientate dei
+bordi toroidali in ciascuna posa.

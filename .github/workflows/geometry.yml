@@ -38,13 +38,13 @@ jobs:
           args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DFORGECAD_KERNEL_ONLY=ON)
           if [[ "$RUNNER_OS" == Windows ]]; then args+=(-DCMAKE_CXX_COMPILER=clang-cl); fi
           cmake -S . -B geometry "${args[@]}"
-          cmake --build geometry --parallel 10 --target forgekernel_common_parts forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests forgekernel_draft_tests forgekernel_nurbs_support_tests
+          cmake --build geometry --parallel 10 --target forgekernel_common_parts forgekernel_stress forgekernel_shell_pose_tests forgekernel_blend_profile_tests forgekernel_draft_tests forgekernel_nurbs_support_tests forgekernel_ring_cases
       - name: Confronta gli stessi casi e salva le misure
         shell: bash
         run: |
           suffix=""
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
-          ctest --test-dir geometry -R '^forgekernel_(geometry_.*|shell_pose_.*|blend_profile|draft|nurbs_support)_tests$' --no-tests=error --output-on-failure --output-junit report.xml
+          ctest --test-dir geometry -R '^forgekernel_((geometry_.*|shell_pose_.*|blend_profile|draft|nurbs_support)_tests|ring_.*)$' --no-tests=error --output-on-failure --output-junit report.xml
           python tools/run_common_parts.py "geometry/kernel/forgekernel_common_parts$suffix" --jobs 2 --output parts.jsonl
           python tools/run_geometry_stress.py "geometry/kernel/forgekernel_stress$suffix" --profiles 90 --jobs 2 --compare-pose --reread --output results.jsonl
           python tools/run_geometry_stress.py "geometry/kernel/forgekernel_stress$suffix" --seed 731 --first-profile 6 --profiles 1 --jobs 2 --compare-pose --reread --output independent.jsonl
