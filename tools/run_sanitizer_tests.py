@@ -2,8 +2,8 @@
 """Esegue i test del kernel compilati con AddressSanitizer e UBSan.
 
 I TIMEOUT di CTest sono tarati sulla build Release. Qui i comandi vengono da
-CTest, ma ogni processo ha un unico limite piu' ampio. forgekernel_tests e'
-divisa in un processo per caso. Un test fallisce per codice di uscita o
+CTest, ma ogni processo ha un unico limite piu' ampio. Le suite aggregata e di Sformo
+usano un processo per caso. Un test fallisce per codice di uscita o
 per qualunque segnalazione dei sanitizer.
 
     python3 tools/run_sanitizer_tests.py build-sanitizer --jobs 4
@@ -21,6 +21,14 @@ from pathlib import Path
 REPORT = re.compile(r"ERROR: \w+Sanitizer|runtime error:")
 
 
+def exact_cases(binary):
+    names = subprocess.run([binary, "--list"], check=True, capture_output=True, text=True).stdout.split()
+    if not names:
+        sys.exit(f"Nessun caso trovato in {binary}")
+    # --exact esegue tutte le registrazioni omonime.
+    return [(f"{Path(binary).name}/{name}", [binary, "--exact", name]) for name in dict.fromkeys(names)]
+
+
 def commands(build):
     listing = subprocess.run(["ctest", "--test-dir", str(build), "--show-only=json-v1"],
                              check=True, capture_output=True, text=True).stdout
@@ -34,9 +42,7 @@ def commands(build):
             sys.exit(f"Test non compilato: {test['name']}")
         binary = Path(command[0])
         if binary.name == "forgekernel_tests" and len(command) == 1:
-            names = subprocess.run([command[0], "--list"], check=True, capture_output=True, text=True).stdout.split()
-            for name in dict.fromkeys(names):
-                result[f"forgekernel_tests/{name}"] = [command[0], "--exact", name]
+            result.update(exact_cases(command[0]))
         else:
             result[test["name"]] = command
     return sorted(result.items())
@@ -66,7 +72,15 @@ HEAVY_SUITES = {"forgekernel_draft_tests", "forgekernel_nurbs_support_tests",
 def shard_tests(tests, index, count):
     if count > 1:
         tests = sorted(tests, key=lambda item: item[0] not in HEAVY_SUITES)
-    return tests[index - 1::count]
+    # Dividi Sformo dopo la distribuzione. Gli altri gruppi conservano
+    # i propri test, anche quando si aggiungono casi alla suite.
+    selected = []
+    for name, command in tests[index - 1::count]:
+        if name == "forgekernel_draft_tests" and len(command) == 1:
+            selected.extend(exact_cases(command[0]))
+        else:
+            selected.append((name, command))
+    return selected
 
 
 def available_memory():

@@ -132,6 +132,13 @@ raggio. I volumi di riferimento e le soglie di verifica sono invariati.
 Con tre gruppi, lo script assegna `forgekernel_draft_tests`,
 `forgekernel_nurbs_support_tests` e `forgekernel_quantize_tests` a tre
 runner diversi. Distribuisce poi le altre prove a turno in ordine alfabetico.
+Dopo l'assegnazione, Sformo viene suddiviso con `--list` e `--exact` nello
+stesso gruppo. Nella [prova del 28 dicembre](https://github.com/myungit-Vins-Prototype/Linux_CAD_forFree/actions/runs/52270717906/job/161646937672)
+il processo unico ha raggiunto 1.500 secondi dopo 146 dei 161 casi, senza
+diagnostica dei sanitizer. La divisione conserva il limite di 25 minuti
+per processo e l'assegnazione delle altre suite. Una lista vuota è un errore.
+La suite CTest ordinaria continua a esercitare tutti i casi nello stesso processo.
+
 Ogni minuto il log riporta quante prove sono terminate, quali sono in corso
 e, su Linux, la memoria disponibile per l'intero sistema (`MemAvailable`).
 
