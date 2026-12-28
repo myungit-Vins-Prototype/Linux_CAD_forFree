@@ -701,7 +701,7 @@ std::array<EdgeId, 3> roofOpening(const Body &b) {
     return selected;
 }
 
-void checkClosure(const Body &sheet, const std::array<EdgeId, 3> &edges, double expected,int spans=1) {
+void checkClosure(const Body &sheet, const std::array<EdgeId, 3> &edges, double expected, int spans = 1) {
     BodyHistory history;
     const auto body = readBodyBinary(writeBodyBinary(blendThreeSupports(sheet, edges, &history)));
     FK_CHECK(!body.isSheet());
@@ -781,30 +781,34 @@ FK_TEST(BlendTriangleCylinders) {
     }
 }
 namespace {
-// La quota del coperchio è k max(0,lambda_1-1/2)^3.
+// La quota del coperchio è k max(0,lambda_1-nodo)^3.
 // Sui due lati variabili la terza derivata cambia al nodo.
-Body splineWalls(double k, double c, double low = 0.) {
+Body splineWalls(double k, double c, double low = 0., double knot = .5) {
     std::vector<Vec3> points;
     std::vector<Body::BuildEdge> edges(9);
     std::vector<Body::BuildFace> faces;
     const Vec3 center = (roofPoints[0] + roofPoints[1] + roofPoints[2]) / 3.;
     for (int j = 0; j < 2; j++)
         for (int i = 0; i < 3; i++)
-            points.push_back(center + (j + 1.) * (roofPoints[i] - center) + Vec3(0, 0, j ? -8. : (i == 1 ? k / 8. : 0.)));
-    const std::vector<double> u{0, 0, 0, 0, .5, .5, .5, 1, 1, 1, 1}, v{low, low, low, low, 1, 1, 1, 1};
+            points.push_back(center + (j + 1.) * (roofPoints[i] - center) +
+                             Vec3(0, 0, j ? -8. : (i == 1 ? k * std::pow(1. - knot, 3) : 0.)));
+    const std::vector<double> v{low, low, low, low, 1, 1, 1, 1};
     auto line = [](Vec2 a, Vec2 b) {
         return std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0, 0, 1, 1}, std::vector<Vec2>{a, b});
     };
     std::vector<Body::BuildFin> base;
     for (int e = 0; e < 3; e++) {
         const int next = (e + 1) % 3;
+        double l = 1. - knot, g = e == 0 ? knot : (e == 1 ? l : .5);
+        const std::vector<double> u{0, 0, 0, 0, g, g, g, 1, 1, 1, 1};
         std::vector<Vec3> p;
         std::vector<double> weights;
         for (int i = 0; i < 7; i++) {
             // Interpolazione cubica di Hermite esatta sui due intervalli.
-            const double t = i / 6., x = e == 0 ? t : e == 1 ? 1. - t : 0.;
-            const double h = x == 1. ? k / 8. : 0.;
-            const double d = x == 1. ? k / 2. : x == 5. / 6. ? k / 24. : 0.;
+            const double t = i <= 3 ? g * i / 3. : g + (1 - g) * (i - 3) / 3.;
+            int j = e == 0 ? i : (e == 1 ? 6 - i : -1);
+            const double h = j == 6 ? k * l * l * l : 0.;
+            const double d = j == 6 ? 2. * k * l * l : j == 5 ? k * l * l * (knot - 1. / 3.) : 0.;
             const Vec3 xy = (1. - t) * roofPoints[e] + t * roofPoints[next];
             const double z[4] = {h, h + d / 3., (2. * h + d - 8.) / 3., -8.};
             for (int j = 0; j < 4; j++) {
@@ -855,9 +859,10 @@ Body splineWalls(double k, double c, double low = 0.) {
     faces.push_back({std::make_shared<Plane>(Frame3(Vec3(0, 0, -8.), Vec3(0, 0, 1), Vec3(1, 0, 0))), false, {base}});
     return Body::buildSheet(points, edges, faces);
 }
-double splineVolume(double k) {
-    const double h = k / 64., d = k * (3. / 64. + 1. / 48.);
-    return 178. * (8. + k / 320. + 2. * 8. * 11. / 12. + 4. / 3. * (11. * h / 12. + d / 4.));
+double splineVolume(double k, double knot = .5) {
+    double l = 1. - knot;
+    double h = k * std::pow(l, 4) / 4., d = 3 * h + (knot - 1. / 3.) * k * std::pow(l, 3);
+    return 178. * (8. + k * std::pow(l, 5) / 10. + 2. * 8. * 11. / 12. + 4. / 3. * (11. * h / 12. + d / 4.));
 }
 Body automaticFill(const Body &sheet, FillReport &report) {
     auto b = std::make_shared<const Body>(sheet);
@@ -959,4 +964,20 @@ FK_TEST(BlendTriangleContactLimits) {
         c[2] = c[0];
         FK_CHECK_THROWS(fillSurface({}, {}, c, {}, &report));
     }
+}
+
+// Il complemento binario di 0,3 perde una cifra. La rete non deve
+// aggiungere una cella infinitesima. La riflessione inverte le fin
+// ma non può modificare la diagonale del dominio.
+FK_TEST(BlendTriangleAsymmetricKnots) {
+    for (double knot : {.25, .3})
+        for (auto pose : roofPoses) {
+            auto sheet = readBodyBinary(writeBodyBinary(transformBody(splineWalls(2., 1.25, 0., knot), pose)));
+            FillReport report;
+            auto fill = readBodyBinary(writeBodyBinary(automaticFill(sheet, report)));
+            FK_CHECK(report.contactPieces == 3 && report.spans == 2);
+            FK_CHECK(report.boundaryDeviation <= linearResolution() && report.tangentAngle <= angularResolution());
+            checkValid(fill);
+            checkClosure(sheet, roofEdges, splineVolume(2., knot), 2);
+        }
 }

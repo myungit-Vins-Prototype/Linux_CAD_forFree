@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+28/12/2026 · [Contatti automatici e più campate](sformo-verifiche.md#contatti-automatici-e-più-campate-nurbs-del-28-dicembre). fk_blend_triangle ricava le linee dai cicli liberi o dalle tangenze isolate lungo giunzioni comuni. fk_fill risolve la rete G1 anche attraverso nodi di bordo e di superficie. Le due funzioni di superficie accettano tre appoggi senza contorno.
+
 28/12/2026 · [Calotte oblique](sformo-verifiche.md#calotta-tra-un-cono-e-due-cilindri-obliqui). fk_cap_sector rende comuni a Sformo e Svuota le grandezze del settore. fk_cap_offset controlla le curvature anche fuori dal quarto di cerchio.
 
 28/12/2026 · [Raccordo G1 a tre supporti](sformo-verifiche.md#raccordo-tangente-a-tre-supporti-del-28-dicembre). fk_blend_triangle risolve i piani tangenti simultanei su tre contatti assegnati. fk_fill lo usa per tre vincoli naturali.

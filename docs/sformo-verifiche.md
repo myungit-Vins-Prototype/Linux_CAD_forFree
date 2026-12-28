@@ -1,5 +1,113 @@
 # Sformo con cambi di topologia
 
+## Contatti automatici e più campate NURBS del 28 dicembre
+
+In **Riempimento** o **Superficie tra curve** lasciare il contorno
+vuoto e scegliere tre facce dello stesso corpo. Impostare G1 su tutte
+e tre, influenza naturale 1, senza guide o faccia di forma. Il pannello
+mostra gli scarti e indica se ha ricavato i tre contatti. La feature
+conserva i riferimenti delle facce e ricalcola le curve in rigenerazione.
+Il risultato è una superficie separata. Il comando lascia intatte le
+facce originali, anche quando il contatto è interno. L'eventuale rifilo
+e cucitura dei supporti restano operazioni distinte.
+
+### Come si sceglie il contorno
+
+La tangenza da sola non determina tre linee univoche. Si usano due
+costruzioni, in ordine di priorità.
+
+1. Un ciclo di tre bordi liberi, uno per supporto. Gli estremi devono
+   coincidere per incidenza topologica e le normali orientate devono
+   concordare ai vertici. Aperture multiple richiedono un contorno
+   esplicito.
+2. In assenza di quel ciclo compatibile si cercano tangenze isolate
+   interne sulle tre giunzioni comuni. Lungo ogni giunzione parametrizzata
+   da C si isolano gli zeri del prodotto misto (N₁ × N₂)·C′ in Bernstein,
+   eliminando i denominatori positivi. Si ricontrollano le normali
+   orientate in 3D. Su ciascuna faccia si uniscono i due parametri di
+   contatto con un segmento UV. La curva spaziale si ottiene componendo
+   esattamente il segmento con la superficie razionale su ogni campata.
+   Si verificano l'attraversamento unico di ciascuna delle due giunzioni
+   e la separazione dagli altri rifili. Una coordinata costante sui poli
+   della curva UV viene conservata direttamente.
+
+La corda UV è una scelta di forma esplicita, dipende dalla
+parametrizzazione del supporto e in generale non è una geodetica.
+Nessun riconoscimento fra corpi diversi in base alle distanze.
+L'operazione non specifica un raggio costante di rotolamento.
+
+### Vincoli su più campate
+
+Il bordo spaziale, il suo rifilo UV e le intersezioni con U=k e V=k
+determinano la partizione del parametro. Per esempio, un nodo U=k si
+trova isolando gli zeri di U−kW nelle coordinate omogenee del rifilo.
+Le normali derivano dalle due derivate parziali del supporto, ristrette
+alla curva. La procedura vale anche per i contatti espliciti del
+risolutore precedente.
+
+Siano (X,W) la curva omogenea e (Y,D) la restrizione della nuova rete
+al bordo. Si impongono W Y−D X=0 e (W N,−N·X)·∂(Y,D)=0, con ∂ trasversa
+al bordo. Si risolvono insieme i coefficienti dei tre lati sulla rete
+tensoriale C1, con nodi interni di molteplicità grado meno uno. Si prova
+prima una campata, poi la griglia dei cateti e, se serve, si aggiungono
+i nodi della diagonale. I vincoli della diagonale restano attivi in tutti
+i tentativi. Una riflessione inverte le fin. Ordinare i tre spigoli per
+indice e riportare le curve UV al ciclo originario mantiene la stessa
+diagonale nel cambio di posa.
+
+Il rango numerico serve a proporre una rete. Dopo la conversione in
+coordinate modello si ricontrollano tutti i tratti sui poli memorizzati,
+compresi i due lati dei nodi. Si limitano il divario di posizione e
+l'angolo tra i piani tangenti tramite coefficienti di Bernstein.
+La stessa proiezione affine verifica l'iniettività locale e globale
+della pezza sul triangolo, con un controllo sufficiente di monotonia
+cella per cella. Calcolo in double. Radici e coefficienti sono numerici,
+senza fit di punti o uso della mesh per la costruzione.
+
+### Quando il comando si ferma
+
+- Se gli appoggi impongono piani incompatibili al medesimo vertice,
+  una pezza regolare G1 in quel vertice è impossibile. Se le linee sono
+  ambigue, occorre indicare il contorno. Non si sceglie il ramo più vicino.
+- Il percorso interno usa giunzioni comuni lineari o B-spline, con
+  parametrizzazione condivisa, e corde su piani e NURBS non periodiche.
+  Non determina contatti su tre superfici disgiunte o senza giunzioni
+  topologiche. Resta aperto il caso di tangenza distribuita su un tratto.
+- Un certificato inconcludente, una corda ostacolata, un grado troppo
+  elevato o l'assenza di una rete entro il budget sono limiti del metodo.
+  Le prove non dimostrano impossibilità per altre parametrizzazioni
+  o leggi di contatto. Restano esclusi i controlli di collisione globale
+  con parti lontane del corpo.
+- Massimo 64 tratti di contatto per lato, grado della composizione fino
+  a 32, grado della curva spaziale fino a 8. Per più campate, rete fino
+  al grado 5, 1.024 poli, 480 incognite e 4.096 righe prima dei vincoli
+  di scala. Rimane il percorso triangolare fino al grado 8 per campata unica.
+
+### Prove riproducibili
+
+In `kernel/tests/test_fill.cpp`, `BlendTriangleAcrossKnots` e
+`BlendTriangleAsymmetricKnots` chiudono un solido su pianta di area 178.
+La quota è k max(0,λ₁−m)³ in coordinate baricentriche, con un vero cambio
+di derivata terza al nodo m. Posto L=1−m, il contributo sopra il piano è
+178 k L⁵/10. Per le pareti radiali, H=kL⁴/4 e D=3H+(m−1/3)kL³.
+Il volume completo è 178 [8+kL⁵/10+16·11/12+(4/3)(11H/12+D/4)].
+Si verificano 18 volumi, B-rep, mesh, storia e normali dopo rilettura.
+
+`BlendTriangleInteriorContacts` prolunga le pareti prima della tangenza,
+senza bordo né nodo nel punto di tangenza cercato. Confronta in 24
+configurazioni il flusso di z lungo la verticale con l'integrale esatto,
+le tre nuove curve con i supporti e le normali in 17 parametri per lato.
+`BlendTriangleContactLimits` copre anche il passaggio da −0,001 a +0,001
+nel parametro meridiano, corpi distinti, riferimenti duplicati, variazioni
+incompatibili e tre cilindri reali. Posa originale, rotazione a distanza
+di metri e riflessione, tolleranza relativa di volume 1e-7.
+
+Controprove locali in `forgecad-release/verifica-contatti/Rapporto.md`.
+I nodi in otto posizioni hanno fatto emergere otto rifiuti su 48 nella
+prima versione b175e4e, tutti recuperati conservando il riferimento
+parametrico e separando i vincoli della diagonale dalla scelta dei nodi.
+Altri 96 casi su rifili obliqui attraversano entrambe le famiglie di nodi.
+
 ## Raccordo tangente a tre supporti del 28 dicembre
 
 `blendThreeSupports` chiude tre bordi liberi su facce distinte, con

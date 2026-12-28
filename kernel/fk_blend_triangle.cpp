@@ -768,7 +768,7 @@ bool checkedSpans(const BSplineSurface &s, Vec3 origin, const std::vector<Constr
 SurfacePtr splinePatch(const std::array<Side, 3> &sides, const std::array<Knots, 3> &cuts, Vec3 origin, double tolerance, double &pos,
                        double &angle) {
     std::vector<Strip> all;
-    std::set<double> U, V;
+    std::set<double> U, V, diagonal;
     bool rational = false;
     Vec3 corner[3];
     for (int e = 0; e < 3; e++) {
@@ -788,14 +788,21 @@ SurfacePtr splinePatch(const std::array<Side, 3> &sides, const std::array<Knots,
             if (lo > 0.) {
                 double t = e == 0 ? lo : 1. - lo;
                 require(t > 0. && t < 1., "nodo indistinguibile da un estremo");
-                (e == 2 ? V : U).insert(t);
+                (e == 2 ? V : e == 1 ? diagonal : U).insert(t);
             }
         }
     }
     double scale = std::max({norm(corner[0]), norm(corner[1]), norm(corner[2])});
     require(scale > 0., "contorno nullo");
     for (int n = 2; n <= 5; n++)
-        for (bool refine : {false, true}) {
+        for (int refine : {0, 1, 2}) {
+            // Le interruzioni del lato diagonale sono sempre vincoli.
+            // Non sono necessariamente nuovi nodi della rete: le stesse
+            // linee U,V possono già produrre il cambio di campata.
+            if (refine == 1 && U.empty() && V.empty())
+                continue;
+            if (refine == 2 && diagonal.empty())
+                continue;
             auto knots = [&](const auto &inner) {
                 Knots k(n + 1, 0.);
                 if (refine)
@@ -804,7 +811,13 @@ SurfacePtr splinePatch(const std::array<Side, 3> &sides, const std::array<Knots,
                 k.insert(k.end(), n + 1, 1.);
                 return k;
             };
-            auto u = knots(U), v = knots(V);
+            auto grid = U;
+            if (refine == 2) {
+                grid.insert(diagonal.begin(), diagonal.end());
+                if (grid == U)
+                    continue;
+            }
+            auto u = knots(grid), v = knots(V);
             int nx = int(u.size()) - n - 1, ny = int(v.size()) - n - 1;
             if (nx * ny > 1024)
                 continue;
@@ -947,8 +960,45 @@ void checkSense(const Side &c, const Surface &s, int k) {
     require(sign * dot(f.surface->normal(p.x(), p.y()), s.normal(mid.x(), mid.y())) > 0.,
             "la pezza e il supporto proseguirebbero dallo stesso lato");
 }
+// Il verso delle fin cambia dopo una riflessione. La scelta dei lati
+// U,V e della diagonale deve invece restare invariata. Si ordinano gli
+// indici topologici, riportando poi le SP-curve nel ciclo originale.
+// Nessuna permutazione per le corde interne (già in ordine di faccia).
+struct Layout {
+    std::array<int, 3> slot{0, 1, 2};
+    bool reversed = false;
+    std::array<Side, 3> sides;
+    Layout(const std::array<Side, 3> &input) : sides(input) {
+        if (!input[0].fin.edge.valid())
+            return;
+        if (std::none_of(input.begin(), input.end(), [](auto &s) { return partition(s).size() > 2; }))
+            return;
+        std::array<int, 3> order{0, 1, 2};
+        std::sort(order.begin(), order.end(), [&](int i, int j) { return input[i].fin.edge.index < input[j].fin.edge.index; });
+        for (int i = 1; i < 3; i++)
+            if (input[order[i]].fin.edge == input[order[i - 1]].fin.edge)
+                return;
+        reversed = (order[0] + 1) % 3 != order[1];
+        for (int i = 0; i < 3; i++) {
+            int old = order[i];
+            sides[i] = input[old];
+            slot[old] = i;
+            if (reversed)
+                sides[i].forward = !sides[i].forward;
+        }
+    }
+    Body::BuildFin fin(const Surface &surface, int i, int id, double tolerance, double &bound) const {
+        auto &s = sides[slot[i]];
+        checkSense(s, surface, slot[i]);
+        auto result = use(slot[i], id, s.forward, s.edge, tolerance, bound);
+        if (reversed)
+            result.sense = !result.sense;
+        return result;
+    }
+};
 Body makePatch(const std::array<Side, 3> &contacts, double tolerance, double &position, double &sine) {
-    auto s = patch(contacts, tolerance, position, sine);
+    Layout layout(contacts);
+    auto s = patch(layout.sides, tolerance, position, sine);
     std::vector<Vec3> points;
     std::vector<Body::BuildEdge> edges;
     std::vector<Body::BuildFin> loop;
@@ -958,12 +1008,12 @@ Body makePatch(const std::array<Side, 3> &contacts, double tolerance, double &po
         const auto &c = contacts[i];
         const auto &fin = c.fin;
         const auto &e = c.edge;
-        checkSense(c, *s, i);
+
         const int j = (i + 1) % 3;
         points.push_back(e.curve->point(c.forward ? e.range.lo : e.range.hi));
         edges.push_back({c.forward ? i : j, c.forward ? j : i, e.curve, e.range});
         double bound = gapBound;
-        loop.push_back(use(i, i, c.forward, e, tolerance, bound));
+        loop.push_back(layout.fin(*s, i, i, tolerance, bound));
         position = std::max(position, bound);
         flip += fin.sense == c.forward;
     }
@@ -972,7 +1022,7 @@ Body makePatch(const std::array<Side, 3> &contacts, double tolerance, double &po
         for (auto &f : loop)
             f.sense = !f.sense;
     }
-    Body result = Body::buildSheet(points, edges, {{s, flip <= 1, {loop}}});
+    Body result = Body::buildSheet(points, edges, {{s, (flip <= 1) != layout.reversed, {loop}}});
     require(checkBody(result, {true, true, true}).empty(), "la pezza non è valida");
     return result;
 }
@@ -1224,8 +1274,8 @@ Body blendThreeSupports(const Body &sheet, const std::array<EdgeId, 3> &edges, B
     }
     require(v == start, "contorno aperto");
     double pos, angle;
-    const auto sides = fromFins(contacts);
-    const auto surface = patch(sides, linearResolution(), pos, angle);
+    Layout layout(fromFins(contacts));
+    const auto surface = patch(layout.sides, linearResolution(), pos, angle);
     std::map<int, int> vertices, links, faces;
     std::vector<Vec3> points;
     std::vector<Body::BuildEdge> curves;
@@ -1259,13 +1309,13 @@ Body blendThreeSupports(const Body &sheet, const std::array<EdgeId, 3> &edges, B
     std::vector<Body::BuildFin> loop;
     for (int i = 0; i < 3; ++i) {
         auto &c = contacts[i];
-        checkSense(sides[i], *surface, i);
+
         const auto edge = sheet.fin(c.fin).edge;
         double bound = pos;
-        loop.push_back(use(i, links.at(edge.index), c.forward, sheet.edge(edge), linearResolution(), bound));
+        loop.push_back(layout.fin(*surface, i, links.at(edge.index), linearResolution(), bound));
     }
     const int generated = int(skins.size());
-    skins.push_back({surface, true, {loop}});
+    skins.push_back({surface, !layout.reversed, {loop}});
     Body result = free == 3 ? Body::build(points, curves, skins) : Body::buildSheet(points, curves, skins);
     for (auto [id, target] : vertices)
         result.vertex(VertexId{target}).tolerance = sheet.vertex(VertexId{id}).tolerance;
