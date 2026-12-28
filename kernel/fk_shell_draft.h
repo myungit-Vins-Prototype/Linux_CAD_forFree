@@ -6,6 +6,11 @@
 #include <optional>
 
 namespace ForgeCad::Kernel::detail {
+// Il prisma ausiliario di Svuota sceglie la legge di canale sul
+// profilo esterno. Per lo sformo diretto la profondità è zero.
+Body draftParallel(const Body &input, const std::vector<FaceId> &faces,
+                   const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history, double depth);
+
 // Rifilo delle sezioni assiali e degli arresti conici. La lamina
 // restituita deve superare la normale cucitura e i controlli di Sformo.
 std::optional<OffsetResult> retryDraftTrims(const Body &input, std::vector<FaceOffset> specs);

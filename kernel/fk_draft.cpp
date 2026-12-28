@@ -3,7 +3,6 @@
 #include "fk_draft_triangle.h"
 #include "fk_shell_draft.h"
 #include "fk_draft_channel.h"
-#include "fk_bernstein.h"
 #include "fk_bspline_surface.h"
 #include "fk_cap_offset.h"
 #include "fk_transform.h"
@@ -262,7 +261,7 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
 // dei loro offset di raggio q. Nella sezione all'ingresso del cono
 // P' è assiale. All'uscita è parallelo all'asse del cilindro minore.
 static SurfacePtr draftedChannel(const Body &b,FaceId id,FinId foot,const ConicalSurface &cone,
-                                  const std::map<int,SurfacePtr> &targets) {
+                                  const std::map<int,SurfacePtr> &targets, double depth) {
     const auto &face=b.face(id);
     const auto across=[&](FinId f){return b.finFace(b.otherFin(f));};
     const auto left=b.face(across(b.fin(foot).previous)).surface->type()==SurfaceType::Plane ? b.fin(foot).previous : b.fin(foot).next;
@@ -294,120 +293,13 @@ static SurfacePtr draftedChannel(const Body &b,FaceId id,FinId foot,const Conica
         std::abs(dy*c+dz*s+R-L)>linearResolution() ||
         std::abs(dot(n,small->frame().origin()-base)+r-L)>linearResolution() ||
         std::abs(dot(small->frame().origin()-base,z)-dz-(R-r))>linearResolution()) return {};
-    return detail::channelSurface({base,x,y,z,a,L,R,r,dy,dz});
-}
-
-std::shared_ptr<const BSplineSurface> detail::channelSurface(const ChannelFrame &frame,
-                                                            double thickness, ChannelState *state, bool truncate) {
-    const auto &[base,x,y,z,a,L,R,r,dy,dz]=frame;
-    const double s=std::sin(a), c=std::cos(a), g0=-dy/c, g1=R-r;
-    if (g0<=linearResolution() || g1<=linearResolution() || R-g0<=linearResolution())
-        throw std::domain_error("sformo: il canale fra cono e cilindro si esaurisce al contatto");
-    using P=BernsteinPolynomial;
-    using V=std::array<P,3>;
-
-    // Legge cubica di Hermite per g=R-q nel parametro razionale.
-    // Il rapporto degli intervalli radiali distribuisce la rotazione.
-    // In espansione lo smorziamo per limitare la pendenza iniziale.
-    const double m=std::min(g1/g0,std::pow(g1/g0,.75));
-    const double k=m*std::tan(.5*(kHalfPi-a));
-    const P one({1.}), v({0.,k}), u({1.,m}), W=u*u+v*v;
-    const P Y=(u*u-v*v)*c-u*v*(2.*s), Z=(u*u-v*v)*s+u*v*(2.*c);
-    const P g({g0,g0*(1.+2.*k*s/(3.*c)),g1,g1}), q=one*R-g;
-    const P level=W*dz+g*Z;
-    const V center{((one*L-q)*W-level*s)*(1./c),W*dy+g*Y,level};
-    const auto derivative=[&](const P &f){return f.derivative()*W-f*W.derivative();};
-    const V T{derivative(center[0]),derivative(center[1]),derivative(center[2])};
-    const P scale=W*(k*(g0+g1));
-    // Parametrizzazione razionale del cerchio. D interpola la tangente
-    // iniziale P' x A e la corda N-A. La seconda intersezione della
-    // retta A+lambda D con la sfera unitaria è A-2(A.D)D/(D.D).
-    const V D[2]={{T[1]*s,T[2]*c-T[0]*s,T[1]*(-c)},
-                  {W*scale*(-c),Y*scale,(Z-W*s)*scale}};
-    const auto scalar=[](const V &p,const V &d){return p[0]*d[0]+p[1]*d[1]+p[2]*d[2];};
-    const double A[3]={c,0.,s};
-    std::vector<Vec3> poles;
-    std::vector<double> weights;
-    const bool reverse=dot(cross(x,y),z)<0.;
-    const int degree=17;
-    P jac[3];
-    // |P'|²-q'²-q(q''+P''.N) è la componente del moto della
-    // sezione lungo P'. Il suo segno esclude la regressione
-    // dell'inviluppo. Portiamo tutto al denominatore W^4 (D.D).
-    const auto acceleration=[&](const P &f){return f.derivative()*W-f*W.derivative()*2.;};
-    const V B{acceleration(T[0]),acceleration(T[1]),acceleration(T[2])};
-    const auto offset=truncate ? q-one*thickness : q;
-    const P speed=scalar(T,T)-W*W*W*W*(q.derivative()*q.derivative()+offset*q.derivative().derivative());
-    const auto positive=[](auto &&self,const P &p,int depth)->bool {
-        const auto &coeff=p.coefficients();
-        if (*std::min_element(coeff.begin(),coeff.end())>0.) return true;
-        if (!depth || !(coeff.front()>0.) || !(coeff.back()>0.)) return false;
-        P lo,hi;
-        p.split(.5,lo,hi);
-        return self(self,lo,depth-1) && self(self,hi,depth-1);
-    };
-    if (state) {
-        const auto residual=q-one*thickness;
-        *state=positive(positive,residual-one*linearResolution(),12) ? ChannelState::Regular :
-               positive(positive,residual*(-1.),12) ? ChannelState::Exhausted : ChannelState::Partial;
-    }
-    if (!positive(positive,g,12) || !positive(positive,q,12) ||
-        !positive(positive,scalar(T,T)-W*W*W*W*q.derivative()*q.derivative(),12))
-        throw std::domain_error("sformo: sezione del canale degenere");
-    // Per un solo attraversamento semplice tagliare numeratori,
-    // denominatore e certificato di regolarità sullo stesso intervallo.
-    // La sezione di raggio zero diventa il polo della pezza triangolare.
-    double end=1.;
-    if (truncate) {
-        const auto roots=offset.roots();
-        if (roots.size()!=1 || std::abs(offset.derivative().evaluate(roots.front()))<=linearResolution() ||
-            offset.evaluate(0.)*offset.evaluate(1.)>=0. || std::abs(offset.evaluate(0.))<=linearResolution() ||
-            std::abs(offset.evaluate(1.))<=linearResolution())
-            throw std::domain_error("guscio: arresto del canale non isolato");
-        end=roots.front();
-    }
-    const auto segment=[&](const P &p) {
-        if (!truncate) return p;
-        P left,right;
-        p.split(end,left,right);
-        return offset.evaluate(0.)>0. ? left : right;
-    };
-    for (int col=0;col<=2;++col) {
-        const int row=reverse ? 2-col : col;
-        const auto &d=D[row==2], &e=D[row!=0];
-        const P den=scalar(d,e), ad=d[0]*c+d[2]*s, ae=e[0]*c+e[2]*s;
-        V normal,point;
-        for (int i=0;i<3;++i) {
-            normal[i]=den*A[i]-ad*e[i]-ae*d[i];
-            point[i]=segment((center[i]*den+offset*W*normal[i]).elevated(degree));
-        }
-        jac[col]=segment(speed*den-offset*W*scalar(B,normal));
-        const auto wt=segment((W*den).elevated(degree));
-        for (int i=0;i<=degree;++i) {
-            const double w=wt.coefficients()[i];
-            if (!(w>0.)) throw std::domain_error("sformo: settore del canale non regolare");
-            poles.push_back(base+(point[0].coefficients()[i]*x+point[1].coefficients()[i]*y+point[2].coefficients()[i]*z)/w);
-            weights.push_back(w);
-        }
-    }
-    const auto regular=[&](auto &&self,const P &l,const P &m,const P &h,int depth)->bool {
-        if (positive(positive,m,12)) return true;
-        if (!depth) return false;
-        const auto a=(l+m)*.5, b=(m+h)*.5, center=(a+b)*.5;
-        return positive(positive,center,12) && self(self,l,a,center,depth-1) && self(self,center,b,h,depth-1);
-    };
-    if (!positive(positive,jac[0],12) || !positive(positive,jac[2],12) ||
-        !regular(regular,jac[0],jac[1],jac[2],12))
-        throw std::domain_error("sformo: regolarità del canale fra i raccordi non garantita");
-    std::vector<double> knots(degree+1,0.);
-    knots.resize(2*degree+2,1.);
-    return std::make_shared<BSplineSurface>(2,degree,std::vector<double>{0,0,0,1,1,1},knots,3,degree+1,poles,weights);
+    return detail::channelSurface({base,x,y,z,a,L,R,r,dy,dz},0.,nullptr,false,depth);
 }
 
 // Il raccordo di raggio r che gira attorno allo spigolo assiale
 // è un toro. Si sposta il cerchio dei centri alla distanza r dal
 // cono, mantenendolo nel piano degli assi dei due cilindri.
-static SurfacePtr draftedTorus(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets) {
+static SurfacePtr draftedTorus(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets, double depth) {
     const auto &face=body.face(id);
     if (face.loops.size()!=1) return {};
     const auto fins=body.loopFins(face.loops.front());
@@ -431,7 +323,7 @@ static SurfacePtr draftedTorus(const Body &body, FaceId id, const std::map<int,S
     const auto left=body.fin(foot).previous, right=body.fin(foot).next;
     const auto cap=across(body.fin(right).next);
     const auto &base=body.face(cap);
-    if (targets.count(cap.index)) return draftedChannel(body,id,foot,cone,targets);
+    if (targets.count(cap.index)) return draftedChannel(body,id,foot,cone,targets,depth);
     if (base.surface->type()!=SurfaceType::Plane || targets.count(cap.index)) return {};
     const auto z=(base.sense==face.sense ? 1. : -1.)*base.surface->normal(0,0);
     const auto axis=cone.frame().zDir();
@@ -505,7 +397,7 @@ static void draftRingHistory(const Body &input,const Body &out,BodyHistory &hist
 }
 
 static Body draftConnected(const Body &input, const std::vector<FaceId> &selected,
-                const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history) {
+                const Vec3 &origin, const Vec3 &direction, double angle, BodyHistory *history, double depth) {
     if(history)*history={};
     if (input.shells().size() != 1 || input.faces().empty())
         throw std::domain_error("lo sformo richiede un unico corpo connesso");
@@ -667,7 +559,7 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
             for (auto i : caps) {
                 auto &spec = specs[i];
                 if (input.face(spec.face).surface->type()==SurfaceType::Torus) {
-                    spec.replacement=draftedTorus(input,spec.face,targets);
+                    spec.replacement=draftedTorus(input,spec.face,targets,depth);
                     if (!spec.replacement)
                         throw std::domain_error("sformo: disposizione degli appoggi del raccordo toroidale non ancora supportata");
                 } else spec.replacement = draftedCap(input,spec.face,targets);
@@ -675,10 +567,24 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     // Riprova solo dopo aver convertito almeno una fascia
                     // NURBS. La topologia e la selezione restano identiche.
                     if (auto analytic=detail::analyticBands(input,chosen))
-                        return draftConnected(*analytic,selected,origin,direction,angle,history);
+                        return draftConnected(*analytic,selected,origin,direction,angle,history,depth);
                 }
                 if (!spec.replacement)
                     throw std::domain_error("sformo: superficie o disposizione degli appoggi della calotta non ancora supportata");
+            }
+        }
+        // Evitare di sottrarre coordinate globali nella proiezione
+        // delle isoparametriche sui cilindri di un canale asimmetrico.
+        // Si trasla l'intero problema, senza cambiare ID o parametri.
+        if (!bounds.isEmpty() && norm(bounds.lo)>32.*std::max(1.,bounds.diagonal())) {
+            for (auto i:caps) {
+                const auto *patch=dynamic_cast<const BSplineSurface *>(specs[i].replacement.get());
+                if (!patch || patch->vDegree()!=detail::polarChannelDegree) continue;
+                const Vec3 anchor=distance(origin,bounds.lo)<=2.*bounds.diagonal() ? origin : bounds.lo;
+                const auto placement=Transform3::translation(anchor);
+                const auto local=detail::workingBody(input,placement.inverted());
+                auto shape=draftConnected(local,selected,origin-anchor,direction,angle,history,depth);
+                return detail::workingBody(shape,placement,&local,&input);
             }
         }
         OffsetResult refitted;
@@ -831,14 +737,19 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
 // disgiunti dello sformo devono invece essere solidi indipendenti.
 Body draftFaces(const Body &input,const std::vector<FaceId> &faces,
                 const Vec3 &origin,const Vec3 &direction,double angle,BodyHistory *history) {
+    return detail::draftParallel(input,faces,origin,direction,angle,history,0.);
+}
+
+Body detail::draftParallel(const Body &input,const std::vector<FaceId> &faces,
+                const Vec3 &origin,const Vec3 &direction,double angle,BodyHistory *history,double depth) {
     if (history) *history={};
     BodyHistory raw;
     if (const auto *model = detail::RigidModel::of(input)) {
-        auto result = draftFaces(*model->local, faces, model->localVector(origin - model->pose.translationPart()),
-                                model->localVector(direction), angle, history ? &raw : nullptr);
+        auto result = draftParallel(*model->local, faces, model->localVector(origin - model->pose.translationPart()),
+                                model->localVector(direction), angle, history ? &raw : nullptr,depth);
         return model->place(input, result, history, raw);
     }
-    Body result=draftConnected(input,faces,origin,direction,angle,history ? &raw : nullptr);
+    Body result=draftConnected(input,faces,origin,direction,angle,history ? &raw : nullptr,depth);
     if (!result.isSheet()) {
         const auto issues = checkFaceCrossings(result);
         if (!issues.empty()) throw std::domain_error("sformo: " + issues.front().message);

@@ -1,6 +1,7 @@
 #include <sstream>
 #include "fk_blend_section.h"
 #include "fk_draft.h"
+#include "fk_draft_channel.h"
 #include "fk_extrude.h"
 #include "fk_transform.h"
 #include "fk_history_tools.h"
@@ -801,6 +802,33 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
                 } catch (const std::domain_error &) {}
             }
         }
+    }
+    // Il grado è solo un prefiltro. draftedShell verifica incidenze,
+    // supporti, poli e pesi prima di usare la parallela razionale.
+    // Evitare che il fit generico di una superficie libera sostituisca
+    // un canale per cui esiste una costruzione esatta.
+    for (auto id : solid.faces()) {
+        const auto *patch = dynamic_cast<const BSplineSurface *>(solid.face(id).surface.get());
+        if (!patch || patch->uDegree()!=2 || patch->vDegree()!=detail::polarChannelDegree ||
+            patch->uPoleCount()!=3 || patch->vPoleCount()!=detail::polarChannelDegree+1) continue;
+        // La posa della rete è conservata anche dopo la rilettura.
+        // Ricostruire gli appoggi nel riferimento della pezza prima
+        // di confrontare i coefficienti omogenei.
+        std::optional<Body> exact;
+        if (patch->basis()) {
+            const auto pose = Transform3::translation(patch->placement().translationPart());
+            const auto local = detail::workingBody(solid,pose.inverted());
+            auto inside = detail::draftedShell(local,removed,thickness,history ? &raw : nullptr);
+            if (inside) exact = detail::workingBody(*inside,pose,&local,&solid);
+        } else {
+            exact = detail::draftedShell(solid,removed,thickness,history ? &raw : nullptr);
+        }
+        if (exact && (removed.empty() || !lostConeTangency(*exact)) &&
+            !exact->isSheet() && checkBody(*exact, {true,true,true}).empty()) {
+            if (history) *history = std::move(raw);
+            return std::move(*exact);
+        }
+        break;
     }
     Body result;
     try {

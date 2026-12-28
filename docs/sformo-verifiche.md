@@ -1,5 +1,137 @@
 # Sformo con cambi di topologia
 
+## Canali con traccia convessa del 28 dicembre
+
+I cinque limiti residui della legge cubica sulla base b29bc2b sono
+risolti. Nell'[audit per seme](svuota-275.csv) dei **275 rifiuti iniziali**
+si arriva a **24 recuperi e 251 vincoli geometrici** per i contatti e la
+topologia richiesti. Sono 235 vincoli sui supporti durante Sformo e 16
+parallele interne ripiegate durante Svuota. Le tre righe POSA, esterne
+ai 275, restano distinte. Nella serie sh5 completa compaiono perciò
+254 rifiuti. Per il 41, risolta l'inversione su un'estremità, l'altra
+richiede ancora g₀ negativo. La verifica del vincolo rimane attiva.
+
+### Legge e regolarità
+
+Si mantiene la legge di Hermite esistente quando il certificato in
+Bernstein ne garantisce la regolarità. Nei cinque casi un valore
+interno negativo del Jacobiano mostrava che la sezione tornava indietro.
+Una diversa traiettoria dei centri conserva i quattro contatti. La
+soluzione seguente vale localmente per un cono, un piano e due cilindri
+sugli appoggi ortogonali riconosciuti da Sformo. La sola tangenza G1
+lascia libera la scelta della traiettoria intermedia.
+
+Siano a l'angolo orientato verso la base raccordata, s = sin a,
+c = cos a, R il raggio maggiore e r quello minore. L'asse del cilindro
+maggiore ha coordinate y = dy, z = dz rispetto all'origine sul cono.
+Il piano ha normale A = (c,0,s) e quota L lungo A. I due semiassi
+della traccia sul piano sono p = −dy e b = (R−r)c/(1+s).
+Con β fra 0 e π/2 poniamo E = (cos β, sin β), X = sin β se p > b,
+X = cos β altrimenti, l = min(p,b) e d = l/max(p,b). Definiamo
+
+- h = [d + (1−d²)X²/(d+X)]/l e ρ = 1/h
+- P = ((L−R−dz·s)/c, dy, dz) + ρ (1, cos β, (sin β+s)/c)
+- g = ρ(1+s sin β)/c e q = R−g.
+
+I raggi estremi della traccia sono p e b. La derivata di h si annulla
+a entrambi gli estremi. La tangente di P è assiale al piede e parallela
+all'asse del cilindro minore all'uscita. Ogni sezione è il cerchio delle
+normali N sulla sfera unitaria per cui P′·N = g′. L'arco collega A alla
+normale del cilindro maggiore (0, c cos β, sin β+s)/(1+s sin β).
+La superficie è P+qN. Il quarto di cerchio di E e le corde fra le
+normali sono razionali, da cui una pezza di Bézier di grado 2 × 16.
+
+La regolarità si dimostra su tutto il dominio. Per f = X²/(d+X)
+si ha f+f″ ≥ −d, quindi l(h+h″) ≥ d³ > 0. Nella base tangente
+(0,1,0), (−s,0,c), la coordinata stereografica da A è
+U = [E + (0,s) + λ(E + h′E′/h)]/c, con λ ≥ 0. Si ricava
+
+    g″ − P″·N = 2ρ [1 + λ(h+h″)/h] / [c(1 + |U|²)].
+
+Il Jacobiano orientato ha il segno di |P′|² − g′² + q(g″ − P″·N).
+Il primo termine, |P′|² − g′² = ρ² + ρ′², è strettamente positivo.
+L'altro è non negativo fino ad A, raggiunta per λ → ∞. Si controllano
+anche positività dei pesi, raggio della sezione e validità della B-rep.
+
+### Parallele e limiti
+
+Per spessore t, L, R e r diminuiscono di t. I centri P restano fissi
+e il raggio è q−t. La scelta della legge avviene sulla geometria esterna
+anche per il prisma ausiliario e per una sezione troncata. La riduzione
+del raggio potrebbe rendere regolare una cubica che all'esterno era
+ripiegata. Usarla all'interno cambierebbe la distanza fra le pareti.
+
+Svuota prova la ricostruzione esatta prima del fit generico di una
+superficie libera. Il grado serve a selezionare i candidati. La verifica
+usa le adiacenze, gli appoggi, tutti i poli e i pesi normalizzati.
+Il prisma ausiliario dei canali polari attivi viene costruito in
+coordinate locali e verificato nella posa finale. Sul 2042 il rapporto
+b/p supera 370 e una rotazione aggiuntiva esauriva il raffinamento
+della curva UV sul supporto. Per distribuire i parametri anche dove
+la traccia cambia rapidamente, si scala il parametro proiettivo
+del quarto di cerchio con b/p e si bilanciano le due corde agli
+estremi. La superficie geometrica e le tolleranze restano identiche.
+
+Con un unico zero semplice interno si
+rifila la rete alla sezione di raggio nullo. Con esaurimento completo
+rimangono gli appoggi. L'apertura interseca la pelle esterna.
+
+**Rifiuti geometrici.** Restano necessari 0 < g₀ < R e r < R per questo
+canale. Un raggio di sezione nullo all'interno impedisce di proseguire
+la stessa superficie regolare. Un offset che oltrepassa il punto focale
+richiede un cambio di topologia.
+
+**Limiti aperti.** La dimostrazione riguarda la regolarità locale.
+Rimangono i controlli sulle intersezioni del corpo. Più arresti,
+zeri multipli, settori senza pesi positivi certificati, supporti obliqui
+o superfici libere generiche restano fuori da questa costruzione.
+La chiusura dell'audit riguarda i 275 casi specifici.
+
+### Verifiche indipendenti
+
+`DraftPolarChannels` ricostruisce i cinque solidi, li rilegge e li
+svuota in tre pose, compresa una rotazione con centro a diversi metri
+dall'origine. Verifica storia, B-rep, triangolazione, volume
+relativo entro 10⁻⁷ e normali su 15 punti interni per giunzione G1.
+Si esclude dalla tangenza il taglio netto dell'apertura. I volumi
+attesi derivano dall'integrazione delle sezioni rettangolari corrette
+con segmenti circolari e dal flusso di (x−b(z),0,0) sul canale, con
+b(z) dato dal fianco o dal cilindro minore. Il riferimento usa gli
+angoli fisici della traccia e del cerchio. Per il 2196 l'arco è diviso
+ai contatti con i due piani della cavità. La quadratura indipendente
+non legge i poli della spline né la massa del corpo prodotto.
+
+| Seme | Pieno atteso in mm³ | Guscio atteso in mm³ | Guscio misurato in mm³ |
+|---:|---:|---:|---:|
+| 23 | 13610,560714468 | 3539,397671176 | 3539,397671357 |
+| 398 | 22019,219690417 | 8089,418771594 | 8089,418771530 |
+| 2042 | 15658,769750592 | 4025,019517577 | 4025,019517374 |
+| 2196 | 25605,725667585 | 4746,465855950 | 4746,465855474 |
+| 2315 | 11838,019650389 | 4844,540696235 | 4844,540695655 |
+
+`DraftPolarChannelOnPentagonalPrism` controlla un prisma con un quinto
+fianco obliquo, in tre pose compresa una riflessione. Con R2, r1,95,
+a = 0,04 rad e H = 20 mm prova 0,2 mm e gli spessori a ±0,001 mm da
+q₀ ≈ 1,2273966865 e da r. Sono coperti la parallela intera, il polo
+di arresto e l'esaurimento. Sul parallelepipedo una prova aggiuntiva
+usa ±0,0001 e ±0,0005 rad attorno a g₀ = 0 e g₀ = R in tre pose.
+Dodici costruzioni con volume e tangenti verificati e dodici rifiuti
+previsti. La controprova include una riflessione dei cinque casi.
+Su 40 confronti fra pieni e gusci in quattro pose il massimo scarto
+relativo è 1,48 × 10⁻⁸ per eccesso, sul guscio 2042 lontano dall’origine.
+Dati e sonde in `forgecad-release/verifica-5/`.
+
+
+Le sonde della base b29bc2b e della nuova versione concordano sui
+risultati già disponibili, sia per l'esito sia per le cifre stampate
+del volume. Nei 4 200 sformi di rb si recuperano 23, 532, 711, 1784,
+2646, 3618 e 4084, comprese tre tasche. Lo scarto rispetto ai riferimenti
+indipendenti è minore di 2,9 × 10⁻¹¹ sulle cifre disponibili. Le due
+serie sh5 e sh2 da 3 000 casi recuperano gli stessi cinque gusci,
+contati una sola volta nell'audit. Le etichette delle sonde restano
+quelle originali. I nuovi volumi sono stati controllati separatamente
+perché le sonde classificano i raccordi misti come privi di riferimento.
+
 ## Giunzioni triangolari a raggi diversi del 28 dicembre
 
 I sette limiti triangolari dell'audit su af2468a sono recuperati sia in
@@ -7,10 +139,9 @@ Sformo sia in Svuota. Il gruppo comprende due raccordi trasversali dello
 stesso raggio R e un raccordo assiale minore di raggio r. Il seme 2098
 ha due giunzioni sullo stesso pezzo. Il 342 include una fascia che
 termina su una sfera. Il 912 arriva a q₀ ≈ 0,04826 mm. Nel 2205 rimane
-una giunzione anche sulla parete interna. Il conteggio sui 275 originari
-sale a 19 recuperi, con 251 vincoli della costruzione e 5 limiti della
-legge del canale ancora aperti. Il conteggio iniziale resta sotto per
-confronto.
+una giunzione anche sulla parete interna. Al commit 95d6202 il conteggio sui 275
+originari era salito a 19 recuperi. I cinque limiti della legge del canale
+sono stati poi risolti con la traccia convessa descritta sopra.
 
 ### Superficie e condizioni di arresto
 
@@ -113,7 +244,7 @@ Il contatore di sh5 include l'intera catena. Sulla base db41e4c, 259 dei
 Solo 16 arrivano alla chiamata di Svuota. A parte ci sono 3 righe POSA
 (504, 2756 e 2879) con due rifiuti e messaggi diversi.
 
-### Esito del campione
+### Esito storico del campione prima dei recuperi triangolari e polari
 
 [Classificazione per seme](svuota-275.csv) con il primo vincolo dimostrato
 o il limite residuo. Se coesistono più vincoli si conta il pezzo una
@@ -153,11 +284,12 @@ L'arresto fra cono e cilindro senza calotta richiede il massimo descritto
 sotto. Nel CSV q e g dei testimoni di ripiegamento della parallela
 indicano la latitudine e cos(φ) + sin(φ) − 1 sulla calotta esterna.
 
-**Limiti del kernel.** Per 23, 398, 2042, 2196 e 2315 il moto normale della
-sezione del canale si inverte internamente. Dati centro P, raggio q,
-normale N e derivate lungo la guida, il CSV riporta un testimone negativo
-di |P′|² − q′² − q (q″ + P″·N) per la legge cubica corrente.
-Non è una prova contro tutte le possibili leggi di raccordo.
+**Limiti risolti.** Per 23, 398, 2042, 2196 e 2315 il moto normale della
+sezione del canale si invertiva internamente con la cubica.
+Il CSV riporta ora i volumi ottenuti con la legge polare.
+Gli esempi di Jacobiano negativo sulla vecchia legge, rispettivamente
+−0,179136, −1,936560, −1,978781, −0,745351 e −0,412698,
+restano riproducibili dai dati precedenti al recupero.
 Nella versione af2468a per 75, 342, 403, 912, 2098, 2192 e 2205 rimaneva una pezza triangolare
 fra due raccordi trasversali e uno assiale di raggio diverso. Non è un
 rettangolo con guida circolare. La costruzione descritta sopra risolve questi sette casi.

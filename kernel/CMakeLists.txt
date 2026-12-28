@@ -218,6 +218,7 @@ add_library(forgekernel STATIC
     fk_transform.h
     fk_transform.cpp
     fk_draft.h
+    fk_draft_channel.cpp
     fk_draft_channel.h
     fk_draft.cpp
     fk_draft_band.cpp

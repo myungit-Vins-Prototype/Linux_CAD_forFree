@@ -6371,3 +6371,107 @@ FK_TEST(DraftTriangleOnPentagonalPrism) {
         }
     }
 }
+
+namespace {
+void checkPolarJoins(const Body &part, int expected, bool open=false) {
+    int count=0;
+    for (auto id:part.faces()) {
+        const auto &face=part.face(id);
+        const auto *patch=dynamic_cast<const BSplineSurface *>(face.surface.get());
+        if (!patch || patch->vDegree()!=16) continue;
+        ++count;
+        int contacts=0;
+        for (auto f:part.loopFins(face.loops.front())) {
+            // Il bordo dell'apertura è un taglio sulla pelle esterna.
+            if (open && part.face(part.finFace(part.otherFin(f))).sense!=face.sense) continue;
+            checkDraftTangency(part,f);
+            ++contacts;
+        }
+        FK_CHECK(contacts>=3);
+    }
+    FK_CHECK(count==expected);
+}
+}
+
+FK_TEST(DraftPolarChannels) {
+    // Sezioni rettangolari corrette con i segmenti circolari e il
+    // flusso sulle sfere, in angoli fisici (docs/sformo-verifiche.md).
+    struct Case { DraftShellCase shape; double solid,shell; int outer,inner; };
+    const Case cases[]={
+        {{23,32.116664010100067,28.218260901048779,15.49571325071156,
+          1.6868091281969102,1.664270911202766,0,0.022989771358986038,1.1013334803748875,
+          6,2,10,false,false,6,2},13610.5607144676,3539.3976711763,2,2},
+        {{398,34.096315503120422,36.302987583912909,16.325151528697461,
+          2.8807812623446809,1.4296772580826655,0,-0.10158723636288626,1.829359531030059,
+          8,0,10,false,false,8,0},22019.2196904169,8089.4187715937,2,2},
+        {{2042,37.219544891268015,25.834847781807184,16.113723711576313,
+          2.8662167473230511,2.4898806706303729,0,-0.028409038881167272,1.1482797848526389,
+          8,12,8,false,false,8,12},15658.7697505922,4025.0195175773,1,1},
+        {{2196,35.744806989096105,32.493235943838954,24.065358316525817,
+          2.6642554741585629,2.5691966996295377,3.3330228595112752,0.076207915867555528,1.2103706758003683,
+          1,4,9,false,true,1,4},25605.7256675851,4746.4658559502,1,0},
+        {{2315,24.624340515583754,24.200644204393029,21.695610095281154,
+          1.755941163073294,1.7003889510640875,0,0.043982798911165077,1.8644330565817655,
+          6,2,11,false,false,6,2},11838.0196503889,4844.5406962352,3,0},
+    };
+    for (const auto &test:cases) {
+        const auto &c=test.shape;
+        const auto src=roundedBlank(c);
+        // La posa a diversi metri porta in evidenza il condizionamento
+        // delle corde e della proiezione sui cilindri.
+        const auto farPose=Transform3::rotation({-2800,3200,1800},{1.,.2,.7},1.42);
+        for (auto pose:{Transform3(),draftPose,farPose}) {
+            const auto body=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+            const auto up=pose.applyToVector(draftZ);
+            const auto solid=readBodyBinary(writeBodyBinary(
+                draftFaces(body,draftSideFaces(body,up),pose.applyToPoint(c.z0*draftZ),up,c.a)));
+            checkDraftVolume(solid,test.solid);
+            checkPolarJoins(solid,test.outer);
+            std::vector<FaceId> removed;
+            if (c.open) for (auto id:solid.faces()) {
+                const auto &face=solid.face(id);
+                if (face.surface->type()==SurfaceType::Plane &&
+                    dot(up,face.surface->normal(0,0))*(face.sense?1.:-1.)>.999) removed.push_back(id);
+            }
+            FK_CHECK(removed.size()==(c.open?1u:0u));
+            BodyHistory history;
+            const auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,removed,c.t,&history)));
+            checkDraftVolume(shell,test.shell);
+            checkPolarJoins(shell,test.outer+test.inner,c.open);
+            for (auto id:shell.faces()) FK_CHECK(!history.origins(EntityKind::Face,id.index).empty());
+        }
+    }
+}
+
+FK_TEST(DraftPolarChannelOnPentagonalPrism) {
+    ProfileLoop polygon;
+    const Vec2 p[]={{0,0},{30,0},{30,18},{23,25},{0,25},{0,0}};
+    for (int i=0;i<5;++i) {
+        const auto d=p[i+1]-p[i];
+        polygon.segments.push_back({std::make_shared<Line<2>>(p[i],d),{0.,norm(d)},i+1});
+    }
+    const auto prism=makeExtrusion(Frame3(),{polygon,{}},20.);
+    const auto src=roundAt(roundAt(prism,{{15,0,20}},2.),{{0,0,10}},1.95);
+    const double a=.04, c=std::cos(a), q0=2.-(2.+18.*std::sin(a)-1.95*c)/(c*c);
+    auto wedge=[&](double t) {
+        const double slope=(2.-std::sqrt(2.))*std::tan(a);
+        const double leg=7.-(2.-std::sqrt(2.))*t/c;
+        const double x=leg-slope*t,y=leg-slope*(20.-t);
+        return (20.-2.*t)*(x*x+x*y+y*y)/6.;
+    };
+    for (auto pose:{Transform3(),draftPose,capMirror}) {
+        const auto part=readBodyBinary(writeBodyBinary(transformBody(src,pose)));
+        const auto up=pose.applyToVector(draftZ);
+        const auto solid=readBodyBinary(writeBodyBinary(
+            draftFaces(part,draftSideFaces(part,up),pose.applyToPoint({}),up,a)));
+        checkDraftVolume(solid,14086.9949758677-wedge(0.));
+        checkPolarJoins(solid,1);
+        for (auto [t,v]:{std::pair{.2,688.1825182368},std::pair{q0-.001,3885.0760212529},
+                         std::pair{q0+.001,3890.7758680424},std::pair{1.949,5816.0885288747},
+                         std::pair{1.951,5821.0814666439}}) {
+            const auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
+            checkDraftVolume(shell,v-wedge(0.)+wedge(t));
+            checkPolarJoins(shell,t<1.95?2:1);
+        }
+    }
+}

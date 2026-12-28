@@ -1083,7 +1083,13 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     // Le sfere della giunzione raggiungono un polo comune. Costruire
     // il prisma ausiliario nel piano della base per evitare la perdita
     // di precisione sulle due guide tangenti in coordinate globali.
-    const bool local=!triangles.empty();
+    // Su canali molto asimmetrici la longitudine sul cilindro è
+    // sensibile agli arrotondamenti. Costruire il prisma nello stesso
+    // sistema locale usato dalle calotte e ricontrollare nel mondo.
+    const bool local=!triangles.empty() || std::any_of(channels.begin(),channels.end(),[&](const auto &entry) {
+        const auto &patch=static_cast<const BSplineSurface &>(*b.face(FaceId(entry.first)).surface);
+        return patch.vDegree()==polarChannelDegree;
+    });
     auto blank = makeExtrusion(local ? Frame3() : frame, profile, height, &provenance);
     std::map<int, int> parents;
     for (auto &f : provenance.faces)
@@ -1137,7 +1143,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     if (angle==0.) stage=sameIndexHistory(blank,blank);
     const Vec3 pull=local?Vec3(0,0,1):z;
     auto inner = angle==0. ? std::move(blank) :
-        draftFaces(blank, draftSideFaces(blank, pull), (local?Vec3{}:origin) + shift * pull, pull, angle, &stage);
+        draftParallel(blank, draftSideFaces(blank, pull), (local?Vec3{}:origin) + shift * pull, pull, angle, &stage, t);
     if (local) inner=workingBody(inner,Transform3::fromFrame(frame));
     auto sources = identifyFaces(b, inner, stage, parents, cones, transverse, patches, z, sine);
     for (const auto &lens : lenses) {
@@ -1167,7 +1173,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
         requireSupport(source.surface->type()==SurfaceType::BSpline && source.sense && face.sense);
         if (auto it=channels.find(sources.at(id.index)); it!=channels.end()) {
             ChannelState state;
-            checkChannel(static_cast<const BSplineSurface &>(*face.surface),it->second,0.,state);
+            checkNet(static_cast<const BSplineSurface &>(*face.surface),*channelSurface(it->second,0.,&state,false,t));
             requireSupport(state==ChannelState::Regular);
             channels.erase(it);
             continue;
