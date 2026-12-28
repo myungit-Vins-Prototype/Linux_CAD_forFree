@@ -10,7 +10,7 @@ bool CadViewport::isBodyVisibleInScene(int index) const {
     if (refPicking_ && !sketchMode_) {
         const int owner = refPickOwner_ >= 0 ? refPickOwner_ : historyPosition();
         if (index >= owner || (!pickBodies_.isEmpty() && !pickBodies_.contains(index))) return false;
-        return isBodyDrawn(index) || (!pickBodies_.isEmpty() && referenceBodyEligible(index));
+        return isBodyDrawn(index);
     }
     if (panelEditOwner_ >= 0 && index >= panelEditOwner_) return false;
     if (trimPartPickFinished_ && (trimPartFocusBody_ >= 0 || trimPartPickBodies_.contains(index))) return false;
@@ -27,7 +27,10 @@ bool CadViewport::isBodyVisibleInScene(int index) const {
         && preview_.definition.feature == BodyFeature::Blend && preview_.definition.firstBody == index;
     const bool forced = replaced || blendBase || index == edgePickBody_
         || (previewing && preview_.restored.contains(index)) || pickBodies_.contains(index);
-    return isBodyDrawn(index) || (!sketchMode_ && forced);
+    if (isBodyDrawn(index)) return true;
+    if (sketchMode_ || !forced) return false;
+    const int model = modelBodyIndexForFeature(index);
+    return model < 0 || modelBodies_.at(model).visible;
 }
 #include <QDebug>
 

@@ -1877,6 +1877,13 @@ void CadViewport::drawDatumLabels(QPainter &painter) const {
 }
 
 void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, const QColor &color, const FaceHit *face , int faceBody ) const {
+    // Il contorno di un appoggio già memorizzato viene disegnato
+    // separatamente dalla mesh. Vale la stessa visibilità del picker.
+    if (refPicking_ || edgePicking_) {
+        if (ForgeCad::isBodyRef(ref) && !isBodyVisibleInScene(ref.index)) return;
+        if (ForgeCad::isSketchRef(ref) &&
+            (ref.index < 0 || ref.index >= sketches_.size() || !isSketchDrawn(ref.index))) return;
+    }
     const auto dot = [&](const QVector3D &p) {
         const QPointF q = projectWorldPoint(p);
         painter.setPen(QPen(color, 2.0));

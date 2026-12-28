@@ -293,8 +293,17 @@ bool CadViewport::isBodyDrawn(int index, bool includeSketchResults) const {
     }
     // La scelta in modifica usa la scena prima della feature, anche dopo
     // Azzera/anteprima fallita. Non altera i flag salvati del documento.
-    if (refPicking_ && refPickOwner_ >= 0 && ForgeCad::isShapeBody(extrusions_.at(index)))
-        drawn = refPickContextBodies_.contains(index);
+    if (refPicking_ && ForgeCad::isShapeBody(extrusions_.at(index))) {
+        if (refPickOwner_ >= 0) drawn = refPickContextBodies_.contains(index);
+        else if (!sketchMode_ && pickBodies_.contains(index)) drawn = true;
+        // La scena storica può riattivare uno stadio consumato, ma
+        // Nascondi sul corpo logico vale per tutti i suoi stadi. Leggere
+        // il flag anche se cambia mentre il pannello attende il clic.
+        if (drawn && !extrusions_.at(index).visible) {
+            const int model = modelBodyIndexForFeature(index);
+            if (model >= 0 && !modelBodies_.at(model).visible) return false;
+        }
+    }
     if(sketchMode_ && sketchContextEnd_>=0) {
         const auto &bodies = includeSketchResults ? sketchDisplayBodies_ : sketchContextBodies_;
         drawn = index<bodies.size() && bodies.at(index);

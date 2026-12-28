@@ -11425,6 +11425,71 @@ static void solidTrims() {
         require(!historical.refPicking_ && historical.isBodyVisibleInScene(2),
                 "dopo la scelta torna il normale contesto dell'anteprima");
 
+        // Una faccia copiata come appoggio G1 resta nella storia.
+        // La scelta della guida di un'altra loft non deve riesporla,
+        // nemmeno se la lista degli operandi la include esplicitamente.
+        CadViewport guides;
+        guides.resize(800, 600);
+        guides.setViewNormal(0);
+        require(guides.createPrimitive(box, QStringLiteral("Solido")).isEmpty(), "base per la guida");
+        auto sheet = offset;
+        sheet.distance = 0.;
+        sheet.offsetFaces = {faceReference(*guides.extrusions_[0].forgeBody,
+            *guides.extrusions_[0].forgeBody->faces().begin(), {})};
+        require(guides.createBody(sheet).isEmpty() && !guides.extrusions_[1].solid, "superficie per la tangenza");
+        const int supportModel = guides.modelBodyIndexForFeature(1);
+        require(supportModel >= 0, "corpo superficie indipendente");
+        guides.setModelBodyVisible(supportModel, false);
+        auto tangent = historicalFace;
+        tangent.index = 1;
+        tangent.featureId = guides.extrusions_[1].featureId;
+        const auto &support = *guides.extrusions_[1].forgeBody;
+        tangent.point = faceReference(support, *support.faces().begin(), {});
+        edited.loftStartContinuity = 1;
+        edited.loftStartFaces = {tangent};
+        guides.extrusions_.append(edited);
+        for (int owner : {2, 3}) {
+            for (int roles : {int(DatumRoleLine | DatumRoleCurve), int(DatumRoleFace)}) {
+                require(guides.beginReferencePick(roles, owner).isEmpty(), "scelta con appoggio G1 nascosto");
+                require(guides.isBodyVisibleInScene(0) && guides.referenceBodyEligible(0), "il solido resta disponibile");
+                require(!guides.isBodyVisibleInScene(1) && !guides.referenceBodyEligible(1), "appoggio nascosto in vista e picker");
+                guides.cancelReferencePick();
+            }
+        }
+        QMainWindow loftWindow;
+        bool pickedGuide = false;
+        QTimer::singleShot(0, &loftWindow, [&] {
+            auto *panel = loftWindow.findChild<QDialog *>("loftDialog");
+            if (!panel) return;
+            if (auto *pick = panel->findChild<QPushButton *>("loftPickGuides")) {
+                pick->click();
+                QImage overlay(guides.size(), QImage::Format_ARGB32_Premultiplied);
+                overlay.fill(Qt::transparent);
+                const auto clear = overlay.copy();
+                {
+                    QPainter painter(&overlay);
+                    guides.drawGeometryRef(painter, tangent, kSelectionColor);
+                }
+                pickedGuide = guides.referencePicking() && guides.isBodyVisibleInScene(0)
+                    && !guides.referenceBodyEligible(1) && !guides.isBodyVisibleInScene(1) && overlay == clear;
+            }
+            panel->reject();
+        });
+        loftDialog(&loftWindow, &guides, QStringLiteral("Guida con appoggio nascosto"), 2, edited,
+                   [](const ExtrusionObject &) { return QString(); });
+        require(pickedGuide && !guides.referencePicking(), "Loft ignora anche il contorno della superficie nascosta");
+        guides.setPickBodies({1});
+        require(guides.beginReferencePick(DatumRoleFace, 2).isEmpty(), "scelta filtrata");
+        require(!guides.isBodyVisibleInScene(1) && !guides.referenceBodyEligible(1)
+                && guides.referenceBodiesInBox(QRectF(guides.rect()), false).isEmpty(), "filtro esplicito rispetta Nascondi");
+        guides.setModelBodyVisible(supportModel, true);
+        require(guides.isBodyVisibleInScene(1) && guides.referenceBodyEligible(1), "Mostra durante la scelta");
+        guides.setModelBodyVisible(supportModel, false);
+        require(!guides.isBodyVisibleInScene(1) && !guides.referenceBodyEligible(1), "Nascondi durante la scelta");
+        guides.cancelReferencePick();
+        require(!guides.isBodyVisibleInScene(1) && !guides.modelBodies_[supportModel].visible, "annulla conserva Nascondi");
+        guides.setPickBodies({});
+
         // Un appoggio indipendente puo' essere riordinato prima della loft
         // anche quando entrambi i risultati creano un corpo autonomo.
         CadViewport independent;
