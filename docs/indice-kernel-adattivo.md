@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+29/12/2026 · [Svuota sui 140 casi con raggi diversi](volumi-140.md). fk_shell prova la parallela esatta delle tre famiglie di canali prima del fit generico. Riferimento per sezioni e inviluppi di sfere.
+
 29/12/2026 · [Verifica dei 382 scarti di volume](volumi-382.md). fk_mass integra la derivata dell’azimut del bordo 3D su coni e cilindri e ripartisce le campate vicine all’apice. Prove indipendenti per sezioni e flusso.
 
 29/12/2026 · [Booleane tra impronte tangenti](booleane-tangenti.md). fk_boolean conserva il nodo comune tra foro e perimetro e ripete le costruzioni con contatti distinti quando la cucitura cancella una lente o un lato corto.

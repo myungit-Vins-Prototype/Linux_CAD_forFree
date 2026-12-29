@@ -1,5 +1,12 @@
 # Sformo con cambi di topologia
 
+## Riferimento dei 140 svuotamenti con raggi diversi
+
+[Metodo e verifica per seme](volumi-140.md) del 29 dicembre. Controllati
+prima e dopo Svuota tutti i 140 successi prima senza riferimento.
+La verifica delle normali ha individuato due difetti di tangenza,
+corretti anticipando la costruzione esatta dei canali.
+
 ## Raccordi rientranti del 29 dicembre
 
 ### Raggio dopo il raccordo superiore

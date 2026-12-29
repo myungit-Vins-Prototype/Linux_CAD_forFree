@@ -1,5 +1,9 @@
 # Verifica dei 382 scarti di volume del 29 dicembre 2026
 
+**Aggiornamento del 29 dicembre.** I 140 svuotamenti allora privi di
+riferimento geometrico sono stati [verificati separatamente](volumi-140.md).
+Le tabelle qui sotto conservano la situazione alla chiusura dei 382 scarti.
+
 Il riferimento è ricavato dai parametri di costruzione, prima di misurare
 il solido. Con la soglia relativa di 10⁻⁷ **tutte le 382 segnalazioni si
 spiegano già sui volumi precedenti alla correzione del kernel**.
