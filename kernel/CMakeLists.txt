@@ -404,6 +404,10 @@ foreach(seed RANGE 600 605)
     set_tests_properties(forgekernel_geometry_part_${seed}_tests PROPERTIES TIMEOUT 180)
 endforeach()
 
+# Flangia originale, raccordo toroidale esterno seguito dalla cava.
+add_test(NAME forgekernel_geometry_part_621_tests COMMAND forgekernel_common_parts 621 0)
+set_tests_properties(forgekernel_geometry_part_621_tests PROPERTIES TIMEOUT 180)
+
 add_executable(forgekernel_stress tests/stress_geometry.cpp)
 target_link_libraries(forgekernel_stress PRIVATE forgekernel)
 target_compile_options(forgekernel_stress PRIVATE -Wall -Wextra -Wpedantic)

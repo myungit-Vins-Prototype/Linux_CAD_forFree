@@ -271,6 +271,11 @@ private:
     std::vector<Node> nodes_;
 };
 
+// Il confronto fra tratti con gli stessi estremi ammette fino a dieci
+// volte la tolleranza di connessione. Per separare i contatti anche
+// quel confronto deve restare entro la risoluzione lineare.
+static double contactResolution() { return linearResolution() / 10.; }
+
 enum class BooleanPass { Standard, BoundarySubstitution, PreserveCoincidentEnds, GeometricSplits, SeparateContacts };
 
 class BooleanBuilder {
@@ -307,13 +312,15 @@ public:
             for (EdgeId e : edges) vertexTolerance_ = std::max(vertexTolerance_, bodies_[k].edge(e).tolerance);
             faceIndex_[k].build(boxes_[k]);
         }
+        preciseInputs_ = vertexTolerance_ <= linearResolution();
         scale_ = std::max(all.diagonal(), 1.0);
     }
 
     Body run(BodyHistory *history);
     bool usedBoundarySubstitution() const { return usedBoundary_; }
     bool failedNearSplit() const { return failedNearSplit_.load(); }
-    bool hasCloseContacts() const { return closeContacts_.load(); }
+    bool hasCloseContacts() const { return closeContacts_.load() || mergedSpan_.load(); }
+    bool mergedShortCut() const { return preciseInputs_ && mergedSpan_.load(); }
     bool failedCoincidentAssembly() const { return failedCoincidentAssembly_; }
     Body clipFace(bool positive, BodyHistory *history);
     Body adjacentRun(BodyHistory *history) { adjacentOnly_ = true; return run(history); }
@@ -335,6 +342,8 @@ private:
     detail::CheckReuse *reuse_ = detail::CheckReuse::active;
     BooleanPass pass_;
     bool usedBoundary_ = false;
+    bool preciseInputs_ = false;
+    mutable std::atomic<bool> mergedSpan_{false};
     mutable std::atomic<bool> closeContacts_{false};
     bool failedCoincidentAssembly_ = false;
     mutable std::atomic<bool> failedNearSplit_{false};
@@ -471,7 +480,7 @@ std::vector<Interval> BooleanBuilder::splitRange(const Curve<3> &curve, const In
         const double gap = distance(origin, curve.point(t));
         const bool same = gap <= endpointTolerance
             && distance(origin, curve.point(0.5 * (s + t))) <= endpointTolerance;
-        if (same && gap > linearResolution()) closeContacts_ = true;
+        if (same && gap > contactResolution()) mergedSpan_ = true;
         return same;
     };
     std::vector<double> unique;
@@ -3562,19 +3571,55 @@ Body booleanOperation(const Body &a, const Body &b, BooleanOperation operation, 
             return model->place(a, result, history, raw, &b);
         }
     }
+    // Su un utensile poliedrico lo spigolo corto fra i piani della
+    // cava è reale. Per un utensile curvo può essere la traccia numerica
+    // di un contatto tangente (es. un raccordo toroidale). In quel caso
+    // non sostituire una costruzione già valida.
+    const auto planarTool = [](const Body &tool) {
+        for (FaceId f : tool.faces()) if (!isPlane(*tool.face(f).surface)) return false;
+        return true;
+    };
+    const auto tolerantVertex = [](const Body &body) {
+        for (VertexId v : body.vertices())
+            if (body.vertex(v).tolerance > linearResolution()) return true;
+        return false;
+    };
+    BooleanOptions precise = options;
+    precise.tolerance = std::min(options.tolerance, contactResolution());
     BooleanPass pass = BooleanPass::BoundarySubstitution;
     bool separateContacts = false;
     for (;;) {
         if (history) *history = BodyHistory();
-        auto settings = options;
-        // Il confronto fra tratti con gli stessi estremi ammette fino
-        // a 10 volte la tolleranza di connessione. Nell'ultima prova
-        // anche quel confronto deve restare entro la risoluzione lineare.
-        if (pass == BooleanPass::SeparateContacts)
-            settings.tolerance = std::min(options.tolerance, linearResolution() / 10.);
+        const auto &settings = pass == BooleanPass::SeparateContacts ? precise : options;
         BooleanBuilder builder(a, b, operation, settings, pass);
         try {
-            return builder.run(history);
+            auto result = builder.run(history);
+            // Un taglio può chiudersi anche perdendo un lato corto. Se la
+            // soppressione di un intervallo ha introdotto un nuovo vertice
+            // tollerante su operandi precisi, preferire una costruzione
+            // verificata che conservi anche la precisione degli operandi.
+            if (operation == BooleanOperation::Subtract && pass != BooleanPass::SeparateContacts
+                && !a.isSheet() && !b.isSheet() && builder.mergedShortCut() && tolerantVertex(result)
+                && planarTool(b)) {
+                BodyHistory exactHistory;
+                try {
+                    auto exact = BooleanBuilder(a, b, operation, precise, BooleanPass::SeparateContacts)
+                        .run(history ? &exactHistory : nullptr);
+                    const auto edges = exact.edges();
+                    if (exact.shells().size() == result.shells().size() && !tolerantVertex(exact)
+                        && std::none_of(edges.begin(), edges.end(), [&](EdgeId e) {
+                            return exact.edge(e).tolerance > linearResolution();
+                        })) {
+                        if (history) *history = std::move(exactHistory);
+                        return exact;
+                    }
+                } catch (const OperationCancelled &) {
+                    throw;
+                } catch (const std::domain_error &) {
+                    // Resta il taglio già verificato.
+                }
+            }
+            return result;
         } catch (const OperationCancelled &) {
             throw;
         } catch (const std::domain_error &) {

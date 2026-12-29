@@ -133,7 +133,8 @@ void checkTangentJoint() {
 // Poco sopra, un contatto distinto genera un nuovo lato molto corto.
 void checkShortCut() {
     const auto pose = Transform3::translation({145,-500,320}) * Transform3::rotation({}, {1,2,-3}, .628);
-    for (double delta : {-1.2e-6, 0., .9e-6, 1.02536e-6, 1.99e-6, 2.01e-6})
+    for (double delta : {-1.2e-6, -.5e-6, -.1e-6, -.05e-6, 0., .05e-6, .1e-6, .15e-6, .25e-6,
+                         .5e-6, .9e-6, 1.02536e-6, 1.99e-6, 2.01e-6})
     for (bool rotated : {false,true}) for (bool unify : {false,true}) {
         const double r = 40 + delta;
         const auto place = [&](const Body &b) {
