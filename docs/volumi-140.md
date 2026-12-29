@@ -1,5 +1,9 @@
 # Svuota dopo Sformo con raggi diversi
 
+**Aggiornamento del 29 dicembre.** Il limite del seme aggiuntivo 3449,
+descritto in fondo al rapporto, è stato [risolto e verificato separatamente](svuota-3449.md).
+Il seme 3285 resta un caso di collasso parziale.
+
 29 dicembre 2026 · Chiusura dei 140 casi senza riferimento della [verifica dei 382 scarti](volumi-382.md).
 
 ## Risultato

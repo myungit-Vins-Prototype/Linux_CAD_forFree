@@ -1,5 +1,12 @@
 # Sformo con cambi di topologia
 
+## Parallela triangolare di Svuota, seme 3449
+
+[Costruzione e prove](svuota-3449.md) del 29 dicembre. La parallela
+usa la guida esterna e riduce i raggi delle sfere. La verifica del
+piano al piede copre anche la retta parametrica ottenuta per inversione.
+Restano i rifiuti per collasso parziale.
+
 ## Riferimento dei 140 svuotamenti con raggi diversi
 
 [Metodo e verifica per seme](volumi-140.md) del 29 dicembre. Controllati
