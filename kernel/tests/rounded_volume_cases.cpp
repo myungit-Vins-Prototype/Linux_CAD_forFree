@@ -4,6 +4,8 @@
 #include "fk_body_io.h"
 #include "fk_boolean.h"
 #include "fk_draft.h"
+#include "fk_draft_triangle.h"
+#include "fk_bspline_surface.h"
 #include "fk_history.h"
 #include "fk_surface_algo.h"
 #include "fk_mass.h"
@@ -38,6 +40,7 @@ struct Case {
     double thickness;
     bool open;
     int innerTriangles = -1;
+    bool triangleOnTop = false;
 };
 
 Case generate(bool shell, unsigned seed) {
@@ -80,7 +83,7 @@ Case generate(bool shell, unsigned seed) {
     auto pose = Transform3::rotation({px, py, pz}, {x, y, z}, angle);
     c.verticalFirst = c.Rv != c.R && g() % 2;
     double thickness = shell ? draw(.3, 2.5) : 0.;
-    return {c, pose, thickness, shell && g() % 3 != 0};
+    return {c, pose, thickness, shell && g() % 3 != 0, shell && seed == 3285 ? 1 : -1};
 }
 
 // Appartenenza al segmento rettilineo, con ascissa interna e direzione
@@ -224,19 +227,55 @@ void channelContacts(const Case &test, const Body &body, const Transform3 &pose,
     require(contacts > 0, "nessun contatto del canale");
 }
 
-// Sulle parallele la guida e la parametrizzazione della normale restano
-// quelle di partenza. Accoppiare le pezze solo tramite la genealogia.
-void triangleOffsets(const Body &before, const Body &after, const BodyHistory &history, const Case &test) {
+// q(v) = q0 - D v / (1 + beta v). Lo spessore taglia la guida
+// soltanto tra le due soglie. Il controllo non usa la rete costruita
+// dal kernel per determinare la quota o il parametro del polo.
+struct TriangleRange {
+    double q0, q1, first, last;
+};
+
+TriangleRange triangleRange(const Case &test) {
+    const auto &c = test.c;
+    const double s = std::sin(test.triangleOnTop ? c.a : -c.a), co = std::cos(c.a);
+    const double dz = (test.triangleOnTop ? c.H - c.z0 : c.z0) - c.R;
+    const double g = (c.R + dz * s - c.Rv * co) / (co * co), q0 = c.R - g;
+    const double D = 2. * g * s / (1. + s), beta = D > 0. ? D / q0 : -D / g;
+    const double q1 = q0 - D / (1. + beta);
+    TriangleRange range{q0, q1, 0., 1.};
+    if (std::min(q0, q1) < test.thickness && test.thickness < std::max(q0, q1)) {
+        const double w = q0 - test.thickness;
+        (D > 0. ? range.last : range.first) = w / (D - beta * w);
+        require(range.first >= 0. && range.first < range.last && range.last <= 1., "intervallo del triangolo");
+    }
+    return range;
+}
+
+// Accoppiare le pezze solo tramite la genealogia. Il tratto superstite
+// della parallela conserva la parametrizzazione della normale.
+void triangleOffsets(const Body &before, const Body &after, const BodyHistory &history, const Case &test,
+                     const Transform3 &pose) {
+    const auto range = triangleRange(test);
     std::vector<int> parents;
     for (auto id : after.faces()) {
         const auto &face = after.face(id);
-        if (face.surface->type() != SurfaceType::BSpline)
+        const auto *patch = dynamic_cast<const BSplineSurface *>(face.surface.get());
+        if (!patch)
             continue;
         const auto &links = history.origins(EntityKind::Face, id.index);
         require(links.size() == 1 && links.front().kind == EntityKind::Face, "origine del triangolo ambigua");
         const auto &link = links.front();
         if (link.relation == HistoryRelation::Same)
             continue;
+        // Il labbro può anche contenere un canale quadrangolare,
+        // distinto dalle giunzioni triangolari verificate qui.
+        if (patch->vDegree() != detail::triangleChannelDegree) {
+            bool mixed = false;
+            for (auto mask : {test.c.top, test.c.bot})
+                for (int i = 0; i < 4; ++i)
+                    mixed |= test.c.ver[i] && (mask[i / 2] != mask[2 + i % 2]);
+            require(mixed, "parallela non triangolare inattesa");
+            continue;
+        }
         const auto &source = before.face(FaceId(link.index));
         require(source.surface->type() == SurfaceType::BSpline && link.relation == HistoryRelation::Modified,
                 "origine del triangolo interno");
@@ -244,13 +283,36 @@ void triangleOffsets(const Body &before, const Body &after, const BodyHistory &h
         parents.push_back(link.index);
         for (double u : {.1, .3, .5, .7, .9})
             for (double v : {.01, .25, .5, .75, .99}) {
-                const auto p = source.surface->point(u, v);
-                const auto n = (source.sense ? 1. : -1.) * source.surface->normal(u, v);
+                const double b = range.first + (range.last - range.first) * v;
+                const auto p = source.surface->point(u, b);
+                const auto n = (source.sense ? 1. : -1.) * source.surface->normal(u, b);
                 const auto m = (face.sense ? 1. : -1.) * face.surface->normal(u, v);
                 require(distance(p - test.thickness * n, face.surface->point(u, v)) <= linearResolution(),
                         "spessore della giunzione triangolare");
                 require(norm(n + m) <= linearResolution(), "normali della parallela triangolare");
             }
+        if (range.first == 0. && range.last == 1.)
+            continue;
+        const bool atEnd = range.last < 1.;
+        const double root = atEnd ? range.last : range.first, poleV = atEnd ? 1. : 0.;
+        const auto pole = patch->point(0., poleV);
+        const auto &c = test.c;
+        const double a = test.triangleOnTop ? c.a : -c.a;
+        const double theta = a + 2. * std::atan(root * std::cos(a) / (1. + std::sin(a)));
+        const double z = c.R - (c.R - test.thickness) * std::sin(theta);
+        require(std::abs(pose.inverted().applyToPoint(pole).z() - (test.triangleOnTop ? c.H - z : z)) <= linearResolution(),
+                "quota del polo della parallela");
+        for (double u : {0., .25, .5, .75, 1.}) {
+            const auto n = (source.sense ? 1. : -1.) * source.surface->normal(u, root);
+            const auto p = source.surface->point(u, root) - test.thickness * n;
+            require(distance(p, pole) <= linearResolution() && distance(pole, patch->point(u, poleV)) <= linearResolution(),
+                    "polo della giunzione triangolare");
+        }
+        require(face.loops.size() == 1, "contorno della giunzione triangolare");
+        int vertices = 0;
+        for (auto fin : after.loopFins(face.loops.front()))
+            vertices += distance(after.vertex(after.finStart(fin)).point, pole) <= linearResolution();
+        require(vertices == 1, "polo senza vertice topologico univoco");
     }
     require(int(parents.size()) == test.innerTriangles, "numero di triangoli interni");
 }
@@ -293,7 +355,7 @@ double measure(const Case &test, const Body &src, bool rotated, double before, d
         BodyHistory history;
         auto result = shellBody(d, remove, test.thickness, &history);
         if (test.innerTriangles >= 0)
-            triangleOffsets(d, result, history, test);
+            triangleOffsets(d, result, history, test, pose);
         d = std::move(result);
         for (auto id : d.faces())
             require(!history.origins(EntityKind::Face, id.index).empty(), "faccia senza origine");
@@ -336,34 +398,41 @@ void triangleControls() {
     auto base = generate(true, 3449);
     base.innerTriangles = 1;
     compare(base, "sh 3449", 1e-9);
-    // Al fondo q decresce dal cono al polo. A cavallo di ciascun
-    // estremo si distingue il collasso parziale da quello completo.
-    const auto &c = base.c;
-    const double s = std::sin(-c.a), co = std::cos(c.a);
-    const double g = (c.R + (c.z0 - c.R) * s - c.Rv * co) / (co * co);
-    const double q0 = c.R - g, q1 = q0 / (1. + 2. * g * s / ((1. + s) * q0));
-    require(q1 > base.thickness && q0 > q1 + .002, "soglie del triangolo");
-    for (double t : {q1 - .001, q0 + .001}) {
-        auto test = base;
-        test.thickness = t;
-        test.innerTriangles = t < q1 ? 1 : 0;
-        compare(test, t < q1 ? "regolare" : "esaurito", 1e-9);
-    }
-    const auto src = blank(c);
-    const double before = rounded::volume(c, 0., false);
-    for (double t : {q1 + .001, q0 - .001})
-        for (bool rotated : {false, true}) {
-            auto test = base;
+    auto mixed = generate(true, 3285);
+    compare(mixed, "sh 3285", 1e-9);
+    // A cavallo di entrambe le soglie, esigere il volume corretto e
+    // il numero di parallele. Verificare anche la fascia più sottile.
+    for (auto test : {base, mixed}) {
+        const auto range = triangleRange(test);
+        require(range.q0 > range.q1 + .002, "soglie del triangolo");
+        if (!test.open)
+            require(range.q1 > test.thickness, "triangolo iniziale regolare");
+        else
+            require(range.q1 < test.thickness && test.thickness < range.q0, "triangolo iniziale parziale");
+        for (double t : {range.q1 - .001, range.q1 + .001, range.q0 - .001, range.q0 + .001,
+                         range.q1 + .00001, range.q0 - .00001}) {
             test.thickness = t;
-            try {
-                measure(test, src, rotated, before, 1e-9);
-            } catch (const std::domain_error &error) {
-                require(std::string(error.what()).find("si chiude lungo il percorso") != std::string::npos,
-                        "rifiuto inatteso al collasso parziale");
-                continue;
-            }
-            throw std::runtime_error("accettato triangolo parzialmente collassato");
+            test.innerTriangles = t < range.q0 ? 1 : 0;
+            compare(test, test.open ? "soglia 3285" : "soglia 3449", 1e-9);
         }
+    }
+    // La legge crescente lascia una lente con due poli. Le due
+    // soglie sono invertite e non rimane alcun arco sul cono.
+    for (auto test : {base, mixed}) {
+        test.c.a = -test.c.a;
+        const auto range = triangleRange(test);
+        require(range.q1 > range.q0 + .002, "soglie della lente");
+        for (double t : {range.q0 + .001, .5*(range.q0 + range.q1), range.q1 - .001}) {
+            test.thickness = t;
+            compare(test, test.open ? "lente 3285" : "lente 3449", 1e-9);
+        }
+    }
+    mixed.open = false;
+    std::swap(mixed.c.bot, mixed.c.top);
+    mixed.c.a = -mixed.c.a;
+    mixed.c.z0 = mixed.c.H - mixed.c.z0;
+    mixed.triangleOnTop = true;
+    compare(mixed, "parziale invertito", 1e-9);
     for (int count = 1; count <= 4; ++count) {
         auto test = base;
         test.innerTriangles = count;
@@ -374,12 +443,22 @@ void triangleControls() {
             shape.top[i] = false;
         }
         compare(test, "chiuso " + std::to_string(count), 1e-9);
+        if (count == 4) {
+            auto partial = test;
+            partial.thickness = .97;
+            compare(partial, "quattro arresti simultanei", 1e-9);
+            partial.c.a = -partial.c.a;
+            const auto range = triangleRange(partial);
+            partial.thickness = .5*(range.q0 + range.q1);
+            compare(partial, "quattro lenti simultanee", 1e-9);
+        }
         test.open = true;
         compare(test, "aperto " + std::to_string(count), 1e-9);
         test.open = false;
         std::swap(shape.bot, shape.top);
         shape.a = -shape.a;
         shape.z0 = shape.H - shape.z0;
+        test.triangleOnTop = true;
         compare(test, "invertito " + std::to_string(count), 1e-9);
     }
 }

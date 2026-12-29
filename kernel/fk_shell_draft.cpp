@@ -410,8 +410,109 @@ void insertTail(RawModel &model, const std::vector<Tail> &ends, const std::map<i
     straight(rail, original.start, original.start);
 }
 
+// I due cilindri si incontrano su un'ellisse. Se il raccordo si
+// esaurisce a metà strada resta il triangolo fra cono e polo, oppure
+// una lente tra il nuovo polo e il vecchio se il cono è già esaurito.
+struct TriangleStop {
+    int patch, cone, cylinder[2], base;
+    bool lens;
+    bool sense;
+    std::shared_ptr<const BSplineSurface> surface;
+};
+
+void insertTriangleStop(RawModel &model, const TriangleStop &item, const std::map<int,int> &faces) {
+    auto loop = [&](int origin) -> std::vector<RawFin> & {
+        requireSupport(faces.count(origin));
+        auto &loops = model.faces.at(faces.at(origin)).loops;
+        requireSupport(loops.size() == 1);
+        return loops.front();
+    };
+    auto common = [&](int a, int b) {
+        int found = -1;
+        for (const auto &u : loop(a))
+            for (const auto &v : loop(b))
+                if (u.edge == v.edge) {
+                    requireSupport(found < 0);
+                    found = u.edge;
+                }
+        requireSupport(found >= 0);
+        return found;
+    };
+    // La mitra e il suo estremo sono univoci per incidenza. Il contatto
+    // con il cono individua il piede, quello con la base la vecchia punta.
+    const int trim = common(item.cylinder[0],item.cylinder[1]);
+    const int support = item.lens ? item.base : item.cone;
+    int seam[2] = {common(support,item.cylinder[0]),common(support,item.cylinder[1])};
+    const auto touches = [&](int vertex) {
+        for (int id : seam) {
+            const auto &arc = model.edges[id];
+            if (arc.start != vertex && arc.end != vertex) return false;
+        }
+        return true;
+    };
+    auto &tail = model.edges[trim];
+    const bool atStart = touches(tail.start);
+    requireSupport(atStart != touches(tail.end));
+    const int tip = atStart ? tail.start : tail.end;
+    const auto &s = *item.surface;
+    const double v = item.lens ? 0. : 1.;
+    const Vec3 pole = s.point(0.,v);
+    requireSupport(distance(pole,s.point(1.,v)) <= linearResolution());
+    const auto projected = projectPoint(*tail.curve,pole,tail.range);
+    requireSupport(projected.distance <= linearResolution());
+    (atStart ? tail.range.lo : tail.range.hi) = projected.parameter;
+    requireSupport(tail.range.length() > 0.);
+    const auto line = [](Vec2 a,Vec2 d) { return std::make_shared<Line<2>>(a,d); };
+    std::vector<RawFin> contour;
+    if (item.lens) {
+        // La lente conserva la punta sulla base. Inserire un vertice
+        // distinto per il nuovo polo lungo la mitra fra i cilindri.
+        const int fresh = int(model.points.size());
+        model.points.push_back(pole);
+        (atStart ? tail.start : tail.end) = fresh;
+        for (int k : {0,1}) {
+            requireSupport(distance(model.points[tip],s.point(k,1.)) <= linearResolution());
+            auto &rim = loop(item.cylinder[k]);
+            auto it = std::find_if(rim.begin(),rim.end(),[&](const auto &fin) { return fin.edge == trim; });
+            requireSupport(it != rim.end());
+            const bool sense = item.sense != (k == 1);
+            requireSupport(sense == (it->sense != atStart));
+            *it = RawFin(trim,it->sense);
+            seam[k] = int(model.edges.size());
+            model.edges.push_back({fresh,tip,s.uIso(k),true,{0.,1.}});
+            rim.insert(it+int(sense),RawFin(seam[k],sense));
+        }
+    } else {
+        // Sostituire le due cuciture col cono con il piede e le due
+        // isocurve di contatto, riutilizzando il vertice della mitra.
+        model.points[tip] = pole;
+        int foot[2];
+        for (int k : {0,1}) {
+            auto &arc = model.edges[seam[k]];
+            foot[k] = arc.start == tip ? arc.end : arc.start;
+            requireSupport(distance(model.points[foot[k]],s.point(k,0.)) <= linearResolution());
+            arc = {foot[k],tip,s.uIso(k),true,{0.,1.}};
+            for (auto &fin : loop(item.cylinder[k])) {
+                if (fin.edge == seam[k]) fin = RawFin(seam[k],item.sense != (k == 1));
+                if (fin.edge == trim) fin = RawFin(trim,fin.sense);
+            }
+        }
+        const int bottom = int(model.edges.size());
+        model.edges.push_back({foot[0],foot[1],s.vIso(0.),true,{0.,1.}});
+        auto &cone = loop(item.cone);
+        for (auto &fin : cone)
+            if (fin.edge == seam[0]) fin = RawFin(bottom,!item.sense);
+        cone.erase(std::remove_if(cone.begin(),cone.end(),[&](const RawFin &fin){return fin.edge==seam[1];}),cone.end());
+        contour.emplace_back(bottom,item.sense,line({0,0},{1,0}));
+    }
+    const int right = item.sense ? 1 : 0, left = 1-right;
+    contour.emplace_back(seam[right],true,line({double(right),0},{0,1}));
+    contour.emplace_back(seam[left],false,line({double(left),0},{0,1}));
+    model.faces.push_back({item.surface,item.sense,{std::move(contour)}});
+}
+
 Body restoreTrims(const Body &b, const std::vector<Lens> &lenses, const std::vector<Pinch> &pinches,
-                  const std::map<int, std::vector<Tail>> &tails, std::map<int, int> &parents) {
+                  const std::map<int, std::vector<Tail>> &tails, std::map<int, int> &parents, const std::vector<TriangleStop> &stops) {
     RawModel model;
     std::map<int, int> points, edges, faces;
     std::vector<int> origins;
@@ -446,6 +547,10 @@ Body restoreTrims(const Body &b, const std::vector<Lens> &lenses, const std::vec
     for (const auto &pinch:pinches) {
         insertPinch(model,pinch,faces);
         origins.push_back(pinch.patch);
+    }
+    for (const auto &item:stops){
+        insertTriangleStop(model,item,faces);
+        origins.push_back(item.patch);
     }
     for (const auto &[id,ends]:tails) insertTail(model,ends,faces,origins);
     AssemblyMap map;
@@ -615,7 +720,7 @@ std::map<int, int> identifyFaces(const Body &b, const Body &inner, const BodyHis
 void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &sources,
                     const std::map<Supports, FaceId> &cones, const std::map<Supports, FaceId> &transverse,
                     const std::map<Supports, double> &vertical, const std::map<Supports, double> &horizontal, const Vec3 &z,
-                    double angle, double t, const std::function<Vec3(FaceId)> &point, const std::set<int> &stopped) {
+                    double angle, double t, const std::function<Vec3(FaceId)> &point, const std::set<int> &stopped, const std::vector<TriangleStop> &stops) {
     const double eps = linearResolution(), ang = angularResolution(), cosine = std::cos(angle);
     // Ogni supporto deve coincidere con il parallelo della propria origine.
     // Esclude anche propagazioni del Raggio su fianchi non richiesti.
@@ -667,11 +772,17 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
                            std::abs(a.minorRadius() - c.minorRadius() + t) <= eps);
             break;
         }
-        case SurfaceType::BSpline:
+        case SurfaceType::BSpline: {
             // La rete del canale o il contorno della calotta sono
             // già stati verificati prima di controllare gli appoggi.
-            requireSupport((face.sense || static_cast<const BSplineSurface &>(s).vDegree()==triangleChannelDegree) && neighbours(inner,f).size()==(stopped.count(parent.index)?3:neighbours(b,parent).size()));
+            const bool lens=std::any_of(stops.begin(),stops.end(),[&](const auto &v){
+                return v.lens&&v.patch==parent.index;
+            });
+            const auto expected=lens?2:stopped.count(parent.index)?3:neighbours(b,parent).size();
+            requireSupport((face.sense || static_cast<const BSplineSurface &>(s).vDegree()==triangleChannelDegree) &&
+                           neighbours(inner,f).size()==expected);
             break;
+        }
         default:
             requireSupport(false);
         }
@@ -848,6 +959,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     double sectionRadius=0.;
     std::set<int> activeCaps;
     std::vector<Pinch> pinches;
+    std::vector<TriangleStop> triangleStops;
     std::set<int> stopped;
     std::map<int,std::vector<Tail>> tails;
     std::set<Supports> generated;
@@ -960,13 +1072,22 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             const double delta=c.referenceRadius()-h*std::tan(angle)-radius/cosine;
             auto x=normalized(outward(b.face(walls[0]))-sine*z);
             auto y=normalized(outward(b.face(walls[1]))-sine*z);
-            if ((dot(cross(x,y),axis)>0.)!=b.face(patch).sense) std::swap(x,y);
+            if ((dot(cross(x,y),axis)>0.)!=b.face(patch).sense) {std::swap(x,y);std::swap(walls[0],walls[1]);}
             requireSupport(std::abs(dot(x,y))<=ang);
             TriangleFrame frame{c.frame().origin()+h*z,x,y,axis,base==end?angle:-angle,radius,delta};
             ChannelState state;
             checkNet(*tri,*triangleSurface(frame,t,&state));
             if (open(base) || state==ChannelState::Exhausted) continue;
-            if (state==ChannelState::Partial) throw ChannelPinch{};
+            if (state==ChannelState::Partial) {
+                requireSupport(active);
+                try {
+                    const int u=transverse.at(pairOf(base.index,walls[0].index)).index;
+                    const int v=transverse.at(pairOf(base.index,walls[1].index)).index;
+                    triangleStops.push_back({patch.index,cone.index,{u,v},base.index,frame.angle<0.,b.face(patch).sense,stoppedTriangle(frame,t)});
+                } catch (const std::domain_error &) { throw ChannelPinch{}; }
+                stopped.insert(patch.index);
+                continue;
+            }
             requireSupport(active);
             // Fra zero e R-t la sezione del prisma ausiliario
             // genera la stessa topologia. Scegliere il punto medio
@@ -1054,6 +1175,8 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             const bool left = horizontal.count(pairOf(start.index, l.index)) != 0;
             const auto back = left ? r : l;
             const auto k = pairOf(start.index, left ? l.index : r.index);
+            if (std::any_of(triangleStops.begin(),triangleStops.end(),[&](const auto &v){
+                return v.lens&&v.cone==cones.at(key).index;}))continue;
             requireSupport(!horizontal.count(pairOf(start.index, back.index)));
             const double rr = horizontal.at(k), R = radius - rr * std::tan(angle), dx = R - rr / cosine;
             const auto x = normalized((left ? a : d) - sine * z), radial = normalized((left ? d : a) - sine * z);
@@ -1143,8 +1266,24 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
     BodyHistory stage;
     if (angle==0.) stage=sameIndexHistory(blank,blank);
     const Vec3 pull=local?Vec3(0,0,1):z;
-    auto inner = angle==0. ? std::move(blank) :
-        draftParallel(blank, draftSideFaces(blank, pull), (local?Vec3{}:origin) + shift * pull, pull, angle, &stage, t);
+    const auto draftBlank=[&] {
+        return draftParallel(blank, draftSideFaces(blank, pull), (local?Vec3{}:origin) + shift * pull,
+                             pull, angle, &stage, t);
+    };
+    const auto draftInner=[&] {
+        try { return draftBlank(); }
+        catch (const std::domain_error &) {
+            // Vicino al piede della pezza la mitra ausiliaria può
+            // terminare su una sezione del cono più piccola della
+            // risoluzione. Raffinare solo il prisma provvisorio,
+            // prima di sostituire le due cuciture col contatto esatto.
+            if (triangleStops.empty() || linearResolution()<=kMinimumCalculationAccuracy) throw;
+            stage = {};
+            PrecisionScope refine(std::max(kMinimumCalculationAccuracy,.1*linearResolution()));
+            return draftBlank();
+        }
+    };
+    auto inner = angle==0. ? std::move(blank) : draftInner();
     if (local) inner=workingBody(inner,Transform3::fromFrame(frame));
     auto sources = identifyFaces(b, inner, stage, parents, cones, transverse, patches, z, sine);
     for (const auto &lens : lenses) {
@@ -1206,14 +1345,20 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
             throw ActiveCap{};
         }
     }
-    if (!lenses.empty() || !pinches.empty() || !tails.empty()) inner = restoreTrims(inner, lenses, pinches, tails, sources);
+    if (!lenses.empty() || !pinches.empty() || !tails.empty() || !triangleStops.empty()) inner = restoreTrims(inner, lenses, pinches, tails, sources, triangleStops);
     requireSupport(channels.empty());
     if (!activeCaps.empty()) throw ActiveCap{};
     requireSupport(inner.shells().size() == 1 && checkBody(inner, {true, true, true}).empty());
     requireSupport(triangles.empty());
-    verifySupports(b, inner, sources, cones, transverse, vertical, expectedRounds, z, angle, t, point, stopped);
+    verifySupports(b, inner, sources, cones, transverse, vertical, expectedRounds, z, angle, t, point, stopped, triangleStops);
     BodyHistory cut;
-    auto result = booleanOperation(b, inner, BooleanOperation::Subtract, {}, history || !exact.empty() ? &cut : nullptr);
+    BooleanOptions options;
+    // Alla scomparsa della lente i suoi due bordi possono essere più
+    // vicini del budget di cucitura pur rimanendo distinti. Preservare
+    // la risoluzione lineare usata nella costruzione della cavità.
+    if (std::any_of(triangleStops.begin(),triangleStops.end(),[](const auto &v){return v.lens;}))
+        options.tolerance=linearResolution();
+    auto result = booleanOperation(b, inner, BooleanOperation::Subtract, options, history || !exact.empty() ? &cut : nullptr);
     requireSupport(!result.isSheet() && result.shells().size() == (removed.empty() ? 2u : 1u));
     if (!exact.empty()) {
         std::set<int> restored;
@@ -1415,7 +1560,7 @@ std::optional<OffsetResult> retryDraftTrims(const Body &input, std::vector<FaceO
         }
         for (const auto &item : lenses)
             requireSupport(present.count(item.cylinder.index) && present.count(item.back.index));
-        out.body = restoreTrims(out.body, lenses, {}, {}, parents);
+        out.body = restoreTrims(out.body, lenses, {}, {}, parents, {});
         out.history = makeHistory({&input}, out.body);
         for (auto [id, parent] : parents)
             out.history.declareOrigins(EntityKind::Face, id,

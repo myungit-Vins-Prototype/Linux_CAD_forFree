@@ -142,8 +142,8 @@ static bool positive(const P &p, int depth = 12) {
     p.split(.5, l, h);
     return positive(l, depth - 1) && positive(h, depth - 1);
 }
-std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &frame, double thickness,
-                                                      ChannelState *state) {
+static std::shared_ptr<const BSplineSurface> buildTriangle(const TriangleFrame &frame, double thickness,
+                                                      ChannelState *state, bool truncate) {
     const auto &[o, x, y, z, a, R, delta] = frame;
     const double s = std::sin(a), c = std::cos(a), g = -delta / c, q = R - g, k = std::tan(.5 * (kHalfPi - a)),
                  D = 2 * k * g * s / c;
@@ -163,7 +163,23 @@ std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &frame
                  : positive(residual * (-1.)) ? ChannelState::Exhausted
                                               : ChannelState::Partial;
     }
-    if (!positive(G - B * eps) || !positive(Q - B * eps))
+    // B è positivo. Il numeratore di q(v)-t è affine: esiste
+    // al più una radice interna. De Casteljau in coordinate omogenee
+    // conserva esattamente il tratto positivo e i suoi contatti.
+    double end = 1.;
+    if (truncate) {
+        const double first = q - thickness, last = first * (1. + beta) - D;
+        if (!(first > eps && last < 0.) && !(first < 0. && last > eps * (1. + beta)))
+            throw std::domain_error("guscio: arresto triangolare non regolare");
+        end = first / (first - last);
+    }
+    const auto segment = [&](const P &p) {
+        if (!truncate) return p;
+        P left, right;
+        p.split(end, left, right);
+        return D > 0. ? left : right;
+    };
+    if (!positive(G - B * eps) || (!truncate && !positive(Q - B * eps)))
         throw std::domain_error("sformo: sezione triangolare esaurita");
     // P'=(h,h,j)/H. Le normali dell'inviluppo soddisfano P'·N=g'.
     // Parametrizzazione razionale della circonferenza per riflessione
@@ -186,12 +202,12 @@ std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &frame
         const P ny = row == 1 ? center : C * d * (row == 2 ? 1. : 0.);
         const P nz = row == 1 ? zmid : S * d;
         // J=|P'|²-g'²+q(g''-P''·N) positivo su tutte le sezioni.
-        if (!positive(advance * d * W - Q * (ax * (nx + ny) + az * nz)))
+        if (!positive(segment(advance * d * W - Q * (ax * (nx + ny) + az * nz))))
             throw std::domain_error("sformo: regolarità della giunzione triangolare non garantita");
         const auto t = (G * C + W * B * delta) * d;
-        auto X = (t + Q * nx).elevated(degree), Y = (t + Q * ny).elevated(degree),
-             Z = (G * S * d + Q * nz).elevated(degree);
-        auto weight = (d * B * W).elevated(degree);
+        auto X = segment((t + Q * nx).elevated(degree)), Y = segment((t + Q * ny).elevated(degree)),
+             Z = segment((G * S * d + Q * nz).elevated(degree));
+        auto weight = segment((d * B * W).elevated(degree));
         for (int i = 0; i <= degree; ++i) {
             double w = weight.coefficients()[i];
             if (!(w > 0.))
@@ -200,9 +216,28 @@ std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &frame
             weights.push_back(w);
         }
     }
+    if (truncate) {
+        // Q si annulla identicamente sulla sezione terminale. Calcolare
+        // P una sola volta evita tre arrotondamenti diversi del polo.
+        const int tip = D > 0. ? degree : 0;
+        for (int row : {1,2}) {
+            auto &p = poles[row*(degree+1)+tip];
+            if (distance(p,poles[tip]) > eps)
+                throw std::domain_error("guscio: polo della parallela non risolto");
+            p = poles[tip];
+        }
+    }
     std::vector<double> knots(degree + 1, 0.);
     knots.resize(2 * degree + 2, 1.);
     return std::make_shared<BSplineSurface>(2, degree, std::vector<double>{0, 0, 0, 1, 1, 1}, knots, 3, degree + 1,
                                             poles, weights);
+}
+
+std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &frame, double thickness,
+                                                      ChannelState *state) {
+    return buildTriangle(frame, thickness, state, false);
+}
+std::shared_ptr<const BSplineSurface> stoppedTriangle(const TriangleFrame &frame, double thickness) {
+    return buildTriangle(frame, thickness, nullptr, true);
 }
 } // namespace ForgeCad::Kernel::detail

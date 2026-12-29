@@ -1,11 +1,17 @@
 # Sformo con cambi di topologia
 
+## Svuota, collasso parziale del raccordo triangolare
+
+[Il caso 3285 e le prove a cavallo delle soglie](svuota-3285.md)
+del 29 dicembre coprono le due direzioni di variazione del raggio.
+Rimangono limiti alla coincidenza esatta con i raggi estremi.
+
 ## Parallela triangolare di Svuota, seme 3449
 
 [Costruzione e prove](svuota-3449.md) del 29 dicembre. La parallela
 usa la guida esterna e riduce i raggi delle sfere. La verifica del
 piano al piede copre anche la retta parametrica ottenuta per inversione.
-Restano i rifiuti per collasso parziale.
+I rifiuti interni alla fascia di collasso sono stati risolti con il 3285.
 
 ## Riferimento dei 140 svuotamenti con raggi diversi
 

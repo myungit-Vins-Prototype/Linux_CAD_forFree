@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ripete le 382 segnalazioni storiche o i 140 casi di Svuota, una costruzione per geometria e posa."""
+"""Ripete le 382 segnalazioni storiche o i 140 casi di Svuota più il 3285, una costruzione per geometria e posa."""
 
 import argparse
 from collections import Counter
@@ -14,7 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runner", type=Path)
     parser.add_argument("--jobs", type=int, default=2)
-    parser.add_argument("--shell", action="store_true", help="Verifica i 140 svuotamenti prima senza riferimento")
+    parser.add_argument("--shell", action="store_true", help="Verifica i 140 svuotamenti storici e il caso 3285")
     args = parser.parse_args()
     runner = args.runner.resolve(strict=True)
     table = Path(__file__).resolve().parents[1] / "docs" / ("volumi-140.csv" if args.shell else "volumi-382.csv")
@@ -33,6 +33,11 @@ def main():
     if args.shell:
         if counts != {"sh": 140} or len(cases) != 140:
             raise ValueError("Matrice Svuota incompleta")
+        # Controprova indipendente per sezioni del triangolo parzialmente
+        # collassato. Conservare separatamente tutte le 140 righe storiche.
+        if ("sh", 3285) in cases:
+            raise ValueError("Il caso 3285 deve essere esterno alla serie storica")
+        cases["sh", 3285] = 1966.041876083891
     elif counts != {"rb": 37, "sh2": 43, "sh5": 302} or len(cases) != 369:
         raise ValueError("Matrice incompleta")
 

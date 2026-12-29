@@ -1,5 +1,7 @@
 # Svuota dopo Sformo, giunzione triangolare 3449
 
+**Aggiornamento successivo del 29 dicembre.** I due rifiuti interni alla fascia di collasso e il caso aggiuntivo 3285 sono [risolti in entrambe le pose](svuota-3285.md). I conteggi sotto descrivono la prova precedente.
+
 29 dicembre 2026 · Seguito della [verifica dei 140 svuotamenti](volumi-140.md).
 
 ## Riproduzione e risultato
@@ -97,8 +99,8 @@ python3 tools/run_rounded_volumes.py "$runner" --jobs 2
 ```
 
 Senza argomenti si eseguono anche le soglie e le varianti con più vertici.
-La soglia relativa di queste prove è 10⁻⁹. Il seme 3285 continua a
-essere rifiutato per collasso parziale del raccordo.
+La soglia relativa di queste prove è 10⁻⁹. Il seme 3285 era ancora
+rifiutato prima della [gestione del collasso parziale](svuota-3285.md).
 
 
 ## Controlli su Linux

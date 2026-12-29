@@ -15,4 +15,6 @@ SurfacePtr draftTriangle(const Body &, FaceId, FinId, const ConicalSurface &, co
                          double depth);
 std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &, double thickness = 0.,
                                                       ChannelState *state = nullptr);
+// Parallela limitata alla parte di guida in cui il raggio residuo è positivo.
+std::shared_ptr<const BSplineSurface> stoppedTriangle(const TriangleFrame &, double thickness);
 } // namespace ForgeCad::Kernel::detail

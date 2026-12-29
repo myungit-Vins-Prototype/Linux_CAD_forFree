@@ -1299,6 +1299,25 @@ Vec3 normalAt(const Surface &surface, double u, double v, int side) {
             }
         }
         if (norm(sum) > 0.0) return normalized(sum);
+        // Fila contratta. Su(u,v)=0 e Su(u,v+h)=h*Suv+O(h²).
+        // Limite interno della normale sulla meridiana richiesta, senza
+        // estrapolare la NURBS oltre i limiti U in cerca di altri campioni.
+        if (const auto *patch = dynamic_cast<const BSplineSurface *>(&surface); patch && (v == vd.lo || v == vd.hi)) {
+            const int j = v == vd.lo ? 0 : patch->vPoleCount() - 1;
+            const auto pole = patch->pole(0, j);
+            bool collapsed = (v == vd.lo ? patch->vKnots().front() : patch->vKnots().back()) == v;
+            for (int i = 1; i < patch->uPoleCount(); ++i)
+                collapsed &= distance(pole, patch->pole(i, j)) == 0.;
+            if (collapsed) {
+                Vec3 jet[9];
+                surface.evaluate(u, v, 2, jet);
+                const auto dv = jet[Surface::derivativeIndex(0, 1, 2)];
+                const auto duv = jet[Surface::derivativeIndex(1, 1, 2)];
+                const auto n = cross(duv, dv);
+                const double size = std::max(norm(duv), norm(dv));
+                if (norm(n) > angularResolution() * size * size) return normalized(v == vd.lo ? n : -n);
+            }
+        }
     }
     const Interval domain = surface.vDomain();
     if (side == 0) side = domain.isFinite() && v > 0.5 * (domain.lo + domain.hi) ? -1 : 1;

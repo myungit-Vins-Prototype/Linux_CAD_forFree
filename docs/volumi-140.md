@@ -2,7 +2,7 @@
 
 **Aggiornamento del 29 dicembre.** Il limite del seme aggiuntivo 3449,
 descritto in fondo al rapporto, è stato [risolto e verificato separatamente](svuota-3449.md).
-Il seme 3285 resta un caso di collasso parziale.
+Anche il [collasso parziale del 3285](svuota-3285.md) è ora risolto.
 
 29 dicembre 2026 · Chiusura dei 140 casi senza riferimento della [verifica dei 382 scarti](volumi-382.md).
 
@@ -140,13 +140,12 @@ da 3000 a 3499, le sette costruzioni riuscite (3092, 3107, 3126,
 10 casi respinti alla sorgente, 15 allo sformo e 2 allo svuotamento.
 Il conteggio non comporta una classificazione di legittimità dei rifiuti.
 
-Nel seme 3285 il raggio dell'inviluppo attraversa lo spessore lungo
+Nella verifica iniziale del seme 3285 il raggio dell'inviluppo attraversa lo spessore lungo
 il percorso del canale chiuso. L'offset regolare si esaurisce. Nel
 3449 il riferimento produce 2623,352349675 mm³ ai tre livelli di
 integrazione. Il percorso esatto si ferma nella verifica della rete
 triangolare, durante il confronto dei pesi normalizzati in checkNet.
-Il tentativo generico incontra una normale singolare. Questo limite
-del kernel resta aperto fuori dai 140, senza un allentamento dei controlli.
+Il tentativo generico incontra una normale singolare. I due casi esterni ai 140 sono stati ripresi nei rapporti indicati in apertura.
 
 ## Verifiche finali su Linux
 
