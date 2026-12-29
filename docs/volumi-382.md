@@ -113,3 +113,114 @@ in forma chiusa. La modalità `--reference` calcola solo il riferimento
 dei semi indicati. Lo [script completo](../tools/run_rounded_volumes.py)
 confronta il riferimento ricalcolato con quello archiviato, richiede
 entrambe le pose entro 10⁻⁹ e tratta ogni rifiuto come un errore.
+
+## Controlli estesi su Linux
+
+La ripetizione delle prove originali usa i semi da 0 a 4.199 per rb
+e da 0 a 2.999 per ciascuna delle due serie sh. La ripartizione degli
+esiti resta identica con i riferimenti storici, incluse le vecchie
+etichette VOLUME. Applicando il riferimento indipendente a entrambe
+le pose si ottiene il seguente confronto.
+
+| Serie | Esatti prima | Scarti spiegati | Nuove verifiche di volumi prima ignoti | Totale entro 10⁻⁷ | Validati senza riferimento esterno | Rifiuti | Sorgenti respinte | Esclusi |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| rb | 3.022 | 37 | 795 | 3.854 | 0 | 294 | 46 | 6 |
+| sh2 | 2.521 | 43 | 0 | 2.564 | 140 | 254 | 40 | 2 |
+| sh5 | 2.262 | 302 | 0 | 2.564 | 140 | 254 | 40 | 2 |
+| Totale | 7.805 | 382 | 795 | 8.982 | 280 | 802 | 126 | 10 |
+
+Il massimo relativo sui 3.854 volumi rb stampati è 8,29 × 10⁻¹¹.
+Su ciascuna serie di Svuota è 2,18 × 10⁻⁹. Le due serie sh ripetono
+lo stesso insieme di corpi. Le 8.982 verifiche riguardano quindi 6.418
+geometrie distinte. I rifiuti non sono classificati da questa misura.
+
+### Differenze rispetto ai volumi registrati
+
+Il confronto storico che richiede stringhe identiche a sei decimali
+**non passa** dopo la modifica di `fk_mass`. Rispetto ai registri
+di partenza cambiano 603 righe rb e 485 in ciascuna serie sh.
+Nessuna variazione porta un successo oltre la soglia richiesta.
+I registri originali e i criteri di confronto sono rimasti intatti.
+
+Si sono rimisurati anche i corpi prodotti dal vecchio kernel e riletti
+in binario, sia con il nuovo integratore sia con i tre flussi indipendenti.
+La controprova include tutti i casi che cambiano al sesto decimale,
+i 140 casi sh senza riferimento per la costruzione e il controllo
+rb 3656, per un totale di 1.174 geometrie in due pose.
+Nel seme 232 di entrambe le famiglie la quadratura fissa a 24 nodi
+nella direzione u delle NURBS della sonda era insufficiente. Ripetendo
+l'integrale con suddivisione adattiva si ottiene concordanza anche lì.
+Lo scarto relativo massimo tra i tre flussi e il nuovo volume è
+4,75 × 10⁻⁹. Nei 140 casi senza riferimento si controlla così
+la misura della B-rep risultante, senza certificare che l'operazione
+abbia generato la forma richiesta.
+
+Nei casi rimisurati confrontabili con le sezioni, a precisione completa
+il massimo relativo passa da 1,16 × 10⁻⁹ a 7,58 × 10⁻¹¹ per rb
+e da 5,45 × 10⁻⁸ a 2,42 × 10⁻⁹ per sh. Quattro misure sh nelle due
+pose si allontanano leggermente dal riferimento, con scarto relativo
+finale al più 1,48 × 10⁻¹⁰.
+
+### Rete di regressione
+
+- Tutte le 1.176 prove di anelli sono concordi, comprese le 264
+  della controprova e le 48 riservate. Nelle 6.480 catene principali
+  e 72 riservate si contano 4.576 e 36 successi. Nessuno stadio
+  riuscito in precedenza è perso o modificato secondo il comparatore.
+  I 198 pezzi comuni sono concordi in due pose.
+- Nel primo passaggio CTest, su 340 prove ne sono passate 332.
+  Cinque hanno superato il tempo disponibile durante il carico
+  parallelo. Sono falliti anche il gruppo dei pannelli e la prova
+  sulle pose lontane. L'overlay OpenGL è stato saltato fuori schermo.
+  Le sette prove sono passate nella ripetizione in serie, con gli
+  stessi limiti. L'overlay è passato direttamente su Wayland.
+  Il test aggregato è passato. I controlli sono stati svolti per
+  gruppi durante il lavoro, senza una singola esecuzione interamente
+  verde della build finale.
+- La prova dei tagli obliqui ha richiesto la correzione distinta
+  del [lato sorgente corto](booleane-tangenti.md#lato-sorgente-corto-nella-catena-41016).
+  La riproduzione con la vecchia misura falliva nello stesso modo.
+  Le matrici di anelli e catene sono state avviate dopo la modifica
+  delle masse e prima di quella alla booleana. Sulla build finale
+  si sono ripetute tutte le 10.200 prove rb, sh2 e sh5. Il confronto
+  con la versione con le sole masse corrette dà zero variazioni
+  sia degli esiti che dei volumi stampati.
+- Applicazione Linux ricompilata. Provati automaticamente i pannelli
+  Sformo in entrambe le modalità e Svuota su Wayland.
+  Non sono stati verificati i gesti manuali, macOS o Windows.
+
+### Confronto sui documenti
+
+L'audit sui 23 PRT in copia riguarda 382 lavorazioni, un insieme
+distinto dalle 382 segnalazioni delle vaschette. Gli errori preesistenti
+restano 10 in Flacone3 e 3 in «prova con loft». Nessun errore di massa.
+Rispetto a `current23.json` l'audit **segnala 15 differenze di volume**
+con soglie invariate di 10⁻⁸ relativo o 10⁻⁶ mm³ assoluto. Gli altri
+campi confrontati rimangono invariati. Il riferimento storico non è
+stato sovrascritto. La ripetizione sulle 382 lavorazioni dopo la
+correzione della booleana produce un rapporto JSON identico byte
+per byte a quello ottenuto dopo la sola correzione delle masse.
+
+| Documento | Lavorazioni segnalate | Massima variazione assoluta (mm³) |
+|---|---:|---:|
+| AP0730 | 3 | 0,0001943 |
+| Applicatori Mary | 1 | 0,0009121 |
+| FlaconeSephora | 3 | 0,0025423 |
+| L407-P3 | 5 | 0,0286322 |
+| Parallelepipedo | 3 | 0,00000176 |
+
+Sono stati isolati i contributi di 867 facce cilindriche e 118 coniche
+sulle stesse B-rep ricostruite. Una sonda indipendente ha usato una
+primitiva analitica in azimut e l'integrazione per parti in dv, senza
+la derivata du di produzione. La somma per lavorazione concorda con
+il nuovo integratore entro 2,88 × 10⁻¹⁰ mm³. Questi contributi spiegano
+tutte le differenze segnalate. Per esempio, nell'estrusione di L407-P3
+la variazione è −0,03385888 mm³ sui coni e +0,00522670 mm³ sui cilindri.
+La verifica riguarda i bordi proiettati delle superfici presenti nel
+file. Nei punti campionati le curve importate distano dai propri
+supporti fino a circa 0,00093 mm. La misura non certifica la forma
+antecedente all'importazione.
+
+I log numerici locali sono archiviati in
+`forgecad-release/verifica-volumi-382/`. Non sono necessari alla
+ripetizione delle 382 segnalazioni con il test permanente.
