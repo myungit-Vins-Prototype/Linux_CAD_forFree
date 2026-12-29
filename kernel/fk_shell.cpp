@@ -3,7 +3,7 @@
 #include <sstream>
 #include "fk_blend_section.h"
 #include "fk_draft.h"
-#include "fk_draft_channel.h"
+#include "fk_draft_triangle.h"
 #include "fk_extrude.h"
 #include "fk_transform.h"
 #include "fk_history_tools.h"
@@ -1100,8 +1100,11 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
     // un canale per cui esiste una costruzione esatta.
     for (auto id : solid.faces()) {
         const auto *patch = dynamic_cast<const BSplineSurface *>(solid.face(id).surface.get());
-        if (!patch || patch->uDegree()!=2 || patch->vDegree()!=detail::polarChannelDegree ||
-            patch->uPoleCount()!=3 || patch->vPoleCount()!=detail::polarChannelDegree+1) continue;
+        if (!patch || patch->uDegree() != 2 || patch->uPoleCount() != 3 ||
+            patch->vPoleCount() != patch->vDegree() + 1) continue;
+        const int degree = patch->vDegree();
+        if (degree != detail::polarChannelDegree && degree != detail::hermiteChannelDegree &&
+            degree != detail::triangleChannelDegree) continue;
         // La posa della rete è conservata anche dopo la rilettura.
         // Ricostruire gli appoggi nel riferimento della pezza prima
         // di confrontare i coefficienti omogenei.

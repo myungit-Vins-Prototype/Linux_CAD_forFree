@@ -6,6 +6,7 @@
 namespace ForgeCad::Kernel::detail {
 // O è la proiezione dell'asse del cono sul piano dei due assi trasversali.
 // x e y sono le direzioni radiali dei contatti, z punta alla base.
+constexpr int triangleChannelDegree = 15;
 struct TriangleFrame {
     Vec3 o, x, y, z;
     double angle, radius, delta;

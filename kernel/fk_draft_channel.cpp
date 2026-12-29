@@ -76,7 +76,7 @@ static Patch hermiteChannel(const ChannelFrame &frame, double thickness, Channel
     std::vector<Vec3> poles;
     std::vector<double> weights;
     const bool reverse = dot(cross(x, y), z) < 0.;
-    const int degree = 17;
+    constexpr int degree = hermiteChannelDegree;
     P jac[3];
     // |P'|²-q'²-q(q''+P''.N) è la componente del moto della
     // sezione lungo P'. Il suo segno esclude la regressione

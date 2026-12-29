@@ -52,6 +52,15 @@ template <class F> double adapt(double a, double b, F f, double target, int dept
     double m = .5 * (a + b);
     return adapt(a, m, f, target * .55, depth + 1) + adapt(m, b, f, target * .55, depth + 1);
 }
+// Con la sostituzione sin²(u/2) si regolarizzano gli estremi
+// a radice quadrata, anche dopo un taglio dell'arco.
+template <class F> static double smooth(double a, double b, F f, double eps) {
+    if (!(b > a))
+        return 0.;
+    return adapt(
+        0., pi, [&](double u) { return .5 * (b - a) * std::sin(u) * f(a + .5 * (b - a) * (1 - std::cos(u))); }, eps);
+}
+
 // Calotta prima dello spessore P=(C-r cos v,C-r sin v,R sin u).
 // C=Rv+g(1-cos(u-alpha)), r=C-K+R cos u. Imporre C(alpha)=Rv,
 // C'(alpha)=0 e C(pi/2)=K raccorda il cono ai due cilindri.
@@ -204,7 +213,7 @@ static double sections(const Cfg &c, double t, bool open, int n = 32, double eps
                         double u = std::asin(std::clamp((z - c.H + R) / R, -1., 1.));
                         double C = c.Rv + (K - c.Rv) * (1 - std::cos(u - A)) / (1 - sn);
                         over = {C, C - K + R * std::cos(u)};
-                    } else if (c.Rv > R)
+                    } else if (c.verticalFirst && c.Rv > R)
                         over = {c.Rv, c.Rv - fillet(c.H - R, R)};
                 }
                 s -= cut(b[i], b[j], cone, over);
@@ -216,9 +225,7 @@ static double sections(const Cfg &c, double t, bool open, int n = 32, double eps
         double a = std::max(lo, br[i - 1]), b = std::min(hi, br[i]);
         if (b - a < 1e-13)
             continue;
-        sum += adapt(
-            0, pi, [&](double u) { return .5 * (b - a) * std::sin(u) * area(a + .5 * (b - a) * (1 - std::cos(u))); },
-            eps);
+        sum += smooth(a, b, area, eps);
     }
     if (c.Rv == R && ri > 0)
         for (bool upper : {false, true}) {
@@ -233,63 +240,126 @@ static double sections(const Cfg &c, double t, bool open, int n = 32, double eps
         }
     return sum;
 }
-template <class F> static double integrate(double lo, double hi, int n, F f) {
-    if (hi <= lo)
-        return 0.;
-    // Gauss 8, z=lo+(hi-lo)*sin²(t/2), elimina gli estremi a radice.
-    constexpr double x[] = {.1834346424956498, .5255324099163290, .7966664774136267, .9602898564975363},
-                     w[] = {.3626837833783620, .3137066458778873, .2223810344533745, .1012285362903763};
-    long double v = 0;
-    for (int j = 0; j < n; ++j)
-        for (int k = 0; k < 4; ++k)
-            for (int s : {-1, 1}) {
-                double t = pi * (j + .5 * (1 + s * x[k])) / n;
-                v += w[k] * std::sin(t) * f(lo + (hi - lo) * (.5 - .5 * std::cos(t)));
-            }
-    return v * (hi - lo) * pi / (4 * n);
-}
-static double clip(double r, double x, double y) {
-    // Area del rettangolo [0,x]x[0,y] esterna al quadrante di cerchio r.
-    if (x <= 0. || y <= 0. || x * x + y * y <= r * r)
-        return 0.;
-    auto tangent = [&](double v) { return std::sqrt(std::max(0., (r - v) * (r + v))); };
-    double u = tangent(x), v = tangent(y);
-    double swept = std::atan2(x * y - u * v, x * v + y * u);
-    return x * y - .5 * (x * u + y * v + r * r * swept);
-}
 struct XY3 {
     double x, y, z;
 };
-static XY3 operator+(XY3 a, XY3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-static XY3 operator-(XY3 a, XY3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-static XY3 operator*(double t, XY3 a) { return {t * a.x, t * a.y, t * a.z}; }
-static double dot(XY3 a, XY3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static XY3 cross(XY3 a, XY3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-static double channel(double R, double r, double a, double dz, bool tri, int n) {
+static XY3 operator+(XY3 a, XY3 b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+static XY3 operator-(XY3 a, XY3 b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+static XY3 operator*(double t, XY3 a) {
+    return {t * a.x, t * a.y, t * a.z};
+}
+static double dot(XY3 a, XY3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+static XY3 cross(XY3 a, XY3 b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+static double channel(double R, double r, double a, double dz, bool tri, int n, double t, bool opening) {
     // Famiglia P(v),q(v)=R-g(v) di sfere. Integrale di flusso rispetto
     // al piano tangente (canale rettangolare) o al cilindro (triangolo).
     const double s = std::sin(a), c = std::cos(a), g0 = (R + dz * s - r * c) / (c * c), g1 = R - r;
-    if (g0 <= 0. || g0 >= R)
-        return NAN;
+    if (!(R > r && r > 0. && c > 0. && g0 > 0. && g0 < R))
+        throw std::domain_error("canale senza contatto regolare");
     const double f = tri ? 1. : std::min(g1 / g0, std::pow(g1 / g0, .75));
     const double k = f * c / (1. + s), d0 = 2. * k * g0 * s / c;
     const double beta = d0 > 0. ? d0 / (R - g0) : -d0 / g0;
-    bool fold = false;
+    // La griglia esterna cambia tra la verifica e il calcolo fine.
+    const int panels = std::max(2, n / 8);
+    const double eps = 1e-10 * 48 / n;
+    // Sul canale rettangolare chiuso il flusso arriva fino al piano.
+    // Sottrarre una volta il segmento del cilindro minore già escluso
+    // dal rettangolo di base. Non vale sul labbro, tagliato dal cono.
+    const double minor = r - t;
+    const double excess = tri || opening || minor <= 0.
+                              ? 0.
+                              : smooth(
+                                    a, half,
+                                    [&](double u) {
+                                        const double h = minor * (1. - std::sin(u));
+                                        return minor * ((1. - s * std::sin(u)) / c - std::cos(u)) *
+                                               std::sqrt(h * (2. * (R - t) - h)) * minor * std::cos(u);
+                                    },
+                                    eps);
+    bool fold = false, checking = true;
     auto flux = [&](XY3 center, XY3 vel, XY3 acc, XY3 A, XY3 B, double q, double dg, double ddg) {
         double speed = std::sqrt(dot(vel, vel));
         XY3 axis = (1. / speed) * vel;
-        double m = dg / speed, L = std::sqrt(1. - m * m);
+        double m = dg / speed;
+        if (!(std::abs(m) < 1.))
+            throw std::domain_error("canale singolare");
+        double L = std::sqrt(1. - m * m);
         XY3 U = (1. / L) * (A - m * axis), V = cross(axis, U);
         double angle = std::atan2(dot(B, V), dot(B, U));
-        return integrate(0., angle, std::max(4, n / 12), [&](double u) {
+        const double inner = opening ? q : q - t;
+        // La scelta della legge dipende solo dalla regolarità sul canale esterno.
+        // P''·N è una sinusoide più una costante. Ne cerchiamo il massimo
+        // su tutto l'arco a ogni nodo, anche dove l'offset si esaurisce.
+        double maxAcc = std::max(dot(A, acc), dot(B, acc));
+        double phi = std::atan2(dot(acc, V), dot(acc, U));
+        if (phi > 0. && phi < angle)
+            maxAcc = std::max(maxAcc, m * dot(axis, acc) + L * std::hypot(dot(U, acc), dot(V, acc)));
+        if (speed * speed - dg * dg + q * (ddg - maxAcc) <= 0.)
+            fold = true;
+        if (checking || inner <= 0. || angle == 0.)
+            return 0.;
+        // Il campo (x_lim(y,z)−x,0,0) si annulla sul supporto che
+        // taglia il rettangolo. Su una base chiusa usiamo l'inviluppo
+        // delle sfere concentriche di raggio q−t. All'apertura resta la
+        // pelle esterna: si sottrae solo la parte già interna al cono.
+        auto at = [&](double u) {
             XY3 N = m * axis + L * (std::cos(u) * U + std::sin(u) * V);
-            double J = (speed * speed - dg * dg + q * (ddg - dot(N, acc))) / speed;
-            if (!(J >= 0.))
-                fold = true;
-            XY3 p = center + q * N;
-            double xlim = tri ? std::sqrt(std::max(0., (R - p.z) * (R + p.z))) : r - p.z * s / c;
-            return (xlim - p.x) * N.x * q * J;
-        });
+            double J = (speed * speed - dg * dg + inner * (ddg - dot(N, acc))) / speed;
+            XY3 p = center + inner * N;
+            double flat = r - (p.z * s + t) / c;
+            double limit = flat;
+            if (opening) {
+                if (p.y >= flat || p.x >= flat)
+                    return 0.;
+                if (p.y > 0.)
+                    limit = std::sqrt(std::max(0., (flat - p.y) * (flat + p.y)));
+            }
+            double rad = (tri ? R : r) - (opening ? 0. : t), zc = dz + (tri ? 0. : R - r);
+            double h = p.z - zc;
+            if ((tri || opening) && rad > 0. && h > rad * s) {
+                double bound = r - ((tri ? R : r) + zc * s) / c + std::sqrt(std::max(0., (rad - h) * (rad + h)));
+                limit = std::min(limit, bound);
+            }
+            double w = limit - p.x;
+            return (opening ? std::max(0., w) : w) * N.x * inner * J;
+        };
+        // Le due pareti tagliano il cerchio secondo d cos u + e sin u = l.
+        std::vector<double> knots{0., angle};
+        auto split = [&](XY3 plane, double value) {
+            double d = inner * L * dot(plane, U), e = inner * L * dot(plane, V), r0 = std::hypot(d, e);
+            double l = value - dot(plane, center + inner * m * axis);
+            if (std::abs(l) >= r0)
+                return;
+            for (int sign : {-1, 1})
+                for (int turn : {-1, 0, 1}) {
+                    double x = std::atan2(e, d) + sign * std::acos(l / r0) + turn * 2. * pi;
+                    if (x > 0. && x < angle)
+                        knots.push_back(x);
+                }
+        };
+        // Passaggio dal piano al cilindro e intersezioni del labbro con
+        // le pareti e con il piano assiale del cono interno.
+        const double radius = tri ? R : r;
+        if (tri || opening)
+            split({0, 0, 1}, dz + R - radius + (radius - (opening ? 0. : t)) * s);
+        if (opening) {
+            split({c, 0, s}, r * c - t);
+            split({0, c, s}, r * c - t);
+            split({0, 1, 0}, 0.);
+        }
+        std::sort(knots.begin(), knots.end());
+        double sum = 0.;
+        for (std::size_t j = 1; j < knots.size(); ++j)
+            sum += smooth(knots[j - 1], knots[j], at, eps * .1);
+        return sum;
     };
     auto hermite = [&](double v) {
         double w = 1. + (f - 1.) * v, D = w * w + k * k * v * v;
@@ -305,42 +375,55 @@ static double channel(double R, double r, double a, double dz, bool tri, int n) 
         XY3 P = coord(g * radial + XY3{0., 0., tri ? 0. : dz}, r * c - R + g);
         XY3 vel = coord(dg * radial + g * da * tangent, dg);
         XY3 acc = coord((ddg - g * da * da) * radial + (2. * dg * da + g * dda) * tangent, ddg);
+        // Origine sull'asse conico, alla quota neutra, anche per il triangolo.
+        P.y -= g0 * c;
+        if (tri) {
+            P.x -= g0 * c;
+            P.z += dz;
+        }
         return flux(P, vel, acc, A, B, R - g, dg, ddg);
     };
-    double cut = integrate(0., 1., n, hermite);
-    if (tri)
-        return cut;
-    // Il segno del Jacobiano ai nodi è un controllo numerico di ramo.
-    if (fold) {
-        // Quando la cubica si ripiega, il profilo convesso è definito
-        // dal raggio polare della proiezione della guida.
-        const double p = g0 * c, b = g1 * c / (1. + s), l = std::min(p, b), d = l / std::max(p, b);
-        auto polar = [&](double beta) {
-            const double C = std::cos(beta), S = std::sin(beta);
-            double x = p > b ? S : C, dx = p > b ? C : -S, F = d + x;
-            double h = d + (1. - d * d) * x * x / F;
-            double dh = (1. - d * d) * (1. - d * d / (F * F)) * dx;
-            double ddh = (1. - d * d) * (2. * d * d * dx * dx / (F * F * F) - x * (1. - d * d / (F * F)));
-            double rho = l / h, dr = -rho * dh / h, ddr = -(rho * ddh + 2. * dr * dh) / h;
-            XY3 radial{1., C, (S + s) / c}, tangent{0., -S, C / c};
-            XY3 P = XY3{-p, -p, dz} + rho * radial;
-            XY3 vel = dr * radial + rho * tangent, acc = ddr * radial + 2. * dr * tangent - rho * XY3{0., C, S / c};
-            XY3 A{c, 0., s}, B{0., c * C / (1. + s * S), (S + s) / (1. + s * S)};
-            return flux(P, vel, acc, A, B, R - rho * (1. + s * S) / c, dot(A, vel), dot(A, acc));
-        };
-        cut = 0.;
-        for (double lo = 0., hi = .1 * d * d; lo < pi * .5; lo = hi, hi *= 4.)
-            cut += integrate(lo, std::min(hi, pi * .5), n / 4 + 1,
-                             [&](double v) { return polar(p > b ? v : pi * .5 - v); });
+    // Stessa guida per esterno e cavità, indipendente dalla griglia
+    // adattiva e dai tagli del labbro. Controllo anche agli estremi.
+    for (int j = 0; j <= 512 && !fold; ++j)
+        hermite(j / 512.);
+    checking = false;
+    if (!fold) {
+        double cut = 0.;
+        for (int i = 0; i < panels; ++i)
+            cut += smooth(double(i) / panels, double(i + 1) / panels, hermite, eps / panels);
+        if (fold)
+            throw std::domain_error("ripiegamento fra i nodi di controllo");
+        return cut - excess;
     }
-    // Il rettangolo di riferimento include già il taglio del cilindro minore.
-    double excess = integrate(a, .5 * pi, n, [&](double t) {
-        double h = r * (1. - std::sin(t));
-        return r * ((1. - s * std::sin(t)) / c - std::cos(t)) * std::sqrt(h * (2. * R - h)) * r * std::cos(t);
-    });
+    if (tri)
+        throw std::domain_error("triangolo ripiegato");
+
+    // Quando la cubica si ripiega, il profilo convesso è definito
+    // dal raggio polare della proiezione della guida.
+    const double p = g0 * c, b = g1 * c / (1. + s), l = std::min(p, b), d = l / std::max(p, b);
+    fold = false;
+    auto polar = [&](double beta) {
+        const double C = std::cos(beta), S = std::sin(beta);
+        double x = p > b ? S : C, dx = p > b ? C : -S, F = d + x;
+        double h = d + (1. - d * d) * x * x / F;
+        double dh = (1. - d * d) * (1. - d * d / (F * F)) * dx;
+        double ddh = (1. - d * d) * (2. * d * d * dx * dx / (F * F * F) - x * (1. - d * d / (F * F)));
+        double rho = l / h, dr = -rho * dh / h, ddr = -(rho * ddh + 2. * dr * dh) / h;
+        XY3 radial{1., C, (S + s) / c}, tangent{0., -S, C / c};
+        XY3 P = XY3{-p, -p, dz} + rho * radial;
+        XY3 vel = dr * radial + rho * tangent, acc = ddr * radial + 2. * dr * tangent - rho * XY3{0., C, S / c};
+        XY3 A{c, 0., s}, B{0., c * C / (1. + s * S), (S + s) / (1. + s * S)};
+        return flux(P, vel, acc, A, B, R - rho * (1. + s * S) / c, dot(A, vel), dot(A, acc));
+    };
+    double cut = 0.;
+    for (double lo = 0., hi = .1 * d * d; lo < pi * .5; lo = hi, hi *= 4.)
+        cut += smooth(lo, std::min(hi, pi * .5), [&](double v) { return polar(p > b ? v : pi * .5 - v); }, eps);
+    if (fold)
+        throw std::domain_error("guida polare ripiegata");
     return cut - excess;
 }
-static double rolling(const Cfg &c, int n) {
+static double rolling(const Cfg &c, int n, double t = 0., bool open = false) {
     const double R = c.R, r = c.Rv, s = std::sin(c.a), co = std::cos(c.a), T = std::tan(c.a);
     double D[2][4] = {};
     bool axial[4] = {};
@@ -349,7 +432,10 @@ static double rolling(const Cfg &c, int n) {
         D[0][j] = c.bot[j] ? R : 0.;
         D[1][j] = c.top[j] ? R : 0.;
     }
-    for (int pass = 0; pass < 8; ++pass)
+    // Lungo ogni vertice raggiunto la catena tangente trasferisce r al lato libero.
+    bool changed;
+    do {
+        changed = false;
         for (auto &side : D)
             for (int j = 0; j < 4; ++j) {
                 double &x = side[j / 2], &y = side[2 + j % 2];
@@ -357,54 +443,90 @@ static double rolling(const Cfg &c, int n) {
                     continue;
                 double &z = x == R ? y : x;
                 if (z == r || axial[j]) {
+                    changed |= !axial[j] || z != r;
                     axial[j] = true;
                     z = r;
                 }
             }
-    std::vector<double> levels{0., c.H};
-    if (T != 0. && c.z0 + r / T > 0. && c.z0 + r / T < c.H)
-        levels.push_back(c.z0 + r / T);
+    } while (changed);
+    const double end = open ? c.H : c.H - t;
+    std::vector<double> levels{t, end};
+    auto split = [&](double z) {
+        if (z > t && z < end)
+            levels.push_back(z);
+    };
+    if (T != 0.)
+        split(c.z0 + (r - t / co) / T);
+    // Ogni lato della base usa il proprio raggio dopo la propagazione.
     double loss = 0.;
     for (int h : {0, 1}) {
-        for (double radius : {R, r})
-            levels.push_back((h ? c.H - radius : radius) + radius * s);
+        bool opening = h && open;
+        for (double rad : {R, r}) {
+            double radius = rad - (opening ? 0. : t);
+            if (radius <= 0.)
+                continue;
+            double zc = h ? c.H - rad : rad;
+            split(zc + radius * s);
+            if (opening && t < 2 * rad) {
+                double a = c.a + std::acos(1. - t / rad);
+                if (a < half)
+                    split(zc + rad * std::sin(a));
+            }
+        }
         for (int j = 0; j < 4; ++j)
             if (axial[j]) {
                 double x = D[h][j / 2], y = D[h][2 + j % 2];
                 if (std::max(x, y) == R)
-                    loss += channel(R, r, h ? c.a : -c.a, (h ? c.H - c.z0 : c.z0) - R, x == y, n);
+                    loss += channel(R, r, h ? c.a : -c.a, (h ? c.H - c.z0 : c.z0) - R, x == y, n, t, opening);
+                if (x == r && y == r && !opening && t < r) {
+                    Cfg minor = c;
+                    minor.R = r;
+                    loss += flux(minor, h, t, n);
+                }
             }
     }
     std::sort(levels.begin(), levels.end());
+    // Il piano di separazione deve cadere fra le due fasce di contatto.
+    const double lower = R + std::max(R - t, 0.) * s;
+    const double upper = c.H - R + std::max(R - (open ? 0. : t), 0.) * s;
+    if (upper < lower)
+        throw std::domain_error("fasce dei raccordi sovrapposte");
     auto section = [&](double z) {
-        double d = (z - c.z0) * T, rho = r - d, u[4];
-        int h = z > c.H * .5;
-        for (int j = 0; j < 4; ++j) {
-            double t = D[h][j], zc = h ? c.H - t : t, dz = z - zc;
-            u[j] = (h ? dz <= t * s : dz >= t * s)
-                       ? d
-                       : (zc - c.z0) * T + t / co - std::sqrt(std::max(0., (t - dz) * (t + dz)));
+        double d = (z - c.z0) * T + t / co, u[4];
+        bool h = z > .5 * (lower + upper), opening = h && open;
+        for (int i = 0; i < 4; i++) {
+            double rad = D[h][i], radius = rad - (opening ? 0. : t);
+            double zc = h ? c.H - rad : rad, dz = z - zc;
+            u[i] = d;
+            if (radius > 0. && (h ? dz > radius * s : dz < radius * s))
+                u[i] = std::max(d, (zc - c.z0) * T + rad / co - std::sqrt(std::max(0., (radius - dz) * (radius + dz))));
         }
         double A = (c.X - u[0] - u[1]) * (c.Y - u[2] - u[3]);
-        for (int j = 0; j < 4; ++j)
-            if (axial[j] && rho > 0.) {
-                double x = D[h][j / 2], y = D[h][2 + j % 2];
-                if (std::max(x, y) == R && (h ? z > c.H - R + R * s : z < R + R * s))
-                    continue;
-                if (x == r && y == r && (h ? z > c.H - r + r * s : z < r + r * s)) {
-                    double sn = h ? s : -s, zc = h ? c.H - r : r, dz = z - zc;
-                    double arc = std::sqrt(std::max(0., (r - dz) * (r + dz))), delta = r - (zc - c.z0) * T - r / co;
-                    double rad = arc + delta * ((co * arc + s * dz) / r - sn) / (1. - sn);
-                    A -= (1. - pi / 4) * rad * rad;
-                } else
-                    A -= clip(rho, std::min(rho, r - u[j / 2]), std::min(rho, r - u[2 + j % 2]));
+        for (int j = 0; j < 4; j++)
+            if (axial[j]) {
+                double x = D[h][j / 2], y = D[h][2 + j % 2], rad = std::max(x, y);
+                Corner cone{r, r - d}, over;
+                if (x > 0. && y > 0.) {
+                    double rr = rad - (opening ? 0. : t), zc = h ? c.H - rad : rad;
+                    if (rr > 0. && (h ? z > zc + rr * s : z < zc + rr * s)) {
+                        if (!opening)
+                            continue;
+                        if (x == r && y == r) {
+                            double theta = std::asin(std::clamp((z - zc) / r, -1., 1.));
+                            double K = (zc - c.z0) * T + r / co;
+                            double C = r + (K - r) * (1. - std::cos(theta - c.a)) / (1. - s);
+                            over = {C, C - K + r * std::cos(theta)};
+                        }
+                    }
+                }
+                A -= cut(u[j / 2], u[2 + j % 2], cone, over);
             }
         return A;
     };
-    double sum = 0.;
-    for (std::size_t i = 1; i < levels.size(); ++i)
-        sum += integrate(levels[i - 1], levels[i], n, section);
-    return sum - loss;
+    double v = 0.;
+    for (std::size_t j = 1; j < levels.size(); j++)
+        v += smooth(levels[j - 1], levels[j], section, 1e-10);
+    return v - loss;
 }
 
 // Nessun ramo viene scelto in base al volume ricavato dal kernel.
@@ -420,20 +542,17 @@ static double volume(Cfg c, double thickness, bool open, int n = 48) {
                     if (c.ver[k] && (m[k / 2] || m[2 + k % 2]))
                         m[k / 2] = m[2 + k % 2] = true;
     }
-    bool channelNeeded = false;
-    if (!c.verticalFirst && c.Rv != c.R)
-        for (auto m : {c.bot, c.top})
-            for (int k = 0; k < 4; ++k)
-                if (c.ver[k]) {
-                    bool x = m[k / 2], y = m[2 + k % 2];
-                    if (c.Rv < c.R && (x || y))
-                        channelNeeded = true;
-                    if (thickness > 0 && (channelNeeded || (x && y)))
-                        throw std::domain_error("riferimento non disponibile per questo canale interno");
-                }
-    double outer = channelNeeded ? rolling(c, n) : sections(c, 0., false, n);
+    const auto body = [&](double t, bool aperture) {
+        if (!c.verticalFirst && c.Rv < c.R)
+            for (auto m : {c.bot, c.top})
+                for (int k = 0; k < 4; ++k)
+                    if (c.ver[k] && (m[k / 2] || m[2 + k % 2]))
+                        return rolling(c, n, t, aperture);
+        return sections(c, t, aperture, n);
+    };
+    const double outer = body(0., false);
     if (c.pocket)
         return stock - outer;
-    return thickness > 0 ? outer - sections(c, thickness, open, n) : outer;
+    return thickness > 0. ? outer - body(thickness, open) : outer;
 }
 } // namespace rounded

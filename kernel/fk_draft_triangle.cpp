@@ -171,7 +171,7 @@ std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &frame
     const P center = L * L * C, zmid = L * (L * S - h * W * W);
     std::vector<Vec3> poles;
     std::vector<double> weights;
-    const int degree = 15;
+    constexpr int degree = triangleChannelDegree;
     for (int row = 0; row < 3; ++row) {
         const P d = den[row];
         const P nx = row == 1 ? center : C * d * (row == 0 ? 1. : 0.);

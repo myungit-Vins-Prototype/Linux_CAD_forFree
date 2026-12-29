@@ -8,6 +8,7 @@ struct ChannelFrame {
     Vec3 base, x, y, z;
     double angle, L, R, r, dy, dz;
 };
+constexpr int hermiteChannelDegree = 17;
 constexpr int polarChannelDegree = 16;
 enum class ChannelState { Regular, Exhausted, Partial };
 std::shared_ptr<const BSplineSurface> channelSurface(const ChannelFrame &frame,

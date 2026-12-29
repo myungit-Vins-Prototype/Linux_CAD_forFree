@@ -4,6 +4,8 @@
 #include "fk_body_io.h"
 #include "fk_boolean.h"
 #include "fk_draft.h"
+#include "fk_history.h"
+#include "fk_surface_algo.h"
 #include "fk_mass.h"
 #include "fk_precision.h"
 #include "fk_primitives.h"
@@ -162,7 +164,64 @@ void tangency(const Body &b, bool equal) {
     require(checked > 0, "nessun contatto verificato");
 }
 
-double measure(const Case &test, const Body &src, bool rotated) {
+// I campioni di Svuota sono scatole convesse. La normale esterna
+// guarda in direzione opposta al centro, quella della cavità verso il
+// centro. Sul labbro aperto due pareti di verso diverso si tagliano
+// e non hanno obbligo di tangenza.
+void channelContacts(const Case &test, const Body &body, const Transform3 &pose, bool shelled) {
+    const auto &c = test.c;
+    if (c.pocket || c.verticalFirst || !(c.Rv < c.R) || !(test.thickness > 0.))
+        return;
+    bool expected = false;
+    for (int i = 0; i < 4; ++i)
+        if (c.ver[i])
+            expected |= c.top[i / 2] || c.top[2 + i % 2] || c.bot[i / 2] || c.bot[2 + i % 2];
+    if (!expected)
+        return;
+    const auto center = pose.applyToPoint({.5 * c.X, .5 * c.Y, .5 * c.H});
+    int contacts = 0;
+    for (auto id : body.faces()) {
+        const auto &patch = body.face(id);
+        if (patch.surface->type() != SurfaceType::BSpline)
+            continue;
+        int cylinders = 0, cones = 0;
+        for (auto loop : patch.loops)
+            for (auto use : body.loopFins(loop)) {
+                const auto &fin = body.fin(use);
+                const auto &edge = body.edge(fin.edge);
+                const auto &support = body.face(body.finFace(body.otherFin(use)));
+                auto type = support.surface->type();
+                require(type == SurfaceType::Plane || type == SurfaceType::Cylinder || type == SurfaceType::Cone,
+                        "appoggio del canale inatteso");
+                cylinders += type == SurfaceType::Cylinder;
+                cones += type == SurfaceType::Cone;
+                require(bool(fin.pcurve), "rifilo del canale assente");
+                for (int i = 1; i < 100; ++i) {
+                    const double t = edge.range.lo + edge.range.length() * i / 100.;
+                    const Vec2 uv = fin.pcurve->point(t);
+                    const Vec3 point = patch.surface->point(uv.x(), uv.y());
+                    // Con un piccolo raggio residuo una pcurve approssimata
+                    // può spostare la normale. Verificare l'appoggio adiacente
+                    // nello stesso punto della pezza, senza cercare altri bordi.
+                    const auto q = projectPoint(*support.surface, point);
+                    require(distance(point, edge.curve->point(t)) <= linearResolution() &&
+                                q.distance <= linearResolution(),
+                            "rifilo del canale fuori supporto");
+                    const auto a = (patch.sense ? 1. : -1.) * patch.surface->normal(uv.x(), uv.y());
+                    const auto b = (support.sense ? 1. : -1.) * support.surface->normal(q.u, q.v);
+                    if (shelled && test.open && dot(a, point - center) * dot(b, point - center) < 0.)
+                        continue;
+                    require(distance(a, b) <= linearResolution(), "canale non tangente all'appoggio");
+                    ++contacts;
+                }
+            }
+        if (!shelled)
+            require(cylinders >= 2 && cones >= 1, "canale senza contatti sul cono e sui cilindri");
+    }
+    require(contacts > 0, "nessun contatto del canale");
+}
+
+double measure(const Case &test, const Body &src, bool rotated, double before, double relative) {
     const auto &c = test.c;
     const auto pose = rotated ? test.pose : Transform3();
     auto b = rotated ? readBodyBinary(writeBodyBinary(transformBody(src, pose))) : src;
@@ -185,6 +244,9 @@ double measure(const Case &test, const Body &src, bool rotated) {
     auto d = draftFaces(b, sides, pose.applyToPoint({0, 0, c.z0}), up, c.a);
     tangency(d, c.R == c.Rv);
     if (test.thickness > 0.) {
+        channelContacts(test, d, pose, false);
+        require(checkBody(d, {true, true, true}).empty(), "sformo prima di Svuota non valido");
+        require(std::abs(massProperties(d, 1e-10).volume - before) <= before * relative, "volume prima di Svuota");
         std::vector<FaceId> remove;
         if (test.open)
             for (auto id : d.faces()) {
@@ -194,10 +256,15 @@ double measure(const Case &test, const Body &src, bool rotated) {
                     remove.push_back(id);
             }
         require(!test.open || remove.size() == 1, "apertura non univoca");
-        d = shellBody(d, remove, test.thickness);
+        BodyHistory history;
+        d = shellBody(d, remove, test.thickness, &history);
+        for (auto id : d.faces())
+            require(!history.origins(EntityKind::Face, id.index).empty(), "faccia senza origine");
     }
     if (rotated)
         d = readBodyBinary(writeBodyBinary(d));
+    if (test.thickness > 0.)
+        channelContacts(test, d, pose, true);
     auto issues = checkBody(d, {true, true, true});
     if (!issues.empty())
         throw std::runtime_error(issues.front().message);
@@ -221,7 +288,8 @@ void compare(const Case &test, const std::string &name, double relative) {
     require(std::isfinite(reference) && reference > 0. && std::abs(reference - coarse) <= 1e-10 * reference,
             "riferimento non convergente");
     const auto src = blank(test.c);
-    const double a = measure(test, src, false), b = measure(test, src, true);
+    const double before = test.thickness > 0. ? rounded::volume(test.c, 0., false) : reference;
+    const double a = measure(test, src, false, before, relative), b = measure(test, src, true, before, relative);
     std::cout << name << ' ' << std::setprecision(17) << reference << ' ' << a << ' ' << b << std::endl;
     require(std::abs(a - reference) <= relative * reference && std::abs(b - reference) <= relative * reference,
             "volume fuori soglia");
@@ -245,6 +313,13 @@ void controls() {
             const double t = c.R * (open ? 1 - std::sin(c.a) : 1.) + dt;
             compare({c, pose, t, open}, open ? "labbro" : "collasso", 1e-9);
         }
+    compare(generate(true, 3211), "fuori matrice", 1e-9);
+    // Ai due lati del collasso del cilindro propagato, a labbro aperto.
+    for (double dt : {-.001, .001}) {
+        auto test = generate(true, 109);
+        test.thickness = test.c.Rv + dt;
+        compare(test, "canale", 1e-9);
+    }
 }
 
 void run(const std::string &id, bool referenceOnly, double relative) {
@@ -275,9 +350,10 @@ int main(int argc, char **argv) {
     if (regression)
         controls();
     if (regression)
-        ids = {"rb:3656", "rb:142", "rb:2426", "rb:1774", "rb:1809", "rb:2288", "rb:2411", "rb:3441",
-               "rb:911", "rb:23",   "rb:1676", "sh:21",   "sh:24",   "sh:26",   "sh:34",
-               "sh:37",  "sh:101",  "sh:1370", "sh:1591", "sh:2110", "sh:703",  "sh:1689"};
+        ids = {"rb:3656", "rb:142",  "rb:2426", "rb:1774", "rb:1809", "rb:2288", "rb:2411", "rb:3441", "rb:911",
+               "rb:23",   "rb:1676", "sh:21",   "sh:24",   "sh:26",   "sh:34",   "sh:37",   "sh:101",  "sh:1370",
+               "sh:1591", "sh:2110", "sh:703",  "sh:1689", "sh:232",  "sh:1320", "sh:109",  "sh:14",   "sh:46",
+               "sh:342",  "sh:2042", "sh:2196", "sh:1621", "sh:90",   "sh:75",   "sh:2192", "sh:2054", "sh:2613"};
     int errors = 0;
     for (const auto &id : ids)
         try {

@@ -670,7 +670,7 @@ void verifySupports(const Body &b, const Body &inner, const std::map<int, int> &
         case SurfaceType::BSpline:
             // La rete del canale o il contorno della calotta sono
             // già stati verificati prima di controllare gli appoggi.
-            requireSupport((face.sense || static_cast<const BSplineSurface &>(s).vDegree()==15) && neighbours(inner,f).size()==(stopped.count(parent.index)?3:neighbours(b,parent).size()));
+            requireSupport((face.sense || static_cast<const BSplineSurface &>(s).vDegree()==triangleChannelDegree) && neighbours(inner,f).size()==(stopped.count(parent.index)?3:neighbours(b,parent).size()));
             break;
         default:
             requireSupport(false);
@@ -951,7 +951,7 @@ Body innerDraft(const Body &b, const std::vector<FaceId> &removed, double t, Bod
                 *b.face(transverse.at(pairOf(base.index,wall.index))).surface).radius()-radius)<=eps);
         requireSupport(b.face(patch).surface->type() == SurfaceType::Torus ? flat == base : !flat.valid());
         if (const auto *tri=dynamic_cast<const BSplineSurface *>(b.face(patch).surface.get());
-            tri && tri->vDegree()==15) {
+            tri && tri->vDegree()==triangleChannelDegree) {
             const auto &c=static_cast<const ConicalSurface &>(*b.face(cone).surface);
             const auto &cy=static_cast<const CylindricalSurface &>(
                 *b.face(transverse.at(pairOf(base.index,walls[0].index))).surface);
