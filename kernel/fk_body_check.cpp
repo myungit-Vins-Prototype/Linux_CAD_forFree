@@ -461,8 +461,8 @@ bool isLinearPCurve(const Curve<2> &curve) {
     return curve.type() == CurveType::Line;
 }
 
-// Loop della stessa faccia che si toccano o si incrociano: SP-curve di loop
-// diversi intersecate nello spazio (u, v), anche su rami periodici distanti.
+// Tratti dello stesso contorno e di contorni distinti di una faccia.
+// Confronto delle SP-curve in (u,v), anche su rami periodici distanti.
 void checkLoopCrossings(const Body &body, Report &report) {
     for (FaceId f : body.faces()) {
         const Face &face = body.face(f);
@@ -490,8 +490,63 @@ void checkLoopCrossings(const Body &body, Report &report) {
                 if (distance(point, origin) > budget) continue;
                 const Interval arc = i == 0 ? Interval{piece.range.lo, t} : Interval{t, piece.range.hi};
                 const Vec3 end = edge.curve->point(i == 0 ? piece.range.lo : piece.range.hi);
-                if (arc.length() >= 0. &&
-                    distance(end, origin) + arcLength(*edge.curve, arc) <= budget) return true;
+                if (arc.length() < 0.) continue;
+                const double length = arcLength(*edge.curve, arc);
+                // Limite dalla disuguaglianza triangolare applicata dai due
+                // estremi. La somma dei cammini fino a un punto è la lunghezza.
+                if (length <= budget && length + distance(edge.curve->point(t), origin) +
+                    distance(end, origin) <= 2. * budget) return true;
+            }
+            return false;
+        };
+        // Contatto di ordine elevato sul piano. Se il risolutore
+        // esaurisce le suddivisioni, verifica l'intero inviluppo
+        // delle due curve rispetto alla tangente al vertice.
+        const auto separateAtJoint = [&](const Piece &p, const Piece &q) {
+            for (int i = 0; i < 2; ++i) {
+                if (q.ends[0] != p.ends[i] && q.ends[1] != p.ends[i]) continue;
+                const double t = i ? p.range.hi : p.range.lo;
+                const Vec2 tangent = p.curve->derivative(t);
+                if (norm(tangent) == 0.) continue;
+                const Vec2 x = normalized(tangent), origin = p.curve->point(t);
+                const auto oneSide = [&](const Piece &piece, double sign, bool &leaves) {
+                    const auto *curve = dynamic_cast<const BSplineCurve<2> *>(piece.curve.get());
+                    if (!curve) return false;
+                    auto segments = curve->cachedBezierSegments();
+                    bool covered = false;
+                    leaves = true;
+                    for (const auto &span : *segments) {
+                        if (span.domain().hi <= piece.range.lo || span.domain().lo >= piece.range.hi) continue;
+                        covered = true;
+                        bool away = false;
+                        const auto inside = [&](const auto &self, const BSplineCurve<2> &part, int depth) -> bool {
+                            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+                            for (const Vec2 &pole : part.poles()) {
+                                const double d = sign * cross(x, pole - origin);
+                                lo = std::min(lo, d);
+                                hi = std::max(hi, d);
+                            }
+                            if (lo >= -linearResolution()) {
+                                away |= hi > linearResolution();
+                                return true;
+                            }
+                            if (depth == 0 || hi < -linearResolution()) return false;
+                            const auto split = part.insertKnot(part.domain().lo + .5 * part.domain().length(), part.degree()).bezierSegments();
+                            return split.size() == 2 && self(self, split.front(), depth - 1) && self(self, split.back(), depth - 1);
+                        };
+                        if (!inside(inside, span, 16)) return false;
+                        leaves &= away;
+                    }
+                    return covered;
+                };
+                // Una retta può coincidere con la separatrice. Per
+                // escludere un tratto comune almeno una delle tracce
+                // deve lasciarla in ogni campata.
+                for (double sign : {-1., 1.}) {
+                    bool pLeaves = false, qLeaves = false;
+                    if (oneSide(p, sign, pLeaves) && oneSide(q, -sign, qLeaves) && (pLeaves || qLeaves))
+                        return true;
+                }
             }
             return false;
         };
@@ -600,6 +655,8 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                     intersection = intersectCurvesForLoopCheck(*p.curve, p.range, *other, q.range,
                                                                                tolerance, overlapTolerance);
                                 } catch (const std::logic_error &) {
+                                    if (a == b && face.surface->type() == SurfaceType::Plane &&
+                                        separateAtJoint(p, q)) continue;
                                     unresolvedIntersection = true;
                                     continue;
                                 }
@@ -629,7 +686,11 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                 };
                                 if (incident && intersection.overlapPoint) {
                                     const auto &mid = *intersection.overlapPoint;
-                                    if (sharedVertex(face.surface->point(mid.x(),mid.y()))) intersection.overlapPoint.reset();
+                                    const Vec3 point = face.surface->point(mid.x(),mid.y());
+                                    const auto tp = projectPoint(*p.curve,mid,p.range).parameter;
+                                    const auto tq = projectPoint(*q.curve,mid-shift,q.range).parameter;
+                                    if (sharedVertex(point) || withinSharedVertex(p,tp,q,point) || withinSharedVertex(q,tq,p,point))
+                                        intersection.overlapPoint.reset();
                                 }
                                 if (intersection.overlapPoint) {
                                     const Vec2 middle = *intersection.overlapPoint;
@@ -643,7 +704,7 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                     const Vec3 point = face.surface->point(hit.point.x(), hit.point.y());
                                     // Un vertice comune ai due loop (loop che si toccano in un vertice) non conta.
                                     if (sharedVertex(point)) continue;
-                                    if (incident) {
+                                    if (a == b) {
                                         if (withinSharedVertex(p, hit.s, q, point) || withinSharedVertex(q, hit.t, p, point)) continue;
                                         // In prossimità di un vertice tangente il solutore
                                         // restituisce anche punti a distanza UV entro il
@@ -653,8 +714,15 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                             const auto side = [&](double u) {
                                                 const Vec2 p = first.curve->point(u)-offset;
                                                 const auto q = projectPoint(*second.curve,p,second.range);
+                                                if (q.parameter <= second.range.lo || q.parameter >= second.range.hi) return 0.;
                                                 const Vec2 tangent = second.curve->derivative(q.parameter);
                                                 if (q.distance <= tolerance || norm(tangent) == 0.) return 0.;
+                                                const auto &f = body.edge(first.edge), &g = body.edge(second.edge);
+                                                const double accuracy = std::max({linearResolution(), f.tolerance, g.tolerance});
+                                                if (!f.curve || !g.curve) return 0.;
+                                                const Vec3 delta = f.curve->point(u) - g.curve->point(q.parameter);
+                                                const Vec3 dir = g.curve->derivative(q.parameter);
+                                                if (norm(cross(dir, delta)) <= accuracy * norm(dir)) return 0.;
                                                 const double d = cross(normalized(tangent),p-q.point);
                                                 return std::abs(d) > tolerance ? d : 0.;
                                             };
@@ -666,8 +734,9 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                         };
                                         if (!crosses(p,hit.s,q,shift) && !crosses(q,hit.t,p,-shift)) continue;
                                     }
-                                    report.add(CheckCode::LoopsCross, "faccia ", f.index, ": i bordi ", p.edge.index, " e ", q.edge.index, " si incontrano in (", point.x(), ", ",
-                                               point.y(), ", ", point.z(), ")");
+                                    report.add(CheckCode::LoopsCross, "il bordo ", p.edge.index, " attraversa la faccia ",
+                                               f.index, " al bordo ", q.edge.index, " in (", point.x(), ", ", point.y(),
+                                               ", ", point.z(), ")");
                                     found = true;
                                     break;
                                 }

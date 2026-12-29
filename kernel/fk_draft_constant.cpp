@@ -272,7 +272,7 @@ static Body restoreRounds(const Body &input, const std::vector<FaceId> &faces, c
     // Su un cilindro assiale inclinato il suo offset di pari raggio
     // collassa. Le sfere di vertice si costruiscono insieme ai tre
     // spigoli dei piani, prima di perdere il vertice comune.
-    const bool simultaneous = !neutral && complete && groups.size()==1;
+    const bool simultaneous = !neutral && groups.size() == 1;
     const auto restore = [&](bool vertical) {
         for (const auto &[radius, ids] : groups) {
             std::vector<EdgeId> rails;

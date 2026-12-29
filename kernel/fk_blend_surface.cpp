@@ -3046,7 +3046,8 @@ void completeBlendHistory(const Body &result, BodyHistory &declared) {
 Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer, const std::vector<ChamferSides> *sides,
                                  BodyHistory *history, bool useGuide, bool boundaryMode = false, const BlendProfileSpec *profile = nullptr, bool propagate = true, bool trackContacts = true, bool consumeEnds = false,
                                  bool tangentRunout = false, const std::set<int> &stationary = {},
-                                 const std::map<int, double> &reachFractions = {}, bool acrossCorner = false, bool crease = false) {
+                                 const std::map<int, double> &reachFractions = {}, bool acrossCorner = false, bool crease = false,
+                                 bool stabilizeEnds = false) {
 
     if (history) *history = BodyHistory();
     if (!(size > linearResolution())) throw std::domain_error("blendEdges: raggio o distanza non validi");
@@ -5010,7 +5011,9 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                         } catch (const std::domain_error &) {
                         }
                     };
-                    if (boundaryMode && (!traced || kappa.gap > std::max(kFitTolerance(), piece.fit.error)))
+                    if (stabilizeEnds)
+                        tryStable(true);
+                    else if (boundaryMode && (!traced || kappa.gap > std::max(kFitTolerance(), piece.fit.error)))
                         tryStable(false);
                     // Anche un bordo analitico puo' terminare su una cucitura
                     // tangente. Smorza solo l'ultimo tentativo: conserva le
@@ -5537,6 +5540,13 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
     CheckOptions checks;
     checks.loopCrossings = true;  // un raccordo che invade un altro contorno della faccia
     const std::vector<CheckIssue> issues = fitted.check(result, checks);
+    // Su una cucitura tangente un estremo di Hermite può invertire
+    // il verso e creare un cappio. Ricalcola una sola volta dalla
+    // B-rep originaria con la derivata unilaterale interna.
+    if (!issues.empty() && issues.front().code == CheckCode::LoopsCross && boundaryMode && !stabilizeEnds)
+        return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, useGuide, boundaryMode,
+                                           profile, propagate, trackContacts, consumeEnds, tangentRunout, stationary,
+                                           reachFractions, acrossCorner, crease, true);
     if (!issues.empty()) throw std::domain_error("blendEdges: raccordo non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     // computePCurves and all later checks must preserve actual controls,
     // parameter, UV maps and fixed budgets. This path performs no unify.

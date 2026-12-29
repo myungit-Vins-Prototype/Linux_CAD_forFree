@@ -1223,7 +1223,7 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
 
     // Una sezione estrusa o di rivoluzione non taglia il contatto
     // della parete che esce prima della cucitura tangente sul piano.
-    if (!chamfer && !tangentRunout && propagate && !body.isSheet()) {
+    if (!chamfer && !tangentRunout && propagate && edges.size() > 1 && !body.isSheet()) {
         for (EdgeId id : edges) {
             const Edge &edge = body.edge(id);
             if (!edge.curve || edge.curve->type() == CurveType::Line || body.isLaminar(id))
