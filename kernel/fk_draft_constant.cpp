@@ -2,6 +2,7 @@
 #include "fk_blend_section.h"
 #include "fk_body_check.h"
 #include "fk_draft.h"
+#include "fk_draft_band.h"
 #include "fk_history_tools.h"
 #include "fk_offset.h"
 #include "fk_sew.h"
@@ -38,8 +39,8 @@ EdgeId sharpEdge(const Body &b, const BodyHistory &h, const Fillet &round) {
     return found;
 }
 } // namespace
-Body draftConstantRadius(const Body &input, const std::vector<FaceId> &faces, const Vec3 &origin, const Vec3 &direction,
-                         double angle, BodyHistory *history) {
+static Body restoreRounds(const Body &input, const std::vector<FaceId> &faces, const Vec3 &origin, const Vec3 &direction,
+                         double angle, BodyHistory *history, bool neutral, bool &recognized) {
     if (history)
         *history = {};
     if (input.isSheet() || input.shells().size() != 1)
@@ -124,6 +125,24 @@ Body draftConstantRadius(const Body &input, const std::vector<FaceId> &faces, co
         else
             group->second.push_back(id);
     }
+    // Una cintura trasversale non può essere ripristinata prima
+    // delle generatrici che ne definivano l'arco di contatto.
+    std::set<int> axial, rims, caps;
+    for (int id : collapse) {
+        const auto *cylinder = dynamic_cast<const CylindricalSurface *>(input.face(FaceId{id}).surface.get());
+        if (cylinder && norm(cross(cylinder->frame().zDir(), pull)) <= angularResolution()) {
+            axial.insert(id);
+        } else {
+            for (int support : rounds.at(id).supports)
+                if (norm(cross(input.face(FaceId{support}).surface->normal(0, 0), pull)) <= angularResolution()) {
+                    caps.insert(support);
+                    rims.insert(id);
+                }
+        }
+    }
+    const bool layered = !axial.empty() && !rims.empty() && axial.size() + rims.size() == collapse.size();
+    if (neutral && (!layered || caps.size() != 1))
+        throw std::domain_error("sformo: manca una cintura trasversale univoca");
     if (collapse.empty() && std::all_of(faces.begin(), faces.end(),
                                         [&](FaceId f) { return input.face(f).surface->type() == SurfaceType::Plane; }))
         return draftFaces(input, faces, origin, direction, angle, history);
@@ -167,12 +186,54 @@ Body draftConstantRadius(const Body &input, const std::vector<FaceId> &faces, co
                         ++larger;
                 }
             }
-            junction = planes == 1 && same == 2 && larger == 1;
+            junction = planes == 1 && ((same == 2 && larger == 1) || (layered && same == 3 && torus));
         }
         if (cap || junction)
             junctions.insert(f.index);
-        else if (touches || selected.count(f.index))
+        else if (touches || (selected.count(f.index) &&
+                             !(layered && face.surface->type() == SurfaceType::Cylinder &&
+                               norm(cross(static_cast<const CylindricalSurface &>(*face.surface).frame().zDir(), pull)) <=
+                                   angularResolution())))
             throw std::domain_error("sformo: raccordo a raggio costante senza appoggi piani riconoscibili");
+    }
+    bool complete = false;
+    if (layered && caps.size() == 1 && !junctions.empty()) {
+        for (auto loop : input.face(FaceId{*caps.begin()}).loops) {
+            std::set<int> onCap;
+            bool closed = true;
+            for (auto fin : input.loopFins(loop)) {
+                const int id = input.finFace(input.otherFin(fin)).index;
+                if (rims.count(id))
+                    onCap.insert(id);
+                else if (!junctions.count(id))
+                    closed = false;
+            }
+            if (closed && onCap == rims)
+                complete = true;
+        }
+    }
+    if (neutral) {
+        if (!complete)
+            throw std::domain_error("sformo: bordo non interamente raccordato");
+        for (int id : collapse)
+            for (int support : rounds.at(id).supports)
+                if (!caps.count(support) && !selected.count(support))
+                    throw std::domain_error("sformo: fianchi selezionati solo in parte");
+        const auto &cap = input.face(FaceId{*caps.begin()});
+        const double rt = rounds.at(*rims.begin()).radius;
+        for (int id : rims)
+            if (std::abs(rounds.at(id).radius - rt) > linearResolution())
+                throw std::domain_error("sformo: bordo a raggio variabile");
+        // Il piano dei centri è a Rt dalla calotta. A quella quota
+        // il cono convesso deve ancora contenere la palla di profilo.
+        const Vec3 n = (cap.sense ? 1. : -1.) * cap.surface->normal(0, 0);
+        const double z = dot(cap.surface->point(0, 0) - origin - rt * n, pull);
+        const double retreat = z * std::tan(angle) + rt / std::cos(angle);
+        recognized = true;
+        for (int id : axial)
+            if (input.face(FaceId{id}).sense && rounds.at(id).radius - retreat <= linearResolution())
+                throw std::domain_error("sformo: il percorso dei centri del raccordo superiore si annulla o si inverte. "
+                                        "Riduci il raggio superiore o scegli Raggio costante.");
     }
     collapse.insert(junctions.begin(), junctions.end());
     std::vector<FaceOffset> specs;
@@ -184,31 +245,74 @@ Body draftConstantRadius(const Body &input, const std::vector<FaceId> &faces, co
     if (!solid.solid)
         throw std::domain_error("sformo: supporti aperti dopo la rimozione dei raccordi");
     auto names = detail::transportHistory(sewn, {&sharp.history});
-    std::vector<FaceId> sides;
-    for (auto f : solid.body.faces()) {
-        const auto &origins = names.origins(EntityKind::Face, f.index);
-        if (origins.size() == 1 && selected.count(origins.front().index))
-            sides.push_back(f);
-    }
-    BodyHistory drafted;
-    auto result = draftFaces(solid.body, sides, origin, direction, angle, &drafted);
-    names = detail::transportHistory(drafted, {&names});
-    for (const auto &[radius, ids] : groups) {
-        std::vector<EdgeId> rails;
-        for (int id : ids) {
-            auto e = sharpEdge(result, names, rounds.at(id));
-            names.declareOrigins(EntityKind::Edge, e.index, {{0, EntityKind::Face, id, HistoryRelation::Generated}});
-            rails.push_back(e);
+    auto result = std::move(solid.body);
+    const auto applyDraft = [&] {
+        std::vector<FaceId> sides;
+        for (auto f : result.faces()) {
+            const auto &origins = names.origins(EntityKind::Face, f.index);
+            if (origins.size() == 1 && origins.front().kind == EntityKind::Face &&
+                (selected.count(origins.front().index) || (neutral && axial.count(origins.front().index))))
+                sides.push_back(f);
         }
-        BodyHistory blend;
-        result = blendEdges(result, rails, radius, false, &blend, !junctions.empty());
-        names = detail::transportHistory(blend, {&names});
-    }
+        BodyHistory drafted;
+        result = draftFaces(result, sides, origin, direction, angle, &drafted);
+        names = detail::transportHistory(drafted, {&names});
+    };
+    const auto restore = [&](bool vertical) {
+        for (const auto &[radius, ids] : groups) {
+            std::vector<EdgeId> rails;
+            for (int id : ids) {
+                if (layered && bool(axial.count(id)) != vertical)
+                    continue;
+                auto e = sharpEdge(result, names, rounds.at(id));
+                names.declareOrigins(EntityKind::Edge, e.index, {{0, EntityKind::Face, id, HistoryRelation::Generated}});
+                rails.push_back(e);
+            }
+            if (rails.empty())
+                continue;
+            BodyHistory blend;
+            // Al raggio uguale la propagazione della singola guida
+            // chiusa segue anche gli archi dei nuovi raccordi assiali.
+            if (complete && !vertical && rails.size() == rims.size())
+                rails.resize(1);
+            result = blendEdges(result, rails, radius, false, &blend, !junctions.empty());
+            names = detail::transportHistory(blend, {&names});
+        }
+    };
+    // Conico: ripristina prima i verticali e sforma anche quelli.
+    // Raggio costante: sforma solo i piani e poi ripristina i due livelli.
+    if (!neutral)
+        applyDraft();
+    if (layered)
+        restore(true);
+    if (neutral)
+        applyDraft();
+    restore(false);
     auto issues = checkBody(result, {true, true, true});
     if (!issues.empty() || result.shells().size() != input.shells().size())
         throw std::domain_error("sformo: il ripristino dei raccordi cambia il guscio");
     if (history)
         *history = std::move(names);
     return result;
+}
+Body draftConstantRadius(const Body &input, const std::vector<FaceId> &faces, const Vec3 &origin, const Vec3 &direction,
+                         double angle, BodyHistory *history) {
+    bool recognized = false;
+    return restoreRounds(input, faces, origin, direction, angle, history, false, recognized);
+}
+
+std::optional<Body> detail::draftRoundedRim(const Body &input, const std::vector<FaceId> &faces, const Vec3 &origin,
+                                            const Vec3 &direction, double angle, BodyHistory *history) {
+    if (input.isSheet() || faces.empty() || !std::isfinite(angle) || std::abs(angle) < 1e-10 ||
+        std::abs(angle) >= 89. * kPi / 180. || norm(direction) <= linearResolution())
+        return {};
+    bool recognized = false;
+    try {
+        return restoreRounds(input, faces, origin, direction, angle, history, true, recognized);
+    } catch (const std::domain_error &) {
+        if (recognized)
+            throw;
+        return {};
+    }
 }
 } // namespace ForgeCad::Kernel

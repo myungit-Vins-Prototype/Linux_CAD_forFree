@@ -201,3 +201,81 @@ FK_TEST(ReentrantDifferentSupports) {
             }
         }
 }
+
+namespace {
+// La sezione parallela alla quota z è A-P*d+pi*d^2, finché
+// il percorso dei centri rimane regolare. Integra i due tratti.
+double beltVolume(bool u, double rv, double rt, double a) {
+    const double area = (u ? 3168. : 2000.) - (4. - kPi) * rv * rv;
+    const double perimeter = (u ? 312. : 240.) - (u ? 8. : 6.) * (2. - kPi / 2) * rv;
+    const double k = std::tan(a), s = std::sin(a);
+    const double d = (22 - rt) * k + rt / std::cos(a);
+    const double rim = rt * (1 - s), m = 22 - rim;
+    const double segment = rt * rt * (kPi / 2 - a - s * std::cos(a)) / 2;
+    const double first = k * m * m / 2 + d * rim - segment;
+    const double second =
+        k * k * m * m * m / 3 + d * d * rim - 2 * d * segment + rt * rt * rim - rt * rt * rt * (1 - s * s * s) / 3;
+    return 22 * area - perimeter * first + kPi * second;
+}
+
+Body rounded(bool u, double rv, double rt) {
+    const auto q = u ? std::vector<Vec2>{{0, 0}, {80, 0}, {80, 50}, {56, 50}, {56, 24}, {24, 24}, {24, 50}, {0, 50}} : elbow;
+    auto b = makePrism(Frame3(), q, {}, 22);
+    std::vector<EdgeId> vertical;
+    for (auto p : q)
+        vertical.push_back(nearestEdge(b, {p.x(), p.y(), 8}, 1e-6));
+    b = blendEdges(b, vertical, rv, false);
+    return blendEdges(b, {nearestEdge(b, {30, 0, 22}, 1e-6)}, rt, false);
+}
+} // namespace
+FK_TEST(ConicalDraftOfCompleteRim) {
+    for (bool u : {false, true})
+        for (const auto &pose : {Transform3(), rotation}) {
+            const auto axis = pose.applyToVector(up);
+            const auto source = readBodyBinary(writeBodyBinary(transformBody(rounded(u, 5., 3.), pose)));
+            for (double a : {-kPi / 180, kPi / 180}) {
+                const auto body = draftFaces(source, draftSideFaces(source, axis), pose.applyToPoint({}), axis, a);
+                FK_CHECK(checkBody(body, {true, true, true}).empty());
+                FK_CHECK_NEAR(massProperties(body, 1e-9).volume, beltVolume(u, 5., 3., a), .0005);
+                int contacts = 0;
+                for (auto e : body.edges()) {
+                    const auto &edge = body.edge(e);
+                    const auto a = body.face(body.finFace(edge.forward)).surface->type();
+                    const auto b = body.face(body.finFace(edge.backward)).surface->type();
+                    if (a == SurfaceType::Plane && b == SurfaceType::Plane)
+                        continue;
+                    if (smoothBlendEdge(body, e))
+                        ++contacts;
+                }
+                FK_CHECK(contacts >= (u ? 8 : 6) * 4);
+            }
+        }
+}
+
+FK_TEST(DraftRimOrderAndCollapse) {
+    const double a = kPi / 180;
+    for (auto item : {std::array<double, 3>{5., 3., 42111.4777}, {3., 3., 42721.9335}, {3., 4., 42645.1621}}) {
+        const auto input = rounded(false, item[0], item[1]);
+        for (const auto &pose : {Transform3(), rotation}) {
+            const auto source = readBodyBinary(writeBodyBinary(transformBody(input, pose)));
+            const auto axis = pose.applyToVector(up);
+            const auto chosen = draftSideFaces(source, axis);
+            const auto body = draftConstantRadius(source, chosen, pose.applyToPoint({}), axis, a);
+            FK_CHECK(checkBody(body, {true, true, true}).empty());
+            FK_CHECK_NEAR(massProperties(body, 1e-9).volume, item[2], .0005);
+            if (item[0] == item[1])
+                FK_CHECK_THROWS(draftFaces(source, chosen, pose.applyToPoint({}), axis, a));
+        }
+    }
+    const double limit = 19 * std::tan(a) + 3 / std::cos(a);
+    for (double delta : {-.001, .001}) {
+        const auto source = rounded(false, limit + delta, 3.);
+        const auto sides = draftSideFaces(source, up);
+        if (delta < 0) {
+            FK_CHECK_THROWS(draftFaces(source, sides, {}, up, a));
+        } else {
+            const auto body = draftFaces(source, sides, {}, up, a);
+            FK_CHECK_NEAR(massProperties(body, 1e-9).volume, beltVolume(false, limit + delta, 3., a), .0005);
+        }
+    }
+}

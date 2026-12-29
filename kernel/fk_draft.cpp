@@ -757,7 +757,15 @@ Body detail::draftParallel(const Body &input,const std::vector<FaceId> &faces,
                                 model->localVector(direction), angle, history ? &raw : nullptr,depth);
         return model->place(input, result, history, raw);
     }
-    Body result=draftConnected(input,faces,origin,direction,angle,history ? &raw : nullptr,depth);
+    Body result;
+    try {
+        result=draftConnected(input,faces,origin,direction,angle,history ? &raw : nullptr,depth);
+    } catch (const std::domain_error &) {
+        if (depth!=0.) throw;
+        auto restored=draftRoundedRim(input,faces,origin,direction,angle,history ? &raw : nullptr);
+        if (!restored) throw;
+        result=std::move(*restored);
+    }
     if (!result.isSheet()) {
         const auto issues = checkFaceCrossings(result);
         if (!issues.empty()) throw std::domain_error("sformo: " + issues.front().message);
