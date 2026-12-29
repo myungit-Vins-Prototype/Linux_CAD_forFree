@@ -65,6 +65,10 @@ using VertexIntervals = std::pmr::vector<VertexInterval>;
 void collectIntervals(const Body &body, LoopId loop, const Surface &surface,
                       const std::vector<LoopPoleWalk> &walks, VertexIntervals &out) {
     if (!surface.isUPeriodic() && !surface.isVPeriodic()) return;
+    // Il cilindro finito richiede già entrambi gli attraversamenti.
+    // Conserva quel criterio anche se tutte le semirette disponibili
+    // passano fra gli estremi di un bordo tollerante.
+    if (surface.type() == SurfaceType::Cylinder) return;
     std::size_t i = 0;
     for (FinId id : body.finCycle(loop)) {
         const auto &fin = body.fin(id), &prev = body.fin(fin.previous);
