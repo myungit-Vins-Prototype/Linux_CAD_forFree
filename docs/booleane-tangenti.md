@@ -115,3 +115,19 @@ Le prove riguardano il kernel e il percorso applicativo automatico
 su Linux. Restano fuori la selezione manuale dal pannello, macOS e
 Windows. Non si deduce una garanzia per tangenze multiple, superfici
 libere arbitrarie o contatti al di sotto della precisione numerica.
+
+## Lato sorgente corto nella catena 41016
+
+Il riesame delle masse ha fatto emergere un rifiuto già riproducibile
+con l'integratore precedente nella prova `ExtendedPoseDistantObliqueCuts`.
+Durante la sottrazione della cavità un lato di circa 2,39 × 10⁻⁷ mm
+era presente prima di suddividere le facce. I due estremi diventavano
+lo stesso nodo su due facce senza tagli interni. Il controllo degli
+intervalli prodotti dalla divisione non poteva individuarlo.
+
+Se due estremi distinguibili di un lato sorgente finiscono nello stesso
+nodo, il costruttore registra il contatto. Solo se l'operazione fallisce
+si riparte dagli operandi originali con i contatti separati, compresa
+la costruzione della genealogia. Restano invariati i risultati del primo
+tentativo riuscito e le soglie. Verificati i sei casi `ExtendedPoseDistant`
+e l'intero gruppo `forgekernel_shell_pose_extended_tests`.

@@ -1505,6 +1505,11 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
         for (const Piece &piece : halfEdges) {
             cancellationPoint();
             const int a = nodeOf(piece.startNode(), piece.startTolerance()), b = nodeOf(piece.endNode(), piece.endTolerance());
+            // Un lato dell'operando può avere estremi distinti riuniti
+            // da nodeOf anche senza tagli in splitRange. Se la costruzione
+            // fallisce, riprova dagli operandi con i contatti separati.
+            if (a == b && piece.source.valid() && distance(piece.start(), piece.end()) > contactResolution())
+                closeContacts_ = true;
             if (a == b && nodeTolerances[std::size_t(a)] > tolerance_
                 && distance(piece.start(), piece.middle()) <= 2.0 * std::max({tolerance_, nodeTolerances[std::size_t(a)]}))
                 continue;
