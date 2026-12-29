@@ -509,16 +509,30 @@ void checkLoopCrossings(const Body &body, Report &report) {
                 const Vec2 tangent = p.curve->derivative(t);
                 if (norm(tangent) == 0.) continue;
                 const Vec2 x = normalized(tangent), origin = p.curve->point(t);
-                const auto oneSide = [&](const Piece &piece, double sign, bool &leaves) {
+                struct Side {
+                    double intrusion = 0.;
+                    double leastReach = std::numeric_limits<double>::infinity();
+                    double reach = 0.;
+                };
+                const auto oneSide = [&](const Piece &piece, double sign, Side &side) {
                     const auto *curve = dynamic_cast<const BSplineCurve<2> *>(piece.curve.get());
                     if (!curve) return false;
                     auto segments = curve->cachedBezierSegments();
                     bool covered = false;
-                    leaves = true;
                     for (const auto &span : *segments) {
                         if (span.domain().hi <= piece.range.lo || span.domain().lo >= piece.range.hi) continue;
                         covered = true;
-                        bool away = false;
+                        const double start = std::max(span.domain().lo, piece.range.lo);
+                        const double end = std::min(span.domain().hi, piece.range.hi);
+                        // Una campata tagliata a cavallo di un nodo può
+                        // contribuire soltanto un tratto interno al vertice.
+                        const Vec2 a = span.point(start), b = span.point(end);
+                        if (distance(a, origin) <= linearResolution() && distance(b, origin) <= linearResolution()
+                            && arcLength(span, {start, end}) + distance(a,origin) + distance(b,origin) <= 2.*linearResolution())
+                            continue;
+                        const double extent = std::max(sign * cross(x, a - origin), sign * cross(x, b - origin));
+                        side.leastReach = std::min(side.leastReach, extent);
+                        side.reach = std::max(side.reach, extent);
                         const auto inside = [&](const auto &self, const BSplineCurve<2> &part, int depth) -> bool {
                             double lo = std::numeric_limits<double>::infinity(), hi = -lo;
                             for (const Vec2 &pole : part.poles()) {
@@ -527,7 +541,7 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                 hi = std::max(hi, d);
                             }
                             if (lo >= -linearResolution()) {
-                                away |= hi > linearResolution();
+                                side.intrusion = std::max(side.intrusion, -lo);
                                 return true;
                             }
                             if (depth == 0 || hi < -linearResolution()) return false;
@@ -535,16 +549,19 @@ void checkLoopCrossings(const Body &body, Report &report) {
                             return split.size() == 2 && self(self, split.front(), depth - 1) && self(self, split.back(), depth - 1);
                         };
                         if (!inside(inside, span, 16)) return false;
-                        leaves &= away;
                     }
-                    return covered;
+                    return covered && std::isfinite(side.leastReach);
                 };
-                // Una retta può coincidere con la separatrice. Per
-                // escludere un tratto comune almeno una delle tracce
-                // deve lasciarla in ogni campata.
+                // Nei colli di ordine elevato la distanza dalla tangente
+                // può crescere molto lentamente. In ogni campata almeno
+                // una curva deve raggiungere un punto oltre tutto l'inviluppo
+                // dell'altra. L'escursione globale deve essere risolvibile.
+                const double noise = 64.*kMachineEpsilon*std::max(1., norm(origin));
                 for (double sign : {-1., 1.}) {
-                    bool pLeaves = false, qLeaves = false;
-                    if (oneSide(p, sign, pLeaves) && oneSide(q, -sign, qLeaves) && (pLeaves || qLeaves))
+                    Side a, b;
+                    if (oneSide(p, sign, a) && oneSide(q, -sign, b)
+                        && ((a.reach > linearResolution() && a.leastReach > b.intrusion + noise)
+                            || (b.reach > linearResolution() && b.leastReach > a.intrusion + noise)))
                         return true;
                 }
             }
