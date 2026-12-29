@@ -173,7 +173,10 @@ Il controllo dei contorni ha evidenziato anche questi casi.
   chiude il contorno all'esterno con due lati paralleli agli assi.
   Anche qui le due sagome originali sono controllate in negativo.
 
-| Matrice | Confronto con il riferimento |
+La tabella distingue l'esito dei primi interventi dal successivo
+lavoro sulle [booleane tangenti](booleane-tangenti.md).
+
+| Matrice | Confronto prima della modifica alle booleane |
 | --- | --- |
 | 4.200 Sformo e due serie da 3.000 Svuota | 10.200 esiti e volumi stampati invariati |
 | 1.176 anelli | Stessi dati nelle tre pose rilette |
@@ -186,6 +189,44 @@ esclusioni. Restano 382 segnalazioni di volume già presenti
 (37, 43 e 302). Nelle catene coincidono i dati numerici di
 115.890 stadi completati, inclusi volumi, baricentri e aree.
 La motivazione riportata nel messaggio cambia in 2.220 registrazioni.
+
+### Controlli finali del 29 dicembre
+
+Dopo la correzione delle booleane le vaschette guadagnano
+12 esecuzioni esatte, tutte prima ferme sulla sorgente.
+In rb sono i semi 28, 1933, 2861 e 3796. In entrambe le serie
+sh2 e sh5 sono 863, 1847, 1933 e 2593. Si arriva a 7.805
+esiti esatti e 126 sorgenti non idonee. Nessuna perdita di casi
+esatti, nessuna variazione delle 382 segnalazioni di volume.
+Anelli, catene e 198 pezzi restano concordi. Le matrici di anelli
+e catene sono state ripetute dopo le booleane, prima dell'ultimo
+intervento sul controllo dei colli.
+
+La verifica dei colli di ordine elevato esamina i poli di Bézier
+rispetto alla tangente comune. Una campata vicina al vertice può
+restare interamente nella fascia di risoluzione e allontanarsi
+comunque dall'altra curva. In ogni campata significativa si cerca
+un estremo oltre l'intero inviluppo opposto. È richiesta anche
+un'escursione globale sopra la risoluzione. Questo controllo
+interviene quando l'intersezione UV ordinaria non si risolve.
+
+CTest è stato eseguito per gruppi durante il lavoro. Dei 210 test
+applicativi, 209 passati fuori schermo e l'overlay OpenGL passato
+separatamente su Wayland. Eseguiti i 128 test del kernel e aggiunta
+la regressione della flangia 621. Il profilo dei raccordi è andato
+una volta oltre i 60 secondi sotto carico. Ripetuto entro lo stesso
+limite. La prova aggregata intermedia ha rilevato un problema in
+`DraftHighOrderNecks`. Dopo la correzione, la suite aggregata
+completa è passata (705/705), così come le ripetizioni mirate di
+mappatura, flangia, raccordo e booleane. I gruppi non sono stati
+rieseguiti tutti da zero sull'ultimo eseguibile.
+
+L'audit finale dei 23 PRT su 382 lavorazioni ha prodotto un JSON
+identico byte per byte a `verifica-vaschette/current23.json`.
+Per Flacone3 è stata usata la copia storica con la stessa impronta.
+Restano i 10 errori di Flacone3 e i 3 di “prova con loft”.
+Nessun errore di massa. I log locali sono conservati in
+`forgecad-release/verifica-rientranti/`.
 
 ### Limiti delle prove
 
