@@ -8,6 +8,7 @@
 #include <gp_Mat.hxx>
 
 #include "fk_body_check.h"
+#include "fk_cap_offset.h"
 #include "fk_bspline_surface.h"
 #include "fk_bspline.h"
 #include "fk_extrude.h"
@@ -633,4 +634,308 @@ FK_TEST(MassTerminalInverseSpan) {
     const double volume = 1. + .25 * (p - 1) / (p + 1) * (1. - 1. / 512.);
     for (auto id : box.shells()) FK_CHECK_NEAR(detail::shellSignedVolume(box, id), volume, 1e-10);
     FK_CHECK(writeBodyBinary(box) == before);
+}
+
+FK_TEST(MassProjectedInteriorSpans) {
+    // I quattro spigoli restano rettilinei. Sul coperchio il solo
+    // polo (4,1) crea un rilievo interamente fra due nodi di Gauss.
+    // Le ascisse di Greville riproducono x=u, y=v. L'integrale di
+    // ciascuna base è l'ampiezza del supporto divisa per grado+1.
+    const std::vector<double> v{0., 0., 0., 1., 1., 1.};
+    for (double center : {.25, .338})
+        for (int mode : {0, 1, 2, 3})
+            for (bool placed : {false, true}) {
+                const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+                Body box = makeBox(frame, 1., 1., 1.);
+                // Proiezione senza guida o con guida approssimata, poi
+                // parametrizzazione quadratica esatta polinomiale o razionale.
+                const bool rational = mode % 2;
+                const double h = rational ? .03 : -.03;
+                const std::vector<double> u{0., 0., 0., 0., center - .01, center - .005, center, center + .005, center + .01,
+                                            1., 1., 1., 1.};
+                std::vector<Vec3> poles;
+                for (int i = 0; i < 9; ++i)
+                    for (int j = 0; j < 3; ++j) {
+                        const double x = (u[i + 1] + u[i + 2] + u[i + 3]) / 3.;
+                        poles.push_back(frame.toGlobal({x, .5 * j, (i == 4 && j == 1) ? 1. + h : 1.}));
+                    }
+                for (auto id : box.faces()) {
+                    auto &face = box.face(id);
+                    if (dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99) continue;
+                    std::vector<double> weights;
+                    if (rational) weights.assign(poles.size(), 2.);
+                    face.surface = std::make_shared<BSplineSurface>(3, 2, u, v, 9, 3, poles, weights);
+                    for (auto loop : face.loops)
+                        for (auto fin : box.loopFins(loop)) {
+                            if (mode == 0) {
+                                box.fin(fin).pcurve.reset();
+                                continue;
+                            }
+                            if (mode == 1) {
+                                box.fin(fin).pcurveTolerance = 2e-8;
+                                continue;
+                            }
+                            // La medesima retta con parametro quadratico non uniforme.
+                            auto &e = box.edge(box.fin(fin).edge);
+                            const auto f2 = box.otherFin(fin);
+                            const auto &line = box.fin(f2).pcurve;
+                            const double a = e.range.lo, b = e.range.hi;
+                            const std::vector<double> knots{a, a, a, b, b, b};
+                            std::vector<Vec3> xyz;
+                            std::vector<Vec2> uv, other;
+                            std::vector<double> w;
+                            if (rational) w = {1., .8, 1.};
+                            for (double t : {a, a + .35 * (b - a), b}) {
+                                const auto p = e.curve->point(t), q = frame.toLocal(p);
+                                xyz.push_back(p);
+                                uv.emplace_back(q.x(), q.y());
+                                other.push_back(line->point(t));
+                            }
+                            e.curve = std::make_shared<BSplineCurve<3>>(2, knots, xyz, w);
+                            box.fin(fin).pcurve = std::make_shared<BSplineCurve<2>>(2, knots, uv, w);
+                            box.fin(f2).pcurve = std::make_shared<BSplineCurve<2>>(2, knots, other, w);
+                        }
+                }
+                if (placed) box = readBodyBinary(writeBodyBinary(box));
+                const double extra = h * (u[8] - u[4]) / 12.;
+                const Vec3 centroid = frame.toLocal(massProperties(box).centroid);
+                FK_CHECK(checkBody(box).empty());
+                FK_CHECK_NEAR(massProperties(box, 1e-8).volume, 1. + extra, 1e-11);
+                FK_CHECK_NEAR(massProperties(box).volume, 1. + extra, 1e-11);
+                FK_CHECK_NEAR(detail::preliminaryVolume(box), 1. + extra, 1e-11);
+                FK_CHECK_NEAR(centroid.x(), (.5 + center * extra) / (1. + extra), 1e-11);
+                FK_CHECK_NEAR(centroid.y(), .5, 1e-11);
+            }
+}
+
+FK_TEST(MassProjectedCylinderFoot) {
+    // I due dischi e le curve di bordo hanno raggio B. Il supporto
+    // razionale dei fianchi ha raggio R, entro la risoluzione lineare.
+    // La proiezione radiale lascia invariato l'angolo. La sola
+    // pseudoinversa di [Su Sv] darebbe invece un fattore spurio B/R.
+    constexpr double R = 2., H = 3.;
+    for (double gap : {-5e-8, 5e-8}) {
+        const double B = R + gap;
+        ProfileRegion region;
+        const Vec2 axis[] = {{1., 0.}, {0., 1.}, {-1., 0.}, {0., -1.}, {1., 0.}};
+        const std::vector<double> u{0., 0., 0., 1., 1., 1.}, v{0., 0., H, H};
+        const double w = std::sqrt(.5);
+        for (int i = 0; i < 4; ++i) {
+            const Vec2 p = B * axis[i], q = B * axis[i + 1];
+            auto arc = std::make_shared<BSplineCurve<2>>(2, u, std::vector<Vec2>{p, p + q, q}, std::vector<double>{1., w, 1.});
+            region.outer.segments.push_back({arc, {0., 1.}});
+        }
+        for (bool offset : {false, true})
+            for (bool placed : {false, true}) {
+                const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+                ExtrusionProvenance origins;
+                Body body = makeExtrusion(frame, region, H, &origins);
+                int arcs = 0;
+                for (const auto &side : origins.faces) {
+                    if (side.role != ExtrusionFaceRole::Side) continue;
+                    auto &face = body.face(side.face);
+                    const double distance = offset ? .25 : 0.;
+                    const Vec2 p = (R + distance) * axis[side.segment], q = (R + distance) * axis[side.segment + 1];
+                    std::vector<Vec3> poles;
+                    for (auto xy : {p, p + q, q})
+                        for (double z : {0., H}) poles.push_back(frame.toGlobal({xy.x(), xy.y(), z}));
+                    auto support =
+                        std::make_shared<BSplineSurface>(2, 1, u, v, 3, 2, poles, std::vector<double>{1., 1., w, w, 1., 1.});
+                    face.surface = support;
+                    if (offset)
+                        face.surface = std::make_shared<CapOffsetSurface>(support, -distance, CapOffsetSurface::Kind::Freeform);
+                    for (auto loop : face.loops)
+                        for (auto fin : body.loopFins(loop)) body.fin(fin).pcurve.reset();
+                    ++arcs;
+                }
+                FK_CHECK(arcs == 4);
+                if (placed) body = readBodyBinary(writeBodyBinary(body));
+                FK_CHECK(checkBody(body).empty());
+                // La formula della divergenza dà 2 pi R² H/3 dai fianchi
+                // e pi B² H/3 dalla coppia delle basi, per qualunque origine.
+                const double expected = kPi * H * (2. * R * R + B * B) / 3.;
+                const auto m = massProperties(body, 1e-10);
+                FK_CHECK_NEAR(m.area, 2. * kPi * (R * H + B * B), 1e-10);
+                FK_CHECK_NEAR(m.volume, expected, 1e-10);
+                FK_CHECK_NEAR(detail::preliminaryVolume(body), expected, 1e-10);
+                FK_CHECK_NEAR(distance(m.centroid, frame.toGlobal({0., 0., .5 * H})), 0., 1e-10);
+            }
+    }
+}
+
+FK_TEST(MassDoubleKnotCrossing) {
+    // Bordo destro esatto x=q(y)=a+(y-r)^2. In una sola campata
+    // entra ed esce dalla striscia a<=x<=a+d, senza che alcun nodo
+    // di Gauss-Kronrod o campione a quarti vi cada.
+    const double a = .25, r = .345, d = .002, b = a + d, h = .8;
+    const Vec2 p{a + r * r, 0.}, q{a + (1. - r) * (1. - r), 1.};
+    const std::vector<double> knots{0, 0, 0, 1, 1, 1};
+    const std::vector<Vec2> arc{p, {a - r * (1. - r), .5}, q};
+    const auto side = std::make_shared<BSplineCurve<2>>(2, knots, arc);
+    const auto segment = [](Vec2 a, Vec2 b) { return ProfileSegment{std::make_shared<Line<2>>(a, b - a), {0., distance(a, b)}}; };
+    ProfileRegion profile;
+    profile.outer.segments = {segment({0., 0.}, p), {side, {0., 1.}}, segment(q, {0., 1.}), segment({0., 1.}, {0., 0.})};
+    // Nel solo tratto centrale, z=1+h s(1-s) y(1-y)(x-q(y)), s=(x-a)/d.
+    // Sui quattro lati la quota rimane 1 e le curve di bordo non cambiano.
+    const std::vector<double> u{0, 0, 0, 0, a, a, a, b, b, b, 1, 1, 1, 1}, v{0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
+    const double f = 1. / 20. - r * (1. - r) / 6.;
+    // Da ogni verticale x=a+d*s si sottrae la fascia esterna |y-r|<sqrt(d*s).
+    const double expected = a + 1. / 3. - r + r * r +
+                            h * d * (d / 72. - f / 6. - 16. * r * (1. - r) * std::pow(d, 1.5) / 189. + 16. * std::pow(d, 2.5) / 1485.);
+    for (bool projected : {false, true})
+        for (bool placed : {false, true}) {
+            const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+            auto body = makeExtrusion(frame, profile, 1.);
+            std::vector<Vec3> poles;
+            for (int i = 0; i < 10; ++i)
+                for (int j = 0; j < 5; ++j) {
+                    const double x = (u[i + 1] + u[i + 2] + u[i + 3]) / 3.;
+                    const double c = (i == 4 ? 0. : d);
+                    const double factor[5] = {0., (c - r * r) / 4., (c + r * (1. - r)) / 3., (c - (1. - r) * (1. - r)) / 4., 0.};
+                    poles.push_back(frame.toGlobal({x, .25 * j, (i == 4 || i == 5) ? 1. + h * factor[j] / 3. : 1.}));
+                }
+            for (auto id : body.faces()) {
+                auto &face = body.face(id);
+                if (face.surface->type() != SurfaceType::Plane ||
+                    dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99)
+                    continue;
+                face.surface = std::make_shared<BSplineSurface>(3, 4, u, v, 10, 5, poles);
+                if (projected)
+                    for (auto loop : face.loops)
+                        for (auto fin : body.loopFins(loop)) body.fin(fin).pcurve.reset();
+            }
+            if (placed) body = readBodyBinary(writeBodyBinary(body));
+            FK_CHECK(checkBody(body).empty());
+            FK_CHECK_NEAR(massProperties(body).volume, expected, 1e-11);
+            FK_CHECK_NEAR(massProperties(body, 1e-8).volume, expected, 1e-11);
+            FK_CHECK_NEAR(detail::preliminaryVolume(body), expected, 1e-11);
+        }
+}
+
+FK_TEST(MassShortAxisTolerantEnds) {
+    // Rettangolo piano con molte campate in V. Le tracce verticali
+    // hanno uno scarto in U entro il budget. Il loro contributo in
+    // -G du è nullo e deve restarlo anche trasponendo la rete.
+    for (bool trimmed : {false, true})
+        for (bool placed : {false, true}) {
+            const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+            Body box = makeBox(frame, 1., 1., 1.);
+            const std::vector<double> u{0., 0., 1., 1.};
+            std::vector<double> v{0.};
+            for (int j = 0; j <= 32; ++j) v.push_back(j / 32.);
+            v.push_back(1.);
+            std::vector<Vec3> poles;
+            for (double x : {0., 1.})
+                for (int j = 0; j <= 32; ++j) poles.push_back(frame.toGlobal({x, j / 32., 1.}));
+            int shifted = 0;
+            FaceId top;
+            for (auto id : box.faces()) {
+                auto &face = box.face(id);
+                if (dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99) continue;
+                top = id;
+                face.surface = std::make_shared<BSplineSurface>(1, 1, u, v, 2, 33, poles);
+                for (auto loop : face.loops)
+                    for (auto id : box.loopFins(loop)) {
+                        auto &fin = box.fin(id);
+                        const auto t = box.edge(fin.edge).range;
+                        const auto a = fin.pcurve->point(t.lo), b = fin.pcurve->point(t.hi);
+                        const bool vertical = std::fabs(a.x() - b.x()) < std::fabs(a.y() - b.y());
+                        if (trimmed) {
+                            // Sui due lati orizzontali si ritira un estremo entro
+                            // il vertice tollerante. Il tratto UV completa il lato.
+                            if (vertical) continue;
+                            auto &edge = box.edge(fin.edge);
+                            edge.range.lo += 2.e-5;
+                            box.vertex(box.finStart(edge.forward)).tolerance = 2.1e-5;
+                            ++shifted;
+                            continue;
+                        }
+                        if (!vertical) continue;
+                        const double x = a.x() < .5 ? 5e-9 : 1. - 5e-9;
+                        fin.pcurve = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{t.lo, t.lo, t.hi, t.hi},
+                                                                       std::vector<Vec2>{{x, a.y()}, {x, b.y()}});
+                        fin.pcurveTolerance = 6e-9;
+                        ++shifted;
+                    }
+            }
+            FK_CHECK(shifted == 2);
+            if (placed) box = readBodyBinary(writeBodyBinary(box));
+            const auto before = writeBodyBinary(box);
+            FK_CHECK(checkBody(box).empty());
+            FK_CHECK_NEAR(faceArea(box, top), 1., 1e-11);
+            const Matrix tensor{{{1. / 6., 0., 0.}, {0., 1. / 6., 0.}, {0., 0., 1. / 6.}}};
+            checkProperties(massProperties(box), {1., 6., frame.toGlobal({.5, .5, .5}), tensor}, 1e-11);
+            FK_CHECK(writeBodyBinary(box) == before);
+        }
+}
+
+FK_TEST(MassProjectedNarrowKnots) {
+    // Il coperchio resta un quadrato piano anche quando i pesi cambiano
+    // la parametrizzazione. I passaggi sui nodi possono lasciare tratti
+    // non più divisibili lungo il bordo o nella primitiva interna.
+    for (double step : {1e-12, 1e-13, 1e-14, 1e-15}) {
+        for (bool rational : {false, true}) for (bool placed : {false, true}) {
+            const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+            Body box = makeBox(frame, 1., 1., 1.);
+            const std::vector<double> u{0., 0., 0., .47, .47 + step, .47 + 2. * step, 1., 1., 1.};
+            const std::vector<double> v{0., 0., 0., 0., 1., 1., 1., 1.};
+            std::vector<Vec3> poles;
+            std::vector<double> weights;
+            for (int i = 0; i < 6; ++i) for (int j = 0; j < 4; ++j) {
+                poles.push_back(frame.toGlobal({.5 * (u[i+1] + u[i+2]), j / 3., 1.}));
+                if (rational) weights.push_back(1. + .04 * ((13 * i + 7 * j) % 12));
+            }
+            for (auto id : box.faces()) {
+                auto &face = box.face(id);
+                if (dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99) continue;
+                face.surface = std::make_shared<BSplineSurface>(2, 3, u, v, 6, 4, poles, weights);
+                for (auto loop : face.loops) for (auto fin : box.loopFins(loop)) box.fin(fin).pcurve.reset();
+            }
+            if (placed) box = readBodyBinary(writeBodyBinary(box));
+            FK_CHECK(checkBody(box).empty());
+            FK_CHECK_NEAR(detail::shellSignedVolume(box, box.shells().front()), 1., 1e-10);
+            FK_CHECK_NEAR(detail::preliminaryVolume(box), 1., 1e-10);
+            const auto m = massProperties(box, 1e-8);
+            FK_CHECK_NEAR(m.volume, 1., 1e-10);
+            FK_CHECK_NEAR(m.area, 6., 1e-10);
+        }
+    }
+}
+
+FK_TEST(MassConstrainedProjection) {
+    // Bordo quadratico entro la risoluzione lineare, leggermente esterno
+    // al coperchio. La proiezione sulla superficie finita è un segmento:
+    // la coordinata vincolata non segue il rigonfiamento dell'arco 3D.
+    for (bool placed : {false, true}) for (bool right : {false, true}) {
+        const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+        Body box = makeBox(frame, 1., 1., 1.);
+        const std::vector<double> knots{0., 0., 1., 1.};
+        FaceId top;
+        int curved = 0;
+        for (auto id : box.faces()) {
+            auto &face = box.face(id);
+            if (dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99) continue;
+            top = id;
+            std::vector<Vec3> poles;
+            for (double x : {0., 1.}) for (double y : {0., 1.}) poles.push_back(frame.toGlobal({x, y, 1.}));
+            face.surface = std::make_shared<BSplineSurface>(1, 1, knots, knots, 2, 2, poles);
+            for (auto loop : face.loops) for (auto fin : box.loopFins(loop)) {
+                auto &e = box.edge(box.fin(fin).edge);
+                const double a = e.range.lo, b = e.range.hi;
+                const auto p = e.curve->point(a), q = e.curve->point(b);
+                const auto mid = .5 * (p + q);
+                if (std::abs(frame.toLocal(mid).x() - double(right)) > .25) continue;
+                const auto pole = mid + (right ? 1.5e-7 : -1.5e-7) * frame.xDir();
+                e.curve = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{a, a, a, b, b, b},
+                                                            std::vector<Vec3>{p, pole, q});
+                box.fin(fin).pcurve.reset();
+                ++curved;
+            }
+        }
+        FK_CHECK(curved == 1);
+        if (placed) box = readBodyBinary(writeBodyBinary(box));
+        FK_CHECK(checkBody(box).empty());
+        FK_CHECK_NEAR(faceArea(box, top), 1., 1e-11);
+        FK_CHECK_NEAR(massProperties(box).volume, 1., 1e-11);
+    }
 }

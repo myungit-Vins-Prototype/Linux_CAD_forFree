@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+29/12/2026 · [Proprietà di massa sulle NURBS](massa-nurbs.md). Verifica per sezioni di Fionda, chiusure nei vertici tolleranti e scelta della direzione di integrazione sul collettore.
+
 29/12/2026 · [Collettore e Fionda](raccordo-39.md). Classificazione ai vertici periodici, precisione ereditata dei raccordi, quadratura e proprietà di massa.
 
 29/12/2026 · [Svuota 3285](svuota-3285.md). Il kernel limita la parallela al tratto a raggio positivo, conserva i contatti e ricostruisce il triangolo o la lente sulla mitra dei due cilindri.

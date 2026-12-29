@@ -7,8 +7,10 @@
 #include <optional>
 #include <stdexcept>
 
+#include "fk_bernstein.h"
 #include "fk_bspline.h"
 #include "fk_bspline_isoline.h"
+#include "fk_cap_offset.h"
 #include "fk_intersect.h"
 #include "fk_precision.h"
 #include "fk_pcurve_checks.h"
@@ -117,7 +119,7 @@ bool wrapsOnlyInV(const Body &body, const Face &face) {
 // traslata di `shift` (periodi interi) o, se manca, campioni ottenuti
 // invertendo la superficie.
 struct FinTrack {
-    CurvePtr<3> curve;
+    CurvePtr<3> curve;  // assente solo sul tratto UV interno a un vertice tollerante
     Interval range;
     bool sense = true;
     CurvePtr<2> pcurve;
@@ -152,7 +154,8 @@ class FaceIntegrator {
 
 public:
     FaceIntegrator(const Body &body, FaceId face, const Vec3 &reference, double scale, double tolerance, double trimBudget = 0.0,
-                   bool cavity = false, SurfacePtr transposed = {}, detail::AssemblyGaps *gaps = nullptr);
+                   bool cavity = false, SurfacePtr transposed = {}, detail::AssemblyGaps *gaps = nullptr,
+                   bool terminalOnly = false);
 
     // Integrali nello spazio dei parametri, sul dominio della faccia con
     // l'orientamento di (u, v): flusso oppure tutte le proprieta'.
@@ -184,6 +187,8 @@ private:
     double scale_, tolerance_;
     bool cavity_;
     double v0_ = 0.0;
+    double u0_ = 0.0;  // origine della primitiva nella carta originale
+    std::vector<std::pair<Vec2, Vec2>> ends_;  // fine della fin e inizio della successiva
     IntegrationWork work_{};
     std::vector<std::vector<FinTrack>> loops_;
     // Cammini lungo la linea di un polo tra due fin del loop (u da `from` a `to`).
@@ -244,7 +249,7 @@ Interval terminalSpan(const BSplineSurface &s, const CurvePtr<2> &guide) {
 
 template<bool VolumeOnly>
 FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, const Vec3 &reference, double scale, double tolerance,
-                               double trimBudget, bool cavity, SurfacePtr transposed, detail::AssemblyGaps *gaps)
+                               double trimBudget, bool cavity, SurfacePtr transposed, detail::AssemblyGaps *gaps, bool terminalOnly)
     : swapped_(std::move(transposed)), reference_(reference), scale_(scale), tolerance_(tolerance), cavity_(cavity) {
     const Face &face = body.face(faceId);
     if (!face.surface) throw std::invalid_argument("massProperties: faccia senza superficie");
@@ -271,7 +276,31 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
         if (fins.empty()) continue;  // vertice isolato
         std::vector<FinTrack> tracks;
         std::vector<Walk> walks;
-        const auto joinEnds = [&](const Vec2 &from, const Vec2 &to, double budget) {
+        const auto joinEnds = [&](const Vec2 &from, const Vec2 &to, double budget, VertexId common) {
+            // Le due fin consecutive condividono già il vertice. Sul
+            // supporto non periodico integrare anche il segmento UV fra
+            // i due piedi nello stesso vertice esplicitamente tollerante.
+            // Non spostare i bordi né modificare la topologia.
+            const auto &vertex = body.vertex(common);
+            if (vertex.tolerance > linearResolution() && !surface_->isUPeriodic() && !surface_->isVPeriodic() &&
+                (surface_->type() == SurfaceType::BSpline || surface_->type() == SurfaceType::CapOffset)) {
+                const auto inside = [&](const Vec2 &p) {
+                    return distance(surface_->point(p.x(), p.y()), vertex.point) <= vertex.tolerance;
+                };
+                if (inside(from) && inside(to) && inside(.5 * (from + to))) {
+                    if (from.x() == to.x()) return;
+                    FinTrack segment;
+                    segment.range = {0., 1.};
+                    segment.pcurve = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0., 0., 1., 1.},
+                                                                        std::vector<Vec2>{from, to});
+                    tracks.push_back(std::move(segment));
+                    return;
+                }
+            }
+            if (swapped_ && dynamic_cast<const BSplineSurface *>(surface_)) {
+                if (from[0] != to[0] || from[1] != to[1]) ends_.emplace_back(from, to);
+                return;
+            }
             // Le inversioni dei due bordi tolleranti possono finire su UV
             // leggermente diverse allo stesso vertice. Chiudere il cammino
             // di Green sul periodo più vicino, entro il budget dei bordi.
@@ -325,6 +354,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                 const int startPole = poleIndex(poles, edge.curve->point(tStart), track.acceptance);
                 track.pcurve = pcurve;
                 if (first) {
+                    u0_ = startUV[0];
                     v0_ = startUV[1];
                     first = false;
                 } else {
@@ -333,7 +363,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                     if (tracks.size() > 0 && startPole >= 0 && startPole == previousPole && uPeriod > 0.0) {
                         shifted[0] = poleWalk(previous[0], startUV[0], uPeriod, previousTop, sense_, previousNear, startNear);
                         walks.push_back({poles[startPole].v, previous[0], shifted[0]});
-                    } else if(!tracks.empty()) joinEnds(previous, shifted, tracks.back().acceptance + track.acceptance);
+                    } else if(!tracks.empty()) joinEnds(previous, shifted, tracks.back().acceptance + track.acceptance, fin.vertex);
                     track.shift = shifted - startUV;
                 }
                 if (tracks.empty()) {
@@ -349,7 +379,9 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                 continue;
             }
 
-            if (swapped_) {
+            if (terminalOnly && swapped_) {
+                // Il solo orientamento usa la carta corta in una campata
+                // terminale. Le masse isolano anche i nodi attraversati.
                 if (const auto *s = dynamic_cast<const BSplineSurface *>(surface_))
                     track.inverseSpan = terminalSpan(*s, fin.pcurve);
             }
@@ -378,6 +410,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                         const SurfaceProjection projection = projectPoint(*base_, p);
                         sample.uv = swapped_ ? Vec2(projection.v, projection.u) : Vec2(projection.u, projection.v);
                     }
+                    u0_ = sample.uv[0];
                     v0_ = sample.uv[1];
                     first = false;
                 } else {
@@ -406,7 +439,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
                 if (startPole >= 0 && startPole == previousPole && uPeriod > 0.0) {
                     target = poleWalk(previousEnd[0], target, uPeriod, previousTop, sense_, previousNear, startNear);
                     walks.push_back({poles[startPole].v, previousEnd[0], target});
-                } else joinEnds(previousEnd, samples.front().uv, tracks.back().acceptance + track.acceptance);
+                } else joinEnds(previousEnd, samples.front().uv, tracks.back().acceptance + track.acceptance, fin.vertex);
                 const double delta = target - samples.front().uv[0];
                 if (delta != 0.0)
                     for (Sample &sample : samples) sample.uv[0] += delta;
@@ -427,7 +460,7 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
         // Chiusura del loop in un polo.
         if (loopStartPole >= 0 && loopStartPole == previousPole && uPeriod > 0.0)
             walks.push_back({poles[loopStartPole].v, previous[0], poleWalk(previous[0], loopStart[0], uPeriod, previousTop, sense_, previousNear, loopStartNear)});
-        if(!(loopStartPole>=0 && loopStartPole==previousPole && uPeriod>0.0))joinEnds(previous, loopStart, tracks.back().acceptance + tracks.front().acceptance);
+        else joinEnds(previous, loopStart, tracks.back().acceptance + tracks.front().acceptance, body.finStart(fins.front()));
         loops_.push_back(std::move(tracks));
         walks_.push_back(std::move(walks));
     }
@@ -518,7 +551,9 @@ auto FaceIntegrator<VolumeOnly>::inner(double u, double v, PanelCache &panels) c
     // Nella ripresa si contraggono prima le colonne U relative al
     // loro polo iniziale. Sulle campate strette la derivata del
     // prodotto tensoriale diretto perde cifre per cancellazione.
-    if (!partitioned_ && breaks.size() <= 4 && !(VolumeOnly && tolerance_ == 1e-5 && spline &&
+    // Nella carta trasposta si contrae la direzione lunga anche se
+    // il pannello interno attraversa una sola campata.
+    if ((VolumeOnly || !swapped_) && !partitioned_ && breaks.size() <= 4 && !(VolumeOnly && tolerance_ == 1e-5 && spline &&
         !spline->isUPeriodic() && !spline->isVPeriodic() && spline->isRational() &&
         (spline->uDegree() >= 8 || spline->vDegree() >= 8))) spline = nullptr;
     if (spline) isoline.emplace(*spline, u, range);
@@ -718,7 +753,7 @@ Values<N> projectedIntegral(const F &f, const std::vector<double> &breaks, doubl
             if (total[k] > budget[k])
                 done = false;
         if (!done && depth >= detail::kVectorQuadratureMaxDepth)
-            throw std::domain_error("quadratura: profondita massima prima della convergenza");
+            throw detail::QuadratureResolutionError("quadratura: profondita massima prima della convergenza");
         std::vector<Panel<N>> children;
         for (const auto &p : panels) {
             cancellationPoint();
@@ -736,11 +771,18 @@ Values<N> projectedIntegral(const F &f, const std::vector<double> &breaks, doubl
                 for (std::size_t k = 0; k < N; ++k) {
                     sum[k] += p.integral.value[k];
                     spent[k] += p.error[k];
+                    // Gli errori dei pannelli già accettati o indivisibili
+                    // sono assoluti. Se da soli superano il budget, nessuna
+                    // bisezione degli altri pannelli può farlo rientrare.
+                    // Un residuo negativo farebbe dividere anche i tratti
+                    // con errore nullo, impedendo il cambio di asse.
+                    if (!done && k < count && spent[k] > budget[k])
+                        throw detail::QuadratureResolutionError("quadratura: errore residuo su intervalli indivisibili");
                 }
             }
         }
         if (!done && children.empty())
-            throw std::domain_error("quadratura: suddivisione non rappresentabile");
+            throw detail::QuadratureResolutionError("quadratura: suddivisione non rappresentabile");
         panels = std::move(children);
     }
     for (double value : sum)
@@ -778,9 +820,19 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
     const auto *cone = track.pcurve ? nullptr : dynamic_cast<const ConicalSurface *>(surface_);
     const auto *cylinder = track.pcurve ? nullptr : dynamic_cast<const CylindricalSurface *>(surface_);
     const auto *frame = cone ? &cone->frame() : cylinder ? &cylinder->frame() : nullptr;
+    const auto *parallel = dynamic_cast<const CapOffsetSurface *>(surface_);
+    const bool curvedFoot = surface_->type() == SurfaceType::BSpline ||
+                            (parallel && parallel->kind() == CapOffsetSurface::Kind::Freeform);
+    const auto active = [&](int axis, const Vec2 &uv, const Vec3 &point, double gradient, double squared) {
+        if (axis == 0 ? surface_->isUPeriodic() : surface_->isVPeriodic()) return false;
+        const Interval domain = axis == 0 ? surface_->uDomain() : surface_->vDomain();
+        const double noise = kInnerRoundoff * (scale_ + norm(point)) * std::sqrt(squared);
+        return (uv[axis] == domain.lo && gradient < -noise) ||
+               (uv[axis] == domain.hi && gradient > noise);
+    };
     const auto sample = [&](double t, double spanWidth, PanelCache &cache) {
         Vec3 c[2];
-        track.curve->evaluate(t, 1, c);
+        if (!track.pcurve) track.curve->evaluate(t, 1, c);
         Vec2 uv;
         Vec2 p[2];
         if (track.pcurve) {
@@ -818,7 +870,7 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
             }
             // u' vale ~ |C'| / |Su| anche quando si annulla (edge lungo v).
             duMagnitude = std::fabs(du) + norm(c[1]) / std::sqrt(a);
-            if (surface_->type() == SurfaceType::BSpline) {
+            if (curvedFoot) {
                 // L'inversione perturba u e v di alcuni ulp. Su una campata
                 // stretta il Jacobiano varia anche per uno spostamento così
                 // piccolo: stima l'effetto su u' con le derivate del carrier.
@@ -827,6 +879,24 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
                 const Vec3 &suu = second[Surface::derivativeIndex(2, 0, 2)];
                 const Vec3 &suv = second[Surface::derivativeIndex(1, 1, 2)];
                 const Vec3 &svv = second[Surface::derivativeIndex(0, 2, 2)];
+                // La traccia è ottenuta per proiezione ortogonale.
+                // Derivare (C-S)·Si = 0 corregge la prima forma fondamentale
+                // con la distanza orientata moltiplicata per la seconda forma.
+                const Vec3 residual = c[0] - d[0];
+                const double huu = a - dot(residual, suu);
+                const double huv = b - dot(residual, suv);
+                const double hvv = cc - dot(residual, svv);
+                const double jac = huu * hvv - huv * huv;
+                if (huu > 0. && hvv > 0. && jac > 1e-24 * huu * hvv) {
+                    // Su un estremo attivo la proiezione si muove
+                    // lungo una sola isoparametrica. Il residuo deve
+                    // puntare fuori, oltre il rumore delle coordinate.
+                    const bool fixedU = active(0, uv, c[0], dot(residual, su), a);
+                    const bool fixedV = active(1, uv, c[0], dot(residual, sv), cc);
+                    du = fixedU ? 0. : fixedV ? ru / huu : (hvv * ru - huv * rv) / jac;
+                    dv = fixedV ? 0. : fixedU ? rv / hvv : (huu * rv - huv * ru) / jac;
+                    duMagnitude = std::fabs(du) + norm(c[1]) / std::sqrt(a);
+                }
                 const Vec3 inverseU = (cc * su - b * sv) / det;
                 const Vec3 inverseV = (a * sv - b * su) / det;
                 const double positionMagnitude = norm(c[0]) + scale_;
@@ -854,7 +924,7 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         return out;
     };
     LoopValues total{};
-    auto breaks = track.curve->breakpoints(track.range);
+    auto breaks = track.curve ? track.curve->breakpoints(track.range) : std::vector<double>{};
     if (track.pcurve) {
         const auto knots = track.pcurve->breakpoints(track.range);
         breaks.insert(breaks.end(), knots.begin(), knots.end());
@@ -865,7 +935,9 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         const auto *spline = dynamic_cast<const BSplineCurve<2> *>(source);
         const bool affineSpans = dynamic_cast<const Line<2> *>(source)
             || (spline && spline->degree() == 1 && spline->weights().empty());
-        if (affineSpans && dynamic_cast<const BSplineSurface *>(surface_)) {
+        const auto type = surface_->type();
+        const bool hasGrid = type == SurfaceType::BSpline || type == SurfaceType::CapOffset;
+        if (affineSpans && hasGrid) {
             // La primitiva di Green dipende dai jet del supporto. Per le
             // campate affini si calcolano anche i passaggi sui nodi U e V.
             for (std::size_t i = 0; i + 1 < knots.size(); ++i) {
@@ -885,6 +957,38 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
                         const double fraction = (coordinate - from[axis]) / (to[axis] - from[axis]);
                         const double t = t0 + fraction * (t1 - t0);
                         if (t > t0 && t < t1) breaks.push_back(t);
+                    }
+                }
+            }
+        } else if (spline && hasGrid) {
+            // Una stessa campata può entrare e uscire da più intervalli
+            // del supporto anche quando gli estremi sono dalla stessa parte.
+            // Su una pezza razionale a pesi positivi, u(t)=k equivale a
+            // sommare N_i(t) w_i (u_i-k) = 0. Stesso criterio in v.
+            const auto spans = spline->cachedBezierSegments();
+            for (const auto &piece : *spans) {
+                const auto d = piece.domain();
+                if (d.hi <= track.range.lo || d.lo >= track.range.hi) continue;
+                cancellationPoint();
+                for (int axis = 0; axis < 2; ++axis) {
+                    const int coord = swapped ? 1 - axis : axis;
+                    const auto limits = std::minmax_element(piece.poles().begin(), piece.poles().end(),
+                        [coord](const Vec2 &a, const Vec2 &b) { return a[coord] < b[coord]; });
+                    const double shift = track.shift[axis];
+                    const Interval r{(*limits.first)[coord] + shift, (*limits.second)[coord] + shift};
+                    if (!(r.lo < r.hi)) continue;
+                    const auto cuts = axis ? surface_->vBreakpoints(r) : surface_->uBreakpoints(r);
+                    for (double knot : cuts) {
+                        if (!(knot > r.lo && knot < r.hi)) continue;
+                        std::vector<double> coeff;
+                        coeff.reserve(piece.poleCount());
+                        for (int j = 0; j < piece.poleCount(); ++j)
+                            coeff.push_back(piece.weight(j) * (piece.poles()[j][coord] - (knot - shift)));
+                        for (double x : BernsteinPolynomial(std::move(coeff)).roots()) {
+                            const double t = d.lo + x * d.length();
+                            if (t > track.range.lo && t < track.range.hi && t > d.lo && t < d.hi)
+                                breaks.push_back(t);
+                        }
                     }
                 }
             }
@@ -919,33 +1023,119 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         breaks.insert(breaks.end(), cuts.begin(), cuts.end());
         std::sort(breaks.begin(), breaks.end());
     }
-    if (partitioned_ && !track.pcurve) {
-        // La curva 3D e il supporto hanno nodi distinti. Isolare i
-        // cambi di campata usando la stessa inversione del quadratore.
-        // Un attraversamento non rilevato resta sotto controllo adattivo.
-        for (std::size_t i = 1; i < track.samples.size(); ++i) {
-            const Sample &a = track.samples[i - 1], &b = track.samples[i];
-            if (!(a.t < b.t))
-                continue;
-            for (int axis = 0; axis < 2; ++axis) {
-                Interval span{std::min(a.uv[axis], b.uv[axis]), std::max(a.uv[axis], b.uv[axis])};
-                if (!(span.lo < span.hi))
-                    continue;
-                const auto cuts = axis ? surface_->vBreakpoints(span) : surface_->uBreakpoints(span);
-                for (double knot : cuts) {
-                    if (!(knot > span.lo && knot < span.hi))
-                        continue;
+    if (!track.pcurve && (surface_->type() == SurfaceType::BSpline || surface_->type() == SurfaceType::CapOffset)) {
+        // Un bordo 3D anche rettilineo può scavalcare intere campate
+        // del supporto fra due nodi di entrambe le regole di Gauss.
+        // Inserire i passaggi già alla prima quadratura, compresi quelli
+        // che cadono esattamente su un campione di inversione.
+        // Tra due campioni un'inversione di verso può nascondere due
+        // attraversamenti. La tangente serve solo a proporre un estremo.
+        // Verifica il parametro sulla proiezione prima di dividere il tratto.
+        const bool hasKnot[] = {surface_->isUPeriodic() || surface_->uBreakpoints(surface_->uDomain()).size() > 2,
+                                surface_->isVPeriodic() || surface_->vBreakpoints(surface_->vDomain()).size() > 2};
+        const auto direction = [&](const Sample &p, bool left = false) {
+            Vec3 jet[9], curve[2];
+            if (left) track.curve->evaluateLeft(p.t, 1, curve);
+            else track.curve->evaluate(p.t, 1, curve);
+            surface_->evaluate(p.uv.x(), p.uv.y(), 2, jet);
+            const Vec3 &su = jet[Surface::derivativeIndex(1, 0, 2)], &sv = jet[Surface::derivativeIndex(0, 1, 2)];
+            const Vec3 residual = curve[0] - jet[0];
+            const double a = dot(su, su) - dot(residual, jet[Surface::derivativeIndex(2, 0, 2)]);
+            const double b = dot(su, sv) - dot(residual, jet[Surface::derivativeIndex(1, 1, 2)]);
+            const double c = dot(sv, sv) - dot(residual, jet[Surface::derivativeIndex(0, 2, 2)]);
+            if (!(a > 0. && c > 0. && a * c > b * b)) return Vec2();
+            const double ru = dot(su, curve[1]), rv = dot(sv, curve[1]);
+            return Vec2(c * ru - b * rv, a * rv - b * ru);
+        };
+        std::vector<Sample> markers;
+        if (hasKnot[0] || hasKnot[1]) {
+            for (std::size_t i = 1; i < track.samples.size(); ++i) {
+                const Sample &a = track.samples[i - 1], &b = track.samples[i];
+                if (!(a.t < b.t)) continue;
+                cancellationPoint();
+                const Vec2 prev = direction(a), curr = direction(b, true);
+                for (int axis = 0; axis < 2; ++axis) {
+                    if (!hasKnot[axis]) continue;
+                    const bool minimum = prev[axis] < 0. && curr[axis] > 0.;
+                    if (!minimum && !(prev[axis] > 0. && curr[axis] < 0.)) continue;
                     double lo = a.t, hi = b.t;
-                    cancellationPoint();
+                    Sample best = a;
+                    for (int k = 0; k < 64; ++k) {
+                        cancellationPoint();
+                        const double m = lo + (hi - lo) * .5;
+                        if (!(lo < m && m < hi)) break;
+                        Sample trial{m, invertAt(track, m, track.curve->point(m))};
+                        const double dir = direction(trial)[axis];
+                        if (minimum ? trial.uv[axis] < best.uv[axis] : trial.uv[axis] > best.uv[axis]) best = trial;
+                        if (dir == 0.) break;
+                        if ((dir < 0.) == minimum) lo = m;
+                        else hi = m;
+                    }
+                    if (best.t != a.t && (minimum ? best.uv[axis] < b.uv[axis] : best.uv[axis] > b.uv[axis]))
+                        markers.push_back(best);
+                }
+            }
+        }
+        if (!markers.empty()) {
+            markers.insert(markers.end(), track.samples.begin(), track.samples.end());
+            std::sort(markers.begin(), markers.end(), [](const Sample &a, const Sample &b) { return a.t < b.t; });
+        }
+        const auto &samples = markers.empty() ? track.samples : markers;
+        // La derivata può saltare quando il piede entra su un lato
+        // della superficie finita o lo abbandona. Separare i due regimi.
+        if (curvedFoot) for (int axis = 0; axis < 2; ++axis) {
+            if (axis == 0 ? surface_->isUPeriodic() : surface_->isVPeriodic()) continue;
+            const auto domain = axis == 0 ? surface_->uDomain() : surface_->vDomain();
+            for (double bound : {domain.lo, domain.hi}) {
+                for (std::size_t j = 1; j < samples.size(); ++j) {
+                    const auto &a = samples[j - 1], &b = samples[j];
+                    const bool fixed = a.uv[axis] == bound;
+                    if (!(a.t < b.t) || fixed == (b.uv[axis] == bound)) continue;
+                    const auto &end = fixed ? a : b;
+                    Vec3 jet[4];
+                    surface_->evaluate(end.uv.x(), end.uv.y(), 1, jet);
+                    const Vec3 &tangent = jet[axis ? 1 : 2];
+                    const Vec3 point = track.curve->point(end.t);
+                    if (!active(axis, end.uv, point, dot(point - jet[0], tangent), dot(tangent, tangent))) continue;
+                    double lo = a.t, hi = b.t;
+                    for (int k = 0; k < 64; ++k) {
+                        const double m = lo + .5 * (hi - lo);
+                        if (!(lo < m && m < hi)) break;
+                        const Vec2 uv = invertAt(track, m, track.curve->point(m));
+                        if ((uv[axis] == bound) == fixed) lo = m;
+                        else hi = m;
+                    }
+                    if (a.t < hi && hi < b.t) breaks.push_back(hi);
+                }
+            }
+        }
+        for (int axis = 0; axis < 2; ++axis) {
+            const auto limits = std::minmax_element(samples.begin(), samples.end(),
+                [axis](const Sample &a, const Sample &b) { return a.uv[axis] < b.uv[axis]; });
+            const Interval span{limits.first->uv[axis], limits.second->uv[axis]};
+            if (!(span.lo < span.hi)) continue;
+            const auto cuts = axis ? surface_->vBreakpoints(span) : surface_->uBreakpoints(span);
+            if (cuts.size() <= 2) continue;
+            for (std::size_t i = 1; i < samples.size(); ++i) {
+                cancellationPoint();
+                const Sample &a = samples[i - 1], &b = samples[i];
+                const double x = a.uv[axis], y = b.uv[axis];
+                if (!(a.t < b.t) || x == y) continue;
+                auto it = std::lower_bound(cuts.begin() + 1, cuts.end() - 1, std::min(x, y));
+                for (; it != cuts.end() - 1 && *it <= std::max(x, y); ++it) {
+                    const double knot = *it;
+                    if (x == knot || y == knot) {
+                        breaks.push_back(x == knot ? a.t : b.t);
+                        continue;
+                    }
+                    double lo = a.t, hi = b.t;
                     for (int iteration = 0; iteration < 64; ++iteration) {
                         const double m = lo + (hi - lo) * .5;
-                        if (!(m > lo && m < hi))
-                            break;
-                        auto p = invertAt(track, m, track.curve->point(m));
-                        if ((p[axis] < knot) == (a.uv[axis] < b.uv[axis]))
-                            lo = m;
-                        else
-                            hi = m;
+                        if (!(m > lo && m < hi)) break;
+                        const double at = invertAt(track, m, track.curve->point(m))[axis];
+                        if (at == knot) { hi = m; break; }
+                        if ((at < knot) == (x < y)) lo = m;
+                        else hi = m;
                     }
                     breaks.push_back(hi);
                 }
@@ -1016,9 +1206,11 @@ auto FaceIntegrator<VolumeOnly>::domainIntegrals(IntegrationWork work) -> FaceVa
     try {
         return integrateLoops(work);
     } catch (const detail::QuadratureResolutionError &) {
-        // Sul medesimo dominio UV e con il medesimo budget. Il calcolo
-        // preliminare del solo flusso ha criteri e cancellazione propri.
-        if (VolumeOnly || !dynamic_cast<const BSplineSurface *>(surface_)) throw;
+        // Un nodo del supporto e un nodo del bordo possono distare
+        // pochi ulp. Anche nel calcolo di orientamento si riparte sulla
+        // stessa partizione, con lo stesso budget per componente sulla
+        // fin, senza imporre a ogni intervallo una precisione irrealizzabile.
+        if (!dynamic_cast<const BSplineSurface *>(surface_) && surface_->type() != SurfaceType::CapOffset) throw;
         partitioned_ = true;
         return integrateLoops(work);
     }
@@ -1055,6 +1247,27 @@ auto FaceIntegrator<VolumeOnly>::integrateLoops(IntegrationWork work) -> FaceVal
         loopValues.push_back(sum);
     }
     if (!surface_->isUPeriodic()) {
+        // U e V qui sono già scambiati. Posto P = integrale di f sul
+        // rettangolo (u0,v0)..(u,v), le due primitive di Green differiscono
+        // di dP, tenuto conto del verso. Su un loop esattamente chiuso i
+        // termini telescopici si cancellano. Sulle fin tolleranti conservare
+        // la convenzione originale con P(fine) - P(inizio successivo).
+        // Integrare le due strisce evita di sottrarre rettangoli quasi uguali.
+        for (const auto &[a, b] : ends_) {
+            auto rect = [&](double x1, double x2, double y1, double y2) {
+                if (x1 == x2 || y1 == y2) return;
+                const auto xs = surface_->uBreakpoints({std::min(x1, x2), std::max(x1, x2)});
+                const auto ys = surface_->vBreakpoints({std::min(y1, y2), std::max(y1, y2)});
+                const auto r = detail::integrateVectorPartition<count>([&](double u) {
+                    return detail::integrateVectorPartition<count>([&](double v) { return integrand(u, v); },
+                        ys, tolerance_, kInnerRoundoff);
+                }, xs, tolerance_, kInnerRoundoff);
+                for (std::size_t k = 0; k < count; ++k)
+                    result[k] += ((x1 < x2) == (y1 < y2) ? s : -s) * r.value[k];
+            };
+            rect(b.x(), a.x(), v0_, a.y());
+            rect(u0_, b.x(), b.y(), a.y());
+        }
         if (loops_.empty()) throw std::domain_error("massProperties: faccia senza bordo su una superficie aperta");
         return result;
     }
@@ -1198,6 +1411,72 @@ void orderedFaceIntegrals(const std::vector<FaceId> &faces, const Integrate &int
 
 }
 
+// Per orientamento e proprietà di massa la formula di Green
+// consente di integrare lungo l'asse con meno campate. La trasposizione
+// mantiene i pesi e la trasformazione della rete, senza ricampionarla.
+SurfacePtr transposedGrid(const Surface &surface) {
+    const auto *b = dynamic_cast<const BSplineSurface *>(&surface);
+    if (!b || b->isUPeriodic() || b->isVPeriodic() ||
+        std::size_t(b->uPoleCount()) * b->vPoleCount() > 300000)
+        return {};
+    const auto &s = b->basis() ? *b->basis() : *b;
+    const auto size = std::size_t(s.uPoleCount()) * s.vPoleCount();
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    poles.reserve(size);
+    if (s.isRational()) weights.reserve(size);
+    for (int j = 0; j < s.vPoleCount(); ++j) {
+        cancellationPoint();
+        for (int i = 0; i < s.uPoleCount(); ++i) {
+            poles.push_back(s.pole(i, j));
+            if (s.isRational()) weights.push_back(s.weight(i, j));
+        }
+    }
+    auto t = std::make_shared<BSplineSurface>(s.vDegree(), s.uDegree(), s.vKnots(), s.uKnots(),
+        s.vPoleCount(), s.uPoleCount(), std::move(poles), std::move(weights));
+    return b->basis() ? std::make_shared<BSplineSurface>(t, b->placement()) : t;
+}
+
+template<bool VolumeOnly>
+auto integrateFaceGrid(const Body &body, FaceId id, const Vec3 &reference, double scale, double tol,
+                       IntegrationWork work = {}, double trimBudget = 0., bool cavity = false,
+                       detail::AssemblyGaps *gaps = nullptr) {
+    using Integrator = FaceIntegrator<VolumeOnly>;
+    const auto *grid = dynamic_cast<const BSplineSurface *>(body.face(id).surface.get());
+    const auto transposed = [&](SurfacePtr t, bool terminalOnly) {
+        // Le basi dei pannelli contengono puntatori al supporto, quindi
+        // la loro cache non può sopravvivere alla rete temporanea.
+        std::array<PanelCache, detail::RangeTeam::maxWorkers> local;
+        return Integrator(body, id, reference, scale, tol, trimBudget, cavity, std::move(t), gaps, terminalOnly)
+            .domainIntegrals({work.team, work.owner, local.data()});
+    };
+    // Le undici componenti ammortizzano la trasposizione anche sulle
+    // reti più piccole. Il solo orientamento mantiene la soglia originaria.
+    const bool preferShort = grid && (!VolumeOnly || tol == 1e-5) &&
+        grid->vPoleCount() > (VolumeOnly ? 256 : 24) && grid->uPoleCount() <= grid->vPoleCount() / 8;
+    if (preferShort) {
+        if (auto t = transposedGrid(*grid)) {
+            try {
+                const auto result = transposed(std::move(t), VolumeOnly);
+                if (std::all_of(result.begin(), result.end(), [](double v) { return std::isfinite(v); })) return result;
+            } catch (const std::domain_error &) {
+                // Riprovare nella carta originale con la stessa tolleranza.
+            }
+        }
+    }
+    try {
+        return Integrator(body, id, reference, scale, tol, trimBudget, cavity, {}, gaps).domainIntegrals(work);
+    } catch (const detail::QuadratureResolutionError &) {
+        // Se la primitiva interna stessa richiede di dividere un
+        // intervallo non rappresentabile, cambiare asse di integrazione.
+        // Conservare tutti i tagli e i termini agli estremi della carta.
+        if (grid && (!preferShort || VolumeOnly)) {
+            if (auto t = transposedGrid(*grid)) return transposed(std::move(t), false);
+        }
+        throw;
+    }
+}
+
 FaceValues bodyIntegrals(const Body &body, double relativeTolerance, Vec3 &reference) {
     if (body.isSheet()) throw std::domain_error("massProperties: una lamina non ha volume (usare faceArea)");
     double scale;
@@ -1205,7 +1484,7 @@ FaceValues bodyIntegrals(const Body &body, double relativeTolerance, Vec3 &refer
     FaceValues flux{};
     const auto faces = body.faces();
     const auto integrateFace = [&](FaceId f, IntegrationWork work) {
-        return FaceIntegrator<false>(body, f, reference, scale, relativeTolerance).domainIntegrals(work);
+        return integrateFaceGrid<false>(body, f, reference, scale, relativeTolerance, work);
     };
     const auto accumulate = [&](FaceId f, const FaceValues &values) {
         const double s = body.face(f).sense ? 1.0 : -1.0;
@@ -1228,7 +1507,7 @@ static double solidFlux(const Body &body, long double *magnitude) {
     referenceFrame(body, reference, scale);
     double volume = 0.0;
     orderedFaceIntegrals(body.faces(), [&](FaceId id, IntegrationWork work) {
-        return FaceIntegrator<true>(body, id, reference, scale, relativeTolerance, 0., magnitude != nullptr).domainIntegrals(work);
+        return integrateFaceGrid<true>(body, id, reference, scale, relativeTolerance, work, 0., magnitude != nullptr);
     }, [&](FaceId id, const Values<1> &values) {
         if (body.region(body.shell(body.face(id).shell).region).solid) {
             volume += body.face(id).sense ? values[0] : -values[0];
@@ -1240,32 +1519,6 @@ static double solidFlux(const Body &body, long double *magnitude) {
 
 double detail::preliminaryVolume(const Body &body) {
     return solidFlux(body, nullptr);
-}
-
-// Per il solo orientamento di un guscio chiuso la formula di Green
-// consente di integrare lungo l'asse con meno campate. La trasposizione
-// mantiene i pesi e la trasformazione della rete, senza ricampionarla.
-static SurfacePtr shortInnerAxis(const Surface &surface) {
-    const auto *b = dynamic_cast<const BSplineSurface *>(&surface);
-    if (!b || b->isUPeriodic() || b->isVPeriodic() || b->vPoleCount() <= 256 ||
-        b->uPoleCount() > b->vPoleCount() / 8 || std::size_t(b->uPoleCount()) * b->vPoleCount() > 300000)
-        return {};
-    const auto &s = b->basis() ? *b->basis() : *b;
-    const auto size = std::size_t(s.uPoleCount()) * s.vPoleCount();
-    std::vector<Vec3> poles;
-    std::vector<double> weights;
-    poles.reserve(size);
-    if (s.isRational()) weights.reserve(size);
-    for (int j = 0; j < s.vPoleCount(); ++j) {
-        cancellationPoint();
-        for (int i = 0; i < s.uPoleCount(); ++i) {
-            poles.push_back(s.pole(i, j));
-            if (s.isRational()) weights.push_back(s.weight(i, j));
-        }
-    }
-    auto t = std::make_shared<BSplineSurface>(s.vDegree(), s.uDegree(), s.vKnots(), s.uKnots(),
-        s.vPoleCount(), s.uPoleCount(), std::move(poles), std::move(weights));
-    return b->basis() ? std::make_shared<BSplineSurface>(t, b->placement()) : t;
 }
 
 static double signedVolume(const Body &body, ShellId shell, double sewingTolerance, double *cavity) {
@@ -1304,22 +1557,7 @@ static double signedVolume(const Body &body, ShellId shell, double sewingToleran
     const auto integrate = [&](double tolerance, double trimBudget) {
         long double volume = 0.0L, magnitude = 0.0L;
         orderedFaceIntegrals(faces, [&](FaceId id, IntegrationWork work) {
-            const auto &surface = body.face(id).surface;
-            if (surface && tolerance == 1e-5) {
-                if (auto t = shortInnerAxis(*surface)) {
-                    // Le basi dei pannelli contengono puntatori al supporto.
-                    // Non conservarli oltre la vita della rete temporanea.
-                    try {
-                        std::array<PanelCache, detail::RangeTeam::maxWorkers> local;
-                        const auto result = FaceIntegrator<true>(body, id, reference, scale, tolerance, trimBudget,
-                            false, std::move(t), gaps).domainIntegrals({work.team, work.owner, local.data()});
-                        if (std::isfinite(result[0])) return result;
-                    } catch (const std::domain_error &) {
-                        // La quadratura ordinaria resta disponibile.
-                    }
-                }
-            }
-            return FaceIntegrator<true>(body, id, reference, scale, tolerance, trimBudget, false, {}, gaps).domainIntegrals(work);
+            return integrateFaceGrid<true>(body, id, reference, scale, tolerance, work, trimBudget, false, gaps);
         }, [&](FaceId id, const Values<1> &values) {
             const double flux = values[0];
             volume += body.face(id).sense ? flux : -flux;
@@ -1392,7 +1630,7 @@ double faceArea(const Body &body, FaceId face, double relativeTolerance) {
     Vec3 reference;
     double scale;
     referenceFrame(body, reference, scale);
-    return FaceIntegrator<false>(body, face, reference, scale, relativeTolerance).domainIntegrals()[0];
+    return integrateFaceGrid<false>(body, face, reference, scale, relativeTolerance)[0];
 }
 
 }

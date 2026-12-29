@@ -85,8 +85,9 @@ quadrature hanno dato gli stessi valori binari ed esiti, incluse le
 eccezioni. Il calcolo mantiene tutte le componenti di massa. Su due
 facce spline di Fionda una sonda con suddivisione aggiuntiva ai nodi
 ha variato il contributo al volume di circa 0,000729 mm³ per faccia.
-La convergenza di quelle due integrazioni richiede una verifica
-indipendente. Nessun cambio del metodo di partizione in questa prova.
+La [verifica indipendente successiva](massa-nurbs.md) ha isolato lo
+scarto e documenta la correzione. Le misure di questa pagina restano
+quelle precedenti alla modifica della partizione.
 
 ## Protocollo delle misure
 
