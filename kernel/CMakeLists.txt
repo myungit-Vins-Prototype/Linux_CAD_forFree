@@ -378,6 +378,13 @@ set_tests_properties(forgekernel_exchange_robustness_tests PROPERTIES TIMEOUT 30
 
 # Il worker C++ funziona anche senza Python. CTest richiede il successo
 # di tutte le catene nominali, anche se la campagna estesa ammette rifiuti.
+add_executable(forgekernel_rounded_volumes tests/rounded_volume_cases.cpp)
+target_link_libraries(forgekernel_rounded_volumes PRIVATE forgekernel)
+target_compile_options(forgekernel_rounded_volumes PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_rounded_volumes PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+add_test(NAME forgekernel_rounded_volumes COMMAND forgekernel_rounded_volumes)
+set_tests_properties(forgekernel_rounded_volumes PROPERTIES TIMEOUT 180)
+
 add_executable(forgekernel_ring_cases tests/ring_cases.cpp)
 target_link_libraries(forgekernel_ring_cases PRIVATE forgekernel)
 target_compile_options(forgekernel_ring_cases PRIVATE -Wall -Wextra -Wpedantic)

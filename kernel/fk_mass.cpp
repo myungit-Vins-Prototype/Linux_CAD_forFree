@@ -775,6 +775,9 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
             return total;
         }
     }
+    const auto *cone = track.pcurve ? nullptr : dynamic_cast<const ConicalSurface *>(surface_);
+    const auto *cylinder = track.pcurve ? nullptr : dynamic_cast<const CylindricalSurface *>(surface_);
+    const auto *frame = cone ? &cone->frame() : cylinder ? &cylinder->frame() : nullptr;
     const auto sample = [&](double t, double spanWidth, PanelCache &cache) {
         Vec3 c[2];
         track.curve->evaluate(t, 1, c);
@@ -804,6 +807,15 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
             const double ru = dot(su, c[1]), rv = dot(sv, c[1]);
             du = (cc * ru - b * rv) / det;
             dv = (a * rv - b * ru) / det;
+            // Per il piede proiettato su cono o cilindro u = atan2(y,x)
+            // (eventualmente + pi). La pseudoinversa usa il raggio del
+            // piede, mentre la derivata dell'azimut usa quello del punto 3D.
+            if (frame) {
+                const Vec3 local = frame->toLocal(c[0]);
+                const double x = local.x(), y = local.y(), rho2 = x * x + y * y;
+                if (rho2 > 0.0)
+                    du = (x * dot(c[1], frame->yDir()) - y * dot(c[1], frame->xDir())) / rho2;
+            }
             // u' vale ~ |C'| / |Su| anche quando si annulla (edge lungo v).
             duMagnitude = std::fabs(du) + norm(c[1]) / std::sqrt(a);
             if (surface_->type() == SurfaceType::BSpline) {
@@ -879,6 +891,33 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         }
         std::sort(breaks.begin(), breaks.end());
         breaks.erase(std::unique(breaks.begin(), breaks.end()), breaks.end());
+    }
+    if (cone) {
+        // Vicino all'apice un picco di du puo' cadere prima di tutti i
+        // nodi delle due regole di Gauss. Limita la variazione radiale
+        // per pannello, preservando i nodi della curva e il polo esatto.
+        const auto radius = [&](double t) {
+            const Vec3 p = frame->toLocal(track.curve->point(t));
+            return std::hypot(p.x(), p.y());
+        };
+        std::vector<double> cuts;
+        const auto refineRadius = [&](auto &self, double a, double b, double x, double y, int depth) -> void {
+            const double mid = a + .5 * (b - a);
+            // All'apice l'azimut non è definito. Suddividere ancora una
+            // generatrice che vi termina amplifica il rumore della posa.
+            if (depth == 0 || !(a < mid && mid < b) || std::min(x, y) <= linearResolution()
+                || std::max(x, y) <= 2 * std::min(x, y)) return;
+            const double z = radius(mid);
+            self(self, a, mid, x, z, depth - 1);
+            cuts.push_back(mid);
+            self(self, mid, b, z, y, depth - 1);
+        };
+        for (std::size_t i = 1; i < breaks.size(); ++i) {
+            const double a = breaks[i - 1], b = breaks[i];
+            refineRadius(refineRadius, a, b, radius(a), radius(b), 24);
+        }
+        breaks.insert(breaks.end(), cuts.begin(), cuts.end());
+        std::sort(breaks.begin(), breaks.end());
     }
     if (partitioned_ && !track.pcurve) {
         // La curva 3D e il supporto hanno nodi distinti. Isolare i

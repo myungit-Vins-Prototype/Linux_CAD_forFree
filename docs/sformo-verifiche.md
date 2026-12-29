@@ -228,6 +228,14 @@ Restano i 10 errori di Flacone3 e i 3 di “prova con loft”.
 Nessun errore di massa. I log locali sono conservati in
 `forgecad-release/verifica-rientranti/`.
 
+### Riesame dei volumi delle vaschette
+
+Le [382 segnalazioni di volume](volumi-382.md) corrispondono a 369 geometrie.
+Il nuovo riferimento per sezioni e flusso spiega già gli scarti dei
+risultati precedenti. Nel kernel sono stati corretti separatamente la
+derivata dell’azimut e il campionamento vicino all’apice. I vecchi
+registri sono mantenuti come confronto storico.
+
 ### Limiti delle prove
 
 La ricerca A suddivide in 32 intervalli e raffina il cambio
