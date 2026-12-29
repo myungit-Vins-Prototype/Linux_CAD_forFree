@@ -206,6 +206,40 @@ void BSplineSurface::evaluate(double u, double v, int order, Vec3 *out) const {
         return;
     }
 
+    // Seconde derivate bicubiche per le parallele libere. Stesse origini
+    // di riga/colonna e stesso ordine di accumulo del caso generale.
+    if (!rational && order == 2 && pu == 3 && pv == 3) {
+        const Vec3 *block = poles_.data() + first;
+        Vec3 point, uJet, vJet, uu, uv, vv;
+        for (int i = 0; i < 4; ++i) {
+            const double b = nu[i], db = nu[4 + i], ddb = nu[8 + i];
+            const Vec3 *row = block + i * vPoleCount_;
+            if (b != 0.0) {
+                for (int j = 0; j < 4; ++j) {
+                    point += (b * nv[j]) * (row[j] - origin);
+                    const Vec3 d = row[j] - row[0];
+                    vJet += (b * nv[4 + j]) * d;
+                    vv += (b * nv[8 + j]) * d;
+                }
+            }
+            if (db != 0.0)
+                for (int j = 0; j < 4; ++j) {
+                    const Vec3 d = row[j] - block[j];
+                    uJet += (db * nv[j]) * d;
+                    uv += (db * nv[4 + j]) * d;
+                }
+            if (ddb != 0.0)
+                for (int j = 0; j < 4; ++j) uu += (ddb * nv[j]) * (row[j] - block[j]);
+        }
+        out[0] = point + origin;
+        out[1] = vJet;
+        out[2] = vv;
+        out[3] = uJet;
+        out[4] = uv;
+        out[6] = uu;
+        out[5] = out[7] = out[8] = Vec3();
+        return;
+    }
     // Derivate del numeratore omogeneo A = sum N N w P e del denominatore w.
     const int size = order + 1;
     detail::ScratchBuffer<Vec3, 16> a(size * size);

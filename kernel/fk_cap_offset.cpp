@@ -386,6 +386,23 @@ void bernstein(double u, double p[3][3]) {
 
 void CapOffsetSurface::evaluate(double u, double v, int order, Vec3 *out) const {
     if (order < 0 || order > 32) throw std::invalid_argument("calotta: ordine di derivazione non supportato");
+    // Per posizione e prime derivate basta differenziare direttamente
+    // n = p/|p|. Le derivate superiori usano la ricorrenza completa.
+    if (kind_ == Kind::Freeform && order <= 1) {
+        Vec3 jet[9];
+        basis_->evaluate(u, v, order + 1, jet);
+        const auto &su = jet[order + 2], &sv = jet[1];
+        out[0] = jet[0];
+        const Vec3 p = cross(su, sv), n = normalized(p);
+        out[0] += offset_ * n;
+        if (order) {
+            const double length = norm(p);
+            const auto dn = [&](const Vec3 &dp) { return (dp - dot(dp, n) * n) / length; };
+            out[1] = sv + offset_ * dn(cross(su, jet[2]) + cross(jet[4], sv));
+            out[2] = su + offset_ * dn(cross(su, jet[4]) + cross(jet[6], sv));
+        }
+        return;
+    }
     std::array<Vec3, 16> buffer;
     std::vector<Vec3> storage;
     const bool freeform = kind_ == Kind::Freeform;

@@ -2275,6 +2275,37 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
     return result;
 }
 
+// Cambiare riferimento puo' migliorare gli spigoli costruiti da questo
+// raccordo. Non puo' correggere la precisione ereditata da un tratto
+// immutato con le stesse due superfici. Confronta le identita' geometriche,
+// anche se la booleana ha rinumerato gli spigoli.
+bool inheritsBlendErrors(const Body &body, const Body &result) {
+    std::multimap<const Curve<3> *, EdgeId> sources;
+    for (auto id : body.edges()) {
+        const auto &edge = body.edge(id);
+        if (edge.tolerance > linearResolution()) sources.emplace(edge.curve.get(), id);
+    }
+    for (auto id : result.edges()) {
+        const auto &edge = result.edge(id);
+        if (edge.tolerance <= linearResolution()) continue;
+        const auto range = sources.equal_range(edge.curve.get());
+        const auto sameSide = [&](FinId a, FinId b) {
+            if (!a.valid() || !b.valid()) return false;
+            return body.face(body.finFace(a)).surface == result.face(result.finFace(b)).surface
+                && body.fin(a).pcurve == result.fin(b).pcurve;
+        };
+        auto it = std::find_if(range.first, range.second, [&](const auto &entry) {
+            const auto &source = body.edge(entry.second);
+            return source.range.lo == edge.range.lo && source.range.hi == edge.range.hi
+                && source.tolerance == edge.tolerance
+                && sameSide(source.forward, edge.forward) && sameSide(source.backward, edge.backward);
+        });
+        if (it == range.second) return false;
+        sources.erase(it);
+    }
+    return true;
+}
+
 Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, const std::vector<ChamferSides> *sides, BodyHistory *history) {
     // Traslazioni lontane e coincidenze fra assi possono degradare
     // le intersezioni tangenti degli utensili. Cambiare origine e base
@@ -2354,7 +2385,7 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
         auto result = analyticBlendInFrame(body, edges, size, chamfer, sides, history, SectionFrame::Default);
         double error = 0.;
         for (auto id : result.edges()) error = std::max(error,result.edge(id).tolerance);
-        if (error > linearResolution())
+        if (error > linearResolution() && !inheritsBlendErrors(body, result))
             if (auto local = conditioned(error)) return std::move(*local);
         return result;
     } catch (const std::domain_error &) {

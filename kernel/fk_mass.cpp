@@ -965,7 +965,8 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         // a relative tolerance based on this panel's vanishing integral.
         total = detail::integrateVectorPartition<kLoopValues>(f, breaks, tolerance_, kLoopRoundoff, count,
             [&](double lo, double hi) { spanWidth = hi - lo; }).value;
-    } else if (work_.team && breaks.size() > 128 && dynamic_cast<const BSplineSurface *>(surface_)) {
+    } else if (work_.team && breaks.size() > 128 &&
+               (dynamic_cast<const BSplineSurface *>(surface_) || surface_->type() == SurfaceType::CapOffset)) {
         // Solo campate con budget indipendente. I blocchi possono terminare
         // in qualsiasi ordine, le somme e gli errori seguono sempre il bordo.
         constexpr std::size_t batch = 8192;

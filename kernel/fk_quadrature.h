@@ -282,12 +282,19 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
     }
     Values<N> kronrod, gauss;
     std::array<Evaluation<N>, 15> samples;
-    const auto checked = [&f](double t) {
+    // Se tutti i campioni non nulli sono >= 2^-950 sono multipli
+    // di 2^-1002 anche in caso di cancellazione. Ogni peso supera
+    // 2^-7. La regola scalata serve ancora per campioni più piccoli.
+    bool tiny = false;
+    const auto checked = [&f, &tiny](double t) {
         if (!std::isfinite(t)) throw std::domain_error("quadratura: parametro non finito");
         const auto value = f(t);
-        for (std::size_t k = 0; k < N; ++k)
+        for (std::size_t k = 0; k < N; ++k) {
+            tiny |= (std::fabs(value.value[k]) < 0x1p-950 && value.value[k] != 0.0)
+                 || (value.magnitude[k] < 0x1p-950 && value.magnitude[k] != 0.0);
             if (!std::isfinite(value.value[k]) || !std::isfinite(value.magnitude[k]) || value.magnitude[k] < 0.0)
                 throw std::domain_error("quadratura: campione vettoriale non valido");
+        }
         return value;
     };
     if (quadratureAdjacent(a, b, center)) {
@@ -330,28 +337,32 @@ void gaussKronrod(const F &f, double a, double b, Evaluation<N> &integral, Value
         }
     }
     for (std::size_t k = 0; k < N; ++k) {
-        std::array<double, 15> values, magnitudes;
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            values[i] = samples[i].value[k];
-            magnitudes[i] = samples[i].magnitude[k];
+        bool recover = roundedHalf || !std::isfinite(kronrod[k]) || !std::isfinite(gauss[k]) || !std::isfinite(absolute[k]);
+        bool recoverMagnitude = roundedHalf || !std::isfinite(integral.magnitude[k]);
+        const auto component = [&](bool magnitude) {
+            std::array<double, 15> values;
+            for (std::size_t i = 0; i < samples.size(); ++i)
+                values[i] = magnitude ? samples[i].magnitude[k] : samples[i].value[k];
+            return values;
+        };
+        if (tiny) {
+            recover |= quadratureWeightedUnderflow(component(false));
+            recoverMagnitude |= quadratureWeightedUnderflow(component(true));
         }
-        const bool recover = roundedHalf || !std::isfinite(kronrod[k]) || !std::isfinite(gauss[k]) || !std::isfinite(absolute[k])
-            || quadratureWeightedUnderflow(values);
-        const bool recoverMagnitude = roundedHalf || !std::isfinite(integral.magnitude[k]) || quadratureWeightedUnderflow(magnitudes);
         integral.value[k] = kronrod[k] * half;
         integral.magnitude[k] *= std::fabs(half);
         error[k] = std::fabs((kronrod[k] - gauss[k]) * half);
         absolute[k] *= std::fabs(half);
         if (recover || !std::isfinite(integral.value[k]) || !std::isfinite(error[k]) || !std::isfinite(absolute[k])) {
             double scale;
-            const auto sums = quadratureScaledSums(values, scale);
+            const auto sums = quadratureScaledSums(component(false), scale);
             integral.value[k] = quadratureProduct(scale, width, sums.kronrod, exponentShift);
             error[k] = std::fabs(quadratureProduct(scale, width, sums.kronrod - sums.gauss, exponentShift));
             absolute[k] = quadratureProduct(scale, std::fabs(width), sums.absolute, exponentShift);
         }
         if (recoverMagnitude || !std::isfinite(integral.magnitude[k])) {
             double scale;
-            const auto sums = quadratureScaledSums(magnitudes, scale);
+            const auto sums = quadratureScaledSums(component(true), scale);
             integral.magnitude[k] = quadratureProduct(scale, std::fabs(width), sums.kronrod, exponentShift);
         }
     }
