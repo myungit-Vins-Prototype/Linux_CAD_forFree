@@ -1,5 +1,7 @@
 # Apertura di Fionda e ricostruzione del collettore
 
+**Aggiornamento del 29 dicembre.** [Confronto fra i tempi di apertura, ricostruzione e massa](raccordo-39.md) con le copie aggiornate dei due documenti.
+
 22 dicembre 2026 · ForgeCAD Release, Linux x86-64, Xeon W-10885M, 16 processori logici.
 
 ## Misure

@@ -82,6 +82,12 @@ memoria e ricostruzione. Con il valore originale si ritrovano 25 facce
 e 1966,041876082939 mm³. Con 0,529542 mm si ottengono 1966,040701822687
 mm³ rispetto ai 1966,040701823426 mm³ attesi.
 
+Sul prisma pentagonale, in posa iniziale, ruotata e specchiata,
+il controllo richiede una lente con due poli distinti fra le soglie.
+Verifica tre contatti esterni e due interni, sei prima del primo
+collasso e tre dopo quello completo. Il volume sottrae al riferimento
+della vaschetta il prisma triangolare obliquo del taglio.
+
 In una prova aggiuntiva con spessori esattamente uguali ai raggi
 estremi, sui due semi e nei due versi, solo q₁ del 3285 a raggio
 crescente ha superato entrambe le pose. Gli altri sette casi restano

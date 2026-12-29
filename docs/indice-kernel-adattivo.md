@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+29/12/2026 · [Collettore e Fionda](raccordo-39.md). Classificazione ai vertici periodici, precisione ereditata dei raccordi, quadratura e proprietà di massa.
+
+29/12/2026 · [Svuota 3285](svuota-3285.md). Il kernel limita la parallela al tratto a raggio positivo, conserva i contatti e ricostruisce il triangolo o la lente sulla mitra dei due cilindri.
+
 29/12/2026 · [Svuota 3449](svuota-3449.md). fk_draft passa la profondità alla giunzione triangolare. fk_draft_triangle conserva i centri delle sfere nella parallela e verifica il piano del bordo al piede.
 
 29/12/2026 · [Svuota sui 140 casi con raggi diversi](volumi-140.md). fk_shell prova la parallela esatta delle tre famiglie di canali prima del fit generico. Riferimento per sezioni e inviluppi di sfere.
