@@ -1,5 +1,215 @@
 # Sformo con cambi di topologia
 
+## Raccordi rientranti del 29 dicembre
+
+### Raggio dopo il raccordo superiore
+
+Sul riferimento c7c11bc la L 60×60 con bracci da 20 e altezza 22
+dava 31 volumi errati in 36 tentativi. Il problema si manifestava
+anche con un solo contorno per faccia. Il punto medio della pezza
+poteva trovarsi già oltre il piano di arresto. Usarlo per orientare
+la ricerca faceva prendere la seconda intersezione. Senza sformo,
+il percorso analitico per archi aggiungeva invece una cresta.
+
+| Prova sulla L | Costruiti | Rifiutati |
+| --- | ---: | ---: |
+| A, prima uscita del contatto | 36 | 0 |
+| B necessario nella matrice ordinaria | 0 | 0 |
+| B imposto in una controprova separata | 36 | 0 |
+
+In A si orienta il piano con la normale uscente della faccia di
+arresto, si cerca il passaggio da dentro a fuori sul tratto reale
+e si raffina sulla pezza definitiva a partire dai contatti della
+palla. Il rifilo segue le sezioni fino alla cucitura tangente.
+La finestra della curva del bordo è distinta dall'intervallo
+del moto della palla. Anche gli archi rientranti fra piano e
+cilindro con questa disposizione passano per il raccordo locale.
+
+B interviene se la costruzione diretta fallisce, compreso il
+controllo del contorno. Un prisma locale prolunga il piano della
+parete. La guida si identifica dalla coppia di facce progenitrici.
+Dopo la propagazione il taglio ripristina la quota del piano e
+si compongono le storie delle operazioni. La zona di taglio deve
+essere libera sul corpo di ingresso. Appoggi ambigui e ostacoli
+possono impedire questo recupero.
+
+Il test in memoria usa gli angoli 0, 0,5, 1, 3, −1 e −3 gradi,
+R0 di 1 e 3 e R di 1, 2 e 4 mm. Ripete la costruzione su un
+ingresso ruotato e riletto e rilegge l'uscita. Controlla quota
+massima 22, spigoli tangenti ai due appoggi, validità, volume
+entro 0,0005 mm³ e volume della triangolazione entro 4×10⁻⁵
+relativo con freccia 0,005 mm. La mesh serve solo al confronto.
+In B forzato le 36 uscite passano il controllo completo
+e hanno un’origine dichiarata per ogni faccia.
+
+Il volume indipendente somma l'integrale delle aree della L, la
+sottrazione del segmento circolare superiore e il materiale
+aggiunto. Per quest'ultimo si integra il flusso del campo
+`(x−20+z tan(a), 0, 0)`, a divergenza unitaria. Sulle pareti di
+partenza e sui piani di chiusura il flusso è nullo. Si parametrizza
+il raccordo con i centri della palla e le normali interpolate fra
+i due appoggi, limitando la quota a 22. Con 16 e 64 suddivisioni
+l'integrazione concorda entro 10⁻⁹ mm³ nei casi provati.
+A −3°, R0 3 e R 4, la quadratura iniziale di prol2 riportava
+47073,52247 e anche B se ne discostava di 0,00051. Il flusso dà
+47073,522977137 e il kernel 47073,522977148 mm³. Le soglie di
+accettazione restano invariate.
+
+La sonda U con il raccordo superiore prima dello sformo passa 32 casi su 32.
+Ulteriori confronti A/B su braccio lungo, U dal lato opposto,
+due angoli obliqui, piano superiore inclinato e pareti con sformi
+diversi. I test ripetono questi sei casi in seconda posa. Il
+controllo opzionale dei contorni confronta anche tratti distinti
+dello stesso loop. Per i tratti incidenti distingue il vertice
+e le tangenze da un nuovo attraversamento con il cambio di lato.
+Sui vecchi corpi con un solo loop ricava le tracce UV mancanti
+temporaneamente. Rimane escluso il caso di un cappio interamente
+interno a una sola curva di bordo.
+
+### Sformo con anello superiore
+
+La modalità **Conico** recupera gli appoggi tramite adiacenza e
+ricostruisce i raccordi longitudinali prima di sformarli. Poi
+riapplica il bordo trasversale. **Raggio costante** sforma prima
+i supporti e ripristina poi i raggi verticali e trasversali in
+quest'ordine. Per la L, Rv 5, Rt 3 e +1°, i volumi sono
+42162,7259 e 42111,4777 mm³ rispettivamente.
+
+Sui 151 semi rifiutati di stampati, inclusi 78 con risalto, il
+conico riesce in 144 casi in entrambe le pose. Il volume è
+verificato integrando `A − P d + π d²` per l'arretramento della
+sezione alla quota z, con la correzione per l'eventuale risalto.
+Lo scarto massimo misurato è inferiore a 3,3×10⁻¹⁰ mm³.
+
+Per il piano superiore a quota H e neutro a zero, il raggio
+del percorso dei centri al vertice convesso è
+`Rv − (H−Rt) tan(a) − Rt/cos(a)`. Nei semi 700029, 700040,
+700245, 700362, 700420, 700435 e 700557 è negativo. Il rifiuto
+riguarda la continuazione conica regolare con gli stessi appoggi.
+Non esclude una soluzione con cambio di topologia. Il messaggio
+propone di ridurre Rt o scegliere esplicitamente Raggio costante.
+Questa seconda opzione riesce nei sette casi in entrambe le pose.
+
+Con Rv e Rt pari a 3 e +1° vale lo stesso limite conico. La
+controprova con sformo iniziale e un solo spigolo superiore selezionato
+dà 42721,9335 mm³ perché il raccordo si ferma sul cilindro obliquo.
+Restano cinque lati superiori vivi. Per ricostruire **l'intero
+anello** a raggio costante, le sfere ai vertici sono costruite insieme
+ai tre spigoli incidenti sui piani già sformati. Si ottengono
+42403,5783156 mm³. La costruzione indipendente che raccorda per
+primo il solo verticale rientrante e poi gli spigoli rimanenti dà
+lo stesso volume. I test contano anche i lati rimasti vivi.
+
+Un anello con mitre fra lati privi di raccordo verticale non è una
+catena tangente unica. Nel seme 677 della serie rb una ricostruzione
+parziale passava i controlli del corpo. La verifica di incidenza dei
+raccordi verticali e delle coppie di appoggi impedisce di perdere
+silenziosamente tratti della cintura. Rimane il rifiuto iniziale.
+
+Con Rv 3 e Rt 4
+la selezione iniziale aveva prodotto un solo cilindro superiore,
+senza cintura completa. La ricostruzione in ordine decrescente
+dei raggi invertiva l'ordine iniziale e dava 42640,5517.
+Ricostruendo prima i verticali si ottengono 42645,1621 mm³,
+come con lo sformo eseguito per primo.
+
+### Svuota della nervatura forata
+
+L'intaglio cilindrico iniziale è delimitato da due archi sui
+due piani dello stesso spigolo. Con lo spessore di 1,5 mm il
+foro interno maggiorato raggiunge anche la parete opposta.
+La ricostruzione ripristina la retta fra gli appoggi, controlla
+il taglio originale, costruisce la cavità e le sottrae il
+cilindro maggiorato. Verifica una sola pezza cilindrica che
+conservi entrambi gli appoggi, storia, volume e validità del
+risultato. Questa procedura richiede la configurazione locale
+a due archi e due tratti rettilinei contrapposti.
+
+Risultato 29395,8123437 mm³. Il riferimento integra i segmenti
+ellittici del foro obliquo sulla nervatura esterna e interna.
+In due pose rilette si provano 1 e 1,5 mm e i valori a ±0,001
+mm dal primo incontro con la terza parete. Si controllano
+entrambi i raggi e la loro provenienza. A 2 e 2,5 mm i piani
+interni della nervatura larga 3,6 mm si invertirebbero. Il
+kernel continua a rifiutare quella costruzione.
+
+### Verifiche Linux del 29 dicembre
+
+La prova automatica su Wayland usa il pannello Sformo con la L,
+Rv 5, Rt 3 e +1°. Il comando parte in Conico e produce
+42162,725903089 mm³. Selezionando Raggio costante si ottengono
+42111,477690321 mm³. Sul pannello Svuota è stata verificata la
+modifica del raggio della vaschetta con annullamento, ripristino
+e rilettura in memoria. Il caso con nervatura e foro inclinato
+è verificato nel kernel. Non è stata fatta una prova manuale
+su quel pezzo.
+
+Il controllo dei contorni ha evidenziato anche questi casi.
+
+- Sul Flacone e sul loft con offset un incontro UV poteva ricadere
+  ancora nel vertice comune. Il controllo limita l'intero tratto 3D
+  usando le lunghezze e le tolleranze già dichiarate. Un secondo
+  attraversamento fra bordi consecutivi resta un errore.
+- Ai colli di ordine elevato si verifica la separazione dei poli
+  di Bézier rispetto alla tangente comune quando l'intersezione
+  sul piano esaurisce le suddivisioni.
+- Sulle cuciture dell'Applicatore la chiusura di Hermite poteva
+  formare un piccolo cappio. Se il controllo rileva l'incrocio
+  nel tentativo sui bordi, si riparte dai supporti originali con
+  la derivata unilaterale interna. Il risultato deve superare
+  di nuovo gli stessi controlli.
+- Due superfici del test di mappatura avevano una cubica perturbata
+  che attraversava il lato rettilineo. Le pendenze iniziali dx/dy
+  sono 7/8 e 5/6 contro 4/5 del lato. Gli incroci misurati sono
+  (0,05421072, −0,68223660) e (0,00790397, −0,74012004).
+  Il test esige il rifiuto delle due sagome originali. Per la prova
+  di copertura si sposta il solo vertice esterno da x=0,6 a x=0,75.
+  Le curve, i pesi, le perturbazioni, le due direzioni di confronto
+  e i punti di verifica della fessura restano invariati.
+
+- Una terza sagoma razionale aveva pendenza iniziale 9/8.
+  Per la prova di copertura il vertice esterno passa da 0,625 a
+  0,75. Nella quarta il polo spostato supera la diagonale. Si
+  chiude il contorno all'esterno con due lati paralleli agli assi.
+  Anche qui le due sagome originali sono controllate in negativo.
+
+| Matrice | Confronto con il riferimento |
+| --- | --- |
+| 4.200 Sformo e due serie da 3.000 Svuota | 10.200 esiti e volumi stampati invariati |
+| 1.176 anelli | Stessi dati nelle tre pose rilette |
+| 6.552 catene in cinque pose | 4.612 completate, 1.940 rifiutate come prima |
+| 198 pezzi in due pose | 3.210 volumi di stadio invariati |
+
+Nelle tre serie di vaschette ci sono 7.793 esiti esatti, 1.075
+classificati validi, 802 rifiuti, 138 sorgenti non idonee e 10
+esclusioni. Restano 382 segnalazioni di volume già presenti
+(37, 43 e 302). Nelle catene coincidono i dati numerici di
+115.890 stadi completati, inclusi volumi, baricentri e aree.
+La motivazione riportata nel messaggio cambia in 2.220 registrazioni.
+
+### Limiti delle prove
+
+La ricerca A suddivide in 32 intervalli e raffina il cambio
+di segno per bisezione. Più uscite e rientri nello stesso
+intervallo non sono garantiti. B richiede una catena propagata
+di almeno due bordi. Si attiva durante la costruzione locale,
+prima delle verifiche globali di interferenza. È stata verificata
+l'origine delle facce, senza una verifica esaustiva di tutti i
+riferimenti a spigoli e vertici.
+
+
+La sonda esterna comprendeva ulteriori prove esplorative sulle
+torrette. Fuori dalla matrice della U restano tre rifiuti di
+divisione booleana e un raccordo che raggiunge un altro contorno.
+Nelle tre prove chiuse con foro R4 vicino alla parete, lo svuotamento
+rifiuta il contorno che interseca l'altro bordo. Nell'ordine inverso,
+con foro a 4 mm dalla parete, la sonda segnala un problema sul
+risultato della booleana successiva. Questi casi non sono conteggiati
+come recuperi del foro obliquo sulla nervatura.
+
+Le prove di questa modifica sono locali su Linux. Non sono stati
+eseguiti compilazione, test o prove grafiche su macOS o Windows.
+
 ## Contatti automatici e più campate NURBS del 28 dicembre
 
 In **Riempimento** o **Superficie tra curve** lasciare il contorno

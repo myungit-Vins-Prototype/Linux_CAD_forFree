@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+29/12/2026 · [Raccordi rientranti](sformo-verifiche.md#raccordi-rientranti-del-29-dicembre). fk_blend_surface segue la prima uscita del contatto. fk_blend prolunga la parete localmente al bisogno. fk_body_check verifica anche i tratti di un singolo contorno. fk_draft_constant ripristina le due famiglie di raccordi secondo la modalità richiesta. fk_shell ricalcola il taglio del foro obliquo sulla cavità.
+
 28/12/2026 · [Contatti automatici e più campate](sformo-verifiche.md#contatti-automatici-e-più-campate-nurbs-del-28-dicembre). fk_blend_triangle ricava le linee dai cicli liberi o dalle tangenze isolate lungo giunzioni comuni. fk_fill risolve la rete G1 anche attraverso nodi di bordo e di superficie. Le due funzioni di superficie accettano tre appoggi senza contorno.
 
 28/12/2026 · [Calotte oblique](sformo-verifiche.md#calotta-tra-un-cono-e-due-cilindri-obliqui). fk_cap_sector rende comuni a Sformo e Svuota le grandezze del settore. fk_cap_offset controlla le curvature anche fuori dal quarto di cerchio.
