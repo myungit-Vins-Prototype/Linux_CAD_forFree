@@ -14,6 +14,78 @@ static void sketchPieceRegressions() {
         return std::count_if(s.geometricConstraints.begin(), s.geometricConstraints.end(),
                              [=](const auto &c) { return c.type == type; });
     };
+    {
+        // Due tangenti esterne fra Ø50 e Ø6. Un piccolo scarto lungo la
+        // tangente può lasciare le due distanze esatte alla precisione del solver.
+        const auto belt = [](double shift, double radial, bool reverse) {
+            SketchObject s;
+            const QPointF center(20., 28.);
+            for (int i : {0, 1}) {
+                CurveObject circle;
+                circle.tool = DrawingTool::Circle;
+                const auto p = i ? center : QPointF();
+                circle.controlPoints = {p, p + QPointF(i ? 3. : 25., 0.)};
+                s.curves.append(circle);
+            }
+            for (int sign : {1, -1}) {
+                const double a = std::atan2(28., 20.) + sign * std::acos(22. / std::hypot(20., 28.));
+                const QPointF n(std::cos(a), std::sin(a)), q = center + 3. * n;
+                QPointF p = 25. * n;
+                p += shift * (q - p) / QLineF(p, q).length() + radial * n;
+                s.segments.append(reverse ? SketchSegment{q, p} : SketchSegment{p, q});
+            }
+            for (int i : {0, 1}) {
+                s.geometricConstraints.append(makeConstraint(s, T::Diameter, {{1, i, -1}}));
+                s.geometricConstraints.append(makeConstraint(s, T::Fix, {{1, i, 0}}));
+                for (int j : {0, 1}) {
+                    s.geometricConstraints.append(makeConstraint(s, T::PointOnCurve, {{0, j, reverse ? 1 - i : i}, {1, i, -1}}));
+                    s.geometricConstraints.append(j ? makeConstraint(s, T::Tangent, {{1, i, -1}, {0, j, -1}})
+                                                   : makeConstraint(s, T::Tangent, {{0, j, -1}, {1, i, -1}}));
+                }
+            }
+            return s;
+        };
+        const auto exact = belt(0., 0., false);
+        const auto left = exact.segments[0].first, right = exact.segments[1].first;
+        const QPointF pick(15., 20.);
+        for (bool reverse : {false, true}) for (double radial : {0., 1.e-8, -1.e-8})
+            for (double shift : {0., -1.e-4, 1.e-4, 5.e-4}) for (bool saved : {false, true}) {
+                auto s = belt(shift, radial, reverse);
+                if (saved) s = reread(s);
+                else require(solveSketch(s).ok && analyzeSketch(s).degreesOfFreedom == 0,
+                             "tangenti vincolate ai due cerchi senza scorrimento degli estremi");
+                const auto preview = trimPreview(s, {1, 0}, pick);
+                require(!preview.isEmpty() && QLineF(preview.front(), right).length() < 1.e-7
+                    && QLineF(preview.back(), left).length() < 1.e-7, "anteprima limitata ai due contatti tangenti");
+                const auto cut = trimSketchEntity(s, {1, 0}, pick);
+                require(cut.error.isEmpty() && cut.warning.isEmpty() && s.curves.size() == 2
+                    && s.curves[0].tool == DrawingTool::Arc && s.curves[1].tool == DrawingTool::Circle
+                    && solveSketch(s).ok && analyzeSketch(s).degreesOfFreedom == 0
+                    && count(s, T::Tangent) == 4 && count(s, T::Diameter) == 2,
+                    "Taglia conserva l'arco maggiore, le tangenze e i diametri");
+                const auto &points = s.curves[0].controlPoints;
+                require(QLineF(points.at(1), left).length() < 1.e-7 && QLineF(points.at(2), right).length() < 1.e-7,
+                        "estremi dell'arco nei punti di tangenza analitici");
+            }
+        {
+            auto wrong = exact;
+            wrong.segments[0].first += QPointF(0., 1.);
+            require(trimPreview(wrong, {1, 0}, pick).isEmpty()
+                && !trimSketchEntity(wrong, {1, 0}, pick).error.isEmpty() && wrong.curves.size() == 2,
+                "un vincolo incoerente non autorizza la cancellazione del cerchio");
+            SketchObject secant;
+            secant.curves = {exact.curves.front()};
+            const double y = 25. - 1.e-6, x = std::sqrt((25. - y) * (25. + y));
+            secant.segments.append({{-2., y}, {2., y}});
+            const auto preview = trimPreview(secant, {1, 0}, {0., 25.});
+            require(!preview.isEmpty() && std::abs(preview.front().x() - x) < 1.e-7
+                && std::abs(preview.back().x() + x) < 1.e-7, "secante quasi tangente con due intersezioni distinte");
+            secant.segments.append({{1., 25.}, {5., 25.}});
+            secant.geometricConstraints.append(makeConstraint(secant, T::Tangent, {{0, 1, -1}, {1, 0, -1}}));
+            require(trimPreview(secant, {1, 0}, {0., 25.}) == preview,
+                    "il contatto sul prolungamento della tangente non taglia");
+        }
+    }
     const auto disk = [] {
         SketchObject s;
         CurveObject c;

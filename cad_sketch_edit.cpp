@@ -25,6 +25,7 @@ namespace ForgeCad {
 namespace {
 
 double connectionTolerance() { return sketchConnectionTolerance(); }
+constexpr double kIntersectionTolerance = 1.e-9;
 constexpr double kTwoPi = 2.0 * M_PI;
 
 double length(const QPointF &p) { return std::hypot(p.x(), p.y()); }
@@ -187,12 +188,22 @@ struct Crossing {
 };
 
 // Intersezioni ordinate e deduplicate, con l'identità dell'entità raggiunta.
-QVector<Crossing> crossings(const Geometry &g, const std::vector<CuttingEdge> &others) {
+QVector<Crossing> crossings(const Geometry &g, const std::vector<CuttingEdge> &others,
+                            const QHash<int, double> &lineContacts = {}) {
     QVector<Crossing> hits;
     const Kernel::ProfileSegment curve = g.bounded();
     for (const CuttingEdge &other : others) {
+        if (other.entity.kind == 0) {
+            const auto contact = lineContacts.constFind(other.entity.index);
+            if (contact != lineContacts.cend()) {
+                // Il vincolo definisce una radice doppia. Due radici
+                // numeriche ai suoi lati non delimitano un nuovo tratto.
+                if (contact.value() <= g.last) hits.append({contact.value(), other.entity});
+                continue;
+            }
+        }
         try {
-            const auto result = Kernel::intersectCurves(*curve.curve, curve.range, *other.span.curve, other.span.range, 1e-9);
+            const auto result = Kernel::intersectCurves(*curve.curve, curve.range, *other.span.curve, other.span.range, kIntersectionTolerance);
             for (const auto &point : result.points)
                 hits.append(Crossing{parameterOf(g, toPoint(point.point), point.s), other.entity});
         } catch (const std::exception &) {
@@ -758,14 +769,75 @@ QVector<int> composeEntityMaps(const QVector<int> &first, const QVector<int> &se
     return result;
 }
 
+// Il vecchio risolutore poteva lasciare l'estremo appena corto o
+// lungo sulla tangente pur soddisfacendo entrambe le distanze. Risolvere
+// sulla copia solo quando il punto di contatto esplicito lo richiede.
+// Anteprima e conferma devono usare la stessa geometria.
+QString trimContacts(SketchObject &work, SketchEntity entity, Geometry &g, QHash<int, double> &contacts) {
+    if (g.shape != Shape::Circle && g.shape != Shape::Arc) return {};
+    const ConstraintRef circle{entity.kind, entity.index, -1};
+    QHash<int, int> lines;
+    for (const auto &c : std::as_const(work.geometricConstraints)) {
+        if (c.type != ConstraintType::Tangent) continue;
+        const auto &line = c.first == circle ? c.second : c.first;
+        if ((c.first == circle || c.second == circle) && line.kind == 0 && line.point < 0
+            && line.element >= 0 && line.element < work.segments.size())
+            lines.insert(line.element, -1);
+    }
+    if (lines.isEmpty()) return {};
+    for (const auto &c : std::as_const(work.geometricConstraints)) {
+        if (c.type != ConstraintType::PointOnCurve || !(c.second == circle) || c.first.kind != 0
+            || c.first.point < 0 || c.first.point > 1) continue;
+        auto it = lines.find(c.first.element);
+        if (it != lines.end()) it.value() = c.first.point;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        contacts.clear();
+        bool resolve = false;
+        for (auto it = lines.cbegin(); it != lines.cend(); ++it) {
+            const auto &line = work.segments.at(it.key());
+            const double length = distance(line.first, line.second);
+            if (length <= connectionTolerance()) {
+                if (it.value() >= 0) return QStringLiteral("Taglia: segmento tangente di lunghezza nulla.");
+                continue;
+            }
+            const auto u = (line.second - line.first) / length;
+            const double t = QPointF::dotProduct(g.center - line.first, u);
+            const auto foot = line.first + t * u;
+            const double gap = std::abs(distance(foot, g.center) - g.radius);
+            if (it.value() >= 0) {
+                const auto end = it.value() ? line.second : line.first;
+                if (gap > connectionTolerance() || std::abs(distance(end, g.center) - g.radius) > connectionTolerance())
+                    return QStringLiteral("Taglia: verificare i vincoli di tangenza sul cerchio o sull'arco.");
+                if (distance(foot, end) > connectionTolerance()) {
+                    resolve = true;
+                    break;
+                }
+            } else if (t < 0. || t > length || gap > kIntersectionTolerance) {
+                // Una tangenza fra supporti non prolunga il segmento.
+                continue;
+            }
+            contacts.insert(it.key(), parameterOf(g, foot, 0.));
+        }
+        if (!resolve) return {};
+        if (pass) break;
+        const auto solved = solveSketch(work);
+        if (!solved.ok) return solved.error.isEmpty() ? QStringLiteral("Taglia: tangenza non risolta.") : solved.error;
+        g = geometryOf(work, entity);
+        if (!g.valid()) break;
+    }
+    return QStringLiteral("Taglia: il punto vincolato non coincide con la tangenza.");
+}
+
 // Tratto che il taglio toglie (sul cerchio hi puo' superare 2 pi).
 struct TrimSpan {
     Crossing lo, hi;
     bool all = false;
 };
 
-TrimSpan trimSpan(const SketchObject &sketch, SketchEntity entity, const Geometry &g, const QPointF &pick) {
-    const auto hits = crossings(g, cutters(sketch, entity));
+TrimSpan trimSpan(const SketchObject &sketch, SketchEntity entity, const Geometry &g, const QPointF &pick,
+                  const QHash<int, double> &contacts) {
+    const auto hits = crossings(g, cutters(sketch, entity), contacts);
     const double t = project(g, pick);
     TrimSpan span{{g.first, {}}, {g.last, {}}};
     if (g.closed()) {
@@ -1175,9 +1247,12 @@ SketchEditResult trimSketchEntity(SketchObject &sketch, SketchEntity entity, con
     SketchEditResult result;
     result.error = explodePolygon(work, entity, pick, &result);
     if (!result.error.isEmpty()) return result;
-    const Geometry g = geometryOf(work, entity);
+    Geometry g = geometryOf(work, entity);
     if (!g.valid()) return {unsupported(work, entity, QStringLiteral("Taglia")), {}};
-    const TrimSpan span = trimSpan(work, entity, g, pick);
+    QHash<int, double> contacts;
+    result.error = trimContacts(work, entity, g, contacts);
+    if (!result.error.isEmpty()) return result;
+    const TrimSpan span = trimSpan(work, entity, g, pick, contacts);
     QVector<Piece> pieces;
     if (!span.all) {
         if (g.closed()) {
@@ -1209,9 +1284,10 @@ SketchEditResult trimSketchEntity(SketchObject &sketch, SketchEntity entity, con
 QVector<QPointF> trimPreview(const SketchObject &sketch, SketchEntity entity, const QPointF &pick) {
     SketchObject work = sketch;
     if (!explodePolygon(work, entity, pick).isEmpty()) return {};
-    const Geometry g = geometryOf(work, entity);
-    if (!g.valid()) return {};
-    const TrimSpan span = trimSpan(work, entity, g, pick);
+    Geometry g = geometryOf(work, entity);
+    QHash<int, double> contacts;
+    if (!g.valid() || !trimContacts(work, entity, g, contacts).isEmpty()) return {};
+    const TrimSpan span = trimSpan(work, entity, g, pick, contacts);
     QVector<QPointF> samples;
     const int count = g.shape == Shape::Segment ? 1 : 64;
     const double lo = span.lo.parameter, hi = span.hi.parameter;

@@ -57,6 +57,57 @@ raggio o diametro si chiede di conservarne una prima di procedere.
   una nuova selezione. Non si sceglie il vicino più prossimo. Non è stata
   dimostrata la copertura di ogni altra funzione o di nomi storici opachi.
 
+## Taglia fra due segmenti tangenti
+
+Per togliere il tratto fra due contatti, passare sul corpo dell'arco e
+controllare che il rosso termini sulle due tangenti. Basta un clic. Quando
+arco e segmento si trovano sullo stesso pixel, spostarsi verso il centro
+del tratto oppure ingrandire la vista.
+
+Con **Punto sull'entità** sull'estremo di un segmento e **Tangente** sullo
+stesso cerchio o arco, l'estremo è il punto di contatto. La distanza dalla
+retta e il raggio da soli misurano uno spostamento lungo la tangente solo
+al secondo ordine. Nel riproduttore bastava uno scarto lungo la retta di
+circa 0,000015 mm per perdere il contatto pur avendo un residuo di circa
+4 × 10⁻¹² mm. Prima della modifica, dopo il calcolo dei vincoli 12 varianti
+su 24 avrebbero eliminato il cerchio intero.
+
+- In `cad_constraints.cpp` il risolutore impone la perpendicolarità fra
+  segmento e raggio nel punto vincolato. Il vincolo di appartenenza continua
+  a determinare la distanza dal centro.
+- In `cad_sketch_edit.cpp` anteprima e clic usano la proiezione del centro
+  sulla tangente come radice doppia. Per uno schizzo precedente con estremo
+  leggermente corto o lungo, Taglia risolve i vincoli su una copia se le
+  distanze dal cerchio sono già entro la tolleranza di connessione. Se i
+  vincoli dichiarati sul punto sono incoerenti il taglio si ferma.
+  L'anteprima lascia intatto lo schizzo. Una semplice tangenza fra supporti
+  non prolunga il segmento. Le secanti senza vincolo mantengono le normali
+  intersezioni. Nessuna tolleranza modificata.
+
+Prove Linux su ricostruzione dalla schermata con Ø50 e Ø6 e interasse
+(20, 28) mm, con ascissa ricavata dalla scala dell'immagine. I centri sono
+fissati per controllare i gradi di libertà. In `tests/test_sketch_pieces.h`
+si verificano 24 varianti risolte e 24 rilette prima del taglio, nei due
+versi dei segmenti. Restano l'arco maggiore, il cerchio piccolo, i due
+diametri e le quattro tangenze, con zero gradi di libertà. Controlli anche
+su secante quasi tangente, contatto esterno al segmento e dati incoerenti.
+
+Controprova locale aggiuntiva con 36 rotazioni, traslazione (1050, −2380) mm,
+due versi, tre scarti longitudinali, cerchio o arco di partenza. In tutti
+i 432 casi estremi dell'anteprima entro 10⁻⁷ mm dai contatti analitici,
+numero di pezzi atteso e vincoli risolti dopo il taglio. In una finestra
+Wayland con OpenGL ed eventi Qt simulati sono state controllate sei posizioni
+visibili dell'arco, il taglio diretto senza trascinamento, Annulla e Ripeti.
+Le linee grigie mostrate fra i punti di controllo dell'arco sono guide della
+vista e non aggiungono segmenti al profilo. Nessuna prova fisica col mouse,
+su macOS o su Windows.
+
+Dopo la correzione sono passati i 210 test dell'applicazione Linux, 209 con
+CTest e la prova OpenGL separatamente su Wayland. Il rapporto sui 23 PRT è
+identico byte per byte al precedente, con 382 lavorazioni e 249 volumi.
+Restano i 10 errori di ricostruzione di `Flacone3.prt` e i 3 di
+`prova con loft.prt`. Nessun errore nelle proprietà di massa.
+
 ## Verifiche Linux del 29 dicembre 2026
 
 Il riproduttore originario dava 0 → 0 → 2 gradi di libertà e raggi 50 e 40 mm.

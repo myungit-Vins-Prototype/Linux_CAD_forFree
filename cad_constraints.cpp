@@ -318,6 +318,21 @@ TangentContact tangentContact(const SketchObject &sketch, const SketchConstraint
             return contact;
         }
     }
+    // Un estremo di segmento dichiarato sul cerchio è già il punto
+    // comune. La sola distanza retta-centro non ne determina bene la
+    // posizione lungo la tangente (errore di secondo ordine). Usare la
+    // perpendicolarità al raggio nello stesso punto, come per Coincidente.
+    const auto a = shapeOf(sketch, c.first), b = shapeOf(sketch, c.second);
+    if ((a == Shape::Line && b == Shape::Circle) || (a == Shape::Circle && b == Shape::Line)) {
+        const auto &line = a == Shape::Line ? c.first : c.second;
+        const auto &circle = a == Shape::Line ? c.second : c.first;
+        const auto tool = sketch.curves.at(circle.element).tool;
+        if (line.kind == 0 && (tool == DrawingTool::Circle || tool == DrawingTool::Arc)) {
+            for (const auto &k : sketch.geometricConstraints)
+                if (k.type == ConstraintType::PointOnCurve && k.second == circle && onTangentShape(sketch, k.first, line))
+                    return {true, k.first, k.first};
+        }
+    }
     // La coincidenza e' transitiva: gli estremi possono condividere un punto
     // di costruzione senza un vincolo diretto fra le due entita'. Si segue
     // soltanto il grafo dei vincoli espliciti, mai la vicinanza geometrica.
