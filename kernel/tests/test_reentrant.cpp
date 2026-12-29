@@ -156,6 +156,25 @@ FK_TEST(SingleContourInteriorCrossing) {
     FK_CHECK(issues.size() == 1 && issues.front().code == CheckCode::LoopsCross);
 }
 
+FK_TEST(SingleContourAdjacentSecondCrossing) {
+    // Il segmento e l'arco sono consecutivi in (0,0), ma si incrociano
+    // di nuovo in (4,0). La sola adiacenza non giustifica l'esclusione.
+    const std::vector<Vec3> vertices{{6, 0, 0}, {0, 0, 0}, {2, 2, 0}};
+    const Vec3 last = vertices[0] - vertices[2];
+    const std::vector<Body::BuildEdge> edges{
+        {0, 1, std::make_shared<Line<3>>(vertices[0], Vec3(-1, 0, 0)), {0, 6}, 0},
+        {1, 2, std::make_shared<Circle<3>>(Vec3(2, 0, 0), Vec3(-1, 0, 0), Vec3(0, -1, 0), 2.),
+         {0, 1.5 * kPi}, 0},
+        {2, 0, std::make_shared<Line<3>>(vertices[2], last), {0, norm(last)}, 0}};
+    Body::BuildFace face;
+    face.surface = std::make_shared<Plane>(Frame3());
+    face.loops = {{{0, true, nullptr, 0}, {1, true, nullptr, 0}, {2, true, nullptr, 0}}};
+    auto sheet = Body::buildSheet(vertices, edges, {face});
+    FK_CHECK(computePCurves(sheet) == 0);
+    const auto issues = checkBody(sheet, {true, true});
+    FK_CHECK(issues.size() == 1 && issues.front().code == CheckCode::LoopsCross);
+}
+
 static Body variant(int i, const Transform3 &pose) {
     const bool u = i == 1;
 

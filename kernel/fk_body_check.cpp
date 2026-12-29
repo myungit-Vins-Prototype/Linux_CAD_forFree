@@ -475,6 +475,26 @@ void checkLoopCrossings(const Body &body, Report &report) {
             EdgeId edge;
             std::array<VertexId, 2> ends;
         };
+        // Una traccia UV può partire sfalsata rispetto
+        // alla curva spaziale. Se il tratto fino al punto
+        // di incontro è ancora nel vertice comune, manca
+        // un secondo punto topologicamente distinto.
+        const auto withinSharedVertex = [&](const Piece &piece, double t, const Piece &other, const Vec3 &point) {
+            const Edge &edge = body.edge(piece.edge);
+            if (!edge.curve) return false;
+            for (int i = 0; i < 2; ++i) {
+                const VertexId v = piece.ends[i];
+                if (v != other.ends[0] && v != other.ends[1]) continue;
+                const Vec3 origin = body.vertex(v).point;
+                const double budget = vertexTolerance(body, v, edge.tolerance);
+                if (distance(point, origin) > budget) continue;
+                const Interval arc = i == 0 ? Interval{piece.range.lo, t} : Interval{t, piece.range.hi};
+                const Vec3 end = edge.curve->point(i == 0 ? piece.range.lo : piece.range.hi);
+                if (arc.length() >= 0. &&
+                    distance(end, origin) + arcLength(*edge.curve, arc) <= budget) return true;
+            }
+            return false;
+        };
         std::vector<std::vector<Piece>> loops;
         double size = 0.0;
         bool missingPCurve = false;
@@ -624,6 +644,7 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                     // Un vertice comune ai due loop (loop che si toccano in un vertice) non conta.
                                     if (sharedVertex(point)) continue;
                                     if (incident) {
+                                        if (withinSharedVertex(p, hit.s, q, point) || withinSharedVertex(q, hit.t, p, point)) continue;
                                         // In prossimità di un vertice tangente il solutore
                                         // restituisce anche punti a distanza UV entro il
                                         // residuo. Un secondo incrocio deve cambiare lato.
