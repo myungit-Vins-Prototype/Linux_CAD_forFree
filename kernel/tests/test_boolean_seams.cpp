@@ -11,6 +11,7 @@
 #include "fk_tessellate.h"
 #include "fk_transform.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -40,6 +41,123 @@ void checkSeam(const Body &body) {
     }
     require(found, "la prova deve conservare una cucitura esplicita");
 }
+
+// Impronte complanari sul piano z=0. L'intersezione regolarizzata è vuota,
+// indipendentemente da quanto sporge il disco oltre il bordo della base.
+void checkTangentJoint() {
+    enum EdgeKind { Line, Internal, External };
+    const auto at = [](double x, double y, double z) { return Frame3({x,y,z}, {0,0,1}, {1,0,0}); };
+    // Integrale da 0 a x della semicirconferenza superiore.
+    const auto segment = [](double x, double r) {
+        return .5 * (x * std::sqrt(r*r - x*x) + r*r * std::asin(x/r));
+    };
+    const auto reread = [](const Body &b) { return readBodyBinary(writeBodyBinary(b)); };
+    const auto rotation = Transform3::rotation({12,-23,7}, {1,2,.3}, .42);
+    BooleanOptions options;
+    options.threads = 1;
+    for (EdgeKind kind : {Line, Internal, External})
+    for (double s : {-5e-6, -1.01e-6, -.99e-6, -1.01e-7, -.99e-7, 0., .99e-7, 1.01e-7,
+                     .2e-6, .5e-6, .99e-6, 1e-6, 1.01e-6, 1.1e-6, 1.5e-6, 2e-6, 3e-6, 4e-6, 5e-6, 1e-5})
+    for (bool rotated : {false, true}) {
+        const auto pose = [&](const Body &b) { return rotated ? reread(transformBody(b, rotation)) : b; };
+        const auto run = [&](const Body &a, const Body &b, BooleanOperation op, double expected, bool both) {
+            BodyHistory history;
+            Body result = booleanOperation(a, b, op, options, &history);
+            require(history.operandCount() == 2, "genealogia incompleta");
+            const Body *inputs[] = {&a, &b};
+            unsigned sources = 0;
+            for (FaceId face : result.faces()) {
+                const auto &links = history.origins(EntityKind::Face, face.index);
+                require(history.isDeclared(EntityKind::Face, face.index) && !links.empty(), "faccia senza origine");
+                for (const auto &link : links) {
+                    require(link.operand >= 0 && link.operand < 2 && link.kind == EntityKind::Face &&
+                            inputs[link.operand]->contains(FaceId{link.index}), "origine della faccia non valida");
+                    sources |= 1u << link.operand;
+                }
+            }
+            if (op == BooleanOperation::Intersect) {
+                require(result.faces().empty() && result.edges().empty() && result.vertices().empty(),
+                        "intersezione di solo contatto non vuota");
+                for (int i : {0, 1}) for (FaceId f : inputs[i]->faces())
+                    require(history.deleted(EntityKind::Face, i, f.index), "faccia di contatto non eliminata");
+            } else {
+                require(both ? sources == 3 : (sources & 1u) != 0, "operando perso");
+                const auto check = [&](const Body &out) {
+                    require(!out.isSheet() && out.shells().size() == 1, "giunto non solido o disconnesso");
+                    require(checkBody(out, {true,true,true}).empty(), "contorni del giunto non validi");
+                    require(std::fabs(massProperties(out, 1e-9).volume - expected) <= 1e-7, "volume del giunto errato");
+                };
+                check(result);
+                if (rotated) {
+                    result = reread(result);
+                    check(result);
+                }
+            }
+            return result;
+        };
+        options.unifySameDomain = true;
+        bool reverse = false;
+        try {
+            const double diskVolume = 3*kPi*40*40;
+            const double baseVolume = kind == Line ? 500*(90-s) : kind == Internal ? 5*kPi*70*70 :
+                                      5*(120*(178-s) - 2*segment(60,108));
+            const Body base = kind == Line ? pose(makeBox(at(-50,-50,-5), 90-s,100,5)) :
+                kind == Internal ? pose(makeCylinder(at(0,0,-5),70,5)) :
+                run(pose(makeBox(at(-30,-60,-5),100,120,5)), pose(makeCylinder(at(148-s,0,-10),108,20)),
+                    BooleanOperation::Subtract, baseVolume, true);
+            const Body disk = pose(makeCylinder(at(kind == Internal ? 30+s : 0,0,0),40,3));
+            const Body cutter = pose(makeBox(at(32,-24,-40),3,4,60));
+            // Nella base il taglio è intero. Nel disco non traslato termina a y=-20.
+            const double x = std::sqrt(1200.);
+            const double removed = 5*12 + 3*(kind == Internal ? 12 : segment(x,40) - segment(32,40) - 20*(x-32));
+            for (bool unify : {true,false}) for (bool swap : {false, true}) {
+                options.unifySameDomain = unify;
+                reverse = swap;
+                const Body &a = reverse ? disk : base, &b = reverse ? base : disk;
+                run(a, b, BooleanOperation::Intersect, 0, false);
+                run(a, b, BooleanOperation::Subtract, reverse ? diskVolume : baseVolume, false);
+                const Body joined = run(a, b, BooleanOperation::Unite, baseVolume + diskVolume, true);
+                if (kind == External && s >= .2e-6 && s <= 4e-6)
+                    for (auto e : joined.edges())
+                        require(joined.edge(e).tolerance <= linearResolution(), "lente sostituita da una cucitura tollerante");
+                run(joined, cutter, BooleanOperation::Subtract, baseVolume + diskVolume - removed, true);
+            }
+        } catch (const std::exception &) {
+            std::cerr << "Giunto " << kind << ", s=" << s << ", rotazione=" << rotated << ", BA=" << reverse << '\n';
+            throw;
+        }
+    }
+}
+
+// Il vertice (32,-24) del blocco cade sul cerchio di raggio 40.
+// Poco sopra, un contatto distinto genera un nuovo lato molto corto.
+void checkShortCut() {
+    const auto pose = Transform3::translation({145,-500,320}) * Transform3::rotation({}, {1,2,-3}, .628);
+    for (double delta : {-1.2e-6, 0., .9e-6, 1.02536e-6, 1.99e-6, 2.01e-6})
+    for (bool rotated : {false,true}) for (bool unify : {false,true}) {
+        const double r = 40 + delta;
+        const auto place = [&](const Body &b) {
+            return rotated ? readBodyBinary(writeBodyBinary(transformBody(b,pose))) : b;
+        };
+        const Body disk = place(makeCylinder(Frame3({0,0,-23},{0,0,1},{1,0,0}), r, 2));
+        const Body tool = place(makeBox(Frame3({32,-24,-40},{0,0,1},{1,0,0}), 3, 4, 60));
+        const auto section = [r](double y) {
+            return .5 * (y*std::sqrt(r*r-y*y) + r*r*std::asin(y/r)) - 32*y;
+        };
+        const double low = std::max(-24., -std::sqrt(r*r-32*32.));
+        const double volume = 2 * (kPi*r*r - (section(-20) - section(low)));
+        BooleanOptions options;
+        options.unifySameDomain = unify;
+        BodyHistory history;
+        const auto cut = booleanOperation(disk, tool, BooleanOperation::Subtract, options, &history);
+        for (auto f : cut.faces())
+            require(!history.origins(EntityKind::Face,f.index).empty(), "faccia del taglio senza origine");
+        const auto copy = readBodyBinary(writeBodyBinary(cut));
+        require(checkBody(copy, {true,true,true}).empty(), "contorno non valido nel taglio radente");
+        require(std::abs(massProperties(copy, 1e-9).volume - volume) < 1e-7, "volume del taglio radente errato");
+    }
+}
+
 
 void checkCoincidentJoint() {
     const auto section = [](std::vector<Vec3> points) {
@@ -158,6 +276,8 @@ int main() {
             }
         }
         checkCoincidentJoint();
+        checkTangentJoint();
+        checkShortCut();
         std::cout << "PASS giunto complanare e cucitura loft: unione/intersezione/differenza, ordini, UV, volumi, genealogia, mesh, STEP e parallelismo\n";
         return 0;
     } catch (const std::exception &e) {

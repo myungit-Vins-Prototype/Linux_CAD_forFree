@@ -271,7 +271,7 @@ private:
     std::vector<Node> nodes_;
 };
 
-enum class BooleanPass { Standard, BoundarySubstitution, PreserveCoincidentEnds, GeometricSplits };
+enum class BooleanPass { Standard, BoundarySubstitution, PreserveCoincidentEnds, GeometricSplits, SeparateContacts };
 
 class BooleanBuilder {
 public:
@@ -313,6 +313,7 @@ public:
     Body run(BodyHistory *history);
     bool usedBoundarySubstitution() const { return usedBoundary_; }
     bool failedNearSplit() const { return failedNearSplit_.load(); }
+    bool hasCloseContacts() const { return closeContacts_.load(); }
     bool failedCoincidentAssembly() const { return failedCoincidentAssembly_; }
     Body clipFace(bool positive, BodyHistory *history);
     Body adjacentRun(BodyHistory *history) { adjacentOnly_ = true; return run(history); }
@@ -334,6 +335,7 @@ private:
     detail::CheckReuse *reuse_ = detail::CheckReuse::active;
     BooleanPass pass_;
     bool usedBoundary_ = false;
+    mutable std::atomic<bool> closeContacts_{false};
     bool failedCoincidentAssembly_ = false;
     mutable std::atomic<bool> failedNearSplit_{false};
     double splitEndpointTolerance() const {
@@ -466,8 +468,11 @@ std::vector<Interval> BooleanBuilder::splitRange(const Curve<3> &curve, const In
     const double endpointTolerance = splitEndpointTolerance();
     auto samePoint = [&](double s, double t) {
         const Vec3 origin = curve.point(s);
-        return distance(origin, curve.point(t)) <= endpointTolerance
+        const double gap = distance(origin, curve.point(t));
+        const bool same = gap <= endpointTolerance
             && distance(origin, curve.point(0.5 * (s + t))) <= endpointTolerance;
+        if (same && gap > linearResolution()) closeContacts_ = true;
+        return same;
     };
     std::vector<double> unique;
     for (double t : parameters)
@@ -1668,11 +1673,40 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
     // due cicli avvolti nelle due direzioni (i cerchi di Villarceau di un
     // piano bitangente) delimita un disco "pizzicato": resta un ciclo solo.
     const bool doublyPeriodic = surface.isUPeriodic() && surface.isVPeriodic();
-    auto windsBothWays = [&](const std::vector<int> &sequence) {
+    auto measureCycle = [&](const std::vector<int> &sequence) {
         Cycle probe;
         for (int h : sequence) probe.pieces.push_back(halfEdges[h]);
         finishCycle(face.surface, face.sense, probe, polygonSamples);
+        return probe;
+    };
+    auto windsBothWays = [&](const std::vector<int> &sequence) {
+        const auto probe = measureCycle(sequence);
         return probe.wrap != 0 && probe.wrapV != 0;
+    };
+    // Se il bordo esterno di una faccia piana tocca un foro in un
+    // solo nodo tangente, il contorno passa due volte per quel nodo.
+    // Scinderlo in due cicli duplicherebbe il vertice comune.
+    auto tangentHole = [&](const std::vector<int> &inner, const std::vector<int> &outer) {
+        const int node = from[inner.front()];
+        if (!isPlane(surface) || !useChords[node]) return false;
+        const Vec3 point = halfEdges[inner.front()].start();
+        auto singleVisit = [&](const std::vector<int> &part) {
+            int visits = 0;
+            for (int h : part) {
+                if (from[h] == node) {
+                    ++visits;
+                    if (visits > 1 || distance(halfEdges[h].start(), point) > linearResolution()) return false;
+                }
+                if (to[h] == node && distance(halfEdges[h].end(), point) > linearResolution()) return false;
+            }
+            return visits == 1;
+        };
+        if (!singleVisit(inner) || !singleVisit(outer)) return false;
+        std::set<int> seen;
+        for (int h : inner) seen.insert(from[h]);
+        for (int h : outer) if (from[h] != node && seen.count(from[h])) return false;
+        const double a = measureCycle(inner).area, b = measureCycle(outer).area;
+        return a * b < 0 && a + b > 0;
     };
     // Nei poli un contorno che ci ripassa (i rami di un contatto di ordine
     // superiore nel polo, tangenti tra loro) non si divide: nello spazio
@@ -1685,6 +1719,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
                     std::vector<int> inner(sequence.begin() + i, sequence.begin() + j), outer(sequence.begin(), sequence.begin() + i);
                     outer.insert(outer.end(), sequence.begin() + j, sequence.end());
                     if (doublyPeriodic && (windsBothWays(inner) || windsBothWays(outer))) continue;
+                    if (tangentHole(inner, outer)) continue;
                     addCycle(inner);
                     addCycle(outer);
                     return;
@@ -1981,7 +2016,12 @@ Location BooleanBuilder::classify(const SubFace &subFace, const SolidClassifier 
             if (coincidentFaces) *coincidentFaces = std::move(origins);
             return true;
         });
-        if (!ok) throw std::domain_error("booleanOperation: classificazione di un pezzo complanare non riuscita");
+        if (!ok) {
+            // Una lente più stretta del passo minimo di interiorPoint
+            // può non contenere alcun punto classificabile a questa scala.
+            closeContacts_ = true;
+            throw std::domain_error("booleanOperation: classificazione di un pezzo complanare non riuscita");
+        }
         if (found) return on;
     }
 
@@ -2007,7 +2047,10 @@ Location BooleanBuilder::classify(const SubFace &subFace, const SolidClassifier 
         result = location == PointLocation::Inside ? Location::In : Location::Out;
         return true;
     });
-    if (!ok) throw std::domain_error("booleanOperation: classificazione di un pezzo di faccia non riuscita");
+    if (!ok) {
+        if (isPlane(surface)) closeContacts_ = true;
+        throw std::domain_error("booleanOperation: classificazione di un pezzo di faccia non riuscita");
+    }
     return result;
 }
 
@@ -2482,7 +2525,7 @@ void BooleanBuilder::collectCuts(std::map<int, std::vector<Piece>> (&cuts)[2]) {
     double magnitude=1.;
     for(const auto &box:bounds_)if(!box.isEmpty())magnitude=std::max({magnitude,norm(box.lo),norm(box.hi)});
     const double roundoff=512*std::numeric_limits<double>::epsilon()*magnitude;
-    snapNearEnds();
+    if (pass_ != BooleanPass::SeparateContacts) snapNearEnds();
 
     // La fusione degli estremi può lasciare il parametro dell'ellisse
     // sul vecchio punto. Se il vertice comune appartiene alla sezione
@@ -2679,6 +2722,7 @@ void BooleanBuilder::snapNearEnds() {
         }
     }
     if (!spread) return;  // gia' tutti entro la tolleranza: niente da fare
+    closeContacts_ = true;
     std::map<std::size_t, std::vector<std::size_t>> groups;
     for (std::size_t i = 0; i < ends.size(); ++i) groups[root(i)].push_back(i);
     std::vector<bool> removed(n, false);
@@ -3227,6 +3271,10 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
                         bool compatible=fitsSurface(piece.curve,piece.range,*face.surface,budget);
                         for(const Surface *owner:edgeSurfaces[std::size_t(index)])
                             if(compatible&&!fitsSurface(piece.curve,piece.range,*owner,budget))compatible=false;
+                        // Se nessuna delle due curve abbinate rispetta entrambi
+                        // gli appoggi, un eventuale fallimento ammette una seconda
+                        // costruzione con i bordi distinti. Non variare il budget.
+                        if (!compatible) closeContacts_ = true;
                         if(compatible) {
                             // Due rappresentazioni dello stesso bordo sono
                             // gia' state abbinate. Il primo candidato puo'
@@ -3476,8 +3524,8 @@ Body BooleanBuilder::assemble(const std::vector<std::pair<SubFace, bool>> &kept,
     }
     installBoundaryPCurves(result);
     tolerantEnds(result);
-    const std::vector<CheckIssue> issues = checkBody(result, {true, pass_ == BooleanPass::PreserveCoincidentEnds || pass_ == BooleanPass::GeometricSplits,
-                                                  pass_ == BooleanPass::GeometricSplits});
+    const bool fullCheck = pass_ == BooleanPass::GeometricSplits || pass_ == BooleanPass::SeparateContacts;
+    const auto issues = checkBody(result, {true, pass_ == BooleanPass::PreserveCoincidentEnds || fullCheck, fullCheck});
     if (!issues.empty())
         throw std::domain_error("booleanOperation: risultato non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
     if (edgeSources) {
@@ -3515,22 +3563,32 @@ Body booleanOperation(const Body &a, const Body &b, BooleanOperation operation, 
         }
     }
     BooleanPass pass = BooleanPass::BoundarySubstitution;
+    bool separateContacts = false;
     for (;;) {
         if (history) *history = BodyHistory();
-        BooleanBuilder builder(a, b, operation, options, pass);
+        auto settings = options;
+        // Il confronto fra tratti con gli stessi estremi ammette fino
+        // a 10 volte la tolleranza di connessione. Nell'ultima prova
+        // anche quel confronto deve restare entro la risoluzione lineare.
+        if (pass == BooleanPass::SeparateContacts)
+            settings.tolerance = std::min(options.tolerance, linearResolution() / 10.);
+        BooleanBuilder builder(a, b, operation, settings, pass);
         try {
             return builder.run(history);
         } catch (const OperationCancelled &) {
             throw;
         } catch (const std::domain_error &) {
             // Ogni prova ricostruisce l'output e la genealogia dagli operandi originali.
-            if (pass == BooleanPass::GeometricSplits) throw;
+            separateContacts = separateContacts || builder.hasCloseContacts();
+            if (pass == BooleanPass::SeparateContacts) throw;
             if (pass == BooleanPass::BoundarySubstitution && builder.usedBoundarySubstitution())
                 pass = BooleanPass::Standard;
-            else if (pass != BooleanPass::PreserveCoincidentEnds && builder.failedCoincidentAssembly())
+            else if (pass != BooleanPass::GeometricSplits && pass != BooleanPass::PreserveCoincidentEnds && builder.failedCoincidentAssembly())
                 pass = BooleanPass::PreserveCoincidentEnds;
-            else if (builder.failedNearSplit())
+            else if (pass != BooleanPass::GeometricSplits && builder.failedNearSplit())
                 pass = BooleanPass::GeometricSplits;
+            else if (separateContacts && !a.isSheet() && !b.isSheet())
+                pass = BooleanPass::SeparateContacts;
             else
                 throw;
         }
