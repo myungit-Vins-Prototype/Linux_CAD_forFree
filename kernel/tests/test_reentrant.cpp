@@ -255,9 +255,43 @@ FK_TEST(ConicalDraftOfCompleteRim) {
         }
 }
 
+// Il singolo bordo selezionato dopo lo sformo non si propaga
+// attraverso il cilindro obliquo il cui offset si annulla.
+int sharpTopSides(const Body &b, Vec3 axis) {
+    int count = 0;
+    for (auto e : b.edges()) {
+        const auto &edge = b.edge(e);
+        const auto &a = b.face(b.finFace(edge.forward)), &c = b.face(b.finFace(edge.backward));
+        if (a.surface->type() != SurfaceType::Plane || c.surface->type() != SurfaceType::Plane)
+            continue;
+        const auto top = [&](const Face &f) {
+            return (f.sense ? 1. : -1.) * dot(f.surface->normal(0, 0), axis) > 1. - angularResolution();
+        };
+        const auto side = [&](const Face &f) {
+            return std::abs(std::abs(dot(f.surface->normal(0, 0), axis)) - std::sin(kPi / 180)) < angularResolution();
+        };
+        if ((top(a) && side(c)) || (top(c) && side(a)))
+            ++count;
+    }
+    return count;
+}
+
+FK_TEST(DraftSingleEdgeAndWholeRimDiffer) {
+    const double a = kPi / 180;
+    auto b = makePrism(Frame3(), elbow, {}, 22);
+    b = draftFaces(b, draftSideFaces(b, up), {}, up, a);
+    std::vector<EdgeId> vertical;
+    for (auto p : elbow)
+        vertical.push_back(nearestEdge(b, {p.x(), p.y(), 8}, .25));
+    b = blendEdges(b, vertical, 3., false);
+    b = blendEdges(b, {nearestEdge(b, {30, 22 * std::tan(a), 22}, 1e-6)}, 3., false);
+    FK_CHECK_NEAR(massProperties(b, 1e-9).volume, 42721.9335, .0005);
+    FK_CHECK(sharpTopSides(b, up) == 5);
+}
+
 FK_TEST(DraftRimOrderAndCollapse) {
     const double a = kPi / 180;
-    for (auto item : {std::array<double, 3>{5., 3., 42111.4777}, {3., 3., 42721.9335}, {3., 4., 42645.1621}}) {
+    for (auto item : {std::array<double, 3>{5., 3., 42111.4777}, {3., 3., 42403.578315595}, {3., 4., 42645.1621}}) {
         const auto input = rounded(false, item[0], item[1]);
         for (const auto &pose : {Transform3(), rotation}) {
             const auto source = readBodyBinary(writeBodyBinary(transformBody(input, pose)));
@@ -266,6 +300,7 @@ FK_TEST(DraftRimOrderAndCollapse) {
             const auto body = draftConstantRadius(source, chosen, pose.applyToPoint({}), axis, a);
             FK_CHECK(checkBody(body, {true, true, true}).empty());
             FK_CHECK_NEAR(massProperties(body, 1e-9).volume, item[2], .0005);
+            FK_CHECK(sharpTopSides(body, axis) == (item[1] > item[0] ? 5 : 0));
             if (item[0] == item[1])
                 FK_CHECK_THROWS(draftFaces(source, chosen, pose.applyToPoint({}), axis, a));
         }

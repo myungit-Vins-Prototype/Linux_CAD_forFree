@@ -17,7 +17,7 @@ struct Fillet {
 };
 // Una guida è nominata dalla coppia di appoggi, senza
 // riaggancio per coordinate. Due tratti con gli stessi appoggi sono ambigui.
-EdgeId sharpEdge(const Body &b, const BodyHistory &h, const Fillet &round) {
+EdgeId sharpEdge(const Body &b, const BodyHistory &h, const Fillet &round, bool required = true) {
     EdgeId found;
     for (auto e : b.edges()) {
         std::set<int> adjacent;
@@ -34,7 +34,7 @@ EdgeId sharpEdge(const Body &b, const BodyHistory &h, const Fillet &round) {
             throw std::domain_error("sformo: più spigoli fra gli stessi appoggi del raccordo");
         found = e;
     }
-    if (!found.valid())
+    if (required && !found.valid())
         throw std::domain_error("sformo: gli appoggi del raccordo non condividono più uno spigolo");
     return found;
 }
@@ -212,6 +212,17 @@ static Body restoreRounds(const Body &input, const std::vector<FaceId> &faces, c
                 complete = true;
         }
     }
+    // Un loop può essere interamente raccordato ma contenere
+    // mitre vive. La propagazione da un singolo bordo le oltrepassa
+    // solo se ciascun fianco ha i due verticali di raccordo.
+    if (complete) {
+        std::map<int,int> incidence;
+        for (int id : axial)
+            for (int support : rounds.at(id).supports) ++incidence[support];
+        for (int id : rims)
+            for (int support : rounds.at(id).supports)
+                if (!caps.count(support) && incidence[support] != 2) complete = false;
+    }
     if (neutral) {
         if (!complete)
             throw std::domain_error("sformo: bordo non interamente raccordato");
@@ -258,11 +269,15 @@ static Body restoreRounds(const Body &input, const std::vector<FaceId> &faces, c
         result = draftFaces(result, sides, origin, direction, angle, &drafted);
         names = detail::transportHistory(drafted, {&names});
     };
+    // Su un cilindro assiale inclinato il suo offset di pari raggio
+    // collassa. Le sfere di vertice si costruiscono insieme ai tre
+    // spigoli dei piani, prima di perdere il vertice comune.
+    const bool simultaneous = !neutral && complete && groups.size()==1;
     const auto restore = [&](bool vertical) {
         for (const auto &[radius, ids] : groups) {
             std::vector<EdgeId> rails;
             for (int id : ids) {
-                if (layered && bool(axial.count(id)) != vertical)
+                if (layered && !simultaneous && bool(axial.count(id)) != vertical)
                     continue;
                 auto e = sharpEdge(result, names, rounds.at(id));
                 names.declareOrigins(EntityKind::Edge, e.index, {{0, EntityKind::Face, id, HistoryRelation::Generated}});
@@ -271,9 +286,9 @@ static Body restoreRounds(const Body &input, const std::vector<FaceId> &faces, c
             if (rails.empty())
                 continue;
             BodyHistory blend;
-            // Al raggio uguale la propagazione della singola guida
-            // chiusa segue anche gli archi dei nuovi raccordi assiali.
-            if (complete && !vertical && rails.size() == rims.size())
+            // Usa una guida unica solo se tutti gli archi
+            // intermedi sono tangenti. Verifica gli appoggi a valle.
+            if (complete && !simultaneous && !vertical && rails.size() == rims.size())
                 rails.resize(1);
             result = blendEdges(result, rails, radius, false, &blend, !junctions.empty());
             names = detail::transportHistory(blend, {&names});
@@ -283,11 +298,17 @@ static Body restoreRounds(const Body &input, const std::vector<FaceId> &faces, c
     // Raggio costante: sforma solo i piani e poi ripristina i due livelli.
     if (!neutral)
         applyDraft();
-    if (layered)
+    if (layered && !simultaneous)
         restore(true);
     if (neutral)
         applyDraft();
     restore(false);
+    // Nessuna coppia di appoggi può ancora condividere lo spigolo
+    // vivo. Un solido valido da solo non prova che la catena sia completa.
+    if (layered)
+        for (int id : collapse)
+            if (rounds.count(id) && sharpEdge(result,names,rounds.at(id),false).valid())
+                throw std::domain_error("sformo: la catena non ha ripristinato tutti i raccordi");
     auto issues = checkBody(result, {true, true, true});
     if (!issues.empty() || result.shells().size() != input.shells().size())
         throw std::domain_error("sformo: il ripristino dei raccordi cambia il guscio");
