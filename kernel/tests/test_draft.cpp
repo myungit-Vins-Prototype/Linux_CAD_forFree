@@ -6354,20 +6354,37 @@ FK_TEST(DraftTriangleOnPentagonalPrism) {
         checkDraftVolume(solid,outside);
         for(double t:{.2,q0-.001,q0+.001,q1-.001,q1+.001}){
             const bool partial=t>q0 && t<q1;
-            try {
-                const auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
-                FK_CHECK(!partial);
-                checkDraftVolume(shell,outside-volume(t));
-                int contacts=0;
-                for(auto id:shell.faces())if(shell.face(id).surface->type()==SurfaceType::BSpline)
-                    for(auto fin:shell.loopFins(shell.face(id).loops.front())){
-                        checkDraftTangency(shell,fin);
-                        ++contacts;
-                    }
-                FK_CHECK(contacts==(t<q0?6:3));
-            } catch(const std::domain_error &e) {
-                FK_CHECK(partial && std::string(e.what()).find("si chiude lungo il percorso")!=std::string::npos);
+            const auto shell=readBodyBinary(writeBodyBinary(shellBody(solid,{},t)));
+            checkDraftVolume(shell,outside-volume(t));
+            int triangles=0,lenses=0,contacts=0;
+            for(auto id:shell.faces()){
+                const auto &face=shell.face(id);
+                if(face.surface->type()!=SurfaceType::BSpline)continue;
+                FK_CHECK(face.loops.size()==1);
+                int cylinders=0,cones=0;
+                for(auto fin:shell.loopFins(face.loops.front())){
+                    checkDraftTangency(shell,fin);
+                    const auto type=shell.face(shell.finFace(shell.otherFin(fin))).surface->type();
+                    cylinders+=type==SurfaceType::Cylinder;
+                    cones+=type==SurfaceType::Cone;
+                    ++contacts;
+                }
+                FK_CHECK(cylinders==2);
+                FK_CHECK(cones==0 || cones==1);
+                if(cones)++triangles;
+                else {
+                    ++lenses;
+                    // I due poli sono distinti e ogni parallelo estremo
+                    // si riduce a un punto. Nessun piede sul cono.
+                    const auto &s=*face.surface;
+                    for(double v:{0.,1.})
+                        FK_CHECK(distance(s.point(0.,v),s.point(1.,v))<=linearResolution());
+                    FK_CHECK(distance(s.point(0.,0.),s.point(0.,1.))>linearResolution());
+                }
             }
+            FK_CHECK(triangles==(t<q0?2:1));
+            FK_CHECK(lenses==(partial?1:0));
+            FK_CHECK(contacts==(t<q0?6:partial?5:3));
         }
     }
 }
