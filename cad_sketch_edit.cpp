@@ -1,5 +1,6 @@
 #include "cad_sketch_edit.h"
 
+#include <QHash>
 #include <QSet>
 
 #include "cad_constraints.h"
@@ -370,10 +371,91 @@ QVector<int> endPoints(const SketchObject &sketch, SketchEntity entity) {
     return {};
 }
 
+void lostConstraint(QString *warning, const SketchConstraint &c) {
+    if (!warning) return;
+    QString text = constraintName(c.type);
+    if (isDimension(c.type)) text += QStringLiteral(" (%1)").arg(c.value, 0, 'g', 12);
+    if (warning->isEmpty()) *warning = QStringLiteral("Vincoli rimossi: ");
+    else *warning += QStringLiteral(", ");
+    *warning += text;
+}
+
+int supportIndex(const SketchObject &sketch, SketchEntity e) {
+    for (int i = 0; i < sketch.supportGroups.size(); ++i) {
+        const auto &group = sketch.supportGroups.at(i);
+        if (group.kind == e.kind && group.members.contains(e.index)) return i;
+    }
+    return -1;
+}
+
+bool supportMember(const SketchObject &sketch, SketchEntity e) {
+    if (e.index < 0 || (e.kind != 0 && e.kind != 1) || sketch.isDivisionPart(e.kind, e.index)
+        || isLinkedSketchEntity(sketch, e.kind, e.index)) return false;
+    if (e.kind == 0) return e.index < sketch.segments.size();
+    return e.index < sketch.curves.size() && sketch.curves.at(e.index).tool == DrawingTool::Arc
+        && sketch.curves.at(e.index).controlPoints.size() == 3;
+}
+
+// Solo proprietà del supporto. Gli estremi, la lunghezza di un tratto e i
+// contatti limitati non identificano un altro punto dopo la cancellazione.
+void transferSupport(SketchObject &sketch, int kind, int source, int destination) {
+    using T = ConstraintType;
+    const auto belongs = [&](const ConstraintRef &r) { return r.kind == kind && r.element == source; };
+    for (auto &c : sketch.geometricConstraints) {
+        const auto transfer = [&](ConstraintRef &r, int side) {
+            if (!belongs(r)) return;
+            if (r.point >= 0) {
+                if (kind == 1 && r.point == 0) r.element = destination;
+                return;
+            }
+            if (kind == 1) {
+                if (c.type != T::Radius && c.type != T::Diameter && c.type != T::Tangent && c.type != T::Concentric
+                    && c.type != T::Equal && !(c.type == T::PointOnCurve && c.value == 0.)
+                    && !circularExtremumDimension(c.type)) return;
+            } else {
+                if (c.type == T::Angle) {
+                    const auto &a = sketch.segments.at(source), &b = sketch.segments.at(destination);
+                    if (QPointF::dotProduct(a.second - a.first, b.second - b.first) < 0.) c.angleSides ^= side;
+                } else if (c.type != T::Horizontal && c.type != T::Vertical && c.type != T::Parallel
+                        && c.type != T::Perpendicular && c.type != T::Collinear && c.type != T::Tangent
+                        && c.type != T::AxisRadius && c.type != T::AxisDiameter
+                        && !(c.type == T::Distance && c.second.kind >= 0)
+                        && !(c.type == T::PointOnCurve && c.value == 0.)
+                        && !(c.type == T::Symmetric && side == 0)) return;
+            }
+            r.element = destination;
+        };
+        transfer(c.first, 1);
+        transfer(c.second, 2);
+        transfer(c.third, 0);
+        if (c.type == T::Pattern) {
+            transfer(c.pattern.center, 0);
+            if (kind == 0)
+                for (auto *r : {&c.pattern.direction, &c.pattern.direction2, &c.pattern.axis})
+                    if (belongs(*r)) r->element = destination;
+        }
+    }
+}
+
+void compactSupportGroups(SketchObject &sketch, const QVector<int> &segments, const QVector<int> &curves) {
+    for (auto it = sketch.supportGroups.begin(); it != sketch.supportGroups.end();) {
+        const auto &map = it->kind ? curves : segments;
+        auto &members = it->members;
+        const auto next = std::find_if(members.cbegin(), members.cend(), [&](int i) { return map.value(i, -1) >= 0; });
+        if (next != members.cend())
+            for (int i : std::as_const(members))
+                if (map.value(i, -1) < 0) transferSupport(sketch, it->kind, i, *next);
+        for (auto &i : members) i = map.value(i, -1);
+        members.removeAll(-1);
+        if (members.size() < 2) it = sketch.supportGroups.erase(it);
+        else ++it;
+    }
+}
+
 // Vincoli delle entita' toccate: restano quelli ancora soddisfatti (per
 // esempio un segmento accorciato resta orizzontale); si aggiungono le
 // coincidenze dei loro estremi con i punti delle altre entita'.
-void refreshCoincidences(SketchObject &sketch, const QVector<SketchEntity> &touched) {
+void refreshCoincidences(SketchObject &sketch, const QVector<SketchEntity> &touched, QString *warning = nullptr) {
     auto isTouched = [&](const ConstraintRef &r) {
         for (const SketchEntity &e : touched)
             if (e.kind == r.kind && e.index == r.element) return true;
@@ -381,7 +463,10 @@ void refreshCoincidences(SketchObject &sketch, const QVector<SketchEntity> &touc
     };
     QVector<SketchConstraint> kept;
     for (const SketchConstraint &c : sketch.geometricConstraints) {
-        if ((isTouched(c.first) || isTouched(c.second)) && constraintError(sketch, c) > connectionTolerance()) continue;
+        if ((isTouched(c.first) || isTouched(c.second)) && constraintError(sketch, c) > connectionTolerance()) {
+            lostConstraint(warning, c);
+            continue;
+        }
         kept.append(c);
     }
     auto exists = [&](const ConstraintRef &a, const ConstraintRef &b) {
@@ -424,6 +509,11 @@ void refreshCoincidences(SketchObject &sketch, const QVector<SketchEntity> &touc
 }
 
 void appendSegment(SketchObject &sketch, const SketchSegment &segment, int constraint, double angle, bool construction) {
+    // Gli schizzi senza dati storici possono avere vettori più corti.
+    const auto count = sketch.segments.size();
+    sketch.constraints.resize(count, -1);
+    sketch.segmentLengths.resize(count, 0.);
+    sketch.segmentAngles.resize(count, -1.);
     sketch.segments.append(segment);
     sketch.constraints.append(constraint);
     sketch.segmentLengths.append(0.0);
@@ -492,13 +582,16 @@ QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const 
     if (pieces.isEmpty()) {
         QSet<int> segments, curves;
         (entity.kind == 0 ? segments : curves).insert(entity.index);
-        auto segmentMap = removeSketchEntities(sketch, segments, curves, curveMap);
+        auto segmentMap = removeSketchEntities(sketch, segments, curves, curveMap, &result.warning);
         if (result.pointMap.pathEdited)
             replacePolygonSide(result.pointMap, entity, {}, geometry.last, segmentMap);
         return segmentMap;
     }
     const CurveObject original = entity.kind == 1 ? sketch.curves.at(entity.index) : CurveObject{};
-    if (pieces.size() > 1 || (entity.kind == 1 && original.tool != pieces.front().curve.tool)) {
+    // Su retta e cerchio il primo intervallo conservato eredita lo slot
+    // e la sorgente di profilo. Gli altri ricevono ID distinti in coda.
+    const bool shared = geometry.shape == Shape::Segment || geometry.shape == Shape::Arc || geometry.shape == Shape::Circle;
+    if (!shared && (pieces.size() > 1 || (entity.kind == 1 && original.tool != pieces.front().curve.tool))) {
         auto &sources = entity.kind == 0 ? sketch.segmentSources : sketch.curveSources;
         sources.materialize(entity.kind == 0 ? sketch.segments.size() : sketch.curves.size());
         sources.ids[entity.index] = sources.next++;
@@ -526,20 +619,8 @@ QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const 
                 if (entity.index < sketch.segmentLengths.size()) sketch.segmentLengths[entity.index] = 0.0;
                 touched.append(entity);
             } else {
-                appendSegment(sketch, piece.line, sketch.constraints.value(entity.index, -1), sketch.segmentAngles.value(entity.index, -1.0),
-                              sketch.isConstructionSegment(entity.index));
+                appendSegment(sketch, piece.line, -1, -1., sketch.isConstructionSegment(entity.index));
                 const int created = int(sketch.segments.size()) - 1;
-                // I vincoli di direzione del segmento valgono anche per i suoi pezzi.
-                const ConstraintRef original{0, entity.index, -1}, piece{0, created, -1};
-                const QVector<SketchConstraint> existing = sketch.geometricConstraints;
-                for (SketchConstraint c : existing) {
-                    const bool direction = c.type == ConstraintType::Horizontal || c.type == ConstraintType::Vertical || c.type == ConstraintType::Parallel
-                                        || c.type == ConstraintType::Perpendicular || c.type == ConstraintType::Collinear;
-                    if (!direction || (c.first != original && c.second != original)) continue;
-                    if (c.first == original) c.first = piece;
-                    else c.second = piece;
-                    sketch.geometricConstraints.append(c);
-                }
                 touched.append({0, created});
             }
         } else if (k == 0) {
@@ -557,6 +638,14 @@ QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const 
         mapRetainedPoints(pointMap, touched.at(k), geometry, original, piece);
         if (geometry.closed()) break; // Un centro comune resta sul pezzo riutilizzato.
     }
+    if (shared && touched.size() == 2) {
+        auto &sources = entity.kind ? sketch.curveSources : sketch.segmentSources;
+        sources.materialize(entity.kind ? sketch.curves.size() : sketch.segments.size());
+        sources.splits.append({sources.id(entity.index), sources.id(touched.back().index)});
+        const int group = supportIndex(sketch, entity);
+        if (group < 0) sketch.supportGroups.append(SketchSupportGroup{entity.kind, {entity.index, touched.back().index}});
+        else sketch.supportGroups[group].members.append(touched.back().index);
+    }
     const ConstraintRef oldSupport{entity.kind, entity.index, -1};
     const auto remap = [&](ConstraintRef &ref) {
         if (!pointMap.appliesTo(ref)) return !replacesPoles || ref != oldSupport;
@@ -565,13 +654,22 @@ QVector<int> replaceWithPieces(SketchObject &sketch, SketchEntity entity, const 
     };
     QVector<SketchConstraint> kept;
     for (auto constraint : sketch.geometricConstraints) {
-        if (!remap(constraint.first) || !remap(constraint.second) || !remap(constraint.third)) continue;
+        if (!remap(constraint.first) || !remap(constraint.second) || !remap(constraint.third)) {
+            lostConstraint(&result.warning, constraint);
+            continue;
+        }
         if (constraint.type == ConstraintType::Offset
             && (!std::all_of(constraint.offset.sources.begin(), constraint.offset.sources.end(), remap)
-                || !std::all_of(constraint.offset.copies.begin(), constraint.offset.copies.end(), remap))) continue;
+                || !std::all_of(constraint.offset.copies.begin(), constraint.offset.copies.end(), remap))) {
+            lostConstraint(&result.warning, constraint);
+            continue;
+        }
         if (constraint.type == ConstraintType::Pattern
             && (!remap(constraint.pattern.center) || !remap(constraint.pattern.axis)
-                || !remap(constraint.pattern.direction) || !remap(constraint.pattern.direction2))) continue;
+                || !remap(constraint.pattern.direction) || !remap(constraint.pattern.direction2))) {
+            lostConstraint(&result.warning, constraint);
+            continue;
+        }
         if (constraint.type == ConstraintType::PointOnCurve && constraint.second == oldSupport && touched.size() == 2
             && constraintError(sketch, constraint) > connectionTolerance()) {
             auto candidate = constraint;
@@ -693,7 +791,7 @@ TrimSpan trimSpan(const SketchObject &sketch, SketchEntity entity, const Geometr
 }
 
 // Trimming changes the shape of this member independently of its instances.
-void detachTrimmedPatternMember(SketchObject &sketch, SketchEntity entity) {
+void detachTrimmedPatternMember(SketchObject &sketch, SketchEntity entity, QString &warning) {
     const ConstraintRef ref{entity.kind, entity.index, -1};
     auto &constraints = sketch.geometricConstraints;
     for (auto it = constraints.begin(); it != constraints.end();) {
@@ -702,6 +800,7 @@ void detachTrimmedPatternMember(SketchObject &sketch, SketchEntity entity) {
         const auto sources = pattern.sources.size();
         const auto source = pattern.sources.indexOf(ref);
         if (source < 0 && !pattern.copies.contains(ref)) { ++it; continue; }
+        lostConstraint(&warning, *it);
         if (source >= 0) {
             for (auto i = pattern.copies.size(); i > 0; --i)
                 if ((i - 1) % sources == source) pattern.copies.removeAt(i - 1);
@@ -887,8 +986,123 @@ bool SketchPointRemap::remapBridgeEnd(SpatialBridgeEnd &end, bool leftAtInterior
     return true;
 }
 
+bool validSketchSupportGroups(const SketchObject &sketch) {
+    if (sketch.supportGroups.isEmpty()) return true;
+    QSet<int> seen[2];
+    QHash<int, int> radial;
+    for (const auto &c : sketch.geometricConstraints)
+        if ((c.type == ConstraintType::Radius || c.type == ConstraintType::Diameter) && c.first.kind == 1)
+            ++radial[c.first.element];
+    for (const auto &group : sketch.supportGroups) {
+        if (group.members.size() < 2) return false;
+        int dimensions = 0;
+        for (int index : group.members) {
+            if (!supportMember(sketch, {group.kind, index}) || seen[group.kind].contains(index)) return false;
+            seen[group.kind].insert(index);
+            if (group.kind == 1) dimensions += radial.value(index);
+            if (dimensions > 1) return false;
+        }
+    }
+    return true;
+}
+
+bool sketchSupportLinked(const SketchObject &sketch, SketchEntity entity) {
+    return supportIndex(sketch, entity) >= 0;
+}
+
+QVector<SketchSupportCandidate> sketchSupportCandidates(const SketchObject &sketch, SketchEntity entity, double tolerance) {
+    QVector<SketchSupportCandidate> result;
+    if (!supportMember(sketch, entity) || !std::isfinite(tolerance)) return result;
+    if (tolerance <= 0.) tolerance = kSketchSupportProposalTolerance;
+    const auto g = geometryOf(sketch, entity);
+    if (!g.valid()) return result;
+    const int own = supportIndex(sketch, entity);
+    const int count = entity.kind ? sketch.curves.size() : sketch.segments.size();
+    for (int i = 0; i < count; ++i) {
+        SketchSupportCandidate proposal;
+        proposal.entity = {entity.kind, i};
+        if (i == entity.index || !supportMember(sketch, proposal.entity)
+            || (own >= 0 && sketch.supportGroups.at(own).members.contains(i))) continue;
+        const auto other = geometryOf(sketch, proposal.entity);
+        if (!other.valid()) continue;
+        if (entity.kind == 1) {
+            proposal.centerGap = distance(g.center, other.center);
+            proposal.radiusGap = std::abs(g.radius - other.radius);
+            if (!(proposal.centerGap <= tolerance && proposal.radiusGap <= tolerance)) continue;
+        } else {
+            // Le distanze reciproche dei quattro estremi coprono anche
+            // il caso di segmenti molto corti e di versi opposti.
+            const auto u = (g.end - g.start) / g.last, v = (other.end - other.start) / other.last;
+            proposal.lineGap = std::max({std::abs(cross(u, other.start - g.start)), std::abs(cross(u, other.end - g.start)),
+                                         std::abs(cross(v, g.start - other.start)), std::abs(cross(v, g.end - other.start))});
+            proposal.angleGapDegrees = std::atan2(std::abs(cross(u,v)), std::abs(QPointF::dotProduct(u,v))) * 180. / M_PI;
+            // Controllare anche lo scarto di direzione su almeno un
+            // millimetro: due segmenti microscopici possono incrociarsi.
+            if (!(proposal.lineGap <= tolerance && std::abs(cross(u,v)) <= tolerance)) continue;
+        }
+        result.append(proposal);
+    }
+    // Un gruppo candidato si presenta sempre per intero. La conferma
+    // deve riguardare tutti e soli i tratti di cui sono visibili gli scarti.
+    QSet<int> accepted;
+    for (const auto &candidate : std::as_const(result)) accepted.insert(candidate.entity.index);
+    for (const auto &group : sketch.supportGroups)
+        if (group.kind == entity.kind && std::any_of(group.members.begin(), group.members.end(),
+                [&](int i) { return !accepted.contains(i); }))
+            for (int i : group.members) accepted.remove(i);
+    result.removeIf([&](const auto &candidate) { return !accepted.contains(candidate.entity.index); });
+    return result;
+}
+
+SketchEditResult unlinkSketchSupport(SketchObject &sketch, SketchEntity entity) {
+    const int index = supportIndex(sketch, entity);
+    if (index < 0 || !validSketchSupportGroups(sketch))
+        return {QStringLiteral("Il tratto non appartiene a un supporto condiviso valido."), {}};
+    auto &group = sketch.supportGroups[index];
+    group.members.removeOne(entity.index);
+    transferSupport(sketch, entity.kind, entity.index, group.members.front());
+    if (group.members.size() == 1) sketch.supportGroups.removeAt(index);
+    return {};
+}
+
+SketchEditResult linkSketchSupport(SketchObject &sketch, SketchEntity entity, const QVector<SketchEntity> &others,
+                                   double tolerance) {
+    const auto candidates = sketchSupportCandidates(sketch, entity, tolerance);
+    if (others.isEmpty() || !validSketchSupportGroups(sketch))
+        return {QStringLiteral("Selezionare almeno un tratto da ricollegare."), {}};
+    QSet<int> selected;
+    for (const auto &e : others) selected.insert(e.index);
+    for (const auto &group : sketch.supportGroups) {
+        if (group.kind != entity.kind) continue;
+        const auto count = std::count_if(group.members.begin(), group.members.end(), [&](int i) { return selected.contains(i); });
+        if (count && count != group.members.size())
+            return {QStringLiteral("Confermare tutti i membri del gruppo da ricollegare."), {}};
+    }
+    SketchObject work = sketch;
+    SketchSupportGroup merged{entity.kind, {}};
+    const auto merge = [&](SketchEntity e) {
+        const int index = supportIndex(work, e);
+        if (index >= 0) merged.members += work.supportGroups.takeAt(index).members;
+        else if (!merged.members.contains(e.index)) merged.members.append(e.index);
+    };
+    merge(entity);
+    for (const auto &e : others) {
+        if (e.kind != entity.kind || std::none_of(candidates.begin(), candidates.end(),
+                [&](const auto &candidate) { return candidate.entity.index == e.index; }))
+            return {QStringLiteral("I tratti non hanno un supporto compatibile entro la soglia proposta."), {}};
+        merge(e);
+    }
+    work.supportGroups.append(merged);
+    if (!validSketchSupportGroups(work))
+        return {QStringLiteral("Più quote di raggio o diametro sui tratti scelti. Conservare una sola quota prima di ricollegare."), {}};
+    const auto solved = solveSketch(work);
+    if (!solved.ok) return {solved.error, {}};
+    sketch = std::move(work);
+    return {};
+}
+
 QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &selectedSegments, const QSet<int> &selectedCurves,
-                                  QVector<int> *removedCurveMap) {
+                                  QVector<int> *removedCurveMap, QString *warning) {
     auto segments = selectedSegments, curves = selectedCurves;
     // Un'eliminazione esplicita agisce su tutta la divisione. Il cambio di
     // numero ha già tolto dalla relazione i soli indici da ritirare.
@@ -907,6 +1121,14 @@ QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &selecte
         return map;
     };
     const QVector<int> segmentMap = remap(segments, sketch.segments.size()), curveMap = remap(curves, sketch.curves.size());
+    compactSupportGroups(sketch, segmentMap, curveMap);
+    if (warning) {
+        const auto removed = [&](const ConstraintRef &r) {
+            return (r.kind == 0 && segments.contains(r.element)) || (r.kind == 1 && curves.contains(r.element));
+        };
+        for (const auto &c : std::as_const(sketch.geometricConstraints))
+            if (removed(c.first) || removed(c.second) || removed(c.third)) lostConstraint(warning, c);
+    }
     auto compact = [](auto &array, const QVector<int> &map) {
         std::remove_reference_t<decltype(array)> kept;
         for (int index = 0; index < array.size(); ++index)
@@ -965,12 +1187,12 @@ SketchEditResult trimSketchEntity(SketchObject &sketch, SketchEntity entity, con
             if (span.hi.cutter.kind >= 0) pieces.append(pieceOf(work, entity, g, span.hi.parameter, g.last));
         }
     }
-    if (!pieces.isEmpty()) detachTrimmedPatternMember(work, entity);
+    if (!pieces.isEmpty()) detachTrimmedPatternMember(work, entity, result.warning);
     QVector<SketchEntity> touched;
     QVector<int> removedCurveMap;
     result.segmentMap = composeEntityMaps({}, replaceWithPieces(work, entity, g, pieces, touched, result, &removedCurveMap), sketch.segments.size());
     result.curveMap = composeEntityMaps(result.curveMap, removedCurveMap, sketch.curves.size());
-    refreshCoincidences(work, touched);
+    refreshCoincidences(work, touched, &result.warning);
     if (!touched.isEmpty()) {
         if (g.closed()) {
             constrainTrimContact(work, touched.front(), true, span.hi.cutter);
@@ -1362,12 +1584,12 @@ SketchEditResult splitSketchEntity(SketchObject &sketch, SketchEntity entity, co
         else if (g.shape == Shape::Arc) pieces[1].curve.controlPoints[1] = pieces[0].curve.controlPoints[2];
         else pieces[1].curve.controlPoints[0] = pieces[0].curve.controlPoints.back();
     }
-    detachTrimmedPatternMember(work, entity);
+    detachTrimmedPatternMember(work, entity, result.warning);
     QVector<SketchEntity> touched;
     QVector<int> removedCurveMap;
     result.segmentMap = composeEntityMaps({}, replaceWithPieces(work, entity, g, pieces, touched, result, &removedCurveMap), sketch.segments.size());
     result.curveMap = composeEntityMaps(result.curveMap, removedCurveMap, sketch.curves.size());
-    refreshCoincidences(work, touched);
+    refreshCoincidences(work, touched, &result.warning);
     sketch = work;
     return result;
 }

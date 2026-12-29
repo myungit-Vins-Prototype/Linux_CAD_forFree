@@ -215,8 +215,43 @@ static ForgeBody declaredSheet(const ForgeBody &body) {
     return declaredModification({body},[&](BodyHistory &h){return facesAsSheet(*body,body->faces(),&h);});
 }
 
+// I nomi correnti sono distinti dai ruoli anteriori al taglio anche per
+// il figlio che conserva l'ID del tratto. L'evento è l'ID del nuovo figlio.
+// Non si deduce una discendenza dalla coincidenza dei supporti.
+using SplitParents = std::map<std::string, std::string>;
+static SplitParents splitProfileKeys(const SketchObject &sketch, std::vector<std::string> &keys) {
+    SplitParents parents;
+    std::map<std::string, std::string> current;
+    for (const auto *sources : {&sketch.segmentSources, &sketch.curveSources}) {
+        const auto key = [&](quint64 id) {
+            return sources == &sketch.segmentSources ? "L" + std::to_string(id) : "C" + std::to_string(id) + ".0";
+        };
+        quint64 previous = 0;
+        for (const auto &[parent, child] : sources->splits) {
+            if (parent >= child || child <= previous || child >= sources->next)
+                throw std::logic_error("discendenza dei tratti di profilo non valida");
+            previous = child;
+            const auto base = key(parent), next = base + "@" + std::to_string(child);
+            const auto prior = current.count(base) ? current.at(base) : base;
+            parents.emplace(next, prior);
+            parents.emplace(key(child), prior);
+            current[base] = next;
+        }
+    }
+    for (auto &key : keys)
+        if (const auto it = current.find(key); it != current.end()) key = it->second;
+    return parents;
+}
+
+// Il figlio corrente conserva l'ascendenza anche quando il risultato
+// confluisce in una booleana.
+static void declareSplitParents(std::vector<std::string> &labels, const std::string &key, const SplitParents &parents) {
+    for (auto it = parents.find(key); it != parents.end(); it = parents.find(it->second))
+        labels.push_back("split." + it->second + "=" + key);
+}
+
 static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &provenance, const std::vector<std::string> &keys, bool reverseCaps,
-                                       const std::string &sidePrefix = "side.") {
+                                       const std::string &sidePrefix = "side.", const SplitParents &parents = {}) {
     BodyHistory history = makeHistory({}, body);
     for (FaceId f : body.faces()) history.declareOrigins(EntityKind::Face, f.index, {});
     for (EdgeId e : body.edges()) history.declareOrigins(EntityKind::Edge, e.index, {});
@@ -230,7 +265,9 @@ static ForgeBody declaredExtrusionRoot(Body body, const ExtrusionProvenance &pro
         else if (origin.role == ExtrusionFaceRole::End) label = reverseCaps ? "cap.start" : "cap.end";
         else {
             if (origin.source < 0 || origin.source >= int(keys.size())) throw std::logic_error("estrusione: tratto sorgente non valido");
-            label = sidePrefix + keys[std::size_t(origin.source)];
+            const auto &key = keys[std::size_t(origin.source)];
+            label = sidePrefix + key;
+            declareSplitParents(labels.faces[std::size_t(origin.face.index)], key, parents);
         }
         labels.faces[std::size_t(origin.face.index)].push_back(std::move(label));
     }
@@ -280,6 +317,7 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
     try {
         std::vector<std::string> keys;
         const std::vector<ProfileSegment> segments = sketchSegmentsWithSources(sketch, &keys);
+        const auto parents = splitProfileKeys(sketch, keys);
         if (segments.empty()) {
             setError(error, QStringLiteral("Lo schizzo non contiene geometria."));
             return nullptr;
@@ -293,12 +331,12 @@ ForgeBody forgeExtrusion(const SketchObject &sketch, double distance, QString *e
         if (start != 0.0) frame = Frame3(frame.origin() + extrusionVector(sketch, start), frame.zDir(), frame.xDir());
         const auto solid = [&](const ProfileRegion &region, ExtrusionProvenance &origins) {
             Body body = makeExtrusion(frame, region, height, &origins);
-            return declaredExtrusionRoot(std::move(body), origins, keys, reverseCaps);
+            return declaredExtrusionRoot(std::move(body), origins, keys, reverseCaps, "side.", parents);
         };
         const auto open = [&] {
             ExtrusionProvenance origins;
             Body body = makeSheetExtrusion(frame, profile.chains, height, &origins);
-            return declaredExtrusionRoot(std::move(body), origins, keys, reverseCaps);
+            return declaredExtrusionRoot(std::move(body), origins, keys, reverseCaps, "side.", parents);
         };
         if (profile.regions.empty()) return open();
         if (surfaceOnly) {
@@ -352,7 +390,8 @@ ForgeBody forgeRevolution(const SketchObject &sketch, int axis, double angleDegr
     return forgeRevolution(sketch, point, direction, angleDegrees, error, areas);
 }
 
-static ForgeBody declaredRevolutionRoot(Body body, const RevolutionProvenance &provenance, const std::vector<std::string> &keys) {
+static ForgeBody declaredRevolutionRoot(Body body, const RevolutionProvenance &provenance,
+                                         const std::vector<std::string> &keys, const SplitParents &parents) {
     BodyHistory history = makeHistory({}, body);
     FaceAliases labels(std::size_t(history.resultSize(EntityKind::Face)));
     for (const auto &origin : provenance.faces) {
@@ -362,7 +401,9 @@ static ForgeBody declaredRevolutionRoot(Body body, const RevolutionProvenance &p
         else if (origin.role == RevolutionFaceRole::End) label = "cap.end";
         else {
             if (origin.source < 0 || origin.source >= int(keys.size())) throw std::logic_error("rivoluzione: tratto sorgente non valido");
-            label = "side." + keys[std::size_t(origin.source)];
+            const auto &key = keys[std::size_t(origin.source)];
+            label = "side." + key;
+            declareSplitParents(labels[std::size_t(origin.face.index)], key, parents);
         }
         labels[std::size_t(origin.face.index)].push_back(std::move(label));
         history.declareOrigins(EntityKind::Face, origin.face.index, {});
@@ -432,6 +473,7 @@ ForgeBody forgeRevolution(const SketchObject &sketch, const QPointF &point, cons
     try {
         std::vector<std::string> keys;
         const std::vector<ProfileSegment> segments = sketchSegmentsWithSources(profileSketch, &keys);
+        const auto parents = splitProfileKeys(profileSketch, keys);
         Profile profile;
         if (areas.isEmpty()) profile = buildProfile(segments, sketchConnectionTolerance());
         else {
@@ -454,11 +496,11 @@ ForgeBody forgeRevolution(const SketchObject &sketch, const QPointF &point, cons
         RevolutionProvenance origins;
         if (profile.regions.empty()) {
             Body body = makeSheetRevolution(frame, profile.chains, angle, &origins);
-            return declaredRevolutionRoot(std::move(body), origins, keys);
+            return declaredRevolutionRoot(std::move(body), origins, keys, parents);
         }
         const auto solid = [&](const ProfileRegion &region) {
             Body body = makeRevolution(frame, region, angle, &origins);
-            return declaredRevolutionRoot(std::move(body), origins, keys);
+            return declaredRevolutionRoot(std::move(body), origins, keys, parents);
         };
         ForgeBody result = solid(profile.regions.front());
         for (std::size_t i = 1; i < profile.regions.size(); ++i)

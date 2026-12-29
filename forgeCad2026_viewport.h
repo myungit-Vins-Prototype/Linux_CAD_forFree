@@ -1358,6 +1358,9 @@ private:
     void editFreeCurve(int curveIndex, int initialPoint = -1, ForgeCad::SplineShapeOptions shape = {});
 
     SketchElementSelection findSketchElement(const QPointF &point) const;
+    QVector<ConstraintRef> sketchMenuReferences(const QPointF &point) const;
+    void selectSketchMenuReference(const ConstraintRef &ref, const QPointF &point, bool additive);
+    void editSketchSupport(ForgeCad::SketchEntity source, bool unlink);
 
     void selectSketchElement(const QPointF &point, bool additive);
 
@@ -1843,6 +1846,7 @@ private:
     EditablePointKind draggingPointKind_ = EditablePointKind::Control;
     SceneSelection selection_, hover_;
     SketchElementSelection sketchHover_;
+    ConstraintRef sketchMenuHover_;
     QVector<SketchElementSelection> sketchSelections_;
     QVector<SketchRegionRef> sketchRegions_;  // aree scelte nello schizzo attivo
     int sketchAreaHover_ = -1, sketchAreaPress_ = -1;

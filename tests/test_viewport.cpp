@@ -218,6 +218,8 @@ class ViewportInteractionTest {
 public:
 #include "test_assembly_gizmo.h"
 #include "test_sketch_interaction.h"
+#include "test_sketch_pieces.h"
+#include "test_sketch_support_refs.h"
 #include "test_document_lifetime.h"
 #include "test_document_tabs.h"
 #include "test_document_theme_tabs.h"
@@ -730,6 +732,7 @@ public:
 #include "test_sketch_apparent.h"
 #include "test_helix_start_angle.h"
 #include "test_sketch_menu_cancel.h"
+#include "test_sketch_overlap_menu.h"
 #include "test_document_recovery.h"
 #include "test_document_consultation.h"
 #include "test_catalog_recovery_gui.h"
@@ -19980,6 +19983,10 @@ int main(int argc, char **argv) {
     if(app.arguments().contains(QStringLiteral("--sketch-editing"))){
         try{
             ViewportInteractionTest::sketchEqualDivision();
+            ViewportInteractionTest::sketchPieceRegressions();
+            ViewportInteractionTest::sketchSupportLines();
+            ViewportInteractionTest::sketchSupportTangency();
+            ViewportInteractionTest::sketchSupportReferenceRegressions();
             ViewportInteractionTest::sketchDividePanel();
             ViewportInteractionTest::sketchInputFeedback(); ViewportInteractionTest::sketchEditOverlayFeedback(); ViewportInteractionTest::sketchInteractionRegressions(); ViewportInteractionTest::sketchTrimContacts(); ViewportInteractionTest::sketchTrimPointRoles(); ViewportInteractionTest::sketchTrimBridgeParameters(); ViewportInteractionTest::spatialBridgeSplineKnotFractions(); ViewportInteractionTest::spatialBridgeReversedSplineKnotFractions(); ViewportInteractionTest::spatialBridgeSplineInteriorFractions(); ViewportInteractionTest::spatialBridgeDirectSplineInterior(); ViewportInteractionTest::spatialBridgeReversedAfterDisconnect(); ViewportInteractionTest::spatialBridgeReorientedSpline(); ViewportInteractionTest::spatialBridgeUnrepresentableKnot(); ViewportInteractionTest::wholeSketchBridgeAfterSplit(); ViewportInteractionTest::bridgeSectionRefresh(); ViewportInteractionTest::remapSketchEditsAcrossFeatures();}
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
@@ -19994,7 +20001,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if(app.arguments().contains(QStringLiteral("--sketch-menu-cancel"))){
-        try{ViewportInteractionTest::sketchMenuCancelRegressions();}
+        try {
+            ViewportInteractionTest::sketchMenuCancelRegressions();
+            ViewportInteractionTest::sketchOverlapMenuRegressions();
+        }
         catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}
         return 0;
     }

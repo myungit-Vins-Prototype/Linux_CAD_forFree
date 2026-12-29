@@ -103,7 +103,7 @@ template <class Id, class Range, class TypeMatches, class ContextMatches, class 
 Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const Range &range,
            TypeMatches typeMatches, ContextMatches contextMatches, Locate locate, Metric metric,
            double legacyTolerance, ReferenceState state, const std::vector<Id> &named, TopologyReferenceResolution &info,
-           bool followEndpoint = false) {
+           bool followEndpoint = false, bool split = false) {
     const auto finish = [&](Id id, TopologyResolutionMethod method, int candidates = 1, const QString &warning = QString()) {
         if (method == TopologyResolutionMethod::Geometry && candidates > 1) method = TopologyResolutionMethod::Ambiguous;
         const bool knownCandidates = id.valid() || method == TopologyResolutionMethod::Ambiguous;
@@ -122,6 +122,28 @@ Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const 
             info.warning = QStringLiteral("Nome \"%1\" non ritrovato: riferimento risolto per ID.").arg(reference.name);
         return id;
     };
+    if (split) {
+        // Anche un unico discendente può non contenere il punto salvato.
+        // Sul taglio stesso due discendenti sono entrambi validi: non
+        // sceglierne uno per indice, contesto o minima distanza.
+        Id match;
+        int count = 0;
+        for (auto id : named) {
+            try {
+                if (typeMatches(id) && locate(id) == Placement::On) {
+                    match = id;
+                    ++count;
+                }
+            } catch (const std::exception &) {
+                return finish({}, TopologyResolutionMethod::Missing, 0,
+                              QStringLiteral("Impossibile verificare il tratto di profilo dopo il taglio."));
+            }
+        }
+        if (count == 1) return finish(match, TopologyResolutionMethod::Name, int(named.size()));
+        return count == 0
+            ? finish({}, TopologyResolutionMethod::Missing, 0, QStringLiteral("Il tratto di profilo selezionato è stato rimosso."))
+            : finish({}, TopologyResolutionMethod::Ambiguous, count, QStringLiteral("Il riferimento cade sulla divisione del profilo."));
+    }
     const bool persistent = reference.subshape >= 0 && reference.geometry >= 0 && reference.context != -1;
     const Id exact(reference.subshape);
     const bool compact = isCompactName(reference.name);
@@ -256,18 +278,6 @@ double placementTolerance(const Vec3 &point, double entityTolerance) {
     return 1e-5 * (1.0 + norm(point)) + 10.0 * entityTolerance;
 }
 
-// Entita' vive con il nome del riferimento (vuoto: niente nome o niente genealogia).
-template <class Id>
-std::vector<Id> namedEntities(const Body &body, EntityKind kind, const EdgePoint &reference) {
-    std::vector<Id> result;
-    if (reference.name.isEmpty()) return result;
-    const std::shared_ptr<const ElementNames> names = elementNamesOf(body);
-    if (!names) return result;
-    for (int index : names->find(kind, reference.name.toStdString()))
-        if (body.contains(Id(index))) result.push_back(Id(index));
-    return result;
-}
-
 // Estrae i nomi di fianco anche dai riferimenti E(...) e V(...).
 std::vector<std::string> profileSides(const std::string &name) {
     std::vector<std::string> sides;
@@ -290,12 +300,92 @@ std::vector<std::string> profileSides(const std::string &name) {
             while (last < name.size() && digit(name[last])) ++last;
             if (last == pieceStart) continue;
         }
+        if (last < name.size() && name[last] == '@') {
+            const auto generation = ++last;
+            while (last < name.size() && digit(name[last])) ++last;
+            if (last == generation) continue;
+        }
         if (last < name.size() && name[last] != ')' && name[last] != '|' && name[last] != ',') continue;
         sides.push_back(name.substr(first,last - first));
     }
     std::sort(sides.begin(), sides.end());
     sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
     return sides;
+}
+
+// Dopo un taglio si possono risolvere anche le chiavi composte di bordi
+// e vertici. Ricostruire il nome storico con le sole discendenze dichiarate.
+// L'ordine lessicografico in E e V può essere cambiato con gli ID dei figli.
+static std::string historicalName(std::string name, const std::map<std::string, std::string> &parents) {
+    for (const auto &side : profileSides(name)) {
+        const auto old = parents.find(side);
+        if (old == parents.end()) continue;
+        for (auto pos = name.find(side); pos != std::string::npos; pos = name.find(side, pos)) {
+            const auto end = pos + side.size();
+            if ((!pos || name[pos-1] == '(' || name[pos-1] == '|' || name[pos-1] == ',') &&
+                (end == name.size() || name[end] == ')' || name[end] == '|' || name[end] == ',')) {
+                name.replace(pos, side.size(), old->second);
+                pos += old->second.size();
+            } else pos = end;
+        }
+    }
+    const auto order = [&](std::size_t start, bool vertex) {
+        std::vector<std::string> parts;
+        int depth = 0;
+        for (std::size_t i = start + 2, from = i; i < name.size(); ++i) {
+            if (depth == 0 && (name[i] == '|' || name[i] == ')')) {
+                parts.push_back(name.substr(from, i - from));
+                from = i + 1;
+                if (name[i] == ')') {
+                    std::sort(parts.begin(), parts.end());
+                    if (vertex) parts.erase(std::unique(parts.begin(), parts.end()), parts.end());
+                    std::string body = parts.front();
+                    for (std::size_t k = 1; k < parts.size(); ++k) body += "|" + parts[k];
+                    name.replace(start + 2, i - start - 2, body);
+                    break;
+                }
+            } else if (name[i] == '(') ++depth;
+            else if (name[i] == ')') --depth;
+        }
+    };
+    for (auto e = name.find("E("); e != std::string::npos; e = name.find("E(", e + 2)) order(e, false);
+    if (name.compare(0, 2, "V(") == 0) order(0, true);
+    return name;
+}
+
+// In assenza del nome esatto, cercare il ruolo del padre fra le
+// dichiarazioni dei fianchi. Un nome composito deve coincidere interamente.
+template <class Id>
+std::vector<Id> namedEntities(const Body &body, EntityKind kind, const EdgePoint &reference, bool &split) {
+    std::vector<Id> result;
+    if (reference.name.isEmpty()) return result;
+    const auto names = elementNamesOf(body);
+    if (!names) return result;
+    const auto key = reference.name.toStdString();
+    for (int index : names->find(kind, key))
+        if (body.contains(Id(index))) result.push_back(Id(index));
+    if (!result.empty()) return result;
+    const auto sides = profileSides(key);
+    if (sides.empty()) return result;
+    std::map<std::string, std::string> parents;
+    for (const auto &aliases : names->faces) for (const auto &alias : aliases) {
+        const auto splitAt = alias.find(":split.");
+        if (splitAt == std::string::npos) continue;
+        const auto sep = alias.find('=', splitAt + 7);
+        if (sep == std::string::npos) continue;
+        const auto prefix = alias.substr(0, splitAt) + ":side.";
+        const auto parent = prefix + alias.substr(splitAt + 7, sep - splitAt - 7);
+        if (std::binary_search(sides.begin(), sides.end(), parent))
+            parents.emplace(prefix + alias.substr(sep + 1), parent);
+    }
+    if (parents.empty()) return result;
+    split = true;
+    const auto &table = names->table(kind);
+    for (std::size_t i = 0; i < table.size(); ++i)
+        if (body.contains(Id(int(i))) && std::any_of(table[i].begin(), table[i].end(),
+                [&](const auto &name) { return historicalName(name, parents) == key; }))
+            result.push_back(Id(int(i)));
+    return result;
 }
 
 bool reportMissingProfileSide(const Body &body, int kind, const EdgePoint &reference, TopologyReferenceResolution *resolution) {
@@ -438,14 +528,15 @@ QVector<EdgePoint> freeBoundaryLoop(const Body &body, EdgeId edge) {
 EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state,
                             TopologyReferenceResolution *resolution, EdgeAttachment attachment) {
     const Vec3 point(reference.x, reference.y, reference.z);
-    const std::vector<EdgeId> named = namedEntities<EdgeId>(body, EntityKind::Edge, reference);
+    bool split = false;
+    const std::vector<EdgeId> named = namedEntities<EdgeId>(body, EntityKind::Edge, reference, split);
     if (named.empty() && reportMissingProfileSide(body, 4, reference, resolution)) return {};
     TopologyReferenceResolution info;
     // Prima degli offset analitici lo spigolo interno fra due piani
     // era una B-spline. Solo sulla stessa base, con lo stesso nome, ID
     // e contesto, la retta esatta ne conserva l'identità. Il punto-cache
     // può appartenere a uno spessore precedente.
-    if (state==ReferenceState::Same && reference.geometry==int(CurveType::BSpline) &&
+    if (!split && state==ReferenceState::Same && reference.geometry==int(CurveType::BSpline) &&
         !isCompactName(reference.name) && !named.empty() &&
         std::all_of(named.begin(),named.end(),[&](EdgeId id) {
             return body.edge(id).curve->type()==CurveType::Line;
@@ -477,7 +568,7 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
         return edgeContext(body, edge) == reference.context;
     }, [&](EdgeId edge) {
         const Edge &e = body.edge(edge);
-        const double tolerance = placementTolerance(point, e.tolerance);
+        const double tolerance = split ? std::max(linearResolution(), e.tolerance) : placementTolerance(point, e.tolerance);
         if (projectPoint(*e.curve, point, e.range).distance <= tolerance) return Placement::On;
         try {
             if (projectPoint(*e.curve, point).distance <= tolerance) return Placement::OnCarrier;
@@ -487,14 +578,15 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
     }, [&](EdgeId edge) {
         const Edge &e = body.edge(edge);
         return projectPoint(*e.curve, point, e.range).distance;
-    }, legacyTolerance, state, named, info, attachment == EdgeAttachment::Endpoint);
+    }, legacyTolerance, state, named, info, attachment == EdgeAttachment::Endpoint, split);
     recordResolution(body, 4, reference, info, resolution);
     return result;
 }
 
 FaceId resolveFaceReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state, TopologyReferenceResolution *resolution) {
     const Vec3 point(reference.x, reference.y, reference.z);
-    const std::vector<FaceId> named = namedEntities<FaceId>(body, EntityKind::Face, reference);
+    bool split = false;
+    const std::vector<FaceId> named = namedEntities<FaceId>(body, EntityKind::Face, reference, split);
     if (named.empty() && reportMissingProfileSide(body, 5, reference, resolution)) return {};
     // Tolleranza delle facce: quella degli edge dei loro bordi.
     const auto faceTolerance = [&](FaceId face) {
@@ -509,7 +601,7 @@ FaceId resolveFaceReference(const Body &body, const EdgePoint &reference, double
     }, [&](FaceId face) {
         return faceContext(body, face) == reference.context;
     }, [&](FaceId face) {
-        const double tolerance = placementTolerance(point, faceTolerance(face));
+        const double tolerance = split ? std::max(linearResolution(), faceTolerance(face)) : placementTolerance(point, faceTolerance(face));
         const SurfaceProjection projection = projectPoint(*body.face(face).surface, point);
         if (projection.distance > tolerance) return Placement::Elsewhere;
         return classifyPointOnFace(body, face, projection.point, tolerance) == PointLocation::Outside ? Placement::OnCarrier : Placement::On;
@@ -525,7 +617,7 @@ FaceId resolveFaceReference(const Body &body, const EdgePoint &reference, double
                 nearest = std::min(nearest, projectPoint(*e.curve, point, e.range).distance);
             }
         return nearest;
-    }, legacyTolerance, state, named, info);
+    }, legacyTolerance, state, named, info, false, split);
     recordResolution(body, 5, reference, info, resolution);
     return result;
 }
@@ -564,16 +656,19 @@ bool resolveBlendEdges(const Body &body, const QVector<EdgePoint> &references, d
 
 VertexId resolveVertexReference(const Body &body, const EdgePoint &reference, double legacyTolerance, ReferenceState state, TopologyReferenceResolution *resolution) {
     const Vec3 point(reference.x, reference.y, reference.z);
-    const std::vector<VertexId> named = namedEntities<VertexId>(body, EntityKind::Vertex, reference);
+    bool split = false;
+    const std::vector<VertexId> named = namedEntities<VertexId>(body, EntityKind::Vertex, reference, split);
     if (named.empty() && reportMissingProfileSide(body, 3, reference, resolution)) return {};
     TopologyReferenceResolution info;
     const VertexId result = resolve<VertexId>(body, EntityKind::Vertex, reference, body.vertices(), [&](VertexId) { return reference.geometry == 0; },
                              [&](VertexId vertex) { return vertexContext(body, vertex) == reference.context; },
                              [&](VertexId vertex) {
-                                 return distance(body.vertex(vertex).point, point) <= placementTolerance(point, body.vertex(vertex).tolerance)
+                                 const auto tolerance = body.vertex(vertex).tolerance;
+                                 return distance(body.vertex(vertex).point, point) <=
+                                         (split ? std::max(linearResolution(), tolerance) : placementTolerance(point, tolerance))
                                      ? Placement::On : Placement::Elsewhere;
                              },
-                             [&](VertexId vertex) { return distance(body.vertex(vertex).point, point); }, legacyTolerance, state, named, info);
+                             [&](VertexId vertex) { return distance(body.vertex(vertex).point, point); }, legacyTolerance, state, named, info, false, split);
     recordResolution(body, 3, reference, info, resolution);
     return result;
 }

@@ -1632,6 +1632,23 @@ void CadViewport::drawSelectionHighlight(QPainter &painter) {
                 painter.drawEllipse(projectWorldPoint(mapSketchPoint(selectedPointPosition(point), sketch)), 6.0, 6.0);
         if (constraintHover_ >= 0 && !selectedConstraints_.contains(constraintHover_)) highlightConstraintEntities(painter, sketch, constraintHover_, kHoverColor);
         for (int index : selectedConstraints_) highlightConstraintEntities(painter, sketch, index, kSelectionColor);
+        if (sketchMenuHover_.kind >= 0) {
+            // Evidenzia anche l'entità proprietaria per distinguere punti
+            // coincidenti, in particolare i centri di archi dello stesso cerchio.
+            const auto &ref = sketchMenuHover_;
+            if (ref.kind != 2) {
+                if (const auto *division = sketch.divisionFor(ref.kind, ref.element);
+                    division && division->source == ref.element) {
+                    for (int i : division->parts) highlightSketchElement(painter, sketch, {ref.kind, i}, kHoverColor);
+                } else highlightSketchElement(painter, sketch, {ref.kind, ref.element}, kHoverColor);
+            }
+            const SelectedPoint selected{ref.kind, ref.element, ref.point};
+            if (ref.isPoint() && isValidSelectedPoint(selected)) {
+                painter.setPen(QPen(kHoverColor, 2.5));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawEllipse(projectWorldPoint(mapSketchPoint(selectedPointPosition(selected), sketch)), 7., 7.);
+            }
+        }
         drawCurvePreview(painter, sketch);
         if (!sketchDivisionPreview_.isEmpty()) {
             painter.save();

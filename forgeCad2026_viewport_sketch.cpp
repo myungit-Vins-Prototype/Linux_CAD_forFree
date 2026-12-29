@@ -501,10 +501,27 @@ double CadViewport::signedAngleInput(double input, double current) {
     return current < 0.0 ? -input : input;
 }
 
+static QString linkedArcDimension(const SketchObject &sketch, const SketchConstraint &constraint) {
+    const auto radial = [](const SketchConstraint &c) {
+        return (c.type == ConstraintType::Radius || c.type == ConstraintType::Diameter)
+            && c.first.kind == 1 && c.first.point < 0;
+    };
+    if (!radial(constraint)) return {};
+    for (const auto &group : sketch.supportGroups) {
+        if (group.kind != 1 || !group.members.contains(constraint.first.element)) continue;
+        for (const auto &c : sketch.geometricConstraints)
+            if (radial(c) && group.members.contains(c.first.element))
+                return QStringLiteral("Questi archi hanno già una quota comune. Modifica la quota di %1.")
+                    .arg(ForgeCad::describeRef(sketch, c.first));
+    }
+    return {};
+}
+
 QString CadViewport::placeDimension(SketchConstraint constraint) {
     if(documentReadOnly_)return QStringLiteral("Documento in sola lettura: eseguire il check-out.");
     const SketchObject *active = activeSketchObject();
     if (!active) return QStringLiteral("Entra in modalita' schizzo.");
+    if (auto error = linkedArcDimension(*active, constraint); !error.isEmpty()) return error;
     for (const SketchConstraint &other : active->geometricConstraints)
         if (other.type == constraint.type
             && ((other.first == constraint.first && other.second == constraint.second) || (other.first == constraint.second && other.second == constraint.first)))
@@ -1000,6 +1017,7 @@ QString CadViewport::applySketchEdit(const SketchEdit &edit) {
     for (const ForgeCad::SketchEntity &entity : created) sketchSelections_.append({entity.kind, entity.index});
     sketchPatternPreview_.clear();
     sketchEdited();
+    if (!result.warning.isEmpty()) showStatus(result.warning);
     return {};
 }
 
@@ -1237,6 +1255,7 @@ void CadViewport::keepScaledSketchVisible(const SketchObject &sketch) {
 }
 
 QString CadViewport::solveNewSketchConstraint(SketchConstraint constraint) {
+    if (auto error = linkedArcDimension(sketches_.at(activeSketch_), constraint); !error.isEmpty()) return error;
     for (const auto &other : sketches_.at(activeSketch_).geometricConstraints)
         if (other.type == constraint.type
             && ((other.first == constraint.first && other.second == constraint.second)
@@ -1959,6 +1978,7 @@ void CadViewport::applyEditTool(const QPointF &point) {
     trimPreview_.clear();
     showStatus(QString());
     sketchEdited();
+    if (!result.warning.isEmpty()) showStatus(result.warning);
 }
 
 void CadViewport::showStatus(const QString &message) {
@@ -3184,7 +3204,8 @@ void CadViewport::finishSketchEdit(DocumentChange change) {
     // I vincoli dello schizzo restano soddisfatti (se l'ultima modifica li
     // ha rotti il risolutore li rimette a posto, se puo').
     if (activeSketch_ >= 0 && activeSketch_ < sketches_.size()
-        && (!sketches_.at(activeSketch_).geometricConstraints.isEmpty() || !sketches_.at(activeSketch_).divisions.isEmpty())) {
+        && (!sketches_.at(activeSketch_).geometricConstraints.isEmpty() || !sketches_.at(activeSketch_).divisions.isEmpty()
+            || !sketches_.at(activeSketch_).supportGroups.isEmpty())) {
         const SketchObject before = sketches_.at(activeSketch_);
         if (!solveActive({}, before, &failure, -1, change == DocumentChange::LocalDimension)) diagnostic = buildDiagnostic_;
     }
@@ -3212,7 +3233,8 @@ void CadViewport::deleteSketchElements() {
     for (const SketchElementSelection &element : sketchSelections_) (element.kind == 0 ? segments : curves).insert(element.index);
     const SketchObject before = sketches_.at(activeSketch_);
     QVector<int> curveMap;
-    const auto segmentMap = ForgeCad::removeSketchEntities(sketches_[activeSketch_], segments, curves, &curveMap);
+    QString warning;
+    const auto segmentMap = ForgeCad::removeSketchEntities(sketches_[activeSketch_], segments, curves, &curveMap, &warning);
     remapSketchReferences(activeSketch_, segmentMap, curveMap, {}, &before);
     sketchSelections_.clear();
     selectedPoints_.clear();
@@ -3220,6 +3242,7 @@ void CadViewport::deleteSketchElements() {
     constraintHover_ = -1;
     sketchHover_ = {};
     sketchEdited();
+    if (!warning.isEmpty()) showStatus(warning);
 }
 
 void CadViewport::moveSketchPoint(SketchObject &sketch,int edited,const QPointF &from,const QPointF &delta,const QPointF &fixed) {

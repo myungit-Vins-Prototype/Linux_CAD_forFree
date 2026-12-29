@@ -795,6 +795,124 @@ void CadViewport::mouseDoubleClickEvent(QMouseEvent *event) {
     QWidget::mouseDoubleClickEvent(event);
 }
 
+namespace {
+QString sketchMenuLabel(const SketchObject &sketch, const ConstraintRef &ref) {
+    if (!ref.isPoint() || ref.kind == 2 || isHandlePoint(ref.point)) return ForgeCad::describeRef(sketch, ref);
+    const QString name = ForgeCad::describeRef(sketch, {ref.kind, ref.element, -1});
+    if (ref.kind == 0) return QStringLiteral("Estremo %1 - %2").arg(ref.point + 1).arg(name);
+    const auto tool = sketch.curves.at(ref.element).tool;
+    if (tool == DrawingTool::Point) return name;
+    if (ref.point == 0 && (tool == DrawingTool::Arc || tool == DrawingTool::Circle ||
+                          tool == DrawingTool::Polygon || tool == DrawingTool::Ellipse))
+        return QStringLiteral("Centro - %1").arg(name);
+    if (tool == DrawingTool::Arc) return QStringLiteral("Estremo %1 - %2").arg(ref.point).arg(name);
+    return QStringLiteral("Punto %1 - %2").arg(ref.point + 1).arg(name);
+}
+
+// QMenu::exec restituisce solo l'azione. Ctrl può essere premuto anche
+// dopo aver aperto il menu, al clic o alla conferma da tastiera.
+struct SketchMenuModifiers final : QObject {
+    bool additive = false;
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::KeyPress)
+            additive = static_cast<QInputEvent *>(event)->modifiers().testFlag(Qt::ControlModifier);
+        return false;
+    }
+};
+}
+
+void CadViewport::editSketchSupport(ForgeCad::SketchEntity source, bool unlink) {
+    const auto *active = activeSketchObject();
+    if (!active || interactionLocked_ || documentReadOnly_ || sketchEditSelectionCallback_) return;
+    QVector<ForgeCad::SketchEntity> selected;
+    const double tolerance = ForgeCad::kSketchSupportProposalTolerance;
+    if (!unlink) {
+        const auto proposals = ForgeCad::sketchSupportCandidates(*active, source, tolerance);
+        if (proposals.isEmpty()) return;
+        QDialog dialog(this);
+        dialog.setObjectName(QStringLiteral("sketchLinkSupportDialog"));
+        dialog.setWindowTitle(source.kind ? QStringLiteral("Ricollega archi") : QStringLiteral("Ricollega segmenti"));
+        auto *layout = new QVBoxLayout(&dialog);
+        const auto name = [&](ForgeCad::SketchEntity e) { return ForgeCad::describeRef(*active, {e.kind, e.index, -1}); };
+        const auto number = [](double x) { return QLocale().toString(x, 'g', 8); };
+        auto *heading = new QLabel(QStringLiteral("Seleziona i pezzi da collegare a %1. Soglia %2 mm.")
+                                  .arg(name(source), number(tolerance)), &dialog);
+        layout->addWidget(heading);
+        auto *list = new QListWidget(&dialog);
+        list->setMouseTracking(true);
+        layout->addWidget(list);
+        int width = 0;
+        for (const auto &candidate : proposals) {
+            const QString gaps = source.kind
+                ? QStringLiteral("Scarto centro %1 mm · raggio %2 mm").arg(number(candidate.centerGap), number(candidate.radiusGap))
+                : QStringLiteral("Scarto dalla retta %1 mm · angolo %2°").arg(number(candidate.lineGap), number(candidate.angleGapDegrees));
+            QString groupName;
+            int groupId = 0;
+            for (int i = 0; i < active->supportGroups.size(); ++i) {
+                const auto &group = active->supportGroups.at(i);
+                if (group.kind == source.kind && group.members.contains(candidate.entity.index)) {
+                    groupId = i + 1;
+                    groupName = QStringLiteral(" (gruppo %1)").arg(groupId);
+                    break;
+                }
+            }
+            auto *item = new QListWidgetItem(name(candidate.entity) + groupName + QStringLiteral("   ") + gaps, list);
+            item->setData(Qt::UserRole, groupId);
+            item->setCheckState(Qt::Checked);
+            width = std::max(width, list->fontMetrics().horizontalAdvance(item->text()));
+        }
+        list->setMinimumWidth(width + 72);
+        list->setMinimumHeight(std::min(6, int(list->count())) * list->sizeHintForRow(0) + 8);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        auto *confirm = buttons->button(QDialogButtonBox::Ok);
+        confirm->setText(QStringLiteral("Ricollega"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Annulla"));
+        layout->addWidget(buttons);
+        dialog.resize(dialog.minimumSizeHint().expandedTo(QSize(0, 150)));
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(list, &QListWidget::itemChanged, &dialog, [=](QListWidgetItem *item) {
+            // Un gruppo già collegato si unisce per intero. Le spunte
+            // devono rappresentare tutti i pezzi che la conferma coinvolge.
+            const QSignalBlocker blocker(list);
+            const int groupId = item->data(Qt::UserRole).toInt();
+            if (groupId)
+                for (int i = 0; i < list->count(); ++i)
+                    if (list->item(i)->data(Qt::UserRole).toInt() == groupId)
+                        list->item(i)->setCheckState(item->checkState());
+            for (int i = 0; i < list->count(); ++i)
+                if (list->item(i)->checkState() == Qt::Checked) { confirm->setEnabled(true); return; }
+            confirm->setEnabled(false);
+        });
+        const auto preview = [&](QListWidgetItem *item) {
+            if (!item) return;
+            const auto entity = proposals.at(list->row(item)).entity;
+            sketchMenuHover_ = {entity.kind, entity.index, -1};
+            update();
+        };
+        connect(list, &QListWidget::itemEntered, &dialog, preview);
+        connect(list, &QListWidget::currentItemChanged, &dialog, preview);
+        const int result = dialog.exec();
+        sketchMenuHover_ = {};
+        update();
+        if (result != QDialog::Accepted || activeSketchObject() != active) return;
+        for (int i = 0; i < list->count(); ++i)
+            if (list->item(i)->checkState() == Qt::Checked) selected.append(proposals.at(i).entity);
+        if (selected.isEmpty()) return;
+    }
+    const QString error = applySketchEdit([&](SketchObject &work, QVector<ForgeCad::SketchEntity> *created) {
+        created->append(source);
+        return unlink ? ForgeCad::unlinkSketchSupport(work, source)
+                      : ForgeCad::linkSketchSupport(work, source, selected, tolerance);
+    });
+    if (!error.isEmpty()) { showStatus(error); return; }
+    selectedPoints_.clear();
+    selectedConstraints_.clear();
+    constraintHover_ = -1;
+    selectionChanged();
+    update();
+}
+
 void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
     // Nello schizzo il tasto destro trascinato ruota la vista: con il mouse
     // il menu si decide al rilascio (se non c'e' stato trascinamento).
@@ -814,7 +932,8 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
         event->accept();
         return;
     }
-    if (sketchMode_ && drawingTool_ == DrawingTool::Select) {
+    if (sketchMode_ && !sketchViewUnlocked_ && !refPicking_
+        && (drawingTool_ == DrawingTool::Select || drawingTool_ == DrawingTool::Dimension)) {
         const QPointF point = screenToSketchPoint(event->pos());
         int curveIndex = -1, control = -1;
         EditablePointKind pointKind = EditablePointKind::Control;
@@ -822,6 +941,93 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
         if (!onPoint) curveIndex = findNearestFreeCurve(point);
         const auto hit = onPoint ? SketchElementSelection{1, curveIndex} : findSketchElement(point);
         const auto *active = activeSketchObject();
+        if (curveIndex >= 0 && active && isHiddenSketchReference(*active, 1, curveIndex)) curveIndex = -1;
+        CadMenu menu(this);
+        menu.setObjectName(QStringLiteral("sketchContextMenu"));
+        const bool dimension = drawingTool_ == DrawingTool::Dimension;
+        const auto refs = sketchMenuReferences(point);
+        // A centri coincidenti le vecchie azioni sui controlli non devono
+        // modificare in silenzio il primo arco incontrato.
+        if (active && curveIndex >= 0 && refs.size() > 1) {
+            const auto tool = active->curves.at(curveIndex).tool;
+            if (tool != DrawingTool::Spline && tool != DrawingTool::Nurbs &&
+                std::any_of(refs.cbegin(), refs.cend(), [&](const ConstraintRef &ref) {
+                    return ref.isPoint() && (ref.kind != 1 || ref.element != curveIndex);
+                })) curveIndex = -1;
+        }
+        QHash<QAction *, ConstraintRef> targets;
+        if (active && refs.size() > 1) {
+            for (const auto &ref : refs) {
+                const auto icon = ref.kind == 2 ? QStringLiteral("originSnap") : ref.isPoint() ? QStringLiteral("point")
+                    : ref.kind == 0 ? QStringLiteral("line") : QStringLiteral("select");
+                auto *action = menu.addAction(ForgeCad::commandIcon(icon), sketchMenuLabel(*active, ref).replace("&", "&&"));
+                action->setObjectName(QStringLiteral("sketchChooseReference"));
+                targets.insert(action, ref);
+            }
+            menu.addSeparator();
+        }
+        QAction *unlink = nullptr, *relink = nullptr;
+        if (active && !dimension && !interactionLocked_ && !documentReadOnly_ && !sketchEditSelectionCallback_) {
+            // Un comando su un supporto ambiguo richiede prima di scegliere
+            // il pezzo nel menu. Non decidere in base all'ordine di scansione.
+            QVector<SketchElementSelection> owners;
+            for (const auto &ref : refs) {
+                const SketchElementSelection entity{ref.kind, ref.element};
+                if (ref.kind == 2 || (ref.kind == 1 && active->curves.at(ref.element).tool != DrawingTool::Arc)
+                    || active->divisionFor(ref.kind, ref.element) || isLinkedSketchEntity(*active, ref.kind, ref.element)
+                    || owners.contains(entity)) continue;
+                owners.append(entity);
+            }
+            if (owners.size() > 1 && sketchSelections_.size() + selectedPoints_.size() == 1) {
+                const auto ref = constraintSelection().value(0);
+                const SketchElementSelection selected{ref.kind, ref.element};
+                if (owners.contains(selected)) owners = {selected};
+            }
+            if (owners.size() == 1) {
+                const ForgeCad::SketchEntity source{owners.front().kind, owners.front().index};
+                const ConstraintRef target{source.kind, source.index, -1};
+                if (ForgeCad::sketchSupportLinked(*active, source)) {
+                    unlink = menu.addAction(ForgeCad::commandIcon(QStringLiteral("constraintFree")), QStringLiteral("Scollega dall'originale"));
+                    unlink->setObjectName(QStringLiteral("sketchUnlinkSupport"));
+                    targets.insert(unlink, target);
+                }
+                if (!ForgeCad::sketchSupportCandidates(*active, source).isEmpty()) {
+                    relink = menu.addAction(ForgeCad::commandIcon(QStringLiteral("constraints")),
+                                            source.kind ? QStringLiteral("Ricollega archi…") : QStringLiteral("Ricollega segmenti…"));
+                    relink->setObjectName(QStringLiteral("sketchLinkSupport"));
+                    targets.insert(relink, target);
+                }
+                if (unlink || relink) menu.addSeparator();
+            }
+        }
+        const auto runMenu = [&]() -> QAction * {
+            if (menu.isEmpty()) return nullptr;
+            SketchMenuModifiers modifiers;
+            menu.installEventFilter(&modifiers);
+            connect(&menu, &QMenu::hovered, &modifiers, [&](QAction *action) {
+                sketchMenuHover_ = targets.value(action);
+                update();
+            });
+            sketchHover_ = {};
+            dimensionHover_ = {};
+            sketchReferenceHoverSource_ = {};
+            sketchReferenceHoverLabels_.clear();
+            update();
+            QAction *chosen = menu.exec(event->globalPos() + (refs.size() > 1 ? QPoint(12, 0) : QPoint()));
+            sketchMenuHover_ = {};
+            update();
+            if (!chosen || activeSketchObject() != active) return nullptr;
+            if (!targets.contains(chosen)) return chosen;
+            const auto ref = targets.value(chosen);
+            if (chosen == unlink || chosen == relink) editSketchSupport({ref.kind, ref.element}, chosen == unlink);
+            else selectSketchMenuReference(ref, point, modifiers.additive || event->modifiers().testFlag(Qt::ControlModifier));
+            return nullptr;
+        };
+        if (dimension) {
+            runMenu();
+            event->accept();
+            return;
+        }
         const auto *division = active ? active->divisionFor(hit.kind, hit.index) : nullptr;
         const auto addDivisionAction = [&](CadMenu &menu) -> QAction * {
             if (!division || interactionLocked_ || documentReadOnly_ || sketchEditSelectionCallback_) return nullptr;
@@ -837,9 +1043,8 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
         };
         if (division && (hit.kind == 0 || (active->curves.at(hit.index).tool != DrawingTool::Spline
                                            && active->curves.at(hit.index).tool != DrawingTool::Nurbs))) {
-            CadMenu menu(this);
-            if (auto *action = addDivisionAction(menu))
-                if (menu.exec(event->globalPos()) == action) editDivision();
+            QAction *action = addDivisionAction(menu);
+            if (auto *chosen = runMenu(); chosen && chosen == action) editDivision();
             event->accept();
             return;
         }
@@ -851,7 +1056,6 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             const bool spline = source.tool == DrawingTool::Spline;
             const bool editable = !interactionLocked_ && !documentReadOnly_
                 && !isLinkedSketchEntity(sketches_.at(activeSketch_), 1, curveIndex);
-            CadMenu menu(this);
             const auto action = [&menu](const char *icon, const QString &label) {
                 return menu.addAction(ForgeCad::commandIcon(QLatin1String(icon)), label);
             };
@@ -887,7 +1091,7 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
             QAction *comb = action("curvatureComb", QStringLiteral("Mostra i pettini di curvatura"));
             comb->setCheckable(true);
             comb->setChecked(sketchCombVisible_);
-            const QAction *chosen = menu.exec(event->globalPos());
+            const QAction *chosen = runMenu();
             // Esc o clic fuori dal menu restituiscono nullptr, come le
             // azioni opzionali non presenti: non sono comandi da eseguire.
             if (!chosen) {
@@ -949,6 +1153,11 @@ void CadViewport::contextMenuEvent(QContextMenuEvent *event) {
                     showStatus(error);
                 }
             }
+            event->accept();
+            return;
+        }
+        if (!menu.isEmpty()) {
+            runMenu();
             event->accept();
             return;
         }
@@ -1564,9 +1773,11 @@ void CadViewport::mouseReleaseEvent(QMouseEvent *event) {
             if (activeSketch_ >= 0 && activeSketch_ < sketches_.size() && sketches_.at(activeSketch_).curves.size() > before)
                 editFreeCurve(sketches_.at(activeSketch_).curves.size() - 1);
         }
-        else if (contextPending_ && !rightDragged_ && drawingTool_ == DrawingTool::Select) {
+        else if (contextPending_ && !rightDragged_
+                 && (drawingTool_ == DrawingTool::Select || drawingTool_ == DrawingTool::Dimension)) {
             contextPending_ = false;
-            QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, lastMousePosition_, mapToGlobal(lastMousePosition_));
+            QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, lastMousePosition_, mapToGlobal(lastMousePosition_),
+                                       event->modifiers());
             contextMenuEvent(&menuEvent);
         }
         contextPending_ = false;

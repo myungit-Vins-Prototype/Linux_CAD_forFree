@@ -75,7 +75,23 @@ struct SketchEditResult {
     QVector<int> segmentMap;  // vecchio indice di segmento -> nuovo (-1 eliminato); vuoto = indici invariati
     QVector<int> curveMap{};  // vecchio indice di curva -> nuovo (-1 eliminato); vuoto = indici invariati
     SketchPointRemap pointMap{};
+    QString warning{};    // vincoli che non sopravvivono al rifilo
 };
+
+// Il confronto serve solo a proporre una scelta esplicita, mai per
+// ricostruire automaticamente una relazione fra entità preesistenti.
+constexpr double kSketchSupportProposalTolerance = 1.e-4; // mm, solo per la proposta
+struct SketchSupportCandidate {
+    SketchEntity entity;
+    double centerGap = 0., radiusGap = 0., lineGap = 0., angleGapDegrees = 0.;
+};
+bool validSketchSupportGroups(const SketchObject &sketch);
+bool sketchSupportLinked(const SketchObject &sketch, SketchEntity entity);
+QVector<SketchSupportCandidate> sketchSupportCandidates(const SketchObject &sketch, SketchEntity entity,
+                                                        double tolerance = 0.);
+SketchEditResult unlinkSketchSupport(SketchObject &sketch, SketchEntity entity);
+SketchEditResult linkSketchSupport(SketchObject &sketch, SketchEntity entity, const QVector<SketchEntity> &others,
+                                   double tolerance = 0.);
 
 // Taglia: toglie il tratto dell'entita' tra le due intersezioni con le altre
 // entita' che stanno attorno a `pick` (fino all'estremo se da quella parte
@@ -189,7 +205,7 @@ bool scaleSketchForFirstDimension(SketchObject &sketch, SketchConstraint &dimens
 // restituisce la mappa dei segmenti vecchio -> nuovo indice (-1 eliminato).
 // Se richiesta, curveMap riceve la mappa delle curve (vuota se non eliminate).
 QVector<int> removeSketchEntities(SketchObject &sketch, const QSet<int> &segments, const QSet<int> &curves,
-                                  QVector<int> *curveMap = nullptr);
+                                  QVector<int> *curveMap = nullptr, QString *warning = nullptr);
 
 }
 

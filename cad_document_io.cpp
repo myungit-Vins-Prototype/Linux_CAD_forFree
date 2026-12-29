@@ -286,6 +286,13 @@ void write(QDataStream &out, const SketchObject &sketch, quint16 version) {
         out << quint32(sketch.divisions.size());
         for (const auto &d : sketch.divisions) out << qint32(d.kind) << qint32(d.source) << d.parts;
     }
+    // Le equazioni di supporto sono implicite. Si salva solo il gruppo,
+    // indipendente dagli ID delle quote e dai vincoli creati a mano.
+    if (version >= 111) {
+        out << quint32(sketch.supportGroups.size());
+        for (const auto &g : sketch.supportGroups) out << qint32(g.kind) << g.members;
+        out << sketch.segmentSources.splits << sketch.curveSources.splits;
+    }
 }
 
 // Dimensione minima serializzata, mai sizeof dell'oggetto in memoria.
@@ -301,6 +308,13 @@ bool validProfileSources(const SketchProfileSources &sources, qsizetype entityCo
     for (const quint64 id : sources.ids) {
         if (id >= sources.next || seen.contains(id)) return false;
         seen.insert(id);
+    }
+    // L'ID di ogni nuovo tratto è emesso dopo il suo genitore. L'ordine
+    // stretto esclude cicli e riutilizzo di un figlio già dichiarato.
+    quint64 previous = 0;
+    for (const auto &[parent, child] : sources.splits) {
+        if (parent >= child || child <= previous || child >= sources.next) return false;
+        previous = child;
     }
     return true;
 }
@@ -452,6 +466,15 @@ bool read(ReadStream &in, SketchObject &sketch, quint16 version) {
             return in.status() == QDataStream::Ok && d.parts.size() <= kMaxSketchDivisionParts;
         }) || !validSketchDivisions(sketch)) return false;
     }
+    if (version >= 111) {
+        if (!readCount(in, count, 16) || !in.readRecords(sketch.supportGroups, count, [&](SketchSupportGroup &g) {
+            in >> g.kind >> g.members;
+            return in.status() == QDataStream::Ok;
+        }) || !validSketchSupportGroups(sketch)) return false;
+        in >> sketch.segmentSources.splits >> sketch.curveSources.splits;
+        if (in.status() != QDataStream::Ok || !validProfileSources(sketch.segmentSources, sketch.segments.size())
+            || !validProfileSources(sketch.curveSources, sketch.curves.size())) return false;
+    }
     for(int c=0;c<sketch.curves.size();++c) {
         const auto &curve=sketch.curves[c];
         if(curve.tool==DrawingTool::Converted && curve.degree==0) {
@@ -463,9 +486,10 @@ bool read(ReadStream &in, SketchObject &sketch, quint16 version) {
     if (sketch.plane < 0 || sketch.plane > kFacePlane) return false;
     // Gli array paralleli dei segmenti devono restare allineati.
     const int segments = sketch.segments.size();
-    sketch.constraints.resize(segments);
+    sketch.constraints.resize(segments, -1);
     sketch.segmentLengths.resize(segments);
-    sketch.segmentAngles.resize(segments);
+    // Un valore assente non deve diventare una quota di zero gradi.
+    sketch.segmentAngles.resize(segments, -1.);
     if (in.status() != QDataStream::Ok) return false;
     if (!finiteSketchNumbers(sketch)) return false;
     migrateLegacyConstraints(sketch);  // i file vecchi: codici, quote e coincidenze diventano vincoli
@@ -2418,6 +2442,9 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                 : QStringLiteral("Definizione dell'ellisse per estremi non valida.");
         };
         for (const auto &sketch : state.sketches) {
+            if ((version < 111 && (!sketch.supportGroups.isEmpty() || !sketch.segmentSources.splits.isEmpty()
+                                   || !sketch.curveSources.splits.isEmpty())) || !validSketchSupportGroups(sketch))
+                return QStringLiteral("Legami fra tratti dello schizzo non validi o incompatibili con il formato.");
             if ((!sketch.divisions.isEmpty() && version < 106) || !validSketchDivisions(sketch))
                 return QStringLiteral("Divisione dello schizzo non valida o incompatibile con il formato.");
             if (!validProfileSources(sketch.segmentSources, sketch.segments.size())
@@ -2681,6 +2708,7 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
     DocumentState drawing = state;
     if (hasProfileSourceHistory(state)) {
         const auto normalize = [](SketchProfileSources &sources, qsizetype size) {
+            if (!sources.splits.isEmpty()) return;
             bool usesIndices = true;
             quint64 next = 0;
             for (qsizetype i = 0; i < size; ++i) {
@@ -2701,6 +2729,8 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
     }
     quint16 version = hasProfileSourceHistory(drawing) ? 83 : 76;
     for (const auto &sketch : drawing.sketches) {
+        if (!sketch.supportGroups.isEmpty() || !sketch.segmentSources.splits.isEmpty() || !sketch.curveSources.splits.isEmpty())
+            version = std::max<quint16>(version, 111);
         if (!sketch.divisions.isEmpty()) version = std::max<quint16>(version, 106);
         for (const auto &constraint : sketch.geometricConstraints) {
             if (minimumCircularDimension(constraint.type)) version = std::max<quint16>(version, 92);

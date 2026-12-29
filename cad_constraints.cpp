@@ -1,6 +1,7 @@
 #include "cad_circular_dimension.h"
 #include "cad_constraints.h"
 #include "cad_ellipse.h"
+#include "cad_sketch_edit.h"
 #include "cad_sketch_offset.h"
 #include "cad_sketch_section_selection.h"
 
@@ -1928,6 +1929,45 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
         block.linearDerivatives=linearDerivatives(system,*c);
         blocks.append(std::move(block));
     }
+    // I legami di origine non sono vincoli utente. Una stella di n−1
+    // relazioni determina il supporto senza vincolare gli estremi liberi.
+    // Analisi del rango, trascinamento e modifica quote usano gli stessi blocchi.
+    for (const auto &group : sketch.supportGroups) {
+        if (group.members.size() < 2) continue;
+        const ConstraintRef first{group.kind, group.members.front(), -1};
+        for (int i = 1; i < group.members.size(); ++i) {
+            const ConstraintRef second{group.kind, group.members.at(i), -1};
+            const auto relate = [&](ConstraintType type) {
+                SketchConstraint c;
+                c.type = type;
+                c.first = first;
+                c.second = second;
+                if (!wellFormed(sketch, c)) return;
+                Block block;
+                if (type == ConstraintType::Concentric) {
+                    system.centerDependencies(first, block.points);
+                    system.centerDependencies(second, block.points);
+                } else {
+                    system.dependencies(first, block.points);
+                    system.dependencies(second, block.points);
+                }
+                block.evaluate = [&system, type, first, second](QVector<double> &out) {
+                    SketchConstraint link;
+                    link.type = type;
+                    link.first = first;
+                    link.second = second;
+                    equations(system, link, out);
+                };
+                block.linearDerivatives = linearDerivatives(system, c);
+                blocks.append(std::move(block));
+            };
+            if (group.kind == 0) relate(ConstraintType::Collinear);
+            else {
+                relate(ConstraintType::Concentric);
+                relate(ConstraintType::Equal);
+            }
+        }
+    }
     for (int curve = 0; curve < sketch.curves.size(); ++curve) {
         Block block;
         implicitDependencies(system, curve, block.points);
@@ -2670,6 +2710,12 @@ static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<Point
 }
 
 SolveResult solveSketch(SketchObject &sketch, const QVector<PointTarget> &targets) {
+    if (!sketch.supportGroups.isEmpty() && !validSketchSupportGroups(sketch)) {
+        SolveResult error;
+        error.ok = false;
+        error.error = QStringLiteral("Legame non valido fra tratti dello schizzo o più quote di raggio o diametro sullo stesso cerchio.");
+        return error;
+    }
     if (sketch.divisions.isEmpty()) return solveSketchGeometry(sketch, targets);
     SketchObject work = sketch;
     SolveResult result;

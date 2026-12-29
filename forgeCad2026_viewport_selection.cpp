@@ -677,6 +677,84 @@ SketchElementSelection CadViewport::findSketchElement(const QPointF &point) cons
     return result;
 }
 
+// Il clic destro conserva l'identità di ogni riferimento sotto il puntatore.
+// La scelta nel menu non deve rieseguire la ricerca del punto più vicino.
+QVector<ConstraintRef> CadViewport::sketchMenuReferences(const QPointF &point) const {
+    QVector<ConstraintRef> points, elements;
+    const auto *sketch = activeSketchObject();
+    if (!sketch) return {};
+    const double tolerance = pickTolerance();
+    const auto addPoint = [&](const QPointF &p, ConstraintRef ref) {
+        if (!sketchEditSelectionCallback_ && pointDistance(point, p) < tolerance) points.append(ref);
+    };
+    const auto addEntity = [&](int kind, int index) {
+        if (const auto *division = sketch->divisionFor(kind, index)) {
+            index = division->source;
+            if (elements.contains({kind, index, -1})) return;
+        }
+        elements.append({kind, index, -1});
+    };
+    for (int i = 0; i < sketch->segments.size(); ++i) {
+        if (!isSketchEntityDisplayed(*sketch, 0, i)) continue;
+        const auto &s = sketch->segments.at(i);
+        addPoint(s.first, {0, i, 0});
+        addPoint(s.second, {0, i, 1});
+        if (distanceToSegment(point, s.first, s.second) < tolerance) addEntity(0, i);
+    }
+    for (int i = 0; i < sketch->curves.size(); ++i) {
+        if (isHiddenSketchReference(*sketch, 1, i)) continue;
+        const auto &curve = sketch->curves.at(i);
+        const bool part = sketch->isDivisionPart(1, i);
+        const int start = curve.tool == DrawingTool::Arc ? 1 : 0;
+        const bool handles = !part && curve.tool == DrawingTool::Spline &&
+            curve.tangentHandles.size() == curve.controlPoints.size() && !isLinkedSketchEntity(*sketch, 1, i);
+        for (int k = 0; k < curve.controlPoints.size(); ++k) {
+            if (part && k != start && k + 1 != curve.controlPoints.size()) continue;
+            if (!isPickableCurvePoint(curve, k)) continue;
+            if (drawingTool_ == DrawingTool::Dimension && curve.tool == DrawingTool::Polygon && k > 0) continue;
+            addPoint(curve.controlPoints.at(k), {1, i, k});
+            if (handles) {
+                const auto &pair = curve.tangentHandles.at(k);
+                if (visibleSplineHandle(curve, k, 0)) addPoint(pair.first, {1, i, handlePoint(k, 0)});
+                if (visibleSplineHandle(curve, k, 1)) addPoint(pair.second, {1, i, handlePoint(k, 1)});
+            }
+        }
+        // Un punto isolato ha un solo riferimento, non anche un tratto.
+        if (curve.tool == DrawingTool::Point || !isSketchEntityDisplayed(*sketch, 1, i)) continue;
+        for (int j = 1; j < curve.samples.size(); ++j)
+            if (distanceToSegment(point, curve.samples.at(j - 1), curve.samples.at(j)) < tolerance) {
+                addEntity(1, i);
+                break;
+            }
+    }
+    addPoint({}, {2, 0, -1});
+    points += elements;
+    return points;
+}
+
+void CadViewport::selectSketchMenuReference(const ConstraintRef &ref, const QPointF &point, bool additive) {
+    if (drawingTool_ == DrawingTool::Dimension) {
+        dimensionToolClick(point, ref);
+        return;
+    }
+    if (sketchEditSelectionCallback_) additive = sketchOffsetOriginal_.has_value();
+    if (!additive) {
+        sketchSelections_.clear();
+        selectedPoints_.clear();
+        selectedConstraints_.clear();
+        sketchRegions_.clear();
+    }
+    if (ref.isPoint()) {
+        const SelectedPoint selected{ref.kind, ref.element, ref.point};
+        if (isValidSelectedPoint(selected) && !selectedSketchPointRefs().contains(ref)) selectedPoints_.append(selected);
+    } else {
+        const SketchElementSelection entity{ref.kind, ref.element};
+        if (!sketchSelections_.contains(entity)) sketchSelections_.append(entity);
+    }
+    selectionChanged();
+    update();
+}
+
 void CadViewport::selectSketchElement(const QPointF &point, bool additive) {
     const SketchElementSelection hit = findSketchElement(point);
     if (!additive) selectedConstraints_.clear();

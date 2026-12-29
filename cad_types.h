@@ -254,6 +254,10 @@ struct StoryStep { bool sketch = false; int index = -1; };
 struct SketchProfileSources {
     QVector<quint64> ids;
     quint64 next = 0;
+    // Coppie ordinate (ID del tratto diviso, ID del nuovo tratto).
+    // Storia distinta dal legame di supporto, conservata anche dopo
+    // Scollega. Ricollega non crea alcuna discendenza topologica.
+    QVector<QPair<quint64, quint64>> splits{};
 
     quint64 id(qsizetype index) const {
         return index < ids.size() ? ids.at(index) : next + quint64(index - ids.size());
@@ -272,6 +276,13 @@ struct SketchDivision {
     int kind = -1;
     int source = -1;
     QVector<int> parts;
+};
+
+// Entità indipendenti nei limiti del tratto, con un unico supporto
+// geometrico. Il primo membro rappresenta la retta o il cerchio comune.
+struct SketchSupportGroup {
+    int kind = -1; // 0 segmenti, 1 archi
+    QVector<int> members;
 };
 
 struct SketchObject {
@@ -295,6 +306,7 @@ struct SketchObject {
     QVector<CurveObject> curves;
     SketchProfileSources segmentSources, curveSources;
     QVector<SketchDivision> divisions;
+    QVector<SketchSupportGroup> supportGroups;
     const SketchDivision *divisionFor(int kind, int index) const {
         for (const auto &d : divisions)
             if (d.kind == kind && (d.source == index || d.parts.contains(index))) return &d;
