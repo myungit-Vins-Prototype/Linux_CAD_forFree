@@ -11,7 +11,8 @@ struct TriangleFrame {
     Vec3 o, x, y, z;
     double angle, radius, delta;
 };
-SurfacePtr draftTriangle(const Body &, FaceId, FinId, const ConicalSurface &, const std::map<int, SurfacePtr> &);
+SurfacePtr draftTriangle(const Body &, FaceId, FinId, const ConicalSurface &, const std::map<int, SurfacePtr> &,
+                         double depth);
 std::shared_ptr<const BSplineSurface> triangleSurface(const TriangleFrame &, double thickness = 0.,
                                                       ChannelState *state = nullptr);
 } // namespace ForgeCad::Kernel::detail

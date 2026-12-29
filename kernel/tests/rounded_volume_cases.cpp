@@ -12,6 +12,7 @@
 #include "fk_shell.h"
 #include "fk_tessellate.h"
 #include "fk_transform.h"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <iomanip>
@@ -19,6 +20,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -35,6 +37,7 @@ struct Case {
     Transform3 pose;
     double thickness;
     bool open;
+    int innerTriangles = -1;
 };
 
 Case generate(bool shell, unsigned seed) {
@@ -221,6 +224,37 @@ void channelContacts(const Case &test, const Body &body, const Transform3 &pose,
     require(contacts > 0, "nessun contatto del canale");
 }
 
+// Sulle parallele la guida e la parametrizzazione della normale restano
+// quelle di partenza. Accoppiare le pezze solo tramite la genealogia.
+void triangleOffsets(const Body &before, const Body &after, const BodyHistory &history, const Case &test) {
+    std::vector<int> parents;
+    for (auto id : after.faces()) {
+        const auto &face = after.face(id);
+        if (face.surface->type() != SurfaceType::BSpline)
+            continue;
+        const auto &links = history.origins(EntityKind::Face, id.index);
+        require(links.size() == 1 && links.front().kind == EntityKind::Face, "origine del triangolo ambigua");
+        const auto &link = links.front();
+        if (link.relation == HistoryRelation::Same)
+            continue;
+        const auto &source = before.face(FaceId(link.index));
+        require(source.surface->type() == SurfaceType::BSpline && link.relation == HistoryRelation::Modified,
+                "origine del triangolo interno");
+        require(std::find(parents.begin(), parents.end(), link.index) == parents.end(), "parallela duplicata");
+        parents.push_back(link.index);
+        for (double u : {.1, .3, .5, .7, .9})
+            for (double v : {.01, .25, .5, .75, .99}) {
+                const auto p = source.surface->point(u, v);
+                const auto n = (source.sense ? 1. : -1.) * source.surface->normal(u, v);
+                const auto m = (face.sense ? 1. : -1.) * face.surface->normal(u, v);
+                require(distance(p - test.thickness * n, face.surface->point(u, v)) <= linearResolution(),
+                        "spessore della giunzione triangolare");
+                require(norm(n + m) <= linearResolution(), "normali della parallela triangolare");
+            }
+    }
+    require(int(parents.size()) == test.innerTriangles, "numero di triangoli interni");
+}
+
 double measure(const Case &test, const Body &src, bool rotated, double before, double relative) {
     const auto &c = test.c;
     const auto pose = rotated ? test.pose : Transform3();
@@ -257,7 +291,10 @@ double measure(const Case &test, const Body &src, bool rotated, double before, d
             }
         require(!test.open || remove.size() == 1, "apertura non univoca");
         BodyHistory history;
-        d = shellBody(d, remove, test.thickness, &history);
+        auto result = shellBody(d, remove, test.thickness, &history);
+        if (test.innerTriangles >= 0)
+            triangleOffsets(d, result, history, test);
+        d = std::move(result);
         for (auto id : d.faces())
             require(!history.origins(EntityKind::Face, id.index).empty(), "faccia senza origine");
     }
@@ -295,7 +332,60 @@ void compare(const Case &test, const std::string &name, double relative) {
             "volume fuori soglia");
 }
 
+void triangleControls() {
+    auto base = generate(true, 3449);
+    base.innerTriangles = 1;
+    compare(base, "sh 3449", 1e-9);
+    // Al fondo q decresce dal cono al polo. A cavallo di ciascun
+    // estremo si distingue il collasso parziale da quello completo.
+    const auto &c = base.c;
+    const double s = std::sin(-c.a), co = std::cos(c.a);
+    const double g = (c.R + (c.z0 - c.R) * s - c.Rv * co) / (co * co);
+    const double q0 = c.R - g, q1 = q0 / (1. + 2. * g * s / ((1. + s) * q0));
+    require(q1 > base.thickness && q0 > q1 + .002, "soglie del triangolo");
+    for (double t : {q1 - .001, q0 + .001}) {
+        auto test = base;
+        test.thickness = t;
+        test.innerTriangles = t < q1 ? 1 : 0;
+        compare(test, t < q1 ? "regolare" : "esaurito", 1e-9);
+    }
+    const auto src = blank(c);
+    const double before = rounded::volume(c, 0., false);
+    for (double t : {q1 + .001, q0 - .001})
+        for (bool rotated : {false, true}) {
+            auto test = base;
+            test.thickness = t;
+            try {
+                measure(test, src, rotated, before, 1e-9);
+            } catch (const std::domain_error &error) {
+                require(std::string(error.what()).find("si chiude lungo il percorso") != std::string::npos,
+                        "rifiuto inatteso al collasso parziale");
+                continue;
+            }
+            throw std::runtime_error("accettato triangolo parzialmente collassato");
+        }
+    for (int count = 1; count <= 4; ++count) {
+        auto test = base;
+        test.innerTriangles = count;
+        auto &shape = test.c;
+        for (int i = 0; i < 4; ++i) {
+            shape.ver[i] = i < count;
+            shape.bot[i] = true;
+            shape.top[i] = false;
+        }
+        compare(test, "chiuso " + std::to_string(count), 1e-9);
+        test.open = true;
+        compare(test, "aperto " + std::to_string(count), 1e-9);
+        test.open = false;
+        std::swap(shape.bot, shape.top);
+        shape.a = -shape.a;
+        shape.z0 = shape.H - shape.z0;
+        compare(test, "invertito " + std::to_string(count), 1e-9);
+    }
+}
+
 void controls() {
+    triangleControls();
     // Calotta sferica e offset, integrale esatto delle sezioni circolari.
     for (double R : {.3, 1., 2., 3., 5.}) {
         Cfg c{30, 25, 20, R, R, 0, 0, {}, {}, {}, false, false};
@@ -328,7 +418,7 @@ void run(const std::string &id, bool referenceOnly, double relative) {
     unsigned seed = 0;
     auto end = id.data() + id.size();
     auto result = std::from_chars(id.data() + 3, end, seed);
-    require(result.ec == std::errc{} && result.ptr == end && seed < (shell ? 3000u : 4200u), "seme non valido");
+    require(result.ec == std::errc{} && result.ptr == end && seed < (shell ? 3500u : 4200u), "seme non valido");
     auto test = generate(shell, seed);
 
     if (referenceOnly) {

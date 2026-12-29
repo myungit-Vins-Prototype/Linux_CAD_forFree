@@ -57,7 +57,7 @@ static bool rollingSource(const BSplineSurface &source, const TriangleFrame &f, 
 }
 
 SurfacePtr draftTriangle(const Body &b, FaceId id, FinId foot, const ConicalSurface &cone,
-                         const std::map<int, SurfacePtr> &targets) {
+                         const std::map<int, SurfacePtr> &targets, double depth) {
     const auto &face = b.face(id);
     const auto pt = [&](FinId f) { return b.vertex(b.finStart(f)).point; };
     const auto left = b.fin(foot).previous, right = b.fin(foot).next;
@@ -82,22 +82,27 @@ SurfacePtr draftTriangle(const Body &b, FaceId id, FinId foot, const ConicalSurf
         const auto &use = b.fin(fin);
         if (!use.pcurve)
             return {};
-        if (use.pcurve->type() != CurveType::Line) {
-            // Al piede il raccordatore può aver invertito la sezione
-            // sul supporto esteso. Certificare direttamente il piano
-            // della curva 3D già incidente al cilindro minore.
+        // L'inversione sul supporto esteso può dare ascisse diverse
+        // anche per una pcurve rettilinea. Al piede si può certificare
+        // direttamente il piano dell'intera curva 3D sul cilindro minore.
+        const auto planarFoot = [&] {
             const auto *curve = dynamic_cast<const BSplineCurve<3> *>(b.edge(use.edge).curve.get());
             if (fin != foot || !curve)
-                return {};
+                return false;
             for (const auto &p : curve->poles())
-                if (std::abs(dot(p - o, z)) > eps)
-                    return {};
+                if (!(std::abs(dot(p - o, z)) <= eps))
+                    return false;
+            return true;
+        };
+        if (use.pcurve->type() != CurveType::Line) {
+            if (!planarFoot())
+                return {};
             continue;
         }
         const auto range = b.edge(use.edge).range;
         const auto start = use.pcurve->point(range.lo), end = use.pcurve->point(range.hi);
         const int fixed = fin == foot ? 0 : 1;
-        if (std::abs(start[fixed] - end[fixed]) > ang)
+        if (std::abs(start[fixed] - end[fixed]) > ang && !planarFoot())
             return {};
         if (fixed == 1 && std::min(std::abs(start.y()), std::abs(start.y() - 1.)) > ang)
             return {};
@@ -121,7 +126,10 @@ SurfacePtr draftTriangle(const Body &b, FaceId id, FinId foot, const ConicalSurf
     }
     if (!rollingSource(static_cast<const BSplineSurface &>(*face.surface), {o, x, y, z, 0., R, r - R}, r))
         return {};
-    return triangleSurface({o, x, y, z, a, R, delta});
+    // Su un prisma interno R è già ridotto. La distanza delta fra gli
+    // assi resta invariata, ma la legge dei centri usa il raggio esterno
+    // (beta = D/q se D > 0). Si riducono soltanto le sfere dell'inviluppo.
+    return triangleSurface({o, x, y, z, a, R + depth, delta}, depth);
 }
 
 static bool positive(const P &p, int depth = 12) {

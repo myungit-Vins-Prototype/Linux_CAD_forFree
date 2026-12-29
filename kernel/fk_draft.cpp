@@ -156,7 +156,7 @@ static SurfacePtr draftedRound(const Body &body, FaceId id, const std::map<int, 
 // settore anche obliquo facciamo scorrere il centro delle sezioni circolari
 // fino al punto comune dei due cilindri sulla base. Le due prime righe
 // hanno centro in asse col cono: la derivata meridiana è la generatrice.
-static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets) {
+static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,SurfacePtr> &targets, double depth) {
     const auto &face = body.face(id);
     if (face.loops.size()!=1) return {};
     const auto fins = body.loopFins(face.loops.front());
@@ -195,7 +195,7 @@ static SurfacePtr draftedCap(const Body &body, FaceId id, const std::map<int,Sur
         // parametrizzazione specchiata. Il centro della prima sezione
         // è sul cono, a r*sin(a) dal piano degli assi trasversali.
         const auto *old=dynamic_cast<const ConicalSurface *>(across(foot).surface.get());
-        if (!old) return detail::draftTriangle(body,id,foot,*cone,targets);
+        if (!old) return detail::draftTriangle(body,id,foot,*cone,targets,depth);
         try { const CapOffsetSurface certificate(patch,0.); }
         catch (const std::domain_error &) { return {}; }
         const Vec3 base=detail::CapSector::center(*patch);
@@ -570,7 +570,7 @@ static Body draftConnected(const Body &input, const std::vector<FaceId> &selecte
                     spec.replacement=draftedTorus(input,spec.face,targets,depth);
                     if (!spec.replacement)
                         throw std::domain_error("sformo: disposizione degli appoggi del raccordo toroidale non ancora supportata");
-                } else spec.replacement = draftedCap(input,spec.face,targets);
+                } else spec.replacement = draftedCap(input,spec.face,targets,depth);
                 if (!spec.replacement) {
                     // Riprova solo dopo aver convertito almeno una fascia
                     // NURBS. La topologia e la selezione restano identiche.
