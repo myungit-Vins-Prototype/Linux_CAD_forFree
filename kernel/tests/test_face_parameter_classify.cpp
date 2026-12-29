@@ -3,6 +3,9 @@
 #include "fk_classify_uv.h"
 #include "fk_body_check.h"
 #include "fk_primitives.h"
+#include "fk_revolve.h"
+#include "fk_body_io.h"
+#include "fk_mass.h"
 #include "fk_boolean.h"
 #include "fk_pcurve.h"
 #include "fk_sheet.h"
@@ -111,5 +114,46 @@ FK_TEST(PlanarTrimTangentVertexDoesNotExtendSection) {
     if (cut.size() == 1) {
         FK_CHECK(cut.front().secondFace == face);
         FK_CHECK_NEAR(cut.front().range.length(), radius - std::sqrt(radius * radius - 25), tolerance);
+    }
+}
+
+FK_TEST(PeriodicVertexIntervalOnTrimmedCone) {
+    // Le due immagini dello stesso vertice differiscono di 1,4e-8 mm.
+    // La prima perturbazione negativa della semiretta cade ancora nel varco.
+    for (bool moved : {false, true}) {
+        Body body = makeCone(moved ? Frame3({120,-350,80},{2,3,5},{3,-2,0}) : Frame3(), 55, 57, 20);
+        for (auto id : body.faces()) {
+            if (body.face(id).surface->type() != SurfaceType::Cone) continue;
+            for (auto loop : body.face(id).loops) for (auto f : body.finCycle(loop)) {
+                auto &fin = body.fin(f);
+                const auto range = body.edge(fin.edge).range;
+                auto a = fin.pcurve->point(range.lo), b = fin.pcurve->point(range.hi);
+                if (a.y() < 10.) continue;
+                a[0] += 6e-11;
+                b[0] -= 1.9e-10;
+                fin.pcurve = std::make_shared<BSplineCurve<2>>(1,
+                    std::vector<double>{range.lo,range.lo,range.hi,range.hi}, std::vector<Vec2>{a,b});
+                fin.pcurveTolerance = 1.1e-8;
+            }
+        }
+        if (moved) body = readBodyBinary(writeBodyBinary(body));
+        FK_CHECK(checkBody(body).empty());
+        int tested = 0;
+        for (auto id : body.faces()) {
+            const auto &s = *body.face(id).surface;
+            if (s.type() != SurfaceType::Cone) continue;
+            ++tested;
+            FaceParameterClassifier classifier(body,id,1e-7);
+            for (double u : {-kTwoPi, -1e-9, 0., 1e-9, kTwoPi}) {
+                for (double v : {-2., 10., std::hypot(20.,2.), 27.}) {
+                    const auto expected = v == 10. ? PointLocation::Inside :
+                        v < 0. || v > 21. ? PointLocation::Outside : PointLocation::Boundary;
+                    FK_CHECK(classifier.classify({u,v}) == expected);
+                    FK_CHECK(classifyPointOnFace(body,id,s.point(u,v),1e-7) == expected);
+                }
+            }
+        }
+        FK_CHECK(tested == 1);
+        FK_CHECK_NEAR(massProperties(body).volume, kPi * 20. * (55*55 + 55*57 + 57*57) / 3., 1e-5);
     }
 }

@@ -53,7 +53,41 @@ bool conservativeBoundary(const Curve<2> &curve, const Interval &range) {
     default: return false;
     }
 }
+// Al medesimo vertice topologico le due SP-curve possono avere immagini
+// distinte, anche a cavallo della cucitura. Una semiretta fra le due perde
+// un attraversamento o lo conta due volte. Escludi solo l'intervallo
+// effettivo, su ogni tentativo, senza modificare il contorno.
+struct VertexInterval {
+    int axis;
+    double start, width;
+};
+using VertexIntervals = std::pmr::vector<VertexInterval>;
+void collectIntervals(const Body &body, LoopId loop, const Surface &surface,
+                      const std::vector<LoopPoleWalk> &walks, VertexIntervals &out) {
+    if (!surface.isUPeriodic() && !surface.isVPeriodic()) return;
+    std::size_t i = 0;
+    for (FinId id : body.finCycle(loop)) {
+        const auto &fin = body.fin(id), &prev = body.fin(fin.previous);
+        const auto index = i++;
+        if (!fin.pcurve || !prev.pcurve) continue;
+        // Ai poli il salto in U rappresenta un cammino intenzionale.
+        if (std::any_of(walks.begin(), walks.end(), [index](const LoopPoleWalk &w) {
+                return w.nextFin == index;
+            })) continue;
+        const auto &a = body.edge(prev.edge).range, &b = body.edge(fin.edge).range;
+        const Vec2 p = prev.pcurve->point(prev.sense ? a.hi : a.lo);
+        const Vec2 q = fin.pcurve->point(fin.sense ? b.lo : b.hi);
+        for (int axis : {0, 1}) {
+            if (!(axis ? surface.isVPeriodic() : surface.isUPeriodic())) continue;
+            const double period = axis ? surface.vPeriod() : surface.uPeriod();
+            const double delta = std::remainder(q[axis] - p[axis], period);
+            if (delta != 0.) out.push_back({axis, delta > 0. ? p[axis] : q[axis], std::abs(delta)});
+        }
+    }
+}
+
 struct PreparedFace {
+    VertexIntervals intervals;
     std::pmr::vector<FinId> fins;
     std::pmr::vector<LoopPoleWalk> walks;
     std::pmr::vector<std::pair<EdgeId, Box>> boundaries;
@@ -70,12 +104,13 @@ struct PreparedFace {
 
     PreparedFace(const Body &body, FaceId face, double tolerance,
                  std::pmr::memory_resource *memory = std::pmr::new_delete_resource())
-        : fins(memory), walks(memory), boundaries(memory), limits(memory), splineHulls(memory) {
+        : intervals(memory), fins(memory), walks(memory), boundaries(memory), limits(memory), splineHulls(memory) {
         const auto &surface = body.face(face).surface;
         const bool periodic = surface && (surface->isUPeriodic() || surface->isVPeriodic());
         std::size_t splineCount = 0;
         for (auto loop : body.face(face).loops) {
             const auto more = loopPoleWalks(body, loop, tolerance);
+            if (periodic) collectIntervals(body, loop, *surface, more, intervals);
             walks.insert(walks.end(), more.begin(), more.end());
             for (auto id : body.finCycle(loop)) {
                 cancellationPoint();
@@ -161,8 +196,10 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
     const double periods[2] = {surface.isUPeriodic() ? surface.uPeriod() : 0.0, surface.isVPeriodic() ? surface.vPeriod() : 0.0};
     // Cammini dei loop lungo le linee dei poli (tratti orizzontali in (u, v)).
     std::pmr::vector<LoopPoleWalk> localWalks(std::pmr::new_delete_resource());
+    VertexIntervals localIntervals(std::pmr::new_delete_resource());
     if (!prepared) for (LoopId l : face.loops) {
         const std::vector<LoopPoleWalk> more = loopPoleWalks(body, l, tolerance);
+        collectIntervals(body, l, surface, more, localIntervals);
         localWalks.insert(localWalks.end(), more.begin(), more.end());
     }
     const auto &walks = prepared ? prepared->walks : localWalks;
@@ -197,6 +234,13 @@ PointLocation classifyFacePoint(const Body &body, FaceId faceId, const Vec3 &poi
         uv[across] += steps[across] * (attempt % 2 ? -1.0 : 1.0) * ((attempt + 1) / 2);
         const double c = uv[across], position = uv[along];
         const double period = periods[across], periodAlong = periods[along];
+        if (period > 0.) {
+            for (const auto &span : prepared ? prepared->intervals : localIntervals) {
+                if (span.axis != across) continue;
+                const double t = std::remainder(c - span.start, period);
+                if (t >= 0. && t <= span.width) return -2;
+            }
+        }
         double above = 1e300, below = -1e300;
         int aboveOrientation = 0, belowOrientation = 0;
         bool insidePlanarTrim = false;
