@@ -466,12 +466,13 @@ bool isLinearPCurve(const Curve<2> &curve) {
 void checkLoopCrossings(const Body &body, Report &report) {
     for (FaceId f : body.faces()) {
         const Face &face = body.face(f);
-        if (face.loops.size() < 2 || !face.surface) continue;
+        if (face.loops.empty() || !face.surface) continue;
         struct Piece {
             CurvePtr<2> curve;
             Interval range;
             std::optional<Box> bounds;
             double translationScale;
+            EdgeId edge;
             std::array<VertexId, 2> ends;
         };
         std::vector<std::vector<Piece>> loops;
@@ -486,18 +487,25 @@ void checkLoopCrossings(const Body &body, Report &report) {
             for (FinId fin : body.loopFins(l)) {
                 const Fin &data = body.fin(fin);
                 const Edge &edge = body.edge(data.edge);
-                if (!data.pcurve) {
+                // I vecchi corpi possono avere curve 3D senza traccia UV.
+                // Ricava la traccia solo per questo controllo, senza mutare il corpo.
+                auto curve = data.pcurve;
+                if (!curve && face.loops.size()==1 && edge.curve) {
+                    curve = exactPCurve(*face.surface,edge.curve,edge.range);
+                    if (!curve) curve = fitPCurve(*face.surface,edge.curve,edge.range);
+                }
+                if (!curve) {
                     missingPCurve = true;
                     continue;
                 }
                 if (!(edge.range.length() > 0.0)) continue;
-                Piece piece{data.pcurve, edge.range, conservativePCurveBox(data.pcurve, edge.range),
-                            periodic ? translationScale(*data.pcurve) : 0.0,
-                            {body.edgeStart(data.edge), body.edgeEnd(data.edge)}};
+                Piece piece{curve, edge.range, conservativePCurveBox(curve, edge.range),
+                            periodic ? translationScale(*curve) : 0.0,
+                            data.edge, {body.edgeStart(data.edge), body.edgeEnd(data.edge)}};
                 // I campioni conservano la scala di tolleranza del confronto.
                 Box sampled;
                 for (int k = 0; k <= 16; ++k) {
-                    const Vec2 q = data.pcurve->point(edge.range.lo + edge.range.length() * k / 16.0);
+                    const Vec2 q = curve->point(edge.range.lo + edge.range.length() * k / 16.0);
                     sampled.add(Vec3(q.x(), q.y(), 0.0));
                 }
                 size = std::max(size, sampled.diagonal());
@@ -510,17 +518,18 @@ void checkLoopCrossings(const Body &body, Report &report) {
             }
             loops.push_back(std::move(pieces));
         }
-        if (loops.size() < 2) continue;
+        if (loops.empty()) continue;
         const double tolerance = 1e-10 * std::max(1.0, size);
         const double padding = 2.0 * tolerance;
         bool found = false;
         bool unresolvedPhase = false;
         bool unresolvedIntersection = false;
         for (std::size_t a = 0; a < loops.size() && !found; ++a)
-            for (std::size_t b = a + 1; b < loops.size() && !found; ++b)
+            for (std::size_t b = a; b < loops.size() && !found; ++b)
                 for (const Piece &p : loops[a])
                     for (const Piece &q : loops[b]) {
                         if (found) break;
+                        if (a == b && (&p >= &q || p.edge == q.edge)) continue;
                         cancellationPoint();
                         if (periodic && (!p.bounds || !q.bounds ||
                                          (face.surface->isUPeriodic() && !(uPeriod > 0.0)) ||
@@ -574,7 +583,13 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                     unresolvedIntersection = true;
                                     continue;
                                 }
-                                unresolvedIntersection = unresolvedIntersection || intersection.unresolvedOverlap;
+                                // La tangenza al vertice di due tratti consecutivi
+                                // non implica un tratto sovrapposto. Contano le
+                                // sovrapposizioni provate e gli altri incontri.
+                                const bool incident = a == b && (p.ends[0] == q.ends[0] || p.ends[0] == q.ends[1] ||
+                                                                 p.ends[1] == q.ends[0] || p.ends[1] == q.ends[1]);
+                                if (!incident)
+                                    unresolvedIntersection = unresolvedIntersection || intersection.unresolvedOverlap;
                                 const CurveCurveIntersection &hits = intersection.hits;
                                 // Due estremi distinti di rette coincidenti delimitano un
                                 // tratto comune, anche se entrambi sono vertici condivisi.
@@ -582,6 +597,20 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                     isLinearPCurve(*p.curve) && isLinearPCurve(*q.curve))
                                     intersection.overlapPoint = p.curve->point(hits.points[0].s +
                                         0.5 * (hits.points[1].s - hits.points[0].s));
+                                // Sullo stesso contorno anche il test di
+                                // sovrapposizione può restituire il vertice
+                                // condiviso. Applica lo stesso criterio 3D.
+                                const auto sharedVertex = [&](const Vec3 &point) {
+                                    for (VertexId v : p.ends)
+                                        if (std::find(q.ends.begin(), q.ends.end(), v) != q.ends.end()
+                                            && distance(body.vertex(v).point, point) <= std::max(body.vertex(v).tolerance, linearResolution()) * 10.0)
+                                            return true;
+                                    return false;
+                                };
+                                if (incident && intersection.overlapPoint) {
+                                    const auto &mid = *intersection.overlapPoint;
+                                    if (sharedVertex(face.surface->point(mid.x(),mid.y()))) intersection.overlapPoint.reset();
+                                }
                                 if (intersection.overlapPoint) {
                                     const Vec2 middle = *intersection.overlapPoint;
                                     const Vec3 point = face.surface->point(middle.x(), middle.y());
@@ -593,13 +622,30 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                 for (const CurveCurvePoint &hit : hits.points) {
                                     const Vec3 point = face.surface->point(hit.point.x(), hit.point.y());
                                     // Un vertice comune ai due loop (loop che si toccano in un vertice) non conta.
-                                    bool shared = false;
-                                    for (VertexId v : p.ends)
-                                        if (std::find(q.ends.begin(), q.ends.end(), v) != q.ends.end()
-                                            && distance(body.vertex(v).point, point) <= std::max(body.vertex(v).tolerance, linearResolution()) * 10.0)
-                                            shared = true;
-                                    if (shared) continue;
-                                    report.add(CheckCode::LoopsCross, "faccia ", f.index, ": i loop ", a, " e ", b, " si incontrano in (", point.x(), ", ",
+                                    if (sharedVertex(point)) continue;
+                                    if (incident) {
+                                        // In prossimità di un vertice tangente il solutore
+                                        // restituisce anche punti a distanza UV entro il
+                                        // residuo. Un secondo incrocio deve cambiare lato.
+                                        const auto crosses = [&](const Piece &first, double t, const Piece &second, Vec2 offset) {
+                                            const double span = std::min(t-first.range.lo,first.range.hi-t);
+                                            const auto side = [&](double u) {
+                                                const Vec2 p = first.curve->point(u)-offset;
+                                                const auto q = projectPoint(*second.curve,p,second.range);
+                                                const Vec2 tangent = second.curve->derivative(q.parameter);
+                                                if (q.distance <= tolerance || norm(tangent) == 0.) return 0.;
+                                                const double d = cross(normalized(tangent),p-q.point);
+                                                return std::abs(d) > tolerance ? d : 0.;
+                                            };
+                                            for (double h = .5*span; h > 0. && t+h>t && t-h<t; h *= .25) {
+                                                const double left = side(t-h), right = side(t+h);
+                                                if (left*right < 0.) return true;
+                                            }
+                                            return false;
+                                        };
+                                        if (!crosses(p,hit.s,q,shift) && !crosses(q,hit.t,p,-shift)) continue;
+                                    }
+                                    report.add(CheckCode::LoopsCross, "faccia ", f.index, ": i bordi ", p.edge.index, " e ", q.edge.index, " si incontrano in (", point.x(), ", ",
                                                point.y(), ", ", point.z(), ")");
                                     found = true;
                                     break;

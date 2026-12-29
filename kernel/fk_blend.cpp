@@ -1,3 +1,4 @@
+#include "fk_history_tools.h"
 #include "fk_transform.h"
 #include "fk_blend.h"
 #include "fk_blend_contour.h"
@@ -1001,6 +1002,67 @@ bool smoothBlendEdge(const Body &body, EdgeId id) {
     return true;
 }
 
+// Ripiego locale: aggiunge solo un labbro sulla faccia di arresto.
+// Il piano della parete è uno dei lati della sezione del prisma.
+// Prima del taglio si verifica che il volume di taglio fosse libero.
+static Body extendedWallBlend(const Body &body, const std::vector<EdgeId> &edges, FaceId wall, FaceId cap, VertexId corner,
+                              double size, BodyHistory *history) {
+    const Vec3 p = body.vertex(corner).point;
+    const Vec3 n = outwardNormal(body, cap, p), m = outwardNormal(body, wall, p);
+    const Vec3 x = normalized(m - dot(m, n) * n), z = cross(x, n);
+    const double height = 2. * size, width = size, span = 3. * size;
+    const double shift = -height * dot(m, n) / dot(m, x);
+    const Frame3 frame(p - span * z, z, x);
+    const auto lip = makePrism(frame, {{-width, 0}, {0, 0}, {shift, height}, {shift - width, height}}, {}, 2. * span);
+    const double reach = 2. * span + std::abs(shift);
+    const auto cut = makeBox(Frame3(p - reach * (x + z), z, x), 2. * reach, 2. * height, 2. * reach);
+    BooleanOptions options;
+    options.tolerance = linearResolution();
+    auto occupied = booleanOperation(body, cut, BooleanOperation::Intersect, options);
+    if (!occupied.faces().empty())
+        throw std::domain_error("raccordo: prolungamento ostacolato");
+    BodyHistory joined;
+    auto raised = booleanOperation(body, lip, BooleanOperation::Unite, options, &joined);
+    std::vector<EdgeId> mapped;
+    for (auto id : edges) {
+        EdgeId match;
+        const auto a = body.finFace(body.edge(id).forward), b = body.finFace(body.edge(id).backward);
+        const auto from = [&](FinId fin, FaceId face) {
+            for (auto origin : joined.origins(EntityKind::Face, raised.finFace(fin).index))
+                if (origin.operand == 0 && origin.kind == EntityKind::Face && origin.index == face.index)
+                    return true;
+            return false;
+        };
+        for (auto e : raised.edges()) {
+            const Edge &edge = raised.edge(e);
+            if ((from(edge.forward, a) && from(edge.backward, b)) || (from(edge.forward, b) && from(edge.backward, a))) {
+                if (match.valid())
+                    throw std::domain_error("raccordo: guida suddivisa dal prolungamento");
+                match = e;
+            }
+        }
+        if (!match.valid())
+            throw std::domain_error("raccordo: guida persa nel prolungamento");
+        joined.declareOrigins(EntityKind::Edge, match.index, {{0, EntityKind::Edge, id.index, HistoryRelation::Modified}});
+        mapped.push_back(match);
+    }
+    propagateTangent(raised, mapped, nullptr, size, false);
+    BodyHistory rolling, trimmed;
+    auto rounded = blendSurfaceChains(raised, mapped, size, false, nullptr, &rolling);
+    auto result = booleanOperation(rounded, cut, BooleanOperation::Subtract, options, &trimmed);
+    if (result.shells().size() != body.shells().size() || result.isSheet() || !checkBody(result, {true, true, true}).empty())
+        throw std::domain_error("raccordo: taglio del prolungamento non valido");
+    if (history) {
+        auto original = detail::indexHistory(body, body, HistoryRelation::Same);
+        auto extension = detail::generatedFaces(body, lip, {{0, EntityKind::Face, wall.index, HistoryRelation::Modified}});
+        auto raisedNames = detail::transportHistory(joined, {&original, &extension});
+        auto roundedNames = detail::transportHistory(rolling, {&raisedNames});
+        auto plane = detail::generatedFaces(body, cut, {{0, EntityKind::Face, cap.index, HistoryRelation::Modified}});
+        *history = detail::transportHistory(trimmed, {&roundedNames, &plane});
+    }
+    return result;
+}
+
 static Body blendEdgesUnchecked(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer,
                 BodyHistory *history, bool propagate, bool tangentRunout) {
     if (history) *history = BodyHistory();
@@ -1157,6 +1219,48 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
             }
         if (sharp.empty()) throw std::domain_error("blendEdges: gli spigoli scelti stanno tra facce tangenti (niente da raccordare)");
         if (sharp.size() < edges.size()) return blendEdgesWith(body, sharp, size, chamfer, sides ? &sharpSides : nullptr, history, propagate, tangentRunout);
+    }
+
+    // Una sezione estrusa o di rivoluzione non taglia il contatto
+    // della parete che esce prima della cucitura tangente sul piano.
+    if (!chamfer && !tangentRunout && propagate && !body.isSheet()) {
+        for (EdgeId id : edges) {
+            const Edge &edge = body.edge(id);
+            if (!edge.curve || edge.curve->type() == CurveType::Line || body.isLaminar(id))
+                continue;
+            const auto a = body.finFace(edge.forward), b = body.finFace(edge.backward);
+            const auto cylinder = body.face(a).surface->type() == SurfaceType::Cylinder ? edge.forward : edge.backward;
+            const auto wall = cylinder == edge.forward ? edge.backward : edge.forward;
+            if (body.face(body.finFace(cylinder)).surface->type() != SurfaceType::Cylinder ||
+                body.face(body.finFace(wall)).surface->type() != SurfaceType::Plane)
+                continue;
+            const double mid = edge.range.lo + 0.5 * edge.range.length();
+            const Vec3 p = edge.curve->point(mid);
+            if (dot(cross(outwardNormal(body, b, p), -normalized(edge.curve->derivative(mid))), outwardNormal(body, a, p)) <= 0.)
+                continue;
+            for (bool start : {false, true}) {
+                const FinId seam = start ? body.fin(cylinder).previous : body.fin(cylinder).next;
+                const FinId rim = start ? body.fin(wall).next : body.fin(wall).previous;
+                const EdgeId other = body.fin(rim).edge;
+                if (std::find(edges.begin(), edges.end(), other) != edges.end())
+                    continue;
+                const FinId cap = body.otherFin(seam);
+                if (cap.valid() && body.otherFin(rim).valid() && body.finFace(cap) == body.finFace(body.otherFin(rim)) &&
+                    body.face(body.finFace(cap)).surface->type() == SurfaceType::Plane && smoothBlendEdge(body, body.fin(seam).edge)) {
+                    try {
+                        return blendSurfaceChains(body, edges, size, false, nullptr, history);
+                    } catch (const std::domain_error &) {
+                        const auto failure = std::current_exception();
+                        try {
+                            return extendedWallBlend(body, edges, body.finFace(wall), body.finFace(cap),
+                                                     body.finStart(start ? cylinder : wall), size, history);
+                        } catch (const std::logic_error &) {
+                            std::rethrow_exception(failure);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (tangentRunout) return blendRunouts(body, edges, size, chamfer, sides, history);

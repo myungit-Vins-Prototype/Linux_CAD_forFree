@@ -1,0 +1,203 @@
+#include "fk_blend.h"
+#include "fk_blend_contour.h"
+#include "fk_body_check.h"
+#include "fk_body_io.h"
+#include "fk_draft.h"
+#include "fk_mass.h"
+#include "fk_pcurve.h"
+#include "fk_primitives.h"
+#include "fk_tessellate.h"
+#include "fk_test.h"
+#include "fk_transform.h"
+#include <algorithm>
+#include <cmath>
+
+using namespace ForgeCad::Kernel;
+
+namespace {
+const Vec3 up(0, 0, 1);
+const Transform3 rotation = Transform3::rotation({12, -23, 7}, {1, 2, .3}, .42);
+const std::vector<Vec2> elbow{{0, 0}, {60, 0}, {60, 20}, {20, 20}, {20, 60}, {0, 60}};
+
+// Integrale del flusso di (x-20+z*tan(a),0,0) sul tratto aggiunto.
+// Sulla parete e sui due piani di chiusura il flusso è nullo.
+// La normale della palla interpola le due normali unitarie.
+// q segue la spina sul cilindro di raggio r0+r, limitato a z=22.
+// Parametro v fra le normali del muro e del profilo.
+double added(double a, double r0, double r, int n) {
+    double c = std::cos(a), s = std::sin(a), T = std::tan(a), L = r0 + r, b = 22 - r0;
+    Vec3 w(c, 0, s);
+    auto point = [&](double t, double v, bool arc) {
+        const double t0 = arc ? t : a;
+        Vec3 m(0, std::cos(t0), std::sin(t0)), dm(0, -std::sin(t0), std::cos(t0));
+        Vec3 h = (1 - v) * w + v * m, u = normalized(h);
+        auto dif = [&](Vec3 delta) { return (delta - dot(delta, u) * u) / norm(h); };
+        Vec3 dv = -r * dif(m - w);
+        Vec3 dt = Vec3(-T * dm.z(), dm.y(), dm.z());
+        if (arc)
+            dt = L * dt - r * dif(v * dm);
+        return std::pair<double, double>(b + L * m.z() - r * u.z(), r * (1 - dot(w, u)) / c * std::abs(cross(dv, dt).x()));
+    };
+    auto quad = [&](double end, auto fn) {
+        double sum = 0;
+        for (int i = 0; i < n; ++i)
+            for (int j : {-2, -1, 1, 2}) {
+                double x = std::abs(j) == 1 ? .3399810435848563 : .8611363115940526,
+                       wt = std::abs(j) == 1 ? .6521451548625461 : .3478548451374538;
+                sum += wt * fn((i + .5 + std::copysign(.5 * x, j)) * end / n);
+            }
+        return sum * .5 * end / n;
+    };
+    return quad(1., [&](double v) {
+        double lo = a, hi = kPi / 2;
+        for (int j = 0; j < 57; ++j) {
+            double t = (lo + hi) / 2;
+            if (point(t, v, true).first >= 22)
+                hi = t;
+            else
+                lo = t;
+        }
+        auto on = point(a, v, false);
+        return on.first / c * on.second + quad(lo - a, [&](double q) { return point(a + q, v, true).second; });
+    });
+}
+
+double exactVolume(double a, double r0, double r) {
+    constexpr double h = 22.;
+    const double t = std::tan(a);
+    // Area della L alla quota z = (60-2zt)^2 - 40^2.
+    const double prism = h * (2000. - 120. * h * t + 4. * h * h * t * t / 3.);
+    const double segment = r0 * r0 * ((1. - std::sin(a)) / std::cos(a) - .5 * (kPi / 2 - a));
+    return prism - 40. * segment + added(a, r0, r, 24);
+}
+
+void verifyCap(const Body &body, const Transform3 &pose, double expected) {
+    const auto issues = checkBody(body, {true, true, true});
+    FK_CHECK(issues.empty());
+    const double volume = massProperties(body, 1e-9).volume;
+    FK_CHECK_NEAR(volume, expected, .0005);
+    TessellationOptions options;
+    options.deflection = .005;
+    const auto mesh = tessellate(body, options);
+    const auto local = pose.inverted();
+    double height = 0., sum = 0.;
+    for (const auto &f : mesh.faces) {
+        for (auto p : f.points)
+            height = std::max(height, local.applyToPoint(p).z());
+        for (const auto &t : f.triangles)
+            sum += dot(f.points[t[0]], cross(f.points[t[1]], f.points[t[2]]));
+    }
+    FK_CHECK_NEAR(height, 22., linearResolution());
+    FK_CHECK_NEAR(sum / 6., volume, volume * 4e-5);
+    // I due appoggi della pezza terminale devono rimanere G1.
+    bool terminal = false;
+    for (auto f : body.faces()) {
+        const auto &face = body.face(f);
+        if (face.surface->type() != SurfaceType::BSpline)
+            continue;
+        bool wall = false, round = false;
+        for (auto fin : body.loopFins(face.loops.front())) {
+            const auto &adj = body.face(body.finFace(body.otherFin(fin)));
+            if (adj.surface->type() == SurfaceType::Cylinder) {
+                round = true;
+                FK_CHECK(smoothBlendEdge(body, body.fin(fin).edge));
+            }
+            if (adj.surface->type() == SurfaceType::Plane &&
+                std::abs(dot(adj.surface->normal(0, 0), pose.applyToVector(up))) < .5) {
+                wall = true;
+                FK_CHECK(smoothBlendEdge(body, body.fin(fin).edge));
+            }
+        }
+        terminal |= wall && round;
+    }
+    FK_CHECK(terminal);
+}
+} // namespace
+
+FK_TEST(ReentrantContactBeforeTangentCap) {
+    for (double degrees : {0., .5, 1., 3., -1., -3.}) {
+        const double a = degrees * kPi / 180., t = std::tan(a);
+        auto base = makePrism(Frame3(), elbow, {}, 22);
+        if (degrees)
+            base = draftFaces(base, draftSideFaces(base, up), {}, up, a);
+        for (double r0 : {1., 3.}) {
+            auto b = blendEdges(base, {nearestEdge(base, {45, 20 - 22 * t, 22}, 1e-6)}, r0, false);
+            for (double r : {1., 2., 4.}) {
+                for (bool rotated : {false, true}) {
+                    const auto pose = rotated ? rotation : Transform3();
+                    const auto source = rotated ? readBodyBinary(writeBodyBinary(transformBody(b, pose))) : b;
+                    const auto edge = nearestEdge(source, pose.applyToPoint({20 - 8 * t, 20 - 8 * t, 8}), 1e-6);
+                    const auto result = blendEdges(source, {edge}, r, false, nullptr, true);
+                    verifyCap(readBodyBinary(writeBodyBinary(result)), pose, exactVolume(a, r0, r));
+                }
+            }
+        }
+    }
+}
+
+FK_TEST(SingleContourInteriorCrossing) {
+    const std::vector<Vec3> vertices{{0, 0, 0}, {6, 0, 0}, {0, 3, 0}, {4, 3, 0}};
+    std::vector<Body::BuildEdge> edges;
+    Body::BuildFace face;
+    face.surface = std::make_shared<Plane>(Frame3());
+    face.loops.emplace_back();
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) % 4;
+        const Vec3 delta = vertices[j] - vertices[i];
+        edges.push_back({i, j, std::make_shared<Line<3>>(vertices[i], delta), {0, norm(delta)}, 0});
+        face.loops.front().push_back({i, true, nullptr, 0});
+    }
+    auto sheet = Body::buildSheet(vertices, edges, {face});
+    FK_CHECK(computePCurves(sheet) == 0);
+    const auto issues = checkBody(sheet, {true, true});
+    FK_CHECK(issues.size() == 1 && issues.front().code == CheckCode::LoopsCross);
+}
+
+static Body variant(int i, const Transform3 &pose) {
+    const bool u = i == 1;
+
+    std::vector<Vec2> q = {{0, 0}, {80, 0}, {80, 20}, {20, 20}, {i == 2 ? 8. : i == 3 ? 32. : 20., 60}, {0, 60}};
+    if (u)
+        q = {{0, 0}, {80, 0}, {80, 50}, {60, 50}, {60, 20}, {20, 20}, {20, 50}, {0, 50}};
+    auto b = makePrism(Frame3(), q, {}, 22);
+    auto side = [&](Vec3 n) {
+        for (auto id : b.faces()) {
+            auto &f = b.face(id);
+            if (std::abs(dot(n, f.surface->point(0, 0) - Vec3(20, 20, 22))) < 1e-6 &&
+                dot((f.sense ? 1. : -1.) * f.surface->normal(0, 0), n) > .99999)
+                return id;
+        }
+        throw std::runtime_error("fianco assente");
+    };
+    if (i == 4)
+        b = draftFaces(b, {side(up)}, {20, 0, 22}, {1, 0, 0}, .04);
+    if (i == 5) {
+        b = draftFaces(b, {side({1, 0, 0})}, {}, up, -.045);
+        b = draftFaces(b, {side({0, 1, 0})}, {}, up, .035);
+    }
+    const double x = i == 5 ? 20 + 8 * std::tan(.045) : u ? 60 : 20, y = i == 5 ? 20 - 8 * std::tan(.035) : 20;
+    const auto rim =
+        nearestEdge(b, {45, i == 5 ? 20 - 22 * std::tan(.035) : 20., i == 4 ? 22 - 25 * std::tan(.04) : 22.}, 1e-6);
+    b = blendEdges(b, {rim}, 3., false);
+    b = readBodyBinary(writeBodyBinary(transformBody(b, pose)));
+    auto vertical = nearestEdge(b, pose.applyToPoint({x, y, 8}), 1e-6);
+    return blendEdges(b, {vertical}, 2., false);
+}
+
+FK_TEST(ReentrantDifferentSupports) {
+    // Confronto con prolungamento locale della parete e taglio.
+    // L lunga, U sul lato opposto, angoli acuto e ottuso, piano
+    // inclinato e pareti sformate separatamente.
+    const double volumes[] = {52703.66113735, 61542.28946794, 47414.32052161,
+                              58000.66081595, 51742.90608236, 52647.82496487};
+    for (int i = 0; i < 6; ++i)
+        for (const auto &pose : {Transform3(), rotation}) {
+            const auto result = variant(i, pose);
+            FK_CHECK(checkBody(result, {true, true, true}).empty());
+            FK_CHECK_NEAR(massProperties(result, 1e-9).volume, volumes[i], .0005);
+            for (auto v : result.vertices()) {
+                const Vec3 p = pose.inverted().applyToPoint(result.vertex(v).point);
+                FK_CHECK(p.z() <= 22. - (i == 4 ? (p.x() - 20.) * std::tan(.04) : 0.) + linearResolution());
+            }
+        }
+}

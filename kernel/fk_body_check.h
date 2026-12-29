@@ -26,7 +26,7 @@ enum class CheckCode {
     EdgeOffFace,       // curva dell'edge lontana dalla superficie di una faccia adiacente
     LoopOrientation,   // loop di una faccia piana orientato al contrario
     PCurveOffEdge,     // SP-curve di una fin che non ricade sulla curva dell'edge
-    LoopsCross,        // due loop della stessa faccia si toccano o si incrociano (solo con CheckOptions::loopCrossings)
+    LoopsCross,        // incrocio o sovrapposizione sullo stesso loop o tra loop (solo con CheckOptions::loopCrossings)
     FaceCrossing,      // attraversamento trasversale fra facce rifilate
     InvalidTolerance,  // tolleranza locale negativa o non finita (anche senza geometry)
     LoopCrossingUnresolved, // il controllo richiesto non ha determinato se i contorni si incontrano
@@ -39,7 +39,7 @@ struct CheckIssue {
 
 struct CheckOptions {
     bool geometry = true;  // anche i controlli geometrici (richiedono curve e superfici)
-    // Anche i loop della stessa faccia che si toccano o si incrociano nello
+    // Confronta anche tratti distinti dello stesso contorno nello
     // spazio (u, v) (dalle SP-curve, a meno di periodi interi). Non e' di
     // default: le operazioni locali (raccordi) lo chiedono sulle facce che
     // accorciano, dove un raccordo che invade un altro contorno lascerebbe

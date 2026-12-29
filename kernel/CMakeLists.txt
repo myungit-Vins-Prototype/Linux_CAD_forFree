@@ -629,7 +629,7 @@ set_target_properties(forgekernel_offset_split_crease_tests PROPERTIES AUTOMOC O
 add_test(NAME forgekernel_offset_split_crease_tests COMMAND forgekernel_offset_split_crease_tests)
 set_tests_properties(forgekernel_offset_split_crease_tests PROPERTIES TIMEOUT 60)
 
-add_executable(forgekernel_blend_contact_break_tests tests/fk_test_main.cpp tests/test_blend_contact_breaks.cpp)
+add_executable(forgekernel_blend_contact_break_tests tests/fk_test_main.cpp tests/test_blend_contact_breaks.cpp tests/test_reentrant.cpp)
 target_link_libraries(forgekernel_blend_contact_break_tests PRIVATE forgekernel)
 target_compile_definitions(forgekernel_blend_contact_break_tests PRIVATE FORGECAD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(forgekernel_blend_contact_break_tests PRIVATE -Wall -Wextra -Wpedantic)

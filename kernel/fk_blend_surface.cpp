@@ -4012,6 +4012,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             FaceId secondFace;
             EdgeId seam;
             int consumedSide = -1; // 0/1: il contatto ha consumato onA/onB fino alla quarta faccia
+            bool earlyExit = false;
             bool collapsed = false;
             bool free = false;    // i due bordi terminano sulla frontiera della lamina
             std::shared_ptr<const Plane> stopPlane; // Pezza di arresto su due cuciture complanari
@@ -4189,8 +4190,45 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                     const double dir = (cf.end > cf.start ? 1.0 : -1.0) * (atStart ? -1.0 : 1.0);
                     const bool advanced = advancedA != advancedEnds.end() || advancedB != advancedEnds.end();
                     const double inside = advanced ? (atStart ? piece.to : piece.from) : 0.5*(piece.from+piece.to);
-                    end.tA = crossing(piece, 0, end.onA, piece.a, inside, dir, !convex, &end.windowA, vertexParameter, end.stopPlane.get());
-                    end.tB = crossing(piece, 2, end.onB, piece.b, inside, dir, !convex, &end.windowB, vertexParameter, end.stopPlane.get());
+                    // Su una cucitura tangente il contatto opposto può
+                    // uscire prima del vertice, anche prima di metà pezza.
+                    // Orienta il piano con la normale uscente della calotta.
+                    // La prima uscita si cerca dall'ingresso della pezza,
+                    // sul tratto reale, senza usare il segno a metà arco.
+                    const auto exitAtCap = [&](int row, FaceId support) -> std::optional<double> {
+                        if (convex || chamfer || advanced || end.free || end.face != end.secondFace ||
+                            body.face(end.face).surface->type() != SurfaceType::Plane) return {};
+                        const Vec3 p = body.vertex(end.vertex).point;
+                        const Vec3 n = faceNormal(body, end.face, p);
+                        const FaceId other = row == 0 ? piece.b : piece.a;
+                        if (dot(n,faceNormal(body,other,p)) < 1. - kSmooth ||
+                            body.face(support).surface->type() != SurfaceType::Plane) return {};
+                        const auto gap = [&](double t) {
+                            return dot(n, piece.blend->section(t).row[row].p - p);
+                        };
+                        const double entry = atStart ? piece.to : piece.from;
+                        if (!(gap(vertexParameter) > linearResolution() && gap(entry) < 0.)) return {};
+                        double lo = entry, hi = vertexParameter;
+                        for (int i = 1; i <= 32; ++i) {
+                            hi = i == 32 ? vertexParameter : entry + (vertexParameter-entry)*i/32.;
+                            if (gap(hi) >= 0.) break;
+                            lo = hi;
+                        }
+                        for (int i = 0; i < 64; ++i) {
+                            const double mid = lo + 0.5*(hi-lo);
+                            if (mid == lo || mid == hi) break;
+                            if (gap(mid) < 0.) lo = mid;
+                            else hi = mid;
+                        }
+                        end.earlyExit = true;
+                        return hi;
+                    };
+                    const auto contact = [&](int row, EdgeId edge, FaceId support, const Interval &window) {
+                        if (auto t = exitAtCap(row,support)) return *t;
+                        return crossing(piece, row, edge, support, inside, dir, !convex, &window, vertexParameter, end.stopPlane.get());
+                    };
+                    end.tA = contact(0, end.onA, piece.a, end.windowA);
+                    end.tB = contact(2, end.onB, piece.b, end.windowB);
                     // Il contatto puo' oltrepassare l'altro vertice di un
                     // bordo terminale corto. Non e' piu' una chiusura su una
                     // sola faccia: emerge la quarta faccia del vertice vicino.
@@ -4378,6 +4416,20 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             Piece &piece = pieces[std::size_t(end.piece)];
             const auto refine = [&](double v, EdgeId boundary, const Interval &window, double &parameter,
                                     Vec3 &point, bool &havePoint) {
+                if (end.earlyExit && end.consumedSide < 0) {
+                    // Newton parte dai due contatti della palla. Non
+                    // riordinare le radici di tutta la superficie estesa.
+                    const Edge &edge = body.edge(boundary);
+                    const Vec3 seed = piece.blend->section(parameter).row[v == 0. ? 0 : 2].p;
+                    double onEdge = projectPoint(*edge.curve, seed, window).parameter;
+                    double onBlend = parameter;
+                    if (surfaceCurveMeet(*piece.surface, v, *edge.curve, window, onBlend, onEdge, scale)) {
+                        parameter = onBlend;
+                        point = edge.curve->point(onEdge);
+                        havePoint = true;
+                    }
+                    return;
+                }
                 double bestT = parameter, bestScore = std::numeric_limits<double>::infinity();
                 Vec3 bestPoint;
                 bool found = false;
