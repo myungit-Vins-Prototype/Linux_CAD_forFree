@@ -1,3 +1,5 @@
+#include "fk_pcurve.h"
+#include "fk_blend_model.h"
 #include <sstream>
 #include "fk_blend_section.h"
 #include "fk_draft.h"
@@ -652,6 +654,142 @@ static std::optional<OffsetResult> continuousCavity(const Body &solid, const std
     return result;
 }
 
+// Un foro che intacca solo uno spigolo ha due archi fra gli
+// stessi vertici. Se il cilindro interno raggiunge un terzo piano,
+// la vecchia incidenza non vale più. Ricomponi la retta dei due
+// piani, poi sottrai alla cavità il cilindro allargato.
+static std::optional<Body> notchCavity(const Body &solid, const std::set<int> &openings, double thickness,
+                                       BodyHistory *history) {
+    if (solid.shells().size() != 1 || solid.isSheet() || !(thickness > 0.))
+        return {};
+    for (auto hole : solid.faces()) {
+        const auto &face = solid.face(hole);
+        const auto *cylinder = dynamic_cast<const CylindricalSurface *>(face.surface.get());
+        if (!cylinder || face.sense || openings.count(hole.index) || face.loops.size() != 1)
+            continue;
+        const auto arcs = solid.loopFins(face.loops.front());
+        if (arcs.size() != 2)
+            continue;
+        const auto a = solid.otherFin(arcs[0]), b = solid.otherFin(arcs[1]);
+        if (!a.valid() || !b.valid())
+            continue;
+        const auto left = solid.fin(a).previous, right = solid.fin(a).next;
+        if (solid.otherFin(left) != solid.fin(b).next || solid.otherFin(right) != solid.fin(b).previous)
+            continue;
+        const auto f1 = solid.finFace(a), f2 = solid.finFace(b);
+        if (f1 == f2 || openings.count(f1.index) || openings.count(f2.index) ||
+            solid.face(f1).surface->type() != SurfaceType::Plane || solid.face(f2).surface->type() != SurfaceType::Plane ||
+            solid.edge(solid.fin(left).edge).curve->type() != CurveType::Line ||
+            solid.edge(solid.fin(right).edge).curve->type() != CurveType::Line)
+            continue;
+        const auto u = solid.finStart(left), v = solid.finEnd(right);
+        const Vec3 start = solid.vertex(u).point, segment = solid.vertex(v).point - start;
+        if (norm(segment) <= linearResolution())
+            continue;
+        const Vec3 dir = normalized(segment);
+        const auto along = [&](VertexId id) { return dot(solid.vertex(id).point - start, dir); };
+        if (!(0 < along(solid.finStart(a)) && along(solid.finStart(a)) < along(solid.finEnd(a)) &&
+              along(solid.finEnd(a)) < norm(segment)))
+            continue;
+        detail::BlendModel model(solid, &solid);
+        int rail = model.addEdge(model.vertexIndex.at(u.index), model.vertexIndex.at(v.index),
+                                 std::make_shared<Line<3>>(start, dir), {0., norm(segment)});
+        int replaced = 0;
+        for (auto adjacent : {a, b}) {
+            auto &target = model.faces[model.faceIndex.at(solid.finFace(adjacent).index)];
+            for (auto &loop : target.loops) {
+                const int mid = model.edgeIndex.at(solid.fin(adjacent).edge.index);
+                auto here = std::find_if(loop.begin(), loop.end(), [&](const auto &fin) { return fin.edge == mid; });
+                if (here == loop.end() || loop.size() < 5)
+                    continue;
+                std::rotate(loop.begin(), here == loop.begin() ? loop.end() - 1 : here - 1, loop.end());
+                loop.erase(loop.begin(), loop.begin() + 2);
+                loop.front() = {rail, adjacent == a, nullptr, 0.};
+                ++replaced;
+            }
+        }
+        if (replaced != 2)
+            continue;
+        int removed = model.faceIndex.at(hole.index);
+        model.faces.erase(model.faces.begin() + removed);
+        model.faceIndex.erase(hole.index);
+        for (auto &[id, index] : model.faceIndex)
+            if (index > removed)
+                --index;
+        BodyHistory restored;
+        auto healed = model.build(&restored);
+        if (computePCurves(healed) != 0 || !checkBody(healed, {true, true, true}).empty())
+            return {};
+        std::set<int> mapped;
+        for (int id : openings)
+            mapped.insert(healed.faces().at(model.faceIndex.at(id)).index);
+        const auto &frame = cylinder->frame();
+        Box box;
+        for (auto f : healed.faces())
+            box.add(faceBox(healed, f));
+        const double reach = box.diagonal() + distance(frame.origin(), start);
+        auto tool = [&](double radius) {
+            return makeCylinder(Frame3(frame.origin() - reach * frame.zDir(), frame.zDir(), frame.xDir()), radius,
+                                2. * reach);
+        };
+        BooleanOptions options;
+        options.tolerance = linearResolution();
+        const auto replay = booleanOperation(healed, tool(cylinder->radius()), BooleanOperation::Subtract, options);
+        const auto original = massProperties(solid);
+        if (replay.faces().size() != solid.faces().size() ||
+            std::abs(massProperties(replay).volume - original.volume) > linearResolution() * original.area)
+            return {};
+        const auto offsets = cavityOffsets(healed, mapped, thickness);
+        auto offset = detail::offsetShellFaces(healed, offsets, linearResolution());
+        BodyHistory sewn, clip, cut;
+        auto inner = sewSheets({&offset.body}, linearResolution(), true, &sewn);
+        if (!inner.solid || !checkBody(inner.body, {true, true, true}).empty())
+            return {};
+        auto enlarged = tool(cylinder->radius() + thickness);
+        auto cavity = booleanOperation(inner.body, enlarged, BooleanOperation::Subtract, options, &clip);
+        if (cavity.isSheet() || !checkBody(cavity, {true, true, true}).empty())
+            return {};
+        // Il cilindro non deve intaccare un'altra parte della cavità.
+        // Richiedi una sola pezza e la discendenza di entrambi gli appoggi.
+        auto offsetNames = detail::transportHistory(offset.history, {&restored});
+        auto names = detail::transportHistory(sewn, {&offsetNames});
+        auto bore = detail::generatedFaces(solid, enlarged, {{0, EntityKind::Face, hole.index, HistoryRelation::Modified}});
+        auto inside = detail::transportHistory(clip, {&names, &bore});
+        FaceId patch;
+        for (auto f : cavity.faces())
+            for (auto origin : clip.origins(EntityKind::Face, f.index))
+                if (origin.operand == 1) {
+                    if (patch.valid() || cavity.face(f).surface->type() != SurfaceType::Cylinder)
+                        return {};
+                    patch = f;
+                }
+        if (!patch.valid() || cavity.face(patch).loops.size() != 1)
+            return {};
+        std::set<int> supports;
+        for (auto fin : cavity.loopFins(cavity.face(patch).loops.front())) {
+            const auto across = cavity.finFace(cavity.otherFin(fin));
+            for (auto origin : inside.origins(EntityKind::Face, across.index))
+                if (origin.kind == EntityKind::Face)
+                    supports.insert(origin.index);
+        }
+        if (!supports.count(f1.index) || !supports.count(f2.index))
+            return {};
+        auto result = booleanOperation(solid, cavity, BooleanOperation::Subtract, options, &cut);
+        if (result.shells().size() != (openings.empty() ? 2u : 1u) || result.isSheet() ||
+            !checkBody(result, {true, true, true}).empty())
+            return {};
+        const double residual = original.volume - massProperties(cavity).volume;
+        if (!(residual > 0.) || std::abs(massProperties(result).volume - residual) > linearResolution() * original.area)
+            return {};
+        if (history) {
+            auto outer = detail::indexHistory(solid, solid, HistoryRelation::Same);
+            *history = detail::transportHistory(cut, {&outer, &inside});
+        }
+        return result;
+    }
+    return {};
+}
+
 static Body shellBodyUnchecked(const Body &solid, const std::vector<FaceId> &removed, double thickness, BodyHistory *history) {
     if (history) *history = {};
     if (solid.isSheet() || solid.faces().empty()) throw std::domain_error("guscio: serve un solido");
@@ -1025,6 +1163,16 @@ Body shellBody(const Body &solid, const std::vector<FaceId> &removed, double thi
     }
     if (!result.isSheet()) {
         const auto issues = checkBody(result, {true, true, true});
+        if (!issues.empty() && issues.front().code==CheckCode::LoopsCross) {
+            std::set<int> open;
+            for (auto id : removed) open.insert(id.index);
+            try {
+                if (auto alternative=notchCavity(solid,open,thickness,history)) return *alternative;
+            } catch (const std::domain_error &) {
+                // In assenza di una ricostruzione verificata conserva
+                // il punto d'incrocio della costruzione iniziale.
+            }
+        }
         if (!issues.empty()) throw std::domain_error("svuotamento: " + issues.front().message);
     }
     if (history) *history = std::move(raw);

@@ -1,3 +1,6 @@
+#include "fk_boolean.h"
+#include "fk_shell.h"
+#include "fk_history.h"
 #include "fk_blend.h"
 #include "fk_blend_contour.h"
 #include "fk_body_check.h"
@@ -276,6 +279,66 @@ FK_TEST(DraftRimOrderAndCollapse) {
         } else {
             const auto body = draftFaces(source, sides, {}, up, a);
             FK_CHECK_NEAR(massProperties(body, 1e-9).volume, beltVolume(false, limit + delta, 3., a), .0005);
+        }
+    }
+}
+
+namespace {
+// Volume esatto prima della sottrazione della cavità. A quota z
+// la sezione del foro obliquo è un'ellisse. Integra i due segmenti
+// tagliati dai piani della nervatura, anche quando il secondo appare.
+double ribVolume(double t) {
+    const double prism = ((87-2*t)*(66-2*t)-(49+2*t)*35)*(36-t);
+    const double rib = (3.6-2*t)*((49+2*t)*(22-2*t)+(61-2*t)*5);
+    const double r=2.4+t, slope=.36/.94, ry=r*std::hypot(1.,slope);
+    const auto segment = [&](double y) {
+        const double s=std::min(1.,(38+(24+t)*slope-y)/ry);
+        const double b=1-s*s;
+        return (-s*std::acos(s)+std::sqrt(b)*(1-b/3))*ry/slope*r*r*norm(Vec3(.33,.36,.94))/.94;
+    };
+    return prism + rib - segment(46.1 - t) + segment(42.5 + t);
+}
+} // namespace
+FK_TEST(ObliqueNotchThroughOffsetRib) {
+    const Vec3 x(1, 0, 0);
+    auto b = makePrism(Frame3(), {{0, 0}, {87, 0}, {87, 66}, {68, 66}, {68, 31}, {19, 31}, {19, 66}, {0, 66}}, {}, 36.);
+    b = booleanOperation(b, makeBox(Frame3({13, 42.5, 14}, up, x), 61, 3.6, 27), BooleanOperation::Unite);
+    b = booleanOperation(b, makeCylinder(Frame3({44, 38, -10}, normalized(Vec3(.33, .36, .94)), x), 2.4, 110),
+                         BooleanOperation::Subtract);
+    const double s = .36 / .94, c = std::hypot(1., s);
+    const double first = (38 + 24 * s - 42.5 - 2.4 * c) / (1 - s + c);
+    for (const auto &pose : {Transform3(), rotation}) {
+        const auto source = readBodyBinary(writeBodyBinary(transformBody(b, pose)));
+        FaceId opening, hole;
+        for (auto f : source.faces()) {
+            const auto &face = source.face(f);
+            if (face.surface->type() == SurfaceType::Cylinder)
+                hole = f;
+            if (face.surface->type() == SurfaceType::Plane &&
+                std::abs(dot(face.surface->point(0, 0) - pose.applyToPoint({}), pose.applyToVector(up))) <
+                    linearResolution() &&
+                std::abs(dot(face.surface->normal(0, 0), pose.applyToVector(up))) > .999)
+                opening = f;
+        }
+        FK_CHECK_NEAR(massProperties(source, 1e-9).volume, ribVolume(0), .0005);
+        for (double t : {1., first - .001, first + .001, 1.5}) {
+            BodyHistory history;
+            auto out = shellBody(source, {opening}, t, &history);
+            auto result = readBodyBinary(writeBodyBinary(out));
+            FK_CHECK(checkBody(result, {true, true, true}).empty());
+            FK_CHECK_NEAR(massProperties(result, 1e-9).volume, ribVolume(0) - ribVolume(t), .0005);
+            bool original = false, offset = false;
+            for (auto f : out.faces()) {
+                auto cylinder = dynamic_cast<const CylindricalSurface *>(out.face(f).surface.get());
+                if (!cylinder)
+                    continue;
+                for (auto link : history.origins(EntityKind::Face, f.index))
+                    if (link.kind == EntityKind::Face && link.index == hole.index) {
+                        original |= std::abs(cylinder->radius() - 2.4) < linearResolution();
+                        offset |= std::abs(cylinder->radius() - (2.4 + t)) < linearResolution();
+                    }
+            }
+            FK_CHECK(original && offset);
         }
     }
 }
