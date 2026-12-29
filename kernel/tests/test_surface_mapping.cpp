@@ -631,9 +631,10 @@ void checkContinuousConvexTrimCoverage() {
 
 void checkContinuousSplineSupportTrims() {
     using Coverage = detail::MappingTrimCoverage;
-    const auto panel = [](bool left, const std::shared_ptr<const BSplineCurve<3>> &curve) {
+    const auto panel = [](bool left, const std::shared_ptr<const BSplineCurve<3>> &curve,
+                          double width = .6, bool expectCrossing = false) {
         const auto &bottom = curve->poles().front(), &top = curve->poles().back();
-        const Vec3 point(left ? -.6 : .6, 0., 0.);
+        const Vec3 point(left ? -width : width, 0., 0.);
         const auto segment = [](const Vec3 &from, const Vec3 &to) {
             return std::make_shared<BSplineCurve<3>>(1, std::vector<double>{0., 0., 1., 1.},
                                                     std::vector<Vec3>{from, to});
@@ -647,7 +648,13 @@ void checkContinuousSplineSupportTrims() {
         face.surface = std::make_shared<Plane>(Frame3());
         face.loops = {{{0, left, nullptr, 0.}, {1, true, nullptr, 0.}, {2, true, nullptr, 0.}}};
         auto body = Body::buildSheet({bottom, top, point}, edges, {face});
-        require(computePCurves(body) == 0 && checkBody(body, {true, true}).empty(), "pezza con giunzione spline valida");
+        require(computePCurves(body) == 0, "tracce della giunzione spline");
+        const auto issues = checkBody(body, {true, true});
+        if (expectCrossing)
+            require(issues.size() == 1 && issues.front().code == CheckCode::LoopsCross,
+                    "la cubica perturbata attraversa il fianco originale");
+        else
+            require(issues.empty(), "pezza con giunzione spline valida");
         return body;
     };
     const auto bowed = [](double bow) {
@@ -730,22 +737,28 @@ void checkContinuousSplineSupportTrims() {
             std::vector<double>{1., 1., 4.}));
     };
     checkSeam(original, projective(0.), projective(.0625), rationalGap);
-    const auto cubic = [&](bool mapped, double shift) {
+    const auto cubic = [&](bool mapped, double shift, double width = .6, bool crosses = false) {
         return panel(!mapped, std::make_shared<BSplineCurve<3>>(3,
             std::vector<double>{0., 0., 0., 0., 1., 1., 1., 1.},
             std::vector<Vec3>{bottom, {.375 + shift, -.25, 0.}, {.375 + shift, .25, 0.}, top},
-            mapped ? std::vector<double>{1., 1., 2., 8.} : std::vector<double>{1., .5, .5, 1.}));
+            mapped ? std::vector<double>{1., 1., 2., 8.} : std::vector<double>{1., .5, .5, 1.}), width, crosses);
     };
-    checkSeam(cubic(false, 0.), cubic(true, 0.), cubic(true, .0625), {.2421875, 0., 0.});
+    // La tangente perturbata ha dx/dy = .875 contro .8 del lato.
+    // Verifica il rifiuto della pezza originale, poi allontana solo
+    // il vertice esterno mantenendo giunzione, scarto e testimone.
+    (void)cubic(true, .0625, .6, true);
+    checkSeam(cubic(false, 0.), cubic(true, 0.), cubic(true, .0625, .75), {.2421875, 0., 0.});
 
-    const auto factored = [&](double shift) {
+    const auto factored = [&](double shift, double width = .6, bool crosses = false) {
         // Multiply the quadratic's homogeneous polynomials by 1+2*t.
         return panel(false, std::make_shared<BSplineCurve<3>>(3,
             std::vector<double>{0., 0., 0., 0., 1., 1., 1., 1.},
             std::vector<Vec3>{bottom, {.09375 + shift, -.5625, 0.}, {.28125, .1875, 0.}, top},
-            std::vector<double>{3., 4., 4., 9.}));
+            std::vector<double>{3., 4., 4., 9.}), width, crosses);
     };
-    checkSeam(original, factored(0.), factored(.0625), rationalGap);
+    // Anche qui la tangente perturbata (5/6) supera la pendenza del lato (4/5).
+    (void)factored(.0625, .6, true);
+    checkSeam(original, factored(0.), factored(.0625, .75), rationalGap);
 
     const auto graph = panel(true, std::make_shared<BSplineCurve<3>>(2,
         std::vector<double>{0., 0., 0., 1., 1., 1.}, std::vector<Vec3>{bottom, middle, top}));
@@ -812,9 +825,13 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
         return std::make_shared<BSplineCurve<3>>(1, std::vector<double>{0., 0., 1., 1.},
                                                 std::vector<Vec3>{from, to});
     };
-    const auto panel = [&](bool left, double perturbation, bool clipLeft = false) {
+    const auto panel = [&](bool left, double perturbation, bool clipLeft = false, bool expectCrossing = false) {
         const bool clipped = !left || clipLeft;
-        const Vec3 start = clipped ? cut : bottom, corner = left ? leftCorner : rightCorner;
+        const Vec3 start = clipped ? cut : bottom;
+        // Sul lato superiore la pendenza |dx/dy| della tangente perturbata
+        // è 9/8. Per la copertura spostiamo il vertice esterno da .625 a .75.
+        const bool extend = variant == InteriorTrimCut::Rational && !left && perturbation != 0. && !expectCrossing;
+        const Vec3 corner = left ? leftCorner : (extend ? Vec3(.75, .125, 0.) : rightCorner);
         const bool forward = left;
         Body::BuildFace face;
         face.surface = std::make_shared<Plane>(Frame3());
@@ -824,11 +841,18 @@ void checkContinuousInteriorBezierCut(InteriorTrimCut variant) {
         auto body = Body::buildSheet({start, top, corner}, {{0, 1, carrier(perturbation), range, 0.},
             {from, 2, segment(left ? top : start, corner), {0., 1.}, 0.},
             {2, to, segment(corner, left ? start : top), {0., 1.}, 0.}}, {face});
-        require(computePCurves(body) == 0 && checkBody(body, {true, true}).empty(),
-                "pezza spline valida con estremo del trim interno alla campata");
+        require(computePCurves(body) == 0, "tracce del trim interno alla campata");
+        const auto issues = checkBody(body, {true, true});
+        if (expectCrossing)
+            require(issues.size() == 1 && issues.front().code == CheckCode::LoopsCross,
+                    "il trim razionale perturbato attraversa il lato superiore originale");
+        else
+            require(issues.empty(), "pezza spline valida con estremo del trim interno alla campata");
         return body;
     };
     const double separation = roundedPoles ? 0x1p-40 : (simpleKnot ? .0625 : .1875);
+    if (variant == InteriorTrimCut::Rational)
+        (void)panel(false, separation, false, true);
     const auto left = panel(true, 0.), right = panel(false, 0.), separated = panel(false, separation);
     const Vec3 center = simpleKnot ? Vec3(.4375, -.375, 0.) : Vec3(.25, .1875, 0.);
     const auto source = makePlaneSheet(Frame3(center, {0., 0., 1.}, {1., 0., 0.}), simpleKnot ? .0625 : .125);
@@ -1528,7 +1552,8 @@ void checkContinuousPartialSplineSeam() {
     const auto line = [](const Vec3 &from, const Vec3 &direction) {
         return std::make_shared<Line<3>>(from, direction);
     };
-    const auto build = [](const std::vector<Vec3> &points, const std::vector<Body::BuildEdge> &edges) {
+    const auto build = [](const std::vector<Vec3> &points, const std::vector<Body::BuildEdge> &edges,
+                          bool expectCrossing = false) {
         Body::BuildFace face;
         face.surface = std::make_shared<Plane>(Frame3());
         face.loops.resize(1);
@@ -1544,8 +1569,13 @@ void checkContinuousPartialSplineSeam() {
             face.loops.front().push_back({i, true, pcurve, 0.});
         }
         auto body = Body::buildSheet(points, edges, {face});
-        require(computePCurves(body) == 0 && checkBody(body, {true, true}).empty(),
-                "pezza valida con giunzione spline parziale");
+        require(computePCurves(body) == 0, "tracce della giunzione spline parziale");
+        const auto issues = checkBody(body, {true, true});
+        if (expectCrossing)
+            require(issues.size() == 1 && issues.front().code == CheckCode::LoopsCross,
+                    "la campata superiore perturbata attraversa la diagonale originale");
+        else
+            require(issues.empty(), "pezza valida con giunzione spline parziale");
         return body;
     };
     const auto left = build({bottom, top, leftCorner}, {
@@ -1558,10 +1588,18 @@ void checkContinuousPartialSplineSeam() {
             std::vector<Vec3>{top, upperPole + Vec3(gap, 0., 0.), midpoint}, std::vector<double>{1., .75, 1.});
         const auto lower = std::make_shared<BSplineCurve<3>>(2, knots,
             std::vector<Vec3>{midpoint, lowerPole, junction}, std::vector<double>{1., .875, 1.});
-        return build({top, midpoint, junction, rightCorner}, {
+        std::vector<Body::BuildEdge> edges{
             {0, 1, upper, {2., 4.}, 0.}, {1, 2, lower, {2., 4.}, 0.},
             {2, 3, line(junction, diagonal), {0., 1.}, 0.},
-            {3, 0, line(rightCorner, {-1., 1., 0.}), {0., 1.}, 0.}});
+            {3, 0, line(rightCorner, {-1., 1., 0.}), {0., 1.}, 0.}};
+        if (gap == 0.) return build({top, midpoint, junction, rightCorner}, edges);
+        // Il polo spostato supera la diagonale. Conserva la prova di incrocio
+        // e chiudi il contorno all'esterno con due lati paralleli agli assi.
+        (void)build({top, midpoint, junction, rightCorner}, edges, true);
+        const Vec3 outer(q, q, 0.);
+        edges.back() = {3, 4, line(rightCorner, {0., 1., 0.}), {0., q}, 0.};
+        edges.push_back({4, 0, line(outer, {-1., 0., 0.}), {0., q}, 0.});
+        return build({top, midpoint, junction, rightCorner, outer}, edges);
     };
     const auto right = rightPanel(0.), separated = rightPanel(.25);
     const auto source = makePlaneSheet(Frame3({.09375, .0625, 0.}, {0., 0., 1.}, {1., 0., 0.}), .125);
