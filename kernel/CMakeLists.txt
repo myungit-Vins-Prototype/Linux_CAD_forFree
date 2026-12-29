@@ -376,6 +376,12 @@ set_target_properties(forgekernel_exchange_robustness_tests PROPERTIES AUTOMOC O
 add_test(NAME forgekernel_exchange_robustness_tests COMMAND forgekernel_exchange_robustness_tests)
 set_tests_properties(forgekernel_exchange_robustness_tests PROPERTIES TIMEOUT 30)
 
+# Controprova indipendente sulle sezioni di un corpo binario.
+add_executable(forgekernel_volume_sections EXCLUDE_FROM_ALL tests/volume_sections.cpp)
+target_link_libraries(forgekernel_volume_sections PRIVATE forgekernel)
+target_compile_options(forgekernel_volume_sections PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(forgekernel_volume_sections PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+
 # Il worker C++ funziona anche senza Python. CTest richiede il successo
 # di tutte le catene nominali, anche se la campagna estesa ammette rifiuti.
 add_executable(forgekernel_rounded_volumes tests/rounded_volume_cases.cpp)

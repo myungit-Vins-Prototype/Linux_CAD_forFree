@@ -220,8 +220,9 @@ a 10⁻⁸ è 3,05 × 10⁻¹¹. Gli indici partono da zero. Le nuove misure
 riguardano AP0730 [0], Applicatori Mary [2, 4], CT0578 [38],
 FlaconeSephora [8], L407-P3 [1], Mouse [17], flacone [21] e
 mouse2 [38]. La ripetibilità a precisione più stretta verifica la
-convergenza numerica. Per i solidi importati con bordi tolleranti
-resta da verificare indipendentemente l'intero volume.
+convergenza numerica. La successiva [verifica indipendente dei 26
+volumi](verifica-volumi-26.md) confronta tutte le facce, distingue
+le chiusure dei bordi tolleranti e corregge 11 scarti ancora oltre soglia.
 
 Su mouse2 [38] è emerso un problema anche nella ripresa della
 quadratura. Sulle facce 3 e 10, un contributo ormai indivisibile

@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+29/12/2026 · [Verifica indipendente dei 26 volumi](verifica-volumi-26.md). Sezioni di 6.059 facce, differenziale della proiezione sui supporti curvi e contatti brevi alle estremità delle campate.
+
 29/12/2026 · [Proprietà di massa sulle NURBS](massa-nurbs.md). Verifica per sezioni di Fionda, chiusure nei vertici tolleranti e scelta della direzione di integrazione sul collettore.
 
 29/12/2026 · [Collettore e Fionda](raccordo-39.md). Classificazione ai vertici periodici, precisione ereditata dei raccordi, quadratura e proprietà di massa.

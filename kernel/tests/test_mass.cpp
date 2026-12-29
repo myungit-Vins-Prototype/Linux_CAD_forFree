@@ -20,6 +20,7 @@
 #include <typeinfo>
 #include "fk_pcurve.h"
 #include "fk_primitives.h"
+#include "fk_revolve.h"
 #include "fk_quadrature.h"
 #include "fk_test_profiles.h"
 
@@ -938,4 +939,166 @@ FK_TEST(MassConstrainedProjection) {
         FK_CHECK_NEAR(faceArea(box, top), 1., 1e-11);
         FK_CHECK_NEAR(massProperties(box).volume, 1., 1e-11);
     }
+}
+
+FK_TEST(MassProjectedRevolutionFoot) {
+    // Una fascia di rivoluzione tra le latitudini -a e +a. I cerchi
+    // delle basi sono spostati di gap lungo la normale al meridiano.
+    // La proiezione conserva entrambi gli angoli, la derivata del
+    // bordo 3D invece cambia al variare dello scarto.
+    const double r = 2., a = .62, s = std::sin(a), c = std::cos(a);
+    for (double major : {0., 4.}) for (double gap : {-5e-8, 5e-8})
+        for (bool general : {false, true}) for (bool placed : {false, true}) {
+            const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+            const double b = r + gap, x = major + b * c, h = b * s;
+            ProfileRegion profile;
+            const auto line = [&](Vec2 p, Vec2 q) {
+                profile.outer.segments.push_back({std::make_shared<Line<2>>(p, q - p), {0., distance(p, q)}});
+            };
+            line({0., -h}, {x, -h});
+            profile.outer.segments.push_back({std::make_shared<Circle<2>>(makeCircle({major, 0.}, b)), {-a, a}});
+            line({x, h}, {0., h});
+            line({0., h}, {0., -h});
+            auto body = makeRevolution(frame, profile);
+            int sides = 0;
+            for (auto id : body.faces()) {
+                auto &face = body.face(id);
+                if (face.surface->type() == SurfaceType::Plane) continue;
+                if (general) {
+                    auto meridian = std::make_shared<Circle<3>>(frame.toGlobal({major, 0., 0.}), frame.xDir(), frame.zDir(), r);
+                    face.surface = std::make_shared<RevolutionSurface>(std::make_shared<TrimmedCurve<3>>(meridian, -1., 1.), frame.origin(), frame.zDir());
+                } else if (major == 0.) face.surface = std::make_shared<SphericalSurface>(frame, r);
+                else face.surface = std::make_shared<ToroidalSurface>(frame, major, r);
+                for (auto loop : face.loops) for (auto fin : body.loopFins(loop)) body.fin(fin).pcurve.reset();
+                ++sides;
+            }
+            FK_CHECK(sides == 1);
+            if (placed) body = readBodyBinary(writeBodyBinary(body));
+            FK_CHECK(checkBody(body).empty());
+            // Su una fascia il flusso è l'integrale di
+            // 2πr (major + r cos v)(r + major cos v)/3. Aggiungere i due dischi.
+            const double volume = (2. * kPi / 3.) * (x * x * h + r * (major * r * (3. * a + s * c)
+                + 2. * s * (r * r + major * major)));
+            const double area = 2. * kPi * (x * x + 2. * r * (major * a + r * s));
+            const auto m = massProperties(body, 1.e-10);
+            FK_CHECK_NEAR(m.volume, volume, 1.e-9);
+            FK_CHECK_NEAR(m.area, area, 1.e-9);
+            FK_CHECK_NEAR(detail::preliminaryVolume(body), volume, 1.e-9);
+            FK_CHECK_NEAR(distance(m.centroid, frame.origin()), 0., 1.e-9);
+        }
+}
+
+FK_TEST(MassProjectedExtrusionFoot) {
+    constexpr double r = 2., h = 3.;
+    for (double gap : {-5.e-8, 5.e-8}) for (bool placed : {false, true}) {
+        const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+        const double b = r + gap;
+        auto body = makeCylinder(frame, b, h);
+        for (auto id : body.faces()) {
+            auto &face = body.face(id);
+            if (face.surface->type() != SurfaceType::Cylinder) continue;
+            auto base = std::make_shared<Circle<3>>(frame.origin(), frame.xDir(), frame.yDir(), r);
+            face.surface = std::make_shared<ExtrusionSurface>(base, frame.zDir());
+            for (auto loop : face.loops) for (auto fin : body.loopFins(loop)) body.fin(fin).pcurve.reset();
+        }
+        if (placed) body = readBodyBinary(writeBodyBinary(body));
+        FK_CHECK(checkBody(body).empty());
+        const auto m = massProperties(body, 1.e-10);
+        FK_CHECK_NEAR(m.volume, kPi * h * (2. * r * r + b * b) / 3., 1.e-10);
+        FK_CHECK_NEAR(m.area, 2. * kPi * (r * h + b * b), 1.e-10);
+        FK_CHECK_NEAR(distance(m.centroid, frame.toGlobal({0., 0., h / 2.})), 0., 1.e-10);
+    }
+}
+
+FK_TEST(MassShortSupportContacts) {
+    // Bordo rettilineo x=0, supporto x_min=A-C(t-h)^2 in ogni campata.
+    // La perdita di area è l’integrale della parte positiva di x_min.
+    for (bool placed : {false, true})
+        for (int count : {1, 8}) {
+            const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+            Body box = makeBox(frame, 1., 1., 1.);
+            const double a = 8e-8, c = .08;
+            std::vector<double> knots{0.};
+            std::vector<Vec3> poles;
+            for (int j = 0; j < count; ++j) {
+                const double h = j % 2 ? .73 : .27;
+                const double x[] = {a - c * h * h, a + c * h * (1. - h), a - c * (1. - h) * (1. - h)};
+                for (int k = j ? 1 : 0; k <= 2; ++k) poles.push_back({x[k], (j + .5 * k) / count, 1.});
+                knots.insert(knots.end(), 2, double(j) / count);
+            }
+            knots.insert(knots.end(), 3, 1.);
+            const int nv = int(poles.size());
+            for (int i = 0; i < nv; ++i) poles.push_back({1., poles[i].y(), 1.});
+            for (auto &p : poles) p = frame.toGlobal(p);
+            FaceId top;
+            for (auto id : box.faces()) {
+                auto &face = box.face(id);
+                if (dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99)
+                    continue;
+                top = id;
+                face.surface =
+                    std::make_shared<BSplineSurface>(1, 2, std::vector<double>{0., 0., 1., 1.}, knots, 2, nv, poles);
+                for (auto loop : face.loops)
+                    for (auto fin : box.loopFins(loop)) box.fin(fin).pcurve.reset();
+            }
+            if (placed)
+                box = readBodyBinary(writeBodyBinary(box));
+            FK_CHECK(checkBody(box).empty());
+            const double loss = 4. * a * std::sqrt(a / c) / 3.;
+            FK_CHECK_NEAR(faceArea(box, top), 1. - loss, 1e-12);
+            FK_CHECK_NEAR(massProperties(box).volume, 1. - loss / 6., 1e-12);
+        }
+}
+
+FK_TEST(MassProjectionReturnsFromConstraint) {
+    // Bordo 3D t -> (x(t), L t, 1), con x=h t(1-t)(t-a)(t-b).
+    // Solo fra a e b il piede sul coperchio resta vincolato a x=0.
+    // L'intervallo è interno a una sola campata e ai due campioni
+    // che lo racchiudono il piede è libero.
+    constexpr double a = .36, b = .39, h = 2.e-6, length = 50.;
+    const auto primitive = [](double t) {
+        return h * t * t * (a * b / 2 + t * (-(a + b + a * b) / 3 + t * ((1 + a + b) / 4 - t / 5)));
+    };
+    const double strip = length * (primitive(1.) + primitive(a) - primitive(b));
+    for (bool placed : {false, true})
+        for (bool right : {false, true}) {
+            const Frame3 frame = placed ? Frame3({33., -25., 11.}, {.1, .7, .5}, {.6, .2, .3}) : Frame3();
+            Body box = makeBox(frame, 1., length, 1.);
+            FaceId top;
+            int nedge = 0;
+            for (auto id : box.faces()) {
+                auto &face = box.face(id);
+                if (dot(static_cast<const Plane &>(*face.surface).frame().zDir(), frame.zDir()) < .99)
+                    continue;
+                top = id;
+                const std::vector<double> knots{0., 0., 1., 1.};
+                std::vector<Vec3> poles;
+                for (double x : {0., 1.})
+                    for (double y : {0., length}) poles.push_back(frame.toGlobal({x, y, 1.}));
+                face.surface = std::make_shared<BSplineSurface>(
+                    1, 1, knots, std::vector<double>{0., 0., length, length}, 2, 2, poles);
+                for (auto loop : face.loops)
+                    for (auto fin : box.loopFins(loop)) {
+                        auto &e = box.edge(box.fin(fin).edge);
+                        const double lo = e.range.lo, hi = e.range.hi;
+                        const auto p = e.curve->point(lo), q = e.curve->point(hi);
+                        if (std::abs(frame.toLocal(.5 * (p + q)).x() - double(right)) > .25)
+                            continue;
+                        const Vec3 dx = (right ? -h : h) * frame.xDir();
+                        std::vector<Vec3> cp{p, p + .25 * (q - p) + (a * b / 4) * dx,
+                                             .5 * (p + q) + ((2 * a * b - a - b) / 6) * dx,
+                                             q + .25 * (p - q) + ((1 - a) * (1 - b) / 4) * dx, q};
+                        e.curve = std::make_shared<BSplineCurve<3>>(
+                            4, std::vector<double>{lo, lo, lo, lo, lo, hi, hi, hi, hi, hi}, cp);
+                        box.fin(fin).pcurve.reset();
+                        ++nedge;
+                    }
+            }
+            FK_CHECK(nedge == 1);
+            if (placed)
+                box = readBodyBinary(writeBodyBinary(box));
+            FK_CHECK(checkBody(box).empty());
+            FK_CHECK_NEAR(faceArea(box, top), length - strip, 1.e-11);
+            FK_CHECK_NEAR(massProperties(box).volume, length - strip / 6, 1.e-11);
+        }
 }

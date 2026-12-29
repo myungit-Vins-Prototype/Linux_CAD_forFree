@@ -821,8 +821,14 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
     const auto *cylinder = track.pcurve ? nullptr : dynamic_cast<const CylindricalSurface *>(surface_);
     const auto *frame = cone ? &cone->frame() : cylinder ? &cylinder->frame() : nullptr;
     const auto *parallel = dynamic_cast<const CapOffsetSurface *>(surface_);
-    const bool curvedFoot = surface_->type() == SurfaceType::BSpline ||
+    const auto type = surface_->type();
+    const bool splineFoot = type == SurfaceType::BSpline ||
                             (parallel && parallel->kind() == CapOffsetSurface::Kind::Freeform);
+    // Per cilindro e cono si deriva direttamente l'azimut. Sugli altri
+    // supporti curvi anche i bordi tolleranti richiedono il differenziale
+    // della proiezione, indipendentemente da come è rappresentata la superficie.
+    const bool curvedFoot = splineFoot || type == SurfaceType::Sphere || type == SurfaceType::Torus ||
+                            type == SurfaceType::Revolution || type == SurfaceType::Extrusion;
     const auto active = [&](int axis, const Vec2 &uv, const Vec3 &point, double gradient, double squared) {
         if (axis == 0 ? surface_->isUPeriodic() : surface_->isVPeriodic()) return false;
         const Interval domain = axis == 0 ? surface_->uDomain() : surface_->vDomain();
@@ -897,13 +903,15 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
                     dv = fixedV ? 0. : fixedU ? rv / hvv : (huu * rv - huv * ru) / jac;
                     duMagnitude = std::fabs(du) + norm(c[1]) / std::sqrt(a);
                 }
-                const Vec3 inverseU = (cc * su - b * sv) / det;
-                const Vec3 inverseV = (a * sv - b * su) / det;
-                const double positionMagnitude = norm(c[0]) + scale_;
-                const double uMagnitude = std::fabs(uv[0]) + positionMagnitude * norm(inverseU);
-                const double vMagnitude = std::fabs(uv[1]) + positionMagnitude * norm(inverseV);
-                duMagnitude += std::fabs(dot(inverseU, du * suu + dv * suv)) * uMagnitude
-                             + std::fabs(dot(inverseU, du * suv + dv * svv)) * vMagnitude;
+                if (splineFoot) {
+                    const Vec3 inverseU = (cc * su - b * sv) / det;
+                    const Vec3 inverseV = (a * sv - b * su) / det;
+                    const double positionMagnitude = norm(c[0]) + scale_;
+                    const double uMagnitude = std::fabs(uv[0]) + positionMagnitude * norm(inverseU);
+                    const double vMagnitude = std::fabs(uv[1]) + positionMagnitude * norm(inverseV);
+                    duMagnitude += std::fabs(dot(inverseU, du * suu + dv * suv)) * uMagnitude
+                                 + std::fabs(dot(inverseU, du * suv + dv * svv)) * vMagnitude;
+                }
             }
         }
         const FaceEvaluation g = inner(uv[0], uv[1], cache);
@@ -1023,7 +1031,9 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         breaks.insert(breaks.end(), cuts.begin(), cuts.end());
         std::sort(breaks.begin(), breaks.end());
     }
-    if (!track.pcurve && (surface_->type() == SurfaceType::BSpline || surface_->type() == SurfaceType::CapOffset)) {
+    // In ripresa anche un profilo estruso o ruotato può contenere
+    // discontinuità di campata o tratti di contatto con un estremo.
+    if (!track.pcurve && (type == SurfaceType::BSpline || type == SurfaceType::CapOffset || partitioned_)) {
         // Un bordo 3D anche rettilineo può scavalcare intere campate
         // del supporto fra due nodi di entrambe le regole di Gauss.
         // Inserire i passaggi già alla prima quadratura, compresi quelli
@@ -1031,8 +1041,6 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         // Tra due campioni un'inversione di verso può nascondere due
         // attraversamenti. La tangente serve solo a proporre un estremo.
         // Verifica il parametro sulla proiezione prima di dividere il tratto.
-        const bool hasKnot[] = {surface_->isUPeriodic() || surface_->uBreakpoints(surface_->uDomain()).size() > 2,
-                                surface_->isVPeriodic() || surface_->vBreakpoints(surface_->vDomain()).size() > 2};
         const auto direction = [&](const Sample &p, bool left = false) {
             Vec3 jet[9], curve[2];
             if (left) track.curve->evaluateLeft(p.t, 1, curve);
@@ -1047,17 +1055,24 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
             const double ru = dot(su, curve[1]), rv = dot(sv, curve[1]);
             return Vec2(c * ru - b * rv, a * rv - b * ru);
         };
-        std::vector<Sample> markers;
-        if (hasKnot[0] || hasKnot[1]) {
-            for (std::size_t i = 1; i < track.samples.size(); ++i) {
-                const Sample &a = track.samples[i - 1], &b = track.samples[i];
+        // Anche una superficie senza nodi interni può avere un estremo
+        // oltre il limite della carta, con due transizioni sullo stesso lato.
+        const auto extrema = [&](const std::vector<Sample> &input, std::vector<Sample> &out) {
+            for (std::size_t i = 1; i < input.size(); ++i) {
+                const Sample &a = input[i - 1], &b = input[i];
                 if (!(a.t < b.t)) continue;
                 cancellationPoint();
                 const Vec2 prev = direction(a), curr = direction(b, true);
                 for (int axis = 0; axis < 2; ++axis) {
-                    if (!hasKnot[axis]) continue;
                     const bool minimum = prev[axis] < 0. && curr[axis] > 0.;
                     if (!minimum && !(prev[axis] > 0. && curr[axis] < 0.)) continue;
+                    // Una coordinata sul limite chiuso ha già raggiunto
+                    // l'estremo possibile. Proseguire la bisezione sulla
+                    // parte piatta non può migliorare il marcatore.
+                    const bool periodic = axis ? surface_->isVPeriodic() : surface_->isUPeriodic();
+                    const auto domain = axis ? surface_->vDomain() : surface_->uDomain();
+                    const double bound = minimum ? domain.lo : domain.hi;
+                    if (!periodic && (a.uv[axis] == bound || b.uv[axis] == bound)) continue;
                     double lo = a.t, hi = b.t;
                     Sample best = a;
                     for (int k = 0; k < 64; ++k) {
@@ -1065,6 +1080,10 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
                         const double m = lo + (hi - lo) * .5;
                         if (!(lo < m && m < hi)) break;
                         Sample trial{m, invertAt(track, m, track.curve->point(m))};
+                        if (!periodic && trial.uv[axis] == bound) {
+                            best = trial;
+                            break;
+                        }
                         const double dir = direction(trial)[axis];
                         if (minimum ? trial.uv[axis] < best.uv[axis] : trial.uv[axis] > best.uv[axis]) best = trial;
                         if (dir == 0.) break;
@@ -1072,43 +1091,18 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
                         else hi = m;
                     }
                     if (best.t != a.t && (minimum ? best.uv[axis] < b.uv[axis] : best.uv[axis] > b.uv[axis]))
-                        markers.push_back(best);
+                        out.push_back(best);
                 }
             }
-        }
+        };
+        std::vector<Sample> markers;
+        extrema(track.samples, markers);
         if (!markers.empty()) {
             markers.insert(markers.end(), track.samples.begin(), track.samples.end());
             std::sort(markers.begin(), markers.end(), [](const Sample &a, const Sample &b) { return a.t < b.t; });
         }
         const auto &samples = markers.empty() ? track.samples : markers;
-        // La derivata può saltare quando il piede entra su un lato
-        // della superficie finita o lo abbandona. Separare i due regimi.
-        if (curvedFoot) for (int axis = 0; axis < 2; ++axis) {
-            if (axis == 0 ? surface_->isUPeriodic() : surface_->isVPeriodic()) continue;
-            const auto domain = axis == 0 ? surface_->uDomain() : surface_->vDomain();
-            for (double bound : {domain.lo, domain.hi}) {
-                for (std::size_t j = 1; j < samples.size(); ++j) {
-                    const auto &a = samples[j - 1], &b = samples[j];
-                    const bool fixed = a.uv[axis] == bound;
-                    if (!(a.t < b.t) || fixed == (b.uv[axis] == bound)) continue;
-                    const auto &end = fixed ? a : b;
-                    Vec3 jet[4];
-                    surface_->evaluate(end.uv.x(), end.uv.y(), 1, jet);
-                    const Vec3 &tangent = jet[axis ? 1 : 2];
-                    const Vec3 point = track.curve->point(end.t);
-                    if (!active(axis, end.uv, point, dot(point - jet[0], tangent), dot(tangent, tangent))) continue;
-                    double lo = a.t, hi = b.t;
-                    for (int k = 0; k < 64; ++k) {
-                        const double m = lo + .5 * (hi - lo);
-                        if (!(lo < m && m < hi)) break;
-                        const Vec2 uv = invertAt(track, m, track.curve->point(m));
-                        if ((uv[axis] == bound) == fixed) lo = m;
-                        else hi = m;
-                    }
-                    if (a.t < hi && hi < b.t) breaks.push_back(hi);
-                }
-            }
-        }
+        const auto curveCuts = breaks.size();
         for (int axis = 0; axis < 2; ++axis) {
             const auto limits = std::minmax_element(samples.begin(), samples.end(),
                 [axis](const Sample &a, const Sample &b) { return a.uv[axis] < b.uv[axis]; });
@@ -1143,6 +1137,86 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         }
         std::sort(breaks.begin(),breaks.end());
         breaks.erase(std::unique(breaks.begin(),breaks.end()),breaks.end());
+        // Le transizioni del vincolo dipendono anche dalle campate del
+        // supporto. Usare l'intersezione della partizione della curva con
+        // quella della superficie prima di cercare i tratti di contatto.
+        const auto onSide = [&](const Vec2 &p) {
+            for (int axis = 0; axis < 2; ++axis) {
+                if (axis == 0 ? surface_->isUPeriodic() : surface_->isVPeriodic()) continue;
+                const Interval d = axis == 0 ? surface_->uDomain() : surface_->vDomain();
+                if (p[axis] == d.lo || p[axis] == d.hi) return true;
+            }
+            return false;
+        };
+        const bool subdivided = breaks.size() > curveCuts;
+        if (curvedFoot && (subdivided || std::any_of(samples.begin(), samples.end(),
+                [&](const Sample &s) { return onSide(s.uv); }))) {
+            std::vector<Sample> nodes(samples);
+            const auto propose = [&](double t) {
+                const auto it = std::lower_bound(samples.begin(),samples.end(),t,
+                    [](const Sample &p, double x) { return p.t < x; });
+                if (it == samples.end() || it->t != t)
+                    nodes.push_back({t, invertAt(track,t,track.curve->point(t))});
+            };
+            for (std::size_t i = 1; i < breaks.size(); ++i) {
+                cancellationPoint();
+                const double a = breaks[i - 1], b = breaks[i];
+                // La traccia può alternare tratto libero e vincolato più
+                // volte su uno stesso lato. I limiti dei pannelli, da
+                // soli, non distinguono un'entrata seguita da un'uscita.
+                propose(a);
+                for (double h : {0x1p-12, 0x1p-6, .25, .5, .75, 1.-0x1p-6, 1.-0x1p-12}) {
+                    const double t = a + h*(b-a);
+                    if (a < t && t < b) propose(t);
+                }
+            }
+            std::sort(nodes.begin(),nodes.end(),[](const Sample &a,const Sample &b) { return a.t < b.t; });
+            // Due inversioni tra i campioni originari possono cadere
+            // in campate distinte. Cercarle anche sulla partizione comune.
+            if (subdivided) {
+                std::vector<Sample> extra;
+                extrema(nodes, extra);
+                if (!extra.empty()) {
+                    nodes.insert(nodes.end(), extra.begin(), extra.end());
+                    std::sort(nodes.begin(), nodes.end(), [](const Sample &a, const Sample &b) { return a.t < b.t; });
+                }
+            }
+            const auto constraint = [&](const Sample &p) {
+                if (!onSide(p.uv)) return 0;
+                Vec3 jet[4];
+                surface_->evaluate(p.uv.x(),p.uv.y(),1,jet);
+                const Vec3 point = track.curve->point(p.t);
+                int mask = 0;
+                for (int axis = 0; axis < 2; ++axis) {
+                    const Vec3 &t = jet[axis ? 1 : 2];
+                    if (active(axis,p.uv,point,dot(point - jet[0],t),dot(t,t)))
+                        mask |= 1 << (2*axis + (p.uv[axis] == (axis ? surface_->vDomain() : surface_->uDomain()).hi));
+                }
+                return mask;
+            };
+            Sample last = nodes.front();
+            int previous = constraint(last);
+            for (const auto &p : nodes) {
+                if (!(last.t < p.t)) continue;
+                const int next = constraint(p);
+                for (int bit = 1; bit <= 8; bit <<= 1) if ((previous ^ next) & bit) {
+                    double lo = last.t, hi = p.t;
+                    for (int k = 0; k < 64; ++k) {
+                        const double m = lo + .5 * (hi - lo);
+                        if (!(lo < m && m < hi)) break;
+                        cancellationPoint();
+                        const int side = constraint({m,invertAt(track,m,track.curve->point(m))});
+                        if ((previous ^ side) & bit) hi = m;
+                        else lo = m;
+                    }
+                    if (track.range.lo < hi && hi < track.range.hi) breaks.push_back(hi);
+                }
+                last = p;
+                previous = next;
+            }
+            std::sort(breaks.begin(),breaks.end());
+            breaks.erase(std::unique(breaks.begin(),breaks.end()),breaks.end());
+        }
     }
 
     double spanWidth = 1.0;
@@ -1210,7 +1284,10 @@ auto FaceIntegrator<VolumeOnly>::domainIntegrals(IntegrationWork work) -> FaceVa
         // pochi ulp. Anche nel calcolo di orientamento si riparte sulla
         // stessa partizione, con lo stesso budget per componente sulla
         // fin, senza imporre a ogni intervallo una precisione irrealizzabile.
-        if (!dynamic_cast<const BSplineSurface *>(surface_) && surface_->type() != SurfaceType::CapOffset) throw;
+        const auto type = surface_->type();
+        if (!dynamic_cast<const BSplineSurface *>(surface_) && type != SurfaceType::CapOffset &&
+            type != SurfaceType::Extrusion && type != SurfaceType::Revolution &&
+            type != SurfaceType::Sphere && type != SurfaceType::Torus) throw;
         partitioned_ = true;
         return integrateLoops(work);
     }
