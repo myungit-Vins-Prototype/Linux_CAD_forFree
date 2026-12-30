@@ -389,6 +389,99 @@ static void functionPanelsReview() {
             && std::abs(rebuiltPlane.extrusions()[0].datumFrame.origin[0] - 5) < 1e-9,
             "il piano rigenerato segue il nodo interno spostato");
 
+    // Quota associativa della parallela su un estremo di schizzo in vista.
+    {
+        DocumentState state;
+        SketchObject profile;
+        profile.customFrame = true;
+        profile.frame.origin[2] = 7;
+        profile.segments = {{{4, 3}, {10, 4}}};
+        state.sketches = {profile};
+        viewport.loadDocument(state);
+        viewport.setViewNormal(0);
+        viewport.fitAll();
+        GeometryRef xy; xy.kind = 1; xy.index = 0;
+        ExtrusionObject datum;
+        datum.feature = BodyFeature::DatumPlane;
+        datum.datum.refs = {xy};
+        datum.datum.distance = -3;
+        const auto draw = [&] {
+            QImage image(viewport.size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            viewport.drawFeatureHandle(painter);
+        };
+        QTimer::singleShot(0, &window, [&] {
+            auto *panel = window.findChild<QDialog *>("datumPlaneDialog");
+            auto *distance = panel->findChild<QDoubleSpinBox *>("datumDistance");
+            auto *reverse = panel->findChild<QPushButton *>("datumReverse");
+            draw();
+            require(reverse->isChecked() && distance->value()==3 && viewport.featureHandleBox_->value()==3
+                    && viewport.featureHandlePath_.size()==2, "distanza negativa storica in valore assoluto");
+            viewport.featureHandleBox_->setValue(5);
+            require(distance->value()==5 && viewport.datumPreviewFrame_.origin[2]==-5, "quota in vista conserva il verso");
+            reverse->click();
+            require(viewport.datumPreviewFrame_.origin[2]==5 && viewport.datumPreviewFrame_.normal[2]==1,
+                    "inversione della distanza indipendente dalla normale");
+            const auto snap = [&] {
+                auto *button = panel->findChild<QPushButton *>("datumReferencePick2");
+                button->click();
+                require(button->property("functionPickActive").toBool() && viewport.referencePicking(), "punto facoltativo attivo");
+                const QPoint pixel = viewport.projectWorldPoint(sketchToDisplay({10,4}, viewport.sketches_.first())).toPoint();
+                for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                    QMouseEvent click(type, pixel, viewport.mapToGlobal(pixel), Qt::LeftButton,
+                                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(&viewport, &click);
+                }
+                draw();
+                require(distance->value()==7 && distance->isReadOnly() && viewport.featureHandleBox_->isReadOnly()
+                        && !viewport.featureHandleAt(viewport.featureHandlePath_.last()), "snap associativo senza trascinamento accidentale");
+            };
+            snap();
+            panel->findChild<QToolButton *>("datumReferenceClear2")->click();
+            require(distance->value()==7 && !distance->isReadOnly() && !viewport.featureHandleBox_->isReadOnly(),
+                    "sgancio conserva valore e riabilita editor");
+            snap();
+            reverse->click();
+            require(viewport.datumPreviewFrame_.origin[2]==-7, "punto riflesso rispetto al piano");
+            panel->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        require(datumDialog(&window, &viewport, "Parallelo", -1, datum,
+                            [&](const auto &d) { return viewport.createBody(d); }), "conferma parallela");
+        require(!viewport.featureHandleChanged_ && viewport.featureHandleBox_->isHidden(), "chiusura libera la maniglia");
+        QByteArray data;
+        DocumentState loaded;
+        require(encodeDocument(viewport.documentState(),data,false).isEmpty() && decodeDocument(data,loaded).isEmpty()
+                && loaded.extrusions.first().datum.oppositePoint, "codec del punto e del verso");
+        loaded.sketches[0].frame.origin[2] = -9;
+        viewport.loadDocument(loaded);
+        require(!viewport.rebuildAllFeatures() && viewport.extrusions_[0].datumFrame.origin[2]==9
+                && viewport.extrusions_[0].datum.distance==9, "il punto attraversa il piano e la quota si aggiorna");
+        auto missing = loaded.extrusions.first().datum;
+        missing.refs[1].element.element = 20;
+        SketchFrame frame;
+        require(!viewport.previewDatum(missing, -1, frame, nullptr), "nessun ripiego sulla quota precedente se manca il punto");
+        GeometryRef axis; axis.kind = 2; axis.index = 0;
+        datum.datum.mode = 5;
+        datum.datum.refs = {xy, axis};
+        datum.datum.angle = -30;
+        viewport.setViewNormal(2);
+        QTimer::singleShot(0, &window, [&] {
+            auto *panel = window.findChild<QDialog *>("datumPlaneDialog");
+            auto *angle = panel->findChild<QDoubleSpinBox *>("datumAngle");
+            draw();
+            require(viewport.featureHandlePath_.size()>3 && viewport.featureHandleBox_->value()==30
+                    && angle->value()==30 && !viewport.featureHandleBox_->isReadOnly(), "arco e angolo assoluto");
+            viewport.featureHandleBox_->setValue(60);
+            require(angle->value()==60 && viewport.datumPreviewFrame_.normal[1]>.86, "quota angolare in vista");
+            panel->findChild<QPushButton *>("datumReverse")->click();
+            require(viewport.datumPreviewFrame_.normal[1]<-.86 && angle->value()==60, "verso di inclinazione opposto");
+            panel->reject();
+        });
+        require(!datumDialog(&window, &viewport, "Angolo", -1, datum, [](const auto &) { return QString(); }),
+                "annulla piano inclinato");
+    }
+
     DocumentState loftDocument;
     for(double z:{0.,5.}) {
         SketchObject section;section.name=QStringLiteral("Profilo %1").arg(z);section.customFrame=true;
@@ -559,17 +652,37 @@ static void previewConsistencyReview() {
     poll.start();extrusionDialog(&owner,&view,QStringLiteral("Estrusione"),-1,ext,[](const auto &){return QString();});poll.stop();
     require(checked,"regressione estrusione completata");
     QObject::disconnect(&poll,nullptr,&owner,nullptr);
-    ExtrusionObject loft;loft.feature=BodyFeature::Loft;loft.loftSketches={0};
+    ExtrusionObject loft;loft.feature=BodyFeature::Loft;
     checked=false;
     QTimer::singleShot(0,&owner,[&] {
         auto *panel=owner.findChild<QDialog *>("loftDialog");require(panel,"dialogo loft presente");
         auto *label=panel->findChild<QPlainTextEdit *>("functionPreviewMessage");
         auto *sections=panel->findChild<QListWidget *>("loftSections");
         require(!view.preview_.valid && view.preview_.key.isEmpty() && label->toPlainText().contains(QStringLiteral("almeno due")),"una sezione non mostra calcolo inesistente");
-        require(sections && sections->count()==2,"due sezioni disponibili");sections->item(1)->setCheckState(Qt::Checked);
+        auto *guides = panel->findChild<QListWidget *>("loftGuides");
+        require(sections && guides && !sections->count() && !guides->count() && view.referencePicking()
+                && sections->property("functionPickActive").toBool(), "Loft parte da sezioni e liste vuote");
+        const auto selectSketch = [&](int sketch) {
+            const auto refs = view.storyboardReferences(SceneObjectKind::Sketch, sketch);
+            require(!refs.isEmpty() && view.pickStoryboardReference(refs.first()).isEmpty(), "schizzo scelto in storyboard");
+        };
+        panel->findChild<QPushButton *>("loftPickGuides")->click();
+        selectSketch(0);
+        require(guides->count()==1 && guides->property("functionPickActive").toBool()
+                && !sections->property("functionPickActive").toBool(), "selettore delle guide evidenziato");
+        panel->findChild<QPushButton *>("loftRemoveGuide")->click();
+        require(!guides->count(), "guida rimossa dalla lista");
+        panel->findChild<QPushButton *>("loftPickSections")->click();
+        selectSketch(0);
+        require(sections->count()==1 && !view.preview_.valid, "prima sezione senza anteprima");
+        selectSketch(1);
+        require(sections->count()==2 && !sections->item(0)->flags().testFlag(Qt::ItemIsUserCheckable),
+                "due sezioni in ordine di selezione e senza spunte");
         QObject::connect(&poll,&QTimer::timeout,panel,[&,panel,label,sections] {
             if(!view.preview_.valid)return;
-            poll.stop();sections->item(1)->setCheckState(Qt::Unchecked);
+            poll.stop();
+            panel->findChild<QPushButton *>("loftRemoveSection")->click();
+            require(sections->count()==1, "rimuovi elimina la sezione dalla lista");
             require(!view.preview_.valid && view.preview_.key.isEmpty() && label->toPlainText().contains(QStringLiteral("almeno due")),"loft pronta torna in attesa quando manca una sezione");
             checked=true;panel->reject();
         });poll.start();
@@ -583,6 +696,101 @@ static void previewConsistencyReview() {
         require(view.preview_.replaced==ForgeCad::hiddenOperands(map),"mapping anteprima e risultato conservano le stesse sorgenti");
         view.clearPreview();
     }
+
+    // Un rettangolo è composto da quattro entità. Il lato sotto il mouse
+    // determina lo schizzo, anche dopo aver riarmato la scelta.
+    DocumentState rectangle;
+    rectangle.sketches = {doc.sketches.first()};
+    {
+        GeometryRef side;
+        side.kind = 7; side.index = 0; side.element.kind = GeometryRef::Chain;
+        side.sketchChain = {{0, 0, -1}, {0, 1, -1}};
+        auto chain = loft;
+        chain.loftSurface = true;
+        chain.loftSections = {side, side};
+        chain.loftSections[1].index = 1;
+        DocumentState state, loaded;
+        state.sketches = doc.sketches;
+        state.extrusions = {chain};
+        QByteArray data;
+        require(ForgeCad::encodeDocument(state, data, false).isEmpty() && ForgeCad::decodeDocument(data, loaded).isEmpty()
+                && loaded.extrusions[0].loftSections[1].sketchChain == side.sketchChain, "codec della sezione composta");
+        auto sections = ForgeCad::resolveLoftSections(loaded.extrusions[0], 0, loaded.sketches, {});
+        require(sections.size()==2 && sections[0].loop.segments.size()==2, "profilo limitato alla catena");
+        const auto key = CadViewport::previewKey(chain, -1);
+        chain.loftSections[0].sketchChain[1].element = 3;
+        require(key != CadViewport::previewKey(chain, -1), "la cache distingue i tratti della sezione");
+        chain.loftSections[0].remapChain({0, 1, 2, -1}, {});
+        bool rejected = false;
+        try { ForgeCad::resolveLoftSections(chain, 0, state.sketches, {}); }
+        catch (const std::exception &) { rejected = true; }
+        require(rejected, "la rimozione di un tratto non estende la sezione al profilo intero");
+    }
+    view.loadDocument(rectangle);
+    view.resize(900, 600);
+    view.setViewNormal(0);
+    view.fitAll();
+    QTimer::singleShot(0, &owner, [&] {
+        auto *panel = owner.findChild<QDialog *>("loftDialog");
+        auto *scope = panel->findChild<QComboBox *>("loftSectionScope");
+        auto *sections = panel->findChild<QListWidget *>("loftSections");
+        require(scope && scope->currentIndex() == 0, "Loft parte con lo schizzo intero");
+        const auto click = [&](QPointF local, int kind) {
+            const QPoint pixel = view.projectWorldPoint(ForgeCad::sketchToDisplay(local, view.sketches_.first())).toPoint();
+            view.updateHover(pixel);
+            require(view.refHoverValid_ && view.refHover_.kind == 7 && view.refHover_.element.kind == kind,
+                    "evidenziazione coerente con intero o tratto");
+            for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent event(type, pixel, view.mapToGlobal(pixel), Qt::LeftButton,
+                                  type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(&view, &event);
+            }
+        };
+        click({4,1}, -1);
+        require(sections->count() == 1 && sections->item(0)->data(Qt::UserRole).toInt() == 0,
+                "il clic su un lato seleziona il rettangolo intero");
+        click({2,2}, -1);
+        require(!sections->count(), "il secondo clic su un altro lato toglie il medesimo contorno");
+        scope->setCurrentIndex(1);
+        click({4,1}, 0);
+        require(sections->count() == 1 && sections->item(0)->data(Qt::UserRole).toInt() == -1,
+                "il singolo tratto resta selezionabile");
+        panel->findChild<QPushButton *>("loftRemoveSection")->click();
+        scope->setCurrentIndex(2);
+        auto *add = panel->findChild<QPushButton *>("loftAddSectionChain");
+        auto *clear = panel->findChild<QPushButton *>("loftResetSectionChain");
+        require(add && clear && !add->isEnabled(), "sezione composta attende i tratti");
+        click({4,1}, 0);
+        require(!add->isEnabled() && !sections->count(), "primo tratto in attesa");
+        click({2,1}, 0);
+        add->click();
+        require(!sections->count() && clear->isEnabled(), "due lati disgiunti non costituiscono una sezione");
+        click({2,1}, 0);
+        click({3,2}, 0);
+        add->click();
+        require(sections->count() == 1 && sections->item(0)->text().contains("2 tratti") && !add->isEnabled(),
+                "due lati consecutivi costituiscono una sola sezione");
+        click({3,2}, 0);
+        click({4,1}, 0);
+        add->click();
+        require(sections->count() == 1, "nessun duplicato con selezione inversa");
+        click({2,1}, 0);
+        click({3,0}, 0);
+        add->click();
+        require(sections->count() == 2, "due catene distinte dello stesso schizzo");
+        panel->findChild<QPushButton *>("loftRemoveSection")->click();
+        panel->findChild<QPushButton *>("loftRemoveSection")->click();
+        click({3,0}, 0);
+        clear->click();
+        require(!clear->isEnabled() && !sections->count(), "azzera solo la catena provvisoria");
+        scope->setCurrentIndex(0);
+        panel->findChild<QPushButton *>("loftPickGuides")->click();
+        click({4,1}, 0);
+        require(!sections->count() && panel->findChild<QListWidget *>("loftGuides")->count() == 1,
+                "il selettore delle sezioni non estende le guide");
+        panel->reject();
+    });
+    loftDialog(&owner, &view, QStringLiteral("Loft"), -1, loft, [](const auto &) { return QString(); });
 }
 
 static void functionPanelsLifecycleReview() {

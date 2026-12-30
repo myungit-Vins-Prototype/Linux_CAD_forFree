@@ -72,7 +72,9 @@ SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject
     }
     for (const auto &r : pending) mark(r);
     const auto protect = [&](const GeometryRef &r, auto, int) {
-        if (targetsSketch(r, index, sketches)) mark(r.element);
+        if (!targetsSketch(r, index, sketches)) return;
+        mark(r.element);
+        for (const auto &member : r.sketchChain) mark(member);
     };
     for (const auto &s : std::as_const(sketches)) visitSketchGeometryRefs(s, protect);
     for (const auto &body : std::as_const(bodies)) {
@@ -120,6 +122,7 @@ SketchReferenceRemap pruneUnusedSketchReferences(int index, QVector<SketchObject
     const auto remap = [&](GeometryRef &r, auto, int) {
         if (!targetsSketch(r, index, sketches)) return;
         r.index = index;
+        if (r.isSketchChain()) r.remapChain(result.segments, result.curves);
         if (r.element.kind == 0 && !result.segments.isEmpty()) r.element.element = result.segments.value(r.element.element, -1);
         if (r.element.kind == 1 && !result.curves.isEmpty()) r.element.element = result.curves.value(r.element.element, -1);
     };

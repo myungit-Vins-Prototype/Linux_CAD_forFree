@@ -594,7 +594,7 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     const DatumParameters &d = body.datum;
     out << qint32(d.mode);
     writeRefs(out, d.refs);
-    out << d.distance << d.angle << d.flip << d.onCurve << d.size;
+    out << d.distance << d.angle << d.flip << d.modeFlag() << d.size;
     // Formato 10: ripetizione.
     const PatternParameters &r = body.pattern;
     out << qint32(r.kind);
@@ -667,6 +667,11 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     writeRefs(out, body.loftStartFaces);
     writeRefs(out, body.loftEndFaces);
     writeRefs(out, body.loftSections);
+    if (version >= 112) for (const auto &section : body.loftSections) {
+        if (!section.isSketchChain()) continue;
+        out << quint32(section.sketchChain.size());
+        for (const auto &member : section.sketchChain) writeRef(out, member);
+    }
     writeRefs(out, body.loftEdgeGuides);
     out << quint32(body.loftGuideOrder.size());
     for (int index : body.loftGuideOrder) out << qint32(index);
@@ -890,7 +895,10 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         in >> mode;
         if (!readRefs(in, d.refs, version)) return false;
         d.mode = mode;
-        in >> d.distance >> d.angle >> d.flip >> d.onCurve >> d.size;
+        bool modeFlag = true;
+        in >> d.distance >> d.angle >> d.flip >> modeFlag >> d.size;
+        if (d.hasOffsetPoint()) d.oppositePoint = !modeFlag;
+        else d.onCurve = modeFlag;
     }
     if (version >= 10) {
         PatternParameters &p = body.pattern;
@@ -1052,7 +1060,20 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
         body.thickenDirection = refs.first();
     }
     if (version >= 40 && (!readRefs(in, body.loftStartFaces, version) || !readRefs(in, body.loftEndFaces, version))) return false;
-    if (version >= 42 && (!readRefs(in, body.loftSections, version) || !readRefs(in, body.loftEdgeGuides, version))) return false;
+    if (version >= 42) {
+        if (!readRefs(in, body.loftSections, version)) return false;
+        for (auto &section : body.loftSections) {
+            if (!section.isSketchChain()) continue;
+            quint32 count = 0;
+            if (version < 112 || !readCount(in, count, 12) || count < 2
+                || !in.readRecords(section.sketchChain, count, [&](ConstraintRef &member) {
+                    readRef(in, member);
+                    // -1 conserva un tratto eliminato come riferimento da riparare.
+                    return (member.kind == 0 || member.kind == 1) && member.element >= -1 && member.point == -1;
+                })) return false;
+        }
+        if (!readRefs(in, body.loftEdgeGuides, version)) return false;
+    }
     if (version >= 43) {
         quint32 count;
         if (!readCount(in, count, 4)) return false;
@@ -2471,6 +2492,13 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     if (link && isSketchApparentReference(link->source))
                         return QStringLiteral("I contorni apparenti associativi richiedono il formato 69.");
         for (const auto &body : state.extrusions) {
+            for (const auto &section : body.loftSections) {
+                if (!section.isSketchChain() && section.sketchChain.isEmpty()) continue;
+                if (version < 112 || !section.isSketchChain() || section.sketchChain.size() < 2
+                    || std::any_of(section.sketchChain.cbegin(), section.sketchChain.cend(), [](const ConstraintRef &member) {
+                        return (member.kind != 0 && member.kind != 1) || member.element < -1 || member.point != -1;
+                    })) return QStringLiteral("Catena della sezione Loft non valida o incompatibile con il formato.");
+            }
             if (body.feature == BodyFeature::ExtractedCurve) {
                 const auto &extraction = body.curveExtraction;
                 if (version < 84 && !extraction.additionalTools.isEmpty())
@@ -2738,6 +2766,8 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
         }
     }
     for (const auto &body : drawing.extrusions) {
+        for (const auto &section : body.loftSections)
+            if (section.isSketchChain()) version = std::max<quint16>(version, 112);
         if (body.feature == BodyFeature::Thread && !body.thread.legacySweep)
             version = std::max<quint16>(version, wholeThreadSketch(body.thread) ? 105 : body.thread.centers.isEmpty() ? 103 : 104);
         if (body.move.mate.kind>=MateKind::Coincident) version=std::max<quint16>(version,99);

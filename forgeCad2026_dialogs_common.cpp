@@ -312,6 +312,101 @@ QColor functionPanelColor(const QWidget *owner) {
 }
 }
 
+namespace {
+// Figlio del controllo: segue automaticamente layout, ritaglio e scorrimento,
+// senza cambiare la geometria dei campi, le aree cliccabili o il focus.
+class StepOutline final : public QWidget {
+public:
+    explicit StepOutline(QWidget *parent) : QWidget(parent) {
+        setObjectName(QStringLiteral("functionStepOutline"));
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QColor accent = palette().color(QPalette::Window).lightness() < 128 ? QColor("#ffbf65") : QColor("#0060ad");
+        // Non disegnare sopra le frecce o la spunta dei controlli nativi.
+        QRectF frame = QRectF(rect()).adjusted(2,2,-2,-2);
+        if (auto *spin = qobject_cast<QAbstractSpinBox *>(parentWidget())) {
+            if (spin->buttonSymbols() != QAbstractSpinBox::NoButtons) frame.adjust(0,0,-16,0);
+        } else if (qobject_cast<QComboBox *>(parentWidget())) frame.adjust(0,0,-20,0);
+        else if (qobject_cast<QCheckBox *>(parentWidget()) || qobject_cast<QRadioButton *>(parentWidget()))
+            frame.adjust(18,0,0,0);
+        painter.setPen(QPen(accent, 2));
+        painter.drawRoundedRect(frame, 4, 4);
+        painter.setPen(QPen(accent, 4, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(int(frame.left()) + 1, 6, int(frame.left()) + 1, qMax(6, height()-6));
+    }
+};
+}
+
+void configurePickStep(QPushButton *button, const QString &label) {
+    button->setCheckable(true);
+    QObject::connect(button, &QPushButton::toggled, button, [button, label](bool active) {
+        for (auto *parent = button->parentWidget(); parent; parent = parent->parentWidget())
+            if (auto *panel = dynamic_cast<FunctionDialogPanel *>(parent)) {
+                if (active) panel->setActiveStep(button, label);
+                else if (button->property("functionPickActive").toBool()) panel->setActiveStep(nullptr);
+                return;
+            }
+    });
+}
+
+void FunctionDialogPanel::setActiveStep(QWidget *control, const QString &label) {
+    if (!control && !activeStep_) return;
+    if (activeStep_ == control && activeStepLabel_ == label) return;
+    if (activeStep_) activeStep_->setProperty("functionPickActive", false);
+    activeStep_ = control;
+    activeStepLabel_ = label;
+    if (control) {
+        control->setProperty("functionPickActive", true);
+        // Il cambio di fase può mostrare nuove righe. Aspetta il layout
+        // e scorri solo entrando nella fase, mai a ogni clic nella vista.
+        QTimer::singleShot(0, this, [this, target = activeStep_] {
+            if (!target || target != activeStep_ || !target->isVisibleTo(this)) return;
+            for (auto *w = target->parentWidget(); w && w != this; w = w->parentWidget())
+                if (auto *area = qobject_cast<QScrollArea *>(w)) {
+                    area->ensureWidgetVisible(target, 4, 12);
+                    break;
+                }
+        });
+    }
+    showStep(control, label);
+}
+
+void FunctionDialogPanel::showStep(QWidget *control, QString label) {
+    if (control) {
+        if (label.isEmpty()) label = control->accessibleName();
+        if (label.isEmpty()) {
+            for (auto *w = control; w && w != this; w = w->parentWidget()) {
+                auto *layout = qobject_cast<QFormLayout *>(w->parentWidget()->layout());
+                if (!layout) layout = form_;
+                auto *caption = layout ? qobject_cast<QLabel *>(layout->labelForField(w)) : nullptr;
+                if (caption && !caption->text().isEmpty()) { label = caption->text(); break; }
+            }
+        }
+        if (label.isEmpty())
+            if (auto *button = qobject_cast<QAbstractButton *>(control)) label = button->text();
+        if (label.isEmpty()) label = control->toolTip();
+        label = label.section(QChar('\n'), 0, 0).simplified();
+        if (label.endsWith(':')) label.chop(1);
+    }
+    if (markedControl_ == control && label == stepLabel_) return;
+    markedControl_ = control;
+    stepLabel_ = label;
+    if (stepOutline_) stepOutline_->hide();
+    if (control) {
+        if (!stepOutline_) stepOutline_ = new StepOutline(control);
+        else if (stepOutline_->parentWidget() != control) stepOutline_->setParent(control);
+        stepOutline_->setGeometry(control->rect());
+        stepOutline_->show();
+        stepOutline_->raise();
+        stepOutline_->setAccessibleName(label);
+    }
+    update();
+}
+
 FunctionDialogPanel::FunctionDialogPanel(QWidget *parent, bool exclusive, const QString &dockSettingsKey)
         : QDialog(overlayParent(parent)), dockSettingsKey_(dockSettingsKey), exclusive_(exclusive),
           panelColor_(ForgeCad::uiGlassPalette(parent).color(QPalette::Window)), captureTimer_(this) {
@@ -818,7 +913,25 @@ void FunctionDialogPanel::paintEvent(QPaintEvent *event) {
         painter.setPen(readableText(panelColor_));
         const int right = headerDock_ && headerDock_->isVisible() ? headerDock_->x() - 6
             : headerClose_ && headerClose_->isVisible() ? headerClose_->x() - 6 : width() - 10;
-        const QRect text(12, 0, qMax(0, right - 12), kHeaderHeight - 2);
+        int titleRight = right;
+        if (markedControl_ && markedControl_->isVisibleTo(this) && !stepLabel_.isEmpty() && right >= 164) {
+            painter.save();
+            QFont small = font;
+            small.setPixelSize(12);
+            painter.setFont(small);
+            const QFontMetrics metrics(small);
+            const int badgeWidth = qMin((right - 12) / 2, metrics.horizontalAdvance(stepLabel_) + 20);
+            const QRect badge(right - badgeWidth, 4, badgeWidth, kHeaderHeight - 8);
+            const QColor accent = panelColor_.lightness() < 128 ? QColor("#ffbf65") : QColor("#0060ad");
+            painter.setBrush(accent);
+            painter.setPen(Qt::NoPen);
+            painter.drawRoundedRect(badge, 6, 6);
+            painter.setPen(readableText(accent));
+            painter.drawText(badge, Qt::AlignCenter, metrics.elidedText(stepLabel_, Qt::ElideRight, badgeWidth - 12));
+            painter.restore();
+            titleRight = badge.left() - 6;
+        }
+        const QRect text(12, 0, qMax(0, titleRight - 12), kHeaderHeight - 2);
         painter.drawText(text, Qt::AlignVCenter | Qt::AlignLeft,
                          QFontMetrics(font).elidedText(windowTitle(), Qt::ElideRight, text.width()));
     }
@@ -830,6 +943,29 @@ void FunctionDialogPanel::paintEvent(QPaintEvent *event) {
 }
 
 bool FunctionDialogPanel::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == markedControl_ && stepOutline_) {
+        if (event->type() == QEvent::Resize) stepOutline_->setGeometry(markedControl_->rect());
+        if (event->type() == QEvent::Show || event->type() == QEvent::Hide) update();
+    }
+    if (isVisible() && (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress)) {
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (widget && widget == viewport_ && activeStep_) showStep(activeStep_, activeStepLabel_);
+        if (widget && isAncestorOf(widget) && widget != headerDock_ && widget != headerClose_) {
+            for (auto *w = widget; w && w != this; w = w->parentWidget()) {
+                if (w->isWindow() || qobject_cast<QDialogButtonBox *>(w)) break;
+                if (qobject_cast<QLineEdit *>(w) && (qobject_cast<QAbstractSpinBox *>(w->parentWidget())
+                    || qobject_cast<QComboBox *>(w->parentWidget()))) continue;
+                if (qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QComboBox *>(w)
+                    || qobject_cast<QLineEdit *>(w) || qobject_cast<QAbstractItemView *>(w)
+                    || qobject_cast<QAbstractButton *>(w) || qobject_cast<QSlider *>(w)
+                    || (qobject_cast<QPlainTextEdit *>(w) && !static_cast<QPlainTextEdit *>(w)->isReadOnly())) {
+                    if (w == activeStep_) showStep(w, activeStepLabel_);
+                    else if (!activeStep_ || !qobject_cast<QAbstractButton *>(w)) showStep(w, {});
+                    break;
+                }
+            }
+        }
+    }
     if (event->type() == QEvent::ApplicationPaletteChange
         && (watched == qApp || watched == this || (parentWidget() && watched == parentWidget()->window()))) {
         // La palette esplicita e il foglio stile impediscono a Qt di inviare
@@ -1115,6 +1251,11 @@ void FunctionDialogPanel::storeManualSize() {
 }
 
 void FunctionDialogPanel::focusFirstEditor() {
+    if (!isVisible()) return;
+    if (activeStep_) {
+        showStep(activeStep_, activeStepLabel_);
+        return;
+    }
     if (embedded_ && parentWidget() && parentWidget()->window())
         parentWidget()->window()->activateWindow();
     // Nei pannelli incorporati il contenuto passa attraverso il viewport
@@ -1585,7 +1726,7 @@ BodyPicker::BodyPicker(QDialog &dialog, CadViewport *viewport, int replaced, con
                QListWidget *list )
         : viewport_(viewport), replaced_(replaced), candidates_(candidates), combo_(combo), list_(list) {
     button_ = new QPushButton(QStringLiteral("Dalla vista"), &dialog);
-    button_->setCheckable(true);
+    configurePickStep(button_);
     button_->setToolTip(list ? QStringLiteral("Clicca i corpi nella vista per spuntarli o toglierli; Esc nella vista termina")
                              : QStringLiteral("Clicca una faccia del corpo nella vista"));
     QObject::connect(button_, &QPushButton::clicked, &dialog, [this] {
@@ -1748,8 +1889,8 @@ QVector<int> fillMergeBodyList(QListWidget *list, CadViewport *viewport, int rep
 }
 
 LoftSelectionDiagram::LoftSelectionDiagram(QWidget *parent ) : QWidget(parent) {
-    setMinimumSize(280, 211);
-    setFixedHeight(211);
+    setMinimumWidth(280);
+    setFixedHeight(150);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setToolTip(QStringLiteral("1. Scegli e ordina le sezioni.  2. Aggiungi guide aperte che attraversano ogni sezione.  3. Regola la continuità alle estremità."));
 }
@@ -1780,7 +1921,7 @@ SurfaceEndControls::SurfaceEndControls(QDialog &dialog, QFormLayout &form, CadVi
         faces_[side]->setWordWrap(true);
         picks_[side] = new QPushButton(QStringLiteral("Scegli facce nella vista"), &dialog);
         picks_[side]->setObjectName(side == 0 ? QStringLiteral("surfaceStartFacesPick") : QStringLiteral("surfaceEndFacesPick"));
-        picks_[side]->setCheckable(true);
+        configurePickStep(picks_[side], side ? QStringLiteral("Appoggio finale") : QStringLiteral("Appoggio iniziale"));
         auto *clear = new QPushButton(QStringLiteral("Azzera riferimenti"), &dialog);
         auto *row = new QWidget(&dialog);
         auto *layout = new QHBoxLayout(row);

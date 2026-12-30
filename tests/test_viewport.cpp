@@ -3207,20 +3207,23 @@ static void solidTrims() {
                 require(dialog,"loft dialog open");
                 auto *list=dialog->findChild<QListWidget *>("loftSections");
                 require(list && list->count()==2,"mixed edge and sketch sections restored in order");
-                dialog->findChild<QPushButton *>("loftPickSections")->click();
-                require(view.referencePicking(),"edge section picker armed");
+                require(view.referencePicking() && list->property("functionPickActive").toBool(),
+                        "selezione sezioni attiva anche in modifica");
                 auto callback=view.refPickFinished_; callback(true,edge);
-                require(list->item(0)->checkState()==Qt::Unchecked,"second click toggles body edge section");
+                require(list->count()==1 && list->item(0)->data(Qt::UserRole).toInt()==0,"secondo clic rimuove il bordo");
                 callback=view.refPickFinished_; callback(true,edge);
-                require(list->item(0)->checkState()==Qt::Checked,"body edge section selected again");
+                require(list->count()==2 && list->item(1)->data(Qt::UserRole).toInt()==-1,"bordo riselezionato in coda");
                 dialog->findChild<QPushButton *>("loftPickGuides")->click();
                 callback=view.refPickFinished_; callback(true,edge);
                 auto *guideList=dialog->findChild<QListWidget *>("loftGuides");
-                require(guideList && guideList->count()==2 && guideList->item(1)->data(Qt::UserRole).toInt()==2
-                    && guideList->item(1)->checkState()==Qt::Checked,"body edge added to unified guides");
-                guideList->setCurrentRow(1);
-                dialog->findChild<QPushButton *>("loftGuideUp")->click();
-                require(guideList->item(0)->data(Qt::UserRole).toInt()==2,"edge guide moves before whole sketch guide");
+                require(guideList && guideList->count()==1 && guideList->item(0)->data(Qt::UserRole).toInt()==2,
+                        "solo il bordo selezionato tra le guide");
+                dialog->findChild<QPushButton *>("loftRemoveGuide")->click();
+                require(!guideList->count(), "rimuovi elimina il bordo dalla lista");
+                callback=view.refPickFinished_; callback(true,edge);
+                require(guideList->count()==1, "bordo riselezionabile");
+                callback=view.refPickFinished_; callback(true,edge);
+                require(!guideList->count(), "il secondo clic rimuove anche le guide");
                 callback=view.refPickFinished_; callback(false,{});
                 require(!dialog->findChild<QPushButton *>("loftPickGuides")->isChecked(),"Esc ends guide selection");
             } catch(...) {failure=std::current_exception();}

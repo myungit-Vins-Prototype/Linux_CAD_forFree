@@ -5438,8 +5438,8 @@ void PdfWindow::rebuildModelTree() {
             } else if (body.feature == BodyFeature::DatumPlane) {
                 const ForgeCad::DatumMode mode = ForgeCad::datumModes().value(body.datum.mode);
                 QString tip = QStringLiteral("Piano di costruzione: %1").arg(mode.name.toLower());
-                if (mode.distance) tip += QStringLiteral(", distanza %1").arg(ForgeCad::formatLength(body.datum.distance, 6, true, this));
-                if (mode.angle) tip += QStringLiteral(", angolo %1\u00B0").arg(body.datum.angle);
+                if (mode.distance) tip += QStringLiteral(", distanza %1").arg(ForgeCad::formatLength(std::abs(body.datum.distance), 6, true, this));
+                if (mode.angle) tip += QStringLiteral(", angolo %1\u00B0").arg(std::abs(body.datum.angle));
                 item->setToolTip(0, tip);
             } else if (body.feature == BodyFeature::Primitive) {
                 item->setToolTip(0, QStringLiteral("Origine (%1, %2, %3), %4")

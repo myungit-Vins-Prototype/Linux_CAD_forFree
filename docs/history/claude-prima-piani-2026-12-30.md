@@ -1,0 +1,3 @@
+25/12 [Filettatura](docs/filettatura.md). cad_thread, D1 e punta. Linux 103 278 ISO e 341→32 ms. 104 punti multipli, 16 M6 307→56 ms, PRT e STEP. 105 schizzo intero da albero o pannello, punti dinamici e nomi stabili. Release app e runner, Qt offscreen, PRT vuoto, 37 CTest OK. Mappa OK.
+
+25/12 [Aree racchiuse dello schizzo](docs/aree-schizzo.md) per Estrusione/Rivoluzione, 0.2.0 Alpha. kernel/fk_arrangement, cad_sketch_regions, viewport_regions, formato 102. Riferimenti per lati, mai per vicinanza. `windingNumber` robusto vicino al bordo. Release, 287 CTest, 1 saltato (OpenGL), kernel compreso. Offscreen, desktop e Win/Mac da provare.

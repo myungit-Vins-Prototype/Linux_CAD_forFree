@@ -1037,10 +1037,12 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
             body.solid = body.forgeBody && !body.forgeBody->isSheet();
             return;
         }
-        case BodyFeature::DatumPlane:
-            // I riferimenti si risolvono sulla geometria esatta dei corpi.
-            body.datumValid = ForgeCad::computeDatum(body.datum, index, sketches, bodies, body.datumFrame, &body.error);
+        case BodyFeature::DatumPlane: {
+            ForgeCad::DatumHandle handle;
+            body.datumValid = ForgeCad::computeDatum(body.datum, index, sketches, bodies, body.datumFrame, &body.error, &handle);
+            if (body.datumValid && body.datum.hasOffsetPoint()) body.datum.distance = handle.distance;
             return;
+        }
         case BodyFeature::Extrusion:
         case BodyFeature::Revolution: {
             const SketchObject *s = sketch(body.sketchIndex);

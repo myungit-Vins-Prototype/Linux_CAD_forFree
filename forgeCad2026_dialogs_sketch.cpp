@@ -1,6 +1,7 @@
 #include <QGroupBox>
 #include <QVBoxLayout>
 #include "forgeCad2026_dialogs.h"
+#include "forgeCad2026_operation_illustration.h"
 #include "cad_drawing_browser.h"
 #include "cad_drawing_window.h"
 #include "cad_toolbar.h"
@@ -238,6 +239,7 @@ bool helixDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
         const bool hasBase = baseBox->currentIndex() >= 0;
         baseBox->setEnabled(!picking && !bases.isEmpty() && (replaced < 0 || initial.helix.source == 0));
         confirm->setEnabled(hasBase && !picking);
+        dialog.setActiveStep(picking ? pickButton : nullptr, QStringLiteral("Base elica"));
         if (pickButton)
             pickButton->setText(picking ? QStringLiteral("Termina selezione") : QStringLiteral("Scegli nella vista..."));
         const Base base = bases.value(baseBox->currentIndex());
@@ -356,6 +358,9 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     dialog.setWindowTitle(title);
     dialog.setModal(false);
     auto *form = dialog.createScrollableForm();
+    auto *diagram = new ForgeCad::Gui::OperationIllustration(QStringLiteral("datum-plane"), &dialog);
+    diagram->setFixedHeight(150);
+    form->addRow(diagram);
     auto *modeBox = new QComboBox(&dialog);
     for (const ForgeCad::DatumMode &mode : modes) modeBox->addItem(mode.name);
     modeBox->setObjectName(QStringLiteral("datumMode"));
@@ -394,8 +399,17 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
         box->setSuffix(suffix);
         return box;
     };
-    QDoubleSpinBox *distanceBox = spin(d.distance, -1e6, 1e6, QString());
-    QDoubleSpinBox *angleBox = spin(d.angle, -360.0, 360.0, QStringLiteral(" °"));
+    auto *distanceBox = spin(std::abs(d.distance), 0.0, 1e6, QString());
+    auto *angleBox = spin(std::abs(d.angle), 0.0, 360.0, QStringLiteral(" °"));
+    distanceBox->setObjectName(QStringLiteral("datumDistance"));
+    angleBox->setObjectName(QStringLiteral("datumAngle"));
+    for (auto *box : {distanceBox, angleBox}) {
+        box->setAbsoluteInput(true);
+        box->setKeyboardTracking(false);
+    }
+    auto *reverse = new QPushButton(ForgeCad::commandIcon(QStringLiteral("reverseDirection")), QStringLiteral("Inverti il verso"), &dialog);
+    reverse->setObjectName(QStringLiteral("datumReverse"));
+    reverse->setCheckable(true);
     QDoubleSpinBox *sizeBox = spin(d.size, 0.0, 1e6, QString());
     sizeBox->setSpecialValueText(QStringLiteral("automatica"));
     auto *onCurveBox = new QCheckBox(QStringLiteral("Il piano passa per il punto della curva piu' vicino"), &dialog);
@@ -405,6 +419,7 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     flipBox->setToolTip(QStringLiteral("Inverte il verso della freccia N e della normale del piano."));
     form->addRow(QStringLiteral("Distanza:"), distanceBox);
     form->addRow(QStringLiteral("Angolo:"), angleBox);
+    form->addRow(QString(), reverse);
     form->addRow(QString(), onCurveBox);
     form->addRow(QString(), flipBox);
     form->addRow(wrappedNote(QStringLiteral("La freccia N mostra la normale durante la definizione del piano. "
@@ -423,20 +438,29 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
         setFunctionMessageRole(status, error ? FunctionMessageRole::Error : FunctionMessageRole::Information);
         status->setText(text);
     };
-    const auto refresh = [&] {
+    std::function<void()> refresh;
+    refresh = [&] {
         const ForgeCad::DatumMode &mode = modes.at(d.mode);
+        const bool linked = d.hasOffsetPoint();
+        const auto label = [&](int slot) {
+            return mode.distance && slot == 1 ? QStringLiteral("Punto facoltativo:") : mode.labels.at(slot);
+        };
         for (int k = 0; k < 3; ++k) {
-            const bool used = k < mode.roles.size();
+            const bool used = k < mode.roles.size() || (mode.distance && k == 1);
             form->setRowVisible(refRows.at(k), used);
             if (!used) continue;
-            refLabels.at(k)->setText(mode.labels.at(k));
-            const GeometryRef &ref = d.refs.at(k);
+            refLabels.at(k)->setText(label(k));
+            const GeometryRef ref = d.refs.value(k);
             clearButtons.at(k)->setEnabled(ref.kind >= 0);
             QString text = ref.kind >= 0 ? ForgeCad::geometryRefText(ref, viewport->sketches(), viewport->extrusions()) : QStringLiteral("(da scegliere)");
+            if (mode.distance && k == 1 && !linked) text = QStringLiteral("Aggancia un punto");
             if (k == active) text = QStringLiteral("▶ ") + text + QStringLiteral("  - clicca nella vista");
             refButtons.at(k)->setText(text);
         }
+        form->setRowVisible(reverse, mode.distance || mode.angle);
         form->setRowVisible(distanceBox, mode.distance);
+        distanceBox->setReadOnly(linked);
+        distanceBox->setToolTip(linked ? QStringLiteral("Rimuovi il punto con × per modificare la distanza.") : QString());
         form->setRowVisible(angleBox, mode.angle);
         form->setRowVisible(onCurveBox, mode.onCurve);
         QVector<GeometryRef> marks;
@@ -445,20 +469,47 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
             if (d.refs.at(k).kind >= 0) marks.append(d.refs.at(k));
             else complete = false;
         }
+        if (linked) marks.append(d.refs.at(1));
         viewport->setReferenceMarks(marks);
+        const auto syncValue = [&] {
+            auto *box = mode.angle ? angleBox : distanceBox;
+            const double value = mode.angle ? d.angle : d.distance;
+            const QSignalBlocker blockValue(box), blockDirection(reverse);
+            if (linked) box->setMaximum(qMax(1e6, std::abs(value)));
+            box->setValue(std::abs(value));
+            reverse->setChecked(linked ? d.oppositePoint : std::signbit(value));
+            reverse->setText(reverse->isChecked() ? QStringLiteral("Verso invertito") : QStringLiteral("Inverti il verso"));
+        };
+        syncValue();
         if (!complete) {
+            viewport->clearFeatureHandle();
             viewport->setDatumPreview(false, {}, d.size, replaced);
             setStatus(active >= 0 ? QStringLiteral("Clicca nella vista: %1 (Esc nella vista: annulla la scelta; trascinando lontano dagli oggetti la vista ruota)")
-                                        .arg(mode.labels.at(active).chopped(1).toLower())
+                                        .arg(label(active).chopped(1).toLower())
                                   : QStringLiteral("Scegli i riferimenti che mancano (pulsanti qui sopra)."),
                       false);
             return;
         }
         SketchFrame frame;
         QString error;
-        const bool ok = viewport->previewDatum(d, replaced, frame, &error);
+        ForgeCad::DatumHandle handle;
+        const bool dimension = mode.distance || mode.angle;
+        const bool ok = viewport->previewDatum(d, replaced, frame, &error, dimension ? &handle : nullptr);
         viewport->setDatumPreview(ok, frame, d.size, replaced);
-        if (ok)
+        if (ok && linked) {
+            d.distance = handle.distance;
+            syncValue();
+        }
+        if (ok && dimension && active < 0) {
+            viewport->setFeatureHandle(definition, [&](double value) {
+                if (d.hasOffsetPoint()) return;
+                (modes.at(d.mode).angle ? d.angle : d.distance) = value;
+                refresh();
+            }, &handle);
+        } else viewport->clearFeatureHandle();
+        if (mode.distance && active == 1)
+            setStatus(QStringLiteral("Aggancia un punto, un vertice, un punto medio o un centro nella vista."), false);
+        else if (ok)
             setStatus(QStringLiteral("Piano per (%1, %2, %3), normale (%4, %5, %6).")
                           .arg(frame.origin[0], 0, 'g', 6).arg(frame.origin[1], 0, 'g', 6).arg(frame.origin[2], 0, 'g', 6)
                           .arg(frame.normal[0], 0, 'g', 6).arg(frame.normal[1], 0, 'g', 6).arg(frame.normal[2], 0, 'g', 6),
@@ -468,7 +519,8 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     const auto pick = [&](int slot) {
         active = slot;
         if (slot >= 0) {
-            const QString error = viewport->beginReferencePick(roles().at(slot), replaced);
+            const int role = d.mode == 0 && slot == 1 ? ForgeCad::DatumRolePoint | ForgeCad::kMeasureSnapRole : roles().at(slot);
+            const QString error = viewport->beginReferencePick(role, replaced);
             if (!error.isEmpty()) {
                 active = -1;
                 setStatus(error, true);
@@ -477,50 +529,79 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
         } else {
             viewport->cancelReferencePick();
         }
+        dialog.setActiveStep(slot < 0 ? nullptr : refButtons.at(slot),
+                             slot < 0 ? QString() : d.mode == 0 && slot == 1 ? QStringLiteral("Punto di distanza")
+                                                                              : modes.at(d.mode).labels.at(slot));
         refresh();
     };
     const auto pickMissing = [&] {
         for (int k = 0; k < roles().size(); ++k)
             if (d.refs.at(k).kind < 0) return pick(k);
         pick(-1);
+        auto *editor = modes.at(d.mode).distance && !d.hasOffsetPoint() ? distanceBox : modes.at(d.mode).angle ? angleBox : nullptr;
+        if (editor) {
+            editor->setFocus(Qt::OtherFocusReason);
+            editor->selectAll();
+        }
     };
     // I riferimenti che non valgono per il tipo nuovo si tolgono.
     const auto fitRefs = [&] {
         const QVector<int> r = roles();
-        d.refs.resize(r.size());
+        d.refs.resize(d.hasOffsetPoint() ? 2 : r.size());
         for (int k = 0; k < r.size(); ++k)
             if (d.refs.at(k).kind >= 0 && !(ForgeCad::geometryRefRoles(d.refs.at(k), viewport->sketches()) & r.at(k))) d.refs[k] = GeometryRef();
     };
     const auto installPicker = [&] {
         viewport->setReferencePickCallback([&](bool picked, GeometryRef ref) {
-            if (picked && active >= 0 && active < d.refs.size()) {
+            if (picked && d.mode == 0 && active == 1) {
+                if (ref.kind == ForgeCad::kGeometryRefEdgeMidpoint || ref.kind == ForgeCad::kGeometryRefEdgeCenter) {
+                    ref.element.kind = ref.kind == ForgeCad::kGeometryRefEdgeCenter ? ForgeCad::kDatumEdgeCenter : ForgeCad::kDatumEdgeMidpoint;
+                    ref.kind = 4;
+                }
+                d.refs.resize(2);
+                d.refs[1] = ref;
+                d.oppositePoint = false;
+                pickMissing();
+            } else if (picked && active >= 0 && active < d.refs.size()) {
                 d.refs[active] = ref;
                 active = -1;
                 pickMissing();
-            } else {
-                active = -1;
-                refresh();
-            }
+            } else pick(-1);
         });
     };
     for (int k = 0; k < 3; ++k) {
         QObject::connect(refButtons.at(k), &QPushButton::clicked, &dialog, [&, k] { pick(k); });
         QObject::connect(clearButtons.at(k), &QToolButton::clicked, &dialog, [&, k] {
-            viewport->cancelReferencePick();
-            active = -1;
-            d.refs[k] = GeometryRef();
-            refresh();
+            if (d.mode == 0 && k == 1) {
+                d.refs.resize(1);
+                d.oppositePoint = false;
+            } else d.refs[k] = GeometryRef();
+            pick(-1);
         });
     }
     QObject::connect(modeBox, &QComboBox::currentIndexChanged, &dialog, [&](int mode) {
         viewport->cancelReferencePick();
         active = -1;
+        if (mode == 0) d.refs.resize(1);
+        d.oppositePoint = false;
         d.mode = mode;
         fitRefs();
         pickMissing();
     });
-    QObject::connect(distanceBox, &QDoubleSpinBox::valueChanged, &dialog, [&](double v) { d.distance = v; refresh(); });
-    QObject::connect(angleBox, &QDoubleSpinBox::valueChanged, &dialog, [&](double v) { d.angle = v; refresh(); });
+    QObject::connect(reverse, &QPushButton::clicked, &dialog, [&] {
+        if (d.hasOffsetPoint()) d.oppositePoint = !d.oppositePoint;
+        else if (modes.at(d.mode).angle) d.angle = -d.angle;
+        else d.distance = -d.distance;
+        refresh();
+    });
+    QObject::connect(distanceBox, &QDoubleSpinBox::valueChanged, &dialog, [&](double v) {
+        if (!d.hasOffsetPoint()) d.distance = std::copysign(v, d.distance);
+        refresh();
+    });
+    QObject::connect(angleBox, &QDoubleSpinBox::valueChanged, &dialog, [&](double v) {
+        d.angle = std::copysign(v, d.angle);
+        refresh();
+    });
     QObject::connect(sizeBox, &QDoubleSpinBox::valueChanged, &dialog, [&](double v) { d.size = v; refresh(); });
     QObject::connect(onCurveBox, &QCheckBox::toggled, &dialog, [&](bool on) { d.onCurve = on; refresh(); });
     QObject::connect(flipBox, &QCheckBox::toggled, &dialog, [&](bool on) { d.flip = on; refresh(); });
@@ -531,6 +612,8 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
             pick(k);
             return QStringLiteral("Completa la scelta dei riferimenti del piano.");
         }
+        if (modes.at(d.mode).distance && !d.hasOffsetPoint()) distanceBox->interpretText();
+        if (modes.at(d.mode).angle) angleBox->interpretText();
         return apply(definition);
     };
     const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
@@ -540,6 +623,7 @@ bool datumDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     });
     viewport->cancelReferencePick();
     viewport->setReferencePickCallback(nullptr);
+    viewport->clearFeatureHandle();
     viewport->clearDatumPreview();
     return accepted;
 }
@@ -1096,7 +1180,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
     plane->addItems({QStringLiteral("Vista, attraverso l'ultimo punto"),QStringLiteral("XY: profondita' Z"),QStringLiteral("XZ: profondita' Y"),QStringLiteral("YZ: profondita' X")});
     auto *depth=new ForgeCad::ExpressionSpinBox(&dialog);depth->setObjectName(QStringLiteral("spatialDepth"));depth->setDecimals(9);depth->setRange(-1e9,1e9);
     auto *snap=new QCheckBox(QStringLiteral("Aggancia ai punti esistenti"),&dialog);snap->setChecked(true);
-    auto *draw=new QPushButton(QStringLiteral("Inserisci punti nella vista"),&dialog);draw->setObjectName(QStringLiteral("spatialDraw"));draw->setCheckable(true);
+    auto *draw=new QPushButton(QStringLiteral("Inserisci punti nella vista"),&dialog);draw->setObjectName(QStringLiteral("spatialDraw"));configurePickStep(draw);
     auto *undo=new QPushButton(QStringLiteral("Annulla modifica"),&dialog),*redo=new QPushButton(QStringLiteral("Ripristina modifica"),&dialog);
     undo->setObjectName(QStringLiteral("spatialUndo"));redo->setObjectName(QStringLiteral("spatialRedo"));
     form->addRow(QStringLiteral("Entità"),entities);
@@ -1219,6 +1303,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         viewport->cancelReferencePick();
         viewport->setReferencePickCallback({});
         viewport->setSpatialBridgeSources(nullptr);
+        if (pickingSide >= 0) dialog.setActiveStep(nullptr);
         pickingSide = -1;
         status->clear();
     };
@@ -1356,6 +1441,7 @@ bool spatialSketchDialog(QMainWindow *window,CadViewport *viewport,const QString
         const auto err = viewport->beginReferencePick(roles, owner);
         if (!err.isEmpty()) { status->setText(err); return; }
         pickingSide = side;
+        dialog.setActiveStep(controls[side].pick, side ? QStringLiteral("Fine ponte") : QStringLiteral("Inizio ponte"));
         viewport->setSpatialBridgeSources(&localSources, mode == EdgeEndpoint, vertex, owner);
         if (pickingVertex) status->setText(QStringLiteral("Seleziona il vertice di attacco."));
         else if (vertex) status->setText(QStringLiteral("Seleziona il bordo tangente che termina sul vertice evidenziato."));
@@ -1665,7 +1751,7 @@ bool extractedCurveDialog(QMainWindow *window, CadViewport *viewport, const QStr
     sourceLabel->setWordWrap(true);
     auto *sourceButton = new QPushButton(QStringLiteral("Scegli bordo o curva"), &dialog);
     sourceButton->setObjectName(QStringLiteral("extractSourceButton"));
-    sourceButton->setCheckable(true);
+    configurePickStep(sourceButton);
     auto *joinBox = new QCheckBox(QStringLiteral("Unisci più bordi adiacenti in una curva"), &dialog);
     joinBox->setObjectName(QStringLiteral("extractJoinBox"));
     joinBox->setChecked(!p.sources.isEmpty());
@@ -1677,7 +1763,7 @@ bool extractedCurveDialog(QMainWindow *window, CadViewport *viewport, const QStr
     trimBox->setChecked(p.trimmed);
     auto *toolButton = new QPushButton(QStringLiteral("Scegli o togli linee di taglio"), &dialog);
     toolButton->setObjectName(QStringLiteral("extractToolButton"));
-    toolButton->setCheckable(true);
+    configurePickStep(toolButton);
     auto *toolList = new GeometryReferenceList(dialog, viewport, QStringLiteral("extractTools"));
     auto *removeTool = new QPushButton(QStringLiteral("Rimuovi linea selezionata"), &dialog);
     auto *modeBox = new QComboBox(&dialog);

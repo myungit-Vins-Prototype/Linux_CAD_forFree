@@ -70,6 +70,9 @@ public:
     QSize minimumSizeHint() const override;
 };
 
+// Come setCheckable, ma conserva nel pannello la destinazione dei clic nella vista.
+void configurePickStep(QPushButton *button, const QString &label = {});
+
 class FunctionDialogPanel : public QDialog {
 public:
     explicit FunctionDialogPanel(QWidget *parent = nullptr, bool exclusive = true,
@@ -77,6 +80,8 @@ public:
     ~FunctionDialogPanel() override;
     // FloatingPanel ha una barra del titolo propria.
     void setHeaderVisible(bool visible);
+    // Il selettore attivo persiste durante i clic nella vista.
+    void setActiveStep(QWidget *control, const QString &label = {});
     QFormLayout *createScrollableForm();
     QFormLayout *createCompactForm();
     bool isCompact() const { return compact_; }
@@ -146,6 +151,9 @@ private:
     void initializePanelSize();
     void fitCompactPanel();
     void focusFirstEditor();
+    void showStep(QWidget *control, QString label);
+    QPointer<QWidget> activeStep_, markedControl_, stepOutline_;
+    QString stepLabel_, activeStepLabel_;
     void locateViewport();
     void scheduleBackdropCapture(int delay);
     void syncGpuGlass();

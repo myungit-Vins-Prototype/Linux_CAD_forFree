@@ -99,7 +99,7 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
     profileSource->setCurrentIndex(replaced < 0 || profileRef.kind >= 0 || sketches.isEmpty() ? 1 : 0);
     auto *pickProfile = new QPushButton(QStringLiteral("Seleziona sezione nella vista"), &dialog);
     pickProfile->setObjectName(QStringLiteral("sweepPickProfile"));
-    pickProfile->setCheckable(true);
+    configurePickStep(pickProfile);
     auto *profileStatus = new FunctionMessage(&dialog); auto *profileBox = new QComboBox(&dialog), *pathTypeBox = new QComboBox(&dialog), *pathSketchBox = new QComboBox(&dialog),
          *pathChainBox = new QComboBox(&dialog), *curveBox = new QComboBox(&dialog);
     for (const SketchObject &sketch : sketches) {
@@ -143,7 +143,7 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
     auto *pathStatus = new FunctionMessage(&dialog); auto *pickStatus = new FunctionMessage(QStringLiteral("Puoi scegliere una singola catena cliccando una sua entità nella scena."), &dialog);
     setFunctionMessageRole(pickStatus, FunctionMessageRole::Hint);
     pickPath->setObjectName(QStringLiteral("sweepPickPath"));
-    pickPath->setCheckable(true);
+    configurePickStep(pickPath);
     form->addRow(QStringLiteral("Sezione:"), profileSource);
     form->addRow(QStringLiteral("Schizzo della sezione:"), profileBox);
     form->addRow(QString(), pickProfile);
@@ -348,7 +348,6 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     auto *dialogLayout = static_cast<QVBoxLayout *>(dialog.layout());
     auto *scroll = dialog.findChild<QScrollArea *>(QStringLiteral("functionDialogScroll"));
     auto *list = new QListWidget(&dialog);
-    list->setMinimumHeight(120);
     list->setObjectName(QStringLiteral("loftSections"));
     QVector<GeometryRef> sectionRefs = initial.loftSections;
     QVector<GeometryRef> edgeGuides = initial.loftEdgeGuides;
@@ -357,7 +356,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         return pos >= 0 && pos < sectionRefs.size() ? QVector<GeometryRef>{sectionRefs.at(pos)} : QVector<GeometryRef>();
     });
     const auto sameRef = [](const GeometryRef &a,const GeometryRef &b) {
-        if(a.kind!=b.kind || a.index!=b.index || a.element!=b.element) return false;
+        if(a.kind!=b.kind || a.index!=b.index || a.element!=b.element || a.sketchChain!=b.sketchChain) return false;
         if(a.kind!=4 && a.kind!=9 && a.kind!=5) return true;
         if(a.kind==5 && !a.point.name.isEmpty() && !b.point.name.isEmpty()) return a.point.name==b.point.name;
         if(a.point.subshape>=0 || b.point.subshape>=0) return a.point.subshape==b.point.subshape;
@@ -367,27 +366,22 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         if(ref.kind==7 && ref.element.kind==-1) return sketches.value(ref.index).name;
         return ForgeCad::geometryRefText(ref,sketches,viewport->extrusions());
     };
-    const auto appendSection = [&](const GeometryRef &ref,bool checked) {
+    const auto appendSection = [&](const GeometryRef &ref) {
         int pos=-1;
         for(int k=0;k<sectionRefs.size();++k) if(sameRef(sectionRefs.at(k),ref)) {pos=k;break;}
         if(pos<0) {pos=sectionRefs.size();sectionRefs.append(ref);}
         auto *item=new QListWidgetItem(sectionText(ref),list);
         item->setData(Qt::UserRole,ref.kind==7 && ref.element.kind==-1?ref.index:-1);
         item->setData(Qt::UserRole+1,pos);
-        item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
-        item->setCheckState(checked?Qt::Checked:Qt::Unchecked);
+        item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
         return item;
     };
-    for(const GeometryRef &ref : initial.loftSections) appendSection(ref,true);
-    QVector<int> order = initial.loftSketches;
-    for (int index = 0; index < sketches.size(); ++index)
-        if (!order.contains(index)) order.append(index);
-    for (int index : order) {
-        if (index < 0 || index >= sketches.size()) continue;
-        GeometryRef ref; ref.kind=7; ref.index=index; ref.element={-1,-1,-1};
-        bool present=false;
-        for(const auto &existing: initial.loftSections) if(sameRef(existing,ref)) present=true;
-        if(!present) appendSection(ref,initial.loftSections.isEmpty() && initial.loftSketches.contains(index));
+    for (const auto &ref : initial.loftSections) appendSection(ref);
+    if (initial.loftSections.isEmpty()) {
+        for (int index : initial.loftSketches) {
+            GeometryRef ref; ref.kind = 7; ref.index = index;
+            appendSection(ref);
+        }
     }
     auto *removeSection=new QPushButton(QStringLiteral("Rimuovi sezione"),&dialog);
     removeSection->setObjectName(QStringLiteral("loftRemoveSection"));
@@ -411,7 +405,10 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     surfaceBox->setToolTip(QStringLiteral("Una lamina: con sezioni chiuse il tubo che passa per le sezioni, aperto alle estremita'"));
     auto *guides = new QListWidget(&dialog);
     guides->setObjectName(QStringLiteral("loftGuides"));
-    guides->setMinimumHeight(160);
+    for (auto *items : {list, guides}) {
+        items->setMinimumHeight(qMax(120, 5 * items->fontMetrics().lineSpacing()));
+        items->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    }
     QVector<SketchPathRef> partialSelections = initial.loftGuidePaths;
     connectReferenceList(guides, dialog, viewport, [&](QListWidgetItem *item) {
         const int kind = item->data(Qt::UserRole).toInt(), index = item->data(Qt::UserRole + 1).toInt();
@@ -428,7 +425,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         return refs;
     });
     QVector<LoftGuideCrossCondition> crossConditions;
-    const auto appendGuide = [&](int kind, int index, bool checked) {
+    const auto appendGuide = [&](int kind, int index) {
         const QSignalBlocker block(guides);
         QString text;
         if (kind == 0) text = sketches.value(index).name;
@@ -445,8 +442,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         item->setData(Qt::UserRole + 5, text);
         item->setData(Qt::UserRole + 6, crossConditions.size());
         crossConditions.append(LoftGuideCrossCondition{});
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+        item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
         item->setText(QStringLiteral("%1 — G%2 / %3 %").arg(text).arg(initial.loftGuideContinuity)
                       .arg(100 * initial.loftGuideInfluence, 0, 'g', 3));
         return item;
@@ -461,17 +457,15 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     };
     for (int index : ForgeCad::loftGuideSequence(initial)) {
         QListWidgetItem *item;
-        if (index < initial.loftGuides.size()) item = appendGuide(0, initial.loftGuides.at(index), true);
+        if (index < initial.loftGuides.size()) item = appendGuide(0, initial.loftGuides.at(index));
         else if (index < initial.loftGuides.size() + partialSelections.size())
-            item = appendGuide(1, index - initial.loftGuides.size(), true);
-        else item = appendGuide(2, index - initial.loftGuides.size() - partialSelections.size(), true);
+            item = appendGuide(1, index - initial.loftGuides.size());
+        else item = appendGuide(2, index - initial.loftGuides.size() - partialSelections.size());
         item->setData(Qt::UserRole + 3, initial.loftGuideContinuities.value(index, initial.loftGuideContinuity));
         item->setData(Qt::UserRole + 4, initial.loftGuideInfluences.value(index, initial.loftGuideInfluence));
         crossConditions[item->data(Qt::UserRole + 6).toInt()] = initial.loftGuideCrossConditions.value(index);
         guideLabel(item);
     }
-    for (int index = 0; index < sketches.size(); ++index)
-        if (!initial.loftGuides.contains(index)) appendGuide(0, index, false);
     auto *guideButtons = new QWidget(&dialog);
     auto *guideButtonsLayout = new QHBoxLayout(guideButtons);
     guideButtonsLayout->setContentsMargins(0,0,0,0);
@@ -490,7 +484,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     auto *addChain = new QPushButton(QStringLiteral("Aggiungi guida"), &dialog);
     addChain->setObjectName(QStringLiteral("loftAddGuideChain"));
     addChain->setEnabled(false);
-    auto *pickStatus = new FunctionMessage(QStringLiteral("Spunta gli schizzi interi oppure scegli bordi e curve nella vista; un secondo clic li toglie."), &dialog);
+    auto *pickStatus = new FunctionMessage(QStringLiteral("Scegli sezioni e guide nella vista o nella storyboard. Un secondo clic le rimuove."), &dialog);
     const auto influence = [&](double value) {
         auto *spin = new ForgeCad::ExpressionSpinBox(&dialog);
         spin->setLengthMeasurement(false);
@@ -531,7 +525,6 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                             &dialog);
     help->setWordWrap(true);
     help->setMaximumWidth(570);
-    form->addRow(new LoftSelectionDiagram(&dialog));
     // Etichette e frecce locali: le altre righe lunghe non rubano spazio agli elenchi.
     const auto addList = [&](const QString &label, QListWidget *items, QPushButton *upButton, QPushButton *downButton) {
         auto *row = new QWidget(&dialog);
@@ -547,17 +540,39 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         form->addRow(row);
     };
     up->setObjectName(QStringLiteral("loftSectionUp")); down->setObjectName(QStringLiteral("loftSectionDown"));
+    form->addRow(new LoftSelectionDiagram(&dialog));
+    auto *sectionScope = new QComboBox(&dialog);
+    sectionScope->setObjectName(QStringLiteral("loftSectionScope"));
+    sectionScope->addItems({QStringLiteral("Schizzo intero"), QStringLiteral("Singolo tratto"), QStringLiteral("Tratti consecutivi")});
+    sectionScope->setToolTip(QStringLiteral("Vale per i prossimi clic in vista. Nella storyboard puoi scegliere direttamente lo schizzo o un suo tratto."));
+    form->addRow(QStringLiteral("Sezioni in vista:"), sectionScope);
+    auto *sectionChainRow = new QWidget(&dialog);
+    auto *sectionChainLayout = new QHBoxLayout(sectionChainRow);
+    sectionChainLayout->setContentsMargins(0, 0, 0, 0);
+    auto *addSectionChain = new QPushButton(QStringLiteral("Aggiungi sezione"), sectionChainRow);
+    addSectionChain->setObjectName(QStringLiteral("loftAddSectionChain"));
+    auto *resetSectionChain = new QPushButton(QStringLiteral("Azzera tratti"), sectionChainRow);
+    resetSectionChain->setObjectName(QStringLiteral("loftResetSectionChain"));
+    sectionChainLayout->addWidget(addSectionChain);
+    sectionChainLayout->addWidget(resetSectionChain);
+    sectionChainLayout->addStretch();
+    auto *chainStatus = new QLabel(&dialog);
+    chainStatus->setObjectName(QStringLiteral("loftSectionChainStatus"));
+    chainStatus->setWordWrap(true);
+    form->addRow(chainStatus);
+    form->addRow(sectionChainRow);
+    form->setRowVisible(chainStatus, false);
+    form->setRowVisible(sectionChainRow, false);
     addList(QStringLiteral("Sezioni:"),list,up,down);
     form->addRow(moveRow);
     auto *correspondences = new ForgeCad::LoftCorrespondenceEditor(viewport,replaced,&dialog);
     const auto sectionKeys = [&] {
         QVector<int> keys;
-        for (int i=0;i<list->count();++i) if(list->item(i)->checkState()==Qt::Checked)
+        for (int i=0;i<list->count();++i)
             keys.append(list->item(i)->data(Qt::UserRole+1).toInt());
         return keys;
     };
     correspondences->initialize(sectionKeys(),initial.loftCorrespondences);
-    form->addRow(correspondences);
     addList(QStringLiteral("Guide:"),guides,guideUp,guideDown);
     guideButtonsLayout->insertWidget(0,pickGuides);
     form->addRow(guideButtons);
@@ -567,6 +582,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     chainButtons->addStretch();
     form->addRow(chainButtons);
     form->addRow(pickStatus);
+    form->addRow(correspondences);
     form->addRow(QStringLiteral("Continuita' guida selezionata:"), guideContinuity);
     form->addRow(QStringLiteral("Influenza guida selezionata:"), guideInfluence);
     form->addRow(QStringLiteral("Condizione trasversale:"), crossRow);
@@ -597,18 +613,16 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         d.feature = BodyFeature::Loft;
         d.loftSketches.clear();
         d.loftSections.clear();
-        for (int row = 0; row < list->count(); ++row)
-            if (list->item(row)->checkState() == Qt::Checked) {
-                const GeometryRef &ref=sectionRefs.at(list->item(row)->data(Qt::UserRole+1).toInt());
-                d.loftSections.append(ref);
-                if(ref.kind==7 && ref.element.kind==-1) d.loftSketches.append(ref.index);
-            }
+        for (int key : sectionKeys()) {
+            const GeometryRef &ref = sectionRefs.at(key);
+            d.loftSections.append(ref);
+            if (ref.kind == 7 && ref.element.kind == -1) d.loftSketches.append(ref.index);
+        }
         d.loftEdgeGuides.clear(); d.loftGuides.clear(); d.loftGuidePaths.clear(); d.loftGuideOrder.clear();
         QVector<QPair<int,int>> selected;
         QVector<int> modes; QVector<double> influences; QVector<LoftGuideCrossCondition> controls;
         for (int row = 0; row < guides->count(); ++row) {
             const auto *item = guides->item(row);
-            if (item->checkState() != Qt::Checked) continue;
             modes.append(item->data(Qt::UserRole + 3).toInt());
             influences.append(item->data(Qt::UserRole + 4).toDouble());
             controls.append(crossConditions.at(item->data(Qt::UserRole + 6).toInt()));
@@ -640,17 +654,16 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     };
     const auto refreshGuideNormal = [&](const ExtrusionObject &d) {
         const int row = guides->currentRow();
-        if (row < 0 || guides->item(row)->checkState() != Qt::Checked) {
+        if (row < 0) {
             viewport->setLoftGuideNormal({});
             return;
         }
-        int guide = 0;
-        for (int i = 0; i < row; ++i)
-            if (guides->item(i)->checkState() == Qt::Checked) ++guide;
         const int owner = replaced < 0 ? int(viewport->extrusions().size()) : replaced;
-        viewport->setLoftGuideNormal(ForgeCad::loftGuideNormalArrow(d, guide, owner, sketches, viewport->extrusions()));
+        viewport->setLoftGuideNormal(ForgeCad::loftGuideNormalArrow(d, row, owner, sketches, viewport->extrusions()));
     };
     const auto refresh = [&] {
+        removeSection->setEnabled(list->currentRow() >= 0);
+        removeGuide->setEnabled(guides->currentRow() >= 0);
         ExtrusionObject d = current();
         refreshGuideNormal(d);
         correspondences->synchronize(d,sectionKeys());
@@ -666,25 +679,38 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         correspondences->stop();
         viewport->setLoftGuideNormal({});
     });
-    constexpr int chainTarget = 4;
+    constexpr int chainTarget = 4, sectionChainTarget = 5;
     int graphicalTarget = 0;  // 1 sezioni, 2 guide, 3 appoggi guida
     SketchPathRef draftChain;
+    const auto resetDraft = [&] {
+        draftChain = {};
+        addChain->setEnabled(false);
+        addSectionChain->setEnabled(false);
+        resetSectionChain->setEnabled(false);
+        chainStatus->setText(QStringLiteral("Scegli almeno due tratti consecutivi dello stesso schizzo."));
+        viewport->setReferenceMarks({});
+    };
     const auto setGraphicalTarget = [&](int target) {
-        if (graphicalTarget == chainTarget && target != chainTarget) {
-            draftChain = {};
-            addChain->setEnabled(false);
-            viewport->setReferenceMarks({});
-        }
+        if (target != graphicalTarget && (graphicalTarget == chainTarget || graphicalTarget == sectionChainTarget
+                                           || target == sectionChainTarget)) resetDraft();
         graphicalTarget = target;
-        pickSections->setChecked(target == 1);
+        form->setRowVisible(chainStatus, target == sectionChainTarget);
+        form->setRowVisible(sectionChainRow, target == sectionChainTarget);
+        pickSections->setChecked(target == 1 || target == sectionChainTarget);
         pickGuides->setChecked(target == 2);
         crossPick->setChecked(target == 3);
         pickChain->setChecked(target == chainTarget);
+        if (target == 1) dialog.setActiveStep(list, QStringLiteral("Sezioni"));
+        else if (target == sectionChainTarget) dialog.setActiveStep(list, QStringLiteral("Tratti sezione"));
+        else if (target == 2) dialog.setActiveStep(guides, QStringLiteral("Guide"));
+        else if (target == 3) dialog.setActiveStep(crossPick, QStringLiteral("Appoggi guida"));
+        else if (target == chainTarget) dialog.setActiveStep(pickChain, QStringLiteral("Tratti guida"));
+        else dialog.setActiveStep(nullptr);
     };
     const auto syncGuideControls = [&] {
         const auto *item = guides->currentItem();
         const QSignalBlocker blockMode(guideContinuity), blockInfluence(guideInfluence), blockCross(crossMode), blockReverse(crossReverse);
-        const bool editable = item && item->checkState() == Qt::Checked && !ruledBox->isChecked();
+        const bool editable = item && !ruledBox->isChecked();
         guideContinuity->setEnabled(editable); guideInfluence->setEnabled(editable); crossMode->setEnabled(editable);
         const auto condition = item ? crossConditions.at(item->data(Qt::UserRole + 6).toInt()) : LoftGuideCrossCondition{};
         crossReverse->setEnabled(editable && condition.mode == 1); crossReverse->setChecked(condition.reverse);
@@ -721,7 +747,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         if (auto *item = guides->currentItem()) {
             auto &condition = crossConditions[item->data(Qt::UserRole + 6).toInt()];
             condition.mode = crossMode->currentIndex(); condition.references.clear(); condition.reverse = false;
-            if(graphicalTarget==3) { viewport->cancelReferencePick(); graphicalTarget=0; crossPick->setChecked(false); }
+            if(graphicalTarget==3) { viewport->cancelReferencePick(); setGraphicalTarget(0); }
             if (condition.mode && item->data(Qt::UserRole + 3).toInt() == 0) item->setData(Qt::UserRole + 3, 1);
             if (condition.mode && item->data(Qt::UserRole + 4).toDouble() <= 0) item->setData(Qt::UserRole + 4, 1.0);
             guideLabel(item); syncGuideControls(); refresh();
@@ -741,7 +767,10 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     QObject::connect(guides, &QListWidget::currentRowChanged, &dialog, syncGuideControls);
     QObject::connect(guides, &QListWidget::itemChanged, &dialog, syncGuideControls);
     QObject::connect(ruledBox, &QCheckBox::toggled, &dialog, syncGuideControls);
+    if (list->count()) list->setCurrentRow(0);
     if (guides->count()) guides->setCurrentRow(0);
+    QObject::connect(list, &QListWidget::currentRowChanged, &dialog, [=](int row) { removeSection->setEnabled(row >= 0); });
+    QObject::connect(guides, &QListWidget::currentRowChanged, &dialog, [=](int row) { removeGuide->setEnabled(row >= 0); });
     syncGuideControls();
     endControls.changed = refresh;
     const auto move = [&](int step) {
@@ -762,43 +791,65 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     };
     QObject::connect(guideUp, &QPushButton::clicked, &dialog, [&] { moveGuide(-1); });
     QObject::connect(guideDown, &QPushButton::clicked, &dialog, [&] { moveGuide(1); });
-    QObject::connect(removeGuide, &QPushButton::clicked, &dialog, [&] {
-        if (guides->currentItem()) guides->currentItem()->setCheckState(Qt::Unchecked);
-    });
-    QObject::connect(removeSection,&QPushButton::clicked,&dialog,[&] {
-        if(list->currentRow()<0) return;
-        delete list->takeItem(list->currentRow()); refresh();
-    });
+    // Gli indici del catalogo restano stabili per le corrispondenze. Soltanto
+    // le righe presenti, nel loro ordine, entrano nell'anteprima e nella feature.
+    const auto removeRow = [&](QListWidget *items, int row) {
+        if (row < 0) return;
+        if (items == guides && graphicalTarget == 3) {
+            viewport->cancelReferencePick();
+            viewport->setReferenceMarks({});
+            setGraphicalTarget(0);
+        }
+        delete items->takeItem(row);
+        if (items == guides) syncGuideControls();
+        refresh();
+    };
+    QObject::connect(removeGuide, &QPushButton::clicked, &dialog, [&] { removeRow(guides, guides->currentRow()); });
+    QObject::connect(removeSection, &QPushButton::clicked, &dialog, [&] { removeRow(list, list->currentRow()); });
+    const auto toggleSection = [&](const GeometryRef &ref) {
+        for (int row = 0; row < list->count(); ++row)
+            if (sameRef(sectionRefs.at(list->item(row)->data(Qt::UserRole + 1).toInt()), ref))
+                return removeRow(list, row);
+        list->setCurrentItem(appendSection(ref));
+        refresh();
+    };
+    const auto selectGuide = [&](int kind, int index, bool toggle = true) {
+        for (int row = 0; row < guides->count(); ++row) {
+            auto *item = guides->item(row);
+            if (item->data(Qt::UserRole).toInt() != kind || item->data(Qt::UserRole + 1).toInt() != index) continue;
+            if (toggle) return removeRow(guides, row);
+            guides->setCurrentItem(item);
+            return;
+        }
+        // Una catena parziale sostituisce la selezione dello schizzo intero e viceversa.
+        for (int row = guides->count() - 1; row >= 0; --row) {
+            const auto *item = guides->item(row);
+            const int previous = item->data(Qt::UserRole).toInt();
+            const int key = item->data(Qt::UserRole + 1).toInt();
+            if ((kind == 1 && previous == 0 && key == partialSelections.at(index).sketch)
+                || (kind == 0 && previous == 1 && partialSelections.at(key).sketch == index))
+                delete guides->takeItem(row);
+        }
+        guides->setCurrentItem(appendGuide(kind, index));
+        syncGuideControls();
+        refresh();
+    };
     const auto selectPartialGuide = [&](const SketchPathRef &path, bool toggle) {
         int index = partialSelections.indexOf(path);
         if (index < 0) {
             index = partialSelections.size();
             partialSelections.append(path);
         }
-        QListWidgetItem *item = nullptr;
-        for (int row = 0; row < guides->count(); ++row) {
-            auto *candidate = guides->item(row);
-            if (candidate->data(Qt::UserRole).toInt() == 1 && candidate->data(Qt::UserRole + 1).toInt() == index) {
-                item = candidate;
-                break;
-            }
-        }
-        if (item) item->setCheckState(toggle && item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
-        else item = appendGuide(1, index, true);
-        if (item->checkState() == Qt::Checked)
-            for (int row = 0; row < guides->count(); ++row)
-                if (guides->item(row)->data(Qt::UserRole).toInt() == 0
-                    && guides->item(row)->data(Qt::UserRole + 1).toInt() == path.sketch)
-                    guides->item(row)->setCheckState(Qt::Unchecked);
-        guides->setCurrentItem(item);
-        refresh();
+        selectGuide(1, index, toggle);
     };
     const auto addChainMember = [&](const GeometryRef &ref) {
         if (ref.kind != 7 || ref.index < 0 || ref.index >= sketches.size() || ref.element.element < 0
             || (ref.element.kind != 0 && ref.element.kind != 1)
             || !isSketchEntityVisible(sketches.at(ref.index), ref.element.kind, ref.element.element, false)
             || (draftChain.sketch >= 0 && draftChain.sketch != ref.index)) {
-            pickStatus->setText(QStringLiteral("Scegli singoli tratti dello stesso schizzo."));
+            const auto message = QStringLiteral("Scegli singoli tratti dello stesso schizzo.");
+            if (graphicalTarget == sectionChainTarget) chainStatus->setText(message);
+            else pickStatus->setText(message);
             return;
         }
         draftChain.sketch = ref.index;
@@ -816,18 +867,47 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         mark(draftChain.curves, 1);
         if (marks.isEmpty()) draftChain.sketch = -1;
         viewport->setReferenceMarks(marks);
+        if (graphicalTarget == sectionChainTarget) {
+            addSectionChain->setEnabled(marks.size() >= 2);
+            resetSectionChain->setEnabled(!marks.isEmpty());
+            if (marks.isEmpty()) resetDraft();
+            else chainStatus->setText(marks.size() == 1
+                ? QStringLiteral("Un tratto selezionato. Scegline uno adiacente.")
+                : QStringLiteral("%1 tratti selezionati. Un secondo clic rimuove il tratto.").arg(marks.size()));
+            return;
+        }
         addChain->setEnabled(marks.size() >= 2);
         pickStatus->setText(QStringLiteral("Tratti selezionati: %1. Un secondo clic rimuove un tratto.").arg(marks.size()));
     };
+    const auto curveRoles = [&](int target) {
+        int roles = ForgeCad::DatumRoleCurve | ForgeCad::DatumRoleLine;
+        if (target == sectionChainTarget) roles |= ForgeCad::kLoftChainRole;
+        if (target == 1) {
+            roles |= ForgeCad::DatumRolePoint;
+            if (sectionScope->currentIndex() == 0) roles |= ForgeCad::kLoftWholeSketchRole;
+        }
+        return roles;
+    };
+    const auto sectionError = [&](const GeometryRef &ref) -> QString {
+        ExtrusionObject candidate;
+        candidate.loftSections = {ref};
+        try {
+            ForgeCad::resolveLoftSections(candidate, replaced, sketches, viewport->extrusions());
+            return {};
+        } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what()).section(QStringLiteral(" [[loft-section="), 0, 0);
+        }
+    };
     const auto armGraphicalPick = [&](int target) {
+        if (target == 1 && sectionScope->currentIndex() == 2) target = sectionChainTarget;
         endControls.stop();
         setGraphicalTarget(target);
         viewport->cancelReferencePick();
         viewport->setReferencePickCallback([&](bool picked,GeometryRef ref) {
             if (!picked) { setGraphicalTarget(0); return; }
-            if (graphicalTarget == chainTarget) {
+            if (graphicalTarget == chainTarget || graphicalTarget == sectionChainTarget) {
                 addChainMember(ref);
-                viewport->beginReferencePick(ForgeCad::DatumRoleCurve | ForgeCad::DatumRoleLine, replaced);
+                viewport->beginReferencePick(curveRoles(graphicalTarget), replaced);
                 return;
             }
             if (graphicalTarget == 3) {
@@ -846,59 +926,47 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             const int owner=replaced<0?viewport->extrusions().size():replaced;
             bool valid=false;
             if(graphicalTarget==1) {
-                ExtrusionObject candidate;candidate.loftSections={ref};
-                try {ForgeCad::resolveLoftSections(candidate,owner,sketches,viewport->extrusions());valid=true;}
-                catch(const std::exception &e){reason=QString::fromUtf8(e.what());}
+                reason = sectionError(ref);
+                valid = reason.isEmpty();
             } else valid=ForgeCad::geometryRefPath(ref,owner,sketches,viewport->extrusions(),path,&reason);
             if(!valid) {
                 pickStatus->setText(reason);
-            } else if(graphicalTarget==1) {
-                QListWidgetItem *item=nullptr;
-                for(int row=0;row<list->count();++row)
-                    if(sameRef(sectionRefs.at(list->item(row)->data(Qt::UserRole+1).toInt()),ref)) {item=list->item(row);break;}
-                if(item) item->setCheckState(item->checkState()==Qt::Checked?Qt::Unchecked:Qt::Checked);
-                else item=appendSection(ref,true);
-                list->setCurrentItem(item);
-                refresh();
-            } else if(graphicalTarget==2 && ref.kind==7 && ref.element.kind==-1) {
-                QListWidgetItem *item=nullptr;
-                for(int row=0;row<guides->count();++row)
-                    if(guides->item(row)->data(Qt::UserRole).toInt()==0 && guides->item(row)->data(Qt::UserRole+1).toInt()==ref.index) {item=guides->item(row);break;}
-                if(item) item->setCheckState(item->checkState()==Qt::Checked?Qt::Unchecked:Qt::Checked);
-                else item=appendGuide(0,ref.index,true);
-                guides->setCurrentItem(item); refresh();
-            } else if(graphicalTarget==2) {
-                int existing=-1;
-                for(int k=0;k<edgeGuides.size();++k) if(sameRef(edgeGuides.at(k),ref)) {existing=k;break;}
-                if(existing<0) { existing=edgeGuides.size(); edgeGuides.append(ref); }
-                QListWidgetItem *item=nullptr;
-                for(int row=0;row<guides->count();++row)
-                    if(guides->item(row)->data(Qt::UserRole).toInt()==2 && guides->item(row)->data(Qt::UserRole+1).toInt()==existing) {item=guides->item(row);break;}
-                if(item) item->setCheckState(item->checkState()==Qt::Checked?Qt::Unchecked:Qt::Checked);
-                else item=appendGuide(2,existing,true);
-                guides->setCurrentItem(item); refresh();
+            } else if (graphicalTarget == 1) {
+                toggleSection(ref);
+            } else if (graphicalTarget == 2 && ref.kind == 7 && ref.element.kind == -1) {
+                selectGuide(0, ref.index);
+            } else if (graphicalTarget == 2) {
+                int index = 0;
+                while (index < edgeGuides.size() && !sameRef(edgeGuides.at(index), ref)) ++index;
+                if (index == edgeGuides.size()) edgeGuides.append(ref);
+                selectGuide(2, index);
             }
-            if(graphicalTarget) viewport->beginReferencePick(ForgeCad::DatumRoleCurve|ForgeCad::DatumRoleLine|(graphicalTarget==1?ForgeCad::DatumRolePoint:0),replaced);
+            if (graphicalTarget) viewport->beginReferencePick(curveRoles(graphicalTarget), replaced);
         });
         const auto *item=guides->currentItem();
         const int supportMode=item?crossConditions.at(item->data(Qt::UserRole+6).toInt()).mode:0;
         const int role=target==3?(supportMode==1?ForgeCad::DatumRolePlane:ForgeCad::DatumRoleFace)
-                                :ForgeCad::DatumRoleCurve|ForgeCad::DatumRoleLine|(target==1?ForgeCad::DatumRolePoint:0);
+                                :curveRoles(target);
         const QString reason=viewport->beginReferencePick(role,replaced);
-        QString instruction = QStringLiteral("Scegli nella vista o nella storyboard; il clic su uno schizzo sceglie il contorno intero. Espandi per le singole entita'. Esc termina.");
+        QString instruction = QStringLiteral("Scegli in vista o nella storyboard.\nEspandi lo schizzo per i singoli tratti.\nUn secondo clic rimuove. Esc termina.");
         if (target == 3 && supportMode == 2)
-            instruction = QStringLiteral("Scegli le facce adiacenti alla guida nella vista o nella storyboard. In modifica sono disponibili solo le funzioni precedenti alla loft. Per un appoggio successivo, riordina prima la storia rispettando le dipendenze. Esc termina.");
+            instruction = QStringLiteral("Scegli le facce adiacenti alla guida.\nUsa funzioni precedenti alla Loft o riordina\nla storia rispettando le dipendenze. Esc termina.");
+        if (target == sectionChainTarget)
+            instruction = QStringLiteral("Scegli i tratti e premi Aggiungi sezione. Esc annulla la scelta.");
         if (target == chainTarget)
-            instruction = QStringLiteral("Scegli tratti adiacenti dello stesso schizzo e premi Aggiungi guida. Esc annulla la selezione.");
+            instruction = QStringLiteral("Scegli tratti adiacenti dello stesso schizzo.\nPremi Aggiungi guida. Esc annulla la scelta.");
         if (!reason.isEmpty()) setGraphicalTarget(0);
         pickStatus->setText(reason.isEmpty() ? instruction : reason);
     };
     for(const QString &name : {QStringLiteral("surfaceStartFacesPick"),QStringLiteral("surfaceEndFacesPick")})
-        QObject::connect(dialog.findChild<QPushButton *>(name),&QPushButton::clicked,&dialog,[&] {
+        QObject::connect(dialog.findChild<QPushButton *>(name),&QPushButton::clicked,&dialog,[&, name] {
             setGraphicalTarget(0);
+            auto *pick = dialog.findChild<QPushButton *>(name);
+            if (pick->isChecked()) dialog.setActiveStep(pick, name.contains("Start") ? QStringLiteral("Appoggio iniziale") : QStringLiteral("Appoggio finale"));
         });
     QObject::connect(crossPick, &QPushButton::clicked, &dialog, [&] { armGraphicalPick(3); });
     pickSections->setCheckable(true); pickGuides->setCheckable(true);
+    QObject::connect(sectionScope, &QComboBox::currentIndexChanged, &dialog, [&] { armGraphicalPick(1); });
     QObject::connect(pickSections, &QPushButton::clicked, &dialog, [&] { armGraphicalPick(1); });
     QObject::connect(pickGuides, &QPushButton::clicked, &dialog, [&] { armGraphicalPick(2); });
     QObject::connect(pickChain, &QPushButton::clicked, &dialog, [&](bool checked) {
@@ -907,6 +975,39 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             viewport->cancelReferencePick();
             setGraphicalTarget(0);
         }
+    });
+    QObject::connect(resetSectionChain, &QPushButton::clicked, &dialog, resetDraft);
+    QObject::connect(addSectionChain, &QPushButton::clicked, &dialog, [&] {
+        if (graphicalTarget != sectionChainTarget || draftChain.sketch < 0) return;
+        GeometryRef ref;
+        ref.kind = 7;
+        ref.index = draftChain.sketch;
+        ref.featureId = sketches.at(ref.index).storyId;
+        ref.element.kind = GeometryRef::Chain;
+        // Ordine canonico per riconoscere la stessa selezione anche se
+        // cliccata al contrario. Il profilo viene orientato dalla geometria.
+        const auto appendMembers = [&](QVector<int> ids, int kind) {
+            std::sort(ids.begin(), ids.end());
+            for (int id : std::as_const(ids)) ref.sketchChain.append({kind, id, -1});
+        };
+        appendMembers(draftChain.segments, 0);
+        appendMembers(draftChain.curves, 1);
+        const auto error = sectionError(ref);
+        if (!error.isEmpty()) {
+            chainStatus->setText(error);
+            return;
+        }
+        for (int row = 0; row < list->count(); ++row) {
+            if (sameRef(sectionRefs.at(list->item(row)->data(Qt::UserRole + 1).toInt()), ref)) {
+                list->setCurrentRow(row);
+                resetDraft();
+                chainStatus->setText(QStringLiteral("Questa sezione è già nell’elenco."));
+                return;
+            }
+        }
+        list->setCurrentItem(appendSection(ref));
+        resetDraft();
+        refresh();
     });
     QObject::connect(addChain, &QPushButton::clicked, &dialog, [&] {
         if (draftChain.sketch < 0) return;
@@ -931,14 +1032,10 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     });
     viewport->setSketchPickCallback([&](int sketch) {
         if (graphicalTarget != 1) return;
-        QListWidget *target = list;
-        for (int row = 0; row < target->count(); ++row) {
-            QListWidgetItem *item = target->item(row);
-            if (item->data(Qt::UserRole).toInt() != sketch) continue;
-            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
-            target->setCurrentRow(row);
-            break;
-        }
+        GeometryRef ref;
+        ref.kind = 7;
+        ref.index = sketch;
+        toggleSection(ref);
     });
     viewport->setSketchEntityPickCallback([&](int sketch, int kind, int entity) {
         if (graphicalTarget != 2) return;
@@ -956,8 +1053,6 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
         viewport->setReferenceMarks({});
         viewport->setSketchPickCallback({}); viewport->setSketchEntityPickCallback({});
     });
-    QObject::connect(list, &QListWidget::itemChanged, &dialog, refresh);
-    QObject::connect(guides, &QListWidget::itemChanged, &dialog, refresh);
     QObject::connect(ruledBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(mergeFacesBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(surfaceBox, &QCheckBox::toggled, &dialog, refresh);
@@ -990,7 +1085,21 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     refresh();
     const auto validate = [&] {
         const ExtrusionObject d = current();
+        if (graphicalTarget == sectionChainTarget && !draftChain.empty())
+            return QStringLiteral("Premi Aggiungi sezione oppure Azzera tratti prima di confermare.");
         if (d.loftSections.size() < 2) return QStringLiteral("Scegli almeno due sezioni (schizzi, bordi o punti alle estremita).");
+        for (const auto &section : d.loftSections) {
+            if (!section.isSketchChain()) continue;
+            if (d.loftGuides.contains(section.index))
+                return QStringLiteral("Lo schizzo intero della guida contiene tratti della sezione.");
+            for (const auto &guide : d.loftEdgeGuides)
+                if (guide.kind == 7 && guide.index == section.index && section.sketchChain.contains(guide.element))
+                    return QStringLiteral("Un tratto non può essere insieme sezione e guida.");
+            for (const auto &path : d.loftGuidePaths) if (path.sketch == section.index)
+                for (const auto &member : section.sketchChain)
+                    if ((member.kind == 0 ? path.segments : path.curves).contains(member.element))
+                        return QStringLiteral("Un tratto non può essere insieme sezione e guida.");
+        }
         for(const auto &section : d.loftSections)
             for(const auto &guide : d.loftEdgeGuides)
                 if(sameRef(section,guide) || (section.kind==7 && section.element.kind==-1 && guide.kind==7 && section.index==guide.index))
@@ -1002,7 +1111,8 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
             if (d.loftSketches.contains(path.sketch)) return QStringLiteral("Uno schizzo non può essere insieme sezione e curva guida.");
         return apply(d);
     };
-    return runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, validate);
+    return runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, validate,
+                            [&] { armGraphicalPick(1); });
 }
 
 bool thickenDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
@@ -1035,7 +1145,7 @@ bool thickenDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
     for (int i : candidates) bodyBox->addItem(logicalBodyLabel(viewport, i));
     bodyBox->setCurrentIndex(candidates.indexOf(definition.firstBody));
     auto *faces = new QPushButton(QStringLiteral("Scegli facce"), &dialog);
-    faces->setCheckable(true);
+    configurePickStep(faces);
     auto *all = new QPushButton(QStringLiteral("Tutta la superficie"), &dialog);
     auto *faceCount = new QLabel(&dialog);
     auto *thickness = new ForgeCad::ExpressionSpinBox(&dialog);
@@ -1052,7 +1162,7 @@ bool thickenDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
     const GeometryRef &startDirection = definition.thickenDirection;
     directionBox->setCurrentIndex(startDirection.kind < 0 ? 0 : startDirection.kind == 2 ? 1 + qBound(0, startDirection.index, 2) : 4);
     auto *directionPick = new QPushButton(QStringLiteral("Scegli retta, piano o faccia"), &dialog);
-    directionPick->setCheckable(true);
+    configurePickStep(directionPick);
     auto *directionLabel = new QLabel(&dialog);
     directionLabel->setWordWrap(true);
     directionLabel->setMaximumWidth(360);
@@ -1276,7 +1386,7 @@ bool offsetDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     auto *facesLabel = new QLabel(&dialog);
     facesLabel->setWordWrap(true);
     auto *pickButton = new QPushButton(QStringLiteral("Scegli le facce nella vista"), &dialog);
-    pickButton->setCheckable(true);
+    configurePickStep(pickButton);
     pickButton->setToolTip(QStringLiteral("Ogni clic su una faccia del corpo la aggiunge o la toglie; Esc nella vista termina la scelta"));
     auto *clearButton = new QPushButton(QStringLiteral("Tutte le facce"), &dialog);
     clearButton->setToolTip(QStringLiteral("Toglie la scelta: l'offset vale per tutte le facce del corpo"));
@@ -1511,7 +1621,7 @@ bool ruledDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     auto *form = dialog.createScrollableForm();
     auto *firstButton = new QPushButton(QStringLiteral("Scegli nella vista"), &dialog);
     auto *secondButton = new QPushButton(QStringLiteral("Scegli nella vista"), &dialog);
-    for (QPushButton *button : {firstButton, secondButton}) button->setCheckable(true);
+    for (QPushButton *button : {firstButton, secondButton}) configurePickStep(button);
     auto *firstLabel = new GeometryReferenceList(dialog, viewport, QStringLiteral("ruledFirstEdges"));
     auto *secondLabel = new GeometryReferenceList(dialog, viewport, QStringLiteral("ruledSecondEdges"));
     auto *firstClear = new QPushButton(QStringLiteral("Azzera"), &dialog), *secondClear = new QPushButton(QStringLiteral("Azzera"), &dialog);
@@ -1634,7 +1744,7 @@ static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, con
         if (!listName.isEmpty()) label = new GeometryReferenceList(dialog, viewport, listName);
         else { auto *summary = new QLabel(&dialog); summary->setWordWrap(true); label = summary; }
         ListRow r{label, new QPushButton(pickText, &dialog), new QPushButton(QStringLiteral("Azzera"), &dialog), new QWidget(&dialog)};
-        r.pick->setCheckable(true);
+        configurePickStep(r.pick);
         auto *layout = new QHBoxLayout(r.row);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(r.pick, 1);
@@ -2051,7 +2161,7 @@ bool planarDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     auto *edgesLabel = new GeometryReferenceList(dialog, viewport, QStringLiteral("planarEdges"));
     auto *pickButton = new QPushButton(QStringLiteral("Scegli i bordi nella vista"), &dialog);
     pickButton->setObjectName(QStringLiteral("planarPickEdges"));
-    pickButton->setCheckable(true);
+    configurePickStep(pickButton);
     auto *clearButton = new QPushButton(QStringLiteral("Azzera"), &dialog);
     auto *edgeRow = new QWidget(&dialog);
     auto *edgeLayout = new QHBoxLayout(edgeRow);
@@ -2352,6 +2462,7 @@ ExtendDialogResult extendDialog(QWidget *parent, CadViewport *viewport, const QS
     QObject::connect(typeBox, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(completeBox, &QCheckBox::toggled, &dialog, refresh);
     if (pickInView) {
+        dialog.setActiveStep(edgeCount, QStringLiteral("Bordi"));
         viewport->setEdgePickPanelKeyCallbacks(
             [buttons] { buttons->button(QDialogButtonBox::Ok)->click(); },
             [&dialog] { dialog.reject(); });

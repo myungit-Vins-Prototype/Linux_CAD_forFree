@@ -473,12 +473,12 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
         if (featureHandleBox_) featureHandleBox_->hide();
         return;
     }
-    const bool angular = featureHandleDefinition_.feature == BodyFeature::Revolution;
+    const bool angular = angularFeatureHandle();
+    const bool plane = featureHandleDefinition_.feature == BodyFeature::DatumPlane;
     const double value = featureHandleValue();
     const float unit = camera_.zoom_ / qMax(1, height());
     featureHandleRadius_ = 90.0f * unit;
     featureHandlePath_.clear();
-    const QPointF sketchCenter = projectWorldPoint(featureHandleSketchCenter(featureHandleDefinition_));
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QPen(QColor(255, 194, 100), 1.5, Qt::DashLine));
@@ -486,7 +486,8 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
         const int steps = qMax(2, int(std::abs(value) / 3.0));
         for (int k = 0; k <= steps; ++k)
             featureHandlePath_ << projectWorldPoint(featureHandleOrigin_ + featureHandleRadius_ * featureHandleRadialAt(value * k / steps));
-        painter.drawLine(sketchCenter, featureHandlePath_.first());
+        const auto start = plane ? featureHandleOrigin_ : featureHandleSketchCenter(featureHandleDefinition_);
+        painter.drawLine(projectWorldPoint(start), featureHandlePath_.first());
         painter.drawLine(projectWorldPoint(featureHandleOrigin_), featureHandlePath_.last());
     } else {
         // Nella simmetrica il parametro rappresenta la distanza totale.
@@ -497,6 +498,11 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
     painter.drawPolyline(featureHandlePath_);
     const QPointF tip = featureHandlePath_.last();
     QPointF tangent = tip - featureHandlePath_.at(featureHandlePath_.size() - 2);
+    if (plane && std::hypot(tangent.x(), tangent.y()) < 0.01) {
+        const auto direction = angular ? QVector3D::crossProduct(featureHandleAxis_, featureHandleRadial_) : featureHandleAxis_;
+        tangent = projectWorldPoint(featureHandleOrigin_ + std::copysign(featureHandleRadius_, float(value)) * direction)
+                - projectWorldPoint(featureHandleOrigin_);
+    }
     if (std::hypot(tangent.x(), tangent.y()) < 0.01) tangent = QPointF(0, std::signbit(value) ? 1 : -1);
     tangent /= std::hypot(tangent.x(), tangent.y());
     const QPointF normal(-tangent.y(), tangent.x());
@@ -510,9 +516,10 @@ void CadViewport::drawFeatureHandle(QPainter &painter) {
     const int maxY = qMax(0, height() - featureHandleBox_->height());
     QPoint boxPosition(qRound(qBound(0.0, tip.x() + 18, double(maxX))),
                        qRound(qBound(0.0, tip.y() - 16, double(maxY))));
-    for (auto *panel : findChildren<QDialog *>(QStringLiteral("functionDialogPanel"), Qt::FindDirectChildrenOnly)) {
+    for (auto *panel : findChildren<QDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
         if (panel->isVisible() && panel->geometry().intersects(QRect(boxPosition, featureHandleBox_->size()))) {
-            boxPosition.setX(qBound(0, panel->x() - featureHandleBox_->width() - 12, maxX));
+            const int left = panel->x() - featureHandleBox_->width() - 12;
+            boxPosition.setX(qBound(0, left >= 0 ? left : panel->geometry().right() + 12, maxX));
         }
     }
     featureHandleBox_->move(boxPosition);
@@ -1886,7 +1893,10 @@ void CadViewport::drawDatumLabels(QPainter &painter) const {
     }
     if (datumPreviewValid_) {
         const auto &f = datumPreviewFrame_;
-        drawNormal(QVector3D(float(f.origin[0]), float(f.origin[1]), float(f.origin[2])),
+        QVector3D anchor(float(f.origin[0]), float(f.origin[1]), float(f.origin[2]));
+        if (featureHandleChanged_ && featureHandleDefinition_.feature == BodyFeature::DatumPlane)
+            anchor += 0.45f * (datumCorners(f, datumPreviewSize_).at(2) - anchor);
+        drawNormal(anchor,
                    QVector3D(float(f.normal[0]), float(f.normal[1]), float(f.normal[2])),
                    datumHalf(datumPreviewSize_), QColor(255, 185, 90), datumCorners(f, datumPreviewSize_));
     }
@@ -1908,6 +1918,12 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
         painter.drawEllipse(q, 5.0, 5.0);
     };
     const QVector3D point(float(ref.point.x), float(ref.point.y), float(ref.point.z));
+    if (ForgeCad::isDatumEdgePoint(ref)) {
+        ForgeCad::ResolvedRef resolved;
+        if (ForgeCad::resolveGeometryRef(ref, extrusions_.size(), sketches_, extrusions_, resolved, nullptr))
+            dot(QVector3D(resolved.point.x(), resolved.point.y(), resolved.point.z()));
+        return;
+    }
     if (ref.kind == 5 && ref.element.kind == ForgeCad::kThreadCenterRole) {
         const auto center = projectWorldPoint(point);
         painter.save();
@@ -1982,7 +1998,10 @@ void CadViewport::drawGeometryRef(QPainter &painter, const GeometryRef &ref, con
     case 7:
         if (ref.index >= 0 && ref.index < sketches_.size()) {
             const SketchObject &sketch = sketches_.at(ref.index);
-            if (ref.element.kind < 0) {
+            if (ref.isSketchChain()) {
+                for (const auto &member : ref.sketchChain)
+                    if (member.element >= 0) highlightSketchElement(painter, sketch, {member.kind, member.element}, color);
+            } else if (ref.element.kind < 0) {
                 for (int i = 0; i < sketch.segments.size(); ++i) highlightSketchElement(painter, sketch, {0, i}, color);
                 for (int i = 0; i < sketch.curves.size(); ++i) highlightSketchElement(painter, sketch, {1, i}, color);
             } else highlightSketchElement(painter, sketch, {ref.element.kind, ref.element.element}, color);

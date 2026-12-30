@@ -620,8 +620,12 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
             return;
         buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
         status->clear();
+        if (mode == 2 && !choosingFaces) dialog.setActiveStep(nullptr);
         definition.surfaceTool.tolerance = tolerance->value();
         if (mode == 1) {
+            if (picker.active == &definition.ruledFirst) dialog.setActiveStep(rowList, QStringLiteral("Curve U"));
+            else if (picker.active == &definition.ruledSecond) dialog.setActiveStep(columnList, QStringLiteral("Curve V"));
+            else dialog.setActiveStep(nullptr);
             rowList->setReferences(definition.ruledFirst);
             columnList->setReferences(definition.ruledSecond);
             viewport->setReferenceMarks(definition.ruledFirst + definition.ruledSecond);
@@ -648,6 +652,9 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
                     targetList->item(i)->setText(targetList->item(i)->text() + QStringLiteral(" / F%1").arg(definition.surfaceTool.targets[i].point.subshape));
             removeTarget->setEnabled(!definition.surfaceTool.targets.isEmpty());
             targets->setEnabled(hasEdge);
+            if (extensionPick == 1) dialog.setActiveStep(pickEdge, QStringLiteral("Bordo"));
+            else if (extensionPick == 2) dialog.setActiveStep(targetList, QStringLiteral("Riferimenti"));
+            else dialog.setActiveStep(nullptr);
             pickReference->setEnabled(hasEdge);
             pickEdge->setText(extensionPick == 1 ? QStringLiteral("Seleziona un bordo nella vista…") : QStringLiteral("Scegli il bordo nella vista"));
             if (!hasEdge) {
@@ -879,6 +886,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     beginFacePick=[&] {
         choosingFaces=true;viewport->setPickBodies({definition.firstBody});
         const auto error=viewport->beginReferencePick(DatumRoleFace,owner);
+        dialog.setActiveStep(pickFaces, QStringLiteral("Facce"));
         pickFaces->setText(QStringLiteral("Termina selezione facce"));
         if(!error.isEmpty()){choosingFaces=false;fail(error);}
     };

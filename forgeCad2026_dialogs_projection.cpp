@@ -78,7 +78,7 @@ bool projectionDialog(QMainWindow *window, CadViewport *viewport, const QString 
         entityLists[group]->setMaximumHeight(125);
         pickButtons[group] = new QPushButton(QStringLiteral("Scegli curva nella vista"), box);
         pickButtons[group]->setObjectName(QStringLiteral("projectionPick%1").arg(group));
-        pickButtons[group]->setCheckable(true);
+        configurePickStep(pickButtons[group]);
         auto *all = new QPushButton(QStringLiteral("Tutte"), box);
         auto *none = new QPushButton(QStringLiteral("Nessuna"), box);
         auto *actions = new QHBoxLayout;

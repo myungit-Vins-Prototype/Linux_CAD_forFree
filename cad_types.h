@@ -535,6 +535,16 @@ struct GeometryRef {
     ConstraintRef element;
     EdgePoint point;
     quint64 featureId = 0;  // proprietario persistente; index e' la cache operativa
+    // Sezione Loft composta: un solo proprietario e più tratti di schizzo.
+    static constexpr int Chain = -2;
+    QVector<ConstraintRef> sketchChain{};
+    bool isSketchChain() const { return kind == 7 && element.kind == Chain; }
+    void remapChain(const QVector<int> &segments, const QVector<int> &curves) {
+        for (auto &member : sketchChain) {
+            const auto &map = member.kind == 0 ? segments : curves;
+            if (!map.isEmpty()) member.element = map.value(member.element, -1);
+        }
+    }
 };
 
 // Geometria esterna associativa: le entita' sono cache di costruzione in
@@ -593,7 +603,8 @@ struct SketchPierceData {
 constexpr int kRevolveAxisReference = -4;
 
 // Piano di costruzione. Modi (i riferimenti in `refs`, nell'ordine):
-//  0 parallelo a un piano a distanza `distance`;
+//  0 parallelo a distanza. Con refs[1] la distanza è la proiezione firmata
+//    del punto sulla normale, eventualmente riflessa rispetto al piano;
 //  1 per tre punti;
 //  2 normale a una curva: curva e punto (il piano passa per il punto della
 //    curva piu' vicino, o per il punto stesso se !onCurve);
@@ -610,6 +621,11 @@ struct DatumParameters {
     bool flip = false;
     bool onCurve = true;
     double size = 0.0;
+    bool oppositePoint = false;
+
+    bool hasOffsetPoint() const { return mode == 0 && refs.size() > 1; }
+    // Il flag del formato 8 è specifico del modo. Solo il modo 2 usa onCurve.
+    bool modeFlag() const { return hasOffsetPoint() ? !oppositePoint : onCurve; }
 };
 
 // Una catena scelta dentro uno schizzo. Gli indici separati mantengono la

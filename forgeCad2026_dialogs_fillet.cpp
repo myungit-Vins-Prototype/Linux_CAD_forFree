@@ -361,6 +361,8 @@ BlendDialogResult filletDialog(
     return spin;
   };
   const auto startEdges = [&] {
+    const int mode = tabs->currentIndex();
+    if (mode >= 0 && mode < 3) dialog.setActiveStep(edgeLists[mode], QStringLiteral("Spigoli"));
     viewport->cancelReferencePick();
     viewport->setReferencePickCallback(nullptr);
     synchronizing = true;
@@ -378,9 +380,11 @@ BlendDialogResult filletDialog(
         viewport->beginReferencePick(ForgeCad::DatumRoleFace, hidden);
     if (!error.isEmpty())
       return;
+    dialog.setActiveStep(faceLists[which], which ? QStringLiteral("Seconda faccia") : QStringLiteral("Prima faccia"));
     viewport->setReferencePickCallback([&, which](bool picked,
                                                   GeometryRef ref) {
       viewport->cancelReferencePick();
+      dialog.setActiveStep(nullptr);
       if (!picked || ref.kind != 5)
         return;
       const auto candidates = viewport->resultBodiesBefore(hidden);
@@ -1124,6 +1128,7 @@ BlendDialogResult filletDialog(
                                    "selezionati, unendo quelli tangenti.")
                   : QString());
     if (mode == 3) {
+      dialog.setActiveStep(nullptr);
       viewport->endEdgePick(true);
       refresh(false);
     } else

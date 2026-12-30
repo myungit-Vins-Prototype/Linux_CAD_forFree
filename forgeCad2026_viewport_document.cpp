@@ -2196,8 +2196,9 @@ void CadViewport::setDocumentReadOnly(bool readOnly) {
     documentReadOnly_=readOnly;update();
 }
 
-bool CadViewport::previewDatum(const DatumParameters &parameters, int index, SketchFrame &frame, QString *error) const {
-    if (index >= 0 && index < extrusions_.size() && ForgeCad::isDatumBody(extrusions_.at(index))) {
+bool CadViewport::previewDatum(const DatumParameters &parameters, int index, SketchFrame &frame, QString *error,
+                               ForgeCad::DatumHandle *handle) const {
+    if (!handle && index >= 0 && index < extrusions_.size() && ForgeCad::isDatumBody(extrusions_.at(index))) {
         auto definition = extrusions_.at(index);
         definition.datum = parameters;
         if (unchangedFeature(definition, index)) {
@@ -2206,7 +2207,7 @@ bool CadViewport::previewDatum(const DatumParameters &parameters, int index, Ske
             return true;
         }
     }
-    return ForgeCad::computeDatum(parameters, index < 0 ? int(extrusions_.size()) : index, sketches_, extrusions_, frame, error);
+    return ForgeCad::computeDatum(parameters, index < 0 ? int(extrusions_.size()) : index, sketches_, extrusions_, frame, error, handle);
 }
 
 int CadViewport::createDatumSketch(int body, const QString &name) {

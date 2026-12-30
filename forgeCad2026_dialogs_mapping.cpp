@@ -90,6 +90,7 @@ bool fillPatternDialog(QMainWindow *window,CadViewport *view,const QString &titl
     QString requestedPreviewKey;
     const auto current=[&]{auto d=definition;d.firstBody=body->currentIndex()<0?-1:candidates[body->currentIndex()];d.secondBody=-1;d.pattern.kind=kind->currentIndex()+3;d.pattern.refs=boundaries;d.pattern.spacing=stepX->value();d.pattern.spacing2=stepY->value();d.pattern.angle=angle->value();d.pattern.featureOnly=what->currentIndex()==1;d.pattern.keepOriginal=false;d.pattern.excluded.clear();d.pattern.variations.clear();d.patternComponent=-1;return d;};
     const auto refresh=[&]{
+        if (!picker.active()) dialog.setActiveStep(choosing ? boundaryList : nullptr, QStringLiteral("Contorno"));
         stepY->setEnabled(kind->currentIndex()!=2);boundaryList->setReferences(boundaries);
         pick->setText(choosing?QStringLiteral("Termina selezione"):QStringLiteral("Scegli contorno nella vista"));
         view->setReferenceMarks(boundaries);
@@ -302,6 +303,11 @@ bool surfaceMappingDialog(QMainWindow *window,CadViewport *view,const QString &t
             for(auto *field:QList<QWidget*>{place,placementNote,u,v})form->setRowVisible(field,approximate);
         }
         place->setEnabled(!(unroll?sourceFaces:targetFaces).isEmpty()&&!choosing&&!picker.active());
+        if (!picker.active()) {
+            if (choosing == 1) dialog.setActiveStep(faceList, QStringLiteral("Facce sorgenti"));
+            else if (choosing == 2) dialog.setActiveStep(targetList, QStringLiteral("Destinazione"));
+            else dialog.setActiveStep(nullptr);
+        }
         faceList->setReferences(sourceFaces);
         for(int i=0;i<sourceFaces.size();++i)faceList->item(i)->setText(faceList->item(i)->text()+QStringLiteral(" — F%1").arg(sourceFaces[i].point.subshape));
         facePick->setText(choosing==1?QStringLiteral("Termina selezione"):QStringLiteral("Scegli facce nella vista"));

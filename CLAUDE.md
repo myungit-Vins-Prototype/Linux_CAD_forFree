@@ -89,6 +89,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
+30/12 [Piano e Loft](docs/piano-loft-pannelli.md). Inverti, quote in vista, snap associativo. Loft da Sezioni, intero, tratto o catena (112). Passo attivo, immagini in cima 150 px. Linux Release app e runner, Qt offscreen 114 OK al 100% e 150%. Mappa OK. CTest 124/124 alla ripetizione, un primo errore di chiusura pannello non riprodotto. Hardware e altri OS non provati. Integrazione 8c4668c 35/35, 33 PRT, 149/154. 150% OK Full HD, limite 533 px. 269 esterno R18 12/14.
+
 30/12 [219](docs/regressioni-219.md) [±3%](docs/varianti-prt.md) [G/O](docs/ultimi-prt.md) [12](docs/dodici-variazioni.md) 33/33 149/154. 716K 20CT. Valvola 2, exhaust 3.
 
 29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T](docs/schizzo-tagli.md) 26/26 715/715 Linux T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc CI OK. /tmp −14 GiB, verifiche-tmp-29.tar.zst senza ELF.
@@ -105,10 +107,6 @@ ctest --test-dir forgecad-release --output-on-failure
 
 25/12 [Frecce di tangenza](docs/frecce-tangenza.md). Loft, guide, Rigata, Riempimento, Estendi e poli. G1 azzurro e G2 ambra prima del fit. cad_loft_diagnostics, viewport, pannelli, fk_surface_tangency, fk_loft, fk_fill e fk_surface_poles. Rel Linux app/runner 25 CT e raster Qt offscreen OK, desktop aperto. Mappa 1001/15030/481, diff OK. Push 8cf5dfe, 1424428 v0.2.0-alpha con Filettatura v105, 4 download HTTP 200/SHA256SUMS OK. CI 51761110227 4/5, 3/3 SIGTERM 143 poi disconnesso, causa ignota. Locale 239/239 RSS 13,8 GiB. b11b1c4 run_sanitizer_tests.py separa 3 suite, log/min. Errori simulati, docs/ci e mappa OK. CI 51811618815 ASan+UBSan 718/718. Linux 130+3 skip, min RAM 3/3 4971 MiB. CI KO solo Mac 3× senza runner. Pacchetti Qt/contrasto/OIDN CPU OK. CachyOS locale, 51761134305 Win/Ubuntu, Mac 26 cancellato 3 volte in coda, packages.yml e155d9a Mac 15 OK 51767076868. ee6db87 README IT/EN e roadmap → Wiki 915fd73, saluto sostituito. 11 guide/lingua + indice, HTTP 23/23. GIF prevista dall’utente.
 
-25/12 [Filettatura](docs/filettatura.md). cad_thread, D1 e punta. Linux 103 278 ISO e 341→32 ms. 104 punti multipli, 16 M6 307→56 ms, PRT e STEP. 105 schizzo intero da albero o pannello, punti dinamici e nomi stabili. Release app e runner, Qt offscreen, PRT vuoto, 37 CTest OK. Mappa OK.
-
-25/12 [Aree racchiuse dello schizzo](docs/aree-schizzo.md) per Estrusione/Rivoluzione, 0.2.0 Alpha. kernel/fk_arrangement, cad_sketch_regions, viewport_regions, formato 102. Riferimenti per lati, mai per vicinanza. `windingNumber` robusto vicino al bordo. Release, 287 CTest, 1 saltato (OpenGL), kernel compreso. Offscreen, desktop e Win/Mac da provare.
-
-[Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
+[Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).
 [Verifiche di novembre](docs/history/claude-verifiche-novembre-2026.md).

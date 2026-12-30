@@ -120,7 +120,7 @@ template <class Visit> void featureNumbers(ExtrusionObject &b, Visit visit) {
     case BodyFeature::DatumPlane:
         if (b.datum.mode >= 0 && b.datum.mode < datumModes().size()) {
             const auto &mode = datumModes()[b.datum.mode];
-            if (mode.distance)
+            if (mode.distance && !b.datum.hasOffsetPoint())
                 add("distance", "Distanza piano", b.datum.distance);
             if (mode.angle)
                 add("angle", "Angolo piano", b.datum.angle, "°");
@@ -426,9 +426,14 @@ QString resizeVariantPatterns(int index, const SketchObject &original, QVector<S
         const auto &curveMap = edited.curveMap;
         QString failure;
         const auto remap = [&](GeometryRef &ref) {
-            if (!isSketchRef(ref) || (ref.featureId ? ref.featureId != sketch.storyId : ref.index != index) ||
-                ref.element.element < 0)
+            if (!isSketchRef(ref) || (ref.featureId ? ref.featureId != sketch.storyId : ref.index != index)) return;
+            if (ref.isSketchChain()) {
+                ref.remapChain(segmentMap, curveMap);
+                for (const auto &member : std::as_const(ref.sketchChain))
+                    if (member.element < 0) failure = QStringLiteral("Il conteggio elimina un tratto di una sezione Loft.");
                 return;
+            }
+            if (ref.element.element < 0) return;
             const auto &map = ref.element.kind == 0 ? segmentMap : curveMap;
             if (ref.element.kind != 0 && ref.element.kind != 1)
                 return;

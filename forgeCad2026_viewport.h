@@ -51,7 +51,7 @@
 class QPainter;
 struct SketchAreaView;
 namespace ForgeCad::Gui { struct ViewportFrame; struct SketchMarkerLayer; }
-namespace ForgeCad { class ExpressionSpinBox; class AssemblyGizmoBenchmark; struct FlexibleSourceCache; struct AssemblyLoader; struct FlexibleDrag; struct AssemblyMotion; }
+namespace ForgeCad { struct DatumHandle; class ExpressionSpinBox; class AssemblyGizmoBenchmark; struct FlexibleSourceCache; struct AssemblyLoader; struct FlexibleDrag; struct AssemblyMotion; }
 
 struct SelectedPoint {
     int kind = 0;
@@ -704,7 +704,8 @@ public:
     const QUuid &documentBaseCheckinId() const;
     void setDocumentReadOnly(bool readOnly);
     // Il piano per la finestra, con il documento com'e' (il corpo `index`, -1 se nuovo).
-    bool previewDatum(const DatumParameters &parameters, int index, SketchFrame &frame, QString *error) const;
+    bool previewDatum(const DatumParameters &parameters, int index, SketchFrame &frame, QString *error,
+                      ForgeCad::DatumHandle *handle = nullptr) const;
     // Nuovo schizzo sul piano di costruzione `body` (lo segue quando si rigenera).
     int createDatumSketch(int body, const QString &name);
     // Lettura e geometria su dati locali; il ciclo GUI continua a disegnare.
@@ -847,7 +848,9 @@ public:
     void dragFilletRadius(const QPointF &position, bool finished = false);
     void drawFilletRadiusHandles(QPainter &painter);
     void clearFeatureHandle();
-    void setFeatureHandle(const ExtrusionObject &definition, std::function<void(double)> changed);
+    void setFeatureHandle(const ExtrusionObject &definition, std::function<void(double)> changed,
+                          const ForgeCad::DatumHandle *datum = nullptr);
+    bool angularFeatureHandle() const;
     double featureHandleValue() const;
     void commitFeatureHandleValue();
     QVector3D featureHandleSketchCenter(const ExtrusionObject &definition) const;

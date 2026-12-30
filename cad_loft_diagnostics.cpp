@@ -64,7 +64,17 @@ QVector<LoftDiagnosticPath> loftDiagnosticPaths(LoftFailure failure,const Extrus
     QVector<LoftDiagnosticPath> result;
     const auto append=[&](bool guide, const QString &label, const GeometryRef &ref) {
         LoftDiagnosticPath item;item.guide=guide;item.label=label;QString error;
-        if(geometryRefPath(ref,owner,sketches,bodies,item.path,&error) && !item.path.empty())result.append(std::move(item));
+        if (ref.isSketchChain()) {
+            ExtrusionObject section;
+            section.loftSections = {ref};
+            try {
+                item.path = Kernel::loftSectionPath(resolveLoftSections(section, owner, sketches, bodies).front());
+            } catch (const std::exception &) {
+                // Il profilo interrotto non ha un percorso unico da tracciare.
+                return;
+            }
+        } else if (!geometryRefPath(ref, owner, sketches, bodies, item.path, &error)) return;
+        if (!item.path.empty()) result.append(std::move(item));
     };
     const int source=guideSource(failure.guide,d), partial=source-d.loftGuides.size();
     if(source>=0 && source<d.loftGuides.size())

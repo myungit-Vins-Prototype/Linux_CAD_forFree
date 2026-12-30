@@ -263,7 +263,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
               << topologyName(r.point);
     };
     parts << QStringLiteral("D") << QString::number(d.datum.mode) << n(d.datum.distance) << n(d.datum.angle) << QString::number(d.datum.flip)
-          << QString::number(d.datum.onCurve) << n(d.datum.size);
+          << QString::number(d.datum.modeFlag()) << n(d.datum.size);
     for (const GeometryRef &r : d.datum.refs) ref(r);
     const PatternParameters &r = d.pattern;
     parts << QStringLiteral("P") << QString::number(r.kind) << QString::number(r.count) << QString::number(r.count2) << n(r.spacing) << n(r.spacing2)
@@ -391,7 +391,11 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
         for (double value : row.positions) parts << n(value);
     }
     parts << QStringLiteral("LS");
-    for (const GeometryRef &g : d.loftSections) ref(g);
+    for (const GeometryRef &g : d.loftSections) {
+        ref(g);
+        for (const auto &member : g.sketchChain)
+            parts << QStringLiteral("LST%1/%2").arg(member.kind).arg(member.element);
+    }
     parts << QStringLiteral("LG");
     for (const GeometryRef &g : d.loftEdgeGuides) ref(g);
     parts << QStringLiteral("GCS");

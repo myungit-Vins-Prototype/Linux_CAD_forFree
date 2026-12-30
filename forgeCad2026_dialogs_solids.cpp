@@ -235,6 +235,7 @@ BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QStr
         refresh();
     });
     if (pickInView) {
+        dialog.setActiveStep(edgesLabel, QStringLiteral("Spigoli"));
         viewport->setEdgePickPanelKeyCallbacks(
             [buttons] {
                 if (QPushButton *ok = buttons->button(QDialogButtonBox::Ok)) ok->click();
@@ -617,6 +618,10 @@ bool patternDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
         const bool choosingSource = !validSource || picker.active();
         const int step = choosingSource ? 1 : active >= 0 ? 2 : 3;
         const QString referenceName = kind == 0 ? QStringLiteral("Direzione") : kind == 1 ? QStringLiteral("Asse") : QStringLiteral("Piano");
+        if (!picker.active()) {
+            if (active >= 0) dialog.setActiveStep(active ? refButton2 : refButton, active ? QStringLiteral("Direzione 2") : referenceName);
+            else dialog.setActiveStep(nullptr);
+        }
         sourceStep->setChecked(step == 1);
         referenceStep->setChecked(step == 2);
         parametersStep->setChecked(step == 3);
@@ -1089,6 +1094,7 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
                                                       : QStringLiteral("(da scegliere)");
         if (picking) text = QStringLiteral("▶ ") + text + QStringLiteral("  - clicca nella vista");
         refButton->setText(text);
+        if (!picker.active()) dialog.setActiveStep(picking ? refButton : nullptr, QStringLiteral("Limite estrusione"));
         viewport->setReferenceMarks(referenceExtent && definition.extentRef.kind >= 0 ? QVector<GeometryRef>{definition.extentRef} : QVector<GeometryRef>());
         if (picking) setStatus(QStringLiteral("Clicca nella vista il riferimento (Esc nella vista: annulla la scelta)."), false);
         else if (picker.active()) setStatus(picker.hint(), false);
@@ -1248,6 +1254,7 @@ static bool assemblyDialog(QMainWindow *window, CadViewport *viewport, int repla
     };
     const auto refresh = [&] {
         QVector<GeometryRef> marks;
+        dialog.setActiveStep(picks.value(picking), mode.labels.value(picking));
         for (int i = 0; i < picks.size(); ++i) {
             const auto &ref = mate.refs.at(i);
             if (ref.kind >= 0) marks.append(ref);
@@ -1433,6 +1440,7 @@ bool transformDialog(QMainWindow *window, CadViewport *viewport, const QString &
         QString text = ForgeCad::geometryRefText(definition.move.axis, viewport->sketches(), viewport->extrusions());
         if (picking) text = QStringLiteral("▶ ") + text + QStringLiteral("  - clicca nella vista");
         axisButton->setText(text);
+        if (!picker.active()) dialog.setActiveStep(picking ? axisButton : nullptr, QStringLiteral("Asse"));
         viewport->setReferenceMarks(std::fabs(angleBox->value()) > 0.0 ? QVector<GeometryRef>{definition.move.axis} : QVector<GeometryRef>());
         setStatus(picking ? QStringLiteral("Clicca nella vista la retta dell'asse (Esc nella vista: annulla la scelta).")
                           : picker.active() ? picker.hint() : QString(), false);
@@ -1641,7 +1649,7 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     ThreadCenter sketchSource;
     QString sketchError;
     auto *faceButton = new QPushButton(QStringLiteral("Scegli punto o cilindro…"), &dialog);
-    faceButton->setCheckable(true);
+    configurePickStep(faceButton);
     faceButton->setObjectName(QStringLiteral("threadSelect"));
     auto *centerList = new QListWidget(&dialog);
     centerList->setObjectName(QStringLiteral("threadCenters"));
@@ -2178,7 +2186,7 @@ bool booleanDialog(QMainWindow *parent, CadViewport *viewport, const QString &ti
     pickFirst->setObjectName(QStringLiteral("booleanPickFirst"));
     pickTools->setObjectName(QStringLiteral("booleanPickTools"));
     for (QPushButton *button : {pickFirst, pickTools}) {
-        button->setCheckable(true);
+        configurePickStep(button);
         button->setToolTip(QStringLiteral("Clicca i corpi nella vista (di nuovo uno strumento per toglierlo); Esc nella vista termina"));
     }
     pickTools->setToolTip(QStringLiteral("Clicca per aggiungere/togliere un corpo, oppure trascina un rettangolo per aggiungerne piu' insieme; Esc termina"));
@@ -2377,7 +2385,7 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     for (int i : candidates) bodyBox->addItem(logicalBodyLabel(viewport, i));
     bodyBox->setCurrentIndex(candidates.indexOf(definition.firstBody));
     bodyBox->setEnabled(replaced < 0);
-    auto *faces = new QPushButton(QStringLiteral("Scegli facce"), &dialog); faces->setCheckable(true);
+    auto *faces = new QPushButton(QStringLiteral("Scegli facce"), &dialog); configurePickStep(faces);
     auto *allSides = new QPushButton(QStringLiteral("Tutti i fianchi"), &dialog);
     allSides->setObjectName(QStringLiteral("draftAllSides"));
     allSides->setToolTip(QStringLiteral("Seleziona le facce laterali del profilo, comprese quelle dei fori. Esclude le basi riconosciute anche con un piano neutro inclinato."));
@@ -2386,7 +2394,7 @@ bool draftDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     auto *neutralBox = new QComboBox(&dialog);
     neutralBox->addItems({QStringLiteral("XY"), QStringLiteral("XZ"), QStringLiteral("YZ"), QStringLiteral("Riferimento nella vista")});
     neutralBox->setCurrentIndex(definition.draftNeutral.kind == 1 ? qBound(0, definition.draftNeutral.index, 2) : 3);
-    auto *neutralPick = new QPushButton(QStringLiteral("Scegli piano / faccia neutra"), &dialog); neutralPick->setCheckable(true);
+    auto *neutralPick = new QPushButton(QStringLiteral("Scegli piano / faccia neutra"), &dialog); configurePickStep(neutralPick);
     auto *neutralLabel = new QLabel(&dialog); neutralLabel->setWordWrap(true);
     auto *angle = new ForgeCad::ExpressionSpinBox(&dialog);
     angle->setDecimals(4); angle->setRange(-88.9999, 88.9999); angle->setSuffix(QStringLiteral("°"));
@@ -2575,7 +2583,7 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
         if (initialAxis >= 0 && (fixedSketch || initial.revolveAxis == kRevolveAxisReference)) axisBox->setCurrentIndex(initialAxis);
     }
     auto *pickButton = new QPushButton(QStringLiteral("Scegli l'asse nella vista"), &dialog);
-    pickButton->setCheckable(true);
+    configurePickStep(pickButton);
     pickButton->setToolTip(QStringLiteral("Clicca una retta: un segmento o una linea di costruzione dello schizzo, un asse del modello,\n"
                                           "uno spigolo rettilineo o una faccia cilindrica (il suo asse). Deve stare nel piano dello schizzo."));
     auto *angleBox = new ForgeCad::ExpressionSpinBox(&dialog);

@@ -75,9 +75,22 @@ bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObje
 bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
                      std::vector<Kernel::PathSegment> &segments, QString *error, GeometryRefTopology topology);
 
+// Punti notevoli associativi di uno spigolo (kind 4). La genealogia resta
+// quella dello spigolo, element.kind distingue il punto dalla curva intera.
+constexpr int kDatumEdgeMidpoint = 101;
+constexpr int kDatumEdgeCenter = 102;
+inline bool isDatumEdgePoint(const GeometryRef &ref) {
+    return ref.kind == 4 && (ref.element.kind == kDatumEdgeMidpoint || ref.element.kind == kDatumEdgeCenter);
+}
+
+struct DatumHandle {
+    Kernel::Vec3 origin{}, axis{}, radial{};
+    double distance = 0;
+};
+
 // Il piano del corpo `index` (origine = centro a video, asse X, normale).
 bool computeDatum(const DatumParameters &parameters, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
-                  SketchFrame &frame, QString *error);
+                  SketchFrame &frame, QString *error, DatumHandle *handle = nullptr);
 
 // Nome breve del riferimento (finestre, albero).
 QString geometryRefText(const GeometryRef &ref, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies);

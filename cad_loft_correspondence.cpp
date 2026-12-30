@@ -60,14 +60,57 @@ std::vector<LoftSection> resolveLoftSections(const ExtrusionObject &d, int owner
             // Anche una singola entità scelta mantiene il piano esatto dello schizzo.
             section.frame = sketchAxes(sketch);
             const int index = ref.element.element;
-            if (ref.element.kind == -1) {
-                const auto profile = buildProfile(forgeSketchSegments(sketch), sketchConnectionTolerance());
+            if (ref.element.kind == -1 || ref.isSketchChain()) {
+                std::vector<ProfileSegment> pieces;
+                if (ref.isSketchChain()) {
+                    SketchPathRef selection;
+                    selection.sketch = ref.index;
+                    if (ref.sketchChain.size() < 2) fail(QStringLiteral("Scegli almeno due tratti."));
+                    for (const auto &member : ref.sketchChain) {
+                        const int id = member.element;
+                        if ((member.kind != 0 && member.kind != 1) || id < 0
+                            || id >= (member.kind == 0 ? sketch.segments.size() : sketch.curves.size())
+                            || !isSketchEntityVisible(sketch, member.kind, id, false))
+                            fail(QStringLiteral("Un tratto della sezione manca o è di costruzione."));
+                        auto &indices = member.kind == 0 ? selection.segments : selection.curves;
+                        if (indices.contains(id)) fail(QStringLiteral("Tratto ripetuto nella sezione."));
+                        indices.append(id);
+                    }
+                    std::vector<SketchPathSource> sources;
+                    pieces = forgeSketchSegments(sketchPathSubset(sketch, selection), &sources);
+                    // Una curva può generare più pezzi. Ogni entità deve
+                    // comunque contribuire, anche dopo modifiche allo schizzo.
+                    int used = 0;
+                    ConstraintRef previous;
+                    for (const auto &source : sources) if (source.entity != previous) {
+                        previous = source.entity;
+                        ++used;
+                    }
+                    if (used != ref.sketchChain.size()) fail(QStringLiteral("Tratto della sezione senza geometria."));
+                    const double tolerance = sketchConnectionTolerance();
+                    std::vector<Vec2> ends;
+                    ends.reserve(2 * pieces.size());
+                    for (const auto &piece : pieces) {
+                        ends.push_back(piece.start());
+                        ends.push_back(piece.end());
+                    }
+                    for (const auto &vertex : ends) {
+                        int degree = 0;
+                        for (const auto &end : ends)
+                            if (distance(vertex, end) <= tolerance && ++degree > 2)
+                                fail(QStringLiteral("La sezione contiene una diramazione."));
+                    }
+                } else pieces = forgeSketchSegments(sketch);
+                const auto profile = buildProfile(pieces, sketchConnectionTolerance());
                 if (profile.regions.size() == 1 && profile.regions.front().holes.empty() && profile.chains.empty())
                     section.loop = profile.regions.front().outer;
                 else if (profile.regions.empty() && profile.chains.size() == 1)
                     section.loop = profile.chains.front();
                 else
-                    fail(QStringLiteral("Serve un solo contorno senza fori o una sola catena."));
+                    fail(ref.isSketchChain() ? QStringLiteral("I tratti devono formare una sola catena continua.")
+                                             : QStringLiteral("Serve un solo contorno senza fori o una sola catena."));
+                if (ref.isSketchChain() && section.loop.segments.size() != pieces.size())
+                    fail(QStringLiteral("I tratti devono formare una sola catena continua."));
             } else if (ref.element.kind == 0 && index >= 0 && index < sketch.segments.size()) {
                 const auto &segment = sketch.segments.at(index);
                 const Vec2 start(segment.first.x(), segment.first.y());

@@ -118,6 +118,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     auto *targetLayout = static_cast<QBoxLayout *>(targetRow->layout());
     auto *pickTargets = targetRow->findChild<QPushButton *>();
     pickTargets->setObjectName(QStringLiteral("trimPickTargets"));
+    pickTargets->setAccessibleName(QStringLiteral("Superfici da tagliare"));
     targetLayout->removeWidget(pickTargets);
     auto *targetActions = new QVBoxLayout();
     auto *selectAll = new QPushButton(QStringLiteral("Tutte"), &dialog);
@@ -600,6 +601,10 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
                              static_cast<QWidget *>(projectNote), static_cast<QWidget *>(projectResult)})
             form->setRowVisible(row, !between && d.trimProject);
         const bool picking = pickingOperands();
+        if (!picking) {
+            if (choosingLimit >= 0) dialog.setActiveStep(limitLists[choosingLimit]);
+            else dialog.setActiveStep(nullptr);
+        }
         const bool choosingRegions = !split && !between && !d.trimProject && !picking;
         form->setRowVisible(selectionMode, choosingRegions && d.firstBody >= 0 && (multiple || toolBox->currentIndex() >= 0));
         form->setRowVisible(bothBox, multiple || (shared() && shapeTool));

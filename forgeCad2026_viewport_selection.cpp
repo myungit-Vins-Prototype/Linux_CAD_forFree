@@ -1,6 +1,7 @@
 #include "cad_assembly.h"
 #include "cad_thread.h"
 #include "cad_closed_chain.h"
+#include "cad_loft_correspondence.h"
 #include "fk_blend_contour.h"
 #include "forgeCad2026_viewport_internal.h"
 
@@ -1331,14 +1332,15 @@ bool CadViewport::pickVisibleSketchEntity(const QPoint &position, int &sketchInd
     };
     for (int s = 0; s < sketches_.size(); ++s) {
         const SketchObject &sketch = sketches_.at(s);
-        if (!isSketchDrawn(s)) continue;
+        if (refPicking_ ? !referenceSketchEligible(s) : !isSketchDrawn(s)) continue;
         for (int e = 0; e < sketch.segments.size(); ++e) {
-            if (sketch.isConstructionSegment(e)) continue;
+            if (sketch.isConstructionSegment(e) || !isSketchEntityDisplayed(sketch, 0, e)) continue;
             const SketchSegment &segment = sketch.segments.at(e);
             consider(sketch, s, 0, e, {segment.first, segment.second});
         }
         for (int e = 0; e < sketch.curves.size(); ++e)
-            if (!sketch.curves.at(e).construction) consider(sketch, s, 1, e, sketch.curves.at(e).samples);
+            if (!sketch.curves.at(e).construction && isSketchEntityDisplayed(sketch, 1, e))
+                consider(sketch, s, 1, e, sketch.curves.at(e).samples);
     }
     return found;
 }
@@ -1518,6 +1520,20 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
     if (spatialBridgeVertex_ && !spatialBridgeVertex_->point) return false;
     if (pickLocalSpatialBridge(position, ref)) return true;
     const int roles = refPickRoles_;
+    // Anche all'angolo del profilo prevale il contorno, prima dello snap
+    // agli estremi. Hover e clic producono lo stesso riferimento associativo.
+    if (roles & (ForgeCad::kLoftWholeSketchRole | ForgeCad::kLoftChainRole)) {
+        int sketch, kind, entity;
+        if (pickVisibleSketchEntity(position, sketch, kind, entity)) {
+            ref = {};
+            ref.kind = 7;
+            ref.index = sketch;
+            ref.featureId = sketches_.at(sketch).storyId;
+            if (roles & ForgeCad::kLoftChainRole) ref.element = {kind, entity, -1};
+            return true;
+        }
+        if (roles & ForgeCad::kLoftChainRole) return false;
+    }
     const bool assemblyPick=roles & ForgeCad::kAssemblyPickRole;
     const QPointF cursor(position);
     const int owner = refPickOwner_ < 0 ? int(extrusions_.size()) : refPickOwner_;
@@ -1559,7 +1575,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
             r.index = b;
             r.featureId = extrusions_.at(b).featureId;
             const auto &body = extrusions_.at(b);
-            if ((assemblyPick || spatialBridgePicking_) && body.forgeBody) {
+            if ((assemblyPick || spatialBridgePicking_ || (roles & ForgeCad::kMeasureSnapRole)) && body.forgeBody) {
                 for (auto id : body.forgeBody->vertices()) {
                     const auto &point = body.forgeBody->vertex(id).point;
                     const QVector3D displayed(float(point.x()), float(point.y()), float(point.z()));
@@ -1760,7 +1776,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
             }
         }
         for (int s = 0; s < sketches_.size(); ++s) {
-            if (assemblyPick || !referenceSketchEligible(s)) continue;
+            if (assemblyPick || (roles & ForgeCad::kLoftWholeSketchRole) || !referenceSketchEligible(s)) continue;
             const SketchObject &sketch = sketches_.at(s);
             GeometryRef r;
             r.kind = 7;

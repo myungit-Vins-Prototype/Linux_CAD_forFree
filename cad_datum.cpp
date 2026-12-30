@@ -1,4 +1,5 @@
 #include "cad_datum.h"
+#include "cad_measure.h"
 #include "cad_element_names.h"
 #include "cad_sketch_apparent.h"
 #include "cad_sketch_refs.h"
@@ -367,7 +368,7 @@ int geometryRefRoles(const GeometryRef &ref, const QVector<SketchObject> &sketch
     case 1: return DatumRolePlane | DatumRoleFace;
     case 2: return DatumRoleLine | DatumRoleCurve;
     case 3: return DatumRolePoint;
-    case 4: return DatumRoleLine | DatumRoleCurve;
+    case 4: return isDatumEdgePoint(ref) ? DatumRolePoint : DatumRoleLine | DatumRoleCurve;
     case 5: return DatumRolePlane | DatumRoleLine | DatumRoleFace;
     case 6: return DatumRolePoint;
     case 7: {
@@ -442,6 +443,18 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
                 return false;
             }
             const ExtrusionObject &body = bodies.at(bodyIndex);
+            if (body.forgeBody && isDatumEdgePoint(ref)) {
+                TopologyReferenceResolution resolution;
+                const auto edge = resolveEdgeReference(*body.forgeBody, ref.point, std::numeric_limits<double>::max(),
+                                                       ReferenceState::Same, &resolution);
+                if (!topologyNameResolved(ref.point, GeometryRefTopology::RequireName, resolution, error)) return false;
+                if (!edge.valid()) return setError(error, QStringLiteral("Spigolo del punto non disponibile.")), false;
+                if (ref.element.kind == kDatumEdgeMidpoint) r.point = edgeMidpoint(*body.forgeBody, edge);
+                else if (!edgeCenter(*body.forgeBody, edge, r.point))
+                    return setError(error, QStringLiteral("Lo spigolo non ha più un centro.")), false;
+                r.hasPoint = true;
+                return true;
+            }
             if (body.forgeBody) return resolveForgeBody(*body.forgeBody, ref.kind, ref.point, r, error, false, topology);
             setError(error, QStringLiteral("il corpo \"%1\" non ha geometria").arg(body.name));
             return false;
@@ -681,7 +694,7 @@ bool geometryRefPath(const GeometryRef &ref, int owner, const QVector<SketchObje
 }
 
 bool computeDatum(const DatumParameters &parameters, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies,
-                  SketchFrame &frame, QString *error) {
+                  SketchFrame &frame, QString *error, DatumHandle *handle) {
     const QVector<DatumMode> &modes = datumModes();
     if (parameters.mode < 0 || parameters.mode >= modes.size()) return setError(error, QStringLiteral("Modo del piano non valido.")), false;
     const DatumMode &mode = modes.at(parameters.mode);
@@ -706,10 +719,22 @@ bool computeDatum(const DatumParameters &parameters, int index, const QVector<Sk
     for (const ResolvedRef &r : refs) scale = std::max(scale, norm(r.point));
     Vec3 n, c;
     switch (parameters.mode) {
-    case 0:
+    case 0: {
         n = refs[0].direction;
-        c = refs[0].point + parameters.distance * n;
+        double distance = parameters.distance;
+        if (parameters.hasOffsetPoint()) {
+            ResolvedRef point;
+            QString reason;
+            if (!resolveGeometryRef(parameters.refs.at(1), index, sketches, bodies, point, &reason,
+                                    GeometryRefTopology::RequireName) || !point.hasPoint)
+                return setError(error, QStringLiteral("Punto di distanza mancante. %1").arg(reason)), false;
+            distance = dot(point.point - refs[0].point, n);
+            if (parameters.oppositePoint) distance = -distance;
+        }
+        c = refs[0].point + distance * n;
+        if (handle) *handle = {refs[0].point, n, {}, distance};
         break;
+    }
     case 1: {
         const Vec3 a = refs[0].point, b = refs[1].point, d = refs[2].point;
         const Vec3 normal = cross(b - a, d - a);
@@ -747,6 +772,7 @@ bool computeDatum(const DatumParameters &parameters, int index, const QVector<Sk
         n = std::cos(a) * m + std::sin(a) * cross(d, m);
         // Il centro: il punto della retta piu' vicino al punto del piano.
         c = refs[1].point + dot(refs[0].point - refs[1].point, d) * d;
+        if (handle) *handle = {c, d, cross(d, m), 0.0};
         break;
     }
     case 6: {
@@ -780,6 +806,9 @@ QString geometryRefText(const GeometryRef &ref, const QVector<SketchObject> &ske
         return i >= 0 && i < bodies.size() ? bodies.at(i).name : QStringLiteral("?");
     };
     const auto sketchName = [&](int i) { return i >= 0 && i < sketches.size() ? sketches.at(i).name : QStringLiteral("?"); };
+    if (isDatumEdgePoint(ref))
+        return (ref.element.kind == kDatumEdgeCenter ? QStringLiteral("Centro dello spigolo di %1")
+                                                     : QStringLiteral("Punto medio dello spigolo di %1")).arg(bodyName(ref.index));
     if (isSketchApparentReference(ref))
         return QStringLiteral("Contorno apparente della faccia F%1 di %2").arg(ref.point.subshape).arg(bodyName(ref.index));
     if (ref.kind == 11) return QStringLiteral("Sezione di %1").arg(
@@ -803,6 +832,7 @@ QString geometryRefText(const GeometryRef &ref, const QVector<SketchObject> &ske
         }
         return QStringLiteral("Punto di %1").arg(sketchName(ref.index));
     case 7:
+        if (ref.isSketchChain()) return QStringLiteral("%1 (%2 tratti)").arg(sketchName(ref.index)).arg(ref.sketchChain.size());
         if (ref.element.kind == -1) return QStringLiteral("%1 (schizzo intero)").arg(sketchName(ref.index));
         return (ref.element.kind == 0 ? QStringLiteral("Segmento %1 di %2") : QStringLiteral("Curva %1 di %2")).arg(ref.element.element + 1).arg(sketchName(ref.index));
     case 8: return bodyName(ref.index);

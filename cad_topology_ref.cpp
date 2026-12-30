@@ -771,6 +771,16 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
                     projectPoint(*e.curve,point,e.range).distance > tol &&
                     projectPoint(*e.curve,point).distance <= tol) selected = {};
             }
+            // Un estremo mobile può uscire dal dominio salvato senza che
+            // cambi il gruppo di bordi omonimi. Se tutti hanno conservato
+            // fianchi, vicini, tipo e contesto, lascia al risolutore del
+            // ponte la prova del supporto univoco, come dopo riapertura.
+            if (attachment == EdgeAttachment::Endpoint && !count && reference.context != -1
+                && key->groupSize > 1 && int(group.size()) == key->groupSize && group.size() == named.size()) {
+                auto endpoint = reference;
+                endpoint.edgeIdentity.reset();
+                return resolveEdgeReference(body, endpoint, legacyTolerance, state, resolution, attachment);
+            }
             if (count != 1 || !selected.valid()) {
                 info.method = count > 1 ? TopologyResolutionMethod::Ambiguous : TopologyResolutionMethod::Missing;
                 info.candidates = count;

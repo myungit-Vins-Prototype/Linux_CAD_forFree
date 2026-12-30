@@ -126,6 +126,8 @@ void measureDialog(QMainWindow *window, CadViewport *viewport,
             names << entity.name;
             entities.append(entity);
         }
+        dialog.setActiveStep(refs.isEmpty() ? first : refs.size() == 1 ? second : nullptr,
+                             refs.isEmpty() ? QStringLiteral("Oggetto A") : QStringLiteral("Oggetto B"));
         first->setText(names.value(0, QStringLiteral("(clicca nella vista)")));
         second->setText(refs.size() >= 1 ? names.value(1, QStringLiteral("(facoltativo)")) : QStringLiteral("-"));
         viewport->setMeasureOverlay(false);
@@ -272,7 +274,7 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
     auto *face = new QComboBox(&dialog);
     face->setObjectName(QStringLiteral("shapeAnalysisFace"));
     auto *pickFace = new QPushButton(QStringLiteral("Scegli faccia nella vista"), &dialog);
-    pickFace->setObjectName(QStringLiteral("shapeAnalysisPickFace")); pickFace->setCheckable(true);
+    pickFace->setObjectName(QStringLiteral("shapeAnalysisPickFace")); configurePickStep(pickFace);
     auto fillFaces = [&] {
         const QSignalBlocker blocker(face);
         face->clear(); face->addItem(QStringLiteral("Tutte le facce"),-1);
@@ -485,7 +487,7 @@ void draftAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
     QObject::connect(axis, &QComboBox::currentIndexChanged, &dialog, [&](int row) { form->setRowVisible(direction, row == 3); });
     auto *pick = new QPushButton(QStringLiteral("Usa la normale di una faccia piana"), &dialog);
     pick->setObjectName(QStringLiteral("draftAnalysisPickDirection"));
-    pick->setCheckable(true);
+    configurePickStep(pick);
     form->addRow(pick);
     auto *reverse = new QCheckBox(QStringLiteral("Inverti verso"), &dialog);
     reverse->setObjectName(QStringLiteral("draftAnalysisReverse"));

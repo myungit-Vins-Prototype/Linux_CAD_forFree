@@ -2000,6 +2000,7 @@ void CadViewport::remapSketchReferences(int sketchIndex, const QVector<int> &seg
     const auto remap = [&](GeometryRef &ref) {
         if (!ForgeCad::isSketchRef(ref) || (ref.featureId ? ref.featureId != storyId : ref.index != sketchIndex)) return;
         ref.index = sketchIndex;
+        if (ref.isSketchChain()) return ref.remapChain(segmentMap, curveMap);
         if (ref.element.element < 0 || (ref.element.kind != 0 && ref.element.kind != 1)) return;
         if (points.appliesTo(ref.element)) {
             const ConstraintRef target = points.destination(ref.element.point);

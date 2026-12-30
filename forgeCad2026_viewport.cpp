@@ -577,7 +577,14 @@ ForgeCad::ExpressionSpinBox *CadViewport::createHandleEditor(const QString &name
     return box;
 }
 
-void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::function<void(double)> changed) {
+void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::function<void(double)> changed,
+                                   const ForgeCad::DatumHandle *datum) {
+    if (datum) {
+        const auto display = [](const ForgeCad::Kernel::Vec3 &p) { return QVector3D(p.x(), p.y(), p.z()); };
+        featureHandleOrigin_ = display(datum->origin);
+        featureHandleAxis_ = display(datum->axis);
+        featureHandleRadial_ = display(datum->radial);
+    }
     featureHandleDefinition_ = definition;
     featureHandleChanged_ = std::move(changed);
     if (!featureHandleBox_) {
@@ -589,33 +596,46 @@ void CadViewport::setFeatureHandle(const ExtrusionObject &definition, std::funct
             commitFeatureHandleValue();
         });
     }
-    const bool angular = definition.feature == BodyFeature::Revolution;
+    const bool angular = angularFeatureHandle();
+    const bool plane = definition.feature == BodyFeature::DatumPlane;
+    const bool linked = plane && definition.datum.hasOffsetPoint();
     const QSignalBlocker blocker(featureHandleBox_);
-    featureHandleBox_->setRange(angular ? -360.0 : 0.0, angular ? 360.0 : 100000.0);
-    featureHandleBox_->setAbsoluteInput(!angular);
+    featureHandleBox_->setReadOnly(linked);
+    featureHandleBox_->setRange(angular && !plane ? -360.0 : 0.0, angular ? 360.0 : plane ? qMax(1e6, std::abs(featureHandleValue())) : 100000.0);
+    featureHandleBox_->setAbsoluteInput(plane || !angular);
     featureHandleBox_->setLengthMeasurement(!angular);
     if (angular) featureHandleBox_->setSuffix(QStringLiteral(" °"));
-    featureHandleBox_->setToolTip(angular
+    featureHandleBox_->setToolTip(linked
+        ? QStringLiteral("Distanza associata. Rimuovi il punto nel pannello per modificare la quota.")
+        : plane ? QStringLiteral("Quota assoluta. Trascina la freccia o usa Inverti il verso nel pannello.")
+        : angular
         ? QStringLiteral("Quota con segno: un valore negativo inverte il verso. Invio applica il valore all'anteprima.")
         : QStringLiteral("Distanza assoluta. Per cambiare verso trascina la freccia oltre lo schizzo "
                          "o usa Inverti il verso nel pannello."));
-    if (!featureHandleBox_->hasFocus()) {
+    if (plane || !featureHandleBox_->hasFocus()) {
         const double value = featureHandleValue();
-        featureHandleBox_->setValue(angular ? value : std::abs(value));
+        featureHandleBox_->setValue(angular && !plane ? value : std::abs(value));
     }
     update();
 }
 
+bool CadViewport::angularFeatureHandle() const {
+    return featureHandleDefinition_.feature == BodyFeature::Revolution
+        || (featureHandleDefinition_.feature == BodyFeature::DatumPlane && featureHandleDefinition_.datum.mode == 5);
+}
+
 double CadViewport::featureHandleValue() const {
+    if (featureHandleDefinition_.feature == BodyFeature::DatumPlane)
+        return angularFeatureHandle() ? featureHandleDefinition_.datum.angle : featureHandleDefinition_.datum.distance;
     return featureHandleDefinition_.feature == BodyFeature::Revolution
         ? featureHandleDefinition_.revolveAngle : featureHandleDefinition_.distance;
 }
 
 void CadViewport::commitFeatureHandleValue() {
-    if (!featureHandleChanged_ || !featureHandleBox_) return;
+    if (!featureHandleChanged_ || !featureHandleBox_ || featureHandleBox_->isReadOnly()) return;
     const double previous = featureHandleValue();
     const double input = featureHandleBox_->value();
-    const double value = featureHandleDefinition_.feature == BodyFeature::Extrusion
+    const double value = featureHandleDefinition_.feature != BodyFeature::Revolution
         ? std::copysign(input, previous) : input;
     if (std::abs(value - previous) < 1e-10) return;
     const auto changed = featureHandleChanged_;
@@ -653,7 +673,14 @@ QVector3D CadViewport::featureHandleSketchCenter(const ExtrusionObject &definiti
 
 bool CadViewport::featureHandleGeometry(QVector3D &origin, QVector3D &axis, QVector3D &radial) const {
     const auto &d = featureHandleDefinition_;
-    if (!featureHandleChanged_ || d.sketchIndex < 0 || d.sketchIndex >= sketches_.size()) return false;
+    if (!featureHandleChanged_) return false;
+    if (d.feature == BodyFeature::DatumPlane) {
+        origin = featureHandleOrigin_;
+        axis = featureHandleAxis_;
+        radial = featureHandleRadial_;
+        return datumPreviewValid_ && !axis.isNull();
+    }
+    if (d.sketchIndex < 0 || d.sketchIndex >= sketches_.size()) return false;
     const auto &sketch = sketches_.at(d.sketchIndex);
     origin = featureHandleSketchCenter(d);
     const auto display = [](const ForgeCad::Kernel::Vec3 &p) { return QVector3D(p.x(), p.y(), p.z()); };
@@ -688,7 +715,7 @@ QVector3D CadViewport::featureHandleRadialAt(double degrees) const {
 }
 
 bool CadViewport::featureHandleAt(const QPointF &position) const {
-    if (!featureHandleChanged_ || refPicking_ || edgePicking_ || documentReadOnly_) return false;
+    if (!featureHandleChanged_ || featureHandleBox_->isReadOnly() || refPicking_ || edgePicking_ || documentReadOnly_) return false;
     for (int k = 1; k < featureHandlePath_.size(); ++k)
         if (distanceToSegment(position, featureHandlePath_[k - 1], featureHandlePath_[k]) <= 10) return true;
     return false;
@@ -698,7 +725,7 @@ void CadViewport::dragFeatureHandle(const QPointF &position) {
     if (!featureHandleChanged_) return;
     const QPointF delta = position - featureHandleLastMouse_;
     double value = featureHandleDragValue_;
-    if (featureHandleDefinition_.feature == BodyFeature::Revolution) {
+    if (angularFeatureHandle()) {
         // Intersezione raggio/piano dell'arco: angolo incrementale senza salto a +/-180.
         QVector3D a, ray;
         viewRay(position.toPoint(), a, ray);
@@ -731,7 +758,10 @@ void CadViewport::dragFeatureHandle(const QPointF &position) {
             // La simmetrica non ha un verso da invertire.
             const double sign = std::copysign(1.0, featureHandleValue());
             value = sign * qBound(0.0, sign * value, 100000.0);
-        } else value = qBound(-100000.0, value, 100000.0);
+        } else {
+            const double limit = featureHandleBox_->maximum();
+            value = qBound(-limit, value, limit);
+        }
     }
     featureHandleLastMouse_ = position;
     featureHandleDragValue_ = value;
