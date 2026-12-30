@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+30/12/2026 · [Raccordo 18 di Esercizio269](raccordo-18.md). Spazio sui due appoggi, limiti del raggio e diagnosi degli incroci dei contorni.
+
 30/12/2026 · [Le dodici variazioni](dodici-variazioni.md). Diagnosi per quota, appoggi di Scatola, tangenze, offset, limiti geometrici di Valvola e del collettore.
 
 30/12/2026 · [Girante e Onion](ultimi-prt.md). Prolungamento di un bordo rifilato, doppia tangenza nello schizzo e integrazione delle superfici con un lato collassato.

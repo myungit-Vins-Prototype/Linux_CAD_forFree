@@ -744,6 +744,17 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         }
         registerDeclaredHistory(built, {base}, std::move(declared));
         return built;
+    } catch (const Kernel::BlendContourError &failure) {
+        // Gli indici del controllo si riferiscono al corpo scartato.
+        // Evita di attribuire il difetto a bordi vicini del corpo iniziale.
+        const auto hint = chamfer
+            ? QStringLiteral("Smusso non riuscito. I contorni si incrociano o si sovrappongono. "
+                             "Verifica lo spazio disponibile o riduci le distanze.")
+            : QStringLiteral("Raccordo non riuscito. I contorni si incrociano o si sovrappongono. "
+                             "Verifica lo spazio disponibile o riduci il raggio.");
+        setError(error, QStringLiteral("%1 Dettagli del risultato provvisorio — %2")
+                            .arg(hint, QString::fromUtf8(failure.what())));
+        return nullptr;
     } catch (const std::exception &failure) {
         setError(error, QStringLiteral("%1 non riuscito: %2%3").arg(chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo"),
                                                                  QString::fromUtf8(failure.what()), microFeatureHint(*base, edges)));

@@ -91,7 +91,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 30/12 [Piano e Loft](docs/piano-loft-pannelli.md). Inverti, quote in vista, snap associativo. Loft da Sezioni, intero, tratto o catena (112). Passo attivo, immagini in cima 150 px. Linux Release app e runner, Qt offscreen 114 OK al 100% e 150%. Mappa OK. CTest 124/124 alla ripetizione, un primo errore di chiusura pannello non riprodotto. Hardware e altri OS non provati. Integrazione 8c4668c 35/35, 33 PRT, 149/154. 150% OK Full HD, limite 533 px. 269 esterno R18 12/14.
 
-30/12 [219](docs/regressioni-219.md) [±3%](docs/varianti-prt.md) [G/O](docs/ultimi-prt.md) [12](docs/dodici-variazioni.md) 33/33 149/154. 716K 20CT. Valvola 2, exhaust 3.
+30/12 [219](docs/regressioni-219.md) [±3%](docs/varianti-prt.md) [G/O](docs/ultimi-prt.md) [12](docs/dodici-variazioni.md) 149/154 716K 20CT. [R18](docs/raccordo-18.md) 112/113 33/33 147/154 R1, R0,8 OK 717K 10CT.
 
 29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T](docs/schizzo-tagli.md) 26/26 715/715 Linux T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc CI OK. /tmp −14 GiB, verifiche-tmp-29.tar.zst senza ELF.
 

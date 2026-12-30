@@ -1,6 +1,7 @@
 #ifndef FORGECAD_FK_BLEND_H
 #define FORGECAD_FK_BLEND_H
 
+#include <stdexcept>
 #include <vector>
 
 #include "fk_topology.h"
@@ -59,6 +60,13 @@
 namespace ForgeCad::Kernel {
 
 class BodyHistory;
+
+// Incrocio o sovrapposizione accertati sul risultato provvisorio.
+// Non implica che il raggio sia impossibile con una diversa rifilatura.
+class BlendContourError final : public std::domain_error {
+public:
+    using std::domain_error::domain_error;
+};
 
 // Verifica topologica della selezione esplicita, senza costruire il raccordo.
 bool hasBlendZeroVertex(const Body &body, const std::vector<EdgeId> &edges);

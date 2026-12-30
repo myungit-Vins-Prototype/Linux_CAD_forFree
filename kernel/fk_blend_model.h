@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "fk_blend.h"
+#include "fk_body_check.h"
 #include "fk_precision.h"
 #include "fk_history.h"
 #include "fk_curve_algo.h"
@@ -17,6 +18,12 @@
 // Interno ai raccordi senza booleane (fk_blend_loop, fk_blend_surface): il
 // body come liste modificabili di Body::build, per la chirurgia topologica.
 namespace ForgeCad::Kernel::detail {
+
+[[noreturn]] inline void throwBlendIssue(const CheckIssue &issue) {
+    const auto message = "blendEdges: raccordo non valido (" + describe(issue.code) + ": " + issue.message + ")";
+    if (issue.code == CheckCode::LoopsCross) throw BlendContourError(message);
+    throw std::domain_error(message);
+}
 
 // Preparare prima tutti gli appoggi della catena. Convertire solo i
 // tratti rettilinei tra guide libere cambia i rifili comuni ai giunti.

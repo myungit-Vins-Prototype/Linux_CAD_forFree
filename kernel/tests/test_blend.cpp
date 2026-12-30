@@ -1947,6 +1947,34 @@ FK_TEST(MicroFeaturesOfLoftOffsetBodies) {
     FK_CHECK(findMicroFeatures(clean).empty());
 }
 
+// Il contatto del raccordo locale sul piano arriva sul foro a R=1.
+// Il percorso analitico può invece rifilare il raccordo contro il foro.
+FK_TEST(BlendContactCrossesHole) {
+    const Frame3 axis(Vec3(5,3,-1), Vec3(0,0,1), Vec3(1,0,0));
+    const Body body = booleanOperation(makeBox(Frame3(), 10, 10, 4), makeCylinder(axis, 2, 6),
+                                       BooleanOperation::Subtract);
+    const auto original = writeBodyBinary(body);
+    const EdgeId edge = nearestEdge(body, Vec3(5,0,4), linearResolution());
+    FK_CHECK(edge.valid());
+    if (!edge.valid()) return;
+    CheckOptions checks;
+    checks.loopCrossings = true;
+    FK_CHECK(checkBody(blendSurfaceChains(body, {edge}, 0.99, false), checks).empty());
+
+    BodyHistory history;
+    bool crossing = false;
+    try {
+        (void)blendSurfaceChains(body, {edge}, 1.01, false, nullptr, &history);
+    } catch (const BlendContourError &error) {
+        crossing = true;
+        FK_CHECK(std::string(error.what()).find("attraversa la faccia") != std::string::npos);
+    }
+    FK_CHECK(crossing);
+    FK_CHECK(history.resultSize(EntityKind::Face) == 0);
+    FK_CHECK(writeBodyBinary(body) == original);
+    FK_CHECK(checkBody(blendEdges(body, {edge}, 1.01, false), checks).empty());
+}
+
 // Due edge possono usare la stessa spline senza essere tangenti al nodo.
 // La continuazione non deve prendere la derivata destra su entrambi.
 FK_TEST(BlendSplitSeamPreservesKnotCorner) {

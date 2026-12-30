@@ -1466,10 +1466,7 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
         // Un raccordo locale che invade un altro contorno della faccia (i
         // contatti incrociano i bordi di un raccordo vicino): si spiega questo
         // invece dell'errore della booleana.
-        std::string crossing;
-        const auto note = [&](const std::domain_error &failure) {
-            if (crossing.empty() && std::string(failure.what()).find(describe(CheckCode::LoopsCross)) != std::string::npos) crossing = failure.what();
-        };
+        std::exception_ptr crossing;
         bool planar = true;
         for (EdgeId e : edges) planar = planar && isPlanarChainEdge(body, e);
         std::vector<ChamferSides> allSides;
@@ -1498,21 +1495,19 @@ Body blendEdgesWith(const Body &body, const std::vector<EdgeId> &selected, doubl
                         for (EdgeId e : runs) runSides.push_back(sidesOf(e));
                     if (runs.size() == edges.size()) return blendPlanarChains(body, runs, size, chamfer, sides ? &runSides : nullptr, FaceId(), history);
                 }
-            } catch (const std::domain_error &failure) {
-                note(failure);
-            }
+            } catch (const BlendContourError &) {
+                crossing = std::current_exception();
+            } catch (const std::domain_error &) {}
         }
         // Ultimo tentativo: la palla rotolante tra superfici qualsiasi (angoli
         // vivi a mitra, estremi contro facce qualsiasi).
         try {
             (void)surfaceChainRuns(body, edges, edges);  // eccezione se le catene non sono gestite
             return blendSurfaceChains(body, edges, size, chamfer, sides ? &allSides : nullptr, history);
-        } catch (const std::domain_error &failure) {
-            note(failure);
-        }
-        if (!crossing.empty())
-            throw std::domain_error("blendEdges: il raccordo arriva su un altro contorno della faccia (per esempio un raccordo vicino) e i "
-                                    "due andrebbero rifilati l'uno sull'altro: non ancora gestito. " + crossing);
+        } catch (const BlendContourError &) {
+            if (!crossing) throw;
+        } catch (const std::domain_error &) {}
+        if (crossing) std::rethrow_exception(crossing);
         throw;
     }
 }

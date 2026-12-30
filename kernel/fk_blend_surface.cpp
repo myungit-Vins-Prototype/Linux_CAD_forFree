@@ -5554,7 +5554,7 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
         return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, useGuide, boundaryMode,
                                            profile, propagate, trackContacts, consumeEnds, tangentRunout, stationary,
                                            reachFractions, acrossCorner, crease, true);
-    if (!issues.empty()) throw std::domain_error("blendEdges: raccordo non valido (" + describe(issues.front().code) + ": " + issues.front().message + ")");
+    if (!issues.empty()) detail::throwBlendIssue(issues.front());
     // computePCurves and all later checks must preserve actual controls,
     // parameter, UV maps and fixed budgets. This path performs no unify.
     detail::requireEmittedBlendMitres(result, mitreCertificates);
