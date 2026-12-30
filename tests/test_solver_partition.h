@@ -2,6 +2,7 @@
 #define FORGECAD_TEST_SOLVER_PARTITION_H
 
 #include "test_tangent_contacts.h"
+#include "cad_sketch_offset.h"
 
 #include "cad_document_read.h"
 #include <limits>
@@ -105,6 +106,38 @@ static void solverFiniteNumberTests() {
 // precedente; i controlli geometrici restano indipendenti dal confronto.
 static void solverPartitionTests(bool benchmark = false) {
     using namespace ForgeCad;
+    // La base del profilo si sposta mentre il cappello orizzontale
+    // vincola ancora la copia dell'offset nella posizione precedente.
+    for (double delta : {-.15, .15}) {
+        using namespace ForgeCad;
+        SketchObject s;
+        s.segments = {{{0,0},{0,10}},{{0,0},{3,0}}};
+        SketchOffset options;
+        options.distance = 1;
+        options.dimensioned = true;
+        require(offsetSketchEntities(s, {{0,0}}, options).error.isEmpty(), "offset del segmento verticale");
+        s.segments.append({s.segments[0].second, s.segments[2].second});
+        const auto add = [&](ConstraintType type, QVector<ConstraintRef> refs) {
+            s.geometricConstraints.append(makeConstraint(s, type, refs));
+        };
+        add(ConstraintType::Vertical, {{0,0,-1}});
+        add(ConstraintType::Distance, {{0,0,-1}});
+        add(ConstraintType::Coincident, {{0,0,0},{0,1,0}});
+        add(ConstraintType::Horizontal, {{0,3,-1}});
+        add(ConstraintType::Coincident, {{0,3,0},{0,0,1}});
+        add(ConstraintType::Coincident, {{0,3,1},{0,2,1}});
+        s.segments[1].first.ry() += delta;
+        s.segments[1].second.ry() += delta;
+        add(ConstraintType::Fix, {{0,1,-1}});
+        auto conflict = s;
+        const auto count = s.geometricConstraints.size();
+        require(solveSketch(s).ok && s.geometricConstraints.size() == count
+                && std::abs(s.segments[2].second.y() - (10 + delta)) < 1e-9,
+                "profilo e copia seguono la base senza perdere vincoli");
+        conflict.geometricConstraints.append(makeConstraint(conflict, ConstraintType::Fix, {{0,2,-1}}));
+        const auto before = conflict.segments;
+        require(!solveSketch(conflict).ok && conflict.segments == before, "copia fissa incompatibile, errore atomico");
+    }
     tangentContactTests();
     solverFiniteNumberTests();
     const bool wasSet = qEnvironmentVariableIsSet("FORGECAD_SOLVER_DENSE");

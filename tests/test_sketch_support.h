@@ -85,6 +85,32 @@ static void sketchSupportRegressions() {
         require(!resolveSketchSupport(ref,1,{},{islands},resolved,&error),"fra i coperchi nessuna associazione per vicinanza");
     }
 
+    // Due coperchi omonimi contrapposti. Il punto e' molto piu'
+    // vicino a quello inferiore, ma lo schizzo era rivolto verso +Z.
+    {
+        auto box = base;
+        box.forgeBody = std::make_shared<const Body>(*base.forgeBody);
+        auto history = makeHistory({}, *box.forgeBody);
+        FaceAliases labels(std::size_t(history.resultSize(EntityKind::Face)));
+        for (FaceId id : box.forgeBody->faces()) {
+            history.declareOrigins(EntityKind::Face, id.index, {});
+            const auto &plane = static_cast<const Plane &>(*box.forgeBody->face(id).surface);
+            if (std::abs(plane.frame().zDir().z()) > .99) labels[id.index] = {"cap.end"};
+        }
+        registerDeclaredHistory(box.forgeBody, {}, std::move(history), std::move(labels));
+        registerFeatureGenealogy(box, 0, {}, {});
+        auto ref = *support;
+        ref.point = faceReference(*box.forgeBody, top, Vec3(2,2,4));
+        ref.point.z = .1;
+        SketchFrame saved;
+        require(!ref.point.name.isEmpty() && !resolveSketchSupport(ref,1,{},{box},resolved,&error),
+                "nessuna scelta fra lati opposti senza verso");
+        require(resolveSketchSupport(ref,1,{},{box},resolved,&error,&saved) && resolved.face == top.index
+                && distance(resolved.point, Vec3(2,2,4)) < 1e-12, "appoggio scelto per verso e contorno");
+        ref.point.x = 6;
+        require(!resolveSketchSupport(ref,1,{},{box},resolved,&error,&saved), "nessun appoggio fuori contorno");
+    }
+
     auto legacyState = state;
     legacyState.sketches[0].support = std::make_shared<GeometryRef>(legacy);
     const auto legacyRoundTrip = [](const DocumentState &document, bool cache, bool preview = false, bool migrate = true) {

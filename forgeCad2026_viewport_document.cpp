@@ -2915,7 +2915,7 @@ static void followSupport(int index,int sketchIndex,QVector<SketchObject> &sketc
         else plane = feature.datumFrame;
     } else if (sketch.support) {
         ForgeCad::ResolvedRef resolved;
-        if (!ForgeCad::resolveSketchSupport(*sketch.support, extrusions_.size(), sketches_, extrusions_, resolved, &error) || !resolved.hasPlane)
+        if (!ForgeCad::resolveSketchSupport(*sketch.support, extrusions_.size(), sketches_, extrusions_, resolved, &error, &sketch.frame) || !resolved.hasPlane)
             error = error.isEmpty() ? QStringLiteral("La faccia di appoggio non e' piu' un piano risolvibile.") : error;
         else plane = ForgeCad::faceSketchFrame(resolved.point, resolved.direction, ForgeCad::Kernel::Vec3(0,0,1));
     }

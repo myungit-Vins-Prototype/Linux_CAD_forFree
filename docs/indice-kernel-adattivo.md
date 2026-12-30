@@ -1,5 +1,7 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+30/12/2026 · [Le dodici variazioni](dodici-variazioni.md). Diagnosi per quota, appoggi di Scatola, tangenze, offset, limiti geometrici di Valvola e del collettore.
+
 30/12/2026 · [Girante e Onion](ultimi-prt.md). Prolungamento di un bordo rifilato, doppia tangenza nello schizzo e integrazione delle superfici con un lato collassato.
 
 30/12/2026 · [Varianti dei 33 PRT](varianti-prt.md). Identità dei contorni, migrazione dei loft guidati, raccordi e prove di rigenerazione a ±3%.

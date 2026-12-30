@@ -268,7 +268,7 @@ QString prepareDrawingEditorModel(DocumentState &document,DrawingEditorModel &mo
                     checkedSupports.insert(source);
                     ResolvedRef support;
                     QString error;
-                    if (!resolveSketchSupport(*sketch.support,index,document.sketches,document.extrusions,support,&error)
+                    if (!resolveSketchSupport(*sketch.support,index,document.sketches,document.extrusions,support,&error, &sketch.frame)
                         || !support.hasPlane) {
                         sketch.supportError = error.isEmpty() ? QStringLiteral("Appoggio non planare.") : error;
                         continue;

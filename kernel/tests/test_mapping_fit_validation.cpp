@@ -165,3 +165,16 @@ FK_TEST(MappingFitCallbackErrorsAndCancellationDoNotPublish) {
     } catch (const OperationCancelled &) { cancelled = true; }
     FK_CHECK(cancelled && !called && !result && deviation == -17);
 }
+
+FK_TEST(MappingFitRepresentableNarrowSpan) {
+    for (int degree : {3, 5}) for (int ulps : {32, 64}) {
+        const double knot = 1. + ulps * std::numeric_limits<double>::epsilon();
+        double deviation = 0;
+        const auto surface = detail::fitMappingSurface({0, 1, knot, 2}, {0, 1}, planarValue, {},
+                                                       tolerance, deviation, .01, degree);
+        FK_CHECK(surface && deviation <= tolerance);
+        for (double t : {1., (1. + knot) / 2., knot})
+            FK_CHECK(distance(surface->point(t, .5), planarValue(t, .5)) <= tolerance);
+        expectRejected(planarValue, {}, degree, {0, 1, std::nextafter(1., 2.), 2});
+    }
+}

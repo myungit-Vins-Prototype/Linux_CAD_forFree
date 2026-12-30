@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <utility>
 
 #include "cad_curve_solver.h"
 #include "cad_kernel.h"
@@ -290,6 +291,7 @@ QVector<ConstraintRef> ordered(const SketchObject &sketch, QVector<ConstraintRef
 struct TangentContact {
     bool found = false;
     ConstraintRef first, second;  // i punti coincidenti della prima e della seconda entita'
+    bool mutual = false;
 };
 
 bool onTangentShape(const SketchObject &sketch, const ConstraintRef &point, const ConstraintRef &entity) {
@@ -329,9 +331,19 @@ TangentContact tangentContact(const SketchObject &sketch, const SketchConstraint
         const auto &circle = a == Shape::Line ? c.second : c.first;
         const auto tool = sketch.curves.at(circle.element).tool;
         if (line.kind == 0 && (tool == DrawingTool::Circle || tool == DrawingTool::Arc)) {
-            for (const auto &k : sketch.geometricConstraints)
-                if (k.type == ConstraintType::PointOnCurve && k.second == circle && onTangentShape(sketch, k.first, line))
-                    return {true, k.first, k.first};
+            ConstraintRef onCircle, onLine;
+            for (const auto &k : sketch.geometricConstraints) {
+                if (k.type != ConstraintType::PointOnCurve) continue;
+                if (k.second == circle && onTangentShape(sketch, k.first, line)) onCircle = k.first;
+                if (k.second == line && onTangentShape(sketch, k.first, circle)) onLine = k.first;
+            }
+            // Una retta tangente ha un unico punto in comune con il cerchio.
+            // Se entrambi gli estremi sono dichiarati sul supporto opposto,
+            // devono coincidere anche lungo la tangente.
+            if (onCircle.kind >= 0 && onLine.kind >= 0)
+                return a == Shape::Line ? TangentContact{true, onCircle, onLine, true}
+                                        : TangentContact{true, onLine, onCircle, true};
+            if (onCircle.kind >= 0) return {true, onCircle, onCircle};
         }
     }
     // La coincidenza e' transitiva: gli estremi possono condividere un punto
@@ -946,6 +958,10 @@ void equations(const System &s, const SketchConstraint &c, QVector<double> &out,
             s.circle(lineFirst ? c.second : c.first, center, r);
             const QPointF d = q1 - q0, touch = s.refPoint(lineFirst ? found.second : found.first);
             out << dot(d, center - touch) / std::max(length(d), 1e-300);
+            if (found.mutual) {
+                const auto other = s.refPoint(lineFirst ? found.first : found.second);
+                out << dot(d, other - touch) / std::max(length(d), 1e-300);
+            }
             return;
         }
         if (found.found) {
@@ -1904,7 +1920,7 @@ QSet<int> rigidCurvePoints(const System &system, const SketchObject &sketch) {
 }
 
 QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, const QVector<PointTarget> &targets,
-                           bool gauges) {
+                           bool gauges, QVector<TangentContact> *mutual = nullptr) {
     QVector<const SketchConstraint *> active;
     for (const SketchConstraint &c : sketch.geometricConstraints)
         if (wellFormed(sketch, c)) active.append(&c);
@@ -1928,6 +1944,11 @@ QVector<Block> buildBlocks(const System &system, const SketchObject &sketch, con
             system.centerDependencies(c->second, block.points);
         }
         const TangentContact contact = tangentContact(sketch, *c);
+        if (contact.mutual) {
+            if (mutual) mutual->append(contact);
+            system.pointDependencies(contact.first, block.points);
+            system.pointDependencies(contact.second, block.points);
+        }
         int separationSide = 0;
         if (minimumCircularDimension(c->type) && c->value > 0.0) {
             QPointF p, q;
@@ -2547,6 +2568,25 @@ static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<Point
             for(const auto &c:constraints) if(c.type==ConstraintType::Offset)
                 for(const auto &r:c.offset.copies) work.geometricConstraints.append(makeConstraint(work,ConstraintType::Fix,{r}));
             result=solveSketchGeometry(work,targets);
+            if (!result.ok && pass == 0 && targets.isEmpty()) {
+                // Dopo lo spostamento di una sorgente associativa le copie
+                // rigide descrivono ancora il profilo precedente. Ricavare
+                // una stima delle sole sorgenti prima di rifare l'offset.
+                SketchObject seed = work;
+                const auto usesCopy = [&](const SketchConstraint &constraint) {
+                    for (const auto &offset : constraints) if (offset.type == ConstraintType::Offset)
+                        for (const auto &copy : offset.offset.copies)
+                            if (refersTo(constraint, copy.kind, copy.element)) return true;
+                    return false;
+                };
+                seed.geometricConstraints.clear();
+                for (const auto &constraint : work.geometricConstraints)
+                    if (!usesCopy(constraint)) seed.geometricConstraints.append(constraint);
+                if (!solveSketchGeometry(seed, {}).ok) return result;
+                seed.geometricConstraints = constraints;
+                work = std::move(seed);
+                continue; // Soltanto un passo completo può accettare il risultato.
+            }
             if(!result.ok) return result;
             int at=0;
             for(auto &c:constraints) if(c.type!=ConstraintType::Offset && at<ordinary) c=work.geometricConstraints[at++];
@@ -2629,7 +2669,8 @@ static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<Point
         if (!fixed.contains(k / 2)) { columnMap[k] = int(freeColumns.size()); freeColumns.append(k); }
     const int n = int(freeColumns.size());
     QVector<Block> blocks;
-    auto all = buildBlocks(system, sketch, targets, false);
+    QVector<TangentContact> mutual;
+    auto all = buildBlocks(system, sketch, targets, false, &mutual);
     blocks.reserve(all.size());
     for (Block &block : all) {
         bool variable = false, touchesRigid = false;
@@ -2664,6 +2705,31 @@ static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<Point
     };
     QVector<double> r;
     residuals(r);
+    // Se basta riportare gli estremi liberi degli archi sul punto di
+    // tangenza già determinato, evitare un passo globale su profili con
+    // gradi di libertà residui. Accettare solo dopo la verifica completa.
+    if (!mutual.isEmpty() && targets.isEmpty() && norm(r) > tolerance) {
+        const auto before = x;
+        bool moved = false;
+        for (const auto &contact : std::as_const(mutual)) {
+            const bool lineFirst = contact.first.kind == 0;
+            const auto &arc = lineFirst ? contact.second : contact.first;
+            const int index = system.pointIndex(arc);
+            if (fixed.contains(index)) continue;
+            const auto p = system.refPoint(lineFirst ? contact.first : contact.second);
+            const double radius = length(p - system.point(system.curvePoint(arc.element, 0)));
+            if (length(p - system.point(index)) > std::sqrt(tolerance * (2 * radius + tolerance))) continue;
+            x[2 * index] = p.x();
+            x[2 * index + 1] = p.y();
+            moved = true;
+        }
+        if (moved) {
+            QVector<double> trial;
+            residuals(trial);
+            if (norm(trial) <= tolerance) r = std::move(trial);
+            else x = before;
+        }
+    }
     const int m = r.size();
     for (int iteration = 0; iteration < 100; ++iteration) {
         result.iterations = iteration;

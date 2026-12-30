@@ -73,6 +73,29 @@ static void tangentContactTests() {
                 require(constraintError(solved,c) < 1e-9 * scale, "tangenza transitiva: tutti i vincoli rispettati");
             ++cases;
         }
+    for (int dense : {0, 1}) for (bool reversed : {false, true}) {
+        qputenv("FORGECAD_SOLVER_DENSE", QByteArray::number(dense));
+        auto pair = fixture(1, 0, 0, reversed);
+        for (auto &c : pair.geometricConstraints)
+            if (c.type == ConstraintType::Coincident)
+                c = makeConstraint(pair, ConstraintType::PointOnCurve, {{0,0,0}, {1,0,-1}});
+        pair.geometricConstraints.append(makeConstraint(pair, ConstraintType::PointOnCurve, {{1,0,2}, {0,0,-1}}));
+        pair.segments[0].first.rx() += 7e-6;
+        pair.segments[0].second = pair.segments[0].first - QPointF(5,0);
+        require(solveSketch(pair).ok && QLineF(pair.segments[0].first, pair.curves[0].controlPoints[2]).length() < 1e-10,
+                "incidenze reciproche: nessun vuoto lungo la tangente");
+        // Con un profilo libero, chiudere il piccolo scarto sull'arco
+        // senza traslare anche la retta e il centro del cerchio.
+        pair.geometricConstraints.removeIf([](const auto &c) { return c.type == ConstraintType::Fix; });
+        pair.segments[0] = {QPointF(12,2), QPointF(7,2)};
+        pair.curves[0].controlPoints[2] = QPointF(12 + 2e-6, 2);
+        const auto before = pair.segments;
+        require(solveSketch(pair).ok && pair.segments == before
+                && pair.curves[0].controlPoints[0] == QPointF(12,-8)
+                && pair.curves[0].controlPoints[2] == before[0].first,
+                "incidenze reciproche: la chiusura locale conserva il profilo libero");
+        ++cases;
+    }
     // Un punto vicino non autorizza a inventare una coincidenza.
     auto unrelated = fixture(1,0,1,false);
     for (qsizetype i = unrelated.geometricConstraints.size(); i-- > 0;)

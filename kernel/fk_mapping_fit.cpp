@@ -81,7 +81,12 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
         const auto k = std::size_t(it - grid.begin());
         const double left = k ? t - grid[k - 1] : 0., right = k + 1 < grid.size() ? grid[k + 1] - t : 0.;
         const double width = side < 0 ? left : side > 0 ? right : std::min(left, right);
-        const double h = derivativeFraction * width;
+        // Un passo sub-ULP può distinguere t da t+h, ma far coincidere
+        // due campioni successivi. In quel caso distribuire i cinque
+        // campioni nella stessa campata, conservando i nodi del fit.
+        const double requested = derivativeFraction * width;
+        const double h = requested <= std::numeric_limits<double>::epsilon() * std::abs(t)
+                       ? width / 8. : requested;
         require(h > 0 && t + h != t && t - h != t, "Deformazione: campata numericamente degenere.");
         Stencil out;
         if (side) {
@@ -97,6 +102,8 @@ SurfacePtr fitMappingSurface(std::vector<double> us, std::vector<double> vs,
                 out.weights[i] = c[i] / (12 * h);
             }
         }
+        for (int i = 1; i < 5; ++i)
+            require(out.positions[i] != out.positions[i - 1], "Deformazione: campata numericamente degenere.");
         return out;
     };
     // Derivate da un lato solo sui nodi sorgenti; altrove il lato non conta.

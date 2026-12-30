@@ -89,7 +89,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-30/12 [219](docs/regressioni-219.md) 41/41. [Varianti](docs/varianti-prt.md) 142/154 + 12/12. [Ultimi](docs/ultimi-prt.md) 33/33, 716K/22CT, volumi OK.
+30/12 [219](docs/regressioni-219.md) [±3%](docs/varianti-prt.md) [G/O](docs/ultimi-prt.md) [12](docs/dodici-variazioni.md) 33/33 149/154. 716K 20CT. Valvola 2, exhaust 3.
 
 29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T](docs/schizzo-tagli.md) 26/26 715/715 Linux T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc CI OK. /tmp −14 GiB, verifiche-tmp-29.tar.zst senza ELF.
 

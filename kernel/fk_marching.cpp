@@ -655,7 +655,12 @@ bool Marcher::firstCrossing(const Params &from, const Params &to, double &fracti
                 limit = isLimit;
             }
         };
-        const std::vector<double> breaks = surfaceBreaks(surface, isU, {lo, hi});
+        // Il passo predetto può iniziare e finire oltre un limite
+        // rifilato. Richiedere i nodi solo nell'interno del dominio,
+        // lasciando al controllo seguente gli arresti agli estremi.
+        const Interval span = periodic ? Interval{lo, hi}
+                                       : Interval{std::max(lo, domain.lo), std::min(hi, domain.hi)};
+        const auto breaks = span.lo < span.hi ? surfaceBreaks(surface, isU, span) : std::vector<double>{};
         for (double c : breaks) {
             cancellationPoint();
             // I limiti si trattano sotto con il flag di arresto. Se il

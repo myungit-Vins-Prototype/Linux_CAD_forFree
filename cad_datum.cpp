@@ -186,7 +186,8 @@ bool sketchReferenceResolved(const SketchObject &sketch, const ConstraintRef &re
 }
 
 bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, ResolvedRef &r, QString *error,
-                      bool sketchSupport = false, GeometryRefTopology topology = GeometryRefTopology::Legacy) {
+                      bool sketchSupport = false, GeometryRefTopology topology = GeometryRefTopology::Legacy,
+                      const SketchFrame *previous = nullptr) {
     const Vec3 p(reference.x, reference.y, reference.z);
     if (kind == 3) {
         TopologyReferenceResolution resolution;
@@ -217,22 +218,31 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
     const double tolerance = 1e-6 * std::max(1.0, box.diagonal());
     TopologyReferenceResolution resolution;
     FaceId best = resolveFaceReference(body, reference, 1e3 * tolerance, ReferenceState::Same, &resolution);
-    // Se il piano trasla, il punto salvato non giace più su nessuno
-    // dei pezzi omonimi. Solo con un unico piano orientato si può ripetere
-    // la risoluzione nominale proiettando il punto su quel piano. Il normale
-    // controllo dei contorni deve ancora individuare un solo pezzo.
-    if (sketchSupport && resolution.method == TopologyResolutionMethod::Ambiguous
-        && reference.geometry == int(SurfaceType::Plane) && !reference.name.isEmpty()) {
+    // La parete interna di un guscio e il coperchio esterno possono
+    // ereditare lo stesso nome. Per uno schizzo già appoggiato, il verso
+    // salvato distingue i due lati anche se traslano oltre il vecchio punto.
+    if (sketchSupport && reference.geometry == int(SurfaceType::Plane) && !reference.name.isEmpty()
+        && (resolution.method == TopologyResolutionMethod::Ambiguous || (previous && best.valid()))) {
         const auto names = elementNamesOf(body);
         const auto faces = names ? names->find(EntityKind::Face, reference.name.toStdString()) : std::vector<int>{};
         std::optional<Vec3> normal;
         Vec3 projected;
+        bool opposite = false;
         const auto samePlane = [&](int index) {
             const auto &face = body.face(FaceId(index));
             const auto *plane = dynamic_cast<const Plane *>(face.surface.get());
             if (!plane) return false;
             const auto &frame = plane->frame();
             const auto n = face.sense ? frame.zDir() : -frame.zDir();
+            if (previous) {
+                const auto &z = previous->normal;
+                const Vec3 saved(z[0], z[1], z[2]);
+                if (norm(saved + n) <= angularResolution()) {
+                    opposite = true;
+                    return true;
+                }
+                if (!(norm(saved - n) <= angularResolution())) return false;
+            }
             if (!normal) {
                 normal = n;
                 projected = p - dot(p - frame.origin(), n) * n;
@@ -241,10 +251,17 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
             return norm(*normal - n) <= angularResolution()
                 && std::abs(dot(projected - frame.origin(), n)) <= linearResolution();
         };
-        if (faces.size() > 1 && std::all_of(faces.begin(), faces.end(), samePlane)) {
+        if (faces.size() > 1 && std::all_of(faces.begin(), faces.end(), samePlane) && normal) {
             auto moved = reference;
             moved.x = projected.x(); moved.y = projected.y(); moved.z = projected.z();
             best = resolveFaceReference(body, moved, 1e3 * tolerance, ReferenceState::Same, &resolution);
+            if (opposite && best.valid() && resolution.method == TopologyResolutionMethod::Name) {
+                const auto &face = body.face(best);
+                const auto &axis = static_cast<const Plane &>(*face.surface).frame().zDir();
+                if (norm(*normal - (face.sense ? axis : -axis)) > angularResolution()
+                    || faceReference(body, best, projected).context != reference.context)
+                    resolution.method = TopologyResolutionMethod::Ambiguous;
+            }
         }
     }
     // Un appoggio nominato non puo' cambiare piano per un indice riusato
@@ -366,7 +383,8 @@ int geometryRefRoles(const GeometryRef &ref, const QVector<SketchObject> &sketch
 }
 
 bool resolveSketchSupport(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches,
-                          const QVector<ExtrusionObject> &bodies, ResolvedRef &resolved, QString *error) {
+                          const QVector<ExtrusionObject> &bodies, ResolvedRef &resolved, QString *error,
+                          const SketchFrame *previous) {
     if (ref.kind != 5) return resolveGeometryRef(ref, owner, sketches, bodies, resolved, error);
     resolved = {};
     const int index = referenceBody(ref, owner, bodies);
@@ -375,7 +393,7 @@ bool resolveSketchSupport(const GeometryRef &ref, int owner, const QVector<Sketc
         return false;
     }
     try {
-        return resolveForgeBody(*bodies.at(index).forgeBody, ref.kind, ref.point, resolved, error, true);
+        return resolveForgeBody(*bodies.at(index).forgeBody, ref.kind, ref.point, resolved, error, true, GeometryRefTopology::Legacy, previous);
     } catch (const std::exception &failure) {
         setError(error, QString::fromUtf8(failure.what()));
         return false;

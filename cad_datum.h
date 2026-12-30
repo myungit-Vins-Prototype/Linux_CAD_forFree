@@ -54,7 +54,8 @@ bool resolveGeometryRef(const GeometryRef &ref, int owner, const QVector<SketchO
 // una risoluzione genealogica univoca; mai un piano sostitutivo per indice
 // o prossimita'. Piani di origine/datum e facce legacy restano compatibili.
 bool resolveSketchSupport(const GeometryRef &ref, int owner, const QVector<SketchObject> &sketches,
-                          const QVector<ExtrusionObject> &bodies, ResolvedRef &resolved, QString *error);
+                          const QVector<ExtrusionObject> &bodies, ResolvedRef &resolved, QString *error,
+                          const SketchFrame *previous = nullptr);
 
 // Tratti esatti di un riferimento curva, usato per intero: lo spigolo del
 // corpo (la sua curva sul suo intervallo), l'entita' dello schizzo (il

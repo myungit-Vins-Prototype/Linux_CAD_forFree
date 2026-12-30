@@ -477,7 +477,7 @@ QString refreshVariantSketch(SketchObject &sketch, const QVector<SketchObject> &
         } else {
             ResolvedRef resolved;
             QString error;
-            if (!resolveSketchSupport(*sketch.support, b.size(), s, b, resolved, &error) || !resolved.hasPlane)
+            if (!resolveSketchSupport(*sketch.support, b.size(), s, b, resolved, &error, &sketch.frame) || !resolved.hasPlane)
                 return error.isEmpty() ? QStringLiteral("Appoggio non planare") : error;
             plane = faceSketchFrame(resolved.point, resolved.direction);
         }
