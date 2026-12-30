@@ -3961,8 +3961,11 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 // Una mitra tra raccordi quasi coincidenti sarebbe degenere.
                 const double passage = std::max(1e-9 * scale, kSplitPassageTolerance);
                 if (distance(sa.row[0].p, sb.row[0].p) <= passage && distance(sa.row[2].p, sb.row[2].p) <= passage) continue;
-                if (a.a != b.a)
-                    throw std::domain_error("blendEdges: passaggio tangente sul primo supporto non coincidente");
+                // Come per MitreA, il contatto comune può stare sul
+                // secondo supporto. La mitra va risolta sull'altra fila.
+                if (a.a != b.a && a.b != b.b)
+                    throw std::domain_error("blendEdges: passaggio tangente senza supporto comune");
+                m.commonB = a.a != b.a;
                 b.startOnC = EdgeId();  // il giunto non e' piu' una sezione comune
             } else {
                 continue;
@@ -4650,10 +4653,15 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
                 Xp[0] = t0, Xp[1] = 1.0, Xp[2] = s0, Xp[3] = w0;
             }
             const double mitreTolerance = std::max({kFitTolerance(), a.fit.error, b.fit.error});
-            gamma = traceBlendMitre(*surfA, *surfB, mitre->tA0, mitre->tA1, Xp, scale, mitreTolerance);
-            {
+            const double admissibleMitreGap = std::max(linearResolution(), 0.01 * size);
+            // Un primo nodo troppo vicino alla tangenza può convergere
+            // sul ramo sbagliato. Ritracciare da un nodo meno singolare
+            // solo se la mitra sarebbe respinta, con gli stessi limiti.
+            for (bool retreat : {false,true}) {
+                gamma = traceBlendMitre(*surfA, *surfB, mitre->tA0, mitre->tA1, Xp, scale, mitreTolerance, retreat);
                 const Vec3 end = gamma.curve->point(gamma.range.hi), begin = gamma.curve->point(gamma.range.lo);
                 gamma.gap = std::max({gamma.gap, distance(end, X), distance(begin, pA)});
+                if (!std::isfinite(gamma.gap) || gamma.gap <= admissibleMitreGap || gamma.certificateBudget > 0.) break;
             }
             // Lo scarto gia' misurato dalla continuazione non deve diventare
             // una tolleranza arbitraria dell'edge. Una cubica instabile vicino
@@ -4661,7 +4669,6 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             // produrre SP-curve fuori dalla pezza e triangoli attraverso il
             // modello. Applica anche qui il limite relativo al raggio usato
             // per gli altri contatti approssimati, prima di costruire il B-rep.
-            const double admissibleMitreGap = std::max(linearResolution(), 0.01 * size);
             if (!std::isfinite(gamma.gap) || gamma.gap > admissibleMitreGap)
                 throw std::domain_error("blendEdges: raccordo non valido nell'angolo: scarto "
                     + std::to_string(gamma.gap) + " mm oltre il limite "
@@ -5798,6 +5805,30 @@ std::optional<Body> detail::blendJunctions(const Body &body, const std::vector<E
 
 static Body blendSurfaceChainsAttempts(const Body &input, const std::vector<EdgeId> &selected, double size, bool chamfer,
                         const std::vector<ChamferSides> *sides, BodyHistory *history, const BlendProfileSpec *profile, bool propagate, bool trackContacts) {
+    // Su un coperchio piano con fianchi suddivisi la sezione normale
+    // al vecchio spigolo può introdurre un pezzo di passaggio artificiale.
+    // La guida intrinseca taglia entrambe le fasce sulla stessa cucitura.
+    // La prova ordinaria resta disponibile se la guida non è regolare.
+    bool preferGuide = false;
+    if (!chamfer && !profile && propagate) for (EdgeId id : selected) {
+        if (input.isLaminar(id)) continue;
+        const auto &edge = input.edge(id);
+        for (FinId use : {edge.forward, edge.backward}) {
+            if (input.face(input.finFace(use)).surface->type() != SurfaceType::Plane) continue;
+            const auto side = input.finFace(input.otherFin(use));
+            if (input.face(side).surface->type() != SurfaceType::BSpline) continue;
+            const auto next = input.fin(use).next;
+            if (input.isLaminar(input.fin(next).edge)) continue;
+            const auto adjacent = input.finFace(input.otherFin(next));
+            if (side != adjacent && input.face(adjacent).surface->type() == SurfaceType::BSpline)
+                preferGuide = true;
+        }
+    }
+    if (preferGuide) {
+        try {
+            return blendSurfaceChainsWithGuide(input, selected, size, false, sides, history, true, false, profile, propagate, trackContacts);
+        } catch (const std::domain_error &) {}
+    }
     try {
         // Una torsione dell'appoggio può invertire la proiezione della calotta.
         // Avvicinare il taglio al solo vertice interessato e ricalcolare le
@@ -5826,7 +5857,7 @@ static Body blendSurfaceChainsAttempts(const Body &input, const std::vector<Edge
             guided = guided || (a == SurfaceType::Plane && b == SurfaceType::BSpline) || (b == SurfaceType::Plane && a == SurfaceType::BSpline);
             boundary = boundary || input.edge(e).curve->type() == CurveType::BSpline;
         }
-        if (guided) {
+        if (guided && !preferGuide) {
             try {
                 return blendSurfaceChainsWithGuide(input, selected, size, chamfer, sides, history, true, false, profile, propagate, trackContacts);
             } catch (const std::domain_error &) {

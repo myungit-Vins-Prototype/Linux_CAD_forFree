@@ -71,9 +71,7 @@ ctest --test-dir forgecad-release --output-on-failure
   tollerante1,475e-7. Recupero app conservato; nessuna garanzia globale. [Prove](docs/review-boolean-order-tabs-2026-11-17.md).
 - 18/12 [Raggio](docs/raggio-poliedri.md) Release, 180 test, piega curva e UV. Fionda G1 1,80.
   Raccordi liberi, sformo, collasso nello svuotamento e contorni apparenti parziali. Reti U/V Coons G0, non Gordon G1/G2. Poli campionati senza prova globale di assenza di auto-intersezioni.
-- Riferimenti 57–59 indistinguibili dalle cache automatiche nascosti fino a riconversione. La promozione conserva i vincoli senza duplicarli. Per migrare tavole senza cache aprire prima con
-  la geometria storica e salvare la tavola migrata; riferimenti assenti o spostati possono richiedere verifica, senza
-  riaggancio per prossimità.
+- Riferimenti 57–59 indistinti dalle cache automatiche nascosti fino a riconversione. Promozione conserva i vincoli senza duplicati. Tavole senza cache da riaprire con geometria storica e risalvare. Verificare riferimenti assenti o spostati, senza riaggancio per prossimità.
 - Review del 2 novembre: B8 irrobustito e verificato con reingresso iniettato, senza evento normale riprodotto;
   Orfane/semplificazioni proposte. GL/pan Wayland/XCB; macOS/altri Qt/OCCT e CI storiche non ricertificati.
 - Accelerazione: 10× globale non dimostrato. Lock cooperativi, senza autenticazione di rete. ZIP x64/runner, Wine/DXVK PASS.
@@ -87,11 +85,15 @@ ctest --test-dir forgecad-release --output-on-failure
   Tavola Loft. HLR .005 e snap NURBS, codec15/31. Quota 101,04 mm ricollegata nell’ultima copia, ID/posizione=. Rel dal menu verificata, 7 suite, UI e mappa OK.
   Hook: pieghe/unione/codec65, punta G1, influenza25% riduce rigonfiamento, limiti pezze OK. [Dettagli](docs/loft-hook-2026-11-04.md).
 
+- Prima di ogni commit kernel ricostruire i 33 PRT su copie.
+
 ## Interventi recenti
 
-28/12 [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) Svuota L 3 CT, 138/138, Qt + Wayland. Pezzi comuni 138+60/198. CI geometria su tre sistemi. Sformo raggio costante formato 110, 24 casi e Qt. 60 chiusure con quota.
+30/12 [219](docs/regressioni-219.md) 41/41. [Varianti](docs/varianti-prt.md) 142/154 + 12/12. [Ultimi](docs/ultimi-prt.md) 33/33, 716K/22CT, volumi OK.
 
-27/12 [Stress](docs/consolidamento-kernel.md) 13/14. 23 PRT 32→23 err, Scatola 17/17. Sweep 38/38+220/220. 10k OK, 7k+3k 6→0 ×3. L304+1 GL. Prec. 6480×5, L24CT no GUI. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. L653K/34CT. V5 rb1616 G937 V9 E2 384/570 V10 T11 66/66. 4576/6480+36/72. 44+16. L685K 305+GL Qt SAN PRT23=18err.
+29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T](docs/schizzo-tagli.md) 26/26 715/715 Linux T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc CI OK. /tmp −14 GiB, verifiche-tmp-29.tar.zst senza ELF.
+
+27/12 [Stress](docs/consolidamento-kernel.md) 13/14. PRT23 32→23, Scatola17/17. Sweep38+220 OK. 10k OK, 10k 6→0 ×3. L304+GL. Prec.6480×5 L24CT no GUI. CI 0f9758d 4/5 R4 143. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. L653K/34CT. V5 rb1616 G937 V9 E2 384/570 V10 T11 66/66. 4576/6480+36/72. 44+16. L685K 305+GL Qt SAN PRT23=18err.
 
 26/12 [Raggio](docs/raggio-selezione.md). Svuota, Rimuovi, filtro G1. Cesto E244–247 divergenti, Spigoli del foro +3/+2 e R1 OK su Raccordo 14 ricostruito. fillet_suggestions, test_fillet_selection_review. Dettagli in colonna, E248 e scroll OK. Release Linux 73+1 CT (runner -O0), 200%, GL virtuale, mappa OK. Desktop fisico/Mac/Win aperti.
 
@@ -107,8 +109,6 @@ ctest --test-dir forgecad-release --output-on-failure
 
 25/12 [Aree racchiuse dello schizzo](docs/aree-schizzo.md) per Estrusione/Rivoluzione, 0.2.0 Alpha. kernel/fk_arrangement, cad_sketch_regions, viewport_regions, formato 102. Riferimenti per lati, mai per vicinanza. `windingNumber` robusto vicino al bordo. Release, 287 CTest, 1 saltato (OpenGL), kernel compreso. Offscreen, desktop e Win/Mac da provare.
 
-24/12 [Verso e sottrazione automatica](docs/estrusione-verso-e-sottrazione.md) Estrusione/Rivoluzione 0.2.0 Alpha. Maniglia oltre piano, `mergeCutOnOverlap` da volume comune, priorità manuale. OK riusa anteprima anche in fusione automatica. 207 CT app offscreen, desktop/Win/Mac aperti.
-
-[Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
+[Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).
 [Verifiche di novembre](docs/history/claude-verifiche-novembre-2026.md).

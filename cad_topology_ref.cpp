@@ -2,6 +2,7 @@
 #include "cad_geometry_refs.h"
 
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <limits>
 #include <map>
@@ -14,6 +15,16 @@
 #include "fk_curve_algo.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
+
+struct EdgeIdentity {
+    using Sides = std::vector<std::array<std::string,3>>;
+    QString name;
+    Sides sides;
+    ForgeCad::Kernel::Vec3 start, end, middle;
+    std::array<std::vector<std::string>,2> aliases;
+    ForgeCad::Kernel::Vec3 groupCenter{};
+    int groupSize = 1;
+};
 
 namespace ForgeCad {
 namespace {
@@ -159,8 +170,12 @@ Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const 
             } catch (const std::exception &) {
             }
         }
-        if (candidates.size() == 1) return finish(candidates.front(), TopologyResolutionMethod::Name);
-        if (candidates.size() > 1) {
+        if (kind == EntityKind::Edge && candidates.empty())
+            return finish({}, TopologyResolutionMethod::Missing, 0,
+                          QStringLiteral("Nessuno spigolo omonimo ha il tipo di curva salvato."));
+        if (candidates.size() == 1 && (kind != EntityKind::Edge || named.size() == 1))
+            return finish(candidates.front(), TopologyResolutionMethod::Name);
+        if (!candidates.empty()) {
             Id best;
             int bestTier = 3, onCount = 0, carriers = 0;
             bool complete = true;
@@ -182,6 +197,14 @@ Id resolve(const Body &body, EntityKind kind, const EdgePoint &reference, const 
             if (followEndpoint && persistent && state == ReferenceState::Same && !compact && complete
                 && onCount == 0 && carriers == 1 && best.valid() && contextMatches(best))
                 return finish(best, TopologyResolutionMethod::Name, int(candidates.size()));
+            // La vicinanza a un tratto omonimo non dimostra che sia
+            // sopravvissuto il tratto selezionato. Vale il dominio rifilato.
+            if (kind == EntityKind::Edge && onCount > 1)
+                return finish({}, TopologyResolutionMethod::Ambiguous, onCount,
+                    QStringLiteral("Il punto appartiene a più spigoli omonimi."));
+            if (kind == EntityKind::Edge && !onCount)
+                return finish({}, TopologyResolutionMethod::Missing, 0,
+                    QStringLiteral("Spigolo «%1» perso: nessun tratto omonimo contiene il punto salvato.").arg(reference.name));
             if (compact && onCount != 1)
                 return finish({}, TopologyResolutionMethod::Ambiguous, int(candidates.size()),
                     QStringLiteral("Alias topologico compatto ambiguo: %1 entità per «%2».")
@@ -431,6 +454,113 @@ bool reportMissingProfileSide(const Body &body, int kind, const EdgePoint &refer
     return true;
 }
 
+// Ordinare le facce ma non i vicini. Il verso del contorno distingue le copie speculari e le estremità di estrusione.
+EdgeIdentity::Sides edgeSides(const Body &body, const ElementNames &names, EdgeId id) {
+    EdgeIdentity::Sides sides;
+    const auto &edge = body.edge(id);
+    for (FinId fin : {edge.forward, edge.backward}) {
+        if (!fin.valid()) continue;
+        const auto &use = body.fin(fin);
+        const auto neighbour = [&](FinId adjacent) {
+            return names.primary(EntityKind::Edge, body.fin(adjacent).edge.index);
+        };
+        auto face = names.primary(EntityKind::Face, body.finFace(fin).index);
+        if (face.empty()) return {};
+        sides.push_back({face, neighbour(use.previous), neighbour(use.next)});
+    }
+    std::sort(sides.begin(), sides.end());
+    return sides;
+}
+
+void rememberIdentity(const Body &body, EdgeId edge, EdgePoint &ref) {
+    ref.edgeIdentity.reset();
+    if (ref.name.isEmpty() || isCompactName(ref.name)) return;
+    const auto names = elementNamesOf(body);
+    if (!names) return;
+    const auto ids = names->find(EntityKind::Edge, ref.name.toStdString());
+    if (ids.size() < 2) return;
+    auto sides = edgeSides(body, *names, edge);
+    if (sides.empty()) return;
+    const auto &e = body.edge(edge);
+    EdgeIdentity key{ref.name, std::move(sides), e.curve->point(e.range.lo), e.curve->point(e.range.hi),
+                     e.curve->point(.5*(e.range.lo+e.range.hi)), {}};
+    if (e.forward.valid() && e.backward.valid()) {
+        key.aliases[0] = names->faces.at(body.finFace(e.forward).index);
+        key.aliases[1] = names->faces.at(body.finFace(e.backward).index);
+    }
+    // Le copie di una ripetizione possono avere anche i vicini
+    // identici. In quel caso si verifica che punto centrale ed
+    // estremi seguano la traslazione del baricentro del gruppo.
+    key.groupCenter = key.middle;
+    for (int index : ids) {
+        const EdgeId other(index);
+        if (other == edge || !body.contains(other)) continue;
+        const auto &candidate = body.edge(other);
+        if (candidate.curve->type() != e.curve->type() || edgeContext(body,other) != ref.context ||
+            edgeSides(body,*names,other) != key.sides) continue;
+        const auto mid = candidate.curve->point(.5*(candidate.range.lo+candidate.range.hi));
+        if (distance(mid,key.middle) <= linearResolution()) return;
+        key.groupCenter += mid;
+        ++key.groupSize;
+    }
+    key.groupCenter = key.groupCenter / double(key.groupSize);
+    ref.edgeIdentity = std::make_shared<EdgeIdentity>(std::move(key));
+}
+
+// Una faccia piana nata dall'unione di due coperchi può separarsi
+// nuovamente. Il nome principale e i due vicini allora cambiano insieme.
+// Conservare la provenienza su ENTRAMBI gli appoggi. Un tratto accorpato
+// deve contenere la presa. Se traslato deve mantenere estremi e punto medio.
+bool unmergedEdge(const Body &body, const ElementNames &names, EdgeId id,
+                  const EdgeIdentity &key, const Vec3 &point) {
+    const auto &edge = body.edge(id);
+    if (!edge.forward.valid() || !edge.backward.valid()) return false;
+    const auto shares = [&](int side, FinId fin) {
+        const auto &labels = names.faces.at(body.finFace(fin).index);
+        for (const auto &name : key.aliases[side])
+            if (!name.empty() && std::find(labels.begin(), labels.end(), name) != labels.end()) return true;
+        return false;
+    };
+    if (!(shares(0,edge.forward) && shares(1,edge.backward)) &&
+        !(shares(0,edge.backward) && shares(1,edge.forward))) return false;
+    const auto &curve = *edge.curve;
+    if (projectPoint(curve,point,edge.range).distance <= placementTolerance(point,edge.tolerance)) return true;
+    const auto offset = curve.point(.5*(edge.range.lo+edge.range.hi)) - key.middle;
+    const auto a = curve.point(edge.range.lo)-offset, b = curve.point(edge.range.hi)-offset;
+    return (distance(a,key.start) <= linearResolution() && distance(b,key.end) <= linearResolution()) ||
+           (distance(a,key.end) <= linearResolution() && distance(b,key.start) <= linearResolution());
+}
+
+// Vecchi documenti con due orli di rivoluzione omonimi. Se cambia il
+// raggio resta il piano dell'orlo. Verificare entrambi i loop interi
+// della stessa faccia e rifiutare i piani coincidenti.
+EdgeId revolutionRim(const Body &body, const std::vector<EdgeId> &named, const EdgePoint &ref) {
+    if (named.size() != 2 || ref.context != ((1 + int(SurfaceType::Revolution)) << 8)) return {};
+    FaceId owner;
+    EdgeId match;
+    for (auto id : named) {
+        const auto &e = body.edge(id);
+        if (int(e.curve->type()) != ref.geometry || edgeContext(body,id) != ref.context) return {};
+        const auto fin = e.forward.valid() ? e.forward : e.backward;
+        const auto face = body.finFace(fin);
+        if (body.fin(fin).next != fin || (owner.valid() && face != owner)) return {};
+        owner = face;
+        const auto &surface = static_cast<const RevolutionSurface &>(*body.face(face).surface);
+        const auto &axis = surface.axisDirection();
+        const auto p = e.curve->point(e.range.lo);
+        for (double t : {0.25, 0.5, 0.75, 1.0}) {
+            const auto q = e.curve->point(e.range.lo + t * (e.range.hi - e.range.lo));
+            if (std::abs(dot(q-p,axis)) > linearResolution() ||
+                std::abs(distance(q,surface.axisPoint()) - distance(p,surface.axisPoint())) > linearResolution()) return {};
+        }
+        if (std::abs(dot(Vec3(ref.x,ref.y,ref.z)-p,axis)) <= linearResolution()) {
+            if (match.valid()) return {};
+            match = id;
+        }
+    }
+    return match;
+}
+
 void nameReference(const Body &body, EntityKind kind, int index, EdgePoint &reference) {
     reference.name = elementName(body, kind, index);
 }
@@ -441,6 +571,7 @@ EdgePoint edgeReference(const Body &body, EdgeId edge, const Vec3 &point) {
     const Edge &e = body.edge(edge);
     EdgePoint reference{point.x(), point.y(), point.z(), edge.index, int(e.curve->type()), edgeContext(body, edge)};
     nameReference(body, EntityKind::Edge, edge.index, reference);
+    rememberIdentity(body,edge,reference);
     return reference;
 }
 
@@ -561,6 +692,105 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
         info.warning=QStringLiteral("Riferimento alla retta fra i piani non confermato.");
         recordResolution(body,4,reference,info,resolution);
         return {};
+    }
+    if (state == ReferenceState::Same && !split && !isCompactName(reference.name)) {
+        const auto &key = reference.edgeIdentity;
+        if (key && key->name == reference.name) {
+            // Una quota può traslare l'intero bordo lontano dal punto.
+            // Se il bordo resta sul supporto originale ma perde il tratto
+            // scelto (cava), la sola corrispondenza dei fianchi non basta.
+            const auto names = elementNamesOf(body);
+            EdgeId selected;
+            std::vector<EdgeId> group;
+            int count = 0;
+            for (auto id : named) {
+                const auto &e = body.edge(id);
+                if (int(e.curve->type()) != reference.geometry || edgeContext(body,id) != reference.context ||
+                    edgeSides(body,*names,id) != key->sides) continue;
+                ++count;
+                selected = id;
+                if (key->groupSize > 1) group.push_back(id);
+            }
+            if (key->groupSize > 1 && count == key->groupSize) {
+                Vec3 center{};
+                for (auto id : group) {
+                    const auto &e = body.edge(id);
+                    center += e.curve->point(.5*(e.range.lo+e.range.hi));
+                }
+                const auto shift = center / double(count) - key->groupCenter;
+                count = 0;
+                for (auto id : group) {
+                    const auto &e = body.edge(id);
+                    const auto mid = e.curve->point(.5*(e.range.lo+e.range.hi));
+                    if (distance(mid,key->middle+shift) > linearResolution()) continue;
+                    const auto a = e.curve->point(e.range.lo)-shift, b = e.curve->point(e.range.hi)-shift;
+                    if ((distance(a,key->start) <= linearResolution() && distance(b,key->end) <= linearResolution()) ||
+                        (distance(a,key->end) <= linearResolution() && distance(b,key->start) <= linearResolution())) {
+                        selected = id;
+                        ++count;
+                    }
+                }
+            }
+            if (!count && key->groupSize == 1 && names && (key->aliases[0].size() > 1 || key->aliases[1].size() > 1)) {
+                for (auto id : body.edges()) {
+                    if (int(body.edge(id).curve->type()) != reference.geometry || edgeContext(body,id) != reference.context ||
+                        !unmergedEdge(body,*names,id,*key,point)) continue;
+                    selected = id;
+                    ++count;
+                }
+            }
+            if (key->groupSize > 1 && (int(group.size()) != key->groupSize || count != 1)) {
+                // Il gruppo è cambiato. Serve la prova diretta di
+                // appartenenza a un unico tratto del contorno originario.
+                count = 0;
+                for (auto id : named) {
+                    const auto &e = body.edge(id);
+                    if (int(e.curve->type()) != reference.geometry || edgeContext(body,id) != reference.context ||
+                        !(projectPoint(*e.curve,point,e.range).distance <= placementTolerance(point,e.tolerance))) continue;
+                    // I vicini possono cambiare dopo una rifilatura,
+                    // devono però restare entrambe le facce di supporto.
+                    const auto sides = edgeSides(body,*names,id);
+                    if (sides.size() != key->sides.size() ||
+                        !std::equal(sides.begin(),sides.end(),key->sides.begin(),
+                            [](const auto &x, const auto &y) { return x[0] == y[0]; })) continue;
+                    selected = id;
+                    ++count;
+                }
+            }
+            if (count == 1 && attachment != EdgeAttachment::Endpoint) {
+                const auto &e = body.edge(selected);
+                const auto tol = placementTolerance(point,e.tolerance);
+                // Un arco può scorrere sulla stessa circonferenza fra
+                // due limiti mobili. Un estremo rimasto fermo distingue
+                // invece la rifilatura del tratto su quel supporto.
+                const auto fixed = [&](double t) {
+                    const auto p = e.curve->point(t);
+                    return distance(p,key->start) <= tol || distance(p,key->end) <= tol;
+                };
+                if ((fixed(e.range.lo) || fixed(e.range.hi)) &&
+                    projectPoint(*e.curve,point,e.range).distance > tol &&
+                    projectPoint(*e.curve,point).distance <= tol) selected = {};
+            }
+            if (count != 1 || !selected.valid()) {
+                info.method = count > 1 ? TopologyResolutionMethod::Ambiguous : TopologyResolutionMethod::Missing;
+                info.candidates = count;
+                info.warning = QStringLiteral("Spigolo «%1» perso o ambiguo dopo la modifica del contorno.").arg(reference.name);
+                recordResolution(body,4,reference,info,resolution);
+                return {};
+            }
+            info.method = TopologyResolutionMethod::Name;
+            info.resolvedSubshape = selected.index;
+            info.candidates = std::max(count,int(named.size()));
+            recordResolution(body,4,reference,info,resolution);
+            return selected;
+        }
+        if (const auto rim = revolutionRim(body,named,reference); rim.valid()) {
+            info.method = TopologyResolutionMethod::Name;
+            info.resolvedSubshape = rim.index;
+            info.candidates = int(named.size());
+            recordResolution(body,4,reference,info,resolution);
+            return rim;
+        }
     }
     const EdgeId result = resolve<EdgeId>(body, EntityKind::Edge, reference, body.edges(), [&](EdgeId edge) {
         return int(body.edge(edge).curve->type()) == reference.geometry;
@@ -761,12 +991,119 @@ std::string sheetRole(const ElementNames &names, EntityKind kind, int index, con
     return role;
 }
 
+// Vecchi loft guidati. Il profilo salvato può nominare una linea
+// divenuta di costruzione, mentre i ponti nominano il fianco corrente.
+// Occorrono la sezione intera comune ai due B-rep e, per entrambi i
+// ponti, l'incidenza della guida nel loft con il suo estremo opposto.
+void migrateGuidedSection(DocumentState &doc, ExtrusionObject &loft) {
+    auto &features = doc.extrusions;
+    if (loft.feature != BodyFeature::Loft || !loft.cachedGeometry || !loft.forgeBody || !loft.forgeBody->isSheet()
+        || loft.suppressed || !loft.error.isEmpty() || loft.historyRebuildPending || loft.loftSections.size() != 2
+        || loft.loftEdgeGuides.size() != 2 || loft.loftEndFaces.size() != 1 || loft.forgeBody->edges().size() != 4) return;
+    auto &section = loft.loftSections.last();
+    auto &support = loft.loftEndFaces.first();
+    if (section.kind != 4 || support.kind != 5 || !section.featureId || support.featureId != section.featureId
+        || section.index < 0 || section.index >= features.size() || support.index != section.index
+        || section.point.name != QStringLiteral("E(|%1)").arg(support.point.name)) return;
+    const auto &source = features.at(section.index);
+    if (source.featureId != section.featureId || source.feature != BodyFeature::Extrusion || !source.cachedGeometry
+        || !source.forgeBody || !source.forgeBody->isSheet() || source.suppressed || source.historyRebuildPending
+        || !source.error.isEmpty() || source.sketchIndex < 0 || source.sketchIndex >= doc.sketches.size()) return;
+    const auto prefix = QStringLiteral("f%1:side.L").arg(source.featureId);
+    bool line = false;
+    const int old = support.point.name.mid(prefix.size()).toInt(&line);
+    if (!support.point.name.startsWith(prefix) || !line ||
+        !doc.sketches.at(source.sketchIndex).constructionSegments.contains(old)) return;
+    const auto &sheet = *source.forgeBody;
+    const auto names = elementNamesOf(sheet);
+    if (!names || sheet.faces().size() != 1 || sheet.edges().size() != 4 ||
+        !names->find(EntityKind::Face,support.point.name.toStdString()).empty()) return;
+    const auto face = sheet.faces().front();
+    const auto side = QString::fromStdString(names->primary(EntityKind::Face,face.index));
+    if (!side.startsWith(prefix) || sheet.face(face).surface->type() != SurfaceType::Plane) return;
+    const auto ends = [](const Edge &e) {
+        return std::array<Vec3,2>{e.curve->point(e.range.lo),e.curve->point(e.range.hi)};
+    };
+    const auto same = [](Vec3 a, Vec3 b) { return distance(a,b) <= linearResolution(); };
+    const auto &patch = *loft.forgeBody;
+    EdgeId common;
+    for (auto id : sheet.edges()) {
+        const auto &edge = sheet.edge(id);
+        if (edge.curve->type() != CurveType::Line) return;
+        const auto [a,b] = ends(edge);
+        for (auto candidate : patch.edges()) {
+            const auto &e = patch.edge(candidate);
+            if (e.curve->type() != CurveType::Line) continue;
+            const auto [p,q] = ends(e);
+            if ((same(a,p) && same(b,q)) || (same(a,q) && same(b,p))) {
+                if (common.valid()) return;
+                common = id;
+            }
+        }
+    }
+    if (!common.valid() || common.index != section.point.subshape) return;
+    const auto [a,b] = ends(sheet.edge(common));
+    std::array<GeometryRef *,2> refs{};
+    std::array<EdgePoint,2> points{};
+    for (const auto &guide : std::as_const(loft.loftEdgeGuides)) {
+        if (guide.kind != 9 || !guide.featureId || guide.index < 0 || guide.index >= features.size()) return;
+        auto &sketch = features[guide.index];
+        if (sketch.feature != BodyFeature::SpatialSketch || sketch.featureId != guide.featureId ||
+            sketch.suppressed || !sketch.error.isEmpty() || sketch.historyRebuildPending) return;
+        SpatialBridge *bridge = nullptr;
+        for (auto &ent : sketch.spatialSketch.entities)
+            if (ent.id == guide.point.subshape && ent.bridge) bridge = &*ent.bridge;
+        if (!bridge) return;
+        auto &dest = (*bridge)[1].source;
+        const auto &start = (*bridge)[0].source;
+        if (dest.kind != 4 || dest.featureId != source.featureId || dest.index != section.index
+            || dest.point.name != QStringLiteral("E(|%1)").arg(side) || (*bridge)[1].position != 0.
+            || start.kind != 4 || start.index < 0 || start.index >= features.size() || (*bridge)[0].position != 1.) return;
+        const auto &other = features.at(start.index);
+        if (!other.cachedGeometry || !other.forgeBody || other.featureId != start.featureId || other.historyRebuildPending
+            || !other.error.isEmpty() || other.suppressed) return;
+        TopologyReferenceResolution info;
+        const auto from = resolveEdgeReference(*other.forgeBody,start.point,0.,ReferenceState::Same,&info);
+        if (!from.valid() || info.method != TopologyResolutionMethod::Name) return;
+        const Vec3 origin = ends(other.forgeBody->edge(from))[1];
+        EdgeId rail;
+        int which = -1;
+        for (auto id : sheet.edges()) {
+            if (id == common) continue;
+            const auto p = ends(sheet.edge(id))[0];
+            if (!same(p,a) && !same(p,b)) continue;
+            for (auto eid : patch.edges()) {
+                const auto [x,y] = ends(patch.edge(eid));
+                if (!((same(x,origin) && same(y,p)) || (same(y,origin) && same(x,p)))) continue;
+                if (rail.valid()) return;
+                rail = id;
+                which = same(p,a) ? 0 : 1;
+            }
+        }
+        if (!rail.valid() || rail.index != dest.point.subshape || refs[which]) return;
+        const auto [lo,hi] = ends(sheet.edge(rail));
+        refs[which] = &dest;
+        points[which] = edgeReference(sheet,rail,.5*(lo+hi));
+    }
+    if (!refs[0] || !refs[1]) return;
+    const auto edge = edgeReference(sheet,common,.5*(a+b));
+    const auto contact = faceReference(sheet,face,.5*(a+b));
+    for (int i=0; i<2; ++i) refs[i]->point = points[i];
+    section.point = edge;
+    support.point = contact;
+}
+
+
 }
 
 void migrateLegacySheetReferences(DocumentState &document) {
     if (!document.pendingSketchChanges.isEmpty()) return;
     PrecisionScope precision(document.calculationAccuracy);
     auto &features = document.extrusions;
+    for (auto &loft : features) {
+        try { migrateGuidedSection(document,loft); }
+        catch (const std::exception &) { /* Senza prova completa rimangono i riferimenti del file. */ }
+    }
     int registeredThrough = -1;
     const auto migrate = [&](int base, quint64 owner, int kind, EdgePoint &ref) {
         if (!isLegacySheetName(kind, ref.name) || ref.subshape < 0 || base < 0 || base >= features.size()) return;
@@ -828,6 +1165,76 @@ void migrateLegacySheetReferences(DocumentState &document) {
         if (hasCandidate)
             visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, SketchGeometryRefFamily, int) { migrateRef(ref); });
     }
+}
+
+namespace {
+bool refreshWitness(EdgePoint &ref, int index, quint64 owner, const QVector<ExtrusionObject> &features,
+                    ReferenceState state = ReferenceState::Same) {
+    if (ref.name.isEmpty() || index < 0 || index >= features.size()) return false;
+    const auto &source = features.at(index);
+    if ((owner && owner != source.featureId) || !source.forgeBody || source.suppressed || !source.error.isEmpty()) return false;
+    try {
+        const auto &body = *source.forgeBody;
+        TopologyReferenceResolution result;
+        const auto id = resolveEdgeReference(body, ref, 0., state, &result);
+        if (!id.valid() || result.method != TopologyResolutionMethod::Name || !result.warning.isEmpty()) return false;
+        const auto &edge = body.edge(id);
+        const Vec3 point(ref.x,ref.y,ref.z);
+        const auto projected = projectPoint(*edge.curve,point,edge.range);
+        if (state == ReferenceState::Other && projected.distance > placementTolerance(point,edge.tolerance))
+            return false;
+        // Conservare il punto di presa finché appartiene al tratto, anche
+        // su un estremo. Dopo uno spostamento evitare la divisione fra tratti.
+        const auto p = projected.distance <= placementTolerance(point,edge.tolerance)
+            ? projected.point : edge.curve->point(0.5 * (edge.range.lo + edge.range.hi));
+        EdgePoint next{p.x(),p.y(),p.z(),id.index,int(edge.curve->type()),edgeContext(body,id),ref.role,ref.name};
+        if (ref.edgeIdentity) {
+            const auto names = elementNamesOf(body);
+            if (names && names->find(EntityKind::Edge,ref.name.toStdString()).empty())
+                nameReference(body,EntityKind::Edge,id.index,next);
+        }
+        rememberIdentity(body,id,next);
+        ref = std::move(next);
+        return true;
+    } catch (const std::exception &) {
+        // Una proiezione non disponibile lascia intatta la presa precedente.
+        return false;
+    }
+}
+}
+
+void refreshEdgeWitnesses(ExtrusionObject &feature, const QVector<ExtrusionObject> &features) {
+    if (feature.suppressed || !feature.error.isEmpty()) return;
+    visitGeometryRefs(feature, [&](GeometryRef &ref, GeometryRefFamily, int) {
+        if (ref.kind == 4) refreshWitness(ref.point,ref.index,ref.featureId,features);
+    });
+    // Dopo un riordino della storia, la base di un raccordo può essere
+    // diversa da quella del clic. Riassociare solo il gruppo intero, con
+    // una costruzione riuscita e tutte le prese ancora sui bordi nominati.
+    if (feature.feature == BodyFeature::Blend && !feature.referenceResolutions.isEmpty() && feature.forgeBody
+        && feature.firstBody >= 0 && feature.firstBody < features.size() && !feature.blendEdges.isEmpty()
+        && feature.blendBaseFeature != features.at(feature.firstBody).featureId) {
+        auto updated = feature.blendEdges;
+        for (auto &ref : updated)
+            if (ref.role != kEdgePointEdge ||
+                !refreshWitness(ref,feature.firstBody,0,features,ReferenceState::Other)) return;
+        feature.blendEdges = std::move(updated);
+        feature.blendBaseFeature = features.at(feature.firstBody).featureId;
+        return;
+    }
+    if (feature.feature == BodyFeature::Blend || feature.feature == BodyFeature::SheetExtend ||
+        (feature.feature == BodyFeature::SurfaceTools && feature.surfaceTool.mode == 0))
+        for (auto &ref : feature.blendEdges)
+            if (ref.role == kEdgePointEdge) refreshWitness(ref,feature.firstBody,feature.blendBaseFeature,features);
+    if (feature.feature == BodyFeature::Helix && feature.helix.source == 1)
+        refreshWitness(feature.helix.reference,feature.firstBody,0,features);
+}
+
+void refreshEdgeWitnesses(SketchObject &sketch, const QVector<ExtrusionObject> &features) {
+    if (!sketch.referenceError.isEmpty()) return;
+    visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, SketchGeometryRefFamily, int) {
+        if (ref.kind == 4) refreshWitness(ref.point,ref.index,ref.featureId,features);
+    });
 }
 
 void upgradeTopologyReferences(QVector<ExtrusionObject> &features, bool migrateCompactAliases) {

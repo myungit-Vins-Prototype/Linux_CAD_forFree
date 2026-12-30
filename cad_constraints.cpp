@@ -6,6 +6,7 @@
 #include "cad_sketch_section_selection.h"
 
 #include <QHash>
+#include <QMap>
 #include <QSet>
 
 #include <algorithm>
@@ -2405,6 +2406,92 @@ SketchAnalysis analyzeSketch(const SketchObject &sketch) {
     return analysis;
 }
 
+// Due tangenti a un arco dagli estremi vincolati. Se un estremo giace
+// sulla retta tangente, il vincolo distanza-centro meno raggio ha una
+// radice doppia. Può essere già sotto il residuo d'arresto con un errore
+// angolare ancora visibile. Provare l'intersezione delle due normali,
+// senza aggiungere coincidenze o cambiare le equazioni del sistema.
+static bool refineArcTangencies(const SketchObject &sketch, System &system, const QSet<int> &fixed,
+                                const QVector<Block> &blocks, double tolerance) {
+    bool changed = false;
+    QMap<int, QVector<ConstraintRef>> tangents;
+    for (const auto &c : sketch.geometricConstraints) {
+        if (c.type != ConstraintType::Tangent || !wellFormed(sketch, c)) continue;
+        const auto &arc = c.first.kind == 1 ? c.first : c.second;
+        const auto &line = c.first.kind == 1 ? c.second : c.first;
+        if (arc.kind == 1 && arc.point == -1 && line.kind == 0 && line.point == -1
+            && sketch.curves.at(arc.element).tool == DrawingTool::Arc)
+            tangents[arc.element].append(line);
+    }
+    for (auto it = tangents.cbegin(); it != tangents.cend(); ++it) {
+        const int arc = it.key();
+        const int index = system.curvePoint(arc, 0);
+        if (it->size() != 2 || fixed.contains(index) || sketch.curves[arc].controlPoints.size() != 3) continue;
+        bool locked[2]{};
+        bool protectedArc = false;
+        for (const auto &c : sketch.geometricConstraints) {
+            if (!refersTo(c, 1, arc)) continue;
+            const bool first = c.first.kind == 1 && c.first.element == arc;
+            const auto &p = first ? c.first : c.second;
+            const auto &other = first ? c.second : c.first;
+            if (c.type == ConstraintType::Coincident && (p.point == 1 || p.point == 2))
+                locked[p.point - 1] |= wellFormed(sketch, c) && fixed.contains(system.pointIndex(other));
+            else if (c.type != ConstraintType::Tangent && !(c.type == ConstraintType::PointOnCurve && p.point == 0))
+                protectedArc = true;
+        }
+        if (protectedArc || !locked[0] || !locked[1]) continue;
+        const QPointF ends[2]{system.point(system.curvePoint(arc, 1)), system.point(system.curvePoint(arc, 2))};
+        const QPointF old = system.point(index);
+        const double radius = length(old - ends[0]);
+        if (!(radius > tolerance)) continue;
+        QPointF direction[2];
+        bool seen[2]{};
+        for (const auto &line : *it) {
+            QPointF a, b;
+            system.line(line, a, b);
+            const double size = length(b - a);
+            if (!(size > tolerance)) continue;
+            const QPointF d = (b - a) / size;
+            const double gap = std::abs(std::abs(cross(old - a, d)) - radius);
+            // Chiedere che l'incidenza sia già più precisa del residuo
+            // della tangenza. Un contatto interno distinto resta libero.
+            const bool first = std::abs(cross(ends[0] - a, d)) < gap;
+            const bool second = std::abs(cross(ends[1] - a, d)) < gap;
+            if (first == second || !(gap <= tolerance)) continue;
+            const int end = second ? 1 : 0;
+            direction[end] = d;
+            seen[end] = true;
+        }
+        if (!seen[0] || !seen[1]) continue;
+        const double det = cross(direction[0], direction[1]);
+        if (det == 0.) continue;
+        const auto &u = direction[0];
+        const QPointF center = ends[0] + QPointF(-u.y(), u.x()) * (dot(ends[1] - ends[0], direction[1]) / det);
+        // Il piede può scostarsi di sqrt((R+tol)^2 - R^2) dal contatto.
+        // Escludere intersezioni lontane fra normali quasi parallele.
+        if (!(length(center - old) <= std::sqrt(tolerance * (2 * radius + tolerance))) ||
+            !(std::abs(length(center - ends[0]) - length(center - ends[1])) <= tolerance)) continue;
+        const auto error = [&] {
+            QVector<double> values;
+            for (const auto &block : blocks) if (block.points.contains(index)) block.evaluate(values);
+            double res = 0.;
+            for (double v : values) {
+                if (!std::isfinite(v)) return std::numeric_limits<double>::infinity();
+                res = std::max(res, std::abs(v));
+            }
+            return res;
+        };
+        auto &x = system.values();
+        const double before = error();
+        x[2 * index] = center.x(); x[2 * index + 1] = center.y();
+        if (error() < before) changed = true;
+        else {
+            x[2 * index] = old.x(); x[2 * index + 1] = old.y();
+        }
+    }
+    return changed;
+}
+
 static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<PointTarget> &targets) {
     SolveResult result;
     const auto nonFinite = [&] {
@@ -2669,6 +2756,8 @@ static SolveResult solveSketchGeometry(SketchObject &sketch, const QVector<Point
         r = trial;
         result.residual = norm(r);
     }
+    if (targets.isEmpty() && norm(r) <= tolerance &&
+        refineArcTangencies(sketch, system, fixed, blocks, tolerance)) residuals(r);
     result.residual = norm(r);
     if (!std::isfinite(result.residual) || !finiteNumbers(x)) return nonFinite();
     if (result.residual > 1e-9 * scale) {

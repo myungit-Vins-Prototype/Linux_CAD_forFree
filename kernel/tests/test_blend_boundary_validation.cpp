@@ -9,6 +9,7 @@
 #include "fk_pcurve.h"
 #include "fk_precision.h"
 #include "fk_primitives.h"
+#include <cmath>
 #include <cstdlib>
 #include "fk_transform.h"
 #include <fstream>
@@ -385,4 +386,54 @@ FK_TEST(BoundaryActualEmissionKeepsDistinctFacesOnSharedCarrier) {
     computePCurves(emitted);
     detail::requireEmittedBlendBoundaries(emitted,certificates);
     FK_CHECK(checkBody(emitted,{true,true}).empty());
+}
+
+FK_TEST(BoundaryTrimWithinThreeUlpsOfLastKnot) {
+    Body body = makeBox(Frame3({13.7, -58.3, 73.123},{0,0,1},{1,0,0}), 10., 10., 10.);
+    computePCurves(body);
+    const EdgeId id = body.edges().front();
+    auto &edge = body.edge(id);
+    const auto line = edge.curve;
+    const auto r = edge.range;
+    double split = r.hi;
+    for (int i = 0; i < 3; ++i) split = std::nextafter(split, r.lo);
+    const double hi = r.hi + r.length();
+    const auto p = [&](double t) { return line->point(t); };
+    edge.curve = std::make_shared<BSplineCurve<3>>(3,
+        std::vector<double>{r.lo,r.lo,r.lo,r.lo,split,split,split,hi,hi,hi,hi},
+        std::vector<Vec3>{p(r.lo),p(r.lo+(split-r.lo)/3.),p(split-(split-r.lo)/3.),
+                          p(split),p(split+(hi-split)/3.),p(hi-(hi-split)/3.),p(hi)});
+    const double tolerance = edge.tolerance;
+    FK_CHECK(checkBody(body, {true,true}).empty());
+    detail::BlendModel model(body);
+    const Interval window{r.lo - 0.25*r.length(), r.hi};
+    extendForTest(body, model, id, window, true);
+    FK_CHECK(edge.tolerance == tolerance);
+    for (double t : {window.lo, r.lo, split, std::nextafter(split,r.hi), r.hi})
+        FK_CHECK(distance(edge.curve->point(t), p(t)) <= 2 * scaledAccuracy(1e-9));
+}
+
+// Un tratto di tre ulp può anche avere un ritorno fisico molto grande.
+// I due estremi coincidenti non autorizzano da soli il prolungamento.
+FK_TEST(BoundaryShortChordDoesNotFlattenHiddenLoop) {
+    Body body = makeBox(Frame3(), 10., 10., 10.);
+    computePCurves(body);
+    const EdgeId id = body.edges().front();
+    auto &edge = body.edge(id);
+    const auto line = edge.curve;
+    const auto r = edge.range;
+    double split = r.hi;
+    for (int i = 0; i < 3; ++i) split = std::nextafter(split, r.lo);
+    const auto p = [&](double t) { return line->point(t); };
+    const Vec3 last = p(r.hi);
+    edge.curve = std::make_shared<BSplineCurve<3>>(3,
+        std::vector<double>{r.lo,r.lo,r.lo,r.lo,split,split,split,r.hi,r.hi,r.hi,r.hi},
+        std::vector<Vec3>{p(r.lo),p(r.lo+(split-r.lo)/3.),p(split-(split-r.lo)/3.),
+                          last,last+Vec3(.2,.3,.1),last+Vec3(.2,.3,.1),last});
+    detail::BlendModel model(body);
+    const auto before = edge.curve;
+    extendForTest(body, model, id, {r.lo - 0.25*r.length(), r.hi}, true);
+    const double t = std::nextafter(split, r.hi);
+    FK_CHECK(distance(edge.curve->point(t), last) > 0.1);
+    FK_CHECK(distance(edge.curve->point(t), before->point(t)) <= 2 * scaledAccuracy(1e-9));
 }

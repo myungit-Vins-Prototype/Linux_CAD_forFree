@@ -29,6 +29,7 @@
 #include "fk_sheet.h"
 #include "fk_sew.h"
 #include "cad_topology_ref.h"
+#include "cad_element_names.h"
 
 namespace ForgeCad {
 namespace {
@@ -899,6 +900,85 @@ bool sameSectionCurve(const CurveObject &a, const CurveObject &b) {
         if (std::hypot(a.controlPoints[i].x()-b.controlPoints[i].x(), a.controlPoints[i].y()-b.controlPoints[i].y()) > rounding) return false;
     return true;
 }
+// Nelle vecchie selezioni il punto in singola precisione non era
+// necessariamente sulla curva. La proiezione salvata costituisce un
+// secondo riferimento: deve coincidere interamente e senza duplicati.
+// A parità di nodi e pesi positivi, l'errore dei poli limita quello
+// dell'intera NURBS. Il box esclude anche le copie ad altre quote.
+void migrateProjectedPick(SketchLinkedReference &link, const SketchObject &sketch,
+                          const QVector<ExtrusionObject> &bodies) {
+    auto &source = link.source;
+    auto &p = source.point;
+    if (source.kind != 4 || !source.featureId || link.entities.isEmpty()
+        || !p.name.startsWith(QStringLiteral("E(")) || p.subshape < 0 || !isFinite(Vec3(p.x,p.y,p.z))
+        || double(float(p.x)) != p.x || double(float(p.y)) != p.y || double(float(p.z)) != p.z) return;
+    const int index = source.index;
+    if (index < 0 || index >= bodies.size() || bodies[index].featureId != source.featureId
+        || !bodies[index].forgeBody || bodies[index].suppressed || !bodies[index].error.isEmpty()) return;
+    const auto &body = *bodies[index].forgeBody;
+    const auto names = elementNamesOf(body);
+    if (!names) return;
+    const auto ids = names->find(EntityKind::Edge, p.name.toStdString());
+    if (ids.size() < 2) return;
+    // Un punto già esatto ha priorità anche dopo modifiche parametriche.
+    for (int i : ids) {
+        const auto &edge = body.edge(EdgeId(i));
+        if (edge.curve && int(edge.curve->type()) == p.geometry &&
+            projectPoint(*edge.curve, Vec3(p.x,p.y,p.z), edge.range).distance <= linearResolution()) return;
+    }
+    const auto matches = [&](const Edge &edge) {
+        const auto box = curveBox(*edge.curve, edge.range).padded(linearResolution());
+        const Vec3 point(p.x, p.y, p.z);
+        for (int k = 0; k < 3; ++k)
+            if (point[k] < float(box.lo[k]) || point[k] > float(box.hi[k])) return false;
+        SketchObject projected;
+        projected.plane = sketch.plane; projected.frame = sketch.frame; projected.customFrame = sketch.customFrame;
+        const std::vector<PathSegment> path{{edge.curve,edge.range}};
+        if (!projectReferencePath(projected,path,link.contact,link.construction).isEmpty()
+            || projected.curves.size() + projected.segments.size() != link.entities.size()) return false;
+        const auto close = [](const QPointF &a, const QPointF &b) {
+            return std::hypot(a.x()-b.x(),a.y()-b.y()) <= linearResolution();
+        };
+        int segments = 0, curves = 0;
+        for (const auto &entity : link.entities) {
+            const int i = entity.element;
+            if (entity.kind == 0) {
+                if (i < 0 || i >= sketch.segments.size() || segments >= projected.segments.size()) return false;
+                const auto &a = sketch.segments[i], &b = projected.segments[segments++];
+                if (!close(a.first,b.first) || !close(a.second,b.second)) return false;
+            } else {
+                if (entity.kind != 1 || i < 0 || i >= sketch.curves.size() || curves >= projected.curves.size()) return false;
+                const auto &a = sketch.curves[i], &b = projected.curves[curves++];
+                if (a.tool != b.tool || (a.tool != DrawingTool::Converted && a.tool != DrawingTool::Arc
+                    && a.tool != DrawingTool::Circle) || a.degree != b.degree || a.knots != b.knots
+                    || a.weights != b.weights || a.referenceCurve || b.referenceCurve || a.controlPoints.isEmpty()
+                    || a.controlPoints.size() != b.controlPoints.size()
+                    || !std::equal(a.controlPoints.begin(),a.controlPoints.end(),b.controlPoints.begin(),close)) return false;
+            }
+        }
+        return true;
+    };
+    EdgeId id;
+    for (int i : ids) {
+        const EdgeId candidate(i);
+        const auto &item = body.edge(candidate);
+        if (item.curve && int(item.curve->type()) == p.geometry && matches(item)) {
+            if (id.valid()) return;
+            id = candidate;
+        }
+    }
+    if (!id.valid()) return;
+    const auto &edge = body.edge(id);
+    const auto mid = edge.curve->point((edge.range.lo + edge.range.hi)*0.5);
+    EdgePoint witness = p;
+    witness.subshape = id.index;
+    witness.x = mid.x(); witness.y = mid.y(); witness.z = mid.z();
+    TopologyReferenceResolution info;
+    if (edgeReference(body,id,mid).context == p.context
+        && resolveEdgeReference(body,witness,0,ReferenceState::Same,&info) == id
+        && info.method == TopologyResolutionMethod::Name) p = witness;
+}
+
 void selectSectionBranches(SketchLinkedReference &link, const SketchObject &existing, SketchObject &projected,
                            const QVector<ExtrusionObject> &bodies) {
     if (link.source.kind != 11 || !link.error.isEmpty()) return;
@@ -960,6 +1040,8 @@ QString refreshLinkedSketchReferences(SketchObject &sketch, const QVector<Sketch
             data->sourceLabel=sketchReferenceLabel(data->source,sketches,bodies);
         SketchObject projected;
         projected.plane = sketch.plane; projected.frame = sketch.frame; projected.customFrame = sketch.customFrame;
+        try { migrateProjectedPick(*data, sketch, bodies); }
+        catch (const std::exception &) { /* Lascia invariato il riferimento originale. */ }
         data->error = projectLinkedReference(projected, data->source, data->contact, data->construction, data->halfLength, sketches, bodies);
         selectSectionBranches(*data, sketch, projected, bodies);
         int s = 0, c = 0;
@@ -1003,6 +1085,7 @@ QString refreshLinkedSketchReferences(SketchObject &sketch, const QVector<Sketch
         }
         link = std::move(data);
     }
+    refreshEdgeWitnesses(sketch,bodies);
     return sketch.referenceError;
 }
 

@@ -12,6 +12,10 @@ EdgePoint edgeReference(const Kernel::Body &body, Kernel::EdgeId edge, const Ker
 EdgePoint faceReference(const Kernel::Body &body, Kernel::FaceId face, const Kernel::Vec3 &point);
 EdgePoint vertexReference(const Kernel::Body &body, Kernel::VertexId vertex);
 
+// Aggiorna i punti di riconoscimento su copie indipendenti dall'Undo.
+void refreshEdgeWitnesses(ExtrusionObject &feature, const QVector<ExtrusionObject> &features);
+void refreshEdgeWitnesses(SketchObject &sketch, const QVector<ExtrusionObject> &features);
+
 // Tutti i vertici, con lo stesso contesto di vertexReference, in una sola
 // scansione degli spigoli (anche per edge chiusi o di bordo).
 QVector<EdgePoint> vertexReferences(const Kernel::Body &body);

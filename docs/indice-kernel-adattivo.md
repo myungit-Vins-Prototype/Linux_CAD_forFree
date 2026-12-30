@@ -1,5 +1,11 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+30/12/2026 · [Girante e Onion](ultimi-prt.md). Prolungamento di un bordo rifilato, doppia tangenza nello schizzo e integrazione delle superfici con un lato collassato.
+
+30/12/2026 · [Varianti dei 33 PRT](varianti-prt.md). Identità dei contorni, migrazione dei loft guidati, raccordi e prove di rigenerazione a ±3%.
+
+30/12/2026 · [Svuota e raccordi del 219](regressioni-219.md). Fit adattivo sulle grandi reti, cuciture dei fianchi, riferimenti storici, tempi per lavorazione e controllo sui 33 PRT.
+
 29/12/2026 · [Verifica indipendente dei 26 volumi](verifica-volumi-26.md). Sezioni di 6.059 facce, differenziale della proiezione sui supporti curvi e contatti brevi alle estremità delle campate.
 
 29/12/2026 · [Proprietà di massa sulle NURBS](massa-nurbs.md). Verifica per sezioni di Fionda, chiusure nei vertici tolleranti e scelta della direzione di integrazione sul collettore.

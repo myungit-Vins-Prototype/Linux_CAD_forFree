@@ -325,7 +325,21 @@ bool clearWallRay(const Body &body, FaceId first, FaceId second, const Frame3 &f
     for (FaceId id : body.shell(body.face(first).shell).faces) {
         if (id == first || id == second) continue;
         cancellationPoint();
-        if (misses(faceBox(body, id))) continue;
+        const Box box = faceBox(body, id);
+        if (misses(box)) continue;
+        // Sul bordo anulare di uno spessore il box del cilindro contiene
+        // anche l'asse. La distanza radiale lungo il raggio può variare
+        // al più della lunghezza percorsa per il seno fra le direzioni.
+        if (const auto *cylinder = dynamic_cast<const CylindricalSurface *>(body.face(id).surface.get())) {
+            const auto &axis = cylinder->frame();
+            const Vec3 delta = frame.origin() - axis.origin();
+            const double radial = norm(cross(delta, axis.zDir()));
+            const double reach = norm(box.lo - frame.origin()) + box.diagonal();
+            const double drift = reach * norm(cross(frame.zDir(), axis.zDir()));
+            const double noise = 512 * kMachineEpsilon *
+                std::max({1., reach, norm(frame.origin()), norm(axis.origin()), cylinder->radius()});
+            if (!box.isEmpty() && std::abs(radial - cylinder->radius()) > drift + tolerance + noise) continue;
+        }
         const auto *s = dynamic_cast<const BSplineSurface *>(body.face(id).surface.get());
         if (!s || std::size_t(s->uPoleCount()) * s->vPoleCount() > 300000) return false;
         const auto tree = s->cachedPatchTree();
@@ -386,6 +400,26 @@ std::optional<bool> thickeningInward(const Body &body, ShellId shell, double thi
                 return dot(direction, other.sense ? n : -n) < 0.;
             break;
         }
+    }
+    // Un piano non può essere incontrato due volte dalla propria
+    // normale. Se la semiretta da un punto interno non può incontrare
+    // nessun'altra faccia, quel lato comunica direttamente con l'esterno.
+    // Vale anche per il bordo piano fra due offset curvi (più anelli).
+    candidates = 0;
+    for (FaceId id : faces) {
+        cancellationPoint();
+        const auto &face = body.face(id);
+        const auto *plane = dynamic_cast<const Plane *>(face.surface.get());
+        if (!plane) continue;
+        if (++candidates > 8) break;
+        Vec3 p;
+        if (!faceInteriorPoint(body, id, p) ||
+            classifyPointOnFace(body, id, p, clearance) != PointLocation::Inside) continue;
+        const auto &frame = plane->frame();
+        const auto n = face.sense ? frame.zDir() : -frame.zDir();
+        for (bool reverse : {false, true})
+            if (clearWallRay(body, id, id, Frame3(p, reverse ? -n : n, frame.xDir()), clearance))
+                return reverse;
     }
     return {};
 }

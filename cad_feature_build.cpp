@@ -3,6 +3,8 @@
 #include "cad_assembly.h"
 #include "cad_volume_structure.h"
 #include "fk_classify.h"
+#include "fk_curve_algo.h"
+#include "cad_kernel.h"
 #include "fk_sew.h"
 #include "cad_feature_build.h"
 #include "cad_model_history.h"
@@ -117,6 +119,42 @@ void locateBridgeBoundary(QVector<GeometryRef> &contour, QVector<GeometryRef> &s
     if (std::find(faces.begin(), faces.end(), face.index) != faces.end()) anchor(contact.point);
 }
 
+// Nelle vecchie chiusure di tubi estrusi il nome del fianco non
+// distingueva i due orli. Solo l'orlo finale segue la distanza variabile.
+// Il punto deve individuare esattamente la stessa generatrice sul profilo.
+static void identifyEndProfile(GeometryRef &ref, int owner, const QVector<SketchObject> &sketches,
+                               const QVector<ExtrusionObject> &bodies) {
+    using namespace Kernel;
+    auto &p = ref.point;
+    if (ref.kind != 4 || !p.name.startsWith(QStringLiteral("E(|")) || !p.name.endsWith(')')) return;
+    const int source = referenceBody(ref,owner,bodies);
+    if (source < 0) return;
+    const auto &f = bodies[source];
+    if (!ref.featureId || ref.featureId != f.featureId || f.feature != BodyFeature::Extrusion || !f.extrudeSurface || f.extrudeSides != 0
+        || !f.forgeBody || f.sketchIndex < 0 || f.sketchIndex >= sketches.size()) return;
+    const auto &body = *f.forgeBody;
+    const auto names = elementNamesOf(body);
+    if (!names || !body.isSheet()) return;
+    const auto ids = names->find(EntityKind::Edge,p.name.toStdString());
+    if (ids.size() != 2 || std::find(ids.begin(),ids.end(),p.subshape) == ids.end()) return;
+    const auto frame = sketchAxes(sketches[f.sketchIndex]);
+    const Vec3 pick(p.x,p.y,p.z), n = frame.zDir();
+    const double height = dot(pick-frame.origin(),n);
+    Vec3 target{};
+    for (int index : ids) {
+        const auto &edge = body.edge(EdgeId(index));
+        const double z = dot(edge.curve->point(edge.range.lo)-frame.origin(),n);
+        if (index == p.subshape) {
+            if (!(std::abs(z) > linearResolution() && z*height > 0)) return;
+        } else if (std::abs(z) > linearResolution()) return;
+        const Vec3 q = pick + (z-height)*n;
+        if (!(projectPoint(*edge.curve,q,edge.range).distance <= linearResolution())) return;
+        if (index == p.subshape) target = q;
+    }
+    const auto witness = edgeReference(body,EdgeId(p.subshape),target);
+    if (witness.geometry == p.geometry && witness.context == p.context) p = witness;
+}
+
 // Tratti dei contorni senza ripetizioni: rigenerando la storia con una
 // topologia diversa a monte piu' riferimenti (frammenti di un vecchio
 // bordo) possono indicare lo stesso spigolo, che nel loop va una volta.
@@ -188,7 +226,9 @@ void buildBody(ExtrusionObject &body, int index, const QVector<SketchObject> &sk
         body.cachedGeometry = false;
         buildGeometry(body, index, sketches, bodies);
     }
-    const qint64 built = timer.elapsed();
+    refreshEdgeWitnesses(body,bodies);
+    body.buildNanoseconds = timer.nsecsElapsed();
+    const qint64 built = body.buildNanoseconds / 1000000;
     if (!usedSnapshot) body.display = {}; // nessuna mesh della geometria precedente
     if (prepareDisplay) {
         if (reuseInstanceMesh(body,index,sketches,bodies,quality)) return;
@@ -852,7 +892,11 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 body.forgeBody = ForgeCad::forgePlanarSketch(*s, &body.error);
             } else {
                 std::vector<ForgeCad::Kernel::PathSegment> segments;
-                for (const GeometryRef &ref : body.planarRefs) {
+                // Una presa storica può essere fuori dal piano attuale.
+                // Conservare la nuova quota solo a coperchio riuscito.
+                auto refs = body.planarRefs;
+                for (auto &ref : refs) {
+                    identifyEndProfile(ref, index, sketches, bodies);
                     std::vector<ForgeCad::Kernel::PathSegment> pieces;
                     QString reason;
                     if (!ForgeCad::geometryRefPath(ref, index, sketches, bodies, pieces, &reason)) {
@@ -862,6 +906,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                     appendDistinctSegments(segments, pieces);
                 }
                 body.forgeBody = ForgeCad::forgePlanarCurves(segments, &body.error);
+                if (body.forgeBody && body.error.isEmpty()) body.planarRefs = std::move(refs);
             }
             body.solid = false;
             return;

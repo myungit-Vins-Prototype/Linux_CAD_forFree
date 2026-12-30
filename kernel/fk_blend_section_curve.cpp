@@ -154,6 +154,16 @@ void requireCurveAgreement(const CurvePtr<3> &actual, const CurvePtr<3> &origina
     const auto a = curvePositionErrorBound({{actual, range, range, false}});
     const auto b = curvePositionErrorBound({{original, range, range, false}});
     if (!a || !b) throw std::domain_error("blendEdges: preservazione del parametro non certificabile");
+    // Una rifilatura può lasciare solo pochi valori rappresentabili
+    // dopo l'ultimo nodo. Lì la derivata numerica della cubica ausiliaria
+    // è instabile. Provare una cubica costante: la corda breve abilita
+    // solo il tentativo. I due limiti continui coprono l'intero intervallo
+    // nel parametro originale, inclusi eventuali ritorni fra gli estremi.
+    const Vec3 anchor = original->point(range.lo);
+    if (distance(anchor, original->point(range.hi)) <= budget) {
+        const std::array<Vec3, 4> constant{anchor, anchor, anchor, anchor};
+        if (outwardSum(a(range, constant), b(range, constant)) <= budget) return;
+    }
     auto breaks = actual->breakpoints(range);
     const auto extra = original->breakpoints(range);
     breaks.insert(breaks.end(), extra.begin(), extra.end());

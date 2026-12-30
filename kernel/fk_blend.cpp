@@ -650,6 +650,7 @@ struct BlendEdge {
     FaceId faces[2];
     bool straight = false, full = false;  // retta; cerchio chiuso (altrimenti arco)
     bool convex = true;
+    int buriedEnd = -1;
     Vec3 origin, e1, e2, axis;
     Vec2 corner;
     SectionFace section[2];
@@ -791,8 +792,17 @@ static Body blendTogether(const Body &body, const std::vector<EdgeId> &edges, do
         // scelti. Se un contorno è già invertito, dai precedenza alle
         // carte originali. Il raccordo può consumare il difetto, quindi
         // conserva comunque la via composta e tutti i controlli finali.
+        // Comporre tutte le carte G1 può cancellare cuciture estranee
+        // agli appoggi scelti. In questo caso prova prima il raccordo
+        // locale e tieni il corpo composto solo come ripiego.
         bool preferAtlas = true;
-        if (completeTrimCurves(body)) {
+        for (auto id : body.faces()) {
+            if (atlas.evolution(EntityKind::Face, 0, id.index) != Evolution::Merged) continue;
+            for (int merged : atlas.descendants(EntityKind::Face, 0, id.index))
+                if (std::find(mergedFaces.begin(), mergedFaces.end(), FaceId(merged)) == mergedFaces.end())
+                    preferAtlas = false;
+        }
+        if (preferAtlas && completeTrimCurves(body)) {
             std::sort(mergedFaces.begin(), mergedFaces.end(), [](FaceId a, FaceId b) { return a.index < b.index; });
             mergedFaces.erase(std::unique(mergedFaces.begin(), mergedFaces.end()), mergedFaces.end());
             try {
@@ -2058,6 +2068,19 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
             }
             if (info.composite)
                 throw std::domain_error("blendEdges: faccia piu' corta del raggio accanto a uno spigolo che finisce contro una faccia obliqua (non gestita)");
+            // Raccordo interno fra due piani che entra in un toro.
+            // Prolungare l'utensile nel materiale, poi verificare nella
+            // storia della fusione che il tappo sia interamente scomparso.
+            if (!chamfer && !info.convex && info.straight && info.chain < 0 && info.buriedEnd < 0
+                && others.size() == 1 && body.face(others.front()).surface->type() == SurfaceType::Torus
+                && body.face(info.faces[0]).surface->type() == SurfaceType::Plane
+                && body.face(info.faces[1]).surface->type() == SurfaceType::Plane
+                && dot(outwardNormal(body,others.front(),p), end == 0 ? -tangent : tangent) < 0.) {
+                info.buriedEnd = end;
+                if (end == 0) info.from -= .25 * size;
+                else info.to += .25 * size;
+                continue;
+            }
             if (others.size() != 1 || body.face(others.front()).surface->type() != SurfaceType::Plane)
                 throw std::domain_error("blendEdges: lo spigolo finisce contro facce non gestite (piu' facce, o una faccia curva non normale allo spigolo)");
             const Vec3 ng = outwardNormal(body, others.front(), p);
@@ -2103,6 +2126,7 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
         bool add;
         int chain;
         BodyHistory history;
+        FaceId buriedCap{};
     };
     std::vector<Tool> tools(infos.size());
     std::vector<Body> extended(infos.size());  // utensili allungati, prima dei tagli degli estremi concavi
@@ -2119,6 +2143,18 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
         if (info.straight) {
             if (!(info.to - info.from > tolerance)) throw std::domain_error("blendEdges: raggio troppo grande per la lunghezza dello spigolo");
             tool.body = makeExtrusion(Frame3(info.origin + info.from * info.axis, info.axis, info.e1), info.region, info.to - info.from);
+            if (info.buriedEnd >= 0) {
+                if (!info.trims.empty()) throw std::domain_error("blendEdges: secondo limite obliquo non gestito");
+                const Vec3 cap = info.origin + (info.buriedEnd == 0 ? info.from : info.to) * info.axis;
+                for (auto id : tool.body.faces()) {
+                    const auto &surface = *tool.body.face(id).surface;
+                    if (surface.type() != SurfaceType::Plane) continue;
+                    const auto &plane = static_cast<const Plane &>(surface).frame();
+                    if (std::abs(dot(plane.zDir(),info.axis)) >= 1. - normalTolerance
+                        && std::abs(dot(plane.origin()-cap,info.axis)) <= tolerance) tool.buriedCap = id;
+                }
+                if (!tool.buriedCap.valid()) throw std::domain_error("blendEdges: tappo del raccordo non identificato");
+            }
             const double reach = 2.0 * (std::fabs(info.from) + std::fabs(info.to) + 10.0 * size);
             for (const auto &[point, normal] : info.trims)
                 tool.body = booleanOperation(tool.body, halfSpace(point, normal, reach), BooleanOperation::Intersect);
@@ -2268,7 +2304,16 @@ Body analyticBlendInFrame(const Body &body, const std::vector<EdgeId> &edges, do
     detail::CheckReuse reuse(tools.size() > 1);
     for (const Tool &tool : tools) {
         BodyHistory step;
-        result = booleanOperation(result, tool.body, tool.add ? BooleanOperation::Unite : BooleanOperation::Subtract, {}, history ? &step : nullptr);
+        auto next = booleanOperation(result, tool.body, tool.add ? BooleanOperation::Unite : BooleanOperation::Subtract, {},
+                                     history || tool.buriedCap.valid() ? &step : nullptr);
+        if (tool.buriedCap.valid()) {
+            bool local = step.deleted(EntityKind::Face,1,tool.buriedCap.index)
+                && next.faces().size() == result.faces().size() + 1;
+            for (FaceId id : result.faces())
+                local = local && step.descendants(EntityKind::Face,0,id.index).size() == 1;
+            if (!local) throw std::domain_error("blendEdges: raccordo oltre il limite della parete toroidale");
+        }
+        result = std::move(next);
         if (history) combined = detail::blendBooleanHistory(body, result, combined, tool.history, step);
     }
     if (history) *history = std::move(combined);
@@ -2343,6 +2388,14 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
                 frames.emplace_back(plane.origin(),normalized(plane.zDir()+plane.xDir()+plane.yDir()),plane.xDir());
             }
         }
+        // Solo su un risultato già valido di una catena mista. Se
+        // anche cambiando base il massimo resta identico a meno degli
+        // arrotondamenti della trasformazione, fermare la ricerca.
+        // Conservare sempre il risultato migliore, senza cambiare soglie.
+        const bool mixed = std::isfinite(limit) && edges.size() > 1
+            && std::any_of(edges.begin(),edges.end(),[&](EdgeId id) { return body.edge(id).curve->type() == CurveType::Line; })
+            && std::any_of(edges.begin(),edges.end(),[&](EdgeId id) { return body.edge(id).curve->type() == CurveType::Circle; });
+        const double roundoff = 64. * kMachineEpsilon * std::max({1.,norm(origin),size});
         for (std::size_t k=0; k<frames.size(); ++k) {
             const bool extra = k>=anchored;
             if (extra && !valid && !std::isfinite(limit)) break;
@@ -2373,6 +2426,10 @@ Body analyticBlend(const Body &body, const std::vector<EdgeId> &edges, double si
                             best = error;
                             valid = std::move(world);
                             validHistory = std::move(raw);
+                        }
+                        if (mixed && std::abs(error-limit) <= roundoff) {
+                            if (valid && history) *history = std::move(validHistory);
+                            return valid;
                         }
                     } catch (const std::domain_error &) {}
                 }

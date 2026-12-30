@@ -3,7 +3,7 @@
 #include "fk_planar.h"
 #include "fk_pcurve.h"
 #include "fk_ruled_wall.h"
-#include "fk_sew.h"
+#include "fk_sew_volume.h"
 #include "fk_bspline.h"
 #include "fk_bspline_surface.h"
 #include "fk_body_check.h"
@@ -684,7 +684,7 @@ std::optional<Body> tryThickenOpenSheet(const Body &sheet, double lower, double 
         sources.push_back(&patchHistories.back());
     }
     BodyHistory stage;
-    auto result = sewSheets(parts, connection, true, history || !holes.empty() ? &stage : nullptr);
+    auto result = sewThickening(parts, connection, upper - lower, history || !holes.empty() ? &stage : nullptr);
     if (!result.solid)
         throw std::domain_error("spessore: le pareti non chiudono un solido");
     if (!holes.empty() && (result.shells != 1 || !checkBody(result.body, {true, true}).empty()))

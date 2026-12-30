@@ -201,7 +201,7 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
         TopologyReferenceResolution resolution;
         const EdgeId best = resolveEdgeReference(body, reference, std::numeric_limits<double>::max(), ReferenceState::Same, &resolution);
         if (!topologyNameResolved(reference, topology, resolution, error)) return false;
-        if (!best.valid()) return setError(error, QStringLiteral("il corpo non ha spigoli")), false;
+        if (!best.valid()) return setError(error, resolution.warning), false;
         const Edge &edge = body.edge(best);
         const CurvePtr<3> curve = edge.curve;
         const Interval range = edge.range;

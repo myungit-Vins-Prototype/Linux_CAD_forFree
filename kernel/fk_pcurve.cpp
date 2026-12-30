@@ -669,6 +669,14 @@ static CurvePtr<2> fitInTeam(const Surface &surface, const CurvePtr<3> &curve, c
     return fitLinearPCurve(surface, curve, range, fitTolerance, tolerance, deviation, scale, ts, uvs, team, owner);
 }
 
+bool detail::touchesDegenerateSide(const Surface &surface, const Edge &edge) {
+    const auto sides = degenerateSides(surface);
+    if (sides.empty() || !edge.curve) return false;
+    const double tolerance = std::max(linearResolution(), edge.tolerance);
+    return sideIndex(sides, edge.curve->point(edge.range.lo), tolerance) >= 0 ||
+           sideIndex(sides, edge.curve->point(edge.range.hi), tolerance) >= 0;
+}
+
 CurvePtr<2> fitPCurve(const Surface &surface, const CurvePtr<3> &curve, const Interval &range, double tolerance, double *deviation) {
     return fitInTeam(surface, curve, range, tolerance, deviation, nullptr, 0);
 }

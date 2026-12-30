@@ -43,5 +43,5 @@ std::shared_ptr<const BSplineSurface> orientBlendMitre(const std::shared_ptr<con
 double requireBlendMitreCertificate(const CurvePtr<3> &curve, const SurfacePtr &surface,
                                     const CurvePtr<2> &pcurve, const Interval &range, double budget);
 BlendCut traceBlendMitre(const Surface &s, const Surface &t, double t0, double s0, const double endpoint[4], double scale,
-                         double fitTolerance);
+                         double fitTolerance, bool retreat = false);
 } // namespace ForgeCad::Kernel::detail

@@ -13,6 +13,7 @@
 #include "fk_cap_offset.h"
 #include "fk_intersect.h"
 #include "fk_precision.h"
+#include "fk_pcurve.h"
 #include "fk_pcurve_checks.h"
 #include "fk_parallel_ranges.h"
 #include "fk_quadrature.h"
@@ -337,10 +338,25 @@ FaceIntegrator<VolumeOnly>::FaceIntegrator(const Body &body, FaceId faceId, cons
             track.sense = fin.sense;
             track.acceptance = 10.0 * std::max(edge.tolerance, linearResolution()) + 1e-9 * scale_;
 
-            const CurvePtr<2> pcurve = fin.pcurve && swap ? std::make_shared<SwappedCurve>(fin.pcurve) : fin.pcurve;
-            const bool useMassPCurve = pcurve && fin.pcurveTolerance <= kMassPCurveTolerance;
-            const bool certifiedTrim = pcurve && !useMassPCurve && fin.pcurveTolerance <= trimBudget &&
-                certifiedBoundary(edge, face.surface, fin.pcurve, trimBudget, gaps);
+            CurvePtr<2> trim = fin.pcurve;
+            bool useMassPCurve = trim && fin.pcurveTolerance <= kMassPCurveTolerance;
+            const bool certifiedTrim = trim && !useMassPCurve && fin.pcurveTolerance <= trimBudget &&
+                certifiedBoundary(edge, face.surface, trim, trimBudget, gaps);
+            // Al polo di una pezza triangolare l'inversione puntuale
+            // perde una coordinata UV. Raffinare la traccia sul supporto
+            // originale prima di scambiare gli assi, solo per l'integrale.
+            if constexpr (!VolumeOnly) {
+                if (trim && !useMassPCurve && !certifiedTrim && detail::touchesDegenerateSide(*base_, edge)) {
+                    const double target = 0.1 * kMassPCurveTolerance;
+                    double gap = std::numeric_limits<double>::infinity();
+                    auto refined = fitPCurve(*base_, edge.curve, edge.range, target, &gap);
+                    if (refined && gap <= target) {
+                        trim = std::move(refined);
+                        useMassPCurve = true;
+                    }
+                }
+            }
+            const CurvePtr<2> pcurve = trim && swap ? std::make_shared<SwappedCurve>(trim) : trim;
             if (useMassPCurve || certifiedTrim) {
                 // SP-curve esatta, o approssimata molto da vicino (curve
                 // d'intersezione tracciate): niente inversione, solo lo

@@ -100,6 +100,7 @@ int CadViewport::rebuildAllFeatures() {
     // Solo le ripetizioni create nel nuovo formato espongono componenti.
     for (ExtrusionObject &body : extrusions_) {
         body.cachedGeometry = false;
+        body.buildNanoseconds = -1;
         body.suppressedBodyCache.reset();
     }
     regenerateAll();
@@ -152,6 +153,11 @@ void CadViewport::loadDocument(DocumentState state,
         if(state.extrusions.at(i).cachedGeometry&&state.extrusions.at(i).forgeBody)
             ForgeCad::registerFeatureGenealogy(state.extrusions.at(i),i,state.sketches,state.extrusions);
     ForgeCad::migrateLegacySheetReferences(state);
+    // Con la cache completa il primo atto può essere la modifica di una
+    // quota. Registrare prima il contorno che ha prodotto la presa.
+    for (auto &f : state.extrusions)
+        if (f.cachedGeometry) ForgeCad::refreshEdgeWitnesses(f,state.extrusions);
+    for (auto &sketch : state.sketches) ForgeCad::refreshEdgeWitnesses(sketch,state.extrusions);
     sketches_ = std::move(state.sketches);
     storyPosition_ = -1;
     insertionSketchSourceSize_ = -1;

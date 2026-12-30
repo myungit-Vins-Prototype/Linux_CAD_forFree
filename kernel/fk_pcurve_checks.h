@@ -8,6 +8,9 @@
 
 namespace ForgeCad::Kernel::detail {
 
+// Un estremo raggiunge un lato collassato della superficie.
+bool touchesDegenerateSide(const Surface &surface, const Edge &edge);
+
 // Misure a 64 (assemblaggio) e 8 suddivisioni (controllo), solo durante una
 // rigenerazione. Le geometrie rimangono di proprietà delle lavorazioni.
 // I worker non trattengono corpi. Le misure campionate e i limiti

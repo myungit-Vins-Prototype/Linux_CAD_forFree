@@ -8339,22 +8339,45 @@ static void solidTrims() {
         require(loaded.extrusions.at(3).blendEdges.size() == 1 && loaded.extrusions.at(3).blendEdges.at(0).name == edgeRef.name,
                 "nome del riferimento conservato nel documento");
 
+        // Una quota ortogonale sposta entrambi i pezzi omonimi. I fianchi
+        // ai due estremi distinguono il lato sinistro dal destro.
+        for (const double height : {10.3, 9.7}) {
+            auto taller = view.extrusions_.at(0);
+            taller.primitive.size[2] = height;
+            require(view.updateBody(0, taller).isEmpty() && view.extrusions_.at(3).error.isEmpty(),
+                    "raccordo sul pezzo sinistro traslato");
+            const auto &current = view.extrusions_.at(3).blendEdges.front();
+            require(std::abs(current.z-height) < 1e-8 && current.x < 4.,
+                    "punto aggiornato sullo stesso tratto");
+            view.undo();
+            require(std::abs(view.extrusions_.at(3).blendEdges.front().z-10.) < 1e-8,
+                    "Undo ripristina il punto prima della traslazione");
+            view.redo();
+            require(std::abs(view.extrusions_.at(3).blendEdges.front().z-height) < 1e-8,
+                    "Redo ripristina il punto aggiornato");
+            view.undo();
+        }
+
         // La cava si sposta sotto il punto del riferimento: lo spigolo con quel
-        // nome resta diviso in due pezzi e nessuno contiene il punto. Il raccordo
-        // si rigenera e l'esito dice che il riferimento era ambiguo.
+        // nome resta diviso in due pezzi e nessuno contiene il punto.
+        // Il tipo di curva è lo stesso per entrambi i candidati.
         ExtrusionObject moved = view.extrusions_.at(1);
         moved.primitive.origin[0] = 1;
         require(view.updateBody(1, moved).isEmpty(), "modifica della cava");
-        require(view.extrusions_.at(3).error.isEmpty() && view.extrusions_.at(3).forgeBody, "raccordo rigenerato");
-        require(view.extrusions_.at(3).notice.contains(QStringLiteral("ambiguo")), "esito del raccordo con l'avviso");
+        const auto &cutBody = view.extrusions_.at(2).forgeBody;
+        require(cutBody && !resolveEdgeReference(*cutBody, edgeRef, std::numeric_limits<double>::max(),
+                    ReferenceState::Same, &report).valid() && report.method == TopologyResolutionMethod::Missing
+                    && report.resolvedSubshape < 0 && !report.warning.isEmpty(), "spigolo omonimo perso nella cava");
+        require(!view.extrusions_.at(3).error.isEmpty() && !view.extrusions_.at(3).forgeBody,
+                "il raccordo non deve spostarsi su un altro tratto");
         diagnosticGraph.setDocument(view.currentDocument());
-        require(diagnosticGraph.featureDiagnostics(3).contains(QStringLiteral("AMBIGUO"))
-                && diagnosticGraph.featureDiagnostics(3).contains(QStringLiteral("Avviso:")), "grafo con ambiguita' e avviso reali");
-        bool ambiguityBadge = false;
+        require(diagnosticGraph.featureDiagnostics(3).contains(QStringLiteral("NON RISOLTO")),
+                "riferimento perso nella diagnostica del grafo");
+        bool missingBadge = false;
         for (auto *scene : diagnosticGraph.findChildren<QGraphicsScene *>())
             for (auto *item : scene->items()) if (auto *label = dynamic_cast<QGraphicsSimpleTextItem *>(item))
-                ambiguityBadge = ambiguityBadge || label->text().contains(QStringLiteral("AMBIGUI"));
-        require(ambiguityBadge, "ambiguita' evidente sul blocco del grafo");
+                missingBadge = missingBadge || label->text().contains(QStringLiteral("NON RISOLTI"));
+        require(missingBadge, "riferimento perso evidente sul blocco del grafo");
 
         // Tornando indietro l'avviso sparisce.
         moved.primitive.origin[0] = 4;
@@ -20038,7 +20061,9 @@ int main(int argc, char **argv) {
             QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
             const int pos = app.arguments().indexOf(QStringLiteral("--audit-rebuild"));
             require(pos+2 < app.arguments().size(), "documento e rapporto JSON richiesti");
-            auditRebuild(app.arguments()[pos+1],app.arguments()[pos+2]);
+            auditRebuild(app.arguments()[pos+1], app.arguments()[pos+2],
+                         !app.arguments().contains(QStringLiteral("--skip-mass")),
+                         app.arguments().contains(QStringLiteral("--variants")));
         } catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 1; }
         return 0;
     }

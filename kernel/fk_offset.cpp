@@ -5122,6 +5122,19 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
             ur = face.surface->uDomain();
         if (face.surface->isVPeriodic() && vr.length() >= 0.98 * face.surface->vPeriod())
             vr = face.surface->vDomain();
+        const auto followsTrim = [&](const Surface &candidate) {
+            for (const auto &loop : raw.loops) for (const auto &fin : loop) {
+                const auto &edge = model.edges[std::size_t(fin.edge)];
+                for (int k = 0; k <= 64; ++k) {
+                    const double t = edge.range.lo + edge.range.length() * k / 64.0;
+                    const auto uv = fin.pcurve->point(t);
+                    if (distance(candidate.point(uv.x(), uv.y()), edge.curve->point(t)) > fin.pcurveTolerance)
+                        return false;
+                }
+            }
+            return true;
+        };
+        bool trimChecked = false;
         try {
             if (continueSupports) {
                 auto trim = raw;
@@ -5159,7 +5172,22 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
                     const auto &s=static_cast<const BSplineSurface &>(*fitSupport);
                     requireOffsetBelowCurvature(s,signedDistance,ur,vr);
                     requireContinuousNormals(s,signedDistance,ur,vr,tolerance);
-                    try {
+                    // Sulle reti estese le inversioni e le quadrature della
+                    // parallela ripetono il jet di ordine superiore della base.
+                    // Prova il fit adattivo con gli stessi limiti su celle e
+                    // rifili. Se non basta conserva S+dN, come sulle reti corte.
+                    if (std::size_t(s.uPoleCount()) * s.vPoleCount() >= 4096) {
+                        try {
+                            auto fit = offsetSurfaceImpl(s, signedDistance, ur, vr, tolerance, false, false, work);
+                            if (followsTrim(*fit)) {
+                                raw.surface = std::move(fit);
+                                trimChecked = true;
+                            }
+                        } catch (const std::domain_error &) {
+                            // Il fit può esaurire il budget anche su una base regolare.
+                        }
+                    }
+                    if (!raw.surface) try {
                         auto basis=std::static_pointer_cast<const BSplineSurface>(fitSupport);
                         if (ur.lo<s.uDomain().lo || ur.hi>s.uDomain().hi ||
                             vr.lo<s.vDomain().lo || vr.hi>s.vDomain().hi)
@@ -5179,15 +5207,8 @@ static OffsetResult joinedFaces(const Body &input,const std::vector<FaceOffset> 
         }
         if (spec.distance == 0.0 && raw.surface->type() == SurfaceType::BSpline)
             raw.surface = std::make_shared<BSplineSurface>(extendBSplineSurface(static_cast<const BSplineSurface &>(*raw.surface), ur, vr));
-        for (const auto &loop : raw.loops) for (const auto &fin : loop) {
-            const auto &edge = model.edges[std::size_t(fin.edge)];
-            for (int k = 0; k <= 64; ++k) {
-                const double t = edge.range.lo + edge.range.length() * k / 64.0;
-                const auto uv = fin.pcurve->point(t);
-                if (distance(raw.surface->point(uv.x(), uv.y()), edge.curve->point(t)) > fin.pcurveTolerance)
-                    throw std::domain_error("offset cucito: bordo rifilato fuori tolleranza");
-            }
-        }
+        if (!trimChecked && !followsTrim(*raw.surface))
+            throw std::domain_error("offset cucito: bordo rifilato fuori tolleranza");
         fitted[slot] = std::move(raw);
     });
     model.faces = std::move(fitted);

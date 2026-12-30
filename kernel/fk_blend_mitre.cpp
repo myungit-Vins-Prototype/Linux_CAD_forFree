@@ -196,7 +196,7 @@ double requireBlendMitreCertificate(const CurvePtr<3> &curve, const SurfacePtr &
         throw std::domain_error("blendEdges: copertura della mitra certificata incompleta");
     return worst;
 }
-BlendCut traceBlendMitre(const Surface &S, const Surface &T, double t0, double s0, const double X[4], double scale, double fitTolerance) {
+BlendCut traceBlendMitre(const Surface &S, const Surface &T, double t0, double s0, const double X[4], double scale, double fitTolerance, bool retreat) {
     cancellationPoint();
     if (!std::isfinite(fitTolerance) || !(fitTolerance > 0.0))
         throw std::domain_error("blendEdges: budget di fit della mitra non valido");
@@ -368,6 +368,7 @@ BlendCut traceBlendMitre(const Surface &S, const Surface &T, double t0, double s
     // arretra il primo nodo e lascia all'ultimo tratto tollerante la parte
     // tangente, gia' delimitata dai due punti esatti.
     for (double fraction : {1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1}) {
+        if (retreat && fraction == 1e-4) continue;
         gMin = fraction * gX;
         Node direct;
         direct.g = gMin;

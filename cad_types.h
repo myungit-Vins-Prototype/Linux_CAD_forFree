@@ -437,6 +437,9 @@ struct EdgePoint {
     // non dipende dagli indici, quindi sopravvive alla rigenerazione con altri
     // parametri e al riordino della storia. Vuoto nei documenti fino al 48.
     QString name{};
+    // Evidenza transitoria dell'ultimo bordo verificato. Il PRT conserva
+    // il nome e il punto aggiornato, senza modifiche al formato.
+    std::shared_ptr<const struct EdgeIdentity> edgeIdentity{};
 };
 // Esito diagnostico di una risoluzione: solo runtime, non si serializza.
 enum class TopologyResolutionMethod { Name, Identity, Geometry, Ambiguous, Missing };
@@ -1123,6 +1126,7 @@ struct ExtrusionObject {
     // Esito non bloccante del calcolo (scarti della superficie di
     // riempimento); non si salva.
     QString notice;
+    qint64 buildNanoseconds = -1; // ultima costruzione, senza mesh; non serializzato
     QVector<TopologyReferenceResolution> referenceResolutions;  // audit dell'ultimo calcolo, non si salva
     BodyDisplay display;
     // forgeBody, display ed error vengono dallo snapshot salvato: alla prima

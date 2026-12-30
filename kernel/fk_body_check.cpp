@@ -1126,6 +1126,47 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
     std::stable_sort(items.begin(),items.end(),[](const Item &a,const Item &b) {
         return a.box.lo.x() < b.box.lo.x();
     });
+    const auto check = [&](const Item *at, const Item &item) -> std::optional<CheckIssue> {
+        if (at->face.valid() && item.face.valid()) {
+            auto source=item.face, target=at->face;
+            if (body.face(source).surface->type()==SurfaceType::Plane) std::swap(source,target);
+            const auto kind=body.face(source).surface->type();
+            const auto other=body.face(target).surface->type();
+            if ((other==SurfaceType::Plane && (kind==SurfaceType::Cone || kind==SurfaceType::BSpline)
+                 && sectionCrossing(body,source,target,target==at->face ? at->box : item.box)) ||
+                (other==SurfaceType::BSpline && kind==SurfaceType::BSpline && splineCrossing(body,source,target)))
+                return {{CheckCode::FaceCrossing, "interferenza fra le facce " + std::to_string(source.index)
+                         + " e " + std::to_string(target.index)}};
+            return {};
+        }
+        const auto e = item.edge.valid() ? item.edge : at->edge;
+        const auto f = item.face.valid() ? item.face : at->face;
+        if (body.face(f).surface->type()==SurfaceType::BSpline) return {};
+        if (crossesTrim(body, e, f))
+            return {{CheckCode::FaceCrossing, "lo spigolo " + std::to_string(e.index)
+                     + " attraversa la faccia " + std::to_string(f.index)}};
+        return {};
+    };
+    // La scansione conserva l'ordine delle coppie. Distribuire solo i
+    // controlli geometrici, limitando la memoria anche per box sovrapposti.
+    constexpr std::size_t batch = 1024;
+    struct Pair { const Item *at, *item; };
+    std::vector<Pair> pairs;
+    const auto flush = [&]() -> std::optional<CheckIssue> {
+        std::vector<std::optional<CheckIssue>> issues(pairs.size());
+        std::vector<std::exception_ptr> errors(pairs.size());
+        parallelFor(pairs.size(), pairs.size() < 32 ? 1u : threadCount(0), [&](std::size_t i) {
+            try { issues[i] = check(pairs[i].at, *pairs[i].item); }
+            catch (const OperationCancelled &) { throw; }
+            catch (...) { errors[i] = std::current_exception(); }
+        }, detail::RebuildScope::reserved());
+        pairs.clear();
+        for (std::size_t i = 0; i < issues.size(); ++i) {
+            if (errors[i]) std::rethrow_exception(errors[i]);
+            if (issues[i]) return issues[i];
+        }
+        return {};
+    };
     std::vector<const Item *> active;
     for (const auto &item : items) {
         cancellationPoint();
@@ -1134,28 +1175,14 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
         }),active.end());
         for (const auto *at : active) {
             if (!item.box.overlaps(at->box)) continue;
-            if (at->face.valid() && item.face.valid()) {
-                auto source=item.face, target=at->face;
-                if (body.face(source).surface->type()==SurfaceType::Plane) std::swap(source,target);
-                const auto kind=body.face(source).surface->type();
-                const auto other=body.face(target).surface->type();
-                if ((other==SurfaceType::Plane && (kind==SurfaceType::Cone || kind==SurfaceType::BSpline)
-                     && sectionCrossing(body,source,target,target==at->face ? at->box : item.box)) ||
-                    (other==SurfaceType::BSpline && kind==SurfaceType::BSpline && splineCrossing(body,source,target)))
-                    return {{CheckCode::FaceCrossing, "interferenza fra le facce " + std::to_string(source.index)
-                             + " e " + std::to_string(target.index)}};
-                continue;
-            }
             if (!at->face.valid() && !item.face.valid()) continue;
-            const auto e = item.edge.valid() ? item.edge : at->edge;
-            const auto f = item.face.valid() ? item.face : at->face;
-            if (body.face(f).surface->type()==SurfaceType::BSpline) continue;
-            if (crossesTrim(body, e, f))
-                return {{CheckCode::FaceCrossing, "lo spigolo " + std::to_string(e.index)
-                         + " attraversa la faccia " + std::to_string(f.index)}};
+            pairs.push_back({at, &item});
+            if (pairs.size() == batch)
+                if (auto issue = flush()) return {*issue};
         }
         active.push_back(&item);
     }
+    if (auto issue = flush()) return {*issue};
     return {};
 }
 

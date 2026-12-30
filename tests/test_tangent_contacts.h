@@ -89,6 +89,39 @@ static void tangentContactTests() {
         require(conflict.segments == before.segments && conflict.curves[0].controlPoints == before.curves[0].controlPoints,
                 "tangenza in conflitto: documento invariato");
     }
+    // Le rette prolungate passano per gli estremi fissi. La distanza
+    // centro-retta sbaglia solo al secondo ordine nello scarto del centro.
+    for (int dense : {0, 1}) for (bool reverse : {false, true}) {
+        qputenv("FORGECAD_SOLVER_DENSE", QByteArray::number(dense));
+        SketchObject sketch;
+        CurveObject arc;
+        arc.tool = DrawingTool::Arc;
+        arc.controlPoints = {{5e-6,5e-6}, {4,0}, {0,4}};
+        sketch.curves.append(arc);
+        sketch.segments = {{{4,0},{0,4}}, {{4,1},{4,101}}, {{1,4},{101,4}}};
+        sketch.constraints.fill(-1, 3);
+        sketch.segmentLengths.fill(0., 3);
+        sketch.segmentAngles.fill(-1., 3);
+        const auto add = [&](ConstraintType type, QVector<ConstraintRef> refs) {
+            if (reverse) std::reverse(refs.begin(), refs.end());
+            sketch.geometricConstraints.append(makeConstraint(sketch, type, refs));
+        };
+        for (int i = 0; i < 3; ++i) add(ConstraintType::Fix, {{0,i,-1}});
+        for (int i = 0; i < 2; ++i) {
+            add(ConstraintType::Coincident, {{1,0,i+1},{0,0,i}});
+            add(ConstraintType::Tangent, {{1,0,-1},{0,i+1,-1}});
+        }
+        auto fixed = sketch;
+        fixed.geometricConstraints.append(makeConstraint(fixed, ConstraintType::Fix, {{1,0,0}}));
+        require(solveSketch(fixed).ok && fixed.curves[0].controlPoints == arc.controlPoints,
+                "doppia tangente: centro fissato rispettato");
+        require(solveSketch(sketch).ok, "doppia tangente: soluzione");
+        const auto points = sketch.curves[0].controlPoints;
+        require(QLineF(points[0], QPointF()).length() < 1e-12 && points[1] == arc.controlPoints[1]
+                && points[2] == arc.controlPoints[2], "doppia tangente: normali agli estremi fissi");
+        require(solveSketch(sketch).ok && sketch.curves[0].controlPoints == points,
+                "doppia tangente: soluzione stabile");
+    }
     DocumentState state, loaded; state.sketches = {fixture(1,.7,3,true)};
     QByteArray bytes;
     require(encodeDocument(state,bytes,false).isEmpty() && decodeDocument(bytes,loaded).isEmpty(),

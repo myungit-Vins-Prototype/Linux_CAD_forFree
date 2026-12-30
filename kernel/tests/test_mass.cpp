@@ -1102,3 +1102,28 @@ FK_TEST(MassProjectionReturnsFromConstraint) {
             FK_CHECK_NEAR(massProperties(box).volume, length - strip / 6, 1.e-11);
         }
 }
+
+// S(u,v) = ((1-v)u,v,0). Le due tracce arrivano al polo v=1
+// con valori distinti di u. Il lato destro segue u=1-v/2.
+FK_TEST(MassCollapsedSideCurvedTrim) {
+    const std::vector<double> knots{0,0,1,1};
+    const auto patch = std::make_shared<BSplineSurface>(1, 1, knots, knots, 2, 2,
+        std::vector<Vec3>{{0,0,0},{0,1,0},{1,0,0},{0,1,0}});
+    const std::vector<Vec3> points{{0,0,0},{1,0,0},{0,1,0}};
+    const auto arc = std::make_shared<BSplineCurve<3>>(2, std::vector<double>{0,0,0,1,1,1},
+        std::vector<Vec3>{{1,0,0},{.25,.5,0},{0,1,0}});
+    const std::vector<Body::BuildEdge> edges{
+        {0,1,std::make_shared<Line<3>>(points[0],Vec3(1,0,0)),{0,1}},
+        {1,2,arc,{0,1}},
+        {2,0,std::make_shared<Line<3>>(points[2],Vec3(0,-1,0)),{0,1}}};
+    const auto uv = [&](Vec2 a, Vec2 b) {
+        return std::make_shared<BSplineCurve<2>>(1, knots, std::vector<Vec2>{a,b});
+    };
+    const auto trim = uv({1,0},{.5+1e-7,1});
+    const std::vector<Body::BuildFin> fins{{0,true,uv({0,0},{1,0})}, {1,true,trim,3e-8},
+                                           {2,true,uv({0,1},{0,0})}};
+    const Body body = Body::buildSheet(points,edges,{{patch,true,{fins}}});
+    FK_CHECK_NEAR(faceArea(body, body.faces().front(), 1e-9), 5./12., 1e-10);
+    FK_CHECK(body.fin(FinId(1)).pcurve == trim);
+    FK_CHECK(body.fin(FinId(1)).pcurveTolerance == 3e-8);
+}
