@@ -14,12 +14,32 @@ constexpr double gapLimit = 1e-5; // stessa soglia del semaforo, in mm
 constexpr int sampleBudget = 32768;
 
 struct Deviation {
-    double gap = -1, angle = 0, curvature = 0;
+    double gap = -1, angle = 0, curvature = 0, variation = -1;
     Vec3 point{};
     bool regular = false;
 };
 
-Deviation measure(const Surface &a, Vec2 u, const Surface &b, Vec2 v) {
+// Sezione normale perpendicolare alla tangente comune. A velocità
+// unitaria l'accelerazione al contatto è normale. Si compensano quindi
+// le componenti tangenziali di S'' prima di proiettare la derivata terza.
+// Il confronto non dipende dalla velocità delle coordinate UV.
+double transverseRate(const Surface &s, Vec2 uv, Vec3 normal, const Vec3 &edgeTangent) {
+    Vec3 d[16];
+    s.evaluate(uv.x(),uv.y(),3,d);
+    const Vec3 u=d[4], v=d[1];
+    const Vec3 direction = normalized(cross(normal,edgeTangent));
+    const double area = dot(cross(u,v),normal);
+    const Vec3 dualU = cross(v,normal)/area, dualV = cross(normal,u)/area;
+    const double a = dot(dualU,direction), b = dot(dualV,direction);
+    const Vec3 second = a*a*d[8] + 2*a*b*d[5] + b*b*d[2];
+    const double da = -dot(dualU,second), db = -dot(dualV,second);
+    const Vec3 third = a*a*a*d[12] + 3*a*a*b*d[9] + 3*a*b*b*d[6] + b*b*b*d[3]
+                     + 3*(a*da*d[8] + (a*db+b*da)*d[5] + b*db*d[2]);
+    return dot(normal,third);
+}
+
+template<class Tangent>
+Deviation measure(const Surface &a, Vec2 u, const Surface &b, Vec2 v, bool variation, const Tangent &tangent) {
     SurfaceCurvature s,t;
     Deviation d;
     const auto p = a.point(u.x(),u.y()), q = b.point(v.x(),v.y());
@@ -35,6 +55,15 @@ Deviation measure(const Surface &a, Vec2 u, const Surface &b, Vec2 v) {
         d.curvature = std::hypot(d.curvature,delta);
     }
     d.regular = std::isfinite(d.curvature) && std::isfinite(d.angle);
+    if (variation && d.regular) {
+        try {
+            const Vec3 edge = normalized(tangent());
+            const double rate = std::abs(transverseRate(a,u,s.normal,edge)-transverseRate(b,v,sign*t.normal,edge));
+            if (std::isfinite(rate)) d.variation = rate;
+        } catch (const std::exception &) {
+            // Una singolarità del bordo non invalida la misura G0–G2.
+        }
+    }
     return d;
 }
 
@@ -51,7 +80,9 @@ struct Maximum {
 };
 
 struct Joint {
-    Maximum gap, angle, curvature;
+    Maximum gap, angle, curvature, variation;
+    int variationCount = 0;
+    bool checkVariation = false;
     int total = 0, valid = 0;
     bool incomplete = false, noInterior = false;
 
@@ -74,6 +105,7 @@ struct Joint {
             ++valid;
             angle.take(d.angle,d.point);
             curvature.take(d.curvature,d.point);
+            if (d.variation>=0) { variation.take(d.variation,d.point); ++variationCount; }
             return d;
         };
         // Conserva tutte le posizioni dell'analisi precedente, estremi inclusi.
@@ -107,7 +139,9 @@ struct Joint {
                         return std::abs(v-(a+b)*.5) > .02*std::max({a,b,v,floor});
                     };
                     if (bends(x.gap,m.gap,y.gap,gapLimit) || bends(x.angle,m.angle,y.angle,1e-5)
-                        || bends(x.curvature,m.curvature,y.curvature,1e-8)) {
+                        || bends(x.curvature,m.curvature,y.curvature,1e-8)
+                        || (x.variation>=0 && m.variation>=0 && y.variation>=0 &&
+                            bends(x.variation,m.variation,y.variation,1e-10))) {
                         self(self,lo,mid,x,m,depth+1);
                         self(self,mid,hi,m,y,depth+1);
                     }
@@ -153,6 +187,15 @@ struct Joint {
         if (noInterior) state += QStringLiteral(" (intervallo senza parametri interni rappresentabili)");
         out.report << QStringLiteral("%1 · %2 · G0 %3 mm · G1 %4° · G2 %5 mm⁻¹ · %6 campioni validi")
             .arg(name,state,gap.text(),angle.text(),curvature.text()).arg(valid);
+        if (checkVariation && !position && !tangent && !bend && !incomplete && valid) {
+            if (variationCount==valid) {
+                const auto &p = variation.point;
+                out.report.last() += QStringLiteral(" · Δ(dκ/ds) trasversale %1 mm⁻² in (%2, %3, %4) mm")
+                    .arg(variation.text()).arg(p.x(),0,'g',8).arg(p.y(),0,'g',8).arg(p.z(),0,'g',8);
+            } else {
+                out.report.last() += QStringLiteral(" · variazione trasversale non determinata in tutti i campioni");
+            }
+        }
         out.borders.append(std::move(border));
     }
 };
@@ -207,9 +250,8 @@ ShapeAnalysis::Border borderPoints(Interval range, const Point &point) {
 
 struct Seam { int axis; double t; };
 
-// Se grado - molteplicità >= 2 il tratto è già C2 per costruzione.
-// Negli altri casi si confrontano le due forme ai lati del nodo.
-std::vector<Seam> seams(const BSplineSurface &s) {
+// Si possono saltare solo le campate già C2 (o C3) per costruzione.
+std::vector<Seam> seams(const BSplineSurface &s, bool variation) {
     std::vector<Seam> result;
     for (int axis : {0,1}) {
         const auto &knots = axis ? s.vKnots() : s.uKnots();
@@ -218,7 +260,7 @@ std::vector<Seam> seams(const BSplineSurface &s) {
         for (std::size_t i=0; i<knots.size();) {
             std::size_t j=i+1;
             while (j<knots.size() && knots[i]==knots[j]) ++j;
-            if (knots[i]>domain.lo && knots[i]<domain.hi && int(j-i)>=degree-1)
+            if (knots[i]>domain.lo && knots[i]<domain.hi && int(j-i)>=degree-(variation ? 2 : 1))
                 result.push_back({axis,knots[i]});
             i=j;
         }
@@ -285,12 +327,12 @@ std::vector<Interval> trimSeam(const Body &body, FaceId id, const BSplineSurface
     return spans;
 }
 
-void internalJoints(const Body &body, int faceId, double angle, double curvature, ShapeAnalysis &out) {
+void internalJoints(const Body &body, int faceId, double angle, double curvature, ShapeAnalysis &out, bool variation) {
     for (auto id : body.faces()) {
         if (faceId >= 0 && id.index != faceId) continue;
         const auto *s = dynamic_cast<const BSplineSurface *>(body.face(id).surface.get());
         if (!s) continue;
-        const auto joints = seams(*s);
+        const auto joints = seams(*s,variation);
         if (joints.empty()) continue;
         const FaceParameterClassifier classifier(body,id,linearResolution());
         for (const auto &seam : joints) {
@@ -308,7 +350,14 @@ void internalJoints(const Body &body, int faceId, double angle, double curvature
                 for (auto span : spans) {
                     const auto cuts = axis ? s->uBreakpoints(span) : s->vBreakpoints(span);
                     Joint joint;
-                    joint.sample(cuts,span,[&](double t) {return measure(*s,uv(a,t),*s,uv(b,t));});
+                    joint.checkVariation = variation;
+                    joint.sample(cuts,span,[&](double t) {
+                        return measure(*s,uv(a,t),*s,uv(b,t),variation,[&] {
+                            Vec3 jet[4];
+                            s->evaluate(uv(k,t).x(),uv(k,t).y(),1,jet);
+                            return jet[axis ? 2 : 1];
+                        });
+                    });
                     auto border = borderPoints(span,[&](double t) {return s->point(uv(k,t).x(),uv(k,t).y());});
                     joint.publish(out,name,std::move(border),angle,curvature);
                 }
@@ -318,9 +367,76 @@ void internalJoints(const Body &body, int faceId, double angle, double curvature
         }
     }
 }
+Joint measureEdge(const Body &body, const Edge &e, bool variation) {
+    const auto &f1 = body.fin(e.forward), &f2 = body.fin(e.backward);
+    const auto &s1 = body.face(body.finFace(e.forward)).surface, &s2 = body.face(body.finFace(e.backward)).surface;
+    Joint joint;
+    joint.checkVariation = variation;
+    if (s1 && s2 && f1.pcurve && f2.pcurve) {
+        auto cuts = e.curve->breakpoints(e.range);
+        try {
+            supportCuts(*s1,*f1.pcurve,e.range,cuts,joint);
+            supportCuts(*s2,*f2.pcurve,e.range,cuts,joint);
+        } catch (const std::exception &) { joint.incomplete = true; }
+        joint.sample(std::move(cuts),e.range,[&](double t) {
+            return measure(*s1,f1.pcurve->point(t),*s2,f2.pcurve->point(t),variation,
+                           [&] { return e.curve->derivative(t); });
+        });
+    }
+    return joint;
+}
 } // namespace
 
-ShapeAnalysis analyzeJoints(const ExtrusionObject &object, double angleTolerance, double curvatureTolerance, int faceId) {
+ShapeAnalysis analyzePreviewJoints(const ExtrusionObject &object, const QVector<int> &visibleFaces) {
+    ShapeAnalysis out;
+    if (!object.forgeBody) return out;
+    const auto &body = *object.forgeBody;
+    constexpr double angleLimit = .1, curvatureLimit = .001;
+    int total = 0, broken = 0, bent = 0, uncertain = 0, regular = 0;
+    QString detail;
+    int priority = -1;
+    double peak = -1;
+    for (auto id : body.edges()) {
+        cancellationPoint();
+        const auto &e = body.edge(id);
+        if (!e.curve || !body.contains(e.forward) || !body.contains(e.backward)) continue;
+        const auto a=body.finFace(e.forward), b=body.finFace(e.backward);
+        if (a==b || !body.contains(a) || !body.contains(b)) continue;
+        if (!visibleFaces.isEmpty() && (!visibleFaces.contains(a.index) || !visibleFaces.contains(b.index))) continue;
+        const auto joint = measureEdge(body,e,false);
+        ShapeAnalysis result;
+        const auto name = QStringLiteral("E%1").arg(id.index);
+        auto border = borderPoints(e.range,[&](double t){return e.curve->point(t);});
+        joint.publish(result,name,std::move(border),angleLimit,curvatureLimit);
+        const auto &line = result.borders.first();
+        for (qsizetype i=1; i<line.points.size(); ++i) {
+            out.lines.append({line.points[i-1],line.color});
+            out.lines.append({line.points[i],line.color});
+        }
+        ++total;
+        int level = 0;
+        double value = joint.curvature.value;
+        if (joint.gap.value>gapLimit) { ++broken; level=4; value=joint.gap.value; }
+        else if (joint.angle.value>angleLimit) { ++broken; level=3; value=joint.angle.value; }
+        else if (joint.curvature.value>curvatureLimit) { ++bent; level=2; }
+        else if (joint.incomplete || !joint.valid) { ++uncertain; level=1; }
+        else ++regular;
+        if (level>priority || (level==priority && value>peak)) {
+            priority=level;
+            peak=value;
+            detail=result.report.first();
+        }
+    }
+    if (total) {
+        out.report << QStringLiteral("Giunti %1 · Entro soglia %2 · Salti G0/G1 %3 · Salti G2 %4 · Incerti %5.")
+            .arg(total).arg(regular).arg(broken).arg(bent).arg(uncertain) << QLatin1Char('\n')+detail;
+    } else {
+        out.report << QStringLiteral("Nessun bordo condiviso tra facce visibili. Usa i pettini per controllare l’interno.");
+    }
+    return out;
+}
+
+ShapeAnalysis analyzeJoints(const ExtrusionObject &object, double angleTolerance, double curvatureTolerance, int faceId, bool variation) {
     ShapeAnalysis out;
     if (!object.forgeBody) return out;
     const auto &body = *object.forgeBody;
@@ -336,23 +452,11 @@ ShapeAnalysis analyzeJoints(const ExtrusionObject &object, double angleTolerance
             out.report << name+QStringLiteral(" · bordo libero");
             continue;
         }
-        const auto &f1 = body.fin(e.forward), &f2 = body.fin(e.backward);
-        const auto &s1 = body.face(body.finFace(e.forward)).surface, &s2 = body.face(body.finFace(e.backward)).surface;
-        Joint joint;
-        if (s1 && s2 && f1.pcurve && f2.pcurve) {
-            auto cuts = e.curve->breakpoints(e.range);
-            try {
-                supportCuts(*s1,*f1.pcurve,e.range,cuts,joint);
-                supportCuts(*s2,*f2.pcurve,e.range,cuts,joint);
-            } catch (const std::exception &) { joint.incomplete = true; }
-            joint.sample(std::move(cuts),e.range,[&](double t) {
-                return measure(*s1,f1.pcurve->point(t),*s2,f2.pcurve->point(t));
-            });
-        }
+        const Joint joint = measureEdge(body,e,variation);
         joint.publish(out,name,std::move(border),angleTolerance,curvatureTolerance);
     }
     try {
-        internalJoints(body,faceId,angleTolerance,curvatureTolerance,out);
+        internalJoints(body,faceId,angleTolerance,curvatureTolerance,out,variation);
     } catch (const std::exception &error) {
         out.report << QStringLiteral("Verifica incompleta dei nodi interni. %1").arg(QString::fromUtf8(error.what()));
     }

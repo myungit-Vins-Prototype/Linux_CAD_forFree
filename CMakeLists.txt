@@ -384,6 +384,7 @@ add_executable(forgecad
     forgeCad2026_storyboard.h
     forgeCad2026_dialogs.h
     forgeCad2026_dialogs_common.cpp
+    forgeCad2026_dialogs_inspection.cpp
     forgeCad2026_dialogs_common.h
     forgeCad2026_operation_illustration.cpp
     forgeCad2026_operation_illustration.h
@@ -406,6 +407,7 @@ add_executable(forgecad
     cad_shape_analysis.h
     cad_shape_analysis.cpp
     cad_principal_lines.cpp
+    cad_section_comb.cpp
     cad_joint_analysis.cpp
     cad_draft_analysis.h
     cad_draft_analysis.cpp
@@ -1173,7 +1175,7 @@ add_test(NAME forgecad_expression_tests COMMAND forgecad_expression_tests)
 set_tests_properties(forgecad_expression_tests PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(forgecad_shape_analysis_tests tests/test_shape_analysis.cpp cad_shape_analysis.cpp cad_draft_analysis.cpp
-               cad_principal_lines.cpp cad_joint_analysis.cpp)
+               cad_principal_lines.cpp cad_joint_analysis.cpp cad_section_comb.cpp)
 target_include_directories(forgecad_shape_analysis_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(forgecad_shape_analysis_tests PRIVATE forgecad_memory Qt6::Widgets Qt6::OpenGL forgekernel)
 add_test(NAME forgecad_shape_analysis_tests COMMAND forgecad_shape_analysis_tests)

@@ -6485,7 +6485,8 @@ static void solidTrims() {
     static void checkInspectionPanel(QDialog *panel) {
         auto *modes = panel->findChild<QComboBox *>("previewCurvature");
         auto *zebra = panel->findChild<QCheckBox *>("previewZebra");
-        require(modes && modes->count() == 3 && !modes->currentIndex() && zebra && !zebra->isChecked(),
+        require(modes && modes->count() == 7 && !modes->currentIndex() && zebra && !zebra->isChecked() &&
+                panel->findChild<QCheckBox *>("previewAnimateZebra") && panel->findChild<QSpinBox *>("previewSectionPercent"),
                 "controlli di analisi in anteprima, spenti all'apertura");
     }
 
@@ -6537,14 +6538,58 @@ static void solidTrims() {
                     vertices == view.previewLines_.lines.constData() && !view.previewLinesCancel_,
                     "angolo zebra e trasparenza non rigenerano le linee");
             if (render) require(!view.grabFramebuffer().isNull(), "fotogramma con zebra e linee");
+            auto *animate = dialog.findChild<QCheckBox *>("previewAnimateZebra");
+            auto *position = dialog.findChild<QSpinBox *>("previewSectionPercent");
+            auto *fixed = dialog.findChild<QCheckBox *>("previewSectionFixed");
+            auto *coordinate = dialog.findChild<QDoubleSpinBox *>("previewSectionCoordinate");
+            auto *hold = dialog.findChild<QCheckBox *>("previewSectionHold");
+            auto *reference = dialog.findChild<QLabel *>("previewSectionReference");
+            auto *reset = dialog.findChild<QPushButton *>("previewInspectionReset");
+            require(hold && reference && coordinate && fixed && reset, "controlli di misura e confronto");
+            animate->setChecked(true);
+            wait([&] { return angle->value()!=30; });
+            require(vertices==view.previewLines_.lines.constData() && !view.previewLinesCancel_,
+                    "animazione senza ricalcolo delle linee");
+            animate->setChecked(false);
+            const int stoppedAngle = angle->value();
+            lines->setCurrentIndex(int(Options::Lines::SectionZ));
+            position->setValue(25);
+            wait([&] { return hold->isEnabled() && !view.previewLines_.grid.isEmpty(); });
+            require(stoppedAngle==angle->value(), "pausa sul fotogramma corrente");
+            fixed->setChecked(true);
+            coordinate->setValue(1.25);
+            wait([&] { return !view.previewLines_.grid.isEmpty(); });
+            require(view.previewInspection_.sectionCoordinate==1.25, "coordinata fissa");
+            for (const auto &v : view.previewLines_.lines)
+                require(std::abs(v.position.z()-1.25)<1e-5,"ultimo piano richiesto");
+            require(view.preview_.generation == generation && view.preview_.geometry == body, "sezione senza rebuild");
+            hold->setChecked(true);
+            const auto prior = reference->text();
+            const auto captured = view.previewInspection_.reference;
+            require(captured && !prior.isEmpty() && !coordinate->isEnabled(), "cattura il profilo e fissa il piano");
+            scaled.scaleFactor = 3;
+            preview.request(scaled);
+            wait([&] { return view.preview_.valid && view.previewLines_.section; });
+            require(reference->text()==prior && view.previewLines_.grid.size()>captured->outline.size() &&
+                    view.previewLines_.section->scale==captured->scale &&
+                    view.previewLines_.grid.first().position==captured->outline.first().position,
+                    "sovrappone il profilo precedente alla stessa scala");
+            lines->setCurrentIndex(int(Options::Lines::Joints));
+            wait([&] { return !view.previewLines_.lines.isEmpty(); });
+            require(!view.previewInspection_.reference && !hold->isChecked() &&
+                    view.previewLines_.report.join(' ').contains("Salti G0/G1 2"), "due giunti del cilindro e confronto chiuso");
+            animate->setChecked(true);
+            reset->click();
+            require(!animate->isChecked() && !view.previewInspection_.enabled() && !hold->isChecked(),
+                    "disattivazione ferma timer e confronto");
             lines->setCurrentIndex(2);
             wait([&] { return !view.previewLines_.grid.isEmpty(); });
-            require(view.preview_.generation == generation && view.preview_.geometry == body, "analisi senza ricostruire il corpo");
-            scaled.scaleFactor = 3;
+            const auto priorGeometry = view.preview_.geometry;
+            scaled.scaleFactor = 4;
             preview.request(scaled);
             require(view.previewLines_.lines.isEmpty(), "nessuna linea della revisione precedente");
             wait([&] { return view.preview_.valid && !view.previewLines_.grid.isEmpty(); });
-            require(view.preview_.geometry != body, "aggiornamento della forma in anteprima");
+            require(view.preview_.geometry != priorGeometry, "aggiornamento della forma in anteprima");
             preview.request(view.extrusions_[1]);
             wait([&] {return !view.previewLines_.grid.isEmpty();});
             lines->setCurrentIndex(1);
@@ -6556,7 +6601,8 @@ static void solidTrims() {
             lines->setCurrentIndex(2);
         }
         require(!view.previewInspection_.enabled() && !view.previewLinesCancel_ && view.previewLines_.lines.isEmpty()
-                && view.shapeAnalysisMode_ == -1, "chiusura pannello senza linee residue");
+                && !view.previewInspection_.reference && !view.previewLines_.section && view.shapeAnalysisMode_ == -1,
+                "chiusura pannello senza linee o confronti residui");
     }
 
     static void shapeAnalysisUi(bool render) {
@@ -6595,7 +6641,13 @@ static void solidTrims() {
                     modeBox->setCurrentIndex(mode);
                     require(v->shapeAnalysisMode_==mode,"analysis mode applied");
                     if(mode==1 || mode==2) require(!v->shapeAnalysis_.triangles.empty(),"analysis map triangles");
-                    if(mode==3) require(!v->shapeAnalysis_.borders.empty(),"analysis boundary colors");
+                    if(mode==3) {
+                        auto *variation=dialog->findChild<QCheckBox *>("shapeJointVariation");
+                        require(variation && !variation->isChecked(),"misura trasversale facoltativa");
+                        variation->setChecked(true);
+                        require(!v->shapeAnalysis_.borders.empty(),"analysis boundary colors");
+                        variation->setChecked(false);
+                    }
                     if(mode==4) require(!v->shapeAnalysis_.lines.empty(),"analysis comb");
                     if(mode==5) require(!v->shapeAnalysis_.grid.empty() && !v->shapeAnalysis_.lines.empty(),"surface UV comb");
                     if(render) {

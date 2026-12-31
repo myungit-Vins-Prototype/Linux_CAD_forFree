@@ -16,7 +16,7 @@ Riesame del 30 ottobre 2026, dopo l'unificazione su `main`. Questo indice raccog
 
 1. **Giunzioni, prima versione implementata.** Verifica per campata, nodi interni, limiti laterali ed estremi, anche sui bordi rifilati. Il rapporto indica i massimi campionati G0, G1 e G2, la posizione del difetto prioritario e i controlli incompleti. Resta aperto il calcolo di limiti garantiti.
 2. **[Match Surface associativo](match-surface.md), prima versione implementata.** Allinea bordi naturali NURBS compatibili in G0, G1 e G2, mantenendo fissa la guida e limitando lo spostamento dei poli senza aggiungerne. Verificato sui Loft di Hook e Bottle. Restano aperti i rifili arbitrari e le basi dissimili.
-3. Controllare le ondulazioni interne con sezioni, pettini e riflessi in movimento. Migliorare Loft, Riempimento e reti di superfici. Valutare G3 sulle transizioni che lo richiedono.
+3. **[Controllo delle ondulazioni interne](ondulazioni.md), prima versione implementata.** Sezioni X/Y/Z con pettini, confronto a piano e scala fissi, zebra animata e giunzioni in anteprima. Provati Loft, Riempimento e rete. Misura trasversale della variazione di curvatura sui giunti entro soglia G2. Restano aperti la regolarizzazione automatica a vincoli invariati e i raccordi con vincolo G3.
 4. Validare su copie di Hook e Bottle, prima e dopo variazioni dimensionali e scambio STEP. Registrare scarti, andamento dei riflessi, numero di poli e tempi.
 
 ## Elica su una faccia di rivoluzione

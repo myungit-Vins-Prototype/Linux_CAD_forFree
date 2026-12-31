@@ -3,6 +3,9 @@
 #include "fk_sew.h"
 #include "cad_draft_analysis.h"
 #include "fk_primitives.h"
+#include "fk_loft.h"
+#include "fk_fill.h"
+#include "fk_surface_tools.h"
 #include "fk_revolve.h"
 #include "fk_extrude.h"
 #include "fk_tessellate.h"
@@ -74,6 +77,157 @@ static BSplineSurfacePtr jointPatch(bool top, double center) {
     return std::make_shared<const BSplineSurface>(3,2,knots,std::vector<double>{0,0,0,1,1,1},9,3,xyz);
 }
 
+static void testSectionComb() {
+    ExtrusionObject object;
+    using Lines = PreviewInspectionOptions::Lines;
+    PreviewInspectionOptions options;
+    options.lines = Lines::SectionZ;
+    options.scale = 10;
+    options.sectionPercent = 25;
+    object.forgeBody = std::make_shared<Body>(makeCylinder(Frame3{},10,8));
+    auto section = analyzeSectionComb(object,options);
+    const auto report = section.report.join(' ');
+    require(!section.grid.isEmpty() && report.contains("Estremi interni 0") && report.contains("Cambi di segno 0") &&
+            report.contains("0.1 mm⁻¹"), "cylinder with constant curvature");
+    for (const auto &v : section.lines) {
+        const auto p = v.position;
+        const double r = std::hypot(p.x(),p.y());
+        require(std::abs(p.z()-2)<1e-5 && (std::abs(r-10)<1e-5 || std::abs(r-11)<1e-5), "section scale and position");
+    }
+    for (auto id : object.forgeBody->faces())
+        if (object.forgeBody->face(id).surface->type()==SurfaceType::Plane)
+            require(analyzeSectionComb(object,options,{id.index}).grid.isEmpty(),"section ignores hidden cylinder");
+    object.forgeBody = std::make_shared<Body>(makeSphere(Frame3{},5));
+    options.sectionCoordinate = 3;
+    section = analyzeSectionComb(object,options);
+    require(section.report.join(' ').contains("0.25 mm⁻¹"), "small circle of radius 4 on sphere of radius 5");
+    options.sectionCoordinate = 6;
+    require(analyzeSectionComb(object,options).lines.isEmpty(), "outside section");
+
+    // x = u, y = v, z = (u-1/2)^3. Due estremi, un flesso.
+    std::vector<Vec3> poles;
+    for (int i=0;i<4;++i) for (int j=0;j<2;++j)
+        poles.emplace_back(i/3.,j,i%2 ? .125 : -.125);
+    auto wave = std::make_shared<const BSplineSurface>(3,1,std::vector<double>{0,0,0,0,1,1,1,1},
+                    std::vector<double>{0,0,1,1},4,2,poles);
+    object.forgeBody = std::make_shared<Body>(analysisSheet(wave));
+    options.lines = Lines::SectionY;
+    options.sectionCoordinate = .5;
+    section = analyzeSectionComb(object,options);
+    const auto changes = section.report.join(' ');
+    require(changes.contains("Estremi interni 2") && changes.contains("Cambi di segno 1"), "inflection and curvature extrema");
+    object.forgeBody = std::make_shared<Body>(analysisSheet(wave,true));
+    options.lines = Lines::SectionX;
+    section = analyzeSectionComb(object,options);
+    require(!section.grid.isEmpty() && section.report.join(' ').contains("Tratti 2"), "section interrupted by hole");
+    for (qsizetype i=0;i<section.grid.size();i+=2) {
+        const auto a=section.grid[i].position, b=section.grid[i+1].position;
+        require(std::abs(a.x()-.5)<1e-6 && (std::max(a.y(),b.y())<=.35001 || std::min(a.y(),b.y())>=.64999),
+                "no section segment through hole");
+    }
+}
+
+static void testConstructionSections() {
+    const auto line = [](Vec3 a, Vec3 b) {
+        return PathSegment{std::make_shared<Line<3>>(a,b-a), {0.,distance(a,b)}};
+    };
+    const auto crown = [&](double height) {
+        return PathSegment{std::make_shared<BSplineCurve<3>>(2,std::vector<double>{0,0,0,1,1,1},
+                          std::vector<Vec3>{{5,0,0},{5,5,2*height},{5,10,0}}), {0,1}};
+    };
+    const auto x0=line({0,0,0},{0,10,0}), x1=line({10,0,0},{10,10,0});
+    const auto y0=line({0,0,0},{10,0,0}), y1=line({0,10,0},{10,10,0});
+    PreviewInspectionOptions options;
+    options.lines=PreviewInspectionOptions::Lines::SectionY;
+    options.sectionCoordinate=4;
+    ExtrusionObject object;
+    auto inspect=[&](Body b) {
+        object.forgeBody=std::make_shared<Body>(std::move(b));
+        auto r=analyzeSectionComb(object,options);
+        require(r.section && !r.grid.isEmpty(), "section in construction");
+        return r;
+    };
+    for (double h : {0.,1.}) {
+        auto network=inspect(curveNetworkSheet({y0,y1},{x0,crown(h),x1}));
+        auto j=analyzePreviewJoints(object);
+        require(j.report.join(' ').contains(h ? "Salti G0/G1 1" : "Entro soglia 1"),"diagnose ridge between Coons cells");
+        require(network.section->scale==1. && network.report.join(' ').contains("Cambi di segno 0"),
+                "no false inflection along straight sections");
+        auto fill=inspect(fillSurface({x0,y0,x1,y1},{crown(h)},{}));
+        require(fill.report.join(' ').contains(h ? "Estremi interni 1" : "Estremi interni 0"),
+                "interior curvature of guided fill");
+    }
+    const auto bezier=[](std::vector<Vec3> poles, std::vector<double> weights = {}) {
+        const int degree = int(poles.size()) - 1;
+        std::vector<double> knots(degree + 1, 0);
+        knots.insert(knots.end(), degree + 1, 1);
+        return std::make_shared<BSplineCurve<3>>(degree, knots, std::move(poles), std::move(weights));
+    };
+    const auto rim = bezier({{-30,-40,0},{-58,-15,0},{-55,50,0},{0,50,0}});
+    const auto tip = bezier({{-5,-50,0},{-5,-55,0},{0,-55,0}}, {1, std::sqrt(.5), 1});
+    options.lines=PreviewInspectionOptions::Lines::SectionX;
+    options.sectionCoordinate=-3;
+    for (double influence : {.35,1.}) {
+        LoftOptions config;
+        config.startContinuity=config.endContinuity=1;
+        config.startInfluence=influence;
+        config.reverseSections={false,true};
+        config.correspondencePoints={{rim->point(0), rim->point(1)}, {tip->point(0), tip->point(1)}};
+        LoftSection a,b;
+        a.path={{rim,rim->domain()}};
+        b.path={{tip,tip->domain()}};
+        auto loft=inspect(loftSheet({a,b},config));
+        if (!options.reference) {
+            options.reference=loft.section;
+            options.sectionCoordinate=-7;
+        } else {
+            const auto &prior=*options.reference;
+            require(loft.section->coordinate==-3 && prior.scale==loft.section->scale &&
+                    loft.grid.size()>prior.outline.size() && loft.grid.first().position==prior.outline.first().position,
+                    "compare loft influence at fixed world coordinate and scale");
+        }
+    }
+}
+
+static void testTransverseVariation() {
+    ExtrusionObject object;
+    const std::vector<double> linear{0,0,1,1};
+    // La cubica troncata z = max(x-1/2,0)^3 è C2, salto di derivata 6.
+    std::vector<Vec3> poles;
+    for (double x : {0.,1./6,.5,5./6,1.}) for (double y : {0.,1.})
+        poles.emplace_back(x,y,x==1. ? .125 : 0.);
+    auto seam = std::make_shared<const BSplineSurface>(3,1,std::vector<double>{0,0,0,0,.5,1,1,1,1},linear,5,2,poles);
+    object.forgeBody = std::make_shared<Body>(analysisSheet(seam));
+    require(!analyzeJoints(object,.1,.001).report.join(' ').contains("U=0.5"),"skip C2 knots by default");
+    const auto report = analyzeJoints(object,.1,.001,-1,true).report.join(' ');
+    require(report.contains("U=0.5") && report.contains("regolare nei campioni") &&
+            report.contains("trasversale 6 mm⁻²"),"curvature rate jump at C2 knot");
+
+    // Due grafici z = y², con direzioni UV opposte e velocità diverse.
+    // Sul secondo y = v + v², z = (v + v²)² + c v³. Le derivate
+    // parametriche terze differiscono anche con c=0. Quelle geometriche no.
+    const std::vector<double> fourth{0,0,0,0,0,1,1,1,1,1};
+    const auto patch = [&](bool top, double c) {
+        poles.clear();
+        for (double x : {0.,1.}) for (int i=0;i<5;++i) {
+            const double v=i/4., v2=i*(i-1)/12., v3=i*(i-1)*(i-2)/24., v4=i==4;
+            poles.emplace_back(x,top ? v+v2 : -v, top ? v2+(2+c)*v3+v4 : v2);
+        }
+        return analysisSheet(std::make_shared<const BSplineSurface>(1,4,linear,fourth,2,5,poles));
+    };
+    for (double c : {0.,.5}) {
+        Body a=patch(false,0), b=patch(true,c);
+        auto pair=sewSheets({&a,&b},1e-8,false);
+        object.forgeBody=std::make_shared<const Body>(std::move(pair.body));
+        auto joint=analyzeJoints(object,.1,.001,-1,true);
+        const auto text=joint.report.join(' ');
+        bool ok=false;
+        const double jump=text.section("trasversale ",1).section(' ',0,0).toDouble(&ok);
+        require(text.contains("regolare nei campioni") && ok && near(jump,6*c),
+                "geometric rate independent of UV speed and orientation");
+    }
+}
+
 static void testPrincipalAndJointAnalysis() {
     ExtrusionObject object;
     object.forgeBody = std::make_shared<Body>(makeCylinder(Frame3{},10,8));
@@ -134,6 +288,10 @@ static void testPrincipalAndJointAnalysis() {
         object.forgeBody=std::make_shared<Body>(std::move(pair.body));
         auto j=analyzeShape(object,3,1,.1,.001);
         const auto report=j.report.join(' ');
+        const auto preview=analyzePreviewJoints(object);
+        require(!preview.lines.isEmpty() && preview.report.join(' ').contains(c==.25 ? "Entro soglia 1" : "Salti G2 1"),
+                "common edge in preview");
+        require(analyzePreviewJoints(object,{0}).lines.isEmpty(),"do not show joints to hidden faces");
         if (c==.25) require(report.contains("regolare nei campioni"),"planar control");
         else {
             require(report.contains("salto di curvatura") && report.contains("G2 0.02"),"narrow G2 defect");
@@ -235,6 +393,9 @@ static void testDraftAnalysis() {
 int main() {
     try {
         testPrincipalAndJointAnalysis();
+        testSectionComb();
+        testTransverseVariation();
+        testConstructionSections();
         testDraftAnalysis();
         SurfaceCurvature k;
         Plane plane(Frame3{});

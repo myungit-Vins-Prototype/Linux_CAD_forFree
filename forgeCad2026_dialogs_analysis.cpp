@@ -307,6 +307,8 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
     isoSamples->setObjectName(QStringLiteral("shapeIsoSamples"));
     normalOnly->setObjectName(QStringLiteral("shapeNormalCurvature"));
     auto *angleTol = spin(.001,45,.1,3), *curvTol = spin(.000001,100, .001,6);
+    auto *variation = new QCheckBox(QStringLiteral("Variazione di curvatura trasversale (G3)"), &dialog);
+    variation->setObjectName("shapeJointVariation");
     form->addRow(QStringLiteral("Corpo / riferimento"),body);
     form->addRow(QStringLiteral("Faccia da analizzare"),face); form->addRow(pickFace);
     form->addRow(QStringLiteral("Lettura"),mode);
@@ -319,6 +321,7 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
     form->addRow(QStringLiteral("Curvatura normale"),normalOnly);
     form->addRow(QStringLiteral("Pettini sempre visibili"),through);
     form->addRow(QStringLiteral("Soglia tangenza (°)"),angleTol); form->addRow(QStringLiteral("Soglia curvatura (mm⁻¹)"),curvTol);
+    form->addRow(variation);
     auto *help = new QLabel(&dialog); help->setWordWrap(true); form->addRow(help);
     auto *report = new QTextBrowser(&dialog); report->setMinimumHeight(160); form->addRow(report);
     auto *apply = new QPushButton(QStringLiteral("Aggiorna analisi"), &dialog); form->addRow(apply);
@@ -328,7 +331,7 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
         QStringLiteral("Ruota la vista e la direzione delle strisce. Una rottura del riflesso suggerisce un salto di tangenza; un cambio brusco di andamento suggerisce un cambio di curvatura. Zebra qualitative sulla tessellazione: non identificano da sole i flessi."),
         QStringLiteral("Blu = curvatura zero, verde = metà scala, rosso = limite o superiore; grigio = non valutabile. Si mostra max(|k1|,|k2|), in mm⁻¹: 0,1 corrisponde a un raggio di 10 mm. Non indica il segno. Le fasce triangolari dipendono dal campionamento."),
         QStringLiteral("Blu = sella (curvature di segno opposto); arancio = doppia curvatura dello stesso segno; verde = almeno una curvatura quasi nulla entro soglia. Un cilindro è verde senza essere piano. Il confine tra colori non è una certificazione di flesso; grigio = non valutabile."),
-        QStringLiteral("Rosso per posizione o tangenza, arancio per curvatura, verde entro soglia nei campioni. Grigio per bordi liberi o verifica incompleta. Massimi campionati per campata sui bordi condivisi e ai nodi interni B-spline potenzialmente meno regolari di C2. Ritaglio grafico dei nodi interni. Il controllo riguarda un solo corpo e non certifica l'intera superficie."),
+        QStringLiteral("Rosso per posizione o tangenza, arancio per curvatura, verde entro soglia nei campioni. Grigio per bordi liberi o verifica incompleta. Sui giunti entro le soglie G2 puoi misurare anche il salto della derivata di curvatura nella sezione normale trasversale, inclusi i nodi interni C2. Il colore indica solo G0–G2. La misura campionata non certifica G3."),
         QStringLiteral("Denti blu: più lunghi dove la curva piega di più, disegnati verso l’esterno della piega. Inviluppo arancio: andamento del pettine. Su una curva piana, un flesso regolare passa per curvatura zero e cambia lato; in 3D non esiste un lato firmato unico. Pettine sulle curve dello schizzo, sui bordi del corpo o sulla curva 3D, campionato per tratti: non certifica assenza di salti."),
         QStringLiteral("Ciano: U costante; magenta: V costante. Griglia sulla superficie e pettini lungo le sue curve U/V. Con Curvatura normale si misura la piega della superficie in quella direzione; disattivandola si misura la curvatura completa della curva U/V, che può piegare anche su un piano. Denti più lunghi = piega più stretta; scala comune alle due famiglie. Le direzioni U/V non sono necessariamente quelle di curvatura massima e minima. Ritaglio grafico sui contorni e sui fori, approssimato dalla tessellazione; analisi campionata.")};
     auto refresh = [&] {
@@ -340,6 +343,7 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
         autoGain->setEnabled(comb); gain->setEnabled(comb && !autoGain->isChecked()); angleTol->setEnabled(m==3); curvTol->setEnabled(m==2 || m==3);
         form->setRowVisible(frequency,m==0); form->setRowVisible(angle,m==0); form->setRowVisible(limit,m==1);
         form->setRowVisible(autoGain,comb); form->setRowVisible(gain,comb); form->setRowVisible(through,comb);
+        form->setRowVisible(variation,m==3);
         form->setRowVisible(angleTol,m==3); form->setRowVisible(curvTol,m==2 || m==3);
         form->setRowVisible(uLines,m==5); form->setRowVisible(vLines,m==5);
         form->setRowVisible(isoSamples,m==5); form->setRowVisible(normalOnly,m==5);
@@ -354,8 +358,10 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
             isoOptions.samples=int(isoSamples->value()); isoOptions.normalOnly=normalOnly->isChecked();
             ForgeCad::ShapeAnalysis result;
             report->setPlainText(QStringLiteral("Calcolo in corso…"));
+            const bool checkVariation = m==3 && variation->isChecked();
             viewport->calculateShapeAnalysis([&] {
-                if(i>=0) result=m==5 ? ForgeCad::analyzeSurfaceComb(objects[i],scale,isoOptions) : ForgeCad::analyzeShape(objects[i],m,scale,at,kt,faceId);
+                if (i>=0 && checkVariation) result=ForgeCad::analyzeJoints(objects[i],at,kt,faceId,true);
+                else if(i>=0) result=m==5 ? ForgeCad::analyzeSurfaceComb(objects[i],scale,isoOptions) : ForgeCad::analyzeShape(objects[i],m,scale,at,kt,faceId);
                 else {
                     const auto &sketch=sketches[-2-i];
                     ForgeCad::Kernel::Frame3 frame; double height;
@@ -399,6 +405,7 @@ void shapeAnalysisDialog(QMainWindow *window, CadViewport *viewport) {
     };
     QObject::connect(autoGain,&QCheckBox::toggled,&dialog,[&] { gain->setEnabled((mode->currentIndex()==4 || mode->currentIndex()==5) && !autoGain->isChecked()); });
     QObject::connect(through,&QCheckBox::toggled,&dialog,[&](bool checked) { viewport->shapeAnalysisThrough_=checked; viewport->update(); });
+    QObject::connect(variation,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(apply,&QPushButton::clicked,&dialog,refresh);
     QObject::connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,refresh);
     QObject::connect(face,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,refresh);

@@ -5,12 +5,14 @@
 ## Uso in anteprima
 
 1. Crea o modifica un Loft o uno Sweep, solido o superficie. Nel pannello, accanto a **Parametri**, apri **Analisi**. Gli stessi controlli sono disponibili in **Superficie di riempimento** e **Superficie tra curve**.
-2. Attiva **Zebra**. Regola direzione e densità delle strisce. Ruota la vista per seguire i riflessi da una faccia all'altra. Uno scatto, un angolo o una variazione brusca della spaziatura indicano dove approfondire la verifica.
+2. Attiva **Zebra** e, se vuoi ruotare le strisce automaticamente, **Anima riflessi**. Regola direzione e densità delle strisce. Ruota la vista per seguire i riflessi da una faccia all'altra. Uno scatto, un angolo o una variazione brusca della spaziatura indicano dove approfondire la verifica.
 3. Per seguire le direzioni principali, seleziona **Linee di curvatura**. Le due famiglie sono ciano e magenta. Per leggere invece l'andamento della curvatura normale lungo le isoparametriche, scegli **Pettini U/V**. La lunghezza dei denti è proporzionale alla curvatura. La scala manuale in mm² permette di confrontare due forme alla stessa scala.
 4. Regola la densità delle linee. **Mostra anche le linee nascoste** permette di vedere oltre la superficie. La zebra è indipendente dalla scelta delle linee. Torna a **Parametri** e modifica sezioni e guide mantenendo attiva la vista scelta.
 5. **Disattiva analisi** ripristina la visualizzazione dell'anteprima. Conferma o Annulla chiudono anche l'ispezione. Ogni pannello parte con l'analisi spenta.
 
 La scheda è condivisa anche da Rigata, Planare, Cucitura, Spessore, Offset, Estensione, strumenti di rete e modifica dei poli, Taglia/Dividi, Estrusione e Rivoluzione. La disponibilità del risultato segue quella della normale anteprima del comando. Nelle anteprime con più risultati le strisce si applicano anche alle visualizzazioni aggiuntive, le linee sono calcolate sul corpo principale. Una modifica locale limita le linee alle facce del risultato visualizzato.
+
+Puoi anche [confrontare due sezioni alla stessa quota e scala](ondulazioni.md) e visualizzare **Giunzioni tra facce** in costruzione. Nel comando di analisi del corpo è disponibile il controllo facoltativo della variazione di curvatura trasversale sui giunti entro soglia G2.
 
 ## Lettura delle giunzioni
 
@@ -30,7 +32,7 @@ Il campionamento conserva la griglia precedente, aggiunge gli estremi, intercett
 
 ## Implementazione
 
-- `forgeCad2026_dialogs_common.cpp` costruisce la scheda condivisa. I pannelli di superfici, strumenti, solidi e rifilo la collegano all'anteprima.
+- `forgeCad2026_dialogs_inspection.cpp` costruisce la scheda condivisa. I pannelli di superfici, strumenti, solidi e rifilo la collegano all'anteprima.
 - `forgeCad2026_viewport_preview.cpp` pianifica le linee in un thread di lavoro dopo 65 ms dall'ultima modifica, annulla le richieste superate e scarta i risultati della generazione precedente. Cambiare direzione e densità della zebra riusa la forma già calcolata. La verifica numerica completa si avvia a parte.
 - `cad_principal_lines.cpp` diagonalizza la forma di curvatura in una base tangente ortonormale e integra le due direzioni sulla superficie con il metodo del punto medio. Si arresta ai rifili e dove le direzioni sono indistinguibili, per esempio su piani e sfere. La mesh limita il disegno nei contorni e nei fori con precisione grafica. Le derivate provengono dal supporto geometrico. `cad_shape_analysis.cpp` fornisce i pettini.
 - `forgeCad2026_viewport_render.cpp`, `forgeCad2026_viewport_frame.cpp` e `forgeCad2026_scene_renderer.cpp` gestiscono zebra e linee in OpenGL e bgfx, con compensazione della profondità per i tratti sulla superficie.

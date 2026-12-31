@@ -11,9 +11,12 @@ void CadViewport::invalidatePreviewLines() {
 }
 
 void CadViewport::setPreviewInspection(const ForgeCad::PreviewInspectionOptions &options,
-                                       std::function<void(const QString &)> feedback) {
+                                       std::function<void(const QString &, ForgeCad::SectionTracePtr)> feedback) {
     const bool recalculate = options.lines != previewInspection_.lines ||
-        options.density != previewInspection_.density || options.scale != previewInspection_.scale;
+        options.density != previewInspection_.density || options.scale != previewInspection_.scale ||
+        (previewInspection_.reference && !options.reference) ||
+        options.sectionPercent != previewInspection_.sectionPercent ||
+        options.sectionCoordinate != previewInspection_.sectionCoordinate;
     previewInspection_ = options;
     previewInspectionFeedback_ = std::move(feedback);
     if (recalculate) refreshPreviewLines();
@@ -24,14 +27,14 @@ void CadViewport::refreshPreviewLines() {
     using Lines = ForgeCad::PreviewInspectionOptions::Lines;
     invalidatePreviewLines();
     if (previewInspection_.lines == Lines::None) {
-        if (previewInspectionFeedback_) previewInspectionFeedback_({});
+        if (previewInspectionFeedback_) previewInspectionFeedback_({},{});
         return;
     }
     if (!preview_.valid || !preview_.geometry) {
-        if (previewInspectionFeedback_) previewInspectionFeedback_(QStringLiteral("In attesa della superficie"));
+        if (previewInspectionFeedback_) previewInspectionFeedback_(QStringLiteral("In attesa della superficie"),{});
         return;
     }
-    if (previewInspectionFeedback_) previewInspectionFeedback_(QStringLiteral("Calcolo delle linee…"));
+    if (previewInspectionFeedback_) previewInspectionFeedback_(QStringLiteral("Calcolo delle linee…"),{});
     const auto cancel = std::make_shared<std::atomic<bool>>(false);
     previewLinesCancel_ = cancel;
     // Un cambio di densità o una nuova forma annullano anche le richieste
@@ -59,6 +62,10 @@ void CadViewport::refreshPreviewLines() {
                     ? QVector<int>() : visible.values();
                 if (settings.lines == Lines::Principal) {
                     result = ForgeCad::analyzePrincipalLines(body, settings.density, faces);
+                } else if (settings.lines == Lines::Joints) {
+                    result = ForgeCad::analyzePreviewJoints(body, faces);
+                } else if (settings.section()) {
+                    result = ForgeCad::analyzeSectionComb(body, settings, faces);
                 } else {
                     ForgeCad::SurfaceCombOptions options;
                     options.visibleFaces = faces;
@@ -77,7 +84,7 @@ void CadViewport::refreshPreviewLines() {
                 if (generation != preview_.generation || cancel != previewLinesCancel_) return;
                 previewLinesCancel_.reset();
                 previewLines_ = std::move(result);
-                if (previewInspectionFeedback_) previewInspectionFeedback_(previewLines_.report.join(' '));
+                if (previewInspectionFeedback_) previewInspectionFeedback_(previewLines_.report.join(' '), previewLines_.section);
                 update();
             });
         });

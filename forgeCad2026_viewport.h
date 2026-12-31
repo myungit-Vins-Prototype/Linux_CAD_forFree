@@ -106,7 +106,7 @@ public:
     void calculateShapeAnalysis(const std::function<void()> &work);
     void clearShapeAnalysis();
     void setPreviewInspection(const ForgeCad::PreviewInspectionOptions &options,
-                              std::function<void(const QString &)> feedback = {});
+                              std::function<void(const QString &, ForgeCad::SectionTracePtr)> feedback = {});
     explicit CadViewport(QWidget *parent = nullptr);
     ~CadViewport() override;
 
@@ -2074,7 +2074,7 @@ private:
     // Separata dalla cache dei risultati e dall’analisi sui corpi confermati.
     ForgeCad::PreviewInspectionOptions previewInspection_;
     ForgeCad::ShapeAnalysis previewLines_;
-    std::function<void(const QString &)> previewInspectionFeedback_;
+    std::function<void(const QString &, ForgeCad::SectionTracePtr)> previewInspectionFeedback_;
     std::shared_ptr<std::atomic<bool>> previewLinesCancel_;
     void invalidatePreviewLines();
     void refreshPreviewLines();

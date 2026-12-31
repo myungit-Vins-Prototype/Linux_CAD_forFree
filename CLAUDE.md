@@ -86,7 +86,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-31/12 [Analisi](docs/analisi-superfici.md) e [Match](docs/match-surface.md) G0–G2 schema 18. Hook 3/3 influenze, Bottle 4/4 piani. Linux 722 kernel, 41 CT. Ora facce nella vista, bordo comune automatico. Hook E3 e Bottle E1 con clic Qt, G2 riaperto OK. 26 CT, mappa, 34/34 PRT e 156/164 ±3% invariati.
+31/12 [Analisi](docs/analisi-superfici.md), [Match](docs/match-surface.md) G0–G2 schema 18. [Sezioni](docs/ondulazioni.md), zebra animata, confronto, giunti e dκ/ds. Linux Release GL, Hook E3 e Bottle E1 clic Qt, 6/6 sezioni, G2 riaperto. 51 CT, mappa, 34/34 PRT, 156/164 ±3% invariati.
 
 31/12 [Prestazioni](docs/prestazioni-31.md) e [riferimenti](docs/interferenze-offset-collettore.md). Trapunta 54,70→9,15 s, 219 cucitura 7,09→0,30 s. Nodo comune. Part23 1,554→1,327 s, Hook 10,368→4,826 s, Bottle O18 28,248→20,558 s. Loft/offset B-rep=. Collettore, operandi e prese E14+ OK riaperto. E14− ed E3+ R45 gradino E39, 4,70 mm. Linux app, runner, 720K 218 cuciture 46 pose e griglia, 8 loft, 21 CT, mappa OK. 33 PRT OK, ±3% 148/154, 92→36 errori. Aperti R45, R18 Esercizio269 e Filettatura 3 Valvola. forgecad-release/verifica-priorita-31/.
 
