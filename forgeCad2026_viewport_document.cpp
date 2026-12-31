@@ -1336,6 +1336,20 @@ ExtrusionObject CadViewport::withMergeCandidates(ExtrusionObject definition, int
         && ForgeCad::mergingFeature(definition) && !definition.extrudeSurface;
     if (automaticCut) definition.mergeAuto = true;
     if (ForgeCad::mergingFeature(definition) && (automaticCut || definition.mergeOperation != 0) && definition.mergeAuto) {
+        // Una modifica della sola distanza mantiene i corpi risolti
+        // all'inserimento, anche quando il risultato era un corpo separato.
+        // Fino al prossimo corpo richiede sempre una nuova ricerca.
+        if (!automaticCut && definition.feature == BodyFeature::Extrusion && definition.extent != 4 &&
+            definition.mergeOperation == 1 && index >= 0 && index < extrusions_.size()) {
+            const auto &existing = extrusions_.at(index);
+            auto original = definition;
+            original.distance = existing.distance;
+            if (definition.distance != existing.distance && existing.mergeAuto && existing.mergeOperation == 1 &&
+                unchangedFeature(original,index)) {
+                definition.mergeBodies = existing.mergeBodies;
+                return definition;
+            }
+        }
         definition.mergeBodies = mergeCandidates(index);
         // Senza solidi un corpo nuovo resta il normale corpo nuovo.
         definition.mergeCutOnOverlap = automaticCut && !definition.mergeBodies.isEmpty();
@@ -1379,7 +1393,7 @@ bool CadViewport::unchangedFeature(const ExtrusionObject &definition, int index)
     if (definition.operation >= 0 || definition.feature != BodyFeature::Blend || existing.feature != BodyFeature::Blend) return false;
     // Tra facce i clic scelgono le regioni da tenere. A parità di facce
     // e raggio, cambiare lobo deve rigenerare anche il rifilo.
-    if (!definition.blendChamfer && definition.chamferSpec.fillet.mode == 3 && !existing.solid) return false;
+    if (definition.chamferSpec.fillet.mode == 3 && !existing.solid) return false;
     normalized.blendEdges.clear();
     reference.blendEdges.clear();
     if (previewKey(normalized, index) != previewKey(reference, index)) return false;

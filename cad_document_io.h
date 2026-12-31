@@ -69,7 +69,8 @@ inline constexpr const char *kDocumentSuffix = "prt";
 // Formato 110: ripristino dei raccordi a raggio costante dopo lo sformo.
 // Formato 111: supporti condivisi dai segmenti e dagli archi di schizzo.
 // Formato 112: sezioni Loft composte da più entità di uno schizzo.
-inline constexpr quint16 kDocumentFormatVersion = 112;
+// Formato 113: profili, distanze variabili e vertici a zero anche per gli smussi.
+inline constexpr quint16 kDocumentFormatVersion = 113;
 
 // Budget in byte, indipendenti dal numero di feature. I chiamanti che devono
 // aprire documenti piu' grandi possono passarne di espliciti agli overload.

@@ -2482,8 +2482,15 @@ static Body blendProfileUnchecked(const Body &body, const std::vector<EdgeId> &s
         || !std::isfinite(profile.conicRadius) || profile.conicRadius < 0.0)
         throw std::domain_error("raccordo conico: parametri non validi");
     std::vector<EdgeId> edges = selected;
-    if (propagate && profile.radii.empty() && profile.paths.empty()) propagateTangent(body, edges, nullptr);
+    if (propagate && profile.paths.empty() && (profile.radii.empty() || (profile.chamfer && profile.rho > 0.)))
+        propagateTangent(body, edges, nullptr);
     BlendProfileSpec resolved = profile;
+    if (resolved.chamfer && resolved.saddleRunout && resolved.paths.empty() && resolved.radii.empty()) {
+        // La legge costante viene rastremata solo sui rami dei vertici completi.
+        if (!hasBlendZeroVertex(body, edges))
+            return blendEdges(body, selected, size, true, history, propagate);
+        resolved.radii = {size, size};
+    }
     if (resolved.paths.empty() && !resolved.radii.empty()) {
         for (const auto &path : blendPaths(body, edges)) {
             BlendRadiusPath law; law.radii=resolved.radii; law.smooth=resolved.smooth; law.reverse=resolved.reverse;
@@ -2513,6 +2520,9 @@ static Body blendProfileUnchecked(const Body &body, const std::vector<EdgeId> &s
         }
     }
     if(!resolved.paths.empty()&&covered.size()!=edges.size())throw std::domain_error("raggio variabile: manca la tabella di un percorso");
+    // Gli smussi non usano le giunzioni a sfera dei raccordi.
+    if (resolved.chamfer)
+        return blendSurfaceChains(body, edges, size, true, nullptr, history, &resolved, resolved.paths.empty() && propagate);
     // Più leggi identicamente costanti descrivono lo stesso raccordo.
     // Usa il valore della tabella, non la dimensione di riferimento del pannello.
     if (edges.size()>=3 && !resolved.paths.empty() && resolved.rho==0. && resolved.conicRadius==0.

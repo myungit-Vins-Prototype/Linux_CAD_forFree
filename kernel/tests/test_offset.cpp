@@ -793,6 +793,28 @@ FK_TEST(SewDoesNotMergeDifferentCurvesWithSameMidpoint) {
     FK_CHECK(checkBody(result.body).empty());
 }
 
+// Stessa scatola con uno o tutti i supporti in forma NURBS. Nel secondo
+// caso non c'e' un piano di partenza e serve il flusso orientato.
+FK_TEST(SewSplineOrientationWithAndWithoutPlane) {
+    for (bool all : {false, true}) {
+        Body box = makeBox(Frame3({120., -41., 31.}, {1., 2., 3.}, {2., -1., 0.}), 2., 3., 4.);
+        std::vector<FaceId> a, b;
+        for (FaceId id : box.faces()) {
+            auto &surface = box.face(id).surface;
+            if (all || (a.empty() && b.empty()))
+                surface = std::make_shared<BSplineSurface>(toBSplineSurface(*surface, {-5., 5.}, {-5., 5.}));
+            (id.index % 2 ? a : b).push_back(id);
+        }
+        const Body left = facesAsSheet(box, a), right = facesAsSheet(box, b);
+        for (bool swap : {false, true}) {
+            const auto result = sewSheets({swap ? &left : &right, swap ? &right : &left}, 1e-6, true);
+            FK_CHECK(result.solid && result.closed);
+            checkValid(result.body);
+            FK_CHECK_NEAR(massProperties(result.body).volume, 24., 1e-9);
+        }
+    }
+}
+
 FK_TEST(SewThinSolidRetainsOutwardOrientation) {
     const Body box=makeBox(Frame3(),2,3,1e-5);
     std::vector<FaceId> a,b;for(FaceId f:box.faces())(f.index%2?a:b).push_back(f);

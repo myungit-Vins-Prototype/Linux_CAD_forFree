@@ -8361,6 +8361,40 @@ static void solidTrims() {
             view.undo();
         }
 
+        // Da un solo bordo del coperchio a due tratti omonimi dopo
+        // l'aumento della quota e il taglio. Nessuno contiene il vecchio punto.
+        {
+            SketchObject outline;
+            outline.segments = {{{0,0},{10,0}},{{10,0},{10,10}},{{10,10},{0,10}},{{0,10},{0,0}}};
+            ExtrusionObject pad;
+            pad.sketchIndex = 0;
+            pad.distance = 10.;
+            auto tool = slot;
+            tool.primitive.size[2] = 15.;
+            DocumentState initial;
+            initial.sketches = {outline};
+            initial.extrusions = {pad,tool,cut};
+            CadViewport test;
+            test.loadDocument(initial);
+            const auto before = test.extrusions_.at(0).forgeBody;
+            require(bool(before), "estrusione del coperchio");
+            const auto border = nearestEdge(*before,Vec3(2,0,10),1e-7);
+            require(border.valid(), "bordo unico prima della cava");
+            const auto keep = edgeReference(*before,border,Vec3(2,0,10));
+            const auto lost = edgeReference(*before,border,Vec3(5,0,10));
+            auto edit = test.extrusions_.at(0);
+            edit.distance = 10.3;
+            require(test.updateBody(0,edit).isEmpty(), "spostamento del coperchio");
+            const auto after = test.extrusions_.at(2).forgeBody;
+            require(bool(after), "taglio sul coperchio spostato");
+            const auto expected = nearestEdge(*after,Vec3(2,0,10.3),1e-7);
+            require(expected.valid() && resolveEdgeReference(*after,keep,0.) == expected,
+                    "la presa traslata certifica il tratto rimasto");
+            require(!resolveEdgeReference(*after,lost,0.).valid(), "la presa rimossa non passa al vicino");
+            require(!resolveEdgeReference(*after,keep,0.,ReferenceState::Other).valid(),
+                    "la direzione di trasporto non vale su una base diversa");
+        }
+
         // La cava si sposta sotto il punto del riferimento: lo spigolo con quel
         // nome resta diviso in due pezzi e nessuno contiene il punto.
         // Il tipo di curva è lo stesso per entrambi i candidati.

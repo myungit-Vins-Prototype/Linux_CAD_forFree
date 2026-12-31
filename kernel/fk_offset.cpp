@@ -625,6 +625,25 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
     using CellSamples = OffsetSamples::Cell;
     std::size_t savedCells = 0;
     OffsetGrid grid(static_cast<const BSplineSurface &>(surface));
+    // Il nuovo interpolante cambia anche lontano dalla divisione. La
+    // parallela di partenza invece e' immutabile. Quando il raffinamento
+    // diventa locale conserva i 21 punti originali di una sola griglia.
+    // Una cella divisa perde il proprio indice, anche sui nodi multipli.
+    constexpr std::size_t missing = std::size_t(-1);
+    std::vector<std::size_t> sourceU, sourceV;
+    std::vector<CellSamples> original;
+    std::vector<unsigned char> available;
+    std::size_t previousCells = 0;
+    const auto refineIndex = [&](std::vector<std::size_t> &index, const std::set<std::size_t> &split) {
+        if (index.empty() || split.empty()) return;
+        std::vector<std::size_t> next;
+        next.reserve(index.size() + split.size());
+        for (std::size_t i = 0; i < index.size(); ++i) {
+            if (split.count(i)) next.insert(next.end(), 2, missing);
+            else next.push_back(index[i]);
+        }
+        index.swap(next);
+    };
     std::vector<unsigned char> sameU, sameV;
     // Ogni nodo originale separa due sistemi cubici indipendenti.
     // Una divisione invalida l'intero tratto, inclusi i due vicini per
@@ -658,9 +677,22 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
         const auto vTable = tabulate(vs, fitted->vKnots(), fitted->vPoleCount());
         const std::size_t nu = us.size() - 1, nv = vs.size() - 1;
         // Salva solo i campioni che potrebbero servire alla Hermite.
-        // Sulle reti dense bastano i lati comuni del blocco in corso.
         const bool dense = (3 * nu + 1) * (3 * nv + 1) >= kDenseOffsetPoles;
         if (dense) saved.clear();
+        // Meno di 39 MiB per supporto. Sulle celle nuove o se il percorso
+        // di valutazione cambia si usa sempre la valutazione diretta.
+        const bool capture = dense && prepared && original.empty() && nu * nv <= 80000
+            && previousCells * 5 >= nu * nv * 4;
+        if (capture) {
+            original.resize(nu * nv);
+            available.resize(nu * nv);
+            sourceU.resize(nu);
+            sourceV.resize(nv);
+            std::iota(sourceU.begin(), sourceU.end(), std::size_t(0));
+            std::iota(sourceV.begin(), sourceV.end(), std::size_t(0));
+            for (auto &row : sourceU) row *= nv;
+        }
+        previousCells = nu * nv;
         // Circa 19 MiB al massimo per il riuso tra i due interpolanti.
         constexpr std::size_t maxSavedCells = 40000;
         const bool remember = !dense && savedCells + nu * nv <= maxSavedCells;
@@ -682,15 +714,31 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
                         continue;
                     }
                     CellSamples exact;
-                    const bool useLeft = haveLeft[j - j0] && uTable[i - 1][4].parameter == uTable[i][0].parameter;
-                    const bool useBottom = haveBottom && vTable[j - 1][4].parameter == vTable[j][0].parameter;
-                    for (int k = 0; k < 21; ++k) {
-                        const int a = quarter[k][0], b = quarter[k][1];
-                        if (useLeft && a == 0) exact.o[k] = left[j - j0][b - 1];
-                        else if (useBottom && b == 0) exact.o[k] = bottom[a - 1];
-                        else exact.o[k] = prepared ? grid.point(d, i, j, a, b) : O(uTable[i][a].parameter, vTable[j][b].parameter);
-                        if (a == 4) left[j - j0][b - 1] = exact.o[k];
-                        if (b == 4) bottom[a - 1] = exact.o[k];
+                    const auto slot = prepared && !original.empty() && sourceU[i] != missing && sourceV[j] != missing
+                        ? sourceU[i] + sourceV[j] : missing;
+                    if (slot != missing && available[slot]) {
+                        exact = original[slot];
+                        // In quarter i tre campioni del lato alto e quelli
+                        // del lato destro sono alternati ai rispettivi opposti.
+                        for (int q = 0; q < 3; ++q) {
+                            left[j - j0][q] = exact.o[7 + 2*q];
+                            bottom[q] = exact.o[1 + 2*q];
+                        }
+                    } else {
+                        const bool useLeft = haveLeft[j - j0] && uTable[i - 1][4].parameter == uTable[i][0].parameter;
+                        const bool useBottom = haveBottom && vTable[j - 1][4].parameter == vTable[j][0].parameter;
+                        for (int k = 0; k < 21; ++k) {
+                            const int a = quarter[k][0], b = quarter[k][1];
+                            if (useLeft && a == 0) exact.o[k] = left[j - j0][b - 1];
+                            else if (useBottom && b == 0) exact.o[k] = bottom[a - 1];
+                            else exact.o[k] = prepared ? grid.point(d, i, j, a, b) : O(uTable[i][a].parameter, vTable[j][b].parameter);
+                            if (a == 4) left[j - j0][b - 1] = exact.o[k];
+                            if (b == 4) bottom[a - 1] = exact.o[k];
+                        }
+                        if (capture) {
+                            original[c] = exact;
+                            available[c] = 1;
+                        }
                     }
                     haveBottom = haveLeft[j - j0] = true;
                     if (remember) samples[c] = exact;
@@ -748,6 +796,8 @@ SurfacePtr offsetBSplineC2(const Surface &surface, double d, const Interval &uw,
             if (splitV.count(j)) nextV.push_back(0.5 * (vs[j] + vs[j + 1]));
         }
         nextV.push_back(vs.back());
+        refineIndex(sourceU, splitU);
+        refineIndex(sourceV, splitV);
         sameU = unchanged(us, uSegments, splitU);
         sameV = unchanged(vs, vSegments, splitV);
         us = std::move(nextU);

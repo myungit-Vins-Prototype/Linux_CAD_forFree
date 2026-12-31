@@ -24,6 +24,9 @@ struct EdgeIdentity {
     std::array<std::vector<std::string>,2> aliases;
     ForgeCad::Kernel::Vec3 groupCenter{};
     int groupSize = 1;
+    bool unique = false;
+    ForgeCad::Kernel::Vec3 capNormal{};
+    std::array<ForgeCad::Kernel::Vec3,3> samples{};
 };
 
 namespace ForgeCad {
@@ -472,18 +475,54 @@ EdgeIdentity::Sides edgeSides(const Body &body, const ElementNames &names, EdgeI
     return sides;
 }
 
+// Il coperchio di un'estrusione dà una direzione di trasporto alla
+// presa. Solo una coppia di appoggi identificati, con un solo coperchio.
+Vec3 capNormal(const Body &body, const ElementNames &names, EdgeId id) {
+    const auto &edge = body.edge(id);
+    if (!edge.forward.valid() || !edge.backward.valid()) return {};
+    Vec3 normal{};
+    for (auto fin : {edge.forward, edge.backward}) {
+        const auto f = body.finFace(fin);
+        const auto &face = body.face(f);
+        const auto name = names.primary(EntityKind::Face,f.index);
+        const auto pos = name.rfind(':');
+        if (pos == std::string::npos || (name.compare(pos,std::string::npos,":cap.end") &&
+            name.compare(pos,std::string::npos,":cap.start"))) continue;
+        if (norm(normal) || face.surface->type() != SurfaceType::Plane) return {};
+        normal = face.surface->normal(0,0) * (face.sense ? 1. : -1.);
+    }
+    return normal;
+}
+
 void rememberIdentity(const Body &body, EdgeId edge, EdgePoint &ref) {
     ref.edgeIdentity.reset();
     if (ref.name.isEmpty() || isCompactName(ref.name)) return;
     const auto names = elementNamesOf(body);
     if (!names) return;
     const auto ids = names->find(EntityKind::Edge, ref.name.toStdString());
-    if (ids.size() < 2) return;
+    if (ids.empty()) return;
+    if (ids.size() == 1 && !ref.name.contains(QStringLiteral(":cap."))) return;
+    const auto normal = capNormal(body,*names,edge);
+    if (ids.size() == 1 && !norm(normal)) return;
     auto sides = edgeSides(body, *names, edge);
     if (sides.empty()) return;
     const auto &e = body.edge(edge);
     EdgeIdentity key{ref.name, std::move(sides), e.curve->point(e.range.lo), e.curve->point(e.range.hi),
                      e.curve->point(.5*(e.range.lo+e.range.hi)), {}};
+    key.unique = ids.size() == 1;
+    if (norm(normal)) {
+        const Vec3 point(ref.x,ref.y,ref.z);
+        const auto hit = projectPoint(*e.curve,point,e.range);
+        const double step = e.range.length() / 16.;
+        if (hit.distance <= placementTolerance(point,e.tolerance) && step > 0. &&
+            hit.parameter-step >= e.range.lo && hit.parameter+step <= e.range.hi &&
+            distance(hit.point,e.curve->point(hit.parameter-step)) > linearResolution() &&
+            distance(hit.point,e.curve->point(hit.parameter+step)) > linearResolution()) {
+            key.capNormal = normal;
+            key.samples = {hit.point,e.curve->point(hit.parameter-step),e.curve->point(hit.parameter+step)};
+        }
+        if (key.unique && !norm(key.capNormal)) return;
+    }
     if (e.forward.valid() && e.backward.valid()) {
         key.aliases[0] = names->faces.at(body.finFace(e.forward).index);
         key.aliases[1] = names->faces.at(body.finFace(e.backward).index);
@@ -505,6 +544,15 @@ void rememberIdentity(const Body &body, EdgeId edge, EdgePoint &ref) {
     }
     key.groupCenter = key.groupCenter / double(key.groupSize);
     ref.edgeIdentity = std::make_shared<EdgeIdentity>(std::move(key));
+}
+
+// I campioni sono già sulla curva (anche quando la presa proveniva
+// dalla vista). Qui si applica il budget del kernel, non quello del mouse.
+bool transportedCap(const Edge &edge, const EdgeIdentity &key, double shift) {
+    return std::all_of(key.samples.begin(),key.samples.end(),[&](const Vec3 &p) {
+        const auto hit = projectPoint(*edge.curve,p+shift*key.capNormal,edge.range);
+        return hit.distance <= std::max(edge.tolerance,linearResolution());
+    });
 }
 
 // Una faccia piana nata dall'unione di due coperchi può separarsi
@@ -695,7 +743,64 @@ EdgeId resolveEdgeReference(const Body &body, const EdgePoint &reference, double
     }
     if (state == ReferenceState::Same && !split && !isCompactName(reference.name)) {
         const auto &key = reference.edgeIdentity;
-        if (key && key->name == reference.name) {
+        // Un coperchio accorpato può tornare a dividersi. Se cambia il
+        // gruppo, verifica la presa traslata lungo la normale al coperchio
+        // sul tratto rifilato. Richiedi anche due punti interni ai suoi lati
+        // e la stessa coppia di facce. Mai scegliere per minima distanza.
+        if (key && key->name == reference.name && norm(key->capNormal) > 0. &&
+            attachment != EdgeAttachment::Endpoint && (!key->unique || named.size() > 1)) {
+            const auto names = elementNamesOf(body);
+            EdgeId selected;
+            int count = 0;
+            // Un tratto può essere stato assorbito dal vicino o tornare a
+            // separarsi. Per uscire dal gruppo nominale serve una fusione
+            // documentata su uno degli appoggi prima o dopo la modifica.
+            bool stationary = false;
+            const bool wasMerged = key->aliases[0].size() > 1 || key->aliases[1].size() > 1;
+            const auto consider = [&](EdgeId id, bool byAlias) {
+                const auto &e = body.edge(id);
+                if (int(e.curve->type()) != reference.geometry || edgeContext(body,id) != reference.context ||
+                    distance(capNormal(body,*names,id),key->capNormal) > angularResolution()) return;
+                if (byAlias && !wasMerged && names->faces.at(body.finFace(e.forward).index).size() < 2 &&
+                    names->faces.at(body.finFace(e.backward).index).size() < 2) return;
+                const auto sides = edgeSides(body,*names,id);
+                if (sides.size() != key->sides.size() ||
+                    !std::equal(sides.begin(),sides.end(),key->sides.begin(),
+                        [](const auto &x, const auto &y) { return x[0] == y[0]; })) return;
+                const double shift = dot(e.curve->point(e.range.lo)-key->samples[0],key->capNormal);
+                if (std::abs(shift) <= placementTolerance(point,e.tolerance)) {
+                    if (!byAlias) stationary = true;
+                    return;
+                }
+                if (transportedCap(e,*key,shift)) {
+                    selected = id;
+                    ++count;
+                }
+            };
+            for (auto id : named) consider(id,false);
+            // Se il piano non si è mosso, lascia decidere le normali
+            // regole dei contorni. Una cava può aver eliminato la presa.
+            if (stationary) count = 0;
+            else if (!count && !key->unique && names) {
+                for (auto id : body.edges())
+                    if (std::find(named.begin(),named.end(),id) == named.end()) consider(id,true);
+            }
+            if (count > 1) {
+                info.method = TopologyResolutionMethod::Ambiguous;
+                info.candidates = count;
+                info.warning = QStringLiteral("Più spigoli corrispondono alla presa sul coperchio traslato.");
+                recordResolution(body,4,reference,info,resolution);
+                return {};
+            }
+            if (count == 1) {
+                info.method = TopologyResolutionMethod::Name;
+                info.resolvedSubshape = selected.index;
+                info.candidates = std::max(1,int(named.size()));
+                recordResolution(body,4,reference,info,resolution);
+                return selected;
+            }
+        }
+        if (key && !key->unique && key->name == reference.name) {
             // Una quota può traslare l'intero bordo lontano dal punto.
             // Se il bordo resta sul supporto originale ma perde il tratto
             // scelto (cava), la sola corrispondenza dei fianchi non basta.
@@ -1195,13 +1300,24 @@ bool refreshWitness(EdgePoint &ref, int index, quint64 owner, const QVector<Extr
             return false;
         // Conservare il punto di presa finché appartiene al tratto, anche
         // su un estremo. Dopo uno spostamento evitare la divisione fra tratti.
-        const auto p = projected.distance <= placementTolerance(point,edge.tolerance)
+        auto p = projected.distance <= placementTolerance(point,edge.tolerance)
             ? projected.point : edge.curve->point(0.5 * (edge.range.lo + edge.range.hi));
+        // Due prese confluite sullo stesso arco devono restare distinte.
+        const auto &key = ref.edgeIdentity;
+        if (key && key->name == ref.name && norm(key->capNormal) > 0. &&
+            projected.distance > placementTolerance(point,edge.tolerance)) {
+            const double shift = dot(edge.curve->point(edge.range.lo)-key->samples[0],key->capNormal);
+            if (transportedCap(edge,*key,shift))
+                p = projectPoint(*edge.curve,key->samples[0]+shift*key->capNormal,edge.range).point;
+        }
         EdgePoint next{p.x(),p.y(),p.z(),id.index,int(edge.curve->type()),edgeContext(body,id),ref.role,ref.name};
-        if (ref.edgeIdentity) {
+        if (ref.edgeIdentity && !ref.edgeIdentity->unique) {
             const auto names = elementNamesOf(body);
-            if (names && names->find(EntityKind::Edge,ref.name.toStdString()).empty())
-                nameReference(body,EntityKind::Edge,id.index,next);
+            if (names) {
+                const auto ids = names->find(EntityKind::Edge,ref.name.toStdString());
+                if (std::find(ids.begin(),ids.end(),id.index) == ids.end())
+                    nameReference(body,EntityKind::Edge,id.index,next);
+            }
         }
         rememberIdentity(body,id,next);
         ref = std::move(next);

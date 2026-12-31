@@ -24,6 +24,13 @@ struct ThreadPilot {
 
 ThreadPilot threadPilot(double nominal, double pitch, int pilotClass);
 
+struct ThreadBottom {
+    double angle = 0;  // gradi inclusi, zero se manca la punta conica
+    bool first = false; // fondo all'inizio dell'asse naturale del cilindro
+};
+
+ThreadBottom threadBottom(const Kernel::Body &body, const ThreadFaceInfo &face);
+
 // Espande la selezione su una copia prima di anteprima e ricostruzione.
 // Restituisce il primo errore.
 QString resolveThreadCenters(ThreadParameters &parameters, int owner, const QVector<SketchObject> &sketches,

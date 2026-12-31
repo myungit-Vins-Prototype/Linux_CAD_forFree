@@ -622,8 +622,10 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
     }
     std::vector<EdgeId> edges;
     try {
-        if (!chamfer) {
+        {
             const auto &f = spec.fillet;
+            if (chamfer && (f.mode != 0 || f.saddleRunout) && (spec.mode != 0 || spec.tangentRunout))
+                throw std::domain_error("lo smusso avanzato richiede distanze uguali senza chiusura tangente");
             if (f.mode < 0 || f.mode > 3 || (f.mode == 2 && f.paths.isEmpty() && (f.radii.size() < 2 || f.radii.size() > 64)))
                 throw std::domain_error("raccordo: parametri o numero di punti non validi");
             if (f.mode == 1 && f.conicControl == 0) {
@@ -636,7 +638,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         for (FaceId f : base->faces()) box.add(faceBox(*base, f));
         const double reach = 1e-3 * std::max(1.0, box.diagonal());
         // Spigoli scelti e bordi delle facce scelte, nello stato attuale della base.
-        if (!chamfer && spec.fillet.mode == 3) {
+        if (spec.fillet.mode == 3) {
             if (points.size() != 2) {setError(error,QStringLiteral("Seleziona due facce dello stesso corpo."));return nullptr;}
             const auto state = sameState ? ReferenceState::Same : ReferenceState::Other;
             const FaceId a = resolveFaceReference(*base, points[0], reach, state), b = resolveFaceReference(*base, points[1], reach, state);
@@ -649,7 +651,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
             if (edges.empty() && base->isSheet()) {
                 const auto pick = [](const EdgePoint &p) { return Vec3{p.x, p.y, p.z}; };
                 BodyHistory declared;
-                auto built = Kernel::publishBody(blendCrossingSheets(*base, a, pick(points[0]), b, pick(points[1]), size, &declared));
+                auto built = Kernel::publishBody(blendCrossingSheets(*base, a, pick(points[0]), b, pick(points[1]), size, &declared, chamfer));
                 registerDeclaredHistory(built, {base}, std::move(declared));
                 return built;
             }
@@ -660,7 +662,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         }
         // Il riferimento associativo alla faccia si espande a ogni ricostruzione.
         // Applica anche qui l'esclusione usata dal picker, anche senza propagazione.
-        if (!chamfer && spec.fillet.mode != 3 && std::any_of(points.begin(), points.end(),
+        if (spec.fillet.mode != 3 && std::any_of(points.begin(), points.end(),
                 [](const EdgePoint &point) { return point.role == kEdgePointFaceBoundary; })) {
             edges.erase(std::remove_if(edges.begin(), edges.end(), [&](EdgeId e) {
                 return smoothBlendEdge(*base, e);
@@ -679,14 +681,20 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         }
         Body result;
         BodyHistory declared;
-        if (!chamfer && (spec.fillet.mode == 1 || spec.fillet.mode == 2 || spec.fillet.saddleRunout)) {
+        if (spec.fillet.mode == 1 || spec.fillet.mode == 2 || spec.fillet.saddleRunout) {
             const auto &f = spec.fillet;
             if (f.mode == 1 && (!(f.rho > 0 && f.rho < 1) || !std::isfinite(f.rho)))
                 throw std::domain_error("coefficiente rho non valido");
             BlendProfileSpec profile;
+            profile.chamfer = chamfer;
             profile.saddleRunout = f.saddleRunout;
             if (f.mode == 1) {
                 profile.rho = f.rho;
+                if (chamfer) {
+                    if (!std::isfinite(spec.second) || spec.second <= 0.)
+                        throw std::domain_error("smusso conico: la distanza al centro deve essere positiva");
+                    profile.radii = {size, spec.second, size};
+                }
                 if (f.conicControl == 1) {profile.conicRadius = f.conicRadius;profile.conicFamily = f.conicType;}
             } else if (f.mode == 2) {
                 profile.radii.assign(f.radii.begin(), f.radii.end());profile.smooth=f.smooth;profile.reverse=f.reverse;
@@ -701,7 +709,7 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
                     profile.paths.push_back(std::move(law));
                 }
             }
-            double reference = size;
+            double reference = chamfer && f.mode == 1 ? std::max(size, spec.second) : size;
             if(f.mode==2) {
                 for(double radius:f.radii) reference=std::max(reference,radius);
                 for(const auto &path:f.paths) for(double radius:path.radii) reference=std::max(reference,radius);
@@ -744,6 +752,15 @@ ForgeBody forgeBlend(const ForgeBody &base, const QVector<EdgePoint> &points, do
         }
         registerDeclaredHistory(built, {base}, std::move(declared));
         return built;
+    } catch (const Kernel::BlendClosureError &failure) {
+        const auto operation = chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo");
+        const auto parameter = chamfer ? QStringLiteral("Distanza") : QStringLiteral("Raggio");
+        setError(error, QStringLiteral("%1 non riuscito. %2 %3 mm. Il contatto supera il bordo terminale E%4 "
+                                       "(corda %5 mm). Scarto di chiusura %6 mm. Verifica il gradino tra le facce "
+                                       "adiacenti o la quota della lavorazione.")
+                        .arg(operation,parameter).arg(size,0,'g',6).arg(failure.boundary.index)
+                        .arg(failure.chord,0,'g',6).arg(failure.gap,0,'g',6));
+        return nullptr;
     } catch (const Kernel::BlendContourError &failure) {
         // Gli indici del controllo si riferiscono al corpo scartato.
         // Evita di attribuire il difetto a bordi vicini del corpo iniziale.
@@ -1965,7 +1982,7 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
             }
         }
         if (pilot && std::abs(2 * base.radius - info.diameter) > linearResolution())
-            throw std::domain_error("per cambiare il preforo serve un cilindro intero fra due piani senza interferenze");
+            throw std::domain_error("impossibile ricostruire il preforo al diametro richiesto. Verifica i bordi e la profondità del foro");
 
         // Per i filetti interni il tagliente oltrepassa le estremita', cosi'
         // non lascia una gola incompleta.  Su un filetto esterno, invece,

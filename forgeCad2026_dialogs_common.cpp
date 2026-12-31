@@ -2094,7 +2094,7 @@ ThreadDiagram::ThreadDiagram(QWidget *parent) : QWidget(parent) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 }
 
-void ThreadDiagram::setValues(bool internal, double pitch, double length, double hole, double tip, double diameter, bool through) {
+void ThreadDiagram::setValues(bool internal, double pitch, double length, double hole, double tip, double diameter, bool through, bool fromBottom) {
     internal_ = internal;
     pitch_ = pitch;
     length_ = length;
@@ -2102,6 +2102,7 @@ void ThreadDiagram::setValues(bool internal, double pitch, double length, double
     tip_ = tip;
     diameter_ = diameter;
     through_ = through;
+    fromBottom_ = fromBottom;
     update();
 }
 
@@ -2127,7 +2128,9 @@ void ThreadDiagram::paintEvent(QPaintEvent *) {
     const auto fmt = [&](double mm) { return ForgeCad::formatLength(mm,3,true,this); };
     const double cx = 139, r = 30, top = 36, bottom = 148;
     const double h = std::max(0.001,hole_);
-    const double threadEnd = top+(bottom-top)*std::clamp(length_/h,0.,1.);
+    const double height = (bottom-top)*std::clamp(length_/h,0.,1.);
+    const double threadStart = fromBottom_ ? bottom-height : top;
+    const double threadEnd = fromBottom_ ? bottom : top+height;
     const bool open = through_ || tip_ <= 0;
     const double tip = internal_ && !open && tip_ < 180 ? 1/std::tan(tip_*std::acos(-1.)/360) : 0.;
     const double apex = bottom+std::min(40.,r*tip);
@@ -2151,25 +2154,25 @@ void ThreadDiagram::paintEvent(QPaintEvent *) {
     p.setPen(QPen(ink,0.8,Qt::DashDotLine));
     p.drawLine(QPointF(cx,26),QPointF(cx,192));
     const int teeth = std::clamp(int(std::min(15.,length_/std::max(.001,pitch_))),1,15);
-    const double step = (threadEnd-top)/teeth;
+    const double step = height/teeth;
     for (int sign : {-1,1}) {
         const double x = cx+sign*r;
-        QPainterPath flank(QPointF(x,top));
+        QPainterPath flank(QPointF(x,threadStart));
         for (int i=0; i<teeth; ++i) {
-            flank.lineTo(x+sign*7,top+step*(i+.5));
-            flank.lineTo(x,top+step*(i+1));
+            flank.lineTo(x+sign*7,threadStart+step*(i+.5));
+            flank.lineTo(x,threadStart+step*(i+1));
         }
         p.fillPath(flank,internal_ ? background : steel);
         p.setPen(QPen(gold,1.8));
         p.drawPath(flank);
     }
-    const auto dimension = [&](double x,double end,double from,const QColor &color,const QString &label) {
+    const auto dimension = [&](double x,double start,double end,double from,const QColor &color,const QString &label) {
         p.setPen(QPen(color,1));
-        for (double y : {top,end}) p.drawLine(QPointF(from,y),QPointF(x+(x<cx?-3:5),y));
-        p.drawLine(QPointF(x,top),QPointF(x,end));
-        const double a = std::min(6.,(end-top)/2);
+        for (double y : {start,end}) p.drawLine(QPointF(from,y),QPointF(x+(x<cx?-3:5),y));
+        p.drawLine(QPointF(x,start),QPointF(x,end));
+        const double a = std::min(6.,(end-start)/2);
         for (double sign : {-1.,1.}) {
-            p.drawLine(QPointF(x,top),QPointF(x+sign*2,top+a));
+            p.drawLine(QPointF(x,start),QPointF(x+sign*2,start+a));
             p.drawLine(QPointF(x,end),QPointF(x+sign*2,end-a));
         }
         p.save();
@@ -2178,8 +2181,8 @@ void ThreadDiagram::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(-73,-10,146,20),Qt::AlignCenter,label);
         p.restore();
     };
-    dimension(53,threadEnd,cx-r-9,gold,QStringLiteral("Filetto  ")+fmt(length_));
-    dimension(246,bottom,cx+r+9,blue,(internal_ ? QStringLiteral("Foro  ") : QStringLiteral("Albero  "))+fmt(h));
+    dimension(53,threadStart,threadEnd,cx-r-9,gold,QStringLiteral("Filetto  ")+fmt(length_));
+    dimension(246,top,bottom,cx+r+9,blue,(internal_ ? QStringLiteral("Foro  ") : QStringLiteral("Albero  "))+fmt(h));
     p.setPen(ink);
     p.drawText(QRectF(8,4,304,20),Qt::AlignCenter,QStringLiteral("Ø %1    ·    P %2").arg(fmt(diameter_),fmt(pitch_)));
     QString caption;

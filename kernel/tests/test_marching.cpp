@@ -204,6 +204,39 @@ FK_TEST(MarchingExtrusionSurfaces) {
     }
 }
 
+// Le due superfici z = ±0.1 max(u,0)^2 (v-h) hanno una zona comune
+// per u <= 0 e un ramo trasversale v = h per u > 0. Solo per h = 0 il
+// ramo termina alla giunzione fra le due linee di nodo.
+FK_TEST(MarchingPartialCoincidenceKnotEnd) {
+    for (double h : {0., 0.0001}) {
+        const auto side = [h](double sign) {
+            std::vector<Vec3> poles;
+            for (double u : {-1., -.5, 0., .5, 1.})
+                for (double v : {-1., 0., 1.})
+                    poles.emplace_back(u, v, u == 1. ? sign * .1 * (v - h) : 0.);
+            return BSplineSurface(2, 1, {-1.,-1.,-1.,0.,0.,1.,1.,1.}, {-1.,-1.,0.,1.,1.}, 5, 3, poles);
+        };
+        const auto a = side(1.), b = side(-1.);
+        for (bool reverse : {false, true}) {
+            const auto &first = reverse ? b : a, &second = reverse ? a : b;
+            const auto result = intersectSurfaces(first, second, cube(2.), {{.5, h, 0.}});
+            FK_CHECK(result.coincident && result.curves.size() == 3);
+            int branches = 0;
+            for (const auto &c : result.curves) {
+                if (!c.pcurves[0]) continue;
+                ++branches;
+                const Vec3 p = c.curve->point(c.range.lo), q = c.curve->point(c.range.hi);
+                const auto end = p.x() < q.x() ? p : q;
+                FK_CHECK_NEAR(end.y(), h, 1e-8);
+                if (h == 0.) FK_CHECK(norm(end) < 1e-10);
+                FK_CHECK_NEAR(std::max(p.x(), q.x()), 1., 1e-9);
+            }
+            FK_CHECK(branches == 1);
+            checkOnSurfaces(result, first, second);
+        }
+    }
+}
+
 // Direzioni parallele: rette esatte; superfici coincidenti segnalate.
 FK_TEST(MarchingParallelDirections) {
     const CylindricalSurface a(Frame3(), 3.0), b(Frame3(Vec3(4, 0, 5), Vec3(0, 0, -1), Vec3(1, 0, 0)), 2.0);

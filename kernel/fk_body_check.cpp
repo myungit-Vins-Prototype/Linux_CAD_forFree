@@ -833,8 +833,6 @@ static bool onSharedBoundary(const Body &body, FaceId first, FaceId second,
 
 static bool crossesTrim(const Body &body, EdgeId id, FaceId face) {
     const auto &edge=body.edge(id);
-    if ((edge.forward.valid() && body.finFace(edge.forward) == face)
-        || (edge.backward.valid() && body.finFace(edge.backward) == face)) return false;
     const auto &surface = *body.face(face).surface;
     const double tol = std::max(linearResolution(), edge.tolerance);
     const auto hits = intersectCurveSurface(*edge.curve, edge.range, surface, tol);
@@ -1101,10 +1099,71 @@ static bool sectionCrossing(const Body &body, FaceId source, FaceId target, cons
         || planePatchCrossing(static_cast<const BSplineSurface &>(s),plane.frame(),bounds,test);
 }
 
+// Il box generale di una conica comprende l'intera sfera del semiasse
+// maggiore. Per il controllo delle interferenze servono solo gli estremi
+// del tratto e i massimi e minimi di x cos(t) + y sin(t) lungo i tre assi.
+static Box crossingEdgeBox(const Edge &edge) {
+    const auto &curve = *edge.curve;
+    const auto range = edge.range;
+    Vec3 center, x, y;
+    if (curve.type() == CurveType::Circle) {
+        const auto &c = static_cast<const Circle<3> &>(curve);
+        center = c.center();
+        x = c.radius() * c.xAxis();
+        y = c.radius() * c.yAxis();
+    } else if (curve.type() == CurveType::Ellipse) {
+        const auto &e = static_cast<const Ellipse<3> &>(curve);
+        center = e.center();
+        x = e.xRadius() * e.xAxis();
+        y = e.yRadius() * e.yAxis();
+    } else {
+        return curveBox(curve, range);
+    }
+    if (!range.isFinite() || range.hi < range.lo) return curveBox(curve, range);
+    Box result;
+    result.add(curve.point(range.lo));
+    result.add(curve.point(range.hi));
+    const auto contains = [&](double angle) {
+        // Per parametri grandi evita una riduzione di periodo imprecisa.
+        if (range.length() >= kTwoPi || std::abs(range.lo) > 16 * kTwoPi) return true;
+        constexpr double guard = 1024 * kMachineEpsilon;
+        const double n = std::ceil((range.lo - angle - guard) / kTwoPi);
+        return angle + n * kTwoPi <= range.hi + guard;
+    };
+    for (int i = 0; i < 3; ++i) {
+        const double t = std::atan2(y[i], x[i]), radius = std::hypot(x[i], y[i]);
+        if (contains(t)) result.hi[i] = std::max(result.hi[i], center[i] + radius);
+        if (contains(t + kPi)) result.lo[i] = std::min(result.lo[i], center[i] - radius);
+    }
+    return result.padded(512 * kMachineEpsilon * std::max({1., norm(center), norm(x), norm(y)}));
+}
+
+// Sul piano e sul cilindro una coordinata raggiunge il suo estremo
+// anche al bordo (sul cilindro si segue la generatrice). Sulle altre
+// superfici serve il box del supporto rifilato.
+static Box crossingFaceBox(const Body &body, FaceId id) {
+    const auto &face = body.face(id);
+    Box box;
+    double gap = 0.;
+    for (auto loop : face.loops) {
+        const auto v = body.loop(loop).isolatedVertex;
+        if (v.valid()) box.add(body.vertex(v).point);
+        for (auto fin : body.finCycle(loop)) {
+            const auto &f = body.fin(fin);
+            const auto &edge = body.edge(f.edge);
+            box.add(crossingEdgeBox(edge));
+            gap = std::max({gap, edge.tolerance, f.pcurveTolerance});
+        }
+    }
+    return box.padded(gap);
+}
+
 std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
     // Scansione dei box ordinati lungo X. Una coppia viene esaminata
     // solo all'ingresso del secondo elemento nella fascia attiva.
-    struct Item { Box box; FaceId face; EdgeId edge; };
+    // Mantieni box e ordine originali per la scansione e le sezioni.
+    // Il secondo box serve solo a escludere coppie certamente disgiunte.
+    struct Item { Box box; FaceId face; EdgeId edge; Box tight; };
     std::vector<Item> items;
     for (auto f : body.faces()) {
         const auto &sf = body.face(f).surface;
@@ -1114,14 +1173,22 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
         for (auto l : body.face(f).loops)
             for (auto fin : body.finCycle(l))
                 if (!body.fin(fin).pcurve || !body.edge(body.fin(fin).edge).curve) ready = false;
-        if (ready) items.push_back({faceBox(body,f), f, {}});
+        if (ready) {
+            const Box box = faceBox(body,f);
+            const auto type = sf->type();
+            const auto tight = type == SurfaceType::Plane || type == SurfaceType::Cylinder ? crossingFaceBox(body,f) : box;
+            items.push_back({box, f, {}, tight});
+        }
     }
     for (auto e : body.edges()) {
         const auto &edge = body.edge(e);
         if (!edge.curve) continue;
         const auto kind = edge.curve->type();
-        if (kind == CurveType::Line || kind == CurveType::Circle || kind == CurveType::Ellipse || kind == CurveType::BSpline)
-            items.push_back({curveBox(*edge.curve,edge.range), {}, e});
+        if (kind == CurveType::Line || kind == CurveType::Circle || kind == CurveType::Ellipse || kind == CurveType::BSpline) {
+            const auto box = curveBox(*edge.curve,edge.range);
+            const auto tight = kind == CurveType::Circle || kind == CurveType::Ellipse ? crossingEdgeBox(edge) : box;
+            items.push_back({box, {}, e, tight});
+        }
     }
     std::stable_sort(items.begin(),items.end(),[](const Item &a,const Item &b) {
         return a.box.lo.x() < b.box.lo.x();
@@ -1141,7 +1208,6 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
         }
         const auto e = item.edge.valid() ? item.edge : at->edge;
         const auto f = item.face.valid() ? item.face : at->face;
-        if (body.face(f).surface->type()==SurfaceType::BSpline) return {};
         if (crossesTrim(body, e, f))
             return {{CheckCode::FaceCrossing, "lo spigolo " + std::to_string(e.index)
                      + " attraversa la faccia " + std::to_string(f.index)}};
@@ -1174,8 +1240,15 @@ std::vector<CheckIssue> checkFaceCrossings(const Body &body) {
             return at->box.hi.x() < item.box.lo.x();
         }),active.end());
         for (const auto *at : active) {
-            if (!item.box.overlaps(at->box)) continue;
             if (!at->face.valid() && !item.face.valid()) continue;
+            if (!item.box.overlaps(at->box) || !item.tight.overlaps(at->tight)) continue;
+            if (at->face.valid() != item.face.valid()) {
+                const auto f = item.face.valid() ? item.face : at->face;
+                if (body.face(f).surface->type() == SurfaceType::BSpline) continue;
+                const auto &edge = body.edge(item.edge.valid() ? item.edge : at->edge);
+                if ((edge.forward.valid() && body.finFace(edge.forward) == f)
+                    || (edge.backward.valid() && body.finFace(edge.backward) == f)) continue;
+            }
             pairs.push_back({at, &item});
             if (pairs.size() == batch)
                 if (auto issue = flush()) return {*issue};

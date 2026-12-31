@@ -383,6 +383,117 @@
         require(!loaded.extrusions[1].error.isEmpty() && !loaded.extrusions[1].forgeBody,"nessuna sostituzione implicita dello schizzo");
     }
 
+    static void existingBlindThreadChecks() {
+        using namespace ForgeCad;
+        using namespace ForgeCad::Kernel;
+        const double radius = 3.4, angle = 59*kPi/180, depth = 12;
+        const Frame3 frame(Vec3(2,-7,11),Vec3(0,1,0),Vec3(1,0,0));
+        // Il piano della spalla attraversa il box del filetto, ma il suo
+        // contorno interno è lontano dal foro. Il fondo ha la punta a 118°.
+        const auto blank = [&](double wall, double outside, bool split) {
+            const double bottom = -radius/std::tan(angle);
+            const Vec2 p[] = {{0,bottom-wall},{11,bottom-wall},{11,6},{outside,6},
+                              {outside,depth},{radius,depth},{radius,0},{0,bottom}};
+            ProfileRegion region;
+            for (int i = 0; i < 8; ++i) {
+                const auto dir = p[(i+1)%8]-p[i];
+                region.outer.segments.push_back({std::make_shared<Line<2>>(p[i],dir),{0,norm(dir)}});
+            }
+            auto body = makeRevolution(frame,region);
+            if (split) {
+                std::vector<EdgeId> edges;
+                for (auto e : body.edgeIds()) edges.push_back(e);
+                for (auto e : edges) {
+                    const auto &edge = body.edge(e);
+                    if (edge.curve->type() != CurveType::Circle
+                        || std::abs(static_cast<const Circle<3>&>(*edge.curve).radius()-radius)>1e-8) continue;
+                    const double t = (edge.range.lo+edge.range.hi)/2;
+                    body.semv(e,edge.curve->point(t),t);
+                }
+                require(!computePCurves(body),"pcurve degli anelli composti da due archi");
+            }
+            require(checkBody(body).empty(),"solido di partenza con punta");
+            return publishBody(std::move(body));
+        };
+        const auto parameters = [&](const ForgeBody &body) {
+            ThreadParameters p;
+            p.pitch = 1.25;
+            p.nominalDiameter = 8;
+            for (auto f : body->faceIds())
+                if (body->face(f).surface->type()==SurfaceType::Cylinder && !body->face(f).sense)
+                    p.face = faceReference(*body,f,frame.origin()+radius*frame.xDir()+6*frame.zDir());
+            return p;
+        };
+        const auto base = blank(3,9,false);
+        const auto original = writeBodyBinary(*base);
+        QString error;
+        ThreadFaceInfo info;
+        require(forgeThreadFaceInfo(*base,parameters(base).face,info,&error),"riconoscimento del foro cieco");
+        const auto tip = threadBottom(*base,info);
+        require(std::abs(tip.angle-118)<1e-8 && std::abs(info.length-depth)<1e-8,"angolo e tratto cilindrico distinti");
+        for (int k = 0; k < 8; ++k) {
+            const auto body = k < 4 ? base : blank(3,9,true);
+            auto p = parameters(body);
+            p.reverse = k&1;
+            p.leftHanded = k&4;
+            p.length = (k&2) ? 8.5 : depth;
+            p.manualPilot = k < 4 ? 0 : 7;
+            const auto part = forgeThread(body,p,&error);
+            require(part && error.isEmpty() && checkBody(*part,{true,true}).empty(),"filetto sul foro cieco esistente");
+            const double r = p.manualPilot ? 3.5 : threadPilot(8,p.pitch,6).diameter/2;
+            const double d = 4-r;
+            const double groove = kPi*p.length*2*d/std::sqrt(3.)/p.pitch*(r*d+d*d/3);
+            const double change = kPi*((r*r-radius*radius)*depth+(r*r*r-radius*radius*radius)/(3*std::tan(angle)));
+            require(std::abs(massProperties(*body).volume-massProperties(*part).volume-change-groove)<1e-4,
+                    "volume di preforo, filetto e punta ridimensionata");
+            bool found = false;
+            for (auto f : part->faceIds()) if (part->face(f).surface->type()==SurfaceType::Cone) {
+                const auto &cone = static_cast<const ConicalSurface&>(*part->face(f).surface);
+                found = std::abs(std::abs(cone.semiAngle())-angle)<1e-8
+                    && distance(cone.apex(),frame.origin()-r/std::tan(angle)*frame.zDir())<1e-8;
+            }
+            require(found,"angolo invariato e quota dell’apice aggiornata");
+            BodyDisplay display;
+            forgeTessellate(*part,1,display);
+            require(!display.failedFaces && display.faceIds.size()==int(part->faceIds().size()),"mesh compresa la punta esistente");
+        }
+        require(original==writeBodyBinary(*base),"foro di partenza invariato");
+        const auto thin = blank(.02,9,false);
+        auto pilot = parameters(thin);
+        pilot.manualPilot = 7;
+        require(!forgeThread(thin,pilot,&error) && !error.isEmpty(),"la nuova punta non può sfondare il fondo");
+        const auto narrow = blank(3,3.8,false);
+        error.clear();
+        require(!forgeThread(narrow,parameters(narrow),&error) && !error.isEmpty(),"parete laterale troppo vicina");
+
+        QMainWindow window;
+        CadViewport view(&window);
+        ExtrusionObject root, feature;
+        root.forgeBody = base;
+        root.visible = root.solid = true;
+        view.extrusions_ = {root};
+        feature.feature = BodyFeature::Thread;
+        feature.firstBody = 0;
+        feature.thread.face = parameters(base).face;
+        QTimer::singleShot(0,&window,[&] {
+            auto *reverse = window.findChild<QCheckBox*>("threadReverse");
+            auto *length = window.findChild<QDoubleSpinBox*>("threadLength");
+            require(reverse && !reverse->isChecked() && reverse->text().contains("fondo") && length,
+                    "partenza predefinita dalla bocca del foro cieco");
+            length->setValue(8.5);
+            window.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        QTimer::singleShot(3000,&window,[&]{ for (auto *dialog : window.findChildren<QDialog*>()) dialog->reject(); });
+        const bool ok = threadDialog(&window,&view,QStringLiteral("Filettatura"),-1,feature,[&](const auto &d) {
+            require(d.thread.reverse==tip.first && d.thread.nominalDiameter==8 && d.thread.pitch==1.25
+                    && d.thread.length==8.5,"M8 × 1,25 automatico dalla bocca");
+            QString issue;
+            require(bool(forgeThread(base,d.thread,&issue)),"conferma del foro esistente");
+            return issue;
+        });
+        require(ok,"conferma dal pannello con punta conica");
+    }
+
     static void threadPilotChecks() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -497,6 +608,7 @@
         associativeThreadChecks();
         wholeThreadChecks();
         threadPilotChecks();
+        existingBlindThreadChecks();
         using namespace ForgeCad;
         using namespace Kernel;
         const Body cylinder=makeCylinder(Frame3(),5,10);

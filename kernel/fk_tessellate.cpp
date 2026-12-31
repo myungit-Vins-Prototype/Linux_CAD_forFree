@@ -1,5 +1,6 @@
 #include "fk_tessellate.h"
 
+#include "fk_bspline.h"
 #include "fk_cancel.h"
 
 #include <algorithm>
@@ -781,6 +782,41 @@ static void conicalParallel(const ConicalSurface &cone,const Edge &edge,
     for (auto k=begin;k<=end;++k) samples[k%samples.size()].uv[1]=v;
 }
 
+// Su una NURBS rifilata due SP-curve approssimate possono discordare al
+// vertice comune. Una minima piega UV alla fine di un'isoparametrica basta
+// per tagliare come orecchio un arco intero. Per la sola mesh allinea anche
+// il vertice della fin seguente, conservando tutti i punti 3D condivisi.
+static void splineIsoline(const Surface &surface, const Fin &fin, std::vector<LoopSample> &samples,
+                          std::size_t begin, std::size_t end) {
+    if (end - begin < 2) return;
+    const auto *curve = dynamic_cast<const BSplineCurve<2> *>(fin.pcurve.get());
+    if (!curve) return;
+    const auto &first = samples[begin];
+    const Vec2 origin = curve->poles().front();
+    const Vec2 extent(surface.uDomain().length(), surface.vDomain().length());
+    const Vec2 limit = std::sqrt(std::numeric_limits<double>::epsilon()) * extent;
+    // Il filtro sui poli considera l'intera SP-curve anche con pochi campioni.
+    // Escludi curve puntiformi e ritagli obliqui. La verifica decisiva è in 3D.
+    bool constantU = true, constantV = true;
+    for (const Vec2 &p : curve->poles()) {
+        if (std::abs(p.x() - origin.x()) > limit.x()) constantU = false;
+        if (std::abs(p.y() - origin.y()) > limit.y()) constantV = false;
+        if (!constantU && !constantV) return;
+    }
+    if (constantU == constantV) return;
+    const int d = constantU ? 0 : 1;
+    const double value = first.uv[d];
+    for (auto k = begin; k <= end; ++k) {
+        const auto &sample = samples[k % samples.size()];
+        Vec2 uv = sample.uv;
+        if (uv[d] == value) continue;
+        if (std::abs(uv[d] - value) > limit[d]) return;
+        uv[d] = value;
+        if (!(distance(surface.point(uv.x(), uv.y()), sample.p) <= linearResolution())) return;
+    }
+    for (auto k = begin; k <= end; ++k) samples[k % samples.size()].uv[d] = value;
+}
+
 void FaceTessellator::buildRings() {
     // Poli: il loop che vi arriva cammina lungo la linea del polo (tratti
     // rettilinei in (u, v), infittiti con l'angolo) fino alla fin successiva.
@@ -919,15 +955,20 @@ void FaceTessellator::buildRings() {
         } else if (distance(previousPoint, ring.samples.front().p) <= 1e-6) {
             walkCollapsed(previous, firstUV, previousPoint, 1e-6);
         }
-        if (surface_.type()==SurfaceType::Cone) {
-            for (std::size_t begin=0;begin<ring.samples.size();) {
-                const auto index=ring.samples[begin].fin;
-                std::size_t end=begin+1;
-                while (end<ring.samples.size() && ring.samples[end].fin==index) ++end;
-                if (index>=0)
-                    conicalParallel(static_cast<const ConicalSurface &>(surface_),body_.edge(fins_[index]->edge),
-                                    ring.samples,begin,end);
-                begin=end;
+        if (surface_.type() == SurfaceType::Cone || surface_.type() == SurfaceType::BSpline) {
+            for (std::size_t begin = 0; begin < ring.samples.size();) {
+                const auto index = ring.samples[begin].fin;
+                std::size_t end = begin + 1;
+                while (end < ring.samples.size() && ring.samples[end].fin == index) ++end;
+                if (index >= 0) {
+                    const Fin &fin = *fins_[index];
+                    if (surface_.type() == SurfaceType::Cone)
+                        conicalParallel(static_cast<const ConicalSurface &>(surface_), body_.edge(fin.edge),
+                                        ring.samples, begin, end);
+                    else
+                        splineIsoline(surface_, fin, ring.samples, begin, end);
+                }
+                begin = end;
             }
         }
         ring.wrap = previous - firstUV;
@@ -1571,6 +1612,7 @@ void FaceTessellator::legalize(std::vector<std::pair<int, int>> &pending) {
         const Vec2 ad = a - d, bd = b - d, cd = c - d;
         return squaredNorm(ad) * cross(bd, cd) + squaredNorm(bd) * cross(cd, ad) + squaredNorm(cd) * cross(ad, bd);
     };
+    const bool conicalTip = surface_.type() == SurfaceType::Cone && rings_.size() == 1 && rings_.front().wrap.x() != 0.;
     std::size_t budget = 50 * (triangles_.size() + 16);
     while (!pending.empty() && budget-- > 0) {
         cancellationPoint();
@@ -1596,8 +1638,8 @@ void FaceTessellator::legalize(std::vector<std::pair<int, int>> &pending) {
         const Vec2 P = at(p), Q = at(q), C = at(c), D = at(d);
         const double size = squaredNorm(Q - P) + squaredNorm(C - D);
         bool improve = inCircle(P, Q, C, D) > 1e-12 * size * size;
-        if (surface_.type() == SurfaceType::Sphere) {
-            // Ai poli sferici Delaunay in UV puo' invertire triangoli 3D:
+        if (surface_.type() == SurfaceType::Sphere || conicalTip) {
+            // Ai poli sferici e sulle punte coniche Delaunay in UV può invertire triangoli 3D:
             // dai precedenza alla riduzione di queste inversioni. Non usare
             // questo criterio sulle altre superfici: le normali medie dei
             // quadrilateri iniziali molto grandi non ne descrivono il verso.

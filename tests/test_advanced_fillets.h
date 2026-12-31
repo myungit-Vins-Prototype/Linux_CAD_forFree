@@ -11,7 +11,7 @@ static void advancedFillets() {
     primitive.size[0] = 20;
     primitive.size[1] = 16;
     primitive.size[2] = 30;
-    for (int mode = 0; mode < 9; ++mode) {
+    for (bool bevel : {false, true}) for (int mode = 0; mode < 9; ++mode) {
         view.loadDocument(DocumentState{});
         require(view.createPrimitive(primitive, "Base").isEmpty(), "base raggi avanzati");
         const auto base = view.extrusions().first().forgeBody;
@@ -30,6 +30,11 @@ static void advancedFillets() {
             spec.fillet.conicControl = 1;
             spec.fillet.conicRadius = mode == 6 ? 3 : mode == 7 ? 3 * std::sqrt(.5) : 1;
         }
+        if (bevel && spec.fillet.mode == 1) {
+            spec.second = 1.;
+            if (spec.fillet.conicControl)
+                spec.fillet.conicRadius = 112.5 * (1. - spec.fillet.rho);
+        }
         if (mode == 4) {
             const auto &e = base->edge(edge);
             refs = {faceReference(*base, base->finFace(e.forward), {0, 0, 15}),
@@ -42,15 +47,19 @@ static void advancedFillets() {
         QTimer timer;
         timer.setInterval(20);
         QObject::connect(&timer, &QTimer::timeout, &window, [&] {
-            auto *tabs = window.findChild<QTabWidget *>("filletTabs");
+            auto *tabs = window.findChild<QTabWidget *>(bevel ? "chamferTabs" : "filletTabs");
             if (!tabs || !tabs->isVisible())
                 return;
             timer.stop();
-            auto *automatic = window.findChild<QCheckBox *>("filletAutomaticPreview");
+            auto *automatic = window.findChild<QCheckBox *>(bevel ? "chamferAutomaticPreview" : "filletAutomaticPreview");
             automatic->setChecked(false);
             checked = tabs->count() == 4 && tabs->currentIndex() == spec.fillet.mode;
             for (int i = 0; i < 4; ++i)
                 checked = checked && !tabs->tabIcon(i).isNull();
+            if (bevel && spec.fillet.mode == 1) {
+                auto *middle = window.findChild<QDoubleSpinBox *>("chamferMiddleDistance");
+                require(middle && middle->isVisible() && middle->value() == spec.second, "distanza al centro del bordo");
+            }
             if (mode == 3 || mode == 5) {
                 auto *diagram = window.findChild<QWidget *>(QStringLiteral("filletIllustration%1").arg(spec.fillet.mode));
                 auto *toggle = diagram ? diagram->parentWidget()->findChild<QCheckBox *>("filletSaddleRunout", Qt::FindDirectChildrenOnly) : nullptr;
@@ -84,6 +93,9 @@ static void advancedFillets() {
                     if (callback)
                         callback(true, ref);
                 }
+            const auto qa = qEnvironmentVariable("FORGECAD_UI_PANEL_QA");
+            if (!qa.isEmpty() && bevel)
+                tabs->parentWidget()->grab().save(qa + QString("/smusso-profilo-%1.png").arg(mode));
             auto *buttons = tabs->parentWidget()->findChild<QDialogButtonBox *>();
             buttons->button(QDialogButtonBox::Ok)->click();
         });
@@ -97,7 +109,7 @@ static void advancedFillets() {
         });
         watchdog.start(5000);
         const auto result =
-            filletDialog(&window, &view, "Raggio", 0, -1, refs, 3, spec,
+            blendDialog(&window, &view, bevel ? "Smusso" : "Raggio", 0, -1, refs, 3, bevel, false, spec,
                          [&](int body, const auto &selected, double radius, bool chamfer, const auto &definition) {
                              applyError =
                                  view.createBlend(body, selected, radius, chamfer, "Raggio avanzato", definition);
@@ -109,6 +121,7 @@ static void advancedFillets() {
             std::cerr << "mode=" << mode << " " << applyError.toStdString() << std::endl;
         require(result.applied && checked, "quattro schede reali e conferma del relativo calcolo");
         const auto &built = view.extrusions().last();
+        require(result.chamfer == bevel && built.blendChamfer == bevel, "il profilo conserva il tipo di lavorazione scelto");
         require(built.forgeBody && checkBody(*built.forgeBody, {true, true}).empty(),
                 "corpo reale valido dopo conferma");
         require(built.chamferSpec.fillet.mode == spec.fillet.mode && !built.chamferSpec.fillet.propagate,
@@ -117,13 +130,20 @@ static void advancedFillets() {
             require(built.chamferSpec.fillet.radii.size() == 7, "spinner persistente sul modello");
         require(built.chamferSpec.fillet.saddleRunout==(mode==3 || mode==5),"opzione mista registrata");
         const double volume = massProperties(*built.forgeBody).volume;
+        if (bevel && (mode == 1 || mode == 7))
+            require(std::abs(volume - (20.*16.*30. - 47.)) < 1e-5, "smusso parabolico D=3 agli estremi, D=1 al centro");
+        if (bevel && (mode == 4 || mode == 5))
+            require(std::abs(volume - (20.*16.*30. - .5*3.*3.*30.)) < 1e-5, "smusso rettilineo sul solo bordo comune");
         for (bool cache : {false, true}) {
             QByteArray bytes;
             DocumentState restored;
             require(encodeDocument(view.currentDocument(), bytes, cache).isEmpty() &&
                         decodeDocument(bytes, restored).isEmpty()
+                        && restored.extrusions.last().blendChamfer == bevel
                         && restored.extrusions.last().chamferSpec.fillet.saddleRunout==built.chamferSpec.fillet.saddleRunout,
                     "salvataggio e riapertura nuovi raccordi");
+            if (bevel && spec.fillet.mode == 1)
+                require(restored.extrusions.last().chamferSpec.second == spec.second, "distanza centrale conservata");
             const auto &saved = restored.extrusions.last().chamferSpec.fillet;
             require(saved.mode == spec.fillet.mode && saved.conicControl == built.chamferSpec.fillet.conicControl &&
                         saved.conicType == built.chamferSpec.fillet.conicType &&
@@ -147,7 +167,7 @@ static void advancedFillets() {
         QThreadPool::globalInstance()->waitForDone();
         QApplication::processEvents();
     }
-    for (int mode : {1, 2, 3}) {
+    for (bool bevel : {false,true}) for (int mode : {1, 2, 3}) {
         view.loadDocument(DocumentState{});
         require(view.createPrimitive(primitive, "Base anteprima").isEmpty(), "base promozione");
         const auto base = view.extrusions().first().forgeBody;
@@ -164,7 +184,7 @@ static void advancedFillets() {
             for (auto &r : refs)
                 r.role = kEdgePointFaceBoundary;
         }
-        view.requestBlendPreview(0, refs, 3, false, -1, spec);
+        view.requestBlendPreview(0, refs, 3, bevel, -1, spec);
         view.startPreviewJob();
         QElapsedTimer elapsed;
         elapsed.start();
@@ -176,7 +196,7 @@ static void advancedFillets() {
             std::cerr << view.preview_.error.toStdString() << std::endl;
         require(view.preview_.valid && view.preview_.geometry, "anteprima reale dei nuovi raccordi");
         const auto geometry = view.preview_.geometry;
-        require(view.createBlend(0, refs, 3, false, "Raggio da anteprima", spec).isEmpty() &&
+        require(view.createBlend(0, refs, 3, bevel, bevel ? "Smusso da anteprima" : "Raggio da anteprima", spec).isEmpty() &&
                     view.extrusions().last().forgeBody == geometry,
                 "promozione della geometria avanzata senza rifare il calcolo");
         view.clearPreview();

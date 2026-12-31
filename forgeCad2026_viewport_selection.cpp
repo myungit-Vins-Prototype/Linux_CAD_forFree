@@ -2123,7 +2123,7 @@ bool CadViewport::edgeOccludedByMesh(const BodyDisplay &display, const QVector3D
 }
 
 bool CadViewport::edgePickDisplayEdgeEligible(int body, int displayEdge) const {
-    if (!edgePicking_ || edgePickChamfer_ || edgePickHelix_) return true;
+    if (!edgePicking_ || edgePickHelix_) return true;
     const auto &source = extrusions_.at(body);
     const ForgeCad::Kernel::EdgeId edge(source.display.edgeIds.value(displayEdge, -1));
     if (!source.forgeBody || !source.forgeBody->contains(edge)) return !edgePickExtend_;

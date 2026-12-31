@@ -11,6 +11,7 @@
 #include "fk_classify.h"
 #include "fk_hermite.h"
 #include "fk_pcurve.h"
+#include "fk_surface_algo.h"
 
 #include <algorithm>
 #include <cmath>
@@ -113,14 +114,58 @@ void reverseContour(Contour &loop) {
 }
 
 struct End {
-    EdgeId edge;
+    Vec3 center;
     FaceId cap;
     LoopId loop;
+    double tip = 0; // semiangolo in radianti, zero per un piano
 };
 
-bool clearEnvelope(const Body &body, FaceId side, const HelixBase &base, double outer, const End ends[2]) {
+// Una punta di trapano chiude il foro in un solo vertice. Non confonderla
+// con una svasatura, un raccordo o la parete di un secondo foro.
+double blindTip(const Body &body, FaceId cap, const Vec3 &center, const Vec3 &intoTip, double radius) {
+    const auto &face = body.face(cap);
+    if (face.sense || face.loops.size() != 1 || face.surface->type() != SurfaceType::Cone) return 0;
+    const auto &cone = static_cast<const ConicalSurface&>(*face.surface);
+    const double angle = std::abs(cone.semiAngle());
+    if (norm(cross(cone.frame().zDir(),intoTip)) > angularResolution()
+        || distance(cone.apex(),center + radius/std::tan(angle)*intoTip) > linearResolution()) return 0;
+    return angle;
+}
+
+// Le scatole includono anche ampie zone esterne ai contorni. Copri ogni
+// tratto del volume da liberare con una sfera circoscritta, suddividendolo
+// se necessario. Un esito incerto non autorizza mai il taglio locale.
+bool clearSpan(const Body &body, FaceId f, const Vec3 &a, const Vec3 &b, double ra, double rb, int &budget) {
+    if (--budget < 0) return false;
+    const auto &surface = *body.face(f).surface;
+    const auto mid = (a+b)*.5;
+    const double half = distance(a,b)*.5;
+    const double margin = booleanConnectionTolerance();
+    const double limit = std::hypot(half,std::max(ra,rb)) + margin;
+    const auto projection = projectPoint(surface,mid);
+    if (projection.distance > limit) return true;
+    double d = projection.distance;
+    // Su piano, cilindro e sfera il minimo interno è la proiezione
+    // ortogonale. Se cade fuori dalla faccia il minimo è sul bordo.
+    if (classifyPointOnFace(body,f,projection.point,margin) == PointLocation::Outside) {
+        d = distanceToFaceBoundary(body,f,mid);
+        if (d > limit) return true;
+    }
+    const double r = (ra+rb)*.5;
+    if (half <= margin || d <= r+margin) return false;
+    return clearSpan(body,f,a,mid,ra,r,budget) && clearSpan(body,f,mid,b,r,rb,budget);
+}
+
+bool clearEnvelope(const Body &body, FaceId side, HelixBase base, double outer, const End ends[2]) {
     const auto axis = base.axis;
     const double margin = booleanConnectionTolerance();
+    const auto start = base.origin, endPoint = start+base.length*axis;
+    // La punta ha raggio decrescente. Un cilindro a diametro nominale fino
+    // all'apice darebbe falsi contatti con la parete di fondo.
+    const double before = ends[0].tip ? base.radius/std::tan(ends[0].tip) : 0;
+    const double after = ends[1].tip ? base.radius/std::tan(ends[1].tip) : 0;
+    base.origin = start - before*axis;
+    base.length += before+after;
     Box bounds;
     for (int i = 0; i < 3; ++i) {
         const double a = base.origin[i], b = a + base.length * axis[i];
@@ -153,37 +198,68 @@ bool clearEnvelope(const Body &body, FaceId side, const HelixBase &base, double 
             const double u = dot(diff,diff) > 0 ? std::clamp(-dot(d0,diff)/dot(diff,diff),0.,1.) : 0.;
             if (norm(d0+u*diff) > outer + c.radius() + margin) continue;
         }
-        if (bounds.overlaps(faceBox(body,f))) return false;
+        if (!bounds.overlaps(faceBox(body,f))) continue;
+        if (s.type() != SurfaceType::Plane && s.type() != SurfaceType::Cylinder
+            && s.type() != SurfaceType::Sphere) return false;
+        int budget = 128;
+        if (!clearSpan(body,f,start,endPoint,outer,outer,budget)
+            || (before && !clearSpan(body,f,base.origin,start,0,base.radius,budget))
+            || (after && !clearSpan(body,f,endPoint,endPoint+after*axis,base.radius,0,budget))) return false;
     }
     return true;
 }
 
-// Il cilindro completo fra due piani si puo' sostituire localmente solo
-// se nessun'altra faccia entra nel volume spazzato, inclusi i due imbocchi.
-bool clearBand(const Body &body, FaceId side, const HelixBase &base, double outer, End ends[2]) {
-    const auto &loops = body.face(side).loops;
-    if (loops.size() != 2 || body.regions().size() != 2) return false;
-    const auto axis = base.axis;
+// Anche più archi possono delimitare un unico imbocco. Tutti devono
+// appartenere allo stesso anello della faccia adiacente, senza diramazioni.
+bool threadEnds(const Body &body, FaceId side, End ends[2]) {
+    const auto &face = body.face(side);
+    if (face.loops.size() != 2 || face.surface->type() != SurfaceType::Cylinder) return false;
+    const auto &cylinder = static_cast<const CylindricalSurface&>(*face.surface);
+    const auto axis = cylinder.frame().zDir();
     const double tol = linearResolution();
-    for (auto l : loops) {
-        const auto fins = body.loopFins(l);
-        if (fins.size() != 1) return false;
-        const auto id = body.fin(fins.front()).edge;
-        const auto &edge = body.edge(id);
-        if (edge.curve->type() != CurveType::Circle || body.edgeStart(id) != body.edgeEnd(id)) return false;
-        const auto &circle = static_cast<const Circle<3>&>(*edge.curve);
-        const int k = dot(axis, circle.center() - base.origin) > base.length / 2;
-        if (distance(circle.center(), base.origin + (k * base.length) * axis) > tol
-            || std::abs(edge.range.length() - kTwoPi) * circle.radius() > tol) return false;
-        const FinId mate = body.otherFin(fins.front());
-        const auto cap = body.finFace(mate);
-        const auto &surface = *body.face(cap).surface;
-        if (surface.type() != SurfaceType::Plane || body.fin(mate).next != mate
-            || norm(cross(axis, static_cast<const Plane&>(surface).frame().zDir())) > angularResolution()) return false;
-        ends[k] = {id, cap, body.fin(mate).loop};
+    for (int k = 0; k < 2; ++k) {
+        const auto fins = body.loopFins(face.loops[k]);
+        if (fins.empty()) return false;
+        auto &end = ends[k];
+        double travel = 0;
+        for (auto fin : fins) {
+            const auto &use = body.fin(fin);
+            const auto &edge = body.edge(use.edge);
+            const auto *curve = edge.curve.get();
+            while (curve->type() == CurveType::Trimmed)
+                curve = static_cast<const TrimmedCurve<3>&>(*curve).basis().get();
+            if (curve->type() != CurveType::Circle) return false;
+            const auto &circle = static_cast<const Circle<3>&>(*curve);
+            const auto normal = cross(circle.xAxis(),circle.yAxis());
+            if (norm(cross(axis,normal)) > angularResolution()
+                || std::abs(circle.radius()-cylinder.radius()) > tol) return false;
+            const auto mate = body.otherFin(fin);
+            if (!mate.valid()) return false;
+            if (fin == fins.front()) {
+                end.center = circle.center();
+                end.loop = body.fin(mate).loop;
+                end.cap = body.finFace(mate);
+                if (end.cap == side || body.loopFins(end.loop).size() != fins.size()
+                    || norm(cross(end.center-cylinder.frame().origin(),axis)) > tol) return false;
+            } else if (body.fin(mate).loop != end.loop || distance(end.center,circle.center()) > tol) return false;
+            travel += (use.sense == (dot(axis,normal)>0) ? 1 : -1)*edge.range.length();
+        }
+        if (std::abs(std::abs(travel)-kTwoPi)*cylinder.radius() > tol) return false;
     }
-    if (!ends[0].edge.valid() || !ends[1].edge.valid() || ends[0].cap == ends[1].cap) return false;
-    return clearEnvelope(body, side, base, outer, ends);
+    if (ends[0].cap == ends[1].cap) return false;
+    if (dot(ends[1].center-ends[0].center,axis) < 0) std::swap(ends[0],ends[1]);
+    for (int k = 0; k < 2; ++k) {
+        auto &end = ends[k];
+        const auto &surface = *body.face(end.cap).surface;
+        if (surface.type() == SurfaceType::Plane) {
+            if (norm(cross(axis,static_cast<const Plane&>(surface).frame().zDir())) > angularResolution()) return false;
+        } else {
+            if (face.sense) return false;
+            end.tip = blindTip(body,end.cap,end.center,k ? axis : -axis,cylinder.radius());
+            if (!end.tip) return false;
+        }
+    }
+    return true;
 }
 
 // Gli indici di costruzione sono gli indici finali di Body::build.
@@ -210,14 +286,14 @@ struct Splice {
         generated = {0, EntityKind::Face, side.index, HistoryRelation::Generated};
         std::map<int,int> vertices, originalEdges;
         for (auto e : body.edgeIds()) {
-            if (e == ends[0].edge || e == ends[1].edge) continue;
+            const auto &data = body.edge(e);
+            if (side.valid() && (body.finFace(data.forward) == side || body.finFace(data.backward) == side)) continue;
             const auto index = [&](VertexId v) {
                 const auto it = vertices.find(v.index);
                 if (it != vertices.end()) return it->second;
                 origins[0].push_back({0, EntityKind::Vertex, v.index});
                 return vertices[v.index] = vertex(body.vertex(v).point);
             };
-            const auto &data = body.edge(e);
             const int a = index(body.edgeStart(e)), b = index(body.edgeEnd(e));
             originalEdges[e.index] = edge(a, b, data.curve, data.range);
             edges.back().tolerance = data.tolerance;
@@ -270,6 +346,15 @@ CurvePtr<2> affineUV(Interval range, Vec2 a, Vec2 b) {
 }
 
 } // namespace
+
+ThreadBottom threadBottom(const Body &body, const ThreadFaceInfo &face) {
+    End ends[2];
+    if (!face.internal || face.planar || face.conical || face.face < 0
+        || !threadEnds(body,FaceId(face.face),ends)) return {};
+    for (int k = 0; k < 2; ++k)
+        if (ends[k].tip) return {ends[k].tip*360/kPi,k == 0};
+    return {};
+}
 
 // I punti autonomi sono entità distinte da estremi e poli di altre curve.
 // Le cache di proiezione invisibili non sono posizioni scelte dall'utente.
@@ -463,10 +548,17 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
             const auto center = base.origin + (k*base.length)*base.axis;
             if (distanceToFaceBoundary(*body,ends[k].cap,center) <= outer+booleanConnectionTolerance()) return {};
         }
-        auto envelope = base;
-        if (cone) envelope.length += base.radius/std::tan(p.tipAngle*kPi/360);
-        if (!clearEnvelope(*body,side,envelope,outer,ends)) return {};
-    } else if (!clearBand(*body, side, base, outer, ends)) return {};
+        if (cone) ends[1].tip = p.tipAngle*kPi/360;
+        if (!clearEnvelope(*body,side,base,outer,ends)) return {};
+    } else {
+        if (body->regions().size() != 2 || !threadEnds(*body,side,ends))
+            throw std::domain_error("verifica i bordi del cilindro. Servono anelli circolari su piani perpendicolari o una punta conica coassiale");
+        if (dot(ends[1].center-ends[0].center,base.axis) < 0) std::swap(ends[0],ends[1]);
+        if (distance(ends[0].center,base.origin) > linearResolution()
+            || distance(ends[1].center,base.origin+base.length*base.axis) > linearResolution()) return false;
+        if (!clearEnvelope(*body,side,base,outer,ends))
+            throw std::domain_error("spazio insufficiente o non verificabile intorno al filetto o alla punta. Controlla diametro e pareti vicine");
+    }
     int caps[2] = {-1,-1};
     if (out.faces.empty()) {
         if (!out.copy(*body, face.planar ? FaceId{} : side, ends, caps)) return false;
@@ -477,6 +569,16 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
         }
     }
     out.generated = {0,EntityKind::Face,side.index,HistoryRelation::Generated};
+    if (!face.planar) {
+        // Mantieni profondità cilindrica e angolo. Varia solo l'altezza
+        // della punta, senza perdere la genealogia della faccia conica.
+        for (int k = 0; k < 2; ++k) if (ends[k].tip && 2*base.radius != face.diameter) {
+            auto &surface = out.faces[caps[k]].surface;
+            const auto &tip = static_cast<const ConicalSurface&>(*surface);
+            const Frame3 frame(base.origin+(k*base.length)*base.axis,tip.frame().zDir(),tip.frame().xDir());
+            surface = std::make_shared<ConicalSurface>(frame,tip.semiAngle(),base.radius);
+        }
+    }
     if (blind) {
         caps[1] = int(out.faces.size());
         const Frame3 bottom(base.origin+base.length*base.axis,base.axis,base.xRef);
@@ -593,7 +695,7 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
     // Il tratto cilindrico fra le spire resta analitico. In fondo a una
     // filettatura parziale il piano chiude solo la gola, lasciando il gambo.
     const auto cap = [&](int k,const Section &s,double h) {
-        const bool stop = k && (!full || cone);
+        const bool stop = (k && !full) || ends[k].tip;
         const int a = stop ? 2 : 0, b = 2-a;
         const double lo = s.angle[a], hi = s.angle[b] + (stop ? 0 : kTwoPi);
         const int arc = out.edge(s.vertex[a],s.vertex[b],circle(h),{lo,hi});
@@ -601,13 +703,14 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
         if (positive == bool(k)) reverseContour(loop);
         if (stop) {
             auto plane = std::make_shared<Plane>(Frame3(base.origin+h*z,z,x));
-            out.faces.push_back({plane,!face.internal,{std::move(loop)}});
-            if (full) {
+            out.faces.push_back({plane,k ? !face.internal : face.internal,{std::move(loop)}});
+            if (!k || full) {
                 // Il cono condivide due archi con la gola e il cilindro.
                 const double end = lo + kTwoPi;
                 const int rest = out.edge(s.vertex[0],s.vertex[2],circle(h),{hi,end});
-                putLoop(1,{{arc,positive,{},0},{rest,positive,{},0}});
-                return Body::BuildFin{rest,false,affineUV({hi,end},{hand*hi,h},{hand*end,h}),0};
+                const bool sense = positive == bool(k);
+                putLoop(k,{{arc,sense,{},0},{rest,sense,{},0}});
+                return Body::BuildFin{rest,!k,affineUV({hi,end},{hand*hi,h},{hand*end,h}),0};
             }
         } else putLoop(k,std::move(loop));
         return Body::BuildFin{arc,!k || stop,affineUV({lo,hi},{hand*lo,h},{hand*hi,h}),0};

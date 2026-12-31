@@ -62,7 +62,7 @@ template <class Visit> void featureNumbers(ExtrusionObject &b, Visit visit) {
         break;
     }
     case BodyFeature::Blend:
-        if (b.blendChamfer) {
+        if (b.blendChamfer && (b.chamferSpec.fillet.mode == 0 || b.chamferSpec.fillet.mode == 3)) {
             add("chamfer", "Distanza smusso", b.blendSize, "mm", 1e-9);
             if (b.chamferSpec.mode)
                 add("chamferSecond" + QString::number(b.chamferSpec.mode), "Seconda misura smusso",
@@ -77,13 +77,14 @@ template <class Visit> void featureNumbers(ExtrusionObject &b, Visit visit) {
                     add("conicRadius", "Raggio conico", f.conicRadius, "mm", 1e-9);
                 else
                     add("rho", "Rho conico", f.rho, "", 1e-9, 1 - 1e-9);
-                add("conicSize", "Dimensione raccordo", b.blendSize, "mm", 1e-9);
+                if (b.blendChamfer) add("chamferMiddle", "Distanza al centro", b.chamferSpec.second, "mm", 1e-9);
+                add("conicSize", b.blendChamfer ? "Distanza agli estremi" : "Dimensione raccordo", b.blendSize, "mm", 1e-9);
             }
             if (f.mode == 2) {
                 if (f.paths.isEmpty())
-                    vector("radii/", "Raggio stazione", f.radii, "mm", 1e-9, 1e9);
+                    vector("radii/", b.blendChamfer ? "Distanza stazione" : "Raggio stazione", f.radii, "mm", 1e-9, 1e9);
                 for (int i = 0; i < f.paths.size(); ++i)
-                    vector(QStringLiteral("path%1/").arg(i), QStringLiteral("Percorso %1 · raggio").arg(i + 1),
+                    vector(QStringLiteral("path%1/").arg(i), (b.blendChamfer ? QStringLiteral("Percorso %1 · distanza") : QStringLiteral("Percorso %1 · raggio")).arg(i + 1),
                            f.paths[i].radii, "mm", 1e-9, 1e9);
             }
         }

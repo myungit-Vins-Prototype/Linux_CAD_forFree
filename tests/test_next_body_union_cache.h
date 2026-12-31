@@ -34,6 +34,19 @@ static void nextBodyUnionCacheRegressions() {
     require(view.unchangedFeature(view.withMergeCandidates(view.extrusions_[1], 1), 1), "corpo nuovo invariato riusabile");
     view.extrusions_[1].mergeOperation = 1; view.extrusions_[1].extent = 0;
     require(view.unchangedFeature(view.withMergeCandidates(view.extrusions_[1], 1), 1), "nessuna invalidazione indiscriminata delle altre estrusioni");
+    auto changed = view.extrusions_.at(1);
+    changed.distance = 5.;
+    const auto separate = view.withMergeCandidates(changed,1);
+    require(!separate.mergeProbe && separate.mergeBodies.isEmpty() && separate.mergeAuto,
+            "una variazione di quota non consuma il corpo indipendente appena raggiunto");
+    view.extrusions_[1].mergeBodies = {0};
+    changed.mergeBodies = {0};
+    const auto associated = view.withMergeCandidates(changed,1);
+    require(!associated.mergeProbe && associated.mergeBodies == QVector<int>{0},
+            "mantiene la base associata variando la distanza");
+    view.extrusions_[1].mergeBodies.clear();
+    changed.extent = 4;
+    require(view.withMergeCandidates(changed,1).mergeProbe, "il cambio di limite richiede una nuova ricerca");
     view.extrusions_[1].extent = 4;
     auto &limit = view.extrusions_[0]; limit.visible = false;
     if (limit.modelBodyId) for (auto &model : view.modelBodies_) if (model.id == limit.modelBodyId) model.visible = false;

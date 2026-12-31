@@ -99,7 +99,7 @@ void CadViewport::drawFilletRadiusHandles(QPainter &painter) {
     const double size = i == filletRadiusDrag_ ? 7 : 5;
     painter.drawEllipse(tip, size, size);
     const QString text =
-        QStringLiteral("R%1 · %2")
+        (edgePickChamfer_ ? QStringLiteral("D%1 · %2") : QStringLiteral("R%1 · %2"))
             .arg(handle.station + 1)
             .arg(ForgeCad::formatLength(handle.radius, 3, true, this));
     const QRectF label(

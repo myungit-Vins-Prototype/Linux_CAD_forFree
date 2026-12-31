@@ -483,7 +483,7 @@ FK_TEST(LoftFollowsEntireCircularGuides) {
     LoftSection first,last;
     first.path={line({0,0,0},{10,0,0})};last.path={line({0,10,10},{10,10,10})};
     auto neighbor=std::make_shared<const Body>(ruledSurface({line({0,-5,0},{10,-5,0})},first.path));
-    for(bool reverse:{false,true}) for(int continuity:{1,2}) for(bool rational:{false,true}) for(bool middle:{false,true}) {
+    for(bool reverse:{false,true}) for(int continuity:{1,2}) for(bool rational:{false,true}) for(int middle:{0,1,3}) {
         LoftOptions options;options.guideContinuity=continuity;
         for(double x:{0.0,5.0,10.0}) {
             auto curve=std::make_shared<Circle<3>>(Vec3(x,0,10),Vec3(0,1,0),Vec3(0,0,1),10);
@@ -495,8 +495,11 @@ FK_TEST(LoftFollowsEntireCircularGuides) {
         if(reverse) {options.endContinuity=1;options.endFaces={{neighbor,neighbor->faces().front()}};}
         else {options.startContinuity=1;options.startFaces={{neighbor,neighbor->faces().front()}};}
         std::vector<LoftSection> sections{first};
-        if(middle) {
-            const double y=10/std::sqrt(2.0),z=10-y;
+        // Controlla anche piu' giunti quintici fra campate raffinate
+        // indipendentemente, con e senza pesi e in entrambi i versi.
+        for(int i=1;i<=middle;++i) {
+            const double angle=0.5*kPi*i/(middle+1);
+            const double y=10*std::sin(angle),z=10-10*std::cos(angle);
             LoftSection mid;mid.path={line({0,y,z},{10,y,z})};sections.push_back(mid);
         }
         sections.push_back(last);if(reverse)std::reverse(sections.begin(),sections.end());
@@ -537,10 +540,13 @@ FK_TEST(LoftFollowsEntireCircularGuides) {
             FK_CHECK(distance(a.point(1,v),b.point(0,v))<1e-8);
             FK_CHECK(norm(cross(normalAt(a,1,v),normalAt(b,0,v)))<1e-6);
         }
-        if(middle) for(FaceId f:body.faces()) for(double u:{0.1,0.5,0.9}) {
-            const auto &surface=*body.face(f).surface;
-            FK_CHECK_NEAR(surface.point(u,0.5).y(),10/std::sqrt(2.0),1e-8);
-            FK_CHECK_NEAR(surface.point(u,0.5).z(),10-10/std::sqrt(2.0),1e-8);
+        for(int i=1;i<=middle;++i) {
+            const double v=double(i)/(middle+1), angle=0.5*kPi*v;
+            for(FaceId f:body.faces()) for(double u:{0.1,0.5,0.9}) {
+                const auto point=body.face(f).surface->point(u,reverse?1.-v:v);
+                FK_CHECK_NEAR(point.y(),10*std::sin(angle),1e-8);
+                FK_CHECK_NEAR(point.z(),10-10*std::cos(angle),1e-8);
+            }
         }
         for(FaceId f:body.faces()) for(double u:{0.1,0.5,0.9})
             FK_CHECK(std::fabs(normalAt(*body.face(f).surface,u,reverse?1:0).z())>1-1e-4);

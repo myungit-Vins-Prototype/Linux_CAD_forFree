@@ -38,6 +38,12 @@ Con **Foro passante** il programma misura lo spessore fino alla prima uscita, ch
 
 Scegli la superficie interna di un foro per filettarlo oppure quella esterna di un albero. Per il foro metrico la proposta di misura confronta il diametro rilevato con D − P delle voci del catalogo. Verifica misura e passo, soprattutto se il foro può corrispondere a più filetti. L’opzione **Imposta il preforo ISO sul foro selezionato** cambia il diametro su tutta la faccia. Disattivala per conservare il cilindro esistente. Scegli anche l’estremità di partenza e la lunghezza filettata. Il solido precedente rimane disponibile nella storia.
 
+### Foro cieco esistente con punta conica
+
+Seleziona la parete cilindrica. Il comando riconosce la punta coassiale sul fondo e mostra nello schema il suo angolo, la lunghezza cilindrica e la profondità totale. La filettatura parte dall’imbocco anche se l’asse del cilindro è orientato verso l’esterno. Se vuoi lasciare un tratto liscio all’imbocco, attiva **Parti dal fondo conico** e imposta una lunghezza inferiore a quella del cilindro.
+
+Il preforo automatico o manuale mantiene l’angolo della punta e la lunghezza cilindrica. La quota dell’apice cambia con il diametro. Per esempio, un foro Ø 6,8 mm con punta a 118° e profondità cilindrica di 12 mm può ricevere un filetto M8 × 1,25 in 6H. Con il diametro proposto di 6,7795 mm, l’apice arretra di circa 0,006 mm. Per conservare il diametro originale, disattiva **Imposta il preforo ISO sul foro selezionato**.
+
 ### Classe e modifica manuale
 
 Il programma propone 6H o un grado disponibile per il passo scelto. La tabella copre i gradi da 4H a 8H dove definiti. Al cambio di passo si aggiornano intervallo e valore automatico. Le classi metriche si applicano ai filetti interni ISO M.
@@ -60,7 +66,9 @@ La classe riguarda D1 del filetto finito. Il centro campo è una scelta CAD. La 
 
 In `cad_thread.cpp` la quota assiale di ogni fianco è z = t P/(2π) + w, con t angolo percorso e w posizione nel profilo. La variazione di raggio con w è lineare. Tre eliche interpolate insieme con lo stesso vettore di nodi danno le due superfici rigate B-spline. Il rifilo sui piani terminali è affine in UV. Le sezioni intermedie sono rettilinee e condivise. Il tratto fra le spire resta cilindrico. Si conservano i riferimenti alle entità copiate e si dichiara la genealogia delle nuove entità. Il risultato passa i controlli del kernel su geometria, contorni e topologia prima della pubblicazione.
 
-Questo percorso vale per i nuovi profili triangolari cilindrici ISO M, UNC, UNF e BSPP. Occorrono un’unica regione solida, due bordi circolari interi rappresentati ciascuno da un solo spigolo e piani terminali normali all’asse. La verifica conservativa di interferenze può escludere casi con altri dettagli vicini. Se il foro deve cambiare diametro e il controllo fallisce, il programma avverte e interrompe la modifica. Con diametro invariato resta disponibile lo sweep generale. Coni, trapezoidali e ACME mantengono lo sweep.
+La costruzione diretta dei profili triangolari cilindrici ISO M, UNC, UNF e BSPP richiede una regione solida e due anelli circolari completi. Ogni anello può essere formato da più archi, purché condividano lo stesso contorno adiacente. Le estremità possono essere piani perpendicolari all’asse o, per un foro, un fondo conico coassiale chiuso. L’eventuale gola a contatto con la punta termina sul piano di giunzione. Il cono conserva il legame con la faccia originale.
+
+Quando gli ingombri si sovrappongono, per le facce piane, cilindriche e sferiche il calcolo verifica la distanza dalle facce rifilate. Suddivide il volume in tratti coperti da sfere e controlla separatamente la punta. Se il controllo non dimostra lo spazio necessario, il cambio di diametro viene respinto. Restano esclusi dal ridimensionamento locale i fori con parete interrotta da altri tagli, gli imbocchi obliqui e le svasature coniche aperte. Con diametro invariato resta disponibile lo sweep generale. I filetti conici, trapezoidali e ACME mantengono lo sweep.
 
 Per un nuovo foro sul piano si inserisce direttamente il contorno di ingresso e, per il passante, quello di uscita. Il fondo del foro cieco è conico o piano. La costruzione evita sia la booleana separata di foratura sia quella del filetto.
 
@@ -71,6 +79,14 @@ Il formato FCAD/FASM 105 memorizza il riferimento allo schizzo intero. A ogni ri
 Il formato FCAD/FASM 104 aggiunge l’elenco dei centri e i riferimenti associativi. Il formato 103 registra posizione, profondità, modalità passante, angolo della punta, classe, nominale, eventuale valore manuale e modalità di costruzione. Per file precedenti al 103 si mantiene il profilo storico. In modifica, disattivare **Mantieni il profilo storico dello sweep** o attivare il preforo per usare la costruzione nuova. Controllare i riferimenti a valle dopo la conversione. Il profilo storico era orientato nel piano normale all’elica e usava una sovrapposizione per la booleana. I nuovi fianchi sono definiti in sezione assiale e terminano ai piani richiesti. Volumi e suddivisione delle facce possono quindi cambiare.
 
 ## Verifiche su Linux Release
+
+Il 31 dicembre 2026 la prova in memoria su un foro di rivoluzione Ø 6,8 × 12 mm con punta a 118° e una spalla vicina ha coperto diametro ISO e manuale, bordi interi e divisi in archi, filetto destro e sinistro, partenza dai due lati e lunghezza piena o parziale. Controlli su volume, apice, angolo, chiusura del solido, triangolazione, integrità del predecessore e conferma dal pannello Qt offscreen. Una parete laterale troppo sottile e una punta che avrebbe oltrepassato il fondo sono state respinte.
+
+Sulla copia di `PompaGhisa.prt` l’errore era riproducibile in tutti e quattro i fori Ø 6,8 mm. La copia salvata aveva una lunghezza cilindrica di circa 12,957 mm. Con M8 × 1,25 in 6H sono stati verificati i 12 mm richiesti e la lunghezza completa, da entrambe le estremità. I 16 risultati hanno superato la verifica del solido e della mesh. Nella sonda Linux Release la mediana delle 16 costruzioni singole sul corpo iniziale è stata di 6,89 ms per filetto, da 6,11 a 7,87 ms, esclusi caricamento, triangolazione e visualizzazione. Sono passati i 39 test CTest selezionati.
+
+Sono state inoltre confermate dal pannello Qt quattro lavorazioni consecutive da 12 mm sullo stesso pezzo. Le 264 facce sono state triangolate. Il volume asportato di 174,17526 mm³ coincide con il calcolo analitico entro 0,00001 mm³. La rigenerazione del PRT senza cache ha restituito lo stesso volume. Il formato del documento rimane invariato.
+
+Lo scambio STEP in memoria ha restituito un solido valido con tutte le 264 facce. Su ogni foro sono stati confrontati diametro, quota dell’apice lungo l’asse e angolo. Scarti inferiori a 10⁻⁷ mm e 10⁻⁷ gradi. La prova aggiuntiva sul volume STEP ha superato la soglia sperimentale di 0,001 mm³. Lo scarto era +0,130845 mm³ sul pezzo originale e +0,139736 mm³ dopo le quattro lavorazioni, con una differenza di +0,008892 mm³. Il convertitore STEP è rimasto invariato.
 
 Le prove integrate di `tests/test_thread_edges.h` coprono il clic vicino a un incrocio e a un estremo, il foro cieco con punta a 118°, 135° o fondo piano, il passante, il rifiuto di profondità eccessive, il pannello Qt offscreen, cambio classe e misura, modalità manuale, limiti D1, valori impossibili, file PRT, B-rep serializzata, diametro sulla faccia risultante, volume analitico, lunghezze intere e parziali, inversione, sinistrorsa, predecessore invariato, triangolazione e bordi visibili. Il volume previsto si ottiene integrando il quadrato del raggio della sezione lungo un passo.
 

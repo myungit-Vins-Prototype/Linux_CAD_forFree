@@ -1,5 +1,37 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Interferenze, offset e collettore · 31/12/2026
+
+[Misure e verifiche](interferenze-offset-collettore.md) su Part23, Hook e Bottle. Ambito della fusione automatica, riferimenti dei coperchi traslati e limite della chiusura su un gradino di 0,30 mm. Confronto tra controllo topologico e proprietà di massa.
+
+## Orientamento delle cuciture e intersezioni · 31/12/2026
+
+[Misure e verifiche](prestazioni-31.md). Per una sola shell con spline, `fk_sew.cpp` prova una semiretta uscente da un punto interno a un rifilo piano. Se il passaggio non è dimostrabile resta il volume orientato. Le cavità conservano il confronto dei volumi. Solido cucito 34 di ProvaTrapunta scende da 46,74 a 2,31 s con lo stesso corpo finale serializzato. In `fk_marching.cpp` il completamento al contatto può usare l'estremo univoco di una linea di nodo comune verificato sui due supporti. Restano le prove sulla curva 3D e sulle due tracce UV.
+
+## PompaGhisa · 31/12/2026
+
+Il taglio di Sweep 33 lascia due facce NURBS rifilate nella cavità. Su una copia di `PompaGhisa.prt` la verifica della B-rep passa, ma la triangolazione collega punti lontani dello stesso arco. La coordinata costante dell’isoparametrica oscilla nel fit UV e l’estremo viene dalla curva successiva, approssimata separatamente. La piccola piega UV può diventare una grande superficie spuria in 3D.
+
+In `kernel/fk_tessellate.cpp`, `splineIsoline` verifica i poli della curva parametrica e accetta l’allineamento solo se ogni campione modificato, compreso il vertice finale, riproduce il punto 3D entro la risoluzione lineare. Restano invariati i campioni 3D condivisi e le curve esatte. Su una punta conica delimitata da un solo contorno avvolto, `legalize` preferisce la diagonale che riduce le inversioni 3D, come ai poli sferici.
+
+Sulle facce 173 e 174 della copia, dopo la conversione per il display Linux Release, le inversioni sono state misurate rispetto alla somma delle normali ai tre vertici. Lo scarto è la massima distanza fra il punto medio di un lato e la superficie valutata al punto medio dei parametri UV, in double.
+
+| Qualità | Invertiti prima → dopo | Scarto in mm prima → dopo | Segmenti di contorno conservati |
+| --- | ---: | ---: | ---: |
+| Bassa | 1.389 → 0 | 81,743 → 0,622 | 308/308 |
+| Media | 4.365 → 0 | 75,436 → 0,149 | 360/360 |
+| Alta | 14.523 → 0 | 66,017 → 0,037 | 480/480 |
+
+Tutte e sei le triangolazioni hanno caratteristica di Eulero 1 e ogni lato interno appartiene a due triangoli. CPU e CUDA concordano sulle inversioni. La B-rep serializzata è identica prima e dopo la ricostruzione. Prove in memoria in `kernel/tests/test_tessellate.cpp` su semicilindro rifilato e punta a 118°. Prima fallivano rispettivamente orientamento, area e scarto, e orientamento al polo.
+
+La punta del foro sulla faccia 102 aveva già prima dello sweep un triangolo invertito di 0,0025 mm² in Alta, ora corretto. In Bassa sulle facce 31 e 32 rimangono due triangoli quasi degeneri da 5,2 × 10⁻⁷ mm² ciascuno che cambiano verso nella conversione a float, invariati rispetto alla versione precedente. Nelle prove aggiuntive su 112 combinazioni di cono e qualità restano inversioni in 16 casi a semiangolo 20° e 30°, contro 37 casi complessivi iniziali. La preferenza locale fra diagonali non garantisce la soluzione di ogni configurazione.
+
+## Altri interventi
+
+31/12/2026 · [Filettatura di fori ciechi esistenti](filettatura.md#foro-cieco-esistente-con-punta-conica). Punta coassiale, bordi ad archi e controllo della distanza dalle facce rifilate quando i soli ingombri si sovrappongono. Prova su PompaGhisa.
+
+30/12/2026 · [Smusso](smusso.md). Sezione rettilinea, distanza conica in lunghezza d’arco o variabile per percorso, chiusura sui vertici. Verifiche geometriche nel rapporto.
+
 30/12/2026 · [Raccordo 18 di Esercizio269](raccordo-18.md). Spazio sui due appoggi, limiti del raggio e diagnosi degli incroci dei contorni.
 
 30/12/2026 · [Le dodici variazioni](dodici-variazioni.md). Diagnosi per quota, appoggi di Scatola, tangenze, offset, limiti geometrici di Valvola e del collettore.

@@ -4,6 +4,10 @@ Indagine Linux del 30 dicembre 2026 sulla stessa raccolta locale di 33 PRT del [
 
 **Aggiornamento successivo.** La [verifica di Girante e Onion](ultimi-prt.md) approfondisce le due diagnosi rimaste aperte, il ruolo delle tangenze e il calcolo del volume in punta. I dati sotto descrivono la fase precedente.
 
+## Estensione a PompaGhisa
+
+Dal 31 dicembre la campagna comprende anche [PompaGhisa](interferenze-offset-collettore.md#pompaghisa-34-documento-della-campagna-di-stabilità). Per mantenere confrontabili i rapporti dei 33 PRT, eseguire un secondo controllo sulla copia invariata di `PompaGhisa.prt` in una cartella separata con `--expect-count 1 --variants`, includendo le proprietà di massa. Confrontare sempre file dello stesso contenuto. Le copie con vincoli o appoggi modificati hanno un rapporto distinto.
+
 ## Come ripetere il confronto
 
 Usare la stessa versione del controllo per entrambi gli eseguibili. Il riferimento storico qui impiega il risolutore di 47e7b15 con le altre correzioni del 219 già presenti. Un confronto di versioni complete richiede due build complete.

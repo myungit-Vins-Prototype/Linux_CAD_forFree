@@ -5,6 +5,8 @@
 *.igs
 *.stl
 *.obj
+*.zip
+*.txt
 forgecad-release/
 .DS_Store
 *.STEP

@@ -461,7 +461,8 @@ private:
     // superfici quasi tangenti): il ramo si completa fino al punto con punti
     // su piani normali alla sua direzione limite, a distanze decrescenti.
     // Vero se riesce: `contact` e' il punto, ultimo nodo (singolare) di `nodes`.
-    bool completeToContact(const Node &seed, std::vector<Node> &nodes, Vec3 &contact);
+    bool cutContact(const Node &last, const SurfaceIntersection &out, Params &x) const;
+    bool completeToContact(const Node &seed, std::vector<Node> &nodes, Vec3 &contact, const Params *cut = nullptr);
     // Curva per il seme (tracciata nei due versi) aggiunta a out.
     void traceCurve(const Node &seed, SurfaceIntersection &out);
     // Punto di tangenza vicino a x (Gauss-Newton su S_A = S_B e normali
@@ -933,11 +934,37 @@ IntersectionCurve Marcher::assemble(const std::vector<Node> &nodes, bool closed)
     return curve;
 }
 
-bool Marcher::completeToContact(const Node &seed, std::vector<Node> &nodes, Vec3 &contact) {
+// Al limite di una zona comune le normali sono parallele su un intero
+// aperto. Il solo annullamento del loro prodotto vettoriale non determina
+// il punto terminale del ramo. Le linee di nodo forniscono invece estremi
+// esatti. Richiedi un solo candidato davanti al ramo, su entrambi i supporti.
+bool Marcher::cutContact(const Node &last, const SurfaceIntersection &out, Params &x) const {
+    bool found = false;
+    Vec3 point;
+    for (const auto &cut : out.curves) {
+        cancellationPoint();
+        if (cut.pcurves[0] || cut.pcurves[1]) continue;  // ramo gia' tracciato
+        for (double t : {cut.range.lo, cut.range.hi}) {
+            const Vec3 p = cut.curve->point(t), delta = p - last.p;
+            if (norm(delta) > 0.02 * scale_ || dot(delta, last.tIn) <= 0. ||
+                norm(cross(delta, last.tIn)) > 0.1 * tolerance_) continue;
+            const auto pa = projectPoint(a_, p), pb = projectPoint(b_, p);
+            if (!(pa.distance <= 0.01 * tolerance_ && pb.distance <= 0.01 * tolerance_)) continue;
+            if (!(norm(cross(normalAt(a_, pa.u, pa.v), normalAt(b_, pb.u, pb.v))) < kTangentSine)) continue;
+            if (found && distance(p, point) > 0.01 * tolerance_) return false;
+            point = p;
+            x = {pa.u, pa.v, pb.u, pb.v};
+            found = true;
+        }
+    }
+    return found;
+}
+
+bool Marcher::completeToContact(const Node &seed, std::vector<Node> &nodes, Vec3 &contact, const Params *cut) {
     const Node last = nodes.empty() ? seed : nodes.back();
     if (last.singular) return false;
-    Params xp = last.x;
-    if (!refineSingular(xp)) return false;
+    Params xp = cut ? *cut : last.x;
+    if (!cut && !refineSingular(xp)) return false;
     Vec3 ea[4], eb[4];
     evaluate(xp, ea, eb);
     Vec3 P = 0.5 * (ea[0] + eb[0]);
@@ -1384,8 +1411,19 @@ void Marcher::traceCurve(const Node &seed, SurfaceIntersection &out) {
     auto finish = [&](const Node &from, std::vector<Node> &nodes) {
         Vec3 contact;
         bool completed = false;
+        // La stessa verifica della corda e di entrambe le SP-curve vale
+        // anche per il nodo. Se non riesce resta il contatto differenziale.
+        if (out.coincident) {
+            try {
+                Params x;
+                if (cutContact(nodes.empty() ? from : nodes.back(), out, x))
+                    completed = completeToContact(from, nodes, contact, &x);
+            } catch (const std::domain_error &) {
+                // Il supporto puo' essere singolare proprio sul nodo.
+            }
+        }
         try {
-            completed = completeToContact(from, nodes, contact);
+            if (!completed) completed = completeToContact(from, nodes, contact);
         } catch (const std::exception &) {
         }
         if (completed) {

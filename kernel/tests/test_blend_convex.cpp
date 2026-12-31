@@ -170,6 +170,84 @@ FK_TEST(BlendConvexHexagonLoft) {
     }
 }
 
+FK_TEST(BlendChamferProfiles) {
+    const auto box = makeBox(Frame3(), 20., 16., 30.);
+    const auto edge = box.edges().front();
+    const double length = arcLength(*box.edge(edge).curve, box.edge(edge).range);
+    BlendProfileSpec law;
+    law.chamfer = true;
+    law.smooth = false;
+    law.radii = {1., 2.};
+    const auto tapered = blendProfileEdges(box, {edge}, 2., law, false);
+    FK_CHECK(checkBody(tapered, {true,true}).empty());
+    // Integrale lungo il bordo di d(t)^2 / 2 con d(t) = 1+t.
+    FK_CHECK_NEAR(massProperties(box).volume - massProperties(tapered).volume, length*7./6., 1.e-6);
+    law.radii = {0., 2.};
+    const auto pointed = blendProfileEdges(box, {edge}, 2., law, false);
+    FK_CHECK_NEAR(massProperties(box).volume - massProperties(pointed).volume, length*2./3., 1.e-6);
+    law.radii.clear();
+    law.rho = .5;
+    // Anche con un parametro di raccordo residuo la sezione resta una retta.
+    const auto straight = blendProfileEdges(box, {edge}, 2., law, false);
+    FK_CHECK(checkBody(straight, {true,true}).empty());
+    FK_CHECK_NEAR(massProperties(box).volume - massProperties(straight).volume, length*2., 1.e-6);
+    law.radii = {2., 1., 2.};
+    for (double rho : {.4, .5, .65}) {
+        law.rho = rho;
+        BodyHistory history;
+        const auto out = blendProfileEdges(box, {edge}, 2., law, false, &history);
+        FK_CHECK(checkBody(out, {true,true}).empty());
+        const auto faces = history.generated(Kind::Face,Kind::Edge,0,edge.index);
+        FK_CHECK(faces.size() == 1);
+        const auto &s = *out.face(FaceId(faces.at(0))).surface;
+        const auto &e = box.edge(edge);
+        for (double u : {0., .125, .25, .5, .75, .875, 1.}) {
+            const double param = s.uDomain().lo + u*s.uDomain().length();
+            const Vec3 origin = e.curve->point(e.range.lo + u*e.range.length());
+            const Vec3 a = s.point(param, 0.), b = s.point(param, 1.);
+            FK_CHECK_NEAR(distance(a, origin), distance(b, origin), 1.e-7);
+            FK_CHECK_NEAR(distance(s.point(param, .5), .5*(a+b)), 0., 1.e-7);
+            // Equazione implicita della conica, y = distanza dal valore centrale.
+            const double x = 2.*u - 1., y = distance(a, origin) - 1.;
+            FK_CHECK_NEAR((1.-rho)*2.*y + (2.*rho-1.)*y*y, x*x, 1.e-7);
+        }
+        if (rho == .5)
+            FK_CHECK_NEAR(massProperties(box).volume - massProperties(out).volume, length*14./15., 1.e-6);
+    }
+    // Il centro appartiene al percorso completo, anche con propagazione
+    // dal primo tratto e con una suddivisione lontana dalla metà.
+    auto split = makeBox(Frame3(), 20., 16., 30.);
+    const auto first = nearestEdge(split, {0, 0, 15}, 1.e-8);
+    const auto original = split.edge(first);
+    const double t = original.range.lo + .4 * original.range.length();
+    const auto second = split.semv(first, original.curve->point(t), t).edge;
+    law.rho = .5;
+    law.radii = {1., 3., 1.};
+    for (bool propagate : {false,true}) {
+        const auto edges = propagate ? std::vector<EdgeId>{first} : std::vector<EdgeId>{second,first};
+        const auto out = blendProfileEdges(split, edges, 3., law, propagate);
+        FK_CHECK(checkBody(out, {true,true}).empty());
+        // D = 3 - 2x², x fra -1 e 1.
+        FK_CHECK_NEAR(massProperties(box).volume - massProperties(out).volume, 87., 1.e-6);
+    }
+    for (int n : {4,6}) for (bool variable : {false,true}) {
+        const auto body = pyramid(n);
+        auto edges = body.edges();
+        edges.resize(n);
+        BlendProfileSpec profile;
+        profile.chamfer = profile.saddleRunout = true;
+        if (variable) profile.radii = {1.,1.5,1.};
+        BodyHistory history;
+        const auto out = blendProfileEdges(body, edges, 2., profile, false, &history);
+        FK_CHECK(checkBody(out, {true,true}).empty());
+        FK_CHECK(massProperties(out).volume < massProperties(body).volume);
+        bool tip = false;
+        for (auto v : out.vertices()) tip |= norm(out.vertex(v).point - Vec3{0,0,20}) < 1.e-8;
+        FK_CHECK(tip);
+        for (auto e : edges) FK_CHECK(history.generated(Kind::Face,Kind::Edge,0,e.index).size()==1);
+    }
+}
+
 FK_TEST(BlendConvexPyramid) {
     for (int n : {3,4,5,8,12,24}) for (double aspect : {1.,.75}) for (bool all : {false,true}) {
         auto body = pyramid(n,aspect);
@@ -1060,9 +1138,9 @@ FK_TEST(BlendCrossingSheets) {
     const auto src = sewSheets({&a, &b}, linearResolution(), false).body;
     auto x = src.faces()[0], y = src.faces()[1];
     BodyHistory h;
-    for (double i : {-5., 5.})
+    for (bool chamfer : {false,true}) for (double i : {-5., 5.})
         for (double j : {-5., 5.}) {
-            auto r = blendCrossingSheets(src, x, {0, i, 0}, y, {0, 0, j}, 1., &h);
+            auto r = blendCrossingSheets(src, x, {0, i, 0}, y, {0, 0, j}, 1., &h, chamfer);
             FK_CHECK(r.faces().size() == 3 && r.shells().size() == 1);
             FK_CHECK(checkBody(r, {true, true}).empty() && tessellate(r, {}).failedFaces == 0);
             for (auto v : r.vertices()) {

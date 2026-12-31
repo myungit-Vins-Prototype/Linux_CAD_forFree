@@ -68,14 +68,27 @@ static void chamferPreviewEditingReview() {
             });
             QObject::connect(&poll, &QTimer::timeout, &owner, [&] {
                 if (phase == 0 && v.preview_.valid) {
-                    auto boxes = owner.findChildren<QDoubleSpinBox *>();
-                    spin = boxes.value(mode == 0 ? 0 : 1);
+                    spin = owner.findChild<QDoubleSpinBox *>(mode == 0 ? "chamferDistance" : "chamferSecond");
                     label = owner.findChild<QPlainTextEdit *>("functionPreviewMessage");
                     if (!spin || !label) {
                         check(false, "actual chamfer controls exist");
                         close();
                         return;
                     }
+                    auto *tabs = owner.findChild<QTabWidget *>("chamferTabs");
+                    auto *automatic = owner.findChild<QCheckBox *>("chamferAutomaticPreview");
+                    auto *calculate = owner.findChild<QPushButton *>("blendCalculate");
+                    check(tabs && tabs->count() == 4 && tabs->currentIndex() == 0 && spin->isVisible(),
+                          "chamfer exposes four tabs and the expected distance or angle");
+                    check(automatic && automatic->isChecked() && calculate, "manual and automatic preview controls");
+                    if (!automatic || !calculate || !tabs) { close(); return; }
+                    const auto qa = qEnvironmentVariable("FORGECAD_UI_PANEL_QA");
+                    if (!qa.isEmpty()) tabs->parentWidget()->grab().save(qa + QString("/smusso-%1.png").arg(mode));
+                    automatic->click();
+                    check(!v.preview_.valid && v.preview_.key.isEmpty(), "manual mode clears old preview");
+                    calculate->click();
+                    check(v.preview_.definition.blendChamfer && !v.preview_.key.isEmpty(), "calculate requests a real chamfer");
+                    automatic->click();
                     QObject::connect(spin, &QDoubleSpinBox::editingFinished, &owner, [&] { edited++; });
                     auto keyBeforeEnter = v.preview_.key;
                     type(spin, mode == 2 ? "40" : "0.6", Qt::Key_Return);

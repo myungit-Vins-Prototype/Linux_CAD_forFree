@@ -216,6 +216,26 @@ FK_TEST(TessellatePolesAndTori) {
     const double r = 4.0, h = 7.0;
     const Circle<3> base = makeCircle(frame, r);
     checkMesh(capBody(base, std::make_shared<ConicalSurface>(frame, -std::atan(r / h), r)), 0.005);
+    // Fondo di un foro da punta a 118°. Vicino al vertice la triangolazione
+    // di Delaunay in UV può scegliere una diagonale che inverte un triangolo.
+    {
+        const auto tip = capBody(makeCircle(Frame3(), 5.),
+                                 std::make_shared<ConicalSurface>(Frame3(), -59. * kPi / 180., 5.));
+        TessellationOptions options;
+        options.deflection = .05;
+        options.angle = .1;
+        const auto mesh = tessellate(tip, options);
+        FK_CHECK(!mesh.failedFaces && mesh.faces.size() == 2);
+        // Qui serve anche il triangolo incidente al polo, escluso da measure.
+        for (const auto &face : mesh.faces) {
+            for (const auto &t : face.triangles) {
+                const auto &a = face.points[t[0]], &b = face.points[t[1]], &c = face.points[t[2]];
+                const Vec3 n = cross(b - a, c - a);
+                if (norm(n) > 1e-4 * options.deflection * options.deflection)
+                    FK_CHECK(dot(n, face.normals[t[0]] + face.normals[t[1]] + face.normals[t[2]]) >= 0.);
+            }
+        }
+    }
     checkMesh(capBody(base, std::make_shared<SphericalSurface>(frame, r)), 0.005);
     {
         Body sphere;
@@ -417,6 +437,49 @@ FK_TEST(TessellateThinBandAcrossPeriods) {
         }
         FK_CHECK(bands == 1);
     }
+}
+
+// Semicilindro NURBS rifilato in u. Come dopo una booleana, l'arco
+// d'intersezione ha molti più campioni dell'arco opposto e la SP-curve
+// successiva riparte con un piccolo scarto al vertice comune.
+FK_TEST(TessellateSplineTrimJunction) {
+    const std::vector<double> u{0, 0, 1, 1}, v{0, 0, 0, 1, 1, 2, 2, 2};
+    const double w = std::sqrt(.5);
+    std::vector<Vec3> poles;
+    for (double z : {0., 20.})
+        for (Vec2 p : {Vec2(1, 0), Vec2(1, 1), Vec2(0, 1), Vec2(-1, 1), Vec2(-1, 0)})
+            poles.emplace_back(50 * p.x(), 50 * p.y(), z);
+    auto s = std::make_shared<BSplineSurface>(1, 2, u, v, 2, 5, poles, std::vector<double>{1, w, 1, w, 1, 1, w, 1, w, 1});
+    const double trim = .75;
+    auto arc = s->uIsoCurve(trim);
+    for (int i = 1; i < 1024; ++i)
+        if (i != 512) arc = arc.insertKnot(i / 512.);
+    auto arcUV = std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0, 0, 2, 2}, std::vector<Vec2>{{trim, 0}, {trim, 2}});
+    auto sideUV = std::make_shared<BSplineCurve<2>>(1, u, std::vector<Vec2>{{0, 2}, {1 - 5e-10, 2}});
+    const Body body = Body::buildSheet({s->point(0, 0), s->point(trim, 0), s->point(trim, 2), s->point(0, 2)},
+        {{0, 1, s->vIso(0), {0, trim}}, {1, 2, std::make_shared<BSplineCurve<3>>(arc), {0, 2}},
+         {3, 2, s->vIso(2), {0, trim}}, {0, 3, s->uIso(0), {0, 2}}},
+        {{s, true, {{{0, true, {}, 0}, {1, true, arcUV, 0}, {2, false, sideUV, 1e-8}, {3, false, {}, 0}}}}});
+    TessellationOptions options;
+    options.deflection = .25;
+    const auto mesh = tessellate(body, options);
+    FK_CHECK(!mesh.failedFaces && mesh.faces.size() == 1);
+    const auto &face = mesh.faces.at(0);
+    double area = 0., worst = 0.;
+    int flipped = 0;
+    for (const auto &t : face.triangles) {
+        const auto &a = face.points[t[0]], &b = face.points[t[1]], &c = face.points[t[2]];
+        const Vec3 n = cross(b - a, c - a);
+        area += .5 * norm(n);
+        if (dot(n, face.normals[t[0]] + face.normals[t[1]] + face.normals[t[2]]) < 0.) ++flipped;
+        const Vec3 center = (a + b + c) / 3.;
+        worst = std::max(worst, std::abs(std::hypot(center.x(), center.y()) - 50.));
+    }
+    FK_CHECK(flipped == 0);
+    FK_CHECK(worst <= options.deflection);
+    const double exact = kPi * 50 * 20 * trim;
+    FK_CHECK_NEAR(area, exact, .01 * exact);
+    FK_CHECK(tessellateForDisplay(body, options).faces.at(0).triangles == face.triangles);
 }
 
 // Facce in parallelo e valutazione a lotti (l'interfaccia dell'acceleratore

@@ -197,7 +197,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
                       QString::number(d.extendLinear), n(d.scaleFactor),
                       QString::number(d.scaleCenterMode), n(d.scaleCenter.x), n(d.scaleCenter.y), n(d.scaleCenter.z),
                       QString::number(d.blendChamfer && d.chamferSpec.mode != 0 ? d.chamferSpec.mode : 0),
-                      n(d.blendChamfer && d.chamferSpec.mode != 0 ? d.chamferSpec.second : 0.0),
+                      n(d.blendChamfer && (d.chamferSpec.mode != 0 || d.chamferSpec.fillet.mode == 1) ? d.chamferSpec.second : 0.0),
                       QString::number(d.blendChamfer && d.chamferSpec.mode != 0 && d.chamferSpec.flip)};
     if (d.feature == BodyFeature::VolumetricStructure) {
         const auto &p = d.volumeStructure;
@@ -211,7 +211,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
             parts << n(p.wallThickness) << n(p.poreDiameter) << n(p.pocketDepth)
                   << QString::number(p.cellularLevels) << n(p.seamDiameter);
     }
-    if (!d.blendChamfer) {
+    if (!d.blendChamfer || d.chamferSpec.fillet.mode != 0 || d.chamferSpec.fillet.saddleRunout) {
         const auto &f = d.chamferSpec.fillet;
         parts << QString::number(f.mode) << QString::number(f.propagate)
               << QString::number(f.mode == 0 && d.chamferSpec.tangentRunout);

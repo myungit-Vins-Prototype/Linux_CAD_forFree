@@ -314,20 +314,21 @@ static void filletSelectionReviewRegressions(bool openGl) {
     require(common.size() == 1 && common.first().selection.size() == 1
         && common.first().selection.first().subshape == originalEdge.index, "solo il bordo comune alle facce");
     QWidget plainOwner;
-    for (int finish = 0; finish < 4; ++finish) {
+    for (bool bevel : {false, true}) for (int finish = 0; finish < 4; ++finish) {
+        const auto tabsName = bevel ? QStringLiteral("chamferTabs") : QStringLiteral("filletTabs");
         view->selectObject(SceneObjectKind::Extrusion, 1, finish == 1);
         bool inspected = false, applied = false; std::exception_ptr failure;
         QTimer::singleShot(0, &window, [&] {
             QDialog *dialog = nullptr;
             for (auto *widget : QApplication::topLevelWidgets()) {
-                if (auto *candidate = qobject_cast<QDialog *>(widget); candidate && candidate->findChild<QTabWidget *>(QStringLiteral("filletTabs"))) dialog = candidate;
+                if (auto *candidate = qobject_cast<QDialog *>(widget); candidate && candidate->findChild<QTabWidget *>(tabsName)) dialog = candidate;
                 for (auto *candidate : widget->findChildren<QDialog *>())
-                    if (candidate->findChild<QTabWidget *>(QStringLiteral("filletTabs"))) dialog = candidate;
+                    if (candidate->findChild<QTabWidget *>(tabsName)) dialog = candidate;
             }
             try {
                 require(dialog, "pannello raccordo reale aperto");
-                auto *tabs = dialog->findChild<QTabWidget *>(QStringLiteral("filletTabs"));
-                auto *automatic = dialog->findChild<QCheckBox *>(QStringLiteral("filletAutomaticPreview"));
+                auto *tabs = dialog->findChild<QTabWidget *>(tabsName);
+                auto *automatic = dialog->findChild<QCheckBox *>(bevel ? QStringLiteral("chamferAutomaticPreview") : QStringLiteral("filletAutomaticPreview"));
                 automatic->setChecked(false);
                 auto *list = dialog->findChild<QListWidget *>(QStringLiteral("filletEdges0"));
                 require(list && list->count() == 1 && view->pickedEdges_.size() == 1, "modifica riparte dal solo spigolo salvato");
@@ -466,10 +467,11 @@ static void filletSelectionReviewRegressions(bool openGl) {
                 if (dialog) dialog->reject();
             }
         });
-        const auto result = filletDialog(openGl ? static_cast<QWidget *>(&window) : &plainOwner, view,
-            QStringLiteral("Modifica raccordo review"), 0, 1, {originalReference}, .25, ChamferSpec{},
+        const auto result = blendDialog(openGl ? static_cast<QWidget *>(&window) : &plainOwner, view,
+            bevel ? QStringLiteral("Modifica smusso") : QStringLiteral("Modifica raccordo review"),
+            0, 1, {originalReference}, .25, bevel, true, ChamferSpec{},
             [&](int body, const QVector<EdgePoint> &edges, double radius, bool chamfer, const ChamferSpec &spec) {
-                require(body == 0 && edges.size() == 1 && edges.first().subshape == originalReference.subshape,
+                require(chamfer == bevel && body == 0 && edges.size() == 1 && edges.first().subshape == originalReference.subshape,
                         "conferma usa soltanto lo spigolo intenzionalmente salvato");
                 auto changed = view->extrusions_[1]; changed.blendEdges = edges; changed.blendSize = radius;
                 changed.blendChamfer = chamfer; changed.chamferSpec = spec;

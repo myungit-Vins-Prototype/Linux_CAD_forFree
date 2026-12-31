@@ -1197,6 +1197,14 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
             if(f.mode==2&&!f.paths.isEmpty()&&used.size()!=body.blendEdges.size())return false;
         }
         if (f.mode==2 && f.paths.isEmpty() && f.radii.size()<2) return false;
+        if (version >= 113 && body.blendChamfer && f.mode == 1 &&
+            (!std::isfinite(body.chamferSpec.second) || body.chamferSpec.second <= 0.)) return false;
+        // I vecchi smussi usavano solo la propagazione dei parametri di raccordo.
+        if (version < 113 && body.blendChamfer) {
+            const bool propagate = f.propagate;
+            f = FilletSpec{};
+            f.propagate = propagate;
+        }
     }
     if (version >= 61) in >> body.loftStartReverse >> body.loftEndReverse;
     if (version >= 62) {
@@ -1291,7 +1299,9 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
     if (version >= 100 && body.feature == BodyFeature::Blend) {
         auto &f = body.chamferSpec.fillet;
         in >> f.saddleRunout;
-        if (f.saddleRunout && (body.blendChamfer || body.chamferSpec.tangentRunout || (f.mode!=0 && f.mode!=2))) return false;
+        if (f.saddleRunout && ((body.blendChamfer && version < 113) || body.chamferSpec.tangentRunout || (f.mode!=0 && f.mode!=2))) return false;
+        if (body.blendChamfer && (f.saddleRunout || f.mode != 0)
+            && (body.chamferSpec.mode != 0 || body.chamferSpec.tangentRunout)) return false;
     }
     if (version >= 84 && body.feature == BodyFeature::ExtractedCurve) {
         auto &extraction = body.curveExtraction;
@@ -1424,7 +1434,7 @@ bool usesAutomaticLoftAlignment(const ExtrusionObject &body) {
     }) >= 2;
 }
 bool usesVertexRunout(const ExtrusionObject &body) {
-    return body.feature == BodyFeature::Blend && !body.blendChamfer && body.chamferSpec.fillet.saddleRunout;
+    return body.feature == BodyFeature::Blend && body.chamferSpec.fillet.saddleRunout;
 }
 constexpr qsizetype kMaxDisplayValues = 200000000;
 
@@ -2618,9 +2628,14 @@ QString encodeDocumentVersion(const DocumentState &state, QByteArray &bytes, boo
                     return QStringLiteral("L'opzione di chiusura tangente non è valida.");
             }
             const auto &f=body.chamferSpec.fillet;
-            if (f.saddleRunout && (version<100 || body.feature!=BodyFeature::Blend || body.blendChamfer
+            if (body.blendChamfer && (f.mode != 0 || f.saddleRunout)
+                && (version < 113 || body.chamferSpec.mode != 0 || body.chamferSpec.tangentRunout))
+                return QStringLiteral("Lo smusso avanzato richiede il formato 113 e distanze uguali senza chiusura tangente.");
+            if (f.saddleRunout && (version<100 || body.feature!=BodyFeature::Blend
                 || body.chamferSpec.tangentRunout || (f.mode!=0 && f.mode!=2)))
                 return QStringLiteral("Chiusura a zero dei vertici misti non valida o formato precedente al 100.");
+            if (body.blendChamfer && f.mode == 1 && (!std::isfinite(body.chamferSpec.second) || body.chamferSpec.second <= 0.))
+                return QStringLiteral("Distanza centrale dello smusso conico non valida.");
             if(f.mode<0||f.mode>3||f.conicType<0||f.conicType>2||f.conicControl<0||f.conicControl>1
                 ||!std::isfinite(f.rho)||f.rho<=0||f.rho>=1||!std::isfinite(f.conicRadius)||f.conicRadius<=0
                 ||f.radii.size()>64||(f.mode==2&&f.paths.isEmpty()&&f.radii.size()<2))
@@ -2782,6 +2797,8 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
             version = std::max<quint16>(version, 79);
         if (body.feature == BodyFeature::ExtractedCurve && !body.curveExtraction.additionalTools.isEmpty())
             version = std::max<quint16>(version, 84);
+        if (body.blendChamfer && (body.chamferSpec.fillet.mode != 0 || body.chamferSpec.fillet.saddleRunout))
+            version = std::max<quint16>(version, 113);
         if (body.chamferSpec.fillet.saddleRunout) version = std::max<quint16>(version,100);
         if (body.chamferSpec.tangentRunout)
             version = std::max<quint16>(version, body.blendChamfer ? 77 : 78);

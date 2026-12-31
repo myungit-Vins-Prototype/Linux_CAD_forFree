@@ -11,5 +11,5 @@ namespace ForgeCad::Kernel {
 // Contatti interni eliminabili, trim UV equivalenti e ricostruzione
 // locale delle pieghe intermedie anche con pesi separabili.
 Body blendCrossingSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b, const Vec3 &keepB, double radius,
-                         BodyHistory *history = nullptr);
+                         BodyHistory *history = nullptr, bool chamfer = false);
 } // namespace ForgeCad::Kernel

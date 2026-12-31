@@ -17,7 +17,7 @@
 namespace {
 const QColor cyan(99, 211, 255), amber(255, 192, 104), green(124, 222, 185),
     pink(218, 161, 255);
-QIcon modeIcon(int mode) {
+QIcon modeIcon(int mode, bool chamfer) {
   QPixmap px(40, 40);
   px.fill(Qt::transparent);
   QPainter p(&px);
@@ -27,9 +27,16 @@ QIcon modeIcon(int mode) {
   if (mode == 0) {
     p.drawLine(7, 32, 7, 20);
     p.drawLine(20, 7, 32, 7);
-    p.drawArc(QRectF(7, 7, 26, 26), 90 * 16, 90 * 16);
+    if (chamfer) p.drawLine(7, 20, 20, 7);
+    else p.drawArc(QRectF(7, 7, 26, 26), 90 * 16, 90 * 16);
   }
-  if (mode == 1) {
+  if (mode == 1 && chamfer) {
+    QPainterPath a;
+    a.moveTo(5, 28);
+    a.quadTo(20, 2, 35, 28);
+    p.drawPath(a);
+    p.drawLine(5, 33, 35, 33);
+  } else if (mode == 1) {
     for (int i = 0; i < 3; ++i) {
       QPainterPath a;
       a.moveTo(7, 32);
@@ -52,7 +59,8 @@ QIcon modeIcon(int mode) {
     p.drawPolygon(QPolygonF{{5, 28}, {5, 10}, {18, 6}, {18, 24}});
     p.setBrush(QColor(99, 211, 255, 50));
     p.drawPolygon(QPolygonF{{22, 24}, {22, 6}, {35, 10}, {35, 28}});
-    p.drawArc(QRectF(12, 16, 16, 12), 0, 180 * 16);
+    if (chamfer) p.drawLine(12, 20, 28, 16);
+    else p.drawArc(QRectF(12, 16, 16, 12), 0, 180 * 16);
   }
   return QIcon(px);
 }
@@ -88,9 +96,10 @@ class BlendDiagram final : public QWidget {
 public:
   int mode;
   int count = 5;
+  bool chamfer = false;
   bool showMixed = false;
   bool completeVertex = false;
-  double rho = .4;
+  double rho = .4, endDistance = 1., centerDistance = 1.5;
   explicit BlendDiagram(int m, QWidget *parent = nullptr)
       : QWidget(parent), mode(m) {
     setFixedHeight(mode == 0 || mode == 2 ? 172 : 211);
@@ -99,9 +108,15 @@ public:
     return {118 + 34 * x - 18 * y, 166 - 25 * z - 9 * y};
   }
   double radius(double x) const {
+    if (chamfer && mode == 1) {
+      const auto d = ForgeCad::Kernel::chamferConicDistance(x / 8., endDistance, centerDistance, rho / (1. - rho));
+      return 1.45 * d.first / std::max(endDistance, centerDistance);
+    }
     return mode == 2 ? .35 + .92 * std::pow(std::sin(M_PI * x / 8), 2) : .95;
   }
   QPointF crossPoint(double x, double v) const {
+    if (chamfer)
+      return project(x, radius(x) * v, 3 - radius(x) * (1 - v));
     const double r = radius(x), w = mode == 1 ? rho / (1 - rho) : std::sqrt(.5);
     const double d = (1 - v) * (1 - v) + 2 * w * v * (1 - v) + v * v;
     const double y = r * v * v / d, z = (3 - r) * (1 - v) * (1 - v) / d +
@@ -121,13 +136,14 @@ public:
     p.setPen(Qt::NoPen);
     p.setBrush(light ? QColor(Qt::white) : QColor(21, 29, 40));
     p.drawRoundedRect(QRectF(0, 0, 510, height()), 9, 9);
+    if (chamfer && mode == 1) p.scale(1., height() / 211.);
     p.setPen(ink);
     p.setFont(QFont("Sans", 8));
     if (showMixed) {
       // Quattro fasce rastremate, in vista obliqua, su fianchi alternati.
       p.setFont(QFont("Sans", 10, QFont::DemiBold));
       p.drawText(QRectF(15, 8, 480, 20), completeVertex
-          ? QStringLiteral("RAGGIO A ZERO   ·   VERTICE SELEZIONATO")
+          ? (chamfer ? QStringLiteral("DISTANZA A ZERO   ·   VERTICE SELEZIONATO") : QStringLiteral("RAGGIO A ZERO   ·   VERTICE SELEZIONATO"))
           : QStringLiteral("SELEZIONA TUTTI I RAMI DI UN VERTICE (ALMENO 4)"));
       const QPointF center(190, 97);
       const QPointF tips[] = {{39,64},{243,40},{339,123},{135,156}};
@@ -162,10 +178,10 @@ public:
       p.setBrush(amber);
       p.drawEllipse(center,5,5);
       p.setFont(QFont("Sans",12,QFont::Bold));
-      p.drawText(QRectF(382,82,110,30),Qt::AlignVCenter,QStringLiteral("R = 0"));
+      p.drawText(QRectF(382,82,110,30),Qt::AlignVCenter,chamfer ? QStringLiteral("D = 0") : QStringLiteral("R = 0"));
       p.setFont(QFont("Sans",10,QFont::DemiBold));
       p.setPen(cyan);
-      p.drawText(QRectF(369,44,135,25),Qt::AlignVCenter,QStringLiteral("Raggio"));
+      p.drawText(QRectF(369,44,135,25),Qt::AlignVCenter,chamfer ? QStringLiteral("Distanza") : QStringLiteral("Raggio"));
       p.setPen(green);
       p.drawText(QRectF(369,126,135,25),Qt::AlignVCenter,QStringLiteral("in punta"));
       return;
@@ -173,7 +189,9 @@ public:
     const QString titles[] = {
         "SEZIONE CIRCOLARE COSTANTE", "FORMA DELLA SEZIONE CONICA",
         "RAGGI AI PUNTI EQUIDISTANTI", "RACCORDO TRA DUE FACCE"};
-    p.drawText(QRectF(14, 10, 480, 20), titles[mode]);
+    const QString bevelTitles[] = {"SMUSSO A DISTANZA COSTANTE", "DISTANZA CONICA LUNGO IL BORDO",
+                                  "DISTANZE AI PUNTI EQUIDISTANTI", "SMUSSO TRA DUE FACCE"};
+    p.drawText(QRectF(14, 10, 480, 20), chamfer ? bevelTitles[mode] : titles[mode]);
     const auto face = [&](const QPolygonF &poly, QColor color) {
       p.setPen(QPen(QColor(79, 132, 168), 1));
       p.setBrush(color);
@@ -236,10 +254,23 @@ public:
       p.drawLine(a, a + QPointF(31, -31));
       p.setBrush(amber);
       p.drawEllipse(a, 2.3, 2.3);
-      note(a + QPointF(31, -47), "R costante", amber);
+      note(a + QPointF(31, -47), chamfer ? "D costante" : "R costante", light ? QColor(145, 68, 0) : amber);
     }
-    if (mode == 1) {
-      note({338, 39}, "ρ = 0,40", pink);
+    if (mode == 1 && chamfer) {
+      for (double x : {0., 4., 8.}) {
+        const QColor color = x == 4. ? pink : cyan;
+        p.setPen(QPen(color, 2.));
+        p.drawLine(crossPoint(x, 0), crossPoint(x, 1));
+        const auto at = crossPoint(x, .5);
+        p.setBrush(color);
+        p.drawEllipse(at, 3., 3.);
+        p.drawLine(at, QPointF(at.x(), 44));
+        note({at.x() - 34, 24}, x == 4. ? "D centro" : "D estremi", color);
+      }
+      p.setPen(ink);
+      p.drawText(QRectF(8, 177, 494, 22), Qt::AlignCenter, QStringLiteral("Taglio rettilineo in ogni sezione"));
+    } else if (mode == 1) {
+      note({338, 39}, QStringLiteral("ρ = %1").arg(rho, 0, 'g', 4), pink);
       p.setFont(QFont("Sans", 8));
       const QColor cs[] = {cyan, green, pink};
       const QString names[] = {"Ellisse", "Parabola", "Iperbole"};
@@ -263,19 +294,19 @@ public:
         p.drawLine(at, at + QPointF(0, -22));
         p.setFont(QFont("Sans", 8));
         p.drawText(QRectF(at.x() - 14, at.y() - 41, 35, 18), Qt::AlignCenter,
-                   QString("R%1").arg(i + 1));
+                   (chamfer ? QStringLiteral("D%1") : QStringLiteral("R%1")).arg(i + 1));
       }
 
     } else if (mode == 3) {
-      note({137, 58}, "Faccia 2", cyan);
+      note({137, 58}, "Faccia 2", ::cyan);
       note({242, 132}, "Faccia 1", amber);
       p.setPen(QPen(green, 1.4));
       p.drawLine(crossPoint(5, .5), {419, 97});
-      note({420, 83}, "R", green);
+      note({420, 83}, chamfer ? "D" : "R", green);
       p.setFont(QFont("Sans", 8));
       p.setPen(light ? QColor(64, 84, 102) : QColor(166, 185, 202));
       p.drawText(QRectF(15, 184, 480, 19), Qt::AlignCenter,
-                 "Due facce selezionate · superficie di raccordo tangente");
+                 chamfer ? "Due facce adiacenti · smusso sul bordo comune" : "Due facce selezionate · superficie di raccordo tangente");
     }
   }
 };
@@ -288,20 +319,31 @@ BlendDialogResult filletDialog(
     const ChamferSpec &initialSpec,
     const std::function<QString(int, const QVector<EdgePoint> &, double, bool,
                                 const ChamferSpec &)> &apply) {
+  return blendDialog(parent, viewport, title, base, hidden, initialEdges, size,
+                     false, false, initialSpec, apply);
+}
+
+BlendDialogResult blendDialog(
+    QWidget *parent, CadViewport *viewport, const QString &title, int base,
+    int hidden, const QVector<EdgePoint> &initialEdges, double size,
+    bool chamfer, bool allowKindChange, const ChamferSpec &initialSpec,
+    const std::function<QString(int, const QVector<EdgePoint> &, double, bool,
+                                const ChamferSpec &)> &apply, bool /*pickInView*/) {
+  // Il pannello mantiene il picker attivo sia in creazione sia in modifica.
   BlendDialogResult result;
   if (!viewport)
     return result;
   FunctionDialogPanel dialog(parent);
-  dialog.setSizeIdentity(QStringLiteral("fillet"));
+  dialog.setSizeIdentity(chamfer ? QStringLiteral("chamfer") : QStringLiteral("fillet"));
   dialog.setWindowTitle(title);
   ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
   dialog.setMinimumSize(350, 300);
-  dialog.setProperty("functionPanelPreferredWidth", 390);
+  dialog.setProperty("functionPanelPreferredWidth", 430);
   auto *root = new QVBoxLayout(&dialog);
   root->setContentsMargins(12, 0, 12, 12);
   root->setSpacing(7);
   auto *tabs = new QTabWidget(&dialog);
-  tabs->setObjectName("filletTabs");
+  tabs->setObjectName(chamfer ? "chamferTabs" : "filletTabs");
   tabs->setDocumentMode(true);
   tabs->setIconSize({17, 17});
   root->addWidget(tabs, 1);
@@ -345,12 +387,19 @@ BlendDialogResult filletDialog(
   QFormLayout *forms[4] = {};
   QDoubleSpinBox *radiiBoxes[3] = {};
   QComboBox *type = nullptr, *control = nullptr, *interpolation = nullptr;
-  QDoubleSpinBox *rho = nullptr, *conicRadius = nullptr;
+  QDoubleSpinBox *rho = nullptr, *conicRadius = nullptr, *middleDistance = nullptr;
   QSpinBox *number = nullptr;
   QTableWidget *table = nullptr;
   QLabel *pointInfo = nullptr;
   QPushButton *extendEdges[3] = {}, *clearEdges[3] = {}, *removeEdges[3] = {};
   QCheckBox *reverse = nullptr;
+  QComboBox *distanceMode = nullptr;
+  ForgeCad::ExpressionSpinBox *second = nullptr;
+  QCheckBox *flip = nullptr;
+  QLabel *distanceLabel = nullptr, *secondLabel = nullptr, *faceHint = nullptr, *sectionLabel = nullptr;
+  double secondDistance = initialSpec.mode == 1 ? initialSpec.second : size;
+  double angle = initialSpec.mode == 2 ? initialSpec.second : 45.;
+  int shownMode = -1;
   const auto measure = [&](double value, QWidget *owner) {
     auto *spin = new ForgeCad::ExpressionSpinBox(owner);
     spin->setDecimals(6);
@@ -358,6 +407,9 @@ BlendDialogResult filletDialog(
     spin->setValue(value);
     spin->setMinimumWidth(140);
     spin->setKeyboardTracking(false);
+    // Invio convalida la misura, senza attivare il pulsante Conferma.
+    // valueChanged aggiorna anche le stazioni e le modifiche con Tab.
+    spin->onReturn = [&] { refresh(false); };
     return spin;
   };
   const auto startEdges = [&] {
@@ -367,9 +419,9 @@ BlendDialogResult filletDialog(
     viewport->setReferencePickCallback(nullptr);
     synchronizing = true;
     if (body >= 0)
-      viewport->resumeEdgePick(body, edges, false, true);
+      viewport->resumeEdgePick(body, edges, chamfer, true);
     else
-      viewport->beginEdgePick(false, true);
+      viewport->beginEdgePick(chamfer, true);
     synchronizing = false;
     if (refresh)
       refresh(false);
@@ -419,7 +471,7 @@ BlendDialogResult filletDialog(
     auto *content = new QWidget(scroll);
     content->setObjectName("functionDialogContents");
     auto *column = new QVBoxLayout(content);
-    column->setContentsMargins(0, 0, 0, 0);
+    column->setContentsMargins(0, 0, 4, 0);
     column->setSpacing(7);
     diagrams[mode] = new BlendDiagram(mode, content);
     diagrams[mode]->setObjectName(
@@ -485,10 +537,27 @@ BlendDialogResult filletDialog(
     }
     if (mode == 0) {
       radiiBoxes[0] = measure(size, content);
-      radiiBoxes[0]->setObjectName("filletConstantRadius");
-      form->addRow(QStringLiteral("Raggio"), radiiBoxes[0]);
-      form->addRow(QStringLiteral("Sezione"),
-                   new QLabel(QStringLiteral("Circolare"), content));
+      distanceLabel = new QLabel(content);
+      form->addRow(distanceLabel, radiiBoxes[0]);
+      if (chamfer || allowKindChange) {
+        distanceMode = new QComboBox(content);
+        distanceMode->setObjectName("chamferMode");
+        distanceMode->addItems({QStringLiteral("Distanza uguale sulle due facce"),
+                                QStringLiteral("Due distanze"), QStringLiteral("Distanza e angolo")});
+        distanceMode->setCurrentIndex(qBound(0, initialSpec.mode, 2));
+        form->addRow(QStringLiteral("Smusso"), distanceMode);
+        second = measure(size, content);
+        second->setObjectName("chamferSecond");
+        secondLabel = new QLabel(content);
+        form->addRow(secondLabel, second);
+        flip = new QCheckBox(QStringLiteral("Inverti i lati"), content);
+        flip->setObjectName("chamferFlip");
+        flip->setChecked(initialSpec.flip);
+        flip->setToolTip(QStringLiteral("La prima distanza si misura sulla faccia con normale più verso +Z, poi +X, poi +Y. Inverti per usare l’altra faccia."));
+        form->addRow(flip);
+      }
+      sectionLabel = new QLabel(QStringLiteral("Circolare"), content);
+      form->addRow(QStringLiteral("Sezione"), sectionLabel);
     }
     if (mode == 1) {
       type = new QComboBox(content);
@@ -506,6 +575,9 @@ BlendDialogResult filletDialog(
       radiiBoxes[1] = measure(size, content);
       radiiBoxes[1]->setObjectName("filletReferenceRadius");
       form->addRow(QStringLiteral("Raggio di riferimento"), radiiBoxes[1]);
+      middleDistance = measure(chamfer && values.mode == 1 ? initialSpec.second : size * 1.5, content);
+      middleDistance->setObjectName("chamferMiddleDistance");
+      form->addRow(QStringLiteral("Distanza al centro"), middleDistance);
       rho = new QDoubleSpinBox(content);
       rho->setObjectName("filletRho");
       rho->setRange(.001, .999);
@@ -581,29 +653,33 @@ BlendDialogResult filletDialog(
       radiiBoxes[2] = measure(size, content);
       radiiBoxes[2]->setObjectName("filletFaceRadius");
       form->addRow(QStringLiteral("Raggio"), radiiBoxes[2]);
-      auto *hint = new QLabel(
+      faceHint = new QLabel(
           QStringLiteral(
               "Clicca i lati da tenere sullo stesso corpo. Sui rami esterni di una "
               "spline intrecciata il primo clic decide il verso."),
           content);
-      hint->setWordWrap(true);
-      hint->setProperty("functionHint", true);
-      form->addRow(hint);
+      faceHint->setWordWrap(true);
+      faceHint->setProperty("functionHint", true);
+      form->addRow(faceHint);
     }
-    tabs->addTab(page, modeIcon(mode), names[mode]);
+    tabs->addTab(page, names[mode]);
   }
+  auto *kind = new QCheckBox(QStringLiteral("Smusso anziché raccordo"), &dialog);
+  kind->setChecked(chamfer);
+  kind->setObjectName("blendChamfer");
+  if (allowKindChange) root->addWidget(kind);
+  else kind->hide();
   auto *divider = new QFrame(&dialog);
   divider->setFrameShape(QFrame::HLine);
   root->addWidget(divider);
   auto *propagate =
       new QCheckBox(QStringLiteral("Propaga lungo i bordi tangenti"), &dialog);
-  propagate->setObjectName("filletPropagate");
+  propagate->setObjectName(chamfer ? "chamferPropagate" : "filletPropagate");
   propagate->setChecked(values.propagate);
   root->addWidget(propagate);
   auto *runout = new QCheckBox(QStringLiteral("Chiusura tangente alle estremità"), &dialog);
-  runout->setObjectName("filletTangentRunout");
+  runout->setObjectName(chamfer ? "chamferTangentRunout" : "filletTangentRunout");
   runout->setChecked(initialSpec.tangentRunout);
-  runout->setToolTip(QStringLiteral("Con la propagazione disattivata, riduce il raggio a zero sui bordi tangenti adiacenti."));
   root->addWidget(runout);
   const auto syncRunout = [&] {
     runout->setVisible(tabs->currentIndex() == 0);
@@ -614,10 +690,11 @@ BlendDialogResult filletDialog(
   auto *automatic =
       new QCheckBox(QStringLiteral("Anteprima automatica"), &dialog);
   automatic->setChecked(true);
-  automatic->setObjectName("filletAutomaticPreview");
+  automatic->setObjectName(chamfer ? "chamferAutomaticPreview" : "filletAutomaticPreview");
   previewRow->addWidget(automatic);
   previewRow->addStretch();
   auto *calculate = new QPushButton(QStringLiteral("Calcola"), &dialog);
+  calculate->setObjectName("blendCalculate");
   previewRow->addWidget(calculate);
   root->addLayout(previewRow);
   auto *status = new FunctionMessage(&dialog);
@@ -631,6 +708,71 @@ BlendDialogResult filletDialog(
   validationForm->addRow(buttons);
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
                    &QDialog::reject);
+  const auto showDistances = [&] {
+    const int mode = chamfer ? distanceMode->currentIndex() : 0;
+    distanceLabel->setText(!chamfer ? QStringLiteral("Raggio") :
+                           mode == 0 ? QStringLiteral("Distanza") : QStringLiteral("Prima distanza"));
+    radiiBoxes[0]->setAccessibleName(distanceLabel->text());
+    forms[0]->setRowVisible(sectionLabel, !chamfer);
+    if (!second) return;
+    if (shownMode != mode) {
+      if (shownMode == 1) secondDistance = second->value();
+      if (shownMode == 2) angle = second->value();
+      const QSignalBlocker guard(second);
+      if (mode == 2) {
+        secondLabel->setText(QStringLiteral("Angolo"));
+        second->setSuffix(QStringLiteral(" °"));
+        second->setRange(.01, 179.99);
+        second->setValue(angle);
+      } else {
+        secondLabel->setText(QStringLiteral("Seconda distanza"));
+        second->setLengthMeasurement(true);
+        second->setRange(.000001, 100000);
+        second->setValue(secondDistance);
+      }
+      shownMode = mode;
+    }
+    second->setAccessibleName(secondLabel->text());
+    forms[0]->setRowVisible(distanceMode, chamfer);
+    forms[0]->setRowVisible(second, mode != 0);
+    forms[0]->setRowVisible(flip, mode != 0);
+    saddles[0]->setEnabled(mode == 0);
+    if (mode != 0) saddles[0]->setChecked(false);
+  };
+  const auto filletHint = faceHint->text();
+  const auto showKind = [&] {
+    for (int i = 0; i < 4; ++i) {
+      diagrams[i]->chamfer = chamfer;
+      diagrams[i]->update();
+      tabs->setTabIcon(i, modeIcon(i, chamfer));
+      if (saddles[i]) saddles[i]->setText(chamfer ? QStringLiteral("Distanza a zero ai vertici")
+                                                 : QStringLiteral("Raggio a zero ai vertici"));
+    }
+    radiiBoxes[0]->setObjectName(chamfer ? "chamferDistance" : "filletConstantRadius");
+    qobject_cast<QLabel *>(forms[1]->labelForField(radiiBoxes[1]))->setText(
+        chamfer ? QStringLiteral("Distanza agli estremi") : QStringLiteral("Raggio di riferimento"));
+    diagrams[1]->setFixedHeight(chamfer ? 165 : 211);
+    forms[1]->setRowVisible(middleDistance, chamfer);
+    control->setItemText(1, chamfer ? QStringLiteral("Curvatura lungo il bordo")
+                                    : QStringLiteral("Raggio al centro della sezione"));
+    conicRadius->setToolTip(chamfer ? QStringLiteral("Raggio di curvatura del grafico della distanza a metà percorso.") : QString());
+    const QString unit = chamfer ? QStringLiteral("Distanza") : QStringLiteral("Raggio");
+    radiiBoxes[1]->setAccessibleName(chamfer ? QStringLiteral("Distanza agli estremi") : QStringLiteral("Raggio di riferimento"));
+    middleDistance->setAccessibleName(QStringLiteral("Distanza al centro"));
+    radiiBoxes[2]->setAccessibleName(unit);
+    conicRadius->setAccessibleName(QStringLiteral("Raggio al centro"));
+    rho->setAccessibleName(QStringLiteral("Coefficiente ρ"));
+    type->setAccessibleName(QStringLiteral("Tipo di conica"));
+    control->setAccessibleName(QStringLiteral("Controllo forma"));
+    table->horizontalHeaderItem(2)->setText(unit);
+    qobject_cast<QLabel *>(forms[3]->labelForField(radiiBoxes[2]))->setText(unit);
+    faceHint->setText(chamfer ? QStringLiteral("Scegli due facce dello stesso corpo. Su lamine che si incrociano, indica i lati da tenere.")
+                              : filletHint);
+    runout->setToolTip(chamfer ? QStringLiteral("Con la propagazione disattivata, riduce la distanza a zero sui bordi tangenti adiacenti.")
+                               : QStringLiteral("Con la propagazione disattivata, riduce il raggio a zero sui bordi tangenti adiacenti."));
+    showDistances();
+  };
+  showKind();
   const auto currentSpec = [&] {
     ChamferSpec spec = initialSpec;
     auto &f = spec.fillet;
@@ -648,6 +790,12 @@ BlendDialogResult filletDialog(
     f.reverse = legacy.reverse;
     f.propagate = f.mode == 2 ? false : propagate->isChecked();
     spec.tangentRunout = f.mode == 0 && !f.propagate && runout->isChecked();
+    if (chamfer) {
+      spec.mode = f.mode == 0 ? distanceMode->currentIndex() : 0;
+      spec.flip = spec.mode != 0 && flip->isChecked();
+      spec.second = f.mode == 1 ? middleDistance->value() : spec.mode != 0 ? second->value() : 1.;
+      if (f.mode != 2) f.radii.clear();
+    }
     return spec;
   };
   const auto currentEdges = [&] {
@@ -683,11 +831,31 @@ BlendDialogResult filletDialog(
           "Seleziona uno o più bordi per definire i percorsi.");
     return {};
   };
+  const auto conicLength = [&]() -> double {
+    if (body < 0 || body >= viewport->extrusions().size() || edges.isEmpty()) return 0.;
+    const auto paths = ForgeCad::filletPathGeometry(viewport->extrusions()[body].forgeBody, edges);
+    return paths.isEmpty() ? 0. : paths.first().path.length;
+  };
   refresh = [&](bool force) {
     if (!initialized)
       return;
     status->setToolTip(QString());
     const int mode = tabs->currentIndex();
+    if (chamfer && mode == 1) {
+      auto *diagram = diagrams[1];
+      diagram->endDistance = radiiBoxes[1]->value();
+      diagram->centerDistance = middleDistance->value();
+      diagram->rho = rho->value();
+      if (control->currentIndex() == 1) {
+        const double length = conicLength();
+        const double delta = std::abs(diagram->endDistance - diagram->centerDistance);
+        if (length > 0. && delta > 0.) {
+          const double derived = 1. - 4. * delta * conicRadius->value() / (length * length);
+          if (derived > 0. && derived < 1.) diagram->rho = derived;
+        }
+      }
+      diagram->update();
+    }
     if (mode >= 0 && saddles[mode] && saddles[mode]->isChecked()) {
       bool complete = false;
       if (edges.size() >= 4 && body >= 0 && body < viewport->extrusions().size()) {
@@ -753,7 +921,7 @@ BlendDialogResult filletDialog(
       return;
     }
     status->setText(QStringLiteral("in calcolo..."));
-    viewport->requestBlendPreview(body, currentEdges(), currentRadius(), false,
+    viewport->requestBlendPreview(body, currentEdges(), currentRadius(), chamfer,
                                   hidden, currentSpec());
   };
   ForgeCad::Gui::FilletSuggestionMenu groups(viewport, &dialog);
@@ -847,7 +1015,7 @@ BlendDialogResult filletDialog(
                           variableGeometry[activePath].path.closed;
       value->setMinimum(!closed && (i == 0 || i + 1 == count) ? 0.0 : 0.000001);
       value->setValue(path.radii[i]);
-      value->setToolTip(QStringLiteral("Agli estremi di un percorso aperto il raggio può essere zero."));
+      value->setToolTip(QStringLiteral("Agli estremi di un percorso aperto la misura può essere zero."));
       value->setObjectName(QStringLiteral("filletStationRadius%1").arg(i));
       value->setMinimumWidth(0);
       value->setFrame(false);
@@ -880,7 +1048,7 @@ BlendDialogResult filletDialog(
                   .arg(info));
     pointInfo->setToolTip(QStringLiteral(
         "Seleziona un bordo nell’elenco per modificare la tabella del suo "
-        "percorso. Trascina i punti nella vista per cambiare i raggi."));
+        "percorso. Trascina i punti nella vista per cambiare le misure."));
     diagrams[2]->count = count;
     diagrams[2]->update();
     handleKey.clear();
@@ -1038,8 +1206,15 @@ BlendDialogResult filletDialog(
     forms[1]->setRowVisible(conicRadius, control->currentIndex() == 1);
     if (familyChanged && control->currentIndex() == 1) {
       const QSignalBlocker blockRadius(conicRadius);
-      conicRadius->setValue(radiiBoxes[1]->value() * std::sqrt(.5) *
-                            (1 - rho->value()) / rho->value());
+      if (chamfer) {
+        const double length = conicLength();
+        const double delta = std::abs(radiiBoxes[1]->value() - middleDistance->value());
+        if (length > 0. && delta > 0.)
+          conicRadius->setValue(.25 * length * length * (1. - rho->value()) / delta);
+      } else {
+        conicRadius->setValue(radiiBoxes[1]->value() * std::sqrt(.5) *
+                              (1 - rho->value()) / rho->value());
+      }
     }
     diagrams[1]->rho = rho->value();
     diagrams[1]->update();
@@ -1056,6 +1231,7 @@ BlendDialogResult filletDialog(
                      diagrams[1]->update();
                      refresh(false);
                    });
+  QObject::connect(middleDistance, &QDoubleSpinBox::valueChanged, &dialog, [&] { refresh(false); });
   QObject::connect(conicRadius,
                    qOverload<double>(&QDoubleSpinBox::valueChanged), &dialog,
                    [&] { refresh(false); });
@@ -1085,6 +1261,21 @@ BlendDialogResult filletDialog(
                          break;
                        }
                    });
+  if (second) {
+    QObject::connect(second, &QDoubleSpinBox::valueChanged, &dialog, [&] { refresh(false); });
+    QObject::connect(flip, &QCheckBox::toggled, &dialog, [&] { refresh(false); });
+    QObject::connect(distanceMode, &QComboBox::currentIndexChanged, &dialog, [&] {
+      showDistances();
+      refresh(false);
+    });
+    QObject::connect(kind, &QCheckBox::toggled, &dialog, [&](bool checked) {
+      groups.dismiss();
+      chamfer = checked;
+      showKind();
+      if (tabs->currentIndex() == 3) refresh(false);
+      else startEdges();
+    });
+  }
   QObject::connect(propagate, &QCheckBox::toggled, &dialog, [&] {
     syncRunout();
     refresh(false);
@@ -1183,13 +1374,13 @@ BlendDialogResult filletDialog(
     const QString error = selectionError();
     if (!error.isEmpty())
       return error;
-    return apply(body, currentEdges(), currentRadius(), false, currentSpec());
+    return apply(body, currentEdges(), currentRadius(), chamfer, currentSpec());
   };
   result.applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog,
                                     validationForm, buttons, commit);
   groups.dismiss();
   result.size = currentRadius();
-  result.chamfer = false;
+  result.chamfer = chamfer;
   result.spec = currentSpec();
   viewport->clearFilletRadiusHandles();
   viewport->setPreviewCallback({});

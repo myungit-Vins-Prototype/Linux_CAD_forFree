@@ -358,7 +358,7 @@ bool clearWallRay(const Body &body, FaceId first, FaceId second, const Frame3 &f
     return true;
 }
 
-std::optional<bool> thickeningInward(const Body &body, ShellId shell, double thickness, double tolerance) {
+std::optional<bool> rayInward(const Body &body, ShellId shell, double thickness, double tolerance) {
     const auto &faces = body.shell(shell).faces;
     // Anche i bordi tolleranti dei due offset devono restare lontani
     // dal passaggio. Allarga soltanto la fascia di esclusione.
@@ -371,34 +371,36 @@ std::optional<bool> thickeningInward(const Body &body, ShellId shell, double thi
                 clearance = std::max({clearance, data.pcurveTolerance, body.edge(data.edge).tolerance});
             }
     }
-    if (!(thickness > 4 * clearance)) return {};
-    // Limita il lavoro opzionale su modelli con molte facce piane.
+    if (thickness > 0. && !(thickness > 4 * clearance)) return {};
+    // Il confronto fra pareti opposte richiede uno spessore noto.
     int candidates = 0;
-    for (FaceId a : faces) {
-        const auto &face = body.face(a);
-        if (face.surface->type() != SurfaceType::Plane || face.loops.size() != 1) continue;
-        if (++candidates > 8) break;
-        const auto &frame = static_cast<const Plane &>(*face.surface).frame();
-        const auto box = faceBox(body, a);
-        if (box.isEmpty()) continue;
-        const auto center = .5 * (box.lo + box.hi);
-        const auto z = frame.zDir();
-        const auto p = center - dot(center - frame.origin(), z) * z;
-        if (classifyPointOnFace(body, a, p, clearance) != PointLocation::Inside) continue;
-        for (FaceId b : faces) {
-            cancellationPoint();
-            const auto &other = body.face(b);
-            if (a == b || other.surface->type() != SurfaceType::Plane || other.loops.size() != 1) continue;
-            const auto &opposite = static_cast<const Plane &>(*other.surface).frame();
-            const auto n = opposite.zDir();
-            if (norm((face.sense ? z : -z) + (other.sense ? n : -n)) > angularResolution()) continue;
-            const double t = dot(opposite.origin() - p, n) / dot(z, n);
-            if (!std::isfinite(t) || std::abs(std::abs(t) - thickness) > tolerance) continue;
-            if (classifyPointOnFace(body, b, p + t * z, clearance) != PointLocation::Inside) continue;
-            const auto direction = t > 0. ? z : -z;
-            if (clearWallRay(body, a, b, Frame3(p, direction, frame.xDir()), clearance))
-                return dot(direction, other.sense ? n : -n) < 0.;
-            break;
+    if (thickness > 0.) {
+        for (FaceId a : faces) {
+            const auto &face = body.face(a);
+            if (face.surface->type() != SurfaceType::Plane || face.loops.size() != 1) continue;
+            if (++candidates > 8) break;
+            const auto &frame = static_cast<const Plane &>(*face.surface).frame();
+            const auto box = faceBox(body, a);
+            if (box.isEmpty()) continue;
+            const auto center = .5 * (box.lo + box.hi);
+            const auto z = frame.zDir();
+            const auto p = center - dot(center - frame.origin(), z) * z;
+            if (classifyPointOnFace(body, a, p, clearance) != PointLocation::Inside) continue;
+            for (FaceId b : faces) {
+                cancellationPoint();
+                const auto &other = body.face(b);
+                if (a == b || other.surface->type() != SurfaceType::Plane || other.loops.size() != 1) continue;
+                const auto &opposite = static_cast<const Plane &>(*other.surface).frame();
+                const auto n = opposite.zDir();
+                if (norm((face.sense ? z : -z) + (other.sense ? n : -n)) > angularResolution()) continue;
+                const double t = dot(opposite.origin() - p, n) / dot(z, n);
+                if (!std::isfinite(t) || std::abs(std::abs(t) - thickness) > tolerance) continue;
+                if (classifyPointOnFace(body, b, p + t * z, clearance) != PointLocation::Inside) continue;
+                const auto direction = t > 0. ? z : -z;
+                if (clearWallRay(body, a, b, Frame3(p, direction, frame.xDir()), clearance))
+                    return dot(direction, other.sense ? n : -n) < 0.;
+                break;
+            }
         }
     }
     // Un piano non può essere incontrato due volte dalla propria
@@ -427,9 +429,14 @@ std::optional<bool> thickeningInward(const Body &body, ShellId shell, double thi
 std::set<int> shellsToReverse(const Body &body, double tolerance, double *cavity, double thickness) {
     const auto ids = body.shells();
     if (ids.size() == 1) {
-        if (thickness > 0.) {
+        // Per una sola shell senza confronto di volumi basta il verso.
+        // Limita il tentativo alle cuciture con supporti spline.
+        const auto &faces = body.shell(ids.front()).faces;
+        if (thickness > 0. || (!cavity && std::any_of(faces.begin(), faces.end(), [&](FaceId id) {
+                return body.face(id).surface->type() == SurfaceType::BSpline;
+            }))) {
             try {
-                if (auto inward = thickeningInward(body, ids.front(), thickness, tolerance))
+                if (auto inward = rayInward(body, ids.front(), thickness, tolerance))
                     return *inward ? std::set<int>{ids.front().index} : std::set<int>{};
             } catch (const std::domain_error &) {
                 // Inversione o box inconcludenti: resta il volume orientato.

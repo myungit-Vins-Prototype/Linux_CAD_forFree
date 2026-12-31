@@ -146,7 +146,7 @@ std::vector<Interval> profileCrossings(const Section &curve, std::vector<std::pa
     return cuts;
 }
 
-Body blendSelfCrossing(const Body &body, FaceId id, const Vec3 &a, const Vec3 &b, double radius, BodyHistory *history) {
+Body blendSelfCrossing(const Body &body, FaceId id, const Vec3 &a, const Vec3 &b, double radius, BodyHistory *history, bool chamfer) {
     const auto &face = body.face(id);
     const auto *ext = dynamic_cast<const ExtrusionSurface *>(face.surface.get());
     const auto unsupported = []() {
@@ -264,7 +264,7 @@ Body blendSelfCrossing(const Body &body, FaceId id, const Vec3 &a, const Vec3 &b
         if (!joined.isLaminar(e)) seam.push_back(e);
     if (seam.size() != cuts.size()) unsupported();
     BodyHistory fillet;
-    auto result = blendSurfaceChains(joined, seam, radius, false, nullptr, &fillet, nullptr, false);
+    auto result = blendSurfaceChains(joined, seam, radius, chamfer, nullptr, &fillet, nullptr, false);
     if (result.faces().size() != 2 * cuts.size() + 1 || result.shells().size() != 1)
         throw std::domain_error("Tra facce: raccordo incompleto sul profilo.");
     if (history) {
@@ -1035,7 +1035,7 @@ SelectedSheet keepRegion(const SelectedSheet &target, const SelectedSheet &tool,
     return selected;
 }
 Body blendDistinctSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b, const Vec3 &keepB, double radius,
-                         BodyHistory *history, bool corner = false) {
+                         BodyHistory *history, bool chamfer, bool corner = false) {
     if (history) *history = {};
     const bool folded = body.face(a).shell == body.face(b).shell;
     SelectedSheet first, second, bridge;
@@ -1125,9 +1125,9 @@ Body blendDistinctSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b
     // Chirurgia locale su lamine aperte, senza sottrazione di volumi.
     auto result = [&] {
         try {
-            return blendSurfaceChains(joined, seam, radius, false, nullptr, &fillet, nullptr, false);
+            return blendSurfaceChains(joined, seam, radius, chamfer, nullptr, &fillet, nullptr, false);
         } catch (const std::domain_error &) {
-            if (!corner) throw;
+            if (!corner || chamfer) throw; // Il recupero a sfera non produce uno smusso.
             return detail::blendAcrossCorner(joined, seam, radius, &fillet);
         }
     }();
@@ -1169,7 +1169,7 @@ bool planeAtFold(const Body &body, FaceId tool, const Strip &strip, const Plane 
 // coordinata comune strettamente monotona in V identifica la sezione.
 // In ogni sezione i due coni di direzioni disgiunti escludono altri tagli.
 std::optional<Body> curvedFold(const Body &body, const Strip &fold, const Strip &tool, const Vec3 &keep, const Vec3 &pick,
-                               double radius, BodyHistory *history) {
+                               double radius, BodyHistory *history, bool chamfer) {
     if (!fold.corner || fold.faces.size() != 2 || tool.faces.size() != 1 || !tool.carrier || body.faces().size() != 3 ||
         body.shells().size() != 2)
         return {};
@@ -1236,7 +1236,7 @@ std::optional<Body> curvedFold(const Body &body, const Strip &fold, const Strip 
     source.declareOrigins(EntityKind::Edge, edges.front().index,
                           {{0, EntityKind::Face, f.index, HistoryRelation::Generated},
                            {0, EntityKind::Face, tool.faces.front().index, HistoryRelation::Generated}});
-    auto result = blendSurfaceChains(joined, edges, radius, false, nullptr, &fillet, nullptr, false);
+    auto result = blendSurfaceChains(joined, edges, radius, chamfer, nullptr, &fillet, nullptr, false);
     if (result.shells().size() != 1 || result.faces().size() < 3)
         throw std::domain_error("Tra facce: raccordo incompleto sulla cucitura curva.");
     if (history) *history = detail::transportHistory(fillet, {&source});
@@ -1244,15 +1244,15 @@ std::optional<Body> curvedFold(const Body &body, const Strip &fold, const Strip 
 }
 } // namespace
 Body blendCrossingSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b, const Vec3 &keepB, double radius,
-                         BodyHistory *history) {
+                         BodyHistory *history, bool chamfer) {
     if (history) *history = {};
     if (!isFinite(keepA) || !isFinite(keepB) || !std::isfinite(radius) || radius <= linearResolution())
         throw std::domain_error("Tra facce: punti o raggio non validi.");
     if (!body.isSheet() || !body.contains(a) || !body.contains(b))
         throw std::domain_error("Tra facce: seleziona due facce distinte dello stesso corpo.");
-    if (a == b) return blendSelfCrossing(body, a, keepA, keepB, radius, history);
+    if (a == b) return blendSelfCrossing(body, a, keepA, keepB, radius, history, chamfer);
 
-    const auto direct = [&] { return blendDistinctSheets(body, a, keepA, b, keepB, radius, history); };
+    const auto direct = [&] { return blendDistinctSheets(body, a, keepA, b, keepB, radius, history, chamfer); };
     const auto *pa = dynamic_cast<const Plane *>(body.face(a).surface.get()),
                *pb = dynamic_cast<const Plane *>(body.face(b).surface.get());
     Strip left, right;
@@ -1280,14 +1280,14 @@ Body blendCrossingSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b
                 if (ids.size() != 1) throw std::domain_error("Tra facce: origine ambigua sulla piega.");
                 return FaceId(ids.front());
             };
-            auto result = blendDistinctSheets(reduced, mapped(a), keepA, mapped(b), keepB, radius, &blend);
+            auto result = blendDistinctSheets(reduced, mapped(a), keepA, mapped(b), keepB, radius, &blend, chamfer);
             if (history) *history = detail::transportHistory(blend, {&trim});
             return result;
         }
     }
     if (!pa && !pb) {
-        if (auto r = curvedFold(body, left, right, keepA, keepB, radius, history)) return std::move(*r);
-        if (auto r = curvedFold(body, right, left, keepB, keepA, radius, history)) return std::move(*r);
+        if (auto r = curvedFold(body, left, right, keepA, keepB, radius, history, chamfer)) return std::move(*r);
+        if (auto r = curvedFold(body, right, left, keepB, keepA, radius, history, chamfer)) return std::move(*r);
     }
     if (!left.overlap && !right.overlap) {
         // Conserva la suddivisione originale quando non interferisce col raggio.
@@ -1295,7 +1295,7 @@ Body blendCrossingSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b
             // In prossimità della piega inizializza il calcolo dal piano
             // in entrambi gli ordini di selezione. Il contatto limite non
             // deve produrre una lamina residua di larghezza numerica.
-            if (left.corner && pb) return blendDistinctSheets(body, b, keepB, a, keepA, radius, history);
+            if (left.corner && pb) return blendDistinctSheets(body, b, keepB, a, keepA, radius, history, chamfer);
             return direct();
         } catch (const std::domain_error &) {
         }
@@ -1359,7 +1359,7 @@ Body blendCrossingSheets(const Body &body, FaceId a, const Vec3 &keepA, FaceId b
         }
         if (!expected.empty()) throw std::domain_error("Tra facce: collegamento perso nella ricostruzione.");
         BodyHistory stage;
-        auto result = blendDistinctSheets(rebuilt, mapped(a), keepA, mapped(b), keepB, radius, &stage, left.corner || right.corner);
+        auto result = blendDistinctSheets(rebuilt, mapped(a), keepA, mapped(b), keepB, radius, &stage, chamfer, left.corner || right.corner);
         if (!consumedCorner(result, left) || !consumedCorner(result, right))
             throw std::domain_error("Tra facce: la piega angolare non è interamente assorbita dal raccordo.");
         auto combined = detail::transportHistory(stage, {&origin});

@@ -1,5 +1,4 @@
 #include "forgeCad2026_dialogs.h"
-#include "forgeCad2026_operation_illustration.h"
 #include "cad_drawing_browser.h"
 #include "cad_drawing_window.h"
 #include "cad_toolbar.h"
@@ -80,201 +79,6 @@ using ForgeCad::Gui::kSelectionColor;
 using ForgeCad::Gui::kHoverColor;
 using ForgeCad::Gui::featureIconName;
 using ForgeCad::Gui::wrappedNote;
-using ForgeCad::Gui::runUntilApplied;
-
-
-
-BlendDialogResult blendDialog(QWidget *parent, CadViewport *viewport, const QString &title, int base, int hidden,
-                                     const QVector<EdgePoint> &edges, double size, bool chamfer, bool allowKindChange, const ChamferSpec &initialSpec,
-                                     const std::function<QString(int, const QVector<EdgePoint> &, double, bool, const ChamferSpec &)> &apply,
-                                     bool pickInView ) {
-    if (!chamfer) return filletDialog(parent, viewport, title, base, hidden, edges, size, initialSpec, apply);
-    BlendDialogResult result;
-    int selectedBase = base;
-    QVector<EdgePoint> selectedEdges = edges;
-    bool previewStarted = !pickInView;
-    FunctionDialogPanel dialog(parent);
-    dialog.setSizeIdentity(chamfer ? QStringLiteral("chamfer") : QStringLiteral("fillet"));
-    if (viewport) ForgeCad::setDisplayLengthUnit(viewport->lengthUnit(), &dialog);
-    dialog.setWindowTitle(title);
-    auto *form = dialog.createScrollableForm();
-    auto *sizeBox = new ForgeCad::ExpressionSpinBox(&dialog);
-    sizeBox->setDecimals(6);
-    sizeBox->setRange(0.000001, 100000.0);
-    sizeBox->setValue(size);
-    QCheckBox *chamferBox = nullptr;
-    auto *sizeLabel = new QLabel(&dialog);
-    form->addRow(sizeLabel, sizeBox);
-    if (allowKindChange) {
-        chamferBox = new QCheckBox(QStringLiteral("Smusso (distanza) invece del raccordo (raggio)"), &dialog);
-        chamferBox->setChecked(chamfer);
-        form->addRow(QString(), chamferBox);
-    }
-    // Smusso: distanza uguale, due distanze o distanza e angolo; la prima distanza sulla
-    // faccia di riferimento (normale piu' verso +Z, poi +X, poi +Y), o sull'altra con "Inverti".
-    auto *modeBox = new QComboBox(&dialog);
-    modeBox->addItems({QStringLiteral("Distanza uguale sulle due facce"), QStringLiteral("Due distanze"), QStringLiteral("Distanza e angolo")});
-    modeBox->setCurrentIndex(qBound(0, initialSpec.mode, 2));
-    auto *secondBox = new ForgeCad::ExpressionSpinBox(&dialog);
-    secondBox->setDecimals(6);
-    auto *secondLabel = new QLabel(&dialog);
-    auto *flipBox = new QCheckBox(QStringLiteral("Inverti i lati (la prima distanza sull'altra faccia)"), &dialog);
-    flipBox->setChecked(initialSpec.flip);
-    flipBox->setToolTip(QStringLiteral("La prima distanza si misura sulla faccia con la normale piu' verso +Z (o +X, poi +Y):\n"
-                                       "su uno spigolo in alto e' la faccia superiore, cioe' lungo X o Y; invertendo va sulla faccia laterale, lungo Z."));
-    form->addRow(QStringLiteral("Smusso:"), modeBox);
-    form->addRow(secondLabel, secondBox);
-    form->addRow(QString(), flipBox);
-    auto *propagateBox = new QCheckBox(QStringLiteral("Propaga lungo i bordi tangenti"), &dialog);
-    propagateBox->setObjectName(QStringLiteral("chamferPropagate"));
-    propagateBox->setChecked(initialSpec.fillet.propagate);
-    form->addRow(QString(), propagateBox);
-    auto *runoutBox = new QCheckBox(QStringLiteral("Chiusura tangente alle estremità"), &dialog);
-    runoutBox->setObjectName(QStringLiteral("chamferTangentRunout"));
-    runoutBox->setChecked(initialSpec.tangentRunout);
-    runoutBox->setEnabled(!propagateBox->isChecked());
-    runoutBox->setToolTip(QStringLiteral("Con la propagazione disattivata, riduce lo smusso a zero sui bordi tangenti adiacenti."));
-    form->addRow(QString(), runoutBox);
-    const auto currentChamfer = [chamferBox, chamfer] { return chamferBox ? chamferBox->isChecked() : chamfer; };
-    double secondDistance = initialSpec.mode == 1 ? initialSpec.second : size, angle = initialSpec.mode == 2 ? initialSpec.second : 45.0;
-    int shownMode = -1;
-    const auto describe = [&] {
-        const bool isChamfer = currentChamfer();
-        const int mode = modeBox->currentIndex();
-        sizeLabel->setText(!isChamfer ? QStringLiteral("Raggio del raccordo:")
-                                      : mode == 0 ? QStringLiteral("Distanza dello smusso dallo spigolo:") : QStringLiteral("Prima distanza (faccia di riferimento):"));
-        // La seconda misura: distanza o angolo (ognuna ricorda il suo valore).
-        if (shownMode == 1) secondDistance = secondBox->value();
-        if (shownMode == 2) angle = secondBox->value();
-        const QSignalBlocker blocker(secondBox);
-        if (mode == 2) {
-            secondLabel->setText(QStringLiteral("Angolo con la faccia di riferimento (gradi):"));
-            secondBox->setSuffix(QStringLiteral(" °"));
-            secondBox->setRange(0.01, 179.99);
-            secondBox->setValue(angle);
-        } else {
-            secondLabel->setText(QStringLiteral("Seconda distanza (altra faccia):"));
-            secondBox->setLengthMeasurement(true);
-            secondBox->setRange(0.000001, 100000.0);
-            secondBox->setValue(secondDistance);
-        }
-        shownMode = mode;
-        form->setRowVisible(modeBox, isChamfer);
-        form->setRowVisible(secondBox, isChamfer && mode != 0);
-        form->setRowVisible(flipBox, isChamfer && mode != 0);
-        form->setRowVisible(runoutBox, isChamfer);
-        dialog.adjustSize();
-    };
-    const auto currentSpec = [&] {
-        ChamferSpec spec;
-        spec.mode = modeBox->currentIndex();
-        spec.second = secondBox->value();
-        spec.flip = flipBox->isChecked();
-        // Raccordi e smussi condividono il flag già salvato dal formato 58.
-        spec.fillet.propagate = propagateBox->isChecked();
-        spec.tangentRunout = currentChamfer() && !spec.fillet.propagate && runoutBox->isChecked();
-        return spec;
-    };
-    describe();
-    auto *edgesLabel = new GeometryReferenceList(dialog, viewport, QStringLiteral("blendEdges"));
-    form->addRow(QStringLiteral("Spigoli:"), edgesLabel);
-    auto *previewLabel = new FunctionMessage(pickInView ? QStringLiteral("seleziona almeno uno spigolo nella vista")
-                                               : QStringLiteral("Anteprima in calcolo..."), &dialog);
-    previewLabel->setObjectName(QStringLiteral("functionPreviewMessage"));
-    form->addRow(QStringLiteral("Anteprima:"), previewLabel);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    QPushButton *edgesButton = buttons->addButton(QStringLiteral("Spigoli..."), QDialogButtonBox::ActionRole);
-    edgesButton->setToolTip(QStringLiteral("Torna alla scelta degli spigoli (quelli di adesso restano scelti)"));
-    QObject::connect(edgesButton, &QPushButton::clicked, &dialog, [&dialog, &result] {
-        result.reselect = true;
-        dialog.reject();
-    });
-    edgesButton->setVisible(!pickInView);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(buttons);
-    const auto refresh = [&] {
-        const QString operation = currentChamfer() ? QStringLiteral("chamfer") : QStringLiteral("fillet");
-        dialog.setProperty("operationIllustrationId", operation);
-        for (QWidget *widget : dialog.findChildren<QWidget *>())
-            if (auto *image = dynamic_cast<ForgeCad::Gui::OperationIllustration *>(widget)) image->setOperation(operation);
-        if (auto *tabs = dialog.findChild<QTabWidget *>(QStringLiteral("functionPanelTabs"))) {
-            tabs->setTabText(0, currentChamfer() ? QStringLiteral("Smusso") : QStringLiteral("Costante"));
-            tabs->setTabIcon(0, ForgeCad::Gui::operationPanelIcon(operation));
-        }
-        edgesLabel->setEdges(selectedBase, selectedEdges);
-        if (!previewStarted || selectedBase < 0 || selectedEdges.isEmpty()) {
-            previewLabel->setText(QStringLiteral("seleziona almeno uno spigolo nella vista"));
-            viewport->clearBlendPreview();
-            return;
-        }
-        previewLabel->setText(QStringLiteral("in calcolo..."));
-        viewport->requestBlendPreview(selectedBase, selectedEdges, sizeBox->value(), currentChamfer(), hidden, currentSpec());
-    };
-    viewport->setPreviewCallback([previewLabel](const QString &error) {
-        setFunctionPreviewResult(previewLabel, error);
-    });
-    sizeBox->setKeyboardTracking(false);
-    secondBox->setKeyboardTracking(false);
-    sizeBox->onReturn = refresh;
-    secondBox->onReturn = refresh;
-    QObject::connect(sizeBox, &QDoubleSpinBox::editingFinished, &dialog, refresh);
-    QObject::connect(secondBox, &QDoubleSpinBox::editingFinished, &dialog, refresh);
-    QObject::connect(flipBox, &QCheckBox::toggled, &dialog, refresh);
-    QObject::connect(propagateBox, &QCheckBox::toggled, &dialog, [&](bool checked) {
-        runoutBox->setEnabled(!checked);
-        refresh();
-    });
-    QObject::connect(runoutBox, &QCheckBox::toggled, &dialog, refresh);
-    QObject::connect(modeBox, &QComboBox::currentIndexChanged, &dialog, [&] {
-        describe();
-        refresh();
-    });
-    if (chamferBox) QObject::connect(chamferBox, &QCheckBox::toggled, &dialog, [&] {
-        describe();
-        refresh();
-    });
-    if (pickInView) {
-        dialog.setActiveStep(edgesLabel, QStringLiteral("Spigoli"));
-        viewport->setEdgePickPanelKeyCallbacks(
-            [buttons] {
-                if (QPushButton *ok = buttons->button(QDialogButtonBox::Ok)) ok->click();
-            },
-            [&dialog] { dialog.reject(); });
-        viewport->setEdgePickChangedCallback([&](int body, QVector<EdgePoint> changed) {
-            selectedBase = body;
-            selectedEdges = std::move(changed);
-            refresh();
-        });
-        // Il primo calcolo parte dal ciclo eventi successivo: il pannello e'
-        // gia' visibile quando l'eventuale faccia preselezionata viene elaborata.
-        QTimer::singleShot(0, &dialog, [viewport, &previewStarted] {
-            previewStarted = true;
-            viewport->enableEdgePickPreview();
-        });
-    }
-    refresh();
-    sizeBox->selectAll();
-    const auto commit = [&] {
-        if (selectedBase < 0 || selectedEdges.isEmpty()) return QStringLiteral("Seleziona almeno uno spigolo nella vista.");
-        return apply(selectedBase, selectedEdges, sizeBox->value(), currentChamfer(), currentSpec());
-    };
-    if (pickInView)
-        result.applied = runFunctionPanel(qobject_cast<QMainWindow *>(parent), viewport, dialog, form, buttons, commit);
-    else
-        result.applied = runUntilApplied(dialog, form, buttons, commit);
-    if (pickInView) {
-        viewport->setEdgePickPanelKeyCallbacks({}, {});
-        viewport->setEdgePickChangedCallback({});
-        viewport->endEdgePick(true);
-    }
-    viewport->setPreviewCallback({});
-    viewport->closeFunctionPreview();
-    result.size = sizeBox->value();
-    result.chamfer = currentChamfer();
-    result.spec = currentSpec();
-    return result;
-}
 
 bool scaleDialog(QWidget *parent, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &definition,
                         const std::function<QString(const ExtrusionObject &)> &apply) {
@@ -1701,7 +1505,8 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     lengthBox->setObjectName(QStringLiteral("threadLength"));
     lengthBox->setDecimals(6); lengthBox->setRange(0.001, 1e6); lengthBox->setKeyboardTracking(false);
     auto *handBox = new QComboBox(&dialog); handBox->addItems({QStringLiteral("Destrorsa"), QStringLiteral("Sinistrorsa")}); handBox->setCurrentIndex(definition.thread.leftHanded ? 1 : 0);
-    auto *reverseBox = new QCheckBox(QStringLiteral("Parti dall'altra estremita' della faccia"), &dialog); reverseBox->setChecked(definition.thread.reverse);
+    auto *reverseBox = new QCheckBox(&dialog);
+    reverseBox->setObjectName(QStringLiteral("threadReverse"));
     auto *status = new FunctionMessage(&dialog);
     status->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     form->addRow(diagram);
@@ -1732,6 +1537,7 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     std::unique_ptr<PreviewScope> scope;
 
     ForgeCad::ThreadFaceInfo faceInfo;
+    ForgeCad::ThreadBottom bottom;
     bool faceValid = false, picking = false, initializing = true;
     const auto setStatus = [status](const QString &text, bool error) { setFunctionMessageRole(status, error ? FunctionMessageRole::Error : FunctionMessageRole::Information); status->setText(text); };
     auto &centers = definition.thread.centers;
@@ -1760,6 +1566,15 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         faceInfo = {};
         if (shape && (definition.thread.face.subshape >= 0 || !definition.thread.face.name.isEmpty() || (replaced >= 0 && initializing)))
             faceValid = ForgeCad::forgeThreadFaceInfo(*shape, definition.thread.face, faceInfo, &error);
+        bottom = faceValid ? ForgeCad::threadBottom(*shape,faceInfo) : ForgeCad::ThreadBottom{};
+        if (resetDepth) {
+            const QSignalBlocker block(reverseBox);
+            // Nei fori ciechi la partenza normale è la bocca, indipendentemente
+            // dal verso dell'asse del cilindro importato o specchiato.
+            reverseBox->setText(bottom.angle ? QStringLiteral("Parti dal fondo conico")
+                                             : QStringLiteral("Parti dall’altra estremità della faccia"));
+            reverseBox->setChecked(initializing && replaced >= 0 ? definition.thread.reverse != bottom.first : false);
+        }
         if (faceValid && faceInfo.planar) {
             if (centers.isEmpty() && !whole()) {
                 // Il formato 103 ha solo le coordinate del centro.
@@ -1781,7 +1596,8 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
             faceInfoLabel->setText(QStringLiteral("%1 • diametro %2 • lunghezza disponibile %3%4")
                                    .arg(faceInfo.internal ? QStringLiteral("Foro interno") : QStringLiteral("Albero esterno"),
                                         ForgeCad::formatLength(faceInfo.diameter, 6, true, &dialog), ForgeCad::formatLength(faceInfo.length, 6, true, &dialog),
-                                        faceInfo.conical ? QStringLiteral(" • conica") : QString()));
+                                        faceInfo.conical ? QStringLiteral(" • conica")
+                                        : bottom.angle ? QStringLiteral(" • punta %1°").arg(bottom.angle,0,'g',5) : QString()));
             lengthBox->setMaximum(qMax(0.001, faceInfo.length));
             if (initializing || replaced < 0 || lengthBox->value() > faceInfo.length) lengthBox->setValue(definition.thread.length > 0.0 ? qMin(definition.thread.length, faceInfo.length) : faceInfo.length);
         } else faceInfoLabel->setText(QStringLiteral("Scegli un punto su una faccia piana per forare, oppure una superficie cilindrica o conica."));
@@ -1848,7 +1664,8 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         if (manual->isChecked() && (pilotBox->value() < limit.minimum - 1e-10 || pilotBox->value() > limit.maximum + 1e-10))
             note += QStringLiteral(" Attenzione, valore fuori classe.");
         if (!drilling() && std::abs(pilotBox->value()-faceInfo.diameter) > ForgeCad::Kernel::linearResolution())
-            note += QStringLiteral(" Il foro cambia su tutta la lunghezza della faccia.");
+            note += bottom.angle ? QStringLiteral(" Restano invariati la profondità cilindrica e l’angolo della punta.")
+                                 : QStringLiteral(" Il foro cambia su tutta la lunghezza della faccia.");
         pilotNote->setText(note);
     };
     const auto current = [&] {
@@ -1868,7 +1685,7 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         d.thread.legacySweep = legacy->isChecked() && !pilot;
         d.thread.length = lengthBox->value();
         d.thread.leftHanded = handBox->currentIndex() == 1;
-        d.thread.reverse = !drilling() && reverseBox->isChecked();
+        d.thread.reverse = !drilling() && (reverseBox->isChecked() != bottom.first);
         return d;
     };
     const auto showCenters = [&] {
@@ -1890,7 +1707,8 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         const double diameter = supportsPilot() && (drilling() || usePilot->isChecked()) ? pilotBox->value() : faceInfo.diameter;
         diagram->setValues(faceInfo.internal,pitchBox->value(),lengthBox->value(),
                            drilling() ? hole->value() : faceInfo.length,
-                           drilling() ? tip->value() : 0.,diameter,drilling() && through->isChecked());
+                           drilling() ? tip->value() : bottom.angle,diameter,drilling() && through->isChecked(),
+                           bottom.angle > 0 && reverseBox->isChecked());
         diagram->setVisible(faceValid);
         const bool hasCenters = !centers.isEmpty();
         form->setRowVisible(centerList,hasCenters);

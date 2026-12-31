@@ -478,8 +478,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
     // Modifica dei parametri di un corpo: la finestra della sua funzione con
     // i valori attuali, poi CadViewport::updateBody (un passo di Undo).
     // Modifica di un raccordo o smusso: misura (con l'anteprima), tipo e spigoli.
-    // "Spigoli..." torna alla scelta sulla base con gli spigoli attuali; Invio
-    // riapre questa finestra con quelli nuovi.
+    // Il picker resta attivo nel pannello anche durante la modifica.
     auto editBlend = std::make_shared<std::function<void(int, QVector<EdgePoint>, double, bool)>>(
         [this, viewport](int index, QVector<EdgePoint> edges, double size, bool chamfer) {
             index = viewport->prepareStoryboardEdit(false, index);
@@ -2321,7 +2320,9 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
     pickSizeLabel->hide();
     pickSizeBox_->hide();
     connect(pickSizeBox_, &QDoubleSpinBox::valueChanged, this, [viewport](double value) { viewport->setEdgePickSize(value); });
-    const auto runBlend = [this, viewport](int body, const QVector<EdgePoint> &edges, bool chamfer) {
+    // Una tabella di raggi non è una legge di distanze dello smusso successivo.
+    const auto lastBlend = std::make_shared<std::array<ChamferSpec, 2>>();
+    const auto runBlend = [this, viewport, lastBlend](int body, const QVector<EdgePoint> &edges, bool chamfer) {
         viewport->setEdgePickSize(pickSizeBox_->value());
         // L'anteprima parte dopo l'apertura del pannello, anche con bordi preselezionati.
         const QString title = chamfer ? QStringLiteral("Smusso") : QStringLiteral("Raccordo");
@@ -2337,10 +2338,11 @@ void PdfWindow::initializeFeatureCommands(WindowSetup &setup) {
         const QString name = title + QStringLiteral(" %1").arg(viewport->extrusions().size() + 1);
         const BlendDialogResult result = blendDialog(
             this, viewport, title, viewport->edgePickBody(), -1, viewport->edgePickPoints(), viewport->edgePickSize(), chamfer, false,
-            viewport->edgePickChamferSpec(),
+            (*lastBlend)[chamfer],
             [viewport, name](int base, const QVector<EdgePoint> &references, double size, bool isChamfer, const ChamferSpec &spec) {
                 return viewport->createBlend(base, references, size, isChamfer, name, spec);
             }, true);
+        (*lastBlend)[chamfer] = result.spec;
         viewport->setEdgePickChamferSpec(result.spec);
         blendSize_ = result.size;
         viewport->setEdgePickSize(result.size);
@@ -5320,6 +5322,8 @@ void PdfWindow::rebuildModelTree() {
                 item->setToolTip(0, QStringLiteral("Rivoluzione di %1 di %2\u00B0").arg(sketches.value(body.sketchIndex).name).arg(body.revolveAngle));
             } else if (body.feature == BodyFeature::Blend) {
                 QString size = ForgeCad::formatLength(body.blendSize, 6, true, this);
+                if (body.blendChamfer && body.chamferSpec.fillet.mode == 1)
+                    size += QStringLiteral(" agli estremi e %1 al centro").arg(ForgeCad::formatLength(body.chamferSpec.second, 6, true, this));
                 if (body.blendChamfer && body.chamferSpec.mode == 1) size += QStringLiteral(" x %1").arg(ForgeCad::formatLength(body.chamferSpec.second, 6, true, this));
                 if (body.blendChamfer && body.chamferSpec.mode == 2) size += QStringLiteral(" a %1\u00B0").arg(body.chamferSpec.second);
                 item->setToolTip(0, QStringLiteral("%1 %2 su %3 spigoli")

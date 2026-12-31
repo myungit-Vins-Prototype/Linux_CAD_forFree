@@ -2,6 +2,8 @@
 #define FORGECAD_FK_BLEND_H
 
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "fk_topology.h"
@@ -68,6 +70,19 @@ public:
     using std::domain_error::domain_error;
 };
 
+// Il contatto richiesto esce dal bordo terminale e la costruzione
+// sulle facce adiacenti non ha trovato una chiusura entro il budget.
+// L'indice e la corda sono relativi al bordo del corpo in ingresso.
+class BlendClosureError final : public std::domain_error {
+public:
+    EdgeId boundary;
+    double chord, gap;
+    BlendClosureError(EdgeId id, double length, double residual)
+        : std::domain_error("blendEdges: chiusura oltre il bordo terminale E" + std::to_string(id.index)
+                            + ", scarto " + std::to_string(residual) + " mm"),
+          boundary(id), chord(length), gap(residual) {}
+};
+
 // Verifica topologica della selezione esplicita, senza costruire il raccordo.
 bool hasBlendZeroVertex(const Body &body, const std::vector<EdgeId> &edges);
 
@@ -77,7 +92,11 @@ bool hasBlendZeroVertex(const Body &body, const std::vector<EdgeId> &edges);
 Body blendEdges(const Body &body, const std::vector<EdgeId> &edges, double size, bool chamfer, BodyHistory *history = nullptr,
                 bool propagate = true, bool tangentRunout = false);
 
-// Sezione conica razionale: peso centrale rho/(1-rho); rho=0 conserva il
+// Smusso conico: distanza e derivata rispetto alla frazione di lunghezza u.
+// Il taglio trasversale resta un segmento. radii = {estremi, centro, estremi}.
+std::pair<double,double> chamferConicDistance(double u, double end, double middle, double weight);
+
+// Raccordo con sezione conica razionale: peso centrale rho/(1-rho); rho=0 conserva il
 // cerchio. conicRadius>0 controlla il raggio di curvatura al centro della
 // sezione. Raggi variabili: valori su stazioni equidistanti lungo il percorso.
 // R=0 e' ammesso solo agli estremi di un percorso aperto, con almeno un
@@ -90,6 +109,7 @@ struct BlendProfileSpec {
     std::vector<BlendRadiusPath> paths;
     bool smooth = true, reverse = false;
     bool saddleRunout = false; // chiusura a zero su stelle complete da quattro rami
+    bool chamfer = false; // distanze dai bordi in sezione normale anziché raggi della sfera
 };
 Body blendProfileEdges(const Body &body, const std::vector<EdgeId> &edges, double size,
                        const BlendProfileSpec &profile, bool propagate = true, BodyHistory *history = nullptr);

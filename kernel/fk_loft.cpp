@@ -926,9 +926,23 @@ BSplineCurve<3> followingGuide(const std::vector<PathSegment> &path, const std::
     return result;
 }
 
-// Riga di Hermite fra due sezioni. Inserendo i nodi da sinistra a
-// destra si modifica soltanto l'ultima campata. Le colonne gia' emesse
-// conservano anche gli arrotondamenti delle successive conversioni wP/w.
+// Una campata quintica per coppia di sezioni, con nodo di
+// molteplicita' cinque ai giunti. Ogni inserimento modifica solo
+// la campata corrente. Non usare questo percorso per altri raccordi
+// fra campate o se l'unione non conserva esattamente i nodi iniziali.
+bool hermiteSpans(const BSplineCurve<3> &curve, const std::vector<double> &knots) {
+    constexpr int p = 5;
+    if (curve.degree() != p || !curve.isClamped() || !curve.isRational() ||
+        knots.size() <= 24 || knots.front() != curve.domain().lo || knots.back() != curve.domain().hi ||
+        knots[p+1] <= knots.front() || knots[knots.size()-p-2] >= knots.back()) return false;
+    const auto &source = curve.knots();
+    if (curve.poleCount() == p+1) return true;
+    if ((curve.poleCount()-1) % p != 0) return false;
+    for (int i = p+1; i < curve.poleCount(); i += p)
+        if (source[i] != source[i+p-1] || source[i] == source[i-1]) return false;
+    return std::includes(knots.begin(),knots.end(),source.begin(),source.end());
+}
+
 BSplineCurve<3> refineHermiteRow(const BSplineCurve<3> &curve, const std::vector<double> &knots) {
     constexpr int p = 5;
     const auto end = knots.size() - (p + 1);
@@ -936,16 +950,43 @@ BSplineCurve<3> refineHermiteRow(const BSplineCurve<3> &curve, const std::vector
     std::vector<double> weights(end);
     std::copy_n(curve.poles().begin(), p + 1, poles.begin());
     std::copy_n(curve.weights().begin(), p + 1, weights.begin());
-    const double hi = curve.domain().hi;
-    std::size_t groups = 0;
+    std::size_t source = 0;
+    double hi = curve.knots()[p+1];
+    // insertKnot riconverte anche i poli esterni alla campata. Ripeti
+    // le stesse operazioni wP/w fino al punto fisso, senza modificare
+    // gli arrotondamenti delle righe razionali.
+    const auto convert = [&](std::size_t i, std::size_t times) {
+        Vec3 &point = poles[i];
+        const double weight = weights[i];
+        for (std::size_t j = 0; j < times; ++j) {
+            const Vec3 next = (point * weight) / weight;
+            if (next.x() == point.x() && next.y() == point.y() && next.z() == point.z()) break;
+            point = next;
+        }
+    };
+    std::size_t groups = 0, inserted = 0;
     for (std::size_t i = p + 1; i < end; ++i)
         if (knots[i] != knots[i - 1]) ++groups;
+    groups -= (curve.poleCount()-1)/p - 1; // i giunti esistenti non vengono inseriti
     for (std::size_t base = 0; base + p + 1 < end;) {
         cancellationPoint();
         const double t = knots[base + p + 1];
         int r = 1;
         while (base + p + 1 + r < end && knots[base + p + 1 + r] == t) ++r;
         if (r > p) throw std::invalid_argument("loft: molteplicita' interna della guida non valida");
+        if (t == hi) {
+            // L'ultimo polo e' gia' il primo della campata successiva.
+            for (int i = 0; i < p; ++i) convert(base+i,groups);
+            base += p;
+            source += p;
+            hi = curve.knots()[source+p+1];
+            for (int i = 1; i <= p; ++i) {
+                poles[base+i] = curve.poles()[source+i];
+                weights[base+i] = curve.weights()[source+i];
+                convert(base+i,inserted);
+            }
+            continue;
+        }
         Vec3 a[p + 1];
         double w[p + 1];
         for (int i = 0; i <= p; ++i) {
@@ -970,15 +1011,8 @@ BSplineCurve<3> refineHermiteRow(const BSplineCurve<3> &curve, const std::vector
         }
         for (int i = r + 1; i < p; ++i) emit(i, i - r);
         --groups;
-        for (int i = 0; i < r; ++i) {
-            Vec3 &point = poles[base + i];
-            const double weight = weights[base + i];
-            for (std::size_t j = 0; j < groups; ++j) {
-                const Vec3 next = (point * weight) / weight;
-                if (next.x() == point.x() && next.y() == point.y() && next.z() == point.z()) break;
-                point = next;
-            }
-        }
+        ++inserted;
+        for (int i = 0; i < r; ++i) convert(base+i,groups);
         base += r;
     }
     return BSplineCurve<3>(p, knots, std::move(poles), std::move(weights));
@@ -986,9 +1020,7 @@ BSplineCurve<3> refineHermiteRow(const BSplineCurve<3> &curve, const std::vector
 
 BSplineCurve<3> refineLoftRow(BSplineCurve<3> curve, const std::vector<double> &knots) {
     // L'unione contiene i nodi delle sezioni e delle guide, ordinati.
-    if (curve.degree() == 5 && curve.poleCount() == 6 && curve.isClamped() &&
-        curve.isRational() && knots.size() > 24 && knots.front() == curve.domain().lo &&
-        knots.back() == curve.domain().hi && knots[6] > knots.front() && knots[knots.size() - 7] < knots.back())
+    if (hermiteSpans(curve,knots))
         return refineHermiteRow(curve, knots);
     // Vettore espanso: l'unione conserva la massima molteplicita' richiesta,
     // senza trasformare in giunti C0 i nodi C2 del fit adattivo.
