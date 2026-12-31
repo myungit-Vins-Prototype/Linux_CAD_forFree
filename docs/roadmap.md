@@ -2,6 +2,23 @@
 
 Riesame del 30 ottobre 2026, dopo l'unificazione su `main`. Questo indice raccoglie lo stato corrente; i rapporti datati conservano misure, limiti e verifiche dei rispettivi checkpoint. Il registro condiviso [CLAUDE.md](../CLAUDE.md) contiene gli esiti effettivi e distingue implementazione, verifica ed esperimenti. Le priorità successive sono proposte modificabili durante lo sviluppo.
 
+## Superfici di Classe A
+
+**31/12/2026 · Analisi e Match Surface.** Produrre superfici estetiche con riflessi regolari e forma controllabile, anche dopo una variazione di quota. Concordare per il pezzo le zone visibili, le discontinuità volute e gli scarti ammessi. Valutare insieme la continuità lungo i giunti e la qualità della forma all'interno di ogni superficie. Il solo rispetto di G2 al bordo lascia possibili ondulazioni interne. Riferimenti di metodo in [Alias, continuità delle superfici](https://help.autodesk.com/cloudhelp/2025/ENU/Alias-Tool-Palette-Reference/files/Evaluate-palette/GUID-28B3968E-BD93-408C-8ACC-2639D55ABA52.html) e [valutazione dei riflessi](https://help.autodesk.com/cloudhelp/2021/ENU/Alias-Tutorials-More/files/GUID-9DD73E22-A5EF-4952-BB84-2CEE2109993C.htm).
+
+**Base `e25f62a`.** ForgeCAD dispone di zebra, pettini U/V, mappe di curvatura, condizioni G1/G2 in Loft e Riempimento e vincoli per conservare giunti G2 compatibili durante la modifica dei poli. La rete a celle di Coons garantisce internamente C0. Il semaforo delle giunzioni valuta 31 posizioni interne per bordo condiviso dello stesso corpo.
+
+**Prima prova riproducibile.** Sonda Linux in memoria sulla base `e25f62a`, con `cad_shape_analysis.cpp` ricompilato in Release. Due superfici B-spline di grado (3, 2), larghe 64 mm e profonde 1 mm, sono cucite a y = 0. La prima è piana. Sulla seconda, con x = 64u e y = v, si pone z = 0,015 B(u) v² mm. B è la base cubica di indice 4 contando da zero, con nodi 0 e 1 ripetuti quattro volte e cinque nodi semplici c + i/256 per i da −2 a 2. Il giunto è tangente e il massimo salto di curvatura normale è 0,020 mm⁻¹ in x = 64c. Con soglia di prova 0,001 mm⁻¹, `analyzeShape` rileva il salto a x = 32 mm e riporta «regolare nei campioni» a x = 33 mm. Il secondo picco cade fra due campioni. La coppia piana di controllo è risultata regolare.
+
+**Stato attuale.** La scheda [Analisi](analisi-superfici.md) porta zebra, linee di curvatura e pettini direttamente nelle anteprime, anche per Loft e Sweep solidi. Giunzioni riconosce e localizza entrambi i picchi della prova. La coppia piana resta regolare. Il rapporto riporta anche le prime misure su Hook e Bottle.
+
+**Sequenza di lavoro**
+
+1. **Giunzioni, prima versione implementata.** Verifica per campata, nodi interni, limiti laterali ed estremi, anche sui bordi rifilati. Il rapporto indica i massimi campionati G0, G1 e G2, la posizione del difetto prioritario e i controlli incompleti. Resta aperto il calcolo di limiti garantiti.
+2. **[Match Surface associativo](match-surface.md), prima versione implementata.** Allinea bordi naturali NURBS compatibili in G0, G1 e G2, mantenendo fissa la guida e limitando lo spostamento dei poli senza aggiungerne. Verificato sui Loft di Hook e Bottle. Restano aperti i rifili arbitrari e le basi dissimili.
+3. Controllare le ondulazioni interne con sezioni, pettini e riflessi in movimento. Migliorare Loft, Riempimento e reti di superfici. Valutare G3 sulle transizioni che lo richiedono.
+4. Validare su copie di Hook e Bottle, prima e dopo variazioni dimensionali e scambio STEP. Registrare scarti, andamento dei riflessi, numero di poli e tempi.
+
 ## Elica su una faccia di rivoluzione
 
 Apri **Elica e spirale**, premi **Scegli nella vista** e clicca sulla

@@ -1,4 +1,5 @@
 #include "fk_precision.h"
+#include <QCryptographicHash>
 #include "forgeCad2026_feature_preview.h"
 #include "cad_feature_build.h"
 #include "cad_volume_structure.h"
@@ -362,9 +363,16 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     for (const auto &p : d.boundaryProfiles)
         parts << QStringLiteral("BP") << QString::number(p.continuity) << n(p.influence) << QString::number(p.direction);
     for(int value:d.fillFaceContinuities)parts << QStringLiteral("FC") << QString::number(value);
+    // Una guida importata può cambiare forma senza cambiare nome o indice.
+    // La chiave governa anche la rigenerazione delle funzioni dipendenti.
+    if (d.feature==BodyFeature::Imported)
+        parts << QStringLiteral("Imported") << QString::fromLatin1(
+            QCryptographicHash::hash(d.importData,QCryptographicHash::Sha256).toHex());
     if(d.feature==BodyFeature::SurfaceTools){
         parts << QStringLiteral("ST") << QString::number(d.surfaceTool.mode) << n(d.surfaceTool.maximum) << n(d.surfaceTool.tolerance) << QString::fromLatin1(d.surfaceTool.basis.toHex());
         const auto &mapping=d.surfaceTool;
+        if (mapping.mode == 6) parts << QStringLiteral("MATCH") << QString::number(mapping.matchOrder)
+                                     << QString::number(mapping.matchReverse);
         parts << QStringLiteral("STC") << QString::number(mapping.poleContinuity);
         if(mapping.poleSoft)parts << QStringLiteral("STI") << QString::number(mapping.poleRadiusU) << QString::number(mapping.poleRadiusV);
         if(mapping.refitU||mapping.refitV) parts << QStringLiteral("STR") << QString::number(mapping.refitU)

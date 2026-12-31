@@ -152,6 +152,7 @@ add_library(forgekernel STATIC
     fk_surface_tools.h
     fk_surface_tools.cpp
     fk_surface_poles.cpp
+    fk_match_surface.cpp
     fk_surface_poles_influence.h
     fk_surface_poles_influence.cpp
     fk_surface_poles_constraints.h

@@ -853,12 +853,14 @@ struct SurfacePoleFace {
     QVector<SurfacePoleEdit> edits;
 };
 struct SurfaceToolParameters {
-    int mode=0; // 0 fino a riferimento, 1 rete, 2 poli, 3 distendi (esatto o con deformazione), 4 deforma su superficie, 5 taglio solido tra due facce
+    int mode=0; // 0 fino a riferimento, 1 rete, 2 poli, 3 distendi (esatto o con deformazione), 4 deforma su superficie, 5 taglio solido tra due facce, 6 Match Surface
     double mappingU=0,mappingV=0,mappingX=0,mappingY=0,mappingAngle=0,mappingOffset=0;
     bool mappingCopy=true;
     bool mappingRigid=false; // ogni sorgente segue la normale locale senza deformarsi
     bool mappingQuilt=false; // mappa comune piano/superfici; modo3 appiattisce con deformazione
     bool trimReverseFirst=false,trimReverseSecond=false;
+    int matchOrder=1; // 0 posizione, 1 tangenza, 2 curvatura. Sorgente e guida sono coppie faccia/bordo.
+    bool matchReverse=false; // corrispondenza tra le coordinate crescenti dei due supporti
     double maximum=100,tolerance=1e-6;
     int refitU=0,refitV=0; // 0: griglia originale; altrimenti ricostruzione bicubica 4..256
     bool poleSoft=false; // influenza del trascinamento, distinta dai vincoli sui giunti

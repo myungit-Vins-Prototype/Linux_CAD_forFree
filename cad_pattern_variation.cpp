@@ -182,6 +182,8 @@ template <class Visit> void featureNumbers(ExtrusionObject &b, Visit visit) {
     case BodyFeature::SurfaceTools:
         if (b.surfaceTool.mode == 0)
             add("maximum", "Estensione massima", b.surfaceTool.maximum, "mm", 1e-9);
+        if (b.surfaceTool.mode == 6)
+            add("maximum", "Spostamento massimo dei poli", b.surfaceTool.maximum, "mm", 1e-9, 1e6);
         if (b.surfaceTool.mode == 1)
             add("tolerance", "Tolleranza rete", b.surfaceTool.tolerance, "mm", 1e-9, 1);
         if (b.surfaceTool.mode == 2)

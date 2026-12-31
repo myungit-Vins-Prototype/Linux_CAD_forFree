@@ -196,6 +196,9 @@ private:
     Kind kind_;
 };
 
+// Controlli condivisi dai pannelli che producono una superficie o un solido.
+void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *form);
+
 // Anteprima dal vivo in una finestra di funzione: una riga "Anteprima" con lo
 // stato, `request` a ogni cambio dei valori; alla chiusura l'anteprima sparisce.
 struct PreviewScope {

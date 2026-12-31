@@ -284,7 +284,9 @@ void SceneRenderer::drawFeaturePreview(DisplayCache &cache, OverlayRenderer &ove
             glDepthMask(GL_FALSE);
             glDepthFunc(GL_LEQUAL);
         }
+        if (style.zebra) cache.setZebra(true, style.zebraFrequency, style.zebraAngle);
         cache.displayFaces(display);
+        if (style.zebra) cache.setZebra(false, style.zebraFrequency, style.zebraAngle);
         glDisable(GL_POLYGON_OFFSET_FILL);
         if (style.transparent) {
             glDepthMask(GL_TRUE);
@@ -292,6 +294,7 @@ void SceneRenderer::drawFeaturePreview(DisplayCache &cache, OverlayRenderer &ove
         }
     }
     cache.setLightingEnabled(false);
+    if (style.inspection && !style.xray) return;
     cache.setColor(QVector4D(1.0f, 0.88f, 0.62f, 1.0f));
     glLineWidth(1.5f);
     if(style.spatial) {

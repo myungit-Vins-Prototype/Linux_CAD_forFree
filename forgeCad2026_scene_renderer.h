@@ -45,6 +45,8 @@ public:
         int displayMode = 0;
         bool transparent = false, nearestSurface = false, xray = false;
         bool spatial = false, thread = false;
+        bool inspection = false, zebra = false;
+        float zebraFrequency = 12, zebraAngle = 0;
         float devicePixelRatio = 1.0f;
         QColor retainedColor;
         std::shared_ptr<const Kernel::Body> threadGeometry;

@@ -319,6 +319,7 @@ bool sweepDialog(QWidget *parent, CadViewport *viewport, const QString &title, i
     QObject::connect(&dialog, &QDialog::finished, viewport, [viewport] {
         viewport->cancelReferencePick(); viewport->setReferencePickCallback({}); viewport->setReferenceMarks({});
     });
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
@@ -1058,6 +1059,7 @@ bool loftDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     QObject::connect(surfaceBox, &QCheckBox::toggled, &dialog, refresh);
     QObject::connect(guideContinuity, &QComboBox::currentIndexChanged, &dialog, changeGuideCondition);
     QObject::connect(guideInfluence, &QDoubleSpinBox::valueChanged, &dialog, changeGuideCondition);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, footer);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1182,6 +1184,7 @@ bool thickenDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
                                             "ogni retta parallela alla direzione deve incontrare la superficie una volta sola. Tutta la superficie diventa "
                                             "un solido nello stesso corpo; facce scelte di un corpo danno un corpo nuovo."), &dialog));
     form->addRow(status);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     PreviewScope scope(viewport, dialog, form, replaced);
@@ -1438,6 +1441,7 @@ bool offsetDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     auto *status = new FunctionMessage(&dialog);
     status->setMinimumWidth(280);
     form->addRow(status);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     std::unique_ptr<PreviewScope> scope;
@@ -1647,6 +1651,7 @@ bool ruledDialog(QMainWindow *window, CadViewport *viewport, const QString &titl
     auto *status = new FunctionMessage(&dialog);
     status->setMinimumWidth(280);
     form->addRow(status);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     std::unique_ptr<PreviewScope> scope;
@@ -1867,6 +1872,7 @@ static bool contourSurfaceDialog(QMainWindow *window, CadViewport *viewport, con
     auto *status = new FunctionMessage(&dialog);
     status->setMinimumWidth(280);
     form->addRow(status);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     std::unique_ptr<PreviewScope> scope;
@@ -2179,6 +2185,7 @@ bool planarDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     auto *status = new FunctionMessage(&dialog);
     status->setMinimumWidth(280);
     form->addRow(status);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     std::unique_ptr<PreviewScope> scope;
@@ -2363,6 +2370,7 @@ bool sewDialog(QWidget *parent, CadViewport *viewport, const QString &title, int
     QObject::connect(toleranceBox, &QDoubleSpinBox::valueChanged, &dialog, refresh);
     QObject::connect(solidBox, &QCheckBox::toggled, &dialog, refresh);
     refresh();
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -2434,6 +2442,7 @@ ExtendDialogResult extendDialog(QWidget *parent, CadViewport *viewport, const QS
     auto *previewLabel = new FunctionMessage(&dialog);
     previewLabel->setObjectName(QStringLiteral("functionPreviewMessage"));
     form->addRow(QStringLiteral("Anteprima:"), previewLabel);
+    addPreviewInspection(viewport, dialog, form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

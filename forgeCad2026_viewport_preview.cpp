@@ -4,6 +4,86 @@
 #include "cad_loft_diagnostics.h"
 
 
+void CadViewport::invalidatePreviewLines() {
+    if (previewLinesCancel_) previewLinesCancel_->store(true, std::memory_order_relaxed);
+    previewLinesCancel_.reset();
+    previewLines_ = {};
+}
+
+void CadViewport::setPreviewInspection(const ForgeCad::PreviewInspectionOptions &options,
+                                       std::function<void(const QString &)> feedback) {
+    const bool recalculate = options.lines != previewInspection_.lines ||
+        options.density != previewInspection_.density || options.scale != previewInspection_.scale;
+    previewInspection_ = options;
+    previewInspectionFeedback_ = std::move(feedback);
+    if (recalculate) refreshPreviewLines();
+    update();
+}
+
+void CadViewport::refreshPreviewLines() {
+    using Lines = ForgeCad::PreviewInspectionOptions::Lines;
+    invalidatePreviewLines();
+    if (previewInspection_.lines == Lines::None) {
+        if (previewInspectionFeedback_) previewInspectionFeedback_({});
+        return;
+    }
+    if (!preview_.valid || !preview_.geometry) {
+        if (previewInspectionFeedback_) previewInspectionFeedback_(QStringLiteral("In attesa della superficie"));
+        return;
+    }
+    if (previewInspectionFeedback_) previewInspectionFeedback_(QStringLiteral("Calcolo delle linee…"));
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    previewLinesCancel_ = cancel;
+    // Un cambio di densità o una nuova forma annullano anche le richieste
+    // accodate. Il timer non trattiene né mesh né B-rep durante il gesto.
+    QTimer::singleShot(65, this, [this, cancel] {
+        if (cancel != previewLinesCancel_ || !preview_.valid || !preview_.geometry) return;
+        const QPointer<CadViewport> guard(this);
+        const auto generation = preview_.generation;
+        const auto settings = previewInspection_;
+        auto ids = preview_.display.triangleFaces;
+        const auto accuracy = calculationAccuracy_;
+        QThreadPool::globalInstance()->start([this, guard, generation, settings, cancel, accuracy,
+                                              geometry = preview_.geometry, ids = std::move(ids)] {
+            ForgeCad::ShapeAnalysis result;
+            try {
+                ForgeCad::Kernel::CancellationScope scope(cancel);
+                ForgeCad::Kernel::PrecisionScope precision(accuracy);
+                ForgeCad::Kernel::cancellationPoint();
+                ExtrusionObject body;
+                body.forgeBody = geometry;
+                // Un'unione o un taglio possono visualizzare solo le nuove facce.
+                QSet<int> visible;
+                for (int id : ids) if (geometry->contains(ForgeCad::Kernel::FaceId(id))) visible.insert(id);
+                const auto faces = visible.size() == qsizetype(geometry->faces().size())
+                    ? QVector<int>() : visible.values();
+                if (settings.lines == Lines::Principal) {
+                    result = ForgeCad::analyzePrincipalLines(body, settings.density, faces);
+                } else {
+                    ForgeCad::SurfaceCombOptions options;
+                    options.visibleFaces = faces;
+                    options.uLines = options.vLines = settings.density;
+                    result = ForgeCad::analyzeSurfaceComb(body, settings.scale, options);
+                }
+            } catch (const ForgeCad::Kernel::OperationCancelled &) {
+                return;
+            } catch (const std::exception &error) {
+                result.report << QString::fromUtf8(error.what());
+            } catch (...) {
+                result.report << QStringLiteral("Linee di curvatura non disponibili.");
+            }
+            if (cancel->load(std::memory_order_relaxed)) return;
+            deliverResult(guard, [this, cancel, generation, result = std::move(result)]() mutable {
+                if (generation != preview_.generation || cancel != previewLinesCancel_) return;
+                previewLinesCancel_.reset();
+                previewLines_ = std::move(result);
+                if (previewInspectionFeedback_) previewInspectionFeedback_(previewLines_.report.join(' '));
+                update();
+            });
+        });
+    });
+}
+
 bool CadViewport::preparePreviewCacheContext() {
     const bool changed = previewCacheContextValid_
         && (previewCacheSketches_.constData()!=sketches_.constData()
@@ -276,6 +356,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         }
     }
     preview_.valid = false;
+    refreshPreviewLines();
     preview_.sceneResult = false;
     preview_.additionalDisplays.clear();
     preview_.assemblyModels.clear();
@@ -321,6 +402,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         for (int i = 1; i < existing.size(); ++i) preview_.additionalDisplays.append(existing.at(i).display);
         preview_.valid = true;
         if (!patchReady) useExistingPreviewResults();
+        refreshPreviewLines();
         previewDragVisible_ = false;
         refreshPreviewDragSource();
         if (previewTimer_) previewTimer_->stop();
@@ -337,6 +419,7 @@ void CadViewport::requestPreview(const ExtrusionObject &definition, int index ) 
         Preview result=(*cached)->value;
         std::rotate(cached, std::next(cached), previewCache_.end());
         preview_=std::move(result);preview_.generation=generation;
+        refreshPreviewLines();
         previewDragVisible_=false;refreshPreviewDragSource();
         if(previewTimer_)previewTimer_->stop();
         if(previewCallback_)previewCallback_(preview_.error);
@@ -400,6 +483,7 @@ void CadViewport::showTrimPreview(const ExtrusionObject &definition, const Forge
     preview_.display = display;
     preview_.retainedDisplay = {};
     preview_.resultDisplay = {};
+    refreshPreviewLines();
     if (previewCallback_ && (geometry || !error.isEmpty())) previewCallback_(preview_.error);
     update();
 }
@@ -436,7 +520,11 @@ void CadViewport::requestBlendPreview(int base, const QVector<EdgePoint> &edges,
 
 void CadViewport::clearPreview() { resetPreview(true); }
 
-void CadViewport::closeFunctionPreview() { resetPreview(!buildDiagnosticFromHistory_); }
+void CadViewport::closeFunctionPreview() {
+    previewInspection_ = {};
+    previewInspectionFeedback_ = {};
+    resetPreview(!buildDiagnosticFromHistory_);
+}
 
 void CadViewport::resetPreview(bool clearDiagnostic) {
     offsetDirection_.reset();
@@ -459,6 +547,7 @@ void CadViewport::resetPreview(bool clearDiagnostic) {
     preview_.later.clear();
     preview_.restored.clear();
     preview_.valid = false;
+    refreshPreviewLines();
     preview_.sceneResult = false;
     preview_.additionalDisplays.clear();
     preview_.assemblyModels.clear();
@@ -824,6 +913,7 @@ void CadViewport::startPreviewJob() {
                 preview_.additionalDisplays = std::move(additionalDisplays);
                 if (ok && sceneResult) useExistingPreviewResults();
                 rememberPreview();
+                refreshPreviewLines();
                 if (edgePicking_ && edgePickStatus_) edgePickStatus_(edgePickMessage());
                 if (previewCallback_) previewCallback_(previewError());
                 update();

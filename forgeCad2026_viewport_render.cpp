@@ -2703,6 +2703,14 @@ ForgeCad::Gui::SceneRenderer::PreviewStyle CadViewport::previewRenderStyle() con
     style.transparent = transparentResult || nearestSurface || (blend && !preview_.sceneResult);
     style.nearestSurface = nearestSurface;
     style.xray = blend && !preview_.sceneResult;
+    if (previewInspection_.enabled() && preview_.valid && !previewDragVisible_) {
+        style.inspection = true;
+        style.zebra = previewInspection_.zebra;
+        style.zebraAngle = previewInspection_.angle;
+        style.zebraFrequency = previewInspection_.frequency;
+        style.displayMode = 1;
+        style.nearestSurface = style.transparent = false;
+    }
     style.spatial = preview_.definition.feature == BodyFeature::SpatialSketch
                  || preview_.definition.feature == BodyFeature::ExtractedCurve;
     style.thread = preview_.definition.feature == BodyFeature::Thread;
@@ -2723,6 +2731,20 @@ void CadViewport::drawPreview() {
     if (!previewDragVisible_)
         for (const auto &part : preview_.additionalDisplays)
             sceneRenderer_.drawFeaturePreview(displayCache_, overlayRenderer_, part, {}, style);
+    if (style.inspection && !previewLines_.lines.isEmpty()) {
+        const auto projection = sceneProjectionMatrix();
+        const auto modelView = sceneModelViewMatrix();
+        if (!previewInspection_.through) {
+            auto shifted = projection;
+            shifted(2,3) -= std::abs(projection(2,2)) *
+                ForgeCad::Gui::meshEdgeBias(display,pickTolerance(1.),1.5/devicePixelRatioF());
+            overlayRenderer_.setMatrices(shifted,modelView);
+        }
+        glDepthMask(GL_FALSE);
+        sceneRenderer_.drawAnalysisLines(overlayRenderer_, previewLines_.grid, previewLines_.lines, previewInspection_.through);
+        glDepthMask(GL_TRUE);
+        if (!previewInspection_.through) overlayRenderer_.setMatrices(projection,modelView);
+    }
 }
 
 void CadViewport::drawExportMeshPreview() {

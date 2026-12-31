@@ -1,6 +1,9 @@
 #include "cad_shape_analysis.h"
+#include "fk_bspline_surface.h"
+#include "fk_sew.h"
 #include "cad_draft_analysis.h"
 #include "fk_primitives.h"
+#include "fk_revolve.h"
 #include "fk_extrude.h"
 #include "fk_tessellate.h"
 #include <algorithm>
@@ -32,6 +35,142 @@ public:
         out[0]={t,t*t*t,0}; if(order>0) out[1]={1,3*t*t,0}; if(order>1) out[2]={0,6*t,0};
     }
 };
+static Body analysisSheet(BSplineSurfacePtr surface, bool hole=false) {
+    std::vector<Vec3> vertices{surface->point(0, 0), surface->point(1, 0), surface->point(1, 1), surface->point(0, 1)};
+    std::vector<Body::BuildEdge> edges{{0, 1, std::make_shared<BSplineCurve<3>>(surface->vIsoCurve(0)), {0, 1}, 1e-9},
+                                       {1, 2, std::make_shared<BSplineCurve<3>>(surface->uIsoCurve(1)), {0, 1}, 1e-9},
+                                       {3, 2, std::make_shared<BSplineCurve<3>>(surface->vIsoCurve(1)), {0, 1}, 1e-9},
+                                       {0, 3, std::make_shared<BSplineCurve<3>>(surface->uIsoCurve(0)), {0, 1}, 1e-9}};
+    const auto line = [](Vec2 a, Vec2 b) {
+        return std::make_shared<BSplineCurve<2>>(1, std::vector<double>{0, 0, 1, 1}, std::vector<Vec2>{a, b});
+    };
+    Body::BuildFace face;
+    face.surface = surface;
+    face.loops = {{{0, true, line({0, 0}, {1, 0}), 1e-9},
+                   {1, true, line({1, 0}, {1, 1}), 1e-9},
+                   {2, false, line({0, 1}, {1, 1}), 1e-9},
+                   {3, false, line({0, 0}, {0, 1}), 1e-9}}};
+    if (hole) {
+        constexpr double a=.35,b=.65;
+        for (auto q : {Vec2(a,a),Vec2(b,a),Vec2(b,b),Vec2(a,b)})
+            vertices.push_back(surface->point(q.x(),q.y()));
+        edges.push_back({4,5,std::make_shared<BSplineCurve<3>>(surface->vIsoCurve(a)),{a,b},1e-9});
+        edges.push_back({5,6,std::make_shared<BSplineCurve<3>>(surface->uIsoCurve(b)),{a,b},1e-9});
+        edges.push_back({7,6,std::make_shared<BSplineCurve<3>>(surface->vIsoCurve(b)),{a,b},1e-9});
+        edges.push_back({4,7,std::make_shared<BSplineCurve<3>>(surface->uIsoCurve(a)),{a,b},1e-9});
+        face.loops.push_back({{7,true,line({a,0},{a,1}),1e-9},{6,true,line({0,b},{1,b}),1e-9},
+                              {5,false,line({b,0},{b,1}),1e-9},{4,false,line({0,a},{1,a}),1e-9}});
+    }
+    return Body::buildSheet(vertices, edges, {face});
+}
+static BSplineSurfacePtr jointPatch(bool top, double center) {
+    std::vector<double> knots{0,0,0,0};
+    for (int i=-2; i<=2; ++i) knots.push_back(center+i/256.);
+    knots.insert(knots.end(),4,1.);
+    std::vector<Vec3> xyz;
+    for(int i=0;i<9;++i)for(int j=0;j<3;++j)
+        xyz.emplace_back(64.*(knots[i+1]+knots[i+2]+knots[i+3])/3.,.5*j-(top?0:1),
+                         top && center!=.25 && i==4 && j==2 ? .015 : 0.);
+    return std::make_shared<const BSplineSurface>(3,2,knots,std::vector<double>{0,0,0,1,1,1},9,3,xyz);
+}
+
+static void testPrincipalAndJointAnalysis() {
+    ExtrusionObject object;
+    object.forgeBody = std::make_shared<Body>(makeCylinder(Frame3{},10,8));
+    auto cylinder = analyzePrincipalLines(object,4);
+    int axial = 0, circumferential = 0;
+    for (qsizetype i=0; i+1<cylinder.lines.size(); i+=2) {
+        const auto a = cylinder.lines[i].position, b = cylinder.lines[i+1].position;
+        require(std::abs(std::hypot(a.x(),a.y())-10)<1e-5, "principal line on cylinder");
+        const auto v = b-a;
+        if (std::abs(v.z()) < 1e-5) ++circumferential;
+        else if (std::hypot(v.x(),v.y()) < 1e-5) ++axial;
+        else require(false,"principal lines do not spiral on a cylinder");
+    }
+    require(axial>40 && circumferential>40,"both cylinder directions");
+    for (auto id : object.forgeBody->faces())
+        if (object.forgeBody->face(id).surface->type()==SurfaceType::Plane)
+            require(analyzePrincipalLines(object,4,{id.index}).lines.isEmpty(),"skip plane and filter local patch");
+    object.forgeBody = std::make_shared<Body>(makeSphere(Frame3{},3));
+    require(analyzePrincipalLines(object,4).lines.isEmpty(),"no privileged directions on sphere");
+    // z = (u+v)^2. In proiezione XY le due direzioni sono diagonali,
+    // a differenza dei pettini lungo le isoparametriche U e V.
+    std::vector<Vec3> poles;
+    for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+        poles.emplace_back(i*.5,j*.5,(i==2)+(j==2)+i*j*.5);
+    const std::vector<double> knots{0,0,0,1,1,1};
+    auto diagonal = std::make_shared<const BSplineSurface>(2,2,knots,knots,3,3,poles);
+    object.forgeBody = std::make_shared<Body>(analysisSheet(diagonal,true));
+    const auto curved = analyzePrincipalLines(object,5);
+    require(curved.lines.size()>80,"trimmed principal lines");
+    for (qsizetype i=0;i+1<curved.lines.size();i+=2) {
+        const auto a = curved.lines[i].position, b = curved.lines[i+1].position;
+        const auto m = (a+b)*.5f;
+        require(std::abs(std::abs(a.x()-b.x())-std::abs(a.y()-b.y()))<1e-5, "eigenvector on oblique grid");
+        require(m.x()<=.35001 || m.x()>=.64999 || m.y()<=.35001 || m.y()>=.64999, "no line across hole");
+    }
+
+    // A densità 10 alcuni semi cadono sul bordo del foro (.35 e .65).
+    const auto onTrim = analyzePrincipalLines(object,10);
+    require(!onTrim.lines.isEmpty(), "traces survive seeds on trim");
+    for (qsizetype i=0;i+1<onTrim.lines.size();i+=2) {
+        const auto m = .5f*(onTrim.lines[i].position+onTrim.lines[i+1].position);
+        require(m.x()<=.35001 || m.x()>=.64999 || m.y()<=.35001 || m.y()>=.64999, "no seed into hole");
+    }
+
+    // Stesso difetto G2 prima sul campione centrale e poi fra due
+    // posizioni della vecchia griglia. L'edge 3D non contiene nodi.
+    for (double c : {.25, .5, 33./64.}) {
+        Body a = analysisSheet(jointPatch(false,c)), b = analysisSheet(jointPatch(true,c));
+        auto pair = sewSheets({&a,&b},1e-8,false);
+        require(pair.freeEdges==6,"two joined spline patches");
+        for (auto id : pair.body.edges()) {
+            auto &edge = pair.body.edge(id);
+            if (!edge.forward.valid() || !edge.backward.valid()) continue;
+            const auto p=edge.curve->point(edge.range.lo), q=edge.curve->point(edge.range.hi);
+            edge.curve=std::make_shared<BSplineCurve<3>>(1,
+                std::vector<double>{edge.range.lo,edge.range.lo,edge.range.hi,edge.range.hi},std::vector<Vec3>{p,q});
+        }
+        object.forgeBody=std::make_shared<Body>(std::move(pair.body));
+        auto j=analyzeShape(object,3,1,.1,.001);
+        const auto report=j.report.join(' ');
+        if (c==.25) require(report.contains("regolare nei campioni"),"planar control");
+        else {
+            require(report.contains("salto di curvatura") && report.contains("G2 0.02"),"narrow G2 defect");
+            require(report.contains(c==.5 ? "in (32," : "in (33,"),"location of peak");
+        }
+    }
+    // C1 nel nodo semplice di una quadratica. Curvatura nulla da
+    // sinistra, 2 mm^-1 da destra, senza giunzione topologica.
+    poles.clear();
+    for (double x : {0.,.25,.75,1.}) for (double y : {0.,1.})
+        poles.emplace_back(x,y,x==1. ? .25 : 0.);
+    const auto seam=std::make_shared<const BSplineSurface>(2,1,std::vector<double>{0,0,0,.5,1,1,1},
+        std::vector<double>{0,0,1,1},4,2,poles);
+    object.forgeBody=std::make_shared<Body>(analysisSheet(seam));
+    const auto internal=analyzeShape(object,3,1,.1,.001).report.join(' ');
+    require(internal.contains("U=0.5") && internal.contains("salto di curvatura") && internal.contains("G2 2 "),
+            "G2 break inside single face");
+    object.forgeBody=std::make_shared<Body>(analysisSheet(seam,true));
+    const auto split = analyzeShape(object,3,1,.1,.001);
+    int parts = 0;
+    for (const auto &border : split.borders) if (border.color.y()==.65f) {
+        ++parts;
+        require(!border.points.isEmpty(), "nonempty trimmed joint");
+        const auto a=border.points.front().y(), b=border.points.back().y();
+        require((std::abs(a)<1e-6 && std::abs(b-.35)<1e-6) ||
+                (std::abs(a-.65)<1e-6 && std::abs(b-1.)<1e-6), "exact trimmed seam ends");
+    }
+    require(parts==2, "internal joint split by hole");
+    Body noTrim = analysisSheet(seam,true);
+    const auto face = noTrim.faces().front();
+    noTrim.fin(noTrim.loop(noTrim.face(face).loops.front()).first).pcurve.reset();
+    object.forgeBody=std::make_shared<Body>(std::move(noTrim));
+    const auto missing = analyzeShape(object,3,1,.1,.001).report.join(' ');
+    require(missing.contains("incompleta",Qt::CaseInsensitive) && !missing.contains("regolare nei campioni"),
+            "missing trim cannot validate joint");
+}
+
 static void testDraftAnalysis() {
     ExtrusionObject object;
     DraftAnalysisOptions options;
@@ -95,6 +234,7 @@ static void testDraftAnalysis() {
 
 int main() {
     try {
+        testPrincipalAndJointAnalysis();
         testDraftAnalysis();
         SurfaceCurvature k;
         Plane plane(Frame3{});

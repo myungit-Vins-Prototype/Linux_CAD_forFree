@@ -18,6 +18,144 @@ static void surfaceTools() {
         b.importData = QByteArray::fromStdString(writeStep({{name.toStdString(), shape, false, {0, 0, 0}, nullptr, {}}}));
         return b;
     };
+    // Due giunti omonimi come in un Loft. Dopo una traslazione il punto
+    // salvato cade proprio sull'altro giunto, fra due facce diverse.
+    {
+        ExtrusionObject stage;
+        stage.featureId=3;
+        stage.forgeBody=publishBody(surface_fixture::strip());
+        const auto &shape=*stage.forgeBody;
+        const auto edge=surface_fixture::edgeNear(shape,{10,5,0});
+        const auto other=surface_fixture::edgeNear(shape,{20,5,0});
+        auto names=std::make_shared<ElementNames>();
+        names->body=&shape;
+        for (auto f : shape.faces()) {
+            names->faces.resize(std::max(names->faces.size(),std::size_t(f.index+1)));
+            names->faces[f.index]={"f3:side.S0.P0"};
+        }
+        names->edges.resize(std::max(edge.index,other.index)+1);
+        names->edges[edge.index]=names->edges[other.index]={"E(f3:side.S0.P0|f3:side.S0.P0)"};
+        DeclaredHistorySnapshot snapshot;
+        snapshot.names=names;
+        registerResolvedHistory(stage,{},snapshot);
+        const auto side=[&](FinId fin) {
+            GeometryRef f,e;
+            f.kind=5; e.kind=4;
+            f.index=e.index=0;
+            f.featureId=e.featureId=stage.featureId;
+            f.point=faceReference(shape,shape.finFace(fin),{20,5,0});
+            e.point=edgeReference(shape,edge,{20,5,0});
+            return QVector<GeometryRef>{f,e};
+        };
+        const auto moving=side(shape.edge(edge).forward);
+        auto fixed=side(shape.edge(edge).backward);
+        require(!moving[1].point.name.isEmpty() && resolveMatchBoundary(shape,moving,fixed).edge==edge,
+                "il giunto segue la coppia di facce anche oltre un omonimo");
+        auto renumbered=moving;
+        const auto start=[&](FinId fin) {
+            return faceReference(shape,shape.finFace(fin),shape.vertex(shape.fin(fin).vertex).point);
+        };
+        renumbered[0].point=start(shape.edge(edge).forward);
+        fixed[0].point=start(shape.edge(edge).backward);
+        renumbered[0].point.subshape=1000;
+        const auto recovered=resolveMatchBoundary(shape,renumbered,fixed);
+        require(recovered.face==shape.finFace(shape.edge(edge).forward) && recovered.edge==edge,
+                "il giunto rinumerato conserva gli estremi orientati");
+        fixed[0].point.z+=1.;
+        require(!resolveMatchBoundary(shape,renumbered,fixed).edge.valid(),"un solo estremo non identifica il giunto");
+        fixed[0]=moving[0];
+        require(!resolveMatchBoundary(shape,moving,fixed).edge.valid(),"coppia di facce perduta");
+    }
+    // Due pezze distinte. La quota a monte della guida deve spostare il bordo
+    // mobile anche dopo il passaggio attraverso il formato nativo senza cache.
+    {
+        const auto initialPatch = surface_fixture::patch();
+        const auto guide = [&](double z) {
+            return imported(transformBody(initialPatch,Transform3::translation({10,0,z})), "Guida Match");
+        };
+        DocumentState state;
+        state.extrusions = {imported(initialPatch,"Mobile Match"),guide(.15)};
+        CadViewport model;
+        model.loadDocument(state);
+        QMainWindow host;
+        host.resize(1200,900);
+        ExtrusionObject definition;
+        definition.feature=BodyFeature::SurfaceTools;
+        definition.name="Match Surface";
+        definition.surfaceTool.mode=6;
+        definition.surfaceTool.maximum=1.;
+        std::exception_ptr failure;
+        QTimer::singleShot(0,&host,[&] {
+            auto *panel=host.findChild<QDialog *>("surfaceMatchDialog");
+            try {
+                require(panel && panel->findChild<QCheckBox *>("previewZebra"),"scheda Analisi Match Surface");
+                auto *mobile=panel->findChild<QComboBox *>("matchMoving");
+                auto *fixed=panel->findChild<QComboBox *>("matchFixed");
+                auto *order=panel->findChild<QComboBox *>("matchOrder");
+                require(mobile && fixed && order && order->count()==3 && mobile->count()==8,"lati e livelli Match");
+                for (int k : {0,1}) {
+                    const auto &shape=*model.extrusions()[k].forgeBody;
+                    const auto edge=surface_fixture::edgeNear(shape,{10,5,k?.15:0.});
+                    auto *combo=k ? fixed : mobile;
+                    const QString label=QStringLiteral(" / E%1").arg(edge.index);
+                    for (int i=4*k; i<4*k+4; ++i)
+                        if (combo->itemText(i).endsWith(label)) combo->setCurrentIndex(i);
+                }
+                order->setCurrentIndex(2);
+                auto *buttons=panel->findChild<QDialogButtonBox *>("functionCommitButtons");
+                require(buttons && buttons->button(QDialogButtonBox::Ok)->isEnabled(),"conferma Match Surface");
+                buttons->button(QDialogButtonBox::Ok)->click();
+            } catch (...) {
+                failure=std::current_exception();
+                if (panel) panel->reject();
+            }
+        });
+        const bool ok=surfaceToolDialog(&host,&model,definition.name,-1,definition,[&](const ExtrusionObject &v) {
+            definition=v;
+            return QString();
+        });
+        if (failure) std::rethrow_exception(failure);
+        require(ok && definition.surfaceTool.matchOrder==2,"comando Match Surface G2");
+        clientOk(model.createBody(definition));
+        const auto z = [](const CadViewport &v) {
+            const auto &shape=v.extrusions().last().forgeBody;
+            require(shape && v.extrusions().last().error.isEmpty(),"risultato Match Surface disponibile");
+            const auto edge=surface_fixture::edgeNear(*shape,{10,5,0});
+            const auto &e=shape->edge(edge);
+            return e.curve->point(.5*(e.range.lo+e.range.hi)).z();
+        };
+        require(std::abs(z(model)-.15)<1e-6,"Match posizionato sulla guida");
+        auto data=model.currentDocument();
+        QByteArray bytes;
+        clientOk(encodeDocument(data,bytes,false));
+        DocumentState restored;
+        clientOk(decodeDocument(bytes,restored));
+        const auto &p=restored.extrusions.last().surfaceTool;
+        require(p.mode==6 && p.matchOrder==2 && !p.matchReverse && p.sources.size()==2 && p.targets.size()==2,
+                "ordini e riferimenti Match persistenti");
+        auto json=QJsonDocument::fromJson(surfaceToolsExtras(data.extrusions)).object();
+        require(json["schema"].toInt()==18,"Match schema 18");
+        json["schema"]=17;
+        auto invalid=data.extrusions;
+        require(!applySurfaceToolsExtras(QJsonDocument(json).toJson(),invalid).isEmpty(),"Match rifiuta schema vecchio");
+        CadViewport reopened;
+        reopened.loadDocument(restored);
+        require(reopened.rebuildAllFeatures()==0 && std::abs(z(reopened)-.15)<1e-6,"ricostruzione Match G2");
+        auto changed = reopened.extrusions()[1];
+        changed.importData = guide(.3).importData;
+        clientOk(reopened.updateBody(1,changed));
+        require(std::abs(z(reopened)-.3)<1e-6,"Match segue spostamento guida");
+        reopened.undo();
+        require(std::abs(z(reopened)-.15)<1e-6,"Undo ripristina il giunto");
+        reopened.redo();
+        require(std::abs(z(reopened)-.3)<1e-6,"Redo ripristina il giunto");
+        auto missing=reopened.extrusions().last();
+        missing.surfaceTool.targets[1].point.name="E(inesistente)";
+        missing.surfaceTool.targets[1].point.subshape=10000;
+        require(!reopened.updateBody(2,missing).isEmpty() && std::abs(z(reopened)-.3)<1e-6,
+                "guida mancante senza riaggancio né perdita dello stato valido");
+    }
+
     const auto wall = [](double x) { return makePlaneSheet(Frame3(Vec3(x, 5, 0), Vec3(1, 0, 0), Vec3(0, 0, 1)), 20); };
     DocumentState document;
     document.extrusions = {imported(surface_fixture::patch(true), "NURBS con foro"), imported(wall(14), "Riferimento finale")};

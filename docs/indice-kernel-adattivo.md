@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Match Surface associativo · 31/12/2026
+
+[Metodo, misure e limiti](match-surface.md). `fk_match_surface.cpp` calcola le prime file della rete NURBS in coordinate omogenee usando la guida fissa e i nodi effettivi. Conserva la dimensione della rete. `editBodyFacesPoles` ricostruisce il corpo e controlla i rifili. Giunzioni misura separatamente il risultato su Hook e Bottle.
+
 ## Interferenze, offset e collettore · 31/12/2026
 
 [Misure e verifiche](interferenze-offset-collettore.md) su Part23, Hook e Bottle. Ambito della fusione automatica, riferimenti dei coperchi traslati e limite della chiusura su un gradino di 0,30 mm. Confronto tra controllo topologico e proprietà di massa.

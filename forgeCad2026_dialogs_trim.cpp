@@ -230,6 +230,7 @@ bool trimDialog(QWidget *parent, CadViewport *viewport, const QString &title, in
     auto *space = new QWidget(&dialog);
     space->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     form->addRow(space);
+    addPreviewInspection(viewport, dialog, form);
     const PreviewScope scope(viewport, dialog, form, replaced);
     if (replaced >= 0) viewport->setPanelEditContext(replaced, sketches);
     {

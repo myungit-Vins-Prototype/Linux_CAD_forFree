@@ -1,0 +1,111 @@
+# Match Surface associativo
+
+31 dicembre 2026 · [Percorso verso le superfici di Classe A](roadmap.md#superfici-di-classe-a)
+
+## Uso
+
+1. Apri **Superfici → Match Surface…**. Con **Bordo mobile** scegli lo spigolo della faccia da modificare. Puoi usare la vista o l'elenco, che indica corpo, faccia e spigolo.
+2. Scegli **Bordo fisso** sulla guida. Per un bordo condiviso tra due facce NURBS il pannello propone anche la seconda faccia. Verifica gli identificativi e usa **Scambia mobile e fisso** per scegliere quale lato adattare.
+3. Scegli **G0** per far coincidere i bordi, **G1** per allineare anche i piani tangenti, **G2** per raccordare anche le curvature. Se i parametri crescono in versi opposti, usa **Inverti corrispondenza degli estremi**.
+4. Imposta lo **spostamento massimo dei poli**. Il valore iniziale è 1 mm. Il limite si applica al singolo polo. Le variazioni dei pesi di una NURBS possono cambiare la forma anche a parità di posizioni dei poli.
+5. Controlla gli scarti in anteprima e apri [Analisi](analisi-superfici.md) per zebra, linee di curvatura e pettini. Conferma e usa **Giunzioni** sul risultato per un controllo indipendente dei bordi condivisi. Su due corpi distinti Match lascia i corpi separati. Per unirli usa **Cuci superfici**.
+
+La lavorazione conserva i due riferimenti, il livello, il verso e il limite. Per cambiare questi dati riapri la lavorazione nella storia. Se la guida è su un altro corpo, questo rimane disponibile. Se il giunto appartiene allo stesso corpo, il risultato sostituisce il corpo di partenza e mantiene il supporto della guida.
+
+## Campo di applicazione
+
+- Serve un bordo naturale completo per lato, a U o V costante sull'estremo della NURBS. La direzione trasversale dev'essere aperta con nodi estremi bloccati. Lungo il giunto servono grado, numero di poli e nodi normalizzati compatibili, anche con inversione di verso o scambio U/V.
+- Il grado trasversale della superficie mobile deve consentire l'ordine richiesto. Deve restare almeno una fila libera per conservare il bordo opposto. Rimangono invariati il grado, i nodi e il numero di poli. Le altre giunzioni possono cambiare continuità e vanno ricontrollate.
+- Il kernel rifiuta, fra gli altri casi, rifili arbitrari, giunti singolari, inversioni locali rilevate, pesi non positivi e spostamenti oltre limite. Su Bottle, E1 di **Offset 18** è un esempio di rifilo rifiutato a tutti e tre i livelli. Si può intervenire sul Loft a monte.
+- I controlli campionati lasciano aperta la possibilità di picchi intermedi. Una giunzione G2 regolare da sola non certifica la qualità estetica dell'intera superficie.
+
+## Metodo e riferimenti
+
+In `kernel/fk_match_surface.cpp` il kernel allinea le coordinate omogenee delle prime una, due o tre file della superficie mobile. Usa le derivate delle basi effettive e un unico rapporto di scala trasversale sul giunto, stimato dalla mediana dei rapporti delle velocità. Il cambio di lato inverte il segno della derivata prima. L'ordine due comprende la derivata mista. La guida rimane fissa. Il controllo per campata considera distanza, angolo fra normali e differenza delle seconde forme fondamentali nello stesso riferimento 3D. Per la verifica locale si usano la tolleranza lineare della funzione, 0,00001° e 0,001 mm⁻¹. `editBodyFacesPoles` ricostruisce il B-rep, i rifili e la genealogia. Il calcolo non usa la mesh.
+
+`cad_surface_tools.cpp` registra due coppie faccia e bordo, ognuna legata alla lavorazione di origine. Nei Loft più facce possono avere lo stesso nome e il punto di un giunto appartiene a entrambe. In caso di omonimia il lato viene verificato per indice, tipo e contesto nello stesso stadio. Per uno spigolo condiviso con nome, Match verifica la coppia delle facce e l'unicità del bordo compatibile. Le due facce salvano inoltre ciascuna il vertice di partenza dello spigolo nel verso del proprio contorno. In caso di rinumerazione, un unico omonimo con entrambi gli estremi orientati coincidenti, stesso tipo e contesto compatibile consente di riconoscere di nuovo i lati. Il punto medio resta sul riferimento allo spigolo. La regola è circoscritta a Match ed esclude il recupero per sola prossimità. Se cambiano sia gli estremi sia gli indici delle facce omonime può servire una nuova selezione.
+
+Il modo 6 usa lo schema 18 degli extra delle funzioni di superficie. I documenti privi della nuova funzione conservano la versione richiesta dalle loro lavorazioni. La chiave dell'anteprima comprende ordine e verso e, per le importazioni, l'impronta dei dati STEP. Una guida sostituita mantenendo il proprio ID rigenera le funzioni dipendenti.
+
+## Prove su Hook e Bottle
+
+Le prove usano copie in memoria fino a **Loft 3**. Si inserisce Match in G0, lo si modifica in G1 e in G2, si controlla il corpo e si misura il giunto con **Giunzioni** a ogni passaggio. Infine si salva il PRT senza cache, si riapre e si rigenera. Il giunto era già chiuso in posizione in entrambi i modelli, quindi G0 lascia invariati i poli. Il caso con bordi separati è coperto dalle prove automatiche.
+
+| Modello e giunto | Angolo in G0 | Angolo dopo G1 | Salto di curvatura dopo G1 | Salto dopo G2 | Spostamento massimo dei poli in G2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hook, F6 verso F0, E3 | 1,56902° | 7,97 × 10⁻¹²° | 0,700626 mm⁻¹ | 1,988 × 10⁻¹¹ mm⁻¹ | 0,013481 mm |
+| Bottle, F0 verso F1, E1 | 0,282363° | 3,776 × 10⁻⁸° | 0,0286101 mm⁻¹ | 0,000130954 mm⁻¹ | 0,91094 mm |
+
+Dopo la riapertura, **Giunzioni** ritrova gli stessi massimi su 7.042 campioni per Hook e 7.088 per Bottle. Il massimo scarto di posizione è inferiore a 3 × 10⁻¹⁴ mm su entrambi. La misura indipendente più densa su Bottle rileva 0,000130954 mm⁻¹ contro 0,0000681 mm⁻¹ dell'anteprima. Su Hook la sola tangenza aumenta il salto di curvatura rispetto agli 0,0809721 mm⁻¹ iniziali. Per quel bordo conviene G2.
+
+Dopo la riapertura di Bottle in G2 sono state variate separatamente le quote di Piano 1 e Piano 2. La tabella riporta lo spostamento del punto medio parametrico di E1 e il massimo salto misurato dopo la rigenerazione.
+
+| Quota originale | Variazione | Spostamento di E1 | Salto di curvatura |
+| --- | ---: | ---: | ---: |
+| Piano 1, 180 mm | +3% | 2,58247 mm | 0,000140589 mm⁻¹ |
+| Piano 1, 180 mm | −3% | 2,57332 mm | 0,000078118 mm⁻¹ |
+| Piano 2, 120 mm | +3% | 0,171028 mm | 0,000091199 mm⁻¹ |
+| Piano 2, 120 mm | −3% | 0,213224 mm | 0,000097082 mm⁻¹ |
+
+Tutte e quattro le variazioni mantengono il giunto G2 entro la soglia. Su Hook, variare Piano 2 di ±3% conserva il risultato ma lascia fermo il punto medio di E3.
+
+Su Hook, prova aggiuntiva con Match G2 già inserito, salvato e riaperto. Si riduce del 3% una sola influenza del Loft alla volta.
+
+| Influenza | Prima → dopo | Spostamento di E3 | Salto di curvatura |
+| --- | ---: | ---: | ---: |
+| Inizio | 1 → 0,97 | 0 mm | 1,988 × 10⁻¹¹ mm⁻¹ |
+| Fine | 0,25 → 0,2425 | 0,004959 mm | 2,841 × 10⁻¹¹ mm⁻¹ |
+| Guide | 1 → 0,97 | 2,06078 mm | 6,041 × 10⁻¹¹ mm⁻¹ |
+
+Nel secondo caso il Loft passa da sette facce a sei. F6 scompare e il lato mobile di E3 diventa F5. I due estremi restano fermi entro la risoluzione lineare. La verifica indipendente su F5 dopo il riconoscimento conta 7.012 campioni validi.
+
+## Verifiche automatiche
+
+- `kernel/tests/test_surface_tools.cpp` distingue G0, G1 e G2 su due superfici inizialmente separate, con foro interno. Controlla anche il lato opposto, la guida, il verso errato, il limite, il rifiuto di un rifilo e un giunto condiviso.
+- `tests/test_surface_tools_gui.h` esercita il pannello, la riapertura senza cache, una guida STEP che si sposta da 0,15 a 0,30 mm, Annulla e Ripristina. Un riferimento inesistente deve fallire lasciando valido lo stato precedente. Un'altra prova colloca il punto salvato su un altro giunto omonimo, simula una rinumerazione e verifica che un solo estremo coincidente non basti.
+
+La suite generale del kernel Linux Release ha superato 722 test. Il comando iniziale ha raggiunto il limite di tempo dopo 662 esiti positivi. Le altre 60 prove sono state eseguite singolarmente con `--exact`. La verifica finale confronta l'elenco completo, comprese le molteplicità dei nomi, con gli esiti dei due gruppi.
+
+### Revisioni di PompaGhisa
+
+Durante il controllo è cambiato il file nella cartella dei modelli. Entrambe le revisioni sono state confrontate su copie con la versione precedente. L'esito è invariato per ciascun contenuto.
+
+- La prima copia ha 29 lavorazioni. Sweep 33 segnala un appoggio mancante di Schizzo 14 su Piano 3, ID 27. Le otto variazioni contengono errori.
+- La revisione più recente ha 31 lavorazioni e si rigenera senza errori. Supera 8 variazioni su 10. Con Estrusione 7 a ±3% il contorno usato da Estrusione 13 risulta aperto, con 18 errori per variante inclusi i dipendenti. Questa è la revisione conteggiata insieme ai 33 PRT.
+- La copia di controllo preesistente `PompaGhisa_stabile.prt` con vincoli corretti supera separatamente la rigenerazione e 8 variazioni su 8. Non entra nel conteggio.
+
+## Rigenerazione dei PRT prima della pubblicazione
+
+La campagna Linux Release usa copie dei PRT e la funzione di verifica di `tests/document_rebuild_audit.h`, collegata agli oggetti dell'applicazione. `tools/audit_prt.py` ricostruisce dal documento e modifica una distanza di estrusione per volta, con ripristino dopo ogni prova. La verifica riguarda rigenerazione e riferimenti. Il calcolo separato di massa e volume è disattivato. Per i modelli invariati la base è il rapporto di `e25f62a`. Per SurfaceModellingExample219 e PompaGhisa, cambiati dalla verifica precedente, è stata rieseguita anche la build di confronto. Ogni confronto richiede la stessa impronta del PRT sui due lati.
+
+| Gruppo | PRT senza errori | Lavorazioni nominali | Variazioni senza errori | Variazioni respinte |
+| --- | ---: | ---: | ---: | ---: |
+| Raccolta storica | 33/33 | 1.294 | 148/154 | 0 |
+| PompaGhisa corrente | 1/1 | 31 | 8/10 | 0 |
+| Totale | 34/34 | 1.325 | 156/164 | 0 |
+
+Sono invariati gli stati e i conteggi delle facce per lavorazione. Coincidono anche gli identificativi e i messaggi dei 72 errori nelle otto variazioni, contando i dipendenti. Hook supera due variazioni e Bottle quattro. Le prove con Match inserito al livello del Loft sono distinte dalla rigenerazione dei documenti completi originali.
+
+| Modello | Estrusioni interessate | Prima lavorazione in errore | Errori per variante |
+| --- | --- | --- | ---: |
+| Esercizio269 | 2 e 6, entrambe +3% | Raccordo 18 | 2 |
+| Valvola_recuperata | 1 −3%, 2 +3% | Filettatura 3 | 6 |
+| exhaustMainfold | 3 +3%, 14 −3% | Raccordo 45 | 10 |
+| PompaGhisa | 7 ±3% | Estrusione 13 | 18 |
+
+Sono passati 41 test CTest mirati, inclusi i pannelli, le anteprime, la modifica dei poli, la persistenza e l'analisi di forma. Il test generale dei pannelli aveva attivato il controllo interno dei cinque secondi sotto carico. Nella suite finale in sequenza è passato in 2,13 s con lo stesso limite. Le prove grafiche sono state eseguite su Linux con Qt fuori schermo. Rimangono da provare il mouse su schermo fisico e le build native Windows e macOS.
+
+I risultati locali in `forgecad-release/verifica-match-31/` includono i rapporti JSON e i CSV delle singole prove. La campagna parallela segnala 440 lavorazioni oltre il +20%. I tempi comprendono la contesa con compilazione, indicizzazione e altre ricostruzioni. Per questo motivo i singoli avvisi richiedono misure a carico confrontabile prima di attribuirli a modifiche del software.
+
+### Prove in sequenza
+
+Terminati gli altri lavori, il test dei pannelli è passato tre volte consecutive in 1,90, 1,93 e 2,02 secondi. Mappa architetturale rigenerata e verificata su 1.047 file e 15.955 relazioni.
+
+Per Hook e Bottle si sono alternate le build in ordine precedente, nuova, nuova, precedente. Sono tempi di ricostruzione nominale ottenuti sommando i tempi delle lavorazioni. I PRT originali non contengono la nuova funzione. Queste misure controllano eventuali regressioni sulla storia esistente e non misurano il costo di interazione del pannello.
+
+| Modello | Media precedente | Media nuova | Variazione |
+| --- | ---: | ---: | ---: |
+| Hook | 5,188 s | 5,181 s | −0,14% |
+| Bottle | 53,955 s | 53,432 s | −0,97% |
+
+Le differenze complessive sono inferiori all'1% su due misure per build. Quattro lavorazioni di Hook superano il +20% relativo, tutte sotto 0,36 ms nella nuova build. Sono Piano 1 e Superficie planare 1, 2 e 3. Nessuna lavorazione di Bottle supera il +20% in questa prova.

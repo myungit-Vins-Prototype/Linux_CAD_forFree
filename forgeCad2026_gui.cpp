@@ -607,7 +607,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
         } else if (original.feature == BodyFeature::Thicken) {
             thickenDialog(this, viewport, QStringLiteral("Modifica spessore"), index, original, [&](const ExtrusionObject &values) { return update(values); });
         } else if(original.feature==BodyFeature::SurfaceTools){
-            surfaceToolDialog(this,viewport,QStringList{QStringLiteral("Modifica estensione a riferimento"),QStringLiteral("Modifica superficie da rete di curve"),QStringLiteral("Modifica poli NURBS"),QStringLiteral("Modifica distensione superficie"),QStringLiteral("Modifica deformazione su superficie"),QStringLiteral("Modifica taglio superficie")}.value(original.surfaceTool.mode),index,original,[&](const ExtrusionObject &values){return update(values);});
+            surfaceToolDialog(this,viewport,QStringList{QStringLiteral("Modifica estensione a riferimento"),QStringLiteral("Modifica superficie da rete di curve"),QStringLiteral("Modifica poli NURBS"),QStringLiteral("Modifica distensione superficie"),QStringLiteral("Modifica deformazione su superficie"),QStringLiteral("Modifica taglio superficie"),QStringLiteral("Modifica Match Surface")}.value(original.surfaceTool.mode),index,original,[&](const ExtrusionObject &values){return update(values);});
         } else if (original.feature == BodyFeature::SpatialSketch) {
             spatialSketchDialog(this,viewport,QStringLiteral("Modifica schizzo 3D"),index,original,
                 [viewport,index](const ExtrusionObject &d){return viewport->updateBody(index, d);},
@@ -1583,6 +1583,18 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     sewSurfacesAction = surfaceMenu->addAction(QStringLiteral("Cuci superfici..."));
     sewSurfacesAction->setToolTip(QStringLiteral("Unisce le superfici lungo i bordi comuni; se chiudono un volume crea un solido"));
     for(int mode=0;mode<3;++mode){const QString title=QStringList{QStringLiteral("Estendi fino a riferimento"),QStringLiteral("Superficie da rete di curve"),QStringLiteral("Modifica poli NURBS")}[mode];auto *action=surfaceMenu->addAction(title+QStringLiteral("…"));action->setObjectName(QStringList{"surfaceExtendToAction","surfaceNetworkAction","surfacePolesAction"}[mode]);action->setIcon(ForgeCad::commandIcon(mode==0?"surfaceExtendTo":mode==1?"surfaceNetwork":"surfacePoles"));connect(action,&QAction::triggered,this,[this,viewport,mode,title]{ExtrusionObject definition;definition.feature=BodyFeature::SurfaceTools;definition.surfaceTool.mode=mode;surfaceToolDialog(this,viewport,title,-1,definition,[viewport,title](const ExtrusionObject &d){auto result=d;result.name=title;return viewport->createBody(result);});});}
+    auto *match = surfaceMenu->addAction(ForgeCad::commandIcon("surfaceNetwork"), QStringLiteral("Match Surface…"));
+    match->setObjectName("surfaceMatchAction");
+    match->setToolTip(QStringLiteral("Allinea un bordo NURBS a una faccia fissa con continuità G0, G1 o G2"));
+    connect(match,&QAction::triggered,this,[this,viewport] {
+        ExtrusionObject initial;
+        initial.feature=BodyFeature::SurfaceTools;
+        initial.surfaceTool.mode=6;
+        initial.surfaceTool.maximum=1.;
+        initial.name=QStringLiteral("Match Surface");
+        surfaceToolDialog(this,viewport,initial.name,-1,initial,
+                          [viewport](const ExtrusionObject &d){return viewport->createBody(d);});
+    });
     for(int mode=3;mode<=4;++mode){
         const QString title=mode==3?QStringLiteral("Distendi superficie"):QStringLiteral("Deforma corpo su superficie");
         auto *action=surfaceMenu->addAction(title+QStringLiteral("…"));action->setObjectName(mode==3?"surfaceUnrollAction":"surfaceWrapAction");action->setIcon(ForgeCad::commandIcon(mode==3?"surfaceUnroll":"surfaceWrap"));
@@ -5355,7 +5367,7 @@ void PdfWindow::rebuildModelTree() {
                 item->setToolTip(0, QStringLiteral("Spessore %1 %2 lungo %3").arg(ForgeCad::formatLength(body.distance, 6, true, this), QString::fromLatin1(sides[qBound(0, body.thickenSide, 2)]),
                     body.thickenDirection.kind < 0 ? QStringLiteral("la normale") : ForgeCad::geometryRefText(body.thickenDirection, sketches, extrusions)));
             } else if (body.feature == BodyFeature::SurfaceTools) {
-                const QString text=body.surfaceTool.mode==5?QStringLiteral("Solidi compresi tra due superfici"):body.surfaceTool.mode>=3?(body.surfaceTool.mode==3?QStringLiteral("Sviluppo isometrico esatto"):QStringLiteral("Corpo deformato su superficie")):body.surfaceTool.mode==0?QStringLiteral("Estesa fino a: %1").arg(ForgeCad::geometryRefText(body.extentRef,sketches,extrusions)):body.surfaceTool.mode==1?QStringLiteral("Rete di %1 x %2 curve, celle G0").arg(body.ruledFirst.size()).arg(body.ruledSecond.size()):QStringLiteral("NURBS: %1 poli modificati").arg(body.surfaceTool.edits.size());
+                const QString text=body.surfaceTool.mode==6?QStringLiteral("Match Surface G%1").arg(body.surfaceTool.matchOrder):body.surfaceTool.mode==5?QStringLiteral("Solidi compresi tra due superfici"):body.surfaceTool.mode>=3?(body.surfaceTool.mode==3?QStringLiteral("Sviluppo isometrico esatto"):QStringLiteral("Corpo deformato su superficie")):body.surfaceTool.mode==0?QStringLiteral("Estesa fino a: %1").arg(ForgeCad::geometryRefText(body.extentRef,sketches,extrusions)):body.surfaceTool.mode==1?QStringLiteral("Rete di %1 x %2 curve, celle G0").arg(body.ruledFirst.size()).arg(body.ruledSecond.size()):QStringLiteral("NURBS: %1 poli modificati").arg(body.surfaceTool.edits.size());
                 item->setToolTip(0,text);
             } else if (body.feature == BodyFeature::SpatialSketch) {
                 item->setToolTip(0,QStringLiteral("Schizzo 3D libero: %1 entita'").arg(body.spatialSketch.entities.size()));
@@ -5505,7 +5517,12 @@ void PdfWindow::rebuildModelTree() {
                 children.append(QStringLiteral("Lato: ") + QString::fromLatin1(sides[qBound(0, body.thickenSide, 2)]));
             } else if (body.feature == BodyFeature::SurfaceTools) {
                 if(body.surfaceTool.mode!=1){children.append(QStringLiteral("Sorgente: ")+extrusions.value(body.firstBody).name);}
-                if(body.surfaceTool.mode>=3){for(const auto &ref:body.surfaceTool.targets)children.append(ForgeCad::geometryRefText(ref,sketches,extrusions));}
+                if (body.surfaceTool.mode==6) {
+                    for (const auto &ref : body.surfaceTool.sources)
+                        children.append(QStringLiteral("Mobile · ")+ForgeCad::geometryRefText(ref,sketches,extrusions));
+                    for (const auto &ref : body.surfaceTool.targets)
+                        children.append(QStringLiteral("Fisso · ")+ForgeCad::geometryRefText(ref,sketches,extrusions));
+                } else if(body.surfaceTool.mode>=3){for(const auto &ref:body.surfaceTool.targets)children.append(ForgeCad::geometryRefText(ref,sketches,extrusions));}
                 else if(body.surfaceTool.mode==0){children.append(QStringLiteral("Fino a: ")+ForgeCad::geometryRefText(body.extentRef,sketches,extrusions));children.append(QStringLiteral("Ricerca massima: %1").arg(ForgeCad::formatLength(body.surfaceTool.maximum, 6, true, this)));}
                 else if(body.surfaceTool.mode==1){for(const auto &ref:body.ruledFirst)children.append(QStringLiteral("U: ")+ForgeCad::geometryRefText(ref,sketches,extrusions));for(const auto &ref:body.ruledSecond)children.append(QStringLiteral("V: ")+ForgeCad::geometryRefText(ref,sketches,extrusions));}
                 else children.append(QStringLiteral("Poli modificati: %1").arg(body.surfaceTool.edits.size()));

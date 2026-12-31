@@ -86,7 +86,9 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-31/12 [Prestazioni](docs/prestazioni-31.md) e [riferimenti](docs/interferenze-offset-collettore.md). fk_sew Trapunta 54,70→9,15 s, 219 cucitura 7,09→0,30 s. fk_marching nodo comune. fk_body_check Part23 1,554→1,327 s, fk_loft per campata Hook 10,368→4,826 s, fk_offset Bottle Offset 18 28,248→20,558 s. B-rep loft/offset identiche. viewport_document e cad_topology_ref conservano operandi e prese. Collettore E14+ OK anche riaperto. E14− ed E3+ R45 gradino E39, fk_blend_surface segnala 4,70 mm. Linux Release app, runner, 720 kernel + 218 cucitura + 46 pose + griglia, 8 loft, 21 CTest, mappa OK. 33 PRT OK, ±3% 148/154, 92→36 errori. Aperti R45, R18 Esercizio269 e Filettatura 3 Valvola. Rapporti in forgecad-release/verifica-priorita-31/.
+31/12 [Analisi](docs/analisi-superfici.md) e [Match](docs/match-surface.md) G0–G2 schema 18. Zebra, linee, giunzioni. Coppia di facce ed estremi orientati. Hook 3/3 influenze, Bottle 4/4 piani dopo riapertura. Linux Release 722 kernel, 41 CT, mappa OK. 34/34 PRT, 156/164 ±3% senza nuovi errori.
+
+31/12 [Prestazioni](docs/prestazioni-31.md) e [riferimenti](docs/interferenze-offset-collettore.md). Trapunta 54,70→9,15 s, 219 cucitura 7,09→0,30 s. Nodo comune. Part23 1,554→1,327 s, Hook 10,368→4,826 s, Bottle O18 28,248→20,558 s. Loft/offset B-rep=. Collettore, operandi e prese E14+ OK riaperto. E14− ed E3+ R45 gradino E39, 4,70 mm. Linux app, runner, 720K 218 cuciture 46 pose e griglia, 8 loft, 21 CT, mappa OK. 33 PRT OK, ±3% 148/154, 92→36 errori. Aperti R45, R18 Esercizio269 e Filettatura 3 Valvola. forgecad-release/verifica-priorita-31/.
 
 31/12 [PompaGhisa](docs/indice-kernel-adattivo.md). Inclusa come 34° PRT nei controlli ±3%. 33/33 nominali, 6/8 varianti OK. E7± apre 1,23 mm su Schizzo 5, vincolo mancante. Copia con coincidenza e appoggio Schizzo 12 su E7, 8/8 OK, volumi nominali identici. Sweep 33, disaccordo UV al giunto NURBS. fk_tessellate allinea la coordinata costante dopo verifica 3D, diagonali sulla punta. Copia, CPU/CUDA 3 qualità 0 invertiti in cavità, contorni e solido intatti. test_tessellate, Linux Release app e runner, 718K 14CT Qt offscreen e mappa OK. Limiti float e coni nel rapporto.
 
@@ -102,7 +104,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 30/12 [Smusso](docs/smusso.md). Unificato con Raggio, 4 schede, gruppi, anteprima manuale, vertici a zero e lamine incrociate. Formato 113. Conico corretto, taglio rettilineo e distanza lungo il bordo. Release Linux, 21 sezioni, 47/87 mm³, 62+7 kernel, 38 CTest, Qt offscreen e mappa OK. Mouse e altri OS non provati. [Raggio 26/12](docs/raggio-selezione.md) Cesto e miniature, Linux 73+1 CT, GL virtuale.
 
-26/12 [Taglia superficie](docs/taglia-superficie.md). 107–109 più corpi, Conserva/Elimina e rifilo strumento, 255 combinazioni OK. Raccordo.prt ripristinava 6 corpi futuri a 7/21. Contesto storico e strumenti filtrati. Release Linux, Qt offscreen su 20 e 21 passaggi, 4/6 parti e Annulla OK. 65 CT (test_viewport -O0), mappa OK. Desktop fisico/Mac/Win aperti.
+26/12 [Taglia superficie](docs/taglia-superficie.md). 107–109 più corpi, Conserva/Elimina e rifilo strumento, 255 combinazioni OK. Raccordo.prt ripristinava 6 corpi futuri a 7/21. Contesto storico e strumenti filtrati. Linux Qt offscreen 20/21 passaggi, 4/6 parti e Annulla OK. 65 CT (test_viewport -O0), mappa OK. No fisico/Mac/Win.
 
 [Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).

@@ -5,6 +5,7 @@
 #include "cad_element_names.h"
 #include "cad_topology_ref.h"
 #include "fk_surface_tools.h"
+#include "fk_match_surface.h"
 #include "fk_surface_refit.h"
 #include "fk_surface_poles_constraints.h"
 #include "fk_surface_poles_conversion.h"
@@ -49,6 +50,71 @@ Kernel::FaceId resolveSurfacePoleFace(const Kernel::Body &body, const EdgePoint 
     const int context=std::min(int(face.loops.size()),0x7fff)|(std::min(edges,0xffff)<<15);
     return context==reference.context?exact:FaceId{};
 }
+Kernel::MatchBoundary resolveMatchBoundary(const Kernel::Body &body, const QVector<GeometryRef> &side,
+                                           const QVector<GeometryRef> &opposite) {
+    using namespace Kernel;
+    if (side.size()!=2) return {};
+    const auto &reference=side[1].point;
+    const auto a=resolveSurfacePoleFace(body,side[0].point);
+    // Su un Loft più giunti possono avere lo stesso nome e spostarsi
+    // insieme alle sezioni. Riconoscere il bordo condiviso dalle due facce.
+    if (opposite.size()==2 && side[1].index==opposite[1].index && reference.subshape>=0 &&
+        reference.subshape==opposite[1].point.subshape && !reference.name.isEmpty()) {
+        const auto b=resolveSurfacePoleFace(body,opposite[0].point);
+        const auto names=elementNamesOf(body);
+        if (!names || reference.name!=opposite[1].point.name ||
+            side[0].point.subshape==opposite[0].point.subshape) return {};
+        // Se una fusione lontana rinumera le facce, entrambi i vertici
+        // possono essere rimasti fermi. Ogni lato salva l'inizio della
+        // propria fin, così anche il verso del giunto viene verificato.
+        const auto anchored=[&](FinId fin, const EdgePoint &saved) {
+            const auto &vertex=body.vertex(body.fin(fin).vertex);
+            if (distance(vertex.point,{saved.x,saved.y,saved.z})>linearResolution()) return false;
+            const auto face=body.finFace(fin);
+            const auto current=faceReference(body,face,vertex.point);
+            if (current.geometry!=saved.geometry || current.context!=saved.context) return false;
+            if (saved.name.isEmpty()) return saved.subshape==face.index;
+            const auto ids=names->find(EntityKind::Face,saved.name.toStdString());
+            return std::find(ids.begin(),ids.end(),face.index)!=ids.end();
+        };
+        MatchBoundary pair, byEnds;
+        int pairs=0, ends=0;
+        for (int id : names->find(EntityKind::Edge,reference.name.toStdString())) {
+            const EdgeId candidate(id);
+            if (!body.contains(candidate)) continue;
+            const auto &edge=body.edge(candidate);
+            if (!edge.curve || int(edge.curve->type())!=reference.geometry ||
+                !body.contains(edge.forward) || !body.contains(edge.backward)) continue;
+            const auto f=body.finFace(edge.forward), g=body.finFace(edge.backward);
+            if (f==g) continue;
+            if ((f==a && g==b) || (f==b && g==a)) {
+                pair={a,candidate};
+                ++pairs;
+            }
+            for (auto fin : {edge.forward,edge.backward}) {
+                const auto back=fin==edge.forward ? edge.backward : edge.forward;
+                if (anchored(fin,side[0].point) && anchored(back,opposite[0].point)) {
+                    byEnds={body.finFace(fin),candidate};
+                    ++ends;
+                }
+            }
+        }
+        if (ends==1) return byEnds;
+        return pairs==1 ? pair : MatchBoundary{};
+    }
+    if (!a.valid()) return {};
+    TopologyReferenceResolution resolution;
+    const auto edge=resolveEdgeReference(body,reference,0.,ReferenceState::Same,&resolution);
+    if (!edge.valid()) return {};
+    if (resolution.method==TopologyResolutionMethod::Name) return {a,edge};
+    if (resolution.method!=TopologyResolutionMethod::Identity) return {};
+    if (reference.name.isEmpty()) return {a,edge};
+    const auto names=elementNamesOf(body);
+    if (!names) return {};
+    const auto ids=names->find(EntityKind::Edge,reference.name.toStdString());
+    if (std::find(ids.begin(),ids.end(),edge.index)==ids.end()) return {};
+    return {a,edge};
+}
 QByteArray surfaceBasisHash(const ForgeBody &body) {
     if (!body || body->faces().size() != 1)
         return {};
@@ -71,11 +137,11 @@ QByteArray surfaceBasisHash(const ForgeBody &body, Kernel::FaceId face) {
 }
 void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies) {
     if (body.surfaceTool.mode == 5) { buildSolidTrim(body,index,bodies); return; }
-    if (body.surfaceTool.mode >= 3) { buildSurfaceMapping(body,index,sketches,bodies); return; }
+    if (body.surfaceTool.mode == 3 || body.surfaceTool.mode == 4) { buildSurfaceMapping(body,index,sketches,bodies); return; }
     using namespace Kernel;
     try {
         const auto &p = body.surfaceTool;
-        require(p.mode >= 0 && p.mode <= 2, "Tipo di funzione superficie non valido.");
+        require((p.mode >= 0 && p.mode <= 2) || p.mode == 6, "Tipo di funzione superficie non valido.");
         Body result;
         BodyHistory history;
         const auto base = [&] {
@@ -84,7 +150,34 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
                     "Superficie sorgente non disponibile.");
             return bodies[body.firstBody].forgeBody;
         };
-        if (p.mode == 1) {
+        if (p.mode == 6) {
+            const auto source = base();
+            const auto boundary = [&](const QVector<GeometryRef> &refs, const QVector<GeometryRef> &other) {
+                require(refs.size()==2 && refs[0].kind==5 && refs[1].kind==4 && refs[0].index==refs[1].index,
+                        "Selezionare una faccia e un suo bordo per ciascun lato.");
+                const int owner = refs[0].index;
+                require(owner>=0 && owner<index && owner<bodies.size() && bodies[owner].forgeBody &&
+                        !bodies[owner].suppressed && bodies[owner].error.isEmpty(), "Supporto Match Surface non disponibile.");
+                const auto &stage = bodies[owner];
+                for (const auto &ref : refs)
+                    require(!ref.featureId || ref.featureId==stage.featureId, "Identità del supporto Match Surface cambiata.");
+                const auto &shape = *stage.forgeBody;
+                const auto resolved=resolveMatchBoundary(shape,refs,other);
+                require(resolved.face.valid() && resolved.edge.valid(), "Riferimento Match Surface perso o ambiguo.");
+                return resolved;
+            };
+            const auto moving = boundary(p.sources,p.targets), fixed = boundary(p.targets,p.sources);
+            require(body.firstBody==p.sources[0].index, "La faccia mobile non appartiene alla sorgente.");
+            const auto guide = bodies[p.targets[0].index].forgeBody;
+            MatchReport report;
+            result = matchSurface(*source,moving,*guide,fixed,{p.matchOrder,p.matchReverse,p.maximum,p.tolerance},&report,&history);
+            body.notice = QStringLiteral("G%1 · spostamento massimo dei poli %2 mm · scarto %3 mm")
+                .arg(p.matchOrder).arg(report.maxPoleShift,0,'g',5).arg(report.gap,0,'g',4);
+            if (p.matchOrder>=1) body.notice += QStringLiteral(" · normali %1°").arg(report.angle,0,'g',4);
+            if (p.matchOrder==2) body.notice += QStringLiteral(" · curvatura %1 mm⁻¹").arg(report.curvature,0,'g',4);
+            body.forgeBody = Kernel::publishBody(std::move(result));
+            registerDeclaredHistory(body.forgeBody, {source}, std::move(history));
+        } else if (p.mode == 1) {
             const auto family = [&](const QVector<GeometryRef> &refs) {
                 std::vector<PathSegment> curves;
                 for (const auto &ref : refs) {
@@ -208,7 +301,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
 }
 QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
     QJsonArray records;
-    bool hasProfiles = false;
+    bool hasProfiles = false, hasMatch = false;
     bool mapping=false, multiple=false, targetSet=false, rigid=false, quilt=false, flatten=false, linked=false, solidTrim=false, refit=false, poleFaces=false;
     for (int i = 0; i < bodies.size(); ++i) {
         const auto &b = bodies[i];
@@ -227,6 +320,10 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                                    {"basis", QString::fromLatin1(p.basis.toHex())},
                                    {"edits", edits},
                                    {"contacts", contacts}};
+        if (p.mode==6) {
+            hasMatch = true;
+            record["match"] = QJsonArray{p.matchOrder,p.matchReverse};
+        }
         if (!b.boundaryProfiles.isEmpty()) {
             QJsonArray profiles;
             for (const auto &profile : b.boundaryProfiles)
@@ -289,7 +386,7 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                (body.surfaceTool.refitU > 64 || body.surfaceTool.refitV > 64);
     });
     return records.isEmpty() ? QByteArray()
-                             : QJsonDocument(QJsonObject{{"schema", hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
+                             : QJsonDocument(QJsonObject{{"schema", hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
 }
 QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject> &output) {
     auto bodies = output;
@@ -299,7 +396,8 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             require(bytes.size() <= 4 * 1024 * 1024, "Estensioni superfici oltre4MiB.");
             QJsonParseError error;
             const auto root = QJsonDocument::fromJson(bytes, &error).object();
-            require(error.error == QJsonParseError::NoError && root.size() == 2 && (root["schema"].toDouble(-1) == 1 || root["schema"].toDouble(-1) == 2 || root["schema"].toDouble(-1) == 3 || root["schema"].toDouble(-1) == 4 || root["schema"].toDouble(-1) == 5 || root["schema"].toDouble(-1) == 6 || root["schema"].toDouble(-1) == 7 || root["schema"].toDouble(-1) == 8 || root["schema"].toDouble(-1) == 9 || root["schema"].toDouble(-1) == 10 || root["schema"].toDouble(-1) == 11 || root["schema"].toDouble(-1) == 12 || root["schema"].toDouble(-1) == 13 || root["schema"].toDouble(-1) == 14 || root["schema"].toDouble(-1) == 15 || root["schema"].toDouble(-1) == 16 || root["schema"].toDouble(-1) == 17) &&
+            require(error.error == QJsonParseError::NoError && root.size() == 2 &&
+                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=18 &&
                         root["features"].isArray(),
                     "Estensioni superfici danneggiate.");
             const auto integer = [](const QJsonValue &v, int low, int high) {
@@ -310,7 +408,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             for (const auto &entry : root["features"].toArray()) {
                 require(entry.isObject(), "Record superficie non valido.");
                 const auto o = entry.toObject();
-                require(o.size() == 7 + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
+                require(o.size() == 7 + int(o.contains("match")) + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
                 const int i = integer(o["index"], 0, bodies.size() - 1);
                 require(!present.contains(i), "Estensione superficie duplicata.");
                 present.insert(i);
@@ -318,7 +416,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                 require(b.feature == BodyFeature::SurfaceTools || b.feature == BodyFeature::FillSurface || b.feature == BodyFeature::BoundarySurface,
                         "Estensione su un tipo di funzione incompatibile.");
                 auto &p = b.surfaceTool;
-                p.mode = integer(o["mode"], 0, root["schema"].toInt()>=9?5:root["schema"].toInt()>=2?4:2);
+                p.mode = integer(o["mode"], 0, root["schema"].toInt()>=18?6:root["schema"].toInt()>=9?5:root["schema"].toInt()>=2?4:2);
                 p.poleSoft=false; p.poleRadiusU=3; p.poleRadiusV=6;
                 if(o.contains("influence")) {
                     require(root["schema"].toInt()>=15&&b.feature==BodyFeature::SurfaceTools&&p.mode==2&&o["influence"].isArray()&&o["influence"].toArray().size()==2,"Influenza poli incompatibile con funzione o schema.");
@@ -340,6 +438,13 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                     p.refitTolerance=fit[2].toDouble(NAN);
                     require(std::isfinite(p.refitTolerance)&&p.refitTolerance>=1e-7&&p.refitTolerance<=1000,"Scarto ricostruzione non valido.");
                 }
+                if (p.mode==6) {
+                    const auto match=o["match"].toArray();
+                    require(b.feature==BodyFeature::SurfaceTools && match.size()==2 && match[1].isBool(),
+                            "Parametri Match Surface assenti o danneggiati.");
+                    p.matchOrder=integer(match[0],0,2);
+                    p.matchReverse=match[1].toBool();
+                } else require(!o.contains("match"),"Parametri Match Surface su un altro comando.");
                 if(p.mode==5) {
                     const auto sides=o["trimSides"].toArray();
                     require(root["schema"].toInt()>=9&&sides.size()==2&&sides[0].isBool()&&sides[1].isBool(),"Taglio tra superfici senza schema9 o lati validi.");
@@ -442,7 +547,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                     for(const auto &value:o[key].toArray()) {
                         require(value.isArray()&&value.toArray().size()==11,"Riferimento superficie incompleto.");
                         const auto a=value.toArray();GeometryRef r;r.kind=integer(a[0],1,11);
-                        require(source?(r.kind==5||(p.mode==4&&r.kind==11)):(r.kind==1||r.kind==5||r.kind==8||(r.kind==11&&p.mode==4&&p.mappingQuilt&&refs.size()==1&&root["schema"].toInt()>=8)),"Tipo di riferimento superficie non valido.");
+                        require(p.mode==6 ? (r.kind==4 || r.kind==5) : source?(r.kind==5||(p.mode==4&&r.kind==11)):(r.kind==1||r.kind==5||r.kind==8||(r.kind==11&&p.mode==4&&p.mappingQuilt&&refs.size()==1&&root["schema"].toInt()>=8)),"Tipo di riferimento superficie non valido.");
                         r.index=integer(a[1],0,r.kind==1?2:i-1);bool valid=false;
                         require(a[2].isString(),"Identita' sorgente assente.");r.featureId=a[2].toString().toULongLong(&valid);
                         require(valid&&QString::number(r.featureId)==a[2].toString(),"Identita' sorgente non valida.");
@@ -484,6 +589,14 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                             require(p.targets.size()==2||(p.mode==4&&root["schema"].toInt()>=4),"Destinazioni multiple senza schema4.");
                             for(int target=2;target<p.targets.size();++target)require(p.targets[target].kind==5,"Destinazione multipla non faccia.");
                         }
+                    if (p.mode==6) {
+                        const auto pair = [](const QVector<GeometryRef> &refs) {
+                            return refs.size()==2 && refs[0].kind==5 && refs[1].kind==4 && refs[0].index==refs[1].index &&
+                                refs[0].featureId==refs[1].featureId && refs[0].point.subshape>=0 && refs[1].point.subshape>=0;
+                        };
+                        require(pair(p.sources) && pair(p.targets) && b.firstBody==p.sources.front().index &&
+                                p.edits.isEmpty() && p.basis.isEmpty(), "Riferimenti Match Surface non validi.");
+                    }
                     if(p.mode==5)require(p.targets.size()==2&&p.targets[0].kind==5&&p.targets[1].kind==5&&p.sources.isEmpty(),"Taglio tra superfici senza due facce valide.");
                     if (p.mode == 0)
                         require(b.blendEdges.size() == 1 && b.extentRef.kind >= 0, "Estensione senza bordo o destinazione.");

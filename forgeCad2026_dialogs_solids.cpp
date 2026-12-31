@@ -810,6 +810,7 @@ bool extrusionDialog(QMainWindow *window, CadViewport *viewport, const QString &
     form->addRow(QString(), operation.automatic);
     form->addRow(QString(), autoBox);
     form->addRow(QStringLiteral("Solidi:"), bodyRow);
+    addPreviewInspection(viewport, dialog, form);
     auto *status = new FunctionMessage(&dialog);
     status->setObjectName(QStringLiteral("extrusionStatus"));
     status->setMinimumWidth(280);
@@ -2437,6 +2438,7 @@ bool revolutionDialog(QWidget *parent, CadViewport *viewport, const QString &tit
     form->addRow(QString(), operation.automatic);
     form->addRow(QString(), autoBox);
     form->addRow(QStringLiteral("Solidi:"), bodyRow);
+    addPreviewInspection(viewport, dialog, form);
     PreviewScope scope(viewport, dialog, form, replaced);
     scope.finished = [&] { operation.showResult(viewport->previewMergeOperation()); };
     const bool initiallyReversed = reverseBox->isChecked();

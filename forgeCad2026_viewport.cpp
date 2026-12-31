@@ -70,6 +70,7 @@ CadViewport::CadViewport(QWidget *parent) : QWidget(parent) {
 
 CadViewport::~CadViewport() {
     stopWheelZoom();
+    invalidatePreviewLines();
     clearFeatureHandle();
     cancelPreviewJob();
     cancelFeatureHighlightJobs();

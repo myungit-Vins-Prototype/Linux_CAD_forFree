@@ -1,7 +1,8 @@
-#include "cad_shape_analysis.h"
+#include "cad_shape_analysis_internal.h"
 #include "fk_topology.h"
 #include "fk_surface_algo.h"
 #include "fk_tessellate.h"
+#include "fk_cancel.h"
 #include <algorithm>
 #include <cmath>
 namespace ForgeCad {
@@ -36,7 +37,7 @@ bool curveCurvature(const Curve<3> &c, double t, Vec3 &p, Vec3 &k) {
     } catch (const std::exception &) { return false; }
 }
 static QVector3D qt(const Vec3 &p) { return {float(p.x()),float(p.y()),float(p.z())}; }
-static const QVector4D gray(.5f,.5f,.5f,1), red(1,.15f,.12f,1), amber(1,.65f,.05f,1), green(.15f,.9f,.35f,1), blue(.1f,.45f,1,1);
+static const QVector4D gray(.5f,.5f,.5f,1), amber(1,.65f,.05f,1), green(.15f,.9f,.35f,1), blue(.1f,.45f,1,1);
 bool surfaceIsoCurvature(const Surface &surface, double u, double v, bool varyU, bool normalOnly,
                          Vec3 &point, Vec3 &curvature) {
     try {
@@ -105,7 +106,7 @@ static void validateAnalysisFace(const ForgeBody &body, int faceId) {
     if (faceId>=0 && (!body || !body->contains(FaceId(faceId))))
         throw std::invalid_argument("La faccia scelta non appartiene al corpo risultante");
 }
-static bool touchesAnalysisFace(const Body &body, const Edge &edge, int faceId) {
+bool touchesAnalysisFace(const Body &body, const Edge &edge, int faceId) {
     if (faceId<0) return true;
     for (const auto fin : {edge.forward,edge.backward})
         if (body.contains(fin) && body.finFace(fin).index==faceId) return true;
@@ -119,6 +120,11 @@ ShapeAnalysis analyzeSurfaceComb(const ExtrusionObject &object, double scale, co
     validateAnalysisFace(object.forgeBody, options.faceId);
     TessellationOptions tessellation;
     if (options.faceId>=0) tessellation.faces.push_back(FaceId(options.faceId));
+    else if (!options.visibleFaces.isEmpty()) {
+        for (int id : options.visibleFaces)
+            if (object.forgeBody->contains(FaceId(id))) tessellation.faces.push_back(FaceId(id));
+        if (tessellation.faces.empty()) return out;
+    }
     tessellation.threads = 1;
     const auto mesh = tessellate(*object.forgeBody, tessellation);
     struct Sample { Vec3 point, curvature; bool first; int family; };
@@ -127,6 +133,7 @@ ShapeAnalysis analyzeSurfaceComb(const ExtrusionObject &object, double scale, co
     double maximum[2] = {};
     const int density = std::clamp(options.samples, 4, 200);
     for (const auto &faceMesh : mesh.faces) {
+        cancellationPoint();
         if (faceMesh.parameters.empty() || faceMesh.triangles.empty()) continue;
         const auto &face = object.forgeBody->face(faceMesh.face);
         if (!face.surface) { ++missing; continue; }
@@ -137,6 +144,7 @@ ShapeAnalysis analyzeSurfaceComb(const ExtrusionObject &object, double scale, co
         for (int family = 0; family < 2; ++family) {
             const int count = std::clamp(family == 0 ? options.uLines : options.vLines, 0, 40);
             for (int line = 0; line < count; ++line) {
+                cancellationPoint();
                 const double fixed = low[family] + (high[family]-low[family])*(line+1)/(count+1);
                 for (const Interval &span : isoIntervals(faceMesh, family, fixed)) {
                     const auto breaks = family == 0 ? face.surface->vBreakpoints(span) : face.surface->uBreakpoints(span);
@@ -238,41 +246,7 @@ ShapeAnalysis analyzeShape(const ExtrusionObject &object, int mode, double scale
         }
         out.report << QStringLiteral("Curvatura massima campionata: %1 mm⁻¹. Lunghezza denti = curvatura × %2 mm².").arg(maxK,0,'g',5).arg(scale);
     } else if(object.forgeBody && mode==3) {
-        const auto &body=*object.forgeBody;
-        for (auto id:body.edges()) {
-            const auto &e=body.edge(id); if(!e.curve || !touchesAnalysisFace(body,e,faceId)) continue;
-            ShapeAnalysis::Border border; border.color=gray;
-            double maxAngle=0, maxDelta=0; int valid=0; bool gap=false;
-            const bool paired=body.contains(e.forward) && body.contains(e.backward)
-                && body.contains(body.finFace(e.forward)) && body.contains(body.finFace(e.backward));
-            for(int i=0;i<=32;++i) {
-                const double t=e.range.lo+(e.range.hi-e.range.lo)*i/32.0;
-                border.points.append(qt(e.curve->point(t)));
-                if(!paired || i==0 || i==32) continue;
-                const auto &f1=body.fin(e.forward), &f2=body.fin(e.backward);
-                const auto &s1=body.face(body.finFace(e.forward)), &s2=body.face(body.finFace(e.backward));
-                if(!f1.pcurve || !f2.pcurve || !s1.surface || !s2.surface) continue;
-                const Vec2 uv1=f1.pcurve->point(t), uv2=f2.pcurve->point(t);
-                SurfaceCurvature a,b;
-                if(!surfaceCurvature(*s1.surface,uv1.x(),uv1.y(),a) || !surfaceCurvature(*s2.surface,uv2.x(),uv2.y(),b)) continue;
-                gap |= distance(s1.surface->point(uv1.x(),uv1.y()),s2.surface->point(uv2.x(),uv2.y()))>1e-5;
-                const double alignment=dot(a.normal,b.normal), sign=alignment<0?-1:1;
-                const double angle=std::acos(std::clamp(std::abs(alignment),0.0,1.0))*180/kPi;
-                double delta=0;
-                for(int r=0;r<3;++r) for(int c=0;c<3;++c) delta+=std::pow(a.tensor[r][c]-sign*b.tensor[r][c],2);
-                maxAngle=std::max(maxAngle,angle); maxDelta=std::max(maxDelta,std::sqrt(delta)); ++valid;
-            }
-            QString state=QStringLiteral("bordo libero / non valutabile");
-            if(paired && valid==31) {
-                if(gap) { border.color=red; state=QStringLiteral("scarto di posizione > 0,00001 mm"); }
-                else if(maxAngle>angleTolerance) {border.color=red; state=QStringLiteral("salto di tangenza");}
-                else if(maxDelta>curvatureTolerance) {border.color=amber; state=QStringLiteral("salto di curvatura");}
-                else {border.color=green; state=QStringLiteral("regolare nei campioni");}
-            } else if(paired) ++missing;
-            out.borders.append(border);
-            out.report << QStringLiteral("E%1: %2; angolo %3°; Δcurvatura %4 mm⁻¹ (%5/31 campioni)")
-                .arg(id.index).arg(state).arg(maxAngle,0,'g',4).arg(maxDelta,0,'g',4).arg(valid);
-        }
+        return analyzeJoints(object,angleTolerance,curvatureTolerance,faceId);
     } else if(object.forgeBody && (mode==1 || mode==2)) {
         const auto &d=object.display;
         double maxK=0;

@@ -33,8 +33,209 @@ class PoleNumberDelegate final : public QStyledItemDelegate {
     }
 };
 } // namespace
+// Un bordo condiviso ha due usi. La scelta contiene sempre la faccia
+// associata, così invertire i lati non dipende dall'ordine delle fin.
+static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced,
+                               ExtrusionObject definition, const std::function<QString(const ExtrusionObject &)> &apply) {
+    using namespace ForgeCad;
+    using namespace Kernel;
+    auto &params = definition.surfaceTool;
+    definition.operation = -1;
+    const auto &objects = viewport->extrusions();
+    const int owner = replaced<0 ? objects.size() : replaced;
+    const auto bodies = operandBodies(viewport,replaced,{definition.firstBody,params.targets.value(0).index},
+                                     [](const ExtrusionObject &d){return bool(d.forgeBody);});
+    struct Choice { int index; FaceId face; EdgeId edge; };
+    QVector<Choice> choices;
+    QStringList names;
+    for (int i : bodies) {
+        const auto &shape = *objects[i].forgeBody;
+        const QString label = resultBodyLabel(viewport,i);
+        for (auto e : shape.edges()) {
+            const auto &edge = shape.edge(e);
+            if (!edge.curve) continue;
+            for (auto fin : {edge.forward,edge.backward}) {
+                if (!shape.contains(fin)) continue;
+                const auto f = shape.finFace(fin);
+                if (shape.face(f).surface->type()!=SurfaceType::BSpline) continue;
+                choices.append({i,f,e});
+                names.append(QStringLiteral("%1 · F%2 / E%3").arg(label).arg(f.index).arg(e.index));
+            }
+        }
+    }
+    FunctionDialogPanel dialog(window);
+    dialog.setObjectName("surfaceMatchDialog");
+    dialog.setSizeIdentity("match-surface");
+    dialog.setProperty("ribbonCommand","surfaceMatchAction");
+    dialog.setWindowTitle(title);
+    dialog.setMinimumWidth(470);
+    setDisplayLengthUnit(viewport->lengthUnit(),&dialog);
+    auto *form = dialog.createScrollableForm();
+    addPreviewInspection(viewport,dialog,form);
+    auto *help = new QLabel(QStringLiteral("Scegli un bordo naturale completo per ciascuna faccia NURBS. "
+        "La prima faccia si adatta alla seconda, che resta fissa."),&dialog);
+    help->setWordWrap(true);
+    form->addRow(help);
+    QComboBox *sides[2];
+    QPushButton *pick[2];
+    const auto find = [&](int index, FaceId face, EdgeId edge) {
+        for (int k=0; k<choices.size(); ++k)
+            if (choices[k].index==index && choices[k].face==face && choices[k].edge==edge) return k;
+        return -1;
+    };
+    for (int k : {0,1}) {
+        auto *box = sides[k] = new QComboBox(&dialog);
+        box->setObjectName(k ? "matchFixed" : "matchMoving");
+        box->setPlaceholderText(k ? QStringLiteral("Faccia fissa e bordo") : QStringLiteral("Faccia mobile e bordo"));
+        box->addItems(names);
+        const auto &refs = k ? params.targets : params.sources;
+        int row = -1;
+        if (refs.size()==2 && bodies.contains(refs[0].index) && refs[1].index==refs[0].index) {
+            const int index = refs[0].index;
+            const auto &shape = *objects[index].forgeBody;
+            const auto saved=resolveMatchBoundary(shape,refs,k ? params.sources : params.targets);
+            row = find(index,saved.face,saved.edge);
+        }
+        box->setCurrentIndex(row);
+        pick[k] = new QPushButton(k ? QStringLiteral("Bordo fisso") : QStringLiteral("Bordo mobile"),&dialog);
+        configurePickStep(pick[k]);
+        form->addRow(pick[k],box);
+    }
+    auto *swap = new QPushButton(QStringLiteral("Scambia mobile e fisso"),&dialog);
+    form->addRow(swap);
+    auto *level = new QComboBox(&dialog);
+    level->setObjectName("matchOrder");
+    level->addItems({QStringLiteral("G0 · Posizione"),QStringLiteral("G1 · Tangenza"),QStringLiteral("G2 · Curvatura")});
+    level->setCurrentIndex(params.matchOrder);
+    form->addRow(QStringLiteral("Continuità"), level);
+    auto *reverse = new QCheckBox(QStringLiteral("Inverti corrispondenza degli estremi"),&dialog);
+    reverse->setObjectName("matchReverse");
+    reverse->setChecked(params.matchReverse);
+    form->addRow(reverse);
+    auto *limit = new ExpressionSpinBox(&dialog);
+    limit->setObjectName("matchLimit");
+    limit->setDecimals(6);
+    limit->setRange(1e-6,1e6);
+    limit->setValue(params.maximum);
+    limit->setKeyboardTracking(false);
+    form->addRow(QStringLiteral("Spostamento massimo poli"),limit);
+    auto *info = new FunctionMessage(&dialog);
+    info->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    form->addRow(info);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    dialog.layout()->addWidget(buttons);
+    PreviewScope preview(viewport,dialog,form,replaced);
+    int picking = -1;
+    auto *ok = buttons->button(QDialogButtonBox::Ok);
+    const auto stop = [&] {
+        picking = -1;
+        viewport->cancelReferencePick();
+        viewport->setPickBodies({});
+    };
+    const auto references = [&](Choice c) {
+        const auto &stage = objects[c.index];
+        const auto &shape = *stage.forgeBody;
+        const auto &edge = shape.edge(c.edge);
+        const auto point = edge.curve->point(edge.range.lo+.5*edge.range.length());
+        GeometryRef f,e;
+        f.kind=5; e.kind=4;
+        f.index=e.index=c.index;
+        f.featureId=e.featureId=stage.featureId;
+        const auto fin=shape.contains(edge.forward) && shape.finFace(edge.forward)==c.face ? edge.forward : edge.backward;
+        f.point=faceReference(shape,c.face,shape.vertex(shape.fin(fin).vertex).point);
+        e.point=edgeReference(shape,c.edge,point);
+        return QVector<GeometryRef>{f,e};
+    };
+    const auto refresh = [&] {
+        const int i=sides[0]->currentIndex(), j=sides[1]->currentIndex();
+        const bool complete=i>=0 && j>=0 && (choices[i].index!=choices[j].index || choices[i].face!=choices[j].face);
+        swap->setEnabled(complete);
+        ok->setEnabled(complete && picking<0);
+        params.sources=i>=0 ? references(choices[i]) : QVector<GeometryRef>{};
+        params.targets=j>=0 ? references(choices[j]) : QVector<GeometryRef>{};
+        viewport->setReferenceMarks(params.sources+params.targets);
+        if (!complete || picking>=0) {
+            viewport->clearPreview();
+            info->setText(choices.isEmpty() ? QStringLiteral("Nessuna faccia NURBS disponibile.") :
+                picking>=0 ? QStringLiteral("Scegli il bordo nella vista.") :
+                QStringLiteral("Seleziona due facce diverse e i rispettivi bordi."));
+            return;
+        }
+        definition.firstBody=choices[i].index;
+        params.matchOrder=level->currentIndex();
+        params.matchReverse=reverse->isChecked();
+        params.maximum=limit->value();
+        info->setText(QStringLiteral("Verifica del giunto in corso…"));
+        preview.request(definition);
+    };
+    preview.finished = [&] {
+        if (picking<0 && viewport->previewGeometry()) info->setText(viewport->previewNotice());
+        else if (!viewport->previewError().isEmpty()) info->setText(viewport->previewError());
+    };
+    for (int k : {0,1}) {
+        QObject::connect(sides[k],&QComboBox::currentIndexChanged,&dialog,[&,k](int i) {
+            stop();
+            if (k==0 && i>=0 && sides[1]->currentIndex()<0) {
+                for (int j=0; j<choices.size(); ++j)
+                    if (choices[j].index==choices[i].index && choices[j].edge==choices[i].edge &&
+                        choices[j].face!=choices[i].face) {
+                        QSignalBlocker block(sides[1]);
+                        sides[1]->setCurrentIndex(j);
+                        break;
+                    }
+            }
+            refresh();
+        });
+        QObject::connect(pick[k],&QPushButton::clicked,&dialog,[&,k] {
+            stop();
+            picking=k;
+            refresh();
+            viewport->setPickBodies(bodies);
+            const auto error=viewport->beginReferencePick(DatumRoleCurve|DatumRoleLine,owner);
+            if (!error.isEmpty()) {stop(); refresh(); info->setText(error);}
+        });
+    }
+    viewport->setReferencePickCallback([&](bool accepted,GeometryRef ref) {
+        const int k=picking;
+        stop();
+        if (!accepted || k<0) {refresh();return;}
+        const int index=ref.kind==4 ? resultBodyForPick(viewport,bodies,ref.index) : -1;
+        const auto edge=index<0 ? EdgeId{} : resolveEdgeReference(*objects[index].forgeBody,ref.point,0.);
+        const int other=sides[1-k]->currentIndex();
+        for (int i=0; i<choices.size(); ++i) {
+            const auto &c=choices[i];
+            if (c.index!=index || c.edge!=edge) continue;
+            if (other>=0 && choices[other].index==index && choices[other].face==c.face) continue;
+            if (sides[k]->currentIndex()==i) refresh();
+            else sides[k]->setCurrentIndex(i);
+            return;
+        }
+        refresh();
+        info->setText(QStringLiteral("Scegli il bordo di una faccia NURBS diversa."));
+    });
+    QObject::connect(swap,&QPushButton::clicked,&dialog,[&] {
+        stop();
+        QSignalBlocker a(sides[0]),b(sides[1]);
+        const int i=sides[0]->currentIndex();
+        sides[0]->setCurrentIndex(sides[1]->currentIndex());
+        sides[1]->setCurrentIndex(i);
+        refresh();
+    });
+    QObject::connect(level,&QComboBox::currentIndexChanged,&dialog,refresh);
+    QObject::connect(reverse,&QCheckBox::toggled,&dialog,refresh);
+    QObject::connect(limit,&QDoubleSpinBox::valueChanged,&dialog,refresh);
+    refresh();
+    const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&] {return apply(definition);});
+    viewport->setReferencePickCallback({});
+    stop();
+    viewport->setReferenceMarks({});
+    return accepted;
+}
+
 bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString &title, int replaced, const ExtrusionObject &initial,
                        const std::function<QString(const ExtrusionObject &)> &apply) {
+    if (initial.surfaceTool.mode == 6) return matchSurfaceDialog(window,viewport,title,replaced,initial,apply);
     if (initial.surfaceTool.mode == 5) return trimDialog(window,viewport,title,replaced,initial,apply);
     if (initial.surfaceTool.mode >= 3) return surfaceMappingDialog(window,viewport,title,replaced,initial,apply);
     using namespace ForgeCad;
@@ -61,6 +262,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     dialog.setModal(false);
     dialog.setMinimumWidth(mode == 2 ? 580 : 440);
     auto *form = dialog.createScrollableForm();
+    addPreviewInspection(viewport, dialog, form);
     PreviewScope preview(viewport, dialog, form, replaced);
     auto *status = new FunctionMessage(&dialog);
     status->setObjectName("surfaceToolStatus");

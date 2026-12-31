@@ -421,6 +421,8 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
         }
     } else if (drawingPreview) {
         const auto style = previewRenderStyle();
+        if (style.zebra)
+            frame.lighting.zebraDirectionFrequency = {std::cos(style.zebraAngle), std::sin(style.zebraAngle), style.zebraFrequency, 0.0f};
         const auto &retained = preview_.retainedDisplay;
         if (style.displayMode != 0)
             addFaces(frame, retained, Pass::Faces, rgba(style.retainedColor), clip);
@@ -437,8 +439,9 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
             if (style.displayMode != 0) {
                 const QVector4D color(0.95f, 0.66f, 0.28f, style.transparent ? 0.42f : 1.0f);
                 if (style.nearestSurface) addFaces(frame, display, Pass::PreviewDepth, color, clip, Material::Standard, -1, model);
-                addFaces(frame, display, facePass, color, clip, Material::Standard, -1, model);
+                addFaces(frame, display, facePass, color, clip, style.zebra ? Material::Zebra : Material::Standard, -1, model);
             }
+            if (style.inspection) return;
             const QVector4D stroke(1.0f, 0.88f, 0.62f, 1.0f);
             if (bgfxStrokes && preview_.definition.feature == BodyFeature::ExtractedCurve)
                 addExtractedEdges(display, stroke, 3.5f);
@@ -460,6 +463,21 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
         addPreview(previewDragVisible_ ? previewDragDisplay_ : preview_.display);
         if (!previewDragVisible_)
             for (const auto &part : preview_.additionalDisplays) addPreview(part);
+        if (style.inspection) {
+            const Pass pass = previewInspection_.through ? Pass::Overlay : Pass::AnalysisLines;
+            auto &segments = frame.geometry[size_t(pass)];
+            const auto first = segments.size();
+            addAnalysisVertices(frame, previewLines_.grid, pass, clip);
+            addAnalysisVertices(frame, previewLines_.lines, pass, clip);
+            // Come i bordi esatti, anche le linee possono cadere dietro
+            // le corde della mesh. Compensa solo la profondità di disegno.
+            if (bgfxStrokes && !previewInspection_.through) {
+                for (auto i = first; i < segments.size(); ++i) {
+                    segments[i].key.source = GeometryKey::Source::FaceEdges;
+                    segments[i].edgeBias = ForgeCad::Gui::meshEdgeBias(preview_.display, pickTolerance(1.), frame.faceEdgeWidth);
+                }
+            }
+        }
     }
     if (latticePreview) {
         const QColor retained = meshColorForFeature(latticeTrialSource_), trial(247, 158, 70);

@@ -1,3 +1,4 @@
+#include "fk_match_surface.h"
 #include "surface_tools_fixture.h"
 #include "fk_test.h"
 #include "fk_surface_refit.h"
@@ -302,4 +303,68 @@ FK_TEST(SurfacePolesPreserveDeclaredVertexTolerance) {
     valid(edited);
     FK_CHECK(edited.vertex(vertex).tolerance==source.vertex(vertex).tolerance);
     FK_CHECK(edited.edge(edge).tolerance==source.edge(edge).tolerance);
+}
+
+FK_TEST(MatchSurfaceOrdersAndGuards) {
+    const Body source = surface_fixture::patch(true);
+    const auto plane = surface_fixture::patch();
+    // Guida curva e disgiunta. Spostare la prima fila agisce su G0,
+    // le due file successive cambiano separatamente pendenza e curvatura.
+    std::vector<SurfacePoleChange> edits;
+    for (int j=0; j<4; ++j) {
+        edits.push_back({1,j,{0,0,.2}});
+        edits.push_back({2,j,{0,0,.6}});
+    }
+    const auto guide = transformBody(editSheetPoles(plane,edits),Transform3::translation({10.,0,.15}));
+    const MatchBoundary a{source.faces().front(),surface_fixture::edgeNear(source,{10,5,0})};
+    const MatchBoundary b{guide.faces().front(),surface_fixture::edgeNear(guide,{10,5,.15})};
+    const auto target = guide.face(b.face).surface;
+    for (int order=0; order<=2; ++order) {
+        MatchOptions options;
+        options.order=order;
+        MatchReport report;
+        auto body = matchSurface(source,a,guide,b,options,&report);
+        valid(body);
+        FK_CHECK(body.face(a.face).loops.size()==2);
+        FK_CHECK(guide.face(b.face).surface==target);
+        FK_CHECK(report.maxPoleShift>0 && report.maxPoleShift<=options.maxPoleShift);
+        for (double t : {0.,.37,1.}) {
+            Vec3 x[9],y[9];
+            const auto s=body.face(a.face).surface;
+            s->evaluate(1,t,2,x);
+            target->evaluate(0,t,2,y);
+            FK_CHECK(distance(x[0],y[0])<1e-10);
+            const auto na=normalized(cross(x[3],x[1])), nb=normalized(cross(y[3],y[1]));
+            const double tangent=norm(cross(na,nb));
+            FK_CHECK(order ? tangent<1e-10 : tangent>.01);
+            const double bend=std::abs(dot(x[6],na)/squaredNorm(x[3])-dot(y[6],nb)/squaredNorm(y[3]));
+            FK_CHECK(order==2 ? bend<1e-10 : bend>1e-4);
+            FK_CHECK(distance(s->point(0,t),source.face(a.face).surface->point(0,t))<1e-10);
+        }
+    }
+    MatchOptions limits;
+    limits.maxPoleShift=.01;
+    FK_CHECK_THROWS(matchSurface(source,a,guide,b,limits));
+    limits.maxPoleShift=100;
+    limits.reverse=true;
+    FK_CHECK_THROWS(matchSurface(source,a,guide,b,limits));
+    const MatchBoundary hole{a.face,surface_fixture::edgeNear(source,{3,5,0})};
+    FK_CHECK_THROWS(matchSurface(source,hole,guide,b,limits));
+    FK_CHECK_THROWS(matchSurface(source,a,source,a,limits));
+    limits.order=3;
+    FK_CHECK_THROWS(matchSurface(source,a,guide,b,limits));
+}
+
+FK_TEST(MatchSurfaceSharedEdge) {
+    const auto strip=surface_fixture::strip();
+    const auto edge=surface_fixture::edgeNear(strip,{10,5,0});
+    const auto &e=strip.edge(edge);
+    const auto moving=strip.finFace(e.forward), fixed=strip.finFace(e.backward);
+    const auto support=strip.face(fixed).surface;
+    MatchReport r;
+    const auto matched=matchSurface(strip,{moving,edge},strip,{fixed,edge},{2,false,1.,1.e-6},&r);
+    valid(matched);
+    FK_CHECK(r.gap<1.e-12 && r.angle<1.e-9 && r.curvature<1.e-9);
+    FK_CHECK(matched.face(fixed).surface==support);
+    FK_CHECK(!matched.isLaminar(edge) && matched.faces().size()==3);
 }

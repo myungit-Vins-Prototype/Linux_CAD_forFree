@@ -2955,6 +2955,7 @@ static void solidTrims() {
             auto *dialog = window.findChild<QDialog *>("sweepDialog");
             try {
                 require(dialog && view.referencePicking(), "sweep: grab attivo all'apertura");
+                checkInspectionPanel(dialog);
                 const auto *preview = dialog->findChild<QPlainTextEdit *>("functionPreviewMessage");
                 const auto waiting = [&] {
                     return preview && preview->toPlainText() == QStringLiteral("in attesa dei riferimenti")
@@ -3205,6 +3206,7 @@ static void solidTrims() {
             auto *dialog=window.findChild<QDialog *>("loftDialog");
             try {
                 require(dialog,"loft dialog open");
+                checkInspectionPanel(dialog);
                 auto *list=dialog->findChild<QListWidget *>("loftSections");
                 require(list && list->count()==2,"mixed edge and sketch sections restored in order");
                 require(view.referencePicking() && list->property("functionPickActive").toBool(),
@@ -3436,6 +3438,7 @@ static void solidTrims() {
                 auto *dialog = window.findChild<QDialog *>("boundaryDialog");
                 try {
                     require(dialog, "pannello Superficie tra curve");
+                checkInspectionPanel(dialog);
                     auto *common = dialog->findChild<QComboBox *>("boundaryContinuity");
                     require(common && common->currentIndex() == 0, "Coons G0 predefinita");
                     common->setCurrentIndex(1);
@@ -3495,6 +3498,7 @@ static void solidTrims() {
             auto *dialog=window.findChild<QDialog *>("fillDialog");
             try {
                 require(dialog,"fill dialog open");
+                checkInspectionPanel(dialog);
                 auto *list=dialog->findChild<QListWidget *>("fillContactFaces");
                 auto *influence=dialog->findChild<QDoubleSpinBox *>("fillFaceInfluence");
                 require(list && influence && list->count()==4,"four independently editable supports");
@@ -6478,6 +6482,83 @@ static void solidTrims() {
         }
     }
 
+    static void checkInspectionPanel(QDialog *panel) {
+        auto *modes = panel->findChild<QComboBox *>("previewCurvature");
+        auto *zebra = panel->findChild<QCheckBox *>("previewZebra");
+        require(modes && modes->count() == 3 && !modes->currentIndex() && zebra && !zebra->isChecked(),
+                "controlli di analisi in anteprima, spenti all'apertura");
+    }
+
+    static void previewInspectionUi(CadViewport &view, bool render) {
+        using Frame = ForgeCad::Gui::ViewportFrame;
+        using Pass = Frame::Pass;
+        using Options = ForgeCad::PreviewInspectionOptions;
+        const auto wait = [](auto complete) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!complete() && timer.elapsed() < 10000) {
+                QApplication::processEvents();
+                QThread::msleep(2);
+            }
+            require(complete(), "anteprima e analisi terminate");
+        };
+        QDialog dialog;
+        auto *form = new QFormLayout(&dialog);
+        addPreviewInspection(&view, dialog, form);
+        checkInspectionPanel(&dialog);
+        {
+            PreviewScope preview(&view,dialog,form,1);
+            auto scaled = view.extrusions_[1];
+            preview.request(scaled);
+            wait([&] { return view.preview_.valid; });
+            const auto body = view.preview_.geometry;
+            const auto generation = view.preview_.generation;
+            auto *zebra = dialog.findChild<QCheckBox *>("previewZebra");
+            auto *lines = dialog.findChild<QComboBox *>("previewCurvature");
+            auto *through = dialog.findChild<QCheckBox *>("previewLinesThrough");
+            auto *angle = dialog.findChild<QSpinBox *>("previewZebraAngle");
+            auto *freq = dialog.findChild<QSpinBox *>("previewZebraFrequency");
+            require(body && through && angle && freq, "controlli e risultato presenti");
+            zebra->setChecked(true);
+            angle->setValue(90);
+            freq->setValue(17);
+            auto frame = view.buildViewportFrame();
+            const auto &faces = frame.geometry[size_t(Pass::Faces)];
+            require(std::any_of(faces.begin(),faces.end(),[](const auto &g){return g.key.material == Frame::Material::Zebra;})
+                    && frame.lighting.zebraDirectionFrequency.y() > .99f && frame.lighting.zebraDirectionFrequency.z() == 17,
+                    "zebra opaca e direzione in anteprima");
+            lines->setCurrentIndex(1);
+            wait([&] { return !view.previewLines_.lines.isEmpty(); });
+            require(!view.buildViewportFrame().geometry[size_t(Pass::AnalysisLines)].isEmpty(), "linee principali con profondità");
+            const auto *vertices = view.previewLines_.lines.constData();
+            through->setChecked(true);
+            angle->setValue(30);
+            require(!view.buildViewportFrame().geometry[size_t(Pass::Overlay)].isEmpty() &&
+                    vertices == view.previewLines_.lines.constData() && !view.previewLinesCancel_,
+                    "angolo zebra e trasparenza non rigenerano le linee");
+            if (render) require(!view.grabFramebuffer().isNull(), "fotogramma con zebra e linee");
+            lines->setCurrentIndex(2);
+            wait([&] { return !view.previewLines_.grid.isEmpty(); });
+            require(view.preview_.generation == generation && view.preview_.geometry == body, "analisi senza ricostruire il corpo");
+            scaled.scaleFactor = 3;
+            preview.request(scaled);
+            require(view.previewLines_.lines.isEmpty(), "nessuna linea della revisione precedente");
+            wait([&] { return view.preview_.valid && !view.previewLines_.grid.isEmpty(); });
+            require(view.preview_.geometry != body, "aggiornamento della forma in anteprima");
+            preview.request(view.extrusions_[1]);
+            wait([&] {return !view.previewLines_.grid.isEmpty();});
+            lines->setCurrentIndex(1);
+            require(view.previewInspection_.lines == Options::Lines::Principal, "scelta memorizzata durante il pannello");
+            view.clearPreview();
+            require(view.previewLines_.grid.isEmpty() && !view.previewLinesCancel_, "riferimenti incompleti annullano il calcolo");
+            preview.request(view.extrusions_[1]);
+            wait([&] { return !view.previewLines_.lines.isEmpty(); });
+            lines->setCurrentIndex(2);
+        }
+        require(!view.previewInspection_.enabled() && !view.previewLinesCancel_ && view.previewLines_.lines.isEmpty()
+                && view.shapeAnalysisMode_ == -1, "chiusura pannello senza linee residue");
+    }
+
     static void shapeAnalysisUi(bool render) {
         QMainWindow window;
         auto *v=new CadViewport(&window); window.setCentralWidget(v); window.resize(1000,750);
@@ -6487,6 +6568,8 @@ static void solidTrims() {
         ExtrusionObject scaled; scaled.feature=BodyFeature::Scale; scaled.firstBody=0; scaled.scaleFactor=2;
         scaled.name=QStringLiteral("Ultima lavorazione scala");
         require(v->createBody(scaled).isEmpty(),"analysis result feature");
+        if (render) { window.show(); QApplication::processEvents(); }
+        previewInspectionUi(*v, render);
         require(v->renameModelBody(0,QStringLiteral("Corpo prova analisi")).isEmpty(),"rename logical analysis body");
         v->selection_={SceneObjectKind::Extrusion,0,-1}; // selezione di uno stadio precedente
         SketchObject sketch; sketch.name=QStringLiteral("Cerchio test");
