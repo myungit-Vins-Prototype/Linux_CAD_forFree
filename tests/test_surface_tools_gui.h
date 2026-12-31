@@ -160,7 +160,7 @@ static void surfaceTools() {
                 auto *movingEdge=panel->findChild<QPushButton *>("matchMovingEdge");
                 auto *fixedEdge=panel->findChild<QPushButton *>("matchFixedEdge");
                 auto *order=panel->findChild<QComboBox *>("matchOrder");
-                require(mobile && fixed && movingEdge && fixedEdge && order && order->count()==3 &&
+                require(mobile && fixed && movingEdge && fixedEdge && order && order->count()==4 && panel->findChild<QCheckBox *>("matchRegularize") &&
                         !panel->findChild<QComboBox *>("matchMoving") && !panel->findChild<QComboBox *>("matchFixed"),
                         "Match senza elenchi di superfici");
                 clickMatch(model,{5,5,0});
@@ -219,6 +219,24 @@ static void surfaceTools() {
         require(std::abs(z(reopened)-.15)<1e-6,"Undo ripristina il giunto");
         reopened.redo();
         require(std::abs(z(reopened)-.3)<1e-6,"Redo ripristina il giunto");
+        auto g3=reopened.extrusions().last();
+        g3.surfaceTool.matchOrder=3;
+        g3.surfaceTool.regularize=true;
+        clientOk(reopened.updateBody(2,g3));
+        require(std::abs(z(reopened)-.3)<1e-6 && reopened.extrusions().last().notice.contains("G3"),"Passaggio a G3");
+        const auto advanced=reopened.currentDocument();
+        clientOk(encodeDocument(advanced,bytes,false));
+        DocumentState third;
+        clientOk(decodeDocument(bytes,third));
+        require(third.extrusions.last().surfaceTool.matchOrder==3 && third.extrusions.last().surfaceTool.regularize,
+                "G3 e regolarizzazione persistenti");
+        auto extras=QJsonDocument::fromJson(surfaceToolsExtras(advanced.extrusions)).object();
+        require(extras["schema"].toInt()==19,"Schema Match G3");
+        extras["schema"]=18;
+        require(!applySurfaceToolsExtras(QJsonDocument(extras).toJson(),invalid).isEmpty(),"Schema 18 rifiuta G3");
+        reopened.undo();
+        require(reopened.extrusions().last().surfaceTool.matchOrder==2 &&
+                !reopened.extrusions().last().surfaceTool.regularize,"Undo del Match G3");
         auto missing=reopened.extrusions().last();
         missing.surfaceTool.targets[1].point.name="E(inesistente)";
         missing.surfaceTool.targets[1].point.subshape=10000;

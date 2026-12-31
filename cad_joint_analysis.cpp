@@ -1,6 +1,7 @@
 #include "cad_shape_analysis_internal.h"
 #include "fk_bspline_surface.h"
 #include "fk_cancel.h"
+#include "fk_match_surface.h"
 #include "fk_classify_uv.h"
 #include "fk_precision.h"
 #include "fk_intersect.h"
@@ -18,25 +19,6 @@ struct Deviation {
     Vec3 point{};
     bool regular = false;
 };
-
-// Sezione normale perpendicolare alla tangente comune. A velocità
-// unitaria l'accelerazione al contatto è normale. Si compensano quindi
-// le componenti tangenziali di S'' prima di proiettare la derivata terza.
-// Il confronto non dipende dalla velocità delle coordinate UV.
-double transverseRate(const Surface &s, Vec2 uv, Vec3 normal, const Vec3 &edgeTangent) {
-    Vec3 d[16];
-    s.evaluate(uv.x(),uv.y(),3,d);
-    const Vec3 u=d[4], v=d[1];
-    const Vec3 direction = normalized(cross(normal,edgeTangent));
-    const double area = dot(cross(u,v),normal);
-    const Vec3 dualU = cross(v,normal)/area, dualV = cross(normal,u)/area;
-    const double a = dot(dualU,direction), b = dot(dualV,direction);
-    const Vec3 second = a*a*d[8] + 2*a*b*d[5] + b*b*d[2];
-    const double da = -dot(dualU,second), db = -dot(dualV,second);
-    const Vec3 third = a*a*a*d[12] + 3*a*a*b*d[9] + 3*a*b*b*d[6] + b*b*b*d[3]
-                     + 3*(a*da*d[8] + (a*db+b*da)*d[5] + b*db*d[2]);
-    return dot(normal,third);
-}
 
 template<class Tangent>
 Deviation measure(const Surface &a, Vec2 u, const Surface &b, Vec2 v, bool variation, const Tangent &tangent) {

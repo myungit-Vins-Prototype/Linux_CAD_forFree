@@ -94,13 +94,19 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     form->addRow(swap);
     auto *level = new QComboBox(&dialog);
     level->setObjectName("matchOrder");
-    level->addItems({QStringLiteral("G0 · Posizione"),QStringLiteral("G1 · Tangenza"),QStringLiteral("G2 · Curvatura")});
+    level->addItems({QStringLiteral("G0 · Posizione"),QStringLiteral("G1 · Tangenza"),QStringLiteral("G2 · Curvatura"),
+                     QStringLiteral("G3 · Variazione della curvatura")});
     level->setCurrentIndex(params.matchOrder);
     form->addRow(QStringLiteral("Continuità"), level);
     auto *reverse = new QCheckBox(QStringLiteral("Inverti corrispondenza degli estremi"),&dialog);
     reverse->setObjectName("matchReverse");
     reverse->setChecked(params.matchReverse);
     form->addRow(reverse);
+    auto *fair = new QCheckBox(QStringLiteral("Regolarizza i poli interni"),&dialog);
+    fair->setObjectName("matchRegularize");
+    fair->setToolTip(QStringLiteral("Dopo il Match attenua le ondulazioni interne mantenendo il giunto e i contorni ottenuti."));
+    fair->setChecked(params.regularize);
+    form->addRow(fair);
     auto *limit = new ExpressionSpinBox(&dialog);
     limit->setObjectName("matchLimit");
     limit->setDecimals(6);
@@ -163,7 +169,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
                                                      : QStringLiteral("Scegli bordo"));
             side.pickFace->setToolTip(side.face.valid() ? resultBodyLabel(viewport,side.index)
                                                         : QStringLiteral("Seleziona una faccia NURBS nella vista"));
-            side.pickEdge->setToolTip(QStringLiteral("Scegli un bordo naturale completo nella vista"));
+            side.pickEdge->setToolTip(QStringLiteral("Scegli un bordo naturale o rifilato nella vista"));
         }
         const bool complete=sides[0].edge.valid() && sides[1].edge.valid();
         swap->setEnabled(complete);
@@ -189,6 +195,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
         params.targets=fixed;
         definition.firstBody=sides[0].index;
         params.matchOrder=level->currentIndex();
+        params.regularize=fair->isChecked();
         params.matchReverse=reverse->isChecked();
         params.maximum=limit->value();
         info->setText(QStringLiteral("Verifica del giunto in corso…"));
@@ -304,6 +311,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
         refresh();
     });
     QObject::connect(level,&QComboBox::currentIndexChanged,&dialog,refresh);
+    QObject::connect(fair,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(reverse,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(limit,&QDoubleSpinBox::valueChanged,&dialog,refresh);
     const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&] {return apply(definition);},advance);
@@ -428,6 +436,17 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         influenceForm->addRow(direction==0?QStringLiteral("Raggio U (poli):"):QStringLiteral("Raggio V (poli):"),radii[direction]);
     }
     influence->setVisible(soft->isChecked());
+    auto *fair = new QCheckBox(QStringLiteral("Regolarizza i poli interni"),poleControls);
+    fair->setObjectName("surfacePolesRegularize");
+    fair->setToolTip(QStringLiteral("Preserva bordi, rifili, giunti e poli modificati a mano. Il limite vale per la sola regolarizzazione."));
+    fair->setChecked(definition.surfaceTool.regularize);
+    auto *fairLimit = new ExpressionSpinBox(poleControls);
+    fairLimit->setObjectName("surfacePolesFairLimit");
+    fairLimit->setDecimals(6);
+    fairLimit->setRange(1e-6,1e6);
+    fairLimit->setValue(definition.surfaceTool.regularize ? definition.surfaceTool.maximum : .1);
+    fairLimit->setEnabled(fair->isChecked());
+    fairLimit->setKeyboardTracking(false);
     auto *keepConnected=new QCheckBox(QStringLiteral("Mantieni i bordi connessi (G0)"),poleControls);
     keepConnected->setObjectName("surfacePolesKeepConnected");keepConnected->setChecked(definition.surfaceTool.poleContinuity>=1);
     auto *keepTangent=new QCheckBox(QStringLiteral("Mantieni la tangenza (G1)"),poleControls);
@@ -749,6 +768,8 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Alt + trascinamento: riquadro. Ctrl: aggiungi/togli; Maiusc: aggiungi. Trascina sullo sfondo per ruotare."), &dialog));
         form->addRow(soft);form->addRow(influence);
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Il trascinamento morbido muove i poli vicini della stessa griglia con influenza decrescente. I raggi regolano l'ampiezza in U/V; i vicini sono verdi. Il valore in tabella guida il polo scelto; i vincoli di continuità possono muovere altri poli."),&dialog));
+        form->addRow(fair);
+        form->addRow(QStringLiteral("Spostamento automatico massimo"),fairLimit);
         form->addRow(keepConnected);form->addRow(keepTangent);form->addRow(keepCurvature);
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Le facce adiacenti vengono incluse. I poli collegati seguono anche se non selezionati (verdi). G1/G2 mantengono anche i passaggi interni e la cucitura della stessa faccia. G2 conserva i raccordi già lisci; gli spigoli restano netti. Sulle griglie rade possono muoversi molti poli. I giunti con griglie non compatibili sono protetti."),&dialog));
         form->addRow(checkContinuity);form->addRow(continuityInfo);
@@ -991,7 +1012,9 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
                 fail(QStringLiteral("Scostamento campionato %1 mm oltre %2 mm: premi Adatta i poli allo scostamento oppure aumenta U/V.")
                     .arg(refitDeviation,0,'g',6).arg(definition.surfaceTool.refitTolerance,0,'g',6));return;
             }
-            if (definition.surfaceTool.edits.isEmpty() && definition.surfaceTool.refitU == 0 &&
+            definition.surfaceTool.regularize=fair->isChecked();
+            if (fair->isChecked()) definition.surfaceTool.maximum=fairLimit->value();
+            if (!fair->isChecked() && definition.surfaceTool.edits.isEmpty() && definition.surfaceTool.refitU == 0 &&
                 std::none_of(definition.surfaceTool.poleFaces.cbegin(),definition.surfaceTool.poleFaces.cend(),[](const SurfacePoleFace &f){return !f.edits.isEmpty();})) {
                 fail(QStringLiteral("Sposta un polo o modifica un peso."), true);
                 viewport->setSurfaceTangencies(poleSession.tangencies());
@@ -1210,6 +1233,9 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         timer.stop();
         refresh();
     });
+    QObject::connect(fair,&QCheckBox::toggled,fairLimit,&QWidget::setEnabled);
+    QObject::connect(fair,&QCheckBox::toggled,&dialog,schedule);
+    QObject::connect(fairLimit,&QDoubleSpinBox::valueChanged,&dialog,schedule);
     QObject::connect(maximum, &QDoubleSpinBox::valueChanged, &dialog, schedule);
     QObject::connect(tolerance, &QDoubleSpinBox::valueChanged, &dialog, schedule);
     QObject::connect(linear, &QCheckBox::toggled, &dialog, schedule);

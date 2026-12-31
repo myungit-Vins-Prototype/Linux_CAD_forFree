@@ -4,6 +4,7 @@
 #include "fk_curve_fit_bounds.h"
 #include "fk_pcurve.h"
 #include "fk_surface_tools.h"
+#include "fk_surface_fairing.h"
 #include "fk_surface_poles_conversion.h"
 #include <algorithm>
 #include <set>
@@ -69,6 +70,14 @@ BSplineSurfacePtr changedSupport(const Body &sheet, const SurfaceFacePoleChange 
     return support;
 }
 } // namespace
+SurfaceFacePoleChange regularizeSurfacePoles(const Body &body, const SurfaceFacePoleChange &edit,
+                                             double tolerance, double limit, FairingReport &report) {
+    demand(body.contains(edit.face),"Regolarizzazione su faccia assente.");
+    const auto input=edit.replacement || !edit.changes.empty() ? changedSupport(body,edit,tolerance)
+        : std::dynamic_pointer_cast<const BSplineSurface>(body.face(edit.face).surface);
+    return {edit.face,{},regularizeSurface(body,edit.face,input,edit.changes,limit,report)};
+}
+
 Body editBodyFacesPoles(const Body &source, const std::vector<SurfaceFacePoleChange> &changes, double tolerance,
                         BodyHistory *history) {
     demand(std::isfinite(tolerance) && tolerance >= 1e-9 && tolerance <= 0.01, "poli: tolleranza non valida");

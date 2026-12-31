@@ -368,3 +368,99 @@ FK_TEST(MatchSurfaceSharedEdge) {
     FK_CHECK(matched.face(fixed).surface==support);
     FK_CHECK(!matched.isLaminar(edge) && matched.faces().size()==3);
 }
+
+namespace {
+BSplineSurfacePtr grid(int degree,std::vector<double> interior={}) {
+    std::vector<double> knots(degree+1,0.);
+    knots.insert(knots.end(),interior.begin(),interior.end());
+    knots.insert(knots.end(),degree+1,1.);
+    const int n=int(knots.size())-degree-1;
+    const auto coordinate=[&](int i) {
+        double g=0;
+        for (int j=1;j<=degree;++j) g+=knots[i+j];
+        return g*10/degree;
+    };
+    std::vector<Vec3> poles;
+    for (int i=0;i<n;++i) for (int j=0;j<n;++j)
+        poles.push_back({coordinate(i),coordinate(j),0});
+    return std::make_shared<BSplineSurface>(degree,degree,knots,knots,n,n,poles);
+}
+} // namespace
+
+FK_TEST(MatchSurfaceG3DifferentBases) {
+    auto source=surface_fixture::patch();
+    auto face=source.faces().front();
+    source.face(face).surface=grid(3,{.35,.8});
+    const auto edge=surface_fixture::edgeNear(source,{10,5,0});
+    const auto base=surface_fixture::patch();
+    auto shape=grid(4,{.25,.25,.6});
+    std::vector<SurfacePoleChange> edits;
+    for (int j=0;j<shape->vPoleCount();++j)
+        edits.push_back({3,j,{0,0,.03*(j+1)},1.01});
+    auto guide=transformBody(editSheetPoles(base,edits,1.e-6,nullptr,shape),Transform3::translation({10.,0,.1}));
+    const auto other=surface_fixture::edgeNear(guide,{10,5,.1});
+    MatchReport r;
+    auto body=matchSurface(source,{face,edge},guide,{guide.faces().front(),other},{3,false,1.,1.e-6},&r);
+    valid(body);
+    FK_CHECK(r.rate<1.e-8 && r.angle<1.e-8 && r.curvature<1.e-8 && r.gap<1.e-10);
+    const auto &s=dynamic_cast<const BSplineSurface &>(*body.face(face).surface);
+    FK_CHECK(s.vDegree()==4 && s.uDegree()>=3 && s.vPoleCount()>shape->vPoleCount());
+    for (double t:{0.,.223,.35,.4,.75,.9,1.}) {
+        FK_CHECK(distance(s.point(0,t),source.face(face).surface->point(0,t))<1.e-10);
+        FK_CHECK(distance(s.point(1,t),guide.face(guide.faces().front()).surface->point(0,t))<1.e-10);
+    }
+    const auto flipped=transformBody(guide,Transform3::rotation({0,5,.1},{1,0,0},kPi));
+    auto reversed=matchSurface(source,{face,edge},flipped,{flipped.faces().front(),other},{3,true,1.,1.e-6},&r);
+    valid(reversed);
+    FK_CHECK(r.rate<1.e-8 && r.gap<1.e-9);
+    FK_CHECK_THROWS(matchSurface(source,{face,edge},guide,{guide.faces().front(),other},{4,false,1.,1.e-6}));
+}
+
+FK_TEST(MatchSurfaceCurvedTrim) {
+    auto source=surface_fixture::patch();
+    const auto edge=surface_fixture::edgeNear(source,{10,5,0});
+    const auto face=source.faces().front();
+    auto &e=source.edge(edge);
+    const auto knots=std::vector<double>{0,0,0,1,1,1};
+    const auto pc=std::make_shared<BSplineCurve<2>>(2,knots,std::vector<Vec2>{{1,0},{.53,.39},{1,1}});
+    e.curve=std::make_shared<BSplineCurve<3>>(2,knots,std::vector<Vec3>{{10,0,0},{5.3,3.9,0},{10,10,0}});
+    e.range={0,1};
+    source.fin(e.forward.valid()?e.forward:e.backward).pcurve=pc;
+    valid(source);
+    std::vector<SurfacePoleChange> edits;
+    for(int j=0;j<4;++j) edits.push_back({0,j,{0,0,.3}});
+    auto guide=transformBody(editSheetPoles(source,edits),Transform3::translation({0,0,.08}));
+    const MatchBoundary ref{face,edge};
+    for (int order=0;order<=3;++order) {
+        MatchReport r;
+        auto body=matchSurface(source,ref,guide,ref,{order,false,1.,1.e-6},&r);
+        valid(body);
+        FK_CHECK(r.maxPoleShift>.07 && r.maxPoleShift<1.);
+        for (int i=0;i<=91;++i) {
+            const auto t=pc->point(i/91.);
+            const auto x=body.face(face).surface->point(t.x(),t.y());
+            const auto y=guide.face(face).surface->point(t.x(),t.y());
+            FK_CHECK(distance(x,y)<1.e-6);
+        }
+        if (order==3) FK_CHECK(r.rate<1.e-7);
+    }
+    FK_CHECK_THROWS(matchSurface(source,ref,guide,ref,{3,false,.01,1.e-6}));
+}
+
+FK_TEST(MatchFairingPreservesJetsAndEdits) {
+    auto body=surface_fixture::patch();
+    const auto face=body.faces().front();
+    body.face(face).surface=grid(10);
+    auto noisy=editSheetPoles(body,{{5,5,{0,0,.35}}});
+    const auto &initial=dynamic_cast<const BSplineSurface &>(*noisy.face(face).surface);
+    const SurfaceFacePoleChange edit{face,{{4,4,{0,0,.05}}},{}};
+    FairingReport report;
+    auto result=regularizeSurfacePoles(noisy,edit,1.e-6,.1,report);
+    valid(editBodyFacesPoles(noisy,{result}));
+    FK_CHECK(report.moved>0 && report.after<report.before && report.shift<=.100000001);
+    FK_CHECK(result.replacement->pole(4,4).z()==.05);
+    FK_CHECK(result.replacement->pole(5,5).z()<.35);
+    for (int i=0;i<11;++i) for (int j=0;j<11;++j) if (i<4 || j<4 || i>6 || j>6)
+        FK_CHECK(distance(result.replacement->pole(i,j),initial.pole(i,j))==0);
+    FK_CHECK_THROWS(regularizeSurfacePoles(noisy,edit,1.e-6,-1.,report));
+}

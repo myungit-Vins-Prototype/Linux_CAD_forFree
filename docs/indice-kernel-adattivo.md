@@ -2,7 +2,7 @@
 
 ## Match Surface associativo · 31/12/2026
 
-[Metodo, misure e limiti](match-surface.md). `fk_match_surface.cpp` calcola le prime file della rete NURBS in coordinate omogenee usando la guida fissa e i nodi effettivi. Conserva la dimensione della rete. `editBodyFacesPoles` ricostruisce il corpo e controlla i rifili. Giunzioni misura separatamente il risultato su Hook e Bottle.
+[Match Surface](match-surface.md) usa un cambio di base esatto sui bordi naturali, oppure risolve le condizioni direttamente sui rifili UV. [G3 e regolarizzazione](match-g3.md) descrive i controlli in doppia precisione, la protezione dei poli vincolati e le prove su Hook e Bottle. Per il solo G3 si valuta un blocco locale sul bordo alto razionale. La valutazione NURBS generale rimane invariata.
 
 ## Interferenze, offset e collettore · 31/12/2026
 

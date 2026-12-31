@@ -1,5 +1,7 @@
 # Controllo delle ondulazioni interne
 
+Per intervenire sulla superficie dopo la misura, vedi [Match G3 e regolarizzazione a vincoli invariati](match-g3.md).
+
 31 dicembre 2026 · Terza tappa del [percorso verso le superfici di Classe A](roadmap.md#superfici-di-classe-a).
 
 ## Confrontare due forme nella vista

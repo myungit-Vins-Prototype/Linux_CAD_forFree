@@ -170,11 +170,16 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
             require(body.firstBody==p.sources[0].index, "La faccia mobile non appartiene alla sorgente.");
             const auto guide = bodies[p.targets[0].index].forgeBody;
             MatchReport report;
-            result = matchSurface(*source,moving,*guide,fixed,{p.matchOrder,p.matchReverse,p.maximum,p.tolerance},&report,&history);
+            result = matchSurface(*source,moving,*guide,fixed,{p.matchOrder,p.matchReverse,p.maximum,p.tolerance,p.regularize},&report,&history);
             body.notice = QStringLiteral("G%1 · spostamento massimo dei poli %2 mm · scarto %3 mm")
                 .arg(p.matchOrder).arg(report.maxPoleShift,0,'g',5).arg(report.gap,0,'g',4);
             if (p.matchOrder>=1) body.notice += QStringLiteral(" · normali %1°").arg(report.angle,0,'g',4);
-            if (p.matchOrder==2) body.notice += QStringLiteral(" · curvatura %1 mm⁻¹").arg(report.curvature,0,'g',4);
+            if (p.matchOrder>=2) body.notice += QStringLiteral(" · curvatura %1 mm⁻¹").arg(report.curvature,0,'g',4);
+            if (p.matchOrder==3) body.notice += QStringLiteral(" · Δ(dκ/ds) %1 mm⁻²").arg(report.rate,0,'g',4);
+            if (p.regularize) body.notice += report.fair.moved
+                ? QStringLiteral(" · %1 poli regolarizzati · energia della rete −%2%")
+                    .arg(report.fair.moved).arg(100*(1-report.fair.after/report.fair.before),0,'g',3)
+                : QStringLiteral(" · nessun polo interno da regolarizzare");
             body.forgeBody = Kernel::publishBody(std::move(result));
             registerDeclaredHistory(body.forgeBody, {source}, std::move(history));
         } else if (p.mode == 1) {
@@ -278,6 +283,20 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
                 require(!p.refitU||constraints.refitDeviation()<=p.refitTolerance,"La griglia vincolata supera lo scostamento ammesso: aumentare i poli U/V.");
                 changes=constraints.propagate(changes,&continuity);
             }
+            FairingReport fair;
+            if (p.regularize) {
+                for (auto &entry:changes) {
+                    if (std::find(convertedFaces.begin(),convertedFaces.end(),entry.face)==convertedFaces.end()) continue;
+                    FairingReport local;
+                    entry=regularizeSurfacePoles(prepared,entry,p.tolerance,p.maximum,local);
+                    fair.moved+=local.moved;
+                    fair.shift=std::max(fair.shift,local.shift);
+                    fair.before+=local.before;
+                    fair.after+=local.after;
+                }
+                require(fair.moved || p.refitU || std::any_of(selected.begin(),selected.end(),
+                    [](const auto &f){return !f.edits.isEmpty();}),"Nessun polo interno libero da regolarizzare.");
+            }
             changes.erase(std::remove_if(changes.begin(),changes.end(),[](const auto &face){return !face.replacement&&face.changes.empty();}),changes.end());
             result=editBodyFacesPoles(prepared,changes,p.tolerance,&history);
             std::vector<FaceId> affected;for(const auto &face:changes)affected.push_back(face.face);
@@ -292,6 +311,8 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
                 .arg(checked.connected).arg(checked.gap,0,'g',6).arg(checked.angle*180/3.141592653589793,0,'g',6).arg(checked.tangent);
             body.forgeBody = Kernel::publishBody(std::move(result));
             registerDeclaredHistory(body.forgeBody, {source}, std::move(history));
+            if (fair.moved) body.notice+=QStringLiteral(" %1 poli regolarizzati · massimo %2 mm · energia della rete −%3%")
+                .arg(fair.moved).arg(fair.shift,0,'g',5).arg(100*(1-fair.after/fair.before),0,'g',3);
         }
         body.solid = body.forgeBody && !body.forgeBody->isSheet();
     } catch (const std::exception &e) {
@@ -301,7 +322,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
 }
 QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
     QJsonArray records;
-    bool hasProfiles = false, hasMatch = false;
+    bool hasProfiles = false, hasMatch = false, advanced = false;
     bool mapping=false, multiple=false, targetSet=false, rigid=false, quilt=false, flatten=false, linked=false, solidTrim=false, refit=false, poleFaces=false;
     for (int i = 0; i < bodies.size(); ++i) {
         const auto &b = bodies[i];
@@ -322,7 +343,12 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                                    {"contacts", contacts}};
         if (p.mode==6) {
             hasMatch = true;
+            advanced |= p.matchOrder==3;
             record["match"] = QJsonArray{p.matchOrder,p.matchReverse};
+        }
+        if (p.regularize && b.feature==BodyFeature::SurfaceTools && (p.mode==2 || p.mode==6)) {
+            advanced=true;
+            record["regularize"]=true;
         }
         if (!b.boundaryProfiles.isEmpty()) {
             QJsonArray profiles;
@@ -386,7 +412,7 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                (body.surfaceTool.refitU > 64 || body.surfaceTool.refitV > 64);
     });
     return records.isEmpty() ? QByteArray()
-                             : QJsonDocument(QJsonObject{{"schema", hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
+                             : QJsonDocument(QJsonObject{{"schema", advanced ? 19 : hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
 }
 QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject> &output) {
     auto bodies = output;
@@ -397,7 +423,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             QJsonParseError error;
             const auto root = QJsonDocument::fromJson(bytes, &error).object();
             require(error.error == QJsonParseError::NoError && root.size() == 2 &&
-                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=18 &&
+                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=19 &&
                         root["features"].isArray(),
                     "Estensioni superfici danneggiate.");
             const auto integer = [](const QJsonValue &v, int low, int high) {
@@ -408,7 +434,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             for (const auto &entry : root["features"].toArray()) {
                 require(entry.isObject(), "Record superficie non valido.");
                 const auto o = entry.toObject();
-                require(o.size() == 7 + int(o.contains("match")) + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
+                require(o.size() == 7 + int(o.contains("regularize")) + int(o.contains("match")) + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
                 const int i = integer(o["index"], 0, bodies.size() - 1);
                 require(!present.contains(i), "Estensione superficie duplicata.");
                 present.insert(i);
@@ -417,6 +443,9 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                         "Estensione su un tipo di funzione incompatibile.");
                 auto &p = b.surfaceTool;
                 p.mode = integer(o["mode"], 0, root["schema"].toInt()>=18?6:root["schema"].toInt()>=9?5:root["schema"].toInt()>=2?4:2);
+                p.regularize=o.contains("regularize");
+                if (p.regularize) require(root["schema"].toInt()>=19 && o["regularize"].toBool(false) &&
+                    b.feature==BodyFeature::SurfaceTools && (p.mode==2 || p.mode==6),"Regolarizzazione incompatibile con funzione o schema.");
                 p.poleSoft=false; p.poleRadiusU=3; p.poleRadiusV=6;
                 if(o.contains("influence")) {
                     require(root["schema"].toInt()>=15&&b.feature==BodyFeature::SurfaceTools&&p.mode==2&&o["influence"].isArray()&&o["influence"].toArray().size()==2,"Influenza poli incompatibile con funzione o schema.");
@@ -442,7 +471,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                     const auto match=o["match"].toArray();
                     require(b.feature==BodyFeature::SurfaceTools && match.size()==2 && match[1].isBool(),
                             "Parametri Match Surface assenti o danneggiati.");
-                    p.matchOrder=integer(match[0],0,2);
+                    p.matchOrder=integer(match[0],0,root["schema"].toInt()>=19?3:2);
                     p.matchReverse=match[1].toBool();
                 } else require(!o.contains("match"),"Parametri Match Surface su un altro comando.");
                 if(p.mode==5) {
@@ -606,7 +635,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                                 "Rete senza due famiglie valide.");
                     if (p.mode == 2)
                         require((!p.poleFaces.isEmpty() || p.basis.size()==32) &&
-                            (p.refitU || !p.edits.isEmpty() || std::any_of(p.poleFaces.cbegin(),p.poleFaces.cend(),[](const SurfacePoleFace &f){return !f.edits.isEmpty();})),
+                            (p.regularize || p.refitU || !p.edits.isEmpty() || std::any_of(p.poleFaces.cbegin(),p.poleFaces.cend(),[](const SurfacePoleFace &f){return !f.edits.isEmpty();})),
                             "Modifica poli senza base o modifiche.");
                 }
             }

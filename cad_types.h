@@ -859,7 +859,8 @@ struct SurfaceToolParameters {
     bool mappingRigid=false; // ogni sorgente segue la normale locale senza deformarsi
     bool mappingQuilt=false; // mappa comune piano/superfici; modo3 appiattisce con deformazione
     bool trimReverseFirst=false,trimReverseSecond=false;
-    int matchOrder=1; // 0 posizione, 1 tangenza, 2 curvatura. Sorgente e guida sono coppie faccia/bordo.
+    int matchOrder=1; // 0 posizione, 1 tangenza, 2 curvatura, 3 variazione della curvatura. Sorgente e guida sono coppie faccia/bordo.
+    bool regularize=false; // Poli e Match, solo poli liberi interni
     bool matchReverse=false; // corrispondenza tra le coordinate crescenti dei due supporti
     double maximum=100,tolerance=1e-6;
     int refitU=0,refitV=0; // 0: griglia originale; altrimenti ricostruzione bicubica 4..256

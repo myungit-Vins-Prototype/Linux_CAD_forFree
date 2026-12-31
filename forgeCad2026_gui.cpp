@@ -1585,7 +1585,7 @@ void PdfWindow::initializeActionsAndView(WindowSetup &setup) {
     for(int mode=0;mode<3;++mode){const QString title=QStringList{QStringLiteral("Estendi fino a riferimento"),QStringLiteral("Superficie da rete di curve"),QStringLiteral("Modifica poli NURBS")}[mode];auto *action=surfaceMenu->addAction(title+QStringLiteral("…"));action->setObjectName(QStringList{"surfaceExtendToAction","surfaceNetworkAction","surfacePolesAction"}[mode]);action->setIcon(ForgeCad::commandIcon(mode==0?"surfaceExtendTo":mode==1?"surfaceNetwork":"surfacePoles"));connect(action,&QAction::triggered,this,[this,viewport,mode,title]{ExtrusionObject definition;definition.feature=BodyFeature::SurfaceTools;definition.surfaceTool.mode=mode;surfaceToolDialog(this,viewport,title,-1,definition,[viewport,title](const ExtrusionObject &d){auto result=d;result.name=title;return viewport->createBody(result);});});}
     auto *match = surfaceMenu->addAction(ForgeCad::commandIcon("surfaceNetwork"), QStringLiteral("Match Surface…"));
     match->setObjectName("surfaceMatchAction");
-    match->setToolTip(QStringLiteral("Allinea un bordo NURBS a una faccia fissa con continuità G0, G1 o G2"));
+    match->setToolTip(QStringLiteral("Allinea un bordo NURBS a una faccia fissa con continuità da G0 a G3"));
     connect(match,&QAction::triggered,this,[this,viewport] {
         ExtrusionObject initial;
         initial.feature=BodyFeature::SurfaceTools;
